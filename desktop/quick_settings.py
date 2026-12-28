@@ -83,7 +83,7 @@ TILE_CATALOG: tuple[TileSpec, ...] = (
     TileSpec('wifi', 'Wi-Fi', 'connectivity', 'wifi', can_toggle=True, sub_area='network'),
     TileSpec('bluetooth', 'Bluetooth', 'connectivity', 'bluetooth', can_toggle=True, sub_area='bluetooth'),
     TileSpec('cast', 'Cast', 'connectivity', 'cast', can_toggle=False, sub_area='cast'),
-    TileSpec('continuity', 'Quick Share', 'connectivity', 'share', can_toggle=True, sub_area='continuity'),
+    TileSpec('continuity', 'Phone', 'connectivity', 'share', can_toggle=True, sub_area='continuity'),
     TileSpec('airplane_mode', 'Airplane mode', 'connectivity', 'airplane', can_toggle=True),
     TileSpec('hotspot', 'Phone Hotspot', 'connectivity', 'hotspot', can_toggle=True, sub_area='network', short_title='Hotspot'),
     TileSpec('vpn', 'VPN', 'connectivity', 'vpn', can_toggle=True, sub_area='network'),
@@ -506,15 +506,12 @@ class QuickSettingsControls:
     def _continuity_state(self) -> dict:
         svc = self._continuity_service()
         if svc is None or not hasattr(svc, 'snapshot'):
-            return {
-                'enabled': False, 'available': False, 'visibility': 'hidden',
-                'visibilityIndex': 0, 'visibilityCountdown': '', 'pairedDevices': [], 'error': '',
-            }
+            return {'enabled': False, 'pairedDevices': []}
         try:
             snap = svc.snapshot()
-            return dict(snap) if isinstance(snap, dict) else {'enabled': False, 'available': False}
+            return dict(snap) if isinstance(snap, dict) else {'enabled': False, 'pairedDevices': []}
         except Exception:
-            return {'enabled': False, 'available': False, 'visibility': 'hidden', 'pairedDevices': []}
+            return {'enabled': False, 'pairedDevices': []}
 
     def _keyboard_state(self) -> dict:
         inputs = getattr(self.settings, 'inputs', None)
@@ -720,14 +717,15 @@ class QuickSettingsControls:
             else:
                 subtitle = ''
         elif spec.id == 'continuity':
-            vis = str(cont.get('visibility') or 'hidden')
-            active = bool(cont.get('enabled') and vis != 'hidden')
-            if not cont.get('available') and not cont.get('enabled'):
+            active = bool(cont.get('enabled'))
+            phones = cont.get('pairedDevices') or []
+            near = next((p for p in phones if p.get('online')), None)
+            if not active:
                 subtitle = 'Off'
-            elif active:
-                subtitle = 'Everyone' if vis == 'everyone' else 'Paired'
+            elif near is not None:
+                subtitle = str(near.get('name') or 'Nearby')
             else:
-                subtitle = 'Hidden'
+                subtitle = 'Away' if phones else 'Not paired'
         elif spec.id == 'mic_access':
             has_src = bool(src['present'])
             active = has_src and not bool(src['muted'])
@@ -1140,13 +1138,7 @@ class QuickSettingsControls:
         elif tile_id == 'continuity':
             svc = self._continuity_service()
             if svc is not None:
-                if not svc.enabled:
-                    svc.set_enabled(True)
-                    svc.set_visibility('paired')
-                elif svc.visibility == 'hidden':
-                    svc.set_visibility('paired')
-                else:
-                    svc.set_visibility('hidden')
+                svc.set_enabled(not svc.enabled)
         elif tile_id == 'mic_access':
             src = self._audio_source()
             if src['present']:
@@ -1465,20 +1457,6 @@ class QuickSettingsControls:
                     focus.stop()
                 except Exception:
                     pass
-            self.sync()
-            return
-        if action == 'continuityAction':
-            sub = str(message.get('sub') or '')
-            svc = self._continuity_service()
-            if svc is not None:
-                if sub == 'visibility':
-                    vis = str(message.get('value') or 'hidden')
-                    if vis in ('hidden', 'paired', 'everyone'):
-                        if vis != 'hidden' and not svc.enabled:
-                            svc.set_enabled(True)
-                        svc.set_visibility(vis)
-                elif sub == 'enabled':
-                    svc.set_enabled(bool(message.get('value')))
             self.sync()
             return
         if action == 'privacyAction':

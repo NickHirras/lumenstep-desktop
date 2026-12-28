@@ -239,7 +239,6 @@ enum {
     LMTimeMenuPrefix = 750,
     LMTimeSidebarReveal = 180,
     LMTimeSidebarDismiss = 300,
-    LMTimeHandoffExpiry = 300000,
     LMTimeActivityDelay = 300,
     LMTimeLoadingMorph = 650,
     LMTimeProgressCycle = 1000,

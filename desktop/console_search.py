@@ -16,7 +16,7 @@ PAGES = {
     'appearance': ('Theme & Colors', 'Light or dark mode, accent color and theme'),
     'bluetooth': ('Bluetooth', 'Pair headphones, keyboards and other devices'),
     'clipboard': ('Clipboard', 'Clipboard history and pinned items'),
-    'continuity': ('Continuity', 'Pair devices and share files'),
+    'continuity': ('Continuity', 'Pair a phone and send files to it'),
     'defaults': ('Default Apps', 'Browser and file associations'),
     'desktop': ('Desktop & Dock', 'Wallpaper, dock size, clock, 24-hour time, time zone and date'),
     'dictation': ('Dictation', 'Voice typing and speech recognition'),

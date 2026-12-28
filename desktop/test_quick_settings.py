@@ -90,25 +90,15 @@ class _FakeContinuity:
 
     def __init__(self):
         self.enabled = True
-        self.available = True
-        self.visibility = 'hidden'
         self.calls = []
 
     def set_enabled(self, val):
         self.calls.append(('enabled', bool(val)))
         self.enabled = bool(val)
 
-    def set_visibility(self, val):
-        self.calls.append(('visibility', val))
-        self.visibility = val
-
     def snapshot(self):
         return {
             'enabled': self.enabled,
-            'available': self.available,
-            'visibility': self.visibility,
-            'visibilityIndex': {'hidden': 0, 'paired': 1, 'everyone': 2}.get(self.visibility, 0),
-            'visibilityCountdown': '',
             'pairedDevices': [{'id': 'p1', 'name': 'Pixel 9', 'online': True}],
             'error': '',
         }
@@ -432,8 +422,6 @@ class QuickSettingsUnitTests(unittest.TestCase):
         rig.power_ctrl.change_profile.assert_called_once_with('power-saver')
         ctrl.dispatch_native({'serial': serial, 'action': 'modesAction', 'sub': 'quietFor', 'seconds': 1800})
         ctrl.dispatch_native({'serial': serial, 'action': 'modesAction', 'sub': 'focusStart', 'minutes': 25})
-        ctrl.dispatch_native({'serial': serial, 'action': 'continuityAction', 'sub': 'visibility', 'value': 'everyone'})
-        self.assertEqual(rig.continuity.visibility, 'everyone')
         ctrl.dispatch_native({'serial': serial, 'action': 'privacyAction', 'sub': 'stopSharing'})
         rig.priv.stop_sharing.assert_called_once()
         ctrl.dispatch_native({'serial': serial, 'action': 'keyboardAction', 'sub': 'toggleDictation'})

@@ -422,8 +422,7 @@ static BOOL lumenContinuitySendRequest(NSDictionary *req)
                     if (n < 0) { if (errno == EINTR) continue; sent = NO; break; }
                     buf += n; rem -= (size_t)n;
                 }
-                close(fd);
-                if (sent) return YES;
+                if (sent) { close(fd); return YES; }
             }
         }
         close(fd);
@@ -2698,7 +2697,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         if (![n isLink] && ![n isDirectory]) [paths addObject:LMFSReal([n path])];
     }
     if (![paths count]) {
-        [self showStatus:@"Select one or more regular files to send"];
+        [self showStatus:@"Folders and links can’t be sent. Choose one or more files."];
         return;
     }
     NSDictionary *req = [NSDictionary dictionaryWithObjectsAndKeys:
@@ -2713,7 +2712,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
             NSLog(@"FilesContinuity: send %lu to %@", (unsigned long)[paths count], peerName);
         }
     } else {
-        [self showStatus:@"Continuity service is unavailable"];
+        [self showStatus:@"The files could not be handed over. Sign out and back in, then try again."];
     }
 }
 
@@ -2799,17 +2798,38 @@ static BOOL filesIsCastableExtension(NSString *ext, BOOL *outRequireVideo, NSStr
     LMCastOpenSettings();
 }
 
-- (void)sendSelectedToNearbyDevice:(id)sender
+- (void)openPhoneSettings:(id)sender
 {
     (void)sender;
-    NSArray *peers = lumenContinuityPeers();
-    if (![peers count]) {
-        lumenContinuityOpenSettings();
-        [self showStatus:@"Open Continuity in System Settings to pair a device"];
-        return;
+    if (!lumenContinuityOpenSettings()) [self showStatus:@"Pair a phone under Continuity in System Settings"];
+}
+
+// The paired phones, then the way to pair one.
+- (NSMenu *)phoneMenu
+{
+    NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"Send to Phone"] autorelease];
+    [menu setAutoenablesItems:NO];
+    NSArray *phones = lumenContinuityPeers();
+    for (NSDictionary *phone in phones) {
+        BOOL near = [[phone objectForKey:@"online"] boolValue];
+        NSString *name = [phone objectForKey:@"name"];
+        NSMenuItem *item = [menu addItemWithTitle:near ? name : [name stringByAppendingString:@" (away)"]
+                                           action:@selector(sendSelectedToDevice:) keyEquivalent:@""];
+        [item setTarget:self];
+        [item setRepresentedObject:phone];
+        [item setEnabled:near];
     }
-    lumenContinuityOpenSettings();
-    [self showStatus:@"Choose a nearby device under Continuity in System Settings"];
+    if ([phones count]) [menu addItem:[NSMenuItem separatorItem]];
+    [[menu addItemWithTitle:[phones count] ? @"Phone Settings…" : @"Pair a Phone…"
+                     action:@selector(openPhoneSettings:) keyEquivalent:@""] setTarget:self];
+    return menu;
+}
+
+- (void)sendSelectedToPhone:(id)sender
+{
+    NSEvent *event = [NSApp currentEvent];
+    if ([lumenContinuityPeers() count] && event) [NSMenu popUpContextMenu:[self phoneMenu] withEvent:event forView:self];
+    else [self openPhoneSettings:sender];
 }
 
 - (void)checkDrives:(NSTimer *)timer
@@ -5964,22 +5984,8 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
 
         [self addContextSeparatorTo:entries];
         if (!inTrash && selCount > 0 && continuityBaseDir()) {
-            NSMenu *sendMenu = [[[NSMenu alloc] initWithTitle:@"Send to Device"] autorelease];
-            [sendMenu setAutoenablesItems:NO];
-            NSArray *peers = lumenContinuityPeers();
-            for (NSDictionary *peer in peers) {
-                NSString *pName = [peer objectForKey:@"name"] ?: @"Device";
-                NSMenuItem *pi = [sendMenu addItemWithTitle:pName action:@selector(sendSelectedToDevice:) keyEquivalent:@""];
-                [pi setTarget:self];
-                [pi setRepresentedObject:peer];
-                [pi setEnabled:[[peer objectForKey:@"online"] boolValue]];
-            }
-            if ([peers count]) [sendMenu addItem:[NSMenuItem separatorItem]];
-            NSMenuItem *nearbyItem = [sendMenu addItemWithTitle:@"Send to Nearby Device…" action:@selector(sendSelectedToNearbyDevice:) keyEquivalent:@""];
-            [nearbyItem setTarget:self];
-            [nearbyItem setEnabled:YES];
-            NSMenuItem *sendRoot = [entries addItemWithTitle:@"Send to Device" action:NULL keyEquivalent:@""];
-            [sendRoot setSubmenu:sendMenu];
+            NSMenuItem *sendRoot = [entries addItemWithTitle:@"Send to Phone" action:NULL keyEquivalent:@""];
+            [sendRoot setSubmenu:[self phoneMenu]];
             [sendRoot setEnabled:YES];
             [self addContextSeparatorTo:entries];
         }
@@ -8078,7 +8084,7 @@ static NSAttributedString *filesPaperRecolorAttributed(NSAttributedString *input
         [item setTitle:volume ? [NSString stringWithFormat:networkVolume(volume) ? @"Disconnect “%@”" : @"Eject “%@”", volume] : @"Eject"];
         return volume && ![ejecting objectForKey:volume];
     }
-    if (sel_isEqual(action, @selector(sendSelectedToNearbyDevice:))) {
+    if (sel_isEqual(action, @selector(sendSelectedToPhone:))) {
         return hasSel && !inTrash && !inArchive && continuityBaseDir() != nil;
     }
     if (sel_isEqual(action, @selector(castSelectedFromFileMenu:))) {
@@ -8222,7 +8228,7 @@ static NSAttributedString *filesPaperRecolorAttributed(NSAttributedString *input
             [menu addItemWithTitle:@"Add to Favorites" action:@selector(togglePinFavorite:) keyEquivalent:@"d"];
             [menu addItemWithTitle:@"Pin to Dock" action:@selector(togglePinDock:) keyEquivalent:@""];
             [menu addItemWithTitle:@"Keep on Desktop" action:@selector(keepOnDesktop:) keyEquivalent:@""];
-            [menu addItemWithTitle:@"Send to Device…" action:@selector(sendSelectedToNearbyDevice:) keyEquivalent:@""];
+            [menu addItemWithTitle:@"Send to Phone…" action:@selector(sendSelectedToPhone:) keyEquivalent:@""];
             [menu addItemWithTitle:@"Cast to Device\u2026" action:@selector(castSelectedFromFileMenu:) keyEquivalent:@""];
             [menu addItemWithTitle:@"Eject" action:@selector(ejectCurrentVolume:) keyEquivalent:@"e"];
             [menu addItemWithTitle:@"Move Favorite Up" action:@selector(raiseCurrentFavorite:) keyEquivalent:@""];

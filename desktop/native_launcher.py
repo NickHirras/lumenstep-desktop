@@ -47,11 +47,6 @@ def _activities_controller(desktop):
     return act if getattr(act, '_is_activities_controller', False) is True else None
 
 
-def _continuity_service(desktop):
-    svc = getattr(desktop, 'continuity', None)
-    return svc if getattr(svc, '_is_continuity_service', False) is True else None
-
-
 # ============================================================================
 # Instant math, bases and units
 # ============================================================================
@@ -566,15 +561,9 @@ class NativeLauncher:
             (key, s['show_badge'], s['badge'], s['percent'], s['accessible'])
             for key, s in sorted(act_summaries.items())
         )
-        cont = _continuity_service(d)
-        handoffs = cont.dock_handoff_map() if cont is not None else {}
-        handoff_sig = tuple(
-            (k, tuple((o['offer_id'], o['source_name'], o.get('title', '')) for o in v))
-            for k, v in sorted(handoffs.items())
-        )
         trash_count = trash_item_count()
         signature = (tuple(self.layers.sizes.items()), tuple(self.layers.scales.items()), tuple(pins),
-                     tuple(transient), pair_sigs, folder_sigs, status, act_sig, handoff_sig, trash_count,
+                     tuple(transient), pair_sigs, folder_sigs, status, act_sig, trash_count,
                      d.preferences.size, d.preferences.dodge,
                      appearance.effective_scheme(), appearance.effective_accent(), appearance.state['tinted'], animate)
         if self.signature == signature:
@@ -604,10 +593,6 @@ class NativeLauncher:
                         tile['activityPercent'] = int(summary['percent'])
                     if summary['accessible']:
                         tile['activityLabel'] = summary['accessible']
-                ho_list = handoffs.get(key)
-                if ho_list:
-                    tile['handoffBadge'] = True
-                    tile['handoffLabel'] = f'Continue from {ho_list[0]["source_name"]}'
                 tiles.append(tile)
             layouts[output] = dict(tiles=tiles, pinned=len(fixed), separated=bool(running))
         self.layers.send('dock', layouts=layouts, size=d.preferences.size, animate=animate,

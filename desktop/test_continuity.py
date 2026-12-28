@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Unit, protocol-security, Settings UI, dual-shell Wayland, and Files tests for Continuity (W5.3)."""
+"""Continuity against a stand-in for KDE Connect, then Settings, the shell and Files. Never a real phone."""
 from __future__ import annotations
 
 import json
@@ -9,6 +9,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -18,148 +19,145 @@ import testenv
 testenv.isolate(integration=__name__ == '__main__' and sys.argv[1:2] not in ([], ['unit']))
 
 import continuity as C
+from gi.repository import Gio, GLib
 
-try:
-    import gi
-    gi.require_version('Gdk', '3.0')
-    gi.require_version('Gio', '2.0')
-    gi.require_version('Gtk', '3.0')
-    from gi.repository import Gio, GLib, Gtk
-except (ImportError, ValueError):  # pragma: no cover
-    Gio = GLib = Gtk = None
-
-
-# ---------------------------------------------------------------------------
-# Mock org.kde.kdeconnect D-Bus Server
-# ---------------------------------------------------------------------------
-
-_KC_DAEMON_XML = '''
-<node><interface name="org.kde.kdeconnect.daemon">
-  <method name="devices">
-    <arg name="onlyReachable" type="b" direction="in"/>
-    <arg name="onlyPaired" type="b" direction="in"/>
-    <arg name="ids" type="as" direction="out"/>
-  </method>
-</interface></node>'''
-_PROPS_XML = '''
-<node><interface name="org.freedesktop.DBus.Properties">
-  <method name="Get">
-    <arg name="iface" type="s" direction="in"/>
-    <arg name="prop" type="s" direction="in"/>
-    <arg name="val" type="v" direction="out"/>
-  </method>
-</interface></node>'''
-_KC_SFTP_XML = '''
-<node><interface name="org.kde.kdeconnect.device.sftp">
-  <method name="isMounted"><arg name="mounted" type="b" direction="out"/></method>
-  <method name="mountPoint"><arg name="path" type="s" direction="out"/></method>
-  <method name="mount"/>
+DEVICE_XML = """<node><interface name="org.kde.kdeconnect.device">
+  <property name="name" type="s" access="read"/><property name="type" type="s" access="read"/>
+  <property name="isPaired" type="b" access="read"/><property name="isReachable" type="b" access="read"/>
+  <property name="isPairRequested" type="b" access="read"/><property name="isPairRequestedByPeer" type="b" access="read"/>
+  <property name="verificationKey" type="s" access="read"/>
+  <method name="requestPairing"/><method name="acceptPairing"/><method name="cancelPairing"/><method name="unpair"/>
+</interface></node>"""
+BATTERY_XML = """<node><interface name="org.kde.kdeconnect.device.battery">
+  <property name="charge" type="i" access="read"/><property name="isCharging" type="b" access="read"/>
+</interface></node>"""
+NETWORK_XML = """<node><interface name="org.kde.kdeconnect.device.connectivity_report">
+  <property name="cellularNetworkType" type="s" access="read"/>
+</interface></node>"""
+SFTP_XML = """<node><interface name="org.kde.kdeconnect.device.sftp">
+  <method name="isMounted"><arg type="b" direction="out"/></method>
+  <method name="mountPoint"><arg type="s" direction="out"/></method>
+  <method name="mountAndWait"><arg type="b" direction="out"/></method>
   <method name="unmount"/>
-</interface></node>'''
-_KC_SHARE_XML = '''
-<node><interface name="org.kde.kdeconnect.device.share">
-  <method name="shareUrl"><arg name="url" type="s" direction="in"/></method>
-</interface></node>'''
+</interface></node>"""
+SHARE_XML = """<node><interface name="org.kde.kdeconnect.device.share">
+  <method name="shareUrls"><arg name="urls" type="as" direction="in"/></method>
+</interface></node>"""
+DAEMON_XML = """<node><interface name="org.kde.kdeconnect.daemon">
+  <method name="devices"><arg type="b" direction="in"/><arg type="b" direction="in"/><arg type="as" direction="out"/></method>
+  <method name="forceOnNetworkChange"/>
+</interface></node>"""
 
 
-class MockKDEConnectServer:
-    def __init__(self, bus, mount_dir: Path):
-        self.bus = bus
-        self.dev_id = 'pixel9_kde'
+class StandInKDEConnect:
+    """The parts of kdeconnectd that Continuity uses, on a connection and a thread of its own."""
+
+    def __init__(self, mount_dir: Path):
         self.mount_dir = str(mount_dir)
-        self.mounted = False
-        self._regs: list[int] = []
-        self._own_id = 0
-        daemon_info = Gio.DBusNodeInfo.new_for_xml(_KC_DAEMON_XML).interfaces[0]
-        props_info = Gio.DBusNodeInfo.new_for_xml(_PROPS_XML).interfaces[0]
-        sftp_info = Gio.DBusNodeInfo.new_for_xml(_KC_SFTP_XML).interfaces[0]
-        dpath = f'{C.KDECONNECT_DAEMON_PATH}/devices/{self.dev_id}'
-        self._regs.append(bus.register_object(C.KDECONNECT_DAEMON_PATH, daemon_info, self._on_daemon, None, None))
-        for path in (dpath, f'{dpath}/battery', f'{dpath}/connectivity_report'):
-            self._regs.append(bus.register_object(path, props_info, self._on_props, None, None))
-        self._regs.append(bus.register_object(f'{dpath}/sftp', sftp_info, self._on_sftp, None, None))
-        self.shared = []
-        share_info = Gio.DBusNodeInfo.new_for_xml(_KC_SHARE_XML).interfaces[0]
-        self._regs.append(bus.register_object(f'{dpath}/share', share_info, self._on_share, None, None))
-        self._own_id = Gio.bus_own_name_on_connection(
-            bus, C.KDECONNECT_BUS_NAME, Gio.BusNameOwnerFlags.REPLACE, None, None
-        )
+        self.phones: dict[str, dict] = {}
+        self.calls: list[tuple] = []
+        self.loop = None
+        ready = threading.Event()
+        self.thread = threading.Thread(target=self._run, args=(ready,), daemon=True)
+        self.thread.start()
+        assert ready.wait(10)
 
-    def _on_daemon(self, _c, _s, _p, _i, method, _params, inv):
-        if method == 'devices':
-            inv.return_value(GLib.Variant('(as)', ([self.dev_id],)))
+    def _run(self, ready):
+        context = GLib.MainContext.new()
+        context.push_thread_default()
+        self.bus = Gio.DBusConnection.new_for_address_sync(
+            os.environ['DBUS_SESSION_BUS_ADDRESS'],
+            Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION, None, None)
+        self._serve(C.KDECONNECT_DAEMON_PATH, DAEMON_XML, self._daemon)
+        self._name('RequestName', GLib.Variant('(su)', (C.KDECONNECT_BUS_NAME, 0)))
+        self.loop = GLib.MainLoop.new(context, False)
+        ready.set()
+        self.loop.run()
+        context.pop_thread_default()
 
-    def _on_props(self, _c, _s, path, _i, method, params, inv):
-        if method != 'Get':
-            inv.return_dbus_error('org.freedesktop.DBus.Error.InvalidArgs', 'Unsupported')
-            return
-        iface, prop = params.unpack()
-        table = {
-            (C.KDECONNECT_DEVICE_IFACE, 'name'): GLib.Variant('s', 'Pixel 9'),
-            (C.KDECONNECT_DEVICE_IFACE, 'type'): GLib.Variant('s', 'phone'),
-            (C.KDECONNECT_DEVICE_IFACE, 'isPaired'): GLib.Variant('b', True),
-            (C.KDECONNECT_DEVICE_IFACE, 'isReachable'): GLib.Variant('b', True),
-            (C.KDECONNECT_BATTERY_IFACE, 'charge'): GLib.Variant('i', 84),
-            (C.KDECONNECT_BATTERY_IFACE, 'isCharging'): GLib.Variant('b', False),
-            (C.KDECONNECT_CONN_IFACE, 'cellularNetworkType'): GLib.Variant('s', '5G'),
-            (C.KDECONNECT_CONN_IFACE, 'cellularNetworkStrength'): GLib.Variant('i', 4),
-        }
-        val = table.get((iface, prop))
-        if val is None:
-            inv.return_dbus_error('org.freedesktop.DBus.Error.InvalidArgs', f'Unknown {iface}.{prop}')
-            return
-        inv.return_value(GLib.Variant('(v)', (val,)))
+    def _name(self, method, params):
+        self.bus.call_sync('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus', method, params,
+                           None, Gio.DBusCallFlags.NONE, 2000, None)
 
-    def _on_share(self, _c, _s, _p, _i, _method, params, inv):
-        self.shared.append(params.unpack()[0])
-        inv.return_value(None)
+    def _serve(self, path, xml, method=None, get=None):
+        return self.bus.register_object(path, Gio.DBusNodeInfo.new_for_xml(xml).interfaces[0], method, get, None)
 
-    def _on_sftp(self, _c, _s, _p, _i, method, _params, inv):
-        if method == 'isMounted':
-            inv.return_value(GLib.Variant('(b)', (self.mounted,)))
-        elif method == 'mountPoint':
-            inv.return_value(GLib.Variant('(s)', (self.mount_dir if self.mounted else '',)))
-        elif method == 'mount':
-            self.mounted = True
-            inv.return_value(None)
-        elif method == 'unmount':
-            self.mounted = False
-            inv.return_value(None)
+    def on_thread(self, job):
+        """Objects belong to the thread that registered them."""
+        done = threading.Event()
+        def work(*_):
+            job()
+            done.set()
+            return False
+        source = GLib.idle_source_new()
+        source.set_callback(work)
+        source.attach(self.loop.get_context())
+        assert done.wait(5)
+
+    def add(self, dev_id, **about):
+        phone = {'name': 'Pixel 9', 'type': 'phone', 'isPaired': False, 'isReachable': True, 'isPairRequested': False,
+                 'isPairRequestedByPeer': False, 'verificationKey': 'OLDCODE1', 'charge': 84, 'isCharging': False,
+                 'cellularNetworkType': '5G', 'mounted': False, 'answers': True, 'mounts': True, **about}
+        self.phones[dev_id] = phone
+        path = f'{C.KDECONNECT_DAEMON_PATH}/devices/{dev_id}'
+
+        def get(_c, _s, _p, _i, prop):
+            kind = 'i' if prop == 'charge' else 'b' if prop.startswith('is') else 's'
+            return GLib.Variant(kind, phone[prop])
+
+        def called(_c, _s, _p, _i, method, params, inv):
+            self.calls.append((dev_id, method, *params.unpack()))
+            if not phone['answers']:
+                inv.return_dbus_error('org.kde.kdeconnect.Error', 'No link')
+                return
+            answer = None
+            if method == 'requestPairing':
+                phone.update(isPairRequested=True, verificationKey='7F3A91C2')
+            elif method == 'acceptPairing':
+                phone.update(isPaired=True, isPairRequestedByPeer=False)
+            elif method == 'cancelPairing':
+                phone.update(isPairRequested=False, isPairRequestedByPeer=False)
+            elif method == 'unpair':
+                phone.update(isPaired=False)
+            elif method == 'isMounted':
+                answer = GLib.Variant('(b)', (phone['mounted'],))
+            elif method == 'mountPoint':
+                answer = GLib.Variant('(s)', (self.mount_dir,))
+            elif method == 'mountAndWait':
+                phone['mounted'] = phone['mounts']
+                answer = GLib.Variant('(b)', (phone['mounts'],))
+            elif method == 'unmount':
+                phone['mounted'] = False
+            inv.return_value(answer)
+
+        def serve():
+            self._serve(path, DEVICE_XML, called, get)
+            self._serve(path + '/battery', BATTERY_XML, None, get)
+            self._serve(path + '/connectivity_report', NETWORK_XML, None, get)
+            self._serve(path + '/sftp', SFTP_XML, called)
+            self._serve(path + '/share', SHARE_XML, called)
+        self.on_thread(serve)
+        self.news()
+
+    def _daemon(self, _c, _s, _p, _i, method, _params, inv):
+        self.calls.append(('daemon', method))
+        inv.return_value(GLib.Variant('(as)', (list(self.phones),)) if method == 'devices' else None)
+
+    def change(self, dev_id, **about):
+        self.phones[dev_id].update(about)
+        self.news()
+
+    def news(self):
+        self.bus.emit_signal(None, C.KDECONNECT_DAEMON_PATH, C.KDECONNECT_DAEMON_IFACE, 'deviceListChanged', None)
+
+    def sent_a_file(self, dev_id, url):
+        self.bus.emit_signal(None, f'{C.KDECONNECT_DAEMON_PATH}/devices/{dev_id}/share', C.KDECONNECT_SHARE_IFACE,
+                             'shareReceived', GLib.Variant('(s)', (url,)))
 
     def stop(self):
-        if self._own_id:
-            Gio.bus_unown_name(self._own_id)
-            self._own_id = 0
-        for rid in self._regs:
-            self.bus.unregister_object(rid)
-        self._regs.clear()
-
-
-class _FakeClock:
-    def __init__(self, start: float = 1_000_000.0):
-        self.t = float(start)
-
-    def __call__(self) -> float:
-        return self.t
-
-    def advance(self, seconds: float) -> None:
-        self.t += float(seconds)
-
-
-class _FakeActivities:
-    _is_activities_controller = True
-
-    def __init__(self):
-        self._native_items = {}
-        self._seq = 0
-        self.events = []
-
-    def _next_seq(self):
-        self._seq += 1
-        return self._seq
-
-    def _emit_changed(self):
-        self.events.append(dict(self._native_items))
+        self.loop.quit()
+        self.thread.join(5)
+        self.bus.close_sync(None)
 
 
 class _FakeNotifications:
@@ -182,322 +180,238 @@ class _FakeNotifications:
 
 class _FakeDesktop:
     def __init__(self):
-        self.activities = _FakeActivities()
         self.notifications = _FakeNotifications()
-        self.launched = []
         self.launched_with_args = []
         self.assistant = None
         self.capture = None
 
     def open(self, name, args=None):
-        self.launched.append(name)
         self.launched_with_args.append((name, list(args or ())))
 
 
 class ContinuityUnitTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix='lumen-cont-test-')
+        self.addCleanup(self.tmp.cleanup)
         self.base = Path(self.tmp.name)
-        self.mono = _FakeClock(5000.0)
-        self.wall = _FakeClock(1_766_300_000.0)
-        self.desktop_a = _FakeDesktop()
-        self.desktop_b = _FakeDesktop()
-        self.a = C.ContinuityService(
-            desktop=self.desktop_a,
-            device_id='laptop-z16',
-            device_name='Lumen Z16',
-            runtime_dir=self.base / 'rt-a',
-            downloads_dir=self.base / 'dl-a',
-            clock=self.mono,
-            wall_clock=self.wall,
-            enable_kdeconnect=False,
-            enable_control_socket=False,
-            enable_peer_socket=True,
-        )
-        self.b = C.ContinuityService(
-            desktop=self.desktop_b,
-            device_id='pixel-9',
-            device_name='Pixel 9',
-            runtime_dir=self.base / 'rt-b',
-            downloads_dir=self.base / 'dl-b',
-            clock=self.mono,
-            wall_clock=self.wall,
-            enable_kdeconnect=False,
-            enable_control_socket=False,
-            enable_peer_socket=True,
-        )
+        self.downloads = self.base / 'Downloads'
+        self.downloads.mkdir()
+        self.kde = self.svc = None
+        env = patch.dict(os.environ, HOME=str(self.base), XDG_CONFIG_HOME=str(self.base / 'config'),
+                         LUMEN_RUN=str(self.base / 'run'), LUMEN_CONTINUITY_TEST='')
+        env.start()
+        self.addCleanup(env.stop)
 
-    def tearDown(self):
-        self.a.shutdown()
-        self.b.shutdown()
-        self.tmp.cleanup()
+    def _kde(self):
+        self.kde = StandInKDEConnect(self.base / 'phone')
+        self.addCleanup(self.kde.stop)
+        return self.kde
 
-    def _pair_ab(self):
-        self.a.set_enabled(True)
-        self.b.set_enabled(True)
-        priv_a, pub_a = C.generate_dh_keypair()
-        priv_b, pub_b = C.generate_dh_keypair()
-        sec_a = C.compute_dh_secret(priv_a, pub_b)
-        sec_b = C.compute_dh_secret(priv_b, pub_a)
-        self.assertEqual(sec_a, sec_b)
-        req_a = self.a.begin_pairing('pixel-9', 'Pixel 9', shared_secret=sec_a, host='127.0.0.1', port=self.b.peer_port)
-        req_b = self.b.begin_pairing('laptop-z16', 'Lumen Z16', category='computer', shared_secret=sec_b, host='127.0.0.1', port=self.a.peer_port)
-        self.assertEqual(req_a['displayCode'], req_b['displayCode'])
-        # Cancel rejects cleanly without pairing
-        self.assertFalse(self.a.reply_pairing(req_a['id'], False))
-        self.assertEqual(self.a.snapshot()['pairedDevices'], [])
-        # Re-initiate and confirm mutually -> paired!
-        req_a = self.a.begin_pairing('pixel-9', 'Pixel 9', shared_secret=sec_a, host='127.0.0.1', port=self.b.peer_port)
-        self.assertFalse(self.a.reply_pairing(req_a['id'], True, peer_confirmed=False))
-        req_a = self.a.begin_pairing('pixel-9', 'Pixel 9', shared_secret=sec_a, host='127.0.0.1', port=self.b.peer_port)
-        self.assertTrue(self.a.reply_pairing(req_a['id'], True, peer_confirmed=True))
-        self.assertTrue(self.b.reply_pairing(req_b['id'], True, peer_confirmed=True))
-        # Zero secrets leaked in snapshot or peers.json
-        raw_snap = json.dumps(self.a.snapshot())
-        self.assertNotIn(self.a._peer_keys['pixel-9'].hex(), raw_snap)
-        self.assertNotIn('channel_key', raw_snap)
-        # Ensure live test flag lets mounts/peers publish for unit checks
-        self.a._paired_peers['pixel-9'].update(battery=84, networkType='5G', hotspotAvailable=True)
+    def _service(self, *, enable=True):
+        self.desktop = _FakeDesktop()
+        self.asked = []
+        self.svc = C.ContinuityService(self.desktop, personal=True, runtime_dir=self.base / 'run/lumenstep-continuity',
+                                       downloads_dir=self.downloads, on_pairing=self.asked.append)
+        self.addCleanup(self.svc.shutdown)
+        if enable:
+            self.svc.set_enabled(True)
+        return self.svc
 
-    def test_nothing_is_called_done_that_was_not(self):
-        self._pair_ab()
-        photo, plan = self.base / 'Photo.jpg', self.base / 'Plan.txt'
+    def _until(self, condition, what='the change'):
+        context, end = GLib.MainContext.default(), time.monotonic() + 8
+        while not condition():
+            self.assertLess(time.monotonic(), end, f'{what} never came: {self.svc.snapshot()}')
+            context.iteration(False)
+            time.sleep(0.005)
+
+    def _paired(self, **about):
+        kde = self._kde()
+        kde.add('pixel', isPaired=True, **about)
+        svc = self._service()
+        self._until(lambda: svc.snapshot()['pairedDevices'], 'the phone')
+        return kde, svc
+
+    def test_a_phone_paired_in_kde_connect_is_paired_here_and_after_a_restart(self):
+        kde, svc = self._paired()
+        phone = svc.snapshot()['pairedDevices'][0]
+        self.assertEqual((phone['name'], phone['battery'], phone['networkType'], phone['online']), ('Pixel 9', 84, '5G', True))
+        kde.change('pixel', charge=20)
+        self._until(lambda: svc.snapshot()['pairedDevices'][0]['battery'] == 20, 'the battery')
+        kde.change('pixel', isReachable=False)
+        self._until(lambda: not svc.snapshot()['pairedDevices'][0]['online'], 'the phone leaving')
+        svc.shutdown()
+        again = self._service(enable=False)
+        self.assertTrue(again.enabled)
+        self._until(lambda: again.snapshot()['pairedDevices'], 'the phone after a restart')
+
+    def test_pairing_shows_the_code_kde_connect_gives_and_waits_for_the_phone(self):
+        kde = self._kde()
+        kde.add('pixel')
+        kde.add('laptop', name='Another computer', type='laptop')
+        svc = self._service()
+        self._until(lambda: svc.snapshot()['nearbyDevices'], 'the phone')
+        self.assertEqual([d['id'] for d in svc.snapshot()['nearbyDevices']], ['pixel'])   # no computers
+        self.assertTrue(svc.pair_nearby_device('pixel'))
+        self.assertEqual(svc.snapshot()['nearbyDevices'][0]['code'], '')    # never one made up here
+        self._until(lambda: svc.snapshot()['nearbyDevices'][0]['code'], 'the code')
+        self.assertEqual(svc.snapshot()['nearbyDevices'][0]['code'], '7F3A91C2')
+        self.assertEqual(svc.snapshot()['pairedDevices'], [])
+        kde.change('pixel', isPaired=True, isPairRequested=False)
+        self._until(lambda: svc.snapshot()['pairedDevices'], 'the pairing')
+        self.assertEqual((svc.note, svc.error, svc.snapshot()['nearbyDevices']), ('Paired with Pixel 9.', '', []))
+        # Unpairing is KDE Connect's too.
+        svc.unpair_device('pixel')
+        self._until(lambda: svc.snapshot()['nearbyDevices'], 'the end of the pairing')
+        self.assertFalse(kde.phones['pixel']['isPaired'])
+        self.assertEqual((svc.note, svc.snapshot()['pairedDevices']), ('Unpaired Pixel 9.', []))
+
+    def test_a_phone_that_refuses_is_no_dead_end(self):
+        kde = self._kde()
+        kde.add('pixel')
+        svc = self._service()
+        self._until(lambda: svc.snapshot()['nearbyDevices'], 'the phone')
+        svc.pair_nearby_device('pixel')
+        self._until(lambda: svc.snapshot()['nearbyDevices'][0]['code'], 'the code')
+        kde.change('pixel', isPairRequested=False)      # refused, or no answer in time
+        self._until(lambda: svc.error, 'the refusal')
+        self.assertIn('choose Pair again', svc.error)
+        self.assertFalse(svc.snapshot()['nearbyDevices'][0]['waiting'])
+        # Canceled here, it is not a refusal.
+        svc.pair_nearby_device('pixel')
+        self._until(lambda: svc.snapshot()['nearbyDevices'][0]['code'], 'the code')
+        svc.cancel_pairing('pixel')
+        self._until(lambda: not kde.phones['pixel']['isPairRequested'], 'the cancel')
+        self.assertEqual(svc.error, '')
+        # KDE Connect could not reach it.
+        kde.phones['pixel']['answers'] = False
+        svc.pair_nearby_device('pixel')
+        self._until(lambda: svc.error, 'the failure')
+        self.assertIn('same network', svc.error)
+
+    def test_a_phone_that_asks_is_answered_in_the_sheet(self):
+        kde = self._kde()
+        kde.add('pixel', isPairRequestedByPeer=True, verificationKey='00FF00FF')
+        svc = self._service()
+        self._until(lambda: svc.snapshot()['pairingRequest'], 'the question')
+        first = svc.snapshot()['pairingRequest']
+        self.assertEqual((first['deviceName'], first['displayCode']), ('Pixel 9', '00FF00FF'))
+        self.assertEqual(self.asked, [first])
+        svc.set_locked(True)
+        self.assertIsNone(svc.snapshot()['pairingRequest'])
+        self.assertFalse(svc.reply_pairing(first['id'], True))
+        svc.set_locked(False)
+        self.assertFalse(svc.reply_pairing(first['id'] + 1, True))
+        svc.reply_pairing(first['id'], False)
+        self._until(lambda: not kde.phones['pixel']['isPairRequestedByPeer'], 'the refusal')
+        self.assertFalse(kde.phones['pixel']['isPaired'])
+        kde.change('pixel', isPairRequestedByPeer=True, verificationKey='0A0A0A0A')
+        self._until(lambda: svc.snapshot()['pairingRequest'], 'the second question')
+        svc.reply_pairing(svc.snapshot()['pairingRequest']['id'], True)
+        self._until(lambda: svc.snapshot()['pairedDevices'], 'the pairing')
+
+    def test_without_kde_connect_it_says_so_and_notices_when_it_comes(self):
+        svc = self._service()
+        self._until(lambda: svc.snapshot()['service'], 'the answer')
+        self.assertEqual(svc.snapshot()['service'], 'missing')
+        kde = self._kde()
+        kde.add('pixel')
+        self._until(lambda: svc.snapshot()['nearbyDevices'], 'the phone')
+        self.assertEqual(svc.snapshot()['service'], 'running')
+        svc.set_scanning(True)
+        self._until(lambda: ('daemon', 'forceOnNetworkChange') in kde.calls, 'the search')
+        # Turned off, it asks nothing and knows nothing.
+        svc.set_enabled(False)
+        self.assertEqual((svc.snapshot()['nearbyDevices'], svc.snapshot()['service']), ([], ''))
+
+    def test_files_go_through_kde_connect_and_a_failure_is_said(self):
+        kde, svc = self._paired()
+        photo, plan = self.base / 'My photo.jpg', self.base / 'Plan.txt'
         photo.write_bytes(b'x')
         plan.write_text('y')
-        notices = self.desktop_a.notifications.notices
-        # The other device answered.
-        self.assertEqual(len(self.a.send_files_to_peer('pixel-9', [str(photo), str(plan)])['files']), 2)
-        self.assertEqual((self.a.error, notices), ('', {}))
-        # It is gone. One try is enough to know.
-        with patch('continuity.send_envelope_tcp', side_effect=ConnectionRefusedError) as tried, \
-                self.assertRaisesRegex(ValueError, 'Couldn’t send 2 files to Pixel 9'):
-            self.a.send_files_to_peer('pixel-9', [str(photo), str(plan)])
-        self.assertEqual(tried.call_count, 1)
-        self.assertIn('same network', notices.pop('continuity-failed')['body'])
-        self.assertNotIn('Sen', self.a.note)
-        # A refusal is no success either.
-        with patch('continuity.send_envelope_tcp', return_value={'ok': False}), self.assertRaises(ValueError):
-            self.a.send_files_to_peer('pixel-9', [str(photo)])
+        notices = self.desktop.notifications.notices
+        svc.send_files_to_peer('pixel', [str(photo), str(plan), str(self.base)])
+        self.assertEqual(kde.calls[-1], ('pixel', 'shareUrls', [photo.as_uri(), plan.as_uri()]))
+        self.assertEqual((svc.note, svc.error, notices), ('Sending 2 files to Pixel 9.', '', {}))
+        kde.phones['pixel']['answers'] = False
+        with self.assertRaisesRegex(ValueError, 'Couldn’t send My photo.jpg to Pixel 9'):
+            svc.send_files_to_peer('pixel', [str(photo)])
+        self.assertIn('same network', notices['continuity-failed']['body'])
+        with self.assertRaisesRegex(ValueError, 'no longer paired'):
+            svc.send_files_to_peer('gone', [str(photo)])
+        with self.assertRaisesRegex(ValueError, 'Folders'):
+            svc.send_files_to_peer('pixel', [str(self.base)])
 
-        self.a.personal = True
-        self.assertFalse(self.a.toggle_phone_hotspot('pixel-9', True))
-        self.assertFalse(self.a.phone_hotspot()['connected'])
-        self.assertIn('Wi-Fi', notices.pop('continuity-failed')['summary'])
-        self.assertFalse(self.a.set_storage_mounted('pixel-9', True))
-        self.assertFalse(self.a._paired_peers['pixel-9'].get('storageMounted'))
-        self.assertIn('Couldn’t open the files', notices['continuity-failed']['summary'])
-        self.a.personal = False
+    def test_files_app_can_name_thousands_of_files(self):
+        kde, svc = self._paired()
+        photo = self.base / 'Photo.jpg'
+        photo.write_bytes(b'x')
+        request = json.dumps({'action': 'send_files', 'peer_id': 'pixel', 'paths': [str(photo)] * 4000}).encode() + b'\n'
+        self.assertGreater(len(request), 100_000)
+        reply = []
+        def ask():
+            with socket.socket(socket.AF_UNIX) as files:
+                files.connect(str(self.base / 'run/lumenstep-continuity/control.sock'))
+                files.sendall(request)
+                reply.append(json.loads(files.recv(4096)))
+        threading.Thread(target=ask, daemon=True).start()
+        self._until(lambda: reply, 'the reply')
+        self.assertEqual(reply, [{'ok': True, 'sent': 4000}])
 
-    def test_mutual_pairing_tcp_handoff_and_security_contract(self):
-        # Default state is off & hidden
-        self.assertFalse(self.a.enabled)
-        self.assertEqual(self.a.visibility, 'hidden')
+    def test_the_files_on_a_phone_open_and_close(self):
+        kde, svc = self._paired()
+        (self.base / 'phone').mkdir()
+        mounts = self.base / 'run/lumenstep-continuity/mounts.json'
+        self.assertTrue(svc.set_storage_mounted('pixel', True))
+        self.assertTrue(svc.snapshot()['pairedDevices'][0]['storageBusy'])
+        self.assertFalse(svc.set_storage_mounted('pixel', True))    # one at a time
+        self._until(lambda: svc.snapshot()['pairedDevices'][0]['storageMounted'], 'the files')
+        self.assertEqual(json.loads(mounts.read_text()), {'Pixel 9': str(self.base / 'phone')})
+        svc.set_storage_mounted('pixel', False)
+        self._until(lambda: not svc.snapshot()['pairedDevices'][0]['storageMounted'], 'the end')
+        self.assertEqual(json.loads(mounts.read_text()), {})
+        kde.phones['pixel']['mounts'] = False
+        svc.set_storage_mounted('pixel', True)
+        self._until(lambda: svc.error, 'the failure')
+        self.assertIn('Couldn’t open the files on Pixel 9', svc.error)
+        self.assertFalse(svc.snapshot()['pairedDevices'][0]['storageMounted'])
 
-        self._pair_ab()
+    def test_the_desktop_never_waits_for_a_phone(self):
+        kde, svc = self._paired()
+        slow = threading.Event()
+        with patch.object(svc._kdeconnect, 'read', side_effect=lambda: (slow.wait(5), ('running', {}))[1]), \
+                patch.object(svc._kdeconnect, 'mount', side_effect=lambda _i: (slow.wait(5), '')[1]):
+            started = time.monotonic()
+            svc.refresh()
+            svc.set_storage_mounted('pixel', True)
+            svc.snapshot()
+            self.assertLess(time.monotonic() - started, 0.25)
+            slow.set()
+            self._until(lambda: not svc.snapshot()['pairedDevices'], 'the slow answer')
 
-        # Send encrypted handoff over loopback TCP from Pixel 9 -> Lumen Z16 (unpinned Reader!)
-        env = self.b.create_handoff_envelope(
-            'laptop-z16',
-            app_id='LumenReader',
-            resource_ref='feed:north-shore-issue-42',
-            revision='rev-10',
-            title='Field Guide to Coastal Fog',
-            typed_anchor={'kind': 'paragraph', 'id': 'p-14'},
-            offer_id='offer-reader-1',
-            fallback_url='https://example.org/articles/north-shore-42',
-        )
-        ack = C.send_envelope_tcp('127.0.0.1', self.a.peer_port, env)
-        self.assertTrue(ack['ok'], ack)
+    def test_a_received_file_is_offered_only_when_it_is_the_phones(self):
+        kde, svc = self._paired()
+        photo = self.downloads / 'Trail #2 50%.png'
+        photo.write_bytes(self._minimal_png())
+        outside = self.base / 'secret.txt'
+        outside.write_text('x')
+        (self.downloads / 'link.txt').symlink_to(outside)
+        for url in ('https://example.com/a.png', outside.as_uri(), (self.downloads / 'link.txt').as_uri(),
+                    f'file://elsewhere{photo}', 'file:///nowhere/a.png'):
+            svc.receive_file('pixel', url)
+        svc.receive_file('stranger', photo.as_uri())
+        self.assertIsNone(svc.snapshot()['latestDrop'])
+        kde.sent_a_file('pixel', photo.as_uri())
+        self._until(lambda: svc.snapshot()['latestDrop'], 'the file')
+        drop = svc.snapshot()['latestDrop']
+        self.assertEqual((drop['filename'], drop['source_name']), (photo.name, 'Pixel 9'))
+        self.assertEqual(self.desktop.notifications.notices[f'continuity-saved-{drop["offer_id"]}']['summary'], f'Received {photo.name}')
 
-        # Dock handoff map surfaces unpinned org.lumenstep.reader.desktop
-        ho_map = self.a.dock_handoff_map()
-        self.assertIn('org.lumenstep.reader.desktop', ho_map)
-        self.assertEqual(ho_map['org.lumenstep.reader.desktop'][0]['source_name'], 'Pixel 9')
-
-        # Screen lock redacts/suppresses handoff offers
-        self.a.set_locked(True)
-        self.assertEqual(self.a.dock_handoff_map(), {})
-        self.assertEqual(self.a.snapshot()['pendingHandoffs'], [])
-        self.a.set_locked(False)
-        self.assertIn('org.lumenstep.reader.desktop', self.a.dock_handoff_map())
-
-        # Sharing privacy keeps slot reachable but redacts document title
-        self.a.set_sharing_privacy(True)
-        self.assertEqual(self.a.dock_handoff_map()['org.lumenstep.reader.desktop'][0]['title'], '')
-        self.a.set_sharing_privacy(False)
-        self.assertEqual(self.a.dock_handoff_map()['org.lumenstep.reader.desktop'][0]['title'], 'Field Guide to Coastal Fog')
-
-        # Tampered HMAC rejected
-        tampered = dict(env)
-        tampered['mac'] = 'A' * len(env['mac'])
-        with self.assertRaises(ValueError):
-            self.a.receive_handoff_envelope(tampered)
-
-        # Wrong recipient rejected
-        wrong_env = C.seal_envelope(
-            self.b._peer_keys['laptop-z16'],
-            source_id='pixel-9', dest_id='some-other-laptop',
-            msg_type='handoff',
-            payload={
-                'version': 1, 'offer_id': 'offer-wrong', 'source_id': 'pixel-9',
-                'dest_id': 'some-other-laptop', 'app_id': 'LumenReader',
-                'resource_ref': 'feed:x', 'revision': '1',
-                'typed_anchor': {'kind': 'paragraph', 'id': 'p-1'},
-                'issued_at': self.wall(), 'expires_at': self.wall() + 300,
-            },
-        )
-        with self.assertRaises(ValueError):
-            self.a.receive_handoff_envelope(wrong_env)
-
-        # Forbidden credentials / local paths rejected
-        for bad_payload in (
-            {'password': 'secret'},
-            {'title': 'Bearer abcdef123'},
-            {'resource_ref': '/home/nick/private.md'},
-            {'fallback_url': 'javascript:alert(1)'},
-            {'fallback_url': 'https://example.org/doc?access_token=xyz'},
-        ):
-            base = {
-                'version': 1, 'offer_id': f'bad-{abs(hash(str(bad_payload)))}', 'source_id': 'pixel-9',
-                'dest_id': 'laptop-z16', 'app_id': 'LumenReader',
-                'resource_ref': 'feed:safe', 'revision': '1',
-                'typed_anchor': {'kind': 'paragraph', 'id': 'p-1'},
-                'issued_at': self.wall(), 'expires_at': self.wall() + 300,
-            }
-            base.update(bad_payload)
-            with self.assertRaises(ValueError):
-                self.a.receive_handoff_offer(base)
-
-        # Accept paragraph offer -> launches Reader & consumes offer; duplicate replay rejected!
-        res = self.a.accept_handoff('offer-reader-1')
-        self.assertEqual(res['status'], 'resumed')
-        self.assertIn('Reader', self.desktop_a.launched)
-        with self.assertRaises(ValueError):
-            self.a.accept_handoff('offer-reader-1')
-        with self.assertRaises(ValueError):
-            self.a.receive_handoff_envelope(env)
-
-        # Video timestamp anchor enforces paused=True; dirty -> open_beside; stale -> open_from_start; missing app -> browser_fallback
-        video_env = self.b.create_handoff_envelope(
-            'laptop-z16', app_id='LumenWatch', resource_ref='video:doc-7', revision='v2',
-            typed_anchor={'kind': 'timestamp', 'seconds': 142.5, 'paused': False},
-            offer_id='offer-vid-1', fallback_url='https://example.org/watch/7',
-        )
-        self.a.receive_handoff_envelope(video_env)
-        vres = self.a.accept_handoff('offer-vid-1')
-        self.assertEqual(vres['status'], 'resumed')
-        self.assertTrue(vres['typed_anchor']['paused'])
-
-        for idx, kwargs, expected in (
-            (2, {'local_dirty': True}, 'open_beside'),
-            (3, {'current_revision': 'v9', 'anchor_resolvable': False}, 'open_from_start'),
-            (4, {'installed_apps': set()}, 'browser_fallback'),
-        ):
-            e = self.b.create_handoff_envelope(
-                'laptop-z16', app_id='LumenEditor', resource_ref=f'doc:{idx}', revision='v1',
-                typed_anchor={'kind': 'paragraph', 'id': 'p-3'},
-                offer_id=f'offer-ed-{idx}', fallback_url='https://example.org/doc',
-            )
-            self.a.receive_handoff_envelope(e)
-            r = self.a.accept_handoff(f'offer-ed-{idx}', **kwargs)
-            self.assertEqual(r['status'], expected)
-
-        # Advance test clock past 5-minute TTL -> offer expires automatically
-        exp_env = self.b.create_handoff_envelope(
-            'laptop-z16', app_id='LumenReader', resource_ref='feed:exp', revision='1',
-            typed_anchor={'kind': 'paragraph', 'id': 'p-2'}, offer_id='offer-exp',
-        )
-        self.a.receive_handoff_envelope(exp_env)
-        self.wall.advance(301.0)
-        self.assertEqual(self.a.dock_handoff_map(), {})
-        with self.assertRaises(ValueError):
-            self.a.accept_handoff('offer-exp')
-
-    def test_everyone_visibility_ten_minute_auto_revert(self):
-        self._pair_ab()
-        self.a.set_visibility('everyone')
-        self.assertEqual(self.a.visibility, 'everyone')
-        self.assertEqual(self.a.visibility_remaining_seconds(), 600)
-        self.assertEqual(self.a.snapshot()['visibilityCountdown'], '10:00')
-
-        self.mono.advance(125.0)
-        self.assertEqual(self.a.visibility_remaining_seconds(), 475)
-        self.assertEqual(self.a.snapshot()['visibilityCountdown'], '07:55')
-
-        # Unpaired drop is accepted into review while Everyone is active
-        d = self.a.offer_incoming_drop(source_id='stranger-1', source_name='Guest Phone', filename='note.txt', size=10)
-        self.assertEqual(d['filename'], 'note.txt')
-
-        # At 600s it auto-reverts to paired!
-        self.mono.advance(476.0)
-        self.a.check_timers()
-        self.assertEqual(self.a.visibility, 'paired')
-        self.assertEqual(self.a.visibility_remaining_seconds(), 0)
-        with self.assertRaises(ValueError):
-            self.a.offer_incoming_drop(source_id='stranger-2', source_name='Guest 2', filename='nope.txt', size=5)
-
-        # Locking also immediately reverts Everyone -> paired (or hidden if unpaired)
-        self.a.set_visibility('everyone')
-        self.a.set_locked(True)
-        self.assertEqual(self.a.visibility, 'paired')
-
-    def test_local_peer_drop_keep_both_traversal_and_unpair_cancel(self):
-        self._pair_ab()
-        dl = self.base / 'dl-a'
-        dl.mkdir(parents=True, exist_ok=True)
-        existing = dl / 'Photo.jpg'
-        existing.write_bytes(b'ORIGINAL')
-
-        # Path traversal MUST be rejected explicitly
-        for bad in ('../../etc/passwd', '../secret', 'sub/file.jpg', 'sub\\file.jpg', '..', '.', '.hidden', 'a\x00b'):
-            with self.assertRaises(ValueError):
-                self.a.offer_incoming_drop(source_id='pixel-9', source_name='Pixel 9', filename=bad, size=4)
-
-        # Decline leaves ~/Downloads untouched and clears Needs attention hazard
-        decl = self.a.offer_incoming_drop(source_id='pixel-9', source_name='Pixel 9', filename='Skip.png', size=4, offer_id='drop-decline')
-        self.assertIn('continuity-drop-drop-decline', self.desktop_a.notifications.hazards)
-        self.assertTrue(self.a.decline_drop(decl['offer_id']))
-        self.assertNotIn('continuity-drop-drop-decline', self.desktop_a.notifications.hazards)
-        self.assertFalse((dl / 'Skip.png').exists())
-
-        # Accept collision -> Keep Both preserves original Photo.jpg and creates Photo (2).jpg
-        acc = self.a.offer_incoming_drop(source_id='pixel-9', source_name='Pixel 9', filename='Photo.jpg', size=10, offer_id='drop-keep')
-        tx = self.a.accept_drop(acc['offer_id'])
-        self.assertIn('continuity:drop-drop-keep', self.desktop_a.activities._native_items)
-        prog = self.a.advance_transfer_chunk(acc['offer_id'], b'1234')
-        self.assertEqual(prog['percent'], 40)
-        act_item = self.desktop_a.activities._native_items['continuity:drop-drop-keep']
-        self.assertEqual(act_item.completed, 4)
-        self.assertEqual(act_item.total, 10)
-        self.a.advance_transfer_chunk(acc['offer_id'], b'567890')
-        saved = self.a.finalize_transfer(acc['offer_id'])
-        self.assertEqual(saved['filename'], 'Photo (2).jpg')
-        self.assertEqual(existing.read_bytes(), b'ORIGINAL')
-        self.assertEqual((dl / 'Photo (2).jpg').read_bytes(), b'1234567890')
-        self.assertNotIn('continuity:drop-drop-keep', self.desktop_a.activities._native_items)
-
-        # Mid-transfer Unpair cancels transfer, deletes .part, revokes handoff, unmounts storage & clears hotspot!
-        mount_dir = self.base / 'pixel-mount'
-        self.a.set_storage_mounted('pixel-9', True, mount_path=mount_dir)
-        self.assertTrue(self.a.toggle_phone_hotspot('pixel-9', True))
-        self.assertTrue(self.a.phone_hotspot()['connected'])
-
-        ho = self.b.create_handoff_envelope(
-            'laptop-z16', app_id='LumenReader', resource_ref='feed:revoke', revision='1',
-            typed_anchor={'kind': 'paragraph', 'id': 'p-1'}, offer_id='offer-revoke',
-        )
-        self.a.receive_handoff_envelope(ho)
-        mid = self.a.offer_incoming_drop(source_id='pixel-9', source_name='Pixel 9', filename='Large.bin', size=100, offer_id='drop-mid')
-        self.a.accept_drop(mid['offer_id'])
-        self.a.advance_transfer_chunk('drop-mid', b'x' * 30)
-        stage_file = dl / '.lumen-drop-drop-mid.part'
-        self.assertTrue(stage_file.exists())
-
-        self.assertTrue(self.a.unpair_device('pixel-9'))
-        self.assertFalse(stage_file.exists())
-        self.assertEqual(self.a.dock_handoff_map(), {})
-        self.assertIsNone(self.a.phone_hotspot())
-        self.assertNotIn('continuity:drop-drop-mid', self.desktop_a.activities._native_items)
+    def test_the_hotspot_says_what_to_do_on_the_phone(self):
+        _kde, svc = self._paired()
+        self.assertEqual(svc.phone_hotspot()['name'], 'Pixel 9')
+        self.assertFalse(svc.toggle_phone_hotspot('pixel', True))
+        self.assertFalse(svc.phone_hotspot()['connected'])
+        self.assertIn('Wi-Fi', self.desktop.notifications.notices['continuity-failed']['summary'])
 
     @staticmethod
     def _minimal_png(width: int = 320, height: int = 180) -> bytes:
@@ -578,16 +492,17 @@ class ContinuityUnitTests(unittest.TestCase):
     def test_run_drop_intake_action_assistant_ocr_whisper_and_security(self):
         from assistant_broker import AssistantBroker
 
-        self._pair_ab()
+        self._service()
+        self.svc._paired_peers['pixel'] = {'id': 'pixel', 'name': 'Pixel 9', 'online': True}
         orig_env = os.environ.copy()
-        os.environ['HOME'] = str(self.base / 'home-a')
-        os.environ['LUMEN_RUN'] = str(self.base / 'rt-a')
-        os.environ['XDG_RUNTIME_DIR'] = str(self.base / 'rt-a')
+        os.environ['HOME'] = str(self.base / 'home')
+        os.environ['LUMEN_RUN'] = str(self.base / 'run')
+        os.environ['XDG_RUNTIME_DIR'] = str(self.base / 'run')
         os.environ['LUMEN_CONTINUITY_TEST'] = '1'
         os.environ['LUMEN_ASSISTANT_TEST'] = '1'
-        (self.base / 'home-a').mkdir(parents=True, exist_ok=True)
-        (self.base / 'rt-a').mkdir(parents=True, exist_ok=True)
-        (self.base / 'rt-a' / 'lumen-continuity-test.json').write_text(
+        (self.base / 'home').mkdir(parents=True, exist_ok=True)
+        (self.base / 'run').mkdir(parents=True, exist_ok=True)
+        (self.base / 'run' / 'lumen-continuity-test.json').write_text(
             json.dumps({
                 'transcripts': {
                     'Standup.m4a': 'Ship the external MCP hub and Continuity phone intake.',
@@ -597,15 +512,15 @@ class ContinuityUnitTests(unittest.TestCase):
         )
 
         broker = AssistantBroker(
-            self.desktop_a,
-            runtime_dir=self.base / 'rt-a',
-            out_dir=self.base / 'rt-a',
-            pref_path=self.base / 'home-a/.config/lumenstep-assistant.json',
-            threads_path=self.base / 'home-a/.local/share/lumenstep/assistant/threads.json',
-            home_dir=self.base / 'home-a',
+            self.desktop,
+            runtime_dir=self.base / 'run',
+            out_dir=self.base / 'run',
+            pref_path=self.base / 'home/.config/lumenstep-assistant.json',
+            threads_path=self.base / 'home/.local/share/lumenstep/assistant/threads.json',
+            home_dir=self.base / 'home',
             personal=True,
         )
-        self.desktop_a.assistant = broker
+        self.desktop.assistant = broker
 
         class _FakeCapture:
             def __init__(self):
@@ -616,20 +531,22 @@ class ContinuityUnitTests(unittest.TestCase):
                 return {'text': 'OCR SAMPLE', 'codes': [], 'summary': 'Recognized 2 words'}
 
         fake_cap = _FakeCapture()
-        self.desktop_a.capture = fake_cap
+        self.desktop.capture = fake_cap
+
+        def arrive(name, data):
+            path = self.downloads / name
+            path.write_bytes(data)
+            self.svc.receive_file('pixel', path.as_uri())
+            return self.svc._completed_drops[-1]
 
         try:
             # 1. Image drop -> completion notice + stage_assistant (no auto-send!) + inspect_ocr + open_preview
             png_bytes = self._minimal_png(400, 240)
-            off_img = self.a.offer_incoming_drop(
-                source_id='pixel-9', source_name='Pixel 9',
-                filename='Whiteboard.png', size=len(png_bytes), offer_id='drop-img-1',
-            )
-            saved_img = self.a.accept_drop(off_img['offer_id'], payload_bytes=png_bytes)
+            saved_img = arrive('Whiteboard.png', png_bytes)
             self.assertEqual([a['action'] for a in saved_img['intake_actions']], ['stage_assistant', 'inspect_ocr', 'open_preview'])
-            self.assertEqual(self.a.snapshot()['latestDrop']['filename'], 'Whiteboard.png')
+            self.assertEqual(self.svc.snapshot()['latestDrop']['filename'], 'Whiteboard.png')
 
-            notice = self.desktop_a.notifications.notices.get('continuity-saved-drop-img-1')
+            notice = self.desktop.notifications.notices.get('continuity-saved-' + saved_img['offer_id'])
             self.assertIsNotNone(notice)
             self.assertEqual(notice['action'], 'Ask Assistant…')
             self.assertTrue(callable(notice['opens']))
@@ -644,144 +561,78 @@ class ContinuityUnitTests(unittest.TestCase):
             self.assertEqual(active_t['attachments'][0]['kind'], 'image')
             self.assertTrue(Path(active_t['attachments'][0]['image_path']).is_file())
 
-            ocr_res = self.a.run_drop_intake_action('drop-img-1', 'inspect_ocr')
+            ocr_res = self.svc.run_drop_intake_action(saved_img['offer_id'], 'inspect_ocr')
             self.assertTrue(ocr_res['ok'])
             self.assertEqual(len(fake_cap.inspected), 1)
             self.assertEqual(ocr_res['inspect']['text'], 'OCR SAMPLE')
 
-            prev_res = self.a.run_drop_intake_action('drop-img-1', 'open_preview')
+            prev_res = self.svc.run_drop_intake_action(saved_img['offer_id'], 'open_preview')
             self.assertEqual(prev_res['app'], 'Preview')
-            self.assertEqual(self.desktop_a.launched_with_args[-1][0], 'Preview')
+            self.assertEqual(self.desktop.launched_with_args[-1][0], 'Preview')
 
             # 2. Audio memo drop -> offline transcription to 0600 Markdown draft in LumenEditor + Play in Listen
             memo_bytes = b'\x00\x00\x00\x18ftypM4A \x00\x00\x00\x00'
-            self.a.offer_incoming_drop(
-                source_id='pixel-9', source_name='Pixel 9',
-                filename='Standup.m4a', size=len(memo_bytes), offer_id='drop-aud-1',
-            )
-            saved_aud = self.a.accept_drop('drop-aud-1', payload_bytes=memo_bytes)
+            saved_aud = arrive('Standup.m4a', memo_bytes)
             self.assertEqual([a['action'] for a in saved_aud['intake_actions']], ['transcribe_editor', 'open_listen'])
-            self.assertEqual(self.desktop_a.notifications.notices['continuity-saved-drop-aud-1']['action'], 'Transcribe to Editor')
+            self.assertEqual(self.desktop.notifications.notices['continuity-saved-' + saved_aud['offer_id']]['action'], 'Transcribe to Editor')
 
-            tr_res = self.a.run_drop_intake_action('drop-aud-1', 'transcribe_editor')
+            tr_res = self.svc.run_drop_intake_action(saved_aud['offer_id'], 'transcribe_editor')
             self.assertTrue(tr_res['ok'])
             draft_md = Path(tr_res['draft_path'])
             self.assertTrue(draft_md.is_file())
             self.assertEqual(draft_md.lstat().st_mode & 0o777, 0o600)
             md_text = draft_md.read_text(encoding='utf-8')
             self.assertIn('Ship the external MCP hub and Continuity phone intake.', md_text)
-            self.assertEqual(self.desktop_a.launched_with_args[-1], ('Editor', [str(draft_md)]))
+            self.assertEqual(self.desktop.launched_with_args[-1], ('Editor', [str(draft_md)]))
 
-            listen_res = self.a.run_drop_intake_action('drop-aud-1', 'open_listen')
+            listen_res = self.svc.run_drop_intake_action(saved_aud['offer_id'], 'open_listen')
             self.assertEqual(listen_res['app'], 'Listen')
 
             # 3. Document drop -> stage excerpt & folder in Assistant without auto-send + Open default
             md_payload = b'# Architecture Plan\nVerify Safe Mode invariants.\n'
-            self.a.offer_incoming_drop(
-                source_id='pixel-9', source_name='Pixel 9',
-                filename='Plan.md', size=len(md_payload), offer_id='drop-doc-1',
-            )
-            self.a.accept_drop('drop-doc-1', payload_bytes=md_payload)
-            doc_stage = self.a.run_drop_intake_action('drop-doc-1', 'stage_assistant')
+            plan = arrive('Plan.md', md_payload)['offer_id']
+            doc_stage = self.svc.run_drop_intake_action(plan, 'stage_assistant')
             self.assertTrue(doc_stage['ok'])
             self.assertEqual(broker.active_turn_count(), 0)
             doc_t = broker._find_thread_locked(doc_stage['thread_id'])
             self.assertEqual(doc_t['messages'], [])
-            self.assertIn(str((self.base / 'dl-a').resolve()), doc_t['attached_folders'])
+            self.assertIn(str((self.base / 'Downloads').resolve()), doc_t['attached_folders'])
             self.assertIn('Verify Safe Mode invariants.', doc_stage['attachment']['text'])
 
-            doc_open = self.a.run_drop_intake_action('drop-doc-1', 'open_default')
+            doc_open = self.svc.run_drop_intake_action(plan, 'open_default')
             self.assertEqual(doc_open['app'], 'Editor')
 
             # 4. Security guards: lock-screen rejection, symlink replacement rejection & missing-file rejection
-            self.a.set_locked(True)
-            self.assertIsNone(self.a.snapshot()['latestDrop'])
+            self.svc.set_locked(True)
+            self.assertIsNone(self.svc.snapshot()['latestDrop'])
             with self.assertRaisesRegex(ValueError, 'Unlock'):
-                self.a.run_drop_intake_action('drop-doc-1', 'open_default')
-            self.a.set_locked(False)
+                self.svc.run_drop_intake_action(plan, 'open_default')
+            self.svc.set_locked(False)
 
-            lock_flag = self.base / 'rt-a' / 'locked'
+            lock_flag = self.base / 'run' / 'locked'
             lock_flag.write_text('1\n', encoding='utf-8')
             with self.assertRaisesRegex(ValueError, 'Unlock'):
-                self.a.run_drop_intake_action('drop-doc-1', 'open_default')
+                self.svc.run_drop_intake_action(plan, 'open_default')
             lock_flag.unlink()
 
             # Replace saved file with a symlink -> snapshot redacts latestDrop & run_drop_intake_action rejects
-            plan_path = self.base / 'dl-a' / 'Plan.md'
+            plan_path = self.base / 'Downloads' / 'Plan.md'
             outside_secret = self.base / 'outside-secret.txt'
             outside_secret.write_text('top-secret', encoding='utf-8')
             plan_path.unlink()
             plan_path.symlink_to(outside_secret)
-            self.assertNotEqual((self.a.snapshot()['latestDrop'] or {}).get('offer_id'), 'drop-doc-1')
+            self.assertNotEqual((self.svc.snapshot()['latestDrop'] or {}).get('offer_id'), plan)
             with self.assertRaisesRegex(ValueError, 'symlink'):
-                self.a.run_drop_intake_action('drop-doc-1', 'open_default')
+                self.svc.run_drop_intake_action(plan, 'open_default')
 
             # Missing file -> rejected cleanly
             plan_path.unlink()
             with self.assertRaisesRegex(ValueError, 'no longer'):
-                self.a.run_drop_intake_action('drop-doc-1', 'open_default')
+                self.svc.run_drop_intake_action(plan, 'open_default')
         finally:
             broker.shutdown()
             os.environ.clear()
             os.environ.update(orig_env)
-
-    def test_kdeconnect_dbus_adapter(self):
-        if Gio is None:
-            self.skipTest('Gio unavailable')
-        import threading
-        bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
-        mount_dir = self.base / 'kde-sftp'
-        mount_dir.mkdir(parents=True, exist_ok=True)
-        mock_kc = MockKDEConnectServer(bus, mount_dir)
-        adapter = C.KDEConnectAdapter(bus=bus)
-        ctx = GLib.MainContext.default()
-
-        def call_on_thread(fn):
-            out = {}
-            done = threading.Event()
-            def worker():
-                try:
-                    out['value'] = fn()
-                except Exception as exc:
-                    out['error'] = exc
-                finally:
-                    done.set()
-            t = threading.Thread(target=worker, daemon=True)
-            t.start()
-            deadline = time.monotonic() + 5.0
-            while not done.is_set() and time.monotonic() < deadline:
-                while ctx.pending():
-                    ctx.iteration(False)
-                time.sleep(0.01)
-            t.join(timeout=1.0)
-            if 'error' in out:
-                raise out['error']
-            self.assertTrue(done.is_set(), 'D-Bus call timed out')
-            return out['value']
-
-        try:
-            # Pump until org.kde.kdeconnect bus name ownership settles.
-            for _ in range(30):
-                while ctx.pending():
-                    ctx.iteration(False)
-                devs = call_on_thread(adapter.refresh)
-                if 'pixel9_kde' in devs:
-                    break
-                time.sleep(0.02)
-            self.assertIn('pixel9_kde', devs)
-            p = devs['pixel9_kde']
-            self.assertEqual(p['name'], 'Pixel 9')
-            self.assertEqual(p['battery'], 84)
-            self.assertEqual(p['networkType'], '5G')
-            self.assertTrue(p['hotspotAvailable'])
-            self.assertEqual(call_on_thread(lambda: adapter.mount_sftp('pixel9_kde')), str(mount_dir))
-            self.assertTrue(call_on_thread(lambda: adapter.unmount_sftp('pixel9_kde')))
-            self.assertTrue(call_on_thread(lambda: adapter.share_file('pixel9_kde', Path('/tmp/My photo.jpg'))))
-            self.assertEqual(mock_kc.shared, ['file:///tmp/My%20photo.jpg'])
-            self.assertFalse(call_on_thread(lambda: adapter.share_file('another', Path('/tmp/My photo.jpg'))))
-        finally:
-            adapter.shutdown()
-            mock_kc.stop()
 
 
 # ---------------------------------------------------------------------------
@@ -791,16 +642,10 @@ class ContinuityUnitTests(unittest.TestCase):
 def _sample_continuity_state(**overrides):
     st = {
         'enabled': True,
-        'available': True,
+        'service': 'running',
         'isolated': False,
-        'visibility': 'everyone',
-        'visibilityIndex': 2,
-        'visibilityRemaining': 582,
-        'visibilityCountdown': '09:42',
         'scanning': False,
-        'busy': False,
         'locked': False,
-        'deviceName': 'Lumen Z16',
         'pairedDevices': [
             {
                 'id': 'pixel-9',
@@ -813,6 +658,7 @@ def _sample_continuity_state(**overrides):
                 'hotspotAvailable': True,
                 'hotspotConnected': False,
                 'storageMounted': True,
+                'storageBusy': False,
             },
         ],
         'nearbyDevices': [
@@ -821,25 +667,8 @@ def _sample_continuity_state(**overrides):
                 'name': 'Studio Tablet',
                 'category': 'phone',
                 'online': True,
-            },
-        ],
-        'pendingDrops': [
-            {
-                'offer_id': 'drop-ui-1',
-                'source_name': 'Pixel 9',
-                'filename': 'FieldPhoto.jpg',
-                'size': 2457600,
-                'sizeLabel': '2.3 MB',
-            },
-        ],
-        'activeTransfers': [],
-        'pendingHandoffs': [
-            {
-                'offer_id': 'ho-ui-1',
-                'source_name': 'Pixel 9',
-                'app_name': 'Reader',
-                'title': 'Coastal Fog',
-                'ttlLabel': '04:31',
+                'waiting': False,
+                'code': '',
             },
         ],
         'latestDrop': {
@@ -943,19 +772,20 @@ def _run_settings_ui(app: str, theme: str, out: str):
         d.messages(0.4)
         d.shot('settings-continuity-dark')
 
-        # 3. Ctrl+F search routes "quick share" & "hotspot" to Continuity
+        # 3. Search: a phone is here, and what is not offered is nowhere
         d.appearance('light')
-        d.key('ctrl+f')
-        d.type('quick share')
-        time.sleep(0.35)
-        assert Path(out, 'settings-page').read_text().strip() == 'Continuity'
-        d.key('Escape')
-        d.key('Escape')
+        for words, page in (('kde connect', 'Continuity'), ('send files', 'Continuity')):
+            d.key('ctrl+f')
+            d.type(words)
+            time.sleep(0.35)
+            assert Path(out, 'settings-page').read_text().strip() == page, words
+            d.key('Escape')
+            d.key('Escape')
 
-        # 4. 6-digit verification pairing sheet (Cancel default / Escape reject, Tab + Return accept)
+        # 4. The sheet for a phone that asks (Cancel default / Escape reject, Tab + Return accept)
         req = {
             'id': 11, 'deviceId': 'ipad-studio', 'deviceName': 'Studio Tablet',
-            'kind': 'confirm', 'displayCode': '739 204', 'source': 'continuity',
+            'kind': 'confirm', 'displayCode': '7F3A91C2', 'source': 'continuity',
         }
         d.send(base(_sample_continuity_state(pairingRequest=req)))
         d.messages(0.2)
@@ -974,7 +804,32 @@ def _run_settings_ui(app: str, theme: str, out: str):
         msg = expect(d.messages(), 'continuity.pairing.reply')
         assert msg[1] == [12, True], msg
 
-        # 5. Compact 320px width check
+        # 5. Waiting for the phone, with its code, then what to do without KDE Connect
+        waiting = _sample_continuity_state(latestDrop=None, pairedDevices=[])
+        waiting['nearbyDevices'][0].update(waiting=True, code='7F3A91C2')
+        for name, st in (('waiting', waiting),
+                         ('empty', _sample_continuity_state(latestDrop=None, pairedDevices=[], nearbyDevices=[])),
+                         ('missing', _sample_continuity_state(service='missing')),
+                         ('silent', _sample_continuity_state(service='silent')),
+                         ('off', _sample_continuity_state(enabled=False))):
+            for mode in ('light', 'dark'):
+                d.appearance(mode)
+                d.send(base(st))
+                d.messages(0.3)
+                d.shot(f'settings-continuity-{name}-{mode}')
+        d.appearance('light')
+        d.send(base(_sample_continuity_state(service='missing')))
+        d.messages(0.3)
+        d.key('Tab')
+        for _ in range(12):     # to the one button that leads on
+            d.key('Tab')
+            d.key('Return')
+            if any(m[0] == 'continuity.install' for m in d.messages(0.15)):
+                break
+        else:
+            raise AssertionError('Open in Store cannot be reached with the keyboard')
+
+        # 6. Compact 320px width check
         d.appearance('light')
         d.send(base(_sample_continuity_state()))
         d.xdo('windowsize', d.window, '320', '740', 'sleep', '.5')
@@ -990,6 +845,9 @@ def _run_settings_ui(app: str, theme: str, out: str):
 # ---------------------------------------------------------------------------
 
 def _run_shell_integration(shell_ui: str):
+    import gi
+    gi.require_version('Gtk', '3.0')
+    from gi.repository import Gtk
     import shell
 
     runtime = Path(os.environ['XDG_RUNTIME_DIR'])
@@ -1031,7 +889,6 @@ def _run_shell_integration(shell_ui: str):
     }
     cont_fixture = {
         'enabled': True,
-        'visibility': 'paired',
         'pairedDevices': [
             {
                 'id': 'pixel-9',
@@ -1043,17 +900,6 @@ def _run_shell_integration(shell_ui: str):
                 'hotspotAvailable': True,
                 'storageMounted': True,
                 'mountPath': str(mount_dir),
-            },
-        ],
-        'pendingHandoffs': [
-            {
-                'offer_id': 'ho-shell-1',
-                'source_id': 'pixel-9',
-                'app_id': 'LumenReader',
-                'resource_ref': 'feed:coast-42',
-                'revision': 'r2',
-                'title': 'Coastal Fog',
-                'typed_anchor': {'kind': 'paragraph', 'id': 'p-12'},
             },
         ],
     }
@@ -1116,47 +962,24 @@ def _run_shell_integration(shell_ui: str):
         pump(0.4)
         print(f'[{shell_ui}] 1. Network Popover Phone Hotspot (Pixel 9 · 84% · 5G, toggle, Light/Dark) verified')
 
-        # 2. Verify unpinned Reader appears transiently after Dock divider with Continue from Pixel 9!
-        reader_key = 'org.lumenstep.reader.desktop'
-        assert reader_key not in desktop.launcher._pinned_keys()
-        assert reader_key in desktop.launcher._transient_order, desktop.launcher._transient_order
-        menu_items = desktop.launcher.menu_items(reader_key, context=True)
-        labels = [lbl for _, lbl, _ in menu_items]
-        assert any('Continue from Pixel 9' in lbl for lbl in labels), labels
-        assert any(lbl == 'Dismiss Handoff' for lbl in labels), labels
-
-        desktop.layers.launcher.menu(reader_key, dict(output=out_name, offset=110, bottom=80), context=True)
+        # 2. The panel's Phone tile names the phone, and turns the connection off and on
+        quick = desktop.settings.quick_settings
+        quick.toggle_native(desktop.layers, out_name, panel_w - 120)
+        pump(0.8)
+        tile = next(t for t in quick.popover_state()['tiles'] if t['id'] == 'continuity')
+        assert (tile['title'], tile['subtitle'], tile['active']) == ('Phone', 'Pixel 9', True), tile
+        capture(f'{shell_ui}-phone-tile-light.png')
+        quick.dispatch_native({'serial': quick.serial, 'action': 'setView', 'view': 'continuity'})
         pump(0.6)
-        capture(f'{shell_ui}-dock-handoff-light.png')
-        desktop.toggle_scheme()
-        pump(0.6)
-        capture(f'{shell_ui}-dock-handoff-dark.png')
-        desktop.toggle_scheme()
+        for mode in ('light', 'dark'):
+            capture(f'{shell_ui}-phone-page-{mode}.png')
+            desktop.toggle_scheme()
+            pump(0.6)
+        quick.hide()
         pump(0.3)
+        print(f'[{shell_ui}] 2. Phone tile verified')
 
-        # Dismiss handoff -> unpinned Reader leaves the Dock!
-        desktop.layers.launcher.close_menu()
-        desktop.layers.send('launcherHide')
-        desktop.continuity.dismiss_handoff('ho-shell-1')
-        pump(0.5)
-        assert reader_key not in desktop.launcher._transient_order, desktop.launcher._transient_order
-        print(f'[{shell_ui}] 2. Dock menu Continue from Pixel 9 (unpinned Reader, Light/Dark, dismiss) verified')
-
-        # 3. Verify live peer drop progress shows in Activities Live Update Pill!
-        drop = desktop.continuity.offer_incoming_drop(
-            source_id='pixel-9', source_name='Pixel 9', filename='Clip.mp4', size=100, offer_id='drop-shell-1'
-        )
-        desktop.continuity.accept_drop(drop['offer_id'])
-        desktop.continuity.advance_transfer_chunk('drop-shell-1', b'a' * 42)
-        pump(0.3)
-        pm = desktop.activities.panel_model()
-        assert pm['visible'] and pm['percent'] == 42, pm
-        desktop.continuity.cancel_transfer('drop-shell-1')
-        pump(0.3)
-        assert not desktop.activities.panel_model()['visible']
-        print(f'[{shell_ui}] 3. Live Peer Drop Activities progress (42% -> cancel -> clear) verified')
-
-        # 4. Reduce motion (0 ms settle)
+        # 3. Reduce motion (0 ms settle)
         os.environ['LUMEN_REDUCED_MOTION'] = 'YES'
         try:
             desktop.settings.network_controls.toggle_native(desktop.layers, out_name, panel_w - 195)
@@ -1165,7 +988,7 @@ def _run_shell_integration(shell_ui: str):
             desktop.settings.network_controls.hide()
         finally:
             os.environ.pop('LUMEN_REDUCED_MOTION', None)
-        print(f'[{shell_ui}] 4. Reduce Motion (0 ms settle) verified')
+        print(f'[{shell_ui}] 3. Reduce Motion (0 ms settle) verified')
     finally:
         desktop.settings.network_controls.hide()
         desktop.continuity.shutdown()
@@ -1175,7 +998,7 @@ def _run_shell_integration(shell_ui: str):
 
 
 # ---------------------------------------------------------------------------
-# Headless LumenFiles Continuity Locations & Send to Device Check
+# Headless LumenFiles Locations check
 # ---------------------------------------------------------------------------
 
 def _run_files_check(app_dir: str, theme_dir: str, out_dir: str):
@@ -1185,8 +1008,12 @@ def _run_files_check(app_dir: str, theme_dir: str, out_dir: str):
     mount_dir.mkdir(parents=True, exist_ok=True)
     (mount_dir / 'Sunset.jpg').write_bytes(b'jpeg-sample-bytes')
     (cont_dir / 'mounts.json').write_text(json.dumps({'Pixel 9': str(mount_dir)}), encoding='utf-8')
-    (cont_dir / 'peers.json').write_text(json.dumps([{'id': 'pixel-9', 'name': 'Pixel 9', 'online': True}]), encoding='utf-8')
+    (cont_dir / 'peers.json').write_text(json.dumps([
+        {'id': 'pixel-9', 'name': 'Pixel 9', 'online': True},
+        {'id': 'tablet', 'name': 'Studio Tablet', 'online': False}]), encoding='utf-8')
 
+    plan = Path(os.environ['HOME']) / 'Studio/A plan.txt'
+    plan.write_text('A plan\n', encoding='utf-8')
     log_path = out / 'files-continuity.log'
     env = dict(
         os.environ,
@@ -1206,9 +1033,24 @@ def _run_files_check(app_dir: str, theme_dir: str, out_dir: str):
             ).stdout.split()[0]
             time.sleep(0.9)
             subprocess.run(['import', '-window', win, str(out / 'files-continuity-locations.png')], check=True)
+            # Send to Phone: the phone that is near can be chosen, and gets what is selected.
+            listener = socket.socket(socket.AF_UNIX)
+            listener.bind(str(cont_dir / 'control.sock'))
+            listener.listen(1)
+            listener.settimeout(8)
+            xdo = lambda *args: subprocess.run(['xdotool', *args], check=True, capture_output=True)
+            xdo('windowfocus', '--sync', win)
+            xdo('mousemove', '--window', win, '280', '298', 'click', '1', 'sleep', '.3', 'click', '3', 'sleep', '.6')
+            xdo('mousemove', '620', '710', 'sleep', '.3', 'click', '1', 'sleep', '.6')
+            subprocess.run(['import', '-window', 'root', str(out / 'files-send-to-phone.png')], check=True)
+            xdo('mousemove', '740', '710', 'click', '1')
+            peer = listener.accept()[0]
+            peer.settimeout(8)
+            request = json.loads(peer.makefile().readline())
+            assert request == {'action': 'send_files', 'peer_id': 'pixel-9', 'paths': [str(plan)]}, request
             text_log = log_path.read_text(encoding='utf-8', errors='replace')
             assert 'exception' not in text_log.lower() and 'unrecognized selector' not in text_log.lower(), text_log
-            print('Verified LumenFiles renders paired Pixel 9 under Locations with zero exceptions')
+            print('Verified Files: the phone under Locations, and Send to Phone')
         finally:
             proc.terminate()
             proc.wait(timeout=5)

@@ -762,7 +762,6 @@ static void qsDrawWrappedCenterText(NSString *text, NSRect box, NSDictionary *at
         cy += 24.0 + (fAct ? 44.0 : 38.0);
         if (number(sub, @"sharingPrivacy")) cy += 36.0;
     } else if ([view isEqual:@"continuity"]) {
-        cy += 26.0 + 38.0 + 14.0; // Visibility heading + 3 choices
         NSArray *pDevs = [sub objectForKey:@"pairedDevices"];
         cy += 22.0 + ([pDevs count] ? [pDevs count] * 44.0 : 30.0);
     } else if ([view isEqual:@"privacy"]) {
@@ -1113,21 +1112,6 @@ static void qsDrawWrappedCenterText(NSString *text, NSRect box, NSDictionary *at
                             @"focusStart", @"sub", [NSNumber numberWithInt:45], @"minutes", nil]
                   disabled:NO selected:NO inScroll:YES];
         }
-    } else if ([view isEqual:@"continuity"]) {
-        by += 26.0;
-        NSString *vis = [sub objectForKey:@"visibility"] ?: @"hidden";
-        CGFloat vw = floor((inner - 4.0) / 3.0);
-        NSString *vKeys[3] = { @"hidden", @"paired", @"everyone" };
-        NSString *vLbls[3] = { @"Hidden", @"Paired", @"Everyone" };
-        for (int i = 0; i < 3; ++i) {
-            [self addHitId:[NSString stringWithFormat:@"contVis:%d", i] label:vLbls[i]
-                      rect:NSMakeRect(left + i * (vw + 2.0), by, vw, 30.0)
-                    action:@"continuityAction" kind:@"segment"
-                   payload:[NSDictionary dictionaryWithObjectsAndKeys:
-                            @"visibility", @"sub", vKeys[i], @"value", nil]
-                  disabled:!number(sub, @"available") && !number(sub, @"enabled")
-                  selected:[vis isEqual:vKeys[i]] inScroll:YES];
-        }
     } else if ([view isEqual:@"privacy"]) {
         if (number(sub, @"screenSharing")) by += 44.0;
         NSArray *aApps = [sub objectForKey:@"activeApps"];
@@ -1448,7 +1432,7 @@ static void qsDrawWrappedCenterText(NSString *text, NSRect box, NSDictionary *at
         return;
     }
     if ([act isEqual:@"sessionAction"] || [act isEqual:@"modesAction"] ||
-        [act isEqual:@"continuityAction"] || [act isEqual:@"privacyAction"] ||
+        [act isEqual:@"privacyAction"] ||
         [act isEqual:@"keyboardAction"] || [act isEqual:@"networkAction"] ||
         [act isEqual:@"bluetoothAction"] || [act isEqual:@"castAction"] ||
         [act isEqual:@"powerAction"]) {
@@ -1991,7 +1975,7 @@ static void qsDrawWrappedCenterText(NSString *text, NSRect box, NSDictionary *at
         else if ([view isEqual:@"cast"]) title = @"Cast";
         else if ([view isEqual:@"power"]) title = @"Power";
         else if ([view isEqual:@"modes"]) title = @"Modes";
-        else if ([view isEqual:@"continuity"]) title = @"Quick Share";
+        else if ([view isEqual:@"continuity"]) title = @"Phone";
         else if ([view isEqual:@"privacy"]) title = @"Privacy & Camera";
         else if ([view isEqual:@"keyboard"]) title = @"Keyboard";
         else if ([view isEqual:@"session"]) title = @"Power & Session";
@@ -2618,27 +2602,7 @@ static void qsDrawWrappedCenterText(NSString *text, NSRect box, NSDictionary *at
                 }
             }
         } else if ([view isEqual:@"continuity"]) {
-            shellText(@"WHO CAN SHARE WITH YOU", NSMakeRect(left, by, inner, 16.0), shellFont(10.5, YES, muted));
-            by += 26.0;
-            NSString *vis = [sub objectForKey:@"visibility"] ?: @"hidden";
-            CGFloat vw = floor((inner - 4.0) / 3.0);
-            NSString *vKeys[3] = { @"hidden", @"paired", @"everyone" };
-            NSString *vLbls[3] = { @"Hidden", @"Paired", @"Everyone" };
-            [[LMRawColor(pal.segmentedBg) colorWithAlphaComponent:vAlpha] setFill];
-            [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(left, by, inner, 30.0) xRadius:8 yRadius:8] fill];
-            for (int i = 0; i < 3; ++i) {
-                NSRect sr = NSMakeRect(left + i * (vw + 2.0), by, vw, 30.0);
-                BOOL sel = [vis isEqual:vKeys[i]];
-                if (sel) {
-                    [[LMRawColor(pal.segmentedSelectedBg) colorWithAlphaComponent:vAlpha] setFill];
-                    [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(sr, 2, 2) xRadius:6 yRadius:6] fill];
-                }
-                NSDictionary *sf = shellFont(12, sel, sel ? ink : muted);
-                NSSize ss = [vLbls[i] sizeWithAttributes:sf];
-                [vLbls[i] drawAtPoint:NSMakePoint(round(NSMidX(sr) - ss.width * 0.5), round(NSMidY(sr) - ss.height * 0.5)) withAttributes:sf];
-            }
-            by += 38.0 + 14.0;
-            shellText(@"PAIRED DEVICES", NSMakeRect(left, by, inner, 16.0), shellFont(10.5, YES, muted));
+            shellText(@"PAIRED PHONES", NSMakeRect(left, by, inner, 16.0), shellFont(10.5, YES, muted));
             by += 22.0;
             NSArray *pDevs = [sub objectForKey:@"pairedDevices"];
             for (NSDictionary *d in pDevs) {
@@ -2646,10 +2610,10 @@ static void qsDrawWrappedCenterText(NSString *text, NSRect box, NSDictionary *at
                 [btnBg setFill]; [[NSBezierPath bezierPathWithRoundedRect:rr xRadius:10 yRadius:10] fill];
                 connDrawBtCategory(@"phone", NSMinX(rr) + 16.0, NSMidY(rr), 15.0, accentText);
                 shellText([d objectForKey:@"name"] ?: @"Device", NSMakeRect(NSMinX(rr) + 34.0, NSMinY(rr) + 4.0, inner - 50.0, 17.0), shellFont(12.5, YES, ink));
-                shellText(number(d, @"online") ? @"Nearby" : @"Offline", NSMakeRect(NSMinX(rr) + 34.0, NSMinY(rr) + 21.0, inner - 50.0, 14.0), shellFont(10.5, NO, muted));
+                shellText(number(d, @"online") ? @"Nearby" : @"Away", NSMakeRect(NSMinX(rr) + 34.0, NSMinY(rr) + 21.0, inner - 50.0, 14.0), shellFont(10.5, NO, muted));
                 by += 44.0;
             }
-            if (![pDevs count]) shellText(@"No paired devices yet.", NSMakeRect(left, by, inner, 24.0), shellFont(12, NO, muted));
+            if (![pDevs count]) shellText(number(sub, @"enabled") ? @"No phone is paired yet." : @"Continuity is off.", NSMakeRect(left, by, inner, 24.0), shellFont(12, NO, muted));
         } else if ([view isEqual:@"privacy"]) {
             if (number(sub, @"screenSharing")) {
                 NSRect bn = NSMakeRect(left, by, inner, 38.0);

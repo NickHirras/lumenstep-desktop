@@ -153,9 +153,9 @@ Search filters the open folder. Select a file to inspect its metadata, then open
 
 ## Continuity & Paired Phone Storage
 
-When **System Settings → Continuity** is enabled in a personal session and a paired phone exposes shared storage (via KDE Connect `sftp` or the Continuity bridge under `$XDG_RUNTIME_DIR/lumenstep-continuity/mounts/<device>`), Files lists **`<Phone Name>`** under **Locations** so photos and downloads can be browsed and previewed with `Space` Quick Look. Disconnecting or unpairing the device removes the location immediately and returns open views to Home.
+When a phone is paired in **System Settings → Continuity** and its files are opened there, Files lists **`<Phone Name>`** under **Locations** so photos and downloads can be browsed and previewed with `Space` Quick Look. Closing the files or unpairing the phone removes the location and returns open views to Home.
 
-Secondary-click selected files (or use **File → Send to Device…**) to send files to an online paired peer via **Send to Device → `<Peer Name>`**, or open Continuity settings via **Send to Nearby Device…**. Preview and demo sessions keep Continuity isolated.
+Secondary-click selected files and choose **Send to Phone → `<Phone Name>`**, or choose **File → Send to Phone…**. A phone that is away is listed and cannot be chosen. With no phone paired, **Pair a Phone…** opens Continuity settings. Files can go to a phone, not yet to another computer. Preview and demo sessions keep Continuity isolated.
 
 ## Wireless Casting
 

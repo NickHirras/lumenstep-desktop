@@ -1,11 +1,11 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Headless verification for Cross-Device Continuity (W5.3):
+# Headless checks for Continuity, with a stand-in for KDE Connect:
 #   - Zero podman build! Compiles Lumen.theme, LumenSettings.app, LumenShell.app,
 #     and LumenAccessibility.bundle into build/continuity/ using localhost/lumen-desktop.
-#   - Runs protocol security unit tests + mock org.kde.kdeconnect D-Bus + regressions
+#   - Runs the service against a stand-in for KDE Connect, then regressions
 #   - Exercises System Settings -> Continuity on Xvfb (Light, Dark, Pairing sheet, Ctrl+F, 320px)
-#     for Phone Hotspot in Network Popover, Continue from Pixel 9 in Dock, and Live Peer Drop Activities
+#     for the Phone tile and its page, and Phone Hotspot in the Network Popover
 #   - Exercises LumenFiles with paired Pixel 9 storage under Locations if build/files/LumenFiles.app exists
 set -euo pipefail
 
@@ -52,7 +52,7 @@ podman run --rm --init --network=none --cpus=4 \
         OUT=/out bash desktop/build-accessibility
     '
 
-echo "=== Suite 1: Continuity unit & security tests + mock KDE Connect + regressions ==="
+echo "=== Suite 1: Continuity against a stand-in for KDE Connect + regressions ==="
 podman run --rm --init --network=none --cpus=4 \
     --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
     -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime -e NO_AT_BRIDGE=1 \

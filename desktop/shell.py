@@ -602,10 +602,6 @@ class Desktop:
 
     def _on_continuity_changed(self):
         self.settings.on_continuity_changed()
-        if hasattr(self, 'launcher'):
-            self.launcher._sync_windows(rebuild=False)
-        if self.layers:
-            self.layers.dock()
 
     def _on_continuity_pairing(self, req):
         self.settings.on_continuity_pairing(req)

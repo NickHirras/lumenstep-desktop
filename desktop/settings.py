@@ -424,7 +424,6 @@ class Settings:
         self.network = Indicator('Network', 'network-offline-symbolic')
         self._bt_active_page = False
         self.continuity_service = None
-        self._continuity_timer = 0
         self.casting_service = None
         self.cast_indicator = None
         bt_enabled = bool((PERSONAL and SEAT and 'DBUS_SYSTEM_BUS_ADDRESS' in os.environ)
@@ -475,25 +474,6 @@ class Settings:
 
     def attach_continuity(self, service):
         self.continuity_service = service
-        self._sync_continuity_timer()
-
-    def _sync_continuity_timer(self):
-        svc = getattr(self, 'continuity_service', None)
-        need = bool(self.channel and svc is not None and svc.visibility == 'everyone')
-        if need and not getattr(self, '_continuity_timer', 0):
-            self._continuity_timer = GLib.timeout_add_seconds(1, self._tick_continuity_ui)
-        elif not need and getattr(self, '_continuity_timer', 0):
-            GLib.source_remove(self._continuity_timer)
-            self._continuity_timer = 0
-
-    def _tick_continuity_ui(self):
-        svc = getattr(self, 'continuity_service', None)
-        if not self.channel or svc is None or svc.visibility != 'everyone':
-            self._continuity_timer = 0
-            return False
-        svc.check_timers()
-        self.publish()
-        return True
 
     def on_continuity_changed(self):
         net = getattr(self, 'network_controls', None)
@@ -502,7 +482,6 @@ class Settings:
         qs = getattr(self, 'quick_settings', None)
         if getattr(qs, '_is_quick_settings', False) is True:
             qs.on_external_change()
-        self._sync_continuity_timer()
         if self.channel:
             self.publish()
 
@@ -1366,9 +1345,6 @@ class Settings:
         if self.channel is channel:
             self.channel = self.last = None
             self.revealed_serial = ''
-            if getattr(self, '_continuity_timer', 0):
-                GLib.source_remove(self._continuity_timer)
-                self._continuity_timer = 0
             if getattr(self, '_bt_active_page', False):
                 self._bt_active_page = False
                 bt_svc = getattr(self, 'bluetooth_service', None)
@@ -2304,8 +2280,6 @@ class Settings:
             return {key: int(bool(self.bluetooth_service.snapshot().get('powered')))}
         if key == 'continuity.enabled' and getattr(self, 'continuity_service', None) is not None:
             return {key: int(bool(self.continuity_service.enabled))}
-        if key == 'continuity.visibility' and getattr(self, 'continuity_service', None) is not None:
-            return {key: self.continuity_service.visibility}
         if key in ('casting.defaultSource', 'casting.includeAudio', 'casting.muteLocal', 'casting.quality') and getattr(self, 'casting_service', None) is not None:
             sub = key.split('.', 1)[1]
             snap = self.casting_service.snapshot()
@@ -2529,10 +2503,6 @@ class Settings:
             if value not in (0, 1, False, True):
                 raise ValueError()
             self.continuity_service.set_enabled(bool(value))
-        elif key == 'continuity.visibility' and getattr(self, 'continuity_service', None) is not None:
-            from continuity import VISIBILITY_MODES
-            mode = VISIBILITY_MODES[value] if type(value) is int and 0 <= value < len(VISIBILITY_MODES) else value
-            self.continuity_service.set_visibility(mode)
         elif key in ('casting.defaultSource', 'casting.includeAudio', 'casting.muteLocal', 'casting.quality') and getattr(self, 'casting_service', None) is not None:
             from casting import QUALITY_ORDER, SOURCE_MODES
             sub = key.split('.', 1)[1]
@@ -2916,6 +2886,10 @@ class Settings:
                     svc.set_scanning(bool(value))
                 elif key == 'continuity.pair' and isinstance(value, str):
                     svc.pair_nearby_device(value)
+                elif key == 'continuity.pair.cancel' and isinstance(value, str):
+                    svc.cancel_pairing(value)
+                elif key == 'continuity.install':
+                    self.desktop.open('Store', args=['-Package', 'kdeconnect'])
                 elif key == 'continuity.pairing.reply' and isinstance(value, list) and len(value) >= 2:
                     svc.reply_pairing(int(value[0]), bool(value[1]))
                 elif key == 'continuity.unpair' and isinstance(value, str):
@@ -2924,16 +2898,6 @@ class Settings:
                     svc.set_storage_mounted(str(value[0]), bool(value[1]))
                 elif key == 'continuity.hotspot' and isinstance(value, list) and len(value) >= 2:
                     svc.toggle_phone_hotspot(str(value[0]), bool(value[1]))
-                elif key == 'continuity.drop.accept' and isinstance(value, str):
-                    svc.accept_drop(value)
-                elif key == 'continuity.drop.decline' and isinstance(value, str):
-                    svc.decline_drop(value)
-                elif key == 'continuity.drop.cancel' and isinstance(value, str):
-                    svc.cancel_transfer(value)
-                elif key == 'continuity.handoff.accept' and isinstance(value, str):
-                    svc.accept_handoff(value, desktop=self.desktop)
-                elif key == 'continuity.handoff.dismiss' and isinstance(value, str):
-                    svc.dismiss_handoff(value)
                 elif key == 'continuity.drop.intake' and isinstance(value, list) and len(value) >= 2:
                     try:
                         svc.run_drop_intake_action(str(value[0]), str(value[1]))

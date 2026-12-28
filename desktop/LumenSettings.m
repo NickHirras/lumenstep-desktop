@@ -91,8 +91,8 @@ static const SettingsPage settingsPages[] = {
      @"wireless wifi wi-fi enable scan for nearby saved networks manage connections join forget ipv4 address gateway internet ethernet vpn wireguard"},
     {15, Hardware, @"Bluetooth", @"Pair and manage Bluetooth devices",
      @"bluetooth headphones earbuds mouse keyboard pair connect battery speaker wireless audio adapter discoverable"},
-    {16, Hardware, @"Continuity", @"Share files, hand off work and connect your phone",
-     @"continuity phone quick share nearby send device pair hotspot handoff storage pixel android files visibility everyone drop ocr transcribe"},
+    {16, Hardware, @"Continuity", @"Connect your phone and send files to it",
+     @"continuity phone tablet android iphone kde connect send files share pair unpair code nearby browse storage photos battery hotspot"},
     {20, Hardware, @"Casting", @"Show your screen or play sound on a TV or speaker nearby",
      @"cast casting chromecast google tv sony bravia airplay airplay 2 apple tv miracast wireless display screen mirroring wifi direct mice raop speaker tv"},
     {1, Hardware, @"Sound", @"Speakers, microphone and camera",
@@ -152,10 +152,9 @@ static const Destination destinations[]={
     {15,@"bluetooth.power",@"Bluetooth",@"enable bluetooth turn on power radio adapter wireless"},
     {15,@"bluetooth.myDevices",@"Paired devices",@"bluetooth headphones earbuds mouse keyboard speaker connected battery forget disconnect"},
     {15,@"bluetooth.scan",@"Search for Bluetooth devices",@"scan for bluetooth devices pair nearby discover add"},
-    {16,@"continuity.enabled",@"Continuity",@"enable continuity turn on phone handoff quick share nearby send device"},
-    {16,@"continuity.visibility",@"Visible to",@"continuity quick share nearby everyone hidden paired devices 10 minutes countdown"},
-    {16,@"continuity.paired",@"Paired continuity devices",@"continuity phone storage mount hotspot pixel android unpair battery"},
-    {16,@"continuity.nearby",@"Nearby continuity devices",@"continuity pair quick share discover scan nearby"},
+    {16,@"continuity.enabled",@"Connect a phone",@"continuity phone tablet kde connect send files share"},
+    {16,@"continuity.paired",@"Paired phones",@"continuity phone storage browse files android unpair battery"},
+    {16,@"continuity.nearby",@"Nearby phones",@"continuity pair look nearby code kde connect"},
     {20,@"casting.defaultSource",@"What to cast first",@"default cast source cast casting screen window audio mirror google tv sony airplay miracast"},
     {20,@"casting.includeAudio",@"Include computer audio",@"cast casting audio sound tv speaker airplay chromecast"},
     {20,@"casting.quality",@"Picture quality when casting",@"stream quality video cast casting 1080p 720p 60fps 30fps vaapi encoder"},
@@ -4280,7 +4279,7 @@ static BOOL wholeState(id message) {
         }
         BOOL pageBusy=(page==0 && number(state,@"networkBusy")) ||
             (page==15 && (number(field(state,@"bluetooth"),@"busy") || number(field(state,@"bluetooth"),@"discovering"))) ||
-            (page==16 && (number(field(state,@"continuity"),@"busy") || number(field(state,@"continuity"),@"scanning"))) ||
+            (page==16 && (number(field(state,@"continuity"),@"scanning"))) ||
             (page==18 && (number(field(state,@"printers"),@"busy") || number(field(state,@"printers"),@"searching"))) ||
             (page==9 && (number(field(state,@"online"),@"busy") || !number(field(state,@"online"),@"loaded"))) ||
             (page==11 && number(field(state,@"profile"),@"busy")) ||
@@ -4289,7 +4288,7 @@ static BOOL wholeState(id message) {
             (page==14 && (number(field(state,@"about"),@"busy") || number(field(state,@"computerName"),@"busy")));
         if (pageBusy) {
             [busyIndicator setLabel:page==0 ? @"Updating Wi-Fi" : page==15 ? @"Searching for Bluetooth devices" :
-                page==16 ? @"Searching for nearby devices" :
+                page==16 ? @"Looking for phones" :
                 page==18 ? (number(field(state,@"printers"),@"searching") ? @"Searching for printers" : @"Updating printers") :
                 page==9 ? @"Updating accounts" :
                 page==3 ? @"Changing the display" :
@@ -5256,8 +5255,15 @@ static BOOL wholeState(id message) {
         return;
     }
     if ([key isEqual:@"continuity.scan"]) {
-        BOOL scanning=number(field(state,@"continuity"),@"scanning");
-        [self send:@"continuity.scan" value:[NSNumber numberWithBool:!scanning]];
+        [self send:key value:[NSNumber numberWithBool:YES]];
+        return;
+    }
+    if ([key isEqual:@"continuity.install"]) {
+        [self send:key value:nil];
+        return;
+    }
+    if ([key hasPrefix:@"continuity.pair.cancel."]) {
+        [self send:@"continuity.pair.cancel" value:[key substringFromIndex:23]];
         return;
     }
     if ([key hasPrefix:@"continuity.pair."]) {
@@ -5274,33 +5280,13 @@ static BOOL wholeState(id message) {
     }
     if ([key hasPrefix:@"continuity.unpair."]) {
         NSString *devId=[key substringFromIndex:18];
-        NSString *devName=@"this device";
+        NSString *devName=@"this phone";
         for (NSDictionary *dev in field(field(state,@"continuity"),@"pairedDevices"))
             if ([text(dev,@"id") isEqual:devId]) { devName=text(dev,@"name"); break; }
-        [self review:@"Unpair device?"
-              reason:[NSString stringWithFormat:@"Unpair “%@”? Active handoff offers, file transfers, phone hotspot and mounted storage for this device will stop immediately.",devName]
+        [self review:@"Unpair phone?"
+              reason:[NSString stringWithFormat:@"Unpair “%@”? Its files close here, and it can no longer send files to this computer until you pair it again.",devName]
              confirm:@"Unpair"
              request:[NSArray arrayWithObjects:@"continuity.unpair",devId,nil]];
-        return;
-    }
-    if ([key hasPrefix:@"continuity.drop.accept."]) {
-        [self send:@"continuity.drop.accept" value:[key substringFromIndex:23]];
-        return;
-    }
-    if ([key hasPrefix:@"continuity.drop.decline."]) {
-        [self send:@"continuity.drop.decline" value:[key substringFromIndex:24]];
-        return;
-    }
-    if ([key hasPrefix:@"continuity.drop.cancel."]) {
-        [self send:@"continuity.drop.cancel" value:[key substringFromIndex:23]];
-        return;
-    }
-    if ([key hasPrefix:@"continuity.handoff.accept."]) {
-        [self send:@"continuity.handoff.accept" value:[key substringFromIndex:26]];
-        return;
-    }
-    if ([key hasPrefix:@"continuity.handoff.dismiss."]) {
-        [self send:@"continuity.handoff.dismiss" value:[key substringFromIndex:27]];
         return;
     }
     if ([key hasPrefix:@"continuity.drop.intake."]) {
@@ -7558,66 +7544,29 @@ static BOOL wholeState(id message) {
 - (void)continuityPage {
     NSDictionary *cont=field(state,@"continuity");
     BOOL enabled=number(cont,@"enabled");
-    BOOL isolated=number(cont,@"isolated");
     BOOL scanning=number(cont,@"scanning");
-    [self check:@"Continuity"
-         detail:isolated ? @"Preview and demo sessions keep Continuity isolated from personal devices."
-                         : @"Send files nearby, hand off work from your phone, browse phone files and share Phone Hotspot."
+    [self check:@"Connect a phone"
+         detail:number(cont,@"isolated") ? @"Preview and demo sessions keep Continuity away from personal devices."
+                         : @"Send files to an Android phone or tablet, browse the files on it and see its battery. Uses KDE Connect on both."
             key:@"continuity.enabled" on:enabled];
-    if (!enabled) return;
+    if (!enabled || number(cont,@"isolated")) return;
 
-    NSString *vis=text(cont,@"visibility");
-    NSInteger visIdx=number(cont,@"visibilityIndex");
-    if (visIdx<0 || visIdx>2) visIdx=0;
-    NSString *visDetail=[vis isEqual:@"hidden"] ? @"Other devices cannot send files to this computer. You can still send to them."
-        : ([vis isEqual:@"everyone"] ? @"Nearby devices can offer files for 10 minutes before reverting to Paired Devices."
-        : @"Only your paired devices can send files or hand off work to this computer.");
-    [self choice:@"Visible to" detail:visDetail key:@"continuity.visibility"
-           items:words(@"Hidden|Paired Devices|Everyone for 10 Minutes") index:(int)visIdx];
-    if ([vis isEqual:@"everyone"]) {
-        NSString *countdown=[text(cont,@"visibilityCountdown") length] ? text(cont,@"visibilityCountdown") : @"10:00";
-        [self row:@"Temporary visibility"
-           detail:[NSString stringWithFormat:@"Visible to everyone · Reverts in %@",countdown]];
+    NSString *service=text(cont,@"service");
+    if ([service isEqual:@"missing"]) {
+        [self help:@"KDE Connect isn’t installed on this computer. Install it from Store, and the KDE Connect app on your phone."];
+        [self buttons:[NSArray arrayWithObject:[self button:@"Open in Store" key:@"continuity.install"]]];
+        return;
     }
-
-    NSArray *drops=field(cont,@"pendingDrops");
-    NSArray *transfers=field(cont,@"activeTransfers");
-    NSArray *handoffs=field(cont,@"pendingHandoffs");
-    if ([drops count] || [transfers count] || [handoffs count]) {
-        [self heading:@"Incoming & Active"];
-        for (NSDictionary *d in drops) {
-            NSString *oid=text(d,@"offer_id");
-            NSString *label=[NSString stringWithFormat:@"%@ · %@ (%@)",text(d,@"source_name"),text(d,@"filename"),text(d,@"sizeLabel")];
-            NSButton *accept=[self button:@"Accept" key:[@"continuity.drop.accept." stringByAppendingString:oid]];
-            NSButton *decline=[self button:@"Decline" key:[@"continuity.drop.decline." stringByAppendingString:oid]];
-            LMPreferenceRow *r=[form addRow:label controls:[NSArray arrayWithObjects:accept,decline,nil]];
-            r->gap=LMSpace2; r->hugControls=YES;
-        }
-        for (NSDictionary *tx in transfers) {
-            NSString *oid=text(tx,@"offer_id");
-            NSString *label=[NSString stringWithFormat:@"%@ · %@ · %d%%",
-                [text(tx,@"direction") isEqual:@"outgoing"] ? @"Sending" : @"Receiving",
-                text(tx,@"filename"),number(tx,@"percent")];
-            NSButton *cancel=[self button:@"Cancel" key:[@"continuity.drop.cancel." stringByAppendingString:oid]];
-            LMPreferenceRow *r=[form addRow:label controls:[NSArray arrayWithObject:cancel]];
-            r->gap=LMSpace2; r->hugControls=YES;
-        }
-        for (NSDictionary *ho in handoffs) {
-            NSString *oid=text(ho,@"offer_id");
-            NSString *ttl=[text(ho,@"ttlLabel") length] ? text(ho,@"ttlLabel") : @"05:00";
-            NSString *label=[NSString stringWithFormat:@"Continue from %@ · %@ (%@)",
-                text(ho,@"source_name"),text(ho,@"app_name"),ttl];
-            NSButton *go=[self button:@"Continue" key:[@"continuity.handoff.accept." stringByAppendingString:oid]];
-            NSButton *dismiss=[self button:@"Dismiss" key:[@"continuity.handoff.dismiss." stringByAppendingString:oid]];
-            LMPreferenceRow *r=[form addRow:label controls:[NSArray arrayWithObjects:go,dismiss,nil]];
-            r->gap=LMSpace2; r->hugControls=YES;
-        }
+    if ([service isEqual:@"silent"]) {
+        [self help:@"KDE Connect isn’t answering. Try again, or sign out and back in."];
+        [self buttons:[NSArray arrayWithObject:[self button:scanning ? @"Trying…" : @"Try Again" key:@"continuity.scan"]]];
+        return;
     }
 
     NSDictionary *latestDrop=field(cont,@"latestDrop");
     NSArray *intakeActions=field(latestDrop,@"intake_actions");
     if ([latestDrop count] && [intakeActions count]) {
-        [self heading:@"Recent Drop"];
+        [self heading:@"Last Received"];
         NSString *oid=text(latestDrop,@"offer_id");
         NSString *label=[NSString stringWithFormat:@"%@ · From %@ (%@)",
             text(latestDrop,@"filename"),text(latestDrop,@"source_name"),text(latestDrop,@"sizeLabel")];
@@ -7635,29 +7584,30 @@ static BOOL wholeState(id message) {
         }
     }
 
-    [self heading:@"Paired Devices"];
+    [self heading:@"Paired Phones"];
     NSArray *paired=field(cont,@"pairedDevices");
     if (![paired count]) {
-        [self help:@"No paired devices yet. Search below to pair a phone or laptop with a 6-digit code."];
+        [self help:@"No phone is paired yet. Open KDE Connect on your phone, on the same network, then choose Pair below."];
     } else {
         for (NSDictionary *dev in paired) {
             NSString *devId=text(dev,@"id");
             BOOL online=number(dev,@"online");
-            BOOL mounted=number(dev,@"storageMounted");
+            BOOL mounted=number(dev,@"storageMounted"), opening=number(dev,@"storageBusy");
             NSString *netType=text(dev,@"networkType");
             NSString *subText=online ?
-                (mounted ? ([netType length] ? [NSString stringWithFormat:@"Online · %@ · Files mounted",netType] : @"Online · Files mounted")
-                         : ([netType length] ? [NSString stringWithFormat:@"Online · %@ · Hotspot ready",netType] : @"Online"))
-                : @"Offline";
+                (mounted ? ([netType length] ? [NSString stringWithFormat:@"Nearby · %@ · In Files",netType] : @"Nearby · In Files")
+                         : ([netType length] ? [NSString stringWithFormat:@"Nearby · %@",netType] : @"Nearby"))
+                : @"Away. Unlock it and join the same network.";
             NSMutableDictionary *rowDict=[NSMutableDictionary dictionaryWithDictionary:dev];
             [rowDict setObject:[NSNumber numberWithBool:online] forKey:@"connected"];
-            [rowDict setObject:[NSNumber numberWithBool:NO] forKey:@"connecting"];
+            [rowDict setObject:[NSNumber numberWithBool:opening] forKey:@"connecting"];
             [rowDict setObject:subText forKey:@"subtitle"];
             NSString *sKey=[@"continuity.storage." stringByAppendingString:devId];
             NSString *uKey=[@"continuity.unpair." stringByAppendingString:devId];
-            NSButton *sBtn=[self button:mounted ? @"Unmount" : @"Browse Files" key:sKey];
+            NSButton *sBtn=[self button:mounted ? @"Close Files" : @"Open Files" key:sKey];
+            [sBtn setEnabled:!opening && (online || mounted)];
             NSButton *uBtn=[self button:@"Unpair…" key:uKey];
-            [sBtn setToolTip:[NSString stringWithFormat:@"%@ %@ storage in Files",mounted ? @"Unmount" : @"Browse",text(dev,@"name")]];
+            [sBtn setToolTip:[NSString stringWithFormat:mounted ? @"Close the files on %@" : @"Show the files on %@ in Files",text(dev,@"name")]];
             [uBtn setToolTip:[NSString stringWithFormat:@"Unpair %@",text(dev,@"name")]];
             NSString *rowKey=[@"cont.row." stringByAppendingString:devId];
             BluetoothDeviceRow *rowView=[controls objectForKey:rowKey];
@@ -7672,29 +7622,34 @@ static BOOL wholeState(id message) {
         }
     }
 
-    [self heading:@"Nearby Devices"];
-    NSButton *scanBtn=[self button:scanning ? @"Stop Searching" : @"Search for Devices" key:@"continuity.scan"];
+    [self heading:@"Nearby Phones"];
+    NSButton *scanBtn=[self button:scanning ? @"Looking…" : @"Look Again" key:@"continuity.scan"];
+    [scanBtn setEnabled:!scanning];
     [self buttons:[NSArray arrayWithObject:scanBtn]];
     NSArray *nearby=field(cont,@"nearbyDevices");
-    if (![nearby count]) {
-        [self help:scanning ? @"Looking for nearby LumenStep or KDE Connect devices…" : @"Make sure your other device is unlocked and visible to pair."];
-    } else {
-        for (NSDictionary *dev in nearby) {
-            NSString *devId=text(dev,@"id");
-            NSString *pKey=[@"continuity.pair." stringByAppendingString:devId];
-            NSButton *pBtn=[self button:@"Pair" key:pKey];
-            [pBtn setToolTip:[NSString stringWithFormat:@"Pair with %@",text(dev,@"name")]];
-            NSString *rowKey=[@"cont.nearby." stringByAppendingString:devId];
-            BluetoothDeviceRow *rowView=[controls objectForKey:rowKey];
-            if (![rowView isKindOfClass:[BluetoothDeviceRow class]])
-                rowView=[[[BluetoothDeviceRow alloc] initWithFrame:NSZeroRect] autorelease];
-            [nextControls setObject:rowView forKey:rowKey];
-            [rowView configure:dev primary:pBtn secondary:nil nearby:YES scale:scale rtl:rtl];
-            LMPreferenceRow *row=[form addRow:nil controls:[NSArray arrayWithObject:rowView]];
-            row->ungrouped=YES;
-            row->gap=LMSpace2;
-            [cardRows addObject:row];
-        }
+    if (![nearby count])
+        [self help:scanning ? @"Looking for phones with KDE Connect open…"
+                            : [paired count] ? @"No other phone is nearby. Open KDE Connect on the phone and join the same network."
+                                             : @"No phone is nearby. Open KDE Connect on the phone and join the same network."];
+    for (NSDictionary *dev in nearby) {
+        NSString *devId=text(dev,@"id"), *code=text(dev,@"code");
+        BOOL waiting=number(dev,@"waiting");
+        NSButton *pBtn=[self button:waiting ? @"Cancel" : @"Pair"
+            key:[waiting ? @"continuity.pair.cancel." : @"continuity.pair." stringByAppendingString:devId]];
+        [pBtn setToolTip:[NSString stringWithFormat:waiting ? @"Stop pairing with %@" : @"Pair with %@",text(dev,@"name")]];
+        NSString *rowKey=[@"cont.nearby." stringByAppendingString:devId];
+        BluetoothDeviceRow *rowView=[controls objectForKey:rowKey];
+        if (![rowView isKindOfClass:[BluetoothDeviceRow class]])
+            rowView=[[[BluetoothDeviceRow alloc] initWithFrame:NSZeroRect] autorelease];
+        [nextControls setObject:rowView forKey:rowKey];
+        NSMutableDictionary *rowDict=[NSMutableDictionary dictionaryWithDictionary:dev];
+        if (waiting) [rowDict setObject:[code length] ? [NSString stringWithFormat:@"Accept on the phone if it shows %@",code]
+                                                      : @"Asking the phone…" forKey:@"subtitle"];
+        [rowView configure:rowDict primary:pBtn secondary:nil nearby:YES scale:scale rtl:rtl];
+        LMPreferenceRow *row=[form addRow:nil controls:[NSArray arrayWithObject:rowView]];
+        row->ungrouped=YES;
+        row->gap=LMSpace2;
+        [cardRows addObject:row];
     }
 }
 - (void)assistantRow:(NSDictionary *)pr primary:(NSButton *)pBtn secondary:(NSButton *)sBtn {

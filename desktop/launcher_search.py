@@ -53,7 +53,7 @@ SETTINGS_DESTINATIONS: tuple[dict[str, str], ...] = (
     {'page': 'notifications', 'key': 'notifications', 'title': 'Notifications', 'keywords': 'alerts do not disturb silent bell history'},
     {'page': 'clipboard', 'key': 'clipboard', 'title': 'Clipboard History', 'keywords': 'copy paste history images super v'},
     {'page': 'privacy', 'key': 'recent.enabled', 'title': 'Privacy', 'keywords': 'recent files excluded folders demo recording'},
-    {'page': 'continuity', 'key': 'continuity', 'title': 'Continuity', 'keywords': 'phone pair handoff clipboard sync nearby'},
+    {'page': 'continuity', 'key': 'continuity', 'title': 'Continuity', 'keywords': 'phone tablet pair android kde connect send files battery'},
     {'page': 'printers', 'key': 'printers', 'title': 'Printers', 'keywords': 'print queue cups ipp scanner'},
     {'page': 'casting', 'key': 'casting', 'title': 'Wireless Casting', 'keywords': 'cast screen mirror tv miracast chromecast'},
     {'page': 'actions', 'key': 'ambient.enabled', 'title': 'Actions & AI', 'keywords': 'assistant ai recall mcp local models on-device'},
