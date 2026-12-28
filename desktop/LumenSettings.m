@@ -274,8 +274,7 @@ static const Destination destinations[]={
     {6,@"displayOff",@"Turn display off after",@"screen blank dpms monitor power save"},
     {6,@"sleepDelay",@"Suspend after",@"put computer to sleep after automatic idle battery plugged in"},
     {6,@"lidAction",@"When laptop lid closes",@"suspend sleep clamshell docked cover external monitor"},
-    {2,@"idle",@"Lock after",@"idle timeout delay automatic never"},
-    {2,@"lock",@"Lock now",@"manual"},
+    {2,@"idle",@"Lock after",@"idle timeout delay automatic never manual"},
     {17,@"ambient.enabled",@"On-Device Assistance",@"ambient semantic recall natural language launcher writing notification summaries meeting transcript organization classification indexing pause",3},
     {17,@"launcher.webSuggestions",@"Web search suggestions in All Apps",@"launcher super web search autocomplete google duckduckgo browser suggestions online",3},
     {17,@"ambient.clear",@"Clear Recall Index…",@"delete local search data",3},
@@ -7823,9 +7822,7 @@ static BOOL wholeState(id message) {
                        index:number(state,@"idle")];
             if (personal && number(state,@"idle")==5) [self row:@"Idle lock is off" detail:@"The screen locks when you lock it or suspend."];
             if (seat) {
-                LMPreferenceRow *lr=[form addRow:@"Lock screen" controls:[NSArray arrayWithObject:[self button:@"Lock now" key:@"lock"]]];
-                [lr setDetail:@"Shortcut: Super + L"];
-                lr->hugControls=YES;
+                [self row:@"Lock right away" detail:@"Press Super+L, or click the star in the top panel and choose Lock Screen."];
             } else {
                 [self row:@"Session locking" detail:@"Lock the host computer to secure this session."];
             }

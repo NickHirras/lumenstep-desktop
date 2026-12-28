@@ -151,6 +151,36 @@ static void qsDrawShareIcon(CGFloat cx, CGFloat cy, CGFloat size, NSColor *color
     [bot stroke];
 }
 
+// A cup of coffee: the battery stays with Battery Saver.
+static void qsDrawAwakeIcon(CGFloat cx, CGFloat cy, CGFloat size, NSColor *color) {
+    CGFloat s = size / 18.0;
+    NSBezierPath *cup = [NSBezierPath bezierPath];
+    [cup moveToPoint:NSMakePoint(cx - 6.5 * s, cy - 1.0 * s)];
+    [cup lineToPoint:NSMakePoint(cx + 3.5 * s, cy - 1.0 * s)];
+    [cup lineToPoint:NSMakePoint(cx + 3.5 * s, cy + 3.5 * s)];
+    [cup curveToPoint:NSMakePoint(cx + 0.5 * s, cy + 7.0 * s)
+        controlPoint1:NSMakePoint(cx + 3.5 * s, cy + 5.8 * s) controlPoint2:NSMakePoint(cx + 2.3 * s, cy + 7.0 * s)];
+    [cup lineToPoint:NSMakePoint(cx - 3.5 * s, cy + 7.0 * s)];
+    [cup curveToPoint:NSMakePoint(cx - 6.5 * s, cy + 3.5 * s)
+        controlPoint1:NSMakePoint(cx - 5.3 * s, cy + 7.0 * s) controlPoint2:NSMakePoint(cx - 6.5 * s, cy + 5.8 * s)];
+    [cup closePath];
+    [color setFill];
+    [cup fill];
+    NSBezierPath *lines = [NSBezierPath bezierPath];
+    [lines setLineWidth:MAX(1.25, 1.5 * s)];
+    [lines setLineCapStyle:NSRoundLineCapStyle];
+    [lines moveToPoint:NSMakePoint(cx + 3.5 * s, cy + 0.2 * s)];
+    [lines curveToPoint:NSMakePoint(cx + 3.5 * s, cy + 4.6 * s)
+          controlPoint1:NSMakePoint(cx + 8.0 * s, cy - 0.2 * s) controlPoint2:NSMakePoint(cx + 8.0 * s, cy + 5.0 * s)];
+    for (int i = 0; i < 2; ++i) {
+        CGFloat x = cx + (i ? 0.7 : -3.7) * s;
+        [lines moveToPoint:NSMakePoint(x, cy - 3.6 * s)];
+        [lines lineToPoint:NSMakePoint(x, cy - 6.6 * s)];
+    }
+    [color setStroke];
+    [lines stroke];
+}
+
 static void qsDrawTileIcon(NSString *icon, CGFloat cx, CGFloat cy, CGFloat size, BOOL active, NSColor *color) {
     NSRect box = NSMakeRect(cx - size * 0.5, cy - size * 0.5, size, size);
     if ([icon isEqual:@"wifi"]) {
@@ -179,10 +209,11 @@ static void qsDrawTileIcon(NSString *icon, CGFloat cx, CGFloat cy, CGFloat size,
         drawDeviceIcon(@"phone", cx, cy, size * 0.92, color);
     } else if ([icon isEqual:@"vpn"]) {
         connDrawVpn(cx, cy, size * 0.92, color);
-    } else if ([icon isEqual:@"battery_saver"] || [icon isEqual:@"awake"]) {
+    } else if ([icon isEqual:@"battery_saver"]) {
         drawStatusBatteryGlyph(NSMakeRect(cx - 9.0, cy - 5.0, 18.0, 10.0),
-                               active ? 80 : 45, NO, [icon isEqual:@"battery_saver"],
-                               [icon isEqual:@"awake"] && active, NO, color, YES);
+                               active ? 80 : 45, NO, YES, NO, NO, color, YES);
+    } else if ([icon isEqual:@"awake"]) {
+        qsDrawAwakeIcon(cx, cy, size, color);
     } else if ([icon isEqual:@"captions"]) {
         [color setStroke];
         mediaSymbol(4, NSMakePoint(cx, cy), NO, size / 22.0);

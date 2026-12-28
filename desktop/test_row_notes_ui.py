@@ -239,9 +239,10 @@ def check_typography(d):
 
 
 def check_lock(d):
-    page = Page(d, 'lock', idle=1, lock=1, idleChoices=['1 minute', '5 minutes'], lockChoices=['Immediately', 'After 1 minute'])
+    page = Page(d, 'lock', personal=1, seat=1, idle=1, lock=1, idleChoices=['1 minute', '5 minutes'], lockChoices=['Immediately', 'After 1 minute'])
     keys = [key for key in json.loads(Path(OUT, 'settings-frames.json').read_text()) if key in ('idle', 'lock')]
     assert keys, 'the Lock Screen page shows neither delay'
+    assert 'Lock right away' in d.names() and 'Lock now' not in d.names(), d.names()
     key = keys[0]
     d.click(key)
     sent = d.press('Down', 'Return')

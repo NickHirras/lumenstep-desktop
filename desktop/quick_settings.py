@@ -34,6 +34,7 @@ DEFAULT_TILES: tuple[str, ...] = (
     'camera_access',
     'dark_theme',
     'keyboard',
+    'keep_awake',
 )
 
 SUB_AREAS: frozenset[str] = frozenset({
@@ -809,8 +810,16 @@ class QuickSettingsControls:
             else:
                 subtitle = 'On' if active else 'Off'
         elif spec.id == 'keep_awake':
-            active = bool(pwr.get('effectiveKeepAwake') or pwr.get('effectiveKeepUnlocked'))
-            subtitle = 'Unlocked' if pwr.get('effectiveKeepUnlocked') else ('Awake' if active else 'Off')
+            # The switch is the person's own choice. Agents and remote sign-ins hold sleep off without it.
+            mode = pwr.get('stayAwakeMode') or 'off'
+            active = mode != 'off'
+            left = power_mod.format_battery_duration(pwr.get('stayAwakeRemaining'))
+            if mode == 'unlocked':
+                subtitle = 'Unlocked'
+            elif active:
+                subtitle = f'{left} left' if left else 'On'
+            else:
+                subtitle = 'Automatic' if pwr.get('effectiveKeepAwake') else 'Off'
             if not pwr.get('sessionEditable'):
                 can_toggle = False
         elif spec.id == 'captions':
@@ -1181,7 +1190,7 @@ class QuickSettingsControls:
             pwr = self._power_state()
             pc = getattr(self.settings, 'power_controls', None)
             if pwr.get('sessionEditable') and pc is not None:
-                want = 'off' if (pwr.get('effectiveKeepAwake') or pwr.get('effectiveKeepUnlocked')) else 'awake'
+                want = 'awake' if (pwr.get('stayAwakeMode') or 'off') == 'off' else 'off'
                 pc.set_stay_awake(want, '1h' if want == 'awake' else None)
             else:
                 self.open_subarea('power')

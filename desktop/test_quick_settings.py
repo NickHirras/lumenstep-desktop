@@ -200,6 +200,7 @@ class QuickSettingsUnitTests(unittest.TestCase):
             'manualSaver': False,
             'effectiveKeepAwake': False,
             'effectiveKeepUnlocked': False,
+            'stayAwakeMode': 'off',
             'sessionEditable': True,
             'brightness': 64 if has_battery else 0,
             'editable': has_battery,
@@ -395,6 +396,22 @@ class QuickSettingsUnitTests(unittest.TestCase):
         rig.dic.toggle.assert_called_once()
         rig.settings.set_media_mute.assert_called_once_with('source', True)
 
+        # Agents already hold sleep off: the tile says so, and still turns on and off.
+        def tile():
+            found = ctrl._resolve_tile(qs_mod.TILE_BY_ID['keep_awake'])
+            return found['active'], found['subtitle']
+        power = rig.power_ctrl.state
+        self.assertEqual(tile(), (False, 'Off'))
+        for changes, shown, wanted in (
+                (dict(effectiveKeepAwake=True), (False, 'Automatic'), ('awake', '1h')),
+                (dict(stayAwakeMode='awake', stayAwakeRemaining=3600), (True, '1 hr left'), ('off', None)),
+                (dict(stayAwakeRemaining=None), (True, 'On'), ('off', None)),
+                (dict(stayAwakeMode='unlocked', effectiveKeepUnlocked=True), (True, 'Unlocked'), ('off', None))):
+            power.update(changes)
+            self.assertEqual(tile(), shown)
+            ctrl.dispatch_native({'serial': serial, 'action': 'toggleTile', 'id': 'keep_awake'})
+            rig.power_ctrl.set_stay_awake.assert_called_with(*wanted)
+
         with patch.object(qs_mod, '_set_reduced_motion_default') as set_rm:
             ctrl.dispatch_native({'serial': serial, 'action': 'toggleTile', 'id': 'reduce_motion'})
             set_rm.assert_called_once()
@@ -584,7 +601,13 @@ def _run_shell_integration():
             pump(0.55)
             capture(f'quick-settings-subarea-power-{name}.png')
             desktop.toggle_scheme()
-        desktop.settings.power_controls.state.update(stayAwakeMode='off', stayAwakeDuration='1h')
+        desktop.settings.power_controls.state.update(stayAwakeDuration='1h', stayAwakeRemaining=3600)
+        qs.open_subarea('main')
+        pump(0.55)
+        capture('quick-settings-awake-light.png')
+        desktop.settings.power_controls.state.update(stayAwakeMode='off', stayAwakeRemaining=None)
+        qs.open_subarea('network')
+        pump(0.55)
 
         # Stepped Escape unwind: sub-area -> main -> closed.
         subprocess.Popen(['wtype', '-s', '60', '-k', 'Escape'])

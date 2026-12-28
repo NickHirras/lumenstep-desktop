@@ -199,7 +199,7 @@ def setting_page(key):
     if key in ('brightness', 'kbdBrightness', 'autoKeyboardBrightness', 'powerProfile', 'autoSaver', 'stayAwake',
                'stayAwakeDuration', 'chargeLimit', 'hibernateAfter', *POWER_CHOICES):
         return PAGES['power']
-    if key in ('idle', 'lock'):
+    if key == 'idle':
         return PAGES['lock']
     if key.startswith('bluetooth'):
         return PAGES['bluetooth']
@@ -2866,8 +2866,6 @@ class Settings:
                         self, 'Could not copy. Try again.' if error else 'Copied to the clipboard.', key, error=bool(error)))
             elif key.startswith('accounts.'):
                 self.online.action(key[9:], value)
-            elif key == 'lock' and SEAT:
-                self.lock()
             elif key == 'brightness' and SEAT and PERSONAL:
                 self.power_controls.change(self.power_controls.state.get('device'), value)
                 return
