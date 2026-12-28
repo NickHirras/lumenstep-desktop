@@ -9,6 +9,7 @@ from console_pixels import Plate, Sprite, chance, encode, mix, noise, scale, smo
 sin, cos, tau = math.sin, math.cos, math.tau
 UNITS = (11, 7)                 # cells one car takes on a stage 24 rows high
 CREAM, GOLD, LAMP = 0xFFF1CF, 0xFFD27A, 0xFFB454
+NAME, BOARD = ' LUMEN FALLS ', 0x1A2C42
 FREIGHT = ('box', 'tank', 'coal', 'logs', 'box', 'hopper')
 PAINT = {'box': (0xA8483A, 0x3F7F8C, 0xC08A3A, 0x6A7F4A), 'tank': (0xB8BEC8, 0x4A5A78), 'coal': (0x4C5160, 0x5E4A42),
          'logs': (0x5A4A3E,), 'hopper': (0x8A5A7A, 0x7A6A48), 'coach': (0x2F5F9A, 0x7A2E3E), 'caboose': (0xC2382E,)}
@@ -267,15 +268,24 @@ class Railway:
             y = base-h-13*k*(i+.4)/4
             p.rect(x-7*k+14*k*(i+.4)/4, y, w+14*k-28*k*(i+.4)/4, max(1, .6*k), 0x2C3A4E)
         p.rect(x-7*k, base-h-1.4*k, w+14*k, 2.4*k, trim)
-        # The middle gable with its clock.
+        # The middle gable with its clock, no higher than the ridge.
         m = x+w/2
-        p.poly([(m-17*k, base-h), (m, base-h-19*k), (m+17*k, base-h)], wall)
-        p.line(m-17*k, base-h, m, base-h-19*k, trim, max(1, 1.6*k))
-        p.line(m+17*k, base-h, m, base-h-19*k, trim, max(1, 1.6*k))
-        p.ellipse(m, base-h-7*k, 4.4*k, 4.4*k, trim)
-        p.ellipse(m, base-h-7*k, 3.5*k, 3.5*k, 0xFFF8E4)
-        p.line(m, base-h-7*k, m, base-h-9.6*k, 0x2A2430, max(1, .8*k))
-        p.line(m, base-h-7*k, m+1.8*k, base-h-6*k, 0x2A2430, max(1, .8*k))
+        p.poly([(m-17*k, base-h), (m, base-h-13*k), (m+17*k, base-h)], wall)
+        p.line(m-17*k, base-h, m, base-h-13*k, trim, max(1, 1.6*k))
+        p.line(m+17*k, base-h, m, base-h-13*k, trim, max(1, 1.6*k))
+        p.ellipse(m, base-h-5.6*k, 4.2*k, 4.2*k, trim)
+        p.ellipse(m, base-h-5.6*k, 3.3*k, 3.3*k, 0xFFF8E4)
+        p.line(m, base-h-5.6*k, m, base-h-8*k, 0x2A2430, max(1, .8*k))
+        p.line(m, base-h-5.6*k, m+1.7*k, base-h-4.7*k, 0x2A2430, max(1, .8*k))
+        # The nameboard stands on the roof, above the tallest stack, so no train ever hides it.
+        self.label = NAME if w < 150 else ' '+' '.join(NAME.strip()).replace('   ', '     ')+' '
+        col, row = round(m/4)-len(self.label)//2, int((rail-34*k)//8)-1
+        self.name = col, row
+        a, b, wide = col*4, row*8, len(self.label)*4
+        for q in (a+6*k, a+wide-6*k):
+            p.rect(q-k, b+8, max(2, 2*k), max(0, base-h-13*k-b-8)+2*k, 0x2C3A4E)
+        p.rect(a-2, b-2, wide+4, 12, trim)
+        p.rect(a, b, wide, 8, BOARD)
         self.panes = []
         for u in (.07, .22, .69, .84):
             a, b = x+w*u, base-h+6*k
@@ -288,7 +298,6 @@ class Railway:
         p.rect(m-5*k, base-15*k, 10*k, 15*k, trim)
         p.rect(m-4*k, base-14*k, 8*k, 14*k, 0xF2B45A)
         p.rect(m-.4*k, base-14*k, max(1, .8*k), 14*k, trim)
-        self.name = m, (base-h-2*k)
         for side in (-1, 1):
             q = m+side*(w/2+10*k)
             p.rect(q-.6*k, base-22*k, max(1, 1.2*k), 22*k, 0x3A4252)
@@ -495,8 +504,7 @@ class Railway:
         if self.station:
             for i, (x, y) in enumerate(self.panes):
                 c.shine(x, y, 6*k, 7*k, 0xFFB050, .24+.07*sin(t*1.3+i*1.7))
-            m, y = self.name
-            c.put(round(m/4)-6, round(y/8), ' LUMEN FALLS ', CREAM, 0x20344A)
+            c.put(*self.name, self.label, CREAM, BOARD)
         if near:
             self.passing(c, t, tracks[0], *near)
         return c

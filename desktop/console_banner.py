@@ -50,19 +50,22 @@ def _wordmark(x, y):
     return False
 
 
-_LETTERS = 212
+_LETTERS, _STAR = 212, 44        # the width of the wordmark, and of its star with the gap after it
 
 
 class Dawn:
     def __init__(self, cols, rows, ramp, light):
         self.cols, self.rows, self.ramp, self.light = cols, rows, ramp, light
         w, h = self.w, self.h = cols*4, rows*8
-        # The letters grow with the picture, in steps that keep their strokes whole.
+        # The letters grow with the picture, in steps that keep their strokes whole. A narrow picture
+        # leaves the star out, so the word still has air on both sides.
         self.size = 1.5 if rows >= 10 and w >= 1.5*_LETTERS+150 else 1
-        self.at = min(12, (w-_LETTERS)//8*4)
+        self.skip = _STAR if w < _LETTERS+40 else 0
+        wide = (_LETTERS-self.skip)*self.size
+        self.at = max(0, min(12, (w-wide)//8*4))
         self.sky, self.far, self.near, self.forest, self.snow, self.gold, self.cloud = colors(ramp, light)
         self.shore = shore = round(h*.8)
-        clear = self.at+_LETTERS*self.size          # where the letters end
+        clear = self.at+wide                        # where the letters end
         self.sun = round((clear+(w-clear)*.42)/4)*4 if w-clear > 60 else w+24     # no room: only its light
         self.radius = r = max(6, min(16, h*.15))
         self.rise = shore-h*.42, shore+r+4
@@ -73,8 +76,8 @@ class Dawn:
         self.land = Sprite(encode(p))
         self.water = Sprite(encode(self.lake()))
         self.ball, self.reach = self.disk()
-        self.points = [(x, y) for y in range(round(40*self.size)) for x in range(round(_LETTERS*self.size))
-                       if _wordmark((x+.5)/self.size, (y+.5)/self.size)]
+        self.points = [(x, y) for y in range(round(40*self.size)) for x in range(round((_LETTERS-self.skip)*self.size))
+                       if _wordmark((x+.5)/self.size+self.skip, (y+.5)/self.size)]
         self.letters = self.word(None)
         self.still = None
 
@@ -109,10 +112,12 @@ class Dawn:
         step = max(54, room/max(2, round(room/84)))
         n = 0
         while clear+n*step < w+step:
-            x = clear+(n+.1)*step
+            # The high peaks stand beside the word, never behind it: the first slope starts where the letters end.
+            half = step*.8
+            x = clear+8+half+n*step
             if abs(x-self.sun) < step*.45:
-                x += step*(.42 if x >= self.sun else -.3)
-            peaks.append((x, .5+.26*chance(n, 5, 41), step*.8, 0))
+                x += step*.42
+            peaks.append((x, .5+.26*chance(n, 5, 41), half, 0))
             n += 1
         for i in range(max(2, round(w/60))):
             x = (i+.5*chance(i, 6, 41))*w/max(2, round(w/60))
@@ -196,7 +201,7 @@ class Dawn:
 
     def word(self, glint):
         """The letters in the theme's gradient. glint is where a band of light crosses them."""
-        wide, tall = _LETTERS*self.size, 40*self.size
+        wide, tall = (_LETTERS-self.skip)*self.size, 40*self.size
         p = Plate(math.ceil(wide/4)*4, math.ceil((tall+4)/8)*8)
         stops = [(i/(len(self.ramp)-1), c) for i, c in enumerate(self.ramp)]
         run = [gradient(stops, i/63) for i in range(64)]

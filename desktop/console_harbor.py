@@ -9,100 +9,102 @@ COLS, ROWS = 42, 7
 
 
 class Harbor:
+    """A picture of 42 × 7 cells has room for four things. Each is drawn broad, and on the lines of the cells
+    wherever it can be, so it stays whole: the hall with its row of lit windows, the sun going down, a sail
+    and the light on the point."""
     def __init__(self, ramp, light):
         w, h = COLS*4, ROWS*8
         sky, far, near, dark, white, gold, cloud = colors(ramp, light)
-        sea = self.sea = 37
+        sea = self.sea = 40
+        self.sun = 108
         p = Plate(w, h)
         for y in range(0, h, 4):
             p.rect(0, y, w, 4, gradient(sky, clamp((y+2)/sea)))
-        for i in range(5):
-            x, y, n = chance(i, 3, 61)*w, 4+chance(i, 4, 61)*20, 18+34*chance(i, 5, 61)
-            p.wash(round(x), round(y), round(n), 2, cloud, .5 if light else .3)
-            p.wash(round(x+n*.2), round(y)+2, round(n*.5), 2, cloud, .4 if light else .2)
+        for x, y, n in ((6, 8, 44), (70, 4, 36), (112, 16, 50), (30, 20, 30)):
+            p.wash(x, y, n, 2, cloud, .5 if light else .3)
+            p.wash(x+n//4, y+2, n//2, 2, cloud, .4 if light else .2)
+        # The sun, half under the horizon, and the far side of the bay.
+        for y in range(sea-12, sea):
+            half = math.sqrt(144-(sea-y-.5)**2)
+            p.span(y, self.sun-half, self.sun+half, mix(0xFFF6D8, gold, (y-sea+12)/12))
+        haze = mix(far, gradient(sky, 1), .4)
         for x in range(w):
-            # The far side of the bay.
-            top = sea-3-6*noise(x/24, 2, 63)*clamp((w*.75-x)/40+.4)
+            top = sea-2-4*noise(x/30, 2, 63)*clamp(abs(x-self.sun)/30-.5)
             for y in range(round(top), sea):
-                p.set(x, y, mix(far, gradient(sky, 1), .35))
-        for y in range(sea, h):
+                p.set(x, y, haze)
+        for y in range(sea, h, 2):
             depth = (y-sea)/(h-sea)
-            for x in range(0, w, 2):
-                c = mix(gradient(sky, 1-.7*depth), dark, .2 if light else .45)
-                wave = noise(x/(6+9*depth), y*.9, 65)
-                p.rect(x, y, 2, 1, mix(c, cloud, .25) if wave > .68 else mix(c, near, .4) if wave < .3 else c)
+            base = mix(gradient(sky, 1-.6*depth), dark, .25 if light else .5)
+            for x in range(0, w, 4):
+                wave = noise(x/(10+14*depth), y*.7, 65)
+                p.rect(x, y, 4, 2, mix(base, cloud, .28) if wave > .66 else mix(base, near, .4) if wave < .3 else base)
         self.back = encode(p)
         air = Light(COLS, ROWS)
-        air.glow(w*.62, sea, 70, 44, gold, .1 if light else .2)
+        air.glow(self.sun, sea, 64, 36, gold, .1 if light else .2)
         self.back = self.back.lit(air)
         if not light:
-            for i in range(26):
-                self.back.dot(chance(i, 1, 66)*w, chance(i, 2, 66)**1.4*24, 0xE4EAFF, .4+.6*chance(i, 3, 66))
+            for i in range(22):
+                self.back.dot(chance(i, 1, 66)*w, chance(i, 2, 66)**1.5*20, 0xE4EAFF, .4+.6*chance(i, 3, 66))
         p = Plate(w, h)
-        wood, wall, roof = mix(dark, 0x4A3028, .5), mix(near, 0xE8D8C8, .55 if light else .3), mix(ramp[8], dark, .3 if light else .5)
+        wood = mix(dark, 0x4A3028, .5)
+        wall = mix(near, 0xE8D8C8, .6 if light else .22)
+        roof = mix(ramp[8], dark, .25 if light else .45)
         lamp = 0xFFB84A if light else 0xFFD27A
-        # Tide Hall: a round roof between two wings, on a pier that runs in from the left.
-        p.rect(0, sea-3, 104, 3, wood)
-        for x in range(4, 104, 12):
-            p.rect(x, sea, 2, 8+x//30, scale(wood, .8))
-        p.rect(20, sea-17, 56, 14, wall)
-        p.poly([(16, sea-16), (22, sea-22), (74, sea-22), (80, sea-16)], roof)
-        for x in range(34, 63):
-            for y in range(sea-33, sea-20):
-                if ((x+.5-48.5)/14)**2+((y-sea+20)/13)**2 < 1:
-                    p.set(x, y, mix(roof, 0xFFFFFF, .22) if x < 45 else roof)
-        p.rect(48, sea-36, 1, 4, white)
-        p.rect(49, sea-36, 5, 2, ramp[9])
-        p.rect(34, sea-20, 29, 17, mix(wall, 0xFFFFFF, .12))
-        self.windows = []
-        for x in (24, 29, 66, 71):
-            p.rect(x, sea-13, 3, 6, lamp)
-            self.windows.append(x+1)
-        for x in (37, 44, 51, 58):
-            p.rect(x, sea-16, 3, 12, lamp)
-            self.windows.append(x+1)
-        self.lamps = []
-        for x in range(84, 105, 9):
-            p.rect(x, sea-10, 1, 8, wood)
-            p.rect(x-1, sea-12, 3, 2, lamp)
-            self.lamps.append(x)
-        # The light on the point.
-        p.poly([(118, sea+3), (127, sea-4), (152, sea-5), (164, sea+4)], mix(dark, near, .25))
-        for y in range(sea-28, sea-4):
-            half = 3+(y-sea+28)*.11
-            p.span(y, 139-half, 139+half, 0xE9E4EE if (y-sea) // 5 % 2 else mix(ramp[10], 0xC0303A, .55))
-            p.span(y, 139+half*.4, 139+half, 0xB9B2CC if (y-sea) // 5 % 2 else mix(ramp[10], 0x5A1420, .7))
-        p.rect(135, sea-29, 9, 1, dark)
-        p.rect(137, sea-33, 5, 4, 0xFFF0B8)
-        p.poly([(135, sea-33), (139.5, sea-37), (144, sea-33)], roof)
-        p.rect(149, sea-10, 9, 6, wall)
-        p.poly([(147, sea-9), (153, sea-14), (160, sea-9)], roof)
-        p.rect(152, sea-8, 2, 2, lamp)
-        # Two boats coming home.
-        for x, y, k in ((112, sea+6, 1), (12, sea+11, 1.25)):
-            p.poly([(x, y-13*k), (x, y-2), (x+8*k, y-2)], white if light else mix(white, gold, .25))
-            p.poly([(x-1, y-10*k), (x-1, y-2), (x-5*k, y-2)], mix(white, ramp[9], .35))
-            p.poly([(x-7*k, y-1), (x+9*k, y-1), (x+6*k, y+2), (x-5*k, y+2)], mix(ramp[10], dark, .5))
+        # Tide Hall on its pier: one long roof, a lantern in the middle and six tall windows.
+        p.rect(0, sea-4, 68, 4, wood)
+        for x in range(4, 68, 12):
+            p.rect(x, sea, 4, 8, scale(wood, .7))
+        p.rect(8, sea-16, 52, 12, wall)
+        p.poly([(4, sea-16), (12, sea-24), (56, sea-24), (64, sea-16)], roof)
+        p.rect(4, sea-17, 60, 1, mix(roof, 0xFFFFFF, .3))
+        p.rect(28, sea-32, 12, 8, wall)
+        p.poly([(24, sea-32), (34, sea-38), (44, sea-32)], roof)
+        p.rect(32, sea-30, 4, 6, lamp)
+        self.windows = list(range(12, 57, 8))
+        for x in self.windows:
+            p.rect(x, sea-14, 4, 10, lamp)
+        # A sail coming home across the path of the sun.
+        x, y = 82, sea+6
+        p.poly([(x, y-24), (x, y-3), (x+13, y-3)], mix(white, ramp[2], .1) if light else white)
+        p.poly([(x-2, y-18), (x-2, y-3), (x-9, y-3)], mix(white, ramp[9], .45))
+        p.poly([(x-11, y-2), (x+15, y-2), (x+11, y+2), (x-8, y+2)], mix(ramp[10], dark, .5))
+        # The light on the point: red and white bands, half a cell each.
+        self.tower = 140
+        p.poly([(116, sea+2), (124, sea-4), (160, sea-4), (168, sea+2)], mix(dark, near, .2))
+        red, pale = mix(ramp[10], 0xC0303A, .6), 0xECE6F0
+        for n, y in enumerate(range(sea-28, sea-4, 4)):
+            band = pale if n & 1 else red
+            p.rect(self.tower-4, y, 8, 4, band)
+            p.rect(self.tower+2, y, 2, 4, mix(band, dark, .35))
+        p.rect(self.tower-6, sea-29, 12, 1, dark)
+        p.rect(self.tower-4, sea-36, 8, 7, 0xFFF0B8)
+        p.poly([(self.tower-6, sea-36), (self.tower, sea-41), (self.tower+6, sea-36)], roof)
+        p.rect(150, sea-12, 12, 8, wall)
+        p.poly([(148, sea-12), (156, sea-17), (164, sea-12)], roof)
+        p.rect(154, sea-10, 4, 4, lamp)
         self.sprite = Sprite(encode(p))
         self.light = light
         self.still = None
 
     def draw(self, progress=1):
-        """While progress runs to 1 the lamps come on from the shore outward and the beam turns once."""
+        """While progress runs to 1 the windows light from the shore outward and the beam turns once."""
         if progress >= 1 and self.still:
             return self.still
         c, sea = self.back.copy(), self.sea
         dim = .4 if self.light else 1
-        swing = -math.pi*.86+1.1*(1-min(1, progress))
-        for i in range(1, 22):
-            c.shine(139+math.cos(swing)*i*5, sea-31+math.sin(swing)*i*2.2, 5+i*.7, 3+i*.4, 0xFFE6B0, .16*dim*(1-i/22))
+        swing = -math.pi*.9+1.1*(1-min(1, progress))
+        for i in range(1, 20):
+            c.shine(self.tower+math.cos(swing)*i*5, sea-33+math.sin(swing)*i*2.2, 5+i*.8, 3+i*.4, 0xFFE6B0, .2*dim*(1-i/20))
+        for i, y in enumerate(range(sea+2, ROWS*8, 4)):
+            # The sun's path on the water.
+            c.shine(self.sun+(chance(i, 6, 8)-.5)*8, y, 12+i*7, 4, 0xFFD9A0, .5*dim, 1)
         c.stamp(self.sprite, 0, 0)
-        for x in self.windows+self.lamps:
+        for x in self.windows+[156]:
             on = clamp(progress*2.6-x/80)
-            c.shine(x, sea-11, 9, 11, 0xFF9A3C, .13*on*dim)
-            c.shine(x, sea+6, 4, 9, 0xFF9A3C, .3*on*dim)
-        c.shine(139, sea-31, 17, 11, 0xFFE2A0, .5*dim)
-        c.shine(139, sea+9, 6, 9, 0xFFE2A0, .3*dim)
+            c.shine(x+2, sea-9, 10, 12, 0xFF9A3C, .12*on*dim)
+            c.shine(x+2, sea+7, 4, 9, 0xFF9A3C, .3*on*dim)
+        c.shine(self.tower, sea-33, 18, 12, 0xFFE2A0, .5*dim)
+        c.shine(self.tower, sea+9, 6, 9, 0xFFE2A0, .3*dim)
         if progress >= 1:
             self.still = c
         return c
