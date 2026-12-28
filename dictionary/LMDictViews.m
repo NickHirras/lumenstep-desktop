@@ -884,7 +884,12 @@ static NSString *headword(id item) {
     previousTab = Search;
     [self selectTab:Search];
     submitted = request || !store;
-    if (submitted) [self syncLoadingProgress:YES];
+    if (submitted) {
+        [self syncLoadingProgress:YES];
+        // Left alone, the field takes the keyboard back a moment after Return,
+        // by then from the definition the search has opened.
+        [field selectText:self];
+    }
     if (!submitted && [hits count]) [self open:headword([hits firstObject])];
 }
 - (void)remember {

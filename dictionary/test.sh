@@ -64,7 +64,7 @@ session() {
             printf "[Settings]\ngtk-shell-shows-menubar=1\n" > "$HOME/.config/gtk-3.0/settings.ini"
             python3 /desktop/decorations.py
             cp /desktop/config/* /tmp/labwc-cfg/
-            sed -i "/<keyboard>/a <keybind key=\"F8\"><action name=\"ResizeTo\" width=\"320\" height=\"560\"/><action name=\"MoveTo\" x=\"100\" y=\"100\"/></keybind>" /tmp/labwc-cfg/rc.xml
+            sed -i "/<keyboard>/a <keybind key=\"F8\"><action name=\"ResizeTo\" width=\"320\" height=\"560\"/><action name=\"MoveTo\" x=\"100\" y=\"100\"/></keybind><keybind key=\"F7\"><action name=\"MoveTo\" x=\"300\" y=\"166\"/></keybind>" /tmp/labwc-cfg/rc.xml
 
             LUMEN_SESSION=1 LD_LIBRARY_PATH=/opt/lumen \
                 dbus-run-session -- /opt/lumen/labwc-native -C /tmp/labwc-cfg -S "bash /work/dictionary/session-test" \

@@ -95,10 +95,15 @@ if [[ ${SAMPLE:-} == yes ]]; then
     exit
 fi
 launch
+key F7 # the same place whether or not the dock was there first
 shot luminous
 dump luminous
-wtype -s 60 -d 10 algorithm -k Return
-dump_until opened 'precise rule'
+# Return reads the definition, also when the results were there before it.
+wtype -s 60 -d 10 algorithm
+dump_until typed 'list item algorithm, WN'
+key Return
+dump_until opened '^text Definition.*focused'
+grep -q '^text Definition.*focused' /out/opened.txt
 ctrl d
 ctrl c
 copied clip 'precise rule'
@@ -151,8 +156,9 @@ wtype -s 60 "recieve" -k Return
 dump_until misspelled 'Did you mean one of these'
 shot misspelled
 ctrl l
-wtype -s 60 set -k Return
+wtype -s 60 -d 1 set -k Return
 dump_until set '^set$'
+grep -q '^text Definition.*focused' /out/set.txt
 exec 3> >(python3 /desktop/pointer.py)
 echo "900 500" >&3
 sleep .2
