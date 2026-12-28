@@ -22,7 +22,7 @@ run() {
         -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime \
         -e WLR_RENDERER=pixman -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 \
         -e LUMEN_SESSION=1 -e LUMEN_DESKTOP=1 -e LUMEN_NATIVE=1 -e GDK_BACKEND=wayland \
-        -e LUMEN_RUN=/tmp/runtime -e LUMEN_TEST=1 -e LUMEN_FILES_TEST=1 \
+        -e LUMEN_RUN=/tmp/runtime -e LUMEN_TEST=1 -e LUMEN_FILES_TEST=1 -e LUMEN_FILES_SPRING_MS=20000 \
         -v "$PWD/desktop:/desktop:ro" -v "$PWD/docs/hig:/docs/hig:ro" \
         -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" \
         -v "$PWD/build/Gallery.app:/work/build/Gallery.app:ro" \

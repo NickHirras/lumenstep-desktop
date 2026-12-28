@@ -150,7 +150,7 @@ def main():
         # One finger still scrolls when it does not rest first.
         drag((x + 400, y + 560), (x + 400, y + 330), held=.02)
         assert changed(held, capture('scrolled')), 'the list stayed'
-        assert log('Files').count('FilesStatus: Drop') == 1, 'a drag without a hold must scroll'
+        assert log('Files').count('FilesDrop: ') == 1, 'a drag without a hold must scroll'
         print('Touch: header move, hold to drag, refusal, menus and scrolling passed')
 
     def glides():
