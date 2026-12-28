@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import stat
+import sys
 import shutil
 
 # /etc is deliberately opt-in. In particular, no APT sources, machine keys,
@@ -13,9 +14,9 @@ ETC = frozenset("""
 alternatives dbus-1 debian_version default/locale default/keyboard fonts gnome-vfs-2.0
 gtk-3.0 host.conf inputrc issue ld.so.cache ld.so.conf ld.so.conf.d locale.alias locale.conf
 locale.gen localtime login.defs mime.types mtab nsswitch.conf os-release pam.d profile
-protocols python3 python3.13 security/limits.conf security/pam_env.conf security/lumenstep-sign-in.conf
+protocols python3 security/limits.conf security/pam_env.conf security/lumenstep-sign-in.conf
 services shells terminfo timezone xdg/menus xdg/user-dirs.defaults xdg/user-dirs.conf
-""".split())
+""".split() + [f'python3.{sys.version_info.minor}'])
 GENERATED = ('usr/share/glib-2.0/schemas/gschemas.compiled', 'usr/share/mime/',
              'usr/lib/locale/', 'usr/lib/modules/', 'usr/lib/x86_64-linux-gnu/gdk-pixbuf-2.0/',
              'usr/lib/x86_64-linux-gnu/gio/modules/giomodule.cache', 'usr/share/icons/hicolor/icon-theme.cache')

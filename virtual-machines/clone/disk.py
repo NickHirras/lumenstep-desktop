@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Assemble a private amd64 Q35 disk without attaching or mounting a drive."""
+from compression import zstd
 import lzma
 import os
 from pathlib import Path
@@ -25,6 +26,15 @@ def capacity(used):
 def run(*args, **kwargs):
     # Only the caller's sparse image stream belongs on stdout.
     subprocess.run(args, stdout=subprocess.DEVNULL, check=True, **kwargs)
+
+
+def plain_module(module, dest):
+    """Busybox loads only plain modules. Ubuntu compresses its own with zstd."""
+    unpack = {'.ko': open, '.xz': lzma.open, '.zst': zstd.open}.get(module.suffix)
+    if not unpack:
+        raise ValueError('Unsupported kernel module compression.')
+    with unpack(module, 'rb') as source, dest.open('xb') as copy:
+        shutil.copyfileobj(source, copy)
 
 
 def initramfs(root, scratch, release):
@@ -58,13 +68,7 @@ def initramfs(root, scratch, release):
     loads = []
     for index, module in enumerate(modules):
         name = f'module{index}.ko'
-        if module.suffix == '.xz':
-            with lzma.open(module) as source, (tree / name).open('xb') as dest:
-                shutil.copyfileobj(source, dest)
-        elif module.suffix == '.ko':
-            shutil.copyfile(module, tree / name)
-        else:
-            raise ValueError('Unsupported kernel module compression.')
+        plain_module(module, tree / name)
         loads.append(f'/bin/busybox insmod /{name} || true\n')
 
     # lumen-vm's amd64 guest has one hard disk on the first SATA port.

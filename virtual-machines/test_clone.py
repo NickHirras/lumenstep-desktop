@@ -1,14 +1,17 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Exercise sparse imports and temporary lifetime with disposable files only."""
 import argparse
+from compression import zstd
 import fcntl
 import io
 import json
+import lzma
 import os
 from pathlib import Path
 import runpy
 import struct
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -19,6 +22,7 @@ VM = runpy.run_path(str(CLI))["clone"].__globals__
 SIZE = 32 << 30
 PERSONAL = runpy.run_path(str(CLI.parent / "clone/personal.py"))
 DISK = runpy.run_path(str(CLI.parent / "clone/disk.py"))
+TREE = runpy.run_path(str(CLI.parent / "clone/system_tree.py"))
 
 
 def extent(offset, data=b""):
@@ -105,6 +109,19 @@ class Clone(unittest.TestCase):
         self.assertEqual(DISK["capacity"](1 << 30), SIZE)
         with self.assertRaises(ValueError):
             DISK["capacity"](DISK["MAX_CONTENT"] + 1)
+
+    def test_modules_are_unpacked_as_the_kernel_package_ships_them(self):
+        for suffix, pack in ((".zst", zstd.compress), (".xz", lzma.compress), ("", bytes)):
+            module = self.home / f"ahci.ko{suffix}"
+            module.write_bytes(pack(b"a driver"))
+            DISK["plain_module"](module, self.home / f"plain{suffix}")
+            self.assertEqual((self.home / f"plain{suffix}").read_bytes(), b"a driver")
+        with self.assertRaises(ValueError):
+            DISK["plain_module"](self.home / "ahci.ko.lz4", self.home / "plain.lz4")
+
+    def test_settings_of_the_installed_python_are_copied(self):
+        # Ubuntu's sitecustomize.py is a link into this folder.
+        self.assertIn(f"python3.{sys.version_info.minor}", TREE["ETC"])
 
     def test_caller_identity(self):
         for uid in (None, "", "0", "999", "65534", "../alice"):
