@@ -762,7 +762,7 @@ static void label(NSString *text, NSRect box, CGFloat size, BOOL bold, unsigned 
         functions = [(NSButton *)focus tag] % 8 < 4;
     CGFloat area = MIN(mainWidth - 2 * inset, LMLayoutKeypadMax*textScale);
     CGFloat x = floor((mainWidth - area) / 2), y = top + inset;
-    CGFloat toolsHeight = (compact ? 3 : 2) * (control + gap) + gap;
+    CGFloat toolsHeight = (compact && sci ? 3 : 2) * (control + gap) + gap;
     CGFloat room = height - top - 2*inset - toolsHeight;
     CGFloat displayMax = 5*LMTypeBodyHeight*textScale + MIN(2*LMTypeBodyHeight,
         MAX(0, floor((room - 5*LMTypeBodyHeight - 5*LMSpace10 + gap)/3)));
@@ -780,22 +780,23 @@ static void label(NSString *text, NSRect box, CGFloat size, BOOL bold, unsigned 
         [buttons[History] setState:show];
         [buttons[History] setToolTip:show ? @"Hide history (Ctrl+H)" : @"Show history (Ctrl+H)"];
         if (compact) { [order addObject:buttons[History]]; y += control + gap; }
+        // Only Scientific has keys that an angle unit matters to. The Angle menu is always there.
         CGFloat unitWidth = ceil((LMSpace9 + gap)*textScale);
         CGFloat unitGroup = 3 * unitWidth + 2 * gap;
         CGFloat angleX = compact ? x : x + area - control - 2 * gap - unitGroup;
         NSInteger unit = [engine angleType] == DEGREE ? Degrees : [engine angleType] == RADIAN ? Radians : Gradians;
-        for (NSInteger i = Degrees; i <= Gradians; i++) {
+        for (NSInteger i = Degrees; sci && i <= Gradians; i++) {
             [self place:i x:angleX + (i - Degrees) * (unitWidth + gap) y:y width:unitWidth height:control];
             [buttons[i] setState:i == unit];
         }
-        [order addObject:buttons[unit]];
+        if (sci) [order addObject:buttons[unit]];
         if (!compact) [order addObject:buttons[History]];
         if (compact && sci) {
             [self place:Swap x:x + area - segment y:y width:segment height:control];
             [buttons[Swap] setTitle:functions ? @"Numbers" : @"Functions"];
             [order addObject:buttons[Swap]];
         }
-        y += control + gap;
+        if (!compact || sci) y += control + gap;
         CGFloat keypadMin = 5 * control + 4 * gap;
         CGFloat displayH = MIN(displayMax, height - y - 3 * gap - control - inset - keypadMin);
         display = NSMakeRect(x+NSMinX(split.work), y, area, displayH);

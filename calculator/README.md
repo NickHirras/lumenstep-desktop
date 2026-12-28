@@ -10,7 +10,7 @@ Calculator is a GNUstep AppKit utility based on EdenMath. It uses LumenKit for t
 
 | Task | Controls |
 | --- | --- |
-| Change the keypad | Ctrl+1 for Standard, Ctrl+2 for Scientific. Calculator starts in Standard and then keeps your choice. At 320 units, switch between **Functions** and **Numbers** without losing your expression. |
+| Change the keypad | Ctrl+1 for Standard, Ctrl+2 for Scientific. Calculator starts in Standard and then keeps your choice. Scientific also shows the angle unit, which is always in the **Angle** menu. At 320 units, switch between **Functions** and **Numbers** without losing your expression. |
 | Calculate | Type numbers, operators, parentheses and function names. Press Return or =. Click to place the caret, drag to select, then extend with Shift+Arrow. Home and End move to the boundaries. Backspace removes the selection or the preceding character. Escape leaves the current control or page, then clears the calculation. |
 | Navigate | Tab and Shift+Tab move between controls. F6 moves between regions. Arrows change mode or angle and move within the keypad. Space or Return presses a focused button. |
 | Reverse a change | Use **Undo** on the keypad or Ctrl+Z. Edit names the next Undo and Redo actions. Ctrl+Shift+Z restores the actual result, including a random value. |
