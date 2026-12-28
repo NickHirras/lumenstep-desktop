@@ -615,9 +615,25 @@ static inline unsigned int LMMapFillHexForPalette(int rawHex, NSRect r, const LM
     return hex;
 }
 
+// Text and line colors taken from this palette are already right for the
+// appearance. Read as a literal of a light design, the light ink of dark
+// appearance would pass for a pale divider and turn dark. The accent and
+// danger fills are left out: as text or a line they do need a lighter tone.
+static inline BOOL LMPaletteHasForeground(unsigned int hex, const LMPalette *p) {
+    return hex == p->ink || hex == p->headerInk || hex == p->muted || hex == p->mutedStrong ||
+        hex == p->headerText || hex == p->disabledText || hex == p->accentText || hex == p->accentFocus ||
+        hex == p->warning || hex == p->critical || hex == p->success || hex == p->star;
+}
+
+static inline BOOL LMPaletteHasLine(unsigned int hex, const LMPalette *p) {
+    return hex == p->border || hex == p->borderStrong || hex == p->outline ||
+        hex == p->buttonBorder || hex == p->fieldBorder || LMPaletteHasForeground(hex, p);
+}
+
 static inline unsigned int LMMapForegroundHexForPalette(int rawHex, const LMPalette *p) {
     unsigned int hex = (unsigned int)(rawHex & 0xffffff);
     if (!p->dark && !p->tinted && p->accent == LMDefaultAccentHex) return hex;
+    if (LMPaletteHasForeground(hex, p)) return hex;
 
     double h, s, l;
     LMRgbToHsl(hex, &h, &s, &l);
@@ -653,6 +669,7 @@ static inline unsigned int LMMapForegroundHexForPalette(int rawHex, const LMPale
 static inline unsigned int LMMapLineHexForPalette(int rawHex, const LMPalette *p) {
     unsigned int hex = (unsigned int)(rawHex & 0xffffff);
     if (!p->dark && !p->tinted && p->accent == LMDefaultAccentHex) return hex;
+    if (LMPaletteHasLine(hex, p)) return hex;
 
     double h, s, l;
     LMRgbToHsl(hex, &h, &s, &l);
@@ -674,7 +691,7 @@ static inline unsigned int LMMapDirectColorHexForPalette(int rawHex, const LMPal
     if (!p->dark && !p->tinted && p->accent == LMDefaultAccentHex) return hex;
 
     // Keep literal white intact for white-on-accent text, glyphs, and translucent highlights.
-    if (hex == 0xffffff) return hex;
+    if (hex == 0xffffff || LMPaletteHasForeground(hex, p)) return hex;
 
     double h, s, l;
     LMRgbToHsl(hex, &h, &s, &l);

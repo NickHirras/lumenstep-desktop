@@ -181,6 +181,25 @@ static void testHardcodedColorAdaptation(void) {
     CHECK(LMContrastRatio(inkDark, dk.controlBg) >= 8.0, "adapted ink contrast %.2f", LMContrastRatio(inkDark, dk.controlBg));
     CHECK(LMContrastRatio(mutedDark, dk.controlBg) >= 4.0, "adapted muted contrast %.2f", LMContrastRatio(mutedDark, dk.controlBg));
 
+    // A color that already comes from the palette is drawn as it is: an icon in
+    // the light ink of dark appearance must not turn into a dark divider.
+    LMAppearance darks[] = { a, { YES, NO, LMDefaultAccentHex } };
+    for (int i = 0; i < 2; i++) {
+        LMPalette p = LMPaletteForAppearance(darks[i]);
+        unsigned int text[] = { p.ink, p.headerInk, p.muted, p.disabledText, p.accentText, p.warning, p.critical, p.success };
+        unsigned int line[] = { p.border, p.borderStrong, p.fieldBorder };
+        for (size_t j = 0; j < sizeof text / sizeof *text; j++) {
+            CHECK(LMMapForegroundHexForPalette(text[j], &p) == text[j], "palette text %06x stays (got %06x)", text[j], LMMapForegroundHexForPalette(text[j], &p));
+            CHECK(LMMapLineHexForPalette(text[j], &p) == text[j], "palette icon line %06x stays (got %06x)", text[j], LMMapLineHexForPalette(text[j], &p));
+            CHECK(LMMapDirectColorHexForPalette(text[j], &p) == text[j], "palette color %06x stays (got %06x)", text[j], LMMapDirectColorHexForPalette(text[j], &p));
+        }
+        for (size_t j = 0; j < sizeof line / sizeof *line; j++)
+            CHECK(LMMapLineHexForPalette(line[j], &p) == line[j], "palette rule %06x stays (got %06x)", line[j], LMMapLineHexForPalette(line[j], &p));
+        // The accent itself is a fill. As text it still takes its lighter tone.
+        CHECK(LMMapForegroundHexForPalette(LMDefaultAccentHex, &p) == p.accentText, "accent as text takes the text tone");
+        CHECK(LMContrastRatio(LMMapLineHexForPalette(p.ink, &p), p.controlBg) >= 8, "an ink line stands out in dark appearance");
+    }
+
     // Untinted dark emerald: neutral off-white surfaces MUST stay neutral dark (NOT accentSoft!)
     LMAppearance untintedEmerald = { YES, NO, 0x26a269 };
     LMPalette udk = LMPaletteForAppearance(untintedEmerald);
