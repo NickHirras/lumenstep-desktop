@@ -618,7 +618,13 @@ class LayerTest(unittest.TestCase):
         client.show()
         try:
             wait_for(lambda: client.get_allocated_width() == 1280)
-            baseline = client.get_allocated_height()
+            # The window can be drawn once before the compositor has set the Dock's room aside.
+            heights = []
+
+            def settled():
+                heights.append(client.get_allocated_height())
+                return heights[-1] if len(heights) >= 15 and len(set(heights[-15:])) == 1 else 0
+            baseline = wait_for(settled)
             desktop.preferences.update('size', 0)
             wait_for(lambda: client.get_allocated_height() == baseline + 8)
             desktop.preferences.update('dodge', 1)

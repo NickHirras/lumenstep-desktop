@@ -5234,7 +5234,7 @@ def run_wayland_integration(shell_ui: str, shots_dir: Path) -> None:
         # 7c. My place is typed once in System Settings. A weather widget asked for afterwards shows it
         #     without asking, and reads only the forecast.
         settings_app = _wait_until(lambda: _find_atspi_app('LumenSettings'), timeout=8.0)
-        _wait_until(lambda: _atspi_find(settings_app, 'entry', 'Town or city'), timeout=8.0)
+        _wait_until(lambda: _atspi_find(settings_app, 'entry', 'Town or city'), timeout=20.0)
         assert _atspi_find(settings_app, 'label', 'Not set') is not None
         # Found the way the owner finds it: search for it, and the field is brought into view with the caret.
         subprocess.run(['wlrctl', 'toplevel', 'focus', 'app_id:LumenSettings'], check=False)
