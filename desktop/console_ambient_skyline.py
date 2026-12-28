@@ -7,7 +7,7 @@ import math
 import random
 import time
 
-from console_pixels import (Canvas, HOLE, Plate, Sprite, chance, clamp, encode, lettering, luma, mix, noise, rgb, scale,
+from console_pixels import (Canvas, HOLE, Plate, Sprite, chance, clamp, encode, lettering, luma, mix, rgb, scale,
                             smooth, text_width)
 
 sin, cos, tau = math.sin, math.cos, math.tau
@@ -87,7 +87,8 @@ class Materials:
 
 
 class Skyline:
-    rate = 12
+    rate = 10
+    wet = None
 
     def __init__(self, w, h):
         self.w, self.h = w, h
@@ -824,6 +825,11 @@ class Skyline:
     def reflect(self, c, t):
         """The water turns the finished street over, stretches it and pulls it apart in bands."""
         k, w, top = self.k, self.w, self.water//8
+        if self.wet and 0 < t-self.wet[0] < .16:
+            # Water is slow to answer. Every other frame shows the ripples of the one before.
+            for part, kept in zip((c.rows, c.ink, c.paper), self.wet[1]):
+                part[top:] = [row[:] for row in kept]
+            return
         n, now = self.H-self.water, self.hour
         tint = mix(now['near'], now['s1'], .45)
         stretch = min(3.2, self.water*.62/max(1, n))
@@ -864,6 +870,7 @@ class Skyline:
         for j in range(self.h-top):
             c.rows[top+j][:] = ['▀']*w
             c.ink[top+j][:], c.paper[top+j][:] = rows[2*j], rows[2*j+1]
+        self.wet = t, [[row[:] for row in part[top:]] for part in (c.rows, c.ink, c.paper)]
 
 
 def glow_of(hour):

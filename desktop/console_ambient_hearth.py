@@ -5,7 +5,7 @@ import random
 import time
 
 from console_ambient_fire import Fire, pile
-from console_pixels import HOLE, Light, Plate, Sprite, chance, encode, mix, noise, scale, smooth
+from console_pixels import HOLE, Light, Plate, Sprite, chance, encode, mix, scale, smooth
 
 sin, tau = math.sin, math.tau
 LEVELS = 6

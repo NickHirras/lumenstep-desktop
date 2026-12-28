@@ -5,7 +5,7 @@ The sky, peaks and water are drawn once for each size and palette. A new view on
 from behind the range and passes a glint over the letters and the water, then the picture is still."""
 import math
 
-from console_pixels import HOLE, Light, Plate, Sprite, chance, clamp, encode, gradient, mix, noise, scale, smooth
+from console_pixels import Light, Plate, Sprite, chance, clamp, encode, gradient, mix, noise, smooth
 
 LOGO = (
     '    ▄      ██',

@@ -6,7 +6,7 @@ drawing of the character: hand-placed curves, inflated into a surface and lit.""
 import functools
 import math
 
-from console_pixels import Canvas, HOLE, Plate, Sprite, chance, clamp, encode, luma, mix, noise, pack, rgb, scale, smooth
+from console_pixels import Canvas, HOLE, Plate, Sprite, chance, clamp, encode, luma, mix, pack, rgb, scale, smooth
 
 sin, cos = math.sin, math.cos
 MID = 132.5                     # the axis of the figure, which is about 265 × 314 units

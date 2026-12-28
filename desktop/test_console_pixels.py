@@ -122,6 +122,30 @@ class GlassTests(unittest.TestCase):
         self.assertEqual(self.frame((0, 0, 'a', 0)), '')
         self.screen.redrawwin.assert_called_once()
 
+    def test_a_line_drawn_again_takes_the_picture_beside_it_along(self):
+        c = Canvas(10, 3, 0x203040)
+        def show(*cells):
+            self.written.clear()
+            self.glass.erase()
+            self.glass.picture(0, 0, c)
+            for cell in cells:
+                self.glass.addstr(*cell)
+            self.glass.refresh()
+            return ''.join(self.written)
+        show((1, 20, 'a', Tint(0, 0xFF0000)))
+        out = show((1, 20, 'a', 0))
+        self.assertIn('\x1b[2;1H', out)
+        self.assertNotIn('\x1b[1;1H', out)
+
+    def test_a_picture_that_only_moves_inside_costs_curses_nothing(self):
+        c = Canvas(80, 24)
+        for _ in range(2):
+            self.screen.addstr.reset_mock()
+            self.glass.erase()
+            self.glass.picture(0, 0, c)
+            self.glass.refresh()
+        self.screen.addstr.assert_not_called()
+
 
 class Charts(unittest.TestCase):
     def setUp(self):

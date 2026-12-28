@@ -672,8 +672,13 @@ class Painter:
         self.codes = {}
         self.old = self.place = None
 
-    def forget(self):
-        self.old = None
+    def forget(self, y=None):
+        """Draw everything again, or one row of the picture."""
+        if y is None:
+            self.old = None
+        elif self.old and 0 <= y < len(self.old[0]):
+            for part in self.old:
+                part[y] = [None]*self.place[2]
 
     def frame(self, canvas, top, left, grade=0):
         place = top, left, canvas.w, canvas.h, grade
@@ -787,7 +792,8 @@ class Glass:
         self.screen = screen
         self.true = true_color() if true is None else true
         self.write = write or _write
-        self.size = None
+        self.size = self.held = None
+        self.waiting = False
         self.begin()
         self.was = {}, {}
         self.painters = {}
@@ -800,14 +806,29 @@ class Glass:
         return getattr(self.screen, key)
 
     def erase(self):
+        """Forget the frame. curses hears of it once there is text: a picture alone may leave it nothing to do."""
         self.begin()
+        self.waiting = True
+
+    def settle(self):
+        self.waiting = False
         self.screen.erase()
+        for y, x, canvas, _ in self.pictures:
+            self.fill(y, x, canvas)
+
+    def fill(self, y, x, canvas):
+        rows, columns = self.screen.getmaxyx()
+        for j in range(canvas.h):
+            # curses cannot write the last cell of the screen without moving on from it.
+            self.screen.addstr(y+j, x, '\xa0'*(canvas.w-(y+j == rows-1 and x+canvas.w == columns)), 0)
 
     def clearok(self, flag):
         self.size = None
         self.screen.clearok(flag)
 
     def addstr(self, y, x, text, attr=0):
+        if self.waiting:
+            self.settle()
         self.screen.addstr(y, x, text, attr)
         self.lines.setdefault(y, []).append((x, text, int(attr)))
         row = self.tints.get(y)
@@ -833,16 +854,19 @@ class Glass:
                 row.pop(i, None)
 
     def picture(self, y, x, canvas, grade=0):
-        rows, columns = self.screen.getmaxyx()
-        for j in range(canvas.h):
-            # curses cannot write the last cell of the screen without moving on from it.
-            self.screen.addstr(y+j, x, '\xa0'*(canvas.w-(y+j == rows-1 and x+canvas.w == columns)), 0)
         self.pictures.append((y, x, canvas, grade))
+        if not self.waiting:
+            self.fill(y, x, canvas)
 
     def refresh(self):
         size = self.screen.getmaxyx()
         fresh = size != self.size
         self.size = size
+        places = [(y, x, canvas.w, canvas.h) for y, x, canvas, _ in self.pictures]
+        if self.waiting and (fresh or places != self.held):
+            self.settle()
+        self.held = None if self.lines else places
+        self.waiting = False
         painters = {}
         for y, x, canvas, grade in self.pictures:
             painters[y, x, canvas.w, canvas.h] = self.painters.pop((y, x, canvas.w, canvas.h), None) or Painter(self.true)
@@ -853,16 +877,18 @@ class Glass:
         self.painters = painters
         tints, lines = self.was
         parts = []
+        bare = {y for y, row in tints.items() if y < size[0] and row.keys()-self.tints.get(y, {}).keys()}
+        for y in bare:
+            # curses does not know that a glyph it left in place still has our color. It draws the whole line
+            # again, across any picture beside it.
+            self.screen.redrawln(y, 1)
         for y, x, canvas, grade in self.pictures:
             painter = painters[y, x, canvas.w, canvas.h]
             if fresh:
                 painter.forget()
+            for row in bare:
+                painter.forget(row-y)
             parts.append(painter.frame(canvas, y, x, grade))
-        bare = {y for y, row in tints.items() if row.keys()-self.tints.get(y, {}).keys()}
-        for y in bare:
-            # curses does not know that a glyph it left in place still has our color.
-            if y < size[0]:
-                self.screen.redrawln(y, 1)
         for y, row in self.tints.items():
             # curses may repaint any part of a line it touches, so a changed line is tinted again as a whole.
             if row and (fresh or y in bare or row != tints.get(y) or self.lines.get(y) != lines.get(y)):

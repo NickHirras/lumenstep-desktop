@@ -10,7 +10,7 @@ from pathlib import Path
 import time
 
 from console_banner import LOGO, LOGO_WIDTH, dawn
-from console_pixels import HOLE, Tint, gradient, mix, scale
+from console_pixels import HOLE, Tint, mix
 
 # Use the same token sources as the shell without importing Gtk on a Linux TTY.
 _here = Path(__file__).resolve().parent

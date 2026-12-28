@@ -14,7 +14,6 @@ testenv.isolate()
 
 import console_ambient as ambient
 from console_ambient_fire import Fire
-from console_ambient_hearth import Hearth
 import console_pixels as pixels
 import console_tui as tui
 

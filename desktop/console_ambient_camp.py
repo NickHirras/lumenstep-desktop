@@ -27,7 +27,7 @@ def accent(ident, index):
 
 
 class Camp:
-    rate = 12
+    rate = 10
 
     def __init__(self, w, h, snow):
         self.w, self.h, self.snow = w, h, snow
@@ -454,12 +454,12 @@ class Camp:
         low = min(h-3, (self.base+round(6*k))//8+2)
         if tent is not None:
             self.shelter(c, t, tent, campers[len(places):], size, low)
-        for (x, side, n), who in zip(places, campers):
-            self.tag(c, x, low+(n & 1 if low+1 < h-1 else 0), who, slot)
         self.visitor(c, t)
         for x, y, layer, phase in self.flakes:
             a, b = (x+sin(t*(.3+.2*layer)+phase)*5*k+t*(1.6+1.6*layer)*k) % self.W, (y+t*(5, 9, 14)[layer-1]*k) % self.H
             c.dot(a, b, (0x8FA6CC, 0xC4D4EE, 0xFFFFFF)[layer-1])
+        for (x, side, n), who in zip(places, campers):
+            self.tag(c, x, low+(n & 1 if low+1 < h-1 else 0), who, slot)
         return c
 
     # --- Around the fire --------------------------------------------------------------------
@@ -526,20 +526,16 @@ class Camp:
 
     def festive(self, c, t):
         k = self.k
-        # Northern lights.
-        for x in range(0, self.w):
-            u = x*4/k
-            a = sin(u*.021+t*.13)+.6*sin(u*.047-t*.09)
-            y, tall = (30+13*a)*k, (17+9*sin(u*.06+t*.3))*k
-            strength = .42+.26*sin(u*.033+t*.21)
-            for j in range(max(0, int((y-tall)/8)), min(self.edge//8, int((y+tall*.3)/8)+1)):
-                if c.rows[j][x] == '▀' or c.rows[j][x] == ' ' or c.rows[j][x] >= '\u2800':
-                    d = (j*8+4-y)/tall
-                    f = strength*(max(0, 1+d) if d < 0 else max(0, 1-d*3.3))
-                    if f > .02:
-                        tone = mix(0x7A4AE0, 0x3AF0A0, smooth(-1, -.2, d))
-                        f = round(f*24)/24
-                        c.ink[j][x], c.paper[j][x] = mix(c.ink[j][x], tone, f), mix(c.paper[j][x], tone, f)
+        # Northern lights. They drift slowly, so their shape is good for a few frames.
+        if self.aurora is None or not 0 <= t-self.aurora[0] < .3:
+            self.aurora = t, self.curtain(t)
+        rows, inks, papers = c.rows, c.ink, c.paper
+        for j, x, tone, f in self.aurora[1]:
+            g = rows[j][x]
+            if g == '▀' or g == ' ' or g >= '\u2800':
+                papers[j][x] = mix(papers[j][x], tone, f)
+                if g != ' ':
+                    inks[j][x] = mix(inks[j][x], tone, f)
         for x, y, i in self.lights:
             if i < 0:
                 c.shine(x, y, 9*k+2, 9*k+3, 0xFFE07A, 1+.2*sin(t*3))
@@ -552,6 +548,22 @@ class Camp:
                 self.props['snowman'] = Sprite(encode(tinted(p, .8)))
             c.stamp(self.props['snowman'], max(0, round(3*k)), self.edge//8+2-self.props['snowman'].h)
         self.sleigh(c, t)
+
+    aurora = None
+
+    def curtain(self, t):
+        k, cells = self.k, []
+        for x in range(self.w):
+            u = x*4/k
+            a = sin(u*.021+t*.13)+.6*sin(u*.047-t*.09)
+            y, tall = (30+13*a)*k, (17+9*sin(u*.06+t*.3))*k
+            strength = .42+.26*sin(u*.033+t*.21)
+            for j in range(max(0, int((y-tall)/8)), min(self.edge//8, int((y+tall*.3)/8)+1)):
+                d = (j*8+4-y)/tall
+                f = strength*(max(0, 1+d) if d < 0 else max(0, 1-d*3.3))
+                if f > .02:
+                    cells.append((j, x, mix(0x7A4AE0, 0x3AF0A0, smooth(-1, -.2, d)), round(f*24)/24))
+        return cells
 
     def sleigh(self, c, t):
         age, k = t % 61-18, self.k

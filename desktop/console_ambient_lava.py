@@ -3,7 +3,7 @@
 import math
 import random
 
-from console_pixels import (Canvas, Light, Plate, clamp, contour, encode, mix, noise, pack, rgb, scale, smooth)
+from console_pixels import (Light, Plate, clamp, contour, encode, mix, noise, pack, rgb, scale, smooth)
 
 sin = math.sin
 # Liquid at the top and the bottom, wax at the top and the bottom, and the light each lamp throws.
