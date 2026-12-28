@@ -14,12 +14,17 @@
 - (void)step:(NSInteger)delta;
 - (void)choose:(id)sender;
 - (void)focusChanged:(BOOL)flag;
+- (BOOL)allowsGrouping;
+- (void)trackTabPress:(NSEvent *)event button:(LMBarButton *)button;
+- (void)toggleGroup:(id)sender;
 @end
 
 @interface LMTabItem : LMBarButton {
     NSString *resultTitle, *resultDetail;
+    BOOL dropTarget;
 }
 - (void)setResultTitle:(NSString *)title detail:(NSString *)detail;
+- (void)setDropTarget:(BOOL)flag;
 @end
 @implementation LMTabItem
 - (void)dealloc {
@@ -30,8 +35,20 @@
     [resultTitle release]; resultTitle = [title copy];
     [resultDetail release]; resultDetail = [detail copy];
 }
+- (void)setDropTarget:(BOOL)flag { if (dropTarget != flag) { dropTarget = flag; [self setNeedsDisplay:YES]; } }
+- (void)mouseDown:(NSEvent *)event {
+    if (sel_isEqual([self action], @selector(choose:)) && [(LMTabSidebar *)[self target] allowsGrouping]) {
+        [(LMTabSidebar *)[self target] trackTabPress:event button:self];
+        return;
+    }
+    [super mouseDown:event];
+}
 - (void)drawRect:(NSRect)rect {
     [super drawRect:rect];
+    if (dropTarget) {
+        [LMColorAccent() set];
+        NSFrameRectWithWidth(NSInsetRect([self bounds], 1, 1), 2);
+    }
     if ([[self title] length] || barIcon >= 0) return;
     NSRect box = [self bounds];
     if (resultTitle) {
@@ -94,6 +111,7 @@
         motion = [[LMTransition alloc] initWithSpring:LMSpringSpatialDefault];
         [motion setLayoutDelegate:self];
         buttons = [NSMutableDictionary new]; closers = [NSMutableDictionary new];
+        groupHeadings = [NSMutableDictionary new]; collapsedGroups = [NSMutableDictionary new];
         create = [self buttonIn:self action:@selector(create:)];
         [create setIcon:LMIconPlus];
         [create setOutlined:YES];
@@ -137,11 +155,20 @@
     [motion stop]; [motion setLayoutDelegate:nil]; [motion release];
     [matches release];
     [keys release]; [titles release]; [buttons release]; [closers release];
+    [groupHeadings release]; [collapsedGroups release]; [dropTarget release];
     [super dealloc];
 }
 - (BOOL)isSearching { return searching; }
 - (NSString *)detail:(NSNumber *)key {
     return [owner respondsToSelector:@selector(tabDetailForID:)] ? [owner tabDetailForID:[key integerValue]] : nil;
+}
+- (NSString *)groupID:(NSNumber *)key {
+    return [owner respondsToSelector:@selector(tabGroupIDForID:)] ? [owner tabGroupIDForID:[key integerValue]] : nil;
+}
+- (NSString *)groupTitle:(NSString *)group fallback:(NSNumber *)key {
+    NSString *title = [owner respondsToSelector:@selector(tabGroupTitleForID:)] ?
+        [owner tabGroupTitleForID:[key integerValue]] : nil;
+    return [title length] ? title : ([group length] ? @"Group" : @"");
 }
 - (void)filterTabs {
     NSString *term = [[query stringValue] stringByTrimmingCharactersInSet:
@@ -149,7 +176,10 @@
     NSMutableArray *results = [NSMutableArray array];
     for (NSUInteger i=0; i<[keys count]; ++i) {
         NSNumber *key = [keys objectAtIndex:i];
+        NSString *extra = [owner respondsToSelector:@selector(tabSearchTextForID:)] ?
+            [owner tabSearchTextForID:[key integerValue]] : nil;
         if (![term length] || [[titles objectAtIndex:i] rangeOfString:term options:NSCaseInsensitiveSearch].length ||
+            [(extra ?: @"") rangeOfString:term options:NSCaseInsensitiveSearch].length ||
             [([self detail:key] ?: @"") rangeOfString:term options:NSCaseInsensitiveSearch].length)
             [results addObject:key];
     }
@@ -199,14 +229,25 @@
     NSUInteger archived = [keys count] - openCount;
     BOOL group = archived && !searching;
     [archiveHeading setHidden:!group];
-    CGFloat height = (searching ? [matches count] : openCount + (showingArchive ? archived : 0) + group)*rowHeight;
+    CGFloat openHeight = 0;
+    NSMutableSet *laidGroups = [NSMutableSet set];
+    for (NSUInteger i=0; i<openCount; ++i) {
+        NSNumber *key = [keys objectAtIndex:i];
+        if (searching && ![matches containsObject:key]) continue;
+        NSString *gid = [self groupID:key];
+        if (gid && !searching && ![laidGroups containsObject:gid]) {
+            [laidGroups addObject:gid]; openHeight += rowHeight;
+        }
+        if (!gid || searching || ![[collapsedGroups objectForKey:gid] boolValue]) openHeight += rowHeight;
+    }
+    CGFloat height = searching ? [matches count]*rowHeight : openHeight + (showingArchive ? archived : 0)*rowHeight + (group ? rowHeight : 0);
     [list setFrameSize:NSMakeSize(w,height)];
     CGFloat width = [pane contentSize].width;
     [list setFrameSize:NSMakeSize(width,height)];
     [mark setFrame:[list bounds]];
     if (group) {
         NSString *label = [NSString stringWithFormat:@"Archived (%lu)", (unsigned long)archived];
-        [archiveHeading setFrame:NSMakeRect(inset,openCount*rowHeight,width-2*inset,rowHeight)];
+        [archiveHeading setFrame:NSMakeRect(inset,openHeight,rowHeight > 0 ? width-2*inset : 0,rowHeight)];
         [archiveHeading setIcon:wide ? (showingArchive ? LMIconChevronDown : LMIconChevron) : LMIconArchive];
         [archiveHeading configure:[(showingArchive ? @"Hide " : @"Show ") stringByAppendingString:label]
                              label:wide ? label : @"" selected:showingArchive palette:p];
@@ -216,18 +257,58 @@
     NSInteger activeKey = NSNotFound;
     NSRect activeMain = NSZeroRect;
     NSUInteger visible = 0;
+    NSUInteger archivedVisible = 0;
+    [laidGroups removeAllObjects];
+    for (LMBarButton *heading in [groupHeadings allValues]) [heading setHidden:YES];
     for (NSUInteger i=0; i<[keys count]; ++i) {
         NSNumber *key = [keys objectAtIndex:i];
         NSString *title = [titles objectAtIndex:i];
         LMTabItem *b = [buttons objectForKey:key];
         LMBarButton *x = [closers objectForKey:key];
         BOOL saved = i >= openCount;
-        BOOL hidden = searching ? ![matches containsObject:key] : saved && !showingArchive;
+        NSString *gid = saved ? nil : [self groupID:key];
+        BOOL collapsed = gid && [[collapsedGroups objectForKey:gid] boolValue];
+        BOOL hidden = searching ? ![matches containsObject:key] : (saved && !showingArchive);
         [b setHidden:hidden];
+        [(LMTabItem *)b setDropTarget:!hidden && dropTarget && [dropTarget isEqual:key]];
         [x setHidden:!wide || searching || saved];
         if (hidden) continue;
-        CGFloat y = (visible++ + (group && saved))*rowHeight, gap = MIN(inset,MAX(0,(width-size)/2));
+        CGFloat y;
+        if (saved && !searching) y = openHeight + (group ? rowHeight : 0) + archivedVisible++*rowHeight;
+        else {
+            if (gid && !searching && ![laidGroups containsObject:gid]) {
+                [laidGroups addObject:gid];
+                LMBarButton *heading = [groupHeadings objectForKey:gid];
+                if (!heading) {
+                    heading = [self buttonIn:list action:@selector(toggleGroup:)];
+                    [groupHeadings setObject:heading forKey:gid];
+                }
+                CGFloat hy = visible++*rowHeight;
+                [heading setHidden:NO];
+                [heading setFrame:NSMakeRect(inset,hy,width-2*inset,rowHeight)];
+                BOOL closed = [[collapsedGroups objectForKey:gid] boolValue];
+                NSString *label = [self groupTitle:gid fallback:key];
+                BOOL isDropGroup = dropTarget && [[self groupID:dropTarget] isEqual:gid];
+                [(LMTabItem *)heading setDropTarget:isDropGroup];
+                NSUInteger memberCount = 0;
+                for (NSUInteger j=0; j<openCount; ++j)
+                    if ([[self groupID:[keys objectAtIndex:j]] isEqual:gid]) ++memberCount;
+                [heading setIcon:wide ? (closed ? LMIconChevron : LMIconChevronDown) : LMIconFolder];
+                NSString *counted = [NSString stringWithFormat:@"%@ (%lu)", label, (unsigned long)memberCount];
+                [heading configure:[NSString stringWithFormat:@"%@ %@, %lu %@", closed ? @"Expand" : @"Collapse",label,
+                    (unsigned long)memberCount, memberCount == 1 ? @"tab" : @"tabs"]
+                    label:wide ? counted : @"" selected:closed palette:p];
+            }
+            if (collapsed && !searching) { [b setHidden:YES]; [x setHidden:YES]; continue; }
+            y = visible++*rowHeight;
+        }
+        CGFloat gap = MIN(inset,MAX(0,(width-size)/2));
         NSRect row = NSMakeRect(gap,y,width-2*gap,rowHeight);
+        if (gid && !searching) {
+            CGFloat indent = wide ? LMSizeIcon : LMSizeTarget/2;
+            row.origin.x += rtl ? 0 : indent;
+            row.size.width = MAX(0,row.size.width-indent);
+        }
         NSRect main = row;
         if (wide && !searching && !saved) {
             main.size.width -= size;
@@ -298,6 +379,22 @@
     while (archiveHeading && openCount && [owner isArchivedTabID:[[keys objectAtIndex:openCount-1] integerValue]])
         --openCount;
     if (openCount == [keys count]) showingArchive = NO;
+    if ([groupHeadings count]) {
+        NSMutableSet *live = [NSMutableSet set];
+        for (NSNumber *item in keys) {
+            NSString *group = [self groupID:item];
+            if (group) [live addObject:group];
+        }
+        for (NSString *old in [groupHeadings allKeys]) if (![live containsObject:old]) {
+            [[groupHeadings objectForKey:old] removeFromSuperview];
+            [groupHeadings removeObjectForKey:old];
+            [collapsedGroups removeObjectForKey:old];
+        }
+    }
+    if (key != selected) {
+        NSString *group = [self groupID:[NSNumber numberWithInteger:key]];
+        if (group) [collapsedGroups removeObjectForKey:group];
+    }
     selected = key;
     if (searching) {
         NSArray *previous = [matches retain];
@@ -307,6 +404,74 @@
     }
     [self arrange];
     if (changed) [self revealSelection];
+}
+- (void)toggleGroup:(id)sender {
+    NSString *gid = nil;
+    for (NSString *candidateID in groupHeadings)
+        if ([groupHeadings objectForKey:candidateID] == sender) { gid = candidateID; break; }
+    if (!gid) return;
+    if ([[collapsedGroups objectForKey:gid] boolValue]) [collapsedGroups removeObjectForKey:gid];
+    else [collapsedGroups setObject:[NSNumber numberWithBool:YES] forKey:gid];
+    [self arrange];
+}
+- (BOOL)allowsGrouping { return !searching && [owner respondsToSelector:@selector(tabSidebar:moveID:ontoID:)]; }
+- (void)trackTabPress:(NSEvent *)event button:(LMBarButton *)button {
+    if (![button isEnabled] || ![self window]) return;
+    NSInteger source = [button tag];
+    BOOL canMove = [owner respondsToSelector:@selector(tabSidebar:moveID:ontoID:)];
+    BOOL canUngroup = [owner respondsToSelector:@selector(tabSidebar:ungroupID:)];
+    NSPoint start = [event locationInWindow];
+    BOOL dragging = NO;
+    while (YES) {
+        NSEvent *next = [[self window] nextEventMatchingMask:(NSLeftMouseDraggedMask|NSLeftMouseUpMask|NSKeyDownMask)
+            untilDate:[NSDate distantFuture] inMode:NSEventTrackingRunLoopMode dequeue:YES];
+        if (!next) continue;
+        if ([next type] == NSKeyDown && [[[next charactersIgnoringModifiers] description] isEqual:@"\033"]) {
+            break;
+        }
+        NSPoint point = [next locationInWindow];
+        if ([next type] == NSLeftMouseDragged) {
+            if (!dragging && hypot(point.x-start.x,point.y-start.y) >= LMDragThreshold && (canMove || canUngroup)) {
+                dragging = YES;
+            }
+            if (dragging) {
+                [list autoscroll:next];
+                NSPoint local = [list convertPoint:point fromView:nil];
+                NSNumber *nextTarget = nil;
+                for (NSNumber *key in keys) {
+                    LMBarButton *candidateButton = [buttons objectForKey:key];
+                    if (![candidateButton isHidden] && NSPointInRect(local,[candidateButton frame])) { nextTarget = key; break; }
+                }
+                if (!nextTarget) for (NSString *gid in groupHeadings) {
+                    LMBarButton *heading = [groupHeadings objectForKey:gid];
+                    if (![heading isHidden] && NSPointInRect(local,[heading frame])) {
+                        for (NSNumber *key in keys) if ([[self groupID:key] isEqual:gid]) { nextTarget = key; break; }
+                        break;
+                    }
+                }
+                [dropTarget release]; dropTarget = [nextTarget retain];
+                [self arrange]; [[self window] displayIfNeeded];
+            }
+        } else if ([next type] == NSLeftMouseUp) {
+            if (dragging) {
+                NSPoint local = [list convertPoint:point fromView:nil];
+                if (!NSPointInRect([self convertPoint:point fromView:nil], [pane frame])) break;
+                if (dropTarget && [dropTarget integerValue] != source && canMove)
+                    [owner tabSidebar:self moveID:source ontoID:[dropTarget integerValue]];
+                else if (!dropTarget && canUngroup && local.y >= NSMaxY([list bounds])
+                         && [self groupID:[NSNumber numberWithInteger:source]])
+                    [owner tabSidebar:self ungroupID:source];
+            } else {
+                NSPoint local = [button convertPoint:point fromView:nil];
+                if (NSPointInRect(local,[button bounds])) {
+                    [button sendAction:[button action] to:[button target]];
+                }
+            }
+            break;
+        }
+    }
+    [dropTarget release]; dropTarget = nil;
+    [self arrange];
 }
 - (void)transition:(LMTransition *)sender layoutAtProgress:(CGFloat)progress {
     NSRect frame = area;
@@ -386,6 +551,8 @@
 }
 - (void)controlTextDidChange:(NSNotification *)note {
     candidate = nil;
+    if ([owner respondsToSelector:@selector(tabSidebar:searchChanged:)])
+        [owner tabSidebar:self searchChanged:[query stringValue]];
     [self filterTabs]; [self arrange];
     if ([[query stringValue] length]) [self revealSelection];
     else [list scrollPoint:savedScroll];
@@ -395,6 +562,8 @@
     searching = NO;
     if ([query currentEditor]) [[self window] makeFirstResponder:nil];
     [query setStringValue:@""];
+    if ([owner respondsToSelector:@selector(tabSidebar:searchChanged:)])
+        [owner tabSidebar:self searchChanged:@""];
     [matches release]; matches = nil; candidate = nil;
     [self arrange]; [list scrollPoint:savedScroll];
     [self reconcile];
@@ -433,6 +602,8 @@
 - (void)create:(id)sender { [owner newTab:self]; }
 - (void)choose:(id)sender {
     NSInteger key = [sender tag];
+    NSString *group = [self groupID:[NSNumber numberWithInteger:key]];
+    if (group) [collapsedGroups removeObjectForKey:group];
     [self endSearch];
     [owner selectTabID:key];
     [self revealSelection];
@@ -446,10 +617,18 @@
 }
 - (void)close:(id)sender { [owner closeTabID:[sender tag]]; }
 - (void)step:(NSInteger)delta {
-    NSInteger count = openCount;
+    NSMutableArray *navigable = [NSMutableArray array];
+    for (NSUInteger i=0; i<openCount; ++i) {
+        NSNumber *key = [keys objectAtIndex:i];
+        NSString *gid = [self groupID:key];
+        if (!gid || ![[collapsedGroups objectForKey:gid] boolValue]) [navigable addObject:key];
+    }
+    NSInteger count = [navigable count];
     if (!count) return;
-    NSInteger pos = [keys indexOfObject:[NSNumber numberWithInteger:selected]];
-    [owner selectTabID:[[keys objectAtIndex:(pos+delta+count)%count] integerValue]];
+    NSInteger pos = [navigable indexOfObject:[NSNumber numberWithInteger:selected]];
+    if (pos == NSNotFound) pos = delta < 0 ? 0 : -1;
+    NSInteger next = (pos + delta + count) % count;
+    [owner selectTabID:[[navigable objectAtIndex:next] integerValue]];
     [self focusSelection];
 }
 @end

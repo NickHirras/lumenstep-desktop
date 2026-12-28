@@ -1495,11 +1495,7 @@ static void LMAnnounce(NSView *view, NSString *text) {
 }
 
 - (CGFloat)measureBody:(CGFloat)width {
-    CGFloat y = LMPlaceLabel(heading, 0, 0, width, LMTypeHeadingHeight * textScale, nil);
-    if ([[explanation stringValue] length]) {
-        y = LMPlaceLabel(explanation, 0, y + LMSpace2, width, LMTypeBodyHeight * textScale, nil);
-    }
-    y = [self placeCodeAt:y width:width];
+    CGFloat y = [super measureBody:width];
     if (![entries count]) return y;
     BOOL collapsed = NO;
     CGFloat minTarget = touch ? LMSizeTouchTarget : LMSizeControl;
@@ -1568,6 +1564,7 @@ static void LMAnnounce(NSView *view, NSString *text) {
 
 - (NSArray *)focusOrder {
     NSMutableArray *order = [NSMutableArray array];
+    if (reader) [order addObject:reader];
     for (LMFormSheetRow *row in entries) {
         if (row->control && ![row->control isHidden] && [row->control isEnabled]) {
             [order addObject:row->control];

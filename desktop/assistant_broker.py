@@ -45,6 +45,8 @@ except ImportError:  # pragma: no cover
 
 import assistant_approvals
 import assistant_drivers
+import assistant_streams
+import console_library
 from assistant_drivers import (
     BUILTIN_PROVIDERS,
     INFERENCE_PROVIDERS,
@@ -1014,6 +1016,7 @@ class AssistantBroker(CheckpointActions):
         if GLib is not None:
             self._start_trigger_watcher()
             self._start_auth_watchers()
+            self._schedule_timer = GLib.timeout_add_seconds(30, assistant_streams.tick, self)
 
     # --- Provider Catalog & Auth Probing ---
 
@@ -2052,6 +2055,8 @@ class AssistantBroker(CheckpointActions):
             item['pending_approval'] = None
             item['pending_question'] = None
             item['status'] = ''
+            if str(item.get('ci_status', '')).endswith(('Watching', 'Actions…')):
+                item['ci_status'] = 'CI watch ended with the previous session.'
             item.setdefault('numeric_id', idx + 1)
             item.setdefault('attached_folders', [])
             item.setdefault('attachments', [])
@@ -2060,6 +2065,7 @@ class AssistantBroker(CheckpointActions):
             if raw.get('running') and item['messages'] and item['messages'][-1].get('role') == 'assistant':
                 item['messages'][-1]['stopped'] = True
             item.setdefault('mode', 'safe')
+            assistant_streams.recover(item)
             loaded.append(item)
         if loaded:
             self.threads = loaded
@@ -2566,7 +2572,6 @@ class AssistantBroker(CheckpointActions):
             import console_compare
             return console_compare.request(self, args)
         if args[:1] == ['library']:
-            import console_library
             return console_library.request(self, args)
         if args == ['catalog']:
             with self._lock:
@@ -3977,12 +3982,14 @@ class AssistantBroker(CheckpointActions):
                                 if tl.get('state') == 'running':
                                     tl['state'] = 'error' if err_msg else 'cancelled' if m.get('stopped') else 'done'
                             break
+                    t['unread'] = msg_id
                     # Drop non-JSON transient set before persisting
                     t.pop('_thread_allowed_tools', None)
                     self._save_threads_locked()
             if mcp is not None and tok:
                 mcp.unregister_session(tok)
             self.activities.remove(thread_id)
+            assistant_streams.advance(self, thread_id, msg_id)
             self._broadcast_state()
 
     # --- Launching / Focusing Native `LumenAssistant.app` ---
@@ -4262,6 +4269,8 @@ class AssistantBroker(CheckpointActions):
                                             archived=True, messages=[]))
                     continue
                 pub_t = {k: v for k, v in t.items() if not str(k).startswith('_')}
+                pub_t['library_revision'] = console_library._revision(t)
+                pub_t['watching_ci'] = bool(t.get('_ci'))
                 pub_t['busy'] = self._thread_busy_locked(t)
                 if t.get('_recognizing'):
                     pub_t['draft_text'] = ''  # already sent, so the emptied composer must not refill
@@ -4480,6 +4489,19 @@ class AssistantBroker(CheckpointActions):
                 snapshot = inspect_repository(path)
                 if self._git_folder_allowed(tid, path):
                     result = snapshot
+                    if snapshot.get('ok') and Path('/usr/bin/gh').is_file():
+                        from console_project import _ci
+                        try:
+                            command = _ci(Path(path))
+                            offer = dict(path=path, repo=command[command.index('--repo')+1],
+                                         commit=command[command.index('--commit')+1])
+                            with self._lock:
+                                thread = self._find_thread_locked(tid)
+                                if thread and not thread.get('_ci') and self._git_folder_allowed(tid, path):
+                                    thread['_ci_offer'] = offer
+                                    result = dict(snapshot, ci_offer=offer)
+                        except (OSError, ValueError):
+                            pass
         except (OSError, RuntimeError, ValueError, ImportError):
             pass
         finally:
@@ -4509,6 +4531,27 @@ class AssistantBroker(CheckpointActions):
                 feed = self._clients.get(conn)
             if feed is not None:
                 feed.keeps_messages = True
+        elif op == 'search_archive':
+            query = str(msg.get('query') or '').strip().casefold()
+            ids = []
+            with self._lock:
+                if 0 < len(query) <= 256 and not self._presentation_hidden and not self.lock_path.exists():
+                    ids = [t['id'] for t in self.threads if t.get('archived') and (
+                        query in str(t.get('group_title', '')).casefold()
+                        or console_library._matches(t, query))]
+            self._reply(conn, dict(op='archive_matches', request=msg.get('request'), ids=ids))
+        elif op in ('group_with', 'new_group', 'label_group', 'leave_group', 'dissolve_group',
+                    'mark_read', 'organize'):
+            self._report_failure(tid, lambda: assistant_streams.organize(self, tid, msg))
+        elif op == 'watch_ci':
+            self._report_failure(tid, lambda: assistant_streams.watch_ci(self, tid, msg))
+        elif op in ('queue', 'schedule'):
+            self._report_failure(tid, lambda: assistant_streams.plan(self, tid, msg))
+        elif op == 'team':
+            assistant_streams.team(self, tid, msg, conn)
+        elif op in ('worktree_choices', 'worktree_review', 'create_worktree'):
+            import assistant_git
+            self._pool.submit(self._report_failure, tid, lambda: assistant_git.dispatch_worktree(self, msg, conn))
         elif op == 'new_thread':
             with self._lock:
                 self._create_thread_locked(provider=str(msg.get('provider') or '') or None)
@@ -4518,6 +4561,7 @@ class AssistantBroker(CheckpointActions):
                 t = self._find_thread_locked(tid)
                 if t is not None and not t.get('archived'):
                     self.active_thread_id = t['id']
+                    t.pop('unread', None)
                     self._save_threads_locked()
             self._broadcast_state()
         elif op == 'set_archived':
@@ -4648,6 +4692,13 @@ class AssistantBroker(CheckpointActions):
                 t = self._find_thread_locked(tid)
                 if t is not None and folder in t['attached_folders']:
                     t['attached_folders'].remove(folder)
+                    if (t.get('_ci') or {}).get('path') == folder:
+                        t.pop('_ci', None)
+                        t.pop('ci_status', None)
+                    t.pop('_ci_offer', None)
+                    if t.get('cwd') == folder:
+                        t.pop('project_root', None)
+                        t.pop('worktree_branch', None)
                     if t.get('cwd') == folder or not t['attached_folders']:
                         t['cwd'] = next(iter(t['attached_folders']), str(self._scratch_root() / t['id']))
                     self._save_threads_locked()
@@ -4778,6 +4829,9 @@ class AssistantBroker(CheckpointActions):
             GLib.source_remove(self._auth_refresh_timer)
             self._auth_refresh_timer = 0
         self._auth_monitors.clear()
+        if getattr(self, '_schedule_timer', 0) and GLib is not None:
+            GLib.source_remove(self._schedule_timer)
+            self._schedule_timer = 0
         if self._poll_timer and GLib is not None:
             GLib.source_remove(self._poll_timer)
             self._poll_timer = 0

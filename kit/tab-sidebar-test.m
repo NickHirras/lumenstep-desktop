@@ -30,11 +30,41 @@
 }
 @end
 
+@interface GroupHost : Host { @public NSInteger moved, ungrouped; }
+@end
+@implementation GroupHost
+- (NSString *)tabGroupIDForID:(NSInteger)key { return key == 81 || key == 42 ? @"work" : nil; }
+- (NSString *)tabGroupTitleForID:(NSInteger)key { return @"Work"; }
+- (NSString *)tabSearchTextForID:(NSInteger)key { return key == 81 ? @"message body" : nil; }
+- (void)tabSidebar:(LMTabSidebar *)sidebar moveID:(NSInteger)source ontoID:(NSInteger)target { moved = source * 100 + target; }
+- (void)tabSidebar:(LMTabSidebar *)sidebar ungroupID:(NSInteger)source { ungrouped = source; }
+@end
+
 @interface TestSidebar : LMTabSidebar
 - (void)checkOverflowAndSearch;
 - (void)checkArchive;
+- (void)checkGroups;
 @end
 @implementation TestSidebar
+- (void)checkGroups {
+    NSArray *ids = [NSArray arrayWithObjects:[NSNumber numberWithInteger:81],[NSNumber numberWithInteger:42],[NSNumber numberWithInteger:19],nil];
+    [self setIDs:ids titles:[NSArray arrayWithObjects:@"Conversation A",@"Conversation B",@"Solo",nil] selected:42];
+    [self layoutIn:NSMakeRect(0,0,900,500) minimumPage:400];
+    LMBarButton *heading = [groupHeadings objectForKey:@"work"];
+    assert(heading && ![heading isHidden]);
+    assert(NSMinY([[buttons objectForKey:[NSNumber numberWithInteger:81]] frame]) > NSMinY([heading frame]));
+    [heading performClick:nil];
+    assert([[collapsedGroups objectForKey:@"work"] boolValue]);
+    assert([[buttons objectForKey:[NSNumber numberWithInteger:81]] isHidden] && selected == 42);
+    [self searchTabs:nil];
+    [[query currentEditor] setString:@"message body"]; [query setStringValue:@"message body"]; [self controlTextDidChange:nil];
+    assert([matches count] == 1 && [[matches objectAtIndex:0] integerValue] == 81);
+    [self endSearch];
+    [heading performClick:nil];
+    assert(![[collapsedGroups objectForKey:@"work"] boolValue]);
+    [self choose:[buttons objectForKey:[NSNumber numberWithInteger:19]]];
+    assert(((Host *)owner)->chosen == 19);
+}
 - (void)checkArchive {
     [self togglePin:nil];
     [self layoutIn:NSMakeRect(0,0,900,500) minimumPage:400];
@@ -126,6 +156,12 @@ int main(void) {
     TestSidebar *many = [[TestSidebar alloc] initWithOwner:icons];
     [[win contentView] addSubview:many];
     [many checkOverflowAndSearch];
-    [many release]; [win close]; [icons release]; [pool drain];
+    [many removeFromSuperview]; [many release]; [icons release];
+    GroupHost *groupHost = [GroupHost new];
+    TestSidebar *grouped = [[TestSidebar alloc] initWithOwner:groupHost];
+    [[win contentView] addSubview:grouped];
+    [grouped checkGroups];
+    [grouped removeFromSuperview]; [grouped release]; [groupHost release];
+    [win close]; [pool drain];
     return 0;
 }

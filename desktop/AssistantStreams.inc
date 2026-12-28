@@ -1,0 +1,237 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Organization changes presentation only. A project always follows the granted checkout.
+- (NSDictionary *)tabForNumber:(NSInteger)key {
+    return [tabsByNumber objectForKey:[NSNumber numberWithInteger:key]];
+}
+
+- (NSString *)projectForTab:(NSDictionary *)t {
+    NSArray *paths = dictArr(t, @"attached_folders");
+    if (![paths count]) return nil;
+    NSString *projectRoot = dictStr(t, @"project_root");
+    if ([projectRoot length]) return projectRoot;
+    return [paths containsObject:dictStr(t, @"cwd")] ? dictStr(t, @"cwd") : [paths firstObject];
+}
+
+- (NSString *)tabGroupIDForID:(NSInteger)key {
+    NSDictionary *t = [self tabForNumber:key];
+    if (!t || dictBool(t, @"archived")) return nil;
+    if ([dictStr(t, @"group_id") length]) return dictStr(t, @"group_id");
+    if ([[NSUserDefaults standardUserDefaults] boolForKey:@"AssistantHideProjects"]) return nil;
+    NSString *path = [self projectForTab:t];
+    return [path length] ? [@"project:" stringByAppendingString:path] : nil;
+}
+
+- (NSString *)tabGroupTitleForID:(NSInteger)key {
+    NSDictionary *t = [self tabForNumber:key];
+    if ([dictStr(t, @"group_id") length])
+        return [dictStr(t, @"group_title") length] ? dictStr(t, @"group_title") : @"Group";
+    NSString *project = [self projectForTab:t];
+    return [project length] ? [@"Project · " stringByAppendingString:[project lastPathComponent]] : nil;
+}
+
+- (void)tabSidebar:(LMTabSidebar *)sb searchChanged:(NSString *)queryText {
+    static NSInteger serial;
+    [archiveHits release]; archiveHits = nil;
+    [archiveQuery release]; archiveQuery = [queryText copy];
+    archiveSearchRequest = 0;
+    if (![queryText length] || ![privacyLabel isHidden]) return;
+    archiveSearchRequest = ++serial;
+    [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:@"search_archive", @"op",
+        queryText, @"query", [NSNumber numberWithInteger:archiveSearchRequest], @"request", nil]];
+}
+
+- (NSString *)tabSearchTextForID:(NSInteger)key {
+    NSDictionary *t = [self tabForNumber:key];
+    if (dictBool(t, @"archived")) return [archiveHits containsObject:dictStr(t, @"id")] ? archiveQuery : @"";
+    NSMutableString *text = [NSMutableString stringWithString:dictStr(t, @"group_title")];
+    [text appendFormat:@"\n%@", [self projectForTab:t] ?: @""];
+    for (NSDictionary *message in dictArr(t, @"messages"))
+        if ([dictStr(message, @"role") isEqual:@"user"] || [dictStr(message, @"role") isEqual:@"assistant"])
+            [text appendFormat:@"\n%@", dictStr(message, @"text")];
+    return text;
+}
+
+- (NSArray *)orderedTabs:(NSArray *)tabs {
+    NSMutableArray *order = [NSMutableArray array], *result = [NSMutableArray array];
+    NSMutableDictionary *buckets = [NSMutableDictionary dictionary];
+    for (int pass = 0; pass < 2; pass++) {
+        for (NSDictionary *t in tabs) {
+            if (dictBool(t, @"favorite") != (pass == 0)) continue;
+            NSString *key = [self tabGroupIDForID:dictInt(t, @"numeric_id")] ?: dictStr(t, @"id");
+            NSMutableArray *bucket = [buckets objectForKey:key];
+            if (!bucket) {
+                [order addObject:key];
+                bucket = [NSMutableArray array];
+                [buckets setObject:bucket forKey:key];
+            }
+            [bucket addObject:t];
+        }
+    }
+    for (NSString *key in order) [result addObjectsFromArray:[buckets objectForKey:key]];
+    return result;
+}
+
+- (void)tabSidebar:(LMTabSidebar *)sb moveID:(NSInteger)source ontoID:(NSInteger)target {
+    if (source == target || ![privacyLabel isHidden] || [LMReview activeIn:window]) return;
+    NSDictionary *from = [self tabForNumber:source], *to = [self tabForNumber:target];
+    if (!from || !to || dictBool(from, @"archived") || dictBool(to, @"archived")) return;
+    [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+        @"group_with", @"op", dictStr(from, @"id"), @"thread_id", dictStr(to, @"id"), @"target", nil]];
+}
+
+- (void)tabSidebar:(LMTabSidebar *)sb ungroupID:(NSInteger)source {
+    NSDictionary *t = [self tabForNumber:source];
+    if (![privacyLabel isHidden] || [LMReview activeIn:window] || ![dictStr(t, @"group_id") length]) return;
+    [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+        @"leave_group", @"op", dictStr(t, @"id"), @"thread_id", dictStr(t, @"group_id"), @"group", nil]];
+}
+
+- (void)organizeThread:(id)sender {
+    if (![privacyLabel isHidden] || [LMReview activeIn:window]) return;
+    NSDictionary *t = [self currentThread];
+    [organizing release]; organizing = [t retain];
+    LMFormSheet *sheet = [LMFormSheet presentFormIn:window header:[self headerInset] title:@"Organize Thread"
+        explanation:@"Drag a chat onto another to group them. Groups can span projects and never change folder access."
+        confirm:@"Save" target:self action:@selector(organized:)];
+    [sheet addField:@"title" label:@"Thread" required:YES value:dictStr(t, @"title") help:nil remedy:@"Enter a thread title."];
+    LMChoice *favorite = [[[LMChoice alloc] initWithFrame:NSZeroRect pullsDown:NO] autorelease];
+    [favorite addItemWithTitle:@"Normal"]; [favorite addItemWithTitle:@"Favorite"];
+    [favorite selectItemAtIndex:dictBool(t, @"favorite") ? 1 : 0];
+    [sheet addControl:@"favorite" label:@"Position" control:favorite help:@"Favorites appear first."];
+    LMChoice *group = [[[LMChoice alloc] initWithFrame:NSZeroRect pullsDown:NO] autorelease];
+    NSString *current = dictStr(t, @"group_id");
+    [group addItemWithTitle:[current length] ? @"Keep group" : @"By project"];
+    [group addItemWithTitle:@"New group"];
+    if ([current length]) {
+        [group addItemWithTitle:@"Remove from group"];
+        [group addItemWithTitle:@"Ungroup everyone"];
+    }
+    NSMutableSet *listed = [NSMutableSet set];
+    for (NSDictionary *other in dictArr([AssistantBrokerClient shared]->state, @"threads")) {
+        NSString *gid = dictStr(other, @"group_id");
+        if (dictBool(other, @"archived") || [dictStr(other, @"id") isEqual:dictStr(t, @"id")]) continue;
+        if (![gid length]) {
+            [group addItemWithTitle:[NSString stringWithFormat:@"Group with %@ (%ld)", dictStr(other, @"title"), (long)[group numberOfItems]]];
+            [[group lastItem] setRepresentedObject:dictStr(other, @"id")];
+            continue;
+        }
+        if ([gid isEqual:current] || [listed containsObject:gid]) continue;
+        [listed addObject:gid];
+        NSString *name = [self tabGroupTitleForID:dictInt(other, @"numeric_id")];
+        [group addItemWithTitle:[NSString stringWithFormat:@"Join %@ · %@ (%ld)", name, dictStr(other, @"title"), (long)[group numberOfItems]]];
+        [[group lastItem] setRepresentedObject:dictStr(other, @"id")];
+    }
+    [sheet addControl:@"group" label:@"Group" control:group help:nil];
+    [sheet addField:@"label" label:@"Group name" required:NO value:dictStr(t, @"group_title")
+        help:@"Optional for the current or a new group. Leave blank to show Group." remedy:@"Use a single line."];
+}
+
+- (void)organized:(LMFormSheet *)sheet {
+    NSDictionary *t = [organizing autorelease]; organizing = nil;
+    if (![sheet confirmed] || ![privacyLabel isHidden] || ![dictStr(t, @"id") isEqual:dictStr([self currentThread], @"id")]) return;
+    LMChoice *group = (LMChoice *)[sheet controlForKey:@"group"];
+    NSInteger index = [group indexOfSelectedItem];
+    NSString *target = [[group selectedItem] representedObject];
+    NSString *action = [target length] ? @"group_with" : index == 1 ? @"new_group" :
+        index == 2 ? @"leave_group" : index == 3 ? @"dissolve_group" :
+        [dictStr(t, @"group_id") length] ? @"label_group" : @"keep";
+    [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+        @"organize", @"op", dictStr(t, @"id"), @"thread_id", dictStr(t, @"library_revision"), @"revision",
+        [sheet stringForKey:@"title"], @"title", [NSNumber numberWithBool:
+            [(LMChoice *)[sheet controlForKey:@"favorite"] indexOfSelectedItem] == 1], @"favorite",
+        action, @"action", target ?: @"", @"target", dictStr(t, @"group_id"), @"group",
+        [sheet stringForKey:@"label"] ?: @"", @"label", nil]];
+}
+
+- (void)toggleProjects:(id)sender {
+    NSUserDefaults *prefs = [NSUserDefaults standardUserDefaults];
+    [prefs setBool:![prefs boolForKey:@"AssistantHideProjects"] forKey:@"AssistantHideProjects"];
+    [self applyBrokerState:[AssistantBrokerClient shared]->state];
+}
+
+- (void)showHistoryReview:(id)sender { [self showChangesReviewScope:@"Since Start"]; }
+
+- (void)queueFollowUp:(id)sender {
+    NSDictionary *t = [self currentThread];
+    if (![privacyLabel isHidden] || [LMReview activeIn:window]) return;
+    if ([dictStr(t, @"queued") length]) {
+        [self sendThreadOp:@"queue" value:@"" forKey:@"text"];
+        return;
+    }
+    if (!dictBool(t, @"running") || ![[composerText string] length]) {
+        [self setNotice:@"Type a follow-up while the agent is working, then choose Queue Follow-up."];
+        [self layoutInterface]; return;
+    }
+    [queueThreadID release]; queueThreadID = [dictStr(t, @"id") copy];
+    LMReview *sheet = [LMReview presentIn:window header:[self headerInset] title:@"Queue this follow-up?"
+        explanation:[NSString stringWithFormat:@"Send to %@ · %@ after this reply succeeds. Uses the same Safe Mode access and may use quota. Cancel or edit from Threads.",
+        dictStr(t, @"provider"), dictStr(t, @"model_label")] confirm:@"Queue" target:self action:@selector(queueConfirmed:)];
+    [sheet setDocument:[composerText string]];
+    [sheet setConstructive:YES];
+}
+
+- (void)queueConfirmed:(LMReview *)sheet {
+    if ([sheet confirmed] && [privacyLabel isHidden] && [queueThreadID isEqual:dictStr([self currentThread], @"id")])
+        [self sendThreadOp:@"queue" value:[sheet document] forKey:@"text"];
+}
+
+- (void)scheduleDraft:(id)sender {
+    if (![privacyLabel isHidden] || [LMReview activeIn:window]) return;
+    NSDictionary *t = [self currentThread], *schedule = dictSub(t, @"schedule");
+    [scheduleThreadID release]; scheduleThreadID = [dictStr(t, @"id") copy];
+    LMFormSheet *sheet = [LMFormSheet presentFormIn:window header:[self headerInset] title:@"Schedule a Draft"
+        explanation:@"Prepare a prompt for review when this chat is idle and its draft is empty. Nothing is sent automatically. Archiving pauses the schedule."
+        confirm:@"Save" target:self action:@selector(scheduleConfirmed:)];
+    LMChoice *interval = [[[LMChoice alloc] initWithFrame:NSZeroRect pullsDown:NO] autorelease];
+    for (NSString *name in [NSArray arrayWithObjects:@"Off", @"Hourly", @"Daily", @"Weekly", nil]) [interval addItemWithTitle:name];
+    NSInteger seconds = dictInt(schedule, @"interval");
+    [interval selectItemAtIndex:seconds == 3600 ? 1 : seconds == 604800 ? 3 : 2];
+    [sheet addControl:@"interval" label:@"Repeat" control:interval help:@"The first draft is due one interval from now."];
+    [sheet addField:@"text" label:@"Prompt" required:NO value:schedule ? dictStr(schedule, @"text") : [composerText string]
+        help:@"You can use a /playbook here." remedy:@"Use a single line."];
+}
+
+- (void)scheduleConfirmed:(LMFormSheet *)sheet {
+    if (![sheet confirmed] || ![privacyLabel isHidden] || ![scheduleThreadID isEqual:dictStr([self currentThread], @"id")]) return;
+    NSInteger seconds[] = {0, 3600, 86400, 604800};
+    NSInteger i = [(LMChoice *)[sheet controlForKey:@"interval"] indexOfSelectedItem];
+    if (i >= 0 && i < 4) [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+        @"schedule", @"op", scheduleThreadID, @"thread_id", [sheet stringForKey:@"text"], @"text",
+        [NSNumber numberWithInteger:seconds[i]], @"interval", nil]];
+}
+
+- (void)stopCI:(id)sender {
+    if ([privacyLabel isHidden]) [self sendThreadOp:@"watch_ci" value:nil forKey:nil];
+}
+
+- (void)showThreads:(id)sender {
+    if ([LMReview activeIn:window] || ![privacyLabel isHidden]) return;
+    NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"Threads"] autorelease];
+    NSDictionary *t = [self currentThread];
+    [menu setAutoenablesItems:NO];
+    [[menu addItemWithTitle:@"Organize Thread…" action:@selector(organizeThread:) keyEquivalent:@""] setTarget:self];
+    NSMenuItem *projects = [menu addItemWithTitle:@"Group by Project" action:@selector(toggleProjects:) keyEquivalent:@""];
+    [projects setTarget:self];
+    [projects setState:[[NSUserDefaults standardUserDefaults] boolForKey:@"AssistantHideProjects"] ? NSOffState : NSOnState];
+    if (dictBool(t, @"watching_ci"))
+        [[menu addItemWithTitle:@"Stop Watching CI" action:@selector(stopCI:) keyEquivalent:@""] setTarget:self];
+    if ([dictArr(t, @"attached_folders") count]) {
+        [[menu addItemWithTitle:@"Copy Worktree Path" action:@selector(copyWorktreePath:) keyEquivalent:@""] setTarget:self];
+        [[menu addItemWithTitle:@"Copy Worktree Branch" action:@selector(copyWorktreeBranch:) keyEquivalent:@""] setTarget:self];
+        [[menu addItemWithTitle:@"New Thread in Worktree…" action:@selector(newThreadInWorktree:) keyEquivalent:@""] setTarget:self];
+    }
+    [[menu addItemWithTitle:@"Review Last Turn…" action:@selector(showChangesReview:) keyEquivalent:@""] setTarget:self];
+    [[menu addItemWithTitle:@"Review Since Start…" action:@selector(showHistoryReview:) keyEquivalent:@""] setTarget:self];
+    [menu addItem:[NSMenuItem separatorItem]];
+    [[menu addItemWithTitle:@"Agents…" action:@selector(showAgents:) keyEquivalent:@""] setTarget:self];
+    [[menu addItemWithTitle:@"Compare Models…" action:@selector(compareModels:) keyEquivalent:@""] setTarget:self];
+    [[menu addItemWithTitle:@"Ask a Team…" action:@selector(askTeam:) keyEquivalent:@""] setTarget:self];
+    if ([dictArr(t, @"team_refs") count])
+        [[menu addItemWithTitle:@"Combine Team Replies…" action:@selector(combineTeam:) keyEquivalent:@""] setTarget:self];
+    [menu addItem:[NSMenuItem separatorItem]];
+    if (dictBool(t, @"running"))
+        [[menu addItemWithTitle:[dictStr(t, @"queued") length] ? @"Edit or Cancel Follow-up" : @"Queue Follow-up…"
+            action:@selector(queueFollowUp:) keyEquivalent:@""] setTarget:self];
+    [[menu addItemWithTitle:dictSub(t, @"schedule") ? @"Edit Schedule…" : @"Schedule a Draft…" action:@selector(scheduleDraft:) keyEquivalent:@""] setTarget:self];
+    [(LMBarButton *)([threadsButton isHidden] ? attachBtn : threadsButton) showMenu:menu];
+}

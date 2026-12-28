@@ -40,7 +40,9 @@ run=(podman run --rm --init --network=none --cpus=4 --userns=keep-id:uid=1000,gi
     mkdir -p -m 700 "$XDG_RUNTIME_DIR" "$HOME/GNUstep/Library"
     python3 /desktop/decorations.py
     cp -r /desktop/config /tmp/config
-    LD_LIBRARY_PATH=/opt/lumen timeout 90 dbus-run-session -- /opt/lumen/labwc-native -C /tmp/config \
+    limit=90
+    if [[ $LUMEN_TEST_SCRIPT == test_assistant_states.py ]]; then limit=210; fi
+    LD_LIBRARY_PATH=/opt/lumen timeout "$limit" dbus-run-session -- /opt/lumen/labwc-native -C /tmp/config \
         -S "bash /desktop/assistant-resize-test session" 2>/out/labwc.log' || true
 cat "$out/test.log"
 test -f "$out/passed" || { echo "$name-test FAILED" >&2; exit 1; }

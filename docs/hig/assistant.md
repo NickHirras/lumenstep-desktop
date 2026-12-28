@@ -81,13 +81,39 @@ Keep **Agent**, **Model** and **Level** together. Disable all three for the dura
 
 **Acceptance.** Archive the last open chat, restart, restore it by title and verify the draft and checkpoint. Archive one of two chats while the other works. Reopen it from search. Try changing Level during an approval and again after the turn finishes. Expand a long activity summary, refresh the same reply and collapse it again without losing your place.
 
+## Projects, groups and search
+
+A project follows the attached working folder. A new worktree keeps its originating project. **Threads → Group by Project** shows automatic project headings and can be turned off. Manual groups take precedence and can include unrelated folders or scratch chats. A visual group never shares a transcript, model, permission, attachment, or working directory.
+
+Drop a chat on another to start an unnamed group. Drop more on a member or the heading. Click the heading to collapse it. Drag a member to blank sidebar space to remove it. **Organize Thread** (Ctrl+Shift+J) offers the same actions by keyboard, plus rename, favorite, group label and ungroup everyone. Empty names show **Group**. Group identity survives an archive and restore. The last archived member hides the heading.
+
+**Search Tabs** (Ctrl+Shift+A) searches titles, group labels and visible message text locally. Return only matching identifiers when searching saved messages. Active chats can also match a project path. Never include tool payloads, reasoning or unsent drafts. Block search during screen sharing. Use **Threads** (Ctrl+Shift+K) for thread actions even when the toolbar is too narrow.
+
+**Acceptance.** Drag two chats from different folders together. Add a third and label the group Screensaver. Collapse it, search for a line from a reply, and open that member. Archive one, rename the group and restore the member by searching for its text. Check all three grants, rename and favorite one, then ungroup. Check the console favorite and title. Simulate a failed save and check that no partial move appears.
+
+## Review, agents and follow-ups
+
+**Review Last Turn** and **Review Since Start** (Ctrl+Shift+R) show saved changes in turn order, including the request and reported tool outcomes. Mark expired or reverted changes. A repeated file can appear in several turns. The list describes observed changes, which may include work done in other windows. Keep the full saved patch on the turn card. Open the selected file at its first change, or add a comment for that file to the existing draft. Leave it unsent.
+
+**Agents** (Ctrl+Shift+M) lists conversations needing an answer first, then running work, failures and other replies. Preserve selection by thread as the list changes. Open a thread to answer, stop it or read its result. Show token and cost figures only as reported by the provider. A completed reply elsewhere gets a **New** marker until opened. **Compare Models** and **Ask a Team** (Ctrl+Shift+T) use the same separate Safe Mode chats and reviewed prompts as Terminal. **Combine Team Replies** asks again before sharing the first answers with the lead model. Removing a visual group never changes which replies belong to that team.
+
+**Queue Follow-up** reviews one text draft for a running Safe Mode turn. **Edit or Cancel Follow-up** returns it to the composer. A change of destination, session, access, or intervening draft must prevent automatic sending. Stop, failure or restart also returns the message to the draft. **Schedule a Draft** prepares a prompt or playbook hourly, daily or weekly while the desktop is running. Leave existing drafts alone. Skip archived chats. Review before sending and choose **Off** to remove the schedule.
+
+**Acceptance.** Compare two changed turns and open the selected file. Stage a question without losing a draft. Cancel the team review, change the catalog before confirmation, and replay an approval. No requests should start. Confirm a fresh review and inspect both members in Agents. Stop one and check the other continues. Queue a prompt, revoke the folder, and verify the draft returns. Let a scheduled prompt become due while the chat is busy. No request leaves the computer.
+
 ## Git and worktrees
 
 Choose **Git** beside the attached folders or **Thread → Git & Worktrees…** (`Ctrl+Shift+G`). With several folders, pick one. Inspect only that checkout root, on request. Show its branch or detached commit, local change counts, conflicts, the last known upstream comparison when available and the current and locked worktrees. Staged and unstaged counts can include the same file. Use local Git only. Keep this information out of the prompt and chat history.
 
+With a GitHub origin and GitHub CLI installed, **Watch CI** offers to query the displayed repository and exact commit every two minutes for up to an hour. Ask only after the person chooses Watch CI. Show a summary of up to ten runs. End on completion, session exit, a changed checkout or **Threads → Stop Watching CI**. Leave the prompt and chat history unchanged. A pending check cannot certify uncommitted edits.
+
 **Manage in Terminal** opens the [Lumen worktree panel](../console-git.md#manage-worktrees) for that checkout. It asks separately before creating or locking a worktree. Never grant a conversation access to another folder through inspection or management. Attach a new worktree explicitly in its own chat.
 
+**New Thread in Worktree** offers an existing local branch that is not checked out, or a new branch from a local starting branch. Show the project root, exact sibling checkout path, branch and starting point in an explicit review. Warn that other conversations or people may share the original checkout. On confirmation, create only the linked checkout, then open a new Safe Mode thread attached only to it. Keep the original chat and checkout intact, record the original project root on the new thread, and offer **Copy Worktree Path** and **Copy Worktree Branch**. Nothing removes a checkout.
+
 **Acceptance.** Inspect a project with an edited file, a second locked checkout and a detached HEAD. Remove the chosen folder before a reply arrives, then start screen sharing during another inspection. Discard stale results. Verify a project name containing spaces opens as one argument. No command runs when a repository configures its own filter.
+
+**Acceptance.** From an attached project, start a new thread from an available branch and from a new branch based on a chosen local branch. Cancel the review and confirm no checkout or thread was created. Confirm once and check the exact sibling path, Safe Mode, one attached folder, and the original project root. The original thread, branch and uncommitted files stay unchanged. Copy the new thread's path and branch. Revoke the original folder while creation runs. The new checkout must never be attached after access is revoked. Replay a confirmation and confirm it is refused.
 
 ## Files, playbooks and branches
 

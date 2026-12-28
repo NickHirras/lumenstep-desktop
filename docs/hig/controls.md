@@ -325,7 +325,11 @@ A vertical strip may stand in for the horizontal strip. Leave one short, stable 
 
 For persistent conversations, replace the close button with **Archive**. Disable it while the item is busy. Follow the open rows with a single **Archived** disclosure and count. Keep saved rows out of ordinary arrow navigation. Include them in search with an explicit restore label.
 
+Conversation sidebars may also show named tab groups. Keep each group's rows adjacent and indented beneath one heading. The heading collapses the group without changing the selected conversation. Search still finds collapsed members. Drag a conversation onto another row or its group heading to join that group. A visible accent outline marks the destination. A short pointer move remains an ordinary click. Dragging a grouped conversation onto empty sidebar space ungroups it. Persist group identity and optional labels in the owning app; other tab sidebars remain unchanged unless they opt into the group delegate methods.
+
 **Acceptance.** Archive an item while a second item is selected. The selection stays put. Find the saved item by title with the group collapsed. Only activating the result restores it. Other vertical tab strips retain Close.
+
+**Grouping acceptance.** Drag one conversation onto another and verify one indented group heading and unchanged selection. Drag a third onto a member and then onto the heading. Both drops join the group. Collapse and expand with the pointer and keyboard, search for a hidden member, drag a member to blank sidebar space to ungroup it, and click a row with movement below the drag threshold to confirm normal selection. Verify the destination outline tracks pointer movement, Escape cancels, and an opted-out tab sidebar still closes tabs normally.
 
 Pause over the strip for 180 ms to reveal names over the page. Hold it open while focus or the pointer is inside, then dismiss after 300 ms. Escape dismisses a temporary reveal. Pinning reserves space only when the remaining page meets its minimum. Preserve the preference across compact layouts. Use the shared popover motion and respect reduced motion.
 

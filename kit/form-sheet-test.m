@@ -356,6 +356,10 @@ int main(int argc, const char **argv) {
     for (int i=0; i<4; i++)
         [sheet2 addField:[NSString stringWithFormat:@"extra%d",i] label:@"Folder" required:NO
             value:@"" help:nil remedy:@"Choose a folder."];
+    [sheet2 setDocument:@"Read this before choosing the destination."];
+    NSTextView *preview = textIn(sheet2);
+    assert(preview && NSHeight([[preview superview] frame]) > 0);
+    assert(NSMaxY([[preview superview] frame]) < NSMinY([[sheet2 fieldForKey:@"name"] frame]));
     NSButton *details = [sheet2 addDetailsDisclosure:@"More options"];
     NSView *page = [details superview];
     assert(NSMaxY([details frame]) > NSHeight([page visibleRect]));

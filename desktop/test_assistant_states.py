@@ -217,9 +217,92 @@ def main(out: Path) -> None:
     both('git')
     click('Manage in Terminal')
     assert heard[-1] == dict(op='open_worktrees', thread_id='t-1', path=folder), heard[-1]
+    frame('Git & Worktrees')  # Wait for the review to return keyboard focus.
     subprocess.run(['wtype', '-M', 'ctrl', '-M', 'shift', '-k', 'y', '-m', 'shift', '-m', 'ctrl'], check=True)
     time.sleep(.4)
     assert heard[-1] == dict(op='set_archived', thread_id='t-1', archived=True), heard[-1]
+
+    # Drag chats onto another chat and then onto an existing group member.
+    group_source = thread(id='t-3', numeric_id=3, title='Preview animation', attached_folders=[folder])
+    group_target = thread(id='t-4', numeric_id=4, title='Idle timer', attached_folders=[folder])
+    group_extra = thread(id='t-5', numeric_id=5, title='Test on battery')
+    group_saved = thread(id='t-6', numeric_id=6, title='Screensaver archive', archived=True)
+    project_chat = thread(id='t-7', numeric_id=7, title='Release notes', attached_folders=[folder])
+    show(project_chat, group_source, group_target, group_extra, group_saved)
+
+    def drag(source_name: str, target_name: str) -> None:
+        sx, sy, sw, sh = frame(source_name)
+        tx, ty, tw, th = frame(target_name)
+        point(f'{round((280 + sx + sw / 2) * 1600 / 1440)} {round((154 + sy + sh / 2) * 1000 / 900)}')
+        point('down')
+        point(f'{round((280 + sx + sw / 2) * 1600 / 1440)} {round((164 + sy + sh / 2) * 1000 / 900)}', .2)
+        point(f'{round((280 + tx + tw / 2) * 1600 / 1440)} {round((154 + ty + th / 2) * 1000 / 900)}', .25)
+        point('up', .5)
+
+    drag('Preview animation', 'Idle timer')
+    assert heard[-1] == dict(op='group_with', thread_id='t-3', target='t-4'), heard[-1]
+    grouped_source = group_source | {'group_id': 'fieldnotes', 'group_title': 'Screensaver'}
+    grouped_target = group_target | {'group_id': 'fieldnotes', 'group_title': 'Screensaver'}
+    show(project_chat, grouped_source, grouped_target, group_extra, group_saved)
+    frame('Collapse Screensaver')
+    drag('Test on battery', 'Preview animation')
+    assert heard[-1] == dict(op='group_with', thread_id='t-5', target='t-3'), heard[-1]
+    show(grouped_target, grouped_source, group_extra | {'group_id': 'fieldnotes', 'group_title': 'Screensaver'}, project_chat, group_saved)
+    click('Idle timer')
+    assert heard[-1] == dict(op='select_thread', thread_id='t-4'), heard[-1]
+    message = dict(id='reply', role='assistant', provider='claude', model_label='Sonnet', effort='high',
+                   text='The preview now waits for the idle timer. Moving the pointer resets the timer.',
+                   usage=dict(input_tokens=428, output_tokens=149), checkpoint=dict(checkpoint_id='reply', files_changed=1,
+                   files=[dict(path=folder+'/timer.py', rel_path='timer.py', status='modified', added_lines=1, removed_lines=1)]))
+    grouped_target.update(messages=[dict(id='ask', role='user', text='Reset the timer on pointer movement.'), message])
+    show(grouped_target, grouped_source, group_extra | {'group_id': 'fieldnotes', 'group_title': 'Screensaver'},
+         project_chat, group_saved)
+    point('1300 740')
+    both('groups')
+    click('Collapse Screensaver')
+    frame('Expand Screensaver')
+    click('Expand Screensaver')
+    subprocess.run(['wtype', '-M', 'ctrl', '-M', 'shift', '-k', 'j', '-m', 'shift', '-m', 'ctrl'], check=True)
+    time.sleep(.5)
+    screen('organize')
+    click('Save')
+    assert heard[-1]['op'] == 'organize' and heard[-1]['label'] == 'Screensaver', heard[-1]
+    for key, name in [('m', 'agents'), ('r', 'review')]:
+        subprocess.run(['wtype', '-M', 'ctrl', '-M', 'shift', '-k', key, '-m', 'shift', '-m', 'ctrl'], check=True)
+        time.sleep(.5)
+        if key == 'r':
+            assert heard[-1]['op'] == 'get_checkpoint', heard[-1]
+            broker.sendall(json.dumps(dict(heard[-1], result=dict(ok=True, diffs=['-start_timer()\n+reset_timer()']))).encode()+b'\n')
+            time.sleep(.5)
+        screen(name)
+        frame('Open Thread' if key == 'm' else 'Ask about changes')
+        subprocess.run(['wtype', '-k', 'Escape'], check=True)
+        time.sleep(.4)
+    frame('Restore Screensaver archive')
+    click('Hide Archived (1)')
+    # A multi-model review stays unsent until the separate confirmation.
+    subprocess.run(['wtype', '-M', 'ctrl', '-M', 'shift', '-k', 't', '-m', 'shift', '-m', 'ctrl'], check=True)
+    time.sleep(.5)
+    query = heard[-1]
+    assert query.get('args') == ['team', 'choices'], query
+    options = [dict(name='Codex', label='Small', location='Online', effort='low'),
+               dict(name='Claude Code', label='Sonnet', location='Online', effort='high')]
+    broker.sendall(json.dumps(dict(query, op='team_result', revision='catalog', options=options,
+                                  roles=['Designer', 'Critic', 'Verifier'])).encode()+b'\n')
+    time.sleep(.5)
+    subprocess.run(['wtype', '-d', '20', 'Check the idle timer'], check=True)
+    time.sleep(.3)
+    screen('team')
+    click('Review')
+    query = heard[-1]
+    assert query.get('args') == ['team', 'review', 'catalog', 'Check the idle timer', '0', '1'], query
+    broker.sendall(json.dumps(dict(query, op='team_result', token='once',
+                                  prompts=['Propose a test', 'Look for gaps'])).encode()+b'\n')
+    time.sleep(.5)
+    screen('team-review')
+    subprocess.run(['wtype', '-k', 'Escape'], check=True)
+    time.sleep(.4)
+    assert heard[-1] == query
     assert app.poll() is None, 'Assistant quit'
     print('First use, questions, a failure, kept messages and a new tab')
 

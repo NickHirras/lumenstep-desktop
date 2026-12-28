@@ -75,6 +75,32 @@ class TeamTests(unittest.TestCase):
         self.assertTrue(0 <= x < w-1 and 0 <= y < h)
         return '\n'.join(labels)
 
+    def test_native_team_requires_review_and_links_replies_for_synthesis(self):
+        b = self.broker
+        tid = b.active_thread_id
+        def native(*args):
+            with patch.object(b, '_reply') as respond:
+                b._dispatch_ui_op(dict(op='team', thread_id=tid, args=['team', *args], request=5))
+                return respond.call_args.args[1]
+        catalog = native('choices')
+        review = native('review', catalog['revision'], *self.selection)
+        self.submit.assert_not_called()
+        sent = native('send', review['token'], *self.selection)
+        refs = sent['refs']
+        self.assertEqual(len(refs), 2)
+        members = [b._find_thread_locked(key) for key, mid in refs]
+        self.assertEqual(members[0]['group_id'], members[1]['group_id'])
+        self.assertEqual(members[0]['team_refs'], refs)
+        self.assertIn('error', native('send', review['token'], *self.selection))
+        for t in members:
+            t['running'] = False
+            t['messages'][1]['text'] = 'Reviewed.'
+        flat = [key for pair in refs for key in pair]
+        merge = native('synthesis-review', *flat)
+        self.assertIn('Reviewed.', merge['prompt'])
+        result = native('synthesize', merge['token'], *flat)
+        self.assertEqual(b._find_thread_locked(result['refs'][0][0])['group_id'], members[0]['group_id'])
+
     def test_role_prompts_and_destinations_match_the_review(self):
         self.selection.append('2')
         review = self.start(complete=False)

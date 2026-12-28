@@ -14,6 +14,15 @@
 // Choosing one restores it through selectTabID:. Search includes both groups.
 - (BOOL)canArchiveTabID:(NSInteger)key;
 - (BOOL)isArchivedTabID:(NSInteger)key;
+// Return a shared stable ID for adjacent grouped tabs, or nil for a solo tab.
+- (NSString *)tabGroupIDForID:(NSInteger)key;
+- (NSString *)tabGroupTitleForID:(NSInteger)key;
+- (NSString *)tabSearchTextForID:(NSInteger)key;
+// Clients can look up additional local matches without sending whole archives to the view.
+- (void)tabSidebar:(LMTabSidebar *)sidebar searchChanged:(NSString *)query;
+// A drag onto any member (or its group heading) joins the source to that group.
+- (void)tabSidebar:(LMTabSidebar *)sidebar moveID:(NSInteger)source ontoID:(NSInteger)target;
+- (void)tabSidebar:(LMTabSidebar *)sidebar ungroupID:(NSInteger)source;
 // Implement for icon-based collapsed tabs. A nil result shows the document symbol.
 - (NSImage *)tabIconForID:(NSInteger)key;
 // Additional searchable context, such as a URL or file path.
@@ -37,6 +46,8 @@
     NSView *list;
     NSArray *keys, *titles;
     NSMutableDictionary *buttons, *closers;
+    NSMutableDictionary *groupHeadings, *collapsedGroups;
+    NSNumber *dropTarget;
     NSInteger selected;
     LMTransition *motion;
     NSRect area;

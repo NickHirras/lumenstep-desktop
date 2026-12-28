@@ -542,6 +542,25 @@ class BrokerTests(CheckpointCase):
         with self.assertRaisesRegex(ValueError, 'already reverted'):
             broker.revert_turn_changes(tid, message['id'])
 
+    def test_since_start_review_fetches_each_turn_diff_on_demand(self):
+        first = self.write('first.txt', 'before one\n')
+        second = self.write('second.txt', 'before two\n')
+        changes = iter((lambda: first.write_text('after one\n'), lambda: second.write_text('after two\n')))
+        broker = self.broker(lambda: next(changes)())
+        tid, first_message = self.send(broker, 'Change the first file')
+        _, second_message = self.send(broker, 'Change the second file')
+
+        public = broker.ui_state_payload()['threads'][0]['messages']
+        checkpoints = [message for message in public if message.get('checkpoint')]
+        self.assertEqual([message['id'] for message in checkpoints], [first_message['id'], second_message['id']])
+        self.assertTrue(all('diff' not in file for message in checkpoints
+                            for file in message['checkpoint']['files']))
+
+        for message, expected in ((first_message, 'first.txt'), (second_message, 'second.txt')):
+            loaded = broker.get_checkpoint(tid, message['id'])
+            self.assertEqual(len(loaded['diffs']), message['checkpoint']['files_changed'])
+            self.assertIn(expected, loaded['diffs'][0])
+
     def test_only_changed_turns_get_a_checkpoint(self):
         broker = self.broker()
         self.assertNotIn('checkpoint', self.send(broker)[1])

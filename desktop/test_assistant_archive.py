@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import testenv
 testenv.isolate()
 
+import assistant_streams
 from assistant_broker import AssistantBroker
 from assistant_drivers import BaseTurnHandle
 
@@ -211,6 +212,148 @@ class AssistantArchiveTests(unittest.TestCase):
         self.assertEqual(broker.open_thread_count(), 1)
         self.assertEqual(broker.active_thread_id, 't-40')
 
+
+    def test_groups_are_independent_of_projects_and_restorable(self):
+        b = self.broker()
+        a, c, d = [b._create_thread_locked(title=name) for name in ('A', 'C', 'D')]
+        c.update(attached_folders=['/project'], cwd='/project', running=True)
+        b._dispatch_ui_op(dict(op='group_with', thread_id=a['id'], target=c['id']))
+        group = a['group_id']
+        self.assertEqual((group, ''), (c['group_id'], a['group_title']))
+        self.assertNotEqual(a['cwd'], c['cwd'])
+        self.assertFalse(a['attached_folders'])
+        b._dispatch_ui_op(dict(op='group_with', thread_id=d['id'], target=c['id']))
+        b._dispatch_ui_op(dict(op='set_archived', thread_id=d['id'], archived=True))
+        info = next(t for t in b.ui_state_payload()['threads'] if t['id'] == a['id'])
+        organize = dict(op='organize', thread_id=a['id'], revision=info['library_revision'], group=group,
+                        action='label_group', label='Screensaver', title='Battery use', favorite=True)
+        b._dispatch_ui_op(organize)
+        self.assertEqual([t['group_title'] for t in (a, c, d)], ['Screensaver'] * 3)
+        self.assertTrue(a['favorite'])
+        b._dispatch_ui_op(organize | dict(title='Stale'))
+        self.assertEqual(a['title'], 'Battery use')
+        b.shutdown()
+        b = self.broker()
+        self.assertEqual(b._find_thread_locked(d['id'])['group_title'], 'Screensaver')
+        b._dispatch_ui_op(dict(op='leave_group', thread_id=a['id'], group=group))
+        self.assertFalse(b._find_thread_locked(a['id'])['group_id'])
+        b._dispatch_ui_op(dict(op='dissolve_group', thread_id=c['id'], group=group))
+        self.assertFalse(b._find_thread_locked(d['id'])['group_id'])
+
+    def test_group_refuses_stale_hidden_and_failed_writes(self):
+        b = self.broker()
+        a, c = b.threads[0], b._create_thread_locked()
+        msg = dict(op='group_with', thread_id=a['id'], target=c['id'])
+        with patch.object(b, '_save_threads_locked', return_value=False):
+            b._dispatch_ui_op(msg)
+        self.assertNotIn('group_id', a)
+        self.assertNotIn('group_id', c)
+        b.set_presentation_hidden(True)
+        b._dispatch_ui_op(msg)
+        self.assertNotIn('group_id', c)
+        b.set_presentation_hidden(False)
+        c['archived'] = True
+        b._dispatch_ui_op(msg)
+        self.assertNotIn('group_id', a)
+
+    def test_archived_search_returns_only_identifiers_and_respects_privacy(self):
+        b = self.broker()
+        t = b.threads[0]
+        t['messages'] = [dict(role='assistant', text='An unusual timeout')]
+        b._dispatch_ui_op(dict(op='set_archived', thread_id=t['id'], archived=True))
+        with patch.object(b, '_reply') as reply:
+            msg = dict(op='search_archive', request=4, query='UNUSUAL')
+            b._dispatch_ui_op(msg)
+            reply.assert_called_with(None, dict(op='archive_matches', request=4, ids=[t['id']]))
+            b.set_presentation_hidden(True)
+            b._dispatch_ui_op(msg)
+            reply.assert_called_with(None, dict(op='archive_matches', request=4, ids=[]))
+
+    def test_queue_rechecks_access_cancel_restart_and_stop(self):
+        b = self.broker()
+        t = b.threads[0]
+        tid = t['id']
+        t.update(running=True, draft_text='Check tests', messages=[dict(id='m', role='assistant', text='OK')])
+        queue = dict(op='queue', thread_id=tid, text=t['draft_text'])
+        with patch.object(b, 'send_prompt') as send:
+            b._dispatch_ui_op(queue)
+            self.assertEqual(t.get('queued'), 'Check tests', t['status'])
+            b._dispatch_ui_op(queue | dict(text=''))
+            self.assertEqual(t['draft_text'], 'Check tests')
+            b._dispatch_ui_op(queue)
+            t.update(running=False, cwd='/changed')
+            assistant_streams.advance(b, tid, 'm')
+            send.assert_not_called()
+            self.assertEqual(t['draft_text'], 'Check tests')
+            t['running'] = True
+            b._dispatch_ui_op(queue)
+            t['running'] = False
+            assistant_streams.advance(b, tid, 'm')
+            send.assert_called_once()
+            t.update(running=True, draft_text='Check tests')
+            b._dispatch_ui_op(queue)
+            t['running'] = False
+            t['messages'][-1]['stopped'] = True
+            assistant_streams.advance(b, tid, 'm')
+            send.assert_called_once()
+            t['running'] = True
+            b._dispatch_ui_op(queue)
+        b.shutdown()
+        saved = self.broker()._find_thread_locked(tid)
+        self.assertNotIn('queued', saved)
+        self.assertEqual(saved['draft_text'], 'Check tests')
+
+    def test_ci_watch_requires_review_and_stops_on_completion_or_checkout_change(self):
+        b = self.broker()
+        t = b.threads[0]
+        path = self.home / 'project'
+        path.mkdir()
+        t.update(attached_folders=[str(path)], cwd=str(path))
+        plan = dict(path=str(path), repo='github.com/sample/project', commit='1'*40)
+        command = ['/usr/bin/gh', 'run', 'list', '--repo', plan['repo'], '--commit', plan['commit']]
+        msg = dict(op='watch_ci', thread_id=t['id'], **plan)
+        with patch.object(b._pool, 'submit') as submit, patch('console_project._ci', return_value=command), \
+                patch('subprocess.run', return_value=Mock(stdout=b'Linux\tsuccess\turl\n')) as run:
+            b._dispatch_ui_op(msg)
+            submit.assert_not_called()
+            t['_ci_offer'] = plan
+            b._dispatch_ui_op(msg)
+            self.assertEqual(submit.call_count, 1)
+            assistant_streams._read_ci(b, t['id'], t['_ci'])
+            self.assertIn('1 success', t['ci_status'])
+            self.assertNotIn('_ci', t)
+            t['_ci_offer'] = plan
+            b._dispatch_ui_op(msg)
+            command[-1] = '2'*40
+            assistant_streams._read_ci(b, t['id'], t['_ci'])
+            run.assert_called_once()
+            self.assertNotIn('_ci', t)
+            t['_ci_offer'] = plan
+            b._dispatch_ui_op(msg)
+            watch = t['_ci']
+            b._dispatch_ui_op(dict(op='watch_ci', thread_id=t['id']))
+            assistant_streams._read_ci(b, t['id'], watch)
+            self.assertFalse(t['ci_status'])
+            run.assert_called_once()
+
+    def test_schedule_preserves_drafts_and_never_sends(self):
+        b = self.broker()
+        t = b.threads[0]
+        b._dispatch_ui_op(dict(op='schedule', thread_id=t['id'], interval=3600, text='/review'))
+        t['schedule']['due'] = 0
+        with patch.object(b, 'send_prompt') as send:
+            for field, value in [('running', True), ('archived', True), ('draft_text', 'keep')]:
+                old = t[field]
+                t[field] = value
+                assistant_streams.tick(b)
+                self.assertEqual(t['schedule']['due'], 0)
+                t[field] = old
+            assistant_streams.tick(b)
+            self.assertEqual(t['draft_text'], '/review')
+            self.assertGreater(t['schedule']['due'], 0)
+            send.assert_not_called()
+        b._dispatch_ui_op(dict(op='schedule', thread_id=t['id'], interval=0))
+        self.assertNotIn('schedule', t)
 
 if __name__ == '__main__':
     unittest.main()
