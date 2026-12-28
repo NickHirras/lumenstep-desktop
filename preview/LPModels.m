@@ -931,6 +931,7 @@ static BOOL LPPictureTooLarge(LMPhotoFacts facts, NSError **outError) {
         return NO;
     }
     if (LPPictureTooLarge(facts, outError)) return NO;
+    data = LMPhotoStill(data);
 
     NSBitmapImageRep *rep = [NSBitmapImageRep imageRepWithData:data];
     if (!rep) {

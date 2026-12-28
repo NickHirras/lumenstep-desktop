@@ -74,21 +74,36 @@ static inline void lmPhotoLookInJPEG(const uint8_t *p, size_t length, LMPhotoFac
     }
 }
 
-// Whether what comes before the first frame is there. GNUstep takes it for
-// granted that the picture has a size, that a frame has colors and that a note
-// on how to show it is not empty.
-static inline BOOL lmPhotoGIFIsSound(const uint8_t *p, size_t length)
+// Where the first picture of a GIF starts, or 0 when what comes before it is
+// not all there. GNUstep takes it for granted that the picture has a size, that
+// a frame has colors and that a note on how to show it is not empty.
+static inline size_t lmPhotoFrameOfGIF(const uint8_t *p, size_t length)
 {
-    if (!lmPhotoNumber(p + 6, 2, YES) || !lmPhotoNumber(p + 8, 2, YES)) return NO;
+    if (!lmPhotoNumber(p + 6, 2, YES) || !lmPhotoNumber(p + 8, 2, YES)) return 0;
     BOOL colors = (p[10] & 0x80) != 0;
     size_t at = 13 + (colors ? (size_t)6 << (p[10] & 7) : 0);
     while (at < length && p[at] == 0x21) {
-        if (at + 2 >= length || (p[at + 1] == 0xf9 && p[at + 2] < 4)) return NO;
+        if (at + 2 >= length || (p[at + 1] == 0xf9 && p[at + 2] < 4)) return 0;
         for (at += 2; at < length && p[at]; at += p[at] + 1);
         at++;
     }
-    if (at >= length) return NO;
-    return colors || (p[at] == 0x2c && at + 9 < length && (p[at + 9] & 0x80));
+    if (at + 9 >= length || p[at] != 0x2c || !(colors || (p[at + 9] & 0x80))) return 0;
+    return at;
+}
+
+// A GIF that moves, as its first picture. GNUstep decodes every picture of one
+// before it shows the first, and a few kilobytes can hold a hundred large ones.
+static inline NSData *LMPhotoStill(NSData *data)
+{
+    const uint8_t *p = [data bytes];
+    size_t length = [data length], at = length >= 26 && !memcmp(p, "GIF", 3) ? lmPhotoFrameOfGIF(p, length) : 0;
+    if (!at) return data;
+    at += 10 + ((p[at + 9] & 0x80) ? (size_t)6 << (p[at + 9] & 7) : 0) + 1;
+    while (at < length && p[at]) at += p[at] + 1;
+    if (at + 2 >= length) return data;
+    NSMutableData *still = [NSMutableData dataWithBytes:p length:at + 1];
+    [still appendBytes:";" length:1];
+    return still;
 }
 
 static inline LMPhotoFacts LMPhotoLook(NSData *data)
@@ -105,9 +120,11 @@ static inline LMPhotoFacts LMPhotoLook(NSData *data)
         facts.wide = lmPhotoNumber(p + 16, 4, NO);
         facts.high = lmPhotoNumber(p + 20, 4, NO);
     } else if (!memcmp(p, "GIF", 3)) {
-        facts.wide = lmPhotoNumber(p + 6, 2, YES);
-        facts.high = lmPhotoNumber(p + 8, 2, YES);
-        facts.broken = !lmPhotoGIFIsSound(p, length);
+        // The frame has a size of its own, and either may be the one that fills the memory.
+        size_t at = lmPhotoFrameOfGIF(p, length);
+        facts.broken = !at;
+        facts.wide = MAX(lmPhotoNumber(p + 6, 2, YES), at ? lmPhotoNumber(p + at + 5, 2, YES) : 0);
+        facts.high = MAX(lmPhotoNumber(p + 8, 2, YES), at ? lmPhotoNumber(p + at + 7, 2, YES) : 0);
     } else if (!memcmp(p, "BM", 2)) {
         facts.wide = labs((long)(int32_t)lmPhotoNumber(p + 18, 4, YES));
         facts.high = labs((long)(int32_t)lmPhotoNumber(p + 22, 4, YES));
@@ -203,7 +220,7 @@ static inline NSImage *LMPhotoMake(NSData *data, long edge, LMPhotoFacts *said)
     LMPhotoFacts facts = LMPhotoLook(data);
     if (said) *said = facts;
     if (![data length] || facts.broken || LMPhotoTooLarge(facts)) return nil;
-    NSImage *image = [[[NSImage alloc] initWithData:data] autorelease];
+    NSImage *image = [[[NSImage alloc] initWithData:LMPhotoStill(data)] autorelease];
     NSImageRep *rep = nil;
     for (NSImageRep *each in [image representations])
         if ([each pixelsWide] * [each pixelsHigh] > [rep pixelsWide] * [rep pixelsHigh]) rep = each;

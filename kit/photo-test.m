@@ -73,6 +73,21 @@ int main(void)
     good[6] = 2;
     assert(!LMPhotoMake([NSData dataWithBytes:nothing length:sizeof nothing - 1], 100, NULL));
     assert([LMPhotoMake([NSData dataWithBytes:good length:sizeof good - 1], 100, NULL) size].width == 2);
+    // Of a GIF that moves only the first picture is read, however many follow.
+    NSMutableData *moving = [NSMutableData dataWithBytes:good length:sizeof good - 2];
+    for (int i = 0; i < 40; i++) [moving appendBytes:good + 19 length:sizeof good - 2 - 19];
+    [moving appendBytes:";" length:1];
+    assert([LMPhotoStill(moving) isEqual:[NSData dataWithBytes:good length:sizeof good - 1]]);
+    assert([LMPhotoMake(moving, 100, NULL) size].width == 2 && LMPhotoStill(whole) == whole);
+    uint8_t wide[sizeof good];
+    memcpy(wide, good, sizeof good);
+    memset(wide + 32, 0xff, 4);     // a small screen with a frame to fill the memory
+    assert(LMPhotoTooLarge(LMPhotoLook([NSData dataWithBytes:wide length:sizeof wide - 1])));
+    for (size_t cut = 0; cut < sizeof good; cut++) {
+        void *exact = malloc(cut ?: 1);
+        memcpy(exact, good, cut);
+        LMPhotoStill([NSData dataWithBytesNoCopy:exact length:cut freeWhenDone:YES]);
+    }
     // A large photo is kept small and says how large it is. Clear stays clear.
     NSBitmapImageRep *large = bitmap(3000, 1000, 4);
     memset([large bitmapData], 0, 3000 * 4 * 500);
