@@ -301,12 +301,12 @@ static BOOL LPWriteDataAtomically(NSData *data, NSString *destPath, NSError **ou
 - (NSString *)toolDisplayName {
     switch (tool) {
         case LPToolHighlight: return @"Highlight";
-        case LPToolRectangle: return @"Rectangle";
-        case LPToolEllipse:   return @"Ellipse";
+        case LPToolRectangle: return @"Box";
+        case LPToolEllipse:   return @"Oval";
         case LPToolArrow:     return @"Arrow";
         case LPToolText:      return @"Text";
         case LPToolNote:      return @"Note";
-        case LPToolFreehand:  return @"Freehand";
+        case LPToolFreehand:  return @"Pen";
         default:              return @"Markup";
     }
 }
@@ -701,6 +701,13 @@ static NSBitmapImageRep *bitmapRepFromCairoARGB32Surface(cairo_surface_t *surfac
     if ([ext isEqualToString:@"jpg"] || [ext isEqualToString:@"jpeg"]) return LPExportFormatJPEG;
     if ([ext isEqualToString:@"tif"] || [ext isEqualToString:@"tiff"]) return LPExportFormatTIFF;
     return fallback;
+}
+
+- (NSString *)sizeText:(NSSize)size {
+    if (kind == LPDocumentKindImage) return [NSString stringWithFormat:@"%.0f × %.0f px", size.width, size.height];
+    BOOL inches = LMPaperLetter();
+    CGFloat unit = inches ? 72.0 : 72.0 / 2.54;
+    return [NSString stringWithFormat:@"%.1f × %.1f %@", size.width / unit, size.height / unit, inches ? @"in" : @"cm"];
 }
 
 + (NSString *)humanReadableFileSize:(unsigned long long)bytes {

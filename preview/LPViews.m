@@ -624,11 +624,9 @@ static void drawLPGlyph(LPGlyph g, CGFloat x, CGFloat y, int hex, CGFloat lw) {
     if (isCropBar && w > 460 && controller) {
         LPDocumentCanvasView *cv = [controller canvasView];
         LPDocument *cdoc = [controller document];
-        NSString *cunit = (cdoc && [cdoc kind] == LPDocumentKindImage) ? @"px" : @"pt";
         NSString *cropMsg = [cv hasPendingCrop]
-            ? [NSString stringWithFormat:@"Crop selection: %.0f × %.0f %@  —  Press Return to apply",
-                [cv pendingCropDisplayRect].size.width, [cv pendingCropDisplayRect].size.height, cunit]
-            : @"Crop mode: Drag on the page to select the region to keep";
+            ? [NSString stringWithFormat:@"Keep %@. Press Return to crop.", [cdoc sizeText:[cv pendingCropDisplayRect].size]]
+            : @"Drag over the part to keep.";
         NSRect msgBox = LMLogicalRect(NSMakeRect(0, 0, w, fullHeight), NSMakeRect(16, 16, w - 340, 20), LPRTL(self));
         LMLabel(cropMsg, msgBox.origin.x, msgBox.origin.y, msgBox.size.width, 12, YES, kAccent);
     }
@@ -819,10 +817,8 @@ NSString *LPTroubleHeading(NSString *trouble, CGFloat width, NSDictionary *look,
         NSUInteger cur = [controller currentPage];
         NSSize dsize = [doc displaySizeForPage:cur];
         LPPageState *st = [doc stateForPage:cur];
-        NSString *unit = ([doc kind] == LPDocumentKindPDF) ? @"pt" : @"px";
-        NSString *leftInfo = [NSString stringWithFormat:@"%@  ·  %.0f × %.0f %@%@%@%@",
-            [doc fileName],
-            dsize.width, dsize.height, unit,
+        NSString *leftInfo = [NSString stringWithFormat:@"%@  ·  %@%@%@%@",
+            [doc fileName], [doc sizeText:dsize],
             (st && st->rotationDegrees) ? [NSString stringWithFormat:@"  ·  %ld°", (long)st->rotationDegrees] : @"",
             (st && st->hasCrop) ? @"  ·  Cropped" : @"",
             [doc isDirty] ? @"  ·  Modified" : @""];
@@ -1902,7 +1898,7 @@ static const CGFloat kPageGap   = LMLayoutPageInset;
             labels:[NSArray arrayWithObjects:@"Info", @"Markup", @"Text", nil]
             target:self action:@selector(tabSegmentChanged:)] autorelease];
         [[tabSegments buttonAtIndex:0] setToolTip:@"Document information"];
-        [[tabSegments buttonAtIndex:1] setToolTip:@"Page annotations"];
+        [[tabSegments buttonAtIndex:1] setToolTip:@"Marks on this page"];
         [self addSubview:tabSegments];
 
         brightnessSlider = [[[LPAdjustmentSlider alloc] initWithFrame:NSMakeRect(16, 86, 228, 32)] autorelease];
@@ -2065,7 +2061,7 @@ enum { kTextPaneTop = 86, kTextPaneRow = LMSizeControl + LMSpace2 };
     NSString *secondLabel = isImg ? @"Adjust" : @"Markup";
     NSButton *secondBtn = [tabSegments buttonAtIndex:1];
     [secondBtn setTitle:secondLabel];
-    [secondBtn setToolTip:isImg ? @"Image adjustments" : @"Page annotations"];
+    [secondBtn setToolTip:isImg ? @"Image adjustments" : @"Marks on this page"];
     BOOL hasPages = doc && !isImg && ![doc isLocked];
     if (doc && !hasPages && activeTab == LPInspectorText) activeTab = LPInspectorInfo;
     [[tabSegments buttonAtIndex:2] setEnabled:hasPages];
@@ -2192,11 +2188,11 @@ enum { kTextPaneTop = 86, kTextPaneRow = LMSizeControl + LMSpace2 };
     }
 
     if (activeTab == 1 && !isImg) {
-        CGFloat y = [self drawSectionHeader:@"Page Annotations" atY:56];
+        CGFloat y = [self drawSectionHeader:@"Marks on This Page" atY:56];
         NSArray *annots = [doc annotationsForPage:[controller currentPage]];
         if ([annots count] == 0) {
-            LMLabel(@"No annotations on this page.", 16, y, NSWidth([self bounds]) - 32, 12, NO, kMuted);
-            LMLabel(@"Enable Markup to add highlights, shapes, arrows, text or notes.", 16, y + 22, NSWidth([self bounds]) - 32, 11, NO, kMuted);
+            LMLabel(@"No marks on this page.", 16, y, NSWidth([self bounds]) - 32, 12, NO, kMuted);
+            LMLabel(@"Click Markup to sign, highlight, draw or add a note.", 16, y + 22, NSWidth([self bounds]) - 32, 11, NO, kMuted);
             return;
         }
         for (NSUInteger i = 0; i < [annots count] && y < NSHeight([self bounds]) - 36; i++) {
@@ -2230,7 +2226,7 @@ enum { kTextPaneTop = 86, kTextPaneRow = LMSizeControl + LMSpace2 };
     y = [self drawKV:@"Folder" value:[[doc filePath] stringByDeletingLastPathComponent] atY:y];
 
     y += 8.0;
-    y = [self drawSectionHeader:@"Geometry" atY:y];
+    y = [self drawSectionHeader:isImg ? @"Picture" : @"Pages" atY:y];
     NSUInteger cur = [controller currentPage];
     NSSize dsize = [doc displaySizeForPage:cur];
     LPPageState *st = [doc stateForPage:cur];
@@ -2240,32 +2236,31 @@ enum { kTextPaneTop = 86, kTextPaneRow = LMSizeControl + LMSpace2 };
         else if ([cs isEqualToString:NSDeviceRGBColorSpace]) cs = @"Device RGB";
         else if ([cs isEqualToString:NSCalibratedWhiteColorSpace] || [cs isEqualToString:NSDeviceWhiteColorSpace]) cs = @"Grayscale";
         else if ([cs isEqualToString:NSDeviceCMYKColorSpace]) cs = @"CMYK";
-        y = [self drawKV:@"Dimensions" value:[NSString stringWithFormat:@"%.0f × %.0f px", dsize.width, dsize.height] atY:y];
+        y = [self drawKV:@"Dimensions" value:[doc sizeText:dsize] atY:y];
         y = [self drawKV:@"Resolution" value:[NSString stringWithFormat:@"%.0f DPI", [doc imageDPI]] atY:y];
         y = [self drawKV:@"Color" value:[NSString stringWithFormat:@"%@ (%ld-bit)",
             cs, (long)[doc imageBitsPerSample]] atY:y];
-        y = [self drawKV:@"Alpha" value:[doc imageHasAlpha] ? @"Yes" : @"No" atY:y];
+        y = [self drawKV:@"Transparency" value:[doc imageHasAlpha] ? @"Yes" : @"No" atY:y];
     } else {
-        y = [self drawKV:@"Pages" value:[NSString stringWithFormat:@"%lu (viewing %lu)",
+        y = [self drawKV:@"Pages" value:[NSString stringWithFormat:@"%lu, showing page %lu",
             (unsigned long)[doc pageCount], (unsigned long)(cur + 1)] atY:y];
-        y = [self drawKV:@"Page Size" value:[NSString stringWithFormat:@"%.0f × %.0f pt (%.1f×%.1f in)",
-            dsize.width, dsize.height, dsize.width / 72.0, dsize.height / 72.0] atY:y];
+        y = [self drawKV:@"Page Size" value:[doc sizeText:dsize] atY:y];
     }
     y = [self drawKV:@"Rotation" value:[NSString stringWithFormat:@"%ld°", (long)(st ? st->rotationDegrees : 0)] atY:y];
-    y = [self drawKV:@"Crop" value:(st && st->hasCrop) ? @"Active" : @"None" atY:y];
-    y = [self drawKV:@"Annotations" value:[NSString stringWithFormat:@"%lu total", (unsigned long)[doc totalAnnotationCount]] atY:y];
+    y = [self drawKV:@"Cropped" value:(st && st->hasCrop) ? @"Yes" : @"No" atY:y];
+    y = [self drawKV:@"Marks" value:[doc totalAnnotationCount] ? [NSString stringWithFormat:@"%lu", (unsigned long)[doc totalAnnotationCount]] : @"None" atY:y];
 
     if (!isImg) {
         y += 8.0;
-        y = [self drawSectionHeader:@"PDF Metadata" atY:y];
+        y = [self drawSectionHeader:@"PDF Details" atY:y];
         y = [self drawKV:@"Title" value:[doc metaTitle] atY:y];
         y = [self drawKV:@"Author" value:[doc metaAuthor] atY:y];
         y = [self drawKV:@"Subject" value:[doc metaSubject] atY:y];
-        y = [self drawKV:@"Creator" value:[doc metaCreator] atY:y];
-        y = [self drawKV:@"Producer" value:[doc metaProducer] atY:y];
-        y = [self drawKV:@"Version" value:[doc metaPDFVersion] atY:y];
+        y = [self drawKV:@"Made In" value:[doc metaCreator] atY:y];
+        y = [self drawKV:@"PDF Maker" value:[doc metaProducer] atY:y];
+        y = [self drawKV:@"PDF Version" value:[doc metaPDFVersion] atY:y];
         y = [self drawKV:@"Created" value:[doc metaCreationDate] atY:y];
-        y = [self drawKV:@"Encrypted" value:[doc isEncrypted] ? @"Yes" : @"No" atY:y];
+        y = [self drawKV:@"Protected" value:[doc isEncrypted] ? @"Yes" : @"No" atY:y];
     }
 }
 
@@ -2579,7 +2574,7 @@ NSTimeInterval LPPagePatience = 10;
     return hasAnnotations ? @"Options" : nil;
 }
 - (NSArray *)appOptionChoices {
-    return hasAnnotations ? [NSArray arrayWithObject:@"Include annotations"] : nil;
+    return hasAnnotations ? [NSArray arrayWithObject:@"Include my marks"] : nil;
 }
 - (NSInteger)defaultAppOptionIndex {
     return hasAnnotations ? 1 : 0;
@@ -2891,7 +2886,7 @@ static void lpEnsureSheetsOnTop(NSView *surface) {
     NSMenu *viewMenu = [[[NSMenu alloc] initWithTitle:@"View"] autorelease];
     [[mainMenu addItemWithTitle:@"View" action:NULL keyEquivalent:@""] setSubmenu:viewMenu];
     [self addMenuItem:viewMenu title:@"Toggle Sidebar" action:@selector(toggleSidebar:) key:@"1" target:self];
-    [self addMenuItem:viewMenu title:@"Toggle Inspector" action:@selector(toggleInspector:) key:@"i" target:self];
+    [self addMenuItem:viewMenu title:@"File Information" action:@selector(toggleInspector:) key:@"i" target:self];
     [self addMenuItem:viewMenu title:@"Toggle Markup Bar" action:@selector(toggleMarkupBar:) key:@"A" target:self];
     [viewMenu addItem:[NSMenuItem separatorItem]];
     [self addMenuItem:viewMenu title:@"Continuous Scroll" action:@selector(setContinuousMode:) key:@"" target:self];
@@ -2914,14 +2909,14 @@ static void lpEnsureSheetsOnTop(NSView *surface) {
     [self addMenuItem:toolsMenu title:@"Crop Page / Image" action:@selector(toggleCropMode:) key:@"k" target:self];
     [self addMenuItem:toolsMenu title:@"Reset Crop" action:@selector(resetCropAction:) key:@"" target:self];
     [toolsMenu addItem:[NSMenuItem separatorItem]];
-    [self addMenuItem:toolsMenu title:@"Change Stroke Width" action:@selector(cycleStrokeWidth:) key:@"" target:self];
+    [self addMenuItem:toolsMenu title:@"Change Line Thickness" action:@selector(cycleStrokeWidth:) key:@"" target:self];
     NSInteger index = 0;
-    for (NSString *color in [@"Red Amber Green Blue Purple Slate" componentsSeparatedByString:@" "]) {
+    for (NSString *color in [@"Red Orange Green Blue Purple Black" componentsSeparatedByString:@" "]) {
         NSMenuItem *item = [self addMenuItem:toolsMenu title:[@"Use " stringByAppendingString:color]
             action:@selector(selectMarkupSwatch:) key:@"" target:self];
         [item setTag:index++];
     }
-    [self addMenuItem:toolsMenu title:@"Clear Page Annotations" action:@selector(clearPageAnnotationsAction:) key:@"" target:self];
+    [self addMenuItem:toolsMenu title:@"Remove Marks on This Page" action:@selector(clearPageAnnotationsAction:) key:@"" target:self];
     [toolsMenu addItem:[NSMenuItem separatorItem]];
     [self addMenuItem:toolsMenu title:@"Recognize Page Text" action:@selector(recognizePageText:) key:@"T" target:self];
     [self addMenuItem:toolsMenu title:@"Recognize All Pages" action:@selector(recognizeAllPages:) key:@"" target:self];
@@ -3055,7 +3050,7 @@ static void lpEnsureSheetsOnTop(NSView *surface) {
     struct { LPAnnotationTool tool; LPGlyph glyph; NSString *label; CGFloat width; } tdefs[] = {
         { LPToolSelect,    LPGlyphSelect,    @"Select",    72 },
         { LPToolHighlight, LPGlyphHighlight, @"Highlight", 96 },
-        { LPToolRectangle, LPGlyphRect,      @"Rect",      64 },
+        { LPToolRectangle, LPGlyphRect,      @"Box",      64 },
         { LPToolEllipse,   LPGlyphEllipse,   @"Oval",      64 },
         { LPToolArrow,     LPGlyphArrow,     @"Arrow",     74 },
         { LPToolText,      LPGlyphText,      @"Text",      62 },
@@ -3071,19 +3066,20 @@ static void lpEnsureSheetsOnTop(NSView *surface) {
                                        LPBtnSecondary, tdefs[i].glyph, self, @selector(selectMarkupTool:));
         [tb setDrawsSelectedBackground:NO];
         [tb setTag:(NSInteger)tdefs[i].tool];
+        if (tdefs[i].tool == LPToolFreehand) [tb setToolTip:@"Draw or sign by hand"];
         [toolButtons addObject:tb];
     }
     for (LPPillButton *tb in toolButtons) [tb setPeerGroup:toolButtons];
     for (NSUInteger i = 0; i < kMarkupSwatchCount; i++) {
         LPPillButton *sb = makePillBtn(markupBarView, @"", NSMakeRect(0, 0, 24, 24),
                                        LPBtnGhost, LPGlyphNone, self, @selector(selectMarkupSwatch:));
-        [sb setToolTip:[[@"Red Amber Green Blue Purple Slate" componentsSeparatedByString:@" "] objectAtIndex:i]];
+        [sb setToolTip:[[@"Red Orange Green Blue Purple Black" componentsSeparatedByString:@" "] objectAtIndex:i]];
         [sb setTag:(NSInteger)i];
         [sb setSwatchHex:kMarkupSwatches[i]];
         [swatchButtons addObject:sb];
     }
     for (LPPillButton *sb in swatchButtons) [sb setPeerGroup:swatchButtons];
-    strokeBtn      = makePillBtn(markupBarView, @"Med", NSMakeRect(0, 0, 48, 28), LPBtnSecondary, LPGlyphNone, self, @selector(cycleStrokeWidth:));
+    strokeBtn      = makePillBtn(markupBarView, @"Medium", NSMakeRect(0, 0, 48, 28), LPBtnSecondary, LPGlyphNone, self, @selector(cycleStrokeWidth:));
     undoBtn        = makePillBtn(markupBarView, @"Undo", NSMakeRect(0, 0, 66, 28), LPBtnSecondary, LPGlyphUndo, self, @selector(undoAction:));
     clearMarkupBtn = makePillBtn(markupBarView, @"Clear", NSMakeRect(0, 0, 66, 28), LPBtnDanger, LPGlyphTrash, self, @selector(clearPageAnnotationsAction:));
 
@@ -3177,16 +3173,16 @@ static void lpEnsureSheetsOnTop(NSView *surface) {
     [rotRightBtn setToolTip:@"Rotate right (Ctrl+R)"];
     [cropBtn setToolTip:@"Crop page or image (Ctrl+K)"];
     [markupBtn setToolTip:@"Markup toolbar (Ctrl+Shift+A)"];
-    [inspectorBtn setToolTip:@"Inspector (Ctrl+I)"];
+    [inspectorBtn setToolTip:@"File Information (Ctrl+I)"];
     [moreBtn setToolTip:@"More commands"];
     [searchPrevBtn setToolTip:@"Previous match (Ctrl+Shift+G)"];
     [searchNextBtn setToolTip:@"Next match (Ctrl+G)"];
     [prevPageBtn setToolTip:@"Previous page"];
     [nextPageBtn setToolTip:@"Next page"];
     [searchField setToolTip:@"Find in PDF (Ctrl+F)"];
-    [strokeBtn setToolTip:@"Change stroke width"];
+    [strokeBtn setToolTip:@"Line thickness"];
     [undoBtn setToolTip:@"Undo (Ctrl+Z)"];
-    [clearMarkupBtn setToolTip:@"Clear page annotations"];
+    [clearMarkupBtn setToolTip:@"Remove the marks on this page"];
 
     // Attach unified LumenHeader below toolbar controls when inside Lumen Desktop
     if (LMHeaderClass()) {
@@ -3876,14 +3872,14 @@ static void LPReparentPreservingFocus(NSWindow *win, NSView *child, NSView *newP
             if (w >= 570) [sb setFrame:LMLogicalRect(mbLocal, NSMakeRect(x, 8, 32, 32), rtl)];
             x += 40;
         }
-        BOOL showExtras = (w >= 810);
+        BOOL showExtras = (w >= 840);
         [strokeBtn setHidden:!showExtras];
         [undoBtn setHidden:!showExtras];
         [clearMarkupBtn setHidden:!showExtras];
         if (showExtras) {
             [clearMarkupBtn setFrame:LMLogicalRect(mbLocal, NSMakeRect(w - 88, 8, 80, 32), rtl)];
             [undoBtn setFrame:LMLogicalRect(mbLocal, NSMakeRect(w - 176, 8, 80, 32), rtl)];
-            [strokeBtn setFrame:LMLogicalRect(mbLocal, NSMakeRect(w - 240, 8, 56, 32), rtl)];
+            [strokeBtn setFrame:LMLogicalRect(mbLocal, NSMakeRect(w - 256, 8, 72, 32), rtl)];
         }
         y += markupClipH;
     }
@@ -4037,7 +4033,7 @@ static void LPReparentPreservingFocus(NSWindow *win, NSView *child, NSView *newP
         [sb setActiveState:(kMarkupSwatches[i] == activeColorHex)];
     }
 
-    NSString *swLabel = (activeStrokeWidth < 2.0) ? @"Thin" : ((activeStrokeWidth > 3.5) ? @"Bold" : @"Med");
+    NSString *swLabel = (activeStrokeWidth < 2.0) ? @"Thin" : ((activeStrokeWidth > 3.5) ? @"Bold" : @"Medium");
     [strokeBtn setTitle:swLabel];
     [undoBtn setEnabled:(hasDoc && [document canUndo])];
     [applyCropBtn setEnabled:[canvasView hasPendingCrop]];

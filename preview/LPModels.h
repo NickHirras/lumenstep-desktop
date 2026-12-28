@@ -204,6 +204,8 @@ extern NSString * const LPDocumentDidDrawNotification;
 + (BOOL)isSupportedPath:(NSString *)path;
 + (LPExportFormat)exportFormatForPath:(NSString *)path fallback:(LPExportFormat)fallback;
 + (NSString *)humanReadableFileSize:(unsigned long long)bytes;
+// "8.5 × 11.0 in" of a page, in cm where paper is A4, and pixels of a picture.
+- (NSString *)sizeText:(NSSize)size;
 
 + (LPDocument *)lockedPDFDocumentWithFilePath:(NSString *)path;
 - (id)initWithFilePath:(NSString *)path password:(NSString *)password error:(NSError **)outError;

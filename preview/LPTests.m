@@ -277,6 +277,13 @@ int main(int argc, const char *argv[]) {
 
     NSSize p0 = [pdf sourceSizeForPage:0];
     CHECK(fabs(p0.width - 612.0) < 1.0 && fabs(p0.height - 792.0) < 1.0, "Page 0 is US Letter 612x792 pt");
+    char *place = getenv("LC_ALL") ? strdup(getenv("LC_ALL")) : NULL;
+    setenv("LC_ALL", "en_US.UTF-8", 1);
+    CHECK([[pdf sizeText:p0] isEqual:@"8.5 × 11.0 in"], "A page is measured in inches where paper is Letter");
+    setenv("LC_ALL", "en_GB.UTF-8", 1);
+    CHECK([[pdf sizeText:p0] isEqual:@"21.6 × 27.9 cm"], "A page is measured in centimeters where paper is A4");
+    if (place) setenv("LC_ALL", place, 1); else unsetenv("LC_ALL");
+    free(place);
 
     NSString *page0Text = [pdf textForPage:0];
     CHECK([page0Text rangeOfString:@"LumenStep"].location != NSNotFound, "Page 0 text extraction finds LumenStep");
