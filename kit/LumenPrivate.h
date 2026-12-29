@@ -41,6 +41,13 @@ static const char *const LMPrivateNames[] = {
     ".git-credentials", ".npmrc", ".pypirc", ".pgpass", ".xauthority", ".iceauthority", "antigravity-oauth-token", NULL };
 // The same, whatever its ending.
 static const char *const LMPrivateStems[] = { "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa", NULL };
+// Assistant's own conversations, and what agents ran and got back: in the folder a variable names, and in
+// the usual one, since a program may have been started without the variables that the session has.
+static const struct { const char *variable, *usual, *place; } LMPrivateRecords[] = {
+    { "XDG_DATA_HOME", ".local/share", "lumenstep/assistant" },
+    { "XDG_STATE_HOME", ".local/state", "lumenstep/assistant-steps" },
+    { "LUMEN_RUN", NULL, "lumen-assistant-steps" },
+    { "XDG_RUNTIME_DIR", NULL, "lumen-assistant-steps" } };
 
 static inline BOOL lmPrivateListed(const char *const *list, NSString *name)
 {
@@ -48,11 +55,33 @@ static inline BOOL lmPrivateListed(const char *const *list, NSString *name)
     return NO;
 }
 
+// Whether a path is a place or under it, by the name of the place or by where that leads.
+static inline BOOL lmPrivateUnder(NSString *path, NSString *place)
+{
+    char real[PATH_MAX];
+    NSString *whole = [path stringByAppendingString:@"/"];
+    if ([whole hasPrefix:[place stringByAppendingString:@"/"]]) return YES;
+    if (!realpath([place fileSystemRepresentation], real)) return NO;
+    return [whole hasPrefix:[[NSString stringWithUTF8String:real] stringByAppendingString:@"/"]];
+}
+
+static inline BOOL lmPrivateRecord(NSString *path)
+{
+    for (size_t i = 0; i < sizeof LMPrivateRecords / sizeof *LMPrivateRecords; i++) {
+        NSString *place = [NSString stringWithUTF8String:LMPrivateRecords[i].place];
+        const char *named = getenv(LMPrivateRecords[i].variable), *usual = LMPrivateRecords[i].usual;
+        if (named && *named && lmPrivateUnder(path, [[NSString stringWithUTF8String:named] stringByAppendingPathComponent:place])) return YES;
+        if (usual && lmPrivateUnder(path, [[NSHomeDirectory() stringByAppendingPathComponent:
+                [NSString stringWithUTF8String:usual]] stringByAppendingPathComponent:place])) return YES;
+    }
+    return NO;
+}
+
 // By its name alone. Ask for the name it was given and for the one it resolves to.
 static inline BOOL LMPlaceIsPrivate(NSString *path)
 {
     if (![path length]) return NO;
-    if ([path isEqual:@"/etc/shadow"] || [path isEqual:@"/etc/gshadow"]) return YES;
+    if ([path isEqual:@"/etc/shadow"] || [path isEqual:@"/etc/gshadow"] || lmPrivateRecord(path)) return YES;
     char real[PATH_MAX];
     NSString *home = NSHomeDirectory();
     const char *resolved = realpath([home fileSystemRepresentation], real);

@@ -27,6 +27,20 @@ int main(void)
     private(in(home, @".sshd"), NO);
     private(in(home, @"Projects/.config/ghx"), NO);
 
+    // Assistant's own records, in the usual place and in the one that the session names.
+    unsetenv("XDG_DATA_HOME"); unsetenv("XDG_STATE_HOME"); unsetenv("LUMEN_RUN");
+    private(in(home, @".local/share/lumenstep/assistant/threads.json"), YES);
+    private(in(home, @".local/state/lumenstep/assistant-steps/t-1/a.json"), YES);
+    private(in(home, @".local/share/lumenstep/assistants.txt"), NO);
+    private(@"/srv/data/lumenstep/assistant/threads.json", NO);
+    setenv("XDG_DATA_HOME", "/srv/data", 1);
+    setenv("XDG_STATE_HOME", "/srv/state", 1);
+    setenv("LUMEN_RUN", "/srv/run", 1);
+    for (NSString *name in [NSArray arrayWithObjects:@"/srv/data/lumenstep/assistant/threads.json", @"/srv/data/lumenstep/assistant",
+            @"/srv/state/lumenstep/assistant-steps/t-1", @"/srv/run/lumen-assistant-steps/t-1",
+            in(home, @".local/share/lumenstep/assistant/threads.json"), nil]) private(name, YES);
+    for (NSString *name in [NSArray arrayWithObjects:@"/srv/data/notes.txt", @"/srv/data/lumenstep/x", @"/srv/run/x", nil]) private(name, NO);
+
     // A link that takes a file's place is seen, and what is held stays what it was.
     NSString *folder = in(NSTemporaryDirectory(), [[NSProcessInfo processInfo] globallyUniqueString]);
     NSFileManager *files = [NSFileManager defaultManager];
@@ -43,9 +57,18 @@ int main(void)
     held = LMHoldPlace(notes, &real);
     assert(held >= 0 && !LMPlaceIsPrivate(notes) && LMPlaceIsPrivate(real));
     close(held);
+    // The folder that the session names may itself be reached through a link.
+    NSString *kept = in(folder, @"disk/lumenstep/assistant");
+    assert([files createDirectoryAtPath:kept withIntermediateDirectories:YES attributes:nil error:NULL]);
+    assert([@"{}" writeToFile:in(kept, @"threads.json") atomically:NO encoding:NSUTF8StringEncoding error:NULL]);
+    assert(!symlink([in(folder, @"disk") fileSystemRepresentation], [in(folder, @"data") fileSystemRepresentation]));
+    setenv("XDG_DATA_HOME", [in(folder, @"data") fileSystemRepresentation], 1);
+    held = LMHoldPlace(in(kept, @"threads.json"), &real);
+    assert(held >= 0 && LMPlaceIsPrivate(real));
+    close(held);
     assert(LMHoldPlace(in(folder, @"none"), &real) < 0 && errno == ENOENT);
     assert([files removeItemAtPath:folder error:NULL]);
-    puts("Private places: names, endings and links that lead there passed");
+    puts("Private places: names, endings, Assistant's records and links that lead there passed");
     [pool drain];
     return 0;
 }

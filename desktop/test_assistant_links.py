@@ -17,6 +17,7 @@ testenv.isolate()
 
 from assistant_broker import AssistantBroker
 import assistant_links
+import protected_paths
 from test_assistant_checkpoints import CheckpointCase
 
 PNG = b'\x89PNG\r\n\x1a\n' + bytes(24)
@@ -66,6 +67,22 @@ class LinkTests(CheckpointCase):
                 self.assertEqual(self.look(path), {'kind': 'private'})
                 with self.assertRaisesRegex(ValueError, 'sign-ins and keys'):
                     self.broker.open_link(self.tid, str(path))
+        self.assertEqual(self.opened, [])
+
+    def test_assistants_own_records_stay_private(self):
+        base = {'XDG_DATA_HOME': str(self.home / 'data'), 'XDG_STATE_HOME': str(self.home / 'state')}
+        self.enterContext(patch.dict(os.environ, base))
+        records = [protected_paths.assistant_history(self.home), protected_paths.assistant_steps(self.home) / self.tid]
+        for place in records:
+            place.mkdir(parents=True, exist_ok=True)
+            (place / 'kept.json').write_text('{}')
+            link = self.project / f'{place.name}.json'
+            link.symlink_to(place / 'kept.json')
+            for path in (place, place / 'kept.json', link):
+                with self.subTest(path=path):
+                    self.assertEqual(self.look(path), {'kind': 'private'})
+                    with self.assertRaises(ValueError):
+                        self.broker.open_link(self.tid, str(path))
         self.assertEqual(self.opened, [])
 
     def test_shows_and_never_runs(self):
