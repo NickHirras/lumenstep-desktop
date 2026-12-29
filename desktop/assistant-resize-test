@@ -3,10 +3,11 @@
 # Resize Assistant by its edge after a tab's tooltip has shown, with a stand-in for the broker.
 # Hiding the shared tooltip window delivers the next resize while the conversation is being laid
 # out, which once left copies of its buttons behind. Screenshots go to build/assistant-resize/.
-# desktop/assistant-states-test and desktop/assistant-reading-test run other scripts the same way.
+# LUMEN_TEST_APPEARANCE=dark runs it in the dark. desktop/assistant-states-test, desktop/assistant-reading-test and
+# desktop/assistant-worklog-test run other scripts the same way.
 # LUMEN_TEST_PARTS are words that start a session each, side by side, with pictures in a folder of
 # their own. LUMEN_TEST_LIMIT is how many seconds one may take. What opens an address is a stand-in that writes
-# it to opened.log.
+# it to opened.log. With `build` it only builds the app, for LUMEN_TEST_APP of later runs.
 set -euo pipefail
 export LUMEN_TEST_SCRIPT=${LUMEN_TEST_SCRIPT:-test_assistant_resize.py}
 name=${LUMEN_TEST_SCRIPT#test_} name=${name%.py} name=${name//_/-}
@@ -22,13 +23,16 @@ fi
 
 cd "$(dirname "$0")/.."
 image=${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}
-out=$PWD/build/$name
+out=$PWD/build/${LUMEN_TEST_OUT:-$name}
 theme=${LUMEN_TEST_THEME:-$PWD/build/Lumen.theme}
 [[ -d $theme ]] || { echo 'Run ./lumen build first.' >&2; exit 1; }
 rm -rf "$out" && mkdir -p "$out"
 run=(podman run --rm --init --network=none --cpus=4 --userns=keep-id:uid=1000,gid=1000 --user 1000:1000)
 
-"${run[@]}" -e HOME=/tmp -v "$PWD:/source:ro" -v "$out:/out" "$image" bash -ec '
+if [[ -n ${LUMEN_TEST_APP:-} ]]; then
+    cp -r "$LUMEN_TEST_APP/." "$out"
+else
+    "${run[@]}" -e HOME=/tmp -v "$PWD:/source:ro" -v "$out:/out" "$image" bash -ec '
     cd /tmp
     cp -r /source/desktop /source/kit .
     bash desktop/build-assistant /out/LumenAssistant.app &
@@ -39,11 +43,14 @@ run=(podman run --rm --init --network=none --cpus=4 --userns=keep-id:uid=1000,gi
     chmod +x /out/xdg-open
     OUT=/out bash desktop/build-accessibility
     wait $!'
+fi
+if [[ ${1:-} == build ]]; then exit; fi
 session() {
     local folder=$out${1:+/$1}
     mkdir -p "$folder"
     "${run[@]}" --security-opt mask=/usr/bin/Xwayland -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime \
-        -e WLR_RENDERER=pixman -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 -e LUMEN_TEST_SCRIPT -e LUMEN_TEST_OUT="/out${1:+/$1}" -e LUMEN_TEST_LIMIT="${LUMEN_TEST_LIMIT:-90}" -e NO_AT_BRIDGE=0 -e GTK_A11Y=atspi \
+        -e WLR_RENDERER=pixman -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 -e LUMEN_TEST_SCRIPT -e LUMEN_TEST_OUT="/out${1:+/$1}" -e LUMEN_TEST_LIMIT="${LUMEN_TEST_LIMIT:-90}" \
+        -e LUMEN_TEST_APPEARANCE -e WORKLOG_ONLY -e WORKLOG_PLAIN -e NO_AT_BRIDGE=0 -e GTK_A11Y=atspi \
         -v "$PWD/desktop:/desktop:ro" -v "$theme:/work/build/Lumen.theme:ro" \
         -v "$out/LumenHeader.bundle:/opt/LumenHeader.bundle:ro" \
     -v "$out/LumenAccessibility.bundle:/opt/LumenAccessibility.bundle:ro" -v "$out/xdg-open:/usr/lib/lumenstep/bin/xdg-open:ro" -v "$out:/out" "$image" bash -ec '

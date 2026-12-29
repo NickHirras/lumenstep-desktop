@@ -18,7 +18,8 @@ typedef enum {
     LMIconClock, LMIconWarning, LMIconComputer, LMIconCast,
     LMIconGlobe, LMIconArrowUpLeft,
     LMIconMail, LMIconPhone, LMIconBuilding, LMIconEdit,
-    LMIconCalendar, LMIconSend, LMIconTag, LMIconUpdates, LMIconChip
+    LMIconCalendar, LMIconSend, LMIconTag, LMIconUpdates, LMIconChip,
+    LMIconTerminal
 } LMIcon;
 
 static inline NSBezierPath *LMIconPath(LMIcon icon, NSRect rect, BOOL rtl) {
@@ -104,6 +105,9 @@ static inline NSBezierPath *LMIconPath(LMIcon icon, NSRect rect, BOOL rtl) {
             LM_MOVE(16.5,3); LM_LINE(16.5,7); LM_LINE(12.5,7);
             LM_MOVE(17,12); LM_CURVE(3.5,13, 15,18.5, 7,18.5);
             LM_MOVE(3.5,17); LM_LINE(3.5,13); LM_LINE(7.5,13); break;
+        case LMIconTerminal:
+            LM_BOX(2,3,16,14,2.5); LM_MOVE(6,7.5); LM_LINE(8.8,10); LM_LINE(6,12.5);
+            LM_MOVE(11,13); LM_LINE(14,13); break;
         case LMIconChip:
             LM_BOX(4,4,12,12,2); LM_BOX(7.5,7.5,5,5,0.8);
             for (int i = 7; i <= 13; i += 3) {

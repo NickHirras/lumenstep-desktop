@@ -33,8 +33,10 @@ def main(out: Path) -> None:
     talk = thread(1, PROMPT, [m for n in range(0, 24, 2) for m in (
         message(n, 'user', PROMPT), message(n + 1, 'assistant', f'{PROMPT}. ' * 6))])
     empty = thread(2, 'New Thread', [])
+    runtime = Path(os.environ['XDG_RUNTIME_DIR'])
+    (runtime / 'lumen-appearance').write_text(f"{os.environ.get('LUMEN_TEST_APPEARANCE') or 'light'} 1766D8 0")
     server = socket.socket(socket.AF_UNIX)
-    server.bind(os.path.join(os.environ['XDG_RUNTIME_DIR'], 'lumen-assistant.sock'))
+    server.bind(str(runtime / 'lumen-assistant.sock'))
     server.listen()
     app = subprocess.Popen(['/out/LumenAssistant.app/LumenAssistant', '-GSBackend', 'libgnustep-wayland',
                             '-GSTheme', '/work/build/Lumen.theme', '-GSSuppressAppIcon', 'YES'],

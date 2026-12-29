@@ -3,6 +3,7 @@
 #define _GNU_SOURCE
 #import "../kit/LumenUtility.inc"
 #import "../kit/LumenTabSidebar.inc"
+#import "../kit/LumenDisclosureRow.inc"
 #import "../kit/LumenForm.inc"
 #import "../kit/LumenProgress.inc"
 #import "../kit/LumenBeside.inc"
@@ -49,6 +50,14 @@ static NSInteger dictInt(NSDictionary *d, NSString *key) {
     if (![d isKindOfClass:[NSDictionary class]]) return 0;
     id v = [d objectForKey:key];
     return [v respondsToSelector:@selector(integerValue)] ? [v integerValue] : 0;
+}
+
+// Zero for anything that is not a number, and for one that is missing. A message to nil answers a double with garbage.
+static double dictNum(NSDictionary *d, NSString *key) {
+    if (![d isKindOfClass:[NSDictionary class]]) return 0;
+    id v = [d objectForKey:key];
+    double n = [v isKindOfClass:[NSNumber class]] || [v isKindOfClass:[NSString class]] ? [v doubleValue] : 0;
+    return isfinite(n) ? n : 0;
 }
 
 static NSArray *dictArr(NSDictionary *d, NSString *key) {
@@ -123,6 +132,7 @@ static NSString *displayFolderLabel(NSString *path) {
 
 @class AssistantWindowController;
 @class AssistantAppDelegate;
+@class AssistantWork;
 
 // ============================================================================
 // UNIX Socket Client to assistant_broker.py ($XDG_RUNTIME_DIR/lumen-assistant.sock)
@@ -894,8 +904,18 @@ static CGFloat assistantTextHeight(NSString *text, NSFont *font, CGFloat width) 
     return ceil(NSHeight(r));
 }
 
-// What an agent wrote, with its links and pictures. See AssistantReading.inc.
+// What an agent wrote, with its links and pictures, and the text size a person chose. See AssistantReading.inc.
 static NSAttributedString *assistantReplyText(NSString *raw);
+static CGFloat assistantReadingScale(void);
+// One lane holds a conversation, centered in its pane. It has room for a command or a table.
+static CGFloat assistantLaneWidth(CGFloat paneWidth) {
+    return MIN(680.0 * assistantReadingScale(), MAX(260.0, paneWidth) - 36.0);
+}
+// Prose inside the lane keeps to the HIG's measure of 72 characters.
+static CGFloat assistantProseWidth(CGFloat laneWidth) {
+    return LMReadingWidth(laneWidth, LMFont(LMTypeLabelSize * assistantReadingScale(), NO),
+        @"The dock now keeps its size when a second display is connected.");
+}
 
 @interface AssistantFeedCard : NSObject {
 @public
@@ -903,8 +923,9 @@ static NSAttributedString *assistantReplyText(NSString *raw);
     BOOL isApproval;
     BOOL isQuestion;
     BOOL isOnboarding;
-    BOOL toolActivityCollapsed;
     BOOL selectableBody;
+    CGFloat textScale;     // of a reply. The other cards keep one size
+    CGFloat ruleAbove;     // how far above an answer the line after its work log is
     CGFloat errorHeight;
     NSRect frame;
     NSRect bodyRect;
@@ -919,8 +940,10 @@ static NSAttributedString *assistantReplyText(NSString *raw);
     NSString *errorText;
     NSString *note; // one quiet line between the body and the buttons
     NSString *badge;
-    NSArray *tools;
-    NSString *toolActivitySummary;
+    NSString *key;  // the same for the same piece of a conversation, however often it is laid out
+    NSString *reply;       // the reply it is a part of
+    NSString *replyText;   // of a reply's heading: all that its agent wrote
+    CGFloat replyHeight;   // and how far down from there the reply goes
     NSTextStorage *bodyStorage;
     NSLayoutManager *bodyLayout;
     NSTextContainer *bodyContainer;
@@ -938,8 +961,9 @@ static NSAttributedString *assistantReplyText(NSString *raw);
     [errorText release];
     [note release];
     [badge release];
-    [tools release];
-    [toolActivitySummary release];
+    [key release];
+    [reply release];
+    [replyText release];
     [bodyStorage release];
     [bodyLayout release];
     [bodyContainer release];
@@ -1048,6 +1072,7 @@ static NSAttributedString *assistantReplyText(NSString *raw);
 - (void)setSelectionRange:(NSRange)range;
 - (void)clearSelection;
 - (NSUInteger)totalCodeBlockCount;
+- (NSString *)textOfReply:(NSString *)reply;
 @end
 #include "AssistantReading.inc"
 @implementation AssistantFeedView
@@ -1117,6 +1142,25 @@ static NSAttributedString *assistantReplyText(NSString *raw);
     }
     [out appendString:[fullTranscript substringWithRange:NSMakeRange(at, NSMaxRange(range) - at)]];
     return out;
+}
+
+// What a reply shows, in order: its answer, and what was written and opened before that. All of its words when it
+// shows none of them.
+- (NSString *)textOfReply:(NSString *)reply {
+    NSRange whole = NSMakeRange(0, 0);
+    NSString *said = nil;
+    for (AssistantFeedCard *c in cards) {
+        if (![c->reply isEqual:reply]) continue;
+        if (c->replyText) said = c->replyText;
+        if (c->transcriptRange.length) whole = whole.length ? NSUnionRange(whole, c->transcriptRange) : c->transcriptRange;
+    }
+    return whole.length ? [self plainTextForTranscriptRange:whole] : said;
+}
+- (AssistantFeedCard *)replyAt:(NSPoint)p {
+    for (AssistantFeedCard *c in cards)
+        if (c->replyHeight > 0 && NSPointInRect(p, NSMakeRect(NSMinX(c->frame) - 8, NSMinY(c->frame), NSWidth(c->frame) + 16, c->replyHeight)))
+            return c;
+    return nil;
 }
 
 - (void)setSelectionRange:(NSRange)range {
@@ -1430,6 +1474,12 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
             }
             break;
         }
+        // A reply is many pieces, and one message.
+        AssistantFeedCard *reply = [self replyAt:p];
+        if (reply) {
+            [contextMessageText release];
+            contextMessageText = [[self textOfReply:reply->reply] copy];
+        }
     }
 
     NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"Transcript"] autorelease];
@@ -1508,6 +1558,11 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
     LumenMarkdownDrawOver(c->bodyLayout, c->bodyRect.origin, NSMakeRange(0, [c->bodyStorage length]), YES);
 }
 
+static NSDictionary *assistantTextAttributes(CGFloat size, BOOL bold, unsigned hex) {
+    return [NSDictionary dictionaryWithObjectsAndKeys:LMFont(size, bold), NSFontAttributeName,
+        LMRawColor(hex), NSForegroundColorAttributeName, nil];
+}
+
 - (void)drawRect:(NSRect)dirty {
     LMPalette p = LMPaletteCurrent();
     [LMRawColor(p.canvas) setFill];
@@ -1515,7 +1570,7 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
 
     if ([emptyHeading length]) {
         NSRect b = [self bounds];
-        CGFloat laneW = MIN(680.0, MAX(220.0, NSWidth(b) - 36.0));
+        CGFloat laneW = assistantLaneWidth(NSWidth(b));
         CGFloat padX = floor((NSWidth(b) - laneW) * 0.5);
         NSDictionary *hAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
             LMFont(LMTypeHeadingSize, YES), NSFontAttributeName,
@@ -1528,16 +1583,6 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
             [emptySubtitle drawInRect:NSMakeRect(padX, 60.0, laneW, 200.0) withAttributes:sAttrs];
         }
     }
-
-    NSDictionary *titleAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
-        LMFont(LMTypeCaptionSize, YES), NSFontAttributeName,
-        LMRawColor(p.ink), NSForegroundColorAttributeName, nil];
-    NSDictionary *metaAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
-        LMFont(LMTypeCaptionSize, NO), NSFontAttributeName,
-        LMRawColor(p.mutedStrong), NSForegroundColorAttributeName, nil];
-    NSDictionary *errAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
-        LMFont(LMTypeCaptionSize, YES), NSFontAttributeName,
-        LMRawColor(p.critical), NSForegroundColorAttributeName, nil];
 
     for (AssistantFeedCard *c in cards) {
         if (!NSIntersectsRect(dirty, NSInsetRect(c->frame, -12, -12))) continue;
@@ -1574,57 +1619,37 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
             }
             if ([c->note length]) {
                 [c->note drawInRect:NSMakeRect(NSMinX(c->frame) + 14.0, NSMaxY(c->bodyRect) + 10.0, NSWidth(c->frame) - 28.0, 60.0)
-                     withAttributes:metaAttrs];
+                     withAttributes:assistantTextAttributes(LMTypeCaptionSize, NO, p.mutedStrong)];
             }
         } else {
             CGFloat x = NSMinX(c->frame);
             CGFloat y = NSMinY(c->frame);
             CGFloat w = NSWidth(c->frame);
+            CGFloat scale = MAX(1.0, c->textScale), line = 18.0 * scale;
+            // This card's own. The next one may have another size.
+            NSDictionary *nameAttrs = assistantTextAttributes(LMTypeCaptionSize * scale, YES, p.ink);
+            NSDictionary *modelAttrs = assistantTextAttributes(LMTypeCaptionSize * scale, NO, p.mutedStrong);
+            if (c->ruleAbove) {
+                [LMRawColor(p.border) setFill];
+                NSRectFill(NSMakeRect(x, floor(y - c->ruleAbove), w, LMStrokeRule));
+            }
             if ([c->title length]) {
                 CGFloat maxHeadW = MAX(60.0, w - c->headerReserve - 8.0);
-                CGFloat tW = MIN(maxHeadW, ceil([c->title sizeWithAttributes:titleAttrs].width));
-                [c->title drawInRect:NSMakeRect(x, y + 4.0, tW + 4.0, 18.0) withAttributes:titleAttrs];
+                CGFloat tW = MIN(maxHeadW, ceil([c->title sizeWithAttributes:nameAttrs].width));
+                [c->title drawInRect:NSMakeRect(x, y + 4.0, tW + 4.0, line) withAttributes:nameAttrs];
                 if ([c->badge length] && (tW + 16.0 < maxHeadW)) {
                     NSString *metaStr = [@"  ·  " stringByAppendingString:c->badge];
-                    [LMFit(metaStr, maxHeadW - tW, metaAttrs)
-                        drawInRect:NSMakeRect(x + tW, y + 4.0, maxHeadW - tW, 18.0)
-                        withAttributes:metaAttrs];
+                    [LMFit(metaStr, maxHeadW - tW, modelAttrs)
+                        drawInRect:NSMakeRect(x + tW, y + 4.0, maxHeadW - tW, line)
+                        withAttributes:modelAttrs];
                 }
-                y += 24.0 + c->captionHeight;
-            }
-            if ([c->toolActivitySummary length]) y += 36.0;
-            NSArray *visibleTools = c->toolActivityCollapsed ? nil : c->tools;
-            for (NSDictionary *tl in visibleTools) {
-                NSString *tLabel = dictStr(tl, @"label");
-                NSString *tState = dictStr(tl, @"state");
-                if (![tLabel length]) tLabel = @"Tool";
-                tLabel = toolChipWords(tLabel);
-                BOOL failed = [tState isEqual:@"error"] || [tState isEqual:@"failed"];
-                BOOL stopped = [tState isEqual:@"cancelled"];
-                NSString *glyph = [tState isEqual:@"running"] ? @"● " : failed ? @"× " : stopped ? @"– " : @"✓ ";
-                unsigned gHex = [tState isEqual:@"running"] ? p.accentText : failed ? p.critical : stopped ? p.mutedStrong : p.success;
-                NSString *pillStr = [glyph stringByAppendingString:tLabel];
-                NSDictionary *pAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
-                    LMFont(LMTypeCaptionSize, YES), NSFontAttributeName,
-                    LMRawColor(gHex), NSForegroundColorAttributeName, nil];
-                CGFloat pw = MIN(w, ceil([pillStr sizeWithAttributes:pAttrs].width) + 20.0);
-                NSRect pr = NSMakeRect(x, y, pw, 24.0);
-                NSBezierPath *pill = [NSBezierPath bezierPathWithRoundedRect:pr xRadius:7.0 yRadius:7.0];
-                [LMRawColor(p.surfaceAltBg) setFill];
-                [pill fill];
-                [[LMRawColor(p.border) colorWithAlphaComponent:0.9] setStroke];
-                [pill setLineWidth:LMStrokeRule];
-                [pill stroke];
-                LMDrawLabel(pillStr, NSMakeRect(x + 10.0, y + 4.0, pw - 20.0, 16.0),
-                            LMFont(LMTypeCaptionSize, YES), LMRawColor(gHex));
-                y += 28.0;
             }
             if (c->bodyStorage) {
                 [self drawStyledCardBody:c palette:p];
             }
             if ([c->errorText length]) {
                 NSRect er = NSMakeRect(x, NSMaxY(c->frame) - c->errorHeight - 6.0, w, c->errorHeight + 4.0);
-                [c->errorText drawInRect:er withAttributes:errAttrs];
+                [c->errorText drawInRect:er withAttributes:assistantTextAttributes(LMTypeCaptionSize * scale, YES, p.critical)];
             }
         }
     }
@@ -1661,37 +1686,6 @@ static NSArray *assistantCountParts(NSInteger added, NSInteger removed, LMPalett
             LMRawColor(LMEnsureContrast(p.critical, p.surfaceAltBg, p.dark, 4.5)), nil], nil];
 }
 
-// A disclosure drawn as the card's header.
-@interface AssistantCheckpointToggle : LMBarButton {
-@public
-    NSArray *parts;  // pairs of text and color
-    BOOL expanded;
-}
-@end
-@implementation AssistantCheckpointToggle
-- (void)dealloc { [parts release]; [super dealloc]; }
-- (BOOL)accessibilityExpanded { return expanded; }
-- (void)drawRect:(NSRect)area {
-    [super drawRect:area];  // wash, press and focus ring. The title is empty
-    BOOL rtl = LMViewIsRTL(self);
-    NSRect b = [self bounds];
-    LMDrawIcon(expanded ? LMIconChevronDown : LMIconChevron,
-        LMLogicalRect(b, NSMakeRect(LMSpace3, floor(NSMidY(b) - LMSizeIcon / 2), LMSizeIcon, LMSizeIcon), rtl),
-        LMRawColor(LMPaletteCurrent().mutedStrong), rtl);
-    NSFont *font = LMFont(LMTypeLabelSize, YES);
-    CGFloat x = LMSpace3 + LMSizeIcon + LMSpace2, right = NSWidth(b) - LMSpace3;
-    for (NSArray *part in parts) {
-        NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:font, NSFontAttributeName,
-            [part objectAtIndex:1], NSForegroundColorAttributeName, nil];
-        NSString *text = LMFitTabular([part objectAtIndex:0], MAX(0, right - x), attrs);
-        NSSize size = LMMeasureTabularString(text, attrs);
-        NSRect r = LMLogicalRect(b, NSMakeRect(x, floor((NSHeight(b) - size.height) / 2), size.width, size.height), rtl);
-        LMDrawTabularString(text, r.origin, attrs);
-        x += size.width;
-    }
-}
-@end
-
 // Selectable diff text. Washes run the full width behind added and removed lines.
 @interface AssistantDiffView : NSTextView {
 @public
@@ -1722,9 +1716,9 @@ static NSArray *assistantCountParts(NSInteger added, NSInteger removed, LMPalett
 }
 @end
 
-static NSAttributedString *assistantDiffText(NSString *diff) {
+static NSAttributedString *assistantDiffText(NSString *diff, CGFloat scale) {
     LMPalette p = LMPaletteCurrent();
-    NSFont *font = markdownCodeFont(LMTypeCaptionSize - 1);
+    NSFont *font = markdownCodeFont((LMTypeCaptionSize - 1) * scale);
     NSMutableParagraphStyle *style = [[NSMutableParagraphStyle new] autorelease];
     [style setLineBreakMode:NSLineBreakByCharWrapping];
     [style setHeadIndent:[@"+" sizeWithAttributes:[NSDictionary dictionaryWithObject:font forKey:NSFontAttributeName]].width];
@@ -1753,7 +1747,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     NSString *messageID, *threadID, *patch;
     NSDictionary *checkpoint, *previews;
     NSArray *diffs;
-    AssistantCheckpointToggle *toggle;
+    LMDisclosureRow *toggle;
     AssistantFlippedView *detail;
     NSMutableArray *actions;  // buttons, in reading order
     LMDisclosure *disclosure;
@@ -1774,7 +1768,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
         actions = [NSMutableArray new];
         disclosure = [[LMDisclosure alloc] initWithLayoutDelegate:self];
         [self setAutoresizesSubviews:NO];
-        toggle = [[[AssistantCheckpointToggle alloc] initWithFrame:NSZeroRect] autorelease];
+        toggle = [[[LMDisclosureRow alloc] initWithFrame:NSZeroRect] autorelease];
         [toggle setTarget:self];
         [toggle setAction:@selector(toggleDetail:)];
         [self addSubview:toggle];
@@ -1939,7 +1933,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
             }
             y += height + LMTypeLabelHeight;
         }
-        NSAttributedString *text = i < [diffs count] ? assistantDiffText([[diffs objectAtIndex:i] description]) : nil;
+        NSAttributedString *text = i < [diffs count] ? assistantDiffText([[diffs objectAtIndex:i] description], 1) : nil;
         if ([text length]) {
             AssistantDiffView *view = [[[AssistantDiffView alloc] initWithFrame:NSMakeRect(LMSpace3, y, inner, 20)] autorelease];
             view->spoken = [[@"Changes in " stringByAppendingString:rel] copy];
@@ -1974,7 +1968,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
 - (void)transition:(LMTransition *)change layoutAtProgress:(CGFloat)progress {
     CGFloat before = NSMaxY([self frame]);
     CGFloat height = AssistantCheckpointHeader + [disclosure height];
-    [detail setHidden:!toggle->expanded && ![disclosure isRunning]];
+    [detail setHidden:![toggle isExpanded] && ![disclosure isRunning]];
     CGFloat delta = height - NSHeight([self frame]);
     if (delta) {
         [self setFrameSize:NSMakeSize(laidOutWidth, height)];
@@ -1984,12 +1978,11 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     if (!arranging && ![disclosure isRunning]) [owner checkpointCardSettled:self];
 }
 - (void)rebuildAnimated:(BOOL)animated {
-    BOOL open = toggle->expanded && (diffs || dictBool(checkpoint, @"expired"));
+    BOOL open = [toggle isExpanded] && (diffs || dictBool(checkpoint, @"expired"));
     CGFloat height = open ? [self buildDetail] : 0;
     [disclosure setHeight:height animated:animated];
 }
 - (void)appearanceChanged:(NSNotification *)note {
-    [toggle configure:[toggle command] label:@"" selected:NO palette:LMPaletteCurrent()];
     NSDictionary *info = [[checkpoint retain] autorelease];
     [checkpoint release];
     checkpoint = nil;
@@ -2007,19 +2000,25 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     NSInteger added = dictInt(info, @"added_lines"), removed = dictInt(info, @"removed_lines");
     NSString *count = assistantFileCount(dictInt(info, @"files_changed"));
     NSString *spoken;
-    [toggle->parts release];
+    NSArray *parts;
     if (dictBool(info, @"reverted")) {
         NSString *text = [NSString stringWithFormat:@"Reverted · %@ restored", assistantFileCount(dictInt(info, @"files_restored"))];
-        toggle->parts = [[NSArray alloc] initWithObjects:[NSArray arrayWithObjects:text, LMRawColor(p.mutedStrong), nil], nil];
+        parts = [NSArray arrayWithObject:[NSArray arrayWithObjects:text, LMRawColor(p.mutedStrong), nil]];
         spoken = text;
     } else {
-        toggle->parts = [[assistantCountParts(added, removed, p) arrayByAddingObject:
-            [NSArray arrayWithObjects:[NSString stringWithFormat:@" · %@ changed", count], LMRawColor(p.ink), nil]] retain];
+        parts = [assistantCountParts(added, removed, p) arrayByAddingObject:
+            [NSArray arrayWithObjects:[NSString stringWithFormat:@" · %@ changed", count], LMRawColor(p.ink), nil]];
         spoken = [NSString stringWithFormat:@"%@ changed, %ld %@ added, %ld removed", count,
             (long)added, added == 1 ? @"line" : @"lines", (long)removed];
     }
-    [toggle configure:spoken label:@"" selected:NO palette:p];
-    [toggle setFrame:NSMakeRect(0, 0, width, AssistantCheckpointHeader)];
+    NSMutableAttributedString *label = [[NSMutableAttributedString new] autorelease];
+    for (NSArray *part in parts)
+        [label appendAttributedString:[[[NSAttributedString alloc] initWithString:[part objectAtIndex:0]
+            attributes:[NSDictionary dictionaryWithObjectsAndKeys:LMFont(LMTypeLabelSize, YES), NSFontAttributeName,
+                [part objectAtIndex:1], NSForegroundColorAttributeName, nil]] autorelease]];
+    [toggle setLabel:label suffix:nil trailing:nil];
+    [toggle setSpoken:spoken help:spoken];
+    [toggle setFrame:NSInsetRect(NSMakeRect(0, 0, width, AssistantCheckpointHeader), LMSpace1, LMSpace1)];
     arranging = YES;
     if (NSWidth([self frame]) != width)
         [self setFrameSize:NSMakeSize(width, MAX(NSHeight([self frame]), AssistantCheckpointHeader))];
@@ -2036,15 +2035,14 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     [self rebuildAnimated:YES];
 }
 - (void)toggleDetail:(id)sender {
-    toggle->expanded = !toggle->expanded;
-    revealing = toggle->expanded;
-    [toggle setNeedsDisplay:YES];
-    if (toggle->expanded && !diffs && !dictBool(checkpoint, @"expired")) {
+    [toggle setExpanded:![toggle isExpanded]];
+    revealing = [toggle isExpanded];
+    if ([toggle isExpanded] && !diffs && !dictBool(checkpoint, @"expired")) {
         [owner checkpointCard:self perform:@"load" path:nil];
         return;
     }
     id focus = [[self window] firstResponder];
-    if (!toggle->expanded && [focus isKindOfClass:[NSView class]] && [focus isDescendantOf:detail])
+    if (![toggle isExpanded] && [focus isKindOfClass:[NSView class]] && [focus isDescendantOf:detail])
         [[self window] makeFirstResponder:toggle];
     [self rebuildAnimated:YES];
 }
@@ -2070,7 +2068,6 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     LMScrollView *feedScroll;
     AssistantFeedView *feedDoc;
     LMLoadingIndicator *loadingIndicator;
-    NSTextField *loadingLabel;
     LMBarButton *jumpLatestBtn;
     AssistantBarView *composerArea;
     NSScrollView *composerScroll;
@@ -2116,8 +2113,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     NSMutableArray *starterButtons;
     NSMutableArray *questionButtons;
     NSMutableArray *outcomeButtons;
-    NSMutableArray *toolActivityButtons;
-    NSMutableSet *expandedToolActivityIDs;
+    AssistantWork *work;  // the rows, opened actions and texts of the replies on show
     NSMutableArray *branchButtons;
     NSMutableArray *previewViews;
     NSMutableDictionary *outcomePictures;   // By file and version: an image, or NSNull while it is read or when it is none.
@@ -2154,7 +2150,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     NSMutableDictionary *checkpointCards;  // by message ID
     NSString *revertMessageID;
     CGFloat feedContentHeight;
-    BOOL buildingFeed, feedOutdated;  // asked again during a build
+    BOOL buildingFeed, feedOutdated, feedWidened;  // asked again during a build, and because the scroller went away
 }
 - (id)initWithThreadID:(NSString *)tid;
 - (CGFloat)headerInset;
@@ -2216,7 +2212,8 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
 - (void)sendOrStop:(id)sender;
 - (void)previewContextAttachment:(AssistantPayloadButton *)sender;
 - (void)openBeside:(id)sender;
-- (void)toggleToolActivity:(AssistantPayloadButton *)sender;
+- (void)feedClipBoundsChanged:(NSNotification *)note;
+- (CGFloat)placeProvenance:(NSDictionary *)m at:(NSPoint)at width:(CGFloat)width;
 @end
 
 @interface AssistantWindowController (Checkpoints) <AssistantCheckpointOwner>
@@ -2230,14 +2227,19 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
 - (BOOL)performCheckpointAction:(NSString *)verb;
 @end
 
+#import "AssistantWorkLog.inc"
+
 @implementation AssistantWindow
 // Conversation buttons come and go with each update, so read their order when Tab needs it.
 - (void)revealFocusedAction {
     AssistantWindowController *ctrl = (AssistantWindowController *)[self delegate];
     id focus = [self firstResponder];
-    if (ctrl && ([focus isKindOfClass:[NSButton class]] || [focus isKindOfClass:[AssistantLinkView class]]) &&
-        [focus isDescendantOf:ctrl->feedDoc])
+    AssistantLogText *output = [focus isKindOfClass:[AssistantLogText class]] ? focus : nil;
+    if (output) focus = [output enclosingScrollView];
+    BOOL reveals = output || [focus isKindOfClass:[NSButton class]] || [focus isKindOfClass:[AssistantLinkView class]];
+    if (ctrl && reveals && [focus isDescendantOf:ctrl->feedDoc])
         [focus scrollRectToVisible:NSInsetRect([focus bounds], 0, -LMSpace2)];
+    [output isRead];
     if (ctrl) [ctrl->feedDoc->reading placeNote];
 }
 - (void)selectNextKeyView:(id)sender {
@@ -2247,7 +2249,12 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
 }
 - (void)selectPreviousKeyView:(id)sender {
     if (![LMReview activeIn:self]) [self recalculateKeyViewLoop];
-    [super selectPreviousKeyView:sender];
+    id focus = [self firstResponder];
+    NSView *before = [focus isKindOfClass:[NSView class]] ? [focus previousValidKeyView] : nil, *first = before;
+    // What scrolls the conversation, or an output in it, comes before it and only hands the keyboard back.
+    while (before && before != focus && [focus isDescendantOf:before]) before = [before previousValidKeyView];
+    if (before && before != first) [self makeFirstResponder:before];
+    else [super selectPreviousKeyView:sender];
     [self revealFocusedAction];
 }
 - (NSString *)lumenDocumentTitle {
@@ -2433,8 +2440,6 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
         starterButtons = [NSMutableArray new];
         questionButtons = [NSMutableArray new];
         outcomeButtons = [NSMutableArray new];
-        toolActivityButtons = [NSMutableArray new];
-        expandedToolActivityIDs = [NSMutableSet new];
         branchButtons = [NSMutableArray new];
         previewViews = [NSMutableArray new];
         stickToBottom = YES;
@@ -2507,6 +2512,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
         [modeBtn setAction:@selector(toggleSafetyMode:)];
         [scopeBar addSubview:modeBtn];
 
+        [self work];
         feedScroll = [[[LMScrollView alloc] initWithFrame:NSZeroRect] autorelease];
         [feedScroll setBorderType:NSNoBorder];
         [feedScroll setDrawsBackground:NO];
@@ -2524,14 +2530,6 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
         loadingIndicator = [[[LMLoadingIndicator alloc] initWithFrame:NSMakeRect(0, 0, LMSizeLoading, LMSizeLoading)] autorelease];
         [loadingIndicator setActive:NO];
         [feedDoc addSubview:loadingIndicator];
-
-        loadingLabel = [[[NSTextField alloc] initWithFrame:NSZeroRect] autorelease];
-        [loadingLabel setEditable:NO];
-        [loadingLabel setBezeled:NO];
-        [loadingLabel setDrawsBackground:NO];
-        [loadingLabel setFont:LMFont(LMTypeCaptionSize, YES)];
-        [loadingLabel setHidden:YES];
-        [feedDoc addSubview:loadingLabel];
 
         jumpLatestBtn = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
         [jumpLatestBtn setIcon:LMIconDown];
@@ -2669,8 +2667,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     [starterButtons release];
     [questionButtons release];
     [outcomeButtons release];
-    [toolActivityButtons release];
-    [expandedToolActivityIDs release];
+    [work release];
     [branchButtons release];
     [previewViews release];
     [outcomePictures release];
@@ -2760,6 +2757,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
 - (void)windowWillClose:(NSNotification *)note {
     // Closing the window that shows a recording ends it. The broker covers a crash.
     if ([dictStr([self voiceState], @"thread_id") isEqualToString:selectedThreadID ?: @"-"]) [self cancelVoice];
+    [self leaveWork];
     [(AssistantAppDelegate *)[NSApp delegate] controllerDidClose:self];
 }
 
@@ -3531,7 +3529,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     if ([operation isEqual:@"worktree_action_applied"]) { [self worktreeActionAppliedReply:reply]; return; }
     if ([operation isEqual:@"worktree_created"]) { [self worktreeCreatedReply:reply]; return; }
     if ([dictStr(reply, @"op") isEqual:@"git_status"]) { [self showGitReply:reply]; return; }
-    if ([self checkpointReply:reply] || [feedDoc->reading reply:reply]) return;
+    if ([self checkpointReply:reply] || [self stepDetailReply:reply] || [feedDoc->reading reply:reply]) return;
     NSInteger request = dictInt(reply, @"request");
     if ([dictStr(reply, @"op") isEqualToString:@"mentions"]) {
         if (!mentionWaiting || request != mentionRequest) return;
@@ -3867,16 +3865,22 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
 // --- Scroll & Layout Geometry ---
 
 - (void)feedClipBoundsChanged:(NSNotification *)note {
+    if (buildingFeed) return;  // the layout decides where it ends up
     NSClipView *clip = [feedScroll contentView];
     NSRect vis = [clip documentVisibleRect];
     CGFloat docH = NSHeight([feedDoc frame]);
-    stickToBottom = (docH <= NSHeight(vis) + 36.0) || (NSMaxY(vis) >= docH - 36.0);
-    [jumpLatestBtn setHidden:stickToBottom];
+    BOOL atEnd = (docH <= NSHeight(vis) + 36.0) || (NSMaxY(vis) >= docH - 36.0);
+    // Somebody who opened an action at the end is reading it, until they scroll to the end themselves.
+    if (note && atEnd && NSMinY(vis) != work->scrolledTo) work->reading = NO;
+    work->scrolledTo = NSMinY(vis);
+    stickToBottom = atEnd && !work->reading;
+    [jumpLatestBtn setHidden:stickToBottom || (atEnd && !dictBool([self currentThread], @"running"))];
     [feedDoc->reading scrolled];
 }
 
 - (void)jumpToLatest:(id)sender {
     stickToBottom = YES;
+    work->reading = NO;
     [self scrollToFeedBottom];
     [jumpLatestBtn setHidden:YES];
 }
@@ -4138,35 +4142,14 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
             feedOutdated = NO;
             [self buildFeedFromThread:[self currentThread]];
         }
+    } @catch (NSException *wrong) {  // the window's other parts, and the next update, do without this one
+        NSLog(@"Assistant could not lay out a conversation: %@", wrong);
+        [self endWork];
+        [self keepPlace];
     } @finally {
-        buildingFeed = feedOutdated = NO;
+        buildingFeed = feedOutdated = feedWidened = NO;
     }
-}
-
-- (void)toggleToolActivity:(AssistantPayloadButton *)sender {
-    NSString *activityID = [[dictStr(sender->payload, @"activity_id") copy] autorelease];
-    if (![activityID length] || !expandedToolActivityIDs) return;
-    NSClipView *clip = [feedScroll contentView];
-    CGFloat scrollY = NSMinY([clip bounds]);
-    if ([expandedToolActivityIDs containsObject:activityID])
-        [expandedToolActivityIDs removeObject:activityID];
-    else
-        [expandedToolActivityIDs addObject:activityID];
-
-    // Keep the disclosure in place while the card changes height.
-    stickToBottom = NO;
-    [self rebuildFeedFromThread:[self currentThread]];
-    CGFloat maxY = MAX(0.0, NSHeight([feedDoc frame]) - NSHeight([clip bounds]));
-    [clip scrollToPoint:NSMakePoint(0.0, MIN(scrollY, maxY))];
-    [feedScroll reflectScrolledClipView:clip];
-    stickToBottom = NO;
-
-    for (AssistantPayloadButton *button in toolActivityButtons) {
-        if ([dictStr(button->payload, @"activity_id") isEqualToString:activityID]) {
-            [window makeFirstResponder:button];
-            break;
-        }
-    }
+    [self feedClipBoundsChanged:nil];
 }
 
 // The size of a picture an action made, from its header, so its place in the
@@ -4215,14 +4198,149 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     [window makeFirstResponder:[composerArea isHidden] ? nil : composerText];
 }
 
+// One message, and all that belongs under it. Returns where the next one begins.
+- (CGFloat)placeMessage:(NSDictionary *)m number:(NSUInteger)number of:(NSUInteger)count thread:(NSDictionary *)t lane:(NSRect)lane {
+    LMPalette p = LMPaletteCurrent();
+    CGFloat laneX = NSMinX(lane), laneW = NSWidth(lane), y = NSMinY(lane);
+    NSString *curThreadID = dictStr(t, @"id");
+    NSString *role = dictStr(m, @"role");
+    NSString *txt = dictStr(m, @"text");
+    if ([role isEqualToString:@"user"]) {
+        CGFloat maxBubbleW = floor(laneW * 0.80);
+        AssistantFeedCard *card = [[AssistantFeedCard new] autorelease];
+        card->key = [assistantReplyKey(curThreadID, dictStr(m, @"id")) copy];
+        card->messageID = [dictStr(m, @"id") copy];
+        card->textScale = assistantReadingScale();
+        card->isUser = YES;
+        card->selectableBody = ([txt length] > 0);
+        card->body = [txt copy];
+        NSSize bodySz = [card layoutBody:txt width:(maxBubbleW - 28.0) markdown:YES caption:NO];
+        NSInteger attCount = dictInt(m, @"attached_count");
+        NSString *origin = dictStr(m, @"provenance");
+        CGFloat badgeH = (attCount > 0 ? 18.0 : 0.0) + ([origin length] ? 20.0 : 0.0);
+        if ([origin length]) bodySz.width = MAX(bodySz.width, MIN(maxBubbleW - 28.0, 260.0));
+        CGFloat bw = MIN(maxBubbleW, MAX(120.0, bodySz.width + 28.0));
+        if (bw < maxBubbleW && [txt length]) {
+            bodySz = [card layoutBody:txt width:(bw - 28.0) markdown:YES caption:NO];
+        }
+        CGFloat topPad = card->bodyTopCodePad;
+        CGFloat botPad = card->bodyBottomCodePad;
+        CGFloat bh = MAX(38.0, bodySz.height + topPad + botPad + 20.0 + badgeH);
+        if (attCount > 0) {
+            card->badge = [[NSString stringWithFormat:@"Attached context (%ld)", (long)attCount] copy];
+        }
+        CGFloat bx = laneX + laneW - bw;
+        card->frame = NSMakeRect(bx, y, bw, bh);
+        card->bodyRect = NSMakeRect(bx + 14.0, y + 10.0 + badgeH + topPad, bw - 28.0, MAX(18.0, bodySz.height));
+        [feedDoc->cards addObject:card];
+        [self placeProvenance:m at:NSMakePoint(bx + 14.0, y + 8.0 + (attCount > 0 ? 18.0 : 0.0)) width:bw - 28.0];
+        y += bh + 16.0;
+    } else {
+        y = [self placeReply:m number:number of:count thread:t lane:NSMakeRect(laneX, y, laneW, 0)];
+        y += [self placeCheckpointForMessage:m thread:curThreadID at:NSMakePoint(laneX, y) width:laneW];
+
+        NSArray *outcomes = dictArr(m, @"outcomes");
+        if ([outcomes count] > 0) {
+            NSString *previewPath = nil;
+            for (NSDictionary *oc in outcomes) {
+                NSString *cand = dictStr(oc, @"preview_image");
+                if ([cand length] &&
+                    [[[cand pathExtension] lowercaseString] isEqualToString:@"png"] &&
+                    [self outcomePictureSize:cand].width > 0) {
+                    previewPath = cand;
+                    break;
+                }
+            }
+            if ([previewPath length]) {
+                NSSize isz = [self outcomePictureSize:previewPath];
+                if (isz.width > 0.0 && isz.height > 0.0) {
+                    CGFloat maxW = MIN(320.0, laneW);
+                    CGFloat maxH = 180.0;
+                    CGFloat scale = MIN(1.0, MIN(maxW / isz.width, maxH / isz.height));
+                    CGFloat pw = MAX(64.0, floor(isz.width * scale));
+                    CGFloat ph = MAX(48.0, floor(isz.height * scale));
+                    y += 8.0;
+                    AssistantWidgetPreviewView *pv = [[[AssistantWidgetPreviewView alloc]
+                        initWithFrame:NSMakeRect(laneX, y, pw, ph)] autorelease];
+                    pv->pictureKey = [assistantPictureKey(previewPath) copy];
+                    [pv setImage:[self outcomePicture:previewPath]];
+                    [pv setImageScaling:NSImageScaleProportionallyUpOrDown];
+                    pv->bgColor = [LMRawColor(p.surfaceAltBg) retain];
+                    pv->borderColor = [LMRawColor(p.border) retain];
+                    [feedDoc addSubview:pv];
+                    [previewViews addObject:pv];
+                    y += ph;
+                }
+            }
+            y += 8.0;
+            CGFloat ox = laneX;
+            CGFloat rowH = 32.0;
+            for (NSDictionary *oc in outcomes) {
+                NSString *oLabel = dictStr(oc, @"label");
+                if (![oLabel length]) continue;
+                AssistantPayloadButton *ob = [[[AssistantPayloadButton alloc] initWithFrame:NSZeroRect] autorelease];
+                ob->payload = [oc retain];
+                [ob setIcon:assistantOutcomeIcon(dictStr(oc, @"icon"))];
+                [ob setTonal:YES];
+                [ob setOutlined:YES];
+                [ob setTarget:self];
+                [ob setAction:@selector(outcomeChipClicked:)];
+                [ob configure:oLabel label:oLabel selected:NO palette:p];
+                CGFloat ow = MIN(laneW, MAX(108.0, [ob fittingSize].width + 4.0));
+                if (ox > laneX && (ox + ow > laneX + laneW)) {
+                    ox = laneX;
+                    y += rowH + 8.0;
+                }
+                [ob setFrame:NSMakeRect(ox, y, ow, rowH)];
+                [feedDoc addSubview:ob];
+                [feedButtons addObject:ob];
+                [outcomeButtons addObject:ob];
+                ox += ow + 8.0;
+            }
+            y += rowH;
+        }
+        y += 16.0;
+    }
+    return y;
+}
+// Whatever one message holds, the others show.
+- (CGFloat)placeAnyMessage:(NSDictionary *)m number:(NSUInteger)number of:(NSUInteger)count thread:(NSDictionary *)t lane:(NSRect)lane {
+    NSUInteger cards = [feedDoc->cards count], buttons = [feedButtons count], pictures = [previewViews count];
+    [work->replyKey release]; work->replyKey = nil;
+    @try {
+        return [self placeMessage:m number:number of:count thread:t lane:lane];
+    } @catch (NSException *wrong) {
+        NSLog(@"Assistant could not show a message: %@", wrong);
+        [feedDoc->cards removeObjectsInRange:NSMakeRange(cards, [feedDoc->cards count] - cards)];
+        while ([feedButtons count] > buttons) {
+            NSButton *button = [feedButtons lastObject];
+            [button removeFromSuperview];
+            [outcomeButtons removeObjectIdenticalTo:button];
+            [branchButtons removeObjectIdenticalTo:button];
+            [feedButtons removeLastObject];
+        }
+        while ([previewViews count] > pictures) {
+            [[previewViews lastObject] removeFromSuperview];
+            [previewViews removeLastObject];
+        }
+        [self takeBackReply];
+        AssistantFeedCard *card = [[AssistantFeedCard new] autorelease];
+        card->errorText = [@"This message can’t be shown." copy];
+        card->errorHeight = assistantTextHeight(card->errorText, LMFont(LMTypeCaptionSize, YES), NSWidth(lane));
+        card->frame = NSMakeRect(NSMinX(lane), NSMinY(lane), NSWidth(lane), card->errorHeight + 12.0);
+        [feedDoc->cards addObject:card];
+        return NSMaxY(card->frame) + 16.0;
+    }
+}
+
 - (void)buildFeedFromThread:(NSDictionary *)t {
     LMPalette p = LMPaletteCurrent();
     [feedDoc->reading beginThread:t];
     NSRange prevSelection = feedDoc->selRange;
     NSString *curThreadID = dictStr(t, @"id");
+    [self beginWork];
     for (NSButton *b in feedButtons) [b removeFromSuperview];
     [feedButtons removeAllObjects];
-    [toolActivityButtons removeAllObjects];
     for (NSView *pv in previewViews) [pv removeFromSuperview];
     [previewViews removeAllObjects];
     [starterButtons removeAllObjects];
@@ -4235,7 +4353,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     [feedDoc->emptySubtitle release]; feedDoc->emptySubtitle = nil;
 
     CGFloat viewW = MAX(260.0, [feedScroll contentSize].width);
-    CGFloat laneW = MIN(680.0, viewW - 36.0);
+    CGFloat laneW = assistantLaneWidth(viewW);
     CGFloat laneX = floor((viewW - laneW) * 0.5);
     CGFloat y = 18.0;
 
@@ -4407,211 +4525,8 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     } else {
         for (NSUInteger mi = 0; mi < [messages count]; mi++) {
             NSDictionary *m = [messages objectAtIndex:mi];
-            NSString *role = dictStr(m, @"role");
-            NSString *txt = dictStr(m, @"text");
-            if ([role isEqualToString:@"user"]) {
-                CGFloat maxBubbleW = floor(laneW * 0.80);
-                AssistantFeedCard *card = [[AssistantFeedCard new] autorelease];
-                card->isUser = YES;
-                card->messageID = [dictStr(m, @"id") copy];
-                card->selectableBody = ([txt length] > 0);
-                card->body = [txt copy];
-                NSSize bodySz = [card layoutBody:txt width:(maxBubbleW - 28.0) markdown:YES caption:NO];
-                NSInteger attCount = dictInt(m, @"attached_count");
-                NSString *origin = dictStr(m, @"provenance");
-                CGFloat badgeH = (attCount > 0 ? 18.0 : 0.0) + ([origin length] ? 20.0 : 0.0);
-                if ([origin length]) bodySz.width = MAX(bodySz.width, MIN(maxBubbleW - 28.0, 260.0));
-                CGFloat bw = MIN(maxBubbleW, MAX(120.0, bodySz.width + 28.0));
-                if (bw < maxBubbleW && [txt length]) {
-                    bodySz = [card layoutBody:txt width:(bw - 28.0) markdown:YES caption:NO];
-                }
-                CGFloat topPad = card->bodyTopCodePad;
-                CGFloat botPad = card->bodyBottomCodePad;
-                CGFloat bh = MAX(38.0, bodySz.height + topPad + botPad + 20.0 + badgeH);
-                if (attCount > 0) {
-                    card->badge = [[NSString stringWithFormat:@"Attached context (%ld)", (long)attCount] copy];
-                }
-                CGFloat bx = laneX + laneW - bw;
-                card->frame = NSMakeRect(bx, y, bw, bh);
-                card->bodyRect = NSMakeRect(bx + 14.0, y + 10.0 + badgeH + topPad, bw - 28.0, MAX(18.0, bodySz.height));
-                [feedDoc->cards addObject:card];
-                [self placeProvenance:m at:NSMakePoint(bx + 14.0, y + 8.0 + (attCount > 0 ? 18.0 : 0.0)) width:bw - 28.0];
-                y += bh + 16.0;
-            } else {
-                NSDictionary *mProv = [self providerForID:dictStr(m, @"provider")];
-                NSString *mProvName = dictStr(mProv, @"name");
-                if (![mProvName length]) mProvName = provName ?: @"Assistant";
-                NSArray *tools = dictArr(m, @"tools");
-                NSString *errTxt = dictStr(m, @"error");
-
-                AssistantFeedCard *card = [[AssistantFeedCard new] autorelease];
-                card->title = [mProvName copy];
-                NSString *mModelLbl = dictStr(m, @"model_label");
-                if (![mModelLbl length]) mModelLbl = dictStr(m, @"model");
-                NSString *mEffLbl = dictStr(m, @"effort_label");
-                if (![mEffLbl length] && [dictStr(m, @"effort") length]) {
-                    mEffLbl = [dictStr(m, @"effort") capitalizedString];
-                }
-                if ([mModelLbl length] && ![mModelLbl isEqualToString:@"Agent Default"]) {
-                    card->badge = [([mEffLbl length]
-                        ? [NSString stringWithFormat:@"%@ · %@", mModelLbl, mEffLbl]
-                        : mModelLbl) copy];
-                }
-                card->messageID = [dictStr(m, @"id") copy];
-                card->body = [txt copy];
-                card->selectableBody = ([txt length] > 0);
-                card->errorText = [errTxt copy];
-                card->tools = [tools retain];
-
-                CGFloat cardTop = y;
-                card->captionHeight = [self placeProvenance:m at:NSMakePoint(laneX, y + 22.0) width:laneW];
-                NSString *messageID = dictStr(m, @"id");
-                NSString *activityID = ([messageID length] && [curThreadID length])
-                    ? [NSString stringWithFormat:@"%@/%@", curThreadID, messageID] : nil;
-                NSUInteger failedTools = 0, runningTools = 0;
-                for (NSDictionary *tool in tools) {
-                    NSString *state = dictStr(tool, @"state");
-                    if ([state isEqualToString:@"error"] || [state isEqualToString:@"failed"])
-                        failedTools++;
-                    else if ([state isEqualToString:@"running"])
-                        runningTools++;
-                }
-                if ([tools count] >= 4 && [activityID length]) {
-                    NSMutableArray *parts = [NSMutableArray arrayWithObject:
-                        [NSString stringWithFormat:@"%lu actions", (unsigned long)[tools count]]];
-                    if (failedTools) [parts addObject:[NSString stringWithFormat:@"%lu failed", (unsigned long)failedTools]];
-                    if (runningTools) [parts addObject:[NSString stringWithFormat:@"%lu running", (unsigned long)runningTools]];
-                    card->toolActivitySummary = [[parts componentsJoinedByString:@" · "] copy];
-                    card->toolActivityCollapsed = ![expandedToolActivityIDs containsObject:activityID];
-
-                    AssistantPayloadButton *activity = [[[AssistantPayloadButton alloc] initWithFrame:NSZeroRect] autorelease];
-                    activity->payload = [[NSDictionary alloc] initWithObjectsAndKeys:activityID, @"activity_id", nil];
-                    [activity setOutlined:YES];
-                    [activity setTonal:YES];
-                    [activity setTarget:self];
-                    [activity setAction:@selector(toggleToolActivity:)];
-                    NSString *verb = card->toolActivityCollapsed ? @"Show" : @"Hide";
-                    NSString *spoken = [NSString stringWithFormat:@"%@. %@ tool details.", card->toolActivitySummary, verb];
-                    [activity setToolTip:spoken];
-                    NSString *visible = [NSString stringWithFormat:@"%@ · %@ details", card->toolActivitySummary, verb];
-                    [activity configure:spoken label:visible selected:!card->toolActivityCollapsed palette:p];
-                    CGFloat activityW = MIN(laneW, MAX(120.0, [activity fittingSize].width));
-                    [activity setFrame:NSMakeRect(laneX, y + 24.0 + card->captionHeight, activityW, 30.0)];
-                    [feedDoc addSubview:activity];
-                    [feedButtons addObject:activity];
-                    [toolActivityButtons addObject:activity];
-                }
-                CGFloat toolActivityHeaderHeight = ([card->toolActivitySummary length] ? 36.0 : 0.0);
-                NSUInteger visibleToolCount = card->toolActivityCollapsed ? 0 : [tools count];
-                CGFloat bodyTopOffset = 24.0 + card->captionHeight + toolActivityHeaderHeight +
-                    (CGFloat)visibleToolCount * 28.0;
-                CGFloat innerH = bodyTopOffset;
-                if ([txt length]) {
-                    NSSize bodySz = [card layoutBody:txt width:laneW markdown:YES caption:NO];
-                    CGFloat topPad = card->bodyTopCodePad;
-                    CGFloat botPad = card->bodyBottomCodePad;
-                    card->bodyRect = NSMakeRect(laneX, cardTop + bodyTopOffset + 4.0 + topPad, laneW, MAX(18.0, bodySz.height));
-                    innerH += 4.0 + topPad + MAX(18.0, bodySz.height) + botPad + 6.0;
-                }
-                if ([errTxt length]) {
-                    card->errorHeight = assistantTextHeight(errTxt, LMFont(LMTypeCaptionSize, YES), laneW);
-                    innerH += card->errorHeight + 10.0;
-                }
-
-                card->frame = NSMakeRect(laneX, cardTop, laneW, MAX(30.0, innerH));
-                [feedDoc->cards addObject:card];
-
-                if ([txt length]) {
-                    LMBarButton *copyBtn = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
-                    [copyBtn setIcon:LMIconCopy];
-                    [copyBtn setTarget:self];
-                    [copyBtn setAction:@selector(copyTextButtonClicked:)];
-                    [copyBtn configure:(card->bodyStorage ? LumenMarkdownPlainText(card->bodyStorage, NSMakeRange(0, [card->bodyStorage length])) : txt) label:@"Copy" selected:NO palette:p];
-                    [copyBtn setToolTip:@"Copy this reply"];
-                    CGFloat cw = [copyBtn fittingSize].width;
-                    [copyBtn setFrame:NSMakeRect(laneX + laneW - cw, cardTop, cw, 24.0)];
-                    [feedDoc addSubview:copyBtn];
-                    [feedButtons addObject:copyBtn];
-                    card->headerReserve = cw;
-                    if (mi + 1 < [messages count] || !dictBool(t, @"running")) {
-                        LMBarButton *branchBtn = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
-                        [branchBtn setTag:(NSInteger)mi];
-                        [branchBtn setTarget:self];
-                        [branchBtn setAction:@selector(branchFromReply:)];
-                        [branchBtn configure:@"Branch conversation from this reply" label:@"Branch" selected:NO palette:p];
-                        CGFloat brW = [branchBtn fittingSize].width;
-                        [branchBtn setFrame:NSMakeRect(laneX + laneW - cw - 4.0 - brW, cardTop, brW, 24.0)];
-                        [feedDoc addSubview:branchBtn];
-                        [feedButtons addObject:branchBtn];
-                        [branchButtons addObject:branchBtn];
-                        card->headerReserve += 4.0 + brW;
-                    }
-                }
-                y += MAX(30.0, innerH);
-                y += [self placeCheckpointForMessage:m thread:curThreadID at:NSMakePoint(laneX, y) width:laneW];
-
-                NSArray *outcomes = dictArr(m, @"outcomes");
-                if ([outcomes count] > 0) {
-                    NSString *previewPath = nil;
-                    for (NSDictionary *oc in outcomes) {
-                        NSString *cand = dictStr(oc, @"preview_image");
-                        if ([cand length] &&
-                            [[[cand pathExtension] lowercaseString] isEqualToString:@"png"] &&
-                            [self outcomePictureSize:cand].width > 0) {
-                            previewPath = cand;
-                            break;
-                        }
-                    }
-                    if ([previewPath length]) {
-                        NSSize isz = [self outcomePictureSize:previewPath];
-                        if (isz.width > 0.0 && isz.height > 0.0) {
-                            CGFloat maxW = MIN(320.0, laneW);
-                            CGFloat maxH = 180.0;
-                            CGFloat scale = MIN(1.0, MIN(maxW / isz.width, maxH / isz.height));
-                            CGFloat pw = MAX(64.0, floor(isz.width * scale));
-                            CGFloat ph = MAX(48.0, floor(isz.height * scale));
-                            y += 8.0;
-                            AssistantWidgetPreviewView *pv = [[[AssistantWidgetPreviewView alloc]
-                                initWithFrame:NSMakeRect(laneX, y, pw, ph)] autorelease];
-                            pv->pictureKey = [assistantPictureKey(previewPath) copy];
-                            [pv setImage:[self outcomePicture:previewPath]];
-                            [pv setImageScaling:NSImageScaleProportionallyUpOrDown];
-                            pv->bgColor = [LMRawColor(p.surfaceAltBg) retain];
-                            pv->borderColor = [LMRawColor(p.border) retain];
-                            [feedDoc addSubview:pv];
-                            [previewViews addObject:pv];
-                            y += ph;
-                        }
-                    }
-                    y += 8.0;
-                    CGFloat ox = laneX;
-                    CGFloat rowH = 32.0;
-                    for (NSDictionary *oc in outcomes) {
-                        NSString *oLabel = dictStr(oc, @"label");
-                        if (![oLabel length]) continue;
-                        AssistantPayloadButton *ob = [[[AssistantPayloadButton alloc] initWithFrame:NSZeroRect] autorelease];
-                        ob->payload = [oc retain];
-                        [ob setIcon:assistantOutcomeIcon(dictStr(oc, @"icon"))];
-                        [ob setTonal:YES];
-                        [ob setOutlined:YES];
-                        [ob setTarget:self];
-                        [ob setAction:@selector(outcomeChipClicked:)];
-                        [ob configure:oLabel label:oLabel selected:NO palette:p];
-                        CGFloat ow = MIN(laneW, MAX(108.0, [ob fittingSize].width + 4.0));
-                        if (ox > laneX && (ox + ow > laneX + laneW)) {
-                            ox = laneX;
-                            y += rowH + 8.0;
-                        }
-                        [ob setFrame:NSMakeRect(ox, y, ow, rowH)];
-                        [feedDoc addSubview:ob];
-                        [feedButtons addObject:ob];
-                        [outcomeButtons addObject:ob];
-                        ox += ow + 8.0;
-                    }
-                    y += rowH;
-                }
-                y += 16.0;
-            }
+            if ([m isKindOfClass:[NSDictionary class]])
+                y = [self placeAnyMessage:m number:mi of:[messages count] thread:t lane:NSMakeRect(laneX, y, laneW, 0)];
         }
     }
 
@@ -4728,25 +4643,8 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
         y += cardH + 16.0;
     }
 
-    // Live working indicator
-    BOOL running = dictBool(t, @"running");
-    if (running && !pending && !pendingQ) {
-        NSString *st = dictStr(t, @"status");
-        if (![st length]) st = @"Working…";
-        [loadingIndicator setLabel:st];
-        [loadingIndicator setActive:YES];
-        [loadingIndicator setWorking:YES];
-        [loadingIndicator setFrame:NSMakeRect(laneX, y + 2.0, LMSizeLoading, LMSizeLoading)];
-        [loadingLabel setStringValue:st];
-        [loadingLabel setTextColor:LMRawColor(p.mutedStrong)];
-        [loadingLabel setFrame:NSMakeRect(laneX + LMSizeLoading + 8.0, y + 3.0, MAX(80.0, laneW - 36.0), 18.0)];
-        [loadingLabel setHidden:NO];
-        y += 32.0;
-    } else {
-        [loadingIndicator setActive:NO];
-        [loadingLabel setHidden:YES];
-    }
-
+    y = [self placeNowLine:t lane:NSMakeRect(laneX, y, laneW, 0)];
+    [self endWork];
     [self removeUnusedCheckpointCards];
     feedContentHeight = y + 12.0;
     CGFloat minH = MAX(feedContentHeight, [feedScroll contentSize].height);
@@ -4755,12 +4653,14 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     NSSize room = [feedScroll contentSize];
     if (room.width > viewW || room.height > minH)
         [feedDoc setFrameSize:NSMakeSize(MAX(viewW, room.width), MAX(minH, room.height))];
-    if (room.width < viewW) {
-        // The scroller has just appeared and took some of the width. Lay out once more beside it.
+    // The scroller has just appeared and took some of the width, or went away. Lay out once more beside it.
+    if (room.width < viewW || (room.width > viewW && !feedWidened)) {
+        feedWidened = feedWidened || room.width > viewW;
         feedOutdated = YES;
         return;
     }
     [feedDoc rebuildTranscriptAndRestoreThread:curThreadID previousRange:prevSelection];
+    [self keepPlace];
     [feedDoc setNeedsDisplay:YES];
     NSString *approvalID = dictStr(pending, @"id");
     if ([approvalID length] && ![approvalID isEqualToString:shownApprovalID]) {
@@ -5247,7 +5147,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     [self feedClipBoundsChanged:nil];  // reading a diff is not following the newest message
 }
 - (void)checkpointCardSettled:(AssistantCheckpointCard *)card {
-    CGFloat lane = MIN(680.0, MAX(260.0, [feedScroll contentSize].width) - 36.0);
+    CGFloat lane = assistantLaneWidth([feedScroll contentSize].width);
     if (card->laidOutWidth != lane) [self rebuildFeedFromThread:[self currentThread]];
     if (!card->revealing) return;
     card->revealing = NO;  // bring the actions and the first file into view, once
@@ -5283,7 +5183,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
             card->previews = [dictSub(result, @"previews") copy];
             [card showDiffs:dictArr(result, @"diffs") patch:dictStr(result, @"patch")];
         }
-        else if (!card->diffs && card->toggle->expanded) [card toggleDetail:nil];
+        else if (!card->diffs && [card->toggle isExpanded]) [card toggleDetail:nil];
         [self changesReviewCheckpointLoaded:card];
     } else if ([op isEqual:@"check_revert_turn"] && [mid isEqual:revertMessageID]) {
         if (dictBool(result, @"ok")) [self presentRevertReview:result];
@@ -5342,7 +5242,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     for (LMBarButton *b in card->actions)
         if ([b isEnabled] && ![b isHiddenOrHasHiddenAncestor]) [labels addObject:[b accessibilityLabel]];
     return [NSDictionary dictionaryWithObjectsAndKeys:[card->toggle accessibilityLabel], @"summary",
-        [NSNumber numberWithBool:card->toggle->expanded], @"expanded",
+        [NSNumber numberWithBool:[card->toggle isExpanded]], @"expanded",
         [NSNumber numberWithBool:[card->disclosure isRunning]], @"moving",
         [NSNumber numberWithDouble:NSHeight([card frame])], @"height",
         [NSNumber numberWithDouble:NSMinY([[feedScroll contentView] bounds])], @"scroll",
@@ -5528,7 +5428,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
 
 - (void)brokerDidUpdateState:(NSDictionary *)newState raiseWindow:(BOOL)shouldRaise {
     voiceStarted = [NSDate timeIntervalSinceReferenceDate]
-        - [[dictSub(newState, @"voice") objectForKey:@"elapsed"] doubleValue];
+        - dictNum(dictSub(newState, @"voice"), @"elapsed");
     [self updateClock];
     [self openFirstWindow];
     if (![controllers count] && shouldRaise) {

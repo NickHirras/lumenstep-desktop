@@ -1511,8 +1511,10 @@ class StepActions:
                 result = self.get_step_detail(thread_id, message_id, step_id)
             except (RuntimeError, ValueError) as exc:
                 result = {'ok': False, 'error': str(exc)}
+            # Requests are answered side by side, so an older one can come last. The window numbers them.
+            number = {'request': msg['request']} if type(msg.get('request')) is int else {}
             self._reply(conn, {'op': 'get_step_detail', 'thread_id': thread_id, 'message_id': message_id,
-                               'step_id': step_id, 'result': result})
+                               'step_id': step_id, 'result': result} | number)
 
         # Every turn holds a worker of the pool until it ends, so a request there could wait for one.
         threading.Thread(target=run, name='assistant-step', daemon=True).start()

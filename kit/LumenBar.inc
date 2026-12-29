@@ -352,6 +352,7 @@
 - (void)resetCursorRects {
     [super resetCursorRects];
     [self refreshTrackingRect];
+    if (hover) [self setNeedsDisplay:YES];  // the pointer will not be seen to leave
     hover = NO;
 }
 - (void)mouseEntered:(NSEvent *)event { hover = YES; [self setNeedsDisplay:YES]; }

@@ -1,0 +1,40 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Drive the work log of an Assistant reply, with a stand-in for the broker: a turn at work, its finished log,
+# opened actions, failures, small windows, large text and the cost of a long turn. The app is built once and
+# three parts run at a time. What they cost is measured alone. The part "real" has the session's own broker with
+# a scripted agent, and "inside" is a program of its own, desktop/assistant-worklog-test.m. Pictures in light and
+# dark go to build/assistant-worklog/. WORKLOG_ONLY="live detail" runs some parts.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export LUMEN_TEST_SCRIPT=test_assistant_worklog.py
+all=${WORKLOG_ONLY:-$(sed -n 's/^def part_\([a-z]*\)(.*/\1/p' desktop/$LUMEN_TEST_SCRIPT)}
+app=$PWD/build/assistant-worklog/app inside=$PWD/build/assistant-worklog/inside-app
+if [[ -z ${LUMEN_TEST_APP:-} ]]; then
+    LUMEN_TEST_OUT=assistant-worklog/app bash desktop/assistant-resize-test build &
+    if [[ " ${all//$'\n'/ } " == *' inside '* ]]; then
+        mkdir -p "$inside"
+        podman run --rm --init --network=none --cpus=4 --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 -e HOME=/tmp \
+            -v "$PWD:/source:ro" -v "$inside:/out" "${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}" bash -ec '
+            cd /tmp
+            cp -r /source/desktop /source/kit .
+            gcc $(gnustep-config --objc-flags) -std=gnu11 -o /out/LumenWorkLogTest desktop/assistant-worklog-test.m \
+                $(gnustep-config --gui-libs) $(pkg-config --cflags --libs md4c)'
+    fi
+    wait $!
+    if [[ -f $inside/LumenWorkLogTest ]]; then cp "$inside/LumenWorkLogTest" "$app"; fi
+    export LUMEN_TEST_APP=$app
+fi
+mkdir -p build/assistant-worklog
+part() {
+    WORKLOG_ONLY=$1 LUMEN_TEST_OUT=assistant-worklog/$1 bash desktop/assistant-resize-test >"build/assistant-worklog/$1.log" 2>&1 ||
+        { cat "build/assistant-worklog/$1.log"; return 1; }
+    tail -n 2 "build/assistant-worklog/$1.log" | head -n 1
+}
+export -f part
+failed=0
+printf '%s\n' $all | { grep -vxE 'cost|runs|rest' || true; } | xargs -r -P 3 -I{} bash -c 'part {}' || failed=1
+for name in cost runs rest; do
+    if [[ " ${all//$'\n'/ } " == *" $name "* ]]; then part "$name" || failed=1; fi
+done
+exit $failed

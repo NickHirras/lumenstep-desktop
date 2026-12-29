@@ -986,10 +986,10 @@ class Privacy(Case):
         self.assertEqual((answer['ok'], set(answer)), (False, {'ok', 'error'}))
         self.assertIn(word, answer['error'])
 
-    def ask(self, broker, *ids):
+    def ask(self, broker, *ids, **more):
         answers = []
         with patch.object(broker, '_reply', side_effect=lambda conn, payload: answers.append(payload)):
-            broker._dispatch_ui_op({'op': 'get_step_detail', **dict(zip(('thread_id', 'message_id', 'step_id'), ids))})
+            broker._dispatch_ui_op({'op': 'get_step_detail', **dict(zip(('thread_id', 'message_id', 'step_id'), ids)), **more})
             self.until(lambda: answers)
         return answers[0]
 
@@ -1001,6 +1001,9 @@ class Privacy(Case):
         self.assertEqual({k: v for k, v in answer.items() if k != 'result'}, dict(
             op='get_step_detail', thread_id=ids[0], message_id=ids[1], step_id=ids[2]))
         self.assertEqual(answer['result'], dict(ok=True, input=f'curl {SECRET}', output=SECRET, omitted=0))
+        # The window numbers what it asks, since answers can overtake each other.
+        self.assertEqual(self.ask(broker, *ids, request=7)['request'], 7)
+        self.assertNotIn('request', self.ask(broker, *ids, request='7'))
         for wrong in ((ids[0], ids[1], 'no'), (ids[0], '../x', ids[2]), ('../x', ids[1], ids[2]), (ids[0], '', '')):
             self.assertFalse(self.ask(broker, *wrong)['result']['ok'])
         for damaged in ('not JSON', '[]'):

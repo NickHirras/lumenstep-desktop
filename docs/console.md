@@ -657,7 +657,7 @@ Use `/bluetooth connect @` for a paired device, `/network vpn connect @` for a s
 
 ## Find conversations and monitor agents
 
-To put a finished chat away, use **Archive Thread** in [Assistant](hig/assistant.md#finished-conversations-and-tool-activity). Archived conversations leave the chat and agent lists. Restore one in Assistant by expanding **Archived** or searching for its title.
+To put a finished chat away, use **Archive Thread** in [Assistant](hig/assistant.md#finished-conversations-and-the-work-log). Archived conversations leave the chat and agent lists. Restore one in Assistant by expanding **Archived** or searching for its title.
 
 Open **F2** or `/chats` to browse shared Assistant conversations. Press **/** or **Ctrl+F**, enter words from the title or messages, then press Return. You can also start with `/chats field report`. Use ↑↓ or a click to select a conversation. Return opens it, **f** toggles a favorite, and **r** edits the title. Ctrl+U clears the title field. Return saves the edit. Escape cancels editing, clears a search or goes back. Favorites appear first.
 

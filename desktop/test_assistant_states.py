@@ -203,10 +203,8 @@ def main(out: Path) -> None:
     show(project, saved, provider=model)
     frame('Hide Archived (1)')
     both('project')
-    click('4 actions · 1 failed. Show tool details.')
-    frame('4 actions · 1 failed. Hide tool details.')
-    screen('tool-details')
-    click('4 actions · 1 failed. Hide tool details.')
+    # This reply is from before the steps of a turn were kept. test_assistant_worklog.py has one that is not.
+    frame('4 actions: Read project files, Check references, Run tests, Run tests again · 1 failed')
     click('Git & Worktrees')
     query = heard[-1]
     assert query['op'] == 'git_status' and query['path'] == folder and query['thread_id'] == 't-1', query
