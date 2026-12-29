@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "LEMarkdown.h"
+#import "LETable.h"
 
 static NSRegularExpression *pattern(NSString *value) {
     return [NSRegularExpression regularExpressionWithPattern:value options:0 error:NULL];
@@ -15,6 +16,21 @@ static NSRegularExpression *separator(void) {
     static NSRegularExpression *re;
     if (!re) re = [pattern(@"(?m)^[ \\t]*\\|?(?: *:?-{3,}:? *\\|)+ *:?-{3,}:? *\\|? *$") retain];
     return re;
+}
+// The colons in the line under a header align its columns.
+static NSArray *alignments(NSString *line) {
+    NSCharacterSet *blank = [NSCharacterSet whitespaceCharacterSet];
+    line = [line stringByTrimmingCharactersInSet:blank];
+    if ([line hasPrefix:@"|"]) line = [line substringFromIndex:1];
+    if ([line hasSuffix:@"|"]) line = [line substringToIndex:[line length]-1];
+    NSMutableArray *result = [NSMutableArray array];
+    for (NSString *cell in [line componentsSeparatedByString:@"|"]) {
+        cell = [cell stringByTrimmingCharactersInSet:blank];
+        BOOL left = [cell hasPrefix:@":"], right = [cell hasSuffix:@":"];
+        [result addObject:[NSNumber numberWithInt:right ? (left ? NSCenterTextAlignment : NSRightTextAlignment)
+                                                        : NSLeftTextAlignment]];
+    }
+    return result;
 }
 BOOL LELooksLikeMarkdown(NSString *text) {
     NSRange sample = NSMakeRange(0, MIN([text length], 8192));
@@ -145,7 +161,8 @@ BOOL LELooksLikeMarkdown(NSString *text) {
     palette = colors;
     CGFloat size = 16. * zoom / 100.;
     NSRegularExpression *prefix = pattern(@"^([ \\t]*)(#{1,6}|[-+*]|[0-9]+\\.)[ \\t]+");
-    BOOL fenced = NO, table = NO;
+    BOOL fenced = NO;
+    LETable *table = nil;
     NSUInteger pos = 0;
     NSArray *lines = [page componentsSeparatedByString:@"\n"];
     for (NSUInteger i = 0; i < [lines count]; i++) {
@@ -162,7 +179,15 @@ BOOL LELooksLikeMarkdown(NSString *text) {
         }
         NSString *next = i+1 < [lines count] ? [lines objectAtIndex:i+1] : @"";
         BOOL header = row && [separator() firstMatchInString:next options:0 range:NSMakeRange(0,[next length])];
-        table = row && (header || table);
+        if (!row) table = nil;
+        else if (header) {
+            table = [[LETable new] autorelease];
+            table->alignments = [alignments(next) retain];
+            table->border = palette.border;
+            table->headerFill = palette.headerBg;
+            table->padX = round(size*.625);
+            table->padY = round(size*.375);
+        }
         NSTextCheckingResult *m = code || table ? nil : [prefix firstMatchInString:line options:0 range:NSMakeRange(0,len)];
         NSString *marker = m ? [line substringWithRange:[m rangeAtIndex:2]] : nil;
         NSUInteger level = [marker hasPrefix:@"#"] ? [marker length] : 0;
@@ -170,15 +195,9 @@ BOOL LELooksLikeMarkdown(NSString *text) {
         NSFont *font = code ? LMCodeFont(size*.92, NO) : LMFont(pt, level || header);
         NSMutableParagraphStyle *para = [[[NSParagraphStyle defaultParagraphStyle] mutableCopy] autorelease];
         [para setLineSpacing:size*.22];
-        if (table) {
-            NSMutableArray *stops = [NSMutableArray array];
-            for (int j = 1; j <= 16; j++)
-                [stops addObject:[[[NSTextTab alloc] initWithType:NSLeftTabStopType location:j*size*12] autorelease]];
-            [para setTabStops:stops];
-        }
         NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:font, NSFontAttributeName,
-            LMRawColor(header ? palette.accentText : palette.ink), NSForegroundColorAttributeName,
-            para, NSParagraphStyleAttributeName, nil];
+            LMRawColor(palette.ink), NSForegroundColorAttributeName,
+            para, NSParagraphStyleAttributeName, table, LETableAttribute, nil];
         if (level && [m range].length < len) {
             NSUInteger skip = [m range].length;
             body = NSMakeRange(pos+skip, len-skip);

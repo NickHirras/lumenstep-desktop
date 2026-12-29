@@ -192,6 +192,37 @@ static inline CGFloat LMFormWidth(CGFloat available, CGFloat inset) {
 }
 
 // Pass stable, representative text in the reader's language and effective font.
+// Column widths for a text table. Columns keep their natural width when they
+// fit. Otherwise each gets its longest word and they share what is left. When
+// even the words do not fit, short columns keep theirs and the others give way.
+static inline void LMTableColumnWidths(const CGFloat *natural, const CGFloat *minimum, NSUInteger columns,
+                                       CGFloat width, CGFloat *widths) {
+    CGFloat total = 0, least = 0;
+    for (NSUInteger c = 0; c < columns; c++) {
+        total += natural[c];
+        least += minimum[c];
+        widths[c] = 0;
+    }
+    if (total <= width || least < width) {
+        for (NSUInteger c = 0; c < columns; c++)
+            widths[c] = total <= width ? natural[c]
+                : floor(minimum[c] + (natural[c] - minimum[c]) * (width - least) / (total - least));
+        return;
+    }
+    NSUInteger open = columns;
+    for (BOOL settled = NO; open && !settled;) {
+        settled = YES;
+        for (NSUInteger c = 0; c < columns; c++) {
+            if (widths[c] || minimum[c] > width / open) continue;
+            widths[c] = minimum[c];
+            width -= minimum[c];
+            settled = NO;
+            if (!--open) break;
+        }
+    }
+    for (NSUInteger c = 0; c < columns; c++)
+        if (!widths[c]) widths[c] = floor(width / open);
+}
 static inline CGFloat LMReadingWidth(CGFloat available, NSFont *font, NSString *sample) {
     if (![sample length]) return available;
     CGFloat mean = [font widthOfString:sample] / [sample length];

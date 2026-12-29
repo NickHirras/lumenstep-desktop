@@ -3,6 +3,7 @@
 #import "LESession.h"
 #import "LETools.h"
 #import "LEMarkdown.h"
+#import "LETable.h"
 #import "../kit/LumenKit.h"
 #import "../kit/LumenUtility.h"
 #import "../kit/LumenBar.h"

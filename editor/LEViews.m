@@ -1019,7 +1019,15 @@ static void LEDrawGlyph(LEButtonIcon kind, NSRect box, NSColor *color, CGFloat s
     [super dealloc];
 }
 @end
+@interface NSTextView (LumenNetwork)
+- (NSTextContainer *)buildUpTextNetwork:(NSSize)size;
+@end
 @implementation LEText
+- (NSTextContainer *)buildUpTextNetwork:(NSSize)size {
+    NSTextContainer *container = [super buildUpTextNetwork:size];
+    [container replaceLayoutManager:[[LETableLayout new] autorelease]];
+    return container;
+}
 - (NSString *)accessibilityLabel {
     return owner && owner->tab ? [owner titleForTab:owner->tab] : @"Document";
 }
@@ -1120,6 +1128,9 @@ static void LEDrawGlyph(LEButtonIcon kind, NSRect box, NSColor *color, CGFloat s
 }
 - (void)drawViewBackgroundInRect:(NSRect)rect {
     [super drawViewBackgroundInRect:rect];
+    NSPoint o = [self textContainerOrigin];
+    [(LETableLayout *)[self layoutManager] drawBlocksInRect:NSOffsetRect(NSIntersectionRect(rect, [self visibleRect]), -o.x, -o.y)
+                                                  container:[self textContainer] atPoint:o];
     [self drawCurrentLineInRect:rect];
     [self drawMatchesInRect:rect];
 }

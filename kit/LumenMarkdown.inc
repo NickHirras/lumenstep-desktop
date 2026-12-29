@@ -6,6 +6,7 @@
 //
 // Nothing is fetched or executed: images show their alternative text, links are
 // styled but inert, and HTML is reduced to its text.
+#import "LumenLayout.h"
 #include <md4c.h>
 
 // Values are unique per block so adjacent blocks keep separate decorations.
@@ -80,7 +81,7 @@ static CGFloat markdownLongestWord(NSAttributedString *text)
     if (!columns) return NSMakeSize(1, 1);
     if (!widths || layoutWidth != width) {
         layoutWidth = width;
-        CGFloat natural[columns], minimum[columns], total = 0, least = 0;
+        CGFloat natural[columns], minimum[columns], shared[columns];
         for (NSUInteger c = 0; c < columns; c++) {
             natural[c] = minimum[c] = 24;
             for (NSArray *row in rows) {
@@ -91,19 +92,11 @@ static CGFloat markdownLongestWord(NSAttributedString *text)
             }
             natural[c] += 2 * MDCellX;
             minimum[c] = MIN(natural[c], minimum[c] + 2 * MDCellX);
-            total += natural[c];
-            least += minimum[c];
         }
         [widths release];
         widths = [NSMutableArray new];
-        for (NSUInteger c = 0; c < columns; c++) {
-            CGFloat w = natural[c];
-            // Give every column its longest word, then share what is left.
-            if (least >= width) w = floor(minimum[c] * width / least);
-            else if (total > width)
-                w = floor(minimum[c] + (natural[c] - minimum[c]) * (width - least) / (total - least));
-            [widths addObject:[NSNumber numberWithDouble:w]];
-        }
+        LMTableColumnWidths(natural, minimum, columns, width, shared);
+        for (NSUInteger c = 0; c < columns; c++) [widths addObject:[NSNumber numberWithDouble:shared[c]]];
         [heights release];
         heights = [NSMutableArray new];
         for (NSArray *row in rows) {

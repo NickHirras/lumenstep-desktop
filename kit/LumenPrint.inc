@@ -1303,6 +1303,12 @@ NSData *LMRenderPrintPDFData(id<LMPrintSource> source, NSArray *oneBasedPages,
     cachedSignature = nil;
 }
 
+- (void)setLayoutManagerClass:(Class)manager {
+    layoutManagerClass = manager;
+    [cachedSignature release];
+    cachedSignature = nil;
+}
+
 - (void)setShowsRunningHeader:(BOOL)flag {
     showHeader = flag;
     [cachedSignature release];
@@ -1449,7 +1455,7 @@ NSData *LMRenderPrintPDFData(id<LMPrintSource> source, NSArray *oneBasedPages,
     [cachedContainers release];
 
     cachedStorage = [[NSTextStorage alloc] initWithAttributedString:attr];
-    cachedLayout = [[NSLayoutManager alloc] init];
+    cachedLayout = [[layoutManagerClass ?: [NSLayoutManager class] alloc] init];
     [cachedStorage addLayoutManager:cachedLayout];
     cachedContainers = [[NSMutableArray alloc] init];
 
@@ -1589,6 +1595,9 @@ static void lmDrawMarkdownDecorationsForPage(NSTextStorage *storage,
 
     NSPoint origin = cachedBodyRect.origin;
     lmDrawMarkdownDecorationsForPage(cachedStorage, cachedLayout, tc, glyphRange, origin, cachedBodyRect.size.width);
+    if ([cachedLayout respondsToSelector:@selector(drawBlocksInRect:container:atPoint:)])
+        [(id<LMTextPrintBlocks>)cachedLayout drawBlocksInRect:NSMakeRect(0, 0, cachedBodyRect.size.width, cachedBodyRect.size.height)
+                                                    container:tc atPoint:origin];
     [cachedLayout drawBackgroundForGlyphRange:glyphRange atPoint:origin];
     [cachedLayout drawGlyphsForGlyphRange:glyphRange atPoint:origin];
 

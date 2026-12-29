@@ -159,6 +159,10 @@ BOOL LMPrintShouldUsePortal(void);
                            error:(NSString **)errorOut;
 @end
 
+@protocol LMTextPrintBlocks
+- (void)drawBlocksInRect:(NSRect)rect container:(NSTextContainer *)container atPoint:(NSPoint)origin;
+@end
+
 // Reusable paginated text/attributed-text print source with optional running
 // headers, line numbers, Markdown block decorations, and an alternate mode.
 @interface LMTextPrintSource : NSObject <LMPrintSource> {
@@ -181,6 +185,7 @@ BOOL LMPrintShouldUsePortal(void);
     NSMutableArray *cachedContainers;
     NSRect cachedBodyRect;
     BOOL cachedShowLineNumbers;
+    Class layoutManagerClass;
 }
 + (instancetype)sourceWithTitle:(NSString *)title
                       plainText:(NSString *)text
@@ -196,6 +201,9 @@ BOOL LMPrintShouldUsePortal(void);
                     alternateTitle:(NSString *)secondChoice
                       defaultIndex:(NSInteger)index;
 - (void)setShowsRunningHeader:(BOOL)flag;
+// The NSLayoutManager subclass an app lays out its text with, so paper matches
+// the screen. One that implements LMTextPrintBlocks also draws behind the text.
+- (void)setLayoutManagerClass:(Class)manager;
 @end
 
 // Reusable single-image print source supporting Fit to Page, Actual Size,

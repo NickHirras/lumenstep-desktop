@@ -116,6 +116,7 @@ static NSString *lePathSuffix(NSString *dir, NSUInteger depth) {
             ps, NSParagraphStyleAttributeName, nil];
         NSAttributedString *mono = [[[NSAttributedString alloc] initWithString:raw attributes:monoAttrs] autorelease];
         src = [LMTextPrintSource sourceWithTitle:docTitle attributedText:formatted subtitle:@"Markdown"];
+        [src setLayoutManagerClass:[LETableLayout class]];
         [src setAlternateAttributedText:mono
                             optionLabel:@"Format"
                            primaryTitle:@"Formatted Markdown"
