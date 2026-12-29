@@ -3,6 +3,7 @@
 #import <AppKit/AppKit.h>
 #include <math.h>
 #import "LumenFling.h"
+#import "LumenZoom.h"
 
 // Import LumenScroll.inc once, in the same implementation file as any
 // LumenForm.inc, LumenReader.inc or LumenViewport.h used by the app.
@@ -135,18 +136,53 @@ static inline CGFloat LMZoomSteps(NSEvent *event) {
     if (![event respondsToSelector:@selector(lumenScrollSource)])
         return ([event deltaY] > 0) - ([event deltaY] < 0);
     if ([event lumenIsMomentum]) return 0;
-    return [event lumenIsMouseWheel] ? [event lumenDetentsY] : [event lumenSurfaceDeltaY]/100.;
+    return [event lumenIsMouseWheel] ? [event lumenDetentsY] : [event lumenSurfaceDeltaY]/LMZoomScrollUnits;
 }
 
 static inline CGFloat LMZoomBySteps(CGFloat scale, CGFloat steps) {
-    return scale * pow(1.1, steps);
+    return scale * pow(LMZoomStepFactor, steps);
+}
+
+static inline CGFloat LMZoomTextScale(CGFloat scale) {
+    return isfinite(scale) ? MAX(LMZoomTextMin, MIN(LMZoomTextMax, scale)) : 1;
+}
+
+static inline NSString *LMZoomLabel(CGFloat scale) {
+    return [NSString stringWithFormat:@"%.0f%%", round(scale * 100)];
+}
+
+enum { LMZoomNoKey = -2 };
+static inline NSInteger LMZoomKey(NSEvent *event) {
+    NSUInteger flags = [event modifierFlags];
+    if (!(flags & (NSCommandKeyMask | NSControlKeyMask)) || (flags & NSAlternateKeyMask))
+        return LMZoomNoKey;
+    NSString *key = [event charactersIgnoringModifiers];
+    if ([key isEqual:@"+"] || [key isEqual:@"="]) return 1;
+    if (flags & NSShiftKeyMask) return LMZoomNoKey;
+    if ([key isEqual:@"-"]) return -1;
+    if ([key isEqual:@"0"]) return 0;
+    if ([key isEqual:@"9"]) return 9;
+    return LMZoomNoKey;
+}
+
+static inline BOOL LMRouteZoomWheel(NSWindow *window, NSEvent *event) {
+    if (!([event modifierFlags] & (NSCommandKeyMask | NSControlKeyMask)) ||
+        ([event modifierFlags] & NSAlternateKeyMask)) return NO;
+    NSPoint point = [event locationInWindow];
+    NSView *view = LMZoomTarget(window, point);
+    if (!view) return NO;
+    CGFloat steps = LMZoomSteps(event);
+    if (steps && isfinite(steps))
+        [view lumenSetZoom:LMZoomBySteps([view lumenZoomScale],steps)
+                        at:[view convertPoint:point fromView:nil] phase:LMZoomStep];
+    return YES;
 }
 
 static inline CGFloat LMCanvasFit(NSSize viewport, NSSize content, BOOL widthOnly) {
     if (viewport.width <= 0 || viewport.height <= 0 || content.width <= 0 || content.height <= 0) return 0;
     CGFloat fit = viewport.width / content.width;
     if (!widthOnly) fit = MIN(fit, viewport.height / content.height);
-    return MIN(8., fit);
+    return MIN(LMZoomMax, fit);
 }
 
 // The page can move as well as scale (centering, gutters, earlier pages).
@@ -167,7 +203,12 @@ typedef struct {
 // Its clip view still knows where the reader was before the new layout.
 static inline CGFloat LMTextViewportTop(NSTextView *text) {
     NSScrollView *pane = [text enclosingScrollView];
-    if ([pane documentView] == text) return NSMinY([[pane contentView] bounds]);
+    if ([pane documentView] == text) {
+        // A stock editor can be inset inside its clip view. Use the same
+        // document coordinates as scrollPoint: when restoring the anchor.
+        NSClipView *clip = [pane contentView];
+        return [text convertPoint:[clip bounds].origin fromView:clip].y;
+    }
     return NSMinY([text visibleRect]);
 }
 

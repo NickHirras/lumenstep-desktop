@@ -16,8 +16,145 @@
     if (t->viewMode == ViewList)
         return (LMCollectionLayout){{startX+10,top+37-t->scrollOffset},{w,43},{MAX(24, w-20),41},1,[items count]};
     NSUInteger cols = [self columns];
-    CGFloat cell = (w - 22) / cols;
-    return (LMCollectionLayout){{startX+11,top+15-t->scrollOffset},{cell,124},{cell-5,116},cols,[items count]};
+    CGFloat cell = MAX(6, (w - 22) / cols);
+    CGFloat step = [self gridRowStep];
+    return (LMCollectionLayout){{startX+11,top+15-t->scrollOffset},{cell,step},{cell-5,step-8},cols,[items count]};
+}
+
+- (CGFloat)lumenZoomScale
+{
+    FilesTab *tab = [self activeTab];
+    if (!tab || tab->viewMode != ViewGrid || [self inRecents] || renamingPath || pathEditing ||
+        LMWindowHasActiveSheet([self window])) return 0;
+    return tab->gridZoom;
+}
+
+- (NSRect)gridZoomViewport
+{
+    CGFloat top = [self contentTop] + 1;
+    NSRect viewport = NSMakeRect([self contentItemsStartX], top, [self contentBodyWidth],
+                                 MAX(0, NSHeight([self bounds]) - Footer - top));
+    NSRect covered = NSIntersectionRect(viewport, [self overlayInspectorRect]);
+    if (!NSIsEmptyRect(covered)) {
+        if (NSMinX(covered) == NSMinX(viewport)) viewport.origin.x = NSMaxX(covered);
+        viewport.size.width -= NSWidth(covered);
+    }
+    return viewport;
+}
+
+- (BOOL)lumenCanZoomAtPoint:(NSPoint)point
+{
+    return [self lumenZoomScale] > 0 && NSPointInRect(point, [self gridZoomViewport]);
+}
+
+- (NSUInteger)gridAnchorAtPoint:(NSPoint)point layout:(LMCollectionLayout)layout
+{
+    if (!layout.count) return NSNotFound;
+    CGFloat col = floor((point.x - layout.origin.x) / layout.stride.width);
+    CGFloat row = floor((point.y - layout.origin.y) / layout.stride.height);
+    NSUInteger index = MAX(0, row) * layout.columns + MAX(0, MIN(layout.columns - 1, col));
+    return MIN(index, layout.count - 1);
+}
+
+- (void)clearGridGesture
+{
+    [gridGestureKey release]; gridGestureKey = nil;
+    [gridGesturePath release]; gridGesturePath = nil;
+    [gridGestureTab release]; gridGestureTab = nil;
+}
+
+- (void)lumenSetZoom:(CGFloat)scale at:(NSPoint)point phase:(NSInteger)phase
+{
+    if (phase == LMZoomEnd) { [self clearGridGesture]; return; }
+    FilesTab *tab = [self activeTab];
+    CGFloat current = [self lumenZoomScale];
+    if (phase == LMZoomCancel) {
+        if (gridGestureTab && gridGestureTab == tab && [gridGesturePath isEqual:tab->currentPath]) {
+            tab->gridZoom = LMZoomTextScale(scale);
+            if (tab->viewMode == ViewGrid) {
+                tab->scrollOffset = MIN(gridGestureOffset, [self scrollLimit]);
+                [self collectionChanged];
+            }
+        }
+        [self clearGridGesture];
+        return;
+    }
+    if (!current || !isfinite(scale)) return;
+    if ((phase == LMZoomBegin || phase == LMZoomStep) && ![self lumenCanZoomAtPoint:point]) return;
+    if (phase == LMZoomChange && (gridGestureTab != tab || ![gridGesturePath isEqual:tab->currentPath])) return;
+    LMCollectionLayout old = [self collectionLayout];
+    NSUInteger index = [self gridAnchorAtPoint:point layout:old];
+    CGFloat fraction = index == NSNotFound ? 0 :
+        (point.y - NSMinY(LMCollectionRect(old, index))) / old.stride.height;
+    if (phase == LMZoomBegin) {
+        [self clearGridGesture];
+        gridGestureTab = [tab retain];
+        gridGesturePath = [tab->currentPath copy];
+        gridGestureOffset = tab->scrollOffset;
+        gridGestureFraction = fraction;
+        if (index != NSNotFound) gridGestureKey = [[[collection keys] objectAtIndex:index] retain];
+        return;
+    }
+    scale = LMZoomTextScale(scale);
+    if (scale == current) return;
+    if (phase == LMZoomChange && gridGestureKey) {
+        NSUInteger anchor = [[collection keys] indexOfObject:gridGestureKey];
+        if (anchor != NSNotFound) { index = anchor; fraction = gridGestureFraction; }
+    }
+    tab->gridZoom = scale;
+    if (index != NSNotFound) {
+        NSRect row = [self itemRect:index];
+        tab->scrollOffset += NSMinY(row) + fraction * [self gridRowStep] - point.y;
+    }
+    tab->scrollOffset = MAX(0, MIN(tab->scrollOffset, [self scrollLimit]));
+    [self collectionChanged];
+    if (getenv("LUMEN_FILES_TEST")) NSLog(@"FilesZoom: grid %@", LMZoomLabel(scale));
+}
+
+- (LumenQuickLookWindow *)keyQuickLook
+{
+    id key = [NSApp keyWindow];
+    return [key isKindOfClass:[LumenQuickLookWindow class]] ? key : nil;
+}
+
+- (void)zoomBy:(NSInteger)steps
+{
+    LumenQuickLookWindow *look = [self keyQuickLook];
+    if (look) { [look zoomBy:steps]; return; }
+    CGFloat current = [self lumenZoomScale];
+    if (!current) return;
+    NSRect viewport = [self gridZoomViewport];
+    NSUInteger focus = [collection focusIndex];
+    NSRect visibleFocus = focus < [items count] ? NSIntersectionRect([self itemRect:focus], viewport) : NSZeroRect;
+    NSRect anchor = NSIsEmptyRect(visibleFocus) ? viewport : visibleFocus;
+    [self lumenSetZoom:steps ? LMZoomBySteps(current, steps) : 1
+                   at:NSMakePoint(NSMidX(anchor), NSMidY(anchor)) phase:LMZoomStep];
+}
+
+- (void)zoomIn:(id)sender { [self zoomBy:1]; }
+- (void)zoomOut:(id)sender { [self zoomBy:-1]; }
+- (void)resetZoom:(id)sender { [self zoomBy:0]; }
+- (void)fitPreview:(id)sender { [[self keyQuickLook] fitPicture:sender]; }
+
+- (void)addZoomCommandsToMenu:(NSMenu *)menu
+{
+    [[menu addItemWithTitle:@"Zoom In" action:@selector(zoomIn:) keyEquivalent:@"="] setTarget:self];
+    [[menu addItemWithTitle:@"Zoom Out" action:@selector(zoomOut:) keyEquivalent:@"-"] setTarget:self];
+    [[menu addItemWithTitle:@"Reset Zoom" action:@selector(resetZoom:) keyEquivalent:@"0"] setTarget:self];
+}
+
+- (BOOL)validateZoomItem:(NSMenuItem *)item
+{
+    LumenQuickLookWindow *look = [self keyQuickLook];
+    CGFloat scale = look ? [look zoomScale] : [self lumenZoomScale];
+    if (sel_isEqual([item action], @selector(fitPreview:))) return [look canFitPicture];
+    if (sel_isEqual([item action], @selector(resetZoom:))) {
+        [item setTitle:scale > 0 ? [NSString stringWithFormat:@"Reset Zoom (%@)", LMZoomLabel(scale)] : @"Reset Zoom"];
+        return scale > 0 && scale != 1;
+    }
+    if (!scale) return NO;
+    CGFloat next = LMZoomBySteps(scale, sel_isEqual([item action], @selector(zoomIn:)) ? 1 : -1);
+    return look ? [look canZoomTo:next] : LMZoomTextScale(next) != scale;
 }
 
 - (NSRect)itemRect:(NSUInteger)i
@@ -31,9 +168,11 @@
 {
     FilesTab *tab = [self activeTab];
     NSString *sort = [self inRecents] ? @"last used" : [[listKeys() objectAtIndex:tab->sortKey] lowercaseString];
-    return [NSString stringWithFormat:@"%@, %lu %@, sorted by %@ %@%@",
+    CGFloat zoom = [self lumenZoomScale];
+    return [NSString stringWithFormat:@"%@, %lu %@, sorted by %@ %@%@%@",
         displayPathName([self currentPath]),(unsigned long)[items count],[items count] == 1 ? @"item" : @"items",sort,
         tab->sortAscending ? @"ascending" : @"descending",
+        zoom > 0 && zoom != 1 ? [NSString stringWithFormat:@", zoom %@", LMZoomLabel(zoom)] : @"",
         statusMessage ? [@", " stringByAppendingString:statusMessage] : @""];
 }
 - (NSArray *)lumenAccessibilityItemIDs { return [collection keys]; }

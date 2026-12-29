@@ -109,11 +109,18 @@ static void checkpoints(void) {
 
 @interface CustomCoastView : NSView {
 @public
-    CGFloat scrolledY;
+    CGFloat scrolledY, zoom;
+    NSPoint anchor;
     BOOL allowCoast;
 }
 @end
 @implementation CustomCoastView
+- (CGFloat)lumenZoomScale { return zoom; }
+- (void)lumenSetZoom:(CGFloat)scale at:(NSPoint)point phase:(NSInteger)phase {
+    assert(phase == LMZoomStep);
+    zoom = scale;
+    anchor = point;
+}
 - (BOOL)isFlipped { return YES; }
 - (BOOL)lumenCanScrollMomentumAtPoint:(NSPoint)windowPoint {
     (void)windowPoint;
@@ -262,6 +269,35 @@ static void scrolling(void) {
     assert(![(id)plainWin lumenAcceptsScrollMomentum]);
     [NSApp sendEvent:canvasCoast];
     assert(canvas->scrolledY == 42);
+    // The theme reaches the deepest opted-in ancestor exactly once, even
+    // when a child draws the content. Nothing scrolls or changes focus.
+    canvas->zoom = 1;
+    NSView *child = [[[NSView alloc] initWithFrame:NSMakeRect(32,50,80,60)] autorelease];
+    [canvas addSubview:child];
+    NSResponder *before = [plainWin firstResponder];
+    for (int i = 0; i < 4; i++)
+        [NSApp sendEvent:scrollEvent(child, YES, 0, .25, NSCommandKeyMask)];
+    assert(fabs(canvas->zoom - 1.1) < 1e-6 && canvas->scrolledY == 42);
+    assert(NSEqualPoints(canvas->anchor, NSMakePoint(72,80)) && [plainWin firstResponder] == before);
+    [NSApp sendEvent:scrollEvent(child, NO, 0, -100, NSControlKeyMask)];
+    assert(fabs(canvas->zoom - 1) < 1e-6 && canvas->scrolledY == 42);
+    assert(!LMRouteZoomWheel(plainWin,scrollEvent(child, YES, 0, 1, 0)));
+    canvas->zoom = 0;
+    assert(!LMRouteZoomWheel(plainWin,scrollEvent(child, YES, 0, 1, NSCommandKeyMask)));
+    assert(LMZoomTextScale(.1) == .5 && LMZoomTextScale(12) == 4 && LMZoomTextScale(NAN) == 1);
+    assert([LMZoomLabel(1.4641) isEqual:@"146%"]);
+    struct { NSString *key; NSUInteger flags; NSInteger action; } shortcuts[] = {
+        {@"+", NSControlKeyMask | NSShiftKeyMask, 1}, {@"=", NSCommandKeyMask, 1},
+        {@"-", NSControlKeyMask, -1}, {@"0", NSControlKeyMask, 0}, {@"9", NSControlKeyMask, 9},
+        {@"+", 0, LMZoomNoKey}, {@"0", NSControlKeyMask | NSAlternateKeyMask, LMZoomNoKey},
+        {@"-", NSControlKeyMask | NSShiftKeyMask, LMZoomNoKey}
+    };
+    for (NSUInteger i = 0; i < sizeof shortcuts / sizeof *shortcuts; i++) {
+        NSEvent *key = [NSEvent keyEventWithType:NSKeyDown location:NSZeroPoint modifierFlags:shortcuts[i].flags
+            timestamp:0 windowNumber:[plainWin windowNumber] context:nil characters:shortcuts[i].key
+            charactersIgnoringModifiers:shortcuts[i].key isARepeat:NO keyCode:0];
+        assert(LMZoomKey(key) == shortcuts[i].action);
+    }
     [plainWin close];
     [plainWin release];
 }

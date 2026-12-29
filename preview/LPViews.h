@@ -302,6 +302,11 @@ extern NSTimeInterval LPPagePatience;
     BOOL fitting, fitToWidth, layingOut, finding;
     BOOL resizingWindow, loadingDocument;
     CGFloat zoomFloor;
+    LPDocument *pinchDocument; // identity of the document at gesture start
+    NSPoint pinchScroll, pinchPageOrigin, pinchTarget;
+    NSUInteger pinchPage;
+    CGFloat pinchScale, pinchFloor;
+    BOOL pinchFitting, pinchFitWidth;
     LMPaneDivider *sidebarDivider;
     LMPanePreferences sidebarState, sidebarStart;
     CGFloat sidebarWidth, sidebarStartWidth, sidebarMaximum;

@@ -8,6 +8,12 @@ static const CGFloat Toolbar=LMSizeHeader, TabHeight=36, JumpHeight=28, FindHeig
 static NSHashTable *workspaces;    // weak, emptied by -detach
 static NSString *const OpenFilesKey=@"LumenOpenFiles";
 
+@interface LPCZoomLabel : NSTextField
+@end
+@implementation LPCZoomLabel
+- (NSString *)accessibilityLabel { return [@"Editor zoom, " stringByAppendingString:[self stringValue]]; }
+@end
+
 @interface LPCClipView : NSView
 @end
 @implementation LPCClipView
@@ -415,6 +421,12 @@ void LPCOpenExternal(NSString *path) {
 
     statusPill=[[[LPCStatusPill alloc] initWithWorkspace:self] autorelease];
     [self addSubview:statusPill];
+    zoomLabel=[[[LPCZoomLabel alloc] initWithFrame:NSZeroRect] autorelease];
+    [zoomLabel setEditable:NO]; [zoomLabel setSelectable:NO];
+    [zoomLabel setBezeled:NO]; [zoomLabel setBordered:NO];
+    [zoomLabel setDrawsBackground:NO]; [zoomLabel setFont:LMFont(11,NO)];
+    [zoomLabel setAlignment:NSCenterTextAlignment]; [zoomLabel setHidden:YES];
+    [self addSubview:zoomLabel];
 
     sidebarButton=[[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
     [sidebarButton setIcon:LMIconList];
@@ -612,7 +624,7 @@ void LPCOpenExternal(NSString *path) {
     [stopButton configure:@"Stop (Ctrl+.)" label:@"" selected:NO palette:p];
     [designButton configure:@"Open interface in Interface Builder (Ctrl+Shift+D)" label:@"Design" selected:NO palette:p];
     BOOL shown=[sidebarReveal destinationHeight]>0;
-    [sidebarButton configure:shown ? @"Hide Sidebar (Ctrl+0)" : @"Show Sidebar (Ctrl+0)"
+    [sidebarButton configure:shown ? @"Hide Sidebar" : @"Show Sidebar"
                        label:@"" selected:shown palette:p];
     [searchButton configure:@"Find in project (Ctrl+Shift+F)" label:@""
                    selected:panelOpen && [panel tab]==PanelSearch palette:p];
@@ -675,6 +687,8 @@ void LPCOpenExternal(NSString *path) {
     top+=findH;
 
     CGFloat bottom=h-StatusHeight;
+    [zoomLabel setFrame:NSMakeRect(w-LMSizeTouchTarget-LMSpace3,bottom+5,LMSizeTouchTarget,LMTypeCaptionHeight)];
+    [self editorZoomChanged];
     CGFloat fullPanelH=[self clampedPanelHeightForTop:top totalHeight:h];
     CGFloat shownPanelH=panelReveal ? MIN([panelReveal height],MAX(0,bottom-top-80)) : (panelOpen ? fullPanelH : 0);
     [panelClip setHidden:!panelOpen && shownPanelH<=0];
@@ -801,7 +815,8 @@ void LPCOpenExternal(NSString *path) {
             (unsigned long)LPCIndentWidth(string),language];
         CGFloat width=ceil([text sizeWithAttributes:[NSDictionary dictionaryWithObject:LMFont(11,NO)
             forKey:NSFontAttributeName]].width)+4;
-        LMLabel(text,w-16-width,y+5,width,11,NO,Muted);
+        CGFloat right=w-16-([zoomLabel isHidden] ? 0 : LMSizeTouchTarget);
+        LMLabel(text,right-width,y+5,width,11,NO,Muted);
     }
 }
 
@@ -1122,6 +1137,16 @@ void LPCOpenExternal(NSString *path) {
 }
 
 - (void)setHostedView:(NSView *)view { [(NSBox *)host setContentView:view]; [self layout]; }
+- (void)editorZoomChanged {
+    CGFloat zoom=[LPCGutterFor([self textView]) zoom];
+    BOOL shown=zoom>0 && lround(zoom*100)!=100;
+    [zoomLabel setHidden:!shown];
+    if (shown) {
+        [zoomLabel setStringValue:LMZoomLabel(zoom)];
+        [zoomLabel setTextColor:LPCTextColor(Muted)];
+    }
+    [self setNeedsDisplayInRect:NSMakeRect(0,NSHeight([self bounds])-StatusHeight,NSWidth([self bounds]),StatusHeight)];
+}
 - (void)setStatus:(NSString *)text {
     [status autorelease];
     status=[[text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] copy];

@@ -405,8 +405,9 @@ typedef struct {
     LCPhotoItem *item;
     NSImage *image;
     CGFloat scale, floorScale, entranceScale;
-    BOOL manual;
-    NSPoint offset, drag;
+    BOOL manual, pinching, pinchManual;
+    CGFloat pinchScale, pinchFloor;
+    NSPoint offset, drag, pinchOffset, pinchTarget;
 }
 - (void)displayItem:(LCPhotoItem *)photo;
 - (void)setEntranceProgress:(CGFloat)progress;
@@ -440,23 +441,62 @@ typedef struct {
     if (item!=photo) {
         [item release]; item = [photo retain];
         [image release]; image = [[item fullPreviewImage] retain];
-        manual = NO;
+        manual = pinching = NO;
     }
     if (!manual) {
         scale = LMCanvasFit([self bounds].size,[image size],NO);
-        floorScale = MIN(.25,scale);
+        floorScale = MIN(LMZoomMin,scale);
     }
+    [self clamp];
+}
+- (CGFloat)lumenZoomScale { return image ? scale : 0; }
+- (void)lumenSetZoom:(CGFloat)value at:(NSPoint)point phase:(NSInteger)phase {
+    if (phase == LMZoomBegin) {
+        pinching = YES;
+        pinchManual = manual;
+        pinchScale = scale;
+        pinchFloor = floorScale;
+        pinchTarget = pinchOffset = offset;
+        return;
+    }
+    if (phase == LMZoomEnd) {
+        pinching = NO;
+        return;
+    }
+    if (phase != LMZoomStep && !pinching) return;
+    if (phase == LMZoomCancel) {
+        scale = pinchScale;
+        floorScale = pinchFloor;
+        offset = pinchOffset;
+        manual = pinchManual;
+        pinching = NO;
+    } else {
+        if (!image || !isfinite(value) || value <= 0) return;
+        if (phase == LMZoomChange && value == pinchScale && scale == pinchScale) return;
+        manual = YES;
+        CGFloat next = MAX(floorScale,MIN(LMZoomMax,value));
+        NSPoint oldOffset = phase == LMZoomChange ? pinchOffset : offset;
+        CGFloat oldScale = phase == LMZoomChange ? pinchScale : scale;
+        pinchTarget = offset = LMZoomOrigin(oldOffset,point,NSZeroPoint,NSZeroPoint,next/oldScale);
+        scale = next;
+        if (scale >= LMZoomMin) floorScale = LMZoomMin;
+    }
+    [self clamp];
+    [(LCCameraController *)[[self window] delegate] layoutViews];
+}
+- (void)lumenPanZoomBy:(NSPoint)translation {
+    if (!pinching || !image) return;
+    offset = NSMakePoint(pinchTarget.x-translation.x,pinchTarget.y-translation.y);
     [self clamp];
 }
 - (void)zoom:(CGFloat)steps at:(NSPoint)point {
     if (!scale) return;
-    manual = steps!=0;
-    CGFloat next = isnan(steps) ? 1 : MAX(floorScale,MIN(8.,LMZoomBySteps(scale,steps)));
-    offset = LMZoomOrigin(offset,point,NSZeroPoint,NSZeroPoint,next/scale);
-    scale = next;
-    if (scale>=.25) floorScale = .25;
-    [self clamp];
-    [(LCCameraController *)[[self window] delegate] layoutViews];
+    if (!steps) {
+        manual = NO;
+        [(LCCameraController *)[[self window] delegate] layoutViews];
+        return;
+    }
+    [self lumenSetZoom:isnan(steps) ? 1 : LMZoomBySteps(scale,steps) at:point phase:LMZoomStep];
 }
 - (BOOL)lumenCanScrollMomentumAtPoint:(NSPoint)windowPoint {
     (void)windowPoint;
@@ -465,22 +505,17 @@ typedef struct {
     return size.width * scale > b.width + 0.5 || size.height * scale > b.height + 0.5;
 }
 - (void)scrollWheel:(NSEvent *)e {
-    if ([e modifierFlags] & (NSControlKeyMask|NSCommandKeyMask)) {
-        CGFloat steps = LMZoomSteps(e);
-        if (steps) [self zoom:steps at:[self convertPoint:[e locationInWindow] fromView:nil]];
-    } else {
-        CGFloat ts = MAX(1.0, MIN(2.0, [[NSUserDefaults standardUserDefaults] doubleForKey:@"LumenTextScale"]));
-        NSPoint d = [e respondsToSelector:@selector(lumenScrollSource)]
-            ? LMScrollEventDelta(e, ts, [self bounds].size)
-            : NSMakePoint([e deltaX], [e deltaY]);
-        if (([e modifierFlags] & NSShiftKeyMask) && fabs(d.x) < 0.01) { d.x = d.y; d.y = 0; }
-        offset.x -= d.x; offset.y -= d.y; [self clamp];
-        if ([e respondsToSelector:@selector(lumenScrollSource)] &&
-            ![e lumenIsMomentum] && [e lumenScrollSource] == 2 &&
-            [self lumenCanScrollMomentumAtPoint:[e locationInWindow]] &&
-            [[self window] respondsToSelector:@selector(lumenTrackScrollView:at:)])
-            [[self window] lumenTrackScrollView:self at:[e locationInWindow]];
-    }
+    CGFloat ts = MAX(1.0, MIN(2.0, [[NSUserDefaults standardUserDefaults] doubleForKey:@"LumenTextScale"]));
+    NSPoint d = [e respondsToSelector:@selector(lumenScrollSource)]
+        ? LMScrollEventDelta(e, ts, [self bounds].size)
+        : NSMakePoint([e deltaX], [e deltaY]);
+    if (([e modifierFlags] & NSShiftKeyMask) && fabs(d.x) < 0.01) { d.x = d.y; d.y = 0; }
+    offset.x -= d.x; offset.y -= d.y; [self clamp];
+    if ([e respondsToSelector:@selector(lumenScrollSource)] &&
+        ![e lumenIsMomentum] && [e lumenScrollSource] == 2 &&
+        [self lumenCanScrollMomentumAtPoint:[e locationInWindow]] &&
+        [[self window] respondsToSelector:@selector(lumenTrackScrollView:at:)])
+        [[self window] lumenTrackScrollView:self at:[e locationInWindow]];
 }
 - (void)mouseDown:(NSEvent *)e { drag = [e locationInWindow]; }
 - (void)mouseDragged:(NSEvent *)e {
@@ -1148,7 +1183,7 @@ static const CGFloat LCInspectorTextTop = 652;
                 y+=extra; h-=extra;
                 place(loupe,NSMakeRect(x+12,y+48,w-24,h-160));
                 [loupe displayItem:[self focusedItem]];
-                NSString *percent = [NSString stringWithFormat:@"%.0f%%",100*[loupe scale]];
+                NSString *percent = LMZoomLabel([loupe scale]);
                 [[self button:@"Actual size" label:percent action:@selector(actual:) in:surface
                          rect:NSMakeRect(x+lead+40,cy,68,32) icon:-1 outlined:YES marked:NO enabled:YES] setToolTip:@"Actual size"];
             }

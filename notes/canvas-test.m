@@ -2,6 +2,7 @@
 #import "LNCanvas.h"
 #import "LNPages.h"
 #import "../kit/LumenBar.inc"
+#import "../kit/LumenScroll.h"
 #import "LNGeometry.h"
 #include <assert.h>
 #include <time.h>
@@ -336,6 +337,18 @@ int main(void) {
     assert([first count] == 5 && [[first objectAtIndex:3] doubleValue] == 55 &&
            [[first objectAtIndex:4] doubleValue] == -15);
     [window display];
+    [v resetViewport];
+    NSPoint anchor = NSMakePoint(100,140);
+    NSDictionary *startViewport = [v viewport];
+    [v lumenSetZoom:1 at:anchor phase:LMZoomBegin];
+    [v lumenSetZoom:1.1 at:anchor phase:LMZoomChange];
+    [v lumenSetZoom:1.2 at:anchor phase:LMZoomChange];
+    [v lumenPanZoomBy:NSMakePoint(12,18)];
+    assert(fabs([v lumenZoomScale]-1.2) < 1e-6);
+    NSPoint panned = NSPointFromString([[v viewport] objectForKey:@"origin"]);
+    assert(fabs(panned.x-8) < 1e-6 && fabs(panned.y-10) < 1e-6);
+    [v lumenSetZoom:1 at:anchor phase:LMZoomCancel];
+    assert([[v viewport] isEqual:startViewport]);
     drawing(v,sink);
     NSMutableDictionary *node = [NSMutableDictionary dictionaryWithObjectsAndKeys:
         @"decision",@"id",@"diamond",@"type",@"Amount valid?",@"text",nil];

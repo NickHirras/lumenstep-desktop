@@ -21,7 +21,7 @@ extern NSString *const LTConfirmMultilinePasteKey;
     BOOL jobFinished, paneAlternate, paneMouse, autoCloseOnCleanExit;
 
     // Typography & cell grid metrics
-    CGFloat fontSize;
+    CGFloat fontSize, zoomStart;
     NSFont *regularFont;
     NSFont *boldFont;
     NSFont *italicFont;
@@ -89,6 +89,8 @@ extern NSString *const LTConfirmMultilinePasteKey;
     LMSpring focusSpanSpring;
     NSTimeInterval focusFrameRequested;
 }
+- (CGFloat)lumenZoomScale;
+- (void)lumenSetZoom:(CGFloat)scale at:(NSPoint)point phase:(NSInteger)phase;
 
 - (id)initWithFrame:(NSRect)frame;
 + (void)enablePersistentSessions;

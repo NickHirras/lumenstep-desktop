@@ -687,25 +687,31 @@ static NSString *lePathSuffix(NSString *dir, NSUInteger depth) {
     tab->selection = NSMakeRange(boundary, 0);
     [self showSelection];
 }
-- (void)zoom:(NSInteger)percent at:(NSPoint)point {
-    if (percent == tab->zoom) return;
+- (LEZoomAnchor)zoomAnchorAt:(NSPoint)point {
     NSLayoutManager *lm = [text layoutManager];
     NSPoint o = [text textContainerOrigin];
     NSUInteger glyph = [lm glyphIndexForPoint:NSMakePoint(point.x - o.x, point.y - o.y)
                               inTextContainer:[text textContainer]];
-    NSUInteger character = glyph < [lm numberOfGlyphs] ? [lm characterIndexForGlyphAtIndex:glyph] : NSNotFound;
+    if (glyph >= [lm numberOfGlyphs]) return (LEZoomAnchor){NSNotFound, NSZeroPoint};
     NSPoint origin = [text visibleRect].origin;
-    NSRect before = character == NSNotFound ? NSZeroRect : [lm boundingRectForGlyphRange:NSMakeRange(glyph,1)
-                                   inTextContainer:[text textContainer]];
-    NSPoint displacement = NSMakePoint(NSMinX(before)+o.x-origin.x,NSMinY(before)+o.y-origin.y);
+    NSRect before = [lm boundingRectForGlyphRange:NSMakeRange(glyph,1) inTextContainer:[text textContainer]];
+    return (LEZoomAnchor){[lm characterIndexForGlyphAtIndex:glyph],
+                          NSMakePoint(NSMinX(before)+o.x-origin.x,NSMinY(before)+o.y-origin.y)};
+}
+- (void)zoom:(CGFloat)percent at:(NSPoint)point {
+    [self zoom:percent keeping:[self zoomAnchorAt:point]];
+}
+- (void)zoom:(CGFloat)percent keeping:(LEZoomAnchor)anchor {
+    if (fabs(percent - tab->zoom) < 1e-8) return;
     tab->zoom = percent;
     [self refresh];
-    if (character < [[text string] length]) {
-        NSRange range = [lm glyphRangeForCharacterRange:NSMakeRange(character,1) actualCharacterRange:NULL];
+    if (anchor.character < [[text string] length]) {
+        NSLayoutManager *lm = [text layoutManager];
+        NSRange range = [lm glyphRangeForCharacterRange:NSMakeRange(anchor.character,1) actualCharacterRange:NULL];
         NSRect after = [lm boundingRectForGlyphRange:range inTextContainer:[text textContainer]];
-        o = [text textContainerOrigin];
-        [text scrollPoint:NSMakePoint(MAX(0,NSMinX(after)+o.x-displacement.x),
-                                      MAX(0,NSMinY(after)+o.y-displacement.y))];
+        NSPoint o = [text textContainerOrigin];
+        [text scrollPoint:NSMakePoint(MAX(0,NSMinX(after)+o.x-anchor.displacement.x),
+                                      MAX(0,NSMinY(after)+o.y-anchor.displacement.y))];
     }
     pending = YES;
 }
@@ -823,7 +829,7 @@ static NSString *lePathSuffix(NSString *dir, NSUInteger depth) {
         historyError = nil;
         [self focusLost];
         [(LMScrollView *)scroll resetScroll];
-        text->zoomSteps = 0;
+        text->pinching = NO;
     }
     NSResponder *focused = [window firstResponder];
     if ([query currentEditor] == focused) focused = query;

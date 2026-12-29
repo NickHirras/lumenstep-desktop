@@ -16,7 +16,7 @@ Click a star, press Space on a family row or use **Ctrl+D** to toggle a favorite
 
 | Shortcut | View |
 | --- | --- |
-| Ctrl+1 | **Sample** shows editable text, a character sample and a comparison at 24, 16 and 12 pt. Choose a preset or type your own sample. Drag the slider, use its arrows or enter 12–68 pt and press Return. Ctrl+plus and Ctrl+minus step by four points. Ctrl+0 returns to 32 pt. |
+| Ctrl+1 | **Sample** shows editable text, a character sample and a comparison at 24, 16 and 12 pt. Choose a preset or type your own sample. Pinch or Ctrl+scroll over the rendered sample to change its size, drag the slider, use its arrows or enter 12–68 pt and press Return. Ctrl+plus, Ctrl+equals and Ctrl+minus step by four points. Ctrl+0 returns to 32 pt. |
 | Ctrl+2 | **Sizes** compares the same text at eight sizes from 11 to 56 pt. |
 | Ctrl+3 | **Characters** shows a Latin and punctuation sample. Click a cell or use arrows, Home and End. The inspector gives the character and Unicode value. A cross marks missing coverage. Ctrl+C copies a supported character. |
 | Ctrl+4 | **Info** shows the face, source file, version, Unicode coverage, language tags and available designer, manufacturer, copyright and license records. Coverage counts encoded Unicode characters. |

@@ -15,6 +15,23 @@
 @implementation LPCMainMenu
 - (BOOL)performKeyEquivalent:(NSEvent *)event {
     NSString *key=[event type]==NSKeyDown ? [event charactersIgnoringModifiers] : nil;
+    NSInteger zoomKey=key ? LMZoomKey(event) : LMZoomNoKey;
+    if (zoomKey>=-1 && zoomKey<=1) {
+        LPCWorkspace *space=[LPCWorkspace current];
+        NSWindow *window=[NSApp keyWindow];
+        if (space && window==[space window] && !LPCReviewing(window) && ![window attachedSheet]) {
+            NSTextView *view=[space textView];
+            if (view && [window firstResponder]==view) {
+                LPCZoomEditor(view,zoomKey);
+                return YES;
+            }
+            if (zoomKey==0) {
+                [space toggleSidebar:self];
+                return YES;
+            }
+            return NO;
+        }
+    }
     if (([event modifierFlags]&(NSCommandKeyMask|NSShiftKeyMask))==(NSCommandKeyMask|NSShiftKeyMask) &&
         [key length]==1 && ![key isEqual:[key uppercaseString]])
         event=[NSEvent keyEventWithType:NSKeyDown location:[event locationInWindow] modifierFlags:[event modifierFlags]
@@ -91,8 +108,13 @@
     [self add:@"Toggle Comment" to:m action:@selector(toggleComment:) key:@"/" target:nil];
 
     m=[self submenu:@"View" in:main];
-    [self add:@"Toggle Sidebar" to:m action:@selector(toggleSidebar:) key:@"0" target:self];
+    [self add:@"Toggle Sidebar" to:m action:@selector(toggleSidebar:) key:@"" target:self];
     [self add:@"Reset Sidebar" to:m action:@selector(resetSidebar:) key:@"" target:self];
+    [m addItem:[NSMenuItem separatorItem]];
+    [[self add:@"Zoom In" to:m action:@selector(zoomSource:) key:@"+" target:self] setTag:1];
+    [[self add:@"Zoom Out" to:m action:@selector(zoomSource:) key:@"-" target:self] setTag:-1];
+    [[self add:@"Actual Size" to:m action:@selector(zoomSource:) key:@"0" target:self] setTag:0];
+    [m addItem:[NSMenuItem separatorItem]];
     [self add:@"Show or Hide Lower Panel" to:m action:@selector(togglePanel:) key:@"j" target:self];
     [self add:@"Filter Files" to:m action:@selector(filterFiles:) key:@"p" target:self];
     [m addItem:[NSMenuItem separatorItem]];
@@ -147,6 +169,7 @@
         return ([[NSApp keyWindow] styleMask] & NSClosableWindowMask)!=0;
     }
     if (!space || [NSApp keyWindow]!=[space window]) return NO;
+    if (sel_isEqual(action,@selector(zoomSource:))) return [space textView]!=nil;
     if (sel_isEqual(action,@selector(design:))) return [space designPath]!=nil;
     BOOL busy=[space phase]==PhaseBuilding || [space phase]==PhaseCleaning;
     if (sel_isEqual(action,@selector(run:))) return !busy && [space phase]!=PhaseDebugging && [[space project] isExecutable];
@@ -238,6 +261,7 @@
 - (void)projectSettings:(id)sender { [[LPCWorkspace current] openProjectSettings:sender]; }
 - (void)filterFiles:(id)sender { [[LPCWorkspace current] focusSidebar]; }
 - (void)toggleSidebar:(id)sender { [[LPCWorkspace current] toggleSidebar:sender]; }
+- (void)zoomSource:(id)sender { LPCZoomEditor([[LPCWorkspace current] textView],[sender tag]); }
 - (void)resetSidebar:(id)sender { [[LPCWorkspace current] resetSidebar:sender]; }
 - (void)togglePanel:(id)sender { [[LPCWorkspace current] togglePanel:sender]; }
 - (void)showPanel:(id)sender { [[LPCWorkspace current] showPanelTab:[sender tag]]; }

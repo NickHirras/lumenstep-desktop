@@ -69,12 +69,140 @@ static NSUInteger headings(AssistantWindowController *c) {
     return n;
 }
 
+static AssistantFeedCard *cardNamed(AssistantWindowController *c, NSString *key) {
+    for (AssistantFeedCard *card in c->feedDoc->cards) if ([card->key isEqual:key]) return card;
+    return nil;
+}
+
+static void zoomKey(AssistantWindowController *c, NSString *key) {
+    NSEvent *event = [NSEvent keyEventWithType:NSKeyDown location:NSZeroPoint
+        modifierFlags:NSControlKeyMask timestamp:0 windowNumber:[c->window windowNumber]
+        context:nil characters:key charactersIgnoringModifiers:key isARepeat:NO keyCode:0];
+    [c->window sendEvent:event];
+}
+
+static void checkReadingZoom(AssistantWindowController *c) {
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    [defaults setDouble:1.5 forKey:@"LumenTextScale"];
+    NSMutableArray *messages = [NSMutableArray array];
+    NSString *words = [@"These lines wrap inside the window and stay readable when the font size changes. "
+        stringByPaddingToLength:1400 withString:@"One more line of the same example before the next. " startingAtIndex:0];
+    [messages addObject:@"{\"id\": \"prompt\", \"role\": \"user\", \"text\": \"Show some sample code.\"}"];
+    for (NSUInteger i = 0; i < 8; i++) {
+        NSString *text = [words stringByAppendingString:@"\\n\\n```sh\\nprintf 'hello'\\n```"];
+        NSString *metadata = i == 2 ? @", \"ended\": 1798500050, \"checkpoint\": {\"files_changed\":1, \"files\":[{\"rel_path\":\"example.txt\"}]}"
+                                    : @", \"ended\": 1798500050";
+        [messages addObject:reply([NSString stringWithFormat:@"zoom%lu", (unsigned long)i], text, metadata)];
+    }
+    show([NSArray arrayWithObject:thread(@"t-1", messages, @"")]);
+    check([c->feedDoc lumenZoomScale] == 1 && [c->readingZoomButton isHidden], @"zoom starts at the user's normal size");
+    check([c->feedDoc readingScale] == 1.5, @"normal size follows the system text scale");
+    NSString *key = @"t-1/zoom2#x:c";
+    AssistantFeedCard *original = cardNamed(c, key);
+    check(original && [original->codeBlocks count] > 0, @"a sample reply contains code");
+    if (!original || ![original->codeBlocks count]) return;
+    NSRange code = [[[original->codeBlocks firstObject] objectForKey:@"range"] rangeValue];
+    NSFont *originalCodeFont = [original->bodyStorage attribute:NSFontAttributeName atIndex:code.location effectiveRange:NULL];
+    CGFloat codeSize = [originalCodeFont pointSize];
+    CGFloat composeSize = [[c->composerText font] pointSize];
+    NSClipView *clip = [c->feedScroll contentView];
+    CGFloat to = assistantCharacterTop(original, 220) - 75;
+    [clip scrollToPoint:NSMakePoint(0, to)];
+    [c->feedScroll reflectScrolledClipView:clip];
+    [c feedClipBoundsChanged:nil];
+
+    NSRange selected = NSMakeRange(original->transcriptRange.location + 211, 20);
+    [c->feedDoc setSelectionRange:selected];
+    NSString *selection = [[c->feedDoc->selection copy] autorelease];
+    AssistantZoomAnchor *anchor = [c readingAnchorAt:[c readingZoomPoint]];
+    [c->window makeFirstResponder:c->composerText];
+    zoomKey(c, @"=");
+    AssistantFeedCard *larger = cardNamed(c, key);
+    NSFont *largerCodeFont = [larger->bodyStorage attribute:NSFontAttributeName atIndex:code.location effectiveRange:NULL];
+    check(fabs([largerCodeFont pointSize] / codeSize - LMZoomStepFactor) < 0.01, @"Ctrl+= enlarges code in the reply");
+    check([[c->composerText font] pointSize] == composeSize && [c->window firstResponder] == c->composerText,
+          @"reading zoom leaves composer size and focus alone");
+    check([c->feedDoc->selection isEqual:selection], @"reply selection survives reflow");
+    CGFloat now = assistantCharacterTop(larger, anchor->character) - NSMinY([clip bounds]);
+    check([anchor->key isEqual:key] && fabs(now - anchor->displacement) <= 1, @"the selected line holds its viewport position");
+    check(![c->readingZoomButton isHidden] && [[c->readingZoomButton title] isEqual:@"110%"], @"the reset control shows the current scale");
+
+    NSMenu *viewMenu = [[[NSApp mainMenu] itemWithTitle:@"View"] submenu];
+    NSMenuItem *zoomIn = [viewMenu itemWithTitle:@"Zoom In"];
+    check([NSApp sendAction:[zoomIn action] to:[zoomIn target] from:zoomIn], @"Zoom In is reachable from View");
+    check([c->feedDoc lumenZoomScale] > LMZoomStepFactor, @"the View command uses reading zoom");
+    zoomKey(c, @"-");
+    CGFloat committed = [c->feedDoc lumenZoomScale];
+    AssistantFeedView *reopened = [[[AssistantFeedView alloc] initWithFrame:NSZeroRect] autorelease];
+    check(fabs(reopened->readingZoom - committed) < 0.00001, @"a new conversation view reads the saved zoom");
+
+    NSPoint point = [c readingZoomPoint];
+    NSPoint onscreen = [c->feedDoc convertPoint:point toView:nil];
+    NSRect composer = [c->composerScroll bounds];
+    NSPoint draft = [c->composerScroll convertPoint:NSMakePoint(NSMidX(composer), NSMidY(composer)) toView:nil];
+    check(LMZoomTarget(c->window, onscreen) == c->feedDoc && LMZoomTarget(c->window, draft) == nil,
+          @"the shared pointer router zooms the conversation");
+    CGFloat initialY = NSMinY([clip bounds]);
+    [c->feedDoc lumenSetZoom:committed at:point phase:LMZoomBegin];
+    [c->feedDoc lumenSetZoom:100 at:point phase:LMZoomChange];
+    check([c->feedDoc lumenZoomScale] == LMZoomTextMax, @"pinch clamps the requested scale");
+    [c->feedDoc lumenSetZoom:2 at:point phase:LMZoomChange];
+    check([c->feedDoc lumenZoomScale] == 2 && fabs([defaults doubleForKey:AssistantReadingZoomKey] - committed) < 0.00001,
+          @"pinch updates are absolute and unsaved until the gesture ends");
+    [c->feedDoc lumenSetZoom:committed at:point phase:LMZoomCancel];
+    check([c->feedDoc lumenZoomScale] == committed && fabs(NSMinY([clip bounds]) - initialY) <= 1,
+          @"cancelling pinch restores both scale and reading position");
+    [c->feedDoc lumenSetZoom:committed at:point phase:LMZoomBegin];
+    [c->feedDoc lumenSetZoom:0.1 at:point phase:LMZoomEnd];
+    check([c->feedDoc lumenZoomScale] == LMZoomTextMin && [defaults doubleForKey:AssistantReadingZoomKey] == LMZoomTextMin,
+          @"a finished pinch saves its clamped scale");
+    [c->window setContentSize:NSMakeSize(360, 460)];
+    [c layoutInterface];
+    NSRect zoom = [c->readingZoomButton frame];
+    check(![c->readingZoomButton isHidden] &&
+          !NSIntersectsRect(zoom, [c->modeBtn frame]) && !NSIntersectsRect(zoom, [c->mcpStatusBtn frame]),
+          @"the percentage button fits beside conversation controls in a compact window");
+    [c->readingZoomButton performClick:nil];
+    check([c->feedDoc lumenZoomScale] == 1 && [c->readingZoomButton isHidden], @"the percentage button resets to normal");
+    zoomKey(c, @"+");
+    zoomKey(c, @"0");
+    check([c->feedDoc lumenZoomScale] == 1 && [c->feedDoc readingScale] == 1.5, @"Ctrl+0 restores the user's baseline");
+
+    AssistantCheckpointCard *checkpoint = [c->checkpointCards objectForKey:@"zoom2"];
+    check(checkpoint != nil, @"the sample checkpoint appears");
+    if (!checkpoint) return;
+    NSString *patch = @"@@ -1 +1 @@\n-before zoom\n+after zoom";
+    [checkpoint->toggle setExpanded:YES];
+    [checkpoint showDiffs:[NSArray arrayWithObject:patch] patch:patch];
+    [c rebuildFeedFromThread:[c currentThread]];
+    AssistantDiffView *diff = nil;
+    for (NSView *view in [checkpoint->detail subviews]) {
+        if (![view isKindOfClass:[AssistantDiffView class]]) continue;
+        diff = (AssistantDiffView *)view;
+        break;
+    }
+    check(diff != nil, @"the checkpoint has code to read");
+    if (!diff) return;
+    [c->window makeFirstResponder:diff];
+    [diff setSelectedRange:NSMakeRange(1, 6)];
+    NSFont *diffFont = [[diff textStorage] attribute:NSFontAttributeName atIndex:1 effectiveRange:NULL];
+    CGFloat diffSize = [diffFont pointSize];
+    zoomKey(c, @"=");
+    diffFont = [[diff textStorage] attribute:NSFontAttributeName atIndex:1 effectiveRange:NULL];
+    check(fabs([diffFont pointSize] / diffSize - LMZoomStepFactor) < 0.01 &&
+          [c->window firstResponder] == diff && NSEqualRanges([diff selectedRange], NSMakeRange(1, 6)),
+          @"checkpoint code zoom preserves its selection and focus");
+    zoomKey(c, @"0");
+}
+
 int main(int argc, const char **argv) {
     NSAutoreleasePool *pool = [NSAutoreleasePool new];
     [AssistantApplication sharedApplication];
     AssistantAppDelegate *app = [AssistantAppDelegate new];
     [NSApp setDelegate:app];
     [NSApp finishLaunching];
+    [app installMainMenu];
+    [[NSUserDefaults standardUserDefaults] removeObjectForKey:AssistantReadingZoomKey];
     swap(@selector(placeProvenance:at:width:), @selector(testPlaceProvenance:at:width:));
     swap(@selector(dealloc), @selector(testDealloc));
 
@@ -131,7 +259,9 @@ int main(int argc, const char **argv) {
     turn(1.5);
     check(released == 1, @"a closed window is let go");
 
-    if (!failures) fprintf(stderr, "Assistant's work log from inside: passed\n");
+    checkReadingZoom(c);
+
+    if (!failures) fprintf(stderr, "Assistant's work log and reading zoom from inside: passed\n");
     [pool drain];
     return failures ? 1 : 0;
 }

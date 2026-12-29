@@ -30,6 +30,8 @@
 #include <sys/un.h>
 #include <unistd.h>
 
+static NSString *const AssistantReadingZoomKey = @"AssistantReadingZoom";
+
 static NSString *const AssistantHiddenText =
     @"Conversations are hidden while your screen is shared or recorded.\nTo show them, click Private in the panel.";
 
@@ -916,12 +918,12 @@ static CGFloat assistantTextHeight(NSString *text, NSFont *font, CGFloat width) 
 static NSAttributedString *assistantReplyText(NSString *raw);
 static CGFloat assistantReadingScale(void);
 // One lane holds a conversation, centered in its pane. It has room for a command or a table.
-static CGFloat assistantLaneWidth(CGFloat paneWidth) {
-    return MIN(680.0 * assistantReadingScale(), MAX(260.0, paneWidth) - 36.0);
+static CGFloat assistantLaneWidth(CGFloat paneWidth, CGFloat scale) {
+    return MIN(680.0 * scale, MAX(260.0, paneWidth) - 36.0);
 }
 // Prose inside the lane keeps to the HIG's measure of 72 characters.
-static CGFloat assistantProseWidth(CGFloat laneWidth) {
-    return LMReadingWidth(laneWidth, LMFont(LMTypeLabelSize * assistantReadingScale(), NO),
+static CGFloat assistantProseWidth(CGFloat laneWidth, CGFloat scale) {
+    return LMReadingWidth(laneWidth, LMFont(LMTypeLabelSize * scale, NO),
         @"The dock now keeps its size when a second display is connected.");
 }
 
@@ -983,7 +985,7 @@ static CGFloat assistantProseWidth(CGFloat laneWidth) {
     if (![attr length]) {
         LMPalette pal = LMPaletteCurrent();
         NSDictionary *plainA = [NSDictionary dictionaryWithObjectsAndKeys:
-            LMFont(isCaption ? LMTypeCaptionSize : LMTypeLabelSize, NO), NSFontAttributeName,
+            LMFont((isCaption ? LMTypeCaptionSize : LMTypeLabelSize) * (textScale ?: 1), NO), NSFontAttributeName,
             LMRawColor(isCaption ? pal.mutedStrong : pal.ink), NSForegroundColorAttributeName, nil];
         attr = [[[NSAttributedString alloc] initWithString:raw ?: @"" attributes:plainA] autorelease];
     }
@@ -1072,7 +1074,9 @@ static CGFloat assistantProseWidth(CGFloat laneWidth) {
     NSString *contextCodeText;
     NSString *contextMessageText;
     AssistantReading *reading;
+    CGFloat readingZoom;
 }
+- (CGFloat)readingScale;
 - (NSMenu *)menuForLink:(AssistantLinkView *)link;
 - (NSMenu *)menuAt:(const NSPoint *)at;   // NULL for the conversation as a whole
 - (NSMenu *)lumenContextMenuForEvent:(NSEvent *)event;
@@ -1088,6 +1092,8 @@ static CGFloat assistantProseWidth(CGFloat laneWidth) {
 - (id)initWithFrame:(NSRect)frame {
     if ((self = [super initWithFrame:frame])) {
         cards = [NSMutableArray new];
+        NSNumber *savedZoom = [[NSUserDefaults standardUserDefaults] objectForKey:AssistantReadingZoomKey];
+        readingZoom = [savedZoom isKindOfClass:[NSNumber class]] ? LMZoomTextScale([savedZoom doubleValue]) : 1;
         reading = [[AssistantReading alloc] initWithFeed:self];
         fullTranscript = [@"" retain];
         selRange = NSMakeRange(0, 0);
@@ -1095,6 +1101,7 @@ static CGFloat assistantProseWidth(CGFloat laneWidth) {
     }
     return self;
 }
+- (CGFloat)readingScale { return assistantReadingScale() * readingZoom; }
 - (void)dealloc {
     [reading invalidate];
     [reading release];
@@ -1580,7 +1587,7 @@ static NSDictionary *assistantTextAttributes(CGFloat size, BOOL bold, unsigned h
 
     if ([emptyHeading length]) {
         NSRect b = [self bounds];
-        CGFloat laneW = assistantLaneWidth(NSWidth(b));
+        CGFloat laneW = assistantLaneWidth(NSWidth(b), [self readingScale]);
         CGFloat padX = floor((NSWidth(b) - laneW) * 0.5);
         NSDictionary *hAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
             LMFont(LMTypeHeadingSize, YES), NSFontAttributeName,
@@ -1635,7 +1642,7 @@ static NSDictionary *assistantTextAttributes(CGFloat size, BOOL bold, unsigned h
             CGFloat x = NSMinX(c->frame);
             CGFloat y = NSMinY(c->frame);
             CGFloat w = NSWidth(c->frame);
-            CGFloat scale = MAX(1.0, c->textScale), line = 18.0 * scale;
+            CGFloat scale = c->textScale ?: 1, line = 18.0 * scale;
             // This card's own. The next one may have another size.
             NSDictionary *nameAttrs = assistantTextAttributes(LMTypeCaptionSize * scale, YES, p.ink);
             NSDictionary *modelAttrs = assistantTextAttributes(LMTypeCaptionSize * scale, NO, p.mutedStrong);
@@ -1671,6 +1678,7 @@ static NSDictionary *assistantTextAttributes(CGFloat size, BOOL bold, unsigned h
 // ============================================================================
 
 @class AssistantCheckpointCard;
+static void assistantSortViews(NSView *view);
 @protocol AssistantCheckpointOwner
 // Verbs: load, open (with a path), copy, revert.
 - (void)checkpointCard:(AssistantCheckpointCard *)card perform:(NSString *)verb path:(NSString *)path;
@@ -1761,10 +1769,10 @@ static NSAttributedString *assistantDiffText(NSString *diff, CGFloat scale) {
     AssistantFlippedView *detail;
     NSMutableArray *actions;  // buttons, in reading order
     LMDisclosure *disclosure;
-    CGFloat laidOutWidth;
+    CGFloat laidOutWidth, diffScale;
     BOOL placed, arranging, revealing;  // revealing: the user just opened it
 }
-- (CGFloat)showCheckpoint:(NSDictionary *)info at:(NSPoint)origin width:(CGFloat)width;
+- (CGFloat)showCheckpoint:(NSDictionary *)info at:(NSPoint)origin width:(CGFloat)width scale:(CGFloat)scale;
 - (void)showDiffs:(NSArray *)texts patch:(NSString *)whole;
 - (void)toggleDetail:(id)sender;
 - (LMBarButton *)actionNamed:(NSString *)verb;
@@ -1853,8 +1861,15 @@ static NSAttributedString *assistantDiffText(NSString *diff, CGFloat scale) {
 // Lay the whole detail out at its open size. The card clips it while it moves.
 - (CGFloat)buildDetail {
     LMPalette p = LMPaletteCurrent();
-    NSUInteger focus = [actions indexOfObjectIdenticalTo:[[self window] firstResponder]];
-    for (NSView *v in [[[detail subviews] copy] autorelease]) [v removeFromSuperview];
+    NSResponder *focused = [[self window] firstResponder];
+    NSUInteger focus = [actions indexOfObjectIdenticalTo:focused];
+    NSMutableDictionary *oldDiffs = [NSMutableDictionary dictionary];
+    for (NSView *v in [[[detail subviews] copy] autorelease]) {
+        if ([v isKindOfClass:[AssistantDiffView class]]) {
+            AssistantDiffView *diff = (AssistantDiffView *)v;
+            if (diff->spoken) [oldDiffs setObject:diff forKey:diff->spoken];
+        } else [v removeFromSuperview];
+    }
     [actions removeAllObjects];
     BOOL reverted = dictBool(checkpoint, @"reverted"), expired = dictBool(checkpoint, @"expired");
     NSArray *files = dictArr(checkpoint, @"files");
@@ -1943,21 +1958,32 @@ static NSAttributedString *assistantDiffText(NSString *diff, CGFloat scale) {
             }
             y += height + LMTypeLabelHeight;
         }
-        NSAttributedString *text = i < [diffs count] ? assistantDiffText([[diffs objectAtIndex:i] description], 1) : nil;
+        NSAttributedString *text = i < [diffs count] ? assistantDiffText([[diffs objectAtIndex:i] description], diffScale) : nil;
         if ([text length]) {
-            AssistantDiffView *view = [[[AssistantDiffView alloc] initWithFrame:NSMakeRect(LMSpace3, y, inner, 20)] autorelease];
-            view->spoken = [[@"Changes in " stringByAppendingString:rel] copy];
-            [view setEditable:NO];
-            [view setDrawsBackground:NO];
-            [view setVerticallyResizable:NO];
-            [view setHorizontallyResizable:NO];
-            [view setTextContainerInset:NSMakeSize(LMSpace1, LMSpace2)];
+            NSString *spoken = [@"Changes in " stringByAppendingString:rel];
+            AssistantDiffView *view = [oldDiffs objectForKey:spoken];
+            if (view) [oldDiffs removeObjectForKey:spoken];
+            else {
+                view = [[[AssistantDiffView alloc] initWithFrame:NSZeroRect] autorelease];
+                view->spoken = [spoken copy];
+                [view setEditable:NO];
+                [view setDrawsBackground:NO];
+                [view setVerticallyResizable:NO];
+                [view setHorizontallyResizable:NO];
+                [view setTextContainerInset:NSMakeSize(LMSpace1, LMSpace2)];
+                [detail addSubview:view];
+            }
             [[view textContainer] setContainerSize:NSMakeSize(MAX(40, inner - 2 * LMSpace1), 1e7)];
-            [[view textStorage] setAttributedString:text];
+            if (![[view textStorage] isEqualToAttributedString:text]) {
+                NSRange selection = [view selectedRange];
+                [[view textStorage] setAttributedString:text];
+                selection.location = MIN(selection.location, [text length]);
+                selection.length = MIN(selection.length, [text length] - selection.location);
+                [view setSelectedRange:selection];
+            }
             (void)[[view layoutManager] glyphRangeForTextContainer:[view textContainer]];
             CGFloat h = ceil(NSHeight([[view layoutManager] usedRectForTextContainer:[view textContainer]])) + 2 * LMSpace2;
             [view setFrame:NSMakeRect(LMSpace3, y, inner, h)];
-            [detail addSubview:view];
             y += h;
         }
         y += LMSpace3;
@@ -1968,6 +1994,11 @@ static NSAttributedString *assistantDiffText(NSString *diff, CGFloat scale) {
                  frame:NSMakeRect(LMSpace3, y, inner, 18)];
         y += 18 + LMSpace3;
     }
+    for (NSView *v in [oldDiffs allValues]) {
+        if (v == focused) [[self window] makeFirstResponder:toggle];
+        [v removeFromSuperview];
+    }
+    assistantSortViews(detail);
     [detail setFrame:NSMakeRect(0, AssistantCheckpointHeader, laidOutWidth, y)];
     if (focus != NSNotFound) {
         NSView *next = focus < [actions count] ? [actions objectAtIndex:focus] : nil;
@@ -1996,17 +2027,18 @@ static NSAttributedString *assistantDiffText(NSString *diff, CGFloat scale) {
     NSDictionary *info = [[checkpoint retain] autorelease];
     [checkpoint release];
     checkpoint = nil;
-    [self showCheckpoint:info at:[self frame].origin width:laidOutWidth];
+    [self showCheckpoint:info at:[self frame].origin width:laidOutWidth scale:diffScale];
 }
-- (CGFloat)showCheckpoint:(NSDictionary *)info at:(NSPoint)origin width:(CGFloat)width {
+- (CGFloat)showCheckpoint:(NSDictionary *)info at:(NSPoint)origin width:(CGFloat)width scale:(CGFloat)scale {
     placed = YES;
     [self setFrameOrigin:origin];
-    if ([checkpoint isEqual:info] && laidOutWidth == width) return NSHeight([self frame]);
+    if ([checkpoint isEqual:info] && laidOutWidth == width && diffScale == scale) return NSHeight([self frame]);
     LMPalette p = LMPaletteCurrent();
     [checkpoint autorelease];
     checkpoint = [info retain];
     if (dictBool(info, @"expired")) { [previews release]; previews = nil; }
     laidOutWidth = width;
+    diffScale = scale;
     NSInteger added = dictInt(info, @"added_lines"), removed = dictInt(info, @"removed_lines");
     NSString *count = assistantFileCount(dictInt(info, @"files_changed"));
     NSString *spoken;
@@ -2065,6 +2097,8 @@ static NSAttributedString *assistantDiffText(NSString *diff, CGFloat scale) {
 @interface AssistantWindow : LMDocumentWindow
 @end
 
+@class AssistantZoomAnchor;
+
 @interface AssistantWindowController : NSObject <NSWindowDelegate, LMTabSidebarDelegate, LMFormSheetValidator, AssistantComposerDelegate, AssistantSuggestionOwner> {
 @public
     AssistantWindow *window;
@@ -2076,6 +2110,9 @@ static NSAttributedString *assistantDiffText(NSString *diff, CGFloat scale) {
     AssistantFlippedView *pageView;
     AssistantBarView *scopeBar;
     LMScrollView *feedScroll;
+    LMBarButton *readingZoomButton;
+    AssistantZoomAnchor *readingZoomAnchor, *pinchZoomAnchor;
+    CGFloat pinchStartScale;
     AssistantFeedView *feedDoc;
     LMLoadingIndicator *loadingIndicator;
     LMBarButton *jumpLatestBtn;
@@ -2251,6 +2288,7 @@ static NSAttributedString *assistantDiffText(NSString *diff, CGFloat scale) {
 @end
 
 #import "AssistantWorkLog.inc"
+#import "AssistantZoom.inc"
 
 @implementation AssistantWindow
 // Conversation buttons come and go with each update, so read their order when Tab needs it.
@@ -2356,6 +2394,11 @@ static NSAttributedString *assistantDiffText(NSString *diff, CGFloat scale) {
             return YES;
         }
         return [super performKeyEquivalent:event];
+    }
+    NSInteger zoomKey = LMZoomKey(event);
+    if (zoomKey >= -1 && zoomKey <= 1 && [ctrl canZoomReading]) {
+        [ctrl stepReadingZoom:zoomKey];
+        return YES;
     }
     if (flags & (NSCommandKeyMask | NSControlKeyMask)) {
         BOOL shift = (flags & NSShiftKeyMask) != 0;
@@ -2532,6 +2575,12 @@ static NSAttributedString *assistantDiffText(NSString *diff, CGFloat scale) {
         [usageBtn setOutlined:YES];
         [usageBtn setHidden:YES];
         [scopeBar addSubview:usageBtn];
+        readingZoomButton = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+        [readingZoomButton setTarget:self];
+        [readingZoomButton setAction:@selector(resetReadingZoom:)];
+        [readingZoomButton setHidden:YES];
+        [scopeBar addSubview:readingZoomButton];
+
         usageClock = [[AgentUsageClock alloc] initWithOwner:self aged:@selector(usageAged) seen:@selector(usageSeen)];
 
         gitButton = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
@@ -2708,6 +2757,8 @@ static NSAttributedString *assistantDiffText(NSString *diff, CGFloat scale) {
     [questionButtons release];
     [outcomeButtons release];
     [work release];
+    [readingZoomAnchor release];
+    [pinchZoomAnchor release];
     [branchButtons release];
     [previewViews release];
     [outcomePictures release];
@@ -3662,6 +3713,13 @@ static NSAttributedString *assistantDiffText(NSString *diff, CGFloat scale) {
 // --- Branch & Export ---
 
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
+    SEL action = [item action];
+    if (sel_isEqual(action, @selector(zoomReadingIn:)))
+        return [self canZoomReading] && feedDoc->readingZoom < LMZoomTextMax;
+    if (sel_isEqual(action, @selector(zoomReadingOut:)))
+        return [self canZoomReading] && feedDoc->readingZoom > LMZoomTextMin;
+    if (sel_isEqual(action, @selector(resetReadingZoom:)))
+        return [self canZoomReading] && feedDoc->readingZoom != 1;
     if (![privacyLabel isHidden]) return NO;
     NSDictionary *t = [self currentThread];
     if (sel_isEqual([item action], @selector(copyWorktreePath:)) || sel_isEqual([item action], @selector(copyWorktreeBranch:)))
@@ -3987,6 +4045,7 @@ static NSAttributedString *assistantDiffText(NSString *diff, CGFloat scale) {
     CGFloat modeW = MIN(MAX(108.0, [modeBtn fittingSize].width), MAX(108.0, pw * 0.44));
     rightX -= modeW;
     [modeBtn setFrame:NSMakeRect(rightX, 5.0, modeW, 32.0)];
+    rightX = [self placeReadingZoomButtonBefore:rightX palette:p];
 
     CGFloat leftX = 12.0;
     // What is left of a limit comes before the chips that hide. Where even its words do not fit, its picture stays.
@@ -3997,7 +4056,7 @@ static NSAttributedString *assistantDiffText(NSString *diff, CGFloat scale) {
         if (leftX + mcpW + 6.0 + usageW + LMSpace2 > rightX) { [usageBtn setTitle:@""]; usageW = LMSizeTarget; }
         usageW += 6.0;
     }
-    mcpW = MIN(mcpW, MAX(100.0, rightX - leftX - usageW - 8.0));
+    mcpW = MIN(mcpW, MAX([readingZoomButton isHidden] ? 100.0 : LMSizeTarget, rightX - leftX - usageW - 8.0));
     [mcpStatusBtn setFrame:NSMakeRect(leftX, 5.0, mcpW, 32.0)];
     leftX += mcpW + 6.0;
     if (usageW > 0) {
@@ -4247,7 +4306,7 @@ static NSAttributedString *assistantDiffText(NSString *diff, CGFloat scale) {
         AssistantFeedCard *card = [[AssistantFeedCard new] autorelease];
         card->key = [assistantReplyKey(curThreadID, dictStr(m, @"id")) copy];
         card->messageID = [dictStr(m, @"id") copy];
-        card->textScale = assistantReadingScale();
+        card->textScale = [feedDoc readingScale];
         card->isUser = YES;
         card->selectableBody = ([txt length] > 0);
         card->body = [txt copy];
@@ -4390,7 +4449,7 @@ static NSAttributedString *assistantDiffText(NSString *diff, CGFloat scale) {
     [feedDoc->emptySubtitle release]; feedDoc->emptySubtitle = nil;
 
     CGFloat viewW = MAX(260.0, [feedScroll contentSize].width);
-    CGFloat laneW = assistantLaneWidth(viewW);
+    CGFloat laneW = assistantLaneWidth(viewW, [feedDoc readingScale]);
     CGFloat laneX = floor((viewW - laneW) * 0.5);
     CGFloat y = 18.0;
 
@@ -4714,11 +4773,12 @@ static NSAttributedString *assistantDiffText(NSString *diff, CGFloat scale) {
         [shownApprovalID release];
         shownApprovalID = [approvalID copy];
     }
-    if (stickToBottom && !feedDoc->trackingSelection && feedDoc->selRange.length == 0) {
+    if (!readingZoomAnchor && stickToBottom && !feedDoc->trackingSelection && feedDoc->selRange.length == 0) {
         [self scrollToFeedBottom];
         [jumpLatestBtn setHidden:YES];
     }
-    [feedDoc->reading keepFocusInSight];
+    if (readingZoomAnchor) feedDoc->reading->inSight = NO;
+    else [feedDoc->reading keepFocusInSight];
 }
 
 - (void)updateAttachmentChips:(NSDictionary *)thread palette:(LMPalette)palette {
@@ -4808,6 +4868,7 @@ static NSAttributedString *assistantDiffText(NSString *diff, CGFloat scale) {
     [privacyLabel setHidden:NO];
     [sidebar setHidden:YES];
     [feedScroll setHidden:YES];
+    [readingZoomButton setHidden:YES];
     [composerArea setHidden:YES];
     restoreComposerFocus = YES;
 }
@@ -5151,7 +5212,7 @@ static NSAttributedString *assistantDiffText(NSString *diff, CGFloat scale) {
         [checkpointCards setObject:card forKey:mid];
         [feedDoc addSubview:card];
     }
-    return [card showCheckpoint:info at:NSMakePoint(origin.x, origin.y + 8.0) width:width] + 8.0;
+    return [card showCheckpoint:info at:NSMakePoint(origin.x, origin.y + 8.0) width:width scale:[feedDoc readingScale]] + 8.0;
 }
 - (void)removeUnusedCheckpointCards {
     for (NSString *mid in [checkpointCards allKeys]) {
@@ -5183,7 +5244,7 @@ static NSAttributedString *assistantDiffText(NSString *diff, CGFloat scale) {
     [self feedClipBoundsChanged:nil];  // reading a diff is not following the newest message
 }
 - (void)checkpointCardSettled:(AssistantCheckpointCard *)card {
-    CGFloat lane = assistantLaneWidth([feedScroll contentSize].width);
+    CGFloat lane = assistantLaneWidth([feedScroll contentSize].width, [feedDoc readingScale]);
     if (card->laidOutWidth != lane) [self rebuildFeedFromThread:[self currentThread]];
     if (!card->revealing) return;
     card->revealing = NO;  // bring the actions and the first file into view, once
@@ -5347,6 +5408,10 @@ static NSAttributedString *assistantDiffText(NSString *diff, CGFloat scale) {
     NSMenu *viewMenu = LMSubmenu(bar, @"View");
     [viewMenu addItemWithTitle:@"Toggle Sidebar" action:@selector(toggleSidebar:) keyEquivalent:@"b"];
     [viewMenu addItemWithTitle:@"Reset Sidebar" action:@selector(resetSidebar:) keyEquivalent:@""];
+    [viewMenu addItem:[NSMenuItem separatorItem]];
+    [[viewMenu addItemWithTitle:@"Zoom In" action:@selector(zoomReadingIn:) keyEquivalent:@"="] setTarget:self];
+    [[viewMenu addItemWithTitle:@"Zoom Out" action:@selector(zoomReadingOut:) keyEquivalent:@"-"] setTarget:self];
+    [[viewMenu addItemWithTitle:@"Reset Zoom" action:@selector(resetReadingZoom:) keyEquivalent:@"0"] setTarget:self];
 
     NSMenu *threadMenu = LMSubmenu(bar, @"Thread");
     [threadMenu addItemWithTitle:@"Thread Actions…" action:@selector(showThreads:) keyEquivalent:@"K"];
@@ -5507,6 +5572,18 @@ static NSAttributedString *assistantDiffText(NSString *diff, CGFloat scale) {
 
 - (void)openSettingsActions:(id)sender {
     [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObject:@"open_settings" forKey:@"op"]];
+}
+
+- (void)zoomReadingIn:(id)sender { [[self primaryController] zoomReadingIn:sender]; }
+- (void)zoomReadingOut:(id)sender { [[self primaryController] zoomReadingOut:sender]; }
+- (void)resetReadingZoom:(id)sender { [[self primaryController] resetReadingZoom:sender]; }
+- (BOOL)validateMenuItem:(NSMenuItem *)item {
+    SEL action = [item action];
+    if (sel_isEqual(action, @selector(zoomReadingIn:)) ||
+        sel_isEqual(action, @selector(zoomReadingOut:)) ||
+        sel_isEqual(action, @selector(resetReadingZoom:)))
+        return [[self primaryController] validateMenuItem:item];
+    return YES;
 }
 
 - (void)searchThreadsMenu:(id)sender {

@@ -322,6 +322,12 @@ static const double LMClipboardImagePixels = 24000000;
 static const double LMClipboardImageEdge = 16384;
 static const double LMClipboardHistoryImageBytes = 50331648;
 static const double LMClipboardImageTransfers = 2;
+static const double LMZoomStepFactor = 1.1;
+static const double LMZoomScrollUnits = 100;
+static const double LMZoomMin = 0.25;
+static const double LMZoomMax = 8;
+static const double LMZoomTextMin = 0.5;
+static const double LMZoomTextMax = 4;
 
 typedef struct { double milliseconds, x1, y1, x2, y2; } LMMotionSpec;
 static const LMMotionSpec LMMotionPress = {80, 0.2, 0, 0, 1};

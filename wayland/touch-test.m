@@ -5,6 +5,7 @@
 // without physical touch hardware.
 #import <AppKit/AppKit.h>
 #include "tablet-server.h"
+#include "pointer-gestures-client.h"
 #import "wayland/WaylandServer.h"
 #include <assert.h>
 #include <objc/runtime.h>
@@ -15,6 +16,7 @@
 
 extern const struct wl_seat_listener seat_listener;
 extern const struct wl_touch_listener touch_listener;
+extern const struct zwp_pointer_gesture_pinch_v1_listener pinch_listener;
 extern const struct wl_interface wl_seat_interface, wl_touch_interface;
 
 extern BOOL LMWaylandSecureResponder(id resp);
@@ -76,6 +78,23 @@ static int touches;
 
 static TouchTestView *fakeWin;
 static NSObject *scrollWin;
+static BOOL zoomEnabled;
+static CGFloat zoomScale = 1;
+static NSPoint zoomPoint, zoomTranslation;
+static NSInteger zoomPhase = -1;
+
+@interface ZoomTestView : NSView
+@end
+@implementation ZoomTestView
+- (NSWindow *)window { return zoomEnabled ? (NSWindow *)scrollWin : [super window]; }
+- (CGFloat)lumenZoomScale { return zoomEnabled ? zoomScale : 0; }
+- (void)lumenSetZoom:(CGFloat)scale at:(NSPoint)point phase:(NSInteger)phase {
+  zoomScale = scale;
+  zoomPoint = point;
+  zoomPhase = phase;
+}
+- (void)lumenPanZoomBy:(NSPoint)translation { zoomTranslation = translation; }
+@end
 
 @interface FakeScrollWin : NSObject {
   NSScrollView *_sv;
@@ -88,6 +107,7 @@ static NSObject *scrollWin;
   return self;
 }
 - (id)contentView { return _sv; }
+- (id)attachedSheet { return nil; }
 @end
 
 @interface TouchTestServer : NSObject
@@ -228,7 +248,7 @@ int main(void) {
 
   // Build a headless NSScrollView with tall content & child button (no display server needed).
   NSScrollView *sv = [[[NSScrollView alloc] initWithFrame:NSMakeRect(0, 0, 400, 300)] autorelease];
-  NSView *doc = [[[NSView alloc] initWithFrame:NSMakeRect(0, 0, 400, 900)] autorelease];
+  NSView *doc = [[[ZoomTestView alloc] initWithFrame:NSMakeRect(0, 0, 400, 900)] autorelease];
   NSView *btn = [[[NSView alloc] initWithFrame:NSMakeRect(40, 40, 120, 40)] autorelease];
   [doc addSubview:btn];
   [sv setDocumentView:doc];
@@ -390,6 +410,32 @@ int main(void) {
   assert(!WLPressSerial(&cfg, &win, &serial));
   touch_listener.up(&cfg, cfg.touch, 41, 7150, 0);
   assert([mouseEvents count] == 2);
+
+  zoomEnabled = YES;
+  [mouseEvents removeAllObjects];
+  touch_listener.down(&cfg, cfg.touch, 42, 7200, surface, 0, wl_fixed_from_int(100), wl_fixed_from_int(200));
+  touch_listener.down(&cfg, cfg.touch, 43, 7200, surface, 1, wl_fixed_from_int(180), wl_fixed_from_int(200));
+  touch_listener.motion(&cfg, cfg.touch, 7216, 0, wl_fixed_from_int(65), wl_fixed_from_int(205));
+  touch_listener.motion(&cfg, cfg.touch, 7216, 1, wl_fixed_from_int(225), wl_fixed_from_int(205));
+  assert(zoomPhase == -1);
+  touch_listener.frame(&cfg, cfg.touch);
+  assert(zoomPhase == 1 && zoomScale == 2 && zoomPoint.x == 140);
+  assert(zoomTranslation.x == 5 && zoomTranslation.y == 5);
+  touch_listener.cancel(&cfg, cfg.touch);
+  assert(zoomPhase == 3 && zoomScale == 1 && ![mouseEvents count]);
+
+  cfg.pointer.focus = &win;
+  cfg.pointer.x = 140;
+  cfg.pointer.y = 200;
+  pinch_listener.begin(&cfg, NULL, 44, 7250, surface, 2);
+  assert(zoomPhase == 0 && zoomScale == 1);
+  pinch_listener.update(&cfg, NULL, 7260, wl_fixed_from_int(4), wl_fixed_from_int(-2), wl_fixed_from_double(1.5), 0);
+  pinch_listener.update(&cfg, NULL, 7270, wl_fixed_from_int(2), wl_fixed_from_int(-3), wl_fixed_from_int(2), 0);
+  assert(zoomPhase == 1 && zoomScale == 2 && zoomPoint.x == 140);
+  assert(zoomTranslation.x == 6 && zoomTranslation.y == -5);
+  pinch_listener.end(&cfg, NULL, 45, 7280, 0);
+  assert(zoomPhase == 2 && zoomScale == 2 && ![mouseEvents count]);
+  zoomEnabled = NO;
 
   // 5. Multi-touch opt-in view gets every slot independently.
   useScrollWin = NO;

@@ -19,7 +19,37 @@
 #import "../kit/LumenHelper.inc"
 #import "../kit/LumenLoad.inc"
 #import "../kit/LumenSend.inc"
+#import "../kit/LumenScroll.h"
 #import "../mail/LMSummary.inc"
+
+@interface LRReaderController (LRZoom)
+- (CGFloat)readerZoomScale;
+- (void)setReaderZoomScale:(CGFloat)value keeping:(LMTextAnchor)saved persist:(BOOL)persist;
+@end
+
+@interface LRArticleText : NSTextView {
+    CGFloat zoomStart;
+    NSPoint zoomOrigin;
+    LMTextAnchor pinchAnchor;
+}
+@end
+@implementation LRArticleText
+- (CGFloat)lumenZoomScale { return [(LRReaderController *)[self delegate] readerZoomScale]; }
+- (void)lumenSetZoom:(CGFloat)value at:(NSPoint)point phase:(NSInteger)phase {
+    if (phase == LMZoomBegin) {
+        zoomStart = [self lumenZoomScale];
+        zoomOrigin = [self visibleRect].origin;
+        pinchAnchor = LMTextAnchorAtPoint(self, point);
+        return;
+    }
+    BOOL persist = phase == LMZoomEnd || phase == LMZoomStep;
+    if (phase == LMZoomCancel) value = zoomStart;
+    LMTextAnchor saved = phase == LMZoomStep ? LMTextAnchorAtPoint(self, point) : pinchAnchor;
+    [(LRReaderController *)[self delegate] setReaderZoomScale:value keeping:saved persist:persist];
+    if (phase == LMZoomCancel) [self scrollPoint:zoomOrigin];
+    if (persist) LMAnnounce(self, LMZoomLabel([self lumenZoomScale]));
+}
+@end
 
 @interface LRReaderController (Private) <LMTransitionLayout>
 - (void)layoutAll;
@@ -450,8 +480,8 @@ static void lrDrawStar(NSRect rect, BOOL filled, LMPalette palette, unsigned sur
     [smallerButton configure:@"Smaller Text" label:@"A−" selected:NO palette:p];
     [largerButton configure:@"Larger Text" label:@"A+" selected:NO palette:p];
     [resetButton configure:@"Reset Text Size" label:@"Reset" selected:NO palette:p];
-    [smallerButton setEnabled:sz > 12.0];
-    [largerButton setEnabled:sz < 32.0];
+    [smallerButton setEnabled:sz > LMTypeBodySize * LMZoomTextMin];
+    [largerButton setEnabled:sz < LMTypeBodySize * LMZoomTextMax];
     [resetButton setEnabled:fabs(sz - LMTypeBodySize) > 0.1];
     for (NSInteger i = 0; i < 2; i++)
         [[fontSegments buttonAtIndex:i] setFont:LMFont(LMTypeActionSize * s, NO)];
@@ -1105,7 +1135,7 @@ static NSString *lrFullDateString(NSDate *date) {
     history = [NSUndoManager new];
     [history setLevelsOfUndo:50];
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
-    readerFontSize = [ud floatForKey:@"ReaderSize"] ?: LMTypeBodySize;
+    readerFontSize = LMTypeBodySize * LMZoomTextScale(([ud floatForKey:@"ReaderSize"] ?: LMTypeBodySize) / LMTypeBodySize);
     readerTheme = [ud integerForKey:@"ReaderPalette"] % 4;
     NSString *theme = [[ud stringForKey:@"Theme"] lowercaseString];
     if ([theme isEqual:@"auto"]) readerTheme = LRThemeAuto;
@@ -1136,7 +1166,7 @@ static NSString *lrFullDateString(NSDate *date) {
     list = [[[LRRows alloc] initWithOwner:self navigation:NO] autorelease];
     sidebarScroll = [self scrollIn:navPane document:sidebar];
     listScroll = [self scrollIn:listPane document:list];
-    articleTextView = [[[NSTextView alloc] initWithFrame:NSMakeRect(0,0,400,400)] autorelease];
+    articleTextView = [[[LRArticleText alloc] initWithFrame:NSMakeRect(0,0,400,400)] autorelease];
     [articleTextView setEditable:NO]; [articleTextView setSelectable:YES];
     [articleTextView setDelegate:(id)self];
     [articleTextView setHorizontallyResizable:NO]; [articleTextView setVerticallyResizable:YES];

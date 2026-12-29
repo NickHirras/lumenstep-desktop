@@ -441,7 +441,16 @@ int main(void) {
     config.modifiers = NSCommandKeyMask;
     drag(&config, Y, 1000, 10, 20);
     assert(!config.pointer.scroll.momentum);
+    for (uint32_t time = 1010; time <= 1050; time += 10) {
+        source(&config, WL_POINTER_AXIS_SOURCE_FINGER);
+        axis(&config, time, Y, 10);
+        frame(&config);
+    }
     config.modifiers = 0;
+    source(&config, WL_POINTER_AXIS_SOURCE_FINGER);
+    pointer_listener.axis_stop(&config, NULL, 1050, Y);
+    frame(&config);
+    assert(!config.pointer.scroll.momentum);
     drag(&config, Y, 1000, 10, 20);
     assert(config.pointer.scroll.momentum);
     [[NSUserDefaults standardUserDefaults] setBool:YES forKey:@"LumenReducedMotion"];

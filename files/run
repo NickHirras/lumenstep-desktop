@@ -30,6 +30,10 @@ opts=(--rm --init --network=none -e HOME=/tmp -v "$PWD/build/Lumen.theme:/work/b
       -v "$PWD/files:/demo:ro" -v "$PWD/build/files/Afterglow.png:/seed/Afterglow.png:ro"
       -v "$PWD/files/FieldNotes.rtf:/seed/FieldNotes.rtf:ro")
 if [[ $mode == test ]]; then
+    if [[ -n ${LUMEN_FILES_ZOOM_ONLY:-} ]]; then
+        exec podman run "${opts[@]}" -e LUMEN_FILES_TEST=1 -e LUMEN_FILES_ZOOM_ONLY=1 \
+            -v "$PWD/build/files:/out" "$image" xvfb-run -a -s '-screen 0 1440x960x24' bash /demo/test.sh
+    fi
     # Two small disks, to run out of room on and to move folders between.
     podman run --rm --init --network=none --tmpfs /small:size=2m --tmpfs /stick:size=48m \
         -v "$PWD/files:/work/files:ro" -v "$PWD/kit:/work/kit:ro" -v "$PWD/notes:/work/notes:ro" "$image" bash -ec '

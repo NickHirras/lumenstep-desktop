@@ -63,6 +63,12 @@ APT normally recommends services for networking, sound, printing, discovery, sto
 
 The [package guide](login/README.md) covers minimal installs, profile migration, removal and APT signing. Run `./lumen session-test` for automated installation and login tests in a disposable QEMU guest.
 
+## Zoom in on content
+
+Press **Ctrl++** (or **Ctrl+=**) to zoom in, **Ctrl+−** to zoom out and **Ctrl+0** to reset. Hold **Ctrl** and turn the wheel over the content or pinch on a touchscreen or supported touchpad. In Preview and Notes use **Ctrl+9** to fit the page. A manual zoom starts at the size you see.
+
+Try a PDF in Preview, a paragraph in Editor, a photo in Camera, or thumbnails and Quick Look in Files. In Mail, Reader and Assistant the reading size follows you to the next message, article or chat. Terminal changes the grid in every split of that window. For larger controls throughout the desktop use **Fonts & Text Size**.
+
 ## System Settings and panel
 
 Press **Super**, search for **System Settings** or **Preferences**, and press **Enter**. You can also use the dock, **✦ → System Settings**, or the gear button inside the top panel’s unified **Quick Settings** pill. The [GNUstep settings app](desktop/LumenSettings.m) uses Objective-C and LumenKit. The shell handles system services and the single top-panel **Quick Settings** popover—grouping Brightness, Dark theme, Volume, customizable split/toggle tiles (**Stay awake** among them, **Edit tiles** with categorized add/remove/reorder persisted per account), and in-popover sub-areas for Network, Bluetooth, Sound & Media, Cast, Power, Modes, Phone, Privacy & Camera, Keyboard, and Power & Session—keeping the panel free of separate permanent device icons. Press **Ctrl+F** to find an individual control. Use **↑** and **↓** to choose a result and **Return** to focus it. **Esc** clears the search. **F6** switches panes and **Alt+Left** goes back. In a narrow window the list and detail share the same space. **Ctrl+Z** and **Ctrl+Shift+Z** undo and redo reversible changes while Settings stays open. In a text field they edit the text.

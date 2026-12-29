@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Fingers on the desktop: hold to drag or open a menu, two fingers, and a long glide on the keyboard.
+"""Exercise touch drags, menus, keyboard glides, and native pinch zoom.
 
 Run by desktop/touch-test inside its own headless session.
 """
 import json
 import math
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -19,6 +20,84 @@ testenv.isolate(integration=sys.argv[1:2] == ['shell'])
 OUT = Path('/out')
 WIDTH, HEIGHT = 1440, 900
 
+
+def pinches():
+    runtime = Path(os.environ['XDG_RUNTIME_DIR'])
+    trace = OUT / 'terminal.log'
+
+    def wait_for(read, description):
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            if result := read():
+                return result
+            time.sleep(.02)
+        subprocess.run(['grim', str(OUT / 'pinch-failed.png')], check=False)
+        raise AssertionError(f'Timed out waiting for {description}')
+
+    def window():
+        snapshot = runtime / 'lumen-windows'
+        if not snapshot.exists():
+            return None
+        return next((w for w in json.loads(snapshot.read_text())
+                     if w['app_id'] == 'LumenTerminal' and w['active']), None)
+
+    def font_sizes():
+        return re.findall(r'zoom fontSize=(\d+\.\d+)', trace.read_text(errors='replace'))
+
+    def zoomed(count):
+        sizes = font_sizes()
+        return float(sizes[-1]) if len(sizes) >= count else None
+
+    def capture(name):
+        subprocess.run(['grim', str(OUT / f'{name}.png')], check=True)
+
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as device, trace.open('w') as log:
+        device.connect(str(runtime / 'test-touch'))
+        binary = os.environ.get('LUMEN_TEST_TERMINAL', '/opt/LumenTerminal.app/LumenTerminal')
+        app = subprocess.Popen([
+            binary, '-GSBackend', 'libgnustep-wayland', '-GSTheme', '/work/build/Lumen.theme',
+            '-GSSuppressAppIcon', 'YES', '--hold', '-e', '/bin/sh', '-c',
+            "printf 'Touch zoom\nTerminal follows a pinch.\n'; exec sleep 30",
+        ], stdout=log, stderr=log, env={**os.environ, 'LUMEN_TERMINAL_TEST': '1'})
+        try:
+            w = wait_for(window, 'the active native Terminal')
+            x, y = w['x'] + w['width'] / 2, w['y'] + w['height'] / 2
+
+            def send(line):
+                device.send(line.encode())
+
+            subprocess.run(['wtype', '-k', 'Shift_L'], check=True)
+            time.sleep(.3)
+            subprocess.run(['wtype', '-M', 'ctrl', '-k', '0', '-m', 'ctrl'], check=True)
+            base = wait_for(lambda: zoomed(1), 'the baseline font size')
+            capture('pinch-before')
+            send(f'down 0 {(x - 60) / WIDTH} {y / HEIGHT}')
+            send(f'down 1 {(x + 60) / WIDTH} {y / HEIGHT}')
+            send(f'spread 0 {(x - 90) / WIDTH} {y / HEIGHT} {(x + 90) / WIDTH} {y / HEIGHT}')
+            send('up 0')
+            send('up 1')
+            enlarged = wait_for(lambda: zoomed(2), 'touchscreen pinch to enlarge text')
+            assert abs(enlarged - base * 1.5) < .15, (base, enlarged)
+            capture('pinch-touchscreen')
+
+            send(f'point 0 {x / WIDTH} {y / HEIGHT}')
+            send('pinch 0 0')
+            send('pinch 1 .75')
+            smaller = wait_for(lambda: zoomed(3), 'touchpad pinch to shrink text')
+            assert abs(smaller - enlarged * .75) < .15, (enlarged, smaller)
+            capture('pinch-touchpad')
+            send('pinch 2 1')
+            restored = wait_for(lambda: zoomed(4), 'cancelled touchpad pinch to restore the font')
+            assert restored == enlarged, (enlarged, restored)
+            print(f'Pinch: touchscreen {base:g} to {enlarged:g}, touchpad {enlarged:g} to '
+                  f'{smaller:g}, cancellation restored {restored:g}')
+        finally:
+            app.terminate()
+            try:
+                app.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                app.kill()
+                app.wait(timeout=2)
 
 def main():
     import gi
@@ -195,6 +274,6 @@ def main():
 
 if __name__ == '__main__':
     if sys.argv[1:2] == ['shell']:
-        main()
+        (pinches if sys.argv[2] == 'pinch' else main)()
     else:
         raise SystemExit('Run desktop/touch-test')

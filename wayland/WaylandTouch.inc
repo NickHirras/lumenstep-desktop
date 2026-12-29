@@ -53,6 +53,117 @@ touchHitView(NSView *content, NSPoint pt)
   return [content hitTest:parent ? [parent convertPoint:pt fromView:nil] : pt];
 }
 
+#import "wayland/LumenZoom.h"
+
+static NSView *
+zoomTarget(struct window *window, NSPoint point)
+{
+  return LMZoomTarget(GSWindowWithNumber(window->window_id), point);
+}
+
+static void
+zoomFinish(WaylandConfig *cfg, BOOL cancelled)
+{
+  struct zoom_gesture gesture = cfg->zoom;
+  cfg->zoom = (struct zoom_gesture){0};
+  if (!gesture.view) return;
+  if ([gesture.view window] == GSWindowWithNumber(gesture.window->window_id))
+    [gesture.view lumenSetZoom:cancelled ? gesture.initial : gesture.current
+                            at:[gesture.view convertPoint:gesture.anchor fromView:nil]
+                         phase:cancelled ? LMZoomCancel : LMZoomEnd];
+  [gesture.view release];
+}
+
+void
+WLZoomCancel(WaylandConfig *cfg)
+{
+  zoomFinish(cfg, YES);
+}
+
+static void
+zoomBegin(WaylandConfig *cfg, struct window *window, NSView *view, NSPoint point, BOOL touch)
+{
+  if (!view || cfg->zoom.view) return;
+  CGFloat scale = [view lumenZoomScale];
+  if (!isfinite(scale) || scale <= 0) return;
+  WLScrollCancel(cfg);
+  cfg->zoom = (struct zoom_gesture){[view retain], window, point, NSZeroPoint, scale, scale, touch};
+  [view lumenSetZoom:scale at:[view convertPoint:point fromView:nil] phase:LMZoomBegin];
+}
+
+static void
+zoomUpdate(WaylandConfig *cfg, CGFloat factor)
+{
+  struct zoom_gesture *gesture = &cfg->zoom;
+  if (!gesture->view) return;
+  if ([gesture->view window] != GSWindowWithNumber(gesture->window->window_id) ||
+      [gesture->view isHiddenOrHasHiddenAncestor] || [[gesture->view window] attachedSheet])
+    {
+      WLZoomCancel(cfg);
+      return;
+    }
+  CGFloat scale = gesture->initial * factor;
+  if (!isfinite(scale) || scale <= 0) return;
+  gesture->current = scale;
+  NSView *view = [gesture->view retain];
+  [view lumenSetZoom:scale at:[view convertPoint:gesture->anchor fromView:nil] phase:LMZoomChange];
+  if (gesture->view == view && [view respondsToSelector:@selector(lumenPanZoomBy:)])
+    [view lumenPanZoomBy:gesture->translation];
+  [view release];
+}
+
+static void
+pinchBegin(void *data, struct zwp_pointer_gesture_pinch_v1 *pinch, uint32_t serial,
+           uint32_t time, struct wl_surface *surface, uint32_t fingers)
+{
+  WaylandConfig *cfg = data;
+  if (cfg->zoom.view || fingers < 2 || !surface || cfg->pointer.captured ||
+      cfg->pointer.button_state == WL_POINTER_BUTTON_STATE_PRESSED) return;
+  struct window *window = wl_surface_get_user_data(surface);
+  if (!window || window->ignoreMouse || cfg->pointer.focus != window) return;
+  NSPoint point = NSMakePoint(cfg->pointer.x, window->height - cfg->pointer.y);
+  zoomBegin(cfg, window, zoomTarget(window, point), point, NO);
+}
+
+static void
+pinchUpdate(void *data, struct zwp_pointer_gesture_pinch_v1 *pinch, uint32_t time,
+            wl_fixed_t dx, wl_fixed_t dy, wl_fixed_t scale, wl_fixed_t rotation)
+{
+  WaylandConfig *cfg = data;
+  if (!cfg->zoom.view || cfg->zoom.touch) return;
+  cfg->zoom.translation.x += wl_fixed_to_double(dx);
+  cfg->zoom.translation.y += wl_fixed_to_double(dy);
+  zoomUpdate(cfg, wl_fixed_to_double(scale));
+}
+
+static void
+pinchEnd(void *data, struct zwp_pointer_gesture_pinch_v1 *pinch, uint32_t serial,
+         uint32_t time, int32_t cancelled)
+{
+  WaylandConfig *cfg = data;
+  if (!cfg->zoom.touch) zoomFinish(cfg, cancelled);
+}
+
+const struct zwp_pointer_gesture_pinch_v1_listener pinch_listener = {
+  pinchBegin, pinchUpdate, pinchEnd
+};
+
+void
+WLPinchConnect(WaylandConfig *cfg)
+{
+  if (!cfg->gestures || !cfg->pointer.wlpointer || cfg->pointer_pinch) return;
+  cfg->pointer_pinch = zwp_pointer_gestures_v1_get_pinch_gesture(cfg->gestures, cfg->pointer.wlpointer);
+  zwp_pointer_gesture_pinch_v1_add_listener(cfg->pointer_pinch, &pinch_listener, cfg);
+}
+
+void
+WLPinchDisconnect(WaylandConfig *cfg)
+{
+  if (!cfg->zoom.touch) WLZoomCancel(cfg);
+  if (cfg->pointer_pinch) zwp_pointer_gesture_pinch_v1_destroy(cfg->pointer_pinch);
+  cfg->pointer_pinch = NULL;
+}
+
 static BOOL penCoversView(WaylandConfig *cfg, NSView *view);
 
 static BOOL
@@ -102,7 +213,7 @@ touchWindowHasFinger(WaylandConfig *cfg, struct window *win)
 {
   int i;
   for (i = 0; i < 10; i++)
-    if (cfg->touch_slots[i].active && !cfg->touch_slots[i].target
+    if (cfg->touch_slots[i].active && !cfg->touch_slots[i].target && !cfg->touch_slots[i].zoom_claimed
         && cfg->touch_slots[i].window == win) return YES;
   return NO;
 }
@@ -319,6 +430,7 @@ touchResetPrimaryState(WaylandConfig *cfg)
   cfg->touch_held = NO;
   cfg->touch_moved = NO;
   cfg->touch_two_finger = NO;
+  cfg->touch_zoom_pending = NO;
   cfg->touch_can_scroll_v = NO;
   cfg->touch_can_scroll_h = NO;
 }
@@ -364,6 +476,7 @@ touchCancelTarget(WaylandConfig *cfg, NSView *target)
 void
 WLTouchForgetWindow(WaylandConfig *cfg, struct window *win)
 {
+  if (cfg->zoom.window == win) WLZoomCancel(cfg);
   int i;
   for (i = 0; i < 10; i++)
     if (cfg->touch_slots[i].window == win)
@@ -388,6 +501,7 @@ WLTouchDragStarted(WaylandConfig *cfg)
 void
 WLTouchClear(WaylandConfig *cfg)
 {
+  if (cfg->zoom.touch) WLZoomCancel(cfg);
   int i;
   touchCancelTimers(cfg);
   for (i = 0; i < 10; i++)
@@ -460,6 +574,12 @@ touch_handle_down(void *data, struct wl_touch *wl_touch, uint32_t serial,
       return;
     }
 
+  if (cfg->zoom.touch && cfg->zoom.window == win)
+    {
+      slot->zoom_claimed = YES;
+      WLZoomCancel(cfg);
+      return;
+    }
   if (!cfg->has_primary_touch)
     {
       WLScrollCancel(cfg);
@@ -547,6 +667,21 @@ touch_handle_down(void *data, struct wl_touch *wl_touch, uint32_t serial,
           cfg->touch_tap_x = cfg->touch_down_x;
           cfg->touch_tap_y = cfg->touch_down_y;
         }
+      NSPoint midpoint = NSMakePoint((cfg->touch_down_x + sx) / 2,
+                                      win->height - (cfg->touch_down_y + sy) / 2);
+      // Compare span and midpoint only after all contacts in a frame move.
+      CGFloat span = hypot(cfg->touch_down_x - sx, cfg->touch_down_y - sy);
+      if (span >= TOUCH_SLOP && !cfg->zoom.view)
+        {
+          NSView *view = zoomTarget(win, midpoint);
+          NSPoint firstPoint = NSMakePoint(cfg->touch_down_x, win->height - cfg->touch_down_y);
+          if (!view || zoomTarget(win, firstPoint) != view || zoomTarget(win, point) != view) return;
+
+          cfg->touch_zoom_pending = YES;
+          cfg->touch_zoom_first = cfg->primary_touch_id;
+          cfg->touch_zoom_second = touchId;
+          cfg->touch_zoom_span = span;
+        }
     }
 }
 
@@ -565,6 +700,14 @@ touch_handle_up(void *data, struct wl_touch *wl_touch, uint32_t serial,
   slot->active = NO;
   slot->window = NULL;
 
+  if (slot->zoom_claimed)
+    {
+      slot->zoom_claimed = NO;
+      if (cfg->zoom.touch) zoomFinish(cfg, NO);
+      return;
+    }
+  if (cfg->touch_zoom_pending && (touchId == cfg->touch_zoom_first || touchId == cfg->touch_zoom_second))
+    cfg->touch_zoom_pending = NO;
   NSView *target = slot->target;
   if (target)
     {
@@ -627,6 +770,7 @@ touch_handle_motion(void *data, struct wl_touch *wl_touch, uint32_t time,
   slot->time = time;
 
   struct window *win = slot->window;
+  if (slot->zoom_claimed) return;
   NSView *target = slot->target;
   if (target)
     {
@@ -635,6 +779,7 @@ touch_handle_motion(void *data, struct wl_touch *wl_touch, uint32_t time,
       return;
     }
 
+  if (cfg->touch_zoom_pending) return;
   if (cfg->has_primary_touch && cfg->primary_touch_id == touchId)
     {
       float totalDx = sx - cfg->touch_down_x;
@@ -687,7 +832,45 @@ touch_handle_motion(void *data, struct wl_touch *wl_touch, uint32_t time,
 static void
 touch_handle_frame(void *data, struct wl_touch *wl_touch)
 {
-  (void)data; (void)wl_touch;
+  WaylandConfig *cfg = data;
+  if (!cfg->touch_zoom_pending && !cfg->zoom.touch) return;
+  struct touch_slot *first = touchFindSlot(cfg, cfg->touch_zoom_first);
+  struct touch_slot *second = touchFindSlot(cfg, cfg->touch_zoom_second);
+  if (!first || !second || first->window != second->window) return;
+  CGFloat span = hypot(first->x - second->x, first->y - second->y);
+  CGFloat scale = span / cfg->touch_zoom_span;
+  CGFloat dx = (first->x + second->x - first->start_x - second->start_x) / 2;
+  CGFloat dy = (first->y + second->y - first->start_y - second->start_y) / 2;
+  if (cfg->zoom.touch)
+    {
+      cfg->zoom.translation = NSMakePoint(dx, dy);
+      zoomUpdate(cfg, scale);
+      return;
+    }
+  CGFloat change = fabs(span - cfg->touch_zoom_span);
+  if (change >= TOUCH_SCROLL_SLOP && change >= hypot(dx, dy))
+    {
+      struct window *window = first->window;
+      NSPoint point = NSMakePoint((first->start_x + second->start_x) / 2,
+                                  window->height - (first->start_y + second->start_y) / 2);
+      NSView *view = zoomTarget(window, point);
+      if (view)
+        {
+          first->zoom_claimed = second->zoom_claimed = YES;
+          touchResetPrimaryState(cfg);
+          zoomBegin(cfg, window, view, point, YES);
+          if (cfg->zoom.touch)
+            {
+              cfg->zoom.translation = NSMakePoint(dx, dy);
+              zoomUpdate(cfg, scale);
+            }
+          return;
+        }
+    }
+  else if (hypot(dx, dy) < TOUCH_SCROLL_SLOP) return;
+  cfg->touch_zoom_pending = NO;
+  touch_handle_motion(cfg, wl_touch, first->time, first->id,
+                      wl_fixed_from_double(first->x), wl_fixed_from_double(first->y));
 }
 
 static void

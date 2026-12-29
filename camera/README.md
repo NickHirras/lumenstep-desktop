@@ -64,7 +64,7 @@ Choose **Open Folder** to browse a card or folder, or select a connected camera 
 | Extract text and codes, ask Assistant | Ctrl+Shift+T, Ctrl+Shift+A |
 | Show Activity, close window, quit | Ctrl+5, Ctrl+W, Ctrl+Q |
 
-In Photo, click the filmstrip or use Left and Right to compare photos without changing the import batch. Ctrl+scroll zooms around the pointer. Drag to pan. Use **Import This Photo** in Info for the single focused image. The footer's Import button always names the selection count.
+In Photo, click the filmstrip or use Left and Right to compare photos without changing the import batch. Pinch or hold Ctrl while scrolling to zoom around the pointer. Drag to pan. Use **Import This Photo** in Info for the single focused image. The footer's Import button always names the selection count.
 
 Copies default to `~/Pictures/Imports`. Choose the destination in Sources and set date folders and duplicate skipping before starting. Camera checks the local file against its scanned hash or checks a device download against its reported size when available. Both paths read back the staged copy and compare SHA-256 before publication. Keep Both adds a suffix on collision. A changed or missing previous copy cannot cause a duplicate skip.
 

@@ -20,7 +20,7 @@
 @public
     LEDocument *doc;
     NSString *language;
-    NSInteger zoom;
+    CGFloat zoom;
     BOOL wrap, numbers, sourceView;
 }
 - (LETab *)linkedView;

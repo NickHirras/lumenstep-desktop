@@ -361,7 +361,7 @@ static void assistantShared(NSString *a, NSString *b, NSUInteger *head, NSUInteg
     struct { LMPalette palette; CGFloat scale; } now;
     memset(&now, 0, sizeof now);
     now.palette = LMPaletteCurrent();
-    now.scale = assistantReadingScale();
+    now.scale = [feed readingScale];
     NSData *look = [NSData dataWithBytes:&now length:sizeof now];
     if (![look isEqual:texture] || (cwd != folder && ![cwd isEqual:folder])) [texts removeAllObjects];
     [texture release]; texture = [look copy];
@@ -492,7 +492,7 @@ static void assistantShared(NSString *a, NSString *b, NSUInteger *head, NSUInteg
     making->paths = [NSMutableSet new];
     making->cells = [NSMutableArray new];
     making->taken = YES;
-    NSMutableAttributedString *text = [[renderMarkdownAs(raw, assistantReadingScale(), self) mutableCopy] autorelease];
+    NSMutableAttributedString *text = [[renderMarkdownAs(raw, [feed readingScale], self) mutableCopy] autorelease];
     [self markPlacesIn:text];
     NSRange all = NSMakeRange(0, [text length]), run;
     for (NSUInteger i = 0; i < all.length; i = NSMaxRange(run)) {

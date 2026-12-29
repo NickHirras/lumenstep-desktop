@@ -35,6 +35,12 @@ podman run --rm --network=none \
             /work/dictionary/LMDictFormatter.m \
             $(gnustep-config --gui-libs) -lz -lm
         /tmp/dict-unit-tests
+        gcc $(gnustep-config --objc-flags) -std=gnu11 -O2 -Wall -I/work/dictionary \
+            -o /tmp/dict-zoom-tests /work/dictionary/zoom-test.m \
+            /work/dictionary/NSScanner+Base64Encoding.m /work/dictionary/LMDictStore.m \
+            /work/dictionary/LMDictHistory.m /work/dictionary/LMDictFormatter.m \
+            /work/dictionary/LMDictViews.m $(gnustep-config --gui-libs) -lz -lm
+        xvfb-run -a /tmp/dict-zoom-tests
     '
 
 echo "==> Running offline native Wayland integration test + screenshots in isolated labwc-native..."

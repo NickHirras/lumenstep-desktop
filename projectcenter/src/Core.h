@@ -20,6 +20,7 @@
 #import <LumenStep/LumenTransition.h>
 #import <LumenStep/LumenSelection.h>
 #import <LumenStep/LumenRowList.h>
+#import <LumenStep/LumenScroll.h>
 #import <LumenStep/LumenForm.h>
 #import <LumenStep/LumenLifetime.h>
 #import <objc/runtime.h>
@@ -169,10 +170,16 @@ typedef enum { PanelIssues, PanelBuild, PanelOutput, PanelSearch, PanelCount } P
     NSTextView *text;
     NSString *path;
     NSMutableData *lineStarts;
+    NSFont *normalFont;
+    CGFloat zoom, zoomStart;
+    LMTextAnchor zoomAnchor;
+    NSPoint zoomOrigin;
 }
 - (id)initWithFrame:(NSRect)frame textView:(NSTextView *)view path:(NSString *)file;
 - (NSInteger)lineForIndex:(NSUInteger)index;
 - (void)invalidate;
+- (CGFloat)zoom;
+- (void)setZoom:(CGFloat)scale at:(NSPoint)point phase:(NSInteger)phase;
 @end
 
 typedef enum { PhaseIdle, PhaseBuilding, PhaseCleaning, PhaseRunning, PhaseDebugging } Phase;
@@ -201,6 +208,7 @@ typedef enum { PhaseIdle, PhaseBuilding, PhaseCleaning, PhaseRunning, PhaseDebug
     LPCBarButton *stopButton, *panelButton, *infoButton;
     LMBarButton *designButton, *searchButton;
     LPCStatusPill *statusPill;
+    NSTextField *zoomLabel;
     LMProgress *activityProgress;
     NSString *status, *symbolName;
     NSMutableData *outBuffer, *errorBuffer, *runOutput, *runErrors;
@@ -248,6 +256,7 @@ typedef enum { PhaseIdle, PhaseBuilding, PhaseCleaning, PhaseRunning, PhaseDebug
 
 - (void)setHostedView:(NSView *)view;
 - (void)setStatus:(NSString *)text;
+- (void)editorZoomChanged;
 - (void)showPanelTab:(PanelTab)value;
 - (void)setPanelHeight:(CGFloat)height;
 - (CGFloat)panelHeight;
@@ -352,5 +361,6 @@ static inline BOOL LPCIsCancel(SEL action) {
     return sel_isEqual(action,@selector(cancelOperation:)) || sel_isEqual(action,@selector(complete:));
 }
 LPCGutter *LPCGutterFor(NSTextView *view);
+void LPCZoomEditor(NSTextView *view, NSInteger steps);
 void LPCMarkEdited(NSTextView *view, NSRange range, NSString *replacement);
 NSUInteger LPCIndentWidth(NSString *text);

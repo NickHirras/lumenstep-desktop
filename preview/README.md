@@ -52,7 +52,7 @@ Drag the divider beside **Pages** or **Outline** to adjust its width. Drag towar
 
 Use **F6** to move between regions and **Tab** to reach individual controls. **Ctrl+1** shows PDF navigation. Choose Pages or Outline, use Up and Down to move, and press Return to go back to the page. **Page Up**, **Page Down**, **Home** and **End** navigate the document. **Ctrl+F** searches the current PDF. Return and Shift+Return step through matches. Escape exits Find. **Ctrl+C** copies page text when the canvas has focus.
 
-Fit follows window size and rotation. **Ctrl+scroll** keeps the point under the pointer in place where the scroll limits allow it. Keyboard zoom uses the viewport center. Drag with Select or use the arrow keys to pan. In Crop mode, drag a selection or start with **Shift+Left** or **Shift+Up** to trim the right or bottom edge. Shift+arrows resize the selection, arrows move it, Return applies and Escape cancels. In the Adjust inspector, arrows change a slider by one percent. One drag is one undo step. **Ctrl+Shift+Z** redoes an edit.
+Fit follows window size and rotation. Pinch or **Ctrl+scroll** keeps the point under the pointer in place where the scroll limits allow it. Keyboard zoom uses the viewport center. Drag with Select or use the arrow keys to pan. In Crop mode, drag a selection or start with **Shift+Left** or **Shift+Up** to trim the right or bottom edge. Shift+arrows resize the selection, arrows move it, Return applies and Escape cancels. In the Adjust inspector, arrows change a slider by one percent. One drag is one undo step. **Ctrl+Shift+Z** redoes an edit.
 
 ## Recognizing text in scans
 

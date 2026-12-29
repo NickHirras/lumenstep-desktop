@@ -90,6 +90,8 @@ static NSString *headword(id item) {
 - (void)search;
 - (void)selectTab:(LMDictTab)index;
 - (void)zoomTo:(CGFloat)value at:(NSPoint)point;
+- (CGFloat)zoomScale;
+- (void)setZoomScale:(CGFloat)value at:(NSPoint)point;
 - (BOOL)handleKey:(NSEvent *)event;
 - (void)update;
 - (NSString *)showRequestedWord:(NSString *)target;
@@ -170,7 +172,7 @@ static NSString *headword(id item) {
 }
 @end
 
-@interface LMDictText : NSTextView
+@interface LMDictText : NSTextView { CGFloat zoomStart; NSPoint zoomOrigin; }
 @end
 @implementation LMDictText
 - (NSString *)accessibilityLabel { return [self toolTip] ?: @"Definition"; }
@@ -189,11 +191,16 @@ static NSString *headword(id item) {
     return menu;
 }
 - (NSString *)accessibilityHelp { return @"Ctrl+4 lists cross-references. Press Return on a word to open it."; }
+- (CGFloat)lumenZoomScale { return [(LMDictController *)[[self window] delegate] zoomScale]; }
+- (void)lumenSetZoom:(CGFloat)value at:(NSPoint)point phase:(NSInteger)phase {
+    if (phase == LMZoomBegin) { zoomStart = [self lumenZoomScale]; zoomOrigin = [self visibleRect].origin; return; }
+    if (phase == LMZoomEnd) return;
+    if (phase == LMZoomCancel) value = zoomStart;
+    [(LMDictController *)[[self window] delegate] setZoomScale:value at:point];
+    if (phase == LMZoomCancel) [self scrollPoint:zoomOrigin];
+}
 - (void)scrollWheel:(NSEvent *)event {
-    if ([event modifierFlags] & (NSControlKeyMask|NSCommandKeyMask)) {
-        CGFloat steps = LMZoomSteps(event);
-        if (steps) [[[self window] delegate] zoomTo:steps at:[self convertPoint:[event locationInWindow] fromView:nil]];
-    } else [[self enclosingScrollView] scrollWheel:event];
+    if (!LMRouteZoomWheel([self window], event)) [[self enclosingScrollView] scrollWheel:event];
 }
 @end
 
@@ -1221,7 +1228,11 @@ static NSString *headword(id item) {
     if (ps) [ps setTextScale:scale touch:NO rightToLeft:LMViewIsRTL(surface)];
 }
 - (void)zoomTo:(CGFloat)steps at:(NSPoint)point {
-    CGFloat next = MIN(4,MAX(.5,steps ? LMZoomBySteps(zoom,steps) : 1));
+    [self setZoomScale:steps ? LMZoomBySteps(zoom,steps) : 1 at:point];
+}
+- (CGFloat)zoomScale { return word ? zoom : 0; }
+- (void)setZoomScale:(CGFloat)value at:(NSPoint)point {
+    CGFloat next = LMZoomTextScale(value);
     if (zoom == next || !word) return;
     if ([reader isHidden]) [self changePane:self];
     LMTextAnchor zoomAnchor = LMTextAnchorAtPoint(text,point);

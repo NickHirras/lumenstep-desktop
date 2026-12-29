@@ -128,6 +128,17 @@
     [self toggleReadingMode:nil];
     [self drainLayout];
     check(fabs([self readingTransitionProgress] - 1.0) < 0.002, @"Focus transition settles to 1.0");
+    CGFloat originalZoom = [articleTextView lumenZoomScale];
+    NSPoint originalOrigin = [articleTextView visibleRect].origin;
+    [articleTextView lumenSetZoom:originalZoom at:NSMakePoint(100,y+30) phase:LMZoomBegin];
+    [articleTextView lumenSetZoom:originalZoom*1.2 at:NSMakePoint(100,y+30) phase:LMZoomChange];
+    check([articleTextView lumenZoomScale] > originalZoom, @"Article gesture changes reading size");
+    [articleTextView lumenSetZoom:0 at:NSMakePoint(100,y+30) phase:LMZoomCancel];
+    check(fabs([articleTextView lumenZoomScale]-originalZoom)<.001 && [articleTextView selectedRange].location==442 &&
+          fabs(NSMinY([articleTextView visibleRect])-originalOrigin.y)<2,
+          @"Cancelled article zoom restores size, selection and viewport");
+    NSRect oldVisible = [articleTextView visibleRect];
+    LMTextAnchor centerBefore = LMTextAnchorAtPoint(articleTextView, NSMakePoint(NSMidX(oldVisible),NSMidY(oldVisible)));
     [self increaseFontSize:nil];
     [self toggleSerifFont:nil];
     [self setThemeSepia:nil];
@@ -135,8 +146,11 @@
     [window setContentSize:NSMakeSize(980,460)];
     [self toggleSerifFont:nil]; [self resetFontSize:nil]; [self toggleReadingMode:nil];
     [self drainLayout];
-    check(fabs(NSMinY([articleTextView visibleRect])-y)<2 && [articleTextView selectedRange].location==442,
-        @"Focus, narrow reflow and type round trip keep the selection and anchor");
+    NSRect newVisible = [articleTextView visibleRect];
+    LMTextAnchor centerAfter = LMTextAnchorAtPoint(articleTextView, NSMakePoint(NSMidX(newVisible),NSMidY(newVisible)));
+    check([articleTextView selectedRange].location==442 && labs((long)centerBefore.character-(long)centerAfter.character)<10,
+        @"Focus, narrow reflow and type round trip keep the selection and central passage");
+    y = NSMinY([articleTextView visibleRect]);
 
     // A portrait window can still be wide enough to fit three columns.
     [self showDetail:nil];

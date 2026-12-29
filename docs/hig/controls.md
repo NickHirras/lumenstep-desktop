@@ -143,6 +143,14 @@ A **level** is how much of a fixed amount is left: a battery, a plan's allowance
 
 **Rejected** — A different custom toggle for every inspector forces the user to rediscover when a change takes effect. A switch always takes effect immediately.
 
+### Zoom controls
+
+Offer **Zoom In**, **Zoom Out** and **Reset Zoom** for [zoomable content](README.md#zoom-without-losing-the-point). A page or picture can call reset **Actual Size** and also offer **Zoom to Fit**. Distinguish a fitted view from a manually chosen scale even when their percentages happen to match.
+
+Reuse a viewer’s percentage control, type menu, specimen size or status area. Otherwise show a quiet percentage button away from normal size. Give it a stable place beside the content tools, with enough space for changing digits. Pressing it resets zoom. Expose the current value and the reset action to assistive technology. When hiding a focused reset button return focus to the content. At compact widths retain the commands in the menu. Keep feedback local and avoid a stream of spoken values during a pinch.
+
+**Acceptance.** With the keyboard, pointer and touch, enlarge the content, find the new size, reset it and continue reading at the same passage. Repeat with large text in a narrow window and with reduced motion. A percentage change never covers a neighbor or moves focus into a toolbar.
+
 ## Visual interface editing
 
 When dragging a new control from the Library, preview its actual frame, dimensions, aligned edges or centers and spacing. A warning names an overlap and leaves placement under the designer’s control. Shift suppresses snapping. Escape abandons the drag. Preserve the frames of existing objects. Provide a keyboard path through Library search, selection and insertion. If no space is free, keep the design unchanged and explain how to place the control.

@@ -216,6 +216,7 @@
     [self cancelCopy];
     [self refreshProgressIndicator];
     [self storeTab];
+    pinchDocument = nil;
     activeTab = tab;
     [document release];
     document = [tab->doc retain];

@@ -173,6 +173,10 @@
         [item setState:(i == (NSInteger)cur) ? NSOnState : NSOffState];
     }
     if (![self inRecents]) [menu addItem:[NSMenuItem separatorItem]];
+    if (cur == ViewGrid) {
+        [self addZoomCommandsToMenu:menu];
+        [menu addItem:[NSMenuItem separatorItem]];
+    }
     [[menu addItemWithTitle:@"Refresh" action:@selector(reloadFolder:) keyEquivalent:@"r"] setTarget:self];
     BOOL inspOpen = [self docksInspector] ? inspectorVisible : compactInspector;
     [[menu addItemWithTitle:inspOpen ? @"Hide Inspector" : @"Show Inspector" action:@selector(toggleInspector:) keyEquivalent:@"i"] setTarget:self];

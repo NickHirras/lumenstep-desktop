@@ -1148,6 +1148,9 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
     BOOL springHeld;
 
     NSString *statusMessage;
+    FilesTab *gridGestureTab;
+    NSString *gridGesturePath, *gridGestureKey;
+    CGFloat gridGestureOffset, gridGestureFraction;
     NSTimer *statusTimer;
     NSOperationQueue *directoryReads;
 
@@ -1194,6 +1197,7 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
 - (BOOL)inRecents;
 - (void)reloadFolder:(id)sender;
 - (LMCollectionLayout)collectionLayout;
+- (void)addZoomCommandsToMenu:(NSMenu *)menu;
 - (void)startBatch:(NSArray *)itemsToRun name:(NSString *)name history:(NSInteger)direction;
 - (void)openNewTabAtPath:(NSString *)path;
 - (void)selectTabAtIndex:(NSUInteger)index;
@@ -1836,9 +1840,25 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     return NSWidth([self bounds]) - [self navigationWidth] - ([self docksInspector] ? [self inspectorWidth] : 0);
 }
 
+- (CGFloat)gridIconSize
+{
+    FilesTab *tab = [self activeTab];
+    return 56 * (tab ? tab->gridZoom : 1);
+}
+
 - (NSUInteger)columnsForWidth:(CGFloat)availWidth
 {
-    return MAX(2, (NSUInteger)((availWidth - 24) / 120));
+    return MAX(1, floor(MAX(0, availWidth - 24) / (64 + [self gridIconSize])));
+}
+
+- (CGFloat)gridRowStep
+{
+    return 68 + [self gridIconSize];
+}
+
+- (CGFloat)gridContentHeightForColumns:(NSUInteger)cols
+{
+    return [items count] ? (([items count] + cols - 1) / cols) * [self gridRowStep] + 19 : 0;
 }
 
 - (BOOL)showsContentScroller
@@ -1850,7 +1870,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     CGFloat availH = NSHeight([self bounds]) - [self contentTop] - Footer;
     if (availH <= 1) return NO;
     CGFloat content = (tab->viewMode == ViewGrid)
-        ? (([items count] + [self columnsForWidth:bw] - 1) / [self columnsForWidth:bw]) * 124 + 19
+        ? [self gridContentHeightForColumns:[self columnsForWidth:bw]]
         : ([items count] ? [items count] * 43 + 41 + ([self inRecents] ? [recentGroups count]*LMSizeTarget : 0) : 0);
     return content > availH + 0.5;
 }
@@ -2501,6 +2521,9 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 - (void)dealloc
 {
     [self teardownDirectoryWatches];
+    [gridGestureTab release];
+    [gridGesturePath release];
+    [gridGestureKey release];
     [watchedPathsByWD release];
     [watchDescriptorsByPath release];
     [inspectorMotion stop]; [inspectorMotion setLayoutDelegate:nil]; [inspectorMotion release];
@@ -4936,7 +4959,7 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
 
     // Limit layout work to the viewport, including partially visible rows.
     NSUInteger across = gridView ? [self columns] : 1;
-    CGFloat step = gridView ? 124 : 43;
+    CGFloat step = gridView ? [self gridRowStep] : 43;
     CGFloat startY = contentTop + (gridView ? 15 : 37) - (tab ? tab->scrollOffset : 0);
     NSUInteger first = (NSUInteger)MAX(0, floor((top - startY) / step)) * across;
     NSUInteger end = (NSUInteger)MAX(0, ceil((height - Footer - startY) / step)) * across;
@@ -4990,9 +5013,11 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
         if ([self inRecents]) {
             [self drawRecentFields:node row:r ink:LMRawColor(labelHex) detail:LMRawColor(subHex) active:active];
         } else if (gridView) {
-            nodeIcon(node, NSMidX(r) - 28, NSMinY(r) + 11, 56);
-            if (!isRenaming) tileLabel(displayNodeName(node), r, 77, 12, active, LMRawColor(labelHex));
-            tileLabel(isCut ? @"Pending move" : kind(node), r, 94, 10.5, NO, LMRawColor(subHex));
+            CGFloat imageHeight = [self gridIconSize];
+            CGFloat icon = MIN(imageHeight, MAX(0, NSWidth(r) - 16));
+            nodeIcon(node, NSMidX(r) - icon / 2, NSMinY(r) + 11 + (imageHeight - icon) / 2, icon);
+            if (!isRenaming) tileLabel(displayNodeName(node), r, imageHeight + 21, 12, active, LMRawColor(labelHex));
+            tileLabel(isCut ? @"Pending move" : kind(node), r, imageHeight + 38, 10.5, NO, LMRawColor(subHex));
         } else {
             nodeIcon(node, startX + 23, NSMinY(r) + 7, 27);
             if (!isRenaming) {
@@ -5379,6 +5404,10 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
     }
 
     BOOL boldStatus = (hint != nil) || hasLiveJob || ([statusMessage length] > 0);
+    CGFloat zoom = [self lumenZoomScale];
+    if (zoom > 0 && zoom != 1 && !hint && !hasLiveJob && !connecting && ![statusMessage length] &&
+        !failedPath && !openingShown && !waitingShown && folderPhase == LMWaitReady)
+        rightText = [NSString stringWithFormat:@"%@  ·  %@", LMZoomLabel(zoom), rightText];
     CGFloat rightW = ceil([rightText sizeWithAttributes:
         [NSDictionary dictionaryWithObject:LMFont(11, boldStatus) forKey:NSFontAttributeName]].width) + 6;
     CGFloat trailControlsW = hasLiveJob
@@ -6813,7 +6842,7 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
     CGFloat paneTop = [self contentTop] + (gridView ? 1 : 34);
     CGFloat paneH = MAX(1, NSHeight([self bounds]) - paneTop - Footer);
     CGFloat limit = [self scrollLimit];
-    tab->scrollOffset = LMApplyScrollerAction(sender, tab->scrollOffset, limit, paneH, gridView ? 124.0 : 43.0);
+    tab->scrollOffset = LMApplyScrollerAction(sender, tab->scrollOffset, limit, paneH, gridView ? [self gridRowStep] : 43);
     if (getenv("LUMEN_FILES_TEST")) {
         NSLog(@"FilesScroll: content=%.0f/%.0f", tab->scrollOffset, limit);
     }
@@ -6857,6 +6886,7 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
 - (void)scrollWheel:(NSEvent *)event
 {
     if (LMWindowHasActiveSheet([self window])) return;
+    if (LMRouteZoomWheel([self window], event)) return;
     NSPoint location = [self convertPoint:[event locationInWindow] fromView:nil];
     NSRect inspOverlay = [self overlayInspectorRect];
     if (!NSIsEmptyRect(inspOverlay) && NSPointInRect(location, inspOverlay)) return;
@@ -6934,9 +6964,8 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
     FilesTab *tab = [self activeTab];
     if (!tab || tab->viewMode == ViewColumns) return 0;
     BOOL gridView = (tab->viewMode == ViewGrid);
-    NSUInteger cols = [self columns];
     CGFloat content = gridView
-        ? (([items count] + cols - 1) / cols) * 124 + 19
+        ? [self gridContentHeightForColumns:[self columns]]
         : ([items count] ? [items count] * 43 + 41 + ([self inRecents] ? [recentGroups count]*LMSizeTarget : 0) : 0);
     return MAX(0, content - NSHeight([self bounds]) + [self contentTop] + Footer);
 }
@@ -7607,7 +7636,7 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
     [self scrollSelectionIntoView:idx];
     NSRect r = [self itemRect:idx];
     if (vm == ViewGrid) {
-        return NSMakeRect(NSMinX(r) + 4, NSMinY(r) + 73, MAX(80, NSWidth(r) - 8), 24);
+        return NSMakeRect(NSMinX(r) + 4, NSMinY(r) + [self gridIconSize] + 17, MAX(0, NSWidth(r) - 8), 24);
     }
     [self layoutList];
     CGFloat kindX = startX + [listColumns pinnedWidth];
@@ -8122,6 +8151,9 @@ static NSAttributedString *filesPaperRecolorAttributed(NSAttributedString *input
 {
     SEL action = [item action];
     if (LMWindowHasActiveSheet([self window])) return NO;
+    if (sel_isEqual(action, @selector(zoomIn:)) || sel_isEqual(action, @selector(zoomOut:)) ||
+        sel_isEqual(action, @selector(resetZoom:)) || sel_isEqual(action, @selector(fitPreview:)))
+        return [self validateZoomItem:item];
     if (sel_isEqual(action,@selector(undoFiles:)) || sel_isEqual(action,@selector(redoFiles:))) {
         BOOL redo = sel_isEqual(action,@selector(redoFiles:));
         NSArray *batch = [(redo ? redoBatches : undoBatches) lastObject];
@@ -8382,6 +8414,8 @@ static NSAttributedString *filesPaperRecolorAttributed(NSAttributedString *input
             [[menu addItemWithTitle:@"As List" action:@selector(setLayout:) keyEquivalent:@"1"] setTag:0];
             [[menu addItemWithTitle:@"As Grid" action:@selector(setLayout:) keyEquivalent:@"2"] setTag:1];
             [[menu addItemWithTitle:@"As Columns" action:@selector(setLayout:) keyEquivalent:@"3"] setTag:2];
+            [self addZoomCommandsToMenu:menu];
+            [menu addItemWithTitle:@"Zoom to Fit" action:@selector(fitPreview:) keyEquivalent:@"9"];
             [menu addItemWithTitle:@"Toggle Sidebar" action:@selector(toggleSidebar:) keyEquivalent:@"b"];
             [menu addItemWithTitle:@"Reset Sidebar" action:@selector(resetSidebar:) keyEquivalent:@""];
             [menu addItemWithTitle:@"Hide Inspector" action:@selector(toggleInspector:) keyEquivalent:@"i"];
@@ -8477,6 +8511,11 @@ static NSAttributedString *filesPaperRecolorAttributed(NSAttributedString *input
         return YES;
     }
     if (review) return [review performKeyEquivalent:event];
+    NSInteger zoomKey = LMZoomKey(event);
+    if (!editingText && zoomKey >= -1 && zoomKey <= 1 && [self lumenZoomScale] > 0) {
+        [self zoomBy:zoomKey];
+        return YES;
+    }
     if ([chars length] == 1 && [chars characterAtIndex:0] == NSF6FunctionKey) {
         return [self cycleFocusRegionBackward:shifted];
     }
@@ -8649,7 +8688,7 @@ static NSAttributedString *filesPaperRecolorAttributed(NSAttributedString *input
             [self setColumnOffset:next forPath:path];
         } else if (tab) {
             CGFloat paneTop = [self contentTop] + (vm == ViewGrid ? 1 : 34);
-            CGFloat page = MAX(vm == ViewGrid ? 124.0 : 43.0, MAX(0, NSHeight([self bounds]) - paneTop - Footer) * 0.9);
+            CGFloat page = MAX(vm == ViewGrid ? [self gridRowStep] : 43, MAX(0, NSHeight([self bounds]) - paneTop - Footer) * 0.9);
             tab->scrollOffset = MAX(0, MIN([self scrollLimit], tab->scrollOffset + dir * page));
         }
         [self collectionChanged];

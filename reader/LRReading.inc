@@ -314,9 +314,27 @@
     [self restyleReader];
     if ([self isTypePopoverOpen]) [typePopover syncWithController];
 }
-- (void)increaseFontSize:(id)sender { readerFontSize = MIN(32,readerFontSize+1); [self styleChanged]; }
-- (void)decreaseFontSize:(id)sender { readerFontSize = MAX(12,readerFontSize-1); [self styleChanged]; }
-- (void)resetFontSize:(id)sender { readerFontSize = LMTypeBodySize; [self styleChanged]; }
+- (CGFloat)readerZoomScale { return [self selectedArticle] ? readerFontSize / LMTypeBodySize : 0; }
+- (void)setReaderZoomScale:(CGFloat)value keeping:(LMTextAnchor)saved persist:(BOOL)persist {
+    if (!isfinite(value)) return;
+    CGFloat size = LMZoomTextScale(value) * LMTypeBodySize;
+    if (persist) [[NSUserDefaults standardUserDefaults] setFloat:size forKey:@"ReaderSize"];
+    if (fabs(size - readerFontSize) < .001) return;
+    readerFontSize = size;
+    [self restyleReader];
+    if ([self isTypePopoverOpen]) [typePopover syncWithController];
+    anchor = saved;
+    LMTextRestore(articleTextView, &anchor);
+}
+- (void)changeReaderZoom:(CGFloat)value {
+    NSRect r = [articleTextView visibleRect];
+    LMTextAnchor saved = LMTextAnchorAtPoint(articleTextView, NSMakePoint(NSMidX(r),NSMidY(r)));
+    [self setReaderZoomScale:value keeping:saved persist:YES];
+    LMAnnounce(articleTextView, LMZoomLabel(readerFontSize / LMTypeBodySize));
+}
+- (void)increaseFontSize:(id)sender { [self changeReaderZoom:LMZoomBySteps(readerFontSize / LMTypeBodySize,1)]; }
+- (void)decreaseFontSize:(id)sender { [self changeReaderZoom:LMZoomBySteps(readerFontSize / LMTypeBodySize,-1)]; }
+- (void)resetFontSize:(id)sender { [self changeReaderZoom:1]; }
 - (void)toggleSerifFont:(id)sender { readerUseSerif = !readerUseSerif; [self styleChanged]; }
 - (void)cycleReaderTheme:(id)sender { readerTheme = (readerTheme+1)%4; [self styleChanged]; }
 - (void)setThemeAuto:(id)sender  { (void)sender; readerTheme = LRThemeAuto;  [self styleChanged]; }

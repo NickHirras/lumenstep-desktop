@@ -83,6 +83,9 @@ static inline NSArray *LNInkLayers(NSDictionary *stroke, CGFloat width) {
     CGFloat zoom, inkWidth;
     NSPoint origin, savedOrigin;
     CGFloat savedZoom;
+    CGFloat pinchZoom, pinchFloor;
+    NSPoint pinchOrigin, pinchTarget;
+    BOOL pinching, pinchFitting, pinchReviewing;
     NSUInteger minimumPages, occupiedPages, fittedPage;
     BOOL savedFitting, reviewingBounds, newDraft;
     BOOL fitting, fingerDrawing, penNear, penDown, penSelect, penErase, fingerGesture;

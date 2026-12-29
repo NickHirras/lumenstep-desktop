@@ -9,6 +9,7 @@
 #import "../LTSessionStore.h"
 #import "../LTWorkspace.h"
 #import "../../kit/LumenForm.h"
+#import "../../kit/LumenScroll.h"
 #import "../../kit/LumenBar.h"
 #import "../../kit/LumenTabStrip.h"
 #import "../../kit/LumenLifetime.h"
@@ -277,6 +278,17 @@ int main(void) {
     [zoomTool accessibilityPerformPress];
     LT_ASSERT([zoomTool isHidden] && fabs([ctrl fontSize] - LTBaseSize()) < 0.01,
               "Pressing Reset Zoom restores base font size and hides pill");
+    LTTerminalView *zoomPane = [ctrl activeTerminalView];
+    [zoomPane lumenSetZoom:1 at:NSZeroPoint phase:LMZoomBegin];
+    [zoomPane lumenSetZoom:1.5 at:NSZeroPoint phase:LMZoomChange];
+    LT_ASSERT(fabs([ctrl fontSize] - MIN(28.0, LTBaseSize() * 1.5)) < 0.01,
+              "A pane gesture changes the window font size");
+    [zoomPane lumenSetZoom:1.5 at:NSZeroPoint phase:LMZoomCancel];
+    LT_ASSERT(fabs([ctrl fontSize] - LTBaseSize()) < 0.01,
+              "Cancelling a pane gesture restores its starting size");
+    [zoomPane lumenSetZoom:100 at:NSZeroPoint phase:LMZoomStep];
+    LT_ASSERT(fabs([ctrl fontSize] - 28.0) < 0.01, "Gesture zoom respects the font limit");
+    [ctrl zoomReset:nil];
     NSMenu *moreMenu = [(id)tabStrip buildMoreMenu];
     LT_ASSERT([moreMenu indexOfItemWithTitle:@"Split Right"] >= 0 &&
               [moreMenu indexOfItemWithTitle:@"Split Below"] >= 0 &&

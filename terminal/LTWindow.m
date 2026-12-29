@@ -7,11 +7,11 @@
 static NSString *ltWindowTitle(void) { return @"Lumen Terminal"; }
 
 #import "../kit/LumenForm.h"
+#import "../kit/LumenScroll.h"
 #import "LTFontSettings.h"
 #import "LTBar.inc"
 static const CGFloat kMinFontSize = 9.0;
 static const CGFloat kMaxFontSize = 28.0;
-static const CGFloat kFontStep = 1.0;
 
 static BOOL ltTestLogging(void) {
     return getenv("LUMEN_TERMINAL_TEST") != NULL;
@@ -355,6 +355,7 @@ static NSView *ltBuildPaneTree(NSArray *panes, NSRange range, NSDictionary *tree
 @interface LTWindowController (LTResizeLayout)
 - (void)layoutViewsFromResize:(BOOL)resizing;
 - (void)noteWindowClosing;
+- (void)applyFontSize:(CGFloat)size;
 @end
 
 @implementation LTSurfaceView
@@ -409,6 +410,10 @@ static NSView *ltBuildPaneTree(NSArray *panes, NSRange range, NSDictionary *tree
 
 - (void)setLTController:(LTWindowController *)controller {
     ltController = controller;
+}
+
+- (void)terminalSetZoom:(CGFloat)scale {
+    [ltController applyFontSize:scale * LTBaseSize()];
 }
 
 - (NSString *)paneDescription:(NSView *)view {
@@ -1651,11 +1656,11 @@ static NSView *ltFirstOverlayIn(NSView *parent) {
 }
 
 - (void)zoomIn:(id)sender {
-    [self applyFontSize:fontSize + kFontStep];
+    [self applyFontSize:LMZoomBySteps(fontSize,1)];
 }
 
 - (void)zoomOut:(id)sender {
-    [self applyFontSize:fontSize - kFontStep];
+    [self applyFontSize:LMZoomBySteps(fontSize,-1)];
 }
 
 - (void)zoomReset:(id)sender {

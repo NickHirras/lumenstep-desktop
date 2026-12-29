@@ -26,6 +26,7 @@ static NSString *const samples[] = {
     @"Typography is what language looks like — clear forms, balanced rhythm, quiet legibility.",
     @"const char *msg = \"LumenStep 0.32 -> Wayland [OK] != 0\";"
 };
+static const int DefaultSpecimenSize = 32;
 
 static void lfDrawStar(NSRect slot, BOOL filled, LMPalette palette, unsigned surfaceHex,
                        unsigned strokeHex, CGFloat scaleFactor) {
@@ -78,6 +79,8 @@ static void lfDrawStar(NSRect slot, BOOL filled, LMPalette palette, unsigned sur
 - (void)updateStage;
 - (NSString *)showFamily:(NSString *)name;
 - (void)syncStageMotion;
+- (CGFloat)specimenZoom;
+- (void)zoomSpecimen:(CGFloat)value at:(NSPoint)point phase:(NSInteger)phase;
 @end
 
 @interface LFWindow : LMUtilityWindow
@@ -122,6 +125,18 @@ static void lfDrawStar(NSRect slot, BOOL filled, LMPalette palette, unsigned sur
 - (void)drawRect:(NSRect)dirty {
     [super drawRect:dirty];
     [owner syncStageMotion];
+}
+@end
+
+@interface LFSpecimen : NSTextView {
+@public
+    LFFontsController *owner;
+}
+@end
+@implementation LFSpecimen
+- (CGFloat)lumenZoomScale { return [owner specimenZoom]; }
+- (void)lumenSetZoom:(CGFloat)value at:(NSPoint)point phase:(NSInteger)phase {
+    [owner zoomSpecimen:value at:point phase:phase];
 }
 @end
 
@@ -700,6 +715,7 @@ static int specimenSize(id value) {
     if ([LMPrintSheet activeIn:window]) return NO;
     SEL action = [item action];
     if (sel_isEqual(action,@selector(printSpecimen:))) return face != nil;
+    if (sel_isEqual(action,@selector(zoom:))) return [self specimenZoom]>0;
     if (sel_isEqual(action,@selector(trash:))) return !job && !retryDirectory && [face isUserInstalled];
     if (sel_isEqual(action,@selector(refresh:))) return !job;
     if (sel_isEqual(action,@selector(openInstallPanel:))) return !job && !retryDirectory;
@@ -803,9 +819,19 @@ static int specimenSize(id value) {
     [preset setOutlined:YES];
     sample = [self field:@"Sample text" in:stage];
     [sample setStringValue:cleanLine(launchArgument(@"-SampleText"),160) ?: samples[0]];
+    LFSpecimen *preview = [[[LFSpecimen alloc] initWithFrame:NSZeroRect] autorelease];
+    preview->owner = self;
+    specimen = preview;
+    [specimen setEditable:NO]; [specimen setSelectable:NO];
+    [specimen setDrawsBackground:NO]; [specimen setTextContainerInset:NSZeroSize];
+    [[specimen textContainer] setLineFragmentPadding:0];
+    [[specimen textContainer] setWidthTracksTextView:NO];
+    [[specimen textContainer] setHeightTracksTextView:NO];
+    [stage addSubview:specimen];
     slider = [[[LMValueSlider alloc] initWithFrame:NSMakeRect(0,0,200,32)] autorelease];
     [slider setMinValue:12]; [slider setMaxValue:68]; [slider setContinuous:YES];
-    [slider setIntValue:specimenSize(launchArgument(@"-SpecimenSize")) ?: 32];
+    [slider setIntValue:specimenSize(launchArgument(@"-SpecimenSize")) ?: DefaultSpecimenSize];
+    specimenZoom = (CGFloat)[slider intValue]/DefaultSpecimenSize;
     [slider setTarget:self]; [slider setAction:@selector(sizeChanged:)];
     [slider setToolTip:@"Sample size in points"]; [stage addSubview:slider];
     size = [self field:@"Size in points, 12 to 68" in:stage]; [size setIntValue:[slider intValue]];
@@ -1143,7 +1169,10 @@ static int specimenSize(id value) {
         [sample setStringValue:text];
         [[sample currentEditor] setString:text];
     }
-    if (points) { [slider setIntValue:points]; [size setIntValue:points]; }
+    if (points) {
+        [slider setIntValue:points]; [size setIntValue:points];
+        specimenZoom = (CGFloat)points/DefaultSpecimenSize;
+    }
     if (catalog) [self switchToMode:LFViewSpecimen animated:NO focusSegments:NO];
     [self updateStage];
     [self showWindow:nil];
@@ -1249,11 +1278,51 @@ static int specimenSize(id value) {
 - (void)selectMode:(id)sender {
     [self switchToMode:(LFPreviewMode)[sender tag] animated:YES focusSegments:YES];
 }
-- (void)zoom:(id)sender {
-    int oldVal = [slider intValue];
-    [slider setIntValue:[sender tag] ? oldVal + (int)[sender tag] : 32];
-    if ([slider intValue] != oldVal) LMValueChanged(&stageArrival, stage);
-    [self sizeChanged:slider];
+- (CGFloat)specimenZoom {
+    return mode==LFViewSpecimen && face && ![specimen isHiddenOrHasHiddenAncestor] ? specimenZoom : 0;
+}
+- (void)stepSpecimen:(NSInteger)points {
+    if (![self specimenZoom]) return;
+    NSRect visible=[specimen visibleRect];
+    CGFloat next=points ? (CGFloat)([slider intValue]+points)/DefaultSpecimenSize : 1;
+    [self zoomSpecimen:next at:NSMakePoint(NSMidX(visible),NSMidY(visible)) phase:LMZoomStep];
+}
+- (void)zoom:(id)sender { [self stepSpecimen:[sender tag]]; }
+
+- (CGFloat)specimenLineAtCharacter:(NSUInteger)character {
+    NSLayoutManager *layout = [specimen layoutManager];
+    NSTextContainer *container = [specimen textContainer];
+    NSUInteger index=MIN(character,[[specimen string] length]);
+    return [layout insertionPointRectForCharacterIndex:index inTextContainer:container].origin.y
+        + [specimen textContainerOrigin].y + NSMinY([specimen frame]);
+}
+- (void)zoomSpecimen:(CGFloat)value at:(NSPoint)point phase:(NSInteger)phase {
+    if (![self specimenZoom]) { gestureZoom=0; return; }
+    NSClipView *clip = [stageScroll contentView];
+    if (phase==LMZoomBegin || phase==LMZoomStep) {
+        specimenOrigin=[stage convertPoint:[clip bounds].origin fromView:clip];
+        specimenAnchor=LMTextAnchorAtPoint(specimen,point);
+        specimenAnchor.offset=[self specimenLineAtCharacter:specimenAnchor.character]-specimenOrigin.y;
+        if (phase==LMZoomBegin) { gestureZoom=specimenZoom; return; }
+    }
+    if (phase==LMZoomEnd) { gestureZoom=0; return; }
+    if ((phase==LMZoomChange || phase==LMZoomCancel) && !gestureZoom) return;
+    CGFloat next=phase==LMZoomCancel ? gestureZoom : value;
+    if (!isfinite(next)) return;
+    // Sample measurements use whole points. Keep the fractional request so
+    // successive small scroll deltas still add up to a visible change.
+    next=MAX([slider minValue]/DefaultSpecimenSize,MIN([slider maxValue]/DefaultSpecimenSize,next));
+    int points=lround(next*DefaultSpecimenSize);
+    if (points!=[slider intValue]) {
+        stageArrival=(LMValueMotion){0};
+        [slider setIntValue:points];
+        [self sizeChanged:slider];
+        NSPoint origin=[stage convertPoint:[clip bounds].origin fromView:clip];
+        origin.y=[self specimenLineAtCharacter:specimenAnchor.character]-specimenAnchor.offset;
+        [stage scrollPoint:origin];
+    }
+    specimenZoom=next;
+    if (phase==LMZoomCancel) { [stage scrollPoint:specimenOrigin]; gestureZoom=0; }
 }
 - (void)sizeChanged:(id)sender {
     if (sender==size) {
@@ -1271,6 +1340,7 @@ static int specimenSize(id value) {
     }
     if ([[status stringValue] hasPrefix:@"Enter a whole"]) [self message:@"" error:NO];
     [slider setIntValue:lround([slider doubleValue])];
+    specimenZoom = (CGFloat)[slider intValue]/DefaultSpecimenSize;
     [size setIntValue:[slider intValue]]; [self updateStage];
 }
 - (void)controlTextDidBeginEditing:(NSNotification *)note {
@@ -1411,11 +1481,10 @@ static int specimenSize(id value) {
             [self switchToMode:(LFPreviewMode)(c-'1') animated:YES focusSegments:YES];
             return YES;
         }
-        if (c=='=' || c=='+' || c=='-' || c=='0') {
-            int oldVal = [slider intValue];
-            [slider setIntValue:c=='0' ? 32 : oldVal+(c=='-' ? -4 : 4)];
-            if ([slider intValue] != oldVal) LMValueChanged(&stageArrival, stage);
-            [self sizeChanged:slider]; return YES;
+        NSInteger steps=LMZoomKey(event);
+        if (steps>=-1 && steps<=1 && [self specimenZoom]) {
+            [self stepSpecimen:steps*4];
+            return YES;
         }
         if (c=='c' && focus==grid && [copyGlyph isEnabled]) { [self copy:copyGlyph]; return YES; }
         return NO;
@@ -1679,17 +1748,18 @@ static int specimenSize(id value) {
         y=[self line:[NSString stringWithFormat:@"%@  ·  Entire file",[[face filePath] lastPathComponent]]
             font:LMFont(LMTypeCaptionSize*scale,NO) color:p.mutedStrong at:NSMakeRect(x+lead,y,ctrlW-lead,target) wrap:YES slot:&usedLines]+gap;
     }
-    BOOL specimen = mode==LFViewSpecimen, editable = specimen || mode==LFViewWaterfall, repertoire = mode==LFViewRepertoire;
+    BOOL sampleMode = mode==LFViewSpecimen, editable = sampleMode || mode==LFViewWaterfall, repertoire = mode==LFViewRepertoire;
     CGFloat presetW = MIN(ctrlW*.44,100*scale);
     put(sample,editable ? NSMakeRect(x,y,ctrlW-presetW-gap,target) : NSZeroRect);
     put(preset,editable ? NSMakeRect(x+ctrlW-presetW,y,presetW,target) : NSZeroRect);
     [preset configure:@"Text presets" label:tiny ? @"Text" : @"Presets" selected:NO palette:p];
     if (editable) y+=target+gap;
     CGFloat sizeW = 54*scale, unitW = 24*scale;
-    put(slider,specimen ? NSMakeRect(x,y,ctrlW-sizeW-unitW-2*gap,target) : NSZeroRect);
-    put(size,specimen ? NSMakeRect(x+ctrlW-sizeW-unitW-gap,y,sizeW,target) : NSZeroRect);
-    put(unit,specimen ? NSMakeRect(x+ctrlW-unitW,y+gap,unitW,target) : NSZeroRect);
-    if (specimen) y+=target+gap;
+    put(slider,sampleMode ? NSMakeRect(x,y,ctrlW-sizeW-unitW-2*gap,target) : NSZeroRect);
+    put(size,sampleMode ? NSMakeRect(x+ctrlW-sizeW-unitW-gap,y,sizeW,target) : NSZeroRect);
+    put(unit,sampleMode ? NSMakeRect(x+ctrlW-unitW,y+gap,unitW,target) : NSZeroRect);
+    if (sampleMode) y+=target+gap;
+    [specimen setHidden:!sampleMode];
     y+=gap;
     put(glyph,repertoire ? NSMakeRect(x,y,LMSpace10,LMTypeDisplayHeight+gap) : NSZeroRect);
     put(inspect,repertoire ? NSMakeRect(x+LMSpace10,y+LMSpace6,ctrlW-LMSpace10-62*scale,target) : NSZeroRect);
@@ -1698,8 +1768,21 @@ static int specimenSize(id value) {
     NSFont *small = LMFont(LMTypeCaptionSize*scale,YES);
     NSString *text = [[sample stringValue] length] ? [sample stringValue] : samples[0];
     if (editable) {
-        if (specimen) {
-            y = [self line:text font:[face appKitFontOfSize:[slider intValue]] color:p.ink at:NSMakeRect(x,y,w,0) wrap:YES slot:&usedLines]+LMSpace5;
+        if (sampleMode) {
+            if (![[specimen string] isEqual:text]) [specimen setString:text];
+            NSFont *font=[face appKitFontOfSize:[slider intValue]];
+            if (![[specimen font] isEqual:font]) [specimen setFont:font];
+            NSColor *ink=LMRawColor(p.ink);
+            if (![[specimen textColor] isEqual:ink]) [specimen setTextColor:ink];
+            NSTextAlignment alignment=rtl ? NSRightTextAlignment : NSLeftTextAlignment;
+            if ([specimen alignment]!=alignment) [specimen setAlignment:alignment];
+            NSTextContainer *container=[specimen textContainer];
+            [container setContainerSize:NSMakeSize(w,100000)];
+            NSLayoutManager *layout=[specimen layoutManager];
+            [layout ensureLayoutForTextContainer:container];
+            CGFloat height=ceil(NSHeight([layout usedRectForTextContainer:container]))+LMSpace1;
+            put(specimen,NSMakeRect(x,y,w,height));
+            y+=height+LMSpace5;
             CGFloat offset = w >= 560 ? 164 : 0;
             if (offset) {
                 [self line:@"Ag" font:[face appKitFontOfSize:96] color:p.accentText
@@ -1713,7 +1796,7 @@ static int specimenSize(id value) {
             y = [self line:@"Sizes" font:small color:p.accentText at:NSMakeRect(x,y,w,0) wrap:NO slot:&usedLines]+gap;
         }
         int points[] = {24,16,12,11,13,16,20,26,34,44,56};
-        for (int i=specimen ? 0 : 3;i<(specimen ? 3 : 11);i++) {
+        for (int i=sampleMode ? 0 : 3;i<(sampleMode ? 3 : 11);i++) {
             CGFloat lead = 58*scale, lineH = MAX(LMTypeLabelHeight*scale,ceil(points[i]*1.35));
             [self line:[NSString stringWithFormat:@"%d pt",points[i]] font:small color:p.mutedStrong
                 at:NSMakeRect(x,y+MAX(0,(lineH-LMTypeLabelHeight*scale)/2),lead,0) wrap:NO slot:&usedLines];

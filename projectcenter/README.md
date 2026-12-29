@@ -28,13 +28,15 @@ edits and highlights files, and runs `make`, the product and `gdb`.
 | Ctrl+. | Stop | Ctrl+/ | Toggle comment |
 | Ctrl+Shift+K | Clean | Ctrl+L | Go to line |
 | Ctrl+N | New file | Ctrl+E | Switch header and source |
-| Ctrl+Shift+N | New project | Ctrl+0, Ctrl+J | Sidebar, lower panel |
+| Ctrl+Shift+N | New project | Ctrl+0, Ctrl+J | Reset editor zoom or toggle sidebar, lower panel |
 | Ctrl+S, Ctrl+Shift+S | Save, save all | Ctrl+1 to Ctrl+4 | Lower panel tabs |
 | Ctrl+[ and Ctrl+] | Previous and next tab | Ctrl+I | Project settings |
 | Ctrl+W | Close the current tab or window | Ctrl+Shift+W | Close the current window |
 | Ctrl+Q | Quit ProjectCenter | Ctrl+Shift+D | Design in Interface Builder |
 
-Drag the navigator divider to change its width, drag toward the edge to fold it, or pull the edge handle to reopen it. The toolbar button and **Ctrl+0** also toggle the navigator. **Ctrl+P** brings it back and focuses Filter files. In a narrow or portrait window the editor takes priority. You can still open the navigator temporarily without changing the layout that returns when you widen the window. Choose **View → Reset Sidebar** to restore the default layout.
+Drag the navigator divider to change its width, drag toward the edge to fold it, or pull the edge handle to reopen it. The toolbar button toggles the navigator. **Ctrl+0** also toggles it when focus is outside the source editor. **Ctrl+P** brings it back and focuses Filter files. In a narrow or portrait window the editor takes priority. You can still open the navigator temporarily without changing the layout that returns when you widen the window. Choose **View → Reset Sidebar** to restore the default layout.
+
+Pinch or hold **Ctrl** while scrolling over source text to zoom around the line under the pointer. With source text focused, use **Ctrl++** or **Ctrl+=** to zoom in, **Ctrl+-** to zoom out and **Ctrl+0** to return to actual size. You can also choose **Zoom In**, **Zoom Out** or **Actual Size** from **View**. Each open editor tab keeps its own zoom from 50% to 400%. The editor status row shows the percentage when it differs from 100%.
 
 ## Create an app
 

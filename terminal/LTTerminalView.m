@@ -15,6 +15,7 @@
 @interface NSWindow (LTScrolling)
 - (void)trackTerminal:(NSView *)view at:(NSPoint)point;
 - (NSString *)paneDescription:(NSView *)view;
+- (void)terminalSetZoom:(CGFloat)scale;
 @end
 
 @interface NSView (LTPaneFocusNotify)
@@ -464,6 +465,19 @@ static BOOL lt_is_word_codepoint(uint32_t cp) {
 @end
 
 @implementation LTTerminalView
+
+- (CGFloat)lumenZoomScale {
+    return [[self window] respondsToSelector:@selector(terminalSetZoom:)] ? fontSize / LTBaseSize() : 0;
+}
+
+- (void)lumenSetZoom:(CGFloat)scale at:(NSPoint)point phase:(NSInteger)phase {
+    (void)point;
+    if (phase == LMZoomBegin) { zoomStart = [self lumenZoomScale]; return; }
+    if (phase == LMZoomEnd) return;
+    if (phase == LMZoomCancel) scale = zoomStart;
+    if (isfinite(scale) && scale > 0)
+        [(id)[self window] terminalSetZoom:scale];
+}
 
 - (id)initWithFrame:(NSRect)frame {
     self = [super initWithFrame:frame];

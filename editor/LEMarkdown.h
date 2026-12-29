@@ -15,7 +15,7 @@ BOOL LELooksLikeMarkdown(NSString *text);
     NSMutableArray *checkboxes;
     LMPalette palette;
 }
-- (id)initWithPage:(NSString *)page zoom:(NSInteger)zoom palette:(LMPalette)colors;
+- (id)initWithPage:(NSString *)page zoom:(CGFloat)zoom palette:(LMPalette)colors;
 - (NSAttributedString *)display;
 - (NSRange)displayRange:(NSRange)range;
 - (NSRange)sourceRange:(NSRange)range;

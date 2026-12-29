@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "LMDocumentView.h"
 #import "../kit/LumenKit.h"
+#import "../kit/LumenScroll.h"
 #include <poppler.h>
 #include <cairo.h>
 #include <math.h>
@@ -9,16 +10,21 @@
 - (void)openDocumentLink:(NSString *)url;
 @end
 
-// Render in strips so a long newsletter never needs a full-height bitmap.
+// Bound tile dimensions even when a magnified newsletter pans on both axes.
 // Poppler's link rectangles use PDF bottom-left coordinates; text selections
 // and drawing both use a top-left origin.
-enum { TileHeight = 384 };
+enum { TileSize = 384 };
+
+@interface LMDocumentView ()
+- (NSRect)linkRect:(NSUInteger)index;
+@end
 
 @implementation LMDocumentView
 - (NSString *)accessibilityLabel { return [self string]; }
 - (id)initWithFrame:(NSRect)frame {
     if (!(self = [super initWithFrame:frame])) return nil;
     tiles = [[NSCache alloc] init];
+    readingScale = 1;
     [tiles setTotalCostLimit:24 * 1024 * 1024];
     [tiles setCountLimit:10];
     return self;
@@ -53,6 +59,7 @@ enum { TileHeight = 384 };
 
 - (void)clearDocument {
     [self discardPage];
+    pinchScale = 0;
     [self setFrameSize:NSMakeSize(NSWidth([self frame]), 1)];
     [[self window] invalidateCursorRectsForView:self];
     [self setNeedsDisplay:YES];
@@ -103,16 +110,21 @@ enum { TileHeight = 384 };
     }
     poppler_page_free_link_mapping(mappings);
     links = [actions copy];
-    [self fitWidth:MAX(1, NSWidth([self frame]))];
+    NSScrollView *scroll = [self enclosingScrollView];
+    [self fitWidth:MAX(1, scroll ? [scroll contentSize].width : NSWidth([self frame]))];
     return YES;
 }
 
 - (void)fitWidth:(CGFloat)width {
     if (!page || !isfinite(width) || width < 1) return;
-    CGFloat w = floor(MIN(width, MIN(900, 1.75 * paper.width)));
+    CGFloat baseline = floor(MIN(width, MIN(900, 1.75 * paper.width)));
+    CGFloat w = MAX(1, round(baseline * readingScale));
     CGFloat scale = w / paper.width;
-    CGFloat offset = floor((width - w) / 2);
-    NSSize size = NSMakeSize(width, ceil(scale * paper.height));
+    CGFloat offset = MAX(0, floor((width - w) / 2));
+    NSSize size = NSMakeSize(MAX(width, w), ceil(scale * paper.height));
+    NSScrollView *scroll = [self enclosingScrollView];
+    BOOL pans = w > width;
+    if ([scroll hasHorizontalScroller] != pans) [scroll setHasHorizontalScroller:pans];
     if (zoom == scale && left == offset && NSEqualSizes([self frame].size, size)) return;
     if (zoom != scale) [tiles removeAllObjects];
     zoom = scale;
@@ -122,12 +134,90 @@ enum { TileHeight = 384 };
     [self setNeedsDisplay:YES];
 }
 
-- (NSImage *)tileAt:(NSInteger)y {
+- (void)setReadingScale:(CGFloat)scale {
+    readingScale = LMZoomTextScale(scale);
+    pinchScale = 0;
+}
+
+- (CGFloat)lumenZoomScale {
+    if (!page || ([controller respondsToSelector:@selector(canZoomMailReader)] &&
+                  ![(id<LMMailReadingZoom>)controller canZoomMailReader])) return 0;
+    return readingScale;
+}
+
+- (NSPoint)keyboardZoomPoint {
+    NSRect visible = [self visibleRect];
+    if (focusedLink < [links count]) {
+        NSRect link = NSIntersectionRect([self linkRect:focusedLink], visible);
+        if (!NSIsEmptyRect(link)) return NSMakePoint(NSMidX(link), NSMidY(link));
+    }
+    return NSMakePoint(NSMidX(visible), NSMidY(visible));
+}
+
+- (void)placePaperPoint:(NSPoint)point atOffset:(NSPoint)offset {
+    NSScrollView *scroll = [self enclosingScrollView];
+    NSClipView *clip = [scroll contentView];
+    NSPoint target = NSMakePoint(left + point.x * zoom - offset.x, point.y * zoom - offset.y);
+    [clip scrollToPoint:[clip constrainScrollPoint:target]];
+    [scroll reflectScrolledClipView:clip];
+}
+
+- (void)lumenPanZoomBy:(NSPoint)translation {
+    if (!pinchScale) return;
+    [self placePaperPoint:pinchPaper atOffset:NSMakePoint(pinchOffset.x + translation.x,
+                                                       pinchOffset.y + translation.y)];
+}
+
+- (void)lumenSetZoom:(CGFloat)scale at:(NSPoint)point phase:(NSInteger)phase {
+    NSScrollView *scroll = [self enclosingScrollView];
+    if (!page || !scroll || zoom <= 0) return;
+    if (![self lumenZoomScale]) {
+        if (phase == LMZoomBegin || phase == LMZoomStep) return;
+        phase = LMZoomCancel;
+    }
+    NSClipView *clip = [scroll contentView];
+    NSPoint origin = [clip bounds].origin;
+    NSPoint offset = NSMakePoint(point.x - origin.x, point.y - origin.y);
+    NSPoint paperPoint = NSMakePoint((point.x - left) / zoom, point.y / zoom);
+    if (phase == LMZoomBegin) {
+        pinchScale = readingScale;
+        pinchPaper = paperPoint;
+        pinchOffset = offset;
+        if ([scroll respondsToSelector:@selector(resetScroll)]) [(LMScrollView *)scroll resetScroll];
+        return;
+    }
+    if (phase == LMZoomEnd || phase == LMZoomCancel || phase == LMZoomChange) {
+        if (!pinchScale) return;
+        paperPoint = pinchPaper;
+        offset = pinchOffset;
+        if (phase == LMZoomCancel) scale = pinchScale;
+        if (phase != LMZoomChange) pinchScale = 0;
+    }
+    scale = LMZoomTextScale(scale);
+    if (readingScale != scale) {
+        if ([scroll respondsToSelector:@selector(resetScroll)]) [(LMScrollView *)scroll resetScroll];
+        readingScale = scale;
+        CGFloat width = MAX(1, [scroll contentSize].width);
+        [self fitWidth:width];
+        if (width != [scroll contentSize].width)
+            [self fitWidth:MAX(1, [scroll contentSize].width)];
+        [self placePaperPoint:paperPoint atOffset:offset];
+        [[self window] invalidateCursorRectsForView:self];
+    } else if (phase == LMZoomCancel) {
+        [self placePaperPoint:paperPoint atOffset:offset];
+    }
+    if ([controller respondsToSelector:@selector(readingZoomChanged:persist:)])
+        [(id<LMMailReadingZoom>)controller readingZoomChanged:readingScale
+            persist:phase == LMZoomEnd || phase == LMZoomStep];
+}
+
+- (NSImage *)tileAtX:(NSInteger)x y:(NSInteger)y {
     NSInteger density = [[self window] backingScaleFactor] > 1 ? 2 : 1;
-    NSNumber *key = [NSNumber numberWithInteger:2 * y + density];
+    NSString *key = [NSString stringWithFormat:@"%ld,%ld,%ld", (long)x, (long)y, (long)density];
     NSImage *img = [tiles objectForKey:key];
     if (img) return img;
-    NSSize size = NSMakeSize(round(paper.width * zoom), MIN(TileHeight, NSHeight([self bounds]) - y));
+    NSSize size = NSMakeSize(MIN(TileSize, round(paper.width * zoom) - x),
+                             MIN(TileSize, NSHeight([self bounds]) - y));
     int w = size.width * density, h = size.height * density;
     if (w <= 0 || h <= 0) return nil;
     cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_RGB24, w, h);
@@ -135,7 +225,7 @@ enum { TileHeight = 384 };
     cairo_set_source_rgb(cr, 1, 1, 1);
     cairo_paint(cr);
     cairo_scale(cr, density, density);
-    cairo_translate(cr, 0, -y);
+    cairo_translate(cr, -x, -y);
     cairo_scale(cr, zoom, zoom);
     poppler_page_render(page, cr);
     BOOL ok = cairo_status(cr) == CAIRO_STATUS_SUCCESS;
@@ -180,12 +270,18 @@ enum { TileHeight = 384 };
     if (!page) return;
     NSRect visible = NSIntersectionRect([self visibleRect], dirty);
     if (NSIsEmptyRect(visible)) return;
-    NSInteger first = floor(NSMinY(visible) / TileHeight) * TileHeight;
-    for (NSInteger y=first; y < NSMaxY(visible); y+=TileHeight) {
-        NSImage *image = [self tileAt:y];
-        NSSize size = [image size];
-        [image drawInRect:NSMakeRect(left, y, size.width, size.height) fromRect:NSZeroRect
-                operation:NSCompositeCopy fraction:1 respectFlipped:YES hints:nil];
+    NSRect onPage = NSIntersectionRect(visible, NSMakeRect(left, 0, round(paper.width * zoom), NSHeight([self bounds])));
+    if (!NSIsEmptyRect(onPage)) {
+        NSInteger firstX = floor((NSMinX(onPage) - left) / TileSize) * TileSize;
+        NSInteger firstY = floor(NSMinY(onPage) / TileSize) * TileSize;
+        for (NSInteger y = firstY; y < NSMaxY(onPage); y += TileSize) {
+            for (NSInteger x = firstX; left + x < NSMaxX(onPage); x += TileSize) {
+                NSImage *image = [self tileAtX:x y:y];
+                NSSize size = [image size];
+                [image drawInRect:NSMakeRect(left + x, y, size.width, size.height) fromRect:NSZeroRect
+                        operation:NSCompositeCopy fraction:1 respectFlipped:YES hints:nil];
+            }
+        }
     }
     if (focusedLink < [links count] && [[self window] firstResponder] == self) {
         [LMColorAccentText() setStroke];
@@ -297,15 +393,16 @@ enum { TileHeight = 384 };
     [self setNeedsDisplay:YES];
 }
 
-- (void)moveBy:(CGFloat)amount {
+- (void)moveByX:(CGFloat)x y:(CGFloat)y {
     NSScrollView *scroll = [self enclosingScrollView];
     NSClipView *clip = [scroll contentView];
     NSPoint point = [clip bounds].origin;
-    point.y += amount;
+    point.x += x;
+    point.y += y;
     [clip scrollToPoint:[clip constrainScrollPoint:point]];
     [scroll reflectScrolledClipView:clip];
 }
-- (void)pageDown:(id)sender { [self moveBy:NSHeight([self visibleRect]) * .9]; }
+- (void)pageDown:(id)sender { [self moveByX:0 y:NSHeight([self visibleRect]) * .9]; }
 - (void)keyDown:(NSEvent *)event {
     NSString *key = [event charactersIgnoringModifiers];
     unichar c = [key length] == 1 ? [key characterAtIndex:0] : 0;
@@ -328,9 +425,12 @@ enum { TileHeight = 384 };
         }
         switch (c) {
             case ' ': case NSPageDownFunctionKey: [self pageDown:nil]; return;
-            case NSPageUpFunctionKey: [self moveBy:-NSHeight([self visibleRect]) * .9]; return;
-            case NSHomeFunctionKey: [self moveBy:-NSHeight([self bounds])]; return;
-            case NSEndFunctionKey: [self moveBy:NSHeight([self bounds])]; return;
+            case NSPageUpFunctionKey: [self moveByX:0 y:-NSHeight([self visibleRect]) * .9]; return;
+            case NSHomeFunctionKey: [self moveByX:0 y:-NSHeight([self bounds])]; return;
+            case NSEndFunctionKey: [self moveByX:0 y:NSHeight([self bounds])]; return;
+            case NSLeftArrowFunctionKey: case NSRightArrowFunctionKey:
+                [self moveByX:(c == NSLeftArrowFunctionKey ? -1 : 1) * LMScrollWheelStep y:0];
+                return;
         }
     }
     [[self window] keyDown:event];

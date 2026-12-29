@@ -5,6 +5,9 @@
 // $XDG_RUNTIME_DIR/test-touch: "down|move ID X Y" with X and Y from 0 to 1, or
 // "up ID". With LUMEN_TEST_TABLET=1 the same socket also accepts pen-in,
 // pen-out, axis, tip and lift followed by pressure (0..100), X, Y.
+// With LUMEN_TEST_PINCH=1, "spread ID X Y X2 Y2" moves two contacts in one
+// frame. "point 0 X Y" positions a simulated touchpad cursor and
+// "pinch 0 0", "pinch 1 SCALE", "pinch 2 CANCELLED" drive its gesture.
 // Never packaged.
 #define _GNU_SOURCE
 #include <dlfcn.h>
@@ -18,10 +21,14 @@
 #include <wayland-server-core.h>
 #include <wlr/backend.h>
 #include <wlr/interfaces/wlr_touch.h>
+#include <wlr/interfaces/wlr_pointer.h>
 #include <wlr/interfaces/wlr_tablet_tool.h>
 
 static const struct wlr_touch_impl impl = { .name = "test-touch" };
 static struct wlr_touch touch;
+static const struct wlr_pointer_impl pointer_impl = { .name = "test-touchpad" };
+static struct wlr_pointer pointer;
+static bool with_pinch;
 static const struct wlr_tablet_impl tablet_impl = { .name = "test-tablet" };
 static struct wlr_tablet tablet;
 static struct wlr_tablet_tool pen = {
@@ -55,20 +62,56 @@ static void tablet_sample(const char *kind, uint32_t ms, int pressure, double x,
 	}
 }
 
+static void pinch_sample(uint32_t ms, int phase, double value)
+{
+	if (phase == 0) {
+		struct wlr_pointer_pinch_begin_event event = {
+			.pointer = &pointer, .time_msec = ms, .fingers = 2,
+		};
+		wl_signal_emit_mutable(&pointer.events.pinch_begin, &event);
+	} else if (phase == 1) {
+		struct wlr_pointer_pinch_update_event event = {
+			.pointer = &pointer, .time_msec = ms, .fingers = 2, .scale = value,
+		};
+		wl_signal_emit_mutable(&pointer.events.pinch_update, &event);
+	} else if (phase == 2) {
+		struct wlr_pointer_pinch_end_event event = {
+			.pointer = &pointer, .time_msec = ms, .cancelled = value != 0,
+		};
+		wl_signal_emit_mutable(&pointer.events.pinch_end, &event);
+	}
+}
+
 static int receive(int fd, uint32_t mask, void *data)
 {
 	char line[128], kind[8];
 	int id;
-	double x = 0, y = 0;
+	double x = 0, y = 0, x2, y2;
 	(void)mask; (void)data;
 	ssize_t n = recv(fd, line, sizeof(line) - 1, MSG_DONTWAIT);
 	if (n <= 0) return 0;
 	line[n] = 0;
-	if (sscanf(line, "%7s %d %lf %lf", kind, &id, &x, &y) < 2) return 0;
+	int fields = sscanf(line, "%7s %d %lf %lf %lf %lf", kind, &id, &x, &y, &x2, &y2);
+	if (fields < 2) return 0;
 	struct timespec now;
 	clock_gettime(CLOCK_MONOTONIC, &now);
 	uint32_t ms = now.tv_sec * 1000 + now.tv_nsec / 1000000;
-	if (!strcmp(kind, "down")) {
+	if (with_pinch && !strcmp(kind, "point")) {
+		struct wlr_pointer_motion_absolute_event event = {
+			.pointer = &pointer, .time_msec = ms, .x = x, .y = y,
+		};
+		wl_signal_emit_mutable(&pointer.events.motion_absolute, &event);
+		wl_signal_emit_mutable(&pointer.events.frame, &pointer);
+		return 0;
+	} else if (with_pinch && !strcmp(kind, "pinch")) {
+		pinch_sample(ms, id, x);
+		return 0;
+	} else if (with_pinch && fields == 6 && !strcmp(kind, "spread")) {
+		struct wlr_touch_motion_event first = { &touch, ms, id, x, y };
+		struct wlr_touch_motion_event second = { &touch, ms, id + 1, x2, y2 };
+		wl_signal_emit_mutable(&touch.events.motion, &first);
+		wl_signal_emit_mutable(&touch.events.motion, &second);
+	} else if (!strcmp(kind, "down")) {
 		struct wlr_touch_down_event e = { &touch, ms, id, x, y };
 		wl_signal_emit_mutable(&touch.events.down, &e);
 	} else if (!strcmp(kind, "move")) {
@@ -106,6 +149,12 @@ bool wlr_backend_start(struct wlr_backend *backend)
 	wl_event_loop_add_fd(loop, fd, WL_EVENT_READABLE, receive, NULL);
 	wlr_touch_init(&touch, &impl, "Test touchscreen");
 	wl_signal_emit_mutable(&backend->events.new_input, &touch.base);
+	const char *pinch_enabled = getenv("LUMEN_TEST_PINCH");
+	with_pinch = pinch_enabled && !strcmp(pinch_enabled, "1");
+	if (with_pinch) {
+		wlr_pointer_init(&pointer, &pointer_impl, "Test touchpad");
+		wl_signal_emit_mutable(&backend->events.new_input, &pointer.base);
+	}
 	const char *enabled = getenv("LUMEN_TEST_TABLET");
 	with_tablet = enabled && !strcmp(enabled, "1");
 	if (with_tablet) {

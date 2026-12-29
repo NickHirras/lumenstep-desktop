@@ -722,19 +722,21 @@ static void lumenCleanupQuickLookTempDir(void)
 @interface LumenQuickLookChrome : NSView
 {
     FSNode *node;
-    NSImage *image;
     NSArray *folderChildren;
     NSString *metaSummary;
     NSString *archiveDetail;
     NSString *archiveError;
     BOOL isTextMode;
     BOOL isMediaMode;
+    BOOL isPictureMode;
+    LMBarButton *zoomButton;
 }
-- (void)configureWithNode:(FSNode *)aNode image:(NSImage *)anImage
+- (void)configureWithNode:(FSNode *)aNode picture:(BOOL)picture
            folderChildren:(NSArray *)children metaSummary:(NSString *)summary
             archiveDetail:(NSString *)arcDetail archiveError:(NSString *)arcErr
                isTextMode:(BOOL)textMode isMediaMode:(BOOL)mediaMode;
 - (void)setMetaSummary:(NSString *)summary;
+- (void)setZoomScale:(CGFloat)scale fitted:(BOOL)fitted;
 @end
 
 @implementation LumenQuickLookChrome
@@ -745,7 +747,7 @@ static void lumenCleanupQuickLookTempDir(void)
 - (void)dealloc
 {
     [node release];
-    [image release];
+    [zoomButton release];
     [folderChildren release];
     [metaSummary release];
     [archiveDetail release];
@@ -753,19 +755,42 @@ static void lumenCleanupQuickLookTempDir(void)
     [super dealloc];
 }
 
-- (void)configureWithNode:(FSNode *)aNode image:(NSImage *)anImage
+- (void)configureWithNode:(FSNode *)aNode picture:(BOOL)picture
            folderChildren:(NSArray *)children metaSummary:(NSString *)summary
             archiveDetail:(NSString *)arcDetail archiveError:(NSString *)arcErr
                isTextMode:(BOOL)textMode isMediaMode:(BOOL)mediaMode
 {
     [aNode retain]; [node release]; node = aNode;
-    [anImage retain]; [image release]; image = anImage;
     [children retain]; [folderChildren release]; folderChildren = children;
     [summary retain]; [metaSummary release]; metaSummary = summary;
     [arcDetail retain]; [archiveDetail release]; archiveDetail = arcDetail;
     [arcErr retain]; [archiveError release]; archiveError = arcErr;
     isTextMode = textMode;
     isMediaMode = mediaMode;
+    isPictureMode = picture;
+    [self setNeedsDisplay:YES];
+}
+
+- (void)setZoomScale:(CGFloat)scale fitted:(BOOL)fitted
+{
+    BOOL visible = scale > 0 && (scale != 1 || fitted);
+    if (!zoomButton && visible) {
+        zoomButton = [[LMBarButton alloc] initWithFrame:NSMakeRect(NSWidth([self bounds]) - 114, 5, 100, LMSizeControl)];
+        [zoomButton setAutoresizingMask:NSViewMinXMargin | NSViewMaxYMargin];
+        [zoomButton setTarget:[self window]];
+        [zoomButton setAction:@selector(resetZoom:)];
+        [zoomButton setOutlined:YES];
+        [zoomButton setFont:LMFont(LMTypeCaptionSize, YES)];
+        [self addSubview:zoomButton];
+    }
+    if (zoomButton && !visible && [[self window] firstResponder] == zoomButton)
+        [[self window] makeFirstResponder:nil];
+    [zoomButton setHidden:!visible];
+    if (visible) {
+        NSString *label = fitted ? [NSString stringWithFormat:@"Fit %@", LMZoomLabel(scale)] : LMZoomLabel(scale);
+        [zoomButton configure:[NSString stringWithFormat:@"%@ zoom. Reset Zoom (Ctrl+0)", label]
+                        label:label selected:NO palette:LMPaletteCurrent()];
+    }
     [self setNeedsDisplay:YES];
 }
 
@@ -790,12 +815,12 @@ static void lumenCleanupQuickLookTempDir(void)
     LMLine(0, headerH - 0.5, w, headerH - 0.5, p.border, 1);
     if (node) {
         nodeIcon(node, 14, 9, 24);
-        CGFloat metaW = [metaSummary length]
-            ? [metaSummary sizeWithAttributes:[NSDictionary dictionaryWithObject:LMFont(11, NO) forKey:NSFontAttributeName]].width + 8
-            : 0;
-        LMLabel([node name], 46, 12, MAX(80, w - 64 - metaW), 14, YES, p.ink);
+        CGFloat right = zoomButton && ![zoomButton isHidden] ? NSMinX([zoomButton frame]) - 12 : w - 14;
+        CGFloat metaW = MIN(MAX(0, right - 186),
+            [metaSummary sizeWithAttributes:[NSDictionary dictionaryWithObject:LMFont(11, NO) forKey:NSFontAttributeName]].width + 8);
+        LMLabel([node name], 46, 12, MAX(0, right - 54 - metaW), 14, YES, p.ink);
         if (metaW > 0) {
-            LMLabel(metaSummary, w - 14 - metaW, 14, metaW, 11, NO, p.mutedStrong);
+            LMLabel(metaSummary, right - metaW, 14, metaW, 11, NO, p.mutedStrong);
         }
     }
 
@@ -812,30 +837,9 @@ static void lumenCleanupQuickLookTempDir(void)
     CGFloat navW = [navHint sizeWithAttributes:[NSDictionary dictionaryWithObject:LMFont(11, NO) forKey:NSFontAttributeName]].width + 6;
     LMLabel(navHint, w - 14 - navW, fy + 8, navW, 11, NO, p.mutedStrong);
 
-    if (isTextMode || isMediaMode || !node) return;
+    if (isTextMode || isMediaMode || isPictureMode || !node) return;
 
     NSRect body = NSMakeRect(0, headerH, w, fy - headerH);
-    if (image) {
-        LMFill(body, p.surfaceAltBg, 0);
-        NSSize imageSize = [image size];
-        if (imageSize.width > 0 && imageSize.height > 0) {
-            CGFloat availW = NSWidth(body) - 44;
-            CGFloat availH = NSHeight(body) - 44;
-            CGFloat scale = MIN(availW / imageSize.width, availH / imageSize.height);
-            NSRect dest = NSMakeRect(NSMidX(body) - imageSize.width * scale / 2,
-                                     NSMidY(body) - imageSize.height * scale / 2,
-                                     imageSize.width * scale, imageSize.height * scale);
-            LMFill(NSInsetRect(dest, -4, -4), p.controlBg, 6);
-            [NSGraphicsContext saveGraphicsState];
-            if (imageSize.width <= 320 && imageSize.height <= 320) {
-                [[NSGraphicsContext currentContext] setImageInterpolation:NSImageInterpolationNone];
-            }
-            [image drawInRect:dest fromRect:NSZeroRect operation:NSCompositeSourceOver fraction:1 respectFlipped:YES hints:nil];
-            [NSGraphicsContext restoreGraphicsState];
-        }
-        return;
-    }
-
     if ([node isDirectory] || [node isArchive]) {
         BOOL isArc = [node isArchive];
         LMFill(body, p.surfaceAltBg, 0);
@@ -919,6 +923,87 @@ static void lumenCleanupQuickLookTempDir(void)
 
 @end
 
+@interface NSWindow (FilesQuickLookZoom)
+- (CGFloat)zoomScale;
+- (void)zoomContent:(CGFloat)scale at:(NSPoint)point phase:(NSInteger)phase;
+- (void)panPictureBy:(NSPoint)translation;
+@end
+
+@interface FilesLookText : LumenMarkdownTextView
+@end
+
+@implementation FilesLookText
+- (CGFloat)lumenZoomScale { return [[self window] zoomScale]; }
+- (void)lumenSetZoom:(CGFloat)scale at:(NSPoint)point phase:(NSInteger)phase
+{
+    [[self window] zoomContent:scale at:point phase:phase];
+}
+@end
+
+@interface FilesLookPicture : NSView
+{
+    NSImage *image;
+    NSRect page;
+}
+- (void)setImage:(NSImage *)picture;
+- (NSSize)imageSize;
+- (NSRect)page;
+- (void)layoutAtScale:(CGFloat)scale fitted:(BOOL)fitted;
+@end
+
+@implementation FilesLookPicture
+- (BOOL)isFlipped { return YES; }
+- (BOOL)isOpaque { return YES; }
+- (void)dealloc { [image release]; [super dealloc]; }
+- (NSSize)imageSize { return image ? [image size] : NSZeroSize; }
+- (NSRect)page { return page; }
+- (CGFloat)lumenZoomScale { return [[self window] zoomScale]; }
+- (void)lumenSetZoom:(CGFloat)scale at:(NSPoint)point phase:(NSInteger)phase
+{
+    [[self window] zoomContent:scale at:point phase:phase];
+}
+- (void)lumenPanZoomBy:(NSPoint)translation { [[self window] panPictureBy:translation]; }
+- (void)setImage:(NSImage *)picture
+{
+    [picture retain];
+    [image release];
+    image = picture;
+}
+- (void)layoutAtScale:(CGFloat)scale fitted:(BOOL)fitted
+{
+    NSScrollView *scroll = [self enclosingScrollView];
+    NSSize frame = [scroll frame].size, size = [self imageSize];
+    size = NSMakeSize(size.width * scale, size.height * scale);
+    NSSize padded = NSMakeSize(ceil(size.width) + 44, ceil(size.height) + 44);
+    CGFloat bar = [NSScroller scrollerWidth];
+    BOOL horizontal = !fitted && padded.width > frame.width;
+    BOOL vertical = !fitted && padded.height > frame.height - (horizontal ? bar : 0);
+    horizontal = horizontal || (!fitted && vertical && padded.width > frame.width - bar);
+    if (horizontal != [scroll hasHorizontalScroller]) [scroll setHasHorizontalScroller:horizontal];
+    if (vertical != [scroll hasVerticalScroller]) [scroll setHasVerticalScroller:vertical];
+    NSSize view = [scroll contentSize];
+    [self setFrameSize:NSMakeSize(fitted ? view.width : MAX(view.width, padded.width),
+                                  fitted ? view.height : MAX(view.height, padded.height))];
+    page = NSMakeRect(NSMidX([self bounds]) - size.width / 2, NSMidY([self bounds]) - size.height / 2,
+                      size.width, size.height);
+    [self setNeedsDisplay:YES];
+}
+- (void)drawRect:(NSRect)dirty
+{
+    LMPalette palette = LMPaletteCurrent();
+    LMFill(dirty, palette.surfaceAltBg, 0);
+    if (!image || !NSIntersectsRect(dirty, NSInsetRect(page, -4, -4))) return;
+    LMFill(NSInsetRect(page, -4, -4), palette.controlBg, 6);
+    NSSize size = [image size];
+    [NSGraphicsContext saveGraphicsState];
+    if (size.width <= 320 && size.height <= 320)
+        [[NSGraphicsContext currentContext] setImageInterpolation:NSImageInterpolationNone];
+    [image drawInRect:page fromRect:NSZeroRect operation:NSCompositeSourceOver
+             fraction:1 respectFlipped:YES hints:nil];
+    [NSGraphicsContext restoreGraphicsState];
+}
+@end
+
 @interface LumenQuickLookWindow : NSWindow
 {
 @public
@@ -926,18 +1011,204 @@ static void lumenCleanupQuickLookTempDir(void)
     LumenQuickLookChrome *chrome;
     NSScrollView *textScroll;
     NSTextView *textView;
+    NSScrollView *pictureScroll;
+    FilesLookPicture *pictureView;
+    NSAttributedString *unscaledText;
+    NSString *previewPath;
+    NSMutableDictionary *previewZooms;
     NSString *markdownSource;
     LumenQuickLookMediaView *mediaView;
     BOOL textMode;
     BOOL rtfMode;
     BOOL mediaMode;
+    BOOL pictureMode, pictureFit, gestureFit, zoomGesture;
+    CGFloat contentZoom, pictureFloor, gestureScale;
+    NSPoint gestureOrigin, gesturePointer, gesturePage;
+    LMTextAnchor gestureText;
 }
 - (id)initWithOwner:(id)owner;
 - (void)displayNode:(FSNode *)node image:(NSImage *)image folderChildren:(NSArray *)children;
 - (void)stopMedia;
+- (CGFloat)zoomScale;
+- (BOOL)canZoomTo:(CGFloat)scale;
+- (void)zoomBy:(NSInteger)steps;
+- (BOOL)canFitPicture;
+- (void)fitPicture:(id)sender;
+- (void)resetZoom:(id)sender;
 @end
 
 @implementation LumenQuickLookWindow
+
+- (CGFloat)zoomScale { return textMode || pictureMode ? contentZoom : 0; }
+
+- (CGFloat)fitScale
+{
+    NSSize frame = [pictureScroll frame].size;
+    return LMCanvasFit(NSMakeSize(frame.width - 44, frame.height - 44), [pictureView imageSize], NO);
+}
+
+- (BOOL)canFitPicture { return pictureMode && [self fitScale] > 0; }
+
+- (CGFloat)boundedZoom:(CGFloat)scale
+{
+    return pictureMode ? MAX(pictureFloor, MIN(LMZoomMax, scale)) : LMZoomTextScale(scale);
+}
+
+- (BOOL)canZoomTo:(CGFloat)scale
+{
+    return [self zoomScale] && [self boundedZoom:scale] != contentZoom;
+}
+
+- (void)zoomFeedback
+{
+    [chrome setZoomScale:[self zoomScale] fitted:pictureMode && pictureFit];
+}
+
+- (void)rememberZoom
+{
+    if (!previewPath || ![self zoomScale]) return;
+    if ((pictureMode && pictureFit) || (textMode && contentZoom == 1))
+        [previewZooms removeObjectForKey:previewPath];
+    else
+        [previewZooms setObject:[NSNumber numberWithDouble:contentZoom] forKey:previewPath];
+}
+
+- (void)resizePicture:(NSNotification *)note
+{
+    if (!pictureMode) return;
+    if (pictureFit) {
+        contentZoom = [self fitScale];
+        pictureFloor = MIN(contentZoom, LMZoomMin);
+    }
+    [pictureView layoutAtScale:contentZoom fitted:pictureFit];
+    if (pictureFit) [pictureView scrollPoint:NSZeroPoint];
+    [self zoomFeedback];
+}
+
+- (void)fitPicture:(id)sender
+{
+    if (![self canFitPicture]) return;
+    pictureFit = YES;
+    [self resizePicture:nil];
+    [self rememberZoom];
+}
+
+- (NSPoint)pictureGestureOrigin
+{
+    return LMZoomOrigin(gestureOrigin, gesturePointer, gesturePage,
+                        [pictureView page].origin, contentZoom / gestureScale);
+}
+
+- (void)panPictureBy:(NSPoint)translation
+{
+    if (!pictureMode || !zoomGesture || pictureFit) return;
+    NSPoint target = [self pictureGestureOrigin];
+    [pictureView scrollPoint:NSMakePoint(target.x - translation.x, target.y - translation.y)];
+}
+
+- (void)applyTextZoom
+{
+    NSRange selection = [textView selectedRange];
+    NSAttributedString *source = markdownSource ? renderMarkdownAs(markdownSource, contentZoom, nil) : nil;
+    if (!source) {
+        NSMutableAttributedString *scaled = [[unscaledText mutableCopy] autorelease];
+        if (contentZoom != 1) {
+            NSFontManager *manager = [NSFontManager sharedFontManager];
+            NSUInteger i = 0;
+            while (i < [unscaledText length]) {
+                NSRange run;
+                NSFont *font = [unscaledText attribute:NSFontAttributeName atIndex:i effectiveRange:&run];
+                if (!font) font = LMFont(14, NO);
+                NSFont *bigger = [manager convertFont:font toSize:[font pointSize] * contentZoom];
+                if (bigger) [scaled addAttribute:NSFontAttributeName value:bigger range:run];
+                i = NSMaxRange(run);
+            }
+        }
+        source = scaled;
+    }
+    if (!source) return;
+    [[textView textStorage] setAttributedString:source];
+    selection.location = MIN(selection.location, [source length]);
+    selection.length = MIN(selection.length, [source length] - selection.location);
+    [textView setSelectedRange:selection];
+}
+
+- (void)zoomContent:(CGFloat)scale at:(NSPoint)point phase:(NSInteger)phase
+{
+    if (phase == LMZoomEnd) {
+        if (zoomGesture && pictureMode && contentZoom >= LMZoomMin) pictureFloor = LMZoomMin;
+        if (zoomGesture) [self rememberZoom];
+        zoomGesture = NO;
+        return;
+    }
+    if (![self zoomScale] || !isfinite(scale)) return;
+    if ((phase == LMZoomChange || phase == LMZoomCancel) && !zoomGesture) return;
+    if (phase == LMZoomCancel && pictureMode && gestureFit) {
+        zoomGesture = NO;
+        [self fitPicture:self];
+        return;
+    }
+    CGFloat next = [self boundedZoom:scale];
+    if (phase == LMZoomStep && next == contentZoom) return;
+    if (pictureMode) {
+        NSPoint origin = [[pictureScroll contentView] bounds].origin;
+        NSPoint pointer = NSMakePoint(point.x - origin.x, point.y - origin.y);
+        NSPoint page = [pictureView page].origin;
+        if (phase == LMZoomBegin) {
+            zoomGesture = YES;
+            gestureFit = pictureFit;
+            gestureOrigin = origin;
+            gesturePointer = pointer;
+            gesturePage = page;
+            gestureScale = contentZoom;
+            return;
+        }
+        if (phase == LMZoomChange && pictureFit && next == contentZoom) return;
+        pictureFit = NO;
+        CGFloat old = contentZoom;
+        contentZoom = next;
+        if (old != next || phase == LMZoomStep) [pictureView layoutAtScale:contentZoom fitted:NO];
+        NSPoint target = LMZoomOrigin(origin, pointer, page, [pictureView page].origin, contentZoom / old);
+        if (phase == LMZoomChange || phase == LMZoomCancel) target = [self pictureGestureOrigin];
+        [pictureView scrollPoint:target];
+        if (phase == LMZoomStep && contentZoom >= LMZoomMin) pictureFloor = LMZoomMin;
+    } else {
+        LMTextAnchor anchor = (phase == LMZoomChange || phase == LMZoomCancel)
+            ? gestureText : LMTextAnchorAtPoint(textView, point);
+        if (phase == LMZoomBegin) {
+            zoomGesture = YES;
+            gestureText = anchor;
+            return;
+        }
+        if (contentZoom != next) {
+            contentZoom = next;
+            [self applyTextZoom];
+            LMTextRestore(textView, &anchor);
+        }
+    }
+    if (phase == LMZoomCancel) zoomGesture = NO;
+    if (phase == LMZoomStep) [self rememberZoom];
+    [self zoomFeedback];
+    if (getenv("LUMEN_FILES_TEST"))
+        NSLog(@"FilesZoom: %@ %@", pictureMode ? @"picture" : @"text", LMZoomLabel(contentZoom));
+}
+
+- (void)zoomBy:(NSInteger)steps
+{
+    if (![self zoomScale]) return;
+    if (!steps && pictureMode && pictureFit && contentZoom == 1) {
+        pictureFit = NO;
+        [self rememberZoom];
+        [self zoomFeedback];
+        return;
+    }
+    NSView *view = pictureMode ? (NSView *)pictureView : (NSView *)textView;
+    NSRect visible = [[[view enclosingScrollView] contentView] bounds];
+    [self zoomContent:steps ? LMZoomBySteps(contentZoom, steps) : 1
+                   at:NSMakePoint(NSMidX(visible), NSMidY(visible)) phase:LMZoomStep];
+}
+
+- (void)resetZoom:(id)sender { [self zoomBy:0]; }
 
 - (void)applyTextAppearance
 {
@@ -953,8 +1224,10 @@ static void lumenCleanupQuickLookTempDir(void)
     [textView setBackgroundColor:bg];
     if (markdownSource) {
         // Fonts and colors are baked into the rendered text.
-        NSAttributedString *rendered = renderMarkdown(markdownSource);
-        if (rendered) [[textView textStorage] setAttributedString:rendered];
+        LMTextAnchor anchor = {0};
+        LMTextCapture(textView, &anchor);
+        [self applyTextZoom];
+        LMTextRestore(textView, &anchor);
     } else if (!rtfMode) {
         NSColor *ink = LMColorInk();
         [textView setTextColor:ink];
@@ -976,6 +1249,8 @@ static void lumenCleanupQuickLookTempDir(void)
     LMAppearanceRefresh();
     if (textMode) [self applyTextAppearance];
     [mediaView setNeedsDisplay:YES];
+    [pictureView setNeedsDisplay:YES];
+    [self zoomFeedback];
     [chrome setNeedsDisplay:YES];
 }
 
@@ -988,6 +1263,7 @@ static void lumenCleanupQuickLookTempDir(void)
                                 defer:NO];
     if (!self) return nil;
     filesOwner = owner;
+    previewZooms = [NSMutableDictionary new];
     [self setReleasedWhenClosed:NO];
     [self setMinSize:NSMakeSize(380, 300)];
     [self setAcceptsMouseMovedEvents:YES];
@@ -1002,7 +1278,7 @@ static void lumenCleanupQuickLookTempDir(void)
     [textScroll setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
     [textScroll setHasVerticalScroller:YES];
     [textScroll setBorderType:NSNoBorder];
-    textView = [[LumenMarkdownTextView alloc] initWithFrame:[[textScroll contentView] bounds]];
+    textView = [[FilesLookText alloc] initWithFrame:[[textScroll contentView] bounds]];
     [textView setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
     [textView setEditable:NO];
     [textView setSelectable:YES];
@@ -1013,6 +1289,15 @@ static void lumenCleanupQuickLookTempDir(void)
     [textScroll setHidden:YES];
     [chrome addSubview:textScroll];
 
+    pictureScroll = [[NSScrollView alloc] initWithFrame:bodyRect];
+    [pictureScroll setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
+    [pictureScroll setBorderType:NSNoBorder];
+    [pictureScroll setAutohidesScrollers:NO];
+    pictureView = [[FilesLookPicture alloc] initWithFrame:[[pictureScroll contentView] bounds]];
+    [pictureScroll setDocumentView:pictureView];
+    [pictureScroll setHidden:YES];
+    [chrome addSubview:pictureScroll];
+
     mediaView = [[LumenQuickLookMediaView alloc] initWithFrame:bodyRect delegate:self];
     [mediaView setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
     [mediaView setHidden:YES];
@@ -1022,6 +1307,7 @@ static void lumenCleanupQuickLookTempDir(void)
     [nc addObserver:self selector:@selector(appearanceChanged:) name:LMAppearanceDidChangeNotification object:nil];
     [nc addObserver:self selector:@selector(appearanceChanged:) name:@"GSThemeDidActivateNotification" object:nil];
     [nc addObserver:self selector:@selector(appearanceChanged:) name:NSSystemColorsDidChangeNotification object:nil];
+    [nc addObserver:self selector:@selector(resizePicture:) name:NSWindowDidResizeNotification object:self];
 
     return self;
 }
@@ -1034,6 +1320,11 @@ static void lumenCleanupQuickLookTempDir(void)
     [chrome release];
     [textScroll release];
     [textView release];
+    [pictureScroll release];
+    [pictureView release];
+    [previewPath release];
+    [previewZooms release];
+    [unscaledText release];
     [markdownSource release];
     [super dealloc];
 }
@@ -1062,6 +1353,16 @@ static void lumenCleanupQuickLookTempDir(void)
     if (!node) return;
     [self setTitle:[node name]];
 
+    BOOL sameItem = [previewPath isEqual:[node path]];
+    BOOL hadPicture = pictureMode;
+    BOOL hadText = textMode;
+    NSPoint priorPicturePoint = [[pictureScroll contentView] bounds].origin;
+    LMTextAnchor priorText = {0};
+    NSRange priorSelection = [textView selectedRange];
+    if (sameItem && hadText) LMTextCapture(textView, &priorText);
+    [previewPath release]; previewPath = [[node path] copy];
+    [unscaledText release]; unscaledText = nil;
+    zoomGesture = NO;
     NSString *ext = extension(node);
     NSString *sizeDesc = [[node sizeDescription] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]] ?: @"";
     NSString *meta = @"";
@@ -1070,6 +1371,7 @@ static void lumenCleanupQuickLookTempDir(void)
     textMode = NO;
     rtfMode = NO;
     mediaMode = NO;
+    pictureMode = NO;
     [markdownSource release];
     markdownSource = nil;
 
@@ -1103,8 +1405,9 @@ static void lumenCleanupQuickLookTempDir(void)
         [mediaView setHidden:NO];
         [mediaView loadNode:node isVideo:isVideoExtension(ext)];
         meta = [mediaView formattedHeaderMeta];
-    } else if (image) {
+    } else if (image && [image size].width > 0 && [image size].height > 0) {
         NSSize sz = [image size];
+        pictureMode = YES;
         meta = [NSString stringWithFormat:@"%@  ·  %.0f × %.0f  ·  %@",
             kind(node), sz.width, sz.height, sizeDesc];
         [textScroll setHidden:YES];
@@ -1171,20 +1474,57 @@ static void lumenCleanupQuickLookTempDir(void)
         }
     }
 
-    if (textMode) {
+    [pictureScroll setHidden:!pictureMode];
+    [pictureView setImage:pictureMode ? image : nil];
+    if (pictureMode) {
+        if (!sameItem || !hadPicture) {
+            NSNumber *saved = [previewZooms objectForKey:previewPath];
+            pictureFit = saved == nil;
+            if (saved) {
+                contentZoom = [saved doubleValue];
+                pictureFloor = MIN(contentZoom, LMZoomMin);
+            }
+        }
+        [self resizePicture:nil];
+        if (!pictureFit)
+            [pictureView scrollPoint:sameItem && hadPicture ? priorPicturePoint : NSZeroPoint];
+    } else if (textMode) {
+        if (!sameItem || !hadText) {
+            NSNumber *saved = [previewZooms objectForKey:previewPath];
+            contentZoom = saved ? LMZoomTextScale([saved doubleValue]) : 1;
+        }
+        unscaledText = [[NSAttributedString alloc] initWithAttributedString:[textView textStorage]];
         [self applyTextAppearance];
-        [textView scrollPoint:NSZeroPoint];
+        if (!markdownSource && contentZoom != 1) [self applyTextZoom];
+        if (sameItem && hadText) {
+            NSUInteger length = [[textView string] length];
+            priorSelection.location = MIN(length, priorSelection.location);
+            priorSelection.length = MIN(length - priorSelection.location, priorSelection.length);
+            [textView setSelectedRange:priorSelection];
+            LMTextRestore(textView, &priorText);
+        } else [textView scrollPoint:NSZeroPoint];
     }
     // Its disk is still handing the file over. The owner shows it again when it has.
     if (filesPreviewPending && !textMode && !mediaMode && !image && ![node isDirectory]) meta = @"Loading preview…";
-    [chrome configureWithNode:node image:image folderChildren:children metaSummary:meta
+    [chrome configureWithNode:node picture:pictureMode folderChildren:children metaSummary:meta
                 archiveDetail:arcDetail archiveError:arcErr
                    isTextMode:textMode isMediaMode:mediaMode];
+    [self zoomFeedback];
 }
 
 - (void)sendEvent:(NSEvent *)event
 {
+    if ([event type] == NSScrollWheel && LMRouteZoomWheel(self, event)) return;
     if ([event type] == NSKeyDown) {
+        NSInteger zoomKey = LMZoomKey(event);
+        if (zoomKey == 9 && [self canFitPicture]) {
+            [self fitPicture:self];
+            return;
+        }
+        if (zoomKey >= -1 && zoomKey <= 1 && [self zoomScale]) {
+            [self zoomBy:zoomKey];
+            return;
+        }
         NSString *chars = [event charactersIgnoringModifiers];
         NSUInteger mods = [event modifierFlags] & (NSCommandKeyMask | NSControlKeyMask | NSAlternateKeyMask);
         BOOL shift = ([event modifierFlags] & NSShiftKeyMask) != 0;

@@ -28,6 +28,7 @@ typedef enum { LFViewSpecimen, LFViewWaterfall, LFViewRepertoire, LFViewMetadata
     LMBarField *search, *sample, *size;
     NSSlider *slider;
     NSTextField *title, *status, *summary, *inspect, *glyph, *unit, *empty;
+    NSTextView *specimen;
     NSMutableArray *lines;
     NSArray *focusOrder, *results, *faces;
     LFTypefaceFamily *family;
@@ -37,6 +38,9 @@ typedef enum { LFViewSpecimen, LFViewWaterfall, LFViewRepertoire, LFViewMetadata
     LFPreviewMode mode;
     LMPane page;
     CGFloat scale, target;
+    CGFloat specimenZoom, gestureZoom;
+    LMTextAnchor specimenAnchor;
+    NSPoint specimenOrigin;
     BOOL rtl, compact, quitting, failed, progressVisible;
     NSString *preferredFamily, *preferredPath, *retryDirectory, *pendingFile, *activeTask, *requestedFamily;
     NSInteger preferredIndex;

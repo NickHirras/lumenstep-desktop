@@ -49,9 +49,11 @@ seat_handle_capabilities(void *data, struct wl_seat *seat,
       wl_pointer_set_user_data(wlconfig->pointer.wlpointer, wlconfig);
       wl_pointer_add_listener(wlconfig->pointer.wlpointer, &pointer_listener,
 			      wlconfig);
+      WLPinchConnect(wlconfig);
     }
   else if (!(caps & WL_SEAT_CAPABILITY_POINTER) && wlconfig->pointer.wlpointer)
     {
+      WLPinchDisconnect(wlconfig);
       if (wlconfig->seat_version >= WL_POINTER_RELEASE_SINCE_VERSION)
 	wl_pointer_release(wlconfig->pointer.wlpointer);
       else

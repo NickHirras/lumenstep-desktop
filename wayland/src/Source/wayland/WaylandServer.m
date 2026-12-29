@@ -57,6 +57,8 @@
 #include "Scale.inc"
 #include "DesktopLayers.inc"
 #include "TextInput.inc"
+#include "pointer-gestures-client.h"
+#include "pointer-gestures-code.c"
 #include "WaylandTouch.inc"
 #include "WaylandPen.inc"
 #include "Beside.inc"
@@ -143,6 +145,13 @@ handle_global(void *data, struct wl_registry *registry, uint32_t name,
     }
   else if (strcmp(interface, wl_subcompositor_interface.name) == 0)
     wlconfig->subcompositor = wl_registry_bind(registry, name, &wl_subcompositor_interface, 1);
+  else if (strcmp(interface, zwp_pointer_gestures_v1_interface.name) == 0 && !wlconfig->gestures)
+    {
+      wlconfig->gestures_name = name;
+      wlconfig->gestures = wl_registry_bind(registry, name, &zwp_pointer_gestures_v1_interface,
+                                           MIN(version, 2));
+      WLPinchConnect(wlconfig);
+    }
   else if (strcmp(interface, wp_viewporter_interface.name) == 0)
     wlconfig->viewporter = wl_registry_bind(registry, name, &wp_viewporter_interface, 1);
   else if (strcmp(interface, wl_shm_interface.name) == 0)
@@ -192,6 +201,13 @@ static void handle_global_remove(void *data, struct wl_registry *registry,
                                  uint32_t name)
 {
   WaylandConfig *config = data;
+  if (name == config->gestures_name)
+    {
+      WLPinchDisconnect(config);
+      zwp_pointer_gestures_v1_destroy(config->gestures);
+      config->gestures = NULL;
+      config->gestures_name = 0;
+    }
   if (name == config->beside_name) config->beside_name = 0;
   if (name == config->tablet_manager_name)
     {
@@ -441,6 +457,8 @@ NSToWayland(struct window *window, int ns_y)
 - (void)dealloc
 {
   WLStopKeyRepeat(wlconfig);
+  WLPinchDisconnect(wlconfig);
+  if (wlconfig->gestures) zwp_pointer_gestures_v1_destroy(wlconfig->gestures);
   WLPenDisconnect(wlconfig);
   WLTouchClear(wlconfig);
   [wlconfig->frameTimer invalidate];

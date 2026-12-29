@@ -8,9 +8,12 @@
 - (void)_createInternalView;
 - (BOOL)becomeFirstResponder:(id)view;
 - (BOOL)resignFirstResponder:(id)view;
+- (NSFont *)editorFont;
+- (void)setNormalFont:(NSFont *)font;
 @end
 
 static const CGFloat GutterWidth=52, LineHeight=19;
+static NSParagraphStyle *lineSpacing(CGFloat scale);
 
 static LPCWorkspace *workspaceOf(NSView *view) {
     while (view && ![view isKindOfClass:[LPCWorkspace class]]) view=[view superview];
@@ -54,6 +57,10 @@ LPCGutter *LPCGutterFor(NSTextView *view) {
     if (!(self=[super initWithFrame:frame])) return nil;
     text=view;
     path=[file copy];
+    zoom=1;
+    NSTextStorage *storage=[view textStorage];
+    NSFont *font=[storage length] ? [storage attribute:NSFontAttributeName atIndex:0 effectiveRange:NULL] : [view font];
+    normalFont=[(font ?: [(id)view editorFont]) retain];
     NSClipView *clip=(NSClipView *)[view superview];
     [clip setPostsBoundsChangedNotifications:YES];
     NSNotificationCenter *center=[NSNotificationCenter defaultCenter];
@@ -61,17 +68,70 @@ LPCGutter *LPCGutterFor(NSTextView *view) {
     [center addObserver:self selector:@selector(scrolled:) name:NSViewFrameDidChangeNotification object:view];
     [center addObserver:self selector:@selector(changed:) name:NSTextDidChangeNotification object:view];
     [center addObserver:self selector:@selector(moved:) name:NSTextViewDidChangeSelectionNotification object:view];
+    [center addObserver:self selector:@selector(storageChanging:) name:NSTextStorageWillProcessEditingNotification object:storage];
     [view setPostsFrameChangedNotifications:YES];
     return self;
 }
 - (void)dealloc {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
-    [path release]; [lineStarts release];
+    [path release]; [lineStarts release]; [normalFont release];
     [super dealloc];
 }
 - (BOOL)isFlipped { return YES; }
 - (void)scrolled:(NSNotification *)note { [self setNeedsDisplay:YES]; }
 - (void)invalidate { [lineStarts release]; lineStarts=nil; [self setNeedsDisplay:YES]; }
+- (CGFloat)zoom { return zoom; }
+- (NSFont *)sourceFont {
+    return [[NSFontManager sharedFontManager] convertFont:normalFont toSize:[normalFont pointSize]*zoom] ?: normalFont;
+}
+- (void)styleRange:(NSRange)range {
+    NSTextStorage *storage=[text textStorage];
+    [storage addAttribute:NSFontAttributeName value:[self sourceFont] range:range];
+    [storage addAttribute:NSParagraphStyleAttributeName value:lineSpacing(zoom) range:range];
+}
+- (void)storageChanging:(NSNotification *)note {
+    NSTextStorage *storage=[note object];
+    if (zoom==1 || !([storage editedMask]&NSTextStorageEditedCharacters)) return;
+    NSRange range=NSIntersectionRange([storage editedRange],NSMakeRange(0,[storage length]));
+    if (range.length)
+        [self styleRange:[[storage string] paragraphRangeForRange:range]];
+}
+- (void)setZoom:(CGFloat)scale at:(NSPoint)point phase:(NSInteger)phase {
+    NSClipView *clip=[[text enclosingScrollView] contentView];
+    if (phase==LMZoomBegin) {
+        zoomStart=zoom;
+        zoomOrigin=[text convertPoint:[clip bounds].origin fromView:clip];
+        zoomAnchor=LMTextAnchorAtPoint(text,point);
+        return;
+    }
+    if (phase==LMZoomEnd || ((phase==LMZoomChange || phase==LMZoomCancel) && !zoomStart)) {
+        zoomStart=0;
+        return;
+    }
+    LMTextAnchor anchor=phase==LMZoomStep ? LMTextAnchorAtPoint(text,point) : zoomAnchor;
+    scale=LMZoomTextScale(phase==LMZoomCancel ? zoomStart : scale);
+    if (scale!=zoom) {
+        zoom=scale;
+        NSTextStorage *storage=[text textStorage];
+        // The syntax highlighter reuses this font when recoloring visible lines.
+        [LPCGet(text,"highlighter") setNormalFont:[self sourceFont]];
+        [storage beginEditing];
+        [self styleRange:NSMakeRange(0,[storage length])];
+        [storage endEditing];
+        [text setDefaultParagraphStyle:lineSpacing(zoom)];
+        NSMutableDictionary *typing=[NSMutableDictionary dictionaryWithDictionary:[text typingAttributes]];
+        [typing setObject:[self sourceFont] forKey:NSFontAttributeName];
+        [typing setObject:lineSpacing(zoom) forKey:NSParagraphStyleAttributeName];
+        [text setTypingAttributes:typing];
+        LMTextRestore(text,&anchor);
+        [self setNeedsDisplay:YES];
+        [workspaceOf(self) editorZoomChanged];
+    }
+    if (phase==LMZoomCancel) {
+        [text scrollPoint:zoomOrigin];
+        zoomStart=0;
+    }
+}
 - (void)changed:(NSNotification *)note { [self invalidate]; [workspaceOf(self) editorTextChanged]; }
 - (void)moved:(NSNotification *)note {
     [self setNeedsDisplay:YES];
@@ -134,7 +194,7 @@ LPCGutter *LPCGutterFor(NSTextView *view) {
         if (starts[i]<length)
             line=[layout lineFragmentRectForGlyphAtIndex:[layout glyphRangeForCharacterRange:NSMakeRange(starts[i],1)
                 actualCharacterRange:NULL].location effectiveRange:NULL];
-        else { line=[layout extraLineFragmentRect]; line.size.height=LineHeight; }
+        else { line=[layout extraLineFragmentRect]; line.size.height=LineHeight*zoom; }
         CGFloat y=NSMinY(line)+inset-NSMinY(visible);
         if (y>NSHeight([self bounds])) break;
         NSNumber *mark=[marks objectForKey:[NSNumber numberWithUnsignedInteger:i+1]];
@@ -164,13 +224,10 @@ LPCGutter *LPCGutterFor(NSTextView *view) {
 
 static IMP createInternal, createView, openFile;
 
-static NSParagraphStyle *lineSpacing(void) {
-    static NSMutableParagraphStyle *style;
-    if (!style) {
-        style=[[NSParagraphStyle defaultParagraphStyle] mutableCopy];
-        [style setMinimumLineHeight:LineHeight];
-        [style setMaximumLineHeight:LineHeight];
-    }
+static NSParagraphStyle *lineSpacing(CGFloat scale) {
+    NSMutableParagraphStyle *style=[[[NSParagraphStyle defaultParagraphStyle] mutableCopy] autorelease];
+    [style setMinimumLineHeight:LineHeight*scale];
+    [style setMaximumLineHeight:LineHeight*scale];
     return style;
 }
 
@@ -189,7 +246,7 @@ static id openEditorFile(id self, SEL cmd, NSString *path, id manager, BOOL edit
         [path performSelector:@selector(LPCExplainOlderText) withObject:nil afterDelay:0];
     }
     [storage removeAttribute:NSBackgroundColorAttributeName range:NSMakeRange(0,[storage length])];
-    [storage addAttribute:NSParagraphStyleAttributeName value:lineSpacing() range:NSMakeRange(0,[storage length])];
+    [storage addAttribute:NSParagraphStyleAttributeName value:lineSpacing(1) range:NSMakeRange(0,[storage length])];
     return result;
 }
 
@@ -208,9 +265,9 @@ static id createEditorView(id self, SEL cmd, NSRect frame) {
     NSTextView *view=((id(*)(id,SEL,NSRect))createView)(self,cmd,frame);
     [view setDrawsBackground:YES];
     [view setTextContainerInset:NSMakeSize(8,8)];
-    [view setDefaultParagraphStyle:lineSpacing()];
+    [view setDefaultParagraphStyle:lineSpacing(1)];
     NSMutableDictionary *typing=[NSMutableDictionary dictionaryWithDictionary:[view typingAttributes]];
-    [typing setObject:lineSpacing() forKey:NSParagraphStyleAttributeName];
+    [typing setObject:lineSpacing(1) forKey:NSParagraphStyleAttributeName];
     [typing removeObjectForKey:NSBackgroundColorAttributeName];
     [view setTypingAttributes:typing];
     LPCStyleEditor(view);
@@ -237,6 +294,26 @@ static void createInternalView(id self, SEL cmd) {
 // Text view ----------------------------------------------------------------
 
 static IMP drawBackground;
+
+static CGFloat editorZoom(NSTextView *view, SEL cmd) { return [LPCGutterFor(view) zoom]; }
+static void setEditorZoom(NSTextView *view, SEL cmd, CGFloat scale, NSPoint point, NSInteger phase) {
+    [LPCGutterFor(view) setZoom:scale at:point phase:phase];
+}
+
+void LPCZoomEditor(NSTextView *view, NSInteger steps) {
+    if (![view respondsToSelector:@selector(lumenZoomScale)] || ![view lumenZoomScale]) return;
+    NSRect visible=[view visibleRect];
+    NSPoint point=NSMakePoint(NSMidX(visible),NSMidY(visible));
+    NSRange selection=[view selectedRange];
+    if (!selection.length) {
+        NSRect caret=[[view layoutManager] insertionPointRectForCharacterIndex:selection.location
+            inTextContainer:[view textContainer]];
+        NSPoint inset=[view textContainerOrigin];
+        NSPoint center=NSMakePoint(NSMidX(caret)+inset.x,NSMidY(caret)+inset.y);
+        if (NSPointInRect(center,visible)) point=center;
+    }
+    [view lumenSetZoom:steps ? LMZoomBySteps([view lumenZoomScale],steps) : 1 at:point phase:LMZoomStep];
+}
 
 static void drawEditorBackground(NSTextView *self, SEL cmd, NSRect rect) {
     ((void(*)(id,SEL,NSRect))drawBackground)(self,cmd,rect);
@@ -266,7 +343,7 @@ static void drawEditorBackground(NSTextView *self, SEL cmd, NSRect rect) {
             line=[layout lineFragmentRectForGlyphAtIndex:glyphs.location effectiveRange:NULL];
             NSRect last=[layout lineFragmentRectForGlyphAtIndex:NSMaxRange(glyphs)-1 effectiveRange:NULL];
             line.size.height=NSMaxY(last)-NSMinY(line);
-        } else { line=[layout extraLineFragmentRect]; line.size.height=LineHeight; }
+        } else { line=[layout extraLineFragmentRect]; line.size.height=LineHeight*[gutter zoom]; }
         line=NSMakeRect(0,NSMinY(line)+inset,w,NSHeight(line));
         if (NSIntersectsRect(line,rect)) LMFill(line,[[band objectAtIndex:1] intValue],0);
     }
@@ -474,6 +551,10 @@ void LPCInstallEditorHooks(void) {
     LPCHook(view,@selector(resignFirstResponder),(IMP)resignFirst);
     LPCHook(view,@selector(complete:),(IMP)escape);
     class_addMethod(view,@selector(toggleComment:),(IMP)toggleComment,"v@:@");
+    class_addMethod(view,@selector(lumenZoomScale),(IMP)editorZoom,
+        [[NSString stringWithFormat:@"%s@:",@encode(CGFloat)] UTF8String]);
+    class_addMethod(view,@selector(lumenSetZoom:at:phase:),(IMP)setEditorZoom,
+        [[NSString stringWithFormat:@"v@:%s%s%s",@encode(CGFloat),@encode(NSPoint),@encode(NSInteger)] UTF8String]);
     storageEdited=LPCHook(NSClassFromString(@"SyntaxHighlighter"),@selector(textStorageWillProcessEditing:),(IMP)highlightEdit);
     contextColor=LPCHook(syntax,@selector(foregroundColorForContext:),(IMP)colorForContext);
     keywordColor=LPCHook(syntax,@selector(foregroundColorForKeyword:inContext:),(IMP)colorForKeyword);

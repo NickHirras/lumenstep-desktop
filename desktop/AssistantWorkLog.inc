@@ -351,7 +351,7 @@ static NSAttributedString *assistantMeasuredText(NSAttributedString *source, CGF
     laidWidth = width;
     laidQuiet = quiet;
     if (![now length]) return laidSize = [self layoutBody:text width:width markdown:NO caption:NO];
-    now = assistantMeasuredText(now, assistantProseWidth(width));
+    now = assistantMeasuredText(now, assistantProseWidth(width, textScale));
     return laidSize = [self layoutText:quiet ? assistantQuietText(now) : now width:width];
 }
 @end
@@ -795,7 +795,8 @@ static void assistantSortViews(NSView *view) {
     AssistantLogWell *well = [self part:role class:[AssistantLogWell class]];
     AssistantLogText *view = [well documentView];
     BOOL first = !view;
-    CGFloat read = first ? 0 : NSMinY([[well contentView] bounds]);
+    LMTextAnchor read = {0};
+    if (!first) LMTextCapture(view, &read);
     if (first) {
         view = [[[AssistantLogText alloc] initWithFrame:NSMakeRect(0, 0, inner, 20)] autorelease];
         [view setEditable:NO];
@@ -834,8 +835,8 @@ static void assistantSortViews(NSView *view) {
     [view setFrame:NSMakeRect(0, 0, width, height)];
     [well setFrameSize:NSMakeSize(inner, MIN(height, most))];
     [wells addObject:well];
-    [view scrollBy:-height];
-    [view scrollBy:first ? (end ? height : 0) : read];
+    if (first && end) [view scrollBy:height];
+    else LMTextRestore(view, &read);
     return y + NSHeight([well frame]) + LMSpace2;
 }
 - (NSAttributedString *)code:(NSString *)text {
@@ -1229,7 +1230,7 @@ static NSInteger assistantPlaceOrder(id a, id b, void *context) {
     assistantSortViews(feedDoc);  // the reader has put its links in their places
     [[NSNotificationCenter defaultCenter] postNotificationName:LMAccessibilityCollectionChangedNotification object:feedDoc];
     NSClipView *clip = [feedScroll contentView];
-    if (!stickToBottom) for (NSArray *place in work->anchors) {
+    if (!readingZoomAnchor && !stickToBottom) for (NSArray *place in work->anchors) {
         NSRect now = [self frameForKey:[place objectAtIndex:0]];
         if (NSIsEmptyRect(now)) continue;
         CGFloat most = MAX(0, NSHeight([feedDoc frame]) - NSHeight([clip bounds]));
@@ -1271,7 +1272,7 @@ static void assistantPutView(NSView *view, NSRect frame) {
         [work->texts setObject:card forKey:key];
     }
     [work->placed addObject:key];
-    card->textScale = assistantReadingScale();
+    card->textScale = [feedDoc readingScale];
     card->ruleAbove = 0;
     NSSize size = [card layOut:text width:NSWidth(lane) quiet:quiet];
     CGFloat top = card->bodyTopCodePad, height = MAX(18.0, size.height);
@@ -1282,7 +1283,7 @@ static void assistantPutView(NSView *view, NSRect frame) {
 }
 
 - (NSAttributedString *)words:(NSString *)text size:(CGFloat)size code:(BOOL)code hex:(unsigned)hex {
-    CGFloat scale = assistantReadingScale();
+    CGFloat scale = [feedDoc readingScale];
     return [[[NSAttributedString alloc] initWithString:text attributes:[NSDictionary dictionaryWithObjectsAndKeys:
         code ? LMCodeFont(size * scale, NO) : LMFont(size * scale, NO), NSFontAttributeName,
         LMRawColor(hex), NSForegroundColorAttributeName, nil]] autorelease];
@@ -1296,12 +1297,12 @@ static void assistantPutView(NSView *view, NSRect frame) {
         [row setTarget:self];
         [row setAction:@selector(toggleWork:)];
     }
-    [row setTextScale:assistantReadingScale()];
+    [row setTextScale:[feedDoc readingScale]];
     return row;
 }
 // A row reaches a little past the lane on both sides, so its text stands on the lane's edge.
 - (NSRect)rowFrame:(LMDisclosureRow *)row level:(int)level lane:(NSRect)lane {
-    CGFloat in = level * (LMSpace1 + LMSizeIcon * assistantReadingScale());
+    CGFloat in = level * (LMSpace1 + LMSizeIcon * [feedDoc readingScale]);
     NSRect r = NSMakeRect(in, NSMinY(lane), NSWidth(lane) + 2 * LMSpace2 - in, [row rowHeight]);
     r = LMLogicalRect(NSMakeRect(0, 0, NSWidth(lane) + 2 * LMSpace2, 0), r, LMViewIsRTL(row));
     r.origin.x += NSMinX(lane) - LMSpace2;
@@ -1314,7 +1315,7 @@ static void assistantPutView(NSView *view, NSRect frame) {
     NSString *text = assistantStepText(step);
     if (![text length]) return NSMinY(lane);
     LMPalette p = LMPaletteCurrent();
-    CGFloat scale = assistantReadingScale();
+    CGFloat scale = [feedDoc readingScale];
     BOOL alone = level < 0;  // in a reply without a log
     level = MAX(0, level);
     NSString *key = [NSString stringWithFormat:@"%@#a:%@", base, dictStr(step, @"id")], *line = assistantOneLine(text);
@@ -1372,7 +1373,7 @@ static void assistantPutView(NSView *view, NSRect frame) {
     unsigned critical = LMEnsureContrast(p.critical, p.canvas, p.dark, 4.5);
 
     // How it went, only when that is worth saying. A narrow window has room for the word, and the rest is inside.
-    BOOL narrow = NSWidth(lane) < LMLayoutDetailMin * assistantReadingScale();
+    BOOL narrow = NSWidth(lane) < LMLayoutDetailMin * [feedDoc readingScale];
     NSMutableArray *said = [NSMutableArray array], *spoken = [NSMutableArray array];
     NSMutableAttributedString *end = [[NSMutableAttributedString new] autorelease];
     if (failed) [said addObject:@"Failed"];
@@ -1410,7 +1411,7 @@ static void assistantPutView(NSView *view, NSRect frame) {
     if (!open) return y;
 
     AssistantStepDetail *detail = [self viewForKey:[key stringByAppendingString:@"/detail"] class:[AssistantStepDetail class] parent:key];
-    CGFloat scale = assistantReadingScale(), inset = (level + 1) * (LMSpace1 + LMSizeIcon * scale) - LMSpace1;
+    CGFloat scale = [feedDoc readingScale], inset = (level + 1) * (LMSpace1 + LMSizeIcon * scale) - LMSpace1;
     if (NSWidth(lane) < LMLayoutDetailMin * scale) inset = 0;  // a narrow window needs the room more
     detail->feed = feedDoc;
     detail->owner = self;
@@ -1638,7 +1639,7 @@ static void assistantPutView(NSView *view, NSRect frame) {
 
 - (CGFloat)placeReply:(NSDictionary *)m number:(NSUInteger)number of:(NSUInteger)count thread:(NSDictionary *)t lane:(NSRect)lane {
     LMPalette p = LMPaletteCurrent();
-    CGFloat scale = assistantReadingScale(), top = NSMinY(lane), x = NSMinX(lane), w = NSWidth(lane);
+    CGFloat scale = [feedDoc readingScale], top = NSMinY(lane), x = NSMinX(lane), w = NSWidth(lane);
     NSString *base = assistantReplyKey(dictStr(t, @"id"), dictStr(m, @"id"));
     BOOL known = [dictStr(m, @"id") length] && ![work->replies containsObject:base];
     if (!known) base = [base stringByAppendingFormat:@"~%lu", (unsigned long)number];
@@ -1678,7 +1679,7 @@ static void assistantPutView(NSView *view, NSRect frame) {
     if ([model length] && ![model isEqual:@"Agent Default"])
         card->badge = [([level length] ? [NSString stringWithFormat:@"%@ · %@", model, level] : model) copy];
     card->textScale = scale;
-    CGFloat heading = ceil(24.0 * scale);
+    CGFloat heading = MAX(24.0, ceil(24.0 * scale));
     card->captionHeight = [self placeProvenance:m at:NSMakePoint(x, top + heading - 2.0) width:w];
     card->frame = NSMakeRect(x, top, w, heading + card->captionHeight);
     [feedDoc->cards addObject:card];
@@ -1906,14 +1907,14 @@ static void assistantPutView(NSView *view, NSRect frame) {
     work->nowWords = [words copy];
     work->nowSince = since;
     work->turnSince = dictNum(m, @"started");
-    work->nowNarrow = NSWidth(lane) < LMLayoutDetailMin * assistantReadingScale();
+    work->nowNarrow = NSWidth(lane) < LMLayoutDetailMin * [feedDoc readingScale];
     // It ends the log, which is closer than two messages are.
     lane.origin.y += [steps count] ? LMSpace1 - LMSpace3 : LMSpace1;
     assistantPutView(row, [self rowFrame:row level:0 lane:lane]);
     [loadingIndicator setLabel:@"Working"];
     [loadingIndicator setActive:YES];
     [loadingIndicator setWorking:YES];
-    NSRect mark = NSMakeRect(LMSpace1 + floor((LMSizeIcon * assistantReadingScale() - LMSizeLoading) / 2), floor((NSHeight([row frame]) - LMSizeLoading) / 2), LMSizeLoading, LMSizeLoading);
+    NSRect mark = NSMakeRect(LMSpace1 + floor((LMSizeIcon * [feedDoc readingScale] - LMSizeLoading) / 2), floor((NSHeight([row frame]) - LMSizeLoading) / 2), LMSizeLoading, LMSizeLoading);
     mark = LMLogicalRect([row bounds], mark, LMViewIsRTL(row));
     [loadingIndicator setFrame:NSOffsetRect(mark, NSMinX([row frame]), NSMinY([row frame]))];
     [self refreshNowLine];

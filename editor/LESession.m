@@ -2,6 +2,7 @@
 #import "LESession.h"
 #import "LETools.h"
 #import "../kit/LumenDisk.h"
+#import "../kit/LumenScroll.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/file.h>
@@ -53,7 +54,7 @@
     if ((self = [super init])) {
         doc = [document retain];
         [doc->views addObject:[NSValue valueWithNonretainedObject:self]];
-        zoom = MAX(50, MIN(400, ([Preferences integerForKey:@"Zoom"] ?: 100)));
+        zoom = LMZoomTextScale(([Preferences integerForKey:@"Zoom"] ?: 100)/100.)*100;
         wrap = ![Preferences boolForKey:@"NoWrap"];
         numbers = ![Preferences boolForKey:@"HideNumbers"];
     }
@@ -304,8 +305,8 @@ static BOOL Sync(NSString *path)
             [t restoreViewState:state length:[b length]];
             t->sourceView = [[state objectForKey:@"sourceView"] boolValue];
             t->language = [[state objectForKey:@"language"] copy];
-            t->zoom = [state objectForKey:@"zoom"] ? [[state objectForKey:@"zoom"] integerValue] : 100;
-            t->zoom = MAX(50, MIN(400,t->zoom));
+            t->zoom = [state objectForKey:@"zoom"] ? [[state objectForKey:@"zoom"] doubleValue] : 100;
+            t->zoom = LMZoomTextScale(t->zoom/100)*100;
             t->wrap = [[state objectForKey:@"wrap"] boolValue];
             t->numbers = [[state objectForKey:@"numbers"] boolValue];
             if (index && [[state objectForKey:@"active"] boolValue]) *index = [tabs count];
@@ -331,7 +332,7 @@ static BOOL Sync(NSString *path)
     NSMutableDictionary *r = [NSMutableDictionary dictionaryWithDictionary:[t viewState]];
     [r setValue:[NSNumber numberWithBool:t->sourceView] forKey:@"sourceView"];
     [r setValue:t->language forKey:@"language"];
-    [r setValue:[NSNumber numberWithInteger:t->zoom] forKey:@"zoom"];
+    [r setValue:[NSNumber numberWithDouble:t->zoom] forKey:@"zoom"];
     [r setValue:[NSNumber numberWithBool:t->wrap] forKey:@"wrap"];
     [r setValue:[NSNumber numberWithBool:t->numbers] forKey:@"numbers"];
     [r setValue:[NSNumber numberWithBool:active] forKey:@"active"];

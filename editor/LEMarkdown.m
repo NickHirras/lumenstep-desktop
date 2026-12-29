@@ -175,7 +175,7 @@ BOOL LELooksLikeMarkdown(NSString *text) {
         start = i+1;
     }
 }
-- (id)initWithPage:(NSString *)page zoom:(NSInteger)zoom palette:(LMPalette)colors {
+- (id)initWithPage:(NSString *)page zoom:(CGFloat)zoom palette:(LMPalette)colors {
     if (!(self = [super init])) return nil;
     source = [page copy];
     output = [NSMutableAttributedString new];

@@ -3,6 +3,7 @@
 #import "LPViews.h"
 #import "LPTestFiles.h"
 #import "../kit/LumenForm.h"
+#import "../kit/LumenScroll.h"
 #import "../kit/LumenRecents.h"
 #include <assert.h>
 #include <sys/stat.h>
@@ -319,6 +320,15 @@ int main(void) {
     [owner setStatusBanner:nil isError:NO];
     assert(NSEqualRects(visible,[canvas visibleRect]));
     [owner zoomToFit:nil];
+    visible = [canvas visibleRect];
+    fit = [canvas lumenZoomScale];
+    NSPoint pointer = NSMakePoint(visible.origin.x+100,visible.origin.y+140);
+    [canvas lumenSetZoom:fit at:pointer phase:LMZoomBegin];
+    [canvas lumenSetZoom:fit*1.25 at:pointer phase:LMZoomChange];
+    assert(fabs([canvas lumenZoomScale]-fit*1.25)<1e-6);
+    [canvas lumenPanZoomBy:NSMakePoint(8,7)];
+    [canvas lumenSetZoom:fit at:pointer phase:LMZoomCancel];
+    assert(fabs([canvas lumenZoomScale]-fit)<1e-6 && NSEqualRects(visible,[canvas visibleRect]));
     [owner beginAdjustment];
     LPImageAdjustments value = LPDefaultAdjustments();
     for (int i=1;i<=100;i++) {

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "LEEditor.h"
+#import "../../kit/LumenScroll.h"
 #include <assert.h>
 
 static NSButton *ButtonTitled(NSView *root, NSString *title) {
@@ -161,7 +162,16 @@ int main(void) {
     [c command:@"Dark"];
     assert(c->palette.dark && !c->tab->wrap && !c->tab->numbers);
     [c command:@"Zoom In"];
-    assert(c->tab->zoom == 110);
+    assert(fabs(c->tab->zoom - 110) < 1e-8);
+    NSPoint zoomPoint = NSMakePoint(30,30);
+    [c->text lumenSetZoom:1.103 at:zoomPoint phase:LMZoomStep];
+    assert(fabs([c->text lumenZoomScale] - 1.103) < 1e-8);
+    [c->text lumenSetZoom:1.103 at:zoomPoint phase:LMZoomBegin];
+    [c->text lumenSetZoom:1.37 at:zoomPoint phase:LMZoomChange];
+    [c->text lumenSetZoom:1.4 at:zoomPoint phase:LMZoomChange];
+    assert(fabs([c->text lumenZoomScale] - 1.4) < 1e-8);
+    [c->text lumenSetZoom:1.103 at:zoomPoint phase:LMZoomCancel];
+    assert(fabs([c->text lumenZoomScale] - 1.103) < 1e-8);
     [c command:@"Previous Tab"];
     assert(c->tab == t && t->zoom == 100);
     [c command:@"Light"];

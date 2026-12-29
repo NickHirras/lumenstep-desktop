@@ -32,6 +32,7 @@
 #import "../kit/LumenForm.h"
 #import "../kit/LumenOpen.h"
 #import "../kit/LumenUtility.inc"
+#import "../kit/LumenScroll.h"
 #import "../kit/LumenMenu.h"
 #import "../kit/LumenFormats.h"
 #import "../kit/LumenKit.h"
@@ -70,6 +71,32 @@ static BOOL drawingOption(NSString *action) {
         if ([action isEqual:optionIDs[i]]) return YES;
     return NO;
 }
+@interface LNDocumentWindow : LMDocumentWindow {
+@public
+    LNCanvas *zoomCanvas;
+}
+@end
+
+@implementation LNDocumentWindow
+- (BOOL)performKeyEquivalent:(NSEvent *)event {
+    if (![self attachedSheet] && zoomCanvas) {
+        switch (LMZoomKey(event)) {
+            case 1: [zoomCanvas zoomIn:self]; return YES;
+            case -1: [zoomCanvas zoomOut:self]; return YES;
+            case 0: [zoomCanvas actualSize:self]; return YES;
+            case 9: [zoomCanvas zoomToFit:self]; return YES;
+        }
+        NSUInteger flags = [event modifierFlags] & (NSCommandKeyMask | NSControlKeyMask | NSShiftKeyMask | NSAlternateKeyMask);
+        if ((flags == NSCommandKeyMask || flags == NSControlKeyMask) &&
+            [[event charactersIgnoringModifiers] isEqual:@"1"]) {
+            [zoomCanvas actualSize:self];
+            return YES;
+        }
+    }
+    return [super performKeyEquivalent:event];
+}
+@end
+
 @interface LNApp : NSObject <LNCanvasDelegate, LMFormSheetValidator> {
     LMDocumentWindow *window;
     LNWorkspace *workspace;
@@ -912,10 +939,10 @@ static BOOL drawingOption(NSString *action) {
     [self add:view title:@"Reset Sidebar" key:@"" action:@"resetSidebar"];
     [self add:view title:@"Focus Mode" key:@"." action:@"focus"];
     [self add:view title:@"Back" key:@"[" action:@"back"];
-    [[view addItemWithTitle:@"Zoom In" action:@selector(zoomIn:) keyEquivalent:@"+"] setTarget:canvas];
+    [[view addItemWithTitle:@"Zoom In" action:@selector(zoomIn:) keyEquivalent:@"="] setTarget:canvas];
     [[view addItemWithTitle:@"Zoom Out" action:@selector(zoomOut:) keyEquivalent:@"-"] setTarget:canvas];
-    [[view addItemWithTitle:@"Fit" action:@selector(zoomToFit:) keyEquivalent:@"0"] setTarget:canvas];
-    [[view addItemWithTitle:@"Actual Size" action:@selector(actualSize:) keyEquivalent:@"1"] setTarget:canvas];
+    [[view addItemWithTitle:@"Fit" action:@selector(zoomToFit:) keyEquivalent:@"9"] setTarget:canvas];
+    [[view addItemWithTitle:@"Actual Size" action:@selector(actualSize:) keyEquivalent:@"0"] setTarget:canvas];
     [self add:view title:@"Zoom to Selection" key:@"2" action:@"zoomSelection"];
     [self add:view title:@"Next Underlined Heading" key:@"" action:@"nextHeading"];
     [self add:view title:@"Previous Underlined Heading" key:@"" action:@"previousHeading"];
@@ -1004,7 +1031,7 @@ static BOOL drawingOption(NSString *action) {
     [[LMLifetime shared] handleTerminationOnMainThread];
     viewports=[NSMutableDictionary new];
     past=[NSMutableArray new]; future=[NSMutableArray new];
-    window=[[LMDocumentWindow alloc] initWithContentRect:NSMakeRect(0,0,1260,800)
+    window=[[LNDocumentWindow alloc] initWithContentRect:NSMakeRect(0,0,1260,800)
         styleMask:NSTitledWindowMask|NSClosableWindowMask|NSMiniaturizableWindowMask|NSResizableWindowMask
         backing:NSBackingStoreBuffered defer:NO];
     [window setTitle:@"Notes"]; [window setReleasedWhenClosed:NO]; [window setDelegate:self];
@@ -1016,6 +1043,7 @@ static BOOL drawingOption(NSString *action) {
     NSRect frame=[root bounds];
     if (LMHeaderClass()) frame.size.height -= LMSizeHeader;
     canvas=[[LNCanvas alloc] initWithFrame:frame]; [canvas setDelegate:self];
+    ((LNDocumentWindow *)window)->zoomCanvas = canvas;
     workspace=[[LNWorkspace alloc] initWithFrame:frame canvas:canvas delegate:self];
     [canvas setSmoothing:[defaults objectForKey:@"InkSmoothing"] ? [defaults integerForKey:@"InkSmoothing"] : LMInkBalanced];
     [workspace setSmoothing:[canvas smoothing]];

@@ -193,6 +193,7 @@ keyboard_handle_leave(void *data, struct wl_keyboard *keyboard, uint32_t serial,
   wlconfig->event_serial = serial;
   WLStopKeyRepeat(wlconfig);
   WLScrollCancel(wlconfig);
+  WLZoomCancel(wlconfig);
   if (wlconfig->compose) xkb_compose_state_reset(wlconfig->compose);
   if (wlconfig->keyboard_focus)
     [GSCurrentServer() postEvent:[NSEvent otherEventWithType:NSAppKitDefined

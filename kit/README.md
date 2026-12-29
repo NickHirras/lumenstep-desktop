@@ -221,9 +221,30 @@ LMDrawInkCursor(LMInkCursorFountain, tip, nibWidth * zoom, tilt, inkColor);
 
 Choose `LMInkCursorPen` for both fine and broad round tips. At `LMSizeInkCursorRing` the solid dot becomes an outline. `LMInkCursorPencil` widens with tilt. The crosshair, selection arrow, open hand and text cursor keep their size as the page zooms. Keep all these previews out of stored marks, undo and export.
 
+## Content zoom
+
+Import [LumenScroll.h](LumenScroll.h) and implement the two opt-in methods on the view that displays the content. The native theme handles Ctrl+wheel and the Wayland backend delivers pinch. Neither needs a global shortcut or an event monitor in the app. Return zero when the content is unavailable. For a view that also draws its own controls implement `lumenCanZoomAtPoint:` to accept only the content region. The point is local to the receiving view.
+
+```objc
+- (CGFloat)lumenZoomScale { return article ? readingScale : 0; }
+- (void)lumenSetZoom:(CGFloat)value at:(NSPoint)point phase:(NSInteger)phase {
+    if (phase == LMZoomBegin || phase == LMZoomStep)
+        anchor = LMTextAnchorAtPoint(self, point);
+    if (phase == LMZoomBegin) return;
+    if (phase != LMZoomEnd) {
+        readingScale = LMZoomTextScale(value);
+        [self reflowArticleAtScale:readingScale];
+        LMTextRestore(self, &anchor);
+    }
+    if (phase == LMZoomEnd || phase == LMZoomStep) [self rememberReadingSize];
+}
+```
+
+The requested scale is absolute. A pinch sends Begin, zero or more Change updates and either End or Cancel. Cancel supplies the initial scale. Save the original scroll position, Fit mode and content identity at Begin when needed. A canvas can implement `lumenPanZoomBy:` to apply cumulative movement relative to the start after each update, in logical units with positive y down. A wheel step arrives alone as `LMZoomStep`. Retain fractional scales through layout and round only for display with `LMZoomLabel`. Route keyboard and menu actions through the same view command. `LMZoomKey` distinguishes in, out, reset, Fit and unrelated keys. Respect the command's context before consuming it.
+
 ## Canvas zoom
 
-Use [LumenScroll.h](LumenScroll.h) with [Zoom without losing the point](../docs/hig/README.md#zoom-without-losing-the-point). Preview and Editor share `LMZoomSteps(event)` and `LMZoomBySteps(scale, steps)`. A detent or 100 surface units makes one step. Preserve fractions. Ignore momentum when zooming.
+Use [LumenScroll.h](LumenScroll.h) with [Zoom without losing the point](../docs/hig/README.md#zoom-without-losing-the-point). The theme uses `LMZoomSteps(event)` and `LMZoomBySteps(scale, steps)`. A detent or 100 surface units makes one step. Preserve fractions. Ignore momentum when zooming.
 
 For a canvas, call `LMCanvasFit(usable, content, widthOnly)` after laying out the clip view. Zero means Fit is unavailable. Keep the displayed scale as the initial floor if it is below 25%. On manual zoom capture the clip origin, pointer relative to that origin and the old page origin. Relayout once, then scroll to `LMZoomOrigin(origin, pointer, oldPage, newPage, newScale/oldScale)`. AppKit clamps at the edges. The two page origins account for centering, gutters and preceding pages. Use the viewport center for keyboard commands.
 

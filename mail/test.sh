@@ -34,6 +34,23 @@ xdotool mousemove --window "$win" 384 258 sleep .1 mousedown 1 sleep .1 mouseup 
 import -window "$win" -crop 540x300+580+200 +repage second-body.png
 diff=$(differing first-body.png second-body.png)
 test "$diff" -gt 1000
+xdotool key ctrl+equal ctrl+plus sleep .35
+grep -q 'Mail reading zoom: 121%' run.log
+import -window "$win" -crop 540x300+580+200 +repage zoomed-body.png
+test "$(differing second-body.png zoomed-body.png)" -gt 1000
+xdotool key ctrl+minus ctrl+0 sleep .35
+grep -q 'Mail reading zoom: 110%' run.log
+grep -q 'Mail reading zoom: 100%' run.log
+import -window "$win" -crop 540x300+580+200 +repage reset-body.png
+test "$(differing second-body.png reset-body.png)" -eq 0
+xdotool mousemove --window "$win" 840 "$((260 + menu))" keydown ctrl click 4 keyup ctrl sleep .35
+grep 'Mail reading zoom:' run.log | tail -1 | grep -q '110%'
+import -window "$win" -crop 540x300+580+200 +repage wheel-zoom-body.png
+xdotool mousemove --window "$win" 384 215 click 1 sleep .4 mousemove --window "$win" 384 258 click 1 sleep .4
+import -window "$win" -crop 540x300+580+200 +repage returned-zoom-body.png
+test "$(differing wheel-zoom-body.png returned-zoom-body.png)" -eq 0
+xdotool mousemove --window "$win" 822 "$((24 + menu))" click 1 sleep .35
+grep 'Mail reading zoom:' run.log | tail -1 | grep -q '100%'
 click() {
     xdotool mousemove --window "$win" "$1" "$(($2 + menu))" sleep .1 mousedown 1 sleep .1 mouseup 1 sleep .45
 }

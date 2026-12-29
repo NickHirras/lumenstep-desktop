@@ -453,14 +453,62 @@ static NSArray *LNTranslate(NSArray *list, NSSet *keys, CGFloat dx, CGFloat dy) 
     [self endWritingZoom];
     reviewingBounds = NO;
     fittedPage = minimumPages = 0;
-    fitting = NO; zoom = 1; origin = NSZeroPoint;
+    fitting = pinching = NO; zoom = 1; origin = NSZeroPoint;
     [self viewportChanged];
 }
 - (void)zoom:(CGFloat)value at:(NSPoint)p {
     reviewingBounds = NO;
-    CGFloat scale = MAX(MIN(zoom,.25), MIN(8, value));
+    if (!isfinite(value) || value <= 0) return;
+    CGFloat scale = MAX(MIN(zoom,LMZoomMin), MIN(LMZoomMax,value));
     origin = LMZoomOrigin(origin, p, NSZeroPoint, NSZeroPoint, scale/zoom);
     fitting = NO; zoom = scale;
+    [self viewportChanged];
+}
+- (CGFloat)lumenZoomScale {
+    return gesture || penDown || newDraft || [touches count] ? 0 : zoom;
+}
+- (void)lumenSetZoom:(CGFloat)value at:(NSPoint)point phase:(NSInteger)phase {
+    if (phase == LMZoomBegin) {
+        [self finishEditing];
+        pinching = YES;
+        pinchZoom = zoom;
+        pinchTarget = pinchOrigin = origin;
+        pinchFitting = fitting;
+        pinchReviewing = reviewingBounds;
+        pinchFloor = MIN(zoom,LMZoomMin);
+        return;
+    }
+    if (phase == LMZoomEnd) {
+        pinching = NO;
+        return;
+    }
+    if (phase == LMZoomStep) {
+        [self finishEditing];
+        [self zoom:value at:point];
+        return;
+    }
+    if (!pinching) return;
+    if (phase == LMZoomCancel) {
+        zoom = pinchZoom;
+        origin = pinchOrigin;
+        fitting = pinchFitting;
+        reviewingBounds = pinchReviewing;
+        pinching = NO;
+    } else {
+        if (value == pinchZoom && zoom == pinchZoom) return;
+        zoom = MAX(pinchFloor,MIN(LMZoomMax,value));
+        if (zoom >= LMZoomMin) pinchFloor = LMZoomMin;
+        pinchTarget = origin = LMZoomOrigin(pinchOrigin,point,NSZeroPoint,NSZeroPoint,zoom/pinchZoom);
+        fitting = reviewingBounds = NO;
+    }
+    [self viewportChanged];
+}
+- (void)lumenPanZoomBy:(NSPoint)translation {
+    if (!pinching) return;
+    NSPoint target = LNOffset(pinchTarget,-translation.x,-translation.y);
+    if (NSEqualPoints(origin,target)) return;
+    origin = target;
+    fitting = reviewingBounds = NO;
     [self viewportChanged];
 }
 #import "LNPenGuides.inc"
@@ -635,13 +683,9 @@ static NSArray *LNTranslate(NSArray *list, NSSet *keys, CGFloat dx, CGFloat dy) 
 - (void)scrollWheel:(NSEvent *)event {
     if (gesture) return;
     [self finishEditing];
-    if ([event modifierFlags] & (NSControlKeyMask|NSCommandKeyMask)) {
-        [self zoom:LMZoomBySteps(zoom,LMZoomSteps(event)) at:[self convertPoint:[event locationInWindow] fromView:nil]];
-    } else {
-        NSPoint delta = LMScrollEventDelta(event, 1, [self bounds].size);
-        origin = LNOffset(origin,-delta.x,-delta.y); fitting = reviewingBounds = NO;
-        [self viewportChanged];
-    }
+    NSPoint delta = LMScrollEventDelta(event, 1, [self bounds].size);
+    origin = LNOffset(origin,-delta.x,-delta.y); fitting = reviewingBounds = NO;
+    [self viewportChanged];
 }
 
 - (NSDictionary *)previewForCard:(NSDictionary *)card {
@@ -1636,6 +1680,7 @@ static NSDictionary *LNCorrectedInk(NSDictionary *raw, NSDictionary *shape) {
     [touches removeAllObjects];
 }
 - (void)lumenTouchDown:(int)tid point:(NSPoint)p time:(NSTimeInterval)time {
+    if (pinching) [self lumenSetZoom:pinchZoom at:NSZeroPoint phase:LMZoomCancel];
     if (penNear) return;
     if (![touches count]) {
         chord=!editor && !newDraft && !readOnly && !annotationsHidden && ![proposals count];

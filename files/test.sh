@@ -41,6 +41,60 @@ find_window() {
 click() {
     xdotool mousemove --window "$win" "$1" "$2" sleep .12 mousedown 1 sleep .15 mouseup 1 sleep .35
 }
+# Exercise zoom independently of the longer Files walkthrough.
+if [[ -n ${LUMEN_FILES_ZOOM_ONLY:-} ]]; then
+    xdotool key ctrl+2 sleep .4
+    click 250 150
+    import -window "$win" grid-before.png
+    xdotool key --delay 80 ctrl+equal sleep .3
+    grep -Fq 'FilesZoom: grid 110%' run.log
+    import -window "$win" grid-zoom.png
+    test "$(differing grid-before.png grid-zoom.png)" -gt 2000
+    xdotool mousemove --window "$win" 80 200 keydown ctrl click 4 keyup ctrl sleep .25
+    test "$(grep -Fc 'FilesZoom: grid' run.log)" -eq 1
+    xdotool mousemove --window "$win" 600 180 keydown ctrl click 4 keyup ctrl sleep .3
+    grep -Fq 'FilesZoom: grid 121%' run.log
+    xdotool key space
+    look=$(find_window '^Archive$')
+    xdotool windowfocus "$look" key Escape sleep .3
+    xdotool windowfocus "$win" key ctrl+minus sleep .25 key ctrl+0 sleep .25
+    grep -F 'FilesZoom: grid' run.log | tail -1 | grep -Fq '100%'
+
+    xdotool key ctrl+1 sleep .3
+    grid_changes=$(grep -Fc 'FilesZoom: grid' run.log)
+    xdotool key ctrl+equal sleep .25
+    test "$(grep -Fc 'FilesZoom: grid' run.log)" -eq "$grid_changes"
+    xdotool key --delay 80 Home Down Down Down Down space
+    look=$(find_window '^Afterglow.png$')
+    xdotool windowfocus "$look" sleep .3
+    import -window "$look" picture-fit.png
+    xdotool key --delay 80 ctrl+equal sleep .3
+    grep -Fq 'FilesZoom: picture' run.log
+    import -window "$look" picture-zoom.png
+    test "$(differing picture-fit.png picture-zoom.png)" -gt 2000
+    xdotool key ctrl+0 sleep .3
+    grep -F 'FilesZoom: picture' run.log | tail -1 | grep -Fq '100%'
+    xdotool key ctrl+9 sleep .3
+    import -window "$look" picture-refit.png
+    convert picture-fit.png -gravity center -crop 100%x80%+0+0 +repage picture-fit-body.png
+    convert picture-refit.png -gravity center -crop 100%x80%+0+0 +repage picture-refit-body.png
+    test "$(differing picture-fit-body.png picture-refit-body.png)" -lt 150
+    xdotool key Escape sleep .3
+
+    xdotool windowfocus "$win" key --delay 80 End space
+    look=$(find_window '^Project Brief.md$')
+    xdotool windowfocus "$look" sleep .3
+    import -window "$look" markdown-before.png
+    xdotool key --delay 80 ctrl+equal sleep .3
+    grep -Fq 'FilesZoom: text 110%' run.log
+    import -window "$look" markdown-zoom.png
+    test "$(differing markdown-before.png markdown-zoom.png)" -gt 2000
+    xdotool key ctrl+0 sleep .3
+    grep -F 'FilesZoom: text' run.log | tail -1 | grep -Fq '100%'
+    xdotool key Escape
+    echo 'Files zoom passed'
+    exit 0
+fi
 # Check the actual file names and icons at their expected working edge.
 # This also catches leaving a blank column behind after a fold.
 read -r width height < <(xdotool getwindowgeometry --shell "$win" |

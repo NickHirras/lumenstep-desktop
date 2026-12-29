@@ -70,6 +70,7 @@ struct scroll_state
   unsigned count[2], head[2];
   uint32_t first[2];
 
+  BOOL           modified_fingers;
   BOOL		 momentum;
   double	 v0[2], distance[2], duration[2], travelled[2], start, elapsed;
   double	 flywheel_v[2];
@@ -163,10 +164,21 @@ typedef struct _WaylandConfig
   struct wl_list pen_tools;
   struct wl_list tablets;
 
+  uint32_t gestures_name;
+  struct zwp_pointer_gestures_v1 *gestures;
+  struct zwp_pointer_gesture_pinch_v1 *pointer_pinch;
+  struct zoom_gesture {
+    NSView *view;
+    struct window *window;
+    NSPoint anchor, translation;
+    CGFloat initial, current;
+    BOOL touch;
+  } zoom;
+
 // touch
   struct wl_touch *touch;
   struct touch_slot {
-    BOOL active;
+    BOOL active, zoom_claimed;
     int32_t id;
     struct window *window;
     NSView *target;  // retained while this finger belongs to an opt-in view
@@ -191,6 +203,9 @@ typedef struct _WaylandConfig
   BOOL touch_held;		// rested long enough to drag or open a menu
   BOOL touch_moved;		// left its starting point
   BOOL touch_two_finger;
+  BOOL touch_zoom_pending;
+  int32_t touch_zoom_first, touch_zoom_second;
+  CGFloat touch_zoom_span;
   float touch_tap_x, touch_tap_y;
   BOOL touch_can_scroll_v;
   BOOL touch_can_scroll_h;
@@ -238,6 +253,9 @@ void WLPenDisconnect(WaylandConfig *config);
 void WLPenForgetWindow(WaylandConfig *config, struct window *window);
 /* Stop momentum and forget the finger samples. */
 void WLScrollCancel(WaylandConfig *config);
+void WLZoomCancel(WaylandConfig *config);
+void WLPinchConnect(WaylandConfig *config);
+void WLPinchDisconnect(WaylandConfig *config);
 /* Feed a single-finger touch scroll delta into the seat scroll/momentum bridge. */
 void WLScrollTouchFrame(WaylandConfig *config, struct window *window,
                         float x, float y, uint32_t time,

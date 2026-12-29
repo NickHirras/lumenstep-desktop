@@ -4735,6 +4735,7 @@ static BOOL lmIsInput(NSEvent *event) {
                 return;
         } else {
             lmClearScrollTarget();
+            if (LMRouteZoomWheel([event window], event)) return;
         }
     } else if (type == NSLeftMouseDown || type == NSRightMouseDown ||
                type == NSOtherMouseDown || type == NSKeyDown) {

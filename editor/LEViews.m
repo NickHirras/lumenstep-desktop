@@ -9,8 +9,8 @@
 NSArray *LEZooms(void) {
     return [@"50 67 75 80 90 100 110 125 150 175 200 250 300 400" componentsSeparatedByString:@" "];
 }
-NSInteger LEStep(NSInteger zoom, NSInteger direction) {
-    return MIN(400,MAX(50,lround(LMZoomBySteps(zoom,direction))));
+CGFloat LEStep(CGFloat zoom, NSInteger direction) {
+    return LMZoomTextScale(LMZoomBySteps(zoom/100,direction))*100;
 }
 static void Fill(NSRect r, unsigned color, CGFloat radius) {
     if (NSIsEmptyRect(r)) return;
@@ -886,7 +886,7 @@ static void LEDrawGlyph(LEButtonIcon kind, NSRect box, NSColor *color, CGFloat s
     }
     [self add:@"Find…" label:@"Find" x:x y:y width:56 on:c->showFind && !c->jumping];
     x += 56;
-    [self add:@"Zoom" label:F(@"%ld%%",(long)t->zoom) x:x y:y width:68 on:NO];
+    [self add:@"Zoom" label:LMZoomLabel(t->zoom/100) x:x y:y width:68 on:NO];
     x += 68;
     if (compact) {
         LEBarButton *docBtn = [self add:@"Document" label:@"" x:x y:y width:36 on:NO];
@@ -1359,10 +1359,23 @@ static void LEDrawGlyph(LEButtonIcon kind, NSRect box, NSColor *color, CGFloat s
     if (ok) [owner focusLost];
     return ok;
 }
-- (void)magnifyWithEvent:(NSEvent *)event {
-    if ([event respondsToSelector:@selector(magnification)] && [event magnification] != 0)
-        [owner zoom:LEStep(owner->tab->zoom, [event magnification] > 0 ? 1 : -1)
-                 at:[self convertPoint:[event locationInWindow] fromView:nil]];
+- (CGFloat)lumenZoomScale { return owner && owner->tab ? owner->tab->zoom/100 : 0; }
+- (void)lumenSetZoom:(CGFloat)scale at:(NSPoint)point phase:(NSInteger)phase {
+    if (phase == LMZoomBegin) {
+        pinching = YES;
+        pinchZoom = owner->tab->zoom;
+        pinchScroll = [self visibleRect].origin;
+        pinchAnchor = [owner zoomAnchorAt:point];
+    } else if (phase == LMZoomStep) {
+        [owner zoom:LMZoomTextScale(scale)*100 at:point];
+    } else if (pinching) {
+        if (phase == LMZoomChange) [owner zoom:LMZoomTextScale(scale)*100 keeping:pinchAnchor];
+        else if (phase == LMZoomCancel) {
+            [owner zoom:pinchZoom keeping:pinchAnchor];
+            [self scrollPoint:pinchScroll];
+        }
+        if (phase == LMZoomCancel || phase == LMZoomEnd) pinching = NO;
+    }
 }
 // The character of the checkbox under the pointer, with some room around it.
 - (NSUInteger)checkboxFor:(NSEvent *)event {
@@ -1405,14 +1418,6 @@ static void LEDrawGlyph(LEButtonIcon kind, NSRect box, NSColor *color, CGFloat s
     [super mouseDown:event];
 }
 - (void)scrollWheel:(NSEvent *)event {
-    if ([event modifierFlags] & (NSControlKeyMask | NSCommandKeyMask)) {
-        zoomSteps += LMZoomSteps(event);
-        NSInteger steps = trunc(zoomSteps);
-        zoomSteps -= steps;
-        if (steps) [owner zoom:LEStep(owner->tab->zoom,steps)
-                          at:[self convertPoint:[event locationInWindow] fromView:nil]];
-        return;
-    }
     if ([event deltaY] < 0 && NSMaxY([self visibleRect]) >= NSHeight([self bounds]) - 1 &&
             owner->tab->base + owner->pageLength < [owner->tab->doc->buffer length]) {
         [owner browse:owner->tab->base + owner->pageLength];

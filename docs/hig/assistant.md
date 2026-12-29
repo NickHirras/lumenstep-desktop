@@ -98,6 +98,14 @@ Prose in a reply keeps to 72 characters a line. Commands, code, tables and the l
 
 **Acceptance.** Archive the last open chat, restart, restore it by title and verify the draft and checkpoint. Archive one of two chats while the other works. Reopen it from search. Try changing Level during an approval and again after the turn finishes. Open the log of a long reply, a group in it and one action, let the same reply refresh, and close them again without losing your place. Watch a turn work while following it and while scrolled up, open an action halfway, and let the turn end: nothing moves under the reader. Stop a turn during a command: no action is left running. Open an action whose details are gone: it says so. Leave the broker without an answer: after ten seconds the action says so and offers **Try Again**. Have the agent read a made-up `.env`: its row has a name, no chevron and nothing to open. Run three hundred actions with nothing said between them: the newest eight show below **292 earlier actions**, and the window stays light. Leave one of them running or let one fail early on: it stays in sight. Close the log by hand and press the line that says what is happening now: the log opens at that action. Run `bash desktop/assistant-worklog-test`.
 
+## Reading zoom
+
+Use **View → Zoom In**, **Zoom Out** and **Reset Zoom**. Press **Ctrl++** or **Ctrl+=** to enlarge the conversation, **Ctrl+-** to make it smaller and **Ctrl+0** to return to your normal text size. Pinch or hold Ctrl while scrolling over the conversation to zoom around the text you're reading. The percentage button beside the conversation controls resets the zoom and disappears at 100%.
+
+Messages, replies, code and work-log text reflow from 50% to 400% of your normal reading size. The composer, sidebar and window controls keep their size. Assistant saves one reading zoom across its conversations, windows and restarts.
+
+**Acceptance.** Open a long reply with wrapped prose and code, scroll to the middle, then zoom over a word and check that its line stays at the same height. Select a passage, use the View menu and keyboard shortcuts, and verify the selection and draft survive. Cancel a pinch and confirm the original scale and scroll position return. Reopen Assistant and reset with the percentage button. Repeat at the smallest window size, at 200% system text size, with Reduce Motion and in light and dark appearance. `WORKLOG_ONLY=inside bash desktop/assistant-worklog-test` checks the app's reflow, selection, shortcuts, reset and saved zoom with sample data.
+
 ## Links and pictures in a reply
 
 A reply is text from a model. Show what it names, and never do what it says.

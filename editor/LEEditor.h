@@ -78,10 +78,18 @@ typedef enum {
 - (void)acknowledge:(NSString *)key;
 - (void)invoke:(LMBarButton *)button;
 @end
+typedef struct {
+    NSUInteger character;
+    NSPoint displacement;
+} LEZoomAnchor;
+
 @interface LEText : NSTextView {
   @public
     LEEditor *owner;
-    CGFloat zoomSteps;
+    BOOL pinching;
+    CGFloat pinchZoom;
+    NSPoint pinchScroll;
+    LEZoomAnchor pinchAnchor;
 }
 - (NSRect)lineRectAt:(NSUInteger)character; // page-relative, in view coordinates
 - (BOOL)selectionIsMatch;
@@ -146,7 +154,9 @@ typedef enum {
 - (NSString *)titleForTab:(LETab *)item;
 - (void)moveTab:(LETab *)item to:(NSUInteger)index;
 - (void)activate:(LETab *)next;
-- (void)zoom:(NSInteger)percent at:(NSPoint)point;
+- (void)zoom:(CGFloat)percent at:(NSPoint)point;
+- (void)zoom:(CGFloat)percent keeping:(LEZoomAnchor)anchor;
+- (LEZoomAnchor)zoomAnchorAt:(NSPoint)point;
 - (void)browse:(NSUInteger)offset;
 - (void)page:(NSInteger)direction;
 - (void)focusLost;
@@ -207,4 +217,4 @@ typedef enum {
 - (void)checkDisk;
 @end
 NSArray *LEZooms(void);
-NSInteger LEStep(NSInteger zoom, NSInteger direction);
+CGFloat LEStep(CGFloat zoom, NSInteger direction);

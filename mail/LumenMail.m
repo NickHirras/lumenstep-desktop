@@ -426,6 +426,14 @@ typedef enum { LMPillSecondary = 0, LMPillPrimary, LMPillGhost, LMPillActive, LM
 }
 @end
 
+@interface LMZoomResetPill : LMPill
+@end
+@implementation LMZoomResetPill
+- (NSString *)accessibilityLabel {
+    return [NSString stringWithFormat:@"%@. Reset Reading Zoom", [self title]];
+}
+@end
+
 // ============================================================================
 // Controller interface (implemented below the views that use it)
 // ============================================================================
@@ -436,8 +444,10 @@ typedef enum { LMPhaseLoading = 0, LMPhaseReady, LMPhaseNoAccounts, LMPhaseError
 
 static NSString *const LMOutboxSource = @"local:outbox";
 static NSString *const LMDraftsSource = @"local:drafts";
+static NSString *const LMReadingZoomKey = @"LumenMailReadingZoom";
+static NSString *const LMReadingSample = @"The gallery confirmed our dates for the exhibition. See you on Friday.";
 
-@interface LMMailController : NSObject <LMSplitButtonMenuProvider, LMSummaryCardDelegate> {
+@interface LMMailController : NSObject <LMSplitButtonMenuProvider, LMSummaryCardDelegate, LMMailReadingZoom> {
     LMAccountClient *client;
     LMailMboxStore *localStore;
     BOOL demoLoggedInitial;
@@ -455,6 +465,9 @@ static NSString *const LMDraftsSource = @"local:drafts";
     BOOL waitingForBody, headerStacked;
     LMBodyText *bodyText;
     LMDocumentView *documentView;
+    CGFloat readingZoom;
+    LMZoomResetPill *zoomButton;
+    NSRect zoomButtonFrame;
     NSOperationQueue *layouts;
     NSCache *documentCache;
     LMLayoutJob *layoutJob;
@@ -524,6 +537,9 @@ static NSString *const LMDraftsSource = @"local:drafts";
 }
 - (void)startApplication;
 - (NSWindow *)window;
+- (void)zoomIn:(id)sender;
+- (void)zoomOut:(id)sender;
+- (void)resetReadingZoom:(id)sender;
 // State for views
 - (int)layoutMode;
 - (BOOL)isHeaderStacked;
@@ -1099,9 +1115,116 @@ static NSString *const LMDraftsSource = @"local:drafts";
 @end
 
 // Forwards list shortcuts typed while the message text has focus.
-@interface LMBodyText : NSTextView
+@interface LMBodyText : NSTextView {
+    id<LMMailReadingZoom> zoomController;
+    NSAttributedString *readingText;
+    CGFloat readingScale, pinchScale;
+    LMTextAnchor pinchAnchor;
+}
+- (void)setZoomController:(id<LMMailReadingZoom>)owner;
+- (void)setReadingText:(NSAttributedString *)text scale:(CGFloat)scale;
+- (void)layoutForReadingWidth:(CGFloat)width;
+- (NSPoint)keyboardZoomPoint;
 @end
 @implementation LMBodyText
+- (void)dealloc {
+    [readingText release];
+    [super dealloc];
+}
+- (void)setZoomController:(id<LMMailReadingZoom>)owner { zoomController = owner; }
+
+- (void)layoutForReadingWidth:(CGFloat)width {
+    NSFont *font = LMFont(LMTypeBodySize * MailScale() * (readingScale ?: 1), NO);
+    CGFloat measure = LMReadingWidth(width, font, LMReadingSample) + 56;
+    CGFloat margin = MAX(0, floor((width - measure) / 2));
+    [self setMinSize:NSMakeSize(1, 0)];
+    [self setFrameSize:NSMakeSize(width, NSHeight([self frame]))];
+    [self setTextContainerInset:NSMakeSize(24 + margin, 18)];
+}
+
+- (void)applyReadingTypography {
+    NSTextStorage *storage = [self textStorage];
+    NSUInteger length = [readingText length];
+    [storage beginEditing];
+    for (NSUInteger start = 0; start < length;) {
+        NSRange run;
+        NSFont *font = [readingText attribute:NSFontAttributeName atIndex:start effectiveRange:&run];
+        if (font) [storage addAttribute:NSFontAttributeName
+            value:readingScale == 1 ? font : LMFont([font pointSize] * readingScale, NO) range:run];
+        start = NSMaxRange(run);
+    }
+    for (NSUInteger start = 0; start < length;) {
+        NSRange run;
+        NSParagraphStyle *original = [readingText attribute:NSParagraphStyleAttributeName atIndex:start effectiveRange:&run];
+        if (original) {
+            NSMutableParagraphStyle *style = [original mutableCopy];
+            [style setLineSpacing:[original lineSpacing] * readingScale];
+            [style setFirstLineHeadIndent:[original firstLineHeadIndent] * readingScale];
+            [style setHeadIndent:[original headIndent] * readingScale];
+            [storage addAttribute:NSParagraphStyleAttributeName value:style range:run];
+            [style release];
+        }
+        start = NSMaxRange(run);
+    }
+    [storage endEditing];
+}
+
+- (void)setReadingText:(NSAttributedString *)text scale:(CGFloat)scale {
+    [readingText release];
+    readingText = [text copy];
+    readingScale = LMZoomTextScale(scale);
+    pinchScale = 0;
+    [[self textStorage] setAttributedString:readingText];
+    if (readingScale != 1) [self applyReadingTypography];
+}
+
+- (CGFloat)lumenZoomScale {
+    return [readingText length] && [zoomController canZoomMailReader] ? readingScale : 0;
+}
+
+- (NSPoint)keyboardZoomPoint {
+    NSRect visible = [self visibleRect];
+    NSRange selected = [self selectedRange];
+    if (selected.length && selected.location < [[self string] length]) {
+        NSLayoutManager *layout = [self layoutManager];
+        NSRange glyph = [layout glyphRangeForCharacterRange:NSMakeRange(selected.location, 1) actualCharacterRange:NULL];
+        NSRect rect = [layout boundingRectForGlyphRange:glyph inTextContainer:[self textContainer]];
+        NSPoint origin = [self textContainerOrigin];
+        rect = NSIntersectionRect(visible, NSOffsetRect(rect, origin.x, origin.y));
+        if (!NSIsEmptyRect(rect)) return NSMakePoint(NSMidX(rect), NSMidY(rect));
+    }
+    return NSMakePoint(NSMidX(visible), NSMidY(visible));
+}
+
+- (void)lumenSetZoom:(CGFloat)scale at:(NSPoint)point phase:(NSInteger)phase {
+    LMScrollView *scroll = (LMScrollView *)[self enclosingScrollView];
+    if (!scroll || ![readingText length]) return;
+    if (![self lumenZoomScale]) {
+        if (phase == LMZoomBegin || phase == LMZoomStep) return;
+        phase = LMZoomCancel;
+    }
+    if (phase == LMZoomBegin) {
+        pinchScale = readingScale;
+        pinchAnchor = LMTextAnchorAtPoint(self, point);
+        [scroll resetScroll];
+        return;
+    }
+    BOOL gesture = phase != LMZoomStep;
+    if (gesture && !pinchScale) return;
+    if (phase == LMZoomCancel) scale = pinchScale;
+    if (phase != LMZoomChange) pinchScale = 0;
+    scale = LMZoomTextScale(scale);
+    if (scale != readingScale) {
+        [scroll resetScroll];
+        LMTextAnchor anchor = gesture ? pinchAnchor : LMTextAnchorAtPoint(self, point);
+        readingScale = scale;
+        [self applyReadingTypography];
+        [self layoutForReadingWidth:MAX(1, [scroll contentSize].width)];
+        LMTextRestore(self, &anchor);
+    }
+    [zoomController readingZoomChanged:readingScale persist:phase == LMZoomEnd || phase == LMZoomStep];
+}
+
 - (void)keyDown:(NSEvent *)event {
     NSString *chars = [event charactersIgnoringModifiers];
     NSUInteger mods = [event modifierFlags] & (NSCommandKeyMask | NSControlKeyMask | NSAlternateKeyMask);
@@ -1495,8 +1618,12 @@ static void LMSetDirectLinks(BOOL direct) {
 - (void)printCurrentMail:(id)sender { [mailController printSelectedMessage:sender]; }
 - (void)sendEvent:(NSEvent *)event {
     if ([event type] == NSKeyDown && [mailController handlePanelKey:event]) return;
-    if ([event type] == NSScrollWheel && [event respondsToSelector:@selector(lumenIsMouseWheel)] &&
-        [event lumenIsMouseWheel] && [event deltaY] && [mailController handleWheel:event]) return;
+    if ([event type] == NSScrollWheel) {
+        BOOL modified = ([event modifierFlags] & (NSControlKeyMask | NSCommandKeyMask)) != 0;
+        BOOL mouse = [event respondsToSelector:@selector(lumenIsMouseWheel)] &&
+            [event lumenIsMouseWheel] && [event deltaY];
+        if ((modified || mouse) && [mailController handleWheel:event]) return;
+    }
     [super sendEvent:event];
 }
 - (void)setMailController:(LMMailController *)c { mailController = c; }
@@ -2943,6 +3070,8 @@ static LMGlyph LMGlyphForKind(NSString *kind) {
     [documentCache setCountLimit:8];
     [documentCache setTotalCostLimit:16 * 1024 * 1024];
     query = [@"" retain];
+    id savedZoom = [[NSUserDefaults standardUserDefaults] objectForKey:LMReadingZoomKey];
+    readingZoom = [savedZoom isKindOfClass:[NSNumber class]] ? LMZoomTextScale([savedZoom doubleValue]) : 1;
     page = LMList;
     return self;
 }
@@ -3252,6 +3381,7 @@ static NSString *LMResolveSeedDirectory(void) {
     documentView = [[LMDocumentView alloc] initWithFrame:NSMakeRect(0, 0, 600, 400)];
     [documentView setController:self];
     bodyText = [[LMBodyText alloc] initWithFrame:NSMakeRect(0, 0, 600, 400)];
+    [bodyText setZoomController:self];
     [bodyText setEditable:NO];
     [bodyText setSelectable:YES];
     [bodyText setRichText:NO];
@@ -3314,6 +3444,11 @@ static NSString *LMResolveSeedDirectory(void) {
 
     readingBtn = [self pill:@"Reading" style:LMPillSecondary glyph:LMGGear action:@selector(readingSettings:)];
     [readingBtn setToolTip:@"Reading Settings"];
+    zoomButton = [[[LMZoomResetPill alloc] initWithTitle:@"" style:LMPillGhost glyph:LMGNone
+        target:self action:@selector(resetReadingZoom:)] autorelease];
+    [zoomButton setToolTip:@"Reset Reading Zoom (Ctrl+0)"];
+    [zoomButton setHidden:YES];
+    [surface addSubview:zoomButton];
     [composeBtn setToolTip:@"Compose"];
     [refreshBtn setToolTip:@"Get New Mail"];
     [prevBtn setToolTip:@"Previous Message"];
@@ -3430,6 +3565,48 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     if (visible && !NSEqualRects([v frame], r)) [v setFrame:r];
 }
 
+- (BOOL)canZoomMailReader {
+    return selectedRow && showReader && ![self isDraftView] && !bodyLoading && !bodyError &&
+        ![bodyScroll isHiddenOrHasHiddenAncestor] && [readingPanel isHidden] && [linkSheet isHidden] &&
+        ![window attachedSheet] && !LMWindowHasActiveSheet(window);
+}
+
+- (void)updateReadingZoomButton {
+    NSView *body = [bodyScroll documentView];
+    CGFloat scale = [body lumenZoomScale];
+    BOOL show = scale > 0 && scale != 1 && !NSIsEmptyRect(zoomButtonFrame);
+    if (show) {
+        NSString *label = LMZoomLabel(scale);
+        if (![[zoomButton title] isEqual:label]) [zoomButton setTitle:label];
+    } else if ([window firstResponder] == zoomButton) {
+        [window makeFirstResponder:body];
+    }
+    LMPlace(zoomButton, zoomButtonFrame, show);
+}
+
+- (void)readingZoomChanged:(CGFloat)scale persist:(BOOL)persist {
+    if (persist && readingZoom != scale) {
+        readingZoom = scale;
+        NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+        [defaults setDouble:scale forKey:LMReadingZoomKey];
+        [defaults synchronize];
+        LMTrace(@"Mail reading zoom: %@", LMZoomLabel(scale));
+    }
+    [self updateReadingZoomButton];
+}
+
+- (void)stepReadingZoom:(NSInteger)steps {
+    NSView *body = [bodyScroll documentView];
+    CGFloat scale = [body lumenZoomScale];
+    if (!scale || [NSApp keyWindow] != window) return;
+    NSPoint point = body == documentView ? [documentView keyboardZoomPoint] : [bodyText keyboardZoomPoint];
+    [body lumenSetZoom:steps ? LMZoomBySteps(scale, steps) : 1 at:point phase:LMZoomStep];
+}
+
+- (void)zoomIn:(id)sender { [self stepReadingZoom:1]; }
+- (void)zoomOut:(id)sender { [self stepReadingZoom:-1]; }
+- (void)resetReadingZoom:(id)sender { [self stepReadingZoom:0]; }
+
 - (NSString *)emptyActionTitle {
     switch (phase) {
         case LMPhaseNoAccounts: return @"Open Settings";
@@ -3505,8 +3682,9 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     CGFloat btnY = headerStacked ? (hdrH + floor((44.0 - btnH) / 2.0)) : floor((hdrH - btnH) / 2.0);
     CGFloat trailEdge = headerStacked ? (w - 12.0) : (w - trailReserve);
     CGFloat availForTools = headerStacked ? (w - 24.0) : headerAvail;
-    BOOL showComposeLabel = availForTools >= 196.0;
-    BOOL showReadingLabel = availForTools >= 260.0;
+    CGFloat zoomWidth = ceil(LMTextWidth(@"400%", 12.5, NO)) + 2 * LMSpace3;
+    BOOL showComposeLabel = availForTools >= 196.0 + zoomWidth;
+    BOOL showReadingLabel = availForTools >= 260.0 + zoomWidth;
     CGFloat composeWidth = showComposeLabel ? 112.0 : 34.0;
     CGFloat refreshWidth = 32.0;
     CGFloat readingWidth = showReadingLabel ? 96.0 : 34.0;
@@ -3526,6 +3704,9 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
 
     [readingBtn setTitle:showReadingLabel ? @"Reading" : @""];
     LMPlace(readingBtn, LMLogicalRect(b, NSMakeRect(curRight - readingWidth, btnY, readingWidth, btnH), rtl), YES);
+    CGFloat zoomX = curRight - readingWidth - LMSpace2 - zoomWidth;
+    zoomButtonFrame = zoomX >= (headerStacked ? 12 : leadLimit)
+        ? LMLogicalRect(b, NSMakeRect(zoomX, btnY, zoomWidth, btnH), rtl) : NSZeroRect;
 
     [linkSheet setFrame:b];
     if (![linkSheet isHidden]) [linkSheet update];
@@ -3674,8 +3855,8 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
         [backBtn setGlyph:rtl ? LMGNext : LMGBack];
         [prevBtn setGlyph:rtl ? LMGNext : LMGPrev];
         [nextBtn setGlyph:rtl ? LMGPrev : LMGNext];
-        CGFloat measure = LMReadingWidth(rw, LMFont(LMTypeBodySize*scale,NO),
-            @"The gallery confirmed our dates for the exhibition. See you on Friday.") + 56;
+        CGFloat bodyX = rx, bodyWidth = rw;
+        CGFloat measure = LMReadingWidth(rw, LMFont(LMTypeBodySize*scale,NO), LMReadingSample) + 56;
         CGFloat margin = MAX(0, floor((rw-measure)/2));
         rx += margin; rw -= 2*margin;
         CGFloat hy = topY + kToolbarH;
@@ -3700,22 +3881,24 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
         } else LMPlace(summaryCard, NSZeroRect, NO);
         if (waiting) [pulse setFrame:NSMakeRect(round(rx + (rw - LMSizeLoadingContainer) * 0.5),
                                                 by + 24, LMSizeLoadingContainer, LMSizeLoadingContainer)];
-        LMPlace(bodyScroll, NSMakeRect(rx, by, rw, MAX(40, topY + bodyH - by)), !waiting);
-        if ([bodyScroll documentView] == documentView) {
+        BOOL formatted = [bodyScroll documentView] == documentView;
+        LMPlace(bodyScroll, NSMakeRect(formatted ? rx : bodyX, by, formatted ? rw : bodyWidth,
+                                      MAX(40, topY + bodyH - by)), !waiting);
+        if (formatted) {
             CGFloat width = MAX(1, [bodyScroll contentSize].width);
             [documentView fitWidth:width];
             // A scroller may have appeared or disappeared after fitting.
             if (width != [bodyScroll contentSize].width)
                 [documentView fitWidth:MAX(1, [bodyScroll contentSize].width)];
         } else {
-            [bodyText setMinSize:NSMakeSize(1, 0)];
-            [bodyText setFrameSize:NSMakeSize(MAX(1, [bodyScroll contentSize].width), NSHeight([bodyText frame]))];
+            [bodyText layoutForReadingWidth:MAX(1, [bodyScroll contentSize].width)];
         }
         NSView *body = [bodyScroll documentView];
         [summaryCard joinTabOrderFrom:listView to:body];
         if (summary) [body setNextKeyView:listView];
         [self updateSelectionState];
     }
+    [self updateReadingZoomButton];
     if ([focus isKindOfClass:[NSView class]] && [focus isHiddenOrHasHiddenAncestor]) {
         NSView *target = showSidebar && page == LMNavigation ? (NSView *)sidebarView :
             showReader && page == LMDetail ? [bodyScroll documentView] : (NSView *)listView;
@@ -4048,6 +4231,9 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
 
 - (BOOL)handleWheel:(NSEvent *)event {
     if (![linkSheet isHidden] || ![readingPanel isHidden] || LMWindowHasActiveSheet(window)) return YES;
+    if (LMRouteZoomWheel(window, event)) return YES;
+    if (![event respondsToSelector:@selector(lumenIsMouseWheel)] ||
+        ![event lumenIsMouseWheel] || ![event deltaY]) return NO;
     for (NSScrollView *scroll in [NSArray arrayWithObjects:listScroll, bodyScroll, nil]) {
         if ([scroll isHiddenOrHasHiddenAncestor] ||
             !NSPointInRect([scroll convertPoint:[event locationInWindow] fromView:nil], [scroll bounds])) continue;
@@ -4375,6 +4561,7 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     if (visible) LMWindowRefreshOccludedTracking(window);
     [readingBtn setStyle:visible ? LMPillActive : LMPillSecondary];
     [window makeFirstResponder:showList ? (NSView *)listView : (NSView *)readingBtn];
+    [self updateReadingZoomButton];
     LMTrace(@"Reading settings: %@", visible ? @"open" : @"closed");
     if (localStore) NSLog(@"Reading settings: %@", visible ? @"open" : @"closed");
     if (visible) {
@@ -4434,6 +4621,7 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     if ([bodyScroll documentView] == documentView) {
         if ([window firstResponder] == documentView) [window makeFirstResponder:listView];
         [bodyScroll setDocumentView:bodyText];
+        [bodyScroll setHasHorizontalScroller:NO];
     }
     [documentView clearDocument];
     [selectedRow removeObjectForKey:@"layoutReady"];
@@ -4441,7 +4629,9 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
 }
 
 - (BOOL)displayLayout:(NSDictionary *)result {
-    NSPoint pos = [bodyScroll documentView] == documentView ? [[bodyScroll contentView] bounds].origin : NSZeroPoint;
+    BOOL replacing = [bodyScroll documentView] == documentView;
+    NSPoint pos = replacing ? [[bodyScroll contentView] bounds].origin : NSZeroPoint;
+    if (!replacing) [documentView setReadingScale:readingZoom];
     BOOL ready = [[result objectForKey:@"pdf"] length] && [documentView loadPDF:[result objectForKey:@"pdf"]];
     if (!ready) {
         if ([selectedRow objectForKey:@"layoutReady"] || [[result objectForKey:@"partial"] boolValue]) return NO;
@@ -4563,7 +4753,7 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     NSDictionary *dim = [NSDictionary dictionaryWithObjectsAndKeys:LMFont(13.5, NO), NSFontAttributeName,
         LMRawColor(p.muted), NSForegroundColorAttributeName, para, NSParagraphStyleAttributeName, nil];
     if (!selectedRow) {
-        [[bodyText textStorage] setAttributedString:out];
+        [bodyText setReadingText:out scale:readingZoom];
         return;
     }
     if (bodyError) [out appendAttributedString:[[[NSAttributedString alloc] initWithString:bodyError attributes:dim] autorelease]];
@@ -4619,7 +4809,7 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
             if (clipped) [out appendAttributedString:[[[NSAttributedString alloc] initWithString:@"\n\n… The rest of this long message isn’t shown." attributes:dim] autorelease]];
         }
     }
-    [[bodyText textStorage] setAttributedString:out];
+    [bodyText setReadingText:out scale:readingZoom];
     [bodyText scrollRangeToVisible:NSMakeRange(0, 0)];
     [[bodyScroll contentView] scrollToPoint:NSZeroPoint];
     [bodyScroll reflectScrolledClipView:[bodyScroll contentView]];
@@ -5671,6 +5861,11 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     if (![linkSheet isHidden]) { [linkSheet handleKey:event]; return YES; }
     if ([readingPanel isHidden]) {
         NSString *chars = [event charactersIgnoringModifiers];
+        NSInteger zoom = LMZoomKey(event);
+        if (zoom >= -1 && zoom <= 1 && [self canZoomMailReader]) {
+            [self stepReadingZoom:zoom];
+            return YES;
+        }
         if (([event modifierFlags] & (NSControlKeyMask|NSCommandKeyMask)) &&
             !([event modifierFlags] & NSShiftKeyMask) && [[chars lowercaseString] isEqual:@"p"]) {
             [self printSelectedMessage:nil];
@@ -5737,6 +5932,14 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     SEL a = [item action];
     BOOL ready = phase == LMPhaseReady;
     BOOL message = ready && selectedRow != nil && ![self isDraftView];
+    if (sel_isEqual(a,@selector(zoomIn:)) || sel_isEqual(a,@selector(zoomOut:)) ||
+        sel_isEqual(a,@selector(resetReadingZoom:))) {
+        if ([NSApp keyWindow] != window || ![self canZoomMailReader]) return NO;
+        CGFloat scale = [[bodyScroll documentView] lumenZoomScale];
+        if (sel_isEqual(a,@selector(zoomIn:))) return scale > 0 && scale < LMZoomTextMax;
+        if (sel_isEqual(a,@selector(zoomOut:))) return scale > LMZoomTextMin;
+        return scale > 0 && scale != 1;
+    }
     if (sel_isEqual(a,@selector(printCurrentMail:)) || sel_isEqual(a,@selector(printSelectedMessage:)))
         return ready && selectedRow != nil && !bodyLoading;
     if (sel_isEqual(a,@selector(saveAttachments:))) return message && [[selectedRow objectForKey:@"attachments"] count] > 0;
@@ -5856,6 +6059,13 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     [msg addItem:[NSMenuItem separatorItem]];
     [self item:@"Next Message" in:msg action:@selector(selectNextMessage:) target:controller key:@"]" mask:cmd];
     [self item:@"Previous Message" in:msg action:@selector(selectPreviousMessage:) target:controller key:@"[" mask:cmd];
+
+    NSMenu *view = [[[NSMenu alloc] initWithTitle:@"View"] autorelease];
+    [[main addItemWithTitle:@"View" action:NULL keyEquivalent:@""] setSubmenu:view];
+    [self item:@"Zoom In" in:view action:@selector(zoomIn:) target:controller key:@"=" mask:cmd];
+    [self item:@"Zoom Out" in:view action:@selector(zoomOut:) target:controller key:@"-" mask:cmd];
+    [self item:@"Reset Zoom" in:view action:@selector(resetReadingZoom:) target:controller key:@"0" mask:cmd];
+    [view addItem:[NSMenuItem separatorItem]];
 
     NSMenu *win = [[[NSMenu alloc] initWithTitle:@"Window"] autorelease];
     [[main addItemWithTitle:@"Window" action:NULL keyEquivalent:@""] setSubmenu:win];

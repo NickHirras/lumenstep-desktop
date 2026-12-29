@@ -841,6 +841,7 @@ static NSString *normalizeUserPathInput(NSString *raw, NSString *currentDir)
     NSString *searchQuery;
     BOOL searchRecursive;
     CGFloat scrollOffset;
+    CGFloat gridZoom;
     CGFloat columnScrollX;
     NSMutableDictionary *columnOffsets;
     FilesViewMode viewMode;
@@ -862,6 +863,7 @@ static NSString *normalizeUserPathInput(NSString *raw, NSString *currentDir)
     searchQuery = [@"" copy];
     columnOffsets = [[NSMutableDictionary alloc] init];
     viewMode = ViewList;
+    gridZoom = 1;
     sortKey = SortByName;
     sortAscending = YES;
     return self;

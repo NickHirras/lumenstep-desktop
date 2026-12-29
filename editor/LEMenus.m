@@ -269,7 +269,7 @@ static NSArray *LERecentPaths(void) {
     else if ([group isEqual:@"Language"]) on = [key isEqual:tab->language ?: @"Automatic"];
     else if ([group isEqual:@"Encoding"]) on = [key isEqual:tab->doc->buffer.encoding];
     else if ([group isEqual:@"Line Endings"]) on = [key isEqual:tab->doc->buffer.eol];
-    else if ([group isEqual:@"Zoom"]) on = [key integerValue] == tab->zoom;
+    else if ([group isEqual:@"Zoom"]) on = [key integerValue] == lround(tab->zoom);
     else if ([group isEqual:@"Default Zoom"])
         on = [key integerValue] == ([Preferences integerForKey:@"Zoom"] ?: 100);
     else if ([group isEqual:@"After Delay"])
@@ -494,7 +494,7 @@ static NSArray *LERecentPaths(void) {
     }
 
     if (Is("Zoom In") || Is("Zoom Out") || Is("Reset Zoom") || [key hasSuffix:@"%"]) {
-        NSInteger z = Is("Reset Zoom")       ? 100
+        CGFloat z = Is("Reset Zoom")       ? 100
                       : [key hasSuffix:@"%"] ? [key integerValue]
                                              : LEStep(tab->zoom, Is("Zoom In") ? 1 : -1);
         NSRect visible = [text visibleRect];

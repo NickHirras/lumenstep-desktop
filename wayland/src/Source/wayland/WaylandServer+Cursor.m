@@ -115,6 +115,7 @@ pointer_handle_leave(void *data, struct wl_pointer *pointer, uint32_t serial,
 		     struct wl_surface *surface)
 {
   WaylandConfig *wlconfig = data;
+  if (!wlconfig->zoom.touch) WLZoomCancel(wlconfig);
 
   if (!surface)
     {
@@ -596,6 +597,7 @@ WLScrollCancel(WaylandConfig *config)
   struct scroll_state *state = &config->pointer.scroll;
   scroll_stop_momentum(state);
   scroll_clear_flywheel(state);
+  state->modified_fingers = NO;
   scroll_forget(state, 0);
   scroll_forget(state, 1);
 }
@@ -838,6 +840,14 @@ scroll_process(WaylandConfig *config, const struct scroll_frame *frame)
     }
   if (!moved && !stopped)
     return;
+  // Ctrl can be released before axis_stop. Samples from modified scrolling
+  // must never be reused for a fling on that stop.
+  if (source == LumenScrollSourceFinger && moved &&
+      (config->modifiers & (NSControlKeyMask | NSCommandKeyMask)))
+    {
+      WLScrollCancel(config);
+      state->modified_fingers = YES;
+    }
   if (state->momentum)
     {
       if (source == LumenScrollSourceFinger && moved)
@@ -847,7 +857,7 @@ scroll_process(WaylandConfig *config, const struct scroll_frame *frame)
       scroll_stop_momentum(state);
     }
 
-  if (source == LumenScrollSourceFinger)
+  if (source == LumenScrollSourceFinger && !state->modified_fingers)
     {
       if (state->flywheel_window && state->flywheel_window != window)
         scroll_clear_flywheel(state);
@@ -865,7 +875,7 @@ scroll_process(WaylandConfig *config, const struct scroll_frame *frame)
               }
           }
     }
-  if (stopped && source == LumenScrollSourceFinger)
+  if (stopped && source == LumenScrollSourceFinger && !state->modified_fingers)
     {
       BOOL flick = NO;
       for (i = 0; i < 2; i++)
@@ -888,12 +898,14 @@ scroll_process(WaylandConfig *config, const struct scroll_frame *frame)
       if (flick)
         scroll_start_momentum(config, velocity, time);
     }
+  if (stopped && source == LumenScrollSourceFinger) state->modified_fingers = NO;
   if (stopped)
     for (i = 0; i < 2; i++)
       if (stop[i])
         scroll_forget(state, i);
   if (source != LumenScrollSourceFinger && moved)
     {
+      state->modified_fingers = NO;
       scroll_clear_flywheel(state);
       scroll_forget(state, 0);
       scroll_forget(state, 1);

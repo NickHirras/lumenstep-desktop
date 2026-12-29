@@ -124,11 +124,18 @@ first_session() {
     if tail -n +"$((MARK+1))" "$LOG" | grep -q 'Mail reader: showing text'; then exit 1; fi
     sleep .3
     expect_writes read 0
+    shot 02-html
+    mark
+    xdotool key ctrl+equal ctrl+equal
+    expect 'Mail reading zoom: 121%'
+    shot 02-html-zoom
+    xdotool key ctrl+0
+    expect 'Mail reading zoom: 100%'
+    if tail -n +"$((MARK+1))" "$LOG" | grep -Eq 'Mail (body: loaded|format: HTML|layout:)'; then exit 1; fi
     mark; click 1207 77
     expect 'Mail write: read ok'
     expect_writes read 1
     shot 02-message
-    shot 02-html
     mark; click 908 24; expect 'Reading settings: open'
     shot 02-reading
     mark; click 1185 140; expect 'Reading preference: text'

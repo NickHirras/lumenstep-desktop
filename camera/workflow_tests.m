@@ -3,6 +3,7 @@
 // while also verifying Wave 2B expressive transitions, calm card-scan progress,
 // Activity window LMProgress/LMTransferStatus, and Reduce Motion 0ms settle.
 #import "LCViews.h"
+#import "../kit/LumenScroll.h"
 #include <assert.h>
 #include <stdlib.h>
 #include <string.h>
@@ -153,6 +154,18 @@ static BOOL childrenLeft(LCCameraController *app) { return [((Workflow *)app)->t
     assert([[context objectForKey:@"view_mode"] isEqual:@"loupe"] && [[context objectForKey:@"photo_count"] intValue]==2 &&
         [[context objectForKey:@"selected_count"] intValue]==1);
     assert([[photo objectForKey:@"path"] isEqual:first] && [[photo objectForKey:@"width"] intValue]==8 && ![photo objectForKey:@"extracted_text"]);
+
+    NSView *photoView = (NSView *)loupe;
+    CGFloat fit = [photoView lumenZoomScale];
+    NSPoint center = NSMakePoint(NSMidX([photoView bounds]),NSMidY([photoView bounds]));
+    assert(fit > 0);
+    [photoView lumenSetZoom:fit at:center phase:LMZoomBegin];
+    [photoView lumenSetZoom:fit*.85 at:center phase:LMZoomChange];
+    [photoView lumenSetZoom:fit*.75 at:center phase:LMZoomChange];
+    assert(fabs([photoView lumenZoomScale]-fit*.75) < 1e-6);
+    [photoView lumenPanZoomBy:NSMakePoint(12,18)];
+    [photoView lumenSetZoom:fit at:center phase:LMZoomCancel];
+    assert(fabs([photoView lumenZoomScale]-fit) < 1e-6);
 
     // Recognition stays off the main thread, then reaches the Inspector and context.
     [self extractText:nil];

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Exercise the native Mail reader under Xvfb with an in-memory document.
 #import "LMDocumentView.h"
+#import "../kit/LumenScroll.h"
 #include <cairo-pdf.h>
 #include <stdio.h>
 
@@ -27,6 +28,14 @@ static NSData *newsletter(void) {
     cairo_tag_end(cr, CAIRO_TAG_LINK);
     cairo_move_to(cr, 20, 20460);
     cairo_show_text(cr, "Footer");
+    cairo_surface_t *inlineImage = cairo_image_surface_create(CAIRO_FORMAT_RGB24, 80, 50);
+    cairo_t *image = cairo_create(inlineImage);
+    cairo_set_source_rgb(image, .1, .3, .8);
+    cairo_paint(image);
+    cairo_destroy(image);
+    cairo_set_source_surface(cr, inlineImage, 250, 100);
+    cairo_paint(cr);
+    cairo_surface_destroy(inlineImage);
     cairo_destroy(cr);
     cairo_surface_destroy(pdf);
     return bytes;
@@ -81,6 +90,37 @@ int main(void) {
     [view copy:nil];
     NSPasteboard *board = [NSPasteboard generalPasteboard];
     CHECK([[board stringForType:NSStringPboardType] hasPrefix:@"Newsletter"]);
+    NSData *original = [view loadedPDFData];
+    NSClipView *clip = [scroll contentView];
+    [clip scrollToPoint:NSMakePoint(0, 180)];
+    NSPoint cursor = NSMakePoint(150, 280);
+    [view lumenSetZoom:1 at:cursor phase:LMZoomBegin];
+    [view lumenSetZoom:2 at:cursor phase:LMZoomChange];
+    CHECK([view lumenZoomScale] == 2);
+    CHECK(NSWidth([view frame]) == 1200 && [scroll hasHorizontalScroller]);
+    NSPoint magnified = [clip bounds].origin;
+    CHECK(fabs(magnified.x - 150) < 1 && fabs(magnified.y - 460) < 1);
+    [view lumenPanZoomBy:NSMakePoint(10, 20)];
+    [view lumenPanZoomBy:NSMakePoint(30, 50)];
+    CHECK(fabs(NSMinX([clip bounds]) - 120) < 1 && fabs(NSMinY([clip bounds]) - 410) < 1);
+    [window display];
+    [view copy:nil];
+    CHECK([[board stringForType:NSStringPboardType] hasPrefix:@"Newsletter"]);
+    [view lumenSetZoom:1 at:NSZeroPoint phase:LMZoomCancel];
+    CHECK([view lumenZoomScale] == 1 && ![scroll hasHorizontalScroller]);
+    CHECK(fabs(NSMinY([clip bounds]) - 180) < 1);
+    [view lumenSetZoom:1 at:cursor phase:LMZoomBegin];
+    [view lumenPanZoomBy:NSMakePoint(0, 50)];
+    CHECK(fabs(NSMinY([clip bounds]) - 130) < 1);
+    [view lumenSetZoom:1 at:cursor phase:LMZoomCancel];
+    CHECK(fabs(NSMinY([clip bounds]) - 180) < 1);
+    CHECK([view loadedPDFData] == original);
+    [clip scrollToPoint:NSZeroPoint];
+    [view lumenSetZoom:2 at:NSZeroPoint phase:LMZoomStep];
+    [view mouseDown:mouse(view, NSLeftMouseDown, 84, 68)];
+    [view mouseUp:mouse(view, NSLeftMouseUp, 84, 68)];
+    CHECK(probe->hits == 2);
+    [view lumenSetZoom:1 at:NSZeroPoint phase:LMZoomStep];
     [view selectAll:nil];
     [view copy:nil];
     CHECK([[board stringForType:NSStringPboardType] rangeOfString:@"Footer"].location != NSNotFound);
@@ -95,6 +135,7 @@ int main(void) {
     CHECK(NSHeight([view frame]) == 16400);
     [view clearDocument];
     CHECK(NSHeight([view frame]) == 1);
+    CHECK([view lumenZoomScale] == 0);
     CHECK(![view loadPDF:[@"invalid data" dataUsingEncoding:NSUTF8StringEncoding]]);
     [window close];
     [pool drain];

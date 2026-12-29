@@ -1204,6 +1204,11 @@ static const CGFloat kOutlineRowH = LMSizeRow;
 static const CGFloat kCanvasPad = LMLayoutCompactInset;
 static const CGFloat kPageGap   = LMLayoutPageInset;
 
+@interface LPWindowController (ContentZoom)
+- (void)contentZoom:(CGFloat)scale at:(NSPoint)point phase:(NSInteger)phase;
+- (void)panContentZoomBy:(NSPoint)translation;
+@end
+
 @implementation LPDocumentCanvasView
 
 - (id)initWithFrame:(NSRect)frame controller:(LPWindowController *)ctrl {
@@ -1785,14 +1790,17 @@ static const CGFloat kPageGap   = LMLayoutPageInset;
     [self setNeedsDisplay:YES];
 }
 
-- (void)scrollWheel:(NSEvent *)event {
-    if (([event modifierFlags] & (NSControlKeyMask|NSCommandKeyMask)) != 0) {
-        NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
-        NSPoint o = [self visibleRect].origin;
-        [controller zoomSteps:LMZoomSteps(event) at:NSMakePoint(p.x-o.x,p.y-o.y)];
-        return;
-    }
-    [super scrollWheel:event];
+- (CGFloat)lumenZoomScale {
+    return [pageRects count] && !dragging && !panning && !penNear ? [controller zoomScale] : 0;
+}
+
+- (void)lumenSetZoom:(CGFloat)scale at:(NSPoint)point phase:(NSInteger)phase {
+    NSPoint origin = [[[self enclosingScrollView] contentView] bounds].origin;
+    [controller contentZoom:scale at:NSMakePoint(point.x-origin.x,point.y-origin.y) phase:phase];
+}
+
+- (void)lumenPanZoomBy:(NSPoint)translation {
+    [controller panContentZoomBy:translation];
 }
 
 - (void)keyDown:(NSEvent *)event {
@@ -3812,7 +3820,7 @@ static id LPReadDocument(NSString *path, id context, LMDiskAsk *ask) {
         fitting = YES;
         fitToWidth = widthOnly;
         zoomScale = fit;
-        zoomFloor = MIN(.25, fit);
+        zoomFloor = MIN(LMZoomMin, fit);
     }
 }
 
@@ -4136,7 +4144,7 @@ static void LPReparentPreservingFocus(NSWindow *win, NSView *child, NSView *newP
     [sidebarBtn setEnabled:isPDF];
     [sidebarBtn setActiveState:sidebarVisible && hasDoc];
     [zoomGroup setEnabled:hasDoc];
-    [zoomLabelBtn setTitle:[NSString stringWithFormat:@"%d%%", (int)llround(zoomScale * 100.0)]];
+    [zoomLabelBtn setTitle:LMZoomLabel(zoomScale)];
     [fitBtn setEnabled:hasDoc];
     [rotLeftBtn setEnabled:hasDoc];
     [rotRightBtn setEnabled:hasDoc];
@@ -4415,25 +4423,62 @@ static void LPReparentPreservingFocus(NSWindow *win, NSView *child, NSView *newP
 
 // --- Zoom ---
 
-- (void)zoomTo:(CGFloat)scale at:(NSPoint)point {
+- (void)zoomTo:(CGFloat)scale at:(NSPoint)point from:(NSPoint)origin
+        scale:(CGFloat)oldScale page:(NSUInteger)index oldPageOrigin:(NSPoint)oldPage {
     if (!document || scale<=0 || !isfinite(scale)) return;
-    NSPoint origin = [[canvasScroll contentView] bounds].origin;
-    NSUInteger index = [canvasView pageIndexAtVisibleCenterY:origin.y+point.y];
-    NSPoint old = [canvasView rectForPage:index].origin;
-    CGFloat ratio = scale/zoomScale;
     fitting = NO;
     zoomScale = scale;
-    if (scale >= .25) zoomFloor = .25;
+    if (scale >= LMZoomMin) zoomFloor = LMZoomMin;
     layingOut = YES;
     [canvasView rebuildLayoutForViewportWidth:[canvasScroll contentSize].width];
-    NSPoint target = LMZoomOrigin(origin,point,old,[canvasView rectForPage:index].origin,ratio);
+    NSPoint target = LMZoomOrigin(origin,point,oldPage,[canvasView rectForPage:index].origin,scale/oldScale);
+    pinchTarget = target;
     [canvasView scrollPoint:target];
     layingOut = NO;
     [self selectPageFromCanvasScroll];
     [self updateToolbarStates];
 }
+- (void)zoomTo:(CGFloat)scale at:(NSPoint)point {
+    NSPoint origin = [[canvasScroll contentView] bounds].origin;
+    NSUInteger index = [canvasView pageIndexAtVisibleCenterY:origin.y+point.y];
+    [self zoomTo:scale at:point from:origin scale:zoomScale page:index oldPageOrigin:[canvasView rectForPage:index].origin];
+}
+- (void)contentZoom:(CGFloat)scale at:(NSPoint)point phase:(NSInteger)phase {
+    if (!document) return;
+    if (phase == LMZoomStep) {
+        [self zoomTo:MAX(zoomFloor,MIN(LMZoomMax,scale)) at:point];
+        return;
+    }
+    if (phase == LMZoomBegin) {
+        pinchDocument = document;
+        pinchScale = zoomScale;
+        pinchFloor = zoomFloor;
+        pinchFitting = fitting;
+        pinchFitWidth = fitToWidth;
+        pinchTarget = pinchScroll = [[canvasScroll contentView] bounds].origin;
+        pinchPage = [canvasView pageIndexAtVisibleCenterY:pinchScroll.y+point.y];
+        pinchPageOrigin = [canvasView rectForPage:pinchPage].origin;
+    } else if (pinchDocument == document) {
+        if (phase == LMZoomChange && (scale != pinchScale || zoomScale != pinchScale)) {
+            [self zoomTo:MAX(zoomFloor,MIN(LMZoomMax,scale)) at:point from:pinchScroll
+                   scale:pinchScale page:pinchPage oldPageOrigin:pinchPageOrigin];
+        } else if (phase == LMZoomCancel) {
+            [self zoomTo:pinchScale at:point from:pinchScroll scale:pinchScale
+                   page:pinchPage oldPageOrigin:pinchPageOrigin];
+            zoomFloor = pinchFloor;
+            fitting = pinchFitting;
+            fitToWidth = pinchFitWidth;
+            [self updateToolbarStates];
+        }
+    }
+    if (phase == LMZoomEnd || phase == LMZoomCancel) pinchDocument = nil;
+}
+- (void)panContentZoomBy:(NSPoint)translation {
+    if (!document || pinchDocument != document) return;
+    [canvasView scrollPoint:NSMakePoint(pinchTarget.x-translation.x,pinchTarget.y-translation.y)];
+}
 - (void)zoomSteps:(CGFloat)steps at:(NSPoint)point {
-    if (steps) [self zoomTo:MAX(zoomFloor,MIN(8.,LMZoomBySteps(zoomScale,steps))) at:point];
+    if (steps) [self contentZoom:LMZoomBySteps(zoomScale,steps) at:point phase:LMZoomStep];
 }
 - (NSPoint)center {
     NSSize size = [canvasScroll contentSize];

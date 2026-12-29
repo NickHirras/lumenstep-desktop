@@ -43,13 +43,15 @@ def header(data):
         lines.extend(constants("LM" + title(section), values))
     lines.extend(["    LMAccentSeed = 0x" + data["accent"]["seed"][1:].lower() + ",",
                   "};", "", f'static const double LMStrokeIcon = {data["stroke"]["icon"]};'])
-    for group in ("accent", "opacity", "scroll", "spring", "clipboard"):
+    for group in ("accent", "opacity", "scroll", "spring", "clipboard", "zoom"):
         for name, value in data[group].items():
             if isinstance(value, (bool, str)):
                 continue
             entries = value.items() if isinstance(value, dict) else [("", value)]
             for variant, number in entries:
                 suffix = title(variant) if variant else ""
+                if group == "zoom" and name == "step":
+                    suffix = "Factor"
                 lines.append(f"static const double LM{title(group)}{title(name)}{suffix} = {number};")
     lines.extend(["", "typedef struct { double milliseconds, x1, y1, x2, y2; } LMMotionSpec;"])
     motions = data["motion"]

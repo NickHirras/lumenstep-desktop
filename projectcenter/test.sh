@@ -38,13 +38,19 @@ for step in "408 500" down "265 500" up; do echo "$step" >&3; sleep .12; done
 shot navigator-folded
 click 398 132
 shot navigator-restored 1
+key ctrl f
 key ctrl 0
+key Escape
 shot navigator-key 1
+key ctrl f
 key ctrl 0
+key Escape
 shot navigator-key2 1
 key F8
 shot navigator-portrait .5 "160,40 920x950"
+key ctrl f
 key ctrl 0
+key Escape
 shot navigator-temporary .8 "160,40 920x950"
 key F10
 shot navigator-wide .5
@@ -68,6 +74,39 @@ assert changed(strip("-portrait"), strip("-temporary")) > 5000
 assert changed(before, strip("-wide")) < 1500 and changed(before, strip("-wide2")) < 1500
 PYTHON
 pass "drag, toolbar and Ctrl+0 fold and restore the navigator"
+
+# Zoom with a source caret and return to the same view with Ctrl+0.
+click 1000 314
+cp "$sample/AppController.m" /tmp/before-zoom.m
+shot source-zoom-before
+key ctrl equal
+key ctrl plus
+shot source-zoom-in
+key ctrl minus
+shot source-zoom-out
+key ctrl 0
+shot source-zoom-reset
+cmp /tmp/before-zoom.m "$sample/AppController.m" || fail "source zoom edited the file"
+python3 - <<'PYTHON' || fail "source zoom did not scale and reset the editor"
+import cairo
+def crop(name, x, y, w, h):
+    image = cairo.ImageSurface.create_from_png(f"/out/source-zoom-{name}.png")
+    data = image.get_data()
+    stride = image.get_stride()
+    return b"".join(data[row * stride + x * 4:row * stride + (x + w) * 4] for row in range(y, y + h))
+def change(a, b, box):
+    return sum(i != j for i, j in zip(crop(a, *box), crop(b, *box)))
+source = (310, 145, 510, 200)
+assert change("before", "in", source) > 5000
+assert change("in", "out", source) > 2000
+assert change("before", "reset", source) < 1500
+assert change("before", "in", (20, 212, 180, 240)) < 1500
+percentage = (1229, 802, 38, 17)
+assert change("before", "in", percentage) > 150
+assert change("in", "out", percentage) > 50
+assert change("before", "reset", percentage) < 100
+PYTHON
+pass "source zoom changes text and Ctrl+0 resets it with the sidebar open"
 
 # Change the window title on line 5, then save.
 click 1000 314

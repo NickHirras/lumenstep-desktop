@@ -980,12 +980,27 @@ A wheel event, pointer press, navigation key, new drag, zoom, pointer leave, key
 
 ### Zoom without losing the point
 
+**Zoom the thing being read or inspected.** Choose the smallest useful surface. Leave headers, folders, lists of messages, toolbars, sidebars and surrounding controls at their normal sizes. System text size and display scale remain independent. Changing a view never changes what is saved, sent, copied, printed or exported and never enters Undo.
+
+| Surface | What changes | What 100% means |
+| --- | --- | --- |
+| An article, definition, message, conversation or editor | Reflow text and keep the passage in sight. Keep links, selection and the insertion point usable | The normal reading or editing size at this person's text scale |
+| A picture, page or board | Scale its contents in both directions. Allow panning when the content extends past the edges | Actual size. A formatted message uses its normal fitted reading width as its baseline |
+| A terminal | Resize the cell grid within the same window, keeping split panes at a common size | The configured terminal font size |
+| A grid of files | Change thumbnail size and lay out the grid again around the same item. Keep the selection | The normal grid size. Detailed list rows keep their usual height |
+
+Use **Ctrl++** (also **Ctrl+=**), **Ctrl+−** and **Ctrl+0** to enlarge, reduce and reset. On canvases **Ctrl+9** fits the whole object. Expose the same commands in the menu and follow [Zoom controls](controls.md#zoom-controls). Address the active content from the keyboard. Respect a different command in a different context, such as a guest screen receiving keys. Terminal reserves Ctrl+wheel over the grid for zoom even while the program inside is reporting mouse input. Leave the unmodified wheel to the terminal or its program.
+
+On a touchscreen start with the point between the fingers. On a touchpad start at the pointer. As the fingers spread or close, follow their separation continuously. On a canvas let the point move with the fingers too. Wait for a change in span before taking a touchscreen pinch. Parallel motion scrolls and a stationary pair retains its tap action. A pinch that ends leaves no click, menu, ink or residual scroll. Respect pen proximity, palm rejection and a drawing view's own touch handling. Keep the original target through the gesture. Cancel safely on interruption and never transfer an unfinished gesture to new content.
+
 Two-finger scroll pans the surface under the pointer. Respect the system's scroll direction once. **Pinch and Ctrl+scroll zoom the content under the pointer.** Claim a sequence once, only over a zoomable view. Leave shell gestures to the compositor. Ignore momentum after Ctrl release. When the backend cannot deliver pinch, keep wheel, menu and key equivalents.
 
 * Let `p` be pointer position relative to viewport, `s` the scroll offset in scaled units and `z` the current scale. Capture object coordinate `a = (s + p) / z`. For a [Wayland pinch](https://wayland.app/protocols/pointer-gestures-unstable-v1) use the start scale times the cumulative magnification. Restore the initial scale and anchor on cancellation. For wheel and keyboard use `z′ = z × 1.1^steps`, positive for zoom in. One wheel detent is one step, 120 units on a value120 axis. For continuous Ctrl+scroll without detents use 100 logical units per step. Keep fractions and consume only one representation per event.
 * **Fit** on a canvas uses `fit = min(usableWidth / contentWidth, usableHeight / contentHeight, 8)` for positive dimensions. Recompute and center when the usable viewport or content bounds change. Fit may go below 25%. Disable Fit for empty bounds.
 * Manual zoom starts at the displayed scale and leaves Fit. Normally clamp canvases to 25–800% and text to 50–400%. When starting below the canvas minimum, use the starting scale as a temporary floor until reaching 25%. Apply `s′ = a × z′ − p` then clamp to scroll limits. For example, an offset of 300, pointer 100 and scale 1 give offset 340 at 1.1. The same point remains at 100.
 * For reflowing text capture the character and its viewport displacement, relayout, then scroll that anchor back into place. Keyboard zoom anchors on a visible caret, otherwise viewport center. Reset means 100% of the user's baseline. Preserve per-document zoom. Never scale the application chrome as document content.
+
+For a personal reading size, remember the last completed choice in Mail, Reader and Assistant across articles or conversations. Keep zoom local to each document view, including views of the same document opened beside one another. Keep a terminal window's size with its workspace. Reset only the relevant preference or view. Never use a document path or message body as a preference key.
 
 ### Shared implementation
 
@@ -1104,6 +1119,9 @@ Use fictional data on private displays. Apply the [quality tiers](native-apps.md
 | Test libadwaita, Qt Quick, Qt 5, Electron, Chromium, Chrome and Firefox with system defaults, then with explicit overrides | Check the frame, app controls and embedded or web content separately. Supported preferences reach clients. Explicit themes survive. Never infer a matching frame from a web media query |
 | Remove the custom theme from a sandbox fixture, then end the session after changing one shared preference externally | Portal changes still arrive. No added permissions. Generic icons resolve. Logout preserves the external change and removes session overrides |
 | Alternate GNUstep, GTK, Qt and XWayland windows. Kill the exporter during a menu operation | Exactly one frame each. No action reaches a stale owner. Native commands remain reachable. A missing tray or portal never strands work |
+| Pinch a picture on a touchscreen, move both fingers while spreading, then lift. Pinch again and cancel. Repeat on a touchpad | The detail follows the gesture within scroll limits. Cancel restores the first result, including Fit when active. No secondary click, selection or fling |
+| Increase the zoom in Mail, change messages, then reset. Try a blocked image, a link, a selection and Print | The new message uses the reading size. Link targets and copied text stay correct. No request for the picture. Printed content is unchanged |
+| Zoom a terminal split with a program reporting the mouse. Release Ctrl before lifting from a Ctrl+scroll | All panes of that window use the new size. The program receives no zoom clicks or arrows. No scrolling after lift |
 | Zoom a marked point ten steps in and out at 1.25×. Repeat on a wrapped paragraph | Within one logical unit before boundary clamping on canvas. Same character remains under the pointer after reflow |
 | Check light, dark, black/white custom seeds, reduced motion, high contrast, RTL and Orca | Contrast floors hold. No moving transitions in reduced motion. Every action is named, reachable, visibly focused and cancellable where applicable |
 | Shake the pointer back and forth (≥ 3 reversals in 450 ms), then repeat during a button drag, interactive window move, pointer lock and under Reduce Motion | Cursor magnifies smoothly to 2.5×–3.0× via `spatialFast` with exact proportional hotspot alignment and returns smoothly to 1.0× within ~600 ms after stopping. All suppressed states stay at 1.0× and never open an assistant or popup |
