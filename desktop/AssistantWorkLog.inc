@@ -1725,6 +1725,8 @@ static void assistantPutView(NSView *view, NSRect frame) {
                 lane:NSOffsetRect(lane, 0, LMSpace1)] + LMSpace1;
         }
     }
+    NSString *limit = [self usageErrorOf:m agent:name];
+    if (limit) error = limit;
     if ([error length]) {
         AssistantFeedCard *wrong = [[AssistantFeedCard new] autorelease];
         wrong->key = [[base stringByAppendingString:@"#error"] copy];
@@ -1734,6 +1736,17 @@ static void assistantPutView(NSView *view, NSRect frame) {
         wrong->frame = NSMakeRect(x, NSMinY(lane) + LMSpace2, w, wrong->errorHeight + LMSpace3);
         [feedDoc->cards addObject:wrong];
         lane.origin.y = NSMaxY(wrong->frame);
+        if ([dictStr(m, @"error_kind") isEqual:@"limit"]) {
+            LMBarButton *usage = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+            [usage setOutlined:YES];
+            [usage setTarget:self];
+            [usage setAction:@selector(showUsage:)];
+            [usage configure:@"Show what is left of each agent’s limits" label:@"Usage…" selected:NO palette:p];
+            [usage setFrame:NSMakeRect(x, NSMinY(lane) + LMSpace1, [usage fittingSize].width, LMSizeTarget)];
+            [feedDoc addSubview:usage];
+            [feedButtons addObject:usage];
+            lane.origin.y = NSMaxY([usage frame]) + LMSpace1;
+        }
     }
     if (ends) {
         AssistantWorkRow *row = [work->views objectForKey:[base stringByAppendingString:@"#log"]];

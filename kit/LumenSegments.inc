@@ -98,7 +98,7 @@
     CGFloat pt = [[btn font] pointSize] > 0 ? [[btn font] pointSize] : (CGFloat)LMTypeActionSize;
     CGFloat lead = symbol && !stacked ? symbol + LMSpace2 : 0;
     CGFloat textW = [title length] ? LMStableTextWidth(title, pt, LMTypeSemiBoldWeight) : 0;
-    return MAX((CGFloat)LMSizeTarget, ceil(MAX(lead + textW, stacked ? symbol : 0) + 2.0 * LMSpace3));
+    return MAX((CGFloat)LMSizeTarget, ceil(MAX(lead + textW, stacked ? symbol : 0) + 2.0 * (padding ?: LMSpace3)));
 }
 - (void)setEqualWidths:(BOOL)flag {
     BOOL wantUnequal = !flag;
@@ -107,6 +107,10 @@
     [self resizeSubviewsWithOldSize:[self bounds].size];
 }
 - (BOOL)equalWidths { return !unequalWidths; }
+- (void)setSegmentPadding:(CGFloat)pad {
+    padding = MAX((CGFloat)LMSpace2, pad);
+    [self resizeSubviewsWithOldSize:[self bounds].size];
+}
 - (CGFloat)minimumSingleLineWidth {
     NSArray *shown = [self visibleButtons];
     NSUInteger count = [shown count];
@@ -210,7 +214,7 @@
         [self drawSymbolAtIndex:[item tag] inRect:NSInsetRect(r, inset, inset) color:ink];
         return;
     }
-    CGFloat availW = MAX(0, NSWidth(box) - lead - LMSpace3);
+    CGFloat availW = MAX(0, NSWidth(box) - lead - (padding ?: LMSpace3));
     NSString *title = LMFit([item title] ?: @"", availW, attrs);
     NSSize size = [title sizeWithAttributes:attrs];
     CGFloat y = round(NSMidY(box)-(size.height+top)/2);

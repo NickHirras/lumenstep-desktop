@@ -79,6 +79,8 @@ int main(void) {
     [routes addItemsWithTitles:[NSArray arrayWithObjects:@"Built-in Audio Speaker",@"HDMI / DP 1",@"HDMI / DP 2",nil]];
     [[routes itemAtIndex:2] setEnabled:NO];
     [[routes itemAtIndex:2] setRepresentedObject:@"Unplugged"];
+    NSCAssert(![routes noteAtIndex:2],@"An item's object is the owner's own until notes are asked for");
+    [routes setShowsNotes:YES];
     [routes selectItemAtIndex:0];
     [page beginUpdates];
     [page addRow:@"Output" controls:[NSArray arrayWithObject:routes]];
@@ -90,6 +92,7 @@ int main(void) {
     NSCAssert([routes accessibilityExpanded] && [menu lumenAccessibilityMenuOwner]==routes,@"Expose the open state");
     NSCAssert([[menu lumenAccessibilityItemIDs] count]==3 && [[menu lumenAccessibilityLabelAtIndex:1] isEqual:@"HDMI / DP 1"],
         @"Expose every option by title");
+    NSCAssert([[menu lumenAccessibilityLabelAtIndex:2] isEqual:@"HDMI / DP 2, Unplugged"],@"Speak what stands after a title");
     NSCAssert([[menu lumenAccessibilityMenuItemAtIndex:0] state]==NSOnState && [[menu lumenAccessibilityMenuItemAtIndex:1] state]==NSOffState,
         @"Mark the selected option");
     NSCAssert([menu lumenAccessibilityFocusIndex]==0,@"The selected option starts highlighted");

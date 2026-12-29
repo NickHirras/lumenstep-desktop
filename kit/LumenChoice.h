@@ -37,7 +37,13 @@
 }
 @end
 
-@interface LMChoice : NSPopUpButton
+@interface LMChoice : NSPopUpButton {
+    BOOL showsNotes;
+}
+// Whether a text in an item's representedObject stands after its title, as a few words in a pill such as Unplugged or
+// Sign in. It is spoken with the title. Off, a representedObject is the owner's own and never shown.
+- (void)setShowsNotes:(BOOL)flag;
+- (NSString *)noteAtIndex:(NSInteger)index;
 // Override both to attach the list to another control, such as an editable field.
 - (NSRect)choiceRect; // the list hangs from this rectangle and takes its width
 - (NSView *)choiceFocus; // takes the keyboard when the list closes
@@ -47,6 +53,11 @@
 
 @implementation LMChoice
 + (Class)cellClass { return [LMChoiceCell class]; }
+- (void)setShowsNotes:(BOOL)flag { showsNotes=flag; }
+- (NSString *)noteAtIndex:(NSInteger)index {
+    id note=showsNotes ? [[self itemAtIndex:index] representedObject] : nil;
+    return [note isKindOfClass:[NSString class]] && [note length] ? note : nil;
+}
 - (NSRect)choiceRect { return [self bounds]; }
 - (NSView *)choiceFocus { return self; }
 - (void)mouseDown:(NSEvent *)event {
@@ -112,7 +123,14 @@ static NSInteger lmChoiceStep(NSPopUpButton *b, NSInteger from, NSInteger dir) {
     }
     first=MAX(0,MIN(MAX(0,highlight)-count/2,[sender numberOfItems]-count));
     CGFloat height=count*31+8;
-    CGFloat width=MIN(MAX(NSWidth(r),88),NSWidth([self bounds])-16);
+    CGFloat width=MAX(NSWidth(r),88);
+    // A narrow field does not squeeze a title that has a note after it.
+    for (NSInteger i=0;i<[sender numberOfItems];i++) {
+        NSString *note=[sender noteAtIndex:i];
+        if (note) width=MAX(width,MIN(LMSizeMenuMax,27+ceil([LMFont(13,YES) widthOfString:[sender itemTitleAtIndex:i]])
+            +ceil([LMFont(10.5,YES) widthOfString:note])+14+27));
+    }
+    width=MIN(width,NSWidth([self bounds])-16);
     CGFloat x=MAX(8,MIN(NSMinX(r),NSWidth([self bounds])-width-8));
     CGFloat y=up?NSMinY(r)-height-1:NSMaxY(r)+1;
     box=NSMakeRect(x,MAX(8,MIN(y,NSHeight([self bounds])-height-8)),width,height);
@@ -161,12 +179,11 @@ static NSInteger lmChoiceStep(NSPopUpButton *b, NSInteger from, NSInteger dir) {
             LMDrawIcon(LMIconCheck, chk, LMRawColor(enabled ? p.accentText : p.disabledText), rtl);
         }
         CGFloat trailing=43.0;
-        id rep=[item representedObject];
-        if ([rep isKindOfClass:[NSString class]] && [(NSString *)rep length]) {
-            NSString *badge=(NSString *)rep;
+        NSString *badge=[button noteAtIndex:index];
+        if (badge) {
             NSDictionary *ba=[NSDictionary dictionaryWithObjectsAndKeys:
                 LMFont(10.5,YES),NSFontAttributeName,
-                LMRawColor(p.disabledText),NSForegroundColorAttributeName,nil];
+                LMRawColor(enabled?p.mutedStrong:p.disabledText),NSForegroundColorAttributeName,nil];
             NSSize bs=[badge sizeWithAttributes:ba];
             CGFloat pw=ceil(bs.width)+14.0, ph=18.0;
             NSRect pr=NSMakeRect(NSMaxX(box)-10.0-pw,round(top+15.5-ph*0.5),pw,ph);
@@ -264,7 +281,10 @@ static NSInteger lmChoiceStep(NSPopUpButton *b, NSInteger from, NSInteger dir) {
 - (NSView *)lumenAccessibilityMenuOwner { return button; }
 - (NSArray *)lumenAccessibilityItemIDs { return LMAccessibilityMenuItemIDs([button itemArray]); }
 - (NSMenuItem *)lumenAccessibilityMenuItemAtIndex:(NSUInteger)i { return [button itemAtIndex:i]; }
-- (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i { return [button itemTitleAtIndex:i]; }
+- (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i {
+    NSString *title=[button itemTitleAtIndex:i], *note=[button noteAtIndex:i];
+    return note ? [NSString stringWithFormat:@"%@, %@",title,note] : title;
+}
 - (NSRect)lumenAccessibilityFrameAtIndex:(NSUInteger)i {
     NSInteger row=(NSInteger)i-first;
     if (row<0 || row>=count) return NSZeroRect;

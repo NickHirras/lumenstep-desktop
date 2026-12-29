@@ -7,16 +7,24 @@
 # Screenshots go to build/row-notes-ui/, or build/row-notes-ui-dark/ with
 # LUMEN_TEST_APPEARANCE=dark. ROW_NOTES_ONLY="casting pairing" checks some pages, ROW_NOTES_RTL=1 mirrors
 # the window, and ROW_NOTES_PART=name writes to a folder of its own, so that parts can run side by side.
+# ROW_NOTES_APP=folder takes the app and the bridge that an earlier run built there. desktop/usage-ui-test
+# runs a script of its own the same way.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 image=${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}
 mode=${LUMEN_TEST_APPEARANCE:-light}
-case $mode in light) out=$PWD/build/row-notes-ui ;; dark) out=$PWD/build/row-notes-ui-dark ;; *) exit 2 ;; esac
+script=${LUMEN_TEST_SCRIPT:-test_row_notes_ui.py} name=${LUMEN_TEST_NAME:-row-notes-ui}
+case $mode in light) out=$PWD/build/$name ;; dark) out=$PWD/build/$name-dark ;; *) exit 2 ;; esac
 out=$out${ROW_NOTES_PART:+-$ROW_NOTES_PART}
 rm -rf "$out" && mkdir -p "$out"
+printf '#!/bin/sh\nprintf "%%s\\n" "$@" >>/out/opened.log\n' >"$out/xdg-open"     # a stand-in for the browser
+chmod +x "$out/xdg-open"
 
 [[ -x build/Lumen.theme/Lumen ]] || ./lumen build
 
+if [[ -n ${ROW_NOTES_APP:-} ]]; then
+    cp -r "$ROW_NOTES_APP/LumenSettings.app" "$ROW_NOTES_APP/LumenAccessibility.bundle" "$out"
+else
 echo "=== Compiling LumenSettings.app and the AT-SPI bridge into ${out#"$PWD"/}/ ==="
 podman run --rm --init --network=none --cpus=4 \
     --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
@@ -35,13 +43,14 @@ podman run --rm --init --network=none --cpus=4 \
         bash desktop/build-settings /out/LumenSettings.app
         OUT=/out bash desktop/build-accessibility
     '
+fi
 
 echo "=== What each row says, page by page ==="
 podman run --rm --init --network=none --cpus=4 \
     --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
-    -e HOME=/tmp -e XDG_RUNTIME_DIR=/tmp/runtime -e NO_AT_BRIDGE=0 -e LUMEN_TEST_APPEARANCE="$mode" -e ROW_NOTES_ONLY -e ROW_NOTES_EXPLORE \
+    -e HOME=/tmp -e XDG_RUNTIME_DIR=/tmp/runtime -e NO_AT_BRIDGE=0 -e LUMEN_TEST_APPEARANCE="$mode" -e ROW_NOTES_ONLY -e ROW_NOTES_EXPLORE -e ROW_NOTES_RTL -e LUMEN_TEST_SCRIPT="$script" \
     -v "$PWD/desktop:/desktop:ro" -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" \
-    -v "$out/LumenAccessibility.bundle:/opt/LumenAccessibility.bundle:ro" -v "$out:/out" \
+    -v "$out/LumenAccessibility.bundle:/opt/LumenAccessibility.bundle:ro" -v "$out:/out" -v "$out/xdg-open:/usr/lib/lumenstep/bin/xdg-open:ro" \
     "$image" bash -ec '
         set -o pipefail
         mkdir -m700 "$XDG_RUNTIME_DIR"
@@ -49,7 +58,7 @@ podman run --rm --init --network=none --cpus=4 \
         defaults write NSGlobalDomain NSInterfaceStyleDefault NSWindows95InterfaceStyle
         echo "$LUMEN_TEST_APPEARANCE 1766D8 0" > "$XDG_RUNTIME_DIR/lumen-appearance"
         MAGICK_THREAD_LIMIT=2 timeout 420 xvfb-run -a -s "-screen 0 1440x1300x24" dbus-run-session -- \
-            python3 -Bu /desktop/test_row_notes_ui.py /out/LumenSettings.app /work/build/Lumen.theme /out 2>&1 | tee /out/log
+            python3 -Bu "/desktop/$LUMEN_TEST_SCRIPT" /out/LumenSettings.app /work/build/Lumen.theme /out 2>&1 | tee /out/log
     '
 if grep -Eiq 'exception|unrecognized selector' "$out/log"; then echo 'System Settings reported an error' >&2; exit 1; fi
 

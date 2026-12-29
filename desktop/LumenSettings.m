@@ -10,6 +10,7 @@
 #import "../kit/LumenPeople.h"
 #import "../kit/LumenRowList.inc"
 #import "../kit/LumenProgress.inc"
+#import "../kit/LumenMeter.inc"
 #import "../kit/LumenBar.inc"
 #import "../kit/LumenTransport.inc"
 #include "NativeLevel.inc"
@@ -23,6 +24,7 @@
 #import "../kit/LumenHelper.inc"
 #import "../kit/LumenPhoto.h"
 #import "../kit/LumenLoad.inc"
+#import "AssistantUsageCards.inc"
 #include <sys/socket.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -117,7 +119,7 @@ static const SettingsPage settingsPages[] = {
      @"applications associations open with terminal console emulator xdg-terminal-exec folders directories file manager plain text markdown pdf jpeg jpg png webp svg images video streams iptv watch audio music listen feeds rss opml reader fonts archives zip web links protocols uri schemes email mailto browser files calendar ics contacts vcard packages deb store"},
 
     {17, System, @"Actions & AI", @"Press Super+A anywhere, click Assistant in the Dock, or press Shift+Enter in Actions (Super+/)",
-     @"actions services super slash providers assistant ai agent mcp lumen-mcp external servers stdio json import github sqlite claude codex antigravity grok copilot github copilot acp install sign in subscription full access unsupervised yolo external cli terminal ide"},
+     @"actions services super slash providers assistant ai agent mcp lumen-mcp external servers stdio json import github sqlite claude codex antigravity grok copilot github copilot acp install sign in subscription full access unsupervised yolo external cli terminal ide usage limits quota plan left remaining reset"},
     {13, System, @"Clipboard", @"Find and reuse copied text and images", @"copy paste history memory super v"},
     {12, System, @"Notifications", @"Choose how apps reach you on the panel and in history", @"alerts do not disturb bell silent"},
     {19, System, @"Privacy", @"Manage file history and what to show in recordings",
@@ -143,7 +145,8 @@ static BOOL matchesSearch(NSArray *terms, NSString *title, NSString *keywords) {
     return YES;
 }
 
-static NSArray *actionsTabTitles(void) { return words(@"Assistant|Permissions|On This Device|Actions & Recall|Connections"); }
+static NSArray *actionsTabTitles(void) { return words(@"Assistant|Permissions|On This Device|Actions & Recall|Connections|Usage"); }
+enum { ActionsUsageTab = 5 };
 
 // Each match names its destination. Never route a search by translated text or row index.
 typedef struct { int page; NSString *key, *name, *aliases; int tab; } Destination;
@@ -299,6 +302,8 @@ static const Destination destinations[]={
     {17,@"mcp.allowExternalCLIs",@"External Terminal & IDE Agents (MCP)",@"external cli terminal ide mcp config copy",4},
     {17,@"assistant.externalMcp",@"External Tool Servers (MCP)",@"external tool mcp servers stdio json import clipboard github sqlite workspace tools",4},
     {17,@"assistant.fullAccessDefault",@"New conversations start in",@"yolo full access unsupervised safe mode danger skip permissions ask",1},
+    {17,@"usage.check",@"Usage",@"assistant agent plan limits quota allowance remaining left used up reset session week month requests subscription extra billing check again claude codex antigravity copilot grok",ActionsUsageTab},
+    {17,@"usage.reset",@"Use Early Reset…",@"assistant agent limit usage reset now sooner credit codex",ActionsUsageTab},
     {13,@"clipboard",@"Clipboard History",@"copy paste remember text super v"},
     {13,@"clipboard.images",@"Remember Images",@"screenshot photo picture png jpeg"},
     {13,@"clipboard.panel",@"Show in top panel",@"indicator icon status bar tray"},
@@ -1420,7 +1425,7 @@ static void drawCardWithDot(CardRow c, NSRect b, unsigned dot, NSString *badge, 
         pill=NSMakeSize(ceil(pill.width)+16,ceil(pill.height)+6);
     }
     CardRow c=arrangeCard(w,LMSpace3+LMSizeRow+LMSpace3,0,[self titleText],[self detailText],pill,textScale);
-    if ([self hasBattery]) c.height+=LMSpace2+6;
+    if ([self hasBattery]) c.height+=LMSpace2+LMSizeMeterTrack;
     return c;
 }
 - (CGFloat)preferredHeightForWidth:(CGFloat)width scale:(CGFloat)s {
@@ -1463,21 +1468,9 @@ static void drawCardWithDot(CardRow c, NSRect b, unsigned dot, NSString *badge, 
         LMDrawTabularString(bt,NSMakePoint(NSMinX(pill)+8,NSMinY(pill)+3),[self badgeAttributes]);
 
         CGFloat barX=LMSpace3+LMSizeRow+LMSpace3;
-        CGFloat barW=MAX(40,NSWidth(b)-barX-LMSpace3);
-        CGFloat barY=NSHeight(b)-LMSpace3-6;
-        NSRect track=LMLogicalRect(b,NSMakeRect(barX,barY,barW,6),rtl);
-        NSBezierPath *tp=[NSBezierPath bezierPathWithRoundedRect:track xRadius:3 yRadius:3];
-        [LMRawColor(p.track) setFill];
-        [tp fill];
-        if (cap>0) {
-            CGFloat fw=MAX(6,round(barW*(cap/100.0)));
-            NSRect fillR=LMLogicalRect(track,NSMakeRect(0,0,MIN(barW,fw),6),rtl);
-            fillR.origin.x+=NSMinX(track);
-            fillR.origin.y=NSMinY(track);
-            unsigned barHex=crit ? p.critical : (low ? p.warning : (charging ? p.success : p.accentFill));
-            [LMRawColor(barHex) setFill];
-            [[NSBezierPath bezierPathWithRoundedRect:fillR xRadius:3 yRadius:3] fill];
-        }
+        NSRect track=NSMakeRect(barX,NSHeight(b)-LMSpace3-LMSizeMeterTrack,MAX(40,NSWidth(b)-barX-LMSpace3),LMSizeMeterTrack);
+        LMDrawMeter(LMLogicalRect(b,track,rtl),cap,
+            crit ? LMMeterCritical : low ? LMMeterLow : charging ? LMMeterFilling : LMMeterPlenty,rtl);
     }
     unsigned detailInk=crit ? p.critical : (low ? p.warning : (hasBat && !number(info,@"cached") ? p.accentText : p.muted));
     drawCardWords(c,b,[self titleText],[self detailText],detailInk,textScale,rtl);
@@ -1989,6 +1982,8 @@ static NSString *refusalReason(NSString *result, NSString *unavailable) {
     InputDeviceSegments *deviceTabs;
     LMSegments *actionsTabs;
     BOOL actionsTabsAsMenu;
+    AgentUsageClock *usageClock;
+    NSMutableSet *usageOpen;            // agents whose every limit is shown
     PointingStickHeroView *stickHero;
     UserProfileHero *userHero;
     UsersAvatarGallery *userGallery;
@@ -2016,6 +2011,8 @@ static NSString *refusalReason(NSString *result, NSString *unavailable) {
     NSString *lastPairingSource;
 
 }
+- (NSDictionary *)usage;
+- (BOOL)usageIsSame:(NSDictionary *)next;
 - (NSString *)message;
 - (void)send:(NSString *)key value:(id)value;
 - (void)send:(NSString *)key value:(id)value from:(NSString *)control;
@@ -4139,7 +4136,8 @@ static BOOL wholeState(id message) {
                 NSRect nr=[says convertRect:[says bounds] toView:nil];
                 BOOL card=[v isKindOfClass:[BluetoothDeviceRow class]] || [v isKindOfClass:[InputBatteryCard class]]
                     || [v isKindOfClass:[PrinterRow class]]
-                    || [v isKindOfClass:[AssistantAccountRow class]] || [v isKindOfClass:[ExternalMCPRow class]];
+                    || [v isKindOfClass:[AssistantAccountRow class]] || [v isKindOfClass:[ExternalMCPRow class]]
+                    || [v isKindOfClass:[AgentUsageCard class]];
                 [rows setObject:[NSDictionary dictionaryWithObjectsAndKeys:[says stringValue],@"words",
                     [NSNumber numberWithBool:wrong],@"error",[NSNumber numberWithBool:card],@"card",
                     [NSNumber numberWithInt:(int)llround(winH-NSMaxY(nr))],@"top",
@@ -4196,6 +4194,7 @@ static BOOL wholeState(id message) {
     deviceTabs=[[InputDeviceSegments alloc] initWithTarget:self action:@selector(action:)];
     actionsTabs=[[LMSegments alloc] initWithFrame:NSZeroRect labels:actionsTabTitles() target:self action:@selector(action:)];
     [actionsTabs setEqualWidths:NO];
+    [actionsTabs setSegmentPadding:LMSpace2];  // six names on one line in the window as it opens
     stickHero=[PointingStickHeroView new];
     userHero=[UserProfileHero new];
     userGallery=[UsersAvatarGallery new];
@@ -4203,6 +4202,8 @@ static BOOL wholeState(id message) {
     sourceMeter=[[LMPeakMeter alloc] initWithFrame:NSZeroRect];
     [sourceMeter setToolTip:@"Microphone signal"];
     cardRows=[NSMutableArray new];
+    usageClock=[[AgentUsageClock alloc] initWithOwner:self aged:@selector(usageAged) seen:@selector(usageSeen)];
+    usageOpen=[NSMutableSet new];
     ruleSource=-1;
     askedBy=[NSMutableDictionary new]; spoken=[NSMutableSet new]; placed=[NSMutableSet new];
     scale=1; lastPage=-1; draft=[NSMutableDictionary new];
@@ -4249,8 +4250,12 @@ static BOOL wholeState(id message) {
 }
 // A card holds its own buttons, so look up the row by the card.
 - (NSRect)rowRect:(NSView *)view {
+    NSView *control=view;
     while ([view superview] && [view superview]!=form) view=[view superview];
-    return [form rowForView:view];
+    NSRect row=[form rowForView:view];
+    // A card of several controls can be taller than the window. Then the control itself is what has to be seen.
+    return control!=view && NSHeight(row)>NSHeight([form visibleRect])
+        ? NSInsetRect([form convertRect:[control bounds] fromView:control],0,-LMSpace2) : row;
 }
 - (void)focusControl:(NSView *)control {
     if (!control || [control isHiddenOrHasHiddenAncestor]) return;
@@ -4302,6 +4307,11 @@ static BOOL wholeState(id message) {
             }
         }
     }
+    if (!v && d && [d->key isEqual:@"usage.reset"]) {
+        for (NSDictionary *agent in usageAgents([self usage]))
+            if (!v) v=[controls objectForKey:[@"usage.reset." stringByAppendingString:text(agent,@"id")]];
+    }
+    if (!v && d && [d->key hasPrefix:@"usage."]) v=[controls objectForKey:@"usage.check"] ?: [controls objectForKey:@"usage.accounts"];
     if (!v && d && [d->key isEqual:@"assistant.externalMcp"]) {
         v=[controls objectForKey:@"assistant.mcpSrvName"]
             ?: ([controls objectForKey:@"assistant.mcpImportClipboard"] ?: [controls objectForKey:@"assistant.open"]);
@@ -4718,7 +4728,7 @@ static BOOL wholeState(id message) {
         BOOL unchanged=!select && ((page==11 && [oldProfile isEqual:newProfile] &&
                 [cameraPath(state) isEqual:cameraPath(next)]) ||
             (page==9 && number(state,@"accounts")==number(next,@"accounts") &&
-             [field(state,@"online") isEqual:field(next,@"online")]));
+             [field(state,@"online") isEqual:field(next,@"online")]) || [self usageIsSame:next]);
         // A photo change or saving one field must not discard the other draft or an active caret.
         NSString *draftName=nil, *draftEmail=nil;
         BOOL nameEditing=(page==11 && lastPage==11 && profileName && [profileName currentEditor]!=nil);
@@ -4814,7 +4824,8 @@ static BOOL wholeState(id message) {
             [self send:key value:value];
         } else if ([key isEqual:@"continuity.unpair"] || [key isEqual:@"casting.forget"]) {
             [self send:key value:value];
-        } else if ([key isEqual:@"assistant.fullAccessDefault"] || [key isEqual:@"assistant.removeCustom"] || [key isEqual:@"assistant.model"]) {
+        } else if ([key isEqual:@"assistant.fullAccessDefault"] || [key isEqual:@"assistant.removeCustom"] || [key isEqual:@"assistant.model"]
+                   || [key isEqual:@"assistant.usage.early_reset"]) {
             [self send:key value:value];
         } else [self send:key value:nil];
         acting=nil;
@@ -4829,7 +4840,7 @@ static BOOL wholeState(id message) {
         decision=[request copy];
         // Granting consent loses nothing. Every other request here forgets or removes something.
         NSString *key=[request objectAtIndex:0];
-        [review setConstructive:[key isEqual:@"assistant.fullAccessDefault"]
+        [review setConstructive:[key isEqual:@"assistant.fullAccessDefault"] || [key isEqual:@"assistant.usage.early_reset"]
             || ([key isEqual:@"assistant.model"] && [[[request lastObject] firstObject] isEqual:@"install"])];
         [review setTextScale:scale touch:[self byTouch] rightToLeft:rtl];
     }
@@ -5157,6 +5168,31 @@ static BOOL wholeState(id message) {
         [key isEqual:@"stylus.openNotes"] || [key isEqual:@"stylus.captureRegion"] ||
         [key isEqual:@"assistant.open"] || [key isEqual:@"assistant.refresh"] || [key isEqual:@"mcp.copyConfig"]) {
         [self send:key value:nil];
+        return;
+    }
+    if ([key hasPrefix:@"usage."]) {
+        NSString *aid=nil;
+        for (NSString *kind in words(@"usage.more.|usage.page.|usage.reset."))
+            if ([key hasPrefix:kind]) aid=[key substringFromIndex:[kind length]];
+        NSDictionary *agent=usageAgentNamed([self usage],aid);
+        NSTimeInterval now=[[NSDate date] timeIntervalSince1970];
+        if ([key isEqual:@"usage.check"]) {
+            if (number([self usage],@"checking")) return;       // it is under way
+            [(AgentUsageHeader *)[controls objectForKey:@"usage.summary"] personAsked];
+            [self send:@"assistant.usage.check" value:nil];
+        } else if ([key isEqual:@"usage.accounts"]) {
+            actionsTab=0;
+            [self render];
+        } else if ([key hasPrefix:@"usage.more."]) {
+            if ([usageOpen containsObject:aid]) [usageOpen removeObject:aid]; else [usageOpen addObject:aid];
+            [self render];
+        } else if ([key hasPrefix:@"usage.page."]) {
+            if (![usagePage(agent) openAddress]) [self answer:@"The page couldn’t be opened. Check the default browser in Default Apps." error:YES];
+        } else if (agent) {
+            agent=usageAt(agent,now);
+            [self review:usageResetTitle(agent) reason:usageResetReason(agent,now) confirm:@"Use Reset"
+                request:[NSArray arrayWithObjects:@"assistant.usage.early_reset",aid,nil]];
+        }
         return;
     }
     if ([key hasPrefix:@"assistant.login."]) {
@@ -6166,6 +6202,7 @@ static BOOL wholeState(id message) {
     }
     NSPopUpButton *popup=[self choice:title key:[kind stringByAppendingString:@".device"] items:names index:index];
     [popup setAutoenablesItems:NO];
+    [(LMChoice *)popup setShowsNotes:YES];
     NSInteger rowIdx=0;
     for (NSDictionary *device in field(group,@"devices")) {
         BOOL avail = ![device objectForKey:@"available"] || number(device,@"available");
@@ -7935,8 +7972,63 @@ static BOOL wholeState(id message) {
         }
     }
 }
+// How much of each agent's limits is left. The words and the cards are in AssistantUsageCards.inc.
+- (NSDictionary *)usage { return field(field(state,@"assistant"),@"usage"); }
+- (void)usageTab {
+    NSDictionary *usage=[self usage];
+    NSTimeInterval now=[[NSDate date] timeIntervalSince1970];
+    BOOL checking=number(usage,@"checking"), nobody=usage && ![usageAgents(usage) count];
+    AgentUsageHeader *head=[controls objectForKey:@"usage.summary"];
+    if (![head isKindOfClass:[AgentUsageHeader class]]) head=[[[AgentUsageHeader alloc] initWithFrame:NSZeroRect] autorelease];
+    [nextControls setObject:head forKey:@"usage.summary"];
+    [head configure:usageSummary(usage,now) checking:checking button:nobody ? nil : [self button:@"Check Again" key:@"usage.check"] scale:scale rtl:rtl];
+    LMPreferenceRow *row=[form addRow:nil controls:[NSArray arrayWithObject:head]];
+    row->ungrouped=YES; row->gap=LMSpace4;
+    [cardRows addObject:row];
+    if (nobody) [self buttons:[NSArray arrayWithObject:[self button:@"Show AI Accounts" key:@"usage.accounts"]]];
+    for (NSDictionary *agent in usageAgents(usage)) {
+        NSString *aid=text(agent,@"id"), *key=[@"usage.card." stringByAppendingString:aid];
+        BOOL all=[usageOpen containsObject:aid];
+        AgentUsageCard *card=[controls objectForKey:key];
+        if (![card isKindOfClass:[AgentUsageCard class]]) card=[[[AgentUsageCard alloc] initWithFrame:NSZeroRect] autorelease];
+        [nextControls setObject:card forKey:key];
+        NSDictionary *current=usageAt(agent,now);
+        NSButton *more=nil, *web=nil, *early=nil;
+        if (usageMoreLimits(current)) {
+            more=[self button:usageMoreTitle(current,all) key:[@"usage.more." stringByAppendingString:aid]];
+            [more setToolTip:[NSString stringWithFormat:@"%@ for %@",[more title],usageName(current)]];
+        }
+        if (usagePage(current)) {
+            web=[self button:@"Open Usage Page" key:[@"usage.page." stringByAppendingString:aid]];
+            [web setToolTip:[NSString stringWithFormat:@"Open %@’s usage page in the browser",usageName(current)]];
+        }
+        if (usageOffersReset(current)) {
+            early=[self button:@"Use Early Reset…" key:[@"usage.reset." stringByAppendingString:aid]];
+            [early setToolTip:[NSString stringWithFormat:@"Use an early reset for %@",usageName(current)]];
+        }
+        [card configure:agent at:now checking:checking all:all scale:scale rtl:rtl];
+        [card setReset:early page:web more:more];
+        row=[form addRow:nil controls:[NSArray arrayWithObject:card]];
+        row->ungrouped=YES; row->gap=LMSpace3;
+        [cardRows addObject:row];
+    }
+}
+// Ages and passed resets, at most once a minute and only while somebody can see them.
+- (void)usageAged { if (page==17 && actionsTab==ActionsUsageTab && !decision && !waitingForMenu) [self render]; }
+// The broker reads the agents while this tab is in view, and rests otherwise.
+- (void)usageSeen { [self send:@"assistant.usage.watch" value:[NSNumber numberWithBool:[usageClock isSeen]] from:nil]; }
+// Nothing this tab shows differs, so the page is left exactly as it is, with its focus and its scroll.
+- (BOOL)usageIsSame:(NSDictionary *)next {
+    if (page!=17 || lastPage!=17 || actionsTab!=ActionsUsageTab || lastTab!=ActionsUsageTab) return NO;
+    for (NSString *key in words(@"font_size|note|noteFor|noteError|notePage|message|personal|seat")) {
+        id a=field(state,key), b=field(next,key);
+        if (a!=b && ![a isEqual:b]) return NO;
+    }
+    NSDictionary *usage=field(field(next,@"assistant"),@"usage");
+    return usage && [usage isEqual:[self usage]];
+}
 - (void)actionsAndAIPage {
-    if (actionsTab<0 || actionsTab>4) actionsTab=0;
+    if (actionsTab<0 || actionsTab>ActionsUsageTab) actionsTab=0;
     NSArray *titles=actionsTabTitles();
     // The names are measured at this text size even while the menu stands in for them, or they could never return.
     [actionsTabs setSegmentFont:LMFont(LMTypeLabelSize*scale,NO)];
@@ -7962,6 +8054,7 @@ static BOOL wholeState(id message) {
         case 2: [self localModelsPage:field(state,@"localModels")]; break;
         case 3: [self ambientPage:field(state,@"ambient")]; [self selectionServices]; break;
         case 4: [self assistantConnectionsTab]; break;
+        case ActionsUsageTab: [self usageTab]; break;
     }
 }
 - (void)render {
@@ -8039,6 +8132,8 @@ static BOOL wholeState(id message) {
         NSString *drive=@"accounts.toggle.files.";
         if ([lostKey hasPrefix:drive])
             next=[controls objectForKey:[@"accounts.remove." stringByAppendingString:[lostKey substringFromIndex:[drive length]]]];
+        // An early reset that was used takes its button away.
+        if ([lostKey hasPrefix:@"usage."] && !changed) next=[controls objectForKey:@"usage.check"] ?: [controls objectForKey:@"usage.accounts"];
         if (page==19 && !changed && add) [self focusControl:add];
         else if (!changed && next) [self focusControl:next];
         else [[self window] makeFirstResponder:([sidebar isHidden] ? (NSView *)back : list)];
@@ -8056,6 +8151,9 @@ static BOOL wholeState(id message) {
     }
     BOOL printing=visibleCount && page==18;
     if (printing!=(lastPage==18)) [self send:@"printers.pageActive" value:[NSNumber numberWithBool:printing]];
+    BOOL usageOn=visibleCount && page==17 && actionsTab==ActionsUsageTab;
+    [usageClock setAgents:usageOn ? usageAgents([self usage]) : nil];
+    [usageClock follow:usageOn ? [self window] : nil];
     BOOL castingPageOn=visibleCount && page==20;
     if (castingPageOn!=(lastPage==20)) [self send:@"casting.pageActive" value:[NSNumber numberWithBool:castingPageOn]];
     lastPage=visibleCount ? page : -1; lastTab=*[self tabRef]; lastBrowsing=browsing;

@@ -592,6 +592,7 @@ static void LMAnnounce(NSView *view, NSString *text) {
 
 @interface LMReview ()
 - (void)assignRoles;
+- (NSArray *)bodyControls;
 - (CGFloat)placeCodeAt:(CGFloat)y width:(CGFloat)width;
 + (instancetype)presentIn:(NSWindow *)owner header:(CGFloat)inset title:(NSString *)title
     explanation:(NSString *)message confirm:(NSString *)verb target:(id)receiver action:(SEL)selector
@@ -733,6 +734,9 @@ static void LMAnnounce(NSView *view, NSString *text) {
     [self setNeedsDisplay:YES];
     [panel setNeedsDisplay:YES];
 }
+
+// What a subclass put in the body that takes the keyboard, in reading order. Tab goes through it after the actions.
+- (NSArray *)bodyControls { return nil; }
 
 - (CGFloat)measureBody:(CGFloat)width {
     CGFloat y = LMPlaceLabel(heading, 0, 0, width, LMTypeHeadingHeight * textScale, nil);
@@ -1276,13 +1280,15 @@ static void LMAnnounce(NSView *view, NSString *text) {
         if (alternativeButton) [actions addObject:alternativeButton];
         // After the actions Tab wraps to the top of the sheet: the text, then the checkbox under it.
         if (reader) [actions addObject:reader];
+        [actions addObjectsFromArray:[self bodyControls]];
         if (optionButton) [actions addObject:optionButton];
         NSUInteger i = [actions indexOfObjectIdenticalTo:[owner firstResponder]];
         if (i == NSNotFound) i = 0;
         NSView *next = [actions objectAtIndex:(i + (reverse ? [actions count]-1 : 1)) % [actions count]];
         [owner makeFirstResponder:next];
         if (next == reader) [[body documentView] scrollPoint:NSMakePoint(0, NSMinY([plate frame]) - LMSpace3)];
-        else if ([next superview] == [body documentView]) [[body documentView] scrollRectToVisible:[next frame]];
+        else if ([next isDescendantOf:[body documentView]])
+            [next scrollRectToVisible:NSInsetRect([next bounds], -LMSpace1, -LMSpace1)];
         return YES;
     }
     // A text that can be selected can be copied. The owner's menu is behind the sheet.

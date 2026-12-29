@@ -1,0 +1,14 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# What Assistant shows of each agent's limits, in the real window with a stand-in broker and made-up readings: the Usage
+# sheet, the chip in the header, the agent menu, a turn that ran into a limit, and when the broker hears that nobody
+# looks. The words are held to desktop/usage-cards-test.m by desktop/usage-ui-test. Pictures go to build/assistant-usage-ui/.
+# LUMEN_TEST_PARTS="sheet chip" runs some parts. They run three at a time.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export LUMEN_TEST_SCRIPT=test_assistant_usage_ui.py LUMEN_TEST_LIMIT=${LUMEN_TEST_LIMIT:-170}
+if [[ -z ${LUMEN_TEST_APP:-} ]]; then
+    LUMEN_TEST_OUT=assistant-usage-app bash desktop/assistant-resize-test build
+    export LUMEN_TEST_APP=$PWD/build/assistant-usage-app
+fi
+LUMEN_TEST_PARTS=${LUMEN_TEST_PARTS:-sheet chip watch large} exec bash desktop/assistant-resize-test

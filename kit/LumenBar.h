@@ -8,7 +8,7 @@
     LMControlMotion motion;
     LMSpring symbolPulse;
     BOOL hover, marked, tab, dirty, held, primary;
-    BOOL barOutlined, barDestructive, barTonal, hideSelectedBg;
+    BOOL barOutlined, barDestructive, barCautious, barTonal, hideSelectedBg;
     BOOL menuOpen, copyConfirming;
     NSInteger barIcon;
     NSTrackingRectTag tracking;
@@ -24,6 +24,9 @@
 - (BOOL)isOutlined;
 - (void)setDestructive:(BOOL)flag;
 - (BOOL)isDestructive;
+// Something is running low or needs a look, in the warning color. The words must say it too.
+- (void)setCautious:(BOOL)flag;
+- (BOOL)isCautious;
 - (void)setTonal:(BOOL)flag;
 - (BOOL)isTonal;
 - (void)setDrawsSelectedBackground:(BOOL)flag;

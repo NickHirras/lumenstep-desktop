@@ -22,6 +22,7 @@ import testenv
 testenv.isolate(integration=True)
 
 from settings_ui_driver import OUT, Driver  # noqa: E402
+from usage_samples import samples, usage  # noqa: E402
 
 LARGE = 26              # twice LMTypeLabelSize: every text at 200%
 SMALLEST = (320, 300)   # the window's own minimum
@@ -81,6 +82,7 @@ def pages():
                    available=['mail', 'calendar', 'contacts', 'files'], drive={})
     apps = [app('Calendar'), app('Mail', 'history', 1)]
     agent = [dict(protocol='inference', name='On This Device', id='local'), dict(protocol='claude_stream', name='Claude Code', id='claude')]
+    readings = samples()
     defaults = {name: choices(first, 'Another App') for name, first in (
         ('Web links', 'Web Browser'), ('Email', 'Mail'), ('Folders', 'Files'), ('Plain text', 'Editor'), ('PDF', 'Preview'),
         ('Images', 'Preview'), ('Audio', 'Listen'), ('Video & streams', 'Watch'))}
@@ -154,6 +156,8 @@ def pages():
         assistant=dict(actions, tab=0), permissions=dict(actions, tab=1), device=dict(actions, tab=2),
         recall=dict(actions, tab=3, ambient=dict(enabled=True, managed=True, notes=True, documents=True)),
         connections=dict(actions, tab=4),
+        usage=dict(actions, tab=5, assistant=dict(actions['assistant'], usage=usage(*(readings[name] for name in (
+            'out', 'low', 'groups', 'requests', 'many', 'silent'))))),
         clipboard=dict(page=13, clipboard=dict(available=True, enabled=True, persist=True, images=True, panel=True, clearOnLock=False, count=3)),
         notifications=dict(page=12, notifications=dict(chime=1, apps=apps, topics=dict(promotions=1, news=0, social=0, suggested=1))),
         privacy=dict(page=19, recent=dict(enabled=True, days=30, excluded=['/home/alex/Personal Records'], retention=[1, 7, 30, 90, 0], limit=200)),

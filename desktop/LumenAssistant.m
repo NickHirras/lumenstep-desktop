@@ -15,6 +15,7 @@
 #import "../kit/LumenLink.inc"
 #import "../kit/LumenSelection.inc"
 #import "../kit/LumenRowList.inc"
+#import "AssistantUsageCards.inc"
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -161,6 +162,7 @@ static NSString *displayFolderLabel(NSString *path) {
     NSInteger voiceSecond;
     BOOL forceTerminate;
     BOOL awaitingState;
+    BOOL usageWatched;  // as the broker was last told
 }
 - (AssistantWindowController *)primaryController;
 - (AssistantWindowController *)openWindowWithThreadID:(NSString *)threadID beside:(NSWindow *)sourceWin;
@@ -170,6 +172,8 @@ static NSString *displayFolderLabel(NSString *path) {
 - (void)updateClock;
 - (void)openFirstWindow;
 - (void)openSettingsActions:(id)sender;
+- (void)openUsage:(id)sender;
+- (void)watchUsage;
 - (NSDictionary *)lumenMCPContext;
 - (NSDictionary *)lumenMCPPerform:(NSString *)action arguments:(NSDictionary *)args;
 @end
@@ -239,6 +243,7 @@ static NSString *displayFolderLabel(NSString *path) {
     [delegate updateClock];
     // Messages that have not changed are left out of the next states. See stateWithKeptMessages:.
     [self sendOp:[NSDictionary dictionaryWithObject:@"keeps_messages" forKey:@"op"]];
+    delegate->usageWatched = NO;  // a new connection has been told nothing. The next state tells it.
     return YES;
 }
 - (void)sendOp:(NSDictionary *)payload {
@@ -1075,6 +1080,7 @@ static CGFloat assistantProseWidth(CGFloat laneWidth) {
 - (NSString *)textOfReply:(NSString *)reply;
 @end
 #include "AssistantReading.inc"
+#include "AssistantUsageSheet.inc"
 @implementation AssistantFeedView
 - (id)initWithFrame:(NSRect)frame {
     if ((self = [super initWithFrame:frame])) {
@@ -2083,7 +2089,9 @@ static NSAttributedString *assistantDiffText(NSString *diff, CGFloat scale) {
     AssistantSuggestionList *suggestionList;
     LMBarButton *voiceBtn;
     LMBarButton *sendStopBtn;
-    LMBarButton *mcpStatusBtn, *gitButton;
+    LMBarButton *mcpStatusBtn, *usageBtn, *gitButton;
+    AgentUsageClock *usageClock;
+    NSString *usageResetAgent;  // whose early reset is being confirmed
     LMBarButton *threadsButton;
     NSDictionary *organizing, *teamCatalog, *ciOffer, *scheduleReview;
     NSArray *teamArgs;
@@ -2156,6 +2164,8 @@ static NSAttributedString *assistantDiffText(NSString *diff, CGFloat scale) {
 }
 - (id)initWithThreadID:(NSString *)tid;
 - (CGFloat)headerInset;
+- (void)showUsage:(id)sender;
+- (NSString *)usageErrorOf:(NSDictionary *)m agent:(NSString *)name;
 - (NSDictionary *)currentThread;
 - (NSDictionary *)providerForID:(NSString *)pid;
 - (void)layoutInterface;
@@ -2291,6 +2301,7 @@ static NSAttributedString *assistantDiffText(NSString *diff, CGFloat scale) {
     [m addItem:[NSMenuItem separatorItem]];
     [[m addItemWithTitle:@"Actions & AI Settings…" action:@selector(openSettingsActions:) keyEquivalent:@""]
         setTarget:[NSApp delegate]];
+    [[m addItemWithTitle:@"Usage…" action:@selector(showUsage:) keyEquivalent:@""] setTarget:ctrl];
     return m;
 }
 - (BOOL)performKeyEquivalent:(NSEvent *)event {
@@ -2508,6 +2519,14 @@ static NSAttributedString *assistantDiffText(NSString *diff, CGFloat scale) {
         [mcpStatusBtn setAction:@selector(mcpChipClicked:)];
         [scopeBar addSubview:mcpStatusBtn];
 
+        usageBtn = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+        [usageBtn setTarget:self];
+        [usageBtn setAction:@selector(showUsage:)];
+        [usageBtn setOutlined:YES];
+        [usageBtn setHidden:YES];
+        [scopeBar addSubview:usageBtn];
+        usageClock = [[AgentUsageClock alloc] initWithOwner:self aged:@selector(usageAged) seen:@selector(usageSeen)];
+
         gitButton = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
         [gitButton setTarget:self];
         [gitButton setAction:@selector(showGit:)];
@@ -2577,6 +2596,7 @@ static NSAttributedString *assistantDiffText(NSString *diff, CGFloat scale) {
         providerChoice = [[[LMChoice alloc] initWithFrame:NSZeroRect pullsDown:NO] autorelease];
         [providerChoice setAutoenablesItems:NO];
         [[providerChoice menu] setAutoenablesItems:NO];
+        [providerChoice setShowsNotes:YES];  // Install, Sign in, or what is left of a limit
         [providerChoice setToolTip:@"Choose where to send this message"];
         [providerChoice setTarget:self];
         [providerChoice setAction:@selector(providerSelectionChanged:)];
@@ -2663,6 +2683,7 @@ static NSAttributedString *assistantDiffText(NSString *diff, CGFloat scale) {
 
 - (void)dealloc {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
+    [usageClock stop]; [usageClock release]; [usageResetAgent release];
     [scheduleReview release]; [ciOffer release]; [organizing release]; [queueThreadID release]; [scheduleThreadID release];
     [archiveQuery release]; [archiveHits release]; [readReceipt release]; [actedOn release];
     [teamCatalog release]; [teamArgs release]; [teamThreadID release];
@@ -2770,12 +2791,14 @@ static NSAttributedString *assistantDiffText(NSString *diff, CGFloat scale) {
     // Closing the window that shows a recording ends it. The broker covers a crash.
     if ([dictStr([self voiceState], @"thread_id") isEqualToString:selectedThreadID ?: @"-"]) [self cancelVoice];
     [self leaveWork];
+    [usageClock follow:nil];
     [(AssistantAppDelegate *)[NSApp delegate] controllerDidClose:self];
 }
 
 #include "AssistantStreams.inc"
 #include "AssistantSidebar.inc"
 #include "AssistantAgents.inc"
+#include "AssistantUsage.inc"
 #include "AssistantReview.inc"
 #include "AssistantWorktrees.inc"
 
@@ -3959,9 +3982,20 @@ static NSAttributedString *assistantDiffText(NSString *diff, CGFloat scale) {
     [modeBtn setFrame:NSMakeRect(rightX, 5.0, modeW, 32.0)];
 
     CGFloat leftX = 12.0;
-    CGFloat mcpW = MIN(MAX(116.0, [mcpStatusBtn fittingSize].width), MAX(100.0, rightX - leftX - 8.0));
+    // What is left of a limit comes before the chips that hide. Where even its words do not fit, its picture stays.
+    CGFloat mcpW = MAX(116.0, [mcpStatusBtn fittingSize].width), usageW = 0;
+    if (![usageBtn isHidden]) {
+        usageW = [usageBtn fittingSize].width;
+        if (leftX + mcpW + 6.0 + usageW + LMSpace2 > rightX) { [usageBtn setTitle:@""]; usageW = LMSizeTarget; }
+        usageW += 6.0;
+    }
+    mcpW = MIN(mcpW, MAX(100.0, rightX - leftX - usageW - 8.0));
     [mcpStatusBtn setFrame:NSMakeRect(leftX, 5.0, mcpW, 32.0)];
     leftX += mcpW + 6.0;
+    if (usageW > 0) {
+        [usageBtn setFrame:NSMakeRect(leftX, 5.0, usageW - 6.0, LMSizeTarget)];
+        leftX += usageW;
+    }
 
     CGFloat gitWidth = [gitButton fittingSize].width;
     BOOL showGit = !hidden && [self hasProjectFolder:[self currentThread]] &&
@@ -4856,6 +4890,7 @@ static NSAttributedString *assistantDiffText(NSString *diff, CGFloat scale) {
     [providerChoice removeAllItems];
     NSString *curProv = dictStr(cur, @"provider");
     NSInteger selIdx = 0;
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
     for (NSUInteger i = 0; i < [provs count]; i++) {
         NSDictionary *pr = [provs objectAtIndex:i];
         NSString *pid = dictStr(pr, @"id");
@@ -4867,6 +4902,7 @@ static NSAttributedString *assistantDiffText(NSString *diff, CGFloat scale) {
         if ([auth isEqualToString:@"unavailable"]) [item setRepresentedObject:@"Set Up"];
         else if ([auth isEqualToString:@"needs_login"]) [item setRepresentedObject:@"Sign in"];
         else if (!dictBool(pr, @"installed") || [auth isEqualToString:@"not_installed"]) [item setRepresentedObject:@"Install"];
+        else [item setRepresentedObject:usageMenuState(usageAgentNamed([self usage], pid), now)];
         if ([pid isEqualToString:curProv]) selIdx = (NSInteger)i;
     }
     [providerIDs release];
@@ -4994,6 +5030,7 @@ static NSAttributedString *assistantDiffText(NSString *diff, CGFloat scale) {
               selected:fullAcc
                palette:p];
 
+    [self updateUsage:cur palette:p];
     [threadsButton configure:@"Thread actions" label:@"Threads" selected:NO palette:p];
     [gitButton configure:@"Git & Worktrees" label:@"Git" selected:NO palette:p];
     if (hidden || ![curID isEqual:lastSyncedDraftThreadID] || ![dictArr(cur, @"attached_folders") containsObject:gitPath ?: @""]) {
@@ -5264,6 +5301,7 @@ static NSAttributedString *assistantDiffText(NSString *diff, CGFloat scale) {
     NSMenu *appMenu = LMSubmenu(bar, procName);
     [[appMenu addItemWithTitle:@"Actions & AI Settings…" action:@selector(openSettingsActions:) keyEquivalent:@","]
         setTarget:self];
+    [[appMenu addItemWithTitle:@"Usage…" action:@selector(openUsage:) keyEquivalent:@""] setTarget:self];
     [appMenu addItem:[NSMenuItem separatorItem]];
     [[appMenu addItemWithTitle:@"Quit Assistant" action:@selector(terminate:) keyEquivalent:@"q"]
         setTarget:NSApp];
@@ -5405,6 +5443,19 @@ static NSAttributedString *assistantDiffText(NSString *diff, CGFloat scale) {
     [ctrl retain];
     [controllers removeObjectIdenticalTo:ctrl];
     [ctrl autorelease];
+    [self watchUsage];
+}
+
+- (void)openUsage:(id)sender { [[self primaryController] showUsage:sender]; }
+
+// The broker reads the agents' limits now and then while a window of ours can be seen, and rests otherwise.
+- (void)watchUsage {
+    BOOL on = NO;
+    for (AssistantWindowController *c in controllers) on |= [c->usageClock isSeen];
+    if (on == usageWatched) return;
+    [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:@"usage_watch", @"op",
+        [NSNumber numberWithBool:on], @"on", nil]];
+    usageWatched = on;
 }
 
 - (void)brokerDidUpdateState:(NSDictionary *)newState raiseWindow:(BOOL)shouldRaise {

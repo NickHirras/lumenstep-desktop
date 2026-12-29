@@ -1,0 +1,32 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# How much of each agent's limits is left: first the words for every state (desktop/usage-cards-test.m), then
+# System Settings -> Actions & AI -> Usage, driven by keyboard and pointer with made-up readings. The parts run
+# side by side: light, dark and mirrored. No agent is started and nothing is read from this computer.
+# Pictures go to build/usage-ui*/. USAGE_PARTS="light" runs some parts, ROW_NOTES_ONLY="reset many" some checks.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+image=${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}
+podman run --rm --init --network=none --security-opt label=disable -v "$PWD:/work:ro" -w /work "$image" bash -ec '
+    set -o pipefail
+    gcc $(gnustep-config --objc-flags) -std=gnu11 -MF /dev/null -o /tmp/usage-cards-test desktop/usage-cards-test.m $(gnustep-config --gui-libs)
+    mkdir -m 700 /tmp/run
+    HOME=/tmp XDG_RUNTIME_DIR=/tmp/run timeout -k 2 60 xvfb-run -a /tmp/usage-cards-test 2>&1 |
+        grep -vE "X-Windows error|on display:|^ +type:|serial number:|request code:|NSRegularExpression|offsets for style|^$"' &
+words=$!
+export LUMEN_TEST_SCRIPT=test_usage_ui.py LUMEN_TEST_NAME=usage-ui
+pids=("$words") failed=0
+for part in ${USAGE_PARTS:-light dark mirrored}; do
+    case $part in
+        light) bash desktop/row-notes-ui-test ;;
+        dark) LUMEN_TEST_APPEARANCE=dark bash desktop/row-notes-ui-test ;;
+        mirrored) ROW_NOTES_PART=mirrored ROW_NOTES_RTL=1 bash desktop/row-notes-ui-test ;;
+        *) exit 2 ;;
+    esac >"${TMPDIR:-/tmp}/usage-ui-$part.$$" 2>&1 & pids+=($!)
+done
+for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
+for part in ${USAGE_PARTS:-light dark mirrored}; do
+    echo "== $part"; grep -v '^-rw' "${TMPDIR:-/tmp}/usage-ui-$part.$$" || true; rm -f "${TMPDIR:-/tmp}/usage-ui-$part.$$"
+done
+(( ! failed )) || { echo 'usage-ui-test FAILED' >&2; exit 1; }
+echo 'usage-ui-test PASSED'

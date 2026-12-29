@@ -5429,6 +5429,15 @@ static CGFloat buttonWash(NSCell *cell, NSView *view) {
         NSString *fitted = LMFit([title string], NSWidth(frame), attrs);
         title = [[[NSAttributedString alloc] initWithString:fitted attributes:attrs] autorelease];
     }
+    // GNUstep keeps a title to one line. A sheet makes a button taller where its words need two, as in large text.
+    if (borderedPush && [cell wraps] && ![cell image] && [title size].width > NSWidth(frame)) {
+        CGFloat h = ceil(NSHeight([title boundingRectWithSize:NSMakeSize(NSWidth(frame), 1e4)
+            options:NSStringDrawingUsesLineFragmentOrigin]));
+        if (h > [title size].height && h <= NSHeight(frame)) {
+            [title drawInRect:NSMakeRect(NSMinX(frame), floor(NSMidY(frame) - h / 2), NSWidth(frame), h)];
+            return frame;
+        }
+    }
     return ((NSRect(*)(id, SEL, id, NSRect, id))buttonDrawTitle)(cell, @selector(drawTitle:withFrame:inView:),
                                                                title, frame, view);
 }

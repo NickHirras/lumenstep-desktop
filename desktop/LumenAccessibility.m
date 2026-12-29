@@ -499,6 +499,8 @@ static AtkRole roleFor(id view) {
     if ([view isKindOfClass:[NSSlider class]]) return ATK_ROLE_SLIDER;
     if ([view respondsToSelector:@selector(accessibilityRole)] &&
         [[view accessibilityRole] isEqual:NSAccessibilityProgressIndicatorRole]) return ATK_ROLE_PROGRESS_BAR;
+    if ([view respondsToSelector:@selector(accessibilityRole)] &&
+        [[view accessibilityRole] isEqual:NSAccessibilityLevelIndicatorRole]) return ATK_ROLE_LEVEL_BAR;
     if (customCollection(view)) return isMenu(view) ? ATK_ROLE_MENU : ATK_ROLE_LIST_BOX;
     if ([view isKindOfClass:[NSTableView class]]) return ATK_ROLE_TABLE;
     if ([view respondsToSelector:@selector(accessibilityPerformPress)]) {

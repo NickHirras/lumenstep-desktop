@@ -61,6 +61,7 @@ enum {
     LMSizeProgressWave = 64,
     LMSizeProgressWavelength = 24,
     LMSizeProgressGap = 4,
+    LMSizeMeterTrack = 6,
     LMSizeTileEdge = 8,
     LMSizeTileCorner = 32,
     LMSizeRow = 36,

@@ -225,6 +225,8 @@
 - (BOOL)isOutlined { return barOutlined; }
 - (void)setDestructive:(BOOL)flag { barDestructive = flag; [self setNeedsDisplay:YES]; }
 - (BOOL)isDestructive { return barDestructive; }
+- (void)setCautious:(BOOL)flag { barCautious = flag; [self setNeedsDisplay:YES]; }
+- (BOOL)isCautious { return barCautious; }
 - (void)setTonal:(BOOL)flag { barTonal = flag; [self setNeedsDisplay:YES]; }
 - (BOOL)isTonal { return barTonal; }
 - (void)setDrawsSelectedBackground:(BOOL)flag { hideSelectedBg = !flag; [self setNeedsDisplay:YES]; }
@@ -389,6 +391,8 @@
         ? [NSBezierPath bezierPathWithRoundedRect:face xRadius:tl yRadius:tl]
         : LMAsymmetricRoundedRect(face, tl, tr, br, bl);
     BOOL fillSelected = activeState && !hideSelectedBg;
+    // Zero for an ordinary button.
+    unsigned alarm = barDestructive ? palette.critical : barCautious ? palette.warning : 0;
     if (primary) {
         if (enabled) {
             [LMRawColor(barDestructive ? palette.criticalFill : palette.accentFill) set]; [path fill];
@@ -402,8 +406,8 @@
         }
     } else {
         if (barOutlined && !fillSelected) {
-            unsigned restBg = barDestructive
-                ? LMMixHex(palette.controlBg, palette.critical, palette.dark ? 0.14 : 0.07)
+            unsigned restBg = alarm
+                ? LMMixHex(palette.controlBg, alarm, palette.dark ? 0.14 : 0.07)
                 : (palette.buttonBg ? palette.buttonBg : palette.controlBg);
             [LMRawColor(enabled ? restBg : palette.disabledButtonBg) set]; [path fill];
         } else if (fillSelected) {
@@ -413,17 +417,17 @@
             [[LMRawColor(palette.ink) colorWithAlphaComponent:restAlpha] set]; [path fill];
         }
         if (motion.wash.value > 0.0) {
-            unsigned washHex = barDestructive ? palette.critical : palette.ink;
+            unsigned washHex = alarm ? alarm : palette.ink;
             [[LMRawColor(washHex) colorWithAlphaComponent:motion.wash.value] set]; [path fill];
         }
         if (fillSelected && [self lmDrawsSelectedStroke]) {
             unsigned edgeHex = !enabled ? palette.disabledButtonBorder :
-                (barDestructive ? palette.critical : palette.accentBorder);
+                (alarm ? alarm : palette.accentBorder);
             [LMRawColor(edgeHex) setStroke]; [path setLineWidth:LMStrokeRule]; [path stroke];
         } else if (barOutlined && !fillSelected) {
             unsigned baseEdge = palette.buttonBorder ? palette.buttonBorder : palette.outline;
             unsigned edgeHex = !enabled ? palette.disabledButtonBorder :
-                (barDestructive ? LMMixHex(baseEdge, palette.critical, 0.45) : baseEdge);
+                (alarm ? LMMixHex(baseEdge, alarm, 0.45) : baseEdge);
             [LMRawColor(edgeHex) setStroke]; [path setLineWidth:LMStrokeRule]; [path stroke];
         }
     }
@@ -434,11 +438,11 @@
                 ? [NSBezierPath bezierPathWithRoundedRect:ringRect xRadius:tl yRadius:tl]
                 : LMAsymmetricRoundedRect(ringRect, tl, tr, br, bl);
         }
-        [LMRawColor(primary ? palette.ink : (barDestructive ? palette.critical : palette.accentText)) set];
+        [LMRawColor(primary ? palette.ink : (alarm ? alarm : palette.accentText)) set];
         [path setLineWidth:LMStrokeFocus]; [path stroke];
     }
     unsigned ink = !enabled ? palette.disabledText : primary ? palette.onAccent :
-        barDestructive ? palette.critical : activeState ? palette.accentText :
+        alarm ? alarm : activeState ? palette.accentText :
         tab ? palette.mutedStrong : palette.ink;
     if (tab) {
         if (dirty) {

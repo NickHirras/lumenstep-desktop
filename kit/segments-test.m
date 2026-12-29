@@ -40,6 +40,10 @@ int main(void) {
     [devices setEqualWidths:NO];
     assert(![devices equalWidths]);
     CGFloat propMin = [devices minimumSingleLineWidth];
+    [devices setSegmentPadding:LMSpace2];
+    assert([devices minimumSingleLineWidth] < propMin);
+    [devices setSegmentPadding:LMSpace3];
+    assert([devices minimumSingleLineWidth] == propMin);
     assert(propMin > 0 && propMin < equalMin);
     assert(NSWidth([[devices buttonAtIndex:3] frame]) > NSWidth([[devices buttonAtIndex:1] frame]));
     assert(NSMaxX([[devices buttonAtIndex:4] frame]) == 620);

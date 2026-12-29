@@ -11,6 +11,7 @@
     CGFloat symbol;
     BOOL stacked;
     BOOL unequalWidths;
+    CGFloat padding;
 }
 - (id)initWithFrame:(NSRect)frame labels:(NSArray *)labels target:(id)target action:(SEL)action;
 - (NSInteger)selectedIndex;
@@ -24,6 +25,8 @@
 - (BOOL)isEnabled;
 - (void)setEqualWidths:(BOOL)flag;
 - (BOOL)equalWidths;
+// The least room on each side of a label, LMSpace3 unless many labels have to share a line. Never below LMSpace2.
+- (void)setSegmentPadding:(CGFloat)pad;
 - (CGFloat)minimumSingleLineWidth;
 - (void)setSegmentFont:(NSFont *)font;
 - (void)setSymbolSize:(CGFloat)size aboveTitle:(BOOL)above;

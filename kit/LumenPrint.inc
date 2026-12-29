@@ -2657,6 +2657,7 @@ static NSTextField *lmSheetInput(NSView *parent, NSString *placeholder, NSString
     [settings setDestinationID:chosenID];
 
     [destChoice removeAllItems];
+    [(LMChoice *)destChoice setShowsNotes:YES];
     NSInteger selIdx = 0;
     for (NSUInteger i = 0; i < [destinations count]; i++) {
         LMPrintDestination *d = [destinations objectAtIndex:i];

@@ -22,6 +22,7 @@ import testenv
 testenv.isolate(integration=True)
 
 from settings_ui_driver import OUT, Driver
+from usage_samples import samples, usage
 
 import gi
 gi.require_version('Atspi', '2.0')
@@ -748,13 +749,13 @@ def check_actions(d):
 
 
 def check_actions_tabs(d):
-    """Actions & AI is five tabs. Each shows its own settings, search lands on the tab that holds what was
+    """Actions & AI is six tabs. Each shows its own settings, search lands on the tab that holds what was
     asked for, and a window too narrow for every name on one line gets the same choice as a menu."""
-    tabs = ['Assistant', 'Permissions', 'On This Device', 'Actions & Recall', 'Connections']
+    tabs = ['Assistant', 'Permissions', 'On This Device', 'Actions & Recall', 'Connections', 'Usage']
     own = ['Add Custom Agent…', 'In Safe Mode', 'On-Device Models', 'Selection Services (Super+/)',
-           'External Terminal & IDE Agents (MCP)']
+           'External Terminal & IDE Agents (MCP)', 'Check Again']
     service = dict(id='translate', label='Translate', provider='Qwen 3', location='device', enabled=True)
-    page = Page(d, 'actions', assistant={}, mcp=dict(enabled=True), actionsProviders=[service],
+    page = Page(d, 'actions', assistant=dict(usage=usage(samples()['plenty'])), mcp=dict(enabled=True), actionsProviders=[service],
                 localModels=dict(available=True, models=[], services=[]))
 
     def shown():
@@ -774,7 +775,7 @@ def check_actions_tabs(d):
     page.shot('actions-ai-connections')
     # One Tab stop: the arrow keys change the tab and keep the focus on it.
     click('Press Super+A anywhere, click Assistant in the Dock, or press Shift+Enter in Actions (Super+/)')
-    for _ in range(5):
+    for _ in range(6):
         if d.focus() == ['Connections']:
             break
         d.key('Tab')
@@ -793,11 +794,15 @@ def check_actions_tabs(d):
     d.focused('Save items, change settings & move to Trash, Never')
     d.goto('external terminal')
     assert shown() == ['Connections'], shown()
+    d.goto('usage limits')
+    assert shown() == ['Usage'], shown()
+    d.focused('Check Again')
     d.goto('default assistant')
     assert shown() == ['Assistant'], shown()
-    # The narrowest window still fits the five names. With large text it cannot, and the tabs become one menu.
-    d.resize(640, 1240)
-    assert all(name in d.names() for name in tabs), d.names()
+    # The window as it opens, and one of a single column, fit the six names. With large text it cannot, and the tabs become one menu.
+    for width in (872, 640):
+        d.resize(width, 1240)
+        assert all(name in d.names() for name in tabs), (width, d.names())
     page.shot('actions-ai-narrow')
     page.show(font_size=LABEL_SIZE + 7)
     time.sleep(0.6)
@@ -810,7 +815,7 @@ def check_actions_tabs(d):
     page.show(font_size=LABEL_SIZE)
     time.sleep(0.6)
     assert all(name in d.names() for name in tabs) and shown() == ['Permissions'], d.names()
-    print('Actions & AI: five tabs, by pointer, arrow keys and search, and one menu when large text leaves no room')
+    print('Actions & AI: six tabs, by pointer, arrow keys and search, and one menu when large text leaves no room')
 
 
 def check_network(d):
