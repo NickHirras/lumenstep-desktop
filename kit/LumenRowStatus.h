@@ -45,11 +45,20 @@ static inline NSString *LMRowElapsed(NSTimeInterval since, NSTimeInterval now) {
     return (s / 60) % 60 ? [NSString stringWithFormat:@"%ldh %ldm", s / 3600, (s / 60) % 60]
                          : [NSString stringWithFormat:@"%ldh", s / 3600];
 }
-// The same length of time in words, for a spoken name.
-static inline NSString *LMRowDuration(long s) {
-    long n = s < 3600 ? s / 60 : s < 86400 ? s / 3600 : s / 86400;
-    NSString *unit = s < 3600 ? @"minute" : s < 86400 ? @"hour" : @"day";
+static inline NSString *LMRowCount(long n, NSString *unit) {
     return [NSString stringWithFormat:@"%ld %@%@", n, unit, n == 1 ? @"" : @"s"];
+}
+// An age in words: the unit LMRowAge shows.
+static inline NSString *LMRowDuration(long s) {
+    return s < 3600 ? LMRowCount(s / 60, @"minute") : s < 86400 ? LMRowCount(s / 3600, @"hour") :
+        LMRowCount(s / 86400, @"day");
+}
+// How long it has run, in words: the hours and minutes LMRowElapsed shows.
+static inline NSString *LMRowSpokenElapsed(long s) {
+    long hours = s / 3600, minutes = s / 60 % 60;
+    if (!hours) return LMRowCount(minutes, @"minute");
+    NSString *said = LMRowCount(hours, @"hour");
+    return minutes ? [NSString stringWithFormat:@"%@ %@", said, LMRowCount(minutes, @"minute")] : said;
 }
 // When the short label will next read differently, or 0 for never.
 static inline NSTimeInterval LMRowNextChange(LMRowState state, NSTimeInterval since, NSTimeInterval now) {
@@ -74,13 +83,14 @@ static inline NSTimeInterval LMRowNextChange(LMRowState state, NSTimeInterval si
 - (LMRowState)state;
 - (NSTimeInterval)since;
 - (NSString *)words;
+- (NSString *)detail;
 - (NSString *)timeAt:(NSTimeInterval)now;
 - (NSString *)spokenAt:(NSTimeInterval)now;
 @end
 
 // A small mark for a row, decorative to assistive technology: the row's name says it in words.
-// Working turns in eight steps and stands still under Reduce Motion, out of sight and while
-// another app has the keyboard. It takes no pointer events.
+// Working turns in eight steps and stands still under Reduce Motion, out of sight, while the
+// window is off every screen and while another app has the keyboard. It takes no pointer events.
 @interface LMStatusMark : NSView {
     LMRowState state;
     NSTimer *step;

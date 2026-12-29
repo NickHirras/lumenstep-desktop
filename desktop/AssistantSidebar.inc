@@ -1,9 +1,32 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// What a chat's row in the list says without the chat being opened. Only generic words belong
-// here: a tool's name can be a whole command or a path, and commands can hold secrets.
+// What a chat's row in the list says without the chat being opened. Every word here is the
+// window's own or the person's: never the chat's status or a tool's label, which an agent writes
+// and which can be a whole command or a path, secrets and all.
 
-// The theme says which window has the keyboard, and 0 when another app does. AppKit does not know.
-static BOOL assistantKeyboardAway;
+// The window that has the keyboard as the theme says it, 0 when another app has it, -1 until
+// told. AppKit does not know, and goes on calling the last window key.
+static NSInteger assistantKeyboardWindow = -1;
+
+// A whole number from the broker, or 0 for anything else.
+static long assistantWhole(NSDictionary *d, NSString *key) {
+    id value = [d objectForKey:key];
+    if (![value isKindOfClass:[NSNumber class]]) return 0;
+    double number = [value doubleValue];
+    return number >= 1 && number <= 1000000 && number == (long)number ? (long)number : 0;
+}
+
+// What a running turn is doing, worded from the broker's closed set. Nil for just working.
+static NSString *assistantActivity(NSDictionary *t) {
+    NSDictionary *activity = dictSub(t, @"activity");
+    NSString *kind = dictStr(activity, @"kind");
+    if ([kind isEqual:@"summarizing"]) {
+        long part = assistantWhole(activity, @"part"), of = assistantWhole(activity, @"of");
+        return part && part <= of ? [NSString stringWithFormat:@"Summarizing section %ld of %ld", part, of] : nil;
+    }
+    return [[NSDictionary dictionaryWithObjectsAndKeys:@"Starting", @"starting", @"Resuming", @"resuming",
+        @"Responding", @"responding", @"Using a tool", @"tool", @"Question skipped", @"skipped",
+        @"Permission denied", @"denied", nil] objectForKey:kind];
+}
 
 - (void)followReader {
     NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
@@ -13,10 +36,11 @@ static BOOL assistantKeyboardAway;
 }
 
 - (BOOL)isBeingRead {
-    return !assistantKeyboardAway && [window isKeyWindow] && ![window isMiniaturized];
+    return [window isKeyWindow] && (assistantKeyboardWindow < 0 || assistantKeyboardWindow == [window windowNumber]) &&
+        [window isVisible] && ![window isMiniaturized];
 }
 
-// The open chat counts as seen only while its window is the one being used.
+// The open chat counts as seen only while its window is on screen and has the keyboard.
 - (void)readCurrentChat:(NSDictionary *)state {
     NSDictionary *cur = [self currentThread];
     NSString *unread = dictStr(cur, @"unread");
@@ -30,21 +54,9 @@ static BOOL assistantKeyboardAway;
 }
 
 - (void)readerMoved:(NSNotification *)note {
-    if ([[note name] isEqual:@"LumenKeyboardFocus"]) assistantKeyboardAway = ![[note object] integerValue];
+    if ([[note name] isEqual:@"LumenKeyboardFocus"]) assistantKeyboardWindow = [[note object] integerValue];
     NSDictionary *state = [AssistantBrokerClient shared]->state;
     if (state && !awaitingState) [self readCurrentChat:state];
-}
-
-// The words the broker itself writes while a turn runs. Anything else may quote a tool.
-- (NSString *)activityWords:(NSDictionary *)t {
-    NSString *status = dictStr(t, @"status");
-    for (NSString *generic in [NSArray arrayWithObjects:@"Starting…", @"Responding…", @"Working…", @"Resuming…",
-            @"Reading text in the image on this device…", @"Question skipped", @"Permission denied", nil])
-        if ([status isEqual:generic]) return status;
-    if ([status hasPrefix:@"Summarizing section "]) return status;
-    for (NSDictionary *tool in dictArr([dictArr(t, @"messages") lastObject], @"tools"))
-        if ([dictStr(tool, @"state") isEqual:@"running"]) return @"Using a tool…";
-    return @"Working…";
 }
 
 - (LMRowStatus *)tabStatusForID:(NSInteger)key {
@@ -58,10 +70,9 @@ static BOOL assistantKeyboardAway;
             words:dictSub(t, @"pending_approval") ? @"Needs approval" : @"Needs answer" detail:nil];
     if (dictBool(t, @"running")) {
         id start = [t objectForKey:@"turn_started"];
-        NSString *doing = [self activityWords:t];
         return [LMRowStatus statusWithState:LMRowWorking
             since:[start isKindOfClass:[NSNumber class]] ? [start doubleValue] : 0 words:@"Working"
-            detail:[doing isEqual:@"Working…"] ? nil : [doing stringByReplacingOccurrencesOfString:@"…" withString:@""]];
+            detail:assistantActivity(t)];
     }
     NSString *unread = dictStr(t, @"unread");
     BOOL seen = [dictStr(t, @"id") isEqual:selectedThreadID] && [self isBeingRead];
@@ -70,10 +81,13 @@ static BOOL assistantKeyboardAway;
         LMRowState state = LMRowFinished;
         NSString *words = @"Finished";
         if ([unread isEqual:@"ci"]) {
-            NSString *checks = dictStr(t, @"ci_status");
-            if ([checks rangeOfString:@"failure"].length) { state = LMRowFailed; words = @"CI failed"; }
-            else if ([checks rangeOfString:@"success"].length) words = @"CI passed";
-            else { state = LMRowStopped; words = @"CI watch ended"; }
+            NSString *outcome = dictStr(t, @"ci_outcome");  // empty: the runs were never read
+            if ([outcome isEqual:@"passed"]) words = @"CI passed";
+            else if ([outcome isEqual:@"failed"]) { state = LMRowFailed; words = @"CI failed"; }
+            else {
+                state = LMRowStopped;
+                words = [outcome isEqual:@"unfinished"] ? @"CI did not finish" : @"CI watch ended";
+            }
         } else if ([unread isEqual:@"schedule"]) {
             if (dictBool(dictSub(t, @"schedule"), @"paused")) { state = LMRowStopped; words = @"Prompts paused"; }
             else words = @"Draft ready";
@@ -88,13 +102,10 @@ static BOOL assistantKeyboardAway;
         words:dictStr([self providerForID:dictStr(t, @"provider")], @"name") detail:nil];
 }
 
-// Search Tabs also finds a chat by these words.
+// Search Tabs also finds a chat by its agent's name. The kit adds the words the row shows.
 - (NSString *)tabDetailForID:(NSInteger)key {
     NSDictionary *t = [self tabForNumber:key];
     if (!t) return @"";
     if (dictBool(t, @"archived")) return @"Archived · Restore thread";
-    if (dictSub(t, @"pending_approval")) return @"Needs approval";
-    if (dictSub(t, @"pending_question")) return @"Needs answer";
-    if (dictBool(t, @"running")) return [self activityWords:t];
     return dictStr([self providerForID:dictStr(t, @"provider")], @"name");
 }

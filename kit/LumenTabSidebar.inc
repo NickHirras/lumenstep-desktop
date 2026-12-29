@@ -29,7 +29,6 @@
 - (CGFloat)plainRow;
 - (CGFloat)stackedRow;
 - (CGFloat)railRow;
-- (void)noteAge:(LMRowStatus *)status now:(NSTimeInterval)now;
 - (void)scheduleAges;
 @end
 
@@ -43,7 +42,18 @@
     NSString *words, *when;
     CGFloat scale;
     BOOL stacked, railed;
+    // A name that says a time is put together when it is asked for, so it is never stale.
+    LMRowStatus *told;
+    NSString *before, *after;
+    NSRect tipped;
+    // The status whose time is on the row, and that time as drawn.
+    LMRowStatus *timed;
+    NSString *drawn;
 }
+- (void)tell:(LMRowStatus *)status before:(NSString *)lead after:(NSString *)tail;
+- (void)showTime:(LMRowStatus *)status text:(NSString *)text;
+- (LMRowStatus *)timed;
+- (BOOL)timeIsStaleAt:(NSTimeInterval)now;
 - (void)setScale:(CGFloat)value;
 - (void)setState:(LMRowState)value;
 - (void)showStacked:(NSString *)title status:(LMRowStatus *)status time:(NSString *)time;
@@ -58,8 +68,44 @@
 - (void)dealloc {
     [resultTitle release]; [resultDetail release];
     [badge release]; [words release]; [when release];
+    [told release]; [before release]; [after release];
+    [timed release]; [drawn release];
     [super dealloc];
 }
+- (NSString *)spokenName {
+    return [NSString stringWithFormat:@"%@, %@%@", before,
+        [told spokenAt:[[NSDate date] timeIntervalSince1970]], after];
+}
+- (NSString *)accessibilityLabel { return told ? [self spokenName] : [super accessibilityLabel]; }
+// The class owns the tooltip rects: GNUstep retains an owner, and a row that owned its own
+// would be released again while it is being deallocated.
++ (NSString *)view:(NSView *)view stringForToolTip:(NSToolTipTag)tag point:(NSPoint)point userData:(void *)data {
+    return [(LMTabItem *)view accessibilityLabel];
+}
+// Call after configure:, which gives a plain tooltip to every name.
+- (void)tell:(LMRowStatus *)status before:(NSString *)lead after:(NSString *)tail {
+    if (!status && !told) return;
+    BOOL was = told != nil;
+    [told autorelease]; told = [status retain];
+    [before release]; before = [lead copy];
+    [after release]; after = [tail copy];
+    if (!told) {
+        [self removeAllToolTips];
+        [self setToolTip:[super accessibilityLabel]];
+        tipped = NSZeroRect;
+        return;
+    }
+    if (was && [self toolTip] == nil && NSEqualRects(tipped,[self bounds])) return;
+    [self removeAllToolTips];
+    tipped = [self bounds];
+    [self addToolTipRect:tipped owner:[self class] userData:NULL];
+}
+- (void)showTime:(LMRowStatus *)status text:(NSString *)text {
+    [timed autorelease]; timed = [status retain];
+    [drawn release]; drawn = [text copy];
+}
+- (LMRowStatus *)timed { return timed; }
+- (BOOL)timeIsStaleAt:(NSTimeInterval)now { return ![[timed timeAt:now] isEqual:drawn]; }
 - (CGFloat)scale { return scale > 1 ? scale : 1; }
 - (void)setScale:(CGFloat)value {
     if (scale != value) { scale = value; [self setNeedsDisplay:YES]; }
@@ -360,9 +406,19 @@
         if (shortcuts) [(LMVerticalPillMark *)mark setLeadingCue:YES];
         [list addSubview:mark positioned:NSWindowBelow relativeTo:nil];
         divider = [[[LMPaneDivider alloc] initWithOwner:self pane:LMNavigation] autorelease];
-        if ([self reports]) for (NSString *name in [NSArray arrayWithObjects:LMStatusFocusMoved,
-                NSWindowDidBecomeKeyNotification, NSWindowDidDeminiaturizeNotification, nil])
-            [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(wakeAges:) name:name object:nil];
+        if ([self reports]) {
+            NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+            [LMStatusMark class];  // so that it follows windows from the start
+            timedRows = [NSMutableArray new];
+            for (NSString *name in [NSArray arrayWithObjects:LMStatusFocusMoved,
+                    NSWindowDidBecomeKeyNotification, NSWindowDidDeminiaturizeNotification, nil])
+                [center addObserver:self selector:@selector(wakeAges:) name:name object:nil];
+            [center addObserver:self selector:@selector(screensChanged:) name:LMStatusLeftScreens object:nil];
+            [center addObserver:self selector:@selector(screensChanged:) name:LMStatusEnteredScreens object:nil];
+            [[pane contentView] setPostsBoundsChangedNotifications:YES];
+            [center addObserver:self selector:@selector(rowsScrolled:)
+                           name:NSViewBoundsDidChangeNotification object:[pane contentView]];
+        }
     }
     return self;
 }
@@ -384,47 +440,66 @@
     CGFloat s = [self textScale];
     return MAX(LMSizeHeader, ceil(LMTypeLabelHeight*s)+ceil(LMTypeCaptionHeight*s)+LMSpace2);
 }
-// Times show minutes, so they wake the app at most once a minute, only while one of them
-// would read differently, and not while the list or the window is out of sight.
+// Times show minutes, so they wake the app at most once a minute, only for a time that is on
+// screen and would read differently: not for a row scrolled out of view, a hidden list or a
+// window that is minimized, covered or otherwise off every screen.
 - (void)cancelAges {
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(ageTick) object:nil];
     agesDue = 0;
 }
-- (void)scheduleAges {
+// The rows that show a time, of those the person can see.
+- (NSArray *)timesInView {
     NSWindow *window = [self window];
-    if (!agesNext || agesRest || ![window isVisible] || [window isMiniaturized] || [self isHiddenOrHasHiddenAncestor]) {
-        [self cancelAges];
-        return;
+    if (![window isVisible] || [window isMiniaturized] || lmOffScreens(window) || [self isHiddenOrHasHiddenAncestor])
+        return nil;
+    NSMutableArray *rows = [NSMutableArray array];
+    NSRect view = [pane documentVisibleRect];
+    for (LMTabItem *item in timedRows) if (NSIntersectsRect([item frame], view)) [rows addObject:item];
+    return rows;
+}
+- (void)scheduleAges {
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970], next = 0;
+    for (LMTabItem *item in [self timesInView]) {
+        NSTimeInterval one = LMRowNextChange([[item timed] state], [[item timed] since], now);
+        if (one && (!next || one < next)) next = one;
     }
-    NSTimeInterval now = [[NSDate date] timeIntervalSince1970], due = MAX(agesNext, agesAt+60);
+    if (!next) { [self cancelAges]; return; }
+    NSTimeInterval due = MAX(next, agesAt+60);
     if (agesDue && fabs(agesDue-due) < 0.5) return;
     [self cancelAges];
     agesDue = due;
     [self performSelector:@selector(ageTick) withObject:nil afterDelay:MAX(1.0, due-now+0.05)];
 }
-- (void)noteAge:(LMRowStatus *)status now:(NSTimeInterval)now {
-    NSTimeInterval next = LMRowNextChange([status state], [status since], now);
-    if (next && (!agesNext || next < agesNext)) agesNext = next;
+// Bring the times up to date and say that the spoken names changed: no other event does.
+- (void)refreshAges {
+    [self arrange];
+    [[NSNotificationCenter defaultCenter] postNotificationName:LMAccessibilityCollectionChangedNotification object:self];
 }
 - (void)ageTick {
     agesDue = 0;
     agesAt = [[NSDate date] timeIntervalSince1970];
-    // The keyboard is elsewhere and the compositor still has not shown the last picture: nobody
-    // sees the window, minimized or covered. Draw this once and wake no more until something
-    // happens. A window in use can be waiting for a frame only because it just drew one.
-    GSDisplayServer *server = GSCurrentServer();
-    NSInteger number = [[self window] windowNumber];
-    agesRest = (lmStatusAway || ![[self window] isKeyWindow]) && number > 0 &&
-        [server respondsToSelector:@selector(lumenAwaitsFrameOfWindow:)] &&
-        [server lumenAwaitsFrameOfWindow:(int)number];
-    [self arrange];
-    // No event comes with a minute, so say that the spoken names changed.
-    [[NSNotificationCenter defaultCenter] postNotificationName:LMAccessibilityCollectionChangedNotification object:self];
+    [self refreshAges];
+}
+// A row that comes into view may show a time from before it left.
+- (void)rowsScrolled:(NSNotification *)note {
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+    for (LMTabItem *item in [self timesInView]) if ([item timeIsStaleAt:now]) {
+        [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(refreshAges) object:nil];
+        [self performSelector:@selector(refreshAges) withObject:nil afterDelay:0 inModes:
+            [NSArray arrayWithObjects:NSDefaultRunLoopMode, NSEventTrackingRunLoopMode, NSModalPanelRunLoopMode, nil]];
+        return;
+    }
+    [self scheduleAges];
+}
+- (void)screensChanged:(NSNotification *)note {
+    lmNoteScreens(note);
+    if ([note object] != [self window] || ![self window]) return;
+    if (lmOffScreens([self window])) [self cancelAges];
+    else [self refreshAges];
 }
 - (void)wakeAges:(NSNotification *)note {
     if ([[note name] isEqual:LMStatusFocusMoved]) lmStatusAway = ![[note object] integerValue];
     if ([[note object] isKindOfClass:[NSWindow class]] && [note object] != [self window]) return;
-    agesRest = NO;
     if ([self window]) [self arrange];
 }
 - (void)setHidden:(BOOL)flag {
@@ -438,6 +513,7 @@
     if (!newWindow) {
         [self cancelAges];
         [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(reconcile) object:nil];
+        [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(refreshAges) object:nil];
         if (tracking) { [self removeTrackingRect:tracking]; tracking = 0; }
         inside = NO;
     }
@@ -446,8 +522,10 @@
 - (void)dealloc {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     [self cancelAges];
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(refreshAges) object:nil];
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(reconcile) object:nil];
     if (tracking) { [self removeTrackingRect:tracking]; tracking = 0; }
+    [timedRows release];
     [motion stop]; [motion setLayoutDelegate:nil]; [motion release];
     [matches release];
     [openGroup release]; [shortcuts release]; [hoverKey release]; [folderNavigation release];
@@ -477,7 +555,10 @@
             [owner tabSearchTextForID:[key integerValue]] : nil;
         if (![term length] || [[titles objectAtIndex:i] rangeOfString:term options:NSCaseInsensitiveSearch].length ||
             [(extra ?: @"") rangeOfString:term options:NSCaseInsensitiveSearch].length ||
-            [([self detail:key] ?: @"") rangeOfString:term options:NSCaseInsensitiveSearch].length)
+            [([self detail:key] ?: @"") rangeOfString:term options:NSCaseInsensitiveSearch].length ||
+            // A row is also found by what it says about its work.
+            [([[self status:key] words] ?: @"") rangeOfString:term options:NSCaseInsensitiveSearch].length ||
+            [([[self status:key] detail] ?: @"") rangeOfString:term options:NSCaseInsensitiveSearch].length)
             [results addObject:key];
     }
     NSNumber *prior = [term length] ? candidate : [NSNumber numberWithInteger:selected];
@@ -570,7 +651,7 @@
     // Keep the resize target stationary when the header actions move into one row.
     grip.origin.y = floor(NSMidY(strip)-NSHeight(grip)/2-(folders ? LMSizeHeader : 0));
     [divider placeAt:edge inBounds:grip rtl:rtl visible:!searching];
-    agesNext = 0;
+    [timedRows removeAllObjects];
     if (folders) { [self arrangeFolders:w palette:p]; [self scheduleAges]; return; }
     BOOL details = searching && [owner respondsToSelector:@selector(tabDetailForID:)];
     CGFloat scale = [self textScale];
@@ -694,15 +775,20 @@
         [b setScale:scale];
         if (stack) {
             [b showStacked:title status:status time:[status timeAt:now]];
-            [self noteAge:status now:now];
+            [b showTime:status text:[status timeAt:now]];
+            [timedRows addObject:b];
         } else if (rail) [b showRailed:number state:[status state]];
         else [b setState:[status state]];
         [b placeMark];
         [b configure:name label:label selected:active palette:p];
+        [b tell:status before:saved ? [@"Restore " stringByAppendingString:title] : title
+            after:[NSString stringWithFormat:@", %@ of %lu",number,(unsigned long)[keys count]]];
         if (wide && !searching && !saved) {
             [x setFrame:NSMakeRect(rtl ? gap : NSMaxX(row)-size,y,size,LMSizeRow)];
             [x setIcon:archiveHeading ? LMIconArchive : LMIconClose];
-            [x configure:[(archiveHeading ? @"Archive " : @"Close ") stringByAppendingString:name]
+            // What the chat is doing stays with its row: a second copy would go stale here.
+            [x configure:status ? [NSString stringWithFormat:@"%@%@, %@ of %lu",archiveHeading ? @"Archive " : @"Close ",
+                title,number,(unsigned long)[keys count]] : [(archiveHeading ? @"Archive " : @"Close ") stringByAppendingString:name]
                    label:@"" selected:NO palette:p];
             if (archiveHeading) [x setEnabled:[owner canArchiveTabID:[key integerValue]]];
         }
@@ -755,7 +841,6 @@
         if (group) [collapsedGroups removeObjectForKey:group];
     }
     selected = key;
-    agesRest = NO;
     if (searching) {
         NSArray *previous = [matches retain];
         [self filterTabs];

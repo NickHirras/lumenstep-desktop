@@ -3052,6 +3052,7 @@ class AssistantBroker(CheckpointActions, LinkActions, StepActions):
                 thread['_retry_draft'] = (prompt_text, attachments)
             thread['running'] = True
             thread['status'] = 'Starting…'
+            assistant_streams.doing(thread, 'starting')
             thread['updated_at'] = time.time()
 
             handle = BaseTurnHandle()
@@ -3241,6 +3242,7 @@ class AssistantBroker(CheckpointActions, LinkActions, StepActions):
         thread['turn_recovery'] = dict(recovery, paused=False, claimed=True, message=message['id'])
         messages.append(message)
         thread.update(running=True, status='Resuming…', updated_at=time.time())
+        assistant_streams.doing(thread, 'resuming')
         if self._save_threads_locked() is False:
             messages.pop()
             thread.update(running=False, turn_recovery=recovery)
@@ -3346,6 +3348,7 @@ class AssistantBroker(CheckpointActions, LinkActions, StepActions):
                 'tool_name': tool_name,
             }
             t['status'] = 'Needs approval'
+            self._save_threads_locked()  # the row's age is that of the request, restart or not
             prov_name = self._provider_spec(t['provider']).get('name', 'Assistant')
             t_title = t['title']
 
@@ -3370,6 +3373,8 @@ class AssistantBroker(CheckpointActions, LinkActions, StepActions):
             if t3 is not None and (t3.get('pending_approval') or {}).get('id') == req_id:
                 t3['pending_approval'] = None
                 t3['status'] = 'Working…' if approved else 'Permission denied'
+                assistant_streams.doing(t3, 'working' if approved else 'denied')
+                self._save_threads_locked()
                 prov_name = self._provider_spec(t3['provider']).get('name', 'Assistant')
                 self.activities.upsert(thread_id, f'{prov_name} · {t3["title"]}', t3['status'])
         self._attention_notice(thread_id, req_id, clear=True)
@@ -3423,6 +3428,7 @@ class AssistantBroker(CheckpointActions, LinkActions, StepActions):
                 'allow_custom': bool(allow_custom),
             }
             t['status'] = 'Needs answer'
+            self._save_threads_locked()
             prov_name = self._provider_spec(t['provider']).get('name', 'Assistant')
             t_title = t['title']
 
@@ -3447,6 +3453,8 @@ class AssistantBroker(CheckpointActions, LinkActions, StepActions):
             if t3 is not None and (t3.get('pending_question') or {}).get('id') == q_id:
                 t3['pending_question'] = None
                 t3['status'] = 'Working…' if result.get('answered') else 'Question skipped'
+                assistant_streams.doing(t3, 'working' if result.get('answered') else 'skipped')
+                self._save_threads_locked()
                 prov_name = self._provider_spec(t3['provider']).get('name', 'Assistant')
                 self.activities.upsert(thread_id, f'{prov_name} · {t3["title"]}', t3['status'])
         self._attention_notice(thread_id, q_id, clear=True)
@@ -4086,12 +4094,13 @@ class AssistantBroker(CheckpointActions, LinkActions, StepActions):
         vision = bool(turn_req.image)
         plan = local_context.plan_turn(sources, request, turn_req.history, _tagged, tools=tools, vision=vision)
 
-        def show(status: str, *, stamp: bool = False) -> None:
+        def show(status: str, kind: str, *, stamp: bool = False, **numbers: int) -> None:
             with self._lock:
                 t = self._find_thread_locked(thread_id)
                 if t is None:
                     return
                 t['status'] = status
+                assistant_streams.doing(t, kind, **numbers)
                 self.activities.upsert(thread_id, f'{prov_spec["name"]} · {t["title"]}', status)
                 message = next((m for m in t['messages'] if m['id'] == msg_id), None)
                 if stamp and message is not None:  # send_prompt already noted recognized images
@@ -4105,7 +4114,8 @@ class AssistantBroker(CheckpointActions, LinkActions, StepActions):
             for number, section in enumerate(plan.sections, 1):
                 if handle._cancel_event.is_set():
                     return
-                show(f'Summarizing section {number} of {count}' + (' · On this device…' if offline else '…'))
+                show(f'Summarizing section {number} of {count}' + (' · On this device…' if offline else '…'),
+                     'summarizing', part=number, of=count)
                 heard: list[str] = []
                 try:
                     note = local_models.generate(
@@ -4126,7 +4136,7 @@ class AssistantBroker(CheckpointActions, LinkActions, StepActions):
         else:
             turn_req.prompt, turn_req.history = plan.prompt, plan.history
         if plan.mode != 'full':
-            show('Responding…', stamp=True)
+            show('Responding…', 'responding', stamp=True)
 
     def _run_turn_worker(
         self,
@@ -4191,6 +4201,7 @@ class AssistantBroker(CheckpointActions, LinkActions, StepActions):
                     return
                 recorder.text(m, delta)
                 t['status'] = 'Responding…'
+                assistant_streams.doing(t, 'responding')
                 save_progress(t)
             _maybe_bcast()
 
@@ -4240,6 +4251,7 @@ class AssistantBroker(CheckpointActions, LinkActions, StepActions):
                     # The terminal says how much a tool found. What it found is with the step.
                     if found := assistant_timeline.counted(call.output if call is not None and call.output else detail):
                         tool['found'] = found
+                assistant_streams.doing(t, 'working')  # a running tool outranks it
                 starts = state == 'running' and bool(label)
                 if starts and not quiet:
                     t['status'] = label
@@ -4669,7 +4681,7 @@ class AssistantBroker(CheckpointActions, LinkActions, StepActions):
                     continue
                 pub_t = {k: assistant_timeline.copied(v) for k, v in t.items() if not str(k).startswith('_')
                          and k not in ('messages', 'turn_recovery', 'worktree_cleanup_identity', 'title_pending', 'title_origin', 'group_title_stamp', 'activity_seen')}
-                pub_t.update(assistant_streams.row_times(t))
+                pub_t.update(assistant_streams.row_facts(t))
                 pub_t['library_revision'] = console_library._revision(t)
                 pub_t['watching_ci'] = bool(t.get('_ci'))
                 pub_t['busy'] = self._thread_busy_locked(t)
@@ -4882,7 +4894,7 @@ class AssistantBroker(CheckpointActions, LinkActions, StepActions):
                 scratch.mkdir(parents=True, exist_ok=True)
                 t['cwd'] = str(scratch)
             for field in ('project_root', 'worktree_branch', 'worktree_origin_thread_id', 'worktree_cleanup_identity', 'schedule',
-                          '_ci', '_ci_offer', 'ci_status'):
+                          '_ci', '_ci_offer', 'ci_status', 'ci_outcome'):
                 t.pop(field, None)
             t.update(mode='safe', remote_session_id='', status='Worktree removed. The branch and chat are kept.')
             assistant_streams.recover(t)
@@ -5008,8 +5020,9 @@ class AssistantBroker(CheckpointActions, LinkActions, StepActions):
             with self._lock:
                 t = self._find_thread_locked(tid)
                 if t is not None and not t.get('archived'):
+                    # Choosing a chat is not yet seeing it: the window sends mark_read
+                    # once it shows the reply with the keyboard.
                     self.active_thread_id = t['id']
-                    t.pop('unread', None)
                     self._save_threads_locked()
             self._broadcast_state()
         elif op == 'set_archived':
@@ -5145,6 +5158,7 @@ class AssistantBroker(CheckpointActions, LinkActions, StepActions):
                     if (t.get('_ci') or {}).get('path') == folder:
                         t.pop('_ci', None)
                         t.pop('ci_status', None)
+                        t.pop('ci_outcome', None)
                     t.pop('_ci_offer', None)
                     if t.get('cwd') == folder:
                         t.pop('project_root', None)

@@ -17,6 +17,7 @@
 - (LMRowState)state { return state; }
 - (NSTimeInterval)since { return since; }
 - (NSString *)words { return words ?: @""; }
+- (NSString *)detail { return detail ?: @""; }
 - (NSString *)timeAt:(NSTimeInterval)now {
     return state == LMRowWorking ? LMRowElapsed(since, now) : LMRowAge(since, now);
 }
@@ -29,7 +30,8 @@
         : [NSString stringWithFormat:@" on %@", LMRowAge(since, now)];
     NSString *lead = [words length] ? words : @"";
     if (state == LMRowWorking)
-        [parts addObject:since > 0 && seconds >= 60 ? [lead stringByAppendingFormat:@" for %@", LMRowDuration(seconds)] : lead];
+        [parts addObject:since > 0 && seconds >= 60 ?
+            [lead stringByAppendingFormat:@" for %@", LMRowSpokenElapsed(seconds)] : lead];
     else if (state == LMRowQuiet) {
         if ([lead length]) [parts addObject:lead];
         if ([ago length]) [parts addObject:[@"last active" stringByAppendingString:ago]];
@@ -46,30 +48,57 @@
 static NSString * const LMStatusFocusMoved = @"LumenKeyboardFocus";
 static BOOL lmStatusAway;
 
+// The compositor says when a window leaves every screen (minimized, covered whole, on another
+// workspace or a screen that is off) and when it is back. AppKit hears neither.
+static NSString * const LMStatusLeftScreens = @"LumenWindowDidLeaveScreens";
+static NSString * const LMStatusEnteredScreens = @"LumenWindowDidEnterScreens";
+static NSHashTable *lmGoneWindows;
+
+static void lmNoteScreens(NSNotification *note) {
+    if (![note object]) return;
+    if (!lmGoneWindows) lmGoneWindows = NSCreateHashTable(NSNonOwnedPointerHashCallBacks, 4);
+    if ([[note name] isEqual:LMStatusLeftScreens]) NSHashInsert(lmGoneWindows, [note object]);
+    else NSHashRemove(lmGoneWindows, [note object]);
+}
+static BOOL lmOffScreens(NSWindow *window) {
+    return window && lmGoneWindows && NSHashGet(lmGoneWindows, window) != NULL;
+}
+
 @implementation LMStatusMark
 + (void)initialize {
-    if (self == [LMStatusMark class])
-        [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(lmFocusMoved:)
-                                                     name:LMStatusFocusMoved object:nil];
+    if (self != [LMStatusMark class]) return;
+    NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+    [center addObserver:self selector:@selector(lmFocusMoved:) name:LMStatusFocusMoved object:nil];
+    [center addObserver:self selector:@selector(lmScreensChanged:) name:LMStatusLeftScreens object:nil];
+    [center addObserver:self selector:@selector(lmScreensChanged:) name:LMStatusEnteredScreens object:nil];
 }
 + (void)lmFocusMoved:(NSNotification *)note { lmStatusAway = ![[note object] integerValue]; }
++ (void)lmScreensChanged:(NSNotification *)note { lmNoteScreens(note); }
 - (id)initWithFrame:(NSRect)frame {
     if ((self = [super initWithFrame:frame])) {
         NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
         [center addObserver:self selector:@selector(refresh:) name:LMStatusFocusMoved object:nil];
         [center addObserver:self selector:@selector(refresh:) name:NSWindowDidBecomeKeyNotification object:nil];
         [center addObserver:self selector:@selector(refresh:) name:NSUserDefaultsDidChangeNotification object:nil];
+        [center addObserver:self selector:@selector(refresh:) name:LMStatusLeftScreens object:nil];
+        [center addObserver:self selector:@selector(refresh:) name:LMStatusEnteredScreens object:nil];
     }
     return self;
-}
-- (void)refresh:(NSNotification *)note {
-    if ([[note name] isEqual:LMStatusFocusMoved]) lmStatusAway = ![[note object] integerValue];
-    if (state == LMRowWorking) [self setNeedsDisplay:YES];
 }
 - (void)rest {
     [step invalidate];
     [step release];
     step = nil;
+}
+- (void)refresh:(NSNotification *)note {
+    NSString *name = [note name];
+    if ([name isEqual:LMStatusFocusMoved]) lmStatusAway = ![[note object] integerValue];
+    if ([name isEqual:LMStatusLeftScreens] || [name isEqual:LMStatusEnteredScreens]) {
+        lmNoteScreens(note);
+        if ([note object] != [self window]) return;
+        if (lmOffScreens([self window])) [self rest];
+    }
+    if (state == LMRowWorking) [self setNeedsDisplay:YES];
 }
 - (void)dealloc {
     [self rest];
@@ -93,7 +122,8 @@ static BOOL lmStatusAway;
 - (BOOL)isMoving {
     NSWindow *window = [self window];
     return state == LMRowWorking && !lmStatusAway && [window isKeyWindow] && [window isVisible] &&
-        ![window isMiniaturized] && ![self isHiddenOrHasHiddenAncestor] && !LMReducedMotion();
+        ![window isMiniaturized] && !lmOffScreens(window) && ![self isHiddenOrHasHiddenAncestor] &&
+        !LMReducedMotion();
 }
 - (void)advance:(NSTimer *)timer {
     [self rest];

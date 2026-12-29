@@ -201,12 +201,14 @@
                 LMIconClock : LMIconWarning detail:YES count:0 arrow:-1];
             if (report) {
                 [jump setBadge:[report timeAt:now]];
-                [self noteAge:report now:now];
+                [jump showTime:report text:[report timeAt:now]];
+                [timedRows addObject:jump];
                 status = [@", " stringByAppendingString:[report spokenAt:now]];
             }
             [jump setState:[report state]];
             [jump placeMark];
             [jump configure:[NSString stringWithFormat:@"Go to %@%@",detail,status] label:@"" selected:NO palette:p];
+            [jump tell:report before:[@"Go to " stringByAppendingString:detail] after:@""];
             [navigation addObject:heading]; [navigation addObject:jump];
             if (chosen) active = NSUnionRect(frame,[jump frame]);
             y += headingHeight+jumpHeight; continue;
@@ -236,7 +238,8 @@
             [item setScale:scale];
             if (report) {
                 [item showStacked:title status:report time:[report timeAt:now]];
-                [self noteAge:report now:now];
+                [item showTime:report text:[report timeAt:now]];
+                [timedRows addObject:item];
             } else {
                 [item showTitle:title icon:state == LMTabWorking ? LMIconClock : state == LMTabNeedsAttention ?
                     LMIconWarning : LMIconDocument detail:NO count:0 arrow:-1];
@@ -244,6 +247,8 @@
             }
             [item placeMark];
             [item configure:name label:@"" selected:chosen palette:p];
+            [item tell:report before:title after:[NSString stringWithFormat:@", %lu of %lu",
+                (unsigned long)[keys indexOfObject:row]+1,(unsigned long)[keys count]]];
             if (!saved) [navigation addObject:item];
             if (chosen) active = frame;
         }

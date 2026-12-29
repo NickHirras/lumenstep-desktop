@@ -57,14 +57,30 @@
 }
 @end
 
+// A status whose spoken words differ every time they are asked for, as time passing would.
+static int asked;
+@interface RestlessStatus : LMRowStatus @end
+@implementation RestlessStatus
+- (NSString *)spokenAt:(NSTimeInterval)now { return [NSString stringWithFormat:@"asked %d",++asked]; }
+@end
+
 // Chats that work, wait, fail and rest, with their states.
-@interface ReportHost : FolderHost { @public NSTimeInterval began; BOOL calm; } @end
+@interface ReportHost : FolderHost {
+@public
+    NSTimeInterval began;
+    BOOL calm, restless;
+    NSInteger recent;  // when set, the only row that is not weeks old
+}
+@end
 @implementation ReportHost
 - (BOOL)isArchivedTabID:(NSInteger)key { return key == 5; }
 - (BOOL)canArchiveTabID:(NSInteger)key { return YES; }
 - (LMTabActivity)tabActivityForID:(NSInteger)key { return calm ? LMTabIdle : [super tabActivityForID:key]; }
 - (LMRowStatus *)tabStatusForID:(NSInteger)key {
     assert(key != 5); // an archived row is never asked
+    if (restless) return [RestlessStatus statusWithState:LMRowQuiet since:began-180 words:@"Agent" detail:nil];
+    if (recent) return [LMRowStatus statusWithState:LMRowQuiet since:key == recent ? began-180 : began-30*86400
+        words:@"Agent" detail:nil];
     if (calm) return [LMRowStatus statusWithState:LMRowQuiet since:began-30*86400 words:@"Agent" detail:nil];
     LMRowState state = key == 81 ? LMRowWorking : key == 42 ? LMRowFailed : key == 19 ? LMRowNeedsYou : LMRowQuiet;
     NSString *words = key == 81 ? @"Working" : key == 42 ? @"Failed" : key == 19 ? @"Needs answer" : @"Agent";
@@ -73,7 +89,16 @@
 }
 @end
 
+// The same without folders: a plain list with a close button beside each row.
+@interface FlatReportHost : ReportHost @end
+@implementation FlatReportHost
+- (BOOL)respondsToSelector:(SEL)selector {
+    return sel_isEqual(selector,@selector(tabActivityForID:)) ? NO : [super respondsToSelector:selector];
+}
+@end
+
 @interface TestSidebar : LMTabSidebar
+- (void)checkFlatReports;
 - (void)checkReports;
 - (void)checkOverflowAndSearch;
 - (void)checkArchive;
@@ -85,9 +110,67 @@ static BOOL mirrored;
 - (NSUserInterfaceLayoutDirection)userInterfaceLayoutDirection {
     return mirrored ? NSUserInterfaceLayoutDirectionRightToLeft : NSUserInterfaceLayoutDirectionLeftToRight;
 }
+- (LMTabItem *)itemFor:(NSInteger)key { return [buttons objectForKey:[NSNumber numberWithInteger:key]]; }
+- (NSArray *)find:(NSString *)term {
+    if (![self isSearching]) [self searchTabs:nil];
+    [query setStringValue:term];
+    [self controlTextDidChange:nil];
+    return matches;
+}
+- (void)post:(NSString *)name {
+    [[NSNotificationCenter defaultCenter] postNotificationName:name object:[self window]];
+}
+- (void)turnRunLoop { [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.2]]; }
+// Only times that can be seen wake the app.
+- (void)checkAges {
+    ReportHost *host = (ReportHost *)owner;
+    NSMutableArray *ids = [NSMutableArray array], *names = [NSMutableArray array];
+    for (int i=100; i<140; ++i) {
+        [ids addObject:[NSNumber numberWithInt:i]];
+        [names addObject:[NSString stringWithFormat:@"Chat %d",i]];
+    }
+    host->calm = NO; host->recent = 100;
+    [self setIDs:ids titles:names selected:100];
+    [list scrollPoint:NSZeroPoint];
+    assert(agesDue > 0);
+    // The one recent chat scrolled out of view: nothing on screen will change.
+    [list scrollPoint:NSMakePoint(0,30*LMSizeHeader)];
+    assert(!NSIntersectsRect([pane documentVisibleRect],[[self itemFor:100] frame]) && agesDue == 0);
+    // Back in view with a time from before it left, it is brought up to date and waited for again.
+    [[self itemFor:100] showTime:[[self itemFor:100] timed] text:@"old"];
+    [list scrollPoint:NSZeroPoint];
+    [self turnRunLoop];
+    assert(![[self itemFor:100] timeIsStaleAt:[[NSDate date] timeIntervalSince1970]] && agesDue > 0);
+    // Off every screen, minimized or covered, nothing waits, whatever else happens.
+    [self post:@"LumenWindowDidLeaveScreens"];
+    assert(agesDue == 0);
+    [[NSNotificationCenter defaultCenter] postNotificationName:@"LumenKeyboardFocus" object:[NSNumber numberWithInt:0]];
+    [self arrange];
+    [list scrollPoint:NSMakePoint(0,LMSizeHeader/2)];
+    assert(agesDue == 0);
+    // Seen again, without the keyboard: brought up to date once, and waited for.
+    [[self itemFor:100] showTime:[[self itemFor:100] timed] text:@"old"];
+    [self post:@"LumenWindowDidEnterScreens"];
+    assert(agesDue > 0);
+    for (NSView *row in [list subviews]) if ([row isKindOfClass:[LMTabItem class]] && [(LMTabItem *)row timed])
+        assert(![(LMTabItem *)row timeIsStaleAt:[[NSDate date] timeIntervalSince1970]] || [row isHidden]);
+    host->recent = 0;
+    [list scrollPoint:NSZeroPoint];
+    [self setIDs:[ids subarrayWithRange:NSMakeRange(0,1)] titles:[names subarrayWithRange:NSMakeRange(0,1)] selected:100];
+    assert([buttons count] == 1);
+}
 - (LMStatusMark *)markOf:(NSView *)row {
     for (NSView *child in [row subviews]) if ([child isKindOfClass:[LMStatusMark class]]) return (LMStatusMark *)child;
     return nil;
+}
+- (void)checkFlatReports {
+    NSNumber *asking = [NSNumber numberWithInt:19];
+    [self restoreWidth:LMLayoutNavigationInitial pinned:YES];
+    [self setIDs:[NSArray arrayWithObject:asking] titles:[NSArray arrayWithObject:@"Question"] selected:19];
+    [self layoutIn:NSMakeRect(0,0,900,700) minimumPage:400];
+    assert([[[buttons objectForKey:asking] accessibilityLabel] isEqual:@"Question, Needs answer 3 minutes ago, 1 of 1"]);
+    // What the chat is doing is said once: the button beside it would go stale.
+    assert([[[closers objectForKey:asking] accessibilityLabel] isEqual:@"Archive Question, 1 of 1"]);
 }
 - (void)checkReports {
     ReportHost *host = (ReportHost *)owner;
@@ -103,6 +186,9 @@ static BOOL mirrored;
     // Each row says its state in words; two lines; the closed folder keeps the most urgent of its own.
     LMBarButton *question = [buttons objectForKey:asking], *trip = [buttons objectForKey:quiet];
     assert([[question accessibilityLabel] isEqual:@"Question, Needs answer 3 minutes ago, 3 of 5"]);
+    // The tooltip says the same, asked for when it is shown.
+    assert([(id)question toolTip] == nil && [[[question class] view:question stringForToolTip:0 point:NSZeroPoint
+        userData:NULL] isEqual:[question accessibilityLabel]]);
     assert([[trip accessibilityLabel] isEqual:@"Trip, Agent, last active 3 minutes ago, 4 of 5"]);
     assert(NSHeight([question frame]) == LMSizeHeader);
     assert([[self markOf:question] state] == LMRowNeedsYou && [[self markOf:trip] state] == LMRowQuiet);
@@ -111,6 +197,14 @@ static BOOL mirrored;
     assert([[heading accessibilityLabel] isEqual:@"Open Work, 2 chats, 1 working, 1 failed"]);
     assert([jump tag] == 81);
     assert([[jump accessibilityLabel] isEqual:@"Go to Build, Working for 7 minutes, Using a tool"]);
+    // Search finds a chat by what its row says.
+    assert([[self find:@"failed"] isEqual:[NSArray arrayWithObject:failed]]);
+    assert([[self find:@"needs ans"] isEqual:[NSArray arrayWithObject:asking]]);
+    assert([[self find:@"working"] isEqual:[NSArray arrayWithObject:working]]);
+    assert([[self find:@"using a tool"] isEqual:[NSArray arrayWithObject:working]]);
+    [self endSearch];
+    question = [buttons objectForKey:asking]; trip = [buttons objectForKey:quiet];
+    heading = [groupHeadings objectForKey:@"work"]; jump = [shortcuts objectForKey:@"work"];
     // Every mark that leads a row keeps one column.
     assert(NSMinX([[self markOf:heading] frame]) == NSMinX([[self markOf:question] frame]));
     assert(NSMinX([[self markOf:jump] frame]) == NSMinX([[self markOf:question] frame]));
@@ -144,6 +238,13 @@ static BOOL mirrored;
     assert(NSHeight([question frame]) == LMSizeHeader);
     assert(NSMinY([[self markOf:question] frame]) >= NSHeight([question bounds])/2);
     assert([[question accessibilityLabel] isEqual:@"Question, Needs answer 3 minutes ago, 3 of 5"]);
+    // Collapsed rows are never redrawn for the time, so their names are put together when asked.
+    host->restless = YES;
+    [self arrange];
+    NSString *first = [question accessibilityLabel], *second = [question accessibilityLabel];
+    assert(![first isEqual:second] && [second hasPrefix:@"Question, asked "] && agesDue == 0);
+    assert(![[[question class] view:question stringForToolTip:0 point:NSZeroPoint userData:NULL] isEqual:second]);
+    host->restless = NO;
     // Large text makes rows taller, and a folder never takes its name's room for a mark.
     [[NSUserDefaults standardUserDefaults] setDouble:2 forKey:@"LumenTextScale"];
     [self togglePin:nil];
@@ -152,10 +253,13 @@ static BOOL mirrored;
     [self arrange];
     assert(NSHeight([question frame]) > 2*LMTypeLabelHeight*2);
     [[NSUserDefaults standardUserDefaults] removeObjectForKey:@"LumenTextScale"];
+    [self layoutIn:NSMakeRect(0,0,900,700) minimumPage:400];
+    [self setFrame:NSMakeRect(0,0,LMLayoutNavigationInitial,700)];
     // Weeks old, a date never changes: nothing left to wake for.
     host->calm = YES;
     [self setIDs:ids titles:labels selected:7];
     assert([[self markOf:question] isHidden] && agesDue == 0);
+    [self checkAges];
     [[self window] orderOut:nil];
 }
 - (void)checkFolders {
@@ -270,6 +374,10 @@ static void checkRowTimes(void) {
     assert([LMRowAge(t-3*86400,t) isEqual:@"3d"] && ![LMRowAge(t-8*86400,t) hasSuffix:@"d"]);
     assert([LMRowElapsed(t-30,t) isEqual:@""] && [LMRowElapsed(t-300,t) isEqual:@"5m"]);
     assert([LMRowElapsed(t-3900,t) isEqual:@"1h 5m"] && [LMRowElapsed(t-7200,t) isEqual:@"2h"]);
+    // Spoken, a running time keeps what is shown.
+    assert([LMRowSpokenElapsed(3900) isEqual:@"1 hour 5 minutes"] && [LMRowSpokenElapsed(7200) isEqual:@"2 hours"]);
+    assert([[[LMRowStatus statusWithState:LMRowWorking since:t-3900 words:@"Working" detail:nil] spokenAt:t]
+        isEqual:@"Working for 1 hour 5 minutes"]);
     assert(LMRowNextChange(LMRowWorking,t-65,t) == t-65+120);
     assert(LMRowNextChange(LMRowQuiet,t-7500,t) == t-7500+3*3600);
     assert(LMRowNextChange(LMRowQuiet,t-8*86400,t) == 0 && LMRowNextChange(LMRowQuiet,0,t) == 0);
@@ -283,10 +391,24 @@ int main(void) {
     NSAutoreleasePool *pool = [NSAutoreleasePool new];
     [NSApplication sharedApplication];
     checkRowTimes();
-    Host *host = [Host new];
-    LMTabSidebar *tabs = [[LMTabSidebar alloc] initWithOwner:host];
     NSWindow *win = [[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,900,600)
         styleMask:NSTitledWindowMask backing:NSBackingStoreBuffered defer:NO];
+    // Reporting lists first: they turn the run loop, and a released sidebar whose owner
+    // is gone may still be animating until the pool is drained.
+    ReportHost *reportHost = [ReportHost new];
+    reportHost->began = [[NSDate date] timeIntervalSince1970];
+    TestSidebar *reports = [[TestSidebar alloc] initWithOwner:reportHost];
+    [[win contentView] addSubview:reports];
+    [reports checkReports];
+    [reports removeFromSuperview]; [reports release]; [reportHost release];
+    FlatReportHost *flatHost = [FlatReportHost new];
+    flatHost->began = [[NSDate date] timeIntervalSince1970];
+    TestSidebar *flat = [[TestSidebar alloc] initWithOwner:flatHost];
+    [[win contentView] addSubview:flat];
+    [flat checkFlatReports];
+    [flat removeFromSuperview]; [flat release]; [flatHost release];
+    Host *host = [Host new];
+    LMTabSidebar *tabs = [[LMTabSidebar alloc] initWithOwner:host];
     [[win contentView] addSubview:tabs];
     NSArray *keys = [NSArray arrayWithObjects:[NSNumber numberWithInt:81],[NSNumber numberWithInt:42],nil];
     [tabs setIDs:keys titles:[NSArray arrayWithObjects:@"Same",@"Same",nil] selected:42];
@@ -367,12 +489,6 @@ int main(void) {
     [[win contentView] addSubview:folders];
     [folders checkFolders];
     [folders removeFromSuperview]; [folders release]; [folderHost release];
-    ReportHost *reportHost = [ReportHost new];
-    reportHost->began = [[NSDate date] timeIntervalSince1970];
-    TestSidebar *reports = [[TestSidebar alloc] initWithOwner:reportHost];
-    [[win contentView] addSubview:reports];
-    [reports checkReports];
-    [reports removeFromSuperview]; [reports release]; [reportHost release];
     [win close]; [pool drain];
     return 0;
 }

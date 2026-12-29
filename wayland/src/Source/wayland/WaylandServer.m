@@ -225,7 +225,10 @@ static void
 toplevel_surface_enter(void *data, struct wl_surface *surface, struct wl_output *output)
 {
   struct window *window = data;
-  window->shown++;
+  if (++window->shown == 1)
+    [window->instance performSelector:@selector(toplevelEnteredScreens:)
+                           withObject:[NSNumber numberWithInt:window->window_id]
+                           afterDelay:0];
   WLOutputEntered(window, output);
 }
 
@@ -1153,6 +1156,16 @@ WaylandServer (SurfaceRoles)
   if (!window || window->terminated || window->shown > 0) return;
   [[NSNotificationCenter defaultCenter]
     postNotificationName:@"LumenWindowDidLeaveScreens"
+                  object:GSWindowWithNumber(window->window_id)];
+}
+
+/* And when it can be seen again, to bring what it shows up to date. */
+- (void)toplevelEnteredScreens:(NSNumber *)number
+{
+  struct window *window = get_window_with_id(wlconfig, [number intValue]);
+  if (!window || window->terminated || window->shown <= 0) return;
+  [[NSNotificationCenter defaultCenter]
+    postNotificationName:@"LumenWindowDidEnterScreens"
                   object:GSWindowWithNumber(window->window_id)];
 }
 

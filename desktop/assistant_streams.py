@@ -328,9 +328,13 @@ def recover_turn(thread, *, was_running, unfinished=False):
 
     `unfinished` says that an action was under way in the reply as it was saved, before anything ended it.
     """
-    seen = thread.get('activity_seen')
-    if isinstance(seen, list) and len(seen) == 3:
-        seen[1] = False  # a restart ending a turn does not make the chat new again
+    _recover_turn(thread, was_running=was_running, unfinished=unfinished)
+    # Ending what a restart cut off is not news: the chat keeps the age it had.
+    thread.pop('activity_seen', None)
+    note_activity(thread)
+
+
+def _recover_turn(thread, *, was_running, unfinished):
     schedule = thread.get('schedule')
     automatic = isinstance(schedule, dict) and schedule.get('awaiting_result')
     turn_finished(thread, 'The previous session ended during an automatic prompt.')
@@ -353,6 +357,7 @@ def recover_turn(thread, *, was_running, unfinished=False):
             message['stopped'] = True
             if not message.get('text'):
                 message['text'] = 'Stopped.'
+            thread['unread'] = message.get('id')  # as the worker would have, had it finished
         else:
             show_interrupted(thread)
     for tool in assistant_timeline.entries(message, 'tools'):
@@ -433,10 +438,12 @@ def tick(broker):
                     schedule.pop('awaiting_result', None)
                     schedule.update(paused=True, error=str(exc)[:240])
                     t.update(status='Automatic prompts paused. Review the schedule.', unread='schedule')
+                    mark_activity(t)
                 changed = True
             else:
                 t.update(draft_text=schedule['text'], draft_revision=t.get('draft_revision', 0)+1,
                          status='Scheduled draft ready. Review before sending.', unread='schedule')
+                mark_activity(t)
                 schedule['due'] = now + schedule['interval']
                 changed = True
         if changed:
@@ -457,20 +464,46 @@ def note_activity(thread):
     before = thread.get('activity_seen')
     if before == seen:
         return
-    if before is not None:
+    if before is None:
+        if not thread.get('activity_at'):
+            thread['activity_at'] = thread.get('updated_at')
+    elif not thread.get('_pausing_turn'):  # quitting withdraws a question, which is not news
         thread['activity_at'] = time.time()
-    elif not thread.get('activity_at'):
-        thread['activity_at'] = thread.get('updated_at')
     thread['activity_seen'] = seen
 
 
-def row_times(thread):
-    """The times a chat's row counts from: its last activity, and a running turn's start."""
+def mark_activity(thread):
+    """Date news that no message or turn carries: a check that ended, a prompt that is due."""
+    thread['activity_at'] = time.time()
+
+
+def doing(thread, kind, **numbers):
+    """Say what a running turn is doing: one of a closed set, with whole numbers.
+
+    The chat list words its rows from this and never from `status`, which can be
+    a tool's title, written by the agent. Kinds: starting, resuming, summarizing
+    (part, of), responding, working, skipped, denied. A running tool is 'tool'."""
+    thread['_activity'] = dict(numbers, kind=kind)
+
+
+def row_facts(thread):
+    """What a chat's row counts from, and what its running turn is doing."""
     note_activity(thread)
-    times = {'activity_at': thread.get('activity_at')}
+    facts = {'activity_at': thread.get('activity_at')}
     if thread.get('running'):
-        times['turn_started'] = thread.get('updated_at')  # set when a turn starts or resumes
-    return times
+        facts['turn_started'] = thread.get('updated_at')  # set when a turn starts or resumes
+        messages = thread.get('messages') or []
+        tools = messages[-1].get('tools') or () if messages else ()
+        facts['activity'] = ({'kind': 'tool'} if any(tool.get('state') == 'running' for tool in tools)
+                             else thread.get('_activity') or {'kind': 'working'})
+    return facts
+
+
+def ci_outcome(states):
+    """One word for the conclusions of a commit's finished runs."""
+    if any(s in ('failure', 'timed_out', 'startup_failure', 'action_required') for s in states):
+        return 'failed'
+    return 'unfinished' if any(s in ('cancelled', 'stale') for s in states) else 'passed'
 
 
 def turn_finished(thread, error=''):
@@ -485,6 +518,7 @@ def watch_ci(broker, tid, msg):
     """Watch one approved GitHub commit for up to one hour, only during this session."""
     with broker._lock:
         t = _active(broker, tid)
+        t.pop('ci_outcome', None)
         if not msg.get('path'):
             t.pop('_ci', None)
             t['ci_status'] = ''
@@ -525,6 +559,7 @@ def _read_ci(broker, tid, watch):
 
     path = watch['path']
     done = True
+    outcome = ''  # stays empty when the watch ends without having read the runs
     try:
         if watch['expires'] <= time.monotonic():
             raise ValueError
@@ -549,7 +584,9 @@ def _read_ci(broker, tid, watch):
         done = bool(states) and all(s in ('success', 'skipped', 'failure', 'cancelled', 'timed_out',
                                           'neutral', 'action_required', 'startup_failure', 'stale') for s in states)
         status = ', '.join(f'{states.count(s)} {s}' for s in sorted(set(states))) or 'No runs yet'
-        if not done:
+        if done:
+            outcome = ci_outcome(states)
+        else:
             status += ' · Watching'
     except (OSError, subprocess.SubprocessError):
         status = 'Check the GitHub CLI sign-in and try again.'
@@ -560,8 +597,10 @@ def _read_ci(broker, tid, watch):
         if not t or t.get('_ci') is not watch or broker._stopped or t.get('archived'):
             return
         t['ci_status'] = f"CI · {watch['commit'][:12]} · {status}"
+        t['ci_outcome'] = outcome
         if done:
             t.pop('_ci', None)
             t['unread'] = 'ci'
+            mark_activity(t)
         broker._save_threads_locked()
     broker._broadcast_state()

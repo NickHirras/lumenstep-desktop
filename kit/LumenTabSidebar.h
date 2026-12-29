@@ -81,9 +81,9 @@ typedef NS_ENUM(NSInteger, LMTabActivity) { LMTabIdle, LMTabWorking, LMTabNeedsA
     NSInteger lmTabLastKey;
     CGFloat lmTabLastY;
     BOOL lmTabLastSearch, lmTabInTransition;
-    // The one wake a minute for times, and whether nobody could see the last one.
-    NSTimeInterval agesDue, agesAt, agesNext;
-    BOOL agesRest;
+    // The one wake a minute for times, and the rows that show one.
+    NSTimeInterval agesDue, agesAt;
+    NSMutableArray *timedRows;
 }
 - (id)initWithOwner:(id<LMTabSidebarDelegate>)delegate;
 - (void)setIDs:(NSArray *)ids titles:(NSArray *)names selected:(NSInteger)key;
