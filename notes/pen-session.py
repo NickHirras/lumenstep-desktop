@@ -189,7 +189,8 @@ stride = image.get_stride()
 
 
 def coverage(x):
-    return sum(255 - pixels[y*stride + column*4 + 2]
+    paper = pixels[400*stride + 760*4 + 2]
+    return sum(abs(paper - pixels[y*stride + column*4 + 2])
                for y in range(400, 505) for column in range(x, x + 90))
 
 
@@ -241,4 +242,81 @@ assert rect["sourceInk"]["brush"] == "fountain" and len(rect["sourceInk"]["point
 assert "sourceFrame" in rect
 time.sleep(.2)
 subprocess.run(["grim", "/out/fountain.png"], check=True)
-print("Notes tablet pressure, palm rejection, marker, undo, redo, sidebar, fountain and hold passed")
+
+
+def capture_tip(name):
+    time.sleep(.15)
+    # Include the compositor cursor so an arrow on top of the tip fails too.
+    path = f"/out/{name}.png"
+    subprocess.run(["grim", "-c", path], check=True)
+    return cairo.ImageSurface.create_from_png(path)
+
+
+def changed(surface, x, y, radius=30):
+    data, reference = surface.get_data(), paper.get_data()
+    pitch = surface.get_stride()
+    return {(i-x, j-y) for j in range(y-radius, y+radius) for i in range(x-radius, x+radius)
+            if data[(k := j*pitch + i*4):k+3] != reference[k:k+3]}
+
+
+def hover(x, y, name):
+    send("axis", x, y)
+    return capture_tip(name)
+
+
+# Use a real mouse cursor first, then cross the floating bar and return in
+# a single tablet proximity. Measure against the same undisturbed artwork.
+paper = cairo.ImageSurface.create_from_png("/out/fountain.png")
+with subprocess.Popen(["python3", "-B", "/desktop/pointer.py"],
+                      stdin=subprocess.PIPE, text=True) as pointer:
+    print("1020 350", file=pointer.stdin, flush=True)
+    mouse = capture_tip("mouse")
+    send("pen-in", 1140, 350)
+    nib = hover(1140, 350, "fountain-hover")
+    toolbar = hover(887, 886, "toolbar-hover")
+    returned = hover(1170, 350, "returned")
+    send("pen-out", 1170, 350)
+    print("1020 350", file=pointer.stdin, flush=True)
+    departed = capture_tip("departed")
+
+    arrow = changed(mouse, 1020, 350)
+    assert len(arrow) > 50 and changed(departed, 1020, 350) == arrow
+    assert not changed(nib, 1020, 350) and not changed(departed, 1170, 350)
+    footprint = changed(nib, 1140, 350)
+    assert footprint and max(max(abs(x), abs(y)) for x, y in footprint) <= 5
+    assert not changed(toolbar, 1140, 350) and len(changed(toolbar, 887, 886)) > 50
+    assert changed(returned, 1170, 350) == footprint
+    # Only the transitions should change the tablet cursor, never every sample.
+    requests = [args for _, tool, action, args in contacts(log.read_text().splitlines())[-1]
+                if tool and action == "set_cursor"]
+    assert ["wl_surface" in args for args in requests] == [False, True, False], requests
+
+    # After the divider is reset the toolbar is centered at its new position.
+    stroke([(904, 868, 45)])
+    send("pen-in", 1140, 350)
+    ring = changed(hover(1140, 350, "eraser-hover"), 1140, 350)
+    send("pen-out", 1140, 350)
+    assert ring and (0, 0) not in ring
+
+    stroke([(856, 868, 45)])
+    send("pen-in", 1140, 350)
+    marker = changed(hover(1140, 350, "highlighter-hover"), 1140, 350)
+    assert len(marker) > len(ring) > len(footprint) and (0, 0) in marker
+    saved(4)
+
+    # A light touch makes a smaller dot than the nominal width. No outer
+    # ring should remain until lift. Leaving proximity reveals only the ink.
+    send("axis", 1140, 350, 12)
+    send("tip", 1140, 350)
+    contact = changed(capture_tip("contact"), 1140, 350)
+    send("lift", 1140, 350)
+    lifted = changed(capture_tip("lifted"), 1140, 350)
+    send("pen-out", 1140, 350)
+    # The restored mouse can be at the pen's last position. Move it aside.
+    print("1020 350", file=pointer.stdin, flush=True)
+    ink = changed(capture_tip("ink"), 1140, 350)
+assert (0, 0) in contact and contact == ink and contact < marker
+assert lifted == marker
+saved(5)
+print("Notes tablet pressure, palm rejection, marker, undo, redo, sidebar, fountain, hold, "
+      "hover footprints and cursor handoff passed")

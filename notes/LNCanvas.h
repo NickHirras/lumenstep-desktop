@@ -86,6 +86,9 @@ static inline NSArray *LNInkLayers(NSDictionary *stroke, CGFloat width) {
     NSUInteger minimumPages, occupiedPages, fittedPage;
     BOOL savedFitting, reviewingBounds, newDraft;
     BOOL fitting, fingerDrawing, penNear, penDown, penSelect, penErase, fingerGesture;
+    BOOL penInverted;
+    NSPoint penWindowPoint;
+    NSRect paintedPenCursor;
     BOOL drawingExcerpt, possibleTap, deferredFinger;
     BOOL chord, tapReleased, writingZoom, inStrip, linedStroke;
     NSUInteger peakTouches;

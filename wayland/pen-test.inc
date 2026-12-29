@@ -5,6 +5,19 @@
 
 static struct wl_resource *tablet, *pen, *eraser;
 static int penResources;
+static int cursorRequests;
+static uint32_t cursorSerial;
+static struct wl_resource *cursorTool, *cursorSurface;
+
+static void setPenCursor(struct wl_client *client, struct wl_resource *tool, uint32_t serial,
+                         struct wl_resource *surface, int32_t x, int32_t y)
+{
+  assert(!surface || surface != serverSurface);
+  cursorRequests++;
+  cursorSerial = serial;
+  cursorTool = tool;
+  cursorSurface = surface;
+}
 
 static void penGone(struct wl_resource *r) { penResources--; }
 static struct wl_resource *penResource(struct wl_client *client,
@@ -21,7 +34,9 @@ static struct wl_resource *penResource(struct wl_client *client,
 static struct wl_resource *sendTool(struct wl_client *client, struct wl_resource *seat,
                                     uint32_t type)
 {
-  static const struct zwp_tablet_tool_v2_interface calls = { .destroy = release };
+  static const struct zwp_tablet_tool_v2_interface calls = {
+    .set_cursor = setPenCursor, .destroy = release
+  };
   struct wl_resource *tool = penResource(client, &zwp_tablet_tool_v2_interface, 0, &calls);
   zwp_tablet_seat_v2_send_tool_added(seat, tool);
   zwp_tablet_tool_v2_send_type(tool, type);
@@ -56,9 +71,11 @@ static void bindPenManager(struct wl_client *client, void *data, uint32_t versio
 
 @interface PenCanvas : NSView
 @end
+static BOOL canvasCursor = YES;
 @implementation PenCanvas
 - (BOOL)isFlipped { return YES; }
 - (BOOL)lumenAcceptsPen { return YES; }
+- (BOOL)lumenDrawsPenCursor { return canvasCursor; }
 - (void)lumenPen:(NSString *)phase point:(NSPoint)pt pressure:(CGFloat)p
             tilt:(NSPoint)tilt eraser:(BOOL)e time:(NSTimeInterval)t {
   [multiEvents addObject:[NSString stringWithFormat:@"%@:%d:%.1f,%.1f:%.3f:%.0f,%.0f:%.3f",
@@ -99,6 +116,17 @@ static void testPen(WaylandConfig *cfg, struct window *win, struct wl_surface *s
   receivePen(cfg);
   // The manager must stay bound after get_tablet_seat for wlroots hotplug.
   assert(penResources == 5 && serverSurface && tablet && pen && eraser);
+  cfg->cursor_theme = wl_cursor_theme_load(NULL, 24, cfg->shm);
+  assert(cfg->cursor_theme);
+  // A mouse already focused on this window has an unrelated image and enter serial.
+  struct wl_cursor_image image = { .hotspot_x = 3, .hotspot_y = 6 };
+  struct cursor mouse = { .image = &image };
+  cfg->cursor = &mouse;
+  cfg->cursor_surface = wl_compositor_create_surface(cfg->compositor);
+  mouseSurfaceID = wl_proxy_get_id((struct wl_proxy *)cfg->cursor_surface);
+  cfg->pointer.wlpointer = wl_seat_get_pointer(cfg->seat);
+  cfg->pointer.focus = win;
+  cfg->pointer.enter_serial = 90;
 
   useScrollWin = YES;
   NSView *root = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 400, 300)];
@@ -128,6 +156,8 @@ static void testPen(WaylandConfig *cfg, struct window *win, struct wl_surface *s
   receivePen(cfg);
   assert([multiEvents count] == 2 && [[multiEvents firstObject] hasPrefix:@"enter:"]);
   assert([[multiEvents lastObject] hasPrefix:@"hover:"]);
+  serve(cfg);
+  assert(cursorRequests == 1 && cursorTool == pen && cursorSerial == 1 && !cursorSurface);
   touch_listener.down(cfg, NULL, 105, 1002, surface, 3, wl_fixed_from_int(80), wl_fixed_from_int(120));
   zwp_tablet_tool_v2_send_frame(pen, 1004);
   zwp_tablet_tool_v2_send_motion(pen, wl_fixed_from_int(340), wl_fixed_from_int(150));
@@ -135,11 +165,23 @@ static void testPen(WaylandConfig *cfg, struct window *win, struct wl_surface *s
   zwp_tablet_tool_v2_send_frame(pen, 1008);
   zwp_tablet_tool_v2_send_button(pen, 3, BTN_STYLUS, ZWP_TABLET_TOOL_V2_BUTTON_STATE_PRESSED);
   zwp_tablet_tool_v2_send_frame(pen, 1010);
+  receivePen(cfg);
+  serve(cfg);
+  assert(cursorRequests == 1); // Captured across the edge, still hidden.
   zwp_tablet_tool_v2_send_up(pen);
   zwp_tablet_tool_v2_send_frame(pen, 1012);
+  receivePen(cfg);
+  serve(cfg);
+  // Lift over a control restores its arrow without a further motion. Use
+  // proximity_in, even after down and button both delivered newer serials.
+  assert(cursorRequests == 2 && cursorTool == pen && cursorSerial == 1 && cursorSurface);
+  assert(cursorCommits == 1 && cursorSurfaces == 2 && !mouseRestores);
+  assert(wl_resource_get_id(cursorSurface) != mouseSurfaceID);
   zwp_tablet_tool_v2_send_proximity_out(pen);
   zwp_tablet_tool_v2_send_frame(pen, 1016);
   receivePen(cfg);
+  serve(cfg);
+  assert(mouseRestores == 1);
   touch_listener.up(cfg, NULL, 106, 1017, 3);
   assert([multiEvents count] == 7 && ![mouseEvents count]);
   assert([[multiEvents objectAtIndex:2] isEqual:@"down:0:60.5,190.0:0.500:-15,20:1.004"]);
@@ -155,6 +197,8 @@ static void testPen(WaylandConfig *cfg, struct window *win, struct wl_surface *s
   zwp_tablet_tool_v2_send_frame(eraser, 2000);
   zwp_tablet_tool_v2_send_removed(eraser);
   receivePen(cfg);
+  serve(cfg);
+  assert(cursorRequests == 3 && cursorSerial == 4 && !cursorSurface && mouseRestores == 2);
   assert([[multiEvents objectAtIndex:8] isEqual:@"down:1:80.0,170.0:1.000:0,0:2.000"]);
   assert([[multiEvents lastObject] hasPrefix:@"cancel:1:"]);
   assert(![mouseEvents count]);
@@ -167,6 +211,9 @@ static void testPen(WaylandConfig *cfg, struct window *win, struct wl_surface *s
   zwp_tablet_tool_v2_send_up(pen);
   zwp_tablet_tool_v2_send_frame(pen, 3020);
   receivePen(cfg);
+  serve(cfg);
+  assert(cursorRequests == 4 && cursorSerial == 6 && cursorSurface);
+  assert(cursorCommits == 2 && cursorSurfaces == 2);
   assert([mouseEvents count] == 2);
   assert([[mouseEvents firstObject] isEqual:@"1:1:20,250"]);
   assert([[mouseEvents lastObject] isEqual:@"2:1:20,250"]);
@@ -178,6 +225,8 @@ static void testPen(WaylandConfig *cfg, struct window *win, struct wl_surface *s
   zwp_tablet_tool_v2_send_down(pen, 8);
   zwp_tablet_tool_v2_send_frame(pen, 3104);
   receivePen(cfg);
+  serve(cfg);
+  assert(cursorRequests == 5 && cursorSerial == 6 && !cursorSurface);
   assert([[multiEvents lastObject] hasPrefix:@"down:0:"]);
   assert([[multiEvents objectAtIndex:[multiEvents count]-3] isEqual:@"forgot"]);
   [multiEvents removeAllObjects];
@@ -189,10 +238,37 @@ static void testPen(WaylandConfig *cfg, struct window *win, struct wl_surface *s
   receivePen(cfg);
   assert([multiEvents count] == 1);
   assert([[multiEvents lastObject] hasPrefix:@"cancel:0:"]);
-  WLPenDisconnect(cfg);
+
+  // A view can accept the pen and keep the system arrow. Recheck on hover
+  // when it starts drawing its own preview, then cross a control and return.
+  canvasCursor = NO;
+  zwp_tablet_tool_v2_send_proximity_in(pen, 9, tablet, serverSurface);
+  zwp_tablet_tool_v2_send_motion(pen, wl_fixed_from_int(80), wl_fixed_from_int(120));
+  zwp_tablet_tool_v2_send_frame(pen, 3200);
+  receivePen(cfg);
   serve(cfg);
-  assert(!penResources);
+  assert(cursorRequests == 6 && cursorSerial == 9 && cursorSurface && mouseRestores == 3);
+  canvasCursor = YES;
+  for (int i = 0; i < 3; i++) {
+    zwp_tablet_tool_v2_send_motion(pen, wl_fixed_from_int(i == 1 ? 20 : 80), wl_fixed_from_int(120));
+    zwp_tablet_tool_v2_send_frame(pen, 3210 + i);
+    receivePen(cfg);
+    serve(cfg);
+    assert(cursorRequests == 7 + i && cursorSerial == 9 && !!cursorSurface == (i == 1));
+  }
+  assert(cursorCommits == 4 && cursorSurfaces == 2 && [mouseEvents count] == 2);
+  cfg->pointer.focus = NULL; // A departed mouse must not be brought back.
+  WLPenDisconnect(cfg);
+  wl_surface_destroy(cfg->cursor_surface);
+  wl_pointer_release(cfg->pointer.wlpointer);
+  cfg->cursor = NULL;
+  cfg->cursor_surface = NULL;
+  cfg->pointer.wlpointer = NULL;
+  wl_cursor_theme_destroy(cfg->cursor_theme);
+  cfg->cursor_theme = NULL;
+  serve(cfg);
+  assert(!penResources && !cursorSurfaces && mouseRestores == 3);
   [canvas release];
   [root release];
-  puts("Wayland pen pressure, tilt, eraser, button, hover, nested touch, cancellation and single-click fallback passed");
+  puts("Wayland pen pressure, tilt, eraser, button, hover cursor, mouse restoration, nested touch, cancellation and single-click fallback passed");
 }

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # After building Notes and the desktop, use a headless labwc with a tablet
 # and touchscreen. Like desktop/touch-test, this needs the labwc toolchain.
-# LUMEN_PEN_OUT selects the directory for pressure.png, fountain.png and latency.json.
+# LUMEN_PEN_OUT selects the directory for ink and cursor captures and latency.json.
 # Timing ends at client commit. Check visible ink latency on a real digitizer.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -22,12 +22,14 @@ podman run --rm --network=none --init --security-opt mask=/usr/bin/Xwayland \
     --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
     -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime -e XDG_DATA_HOME=/tmp/data \
     -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 -e WLR_RENDERER=pixman \
-    -e LUMEN_SESSION=1 -e LUMEN_DESKTOP=1 -e LUMEN_NATIVE=1 -e LUMEN_TEST_TABLET=1 \
+    -e LUMEN_TEST_APPEARANCE -e LUMEN_SESSION=1 -e LUMEN_DESKTOP=1 -e LUMEN_NATIVE=1 -e LUMEN_TEST_TABLET=1 \
     -v "$PWD/desktop:/desktop:ro" -v "$PWD/notes:/notes:ro" -v "$out:/out" \
     -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" \
     -v "$PWD/build/notes/LumenNotes.app:/opt/LumenNotes.app:ro" "$image" bash -ec '
         export PATH=/opt/lumen:$PATH LD_LIBRARY_PATH=/opt/lumen
         mkdir -pm 700 "$XDG_RUNTIME_DIR" "$HOME/GNUstep/Library" "$HOME/.config"
+        export LUMEN_RUN="$XDG_RUNTIME_DIR"
+        echo "${LUMEN_TEST_APPEARANCE:-light} 4263eb 0" > "$XDG_RUNTIME_DIR/lumen-appearance"
         python3 /desktop/decorations.py
         cp -r /desktop/config /tmp/config
         timeout 40 dbus-run-session -- env LD_PRELOAD=/out/test-touch.so labwc-native -C /tmp/config \

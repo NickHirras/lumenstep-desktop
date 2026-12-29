@@ -58,6 +58,18 @@ static CGFloat LNMaxWidth(NSDictionary *o) {
     return LNValue(o,@"width") * ([[o objectForKey:@"brush"] isEqual:@"pencil"] ? 2.5 : 1);
 }
 
+static BOOL LNBrushTool(NSString *mode) {
+    return [mode isEqual:@"fineliner"] || [mode isEqual:@"pencil"] ||
+           [mode isEqual:@"fountain"] || [mode isEqual:@"brush"];
+}
+static BOOL LNMarkingTool(NSString *mode) {
+    return [mode isEqual:@"pen"] || [mode isEqual:@"highlighter"] || LNBrushTool(mode);
+}
+static CGFloat LNStrokeWidth(NSString *mode, CGFloat width) {
+    if ([mode isEqual:@"highlighter"]) return MAX(12,width*5);
+    return [mode isEqual:@"brush"] ? width*2 : width;
+}
+
 // Ink bounds reject most objects cheaply. Do not erase a whole word just
 // because a finger entered the whitespace between two strokes.
 static BOOL LNHit(NSDictionary *o, NSPoint p, CGFloat tolerance) {
@@ -132,6 +144,8 @@ static NSArray *LNTranslate(NSArray *list, NSSet *keys, CGFloat dx, CGFloat dy) 
 - (void)drawStackInRegion:(NSRect)region useOverview:(BOOL)useOverview;
 - (void)endWritingZoom;
 - (void)lumenTouchCancelled;
+- (void)refreshPenCursor;
+- (NSRect)penCursorDrawing:(BOOL)draw;
 @end
 
 @implementation LNCanvas
@@ -214,10 +228,14 @@ static NSArray *LNTranslate(NSArray *list, NSSet *keys, CGFloat dx, CGFloat dy) 
     NSString *copy = [name copy];
     [tool release]; tool = copy; circled = NO;
 }
-- (void)setInkWidth:(CGFloat)width { inkWidth = MAX(.5, MIN(32, width)); }
+- (void)setInkWidth:(CGFloat)width {
+    inkWidth = MAX(.5, MIN(32, width));
+    [self refreshPenCursor];
+}
 - (void)setInkColor:(NSString *)hex {
     NSString *copy = [hex copy];
     [inkColor release]; inkColor = copy;
+    [self refreshPenCursor];
 }
 - (void)setSmoothing:(NSInteger)level { smoothing = MAX(0,MIN(2,level)); }
 - (NSInteger)smoothing { return smoothing; }
@@ -685,7 +703,7 @@ static NSArray *LNTranslate(NSArray *list, NSSet *keys, CGFloat dx, CGFloat dy) 
     NSColor *color = LMColorFromHex([o objectForKey:@"color"]) ?: LMColorInk();
     BOOL marker = [[o objectForKey:@"marker"] boolValue];
     if (proposed && LNText(o)) color = LMColorAccentText();
-    color = [color colorWithAlphaComponent:marker ? alpha*.32 : alpha];
+    color = [color colorWithAlphaComponent:marker ? alpha*LMOpacityInkHighlighter : alpha];
     [color set];
     if ([kind isEqual:@"ink"]) {
         NSArray *values = [o objectForKey:@"points"];
@@ -899,7 +917,7 @@ static NSArray *LNTranslate(NSArray *list, NSSet *keys, CGFloat dx, CGFloat dy) 
             [path setLineWidth:width*(.26+.74*pressure/[points count])];
             NSColor *color = LMColorFromHex([o objectForKey:@"color"]) ?: LMRawColor(p.ink);
             CGFloat alpha = LNArtworkOpacity(artboard,o);
-            color = [color colorWithAlphaComponent:[[o objectForKey:@"marker"] boolValue] ? alpha*.32 : alpha];
+            color = [color colorWithAlphaComponent:[[o objectForKey:@"marker"] boolValue] ? alpha*LMOpacityInkHighlighter : alpha];
             [color setStroke]; [path stroke];
         } else [self drawObject:o proposed:NO];
     }
@@ -1005,6 +1023,9 @@ static NSArray *LNTranslate(NSArray *list, NSSet *keys, CGFloat dx, CGFloat dy) 
     }
     [NSGraphicsContext restoreGraphicsState];
     if (!newDraft) [self drawPenGuides];
+    // Keep the preview out of document geometry, cached artwork and print.
+    if ([[NSGraphicsContext currentContext] isDrawingToScreen])
+        paintedPenCursor = [self penCursorDrawing:YES];
 }
 
 - (void)endText:(BOOL)save {
@@ -1188,24 +1209,39 @@ static NSDictionary *LNCorrectedInk(NSDictionary *raw, NSDictionary *shape) {
 - (void)viewWillMoveToWindow:(NSWindow *)newWindow {
     if (!newWindow) {
         [penMenuTimer invalidate]; penMenuTimer = nil;
-        penNear = penDown = penSelect = penErase = NO;
+        penNear = penDown = penSelect = penErase = penInverted = NO;
+        paintedPenCursor = NSZeroRect;
         [self lumenTouchCancelled];
         [self cancelGesture];
     }
     [super viewWillMoveToWindow:newWindow];
 }
+- (NSString *)inkHexAt:(NSPoint)point marker:(BOOL)marker {
+    if (inkColor) return inkColor;
+    if (marker) return LMHexFromColor(LMColorAccent());
+    // A rendered PDF keeps its original paper when the desktop goes dark.
+    // Pin automatic ink to print contrast only inside the rendered page.
+    for (NSDictionary *base in objects) {
+        if (![[base objectForKey:@"locked"] boolValue]) break;
+        if ([LNKind(base) isEqual:@"image"] && ![base objectForKey:@"pixelWidth"] &&
+            NSPointInRect(point,LNFrame(base))) return LMHexFromColor(LMRawColor(LMPaletteLightInk));
+    }
+    return nil;
+}
+- (NSString *)effectiveMode:(NSString *)mode {
+    if (annotationsHidden || newDraft || [mode isEqual:@"hand"]) return @"hand";
+    return readOnly ? @"select" : mode;
+}
 - (void)begin:(NSPoint)point pressure:(CGFloat)pressure mode:(NSString *)mode clicks:(NSInteger)clicks {
     [self finishEditing];
     [self cancelGesture];
     [[self window] makeFirstResponder:self];
-    if (annotationsHidden) mode = @"hand";
-    else if (readOnly && ![mode isEqual:@"hand"]) mode = @"select";
-    if (newDraft || [mode isEqual:@"hand"]) {
+    mode = [self effectiveMode:mode];
+    if ([mode isEqual:@"hand"]) {
         gesture = @"hand"; start = last = point;
         return;
     }
-    BOOL brush = [mode isEqual:@"fineliner"] || [mode isEqual:@"pencil"] || [mode isEqual:@"fountain"] || [mode isEqual:@"brush"];
-    BOOL marking = brush || [mode isEqual:@"pen"] || [mode isEqual:@"highlighter"];
+    BOOL marking = LNMarkingTool(mode);
     if (writingZoom && NSPointInRect(point,[self writingStrip])) {
         if (!NSPointInRect(point,[self writingArea]) || (!marking && ![mode isEqual:@"eraser"])) return;
         inStrip = YES;
@@ -1300,25 +1336,15 @@ static NSDictionary *LNCorrectedInk(NSDictionary *raw, NSDictionary *shape) {
     [self assignLayer:draft];
     if ([mode isEqual:@"elbow"]) [draft setObject:@"elbow" forKey:@"route"];
     if (samples) [draft setObject:[NSNumber numberWithInteger:smoothing] forKey:@"smoothing"];
-    if (brush) [draft setObject:gesture forKey:@"brush"];
+    if (LNBrushTool(gesture)) [draft setObject:gesture forKey:@"brush"];
     if ([gesture isEqual:@"fountain"] && nibAngle>=0)
         [draft setObject:[NSNumber numberWithDouble:nibAngle] forKey:@"nibAngle"];
     if (samples) [draft setObject:samples forKey:@"points"];
     BOOL marker = [gesture isEqual:@"highlighter"];
-    CGFloat width = marker ? MAX(12,inkWidth*5) : [gesture isEqual:@"brush"] ? inkWidth*2 : inkWidth;
+    CGFloat width = LNStrokeWidth(gesture,inkWidth);
     [draft setObject:[NSNumber numberWithDouble:width] forKey:@"width"];
     if (marker) [draft setObject:[NSNumber numberWithBool:YES] forKey:@"marker"];
-    NSString *hex = inkColor ?: (marker ? LMHexFromColor(LMColorAccent()) : nil);
-    // A rendered PDF keeps its original paper when the desktop goes dark.
-    // Pin automatic ink to print contrast only inside the rendered page.
-    if (!hex) for (NSDictionary *base in objects) {
-        if (![[base objectForKey:@"locked"] boolValue]) break;
-        if ([LNKind(base) isEqual:@"image"] && ![base objectForKey:@"pixelWidth"] &&
-            NSPointInRect(start,LNFrame(base))) {
-            hex=LMHexFromColor(LMRawColor(LMPaletteLightInk));
-            break;
-        }
-    }
+    NSString *hex = [self inkHexAt:start marker:marker];
     if (hex) [draft setObject:hex forKey:@"color"];
     if (samples) [self setNeedsDisplayInRect:[self viewRect:NSInsetRect(LNFrame(draft),-LNMaxWidth(draft)-2,-LNMaxWidth(draft)-2)]];
 }
@@ -1493,18 +1519,79 @@ static NSDictionary *LNCorrectedInk(NSDictionary *raw, NSDictionary *shape) {
 }
 
 - (BOOL)lumenAcceptsPen { return YES; }
+- (BOOL)lumenDrawsPenCursor { return YES; }
+- (NSString *)penMode {
+    return (penInverted || penErase) ? @"eraser" : penSelect ? @"select" : tool;
+}
+// Resolve in view points, even when the page or the magnifier moves under a
+// stationary tip. Hover has no meaningful pressure, so show the nominal nib.
+- (NSRect)penCursorDrawing:(BOOL)draw {
+    if (!penNear || (penDown && ![gesture isEqual:@"eraser"])) return NSZeroRect;
+    NSPoint point = [self convertPoint:penWindowPoint fromView:nil];
+    if (!NSPointInRect(point,[self bounds])) return NSZeroRect;
+    NSString *mode = penDown ? gesture : [self effectiveMode:[self penMode]];
+    BOOL strip = writingZoom && NSPointInRect(point,[self writingArea]);
+    CGFloat scale = strip ? [self writingScale] : zoom;
+    CGFloat width = LNStrokeWidth(mode,inkWidth)*scale;
+    LMInkCursorKind kind;
+    if ([mode isEqual:@"hand"]) kind = LMInkCursorHand;
+    else if ([mode isEqual:@"select"]) kind = LMInkCursorArrow;
+    else if (writingZoom && NSPointInRect(point,[self writingStrip]) &&
+            (!strip || (!LNMarkingTool(mode) && ![mode isEqual:@"eraser"]))) kind = LMInkCursorArrow;
+    else if ([mode isEqual:@"eraser"]) {
+        kind = LMInkCursorEraser;
+        width = 2*LMSpace1*scale/zoom;  // Same tolerance as hit:, including in the strip.
+    } else if (![self canAddArtwork]) kind = LMInkCursorArrow;
+    else if (writingZoom && !strip && LNMarkingTool(mode)) kind = LMInkCursorCrosshair;
+    else if ([mode isEqual:@"text"] || [mode isEqual:@"check"]) kind = LMInkCursorText;
+    else if ([mode isEqual:@"fountain"]) kind = LMInkCursorFountain;
+    else if ([mode isEqual:@"pencil"]) kind = LMInkCursorPencil;
+    else if ([mode isEqual:@"highlighter"]) kind = LMInkCursorHighlighter;
+    else if (LNMarkingTool(mode)) kind = LMInkCursorPen;
+    else kind = LMInkCursorCrosshair;
+
+    BOOL fixed = kind==LMInkCursorFountain && nibAngle>=0;
+    NSPoint tilt = fixed ? NSZeroPoint : penTilt;
+    NSRect bounds = LMInkCursorBounds(kind,point,width,tilt);
+    if (!draw) return bounds;
+    NSPoint paperPoint = strip ? [self stripPoint:point] : [self paperPoint:point];
+    NSString *hex = LNMarkingTool(mode) ? [self inkHexAt:paperPoint marker:kind==LMInkCursorHighlighter] : nil;
+    if (fixed) {
+        // Match the fixed-angle rotation in LNInkLayers.
+        [NSGraphicsContext saveGraphicsState];
+        LMInkNib nib = LMInkFountainNib(NSZeroPoint);
+        NSAffineTransform *turn = [NSAffineTransform transform];
+        [turn translateXBy:point.x yBy:point.y];
+        [turn rotateByRadians:nibAngle*M_PI/180.-atan2(nib.major.y,nib.major.x)];
+        [turn concat];
+        point = NSZeroPoint;
+    }
+    LMDrawInkCursor(kind,point,width,tilt,LMColorFromHex(hex) ?: LMColorInk());
+    if (fixed) [NSGraphicsContext restoreGraphicsState];
+    return bounds;
+}
+- (void)refreshPenCursor {
+    // Invalidate the last *painted* position even if several tablet samples
+    // arrived between frames. A stroke already supplies its own dirty region.
+    NSRect next = [self penCursorDrawing:NO];
+    if (!NSIsEmptyRect(paintedPenCursor)) [self setNeedsDisplayInRect:paintedPenCursor];
+    if (!NSIsEmptyRect(next) && !NSEqualRects(next,paintedPenCursor)) [self setNeedsDisplayInRect:next];
+}
 - (void)offerPenTools:(NSTimer *)timer {
     if (penMenuTimer!=timer) return;
     penMenuTimer=nil;
     if (!penSelect || penDown || !penNear || penErase || [self isHiddenOrHasHiddenAncestor] ||
         readOnly || annotationsHidden || [proposals count] || newDraft) return;
     penSelect=NO;
+    [self refreshPenCursor];
     [delegate showPenMenuAt:penMenuPoint];
 }
 - (void)lumenPenButton:(NSInteger)button pressed:(BOOL)pressed point:(NSPoint)point {
     [penMenuTimer invalidate]; penMenuTimer=nil;
     if (button == 1) penSelect = pressed;
     if (button == 2) penErase = pressed;
+    penWindowPoint = point;
+    [self refreshPenCursor];
     if (button==1 && pressed && !penDown && [delegate respondsToSelector:@selector(showPenMenuAt:)]) {
         penMenuPoint=[self convertPoint:point fromView:nil];
         penMenuTimer=[NSTimer scheduledTimerWithTimeInterval:LMTimeInkHold/1000.
@@ -1513,28 +1600,32 @@ static NSDictionary *LNCorrectedInk(NSDictionary *raw, NSDictionary *shape) {
 }
 - (void)lumenPen:(NSString *)phase point:(NSPoint)windowPoint pressure:(CGFloat)p
             tilt:(NSPoint)tilt eraser:(BOOL)eraser time:(NSTimeInterval)time {
-    penTilt = tilt;
-    NSPoint point = [self convertPoint:windowPoint fromView:nil];
     if ([phase isEqual:@"leave"] || [phase isEqual:@"cancel"]) {
         [penMenuTimer invalidate]; penMenuTimer=nil;
         if (penDown) [self cancelGesture];
-        penNear = penDown = penSelect = penErase = NO;
+        penNear = penDown = penSelect = penErase = penInverted = NO;
+        [self refreshPenCursor];
         return;
     }
     if (!penNear) {
         [self lumenTouchCancelled];
         penNear = YES;
     }
+    penWindowPoint = windowPoint;
+    penTilt = tilt;
+    penInverted = eraser;
+    NSPoint point = [self convertPoint:windowPoint fromView:nil];
     if ([phase isEqual:@"down"]) {
         [penMenuTimer invalidate]; penMenuTimer=nil;
         penDown = YES;
-        [self begin:point pressure:p mode:(eraser || penErase) ? @"eraser" : penSelect ? @"select" : tool clicks:1];
+        [self begin:point pressure:p mode:[self penMode] clicks:1];
     } else if (penDown && [phase isEqual:@"move"]) {
         [self drag:point pressure:p];
     } else if (penDown && [phase isEqual:@"up"]) {
         [self end:point pressure:p];
         penDown = NO;
     }
+    [self refreshPenCursor];
 }
 
 - (BOOL)lumenAcceptsMultiTouch { return YES; }

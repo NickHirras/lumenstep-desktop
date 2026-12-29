@@ -203,6 +203,18 @@ For stabilization, pass `LMInkRaw`, `LMInkBalanced` or `LMInkSteady` to `LMInkSt
 
 Fill once so a translucent marker has even opacity. For PDF or SVG export using Cairo, import [LumenInkCairo.h](LumenInkCairo.h), call `LMInkAppendPath(cr, path)` and fill. See [Notes](../notes/LNCanvas.m) for anchored zoom and pen selection and [the test](ink-test.m) for dots, pressure and reversals.
 
+### Show the tip on hover
+
+A canvas that draws its own tip returns `YES` from `- (BOOL)lumenDrawsPenCursor`. This lets the Wayland backend hide the tablet cursor while that view owns the pen. Leave the mouse cursor alone. On enter, hover, lift or a tool change, invalidate both the previous and current `LMInkCursorBounds(kind, point, width, tilt)`. Clear the old bounds on departure or cancellation. At contact let the ink take over. Keep the eraser ring visible while erasing.
+
+Draw the preview last in flipped view coordinates, after restoring the document transform. Use the nominal brush diameter multiplied by the current zoom and the sample tilt in degrees. For the eraser use the diameter of its hit area. Pass the unmodified ink color, including for the highlighter. The renderer applies its translucency. Use `LMColorInk()` for non-writing tools.
+
+```objc
+LMDrawInkCursor(LMInkCursorFountain, tip, nibWidth * zoom, tilt, inkColor);
+```
+
+Choose `LMInkCursorPen` for both fine and broad round tips. At `LMSizeInkCursorRing` the solid dot becomes an outline. `LMInkCursorPencil` widens with tilt. The crosshair, selection arrow, open hand and text cursor keep their size as the page zooms. Keep all these previews out of stored marks, undo and export.
+
 ## Canvas zoom
 
 Use [LumenScroll.h](LumenScroll.h) with [Zoom without losing the point](../docs/hig/README.md#zoom-without-losing-the-point). Preview and Editor share `LMZoomSteps(event)` and `LMZoomBySteps(scale, steps)`. A detent or 100 surface units makes one step. Preserve fractions. Ignore momentum when zooming.

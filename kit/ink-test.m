@@ -52,6 +52,51 @@ static void fountain(void) {
     for (int i=0; i<=32; i++) assert([reverse containsPoint:NSMakePoint(i,0)]);
 }
 
+static NSColor *pixel(NSBitmapImageRep *rep, int x, int y) {
+    return [[rep colorAtX:x y:y] colorUsingColorSpaceName:NSCalibratedRGBColorSpace];
+}
+
+static void cursors(void) {
+    NSPoint p = NSMakePoint(24,24), tilt = NSMakePoint(65,0);
+    assert(LMInkCursorDiameter(LMInkCursorPen,.25,tilt) == LMSizeInkCursorMin);
+    assert(LMInkCursorDiameter(LMInkCursorPencil,8,tilt) == 8*LMInkPencilScale(tilt));
+    assert(LMInkCursorDiameter(LMInkCursorEraser,0,tilt) == LMSizeInkCursorRing);
+    assert(LMInkCursorDiameter(LMInkCursorPen,18,tilt) == 18);
+    assert(NSEqualRects(LMInkCursorBounds(LMInkCursorFountain,p,12,tilt),
+                        LMInkCursorBounds(LMInkCursorFountain,p,12,NSZeroPoint)));
+    // Paint on both extremes, including a fine pen the same color as the
+    // paper. Every tool needs a visible edge within its declared damage.
+    for (int white=0; white<=1; white++) {
+        NSColor *paper = white ? [NSColor whiteColor] : [NSColor blackColor];
+        for (int kind=LMInkCursorPen; kind<=LMInkCursorText; kind++) {
+            CGFloat width = kind == LMInkCursorPen ? .5 : 12;
+            NSRect damage = LMInkCursorBounds(kind,p,width,tilt);
+            NSImage *image = [[[NSImage alloc] initWithSize:NSMakeSize(48,48)] autorelease];
+            [image lockFocus];
+            [paper setFill];
+            NSRectFill(NSMakeRect(0,0,48,48));
+            LMDrawInkCursor(kind,p,width,tilt,kind == LMInkCursorPen ? paper : [NSColor redColor]);
+            [image unlockFocus];
+            NSBitmapImageRep *rep = [NSBitmapImageRep imageRepWithData:[image TIFFRepresentation]];
+            int visible = 0;
+            for (int y=0; y<48; y++) for (int x=0; x<48; x++) {
+                NSColor *c = pixel(rep,x,y);
+                CGFloat delta = MAX(fabs([c redComponent]-white),fabs([c greenComponent]-white));
+                if (delta > .02) assert(NSPointInRect(NSMakePoint(x+.5,47.5-y),damage));
+                if (delta > .35) visible++;
+            }
+            assert(visible > 3);
+            NSColor *center = pixel(rep,24,24);
+            if (kind == LMInkCursorEraser || kind == LMInkCursorPencil || kind == LMInkCursorCrosshair)
+                assert(fabs([center greenComponent]-white) < .02);
+            if (kind == LMInkCursorHighlighter)
+                assert(fabs([center redComponent]-[center greenComponent]-LMOpacityInkHighlighter) < .03);
+            if (kind == LMInkCursorFountain)
+                assert([center redComponent] > .9 && [center greenComponent] < .1);
+        }
+    }
+}
+
 int main(void) {
     NSAutoreleasePool *pool = [NSAutoreleasePool new];
     [NSApplication sharedApplication];
@@ -69,7 +114,8 @@ int main(void) {
     assert(LMInkDistanceToSegment(NSMakePoint(3, 4), NSZeroPoint, NSZeroPoint) == 5);
     smoothing();
     fountain();
-    puts("LumenKit ink dots, pressure, joins, reversals, hit distances, stabilization and fountain nib passed");
+    cursors();
+    puts("LumenKit ink dots, pressure, joins, reversals, hit distances, stabilization, fountain nib and pen cursors passed");
     [pool drain];
     return 0;
 }

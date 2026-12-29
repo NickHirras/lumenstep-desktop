@@ -4,6 +4,7 @@
 - (CGFloat)nibAngle { return nibAngle; }
 - (void)setNibAngle:(CGFloat)degrees {
     nibAngle = degrees>=0 && degrees<180 ? degrees : -1;
+    [self refreshPenCursor];
 }
 - (CGFloat)rulerAngle { return rulerAngle; }
 - (void)setRulerAngle:(CGFloat)degrees {
@@ -165,12 +166,13 @@
     [LMColorAccentText() setStroke]; [ticks setLineWidth:LMStrokeRule]; [ticks stroke];
     [NSGraphicsContext restoreGraphicsState];
 }
+- (NSPoint)stripPoint:(NSPoint)p {
+    NSRect area = [self writingArea];
+    CGFloat scale = [self writingScale];
+    return LNOffset(writingAnchor,(p.x-NSMinX(area))/scale,(p.y-NSMidY(area))/scale);
+}
 - (NSPoint)writingPoint:(NSPoint)p {
-    if (inStrip) {
-        NSRect area = [self writingArea];
-        CGFloat scale = [self writingScale];
-        return LNOffset(writingAnchor,(p.x-NSMinX(area))/scale,(p.y-NSMidY(area))/scale);
-    }
+    if (inStrip) return [self stripPoint:p];
     p = [self paperPoint:p];
     if (!linedStroke) return p;
     CGFloat theta = rulerAngle*M_PI/180., x = cos(theta), y = sin(theta);

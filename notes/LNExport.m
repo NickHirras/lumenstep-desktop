@@ -255,7 +255,7 @@ static BOOL drawObject(cairo_t *cr, NSDictionary *object, double alpha, NSUInteg
     NSString *hex = [object objectForKey:@"color"];
     unsigned rgb = LMPaletteLightInk;
     if ([hex length] == 7) sscanf([hex UTF8String], "#%6x", &rgb);
-    color(cr, rgb, alpha * ([[object objectForKey:@"marker"] boolValue] ? .32 : 1));
+    color(cr, rgb, alpha * ([[object objectForKey:@"marker"] boolValue] ? LMOpacityInkHighlighter : 1));
     double width = LNValue(object,@"width");
     if (width <= 0) width = 2;
     cairo_set_line_width(cr, width);

@@ -34,6 +34,30 @@ in lists, toolbars and text fields.
   [Actions](actions.md#selection-services) for deliberate requests. Keep the
   selection and the original ink intact on cancellation or a stale result.
 
+## Show the tip over the paper
+
+Show one preview where the mark will start. Center it on the tip as soon as
+the pen enters range. Use the selected pigment and a contrasting edge that
+stays visible over ink, pictures and light or dark paper. Use the nominal
+width at the current zoom, including in a magnified writing area. Hover
+pressure may be zero. Never use it to size the preview.
+
+* Give fine pens a solid dot at least `LMSizeInkCursorMin` points across.
+  At `LMSizeInkCursorRing` switch to an outline so the target remains visible.
+  Show the fountain nib at its chosen angle or tilt, the pencil's spread and
+  the highlighter's translucent footprint.
+* Use a hollow ring for the eraser's reach. Keep it visible during erasing.
+  For whole-stroke erasing the ring shows what the tip can touch.
+* Use a crosshair for shape placement, an arrow for selection, an open
+  hand for panning and an I-beam for text. Reflect temporary button modes
+  before contact.
+
+On contact let the ink replace its preview immediately. Restore the tip on
+lift. Clear it on cancellation, loss of proximity or departure from the
+canvas. Show the regular pointer over controls. Keep the mouse independent.
+Never record the preview in a note, its undo history or an export.
+Use [LumenKit's ink cursors](../../kit/README.md#ink-on-a-canvas).
+
 ## Correct ink without losing it
 
 Use the canvas renderer for tip and width samples. Keep the chosen pigment,
@@ -130,6 +154,12 @@ dragging, menus and the keyboard. With Notes and the desktop built, run
 `bash notes/pen-test` to check ink width on screen, saved pressure, resting
 touch, tool changes and Undo in headless labwc. Check palm behavior, display
 alignment and visible ink latency separately on a real digitizer.
+
+Move a mouse over a resize edge, then hover the pen over paper. Check for
+one centered tip and no leftover arrow. Change width, zoom and tilt, flip
+the pen to erase, then cross a floating toolbar and return. Touch down,
+lift, move out of range and use the mouse again. Check each transition on
+light and dark paper. Hover alone must leave no mark or Undo step.
 
 Hold at the end of a line, then move again and check the entire stroke.
 Repeat, lift, move the correction, reopen and restore the original samples.

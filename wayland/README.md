@@ -28,11 +28,12 @@ Other apps keep compositor pointer emulation. Without tablet-v2 the app should
 still handle ordinary mouse input. No application opens an input device.
 
 A canvas implements the following selectors. Hit testing finds the actual view
-under the tip. A regular control receives a mouse click instead. Only the
-button callback is optional for a pen view.
+under the tip. A regular control receives a mouse click instead. The
+cursor and button methods are optional.
 
 ```objc
 - (BOOL)lumenAcceptsPen;
+- (BOOL)lumenDrawsPenCursor;
 - (void)lumenPen:(NSString *)phase point:(NSPoint)windowPoint pressure:(CGFloat)pressure
             tilt:(NSPoint)tilt eraser:(BOOL)eraser time:(NSTimeInterval)time;
 - (void)lumenPenButton:(NSInteger)button pressed:(BOOL)pressed point:(NSPoint)windowPoint;
@@ -45,6 +46,16 @@ Wayland event clock. Buttons 1 and 2 are the stylus side buttons. Expect
 `enter`, `hover`, `down`, `move`, `up` and `leave`. A `cancel` during contact
 ends both the stroke and proximity without committing. Release any temporary
 tool on cancellation or departure.
+
+Return `YES` from `lumenDrawsPenCursor` when the view draws a transient tip
+preview. The backend hides the tablet cursor over that view and keeps it
+hidden through captured contact, even across a control. On lift it checks
+the view beneath the tip again. Clear the preview on contact, departure
+and cancellation. Controls and other views retain a themed arrow. Each
+tablet tool has its own cursor surface and uses its latest proximity-in
+serial. On labwc the pen and mouse share one seat cursor, so the backend
+restores the focused mouse image when the pen leaves. A canvas should
+never call `[NSCursor hide]` to handle the pen.
 
 A view that returns YES from `lumenAcceptsMultiTouch` receives
 `lumenTouchDown:point:time:`, `lumenTouchMoved:point:time:`,

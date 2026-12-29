@@ -7,6 +7,7 @@
 
 @interface NSView (LumenPenInput)
 - (BOOL)lumenAcceptsPen;
+- (BOOL)lumenDrawsPenCursor;
 - (void)lumenPen:(NSString *)phase point:(NSPoint)windowPoint pressure:(CGFloat)pressure
             tilt:(NSPoint)tilt eraser:(BOOL)eraser time:(NSTimeInterval)time;
 - (void)lumenPenButton:(NSInteger)button pressed:(BOOL)pressed point:(NSPoint)point;
@@ -25,9 +26,11 @@ struct pen_tool {
   struct zwp_tablet_v2 *tablet;
   struct window *win;
   NSView *target;                    // retained from enter through leave
+  struct wl_surface *arrow;          // tablet cursor role belongs to this tool
+  enum { PenCursorUnset, PenCursorArrow, PenCursorHidden } cursor;
   NSPoint point, tilt;
   CGFloat pressure;
-  uint32_t serial, time;
+  uint32_t proximitySerial, serial, time;
   BOOL eraser, positioned, hasPressure, contact;
   BOOL down, up, out, sample;
   unsigned buttons, changed;
@@ -156,10 +159,51 @@ penMouse(struct pen_tool *pen, NSEventType type)
                  pen->time, pen->serial, 1, BTN_LEFT);
 }
 
+// labwc ignores wl_pointer cursor requests during tablet proximity. A tablet
+// cursor cannot share a surface with the mouse or even with a second tool.
+// Use the theme's arrow on controls, independent of the last mouse shape.
+static void
+penCursor(struct pen_tool *pen, BOOL hidden)
+{
+  if (hidden)
+    {
+      if (pen->cursor == PenCursorHidden) return;
+      zwp_tablet_tool_v2_set_cursor(pen->tool, pen->proximitySerial, NULL, 0, 0);
+      pen->cursor = PenCursorHidden;
+      return;
+    }
+  if (pen->cursor == PenCursorArrow) return;
+  WaylandConfig *cfg = pen->cfg;
+  [(WaylandServer *)GSCurrentServer() initializeMouseIfRequired];
+  if (!cfg->cursor_theme || !cfg->compositor) return;
+  struct wl_cursor *arrow = wl_cursor_theme_get_cursor(cfg->cursor_theme, "left_ptr");
+  if (!arrow || !arrow->image_count) return;
+  struct wl_cursor_image *image = arrow->images[0];
+  struct wl_buffer *buffer = wl_cursor_image_get_buffer(image);
+  if (!buffer) return;
+  if (!pen->arrow) pen->arrow = wl_compositor_create_surface(cfg->compositor);
+  if (!pen->arrow) return;
+  zwp_tablet_tool_v2_set_cursor(pen->tool, pen->proximitySerial, pen->arrow,
+                               image->hotspot_x, image->hotspot_y);
+  wl_surface_attach(pen->arrow, buffer, 0, 0);
+  wl_surface_damage(pen->arrow, 0, 0, image->width, image->height);
+  wl_surface_commit(pen->arrow);
+  pen->cursor = PenCursorArrow;
+}
+
 static void
 penEnd(struct pen_tool *pen)
 {
   struct pen_tool last = *pen;
+  // labwc uses a single seat cursor. Resume the mouse image at proximity
+  // out even if the pointer hasn't crossed a window boundary since enter.
+  WaylandConfig *cfg = pen->cfg;
+  if (pen->cursor != PenCursorUnset && pen->win && cfg->pointer.focus == pen->win
+      && cfg->pointer.wlpointer && cfg->pointer.enter_serial && cfg->cursor_surface
+      && cfg->cursor && cfg->cursor->image)
+    wl_pointer_set_cursor(cfg->pointer.wlpointer, cfg->pointer.enter_serial, cfg->cursor_surface,
+                          cfg->cursor->image->hotspot_x, cfg->cursor->image->hotspot_y);
+  pen->cursor = PenCursorUnset;
   pen->win = NULL;
   pen->tablet = NULL;
   pen->target = nil;
@@ -178,6 +222,31 @@ penEnd(struct pen_tool *pen)
   else if (last.win && last.contact)
     touchPostMouse(last.cfg, last.win, NSLeftMouseUp, -1000, -1000,
                    last.time, last.serial, 0, BTN_LEFT);
+}
+
+static void
+penTarget(struct pen_tool *pen, NSView *content)
+{
+  NSView *hit = touchHitView(content, pen->point);
+  if (![hit respondsToSelector:@selector(lumenAcceptsPen)] || ![hit lumenAcceptsPen]
+      || ![hit respondsToSelector:@selector(lumenPen:point:pressure:tilt:eraser:time:)]) hit = nil;
+  if (hit != pen->target)
+    {
+      NSView *old = pen->target;
+      pen->target = [hit retain];
+      [old lumenPen:@"leave" point:pen->point pressure:0 tilt:pen->tilt
+              eraser:pen->eraser time:pen->time / 1000.0];
+      [old release];
+      if (pen->target)
+        {
+          penCancelTouch(pen, content);
+          pen->changed |= pen->buttons;
+        }
+      penSend(pen, @"enter");
+    }
+  if (pen->win)
+    penCursor(pen, [pen->target respondsToSelector:@selector(lumenDrawsPenCursor)]
+                   && [pen->target lumenDrawsPenCursor]);
 }
 
 void
@@ -208,29 +277,11 @@ penFrame(void *data, struct zwp_tablet_tool_v2 *tool, uint32_t time)
       || (pen->target && (![pen->target isDescendantOf:content]
                           || [pen->target isHiddenOrHasHiddenAncestor])))
     {
+      if (!pen->out && pen->cursor == PenCursorHidden) penCursor(pen, NO);
       penEnd(pen);
       return;
     }
-  if (!pen->contact && !pen->out)
-    {
-      NSView *hit = touchHitView(content, pen->point);
-      if (![hit respondsToSelector:@selector(lumenAcceptsPen)] || ![hit lumenAcceptsPen]
-          || ![hit respondsToSelector:@selector(lumenPen:point:pressure:tilt:eraser:time:)]) hit = nil;
-      if (hit != pen->target)
-        {
-          NSView *old = pen->target;
-          pen->target = [hit retain];
-          [old lumenPen:@"leave" point:pen->point pressure:0 tilt:pen->tilt
-                  eraser:pen->eraser time:time / 1000.0];
-          [old release];
-          if (pen->target)
-            {
-              penCancelTouch(pen, content);
-              pen->changed |= pen->buttons;
-            }
-          penSend(pen, @"enter");
-        }
-    }
+  if (!pen->contact && !pen->out) penTarget(pen, content);
   if (!pen->win) return;
   if (pen->changed && [pen->target respondsToSelector:@selector(lumenPenButton:pressed:point:)])
     {
@@ -264,6 +315,8 @@ penFrame(void *data, struct zwp_tablet_tool_v2 *tool, uint32_t time)
       pen->contact = NO;
       if (pen->target) penSend(pen, @"up");
       else penMouse(pen, NSLeftMouseUp);
+      // The tip may stop over a control without another hover frame.
+      if (pen->win && !pen->out) penTarget(pen, [window contentView]);
     }
   if (pen->out) penEnd(pen);
   pen->changed = 0;
@@ -287,7 +340,7 @@ static void penIn(void *data, PenTool *tool, uint32_t serial,
   penEnd(pen);
   pen->win = surface ? wl_surface_get_user_data(surface) : NULL;
   pen->tablet = tablet;
-  pen->serial = serial;
+  pen->proximitySerial = pen->serial = serial;
 }
 static void penOut(void *data, PenTool *tool) { ((struct pen_tool *)data)->out = YES; }
 static void penDown(void *data, PenTool *tool, uint32_t serial)
@@ -329,6 +382,7 @@ static void penRemoved(void *data, PenTool *tool)
   struct pen_tool *pen = data;
   wl_list_remove(&pen->link);
   penEnd(pen);
+  if (pen->arrow) wl_surface_destroy(pen->arrow);
   zwp_tablet_tool_v2_destroy(tool);
   free(pen);
 }

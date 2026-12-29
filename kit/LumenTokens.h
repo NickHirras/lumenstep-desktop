@@ -18,6 +18,8 @@ enum {
     LMSizeTouchTarget = 44,
     LMSizeIcon = 20,
     LMSizeCursor = 24,
+    LMSizeInkCursorMin = 4,
+    LMSizeInkCursorRing = 8,
     LMSizeHeader = 48,
     LMSizePanel = 36,
     LMSizeHeaderInset = 8,
@@ -286,6 +288,7 @@ static const double LMOpacityHeaderEdge = 0.24;
 static const double LMOpacityHover = 0.06;
 static const double LMOpacityPressed = 0.12;
 static const double LMOpacityDisabledInk = 0.46;
+static const double LMOpacityInkHighlighter = 0.32;
 static const double LMOpacityScrimLight = 0.18;
 static const double LMOpacityScrimDark = 0.4;
 static const double LMScrollWheelStep = 72;

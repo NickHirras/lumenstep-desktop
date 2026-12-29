@@ -11,6 +11,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 #include <wayland-server-core.h>
+#include <wayland-server-protocol.h>
 
 extern const struct wl_seat_listener seat_listener;
 extern const struct wl_touch_listener touch_listener;
@@ -117,7 +118,19 @@ static struct wl_resource *serverSeat;
 static void release(struct wl_client *c, struct wl_resource *r) { (void)c; wl_resource_destroy(r); }
 static void touchGone(struct wl_resource *r) { (void)r; touches--; }
 static const struct { void (*release)(struct wl_client *, struct wl_resource *); } touchCalls = { release };
-static void getPointer(struct wl_client *c, struct wl_resource *r, uint32_t id) { (void)c; (void)r; (void)id; assert(0); }
+static int mouseRestores;
+static uint32_t mouseSurfaceID;
+static void restoreMouse(struct wl_client *c, struct wl_resource *r, uint32_t serial,
+                          struct wl_resource *s, int32_t x, int32_t y) {
+  assert(serial == 90 && s && wl_resource_get_id(s) == mouseSurfaceID && x == 3 && y == 6);
+  mouseRestores++;
+}
+static void getPointer(struct wl_client *c, struct wl_resource *r, uint32_t id) {
+  static const struct wl_pointer_interface calls = { .set_cursor = restoreMouse, .release = release };
+  assert(mouseSurfaceID);
+  wl_resource_set_implementation(wl_resource_create(c, &wl_pointer_interface, 5, id),
+                                 &calls, NULL, NULL);
+}
 static void getKeyboard(struct wl_client *c, struct wl_resource *r, uint32_t id) { (void)c; (void)r; (void)id; assert(0); }
 static void getTouch(struct wl_client *c, struct wl_resource *r, uint32_t id) {
   (void)r;
@@ -151,10 +164,30 @@ static const struct wl_registry_listener regEvents = { global, removed };
 extern const struct wl_interface wl_compositor_interface, wl_surface_interface;
 static struct wl_compositor *comp;
 static struct wl_resource *serverSurface;
+static int cursorCommits, cursorSurfaces;
+static void cursorAttach(struct wl_client *c, struct wl_resource *r, struct wl_resource *buffer,
+                         int32_t x, int32_t y) {
+  assert(buffer && wl_shm_buffer_get(buffer));
+}
+static void cursorDamage(struct wl_client *c, struct wl_resource *r,
+                         int32_t x, int32_t y, int32_t width, int32_t height) {
+  assert(width > 0 && height > 0);
+}
+static void cursorCommit(struct wl_client *c, struct wl_resource *r) { cursorCommits++; }
+static void cursorGone(struct wl_resource *r) { cursorSurfaces--; }
+static const struct wl_surface_interface cursorCalls = {
+  .destroy = release, .attach = cursorAttach, .damage = cursorDamage, .commit = cursorCommit
+};
 static void mk_surf(struct wl_client *c, struct wl_resource *r, uint32_t id) {
   (void)r;
-  serverSurface = wl_resource_create(c, &wl_surface_interface, 3, id);
-  wl_resource_set_implementation(serverSurface, NULL, NULL, NULL);
+  struct wl_resource *s = wl_resource_create(c, &wl_surface_interface, 3, id);
+  if (serverSurface) {
+    cursorSurfaces++;
+    wl_resource_set_implementation(s, &cursorCalls, NULL, cursorGone);
+  } else {
+    serverSurface = s;
+    wl_resource_set_implementation(s, NULL, NULL, NULL);
+  }
 }
 static const struct {
   void (*create_surface)(struct wl_client *, struct wl_resource *, uint32_t);
@@ -166,9 +199,11 @@ static void bindComp(struct wl_client *c, void *d, uint32_t v, uint32_t id) {
   wl_resource_set_implementation(sc, &compCalls, NULL, NULL);
 }
 static void regComp(void *data, struct wl_registry *reg, uint32_t id, const char *name, uint32_t ver) {
-  (void)data; (void)ver;
+  WaylandConfig *cfg = data;
   if (!strcmp(name, "wl_compositor"))
     comp = wl_registry_bind(reg, id, &wl_compositor_interface, 3);
+  if (!strcmp(name, "wl_shm"))
+    cfg->shm = wl_registry_bind(reg, id, &wl_shm_interface, 1);
 }
 static const struct wl_registry_listener compListener = { regComp, removed };
 
@@ -227,11 +262,13 @@ int main(void) {
 
   struct window win = { .window_id = 1, .width = 400, .height = 300 };
   assert(wl_global_create(server, &wl_compositor_interface, 3, NULL, bindComp));
-  wl_registry_add_listener(wl_display_get_registry(cfg.display), &compListener, NULL);
+  assert(!wl_display_init_shm(server));
+  wl_registry_add_listener(wl_display_get_registry(cfg.display), &compListener, &cfg);
   serve(&cfg);
   assert(wl_display_dispatch(cfg.display) >= 0);
   serve(&cfg);
-  assert(comp);
+  assert(comp && cfg.shm);
+  cfg.compositor = comp;
   struct wl_surface *surface = wl_compositor_create_surface(comp);
   wl_surface_set_user_data(surface, &win);
 

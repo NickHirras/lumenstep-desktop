@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 #pragma once
-#import <AppKit/AppKit.h>
+#import "LumenKit.h"
 #include <math.h>
 #include <stdlib.h>
 #include <stdint.h>
@@ -294,4 +294,139 @@ static inline NSBezierPath *LMInkBrushOutline(const LMInkSample *samples, NSUInt
 
 static inline NSBezierPath *LMInkOutline(const LMInkSample *samples, NSUInteger count, CGFloat width) {
     return LMInkBrushOutline(samples, count, width, NULL, nil);
+}
+
+// Pen feedback lives in flipped view coordinates, outside the document
+// transform. Pass the nominal width at the current zoom. Hover has no
+// pressure, so use the full nib instead of a zero-pressure hairline.
+typedef enum {
+    LMInkCursorPen, LMInkCursorPencil, LMInkCursorFountain, LMInkCursorHighlighter,
+    LMInkCursorEraser, LMInkCursorCrosshair, LMInkCursorArrow, LMInkCursorHand, LMInkCursorText
+} LMInkCursorKind;
+
+static inline CGFloat LMInkCursorDiameter(LMInkCursorKind kind, CGFloat width, NSPoint tilt) {
+    if (!isfinite(width)) width = 0;
+    switch (kind) {
+        case LMInkCursorPencil:
+            if (isfinite(tilt.x) && isfinite(tilt.y)) width *= LMInkPencilScale(tilt);
+            break;
+        case LMInkCursorEraser: return MAX(LMSizeInkCursorRing,width);
+        case LMInkCursorCrosshair: case LMInkCursorArrow:
+        case LMInkCursorHand: case LMInkCursorText: return LMSizeCursor;
+        default: break;
+    }
+    return MAX(LMSizeInkCursorMin,width);
+}
+
+// Include the keyline, antialiasing and any rotation of the nib. Computing
+// damage for the old and new positions needs no paths or graphics context.
+static inline NSRect LMInkCursorBounds(LMInkCursorKind kind, NSPoint point, CGFloat width, NSPoint tilt) {
+    if (!isfinite(point.x) || !isfinite(point.y)) return NSZeroRect;
+    CGFloat d = LMInkCursorDiameter(kind,width,tilt);
+    CGFloat offset = kind == LMInkCursorArrow ? 0 : d/2;
+    NSRect box = NSMakeRect(point.x-offset,point.y-offset,d,d);
+    return NSIntegralRect(NSInsetRect(box,-2*LMStrokeRule,-2*LMStrokeRule));
+}
+
+// The platform cursor image can be owned entirely by the compositor.
+// Draw the non-writing tools as vectors on the same 24-unit grid.
+static inline void LMInkCursorSymbol(NSBezierPath *path, LMInkCursorKind kind, NSPoint point) {
+    if (kind == LMInkCursorArrow) {
+        NSPoint arrow[] = {{0,0},{0,17},{4,13},{8,21},{11,19.5},{7,12},{14,12}};
+        [path appendBezierPathWithPoints:arrow count:sizeof(arrow)/sizeof(*arrow)];
+        [path closePath];
+    } else if (kind == LMInkCursorHand) {
+        [path moveToPoint:NSMakePoint(-6,1)];
+        for (int i=0; i<4; i++) {
+            CGFloat x = -6+4*i, y = i == 1 ? -9 : i == 3 ? -5 : -7;
+            [path lineToPoint:NSMakePoint(x,y)];
+            [path curveToPoint:NSMakePoint(x+4,y) controlPoint1:NSMakePoint(x,y-2.6)
+                controlPoint2:NSMakePoint(x+4,y-2.6)];
+            [path lineToPoint:NSMakePoint(x+4,i == 3 ? 2 : -1)];
+        }
+        [path curveToPoint:NSMakePoint(-5,7) controlPoint1:NSMakePoint(10,11)
+            controlPoint2:NSMakePoint(0,13)];
+        [path lineToPoint:NSMakePoint(-10,1)];
+        [path curveToPoint:NSMakePoint(-6,1) controlPoint1:NSMakePoint(-12,-2)
+            controlPoint2:NSMakePoint(-9,-3)];
+        [path closePath];
+    } else if (kind == LMInkCursorText) {
+        for (int y=-9; y<=9; y+=18) {
+            [path moveToPoint:NSMakePoint(-4,y)];
+            [path lineToPoint:NSMakePoint(4,y)];
+        }
+        [path moveToPoint:NSMakePoint(0,-9)];
+        [path lineToPoint:NSMakePoint(0,9)];
+    } else {
+        for (int sign=-1; sign<=1; sign+=2) {
+            [path moveToPoint:NSMakePoint(3*sign,0)];
+            [path lineToPoint:NSMakePoint(10*sign,0)];
+            [path moveToPoint:NSMakePoint(0,3*sign)];
+            [path lineToPoint:NSMakePoint(0,10*sign)];
+        }
+    }
+    NSAffineTransform *placement = [NSAffineTransform transform];
+    [placement translateXBy:point.x yBy:point.y];
+    [placement scaleBy:LMSizeCursor/24.];
+    [path transformUsingAffineTransform:placement];
+}
+
+static inline void LMDrawInkCursor(LMInkCursorKind kind, NSPoint point, CGFloat width,
+                                   NSPoint tilt, NSColor *color) {
+    if (!isfinite(point.x) || !isfinite(point.y)) return;
+    if (!isfinite(tilt.x) || !isfinite(tilt.y)) tilt = NSZeroPoint;
+    CGFloat d = LMInkCursorDiameter(kind,width,tilt);
+    NSBezierPath *path = [NSBezierPath bezierPath];
+    BOOL solid = NO;
+    switch (kind) {
+        case LMInkCursorArrow: case LMInkCursorHand:
+        case LMInkCursorCrosshair: case LMInkCursorText:
+            LMInkCursorSymbol(path,kind,point);
+            solid = kind == LMInkCursorArrow || kind == LMInkCursorHand;
+            if (solid) color = kind == LMInkCursorHand ? [NSColor whiteColor] : [NSColor blackColor];
+            break;
+        case LMInkCursorFountain:
+            LMInkNibCap(path,LMInkFountainNib(tilt),point,d/2);
+            solid = YES;
+            break;
+        default:
+            [path appendBezierPathWithOvalInRect:NSMakeRect(point.x-d/2,point.y-d/2,d,d)];
+            solid = d < LMSizeInkCursorRing && kind != LMInkCursorHighlighter;
+            break;
+    }
+
+    // Contrast against the pigment itself. On a photo or inverted paper,
+    // at least one of the two adjacent colors remains visible.
+    NSColor *rgb = [color colorUsingColorSpaceName:NSCalibratedRGBColorSpace] ?: [NSColor blackColor];
+    unsigned hex = lmPackRgb([rgb redComponent],[rgb greenComponent],[rgb blueComponent]);
+    NSColor *edge = LMContrastRatio(hex,0) > LMContrastRatio(hex,0xffffff)
+        ? [NSColor blackColor] : [NSColor whiteColor];
+    [NSGraphicsContext saveGraphicsState];
+    if (kind == LMInkCursorHighlighter) {
+        [[rgb colorWithAlphaComponent:LMOpacityInkHighlighter] setFill];
+        [path fill];
+    }
+    [path setLineJoinStyle:NSRoundLineJoinStyle];
+    BOOL openPath = kind == LMInkCursorCrosshair || kind == LMInkCursorText;
+    [path setLineWidth:(openPath ? 3 : 2)*LMStrokeRule];
+    [edge setStroke];
+    [path stroke];
+    if (solid) {
+        [rgb setFill];
+        [path fill];
+        if (kind == LMInkCursorHand) {
+            // Keep the lines between adjacent fingers inside the palm.
+            [edge setStroke];
+            [path setLineWidth:LMStrokeRule];
+            [path stroke];
+        }
+    } else {
+        // Keep a single keyline outside a hollow tip. Its inner edge
+        // stays open even at the minimum size.
+        if (openPath) [path setLineWidth:LMStrokeRule];
+        else [path addClip];
+        [rgb setStroke];
+        [path stroke];
+    }
+    [NSGraphicsContext restoreGraphicsState];
 }
