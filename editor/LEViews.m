@@ -272,6 +272,11 @@ static void LEDrawGlyph(LEButtonIcon kind, NSRect box, NSColor *color, CGFloat s
 }
 @end
 
+@interface LEEditor (LEDocumentMenuActions)
+- (BOOL)canRevealTab:(LETab *)target;
+- (void)revealTab:(LETab *)target;
+@end
+
 @interface LETabButton : LMTabItemButton {
   @public
     LETab *tabItem;
@@ -297,13 +302,15 @@ static void LEDrawGlyph(LEButtonIcon kind, NSRect box, NSColor *color, CGFloat s
     [newItem setRepresentedObject:tabItem];
     [menu addItem:[NSMenuItem separatorItem]];
     for (NSString *name in List(@"Open Beside", @"Move Tab Left", @"Move Tab Right",
-                                @"Move Tab to New Window", @"Version History")) {
+                                @"Move Tab to New Window", @"Version History…",
+                                @"Save a Copy…", @"Reveal in Files")) {
         NSMenuItem *entry = [menu addItemWithTitle:name action:@selector(tabAction:) keyEquivalent:@""];
         [entry setTarget:self];
         [entry setRepresentedObject:tabItem];
         if ([name isEqual:@"Move Tab Left"]) [entry setEnabled:(idx > 0)];
         else if ([name isEqual:@"Move Tab Right"]) [entry setEnabled:(idx + 1 < count)];
         else if ([name isEqual:@"Move Tab to New Window"]) [entry setEnabled:(count > 1)];
+        else if ([name isEqual:@"Reveal in Files"]) [entry setEnabled:[editor canRevealTab:tabItem]];
     }
     [menu addItem:[NSMenuItem separatorItem]];
     NSMenuItem *closeItem = [menu addItemWithTitle:@"Close Tab" action:@selector(tabAction:) keyEquivalent:@""];
@@ -327,9 +334,14 @@ static void LEDrawGlyph(LEButtonIcon kind, NSRect box, NSColor *color, CGFloat s
         [editor moveTab:item to:idx - 1];
     } else if ([cmd isEqual:@"Move Tab Right"] && idx + 1 < [editor->tabs count]) {
         [editor moveTab:item to:idx + 1];
-    } else if ([cmd isEqual:@"Version History"]) {
+    } else if ([cmd isEqual:@"Version History…"] || [cmd isEqual:@"Version History"]) {
         [editor activate:item];
         [editor showHistory];
+    } else if ([cmd isEqual:@"Save a Copy…"]) {
+        [editor activate:item];
+        [editor command:@"Save a Copy…"];
+    } else if ([cmd isEqual:@"Reveal in Files"]) {
+        [editor revealTab:item];
     } else {
         [editor openWindowFor:item beside:[cmd isEqual:@"Open Beside"]];
     }

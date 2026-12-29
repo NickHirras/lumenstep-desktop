@@ -14,6 +14,15 @@
 - (NSArray *)versionsFor:(NSString *)key error:(NSString **)error;
 - (NSDictionary *)contentsFor:(NSString *)key version:(NSString *)identifier error:(NSString **)error;
 
+// Unified timeline combining app-captured versions with read-only local
+// File History snapshots of the same canonical path ($LUMEN_HISTORY_DIR,
+// defaulting to ~/.history; mapped against $LUMEN_HISTORY_SOURCE or Home).
+// Symlinks, missing files and consecutive identical snapshots are skipped.
+// Passing nil or a path outside Home returns app versions (or an empty array).
+- (NSArray *)versionsFor:(NSString *)key filePath:(NSString *)path error:(NSString **)error;
+- (NSData *)dataFor:(NSString *)key version:(NSString *)identifier filePath:(NSString *)path error:(NSString **)error;
+- (NSDictionary *)contentsFor:(NSString *)key version:(NSString *)identifier filePath:(NSString *)path error:(NSString **)error;
+
 // Submit the previous durable contents before a changed save. YES includes
 // duplicates and coalesced automatic saves. On NO keep both copies intact.
 - (BOOL)preserve:(NSDictionary *)propertyList forKey:(NSString *)key reason:(NSString *)reason

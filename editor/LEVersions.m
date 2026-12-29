@@ -152,9 +152,51 @@ static NSDictionary *Payload(LEBuffer *buffer) {
     [self historyFailure:error];
     return NO;
 }
+- (BOOL)canRevealTab:(LETab *)target {
+    return target && target->doc && [target->doc->path isAbsolutePath] &&
+           !busy && !comparison && ![LMReview activeIn:window] && ![LMPrintSheet activeIn:window];
+}
+- (void)revealTab:(LETab *)target {
+    if (![self canRevealTab:target]) return;
+    NSString *path = target->doc->path;
+    if (![[NSFileManager defaultManager] fileExistsAtPath:path]) {
+        [self message:LEMissingOnDisk];
+        return;
+    }
+    const char *recordPath = getenv("LUMEN_TEST_REVEAL_FILE");
+    if (recordPath && recordPath[0]) {
+        [path writeToFile:[NSString stringWithUTF8String:recordPath]
+               atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+        return;
+    }
+    NSString *uri = [[[NSURL fileURLWithPath:path] absoluteString]
+        stringByReplacingOccurrencesOfString:@"'" withString:@"%27"];
+    NSTask *task = [[[NSTask alloc] init] autorelease];
+    [task setLaunchPath:@"/usr/bin/gdbus"];
+    [task setArguments:[NSArray arrayWithObjects:
+        @"call", @"--session",
+        @"--dest", @"org.freedesktop.FileManager1",
+        @"--object-path", @"/org/freedesktop/FileManager1",
+        @"--method", @"org.freedesktop.FileManager1.ShowItems",
+        [NSString stringWithFormat:@"['%@']", uri], @"", nil]];
+    [task setStandardOutput:[NSFileHandle fileHandleWithNullDevice]];
+    [task setStandardError:[NSFileHandle fileHandleWithNullDevice]];
+    @try {
+        [task launch];
+    } @catch (NSException *exception) {
+        (void)exception;
+        NSTask *fallback = [[[NSTask alloc] init] autorelease];
+        [fallback setLaunchPath:@"/usr/bin/xdg-open"];
+        [fallback setArguments:[NSArray arrayWithObject:[path stringByDeletingLastPathComponent]]];
+        [fallback setStandardOutput:[NSFileHandle fileHandleWithNullDevice]];
+        [fallback setStandardError:[NSFileHandle fileHandleWithNullDevice]];
+        @try { [fallback launch]; } @catch (NSException *ignored) { (void)ignored; }
+    }
+}
 - (NSDictionary *)version:(NSString *)identifier {
-    if (!identifier) return nil;
-    NSDictionary *value = [root->versions contentsFor:tab->doc->versionKey version:identifier error:NULL];
+    if (!identifier || !tab) return nil;
+    NSString *key = [self historyKey:tab->doc error:NULL];
+    NSDictionary *value = [root->versions contentsFor:key version:identifier filePath:tab->doc->path error:NULL];
     if (![[value objectForKey:@"text"] isKindOfClass:[NSString class]] ||
         ![[LEBuffer encodings] containsObject:[value objectForKey:@"encoding"]] ||
         ![List(@"LF",@"CRLF",@"CR") containsObject:[value objectForKey:@"eol"]]) return nil;
@@ -167,7 +209,7 @@ static NSDictionary *Payload(LEBuffer *buffer) {
     if (busy || !tab || LMWindowHasActiveSheet(window)) return;
     NSString *error = nil;
     NSString *key = [self historyKey:tab->doc error:&error];
-    NSArray *entries = key ? [root->versions versionsFor:key error:&error] : nil;
+    NSArray *entries = key ? [root->versions versionsFor:key filePath:tab->doc->path error:&error] : nil;
     if (!entries) { [self historyFailure:error]; return; }
     [historyError release];
     historyError = nil;
@@ -244,10 +286,19 @@ static NSDictionary *Payload(LEBuffer *buffer) {
     if (!comparison || LMWindowHasActiveSheet(window)) return;
     if ([command isEqual:@"Done"]) { [self endHistory]; return; }
     if ([command isEqual:@"Clear History…"]) {
+        NSUInteger localCount = 0;
+        for (NSDictionary *row in reviewed) {
+            NSString *rid = [row objectForKey:@"id"];
+            if (![rid isKindOfClass:[NSString class]] || ![rid hasPrefix:@"history:"]) localCount++;
+        }
+        if (!localCount) {
+            [comparison setStatus:@"Only read-only File History snapshots are available."];
+            return;
+        }
         [LMReview presentIn:window header:LMHeaderClass() ? LMSizeHeader : 0
             title:@"Permanently clear local history?"
-            explanation:F(@"This removes all %lu earlier versions of “%@” on this device. Your current work stays intact. This cannot be undone.",
-                (unsigned long)[reviewed count],[tab title])
+            explanation:F(@"This removes all %lu earlier version%@ of “%@” saved by Editor on this device. Your current work stays intact. This cannot be undone.",
+                (unsigned long)localCount, localCount == 1 ? @"" : @"s", [tab title])
             confirm:@"Clear History" target:self action:@selector(clearDecision:)];
         return;
     }

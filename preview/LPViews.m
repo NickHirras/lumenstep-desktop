@@ -8,6 +8,8 @@
 #import "../kit/LumenTransition.inc"
 #import "../kit/LumenClipboard.h"
 #import "../kit/LumenCheckpoint.inc"
+#import "../kit/LumenVersions.inc"
+#include <objc/runtime.h>
 #include <sys/file.h>
 #import "../kit/LumenUtility.inc"
 #import "../kit/LumenViewport.h"
@@ -2426,6 +2428,8 @@ enum { kTextPaneTop = 86, kTextPaneRow = LMSizeControl + LMSpace2 };
 - (void)copyTimerTick:(NSTimer *)sender;
 - (void)stopTextJobFor:(LPDocument *)doc;
 - (void)refreshProgressIndicator;
+- (void)installVersionSaveHooks;
+- (void)setRegularViewsHiddenForHistory:(BOOL)hidden;
 - (BOOL)openDocumentAtPath:(NSString *)path allowPasswordPrompt:(BOOL)allowPrompt recordRecent:(BOOL)recordRecent;
 - (BOOL)openChosen:(NSString *)path password:(NSString *)password recordRecent:(BOOL)recordRecent
               page:(NSUInteger)page search:(NSString *)query guarded:(BOOL)guarded;
@@ -2494,6 +2498,14 @@ enum { kTextPaneTop = 86, kTextPaneRow = LMSizeControl + LMSpace2 };
     NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"Tab"] autorelease];
     NSMenuItem *openItem = [menu addItemWithTitle:@"Open…" action:@selector(openDocumentPanel:) keyEquivalent:@""];
     [openItem setTarget:controller];
+    NSMenuItem *vhItem = [menu addItemWithTitle:@"Version History…" action:@selector(contextVersionHistory:) keyEquivalent:@""];
+    [vhItem setTarget:self];
+    [vhItem setEnabled:![previewTab->doc isLocked] && ![previewTab->doc isEncrypted]];
+    NSMenuItem *copyItem = [menu addItemWithTitle:@"Save a Copy…" action:@selector(contextSaveCopy:) keyEquivalent:@""];
+    [copyItem setTarget:self];
+    NSMenuItem *revealItem = [menu addItemWithTitle:@"Reveal in Files" action:@selector(contextRevealInFiles:) keyEquivalent:@""];
+    [revealItem setTarget:self];
+    [revealItem setEnabled:[[previewTab->doc filePath] isAbsolutePath]];
     [menu addItem:[NSMenuItem separatorItem]];
     NSMenuItem *leftItem = [menu addItemWithTitle:@"Move Tab Left" action:@selector(contextMoveLeft:) keyEquivalent:@""];
     [leftItem setTarget:self];
@@ -2505,6 +2517,24 @@ enum { kTextPaneTop = 86, kTextPaneRow = LMSizeControl + LMSpace2 };
     NSMenuItem *closeItem = [menu addItemWithTitle:@"Close Tab" action:@selector(contextClose:) keyEquivalent:@""];
     [closeItem setTarget:self];
     return menu;
+}
+- (void)contextVersionHistory:(id)sender {
+    (void)sender;
+    if (!controller || !previewTab) return;
+    [controller activateTab:previewTab];
+    [controller showVersionHistory:nil];
+}
+- (void)contextSaveCopy:(id)sender {
+    (void)sender;
+    if (!controller || !previewTab) return;
+    [controller activateTab:previewTab];
+    [controller saveCopyAction:nil];
+}
+- (void)contextRevealInFiles:(id)sender {
+    (void)sender;
+    if (!controller || !previewTab) return;
+    [controller activateTab:previewTab];
+    [controller revealInFilesAction:nil];
 }
 - (void)contextMoveLeft:(id)sender {
     (void)sender;
@@ -2756,13 +2786,28 @@ static void lpResolvePrintScale(LMPrintSettings *settings, CGFloat *outFactor, B
 @interface LPWindow : LMDocumentWindow
 @end
 @implementation LPWindow
+- (NSString *)lumenDocumentTitle {
+    LPWindowController *ctrl = (LPWindowController *)[self delegate];
+    LPPreviewTab *tab = ctrl ? [ctrl activePreviewTab] : nil;
+    if (tab) return [ctrl titleForTab:tab];
+    return [[ctrl document] fileName];
+}
 - (NSMenu *)lumenDocumentMenu {
-    if (![[self representedFilename] isAbsolutePath] || [LMReview activeIn:self] || [LMPrintSheet activeIn:self]) return nil;
+    LPWindowController *ctrl = (LPWindowController *)[self delegate];
+    if (!ctrl || ![ctrl document] || ![[[ctrl document] filePath] isAbsolutePath] ||
+        [ctrl isShowingVersionHistory] || [LMReview activeIn:self] || [LMPrintSheet activeIn:self]) return nil;
     NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"Document"] autorelease];
-    [[menu addItemWithTitle:@"Save a Copy…" action:@selector(saveCopyAction:) keyEquivalent:@""] setTarget:[self delegate]];
-    [[menu addItemWithTitle:@"Export…" action:@selector(exportDocumentPanel:) keyEquivalent:@""] setTarget:[self delegate]];
-    [[menu addItemWithTitle:@"Print…" action:@selector(printDocumentAction:) keyEquivalent:@""] setTarget:[self delegate]];
-    [[menu addItemWithTitle:@"File Information" action:@selector(toggleInspector:) keyEquivalent:@""] setTarget:[self delegate]];
+    NSMenuItem *vh = [menu addItemWithTitle:@"Version History…" action:@selector(showVersionHistory:) keyEquivalent:@""];
+    NSMenuItem *copy = [menu addItemWithTitle:@"Save a Copy…" action:@selector(saveCopyAction:) keyEquivalent:@""];
+    NSMenuItem *reveal = [menu addItemWithTitle:@"Reveal in Files" action:@selector(revealInFilesAction:) keyEquivalent:@""];
+    [menu addItem:[NSMenuItem separatorItem]];
+    NSMenuItem *exp = [menu addItemWithTitle:@"Export…" action:@selector(exportDocumentPanel:) keyEquivalent:@""];
+    NSMenuItem *printItem = [menu addItemWithTitle:@"Print…" action:@selector(printDocumentAction:) keyEquivalent:@""];
+    NSMenuItem *info = [menu addItemWithTitle:@"File Information" action:@selector(toggleInspector:) keyEquivalent:@""];
+    for (NSMenuItem *item in [NSArray arrayWithObjects:vh, copy, reveal, exp, printItem, info, nil]) {
+        [item setTarget:ctrl];
+        [item setEnabled:[ctrl validateMenuItem:item]];
+    }
     return menu;
 }
 - (BOOL)performKeyEquivalent:(NSEvent *)event {
@@ -2808,6 +2853,10 @@ static void lpResolvePrintScale(LMPrintSettings *settings, CGFloat *outFactor, B
     [startupDocumentPath release];
     [startupSearchQuery release];
     [awaitingPasswordPath release];
+    [versionsStore release];
+    [versionsStorePath release];
+    [versionComparison release];
+    [versionReturnFocus release];
     [super dealloc];
 }
 
@@ -3003,6 +3052,11 @@ static void lpEnsureSheetsOnTop(NSView *surface) {
     [self addMenuItem:fileMenu title:@"Export…" action:@selector(exportDocumentPanel:) key:@"e" target:self];
     [self addMenuItem:fileMenu title:@"Export Current Page as PNG…" action:@selector(exportCurrentPagePNG:) key:@"" target:self];
     [fileMenu addItem:[NSMenuItem separatorItem]];
+    NSMenuItem *historyItem = [self addMenuItem:fileMenu title:@"Version History"
+                                         action:@selector(showVersionHistory:) key:@"h" target:self];
+    [historyItem setKeyEquivalentModifierMask:NSCommandKeyMask | NSAlternateKeyMask];
+    [self addMenuItem:fileMenu title:@"Reveal in Files" action:@selector(revealInFilesAction:) key:@"" target:self];
+    [fileMenu addItem:[NSMenuItem separatorItem]];
     [self addMenuItem:fileMenu title:@"Print…" action:@selector(printDocumentAction:) key:@"p" target:self];
     [fileMenu addItem:[NSMenuItem separatorItem]];
     [self addMenuItem:fileMenu title:@"Close Tab" action:@selector(closeTab:) key:@"w" target:self];
@@ -3091,6 +3145,7 @@ static void lpEnsureSheetsOnTop(NSView *surface) {
 }
 
 - (void)startApplication {
+    [self installVersionSaveHooks];
     if (!pendingOpen) pendingOpen = [NSMutableArray new];
     if (!tabs) tabs = [NSMutableArray new];
     if (!additionalFiles) additionalFiles = [NSMutableArray new];
@@ -3370,6 +3425,7 @@ static void lpEnsureSheetsOnTop(NSView *surface) {
     [searchField setBackgroundColor:LMRawColor(p.controlBg)];
     [sideModeSegments setSelectedIndex:[sideModeSegments selectedIndex]];
     [inspectorView syncControlsFromDocument];
+    if (versionComparison) [versionComparison refreshAppearance];
 }
 
 - (void)appearanceChanged:(NSNotification *)note {
@@ -3919,6 +3975,14 @@ static void LPReparentPreservingFocus(NSWindow *win, NSView *child, NSView *newP
 }
 
 - (void)layoutMainWindow {
+    if (versionComparison) {
+        CGFloat top = LMHeaderClass() ? LMSizeHeader : 0;
+        NSRect b = [surface bounds];
+        LMLayoutHeaderStrip(surface, tabStrip, NO, 0, 0, 0);
+        [versionComparison setFrame:NSMakeRect(0, top, NSWidth(b), MAX(1.0, NSHeight(b) - top))];
+        [self setRegularViewsHiddenForHistory:YES];
+        return;
+    }
     NSRect b = [surface bounds];
     CGFloat w = NSWidth(b), h = NSHeight(b);
     BOOL rtl = LPRTL(surface);
@@ -5110,6 +5174,16 @@ static void LPReparentPreservingFocus(NSWindow *win, NSView *child, NSView *newP
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
     if ([LMReview activeIn:window] || [LMPrintSheet activeIn:window]) return NO;
     SEL act = [item action];
+    if (versionComparison) {
+        return sel_isEqual(act, @selector(showVersionHistory:)) ||
+               sel_isEqual(act, @selector(closeTab:)) ||
+               sel_isEqual(act, @selector(performClose:)) ||
+               sel_isEqual(act, @selector(terminate:));
+    }
+    if (sel_isEqual(act, @selector(showVersionHistory:)))
+        return document != nil && ![document isLocked] && ![document isEncrypted] && !operation;
+    if (sel_isEqual(act, @selector(revealInFilesAction:)))
+        return document != nil && [[document filePath] isAbsolutePath] && !operation;
     if (sel_isEqual(act, @selector(toggleSidebar:)) || sel_isEqual(act, @selector(resetSidebar:)))
         return document && [document kind] == LPDocumentKindPDF;
     if (sel_isEqual(act, @selector(openDocumentPanel:))) return !operation;
@@ -5143,6 +5217,17 @@ static void LPReparentPreservingFocus(NSWindow *win, NSView *child, NSView *newP
     if (sheet) {
         if (control && c=='w') [sheet cancel:self];
         else if (![sheet performKeyEquivalent:event] && !control) return NO;
+        return YES;
+    }
+    if (versionComparison) {
+        if ([versionComparison handleKey:event]) return YES;
+        if (control) {
+            if (c=='h' && (flags & NSAlternateKeyMask)) [self endVersionHistory:nil];
+            else if (c=='w' && !shift) [self endVersionHistory:nil];
+            else if (c=='w' && shift) [window performClose:nil];
+            else if (c=='q') [NSApp terminate:nil];
+            return YES;
+        }
         return YES;
     }
     id focus = [window firstResponder];
@@ -5295,6 +5380,10 @@ static void LPReparentPreservingFocus(NSWindow *win, NSView *child, NSView *newP
         return YES;
     }
     if (!control) return NO;
+    if (c=='h' && !shift && (flags & NSAlternateKeyMask)) {
+        [self showVersionHistory:nil];
+        return YES;
+    }
     if (c=='\t' || c==NSBackTabCharacter) { [self cycleTab:shift]; return YES; }
     if (editing || reading) {
         if (c=='c' && (editing || [focus selectedRange].length)) { [focus copy:nil]; return YES; }
@@ -5711,3 +5800,5 @@ static BOOL lpWaitUntil(NSDate *limit) {
 }
 
 @end
+
+#import "LPVersions.inc"

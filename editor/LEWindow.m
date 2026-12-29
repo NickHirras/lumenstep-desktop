@@ -34,22 +34,52 @@
     return NO;
 }
 @end
+@interface LEEditor (LEDocumentMenuActions)
+- (BOOL)canRevealTab:(LETab *)target;
+- (void)revealTab:(LETab *)target;
+@end
+
 @implementation LEWindow
 - (NSMenu *)lumenDocumentMenu {
     LEEditor *editor = [self delegate];
     if (!editor || !editor->tab || editor->comparison || [LMReview activeIn:self] || [LMPrintSheet activeIn:self]) return nil;
     NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"Document"] autorelease];
-    for (NSString *name in List(@"Save As…", @"Save a Copy…", @"Print…", @"Version History", @"Open Beside")) {
-        id item = [menu addItemWithTitle:name action:@selector(documentAction:) keyEquivalent:@""];
+    for (NSString *name in List(@"Version History…", @"Save As…", @"Save a Copy…", @"Reveal in Files", @"Print…", @"Open Beside")) {
+        NSMenuItem *item = [menu addItemWithTitle:name action:@selector(documentAction:) keyEquivalent:@""];
         [item setTarget:self];
         [item setRepresentedObject:editor->tab];
+        [item setEnabled:[self validateMenuItem:item]];
     }
     return menu;
 }
+- (BOOL)validateMenuItem:(NSMenuItem *)item {
+    LEEditor *editor = [self delegate];
+    if (!editor || !editor->tab || editor->comparison || editor->busy ||
+        [LMReview activeIn:self] || [LMPrintSheet activeIn:self]) return NO;
+    LETab *target = [item representedObject] ?: editor->tab;
+    if (![editor->tabs containsObject:target]) return NO;
+    NSString *title = [item title];
+    if ([title isEqual:@"Reveal in Files"]) return [editor canRevealTab:target];
+    if ([title isEqual:@"Version History…"]) {
+        NSMenuItem *probe = [[[NSMenuItem alloc] initWithTitle:@"Version History" action:NULL keyEquivalent:@""] autorelease];
+        return [editor validateMenuItem:probe];
+    }
+    return [editor validateMenuItem:item];
+}
 - (void)documentAction:(id)sender {
     LEEditor *editor = [self delegate];
-    if (editor && editor->tab == [sender representedObject] && !editor->comparison && ![LMReview activeIn:self] && ![LMPrintSheet activeIn:self])
-        [editor command:[sender title]];
+    LETab *target = [sender representedObject];
+    if (!editor || editor->comparison || editor->busy ||
+        [LMReview activeIn:self] || [LMPrintSheet activeIn:self] ||
+        !target || ![editor->tabs containsObject:target]) return;
+    if (editor->tab != target) [editor activate:target];
+    NSString *title = [sender title];
+    if ([title isEqual:@"Version History…"] || [title isEqual:@"Version History"])
+        [editor command:@"Version History"];
+    else if ([title isEqual:@"Reveal in Files"])
+        [editor revealTab:target];
+    else
+        [editor command:title];
 }
 - (NSString *)lumenDocumentTitle {
     LEEditor *editor = [self delegate];

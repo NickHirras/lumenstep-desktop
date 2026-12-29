@@ -222,7 +222,7 @@ static BOOL LPCommitAtomicTempFile(NSString *tmpPath, int fd, NSString *destPath
     return YES;
 }
 
-static BOOL LPWriteDataAtomically(NSData *data, NSString *destPath, NSError **outError) {
+BOOL LPWriteDataAtomically(NSData *data, NSString *destPath, NSError **outError) {
     if (![data length]) {
         if (outError) *outError = LPMakeError(113, LPNotMade);
         return NO;
@@ -426,12 +426,35 @@ static BOOL LPWriteDataAtomically(NSData *data, NSString *destPath, NSError **ou
     NSUInteger revision;
     LPPageState *pageState;
     LPImageAdjustments adjustments;
+    BOOL fullDocument;
+    LPDocumentKind kind;
+    NSUInteger pageCount;
+    unsigned long long fileSizeBytes;
+    NSMutableArray *pageStates;
+    NSMutableArray *outlineItems;
+    NSData *sourceData;
+    NSData *pixels;
+    unsigned char *baseRGBA;
+    NSInteger baseWidth;
+    NSInteger baseHeight;
+    NSInteger baseBitsPerSample;
+    NSInteger baseSamplesPerPixel;
+    BOOL baseHasAlpha;
+    NSString *baseColorSpace;
+    CGFloat baseDPI;
+    NSString *formatLabel;
 }
 @end
 
 @implementation LPUndoSnapshot
 - (void)dealloc {
     [pageState release];
+    [pageStates release];
+    [outlineItems release];
+    [sourceData release];
+    [pixels release];
+    [baseColorSpace release];
+    [formatLabel release];
     [super dealloc];
 }
 @end
@@ -1112,7 +1135,7 @@ static BOOL LPPictureTooLarge(LMPhotoFacts facts, NSError **outError) {
 
     kind = LPDocumentKindImage;
     pageCount = 1;
-    NSString *ext = [[filePath pathExtension] uppercaseString];
+    NSString *ext = [[([filePath length] ? filePath : fileName) pathExtension] uppercaseString];
     formatLabel = [[NSString stringWithFormat:@"%@ Image", [ext length] ? ext : @"Raster"] copy];
 
     LPPageState *st = [[[LPPageState alloc] init] autorelease];
@@ -1212,7 +1235,7 @@ static BOOL LPPictureTooLarge(LMPhotoFacts facts, NSError **outError) {
 
     BOOL ok = NO;
     @try {
-        if (isPDF) sourceData = [bytes retain];
+        sourceData = [bytes retain];
         ok = isPDF ? [self loadPDFAtPath:expanded password:password error:outError]
                    : [self loadImageData:bytes error:outError];
     } @catch (NSException *exception) {
@@ -1224,6 +1247,79 @@ static BOOL LPPictureTooLarge(LMPhotoFacts facts, NSError **outError) {
         return nil;
     }
     return self;
+}
+
++ (LPDocument *)documentWithData:(NSData *)data fileName:(NSString *)name error:(NSError **)outError {
+    if (![data length]) {
+        if (outError) *outError = LPMakeError(300, @"The file is empty. Try getting it again.");
+        return nil;
+    }
+    LPDocument *doc = [[LPDocument alloc] init];
+    if (!doc) return nil;
+    doc->pageStates = [[NSMutableArray alloc] init];
+    doc->outlineItems = [[NSMutableArray alloc] init];
+    doc->pageCache = [[NSMutableDictionary alloc] init];
+    doc->pageCacheOrder = [[NSMutableArray alloc] init];
+    doc->thumbCache = [[NSMutableDictionary alloc] init];
+    doc->undoStack = [NSMutableArray new];
+    doc->redoStack = [NSMutableArray new];
+    doc->adjustments = LPDefaultAdjustments();
+    doc->filePath = [@"" copy];
+    doc->identityPath = [@"" copy];
+    doc->fileName = [(name ?: @"Document") copy];
+    doc->fileSizeBytes = (unsigned long long)[data length];
+    doc->sourceData = [data retain];
+    BOOL isPDF = ([data length] >= 4 && memcmp([data bytes], "%PDF", 4) == 0) ||
+                 [[[doc->fileName pathExtension] lowercaseString] isEqualToString:@"pdf"];
+    BOOL ok = NO;
+    @try {
+        ok = isPDF ? [doc loadPDFAtPath:@"" password:nil error:outError]
+                   : [doc loadImageData:data error:outError];
+    } @catch (NSException *exception) {
+        if (outError) *outError = LPMakeError(3, @"The file is damaged. Try getting it again.");
+    }
+    if (!ok) {
+        [doc release];
+        return nil;
+    }
+    return [doc autorelease];
+}
+
+- (NSData *)originalFileData {
+    if ([sourceData length]) return sourceData;
+    if (!isEncrypted && [filePath isAbsolutePath]) return [NSData dataWithContentsOfFile:filePath];
+    return nil;
+}
+
+- (NSData *)lastSavedMilestoneData { return lastSavedData; }
+
+- (void)setLastSavedMilestoneData:(NSData *)data {
+    if (lastSavedData == data) return;
+    [lastSavedData release];
+    lastSavedData = [data copy];
+}
+
+- (NSData *)serializedDocumentData:(NSError **)outError {
+    if (!dirty && [sourceData length]) return sourceData;
+    char folder[] = "/tmp/lumen-preview-ver-XXXXXX";
+    if (!mkdtemp(folder)) {
+        if (outError) *outError = LPMakeError(425, LPNotMade);
+        return nil;
+    }
+    NSString *dir = [NSString stringWithUTF8String:folder];
+    LPExportFormat fmt = (kind == LPDocumentKindPDF) ? LPExportFormatPDF : LPExportFormatPNG;
+    NSString *ext = (fmt == LPExportFormatPDF) ? @"pdf" : @"png";
+    NSString *tmpPath = [dir stringByAppendingPathComponent:[@"snapshot." stringByAppendingString:ext]];
+    NSData *result = nil;
+    @try {
+        LPDocument *snap = [self exportSnapshot];
+        if ([snap ensurePopplerLoaded] && [snap exportToPath:tmpPath format:fmt currentPage:0 quality:0.92 error:outError]) {
+            result = [NSData dataWithContentsOfFile:tmpPath];
+        }
+    } @finally {
+        [[NSFileManager defaultManager] removeItemAtPath:dir error:NULL];
+    }
+    return result;
 }
 
 - (void)dealloc {
@@ -1259,6 +1355,7 @@ static BOOL LPPictureTooLarge(LMPhotoFacts facts, NSError **outError) {
     [undoStack release];
     [redoStack release];
     [sourceVersion release];
+    [lastSavedData release];
     [pdfPassword release];
     [pagesWithText release];
     [scannedPages release];
@@ -1648,9 +1745,114 @@ static BOOL LPPictureTooLarge(LMPhotoFacts facts, NSError **outError) {
     LPUndoSnapshot *snap = [(forward ? redoStack : undoStack) lastObject];
     return snap ? snap->pageIndex : NSNotFound;
 }
+- (void)snapshotFullDocumentInto:(NSMutableArray *)stack page:(NSUInteger)focusPage {
+    LPUndoSnapshot *snap = [[[LPUndoSnapshot alloc] init] autorelease];
+    snap->fullDocument = YES;
+    snap->pageIndex = pageCount ? MIN(focusPage, pageCount - 1) : 0;
+    snap->revision = revision;
+    snap->adjustments = adjustments;
+    snap->kind = kind;
+    snap->pageCount = pageCount;
+    snap->fileSizeBytes = fileSizeBytes;
+    snap->pageStates = [[NSMutableArray alloc] initWithArray:pageStates copyItems:YES];
+    snap->outlineItems = [[NSMutableArray alloc] initWithArray:outlineItems];
+    snap->sourceData = [sourceData retain];
+    snap->pixels = [pixels retain];
+    snap->baseRGBA = baseRGBA;
+    snap->baseWidth = baseWidth;
+    snap->baseHeight = baseHeight;
+    snap->baseBitsPerSample = baseBitsPerSample;
+    snap->baseSamplesPerPixel = baseSamplesPerPixel;
+    snap->baseHasAlpha = baseHasAlpha;
+    snap->baseColorSpace = [baseColorSpace copy];
+    snap->baseDPI = baseDPI;
+    snap->formatLabel = [formatLabel copy];
+    [stack addObject:snap];
+    if ([stack count] > 40) [stack removeObjectAtIndex:0];
+}
+
+- (void)applyFullSnapshot:(LPUndoSnapshot *)snap {
+    BOOL hadDrawer = (drawer != nil);
+    if (hadDrawer) [self stopDrawing];
+    [self stopReading];
+    if (popplerDoc) {
+        g_object_unref((PopplerDocument *)popplerDoc);
+        popplerDoc = NULL;
+    }
+    kind = snap->kind;
+    pageCount = snap->pageCount;
+    fileSizeBytes = snap->fileSizeBytes;
+    adjustments = snap->adjustments;
+    [pageStates release];
+    pageStates = [[NSMutableArray alloc] initWithArray:snap->pageStates copyItems:YES];
+    [outlineItems release];
+    outlineItems = [[NSMutableArray alloc] initWithArray:snap->outlineItems];
+    [sourceData release];
+    sourceData = [snap->sourceData retain];
+    [pixels release];
+    pixels = [snap->pixels retain];
+    baseRGBA = snap->baseRGBA;
+    baseWidth = snap->baseWidth;
+    baseHeight = snap->baseHeight;
+    baseBitsPerSample = snap->baseBitsPerSample;
+    baseSamplesPerPixel = snap->baseSamplesPerPixel;
+    baseHasAlpha = snap->baseHasAlpha;
+    [baseColorSpace release];
+    baseColorSpace = [snap->baseColorSpace copy];
+    baseDPI = snap->baseDPI;
+    [formatLabel release];
+    formatLabel = [snap->formatLabel copy];
+    [pagesWithText removeAllObjects];
+    [scannedPages removeAllObjects];
+    [recognizedText removeAllObjects];
+    if (kind == LPDocumentKindPDF && [sourceData length]) {
+        popplerDoc = [self newPopplerWithPassword:pdfPassword error:NULL];
+    }
+    [self invalidateAllCaches];
+    if (hadDrawer) [self setDrawsLater:YES];
+}
+
+- (BOOL)replaceContentsWithDocument:(LPDocument *)replacement currentPage:(NSUInteger)focusPage {
+    if (!replacement || [replacement isLocked]) return NO;
+    [self snapshotFullDocumentInto:undoStack page:focusPage];
+    [redoStack removeAllObjects];
+    LPUndoSnapshot *next = [[[LPUndoSnapshot alloc] init] autorelease];
+    next->fullDocument = YES;
+    next->pageIndex = replacement->pageCount ? MIN(focusPage, replacement->pageCount - 1) : 0;
+    next->kind = replacement->kind;
+    next->pageCount = replacement->pageCount;
+    next->fileSizeBytes = replacement->fileSizeBytes;
+    next->adjustments = replacement->adjustments;
+    next->pageStates = [[NSMutableArray alloc] initWithArray:replacement->pageStates copyItems:YES];
+    next->outlineItems = [[NSMutableArray alloc] initWithArray:replacement->outlineItems];
+    next->sourceData = [replacement->sourceData retain];
+    next->pixels = [replacement->pixels retain];
+    next->baseRGBA = replacement->baseRGBA;
+    next->baseWidth = replacement->baseWidth;
+    next->baseHeight = replacement->baseHeight;
+    next->baseBitsPerSample = replacement->baseBitsPerSample;
+    next->baseSamplesPerPixel = replacement->baseSamplesPerPixel;
+    next->baseHasAlpha = replacement->baseHasAlpha;
+    next->baseColorSpace = [replacement->baseColorSpace copy];
+    next->baseDPI = replacement->baseDPI;
+    next->formatLabel = [replacement->formatLabel copy];
+    [self applyFullSnapshot:next];
+    revision = ++nextRevision;
+    dirty = YES;
+    return YES;
+}
+
 - (BOOL)restoreFrom:(NSMutableArray *)stack to:(NSMutableArray *)inverse {
     LPUndoSnapshot *snap = [stack lastObject];
     if (!snap) return NO;
+    if (snap->fullDocument) {
+        [self snapshotFullDocumentInto:inverse page:snap->pageIndex];
+        [self applyFullSnapshot:snap];
+        revision = snap->revision;
+        dirty = revision != savedRevision;
+        [stack removeLastObject];
+        return YES;
+    }
     [self snapshotPage:snap->pageIndex into:inverse];
     [pageStates replaceObjectAtIndex:snap->pageIndex withObject:snap->pageState];
     adjustments = snap->adjustments;
@@ -2307,6 +2509,9 @@ NSString *LPWriteRecognizedTextDraft(NSString *document, NSUInteger page, NSStri
     copy->isEncrypted = isEncrypted;
     copy->pdfPassword = [pdfPassword copy];
     copy->sourceData = [sourceData retain];
+    copy->pageCache = [[NSMutableDictionary alloc] init];
+    copy->pageCacheOrder = [[NSMutableArray alloc] init];
+    copy->thumbCache = [[NSMutableDictionary alloc] init];
     return copy;
 }
 

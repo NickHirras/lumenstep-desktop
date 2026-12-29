@@ -17,6 +17,14 @@
 - (NSString *)accessibilityLabel;
 @end
 
+@interface LPWindowController (LPVersionTestCallbacks)
+- (void)versionComparisonCommand:(NSString *)command version:(NSString *)identifier;
+@end
+
+@interface NSWindow (LPDocumentMenuTest)
+- (NSMenu *)lumenDocumentMenu;
+@end
+
 static NSButton *findButtonNamed(NSView *root, NSString *title) {
     if ([root isKindOfClass:[NSButton class]] && [[(NSButton *)root title] isEqual:title])
         return (NSButton *)root;
@@ -283,6 +291,224 @@ static void testPen(LPWindowController *owner) {
     [owner undoAction:nil];
     [owner setActiveTool:previous];
     assert([doc totalAnnotationCount] == count && [view lumenAcceptsPen] == (previous == LPToolFreehand));
+}
+
+static void saveViewPNG(NSView *view, NSString *destPath) {
+    [view displayIfNeeded];
+    NSRect bounds = [view bounds];
+    if (NSIsEmptyRect(bounds)) return;
+    NSBitmapImageRep *rep = [view bitmapImageRepForCachingDisplayInRect:bounds];
+    if (!rep) return;
+    [view cacheDisplayInRect:bounds toBitmapImageRep:rep];
+    NSData *png = [rep representationUsingType:NSPNGFileType properties:nil];
+    if ([png length]) [png writeToFile:destPath atomically:YES];
+}
+
+static void assertNoClippingInBar(NSView *view, CGFloat maxWidth) {
+    for (NSView *sub in [view subviews]) {
+        if ([sub isHidden]) continue;
+        if ([sub isKindOfClass:[NSButton class]] || [sub isKindOfClass:[LMSegments class]]) {
+            NSRect f = [sub frame];
+            assert(NSMinX(f) >= -0.5 && NSMaxX(f) <= maxWidth + 0.5);
+        }
+    }
+}
+
+static void checkVersionHistory(LPWindowController *owner, NSString *fixtures, NSString *manualPath, BOOL reduced) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSDictionary *priv = [NSDictionary dictionaryWithObject:[NSNumber numberWithInt:0700]
+                                                   forKey:NSFilePosixPermissions];
+    NSString *vhRoot = [fixtures stringByAppendingPathComponent:@"vh-test"];
+    [fm removeItemAtPath:vhRoot error:NULL];
+    NSString *srcHome = [vhRoot stringByAppendingPathComponent:@"home"];
+    NSString *histDir = [srcHome stringByAppendingPathComponent:@".history"];
+    NSString *docsDir = [srcHome stringByAppendingPathComponent:@"Documents"];
+    NSString *verDir = [vhRoot stringByAppendingPathComponent:@"versions"];
+    NSString *revealLog = [vhRoot stringByAppendingPathComponent:@"revealed.txt"];
+    NSString *savedV1 = [vhRoot stringByAppendingPathComponent:@"saved-v1.pdf"];
+    NSString *copyOut = [vhRoot stringByAppendingPathComponent:@"exported-copy.pdf"];
+    assert([fm createDirectoryAtPath:docsDir withIntermediateDirectories:YES attributes:priv error:NULL]);
+    assert([fm createDirectoryAtPath:histDir withIntermediateDirectories:YES attributes:priv error:NULL]);
+    assert([fm createDirectoryAtPath:verDir withIntermediateDirectories:YES attributes:priv error:NULL]);
+
+    NSString *docPath = [docsDir stringByAppendingPathComponent:@"VersionManual.pdf"];
+    assert([fm copyItemAtPath:manualPath toPath:docPath error:NULL]);
+    NSData *origBytes = [NSData dataWithContentsOfFile:docPath];
+    assert([origBytes length] > 0);
+
+    setenv("LUMEN_PREVIEW_VERSIONS_DIR", [verDir fileSystemRepresentation], 1);
+    setenv("LUMEN_HISTORY_DIR", [histDir fileSystemRepresentation], 1);
+    setenv("LUMEN_HISTORY_SOURCE", [srcHome fileSystemRepresentation], 1);
+    setenv("LUMEN_TEST_REVEAL_FILE", [revealLog fileSystemRepresentation], 1);
+    setenv("LUMEN_PREVIEW_HISTORY_COPY_PATH", [copyOut fileSystemRepresentation], 1);
+
+    LPDocument *previousDoc = [owner document];
+    NSWindow *win = [[owner canvasView] window];
+    NSSize origSize = [[win contentView] bounds].size;
+    assert([owner openDocumentAtPath:docPath]);
+    LPDocument *vhDoc = [owner document];
+    assert(vhDoc && vhDoc != previousDoc && [vhDoc pageCount] == 3);
+
+    // Header document title menu exposes Version History…, Save a Copy… and Reveal in Files.
+    NSMenu *docMenu = [win lumenDocumentMenu];
+    NSMenuItem *vhMenu = [docMenu itemWithTitle:@"Version History…"];
+    NSMenuItem *copyMenu = [docMenu itemWithTitle:@"Save a Copy…"];
+    NSMenuItem *revealMenu = [docMenu itemWithTitle:@"Reveal in Files"];
+    assert(vhMenu && [vhMenu isEnabled]);
+    assert(copyMenu && [copyMenu isEnabled]);
+    assert(revealMenu && [revealMenu isEnabled]);
+    [[revealMenu target] performSelector:[revealMenu action] withObject:revealMenu];
+    assert([[NSString stringWithContentsOfFile:revealLog encoding:NSUTF8StringEncoding error:NULL]
+            isEqual:[docPath stringByStandardizingPath]]);
+
+    // Mutate (rotate + highlight annotation), then save a copy to preserve origBytes as "Before Save".
+    NSUInteger baseAnnots = [vhDoc totalAnnotationCount];
+    [owner rotateRight:nil];
+    LPAnnotation *hl = [LPAnnotation annotationWithTool:LPToolHighlight page:0];
+    hl->rect = NSMakeRect(60, 100, 220, 32);
+    hl->colorHex = 0xf59e0b;
+    assert([vhDoc addAnnotation:hl]);
+    assert([vhDoc totalAnnotationCount] == baseAnnots + 1);
+    assert([owner startExport:savedV1 format:LPExportFormatPDF save:YES]);
+    waitForIdle();
+    NSData *v1Bytes = [NSData dataWithContentsOfFile:savedV1];
+    assert([v1Bytes length] > 0 && ![v1Bytes isEqual:origBytes]);
+
+    // Rotate again so Current (180°) differs from both Assistant (90°) and Before Save (0°).
+    [owner rotateRight:nil];
+    assert([vhDoc stateForPage:0]->rotationDegrees == 180);
+
+    // Seed two .history snapshots: an Assistant milestone and a later identical hourly snapshot.
+    settle(0.05);
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+    NSArray *snaps = [NSArray arrayWithObjects:
+        [NSDictionary dictionaryWithObjectsAndKeys:
+            @"20261229-120000-assistant", @"id",
+            [NSNumber numberWithDouble:now + 0.02], @"ts",
+            @"assistant", @"kind", nil],
+        [NSDictionary dictionaryWithObjectsAndKeys:
+            @"20261229-130000-hourly", @"id",
+            [NSNumber numberWithDouble:now + 0.04], @"ts",
+            @"hourly", @"kind",
+            @"Saved automatically", @"label", nil],
+        nil];
+    for (NSDictionary *info in snaps) {
+        NSString *sid = [info objectForKey:@"id"];
+        NSString *sroot = [histDir stringByAppendingPathComponent:sid];
+        NSString *sfile = [sroot stringByAppendingPathComponent:@"files/Documents/VersionManual.pdf"];
+        assert([fm createDirectoryAtPath:[sfile stringByDeletingLastPathComponent]
+             withIntermediateDirectories:YES attributes:priv error:NULL]);
+        assert([v1Bytes writeToFile:sfile atomically:YES]);
+        NSMutableDictionary *meta = [NSMutableDictionary dictionaryWithObjectsAndKeys:
+            sid, @"id",
+            [info objectForKey:@"ts"], @"timestamp",
+            [info objectForKey:@"kind"], @"kind",
+            @"local", @"source", nil];
+        if ([info objectForKey:@"label"]) [meta setObject:[info objectForKey:@"label"] forKey:@"label"];
+        NSData *json = [NSJSONSerialization dataWithJSONObject:meta options:0 error:NULL];
+        NSString *mpath = [sroot stringByAppendingPathComponent:@"meta.json"];
+        assert([json writeToFile:mpath atomically:YES]);
+        assert(!chmod([mpath fileSystemRepresentation], 0600));
+    }
+    settle(0.10);
+
+    // Open Version History with Ctrl+Alt+H.
+    press(win, @"h", NSControlKeyMask | NSAlternateKeyMask);
+    assert([owner isShowingVersionHistory]);
+    LPVersionComparisonView *comp = [owner versionComparisonView];
+    assert(comp != nil);
+    assert([comp versionCount] == 2); // Duplicate hourly snapshot was collapsed.
+    NSArray *rows = [comp versionEntries];
+    assert([[[rows objectAtIndex:0] objectForKey:@"id"] isEqual:@"history:20261229-120000-assistant"]);
+    assert([[[rows objectAtIndex:0] objectForKey:@"reason"] isEqual:@"File History · Before Assistant edit"]);
+    assert([[[rows objectAtIndex:1] objectForKey:@"reason"] isEqual:@"Before Save"]);
+
+    // Wide layout (>= 680): side-by-side panes, synchronized page & zoom.
+    [win setContentSize:NSMakeSize(1180, 720)];
+    assert(![comp isCompactLayout]);
+    assert([[comp modeSegments] isHidden]);
+    CGFloat fitZoom = [comp comparedZoomScale];
+    assert(fitZoom > 0.1);
+    [comp nextPagePressed:nil];
+    assert([comp comparedPage] == 1);
+    [comp zoomInPressed:nil];
+    assert([comp comparedZoomScale] > fitZoom);
+    [comp prevPagePressed:nil];
+    [comp fitPressed:nil];
+    assert([comp comparedPage] == 0);
+    if (!reduced && [fm fileExistsAtPath:@"/work/build/preview"]) {
+        saveViewPNG(comp, @"/work/build/preview/version-history-wide.png");
+    }
+
+    // Compact layout (< 680): labeled segmented toggle and zero clipping at 320px.
+    [win setContentSize:NSMakeSize(320, 560)];
+    assert([comp isCompactLayout]);
+    assert(![[comp modeSegments] isHidden]);
+    assert([comp compactSegmentIndex] == 1);
+    assertNoClippingInBar(comp, 320.0);
+    [comp selectCompactSegment:0];
+    assert([comp compactSegmentIndex] == 0);
+    [comp selectCompactSegment:1];
+    assert([comp compactSegmentIndex] == 1);
+    if (!reduced && [fm fileExistsAtPath:@"/work/build/preview"]) {
+        saveViewPNG(comp, @"/work/build/preview/version-history-compact.png");
+    }
+    [win setContentSize:origSize];
+
+    // Save a Copy… writes the selected historical version without altering the original file.
+    [owner versionComparisonCommand:@"Save a Copy…" version:[comp selectedVersionID]];
+    assert([[NSData dataWithContentsOfFile:copyOut] isEqual:v1Bytes]);
+    assert([[NSData dataWithContentsOfFile:docPath] isEqual:origBytes]);
+
+    // Escape closes Version History while leaving current edits untouched.
+    press(win, @"\033", 0);
+    assert(![owner isShowingVersionHistory]);
+    assert([vhDoc stateForPage:0]->rotationDegrees == 180);
+    assert([vhDoc totalAnnotationCount] == baseAnnots + 1);
+    assert([[NSData dataWithContentsOfFile:docPath] isEqual:origBytes]);
+
+    // Reopen, select "Before Save" (0°, unannotated), Restore -> captures Before Restore, Undo restores 180° + highlight.
+    press(win, @"h", NSControlKeyMask | NSAlternateKeyMask);
+    comp = [owner versionComparisonView];
+    [comp selectVersionAtIndex:1];
+    NSString *beforeSaveID = [comp selectedVersionID];
+    [owner versionComparisonCommand:@"Restore This Version" version:beforeSaveID];
+    assert(![owner isShowingVersionHistory]);
+    assert([vhDoc isDirty]);
+    assert([vhDoc stateForPage:0]->rotationDegrees == 0);
+    assert([vhDoc totalAnnotationCount] == baseAnnots);
+    assert([[NSData dataWithContentsOfFile:docPath] isEqual:origBytes]);
+
+    // Verify "Before Restore" milestone was recorded in the timeline.
+    press(win, @"h", NSControlKeyMask | NSAlternateKeyMask);
+    comp = [owner versionComparisonView];
+    assert([comp versionCount] == 3);
+    assert([[[[comp versionEntries] objectAtIndex:0] objectForKey:@"reason"] isEqual:@"Before Restore"]);
+    press(win, @"\033", 0);
+
+    // One Ctrl+Z Undo restores 180° rotation and highlight annotation; Redo reapplies restore.
+    [owner undoAction:nil];
+    assert([vhDoc stateForPage:0]->rotationDegrees == 180);
+    assert([vhDoc totalAnnotationCount] == baseAnnots + 1);
+    [owner redoAction:nil];
+    assert([vhDoc stateForPage:0]->rotationDegrees == 0);
+    assert([vhDoc totalAnnotationCount] == baseAnnots);
+
+    // Close the temporary VersionManual.pdf tab cleanly via Discard Changes.
+    [owner closeTab:nil];
+    LMReview *review = [LMReview activeIn:win];
+    assert(review != nil);
+    NSButton *discard = findButtonNamed(review, @"Discard Changes");
+    assert(discard != nil);
+    [discard performClick:nil];
+    assert([owner document] == previousDoc);
+
+    unsetenv("LUMEN_PREVIEW_HISTORY_COPY_PATH");
+    unsetenv("LUMEN_TEST_REVEAL_FILE");
+    unsetenv("LUMEN_HISTORY_SOURCE");
+    unsetenv("LUMEN_HISTORY_DIR");
+    unsetenv("LUMEN_PREVIEW_VERSIONS_DIR");
+    [fm removeItemAtPath:vhRoot error:NULL];
 }
 
 int main(void) {
@@ -671,6 +897,8 @@ int main(void) {
     [owner closeTab:nil];
     assert([owner document]==doc);
     checkRecognition(owner, fixtures);
+    assert([owner document]==doc);
+    checkVersionHistory(owner, fixtures, manualPath, reduced);
     assert([owner document]==doc);
 
     // 7. Frictionless window close, explicit Ctrl+W tab close review, session exit & checkpoint failure

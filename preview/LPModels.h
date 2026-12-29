@@ -190,6 +190,7 @@ extern NSString * const LPDocumentDidDrawNotification;
     NSMutableArray *undoStack, *redoStack;
     NSUInteger revision, nextRevision, savedRevision;
     NSString *sourceVersion;
+    NSData *lastSavedData;
     NSString *pdfPassword;
 
     // Text recognized on scanned pages, kept only while the document is open
@@ -212,9 +213,16 @@ extern NSString * const LPDocumentDidDrawNotification;
 - (NSString *)sizeText:(NSSize)size;
 
 + (LPDocument *)lockedPDFDocumentWithFilePath:(NSString *)path;
++ (LPDocument *)documentWithData:(NSData *)data fileName:(NSString *)name error:(NSError **)outError;
 - (id)initWithFilePath:(NSString *)path password:(NSString *)password error:(NSError **)outError;
 // The same, read by another name: what LMHoldPlace holds, whatever has happened to its own name since.
 - (id)initWithFilePath:(NSString *)path readAs:(NSString *)held password:(NSString *)password error:(NSError **)outError;
+- (BOOL)ensurePopplerLoaded;
+- (NSData *)originalFileData;
+- (NSData *)lastSavedMilestoneData;
+- (void)setLastSavedMilestoneData:(NSData *)data;
+- (NSData *)serializedDocumentData:(NSError **)outError;
+- (BOOL)replaceContentsWithDocument:(LPDocument *)replacement currentPage:(NSUInteger)focusPage;
 
 - (LPDocumentKind)kind;
 - (NSString *)filePath;
@@ -367,6 +375,7 @@ extern NSString * const LPDocumentDidDrawNotification;
 
 // Safe atomic file helper exposed for unit testing as well
 BOOL LPValidateSafeOutputPath(NSString *destPath, NSError **outError);
+BOOL LPWriteDataAtomically(NSData *data, NSString *destPath, NSError **outError);
 
 NSString *LPFileVersion(NSString *path);
 

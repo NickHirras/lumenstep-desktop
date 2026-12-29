@@ -26,6 +26,7 @@
 @class LPInspectorView;
 @class LPToolSelectionMark;
 @class LPSubbarRevealView;
+@class LMVersions, LPVersionComparisonView, LPComparisonCanvasView, LPVersionListContent;
 
 typedef enum { LPInspectorInfo = 0, LPInspectorEdit = 1, LPInspectorText = 2 } LPInspectorTab;
 
@@ -392,6 +393,13 @@ extern NSTimeInterval LPPagePatience;
     NSUInteger textPage, textLastPage, textCompleted, textFoundPages;
     NSTimeInterval textStartedAt;
     BOOL textAllPages, textStaging, textReveals;
+
+    // Visual Version History (LPVersions.inc)
+    LMVersions *versionsStore;
+    NSString *versionsStorePath;
+    LPVersionComparisonView *versionComparison;
+    NSResponder *versionReturnFocus;
+    NSUInteger versionComparedRevision;
 }
 
 - (void)startApplication;
@@ -477,6 +485,7 @@ extern NSTimeInterval LPPagePatience;
 - (void)exportDocumentPanel:(id)sender;
 - (void)exportCurrentPagePNG:(id)sender;
 - (void)printDocumentAction:(id)sender;
+- (BOOL)validateMenuItem:(NSMenuItem *)item;
 - (void)toggleSidebar:(id)sender;
 - (void)resetSidebar:(id)sender;
 - (void)sidebarPageChosen;
@@ -537,4 +546,86 @@ extern NSTimeInterval LPPagePatience;
 
 - (BOOL)startOutput:(NSString *)path format:(LPExportFormat)format save:(BOOL)save clipboard:(BOOL)copy;
 - (BOOL)startExport:(NSString *)path format:(LPExportFormat)format save:(BOOL)save;
+@end
+
+@interface LPVersionComparisonView : NSView {
+@public
+    LPWindowController *controller; // unretained
+    NSString *documentTitle;
+    NSString *scopeText;
+    NSArray *entries;
+    NSString *selectedID;
+    NSInteger selectedIndex;
+    LPDocument *currentDoc;
+    LPDocument *historicalDoc;
+    NSData *currentData;
+    NSData *historicalData;
+    BOOL historicalAvailable;
+    BOOL identical;
+    BOOL compactMode;
+    BOOL syncingScroll;
+    BOOL fitMode;
+    NSInteger compactSegment; // 0 = Current, 1 = Selected Version
+    NSUInteger comparedPage;
+    CGFloat comparedZoom;
+    BOOL rtl;
+
+    LMBarButton *doneBtn;
+    LPPillButton *saveCopyBtn;
+    LPPillButton *restoreBtn;
+    LMSegments *modeSegments;
+    LMBarButton *prevPageBtn;
+    LMBarButton *nextPageBtn;
+    LMBarButton *zoomOutBtn;
+    LMBarButton *zoomResetBtn;
+    LMBarButton *zoomInBtn;
+    LMBarButton *fitBtn;
+
+    LMScrollView *listScroll;
+    LPVersionListContent *listContent;
+    LMScrollView *paneScrolls[2]; // 0 = Current, 1 = Selected Version
+    LPComparisonCanvasView *panes[2];
+    NSRect syncBarRect;
+    NSRect paneHeaderRects[2];
+    NSRect listPanelRect;
+}
+- (void)configureTitle:(NSString *)title
+            currentDoc:(LPDocument *)curDoc
+           currentData:(NSData *)curBytes
+              versions:(NSArray *)rows
+                  page:(NSUInteger)initialPage
+            controller:(LPWindowController *)ctrl;
+- (void)setStatus:(NSString *)message;
+- (void)focusSelection;
+- (void)refreshAppearance;
+- (BOOL)handleKey:(NSEvent *)event;
+- (void)syncScrollFrom:(LMScrollView *)source;
+- (void)adjustZoomSteps:(CGFloat)steps;
+
+// Actions & inspection helpers
+- (void)prevPagePressed:(id)sender;
+- (void)nextPagePressed:(id)sender;
+- (void)zoomInPressed:(id)sender;
+- (void)fitPressed:(id)sender;
+- (BOOL)isCompactLayout;
+- (NSUInteger)versionCount;
+- (NSArray *)versionEntries;
+- (NSInteger)selectedVersionIndex;
+- (NSInteger)compactSegmentIndex;
+- (NSUInteger)comparedPage;
+- (CGFloat)comparedZoomScale;
+- (LMSegments *)modeSegments;
+- (void)selectVersionAtIndex:(NSInteger)idx;
+- (void)selectCompactSegment:(NSInteger)seg;
+- (NSString *)selectedVersionID;
+- (NSString *)statusText;
+@end
+
+@interface LPWindowController (LPVersions)
+- (void)showVersionHistory:(id)sender;
+- (void)endVersionHistory:(id)sender;
+- (void)revealInFilesAction:(id)sender;
+- (BOOL)isShowingVersionHistory;
+- (LPVersionComparisonView *)versionComparisonView;
+- (void)setRegularViewsHiddenForHistory:(BOOL)hidden;
 @end

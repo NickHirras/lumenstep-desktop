@@ -180,6 +180,197 @@ static void TestConcurrent(NSString *root)
     assert([seen count] == 20);
 }
 
+static void MakeSnap(NSString *base, NSString *histDir, NSString *outsidePath,
+                     NSString *snapID, NSTimeInterval epoch, NSString *kind, NSString *label,
+                     NSString *source, NSString *driveName, NSData *bytes,
+                     BOOL symlinkLeaf, BOOL symlinkDir, BOOL badMetaID)
+{
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSDictionary *priv = [NSDictionary dictionaryWithObject:[NSNumber numberWithInt:0700]
+                                                   forKey:NSFilePosixPermissions];
+    NSString *snapRoot = [histDir stringByAppendingPathComponent:snapID];
+    NSString *filesDir = [snapRoot stringByAppendingPathComponent:@"files"];
+    NSString *targetDir = [filesDir stringByAppendingPathComponent:@"Documents"];
+    assert([fm createDirectoryAtPath:filesDir withIntermediateDirectories:YES attributes:priv error:NULL]);
+    if (symlinkDir) {
+        NSString *escape = [base stringByAppendingPathComponent:@"escape-dir"];
+        assert([fm createDirectoryAtPath:escape withIntermediateDirectories:YES attributes:priv error:NULL]);
+        assert([bytes writeToFile:[escape stringByAppendingPathComponent:@"Journal.txt"] atomically:YES]);
+        assert(!symlink([escape fileSystemRepresentation], [targetDir fileSystemRepresentation]));
+    } else {
+        assert([fm createDirectoryAtPath:targetDir withIntermediateDirectories:YES attributes:priv error:NULL]);
+        NSString *leaf = [targetDir stringByAppendingPathComponent:@"Journal.txt"];
+        if (symlinkLeaf) {
+            assert(!symlink([outsidePath fileSystemRepresentation], [leaf fileSystemRepresentation]));
+        } else if (bytes) {
+            assert([bytes writeToFile:leaf atomically:YES]);
+        }
+    }
+    NSMutableDictionary *meta = [NSMutableDictionary dictionaryWithObjectsAndKeys:
+        badMetaID ? @"wrong-id" : snapID, @"id",
+        [NSNumber numberWithDouble:epoch], @"timestamp",
+        kind, @"kind",
+        source ?: @"local", @"source",
+        nil];
+    if (label) [meta setObject:label forKey:@"label"];
+    if (driveName) [meta setObject:driveName forKey:@"drive_name"];
+    NSData *json = [NSJSONSerialization dataWithJSONObject:meta options:0 error:NULL];
+    assert(json);
+    NSString *metaPath = [snapRoot stringByAppendingPathComponent:@"meta.json"];
+    assert([json writeToFile:metaPath atomically:YES]);
+    assert(!chmod([metaPath fileSystemRepresentation], 0600));
+}
+
+static void TestUnifiedFileHistory(NSString *base)
+{
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *storeDir = [base stringByAppendingPathComponent:@"unified/Versions"];
+    NSString *srcHome = [base stringByAppendingPathComponent:@"home"];
+    NSString *histDir = [srcHome stringByAppendingPathComponent:@".history"];
+    NSString *docsDir = [srcHome stringByAppendingPathComponent:@"Documents"];
+    NSDictionary *priv = [NSDictionary dictionaryWithObject:[NSNumber numberWithInt:0700]
+                                                   forKey:NSFilePosixPermissions];
+    assert([fm createDirectoryAtPath:docsDir withIntermediateDirectories:YES attributes:priv error:NULL]);
+    assert([fm createDirectoryAtPath:histDir withIntermediateDirectories:YES attributes:priv error:NULL]);
+
+    NSString *docPath = [docsDir stringByAppendingPathComponent:@"Journal.txt"];
+    NSString *outsidePath = [base stringByAppendingPathComponent:@"outside.txt"];
+    NSString *insideHistPath = [histDir stringByAppendingPathComponent:@"secret.txt"];
+    assert([@"live\n" writeToFile:docPath atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+    assert([@"outside\n" writeToFile:outsidePath atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+    assert([@"secret\n" writeToFile:insideHistPath atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+
+    setenv("LUMEN_HISTORY_SOURCE", [srcHome fileSystemRepresentation], 1);
+    setenv("LUMEN_HISTORY_DIR", [histDir fileSystemRepresentation], 1);
+
+    LMVersions *store = [[[TestVersions alloc] initAt:storeDir] autorelease];
+
+    // Clean defaults: nil, outside source root, inside history root, traversal.
+    NSString *err = @"old";
+    NSArray *empty = [store versionsFor:nil filePath:nil error:&err];
+    assert(empty && ![empty count] && !err);
+    assert([[store versionsFor:nil filePath:outsidePath error:&err] count] == 0 && !err);
+    assert([[store versionsFor:nil filePath:insideHistPath error:&err] count] == 0 && !err);
+    assert([[store versionsFor:nil filePath:[docsDir stringByAppendingString:@"/../Documents/Journal.txt"] error:&err] count] == 0 && !err);
+
+    NSTimeInterval t0 = 1798500000.0;
+    NSData *v1Bytes = [@"First draft\n" dataUsingEncoding:NSUTF8StringEncoding];
+    NSData *v2Bytes = [@"Second draft\r\nline two\r\n" dataUsingEncoding:NSUTF8StringEncoding];
+    NSData *v3Bytes = [@"Third draft\n" dataUsingEncoding:NSUTF8StringEncoding];
+
+    // Snapshot 1 (t0 + 0): v1 hourly -> kept.
+    MakeSnap(base, histDir, outsidePath, @"20261229-090000-hourly", t0, @"hourly", @"Saved automatically", @"local", nil, v1Bytes, NO, NO, NO);
+    // Snapshot 2 (t0 + 3600): v1 hourly again -> deduplicated!
+    MakeSnap(base, histDir, outsidePath, @"20261229-100000-hourly", t0 + 3600, @"hourly", @"Saved automatically", @"local", nil, v1Bytes, NO, NO, NO);
+    // Snapshot 3 (t0 + 5400): v1 missing file -> skipped!
+    MakeSnap(base, histDir, outsidePath, @"20261229-103000-hourly", t0 + 5400, @"hourly", @"Saved automatically", @"local", nil, nil, NO, NO, NO);
+    // Snapshot 4 (t0 + 7200): v2 assistant edit -> kept ("Before Assistant edit").
+    MakeSnap(base, histDir, outsidePath, @"20261229-110000-assistant", t0 + 7200, @"assistant", nil, @"local", nil, v2Bytes, NO, NO, NO);
+    // Snapshot 5 (t0 + 7500): symlink leaf -> rejected!
+    MakeSnap(base, histDir, outsidePath, @"20261229-110500-badleaf", t0 + 7500, @"manual", @"Symlink leaf", @"local", nil, v3Bytes, YES, NO, NO);
+    // Snapshot 6 (t0 + 7800): symlink dir -> rejected!
+    MakeSnap(base, histDir, outsidePath, @"20261229-111000-baddir", t0 + 7800, @"manual", @"Symlink dir", @"local", nil, v3Bytes, NO, YES, NO);
+    // Snapshot 7 (t0 + 8100): mismatched meta.json id -> rejected!
+    MakeSnap(base, histDir, outsidePath, @"20261229-111500-badid", t0 + 8100, @"manual", @"Bad ID", @"local", nil, v3Bytes, NO, NO, YES);
+    // Snapshot 8 (t0 + 8400): banned word in label -> sanitized!
+    MakeSnap(base, histDir, outsidePath, @"20261229-112000-manual", t0 + 8400, @"manual", @"Btrfs subvolume copy", @"local", nil, v3Bytes, NO, NO, NO);
+    // Snapshot 9 (t0 + 10800): drive backup with distinct content (back to v1 bytes -> kept because v3 was in between!).
+    MakeSnap(base, histDir, outsidePath, @"20261229-120000-backup", t0 + 10800, @"backup", @"Nightly", @"drive", @"Studio Backup", v1Bytes, NO, NO, NO);
+
+    // Add a symlinked snapshot directory inside .history -> rejected!
+    NSString *outsideSnap = [base stringByAppendingPathComponent:@"escape-snap"];
+    assert([fm createDirectoryAtPath:outsideSnap withIntermediateDirectories:YES attributes:priv error:NULL]);
+    assert(!symlink([outsideSnap fileSystemRepresentation],
+                    [[histDir stringByAppendingPathComponent:@"20261229-121000-linksnap"] fileSystemRepresentation]));
+
+    // Add an app-saved plist version matching v1Bytes at t0 + 1800 (should coalesce with snapshot 1,
+    // preferring the app entry!) and another app version at t0 + 12000 (newest!).
+    NSString *key = [store keyForPath:docPath fingerprint:@"fp1" error:NULL];
+    assert(key);
+    clockSeconds = [[NSDate dateWithTimeIntervalSince1970:t0 + 1800] timeIntervalSinceReferenceDate];
+    NSDictionary *appV1 = [NSDictionary dictionaryWithObjectsAndKeys:
+        @"First draft\n", @"text", @"UTF-8", @"encoding", @"LF", @"eol", nil];
+    assert([store preserve:appV1 forKey:key reason:@"Before Save" automatic:NO error:NULL]);
+    assert([store bindKey:key toPath:docPath fingerprint:@"fp1" error:NULL]);
+
+    // Simulate a later external edit changing the fingerprint while keyForPath returns a new key.
+    NSString *newKey = [store keyForPath:docPath fingerprint:@"fp2" error:NULL];
+    assert(newKey && ![newKey isEqual:key]);
+
+    clockSeconds = [[NSDate dateWithTimeIntervalSince1970:t0 + 12000] timeIntervalSinceReferenceDate];
+    NSDictionary *appV4 = [NSDictionary dictionaryWithObjectsAndKeys:
+        @"Latest in-app text\n", @"text", @"UTF-8", @"encoding", @"LF", @"eol", nil];
+    assert([store preserve:appV4 forKey:key reason:@"Before Auto Save" automatic:NO error:NULL]);
+
+    // Also add an identical hourly snapshot after t0 + 12000 -> deduplicated!
+    MakeSnap(base, histDir, outsidePath, @"20261229-130000-hourly", t0 + 12600, @"hourly", @"Saved automatically", @"local", nil,
+             [@"Latest in-app text\n" dataUsingEncoding:NSUTF8StringEncoding], NO, NO, NO);
+
+    NSArray *unified = [store versionsFor:newKey filePath:docPath error:&err];
+    assert(unified && !err);
+    // Expected newest-first:
+    // 0: appV4 ("Before Auto Save", t0+12000) — hourly duplicate at t0+12600 dropped
+    // 1: backup ("File History · Studio Backup", t0+10800, v1Bytes)
+    // 2: manual ("File History · Saved milestone", t0+8400, v3Bytes — banned words sanitized!)
+    // 3: assistant ("File History · Before Assistant edit", t0+7200, v2Bytes)
+    // 4: appV1 ("Before Save", t0+1800, v1Bytes — coalesced over t0 hourly snapshot)
+    assert([unified count] == 5);
+    assert([[[unified objectAtIndex:0] objectForKey:@"reason"] isEqual:@"Before Auto Save"]);
+    assert([[[unified objectAtIndex:1] objectForKey:@"id"] isEqual:@"history:20261229-120000-backup"]);
+    assert([[[unified objectAtIndex:1] objectForKey:@"reason"] isEqual:@"File History · Studio Backup"]);
+    assert([[[unified objectAtIndex:2] objectForKey:@"id"] isEqual:@"history:20261229-112000-manual"]);
+    assert([[[unified objectAtIndex:2] objectForKey:@"reason"] isEqual:@"File History · Saved milestone"]);
+    assert([[[unified objectAtIndex:3] objectForKey:@"id"] isEqual:@"history:20261229-110000-assistant"]);
+    assert([[[unified objectAtIndex:3] objectForKey:@"reason"] isEqual:@"File History · Before Assistant edit"]);
+    assert([[[unified objectAtIndex:4] objectForKey:@"reason"] isEqual:@"Before Save"]);
+
+    // Verify zero banned words anywhere in labels.
+    for (NSDictionary *row in unified) {
+        NSString *low = [[row objectForKey:@"reason"] lowercaseString];
+        for (NSString *word in [NSArray arrayWithObjects:@"btrfs", @"snapper", @"subvolume", @"ficlone", @"luks", @"qgroup", @"rclone", nil])
+            assert([low rangeOfString:word].location == NSNotFound);
+    }
+
+    // Verify dataFor: and contentsFor: for both history and bound-key app versions.
+    NSData *gotV2Data = [store dataFor:newKey version:@"history:20261229-110000-assistant" filePath:docPath error:&err];
+    assert([gotV2Data isEqual:v2Bytes] && !err);
+    NSDictionary *gotV2Text = [store contentsFor:newKey version:@"history:20261229-110000-assistant" filePath:docPath error:&err];
+    assert(gotV2Text && !err);
+    assert([[gotV2Text objectForKey:@"text"] isEqual:@"Second draft\nline two\n"]);
+    assert([[gotV2Text objectForKey:@"encoding"] isEqual:@"UTF-8"]);
+    assert([[gotV2Text objectForKey:@"eol"] isEqual:@"CRLF"]);
+
+    NSString *appV4ID = [[unified objectAtIndex:0] objectForKey:@"id"];
+    NSData *gotAppData = [store dataFor:newKey version:appV4ID filePath:docPath error:&err];
+    assert([gotAppData isEqual:[@"Latest in-app text\n" dataUsingEncoding:NSUTF8StringEncoding]] && !err);
+    NSDictionary *gotAppContents = [store contentsFor:newKey version:appV4ID filePath:docPath error:&err];
+    assert([[gotAppContents objectForKey:@"text"] isEqual:@"Latest in-app text\n"] && !err);
+
+    // Symlinked / missing history IDs fail cleanly.
+    assert(![store dataFor:newKey version:@"history:20261229-110500-badleaf" filePath:docPath error:&err] && err);
+    assert(![store dataFor:newKey version:@"history:20261229-111000-baddir" filePath:docPath error:&err] && err);
+    assert(![store dataFor:newKey version:@"history:20261229-111500-badid" filePath:docPath error:&err] && err);
+    assert(![store contentsFor:newKey version:@"history:../escape" filePath:docPath error:&err] && err);
+    assert(![store contentsFor:newKey version:@"history:20261229-103000-hourly" filePath:docPath error:&err] && err);
+
+    // clear:matching: ignores history: entries when verifying local rows.
+    assert([store clear:key matching:unified error:&err] && !err);
+    assert(![[store versionsFor:key error:&err] count]);
+
+    // Symlinked LUMEN_HISTORY_DIR root is rejected cleanly with empty array.
+    NSString *linkHist = [base stringByAppendingPathComponent:@"link-history"];
+    assert(!symlink([histDir fileSystemRepresentation], [linkHist fileSystemRepresentation]));
+    setenv("LUMEN_HISTORY_DIR", [linkHist fileSystemRepresentation], 1);
+    assert([[store versionsFor:nil filePath:docPath error:&err] count] == 0 && !err);
+
+    // Missing LUMEN_HISTORY_DIR returns empty array with no error.
+    setenv("LUMEN_HISTORY_DIR", [[base stringByAppendingPathComponent:@"nonexistent-history"] fileSystemRepresentation], 1);
+    assert([[store versionsFor:nil filePath:docPath error:&err] count] == 0 && !err);
+
+    unsetenv("LUMEN_HISTORY_DIR");
+    unsetenv("LUMEN_HISTORY_SOURCE");
+}
+
 int main(void)
 {
     NSAutoreleasePool *pool = [NSAutoreleasePool new];
@@ -192,6 +383,7 @@ int main(void)
     TestRetention(root);
     TestFailure(root);
     TestConcurrent(root);
+    TestUnifiedFileHistory(base);
     assert([[NSFileManager defaultManager] removeItemAtPath:base error:NULL]);
     [pool drain];
     puts("LumenKit local version history passed");

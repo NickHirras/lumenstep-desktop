@@ -34,6 +34,10 @@ Preview uses the unified 48-unit header, `LPPillButton` squircle press morphing 
 - **Safe Atomic Save As / Export & Print**:
   - Save As PDF (`Ctrl+Shift+S`), Export (`Ctrl+E`) to PDF, PNG, JPEG, or TIFF, and **Print…** (`Ctrl+P`) via `LMPrintSheet` with live physical-paper preview, **Save as PDF**, vector Poppler/Cairo page spooling, current-page and page-range selection, and an **Include my marks** option when markup is present
   - Writes to a sibling temporary file (`mkstemp`), calls `fsync`, refuses overwriting symbolic links or non-regular files, and atomically `rename()`s into place so the original file is never corrupted on failure
+- **Visual Version History (`Ctrl+Alt+H`)**:
+  - Preserves previous durable document bytes before saved markup/annotation changes and merges them with deduplicated local File History snapshots (via `LMVersions`)
+  - **File → Version History** and the header document title context menu (**Version History…**, **Save a Copy…**, **Reveal in Files**) open an in-window read-only comparison stage showing **Current** beside the selected PDF or image with synchronized page navigation and zoom controls (switching to a labeled **Current** / **Selected Version** segmented toggle below `680` units)
+  - **Save a Copy…** writes the selected version without changing the original file; **Restore This Version** preserves the working copy first and restores as a new undoable revision (`Ctrl+Z`); **Escape** or **Done** leaves the document untouched
 - **Native Wayland & LumenStep Integration**:
   - Shared document header with the filename, a modified indicator and a separate Close target
   - Full global menu bar exported over DBusMenu via `LumenMenus.bundle`
