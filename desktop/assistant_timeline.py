@@ -18,7 +18,7 @@ Safety & privacy invariants:
 - `Recorder.observe` looks for protected files in every event, even in Full Access. An action that names
   one keeps nothing but its kind and that file's name. One whose result says that it prints the contents
   of one keeps its row and no detail. Either holds for good.
-- A label is the name of a tool or a generic word, never something the tool was given.
+- A label is the name of a tool in the table below or a word for its kind. No other name an agent uses is one.
 """
 from __future__ import annotations
 
@@ -80,9 +80,9 @@ _VOCABULARY = {name: kind for kind, names in {
             'task_get exit_plan_mode enter_plan_mode',
 }.items() for name in names.split()}
 _NAMES = {name.replace('_', ''): kind for name, kind in _VOCABULARY.items()}
-# With the words that stand in for a name nobody can vouch for, and tools whose kind says nothing.
+# With the words for a kind, and tools whose kind says nothing. A label is one of these or a tool of the desktop.
 _SPELLED = {name.replace('_', ''): name for name in (*_VOCABULARY, *(
-    'command tool inspect skill tool_search lsp kill_shell bash_output task_output task_stop ask_user_question '
+    'app command tool inspect skill tool_search lsp kill_shell bash_output task_output task_stop ask_user_question '
     'enter_worktree exit_worktree send_message').split())}
 # How agents write the name of a tool that belongs to the desktop.
 _APP_NAME = re.compile(r'^(?:mcp__lumenstep__|lumenstep(?:__|[-./:])|lumen-mcp · )(\w+)$')
@@ -115,9 +115,6 @@ def kind_of(name: str) -> str:
     return _NAMES.get(re.sub(r'[^a-z0-9]', '', name.lower()), 'other')
 
 
-_BARE = re.compile(r'(?:[\w.-]{1,64} · )?[A-Za-z][\w.-]{0,63}')
-
-
 def known_name(label: str) -> str:
     """The tool that a label names, such as “Read file”, or an empty string.
 
@@ -138,21 +135,18 @@ def is_our_tool(name: str) -> bool:
     return name in TOOL_BY_NAME
 
 
-def tool_label(name: str) -> str:
-    """The label of a tool whose agent says its name. Anything longer than a name is not one."""
-    return known_name(name) or (name if _BARE.fullmatch(name) else 'Tool' if name else '')
-
-
 @lru_cache(maxsize=4096)
+def tool_label(name: str, kind: str = '') -> str:
+    """The label of a tool: its name when this code knows it, or a word for its kind."""
+    if not name or is_our_tool(app_tool(name) or name):
+        return name
+    known = known_name(name)
+    return known if known not in ('', 'Tool') else _GENERIC.get(kind, 'Tool')
+
+
 def old_label(label: str, provider: str = '') -> str:
-    """A label from before steps, when some were the command itself or a file. Only known names stay."""
-    if known := known_name(label):
-        return known
-    if is_our_tool(app_tool(label) or label):
-        return label
-    if provider == 'claude' and ' · ' in label and _BARE.fullmatch(label):
-        return label   # Claude Code names the server and the tool
-    return 'Command' if provider == 'codex' and not _BARE.fullmatch(label) else 'Tool'
+    """A label from before steps, when that of Codex could be the command itself."""
+    return tool_label(label, 'command' if provider == 'codex' and not re.fullmatch(r'[\w.-]*', label) else '')
 
 
 def counted(raw) -> str:
@@ -701,8 +695,11 @@ _TEXT_KEYS = frozenset((*_OLD_KEYS, *_NEW_KEYS, *_WHOLE_KEYS, *_PATCH_KEYS, 'old
                        'new_contents', 'file_content', 'code_edit', 'originalFile', 'oldString', 'newString',
                        'structuredPatch', 'gitDiff', 'unified_diff', 'note', 'notes', 'title', 'description', 'instruction',
                        'instructions', 'reason', 'explanation'))
+# The fields that say which file an edit changes, without `_` and in lower case.
+_FILE_FIELDS = frozenset('filepath path notebookpath absolutepath targetfile filename file oldpath newpath sourcepath '
+                         'destinationpath destination movepath paths files filepaths locations'.split())
+_PROTOCOL = ('sessionUpdate', 'toolCallId', 'id', 'type', 'kind', 'status')   # what an event says of itself
 _WRITES = re.compile(r'(?:^|_)(?:write|edit|edits|create|new|save|draft|update|patch|trash|move|rename)(?:_|$)')
-_TITLE_FILE = re.compile(r'`?(?:\w+(?: to| file)?:? +)?`?([^\s`]+)`?')   # `.env`, and `Write to .env`
 
 
 def is_edit(call: Call, tool: str = '') -> bool:
@@ -715,11 +712,18 @@ def is_edit(call: Call, tool: str = '') -> bool:
 
 
 def _targets(call: Call):
-    """The files that an edit is to change. The text it writes or replaces is content, whatever that mentions."""
-    yield from call.files
-    for change in call.changes:
-        yield from (change.path, change.moved, *_patch_paths(change.patch))
-    left = [('', call.args), ('', call.raw)]
+    """The files that an edit is to change, as (path, whether it surely is one).
+
+    The text it writes or replaces is content, whatever that mentions. What a field that nobody knows says may
+    be a path or a mode, so it is looked at and does not count as the file.
+    """
+    for path in (*call.files, *(path for change in call.changes
+                                for path in (change.path, change.moved, *_patch_paths(change.patch)))):
+        yield path, True
+    raw = call.raw
+    if isinstance(raw, dict):
+        raw = {key: value for key, value in raw.items() if key not in _PROTOCOL}
+    left = [('', call.args), ('', raw)]
     while left:
         key, value = left.pop()
         if isinstance(value, str):
@@ -730,15 +734,16 @@ def _targets(call: Call):
                 except (ValueError, RecursionError):
                     pass
             if key in _PATCH_KEYS or not key:
-                yield from _patch_paths(value)
-            if '\n' not in value and (key in _PATH_KEYS or key not in _TEXT_KEYS and not re.search(r'\s', value)):
-                yield value
+                yield from ((path, True) for path in _patch_paths(value))
+            sure = key.replace('_', '').lower() in _FILE_FIELDS
+            if '\n' not in value and (sure or key not in _TEXT_KEYS and not re.search(r'\s', value)):
+                yield value, sure
         elif isinstance(value, dict):
             for name, item in value.items():
                 name = str(name)
                 named = bool(re.search('[/.]', name))   # a file, and what goes in it
                 if named:
-                    yield name
+                    yield name, False
                 if name not in _TEXT_KEYS or name in _PATCH_KEYS:
                     if not (named and isinstance(item, str)):
                         left.append((name, item))
@@ -746,17 +751,20 @@ def _targets(call: Call):
             left += [(key, item) for item in value]
 
 
-def protected_target(call: Call, places: _Places, shielded, *, known: bool = False) -> str | None:
-    """The name of the protected file that an edit is to change, or None. `known` says that its file is known."""
-    for target in filter(None, map(str, _targets(call))):
-        known = True
-        target = whole(target).replace('${HOME}', '~').replace('$HOME', '~')
+def protected_target(call: Call, places: _Places, shielded, *, known: bool = False) -> tuple[str | None, bool]:
+    """The name of the protected file that an edit is to change, or None, and whether its file is known.
+
+    `known` says that an earlier event named it. Until one has, the title is all there is to tell.
+    """
+    for target, sure in _targets(call):
+        if not (target := whole(str(target)).strip()):
+            continue
+        known = known or sure
+        target = target.replace('${HOME}', '~').replace('$HOME', '~')
         for path in {target, unquote(target)}:
             if _is_protected(path, places, shielded):
-                return one_line(os.path.basename(places.whole(path)), 80)
-    # Without a path, a title such as “Write .env” is all there is to tell.
-    title = None if known else _TITLE_FILE.fullmatch(call.title.strip())
-    return protected_name(title[1], places, shielded) if title else None
+                return one_line(os.path.basename(places.whole(path)), 80), True
+    return None if known else protected_name(call.title, places, shielded), known
 
 
 def _asked(call: Call) -> list:
@@ -862,6 +870,7 @@ class _Action:
     shut: bool = False      # it printed one, and never has a detail again
     searches: bool = False
     edits: bool = False     # it writes, whatever its kind
+    aimed: bool = False     # the file that it changes is known
     held: int = 0           # characters of `call`
     fixed: bool = False     # `call` is gone, and later news are only about its result
 
@@ -1012,9 +1021,9 @@ class Recorder:
         if action is None and not (call.name or call.tool):
             call = replace(call, name=label)
         edits = is_edit(call, action.facts.tool if action else '') or bool(action and action.edits)
-        name = None
+        name, aimed = None, bool(action and action.aimed)
         if edits and not (action and action.marked):
-            name = protected_target(call, self.places, self.details.shielded, known=bool(action and action.facts.path))
+            name, aimed = protected_target(call, self.places, self.details.shielded, known=aimed)
         elif not (action and action.marked):
             name = protected_name(_asked(call), self.places, self.details.shielded)
         if action is None:
@@ -1028,6 +1037,7 @@ class Recorder:
             if todos and not action.marked:
                 action.fixed = False   # each list replaces the one before
             facts = self._learn(action, call)
+        action.aimed = aimed
         if isinstance(call.exit, int):
             action.exit = call.exit
             (self.failed.add if call.exit else self.failed.discard)(agent_id)
@@ -1043,7 +1053,7 @@ class Recorder:
             self._keep(action, facts, call.output, change)
         if state in STATES and state != 'running' and not action.fixed:
             self._let_go(action)   # an argument can be a whole file. What a person can see of it is on disk
-        return change | dict(action=action)
+        return change | dict(action=action, label=tool_label(label, action.facts.tool))
 
     def _keep(self, action: _Action, facts: _Facts | None, output: str | None, change: dict) -> None:
         detail = {}
@@ -1062,15 +1072,16 @@ class Recorder:
         else:
             change['detail'] = action.kept
 
-    def apply(self, message: dict, change: dict) -> None:
+    def apply(self, message: dict, change: dict) -> str:
+        """Bring the step up to date. Return the state it has now, or an empty string when there is none."""
         if over(message):
-            return
+            return ''
         action, state = change['action'], change['state']
         if action is None:
             if not self._full:
                 self._full = True
                 self._append(message, 'note', text='Further actions are not listed')
-            return
+            return ''
         facts, now = action.facts, clock()
         steps = message.setdefault('steps', [])
         step = next((s for s in reversed(steps) if s['id'] == action.step_id), None)
@@ -1105,6 +1116,7 @@ class Recorder:
             step.pop('note', None)
         if fresh:
             self._add(message, step)
+        return step['state']
 
 
 def _extend(holder: dict, key: str, piece: str) -> None:
@@ -1139,30 +1151,45 @@ def begin(message: dict) -> dict:
 
 def restore(message: dict, when: float) -> None:
     """Read a saved reply. A turn cannot go on in a new broker, so `when` the file was written ends it."""
-    if message.get('tools'):
+    if 'tools' in message:
         # Earlier releases kept the start of what a tool was given or returned.
         message['tools'] = [tool | ({'found': found} if (found := old.get('found') or counted(old.get('detail'))) else {})
-                            for tool, old in zip(tools_of(message), [t for t in message['tools'] if isinstance(t, dict)])]
+                            for tool, old in zip(tools_of(message), entries(message, 'tools'))]
     if 'steps' in message:
-        steps = message['steps'] if isinstance(message['steps'], list) else []
-        message['steps'] = [s for s in steps if isinstance(s, dict) and s.get('id') and s.get('kind')
-                            and (s['kind'] not in ('text', 'thinking', 'note') or isinstance(s.get('text'), str))]
+        message['steps'] = list(filter(_is_step, entries(message, 'steps')))
+        for step in message['steps']:
+            if step['kind'] == 'tool':
+                step['label'] = tool_label(str(step.get('label') or 'Tool'), step['tool'])
         close(message, 'cancelled', when)
+
+
+def entries(message: dict, key: str) -> list[dict]:
+    """The `tools` or `steps` of a reply, whatever a file that something else wrote has there."""
+    found = message.get(key)
+    return [entry for entry in found if isinstance(entry, dict)] if isinstance(found, list) else []
+
+
+def _is_step(step: dict) -> bool:
+    """Whether a saved step is of a kind that this code writes."""
+    if not isinstance(step.get('id'), str) or not step['id']:
+        return False
+    if step.get('kind') == 'tool':
+        return step.get('tool') in KINDS and step.get('state') in STATES
+    return step.get('kind') in ('text', 'thinking', 'note') and isinstance(step.get('text'), str)
 
 
 def unfinished(message: dict) -> bool:
     """Whether an action of a saved reply had not ended. Ask before `restore`, which ends them all.
 
-    A list that cannot be read counts as one that had not, since nobody can tell what it did.
+    Anything that `restore` would leave out counts as one that had not, since nobody can tell what it did.
     """
-    for key, tools in (('tools', True), ('steps', False)):
-        actions = message.get(key, [])
-        if not isinstance(actions, list):
+    for key in ('tools', 'steps'):
+        found = entries(message, key)
+        if key in message and (not isinstance(message[key], list) or len(found) != len(message[key])):
             return True
-        for action in actions:
-            if not isinstance(action, dict):
-                return True
-            if (tools or action.get('kind') == 'tool') and action.get('state') not in ('done', 'error', 'cancelled'):
+        for entry in found:
+            action = key == 'tools' or entry.get('kind') == 'tool'
+            if key == 'steps' and not _is_step(entry) or (action or 'state' in entry) and entry.get('state') not in STATES[1:]:
                 return True
     return False
 
@@ -1178,8 +1205,8 @@ def close(message: dict, state: str = 'cancelled', when: float | None = None) ->
         return
     steps = message.get('steps') or []
     Recorder._settle(message)
-    seen = [message['started'], *(step.get(key) or 0 for step in steps for key in ('started', 'ended'))]
-    message['ended'] = max(min(when or clock(), clock()), *seen)
+    seen = [message['started'], *(step.get(key) for step in steps for key in ('started', 'ended'))]
+    message['ended'] = max([min(when or clock(), clock()), *(at for at in seen if type(at) in (int, float))])
     for step in steps:
         if step.get('kind') == 'tool' and step.get('state') == 'running':
             step.update(state=ended_state(step) if state == 'done' else state, ended=message['ended'])
@@ -1197,11 +1224,11 @@ def copied(value):
 
 
 def tools_of(message: dict) -> list[dict]:
-    """The names and states of a reply's tools. A reply without steps is from when a name could be a command."""
-    old, provider = 'steps' not in message, str(message.get('provider') or '')
-    return [{key: old_label(str(value or ''), provider) if old and key == 'label' else value
+    """The names and states of a reply's tools. In one from before steps, a name could be a command."""
+    provider = str(message.get('provider') or '')
+    return [{key: old_label(str(value or ''), provider) if key == 'label' else value
              for key, value in tool.items() if key in ('id', 'label', 'state')}
-            for tool in message.get('tools') or () if isinstance(tool, dict)]
+            for tool in entries(message, 'tools')]
 
 
 def public(message: dict) -> dict:

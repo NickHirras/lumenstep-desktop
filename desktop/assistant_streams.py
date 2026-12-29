@@ -351,7 +351,7 @@ def recover_turn(thread, *, was_running, unfinished=False):
                 message['text'] = 'Stopped.'
         else:
             show_interrupted(thread)
-    for tool in message.get('tools', ()):
+    for tool in assistant_timeline.entries(message, 'tools'):
         if tool.get('state') == 'running':
             tool['state'] = 'cancelled'
     assistant_timeline.close(message, 'cancelled')

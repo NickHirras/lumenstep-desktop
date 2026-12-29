@@ -4224,7 +4224,7 @@ class AssistantBroker(CheckpointActions, StepActions):
                     return
                 if change is not None:
                     state = 'error' if state == 'done' and tc_id in recorder.failed else state
-                    recorder.apply(m, change)
+                    label, state = change['label'], recorder.apply(m, change) or state
                     self.step_details.turn_off(t, change['dropped'])
                 tools = m.setdefault('tools', [])
                 tool = next((x for x in reversed(tools) if tc_id and x.get('id') == tc_id), None)

@@ -2052,34 +2052,34 @@ def _acp_permission(options, req, cb, title, tool_call):
 
 _ACP_KINDS = {'read': 'read', 'edit': 'edit', 'delete': 'edit', 'move': 'edit', 'search': 'search',
               'execute': 'command', 'fetch': 'fetch'}
-_ACP_LABELS = {'read': 'Read', 'edit': 'Edit', 'delete': 'Delete', 'move': 'Move', 'search': 'Search',
-               'execute': 'Command', 'fetch': 'Fetch'}
 _ACP_STATES = {'completed': 'done', 'done': 'done', 'failed': 'error', 'cancelled': 'cancelled',
                'pending': 'running', 'in_progress': 'running', 'running': 'running'}
 
 
 def _acp_label(upd: dict) -> str:
-    """The tool's name, or a word for its kind. An agent's title may be a command or a file's name, whatever
-    it looks like, and status and export must not carry one. So a title counts only when it is a known name."""
+    """The tool's name, which the broker replaces by a word for its kind unless it knows it. An agent's title may
+    be a command or a file's name, so it counts only when the name says nothing and it is a known name itself."""
     name, title = str(upd.get('name') or ''), str(upd.get('title') or '')
     ours = assistant_timeline.app_tool(name) or assistant_timeline.app_tool(title)
     if ours and assistant_timeline.is_our_tool(ours):
         return assistant_timeline.LUMEN_PREFIX + ours
-    label = assistant_timeline.tool_label(clean_tool_display_name(name))
-    if label and label != 'Tool':
-        return label
-    return assistant_timeline.known_name(title) or _ACP_LABELS.get(str(upd.get('kind') or ''), 'Tool')
+    return assistant_timeline.known_name(name) or assistant_timeline.known_name(title) or 'Tool'
 
 
 # What a result says about the run, beside what it printed.
 _ACP_ABOUT = {'metadata', 'status', 'state', 'signal', 'type', 'title', 'description', 'command', 'cwd', 'duration'}
 
 
+def _printed(raw: dict) -> bool:
+    return any(isinstance(value, (str, list, dict)) and value for key, value in raw.items() if key not in _ACP_ABOUT)
+
+
 def _acp_output(raw) -> str:
     """What a tool gave back. An exit code or a duration on its own is not output, and must not replace any."""
-    if isinstance(raw, dict) and not any(isinstance(value, (str, list, dict)) and value
-                                         for key, value in raw.items() if key not in _ACP_ABOUT):
-        return ''
+    if isinstance(raw, dict):
+        about = isinstance(raw.get('result'), dict) and not _printed(raw['result'])   # `_acp_call` finds the code there
+        if not _printed({**raw, 'result': None} if about else raw):
+            return ''
     return '' if isinstance(raw, (int, float)) else assistant_timeline.text_of(raw)
 
 

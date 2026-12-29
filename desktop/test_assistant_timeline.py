@@ -25,6 +25,7 @@ import testenv
 testenv.isolate()
 
 import assistant_drivers as drivers
+import assistant_streams as streams
 import assistant_timeline as timeline
 from assistant_broker import AssistantBroker, _wire
 from assistant_timeline import Call, Change
@@ -1407,6 +1408,41 @@ class Refused(Case):
                 self.assertEqual(bool((thread.get('turn_recovery') or {}).get('paused')), goes_on)
                 broker.shutdown()
 
+    def test_a_reply_that_cannot_be_read_does_not_go_on(self):
+        """Loading leaves out what it cannot read, so the decision is made by what was saved. No shape stops the start."""
+        step = {'id': 'a', 'kind': 'tool', 'tool': 'agent', 'label': 'Agent', 'title': '', 'state': 'done', 'started': 2, 'ended': 3}
+        text, tool = {'id': 's1', 'kind': 'text', 'text': 'Hi'}, {'id': 'a', 'label': 'Bash', 'state': 'done'}
+        less = lambda whole, *keys: {key: value for key, value in whole.items() if key not in keys}
+        odd = (None, 7, 'no', {}, {'0': step}, True)
+        cases = [({'steps': [text, step], 'tools': [tool]}, True), ({'steps': [], 'tools': []}, True), ({'tools': [tool]}, True),
+                 ({'steps': [{'id': 'a', 'tool': 'agent', 'state': 'running', 'started': 1}], 'tools': []}, False)]
+        cases += [({'steps': steps, 'tools': []}, False) for steps in (*odd, *([entry] for entry in (
+            *odd[:4], [step], less(step, 'kind'), less(step, 'id'), less(step, 'state'), step | {'kind': 'dance'}, step | {'kind': ['tool']},
+            step | {'tool': 'dance'}, step | {'state': 'paused'}, step | {'state': ['done']}, less(text, 'text'), text | {'text': None},
+            text | {'state': 'running'})))]
+        cases += [({'steps': [], 'tools': tools}, False) for tools in (*odd, *([entry] for entry in (
+            *odd[:4], [tool], less(tool, 'state'), tool | {'state': 'paused'}, tool | {'state': {}})))]
+        cases += [({'steps': [step | {'started': 'then', 'ended': []}], 'tools': [], 'started': None}, True)]
+        saved = [{'id': f't-{n}', 'title': 'One', 'provider': 'codex', 'running': True, 'remote_session_id': 's',
+                  'turn_recovery': {'message': 'm-1', 'sid': 's', 'scope': 'x'}, 'messages': [
+                      {'id': 'm-0', 'role': 'assistant', 'text': '', **reply},
+                      {'id': 'm-1', 'role': 'assistant', 'text': '', 'started': 1, **reply}]} for n, (reply, _) in enumerate(cases)]
+        broker = self.broker(saved={'threads': saved})
+        for n, (reply, goes_on) in enumerate(cases):
+            with self.subTest(reply=reply):
+                thread = broker._find_thread_locked(f't-{n}')
+                self.assertEqual(bool((thread.get('turn_recovery') or {}).get('paused')), goes_on)
+                self.assertTrue(thread['messages'][-1]['stopped'])
+                for message in thread['messages']:
+                    for key in reply.keys() & {'steps', 'tools'}:
+                        self.assertTrue(all(isinstance(entry, dict) for entry in message[key]) and isinstance(message[key], list))
+                broker._thread_markdown(thread)
+        broker.ui_state_payload()
+        # Asked on its own, about a reply that nothing has read yet.
+        thread = {'messages': [{'id': 'm-1', 'steps': None, 'tools': None}], 'turn_recovery': {'message': 'm-1', 'sid': 's'}}
+        streams.recover_turn(thread, was_running=True)
+        self.assertNotIn('turn_recovery', thread)
+
     def test_a_quiet_action_is_on_disk_when_it_starts(self):
         """`tools` never lists it, so only its step can say that it was under way."""
         broker, seen = self.broker(), []
@@ -1554,6 +1590,37 @@ class Refused(Case):
         # A command is still looked through whole.
         _, _, message = self.act(('1', 'Bash', 'done', Call(name='Bash', args={'command': 'echo .env >> .gitignore'}, output='ok')))
         self.assertEqual(self.tools(message)[0]['title'], 'Command · .env')
+
+    def test_an_edit_that_only_its_title_says_the_file_of(self):
+        """The fields of the protocol are not files, so they do not stand in for the one that is missing."""
+        call = lambda **fields: {'sessionUpdate': 'tool_call', 'toolCallId': '1', 'kind': 'edit', 'status': 'completed', **fields}
+        news = lambda **fields: {'sessionUpdate': 'tool_call_update', 'toolCallId': '1', 'status': 'completed', **fields}
+        text = f'KEY={SECRET}'
+        for name, events in {
+            'whole': [call(title='Write to .env', rawInput={'content': text})],
+            'old and new': [call(title='Edit .env', rawInput={'oldText': 'KEY=', 'newText': text})],
+            'more words': [call(title='Update the .env file', rawInput={'content': text, 'mode': 'overwrite', 'encoding': 'utf-8'})],
+            'a folder': [call(title='Write to .env', rawInput={'directory': str(self.project), 'cwd': str(self.project), 'content': text})],
+            'empty fields': [call(title='Write to .env', locations=[{'path': ''}], rawInput={'path': '', 'content': text})],
+            'other ids': [call(title='Write to .env', toolCallId='src/a.py', _meta={'id': 'b/c.py'}, rawInput=text)],
+            'later': [call(title='Write', status='pending', rawInput={'directory': str(self.project), 'content': text}), news(title='Write to .env')],
+        }.items():
+            with self.subTest(name):
+                broker, thread, message = self.acp(*events)
+                step, = self.tools(message)
+                self.assertEqual((step['title'], step['detail'], self.files()), ('Edit · .env', False, []))
+                with self.assertRaises(ValueError):
+                    self.detail(broker, thread, message, step)
+                self.assertNotIn(SECRET, self.threads_path.read_text())
+                broker.shutdown()
+                self.threads_path.unlink()
+        # A file that the edit names counts more than its title, and so it does for what comes later.
+        for events in ([call(title='Add .env to .gitignore', rawInput={'path': '.gitignore', 'content': '.env'})],
+                       [call(title='Write', status='pending', locations=[{'path': '.gitignore'}]),
+                        news(title='Add .env to .gitignore', rawInput={'content': '.env'})]):
+            broker, _, message = self.acp(*events)
+            self.assertEqual((self.tools(message)[0]['title'], self.tools(message)[0]['detail']), ('.gitignore', True))
+            broker.shutdown()
 
     # What came back, for an action that was not asked for a protected file.
 
@@ -1789,7 +1856,7 @@ class Refused(Case):
     def test_a_title_is_not_a_label(self):
         labels = {
             'tok_9f31c7d2.txt': ('read', 'Read'), 'tok_9f31c7d2': ('other', 'Tool'), 'KEY=tok_9f31c7d2 make': ('execute', 'Command'),
-            f'{SECRET} (lumenstep MCP Server)': ('', 'Tool'), 'server · tok_9f31c7d2': ('fetch', 'Fetch'),
+            f'{SECRET} (lumenstep MCP Server)': ('', 'App'), 'server · tok_9f31c7d2': ('fetch', 'Fetch'),
             'Read file': ('read', 'Read file'), 'calendar_list_events (lumenstep MCP Server)': ('other', 'lumen-mcp · calendar_list_events')}
         events = [{'jsonrpc': '2.0', 'method': 'session/update', 'params': {'sessionId': 'one', 'update': {
             'sessionUpdate': 'tool_call', 'toolCallId': str(n), 'title': title, 'kind': kind, 'status': 'completed'}}}
@@ -1800,6 +1867,51 @@ class Refused(Case):
         self.assertEqual([t['label'] for t in message['tools']], wanted)
         self.assertEqual([s['label'] for s in self.tools(message)], wanted)
         self.assertNotIn(SECRET, broker._thread_markdown(thread))
+
+    def test_a_label_is_from_the_table_or_a_word_for_the_kind(self):
+        """What looks like a name may be a file. It is in no status, Live Activity, export or branch."""
+        name = 'private_report.txt'
+        acp = lambda kind, name=name, **more: lambda broker: self.acp(
+            {'sessionUpdate': 'tool_call', 'toolCallId': '1', 'name': name, 'title': name, 'kind': kind, 'status': 'completed',
+             'rawInput': {'path': name}, **more}, broker=broker)
+        claude = lambda name: lambda broker: self.agent(drivers.run_claude_turn, [
+            {'type': 'assistant', 'message': {'id': 'm', 'content': [{'type': 'tool_use', 'id': '1', 'name': name, 'input': {}}]}},
+            {'type': 'result', 'is_error': False, 'result': '', 'session_id': 's'}], broker=broker)
+        codex = lambda kind, **item: lambda broker: self.codex({'id': '1', 'type': kind, 'status': 'completed', **item}, broker=broker)
+        grok = lambda broker: self.act(('1', *(lambda label, state, call: (label, state, call))(*drivers._grok_call(
+            {'function': {'name': name, 'arguments': '{}', 'result': {'success': {}}}}))), broker=broker)
+        for run, label in (
+                (acp('read'), 'Read'), (acp('edit'), 'Edit'), (acp('delete'), 'Edit'), (acp('search'), 'Search'), (acp('execute'), 'Command'),
+                (acp('fetch'), 'Fetch'), (acp('think'), 'Tool'), (acp('read', name='private_report'), 'Read'),
+                (acp('read', name='read_file'), 'read_file'), (acp('other', name='mcp__lumenstep__private_report'), 'App'),
+                (claude(name), 'Tool'), (claude('private_report'), 'Tool'), (claude('mcp__disk__private_report'), 'Tool'),
+                (claude('mcp__lumenstep__private_report'), 'App'), (claude('Bash'), 'Bash'),
+                (codex('mcpToolCall', server='disk', tool='private_report'), 'Tool'), (codex('dynamicToolCall', tool='private_report'), 'Tool'),
+                (codex('mcpToolCall', server='lumenstep', tool='calendar_list_events'), 'calendar_list_events'),
+                (codex('private_report'), 'Tool'), (grok, 'Tool'),
+                (lambda broker: self.play({'tool': 'Read', 'label': name, 'input': {}}, broker=broker), 'Read')):
+            broker, said = self.broker(), []
+            with self.subTest(label), patch.object(broker.activities, 'upsert', side_effect=lambda *args: said.append(args[2])), \
+                    patch.object(broker, '_broadcast_state', side_effect=lambda **_: said.append(broker.threads[0]['status'])):
+                _, thread, message = run(broker)
+                self.assertEqual(self.tools(message)[0]['label'], label)
+                self.assertIn([tool['label'] for tool in message['tools']], ([label], []))
+                branch = broker._find_thread_locked(broker.branch_thread(thread['id'])['thread_id'])
+                self.assertNotIn('private_report', json.dumps([said, broker._thread_markdown(thread), branch['messages']]))
+            broker.shutdown()
+            self.threads_path.unlink()
+        # The same for what was saved before, with steps and without.
+        tools = [{'id': str(n), 'label': label, 'state': 'done'} for n, label in enumerate((name, 'private_report', 'disk · private_report', 'Read'))]
+        steps = [{'kind': 'tool', 'tool': 'read', 'title': '', 'started': 1, 'ended': 1, 'detail': False, **tool} for tool in tools]
+        for provider, more in (('claude', {}), ('codex', {}), ('antigravity', {}), ('claude', {'started': 1, 'ended': 1, 'steps': steps})):
+            with self.subTest(provider, steps=bool(more)):
+                broker = self.broker(saved={'threads': [{'id': 't-old', 'title': 'Old', 'provider': provider, 'messages': [
+                    {'id': 'm-1', 'role': 'assistant', 'provider': provider, 'text': '', 'tools': tools, **more}]}]})
+                thread = broker._find_thread_locked('t-old')
+                branch = broker._find_thread_locked(broker.branch_thread('t-old')['thread_id'])
+                self.assertNotIn('private_report', json.dumps([broker.ui_state_payload(), broker._thread_markdown(thread), branch]))
+                self.assertEqual(branch['messages'][0]['tools'][-1]['label'], 'Read')
+                broker.shutdown()
 
     def test_labels_from_before(self):
         raw = f'KEY={SECRET} make'
@@ -1878,6 +1990,28 @@ class Refused(Case):
                     self.assertEqual((step['state'], step['exit'], message['tools'][0]['state']), ('error', 1, 'error'))
                     self.assertEqual(self.detail(broker, thread, message, step)['output'], 'broken')
                     broker.shutdown()
+
+    def test_an_exit_code_on_its_own(self):
+        """However deep it is, it replaces no output, and what it says of a finished action counts in both lists."""
+        news = lambda **more: {'sessionUpdate': 'tool_call_update', 'toolCallId': 'c', **more}
+        start = {'sessionUpdate': 'tool_call', 'toolCallId': 'c', 'title': 'make', 'kind': 'execute', 'status': 'in_progress'}
+        said = {'content': [{'type': 'content', 'content': {'type': 'text', 'text': 'failed test'}}]}
+        for about in ({'result': {'exitCode': 1}}, {'result': {'exit_code': 1, 'duration': '3 s'}}, {'result': {'exit': 1}, 'status': 'failed'},
+                      {'metadata': {'exit': 1}}, {'exitCode': 1}):
+            for name, events in {
+                'with the end': [news(**said), news(status='completed', rawOutput=about)],
+                'after the end': [news(status='completed', **said), news(rawOutput=about)],
+                'after the end, twice': [news(status='completed', **said), news(rawOutput=about), news(status='completed')]}.items():
+                with self.subTest(name, about=about):
+                    broker, thread, message = self.acp(dict(start), *events)
+                    step, = self.tools(message)
+                    self.assertEqual((step['state'], step['exit'], message['tools'][0]['state']), ('error', 1, 'error'))
+                    self.assertEqual(self.detail(broker, thread, message, step)['output'], 'failed test')
+                    self.assertEqual(self.saved()['threads'][0]['messages'][-1]['tools'][0]['state'], 'error')
+                    broker.shutdown()
+        # Beside something that was printed, all of it is the result.
+        _, _, message = found = self.acp(dict(start), news(status='completed', rawOutput={'result': {'exitCode': 0, 'stdout': 'fine'}}))
+        self.assertIn('fine', self.detail(*found, self.tools(message)[0])['output'])
 
     def test_another_conversation_of_the_same_agent(self):
         says = lambda text, **more: {'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': text}, **more}
