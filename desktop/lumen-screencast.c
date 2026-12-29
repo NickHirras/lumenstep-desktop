@@ -6,7 +6,7 @@
 // CPU. Where that is not possible (no shared GPU buffers, no hardware encoder, a
 // virtual machine) the frame arrives in shared memory and libx264 encodes it.
 //
-// Two ways to write:
+// Three ways to write:
 //   default           A frame is written when the screen changes, at most --fps
 //                     a second, each behind a 20-byte header: "LSC1", flags
 //                     (1 = key frame), three zero bytes, the size and the capture
@@ -14,9 +14,14 @@
 //                     A still screen costs nothing.
 //   --constant-rate   Exactly --fps frames a second as raw Annex B, for a muxer
 //                     that counts frames to tell the time.
+//   --record          For a file: the screen's own pixels at a constant quality
+//                     (--quality) and exactly --fps frames a second, each at
+//                     the time the screen showed it, as a NUT stream that a
+//                     muxer copies. See "Recording" below.
 //
 // Lines on standard input: "K" asks for a key frame, "B <bits per second>"
 // changes the bitrate. When standard input is a pipe, its end is the end.
+// --record reads nothing: a signal ends it, and it then finishes the stream.
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -26,6 +31,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <drm_fourcc.h>
@@ -33,6 +39,7 @@
 #include <xf86drm.h>
 
 #include <libavcodec/avcodec.h>
+#include <libavformat/avformat.h>
 #include <libavfilter/avfilter.h>
 #include <libavfilter/buffersink.h>
 #include <libavfilter/buffersrc.h>
@@ -48,6 +55,17 @@
 #define MAX_REFRESHES 2              // ... this many times, so the last picture sharpens
 #define MAX_CATCHUP_FRAMES 15
 #define MAX_FAILED_FRAMES 20
+
+// --record
+#define RECORD_TICKS 1000                    // time base units in one frame's slot
+#define RECORD_KEY_FRAMES 300                // a key frame at least this often, to seek to
+#define RECORD_HOLD 800                      // thousandths of a slot a frame may be off its slot
+#define RECORD_MAX_GAP_SECONDS 10            // a longer stall is left as one long frame
+#define RECORD_PIPE_SIZE (1 << 20)           // room for frames while the muxer is busy
+#define RECORD_MAX_SIZE 4096                 // what H.264 encoders take
+#define RECORD_CRF 22                        // libx264's quality, where --quality does not say
+#define RECORD_ICQ 20                        // h264_vaapi's, where the GPU aims at a quality itself
+#define RECORD_QP 22                         // ... and where it only takes a fixed quantizer
 
 struct gpu_buffer {
     struct gbm_bo *bo;
@@ -98,6 +116,7 @@ struct cast {
     int open_width, open_height;
     enum AVPixelFormat open_format;
     const char *encoder_name;
+    const char *encoder_way;    // and how it was asked, for the log
     int bitrate;
     bool force_key;
     bool reopen;
@@ -105,6 +124,24 @@ struct cast {
     bool stdin_open, stdin_ends;
     char line[64];
     size_t line_len;
+
+    // --record
+    unsigned ring_generation;   // counts ring_free, to notice buffers that went away
+    int crop_right, crop_bottom;
+    AVFrame *newest;            // the screen's newest picture, converted, until it is written
+    AVFrame *kept;              // the picture written last, to write again
+    bool have_newest, have_kept;
+    AVFormatContext *mux;
+    bool mux_started;
+    const char *mux_encoder;    // the encoder the stream's header describes
+    int record_width, record_height;
+    int64_t ready_ns;           // when the compositor finished the frame just captured
+    int64_t t0_ns;              // that time for the first frame: slot 0
+    int64_t epoch_ticks;        // slot 0 on the wall clock, in time base units
+    int64_t last_slot;          // the slot written last, or -1
+    int64_t next_request;
+    bool whole_frame;           // ask for the next frame whether or not the screen changed
+    int64_t frames, copies, dropped, late, stalls, encode_ns, slowest_ns;
 };
 
 void screencast_default_options(struct cast_options *o) {
@@ -127,9 +164,17 @@ bool screencast_parse_option(struct cast_options *o, int argc, char **argv, int 
         o->software = true;
     } else if (strcmp(arg, "--baseline") == 0) {
         o->baseline = true;
+    } else if (strcmp(arg, "--record") == 0) {
+        o->h264 = o->record = true;
+    } else if (strcmp(arg, "--hardware") == 0) {
+        o->hardware = true;
+    } else if (strcmp(arg, "--quality") == 0 && value && atoi(value) >= 1 && atoi(value) <= 51) {
+        o->quality = atoi(value);
+        (*i)++;
     } else if (strcmp(arg, "--size") == 0 && value &&
                sscanf(value, "%dx%d", &o->max_width, &o->max_height) == 2 &&
                o->max_width >= 16 && o->max_height >= 16) {
+        o->size_set = true;
         (*i)++;
     } else if (strcmp(arg, "--bitrate") == 0 && value && atoi(value) >= 100000) {
         o->bitrate = atoi(value);
@@ -239,6 +284,7 @@ static void ring_free(struct cast *c) {
     }
     av_buffer_unref(&c->drm_frames);
     c->ring_format = c->ring_width = c->ring_height = 0;
+    c->ring_generation++;
     if (c->last_on_gpu) c->have_last = false;
 }
 
@@ -352,7 +398,29 @@ fail:
 
 // --- Scale and encode ---
 
+static bool write_packet(struct cast *c);
+
+// Take what the encoder has ready. With `all`, take what it still holds back too.
+static bool take_packets(struct cast *c, bool all) {
+    if (!c->enc) return true;
+    if (all && avcodec_send_frame(c->enc, NULL) < 0) return true;
+    while (avcodec_receive_packet(c->enc, c->pkt) >= 0) {
+        bool ok = write_packet(c);
+        av_packet_unref(c->pkt);
+        if (!ok) return false;
+    }
+    return true;
+}
+
 static void pipeline_close(struct cast *c) {
+    // A recording keeps every frame: the encoder is emptied before it goes.
+    if (c->o->record && c->mux_started) take_packets(c, true);
+    if (c->o->record) {
+        // The pictures belong to the filter that made them.
+        av_frame_unref(c->newest);
+        av_frame_unref(c->kept);
+        c->have_newest = c->have_kept = false;
+    }
     avcodec_free_context(&c->enc);
     avfilter_graph_free(&c->graph);
     c->src = c->sink = NULL;
@@ -364,10 +432,85 @@ static int even(double value) {
     return n < 16 ? 16 : n;
 }
 
+// Open `codec` for what the filters give. `fixed` asks a GPU for one quantizer
+// for every part of every frame of a recording.
+static bool encoder_open(struct cast *c, const AVCodec *codec, bool gpu, bool fixed, AVRational time_base) {
+    const struct cast_options *o = c->o;
+    AVDictionary *opts = NULL;
+    avcodec_free_context(&c->enc);
+    c->enc = avcodec_alloc_context3(codec);
+    if (!c->enc) return false;
+    c->enc->width = av_buffersink_get_w(c->sink);
+    c->enc->height = av_buffersink_get_h(c->sink);
+    c->enc->pix_fmt = av_buffersink_get_format(c->sink);
+    c->enc->time_base = time_base;
+    c->enc->framerate = (AVRational){o->fps, 1};
+    // B-frames wait for the frame after them, which a cast cannot afford. A
+    // file keeps each encoder's own: they take a third off scrolling text and
+    // more off moving pictures.
+    if (!o->record) c->enc->max_b_frames = 0;
+    c->enc->color_range = AVCOL_RANGE_MPEG;
+    c->enc->colorspace = AVCOL_SPC_BT709;
+    c->enc->color_primaries = AVCOL_PRI_BT709;
+    c->enc->color_trc = AVCOL_TRC_BT709;
+    if (o->record) {
+        // One quality for the whole file, and its headers once, at the front.
+        // On a screen that holds still the key frames are nearly all there is
+        // to the file, so they are far apart: seeking decodes at most this many.
+        c->enc->gop_size = RECORD_KEY_FRAMES;
+        c->enc->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
+    } else {
+        c->enc->bit_rate = c->bitrate;
+        c->enc->rc_max_rate = (int64_t)c->bitrate * 3 / 2;
+        c->enc->rc_buffer_size = c->bitrate;
+        c->enc->gop_size = o->gop > 0 ? o->gop : INT_MAX;
+    }
+    if (gpu) {
+        AVBufferRef *frames = av_buffersink_get_hw_frames_ctx(c->sink);
+        if (!frames) return false;
+        c->enc->hw_frames_ctx = av_buffer_ref(frames);
+        if (o->record && fixed) {
+            av_dict_set(&opts, "rc_mode", "CQP", 0);
+            av_dict_set_int(&opts, "qp", o->quality ? o->quality : RECORD_QP, 0);
+        } else if (o->record) {
+            av_dict_set(&opts, "rc_mode", "ICQ", 0);
+            c->enc->global_quality = o->quality ? o->quality : RECORD_ICQ;
+        } else {
+            av_dict_set(&opts, "rc_mode", "VBR", 0);
+        }
+        av_dict_set(&opts, "async_depth", "1", 0);   // a frame leaves as soon as it is encoded
+        av_dict_set(&opts, "profile", o->baseline ? "constrained_baseline" : "high", 0);
+    } else if (o->record) {
+        // No "zerolatency" here: a file can wait a few frames, and looking
+        // ahead is what lets x264 spend its bits where the screen holds still.
+        c->enc->thread_count = 4;
+        av_dict_set(&opts, "preset", "veryfast", 0);
+        av_dict_set_int(&opts, "crf", o->quality ? o->quality : RECORD_CRF, 0);
+        av_dict_set(&opts, "profile", "high", 0);
+        av_dict_set(&opts, "forced-idr", "1", 0);
+    } else {
+        c->enc->thread_count = 4;
+        av_dict_set(&opts, "preset", "ultrafast", 0);
+        av_dict_set(&opts, "tune", "zerolatency", 0);
+        av_dict_set(&opts, "profile", "baseline", 0);
+        av_dict_set(&opts, "forced-idr", "1", 0);
+    }
+    int rc = avcodec_open2(c->enc, codec, &opts);
+    av_dict_free(&opts);
+    if (rc < 0) avcodec_free_context(&c->enc);
+    return rc >= 0;
+}
+
 static bool pipeline_open(struct cast *c, bool gpu, bool flipped, int width, int height,
                           enum AVPixelFormat format) {
     const struct cast_options *o = c->o;
     pipeline_close(c);
+
+    const char *encoder_name = gpu ? "h264_vaapi" : "libx264";
+    if (c->mux_started && strcmp(encoder_name, c->mux_encoder) != 0) {
+        // The file's header already says which encoder's stream follows.
+        return false;
+    }
 
     double fit_w = (double)o->max_width / width;
     double fit_h = (double)o->max_height / height;
@@ -377,10 +520,39 @@ static bool pipeline_open(struct cast *c, bool gpu, bool flipped, int width, int
     int out_h = even(height * fit);
     if (out_w > o->max_width) out_w = o->max_width & ~1;
     if (out_h > o->max_height) out_h = o->max_height & ~1;
+    int crop_w = width, crop_h = height;
+    if (o->record) {
+        // A recording shows the screen's own pixels. H.264 wants even sizes, so
+        // an odd last column or row is left out: scaling by one pixel would
+        // resample every letter on the screen.
+        if (fit >= 1.0) {
+            out_w = width & ~1;
+            out_h = height & ~1;
+        }
+        if (c->record_width) {      // the display changed: the file keeps its size
+            out_w = c->record_width;
+            out_h = c->record_height;
+        }
+        if ((width & ~1) == out_w && (height & ~1) == out_h) {
+            crop_w = out_w;
+            crop_h = out_h;
+        }
+        if (out_w < 16 || out_h < 16) return false;
+    }
+    c->crop_right = width - crop_w;
+    c->crop_bottom = height - crop_h;
 
     char desc[512];
     char pad[128] = "";
-    if (gpu) {
+    if (gpu && o->record) {
+        // The frame's crop is honoured by VA-API's scaler, which here only
+        // converts the colours.
+        snprintf(desc, sizeof(desc),
+                 "hwmap=mode=direct:derive_device=vaapi,"
+                 "scale_vaapi=w=%d:h=%d:format=nv12:"
+                 "out_color_matrix=bt709:out_range=limited",
+                 out_w, out_h);
+    } else if (gpu) {
         if (o->pad) {
             snprintf(pad, sizeof(pad), ",pad_vaapi=w=%d:h=%d:x=(ow-iw)/2:y=(oh-ih)/2",
                      o->max_width & ~1, o->max_height & ~1);
@@ -390,6 +562,14 @@ static bool pipeline_open(struct cast *c, bool gpu, bool flipped, int width, int
                  "scale_vaapi=w=%d:h=%d:format=nv12:mode=fast:"
                  "out_color_matrix=bt709:out_range=limited%s",
                  out_w, out_h, pad);
+    } else if (o->record) {
+        char crop[64] = "";
+        if (c->crop_right || c->crop_bottom) {
+            snprintf(crop, sizeof(crop), "crop=%d:%d:0:0,", crop_w, crop_h);
+        }
+        snprintf(desc, sizeof(desc),
+                 "%s%sscale=%d:%d:out_color_matrix=bt709:out_range=limited,format=yuv420p",
+                 flipped ? "vflip," : "", crop, out_w, out_h);
     } else {
         if (o->pad) {
             snprintf(pad, sizeof(pad), ",pad=%d:%d:(ow-iw)/2:(oh-ih)/2",
@@ -401,9 +581,13 @@ static bool pipeline_open(struct cast *c, bool gpu, bool flipped, int width, int
                  flipped ? "vflip," : "", out_w, out_h, pad);
     }
 
+    // A recording's time is counted in frame slots, so its frames fall on the
+    // steps of a constant frame rate. Casting keeps microseconds.
+    AVRational time_base = o->record ? (AVRational){1, o->fps * RECORD_TICKS}
+                                     : (AVRational){1, 1000000};
+
     AVFilterInOut *inputs = NULL, *outputs = NULL;
     AVBufferSrcParameters *par = NULL;
-    AVDictionary *opts = NULL;
     c->graph = avfilter_graph_alloc();
     if (!c->graph) goto fail;
     c->src = avfilter_graph_alloc_filter(c->graph, avfilter_get_by_name("buffer"), "in");
@@ -412,7 +596,7 @@ static bool pipeline_open(struct cast *c, bool gpu, bool flipped, int width, int
     par->format = gpu ? AV_PIX_FMT_DRM_PRIME : format;
     par->width = width;
     par->height = height;
-    par->time_base = (AVRational){1, 1000000};
+    par->time_base = time_base;
     par->hw_frames_ctx = gpu ? c->drm_frames : NULL;
     if (av_buffersrc_parameters_set(c->src, par) < 0 || avfilter_init_str(c->src, NULL) < 0) {
         goto fail;
@@ -433,42 +617,16 @@ static bool pipeline_open(struct cast *c, bool gpu, bool flipped, int width, int
         goto fail;
     }
 
-    c->encoder_name = gpu ? "h264_vaapi" : "libx264";
+    c->encoder_name = encoder_name;
     const AVCodec *codec = avcodec_find_encoder_by_name(c->encoder_name);
     if (!codec) goto fail;
-    c->enc = avcodec_alloc_context3(codec);
-    if (!c->enc) goto fail;
-    c->enc->width = av_buffersink_get_w(c->sink);
-    c->enc->height = av_buffersink_get_h(c->sink);
-    c->enc->pix_fmt = av_buffersink_get_format(c->sink);
-    c->enc->time_base = (AVRational){1, 1000000};
-    c->enc->framerate = (AVRational){o->fps, 1};
-    c->enc->bit_rate = c->bitrate;
-    c->enc->rc_max_rate = (int64_t)c->bitrate * 3 / 2;
-    c->enc->rc_buffer_size = c->bitrate;
-    c->enc->gop_size = o->gop > 0 ? o->gop : INT_MAX;
-    c->enc->max_b_frames = 0;
-    c->enc->color_range = AVCOL_RANGE_MPEG;
-    c->enc->colorspace = AVCOL_SPC_BT709;
-    c->enc->color_primaries = AVCOL_PRI_BT709;
-    c->enc->color_trc = AVCOL_TRC_BT709;
-    if (gpu) {
-        AVBufferRef *frames = av_buffersink_get_hw_frames_ctx(c->sink);
-        if (!frames) goto fail;
-        c->enc->hw_frames_ctx = av_buffer_ref(frames);
-        av_dict_set(&opts, "rc_mode", "VBR", 0);
-        av_dict_set(&opts, "async_depth", "1", 0);   // a frame leaves as soon as it is encoded
-        av_dict_set(&opts, "profile", o->baseline ? "constrained_baseline" : "high", 0);
-    } else {
-        c->enc->thread_count = 4;
-        av_dict_set(&opts, "preset", "ultrafast", 0);
-        av_dict_set(&opts, "tune", "zerolatency", 0);
-        av_dict_set(&opts, "profile", "baseline", 0);
-        av_dict_set(&opts, "forced-idr", "1", 0);
-    }
-    int rc = avcodec_open2(c->enc, codec, &opts);
-    av_dict_free(&opts);
-    if (rc < 0) goto fail;
+    // Intel's full driver can aim at a quality itself (ICQ), which gives
+    // scrolling text the picture of a fixed quantizer in fewer bytes. Its
+    // driver built from free parts and other cards only take the quantizer.
+    bool aims = gpu && o->record && encoder_open(c, codec, gpu, false, time_base);
+    if (!aims && !encoder_open(c, codec, gpu, true, time_base)) goto fail;
+    c->encoder_way = !gpu || !o->record ? c->encoder_name
+                     : aims ? "h264_vaapi (quality)" : "h264_vaapi (quantizer)";
 
     avfilter_inout_free(&inputs);
     avfilter_inout_free(&outputs);
@@ -480,6 +638,10 @@ static bool pipeline_open(struct cast *c, bool gpu, bool flipped, int width, int
     c->open_format = format;
     c->reopen = false;
     c->force_key = false;   // a new encoder starts with a key frame
+    if (o->record && !c->record_width) {
+        c->record_width = c->enc->width;
+        c->record_height = c->enc->height;
+    }
     return true;
 
 fail:
@@ -490,8 +652,31 @@ fail:
     return false;
 }
 
-static bool write_packet(struct cast *c, int64_t time_us) {
+// The recording's stream: NUT on standard output, which carries each frame's
+// time and the encoder's headers to the program that writes the file.
+static bool mux_start(struct cast *c) {
+    if (avformat_alloc_output_context2(&c->mux, NULL, "nut", NULL) < 0 || !c->mux) return false;
+    AVStream *stream = avformat_new_stream(c->mux, NULL);
+    if (!stream || avcodec_parameters_from_context(stream->codecpar, c->enc) < 0) return false;
+    stream->time_base = c->enc->time_base;
+    stream->avg_frame_rate = c->enc->framerate;
+    if (avio_open(&c->mux->pb, "pipe:1", AVIO_FLAG_WRITE) < 0) return false;
+    c->mux->flush_packets = 1;      // each frame leaves when it is written
+    if (avformat_write_header(c->mux, NULL) < 0) return false;
+    c->mux_started = true;
+    c->mux_encoder = c->encoder_name;
+    return true;
+}
+
+static bool write_packet(struct cast *c) {
+    if (c->o->record) {
+        if (!c->mux_started && !mux_start(c)) return false;
+        c->pkt->stream_index = 0;
+        av_packet_rescale_ts(c->pkt, c->enc->time_base, c->mux->streams[0]->time_base);
+        return av_write_frame(c->mux, c->pkt) >= 0 && c->mux->pb->error >= 0;
+    }
     if (!c->o->constant_rate) {
+        int64_t time_us = c->pkt->pts;
         uint8_t header[20] = {'L', 'S', 'C', '1', (c->pkt->flags & AV_PKT_FLAG_KEY) ? 1 : 0};
         uint32_t size = (uint32_t)c->pkt->size;
         for (int i = 0; i < 4; i++) header[8 + i] = (uint8_t)(size >> (24 - 8 * i));
@@ -507,8 +692,22 @@ static void release_nothing(void *opaque, uint8_t *data) {
 
 enum { READER_GONE = -2, ENCODE_FAILED = -1, ENCODED = 0 };
 
+// Give the encoder the picture in c->filtered and write what comes out.
+static int send_filtered(struct cast *c) {
+    c->filtered->pict_type = c->force_key ? AV_PICTURE_TYPE_I : AV_PICTURE_TYPE_NONE;
+    c->force_key = false;
+    int rc = avcodec_send_frame(c->enc, c->filtered);
+    av_frame_unref(c->filtered);
+    if (rc < 0) {
+        c->reopen = true;
+        return ENCODE_FAILED;
+    }
+    return take_packets(c, false) ? ENCODED : READER_GONE;
+}
+
 // Encode the frame in ring buffer `ring` (GPU) or in the shared-memory buffer.
-static int encode(struct cast *c, bool gpu, int ring, int64_t time_ns) {
+// `pts` is in the encoder's time base.
+static int encode(struct cast *c, bool gpu, int ring, uint32_t frame_flags, int64_t pts) {
     struct capture_state *st = c->st;
     int width = gpu ? (int)c->ring_width : (int)st->buf_width;
     int height = gpu ? (int)c->ring_height : (int)st->buf_height;
@@ -519,7 +718,7 @@ static int encode(struct cast *c, bool gpu, int ring, int64_t time_ns) {
     } else {
         const char *name = ffmpeg_pixfmt(st->buf_format);
         format = name ? av_get_pix_fmt(name) : AV_PIX_FMT_NONE;
-        flipped = (st->frame_flags & ZWLR_SCREENCOPY_FRAME_V1_FLAGS_Y_INVERT) != 0;
+        flipped = (frame_flags & ZWLR_SCREENCOPY_FRAME_V1_FLAGS_Y_INVERT) != 0;
     }
     if (format == AV_PIX_FMT_NONE) return ENCODE_FAILED;
 
@@ -532,13 +731,15 @@ static int encode(struct cast *c, bool gpu, int ring, int64_t time_ns) {
     if (!frame) return ENCODE_FAILED;
     frame->width = width;
     frame->height = height;
-    frame->pts = time_ns / 1000;
+    frame->pts = pts;
     if (gpu) {
         frame->format = AV_PIX_FMT_DRM_PRIME;
         frame->data[0] = (uint8_t *)&c->ring[ring].desc;
         frame->buf[0] = av_buffer_create(frame->data[0], sizeof(AVDRMFrameDescriptor),
                                          release_nothing, NULL, AV_BUFFER_FLAG_READONLY);
         frame->hw_frames_ctx = av_buffer_ref(c->drm_frames);
+        frame->crop_right = (size_t)c->crop_right;
+        frame->crop_bottom = (size_t)c->crop_bottom;
     } else {
         frame->format = format;
         frame->data[0] = st->shm_data;
@@ -554,25 +755,23 @@ static int encode(struct cast *c, bool gpu, int ring, int64_t time_ns) {
     }
 
     while (av_buffersink_get_frame(c->sink, c->filtered) >= 0) {
-        c->filtered->pict_type = c->force_key ? AV_PICTURE_TYPE_I : AV_PICTURE_TYPE_NONE;
-        c->force_key = false;
-        rc = avcodec_send_frame(c->enc, c->filtered);
-        av_frame_unref(c->filtered);
-        if (rc < 0) {
-            c->reopen = true;
-            return ENCODE_FAILED;
+        if (c->o->record) {
+            // The recording's clock writes it: see "Recording". A picture that
+            // was still waiting has been overtaken.
+            if (c->have_newest) c->dropped++;
+            av_frame_unref(c->newest);
+            av_frame_move_ref(c->newest, c->filtered);
+            c->have_newest = true;
+            continue;
         }
-        while (avcodec_receive_packet(c->enc, c->pkt) >= 0) {
-            bool ok = write_packet(c, c->pkt->pts);
-            av_packet_unref(c->pkt);
-            if (!ok) return READER_GONE;
-        }
+        rc = send_filtered(c);
+        if (rc != ENCODED) return rc;
     }
     return ENCODED;
 }
 
 static int encode_last(struct cast *c, int64_t time_ns) {
-    return encode(c, c->last_on_gpu, c->last_ring, time_ns);
+    return encode(c, c->last_on_gpu, c->last_ring, c->st->frame_flags, time_ns / 1000);
 }
 
 // --- Capturing ---
@@ -634,8 +833,9 @@ static void cast_frame_flags(void *data, struct zwlr_screencopy_frame_v1 *frame,
 
 static void cast_frame_ready(void *data, struct zwlr_screencopy_frame_v1 *frame,
                              uint32_t tv_sec_hi, uint32_t tv_sec_lo, uint32_t tv_nsec) {
-    (void)frame; (void)tv_sec_hi; (void)tv_sec_lo; (void)tv_nsec;
+    (void)frame;
     struct cast *c = data;
+    c->ready_ns = (int64_t)(((uint64_t)tv_sec_hi << 32) | tv_sec_lo) * 1000000000LL + tv_nsec;
     c->st->frame_done = true;
 }
 
@@ -688,7 +888,7 @@ static int finish_frame(struct cast *c, int64_t time_ns) {
     c->frame = NULL;
     if (st->frame_failed) return ENCODE_FAILED;
     int ring = c->ring_next;
-    int rc = encode(c, c->frame_on_gpu, ring, time_ns);
+    int rc = encode(c, c->frame_on_gpu, ring, st->frame_flags, time_ns / 1000);
     if (rc == ENCODE_FAILED && c->frame_on_gpu) {
         // The GPU path is there but does not work here (no encoder on this GPU,
         // or it will not take the buffer). Use shared memory from now on.
@@ -857,6 +1057,273 @@ static int run_constant_rate(struct cast *c) {
     return 0;
 }
 
+// --- Recording ---
+//
+// A recording is watched later, at leisure, by someone reading the text on the
+// screen, and it is cut, joined and uploaded by programs that count frames to
+// tell the time. So it differs from a cast in what it holds to:
+//
+//   Rate.  The file has exactly --fps frames a second: time is cut into slots,
+//          and every slot gets one frame. A slot in which the screen did not
+//          change gets the picture before it again, which the compositor is
+//          not asked for and which costs the encoder next to nothing.
+//   Time.  A frame belongs to the slot of the moment the compositor finished it
+//          (the screencopy "ready" time), not of the moment this program woke
+//          up or got round to it. Slot 0 is placed on the wall clock, which is
+//          the clock the sound is stamped with: the muxer lines the two up
+//          (ffmpeg -isync).
+//   Hold.  A display rarely runs at exactly --fps. Its frames keep to
+//          consecutive slots while they are within most of a slot of them. So
+//          the drift shows as one frame held twice, or one left out, each time
+//          a whole slot has built up, and never as a run of them while the two
+//          clocks pass each other.
+//   Pace.  The compositor answers a request with the display's next frame
+//          that changes something. So the request for the next frame is sent
+//          just after the display frame before the one wanted, counted from
+//          when this frame was finished: the one nearest to the next slot.
+//          A 60 Hz display recorded at 30 gives every other frame it shows,
+//          and at 60 every one, with the request sent before this frame is
+//          encoded so that the encoder's time never costs a frame.
+//   Stall. When this program or the whole computer stood still, the time it
+//          was away is filled with the last picture, so that the file still
+//          has its frames a second and what counts them still tells the time.
+//          Only a stall of more than ten seconds is left as one long frame:
+//          thousands of copies written at once would hold up what comes next.
+//   End.   A signal ends it. The slots up to that moment are written, then
+//          what the encoder still holds, then the stream's end.
+
+static int64_t realtime_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
+}
+
+// The slot nearest to `time_ns`.
+static int64_t slot_at(const struct cast *c, int64_t time_ns) {
+    int64_t since = time_ns - c->t0_ns;
+    if (since < 0) return 0;
+    return (since * c->o->fps + 500000000LL) / 1000000000LL;
+}
+
+// When `slot` begins, on CLOCK_MONOTONIC.
+static int64_t slot_time(const struct cast *c, int64_t slot) {
+    return c->t0_ns + slot * 1000000000LL / c->o->fps;
+}
+
+// Until when a frame may still come that belongs in `slot`.
+static int64_t slot_closes(const struct cast *c, int64_t slot) {
+    return slot_time(c, slot) + 1000000000LL / c->o->fps * RECORD_HOLD / 1000;
+}
+
+// Write `slot`: the newest picture if it has not been written, or the last one again.
+static int record_write(struct cast *c, int64_t slot, bool newest) {
+    int64_t began = monotonic_ns();
+    if (newest) {
+        av_frame_unref(c->kept);
+        av_frame_move_ref(c->kept, c->newest);
+        c->have_newest = false;
+        c->have_kept = true;
+    }
+    if (av_frame_ref(c->filtered, c->kept) < 0) return ENCODE_FAILED;
+    c->filtered->pts = c->epoch_ticks + slot * RECORD_TICKS;
+    int rc = send_filtered(c);
+    if (rc != ENCODED) return rc;
+    c->last_slot = slot;
+    if (newest) {
+        int64_t took = monotonic_ns() - began;
+        c->frames++;
+        c->encode_ns += took;
+        if (took > c->slowest_ns) c->slowest_ns = took;
+    } else {
+        c->copies++;
+    }
+    return ENCODED;
+}
+
+// The slot of a frame finished at `when`: the next one while it is within
+// most of a slot of it, and the nearest otherwise.
+static int64_t record_slot(const struct cast *c, int64_t when) {
+    if (c->last_slot < 0) return 0;
+    int64_t next = c->last_slot + 1;
+    int64_t at = (when - c->t0_ns) * c->o->fps / 1000000;   // thousandths of a slot
+    return at > next * 1000 - RECORD_HOLD && at < next * 1000 + RECORD_HOLD ? next : slot_at(c, when);
+}
+
+// When to ask for the frame after the one finished at `when`, which goes in `slot`.
+static int64_t record_next_request(const struct cast *c, int64_t when, int64_t slot, int64_t now) {
+    if (c->o->refresh_mhz <= 0) {       // a display that does not say how fast it is
+        return slot_time(c, slot) + 1000000000LL / c->o->fps * 6 / 10;
+    }
+    int64_t period = 1000000000000LL / c->o->refresh_mhz;
+    int64_t frames = (slot_time(c, slot + 1) - when + period / 2) / period;
+    return frames <= 1 ? now : when + (frames - 1) * period + period / 4;
+}
+
+// Write the picture that has just come in its slot.
+static int record_place(struct cast *c, int64_t when) {
+    int64_t next = c->last_slot + 1;
+    int64_t slot = record_slot(c, when);
+    // Its slot is written already: it waits for the next one to close, and is
+    // left out if another frame comes first. That is a display faster than --fps.
+    if (slot < next) return ENCODED;
+    if (slot > next &&
+        (slot - next > (int64_t)c->o->fps * RECORD_MAX_GAP_SECONDS || !c->have_kept)) {
+        c->stalls++;        // nothing to fill the time with, or too much of it
+        next = slot;
+    }
+    for (; next < slot; next++) {
+        int rc = record_write(c, next, false);
+        if (rc != ENCODED) return rc;
+    }
+    return record_write(c, slot, true);
+}
+
+// Take the captured frame, ask for the next one, and convert this one.
+static int record_frame(struct cast *c, int64_t now) {
+    struct capture_state *st = c->st;
+    zwlr_screencopy_frame_v1_destroy(c->frame);
+    c->frame = NULL;
+    if (st->frame_failed) return ENCODE_FAILED;
+
+    bool on_gpu = c->frame_on_gpu;
+    int ring = c->ring_next;
+    uint32_t frame_flags = st->frame_flags;
+
+    // wlroots stamps "ready" with CLOCK_MONOTONIC. A compositor whose stamp is
+    // on some other clock gets this program's own.
+    int64_t when = c->ready_ns;
+    if (when > now || now - when > 500000000LL) when = now;
+
+    if (c->last_slot < 0) {
+        // Slot 0 is this moment, here and on the wall clock.
+        c->t0_ns = when;
+        __int128 wall = (__int128)(realtime_ns() - (monotonic_ns() - when));
+        c->epoch_ticks = (int64_t)(wall * c->o->fps * RECORD_TICKS / 1000000000LL);
+    }
+    int64_t slot = record_slot(c, when);
+    if (slot <= c->last_slot) slot = c->last_slot + 1;
+    c->whole_frame = false;
+    c->next_request = record_next_request(c, when, slot, now);
+    if (on_gpu) {
+        // The other buffer of the ring is free while this one is converted.
+        unsigned generation = c->ring_generation;
+        c->ring_next = (ring + 1) % RING;
+        if (now >= c->next_request) {
+            if (!request_frame(c, true)) return ENCODE_FAILED;
+            if (wl_display_roundtrip(st->display) < 0) return READER_GONE;
+            wl_display_flush(st->display);
+            // The display changed size and the ring was made again: this
+            // frame's buffer is gone, and the next frame says what is there.
+            if (generation != c->ring_generation) return ENCODED;
+        }
+    }
+
+    int64_t began = monotonic_ns();
+    int rc = encode(c, on_gpu, ring, frame_flags, 0);
+    if (rc == ENCODE_FAILED && on_gpu && !c->mux_started && !c->o->hardware) {
+        // Nothing is written yet, so the recording can still be made in software.
+        fprintf(stderr, "lumen-screencast: GPU encoding unavailable, using software\n");
+        if (c->frame) {
+            zwlr_screencopy_frame_v1_destroy(c->frame);
+            c->frame = NULL;
+        }
+        gpu_close(c);
+    }
+    if (rc != ENCODED) return rc;
+    int64_t converted = monotonic_ns() - began;
+    int64_t frames = c->frames;
+    rc = record_place(c, when);
+    if (c->frames > frames) {       // the time a frame takes counts its conversion too
+        c->encode_ns += converted;
+        if (converted > c->slowest_ns) c->slowest_ns = converted;
+    }
+    return rc;
+}
+
+static void record_finish(struct cast *c) {
+    // The last picture stayed on the screen until now.
+    int64_t last = c->last_slot < 0 ? -1 : slot_at(c, monotonic_ns());
+    if (last - c->last_slot > (int64_t)c->o->fps * RECORD_MAX_GAP_SECONDS) last = c->last_slot + 1;
+    while (c->last_slot < last && (c->have_newest || c->have_kept)) {
+        if (record_write(c, c->last_slot + 1, c->have_newest) != ENCODED) break;
+    }
+    take_packets(c, true);
+    if (c->mux_started) av_write_trailer(c->mux);
+    fprintf(stderr,
+            "lumen-screencast: recorded %lld frames and %lld copies with %s at %d a second "
+            "(display %.3f Hz), %.1f ms a frame, %.1f ms at most, "
+            "%lld left out, %lld late, %lld stalls\n",
+            (long long)c->frames, (long long)c->copies,
+            c->encoder_way ? c->encoder_way : "no encoder", c->o->fps,
+            c->o->refresh_mhz / 1000.0,
+            c->frames ? c->encode_ns / 1e6 / c->frames : 0.0, c->slowest_ns / 1e6,
+            (long long)c->dropped, (long long)c->late, (long long)c->stalls);
+}
+
+static int run_record(struct cast *c) {
+    struct capture_state *st = c->st;
+    const struct cast_options *o = c->o;
+    int failures = 0;
+    int rc = 0;
+    c->last_slot = -1;
+    fcntl(STDOUT_FILENO, F_SETPIPE_SZ, RECORD_PIPE_SIZE);   // not a pipe, or not allowed: as it was
+
+    while (!g_stop) {
+        int64_t now = monotonic_ns();
+        if (!c->frame && now >= c->next_request) {
+            if (!request_frame(c, c->last_slot >= 0 && !c->whole_frame)) return 1;
+        }
+        bool have_picture = c->have_newest || c->have_kept;
+        if (have_picture &&
+            slot_at(c, now) - c->last_slot > (int64_t)o->fps * RECORD_MAX_GAP_SECONDS) {
+            // See "Stall": too long to fill.
+            c->last_slot = slot_at(c, now) - 2;
+            c->stalls++;
+        }
+        int64_t closes = slot_closes(c, c->last_slot + 1);
+        int64_t wait = c->frame ? 1000000000LL : c->next_request - now;
+        if (have_picture) wait = earliest(wait, closes - now);
+        if (!pump(c, wait)) {
+            rc = 1;
+            break;
+        }
+        now = monotonic_ns();
+
+        int done = ENCODED;
+        if (c->frame && st->frame_done) {
+            done = record_frame(c, now);
+        } else if (have_picture && now >= closes) {
+            // No frame came for this slot. A picture that found its own slot
+            // taken is written here, and otherwise the last one again.
+            if (c->have_newest) c->late++;
+            done = record_write(c, c->last_slot + 1, c->have_newest);
+        } else {
+            continue;
+        }
+        if (done == READER_GONE) return 0;
+        if (done == ENCODE_FAILED) {
+            if (++failures > MAX_FAILED_FRAMES) {
+                fprintf(stderr, "lumen-screencast: frame capture failed\n");
+                rc = 1;
+                break;
+            }
+            // Start again from a whole frame, whether or not the screen changes.
+            if (c->frame) zwlr_screencopy_frame_v1_destroy(c->frame);
+            c->frame = NULL;
+            c->whole_frame = true;
+            c->next_request = now + 50000000LL;
+            if (!pump(c, 50000000LL)) {
+                rc = 1;
+                break;
+            }
+            continue;
+        }
+        failures = 0;
+    }
+    record_finish(c);
+    return rc;
+}
+
 static int probe(struct cast *c) {
     struct capture_state *st = c->st;
     for (int attempt = 0; attempt < 2; attempt++) {
@@ -881,13 +1348,19 @@ static int probe(struct cast *c) {
             fflush(stdout);
             return 0;
         }
-        if (!gpu) return 1;
+        if (!gpu || (c->o->record && c->o->hardware)) return 1;
         gpu_close(c);   // try once more in shared memory
     }
     return 1;
 }
 
-int run_screencast(struct capture_state *st, const struct cast_options *o) {
+int run_screencast(struct capture_state *st, const struct cast_options *given) {
+    struct cast_options options = *given;
+    const struct cast_options *o = &options;
+    if (o->record && !o->size_set) {
+        options.max_width = options.max_height = RECORD_MAX_SIZE;
+    }
+
     struct cast c;
     memset(&c, 0, sizeof(c));
     c.st = st;
@@ -898,12 +1371,18 @@ int run_screencast(struct capture_state *st, const struct cast_options *o) {
 
     av_log_set_level(AV_LOG_ERROR);
     c.filtered = av_frame_alloc();
+    c.newest = av_frame_alloc();
+    c.kept = av_frame_alloc();
     c.pkt = av_packet_alloc();
-    if (!c.filtered || !c.pkt) return 1;
+    if (!c.filtered || !c.newest || !c.kept || !c.pkt) return 1;
     c.gpu = gpu_open(&c);
+    if (o->record && o->hardware && !c.gpu) {
+        fprintf(stderr, "lumen-screencast: no GPU to encode on\n");
+        return 1;
+    }
 
     struct stat in;
-    c.stdin_open = !o->probe_only && fstat(STDIN_FILENO, &in) == 0;
+    c.stdin_open = !o->probe_only && !o->record && fstat(STDIN_FILENO, &in) == 0;
     c.stdin_ends = c.stdin_open && S_ISFIFO(in.st_mode);
     if (c.stdin_open) {
         int flags = fcntl(STDIN_FILENO, F_GETFL);
@@ -911,13 +1390,20 @@ int run_screencast(struct capture_state *st, const struct cast_options *o) {
     }
 
     int rc = o->probe_only ? probe(&c)
+           : o->record ? run_record(&c)
            : o->constant_rate ? run_constant_rate(&c)
            : run_on_change(&c);
 
     if (c.frame) zwlr_screencopy_frame_v1_destroy(c.frame);
     pipeline_close(&c);
+    if (c.mux) {
+        if (c.mux->pb) avio_closep(&c.mux->pb);
+        avformat_free_context(c.mux);
+    }
     gpu_close(&c);
     av_frame_free(&c.filtered);
+    av_frame_free(&c.newest);
+    av_frame_free(&c.kept);
     av_packet_free(&c.pkt);
     return rc;
 }

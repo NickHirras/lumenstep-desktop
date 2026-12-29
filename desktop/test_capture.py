@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Unit, Cairo icon, and real FFmpeg Hybrid MP4 crash-recovery tests for desktop/capture.py."""
 from datetime import datetime
+import io
 import json
 import os
 from pathlib import Path
@@ -21,6 +22,14 @@ testenv.isolate()
 
 import capture
 
+
+
+def recorder_stand_in(seconds: float | None = None) -> list[str]:
+    """What lumen-screencast --record writes, without a screen: H.264 in NUT, as it happens, until told to stop."""
+    length = [] if seconds is None else ['-t', str(seconds)]
+    return ['ffmpeg', '-v', 'error', '-re', '-f', 'lavfi', '-i', 'testsrc2=size=320x240:rate=20', *length,
+            '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '20', '-flags', '+global_header',
+            '-flush_packets', '1', '-f', 'nut', 'pipe:1']
 
 class CaptureUnitTests(unittest.TestCase):
     @patch('capture.subprocess.check_output', return_value=b'\x89PNG\r\n\x1a\n')
@@ -109,11 +118,9 @@ class CaptureUnitTests(unittest.TestCase):
             self.assertFalse(part.exists())
             self.assertEqual(free.read_bytes(), b'new')
 
-    def test_clamp_region_and_even_dimensions(self):
+    def test_clamp_region(self):
         self.assertEqual(capture.clamp_region((100, 100, -40, -20), (0, 0, 800, 600)), (60, 80, 40, 20))
         self.assertEqual(capture.clamp_region((-20, 50, 100, 700), (0, 0, 800, 600)), (0, 50, 80, 550))
-        self.assertEqual(capture.even_dimensions(841, 523), (840, 522))
-        self.assertEqual(capture.even_dimensions(1, 1), (2, 2))
 
     def test_multi_monitor_region_helpers(self):
         outputs = [
@@ -224,47 +231,67 @@ class CaptureUnitTests(unittest.TestCase):
         )
         self.assertEqual(c3, ['/opt/lumen/lumen-screencopy', '--cursor', '1', '--fps', '30', '--output', 'DP-1', '--inhibit-idle'])
 
-    @patch.dict(os.environ, {'LUMEN_VIDEO_DEVICE': ''})
-    def test_ffmpeg_command_toggle_combinations(self):
-        # Video only
-        c = capture.build_ffmpeg_command('/tmp/v.mp4', width=801, height=601, pixfmt='bgr0', fps=30)
-        self.assertIn('-an', c)
+    def test_recorder_command_holds_a_paused_recording_to_its_encoder(self):
+        helper = '/opt/lumen/lumen-screencast'
+        self.assertEqual(
+            capture.build_recorder_command(helper, pointer=True, fps=60, probe=True),
+            [helper, '--h264', '--record', '--cursor', '1', '--fps', '60', '--probe'])
+        self.assertEqual(
+            capture.build_recorder_command(helper, pointer=False, fps=30, region=(10, 20, 401, 301),
+                                           output_name='DP-1', encoder=capture.SOFTWARE_ENCODER),
+            [helper, '--h264', '--record', '--cursor', '0', '--fps', '30', '--software',
+             '--output', 'DP-1', '--region', '10,20,401,301', '--inhibit-idle'])
+        self.assertIn('--hardware', capture.build_recorder_command(
+            helper, pointer=True, fps=60, encoder=capture.HARDWARE_ENCODER))
+        # The graphics card keeps the display's rate. The processor is left for the work being recorded.
+        self.assertEqual(capture.recording_frame_rate(capture.HARDWARE_ENCODER), 60)
+        self.assertEqual(capture.recording_frame_rate(capture.SOFTWARE_ENCODER), 30)
+
+    def test_mux_command_toggle_combinations(self):
+        # Picture only: copied as the recorder encoded it, from its first frame.
+        c = capture.build_mux_command('/tmp/v.mp4')
+        self.assertEqual(c[c.index('-f'):c.index('-i') + 2],
+                         ['-f', 'nut', '-i', 'pipe:0'])
+        self.assertEqual(c[c.index('-analyzeduration'):c.index('-f')], ['-analyzeduration', '0', '-fpsprobesize', '0'])
+        self.assertEqual(c[c.index('-map'):c.index('-movflags')], ['-map', '0:v', '-c:v', 'copy', '-an'])
         self.assertIn('+hybrid_fragmented', c)
         self.assertIn('2000000', c)
-        self.assertIn('scale=800:600,format=yuv420p[vout]', c[c.index('-filter_complex') + 1])
+        self.assertNotIn('-filter_complex', c)
+        self.assertNotIn('-shortest', c)
 
-        # System audio (@DEFAULT_MONITOR@) + mic audio -> AGC on mic + un-attenuated amix + safety limiter
-        c2 = capture.build_ffmpeg_command(
-            '/tmp/v.mp4', width=1280, height=720,
-            device_audio=capture.DEFAULT_AUDIO_MONITOR, mic_audio='mic.in',
+        # System audio (@DEFAULT_MONITOR@) + mic audio -> AGC on mic + un-attenuated amix + safety limiter.
+        # Each sound is placed by the clock it shares with the picture, which comes last.
+        c2 = capture.build_mux_command(
+            '/tmp/v.mp4', device_audio=capture.DEFAULT_AUDIO_MONITOR, mic_audio='mic.in',
         )
-        self.assertIn('@DEFAULT_MONITOR@', c2)
+        inputs = [c2[i + 1] for i, arg in enumerate(c2) if arg == '-i']
+        self.assertEqual(inputs, ['@DEFAULT_MONITOR@', 'mic.in', 'pipe:0'])
+        self.assertEqual([c2[i + 1] for i, arg in enumerate(c2) if arg == '-isync'], ['2', '2'])
+        self.assertLess(max(i for i, arg in enumerate(c2) if arg == '-isync'), c2.index('pipe:0'))
         fc2 = c2[c2.index('-filter_complex') + 1]
-        self.assertIn(f'[1:a]{capture.AUDIO_SYNC_FILTER}[sysa]', fc2)
-        self.assertIn(f'[2:a]{capture.MIC_AGC_FILTER}[mica]', fc2)
+        self.assertIn(f'[0:a]{capture.AUDIO_SYNC_FILTER}[sysa]', fc2)
+        self.assertIn(f'[1:a]{capture.MIC_AGC_FILTER}[mica]', fc2)
         self.assertIn('amix=inputs=2:duration=longest:dropout_transition=0:weights=0.85 1:normalize=0', fc2)
         self.assertIn('alimiter=limit=0.891:attack=5:release=50:level=false[aout]', fc2)
-        self.assertIn('-c:a', c2)
+        self.assertEqual(c2[c2.index('-map'):c2.index('-c:a')], ['-map', '2:v', '-map', '[aout]', '-c:v', 'copy'])
         self.assertIn('aac', c2)
         self.assertIn('-shortest', c2)
 
-        # Webcam PiP + single mic audio (AGC enabled by default)
-        c3 = capture.build_ffmpeg_command(
-            '/tmp/v.mp4', width=1280, height=720, mic_audio='mic.in', webcam_device='/dev/video0'
-        )
-        fc3 = c3[c3.index('-filter_complex') + 1]
-        self.assertIn('overlay=W-w-16:H-h-16', fc3)
-        self.assertIn('/dev/video0', c3)
-        self.assertIn(f'[2:a]{capture.MIC_AGC_FILTER}[aout]', fc3)
-        self.assertIn('[aout]', c3)
+        # Single mic audio (AGC enabled by default)
+        c3 = capture.build_mux_command('/tmp/v.mp4', mic_audio='mic.in')
+        self.assertEqual(c3[c3.index('-filter_complex') + 1], f'[0:a]{capture.MIC_AGC_FILTER}[aout]')
+        self.assertEqual(c3[c3.index('-isync') + 1], '1')
+        self.assertIn('1:v', c3)
 
         # Mic audio with AGC explicitly disabled still keeps drift-safe timestamp sync
-        c4 = capture.build_ffmpeg_command(
-            '/tmp/v.mp4', width=1280, height=720, mic_audio='mic.in', mic_agc=False
-        )
+        c4 = capture.build_mux_command('/tmp/v.mp4', mic_audio='mic.in', mic_agc=False)
         fc4 = c4[c4.index('-filter_complex') + 1]
-        self.assertIn(f'[1:a]{capture.AUDIO_SYNC_FILTER}[aout]', fc4)
+        self.assertEqual(fc4, f'[0:a]{capture.AUDIO_SYNC_FILTER}[aout]')
         self.assertNotIn('dynaudnorm', fc4)
+
+        # System audio alone is never given the microphone's chain.
+        c5 = capture.build_mux_command('/tmp/v.mp4', device_audio=capture.DEFAULT_AUDIO_MONITOR)
+        self.assertEqual(c5[c5.index('-filter_complex') + 1], f'[0:a]{capture.AUDIO_SYNC_FILTER}[aout]')
 
     def test_preferences_roundtrip_and_preview_isolation(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -458,7 +485,7 @@ class CaptureUnitTests(unittest.TestCase):
         future = service.pool.submit.return_value
         future.exception.return_value = None
         # 1. Default microphone changed during countdown -> must reject
-        future.result.return_value = (800, 600, 'bgr0', '', dict(service.audio, mic_id='other'), [])
+        future.result.return_value = (capture.SOFTWARE_ENCODER, '', dict(service.audio, mic_id='other'), [])
         with patch('capture.shutil.which', return_value='ffmpeg'), patch('capture.discover_webcams', return_value=[]), \
                 patch('capture.GLib') as glib:
             glib.idle_add.side_effect = lambda callback, *args: callback(*args)
@@ -470,7 +497,7 @@ class CaptureUnitTests(unittest.TestCase):
         # 2. Default output switched during countdown (e.g. speakers -> headphones) -> follows seamlessly via @DEFAULT_MONITOR@
         service._failed.reset_mock()
         service._launch_recording.reset_mock()
-        future.result.return_value = (800, 600, 'bgr0', '', dict(service.audio, device_id='headphones.monitor'), [])
+        future.result.return_value = (capture.SOFTWARE_ENCODER, '', dict(service.audio, device_id='headphones.monitor'), [])
         with patch('capture.shutil.which', return_value='ffmpeg'), patch('capture.discover_webcams', return_value=[]), \
                 patch('capture.GLib') as glib:
             glib.idle_add.side_effect = lambda callback, *args: callback(*args)
@@ -482,7 +509,7 @@ class CaptureUnitTests(unittest.TestCase):
         # 3. All audio outputs vanished during countdown -> must reject rather than record silently
         service._failed.reset_mock()
         service._launch_recording.reset_mock()
-        future.result.return_value = (800, 600, 'bgr0', '', dict(service.audio, device_id=None), [])
+        future.result.return_value = (capture.SOFTWARE_ENCODER, '', dict(service.audio, device_id=None), [])
         with patch('capture.shutil.which', return_value='ffmpeg'), patch('capture.discover_webcams', return_value=[]), \
                 patch('capture.GLib') as glib:
             glib.idle_add.side_effect = lambda callback, *args: callback(*args)
@@ -855,7 +882,7 @@ class CaptureUnitTests(unittest.TestCase):
             svc.out = Path(tmp) / 'logs'
             svc._failed = Mock()
             with patch('capture.free_disk_bytes', return_value=16 * 1024 * 1024):
-                svc._launch_recording(Path('/opt/lumen/lumen-screencopy'), None, None, True, 30, 1280, 720, 'bgr0', '+hybrid_fragmented')
+                svc._launch_recording(Path('/opt/lumen/lumen-screencast'), None, None, True, capture.SOFTWARE_ENCODER, '+hybrid_fragmented')
             svc._failed.assert_called_once()
             self.assertIn('disk space', svc._failed.call_args.args[0])
 
@@ -881,17 +908,25 @@ class CaptureUnitTests(unittest.TestCase):
         svc.active_record_path, svc._record_segments = None, []
         return svc
 
+    def test_the_recorder_s_summary_reaches_the_session_log(self):
+        said = 'lumen-screencast: recorded 590 frames and 10 copies with libx264 at 30 a second'
+        with tempfile.TemporaryDirectory() as tmp:
+            svc = self._recorder(tmp)
+            with patch('sys.stderr', new_callable=io.StringIO) as log:
+                svc._log_recorder_summary()         # no recording was made
+                Path(tmp, 'capture-recording.log').write_text(f'[aac @ 0x1] a muxer line\n{said}\n')
+                svc._log_recorder_summary()
+        self.assertEqual(log.getvalue(), said + '\n')
+
     def test_signing_out_never_waits_for_a_recording_or_loses_it(self):
         """The recorder is told to stop. ffmpeg then has all the time it needs, without the shell."""
-        frames = ('import signal, sys, time\nsignal.signal(signal.SIGINT, lambda *_: sys.exit(0))\n'
-                  'while True:\n sys.stdout.buffer.write(bytes(64 * 64 * 4)); sys.stdout.flush(); time.sleep(.02)')
-        real = capture.build_ffmpeg_command
+        real = capture.build_mux_command
         slow = lambda path, **options: ['bash', '-c', '"$@"; sleep 2; touch "$0.whole"', str(path), *real(path, **options)]
-        spec = dict(helper='', region=None, output_name='', pointer=False, fps=30, width=64, height=64, pixfmt='bgr0',
-                    hybrid_flags='+hybrid_fragmented', device_audio=None, mic_audio=None, mic_agc=False, webcam_device=None)
+        spec = dict(helper='', region=None, output_name='', pointer=False, encoder=capture.SOFTWARE_ENCODER,
+                    hybrid_flags=capture.ffmpeg_hybrid_movflags(), device_audio=None, mic_audio=None, mic_agc=False)
         with tempfile.TemporaryDirectory() as tmp, \
-                patch.object(capture, 'build_screencopy_command', return_value=[sys.executable, '-c', frames]), \
-                patch.object(capture, 'build_ffmpeg_command', side_effect=slow):
+                patch.object(capture, 'build_recorder_command', return_value=recorder_stand_in()), \
+                patch.object(capture, 'build_mux_command', side_effect=slow):
             svc = self._recorder(tmp)
             first, second = Path(tmp, 'Screencast.mp4'), Path(tmp, '.Screencast.part001.mp4')
             first.write_bytes(b'before the pause')
@@ -952,7 +987,7 @@ class CaptureUnitTests(unittest.TestCase):
 
     def _finish(self, tmp, segments, *, state='recording', interrupted=False, usable=True, joined=True):
         svc = capture.Capture.__new__(capture.Capture)
-        svc.state, svc.desktop, svc._resume_prompt_mode = state, None, None
+        svc.state, svc.desktop, svc._resume_prompt_mode, svc.out = state, None, None, Path(tmp)
         svc.screencopy_proc = svc.ffmpeg_proc = None if state == 'paused' else Mock(poll=Mock(return_value=0), returncode=0)
         svc._pause_done, svc._pause_ok = None, True
         svc.active_record_path, svc._record_segments = segments[0], segments
@@ -1068,12 +1103,12 @@ class CaptureUnitTests(unittest.TestCase):
             svc._record_elapsed_base = 0.0
             svc._record_segments = [out_path]
             svc._record_spec = {
-                'helper': Path('/opt/lumen/lumen-screencopy'),
+                'helper': Path('/opt/lumen/lumen-screencast'),
                 'region': None, 'output_name': 'eDP-1', 'pointer': True,
-                'fps': 30, 'width': 640, 'height': 360, 'pixfmt': 'bgr0',
+                'encoder': capture.SOFTWARE_ENCODER,
                 'hybrid_flags': '+hybrid_fragmented',
                 'device_audio': None, 'mic_audio': 'usb_mic', 'mic_agc': True,
-                'webcam_device': None, 'out_path': out_path,
+                'out_path': out_path,
             }
             svc.active_record_path = out_path
             svc._pause_done = None
@@ -1172,12 +1207,12 @@ class CaptureUnitTests(unittest.TestCase):
             svc._resuming_recording = False
             svc._resume_prompt_mode = None
             svc._record_spec = {
-                'helper': Path('/opt/lumen/lumen-screencopy'),
+                'helper': Path('/opt/lumen/lumen-screencast'),
                 'region': None, 'output_name': 'DP-1', 'output_label': 'DP-1',
-                'pointer': True, 'fps': 30, 'width': 1920, 'height': 1080, 'pixfmt': 'bgr0',
+                'pointer': True, 'encoder': capture.HARDWARE_ENCODER,
                 'hybrid_flags': '+hybrid_fragmented',
                 'device_audio': None, 'mic_audio': 'usb_mic', 'mic_label': 'Studio USB Mic',
-                'mic_agc': True, 'webcam_device': None, 'webcam_label': 'Logitech Brio',
+                'mic_agc': True, 'webcam_label': 'Logitech Brio',
                 'out_path': out_path,
             }
             svc.stop_recording = Mock()
@@ -1367,46 +1402,41 @@ class CaptureUnitTests(unittest.TestCase):
     def test_hybrid_mp4_clean_and_crash_recovery(self):
         with tempfile.TemporaryDirectory() as tmp:
             flags = capture.ffmpeg_hybrid_movflags()
-            w, h, fps = 320, 240, 20
-            frame = bytes([40, 120, 210, 255]) * (w * h)
 
-            # 1. Clean stop with webcam PiP overlay
+            # 1. Clean stop, with sound beside the picture
             clean_mp4 = Path(tmp) / 'clean.mp4'
-            cmd_clean = capture.build_ffmpeg_command(
-                clean_mp4, width=w, height=h, pixfmt='bgr0', fps=fps,
-                webcam_device='testsrc2', hybrid_flags=flags
-            )
-            proc = subprocess.Popen(cmd_clean, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            _, err = proc.communicate(input=frame * 30, timeout=20)
+            cmd_clean = capture.build_mux_command(clean_mp4, mic_audio='anullsrc', hybrid_flags=flags)
+            mic = cmd_clean.index('pulse')
+            cmd_clean[mic:mic + 1] = ['lavfi']
+            source = subprocess.Popen(recorder_stand_in(seconds=1.5), stdout=subprocess.PIPE)
+            proc = subprocess.Popen(cmd_clean, stdin=source.stdout, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            source.stdout.close()
+            _, err = proc.communicate(timeout=30)
+            source.wait(timeout=5)
             self.assertEqual(proc.returncode, 0, err.decode('utf-8', 'replace'))
             probe = json.loads(subprocess.check_output(
                 ['ffprobe', '-v', 'error', '-show_format', '-show_streams', '-of', 'json', str(clean_mp4)],
                 text=True
             ))
-            self.assertEqual(probe['streams'][0]['codec_name'], 'h264')
+            self.assertEqual([stream['codec_name'] for stream in probe['streams']], ['h264', 'aac'])
             self.assertEqual(probe['streams'][0]['width'], 320)
+            # The file ends with the picture, though the sound would go on for ever.
+            self.assertAlmostEqual(float(probe['format']['duration']), 1.5, delta=0.2)
             self.assertTrue(capture.usable_recording(clean_mp4))
 
             # 2. Sudden SIGKILL mid-recording -> Hybrid MP4 must still be valid & readable!
             crashed_mp4 = Path(tmp) / 'crashed.mp4'
-            cmd_crash = capture.build_ffmpeg_command(
-                crashed_mp4, width=w, height=h, pixfmt='bgr0', fps=fps, hybrid_flags=flags
-            )
-            proc2 = subprocess.Popen(cmd_crash, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            cmd_crash = capture.build_mux_command(crashed_mp4, hybrid_flags=flags)
+            source = subprocess.Popen(recorder_stand_in(), stdout=subprocess.PIPE)
+            proc2 = subprocess.Popen(cmd_crash, stdin=source.stdout, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            source.stdout.close()
             try:
-                for _ in range(70):
-                    proc2.stdin.write(frame)
-                    proc2.stdin.flush()
-                    time.sleep(0.03)
+                time.sleep(3.2)
                 proc2.send_signal(signal.SIGKILL)
                 proc2.wait(timeout=5)
             finally:
-                for stream in (proc2.stdin, proc2.stdout, proc2.stderr):
-                    if stream:
-                        try:
-                            stream.close()
-                        except OSError:
-                            pass
+                source.kill()
+                source.wait(timeout=5)
             self.assertTrue(crashed_mp4.is_file() and crashed_mp4.stat().st_size > 0)
             probe2 = json.loads(subprocess.check_output(
                 ['ffprobe', '-v', 'error', '-show_format', '-show_streams', '-of', 'json', str(crashed_mp4)],

@@ -26,6 +26,7 @@ struct out_info {
     char name[128];
     int32_t x, y, width, height;
     int32_t scale;
+    int32_t refresh_mhz;
     bool has_logical;
 };
 
@@ -96,7 +97,12 @@ struct cast_options {
     bool constant_rate;          // --constant-rate: exactly --fps frames a second, as raw Annex B
     bool software;               // --software: skip the GPU path
     bool baseline;               // --baseline: Constrained Baseline, for receivers that take no other
+    bool record;                 // --record: a file's worth of quality, as a NUT stream (see lumen-screencast.c)
+    int quality;                 // --quality: x264's CRF, or what the GPU takes for one, for --record: lower is finer
+    bool hardware;               // --hardware: fail where --record would fall back to software
+    bool size_set;
     int fps;
+    int refresh_mhz;             // the display's own rate, 0 if it did not say
     int overlay_cursor;
     bool probe_only;
     struct wl_output *output;
@@ -105,7 +111,8 @@ struct cast_options {
 };
 
 #define SCREENCAST_USAGE \
-    " [--h264 [--size WxH] [--pad] [--bitrate BPS] [--gop N] [--constant-rate] [--baseline] [--software]]"
+    " [--h264 [--size WxH] [--pad] [--bitrate BPS] [--gop N] [--constant-rate] [--baseline] [--software]" \
+    " [--record [--quality N] [--hardware]]]"
 
 void screencast_default_options(struct cast_options *o);
 bool screencast_parse_option(struct cast_options *o, int argc, char **argv, int *i);

@@ -1,0 +1,126 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Measures screen recording: desktop/capture-bench numbers its frames on a
+# headless compositor, the recorder records them with sound from a private
+# PulseAudio daemon, and desktop/capture_bench.py reads back what the file
+# holds. One container a scenario, with no network. Reports are printed and kept
+# in build/capture-bench/<scenario>/.
+#
+# It fails when a file breaks what a recording holds to on any computer: a
+# constant frame rate, the screen's own pixels, sound within 40 ms before and
+# 60 ms after the picture, a length that is the time recorded, and memory that
+# does not grow. How many of the screen's frames the file caught is reported and
+# not judged: a headless compositor draws on a timer, not on a display's clock,
+# and the two pass each other a few times a minute.
+#
+#   CAPTURE_BENCH_ONLY="a c"    some scenarios. f, ten minutes with sound and a busy
+#                               computer, and g, three hours with sound, run only
+#                               when they are named
+#   CAPTURE_BENCH_FPS=30        frames a second, where the recorder's own choice is not wanted
+#   CAPTURE_BENCH_DEVICE=/dev/dri/renderD128
+#                               draw and encode on this graphics card. Without it
+#                               the compositor draws in software, and so the
+#                               recorder encodes in software
+#   CAPTURE_BENCH_HELPER_ARGS   more arguments for lumen-screencast, such as "--quality 20"
+#   CAPTURE_BENCH_PODMAN_ARGS   more arguments for podman run, such as a driver to mount
+#   CAPTURE_BENCH_OUT=DIR       where the reports go, in place of build/capture-bench
+#   LUMEN_CAPTURE_BINDIR=DIR    replacement lumen-screencopy and lumen-screencast
+set -euo pipefail
+
+fps=${CAPTURE_BENCH_FPS:-0}
+refresh=${CAPTURE_BENCH_REFRESH:-60}
+
+# Inside the container, as the compositor's session.
+if [[ ${1:-} == --session ]]; then
+    shift
+    wlr-randr --output HEADLESS-1 --custom-mode "1920x1200@${refresh}Hz"
+    # A private sound server with a sink that plays to nowhere, as desktop/session does.
+    pa_sock=$XDG_RUNTIME_DIR/bench-pa.sock
+    pulseaudio -n --use-pid-file=false --exit-idle-time=-1 \
+        -L "module-native-protocol-unix socket=$pa_sock auth-anonymous=true" >/out/pulseaudio.log 2>&1 &
+    for _ in {1..100}; do [[ -S $pa_sock ]] && break; sleep 0.05; done
+    export PULSE_SERVER=unix:$pa_sock
+    pactl load-module module-null-sink sink_name=builtin >/dev/null
+    pactl set-default-sink builtin
+    # A sink that plays to nowhere has no clock of its own. It works in blocks
+    # of up to two seconds until something has listened to it for a while, and
+    # its first listener gets a second of sound in bursts, a quarter of a
+    # second off. A session's sink is a device. So one listener is here first.
+    parec -d builtin.monitor --latency-msec=30 >/dev/null 2>&1 &
+    sleep 2
+    # Recorded on the container's own disk, as on a computer's, and copied out
+    # afterwards: a mounted folder can be slow to write to.
+    status=0
+    python3 -B /desktop/capture_bench.py run --fps "$fps" --out /tmp/bench "$@" || status=$?
+    cp -r /tmp/bench/. /out/
+    exit "$status"
+fi
+
+cd "$(dirname "$0")/.."
+image=${LUMEN_CAPTURE_BENCH_IMAGE:-localhost/lumen-capture-bench}
+out=${CAPTURE_BENCH_OUT:-$PWD/build/capture-bench}
+only=${CAPTURE_BENCH_ONLY:-a b c d e s}
+
+binaries=()
+renderer=(-e WLR_RENDERER=pixman)
+if [[ -n ${CAPTURE_BENCH_DEVICE:-} ]]; then
+    renderer=(--device="$CAPTURE_BENCH_DEVICE" --group-add keep-groups -e WLR_RENDERER=gles2
+        -e WLR_RENDER_DRM_DEVICE="$CAPTURE_BENCH_DEVICE")
+fi
+if [[ -n ${LUMEN_CAPTURE_BINDIR:-} ]]; then
+    replacements=$(cd "$LUMEN_CAPTURE_BINDIR" && pwd)
+    for name in lumen-screencopy lumen-screencast; do
+        if [[ -x $replacements/$name ]]; then
+            binaries+=(-v "$replacements/$name:/opt/lumen/$name:ro")
+        fi
+    done
+    if [[ ! -x $replacements/lumen-screencopy && ! -x $replacements/lumen-screencast ]]; then
+        echo "No lumen-screencopy or lumen-screencast in $LUMEN_CAPTURE_BINDIR" >&2
+        exit 2
+    fi
+fi
+
+podman build -q -t "$image" -f desktop/Containerfile.capture-bench desktop
+
+failed=()
+for scenario in $only; do
+    case $scenario in
+        a) options=(--seconds 20) ;;
+        b) options=(--seconds 20 --audio) ;;
+        c) options=(--seconds 20 --audio --load 8) ;;
+        d) options=(--seconds 12 --pointer) ;;
+        e) options=(--seconds 25 --still 300:900) ;;
+        s) options=(--seconds 15 --audio --stall 4) ;;
+        f) options=(--seconds 600 --audio --load 4) ;;
+        g) options=(--seconds 10800 --audio) ;;
+        *) echo "Unknown scenario: $scenario" >&2; exit 2 ;;
+    esac
+    dir=$out/$scenario
+    rm -rf "$dir"
+    mkdir -p "$dir"
+    echo "== Scenario $scenario: ${options[*]}"
+    podman run --rm --init --network=none --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+        -e HOME=/tmp/home -e XDG_RUNTIME_DIR=/tmp/runtime \
+        -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 "${renderer[@]}" \
+        -e CAPTURE_BENCH_FPS="$fps" -e CAPTURE_BENCH_REFRESH="$refresh" \
+        -e CAPTURE_BENCH_HELPER_ARGS \
+        -v "$PWD/desktop:/desktop:ro" -v "$dir:/out" ${binaries[@]+"${binaries[@]}"} \
+        ${CAPTURE_BENCH_PODMAN_ARGS:-} \
+        "$image" timeout $((${options[1]} * 3 + 600)) bash -c '
+            mkdir -m700 "$XDG_RUNTIME_DIR" && mkdir -p "$HOME" /tmp/labwc || exit 1
+            LD_LIBRARY_PATH=/opt/lumen /opt/lumen/labwc-native -C /tmp/labwc \
+                -S "bash /desktop/capture-bench-test --session $*" >/out/labwc.log 2>&1
+        ' bench "${options[@]}" || true
+
+    # The report says what was not held. Without one, nothing was measured.
+    if [[ ! -e $dir/report.json ]] || grep -q '^Not held: ' "$dir/report.txt"; then
+        failed+=("$scenario")
+    fi
+    if [[ -e $dir/report.txt ]]; then cat "$dir/report.txt"; else tail -20 "$dir/labwc.log" >&2 || true; fi
+done
+
+echo "Reports and recordings: $out"
+if [[ ${#failed[@]} != 0 ]]; then
+    echo "Not held, or not measured: ${failed[*]}" >&2
+    exit 1
+fi

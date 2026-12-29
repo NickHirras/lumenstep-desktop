@@ -240,12 +240,20 @@ class PrivacyUnitTests(unittest.TestCase):
         p502.mkdir()
         (p502 / 'comm').write_text('lumen-screencopy')
         (p502 / 'cmdline').write_bytes(b'lumen-screencopy\0')
-        sc_found = privacy.probe_screen_capture_processes(proc, resolver=self.resolver, capture_pids={500})
-        self.assertEqual(len(sc_found), 3)
+        # The recorder of Screenshots & Recording, and the same program feeding a cast,
+        # which Casting reports itself.
+        for pid, args in ((503, b'--h264\0--record\0--cursor\x001\0'), (504, b'--h264\0--size\x001920x1080\0')):
+            (proc / str(pid)).mkdir()
+            (proc / str(pid) / 'comm').write_text('lumen-screencas')
+            (proc / str(pid) / 'cmdline').write_bytes(b'/opt/lumen/lumen-screencast\0' + args)
+        sc_found = privacy.probe_screen_capture_processes(proc, resolver=self.resolver, capture_pids={500, 503})
         by_pid = {s.pid: s for s in sc_found}
+        self.assertEqual(sorted(by_pid), [500, 501, 502, 503])
         self.assertTrue(by_pid[500].is_lumen_capture)
         self.assertFalse(by_pid[501].is_lumen_capture)
         self.assertFalse(by_pid[502].is_lumen_capture)
+        self.assertTrue(by_pid[503].is_lumen_capture)
+        self.assertEqual(by_pid[503].app_name, 'Screenshots & Recording')
 
         # Runtime sharing marker
         rt = self.root / 'rt'

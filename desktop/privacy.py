@@ -62,6 +62,7 @@ _GENERIC_APP_NAMES = frozenset({
 _BUILTIN_NAMES = {
     'lumencapture': 'Screenshots & Recording',
     'lumen-screencopy': 'Screenshots & Recording',
+    'lumen-screencast': 'Screenshots & Recording',
     'org.lumenstep.capture': 'Screenshots & Recording',
     'org.lumenstep.casting': 'Screen Cast',
     'org.lumenstep.captions': 'Live Captions',
@@ -95,6 +96,9 @@ _BUILTIN_NAMES = {
     'teams': 'Teams',
 }
 _SCREEN_CAPTURE_BINS = frozenset({'wf-recorder', 'wl-screenrec', 'kooha', 'lumen-screencopy'})
+# lumen-screencast records the screen to a file with --record. Without it, it
+# feeds a cast, which Casting reports itself.
+_RECORDER_BIN, _RECORDER_ARG = 'lumen-screencast', '--record'
 _SCREEN_FFMPEG_INPUTS = frozenset({'kmsgrab', 'x11grab', 'pipewire', 'screencopy', 'xcbgrab'})
 _CAPTURE_BINARIES = frozenset({'lumencapture', 'lumen-screencopy'})
 
@@ -707,14 +711,14 @@ def probe_screen_capture_processes(
         # Protected or missing exe links still need the argv[0] fallback.
         exe = _proc_exe(entry)
         name = os.path.basename(exe).casefold()
-        if exe and name not in _SCREEN_CAPTURE_BINS and name != 'ffmpeg':
+        if exe and name not in _SCREEN_CAPTURE_BINS and name not in ('ffmpeg', _RECORDER_BIN):
             continue
         comm, argv = _read_proc_identity(entry)
         if not argv:
             continue
         binary = Path(exe).name if exe else Path(argv[0]).name
         bin_cf = binary.casefold()
-        matched = bin_cf in _SCREEN_CAPTURE_BINS
+        matched = bin_cf in _SCREEN_CAPTURE_BINS or (bin_cf == _RECORDER_BIN and _RECORDER_ARG in argv)
         if not matched and bin_cf == 'ffmpeg':
             for idx, arg in enumerate(argv[:-1]):
                 if arg == '-f' and argv[idx + 1].strip().lower() in _SCREEN_FFMPEG_INPUTS:
@@ -722,7 +726,9 @@ def probe_screen_capture_processes(
                     break
         if not matched:
             continue
-        app_id, app_name, icon_name = resolver.resolve(binary=binary, app_name=comm, pid=pid)
+        # The kernel keeps fifteen letters of a program's name. The file has them all.
+        app_id, app_name, icon_name = resolver.resolve(
+            binary=binary, app_name=binary if comm and binary.startswith(comm) else comm, pid=pid)
         is_cap = pid in capture_set
         accesses.append(PrivacyAccess(
             capability=CAP_SCREEN,

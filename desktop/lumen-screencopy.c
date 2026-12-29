@@ -87,9 +87,11 @@ static void out_geom(void *data, struct wl_output *o, int32_t x, int32_t y,
 
 static void out_mode(void *data, struct wl_output *o, uint32_t flags,
                      int32_t w, int32_t h, int32_t refresh) {
-    (void)o; (void)refresh;
+    (void)o;
     struct out_info *info = data;
-    if ((flags & WL_OUTPUT_MODE_CURRENT) && !info->has_logical) {
+    if (!(flags & WL_OUTPUT_MODE_CURRENT)) return;
+    info->refresh_mhz = refresh;
+    if (!info->has_logical) {
         info->width = w;
         info->height = h;
     }
@@ -662,6 +664,7 @@ int main(int argc, char **argv) {
         cast.overlay_cursor = overlay_cursor;
         cast.probe_only = probe_only;
         cast.output = target->wl_output;
+        cast.refresh_mhz = target->refresh_mhz;
         cast.has_region = has_region;
         cast.x = local_x;
         cast.y = local_y;

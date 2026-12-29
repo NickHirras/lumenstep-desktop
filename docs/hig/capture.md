@@ -68,6 +68,17 @@ Show a brief check on success. On failure mark the indicator and give the reason
 
 [Command-line capture](../capture-cli.md) shares the same target checks, visible panel controls and lock behavior. A script must explicitly request clipboard publication. Capture commands leave interactive preferences alone and never acquire camera or audio input. Sandboxed clients use the desktop portals.
 
+## What a recording keeps
+
+A recording is read later, cut in Clip and uploaded. Hold it to what those need, and never ask the person to choose a format.
+
+* **The screen's own pixels.** Never scale a recording: text resampled by one pixel is harder to read. Leave out an odd last row or column.
+* **A constant frame rate, on the screen's clock.** Write exactly 60 frames a second where the graphics card encodes and 30 where the processor does, each at the moment the display showed it. A moment in which nothing changed gets the frame before it again, without asking the compositor to draw. A stall of up to ten seconds is filled the same way, so that a program that counts frames still tells the time.
+* **One quality, not a bitrate.** A still screen costs next to nothing and a scrolling one what it needs. Small coloured text on a dark background must stay readable.
+* **A file everything opens.** H.264 High, 4:2:0, BT.709 with limited range and tagged as such, AAC sound, in an MP4 that is whole up to its last two seconds when the computer loses power.
+* **Sound with the picture.** Start both on one clock. Sound stays within 40 ms before and 60 ms after the picture for the length of the recording.
+* **A desktop that does not notice.** Encode on the graphics card that draws the desktop, where it can, with the frame never leaving it. Recording must not make the desktop miss frames.
+
 ## Acceptance
 
 1. Open from the camera, switch modes with Right, Left and Right within 220 ms, then switch targets with 1, 2 and 3. Verify stable geometry, visible focus and one accessible selected option in each group. Repeat at reduced motion and with dark appearance.
@@ -80,3 +91,4 @@ Show a brief check on success. On failure mark the indicator and give the reason
 8. Open a multi-page scrollable window with stationary top and bottom chrome, press Print Screen, enable **Scroll full window** (or toggle `S` in the window picker and click the scrollable pane), and capture to completion. Verify the saved PNG is taller than the window, retains top and bottom chrome exactly once with seamless interior rows and no cursor artifacts, resets **Scroll full window** to off for the next capture, opens at readable width via **Edit Screenshot**, supports early stop via Print Screen or the panel stop indicator while saving captured frames, falls back cleanly to a single-frame PNG on a non-scrollable window, and aborts with zero output if the session locks.
 9. Exercise each Demo Mode choice alone and in combination. Check Cancel, Return, Escape and explicit acceptance, then restore privacy without stopping the recording. Repeat with a second screen stream, a lock, owner failure and pause then resume. Confirm no exception returns, automation stays suspended, hardware indicators remain visible and the next recording starts unchecked.
 10. Share the screen with one app and open Assistant. It says that conversations are hidden. Press **Private** in the panel: the conversation, a new banner and the notification list appear, and the amber button takes its place. Press that, then repeat from the system menu and the Privacy Popover. Show it again and let a second app share the screen: everything hides and stays hidden after that app stops. Repeat with a recording that pauses, a lock and the end of sharing.
+11. Run `bash desktop/capture-bench-test`. Every file has exactly its frames a second through a still screen, a busy computer and a recorder that stood still for four seconds, shows the bench's frame numbers unscaled, and has each beep within 40 ms before and 60 ms after its flash. Run it again with `CAPTURE_BENCH_DEVICE` on a computer with a graphics card, and `CAPTURE_BENCH_ONLY=g` for three hours: memory and the distance between sound and picture stay where they began. Open a recording in Firefox, in Chrome, on a phone and in Watch.

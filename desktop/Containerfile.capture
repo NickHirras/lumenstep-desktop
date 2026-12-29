@@ -2,7 +2,7 @@
 FROM localhost/lumen-labwc-toolchain:latest AS screencopy
 ARG DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    libavcodec-dev libavfilter-dev libavutil-dev libdrm-dev libgbm-dev && \
+    libavcodec-dev libavfilter-dev libavformat-dev libavutil-dev libdrm-dev libgbm-dev && \
     rm -rf /var/lib/apt/lists/*
 WORKDIR /sc
 COPY desktop/lumen-screencopy.c desktop/lumen-screencopy.h desktop/lumen-screencast.c /sc/
@@ -23,7 +23,7 @@ RUN for spec in \
         $(pkg-config --cflags --libs wayland-client) && \
     gcc -O2 -Wall -Wextra -DLUMEN_SCREENCAST -o /tmp/lumen-screencast \
         lumen-screencopy.c lumen-screencast.c $protocols linux-dmabuf-v1-code.c \
-        $(pkg-config --cflags --libs wayland-client libavcodec libavfilter libavutil libdrm gbm)
+        $(pkg-config --cflags --libs wayland-client libavcodec libavfilter libavformat libavutil libdrm gbm)
 
 # Cache only what the desktop installs.
 FROM scratch

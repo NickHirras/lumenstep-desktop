@@ -171,6 +171,13 @@ test -s "$rec_mp4"
 cp "$rec_mp4" /out/capture-result-recording.mp4
 ffprobe -v error -show_format -show_streams -of json "$rec_mp4" | tee /out/capture-recording-probe.json
 grep -q '"codec_name": "h264"' /out/capture-recording-probe.json
+# What a player needs to show the colors as the screen had them, and what every one of them plays.
+python3 - <<'PY'
+import json
+video = next(s for s in json.load(open('/out/capture-recording-probe.json'))['streams'] if s['codec_type'] == 'video')
+assert (video['profile'], video['pix_fmt']) == ('High', 'yuv420p'), video
+assert (video.get('color_space'), video.get('color_range')) == ('bt709', 'tv'), video
+PY
 
 # Keyboard-only region selection. Keep the existing
 # 3-second delay and verify that Escape returns to the utility first.
@@ -345,7 +352,7 @@ test "$seen_rec2" -eq 1
 sleep 1.4
 grim /out/capture-recording-presenter.png
 
-# Verify active lumen-screencopy runs with --inhibit-idle and ffmpeg runs with the AGC filter chain
+# Verify the recorder runs with --inhibit-idle, and ffmpeg copies its picture and runs the AGC filter chain
 python3 - <<'PY'
 from pathlib import Path
 
@@ -360,10 +367,10 @@ for entry in Path('/proc').iterdir():
     if raw:
         cmds.append(raw)
 
-assert any('lumen-screencopy' in c and '--inhibit-idle' in c for c in cmds), (
-    f'Expected running lumen-screencopy --inhibit-idle, got {[c for c in cmds if "screencopy" in c]}'
+assert any('lumen-screencast --h264 --record' in c and '--inhibit-idle' in c for c in cmds), (
+    f'Expected running lumen-screencast --record --inhibit-idle, got {[c for c in cmds if "screenc" in c]}'
 )
-assert any('ffmpeg' in c and 'dynaudnorm=' in c and 'normalize=0' in c for c in cmds), (
+assert any('ffmpeg' in c and 'dynaudnorm=' in c and 'normalize=0' in c and '-c:v copy' in c for c in cmds), (
     f'Expected running ffmpeg with MIC_AGC_FILTER and normalize=0, got {[c for c in cmds if "ffmpeg" in c]}'
 )
 PY

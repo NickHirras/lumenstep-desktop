@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# The screen recording bench, for desktop/capture-bench-test: a Wayland client
+# that numbers its frames and a program that beeps, added to the desktop image.
+FROM localhost/lumen-labwc-toolchain:latest AS bench
+ARG DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends libpulse-dev && \
+    rm -rf /var/lib/apt/lists/*
+WORKDIR /bench
+COPY capture-bench.c capture-bench-beep.c /bench/
+RUN for spec in \
+        /usr/share/wayland-protocols/stable/presentation-time/presentation-time.xml:presentation-time \
+        /usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml:xdg-shell \
+        /src/protocol/wlr-layer-shell-unstable-v1.xml:wlr-layer-shell-unstable-v1 \
+        /src/protocol/wlr-virtual-pointer-unstable-v1.xml:wlr-virtual-pointer-unstable-v1; do \
+        src=${spec%:*}; out=${spec#*:}; \
+        wayland-scanner client-header < "$src" > "$out-client.h" && \
+        wayland-scanner private-code < "$src" > "$out-code.c" || exit 1; \
+    done && \
+    mkdir /out && \
+    gcc -O2 -Wall -Wextra -Werror -o /out/capture-bench capture-bench.c presentation-time-code.c \
+        xdg-shell-code.c wlr-layer-shell-unstable-v1-code.c wlr-virtual-pointer-unstable-v1-code.c \
+        $(pkg-config --cflags --libs wayland-client) && \
+    gcc -O2 -Wall -Wextra -Werror -o /out/capture-bench-beep capture-bench-beep.c \
+        $(pkg-config --cflags --libs libpulse-simple) -lm
+
+FROM localhost/lumen-desktop:latest
+COPY --from=bench /out/ /opt/bench/

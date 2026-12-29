@@ -2263,123 +2263,95 @@ def free_disk_bytes(directory: Path) -> int | None:
         return None
 
 
-def build_ffmpeg_command(
+HARDWARE_ENCODER = 'h264_vaapi'
+SOFTWARE_ENCODER = 'libx264'
+
+
+def recording_frame_rate(encoder: str) -> int:
+    """Frames a second for a recording that `encoder` makes.
+
+    A graphics card takes the display's frames as they are, so the pointer and
+    scrolling stay as smooth as on the screen. Encoding on the processor at that
+    rate would take time from the work being recorded.
+    """
+    return 60 if encoder == HARDWARE_ENCODER else 30
+
+
+def build_recorder_command(
+    helper_path: str | Path,
+    *,
+    pointer: bool,
+    fps: int,
+    region: tuple[int, int, int, int] | None = None,
+    output_name: str | None = None,
+    encoder: str = '',
+    probe: bool = False,
+) -> list[str]:
+    """lumen-screencast capturing and encoding the screen for a file: H.264 in a NUT stream on stdout.
+
+    `encoder` holds a later part of a paused recording to the encoder of its
+    first, since the parts are joined without encoding them again.
+    """
+    cmd = [str(helper_path), '--h264', '--record', '--cursor', '1' if pointer else '0', '--fps', str(int(fps))]
+    if encoder:
+        cmd.append('--hardware' if encoder == HARDWARE_ENCODER else '--software')
+    if output_name:
+        cmd.extend(['--output', output_name])
+    if region is not None:
+        x, y, w, h = (int(v) for v in region)
+        cmd.extend(['--region', f'{x},{y},{w},{h}'])
+    cmd.append('--probe' if probe else '--inhibit-idle')
+    return cmd
+
+
+def build_mux_command(
     output_path: str | Path,
     *,
-    width: int,
-    height: int,
-    pixfmt: str = 'bgr0',
-    fps: int = 30,
     device_audio: str | None = None,
     mic_audio: str | None = None,
     mic_agc: bool = True,
-    webcam_device: str | None = None,
     hybrid_flags: str = '+hybrid_fragmented',
     ffmpeg_bin: str = 'ffmpeg',
 ) -> list[str]:
-    """Build an FFmpeg command producing a crash-safe Hybrid MP4 from raw screencopy stdin."""
-    cmd = [
-        ffmpeg_bin, '-hide_banner', '-loglevel', 'warning', '-n',
-        '-thread_queue_size', '16',
-        '-f', 'rawvideo',
-        '-pixel_format', pixfmt,
-        '-video_size', f'{int(width)}x{int(height)}',
-        '-framerate', str(int(fps)),
-        '-i', 'pipe:0',
-    ]
+    """FFmpeg writing the recorder's stream on stdin, and the sound, to a crash-safe Hybrid MP4.
 
-    next_idx = 1
-    webcam_idx = None
-    if webcam_device:
-        webcam_idx = next_idx
-        next_idx += 1
-        if webcam_device == 'testsrc2':
-            cmd.extend(['-f', 'lavfi', '-i', f'testsrc2=size=320x240:rate={int(fps)}'])
-        else:
-            cmd.extend([
-                '-thread_queue_size', '32',
-                '-f', 'v4l2',
-                '-video_size', '640x480', '-i', webcam_device,
-            ])
+    The picture is copied as it arrives. Its frames carry the time the screen
+    showed them, on the clock the sound is stamped with, and `-isync` places
+    each sound input by that clock: a sound and the frame that goes with it
+    land together however long either took to start.
+    """
+    cmd = [ffmpeg_bin, '-hide_banner', '-loglevel', 'warning', '-n']
+    sounds = [source for source in (device_audio, mic_audio) if source]
+    video = len(sounds)
+    for source in sounds:
+        cmd.extend(['-isync', str(video), '-thread_queue_size', '1024', '-f', 'pulse', '-i', source])
+    # The stream says what it is in its header: start with its first frame.
+    cmd.extend(['-analyzeduration', '0', '-fpsprobesize', '0', '-f', 'nut', '-i', 'pipe:0'])
 
-    dev_audio_idx = None
-    mic_audio_idx = None
-    if device_audio:
-        dev_audio_idx = next_idx
-        next_idx += 1
-        cmd.extend(['-thread_queue_size', '1024', '-f', 'pulse', '-i', device_audio])
-    if mic_audio:
-        mic_audio_idx = next_idx
-        next_idx += 1
-        cmd.extend(['-thread_queue_size', '1024', '-f', 'pulse', '-i', mic_audio])
-
-    even_w, even_h = even_dimensions(width, height)
-    filters = []
-    if webcam_idx is not None:
-        pip_w = max(160, min(320, int(even_w * 0.22))) & ~1
-        filters.append(f'[0:v]scale={even_w}:{even_h},setsar=1[base]')
-        filters.append(
-            f'[{webcam_idx}:v]scale={pip_w}:-2:force_original_aspect_ratio=decrease,'
-            f'pad=iw+6:ih+6:3:3:color=0x161d2e[cam]'
-        )
-        filters.append('[base][cam]overlay=W-w-16:H-h-16:eof_action=pass,format=yuv420p[vout]')
-        video_map = '[vout]'
-    else:
-        filters.append(f'[0:v]scale={even_w}:{even_h},format=yuv420p[vout]')
-        video_map = '[vout]'
-
-    audio_map = None
     mic_chain = MIC_AGC_FILTER if mic_agc else AUDIO_SYNC_FILTER
-    if dev_audio_idx is not None and mic_audio_idx is not None:
-        filters.append(f'[{dev_audio_idx}:a]{AUDIO_SYNC_FILTER}[sysa]')
-        filters.append(f'[{mic_audio_idx}:a]{mic_chain}[mica]')
+    graph = ''
+    if device_audio and mic_audio:
         # Disable amix's default 1/N (-6 dB) attenuation so normalized voice keeps full
         # broadcast loudness alongside system audio, guarded by a -1 dBFS master limiter.
-        filters.append(
+        graph = (
+            f'[0:a]{AUDIO_SYNC_FILTER}[sysa];[1:a]{mic_chain}[mica];'
             '[sysa][mica]amix=inputs=2:duration=longest:dropout_transition=0:'
             'weights=0.85 1:normalize=0,'
             'alimiter=limit=0.891:attack=5:release=50:level=false[aout]'
         )
-        audio_map = '[aout]'
-    elif mic_audio_idx is not None:
-        filters.append(f'[{mic_audio_idx}:a]{mic_chain}[aout]')
-        audio_map = '[aout]'
-    elif dev_audio_idx is not None:
-        filters.append(f'[{dev_audio_idx}:a]{AUDIO_SYNC_FILTER}[aout]')
-        audio_map = '[aout]'
+    elif sounds:
+        graph = f'[0:a]{mic_chain if mic_audio else AUDIO_SYNC_FILTER}[aout]'
 
-    cmd.extend(['-filter_complex', ';'.join(filters)])
-    cmd.extend(['-map', video_map])
-    if audio_map is not None:
-        cmd.extend(['-map', audio_map])
-
-    # The desktop video runner can provide a known H.264-capable VA-API node.
-    # Keep the generic path available on machines without a hardware encoder.
-    if device := os.getenv('LUMEN_VIDEO_DEVICE'):
-        cmd[1:1] = ['-vaapi_device', device]
-        graph = cmd.index('-filter_complex') + 1
-        cmd[graph] = cmd[graph].replace('format=yuv420p[vout]', 'format=nv12,hwupload[vout]')
-        cmd.extend(['-c:v', 'h264_vaapi', '-qp', '20', '-g', str(max(1, int(fps))), '-bf', '0'])
+    if graph:
+        cmd.extend(['-filter_complex', graph, '-map', f'{video}:v', '-map', '[aout]'])
     else:
-        cmd.extend([
-            '-c:v', 'libx264', '-threads', '6',
-            '-preset', 'veryfast',
-            '-tune', 'zerolatency',
-            '-crf', '22',
-            '-pix_fmt', 'yuv420p',
-            '-g', str(max(1, int(fps))),
-            '-keyint_min', str(max(1, int(fps))),
-            '-sc_threshold', '0',
-        ])
-    if audio_map is not None:
-        cmd.extend(['-c:a', 'aac', '-b:a', '160k', '-ac', '2', '-ar', '48000'])
+        cmd.extend(['-map', '0:v'])
+    cmd.extend(['-c:v', 'copy'])
+    if graph:
+        # The file ends with the picture, which ends when the recorder is told to stop.
+        cmd.extend(['-c:a', 'aac', '-b:a', '160k', '-ac', '2', '-ar', '48000', '-shortest'])
     else:
         cmd.append('-an')
-
-    if webcam_idx is not None or dev_audio_idx is not None or mic_audio_idx is not None:
-        # Stop muxing cleanly as soon as the screen video stream (pipe:0) ends.
-        cmd.append('-shortest')
-
     cmd.extend([
         '-movflags', hybrid_flags,
         '-frag_duration', '2000000',
@@ -3548,10 +3520,10 @@ class Capture:
             elif self.preparing or self.pending_timer or self.state == 'countdown' or self.overlay:
                 self.on_trigger()
 
-    def _helper_binary(self) -> Path:
+    def _helper_binary(self, name: str = 'lumen-screencopy') -> Path:
         candidates = [
-            self.root / 'opt/lumen/lumen-screencopy',
-            Path('/opt/lumen/lumen-screencopy'),
+            self.root / 'opt/lumen' / name,
+            Path('/opt/lumen') / name,
         ]
         for path in candidates:
             if path.is_file() and os.access(path, os.X_OK):
@@ -5810,7 +5782,7 @@ class Capture:
         self.pool.submit(worker).add_done_callback(lambda f: GLib.idle_add(done, f))
 
     def _start_recording(self, region, output_name):
-        helper = self._helper_binary()
+        helper = self._helper_binary('lumen-screencast')
         if not helper.is_file() or not shutil.which('ffmpeg'):
             self._failed('Recording tools unavailable. Check the desktop installation.')
             return
@@ -5818,12 +5790,13 @@ class Capture:
         if region is not None and output_name is None:
             output_name = primary_output_for_region(region, self.outputs)
         pointer = bool(self.prefs['pointer'])
-        fps = 30
 
         # Probe and query defaults off the shell thread. No sensor is opened
         # until the user's exact choices have been checked on the main loop.
-        probe = build_screencopy_command(
-            helper, pointer=pointer, fps=fps, region=region, output_name=output_name, probe=True
+        # The probe says which encoder this display and graphics card get.
+        probe = build_recorder_command(
+            helper, pointer=pointer, fps=recording_frame_rate(HARDWARE_ENCODER),
+            region=region, output_name=output_name, probe=True,
         )
         check_audio = self.prefs['deviceAudio'] or self.prefs['micAudio']
 
@@ -5831,8 +5804,8 @@ class Capture:
             flags = ffmpeg_hybrid_movflags()
             audio = discover_audio_sources() if check_audio else self.audio
             raw = subprocess.check_output(probe, text=True, timeout=5, stderr=subprocess.PIPE)
-            w, h, pixfmt = raw.strip().split()
-            return int(w), int(h), pixfmt, flags, audio, discover_outputs()
+            encoder = raw.split()[2]
+            return encoder, flags, audio, discover_outputs()
 
         def ready(future):
             if self.stopped or future is not self.preparing:
@@ -5841,7 +5814,7 @@ class Capture:
             if future.exception():
                 self._failed('Cannot record this target. Choose another display or area.')
                 return
-            width, height, pixfmt, flags, audio, outputs = future.result()
+            encoder, flags, audio, outputs = future.result()
             if self.locked() or outputs != self.outputs or region != self._resolve_target_region()[0]:
                 self._failed('Target changed. Review the display or area.')
                 return
@@ -5851,7 +5824,7 @@ class Capture:
                 self._failed('Recording inputs changed. Review audio and webcam before starting.')
                 return
             try:
-                self._launch_recording(helper, region, output_name, pointer, fps, width, height, pixfmt, flags)
+                self._launch_recording(helper, region, output_name, pointer, encoder, flags)
             except OSError:
                 self._failed('Cannot write to the save folder. Choose another folder.')
 
@@ -5860,21 +5833,15 @@ class Capture:
         self.preparing.add_done_callback(lambda f: GLib.idle_add(ready, f))
 
     def _start_recording_segment(self, spec: dict, seg_path: Path, *, append_log: bool = False) -> bool:
-        sc_cmd = build_screencopy_command(
-            spec['helper'], pointer=spec['pointer'], fps=spec['fps'],
-            region=spec['region'], output_name=spec['output_name'],
-            probe=False, inhibit_idle=True,
+        sc_cmd = build_recorder_command(
+            spec['helper'], pointer=spec['pointer'], fps=recording_frame_rate(spec['encoder']),
+            region=spec['region'], output_name=spec['output_name'], encoder=spec['encoder'],
         )
-        ff_cmd = build_ffmpeg_command(
+        ff_cmd = build_mux_command(
             seg_path,
-            width=spec['width'],
-            height=spec['height'],
-            pixfmt=spec['pixfmt'],
-            fps=spec['fps'],
             device_audio=spec['device_audio'],
             mic_audio=spec['mic_audio'],
             mic_agc=spec['mic_agc'],
-            webcam_device=spec['webcam_device'],
             hybrid_flags=spec['hybrid_flags'],
         )
         self.out.mkdir(parents=True, exist_ok=True)
@@ -5902,7 +5869,7 @@ class Capture:
             self._start_audio_output_follower(self.ffmpeg_proc)
         return True
 
-    def _launch_recording(self, helper, region, output_name, pointer, fps, width, height, pixfmt, hybrid_flags):
+    def _launch_recording(self, helper, region, output_name, pointer, encoder, hybrid_flags):
         target_dir = Path(self.prefs['videosDir'])
         target_dir.mkdir(parents=True, exist_ok=True)
         avail_bytes = free_disk_bytes(target_dir)
@@ -5927,11 +5894,9 @@ class Capture:
         self._pause_done = None
         self._pause_ok = True
         self._resuming_recording = False
-        # When WebcamStage is active on Wayland, lumen-screencopy captures the
-        # live rounded card directly — avoiding V4L2 device-busy errors and
-        # supporting live drag, resize, and hide/show during recording.
-        use_stage = ('webcam' in self.inputs and Layer is not None and Gdk is not None and Gdk.Display.get_default() is not None)
-        webcam_device = None if use_stage else (self.inputs.get('webcam') or {}).get('device')
+        # The webcam is in the recording as it is on the screen: the recorder
+        # captures WebcamStage's card, which can be dragged, resized and hidden
+        # while recording.
 
         out_path = unique_capture_path(target_dir, 'recording')
         out_entry = next((o for o in (self.outputs or []) if o.get('name') == output_name), None)
@@ -5946,16 +5911,12 @@ class Capture:
             'output_name': output_name,
             'output_label': output_label,
             'pointer': pointer,
-            'fps': fps,
-            'width': width,
-            'height': height,
-            'pixfmt': pixfmt,
+            'encoder': encoder,
             'hybrid_flags': hybrid_flags,
             'device_audio': device_audio,
             'mic_audio': mic_audio,
             'mic_label': mic_label,
             'mic_agc': mic_agc,
-            'webcam_device': webcam_device,
             'webcam_label': webcam_label,
             'out_path': out_path,
         }
@@ -6149,8 +6110,6 @@ class Capture:
                 self.stop_recording(interrupted=False)
             elif action == 'primary':
                 self.inputs.pop('webcam', None)
-                if self._record_spec is not None:
-                    self._record_spec['webcam_device'] = None
                 self.resume_recording(skip_webcam_check=True)
 
     def resume_recording(self, *, skip_webcam_check: bool = False):
@@ -6342,6 +6301,19 @@ class Capture:
         if check():
             GLib.timeout_add(100, check)
 
+    def _log_recorder_summary(self):
+        """Say in the session's log how each part of the recording went: frames, copies and what was left out.
+
+        The recorder's own log is in the session's runtime folder and goes with it.
+        """
+        try:
+            text = (self.out / 'capture-recording.log').read_text(errors='replace')
+        except OSError:
+            return
+        for line in text.splitlines():
+            if line.startswith('lumen-screencast: '):
+                print(line, file=sys.stderr, flush=True)
+
     def stop_recording(self, interrupted=False):
         if 'LUMEN_SESSION_TEST' in os.environ:
             print(f'Capture stop_recording called (state={self.state})', flush=True)
@@ -6403,6 +6375,7 @@ class Capture:
                                 ff.kill()
                                 ff.wait()
                     seg_ok = bool(not interrupted and ff and ff.returncode == 0 and sc and sc.returncode == 0)
+                self._log_recorder_summary()
                 if seg_ok and out_path:
                     if len(segments) <= 1:
                         if usable_recording(out_path):
