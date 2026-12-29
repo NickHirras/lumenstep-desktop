@@ -47,7 +47,8 @@ class InputTests(unittest.TestCase):
         for key in ('XF86AudioRaiseVolume', 'XF86AudioLowerVolume', 'XF86AudioMute',
                     'XF86AudioMicMute', 'XF86MonBrightnessUp', 'XF86MonBrightnessDown',
                     'XF86KbdBrightnessUp', 'XF86KbdBrightnessDown', 'XF86KbdLightOnOff',
-                    'XF86AudioPlay', 'XF86AudioNext', 'XF86AudioPrev', 'XF86Display'):
+                    'XF86AudioPlay', 'XF86AudioNext', 'XF86AudioPrev', 'XF86Display',
+                    'XF86PowerOff'):
             self.assertIsNotNone(tree.find(f'.//keybind[@key="{key}"]'), f'Missing keybind for {key}')
         for cat, name, expected in [('non-touch','pointerSpeed','-1.00'),
                                     ('pointing-stick','pointerSpeed','1.00'),

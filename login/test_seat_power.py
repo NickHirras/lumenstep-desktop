@@ -395,19 +395,20 @@ class InhibitorTests(unittest.TestCase):
 
     def test_transitions(self):
         self.update()
-        self.inhibit.assert_not_called()
+        self.assertEqual(self.held(), ['handle-power-key'])
         self.update(keep_awake=True)
         self.update(keep_awake=True)
-        self.assertEqual(self.held(), ['sleep'])
+        self.assertEqual(self.held(), ['handle-power-key', 'sleep'])
         self.update(keep_awake=True, lid_inhibit_sleep=True)
-        self.assertEqual(self.held(), ['sleep', 'handle-lid-switch'])
+        self.assertEqual(self.held(), ['handle-power-key', 'sleep', 'handle-lid-switch'])
         self.update(keep_awake=True, keep_unlocked=True, lid_inhibit_sleep=True)
-        self.assertEqual(self.held(), ['handle-lid-switch', 'sleep:idle'])
+        self.assertEqual(self.held(), ['handle-power-key', 'handle-lid-switch', 'sleep:idle'])
         self.update(lid_inhibit_sleep=True)
-        self.assertEqual(self.held(), ['handle-lid-switch'])
+        self.assertEqual(self.held(), ['handle-power-key', 'handle-lid-switch'])
         self.update()
-        self.assertEqual(self.held(), [])
+        self.assertEqual(self.held(), ['handle-power-key'])
         self.assertEqual([call.args for call in self.inhibit.call_args_list], [
+            ('handle-power-key', 'Power button handled by LumenStep'),
             ('sleep', 'Keep Awake active'), ('handle-lid-switch', 'Docked or custom lid policy'),
             ('sleep:idle', 'Keep Unlocked active')])
         self.update(keep_unlocked=True, lid_inhibit_sleep=True)
@@ -422,7 +423,7 @@ class InhibitorTests(unittest.TestCase):
         self.assertEqual(self.held(), [])
         self.inhibit.side_effect = self.take
         self.update(keep_awake=True, lid_inhibit_sleep=True)
-        self.assertEqual(self.held(), ['sleep', 'handle-lid-switch'])
+        self.assertEqual(self.held(), ['handle-power-key', 'sleep', 'handle-lid-switch'])
 
     def test_seat_follows_the_policy_file(self):
         with tempfile.TemporaryDirectory() as area:
@@ -446,11 +447,11 @@ class InhibitorTests(unittest.TestCase):
                     shell_cmd=('/bin/sh', '-c', f'while [ ! -e {shlex.quote(area)}/quit ]; do sleep .05; done'),
                     idle_monitor=lambda: subprocess.Popen(['sleep', '30']))))
                 thread.start()
-                wait(['sleep'])
+                wait(['handle-power-key', 'sleep'])
                 send(b'hybrid-sleep')
                 policy.write_text('{"lid_inhibit_sleep": true}')
                 send(b'idle')
-                wait(['handle-lid-switch'])
+                wait(['handle-power-key', 'handle-lid-switch'])
                 (runtime / 'quit').touch()
                 thread.join(5)
             self.assertEqual(result, [0])

@@ -8,6 +8,7 @@ from pathlib import Path
 import socket
 import sys
 import tempfile
+import types
 import unittest
 from unittest import mock
 
@@ -373,6 +374,88 @@ class MediaKeysControllerTests(unittest.TestCase):
         _write(self.sysfs / 'class/leds/dell::kbd_backlight/max_brightness', '2\n')
         kbd = power.read_kbd_backlight(self.sysfs)
         self.assertEqual(kbd, {'device': 'dell::kbd_backlight', 'percent': 100, 'raw': 2, 'max': 2})
+
+
+class PowerButtonTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.runtime = Path(self.tmp.name)
+        self.now = 100.0
+        self.seat_messages: list[bytes] = []
+        self.settings = _FakeSettings()
+        self.settings.power_manager = mock.Mock()
+        self.desktop = _FakeDesktop(self.settings)
+        self.desktop.layers = types.SimpleNamespace(sleeping=False, last_resume=None)
+        self.osd = _FakeOsd()
+
+    def _make(self, *, power_enabled=True):
+        ctrl = media_keys.MediaKeys(
+            self.desktop,
+            runtime=self.runtime,
+            audio_enabled=False,
+            power_enabled=power_enabled,
+            seat_sender=self.seat_messages.append,
+            osd=self.osd,
+            clock=lambda: self.now,
+        )
+        self.addCleanup(ctrl.shutdown)
+        return ctrl
+
+    def _set_tablet_mode(self, enabled: bool):
+        _write(self.runtime / media_keys.TABLET_STATE_FILE, json.dumps({'tablet_mode': enabled}))
+
+    def test_clamshell_and_missing_state_ignore_short_press(self):
+        ctrl = self._make()
+        self.assertTrue(ctrl.handle('power-button'))
+        self._set_tablet_mode(False)
+        self.assertTrue(ctrl.handle('power-button'))
+        self.assertEqual(self.seat_messages, [])
+        self.settings.power_manager.prepare_suspend.assert_not_called()
+        self.assertEqual(self.osd.history, [])
+
+    def test_tablet_mode_locks_and_suspends_with_cooldown(self):
+        ctrl = self._make()
+        self._set_tablet_mode(True)
+        self.assertTrue(ctrl.handle('power-button'))
+        self.assertEqual(self.seat_messages, [b'suspend'])
+        self.settings.power_manager.prepare_suspend.assert_called_once()
+
+        # Pressing again 1 second later is ignored.
+        self.now += 1.0
+        self.assertTrue(ctrl.handle('power-button'))
+        self.assertEqual(self.seat_messages, [b'suspend'])
+
+        # After the cooldown expires, a fresh press suspends again.
+        self.now += media_keys.POWER_BUTTON_COOLDOWN_S
+        self.assertTrue(ctrl.handle('power-button'))
+        self.assertEqual(self.seat_messages, [b'suspend', b'suspend'])
+
+    def test_wake_bounce_and_sleeping_state_are_ignored(self):
+        ctrl = self._make()
+        self._set_tablet_mode(True)
+        self.desktop.layers.sleeping = True
+        self.assertTrue(ctrl.handle('power-button'))
+        self.assertEqual(self.seat_messages, [])
+
+        # Just resumed from sleep: a stray power-button wake event does not re-suspend.
+        self.desktop.layers.sleeping = False
+        self.desktop.layers.last_resume = self.now
+        self.now += 1.0
+        self.assertTrue(ctrl.handle('power-button'))
+        self.assertEqual(self.seat_messages, [])
+
+        # Once past the wake cooldown, tapping power suspends normally.
+        self.now += media_keys.POWER_BUTTON_COOLDOWN_S
+        self.assertTrue(ctrl.handle('power-button'))
+        self.assertEqual(self.seat_messages, [b'suspend'])
+
+    def test_preview_session_never_suspends_host(self):
+        ctrl = self._make(power_enabled=False)
+        self._set_tablet_mode(True)
+        self.assertTrue(ctrl.handle('power-button'))
+        self.assertEqual(self.seat_messages, [])
+        self.settings.power_manager.prepare_suspend.assert_not_called()
 
 
 if __name__ == '__main__':

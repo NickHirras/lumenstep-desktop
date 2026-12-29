@@ -342,6 +342,7 @@ class NativeLayersSleepResumeUnitTests(unittest.TestCase):
                  'org.freedesktop.login1.Manager', 'PrepareForSleep',
                  GLib.Variant('(b)', (True,)))
         self.assertTrue(layers.sleeping)
+        self.assertIsNone(layers.last_resume)
         self.assertTrue(layers.in_sleep_grace())
 
         # Ticks while sleeping never accumulate silence even without replies.
@@ -355,6 +356,7 @@ class NativeLayersSleepResumeUnitTests(unittest.TestCase):
                  'org.freedesktop.login1.Manager', 'PrepareForSleep',
                  GLib.Variant('(b)', (False,)))
         self.assertFalse(layers.sleeping)
+        self.assertEqual(layers.last_resume, self.clock())
         self.assertTrue(layers.in_sleep_grace())
         layers.panel.redraw.assert_called_once()
 

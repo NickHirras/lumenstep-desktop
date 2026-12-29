@@ -90,9 +90,12 @@ BRIGHTNESS_STEP = 5
 KBD_STEP = 10
 OSD_TIMEOUT_MS = 1600
 DISPLAYS_SETTINGS_PAGE = 3
+POWER_BUTTON_COOLDOWN_S = 3.0
+TABLET_STATE_FILE = 'lumen-tablet-state.json'
 
 VALID_ACTIONS = frozenset({
     'now-playing',
+    'power-button',
     'volume-up',
     'volume-up-fine',
     'volume-down',
@@ -505,6 +508,7 @@ class MediaKeys:
         mpris: MprisController | None = None,
         osd=None,
         state_file: Path | None = None,
+        clock=time.monotonic,
     ):
         self.desktop = desktop
         self.settings = desktop.settings
@@ -562,6 +566,8 @@ class MediaKeys:
 
         self.last_action: str | None = None
         self.last_osd: OsdState | None = None
+        self._clock = clock
+        self._last_power_suspend: float | None = None
         self._bind_socket()
 
     def _bind_socket(self) -> None:
@@ -654,7 +660,40 @@ class MediaKeys:
             self._handle_mpris(action)
         elif action == 'display-settings':
             self.settings.show(DISPLAYS_SETTINGS_PAGE)
+        elif action == 'power-button':
+            self._handle_power_button()
         return True
+
+    def _tablet_mode(self) -> bool:
+        try:
+            data = json.loads((self.runtime / TABLET_STATE_FILE).read_text(encoding='utf-8'))
+            return bool(isinstance(data, dict) and data.get('tablet_mode'))
+        except (OSError, ValueError, TypeError):
+            return False
+
+    def _handle_power_button(self) -> None:
+        # Follow ChromeOS: ignore short power-button presses in clamshell/desktop mode
+        # to avoid accidental shutdowns or sleeps, and lock+suspend in tablet mode.
+        if not self.power_enabled or not self._tablet_mode():
+            return
+        now = self._clock()
+        layers = getattr(self.desktop, 'layers', None)
+        if layers is not None:
+            if getattr(layers, 'sleeping', False):
+                return
+            last_resume = getattr(layers, 'last_resume', None)
+            if last_resume is not None and (now - last_resume) < POWER_BUTTON_COOLDOWN_S:
+                return
+        if self._last_power_suspend is not None and (now - self._last_power_suspend) < POWER_BUTTON_COOLDOWN_S:
+            return
+        self._last_power_suspend = now
+        pm = getattr(self.settings, 'power_manager', None)
+        if pm is not None:
+            pm.prepare_suspend()
+        try:
+            self._seat_sender(b'suspend')
+        except OSError:
+            pass
 
     # ---- Audio volume & mute ----
 

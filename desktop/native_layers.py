@@ -62,6 +62,7 @@ class NativeLayers:
         self._io_threads = ()
         self.generation = 0
         self.sleeping = False
+        self.last_resume = None
         self.recovering = False
         self._stopped = False
         self._recover_timer = 0
@@ -184,6 +185,8 @@ class NativeLayers:
     def prepare_for_sleep(self, sleeping):
         now = self.clock()
         self.sleeping = bool(sleeping)
+        if not self.sleeping:
+            self.last_resume = now
         self.awaiting_ping = False
         self.silence = 0.0
         self.last_reply = now

@@ -239,6 +239,7 @@ class InhibitorManager:
             sleep = 'sleep', 'Keep Awake active'
         if policy['lid_inhibit_sleep']:
             lid = 'handle-lid-switch', 'Docked or custom lid policy'
+        self._set('power_key', ('handle-power-key', 'Power button handled by LumenStep'))
         self._set('sleep', sleep)
         self._set('lid', lid)
 
