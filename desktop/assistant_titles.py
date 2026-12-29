@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Short sidebar titles using the original provider, with offline keyword ranking as fallback."""
 from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -243,33 +244,49 @@ def _jobs(broker):
             continue
         if t.get('group_id'):
             groups[t['group_id']].append(t)
-        if (t.get('title_pending') and not t.get('running') and not t.get('turn_recovery')
-                and t['title'] == t['title_pending']):
+        # A live first turn already has an assistant message with its destination.
+        # A recovery record also exists during normal work. Only defer paused turns.
+        if (t.get('title_pending') and t['title'] == t['title_pending']
+                and (t.get('running') or not t.get('turn_recovery'))
+                and not t.get('_pausing_turn') and not t.get('_explicit_stop')):
             messages = t['messages']
             last = messages[-1] if messages else {}
             if last.get('role') != 'assistant' or last.get('error') or last.get('stopped'):
                 continue
             message = next((m for m in messages if m.get('role') == 'user'), None)
             if message and message.get('text'):
-                yield (False, t['id'], t['title'], _route([t])), (message['text'][:800],), [t]
+                route = _route([t]) if len(t['title']) <= 64 else None  # Legacy openers stay offline.
+                yield (False, t['id'], t['title'], route), (message['text'][:800],), [t]
     for gid, members in groups.items():
         if any(t.get('group_title') for t in members):
             continue
         names = [t['title'][:96] for t in members if t['title'] != 'New Thread'][:12]
-        if not names or any(t.get('running') and t.get('title_pending') for t in members):
+        if not names:
             continue
+        # Show a local shared topic while the short names are in flight. Ask
+        # the provider once, when those names settle, even if the text is identical.
+        provisional = any(t.get('title_pending') for t in members)
         stamp = hashlib.sha256(json.dumps([gid, names]).encode()).hexdigest()
+        if provisional:
+            stamp = 'pending-' + stamp
         if any(t.get('group_title_stamp') != stamp for t in members):
-            yield (True, gid, stamp, _route(members)), tuple(names), members
+            route = None if provisional else _route(members)
+            yield (True, gid, stamp, route), tuple(names), members
 
 
 class Writer:
-    """Coalesce edits into a single background worker. Recheck identity before saving."""
+    """Keep naming independent of long turns. Only one request per chat or group."""
+    _WORKERS = 3
+
     def __init__(self, broker):
         self.broker = broker
         self.session = os.urandom(16).hex()
         self.deferred = False
-        self.running = False
+        self._pool = ThreadPoolExecutor(max_workers=self._WORKERS, thread_name_prefix='assistant-title')
+        self._active = set()
+
+    def shutdown(self):
+        self._pool.shutdown(wait=False, cancel_futures=True)
 
     def origin(self, spec, status):
         """Bind to the same account and executable. If identity is unavailable,
@@ -283,29 +300,33 @@ class Writer:
     def request(self):
         b = self.broker
         with b._lock:
-            if self.running or b._stopped:
+            if b._stopped:
                 return
-            if _private(b):
-                self.deferred = True
+            self.deferred = _private(b)
+            if self.deferred:
                 return
-            self.deferred = False
-            if not next(_jobs(b), None):
-                return
-            self.running = True
-            try:
-                b._pool.submit(self._run)
-            except RuntimeError:  # Shutdown raced the last turn.
-                self.running = False
+            # Reserve jobs under the lock. Never queue a backlog of stale prompts.
+            while len(self._active) < self._WORKERS:
+                targets = self._batch()
+                if not targets:
+                    return
+                self._active.update(targets)
+                try:
+                    self._pool.submit(self._run, targets)
+                except RuntimeError:  # Shutdown raced submission.
+                    self._active.difference_update(targets)
+                    return
 
     def _batch(self):
-        # Keep model calls serial. Convert old prompt-length names in batches so
-        # opening a large library doesn't rewrite all conversations for every row.
-        batch = []
-        for key, lines, _ in _jobs(self.broker):
-            group, _, stamp, route = key
+        # Convert old prompt-length names in batches so opening a large library
+        # doesn't rewrite all conversations for every row.
+        batch = set()
+        for (group, target, stamp, _), _, _ in _jobs(self.broker):
+            if (group, target) in self._active:
+                continue
             if group or len(stamp) <= 64:
-                return batch or [(key, lines, route)]
-            batch.append((key, lines, None))
+                return batch or {(group, target)}
+            batch.add((group, target))
             if len(batch) == 32:
                 break
         return batch
@@ -333,28 +354,24 @@ class Writer:
             return False
         return True
 
-    def _run(self):
+    def _run(self, targets):
         b = self.broker
         try:
-            while True:
-                with b._lock:
-                    batch = self._batch()
-                    if not batch or _private(b):
-                        self.deferred = bool(batch)
-                        self.running = False
-                        return
-                answers = {(key, lines): _name(b, list(lines), key[0], route)
-                           for key, lines, route in batch if not _private(b)}
-                with b._lock:
-                    if _private(b):
-                        self.deferred = True
-                        self.running = False
-                        return
-                    if not self._apply(answers):
-                        self.running = False
-                        return
-                b._broadcast_state()
-        except Exception:
+            # Read the current names and provider only when the worker starts.
+            # A manual rename or stop can withdraw a job before dispatch.
             with b._lock:
-                self.running = False
-            raise
+                batch = [(key, lines) for key, lines, _ in _jobs(b) if key[:2] in targets]
+            answers = {(key, lines): _name(b, list(lines), key[0], key[3])
+                       for key, lines in batch if not _private(b)}
+            with b._lock:
+                if _private(b):
+                    self.deferred = True
+                    return
+                if not self._apply(answers):
+                    return
+            b._broadcast_state()
+        finally:
+            with b._lock:
+                self._active.difference_update(targets)
+        # A membership change or a newly finished chat title may need another pass.
+        self.request()

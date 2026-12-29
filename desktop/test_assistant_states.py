@@ -450,6 +450,12 @@ def main(out: Path) -> None:
                      favorite=True, group_id='club', group_title='')
     notes = thread(id='t-92', numeric_id=92, title='Notes from our last book club meeting ' * 3 + 'in May',
                    group_id='club', group_title='', messages=TALK)
+    # Both agents are still working on their first prompts when titles arrive.
+    for chat, opener in ((notes, 'Summarize the main points from our May book club meeting.'),
+                         (reading, 'Find books for our next meeting.')):
+        chat.update(running=True, status='Working…', messages=[
+            dict(id='ask-' + chat['id'], role='user', text=opener),
+            dict(id='answer-' + chat['id'], role='assistant', provider='claude', text='')])
     show(notes, reading)
     click('Open ' + notes['title'])
     point('1100 730')
@@ -461,6 +467,10 @@ def main(out: Path) -> None:
     frame('Rename Group, Reading plans')
     frame('May meeting notes')
     both('automatic-titles')
+    for chat in (notes, reading):
+        chat.update(running=False, status='')
+        chat['messages'][-1]['text'] = 'Done.'
+    show(notes, reading)
     click('Rename Group')
     keys('-s', '300', '-d', '20', 'Book club', '-k', 'Return')
     assert heard[-1] == dict(op='label_group', thread_id='t-91', group='club',

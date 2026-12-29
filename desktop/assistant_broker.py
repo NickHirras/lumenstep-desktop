@@ -3036,10 +3036,13 @@ class AssistantBroker(CheckpointActions):
             # Text models get the attachments again as sources, to fit them into a small context.
             fit = dict(sources=sources, request=full_prompt_parts[-1], recognized=from_image) if inference else {}
             self._save_threads_locked()
+            name_chat = bool(thread.get('title_pending'))
 
         self.activities.upsert(tid, f'{prov_name} · {thread_title}', 'Working…')
         self._broadcast_state()
         self._pool.submit(self._run_turn_worker, tid, prov_spec, turn_req, handle, asst_msg['id'], **fit)
+        if name_chat:
+            self.titles.request()
         return {'ok': True, 'thread_id': tid}
 
     def _register_turn_tools_locked(self, mcp, tid, message_id, handle):
@@ -5185,4 +5188,5 @@ class AssistantBroker(CheckpointActions):
         for feed in feeds:
             feed.close()
         self.activities.close()
+        self.titles.shutdown()
         self._pool.shutdown(wait=False)
