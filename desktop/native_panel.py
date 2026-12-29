@@ -446,23 +446,19 @@ class NativePanel:
                 self.desktop.settings.show()
             elif message['button'] in (4, 5):
                 self.desktop.settings.step_output_volume(5 if message['button'] == 4 else -5)
-        elif kind == 'panelIndicator' and message['key'] == 'activity':
+        elif kind == 'panelIndicator' and message['key'] in ('activity', 'notifications', 'notificationCue'):
             for attr in ('casting_controls', 'bluetooth_controls', 'network_controls', 'quick_settings'):
                 ctrl = getattr(getattr(self.desktop, 'settings', None), attr, None)
                 if ctrl is not None:
                     ctrl.hide()
             if message['button'] == 1:
-                self.desktop.notifications.toggle(
-                    self.desktop.switcher._resolve_monitor(message['output'])[0],
-                    focus_activities=True,
-                )
-        elif kind == 'panelIndicator' and message['key'] == 'notifications':
-            for attr in ('casting_controls', 'bluetooth_controls', 'network_controls', 'quick_settings'):
-                ctrl = getattr(getattr(self.desktop, 'settings', None), attr, None)
-                if ctrl is not None:
-                    ctrl.hide()
-            if message['button'] == 1:
-                self.desktop.notifications.toggle(self.desktop.switcher._resolve_monitor(message['output'])[0])
+                monitor = self.desktop.switcher._resolve_monitor(message['output'])[0]
+                if message['key'] == 'activity':
+                    self.desktop.notifications.toggle(monitor, focus_activities=True)
+                elif message['key'] == 'notificationCue':
+                    self.desktop.notifications.open_cue(monitor)
+                else:
+                    self.desktop.notifications.toggle(monitor)
         elif kind == 'panelIndicator' and message['key'] == 'osk':
             osk_ctrl = getattr(self.desktop, 'osk', None)
             if osk_ctrl is not None and message['button'] == 1:

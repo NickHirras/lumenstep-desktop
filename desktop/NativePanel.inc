@@ -1221,11 +1221,16 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
         }
         int cue = number(state, @"cueWidth");
         if (cue && gap >= cue+2*LMSizeHeaderInset && [output isEqual:[state objectForKey:@"cueOutput"]]) {
-            [status setFrame:NSMakeRect(end-cue-LMSizeHeaderInset, 0, cue, LMSizePanel)];
+            NSRect cueRect = NSMakeRect(end-cue-LMSizeHeaderInset, 0, cue, LMSizePanel);
+            [status setFrame:cueRect];
             [status setText:[state objectForKey:@"cueText"]];
             [shellImage([state objectForKey:@"cue"]) drawInRect:NSMakeRect(end-cue-LMSizeHeaderInset, (36-LMSizeControl)/2, cue, LMSizeControl)
                 fromRect:NSZeroRect operation:NSCompositeSourceOver
                 fraction:[[state objectForKey:@"cueAlpha"] doubleValue] respectFlipped:YES hints:nil];
+            NSDictionary *cueItem = [NSDictionary dictionaryWithObjectsAndKeys:
+                @"notificationCue", @"key",
+                [state objectForKey:@"cueText"] ?: @"Notifications", @"title", nil];
+            [self addHit:cueItem rect:cueRect depth:0];
         } else {
             [status setText:nil];
         }
@@ -1370,7 +1375,7 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
     if ([item objectForKey:@"key"]) {
         NSString *indKey = [item objectForKey:@"key"];
         if (!popup) {
-            if ([indKey isEqual:@"notifications"] && button == 1) [self ringBell];
+            if (([indKey isEqual:@"notifications"] || [indKey isEqual:@"notificationCue"]) && button == 1) [self ringBell];
             else [self pulseIndicator:indKey];
         }
         NSRect r = [[hit objectForKey:@"rect"] rectValue];

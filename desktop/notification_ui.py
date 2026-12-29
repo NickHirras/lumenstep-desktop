@@ -546,7 +546,17 @@ class Notifications(Store):
             if act is not None:
                 act.sync_appearance()
 
-    def toggle(self, monitor=None, *, focus_activities=False):
+    def open_cue(self, monitor=None):
+        entry = self.cue[0] if self.cue else None
+        monitor = monitor or (self.cue[1] if self.cue else None)
+        if self.history:
+            if entry is not None:
+                self.history.focus_entry = entry
+                self.history.focus_first()
+            return
+        self.toggle(monitor, focus_entry=entry)
+
+    def toggle(self, monitor=None, *, focus_activities=False, focus_entry=None):
         if self.history:
             if focus_activities and getattr(self.history, 'activity_rows', None):
                 self.history.set_activities_open(True)
@@ -560,7 +570,7 @@ class Notifications(Store):
         self.stop_cue()
         if self.desktop.layers:
             self.desktop.layers.send('panelDismiss')
-        self.history = History(self, monitor, focus_activities=focus_activities)
+        self.history = History(self, monitor, focus_activities=focus_activities, focus_entry=focus_entry)
         self._watch_visibility()
         act = _activities_controller(self.desktop)
         if act is not None:
@@ -1265,7 +1275,7 @@ class ActivityRow:
 
 class History:
     """Snapshot grouping and focus stay put until the reader asks to refresh."""
-    def __init__(self, store, monitor, *, focus_activities=False):
+    def __init__(self, store, monitor, *, focus_activities=False, focus_entry=None):
         self.store, self.monitor = store, monitor
         self.redacted = store.hidden('history')
         self.rows = []
@@ -1273,6 +1283,7 @@ class History:
         self.activity_widgets = {}
         self.activities_open = True
         self.focus_activities = bool(focus_activities)
+        self.focus_entry = focus_entry
         self.activities_section = None
         self.activities_header_btn = None
         self.activities_count_lbl = None
@@ -2086,11 +2097,22 @@ class History:
     def focus_first(self):
         if self.focus_activities and self.activity_rows:
             self.focus_activities = False
+            self.focus_entry = None
             self.set_activities_open(True)
             self.activity_rows[0].main_btn.grab_focus()
             return
+        target_entry, self.focus_entry = self.focus_entry, None
         self.focus_activities = False
         live_rows = [r for r in self.rows if r.current()]
+        if target_entry is not None:
+            match = next((r for r in live_rows if target_entry in r.entries), None)
+            if match is None:
+                match = next((r for r in live_rows if any(e.id == target_entry.id for e in r.entries)), None)
+            if match is None:
+                match = next((r for r in live_rows if r.entries and r.entries[0].bundle == target_entry.bundle), None)
+            if match is not None:
+                match.header.grab_focus()
+                return
         if live_rows:
             live_rows[0].header.grab_focus()
         elif self.activity_rows and self.activities_open:

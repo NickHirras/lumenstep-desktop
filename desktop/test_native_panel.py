@@ -314,6 +314,28 @@ class MenuTest(unittest.TestCase):
         self.assertEqual([c.args for c in desktop.settings.step_output_volume.call_args_list], [(5,), (-5,)])
 
 
+    def test_notification_cue_click(self):
+        desktop = MagicMock()
+        desktop.global_menu = SimpleNamespace(views=[], current=None)
+        desktop.switcher._resolve_monitor.return_value = ('mon-1', None)
+        desktop.settings.quick_settings = MagicMock()
+        desktop.settings.network_controls = MagicMock()
+        desktop.settings.bluetooth_controls = MagicMock()
+        desktop.settings.casting_controls = MagicMock()
+        layers = MagicMock(desktop=desktop)
+        panel = NativePanel(layers)
+        self.addCleanup(panel.stop)
+
+        panel.dispatch(dict(kind='panelIndicator', key='notificationCue', button=1, output='HEADLESS-1', x=1000))
+        desktop.settings.quick_settings.hide.assert_called_once_with()
+        desktop.settings.network_controls.hide.assert_called_once_with()
+        desktop.settings.bluetooth_controls.hide.assert_called_once_with()
+        desktop.settings.casting_controls.hide.assert_called_once_with()
+        desktop.notifications.open_cue.assert_called_once_with('mon-1')
+
+        panel.dispatch(dict(kind='panelIndicator', key='notificationCue', button=3, output='HEADLESS-1', x=1000))
+        desktop.notifications.open_cue.assert_called_once_with('mon-1')
+
     def test_mnemonics(self):
         self.assertEqual(label('_File__name'), 'File_name')
 

@@ -801,6 +801,16 @@ class Session(unittest.TestCase):
         # The bell changed too. It is the last thing that did, a gap after the cue, and moves with the clock's date.
         columns = [x for x in range(1440) if diff.crop((x, 0, x+1, 36)).getbbox()]
         start = next(x for x, before in zip(columns[:0:-1], columns[-2::-1]) if x - before > 8)
+        cue_entry = n.cue[0]
+        cue_end = max(x for x in columns if x < start - 8)
+        cue_start = min(columns)
+        self.click((cue_start + cue_end) / 2, 18)
+        wait(lambda: n.history)
+        self.assertFalse(n.cue)
+        target_row = next(r for r in n.history.rows if cue_entry in r.entries)
+        self.assertIs(n.history.window.get_focus(), target_row.header)
+        self.keys('-k', 'Escape')
+        self.assertFalse(n.history)
         self.click((start+columns[-1])/2, 18)
         wait(lambda: n.history)
         self.shot("pointer")
