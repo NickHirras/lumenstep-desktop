@@ -29,6 +29,26 @@ On panel restart republish the live set by ID without restarting work. On worker
 
 **Rejected** — A single success flag for a batch loses the evidence needed to retry safely.
 
+## Follow a link and return
+
+Show the destination and distinguish a live view from an independent copy. Keep a
+live reference tied to the original identity across renames. If the source is
+unavailable, say so in place. Never redirect to another item with the old name.
+When a link points into a document, reveal its objects and offer a visible way
+back to the previous view and selection. Keep that path available in portrait.
+On a writing surface let a finger tap or the selection tool follow links.
+A pen stroke through a link continues writing.
+
+Keep the source’s access settings independent. A link alone grants no new
+permission. Describe any omission of private source content when exporting or
+sharing. Provide a keyboard path and named targets for a visual relationship
+map. Explain suggested relationships separately from explicit links.
+
+**Acceptance.** Link two documents, rename the target, reuse its old name and
+follow the link. Rotate to portrait, return and check the selection. Trash and
+restore the target. Check a shared document from an agent with no permission
+to read the source, then export it and inspect the result for source data.
+
 ## Review a changing target
 
 **The user approves the specific action they saw.** Freeze the target, input and consequences when opening the [review sheet](README.md#3-dialogs-and-feedback). Keep the owning view visible. Cancel and Escape leave the target untouched. A new row under the pointer, a clipboard update or a late callback cannot change what the primary button does.

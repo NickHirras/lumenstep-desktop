@@ -201,8 +201,29 @@ static void drawLabel(cairo_t *cr, NSDictionary *object) {
     }
 }
 
+// Only Notes can resolve a reference. Build its public representation from
+// scratch so even a cached label, thumbnail or style cannot follow it out.
+static NSDictionary *placeholder(NSDictionary *reference) {
+    NSString *label = [[reference objectForKey:@"ids"] count] ? @"Live excerpt" : @"Linked note";
+    return [NSDictionary dictionaryWithObjectsAndKeys:@"text",@"type",label,@"text",
+        [reference objectForKey:@"x"],@"x",[reference objectForKey:@"y"],@"y",
+        [reference objectForKey:@"w"],@"w",[reference objectForKey:@"h"],@"h",
+        LNKey(reference),@"id",nil];
+}
+
 static BOOL drawObject(cairo_t *cr, NSDictionary *object, NSUInteger *pixels, NSUInteger *grainBudget) {
     NSString *kind = [object objectForKey:@"type"];
+    if ([kind isEqual:@"reference"]) {
+        NSDictionary *label = placeholder(object);
+        NSRect box = LNFrame(label);
+        CGFloat radius = MIN(LMRadiusPlate,MIN(NSWidth(box),NSHeight(box))/2);
+        LMInkAppendPath(cr,[NSBezierPath bezierPathWithRoundedRect:box xRadius:radius yRadius:radius]);
+        color(cr,LMPaletteLightField,1);
+        cairo_fill_preserve(cr);
+        cairo_clip(cr);
+        drawLabel(cr,label);
+        return YES;
+    }
     NSString *hex = [object objectForKey:@"color"];
     unsigned rgb = LMPaletteLightInk;
     if ([hex length] == 7) sscanf([hex UTF8String], "#%6x", &rgb);
@@ -358,7 +379,8 @@ static NSData *markdown(NSDictionary *note, NSError **error) {
     if ([title length]) [body appendFormat:@"# %@\n\n", literal(title)];
     BOOL picture = NO;
     NSArray *objects = [note objectForKey:@"objects"];
-    for (NSDictionary *o in objects) {
+    for (NSDictionary *object in objects) {
+        NSDictionary *o = [LNKind(object) isEqual:@"reference"] ? placeholder(object) : object;
         NSString *kind = [o objectForKey:@"type"];
         if ([kind isEqual:@"check"]) {
             NSString *text = [literal([o objectForKey:@"text"]) stringByReplacingOccurrencesOfString:@"\n"
@@ -395,17 +417,33 @@ static BOOL validSnapshot(NSDictionary *note) {
         return NO;
     NSArray *objects = [note objectForKey:@"objects"];
     if (![objects isKindOfClass:[NSArray class]] || [objects count] > 10000) return NO;
-    NSUInteger samples = 120000, letters = 65536, encoded = maxBytes;
+    NSUInteger samples = 120000, letters = 65536, encoded = maxBytes, links = 120000;
     NSArray *kinds = [NSArray arrayWithObjects:@"rect", @"ellipse", @"diamond", @"line", @"arrow", @"text", @"check", @"ink", @"image", nil];
-    NSArray *numbers = [NSArray arrayWithObjects:@"x", @"y", @"w", @"h", @"width", @"checked", @"marker", nil];
+    NSArray *frame = [NSArray arrayWithObjects:@"x", @"y", @"w", @"h", nil];
+    NSArray *numbers = [frame arrayByAddingObjectsFromArray:[NSArray arrayWithObjects:@"width", @"checked", @"marker", nil]];
     NSString *nul = [NSString stringWithFormat:@"%C", (unichar)0];
     for (NSDictionary *o in objects) {
         if (![o isKindOfClass:[NSDictionary class]]) return NO;
+        NSString *kind = [o objectForKey:@"type"], *text = [o objectForKey:@"text"];
+        if ([kind isEqual:@"reference"]) {
+            for (NSString *key in frame) {
+                NSNumber *n = [o objectForKey:key];
+                if (!coordinate(n) || !strcmp([n objCType],@encode(BOOL))) return NO;
+            }
+            NSString *target = [o objectForKey:@"target"];
+            NSArray *ids = [o objectForKey:@"ids"];
+            if (!validString(LNKey(o),128) || ![LNKey(o) length] ||
+                !validString(target,128) || ![target length] ||
+                ![ids isKindOfClass:[NSArray class]] || [ids count] > links ||
+                LNValue(o,@"w") <= 0 || LNValue(o,@"h") <= 0) return NO;
+            links -= [ids count];
+            for (id key in ids) if (!validString(key,128) || ![key length]) return NO;
+            continue;
+        }
         for (NSString *key in numbers) {
             id n = [o objectForKey:key];
             if (n && !coordinate(n)) return NO;
         }
-        NSString *kind = [o objectForKey:@"type"], *text = [o objectForKey:@"text"];
         if (![kinds containsObject:kind] || !validString([o objectForKey:@"color"], 7) ||
             !validString(text, letters) || LNValue(o,@"width") > 1024) return NO;
         id route = [o objectForKey:@"route"];
@@ -477,6 +515,10 @@ static NSData *editable(NSDictionary *note, NSError **error) {
     NSArray *ends = [NSArray arrayWithObjects:@"from", @"to", nil];
     NSMutableArray *objects = [NSMutableArray array];
     for (NSDictionary *o in [note objectForKey:@"objects"]) {
+        if ([LNKind(o) isEqual:@"reference"]) {
+            [objects addObject:placeholder(o)];
+            continue;
+        }
         NSMutableDictionary *item = [NSMutableDictionary dictionary];
         for (NSString *key in fields) if ([o objectForKey:key]) [item setObject:[o objectForKey:key] forKey:key];
         NSString *kind = [o objectForKey:@"type"];

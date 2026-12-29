@@ -40,6 +40,21 @@ Select part of a sketch and press **Ctrl+K**. Name the new linked note, put it i
 
 Sharing is per note. A new linked note starts private, **but edits to linked objects remain visible in every shared view that contains them**. Check **Agent Access** in the library before linking sensitive work.
 
+## Build a project dashboard
+
+1. Give your working notes names. In a planning note, type `[[North ridge]]` to link to that title. Notes binds a unique match, keeps your spelling and follows the same page through a rename. Unmatched and ambiguous titles appear under **Unresolved links**. **Note → Place Link…** (**Ctrl+L**) lets you pick a specific page or create a new one.
+2. Open the sketch. With **Select**, lasso the objects you want to see together. Choose **Place Live Excerpt…** in the selection menu or press **Ctrl+E**. Type part of the planning note’s name, check **Place in** and choose **Place**. You can also create a page here. Repeat for a checklist or diagram.
+3. A card shows the original objects at their latest positions and sizes. Moving, resizing or deleting the card affects only the card. Use **Select** to tap the card and edit the originals. A finger tap also follows a link when finger drawing is off. **Ctrl+[** or the return arrow takes you back. An excerpt follows the selected object IDs, so later additions outside the selection stay out. Cards cannot contain other cards.
+4. Open **Connections** beside the title or press **Ctrl+G**. Follow a backlink to the objects that mention this note. Use the arrow keys and Return to open a connection, or Escape to go back. Notes suggests up to six other pages from local tags and words, including handwriting you confirmed. The reason appears on each suggestion.
+
+A card keeps a local reference. It grants no access to its source. Agent reads omit the target and selected IDs. External clipboard images and exports use generic placeholders. Text you wrote, including literal `[[links]]` and tags, remains part of the note. A page in Trash stops supplying previews. Restoring it reconnects the card.
+
+## Find work across collections
+
+Enter a path such as `Travel/Walks` in **Add to collection**. Opening Travel includes Walks. Type `#outdoors` in a title or text object to add a tag. **Open Tasks** shows pages with unchecked items.
+
+**Ctrl+F** searches within the current scope. Combine words, quoted phrases, tags, `in:"Field notes"`, `is:open`, `is:done`, `has:ink` and `has:image`. For example, from All Notes try `#outdoors is:open`. Choose **Search options → Save Search**. The new smart collection remembers the scope and updates as notes change. **Remove Saved Search** leaves all the notes intact. Saved searches live in local preferences.
+
 ## Optional Assistant and automation
 
 Select handwriting and choose **Make Handwriting Searchable…** from the selection menu or press **Ctrl+R**. Notes runs Tesseract locally on just the selected pen strokes. It works best on printed English. Check the words, correct them or supply your own, then save. Find them with **Ctrl+F**. Select the same strokes again to change or clear those words. The index stays private, even on a shared note. Deleting an indexed stroke removes the corresponding entry. Undo restores it.
@@ -59,4 +74,4 @@ To work from paper, enable **Circle to Select** or use **Select**, then open **S
 
 The app saves in `$XDG_DATA_HOME/lumenstep/notes/library.sqlite3` (by default `~/.local/share/lumenstep/notes/library.sqlite3`). An asynchronous writer commits changed objects and the revision manifest in one SQLite transaction. The current library resides in memory. Back up the database with Notes closed. **Note → Export** writes PNG, PDF, SVG, Markdown or JSON. Markdown is a text representation. JSON preserves editable objects, including brush settings, routed connectors and their included endpoints. Notes does not yet import those exports as a library.
 
-Run `./lumen notes-test` for storage, input, export, automation and review in isolated sessions. Set `LUMEN_NOTES_PROFILE=1` for the 10,000-stroke drawing probe. With this build, run `bash notes/panes-test` for landscape, drag, fold, portrait and return, and `bash notes/pen-test` for a virtual tablet and touchscreen under labwc. The latter writes `build/notes-pen/latency.json` with motion-to-commit samples and frame gaps. This is a software regression check. It excludes digitizer, compositor presentation and screen latency. See [the pen acceptance cases](../docs/hig/pen.md) for checks that need physical hardware.
+Run `./lumen notes-test` for storage, input, export, automation and review in isolated sessions. Set `LUMEN_NOTES_PROFILE=1` for the 10,000-stroke drawing probe. With this build, run `bash notes/panes-test` for landscape, drag, fold, portrait, live excerpts, wiki links, Connections and return, and `bash notes/pen-test` for a virtual tablet and touchscreen under labwc. The latter writes `build/notes-pen/latency.json` with motion-to-commit samples and frame gaps. This is a software regression check. It excludes digitizer, compositor presentation and screen latency. See [the pen acceptance cases](../docs/hig/pen.md) for checks that need physical hardware.

@@ -80,6 +80,11 @@
     }
 }
 
+- (BOOL)containsReferences {
+    for (NSDictionary *item in [note objectForKey:@"objects"])
+        if ([[item objectForKey:@"type"] isEqual:@"reference"]) return YES;
+    return NO;
+}
 // Pin the destination directory and publish a complete, private file in a
 // single step. Even a symlink created after the panel closes wins the name.
 - (NSString *)publish:(NSData *)bytes {
@@ -107,6 +112,8 @@
     if (ready && [self beginCommit]) {
         if (renameat2(dir, temp, dir, dest, RENAME_NOREPLACE) == 0) {
             close(dir);
+            if ([self containsReferences])
+                return [NSString stringWithFormat:@"Exported “%@”. Linked notes and excerpts appear as placeholders.", name];
             return [NSString stringWithFormat:@"Exported “%@”.", name];
         }
         if (errno == EEXIST)
@@ -172,6 +179,8 @@
             [[result objectForKey:@"staged"] boolValue]) {
             if ([action isEqual:@"create"])
                 return @"Describe what to create in Assistant. Use File → Attach Folder… to include a project.";
+            if ([self containsReferences])
+                return @"Linked notes and excerpts appear as placeholders. Review the draft in Assistant.";
             return @"Review the draft in Assistant before sending.";
         }
         NSString *error = [result objectForKey:@"error"];

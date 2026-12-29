@@ -32,7 +32,7 @@ podman run --rm --init --network=none --cpus=4 --userns=keep-id:uid=1000,gid=100
     python3 -B /desktop/decorations.py
     cp -r /desktop/config /tmp/config
     status=0
-    timeout 60 dbus-run-session -- labwc-native -C /tmp/config \
+    timeout 90 dbus-run-session -- labwc-native -C /tmp/config \
         -S "bash /notes/panes-test session" 2>/tmp/labwc.log || status=$?
     cat /tmp/test.log || true
     [[ $status == 0 && -f /tmp/passed ]] || { tail -40 /tmp/labwc.log; exit 1; }'

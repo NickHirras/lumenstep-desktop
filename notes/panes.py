@@ -62,6 +62,11 @@ def sample():
     page('Footbridge', 'Field notes', 'Cross the creek near the old mill.')
     page('Trail planner', 'Design', 'Check the packing list before sharing a trip.')
     page('Camera kit', 'Travel', 'Leave room for a spare battery.')
+    item('text', 44, 84, 500, 28, text='Pack for [[Spring walk]] #outdoors')
+    page('Spring walk', 'Travel/Walks', 'Meet at the trailhead before sunrise. #outdoors')
+    item('text', 44, 84, 500, 28, text='[[Footbridge]]  ·  [[Trail planner]]')
+    item('check', 44, 136, 500, 30, text='Print the route map', checked=False)
+    page('Packing list', 'Travel', 'Bring a tripod for sunrise. #outdoors')
     db.execute('INSERT INTO library VALUES (?,?)', ('notes', json.dumps(notes).encode()))
     db.commit()
     db.close()
@@ -326,7 +331,92 @@ def exercise():
     size(1440, 900)
     restored = layout(True, True, True, 1440)
     assert restored['Note canvas'][0] == chosen and 'Credit account' in restored
-    tap(restored, 'Close')
+    tap(restored, next(k for k in restored if k.startswith('North ridge,')))
+    time.sleep(.3)
+    tap(controls(), 'Select')
+    shortcut('a')
+    time.sleep(.2)
+    assert 'Selection actions' in controls(), controls()
+    shortcut('e')
+    time.sleep(.3)
+    assert 'Place' in controls(), controls()
+    subprocess.run(['wtype', '-s', '125', '-d', '22', 'Spring walk'], check=True)
+    time.sleep(.25)
+    assert 'Spring walk · Travel/Walks' in controls(), controls()
+    subprocess.run(['wtype', '-k', 'Return'], check=True)
+    time.sleep(.4)
+    shortcut('0')
+    subprocess.run(['wtype', '-k', 'Escape'], check=True)
+    dashboard = layout(True, True, True, 1440)
+    card = 'Live excerpt, North ridge'
+    assert card in dashboard and 'Spring walk' in dashboard, dashboard
+    shot('dashboard')
+    links = '[[Footbridge]]  ·  [[Trail planner]]'
+    x, y, w, h = dashboard[links]
+    move(x + w * .12, y + h * .35)
+    point('down')
+    point('up')
+    time.sleep(.25)
+    assert 'Footbridge' in controls(), controls()
+    shortcut('bracketleft')
+    time.sleep(.3)
+    tap(controls(), card)
+    time.sleep(.3)
+    source = controls()
+    x, y, w, h = source['Unchecked, Pack a wide-angle lens']
+    move(x + h / 3, y + h / 2)
+    point('down')
+    point('up')
+    time.sleep(.2)
+    assert 'Checked, Pack a wide-angle lens' in controls(), controls()
+    shortcut('bracketleft')
+    time.sleep(.3)
+    assert card in controls(), controls()
+    shortcut('g')
+    time.sleep(.4)
+    graph = controls()
+    assert 'Place Link…' in graph and 'Connections for Spring walk' in graph, graph
+    assert any(label.startswith('Backlinks, Camera kit,') for label in graph), graph
+    assert 'Outgoing links, North ridge, Live excerpt' in graph, graph
+    assert any(label.startswith('Related notes, Packing list,') for label in graph), graph
+    shot('connections')
+    size(900, 1440)
+    time.sleep(.4)
+    shot('connections-portrait')
+    subprocess.run(['wtype', '-k', 'Escape'], check=True)
+    dashboard = layout(False, False, True, 900)
+    assert card in dashboard, dashboard
+    shot('dashboard-portrait')
+    tap(dashboard, 'Connections')
+    time.sleep(.3)
+    tap(controls(), 'Place Link…')
+    time.sleep(.35)
+    subprocess.run(['wtype', '-s', '120', 'Weather log', '-s', '160', '-k', 'Return'], check=True)
+    time.sleep(.4)
+    dashboard = layout(False, False, True, 900)
+    assert 'Linked note, Weather log' in dashboard, dashboard
+    shortcut('z')
+    time.sleep(.3)
+    assert 'Linked note, Weather log' not in controls() and card in controls(), controls()
+    print('Live excerpt, original edit, wiki link, return, Connections, new note link and undo passed')
+    size(1440, 900)
+    dashboard = layout(True, True, True, 1440)
+    # Placing a card and undoing it must leave Fit active after rotation.
+    assert sum(dashboard[card][1::2]) < dashboard['Note tools'][1], dashboard
+    tap(dashboard, 'Travel, 3')
+    time.sleep(.25)
+    shortcut('f')
+    subprocess.run(['wtype', '-s', '120', 'is:open'], check=True)
+    time.sleep(.25)
+    tap(controls(), 'Search options')
+    time.sleep(.25)
+    tap(controls(), 'Save Search')
+    time.sleep(.25)
+    saved = controls()
+    assert 'Travel · is:open, 1' in saved, saved
+    assert any(k.startswith('Spring walk,') for k in saved), saved
+    shot('smart-collection')
+    tap(saved, 'Close')
 
 
 width, height = 1600, 1000

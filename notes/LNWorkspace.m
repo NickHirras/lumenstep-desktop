@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "LNWorkspace.h"
-#import "LNRecognition.h"
+#import "LNCollections.h"
 #import "LNCanvas.h"
 #import "../kit/LumenMenu.h"
 #import "../kit/LumenFloating.inc"
@@ -42,6 +42,24 @@ static void LNPlace(NSView *view, NSRect frame) {
 static NSRect LNBox(NSRect pane, CGFloat x, CGFloat y, CGFloat w, CGFloat h, BOOL rtl) {
     return LMLogicalRect(pane, NSMakeRect(NSMinX(pane)+x, NSMinY(pane)+y, w, h), rtl);
 }
+
+@interface LNConnectionsButton : LMBarButton
+@end
+@implementation LNConnectionsButton
+- (void)drawRect:(NSRect)rect {
+    [super drawRect:rect];
+    NSPoint center = NSMakePoint(NSMidX([self bounds]), NSMidY([self bounds]));
+    NSBezierPath *path = [NSBezierPath bezierPath];
+    [path setLineWidth:LMStrokeIcon];
+    [path appendBezierPathWithOvalInRect:NSMakeRect(center.x-9,center.y-3,6,6)];
+    for (NSInteger d=-1; d<=1; d+=2) {
+        [path appendBezierPathWithOvalInRect:NSMakeRect(center.x+3,center.y+d*6-3,6,6)];
+        [path moveToPoint:NSMakePoint(center.x-3,center.y+d)];
+        [path lineToPoint:NSMakePoint(center.x+3,center.y+5*d)];
+    }
+    [LMColorInk() setStroke]; [path stroke];
+}
+@end
 
 static LMBarButton *LNButton(NSView *host, NSString *name, NSString *title, NSInteger icon, id target) {
     LMBarButton *b = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
@@ -87,6 +105,7 @@ static NSTextField *LNHeading(NSView *host, NSString *text) {
     BOOL navigation;
     CGFloat stride;
     NSArray *labels, *previews, *details;
+    NSMutableIndexSet *headings;
     NSString *empty;
 }
 - (id)initIn:(LNWorkspace *)workspace navigation:(BOOL)nav;
@@ -102,6 +121,7 @@ static NSTextField *LNHeading(NSView *host, NSString *text) {
     if ((self = [super initWithFrame:NSZeroRect])) {
         owner = workspace;
         navigation = nav;
+        if (nav) headings = [NSMutableIndexSet new];
         stride = nav ? LMSizeRow : LMSizeMessageRow;
         [self setTracksHoveredRow:YES];
         LMScrollView *scroll = [[[LMScrollView alloc] initWithFrame:NSMakeRect(0,0,100,100)] autorelease];
@@ -115,7 +135,7 @@ static NSTextField *LNHeading(NSView *host, NSString *text) {
     return self;
 }
 - (void)dealloc {
-    [labels release]; [previews release]; [details release]; [empty release];
+    [labels release]; [previews release]; [details release]; [empty release]; [headings release];
     [super dealloc];
 }
 - (void)present:(NSArray *)keys labels:(NSArray *)names previews:(NSArray *)lines
@@ -124,6 +144,15 @@ static NSTextField *LNHeading(NSView *host, NSString *text) {
     [previews release]; previews = [lines copy];
     [details release]; details = [facts copy];
     [empty release]; empty = [message copy];
+    if (navigation) {
+        [headings removeAllIndexes];
+        NSString *previous = nil;
+        for (NSUInteger i=0; i<[keys count]; i++) {
+            NSString *heading = LNCollectionSection([keys objectAtIndex:i]);
+            if (heading && ![heading isEqual:previous]) [headings addIndex:i];
+            previous = heading;
+        }
+    }
     [self publishRows:keys selected:key];
 }
 - (NSString *)nameForKey:(NSString *)key {
@@ -137,7 +166,7 @@ static NSTextField *LNHeading(NSView *host, NSString *text) {
         navigation ? @"" : [[previews objectAtIndex:i] stringByAppendingString:@", "], [details objectAtIndex:i]];
 }
 - (NSRect)rectForRow:(NSUInteger)i {
-    CGFloat y = i * stride + (navigation && i >= 3 ? stride : 0);
+    CGFloat y = (i + [headings countOfIndexesInRange:NSMakeRange(0,i+1)]) * stride;
     return NSMakeRect(0, y, NSWidth([self bounds]), stride);
 }
 - (void)fit:(NSRect)frame scale:(CGFloat)scale {
@@ -168,8 +197,8 @@ static NSTextField *LNHeading(NSView *host, NSString *text) {
 - (void)mouseDown:(NSEvent *)event {
     NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
     NSUInteger i = floor(p.y / stride);
-    if (navigation && i >= 3) {
-        if (i == 3) return;
+    for (NSUInteger j=[headings firstIndex]; navigation && j!=NSNotFound && j<=i; j=[headings indexGreaterThanIndex:j]) {
+        if (i == j) return;
         i--;
     }
     if ([self lumenAccessibilityFocusAtIndex:i])
@@ -183,10 +212,12 @@ static NSTextField *LNHeading(NSView *host, NSString *text) {
     CGFloat w = NSWidth(b), margin = LMSpace5;
     if (!navigation && empty)
         LMDrawLabel(empty, NSInsetRect(b, margin, LMSpace4), LMFont(LMTypeLabelSize*s,NO), LMColorMuted());
-    if (navigation && [labels count] > 3)
-        LMDrawLabel(@"Collections", LNBox(b,margin,4*stride-LMTypeHeadingHeight*s,w-2*margin,LMTypeHeadingHeight*s,rtl),
-                    LMFont(LMTypeMetadataSize*s,YES), LMColorMuted());
-    NSUInteger first = MAX(0, floor(NSMinY(dirty)/stride) - (navigation ? 1 : 0));
+    for (NSUInteger j=[headings firstIndex]; navigation && j!=NSNotFound; j=[headings indexGreaterThanIndex:j]) {
+        CGFloat y = NSMinY([self rectForRow:j])-LMTypeHeadingHeight*s;
+        LMDrawLabel(LNCollectionSection([[rowSelection keys] objectAtIndex:j]),
+                    LNBox(b,margin,y,w-2*margin,LMTypeHeadingHeight*s,rtl),LMFont(LMTypeMetadataSize*s,YES), LMColorMuted());
+    }
+    NSUInteger first = MAX(0, floor(NSMinY(dirty)/stride) - [headings count]);
     for (NSUInteger i=first; i<[labels count]; i++) {
         NSRect r = [self rectForRow:i];
         if (NSMinY(r) > NSMaxY(dirty)) break;
@@ -195,14 +226,25 @@ static NSTextField *LNHeading(NSView *host, NSString *text) {
         BOOL selected = [[rowSelection indexes] containsIndex:i];
         NSString *name = [labels objectAtIndex:i], *fact = [details objectAtIndex:i];
         if (navigation) {
-            LMIcon icon = i==0 ? LMIconDocument : i==1 ? LMIconArchive : i==2 ? LMIconChip : LMIconFolder;
-            LMDrawIcon(icon, LNBox(r,margin,(stride-LMSizeIcon)/2,LMSizeIcon,LMSizeIcon,rtl),
+            NSString *key = [[rowSelection keys] objectAtIndex:i];
+            LMIcon icon = i==0 ? LMIconDocument : i==1 ? LMIconArchive : i==2 ? LMIconChip :
+                [key isEqual:@"open"] ? LMIconCheck : [key hasPrefix:@"saved/"] ? LMIconStar :
+                [key hasPrefix:@"tag/"] ? LMIconTag : LMIconFolder;
+            CGFloat indent = 0;
+            if (icon==LMIconFolder) {
+                NSArray *parts = [name componentsSeparatedByString:@"/"];
+                if (![parts containsObject:@""]) {
+                    indent = MIN(([parts count]-1)*LMSpace4, floor(w/4));
+                    name = [parts lastObject];
+                }
+            }
+            LMDrawIcon(icon, LNBox(r,margin+indent,(stride-LMSizeIcon)/2,LMSizeIcon,LMSizeIcon,rtl),
                        selected ? LMColorAccentText() : LMColorMuted(),rtl);
             NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:LMFont(LMTypeCaptionSize*s,NO),
                 NSFontAttributeName,LMColorMuted(),NSForegroundColorAttributeName,nil];
             NSString *count = [fact integerValue] > 99 ? @"99+" : fact;
             CGFloat slot = ceil(LMMeasureTabularString(@"99+",attrs).width);
-            CGFloat x = margin+LMSizeIcon+LMSpace2;
+            CGFloat x = margin+indent+LMSizeIcon+LMSpace2;
             LMDrawLabel(name,LNBox(r,x,(stride-LMTypeLabelHeight*s)/2,w-x-margin-slot-LMSpace1,LMTypeHeadingHeight*s,rtl),
                         LMFont(LMTypeLabelSize*s,selected),selected ? LMColorAccentText() : LMColorInk());
             NSSize size = LMMeasureTabularString(count,attrs);
@@ -690,7 +732,7 @@ static NSColor *LNInkColor(NSString *hex, NSString *tip) {
 // Keep the key loop closed across every reflow. GNUstep walks from the
 // current responder when hiding a view and skips hidden controls itself.
 - (void)connectKeyViews {
-    NSMutableArray *order = [NSMutableArray arrayWithObjects:folders,browse,create,search,list,back,titleField,
+    NSMutableArray *order = [NSMutableArray arrayWithObjects:folders,browse,create,search,searchOptions,list,back,returnLink,titleField,connections,
                              details,focus,file,collection,add,paper,share,canvas,nil];
     [order addObjectsFromArray:[palette controls]];
     [order addObjectsFromArray:[review keyViews]];
@@ -738,6 +780,7 @@ static NSColor *LNInkColor(NSString *hex, NSString *tip) {
         delegate = owner;
         filter = @"all"; query = @"";
         positions = [NSMutableDictionary new];
+        library = [[LNCollections alloc] initWithDefaults:[NSUserDefaults standardUserDefaults]];
         page = LMDetail;
         [self setAutoresizingMask:NSViewWidthSizable|NSViewHeightSizable];
         canvas = view;
@@ -748,16 +791,25 @@ static NSColor *LNInkColor(NSString *hex, NSString *tip) {
         list = [[[LNRows alloc] initIn:self navigation:NO] autorelease];
         search = [self field:@"Search notes"];
         [search setSearchMode:YES]; [search setShowsClearButton:YES];
+        searchOptions = LNButton(self,@"Search options",@"",LMIconStar,self);
+        [searchOptions setToolTip:@"Search options"];
         create = LNButton(self,@"New Note",@"New Note",LMIconPlus,self);
         [create setPrimary:YES];
         browse = LNButton(self,@"Collections",@"Collections",LMIconBack,self);
         back = LNButton(self,@"Back to notes",@"Notes",LMIconBack,self);
+        returnLink = LNButton(self,@"Return to previous note",@"",LMIconArrowUpLeft,self);
+        connections = [[[LNConnectionsButton alloc] initWithFrame:NSZeroRect] autorelease];
+        [connections configure:@"Connections" label:@"" selected:NO palette:LMPaletteCurrent()];
+        [connections setTarget:self]; [connections setAction:@selector(pressed:)];
+        [connections setToolTip:@"Connections"];
+        [self addSubview:connections];
         titleField = [self field:@"Note title"];
         [titleField setBezeled:NO]; [titleField setBordered:NO]; [titleField setDrawsBackground:NO];
         focus = LNButton(self,@"Focus mode",@"Focus",LMIconColumns,self);
         details = LNButton(self,@"Note details",@"",LMIconSliders,self);
         file = LNButton(self,@"Manage collections",@"",LMIconFolder,self);
         collection = [self field:@"Add to collection"];
+        [collection setToolTip:@"Use a slash for a nested collection, like Travel/Routes."];
         add = LNButton(self,@"Add to collection",@"",LMIconPlus,self);
         [add setTonal:YES]; [add setEnabled:NO];
         paper = LNButton(self,@"Paper",@"Plain",LMIconDocument,self);
@@ -782,7 +834,7 @@ static NSColor *LNInkColor(NSString *hex, NSString *tip) {
 - (void)dealloc {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     [search setDelegate:nil]; [titleField setDelegate:nil]; [collection setDelegate:nil];
-    [notes release]; [currentID release]; [filter release]; [memberships release];
+    [library release]; [notes release]; [currentID release]; [filter release]; [memberships release];
     [drawingOptions release]; [tools release]; [tool release]; [ink release]; [positions release]; [query release];
     [super dealloc];
 }
@@ -901,36 +953,17 @@ static NSColor *LNInkColor(NSString *hex, NSString *tip) {
     [self arrange];
 }
 
-static BOOL LNContains(NSString *s, NSString *needle) {
-    return [s length] && [s rangeOfString:needle options:NSCaseInsensitiveSearch].location != NSNotFound;
-}
-static NSString *LNFolderKey(NSString *name) { return [@"folder/" stringByAppendingString:name]; }
-
-
 - (void)refreshList {
     NSMutableArray *ids = [NSMutableArray array], *names = [NSMutableArray array];
     NSMutableArray *lines = [NSMutableArray array], *facts = [NSMutableArray array];
-    NSString *folder = [filter hasPrefix:@"folder/"] ? [folders nameForKey:filter] : nil;
     for (NSDictionary *note in notes) {
         NSArray *groups = [note objectForKey:@"collections"];
         BOOL allowed = [[note objectForKey:@"shared"] boolValue];
-        if ((folder && ![groups containsObject:folder]) || ([filter isEqual:@"unfiled"] && [groups count]) ||
-            ([filter isEqual:@"shared"] && !allowed)) continue;
+        NSString *preview = [library preview:note scope:filter query:query];
+        if (!preview) continue;
         NSString *title = [note objectForKey:@"title"];
         NSString *labels = [groups componentsJoinedByString:@", "];
-        BOOL matches = ![query length] || LNContains(title,query) || LNContains(labels,query);
-        NSString *preview = nil;
         NSArray *objects = [note objectForKey:@"objects"];
-        for (NSDictionary *obj in objects) {
-            NSString *text = [obj objectForKey:@"text"];
-            if (![text isKindOfClass:[NSString class]] || ![text length]) continue;
-            if (!preview || LNContains(text,query)) preview = text;
-            if (matches || LNContains(text,query)) { matches = YES; break; }
-        }
-        if (!matches) {
-            preview = LNHandwritingMatch(note,query);
-            if (!preview) continue;
-        }
         if ([preview length] > 160) preview = [preview substringToIndex:NSMaxRange([preview rangeOfComposedCharacterSequenceAtIndex:159])];
         preview = LNTrim([[preview componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]]
                           componentsJoinedByString:@" "]);
@@ -951,30 +984,16 @@ static NSString *LNFolderKey(NSString *name) { return [@"folder/" stringByAppend
     BOOL changed = ![currentID isEqual:identifier];
     [values retain]; [notes release]; notes = values;
     NSString *next = [identifier copy]; [currentID release]; currentID = next;
-    NSMutableDictionary *counts = [NSMutableDictionary dictionary];
-    NSUInteger unfiled = 0, allowed = 0;
+    [library update:notes];
+    NSArray *keys = [library keys];
+    NSMutableArray *names = [NSMutableArray array], *facts = [NSMutableArray array];
+    for (NSString *key in keys) {
+        [names addObject:[library title:key]];
+        [facts addObject:LMFormatInteger([library count:key])];
+    }
     NSDictionary *current = nil;
-    for (NSDictionary *note in notes) {
-        if ([[note objectForKey:@"id"] isEqual:currentID]) current = note;
-        NSArray *names = [note objectForKey:@"collections"];
-        if (![names count]) unfiled++;
-        if ([[note objectForKey:@"shared"] boolValue]) allowed++;
-        for (NSString *name in names)
-            [counts setObject:[NSNumber numberWithInteger:[[counts objectForKey:name] integerValue]+1] forKey:name];
-    }
-    NSMutableArray *keys = [NSMutableArray arrayWithObjects:@"all",@"unfiled",@"shared",nil];
-    NSMutableArray *names = [NSMutableArray arrayWithObjects:@"All Notes",@"Unfiled",@"Agent Access",nil];
-    NSMutableArray *facts = [NSMutableArray arrayWithObjects:LMFormatInteger([notes count]),LMFormatInteger(unfiled),LMFormatInteger(allowed),nil];
+    for (NSDictionary *note in notes) if ([[note objectForKey:@"id"] isEqual:currentID]) { current=note; break; }
     captured = [current objectForKey:@"capture"] != nil;
-    if ([counts objectForKey:@"Inbox"]) {
-        [keys insertObject:LNFolderKey(@"Inbox") atIndex:3];
-        [names insertObject:@"Inbox" atIndex:3];
-        [facts insertObject:LMFormatInteger([[counts objectForKey:@"Inbox"] integerValue]) atIndex:3];
-        [counts removeObjectForKey:@"Inbox"];
-    }
-    for (NSString *name in [[counts allKeys] sortedArrayUsingSelector:@selector(localizedCaseInsensitiveCompare:)]) {
-        [keys addObject:LNFolderKey(name)]; [names addObject:name]; [facts addObject:LMFormatInteger([[counts objectForKey:name] integerValue])];
-    }
     if (![keys containsObject:filter]) { [filter release]; filter = @"all"; }
     [folders present:keys labels:names previews:nil details:facts selected:filter empty:nil];
     if (changed) {
@@ -1000,7 +1019,7 @@ static NSString *LNFolderKey(NSString *name) { return [@"folder/" stringByAppend
     [paper setToolTip:[@"Paper, " stringByAppendingString:[style capitalizedString]]];
     if (changed && current && !selecting) {
         // Keep a collection open when creating or following a link within it.
-        if (![filter hasPrefix:@"folder/"] || ![memberships containsObject:[folders nameForKey:filter]]) {
+        if (![filter hasPrefix:@"folder/"] || ![library preview:current scope:filter query:nil]) {
             [filter release]; filter = @"all";
             [folders publishRows:keys selected:filter];
         }
@@ -1090,7 +1109,7 @@ static NSString *LNFolderKey(NSString *name) { return [@"folder/" stringByAppend
 - (void)layoutList:(NSRect)r height:(CGFloat)h rtl:(BOOL)rtl {
     BOOL visible = !NSIsEmptyRect(r);
     BOOL collapsed = NSIsEmptyRect(columns.navigation);
-    [listHeading setHidden:!visible]; [search setHidden:!visible]; [create setHidden:!visible];
+    [listHeading setHidden:!visible]; [search setHidden:!visible]; [searchOptions setHidden:!visible]; [create setHidden:!visible];
     [browse setHidden:!visible || !collapsed];
     if (!visible) { [list fit:NSZeroRect scale:scale]; return; }
     CGFloat w = NSWidth(r), inset = LMSpace4, y = LMSpace3;
@@ -1108,7 +1127,13 @@ static NSString *LNFolderKey(NSString *name) { return [@"folder/" stringByAppend
     CGFloat headingH = ceil(LMTypeHeadingHeight*scale);
     LNPlace(listHeading,LNBox(r,inset,y+floor((h-headingH)/2),available-(collapsed ? 0 : cw+LMSpace2),headingH,rtl));
     y += h+LMSpace2;
-    LNPlace(search,LNBox(r,inset,y,available,h,rtl));
+    CGFloat sw = available-h-LMSpace1;
+    CGFloat fieldH = MAX(LMSizeControl,ceil(LMTypeLabelHeight*scale)+LMSpace3);
+    NSString *hint = @"Search notes or #tags";
+    if ([[search font] widthOfString:hint]+2*LMSizeControl>sw) hint = @"Search notes";
+    [[search cell] setPlaceholderString:hint];
+    LNPlace(search,LNBox(r,inset,y+floor((h-fieldH)/2),sw,fieldH,rtl));
+    LNPlace(searchOptions,LNBox(r,w-inset-h,y,h,h,rtl));
     y += h+LMSpace2;
     [list fit:LNBox(r,0,y,w-LMStrokeRule,NSHeight(r)-y,rtl) scale:scale];
 }
@@ -1118,6 +1143,8 @@ static NSString *LNFolderKey(NSString *name) { return [@"folder/" stringByAppend
     BOOL metadata = !previewing && !focused && (!compact || detailsOpen);
     [details setHidden:!visible || !compact || previewing];
     [back setHidden:!visible || focused];
+    [connections setHidden:!visible || previewing];
+    [returnLink setHidden:!visible || !canReturn || previewing];
     [focus setHidden:!visible]; [titleField setHidden:!visible];
     for (NSView *v in [NSArray arrayWithObjects:file,collection,add,paper,share,nil]) [v setHidden:!visible || !metadata];
     [canvas setHidden:!visible]; [palette setHidden:!visible];
@@ -1125,6 +1152,7 @@ static NSString *LNFolderKey(NSString *name) { return [@"folder/" stringByAppend
     CGFloat w = NSWidth(r), inset = LMSpace3, x = inset, end = w-inset;
     CGFloat y = LMSpace2, titleH = MAX(h,ceil(LMTypeTitleHeight*scale)+LMSpace2);
     CGFloat buttonY = y + floor((titleH-h)/2);
+    CGFloat reserved = (previewing ? 1 : 2 + compact + canReturn)*(h+LMSpace1);
     if (!focused) {
         BOOL reveal = panes.navigationHidden || panes.listHidden;
         NSString *label = compact ? @"Back to notes" : reveal ? @"Show Sidebar" : @"Hide Sidebar";
@@ -1132,8 +1160,11 @@ static NSString *LNFolderKey(NSString *name) { return [@"folder/" stringByAppend
         [back setIcon:compact ? LMIconBack : LMIconList];
         [back setToolTip:[label stringByAppendingString:@" (Ctrl+B)"]];
         CGFloat bw = MAX(h,[back fittingSize].width);
-        if (compact && end-x-bw < LMSizeTabHeaderMin*scale+h) { [back setTitle:@""]; bw=h; }
+        if (compact && end-x-bw < LMSizeTabHeaderMin*scale+reserved) { [back setTitle:@""]; bw=h; }
         LNPlace(back,LNBox(r,x,buttonY,bw,h,rtl)); x += bw+LMSpace1;
+    }
+    if (canReturn && !previewing) {
+        LNPlace(returnLink,LNBox(r,x,buttonY,h,h,rtl)); x += h+LMSpace1;
     }
     if (compact && !previewing) {
         [details configure:@"Note details" label:@"" selected:detailsOpen palette:LMPaletteCurrent()];
@@ -1145,9 +1176,18 @@ static NSString *LNFolderKey(NSString *name) { return [@"folder/" stringByAppend
     }
     [focus configure:focused ? @"Leave focus mode" : @"Focus mode" label:focused ? @"Done" : @"Focus"
             selected:focused palette:LMPaletteCurrent()];
-    if (end-x < LMSizeTabHeaderMin*scale+[focus fittingSize].width) [focus setTitle:@""];
-    end -= MAX(h,[focus fittingSize].width);
-    LNPlace(focus,LNBox(r,end,buttonY,w-inset-end,h,rtl));
+    if (end-x < LMSizeTabHeaderMin*scale+[focus fittingSize].width+h+LMSpace1) [focus setTitle:@""];
+    CGFloat focusWidth = MAX(h,[focus fittingSize].width);
+    end -= focusWidth;
+    LNPlace(focus,LNBox(r,end,buttonY,focusWidth,h,rtl));
+    if (!previewing) {
+        end -= h+LMSpace1;
+        LNPlace(connections,LNBox(r,end,buttonY,h,h,rtl));
+    }
+    if (end-x-LMSpace1<LMSizeButtonMinWidth*scale) {
+        x = inset; end = w-inset;
+        y += titleH+LMSpace1;
+    }
     LNPlace(titleField,LNBox(r,x,y,end-x-LMSpace1,titleH,rtl));
     y += titleH+LMSpace2;
     if (metadata) {
@@ -1256,6 +1296,20 @@ static NSString *LNFolderKey(NSString *name) { return [@"folder/" stringByAppend
     [folders publishRows:[folders lumenAccessibilityItemIDs] selected:filter];
     [self refreshList]; [list reveal:currentID];
     [self showDetail];
+}
+- (void)setReturnTitle:(NSString *)title {
+    BOOL wasVisible = canReturn;
+    canReturn = title!=nil;
+    if (canReturn) [returnLink setToolTip:[NSString stringWithFormat:@"Return to %@", title]];
+    if (wasVisible!=canReturn) [self arrange];
+}
+- (BOOL)canSaveSearch { return [library canSave:query scope:filter]; }
+- (void)saveSearch {
+    NSString *key = [library save:query scope:filter];
+    if (!key) return;
+    [self updateNotes:notes current:currentID];
+    [self choose:key from:folders enter:YES];
+    [folders reveal:key];
 }
 - (void)focusSearch {
     focused = NO; page = LMList;
@@ -1401,6 +1455,22 @@ static NSString *LNFolderKey(NSString *name) { return [@"folder/" stringByAppend
 - (void)menuChoice:(NSMenuItem *)item {
     NSArray *args = [item representedObject];
     NSString *action = [args objectAtIndex:0], *value = [args objectAtIndex:1];
+    if ([action isEqual:@"saveSearch"]) { [self saveSearch]; return; }
+    if ([action isEqual:@"removeSearch"]) {
+        [library remove:value];
+        [self updateNotes:notes current:currentID];
+        [folders reveal:filter];
+        return;
+    }
+    if ([action isEqual:@"insertFilter"]) {
+        NSString *text = [query length] ? [NSString stringWithFormat:@"%@ %@",query,value] : value;
+        [search setStringValue:text];
+        [[search currentEditor] setString:text];
+        [self controlTextDidChange:[NSNotification notificationWithName:NSControlTextDidChangeNotification object:search]];
+        [[self window] makeFirstResponder:search];
+        [[search currentEditor] setSelectedRange:NSMakeRange([text length],0)];
+        return;
+    }
     if ([action isEqual:@"browse"]) {
         if ([folders nameForKey:value]) [self choose:value from:folders enter:YES];
         return;
@@ -1460,7 +1530,15 @@ static NSString *LNFolderKey(NSString *name) { return [@"folder/" stringByAppend
 }
 - (void)openMenu:(LMBarButton *)sender {
     NSMenu *menu = [[[NSMenu alloc] initWithTitle:[sender toolTip]] autorelease];
-    if (sender==share) {
+    if (sender==searchOptions) {
+        if ([self canSaveSearch]) [self addEntry:@"Save Search" to:menu action:@"saveSearch" value:@"" checked:NO];
+        if ([filter hasPrefix:@"saved/"]) [self addEntry:@"Remove Saved Search" to:menu action:@"removeSearch" value:filter checked:NO];
+        if ([menu numberOfItems]) [menu addItem:[NSMenuItem separatorItem]];
+        [self addEntry:@"Open Tasks" to:menu action:@"insertFilter" value:@"is:open" checked:NO];
+        [self addEntry:@"Completed Tasks" to:menu action:@"insertFilter" value:@"is:done" checked:NO];
+        [self addEntry:@"With Ink" to:menu action:@"insertFilter" value:@"has:ink" checked:NO];
+        [self addEntry:@"With Images" to:menu action:@"insertFilter" value:@"has:image" checked:NO];
+    } else if (sender==share) {
         [self addEntry:@"Allow Agent Access" to:menu action:@"share" value:shared ? @"0" : @"1" checked:shared];
     } else if (sender==selection) {
         menu = [delegate selectionMenu];
@@ -1501,6 +1579,9 @@ static NSString *LNFolderKey(NSString *name) { return [@"folder/" stringByAppend
 }
 - (void)pressed:(LMBarButton *)sender {
     if (sender==back) [self toggleSidebar];
+    else if (sender==connections) [delegate workspaceAction:@"connections" value:nil];
+    else if (sender==returnLink) [delegate workspaceAction:@"returnLink" value:nil];
+    else if (sender==searchOptions) [self openMenu:sender];
     else if (sender==focus) [self toggleFocus];
     else if (sender==details) { detailsOpen=!detailsOpen; [self arrange]; }
     else if (sender==create) {

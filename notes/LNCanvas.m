@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "LNCanvas.h"
+#import "LNKnowledge.h"
+#import "../kit/LumenIcons.h"
 #import "LNGeometry.h"
 #import "LNExport.h"
 #import "LNDiagram.h"
@@ -81,7 +83,7 @@ static NSDictionary *LNShapeAt(NSArray *list, NSPoint p, CGFloat tolerance) {
 }
 
 static BOOL LNResizable(NSDictionary *o) {
-    return LNShape(o) || [LNKind(o) isEqual:@"image"] || [LNKind(o) isEqual:@"ink"];
+    return LNShape(o) || [LNKind(o) isEqual:@"image"] || [LNKind(o) isEqual:@"reference"] || [LNKind(o) isEqual:@"ink"];
 }
 
 static NSRect LNSelectionBounds(NSArray *list, NSSet *keys) {
@@ -100,9 +102,9 @@ static NSArray *LNResize(NSArray *list, NSSet *keys, NSRect rect, CGFloat dx, CG
     CGFloat w = NSWidth(rect), h = NSHeight(rect);
     NSRect to = rect;
     to.size = NSMakeSize(MAX(1,w+dx),MAX(1,h+dy));
-    // Preserve handwriting and image proportions, even for nearly vertical strokes.
+    // Preserve proportions for handwriting, pictures and live previews.
     for (NSDictionary *o in list) if ([keys containsObject:LNKey(o)] &&
-            ([LNKind(o) isEqual:@"image"] || [LNKind(o) isEqual:@"ink"])) {
+            ([LNKind(o) isEqual:@"image"] || [LNKind(o) isEqual:@"reference"] || [LNKind(o) isEqual:@"ink"])) {
         CGFloat factor = MAX(.01,1+(dx*w+dy*h)/(w*w+h*h));
         to.size = NSMakeSize(factor*w,factor*h);
         break;
@@ -117,6 +119,10 @@ static NSArray *LNTranslate(NSArray *list, NSSet *keys, CGFloat dx, CGFloat dy) 
 
 @interface NSView (LNCanvasOcclusion)
 - (CGFloat)canvasBottomInset;
+@end
+
+@interface LNCanvas (Rendering)
+- (void)drawObject:(NSDictionary *)item proposed:(BOOL)proposed;
 @end
 
 @implementation LNCanvas
@@ -449,6 +455,49 @@ static NSArray *LNTranslate(NSArray *list, NSSet *keys, CGFloat dx, CGFloat dy) 
     }
 }
 
+- (NSDictionary *)previewForCard:(NSDictionary *)card {
+    return [delegate respondsToSelector:@selector(previewForCard:)] ? [delegate previewForCard:card] : nil;
+}
+- (void)drawCard:(NSDictionary *)card {
+    NSRect rect=LNFrame(card);
+    NSDictionary *source=[self previewForCard:card];
+    BOOL live=[[card objectForKey:@"ids"] count]>0;
+    CGFloat pad=LMSpace3, header=LMTypeBodyHeight+LMTypeLabelHeight+LMSpace2;
+    NSBezierPath *path=[NSBezierPath bezierPathWithRoundedRect:rect xRadius:LMRadiusPlate yRadius:LMRadiusPlate];
+    [NSGraphicsContext saveGraphicsState];
+    [path addClip];
+    [LMColorSurfaceBg() set]; NSRectFill(rect);
+    [LMColorAccentSoft() set];
+    NSRectFill(NSMakeRect(NSMinX(rect),NSMinY(rect),NSWidth(rect),live ? header : NSHeight(rect)));
+    NSRect line=NSMakeRect(NSMinX(rect)+pad,NSMinY(rect)+LMSpace1,
+        NSWidth(rect)-3*pad-LMSizeIcon, LMTypeBodyHeight);
+    LMDrawLabel([source objectForKey:@"title"] ?: @"Note unavailable",line,LMFont(LMTypeBodySize,YES),LMColorInk());
+    line.origin.y+=LMTypeBodyHeight; line.size.height=LMTypeLabelHeight;
+    LMDrawLabel(live ? @"Live excerpt" : @"Linked note",line,LMFont(LMTypeLabelSize,NO),LMColorAccentText());
+    if (source) LMDrawIcon(LMIconArrowUpLeft,NSMakeRect(NSMaxX(rect)-pad-LMSizeIcon,
+        NSMinY(rect)+(header-LMSizeIcon)/2,LMSizeIcon,LMSizeIcon),LMColorAccentText(),NO);
+    NSRect body=NSInsetRect(rect,pad,pad);
+    body.origin.y+=header; body.size.height-=header;
+    if (live && !NSIsEmptyRect(body)) {
+        NSRect box=[[source objectForKey:@"bounds"] rectValue];
+        if (!source || NSIsEmptyRect(box)) {
+            LMDrawLabel(source ? @"Selection removed" : @"Check Trash for the original.",body,
+                LMFont(LMTypeLabelSize,NO),LMColorMuted());
+        } else {
+            NSRectClip(body);
+            NSAffineTransform *fit=[NSAffineTransform transform];
+            [fit translateXBy:NSMidX(body) yBy:NSMidY(body)];
+            [fit scaleBy:MIN(1,MIN(NSWidth(body)/NSWidth(box),NSHeight(body)/NSHeight(box)))];
+            [fit translateXBy:-NSMidX(box) yBy:-NSMidY(box)];
+            [fit concat];
+            drawingExcerpt=YES;
+            for (NSDictionary *item in [source objectForKey:@"objects"]) [self drawObject:item proposed:NO];
+            drawingExcerpt=NO;
+        }
+    }
+    [NSGraphicsContext restoreGraphicsState];
+    [LMColorBorder() set]; [path stroke];
+}
 - (void)drawObject:(NSDictionary *)o proposed:(BOOL)proposed {
     NSString *kind = LNKind(o);
     NSRect r = LNFrame(o);
@@ -504,6 +553,8 @@ static NSArray *LNTranslate(NSArray *list, NSSet *keys, CGFloat dx, CGFloat dy) 
             }
             [NSGraphicsContext restoreGraphicsState];
         }
+    } else if ([kind isEqual:@"reference"]) {
+        if (!drawingExcerpt) [self drawCard:o];
     } else if ([kind isEqual:@"image"]) {
         NSString *png = [o objectForKey:@"png"];
         NSImage *image = [images objectForKey:png];
@@ -532,10 +583,19 @@ static NSArray *LNTranslate(NSArray *list, NSSet *keys, CGFloat dx, CGFloat dy) 
             r.origin.x += LMSizeChoiceMark+LMSpace2;
             r.size.width -= LMSizeChoiceMark+LMSpace2;
         }
-        [[o objectForKey:@"text"] drawInRect:r withAttributes:[NSDictionary dictionaryWithObjectsAndKeys:
-            LMFont(LMTypeBodySize,NO), NSFontAttributeName, color, NSForegroundColorAttributeName, nil]];
+        NSString *text=[o objectForKey:@"text"];
+        NSDictionary *attrs=[NSDictionary dictionaryWithObjectsAndKeys:
+            LMFont(LMTypeBodySize,NO), NSFontAttributeName, color, NSForegroundColorAttributeName, nil];
+        if ([text containsString:@"[["] && !drawingExcerpt && !proposed) {
+            NSMutableAttributedString *links=[[[NSMutableAttributedString alloc] initWithString:text attributes:attrs] autorelease];
+            for (NSValue *value in LNWikiRanges(text)) {
+                [links addAttribute:NSForegroundColorAttributeName value:LMColorAccentText() range:[value rangeValue]];
+                [links addAttribute:NSUnderlineStyleAttributeName value:[NSNumber numberWithInt:NSUnderlineStyleSingle] range:[value rangeValue]];
+            }
+            [links drawInRect:r];
+        } else [text drawInRect:r withAttributes:attrs];
     }
-    if (!proposed && [selection count]==1 && [selection containsObject:LNKey(o)]) {
+    if (!drawingExcerpt && !proposed && [selection count]==1 && [selection containsObject:LNKey(o)]) {
         [LMColorAccentText() set];
         NSBezierPath *outline = [NSBezierPath bezierPathWithRect:NSInsetRect(LNFrame(o),-4/zoom,-4/zoom)];
         [outline setLineWidth:1/zoom];
@@ -593,7 +653,7 @@ static NSArray *LNTranslate(NSArray *list, NSSet *keys, CGFloat dx, CGFloat dy) 
     NSRange run = NSMakeRange(0,0), best = run;
     for (NSUInteger i=0; i<count; ++i) {
         NSDictionary *o = [objects objectAtIndex:i];
-        if (LNText(o) || [LNKind(o) isEqual:@"image"]) run = NSMakeRange(i+1,0);
+        if (LNText(o) || [LNKind(o) isEqual:@"image"] || [LNKind(o) isEqual:@"reference"]) run = NSMakeRange(i+1,0);
         else run.length++;
         if (run.length > best.length) best = run;
     }
@@ -803,10 +863,49 @@ static NSArray *LNTranslate(NSArray *list, NSSet *keys, CGFloat dx, CGFloat dy) 
         NSDictionary *o = [objects objectAtIndex:i-1];
         // Erasing a mark over a screenshot or paragraph must leave its
         // source intact. Delete those objects explicitly through selection.
-        if ([gesture isEqual:@"eraser"] && (LNText(o) || [LNKind(o) isEqual:@"image"])) continue;
+        if ([gesture isEqual:@"eraser"] && (LNText(o) || [LNKind(o) isEqual:@"image"] || [LNKind(o) isEqual:@"reference"])) continue;
         if (LNHit(o,p,reach)) return o;
     }
     return nil;
+}
+// Only activate the characters in a link, even with several links on a
+// wrapped line. The rest of the object stays available to select and move.
+- (BOOL)followAt:(NSPoint)point {
+    if (newDraft || proposals || ![delegate respondsToSelector:@selector(openCanvasItem:label:)]) return NO;
+    NSDictionary *item=[self hit:point];
+    if ([LNKind(item) isEqual:@"reference"]) {
+        [self cancelGesture];
+        [delegate openCanvasItem:item label:nil];
+        return YES;
+    }
+    if (!LNText(item)) return NO;
+    NSString *text=[item objectForKey:@"text"];
+    NSArray *ranges=LNWikiRanges(text);
+    if (![ranges count]) return NO;
+    NSRect rect=LNFrame(item);
+    if ([LNKind(item) isEqual:@"check"]) {
+        rect.origin.x+=LMSizeChoiceMark+LMSpace2;
+        rect.size.width-=LMSizeChoiceMark+LMSpace2;
+    }
+    NSTextStorage *storage=[[[NSTextStorage alloc] initWithString:text attributes:
+        [NSDictionary dictionaryWithObject:LMFont(LMTypeBodySize,NO) forKey:NSFontAttributeName]] autorelease];
+    NSLayoutManager *layout=[[[NSLayoutManager alloc] init] autorelease];
+    NSTextContainer *container=[[[NSTextContainer alloc] initWithContainerSize:rect.size] autorelease];
+    [container setLineFragmentPadding:0];
+    [layout addTextContainer:container]; [storage addLayoutManager:layout];
+    [layout glyphRangeForTextContainer:container];
+    for (NSValue *value in ranges) {
+        NSUInteger count=0;
+        NSRect *boxes=[layout rectArrayForCharacterRange:[value rangeValue]
+            withinSelectedCharacterRange:NSMakeRange(NSNotFound,0) inTextContainer:container rectCount:&count];
+        for (NSUInteger i=0;i<count;i++) {
+            if (!NSPointInRect(point,NSOffsetRect(boxes[i],NSMinX(rect),NSMinY(rect)))) continue;
+            [self cancelGesture];
+            [delegate openCanvasItem:item label:[text substringWithRange:[value rangeValue]]];
+            return YES;
+        }
+    }
+    return NO;
 }
 - (void)toggle:(NSDictionary *)item {
     NSMutableDictionary *o = [NSMutableDictionary dictionaryWithDictionary:item];
@@ -1050,6 +1149,9 @@ static NSDictionary *LNCorrectedInk(NSDictionary *raw, NSDictionary *shape) {
 
 - (void)end:(NSPoint)point pressure:(CGFloat)pressure {
     if (!gesture) return;
+    NSPoint end=[self paperPoint:point];
+    if ([gesture isEqual:@"move"] && [selection count]==1 &&
+        hypot(start.x-end.x,start.y-end.y)*zoom<LMDragThreshold && [self followAt:start]) return;
     [self drag:point pressure:pressure];
     if (draft) {
         NSDictionary *item = heldShape ? LNCorrectedInk(draft,heldShape) : draft;
@@ -1126,6 +1228,7 @@ static NSDictionary *LNCorrectedInk(NSDictionary *raw, NSDictionary *shape) {
     }
     if (!penNear) {
         if (fingerGesture) [self cancelGesture];
+        possibleTap=NO;
         [touches removeAllObjects]; fingerGesture = NO;
         penNear = YES;
     }
@@ -1144,11 +1247,13 @@ static NSDictionary *LNCorrectedInk(NSDictionary *raw, NSDictionary *shape) {
 - (void)lumenTouchCancelled {
     if (fingerGesture) [self cancelGesture];
     fingerGesture = NO;
+    possibleTap=NO;
     [touches removeAllObjects];
 }
 - (void)lumenTouchDown:(int)tid point:(NSPoint)p time:(NSTimeInterval)time {
     if (penNear || [touches count] >= 2) return;
     if (fingerGesture) { [self cancelGesture]; fingerGesture = NO; }
+    possibleTap=!fingerDrawing && ![touches count]; touchStart=p;
     [touches setObject:[NSValue valueWithPoint:p] forKey:[NSNumber numberWithInt:tid]];
     if ([touches count] == 1 && fingerDrawing) {
         fingerGesture = YES;
@@ -1159,6 +1264,8 @@ static NSDictionary *LNCorrectedInk(NSDictionary *raw, NSDictionary *shape) {
     NSNumber *key = [NSNumber numberWithInt:tid];
     NSValue *value = [touches objectForKey:key];
     if (penNear || !value) return;
+    if (possibleTap && hypot(p.x-touchStart.x,p.y-touchStart.y)<LMDragThreshold) return;
+    possibleTap=NO;
     NSPoint a = [value pointValue], b = p;
     if (fingerGesture) [self drag:p pressure:1];
     else {
@@ -1182,6 +1289,9 @@ static NSDictionary *LNCorrectedInk(NSDictionary *raw, NSDictionary *shape) {
     if (![touches objectForKey:key]) return;
     if (fingerGesture) [self end:p pressure:1];
     [touches removeObjectForKey:key]; fingerGesture = NO;
+    if (possibleTap && !penNear && hypot(p.x-touchStart.x,p.y-touchStart.y)<LMDragThreshold)
+        [self followAt:[self paperPoint:p]];
+    possibleTap=NO;
 }
 
 - (void)delete:(id)sender { [self removeIDs:selection]; }
@@ -1193,6 +1303,9 @@ static NSDictionary *LNCorrectedInk(NSDictionary *raw, NSDictionary *shape) {
     if (index >= [visible count]) return nil;
     NSDictionary *o = [visible objectAtIndex:index];
     NSString *type = LNKind(o), *text = [o objectForKey:@"text"];
+    if ([type isEqual:@"reference"]) return [NSString stringWithFormat:@"%@, %@",
+        [[o objectForKey:@"ids"] count] ? @"Live excerpt" : @"Linked note",
+        [[self previewForCard:o] objectForKey:@"title"] ?: @"Note unavailable"];
     if ([type isEqual:@"check"]) return [NSString stringWithFormat:@"%@, %@",
         [[o objectForKey:@"checked"] boolValue] ? @"Checked" : @"Unchecked", text];
     if ([text length]) return text;
@@ -1241,7 +1354,9 @@ static NSDictionary *LNCorrectedInk(NSDictionary *raw, NSDictionary *shape) {
 - (BOOL)lumenAccessibilityActivateAtIndex:(NSUInteger)index {
     if (![self lumenAccessibilityFocusAtIndex:index]) return NO;
     NSDictionary *item = [objects objectAtIndex:index];
-    if ([LNKind(item) isEqual:@"check"]) [self toggle:item];
+    if ([LNKind(item) isEqual:@"reference"] && [delegate respondsToSelector:@selector(openCanvasItem:label:)])
+        [delegate openCanvasItem:item label:nil];
+    else if ([LNKind(item) isEqual:@"check"]) [self toggle:item];
     else if (LNText(item) || LNShape(item) || LNConnector(item)) [self edit:item];
     else [self selectIDs:[NSArray arrayWithObject:LNKey(item)]];
     return YES;

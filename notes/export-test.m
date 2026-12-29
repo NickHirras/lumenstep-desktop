@@ -48,6 +48,57 @@ static unsigned pixel(cairo_surface_t *image, int x, int y) {
     return ((uint32_t *)row)[x] & 0xffffff;
 }
 
+static void testReferences(NSString *png) {
+    NSMutableDictionary *note = sample(@"{\"wikiLinks\":{\"origin\":\"private-note\"},\"objects\":["
+        "{\"id\":\"page\",\"type\":\"reference\",\"target\":\"private-note\",\"ids\":[],"
+        "\"x\":-20,\"y\":30,\"w\":180,\"h\":60},"
+        "{\"id\":\"excerpt\",\"type\":\"reference\",\"target\":\"private-note\",\"ids\":[\"private-stroke\"],"
+        "\"x\":-20,\"y\":110,\"w\":180,\"h\":60}]}");
+    NSMutableArray *objects = [note objectForKey:@"objects"];
+    NSMutableDictionary *excerpt = [objects lastObject];
+    // Copy and Assistant use this same PNG. A change of source or any cached
+    // content, including a real thumbnail, must leave every pixel identical.
+    NSData *before = exportNote(note,@"png");
+    [excerpt setObject:@"private-replacement" forKey:@"target"];
+    [excerpt setObject:[NSArray arrayWithObjects:@"private-a",@"private-b",nil] forKey:@"ids"];
+    [excerpt setObject:@"private-title" forKey:@"text"];
+    [excerpt setObject:@"#ff0000" forKey:@"color"];
+    [excerpt setObject:png forKey:@"png"];
+    CHECK([before isEqual:exportNote(note,@"png")]);
+    cairo_surface_t *image = picture(note);
+    CHECK(cairo_image_surface_get_width(image)==180+2*LMSpace3);
+    CHECK(cairo_image_surface_get_height(image)==140+2*LMSpace3);
+    CHECK(pixel(image,LMSpace3+90,LMSpace3+70)==LMPaletteLightCanvas);
+    int different = 0;
+    for (int y=LMSpace3; y<LMSpace3+60; ++y)
+        for (int x=LMSpace3; x<LMSpace3+180; ++x)
+            if (pixel(image,x,y)!=pixel(image,x,y+80)) ++different;
+    CHECK(different>50);
+    cairo_surface_destroy(image);
+    CHECK([utf8(exportNote(note,@"md")) isEqual:@"Linked note\n\nLive excerpt\n\n"]);
+    NSDictionary *expected = sample(@"{\"objects\":["
+        "{\"type\":\"text\",\"text\":\"Linked note\",\"id\":\"page\",\"x\":-20,\"y\":30,\"w\":180,\"h\":60},"
+        "{\"type\":\"text\",\"text\":\"Live excerpt\",\"id\":\"excerpt\",\"x\":-20,\"y\":110,\"w\":180,\"h\":60}]}");
+    CHECK([[NSJSONSerialization JSONObjectWithData:exportNote(note,@"json") options:0 error:NULL] isEqual:expected]);
+    NSString *svg = utf8(exportNote(note,@"svg"));
+    CHECK([svg containsString:@"<path"] && ![svg containsString:@"<image"] && ![svg containsString:@"private-"]);
+    NSData *pdf = exportNote(note,@"pdf");
+    CHECK([pdf length]>500 && !memcmp([pdf bytes],"%PDF-",5));
+    CHECK([[excerpt objectForKey:@"text"] isEqual:@"private-title"] && [[excerpt objectForKey:@"png"] isEqual:png]);
+
+    [objects addObject:sample(@"{\"type\":\"rect\",\"w\":10,\"h\":10}")];
+    NSString *md = utf8(exportNote(note,@"md"));
+    CHECK([md hasPrefix:@"Linked note\n\nLive excerpt\n\n"]);
+    CHECK([md containsString:[exportNote(note,@"png") base64EncodedStringWithOptions:0]]);
+    for (NSDictionary *invalid in sample(@"[{\"ids\":null},{\"ids\":\"private\"},{\"ids\":[{}]},"
+        "{\"target\":[]},{\"id\":null},{\"x\":1e25},{\"y\":true},{\"w\":0},{\"h\":-1}]")) {
+        NSMutableDictionary *broken = [NSMutableDictionary dictionaryWithDictionary:excerpt];
+        [broken addEntriesFromDictionary:invalid];
+        NSDictionary *bad = [NSDictionary dictionaryWithObject:[NSArray arrayWithObject:broken] forKey:@"objects"];
+        CHECK(!LNExport(bad,@"png",NULL) && !LNExport(bad,@"json",NULL));
+    }
+}
+
 int main(void) {
     NSAutoreleasePool *pool = [NSAutoreleasePool new];
     NSDictionary *arrow = sample(@"{\"objects\":[{\"type\":\"arrow\",\"x\":-5000,\"y\":-9000,"
@@ -72,6 +123,7 @@ int main(void) {
         "\"marker\":true,\"color\":\"#0066cc\"}]}");
     NSMutableDictionary *photo = [[note objectForKey:@"objects"] objectAtIndex:0];
     [photo setObject:[exportNote(arrow, @"png") base64EncodedStringWithOptions:0] forKey:@"png"];
+    testReferences([photo objectForKey:@"png"]);
     NSDictionary *roundTrip = [NSJSONSerialization JSONObjectWithData:exportNote(note, @"json")
                                                            options:0 error:NULL];
     CHECK([roundTrip isEqual:note]);

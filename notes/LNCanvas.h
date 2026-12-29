@@ -38,6 +38,8 @@ static inline NSArray *LNInkLayers(NSDictionary *stroke, CGFloat width) {
 @protocol LNCanvasDelegate <NSObject>
 - (void)canvas:(LNCanvas *)canvas replaceObjects:(NSArray *)objects;
 @optional
+- (NSDictionary *)previewForCard:(NSDictionary *)card;
+- (void)openCanvasItem:(NSDictionary *)item label:(NSString *)label;
 - (BOOL)captureDrops:(NSArray *)requests;
 - (NSMenu *)selectionMenu;
 - (void)canvasSelectionChanged:(LNCanvas *)canvas;
@@ -56,6 +58,8 @@ static inline NSArray *LNInkLayers(NSDictionary *stroke, CGFloat width) {
     CGFloat savedZoom;
     BOOL savedFitting, reviewingBounds, newDraft;
     BOOL fitting, fingerDrawing, penNear, penDown, penSelect, penErase, fingerGesture;
+    BOOL drawingExcerpt, possibleTap;
+    NSPoint touchStart;
     NSMutableDictionary *touches;
     NSCache *paths, *images;
     NSImage *overview;

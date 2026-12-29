@@ -169,7 +169,7 @@ NSDictionary *LNRead(NSArray *library, NSDictionary *request) {
             NSMutableArray *content = [NSMutableArray array];
             for (NSDictionary *o in items(n)) {
                 NSMutableDictionary *obj = [NSMutableDictionary dictionaryWithDictionary:o];
-                [obj removeObjectsForKeys:[NSArray arrayWithObjects:@"points",@"png",@"sourceInk",@"sourceFrame",nil]];
+                [obj removeObjectsForKeys:[NSArray arrayWithObjects:@"points",@"png",@"sourceInk",@"sourceFrame",@"target",@"ids",nil]];
                 [content addObject:obj];
             }
             [row setObject:content forKey:@"objects"];

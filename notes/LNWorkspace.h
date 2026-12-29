@@ -13,7 +13,7 @@ static NSString *const smoothingNames[] = {@"Raw",@"Balanced",@"Steady"};
 static NSString *const optionNames[] = {@"Draw and Hold",@"Scratch to Erase",@"Circle to Select",@"Snap to Objects"};
 static NSString *const optionIDs[] = {@"hold",@"scratch",@"circle",@"snap"};
 
-@class LMPaneDivider, LNRows, LNNotice, LNInkChooser, LMBarButton, LMBarField, LMFloatingBar;
+@class LMPaneDivider, LNRows, LNNotice, LNInkChooser, LMBarButton, LMBarField, LMFloatingBar, LNCollections;
 
 @interface LNWorkspace : NSView <NSTextFieldDelegate> {
     id delegate; // non-owning, receives workspaceAction:value:
@@ -22,6 +22,9 @@ static NSString *const optionIDs[] = {@"hold",@"scratch",@"circle",@"snap"};
     NSTextField *libraryHeading, *listHeading;
     LMBarField *search, *titleField, *collection;
     LMBarButton *browse, *create, *back, *focus, *details, *paper, *share, *file, *add;
+    LMBarButton *connections, *returnLink, *searchOptions;
+    LNCollections *library;
+    BOOL canReturn;
     LMFloatingBar *palette;
     NSArray *tools;
     LMBarButton *more, *color, *undo, *redo, *selection, *inkInvoker;
@@ -54,6 +57,9 @@ static NSString *const optionIDs[] = {@"hold",@"scratch",@"circle",@"snap"};
 - (void)showProposal:(NSString *)message draftTitle:(NSString *)title;
 - (void)showMessage:(NSString *)message;
 - (void)focusSearch;
+- (BOOL)canSaveSearch;
+- (void)saveSearch;
+- (void)setReturnTitle:(NSString *)title;
 - (void)showInbox;
 - (void)toggleFocus;
 - (void)toggleSidebar;

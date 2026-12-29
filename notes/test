@@ -25,11 +25,19 @@ podman run --rm --init --network none --userns=keep-id:uid=1000,gid=1000 --user 
         compile recognition "${model[@]}" notes/LNRecognition.m
         compile capture "${model[@]}" notes/LNCapture.m
         compile export notes/LNExport.m
-        compile canvas "${model[@]}" notes/LN{Canvas,Export}.m
+        compile canvas "${model[@]}" notes/LN{Canvas,Export,Knowledge,Collections}.m
+        compile connections notes/LNConnections.m
+        compile knowledge "${model[@]}" notes/LN{Knowledge,Collections}.m
+        compile collections "${model[@]}" notes/LNCollections.m
+        compile references "${model[@]}" notes/LNReferences.m
         for unit in arrange gestures stencils; do
             compile "$unit"
             "/tmp/$unit"
         done
+        /tmp/knowledge
+        /tmp/collections
+        /tmp/references
+        xvfb-run -a /tmp/connections -GSTheme /work/build/Lumen.theme -GSSuppressAppIcon YES
         /tmp/library
         /tmp/diagram
         /tmp/capture

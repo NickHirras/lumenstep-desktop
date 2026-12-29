@@ -15,14 +15,19 @@
 @interface Sink : NSObject <LNCanvasDelegate> {
 @public
     NSArray *items;
-    NSUInteger changes;
+    NSUInteger changes, follows;
+    NSString *followed;
 }
 @end
 @implementation Sink
 - (void)canvas:(LNCanvas *)canvas replaceObjects:(NSArray *)objects {
     [items release]; items = [objects copy]; changes++;
 }
-- (void)dealloc { [items release]; [super dealloc]; }
+- (void)openCanvasItem:(NSDictionary *)item label:(NSString *)label {
+    follows++;
+    [followed release]; followed=[(label ?: LNKey(item)) copy];
+}
+- (void)dealloc { [followed release]; [items release]; [super dealloc]; }
 @end
 
 static void pen(LNCanvas *v, NSString *phase, CGFloat x, CGFloat y, CGFloat pressure) {
@@ -309,6 +314,36 @@ int main(void) {
     [[[v subviews] lastObject] setString:@""]; [v finishEditing];
     assert([sink->items count]==1 && ![[sink->items firstObject] objectForKey:@"text"]);
     assert(NSEqualRects(box,LNFrame([sink->items firstObject])));
+    // Pen contact on a link still writes. A finger tap opens it, and
+    // a drag, pinch or nearby pen cancels a potential follow.
+    [v setFingerDrawing:NO]; [v resetViewport];
+    NSMutableDictionary *card=[NSMutableDictionary dictionaryWithObjectsAndKeys:
+        @"card",@"id",@"reference",@"type",nil];
+    LNSetFrame(card,NSMakeRect(10,10,300,150));
+    [v showObjects:[NSArray arrayWithObject:card] paper:@"plain"];
+    stroke(v,@"pen",40,40,60,70);
+    assert(!sink->follows && [sink->items count]==2);
+    NSPoint tap=NSMakePoint(220,80);
+    [v lumenTouchDown:1 point:tap time:1]; [v lumenTouchUp:1 point:tap time:2];
+    assert(!sink->follows);
+    pen(v,@"leave",40,40,0);
+    [v lumenTouchDown:1 point:tap time:1];
+    [v lumenTouchMoved:1 point:NSMakePoint(240,80) time:2];
+    [v lumenTouchUp:1 point:tap time:3];
+    [v lumenTouchDown:1 point:tap time:1]; [v lumenTouchDown:2 point:NSMakePoint(80,40) time:2];
+    [v lumenTouchUp:2 point:NSMakePoint(80,40) time:3]; [v lumenTouchUp:1 point:tap time:4];
+    assert(!sink->follows);
+    [v lumenTouchDown:1 point:tap time:1]; [v lumenTouchUp:1 point:tap time:2];
+    assert(sink->follows==1 && [sink->followed isEqual:@"card"]);
+    assert([v lumenAccessibilityActivateAtIndex:0] && sink->follows==2);
+    [v resetViewport];
+    NSMutableDictionary *links=[NSMutableDictionary dictionaryWithObjectsAndKeys:
+        @"text-item",@"id",@"text",@"type",@"[[One]]\n[[Two]]",@"text",nil];
+    LNSetFrame(links,NSMakeRect(10,10,260,80));
+    [v showObjects:[NSArray arrayWithObject:links] paper:@"plain"];
+    tap=NSMakePoint(30,41);
+    [v lumenTouchDown:1 point:tap time:1]; [v lumenTouchUp:1 point:tap time:2];
+    assert(sink->follows==3 && [sink->followed isEqual:@"[[Two]]"]);
     if (getenv("LUMEN_NOTES_PROFILE")) profile(v);
     [v setDelegate:nil]; [sink release]; [v release]; [window close];
     puts("Notes ink, palm suppression, lasso, connectors, text, checks, copy, pinch and cancellation passed");

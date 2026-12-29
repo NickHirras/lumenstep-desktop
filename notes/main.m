@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "LNWorkspace.h"
+#import "LNConnections.h"
+#import "LNReferences.h"
+#import "LNKnowledge.h"
+#import "../kit/LumenChoice.h"
 #import "LNCanvas.h"
 #import "LNControl.h"
 #import "LNLibrary.h"
@@ -54,6 +58,11 @@ static BOOL drawingOption(NSString *action) {
     NSArray *library, *proposal;
     NSString *current, *proposalRevision, *draftTitle;
     LNWriter *writer;
+    NSMutableArray *waypoints;
+    NSMutableDictionary *previews;
+    LNConnectionsView *connections;
+    LMFormSheet *destinationSheet;
+    NSArray *excerptIDs;
     NSMutableArray *past, *future;
     NSMutableDictionary *viewports;
     BOOL finger, saveFailed, draftInbox, recognizing;
@@ -63,6 +72,7 @@ static BOOL drawingOption(NSString *action) {
 }
 - (NSDictionary *)handleRequest:(NSDictionary *)request;
 - (BOOL)installCaptures:(NSArray *)requests;
+- (void)updateReturn;
 - (void)workspaceAction:(NSString *)action value:(NSString *)value;
 @end
 
@@ -84,6 +94,7 @@ static BOOL drawingOption(NSString *action) {
 }
 - (void)refresh {
     [workspace updateNotes:LNVisible(library) current:current];
+    if ([waypoints count]) [self updateReturn];
     [workspace setCanUndo:[past count]>0 redo:[future count]>0];
     [workspace setHasSelection:[[canvas selectedIDs] count]>0];
 }
@@ -91,6 +102,7 @@ static BOOL drawingOption(NSString *action) {
     NSString *copy = [key copy];
     BOOL changed = ![current isEqual:copy];
     if (changed && current) [viewports setObject:[canvas viewport] forKey:current];
+    if (changed) [previews removeAllObjects];
     [current release]; current=copy;
     if (changed) {
         [[NSUserDefaults standardUserDefaults] setObject:current forKey:@"CurrentNote"];
@@ -112,6 +124,18 @@ static BOOL drawingOption(NSString *action) {
 }
 - (NSArray *)state { return [NSArray arrayWithObjects:library,current,nil]; }
 - (void)install:(NSArray *)next select:(NSString *)key {
+    next=LNBindLinks(next,library);
+    // A pen lift on this page seldom changes a source. Keep its measured
+    // preview until the source snapshot changes or we leave this page.
+    if ([previews count] && [key isEqual:current]) {
+        for (NSString *source in [previews allKeys]) {
+            if (LNFind(library,source)!=LNFind(next,source)) {
+                [previews removeAllObjects];
+                [canvas setNeedsDisplay:YES];
+                break;
+            }
+        }
+    }
     BOOL invalid = proposal && ![proposalRevision isEqual:[LNFind(next,current) objectForKey:@"revision"]];
     if (invalid || ![key isEqual:current]) [self clearProposal];
     [next retain]; [library release]; library=next;
@@ -127,6 +151,7 @@ static BOOL drawingOption(NSString *action) {
     [self install:next select:key];
 }
 - (void)restoreFrom:(NSMutableArray *)from to:(NSMutableArray *)to {
+    if (connections || [LMReview activeIn:window]) return;
     [canvas finishEditing];
     if (![from count]) return;
     [to addObject:[self state]];
@@ -139,6 +164,183 @@ static BOOL drawingOption(NSString *action) {
 - (void)canvasSelectionChanged:(LNCanvas *)view { [workspace setHasSelection:[[view selectedIDs] count]>0]; }
 - (void)canvas:(LNCanvas *)view replaceObjects:(NSArray *)objects {
     [self edit:LNEdit(library,current,objects) select:current];
+}
+// Navigation is independent of undo. Each waypoint also remembers the selection
+// so returning from a diagram detail restores the original working context.
+- (void)rememberPage {
+    if (!waypoints) waypoints=[NSMutableArray new];
+    [waypoints addObject:[NSDictionary dictionaryWithObjectsAndKeys:current,@"id",[canvas tool],@"tool",
+        [canvas selectedIDs],@"ids",nil]];
+    if ([waypoints count]>50) [waypoints removeObjectAtIndex:0];
+}
+- (void)updateReturn {
+    NSDictionary *previous=nil;
+    while ([waypoints count]) {
+        previous=LNFind(library,keyOf([waypoints lastObject]));
+        if (previous && ![previous objectForKey:@"trash"] && ![current isEqual:keyOf(previous)]) break;
+        previous=nil;
+        [waypoints removeLastObject];
+    }
+    [workspace setReturnTitle:[previous objectForKey:@"title"]];
+}
+- (void)visit:(NSDictionary *)entry returning:(BOOL)returning {
+    NSString *key=keyOf(entry);
+    NSDictionary *target=LNFind(library,key);
+    if (!target || [target objectForKey:@"trash"]) {
+        [self message:@"That note is unavailable. Check Trash or choose another link."];
+        return;
+    }
+    if (!returning && ![key isEqual:current]) [self rememberPage];
+    [self open:key];
+    [workspace showDetail];
+    NSArray *ids=[entry objectForKey:@"ids"];
+    NSString *tool=returning ? [entry objectForKey:@"tool"] : ([ids count] ? @"select" : nil);
+    if (tool) { [canvas setTool:tool]; [workspace setTool:tool]; }
+    if ([ids count]) {
+        [canvas selectIDs:ids];
+        if (!returning && [[canvas selectedIDs] count]) [canvas zoomToSelection:nil];
+        else if (![[canvas selectedIDs] count]) [self message:@"The original selection was removed."];
+    }
+    [window makeFirstResponder:canvas];
+}
+- (void)returnToNote {
+    NSDictionary *entry=[[[waypoints lastObject] retain] autorelease];
+    if (!entry) { [workspace goBack]; return; }
+    [waypoints removeLastObject];
+    [self visit:entry returning:YES];
+    [self updateReturn];
+}
+- (void)followConnection:(NSDictionary *)entry {
+    entry=[[entry retain] autorelease];
+    [connections removeFromSuperview]; connections=nil;
+    [workspace setHidden:NO];
+    [window makeFirstResponder:canvas];
+    if (entry) [self visit:entry returning:NO];
+}
+- (NSDictionary *)previewForCard:(NSDictionary *)card {
+    NSString *target=[card objectForKey:@"target"];
+    if (!target) return nil;
+    if (!previews) previews=[NSMutableDictionary new];
+    NSMutableDictionary *cards=[previews objectForKey:target];
+    if (!cards) {
+        cards=[NSMutableDictionary dictionary];
+        [previews setObject:cards forKey:target];
+    }
+    id result=[cards objectForKey:keyOf(card)];
+    if (!result) {
+        result=LNReferencePreview(card,LNFind(library,target));
+        if (!result) result=[NSNull null];
+        [cards setObject:result forKey:keyOf(card)];
+    }
+    return result==[NSNull null] ? nil : result;
+}
+- (void)openCanvasItem:(NSDictionary *)item label:(NSString *)label {
+    if (proposal || connections || [LMReview activeIn:window]) return;
+    NSString *target=label ? LNWikiTarget([self note],keyOf(item),label) : [item objectForKey:@"target"];
+    if (!target) {
+        [self message:@"No unique note matches this link. Check the title or use Place Link."];
+        return;
+    }
+    [self visit:[NSDictionary dictionaryWithObjectsAndKeys:target,@"id",[item objectForKey:@"ids"],@"ids",nil] returning:NO];
+}
+- (void)filterDestinations:(NSNotification *)event {
+    NSString *term=[[destinationSheet stringForKey:@"query"]
+        stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    LMChoice *choice=(LMChoice *)[destinationSheet controlForKey:@"destination"];
+    [choice removeAllItems];
+    NSMutableArray *exact=[NSMutableArray array], *matches=[NSMutableArray array];
+    for (NSDictionary *note in LNVisible(library)) {
+        if ([current isEqual:keyOf(note)]) continue;
+        NSString *name=[note objectForKey:@"title"];
+        if ([term length] && [term caseInsensitiveCompare:name]==NSOrderedSame) [exact addObject:note];
+        else if (![term length] || [name rangeOfString:term options:NSCaseInsensitiveSearch].length ||
+            [[[note objectForKey:@"collections"] componentsJoinedByString:@", "]
+                rangeOfString:term options:NSCaseInsensitiveSearch].length) [matches addObject:note];
+    }
+    // Populate a short menu, even for a library with thousands of pages.
+    // Exact titles stay reachable when a substring matches many notes.
+    const NSUInteger limit=50;
+    for (NSDictionary *note in [exact arrayByAddingObjectsFromArray:matches]) {
+        if ([choice numberOfItems]>=limit && [choice numberOfItems]>=[exact count]) break;
+        NSString *name=[note objectForKey:@"title"];
+        NSString *folder=[[note objectForKey:@"collections"] componentsJoinedByString:@", "];
+        if ([folder length]) name=[NSString stringWithFormat:@"%@ · %@",name,folder];
+        NSString *title=name;
+        for (NSInteger i=2; [choice itemWithTitle:title]; i++)
+            title=[NSString stringWithFormat:@"%@ (%@)",name,LMFormatInteger(i)];
+        [choice addItemWithTitle:title];
+        [[choice lastItem] setRepresentedObject:keyOf(note)];
+    }
+    [destinationSheet setHelp:([choice numberOfItems]<[exact count]+[matches count]
+        ? @"Type more of the title to narrow the list." : nil) forKey:@"destination"];
+    if ([excerptIDs count] || [term length]) {
+        NSString *title=[term length] ? term : @"Dashboard";
+        NSString *label=[NSString stringWithFormat:@"New note “%@”",title];
+        while ([choice itemWithTitle:label]) label=[label stringByAppendingString:@"…"];
+        [choice addItemWithTitle:label];
+    } else if (![choice numberOfItems]) [choice addItemWithTitle:@"Type a new note title"];
+    [choice selectItemAtIndex:0];
+}
+- (void)choseDestination:(LMFormSheet *)sheet {
+    [[NSNotificationCenter defaultCenter] removeObserver:self name:NSControlTextDidChangeNotification
+        object:[sheet fieldForKey:@"query"]];
+    destinationSheet=nil;
+    NSArray *ids=[excerptIDs autorelease]; excerptIDs=nil;
+    if (![sheet confirmed]) return;
+    LMChoice *choice=(LMChoice *)[sheet controlForKey:@"destination"];
+    NSString *key=[[choice selectedItem] representedObject];
+    NSArray *next=library;
+    NSDictionary *other=LNFind(library,key);
+    if (!key) {
+        NSString *title=[[sheet stringForKey:@"query"]
+            stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (![title length] && ![ids count]) { [self message:@"Enter a title to create a linked note."]; return; }
+        other=LNBlank([title length] ? title : @"Dashboard", [NSArray array]);
+        next=[library arrayByAddingObject:other];
+    }
+    NSDictionary *destination=[ids count] ? other : [self note];
+    NSDictionary *source=[ids count] ? [self note] : other;
+    NSDictionary *card=LNReferenceCard(source,ids,destination);
+    if (!card) { [self message:@"Select original objects to place a live excerpt."]; return; }
+    if ([ids count]) [self rememberPage];
+    [self edit:LNEdit(next,keyOf(destination),[contents(destination) arrayByAddingObject:card]) select:keyOf(destination)];
+    [workspace showDetail];
+    [canvas setTool:@"select"]; [workspace setTool:@"select"];
+    [canvas selectIDs:[NSArray arrayWithObject:keyOf(card)]];
+    // Leave Fit active so a portrait dashboard reflows on the next turn.
+    [canvas zoomToFit:nil];
+    [window makeFirstResponder:canvas];
+}
+- (void)chooseDestination:(BOOL)excerpt {
+    if (proposal || [LMReview activeIn:window]) return;
+    NSArray *ids=excerpt ? [canvas selectedIDs] : [NSArray array];
+    if (excerpt) {
+        NSSet *selected=[NSSet setWithArray:ids];
+        for (NSDictionary *item in contents([self note]))
+            if ([selected containsObject:keyOf(item)] && [[item objectForKey:@"type"] isEqual:@"reference"]) {
+                [self message:@"Select original objects only. An excerpt can’t contain another link card."];
+                return;
+            }
+    }
+    if (excerpt && ![ids count]) { [self message:@"Select part of this note first."]; return; }
+    excerptIDs=[ids copy];
+    destinationSheet=[LMFormSheet presentFormIn:window header:LMHeaderClass()?LMSizeHeader:0
+        title:excerpt ? @"Place Live Excerpt" : @"Place Link"
+        explanation:excerpt ? @"Choose where to show this selection. Changes to the original appear there automatically."
+                            : @"Choose a note to open from this page, or type a new title."
+        confirm:@"Place" target:self action:@selector(choseDestination:)];
+    NSTextField *field=[destinationSheet addField:@"query" label:@"Find or create a note" required:NO value:@""
+        help:nil remedy:@"Check the note title."];
+    LMChoice *choice=[[[LMChoice alloc] initWithFrame:NSZeroRect pullsDown:NO] autorelease];
+    [destinationSheet addControl:@"destination" label:excerpt ? @"Place in" : @"Link to" control:choice help:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(filterDestinations:)
+        name:NSControlTextDidChangeNotification object:field];
+    [self filterDestinations:nil];
+    [destinationSheet focusFieldForKey:@"query" selectingRange:NSMakeRange(0,0)];
+}
+- (void)placeLink:(id)sender {
+    if (connections) [self followConnection:nil];
+    [self chooseDestination:NO];
 }
 - (void)accept {
     [canvas finishEditing];
@@ -254,7 +456,7 @@ static BOOL drawingOption(NSString *action) {
 }
 - (void)recognitionFinished:(NSDictionary *)result {
     recognizing=NO;
-    if ([[result objectForKey:@"cancelled"] boolValue] || ![self currentReading:result] || [LMReview activeIn:window]) return;
+    if (connections || [[result objectForKey:@"cancelled"] boolValue] || ![self currentReading:result] || [LMReview activeIn:window]) return;
     reading=[result copy];
     LMFormSheet *sheet=[LMFormSheet presentFormIn:window header:LMHeaderClass()?LMSizeHeader:0 title:@"Make Handwriting Searchable"
         explanation:[result objectForKey:@"error"] ?: @"Check the words read on this device. Only you can search them. Your ink stays as drawn."
@@ -265,10 +467,10 @@ static BOOL drawingOption(NSString *action) {
         remedy:[NSString stringWithFormat:@"Use up to %@ characters.",LMFormatInteger(LNInkTextLimit)]];
 }
 - (void)workspaceAction:(NSString *)action value:(NSString *)value {
-    if ([LMReview activeIn:window]) return;
+    if (connections || [LMReview activeIn:window]) return;
     // Finishing the field editor can itself commit a revision.
     NSString *arg = [[value copy] autorelease];
-    if ([action isEqual:@"open"]) { if (draftTitle) [self clearProposal]; [self open:arg]; return; }
+    if ([action isEqual:@"open"]) { [waypoints removeAllObjects]; [self updateReturn]; if (draftTitle) [self clearProposal]; [self open:arg]; return; }
     if (draftTitle && ![action isEqual:@"accept"] && ![action isEqual:@"dismiss"] &&
         ![action isEqual:@"new"]) {
         [self message:@"Finish reviewing this draft before editing a note."];
@@ -276,7 +478,21 @@ static BOOL drawingOption(NSString *action) {
     }
     [canvas finishEditing];
     if (!saveFailed) [self message:nil];
+    if ([action isEqual:@"connections"] || [action isEqual:@"returnLink"] ||
+        [action isEqual:@"placeLink"] || [action isEqual:@"excerpt"]) {
+        if (proposal) { [self message:@"Finish reviewing this proposal first."]; return; }
+        if ([action isEqual:@"returnLink"]) [self returnToNote];
+        else if ([action isEqual:@"placeLink"]) [self placeLink:nil];
+        else if ([action isEqual:@"excerpt"]) [self chooseDestination:YES];
+        else {
+            [workspace setHidden:YES];
+            connections=[LNConnectionsView showIn:[window contentView] title:[[self note] objectForKey:@"title"]
+                connections:LNConnections(library,current) owner:self];
+        }
+        return;
+    }
     if ([action isEqual:@"new"]) {
+        [waypoints removeAllObjects]; [self updateReturn];
         NSDictionary *blank = LNBlank(@"Untitled", [arg length] ? [NSArray arrayWithObject:arg] : [NSArray array]);
         [self edit:[[NSArray arrayWithObject:blank] arrayByAddingObjectsFromArray:library] select:keyOf(blank)];
         [workspace showDetail]; [window makeFirstResponder:canvas];
@@ -366,12 +582,18 @@ static BOOL drawingOption(NSString *action) {
 }
 - (void)command:(NSMenuItem *)sender {
     NSString *action=[sender representedObject];
+    if (connections) {
+        if ([action isEqual:@"connections"] || [action isEqual:@"back"]) [self followConnection:nil];
+        return;
+    }
+    if ([LMReview activeIn:window]) return;
     [canvas finishEditing];
     if ([action isEqual:@"focus"]) [workspace toggleFocus];
     else if ([action isEqual:@"sidebar"]) [workspace toggleSidebar];
     else if ([action isEqual:@"resetSidebar"]) [workspace resetSidebar];
     else if ([action isEqual:@"search"]) [workspace focusSearch];
-    else if ([action isEqual:@"back"]) [workspace goBack];
+    else if ([action isEqual:@"saveSearch"]) [workspace saveSearch];
+    else if ([action isEqual:@"back"]) [self workspaceAction:@"returnLink" value:nil];
     else if ([action isEqual:@"refine"]) [canvas refineSelection:nil];
     else if ([action isEqual:@"restoreInk"]) [canvas restoreInk:nil];
     else if ([action isEqual:@"zoomSelection"]) [canvas zoomToSelection:nil];
@@ -403,7 +625,11 @@ static BOOL drawingOption(NSString *action) {
 }
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
     NSString *action=[item representedObject];
+    if (connections) return [action isEqual:@"connections"] || [action isEqual:@"back"];
     if ([LMReview activeIn:window]) return NO;
+    if ([action isEqual:@"saveSearch"]) return [workspace canSaveSearch];
+    if ([action isEqual:@"excerpt"]) return !proposal && [[canvas selectedIDs] count]>0;
+    if ([action isEqual:@"placeLink"] || [action isEqual:@"connections"]) return !proposal;
     if (draftTitle && ([action isEqual:@"captureDetails"] || [action isEqual:@"trash"] ||
         [action hasPrefix:@"export."] || [action isEqual:@"source"])) return NO;
     if ([action isEqual:@"captureDetails"]) return [[self note] objectForKey:@"capture"]!=nil;
@@ -460,6 +686,7 @@ static BOOL drawingOption(NSString *action) {
 }
 - (NSMenu *)selectionMenu {
     NSMenu *menu=[[[NSMenu alloc] initWithTitle:@"Selection"] autorelease];
+    [self add:menu title:@"Place Live Excerpt…" key:@"" action:@"excerpt"];
     [self add:menu title:@"Keep Selection as Linked Note" key:@"" action:@"keep"];
     [self add:menu title:@"Zoom to Selection" key:@"" action:@"zoomSelection"];
     [self arrangementCommands:LMSubmenu(menu,@"Arrange")];
@@ -477,6 +704,8 @@ static BOOL drawingOption(NSString *action) {
     NSMenu *note=LMUtilityMenu(@"Notes",@"Note",YES);
     NSMenu *tools=LMSubmenu([NSApp mainMenu],@"Tools"), *view=LMSubmenu([NSApp mainMenu],@"View");
     [self add:note title:@"New Note" key:@"n" action:@"new"];
+    [self add:note title:@"Place Link…" key:@"l" action:@"placeLink"];
+    [self add:note title:@"Place Live Excerpt…" key:@"e" action:@"excerpt"];
     [self add:note title:@"Keep Selection as Linked Note" key:@"k" action:@"keep"];
     [self add:note title:@"Show Original" key:@"" action:@"source"];
     [self add:note title:@"Quick Note" key:@"" action:@"quick"];
@@ -494,6 +723,8 @@ static BOOL drawingOption(NSString *action) {
     [self add:note title:@"Retry Save" key:@"" action:@"retry"];
     [self add:note title:@"Move to Trash" key:@"" action:@"trash"];
     [self add:note title:@"Restore from Trash" key:@"" action:@"restore"];
+    [self add:view title:@"Connections" key:@"g" action:@"connections"];
+    [self add:view title:@"Save Search" key:@"" action:@"saveSearch"];
     [self add:view title:@"Find Notes…" key:@"f" action:@"search"];
     [self add:view title:@"Toggle Sidebar" key:@"b" action:@"sidebar"];
     [self add:view title:@"Reset Sidebar" key:@"" action:@"resetSidebar"];
@@ -535,6 +766,7 @@ static BOOL drawingOption(NSString *action) {
     if (LNLocked() || !writer) return LNError(@"Notes is unavailable.");
     if (isRead(action)) return LNRead(library,request);
     BOOL draft=isDraft(request), show=[action isEqual:@"show"], capture=[action isEqual:@"capture"];
+    if (!show && connections) return LNError(@"Close Connections in Notes first.");
     if (!show && [LMReview activeIn:window]) return LNError(@"Finish the open sheet in Notes first.");
     if (!draft && !show && !capture && ![action isEqual:@"open"] && ![action isEqual:@"propose"] && ![action isEqual:@"diagram"])
         return LNError(@"Unknown Notes command.");
@@ -630,7 +862,7 @@ static BOOL drawingOption(NSString *action) {
     [window makeKeyAndOrderFront:nil]; [window makeFirstResponder:canvas];
     [NSApp activateIgnoringOtherApps:YES];
 }
-- (void)load { library=[LNLoad(LNPath()) retain]; }
+- (void)load { NSArray *notes=LNLoad(LNPath()); library=notes ? [LNBindLinks(notes,nil) retain] : nil; }
 - (BOOL)canLeave {
     [window makeFirstResponder:canvas]; [canvas finishEditing];
     if (writer && ![writer flush]) {
@@ -640,7 +872,10 @@ static BOOL drawingOption(NSString *action) {
     [[NSUserDefaults standardUserDefaults] setObject:[window utilityGeometry] forKey:@"Window"];
     return YES;
 }
-- (BOOL)windowShouldClose:(id)sender { return ![LMReview cancelActiveIn:window] && [self canLeave]; }
+- (BOOL)windowShouldClose:(id)sender {
+    if (connections) { [self followConnection:nil]; return NO; }
+    return ![LMReview cancelActiveIn:window] && [self canLeave];
+}
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)app {
     return [self canLeave] ? NSTerminateNow : NSTerminateCancel;
 }
