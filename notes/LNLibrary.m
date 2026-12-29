@@ -84,6 +84,17 @@ NSArray *LNEdit(NSArray *library, NSString *key, NSArray *objects) {
     NSDictionary *note = LNFind(library,key);
     NSString *root = [note objectForKey:@"source"] ?: key;
     if (!note || [items(note) isEqual:objects]) return library;
+    // Underlays always paint first. Even Send to Back, a lasso or a linked
+    // selection cannot replace a source page or bury ink underneath it.
+    if ([note objectForKey:@"document"]) {
+        NSMutableArray *ordered=[NSMutableArray array];
+        for (NSDictionary *o in items(note))
+            if ([[o objectForKey:@"locked"] boolValue]) [ordered addObject:o];
+        for (NSDictionary *o in objects)
+            if (![[o objectForKey:@"locked"] boolValue]) [ordered addObject:o];
+        if ([items(note) isEqual:ordered]) return library;
+        objects=ordered;
+    }
     BOOL linked = NO;
     for (NSDictionary *n in library) if ([[n objectForKey:@"source"] isEqual:root]) {
         linked = YES; break;
@@ -169,7 +180,7 @@ NSDictionary *LNRead(NSArray *library, NSDictionary *request) {
             NSMutableArray *content = [NSMutableArray array];
             for (NSDictionary *o in items(n)) {
                 NSMutableDictionary *obj = [NSMutableDictionary dictionaryWithDictionary:o];
-                [obj removeObjectsForKeys:[NSArray arrayWithObjects:@"points",@"png",@"sourceInk",@"sourceFrame",@"target",@"ids",nil]];
+                [obj removeObjectsForKeys:[NSArray arrayWithObjects:@"points",@"png",@"sourceInk",@"sourceFrame",@"target",@"ids",@"crop",nil]];
                 [content addObject:obj];
             }
             [row setObject:content forKey:@"objects"];

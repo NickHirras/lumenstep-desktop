@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Compile with LNExport.m, gnustep-config --gui-libs and pkg-config --cflags --libs cairo.
+// Compile with LNExport.m, gnustep-config --gui-libs and pkg-config --cflags --libs cairo poppler-glib.
 // No graphics session, network, or external test files.
 #import "LNExport.h"
-#import "LNGeometry.h"
+#import "LNPages.h"
 #include <cairo.h>
+#include <poppler.h>
 
 #define CHECK(...) do { if (!(__VA_ARGS__)) { \
     fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #__VA_ARGS__); exit(1); } } while (0)
@@ -46,6 +47,181 @@ static unsigned pixel(cairo_surface_t *image, int x, int y) {
     CHECK(x < cairo_image_surface_get_width(image) && y < cairo_image_surface_get_height(image));
     unsigned char *row = cairo_image_surface_get_data(image) + y * cairo_image_surface_get_stride(image);
     return ((uint32_t *)row)[x] & 0xffffff;
+}
+
+static PopplerDocument *openPDF(NSDictionary *note, int count) {
+    NSData *data = exportNote(note, @"pdf");
+    GBytes *bytes = g_bytes_new([data bytes], [data length]);
+    PopplerDocument *pdf = poppler_document_new_from_bytes(bytes, NULL, NULL);
+    g_bytes_unref(bytes);
+    CHECK(pdf && poppler_document_get_n_pages(pdf) == count);
+    return pdf;
+}
+
+// Read the finished file back, including its physical media box and text layer.
+static cairo_surface_t *sheet(PopplerDocument *pdf, int number, NSString **text) {
+    PopplerPage *page = poppler_document_get_page(pdf, number-1);
+    CHECK(page);
+    double w, h;
+    poppler_page_get_size(page, &w, &h);
+    CHECK(w == NSWidth(LNPageRect(number)) && h == NSHeight(LNPageRect(number)));
+    if (text) {
+        char *s = poppler_page_get_text(page);
+        *text = [NSString stringWithUTF8String:s ?: ""];
+        g_free(s);
+    }
+    cairo_surface_t *image = cairo_image_surface_create(CAIRO_FORMAT_RGB24, w, h);
+    cairo_t *cr = cairo_create(image);
+    poppler_page_render(page, cr);
+    CHECK(!cairo_status(cr));
+    cairo_destroy(cr);
+    cairo_surface_flush(image);
+    g_object_unref(page);
+    return image;
+}
+
+static void testNotebook(NSString *png) {
+    NSMutableDictionary *note = sample(@"{\"paper\":\"notebook:document\",\"pages\":4,"
+        "\"capture\":{\"uri\":\"private-path\"},\"bookmarks\":[\"private-tag\"],\"objects\":["
+        "{\"type\":\"text\",\"locked\":true,\"text\":\"Alpha\\nBeta\"},"
+        "{\"type\":\"image\",\"locked\":true,\"source\":\"private-url\"},"
+        "{\"type\":\"line\",\"width\":6,\"color\":\"#0077dd\"},"
+        "{\"type\":\"reference\",\"id\":\"ref\",\"target\":\"private-id\",\"ids\":[\"private-stroke\"],"
+        "\"text\":\"private-label\",\"x\":80,\"y\":240,\"w\":200,\"h\":60}]}");
+    NSArray *items = [note objectForKey:@"objects"];
+    LNSetFrame([items firstObject], LNPageContentRect(1));
+    NSMutableDictionary *photo = [items objectAtIndex:1];
+    NSMutableData *raw = [[[NSMutableData alloc] initWithBase64EncodedString:png options:0] autorelease];
+    [raw appendData:[@"private-trailer" dataUsingEncoding:NSUTF8StringEncoding]];
+    [photo setObject:[raw base64EncodedStringWithOptions:0] forKey:@"png"];
+    CGFloat top = NSMinY(LNPageRect(3));
+    LNSetFrame(photo, NSMakeRect(40,top+100,128,40));
+    LNSetFrame([items objectAtIndex:2], NSMakeRect(104,top+90,0,60));
+    PopplerDocument *pdf = openPDF(note, 4);
+    NSString *text;
+    cairo_surface_t *image = sheet(pdf, 1, &text);
+    CHECK([text containsString:@"Alpha"] && [text containsString:@"Beta"]);
+    CHECK([text containsString:@"Live excerpt"] && ![text containsString:@"private-"]);
+    CHECK(pixel(image,104,120) == LMPaletteLightCanvas);
+    cairo_surface_destroy(image);
+    for (int i=2; i<=4; i++) {
+        image = sheet(pdf, i, &text);
+        CHECK(![text length]);
+        CHECK(pixel(image,104,120) == (i==3 ? 0x0077dd : LMPaletteLightCanvas));
+        CHECK(pixel(image,90,120) == (i==3 ? 0xea3010 : LMPaletteLightCanvas));
+        cairo_surface_destroy(image);
+    }
+    g_object_unref(pdf);
+    NSData *json = exportNote(note, @"json");
+    CHECK(![utf8(json) containsString:@"private-"]);
+    NSDictionary *copy = [NSJSONSerialization JSONObjectWithData:json options:0 error:NULL];
+    CHECK([[copy objectForKey:@"pages"] intValue] == 4);
+    NSDictionary *saved = [[copy objectForKey:@"objects"] objectAtIndex:1];
+    CHECK([[saved objectForKey:@"locked"] boolValue]);
+    CHECK([[saved objectForKey:@"png"] isEqual:png]);
+    CHECK(![[photo objectForKey:@"png"] isEqual:png]);
+    [note setObject:[NSNumber numberWithInt:1] forKey:@"pages"];
+    g_object_unref(openPDF(note, 3)); // content beyond the explicit minimum
+    [note setObject:@"plain" forKey:@"paper"];
+    g_object_unref(openPDF(note, 1)); // freeform remains cropped
+    [note setObject:@"notebook:document" forKey:@"paper"];
+    [photo setObject:@"iVBORw0KGgo=" forKey:@"png"];
+    NSError *error = nil;
+    CHECK(!LNExport(note, @"pdf", &error) && error); // no partial PDF on a broken later sheet
+    for (NSDictionary *invalid in sample(@"[{\"paper\":[]},{\"pages\":true},{\"pages\":-1},"
+                                            "{\"pages\":1.5},{\"pages\":1000000}]")) {
+        NSMutableDictionary *bad = sample(@"{\"paper\":\"notebook:plain\",\"objects\":[]}");
+        [bad addEntriesFromDictionary:invalid];
+        CHECK(!LNExport(bad, @"pdf", NULL));
+    }
+
+    // Blank sheets keep their own stationery, including after a page break.
+    NSMutableDictionary *blank = sample(@"{\"pages\":2,\"objects\":[]}");
+    for (NSString *style in [@"plain dots grid ruled cornell engineering music storyboard" componentsSeparatedByString:@" "]) {
+        [blank setObject:[@"notebook:" stringByAppendingString:style] forKey:@"paper"];
+        pdf = openPDF(blank, 2);
+        image = sheet(pdf, 2, &text);
+        int marks = 0;
+        for (int y=0; y<LNPageHeight; y++) for (int x=0; x<LNPageWidth; x++)
+            if (pixel(image,x,y) != LMPaletteLightCanvas) marks++;
+        if ([style isEqual:@"plain"]) CHECK(!marks);
+        else CHECK(marks > 500);
+        if ([style isEqual:@"cornell"]) CHECK([text containsString:@"Summary"]);
+        cairo_surface_destroy(image);
+        g_object_unref(pdf);
+    }
+
+    // A stroke without a stored frame crosses the gutter. The ends belong
+    // on different sheets, with the intervening space excluded from both.
+    NSDictionary *crossing = sample([NSString stringWithFormat:@"{\"paper\":\"notebook:plain\",\"objects\":["
+        "{\"type\":\"ink\",\"color\":\"#000000\",\"width\":8,\"points\":[[120,%d],[120,%d]]}]}",
+        LNPageHeight-20,LNPageStride+20]);
+    pdf = openPDF(crossing, 2);
+    image = sheet(pdf, 1, NULL);
+    CHECK(pixel(image,120,LNPageHeight-1) == 0 && pixel(image,120,4) == 0xffffff);
+    cairo_surface_destroy(image);
+    image = sheet(pdf, 2, NULL);
+    CHECK(pixel(image,120,0) == 0 && pixel(image,120,30) == 0xffffff);
+    cairo_surface_destroy(image);
+    g_object_unref(pdf);
+
+    // Imported rows have their own budget. A full document can exceed the
+    // ordinary text limit before the first annotation is even added.
+    NSMutableDictionary *book = sample(@"{\"paper\":\"notebook:document\",\"objects\":[]}");
+    NSString *row = [@"line " stringByPaddingToLength:55 withString:@"x" startingAtIndex:0];
+    NSString *rows = [row stringByPaddingToLength:35*56-1
+        withString:[@"\n" stringByAppendingString:row] startingAtIndex:0];
+    for (int n=1; n<=64; n++) {
+        NSMutableDictionary *item = sample(@"{\"type\":\"text\",\"locked\":true}");
+        LNSetFrame(item, LNPageContentRect(n));
+        [item setObject:rows forKey:@"text"];
+        [[book objectForKey:@"objects"] addObject:item];
+    }
+    pdf = openPDF(book, 64);
+    image = sheet(pdf, 64, &text);
+    CHECK([[text componentsSeparatedByString:row] count] == 36);
+    cairo_surface_destroy(image);
+    g_object_unref(pdf);
+}
+
+static void testBrushes(void) {
+    NSMutableDictionary *note = sample(@"{\"paper\":\"notebook:plain\",\"objects\":["
+        "{\"type\":\"ink\",\"brush\":\"brush\",\"width\":24,\"smoothing\":0,\"color\":\"#000000\","
+        "\"x\":40,\"y\":100,\"w\":200,\"h\":0,"
+        "\"points\":[[40,100,0.5],[120,100,0.5],[160,100,1],[240,100,1]]}]}");
+    NSMutableDictionary *stroke = [[note objectForKey:@"objects"] firstObject];
+    PopplerDocument *pdf = openPDF(note, 1);
+    cairo_surface_t *image = sheet(pdf, 1, NULL);
+    CHECK(pixel(image,80,100) == 0 && pixel(image,80,106) == 0xffffff);
+    CHECK(pixel(image,200,110) == 0 && pixel(image,240,110) == 0xffffff);
+    cairo_surface_destroy(image);
+    g_object_unref(pdf);
+    CHECK([[NSJSONSerialization JSONObjectWithData:exportNote(note,@"json") options:0 error:NULL] isEqual:note]);
+    NSData *brush = exportNote(note,@"png");
+    [stroke removeObjectForKey:@"brush"];
+    CHECK(![brush isEqual:exportNote(note,@"png")]);
+
+    // Fixed nib orientation overrides device tilt without erasing it.
+    [stroke setObject:@"fountain" forKey:@"brush"];
+    [stroke setObject:sample(@"[[40,100,1,65,0],[140,100,1,65,0],[240,100,1,65,0]]") forKey:@"points"];
+    for (NSNumber *degrees in sample(@"[0,90,90.5]")) {
+        [stroke setObject:degrees forKey:@"nibAngle"];
+        pdf = openPDF(note, 1);
+        image = sheet(pdf, 1, NULL);
+        CHECK(pixel(image,140,100) == 0);
+        CHECK(pixel(image,140,108) == ([degrees intValue] ? 0 : 0xffffff));
+        cairo_surface_destroy(image);
+        g_object_unref(pdf);
+        CHECK([[NSJSONSerialization JSONObjectWithData:exportNote(note,@"json") options:0 error:NULL] isEqual:note]);
+        CHECK(![utf8(exportNote(note,@"svg")) containsString:@"<image"]);
+    }
+    for (id invalid in sample(@"[-1,180,true,null,\"90\",{}]")) {
+        [stroke setObject:invalid forKey:@"nibAngle"];
+        CHECK(!LNExport(note,@"png",NULL) && !LNExport(note,@"json",NULL));
+    }
+    [stroke setObject:[NSNumber numberWithInt:30] forKey:@"nibAngle"];
+    [stroke setObject:@"pencil" forKey:@"brush"];
+    CHECK(!LNExport(note,@"pdf",NULL));
 }
 
 static void testReferences(NSString *png) {
@@ -124,6 +300,8 @@ int main(void) {
     NSMutableDictionary *photo = [[note objectForKey:@"objects"] objectAtIndex:0];
     [photo setObject:[exportNote(arrow, @"png") base64EncodedStringWithOptions:0] forKey:@"png"];
     testReferences([photo objectForKey:@"png"]);
+    testNotebook([photo objectForKey:@"png"]);
+    testBrushes();
     NSDictionary *roundTrip = [NSJSONSerialization JSONObjectWithData:exportNote(note, @"json")
                                                            options:0 error:NULL];
     CHECK([roundTrip isEqual:note]);

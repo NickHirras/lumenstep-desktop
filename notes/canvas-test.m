@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "LNCanvas.h"
+#import "LNPages.h"
+#import "../kit/LumenBar.inc"
 #import "LNGeometry.h"
 #include <assert.h>
 #include <time.h>
@@ -178,6 +180,41 @@ static void drawing(LNCanvas *v, Sink *sink) {
     [[v window] display];
 }
 
+static void notebook(LNCanvas *view) {
+    NSWindow *window = [view window];
+    [view resetViewport];
+    [view showObjects:[NSArray array] paper:@"notebook:cornell"];
+    [view setMinimumPages:4];
+    [view goToPage:3];
+    assert([view pageCount]==4 && [view currentPage]==3);
+    assert(NSContainsRect([view visiblePaperRect],LNPageRect(3)));
+    NSDictionary *third = [view viewport];
+    [view toggleWritingZoom:nil];
+    [window setContentSize:NSMakeSize(380,740)];
+    [window display];
+    assert([view isWritingZoom]);
+    assert([view currentPage]==3 && NSContainsRect([view visiblePaperRect],LNPageRect(3)));
+    [view goToPage:99]; assert([view currentPage]==4 && ![view isWritingZoom]);
+    [view restoreViewport:third]; assert([view currentPage]==3);
+    [view setMinimumPages:2]; assert([view currentPage]==2);
+    NSMutableDictionary *mark = [NSMutableDictionary dictionaryWithObjectsAndKeys:
+        @"note",@"id",@"text",@"type",@"Here",@"text",nil];
+    LNSetFrame(mark,LNPageContentRect(5));
+    [view showObjects:[NSArray arrayWithObject:mark] paper:@"notebook:cornell"];
+    assert([view pageCount]==5 && [view currentPage]==2);
+    [view goToPage:5]; [view zoomIn:nil];
+    NSPoint center = LNCenter([view visiblePaperRect]);
+    [window setContentSize:NSMakeSize(700,380)];
+    NSPoint after = LNCenter([view visiblePaperRect]);
+    assert(hypot(center.x-after.x,center.y-after.y)<.01);
+    [view fitPage:nil]; assert([view currentPage]==5);
+    [view showObjects:[NSArray array] paper:@"notebook:cornell"];
+    assert([view pageCount]==2 && [view currentPage]==2);
+    [view showObjects:[NSArray array] paper:@"plain"];
+    assert([view pageCount]==0 && [view currentPage]==0);
+    [view resetViewport];
+}
+
 int main(void) {
     NSAutoreleasePool *pool = [NSAutoreleasePool new];
     [NSApplication sharedApplication];
@@ -344,6 +381,7 @@ int main(void) {
     tap=NSMakePoint(30,41);
     [v lumenTouchDown:1 point:tap time:1]; [v lumenTouchUp:1 point:tap time:2];
     assert(sink->follows==3 && [sink->followed isEqual:@"[[Two]]"]);
+    notebook(v);
     if (getenv("LUMEN_NOTES_PROFILE")) profile(v);
     [v setDelegate:nil]; [sink release]; [v release]; [window close];
     puts("Notes ink, palm suppression, lasso, connectors, text, checks, copy, pinch and cancellation passed");

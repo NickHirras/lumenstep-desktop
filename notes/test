@@ -24,15 +24,28 @@ podman run --rm --init --network none --userns=keep-id:uid=1000,gid=1000 --user 
         compile diagram "${model[@]}"
         compile recognition "${model[@]}" notes/LNRecognition.m
         compile capture "${model[@]}" notes/LNCapture.m
-        compile export notes/LNExport.m
-        compile canvas "${model[@]}" notes/LN{Canvas,Export,Knowledge,Collections}.m
+        compile export notes/LNExport.m $(pkg-config --cflags --libs poppler-glib)
+        canvas=( "${model[@]}" notes/LN{Canvas,Export,Knowledge,Collections,Pages}.m )
+        compile canvas "${canvas[@]}"
+        compile pen-input "${canvas[@]}"
+        compile reference-pane "${canvas[@]}" notes/LNReferencePane.m
+        compile pages notes/LNPages.m
+        compile import notes/LNImport.m $(pkg-config --cflags --libs poppler-glib libarchive libxml-2.0)
+        compile audio "${model[@]}" notes/LN{Audio,Recording,Store}.m recorder/LR{Models,Views}.m \
+            -Wno-error=unused-result -lsqlite3 $(pkg-config --cflags --libs gio-2.0)
         compile connections notes/LNConnections.m
         compile knowledge "${model[@]}" notes/LN{Knowledge,Collections}.m
         compile collections "${model[@]}" notes/LNCollections.m
-        compile references "${model[@]}" notes/LNReferences.m
+        compile references "${model[@]}" notes/LN{References,Notebook,Pages}.m
         for unit in arrange gestures stencils; do
             compile "$unit"
             "/tmp/$unit"
+        done
+        /tmp/pages
+        /tmp/import
+        dbus-run-session -- /tmp/audio
+        for unit in pen-input reference-pane; do
+            xvfb-run -a "/tmp/$unit" -GSTheme /work/build/Lumen.theme -GSSuppressAppIcon YES
         done
         /tmp/knowledge
         /tmp/collections

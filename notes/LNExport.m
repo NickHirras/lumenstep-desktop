@@ -2,6 +2,7 @@
 #import "LNExport.h"
 #import "LNCanvas.h"
 #import "LNGeometry.h"
+#import "LNPagesCairo.h"
 #import "../kit/LumenInkCairo.h"
 #import "../kit/LumenTokens.h"
 #include <cairo-pdf.h>
@@ -18,6 +19,9 @@ static NSData *failure(NSError **error, NSString *reason) {
 // finished. Limit their combined decoded size independently of the output.
 enum {
     maxSourcePixels = 24 * 1024 * 1024, // Allow a full-resolution picture accepted by Paste.
+    // One full import at LNImport's longest edge plus ordinary pasted images.
+    maxDocumentPixels = 64 * 1584 * 1584 + maxSourcePixels,
+    maxGrainElements = 2000000,
     maxRasterPixels = 16 * 1024 * 1024,
     maxRasterEdge = 8192,
     maxBytes = 32 * 1024 * 1024
@@ -44,31 +48,39 @@ static cairo_status_t readBytes(void *context, unsigned char *bytes, unsigned le
     return CAIRO_STATUS_SUCCESS;
 }
 
-static BOOL drawImage(cairo_t *cr, NSString *png, double w, double h, NSUInteger *pixels) {
-    if (![png isKindOfClass:[NSString class]] || [png length] > maxBytes || w <= 0 || h <= 0)
-        return NO;
+static cairo_surface_t *decodeImage(NSString *png, NSUInteger *pixels) {
     NSData *data = [[[NSData alloc] initWithBase64EncodedString:png options:0] autorelease];
     PNGReader reader = { [data bytes], [data length] };
     if (reader.left < 24 || memcmp(reader.next, "\211PNG\r\n\032\n\0\0\0\rIHDR", 16))
-        return NO;
+        return NULL;
     uint32_t size[2];
     memcpy(size, reader.next + 16, sizeof(size));
     uint32_t width = ntohl(size[0]), height = ntohl(size[1]);
-    if (!width || !height || width > 16384 || height > 16384 || width * height > *pixels)
-        return NO;
+    if (!width || !height || width > 16384 || height > 16384 ||
+        width * height > MIN(*pixels, maxSourcePixels))
+        return NULL;
     *pixels -= width * height;
     cairo_surface_t *image = cairo_image_surface_create_from_png_stream(readBytes, &reader);
-    BOOL ok = cairo_surface_status(image) == CAIRO_STATUS_SUCCESS;
-    if (ok) {
-        // Re-encode pixels only, without the original file's ancillary data.
-        cairo_surface_set_mime_data(image, CAIRO_MIME_TYPE_PNG, NULL, 0, NULL, NULL);
-        cairo_scale(cr, w / width, h / height);
-        cairo_set_source_surface(cr, image, 0, 0);
-        cairo_rectangle(cr, 0, 0, width, height);
-        cairo_fill(cr);
+    if (cairo_surface_status(image)) {
+        cairo_surface_destroy(image);
+        return NULL;
     }
+    // Re-encode pixels only, without the original file's ancillary data.
+    cairo_surface_set_mime_data(image, CAIRO_MIME_TYPE_PNG, NULL, 0, NULL, NULL);
+    return image;
+}
+
+static BOOL drawImage(cairo_t *cr, NSString *png, double w, double h, NSUInteger *pixels) {
+    if (w <= 0 || h <= 0) return NO;
+    cairo_surface_t *image = decodeImage(png, pixels);
+    if (!image) return NO;
+    int width = cairo_image_surface_get_width(image), height = cairo_image_surface_get_height(image);
+    cairo_scale(cr, w / width, h / height);
+    cairo_set_source_surface(cr, image, 0, 0);
+    cairo_rectangle(cr, 0, 0, width, height);
+    cairo_fill(cr);
     cairo_surface_destroy(image);
-    return ok;
+    return YES;
 }
 
 static void color(cairo_t *cr, unsigned rgb, double alpha) {
@@ -140,6 +152,21 @@ static void drawText(cairo_t *cr, NSString *text, double width) {
             x += space.x_advance;
         }
         y += LMTypeBodyHeight;
+    }
+}
+
+// Imported text is already split into fixed rows. Reflowing it would
+// separate handwritten annotations from the lines they refer to.
+static void drawRows(cairo_t *cr, NSString *text, double width, double height) {
+    cairo_rectangle(cr, 0, 0, width, height);
+    cairo_clip(cr);
+    cairo_select_font_face(cr, "Geist Mono", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
+    cairo_set_font_size(cr, LMTypeLabelSize);
+    double y = LMTypeLabelSize;
+    for (NSString *line in [text componentsSeparatedByString:@"\n"]) {
+        cairo_move_to(cr, 0, y);
+        cairo_show_text(cr, [line UTF8String]);
+        y += LMTypeLabelHeight;
     }
 }
 
@@ -262,7 +289,8 @@ static BOOL drawObject(cairo_t *cr, NSDictionary *object, NSUInteger *pixels, NS
             cairo_translate(cr, LMSizeChoiceMark + LMSpace2, 0);
             w -= LMSizeChoiceMark + LMSpace2;
         }
-        drawText(cr, [object objectForKey:@"text"], w);
+        if ([[object objectForKey:@"locked"] boolValue]) drawRows(cr, [object objectForKey:@"text"], w, h);
+        else drawText(cr, [object objectForKey:@"text"], w);
     } else return NO;
     cairo_stroke(cr);
     return YES;
@@ -273,6 +301,15 @@ static BOOL drawObject(cairo_t *cr, NSDictionary *object, NSUInteger *pixels, NS
 static void drawPaper(cairo_t *cr, NSString *paper, double x, double y, double w, double h, double scale) {
     color(cr, LMPaletteLightCanvas, 1);
     cairo_paint(cr);
+    if (LNNotebook(paper)) {
+        cairo_save(cr);
+        cairo_scale(cr, scale, scale);
+        cairo_translate(cr, -x, -y);
+        for (NSUInteger i = LNPageAtY(y); i <= LNPageAtY(y+h); i++)
+            LNDrawPageGuidesCairo(cr, paper, i, scale);
+        cairo_restore(cr);
+        return;
+    }
     BOOL dots = [paper isEqual:@"dots"], grid = [paper isEqual:@"grid"];
     if (!dots && !grid && ![paper isEqual:@"ruled"]) return;
     double step = LMSpace6;
@@ -302,27 +339,93 @@ static void drawPaper(cairo_t *cr, NSString *paper, double x, double y, double w
     cairo_restore(cr);
 }
 
-// Measure the painted marks, not the viewport or stored selection handles.
-// The same recording feeds all three targets, retaining paths in SVG and PDF.
-static NSData *render(NSDictionary *note, NSString *format, NSError **error) {
-    NSArray *objects = [note objectForKey:@"objects"];
-    cairo_surface_t *page = cairo_recording_surface_create(CAIRO_CONTENT_COLOR_ALPHA, NULL);
-    cairo_t *cr = cairo_create(page);
+typedef struct {
+    NSUInteger pixels, grain;
+} DrawingBudget;
+
+static BOOL drawObjects(cairo_t *cr, NSArray *objects, NSRect sheet, DrawingBudget *budget) {
     cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
     cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
-    // Cairo retains these vector paths until the page is replayed. Cap the
-    // total independently from the raw tablet input and image pixel budgets.
-    NSUInteger pixels = maxSourcePixels, grainBudget = 2000000;
-    BOOL ok = YES;
+    NSUInteger allowance = MIN(maxSourcePixels, budget->pixels), pixels = allowance;
     for (NSDictionary *object in objects) {
+        if (!NSIsEmptyRect(sheet)) {
+            // Include the outer ink and arrowheads of marks crossing a page edge.
+            CGFloat pad = [LNKind(object) isEqual:@"ink"] || LNConnector(object) || LNShape(object) ?
+                MAX(2, LNValue(object,@"width")) * 2 + LMSpace3 : 0;
+            if (!NSIntersectsRect(sheet, NSInsetRect(LNFrame(object), -pad, -pad))) continue;
+        }
         NSAutoreleasePool *pool = [NSAutoreleasePool new];
         cairo_save(cr);
-        ok = drawObject(cr, object, &pixels, &grainBudget);
+        BOOL ok = drawObject(cr, object, &pixels, &budget->grain);
         cairo_restore(cr);
         [pool drain];
-        if (!ok || cairo_status(cr)) break;
+        if (!ok || cairo_status(cr)) return NO;
     }
-    ok = ok && !cairo_status(cr);
+    budget->pixels -= allowance - pixels;
+    return !cairo_status(cr);
+}
+
+// Selection snapshots can supply just the pen samples. Reconstruct missing
+// frames for pagination without changing the source or the editable export.
+static NSArray *framedObjects(NSArray *objects) {
+    NSMutableArray *result = [NSMutableArray arrayWithCapacity:[objects count]];
+    for (NSDictionary *item in objects) {
+        if ([LNKind(item) isEqual:@"ink"] && (![item objectForKey:@"x"] || ![item objectForKey:@"y"] ||
+            ![item objectForKey:@"w"] || ![item objectForKey:@"h"])) {
+            NSRect box = NSZeroRect;
+            for (NSArray *sample in [item objectForKey:@"points"]) {
+                NSPoint p = NSMakePoint([[sample objectAtIndex:0] doubleValue], [[sample objectAtIndex:1] doubleValue]);
+                box = NSUnionRect(box, LNBox(p,p));
+            }
+            NSMutableDictionary *copy = [NSMutableDictionary dictionaryWithDictionary:item];
+            LNSetFrame(copy, box);
+            [result addObject:copy];
+        } else [result addObject:item];
+    }
+    return result;
+}
+
+// Stream each sheet independently. In particular, don't retain every decoded
+// document page or embed the entire notebook behind a clip on each PDF page.
+static NSData *notebookPDF(NSDictionary *note, NSError **error) {
+    DrawingBudget budget = { maxDocumentPixels, maxGrainElements };
+    NSArray *objects = framedObjects([note objectForKey:@"objects"]);
+    NSUInteger count = LNPageCount(objects, [[note objectForKey:@"pages"] unsignedIntegerValue]);
+    NSMutableData *result = [NSMutableData data];
+    NSRect first = LNPageRect(1);
+    cairo_surface_t *pdf = cairo_pdf_surface_create_for_stream(appendBytes, result, NSWidth(first), NSHeight(first));
+    cairo_t *cr = cairo_create(pdf);
+    BOOL ok = YES;
+    for (NSUInteger i = 1; i <= count && ok; i++) {
+        NSAutoreleasePool *pool = [NSAutoreleasePool new];
+        NSRect sheet = LNPageRect(i);
+        cairo_save(cr);
+        cairo_translate(cr, -NSMinX(sheet), -NSMinY(sheet));
+        color(cr, LMPaletteLightCanvas, 1);
+        cairo_paint(cr);
+        LNDrawPageGuidesCairo(cr, [note objectForKey:@"paper"], i, 1);
+        ok = drawObjects(cr, objects, sheet, &budget);
+        cairo_restore(cr);
+        if (ok) cairo_show_page(cr);
+        ok = ok && !cairo_status(cr);
+        [pool drain];
+    }
+    cairo_destroy(cr);
+    cairo_surface_finish(pdf);
+    ok = ok && !cairo_surface_status(pdf);
+    cairo_surface_destroy(pdf);
+    if (!ok || ![result length]) return failure(error, @"Couldn’t export the notebook. Check the pictures and page sizes.");
+    return result;
+}
+
+// Other targets crop to painted marks. Keep paths in SVG and freeform PDF.
+static NSData *render(NSDictionary *note, NSString *format, NSError **error) {
+    if ([format isEqual:@"pdf"] && LNNotebook([note objectForKey:@"paper"]))
+        return notebookPDF(note, error);
+    DrawingBudget budget = { maxSourcePixels, maxGrainElements };
+    cairo_surface_t *page = cairo_recording_surface_create(CAIRO_CONTENT_COLOR_ALPHA, NULL);
+    cairo_t *cr = cairo_create(page);
+    BOOL ok = drawObjects(cr, [note objectForKey:@"objects"], NSZeroRect, &budget);
     cairo_destroy(cr);
     if (!ok) {
         cairo_surface_destroy(page);
@@ -413,11 +516,19 @@ static BOOL validString(id value, NSUInteger limit) {
 }
 
 static BOOL validSnapshot(NSDictionary *note) {
-    if (![note isKindOfClass:[NSDictionary class]] || !validString([note objectForKey:@"title"], 4096))
+    if (![note isKindOfClass:[NSDictionary class]] || !validString([note objectForKey:@"title"], 4096) ||
+        !validString([note objectForKey:@"paper"], 4096))
         return NO;
+    NSNumber *pages = [note objectForKey:@"pages"];
+    if (pages && (!coordinate(pages) || !strcmp([pages objCType],@encode(BOOL)) ||
+        [pages doubleValue] != [pages integerValue] || [pages integerValue] < 1 ||
+        [pages unsignedIntegerValue] > LNPageAtY(1000000))) return NO;
     NSArray *objects = [note objectForKey:@"objects"];
     if (![objects isKindOfClass:[NSArray class]] || [objects count] > 10000) return NO;
     NSUInteger samples = 120000, letters = 65536, encoded = maxBytes, links = 120000;
+    // A document can hold 64 pages of prewrapped text or up to 32 MiB
+    // of PNGs before base64 encoding. Leave room for annotations as well.
+    NSUInteger rows = 64 * 35 * (2 * 55 + 1), pictures = 4 * (maxBytes / 3 + 64);
     NSArray *kinds = [NSArray arrayWithObjects:@"rect", @"ellipse", @"diamond", @"line", @"arrow", @"text", @"check", @"ink", @"image", nil];
     NSArray *frame = [NSArray arrayWithObjects:@"x", @"y", @"w", @"h", nil];
     NSArray *numbers = [frame arrayByAddingObjectsFromArray:[NSArray arrayWithObjects:@"width", @"checked", @"marker", nil]];
@@ -426,6 +537,7 @@ static BOOL validSnapshot(NSDictionary *note) {
         if (![o isKindOfClass:[NSDictionary class]]) return NO;
         NSString *kind = [o objectForKey:@"type"], *text = [o objectForKey:@"text"];
         if ([kind isEqual:@"reference"]) {
+            if ([o objectForKey:@"track"]) return NO;
             for (NSString *key in frame) {
                 NSNumber *n = [o objectForKey:key];
                 if (!coordinate(n) || !strcmp([n objCType],@encode(BOOL))) return NO;
@@ -444,24 +556,33 @@ static BOOL validSnapshot(NSDictionary *note) {
             id n = [o objectForKey:key];
             if (n && !coordinate(n)) return NO;
         }
+        NSNumber *locked = [o objectForKey:@"locked"];
+        if (locked && ((![kind isEqual:@"image"] && ![kind isEqual:@"text"]) ||
+            !coordinate(locked) || ([locked doubleValue] != 0 && [locked doubleValue] != 1))) return NO;
+        NSUInteger *remaining = [locked boolValue] && [kind isEqual:@"text"] ? &rows : &letters;
         if (![kinds containsObject:kind] || !validString([o objectForKey:@"color"], 7) ||
-            !validString(text, letters) || LNValue(o,@"width") > 1024) return NO;
+            !validString(text, *remaining) || LNValue(o,@"width") > 1024) return NO;
         id route = [o objectForKey:@"route"];
         if (route && (![kind isEqual:@"arrow"] || ![route isEqual:@"elbow"])) return NO;
         id track = [o objectForKey:@"track"];
         if (track && (![kind isEqual:@"arrow"] || !coordinate(track) || ![track doubleValue] ||
                       !strcmp([track objCType],@encode(BOOL)))) return NO;
         if (text && [text rangeOfString:nul].location != NSNotFound) return NO;
-        letters -= [text length];
+        *remaining -= [text length];
         if ([kind isEqual:@"image"]) {
             NSString *png = [o objectForKey:@"png"];
-            if (!validString(png, encoded) || ![png hasPrefix:@"iVBORw0KGgo"]) return NO;
-            encoded -= [png length];
+            NSUInteger *budget = [locked boolValue] ? &pictures : &encoded;
+            if (!validString(png, *budget) || ![png hasPrefix:@"iVBORw0KGgo"]) return NO;
+            *budget -= [png length];
         }
         if ([kind isEqual:@"ink"]) {
             NSString *brush = [o objectForKey:@"brush"];
             BOOL supportsTilt = [brush isEqual:@"pencil"] || [brush isEqual:@"fountain"];
-            if (brush && !supportsTilt && ![brush isEqual:@"fineliner"]) return NO;
+            if (brush && !supportsTilt && ![brush isEqual:@"fineliner"] && ![brush isEqual:@"brush"]) return NO;
+            NSNumber *angle = [o objectForKey:@"nibAngle"];
+            if (angle && (![brush isEqual:@"fountain"] || !coordinate(angle) ||
+                          !strcmp([angle objCType],@encode(BOOL)) || [angle doubleValue] < 0 ||
+                          [angle doubleValue] >= 180)) return NO;
             NSNumber *smoothing = [o objectForKey:@"smoothing"];
             if (smoothing && (!coordinate(smoothing) || [smoothing doubleValue] != [smoothing integerValue] ||
                               [smoothing integerValue] < LMInkRaw || [smoothing integerValue] > LMInkSteady)) return NO;
@@ -490,6 +611,7 @@ static NSData *editable(NSDictionary *note, NSError **error) {
         if (!validString(value, 4096)) return failure(error, @"Check the note’s title and paper.");
         if (value) [record setObject:value forKey:key];
     }
+    if ([note objectForKey:@"pages"]) [record setObject:[note objectForKey:@"pages"] forKey:@"pages"];
     id revision = [note objectForKey:@"revision"];
     if (revision) {
         if (!validString(revision, 128) && !([revision isKindOfClass:[NSNumber class]] && isfinite([revision doubleValue])))
@@ -511,9 +633,10 @@ static NSData *editable(NSDictionary *note, NSError **error) {
         if (key) [included addObject:key];
     }
     NSArray *fields = [NSArray arrayWithObjects:@"id", @"type", @"x", @"y", @"w", @"h", @"text",
-        @"checked", @"width", @"marker", @"color", @"route", @"track", nil];
+        @"checked", @"width", @"marker", @"color", @"route", @"track", @"locked", nil];
     NSArray *ends = [NSArray arrayWithObjects:@"from", @"to", nil];
     NSMutableArray *objects = [NSMutableArray array];
+    NSUInteger pixels = maxDocumentPixels, remaining = maxBytes;
     for (NSDictionary *o in [note objectForKey:@"objects"]) {
         if ([LNKind(o) isEqual:@"reference"]) {
             [objects addObject:placeholder(o)];
@@ -525,9 +648,28 @@ static NSData *editable(NSDictionary *note, NSError **error) {
         if ([kind isEqual:@"ink"]) {
             [item setObject:[o objectForKey:@"points"] forKey:@"points"];
             if ([o objectForKey:@"brush"]) [item setObject:[o objectForKey:@"brush"] forKey:@"brush"];
+            if ([o objectForKey:@"nibAngle"]) [item setObject:[o objectForKey:@"nibAngle"] forKey:@"nibAngle"];
             if ([o objectForKey:@"smoothing"]) [item setObject:[o objectForKey:@"smoothing"] forKey:@"smoothing"];
         }
-        if ([kind isEqual:@"image"]) [item setObject:[o objectForKey:@"png"] forKey:@"png"];
+        if ([kind isEqual:@"image"]) {
+            NSAutoreleasePool *pool = [NSAutoreleasePool new];
+            NSString *png = [o objectForKey:@"png"];
+            if ([[o objectForKey:@"locked"] boolValue]) {
+                cairo_surface_t *image = decodeImage(png, &pixels);
+                NSMutableData *clean = [NSMutableData data];
+                png = image && !cairo_surface_write_to_png_stream(image, appendBytes, clean) ?
+                    [clean base64EncodedStringWithOptions:0] : nil;
+                if (image) cairo_surface_destroy(image);
+                [item removeObjectForKey:@"text"];
+            }
+            if (!png || [png length] > remaining) {
+                [pool drain];
+                return failure(error, @"A picture couldn’t be exported. Check the pictures or select fewer items.");
+            }
+            remaining -= [png length];
+            [item setObject:png forKey:@"png"];
+            [pool drain];
+        }
         if (LNConnector(o)) for (NSString *key in ends) {
             NSString *target = [o objectForKey:key];
             if (target && validString(target, 128) && [included containsObject:target])

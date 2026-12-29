@@ -59,6 +59,35 @@ def sample():
     item('text', 44, 354, 490, 28, text='Before sunrise', color='#4263eb')
     for index, task in enumerate(('Mark the west lookout', 'Pack a wide-angle lens', 'Sketch the valley in shadow')):
         item('check', 44, 404 + 45 * index, 480, 30, text=task, checked=index == 0)
+    if os.getenv('LUMEN_FOLIO_TEST'):
+        import cairo
+        document = cairo.PDFSurface('/tmp/Trail survey.pdf', 540, 720)
+        ctx = cairo.Context(document)
+        for index, title in enumerate(('Ridge approach', 'Creek crossing')):
+            ctx.set_source_rgb(.1, .2, .34)
+            ctx.set_font_size(15)
+            ctx.move_to(32, 42)
+            ctx.show_text(f'FIELD SURVEY     /     0{index + 1}')
+            ctx.set_font_size(34)
+            ctx.move_to(32, 96)
+            ctx.show_text(title)
+            ctx.set_source_rgb(.9, .96, .94)
+            ctx.rectangle(32, 132, 476, 238)
+            ctx.fill()
+            for line in range(15):
+                ctx.set_source_rgb(.08, .45, .39)
+                ctx.set_line_width(1.5)
+                ctx.move_to(32, 258 + line * 7)
+                ctx.curve_to(190, 228, 227, 56 + line * 19, 508, 188 + line * 11)
+                ctx.stroke()
+            ctx.set_source_rgb(.1, .2, .34)
+            ctx.set_font_size(18)
+            for row, label in enumerate(('Route observations', 'Check the switchback above the water.', 'Leave room for the approach sketch.')):
+                ctx.move_to(32, 414 + row * 41)
+                ctx.show_text(label)
+            document.show_page()
+        document.finish()
+        notes[-1]['capture'] = dict(source='Files', uri=Path('/tmp/Trail survey.pdf').as_uri(), time=1000)
     page('Footbridge', 'Field notes', 'Cross the creek near the old mill.')
     page('Trail planner', 'Design', 'Check the packing list before sharing a trip.')
     page('Camera kit', 'Travel', 'Leave room for a spare battery.')
@@ -213,6 +242,71 @@ def drawing_tools():
     remaining = controls()
     assert 'Ready?' not in remaining and 'Trip checklist' in remaining, remaining
     print('Ink chooser, wireframes, selection zoom, per-note viewport and one-step Undo passed')
+
+
+def notebook():
+    global left, top
+    tap(layout(True, True, True, 1260), 'Maximize')
+    left, top = 0, 0
+    layout(True, True, True, 1600)
+    size(1440, 900)
+    layout(True, True, True, 1440)
+    shortcut('7')
+    time.sleep(1)
+    views = controls()
+    assert 'Trail survey' in views, views
+    x, y, w, h = views['Note canvas']
+    move(x+w/2-130, y+h*.7)
+    point('down')
+    for i in range(45):
+        move(x+w/2-130+5*i, y+h*.7+math.sin(i*.26)*10, .012)
+    point('up')
+    shot('document')
+    assert 'Pen stroke' in controls()
+    shortcut('4')
+    shot('original')
+    shortcut('4')
+    shortcut('bracketright')
+    shot('second')
+    shortcut('n')
+    time.sleep(.4)
+    shortcut('j')
+    subprocess.run(['wtype', '-s', '350', '-d', '25', 'Trail survey', '-s', '200', '-k', 'Return'], check=True)
+    shot('reference')
+    views = controls()
+    assert 'Library' not in views and 'Search notes' not in views, views
+    tap(views, 'Crop a page image')
+    # Select the topographic illustration within the fitted first sheet.
+    x, y, w, h = views['Reference, read only']
+    move(x+w*.19, y+h*.275)
+    point('down')
+    for i in range(1, 25):
+        move(x+w*(.19+.62*i/24), y+h*(.275+.25*i/24), .016)
+    point('up')
+    tap(controls(), 'Add Excerpt')
+    shot('excerpt')
+    assert 'Live excerpt, Trail survey' in controls(), controls()
+    size(900, 1440)
+    shot('drawer')
+    portrait = controls()
+    assert portrait['Note canvas'][1] > portrait['Reference, read only'][1], portrait
+    tap(portrait, 'Hide Reference')
+    shot('folded')
+    assert 'Show Reference' in controls() and 'Reference, read only' not in controls()
+    tap(controls(), 'Close Reference')
+    size(1440, 900)
+    layout(True, True, True, 1440)
+    shortcut('5')
+    time.sleep(.25)
+    tap(controls(), 'Next writing line')
+    shot('writing')
+    tap(controls(), 'Close writing zoom')
+    shortcut('6')
+    shot('wheel')
+    assert 'Close writing zoom' not in controls()
+    subprocess.run(['wtype', '-k', 'Escape'], check=True)
+    time.sleep(.3)
+    tap(controls(), 'Close')
 
 
 def exercise():
@@ -426,7 +520,10 @@ with subprocess.Popen([sys.executable, '-B', '/desktop/pointer.py'],
                       stdin=subprocess.PIPE, text=True) as pointer:
     app = subprocess.Popen(['/usr/bin/lumen-notes'])
     try:
-        exercise()
+        if os.getenv('LUMEN_FOLIO_TEST'):
+            notebook()
+        else:
+            exercise()
         assert app.wait(timeout=5) == 0
     except Exception:
         shot('failure')

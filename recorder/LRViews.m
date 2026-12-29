@@ -2737,8 +2737,55 @@ static CGFloat lrTextHeight(NSString *text, CGFloat width, NSDictionary *attrs) 
     return ctx;
 }
 
+// A note names one recording. Resolve and act in the same main-loop turn:
+// neither search fallback nor a separate seek/play can safely target a link.
+static NSDictionary *playbackError(NSString *message) {
+    return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:NO], @"ok",
+        message, @"error", nil];
+}
+
+- (NSDictionary *)recordingPlayback:(NSDictionary *)args {
+    NSString *uri = [args objectForKey:@"uri"];
+    NSString *action = [args objectForKey:@"action"];
+    BOOL play = [action isEqual:@"play"], skip = [action isEqual:@"skip"];
+    id time = [args objectForKey:@"seconds"];
+    if (!LNIsRecordingURI(uri) || (!play && !skip && ![action isEqual:@"pause"] && ![action isEqual:@"status"]) ||
+        (skip && !time) || (time && ((!skip && !play) || ![time isKindOfClass:[NSNumber class]] ||
+        !strcmp([time objCType], @encode(BOOL)) || !isfinite([time doubleValue]) || (play && [time doubleValue] < 0))))
+        return playbackError(@"This recording link is invalid. Add the recording again from Recorder.");
+    if ([capture isActive]) return playbackError(@"Finish recording in Recorder before playing a link.");
+    NSString *rid = [uri substringFromIndex:[LNRecordingScheme length]];
+    LRRecording *rec = [store recordingForId:rid];
+    if (!rec) return playbackError(@"This recording is no longer in Recorder.");
+    if (play && ![selectedRecordingId isEqual:rid]) {
+        if (renamingTitle) return playbackError(@"Finish renaming in Recorder, then play the link again.");
+        if ([searchQuery length]) [self clearSearch:nil];
+        [self selectRecording:rec moveToDetail:YES];
+    }
+    if (![selectedRecordingId isEqual:rid] || ![[player loadedRecordingId] isEqual:rid])
+        return playbackError(@"The selection changed in Recorder. Play the link again.");
+    if ([action isEqual:@"pause"]) [player pause];
+    if (skip) [player skipBySeconds:[time doubleValue]];
+    if (play) {
+        // Play normally restarts a finished recording. An explicit link at
+        // the very end must instead play the tail, never the beginning.
+        if (time) [player seekToSeconds:MIN([time doubleValue], MAX(0., [player durationSeconds] - 0.051))];
+        if (![player isPlaying]) [self togglePlayPause:nil];
+        if (![player isPlaying]) return playbackError(@"Couldn’t play the sound. Check the recording in Recorder.");
+    }
+    if (play || skip) {
+        [transcriptListView setActiveSegmentId:[self activeSegmentIdForCurrentPosition] scrollVisible:YES];
+        [self refreshControlsState];
+    }
+    return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:YES], @"ok",
+        uri, @"uri", [NSNumber numberWithBool:[player isPlaying]], @"is_playing",
+        [NSNumber numberWithDouble:[player positionSeconds]], @"position_seconds",
+        [NSNumber numberWithDouble:[player durationSeconds]], @"duration_seconds", nil];
+}
+
 - (NSDictionary *)lumenMCPPerform:(NSString *)op arguments:(NSDictionary *)args {
     NSDictionary *safeArgs = [args isKindOfClass:[NSDictionary class]] ? args : [NSDictionary dictionary];
+    if ([op isEqual:@"recording_playback"]) return [self recordingPlayback:safeArgs];
 
     if ([op isEqualToString:@"search_recordings"] || [op isEqualToString:@"list_recordings"]) {
         NSString *q = [[safeArgs objectForKey:@"query"] isKindOfClass:[NSString class]]

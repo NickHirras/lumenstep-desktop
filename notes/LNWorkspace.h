@@ -13,6 +13,7 @@ static NSString *const smoothingNames[] = {@"Raw",@"Balanced",@"Steady"};
 static NSString *const optionNames[] = {@"Draw and Hold",@"Scratch to Erase",@"Circle to Select",@"Snap to Objects"};
 static NSString *const optionIDs[] = {@"hold",@"scratch",@"circle",@"snap"};
 
+@class LNRadialMenu;
 @class LMPaneDivider, LNRows, LNNotice, LNInkChooser, LMBarButton, LMBarField, LMFloatingBar, LNCollections;
 
 @interface LNWorkspace : NSView <NSTextFieldDelegate> {
@@ -29,6 +30,10 @@ static NSString *const optionIDs[] = {@"hold",@"scratch",@"circle",@"snap"};
     NSArray *tools;
     LMBarButton *more, *color, *undo, *redo, *selection, *inkInvoker;
     LNInkChooser *chooser;
+    LNRadialMenu *penMenu;
+    NSMutableArray *favorites;
+    NSArray *favoriteButtons;
+    BOOL leftHanded, foldedForReference;
     NSInteger penTip, smoothing;
     NSMutableSet *drawingOptions;
     LNNotice *review, *notice;
@@ -47,6 +52,11 @@ static NSString *const optionIDs[] = {@"hold",@"scratch",@"circle",@"snap"};
 }
 - (id)initWithFrame:(NSRect)frame canvas:(NSView *)view delegate:(id)owner;
 - (void)updateNotes:(NSArray *)values current:(NSString *)identifier;
+- (void)showPenMenuAt:(NSPoint)point; // canvas coordinates
+- (void)toggleHandedness:(id)sender;
+- (BOOL)isLeftHanded;
+- (void)saveFavorite:(id)sender;
+- (void)refreshInk;
 - (void)setTool:(NSString *)name;
 - (void)setInkWidth:(CGFloat)width;
 - (void)setInkColor:(NSString *)hex;
@@ -63,6 +73,7 @@ static NSString *const optionIDs[] = {@"hold",@"scratch",@"circle",@"snap"};
 - (void)showInbox;
 - (void)toggleFocus;
 - (void)toggleSidebar;
+- (void)setReadingBeside:(BOOL)reading;
 - (void)resetSidebar;
 - (void)showDetail;
 - (BOOL)goBack;

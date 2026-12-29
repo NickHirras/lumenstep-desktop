@@ -19,3 +19,6 @@ static inline BOOL LNIsRecordingURI(NSString *uri) {
 
 // Call on the main thread. The owner receives -jobMessage: on the main thread.
 void LNOpenRecording(NSString *uri, id owner);
+
+// Worker thread only. Returns nil on launch or a message for the owner.
+NSString *LNLaunchRecording(NSString *uri);

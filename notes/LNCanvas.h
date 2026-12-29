@@ -14,30 +14,55 @@ static inline NSArray *LNInkLayers(NSDictionary *stroke, CGFloat width) {
     NSString *brush = [stroke objectForKey:@"brush"];
     BOOL pencil = [brush isEqual:@"pencil"], fixed = [brush isEqual:@"fineliner"];
     BOOL fountain = [brush isEqual:@"fountain"];
+    BOOL wash = [brush isEqual:@"brush"];
+    NSNumber *angle = fountain ? [stroke objectForKey:@"nibAngle"] : nil;
+    // Rotate the input into the kit's upright nib frame, then rotate the
+    // finished outline back. Never alter the stored samples or device tilt.
+    NSAffineTransform *rotation = nil;
+    if (angle) {
+        rotation = [NSAffineTransform transform];
+        LMInkNib upright = LMInkFountainNib(NSZeroPoint);
+        [rotation rotateByRadians:atan2(upright.major.y,upright.major.x)-[angle doubleValue]*M_PI/180.];
+    }
     NSNumber *setting = [stroke objectForKey:@"smoothing"];
     LMInkSmoothing smoothing = [setting isKindOfClass:[NSNumber class]] ? [setting integerValue] : LMInkBalanced;
     NSUInteger count = [points count];
-    LMInkSample *samples = calloc(count, sizeof(*samples));
-    NSPoint *tilts = (pencil || fountain) ? calloc(count, sizeof(*tilts)) : NULL;
-    if (!samples || ((pencil || fountain) && !tilts)) { free(samples); free(tilts); return nil; }
+    BOOL useTilt = pencil || (fountain && !angle);
+    LMInkSample *samples = calloc(count+(wash ? 2 : 0), sizeof(*samples));
+    NSPoint *tilts = useTilt ? calloc(count, sizeof(*tilts)) : NULL;
+    if (!samples || (useTilt && !tilts)) { free(samples); free(tilts); return nil; }
     NSUInteger i = 0;
     for (NSArray *p in points) {
         samples[i].point = NSMakePoint([[p objectAtIndex:0] doubleValue], [[p objectAtIndex:1] doubleValue]);
         samples[i].pressure = fixed || [p count] < 3 ? 1 : [[p objectAtIndex:2] doubleValue];
+        if (rotation) samples[i].point = [rotation transformPoint:samples[i].point];
+        if (wash) {
+            CGFloat force = MIN(1,MAX(0,samples[i].pressure));
+            samples[i].pressure = force*force;
+        }
         if (tilts && [p count] == 5)
             tilts[i] = NSMakePoint([[p objectAtIndex:3] doubleValue], [[p objectAtIndex:4] doubleValue]);
         ++i;
     }
+    if (wash && count>1) {
+        LMInkNib *spare = calloc(count+2,sizeof(*spare));
+        if (spare) count = LMInkTaper(samples,spare,count,width);
+        free(spare);
+    }
     NSBezierPath *grain = pencil ? [NSBezierPath bezierPath] : nil;
     NSBezierPath *outline = LMInkStyledOutline(samples, count, width, tilts, grain, fountain, smoothing);
+    if (rotation) { [rotation invert]; [outline transformUsingAffineTransform:rotation]; }
     free(samples); free(tilts);
     return [NSArray arrayWithObjects:outline, grain, nil];
 }
 
-@class LNCanvas;
+@class LNCanvas, LMBarButton;
 @protocol LNCanvasDelegate <NSObject>
 - (void)canvas:(LNCanvas *)canvas replaceObjects:(NSArray *)objects;
 @optional
+- (void)showPenMenuAt:(NSPoint)canvasPoint;
+- (void)undo:(id)sender;
+- (void)redo:(id)sender;
 - (NSDictionary *)previewForCard:(NSDictionary *)card;
 - (void)openCanvasItem:(NSDictionary *)item label:(NSString *)label;
 - (BOOL)captureDrops:(NSArray *)requests;
@@ -56,10 +81,19 @@ static inline NSArray *LNInkLayers(NSDictionary *stroke, CGFloat width) {
     CGFloat zoom, inkWidth;
     NSPoint origin, savedOrigin;
     CGFloat savedZoom;
+    NSUInteger minimumPages, occupiedPages, fittedPage;
     BOOL savedFitting, reviewingBounds, newDraft;
     BOOL fitting, fingerDrawing, penNear, penDown, penSelect, penErase, fingerGesture;
-    BOOL drawingExcerpt, possibleTap;
+    BOOL drawingExcerpt, possibleTap, deferredFinger;
+    BOOL chord, tapReleased, writingZoom, inStrip, linedStroke;
+    NSUInteger peakTouches;
+    NSTimeInterval touchBegan;
+    NSPoint penMenuPoint, writingAnchor;
+    LMBarButton *nextLineButton, *finishWritingButton;
+    CGFloat writingMargin, nibAngle, rulerAngle;
+    NSTimer *penMenuTimer;
     NSPoint touchStart;
+    BOOL readOnly, annotationsHidden;
     NSMutableDictionary *touches;
     NSCache *paths, *images;
     NSImage *overview;
@@ -83,8 +117,17 @@ static inline NSArray *LNInkLayers(NSDictionary *stroke, CGFloat width) {
     NSTextView *editor;
     NSDictionary *editing;
 }
+- (void)setReadOnly:(BOOL)flag;
+- (BOOL)annotationsHidden;
+- (void)setAnnotationsHidden:(BOOL)flag;
+- (NSPoint)paperPoint:(NSPoint)point;
 - (void)setDelegate:(id)owner;
 - (void)showObjects:(NSArray *)values paper:(NSString *)style;
+- (void)setMinimumPages:(NSUInteger)minimum;
+- (NSUInteger)pageCount;
+- (NSUInteger)currentPage;
+- (void)goToPage:(NSUInteger)page;
+- (void)fitPage:(id)sender;
 - (NSArray *)sizedAdditions:(NSArray *)entries;
 - (void)showProposedObjects:(NSArray *)proposed;
 - (void)showProposalBounds;
@@ -93,6 +136,15 @@ static inline NSArray *LNInkLayers(NSDictionary *stroke, CGFloat width) {
 - (NSString *)tool;
 - (void)setTool:(NSString *)name;
 - (void)setInkWidth:(CGFloat)width;
+- (void)setNibAngle:(CGFloat)degrees;
+- (CGFloat)nibAngle;
+- (void)setRulerAngle:(CGFloat)degrees;
+- (CGFloat)rulerAngle;
+- (void)toggleWritingZoom:(id)sender;
+- (BOOL)isWritingZoom;
+- (void)advanceWritingLine:(id)sender;
+- (void)drawPenGuides;
+- (void)arrangePenGuides;
 - (void)setInkColor:(NSString *)hex;
 - (void)setSmoothing:(NSInteger)level;
 - (NSInteger)smoothing;

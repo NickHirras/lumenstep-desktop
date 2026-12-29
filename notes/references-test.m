@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "LNReferences.h"
+#import "LNNotebook.h"
+#import "LNPages.h"
 #import "LNLibrary.h"
 #import "LNGeometry.h"
 #include <assert.h>
@@ -47,6 +49,30 @@ int main(void) {
     assert(NSMinY(LNFrame(third))>NSMaxY(LNFrame(card)));
     assert(NSMinY(LNFrame(third))>NSMaxY(LNFrame(link)));
     puts("Live excerpts follow identity, resist cycles and pack without overlaps.");
+    NSDictionary *sheet=[NSDictionary dictionaryWithObject:@"Original" forKey:@"text"];
+    NSDictionary *input=[NSDictionary dictionaryWithObjectsAndKeys:@"Survey",@"title",@"text",@"kind",
+        [NSDictionary dictionary],@"capture",[NSArray arrayWithObjects:sheet,sheet,nil],@"pages",nil];
+    NSDictionary *book=LNDocumentNote(input);
+    NSString *key=LNKey(book);
+    NSArray *pages=[book objectForKey:@"objects"];
+    assert([pages count]==2 && ![[book objectForKey:@"shared"] boolValue]);
+    assert(NSEqualRects(LNFrame([pages lastObject]),LNPageContentRect(2)));
+    NSArray *books=[NSArray arrayWithObject:book];
+    assert(LNEdit(books,key,[NSArray array])==books);
+    books=LNEdit(books,key,[NSArray arrayWithObject:task]);
+    NSArray *stack=[LNFind(books,key) objectForKey:@"objects"];
+    assert([stack count]==3 && [[stack lastObject] isEqual:task]);
+    assert([[stack firstObject] isEqual:[pages firstObject]]);
+    books=LNToggleBookmark(LNToggleBookmark(books,key,3),key,1);
+    assert(LNNextBookmark(LNFind(books,key),1)==3 && LNNextBookmark(LNFind(books,key),3)==1);
+    books=LNToggleBookmark(books,key,1);
+    assert(LNNextBookmark(LNFind(books,key),3)==3);
+    NSRect crop=NSMakeRect(50,60,100,200);
+    NSDictionary *region=LNRegionCard(book,crop,board);
+    assert([[region objectForKey:@"ids"] count]==1);
+    assert(NSEqualRects([[LNReferencePreview(region,book) objectForKey:@"bounds"] rectValue],crop));
+    assert(!LNRegionCard(book,NSMakeRect(-100,-100,10,10),board));
+    puts("Document underlays, page bookmarks and attributed region crops passed.");
     [pool drain];
     return 0;
 }

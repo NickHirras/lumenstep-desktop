@@ -20,8 +20,15 @@ NSDictionary *LNReferencePreview(NSDictionary *card, NSDictionary *source) {
         // Never expand another card. Cycles are safe, even in linked notes.
         if ([wanted containsObject:LNKey(item)] && ![LNKind(item) isEqual:@"reference"]) [visible addObject:item];
     }
+    NSRect bounds=extent(visible);
+    NSString *crop=[card objectForKey:@"crop"];
+    if ([crop isKindOfClass:[NSString class]] && [visible count]) {
+        NSRect region=NSRectFromString(crop);
+        if (NSIsEmptyRect(region) || !isfinite(NSMidX(region)) || !isfinite(NSMidY(region))) return nil;
+        bounds=region;
+    }
     return [NSDictionary dictionaryWithObjectsAndKeys:[source objectForKey:@"title"],@"title",
-        visible,@"objects",[NSValue valueWithRect:extent(visible)],@"bounds",nil];
+        visible,@"objects",[NSValue valueWithRect:bounds],@"bounds",nil];
 }
 
 NSDictionary *LNReferenceCard(NSDictionary *source, NSArray *ids, NSDictionary *destination) {

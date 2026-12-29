@@ -2,7 +2,10 @@
 #import "LNCanvas.h"
 #import "LNKnowledge.h"
 #import "../kit/LumenIcons.h"
+#import "../kit/LumenBar.h"
+#import "../kit/LumenLayout.h"
 #import "LNGeometry.h"
+#import "LNPages.h"
 #import "LNExport.h"
 #import "LNDiagram.h"
 #import "LNDrop.h"
@@ -122,7 +125,10 @@ static NSArray *LNTranslate(NSArray *list, NSSet *keys, CGFloat dx, CGFloat dy) 
 @end
 
 @interface LNCanvas (Rendering)
+- (void)cancelGesture;
 - (void)drawObject:(NSDictionary *)item proposed:(BOOL)proposed;
+- (void)endWritingZoom;
+- (void)lumenTouchCancelled;
 @end
 
 @implementation LNCanvas
@@ -139,6 +145,7 @@ static NSArray *LNTranslate(NSArray *list, NSSet *keys, CGFloat dx, CGFloat dy) 
         [images setTotalCostLimit:24*1024*1024];
         zoom = 1;
         inkWidth = 2.5;
+        nibAngle = rulerAngle = -1;
         smoothing = 1;
         guides = NSMakePoint(NAN,NAN);
         tool = @"pen";
@@ -162,8 +169,21 @@ static NSArray *LNTranslate(NSArray *list, NSSet *keys, CGFloat dx, CGFloat dy) 
 - (BOOL)acceptsFirstResponder { return YES; }
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
 - (void)setDelegate:(id)owner { delegate = owner; }
+- (void)setReadOnly:(BOOL)flag { readOnly=flag; }
+- (BOOL)annotationsHidden { return annotationsHidden; }
+- (void)setAnnotationsHidden:(BOOL)flag {
+    if (flag==annotationsHidden) return;
+    [self endWritingZoom];
+    [self lumenTouchCancelled];
+    [self finishEditing];
+    [self cancelGesture];
+    annotationsHidden=flag;
+    [self selectIDs:nil];
+    [self setNeedsDisplay:YES];
+}
 
 - (void)cancelGesture {
+    inStrip = linedStroke = NO;
     [snapTargets release]; snapTargets = nil;
     [holdTimer invalidate]; holdTimer = nil;
     [heldShape release]; heldShape = nil;
@@ -213,7 +233,10 @@ static NSArray *LNTranslate(NSArray *list, NSSet *keys, CGFloat dx, CGFloat dy) 
 - (void)selectIDs:(NSArray *)keys {
     circled = NO;
     [selection removeAllObjects];
-    [selection addObjectsFromArray:keys ?: [NSArray array]];
+    if (!annotationsHidden) [selection addObjectsFromArray:keys ?: [NSArray array]];
+    if (!readOnly && [selection count])
+        for (NSDictionary *item in objects)
+            if ([[item objectForKey:@"locked"] boolValue]) [selection removeObject:LNKey(item)];
     if ([selection count]) [selection intersectSet:[NSSet setWithArray:[objects valueForKey:@"id"]]];
     [focusID release]; focusID = [[[self selectedIDs] lastObject] copy];
     [self setNeedsDisplay:YES];
@@ -228,6 +251,8 @@ static NSArray *LNTranslate(NSArray *list, NSSet *keys, CGFloat dx, CGFloat dy) 
     NSArray *copy = [values copy] ?: [NSArray new];
     NSUInteger count = [copy count], previous = [objects count];
     BOOL invalidate = count < NSMaxRange(overviewRange);
+    BOOL book = LNNotebook(paper);
+    BOOL recount = book && (!occupiedPages || count<previous);
     [frames setLength:count*sizeof(NSRect)];
     NSRect *rects = [frames mutableBytes];
     for (NSUInteger i = 0; i < count; i++) {
@@ -236,17 +261,27 @@ static NSArray *LNTranslate(NSArray *list, NSSet *keys, CGFloat dx, CGFloat dy) 
         if (NSLocationInRange(i,overviewRange)) invalidate = YES;
         CGFloat size = LNMaxWidth(o)/2;
         if ([LNKind(o) isEqual:@"arrow"]) size += LMSpace3+LNValue(o,@"width");
-        rects[i] = NSInsetRect(LNFrame(o),-size,-size);
+        NSRect frame = LNFrame(o);
+        rects[i] = NSInsetRect(frame,-size,-size);
+        // Appending a stroke only needs its own bounds. Moving or
+        // removing a previous mark might shorten the notebook.
+        if (book && i<previous) recount = YES;
+        if (book && !recount) {
+            NSUInteger page = LNPageAtY(NSMaxY(frame));
+            if (page>occupiedPages) occupiedPages = page;
+        }
     }
     if (invalidate) { [overview release]; overview = nil; overviewRange = NSMakeRange(0,0); }
+    if (recount) occupiedPages = LNPageCount(copy,1);
+    if (!book) occupiedPages = 0;
     [objects release]; objects = copy;
 }
 - (void)showObjects:(NSArray *)values paper:(NSString *)style {
     if ([paper isEqual:style] && [objects isEqual:values]) return;
     [self cancelGesture];
-    [self replaceSnapshot:values];
     NSString *page = [style copy] ?: @"plain";
     [paper release]; paper = page;
+    [self replaceSnapshot:values];
     [self selectIDs:[self selectedIDs]];
     if (fitting) [self zoomToFit:nil];
 }
@@ -274,6 +309,7 @@ static NSArray *LNTranslate(NSArray *list, NSSet *keys, CGFloat dx, CGFloat dy) 
     return [delegate captureDrops:LNDropRequests([sender draggingPasteboard])];
 }
 - (void)reviewNewDraft:(BOOL)flag {
+    [self endWritingZoom];
     [self cancelGesture];
     newDraft = flag;
     if (flag) [self selectIDs:nil];
@@ -291,6 +327,7 @@ static NSArray *LNTranslate(NSArray *list, NSSet *keys, CGFloat dx, CGFloat dy) 
     [self setNeedsDisplay:YES];
 }
 - (void)publish:(NSArray *)values selected:(NSArray *)keys {
+    if (readOnly || annotationsHidden) { [self cancelGesture]; return; }
     if (newDraft) return;
     [self replaceSnapshot:values];
     [self cancelGesture];
@@ -315,6 +352,7 @@ static NSArray *LNTranslate(NSArray *list, NSSet *keys, CGFloat dx, CGFloat dy) 
     return [NSDictionary dictionaryWithObjectsAndKeys:
         [NSNumber numberWithDouble:reviewingBounds ? savedZoom : zoom],@"zoom",
         [NSNumber numberWithBool:reviewingBounds ? savedFitting : fitting],@"fit",
+        [NSNumber numberWithUnsignedInteger:fittedPage],@"page",
         NSStringFromPoint(reviewingBounds ? savedOrigin : origin),@"origin",nil];
 }
 - (void)restoreViewport:(NSDictionary *)position {
@@ -324,11 +362,17 @@ static NSArray *LNTranslate(NSArray *list, NSSet *keys, CGFloat dx, CGFloat dy) 
     NSPoint point = NSPointFromString(value);
     if (!isfinite(point.x) || !isfinite(point.y)) return;
     zoom = scale; origin = point; fitting = reviewingBounds = NO;
-    if ([[position objectForKey:@"fit"] boolValue]) [self zoomToFit:nil];
+    fittedPage = [[position objectForKey:@"page"] unsignedIntegerValue];
+    if ([[position objectForKey:@"fit"] boolValue] && fittedPage && LNNotebook(paper))
+        [self goToPage:fittedPage];
+    else if ([[position objectForKey:@"fit"] boolValue]) [self zoomToFit:nil];
     else [self viewportChanged];
 }
 - (void)resetViewport {
+    [self lumenTouchCancelled];
+    [self endWritingZoom];
     reviewingBounds = NO;
+    fittedPage = minimumPages = 0;
     fitting = NO; zoom = 1; origin = NSZeroPoint;
     [self viewportChanged];
 }
@@ -339,6 +383,7 @@ static NSArray *LNTranslate(NSArray *list, NSSet *keys, CGFloat dx, CGFloat dy) 
     fitting = NO; zoom = scale;
     [self viewportChanged];
 }
+#import "LNPenGuides.inc"
 - (void)zoomIn:(id)sender { [self finishEditing]; [self zoom:LMZoomBySteps(zoom,1) at:LNCenter([self bounds])]; }
 - (void)zoomOut:(id)sender { [self finishEditing]; [self zoom:LMZoomBySteps(zoom,-1) at:LNCenter([self bounds])]; }
 - (void)actualSize:(id)sender { [self finishEditing]; [self zoom:1 at:LNCenter([self bounds])]; }
@@ -365,7 +410,42 @@ static NSArray *LNTranslate(NSArray *list, NSSet *keys, CGFloat dx, CGFloat dy) 
     for (NSDictionary *o in proposals) content = NSUnionRect(content,LNFrame(o));
     [self fitRect:content review:YES];
 }
+- (void)setMinimumPages:(NSUInteger)minimum {
+    if (minimumPages==minimum) return;
+    minimumPages = minimum;
+    if (!LNNotebook(paper)) return;
+    if (fitting && fittedPage>[self pageCount]) [self goToPage:[self pageCount]];
+    [self setNeedsDisplay:YES];
+}
+- (NSUInteger)pageCount {
+    if (!LNNotebook(paper)) return 0;
+    return MAX((NSUInteger)1,MAX(occupiedPages,minimumPages));
+}
+- (NSUInteger)currentPage {
+    if (!LNNotebook(paper)) return 0;
+    NSView *owner = [self superview];
+    CGFloat bottom = [owner respondsToSelector:@selector(canvasBottomInset)] ? [owner canvasBottomInset] : 0;
+    CGFloat center = MAX(0,NSHeight([self bounds])-bottom)/2;
+    NSUInteger page = LNPageAtY((center+origin.y)/zoom);
+    return MIN(page,[self pageCount]);
+}
+- (void)goToPage:(NSUInteger)page {
+    if (!LNNotebook(paper)) return;
+    [self finishEditing];
+    fittedPage = MAX((NSUInteger)1,MIN(page,[self pageCount]));
+    if (writingZoom && LNPageAtY(writingAnchor.y)!=fittedPage) [self endWritingZoom];
+    [self fitRect:LNPageRect(fittedPage) review:NO];
+}
+- (void)fitPage:(id)sender {
+    [self goToPage:[self currentPage]];
+}
 - (void)zoomToFit:(id)sender {
+    if (LNNotebook(paper)) {
+        // Keep Fit anchored across rotation, even when the new centre
+        // would land on a neighbouring sheet at the former scale.
+        [self goToPage:fitting && fittedPage ? fittedPage : [self currentPage]];
+        return;
+    }
     [self finishEditing];
     NSRect content = NSZeroRect;
     const NSRect *rects = [frames bytes];
@@ -442,6 +522,12 @@ static NSArray *LNTranslate(NSArray *list, NSSet *keys, CGFloat dx, CGFloat dy) 
         [editor setFrame:r];
     } else if (reviewingBounds) [self showProposalBounds];
     else if (fitting) [self zoomToFit:nil];
+    else if (LNNotebook(paper) && !gesture && oldSize.width>0 && oldSize.height>0) {
+        NSSize size = [self bounds].size;
+        origin = LNOffset(origin,(oldSize.width-size.width)/2,(oldSize.height-size.height)/2);
+        [self viewportChanged];
+    }
+    [self arrangePenGuides];
 }
 - (void)scrollWheel:(NSEvent *)event {
     if (gesture) return;
@@ -490,6 +576,7 @@ static NSArray *LNTranslate(NSArray *list, NSSet *keys, CGFloat dx, CGFloat dy) 
             [fit scaleBy:MIN(1,MIN(NSWidth(body)/NSWidth(box),NSHeight(body)/NSHeight(box)))];
             [fit translateXBy:-NSMidX(box) yBy:-NSMidY(box)];
             [fit concat];
+            if ([card objectForKey:@"crop"]) NSRectClip(box);
             drawingExcerpt=YES;
             for (NSDictionary *item in [source objectForKey:@"objects"]) [self drawObject:item proposed:NO];
             drawingExcerpt=NO;
@@ -564,6 +651,17 @@ static NSArray *LNTranslate(NSArray *list, NSSet *keys, CGFloat dx, CGFloat dy) 
             if (image) [images setObject:image forKey:png cost:[image size].width*[image size].height];
         }
         [image drawInRect:r fromRect:NSZeroRect operation:NSCompositeSourceOver fraction:alpha respectFlipped:YES hints:nil];
+    } else if (LNText(o) && [[o objectForKey:@"locked"] boolValue]) {
+        NSDictionary *attrs=[NSDictionary dictionaryWithObjectsAndKeys:LMCodeFont(LMTypeLabelSize,NO),
+            NSFontAttributeName,LMColorInk(),NSForegroundColorAttributeName,nil];
+        [NSGraphicsContext saveGraphicsState];
+        NSRectClip(r);
+        CGFloat y=NSMinY(r);
+        for (NSString *line in [[o objectForKey:@"text"] componentsSeparatedByString:@"\n"]) {
+            [line drawAtPoint:NSMakePoint(NSMinX(r),y) withAttributes:attrs];
+            y+=LMTypeLabelHeight;
+        }
+        [NSGraphicsContext restoreGraphicsState];
     } else if (LNText(o)) {
         BOOL done = [[o objectForKey:@"checked"] boolValue];
         if ([kind isEqual:@"check"]) {
@@ -618,6 +716,7 @@ static NSArray *LNTranslate(NSArray *list, NSSet *keys, CGFloat dx, CGFloat dy) 
 }
 
 - (void)drawPaper:(NSRect)r {
+    if (LNNotebook(paper)) { LNDrawNotebook(paper,r,zoom,[self pageCount]); return; }
     if ([paper isEqual:@"plain"]) return;
     CGFloat step = LMSpace6;
     while (step*zoom < LMSpace3) step *= 2;
@@ -722,7 +821,7 @@ static NSArray *LNTranslate(NSArray *list, NSSet *keys, CGFloat dx, CGFloat dy) 
     region = NSInsetRect(region,-8/zoom,-8/zoom);
     const NSRect *rects = [frames bytes];
     NSUInteger count = newDraft ? 0 : [objects count];
-    NSRange cached = count ? [self prepareOverview] : NSMakeRange(NSNotFound,0);
+    NSRange cached = count && !annotationsHidden ? [self prepareOverview] : NSMakeRange(NSNotFound,0);
     for (NSUInteger i=0; i<count; i++) {
         if (i == cached.location) {
             [overview drawInRect:overviewBounds fromRect:NSZeroRect operation:NSCompositeSourceOver
@@ -733,6 +832,7 @@ static NSArray *LNTranslate(NSArray *list, NSSet *keys, CGFloat dx, CGFloat dy) 
         if (!NSIntersectsRect(region,rects[i]) &&
             (!preview || [preview objectAtIndex:i] == [objects objectAtIndex:i])) continue;
         NSDictionary *o = [(preview ?: objects) objectAtIndex:i];
+        if (annotationsHidden && ![[o objectForKey:@"locked"] boolValue]) continue;
         if ([erased containsObject:LNKey(o)] || [LNKey(editing) isEqual:LNKey(o)]) continue;
         [self drawObject:o proposed:NO];
     }
@@ -781,6 +881,7 @@ static NSArray *LNTranslate(NSArray *list, NSSet *keys, CGFloat dx, CGFloat dy) 
         [LMColorAccentText() setStroke]; [line setLineWidth:1/zoom]; [line stroke];
     }
     [NSGraphicsContext restoreGraphicsState];
+    if (!newDraft) [self drawPenGuides];
 }
 
 - (void)endText:(BOOL)save {
@@ -834,6 +935,7 @@ static NSArray *LNTranslate(NSArray *list, NSSet *keys, CGFloat dx, CGFloat dy) 
     return NO;
 }
 - (void)edit:(NSDictionary *)item {
+    if (readOnly || annotationsHidden || [[item objectForKey:@"locked"] boolValue]) return;
     [self finishEditing];
     editing = [item retain];
     NSRect label = LNText(item) ? NSZeroRect : LNDiagramLabelRect(item);
@@ -861,6 +963,7 @@ static NSArray *LNTranslate(NSArray *list, NSSet *keys, CGFloat dx, CGFloat dy) 
     for (NSUInteger i=[objects count]; i>0; --i) {
         if (!NSPointInRect(p,NSInsetRect(rects[i-1],-reach,-reach))) continue;
         NSDictionary *o = [objects objectAtIndex:i-1];
+        if (!readOnly && [[o objectForKey:@"locked"] boolValue]) continue;
         // Erasing a mark over a screenshot or paragraph must leave its
         // source intact. Delete those objects explicitly through selection.
         if ([gesture isEqual:@"eraser"] && (LNText(o) || [LNKind(o) isEqual:@"image"] || [LNKind(o) isEqual:@"reference"])) continue;
@@ -871,7 +974,7 @@ static NSArray *LNTranslate(NSArray *list, NSSet *keys, CGFloat dx, CGFloat dy) 
 // Only activate the characters in a link, even with several links on a
 // wrapped line. The rest of the object stays available to select and move.
 - (BOOL)followAt:(NSPoint)point {
-    if (newDraft || proposals || ![delegate respondsToSelector:@selector(openCanvasItem:label:)]) return NO;
+    if (readOnly || annotationsHidden || newDraft || proposals || ![delegate respondsToSelector:@selector(openCanvasItem:label:)]) return NO;
     NSDictionary *item=[self hit:point];
     if ([LNKind(item) isEqual:@"reference"]) {
         [self cancelGesture];
@@ -957,24 +1060,40 @@ static NSDictionary *LNCorrectedInk(NSDictionary *raw, NSDictionary *shape) {
     if (heldShape) [self setNeedsDisplay:YES];
 }
 - (void)viewWillMoveToWindow:(NSWindow *)newWindow {
-    if (!newWindow) [self cancelGesture];
+    if (!newWindow) {
+        [penMenuTimer invalidate]; penMenuTimer = nil;
+        penNear = penDown = penSelect = penErase = NO;
+        [self lumenTouchCancelled];
+        [self cancelGesture];
+    }
     [super viewWillMoveToWindow:newWindow];
 }
 - (void)begin:(NSPoint)point pressure:(CGFloat)pressure mode:(NSString *)mode clicks:(NSInteger)clicks {
     [self finishEditing];
     [self cancelGesture];
     [[self window] makeFirstResponder:self];
+    if (annotationsHidden) mode = @"hand";
+    else if (readOnly && ![mode isEqual:@"hand"]) mode = @"select";
     if (newDraft || [mode isEqual:@"hand"]) {
-        gesture = [mode copy]; start = last = point;
+        gesture = @"hand"; start = last = point;
         return;
     }
-    start = last = [self paperPoint:point];
+    BOOL brush = [mode isEqual:@"fineliner"] || [mode isEqual:@"pencil"] || [mode isEqual:@"fountain"] || [mode isEqual:@"brush"];
+    BOOL marking = brush || [mode isEqual:@"pen"] || [mode isEqual:@"highlighter"];
+    if (writingZoom && NSPointInRect(point,[self writingStrip])) {
+        if (!NSPointInRect(point,[self writingArea]) || (!marking && ![mode isEqual:@"eraser"])) return;
+        inStrip = YES;
+    } else if (writingZoom && marking) {
+        gesture = @"positionWriting";
+        return;
+    }
+    start = last = [self writingPoint:point];
     // A circle gives its contents a temporary handle. The next stroke
     // outside it continues with the writing tool that made the circle.
     BOOL adjusting = circled && [mode isEqual:tool] &&
         NSPointInRect(start,NSInsetRect(LNSelectionBounds(objects,selection),-LMSpace3/zoom,-LMSpace3/zoom));
     BOOL selecting = adjusting || [mode isEqual:@"select"];
-    if (selecting && [selection count]>1) {
+    if (!readOnly && selecting && [selection count]>1) {
         pressBounds = LNSelectionBounds(objects,selection);
         NSPoint handle = LNHandle(pressBounds,zoom);
         if (hypot(start.x-handle.x,start.y-handle.y)*zoom <= LMSpace3) {
@@ -982,7 +1101,7 @@ static NSDictionary *LNCorrectedInk(NSDictionary *raw, NSDictionary *shape) {
             return;
         }
     }
-    if (selecting && [selection count] == 1 && focusID) {
+    if (!readOnly && selecting && [selection count] == 1 && focusID) {
         NSUInteger index = [self lumenAccessibilityFocusIndex];
         if (index != NSNotFound) {
             NSDictionary *current = [objects objectAtIndex:index];
@@ -1004,6 +1123,10 @@ static NSDictionary *LNCorrectedInk(NSDictionary *raw, NSDictionary *shape) {
     }
     BOOL text = [mode isEqual:@"text"] || [mode isEqual:@"check"];
     NSDictionary *hit = (selecting || text) ? [self hit:start] : nil;
+    if (readOnly && hit) {
+        [self selectIDs:[NSArray arrayWithObject:LNKey(hit)]];
+        return;
+    }
     if (!adjusting && [LNKind(hit) isEqual:@"check"] && start.x-LNStart(hit).x <= LMSizeChoiceMark+LMSpace1) {
         [self toggle:hit];
         return;
@@ -1017,7 +1140,7 @@ static NSDictionary *LNCorrectedInk(NSDictionary *raw, NSDictionary *shape) {
         [self selectIDs:[next allObjects]];
         return;
     }
-    if (adjusting || (selecting && hit) || (selecting && [selection count]>1 && NSPointInRect(start,pressBounds))) {
+    if (!readOnly && (adjusting || (selecting && hit) || (selecting && [selection count]>1 && NSPointInRect(start,pressBounds)))) {
         if (!adjusting && hit && ![selection containsObject:LNKey(hit)]) [self selectIDs:[NSArray arrayWithObject:LNKey(hit)]];
         pressBounds = LNSelectionBounds(objects,selection);
         if (snap) snapTargets = [LNSnapTargets(objects,selection) retain];
@@ -1037,20 +1160,23 @@ static NSDictionary *LNCorrectedInk(NSDictionary *raw, NSDictionary *shape) {
         return;
     }
     gesture = selecting ? @"lasso" : [mode copy];
-    BOOL brush = [mode isEqual:@"fineliner"] || [mode isEqual:@"pencil"] || [mode isEqual:@"fountain"];
-    if (selecting || brush || [mode isEqual:@"pen"] || [mode isEqual:@"highlighter"]) {
+    if (selecting || marking) {
         samples = [NSMutableArray new];
         [samples addObject:[self sample:start pressure:pressure]];
         if (selecting) return;
+        linedStroke = rulerAngle>=0;
         mode = @"ink";
     }
     draft = [LNObject([mode isEqual:@"elbow"] ? @"arrow" : mode,LNBox(start,start)) retain];
     if ([mode isEqual:@"elbow"]) [draft setObject:@"elbow" forKey:@"route"];
     if (samples) [draft setObject:[NSNumber numberWithInteger:smoothing] forKey:@"smoothing"];
     if (brush) [draft setObject:gesture forKey:@"brush"];
+    if ([gesture isEqual:@"fountain"] && nibAngle>=0)
+        [draft setObject:[NSNumber numberWithDouble:nibAngle] forKey:@"nibAngle"];
     if (samples) [draft setObject:samples forKey:@"points"];
     BOOL marker = [gesture isEqual:@"highlighter"];
-    [draft setObject:[NSNumber numberWithDouble:marker ? MAX(12,inkWidth*5) : inkWidth] forKey:@"width"];
+    CGFloat width = marker ? MAX(12,inkWidth*5) : [gesture isEqual:@"brush"] ? inkWidth*2 : inkWidth;
+    [draft setObject:[NSNumber numberWithDouble:width] forKey:@"width"];
     if (marker) [draft setObject:[NSNumber numberWithBool:YES] forKey:@"marker"];
     NSString *hex = inkColor ?: (marker ? LMHexFromColor(LMColorAccent()) : nil);
     if (hex) [draft setObject:hex forKey:@"color"];
@@ -1058,7 +1184,7 @@ static NSDictionary *LNCorrectedInk(NSDictionary *raw, NSDictionary *shape) {
 }
 
 - (void)drag:(NSPoint)point pressure:(CGFloat)pressure {
-    if (!gesture) return;
+    if (!gesture || [gesture isEqual:@"positionWriting"]) return;
     if ([gesture isEqual:@"hand"]) {
         fitting = reviewingBounds = NO;
         origin = LNOffset(origin,last.x-point.x,last.y-point.y);
@@ -1066,7 +1192,8 @@ static NSDictionary *LNCorrectedInk(NSDictionary *raw, NSDictionary *shape) {
         [self viewportChanged];
         return;
     }
-    NSPoint p = [self paperPoint:point];
+    if (writingZoom) [self setNeedsDisplayInRect:[self writingArea]];
+    NSPoint p = [self writingPoint:point];
     if (NSEqualPoints(last,p)) {
         if (draft && samples && pressure > LNPressure([samples lastObject])) {
             // A dot can gain pressure without any positional motion.
@@ -1079,7 +1206,7 @@ static NSDictionary *LNCorrectedInk(NSDictionary *raw, NSDictionary *shape) {
     if (samples) {
         // Hold still to preview. Moving beyond the contact tolerance resumes
         // the exact same stroke. Only lifting can commit the correction.
-        if (hold && draft && ![gesture isEqual:@"highlighter"]) {
+        if (hold && draft && !linedStroke && !inStrip && ![gesture isEqual:@"highlighter"]) {
             if (heldShape && hypot(p.x-holdPoint.x,p.y-holdPoint.y)*zoom > LMDragThreshold) {
                 [heldShape release]; heldShape = nil;
                 [self setNeedsDisplay:YES];
@@ -1149,13 +1276,20 @@ static NSDictionary *LNCorrectedInk(NSDictionary *raw, NSDictionary *shape) {
 
 - (void)end:(NSPoint)point pressure:(CGFloat)pressure {
     if (!gesture) return;
+    if ([gesture isEqual:@"positionWriting"]) {
+        [self cancelGesture];
+        [self positionWritingAt:point];
+        [self revealWritingSource];
+        return;
+    }
+    BOOL advance = inStrip && draft && point.x>NSMaxX([self writingArea])-LMSizeTouchTarget;
     NSPoint end=[self paperPoint:point];
     if ([gesture isEqual:@"move"] && [selection count]==1 &&
         hypot(start.x-end.x,start.y-end.y)*zoom<LMDragThreshold && [self followAt:start]) return;
     [self drag:point pressure:pressure];
     if (draft) {
         NSDictionary *item = heldShape ? LNCorrectedInk(draft,heldShape) : draft;
-        if (!heldShape && samples && ![gesture isEqual:@"highlighter"]) {
+        if (!heldShape && samples && !linedStroke && !inStrip && ![gesture isEqual:@"highlighter"]) {
             NSSet *remove = scratch ? LNScratchTargets(draft,objects,zoom) : nil;
             if ([remove count]) { [self removeIDs:remove]; return; }
             NSSet *inside = circle ? LNCircledIDs(draft,objects,zoom) : nil;
@@ -1190,6 +1324,7 @@ static NSDictionary *LNCorrectedInk(NSDictionary *raw, NSDictionary *shape) {
         [self removeIDs:erased];
     }
     [self cancelGesture];
+    if (advance && writingZoom) [self advanceWritingStrip];
 }
 
 - (NSMenu *)menuForEvent:(NSEvent *)event {
@@ -1213,26 +1348,40 @@ static NSDictionary *LNCorrectedInk(NSDictionary *raw, NSDictionary *shape) {
 }
 
 - (BOOL)lumenAcceptsPen { return YES; }
+- (void)offerPenTools:(NSTimer *)timer {
+    if (penMenuTimer!=timer) return;
+    penMenuTimer=nil;
+    if (!penSelect || penDown || !penNear || penErase || [self isHiddenOrHasHiddenAncestor] ||
+        readOnly || annotationsHidden || [proposals count] || newDraft) return;
+    penSelect=NO;
+    [delegate showPenMenuAt:penMenuPoint];
+}
 - (void)lumenPenButton:(NSInteger)button pressed:(BOOL)pressed point:(NSPoint)point {
+    [penMenuTimer invalidate]; penMenuTimer=nil;
     if (button == 1) penSelect = pressed;
     if (button == 2) penErase = pressed;
+    if (button==1 && pressed && !penDown && [delegate respondsToSelector:@selector(showPenMenuAt:)]) {
+        penMenuPoint=[self convertPoint:point fromView:nil];
+        penMenuTimer=[NSTimer scheduledTimerWithTimeInterval:LMTimeInkHold/1000.
+            target:self selector:@selector(offerPenTools:) userInfo:nil repeats:NO];
+    }
 }
 - (void)lumenPen:(NSString *)phase point:(NSPoint)windowPoint pressure:(CGFloat)p
             tilt:(NSPoint)tilt eraser:(BOOL)eraser time:(NSTimeInterval)time {
     penTilt = tilt;
     NSPoint point = [self convertPoint:windowPoint fromView:nil];
     if ([phase isEqual:@"leave"] || [phase isEqual:@"cancel"]) {
+        [penMenuTimer invalidate]; penMenuTimer=nil;
         if (penDown) [self cancelGesture];
         penNear = penDown = penSelect = penErase = NO;
         return;
     }
     if (!penNear) {
-        if (fingerGesture) [self cancelGesture];
-        possibleTap=NO;
-        [touches removeAllObjects]; fingerGesture = NO;
+        [self lumenTouchCancelled];
         penNear = YES;
     }
     if ([phase isEqual:@"down"]) {
+        [penMenuTimer invalidate]; penMenuTimer=nil;
         penDown = YES;
         [self begin:point pressure:p mode:(eraser || penErase) ? @"eraser" : penSelect ? @"select" : tool clicks:1];
     } else if (penDown && [phase isEqual:@"move"]) {
@@ -1247,25 +1396,43 @@ static NSDictionary *LNCorrectedInk(NSDictionary *raw, NSDictionary *shape) {
 - (void)lumenTouchCancelled {
     if (fingerGesture) [self cancelGesture];
     fingerGesture = NO;
-    possibleTap=NO;
+    possibleTap=chord=tapReleased=deferredFinger=NO;
     [touches removeAllObjects];
 }
 - (void)lumenTouchDown:(int)tid point:(NSPoint)p time:(NSTimeInterval)time {
-    if (penNear || [touches count] >= 2) return;
-    if (fingerGesture) { [self cancelGesture]; fingerGesture = NO; }
+    if (penNear) return;
+    if (![touches count]) {
+        chord=!editor && !newDraft && !readOnly && !annotationsHidden && ![proposals count];
+        peakTouches=0; tapReleased=NO; touchBegan=time;
+    } else if (tapReleased || [touches count]>=3) chord=NO;
+    if (fingerGesture) { [self cancelGesture]; fingerGesture = deferredFinger = NO; }
     possibleTap=!fingerDrawing && ![touches count]; touchStart=p;
     [touches setObject:[NSValue valueWithPoint:p] forKey:[NSNumber numberWithInt:tid]];
+    peakTouches=MAX(peakTouches,[touches count]);
     if ([touches count] == 1 && fingerDrawing) {
         fingerGesture = YES;
-        [self begin:p pressure:1 mode:tool clicks:1];
+        // These tools can open an editor or tick a box on contact. Wait
+        // until this is known to be one finger before committing either.
+        deferredFinger = [tool isEqual:@"check"] || [tool isEqual:@"text"] || [tool isEqual:@"select"];
+        if (!deferredFinger) [self begin:p pressure:1 mode:tool clicks:1];
     }
 }
 - (void)lumenTouchMoved:(int)tid point:(NSPoint)p time:(NSTimeInterval)time {
     NSNumber *key = [NSNumber numberWithInt:tid];
     NSValue *value = [touches objectForKey:key];
     if (penNear || !value) return;
-    if (possibleTap && hypot(p.x-touchStart.x,p.y-touchStart.y)<LMDragThreshold) return;
+    // Keep original contact locations until the movement threshold. A
+    // stationary history tap should leave the viewport exactly as it was.
+    NSPoint initial = fingerGesture ? touchStart : [value pointValue];
+    if (hypot(p.x-initial.x,p.y-initial.y)>=LMDragThreshold) chord=NO;
+    if (deferredFinger) {
+        if (hypot(p.x-initial.x,p.y-initial.y)<LMDragThreshold) return;
+        deferredFinger=NO;
+        [self begin:touchStart pressure:1 mode:tool clicks:1];
+    }
+    if (!fingerGesture && (chord || (possibleTap && hypot(p.x-touchStart.x,p.y-touchStart.y)<LMDragThreshold))) return;
     possibleTap=NO;
+    if (peakTouches>2) return;
     NSPoint a = [value pointValue], b = p;
     if (fingerGesture) [self drag:p pressure:1];
     else {
@@ -1286,12 +1453,31 @@ static NSDictionary *LNCorrectedInk(NSDictionary *raw, NSDictionary *shape) {
 }
 - (void)lumenTouchUp:(int)tid point:(NSPoint)p time:(NSTimeInterval)time {
     NSNumber *key = [NSNumber numberWithInt:tid];
-    if (![touches objectForKey:key]) return;
+    NSValue *value = [touches objectForKey:key];
+    if (!value) return;
+    if (time<touchBegan || time-touchBegan > LMTimeInkHold/1000. ||
+        hypot(p.x-[value pointValue].x,p.y-[value pointValue].y)>=LMDragThreshold) chord=NO;
+    tapReleased=YES;
+    if (deferredFinger) {
+        deferredFinger=NO;
+        [self begin:touchStart pressure:1 mode:tool clicks:1];
+    }
     if (fingerGesture) [self end:p pressure:1];
     [touches removeObjectForKey:key]; fingerGesture = NO;
-    if (possibleTap && !penNear && hypot(p.x-touchStart.x,p.y-touchStart.y)<LMDragThreshold)
-        [self followAt:[self paperPoint:p]];
+    if (possibleTap && !penNear && !annotationsHidden && hypot(p.x-touchStart.x,p.y-touchStart.y)<LMDragThreshold) {
+        if (writingZoom) {
+            if (!NSPointInRect(p,[self writingStrip])) {
+                [self positionWritingAt:p];
+                [self revealWritingSource];
+            }
+        } else [self followAt:[self paperPoint:p]];
+    }
     possibleTap=NO;
+    if (![touches count] && chord && !penNear && !newDraft && !readOnly && !annotationsHidden && ![proposals count]) {
+        chord=NO;
+        if (peakTouches==2 && [delegate respondsToSelector:@selector(undo:)]) [delegate undo:self];
+        else if (peakTouches==3 && [delegate respondsToSelector:@selector(redo:)]) [delegate redo:self];
+    }
 }
 
 - (void)delete:(id)sender { [self removeIDs:selection]; }
@@ -1310,6 +1496,7 @@ static NSDictionary *LNCorrectedInk(NSDictionary *raw, NSDictionary *shape) {
         [[o objectForKey:@"checked"] boolValue] ? @"Checked" : @"Unchecked", text];
     if ([text length]) return text;
     if ([[o objectForKey:@"brush"] isEqual:@"fountain"]) return @"Fountain pen stroke";
+    if ([[o objectForKey:@"brush"] isEqual:@"brush"]) return @"Brush stroke";
     if ([[o objectForKey:@"route"] isEqual:@"elbow"]) return @"Elbow connector";
     if ([[o objectForKey:@"brush"] isEqual:@"fineliner"]) return @"Fineliner stroke";
     if ([[o objectForKey:@"brush"] isEqual:@"pencil"]) return @"Pencil stroke";
@@ -1352,7 +1539,7 @@ static NSDictionary *LNCorrectedInk(NSDictionary *raw, NSDictionary *shape) {
     return YES;
 }
 - (BOOL)lumenAccessibilityActivateAtIndex:(NSUInteger)index {
-    if (![self lumenAccessibilityFocusAtIndex:index]) return NO;
+    if (readOnly || annotationsHidden || ![self lumenAccessibilityFocusAtIndex:index]) return NO;
     NSDictionary *item = [objects objectAtIndex:index];
     if ([LNKind(item) isEqual:@"reference"] && [delegate respondsToSelector:@selector(openCanvasItem:label:)])
         [delegate openCanvasItem:item label:nil];
@@ -1363,12 +1550,16 @@ static NSDictionary *LNCorrectedInk(NSDictionary *raw, NSDictionary *shape) {
 }
 
 - (void)keyDown:(NSEvent *)event {
-    if (newDraft) { [super keyDown:event]; return; }
+    if (newDraft || annotationsHidden) { [super keyDown:event]; return; }
     NSString *chars = [event charactersIgnoringModifiers];
     unichar key = [chars length] ? [chars characterAtIndex:0] : 0;
     NSUInteger flags = [event modifierFlags];
-    if (key == 27) {
-        if (gesture) [self cancelGesture]; else [self selectIDs:nil];
+    if (writingZoom && key == NSCarriageReturnCharacter) [self advanceWritingLine:nil];
+    else if (key == 27) {
+        if (gesture) [self cancelGesture];
+        else if (writingZoom) [self toggleWritingZoom:nil];
+        else if (rulerAngle>=0) [self setRulerAngle:-1];
+        else [self selectIDs:nil];
     } else if (key == NSDeleteCharacter || key == NSBackspaceCharacter || key == NSDeleteFunctionKey)
         [self delete:nil];
     else if ((key == NSCarriageReturnCharacter || key == ' ') && focusID)

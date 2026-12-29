@@ -23,9 +23,11 @@
 - (void)arrange;
 - (void)refreshList;
 - (void)pressed:(LMBarButton *)sender;
-- (void)refreshInk;
+- (NSInteger)currentTip;
 - (void)dismissInk;
 - (void)pickInk:(LMBarButton *)sender;
+- (void)pickRadial:(LMBarButton *)sender;
+- (void)pickFavorite:(LMBarButton *)sender;
 @end
 
 static NSString *LNTrim(NSString *s) {
@@ -267,12 +269,13 @@ static NSString *const toolNames[] = {@"Pen",@"Highlighter",@"Eraser",@"Select",
 static NSString *const toolIDs[] = {@"pen",@"highlighter",@"eraser",@"select",@"text",@"check",@"shapes",@"hand"};
 static NSString *const shapeNames[] = {@"Rectangle",@"Ellipse",@"Diamond",@"Line",@"Arrow",@"Elbow Connector"};
 static NSString *const shapeIDs[] = {@"rect",@"ellipse",@"diamond",@"line",@"arrow",@"elbow"};
-static NSString *const tipNames[] = {@"Pen",@"Fountain Pen",@"Fineliner",@"Pencil",@"Highlighter"};
-static NSString *const tipIDs[] = {@"pen",@"fountain",@"fineliner",@"pencil",@"highlighter"};
+static NSString *const tipNames[] = {@"Pen",@"Fountain Pen",@"Fineliner",@"Pencil",@"Brush",@"Highlighter"};
+static NSString *const tipIDs[] = {@"pen",@"fountain",@"fineliner",@"pencil",@"brush",@"highlighter"};
 static NSString *const inkNames[] = {@"Automatic",@"Midnight",@"Ocean",@"Teal",@"Leaf",@"Ochre",@"Coral",@"Violet",@"White"};
 // Authored pigments stay the same across appearances.
 static NSString *const pigments[] = {@"", @"#25324A",@"#2867D6",@"#007F83",@"#42844D",@"#D58C19",@"#D54350",@"#8951C3",@"#FFFFFF"};
 enum {
+    LNFavoriteCount = 4,
     LNTipCount = sizeof(tipIDs)/sizeof(*tipIDs),
     LNColorCount = sizeof(pigments)/sizeof(*pigments),
     LNShapeCount = sizeof(shapeIDs)/sizeof(*shapeIDs)
@@ -286,6 +289,45 @@ static NSInteger LNTip(NSString *name) {
 static NSColor *LNInkColor(NSString *hex, NSString *tip) {
     return [hex length] ? LMColorFromHex(hex) : [tip isEqual:@"highlighter"] ? LMColorAccent() : LMColorInk();
 }
+
+static NSString *LNInkLabel(NSString *name, NSFont *font, CGFloat available) {
+    if ([font widthOfString:name]+LMSpace1<=available) return name;
+    if ([name isEqual:@"Fountain Pen"]) return @"Fountain";
+    if ([name isEqual:@"Highlighter"]) return @"Marker";
+    return name;
+}
+
+static NSString *LNInkName(NSString *hex) {
+    for (NSUInteger i=0; i<LNColorCount; i++) if ([hex isEqual:pigments[i]]) return inkNames[i];
+    return hex;
+}
+
+static NSInteger LNWidthIndex(CGFloat width) {
+    for (NSUInteger i=0; i<LNWidthCount; i++) if (width==[LNWidths[i] doubleValue]) return i;
+    return NSNotFound;
+}
+
+static NSString *LNFavoriteTitle(NSDictionary *item) {
+    NSString *tip = [item objectForKey:@"tool"];
+    NSString *color = LNInkName([item objectForKey:@"color"]);
+    NSString *size = LNWidthNames[LNWidthIndex([[item objectForKey:@"width"] doubleValue])];
+    NSInteger angle = [[item objectForKey:@"nib"] integerValue];
+    NSString *nib = [tip isEqual:@"fountain"] && angle>=0 ?
+        [NSString stringWithFormat:@" %@°",LMFormatInteger(angle)] : @"";
+    return [NSString stringWithFormat:@"%@%@ · %@ · %@",tipNames[LNTip(tip)],nib,size,color];
+}
+
+// Keep the order used for layout, arrow keys, Tab and assistive technology
+// together. The kit still applies the language's own layout direction.
+@interface LNToolBar : LMFloatingBar
+- (void)mirror;
+@end
+@implementation LNToolBar
+- (void)mirror {
+    [entries setArray:[[entries reverseObjectEnumerator] allObjects]];
+    [self layoutItems];
+}
+@end
 
 @interface LNInkButton : LMBarButton {
     NSColor *swatch;
@@ -307,6 +349,7 @@ static NSColor *LNInkColor(NSString *hex, NSString *tip) {
 - (void)keyDown:(NSEvent *)event {
     NSString *key = [event charactersIgnoringModifiers];
     unichar c = [key length] ? [key characterAtIndex:0] : 0;
+    if (![[self superview] isKindOfClass:[LMFloatingBar class]]) { [super keyDown:event]; return; }
     NSArray *items = [(LMFloatingBar *)[self superview] accessibilityChildren];
     NSInteger index = [items indexOfObjectIdenticalTo:self], n = [items count];
     if (index == NSNotFound || !n) { [super keyDown:event]; return; }
@@ -322,6 +365,11 @@ static NSColor *LNInkColor(NSString *hex, NSString *tip) {
     if ([self icon] >= 0) return;
     NSRect box = NSMakeRect(NSMidX([self bounds])-LMSizeIcon/2,NSMidY([self bounds])-LMSizeIcon/2,LMSizeIcon,LMSizeIcon);
     NSColor *ink = [self accessibilitySelected] ? LMColorAccentText() : LMColorInk();
+    if ([command isEqual:@"favorite"]) {
+        box.origin.x -= LMSpace1;
+        LMDrawStar(NSMakeRect(NSMaxX(box),NSMinY(box)-LMSpace1,LMSpace3,LMSpace3),
+                   YES,palette,marked ? palette.accentSoft : palette.controlBg);
+    }
     if ([command isEqual:@"Ink color"]) {
         NSBezierPath *ring = [NSBezierPath bezierPathWithOvalInRect:box];
         [LMColorMuted() setStroke]; [ring stroke];
@@ -336,10 +384,18 @@ static NSColor *LNInkColor(NSString *hex, NSString *tip) {
     [path setLineWidth:LMStrokeIcon];
 #define MOVE(x,y) [path moveToPoint:NSMakePoint(x,y)]
 #define LINE(x,y) [path lineToPoint:NSMakePoint(x,y)]
-    if ([command isEqual:@"pen"]) {
+    if ([command isEqual:@"pen"] || [command isEqual:@"favorite"]) {
         if ([symbol isEqual:@"fountain"]) {
             MOVE(3,15); LINE(5,6); LINE(11,4); LINE(16,9); LINE(14,15); LINE(3,15);
             MOVE(3,15); LINE(9,10); MOVE(12,2); LINE(18,8);
+        } else if ([symbol isEqual:@"brush"]) {
+            MOVE(7,9); LINE(15,1.5); LINE(18,4.5); LINE(11,12); [path closePath];
+            MOVE(7,9);
+            [path curveToPoint:NSMakePoint(2,15) controlPoint1:NSMakePoint(3,9) controlPoint2:NSMakePoint(5,14)];
+            [path curveToPoint:NSMakePoint(11,12) controlPoint1:NSMakePoint(7,16) controlPoint2:NSMakePoint(10,15)];
+        } else if ([symbol isEqual:@"highlighter"]) {
+            MOVE(5,10); LINE(13,2); LINE(17,6); LINE(9,14); [path closePath];
+            MOVE(6,11); LINE(3,14); LINE(7,14); LINE(8,13);
         } else if ([symbol isEqual:@"fineliner"]) {
             MOVE(3,15); LINE(6,12); MOVE(5,10); LINE(13,2); LINE(17,6); LINE(9,14);
             [path closePath]; MOVE(11,4); LINE(15,8);
@@ -397,7 +453,7 @@ static NSColor *LNInkColor(NSString *hex, NSString *tip) {
     NSString *caption;
 }
 - (void)previewTip:(NSString *)tip width:(CGFloat)width smoothing:(NSInteger)level
-             color:(NSString *)hex label:(NSString *)label;
+             color:(NSString *)hex nib:(CGFloat)angle label:(NSString *)label;
 @end
 
 @implementation LNInkChoice
@@ -407,7 +463,7 @@ static NSColor *LNInkColor(NSString *hex, NSString *tip) {
 }
 - (BOOL)lmDrawsSelectedStroke { return YES; }
 - (void)previewTip:(NSString *)tip width:(CGFloat)width smoothing:(NSInteger)level
-             color:(NSString *)hex label:(NSString *)label {
+             color:(NSString *)hex nib:(CGFloat)angle label:(NSString *)label {
     [caption release]; caption = [label copy];
     BOOL marker = [tip isEqual:@"highlighter"] && ![command isEqual:@"color"];
     NSColor *color = LNInkColor(hex,tip);
@@ -426,8 +482,9 @@ static NSColor *LNInkColor(NSString *hex, NSString *tip) {
         [points addObject:[NSArray arrayWithObjects:[NSNumber numberWithDouble:x],[NSNumber numberWithDouble:y],
             [NSNumber numberWithDouble:pressure],[NSNumber numberWithInt:18],[NSNumber numberWithInt:8],nil]];
     }
+    NSNumber *nib = angle>=0 ? [NSNumber numberWithDouble:angle] : nil;
     NSDictionary *stroke = [NSDictionary dictionaryWithObjectsAndKeys:tip,@"brush",points,@"points",
-        [NSNumber numberWithInteger:level],@"smoothing",nil];
+        [NSNumber numberWithInteger:level],@"smoothing",nib,@"nibAngle",nil];
     [layers release]; layers = [LNInkLayers(stroke,width) retain];
 }
 - (void)drawRect:(NSRect)damage {
@@ -473,18 +530,54 @@ static NSColor *LNInkColor(NSString *hex, NSString *tip) {
 }
 @end
 
+// The chooser and barrel menu both intercept an outside tap without
+// passing it on to the canvas as a dot.
+@interface LNInkOverlay : NSView {
+    NSRect plate;
+}
+@end
+@implementation LNInkOverlay
+- (BOOL)isFlipped { return YES; }
+- (BOOL)lumenBlocksScrollMomentum { return YES; }
+- (NSString *)accessibilityRole { return NSAccessibilitySheetRole; }
+- (void)mouseDown:(NSEvent *)event {
+    if (!NSPointInRect([self convertPoint:[event locationInWindow] fromView:nil],plate))
+        [(LNWorkspace *)[self superview] dismissInk];
+}
+- (void)rightMouseDown:(NSEvent *)event { [self mouseDown:event]; }
+- (void)otherMouseDown:(NSEvent *)event { [self mouseDown:event]; }
+- (void)scrollWheel:(NSEvent *)event {}
+- (void)mouseMoved:(NSEvent *)event {}
+- (void)cancelOperation:(id)sender { [(LNWorkspace *)[self superview] dismissInk]; }
+- (BOOL)performKeyEquivalent:(NSEvent *)event {
+    if ([[event charactersIgnoringModifiers] isEqual:@"\033"]) { [self cancelOperation:nil]; return YES; }
+    return [super performKeyEquivalent:event];
+}
+- (void)keyDown:(NSEvent *)event {
+    NSString *key = [event charactersIgnoringModifiers];
+    unichar c = [key length] ? [key characterAtIndex:0] : 0;
+    if (c==27) { [(LNWorkspace *)[self superview] dismissInk]; return; }
+    id focus = [[self window] firstResponder];
+    if (c==NSLeftArrowFunctionKey || c==NSRightArrowFunctionKey) {
+        if ((c==NSLeftArrowFunctionKey)!=LMViewIsRTL(self)) [[self window] selectKeyViewPrecedingView:focus];
+        else [[self window] selectKeyViewFollowingView:focus];
+    } else [super keyDown:event];
+}
+@end
+
+#import "LNRadialMenu.inc"
+
 // A transient sibling of the canvas. Settings take effect immediately and
 // can be combined with one hand before returning to the paper.
-@interface LNInkChooser : NSView {
-    NSRect plate;
+@interface LNInkChooser : LNInkOverlay {
     NSTextField *heading, *detail;
-    LMBarButton *done, *aids, *smooth;
+    LMBarButton *done, *aids, *smooth, *star;
     NSArray *buttons;
 }
 - (id)initIn:(LNWorkspace *)owner;
 - (void)placeAbove:(NSRect)bar inPane:(NSRect)pane scale:(CGFloat)scale;
 - (void)displayTip:(NSInteger)tip width:(CGFloat)width color:(NSString *)hex
-         smoothing:(NSInteger)level title:(NSString *)title;
+         smoothing:(NSInteger)level title:(NSString *)title nib:(CGFloat)angle saved:(BOOL)saved;
 - (void)focusTip:(NSInteger)tip;
 @end
 
@@ -509,7 +602,8 @@ static NSColor *LNInkColor(NSString *hex, NSString *tip) {
         aids = LNButton(self,@"Drawing aids",@"Drawing aids",LMIconSliders,owner);
         done = LNButton(self,@"Done",@"Done",LMIconCheck,owner);
         [smooth setTonal:YES]; [aids setTonal:YES];
-        [items addObject:smooth]; [items addObject:aids]; [items addObject:done];
+        star = LNButton(self,@"Favorites",@"",LMIconStar,owner);
+        [items addObject:smooth]; [items addObject:aids]; [items addObject:star]; [items addObject:done];
         buttons = [items copy];
         NSView *previous = done;
         for (LMBarButton *b in buttons) {
@@ -522,19 +616,17 @@ static NSColor *LNInkColor(NSString *hex, NSString *tip) {
     return self;
 }
 - (void)dealloc { [buttons release]; [super dealloc]; }
-- (BOOL)isFlipped { return YES; }
-- (BOOL)lumenBlocksScrollMomentum { return YES; }
-- (NSString *)accessibilityRole { return NSAccessibilitySheetRole; }
 - (NSString *)accessibilityLabel { return @"Ink"; }
 - (void)placeAbove:(NSRect)bar inPane:(NSRect)pane scale:(CGFloat)scale {
     [self setFrame:[[self superview] bounds]];
     CGFloat gap = LMSpace1, pad = LMSpace3, row = LMSizeTouchTarget;
+    if (NSWidth(pane)<LNTipCount*row+(LNTipCount-1)*gap+2*(pad+LMSpace2)) pad = LMSpace2;
     CGFloat w = MIN(LNColorCount*row+(LNColorCount-1)*gap,NSWidth(pane)-2*(pad+LMSpace2));
     BOOL wrap = w < LNColorCount*row+(LNColorCount-1)*gap;
     BOOL rtl = LMViewIsRTL(self);
     NSFont *small = LMFont(LMTypeCaptionSize*scale,NO);
     CGFloat tipHeight = row;
-    BOOL labels = scale==1 && [small widthOfString:@"Fountain Pen"]+2*gap <= (w-(LNTipCount-1)*gap)/LNTipCount;
+    BOOL labels = scale==1 && [small widthOfString:@"Fountain"]+2*gap <= (w-(LNTipCount-1)*gap)/LNTipCount;
     if (labels) tipHeight += LMTypeCaptionHeight;
     CGFloat h = 2*pad + (wrap ? 4 : 3)*(row+gap) + 2*tipHeight+gap;
     CGFloat x = round(NSMidX(pane)-w/2-pad), y = MAX(LMSpace2,NSMinY(bar)-LMSpace2-h);
@@ -548,8 +640,10 @@ static NSColor *LNInkColor(NSString *hex, NSString *tip) {
     [done setTitle:wrap || scale>1 ? @"" : @"Done"];
     CGFloat end = MAX(row,[done fittingSize].width);
     CGFloat detailH = scale*(LMTypeMetadataHeight+LMTypeCardTitleHeight)<=row ? ceil(LMTypeMetadataHeight*scale) : 0;
-    LNPlace(heading,LNBox(content,gap,0,w-end-2*gap,row-detailH,rtl));
-    LNPlace(detail,LNBox(content,gap,row-detailH,w-end-2*gap,detailH,rtl));
+    CGFloat textWidth = w-end-row-3*gap;
+    LNPlace(heading,LNBox(content,gap,0,textWidth,row-detailH,rtl));
+    LNPlace(detail,LNBox(content,gap,row-detailH,textWidth,detailH,rtl));
+    LNPlace(star,LNBox(content,w-end-row-gap,0,row,row,rtl));
     LNPlace(done,LNBox(content,w-end,0,end,row,rtl));
     CGFloat top = row+gap;
     NSUInteger index = 0;
@@ -576,25 +670,27 @@ static NSColor *LNInkColor(NSString *hex, NSString *tip) {
     [self setNeedsDisplay:YES];
 }
 - (void)displayTip:(NSInteger)tip width:(CGFloat)width color:(NSString *)hex
-         smoothing:(NSInteger)level title:(NSString *)title {
-    [heading setStringValue:tipNames[tip]];
+         smoothing:(NSInteger)level title:(NSString *)title nib:(CGFloat)angle saved:(BOOL)saved {
+    [heading setStringValue:LNInkLabel(tipNames[tip],[heading font],NSWidth([heading bounds]))];
     [detail setStringValue:title];
     LMPalette p = LMPaletteCurrent();
     for (LNInkChoice *b in buttons) {
-        if (b==smooth || b==aids || b==done) continue;
+        if (b==smooth || b==aids || b==done || b==star) continue;
         NSInteger i = [b tag];
         BOOL brush = [[b command] isEqual:@"tool"], size = [[b command] isEqual:@"width"];
         BOOL chosen = brush ? tip==i : size ? width==[LNWidths[i] doubleValue] : [hex isEqual:pigments[i]];
         [b configure:[b command] label:@"" selected:chosen palette:p];
         NSString *label = NSHeight([b bounds])>LMSizeTouchTarget ? [b toolTip] : nil;
+        if (label) label = LNInkLabel(label,[b font],NSWidth([b bounds]));
         [b previewTip:tipIDs[brush ? i : tip] width:size ? [LNWidths[i] doubleValue] : width
-            smoothing:level color:brush || size ? hex : pigments[i] label:label];
+            smoothing:level color:brush || size ? hex : pigments[i] nib:angle label:label];
     }
     NSString *name = [@"Smoothing · " stringByAppendingString:smoothingNames[level]];
     [smooth configure:@"Smoothing" label:name selected:NO palette:p];
     if ([smooth fittingSize].width>NSWidth([smooth bounds])) [smooth setTitle:smoothingNames[level]];
     [smooth setToolTip:name];
     [aids configure:[aids command] label:[aids title] selected:NO palette:p];
+    [star configure:[star command] label:@"" selected:saved palette:p];
     [done configure:[done command] label:[done title] selected:NO palette:p];
 }
 - (void)focusTip:(NSInteger)tip { [[self window] makeFirstResponder:[buttons objectAtIndex:tip]]; }
@@ -602,29 +698,6 @@ static NSColor *LNInkColor(NSString *hex, NSString *tip) {
     LMPalette p = LMPaletteCurrent();
     LMFill(plate,p.border,LMRadiusOverlay);
     LMFill(NSInsetRect(plate,LMStrokeRule,LMStrokeRule),p.controlBg,LMRadiusOverlay-LMStrokeRule);
-}
-- (void)mouseDown:(NSEvent *)event {
-    if (!NSPointInRect([self convertPoint:[event locationInWindow] fromView:nil],plate))
-        [(LNWorkspace *)[self superview] dismissInk];
-}
-- (void)rightMouseDown:(NSEvent *)event { [self mouseDown:event]; }
-- (void)otherMouseDown:(NSEvent *)event { [self mouseDown:event]; }
-- (void)scrollWheel:(NSEvent *)event {}
-- (void)mouseMoved:(NSEvent *)event {}
-- (void)cancelOperation:(id)sender { [(LNWorkspace *)[self superview] dismissInk]; }
-- (BOOL)performKeyEquivalent:(NSEvent *)event {
-    if ([[event charactersIgnoringModifiers] isEqual:@"\033"]) { [self cancelOperation:nil]; return YES; }
-    return [super performKeyEquivalent:event];
-}
-- (void)keyDown:(NSEvent *)event {
-    NSString *key = [event charactersIgnoringModifiers];
-    unichar c = [key length] ? [key characterAtIndex:0] : 0;
-    if (c==27) { [(LNWorkspace *)[self superview] dismissInk]; return; }
-    id focus = [[self window] firstResponder];
-    if (c==NSLeftArrowFunctionKey || c==NSRightArrowFunctionKey) {
-        if ((c==NSLeftArrowFunctionKey)!=LMViewIsRTL(self)) [[self window] selectKeyViewPrecedingView:focus];
-        else [[self window] selectKeyViewFollowingView:focus];
-    } else [super keyDown:event];
 }
 @end
 
@@ -745,8 +818,79 @@ static NSColor *LNInkColor(NSString *hex, NSString *tip) {
     }
     [previous setNextKeyView:first];
 }
+- (NSDictionary *)currentFavorite {
+    NSString *tip = tipIDs[[self currentTip]];
+    NSInteger i = LNWidthIndex(strokeWidth);
+    if (i==NSNotFound) return nil;
+    NSInteger angle = [tip isEqual:@"fountain"] ? [(LNCanvas *)canvas nibAngle] : -1;
+    return [NSDictionary dictionaryWithObjectsAndKeys:tip,@"tool",ink,@"color",LNWidths[i],@"width",
+        [NSString stringWithFormat:@"%ld",(long)angle],@"nib",nil];
+}
+- (void)loadFavorites {
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    leftHanded = [defaults boolForKey:@"LeftHanded"];
+    favorites = [NSMutableArray new];
+    NSArray *widths = [NSArray arrayWithObjects:LNWidths count:LNWidthCount];
+    NSArray *colors = [NSArray arrayWithObjects:pigments count:LNColorCount];
+    for (NSDictionary *item in [defaults arrayForKey:@"InkFavorites"]) {
+        if (![item isKindOfClass:[NSDictionary class]] || [item count]!=4) continue;
+        NSString *nib = [item objectForKey:@"nib"];
+        if (LNTip([item objectForKey:@"tool"])==NSNotFound ||
+            ![widths containsObject:[item objectForKey:@"width"]] ||
+            ![colors containsObject:[item objectForKey:@"color"]] ||
+            ![nib isKindOfClass:[NSString class]] || [nib integerValue]<-1 || [nib integerValue]>=180 ||
+            [favorites containsObject:item]) continue;
+        [favorites addObject:item];
+        if ([favorites count]==LNFavoriteCount) break;
+    }
+}
+- (void)configureFavorite:(LNInkButton *)button at:(NSUInteger)i {
+    NSDictionary *item = [favorites objectAtIndex:i];
+    NSString *tip = [item objectForKey:@"tool"], *hex = [item objectForKey:@"color"];
+    BOOL active = [tool isEqual:tip] && [item isEqual:[self currentFavorite]];
+    [button configure:@"favorite" label:@"" selected:active palette:LMPaletteCurrent()];
+    [button setTag:i];
+    [button setToolTip:[@"Favorite, " stringByAppendingString:LNFavoriteTitle(item)]];
+    [button setSymbol:tip color:LNInkColor(hex,tip) width:[[item objectForKey:@"width"] doubleValue]];
+}
+- (void)favoritesChanged {
+    [[NSUserDefaults standardUserDefaults] setObject:favorites forKey:@"InkFavorites"];
+    if (!chooser) [self refreshInk];
+    [self arrange];
+}
+- (void)saveFavorite:(id)sender {
+    NSDictionary *item = [self currentFavorite];
+    if (!item || [favorites containsObject:item]) return;
+    if (penMenu) [self dismissInk];
+    if ([favorites count]==LNFavoriteCount) {
+        [self dismissInk];
+        [self showMessage:@"Remove a favorite in Ink → Favorites to make room for another."];
+        return;
+    }
+    [favorites insertObject:item atIndex:0];
+    [self favoritesChanged];
+}
+- (void)useFavorite:(NSUInteger)i {
+    if (i>=[favorites count]) return;
+    NSDictionary *item = [favorites objectAtIndex:i];
+    [self dismissInk];
+    if ([[item objectForKey:@"tool"] isEqual:@"fountain"])
+        [delegate workspaceAction:@"nib" value:[item objectForKey:@"nib"]];
+    for (NSString *key in [NSArray arrayWithObjects:@"width",@"color",@"tool",nil])
+        [delegate workspaceAction:key value:[item objectForKey:key]];
+}
+- (void)pickFavorite:(LMBarButton *)sender { [self useFavorite:[sender tag]]; }
+- (BOOL)isLeftHanded { return leftHanded; }
+- (void)toggleHandedness:(id)sender {
+    leftHanded = !leftHanded;
+    [[NSUserDefaults standardUserDefaults] setBool:leftHanded forKey:@"LeftHanded"];
+    [(LNToolBar *)palette mirror];
+    [self connectKeyViews];
+    [self arrange];
+}
 - (void)makePalette {
-    palette = [[[LMFloatingBar alloc] initWithFrame:NSZeroRect] autorelease];
+    [self loadFavorites];
+    palette = [[[LNToolBar alloc] initWithFrame:NSZeroRect] autorelease];
     [palette setBarLabel:@"Note tools"];
     [self addSubview:palette];
     NSMutableArray *buttons = [NSMutableArray array];
@@ -759,6 +903,14 @@ static NSColor *LNInkColor(NSString *hex, NSString *tip) {
         [buttons addObject:b]; [palette addControl:b];
     }
     tools = [buttons copy];
+    [buttons removeAllObjects];
+    for (NSUInteger i=0; i<LNFavoriteCount; i++) {
+        LNInkButton *b = [[[LNInkButton alloc] initWithFrame:NSZeroRect] autorelease];
+        [b setHidden:YES];
+        [b setTarget:self]; [b setAction:@selector(pickFavorite:)];
+        [buttons addObject:b]; [palette addControl:b];
+    }
+    favoriteButtons = [buttons copy];
     more = [palette addItemWithTitle:@"" icon:LMIconEllipsis command:@"More tools" target:self action:@selector(pressed:)];
     color = [[[LNInkButton alloc] initWithFrame:NSZeroRect] autorelease];
     [color configure:@"Ink color" label:@"" selected:NO palette:LMPaletteCurrent()];
@@ -769,6 +921,7 @@ static NSColor *LNInkColor(NSString *hex, NSString *tip) {
     selection = [palette addItemWithTitle:@"" icon:LMIconSliders command:@"Selection actions"
                                     target:self action:@selector(pressed:)];
     [selection setHidden:YES];
+    if (leftHanded) [(LNToolBar *)palette mirror];
     drawingOptions = [NSMutableSet new];
     smoothing = LMInkBalanced;
     strokeWidth = 2.5;
@@ -835,6 +988,7 @@ static NSColor *LNInkColor(NSString *hex, NSString *tip) {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     [search setDelegate:nil]; [titleField setDelegate:nil]; [collection setDelegate:nil];
     [library release]; [notes release]; [currentID release]; [filter release]; [memberships release];
+    [favorites release]; [favoriteButtons release];
     [drawingOptions release]; [tools release]; [tool release]; [ink release]; [positions release]; [query release];
     [super dealloc];
 }
@@ -861,6 +1015,7 @@ static NSColor *LNInkColor(NSString *hex, NSString *tip) {
                               heading || f==titleField)];
         }
     }
+    if (penMenu) [self dismissInk];
     if (!chooser) [self refreshInk];
     [list setNeedsDisplay:YES]; [folders setNeedsDisplay:YES];
     [self arrange];
@@ -870,17 +1025,19 @@ static NSColor *LNInkColor(NSString *hex, NSString *tip) {
 }
 - (void)refreshInk {
     NSInteger tip = [self currentTip];
-    NSString *name = [ink length] ? ink : @"Automatic";
-    for (NSUInteger i=0; i<LNColorCount; i++) if ([ink isEqual:pigments[i]]) name = inkNames[i];
-    NSString *size = @"";
-    for (NSUInteger i=0; i<LNWidthCount; i++) if (strokeWidth==[LNWidths[i] doubleValue]) size = LNWidthNames[i];
+    NSString *name = LNInkName(ink);
+    NSInteger width = LNWidthIndex(strokeWidth);
+    NSString *size = width==NSNotFound ? @"" : LNWidthNames[width];
     NSString *summary = [NSString stringWithFormat:@"%@ · %@",size,name];
     [(LNInkButton *)color setSymbol:nil color:LNInkColor(ink,tipIDs[tip]) width:strokeWidth];
     [color setToolTip:[NSString stringWithFormat:@"Ink color, %@ · %@ · %@ · %@",name,tipNames[tip],size,smoothingNames[smoothing]]];
     LNInkButton *pen = [tools firstObject];
     [pen setSymbol:tipIDs[penTip] color:LNInkColor(ink,tipIDs[penTip]) width:strokeWidth];
     [pen setToolTip:[NSString stringWithFormat:@"%@ · %@ · %@",tipNames[penTip],size,name]];
-    [chooser displayTip:tip width:strokeWidth color:ink smoothing:smoothing title:summary];
+    for (NSUInteger i=0; i<[favorites count]; i++)
+        [self configureFavorite:[favoriteButtons objectAtIndex:i] at:i];
+    if (chooser) [chooser displayTip:tip width:strokeWidth color:ink smoothing:smoothing title:summary
+        nib:[(LNCanvas *)canvas nibAngle] saved:[favorites containsObject:[self currentFavorite]]];
 }
 - (void)setInkWidth:(CGFloat)width { strokeWidth=width; [self refreshInk]; }
 - (void)setInkColor:(NSString *)hex {
@@ -1014,9 +1171,12 @@ static NSColor *LNInkColor(NSString *hex, NSString *tip) {
     [share setToolTip:shared ? @"Agent access is on. Agents can read this note and propose additions. Click to turn off."
                             : @"Allow Agent Access so agents can read this note and propose additions."];
     NSString *style = [current objectForKey:@"paper"] ?: @"plain";
-    [paper configure:style label:[style capitalizedString] selected:NO palette:LMPaletteCurrent()];
+    NSString *name = [[style componentsSeparatedByString:@":"] lastObject];
+    name = [name capitalizedString];
+    [paper configure:style label:name selected:NO palette:LMPaletteCurrent()];
     [paper setIcon:[style isEqual:@"grid"] ? LMIconGrid : [style isEqual:@"ruled"] ? LMIconList : LMIconDocument];
-    [paper setToolTip:[@"Paper, " stringByAppendingString:[style capitalizedString]]];
+    NSString *kind = [style hasPrefix:@"notebook:"] ? @"Paper, Notebook · " : @"Paper, ";
+    [paper setToolTip:[kind stringByAppendingString:name]];
     if (changed && current && !selecting) {
         // Keep a collection open when creating or following a link within it.
         if (![filter hasPrefix:@"folder/"] || ![library preview:current scope:filter query:nil]) {
@@ -1039,7 +1199,20 @@ static NSColor *LNInkColor(NSString *hex, NSString *tip) {
 - (BOOL)singlePage {
     return !focused && LMSinglePage([self bounds],[self columnOptions],YES);
 }
+// Reference replaces the two browsing columns until the reader explicitly
+// unfolds them. Never persist this automatic transition as a preference.
+- (void)setReadingBeside:(BOOL)reading {
+    if (reading && !panes.listHidden) {
+        foldedForReference=YES;
+        panes.listHidden=YES;
+    } else if (!reading && foldedForReference) {
+        foldedForReference=NO;
+        panes.listHidden=NO;
+    }
+    [self showDetail];
+}
 - (void)savePanes {
+    foldedForReference=NO;
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
     [defaults setDouble:panes.navigationWidth forKey:@"CollectionsWidth"];
     [defaults setDouble:panes.listWidth forKey:@"NotesWidth"];
@@ -1091,6 +1264,14 @@ static NSColor *LNInkColor(NSString *hex, NSString *tip) {
     [selection setHidden:!selectedObjects];
     [more setHidden:YES];
     for (LMBarButton *b in tools) [b setHidden:NO];
+    // Saved inks have fixed slots. At compact widths they remain available
+    // under the star, leaving the active tool and Undo within reach.
+    for (LNInkButton *b in favoriteButtons) [b setHidden:YES];
+    for (NSUInteger i=0; i<[favorites count]; i++) {
+        LNInkButton *b = [favoriteButtons objectAtIndex:i];
+        [b setHidden:NO];
+        if ([palette fittingSize].width>room) { [b setHidden:YES]; break; }
+    }
     // Keep the chosen tool on the bar even when it came from the menu.
     for (LMBarButton *b in [tools reverseObjectEnumerator]) {
         if ([palette fittingSize].width <= room) break;
@@ -1101,6 +1282,7 @@ static NSColor *LNInkColor(NSString *hex, NSString *tip) {
     if ([palette fittingSize].width>room) [selection setHidden:YES];
     [palette placeInBounds:stage inset:inset];
     [palette layoutItems];
+    [penMenu placeIn:stage above:[palette frame]];
     if (chooser) {
         [chooser placeAbove:[palette frame] inPane:stage scale:scale];
         [self refreshInk];
@@ -1141,6 +1323,8 @@ static NSColor *LNInkColor(NSString *hex, NSString *tip) {
     BOOL visible = !NSIsEmptyRect(r) && currentID;
     BOOL compact = [self singlePage];
     BOOL metadata = !previewing && !focused && (!compact || detailsOpen);
+    BOOL pageButton = !metadata && !previewing && [[paper command] hasPrefix:@"notebook:"] &&
+        (focused || NSWidth(r)>=2*LMSpace3+(5+canReturn)*(h+LMSpace1)-LMSpace1);
     [details setHidden:!visible || !compact || previewing];
     [back setHidden:!visible || focused];
     [connections setHidden:!visible || previewing];
@@ -1152,7 +1336,7 @@ static NSColor *LNInkColor(NSString *hex, NSString *tip) {
     CGFloat w = NSWidth(r), inset = LMSpace3, x = inset, end = w-inset;
     CGFloat y = LMSpace2, titleH = MAX(h,ceil(LMTypeTitleHeight*scale)+LMSpace2);
     CGFloat buttonY = y + floor((titleH-h)/2);
-    CGFloat reserved = (previewing ? 1 : 2 + compact + canReturn)*(h+LMSpace1);
+    CGFloat reserved = (previewing ? 1 : 2 + compact + canReturn + pageButton)*(h+LMSpace1);
     if (!focused) {
         BOOL reveal = panes.navigationHidden || panes.listHidden;
         NSString *label = compact ? @"Back to notes" : reveal ? @"Show Sidebar" : @"Hide Sidebar";
@@ -1172,6 +1356,12 @@ static NSColor *LNInkColor(NSString *hex, NSString *tip) {
         [details setIcon:shared ? LMIconChip : LMIconSliders];
         end -= h;
         LNPlace(details,LNBox(r,end,buttonY,h,h,rtl));
+        end -= LMSpace1;
+    }
+    if (pageButton) {
+        [paper setTitle:@""];
+        end -= h;
+        LNPlace(paper,LNBox(r,end,buttonY,h,h,rtl));
         end -= LMSpace1;
     }
     [focus configure:focused ? @"Leave focus mode" : @"Focus mode" label:focused ? @"Done" : @"Focus"
@@ -1194,7 +1384,8 @@ static NSColor *LNInkColor(NSString *hex, NSString *tip) {
         CGFloat gap = LMSpace1;
         end = w-inset;
         [share setTitle:shared ? @"Agent Access On" : @"Allow Agent Access"];
-        [paper setTitle:[[paper command] capitalizedString]];
+        NSString *style = [[[paper command] componentsSeparatedByString:@":"] lastObject];
+        [paper setTitle:[style capitalizedString]];
         NSString *first = [memberships count] ? [memberships objectAtIndex:0] : @"";
         [file setTitle:first];
         CGFloat minimum = 2*h+LMSizeButtonMinWidth*scale+4*gap;
@@ -1330,7 +1521,7 @@ static NSColor *LNInkColor(NSString *hex, NSString *tip) {
     [self showDetail];
 }
 - (BOOL)goBack {
-    if (chooser) { [self dismissInk]; return YES; }
+    if (chooser || penMenu) { [self dismissInk]; return YES; }
     if (focused) { [self toggleFocus]; return YES; }
     if (![self singlePage] && panes.listHidden) { [self toggleSidebar]; return YES; }
     if ([search currentEditor] && [query length]) {
@@ -1476,9 +1667,32 @@ static NSColor *LNInkColor(NSString *hex, NSString *tip) {
         return;
     }
     if ([args count]<3 || ![[args objectAtIndex:2] isEqual:currentID]) return;
+    if ([action isEqual:@"saveFavorite"]) { [self saveFavorite:item]; return; }
+    if ([action isEqual:@"useFavorite"]) { [self useFavorite:[value integerValue]]; return; }
+    if ([action isEqual:@"removeFavorite"]) {
+        NSUInteger i = [value integerValue];
+        if (i<[favorites count]) { [favorites removeObjectAtIndex:i]; [self favoritesChanged]; }
+        return;
+    }
+    if ([action isEqual:@"leftHanded"]) { [self toggleHandedness:item]; return; }
+    if ([action isEqual:@"penMenu"]) {
+        NSRect area = [canvas bounds];
+        [self showPenMenuAt:NSMakePoint(NSMidX(area),NSMidY(area))];
+        return;
+    }
+    if ([action isEqual:@"writingZoom"] ||
+        [action isEqual:@"advanceLine"] || [action isEqual:@"ruler"]) [self dismissInk];
     [delegate workspaceAction:action value:value];
+    if ([action isEqual:@"nib"]) [self refreshInk];
 }
 - (void)dismissInk {
+    if (penMenu) {
+        LNRadialMenu *closing = penMenu; penMenu = nil;
+        if (![canvas isHiddenOrHasHiddenAncestor]) [[self window] makeFirstResponder:canvas];
+        [[closing retain] autorelease];
+        [closing removeFromSuperview];
+        LMWindowRefreshOccludedTracking([self window]);
+    }
     if (!chooser) return;
     LNInkChooser *closing = chooser; chooser = nil;
     if ([inkInvoker isHiddenOrHasHiddenAncestor]) inkInvoker = color;
@@ -1498,21 +1712,105 @@ static NSColor *LNInkColor(NSString *hex, NSString *tip) {
     [self refreshInk];
     [chooser focusTip:[self currentTip]];
 }
+- (void)showPenMenuAt:(NSPoint)point {
+    if (previewing || !currentID || [canvas isHiddenOrHasHiddenAncestor] || ![self window]) return;
+    [self dismissInk];
+    penMenu = [[[LNRadialMenu alloc] initIn:self at:point] autorelease];
+    LNInkButton *pen = [penMenu add:@"pen" name:[(LMBarButton *)[tools firstObject] toolTip]
+        selected:[tool isEqual:tipIDs[penTip]]];
+    [pen setTag:penTip];
+    [pen setSymbol:tipIDs[penTip] color:LNInkColor(ink,tipIDs[penTip]) width:strokeWidth];
+    for (NSInteger i=1; i<=3; i++)
+        [penMenu add:toolIDs[i] name:toolNames[i] selected:[tool isEqual:toolIDs[i]]];
+    LNInkButton *dot = [penMenu add:@"Ink color" name:@"Choose Ink" selected:NO];
+    [dot setSymbol:nil color:LNInkColor(ink,tipIDs[[self currentTip]]) width:strokeWidth];
+    BOOL zoom = [(LNCanvas *)canvas isWritingZoom];
+    [[penMenu add:@"writingZoom" name:zoom ? @"End Writing Zoom" : @"Writing Zoom" selected:zoom]
+        setIcon:LMIconSearch];
+    // Keep the two newest favorites closest to the pen stop. Fill unused
+    // positions with alternative tips, never a duplicate of the active pen.
+    NSInteger alternative = LNTip(@"brush");
+    for (NSUInteger i=0; i<2; i++) {
+        if (i<[favorites count]) {
+            [self configureFavorite:[penMenu add:@"favorite" name:@"" selected:NO] at:i];
+        } else {
+            if (alternative==penTip) alternative--;
+            NSString *tip = tipIDs[alternative];
+            LNInkButton *b = [penMenu add:@"pen" name:tipNames[alternative] selected:NO];
+            [b setTag:alternative];
+            [b setSymbol:tip color:LNInkColor(ink,tip) width:strokeWidth];
+            alternative--;
+        }
+    }
+    [[penMenu add:@"cancel" name:@"Close Pen Menu" selected:NO] setIcon:LMIconClose];
+    [penMenu placeIn:[canvas frame] above:[palette frame]];
+    [penMenu focusFirst];
+    LMWindowRefreshOccludedTracking([self window]);
+}
+- (void)pickRadial:(LMBarButton *)sender {
+    NSString *key = [sender command];
+    [self dismissInk];
+    if ([key isEqual:@"cancel"]) return;
+    if ([key isEqual:@"Ink color"]) [self openInkFrom:color];
+    else if ([key isEqual:@"favorite"]) [self pickFavorite:sender];
+    else if ([key isEqual:@"writingZoom"]) [delegate workspaceAction:key value:nil];
+    else {
+        if ([key isEqual:@"pen"]) key = tipIDs[[sender tag]];
+        [delegate workspaceAction:@"tool" value:key];
+    }
+}
+- (void)fillFavorites:(NSMenu *)menu {
+    NSDictionary *selected = [self currentFavorite];
+    if (selected && ![favorites containsObject:selected] && [favorites count]<LNFavoriteCount)
+        [self addEntry:@"Save Favorite" to:menu action:@"saveFavorite" value:@"" checked:NO];
+    for (NSUInteger i=0; i<[favorites count]; i++) {
+        NSDictionary *item = [favorites objectAtIndex:i];
+        [self addEntry:LNFavoriteTitle(item) to:menu action:@"useFavorite"
+            value:[NSString stringWithFormat:@"%lu",(unsigned long)i] checked:[item isEqual:selected]];
+    }
+    if ([favorites count]) {
+        [menu addItem:[NSMenuItem separatorItem]];
+        NSMenu *remove = LMSubmenu(menu,@"Remove Favorite");
+        for (NSUInteger i=0; i<[favorites count]; i++)
+            [self addEntry:LNFavoriteTitle([favorites objectAtIndex:i]) to:remove action:@"removeFavorite"
+                value:[NSString stringWithFormat:@"%lu",(unsigned long)i] checked:NO];
+    }
+}
+- (void)fillAids:(NSMenu *)menu {
+    LNCanvas *view = (LNCanvas *)canvas;
+    BOOL zoom = [view isWritingZoom];
+    [self addEntry:@"Writing Zoom" to:menu action:@"writingZoom" value:@"" checked:zoom];
+    if (zoom) [self addEntry:@"Next Writing Line" to:menu action:@"advanceLine" value:@"" checked:NO];
+    for (NSString *key in [NSArray arrayWithObjects:@"nib",@"ruler",nil]) {
+        BOOL nib = [key isEqual:@"nib"];
+        CGFloat angle = nib ? [view nibAngle] : [view rulerAngle];
+        NSMenu *angles = LMSubmenu(menu,nib ? @"Fountain Nib" : @"Straightedge");
+        [self addEntry:nib ? @"Follow Tilt" : @"Off" to:angles action:key value:@"-1" checked:angle<0];
+        for (NSString *value in [NSArray arrayWithObjects:@"0",@"30",@"45",@"60",@"90",@"120",@"135",@"150",nil]) {
+            NSString *label = [LMFormatInteger([value integerValue]) stringByAppendingString:@"°"];
+            [self addEntry:label to:angles action:key value:value checked:angle==[value integerValue]];
+        }
+    }
+    [menu addItem:[NSMenuItem separatorItem]];
+    for (NSUInteger i=0; i<sizeof(optionIDs)/sizeof(*optionIDs); i++) {
+        BOOL on = [drawingOptions containsObject:optionIDs[i]];
+        [self addEntry:optionNames[i] to:menu action:optionIDs[i] value:on ? @"0" : @"1" checked:on];
+    }
+    [menu addItem:[NSMenuItem separatorItem]];
+    [self addEntry:@"Left-Handed Layout" to:menu action:@"leftHanded" value:@"" checked:leftHanded];
+    [self addEntry:@"Pen Menu" to:menu action:@"penMenu" value:@"" checked:NO];
+}
 - (void)pickInk:(LMBarButton *)sender {
     NSString *key = [sender command];
     if ([key isEqual:@"Done"]) { [self dismissInk]; return; }
-    if ([key isEqual:@"Smoothing"] || [key isEqual:@"Drawing aids"]) {
+    if ([key isEqual:@"Smoothing"] || [key isEqual:@"Drawing aids"] || [key isEqual:@"Favorites"]) {
         NSMenu *menu = [[[NSMenu alloc] initWithTitle:key] autorelease];
         if ([key isEqual:@"Smoothing"]) {
             for (NSInteger i=LMInkRaw; i<=LMInkSteady; i++)
                 [self addEntry:smoothingNames[i] to:menu action:@"smoothing"
                     value:[NSString stringWithFormat:@"%ld",(long)i] checked:smoothing==i];
-        } else {
-            for (NSUInteger i=0; i<sizeof(optionIDs)/sizeof(*optionIDs); i++) {
-                BOOL on = [drawingOptions containsObject:optionIDs[i]];
-                [self addEntry:optionNames[i] to:menu action:optionIDs[i] value:on ? @"0" : @"1" checked:on];
-            }
-        }
+        } else if ([key isEqual:@"Favorites"]) [self fillFavorites:menu];
+        else [self fillAids:menu];
         [sender showMenu:menu];
         return;
     }
@@ -1527,6 +1825,61 @@ static NSColor *LNInkColor(NSString *hex, NSString *tip) {
     [menu addItem:[NSMenuItem separatorItem]];
     for (NSUInteger i=0; i<sizeof(stencilIDs)/sizeof(*stencilIDs); i++)
         [self addEntry:stencilNames[i] to:menu action:@"stencil" value:stencilIDs[i] checked:NO];
+}
+- (void)fillPaper:(NSMenu *)menu {
+    NSString *style = [paper command];
+    NSDictionary *note = nil;
+    for (NSDictionary *entry in notes) if ([[entry objectForKey:@"id"] isEqual:currentID]) {
+        note = entry; break;
+    }
+    BOOL imported = [note objectForKey:@"document"]!=nil;
+    if ([style hasPrefix:@"notebook:"]) {
+        LNCanvas *view = (LNCanvas *)canvas;
+        NSUInteger number = [view currentPage], total = [view pageCount];
+        NSArray *marks = [note objectForKey:@"bookmarks"];
+        NSString *title = [NSString stringWithFormat:@"Page %@ of %@",LMFormatInteger(number),LMFormatInteger(total)];
+        NSMenu *pages = LMSubmenu(menu,title);
+        // Bound the popup even when an object sits thousands of pages away.
+        NSUInteger start = number>4 ? number-4 : 1, end = MIN(total,start+8);
+        if (start>1) [self addEntry:@"First Page" to:pages action:@"goPage" value:@"1" checked:NO];
+        for (NSUInteger i=start; i<=end; i++) {
+            NSString *label = [@"Page " stringByAppendingString:LMFormatInteger(i)];
+            [self addEntry:label to:pages action:@"goPage" value:[[NSNumber numberWithUnsignedInteger:i] stringValue]
+                checked:i==number];
+        }
+        if (end<total) [self addEntry:@"Last Page" to:pages action:@"goPage"
+            value:[[NSNumber numberWithUnsignedInteger:total] stringValue] checked:NO];
+        if (number>1) [self addEntry:@"Previous Page" to:menu action:@"prevPage" value:@"" checked:NO];
+        if (number<total) [self addEntry:@"Next Page" to:menu action:@"nextPage" value:@"" checked:NO];
+        [self addEntry:@"Fit Page" to:menu action:@"fitPage" value:@"" checked:NO];
+        [self addEntry:@"Add Page" to:menu action:@"addPage" value:@"" checked:NO];
+        BOOL marked = [marks containsObject:[NSNumber numberWithUnsignedInteger:number]];
+        [self addEntry:marked ? @"Remove Bookmark" : @"Bookmark Page" to:menu action:@"bookmark" value:@"" checked:NO];
+        if ([marks count]) {
+            NSMenu *bookmarks = LMSubmenu(menu,@"Bookmarks");
+            for (NSNumber *mark in marks)
+                [self addEntry:[@"Page " stringByAppendingString:LMFormatInteger([mark integerValue])] to:bookmarks
+                    action:@"goPage" value:[mark stringValue] checked:[mark unsignedIntegerValue]==number];
+        }
+        if (imported) [self addEntry:[view annotationsHidden] ? @"Show Annotations" : @"Hide Annotations"
+            to:menu action:@"annotations" value:@"" checked:NO];
+        [menu addItem:[NSMenuItem separatorItem]];
+    }
+    NSMenu *notebook = LMSubmenu(menu,@"Notebook");
+    NSMenu *infinite = LMSubmenu(menu,@"Infinite Canvas");
+    NSArray *basic = [NSArray arrayWithObjects:@"plain",@"ruled",@"grid",@"dots",nil];
+    NSArray *extra = [NSArray arrayWithObjects:@"cornell",@"engineering",@"music",@"storyboard",
+                                     imported ? @"document" : nil,nil];
+    for (NSString *name in [basic arrayByAddingObjectsFromArray:extra]) {
+        NSString *value = [@"notebook:" stringByAppendingString:name];
+        [self addEntry:[name capitalizedString] to:notebook action:@"paper" value:value checked:[style isEqual:value]];
+    }
+    for (NSString *name in basic)
+        [self addEntry:[name capitalizedString] to:infinite action:@"paper" value:name checked:[style isEqual:name]];
+    [menu addItem:[NSMenuItem separatorItem]];
+    BOOL narrow = NSWidth([self bounds])<=LMLayoutCompactMin;
+    [self addEntry:narrow ? @"Import…" : @"Import Document…" to:menu action:@"import" value:@"" checked:NO];
+    [self addEntry:narrow ? @"Reference…" : @"Open Reference…" to:menu action:@"reference" value:@"" checked:NO];
 }
 - (void)openMenu:(LMBarButton *)sender {
     NSMenu *menu = [[[NSMenu alloc] initWithTitle:[sender toolTip]] autorelease];
@@ -1557,9 +1910,10 @@ static NSColor *LNInkColor(NSString *hex, NSString *tip) {
                 [self addEntry:name to:menu action:@"tool" value:value checked:[tool isEqual:value]];
             }
         }
+        [menu addItem:[NSMenuItem separatorItem]];
+        [self fillFavorites:LMSubmenu(menu,@"Favorites")];
     } else if (sender==paper) {
-        for (NSString *style in [NSArray arrayWithObjects:@"plain",@"ruled",@"grid",@"dots",nil])
-            [self addEntry:[style capitalizedString] to:menu action:@"paper" value:style checked:[[paper command] isEqual:style]];
+        [self fillPaper:menu];
     } else {
         if (sender==file && captured) {
             [self addEntry:@"Capture Details…" to:menu action:@"captureDetails" value:@"" checked:NO];
