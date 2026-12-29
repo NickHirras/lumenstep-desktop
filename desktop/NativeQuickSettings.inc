@@ -203,6 +203,8 @@ static void qsDrawTileIcon(NSString *icon, CGFloat cx, CGFloat cy, CGFloat size,
         qsDrawThemeSplitIcon(cx, cy, size, color);
     } else if ([icon isEqual:@"keyboard"]) {
         LMDrawIcon(LMIconKeyboard, box, color, NO);
+    } else if ([icon isEqual:@"stylus"]) {
+        drawDeviceIcon(@"stylus", cx, cy, size * 0.94, color);
     } else if ([icon isEqual:@"airplane"]) {
         drawStatusAirplaneIcon(cx, cy, size * 0.95, color);
     } else if ([icon isEqual:@"hotspot"]) {
@@ -786,6 +788,14 @@ static void qsDrawWrappedCenterText(NSString *text, NSRect box, NSDictionary *at
         else if (number(sub, @"hasBattery"))
             cy += 40.0;
         if ([[sub objectForKey:@"stayAwakeDetail"] length]) cy += 20.0;
+        NSArray *periphs = [sub objectForKey:@"peripherals"];
+        if ([periphs isKindOfClass:[NSArray class]] && [periphs count])
+            cy += 10.0 + 20.0 + [periphs count] * 44.0;
+    } else if ([view isEqual:@"stylus"]) {
+        cy += number(sub, @"hasBattery") ? 58.0 : 44.0; // stylus name + battery/status + bar
+        cy += 22.0 + 38.0 + 10.0; // TOOLS heading + New Note / Capture pills
+        cy += 22.0 + 38.0; // TIP FEEL heading + Soft/Normal/Firm segments
+        cy += 42.0; // Ignore touch while using pen switch
     } else if ([view isEqual:@"modes"]) {
         cy += 26.0 + 38.0 + 14.0; // Quiet status + timed pills
         NSDictionary *focus = [sub objectForKey:@"focus"];
@@ -1091,6 +1101,7 @@ static void qsDrawWrappedCenterText(NSString *text, NSRect box, NSDictionary *at
                                 @"profile", @"sub", pk, @"profile", nil]
                       disabled:!number(sub, @"profileEditable") selected:[activeP isEqual:pk] inScroll:YES];
             }
+            by += 38.0;
         } else if (number(sub, @"hasBattery")) {
             BOOL bs = number(sub, @"saverActive") || number(sub, @"manualSaver");
             [self addHitId:@"pwr:saver" label:@"Battery Saver"
@@ -1099,7 +1110,64 @@ static void qsDrawWrappedCenterText(NSString *text, NSRect box, NSDictionary *at
                    payload:[NSDictionary dictionaryWithObjectsAndKeys:
                             @"batterySaver", @"sub", [NSNumber numberWithBool:!bs], @"enabled", nil]
                   disabled:!sEdit selected:bs inScroll:YES];
+            by += 40.0;
         }
+        if ([[sub objectForKey:@"stayAwakeDetail"] length]) by += 20.0;
+        NSArray *periphs = [sub objectForKey:@"peripherals"];
+        if ([periphs isKindOfClass:[NSArray class]] && [periphs count]) {
+            by += 10.0 + 20.0;
+            for (int i = 0; i < (int)[periphs count]; ++i) {
+                NSDictionary *pd = [periphs objectAtIndex:i];
+                NSString *pName = [pd objectForKey:@"name"] ?: @"Device";
+                int pCap = number(pd, @"capacity");
+                NSString *pPage = [pd objectForKey:@"settingsPage"] ?: @"bluetooth";
+                [self addHitId:[NSString stringWithFormat:@"pwrDev:%d", i]
+                         label:[NSString stringWithFormat:@"%@, %d%%", pName, pCap]
+                          rect:NSMakeRect(left, by, inner, 40.0)
+                        action:@"openSettings" kind:@"row"
+                       payload:[NSDictionary dictionaryWithObject:pPage forKey:@"page"]
+                      disabled:NO selected:NO inScroll:YES];
+                by += 44.0;
+            }
+        }
+    } else if ([view isEqual:@"stylus"]) {
+        by += number(sub, @"hasBattery") ? 58.0 : 44.0;
+        by += 22.0;
+        CGFloat bw = floor((inner - 8.0) * 0.5);
+        [self addHitId:@"stylus:newNote" label:@"New Note"
+                  rect:NSMakeRect(left, by, bw, 34.0)
+                action:@"stylusAction" kind:@"pillSecondary"
+               payload:[NSDictionary dictionaryWithObject:@"newNote" forKey:@"sub"]
+              disabled:NO selected:NO inScroll:YES];
+        [self addHitId:@"stylus:capture" label:@"Capture Screen"
+                  rect:NSMakeRect(left + bw + 8.0, by, bw, 34.0)
+                action:@"stylusAction" kind:@"pillSecondary"
+               payload:[NSDictionary dictionaryWithObject:@"capture" forKey:@"sub"]
+              disabled:NO selected:NO inScroll:YES];
+        by += 38.0 + 10.0 + 22.0;
+        BOOL canEdit = number(sub, @"canEdit");
+        int pIdx = number(sub, @"pressureIndex");
+        NSArray *pLbls = [sub objectForKey:@"pressureLabels"];
+        if (![pLbls isKindOfClass:[NSArray class]] || [pLbls count] < 3)
+            pLbls = [NSArray arrayWithObjects:@"Soft", @"Normal", @"Firm", nil];
+        CGFloat tw = floor((inner - 4.0) / 3.0);
+        for (int i = 0; i < 3; ++i) {
+            [self addHitId:[NSString stringWithFormat:@"stylusTip:%d", i]
+                     label:[NSString stringWithFormat:@"Tip feel: %@", [pLbls objectAtIndex:i]]
+                      rect:NSMakeRect(left + i * (tw + 2.0), by, tw, 30.0)
+                    action:@"stylusAction" kind:@"segment"
+                   payload:[NSDictionary dictionaryWithObjectsAndKeys:
+                            @"pressure", @"sub", [NSNumber numberWithInt:i], @"value", nil]
+                  disabled:!canEdit selected:(pIdx == i) inScroll:YES];
+        }
+        by += 38.0;
+        BOOL palm = [sub objectForKey:@"palmRejection"] ? number(sub, @"palmRejection") != 0 : YES;
+        [self addHitId:@"stylus:palm" label:@"Ignore touch while using pen"
+                  rect:NSMakeRect(left, by, inner, 38.0)
+                action:@"stylusAction" kind:@"switchRow"
+               payload:[NSDictionary dictionaryWithObjectsAndKeys:
+                        @"palmRejection", @"sub", [NSNumber numberWithBool:!palm], @"enabled", nil]
+              disabled:!canEdit selected:palm inScroll:YES];
     } else if ([view isEqual:@"modes"]) {
         by += 26.0;
         CGFloat qw = floor((inner - 12.0) / 3.0);
@@ -1271,6 +1339,7 @@ static void qsDrawWrappedCenterText(NSString *text, NSRect box, NSDictionary *at
         else if ([view isEqual:@"continuity"]) { fLbl = @"Continuity Settings…"; fPage = @"continuity"; }
         else if ([view isEqual:@"privacy"]) { fLbl = @"Sound & Media Settings…"; fPage = @"sound"; }
         else if ([view isEqual:@"keyboard"]) { fLbl = @"Keyboard Settings…"; fPage = @"keyboard"; }
+        else if ([view isEqual:@"stylus"]) { fLbl = @"Stylus Settings…"; fPage = @"stylus"; }
         [self addHitId:@"btn:subFooter" label:fLbl
                   rect:NSMakeRect(left, NSMaxY(card) - pad - 34.0, inner, 34.0)
                 action:@"openSettings" kind:@"pillSecondary"
@@ -1464,7 +1533,8 @@ static void qsDrawWrappedCenterText(NSString *text, NSRect box, NSDictionary *at
     }
     if ([act isEqual:@"sessionAction"] || [act isEqual:@"modesAction"] ||
         [act isEqual:@"privacyAction"] ||
-        [act isEqual:@"keyboardAction"] || [act isEqual:@"networkAction"] ||
+        [act isEqual:@"keyboardAction"] || [act isEqual:@"stylusAction"] ||
+        [act isEqual:@"networkAction"] ||
         [act isEqual:@"bluetoothAction"] || [act isEqual:@"castAction"] ||
         [act isEqual:@"powerAction"]) {
         NSMutableDictionary *msg = [NSMutableDictionary dictionaryWithDictionary:pl ?: [NSDictionary dictionary]];
@@ -2009,6 +2079,7 @@ static void qsDrawWrappedCenterText(NSString *text, NSRect box, NSDictionary *at
         else if ([view isEqual:@"continuity"]) title = @"Phone";
         else if ([view isEqual:@"privacy"]) title = @"Privacy & Camera";
         else if ([view isEqual:@"keyboard"]) title = @"Keyboard";
+        else if ([view isEqual:@"stylus"]) title = @"Stylus";
         else if ([view isEqual:@"session"]) title = @"Power & Session";
         shellText(title, NSMakeRect(NSMinX(headerRect) + 40.0, NSMinY(headerRect) + 4.0,
                                     NSWidth(headerRect) - 160.0, 24.0), shellFont(14, YES, ink));
@@ -2585,7 +2656,123 @@ static void qsDrawWrappedCenterText(NSString *text, NSRect box, NSDictionary *at
             }
             if ([[sub objectForKey:@"stayAwakeDetail"] length]) {
                 shellText([sub objectForKey:@"stayAwakeDetail"], NSMakeRect(left, by, inner, 18.0), shellFont(11, NO, muted));
+                by += 20.0;
             }
+            NSArray *periphs = [sub objectForKey:@"peripherals"];
+            if ([periphs isKindOfClass:[NSArray class]] && [periphs count]) {
+                by += 10.0;
+                shellText(@"DEVICE BATTERIES", NSMakeRect(left, by, inner, 16.0), shellFont(10.5, YES, muted));
+                by += 20.0;
+                for (int i = 0; i < (int)[periphs count]; ++i) {
+                    NSDictionary *pd = [periphs objectAtIndex:i];
+                    NSString *hid = [NSString stringWithFormat:@"pwrDev:%d", i];
+                    NSRect rr = NSMakeRect(left, by, inner, 40.0);
+                    NSBezierPath *rp = [NSBezierPath bezierPathWithRoundedRect:rr xRadius:10 yRadius:10];
+                    [btnBg setFill]; [rp fill];
+                    if ([hoverId isEqual:hid]) { [hoverWash setFill]; [rp fill]; }
+                    BOOL pLow = number(pd, @"low");
+                    BOOL pCrit = number(pd, @"critical");
+                    BOOL pChg = number(pd, @"charging");
+                    int pCap = MAX(0, MIN(100, number(pd, @"capacity")));
+                    NSColor *warnInk = [LMRawColor(pCrit ? pal.critical : pal.warning) colorWithAlphaComponent:vAlpha];
+                    drawDeviceIcon([pd objectForKey:@"category"] ?: @"bluetooth",
+                                   NSMinX(rr) + 15.0, NSMidY(rr), 16.0,
+                                   pLow ? warnInk : accentText);
+                    shellText([pd objectForKey:@"name"] ?: @"Device",
+                              NSMakeRect(NSMinX(rr) + 34.0, NSMinY(rr) + 4.0, inner - 110.0, 16.0),
+                              shellFont(12.5, YES, ink));
+                    shellText([pd objectForKey:@"status"] ?: @"Connected",
+                              NSMakeRect(NSMinX(rr) + 34.0, NSMinY(rr) + 20.0, inner - 110.0, 15.0),
+                              shellFont(10.5, NO, pLow ? warnInk : muted));
+                    NSString *pctTxt = [NSString stringWithFormat:@"%d%%", pCap];
+                    NSDictionary *pf = shellFont(11.5, YES, pLow ? warnInk : ink);
+                    NSSize ps = LMMeasureTabularString(pctTxt, pf);
+                    CGFloat pctX = NSMaxX(rr) - ps.width - 10.0;
+                    LMDrawTabularString(pctTxt, NSMakePoint(round(pctX), round(NSMidY(rr) - ps.height * 0.5)), pf);
+                    drawStatusBatteryGlyph(NSMakeRect(round(pctX - 23.0), round(NSMidY(rr) - 5.0), 18.0, 10.0),
+                                           pCap, pChg, NO, NO, NO, pLow ? warnInk : ink, pal.dark);
+                    if ([focusId isEqual:hid]) [self drawFocusRing:rr radius:10 pal:&pal alpha:vAlpha];
+                    by += 44.0;
+                }
+            }
+        } else if ([view isEqual:@"stylus"]) {
+            BOOL hasBat = number(sub, @"hasBattery");
+            BOOL sLow = number(sub, @"low");
+            BOOL sCrit = number(sub, @"critical");
+            BOOL sChg = number(sub, @"charging");
+            int sCap = MAX(0, MIN(100, number(sub, @"capacity")));
+            NSColor *warnInk = [LMRawColor(sCrit ? pal.critical : pal.warning) colorWithAlphaComponent:vAlpha];
+            drawDeviceIcon(@"stylus", left + 10.0, by + 18.0, 18.0, sLow ? warnInk : accentText);
+            shellText([sub objectForKey:@"name"] ?: @"Stylus",
+                      NSMakeRect(left + 28.0, by, inner - 32.0, 18.0), shellFont(13, YES, ink));
+            shellText([sub objectForKey:@"status"] ?: @"Ready",
+                      NSMakeRect(left + 28.0, by + 18.0, inner - 32.0, 18.0),
+                      shellFont(11.5, hasBat, sLow ? warnInk : (hasBat ? ink : muted)));
+            if (hasBat) {
+                NSRect bar = NSMakeRect(left, by + 44.0, inner, 7.0);
+                [[LMRawColor(pal.track) colorWithAlphaComponent:vAlpha] setFill];
+                [[NSBezierPath bezierPathWithRoundedRect:bar xRadius:3.5 yRadius:3.5] fill];
+                if (sCap > 0) {
+                    NSRect f = NSMakeRect(left, by + 44.0, MAX(7.0, round(inner * sCap / 100.0)), 7.0);
+                    NSColor *barColor = sLow ? warnInk : (sChg ? [LMRawColor(pal.success) colorWithAlphaComponent:vAlpha] : accentFill);
+                    [barColor setFill];
+                    [[NSBezierPath bezierPathWithRoundedRect:f xRadius:3.5 yRadius:3.5] fill];
+                }
+                by += 58.0;
+            } else {
+                by += 44.0;
+            }
+            shellText(@"PEN TOOLS", NSMakeRect(left, by, inner, 16.0), shellFont(10.5, YES, muted));
+            by += 22.0;
+            NSString *toolIds[2] = { @"stylus:newNote", @"stylus:capture" };
+            NSString *toolLbls[2] = { @"New Note", @"Capture Screen" };
+            for (int i = 0; i < 2; ++i) {
+                NSDictionary *th = [self hitForId:toolIds[i]];
+                if (!th) continue;
+                NSRect r = [[th objectForKey:@"rect"] rectValue];
+                NSBezierPath *p = [NSBezierPath bezierPathWithRoundedRect:r xRadius:17 yRadius:17];
+                [btnBg setFill]; [p fill];
+                if ([hoverId isEqual:toolIds[i]]) { [hoverWash setFill]; [p fill]; }
+                if ([pressedId isEqual:toolIds[i]]) { [pressWash setFill]; [p fill]; }
+                [btnRim setStroke]; [p setLineWidth:1.0]; [p stroke];
+                if (i == 0) drawDeviceIcon(@"stylus", NSMinX(r) + 18.0, NSMidY(r), 14.0, ink);
+                else qsDrawCaptureIcon(NSMinX(r) + 18.0, NSMidY(r), 14.5, ink);
+                NSDictionary *tf = shellFont(11.5, YES, ink);
+                NSSize ts = [toolLbls[i] sizeWithAttributes:tf];
+                [toolLbls[i] drawAtPoint:NSMakePoint(round(NSMinX(r) + 31.0), round(NSMidY(r) - ts.height * 0.5)) withAttributes:tf];
+                if ([focusId isEqual:toolIds[i]]) [self drawFocusRing:r radius:17 pal:&pal alpha:vAlpha];
+            }
+            by += 38.0 + 10.0;
+            shellText(@"TIP FEEL", NSMakeRect(left, by, inner, 16.0), shellFont(10.5, YES, muted));
+            by += 22.0;
+            int pIdx = number(sub, @"pressureIndex");
+            NSArray *pLbls = [sub objectForKey:@"pressureLabels"];
+            if (![pLbls isKindOfClass:[NSArray class]] || [pLbls count] < 3)
+                pLbls = [NSArray arrayWithObjects:@"Soft", @"Normal", @"Firm", nil];
+            CGFloat tw = floor((inner - 4.0) / 3.0);
+            [[LMRawColor(pal.segmentedBg) colorWithAlphaComponent:vAlpha] setFill];
+            [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(left, by, inner, 30.0) xRadius:8 yRadius:8] fill];
+            for (int i = 0; i < 3; ++i) {
+                NSRect sr = NSMakeRect(left + i * (tw + 2.0), by, tw, 30.0);
+                BOOL sel = (pIdx == i);
+                if (sel) {
+                    [[LMRawColor(pal.segmentedSelectedBg) colorWithAlphaComponent:vAlpha] setFill];
+                    [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(sr, 2, 2) xRadius:6 yRadius:6] fill];
+                }
+                NSString *lbl = [pLbls objectAtIndex:i];
+                NSDictionary *sf = shellFont(11.5, sel, sel ? ink : muted);
+                NSSize ss = [lbl sizeWithAttributes:sf];
+                [lbl drawAtPoint:NSMakePoint(round(NSMidX(sr) - ss.width * 0.5), round(NSMidY(sr) - ss.height * 0.5)) withAttributes:sf];
+                NSString *shid = [NSString stringWithFormat:@"stylusTip:%d", i];
+                if ([focusId isEqual:shid]) [self drawFocusRing:sr radius:8 pal:&pal alpha:vAlpha];
+            }
+            by += 38.0;
+            BOOL palm = [sub objectForKey:@"palmRejection"] ? number(sub, @"palmRejection") != 0 : YES;
+            shellText(@"Ignore touch while using pen", NSMakeRect(left + 4.0, by, inner - 50.0, 38.0),
+                      shellFont(12.5, YES, number(sub, @"canEdit") ? ink : muted));
+            connDrawSwitch(NSMakeRect(left + inner - 38.0, by + 9.0, 38.0, 20.0),
+                           palm ? 1.0 : 0.0, number(sub, @"canEdit") != 0,
+                           [focusId isEqual:@"stylus:palm"], &pal, vAlpha);
         } else if ([view isEqual:@"modes"]) {
             shellText([NSString stringWithFormat:@"QUIET · %@", [[sub objectForKey:@"dndLabel"] uppercaseString] ?: @"OFF"],
                       NSMakeRect(left, by, inner, 16.0), shellFont(10.5, YES, muted));

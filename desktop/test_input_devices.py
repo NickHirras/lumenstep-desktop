@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
+import json
 import sys
 import tempfile
 import unittest
@@ -218,9 +219,40 @@ class InputTests(unittest.TestCase):
             account.look()
             read.assert_called_once()
 
+    def test_stylus_digitizer_detection_and_preferences(self):
+        udev = self.home/'udev_stylus'
+        udev.mkdir()
+        (udev/'c13:64').write_text('E:ID_INPUT=1\nE:ID_INPUT_KEYBOARD=1\n')
+        account = Profile(self.home/'s_acc', self.home/'s_acc', udev=udev)
+        snap0 = account.snapshot(outputs=['eDP-1', 'DP-1'])
+        self.assertEqual((snap0['stylus.present'], snap0['stylus.shown']), (0, 0))
+
+        # Plugging in an I2C-HID pen digitizer reveals and remembers the Stylus tab.
+        (udev/'c13:68').write_text('E:ID_INPUT=1\nE:ID_INPUT_TABLET=1\nE:NAME="Wacom HID 527F Pen"\n')
+        account.looked = None
+        snap1 = account.snapshot(outputs=['eDP-1', 'DP-1'])
+        self.assertEqual((snap1['stylus.present'], snap1['stylus.shown']), (1, 1))
+        self.assertEqual(snap1['stylus.deviceName'], 'Wacom HID 527F Pen')
+        self.assertEqual(snap1['stylus.outputIds'], ['', 'all', 'eDP-1', 'DP-1'])
+
+        with patch('input_devices.reload_compositor'):
+            account.start()
+            account.change('stylus.output', 'eDP-1')
+            account.change('stylus.pressure', 0)
+            account.change('stylus.palmRejection', 0)
+            account.change('stylus.button1', 1)
+            account.change('stylus.button2', 3)
+        tree = ET.parse(account.config/'rc.xml')
+        self.assertEqual(tree.findtext('tablet/mapToOutput'), 'eDP-1')
+        maps = {m.findtext('button'): m.findtext('to') for m in tree.findall('tablet/map')}
+        self.assertEqual(maps, {'Stylus': 'Right', 'Stylus2': 'None'})
+        rt = json.loads((self.home/'s_acc/lumen-stylus-settings.json').read_text())
+        self.assertEqual(rt, {'pressure': 0, 'palmRejection': False, 'button1': 'erase', 'button2': 'disabled'})
+
     def test_invalid(self):
         for key,value in [('layout', -1), ('layout','us\nBAD=1'), ('mouse.speed',101),
-                          ('pad.tap',2), ('repeatDelay',-100), ('unknown',1)]:
+                          ('pad.tap',2), ('repeatDelay',-100), ('stylus.pressure', 3),
+                          ('stylus.button1', 4), ('stylus.output', 'eDP-1;bad'), ('unknown',1)]:
             with self.assertRaises(ValueError):
                 self.profile.change(key,value)
         self.profile.path.parent.mkdir(parents=True,exist_ok=True)

@@ -235,6 +235,87 @@ def check_touchscreen_tab(d: Driver):
     print('verified Touchscreen tab visibility, search, light and dark layouts')
 
 
+def check_stylus_and_wireless_batteries(d: Driver):
+    # Hidden by default when stylus.shown is 0/absent; revealed by search or digitizer presence.
+    push(d, extra=dict(page=INPUT_PAGE, tab=0))
+    assert 'Stylus' not in d.names(), d.names()
+    d.goto('pen tip feel')
+    assert page() == 'Input Devices'
+    assert is_selected(d, 'Stylus'), d.names()
+    assert 'No stylus or pen digitizer is connected. These settings apply when you connect one.' in d.names(), d.names()
+
+    stylus_inputs = sample_inputs(**{
+        'stylus.shown': 1, 'stylus.present': 1,
+        'stylus.deviceName': 'Lenovo Precision Pen 2',
+        'stylus.outputNames': ['Automatic (Built-in display)', 'All displays', 'eDP-1'],
+        'stylus.outputIndex': 0,
+        'stylus.pressure': 1,
+        'stylus.palmRejection': 1,
+        'stylus.button1': 0,
+        'stylus.button2': 0,
+    })
+    periph_live = {
+        'devices': [
+            {'id': 'pen0', 'name': 'Lenovo Precision Pen 2', 'category': 'stylus',
+             'capacity': 78, 'charging': False, 'full': False, 'low': False, 'critical': False,
+             'cached': False, 'hasBattery': True, 'status': '78% · Ready'},
+            {'id': 'kb0', 'name': 'Keychron K3 Wireless', 'category': 'keyboard',
+             'capacity': 84, 'charging': False, 'full': False, 'low': False, 'critical': False,
+             'cached': False, 'hasBattery': True, 'status': 'Connected'},
+            {'id': 'ms0', 'name': 'MX Master 3S', 'category': 'mouse',
+             'capacity': 16, 'charging': False, 'full': False, 'low': True, 'critical': False,
+             'cached': False, 'hasBattery': True, 'status': 'Low battery'},
+        ],
+        'byCategory': {
+            'stylus': [{'id': 'pen0', 'name': 'Lenovo Precision Pen 2', 'category': 'stylus',
+                        'capacity': 78, 'charging': False, 'full': False, 'low': False, 'critical': False,
+                        'cached': False, 'hasBattery': True, 'status': '78% · Ready'}],
+            'keyboard': [{'id': 'kb0', 'name': 'Keychron K3 Wireless', 'category': 'keyboard',
+                          'capacity': 84, 'charging': False, 'full': False, 'low': False, 'critical': False,
+                          'cached': False, 'hasBattery': True, 'status': 'Connected'}],
+            'mouse': [{'id': 'ms0', 'name': 'MX Master 3S', 'category': 'mouse',
+                       'capacity': 16, 'charging': False, 'full': False, 'low': True, 'critical': False,
+                       'cached': False, 'hasBattery': True, 'status': 'Low battery'}],
+            'touchpad': [],
+        },
+        'stylus': {
+            'present': True, 'name': 'Lenovo Precision Pen 2', 'hasBattery': True,
+            'batterySupported': True, 'awaitingProximity': False, 'capacity': 78,
+            'charging': False, 'full': False, 'low': False, 'critical': False,
+            'cached': False, 'status': '78% · Ready', 'shortStatus': '78%',
+        },
+    }
+    push(d, inputs=stylus_inputs, extra=dict(page=INPUT_PAGE, tab=6, peripheralBatteries=periph_live))
+    names = d.names()
+    assert 'Stylus' in names, names
+    assert any('Lenovo Precision Pen 2' in n and '78%' in n for n in names), names
+    assert 'Ignore touch while using pen' in names, names
+    assert 'Lower button' in names and 'Upper button' in names, names
+    d.shot('stylus-light')
+
+    # Dark appearance + low-battery USI stylus warning state (Flex 5i style).
+    periph_low = dict(periph_live, byCategory=dict(periph_live['byCategory'], stylus=[{
+        'id': 'usi0', 'name': 'USI Stylus', 'category': 'stylus',
+        'capacity': 14, 'charging': False, 'full': False, 'low': True, 'critical': False,
+        'cached': True, 'hasBattery': True, 'status': '14% · Low battery (last read on screen)',
+    }]))
+    appearance('dark')
+    push(d, inputs=stylus_inputs, extra=dict(page=INPUT_PAGE, tab=6, peripheralBatteries=periph_low))
+    assert any('USI Stylus' in n and '14%' in n for n in d.names()), d.names()
+    d.shot('stylus-low-dark')
+
+    # macOS-inspired wireless keyboard and wireless mouse battery cards on Keyboard & Mouse tabs.
+    appearance('light')
+    push(d, inputs=stylus_inputs, extra=dict(page=INPUT_PAGE, tab=0, peripheralBatteries=periph_live))
+    assert any('Keychron K3 Wireless' in n and '84%' in n for n in d.names()), d.names()
+    d.shot('keyboard-wireless-battery-light')
+
+    push(d, inputs=stylus_inputs, extra=dict(page=INPUT_PAGE, tab=1, peripheralBatteries=periph_live))
+    assert any('MX Master 3S' in n and '16%' in n for n in d.names()), d.names()
+    d.shot('mouse-wireless-battery-light')
+    print('verified Stylus tab, low-battery warning, and macOS-style Keyboard/Mouse battery cards')
+
+
 def check_absent_devices(d: Driver):
     """A touchpad or stick this computer never had has no tab, and search still reaches its settings."""
     note = 'No pointing stick is connected. These settings apply when you connect one.'
@@ -315,6 +396,7 @@ if __name__ == '__main__':
         check_tabs_and_keyboard(d)
         check_visual_cards_and_search(d)
         check_touchscreen_tab(d)
+        check_stylus_and_wireless_batteries(d)
         check_compact_and_dark(d)
         check_absent_devices(d)
     except AssertionError:

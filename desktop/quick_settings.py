@@ -17,6 +17,7 @@ except (ImportError, ValueError):  # pragma: no cover - pure stdlib unit env
 import clock_format
 import motion as motion_pref
 import media
+import peripheral_power
 import power as power_mod
 from notification_ui import reduced_motion as _ui_reduced_motion
 
@@ -47,6 +48,7 @@ SUB_AREAS: frozenset[str] = frozenset({
     'continuity',
     'privacy',
     'keyboard',
+    'stylus',
     'session',
 })
 
@@ -92,6 +94,7 @@ TILE_CATALOG: tuple[TileSpec, ...] = (
     TileSpec('screen_capture', 'Screen capture', 'utilities', 'capture', can_toggle=False),
     TileSpec('modes', 'Modes', 'utilities', 'modes', can_toggle=True, sub_area='modes'),
     TileSpec('keyboard', 'Keyboard', 'utilities', 'keyboard', can_toggle=True, sub_area='keyboard'),
+    TileSpec('stylus', 'Stylus', 'utilities', 'stylus', can_toggle=False, sub_area='stylus'),
     TileSpec('battery_saver', 'Battery Saver', 'utilities', 'battery_saver', can_toggle=True, sub_area='power'),
     TileSpec('keep_awake', 'Stay awake', 'utilities', 'awake', can_toggle=True, sub_area='power'),
     TileSpec('captions', 'Live Captions', 'utilities', 'captions', can_toggle=True),
@@ -272,6 +275,8 @@ class QuickSettingsControls:
         self.settings = settings
         self._personal = _is_personal(settings) if personal is None else bool(personal)
         self._config_path = Path(config_path) if config_path is not None else None
+        cfg_file = self._config_path if self._config_path is not None else (default_config_path() if self._personal else None)
+        self._has_saved_tiles: bool = bool(cfg_file is not None and cfg_file.is_file())
         self.active_tiles: list[str] = load_quick_tiles(
             personal=self._personal,
             config_path=self._config_path,
@@ -295,7 +300,8 @@ class QuickSettingsControls:
         return getattr(desktop, 'layers', None) if desktop is not None else None
 
     def _persist_tiles(self) -> None:
-        save_quick_tiles(self.active_tiles, personal=self._personal, config_path=self._config_path)
+        if save_quick_tiles(self.active_tiles, personal=self._personal, config_path=self._config_path):
+            self._has_saved_tiles = True
 
     # ------------------------------------------------------------------
     # State helpers
@@ -374,6 +380,95 @@ class QuickSettingsControls:
         desktop = self._desktop()
         svc = getattr(desktop, 'continuity', None) if desktop is not None else None
         return svc if getattr(svc, '_is_continuity_service', False) is True else None
+
+    def _inputs_snapshot(self) -> dict:
+        inputs = getattr(self.settings, 'inputs', None)
+        if inputs is not None and hasattr(inputs, 'snapshot'):
+            try:
+                snap = inputs.snapshot()
+                if isinstance(snap, dict):
+                    return snap
+            except Exception:
+                pass
+        return {}
+
+    def _peripheral_batteries(self) -> dict:
+        bt = self._bluetooth_state()
+        inp = self._inputs_snapshot()
+        # Use custom sysfs only when unit tests inject power_supply_dir; avoid touching host /sys in mocked unit rigs
+        # unless inputs/personal or LUMEN_TEST_PERIPHERAL_POWER is active.
+        custom_sysfs = getattr(self.settings, 'peripheral_power_sysfs', None)
+        if custom_sysfs is None and not self._personal and getattr(self.settings, 'inputs', None) is None and not os.environ.get('LUMEN_TEST_PERIPHERAL_POWER'):
+            return peripheral_power.read_peripheral_batteries(
+                Path('/nonexistent-lumen-preview-power-supply'),
+                bluetooth_state=bt,
+                digitizer_present=False,
+                persist_cache=False,
+            )
+        return peripheral_power.read_peripheral_batteries(
+            custom_sysfs,
+            bluetooth_state=bt,
+            digitizer_present=bool(inp.get('stylus.present') or inp.get('stylus.shown')),
+            digitizer_name=str(inp.get('stylus.deviceName') or ''),
+            persist_cache=self._personal,
+        )
+
+    def _stylus_state(self, periph: dict | None = None) -> dict:
+        pb = periph if isinstance(periph, dict) else self._peripheral_batteries()
+        st = dict(pb.get('stylus') or {})
+        inp = self._inputs_snapshot()
+        dig_shown = bool(inp.get('stylus.shown') or inp.get('stylus.present') or st.get('present'))
+        pressure_idx = inp.get('stylus.pressure', 1)
+        if not isinstance(pressure_idx, int) or not (0 <= pressure_idx <= 2):
+            pressure_idx = 1
+        palm = bool(inp.get('stylus.palmRejection', 1)) if inp else True
+        cap = st.get('capacity')
+        return {
+            'present': bool(st.get('present') or dig_shown),
+            'shown': dig_shown,
+            'name': str(st.get('name') or inp.get('stylus.deviceName') or 'Stylus'),
+            'status': str(st.get('status') or ('Pen digitizer ready' if dig_shown else 'No stylus or pen digitizer detected')),
+            'shortStatus': str(st.get('shortStatus') or ('Ready' if dig_shown else 'Unavailable')),
+            'hasBattery': bool(st.get('hasBattery')),
+            'batterySupported': bool(st.get('batterySupported')),
+            'awaitingProximity': bool(st.get('awaitingProximity')),
+            'capacity': int(cap) if isinstance(cap, int) and not isinstance(cap, bool) else 0,
+            'charging': bool(st.get('charging')),
+            'low': bool(st.get('low')),
+            'critical': bool(st.get('critical')),
+            'palmRejection': palm,
+            'pressureIndex': pressure_idx,
+            'pressureLabels': ['Soft', 'Normal', 'Firm'],
+            'canEdit': getattr(self.settings, 'inputs', None) is not None,
+        }
+
+    def _power_peripherals(self, periph: dict | None = None) -> list[dict]:
+        pb = periph if isinstance(periph, dict) else self._peripheral_batteries()
+        page_for = {
+            'stylus': 'stylus',
+            'keyboard': 'keyboard',
+            'mouse': 'mouse',
+            'touchpad': 'touchpad',
+        }
+        rows: list[dict] = []
+        for dev in (pb.get('devices') or ())[:6]:
+            if not isinstance(dev, dict):
+                continue
+            cat = str(dev.get('category') or 'bluetooth')
+            rows.append({
+                'id': str(dev.get('id') or ''),
+                'name': str(dev.get('name') or 'Device'),
+                'category': cat,
+                'capacity': int(dev.get('capacity') or 0),
+                'charging': bool(dev.get('charging')),
+                'full': bool(dev.get('full')),
+                'low': bool(dev.get('low')),
+                'critical': bool(dev.get('critical')),
+                'cached': bool(dev.get('cached')),
+                'status': str(dev.get('status') or 'Connected'),
+                'settingsPage': page_for.get(cat, 'bluetooth'),
+            })
+        return rows
 
     def _power_state(self) -> dict:
         pc = getattr(self.settings, 'power_controls', None)
@@ -621,6 +716,13 @@ class QuickSettingsControls:
         hint_lines.append(f'Sound: {vol_label}' + (f" ({sink['label']})" if sink['present'] else ''))
         if has_battery:
             hint_lines.append(str(pwr.get('summary') or f'{bat_pct}%'))
+        periph = self._peripheral_batteries()
+        stylus_st = periph.get('stylus') or {}
+        if stylus_st.get('hasBattery'):
+            hint_lines.append(f"Stylus: {stylus_st['status']}")
+        for pdev in (periph.get('devices') or ()):
+            if pdev.get('low') and pdev.get('category') != 'stylus':
+                hint_lines.append(f"{pdev['name']}: {pdev['capacity']}% (Low battery)")
 
         return dict(
             visible=True,
@@ -648,7 +750,7 @@ class QuickSettingsControls:
     # Tile resolution for main & Edit tiles views
     # ------------------------------------------------------------------
 
-    def _resolve_tile(self, spec: TileSpec) -> dict:
+    def _resolve_tile(self, spec: TileSpec, *, periph: dict | None = None) -> dict:
         net = self._network_state()
         bt = self._bluetooth_state()
         cast = self._casting_state()
@@ -764,6 +866,14 @@ class QuickSettingsControls:
             else:
                 subtitle = kb['layouts'] if kb['layouts'] != 'System default' else ''
                 active = bool(kb['dictationState'] == 'listening')
+        elif spec.id == 'stylus':
+            st = self._stylus_state(periph)
+            if st['present']:
+                active = bool(st['hasBattery'] or st['present'])
+                subtitle = st['shortStatus']
+            else:
+                active = False
+                subtitle = 'Unavailable'
         elif spec.id == 'auto_rotate':
             ar = getattr(self._desktop(), 'autorotate', None)
             if ar is None:
@@ -899,7 +1009,12 @@ class QuickSettingsControls:
         brightness_present = bool(pwr.get('editable') or pwr.get('brightness'))
         brightness_val = max(0, min(100, int(pwr.get('brightness') or 0)))
 
-        tiles = [self._resolve_tile(TILE_BY_ID[tid]) for tid in self.active_tiles if tid in TILE_BY_ID]
+        periph = self._peripheral_batteries()
+        stylus_snap = self._stylus_state(periph)
+        tile_ids = list(self.active_tiles)
+        if 'stylus' not in tile_ids and stylus_snap.get('shown') and not self._has_saved_tiles:
+            tile_ids.append('stylus')
+        tiles = [self._resolve_tile(TILE_BY_ID[tid], periph=periph) for tid in tile_ids if tid in TILE_BY_ID]
 
         subarea: dict = {}
         if self.view == 'network':
@@ -914,7 +1029,7 @@ class QuickSettingsControls:
         elif self.view == 'cast':
             subarea = self._casting_state()
         elif self.view == 'power':
-            subarea = pwr
+            subarea = dict(pwr, peripherals=self._power_peripherals(periph))
         elif self.view == 'modes':
             subarea = self._modes_state()
         elif self.view == 'continuity':
@@ -934,6 +1049,8 @@ class QuickSettingsControls:
                 subarea['webcam'] = web_sec
         elif self.view == 'keyboard':
             subarea = self._keyboard_state()
+        elif self.view == 'stylus':
+            subarea = stylus_snap
         elif self.view == 'session':
             subarea = self._session_state()
 
@@ -1313,6 +1430,7 @@ class QuickSettingsControls:
         self.active_tiles = list(DEFAULT_TILES)
         self.selected_edit_tile = ''
         self._persist_tiles()
+        self._has_saved_tiles = False
         self.sync()
 
     # ------------------------------------------------------------------
@@ -1592,5 +1710,31 @@ class QuickSettingsControls:
                 pc.change(message.get('device') or self._power_state().get('device', ''), message.get('value'))
             elif sub == 'kbdBrightness':
                 pc.change_kbd_brightness(message.get('value'))
+            self.sync()
+            return
+        if action == 'stylusAction':
+            sub = str(message.get('sub') or '')
+            desktop = self._desktop()
+            if sub == 'newNote':
+                self.hide()
+                if desktop is not None and hasattr(desktop, 'open'):
+                    desktop.open('Notes')
+                return
+            if sub == 'capture':
+                self.hide()
+                cap = getattr(desktop, 'capture', None) if desktop is not None else None
+                if cap is not None and hasattr(cap, 'on_trigger'):
+                    cap.on_trigger()
+                return
+            inputs = getattr(self.settings, 'inputs', None)
+            if inputs is not None and hasattr(inputs, 'change'):
+                if sub == 'palmRejection':
+                    inputs.change('stylus.palmRejection', 1 if message.get('enabled') else 0)
+                elif sub == 'pressure':
+                    val = message.get('value')
+                    if type(val) is int and 0 <= val <= 2:
+                        inputs.change('stylus.pressure', val)
+                if getattr(self.settings, 'channel', None):
+                    self.settings.publish()
             self.sync()
             return

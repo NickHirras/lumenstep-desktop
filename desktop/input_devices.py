@@ -16,7 +16,12 @@ SYSTEM = Path('/etc/default/keyboard')
 # What udev says of each device, a file for each. 13 is the number of every input device.
 UDEV = Path('/run/udev/data')
 # The devices a computer may never have, by the flag the compositor and libinput know them by.
-OPTIONAL = {'pad': 'ID_INPUT_TOUCHPAD', 'stick': 'ID_INPUT_POINTINGSTICK', 'touch': 'ID_INPUT_TOUCHSCREEN'}
+OPTIONAL = {
+    'pad': 'ID_INPUT_TOUCHPAD',
+    'stick': 'ID_INPUT_POINTINGSTICK',
+    'touch': 'ID_INPUT_TOUCHSCREEN',
+    'stylus': 'ID_INPUT_TABLET',
+}
 LAYOUTS = {'': 'System default', 'us': 'English (US)', 'gb': 'English (UK)',
            'ca': 'Canadian', 'au': 'Australian', 'fr': 'French', 'de': 'German',
            'es': 'Spanish', 'latam': 'Latin American', 'it': 'Italian', 'pt': 'Portuguese',
@@ -37,6 +42,18 @@ DEFAULTS.update(repeatRate=25, repeatDelay=600, summonHeight=55)
 DEFAULTS['touch.enabled'] = 1
 DEFAULTS['touch.longPress'] = 1
 DEFAULTS['touch.output'] = ''
+DEFAULTS['stylus.output'] = ''
+DEFAULTS['stylus.pressure'] = 1
+DEFAULTS['stylus.palmRejection'] = 1
+DEFAULTS['stylus.button1'] = 0
+DEFAULTS['stylus.button2'] = 0
+STYLUS_PRESSURE_NAMES = ('Soft (Light touch)', 'Normal', 'Firm (Controlled)')
+STYLUS_BUTTON1_NAMES = ('Secondary click (Select in Notes)', 'Erase', 'Middle click', 'Disabled')
+STYLUS_BUTTON2_NAMES = ('Erase (Middle click elsewhere)', 'Secondary click', 'Middle click', 'Disabled')
+STYLUS_BUTTON1_TO_LABWC = ('Right', 'Right', 'Middle', 'None')
+STYLUS_BUTTON2_TO_LABWC = ('Middle', 'Right', 'Middle', 'None')
+STYLUS_BUTTON1_MODES = ('select', 'erase', 'middle', 'disabled')
+STYLUS_BUTTON2_MODES = ('erase', 'select', 'middle', 'disabled')
 TOUCH_SEND_EVENTS = ('disabled', 'yes')
 # The compositor leaves an unwritten option to the device. These defaults are
 # ours, so they are written for an account that never chose.
@@ -46,10 +63,14 @@ OPTIONS = {'accelProfile': ('flat','adaptive'), 'sendEventsMode': ('yes','disabl
 
 
 def valid(key, value):
-    if key == 'touch.output':
+    if key in ('touch.output', 'stylus.output'):
         return isinstance(value, str) and len(value) <= 64 and bool(re.fullmatch(r'[A-Za-z0-9._-]*', value))
     if key in CHOICES:
         return isinstance(value, str) and value in CHOICES[key]
+    if key == 'stylus.pressure':
+        return type(value) is int and 0 <= value <= 2
+    if key in ('stylus.button1', 'stylus.button2'):
+        return type(value) is int and 0 <= value <= 3
     low, high = {'repeatRate': (1,60), 'repeatDelay': (200,1200), 'summonHeight': (30,90),
                  'speed': (0,100)}.get(key.split('.')[-1], (0,1))
     return key in DEFAULTS and type(value) is int and low <= value <= high
@@ -88,7 +109,31 @@ def connected(udev):
         return None
     if 'E:ID_INPUT=1' not in flags:
         return None
-    return {group for group, flag in OPTIONAL.items() if f'E:{flag}=1' in flags}
+    found = {group for group, flag in OPTIONAL.items() if f'E:{flag}=1' in flags}
+    if 'E:ID_INPUT_TABLET_PAD=1' in flags:
+        found.add('stylus')
+    return found
+
+
+def connected_tablet_name(udev):
+    """A clean hardware name for the first tablet/digitizer udev record, or ''."""
+    try:
+        records = sorted(udev.glob('c13:*'))
+    except OSError:
+        return ''
+    for record in records:
+        try:
+            lines = record.read_text(errors='replace').splitlines()
+        except OSError:
+            continue
+        if 'E:ID_INPUT_TABLET=1' not in lines and 'E:ID_INPUT_TABLET_PAD=1' not in lines:
+            continue
+        for line in lines:
+            if line.startswith(('E:NAME=', 'E:ID_MODEL_FROM_DATABASE=', 'E:ID_MODEL=')):
+                val = line.partition('=')[2].strip().strip('"')
+                if val:
+                    return val
+    return ''
 
 
 def reload_compositor():
@@ -127,6 +172,7 @@ class Profile:
             obj = {}
         self.values = {k:v for k,v in obj.items() if valid(k,v)} if isinstance(obj,dict) else {}
         self.udev, self.looked, self.present = udev, None, None
+        self.tablet_name = ''
         self.seen_path = home / '.local/state/lumenstep/input-devices.json'
         try:
             seen = json.loads(self.seen_path.read_text())
@@ -144,6 +190,7 @@ class Profile:
             return
         self.looked = changed
         self.present = connected(self.udev)
+        self.tablet_name = connected_tablet_name(self.udev) if self.present and 'stylus' in self.present else ''
         if self.present and not self.present <= self.seen:
             self.seen |= self.present
             try:
@@ -158,13 +205,17 @@ class Profile:
             if group == 'touch':
                 here = ((self.present is not None and 'touch' in self.present)
                         or os.getenv('LUMEN_TOUCH_PRESENT') == '1')
+            elif group == 'stylus':
+                here = ((self.present is not None and 'stylus' in self.present)
+                        or os.getenv('LUMEN_STYLUS_PRESENT') == '1')
             else:
                 here = self.present is None or group in self.present
             result[group+'.present'] = int(here)
             result[group+'.shown'] = int(here or group in self.seen
                                          or any(key.startswith(group+'.') for key in self.values))
-        out_ids = [''] + [o for o in (outputs or []) if isinstance(o, str) and o]
-        out_names = ['Automatic (Built-in display)'] + out_ids[1:]
+        live_outs = [o for o in (outputs or []) if isinstance(o, str) and o]
+        out_ids = [''] + live_outs
+        out_names = ['Automatic (Built-in display)'] + live_outs
         cur_out = self.values.get('touch.output', '')
         if cur_out and cur_out not in out_ids:
             out_ids.append(cur_out)
@@ -172,6 +223,20 @@ class Profile:
         result['touch.outputIds'] = out_ids
         result['touch.outputNames'] = out_names
         result['touch.outputIndex'] = out_ids.index(cur_out) if cur_out in out_ids else 0
+
+        stylus_out_ids = ['', 'all'] + [o for o in live_outs if o != 'all']
+        stylus_out_names = ['Automatic (Built-in display)', 'All displays'] + [o for o in live_outs if o != 'all']
+        cur_stylus_out = self.values.get('stylus.output', '')
+        if cur_stylus_out and cur_stylus_out not in stylus_out_ids:
+            stylus_out_ids.append(cur_stylus_out)
+            stylus_out_names.append(cur_stylus_out)
+        result['stylus.outputIds'] = stylus_out_ids
+        result['stylus.outputNames'] = stylus_out_names
+        result['stylus.outputIndex'] = stylus_out_ids.index(cur_stylus_out) if cur_stylus_out in stylus_out_ids else 0
+        result['stylus.pressureNames'] = list(STYLUS_PRESSURE_NAMES)
+        result['stylus.button1Names'] = list(STYLUS_BUTTON1_NAMES)
+        result['stylus.button2Names'] = list(STYLUS_BUTTON2_NAMES)
+        result['stylus.deviceName'] = self.tablet_name
         for k, options in CHOICES.items():
             result[k] = list(options).index(self.values.get(k,''))
             result[k+'Names'] = list(options.values())
@@ -182,6 +247,18 @@ class Profile:
         try:
             payload = {'longPress': bool(values.get('touch.longPress', 1))}
             write(runtime / 'lumen-touch-settings.json', json.dumps(payload).encode())
+        except OSError:
+            pass
+        try:
+            b1 = values.get('stylus.button1', DEFAULTS['stylus.button1'])
+            b2 = values.get('stylus.button2', DEFAULTS['stylus.button2'])
+            stylus_payload = {
+                'pressure': int(values.get('stylus.pressure', DEFAULTS['stylus.pressure'])),
+                'palmRejection': bool(values.get('stylus.palmRejection', DEFAULTS['stylus.palmRejection'])),
+                'button1': STYLUS_BUTTON1_MODES[b1] if 0 <= b1 < len(STYLUS_BUTTON1_MODES) else 'select',
+                'button2': STYLUS_BUTTON2_MODES[b2] if 0 <= b2 < len(STYLUS_BUTTON2_MODES) else 'erase',
+            }
+            write(runtime / 'lumen-stylus-settings.json', json.dumps(stylus_payload).encode())
         except OSError:
             pass
 
@@ -248,6 +325,21 @@ class Profile:
         touch_out = values.get('touch.output', '')
         if touch_out:
             ET.SubElement(tree.getroot(), 'touch', mapToOutput=touch_out)
+        stylus_out = values.get('stylus.output', '')
+        b1 = values.get('stylus.button1', DEFAULTS['stylus.button1'])
+        b2 = values.get('stylus.button2', DEFAULTS['stylus.button2'])
+        if stylus_out or b1 != DEFAULTS['stylus.button1'] or b2 != DEFAULTS['stylus.button2']:
+            tablet_node = ET.SubElement(tree.getroot(), 'tablet')
+            if stylus_out:
+                ET.SubElement(tablet_node, 'mapToOutput').text = stylus_out
+            b1_to = STYLUS_BUTTON1_TO_LABWC[b1]
+            b2_to = STYLUS_BUTTON2_TO_LABWC[b2]
+            m1 = ET.SubElement(tablet_node, 'map')
+            ET.SubElement(m1, 'button').text = 'Stylus'
+            ET.SubElement(m1, 'to').text = b1_to
+            m2 = ET.SubElement(tablet_node, 'map')
+            ET.SubElement(m2, 'button').text = 'Stylus2'
+            ET.SubElement(m2, 'to').text = b2_to
         self._write_touch_runtime(values)
         write(self.config / 'rc.xml', ET.tostring(tree.getroot(), encoding='utf-8'))
 
@@ -268,6 +360,9 @@ class Profile:
         if key == 'touch.longPress':
             self._write_touch_runtime(new)
             return 'Touch preferences saved.'
+        if key in ('stylus.pressure', 'stylus.palmRejection'):
+            self._write_touch_runtime(new)
+            return 'Stylus preferences saved.'
         if key in CHOICES and key != 'summon':
             return 'Layout and Compose changes take effect at your next login.'
         self.render(new)

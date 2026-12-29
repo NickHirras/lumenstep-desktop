@@ -30,6 +30,7 @@ import lazy
 import status_controls
 from tray import Indicator
 import input_devices
+import peripheral_power
 import live_values
 import motion
 import local_models
@@ -102,6 +103,7 @@ PAGES = dict(network=0, sound=1, lock=2, displays=3, appearance=4, typography=5,
 INPUT_TABS = dict(keyboard=0, mouse=1, touchpad=2, trackpad=2,
                   stick=3, trackpoint=3, dictation=4,
                   touch=5, touchscreen=5,
+                  stylus=6, pen=6, tablet=6, digitizer=6,
                   **{'pointing-stick': 3, 'pointing_stick': 3, 'touch-screen': 5})
 # The tabs of Actions & AI, by the names show() accepts. LumenSettings.m keeps the same order.
 ACTIONS_TABS = dict(permissions=1, models=2, recall=3, connections=4)
@@ -185,7 +187,7 @@ def setting_page(key):
     if prefix in ('display', 'input', 'accounts', 'user', 'notifications', 'clipboard', 'about', 'printers',
                   'computerName'):
         return PAGES[{'display': 'displays', 'user': 'users', 'computerName': 'about'}.get(prefix, prefix)]
-    if prefix in ('dictation', 'osk'):
+    if prefix in ('dictation', 'osk', 'stylus'):
         return PAGES['input']
     if prefix in ('autorotate', 'autoDisplayBrightness'):
         return PAGES['displays']
@@ -1911,11 +1913,23 @@ class Settings:
         live_output_names = [o.name for o in getattr(self.displays, 'live_outputs', ()) if getattr(o, 'enabled', False)]
         osk_ctrl = getattr(self.desktop, 'osk', None)
         ar_ctrl = getattr(self.desktop, 'autorotate', None)
+        bt_snap = self.bluetooth_service.snapshot() if getattr(self, 'bluetooth_service', None) is not None else {}
+        inputs_snap = self.inputs.snapshot(outputs=live_output_names) if self.inputs else {}
+        periph_power = peripheral_power.read_peripheral_batteries(
+            bluetooth_state=bt_snap,
+            digitizer_present=bool(inputs_snap.get('stylus.present')),
+            digitizer_name=str(inputs_snap.get('stylus.deviceName') or ''),
+            persist_cache=PERSONAL,
+        )
+        if inputs_snap and periph_power.get('stylus', {}).get('present'):
+            inputs_snap['stylus.present'] = 1
+            inputs_snap['stylus.shown'] = 1
         data = dict(self.data, **self.appearance.state, fonts=self.fonts, personal=PERSONAL, profile=self.profile,
                     about=about_data,
                     terminalFonts=list(self.monospace.values()), terminalSize=self.terminal['size'],
                     terminalFace=self.terminal['face'], terminalIndex=list(self.monospace).index(self.terminal['face']),
-                    inputs=self.inputs.snapshot(outputs=live_output_names) if self.inputs else {},
+                    inputs=inputs_snap,
+                    peripheralBatteries=periph_power,
                     osk=osk_ctrl.snapshot() if osk_ctrl is not None else {},
                     autorotate=ar_ctrl.snapshot() if ar_ctrl is not None else {},
                     dictation=dictation.snapshot() if dictation is not None else {},
@@ -1972,7 +1986,7 @@ class Settings:
                     networkBusy=self.network_busy, canScan=wifi.can_scan(self.data),
                     networks=[wifi.network_row(entry) for entry in self.networks],
                     saved=[dict(id=uuid, name=name) for name, uuid in self.saved],
-                    bluetooth=self.bluetooth_service.snapshot() if getattr(self, 'bluetooth_service', None) is not None else {},
+                    bluetooth=bt_snap,
                     printers=self.printer_service.snapshot() if getattr(self, 'printer_service', None) is not None else {},
                     recent=recent_settings,
                     demo=sorted(self.desktop.capture.demo.selected),
@@ -2430,12 +2444,18 @@ class Settings:
             return {'size': list(SIZES.values()).index(prefs.size), 'dodge': int(prefs.dodge),
                     'startup': prefs.startups.index(prefs.startup)}
         if key.startswith('input.') and self.inputs:
-            if key == 'input.touch.output' and type(value) is int:
+            if key in ('input.touch.output', 'input.stylus.output') and type(value) is int:
                 outs = [o.name for o in getattr(self.displays, 'live_outputs', ()) if getattr(o, 'enabled', False)]
-                ids = self.inputs.snapshot(outputs=outs)['touch.outputIds']
+                id_key = 'touch.outputIds' if key == 'input.touch.output' else 'stylus.outputIds'
+                ids = self.inputs.snapshot(outputs=outs)[id_key]
                 if 0 <= value < len(ids):
                     value = ids[value]
             snapshot = self.inputs.snapshot()
+            if key in ('input.touch.output', 'input.stylus.output'):
+                outs = [o.name for o in getattr(self.displays, 'live_outputs', ()) if getattr(o, 'enabled', False)]
+                snap_outs = self.inputs.snapshot(outputs=outs)
+                idx_key = 'touch.outputIndex' if key == 'input.touch.output' else 'stylus.outputIndex'
+                return {key: snap_outs[idx_key]}
             result = {key: snapshot[key[6:]]}
             if key == 'input.layout':
                 result['input.second'] = snapshot['second']
@@ -2531,9 +2551,10 @@ class Settings:
                 self.desktop.ambient_changed()
         elif key.startswith('input.') and self.inputs:
             sub_key = key[6:]
-            if sub_key == 'touch.output' and type(value) is int:
+            if sub_key in ('touch.output', 'stylus.output') and type(value) is int:
                 outs = [o.name for o in getattr(self.displays, 'live_outputs', ()) if getattr(o, 'enabled', False)]
-                ids = self.inputs.snapshot(outputs=outs)['touch.outputIds']
+                id_key = 'touch.outputIds' if sub_key == 'touch.output' else 'stylus.outputIds'
+                ids = self.inputs.snapshot(outputs=outs)[id_key]
                 if not (0 <= value < len(ids)):
                     raise ValueError()
                 value = ids[value]
@@ -2861,6 +2882,13 @@ class Settings:
                 ar = getattr(self.desktop, 'autorotate', None)
                 if ar is not None:
                     ar.set_enabled(bool(value))
+            elif key == 'stylus.openNotes':
+                if hasattr(self.desktop, 'open'):
+                    self.desktop.open('Notes')
+            elif key == 'stylus.captureRegion':
+                cap = getattr(self.desktop, 'capture', None)
+                if cap is not None and hasattr(cap, 'on_trigger'):
+                    cap.on_trigger()
             elif key == 'assistant.model':
                 if (PERSONAL and isinstance(value, list) and len(value) == 2
                         and all(isinstance(item, str) for item in value)

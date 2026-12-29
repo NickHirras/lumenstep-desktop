@@ -357,6 +357,59 @@ class QuickSettingsUnitTests(unittest.TestCase):
         rig.ctrl._toggle_tile('dictation')
         rig.settings.show.assert_called_once_with('dictation')
 
+    def test_stylus_tile_autosurface_subarea_and_power_device_batteries(self):
+        rig = self._make_rig()
+        # Without a digitizer, default tiles stay at the 11 standard tiles.
+        st0 = rig.ctrl.popover_state()
+        self.assertNotIn('stylus', [t['id'] for t in st0['tiles']])
+
+        # Still, Power sub-area already surfaces Bluetooth peripheral batteries!
+        rig.ctrl.open_subarea('power')
+        pwr_sub = rig.ctrl.popover_state()['subarea']
+        self.assertTrue(any(p['name'] == 'Studio Headphones' and p['capacity'] == 85 for p in pwr_sub['peripherals']))
+
+        # On a laptop with a digitizer & stylus battery, Stylus fills the 12th tile slot automatically.
+        fixture = json.dumps({
+            'digitizerPresent': True,
+            'devices': [
+                {'id': 'pen0', 'name': 'Lenovo Precision Pen 2', 'category': 'stylus', 'capacity': 78, 'charging': False},
+                {'id': 'kb0', 'name': 'Keychron K3', 'category': 'keyboard', 'capacity': 84, 'charging': False},
+                {'id': 'ms0', 'name': 'MX Master 3S', 'category': 'mouse', 'capacity': 14, 'charging': False},
+            ],
+        })
+        fake_inputs = MagicMock()
+        fake_inputs.snapshot.return_value = {
+            'stylus.present': 1, 'stylus.shown': 1,
+            'stylus.deviceName': 'Lenovo Precision Pen 2',
+            'stylus.pressure': 1, 'stylus.palmRejection': 1,
+        }
+        rig.settings.inputs = fake_inputs
+        rig.desktop.open = MagicMock()
+        with patch.dict(os.environ, {'LUMEN_TEST_PERIPHERAL_POWER': fixture}):
+            rig.ctrl.open_subarea('main')
+            main_state = rig.ctrl.popover_state()
+            stylus_tile = next((t for t in main_state['tiles'] if t['id'] == 'stylus'), None)
+            self.assertIsNotNone(stylus_tile)
+            self.assertEqual(stylus_tile['subtitle'], '78%')
+            self.assertIn('Stylus: 78% · Ready', rig.ctrl.panel_model()['hint'])
+            self.assertIn('MX Master 3S: 14% (Low battery)', rig.ctrl.panel_model()['hint'])
+
+            # Opening Stylus sub-area exposes battery, tip feel, palm rejection, and quick tools.
+            rig.ctrl.open_subarea('stylus')
+            sub = rig.ctrl.popover_state()['subarea']
+            self.assertEqual(sub['name'], 'Lenovo Precision Pen 2')
+            self.assertEqual(sub['capacity'], 78)
+            self.assertTrue(sub['hasBattery'])
+
+            rig.ctrl.serial = 42
+            rig.ctrl.native_output = 'HEADLESS-1'
+            rig.ctrl.dispatch_native({'serial': 42, 'action': 'stylusAction', 'sub': 'pressure', 'value': 0})
+            fake_inputs.change.assert_called_with('stylus.pressure', 0)
+            rig.ctrl.dispatch_native({'serial': 42, 'action': 'stylusAction', 'sub': 'palmRejection', 'enabled': False})
+            fake_inputs.change.assert_called_with('stylus.palmRejection', 0)
+            rig.ctrl.dispatch_native({'serial': 42, 'action': 'stylusAction', 'sub': 'newNote'})
+            rig.desktop.open.assert_called_once_with('Notes')
+
     def test_tile_toggles_subarea_forwards_stale_serial_and_mutual_dismiss(self):
         rig = self._make_rig()
         ctrl = rig.ctrl
@@ -601,6 +654,39 @@ def _run_shell_integration():
             pump(0.55)
             capture(f'quick-settings-subarea-power-{name}.png')
             desktop.toggle_scheme()
+
+        # Stylus tile, Stylus sub-area & Device Batteries in Power sub-area on a pen-capable laptop.
+        os.environ['LUMEN_TEST_PERIPHERAL_POWER'] = json.dumps({
+            'digitizerPresent': True,
+            'devices': [
+                {'id': 'pen0', 'name': 'Lenovo Precision Pen 2', 'category': 'stylus', 'capacity': 78, 'charging': False},
+                {'id': 'kb0', 'name': 'Keychron K3', 'category': 'keyboard', 'capacity': 84, 'charging': False},
+                {'id': 'ms0', 'name': 'MX Master 3S', 'category': 'mouse', 'capacity': 16, 'charging': False},
+            ],
+        })
+        try:
+            qs.open_subarea('main')
+            pump(0.55)
+            assert any(t['id'] == 'stylus' and t['subtitle'] == '78%' for t in qs.popover_state()['tiles'])
+            capture('quick-settings-stylus-tile-light.png')
+
+            qs.open_subarea('stylus')
+            pump(0.55)
+            capture('quick-settings-subarea-stylus-light.png')
+
+            desktop.toggle_scheme()
+            pump(0.55)
+            capture('quick-settings-subarea-stylus-dark.png')
+
+            qs.open_subarea('power')
+            pump(0.55)
+            capture('quick-settings-subarea-power-devices-dark.png')
+            desktop.toggle_scheme()
+            pump(0.55)
+            capture('quick-settings-subarea-power-devices-light.png')
+        finally:
+            os.environ.pop('LUMEN_TEST_PERIPHERAL_POWER', None)
+
         desktop.settings.power_controls.state.update(stayAwakeDuration='1h', stayAwakeRemaining=3600)
         qs.open_subarea('main')
         pump(0.55)

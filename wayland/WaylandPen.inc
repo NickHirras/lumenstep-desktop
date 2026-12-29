@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // A tablet-v2 frame is one hardware sample. Keep contact, position and
 // axes together even when the compositor delivers them in a different order.
+#include <math.h>
 #include "tablet-client.h"
 #include "tablet-code.c"
 
@@ -32,10 +33,80 @@ struct pen_tool {
   unsigned buttons, changed;
 };
 
+struct stylus_runtime_prefs {
+  int pressure_mode;      // 0 = Soft, 1 = Normal, 2 = Firm
+  BOOL palm_rejection;    // default YES
+  int button1_action;     // 0 = select/right, 1 = erase, 2 = middle, 3 = disabled
+  int button2_action;     // 0 = erase, 1 = select/right, 2 = middle, 3 = disabled
+};
+
+static int
+stylusActionFromString(id raw, int fallback)
+{
+  if (![raw isKindOfClass:[NSString class]]) return fallback;
+  if ([raw isEqualToString:@"select"]) return 0;
+  if ([raw isEqualToString:@"erase"]) return 1;
+  if ([raw isEqualToString:@"middle"]) return 2;
+  if ([raw isEqualToString:@"disabled"]) return 3;
+  return fallback;
+}
+
+static struct stylus_runtime_prefs
+stylusRuntimePrefs(void)
+{
+  static time_t lastMtime = 0;
+  static struct stylus_runtime_prefs cached = { 1, YES, 0, 1 };
+  const char *run = getenv("LUMEN_RUN");
+  if (!run || !*run) run = getenv("XDG_RUNTIME_DIR");
+  if (!run || !*run) return (struct stylus_runtime_prefs){ 1, YES, 0, 1 };
+  char path[512];
+  int n = snprintf(path, sizeof(path), "%s/lumen-stylus-settings.json", run);
+  if (n <= 0 || n >= (int)sizeof(path)) return cached;
+  struct stat st;
+  if (stat(path, &st) != 0)
+    {
+      lastMtime = 0;
+      cached = (struct stylus_runtime_prefs){ 1, YES, 0, 1 };
+      return cached;
+    }
+  if (st.st_mtime == lastMtime) return cached;
+  lastMtime = st.st_mtime;
+  NSData *data = [NSData dataWithContentsOfFile:[NSString stringWithUTF8String:path]];
+  if (!data) return cached = (struct stylus_runtime_prefs){ 1, YES, 0, 1 };
+  id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
+  struct stylus_runtime_prefs next = { 1, YES, 0, 1 };
+  if ([obj isKindOfClass:[NSDictionary class]])
+    {
+      id pm = [obj objectForKey:@"pressure"];
+      if (pm && [pm respondsToSelector:@selector(intValue)])
+        {
+          int v = [pm intValue];
+          if (v >= 0 && v <= 2) next.pressure_mode = v;
+        }
+      id pr = [obj objectForKey:@"palmRejection"];
+      if (pr && [pr respondsToSelector:@selector(boolValue)])
+        next.palm_rejection = [pr boolValue];
+      next.button1_action = stylusActionFromString([obj objectForKey:@"button1"], 0);
+      next.button2_action = stylusActionFromString([obj objectForKey:@"button2"], 1);
+    }
+  cached = next;
+  return cached;
+}
+
+static CGFloat
+stylusApplyPressureCurve(CGFloat raw, int mode)
+{
+  CGFloat clamped = MIN(1.0, MAX(0.0, raw));
+  if (mode == 0) return (CGFloat)pow(clamped, 0.65);
+  if (mode == 2) return (CGFloat)pow(clamped, 1.45);
+  return clamped;
+}
+
 static BOOL
 penCoversView(WaylandConfig *cfg, NSView *view)
 {
   if (!cfg->tablet_seat || !view) return NO;
+  if (!stylusRuntimePrefs().palm_rejection) return NO;
   struct pen_tool *pen;
   wl_list_for_each(pen, &cfg->pen_tools, link)
     if (pen->target == view) return YES;
@@ -47,6 +118,7 @@ penCoversView(WaylandConfig *cfg, NSView *view)
 static void
 penCancelTouch(struct pen_tool *pen, NSView *content)
 {
+  if (!stylusRuntimePrefs().palm_rejection) return;
   WaylandConfig *cfg = pen->cfg;
   int i;
   for (i = 0; i < 10; i++)
@@ -68,7 +140,9 @@ penCancelTouch(struct pen_tool *pen, NSView *content)
 static void
 penSend(struct pen_tool *pen, NSString *phase)
 {
-  CGFloat pressure = pen->contact ? (pen->hasPressure ? pen->pressure : 1) : 0;
+  struct stylus_runtime_prefs prefs = stylusRuntimePrefs();
+  CGFloat raw = pen->hasPressure ? stylusApplyPressureCurve(pen->pressure, prefs.pressure_mode) : 1;
+  CGFloat pressure = pen->contact ? raw : 0;
   [pen->target lumenPen:phase point:pen->point pressure:pressure tilt:pen->tilt
                   eraser:pen->eraser time:pen->time / 1000.0];
 }
@@ -160,10 +234,17 @@ penFrame(void *data, struct zwp_tablet_tool_v2 *tool, uint32_t time)
   if (!pen->win) return;
   if (pen->changed && [pen->target respondsToSelector:@selector(lumenPenButton:pressed:point:)])
     {
+      struct stylus_runtime_prefs prefs = stylusRuntimePrefs();
+      int actions[2] = { prefs.button1_action, prefs.button2_action };
       int i;
       for (i = 0; i < 2; i++)
         if (pen->changed & (1u << i))
-          [pen->target lumenPenButton:i+1 pressed:(pen->buttons & (1u << i)) != 0 point:pen->point];
+          {
+            int act = actions[i];
+            if (act == 3) continue; // Disabled
+            NSInteger logicalButton = (act == 1) ? 2 : ((act == 0) ? 1 : (i + 1));
+            [pen->target lumenPenButton:logicalButton pressed:(pen->buttons & (1u << i)) != 0 point:pen->point];
+          }
     }
   if (!pen->win) return;
   if (pen->down && !pen->contact && !pen->out)

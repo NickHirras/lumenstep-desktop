@@ -64,6 +64,7 @@ _CATEGORY_ICONS = {
     'speaker': 'audio-speakers-symbolic',
     'keyboard': 'input-keyboard-symbolic',
     'mouse': 'input-mouse-symbolic',
+    'stylus': 'input-tablet-symbolic',
     'phone': 'phone-symbolic',
     'computer': 'computer-symbolic',
     'bluetooth': 'bluetooth-symbolic',
@@ -73,6 +74,7 @@ _CATEGORY_LABELS = {
     'speaker': 'Speaker',
     'keyboard': 'Keyboard',
     'mouse': 'Mouse',
+    'stylus': 'Stylus',
     'phone': 'Phone',
     'computer': 'Computer',
     'bluetooth': 'Device',
@@ -102,7 +104,9 @@ def classify_device(icon: str = '', name: str = '', device_class: int = 0) -> st
         return 'speaker'
     if ic == 'input-keyboard':
         return 'keyboard'
-    if ic in ('input-mouse', 'input-gaming', 'input-tablet'):
+    if ic == 'input-tablet':
+        return 'stylus'
+    if ic in ('input-mouse', 'input-gaming'):
         return 'mouse'
     if ic == 'phone':
         return 'phone'
@@ -143,6 +147,8 @@ def classify_device(icon: str = '', name: str = '', device_class: int = 0) -> st
         return 'speaker'
     if any(tok in nm for tok in ('keyboard', 'keychron', 'hhkb', 'magic keyboard')):
         return 'keyboard'
+    if any(tok in nm for tok in ('stylus', 'pencil', 'wacom', 'precision pen', 'active pen', 'thinkpad pen', 'lenovo pen', 'slim pen', 'usi pen')) or re.search(r'\bpen\b', nm):
+        return 'stylus'
     if any(tok in nm for tok in ('mouse', 'trackpad', 'mx master', 'mx ergo', 'mx anywhere', 'magic mouse')):
         return 'mouse'
     if any(tok in nm for tok in ('phone', 'iphone', 'pixel', 'galaxy s', 'android')):

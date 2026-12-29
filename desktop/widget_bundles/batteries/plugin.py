@@ -138,10 +138,38 @@ def _read_sysfs_int(path: Path) -> int | None:
         return None
 
 
-def _humanize_device_name(entry_name: str, model_name: str | None, is_host: bool, host_index: int) -> str:
+def _is_stylus_supply(entry: Path, model_name: str | None, scope: str) -> bool:
+    low = entry.name.lower()
+    if low.startswith(('wacom_battery', 'usi')) or any(tok in low for tok in ('stylus', 'wacom', 'pen')):
+        return True
+    if model_name and any(tok in model_name.lower() for tok in ('stylus', 'wacom', 'pen', 'usi')):
+        return True
+    if low.startswith('hid-0018:') and scope == 'device':
+        return True
+    dev_dir = entry / 'device'
+    for pattern in ('input/input*/name', '*/input/input*/name'):
+        try:
+            for nm_path in dev_dir.glob(pattern):
+                nm = (_read_sysfs_text(nm_path) or '').lower()
+                if any(tok in nm for tok in ('stylus', 'pen', 'wacom', 'usi')):
+                    return True
+        except OSError:
+            pass
+    return False
+
+
+def _humanize_device_name(entry_name: str, model_name: str | None, is_host: bool, host_index: int, *, force_stylus: bool = False) -> str:
+    if force_stylus:
+        if model_name and not _HEX_MAC_RE.match(model_name):
+            cleaned = re.sub(r'\b(?:[0-9a-f]{4}:)?[0-9a-f]{4}:[0-9a-f]{4}(?:\.[0-9a-f]+)?\b', '', model_name, flags=re.IGNORECASE)
+            cleaned = re.sub(r'^(?:i2c-)?(?:elan|wacf|wcom|gdix|rayd|atml|nvtk|g2tp|goog)[0-9a-f]{3,4}(?::\d{2})?\b', '', cleaned, flags=re.IGNORECASE)
+            cleaned = re.sub(r'\s+', ' ', cleaned).strip(' -:_')
+            if cleaned and not cleaned.lower().startswith(('0000:', 'acpi', 'hid')):
+                return cleaned[:20]
+        return 'Stylus'
     if model_name and not _HEX_MAC_RE.match(model_name):
         cleaned = re.sub(r'\s+', ' ', model_name).strip()
-        if cleaned and not cleaned.lower().startswith(('0000:', 'acpi')):
+        if cleaned and not cleaned.lower().startswith(('0000:', 'acpi')) and not re.match(r'^(?:elan|wacf|wcom|gdix)[0-9a-f]{3,4}:', cleaned, re.IGNORECASE):
             return cleaned[:20]
 
     low = entry_name.lower()
@@ -230,7 +258,8 @@ def read_power_supply_devices(root: Path | None = None) -> list[dict[str, Any]]:
         status = 'Charging' if charging else ('Full' if full else ('Discharging' if status_low == 'discharging' else raw_status[:14]))
 
         model_name = _read_sysfs_text(entry / 'model_name')
-        friendly = _humanize_device_name(entry.name, model_name, is_host, len(hosts))
+        is_stylus = (not is_host) and _is_stylus_supply(entry, model_name, scope)
+        friendly = _humanize_device_name(entry.name, model_name, is_host, len(hosts), force_stylus=is_stylus)
         dev = {
             'id': entry.name[:32],
             'name': friendly,

@@ -103,7 +103,7 @@ static const SettingsPage settingsPages[] = {
     {3, Hardware, @"Displays", @"Arrange your monitors and apply changes to preview them",
      @"monitors resolution and refresh rate scale scaling rotation rotate orientation arrangement layout identify screen portrait landscape move selected enable apply changes reset"},
     {10, Hardware, @"Input Devices", @"Keyboard, mouse, touchpad and typing by voice",
-     @"keyboard mouse touchpad pointing stick trackpoint dictation voice speech whisper microphone rambler typing"},
+     @"keyboard mouse touchpad pointing stick trackpoint dictation voice speech whisper microphone rambler typing stylus pen digitizer tablet pressure barrel button palm rejection battery"},
     {18, Hardware, @"Printers", @"Add printers and manage print queues",
      @"printer printing print queue jobs documents ink toner supplies paper default test page add remove pause resume cancel airprint ipp usb network driverless cups"},
 
@@ -211,6 +211,10 @@ static const Destination destinations[]={
     {10,@"input.touch.enabled",@"Touchscreen",@"touch screen enable disable tablet convertible finger",5},
     {10,@"input.touch.output",@"Touch display",@"touchscreen monitor mapping calibration rotate",5},
     {10,@"input.touch.longPress",@"Press and hold for secondary click",@"touchscreen context menu right click long press drag drop two finger tap",5},
+    {10,@"input.stylus.output",@"Stylus & pen display",@"stylus pen digitizer tablet monitor mapping battery charge level power usi wacom aes precision pen pencil",6},
+    {10,@"input.stylus.pressure",@"Pen tip feel",@"stylus pen pressure sensitivity soft firm tip ink drawing notes",6},
+    {10,@"input.stylus.palmRejection",@"Ignore touch while using pen",@"palm rejection hand resting touch stylus pen digitizer",6},
+    {10,@"input.stylus.button1",@"Stylus barrel buttons",@"stylus pen side barrel button erase right secondary middle click disable",6},
     {18,@"printers.default",@"Default printer",@"printing choose"},
     {18,@"printers.list",@"Manage printers",@"printing pause resume remove test page ink toner paper supplies status"},
     {18,@"printers.queue",@"Print queue",@"printing jobs documents cancel waiting"},
@@ -1346,6 +1350,138 @@ static void drawCardWithDot(CardRow c, NSRect b, unsigned dot, NSString *badge, 
 }
 @end
 
+@interface InputBatteryCard : NSView {
+    NSDictionary *info;
+    NSString *category;
+    CGFloat textScale;
+    BOOL rtl;
+}
+- (void)configure:(NSDictionary *)dev category:(NSString *)cat scale:(CGFloat)s rtl:(BOOL)rightToLeft;
+- (CGFloat)preferredHeightForWidth:(CGFloat)width scale:(CGFloat)s;
+@end
+
+@implementation InputBatteryCard
+- (BOOL)isFlipped { return YES; }
+- (void)dealloc {
+    [info release];
+    [category release];
+    [super dealloc];
+}
+- (void)configure:(NSDictionary *)dev category:(NSString *)cat scale:(CGFloat)s rtl:(BOOL)rightToLeft {
+    [info release]; info=[dev retain];
+    [category release]; category=[(cat ?: @"stylus") copy];
+    textScale=MAX(1.0,s); rtl=rightToLeft;
+    [self setNeedsDisplay:YES];
+}
+- (BOOL)hasBattery {
+    if ([info objectForKey:@"hasBattery"]) return number(info,@"hasBattery");
+    id cap=[info objectForKey:@"capacity"];
+    return cap && cap!=[NSNull null];
+}
+- (int)capacity {
+    return MAX(0,MIN(100,number(info,@"capacity")));
+}
+- (NSString *)batteryText {
+    return [self hasBattery] ? [NSString stringWithFormat:@"%d%%",[self capacity]] : nil;
+}
+- (NSString *)titleText {
+    NSString *nm=text(info,@"name");
+    return [nm length] ? nm : @"Stylus";
+}
+- (NSString *)detailText {
+    NSString *st=text(info,@"status");
+    if ([st length]) return st;
+    if ([self hasBattery]) return number(info,@"charging") ? @"Charging" : @"Connected";
+    return @"Ready";
+}
+- (NSString *)accessibilityRole { return NSAccessibilityGroupRole; }
+- (NSString *)accessibilityLabel {
+    NSString *t=[self titleText], *d=[self detailText], *b=[self batteryText];
+    if (b && [d rangeOfString:b].location==NSNotFound)
+        return [NSString stringWithFormat:@"%@, %@, battery %@",t,d,b];
+    return [NSString stringWithFormat:@"%@, %@",t,d];
+}
+- (NSDictionary *)badgeAttributes {
+    LMPalette p=LMPaletteCurrent();
+    BOOL low=number(info,@"low") || (!number(info,@"charging") && [self hasBattery] && [self capacity]<=20);
+    BOOL crit=number(info,@"critical") || (!number(info,@"charging") && [self hasBattery] && [self capacity]<=10);
+    unsigned hex=crit ? p.critical : (low ? p.warning : p.ink);
+    return [NSDictionary dictionaryWithObjectsAndKeys:
+        LMFont(LMTypeCaptionSize*textScale,YES),NSFontAttributeName,
+        LMRawColor(hex),NSForegroundColorAttributeName,nil];
+}
+- (CardRow)arrangeForWidth:(CGFloat)w {
+    NSSize pill=NSZeroSize;
+    NSString *bt=[self batteryText];
+    if (bt) {
+        pill=LMMeasureTabularString(bt,[self badgeAttributes]);
+        pill=NSMakeSize(ceil(pill.width)+16,ceil(pill.height)+6);
+    }
+    CardRow c=arrangeCard(w,LMSpace3+LMSizeRow+LMSpace3,0,[self titleText],[self detailText],pill,textScale);
+    if ([self hasBattery]) c.height+=LMSpace2+6;
+    return c;
+}
+- (CGFloat)preferredHeightForWidth:(CGFloat)width scale:(CGFloat)s {
+    textScale=MAX(1.0,s);
+    return [self arrangeForWidth:width].height;
+}
+- (void)drawRect:(NSRect)dirty {
+    LMPalette p=LMPaletteCurrent();
+    NSRect b=[self bounds];
+    CardRow c=[self arrangeForWidth:NSWidth(b)];
+    BOOL hasBat=[self hasBattery];
+    int cap=[self capacity];
+    BOOL charging=number(info,@"charging");
+    BOOL low=hasBat && !charging && (number(info,@"low") || cap<=20);
+    BOOL crit=hasBat && !charging && (number(info,@"critical") || cap<=10);
+
+    NSBezierPath *bg=[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(b,0.5,0.5) xRadius:LMRadiusControl yRadius:LMRadiusControl];
+    unsigned borderHex=crit ? p.critical : (low ? p.warning : (hasBat ? p.accentBorder : p.border));
+    unsigned fillHex=hasBat ? LMMixHex(p.controlBg, low ? p.warning : p.accentFill, p.dark ? 0.10 : 0.04) : p.controlBg;
+    [LMRawColor(fillHex) setFill];
+    [bg fill];
+    [LMRawColor(borderHex) setStroke];
+    [bg setLineWidth:LMStrokeRule];
+    [bg stroke];
+
+    NSRect chip=LMLogicalRect(b,NSMakeRect(LMSpace3,floor(c.pictureY-LMSizeRow/2),LMSizeRow,LMSizeRow),rtl);
+    unsigned chipFill=low ? LMMixHex(p.controlBg,p.warning,p.dark ? 0.22 : 0.14) : (hasBat ? p.accentSoft : p.surfaceAltBg);
+    unsigned chipInk=crit ? p.critical : (low ? p.warning : (hasBat ? p.accentText : p.muted));
+    [LMRawColor(chipFill) setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:chip xRadius:LMRadiusControl yRadius:LMRadiusControl] fill];
+    drawDeviceIcon(category,NSMidX(chip),NSMidY(chip),20,LMRawColor(chipInk));
+
+    NSString *bt=[self batteryText];
+    if (bt) {
+        NSRect pill=LMLogicalRect(b,c.badge,rtl);
+        unsigned pillFill=crit ? LMMixHex(p.controlBg,p.critical,p.dark ? 0.24 : 0.14)
+            : (low ? LMMixHex(p.controlBg,p.warning,p.dark ? 0.22 : 0.14) : p.surfaceAltBg);
+        [LMRawColor(pillFill) setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:pill xRadius:NSHeight(pill)/2 yRadius:NSHeight(pill)/2] fill];
+        LMDrawTabularString(bt,NSMakePoint(NSMinX(pill)+8,NSMinY(pill)+3),[self badgeAttributes]);
+
+        CGFloat barX=LMSpace3+LMSizeRow+LMSpace3;
+        CGFloat barW=MAX(40,NSWidth(b)-barX-LMSpace3);
+        CGFloat barY=NSHeight(b)-LMSpace3-6;
+        NSRect track=LMLogicalRect(b,NSMakeRect(barX,barY,barW,6),rtl);
+        NSBezierPath *tp=[NSBezierPath bezierPathWithRoundedRect:track xRadius:3 yRadius:3];
+        [LMRawColor(p.track) setFill];
+        [tp fill];
+        if (cap>0) {
+            CGFloat fw=MAX(6,round(barW*(cap/100.0)));
+            NSRect fillR=LMLogicalRect(track,NSMakeRect(0,0,MIN(barW,fw),6),rtl);
+            fillR.origin.x+=NSMinX(track);
+            fillR.origin.y=NSMinY(track);
+            unsigned barHex=crit ? p.critical : (low ? p.warning : (charging ? p.success : p.accentFill));
+            [LMRawColor(barHex) setFill];
+            [[NSBezierPath bezierPathWithRoundedRect:fillR xRadius:3 yRadius:3] fill];
+        }
+    }
+    unsigned detailInk=crit ? p.critical : (low ? p.warning : (hasBat && !number(info,@"cached") ? p.accentText : p.muted));
+    drawCardWords(c,b,[self titleText],[self detailText],detailInk,textScale,rtl);
+}
+@end
+
 @interface AssistantAccountRow : NSView {
     NSDictionary *provider;
     NSButton *primaryBtn, *secondaryBtn;
@@ -2002,7 +2138,7 @@ static void drawInputDeviceGlyphInRect(int idx, NSRect rect, NSColor *ink) {
             [p stroke];
             break;
         }
-        default: { // Touchscreen (display frame + touch ripple + finger tap)
+        case 5: { // Touchscreen (display frame + touch ripple + finger tap)
             [p appendBezierPathWithRoundedRect:NSMakeRect(2.0,2.4,14.0,10.2) xRadius:1.8 yRadius:1.8];
             [p appendBezierPathWithArcWithCenter:NSMakePoint(9.0,7.8) radius:2.6 startAngle:20 endAngle:160 clockwise:NO];
             [p moveToPoint:NSMakePoint(9.0,7.8)]; [p lineToPoint:NSMakePoint(9.0,15.8)];
@@ -2011,13 +2147,29 @@ static void drawInputDeviceGlyphInRect(int idx, NSRect rect, NSColor *ink) {
             [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(7.9,6.7,2.2,2.2)] fill];
             break;
         }
+        default: { // Stylus (angled active pen with collar & precision nib)
+            [p moveToPoint:NSMakePoint(3.0,15.0)];
+            [p lineToPoint:NSMakePoint(3.8,11.2)];
+            [p lineToPoint:NSMakePoint(11.8,3.2)];
+            [p lineToPoint:NSMakePoint(14.8,6.2)];
+            [p lineToPoint:NSMakePoint(6.8,14.2)];
+            [p closePath];
+            [p stroke];
+            NSBezierPath *collar=[NSBezierPath bezierPath];
+            [collar setLineWidth:1.3];
+            [collar moveToPoint:NSMakePoint(9.8,5.2)];
+            [collar lineToPoint:NSMakePoint(12.8,8.2)];
+            [collar stroke];
+            [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(2.4,14.2,1.4,1.4)] fill];
+            break;
+        }
     }
     [NSGraphicsContext restoreGraphicsState];
 }
 
 @implementation InputDeviceSegments
 - (id)initWithTarget:(id)target action:(SEL)action {
-    NSArray *labels=words(@"Keyboard|Mouse|Touchpad|Pointing Stick|Dictation|Touchscreen");
+    NSArray *labels=words(@"Keyboard|Mouse|Touchpad|Pointing Stick|Dictation|Touchscreen|Stylus");
     if ((self=[super initWithFrame:NSZeroRect labels:labels target:target action:action])) {
         layoutMode=-1;
         [self setEqualWidths:NO];
@@ -2031,10 +2183,10 @@ static void drawInputDeviceGlyphInRect(int idx, NSRect rect, NSColor *ink) {
 }
 - (void)setSelectedIndex:(NSInteger)index {
     [super setSelectedIndex:index];
-    NSArray *fullTitles=words(@"Keyboard|Mouse|Touchpad|Pointing Stick|Dictation|Touchscreen");
-    NSArray *shortTitles=words(@"Keyboard|Mouse|Touchpad|Stick|Dictation|Touch");
+    NSArray *fullTitles=words(@"Keyboard|Mouse|Touchpad|Pointing Stick|Dictation|Touchscreen|Stylus");
+    NSArray *shortTitles=words(@"Keyboard|Mouse|Touchpad|Stick|Dictation|Touch|Stylus");
     LMPalette pal=LMPaletteCurrent();
-    for (NSInteger i=0;i<6 && i<(NSInteger)[[self subviews] count];i++) {
+    for (NSInteger i=0;i<7 && i<(NSInteger)[[self subviews] count];i++) {
         LMSegmentButton *btn=(LMSegmentButton *)[self buttonAtIndex:i];
         NSString *shown=layoutMode==0 ? [fullTitles objectAtIndex:(NSUInteger)i]
             : (layoutMode==1 ? [shortTitles objectAtIndex:(NSUInteger)i] : @"");
@@ -2044,10 +2196,10 @@ static void drawInputDeviceGlyphInRect(int idx, NSRect rect, NSColor *ink) {
 - (CGFloat)configureForWidth:(CGFloat)width scale:(CGFloat)s selected:(int)sel {
     CGFloat sc=MAX(1.0,s);
     CGFloat share=[self visibleCount]/5.0; // Fewer devices keep their full names in a narrower window.
-    CGFloat singleLineMin=[self visibleCount]>=6 ? 700.0 : 512.0*share;
+    CGFloat singleLineMin=[self visibleCount]>=7 ? 790.0 : ([self visibleCount]>=6 ? 700.0 : 512.0*share);
     int nextMode=(width>=round(singleLineMin*sc)) ? 0 : (width>=round(356*share*sc) ? 1 : 2);
-    NSArray *fullTitles=words(@"Keyboard|Mouse|Touchpad|Pointing Stick|Dictation|Touchscreen");
-    NSArray *shortTitles=words(@"Keyboard|Mouse|Touchpad|Stick|Dictation|Touch");
+    NSArray *fullTitles=words(@"Keyboard|Mouse|Touchpad|Pointing Stick|Dictation|Touchscreen|Stylus");
+    NSArray *shortTitles=words(@"Keyboard|Mouse|Touchpad|Stick|Dictation|Touch|Stylus");
     if (nextMode!=layoutMode || fabs(sc-cachedScale)>0.01) {
         layoutMode=nextMode;
         cachedScale=sc;
@@ -2056,7 +2208,7 @@ static void drawInputDeviceGlyphInRect(int idx, NSRect rect, NSColor *ink) {
         [self setSymbolSize:iconSide aboveTitle:(layoutMode==1)];
         NSFont *segFont=LMFont((layoutMode==1 ? LMTypeCaptionSize : LMTypeLabelSize)*sc,NO);
         LMPalette pal=LMPaletteCurrent();
-        for (NSInteger i=0;i<6 && i<(NSInteger)[[self subviews] count];i++) {
+        for (NSInteger i=0;i<7 && i<(NSInteger)[[self subviews] count];i++) {
             LMSegmentButton *btn=(LMSegmentButton *)[self buttonAtIndex:i];
             NSString *shown=layoutMode==0 ? [fullTitles objectAtIndex:(NSUInteger)i]
                 : (layoutMode==1 ? [shortTitles objectAtIndex:(NSUInteger)i] : @"");
@@ -2065,7 +2217,7 @@ static void drawInputDeviceGlyphInRect(int idx, NSRect rect, NSColor *ink) {
         }
         [self resizeSubviewsWithOldSize:[self bounds].size];
     }
-    [self setSelectedIndex:MAX(0,MIN(5,sel))];
+    [self setSelectedIndex:MAX(0,MIN(6,sel))];
     if (layoutMode==1) return MAX(54.0,round(54.0*sc));
     if (layoutMode==2) return MAX(LMSizeTouchTarget,round(44.0*sc));
     return MAX(38.0,round(38.0*sc));
@@ -3983,7 +4135,8 @@ static BOOL wholeState(id message) {
             NSTextField *says=[form noteUnder:v error:&wrong];
             if (says) {
                 NSRect nr=[says convertRect:[says bounds] toView:nil];
-                BOOL card=[v isKindOfClass:[BluetoothDeviceRow class]] || [v isKindOfClass:[PrinterRow class]]
+                BOOL card=[v isKindOfClass:[BluetoothDeviceRow class]] || [v isKindOfClass:[InputBatteryCard class]]
+                    || [v isKindOfClass:[PrinterRow class]]
                     || [v isKindOfClass:[AssistantAccountRow class]] || [v isKindOfClass:[ExternalMCPRow class]];
                 [rows setObject:[NSDictionary dictionaryWithObjectsAndKeys:[says stringValue],@"words",
                     [NSNumber numberWithBool:wrong],@"error",[NSNumber numberWithBool:card],@"card",
@@ -4999,6 +5152,7 @@ static BOOL wholeState(id message) {
     }
     if ([key isEqual:@"dictation.prepare"] || [key isEqual:@"dictation.cancelPrepare"] ||
         [key isEqual:@"osk.toggle"] || [key isEqual:@"osk.clearWords"] ||
+        [key isEqual:@"stylus.openNotes"] || [key isEqual:@"stylus.captureRegion"] ||
         [key isEqual:@"assistant.open"] || [key isEqual:@"assistant.refresh"] || [key isEqual:@"mcp.copyConfig"]) {
         [self send:key value:nil];
         return;
@@ -5692,6 +5846,86 @@ static BOOL wholeState(id message) {
         [self buttons:[NSArray arrayWithObject:[self button:toggleTitle key:@"osk.toggle"]]];
     }
 }
+- (void)addInputBatteryCard:(NSDictionary *)dev category:(NSString *)cat key:(NSString *)rowKey {
+    InputBatteryCard *card=[controls objectForKey:rowKey];
+    if (![card isKindOfClass:[InputBatteryCard class]])
+        card=[[[InputBatteryCard alloc] initWithFrame:NSZeroRect] autorelease];
+    [nextControls setObject:card forKey:rowKey];
+    [card configure:dev category:cat scale:scale rtl:rtl];
+    LMPreferenceRow *row=[form addRow:nil controls:[NSArray arrayWithObject:card]];
+    row->ungrouped=YES;
+    row->gap=LMSpace3;
+    [cardRows addObject:row];
+}
+- (void)deviceBatterySectionForCategory:(NSString *)cat {
+    NSDictionary *periph=field(state,@"peripheralBatteries");
+    NSArray *devs=field(field(periph,@"byCategory"),cat);
+    if (![devs count]) return;
+    [self heading:[devs count]>1 ? @"Device Batteries" : @"Device Battery"];
+    NSUInteger idx=0;
+    for (NSDictionary *dev in devs) {
+        NSString *did=[text(dev,@"id") length] ? text(dev,@"id") : [NSString stringWithFormat:@"%lu",(unsigned long)idx];
+        [self addInputBatteryCard:dev category:cat key:[NSString stringWithFormat:@"bat.%@.%@",cat,did]];
+        idx++;
+    }
+}
+- (void)stylusTab {
+    NSDictionary *d=field(state,@"inputs");
+    NSDictionary *periph=field(state,@"peripheralBatteries");
+    NSDictionary *stylusBat=field(periph,@"stylus");
+    NSArray *stylusDevs=field(field(periph,@"byCategory"),@"stylus");
+
+    if ([stylusDevs count]) {
+        [self heading:[stylusDevs count]>1 ? @"Stylus & Battery" : @"Power & Status"];
+        NSUInteger idx=0;
+        for (NSDictionary *dev in stylusDevs) {
+            NSString *did=[text(dev,@"id") length] ? text(dev,@"id") : [NSString stringWithFormat:@"%lu",(unsigned long)idx];
+            [self addInputBatteryCard:dev category:@"stylus" key:[@"bat.stylus." stringByAppendingString:did]];
+            idx++;
+        }
+    } else if (number(d,@"stylus.present") || number(stylusBat,@"present")) {
+        [self heading:@"Power & Status"];
+        NSDictionary *fallback=[stylusBat count] ? stylusBat : [NSDictionary dictionaryWithObjectsAndKeys:
+            ([text(d,@"stylus.deviceName") length] ? text(d,@"stylus.deviceName") : @"Stylus"),@"name",
+            @"Pen digitizer ready",@"status",
+            [NSNumber numberWithBool:NO],@"hasBattery",nil];
+        [self addInputBatteryCard:fallback category:@"stylus" key:@"bat.stylus.primary"];
+    }
+
+    [self heading:@"Pen & Display"];
+    NSArray *outNames=[field(d,@"stylus.outputNames") count] ? field(d,@"stylus.outputNames")
+        : words(@"Automatic (Built-in display)|All displays");
+    [self choice:@"Pen display"
+          detail:@"Matches your pen to the built-in screen by default, or spans all monitors for an external drawing tablet."
+             key:@"input.stylus.output" items:outNames index:number(d,@"stylus.outputIndex")];
+    NSArray *pressureNames=[field(d,@"stylus.pressureNames") count] ? field(d,@"stylus.pressureNames")
+        : words(@"Soft (Light touch)|Normal|Firm (Controlled)");
+    int pIdx=[d objectForKey:@"stylus.pressure"] ? number(d,@"stylus.pressure") : 1;
+    [self choice:@"Tip feel"
+          detail:@"Adjusts how firmly you press to reach full ink weight."
+             key:@"input.stylus.pressure" items:pressureNames index:MAX(0,MIN((int)[pressureNames count]-1,pIdx))];
+    BOOL palm=[d objectForKey:@"stylus.palmRejection"] ? number(d,@"stylus.palmRejection") : YES;
+    [self check:@"Ignore touch while using pen"
+         detail:@"Lets you rest your hand on the screen without stray taps or scrolling while the pen is near."
+            key:@"input.stylus.palmRejection" on:palm];
+
+    [self heading:@"Barrel Buttons"];
+    NSArray *b1Names=[field(d,@"stylus.button1Names") count] ? field(d,@"stylus.button1Names")
+        : words(@"Secondary click (Select in Notes)|Erase|Middle click|Disabled");
+    NSArray *b2Names=[field(d,@"stylus.button2Names") count] ? field(d,@"stylus.button2Names")
+        : words(@"Erase (Middle click elsewhere)|Secondary click|Middle click|Disabled");
+    [self choice:@"Lower button"
+          detail:@"The side button closest to the pen tip."
+             key:@"input.stylus.button1" items:b1Names index:MAX(0,MIN((int)[b1Names count]-1,number(d,@"stylus.button1")))];
+    [self choice:@"Upper button"
+          detail:@"The second side button, on pens that have two."
+             key:@"input.stylus.button2" items:b2Names index:MAX(0,MIN((int)[b2Names count]-1,number(d,@"stylus.button2")))];
+
+    [self heading:@"Pen Tools"];
+    [self buttons:[NSArray arrayWithObjects:
+        [self button:@"Open Notes" key:@"stylus.openNotes"],
+        [self button:@"Capture Screen" key:@"stylus.captureRegion"],nil]];
+}
 - (void)inputDevices {
     NSDictionary *d=field(state,@"inputs");
     BOOL hasInputs=[field(d,@"layoutNames") count]>0;
@@ -5699,11 +5933,14 @@ static BOOL wholeState(id message) {
         [self dictationTab];
         return;
     }
-    if (tab<0 || tab>5) tab=0;
-    // A touchpad, stick or touchscreen this computer never had has no tab, unless search or a command asked for it.
+    if (tab<0 || tab>6) tab=0;
+    BOOL stylusShown=number(d,@"stylus.shown") || number(field(field(state,@"peripheralBatteries"),@"stylus"),@"present");
+    BOOL stylusPresent=number(d,@"stylus.present") || number(field(field(state,@"peripheralBatteries"),@"stylus"),@"present");
+    // A touchpad, stick, touchscreen or stylus this computer never had has no tab, unless search or a command asked for it.
     [deviceTabs setSegment:2 hidden:tab!=2 && field(d,@"pad.shown") && !number(d,@"pad.shown")];
     [deviceTabs setSegment:3 hidden:tab!=3 && field(d,@"stick.shown") && !number(d,@"stick.shown")];
     [deviceTabs setSegment:5 hidden:tab!=5 && !number(d,@"touch.shown")];
+    [deviceTabs setSegment:6 hidden:tab!=6 && !stylusShown];
     [deviceTabs configureForWidth:560 scale:scale selected:tab];
     [nextControls setObject:deviceTabs forKey:@"tab"];
     if ([deviceTabs selectedButton]) [order addObject:[deviceTabs selectedButton]];
@@ -5711,7 +5948,7 @@ static BOOL wholeState(id message) {
     deviceTabsRow->ungrouped=YES;
     deviceTabsRow->gap=LMSpace4;
 
-    NSArray *tabTitles=words(@"Keyboard|Mouse|Touchpad|Pointing Stick|Dictation|Touchscreen");
+    NSArray *tabTitles=words(@"Keyboard|Mouse|Touchpad|Pointing Stick|Dictation|Touchscreen|Stylus");
     if (compact || NSWidth([self bounds])<440)
         [self heading:[tabTitles objectAtIndex:tab]];
     if (tab==2 && field(d,@"pad.present") && !number(d,@"pad.present"))
@@ -5720,6 +5957,8 @@ static BOOL wholeState(id message) {
         [self help:@"No pointing stick is connected. These settings apply when you connect one."];
     if (tab==5 && !number(d,@"touch.present"))
         [self help:@"No touchscreen is connected. These settings apply when you connect one."];
+    if (tab==6 && !stylusPresent)
+        [self help:@"No stylus or pen digitizer is connected. These settings apply when you connect one."];
 
     if (tab==4) {
         [self dictationTab];
@@ -5729,7 +5968,12 @@ static BOOL wholeState(id message) {
         [self touchscreenTab];
         return;
     }
+    if (tab==6) {
+        [self stylusTab];
+        return;
+    }
     if (!tab) {
+        [self deviceBatterySectionForCategory:@"keyboard"];
         [self heading:@"Layouts"];
         [self choice:@"Primary layout" key:@"input.layout" items:field(d,@"layoutNames") index:number(d,@"layout")];
         [self choice:@"Second layout" key:@"input.second" items:field(d,@"secondNames") index:number(d,@"second")];
@@ -5762,13 +6006,17 @@ static BOOL wholeState(id message) {
         stickHeroRow=[form addRow:nil controls:[NSArray arrayWithObject:stickHero]];
         stickHeroRow->ungrouped=YES;
         stickHeroRow->gap=LMSpace4;
-        [self slider:@"Pointer speed" key:[@"input." stringByAppendingString:speed] min:0 max:100 value:number(d,speed)];
+        if (tab==1) [self deviceBatterySectionForCategory:@"mouse"];
+    else if (tab==2) [self deviceBatterySectionForCategory:@"touchpad"];
+    [self slider:@"Pointer speed" key:[@"input." stringByAppendingString:speed] min:0 max:100 value:number(d,speed)];
         [self check:@"Pointer acceleration"
              detail:@"Move further when pushing the stick quickly, and stay precise for small adjustments."
                 key:[@"input." stringByAppendingString:accel] on:number(d,accel)];
         return;
     }
 
+    if (tab==1) [self deviceBatterySectionForCategory:@"mouse"];
+    else if (tab==2) [self deviceBatterySectionForCategory:@"touchpad"];
     [self slider:@"Pointer speed" key:[@"input." stringByAppendingString:speed] min:0 max:100 value:number(d,speed)];
     if (tab==1) {
         [self check:@"Pointer acceleration"

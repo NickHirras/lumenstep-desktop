@@ -44,11 +44,34 @@ static void drawDeviceIcon(NSString *kind, CGFloat cx, CGFloat cy, CGFloat size,
         [p moveToPoint:NSMakePoint(cx - 3.4 * s, cy + 1.8 * s)];
         [p lineToPoint:NSMakePoint(cx + 3.4 * s, cy + 1.8 * s)];
         [p stroke];
-    } else if ([kind isEqual:@"mouse"]) {
-        [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(cx - 3.9 * s, cy - 5.8 * s, 7.8 * s, 11.6 * s) xRadius:3.9 * s yRadius:3.9 * s] stroke];
-        [p moveToPoint:NSMakePoint(cx, cy - 3.5 * s)];
-        [p lineToPoint:NSMakePoint(cx, cy - 0.8 * s)];
+    } else if ([kind isEqual:@"mouse"] || [kind isEqual:@"touchpad"]) {
+        if ([kind isEqual:@"touchpad"]) {
+            [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(cx - 5.8 * s, cy - 4.4 * s, 11.6 * s, 8.8 * s) xRadius:1.6 * s yRadius:1.6 * s] stroke];
+            [p moveToPoint:NSMakePoint(cx - 5.4 * s, cy + 1.8 * s)];
+            [p lineToPoint:NSMakePoint(cx + 5.4 * s, cy + 1.8 * s)];
+            [p moveToPoint:NSMakePoint(cx, cy + 1.8 * s)];
+            [p lineToPoint:NSMakePoint(cx, cy + 4.2 * s)];
+            [p stroke];
+        } else {
+            [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(cx - 3.9 * s, cy - 5.8 * s, 7.8 * s, 11.6 * s) xRadius:3.9 * s yRadius:3.9 * s] stroke];
+            [p moveToPoint:NSMakePoint(cx, cy - 3.5 * s)];
+            [p lineToPoint:NSMakePoint(cx, cy - 0.8 * s)];
+            [p stroke];
+        }
+    } else if ([kind isEqual:@"stylus"]) {
+        // Angled pen barrel with collar seam and nib tip.
+        [p moveToPoint:NSMakePoint(cx - 5.2 * s, cy + 5.2 * s)];
+        [p lineToPoint:NSMakePoint(cx - 4.5 * s, cy + 1.8 * s)];
+        [p lineToPoint:NSMakePoint(cx + 2.5 * s, cy - 5.2 * s)];
+        [p lineToPoint:NSMakePoint(cx + 5.2 * s, cy - 2.5 * s)];
+        [p lineToPoint:NSMakePoint(cx - 1.8 * s, cy + 4.5 * s)];
+        [p closePath];
         [p stroke];
+        NSBezierPath *collar = [NSBezierPath bezierPath];
+        [collar setLineWidth:MAX(1.1, 1.35 * s)];
+        [collar moveToPoint:NSMakePoint(cx + 0.7 * s, cy - 3.4 * s)];
+        [collar lineToPoint:NSMakePoint(cx + 3.4 * s, cy - 0.7 * s)];
+        [collar stroke];
     } else if ([kind isEqual:@"phone"]) {
         [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(cx - 3.7 * s, cy - 6.0 * s, 7.4 * s, 12.0 * s) xRadius:1.4 * s yRadius:1.4 * s] stroke];
         [p moveToPoint:NSMakePoint(cx - 1.2 * s, cy + 3.7 * s)];

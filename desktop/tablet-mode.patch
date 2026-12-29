@@ -48,7 +48,7 @@
  }
  
  static enum lab_libinput_device_type
-@@ -369,6 +377,15 @@
+@@ -369,33 +377,62 @@
  	}
  
  	char *output_name = touch->output_name ? touch->output_name : touch_config_output_name;
@@ -63,6 +63,54 @@
 +	}
  	wlr_log(WLR_INFO, "map touch to output %s", output_name ? output_name : "unknown");
  	map_input_to_output(seat, dev, output_name);
+ }
++
++static void
++map_tablet_to_output(struct seat *seat, struct wlr_input_device *dev)
++{
++	char *output_name = rc.tablet.output_name;
++	if (output_name && !strcasecmp(output_name, "all")) {
++		map_input_to_output(seat, dev, NULL);
++		return;
++	}
++	if (!output_name) {
++		struct wlr_output *def = lumen_tablet_default_touch_output(seat->server);
++		if (def) {
++			wlr_log(WLR_INFO, "map tablet to default output %s", def->name);
++			wlr_cursor_map_input_to_output(seat->cursor, dev, def);
++			wlr_cursor_map_input_to_region(seat->cursor, dev, NULL);
++			return;
++		}
++	}
++	map_input_to_output(seat, dev, output_name);
++}
+ 
+ static struct input *
+ new_touch(struct seat *seat, struct wlr_input_device *dev)
+ {
+ 	struct input *input = znew(*input);
+ 	input->wlr_input_device = dev;
+ 	dev->data = input;
+ 	configure_libinput(dev);
+ 	wlr_cursor_attach_input_device(seat->cursor, dev);
+ 	/* In support of running with WLR_WL_OUTPUTS set to >=2 */
+ 	map_touch_to_output(seat, dev);
+ 
+ 	return input;
+ }
+ 
+ static struct input *
+ new_tablet(struct seat *seat, struct wlr_input_device *dev)
+ {
+ 	struct input *input = znew(*input);
+ 	input->wlr_input_device = dev;
+ 	tablet_create(seat, dev);
+ 	wlr_cursor_attach_input_device(seat->cursor, dev);
+ 	wlr_log(WLR_INFO, "map tablet to output %s", rc.tablet.output_name);
+-	map_input_to_output(seat, dev, rc.tablet.output_name);
++	map_tablet_to_output(seat, dev);
+ 
+ 	return input;
  }
 @@ -436,6 +453,38 @@
  }
@@ -121,12 +169,41 @@
  	default:
  		wlr_log(WLR_INFO, "unsupported input device");
  		return;
-@@ -880,3 +933,5 @@
+@@ -661,7 +718,7 @@
+ 			map_touch_to_output(seat, input->wlr_input_device);
+ 			break;
+ 		case WLR_INPUT_DEVICE_TABLET:
+-			map_input_to_output(seat, input->wlr_input_device, rc.tablet.output_name);
++			map_tablet_to_output(seat, input->wlr_input_device);
+ 			break;
+ 		default:
+ 			break;
+@@ -811,7 +868,7 @@
+ 			map_touch_to_output(seat, input->wlr_input_device);
+ 			break;
+ 		case WLR_INPUT_DEVICE_TABLET:
+-			map_input_to_output(seat, input->wlr_input_device, rc.tablet.output_name);
++			map_tablet_to_output(seat, input->wlr_input_device);
+ 			break;
+ 		default:
+ 			break;
+@@ -880,3 +937,5 @@
  
  	cursor_update_focus(seat->server);
  }
 +
 +#include "tablet-mode.h"
+--- a/src/config/rcxml.c
++++ b/src/config/rcxml.c
+@@ -1247,4 +1247,8 @@
+ 		if (button_map_from != UINT32_MAX) {
++			if (!strcasecmp(content, "None")) {
++				tablet_button_mapping_add(button_map_from, 0);
++				return;
++			}
+ 			uint32_t button_map_to = mousebind_button_from_str(content, NULL);
+ 			if (button_map_to != UINT32_MAX) {
+ 				tablet_button_mapping_add(button_map_from, button_map_to);
 --- a/src/input/touch.c
 +++ b/src/input/touch.c
 @@ -1,6 +1,7 @@

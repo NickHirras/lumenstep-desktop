@@ -116,6 +116,29 @@ def pages():
         touchpad=dict(page=10, tab=2, inputs=inputs, dictation=dictation),
         stick=dict(page=10, tab=3, inputs=inputs, dictation=dictation),
         dictation=dict(page=10, tab=4, inputs=inputs, dictation=dictation),
+        stylus=dict(
+            page=10, tab=6,
+            inputs=dict(inputs, **{
+                'stylus.shown': 1, 'stylus.present': 1, 'stylus.deviceName': 'Lenovo Precision Pen 2',
+                'stylus.outputNames': ['Automatic (Built-in display)', 'All displays', 'eDP-1'], 'stylus.outputIndex': 0,
+                'stylus.pressure': 1, 'stylus.palmRejection': 1, 'stylus.button1': 0, 'stylus.button2': 0,
+            }),
+            dictation=dictation,
+            peripheralBatteries=dict(
+                devices=[dict(id='p1', name='Lenovo Precision Pen 2', category='stylus', capacity=78,
+                              charging=False, full=False, low=False, critical=False, cached=False,
+                              hasBattery=True, status='78% · Ready')],
+                byCategory=dict(
+                    stylus=[dict(id='p1', name='Lenovo Precision Pen 2', category='stylus', capacity=78,
+                                 charging=False, full=False, low=False, critical=False, cached=False,
+                                 hasBattery=True, status='78% · Ready')],
+                    keyboard=[], mouse=[], touchpad=[],
+                ),
+                stylus=dict(present=True, name='Lenovo Precision Pen 2', hasBattery=True, capacity=78,
+                            charging=False, full=False, low=False, critical=False, cached=False,
+                            status='78% · Ready', shortStatus='78%'),
+            ),
+        ),
         printers=dict(page=18, printers=dict(
             available=True, reason='', loading=False, busy=False, searching=False, error='', canAdvanced=True, default='Office_Laser',
             printers=[printer], jobs=[dict(id=41, printer='Office_Laser', printerName='Office Laser', title='Quarterly report.pdf', owner='alex',
