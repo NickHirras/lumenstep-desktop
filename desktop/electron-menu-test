@@ -1,0 +1,49 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Put a real Electron app in a headless session and use its menu in the panel: one window, one
+# with a frame, two that share the application's menu and two that do not. Pass the names of
+# scenes to run only those. Needs ./lumen desktop-native-test or another run that built the image,
+# and the network the first time, for Electron itself. Pictures go to build/electron-menu/.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+image=${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}
+electron=${LUMEN_ELECTRON_IMAGE:-localhost/lumen-electron-test}
+root_out=$PWD/build/electron-menu
+rm -rf "$root_out"
+./lumen build
+podman build -q --build-arg BASE="$image" -f desktop/electron/Containerfile -t "$electron" desktop/electron
+run() {
+    local out=$root_out/$1
+    mkdir -p "$out"
+    podman run --rm --init --network=none --cpus=2 --memory=3g --shm-size=512m \
+        --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+        --security-opt mask=/usr/bin/Xwayland \
+        -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime \
+        -e WLR_RENDERER=pixman -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 \
+        -e LUMEN_SESSION=1 -e LUMEN_DESKTOP=1 -e LUMEN_NATIVE=1 -e GDK_BACKEND=wayland \
+        -e LUMEN_RUN=/tmp/runtime -e LUMEN_TEST=1 -e SCENE="$1" \
+        -v "$PWD/desktop:/desktop:ro" -v "$PWD/docs/hig:/docs/hig:ro" \
+        -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" \
+        -v "$out:/out" "$electron" bash -ec '
+            mkdir -p -m 700 "$XDG_RUNTIME_DIR" "$HOME/GNUstep/Library" "$HOME/.config"
+            python3 /desktop/decorations.py
+            cp -r /desktop/config /tmp/config
+            export PATH="/opt/lumen:$PATH" LD_LIBRARY_PATH=/opt/lumen
+            timeout 60 dbus-run-session -- /opt/lumen/labwc-native -C /tmp/config \
+                -S "bash -c \"gpbs --no-fork >/out/pasteboard.log 2>&1 & wlr-randr --output HEADLESS-1 --custom-mode 1600x1000; python3 -Bu /desktop/test_electron_session.py >/out/session.log 2>&1 && touch /out/passed; labwc-native --exit\"" \
+                2>/out/labwc.log || true
+        '
+    if [[ -f $out/passed ]]; then echo "$1 passed"; return; fi
+    echo "$1 failed" >&2
+    tail -25 "$out/session.log" "$out/labwc.log" >&2
+    return 1
+}
+pids=()
+for scene in ${*:-single framed same different}; do
+    run "$scene" &
+    sleep 1  # Podman can fail to mount when several start at once.
+    pids+=("$!")
+done
+failed=0
+for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
+exit "$failed"

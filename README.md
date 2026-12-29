@@ -311,7 +311,7 @@ The desktop also supports native Wayland global menus for user-installed **Qt 6*
 | --- | --- |
 | [![FeatherPad with its native Wayland global menu](docs/screenshots/qt-menu.png)](docs/screenshots/qt-menu.png) | [![Mousepad with its native Wayland global menu](docs/screenshots/gtk-menu.png)](docs/screenshots/gtk-menu.png) |
 
-GNUstep uses [KDE AppMenu](https://wayland.app/protocols/kde-appmenu) and DBusMenu. GTK 3 apps such as Mousepad publish a GTK menu model and actions. For Qt clients such as FeatherPad that register a menu without a Wayland surface binding, the shell uses the focused process’s menu only when it can identify a single one. Apps that don't export menus keep their in-window controls.
+GNUstep uses [KDE AppMenu](https://wayland.app/protocols/kde-appmenu) and DBusMenu. GTK 3 apps such as Mousepad publish a GTK menu model and actions. For Qt clients such as FeatherPad that register a menu without a Wayland surface binding, the shell uses the focused process’s menu only when it can identify a single one. Electron apps register theirs the same way, and all of an app's windows share its menu as long as each offers the same commands. Apps that don't export menus keep their in-window controls.
 
 The nested session uses a labwc build with X11 support disabled, hides the XWayland executable and unsets `DISPLAY`. Installed personal sessions can opt into [XWayland compatibility](login/README.md#launching-applications). Run `./lumen desktop-test` to exercise the native editors, gallery, Files, Calendar, Contacts and Mail headlessly. Run `./lumen drag-test` for the Store handoff.
 

@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Electron from its own releases on top of the desktop image, for desktop/electron-menu-test.
+ARG BASE=localhost/lumen-desktop
+FROM ${BASE}
+ARG VERSION=44.13.3
+RUN case $(dpkg --print-architecture) in \
+        amd64) arch=x64 sum=a0d99f3d753967b721265ecdd6d53ce57877604add9e63e345559a22e5d28bf2 ;; \
+        arm64) arch=arm64 sum=a9c55e445ee628367439ce7e958d8ad391207d4fa81f7ba631c0eedded9e147e ;; \
+        *) exit 1 ;; esac && \
+    curl -fsSL --proto '=https' -o /tmp/electron.zip \
+        "https://github.com/electron/electron/releases/download/v$VERSION/electron-v$VERSION-linux-$arch.zip" && \
+    echo "$sum  /tmp/electron.zip" | sha256sum -c - && \
+    python3 -m zipfile -e /tmp/electron.zip /opt/electron && rm /tmp/electron.zip && \
+    chmod -R a+rX /opt/electron && chmod 755 /opt/electron/electron /opt/electron/chrome_crashpad_handler

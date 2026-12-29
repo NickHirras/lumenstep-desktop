@@ -11,7 +11,7 @@ import testenv
 testenv.isolate()
 
 import clock_format
-from native_panel import Dbusmenu, Gio, GLib, Menu, NativePanel, label, panel_items
+from native_panel import Dbusmenu, Gio, GLib, Menu, NativePanel, label, panel_items, shortcut
 
 
 class MenuTest(unittest.TestCase):
@@ -164,6 +164,32 @@ class MenuTest(unittest.TestCase):
         panel.present(focus.current)
         self.assertFalse(panel.activate_after_grab(menu, key, deadline))
         self.assertEqual(clicks, [True])
+
+    def test_electron_command_waits_for_its_window(self):
+        current = ('wl-123-1', 'Chat', 'DBusMenu', ':1.9', '/com/canonical/menu/1')
+        focus = SimpleNamespace(views=[], current=current)
+        panel = NativePanel(SimpleNamespace(desktop=SimpleNamespace(global_menu=focus),
+                                            controls=SimpleNamespace(output=None)))
+        self.addCleanup(panel.stop)
+        self.assertTrue(panel.active.waits)
+        clicks = []
+        panel.active.dispatch = lambda key, event: clicks.append((key, event))
+        panel.system = {}
+        with patch('native_panel.GLib.timeout_add') as later:
+            panel.dispatch(dict(kind='panelPopup', active=True))
+            panel.dispatch(dict(kind='panelAction', id='1:5', event='opened'))
+            panel.dispatch(dict(kind='panelAction', id='1:5', event='clicked'))
+            self.assertEqual(clicks, [('1:5', 'opened')])
+            self.assertEqual(later.call_args.args[1:4], (panel.activate_after_grab, panel.active, '1:5'))
+            # A native app takes its command at once.
+            panel.active.waits = False
+            panel.dispatch(dict(kind='panelAction', id='1:5', event='clicked'))
+        self.assertEqual(clicks[1:], [('1:5', 'clicked')])
+
+    def test_shortcut_keys_named_by_their_character(self):
+        for key, name in (('n', 'N'), ('=', '='), ('\r', 'Enter'), ('\b', 'Backspace'), ('\x7f', 'Delete'),
+                          ('\t', 'Tab'), ('\x1b', 'Esc'), ('Return', 'Enter')):
+            self.assertEqual(shortcut(['Control', key]), 'Ctrl+' + name)
 
     def test_system_star_and_app_label(self):
         system = [dict(id='settings', title='Settings')]

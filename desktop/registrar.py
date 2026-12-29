@@ -19,43 +19,100 @@ INTERFACE = Gio.DBusNodeInfo.new_for_xml('''
 </node>''')
 
 
+# Electron registers a number of its own for each Wayland window where the X11
+# window would go, so only the process says whose menu it is. A command acts on
+# whichever of its windows has the focus, not on the one the menu came from.
+ELECTRON = '/com/canonical/menu/'
+QT = '/MenuBar/'
+
 OWNER_FLAGS = Gio.BusNameOwnerFlags.ALLOW_REPLACEMENT | Gio.BusNameOwnerFlags.REPLACE
+
+
+def shape(item):
+    """What a menu offers, without what changes as it is used."""
+    _, properties, children = item
+    return (tuple(str(properties.get(name)) for name in ('label', 'type', 'visible', 'shortcut', 'toggle-type')),
+            tuple(map(shape, children)))
 
 
 class Registrar:
     def __init__(self, bus, changed):
         self.bus = bus
         self.entries = {}
-        # Qt's GTK platform theme exports process-local window numbers on
-        # Wayland. Different clients can both register window 1.
-        self.qt_windows = {}
+        # Qt's GTK platform theme and Electron export process-local window
+        # numbers on Wayland. Different clients can both register window 1.
+        self.local_windows = {}
+        self.compared = self.alike = None
         self.changed = changed
         bus.register_object(PATH, INTERFACE.interfaces[0], self.call, None, None)
         bus.signal_subscribe('org.freedesktop.DBus', 'org.freedesktop.DBus',
             'NameOwnerChanged', '/org/freedesktop/DBus', None, Gio.DBusSignalFlags.NONE, self.owner)
         self._name_id = Gio.bus_own_name_on_connection(bus, NAME, OWNER_FLAGS, None, None)
 
-    def wayland_menu(self, pid):
-        menus = {(owner, path) for (owner, _), (process, path) in self.qt_windows.items()
-                 if process == pid}
-        return menus.pop() if len(menus) == 1 else None
+    def wayland_menu(self, pid, surface=None):
+        """The one menu a process can mean. Electron gives each window a copy of the application's."""
+        menus = sorted({(owner, path) for (owner, _), (process, path) in self.local_windows.items()
+                        if process == pid})
+        if len(menus) < 2:
+            return menus[0] if menus else None
+        if not all(path.startswith(ELECTRON) for _, path in menus):
+            return None
+        if self.compared != (surface, menus):
+            # Again with each window that gets the focus: a window can take a menu of its own.
+            self.compared = surface, menus
+            self.compare(menus)
+        return menus[0] if self.alike == menus else None
+
+    def compare(self, menus):
+        """Find out, without waiting, whether these menus offer the same commands."""
+        run, shapes = self.compared, {}
+
+        def ask(menu, method, args, reply, done):
+            def answered(bus, result):
+                if self.compared is not run:
+                    return
+                try:
+                    value = bus.call_finish(result).unpack()
+                except GLib.Error:
+                    self.compared = None  # The next refresh asks again.
+                    return
+                done(menu, value)
+            self.bus.call(*menu, 'com.canonical.dbusmenu', method, args, GLib.VariantType.new(reply),
+                          Gio.DBusCallFlags.NONE, 2000, None, answered)
+
+        def layout(menu, depth, done):
+            ask(menu, 'GetLayout', GLib.Variant('(iias)', (0, depth, [])), '(u(ia{sv}av))', done)
+
+        # Electron fills in a menu when it is about to show.
+        def titles(menu, value):
+            ask(menu, 'AboutToShowGroup', GLib.Variant('(ai)', ([item[0] for item in value[1][2]],)), '(aiai)',
+                lambda menu, _: layout(menu, 2, commands))
+
+        def commands(menu, value):
+            shapes[menu] = shape(value[1])
+            if len(shapes) == len(menus):
+                self.alike = menus if len(set(shapes.values())) == 1 else None
+                self.changed()
+
+        for menu in menus:
+            layout(menu, 1, titles)
 
     def identified(self, bus, result, key):
         try:
             pid, = bus.call_finish(result).unpack()
         except GLib.Error:
-            self.qt_windows.pop(key, None)
+            self.local_windows.pop(key, None)
             return
-        if key in self.qt_windows:  # The window or its program can be gone by now.
-            self.qt_windows[key] = (pid, self.qt_windows[key][1])
+        if key in self.local_windows:  # The window or its program can be gone by now.
+            self.local_windows[key] = (pid, self.local_windows[key][1])
             self.changed()
 
     def owner(self, bus, sender, path, interface, signal, args):
         name, previous, new = args.unpack()
         if name.startswith(':') and not new:
-            for key in list(self.qt_windows):
+            for key in list(self.local_windows):
                 if key[0] == previous:
-                    del self.qt_windows[key]
+                    del self.local_windows[key]
                     self.changed()
             for xid, (owner, _) in list(self.entries.items()):
                 if owner == previous:
@@ -71,8 +128,8 @@ class Registrar:
         result = None
         if method == 'RegisterWindow':
             xid, obj = values
-            if obj.startswith('/MenuBar/'):
-                self.qt_windows[sender, xid] = (None, obj)
+            if obj.startswith((QT, ELECTRON)):
+                self.local_windows[sender, xid] = (None, obj)
                 bus.call('org.freedesktop.DBus', '/org/freedesktop/DBus',
                     'org.freedesktop.DBus', 'GetConnectionUnixProcessID',
                     GLib.Variant('(s)', (sender,)), GLib.VariantType.new('(u)'),
@@ -84,7 +141,7 @@ class Registrar:
                 self.changed()
         elif method == 'UnregisterWindow':
             xid, = values
-            if self.qt_windows.pop((sender, xid), None):
+            if self.local_windows.pop((sender, xid), None):
                 self.changed()
             if self.entries.get(xid, (None,))[0] == sender:
                 self.remove(xid)

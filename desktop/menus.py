@@ -88,7 +88,7 @@ class GlobalMenu:
             # Prefer the compositor's surface binding. Only use a process
             # fallback when the D-Bus daemon confirms one unambiguous menu.
             pid = surface.split('-')[1]
-            source = self.registrar.wayland_menu(int(pid)) if pid.isdecimal() else None
+            source = self.registrar.wayland_menu(int(pid), surface) if pid.isdecimal() else None
             if source:
                 return (surface, name, 'DBusMenu', *source)
             return (surface, name, 'local')

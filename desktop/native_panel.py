@@ -11,6 +11,8 @@ gi.require_version('Dbusmenu', '0.4')
 gi.require_version('Gtk', '3.0')
 from gi.repository import Dbusmenu, Gio, GLib, Gtk
 
+from registrar import ELECTRON
+
 
 def label(text):
     # Preserve escaped underscores while stripping GTK mnemonics.
@@ -22,6 +24,8 @@ def shortcut(keys):
         'Control': 'Ctrl', 'Return': 'Enter', 'space': 'Space',
         'period': '.', 'slash': '/', 'BackSpace': 'Backspace',
         'Escape': 'Esc', 'Page_Up': 'PgUp', 'Page_Down': 'PgDn',
+        # Electron names a key by the character it types.
+        '\r': 'Enter', '\b': 'Backspace', '\t': 'Tab', '\x1b': 'Esc', '\x7f': 'Delete', ' ': 'Space',
     }
     return '+'.join(names.get(k, k.upper() if len(k) == 1 else k) for k in keys if isinstance(k, str))
 
@@ -32,6 +36,8 @@ class Menu:
         self.panel = panel
         self.prefix = prefix
         self.client = self.model = self.cache = None
+        # Whether a command needs its window to have the focus back.
+        self.waits = False
         self.groups = {}
         self.connections = []
         self.actions = {}
@@ -57,11 +63,13 @@ class Menu:
 
     def dbus(self, name, path):
         self.client = Dbusmenu.Client.new(name, path)
+        self.waits = path.startswith(ELECTRON)
         self.listen(self.client, 'root-changed', 'layout-updated')
 
     def gtk(self, name, path, app_menu, app, window):
         bus = self.panel.global_menu.bus
         self.model = Gio.Menu()
+        self.waits = True
         if app_menu and GLib.Variant.is_object_path(app_menu):
             self.model.append_submenu('App', Gio.DBusMenuModel.get(bus, name, app_menu))
         if path and GLib.Variant.is_object_path(path):
@@ -563,7 +571,7 @@ class NativePanel:
             elif self.tray_key and key.startswith('tray:'):
                 self.tray.dispatch(key, event)
             elif self.global_menu.current in (None, self.current):
-                if self.popup and self.active.model and event == 'clicked':
+                if self.popup and self.active.waits and event == 'clicked':
                     GLib.timeout_add(25, self.activate_after_grab, self.active, key,
                                      GLib.get_monotonic_time() + 300000)
                 else:
