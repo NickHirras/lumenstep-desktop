@@ -16,12 +16,11 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 # the publisher's release checksum file. A download never fetches its own digest.
 _DEBIAN_RELEASE = "https://cdimage.debian.org/cdimage/release/"
 _CATALOG = (
-    dict(id="lumenstep-amd64", os="lumenstep", name="LumenStep 0.11.0-1",
-         description="Try the LumenStep desktop in a window or install it.",
-         arch="amd64", size=1_735_337_984,
-         url="https://github.com/NickHirras/lumenstep-desktop/releases/download/"
-             "v0.11.0-1/lumenstep-0.11.0-1-amd64.iso",
-         sha256="6f0b6226e0f5e386b562cc54fe331b7b886726808cbb1e9876b6e4e39e001f8d",
+    dict(id="lumenstep-amd64", os="lumenstep", name="LumenStep 26.04.1",
+         description="Try LumenStep in a window or install the operating system.",
+         arch="amd64", size=2_081_982_464,
+         url="https://downloads.lumenstep.org/iso/v26.04.1-2/lumenstep-26.04.1-2-amd64.iso",
+         sha256="566ecab0d7cf4d7dbc5b83df6e82e70abf9456454d3a9985afc0f28b0482535a",
          memory=4096, cpus=2, disk=64),
     dict(id="ubuntu-desktop-amd64", os="ubuntu", name="Ubuntu 26.04.1 LTS",
          description="Try or install the GNOME desktop with everyday apps.",
@@ -100,7 +99,7 @@ def _open_image(url):
 
     for source in choices:
         try:
-            request = Request(source, headers={"Accept-Encoding": "identity"})
+            request = Request(source, headers={"Accept-Encoding": "identity", "User-Agent": "LumenStep-VM/1.0"})
             return opener.open(request, timeout=_TIMEOUT)
         except HTTPError as exc:
             exc.close()

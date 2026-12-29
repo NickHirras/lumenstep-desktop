@@ -34,9 +34,8 @@ for deb in "$packages"/lumenstep-*_"$version"_*.deb; do
     if [[ ! ${deb##*/} =~ $skip ]]; then cp "$deb" "$context/packages/"; fi
 done
 # Installed systems get LumenStep updates from the published archive, checked
-# against its public key. The key is the one docs/install.sh pins.
-pin=$(sed -n "s/.*echo '\([0-9a-f]\{64\}\)  archive.gpg'.*/\1/p" docs/install.sh)
-echo "$pin  docs/lumenstep-archive.gpg" | sha256sum -c - >/dev/null
+# against its pinned public key.
+echo '449e0bc43b06103960524e2524c6d8ad5a68e13784af6834f038c47d093a8e14  docs/lumenstep-archive.gpg' | sha256sum -c - >/dev/null
 bash login/archive-package docs/lumenstep-archive.gpg "https://lumenstep.org/apt/$suite/" "$context/packages"
 live=localhost/lumen-iso-live
 tools=localhost/lumen-iso-tools

@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Stamp docs/iso/index.html with the latest R2-hosted Live ISO release.
+
+Usage:
+  .github/stamp-iso-page <html_path> <tag> <sha256> <r2_public_url>
+"""
+
+from __future__ import annotations
+
+import html
+from pathlib import Path
+import re
+import sys
+import urllib.parse
+
+_TAG_RE = re.compile(r"^v([0-9]+\.[0-9]+\.[0-9]+)-[0-9]+$")
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def validate_inputs(tag: str, sha256: str, public_url: str) -> tuple[str, str, str]:
+    tag_match = _TAG_RE.match(tag)
+    if not tag_match:
+        raise ValueError(f"Invalid release tag: {tag!r}")
+    if not _SHA256_RE.match(sha256):
+        raise ValueError(f"Invalid sha256 digest: {sha256!r}")
+    base = public_url.strip().rstrip("/")
+    parsed = urllib.parse.urlsplit(base)
+    if parsed.scheme != "https" or not parsed.hostname or parsed.username is not None or parsed.query or parsed.fragment:
+        raise ValueError(f"R2 public URL must be a clean https:// URL: {public_url!r}")
+    return tag_match.group(1), sha256, base
+
+
+def _replace_attr(text: str, marker: str, attr: str, new_value: str) -> tuple[str, int]:
+    pattern = re.compile(rf'({re.escape(marker)}[^>]*?\b{re.escape(attr)}=")([^"]*)(")')
+    return pattern.subn(lambda m: m.group(1) + html.escape(new_value, quote=True) + m.group(3), text)
+
+
+def _replace_element_text(text: str, marker: str, new_value: str) -> tuple[str, int]:
+    pattern = re.compile(rf'({re.escape(marker)}[^>]*>)([^<]*)(</)')
+    return pattern.subn(lambda m: m.group(1) + html.escape(new_value, quote=False) + m.group(3), text)
+
+
+def stamp_html(content: str, tag: str, sha256: str, public_url: str) -> str:
+    display_version, digest, base = validate_inputs(tag, sha256, public_url)
+    version = tag[1:]
+    filename = f"lumenstep-{version}-amd64.iso"
+    release_prefix = f"{base}/iso/{tag}"
+    iso_url = f"{release_prefix}/{filename}"
+    sha_url = f"{release_prefix}/{filename}.sha256"
+    buildinfo_url = f"{release_prefix}/{filename}.buildinfo"
+    release_url = f"https://github.com/NickHirras/lumenstep-desktop/releases/tag/{tag}"
+    verify_cmd = f"echo '{digest}  {filename}' | sha256sum -c -"
+    verify_mac = f"echo '{digest}  {filename}' | shasum -a 256 -c -"
+
+    updated = content
+    checks = [
+        ("href", 'data-iso-href="iso"', iso_url),
+        ("href", 'data-iso-href="sha256"', sha_url),
+        ("href", 'data-iso-href="buildinfo"', buildinfo_url),
+        ("href", 'data-iso-href="release"', release_url),
+    ]
+    for attr, marker, value in checks:
+        updated, count = _replace_attr(updated, marker, attr, value)
+        if count < 1:
+            raise ValueError(f"Missing required {marker} link in ISO page")
+
+    text_checks = [
+        ('data-iso="version"', display_version),
+        ('data-iso="tag"', tag),
+        ('data-iso="filename"', filename),
+        ('data-iso="sha256"', digest),
+        ('id="verify-command"', verify_cmd),
+        ('id="verify-command-mac"', verify_mac),
+    ]
+    for marker, value in text_checks:
+        updated, count = _replace_element_text(updated, marker, value)
+        if count < 1:
+            raise ValueError(f"Missing required {marker} slot in ISO page")
+
+    return updated
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = sys.argv[1:] if argv is None else argv
+    if len(args) != 4:
+        print("Usage: stamp-iso-page <html_path> <tag> <sha256> <r2_public_url>", file=sys.stderr)
+        return 2
+    path = Path(args[0])
+    try:
+        stamped = stamp_html(path.read_text(encoding="utf-8"), args[1], args[2], args[3])
+    except ValueError as exc:
+        print(f"stamp-iso-page: error: {exc}", file=sys.stderr)
+        return 1
+    path.write_text(stamped, encoding="utf-8")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

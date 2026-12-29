@@ -42,7 +42,7 @@ The current [LumenStep HIG](docs/hig/README.md) is the required design standard 
 
 ## Verification
 
-The production installer lives in `docs/install.sh`. Pages deploys the latest signed archive with the website. See `docs/recovery.md` for release and rotation details. Use only disposable signing keys for tests.
+The Live ISO builds with `./lumen iso` and publishes to Cloudflare R2 (with `.sha256` and `.buildinfo` receipts on the GitHub Release). Pages deploys the latest signed APT archive with the website and stamps `docs/iso/index.html`. See `docs/recovery.md` for release and rotation details. Use only disposable signing keys for tests.
 
 A test run from an installed session inherits its runtime directory and session bus. Every `desktop/test_*.py` calls `testenv.isolate()` before it imports `gi` or desktop code, which gives the process a private runtime directory. Modes that drive a running session pass `integration=True` and refuse a real login; run them through their `desktop/*-test` script. `test_runtime_isolation.py` checks both.
 

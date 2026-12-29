@@ -198,7 +198,7 @@ A preview or nested desktop cannot rename the host: the row is shown without **C
 
 ## Formats
 
-Dates, the clock, the first day of the week, numbers, paper, units and money follow the place the computer is in, and the language stays English. The installer sets them from the country of the time zone, without asking: see [Formats](../docs/installer.md#formats) for the table and how it is decided. A system installed before this, or with `docs/install.sh`, keeps what it has.
+Dates, the clock, the first day of the week, numbers, paper, units and money follow the place the computer is in, and the language stays English. The installer sets them from the country of the time zone, without asking: see [Formats](../docs/installer.md#formats) for the table and how it is decided. A system installed before this keeps what it has.
 
 ### For one account
 
@@ -429,18 +429,10 @@ The GTK portal backend provides the color preference over the standard Settings 
 
 ## Signed APT updates
 
-On Debian 13 (amd64 or arm64) with curl, [review the installer](https://lumenstep.org/install.sh) and run
+Systems installed from the LumenStep Live ISO come with `/etc/apt/sources.list.d/lumenstep.sources` and `/usr/share/keyrings/lumenstep-archive.gpg` preconfigured so updates arrive automatically through the signed repository (`https://lumenstep.org/apt/resolute/`).
 
-```bash
-curl -fsSL https://lumenstep.org/install.sh | bash
-```
+The primary signing key fingerprint is `A4D0 7B46 EB6B 3BF7 59ED 07DC A014 6580 8DB3 9D93`. Compare it over an independent trusted channel.
 
-The script verifies and installs the LumenStep archive key and APT source, refreshes APT and asks you to confirm the desktop installation. Updates arrive through APT. If curl is missing, run `sudo apt install curl ca-certificates` first.
+Purge `lumenstep-archive` to remove the source and key. Local bundle installs leave APT configuration alone.
 
-For a minimal Debian installation, leave desktop environments unchecked in the Debian installer. With default recommendations and no existing display manager, the 0.7 packages install Lumen Greeter on Wayland using greetd. The published 0.5 packages use themed SDDM with Xorg for login. Reboot after a fresh install, then select **LumenStep**. If you already have a Wayland-capable login manager, log out and select the session there.
-
-The installer checks a pinned public key hash, verifies the signed checksum manifest with Debian's sqv, then checks the bootstrap package before invoking APT. Inspect the script before running it. Its initial trust depends on HTTPS and the website. The primary fingerprint is `A4D0 7B46 EB6B 3BF7 59ED 07DC A014 6580 8DB3 9D93`. Compare it over an independent trusted channel.
-
-The archive package installs a Deb822 source in `/etc/apt/sources.list.d/lumenstep.sources` with `Signed-By: /usr/share/keyrings/lumenstep-archive.gpg`. Purge `lumenstep-archive` to remove the source and key. Local bundle installs leave APT configuration alone.
-
-The release workflow uses [sign-release](sign-release) and [archive](archive) to build the signed flat repository for Debian 13, covering both architectures. Architecture-independent packages come from the amd64 build. The Pages workflow deploys the latest signed release alongside the website. See [release recovery](../docs/recovery.md) for signing and key rotation.
+The release workflow uses [sign-release](sign-release) and [archive](archive) to build the signed flat repository for Ubuntu 26.04 LTS (`resolute`), covering both `amd64` and `arm64`. Architecture-independent packages come from the amd64 build. The Pages workflow deploys the latest signed release alongside the website. See [release recovery](../docs/recovery.md) for signing and key rotation.

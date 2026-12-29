@@ -42,7 +42,7 @@ Debian's `unattended-upgrades` installs updates each day without asking. This pa
 - **What waits for a person.** An update that would remove a package, or replace a settings file that somebody changed, is not installed on its own. LumenStep's packages need each other at one version, so the whole release then waits in **Store → Updates**, where it is shown before it is installed.
 - **Going back.** On a system from the ISO, [Restore LumenStep](../restore/README.md) saves a copy before and after each run, like any other update.
 - **The USB session** does not update itself: `lumenstep-installer` holds the two timers back while the computer runs from the USB drive.
-- **A Debian that somebody else set up.** `docs/install.sh` installs `lumenstep-desktop`, which does not pull this package in. Such a computer gets LumenStep's updates when its owner asks, in **Store → Updates** or with `apt`, unless this package is installed by name. That is a separate decision and is left as it was.
+- **An Ubuntu system that somebody else set up.** Installing `lumenstep-desktop` alone does not pull this package in. Such a computer gets LumenStep's updates when its owner asks, in **Store → Updates** or with `apt`, unless this package is installed by name. That is a separate decision and is left as it was.
 
 To turn it off: `sudo dpkg-reconfigure unattended-upgrades`. To keep Debian's updates and leave LumenStep's to Store, empty `/etc/apt/apt.conf.d/52lumenstep-updates`: it is a settings file, and an update will not put the line back. What a run did is in `/var/log/unattended-upgrades/`.
 

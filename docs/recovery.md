@@ -39,7 +39,7 @@ cd lumenstep-resolute-*-amd64
 sha256sum -c SHA256SUMS
 ```
 
-Follow **Install on Ubuntu 26.04 LTS** in the extracted README.md. Install via APT, then select **LumenStep** at login. Choose **LumenStep (Preview)** for offline sample data. Keep only one version in the installation directory.
+Follow **Install from a local build** in the extracted README.md. Install via APT, then select **LumenStep** at login. Choose **LumenStep (Preview)** for offline sample data. Keep only one version in the installation directory.
 
 ### When a package run is slow
 
@@ -70,7 +70,7 @@ tag="v$(cat login/version)"
 git tag -a "$tag" -m "LumenStep $tag" && git push origin "refs/tags/$tag"
 ```
 
-The publish job reuses the verified `ubuntu-amd64` and `ubuntu-arm64` build artifacts from the matching `main` commit run when available (falling back to a full build of both otherwise), signs each APT repository and attaches the combined archive to the release, automatically selecting matching release notes from `docs/release-<version>.md` (or `docs/release-<major.minor>.md` for `.0` releases). It needs only GitHub's workflow token and the `LUMEN_APT_SIGNING_SUBKEY` secret in the tag-restricted `apt-signing` environment. Never move published tags or reuse versions. The Website workflow runs directly on `docs/` updates to `main` and after successful release tag builds, deploying docs plus verified repositories from the latest release. After signature checks, `.github/stamp-homepage` reads both desktop metapackages, adds arm64 to the supported architectures when the release has it, adds the upstream version to the Download button and links to the matching release tag. Keep the release-version and arm64 markers when editing the page. If needed, rerun it manually. Keep Pages in GitHub Actions mode.
+The publish job reuses the verified `ubuntu-amd64` and `ubuntu-arm64` build artifacts from the matching `main` commit run when available (falling back to a full build of both otherwise), signs each APT repository and attaches the combined archive to the release, automatically selecting matching release notes from `docs/release-<version>.md` (or `docs/release-<major.minor>.md` for `.0` releases). It needs only GitHub's workflow token and the `LUMEN_APT_SIGNING_SUBKEY` secret in the tag-restricted `apt-signing` environment. Never move published tags or reuse versions. The Website workflow runs directly on `docs/` updates to `main` and after successful release tag builds, deploying docs plus verified repositories from the latest release. After signature checks, `.github/stamp-homepage` reads the desktop metapackage, adds the upstream version to the Download button and links to the matching release tag, and `.github/stamp-iso-page` stamps `docs/iso/index.html` with the latest R2-hosted ISO URL and SHA-256 receipt. Keep the `release-version` and `data-iso*` markers when editing those pages. If needed, rerun it manually. Keep Pages in GitHub Actions mode.
 
 The [Virtual Machines page](apps/virtual-machines/index.html) shows local build instructions until the signed repository includes the optional package. The same script switches to the APT command and names the available architectures. After editing the `vm-availability` paragraph or install command, run `bash .github/test-stamp-homepage build/packages/lumenstep-desktop_*_all.deb` to check both versions of the page.
 
@@ -87,20 +87,21 @@ It names the rules that call for one: the last ISO's installer cannot update its
 1. **Rehearse** when the ISO or its tests changed. Once the main build of the commit is green, run `gh workflow run iso.yml`. It builds and tests an ISO from main's packages and publishes nothing.
 2. **Build** after the release is out: `gh workflow run iso.yml -f release=v0.12.0-1`. It takes the packages from that release's signed archive and everything else from its tag, and runs the [virtual machine tests](installer.md#build-and-test) except those beside another system. Run `./lumen iso-test beside` locally when that part changed.
 3. **Try it.** Download the `iso` artifact from the run, write it to a USB drive and install on a real computer.
-4. **Approve** the waiting `publish` job, within 30 days. It attaches the ISO, its checksum and its build record to that same release and deploys the website, whose [/iso/](https://lumenstep.org/iso/) page leads to the newest one.
+4. **Approve** the waiting `publish` job, within 30 days. It uploads the ISO, its `.buildinfo` and its `.sha256` (last) to Cloudflare R2 (`iso/<tag>/`), verifies the public HTTPS URL (`R2_PUBLIC_URL`), attaches only the `.buildinfo` and `.sha256` receipts to the GitHub Release, and deploys the website, whose [/iso/](https://lumenstep.org/iso/) page serves the newest one directly from R2.
 
 Never replace a published ISO. A fix or a newer snapshot goes into the next version. Never make a separate release for an ISO either: the website takes the APT archive from the latest release.
 
-The wait for approval is a rule of the repository's `iso-release` environment, not of the workflow file. It must name the maintainer as required reviewer and allow only `main`. Without the environment GitHub makes an open one, and the ISO is published as soon as the tests pass.
+The wait for approval is a rule of the repository's `iso-release` environment, not of the workflow file. It must name the maintainer as required reviewer and allow only `main`, and it holds the Cloudflare R2 upload credentials (`R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY` secrets; `R2_ACCOUNT_ID`, `R2_BUCKET` and `R2_PUBLIC_URL` variables). The repository also sets `R2_PUBLIC_URL` as a repository variable for `site.yml`. Without the environment GitHub makes an open one, and the ISO is published as soon as the tests pass.
 
 If GitHub cannot do it, the same steps work here, from a clean checkout of the tag:
 
 ```bash
 bash iso/packages-from v0.12.0-1
 LUMEN_ISO_PACKAGES=keep ./lumen iso && ./lumen iso-test
+python3 -B iso/upload_r2.py --release v0.12.0-1 --dir build/iso
 ```
 
-Try that ISO on a real computer, then attach the three `build/iso/lumenstep-0.12.0-1-amd64.iso*` files with `gh release upload`, the ISO last, and run the Website workflow.
+Try that ISO on a real computer, upload the three files to R2, attach the `.buildinfo` and `.sha256` receipts (`.sha256` last) with `gh release upload`, and run the Website workflow.
 
 ## Repository protections
 

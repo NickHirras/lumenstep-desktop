@@ -3,164 +3,328 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>LumenStep — A native Wayland desktop for Linux</title>
+<title>LumenStep — The personal, agentic operating system</title>
 <link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml" sizes="any">
 <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
 <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
-<meta name="description" content="Explore an experimental Linux desktop built on Ubuntu 26.04 LTS with native GNUstep, GTK and Qt applications. Download the Live ISO or install on Ubuntu 26.04 LTS.">
+<meta name="description" content="LumenStep is a complete personal operating system built from a custom Wayland compositor up: 25+ native apps, private on-device and bring-your-own AI, integrated TUI and persistent Terminal, touch and stylus fluency, and instant desktop cloning.">
 <link rel="stylesheet" href="site.css">
 </head>
 <body>
-<nav><strong><span aria-hidden="true">✦</span>LumenStep</strong><a href="apps/">Apps</a><a href="https://github.com/NickHirras/lumenstep-desktop">GitHub ↗</a></nav>
+<nav aria-label="Primary">
+<strong><a href="./"><span aria-hidden="true">✦</span>LumenStep</a></strong>
+<a class="hide-mobile" href="#ai">AI &amp; Privacy</a>
+<a class="hide-mobile" href="#hardware">Input &amp; Media</a>
+<a class="hide-mobile" href="#developers">Developers &amp; VMs</a>
+<a href="apps/">Apps</a>
+<a class="hide-mobile" href="https://github.com/NickHirras/lumenstep-desktop">GitHub ↗</a>
+<a class="nav-cta" href="iso/">Download</a>
+</nav>
 <main>
 <header>
-<h1>A new desktop for Linux.</h1>
-<p>LumenStep brings GNUstep, GTK and Qt apps together on native Wayland, built on Ubuntu 26.04 LTS. Start from a live USB drive or try the desktop in a window.</p>
+<p class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span>26.04 LTS · Custom Wayland Operating System</p>
+<h1>An operating system built as one.</h1>
+<p>Built from the Wayland compositor up with 25+ cohesive native apps, private on-device and bring-your-own AI, an integrated TUI and persistent Terminal, touch and stylus fluency, and instant desktop cloning. Boot it live from a USB drive without touching your computer.</p>
+<div class="cta-row">
 <a class="cta" href="iso/">Download LumenStep<!--release-version--></a>
-<p class="more"><a href="iso/">Live ISO for amd64 UEFI PCs</a> · <a href="https://github.com/NickHirras/lumenstep-desktop#try-it-in-a-window">Try it in a window</a> · <a href="https://github.com/NickHirras/lumenstep-desktop/releases/latest">Release notes</a></p>
-</header>
-<div class="install" id="install">
-<h2>Already on Ubuntu 26.04 LTS?</h2>
-<div class="command">
-<code id="install-command">curl -fsSL https://lumenstep.org/install.sh | bash</code>
-<button hidden type="button" id="copy" aria-label="Copy install command"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="8" y="3" width="13" height="13" rx="2"/><path d="M5 8a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2"/></svg><span aria-live="polite">Copy</span></button>
+<a class="cta secondary" href="#film">Watch the film ▶</a>
 </div>
-<p>For existing Ubuntu 26.04 LTS installs and virtual machines on amd64<!--arm64-->. Adds the signed LumenStep APT repository, <a href="startup/">system-wide Dusk boot theme</a> and login session.</p>
-<a href="/install.sh">Review install script</a> · <a href="iso/">Download Live ISO</a>
-</div>
-<script>
-const copyButton = document.getElementById('copy');
-const command = document.getElementById('install-command');
-const label = copyButton.querySelector('span');
-let reset;
-copyButton.hidden = false;
-copyButton.addEventListener('click', async () => {
-  clearTimeout(reset);
-  try {
-    await navigator.clipboard.writeText(command.textContent);
-    label.textContent = 'Copied!';
-  } catch {
-    const range = document.createRange();
-    range.selectNodeContents(command);
-    const selection = window.getSelection();
-    selection.removeAllRanges();
-    selection.addRange(range);
-    label.textContent = 'Selected';
-  }
-  reset = setTimeout(() => { label.textContent = 'Copy'; }, 2200);
-});
-</script>
+<p class="more">Live USB &amp; installer for 64-bit UEFI PCs · Secure Boot ready · <a href="https://github.com/NickHirras/lumenstep-desktop/releases/latest">Release notes</a></p>
+
+<fieldset class="tour hero-tour">
+<legend>Explore LumenStep</legend>
+<input id="hero-ai" name="hero-view" type="radio" checked aria-describedby="hero-ai-cap">
+<label for="hero-ai">Agentic Desktop</label>
 <figure>
-<iframe src="https://www.youtube-nocookie.com/embed/BGZiazhGRCw" title="LumenStep Heritage Film" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>
-<figcaption><a href="apps/">Explore the apps</a> · <a href="https://youtu.be/BGZiazhGRCw">Watch on YouTube ↗</a></figcaption>
+<a class="shot" href="apps/assistant/"><img src="screenshots/tour/assistant-work-log.webp" width="1440" height="900" alt="Assistant during a coding turn with grouped actions, a failed test command, live command output, and a chat list tracking each thread"></a>
+<figcaption id="hero-ai-cap">Follow an agent turn live, inspect every command and diff, and revert any file it touched—with your own CLI subscription or a private model on this device.</figcaption>
 </figure>
-<section id="notes">
-<div><p class="preview-label">Development preview · Notes</p>
-<h2>From handwritten notes to editable diagrams.</h2>
-<p>Sketch with a pressure-sensitive stylus, mark up a PDF or lay out a flowchart. Keep ink, checklists and screenshots together in a local notebook with a canvas that adapts to portrait.</p>
-<a class="cta" href="apps/notes/">Explore Notes</a></div>
+<input id="hero-widgets" name="hero-view" type="radio" aria-describedby="hero-widgets-cap">
+<label for="hero-widgets">Recessed Widgets</label>
+<figure>
+<a class="shot" href="apps/widgets/"><img loading="lazy" src="screenshots/tour/widgets-create.webp" width="1440" height="900" alt="Create My Widget building a live weather card recessed directly inside the milled wallpaper aperture"></a>
+<figcaption id="hero-widgets-cap">Ask for a widget in plain words and keep live native cards recessed directly inside the wallpaper, with zero WebViews and per-monitor memory.</figcaption>
+</figure>
+<input id="hero-tui" name="hero-view" type="radio" aria-describedby="hero-tui-cap">
+<label for="hero-tui">TUI &amp; Terminal</label>
+<figure>
+<a class="shot" href="apps/lumen/"><img loading="lazy" src="screenshots/tour/lumen.webp" width="1440" height="900" alt="The integrated Lumen console running in Terminal with commands for windows, diagnostics, chat and developer tools"></a>
+<figcaption id="hero-tui-cap">Drive the whole OS from the integrated <code>lumen</code> console—check telemetry, diagnose hardware, arrange windows or compare AI models in one place.</figcaption>
+</figure>
+<input id="hero-ink" name="hero-view" type="radio" aria-describedby="hero-ink-cap">
+<label for="hero-ink">Touch, Stylus &amp; Ink</label>
+<figure>
 <a class="shot" href="apps/notes/"><img loading="lazy" src="screenshots/tour/notes.webp" width="1260" height="800" alt="Notes showing a hand-drawn mountain sketch, a checklist and the library sidebar"></a>
+<figcaption id="hero-ink-cap">Pressure- and tilt-sensitive active pen support, portrait rotation, an AI glide on-screen keyboard, and on-device Whisper dictation across the OS.</figcaption>
+</figure>
+<input id="hero-clone" name="hero-view" type="radio" aria-describedby="hero-clone-cap">
+<label for="hero-clone">Clone Your Computer</label>
+<figure>
+<a class="shot" href="apps/virtual-machines/#clone"><img loading="lazy" src="screenshots/tour/virtual-machines-clone-editor.webp" width="1280" height="800" alt="A project from the original computer open inside an isolated clone virtual machine"></a>
+<figcaption id="hero-clone-cap">Fork a running copy of your desktop—apps, settings and projects included—into an isolated KVM sandbox while your real machine keeps working.</figcaption>
+</figure>
+</fieldset>
+</header>
+
+<div class="pillars" aria-label="Core pillars">
+<div class="pillar">
+<strong>Custom Wayland Stack</strong>
+<span>Native compositor, unified global menu across GNUstep, GTK, Qt and Electron, and zero-idle-wakeup LumenKit apps.</span>
+</div>
+<div class="pillar">
+<strong>Private &amp; BYO AI</strong>
+<span>Connect existing CLI subscriptions or run air-gapped Qwen 3, Gemma 3 and Whisper models locally—zero stored API keys.</span>
+</div>
+<div class="pillar">
+<strong>Remembers &amp; Rolls Back</strong>
+<span>30-second workspace checkpoints, a Welcome back recap at login, and automatic Btrfs snapshots before every update.</span>
+</div>
+<div class="pillar">
+<strong>Try Live From USB</strong>
+<span>Boot the complete OS in RAM with Secure Boot on, then install solo or alongside Windows and Linux.</span>
+</div>
+</div>
+
+<div class="chapter" id="ai">
+<div class="chapter-head">
+<p class="eyebrow">Agency · Private by Design</p>
+<h2>Deep AI throughout the OS—always on your terms.</h2>
+<p>No forced cloud account, no telemetry and no API keys stored on disk. Bring the coding and assistant subscriptions you already pay for, or run quantized models privately on your own GPU inside an air-gapped sandbox.</p>
+</div>
+<section id="assistant">
+<div>
+<h2>Your subscription, or a private model on this device.</h2>
+<p>Press <kbd>Super+A</kbd> to connect Claude Code, Codex, Antigravity, Grok, GitHub Copilot or any custom ACP agent via official CLI login—or download pinned, SHA-256-verified Qwen 3 and Gemma 3 models to work offline with Vulkan acceleration.</p>
+<p>Safe Mode <strong>Desktop MCP</strong> bridges 20+ native apps behind scoped folder grants, inline approvals and <code>+N / −M</code> file checkpoints you can diff or revert in one click (with or without Git). Press <kbd>Super</kbd> for &lt;10 ms local Recall search, math and offline definitions, or <kbd>Ctrl+Shift+S</kbd> in Mail and Reader for private on-device summaries.</p>
+<a class="cta" href="apps/assistant/">Explore Assistant</a>
+<p class="more"><a href="apps/assistant/#on-device">On-device models →</a></p>
+</div>
+<a class="shot" href="apps/assistant/"><img loading="lazy" src="screenshots/tour/assistant-on-device.webp" width="1440" height="900" alt="Assistant answering offline with an on-device Qwen 3 model and Desktop MCP tools over Editor"></a>
 </section>
+
+<section class="reverse" id="widgets">
+<div>
+<h2>Talk to your agent to build custom desktop widgets.</h2>
+<p>Widgets sit recessed inside milled apertures in the wallpaper—calmly separate from open windows—and peek above apps with <kbd>Super+W</kbd>. Choose from 24 built-in templates, keep live objects from seven native apps on the desktop, or describe a new card in <strong>Create My Widget</strong> (<kbd>Super+Shift+W</kbd>).</p>
+<p>Custom declarative or sandboxed Python widgets validate across 12 contrast and layout cells, hot-reload in place, run with strict privacy isolation and remember each monitor through undocking.</p>
+<a class="cta" href="apps/widgets/">Explore Desktop Widgets</a>
+</div>
+<a class="shot" href="apps/widgets/"><img loading="lazy" src="screenshots/tour/widgets-browse.webp" width="1440" height="900" alt="Widget Studio browsing curated native widgets alongside recessed wallpaper cards"></a>
+</section>
+</div>
+
+<div class="chapter" id="hardware">
+<div class="chapter-head">
+<p class="eyebrow">Input, Voice &amp; Attention</p>
+<h2>Every input is first-class. Nothing gets in your way.</h2>
+<p>Flip a 2-in-1 into portrait to sketch with an active stylus, swipe-type on an AI predictive keyboard, dictate or caption audio completely offline, record narrated demos, and stay focused with calm notifications and smart power rules.</p>
+</div>
+
+<section id="notes">
+<div>
+<h2>Touchscreen, active stylus and adaptive ink.</h2>
+<p>Full multi-touch gestures, kinetic scrolling, hardware auto-rotation and active pen support (USI, Wacom AES/EMR and BLE) with live battery telemetry, pressure feel, barrel buttons and palm rejection.</p>
+<p>In <strong>Notes</strong>, sketch with ink, annotate PDFs, build editable diagrams and rotate to portrait for full-width paper. Pair it with the offline native <strong>On-Screen Keyboard</strong> featuring AI-powered glide typing, word predictions, extra dev keys and Voice Dictation.</p>
+<a class="cta" href="apps/notes/">Explore Notes &amp; Ink</a>
+</div>
+<a class="shot" href="apps/notes/"><img loading="lazy" src="screenshots/tour/notes-diagrams.webp" width="1260" height="800" alt="Notes showing editable diagrams, ink sketches and checklists on an adaptive canvas"></a>
+</section>
+
+<div class="bento">
+<article class="card">
+<p class="card-meta">On-Device Speech · Hardware Privacy Pill</p>
+<h3>Dictation, live captions &amp; dual-channel meetings.</h3>
+<p>Press <kbd>Super+D</kbd> to dictate live into any text field with offline Vulkan Whisper and spoken self-corrections (<em>“scratch that”</em>, <em>“new paragraph”</em>). Toggle <kbd>Super+Shift+C</kbd> for translucent system-audio <strong>Live Captions</strong>, or capture <code>[You]</code> + <code>[System]</code> meeting transcripts in <strong>Recorder</strong>—always guarded by the green privacy pill with zero cloud audio uploads.</p>
+<a class="shot" href="apps/recorder/"><img loading="lazy" src="screenshots/tour/recorder.webp" width="1440" height="900" alt="Recorder showing a dual-channel local meeting transcript on the Wayland desktop"></a>
+</article>
+
+<article class="card">
+<p class="card-meta">Print Screen Studio · Clip · Inspect OCR</p>
+<h3>Screenshots that record, transcribe and inspect.</h3>
+<p>Capture regions, scrolling full windows or narrated recordings with automatic microphone gain (AGC) and a draggable rounded webcam inset. Pause and resume seamlessly into one MP4, trim by spoken phrase with exported subtitles in <strong>Clip</strong>, or press <kbd>I</kbd> for offline Tesseract OCR, QR decoding and smart actions.</p>
+<a class="shot" href="apps/capture/"><img loading="lazy" src="screenshots/tour/record.webp" width="1360" height="920" alt="Recording options over Editor with webcam inset and audio controls"></a>
+</article>
+
+<article class="card">
+<p class="card-meta">Calm Attention · Super+N</p>
+<h3>Smart notifications that respect your flow.</h3>
+<p>App-grouped stacks, Live Activities progress pills, snoozing and reversible Focus sessions keep alerts quiet while you work. When Focus or Do Not Disturb ends, a zero-token <strong>While You Were Focused</strong> card summarizes what you missed—with an optional unsent handoff to Assistant.</p>
+<a class="shot" href="apps/assistant/#local"><img loading="lazy" src="screenshots/tour/focus-digest.webp" width="1440" height="900" alt="Notifications drawer showing a local While You Were Focused summary card"></a>
+</article>
+
+<article class="card">
+<p class="card-meta">Laptops, SSH &amp; AI Agents</p>
+<h3>Smart power management that thinks ahead.</h3>
+<p>Separate battery and wall-power rules for display blanking, sleep and clamshell lids, an 80% charge limit to protect battery health, automatic Battery Saver dimming, and one-click <strong>Keep Awake</strong> / <strong>Keep Unlocked</strong>. Active Assistant turns, CLI coding agents and AC SSH sessions prevent sleep automatically.</p>
+<a class="shot" href="apps/power/"><img loading="lazy" src="screenshots/tour/power.webp" width="1440" height="900" alt="System Settings Power page and top-panel Power popover with Stay Awake and 80 percent charge limit"></a>
+</article>
+</div>
+</div>
+
+<div class="chapter" id="developers">
+<div class="chapter-head">
+<p class="eyebrow">Developers, Operators &amp; Sandboxes</p>
+<h2>A class-leading developer experience, built in.</h2>
+<p>Close your terminal without losing your work, steer the desktop from an integrated TUI, fork your running computer into a VM sandbox, or design and compile native Wayland apps visually with ProjectCenter and Interface Builder.</p>
+</div>
+
+<section id="terminal">
+<div>
+<h2>The terminal multiplexer you never have to learn.</h2>
+<p>Open tabs, split panes side by side, close the window—or even restart—and come back to the exact live commands, scrollback and layout you left running. No <code>tmux</code> prefixes, no config files, and full SSH session persistence when you want it.</p>
+<a class="cta" href="apps/terminal/">Explore Terminal</a>
+</div>
+<a class="shot" href="apps/terminal/"><img loading="lazy" src="screenshots/tour/terminal.webp" width="1360" height="920" alt="Terminal split into side-by-side panes with persistent sessions"></a>
+</section>
+
+<section class="reverse" id="lumen">
+<div>
+<h2>An integrated TUI for the entire OS.</h2>
+<p>Run <code>lumen</code> in Terminal—or see live stats when signing in over SSH. Inspect CPU, memory and GPU telemetry, diagnose audio or storage issues with <code>/doctor</code>, arrange windows on a live map, manage widgets and VMs, run scheduled workflows, and compare answers across AI models side by side.</p>
+<a class="cta" href="apps/lumen/">Explore the Lumen console</a>
+</div>
+<a class="shot" href="apps/lumen/"><img loading="lazy" src="screenshots/tour/lumen-status.webp" width="1440" height="900" alt="The Lumen console displaying live system telemetry, CPU, memory and processes"></a>
+</section>
+
 <section id="virtual-machines">
-<div><p class="preview-label">Development preview · Virtual Machines</p>
-<h2>Try changes on a copy of your desktop.</h2>
-<p>Reorganize a project in one clone and try a new editor setup in another. Start with your system apps and, if you choose, your files and settings. Each clone has its own disk, so your original work stays intact.</p>
-<a class="cta" href="apps/virtual-machines/#clone">Explore Clone This Computer</a></div>
+<div>
+<h2>Clone your running desktop into a sandbox.</h2>
+<p>Try a risky upgrade, reorganize a repo or test a fresh setup on an independent KVM copy of your own machine. Bring along system apps—and optionally your files and settings—with its own virtual disk so your real desktop stays completely untouched.</p>
+<a class="cta" href="apps/virtual-machines/#clone">Explore Virtual Machines</a>
+</div>
 <a class="shot clone-shots" href="apps/virtual-machines/#clone">
 <img loading="lazy" src="screenshots/tour/virtual-machines-clone-editor.webp" width="1280" height="800" alt="A project from the original computer open in Editor inside the clone">
 <img loading="lazy" src="screenshots/tour/virtual-machines-clone.webp" width="440" height="535" alt="Clone This Computer with personal files and app settings included">
 </a>
 </section>
-<section id="widgets">
-<div><h2>Describe a widget. Keep it on your desktop.</h2>
-<p>Desktop widgets sit recessed inside milled openings in the wallpaper—part of the desktop surface rather than floating windows—and lift above open apps when you press <kbd>Super+W</kbd>. Right-click the wallpaper to browse curated cards, watch live gauges and sparklines, keep objects from seven native apps on the desktop, control <b>Now Playing</b> and your <b>Paired Phone</b>, or build custom widgets in <b>Create My Widget</b> with 12-cell validation and an air-gapped Python sandbox. Each monitor keeps its own widgets through undocking and reconnecting.</p>
-<a class="cta" href="apps/widgets/">Explore Desktop Widgets</a>
-<p class="more"><a href="apps/widgets/#create">Create My Widget →</a></p></div>
-<a class="shot" href="apps/widgets/"><img loading="lazy" src="screenshots/tour/widgets-create.webp" width="1440" height="900" alt="Create My Widget with a weather request, its answer and a live weather preview, beside recessed desktop cards"></a>
+
+<section class="reverse" id="studio">
+<div>
+<h2>ProjectCenter &amp; visual Interface Builder.</h2>
+<p>Build native Wayland applications in Objective-C with <strong>LumenKit</strong>. Lay out editable GNUstep <code>.gorm</code> interfaces visually in <strong>Interface Builder</strong>, wire outlets and actions, and let connected agents scaffold, compile and visually verify Light, Dark and compact 320px screenshots over Desktop MCP.</p>
+<a class="cta" href="apps/#develop">Developer tools →</a>
+</div>
+<a class="shot" href="apps/#develop"><img loading="lazy" src="screenshots/tour/assistant-studio.webp" width="1440" height="900" alt="A newly built native LumenKit FieldConverter app tiled beside Assistant with ProjectCenter launch chips"></a>
 </section>
-<!-- YOUTUBE_WIDGETS_DEMO_EMBED: insert <figure id="widgets-demo"><iframe src="https://www.youtube-nocookie.com/embed/VIDEO_ID" title="LumenStep Desktop Widgets & Create My Widget Walkthrough" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe><figcaption><a href="apps/widgets/">Explore Desktop Widgets</a> · <a href="https://github.com/NickHirras/lumenstep-desktop/blob/main/docs/hig/widgets.md">Widget architecture &amp; HIG ↗</a></figcaption></figure> once published -->
-<section id="assistant">
-<div><h2>Your AI subscription, or a private model on this device.</h2>
-<p>Press <kbd>Super+A</kbd> to connect Claude Code, Codex, Antigravity, Grok, GitHub Copilot or a custom ACP agent through its official CLI login, with zero stored API keys. Or download Qwen 3 or Gemma 3 and work offline on your own Vulkan GPU, with Safe Mode Desktop MCP tools, answers from long PDFs and transcripts, and one-click <kbd>Ctrl+Shift+S</kbd> summaries in Mail and Reader that never leave your computer.</p>
-<p>Follow a coding turn as it happens, open any command or diff, and revert every file it touched. Mention <code>@</code> recent files, live windows or transcripts, dictate prompts offline on Vulkan Whisper, search your desktop in under 10 ms from <kbd>Super</kbd> or <kbd>Super+/</kbd> Recall (plus instant math, units and offline word definitions), recognize scanned PDFs offline in Preview, or compose editable Interface Builder <code>.gorm</code> layouts and verify native Wayland apps in ProjectCenter.</p>
-<a class="cta" href="apps/assistant/">Explore Assistant</a>
-<p class="more"><a href="apps/assistant/#on-device">Run private models on this device →</a></p>
-<p class="more"><a href="apps/recorder/">Explore Recorder &amp; local meeting transcripts →</a></p></div>
-<a class="shot" href="apps/assistant/"><img loading="lazy" src="screenshots/tour/assistant-work-log.webp" width="1440" height="900" alt="Assistant during a coding turn: grouped actions, a failed test command, a line for the command that is running, and a chat list with the state of each chat"></a>
+</div>
+
+<div class="chapter" id="continuity">
+<div class="chapter-head">
+<p class="eyebrow">Session Memory &amp; Resilience</p>
+<h2>Picks up where you left off. Recovers from anything.</h2>
+<p>From the GRUB boot screen to shutdown, LumenStep feels cohesive, calm and forgiving—remembering your open workspace automatically and keeping bootable snapshots before every update.</p>
+</div>
+<div class="bento">
+<article class="card">
+<p class="card-meta">Workspace Checkpoints · Welcome Back</p>
+<h3>Log back in to the desktop you left.</h3>
+<p>Every 30 seconds and at logout, LumenStep saves open apps, geometry, Files tabs, Mail folders and Terminal layouts. Sign back in to a local zero-token <strong>Welcome back</strong> recap—today’s calendar events, unfinished draft counts, saved scenes, and an optional unsent <strong>Brief Me…</strong> prompt.</p>
+<a class="shot" href="apps/assistant/#recap"><img loading="lazy" src="screenshots/tour/welcome-recap.webp" width="1440" height="900" alt="Welcome back card showing today's schedule, unfinished draft counts, saved scenes and Restore button"></a>
+</article>
+
+<article class="card">
+<p class="card-meta">Btrfs Snapshots · Dusk Boot Theme</p>
+<h3>Bootable rollback, from startup to shutdown.</h3>
+<p>Automatic pre- and post-update system snapshots protect every update without touching your home folder. Roll back right from the desktop—or from the HiDPI Dusk boot menu if the desktop won’t start—with daily unattended security updates that never reboot or sign you out.</p>
+<a class="shot" href="startup/"><img loading="lazy" src="screenshots/tour/boot-start.webp" width="1280" height="800" alt="The LumenStep star and Starting up message over the Dusk landscape"></a>
+</article>
+</div>
+</div>
+
+<div class="chapter" id="apps">
+<div class="chapter-head">
+<p class="eyebrow">Built-In Suite &amp; Optional Cloud</p>
+<h2>Everything for everyday life—and nothing you don’t want.</h2>
+<p>Fast native Wayland apps share a unified global menu, live Light/Dark theming, <kbd>Space</kbd> Quick Look, <kbd>Ctrl+P</kbd> Print &amp; PDF export, and optional direct Google Cloud sync for Mail, Calendar, Contacts and Drive.</p>
+</div>
+
+<div class="bento">
+<article class="card">
+<p class="card-meta">IPTV · XMLTV · Lossless DVR</p>
+<h3>Watch</h3>
+<p>Stream regional Free-TV lineups, topic packs or your own M3U/XMLTV playlists, switch audio tracks and closed captions, pop out Picture-in-Picture and record live broadcasts straight to Videos.</p>
+<a class="shot" href="apps/watch/"><img loading="lazy" src="screenshots/tour/watch.webp" width="1360" height="920" alt="Watch playing a live channel with closed captions and an XMLTV program schedule"></a>
+</article>
+
+<article class="card">
+<p class="card-meta">Music · Live Radio · Whisper Transcripts</p>
+<h3>Listen</h3>
+<p>Play local music, audiobooks, live radio across a searchable US public radio guide, and podcasts—press <kbd>Ctrl+T</kbd> to transcribe downloaded episodes offline and click any phrase to scrub playback.</p>
+<a class="shot" href="apps/listen/"><img loading="lazy" src="screenshots/tour/listen-guide.webp" width="1600" height="1000" alt="Listen showing the live public radio Program Guide"></a>
+</article>
+
+<article class="card">
+<p class="card-meta">RSS &amp; Atom · Offline Reading</p>
+<h3>Reader</h3>
+<p>Follow feeds cleanly without trackers or clutter. Save articles for offline reading, press <kbd>Ctrl+Shift+S</kbd> for a private on-device summary and print clean paper copies with <kbd>Ctrl+P</kbd>.</p>
+<a class="shot" href="apps/#organize"><img loading="lazy" src="screenshots/tour/reader.webp" width="1360" height="920" alt="Reader displaying RSS subscriptions and an offline article view"></a>
+</article>
+
+<article class="card">
+<p class="card-meta">AirPlay 2 · Google Cast · Miracast</p>
+<h3>Wireless Casting</h3>
+<p>Cast your screen, a window, system audio or media straight from Watch, Listen and Files to TVs and speakers—with hardware H.264 encoding, a green privacy pill with Stop Sharing and auto-stop on lock.</p>
+<a class="shot" href="apps/casting/"><img loading="lazy" src="screenshots/tour/casting.webp" width="1440" height="900" alt="System Settings Casting page and top-panel Cast popover listing AirPlay 2, Google Cast and Miracast receivers"></a>
+</article>
+</div>
+
+<article class="card" style="margin-top:22px">
+<p class="card-meta">More Built-In Apps &amp; Optional Google Cloud</p>
+<h3>And so much more to discover.</h3>
+<p>Connect Google in <strong>System Settings → Online Accounts</strong> for Mail, Calendar, Contacts and Drive directly between your machine and Google—or stay 100% local and use IMAP, CalDAV and CardDAV. <a href="privacy/">How LumenStep protects your data →</a></p>
+<ul class="chip-list">
+<li><a href="apps/files/">Files &amp; Archives</a></li>
+<li><a href="apps/editor/">Editor</a></li>
+<li><a href="apps/#organize">Preview &amp; PDF OCR</a></li>
+<li><a href="apps/#organize">Mail</a></li>
+<li><a href="apps/#organize">Calendar</a></li>
+<li><a href="apps/#organize">Contacts</a></li>
+<li><a href="apps/#media">Camera &amp; Photo OCR</a></li>
+<li><a href="apps/#media">Fonts</a></li>
+<li><a href="apps/#tools">Activity Monitor</a></li>
+<li><a href="apps/#tools">Store (APT, Snap &amp; Flatpak)</a></li>
+<li><a href="apps/#tools">Calculator</a></li>
+<li><a href="apps/#tools">Dictionary</a></li>
+<li><a href="apps/#tools">Chess</a></li>
+<li><a href="apps/editor/#print">Unified Print &amp; PDF</a></li>
+<li><a href="apps/#tools">Android Continuity</a></li>
+<li><a href="startup/">Lumen Greeter</a></li>
+</ul>
+</article>
+</div>
+
+<section class="stack" id="film">
+<div class="chapter-head">
+<p class="eyebrow">Tour Film</p>
+<h2>See LumenStep in motion.</h2>
+</div>
+<figure>
+<iframe src="https://www.youtube-nocookie.com/embed/BGZiazhGRCw" title="LumenStep Heritage Film" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>
+<figcaption><a href="apps/">Browse all apps</a> · <a href="https://youtu.be/BGZiazhGRCw">Watch on YouTube ↗</a></figcaption>
+</figure>
 </section>
-<section id="lumen">
-<div><h2>Run your desktop from Terminal.</h2>
-<p>Open <b>Lumen</b> from All Apps or type <code>lumen</code> in Terminal. Check system activity, find out why your headphones stopped working or restore a window layout. You can also compare answers from different AI models side by side.</p>
-<a href="apps/lumen/">Explore the Lumen console →</a></div>
-<a class="shot" href="apps/lumen/"><img loading="lazy" src="screenshots/tour/lumen.webp" width="1440" height="900" alt="Lumen’s colorful sunrise and commands for windows, diagnostics, chat and developer tools"></a>
-</section>
-<section>
-<div><h2>From a quick note to a finished draft.</h2>
-<p>Start typing in Editor and the first line names your tab. Keep research beside your Markdown draft, find a phrase across the document and pick up unsaved notes when you return.</p>
-<a href="apps/editor/">Take a closer look at Editor →</a></div>
-<a class="shot" href="apps/editor/"><img loading="lazy" src="screenshots/tour/editor.webp" width="1360" height="920" alt="Editor highlighting matches in a field journal beside a new draft tab"></a>
-</section>
-<section id="print">
-<div><h2>Print to paper or PDF from one calm sheet.</h2>
-<p>Press <kbd>Ctrl+P</kbd> in Editor, Preview, Mail, Calendar and five other bundled apps to check a live physical-paper preview beside your printer, page range and layout—or choose <b>Save as PDF</b> right in Destination. Queued jobs move quietly to Activities and System Settings → Printers.</p>
-<a href="apps/editor/#print">See Print in Editor →</a></div>
-<a class="shot" href="apps/editor/#print"><img loading="lazy" src="screenshots/tour/print.webp" width="1440" height="900" alt="Editor on the LumenStep Wayland desktop with the two-column Print sheet and live paper preview open"></a>
-</section>
-<section>
-<div><h2>Meet the bundled apps.</h2>
-<p>Preview a file with Space, open an archive like a folder, mark up a PDF or look up a colleague’s details. The menu at the top of the desktop follows the window you’re using.</p>
-<a class="cta" href="apps/">Browse the apps</a>
-<p class="more"><a href="apps/files/">Explore Files →</a> · <a href="apps/capture/">Screenshot &amp; Recording →</a></p></div>
-<a class="shot" href="apps/#organize"><img loading="lazy" src="screenshots/tour/contacts.webp" width="1600" height="1000" alt="Contacts on the LumenStep desktop with its menu in the top panel"></a>
-</section>
-<section>
-<div><h2>Find your next radio show—or scrub a podcast by phrase.</h2>
-<p>Listen plays live radio alongside your music, podcasts and audiobooks. Preview the Program Guide across 37 US public radio streams, or press <kbd>Ctrl+T</kbd> on a downloaded episode or audiobook chapter to transcribe it offline with Whisper, click any line to jump playback there, save quotes to Editor or stage an unsent summary in Assistant.</p>
-<a href="apps/listen/">Explore Listen →</a></div>
-<a class="shot" href="apps/listen/"><img loading="lazy" src="screenshots/tour/listen-guide.webp" width="1600" height="1000" alt="Listen’s Program Guide preview with live broadcasts and local airtimes"></a>
-</section>
-<section>
-<div><h2>Pick up a running command.</h2>
-<p>Leave a build running when you close Terminal. Reopen Terminal and your open tabs, split panes and live output return right where you left them.</p>
-<a href="apps/terminal/">Explore resumable sessions in Terminal →</a></div>
-<a class="shot" href="apps/terminal/"><img loading="lazy" src="screenshots/tour/terminal.webp" width="1360" height="920" alt="Terminal with a field journal and weather readings in side-by-side panes"></a>
-</section>
-<section>
-<div><h2>Tune in to live channels and guides.</h2>
-<p>Open an M3U playlist and XMLTV schedule in Watch to browse live IPTV streams, switch audio tracks and closed captions, scan the multi-channel guide or record a broadcast straight to Videos.</p>
-<a href="apps/watch/">Explore Watch →</a></div>
-<a class="shot" href="apps/watch/"><img loading="lazy" src="screenshots/tour/watch.webp" width="1360" height="920" alt="Watch streaming a live channel with closed captions, track selectors and an XMLTV schedule"></a>
-</section>
-<section id="power">
-<div><h2>Built for laptops, SSH and AI agents.</h2>
-<p>Set separate sleep, display-off and clamshell lid rules for battery and wall power, cap charging at 80% to protect long-term battery health, or toggle <b>Keep Awake</b> and <b>Keep Unlocked</b> in one click from the top panel. Active Assistant turns, CLI coding agents and AC-powered SSH sessions hold off sleep automatically.</p>
-<a href="apps/power/">Explore Power &amp; Stay Awake →</a></div>
-<a class="shot" href="apps/power/"><img loading="lazy" src="screenshots/tour/power.webp" width="1440" height="900" alt="System Settings Power page and the top-panel Power popover with Stay Awake, 80% charge limit and per-source sleep rules"></a>
-</section>
-<section id="casting">
-<div><h2>Cast to any TV in the room.</h2>
-<p>Stream your screen, a window, computer audio or media straight from Watch, Listen and Files to Google Cast, AirPlay 2 and Miracast TVs and speakers—with hardware H.264 encoding when available, a green <b>Screen Cast</b> privacy pill with one-click Stop Sharing, and automatic stop when you lock.</p>
-<a href="apps/casting/">Explore Wireless Casting →</a></div>
-<a class="shot" href="apps/casting/"><img loading="lazy" src="screenshots/tour/casting.webp" width="1440" height="900" alt="System Settings Casting page beside the open top-panel Cast popover listing Miracast, Google Cast and AirPlay 2 TVs"></a>
-</section>
-<section>
-<div><h2>Make room for your work.</h2><p>Arrange displays, adjust scaling and try a new resolution. If you can’t see the result, the desktop restores your previous layout automatically.</p>
-<a href="https://github.com/NickHirras/lumenstep-desktop#system-settings-and-panel">Explore System Settings →</a></div>
-<img loading="lazy" src="screenshots/displays.png" width="1600" height="1000" alt="LumenStep display settings in the test session">
-</section>
-<section>
-<div><h2>Choose your colors.</h2><p>Pick an accent, tint the desktop, choose from eight built-in procedural wallpapers, or set light and dark modes to follow your daily schedule.</p>
-<a href="https://github.com/NickHirras/lumenstep-desktop#system-settings-and-panel">Explore appearance options →</a></div>
-<img loading="lazy" src="screenshots/settings-dark.png" width="1600" height="1000" alt="Dark LumenStep System Settings with a coral accent and tinted surfaces">
-</section>
-<section id="startup">
-<div><h2>From startup to shutdown.</h2>
-<p>The Dusk landscape appears in the GRUB boot menu and on the Plymouth splash screen. The sky brightens at sign-in—where a local Welcome back recap waits if you had apps open—and darkens again when you shut down.</p>
-<a href="startup/">Take the startup tour →</a></div>
-<a class="shot" href="startup/"><img loading="lazy" src="screenshots/tour/boot-start.webp" width="1280" height="800" alt="The LumenStep star and Starting up message over the mountains and lake at dusk"></a>
-</section>
-<p>In an installed session, connect Google in System Settings → Online Accounts to browse mail, calendars and contacts in their own windows, or add IMAP, CalDAV and CardDAV services. Turn on Drive for each account you want in Files. <a href="privacy/">How LumenStep uses Google data</a></p>
+
+<div class="callout-os">
+<h2>Ready to try LumenStep?</h2>
+<p>Write the Live ISO to a USB drive and explore the full OS without changing your computer. When you’re ready, install on a dedicated drive or safely alongside Windows and Linux—with Secure Boot left on.</p>
+<div class="cta-row">
+<a class="cta" href="iso/">Download Live ISO</a>
+<a class="cta secondary" href="apps/">Explore every app</a>
+</div>
+<p class="more"><a href="iso/#usb">How to make a bootable USB</a> · <a href="startup/">Startup &amp; rollback tour</a> · <a href="https://github.com/NickHirras/lumenstep-desktop">Source on GitHub ↗</a></p>
+</div>
 </main>
-<footer>Experimental desktop for Linux <a href="https://github.com/NickHirras/lumenstep-desktop/issues">Report an issue</a></footer>
-</body></html>
+<footer>
+<span><span aria-hidden="true">✦</span> LumenStep · Built from Wayland up</span>
+<div class="footer-links">
+<a href="iso/">Download</a>
+<a href="apps/">Apps</a>
+<a href="startup/">Startup</a>
+<a href="privacy/">Privacy</a>
+<a href="https://github.com/NickHirras/lumenstep-desktop">GitHub</a>
+<a href="https://github.com/NickHirras/lumenstep-desktop/issues">Report an issue</a>
+</div>
+</footer>
+</body>
+</html>

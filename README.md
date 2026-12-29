@@ -1,10 +1,10 @@
-# LumenStep Desktop
+# LumenStep
 
-LumenStep Desktop is an experimental Wayland desktop for Linux. Run the shell inside your existing session or try the GNUstep applications individually. The panel, wallpaper and dock use native Wayland surfaces. The desktop runs GNUstep, Qt and GTK apps directly on Wayland, with optional on-demand XWayland compatibility in installed personal sessions.
+LumenStep is a complete personal operating system built from a custom Wayland compositor up on Ubuntu 26.04 LTS. Run the full OS from a live USB drive or install it solo or alongside Windows and Linux—with 25+ native GNUstep and LumenKit apps, deep private and bring-your-own AI integration, an integrated TUI and persistent Terminal, touch and stylus fluency, and instant desktop cloning. GTK, Qt and Electron apps run alongside native apps on Wayland, with optional on-demand XWayland compatibility in installed sessions.
 
 [![Watch LumenStep in action, with Files open on the Wayland desktop](docs/video/poster.webp)](https://lumenstep.org/video/)
 
-[lumenstep.org](https://lumenstep.org/) · **[Watch the desktop tour](https://lumenstep.org/video/)** · Light and dark modes · Apps and developer tools
+[lumenstep.org](https://lumenstep.org/) · **[Download Live ISO](https://lumenstep.org/iso/)** · **[Watch the film](https://lumenstep.org/video/)** · Light and dark modes · Apps and developer tools
 
 [Reinstall, resume development and publish releases](docs/recovery.md) · [Contributing](CONTRIBUTING.md) · [Developer guide](AGENTS.md) · [Report a vulnerability](SECURITY.md)
 
@@ -30,23 +30,13 @@ To try the new [Lumen console](#lumen-console) in the demo, open **Terminal** an
 
 `./lumen iso` builds a live ISO for amd64 PCs with UEFI. It starts LumenStep from a USB drive without changing the computer, with Secure Boot left on. **Install LumenStep** in the dock then puts it on a whole drive, or beside the Windows or Linux already there when that is safe: one question per page, nothing written before a confirmation that names the drive, and a system that keeps saved copies of itself before every update. **Restore LumenStep** goes back to one, from the desktop or from the startup menu when the desktop won't start. At the first sign-in on the installed system, **Welcome** offers a picture, online accounts and the assistant, each of which can be skipped and done later in System Settings, asks before sending a report of what the computer is made of, and shows where things are on the desktop. [The installer notes](docs/installer.md) cover the build, the drive layout and the tests, and [the Welcome notes](docs/welcome.md) the first sign-in. Encryption is not built yet. The [amd64 ISO](https://lumenstep.org/iso/) is available to try in Virtual Machines.
 
-## Install on Ubuntu 26.04 LTS
+## Install from a local build
 
-Start from the [Live ISO](https://lumenstep.org/iso/) on an amd64 UEFI PC, or add LumenStep to an existing **Ubuntu 26.04 LTS (Resolute)** system (`amd64` or `arm64`) with curl: [review the install script](https://lumenstep.org/install.sh) and run
+Download the [Live ISO](https://lumenstep.org/iso/) for amd64 UEFI PCs, hosted on Cloudflare R2 with SHA-256 checksums and build records attached to each [GitHub Release](https://github.com/NickHirras/lumenstep-desktop/releases/latest). Releases use Ubuntu-aligned `YY.MM.PATCH-REV` versions starting at `26.04.1-1`, and installed systems receive daily signed APT updates automatically from `https://lumenstep.org/apt/resolute/`.
 
-```bash
-curl -fsSL https://lumenstep.org/install.sh | bash
-```
+The full system includes the [LumenStep boot theme](login/README.md#startup-and-shutdown) and OS branding (`lumenstep-branding`). It applies the greeter’s Dusk artwork to GRUB and Plymouth system-wide. The minimal session leaves boot settings unchanged.
 
-The script verifies and installs the LumenStep archive key and APT source (`https://lumenstep.org/apt/resolute/`), refreshes APT and asks you to confirm the desktop installation. Releases use Ubuntu-aligned `YY.MM.PATCH-REV` versions starting at `26.04.1-1`. Updates arrive through APT. If curl is missing, run `sudo apt install curl ca-certificates` first.
-
-For a minimal Ubuntu server installation, leave desktop environments unchecked. With default recommendations and no existing display manager, the packages install Lumen Greeter on Wayland using greetd. Reboot after a fresh install, then select **LumenStep**. If you already have a Wayland-capable login manager, log out and select the session there.
-
-The full desktop includes the [LumenStep boot theme](login/README.md#startup-and-shutdown) and OS branding (`lumenstep-branding`) even with `--no-install-recommends`. It applies the greeter’s Dusk artwork to GRUB and Plymouth system-wide. The minimal session leaves boot settings unchanged.
-
-[Download the latest release](https://github.com/NickHirras/lumenstep-desktop/releases/latest) or build locally.
-
-Install on **Ubuntu 26.04 LTS (Resolute), on amd64 or arm64,** with systemd-logind. Back up your home first. **LumenStep runs directly as your Linux account.** Files, Terminal and other apps have normal access to your actual data and system services. [GitHub Releases](https://github.com/NickHirras/lumenstep-desktop/releases) provides checksummed bundles.
+To build and install packages locally on **Ubuntu 26.04 LTS (Resolute), on amd64 or arm64,** with systemd-logind: back up your home first. **LumenStep runs directly as your Linux account.** Files, Terminal and other apps have normal access to your actual data and system services. [GitHub Releases](https://github.com/NickHirras/lumenstep-desktop/releases) provides checksummed bundles.
 
 1. Build with `./lumen packages`. The packages for Ubuntu 26.04 LTS are written to `build/packages/`.
 2. Copy that directory’s `.deb` files into an empty directory on the target machine. You can also extract the matching `build/lumenstep-resolute-<version>-<arch>.tar.gz` bundle and run `sha256sum -c SHA256SUMS` inside its directory. Open a Bash terminal there and install the full desktop with APT so it can resolve Ubuntu dependencies.

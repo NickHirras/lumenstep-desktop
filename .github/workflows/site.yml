@@ -5,6 +5,7 @@ on:
     paths:
       - 'docs/**'
       - '.github/stamp-homepage'
+      - '.github/stamp-iso-page'
       - '.github/workflows/site.yml'
   workflow_run:
     workflows: [Ubuntu packages]
@@ -62,11 +63,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          R2_PUBLIC_URL: ${{ vars.R2_PUBLIC_URL }}
         run: |
           tag=$(python3 -B iso/due.py published)
           [[ $tag =~ ^v[0-9.]+-[0-9]+$ ]]
-          sed -i "s|/releases/tag/v[0-9.]*-[0-9]*|/releases/tag/$tag|g" docs/iso/index.html
-          test "$(grep -c "/releases/tag/$tag\"" docs/iso/index.html)" = 2
+          ver=${tag#v}
+          sha_file=lumenstep-${ver}-amd64.iso.sha256
+          gh release download "$tag" --pattern "$sha_file" --output "$sha_file"
+          sha256=$(awk '{print $1}' "$sha_file")
+          rm -f "$sha_file"
+          python3 -B .github/stamp-iso-page docs/iso/index.html "$tag" "$sha256" "${R2_PUBLIC_URL:-https://downloads.lumenstep.org}"
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5
         if: steps.release.outputs.available == 'yes'
         with:

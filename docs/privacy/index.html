@@ -8,14 +8,11 @@
 <link rel="icon" href="/favicon.svg" type="image/svg+xml" sizes="any">
 <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
 <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
-<style>
-body{margin:3rem auto;padding:0 1.2rem;max-width:44rem;background:#f6f8fc;color:#13213e;font:17px/1.6 system-ui,sans-serif}
-a{color:#1957bc}h1,h2{line-height:1.2;letter-spacing:-.035em}h2{margin-top:2rem}
-</style>
+<link rel="stylesheet" href="../site.css">
 </head>
 <body>
-<nav><a href="../">✦ LumenStep</a></nav>
-<main>
+<nav aria-label="Primary"><strong><a href="../"><span aria-hidden="true">✦</span>LumenStep</a></strong><a href="../apps/">Apps</a><a href="../video/">Tour</a><a class="nav-cta" href="../iso/">Download</a></nav>
+<main class="prose">
 <h1>Privacy</h1>
 <p>December 26, 2026</p>
 <p>LumenStep is software that runs on your computer. The project that makes it has no account for you and runs no service that your computer signs in to. This page says what LumenStep reads when you connect a Google account, where that stays, how to disconnect, and the one thing you can choose to send to the project.</p>
@@ -77,11 +74,11 @@ a{color:#1957bc}h1,h2{line-height:1.2;letter-spacing:-.035em}h2{margin-top:2rem}
 <li><b>Afterwards.</b> Your computer notes the day you sent it, so that it does not ask again until the computer or the LumenStep version changes. Because a report has nothing in it that points to you, the project cannot pick yours out later.</li>
 </ul>
 
-<h2>Updates</h2>
-<p>LumenStep downloads its updates from lumenstep.org, which GitHub hosts for the project. As with any download, GitHub sees the internet address it goes to. The project does not receive those addresses.</p>
+<h2>Updates and downloads</h2>
+<p>LumenStep downloads its signed APT updates from lumenstep.org, which GitHub hosts for the project, and its Live ISO images from Cloudflare R2. As with any download, the host sees the internet address it goes to. The project does not receive those addresses.</p>
 
 <h2>Questions</h2>
 <p>You can <a href="https://github.com/NickHirras/lumenstep-desktop/issues">ask the project</a>. Questions there are public, so leave out personal details, account names, passwords and anything private from your files.</p>
 </main>
-<footer>Experimental desktop for Linux <a href="https://github.com/NickHirras/lumenstep-desktop/issues">Report an issue</a></footer>
+<footer><span><span aria-hidden="true">✦</span> LumenStep · Built from Wayland up</span><a href="https://github.com/NickHirras/lumenstep-desktop/issues">Report an issue</a></footer>
 </body></html>

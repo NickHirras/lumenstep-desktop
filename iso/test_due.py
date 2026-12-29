@@ -55,8 +55,11 @@ class Due(unittest.TestCase):
             release('v0.13.0-1', '2027-02-01T00:00:00Z', 'lumenstep-apt.tar.gz'),
             release('v0.11.0-1', '2026-12-23T00:00:00Z', iso.format('0.11.0-1')),
             release('v0.12.0-1', '2027-01-11T00:00:00Z', iso.format('0.12.0-1'), iso.format('0.12.0-1') + '.sha256'),
+            release('v26.04.1-2', '2027-01-15T00:00:00Z', iso.format('26.04.1-2') + '.buildinfo',
+                    iso.format('26.04.1-2') + '.sha256'),
         ]
-        self.assertEqual(due.newest_with_iso(releases), 'v0.12.0-1')
+        self.assertEqual(due.newest_with_iso(releases), 'v26.04.1-2')
+        self.assertEqual(due.newest_with_iso(releases[:4]), 'v0.12.0-1')
         self.assertIsNone(due.newest_with_iso(releases[:2]))
 
 

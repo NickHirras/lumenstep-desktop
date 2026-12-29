@@ -47,7 +47,7 @@ The ISO is amd64 and UEFI only. Not every release has one. The [Live ISO workflo
 | Saved copies | `lumenstep-restore` | See [restore/README.md](../restore/README.md). |
 | Protection | `lumenstep-protection` | A 30-second wait after five wrong passwords, and updates installed on their own: Ubuntu's security updates and LumenStep's own packages. Neither runs from the USB drive: its account has no password, and `lumenstep-installer` holds the update timers back. See [protection/README.md](../protection/README.md). |
 | First start | `lumenstep-first-start` | For a computer set up for someone else: at the first start the owner joins a network, checks the time zone, gives a name and a password, and is signed in. Does nothing without the installer's marker, which the installer leaves when someone chooses [**Set Up for Someone Else**](#setting-up-for-someone-else). See [first-start/README.md](../first-start/README.md). |
-| Updates | Ubuntu's archive and `lumenstep-archive` | An installed system updates from Ubuntu's archive and from LumenStep's signed archive (`https://lumenstep.org/apt/resolute/`), each day and without asking. Nothing restarts or logs anyone out: the desktop says once when a restart or a new login finishes an update. The build checks the archive key against the one `docs/install.sh` pins. |
+| Updates | Ubuntu's archive and `lumenstep-archive` | An installed system updates from Ubuntu's archive and from LumenStep's signed archive (`https://lumenstep.org/apt/resolute/`), each day and without asking. Nothing restarts or logs anyone out: the desktop says once when a restart or a new login finishes an update. The build checks the archive key against the pinned SHA-256 in `iso/build`. |
 
 ## Design
 

@@ -41,9 +41,9 @@ def run(*command):
 
 
 def newest_with_iso(releases):
-    """The tag of the newest published release with an ISO attached, or None."""
+    """The tag of the newest published release with an ISO or R2 receipt attached, or None."""
     carrying = [each for each in releases if not each['draft']
-                and any(asset['name'].endswith('-amd64.iso') for asset in each['assets'])]
+                and any(asset['name'].endswith(('-amd64.iso', '-amd64.iso.sha256')) for asset in each['assets'])]
     return max(carrying, key=lambda each: each['published_at'])['tag_name'] if carrying else None
 
 
