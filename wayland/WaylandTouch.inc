@@ -30,6 +30,7 @@
 @interface NSView (LumenTouchInput)
 - (BOOL)lumenAcceptsMultiTouch;
 - (BOOL)lumenAllowsTouchScroll;
+- (NSUInteger)lumenTouchScrollAxes;
 - (void)lumenTouchDown:(int)touchID point:(NSPoint)pt time:(NSTimeInterval)ts;
 - (void)lumenTouchMoved:(int)touchID point:(NSPoint)pt time:(NSTimeInterval)ts;
 - (void)lumenTouchUp:(int)touchID point:(NSPoint)pt time:(NSTimeInterval)ts;
@@ -331,6 +332,13 @@ touchProbeScrollAndHold(NSView *content, struct window *win, float sx, float sy,
   NSView *v;
   for (v = hit; v; v = [v superview])
     {
+      if ([v respondsToSelector:@selector(lumenTouchScrollAxes)])
+        {
+          NSUInteger axes = [v lumenTouchScrollAxes];
+          if (axes & 1) *canScrollV = YES;
+          if (axes & 2) *canScrollH = YES;
+          if (axes) return;
+        }
       if ([v respondsToSelector:@selector(lumenAllowsTouchScroll)]
           && [v lumenAllowsTouchScroll])
         {

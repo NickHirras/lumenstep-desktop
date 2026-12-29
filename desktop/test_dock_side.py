@@ -70,6 +70,36 @@ class DockPlaceTest(unittest.TestCase):
                 self.assertIsNone(self.zone(away, trash + 28))
                 self.assertIsNone(self.zone(720, 880))
 
+    def test_dock_fit_scales_down_before_scrolling(self):
+        # Bottom dock at 1440px fits 18 items at full size, scales smoothly for 24, scrolls past floor for 32.
+        full = dock_place.fit(1440, 40, 18, True, fixed_slots=3, place='bottom')
+        self.assertEqual((full.icon_size, full.pitch, full.overflows), (40, 56, False))
+        scaled = dock_place.fit(1440, 40, 24, True, fixed_slots=3, place='bottom')
+        self.assertFalse(scaled.overflows)
+        self.assertGreaterEqual(scaled.pitch, dock_place.SLOT_MIN)
+        self.assertLess(scaled.pitch, 56)
+        self.assertGreaterEqual(scaled.icon_size, dock_place.ICON_MIN)
+        self.assertLess(scaled.icon_size, 40)
+        scrolled = dock_place.fit(1440, 40, 32, True, fixed_slots=3, place='bottom')
+        self.assertEqual((scrolled.icon_size, scrolled.pitch, scrolled.overflows),
+                         (dock_place.ICON_MIN, dock_place.SLOT_MIN, True))
+        self.assertEqual(scrolled.bar_length, 1440 - 2 * dock_place.MARGIN)
+
+        # Large (52/68) and Small (32/48) both floor cleanly at 32/44.
+        large_over = dock_place.fit(400, 52, 10, False, fixed_slots=3, place='left')
+        small_over = dock_place.fit(400, 32, 10, False, fixed_slots=3, place='left')
+        self.assertEqual((large_over.icon_size, large_over.pitch, large_over.overflows), (32, 44, True))
+        self.assertEqual((small_over.icon_size, small_over.pitch, small_over.overflows), (32, 44, True))
+
+        # Overflowing side dock anchors Trash right above All Apps.
+        self.desktop.preferences.position = 'left'
+        self.launcher.room['screen'] = 300
+        # 300px tall side dock with 3 pins + 1 running + 3 fixed = 7 slots -> 8 + 7*44 + 12 = 328 > 300 (overflows!)
+        trash_top = PANEL + 300 - dock_place.INSET - 2 * dock_place.SLOT_MIN
+        self.assertEqual(self.zone(30, trash_top + 20), 'trash')
+        self.assertEqual(self.zone(30, trash_top - 4), 'pin')
+        self.assertEqual(self.zone(30, trash_top + dock_place.SLOT_MIN + 4), 'pin')
+
     def test_a_short_side_dock_overflows(self):
         self.desktop.preferences.position = 'left'
         self.assertEqual(self.launcher._dock_length('screen'), 864)
@@ -363,14 +393,34 @@ def main(places):
             pump(.5)
             print(f'{place}: windows keep clear of the Dock, and it dodges at its own edge')
 
-            # On a short display the last slot before System Settings holds the rest.
+            # On a short display, slots shrink to the 44/32 floor and the middle strip scrolls with edge fades + chevrons.
             subprocess.run(['wlr-randr', '--output', output, '--custom-mode', '1440x400'], check=True)
             pump(4, lambda: native.room.get(output) == 400 - PANEL and bool(native.overflow.get(output)))
             pump(.5)
             shot(f'{place}-short')
+            short_before = pixels(edge, PANEL + 4, DEPTH, 400 - PANEL - 4 - 3 * dock_place.SLOT_MIN - 12)
+            # Scroll down with mouse wheel over the side dock strip.
+            send(f'{round(across * 1600 / width)} {round(120 * 1000 / 400)}')
+            pump(.15)
+            for _ in range(3):
+                send('wheel-down')
+                pump(.08)
+            pump(.4)
+            short_scrolled = pixels(edge, PANEL + 4, DEPTH, 400 - PANEL - 4 - 3 * dock_place.SLOT_MIN - 12)
+            assert short_scrolled != short_before, f'{place}: wheel scroll did not move overflowing side dock'
+            shot(f'{place}-short-scrolled')
+            # Click the top back chevron to scroll back toward the start.
+            send(f'{round(across * 1600 / width)} {round((PANEL + 14) * 1000 / 400)}')
+            pump(.15)
+            send('down')
+            pump(.08)
+            send('up')
+            pump(.5)
+            short_back = pixels(edge, PANEL + 4, DEPTH, 400 - PANEL - 4 - 3 * dock_place.SLOT_MIN - 12)
+            assert short_back != short_scrolled, f'{place}: top chevron click did not scroll back'
             subprocess.run(['wlr-randr', '--output', output, '--custom-mode', f'{width}x{height}'], check=True)
             pump(4, lambda: native.room.get(output) == height - PANEL and not native.overflow.get(output))
-            print(f'{place}: a short display has More Apps')
+            print(f'{place}: a short display scales to floor and scrolls with wheel and chevrons')
 
             # A docked keyboard takes its room from the Dock too, and gives it back.
             desktop.osk.show(manual=True)
@@ -413,6 +463,47 @@ def main(places):
         desktop.preferences.update('position', 0)
         pump(1)
         assert bottom_dock() == before, 'Back at the bottom, the Dock must be exactly as it was'
+
+        if places == ['left']:
+            # Bottom dock: smooth scaling down to the 44/32 floor, then fade-and-scroll with wheel and chevrons.
+            subprocess.run(['wlr-randr', '--output', output, '--custom-mode', '620x900'], check=True)
+            pump(4, lambda: desktop.layers.sizes.get(output) == (620, 900) and not native.overflow.get(output))
+            pump(.5)
+            shot('bottom-scaled')
+
+            subprocess.run(['wlr-randr', '--output', output, '--custom-mode', '460x900'], check=True)
+            pump(4, lambda: desktop.layers.sizes.get(output) == (460, 900) and bool(native.overflow.get(output)))
+            pump(.5)
+            shot('bottom-scroll-light')
+            bot_before = pixels(8 + dock_place.SLOT_MIN + 10, 900 - DEPTH - 8, 280, DEPTH)
+            send(f'{round(200 * 1600 / 460)} {round((900 - 40) * 1000 / 900)}')
+            pump(.15)
+            for _ in range(3):
+                send('wheel-down')
+                pump(.08)
+            pump(.4)
+            bot_scrolled = pixels(8 + dock_place.SLOT_MIN + 10, 900 - DEPTH - 8, 280, DEPTH)
+            assert bot_scrolled != bot_before, 'bottom: wheel scroll did not move overflowing bottom dock'
+            shot('bottom-scroll-moved')
+            # Click the left back chevron to scroll back.
+            chev_x = 8 + dock_place.INSET + dock_place.SLOT_MIN + dock_place.ANCHOR_SEP + 12
+            send(f'{round(chev_x * 1600 / 460)} {round((900 - 40) * 1000 / 900)}')
+            pump(.15)
+            send('down')
+            pump(.08)
+            send('up')
+            pump(.5)
+            bot_back = pixels(8 + dock_place.SLOT_MIN + 10, 900 - DEPTH - 8, 280, DEPTH)
+            assert bot_back != bot_scrolled, 'bottom: left chevron click did not scroll back'
+            desktop.toggle_scheme()
+            pump(.8)
+            shot('bottom-scroll-dark')
+            desktop.toggle_scheme()
+            pump(.5)
+
+            subprocess.run(['wlr-randr', '--output', output, '--custom-mode', f'{width}x{height}'], check=True)
+            pump(4, lambda: desktop.layers.sizes.get(output) == (width, height) and not native.overflow.get(output))
+            print('bottom: scales smoothly to floor and scrolls with wheel and chevrons')
         print('The Dock at the bottom is unchanged')
     finally:
         for window in windows:

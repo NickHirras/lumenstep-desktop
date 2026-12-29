@@ -103,19 +103,38 @@ class NativeLauncherTest(unittest.TestCase):
         self.assertIsNone(self.launcher.signature)
         self.launcher.dock.assert_called_once_with()
 
-    def test_overflow_folder_keeps_the_invoking_output_and_anchor(self):
+    def test_overflow_keeps_all_tiles_and_folder_stack_anchor(self):
         from dock_stacks import folder_key
-        from launcher import Launcher, MORE
 
         folder = folder_key('/tmp/Downloads')
-        self.apps.menu_items.side_effect = lambda *a, **kw: Launcher.menu_items(self.apps, *a, **kw)
         self.apps.title.return_value = 'Downloads'
-        self.launcher.overflow['other'] = [folder]
-        self.layers.launcher = self.launcher
-        self.apps.desktop = self.desktop
+        self.apps._pinned_keys.return_value = self.keys[:10]
+        self.apps._transient_order = []
+        self.apps._trash_count = 0
+        self.desktop.preferences = SimpleNamespace(size=40, dodge=False, position='bottom')
+        self.desktop.settings.appearance.effective_scheme.return_value = 'light'
+        self.desktop.settings.appearance.effective_accent.return_value = 'blue'
+        self.desktop.settings.appearance.state = {'tinted': False}
+        self.desktop.settings.appearance.effective_palette.return_value = dict(
+            dock_fill=(1, 1, 1, 1), dock_rim=(0, 0, 0, 1), card_bg=(1, 1, 1),
+            fg_primary=(0, 0, 0), accent_outline=(0, 0, 1), scheme='light',
+        )
+        self.desktop.activities = None
+        self.layers.sizes = {'other': (420, 800)}
+        self.layers.scales = {'other': 1}
+        self.launcher._folder_keys = Mock(return_value=[folder])
+        self.launcher._folder_snapshot = Mock(return_value=None)
+        self.launcher._pair_keys = Mock(return_value=[])
         self.launcher.open_stack = Mock()
-        self.launcher.menu(MORE, dict(output='other', offset=120, bottom=73), context=False)
-        self.launcher.dispatch(dict(kind='launcherAction', generation=self.launcher.generation, index=0))
+        NativeLauncher.dock(self.launcher)
+        self.assertTrue(self.launcher.overflow['other'])
+        sent = self.layers.send.call_args.kwargs
+        tiles = sent['layouts']['other']['tiles']
+        keys = [t['key'] for t in tiles]
+        self.assertIn(folder, keys)
+        self.assertNotIn(':more', keys)
+        self.assertEqual(sent['layouts']['other']['barLength'], 420 - 16)
+        self.launcher.dispatch(dict(kind='activate', key=folder, output='other', offset=120, bottom=73))
         key, anchor = self.launcher.open_stack.call_args.args
         self.assertEqual(key, folder)
         self.assertEqual((anchor['output'], anchor['offset'], anchor['bottom']), ('other', 120, 73))

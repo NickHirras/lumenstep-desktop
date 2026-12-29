@@ -292,10 +292,13 @@ class HomeScreenTests(unittest.TestCase):
                 self.assertEqual((removed, e_errs), (2, []))
                 self.assertEqual(desktop_trash.trash_item_count(), 0)
 
-        # dock_layout default fixed_slots=2 vs fixed_slots=3.
-        f2, _, _ = launcher.dock_layout(500, 40, ['a', 'b', 'c', 'd', 'e', 'f', 'g'], [], fixed_slots=2)
-        f3, _, _ = launcher.dock_layout(500, 40, ['a', 'b', 'c', 'd', 'e', 'f', 'g'], [], fixed_slots=3)
-        self.assertEqual(len(f2), len(f3) + 1)
+        # dock_place.fit accounts for fixed_slots=2 vs fixed_slots=3 before scrolling.
+        import dock_place
+        f2 = dock_place.fit(500, 40, 7, False, fixed_slots=2, place='bottom')
+        f3 = dock_place.fit(500, 40, 7, False, fixed_slots=3, place='bottom')
+        self.assertGreater(f2.pitch, f3.pitch)
+        self.assertFalse(f2.overflows)
+        self.assertFalse(f3.overflows)
 
         # Tightened edge_w leaves column 0 interior space free for desktop drops.
         self.assertIsNotNone(tile_pairs.resolve_snap_target(20, 400, (1440, 900), (0, 36, 1440, 792), []))

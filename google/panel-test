@@ -350,16 +350,17 @@ def check():
             move('800 999')
             assert dock_visible()
             def find_pinned_icon():
-                from native_launcher import dock_layout, GRID, MORE, SETTINGS, TRASH
+                import dock_place
+                from native_launcher import GRID, SETTINGS, TRASH
                 launcher = desktop.launcher
                 nl = desktop.layers.launcher
                 pins = nl.keys()
                 trailing = [*launcher._transient_order, *nl._pair_keys(), *nl._folder_keys()]
-                fixed, running, overflow = dock_layout(1600, desktop.preferences.size, pins, trailing, fixed_slots=3)
-                tiles = [GRID, *fixed, *running, *([MORE] if overflow else []), SETTINGS, TRASH]
-                pitch = desktop.preferences.size + 16
-                width = len(tiles) * pitch + (12 if running else 0)
-                return 800 - width // 2 + tiles.index(pin_key) * pitch + pitch // 2
+                fit = dock_place.fit(1600, desktop.preferences.size, len(pins) + len(trailing),
+                                     bool(trailing), fixed_slots=3, place='bottom')
+                tiles = [GRID, *pins, *trailing, SETTINGS, TRASH]
+                left = 800 - fit.bar_length / 2
+                return int(left + dock_place.INSET + tiles.index(pin_key) * fit.pitch + fit.pitch / 2)
 
             def menu_visible():
                 return bool(desktop.layers.launcher.actions)

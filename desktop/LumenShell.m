@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "../kit/LumenKit.h"
 #import "../kit/LumenMotion.h"
+#import "../kit/LumenScroll.h"
 #import "../kit/LumenIcons.h"
 #import "../kit/LumenArchive.h"
 #import "../kit/LumenPhoto.h"
@@ -535,6 +536,8 @@ static void drawSearchText(NSString *query, NSString *marked, NSRect box, NSDict
         [view release];
         return;
     }
+    if (current && [(Dock *)[current contentView] edge] == edge)
+        [view continueMotionFrom:(Dock *)[current contentView]];
     [current close];
     [docks removeObjectForKey:name];
     LayerWindow *dock = [[LayerWindow alloc] initOn:name view:view role:@"lumenstep-dock"
@@ -552,7 +555,7 @@ static void drawSearchText(NSString *query, NSString *marked, NSRect box, NSDict
 - (void)configured:(NSNotification *)note {
     LayerWindow *window = [note object];
     if ([[window contentView] isKindOfClass:[Dock class]]) {
-        // A docked keyboard also takes room from a Dock at a side. More Apps then holds what no longer fits.
+        // A docked keyboard also takes room from a Dock at a side; slots scale down and scroll cleanly.
         if ([(Dock *)[window contentView] edge] != DockBottom)
             sendEvent([NSDictionary dictionaryWithObjectsAndKeys:@"launcherDockRoom", @"kind", [window output], @"output",
                 [NSNumber numberWithInt:NSHeight([window frame])], @"length", nil]);

@@ -50,6 +50,7 @@ podman run --rm --init --network=none --cpus=4 \
         make -s T=/out/Lumen.theme /out/Lumen.theme/Lumen
         bash desktop/build-shell /out/LumenShell.app
         OUT=/out bash desktop/build-accessibility
+        gcc $(gnustep-config --objc-flags) -std=gnu11 -o /out/dock-scroll-test desktop/dock-scroll-test.m $(gnustep-config --gui-libs) -lm
     '
 
 unit() {
@@ -59,12 +60,14 @@ unit() {
         -v "$PWD/desktop:/desktop:ro" \
         -v "$PWD/login:/login:ro" \
         -v "$PWD/docs/hig/tokens.json:/opt/lumen/tokens.json:ro" \
+        -v "$root_out/dock-scroll-test:/out/dock-scroll-test:ro" \
         "$image" bash -ec '
             mkdir -p -m 700 "$XDG_RUNTIME_DIR"
             exec dbus-run-session -- bash -ec "
                 cd /desktop
                 python3 -B test_dock_stacks.py unit
                 python3 -B -m unittest test_dock_side.py
+                xvfb-run -a -s \"-screen 0 1280x800x24\" /out/dock-scroll-test
                 xvfb-run -a -s \"-screen 0 1280x800x24\" python3 -B -m unittest \
                     test_native_launcher.py test_native_panel.py test_shell_restart.py
             "

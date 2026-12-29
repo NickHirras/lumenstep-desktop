@@ -6,12 +6,60 @@ panel to the bottom of the display, with All Apps at its lower end.
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 POSITIONS = ('bottom', 'left', 'right')
 PANEL = 36      # LMSizePanel
 INSET = 4       # LMSizeDockInset
-MARGIN = 8      # LMSizeDockMargin, under a Dock at the bottom
+MARGIN = 8      # LMSizeDockMargin, under and beside a Dock at the bottom
 SLOT_PADDING = 16
 DIVIDER = 12
+ICON_MIN = 32   # LMSizeDockIconMin
+SLOT_MIN = 44   # LMSizeDockSlotMin
+FADE = 36       # LMSizeDockFade
+CHEVRON = 24    # LMSizeDockChevron
+ANCHOR_SEP = 8  # hairline separator beside fixed anchors when scrolling
+
+
+@dataclass(frozen=True)
+class DockFit:
+    icon_size: int
+    pitch: int
+    bar_length: int
+    overflows: bool
+
+
+def fit(length: int, pref_size: int, item_count: int, has_divider: bool, *,
+        fixed_slots: int = 3, place: str = 'bottom') -> DockFit:
+    """Scale Dock slots smoothly down to the touch-friendly floor before enabling scrolling."""
+    available = max(0, int(length) - (2 * MARGIN if place == 'bottom' else 0))
+    pref_size = int(pref_size)
+    pref_pitch = pref_size + SLOT_PADDING
+    min_icon = min(pref_size, ICON_MIN)
+    min_pitch = min(pref_pitch, SLOT_MIN)
+    total_slots = max(0, int(fixed_slots) + int(item_count))
+    divider = DIVIDER if has_divider else 0
+    needed_full = 2 * INSET + total_slots * pref_pitch + divider
+    needed_min = 2 * INSET + total_slots * min_pitch + divider
+
+    if total_slots == 0 or needed_full <= available:
+        bar_length = needed_full if place == 'bottom' else available
+        return DockFit(pref_size, pref_pitch, bar_length, False)
+
+    if needed_min <= available:
+        pitch = max(min_pitch, min(pref_pitch, (available - 2 * INSET - divider) // total_slots))
+        if pref_pitch > min_pitch:
+            t = (pitch - min_pitch) / (pref_pitch - min_pitch)
+            icon_size = round(min_icon + t * (pref_size - min_icon))
+        else:
+            icon_size = min_icon
+        bar_length = (2 * INSET + total_slots * pitch + divider) if place == 'bottom' else available
+        return DockFit(icon_size, pitch, bar_length, False)
+
+    seps = 2 * ANCHOR_SEP if place == 'bottom' else ANCHOR_SEP
+    min_bar = 2 * INSET + int(fixed_slots) * min_pitch + seps
+    bar_length = max(available, min_bar) if place == 'bottom' else available
+    return DockFit(min_icon, min_pitch, bar_length, True)
 
 
 def position(desktop) -> str:

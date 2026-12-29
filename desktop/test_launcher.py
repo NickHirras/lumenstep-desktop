@@ -469,7 +469,8 @@ assert Pins(['first.desktop']).order == ['first.desktop']
 
         # The compositor feed is in focus order. Stable IDs define creation
         # order, even with two minimized duplicates and a focused child.
-        from launcher import Launcher, WindowNames, dock_layout
+        from launcher import Launcher, WindowNames
+        import dock_place
         from unittest.mock import Mock
         group = 'org.lumenstep.files.desktop'
         drafts = [dict(id=i, title='Revised proof', app_id='GWorkspace', minimized=i != 10)
@@ -504,11 +505,24 @@ assert Pins(['first.desktop']).order == ['first.desktop']
         app._windows_by_key, _, _ = group_running_windows(drafts[1::-1], resolver, pinned)
         names.update(app._windows_by_key)
         self.assertEqual(rows[2][:2], app.window_items(group)[1][:2])
-        # Overflow never consumes the fixed end slots.
-        pins = list(range(7))
-        self.assertEqual(dock_layout(1600, 40, pins, [7]), (pins, [7], []))
-        self.assertEqual(dock_layout(480, 40, pins, [7]), (pins[:4], [], [4, 5, 6, 7]))
-        self.assertEqual(dock_layout(320, 52, pins, []), (pins[:1], [], pins[1:]))
+        # Smooth scaling down to touch-friendly floor (44/32) before scrolling activates.
+        full = dock_place.fit(1600, 40, 8, True, fixed_slots=3, place='bottom')
+        self.assertEqual((full.icon_size, full.pitch, full.overflows), (40, 56, False))
+        scaled = dock_place.fit(580, 40, 8, True, fixed_slots=3, place='bottom')
+        self.assertFalse(scaled.overflows)
+        self.assertGreaterEqual(scaled.pitch, dock_place.SLOT_MIN)
+        self.assertLess(scaled.pitch, 56)
+        self.assertGreaterEqual(scaled.icon_size, dock_place.ICON_MIN)
+        self.assertLess(scaled.icon_size, 40)
+        scrolled = dock_place.fit(480, 40, 8, True, fixed_slots=3, place='bottom')
+        self.assertEqual((scrolled.icon_size, scrolled.pitch, scrolled.overflows),
+                         (dock_place.ICON_MIN, dock_place.SLOT_MIN, True))
+        side_scaled = dock_place.fit(864, 40, 14, True, fixed_slots=3, place='left')
+        self.assertFalse(side_scaled.overflows)
+        self.assertEqual(side_scaled.pitch, 49)
+        side_over = dock_place.fit(364, 40, 8, True, fixed_slots=3, place='left')
+        self.assertTrue(side_over.overflows)
+        self.assertEqual((side_over.icon_size, side_over.pitch), (dock_place.ICON_MIN, dock_place.SLOT_MIN))
 
     @unittest.skipUnless(shutil.which('xvfb-run') and shutil.which('xauth'), 'requires Xvfb and xauth')
     def test_folder_stacks_actions_and_recent_files(self):

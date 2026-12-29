@@ -16,7 +16,7 @@ import doors
 import recall
 import reference_mcp
 import dock_place
-from launcher import GRID, MORE, SETTINGS, TRASH, animations, dock_layout
+from launcher import GRID, SETTINGS, TRASH, animations
 from desktop_trash import (
     open_trash_in_files,
     trash_accessible_label,
@@ -584,17 +584,19 @@ class NativeLauncher:
             return
         palette = appearance.effective_palette()
         scale = max(self.layers.scales.values(), default=1)
-        for key in (GRID, MORE, SETTINGS, TRASH):
+        for key in (GRID, SETTINGS, TRASH):
             self.images.pop((key, scale), None)
         layouts = {}
         self.overflow.clear()
         trailing = [*transient, *pair_keys, *folder_keys]
+        ordered = [GRID, *pins, *trailing, SETTINGS, TRASH]
         for output in self.layers.sizes:
-            fixed, running, overflow = dock_layout(self._dock_length(output), d.preferences.size, pins, trailing,
-                                                   fixed_slots=3)
-            self.overflow[output] = overflow
+            fit = dock_place.fit(self._dock_length(output), d.preferences.size,
+                                 len(pins) + len(trailing), bool(trailing),
+                                 fixed_slots=3, place=position)
+            self.overflow[output] = fit.overflows
             tiles = []
-            for key in [GRID, *fixed, *running, *([MORE] if overflow else []), SETTINGS, TRASH]:
+            for key in ordered:
                 count, active = status.get(key, (0, False))
                 tile = dict(self.tile(key), count=count, active=active)
                 if key in transient and key in self.apps.catalog.apps:
@@ -609,7 +611,8 @@ class NativeLauncher:
                     if summary['accessible']:
                         tile['activityLabel'] = summary['accessible']
                 tiles.append(tile)
-            layouts[output] = dict(tiles=tiles, pinned=len(fixed), separated=bool(running))
+            layouts[output] = dict(tiles=tiles, pinned=len(pins), separated=bool(trailing),
+                                   barLength=fit.bar_length)
         self.layers.send('dock', layouts=layouts, size=d.preferences.size, animate=animate,
                          dodge=d.preferences.dodge, position=position, fill=palette['dock_fill'], border=palette['dock_rim'],
                          cardBg=(*palette['card_bg'], 1),
@@ -904,8 +907,7 @@ class NativeLauncher:
         if not self.context:
             return
         ctx = self.context
-        items = self.apps.menu_items(ctx['key'], ctx['context'], self.overflow.get(ctx['output'], ()),
-                                     anchor=ctx)
+        items = self.apps.menu_items(ctx['key'], ctx['context'], anchor=ctx)
         if not items:
             self.close_menu()
             self.layers.send('launcherHide')
@@ -946,7 +948,7 @@ class NativeLauncher:
                     tp.activate_pair(pair_id_from_key(key), output_name=message.get('output'))
             elif is_folder_key(key):
                 self.open_stack(key, message)
-            elif key == MORE or self.apps.status(key)[0] > 1:
+            elif self.apps.status(key)[0] > 1:
                 self.menu(key, message, False)
             else:
                 self.close_stack()
@@ -1025,7 +1027,7 @@ class NativeLauncher:
                         self.change(key, pins[index])
 
     def _unpin_any(self, key):
-        if not key or key in (GRID, MORE, SETTINGS, TRASH):
+        if not key or key in (GRID, SETTINGS, TRASH):
             return False
         if is_folder_key(key):
             path = folder_path_from_key(key)
@@ -1052,16 +1054,22 @@ class NativeLauncher:
             return None
         size = int(getattr(self.desktop.preferences, 'size', 40))
         place, length = dock_place.position(self.desktop), self._dock_length(out)
-        pitch = size + dock_place.SLOT_PADDING
         pins = self.keys()
         trailing = [*self.apps._transient_order, *self._pair_keys(), *self._folder_keys()]
-        fixed, running, overflow = dock_layout(length, size, pins, trailing, fixed_slots=3)
-        # All Apps comes first at the bottom, and has the far end to itself at a side.
-        before_trash = len(fixed) + len(running) + bool(overflow) + 1 + (place == 'bottom')
-        trash = dock_place.INSET + before_trash * pitch + (dock_place.DIVIDER if running else 0)
+        fit = dock_place.fit(length, size, len(pins) + len(trailing), bool(trailing),
+                             fixed_slots=3, place=place)
+        pitch = fit.pitch
         if place == 'bottom':
-            length = trash + pitch + dock_place.INSET
-        left, top, width, height = dock_place.frame(self.layers.sizes[out], place, dock_place.depth(size), length)
+            bar_length = fit.bar_length
+            trash = bar_length - dock_place.INSET - pitch
+        else:
+            bar_length = length
+            if fit.overflows:
+                trash = bar_length - dock_place.INSET - 2 * pitch
+            else:
+                before_trash = len(pins) + len(trailing) + 1
+                trash = dock_place.INSET + before_trash * pitch + (dock_place.DIVIDER if trailing else 0)
+        left, top, width, height = dock_place.frame(self.layers.sizes[out], place, dock_place.depth(size), bar_length)
         if place == 'bottom':
             if top - 12 <= y <= self.layers.sizes[out][1] and left - 8 <= x <= left + width + 8:
                 return 'trash' if x >= left + trash else 'pin'

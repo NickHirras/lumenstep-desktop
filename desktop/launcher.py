@@ -50,7 +50,6 @@ from desktop_trash import (
 )
 
 GRID = ':apps'
-MORE = ':more'
 TRASH = ':trash'
 SETTINGS = 'org.lumenstep.settings.desktop'
 
@@ -75,14 +74,6 @@ def default_pins(dock, package, browser=None):
 def animations():
     return (os.getenv('LUMEN_REDUCED_MOTION', '').lower() not in ('yes', 'true', '1')
             and Gtk.Settings.get_default().get_property('gtk-enable-animations'))
-
-
-def dock_layout(length, size, pins, transient, *, fixed_slots=2):
-    """Keep fixed targets and a full-sized overflow slot where the edge of the display is short."""
-    keys = pins + transient
-    available = max(fixed_slots + 1, (length - 24 - (12 if transient else 0)) // (size + 16))
-    shown = len(keys) if len(keys) + fixed_slots <= available else max(0, available - fixed_slots - 1)
-    return pins[:shown], transient[:max(0, shown - len(pins))], keys[shown:]
 
 
 class WindowNames:
@@ -757,8 +748,6 @@ class Launcher:
     def title(self, key):
         if key == GRID:
             return 'All Apps'
-        if key == MORE:
-            return 'More Apps'
         if key == TRASH:
             return 'Trash'
         if key == SETTINGS:
@@ -792,10 +781,10 @@ class Launcher:
         if key == TRASH:
             palette = self.desktop.settings.appearance.effective_palette()
             return render_trash_icon(self._trash_count > 0, size, scale, palette)
-        if key in (GRID, MORE, SETTINGS):
+        if key in (GRID, SETTINGS):
             from media_keys import _load_symbolic_surface
             ink = self.desktop.settings.appearance.effective_palette()['fg_primary']
-            name = {GRID: 'view-app-grid-symbolic', MORE: 'view-more-horizontal-symbolic',
+            name = {GRID: 'view-app-grid-symbolic',
                     SETTINGS: 'org.lumenstep.settings-symbolic'}[key]
             image = _load_symbolic_surface(name, size, scale, (*[c/255 for c in ink], 1))
             if image:
@@ -865,25 +854,6 @@ class Launcher:
             self.desktop.layers.launcher.refresh_menu()
 
     def menu_items(self, key, context=True, overflow=(), *, anchor=None):
-        if key == MORE:
-            choices = []
-            for hidden in overflow:
-                if is_pair_key(hidden):
-                    pid = pair_id_from_key(hidden)
-                    choices.append((hidden, self.title(hidden),
-                                    lambda p=pid: self.desktop.tile_pairs.activate_pair(p)))
-                    continue
-                if is_folder_key(hidden):
-                    choices.append((hidden, self.title(hidden),
-                                    lambda k=hidden: self.desktop.layers.launcher.open_stack(k, anchor or {})))
-                    continue
-                rows = self.window_items(hidden)
-                if rows:
-                    choices.extend((identity, self.title(hidden) + '   ' + label, action)
-                                   for identity, label, action in rows)
-                elif hidden in self._pinned_keys():
-                    choices.append((hidden, self.title(hidden), lambda k=hidden: self.activate_app(k)))
-            return choices
         if key == TRASH:
             tcount = trash_item_count()
             items = [('trash-open', 'Open Trash', lambda: open_trash_in_files(self.desktop))]

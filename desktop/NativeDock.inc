@@ -124,8 +124,15 @@ static NSRect dockCard(NSDictionary *state, NSSize room, NSSize card, CGFloat to
     NSDictionary *state;
     DockEdge edge;
     NSMutableArray *images;
-    int size, pitch, pinned, hover, pressed, gapIndex, focus;
-    NSPoint start;
+    int prefSize, prefPitch;
+    int iconSize, pitch, pinned, scrollEnd, hover, pressed, gapIndex, focus;
+    BOOL overflows;
+    CGFloat viewStart, viewEnd, maxScroll, scrollOffset;
+    LMSpring scrollSpring;
+    BOOL scrollSpringActive;
+    int hoverChevron, pressedChevron;
+    NSPoint start, dragPoint;
+    CGFloat dragScrollAccum;
     BOOL dragging, tileDragging;
     DockMotion *motion;
     NSTimer *timer;
@@ -142,18 +149,57 @@ static NSRect dockCard(NSDictionary *state, NSSize room, NSSize card, CGFloat to
 - (void)continueMotionFrom:(Dock *)other;
 - (void)setExternalDropHighlight:(NSString *)target;
 - (DockEdge)edge;
+- (void)hideTip;
+- (void)ensureFrameTimer;
+- (int)targetAtPoint:(NSPoint)p;
+- (void)moveGap:(int)index;
 @end
 @implementation Dock
 - (DockEdge)edge { return edge; }
-- (CGFloat)depth { return pitch + 2 * LMSizeDockInset; }
+- (CGFloat)depth { return prefPitch + 2 * LMSizeDockInset; }
+- (CGFloat)barAlong { return edge == DockBottom ? NSWidth([self bounds]) : NSHeight([self bounds]); }
 - (CGFloat)along:(NSPoint)p { return edge == DockBottom ? p.x : NSHeight([self bounds]) - p.y; }
 - (CGFloat)across:(NSPoint)p {
     return edge == DockBottom ? p.y : edge == DockLeft ? p.x : NSWidth([self bounds]) - p.x;
 }
-// The square slot that starts at a distance along the edge.
+- (BOOL)isScrollableIndex:(int)i { return i >= 1 && i < scrollEnd; }
+- (BOOL)canScrollBack { return maxScroll > 0.5 && scrollOffset > 0.5; }
+- (BOOL)canScrollForward { return maxScroll > 0.5 && scrollOffset < maxScroll - 0.5; }
+- (CGFloat)fadeLength {
+    CGFloat len = viewEnd - viewStart;
+    return (maxScroll > 0.5 && len > 2.0) ? MIN((CGFloat)LMSizeDockFade, len * 0.25) : 0.0;
+}
+- (CGFloat)chevronLength {
+    CGFloat len = viewEnd - viewStart;
+    return (maxScroll > 0.5 && len > 2.0) ? MIN((CGFloat)LMSizeDockChevron, len * 0.22) : 0.0;
+}
+- (NSRect)viewportRect {
+    CGFloat d = [self depth];
+    CGFloat len = MAX(0.0, viewEnd - viewStart);
+    if (edge == DockBottom) return NSMakeRect(viewStart, 0.0, len, d);
+    return NSMakeRect(0.0, NSHeight([self bounds]) - viewEnd, d, len);
+}
+- (NSRect)chevronRectForDirection:(int)dir {
+    if (dir < 0 && ![self canScrollBack]) return NSZeroRect;
+    if (dir > 0 && ![self canScrollForward]) return NSZeroRect;
+    CGFloat cl = [self chevronLength];
+    if (cl < 4.0) return NSZeroRect;
+    CGFloat a0 = dir < 0 ? viewStart : (viewEnd - cl);
+    CGFloat d = [self depth];
+    if (edge == DockBottom) return NSMakeRect(a0, LMSizeDockInset, cl, d - 2.0 * LMSizeDockInset);
+    return NSMakeRect(LMSizeDockInset, NSHeight([self bounds]) - a0 - cl, d - 2.0 * LMSizeDockInset, cl);
+}
+- (int)hitChevronAtPoint:(NSPoint)point {
+    if (maxScroll <= 0.5) return 0;
+    if ([self canScrollBack] && NSPointInRect(point, [self chevronRectForDirection:-1])) return -1;
+    if ([self canScrollForward] && NSPointInRect(point, [self chevronRectForDirection:1])) return 1;
+    return 0;
+}
+// The square slot that starts at a distance along the edge, centered across the Dock bar.
 - (NSRect)slotFrom:(CGFloat)along {
-    if (edge == DockBottom) return NSMakeRect(along, LMSizeDockInset, pitch, pitch);
-    return NSMakeRect(LMSizeDockInset, NSHeight([self bounds]) - along - pitch, pitch, pitch);
+    CGFloat cross = round(([self depth] - pitch) * 0.5);
+    if (edge == DockBottom) return NSMakeRect(along, cross, pitch, pitch);
+    return NSMakeRect(cross, NSHeight([self bounds]) - along - pitch, pitch, pitch);
 }
 // Moves along the edge, then inward.
 - (NSRect)shift:(NSRect)r along:(CGFloat)along inward:(CGFloat)inward {
@@ -164,11 +210,89 @@ static NSRect dockCard(NSDictionary *state, NSSize room, NSSize card, CGFloat to
 - (BOOL)motionsEnabled {
     return number(state, @"animate") && !LMReducedMotion();
 }
+- (BOOL)lumenCanScrollMomentumAtPoint:(NSPoint)windowPoint {
+    if (maxScroll <= 0.5 || dragging || tileDragging) return NO;
+    return NSPointInRect([self convertPoint:windowPoint fromView:nil], [self bounds]);
+}
+- (NSUInteger)lumenTouchScrollAxes {
+    if (maxScroll <= 0.5) return 0;
+    return edge == DockBottom ? 2 : 1;
+}
 - (CGFloat)pillTargetAt:(int)i {
     NSDictionary *item = [[state objectForKey:@"tiles"] objectAtIndex:i];
     int count = number(item, @"count");
     if (!count) return 0.0;
     return number(item, @"active") ? (CGFloat)LMSizeDockActiveWidth : (CGFloat)LMSizeDockOpenWidth;
+}
+- (void)recomputeLayout {
+    int count = (int)[images count];
+    scrollEnd = count >= 3 ? count - 2 : count;
+    int scrollCount = MAX(0, scrollEnd - 1);
+    CGFloat barAlong = [self barAlong];
+    int minIcon = MIN(prefSize, LMSizeDockIconMin);
+    int minPitch = MIN(prefPitch, LMSizeDockSlotMin);
+    CGFloat divider = separated ? 12.0 : 0.0;
+    CGFloat neededFull = 2.0 * LMSizeDockInset + count * prefPitch + divider;
+    CGFloat neededMin = 2.0 * LMSizeDockInset + count * minPitch + divider;
+
+    if (count == 0 || neededFull <= barAlong + 0.5) {
+        pitch = prefPitch;
+        iconSize = prefSize;
+        overflows = NO;
+    } else if (neededMin <= barAlong + 0.5) {
+        int fitPitch = (int)floor((barAlong - 2.0 * LMSizeDockInset - divider) / (CGFloat)count);
+        pitch = MAX(minPitch, MIN(prefPitch, fitPitch));
+        if (prefPitch > minPitch) {
+            double t = (double)(pitch - minPitch) / (double)(prefPitch - minPitch);
+            iconSize = (int)llround((double)minIcon + t * (double)(prefSize - minIcon));
+        } else {
+            iconSize = minIcon;
+        }
+        overflows = NO;
+    } else {
+        pitch = minPitch;
+        iconSize = minIcon;
+        overflows = YES;
+    }
+
+    CGFloat contentLen = scrollCount * pitch + divider;
+    CGFloat anchorSep = 8.0;
+    if (edge == DockBottom) {
+        if (overflows) {
+            viewStart = LMSizeDockInset + pitch + anchorSep;
+            viewEnd = MAX(viewStart, barAlong - LMSizeDockInset - 2.0 * pitch - anchorSep);
+            maxScroll = MAX(0.0, contentLen - (viewEnd - viewStart));
+        } else {
+            viewStart = LMSizeDockInset + pitch;
+            viewEnd = viewStart + contentLen;
+            maxScroll = 0.0;
+        }
+    } else {
+        if (overflows) {
+            viewStart = LMSizeDockInset;
+            viewEnd = MAX(viewStart, barAlong - LMSizeDockInset - 3.0 * pitch - anchorSep);
+            maxScroll = MAX(0.0, contentLen - (viewEnd - viewStart));
+        } else {
+            viewStart = LMSizeDockInset;
+            viewEnd = viewStart + contentLen;
+            maxScroll = 0.0;
+        }
+    }
+    if (maxScroll <= 0.5) {
+        maxScroll = 0.0;
+        scrollOffset = 0.0;
+        scrollSpringActive = NO;
+        hoverChevron = pressedChevron = 0;
+    } else {
+        scrollOffset = MAX(0.0, MIN(maxScroll, scrollOffset));
+        if (scrollSpringActive)
+            scrollSpring.destination = MAX(0.0, MIN(maxScroll, scrollSpring.destination));
+    }
+}
+- (void)setFrameSize:(NSSize)newSize {
+    [super setFrameSize:newSize];
+    [self recomputeLayout];
+    [self setNeedsDisplay:YES];
 }
 - (id)initWithState:(NSDictionary *)message {
     NSArray *tiles = [message objectForKey:@"tiles"];
@@ -176,16 +300,22 @@ static NSRect dockCard(NSDictionary *state, NSSize room, NSSize card, CGFloat to
     // The reorderable interval starts after All Apps and ends before transient slots.
     pinned = number(message, @"pinned") + 1;
     separated = number(message, @"separated");
-    size = number(message, @"size");
-    pitch = size + LMSizeDockSlot - LMSizeDockIcon;
+    prefSize = number(message, @"size");
+    prefPitch = prefSize + LMSizeDockSlot - LMSizeDockIcon;
+    iconSize = prefSize;
+    pitch = prefPitch;
     edge = dockEdge(message);
-    CGFloat along = 2*LMSizeDockInset+count*pitch+(separated?12:0);
-    self = [super initWithFrame:edge == DockBottom ? NSMakeRect(0, 0, along, [self depth])
-                                                   : NSMakeRect(0, 0, [self depth], along)];
+    CGFloat barLen = number(message, @"barLength");
+    if (barLen < 1.0) barLen = 2 * LMSizeDockInset + count * prefPitch + (separated ? 12 : 0);
+    self = [super initWithFrame:edge == DockBottom ? NSMakeRect(0, 0, barLen, [self depth])
+                                                   : NSMakeRect(0, 0, [self depth], barLen)];
     state = [message retain];
     images = [NSMutableArray new];
     for (NSDictionary *tile in tiles) [images addObject:shellImage([tile objectForKey:@"image"])];
     focus = hover = pressed = gapIndex = -1;
+    hoverChevron = pressedChevron = 0;
+    scrollSpring = (LMSpring){.spec = LMSpringSpatialDefault, .quantum = 0.25};
+    [self recomputeLayout];
     // One more than the slots: the last entry moves the divider.
     motion = calloc(count + 1, sizeof(DockMotion));
     for (int i = 0; i < count; i++) {
@@ -203,24 +333,126 @@ static NSRect dockCard(NSDictionary *state, NSSize room, NSSize card, CGFloat to
     return self;
 }
 - (BOOL)dodge { return number(state, @"dodge") != 0; }
-// All Apps leads the row at the bottom. At a side it has the lower end to itself and the pins start at the top.
-- (CGFloat)pinnedStart:(int)i { return LMSizeDockInset + (edge == DockBottom ? i : i - 1) * pitch; }
+- (CGFloat)contentStart:(int)i {
+    return (i - 1) * pitch + (separated && i >= pinned ? 12.0 : 0.0);
+}
+// On-screen along-axis start for pin slot `i` (1..pinned).
+- (CGFloat)pinnedStart:(int)i { return viewStart + (i - 1) * pitch - scrollOffset; }
 - (CGFloat)slotStart:(int)i {
-    if (i == 0 && edge != DockBottom) return NSHeight([self bounds]) - LMSizeDockInset - pitch;
-    return [self pinnedStart:i] + (separated && i >= pinned ? 12 : 0);
+    int count = (int)[images count];
+    CGFloat barAlong = [self barAlong];
+    if (i == 0)
+        return edge == DockBottom ? LMSizeDockInset : barAlong - LMSizeDockInset - pitch;
+    if (i >= scrollEnd) {
+        if (edge == DockBottom)
+            return barAlong - LMSizeDockInset - (count - i) * pitch;
+        if (overflows)
+            return barAlong - LMSizeDockInset - (count - i + 1) * pitch;
+        CGFloat contentLen = (scrollEnd - 1) * pitch + (separated ? 12.0 : 0.0);
+        return LMSizeDockInset + contentLen + (i - scrollEnd) * pitch;
+    }
+    return viewStart + [self contentStart:i] - scrollOffset;
 }
 - (BOOL)isPinnableAt:(int)i {
-    return i >= pinned && i < (int)[images count] &&
+    return i >= pinned && i < scrollEnd &&
         number([[state objectForKey:@"tiles"] objectAtIndex:i], @"pinnable");
 }
 // A running app without a pin is dragged across the divider to pin it.
 - (BOOL)isPinning { return dragging && pressed >= pinned; }
 - (NSRect)slot:(int)i { return [self slotFrom:[self slotStart:i]]; }
-- (int)hit:(NSEvent *)event {
-    NSPoint point = [self convertPoint:[event locationInWindow] fromView:nil];
-    for (int i=0; i<[images count]; i++)
+- (int)hitAtPoint:(NSPoint)point {
+    int count = (int)[images count];
+    // Fixed anchors are always unclipped and take priority.
+    if (count > 0 && NSPointInRect(point, [self slot:0])) return 0;
+    for (int i = scrollEnd; i < count; i++)
         if (NSPointInRect(point, [self slot:i])) return i;
+    // Active scroll chevrons take priority over partially faded tiles underneath them.
+    if ([self hitChevronAtPoint:point] != 0) return -1;
+    CGFloat a = [self along:point];
+    if (maxScroll > 0.5 && (a < viewStart || a > viewEnd)) return -1;
+    for (int i = 1; i < scrollEnd; i++) {
+        NSRect r = [self slot:i];
+        if (!NSPointInRect(point, r)) continue;
+        if (maxScroll > 0.5) {
+            CGFloat s0 = [self slotStart:i], s1 = s0 + pitch;
+            CGFloat vis = MIN(s1, viewEnd) - MAX(s0, viewStart);
+            if (vis < pitch * 0.25) return -1;
+        }
+        return i;
+    }
     return -1;
+}
+- (int)hit:(NSEvent *)event {
+    return [self hitAtPoint:[self convertPoint:[event locationInWindow] fromView:nil]];
+}
+- (int)offscreenStatusForDirection:(int)dir {
+    if (maxScroll <= 0.5) return 0;
+    CGFloat cl = [self chevronLength];
+    int best = 0;
+    NSArray *tiles = [state objectForKey:@"tiles"];
+    for (int i = 1; i < scrollEnd; i++) {
+        CGFloat mid = [self slotStart:i] + pitch * 0.5;
+        BOOL off = dir < 0 ? (mid < viewStart + cl * 0.5) : (mid > viewEnd - cl * 0.5);
+        if (!off) continue;
+        NSDictionary *item = [tiles objectAtIndex:i];
+        NSString *badge = [item objectForKey:@"activityBadge"];
+        if (number(item, @"active") || ([badge isKindOfClass:[NSString class]] && [badge length]))
+            return 2;
+        if (number(item, @"count") > 0) best = 1;
+    }
+    return best;
+}
+- (void)setScrollTarget:(CGFloat)target animated:(BOOL)animated {
+    if (maxScroll <= 0.5) {
+        scrollOffset = 0.0;
+        scrollSpringActive = NO;
+        return;
+    }
+    target = MAX(0.0, MIN(maxScroll, target));
+    if (fabs(target - scrollOffset) < 0.25 && (!scrollSpringActive || fabs(target - scrollSpring.destination) < 0.25)) {
+        scrollOffset = target;
+        scrollSpringActive = NO;
+        return;
+    }
+    [self hideTip];
+    if (!animated || ![self motionsEnabled]) {
+        scrollOffset = target;
+        scrollSpringActive = NO;
+        [self setNeedsDisplay:YES];
+        return;
+    }
+    NSTimeInterval now = LMMotionNow();
+    if (!scrollSpringActive) {
+        scrollSpring.value = scrollOffset;
+        scrollSpring.velocity = 0.0;
+        scrollSpring.destination = scrollOffset;
+    }
+    LMSpringTargetSpatial(&scrollSpring, target, now, LMSpringSpatialDefault, 0.25, NO);
+    scrollSpringActive = YES;
+    [self ensureFrameTimer];
+    [self setNeedsDisplay:YES];
+}
+- (void)scrollByPage:(int)dir {
+    if (maxScroll <= 0.5 || !dir) return;
+    CGFloat viewLen = viewEnd - viewStart;
+    CGFloat stepSlots = MAX(1.0, floor((viewLen * 0.75) / (CGFloat)pitch));
+    CGFloat page = stepSlots * (CGFloat)pitch;
+    CGFloat base = scrollSpringActive ? scrollSpring.destination : scrollOffset;
+    [self setScrollTarget:base + dir * page animated:YES];
+}
+- (void)revealSlot:(int)i animated:(BOOL)animated {
+    if (![self isScrollableIndex:i] || maxScroll <= 0.5) return;
+    CGFloat c0 = [self contentStart:i], c1 = c0 + pitch;
+    CGFloat viewLen = viewEnd - viewStart;
+    CGFloat margin = MIN((CGFloat)LMSizeDockFade, MAX(0.0, (viewLen - pitch) * 0.45));
+    CGFloat cur = scrollSpringActive ? scrollSpring.destination : scrollOffset;
+    CGFloat target = cur;
+    if (c0 < cur + margin)
+        target = (i == 1) ? 0.0 : MAX(0.0, c0 - margin);
+    else if (c1 > cur + viewLen - margin)
+        target = (i == scrollEnd - 1) ? maxScroll : MIN(maxScroll, c1 - viewLen + margin);
+    if (fabs(target - cur) >= 0.5)
+        [self setScrollTarget:target animated:animated];
 }
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
 - (void)hideTip {
@@ -300,21 +532,73 @@ static NSRect dockCard(NSDictionary *state, NSSize room, NSSize card, CGFloat to
     if (active) [self ensureFrameTimer];
     [self setNeedsDisplay:YES];
 }
-- (void)mouseMoved:(NSEvent *)event {
-    if (dragging) return;
-    int next = [self hit:event];
+- (void)updateHoverAtPoint:(NSPoint)point {
+    int nextChev = dragging ? 0 : [self hitChevronAtPoint:point];
+    int next = (dragging || nextChev != 0) ? -1 : [self hitAtPoint:point];
+    BOOL changed = NO;
+    if (nextChev != hoverChevron) {
+        hoverChevron = nextChev;
+        changed = YES;
+    }
     if (next != hover) {
         [self hideTip];
         hover = next;
         if (hover >= 0) [self performSelector:@selector(showTip) withObject:nil afterDelay:.45];
         [self syncSlotSprings:NO];
+    } else if (changed) {
+        [self setNeedsDisplay:YES];
     }
+}
+- (void)mouseMoved:(NSEvent *)event {
+    if (dragging) return;
+    [self updateHoverAtPoint:[self convertPoint:[event locationInWindow] fromView:nil]];
 }
 - (void)mouseExited:(NSEvent *)event {
     [self hideTip];
+    BOOL redraw = hoverChevron != 0;
+    hoverChevron = 0;
     if (hover != -1) {
         hover = -1;
         [self syncSlotSprings:NO];
+    } else if (redraw) {
+        [self setNeedsDisplay:YES];
+    }
+}
+- (void)scrollWheel:(NSEvent *)event {
+    if (maxScroll <= 0.5 || dragging || tileDragging) return;
+    scrollSpringActive = NO;
+    CGFloat viewLen = viewEnd - viewStart;
+    CGFloat delta = 0.0;
+    if (![event respondsToSelector:@selector(lumenScrollSource)]) {
+        CGFloat raw = edge == DockBottom
+            ? ([event deltaX] != 0.0 ? [event deltaX] : [event deltaY])
+            : ([event deltaY] != 0.0 ? [event deltaY] : [event deltaX]);
+        CGFloat step = MAX((CGFloat)pitch * 0.75,
+                           MIN((CGFloat)LMScrollWheelStep, viewLen * (CGFloat)LMScrollWheelViewportCap));
+        delta = raw * step;
+    } else if ([event lumenIsMouseWheel]) {
+        double dx = [event lumenDetentsX], dy = [event lumenDetentsY];
+        double raw = edge == DockBottom ? (dx != 0.0 ? dx : dy) : (dy != 0.0 ? dy : dx);
+        CGFloat step = MAX((CGFloat)pitch * 0.75,
+                           MIN((CGFloat)LMScrollWheelStep, viewLen * (CGFloat)LMScrollWheelViewportCap));
+        delta = (CGFloat)raw * step;
+    } else {
+        double dx = [event lumenSurfaceDeltaX], dy = [event lumenSurfaceDeltaY];
+        delta = (CGFloat)(edge == DockBottom ? (dx != 0.0 ? dx : dy) : (dy != 0.0 ? dy : dx));
+    }
+    CGFloat next = MAX(0.0, MIN(maxScroll, scrollOffset - delta));
+    if (fabs(next - scrollOffset) > 0.01) {
+        scrollOffset = next;
+        [self hideTip];
+        [self updateHoverAtPoint:[self convertPoint:[event locationInWindow] fromView:nil]];
+        [self setNeedsDisplay:YES];
+    }
+    NSWindow *owner = [self window];
+    if ([event respondsToSelector:@selector(lumenScrollSource)] &&
+        ![event lumenIsMomentum] && [event lumenScrollSource] == 2 /* finger */ &&
+        !([event modifierFlags] & (NSControlKeyMask | NSCommandKeyMask)) &&
+        [owner respondsToSelector:@selector(lumenTrackScrollView:at:)]) {
+        [owner lumenTrackScrollView:self at:[event locationInWindow]];
     }
 }
 - (NSString *)keyAt:(int)i {
@@ -343,10 +627,10 @@ static NSRect dockCard(NSDictionary *state, NSSize room, NSSize card, CGFloat to
     }
 }
 - (BOOL)isTileDraggableAt:(int)i {
-    if (i < 1 || i >= (int)[images count]) return NO;
+    if (i < 1 || i >= scrollEnd) return NO;
     NSString *key = [self keyAt:i];
     if (![key isKindOfClass:[NSString class]]) return NO;
-    if ([key isEqual:@":apps"] || [key isEqual:@":more"] || [key isEqual:@":trash"] ||
+    if ([key isEqual:@":apps"] || [key isEqual:@":trash"] ||
         [key isEqual:@"org.lumenstep.settings.desktop"] ||
         [key hasPrefix:@"folder:"] || [key hasPrefix:@"pair:"]) return NO;
     return YES;
@@ -383,15 +667,12 @@ static NSRect dockCard(NSDictionary *state, NSSize room, NSSize card, CGFloat to
     BOOL nextPinZone = NO;
     if (paths) {
         NSPoint p = [self convertPoint:[sender draggingLocation] fromView:nil];
-        for (int i = 0; i < (int)[images count]; i++) {
-            if (([self isTrashAt:i] || [self isFolderAt:i]) && NSPointInRect(p, [self slot:i])) {
-                nextSlot = i;
-                break;
-            }
-        }
+        int hit = [self hitAtPoint:p];
+        if (hit >= 0 && ([self isTrashAt:hit] || [self isFolderAt:hit]))
+            nextSlot = hit;
         if (nextSlot < 0 && NSPointInRect(p, [self bounds])) {
-            CGFloat zoneStart = pinned < (int)[images count] ? [self slotStart:pinned] - 12.0
-                                                             : [self slotStart:(int)[images count] - 1];
+            CGFloat zoneStart = pinned < scrollEnd ? [self slotStart:pinned] - 12.0
+                                                   : [self slotStart:MAX(0, scrollEnd - 1)];
             if ([self along:p] >= zoneStart) {
                 NSFileManager *fm = [NSFileManager defaultManager];
                 for (NSString *path in paths) {
@@ -459,6 +740,32 @@ static NSRect dockCard(NSDictionary *state, NSSize room, NSSize card, CGFloat to
     double dt = MAX(0.0, now - lastFrame), decay = exp(-32 * dt);
     lastFrame = now;
     BOOL moving = NO;
+    if (dragging && maxScroll > 0.5 && pressed >= 1 && pressed < scrollEnd) {
+        CGFloat a = [self along:dragPoint], edgeZone = (CGFloat)LMDragEdgeWidth;
+        CGFloat speed = 0.0;
+        if (a >= viewStart - 8.0 && a < viewStart + edgeZone && [self canScrollBack]) {
+            CGFloat factor = 1.0 - MAX(0.0, a - viewStart) / edgeZone;
+            speed = -(CGFloat)LMDragEdgeSpeedMax * factor;
+        } else if (a > viewEnd - edgeZone && a <= viewEnd + 8.0 && [self canScrollForward]) {
+            CGFloat factor = 1.0 - MAX(0.0, viewEnd - a) / edgeZone;
+            speed = (CGFloat)LMDragEdgeSpeedMax * factor;
+        }
+        if (fabs(speed) >= 0.5) {
+            CGFloat before = scrollOffset;
+            scrollOffset = MAX(0.0, MIN(maxScroll, scrollOffset + speed * MIN(dt, 0.05)));
+            CGFloat moved = scrollOffset - before;
+            if (fabs(moved) > 0.01) {
+                dragScrollAccum += moved;
+                CGFloat home = [self slotStart:pressed];
+                CGFloat last = pressed < pinned ? [self pinnedStart:pinned - 1] - home : 0;
+                motion[pressed].x = MIN(last, MAX([self pinnedStart:1] - home,
+                    [self along:dragPoint] - [self along:start] + dragScrollAccum));
+                int target = [self targetAtPoint:dragPoint];
+                if (target != gapIndex) [self moveGap:target];
+                moving = YES;
+            }
+        }
+    }
     for (int i=1; i<=(int)[images count]; i++) {
         if (dragging && i == pressed) continue;
         DockMotion *m = &motion[i];
@@ -472,6 +779,12 @@ static NSRect dockCard(NSDictionary *state, NSSize room, NSSize card, CGFloat to
         } else moving = YES;
     }
     NSTimeInterval springNow = LMMotionNow();
+    if (scrollSpringActive) {
+        BOOL active = LMSpringAdvance(&scrollSpring, springNow);
+        scrollOffset = MAX(0.0, MIN(maxScroll, scrollSpring.value));
+        if (active) moving = YES;
+        else scrollSpringActive = NO;
+    }
     int count = (int)[images count];
     for (int i = 0; i < count; i++) {
         DockMotion *m = &motion[i];
@@ -503,6 +816,16 @@ static NSRect dockCard(NSDictionary *state, NSSize room, NSSize card, CGFloat to
 - (void)continueMotionFrom:(Dock *)other {
     int count = (int)[images count];
     int otherCount = (int)[other->images count];
+    if (maxScroll > 0.5) {
+        scrollOffset = MAX(0.0, MIN(maxScroll, other->scrollOffset));
+        if (other->scrollSpringActive && [self motionsEnabled]) {
+            scrollSpring = other->scrollSpring;
+            scrollSpring.value = scrollOffset;
+            scrollSpring.destination = MAX(0.0, MIN(maxScroll, scrollSpring.destination));
+            scrollSpringActive = YES;
+            [self ensureFrameTimer];
+        }
+    }
     if (other->focus >= 0 && other->focus < otherCount) {
         focus = 0;
         for (int i=0; i<count; ++i)
@@ -524,16 +847,25 @@ static NSRect dockCard(NSDictionary *state, NSSize room, NSSize card, CGFloat to
         LMSpringAdvance(&other->motion[j].pill, now);
     }
     BOOL canAnimate = [self motionsEnabled];
-    BOOL sameTiles = count == otherCount && other->size == size;
-    BOOL samePins = other->pinned == pinned && other->size == size;
+    BOOL sameTiles = count == otherCount && other->pitch == pitch;
+    BOOL samePins = other->pinned == pinned && other->pitch == pitch;
+    NSArray *tiles = [state objectForKey:@"tiles"];
+    NSArray *otherTiles = [other->state objectForKey:@"tiles"];
+    int revealActive = -1, revealNew = -1, revealActivity = -1;
     for (int i = 0; i < count; i++) {
+        NSDictionary *item = [tiles objectAtIndex:i];
         BOOL matched = NO;
+        BOOL wasActive = NO, hadActivity = NO;
         for (int j = 0; j < otherCount; j++) {
             if ([[self keyAt:i] isEqual:[other keyAt:j]]) {
                 motion[i].wash = other->motion[j].wash;
                 motion[i].press = other->motion[j].press;
                 motion[i].lift = other->motion[j].lift;
                 motion[i].pill = other->motion[j].pill;
+                NSDictionary *prev = [otherTiles objectAtIndex:j];
+                wasActive = number(prev, @"active") != 0;
+                NSString *prevBadge = [prev objectForKey:@"activityBadge"];
+                hadActivity = [prevBadge isKindOfClass:[NSString class]] && [prevBadge length] > 0;
                 matched = YES;
                 break;
             }
@@ -543,9 +875,17 @@ static NSRect dockCard(NSDictionary *state, NSSize room, NSSize card, CGFloat to
             motion[i].pill.value = 0.0;
             motion[i].pill.destination = 0.0;
         }
+        if ([self isScrollableIndex:i]) {
+            BOOL isActive = number(item, @"active") != 0;
+            NSString *badge = [item objectForKey:@"activityBadge"];
+            BOOL hasActivity = [badge isKindOfClass:[NSString class]] && [badge length] > 0;
+            if (isActive && !wasActive) revealActive = i;
+            else if (!matched) revealNew = i;
+            else if (hasActivity && !hadActivity) revealActivity = i;
+        }
     }
     // Pinning and unpinning a running app moves the same tiles across the divider.
-    int last = sameTiles ? count : samePins ? pinned : 0;
+    int last = sameTiles ? scrollEnd : samePins ? pinned : 0;
     for (int i=1; i<last; i++) {
         for (int j=1; j<last; j++) {
             if ([[self keyAt:i] isEqual:[other keyAt:j]]) {
@@ -561,17 +901,30 @@ static NSRect dockCard(NSDictionary *state, NSSize room, NSSize card, CGFloat to
         motion[count].velocity = other->motion[count].velocity;
         if (motion[count].x || motion[count].velocity) [self animate];
     }
+    int reveal = revealActive >= 0 ? revealActive : (revealNew >= 0 ? revealNew : revealActivity);
+    if (reveal >= 0) [self revealSlot:reveal animated:canAnimate];
+    else if (focus >= 0) [self revealSlot:focus animated:NO];
     [self syncSlotSprings:!canAnimate];
 }
 - (void)mouseDown:(NSEvent *)event {
     [self hideTip];
-    pressed = [self hit:event];
+    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+    pressedChevron = [self hitChevronAtPoint:p];
+    if (pressedChevron != 0) {
+        pressed = -1;
+        [self setNeedsDisplay:YES];
+        return;
+    }
+    pressed = [self hitAtPoint:p];
     start = [event locationInWindow];
+    dragPoint = start;
+    dragScrollAccum = 0.0;
     [self syncSlotSprings:NO];
 }
 - (void)focusSlot:(int)i {
     if (i >= (int)[images count]) return;
     focus = i;
+    if (i >= 0) [self revealSlot:i animated:YES];
     [(LayerWindow *)[self window] setKeyboardActive:i >= 0];
     [self setNeedsDisplay:YES];
     LMAccessibilityCollectionDidChange(self);
@@ -598,40 +951,44 @@ static NSRect dockCard(NSDictionary *state, NSSize room, NSSize card, CGFloat to
 - (int)pinTarget:(NSPoint)p {
     CGFloat along = [self along:p], across = [self across:p];
     if (across < 0 || across > [self depth] || along < 0) return -1;
-    CGFloat center = [self slotStart:pressed] + pitch * 0.5 + along - [self along:start];
+    CGFloat center = [self slotStart:pressed] + pitch * 0.5 + along - [self along:start] + dragScrollAccum;
     // Pin once the icon reaches the divider. Let go of the gap a little later than it opened.
     if (center > [self pinnedStart:pinned] + pitch * (gapIndex < 0 ? .35 : .5)) return -1;
     CGFloat slot = (center - [self pinnedStart:0]) / pitch - .5;
     if (gapIndex >= 0 && fabs(slot-gapIndex) < .55) return gapIndex;
     return MIN(pinned, MAX(1, (int)round(slot)));
 }
-- (int)target:(NSEvent *)event {
-    NSPoint p = [event locationInWindow];
+- (int)targetAtPoint:(NSPoint)p {
     if ([self isPinning]) return [self pinTarget:p];
     int lastIdx = (int)[images count] - 1;
     if (lastIdx >= 0 && [self isTrashAt:lastIdx] && NSPointInRect(p, [self slot:lastIdx])) return lastIdx;
     CGFloat along = [self along:p], across = [self across:p];
-    if (across < 0 || across > [self depth] ||
-        along < [self slotStart:1]-1 || along > [self slotStart:pinned-1]+pitch+1) return -1;
-    CGFloat slot = pressed + (along-[self along:start])/pitch;
+    CGFloat minAlong = maxScroll > 0.5 ? viewStart - 1.0 : [self slotStart:1] - 1.0;
+    CGFloat maxAlong = maxScroll > 0.5 ? viewEnd + 1.0 : [self slotStart:pinned - 1] + pitch + 1.0;
+    if (across < 0 || across > [self depth] || along < minAlong || along > maxAlong) return -1;
+    CGFloat slot = pressed + (along - [self along:start] + dragScrollAccum) / pitch;
     // A small dead band at the midpoint prevents chatter on touchpads.
     if (gapIndex >= 0 && fabs(slot-gapIndex) < .55) return gapIndex;
     return MIN(pinned-1, MAX(1, (int)round(slot)));
 }
+- (int)target:(NSEvent *)event {
+    return [self targetAtPoint:[event locationInWindow]];
+}
 - (void)moveGap:(int)index {
     gapIndex = index;
     int to = index < 0 ? pressed : index;
-    int count = (int)[images count];
-    for (int i=1; i<count; i++) {
+    for (int i = 1; i < scrollEnd; i++) {
         int shift = (to <= i && i < pressed) - (pressed < i && i < pinned && i <= to);
         motion[i].target = pitch * shift;
     }
-    motion[count].target = pressed >= pinned && index >= 0 ? pitch : 0;
+    motion[[images count]].target = pressed >= pinned && index >= 0 ? pitch : 0;
     [self animate];
 }
 - (void)mouseDragged:(NSEvent *)event {
-    if (pressed < 1 || pressed >= (int)[images count]) return;
+    if (pressedChevron != 0) return;
+    if (pressed < 1 || pressed >= scrollEnd) return;
     NSPoint p = [event locationInWindow];
+    dragPoint = p;
     BOOL movable = pressed < pinned || [self isPinnableAt:pressed];
     if (tileDragging) {
         int last = (int)[images count] - 1;
@@ -662,6 +1019,7 @@ static NSRect dockCard(NSDictionary *state, NSSize room, NSSize card, CGFloat to
     if (!dragging) {
         if (hypot(p.x-start.x, p.y-start.y) < 5) return;
         dragging = YES;
+        scrollSpringActive = NO;
         focus = hover = -1;
         [(LayerWindow *)[self window] setKeyboardActive:YES];
         [self syncSlotSprings:NO];
@@ -669,16 +1027,19 @@ static NSRect dockCard(NSDictionary *state, NSSize room, NSSize card, CGFloat to
     // A pin stays among the pins. An app without one only goes back, toward them.
     CGFloat home = [self slotStart:pressed];
     CGFloat last = pressed < pinned ? [self pinnedStart:pinned-1] - home : 0;
-    motion[pressed].x = MIN(last, MAX([self pinnedStart:1] - home, [self along:p] - [self along:start]));
+    motion[pressed].x = MIN(last, MAX([self pinnedStart:1] - home,
+        [self along:p] - [self along:start] + dragScrollAccum));
     motion[pressed].velocity = 0;
-    int target = [self target:event];
+    int target = [self targetAtPoint:p];
     if (target != gapIndex) [self moveGap:target];
+    if (maxScroll > 0.5) [self ensureFrameTimer];
     [self setNeedsDisplay:YES];
 }
 - (void)finishDrag:(int)target {
     BOOL pinning = [self isPinning];
     BOOL droppedOnTrash = (target >= 0 && [self isTrashAt:target]);
     dragging = NO;
+    dragScrollAccum = 0.0;
     [(LayerWindow *)[self window] setKeyboardActive:NO];
     [self moveGap:droppedOnTrash ? -1 : target];
     if (droppedOnTrash && pressed >= 1 && pressed < pinned) {
@@ -724,6 +1085,14 @@ static NSRect dockCard(NSDictionary *state, NSSize room, NSSize card, CGFloat to
     if (key == 27) [self focusSlot:-1];
     else if (key == NSHomeFunctionKey) [self focusSlot:first];
     else if (key == NSEndFunctionKey) [self focusSlot:(first+n-1)%n];
+    else if (key == NSPageUpFunctionKey || key == NSPageDownFunctionKey) {
+        if (scrollEnd > 1) {
+            int step = MAX(1, (int)floor((viewEnd - viewStart) / (CGFloat)pitch) - 1);
+            int cur = [self isScrollableIndex:focus] ? focus : (key == NSPageUpFunctionKey ? scrollEnd - 1 : 1);
+            int next = MAX(1, MIN(scrollEnd - 1, cur + (key == NSPageUpFunctionKey ? -step : step)));
+            [self focusSlot:next];
+        }
+    }
     else if (key == back || key == forward)
         [self focusSlot:(focus+n+(key == back ? -1 : 1))%n];
     else if (key == inward || (key == NSF10FunctionKey && ([event modifierFlags]&NSShiftKeyMask)))
@@ -740,6 +1109,15 @@ static NSRect dockCard(NSDictionary *state, NSSize room, NSSize card, CGFloat to
     }
 }
 - (void)mouseUp:(NSEvent *)event {
+    if (pressedChevron != 0) {
+        int dir = pressedChevron;
+        pressedChevron = 0;
+        NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+        if ([self hitChevronAtPoint:p] == dir) [self scrollByPage:dir];
+        [self updateHoverAtPoint:p];
+        [self setNeedsDisplay:YES];
+        return;
+    }
     if (tileDragging) {
         NSPoint p = [event locationInWindow];
         tileDragging = NO;
@@ -792,10 +1170,179 @@ static NSRect dockCard(NSDictionary *state, NSSize room, NSSize card, CGFloat to
     [self invoke:i context:NO];
     return YES;
 }
+- (void)drawHairlineAtAlong:(CGFloat)along {
+    CGFloat d = [self depth];
+    CGFloat pad = MAX(12.0, floor((d - iconSize) * 0.5));
+    [[rgba([state objectForKey:@"ink"]) colorWithAlphaComponent:.24] setStroke];
+    if (edge == DockBottom)
+        [NSBezierPath strokeLineFromPoint:NSMakePoint(along, pad) toPoint:NSMakePoint(along, d - pad)];
+    else {
+        CGFloat y = NSHeight([self bounds]) - along;
+        [NSBezierPath strokeLineFromPoint:NSMakePoint(pad, y) toPoint:NSMakePoint(d - pad, y)];
+    }
+}
+- (void)drawTileAtIndex:(int)i dark:(BOOL)dark canAnimate:(BOOL)canAnimate {
+    DockMotion *m = &motion[i];
+    NSRect slot = [self shift:[self slot:i] along:round(m->x) inward:0];
+    if (dropSlot == i || (dropTrashHighlight && [self isTrashAt:i])) {
+        [[rgba([state objectForKey:@"accent"]) colorWithAlphaComponent:0.22] setFill];
+        NSBezierPath *dropPath = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(slot, 1, 1) xRadius:13 yRadius:13];
+        [dropPath fill];
+        [dropPath setLineWidth:2.0];
+        [rgba([state objectForKey:@"accent"]) setStroke];
+        [dropPath stroke];
+    }
+    CGFloat pressVal = MAX(0.0, m->press.value);
+    CGFloat slotRadius = LMInterpolateRadius(12.0, 8.0, MIN(1.25, pressVal));
+    if (dragging && i == pressed) {
+        slot = NSInsetRect([self shift:slot along:0 inward:5], -2, -2);
+        [[NSColor colorWithCalibratedWhite:0 alpha:.23] setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(slot, 5, 5) xRadius:14 yRadius:14] fill];
+    } else if (m->wash.value > 0.002) {
+        [[rgba([state objectForKey:@"ink"]) colorWithAlphaComponent:MIN(0.32, m->wash.value)] setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:slot xRadius:slotRadius yRadius:slotRadius] fill];
+    }
+    if (focus == i) {
+        NSBezierPath *ring = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(slot, 1, 1)
+                                                             xRadius:slotRadius yRadius:slotRadius];
+        [ring setLineWidth:2];
+        [rgba([state objectForKey:@"accent"]) setStroke];
+        [ring stroke];
+    }
+    CGFloat baseInset = (pitch - iconSize) * 0.5 + (i == 0 ? MAX(2.0, round(iconSize * 0.1)) : 0.0);
+    NSRect iconRect = NSInsetRect(slot, baseInset, baseInset);
+    CGFloat lift = 0.0;
+    if (!dragging && canAnimate) {
+        CGFloat scale = 1.0 - LMSpringCompression * m->press.value;
+        CGFloat iconW = NSWidth(iconRect) * scale;
+        CGFloat iconH = NSHeight(iconRect) * scale;
+        lift = 2.0 * MAX(0.0, m->lift.value) * (1.0 - MIN(1.0, pressVal));
+        iconRect = [self shift:NSMakeRect(NSMidX(slot) - iconW * 0.5, NSMidY(slot) - iconH * 0.5, iconW, iconH)
+                         along:0 inward:lift];
+    }
+    [[images objectAtIndex:i] drawInRect:iconRect fromRect:NSZeroRect
+                               operation:NSCompositeSourceOver fraction:1];
+    NSDictionary *item = [[state objectForKey:@"tiles"] objectAtIndex:i];
+    int count = number(item, @"count");
+    CGFloat pillW = MAX(0.0, m->pill.value);
+    if (pillW >= 0.75) {
+        BOOL active = count > 0 && number(item, @"active");
+        CGFloat drawW = MAX((CGFloat)LMSizeDockLineHeight, pillW);
+        CGFloat pillR = LMSizeDockLineHeight * 0.5;
+        // Keep the running mark flush along the display-facing edge even when icons scale down.
+        NSRect pillRect = edge == DockBottom
+            ? NSMakeRect(NSMidX(slot) - drawW * 0.5, LMSizeDockInset + 2.0, drawW, LMSizeDockLineHeight)
+            : NSMakeRect(edge == DockLeft ? LMSizeDockInset + 2.0 : [self depth] - LMSizeDockInset - 2.0 - LMSizeDockLineHeight,
+                         NSMidY(slot) - drawW * 0.5, LMSizeDockLineHeight, drawW);
+        NSColor *pillColor = rgba([state objectForKey:active ? @"accent" : @"ink"]);
+        if (!count)
+            pillColor = [pillColor colorWithAlphaComponent:MIN(1.0, pillW / (CGFloat)LMSizeDockOpenWidth)];
+        [pillColor setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:pillRect xRadius:pillR yRadius:pillR] fill];
+    }
+    if (count > 1) {
+        NSString *label = count > 99 ? @"99+" : [NSString stringWithFormat:@"%d", count];
+        NSDictionary *font = shellFont(count > 99 ? 10 : 11, YES,
+            dark ? LMRawColor(0x0b101d) : [NSColor whiteColor]);
+        CGFloat textW = ceil([label sizeWithAttributes:font].width);
+        CGFloat badgeH = 18.0;
+        CGFloat badgeW = MAX(badgeH, textW + 10.0);
+        // The number keeps clear of the mark at the right edge.
+        NSRect badge = [self shift:NSMakeRect(edge == DockRight ? NSMinX(slot) + 3.0 : NSMaxX(slot) - badgeW - 3.0,
+                                              NSMaxY(slot) - badgeH - 2.0, badgeW, badgeH)
+                             along:0 inward:round(lift * 0.5)];
+        NSBezierPath *halo = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(badge, -1.25, -1.25)
+                                                             xRadius:(badgeH + 2.5) * 0.5
+                                                             yRadius:(badgeH + 2.5) * 0.5];
+        [[rgba([state objectForKey:@"fill"]) colorWithAlphaComponent:0.94] setFill];
+        [halo fill];
+        NSBezierPath *pillBadge = [NSBezierPath bezierPathWithRoundedRect:badge
+                                                                  xRadius:badgeH * 0.5
+                                                                  yRadius:badgeH * 0.5];
+        [rgba([state objectForKey:@"ink"]) setFill];
+        [pillBadge fill];
+        NSRect labelBox = badge;
+        labelBox.origin.x += floor((badgeW - [label sizeWithAttributes:font].width) * 0.5);
+        shellText(label, labelBox, font);
+    }
+    NSArray *cardBgValues = [state objectForKey:@"cardBg"] ?: [state objectForKey:@"fill"];
+    drawDockActivityBadge(iconRect, item, rgba(cardBgValues),
+        rgba([state objectForKey:@"ink"]), rgba([state objectForKey:@"accent"]));
+}
+- (void)drawFadeEdge:(int)dir {
+    CGFloat fl = [self fadeLength];
+    if (fl < 2.0) return;
+    NSColor *base = rgba([state objectForKey:@"fill"]);
+    int totalPx = (int)ceil(fl);
+    CGFloat a0 = floor(dir < 0 ? viewStart : (viewEnd - (CGFloat)totalPx));
+    CGFloat d = [self depth];
+    // Non-overlapping 1-point slices: solid in the outer third so icons vanish cleanly
+    // before the chevron, then smoothstep fade over the inner two-thirds.
+    for (int px = 0; px < totalPx; px++) {
+        CGFloat t = ((CGFloat)px + 0.5) / (CGFloat)totalPx;
+        CGFloat u = dir < 0 ? (1.0 - t) : t;
+        CGFloat ramp = MIN(1.0, u / 0.68);
+        CGFloat alpha = ramp * ramp * (3.0 - 2.0 * ramp);
+        if (alpha <= 0.004) continue;
+        CGFloat p0 = a0 + (CGFloat)px;
+        [[base colorWithAlphaComponent:alpha] setFill];
+        NSRect slice = edge == DockBottom
+            ? NSMakeRect(p0, 2.0, 1.0, d - 4.0)
+            : NSMakeRect(edge == DockRight ? 1.0 : 0.0, NSHeight([self bounds]) - p0 - 1.0, d - 1.0, 1.0);
+        NSRectFillUsingOperation(slice, NSCompositeSourceAtop);
+    }
+}
+- (void)drawChevron:(int)dir dark:(BOOL)dark {
+    NSRect hitRect = [self chevronRectForDirection:dir];
+    if (NSIsEmptyRect(hitRect)) return;
+    BOOL isHover = (hoverChevron == dir);
+    BOOL isPressed = (pressedChevron == dir);
+    NSColor *ink = rgba([state objectForKey:@"ink"]);
+    NSRect pill = edge == DockBottom
+        ? NSMakeRect(floor(NSMidX(hitRect) - 10.0), floor(NSMidY(hitRect) - 14.0), 20.0, 28.0)
+        : NSMakeRect(floor(NSMidX(hitRect) - 14.0), floor(NSMidY(hitRect) - 10.0), 28.0, 20.0);
+    CGFloat fillAlpha = isPressed ? 0.22 : (isHover ? 0.14 : (dark ? 0.08 : 0.06));
+    [[ink colorWithAlphaComponent:fillAlpha] setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:pill xRadius:8.0 yRadius:8.0] fill];
+
+    CGFloat cx = NSMidX(pill), cy = NSMidY(pill);
+    NSBezierPath *glyph = [NSBezierPath bezierPath];
+    if (edge == DockBottom) {
+        CGFloat apex = dir < 0 ? -2.2 : 2.2;
+        [glyph moveToPoint:NSMakePoint(cx - apex, cy + 4.0)];
+        [glyph lineToPoint:NSMakePoint(cx + apex, cy)];
+        [glyph lineToPoint:NSMakePoint(cx - apex, cy - 4.0)];
+    } else {
+        // Unflipped: y grows upward, so back (up) points +y and forward (down) points -y.
+        CGFloat apex = dir < 0 ? 2.2 : -2.2;
+        [glyph moveToPoint:NSMakePoint(cx - 4.0, cy - apex)];
+        [glyph lineToPoint:NSMakePoint(cx, cy + apex)];
+        [glyph lineToPoint:NSMakePoint(cx + 4.0, cy - apex)];
+    }
+    [glyph setLineWidth:1.75];
+    [glyph setLineCapStyle:NSRoundLineCapStyle];
+    [glyph setLineJoinStyle:NSRoundLineJoinStyle];
+    [[ink colorWithAlphaComponent:isHover || isPressed ? 0.96 : 0.62] setStroke];
+    [glyph stroke];
+
+    int offStatus = [self offscreenStatusForDirection:dir];
+    if (offStatus > 0) {
+        CGFloat dotR = offStatus == 2 ? 2.5 : 2.0;
+        CGFloat dx = edge == DockBottom ? cx
+            : (edge == DockLeft ? LMSizeDockInset + 3.0 : [self depth] - LMSizeDockInset - 3.0);
+        CGFloat dy = edge == DockBottom ? LMSizeDockInset + 3.0 : cy;
+        NSColor *dotColor = offStatus == 2
+            ? rgba([state objectForKey:@"accent"])
+            : [ink colorWithAlphaComponent:0.65];
+        [dotColor setFill];
+        [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(dx - dotR, dy - dotR, dotR * 2.0, dotR * 2.0)] fill];
+    }
+}
 - (void)drawRect:(NSRect)rect {
     NSRectFillUsingOperation(rect, NSCompositeClear);
     BOOL dark = number(state, @"dark") != 0;
     BOOL canAnimate = [self motionsEnabled];
+    int count = (int)[images count];
     [rgba([state objectForKey:@"fill"]) setFill];
     if (edge == DockBottom) {
         NSRect plateRect = NSInsetRect([self bounds], .5, .5);
@@ -817,119 +1364,64 @@ static NSRect dockCard(NSDictionary *state, NSSize room, NSSize card, CGFloat to
         NSRectFillUsingOperation(NSMakeRect(edge == DockLeft ? NSWidth([self bounds]) - 1 : 0, 0,
                                             1, NSHeight([self bounds])), NSCompositeSourceOver);
     }
+
+    // Fixed anchor hairlines when the middle strip scrolls.
+    if (overflows) {
+        if (edge == DockBottom) [self drawHairlineAtAlong:viewStart - 4.5];
+        [self drawHairlineAtAlong:viewEnd + 4.5];
+    }
+
+    // Fixed anchors: All Apps, System Settings, Trash.
+    if (count > 0) [self drawTileAtIndex:0 dark:dark canAnimate:canAnimate];
+    for (int i = scrollEnd; i < count; i++)
+        [self drawTileAtIndex:i dark:dark canAnimate:canAnimate];
+
+    // Middle scrollable strip, clipped strictly to the viewport when scrolling.
+    [NSGraphicsContext saveGraphicsState];
+    if (maxScroll > 0.5) [NSBezierPath clipRect:[self viewportRect]];
     if (separated) {
-        CGFloat along = [self slotStart:pinned]-6.5 + round(motion[[images count]].x);
-        [[rgba([state objectForKey:@"ink"]) colorWithAlphaComponent:.24] setStroke];
-        if (edge == DockBottom)
-            [NSBezierPath strokeLineFromPoint:NSMakePoint(along,16) toPoint:NSMakePoint(along,size+8)];
-        else {
-            CGFloat y = NSHeight([self bounds]) - along;
-            [NSBezierPath strokeLineFromPoint:NSMakePoint(16,y) toPoint:NSMakePoint(size+8,y)];
-        }
+        CGFloat along = [self slotStart:pinned] - 6.5 + round(motion[count].x);
+        [self drawHairlineAtAlong:along];
     }
     if (dragging && gapIndex >= 0) {
         [[rgba([state objectForKey:@"ink"]) colorWithAlphaComponent:.12] setFill];
         NSRect gap = [self isPinning] ? [self slotFrom:[self pinnedStart:gapIndex]] : [self slot:gapIndex];
         [[NSBezierPath bezierPathWithRoundedRect:gap xRadius:13 yRadius:13] fill];
     }
+    for (int i = 1; i < scrollEnd; i++) {
+        if (dragging && i == pressed) continue;
+        if (maxScroll > 0.5) {
+            CGFloat s0 = [self slotStart:i] + round(motion[i].x);
+            if (s0 + pitch < viewStart - 2.0 || s0 > viewEnd + 2.0) continue;
+        }
+        [self drawTileAtIndex:i dark:dark canAnimate:canAnimate];
+    }
+    [NSGraphicsContext restoreGraphicsState];
+
+    if (maxScroll > 0.5) {
+        if ([self canScrollBack]) {
+            [self drawFadeEdge:-1];
+            [self drawChevron:-1 dark:dark];
+        }
+        if ([self canScrollForward]) {
+            [self drawFadeEdge:1];
+            [self drawChevron:1 dark:dark];
+        }
+    }
+
+    // Actively dragged tile glides above the viewport clip so it can reach Trash.
+    if (dragging && pressed >= 1 && pressed < scrollEnd)
+        [self drawTileAtIndex:pressed dark:dark canAnimate:canAnimate];
+
     if (dropPinZone || dropPinHighlight) {
-        int lastIdx = MAX(0, (int)[images count] - 1);
+        int lastIdx = MAX(0, count - 1);
         NSRect before = [self slot:lastIdx];
-        NSRect pinHint = edge == DockBottom ? NSMakeRect(NSMinX(before) - 5.0, LMSizeDockInset + 4, 3.0, size + 8)
-                                            : NSMakeRect(LMSizeDockInset + 4, NSMaxY(before) + 2.0, size + 8, 3.0);
+        CGFloat d = [self depth];
+        NSRect pinHint = edge == DockBottom
+            ? NSMakeRect(NSMinX(before) - 5.0, LMSizeDockInset + 4.0, 3.0, d - 2.0 * (LMSizeDockInset + 4.0))
+            : NSMakeRect(LMSizeDockInset + 4.0, NSMaxY(before) + 2.0, d - 2.0 * (LMSizeDockInset + 4.0), 3.0);
         [rgba([state objectForKey:@"accent"]) setFill];
         [[NSBezierPath bezierPathWithRoundedRect:pinHint xRadius:1.5 yRadius:1.5] fill];
-    }
-    for (int k=0; k<(int)[images count]+dragging; k++) {
-        if (dragging && k == pressed) continue;
-        int i = k == [images count] ? pressed : k;
-        DockMotion *m = &motion[i];
-        NSRect slot = [self shift:[self slot:i] along:round(m->x) inward:0];
-        if (dropSlot == i || (dropTrashHighlight && [self isTrashAt:i])) {
-            [[rgba([state objectForKey:@"accent"]) colorWithAlphaComponent:0.22] setFill];
-            NSBezierPath *dropPath = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(slot, 1, 1) xRadius:13 yRadius:13];
-            [dropPath fill];
-            [dropPath setLineWidth:2.0];
-            [rgba([state objectForKey:@"accent"]) setStroke];
-            [dropPath stroke];
-        }
-        CGFloat pressVal = MAX(0.0, m->press.value);
-        CGFloat slotRadius = LMInterpolateRadius(12.0, 8.0, MIN(1.25, pressVal));
-        if (dragging && i == pressed) {
-            slot = NSInsetRect([self shift:slot along:0 inward:5],-2,-2);
-            [[NSColor colorWithCalibratedWhite:0 alpha:.23] setFill];
-            [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(slot,5,5) xRadius:14 yRadius:14] fill];
-        } else if (m->wash.value > 0.002) {
-            [[rgba([state objectForKey:@"ink"]) colorWithAlphaComponent:MIN(0.32, m->wash.value)] setFill];
-            [[NSBezierPath bezierPathWithRoundedRect:slot xRadius:slotRadius yRadius:slotRadius] fill];
-        }
-        if (focus == i) {
-            NSBezierPath *ring = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(slot,1,1)
-                                                                 xRadius:slotRadius yRadius:slotRadius];
-            [ring setLineWidth:2];
-            [rgba([state objectForKey:@"accent"]) setStroke];
-            [ring stroke];
-        }
-        NSString *key = [self keyAt:i];
-        CGFloat baseInset = (i == 0 || [key isEqual:@":more"]) ? 12 : 8;
-        NSRect iconRect = NSInsetRect(slot, baseInset, baseInset);
-        CGFloat lift = 0.0;
-        if (!dragging && canAnimate) {
-            CGFloat scale = 1.0 - LMSpringCompression * m->press.value;
-            CGFloat iconW = NSWidth(iconRect) * scale;
-            CGFloat iconH = NSHeight(iconRect) * scale;
-            lift = 2.0 * MAX(0.0, m->lift.value) * (1.0 - MIN(1.0, pressVal));
-            iconRect = [self shift:NSMakeRect(NSMidX(slot) - iconW * 0.5, NSMidY(slot) - iconH * 0.5, iconW, iconH)
-                             along:0 inward:lift];
-        }
-        [[images objectAtIndex:i] drawInRect:iconRect fromRect:NSZeroRect
-                                   operation:NSCompositeSourceOver fraction:1];
-        NSDictionary *item = [[state objectForKey:@"tiles"] objectAtIndex:i];
-        int count = number(item, @"count");
-        CGFloat pillW = MAX(0.0, m->pill.value);
-        if (pillW >= 0.75) {
-            BOOL active = count > 0 && number(item, @"active");
-            CGFloat drawW = MAX((CGFloat)LMSizeDockLineHeight, pillW);
-            CGFloat pillR = LMSizeDockLineHeight * 0.5;
-            // The mark is on the side of the icon that faces the edge of the display.
-            NSRect pillRect = edge == DockBottom
-                ? NSMakeRect(NSMidX(slot) - drawW * 0.5, NSMinY(slot) + 2.0, drawW, LMSizeDockLineHeight)
-                : NSMakeRect(edge == DockLeft ? NSMinX(slot) + 2.0 : NSMaxX(slot) - 2.0 - LMSizeDockLineHeight,
-                             NSMidY(slot) - drawW * 0.5, LMSizeDockLineHeight, drawW);
-            NSColor *pillColor = rgba([state objectForKey:active ? @"accent" : @"ink"]);
-            if (!count)
-                pillColor = [pillColor colorWithAlphaComponent:MIN(1.0, pillW / (CGFloat)LMSizeDockOpenWidth)];
-            [pillColor setFill];
-            [[NSBezierPath bezierPathWithRoundedRect:pillRect xRadius:pillR yRadius:pillR] fill];
-        }
-        if (count > 1) {
-            NSString *label = count > 99 ? @"99+" : [NSString stringWithFormat:@"%d", count];
-            NSDictionary *font = shellFont(count > 99 ? 10 : 11, YES,
-                dark ? LMRawColor(0x0b101d) : [NSColor whiteColor]);
-            CGFloat textW = ceil([label sizeWithAttributes:font].width);
-            CGFloat badgeH = 18.0;
-            CGFloat badgeW = MAX(badgeH, textW + 10.0);
-            // The number keeps clear of the mark at the right edge.
-            NSRect badge = [self shift:NSMakeRect(edge == DockRight ? NSMinX(slot) + 3.0 : NSMaxX(slot) - badgeW - 3.0,
-                                                  NSMaxY(slot) - badgeH - 2.0, badgeW, badgeH)
-                                 along:0 inward:round(lift * 0.5)];
-            NSBezierPath *halo = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(badge, -1.25, -1.25)
-                                                                 xRadius:(badgeH + 2.5) * 0.5
-                                                                 yRadius:(badgeH + 2.5) * 0.5];
-            [[rgba([state objectForKey:@"fill"]) colorWithAlphaComponent:0.94] setFill];
-            [halo fill];
-            NSBezierPath *pillBadge = [NSBezierPath bezierPathWithRoundedRect:badge
-                                                                      xRadius:badgeH * 0.5
-                                                                      yRadius:badgeH * 0.5];
-            [rgba([state objectForKey:@"ink"]) setFill];
-            [pillBadge fill];
-            NSRect labelBox = badge;
-            labelBox.origin.x += floor((badgeW - [label sizeWithAttributes:font].width) * 0.5);
-            shellText(label, labelBox, font);
-        }
-        NSArray *cardBgValues = [state objectForKey:@"cardBg"] ?: [state objectForKey:@"fill"];
-        drawDockActivityBadge(iconRect, item, rgba(cardBgValues),
-            rgba([state objectForKey:@"ink"]), rgba([state objectForKey:@"accent"]));
     }
 }
 - (void)dealloc {
