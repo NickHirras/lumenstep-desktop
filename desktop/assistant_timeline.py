@@ -85,8 +85,9 @@ _SPELLED = {name.replace('_', ''): name for name in (*_VOCABULARY, *(
     'app command tool inspect skill tool_search lsp kill_shell bash_output task_output task_stop ask_user_question '
     'enter_worktree exit_worktree send_message').split())}
 # How agents write the name of a tool that belongs to the desktop.
-_APP_NAME = re.compile(r'^(?:mcp__lumenstep__|lumenstep(?:__|[-./:])|lumen-mcp · )(\w+)$')
+_APP_NAME = re.compile(r'^(?:mcp__?lumenstep__?|lumenstep(?:__|[-./:])|lumen-mcp · )(\w+)$')
 _APP_TITLE = re.compile(r'^(\w+) \(lumenstep MCP Server\)$', re.I)
+_MCP_TOOL_TITLE = re.compile(r'^MCP Tool (\w+)$')
 
 _PATH_KEYS = ('file_path', 'path', 'notebook_path', 'filePath', 'absolute_path', 'target_file', 'filename', 'file',
               'dir_path', 'directory', 'target_directory')
@@ -104,7 +105,12 @@ _MAIN_KEYS = (*_PATH_KEYS, *_PATTERN_KEYS, 'title', 'name', 'subject', 'word', '
 def app_tool(name: str) -> str:
     """The desktop tool that a name stands for, or an empty string."""
     match = _APP_NAME.match(name or '') or _APP_TITLE.match(name or '')
-    return match[1] if match else ''
+    if match:
+        return match[1]
+    mcp_match = _MCP_TOOL_TITLE.match(name or '')
+    if mcp_match and is_our_tool(mcp_match[1]):
+        return mcp_match[1]
+    return ''
 
 
 def kind_of(name: str) -> str:

@@ -189,6 +189,13 @@ class AssistantDriversUnitTests(unittest.TestCase):
             '}\n',
             encoding='utf-8',
         )
+        # Without an explicit model in settings.json, Copilot defaults to Auto (Copilot's own default).
+        assistant_drivers._COPILOT_MODELS_CACHE.clear()
+        st_cp_auto = probe_provider_status(cp_spec, home=self.home, env=env)
+        self.assertEqual(st_cp_auto['authState'], 'signed_in')
+        self.assertEqual(st_cp_auto['defaultModel'], 'auto')
+        self.assertEqual(st_cp_auto['defaultEffort'], '')
+
         (cp_dir / 'settings.json').write_text(
             '// User preferences\n{\n  "model": "gpt-6.3-astra",\n  "effortLevel": "high",\n}\n',
             encoding='utf-8',
@@ -283,13 +290,18 @@ class AssistantDriversUnitTests(unittest.TestCase):
         g_full = build_grok_command('/bin/grok', req_full, '/run/prompt')
         self.assertIn('--always-approve', g_full)
 
-        # Grok will not start with folders for a conversation it already has.
-        self.assertIn('--add-dir', g_full)
+        # Grok works only in its cwd and rejects --add-dir on the daemon route.
+        self.assertNotIn('--add-dir', g_full)
+        g_multi = build_grok_command('/bin/grok', TurnRequest(
+            prompt='Read', cwd=str(self.home), attached_folders=[str(self.home), '/tmp']), '/run/prompt')
+        self.assertNotIn('--add-dir', g_multi)
         resumed = build_grok_command('/bin/grok', TurnRequest(
             prompt='And now?', cwd=str(self.home), attached_folders=[str(self.home)],
             remote_session_id='g-1'), '/run/prompt')
         self.assertIn('g-1', resumed)
         self.assertNotIn('--add-dir', resumed)
+        self.assertEqual(assistant_drivers._pretty_generic_model_label('grok-4.7'), 'Grok 4.7')
+        self.assertEqual(assistant_drivers._pretty_generic_model_label('grok-4.7-build-fast'), 'Grok 4.7 Build Fast')
 
     def test_claude_stream_and_acp_jsonrpc_runners(self):
         fake_claude = self._make_fake_cli(
@@ -669,12 +681,12 @@ sys.stderr.write("detail\\n" * 40000 + "\\x1b[31mToo many requests. Try again at
 sys.stderr.flush()
 sys.exit(3)
 ''')
-        for name in ('claude', 'acp', 'codex'):
+        for name in ('claude', 'acp', 'codex', 'grok'):
             with self.subTest(name=name):
                 words = str(self._turn(noisy[name])['error'])
-                self.assertRegex(words, r'^(Claude Code|Example|Codex) stopped before it finished\.')
+                self.assertRegex(words, r'^(Claude Code|Example|Codex|Grok) stopped before it finished\.')
                 self.assertTrue(words.endswith('It said: “Too many requests. Try again at 5 pm.”'), words)
-        self.assertNotRegex(str(self._turn(noisy['grok'])['error']), 'ACP|CLI|code 3|Errno')
+                self.assertNotRegex(words, 'ACP|CLI|code 3|Errno')
         rubbish = self._runners('import sys\nsys.stdout.buffer.write(bytes(range(256)) * 40 + b"\\n[1]\\nnull\\n")\n')
         for name in ('claude', 'acp', 'codex'):
             with self.subTest(name=name, rubbish=True):

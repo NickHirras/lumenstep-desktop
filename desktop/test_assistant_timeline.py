@@ -1887,7 +1887,9 @@ class Refused(Case):
         labels = {
             'tok_9f31c7d2.txt': ('read', 'Read'), 'tok_9f31c7d2': ('other', 'Tool'), 'KEY=tok_9f31c7d2 make': ('execute', 'Command'),
             f'{SECRET} (lumenstep MCP Server)': ('', 'App'), 'server · tok_9f31c7d2': ('fetch', 'Fetch'),
-            'Read file': ('read', 'Read file'), 'calendar_list_events (lumenstep MCP Server)': ('other', 'lumen-mcp · calendar_list_events')}
+            'Read file': ('read', 'Read file'), 'calendar_list_events (lumenstep MCP Server)': ('other', 'lumen-mcp · calendar_list_events'),
+            'MCP Tool windows_list': ('execute', 'lumen-mcp · windows_list'),
+            'MCP Tool unknown_ext_tool': ('execute', 'Command')}
         events = [{'jsonrpc': '2.0', 'method': 'session/update', 'params': {'sessionId': 'one', 'update': {
             'sessionUpdate': 'tool_call', 'toolCallId': str(n), 'title': title, 'kind': kind, 'status': 'completed'}}}
             for n, (title, (kind, _)) in enumerate(labels.items())]

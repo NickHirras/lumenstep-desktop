@@ -286,7 +286,8 @@ def _pretty_generic_model_label(model_id: str) -> str:
         parts = s.split('-')
         return 'GPT-' + '-'.join(p.capitalize() if not p[0].isdigit() else p for p in parts[1:])
     if low.startswith('grok-'):
-        return 'Grok ' + s[5:]
+        parts = s.split('-')
+        return 'Grok ' + ' '.join(p.capitalize() if p and not p[0].isdigit() else p for p in parts[1:])
     if low.startswith('gemini-'):
         parts = s.split('-')
         return ' '.join(p.capitalize() for p in parts)
@@ -787,7 +788,7 @@ def discover_provider_models(
             raw_ids.append(cfg_model)
 
         def_id = cfg_model if cfg_model in raw_ids else (
-            'claude-sonnet-5.5' if 'claude-sonnet-5.5' in raw_ids else raw_ids[0]
+            'auto' if 'auto' in raw_ids else raw_ids[0]
         )
         by_fam_cp: dict[int, list[str]] = {}
         fam_names_cp: dict[int, str] = {}
@@ -1589,11 +1590,7 @@ def build_grok_command(binary: str, req: TurnRequest, prompt_file: Path | str) -
     if req.effort:
         cmd.extend(['--reasoning-effort', req.effort])
     if req.remote_session_id:
-        # Grok refuses to start when it is given folders for a conversation it already has.
         cmd.extend(['-r', req.remote_session_id])
-    else:
-        for folder in req.attached_folders:
-            cmd.extend(['--add-dir', str(folder)])
     if req.full_access:
         cmd.append('--always-approve')
     else:
@@ -2709,8 +2706,7 @@ def run_grok_turn(
     agent = None
     try:
         cmd = build_grok_command(binary, req, prompt_file)
-        # Its errors can repeat the prompt.
-        agent = _Agent('Grok', cmd, req, handle, env=_child_env(req), stdin=subprocess.DEVNULL, quiet=True)
+        agent = _Agent('Grok', cmd, req, handle, env=_child_env(req), stdin=subprocess.DEVNULL)
         proc = agent.proc
         reader = _GrokReader(cb)
         reply = reader.reply
@@ -2734,6 +2730,8 @@ def run_grok_turn(
             sid = ev.get('session_id') or ev.get('sessionId')
             if isinstance(sid, str) and sid and callable(cb.on_remote_session):
                 cb.on_remote_session(sid)
+            if ev.get('type') == 'result' and not req.remote_session_id:
+                _report_usage(cb, ev.get('usage'))
             reader.read(ev)
         reader.end()
         if handle._cancel_event.is_set():
