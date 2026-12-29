@@ -28,7 +28,7 @@ lumen-vm finish-install "$id" --yes --if-revision "$revision"
 
 ## Clone the installed system
 
-Review [which files carry over and how the guest account works](README.md#clone-this-computer) before confirming. Run as the signed-in user. The fixed system helper requests administrator authorization through polkit. No source path is accepted.
+Review [which files carry over and how the guest account works](README.md#clone-this-computer) before confirming. Run as the signed-in user. The fixed system helper requests administrator authorization through polkit, or uses sudo when the account needs no password for it. No source path is accepted.
 
 ```sh
 lumen-vm --json clone --name "Upgrade trial" --yes
@@ -36,7 +36,7 @@ lumen-vm --json clone --name "My projects" --personal --yes
 lumen-vm --json clone --name "One session" --personal --temporary --yes
 ```
 
-Use `--personal` only after reviewing what the [personal copy](README.md#what-comes-with-you) may expose. It includes the requester’s files and app settings, potentially including saved sign-ins. The helper identifies the caller through pkexec. Neither a user name nor a home path is accepted. Omit the flag for a fresh guest account.
+Use `--personal` only after reviewing what the [personal copy](README.md#what-comes-with-you) may expose. It includes the requester’s files and app settings, potentially including saved sign-ins. The helper identifies the caller through pkexec or sudo. Neither a user name nor a home path is accepted. Omit the flag for a fresh guest account.
 
 Each returns a shut-down offline sandbox with `clone: true` and a new ID. Use `start ID` to boot it. `--progress` reports virtual disk offsets on stderr during transfer. The `personal` field records the choice at creation. Clones persist across shutdowns by default. A temporary clone reports `temporary: true`, disables guest commands and storage changes, and permanently discards the disk when the worker exits. A failed start also discards it. If the caller never starts it, library access after one hour reclaims it. Refreshing the library recovers interrupted cleanup.
 

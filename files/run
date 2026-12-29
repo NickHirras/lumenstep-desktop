@@ -18,7 +18,7 @@ if [[ ! -f build/Lumen.theme/Lumen ]]; then ./lumen build; fi
 mkdir -p build/files
 python3 pikopixel/afterglow.py build/files/Afterglow.png
 binary=build/files/LumenFiles.app/LumenFiles
-for source in files/FilesDemo.m files/*.h files/*.inc files/compile kit/*.h kit/*.inc; do
+for source in files/FilesDemo.m files/open-drive.c files/*.h files/*.inc files/compile kit/*.h kit/*.inc; do
     if [[ ! -f "$binary" || $source -nt "$binary" ]]; then
         podman run --rm --network=none -v "$PWD/files:/work/files:ro" -v "$PWD/kit:/work/kit:ro" \
             -v "$PWD/build/files:/work/build/files" "$image" bash files/compile
@@ -51,6 +51,7 @@ if [[ $mode == test ]]; then
         HOME=/tmp xvfb-run -a /tmp/preview-test /tmp/photos/*.jpg
         gcc $(gnustep-config --objc-flags) -MF /dev/null -Wno-unused-function -std=gnu11 -Ifiles -Ikit \
             -o /tmp/disk-test files/disk-test.m $(gnustep-config --gui-libs) $(pkg-config --cflags --libs gio-2.0 libarchive)
+        gcc -O2 -Wall -Wextra -Werror -o /tmp/open-drive files/open-drive.c
         bash files/disk-test /tmp/disk-test
         gcc $(gnustep-config --objc-flags) -MF /dev/null -Wno-unused-function -std=gnu11 -Ifiles -Ikit \
             -o /tmp/associations-test files/associations-test.m $(gnustep-config --gui-libs) $(pkg-config --cflags --libs gio-2.0 libarchive)

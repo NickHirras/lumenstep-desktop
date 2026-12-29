@@ -372,6 +372,8 @@ def catalog(arch=None):
 
 
 CLONE_SIZE = 32 * GiB
+# Asks for a password only when this account needs one to be root.
+AS_ROOT = "/usr/lib/lumenstep/as-root"
 CLONE_HELPER = "/usr/lib/lumenstep/clone/prepare"
 
 
@@ -435,7 +437,7 @@ def receive_clone(stream, destination, progress):
 def prepare_clone(destination, progress, personal=False):
     prefs = json.dumps(desktop_preferences()).encode() + b"\n"
     with tempfile.TemporaryFile() as errors:
-        command = ["/usr/bin/pkexec", "--disable-internal-agent", CLONE_HELPER]
+        command = [AS_ROOT, CLONE_HELPER]
         if personal:
             command.append("--personal")
         helper = subprocess.Popen(command,

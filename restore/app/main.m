@@ -465,9 +465,9 @@ static NSString *LRFormat(NSString *key, ...) {
     if (restoring || !chosen) return;
     NSString *number = [NSString stringWithFormat:@"%ld", (long)chosen->number];
     NSArray *command = [[self helper:@"apply"] arrayByAddingObject:number];
-    // The helper needs to run as an administrator. The session asks for the password.
+    // The helper needs to run as root. as-root has the session ask for a password when one is needed.
     approving = geteuid() != 0 && !LREnvironment("LUMEN_RESTORE_HELPER");
-    if (approving) command = [[NSArray arrayWithObject:@"/usr/bin/pkexec"] arrayByAddingObjectsFromArray:command];
+    if (approving) command = [[NSArray arrayWithObject:@"/usr/lib/lumenstep/as-root"] arrayByAddingObjectsFromArray:command];
     [applyProblem release]; applyProblem = nil;
     [changed release]; changed = nil;
     restored = declined = NO;

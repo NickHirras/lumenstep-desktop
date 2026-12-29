@@ -1840,7 +1840,7 @@ static NSArray *ImageTypes(void) {
     NSString *name = @"LumenStep Clone";
     LMFormSheet *sheet = [LMFormSheet presentFormIn:window header:[self inset]
         title:@"Clone This Computer"
-        explanation:@"Copy system apps and your Dock preferences into an offline sandbox. It signs in by itself with administrator access. You will be asked for a password."
+        explanation:@"Copy system apps and your Dock preferences into an offline sandbox. It signs in by itself with administrator access. You may be asked for a password."
         confirm:@"Clone and Start" target:self action:@selector(confirmClone:)];
     [sheet setValidator:self];
     [sheet addField:@"name" label:@"Name" required:YES value:name help:@"It has room for 32 GB, or more if your files need it."

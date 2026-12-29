@@ -12,7 +12,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import testenv
 testenv.isolate()
 
-import computer_name
+import as_root
 import system_info
 
 
@@ -272,30 +272,24 @@ class SystemInfoTest(unittest.TestCase):
             self.assertNotIn(' · LumenStep', info_no_distrib['heroOs'])
             self.assertTrue(info_no_distrib['heroOs'].startswith('LumenStep'))
 
-    def reveal(self, *replies):
-        """Reveal the serial number with sudo's replies made up, and polkit's way standing by."""
+    def reveal(self, answer):
+        """Reveal the serial number with root's answer made up, and polkit's way standing by."""
         gio = MagicMock()
         gio.Gio.bus_get_sync.return_value.call_sync.return_value.unpack.return_value = ('FROM-POLKIT',)
-        with patch.object(computer_name.subprocess, 'run', side_effect=replies) as run, \
+        with patch.object(as_root, 'call', side_effect=[answer]), \
                 patch.dict(sys.modules, {'gi': MagicMock(repository=gio), 'gi.repository': gio}):
             try:
                 serial = system_info.reveal_hardware_serial()
-            except ValueError:
+            except (ValueError, subprocess.SubprocessError):
                 serial = None
-        for call in run.call_args_list:
-            self.assertEqual(call.args[0][:3], ['/usr/bin/sudo', '-k', '-n'])
         return serial, gio.Gio.bus_get_sync.called
 
-    def test_serial_asks_polkit_only_when_sudo_needs_a_password(self):
-        def said(text):
-            return subprocess.CompletedProcess([], 0, stdout=text)
-        refused = subprocess.CalledProcessError(1, 'sudo')
-        self.assertEqual(self.reveal(said(''), said('{"type":"s","data":["FRAN1234"]}')), ('FRAN1234', False))
+    def test_serial_asks_polkit_only_when_a_password_is_needed(self):
+        self.assertEqual(self.reveal(['FRAN1234']), ('FRAN1234', False))
+        self.assertEqual(self.reveal(None), ('FROM-POLKIT', True))
         # Firmware without a serial number is an answer: a password would not change it.
-        self.assertEqual(self.reveal(said(''), said('{"type":"s","data":["Default string"]}')), (None, False))
-        for replies in ((refused,), (said(''), refused), (FileNotFoundError(),), (said(''), said('nonsense')),
-                        (subprocess.TimeoutExpired('sudo', 15),)):
-            self.assertEqual(self.reveal(*replies), ('FROM-POLKIT', True))
+        self.assertEqual(self.reveal(['Default string']), (None, False))
+        self.assertEqual(self.reveal(subprocess.CalledProcessError(1, 'as-root')), (None, False))
 
 
 if __name__ == '__main__':

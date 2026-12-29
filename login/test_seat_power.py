@@ -777,10 +777,10 @@ class MachinePowerTests(unittest.TestCase):
                 run.return_value = subprocess.CompletedProcess([], code, stderr=stderr)
                 self.assertEqual(seat_power.run_power_helper('charge-limit', 80), code == 0)
             self.assertEqual(run.call_args.args, (
-                ['/usr/bin/pkexec', '/usr/libexec/lumen-power-helper', 'charge-limit', '80'],))
+                ['/usr/lib/lumenstep/as-root', '/usr/libexec/lumen-power-helper', 'charge-limit', '80'],))
             self.assertEqual(run.call_args.kwargs['timeout'], 120)
             self.assertEqual(run.call_args.kwargs['stdin'], subprocess.DEVNULL)
-            for error in (OSError(), subprocess.TimeoutExpired('pkexec', 120)):
+            for error in (OSError(), subprocess.TimeoutExpired('as-root', 120)):
                 run.side_effect = error
                 self.assertFalse(seat_power.run_power_helper('charge-limit', 80))
 

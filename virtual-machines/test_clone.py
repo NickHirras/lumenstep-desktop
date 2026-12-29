@@ -77,7 +77,7 @@ class Clone(unittest.TestCase):
         destination = self.home / "copy"
         popen = subprocess.Popen
         def stand_in(command, **kwargs):
-            self.assertEqual(command, ["/usr/bin/pkexec", "--disable-internal-agent",
+            self.assertEqual(command, ["/usr/lib/lumenstep/as-root",
                                        "/usr/lib/lumenstep/clone/prepare"] + flags)
             return popen(["/usr/bin/python3", "-I", "-c", script], **kwargs)
 

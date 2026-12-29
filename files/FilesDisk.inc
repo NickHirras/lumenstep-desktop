@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Disk images and the drives they are written to or made from. UDisks finds
 // drives, asks for a password when one is needed and hands over an open
-// descriptor. Nothing here runs as root, and nothing here draws.
+// descriptor. For an account that needs none, open-drive does that last part
+// through as-root. Nothing in Files itself runs as root, and nothing here draws.
 //
 // A drive is described once, when the user picks it. Before any byte is
 // written it is looked up again and has to be the same drive with the same
@@ -10,6 +11,7 @@
 #include <gio/gunixfdlist.h>
 #include <poll.h>
 #include <signal.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/vfs.h>
@@ -529,13 +531,44 @@ static void reopenVolumes(FilesDrive *drive)
     }
 }
 
+// The drive as root opens it, for an account that needs no password to be root,
+// or -1. UDisks would ask for one: polkit does not read sudo's rules.
+static int openDriveUnasked(FilesDrive *drive, BOOL writing, int flags)
+{
+    // Beside this program.
+    NSString *opener = [[[[NSFileManager defaultManager] pathContentOfSymbolicLinkAtPath:@"/proc/self/exe"]
+        stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"open-drive"];
+    const char *root = getenv("LUMEN_AS_ROOT") ?: "/usr/lib/lumenstep/as-root";     // a test's stand-in
+    int pair[2], fd = -1;
+    if (access(root,X_OK) || !opener || access([opener fileSystemRepresentation],X_OK) ||
+        socketpair(AF_UNIX,SOCK_STREAM|SOCK_CLOEXEC,0,pair)) return -1;
+    GSubprocessLauncher *launcher = g_subprocess_launcher_new(G_SUBPROCESS_FLAGS_STDERR_SILENCE);
+    g_subprocess_launcher_take_stdout_fd(launcher,pair[1]);
+    GSubprocess *task = g_subprocess_launcher_spawn(launcher,NULL,root,"--unasked",[opener fileSystemRepresentation],
+        [drive->device fileSystemRepresentation],[[[drive->numbers firstObject] description] UTF8String],
+        writing ? "rw" : "r",[[NSString stringWithFormat:@"%d",flags] UTF8String],NULL);
+    g_object_unref(launcher);
+    if (task && g_subprocess_wait_check(task,NULL,NULL)) {
+        char byte, control[CMSG_SPACE(sizeof fd)];
+        struct iovec part = {&byte,1};
+        struct msghdr message = {.msg_iov = &part, .msg_iovlen = 1, .msg_control = control, .msg_controllen = sizeof control};
+        struct cmsghdr *head = recvmsg(pair[0],&message,MSG_CMSG_CLOEXEC) == 1 ? CMSG_FIRSTHDR(&message) : NULL;
+        if (head && head->cmsg_type == SCM_RIGHTS) memcpy(&fd,CMSG_DATA(head),sizeof fd);
+    }
+    if (task) g_object_unref(task);
+    close(pair[0]);
+    return fd;
+}
+
 static int openDrive(FilesDrive *drive, BOOL writing, GCancellable *cancel, NSString **failure)
 {
+    int flags = (drive->optical ? 0 : O_EXCL)|O_CLOEXEC, ready = openDriveUnasked(drive,writing,flags);
+    if (ready >= 0) return ready;
     GError *error = NULL;
     GUnixFDList *list = NULL;
     GVariantBuilder options;
     g_variant_builder_init(&options,G_VARIANT_TYPE_VARDICT);
-    g_variant_builder_add(&options,"{sv}","flags",g_variant_new_int32((drive->optical ? 0 : O_EXCL)|O_CLOEXEC));
+    g_variant_builder_add(&options,"{sv}","flags",g_variant_new_int32(flags));
     GVariant *reply = diskCall(drive->object,UDISKS ".Block","OpenDevice",
         g_variant_new("(sa{sv})",writing ? "rw" : "r",&options),NULL,&list,G_MAXINT,cancel,&error);
     int fd = -1;

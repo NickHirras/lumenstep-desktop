@@ -63,5 +63,7 @@ def isolate(integration=False):
         del os.environ['LUMEN_OUT']
     for name in SESSION:
         os.environ.pop(name, None)
+    # No test may change this computer as root. One that needs a stand-in names it.
+    os.environ['LUMEN_AS_ROOT'] = '/nonexistent'
     # LUMEN_RUN stays unset, so a test that sets only XDG_RUNTIME_DIR is obeyed.
     os.environ['XDG_RUNTIME_DIR'] = root

@@ -24,9 +24,9 @@ if [[ ${1:-} != inside ]]; then
     exit
 fi
 
-# The checkout can be private to its owner. The accounts below need these two files.
+# The checkout can be private to its owner. The accounts below need these files.
 mkdir -p /test /run/dbus /run/cups /tmp/spool
-install -m644 /desktop/printers.py /test/printers.py
+install -m644 /desktop/printers.py /desktop/as_root.py /test/
 cat > /test/drive.py <<'PY'
 import os
 import subprocess

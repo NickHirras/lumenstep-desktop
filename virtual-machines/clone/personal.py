@@ -21,7 +21,7 @@ BROWSER_ROOTS = ('.mozilla/', '.config/chromium/', '.config/google-chrome/', '.c
 
 
 def caller(value):
-    # pkexec constructs PKEXEC_UID. Never take a user or path from stdin.
+    # pkexec constructs PKEXEC_UID, and sudo SUDO_UID. Never take a user or path from stdin.
     if not value or not value.isdecimal() or not 1000 <= int(value) < 65534:
         raise ValueError('Sign in with a local account to include personal files.')
     try:

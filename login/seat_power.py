@@ -268,10 +268,10 @@ class InhibitorManager:
 
 
 def run_power_helper(verb, value):
-    """Change a machine setting through polkit. The user may take a while to authenticate."""
+    """Change a machine setting as root. Where a password is needed, the user may take a while to type it."""
     try:
         result = subprocess.run(
-            ['/usr/bin/pkexec', '/usr/libexec/lumen-power-helper', verb, str(value)],
+            ['/usr/lib/lumenstep/as-root', '/usr/libexec/lumen-power-helper', verb, str(value)],
             timeout=120, stdin=subprocess.DEVNULL, stderr=subprocess.PIPE)
     except (OSError, subprocess.SubprocessError) as error:
         print(f'Power helper failed: {error}', file=sys.stderr)

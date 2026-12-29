@@ -77,5 +77,6 @@ echo SAMPLE0001 >"$serial"
 podman run --rm --init --cpus=2 --cap-add SYS_ADMIN --no-hostname --no-hosts \
     -v "$PWD/desktop:/desktop:ro" -v "$PWD/login/dependencies:/login/dependencies:ro" \
     -v "$serial:/sys/class/dmi/id/product_serial:ro" \
+    -v "$PWD/login/as-root:/usr/lib/lumenstep/as-root:ro" \
     -v "$PWD/store/test-agent.py:/store/test-agent.py:ro" \
     "${LUMEN_TEST_IMAGE:-docker.io/library/ubuntu:26.04}" bash /desktop/computer-name-test inside

@@ -32,6 +32,7 @@ from gi.repository import Flatpak as F, Gio, GLib
 
 ARCH = F.get_default_arch()
 FLATHUB = 'https://dl.flathub.org/repo'
+AS_ROOT = '/usr/lib/lumenstep/as-root'
 FLATHUB_URLS = (FLATHUB, 'https://flathub.org/repo')
 CHANGED = 'This software has changed. Check the details and review it again.'
 LIMIT = 1024 * 1024
@@ -726,6 +727,17 @@ def _add_source(db, data, approved, progress, *, official=False, app=''):
     return dict(message='Source added.' + (' Reopen the file to review the app.' if app else ''))
 
 
+def _remove_unasked(db, name):
+    """Remove everyone's source as root, if this account needs no password for that."""
+    scope = '--system' if db.get_id() == 'default' else '--installation=' + db.get_id()
+    try:
+        return subprocess.run([AS_ROOT, '--unasked', '/usr/bin/flatpak', 'remote-delete', scope, name],
+                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL).returncode == 0
+    except OSError:
+        return False
+
+
 def _delete_source(db, item, approved):
     name = item['name']
     remote = db.get_remote_by_name(name)
@@ -740,7 +752,8 @@ def _delete_source(db, item, approved):
         return dict(plan=plan)
     if plan != approved:
         raise Problem(CHANGED)
-    db.remove_remote(name)
+    if db.get_is_user() or not _remove_unasked(db, name):
+        db.remove_remote(name)
     db.drop_caches()
     if any(r.get_name() == name for r in db.list_remotes()):
         raise Problem('Couldn’t confirm the removal. Check App Sources.')

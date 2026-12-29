@@ -877,6 +877,18 @@ class PrivilegeTests(unittest.TestCase):
             self.assertEqual(args[4].unpack(), ('A', False))
             self.assertGreaterEqual(args[7], 60_000)
 
+    def test_no_password_is_asked_when_none_is_needed(self):
+        self.refuse()
+        with patch.object(P.as_root, 'call', return_value=['']) as root:
+            self.backend.pause('A')
+        self.assertEqual(root.call_args.args, (P.HELPER, '/', 'PrinterSetEnabled', 'sb', 'A', False))
+        # A change that root could not make is not asked for again with a password.
+        for failure in (dict(return_value=['client-error-not-found']),
+                        dict(side_effect=P.subprocess.CalledProcessError(1, 'as-root'))):
+            with patch.object(P.as_root, 'call', **failure):
+                self.assertEqual(self.message(), P.FAILED['pause'])
+        self.bus.call_sync.assert_not_called()
+
     def test_helper_failures(self):
         self.refuse()
         self.bus.call_sync.side_effect = Gio.DBusError.new_for_dbus_error(

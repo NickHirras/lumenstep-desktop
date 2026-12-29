@@ -34,7 +34,7 @@
 "working.title" = "Restoring LumenStep";
 "working.message" = "Keep the computer on. This takes less than a minute.";
 "working.reason" = "Putting the saved copy back…";
-"working.approve" = "Waiting for the password…";
+"working.approve" = "Waiting for permission…";
 "working.activity" = "Restoring LumenStep";
 
 "done.title" = "LumenStep is restored";

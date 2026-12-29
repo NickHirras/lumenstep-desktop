@@ -22,7 +22,7 @@ Nothing here arranges a drive itself. Three existing tools do the work, and this
 
 ## From the desktop
 
-**Restore LumenStep** in the app menu lists the copies by when and why each was saved. Choosing one asks once, takes an administrator's password, and restores. `restore apply` first saves the system as it is now, so going back is itself reversible. The restored copy starts at the next restart.
+**Restore LumenStep** in the app menu lists the copies by when and why each was saved. Choosing one asks once, takes an administrator's password [when one is needed](../login/README.md#when-a-password-is-asked), and restores. `restore apply` first saves the system as it is now, so going back is itself reversible. The restored copy starts at the next restart.
 
 ## When the desktop won't start
 

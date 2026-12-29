@@ -82,7 +82,7 @@ Try `python3 store/app_kinds.py --type application/msword --lists store/sample-c
 
 ## When a password is asked
 
-The table covers system packages, APT sources and firmware. For Snap installs, updates and removals, Store also checks whether your account can already make the change without a password. The review tells you when it can. Otherwise the Snap service may ask for permission. Changing a Snap’s access always follows the service’s own policy. A personal Flatpak installation usually needs no administrator password. A change for everyone can require a separate prompt even after you have approved a system package.
+The table covers system packages, APT sources and firmware. For Snap installs, updates and removals, Store also checks whether your account can already make the change without a password. The review tells you when it can. Otherwise the Snap service may ask for permission. Changing a Snap’s access always follows the service’s own policy. A personal Flatpak installation usually needs no administrator password. A change for everyone can require a separate prompt even after you have approved a system package. Removing a Flatpak source that everyone uses asks nothing of an account in the first row of the table.
 
 The review sheet appears for every change. What differs is how often a password follows it. “At the computer” means an active local session, as polkit sees it.
 

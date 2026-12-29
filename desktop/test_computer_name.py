@@ -233,50 +233,44 @@ class ServiceTest(WithStandIn):
 
 
 class WithoutPasswordTest(unittest.TestCase):
-    """The system's own service, asked through sudo first. Both are made up here."""
+    """The system's own service, asked as root first. Both ways are made up here."""
 
-    def rename(self, *replies, takes=False):
-        """Rename to z16 with sudo's replies made up. Returns what sudo was asked and whether polkit's way was used."""
+    def rename(self, answer, takes=False):
+        """Rename to z16. Returns how root asked and whether polkit's way was used."""
         names = ['maya-laptop']
 
-        def sudo(command, **_):
-            reply = replies[len(asked)]
-            asked.append(command)
-            if takes and len(asked) == 2:
+        def root(*request):
+            if takes:
                 names.append('z16')
-            if isinstance(reply, Exception):
-                raise reply
-            return subprocess.CompletedProcess(command, 0, stdout='')
-        asked = []
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
         bus = Mock()
         bus.call_sync.side_effect = lambda *_: names.append('z16')
-        with patch.dict(os.environ), patch.object(computer_name.subprocess, 'run', side_effect=sudo), \
+        with patch.dict(os.environ), patch.object(computer_name.as_root, 'call', side_effect=root) as asked, \
                 patch.object(Gio, 'bus_get_sync', return_value=bus), \
                 patch.object(socket, 'gethostname', side_effect=lambda: names[-1]):
             os.environ.pop('LUMEN_HOSTNAME', None)
             self.assertEqual(computer_name.ComputerNameService(enabled=True).set('z16'), 'z16')
-        return asked, bus.call_sync.called
+        asked.assert_called_once_with(computer_name.SERVICE, computer_name.OBJECT, 'SetStaticHostname', 'sb', 'z16', False)
+        return bus.call_sync.called
 
-    def test_polkit_is_asked_only_when_sudo_needs_a_password(self):
-        refused = subprocess.CalledProcessError(1, 'sudo')
-        asked, polkit = self.rename(None, None, takes=True)
-        self.assertFalse(polkit)
-        self.assertEqual([command[:4] for command in asked],
-                         [['/usr/bin/sudo', '-k', '-n', '-l'], ['/usr/bin/sudo', '-k', '-n', '--']])
-        self.assertEqual(asked[1][-4:], ['SetStaticHostname', 'sb', 'z16', 'false'])
-        # A late answer says nothing about what happened. Go by the system.
-        self.assertFalse(self.rename(None, subprocess.TimeoutExpired('sudo', 15), takes=True)[1])
-        for replies in ((refused,), (None, refused), (FileNotFoundError(),)):
-            self.assertTrue(self.rename(*replies)[1], replies)
+    def test_polkit_is_asked_only_when_a_password_is_needed(self):
+        failed = subprocess.CalledProcessError(1, 'as-root')
+        self.assertFalse(self.rename([], takes=True))
+        # An error says nothing about what happened. Go by the system.
+        self.assertFalse(self.rename(failed, takes=True))
+        self.assertTrue(self.rename(None))
+        self.assertTrue(self.rename(failed))
 
-    def test_a_stand_in_is_never_asked_through_sudo(self):
+    def test_a_stand_in_is_never_asked_as_root(self):
         with tempfile.TemporaryDirectory() as folder:
             hostname = Path(folder, 'hostname')
             hostname.write_text('maya-laptop\n')
             bus = Mock()
             bus.call_sync.side_effect = lambda *_: hostname.write_text('z16\n')
             with patch.dict(os.environ, LUMEN_HOSTNAME=str(hostname)), patch.object(Gio, 'bus_get_sync', return_value=bus), \
-                    patch.object(computer_name.subprocess, 'run', side_effect=AssertionError('asked sudo')):
+                    patch.object(computer_name.as_root, 'call', side_effect=AssertionError('asked as root')):
                 self.assertEqual(computer_name.ComputerNameService(enabled=True).set('z16'), 'z16')
 
 

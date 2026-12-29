@@ -30,6 +30,8 @@ from urllib.parse import unquote, urlsplit, urlunsplit
 
 from gi.repository import Gio, GLib
 
+import as_root
+
 POLL_SECONDS = 4
 WATCH_SECONDS = 10          # with the page closed, while one of the person's documents is queued
 STALLED_SECONDS = 15        # a status read slower than this means CUPS is not answering
@@ -409,7 +411,16 @@ class CupsBackend:
             raise PrinterError(FAILED[action]) from None
 
     def _helper(self, action: str, method: str, signature: str, *args) -> tuple:
-        """Repeat a refused change through polkit, whose agent asks for the password."""
+        """Repeat a refused change as an administrator. polkit's agent asks for the password when one is needed."""
+        try:
+            answer = as_root.call(HELPER, '/', method, signature.strip('()'), *args, seconds=PROMPT_MILLISECONDS // 1000)
+        except (subprocess.SubprocessError, ValueError):
+            raise PrinterError(FAILED[action]) from None
+        if answer:
+            error, *result = answer
+            if error:
+                raise PrinterError(FAILED[action])
+            return tuple(result)
         try:
             bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
             error, *result = bus.call_sync(

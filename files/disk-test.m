@@ -154,6 +154,26 @@ int main(int argc, char **argv)
     NSArray *wanted = [NSArray arrayWithObjects:@"SanDisk Ultra",@"Tiny",@"Locked",@"Burner",@"Player",@"Album",nil];
     assert([[NSSet setWithArray:titles] isEqual:[NSSet setWithArray:wanted]] && [titles count] == 6);
     FilesDrive *ultra = named(@"SanDisk Ultra"), *burner = named(@"Burner");
+    // An account that needs no password to be root gets the drive without asking UDisks, which would ask for one.
+    // Only the device that was chosen is handed over, and everyone else goes to UDisks.
+    NSString *root = at(@"as-root"), *refused = nil;
+    FilesDrive *mine = named(@"SanDisk Ultra");
+    [mine->device release]; mine->device = [plain copy];
+    [mine->numbers release]; mine->numbers = [[NSArray alloc] initWithObjects:[NSNumber numberWithInt:0],nil];
+    setenv("LUMEN_AS_ROOT",[root fileSystemRepresentation],1);
+    assert([@"#!/bin/sh\nshift\nexec \"$@\"\n" writeToFile:root atomically:NO encoding:NSUTF8StringEncoding error:NULL] &&
+        !chmod([root fileSystemRepresentation],0755));
+    requests();
+    char first[16];
+    int given = openDrive(mine,NO,NULL,&refused);
+    assert(given >= 0 && !refused && read(given,first,16) == 16 && !memcmp(first,[pattern(4096,2) bytes],16));
+    assert((fcntl(given,F_GETFD) & FD_CLOEXEC) && !has(requests(),@"OpenDevice"));
+    close(given);
+    [mine->numbers release]; mine->numbers = [[NSArray alloc] initWithObjects:[NSNumber numberWithInt:7],nil];
+    assert(openDriveUnasked(mine,NO,O_EXCL) < 0);
+    assert([@"#!/bin/sh\nexit 125\n" writeToFile:root atomically:NO encoding:NSUTF8StringEncoding error:NULL]);
+    assert(openDriveUnasked(mine,NO,O_EXCL) < 0);
+    unsetenv("LUMEN_AS_ROOT");
     assert(![ultra refusalForImage:image installer:nil] && has([ultra label],@"134.2 MB · Field Recorder"));
     assert(has([named(@"Tiny") refusalForImage:image installer:nil],@"needs 100.7 MB"));
     assert(has([named(@"Locked") refusalForImage:image installer:nil],@"write-protected"));

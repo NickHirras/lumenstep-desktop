@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Read-only hardware, firmware, storage and brand detection for System Settings → About."""
 from datetime import date
-import json
 import os
 from pathlib import Path
 import platform
@@ -1052,23 +1051,16 @@ def format_copy_text(info):
     return '\n'.join(lines)
 
 
-def _serial_through_sudo():
-    """The serial number, or None when this account needs a password to be root."""
-    from computer_name import ask_as_root
-    try:
-        return _clean(json.loads(ask_as_root('GetHardwareSerial') or 'null')['data'][0])
-    except (ValueError, LookupError, TypeError):
-        return None
-
-
 def reveal_hardware_serial():
     """Ask systemd-hostnamed for the hardware serial number, with a password only when one is needed."""
-    serial = _serial_through_sudo()
-    if serial is None:
-        from computer_name import OBJECT, SERVICE
+    # Imported here: Welcome reads this module without the desktop's others.
+    import as_root
+    from computer_name import OBJECT, SERVICE
+    answer = as_root.call(SERVICE, OBJECT, 'GetHardwareSerial')
+    if answer is None:
         from gi.repository import Gio, GLib
         bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
-        result = bus.call_sync(
+        answer = bus.call_sync(
             SERVICE, OBJECT, SERVICE,
             'GetHardwareSerial',
             None,
@@ -1076,8 +1068,8 @@ def reveal_hardware_serial():
             Gio.DBusCallFlags.ALLOW_INTERACTIVE_AUTHORIZATION,
             30000,
             None,
-        )
-        serial = _clean(result.unpack()[0])
+        ).unpack()
+    serial = _clean(answer[0])
     if not serial:
         raise ValueError('No hardware serial number is reported by firmware.')
     return serial

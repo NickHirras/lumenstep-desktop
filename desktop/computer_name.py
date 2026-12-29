@@ -23,6 +23,8 @@ import re
 import socket
 import subprocess
 
+import as_root
+
 SERVICE = 'org.freedesktop.hostname1'
 OBJECT = '/org/freedesktop/hostname1'
 # Long enough to find and type a password. polkit gives up after five minutes.
@@ -66,25 +68,6 @@ def current_name(hostname: Path | None = None) -> str:
         return ''
 
 
-def ask_as_root(method: str, *arguments: str) -> str | None:
-    """hostnamed's answer as JSON, or None unless sudo's own rules let this account be root without a password.
-
-    polkit does not read those rules and would ask anyway. As in Store, listing first avoids a
-    refused command, -n never prompts and -k ignores a password typed into a terminal a moment ago.
-    Root asks the same service as everyone else, which then has nothing to authorize.
-    """
-    command = ['/usr/bin/busctl', '--system', '--json=short', '--timeout=10', 'call', SERVICE, OBJECT, SERVICE,
-               method, *arguments]
-    sudo = ['/usr/bin/sudo', '-k', '-n']
-    try:
-        for request in (['-l', '--', *command], ['--', *command]):
-            result = subprocess.run([*sudo, *request], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                    stderr=subprocess.DEVNULL, timeout=15, check=True, text=True)
-        return result.stdout
-    except (OSError, subprocess.SubprocessError, ValueError):
-        return None
-
-
 class ComputerNameService:
     """Reads the computer's name and asks hostnamed to change it.
 
@@ -113,7 +96,10 @@ class ComputerNameService:
             raise ComputerNameError(UNAVAILABLE)
         # Only the system's own service is asked as root, never a stand-in's or a test's.
         if self._connect is default_bus and stand_in() is None:
-            ask_as_root('SetStaticHostname', 'sb', name, 'false')
+            try:
+                as_root.call(SERVICE, OBJECT, 'SetStaticHostname', 'sb', name, False)
+            except (subprocess.SubprocessError, ValueError):
+                pass        # asked below in the usual way, which says why
             if self.name() == name:
                 return name
         try:

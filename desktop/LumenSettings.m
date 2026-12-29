@@ -7033,7 +7033,7 @@ static BOOL wholeState(id message) {
         encoding:NSUTF8StringEncoding error:NULL] ?: @"" locale:locale];
     NSString *country=[places countryOfZone:zone] ?: [[NSLocale currentLocale] objectForKey:NSLocaleCountryCode];
     LMOptionSheet *asked=[LMOptionSheet presentOptionsIn:[self window] header:0 title:@"Change Time Zone"
-        explanation:@"Choose a time zone, or search for a town that keeps your time. Changing it needs an administrator’s password."
+        explanation:@"Choose a time zone, or search for a town that keeps your time. Changing it may need an administrator’s password."
         name:@"Time zone" confirm:@"Change" target:self action:@selector(zoneAnswered:)];
     if (!asked) return;
     decision=[[NSArray alloc] initWithObjects:@"timeZone.set",nil];

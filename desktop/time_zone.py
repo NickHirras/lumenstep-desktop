@@ -2,8 +2,9 @@
 """The system time zone: which one is in effect, changing it, and noticing a change.
 
 Changing it is privileged. systemd's timedated does the work and polkit decides
-who may ask: on Debian an administrator's password, asked for by the session's
-authentication agent. Nothing here loosens that. A zone's name is checked
+who may ask: on Ubuntu an administrator's password, asked for by the session's
+authentication agent. An account that sudo already lets act as root without a
+password is asked for none. Nothing here loosens that. A zone's name is checked
 against this system's own zones before it goes anywhere.
 
 LUMEN_LOCALTIME names a stand-in for /etc/localtime. With it set, requests go
@@ -15,7 +16,10 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import re
+import subprocess
 import time
+
+import as_root
 
 LOCALTIME = Path('/etc/localtime')
 ZONEINFO = Path('/usr/share/zoneinfo')
@@ -113,6 +117,14 @@ class TimeZoneService:
             raise TimeZoneError(INVALID)
         if not self.enabled:
             raise TimeZoneError(UNAVAILABLE)
+        # Only the system's own service is asked as root, never a stand-in's or a test's.
+        if self._connect is default_bus and stand_in() is None:
+            try:
+                as_root.call(SERVICE, OBJECT, 'SetTimezone', 'sb', zone, False)
+            except (subprocess.SubprocessError, ValueError):
+                pass        # asked below in the usual way, which says why
+            if self.zone() == zone:
+                return zone
         try:
             self._connect().call_sync(
                 SERVICE, OBJECT, SERVICE, 'SetTimezone', GLib.Variant('(sb)', (zone, True)), None,

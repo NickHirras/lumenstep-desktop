@@ -218,6 +218,8 @@ cp /opt/lumen/{gpbs,lumen-open-dispatch} "$root/opt/lumen/"
 cp -r /opt/LumenOpen.app "$root/opt/"
 install -Dm755 open/start "$root/work/open/start"
 install -Dm755 login/lumen-open "$root/bin/lumen-open"
+# What the desktop and its apps run something as root through.
+install -Dm755 login/as-root "$root/as-root"
 cp -r /opt/Lumen{Header,Menus,Accessibility}.bundle "$root/opt/"
 cp -r /usr/local/lib/GNUstep/Bundles/libgnustep-wayland-032.bundle "$root/local/lib/GNUstep/Bundles/"
 cp /usr/share/doc/gnustep-back-common/copyright "$doc/gnustep-back.copyright"
@@ -306,7 +308,7 @@ cp desktop/native_*.py desktop/{launcher,doors,desktop_services,screen_time,prot
 install -m644 desktop/osk_lexicon.tsv "$root/desktop/osk_lexicon.tsv"
 install -m755 desktop/check-widget-bundle "$root/desktop/check-widget-bundle"
 cp -r desktop/widget_bundles "$root/desktop/"
-cp -r desktop/{config,applications,input_devices.py,peripheral_power.py,user_profile.py,system_info.py,hardware_report.py,settings.py,media.py,drives.py,appearance.py,toolkit.py,toolkit-env,preferences.py,session_restore.py,session_exit.py,first_sign_in.py,app_logs.py,backgrounds.py,power.py,live_values.py,status_controls.py,quick_settings.py,wifi.py,bluetooth.py,printers.py,time_zone.py,computer_name.py,displays.py,display_default.py,motion.py,tray.py,art.py,menus.py,registrar.py,shell.py,switcher.py,arrangements.py,workspaces.py,workspace_names.py,privacy.py,privacy_events.py,activities.py,unresponsive.py,force_quit.py,update_notice.py,session,Welcome.md,FieldNotes.md,Fieldwork.txt,places.tsv,sample-package} "$root/desktop/"
+cp -r desktop/{config,applications,input_devices.py,peripheral_power.py,user_profile.py,system_info.py,hardware_report.py,settings.py,media.py,drives.py,appearance.py,toolkit.py,toolkit-env,preferences.py,session_restore.py,session_exit.py,first_sign_in.py,app_logs.py,backgrounds.py,power.py,live_values.py,status_controls.py,quick_settings.py,wifi.py,bluetooth.py,printers.py,time_zone.py,as_root.py,computer_name.py,displays.py,display_default.py,motion.py,tray.py,art.py,menus.py,registrar.py,shell.py,switcher.py,arrangements.py,workspaces.py,workspace_names.py,privacy.py,privacy_events.py,activities.py,unresponsive.py,force_quit.py,update_notice.py,session,Welcome.md,FieldNotes.md,Fieldwork.txt,places.tsv,sample-package} "$root/desktop/"
 # Grey antialiasing for text: the session, the sign-in screen and first start look here first.
 install -Dm644 desktop/fontconfig/fonts.conf "$root/fontconfig/fonts.conf"
 # The formats of a place. The installer's last step runs it, and so can whoever sets the computer up again.

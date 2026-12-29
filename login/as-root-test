@@ -1,0 +1,128 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Who is asked for a password when the desktop changes the computer, in a
+# disposable container with Ubuntu's real sudo, polkit, timedated, CUPS and
+# cups-pk-helper. ada is an administrator whom sudo asks for no password, kit
+# one whom it asks, and eve one with a rule for something else. Nothing here
+# can answer a prompt, so what works needed none. Needs the network for
+# Ubuntu's packages. The host's services are never reached.
+set -euo pipefail
+if [[ ${1:-} != inside ]]; then
+    cd "$(dirname "$0")/.."
+    exec podman run --rm --init --cpus=2 -v "$PWD:/source:ro" \
+        "${LUMEN_TEST_IMAGE:-docker.io/library/ubuntu:26.04}" bash /source/login/as-root-test inside
+fi
+test -e /run/.containerenv
+trap 'echo "Failed at line $LINENO" >&2' ERR
+export DEBIAN_FRONTEND=noninteractive
+printf '#!/bin/sh\nexit 101\n' >/usr/sbin/policy-rc.d && chmod 755 /usr/sbin/policy-rc.d
+apt-get update -qq
+apt-get install -y -qq --no-install-recommends systemd dbus polkitd pkexec sudo python3-gi gir1.2-glib-2.0 tzdata \
+    cups cups-pk-helper python3-cups flatpak gir1.2-flatpak-1.0 gcc libc6-dev >/dev/null 2>&1
+as_root=/usr/lib/lumenstep/as-root
+install -Dm755 /source/login/as-root "$as_root"
+mkdir /test
+install -m644 /source/desktop/{as_root,time_zone,printers}.py /source/login/seat_power.py /source/store/flatpak_provider.py /test/
+for name in ada kit eve; do useradd -m -G sudo "$name"; done
+echo 'ada ALL=(ALL:ALL) NOPASSWD: ALL' >/etc/sudoers.d/ada
+echo 'eve ALL=(ALL:ALL) NOPASSWD: /usr/bin/id' >/etc/sudoers.d/eve
+chmod 440 /etc/sudoers.d/*
+as() { local user=$1; shift; runuser -u "$user" -- env HOME="/home/$user" PYTHONPATH=/test timeout 60 "$@"; }
+status() { local got=0; "$@" >/tmp/out 2>&1 || got=$?; echo "$got"; }
+
+echo '=== The program itself ==='
+[[ $(as ada "$as_root" /usr/bin/id -u) == 0 ]]
+[[ $(echo typed | as ada "$as_root" --unasked /usr/bin/cat) == typed ]]
+[[ $(status as ada "$as_root" /bin/sh -c 'exit 42') == 42 ]]
+as ada "$as_root" /usr/bin/env | grep -qx "SUDO_UID=$(id -u ada)"
+for name in kit eve; do [[ $(status as "$name" "$as_root" --unasked /usr/bin/touch /ran) == 125 ]]; done
+[[ $(status as ada "$as_root" touch /ran) == 2 ]]
+test ! -e /ran
+
+echo '=== Handing over a drive ==='
+gcc -O2 -Wall -Wextra -Werror -o /usr/lib/lumenstep/open-drive /source/files/open-drive.c
+install -m600 <(echo 'only root reads this') /drive
+cat >/test/drive.py <<'PY'
+import os, socket, subprocess, sys
+def opened(number):
+    ours, theirs = socket.socketpair()
+    with ours, theirs:
+        done = subprocess.run(['/usr/lib/lumenstep/as-root', '--unasked', '/usr/lib/lumenstep/open-drive', '/drive',
+                               str(number), 'r', str(os.O_EXCL)], stdin=subprocess.DEVNULL, stdout=theirs)
+        if done.returncode:
+            return done.returncode
+        _, (fd,), _, _ = socket.recv_fds(ours, 1, 1)
+        with os.fdopen(fd) as drive:
+            return drive.read()
+sys.exit((opened(0), opened(5)) != eval(sys.argv[1]))
+PY
+as ada python3 /test/drive.py "('only root reads this\n', 1)"
+as kit python3 /test/drive.py "(125, 125)"
+
+echo '=== Services ==='
+mkdir -p /run/dbus /run/cups /run/systemd/system
+dbus-uuidgen --ensure
+dbus-daemon --system --fork
+runuser -u polkitd -- /usr/lib/polkit-1/polkitd --no-debug >/tmp/polkitd.log 2>&1 &
+/usr/lib/systemd/systemd-timedated >/tmp/timedated.log 2>&1 &
+/usr/sbin/cupsd -f >/tmp/cupsd.log 2>&1 &
+for _ in {1..50}; do
+    [[ $(busctl --system list --no-legend | grep -cE '^org\.freedesktop\.(timedate1|PolicyKit1) +[0-9]') == 2 &&
+       -S /run/cups/cups.sock ]] && break
+    sleep .2
+done
+ln -sf /usr/share/zoneinfo/Etc/UTC /etc/localtime
+cat >/test/zone.py <<'PY'
+import sys, time_zone
+service = time_zone.TimeZoneService(enabled=True)
+try:
+    print(service.set(sys.argv[1]))
+except time_zone.TimeZoneError as refused:
+    print(refused.kind)
+PY
+[[ $(as kit python3 /test/zone.py America/Denver) == no-agent ]]
+[[ $(readlink /etc/localtime) == */Etc/UTC ]]
+[[ $(as ada python3 /test/zone.py America/Denver) == America/Denver ]]
+[[ $(readlink /etc/localtime) == */America/Denver ]]
+lpadmin -p Hall -v ipp://127.0.0.1:9/none -E
+cat >/test/printer.py <<'PY'
+import sys, printers
+backend = printers.CupsBackend()
+try:
+    getattr(backend, sys.argv[1])(*sys.argv[2:])
+    print('done')
+except printers.PrinterError as refused:
+    print(refused)
+PY
+[[ $(as kit python3 /test/printer.py pause Hall) != done ]]
+lpstat -p Hall | grep -q idle
+[[ $(as ada python3 /test/printer.py pause Hall) == done ]]
+lpstat -p Hall | grep -q disabled
+[[ $(as ada python3 /test/printer.py resume Hall) == done ]]
+lpstat -p Hall | grep -q idle
+as ada python3 -c "import printers; b = printers.CupsBackend(); print(b._helper('search', 'DevicesGet', '(iiasas)', 3, 0, [], []))" | grep -q '{'
+[[ $(as ada python3 /test/printer.py remove Hall) == done ]]
+if lpstat -p Hall 2>/dev/null; then exit 1; fi
+
+flatpak remote-add --system --no-gpg-verify demo https://example.org/repo
+cat >/test/source.py <<'PY'
+import flatpak_provider as store
+db = next(db for db in store._installations() if not db.get_is_user())
+item = store._source(db, db.get_remote_by_name('demo'))
+plan = store._delete_source(db, item, None)['plan']
+print(store._delete_source(db, item, plan)['message'])
+PY
+if as kit env XDG_RUNTIME_DIR=/tmp/kit python3 /test/source.py 2>/dev/null; then exit 1; fi
+flatpak remotes --system | grep -q demo
+[[ $(as ada env XDG_RUNTIME_DIR=/tmp/ada python3 /test/source.py) == 'Source removed.' ]]
+if flatpak remotes --system | grep -q demo; then exit 1; fi
+
+echo '=== Power ==='
+printf '#!/bin/sh\nid -u >/power; echo "$@" >>/power\n' >/usr/libexec/lumen-power-helper
+chmod 755 /usr/libexec/lumen-power-helper
+as ada python3 -c "import seat_power, sys; sys.exit(not seat_power.run_power_helper('charge-limit', 80))"
+[[ $(cat /power) == $'0\ncharge-limit 80' ]]
+rm /power
+as kit python3 -c "import seat_power, sys; sys.exit(seat_power.run_power_helper('charge-limit', 80))" 2>/dev/null
+test ! -e /power
+echo 'Verified that a password is asked for only when one is needed'

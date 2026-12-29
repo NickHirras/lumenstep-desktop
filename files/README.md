@@ -148,7 +148,7 @@ A Windows installer needs more than a copy, because PCs only start a USB drive f
 
 Extract a compressed image such as `.img.xz` first. An image without a partition table is made for discs, and a computer may not start from it on a USB stick. Audio discs can't be copied to an image. Written discs are not read back. A long write holds later copies in the same queue.
 
-UDisks finds, opens and formats the drives, `xorriso` writes discs and `wimlib-imagex` from `wimtools` splits `install.wim`. Files itself never runs as root. Three checks cover this, and none of them touches a real drive:
+UDisks finds, opens and formats the drives, `xorriso` writes discs and `wimlib-imagex` from `wimtools` splits `install.wim`. Files itself never runs as root. An account that [needs no password](../login/README.md#when-a-password-is-asked) gets the drive from `open-drive`, a small program that opens the chosen device and hands it over. Three checks cover this, and none of them touches a real drive:
 
 - `./lumen files-test` runs every job against a stand-in for UDisks with files for drives.
 - `bash files/disk-ui-test` drives the sheets by keyboard. Set `LUMEN_TEST_APPEARANCE=dark` for dark mode.

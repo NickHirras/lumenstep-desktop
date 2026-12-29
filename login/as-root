@@ -1,0 +1,25 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# as-root [--unasked] COMMAND [ARGUMENT…]
+#
+# Runs one command as root for the person at the computer, and asks for a
+# password only when one is needed. polkit does not read sudo's rules and would
+# ask an account that sudo already lets act as root without a password, so sudo
+# is tried first. It grants nothing: either the computer's owner configured
+# that, or polkit decides as before. With --unasked nobody is asked, and status
+# 125 says that a password would be needed and that nothing ran.
+unasked=
+if [ "${1:-}" = --unasked ]; then unasked=1; shift; fi
+case ${1:-} in
+    /*) ;;
+    *) echo 'Usage: as-root [--unasked] /path/to/command [argument…]' >&2; exit 2 ;;
+esac
+# -n never prompts and -k ignores a password typed into a terminal a moment ago.
+# Listing first avoids a refused command, but it can succeed thanks to a rule
+# for something else, so a harmless command has to run as well.
+sudo() { /usr/bin/sudo -k -n "$@" </dev/null >/dev/null 2>&1; }
+if [ -x /usr/bin/sudo ] && sudo -l -- "$@" && sudo -- /usr/bin/true; then
+    exec /usr/bin/sudo -k -n -- "$@"
+fi
+if [ -n "$unasked" ]; then exit 125; fi
+exec /usr/bin/pkexec --disable-internal-agent "$@"

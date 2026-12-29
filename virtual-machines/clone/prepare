@@ -88,7 +88,7 @@ def check_client():
 def main():
     if os.geteuid() or sys.argv[1:] not in ([], ['--cleanup'], ['--personal']):
         raise ValueError('Use Virtual Machines to request administrator approval.')
-    uid = os.environ.get('PKEXEC_UID')
+    uid = os.environ.get('PKEXEC_UID') or os.environ.get('SUDO_UID')
     os.environ.clear()
     os.environ.update(PATH='/usr/sbin:/usr/bin:/sbin:/bin', LANG='C.UTF-8', HOME='/root')
     os.chdir('/')
