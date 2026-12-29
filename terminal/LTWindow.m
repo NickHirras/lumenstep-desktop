@@ -349,6 +349,7 @@ static NSView *ltBuildPaneTree(NSArray *panes, NSRange range, NSDictionary *tree
     LTWindowController *controller;
 }
 - (id)initWithFrame:(NSRect)frame controller:(LTWindowController *)ctrl;
+- (void)forgetController;
 @end
 
 @interface LTWindowController (LTResizeLayout)
@@ -364,6 +365,9 @@ static NSView *ltBuildPaneTree(NSArray *panes, NSRange range, NSDictionary *tree
     controller = ctrl;
     return self;
 }
+
+// A window on its way out can still be laid out after its controller is gone.
+- (void)forgetController { controller = nil; }
 
 - (BOOL)isFlipped { return YES; }
 - (BOOL)isOpaque { return YES; }
@@ -524,6 +528,7 @@ static NSView *ltBuildPaneTree(NSArray *panes, NSRange range, NSDictionary *tree
     [findBar release];
     [findClip release];
     [terminalHost release];
+    [(LTSurfaceView *)surface forgetController];
     [surface release];
     [window setDelegate:nil];
     [window setLTController:nil];

@@ -146,6 +146,45 @@ static void checkBoxRules(LTTerminalView *view) {
     [session feedOutputBytes:reset length:sizeof(reset) - 1];
 }
 
+// Every pixel of a cell among its like: a block fills its part to the edge and nothing beyond.
+static void checkBlocks(LTTerminalView *view) {
+    static const struct { const char *text; int parts[2][4]; double ink; } blocks[] = {
+        {"█", {{0, 0, 8, 8}}, 1}, {"▀", {{0, 0, 8, 4}}, 1}, {"▄", {{0, 4, 8, 8}}, 1}, {"▁", {{0, 7, 8, 8}}, 1},
+        {"▆", {{0, 2, 8, 8}}, 1}, {"▌", {{0, 0, 4, 8}}, 1}, {"▐", {{4, 0, 8, 8}}, 1}, {"▎", {{0, 0, 2, 8}}, 1},
+        {"▉", {{0, 0, 7, 8}}, 1}, {"▔", {{0, 0, 8, 1}}, 1}, {"▕", {{7, 0, 8, 8}}, 1}, {"▖", {{0, 4, 4, 8}}, 1},
+        {"▝", {{4, 0, 8, 4}}, 1}, {"▚", {{0, 0, 4, 4}, {4, 4, 8, 8}}, 1}, {"▞", {{4, 0, 8, 4}, {0, 4, 4, 8}}, 1},
+        {"▙", {{0, 0, 4, 8}, {4, 4, 8, 8}}, 1}, {"▟", {{4, 0, 8, 8}, {0, 4, 4, 8}}, 1},
+        {"░", {{0, 0, 8, 8}}, .25}, {"▒", {{0, 0, 8, 8}}, .5}, {"▓", {{0, 0, 8, 8}}, .75}};
+    LTSession *session = [view valueForKey:@"session"];
+    int w = [[view valueForKey:@"cellWidth"] intValue], h = [[view valueForKey:@"cellHeight"] intValue];
+    int padX = [[view valueForKey:@"padX"] intValue], padY = [[view valueForKey:@"padY"] intValue];
+    const char hide[] = "\033[?25l\033[38;2;255;255;255;48;2;0;0;0m";
+    [session feedOutputBytes:hide length:sizeof(hide) - 1];
+    for (size_t n = 0; n < sizeof(blocks) / sizeof(*blocks); n++) {
+        NSString *row = [@"" stringByPaddingToLength:3 withString:[NSString stringWithUTF8String:blocks[n].text] startingAtIndex:0];
+        const char *grid = [[NSString stringWithFormat:@"\033[H%@\r\n%@\r\n%@", row, row, row] UTF8String];
+        [session feedOutputBytes:grid length:strlen(grid)];
+        [view display];
+        [view lockFocus];
+        NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithFocusedViewRect:NSMakeRect(0, 0, padX + 3*w, padY + 3*h)];
+        [view unlockFocus];
+        int wrong = 0;
+        for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+            double want = 0;
+            for (int i = 0; i < 2; i++) {
+                const int *p = blocks[n].parts[i];
+                if (x >= round(w*p[0]/8.) && x < round(w*p[2]/8.) && y >= round(h*p[1]/8.) && y < round(h*p[3]/8.)) want = blocks[n].ink;
+            }
+            double got = [[[rep colorAtX:padX+w+x y:padY+h+y] colorUsingColorSpaceName:NSCalibratedRGBColorSpace] redComponent];
+            wrong += fabs(got - want) > .02;
+        }
+        LT_ASSERT(!wrong, "%s has %d wrong pixels in a cell of %dx%d", blocks[n].text, wrong, w, h);
+        [rep release];
+    }
+    const char reset[] = "\033[?25h\033[0m\033[2J\033[H";
+    [session feedOutputBytes:reset length:sizeof(reset) - 1];
+}
+
 int main(void) {
     NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     // The shell's own prompt must not set the title these tests read. Ubuntu's does, for any account with its .bashrc.
@@ -198,8 +237,10 @@ int main(void) {
 
     CGFloat originalSize = [[view valueForKey:@"regularFont"] pointSize];
     checkBoxRules(view);
+    checkBlocks(view);
     [view setFontSize:18];
     checkBoxRules(view);
+    checkBlocks(view);
     [view setFontSize:originalSize];
     ViewObserver *obs = [[ViewObserver alloc] init];
     [[NSNotificationCenter defaultCenter] addObserver:obs

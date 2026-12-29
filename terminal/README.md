@@ -52,7 +52,7 @@ Session survival depends on the host’s login policy. Graphical apps can lose t
 
 ## Font and zoom
 
-Terminal draws solid light and heavy box borders, intersections and rounded corners to the edges of each cell so adjacent lines meet even with extra line spacing. Copying a border preserves the original Unicode text.
+Terminal draws solid light and heavy box borders, intersections and rounded corners to the edges of each cell so adjacent lines meet even with extra line spacing. Block elements, such as halves, eighths, quadrants and shades, fill their exact part of the cell, so pictures and charts have no seams. Copying a border or a picture preserves the original Unicode text.
 
 The Terminal package includes GeistMono Nerd Font Mono in regular, bold, italic and bold italic. Choose a monospace font and a base size in **System Settings → Fonts & Text Size**, then restart Terminal. Ctrl+0 restores that size. The preview and installed sessions have separate preferences. The isolated standalone build can fall back to a system monospace font. Nerd Font icons need a matching application configuration. Terminal draws a fixed grid and does not shape programming ligatures.
 

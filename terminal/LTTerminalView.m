@@ -2614,6 +2614,10 @@ static BOOL lt_draw_box(uint32_t cp, NSRect cell, NSColor *ink) {
         case 0x256e: arms = L|D; rounded = YES; break;
         case 0x256f: arms = L|U; rounded = YES; break;
         case 0x2570: arms = R|U; rounded = YES; break;
+        case 0x2574: case 0x2578: arms = L; heavy = cp == 0x2578; break;
+        case 0x2575: case 0x2579: arms = U; heavy = cp == 0x2579; break;
+        case 0x2576: case 0x257a: arms = R; heavy = cp == 0x257a; break;
+        case 0x2577: case 0x257b: arms = D; heavy = cp == 0x257b; break;
         default: return NO;
     }
     CGFloat w = MAX(1, round(NSWidth(cell) / 10)) * (heavy ? 2 : 1);
@@ -2641,6 +2645,37 @@ static BOOL lt_draw_box(uint32_t cp, NSRect cell, NSColor *ink) {
             CGFloat start = (arms & U) ? NSMinY(cell) : y;
             NSRectFill(NSMakeRect(x, start, w, ((arms & D) ? NSMaxY(cell) : y + w) - start));
         }
+    }
+    return YES;
+}
+
+// Block elements are parts of a cell, not letters: halves, eighths, quadrants
+// and shades. A font's own leave seams and stray lines where cells meet.
+// Edges are in eighths of the cell, rounded alike for every shape, so that they meet.
+static void lt_fill_part(NSRect cell, int left, int top, int right, int bottom) {
+    CGFloat x = round(NSWidth(cell) * left / 8), y = round(NSHeight(cell) * top / 8);
+    NSRectFill(NSMakeRect(NSMinX(cell) + x, NSMinY(cell) + y, round(NSWidth(cell) * right / 8) - x,
+                          round(NSHeight(cell) * bottom / 8) - y));
+}
+
+static BOOL lt_draw_block(uint32_t cp, NSRect cell, NSColor *ink) {
+    if (cp < 0x2580 || cp > 0x259f) return NO;
+    [ink setFill];
+    if (cp == 0x2580) lt_fill_part(cell, 0, 0, 8, 4);
+    else if (cp <= 0x2588) lt_fill_part(cell, 0, 0x2588 - cp, 8, 8);
+    else if (cp <= 0x258f) lt_fill_part(cell, 0, 0, 0x2590 - cp, 8);
+    else if (cp == 0x2590) lt_fill_part(cell, 4, 0, 8, 8);
+    else if (cp <= 0x2593) {
+        [[ink colorWithAlphaComponent:(cp - 0x2590) * .25] setFill];
+        NSRectFillUsingOperation(cell, NSCompositeSourceOver);
+    }
+    else if (cp == 0x2594) lt_fill_part(cell, 0, 0, 8, 1);
+    else if (cp == 0x2595) lt_fill_part(cell, 7, 0, 8, 8);
+    else {
+        // Upper left, upper right, lower left, lower right.
+        static const uint8_t quadrants[] = {4, 8, 1, 13, 9, 7, 11, 2, 6, 14};
+        for (int i = 0; i < 4; i++)
+            if (quadrants[cp - 0x2596] >> i & 1) lt_fill_part(cell, i % 2 * 4, i / 2 * 4, i % 2 * 4 + 4, i / 2 * 4 + 4);
     }
     return YES;
 }
@@ -2905,11 +2940,12 @@ static BOOL lt_draw_box(uint32_t cp, NSRect cell, NSColor *ink) {
                 continue;
             }
 
-            if (cw == 1 && cell->chars[0] >= 0x2500 && cell->chars[0] <= 0x2570 &&
-                !cell->chars[1] && lt_draw_box(cell->chars[0],
-                    NSMakeRect(padX + c * cellWidth, y, cellWidth, cellHeight), fgColor)) {
-                c++;
-                continue;
+            if (cw == 1 && cell->chars[0] >= 0x2500 && cell->chars[0] <= 0x259f && !cell->chars[1]) {
+                NSRect frame = NSMakeRect(padX + c * cellWidth, y, cellWidth, cellHeight);
+                if (lt_draw_box(cell->chars[0], frame, fgColor) || lt_draw_block(cell->chars[0], frame, fgColor)) {
+                    c++;
+                    continue;
+                }
             }
             NSFont *font = [self _fontForAttrs:cell->attrs];
             BOOL isSimpleAscii = (cw == 1 &&
