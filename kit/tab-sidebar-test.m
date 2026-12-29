@@ -41,8 +41,17 @@
 - (void)tabSidebar:(LMTabSidebar *)sidebar ungroupID:(NSInteger)source { ungrouped = source; }
 @end
 
-@interface FolderHost : GroupHost @end
+@interface FolderHost : GroupHost { @public NSInteger renamed; } @end
 @implementation FolderHost
+- (void)rename:(NSMenuItem *)item { renamed = [item tag]; }
+- (NSMenuItem *)tabRenameItemForID:(NSInteger)key {
+    NSMenuItem *item = [[[NSMenuItem alloc] initWithTitle:@"Rename…" action:@selector(rename:) keyEquivalent:@""] autorelease];
+    [item setTarget:self]; [item setTag:key];
+    return item;
+}
+- (NSMenuItem *)tabRenameItemForGroup:(NSString *)group {
+    return [group isEqual:@"work"] ? [self tabRenameItemForID:-1] : nil;
+}
 - (LMTabActivity)tabActivityForID:(NSInteger)key {
     return key == 19 ? LMTabNeedsAttention : key == 81 ? LMTabWorking : LMTabIdle;
 }
@@ -68,13 +77,23 @@
     assert([[shortcuts objectForKey:@"work"] tag] == 42);
     [self focusSelection];
     assert([[self window] firstResponder] == heading);
+    NSEvent *f2 = [NSEvent keyEventWithType:NSKeyDown location:NSZeroPoint modifierFlags:0 timestamp:0
+        windowNumber:[[self window] windowNumber] context:nil characters:@"\uf705"
+        charactersIgnoringModifiers:@"\uf705" isARepeat:NO keyCode:0];
+    assert([self handleSearchKey:f2] && ((FolderHost *)owner)->renamed == -1);
+    assert(!openGroup && selected == 42);
     [self step:-1];
     assert([[self window] firstResponder] == waiting);
+    assert([self handleSearchKey:f2] && ((FolderHost *)owner)->renamed == 19);
     [self step:1];
     [heading performClick:nil];
     assert([openGroup isEqual:@"work"] && ![a isHidden] && ![waiting isHidden] && [heading isHidden]);
     assert(selected == 42 && !((Host *)owner)->chosen);
+    assert(![folderTitle isHidden] && [othersTitle isHidden]);
+    [folderTitle performClick:nil];
+    assert(((FolderHost *)owner)->renamed == -1 && selected == 42);
     [back performClick:nil];
+    assert([folderTitle isHidden]);
     assert(!openGroup && [a isHidden] && selected == 42);
     [self searchTabs:nil];
     [query setStringValue:@"message body"]; [self controlTextDidChange:nil];

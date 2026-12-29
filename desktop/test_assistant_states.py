@@ -101,12 +101,12 @@ def main(out: Path) -> None:
         print(command, file=pointer.stdin, flush=True)
         time.sleep(pause)
 
-    def click(name: str) -> None:
+    def click(name: str, *, right=False) -> None:
         x, y, w, h = frame(name)
         # The window opens in the middle, 880 by 640 at 280,154 with its header.
         point(f'{round((280 + x + w / 2) * 1600 / 1440)} {round((154 + y + h / 2) * 1000 / 900)}', .2)
-        point('down')
-        point('up', .4)
+        point('rdown' if right else 'down')
+        point('rup' if right else 'up', .4)
 
     def opened() -> bool:
         listed = subprocess.run(['wlrctl', 'toplevel', 'list'], capture_output=True, text=True, check=True).stdout
@@ -444,8 +444,45 @@ def main(out: Path) -> None:
     shortcut('k')
     keys(*(['-k', 'Down'] * 5), '-k', 'Return')
     assert heard[-1] == dict(op='set_auto_remove_worktrees', enabled=False, thread_id='t-20'), heard[-1]
+    # A heading opens the group, its pencil renames it. The chat under the
+    # pointer can be renamed without selecting it or changing its favorite.
+    reading = thread(id='t-91', numeric_id=91, title='Reading list', library_revision='v1',
+                     favorite=True, group_id='club', group_title='')
+    notes = thread(id='t-92', numeric_id=92, title='Notes from our last book club meeting ' * 3 + 'in May',
+                   group_id='club', group_title='', messages=TALK)
+    show(notes, reading)
+    click('Open ' + notes['title'])
+    point('1100 730')
+    both('long-group')
+    click('Rename Group')
+    keys('-s', '300', '-d', '20', 'Book club', '-k', 'Return')
+    assert heard[-1] == dict(op='label_group', thread_id='t-91', group='club',
+                             label='Book club', expected_label=''), heard[-1]
+    reading.update(group_title='Book club')
+    notes.update(group_title='Book club')
+    show(notes, reading)
+    before = len(heard)
+    click('★ Reading list', right=True)
+    screen('rename-menu')
+    keys('-k', 'Down', '-k', 'Return')
+    keys('-s', '200', '-d', '15', 'a' * 65, '-k', 'Return')
+    frame('Rename')
+    assert len(heard) == before, heard[before:]
+    keys('-s', '200', '-d', '20', '-M', 'ctrl', '-k', 'a', '-m', 'ctrl', 'Summer reading', '-k', 'Return')
+    assert heard[before:] == [dict(op='organize', thread_id='t-91', title='Summer reading', favorite=True,
+                                   action='keep', group='club', revision='v1')], heard[before:]
+    reading.update(title='Summer reading')
+    show(notes, reading)
+    frame('★ Summer reading')
+    click('All chats')
+    click('Open Book club', right=True)
+    keys('-k', 'Down', '-k', 'Return')
+    frame('Rename')
+    keys('-k', 'Escape')
+    frame('Open Book club')
+    assert len(heard) == before + 1, heard[before:]
     assert app.poll() is None, 'Assistant quit'
-    print('First use, questions, failures, tabs, scheduling, coding teams, annotations and worktree reviews')
+    print('First use, questions, failures, tabs, renaming, scheduling, coding teams, annotations and worktree reviews')
 
 
 if __name__ == '__main__':

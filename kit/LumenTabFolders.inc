@@ -69,7 +69,8 @@
     NSMutableArray *rows = [NSMutableArray array];
     if ([needs count]) { [rows addObject:needsTitle]; [rows addObjectsFromArray:needs]; }
     if ([groups count]) { [rows addObject:groupsTitle]; [rows addObjectsFromArray:groups]; }
-    if (openGroup || ([solo count] && separate)) [rows addObject:othersTitle];
+    if (openGroup && [self renameItemForButton:folderTitle]) [rows addObject:folderTitle];
+    else if (openGroup || ([solo count] && separate)) [rows addObject:othersTitle];
     [rows addObjectsFromArray:solo];
     if (archived) {
         [rows addObject:archiveHeading];
@@ -83,6 +84,7 @@
     [list setFrameSize:NSMakeSize(width,height)]; [mark setFrame:[list bounds]];
     for (NSTextField *label in [NSArray arrayWithObjects:groupsTitle,needsTitle,othersTitle,nil])
         [label setHidden:![rows containsObject:label]];
+    [folderTitle setHidden:![rows containsObject:folderTitle]];
     [archiveHeading setHidden:!archived];
     for (NSString *gid in groupHeadings) {
         [[groupHeadings objectForKey:gid] setHidden:openGroup != nil];
@@ -104,6 +106,12 @@
             if (row == othersTitle && openGroup)
                 title = [self groupTitle:openGroup fallback:[[members objectForKey:openGroup] firstObject]];
             [self placeSection:row title:title at:y+LMSpace3 width:width];
+        } else if (row == folderTitle) {
+            NSString *title = [self groupTitle:openGroup fallback:[[members objectForKey:openGroup] firstObject]];
+            [folderTitle setFrame:frame];
+            [(LMTabItem *)folderTitle showTitle:title icon:-1 detail:NO count:0 arrow:LMIconEdit];
+            [folderTitle configure:[@"Rename Group, " stringByAppendingString:title] label:@"" selected:NO palette:p];
+            [navigation addObject:folderTitle];
         } else if (row == archiveHeading) {
             y += gap; frame.origin.y = y;
             NSString *name = [NSString stringWithFormat:@"%@ Archived (%lu)",showingArchive ? @"Hide" : @"Show",(unsigned long)archived];

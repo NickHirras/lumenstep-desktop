@@ -107,6 +107,75 @@
         @"leave_group", @"op", dictStr(t, @"id"), @"thread_id", dictStr(t, @"group_id"), @"group", nil]];
 }
 
+// Resolve the menu's identity again on activation. The selected chat may be elsewhere.
+- (NSMenuItem *)tabRenameItemForID:(NSInteger)key {
+    NSDictionary *t = [self tabForNumber:key];
+    if (!t || dictBool(t, @"archived")) return nil;
+    NSMenuItem *item = [[[NSMenuItem alloc] initWithTitle:@"Rename Chat…" action:@selector(renameChat:) keyEquivalent:@""] autorelease];
+    [item setTarget:self]; [item setRepresentedObject:dictStr(t, @"id")];
+    return item;
+}
+
+- (NSMenuItem *)tabRenameItemForGroup:(NSString *)group {
+    if ([group hasPrefix:@"project:"]) return nil;
+    NSMenuItem *item = [[[NSMenuItem alloc] initWithTitle:@"Rename Group…" action:@selector(renameGroup:) keyEquivalent:@""] autorelease];
+    [item setTarget:self]; [item setRepresentedObject:group];
+    return item;
+}
+
+- (void)showRename:(NSString *)identity group:(BOOL)group {
+    if (![identity length] || ![privacyLabel isHidden] || [LMReview activeIn:window]) return;
+    for (NSDictionary *t in dictArr([AssistantBrokerClient shared]->state, @"threads")) {
+        if (dictBool(t, @"archived") || ![dictStr(t, group ? @"group_id" : @"id") isEqual:identity]) continue;
+        [organizing release]; organizing = [t retain];
+        NSString *name = dictStr(t, group ? @"group_title" : @"title");
+        LMFormSheet *sheet = [LMFormSheet presentFormIn:window header:[self headerInset]
+            title:group ? @"Rename Group" : @"Rename Chat" explanation:nil
+            confirm:@"Rename" target:self action:@selector(renamed:)];
+        [sheet setValidator:self];
+        [sheet addField:group ? @"label" : @"title" label:group ? @"Group name" : @"Chat name"
+            required:!group value:name help:group ? @"Leave blank to use the oldest open chat’s title." : nil
+            remedy:@"Use up to 64 characters on one line."];
+        return;
+    }
+}
+
+- (void)renameChat:(NSMenuItem *)sender { [self showRename:[sender representedObject] group:NO]; }
+- (void)renameGroup:(NSMenuItem *)sender { [self showRename:[sender representedObject] group:YES]; }
+
+- (BOOL)formSheet:(LMFormSheet *)sheet acceptsValue:(NSString *)value forKey:(NSString *)key {
+    NSString *name = [value stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if ([key isEqual:@"title"] && [name isEqual:@"New Thread"]) return NO;
+    return [name lengthOfBytesUsingEncoding:NSUTF32LittleEndianStringEncoding] <= 64 * 4 &&
+        [name rangeOfCharacterFromSet:[NSCharacterSet controlCharacterSet]].location == NSNotFound;
+}
+
+- (NSString *)formSheet:(LMFormSheet *)sheet remedyForKey:(NSString *)key value:(NSString *)value {
+    if ([key isEqual:@"title"] && [[value stringByTrimmingCharactersInSet:
+            [NSCharacterSet whitespaceAndNewlineCharacterSet]] isEqual:@"New Thread"])
+        return @"Choose a name other than “New Thread”.";
+    return nil;
+}
+
+- (void)renamed:(LMFormSheet *)sheet {
+    NSDictionary *t = [organizing autorelease]; organizing = nil;
+    if (![sheet confirmed] || ![privacyLabel isHidden]) return;
+    BOOL group = [sheet fieldForKey:@"label"] != nil;
+    NSString *name = [[sheet stringForKey:group ? @"label" : @"title"]
+        stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if ([name isEqual:dictStr(t, group ? @"group_title" : @"title")]) return;
+    if (group) {
+        [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+            @"label_group", @"op", dictStr(t, @"id"), @"thread_id", dictStr(t, @"group_id"), @"group",
+            dictStr(t, @"group_title"), @"expected_label", name, @"label", nil]];
+    } else {
+        [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+            @"organize", @"op", dictStr(t, @"id"), @"thread_id", dictStr(t, @"library_revision"), @"revision",
+            name, @"title", [NSNumber numberWithBool:dictBool(t, @"favorite")], @"favorite",
+            @"keep", @"action", dictStr(t, @"group_id"), @"group", nil]];
+    }
+}
+
 - (void)organizeThread:(id)sender {
     if (![privacyLabel isHidden] || [LMReview activeIn:window]) return;
     NSDictionary *t = [self currentThread];
@@ -144,7 +213,7 @@
     }
     [sheet addControl:@"group" label:@"Group" control:group help:nil];
     [sheet addField:@"label" label:@"Group name" required:NO value:dictStr(t, @"group_title")
-        help:@"Leave blank to use the first chat’s title." remedy:@"Use a single line."];
+        help:@"Leave blank to use the oldest open chat’s title." remedy:@"Use a single line."];
 }
 
 - (void)organized:(LMFormSheet *)sheet {
@@ -161,7 +230,7 @@
         [sheet stringForKey:@"title"], @"title", [NSNumber numberWithBool:
             [(LMChoice *)[sheet controlForKey:@"favorite"] indexOfSelectedItem] == 1], @"favorite",
         action, @"action", target ?: @"", @"target", dictStr(t, @"group_id"), @"group",
-        [sheet stringForKey:@"label"] ?: @"", @"label", nil]];
+        [sheet stringForKey:@"label"] ?: @"", @"label", dictStr(t, @"group_title"), @"expected_label", nil]];
 }
 
 - (void)toggleProjects:(id)sender {

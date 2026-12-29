@@ -24,6 +24,9 @@ typedef NS_ENUM(NSInteger, LMTabActivity) { LMTabIdle, LMTabWorking, LMTabNeedsA
 - (NSString *)tabSearchTextForID:(NSInteger)key;
 // Opt in to a folder overview with direct access to tabs waiting for input.
 - (LMTabActivity)tabActivityForID:(NSInteger)key;
+// Return a fresh command bound to the target identity, or nil for a read-only item.
+- (NSMenuItem *)tabRenameItemForID:(NSInteger)key;
+- (NSMenuItem *)tabRenameItemForGroup:(NSString *)group;
 // Clients can look up additional local matches without sending whole archives to the view.
 - (void)tabSidebar:(LMTabSidebar *)sidebar searchChanged:(NSString *)query;
 // A drag onto any member (or its group heading) joins the source to that group.
@@ -55,7 +58,7 @@ typedef NS_ENUM(NSInteger, LMTabActivity) { LMTabIdle, LMTabWorking, LMTabNeedsA
     NSMutableDictionary *groupHeadings, *collapsedGroups;
     NSString *openGroup;
     NSPoint overviewScroll;
-    LMBarButton *back;
+    LMBarButton *back, *folderTitle;
     NSTextField *collectionTitle, *needsTitle, *groupsTitle, *othersTitle;
     NSMutableDictionary *shortcuts;
     NSArray *folderNavigation;

@@ -20,6 +20,7 @@
 - (BOOL)allowsGrouping;
 - (void)trackTabPress:(NSEvent *)event button:(LMBarButton *)button;
 - (void)toggleGroup:(id)sender;
+- (NSMenuItem *)renameItemForButton:(LMBarButton *)item;
 @end
 
 @interface LMTabItem : LMBarButton {
@@ -59,7 +60,7 @@
             symbol == LMIconFolder ? palette.success : marked ? ink : palette.mutedStrong;
         LMDrawIcon((LMIcon)symbol, NSMakeRect(right ? end-side : start,mid-side/2,side,side),LMRawColor(tint),right);
     }
-    start += side + LMSpace2;
+    if (symbol >= 0 || secondary) start += side + LMSpace2;
     if (disclosure >= 0) {
         end -= side;
         LMDrawIcon((LMIcon)disclosure,NSMakeRect(right ? NSWidth(box)-end-side : end,mid-side/2,side,side),
@@ -75,9 +76,16 @@
     }
     CGFloat height = secondary ? LMTypeCaptionHeight : LMTypeLabelHeight;
     LMDrawLabel(resultTitle, NSMakeRect(right ? NSWidth(box)-end : start, mid-height/2, end-start, height),
-        LMFont(secondary ? LMTypeCaptionSize : LMTypeLabelSize, !secondary && (symbol == LMIconFolder || marked)),LMRawColor(ink));
+        LMFont(secondary ? LMTypeCaptionSize : LMTypeLabelSize, !secondary && (symbol == LMIconFolder || disclosure == LMIconEdit || marked)),LMRawColor(ink));
 }
 - (void)setDropTarget:(BOOL)flag { if (dropTarget != flag) { dropTarget = flag; [self setNeedsDisplay:YES]; } }
+- (NSMenu *)lumenContextMenuForEvent:(NSEvent *)event {
+    NSMenuItem *item = [(LMTabSidebar *)[self target] renameItemForButton:self];
+    if (!item) return [super lumenContextMenuForEvent:event];
+    NSMenu *menu = [[[NSMenu alloc] initWithTitle:@""] autorelease];
+    [menu addItem:item];
+    return menu;
+}
 - (void)mouseDown:(NSEvent *)event {
     if (sel_isEqual([self action], @selector(choose:)) && [(LMTabSidebar *)[self target] allowsGrouping]) {
         [(LMTabSidebar *)[self target] trackTabPress:event button:self];
@@ -149,6 +157,8 @@
 - (NSTextField *)sectionIn:(NSView *)parent {
     NSTextField *label = [[[NSTextField alloc] initWithFrame:NSZeroRect] autorelease];
     [label setEditable:NO]; [label setBezeled:NO]; [label setDrawsBackground:NO];
+    [[label cell] setWraps:NO];
+    [[label cell] setLineBreakMode:NSLineBreakByTruncatingTail];
     [label setFont:LMFont(parent == self ? LMTypeLabelSize : LMTypeCaptionSize,YES)];
     [parent addSubview:label];
     return label;
@@ -189,6 +199,8 @@
         if ([owner respondsToSelector:@selector(tabActivityForID:)]) {
             shortcuts = [NSMutableDictionary new];
             back = [self buttonIn:self action:@selector(allTabs:)];
+            folderTitle = [self buttonIn:list action:@selector(renameItem:)];
+            [folderTitle setHidden:YES];
             collectionTitle = [self sectionIn:self];
             needsTitle = [self sectionIn:list];
             groupsTitle = [self sectionIn:list];
@@ -297,7 +309,7 @@
     if (!folders && folderNavigation) {
         [folderNavigation release]; folderNavigation = nil;
         for (LMBarButton *item in [shortcuts allValues]) [item setHidden:YES];
-        [groupsTitle setHidden:YES]; [needsTitle setHidden:YES]; [othersTitle setHidden:YES];
+        [groupsTitle setHidden:YES]; [needsTitle setHidden:YES]; [othersTitle setHidden:YES]; [folderTitle setHidden:YES];
     }
     LMPalette p = LMPaletteCurrent();
     [query setHidden:!searching]; [summary setHidden:!searching]; [create setHidden:searching];
@@ -502,10 +514,19 @@
     [self arrange];
     if (changed) [self revealSelection];
 }
+- (NSMenuItem *)renameItemForButton:(LMBarButton *)item {
+    if (sel_isEqual([item action], @selector(choose:)) && [owner respondsToSelector:@selector(tabRenameItemForID:)])
+        return [owner tabRenameItemForID:[item tag]];
+    if (![owner respondsToSelector:@selector(tabRenameItemForGroup:)]) return nil;
+    NSString *gid = item == folderTitle ? openGroup : [[groupHeadings allKeysForObject:item] firstObject];
+    return gid ? [owner tabRenameItemForGroup:gid] : nil;
+}
+- (BOOL)renameItem:(LMBarButton *)sender {
+    NSMenuItem *command = [self renameItemForButton:sender];
+    return command && [NSApp sendAction:[command action] to:[command target] from:command];
+}
 - (void)toggleGroup:(id)sender {
-    NSString *gid = nil;
-    for (NSString *candidateID in groupHeadings)
-        if ([groupHeadings objectForKey:candidateID] == sender) { gid = candidateID; break; }
+    NSString *gid = [[groupHeadings allKeysForObject:sender] firstObject];
     if (!gid) return;
     if (folderNavigation) {
         [self enterGroup:gid]; [self arrange];
@@ -711,6 +732,11 @@
     [self reconcile];
 }
 - (BOOL)handleSearchKey:(NSEvent *)event {
+    id focusedItem = [[self window] firstResponder];
+    if ([[event charactersIgnoringModifiers] length] == 1 && [[event charactersIgnoringModifiers] characterAtIndex:0] == NSF2FunctionKey &&
+        !([event modifierFlags] & (NSControlKeyMask|NSAlternateKeyMask|NSCommandKeyMask|NSShiftKeyMask)) &&
+        [focusedItem isKindOfClass:[LMTabItem class]] && [focusedItem target] == self)
+        return [self renameItem:focusedItem];
     if (folderNavigation && [[event charactersIgnoringModifiers] isEqual:@"\177"]) {
         LMBarButton *item = (LMBarButton *)[[self window] firstResponder];
         if ([folderNavigation containsObject:item] && [buttons objectForKey:[NSNumber numberWithInteger:[item tag]]] == item

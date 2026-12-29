@@ -2093,7 +2093,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
 @interface AssistantWindow : LMDocumentWindow
 @end
 
-@interface AssistantWindowController : NSObject <NSWindowDelegate, LMTabSidebarDelegate, AssistantComposerDelegate, AssistantSuggestionOwner> {
+@interface AssistantWindowController : NSObject <NSWindowDelegate, LMTabSidebarDelegate, LMFormSheetValidator, AssistantComposerDelegate, AssistantSuggestionOwner> {
 @public
     AssistantWindow *window;
     AssistantRootView *root;

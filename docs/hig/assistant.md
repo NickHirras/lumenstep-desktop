@@ -91,11 +91,15 @@ Start with **Chats** and left-aligned titles. Grouping is optional. A project fo
 
 Drop a chat on another to create a folder. Drop more onto its name or preview. Use the oldest open member’s title until someone names the group. The first line opens the folder without changing the conversation. The second opens the indicated chat directly. **All chats** returns to the previous scroll position. New chats inside a manual group join it with their own defaults. Drag a member to blank sidebar space to ungroup it. **Organize Thread** (Ctrl+Shift+J) offers a keyboard alternative, plus rename, favorite, group label and ungroup everyone. Archiving the last member hides the folder until a member is restored.
 
+Show group headings on one line with an ellipsis when needed. Right-click a chat or a manual group and choose **Rename Chat…** or **Rename Group…**, or press F2 on the focused row. The preview targets its chat. Inside a manual group the heading and its pencil open the same form. Keep the current conversation open throughout. A chat starts with the first line of its first message or the attachment name. Clearing a group name restores automatic naming. Project headings follow folder names.
+
 **Needs you** lists pending questions and permission requests even while browsing another group. Post one Assistant attention notification per request with **Open Chat**. Omit conversation titles, questions, commands and paths. Honor notification settings, privacy and Do Not Disturb. Open only the requesting chat and require a separate decision there. Withdraw the notice on answer, denial, timeout or cancellation.
 
 **Search Tabs** (Ctrl+Shift+A) searches titles, group labels and visible message text locally. Return only matching identifiers when searching saved messages. Active chats can also match a project path. Never include tool payloads, reasoning or unsent drafts. Block search during screen sharing. Use **Threads** (Ctrl+Shift+K) for thread actions even when the toolbar is too narrow.
 
-**Acceptance.** Drag two chats from different folders together. Add a third and label the group Screensaver. Open it, return to All chats, search for a line from a reply and open that member. With another group open, answer a question through its system notification and check it disappears. Archive one, rename the group and restore the member by searching for its text. Check all three grants, rename and favorite one, then ungroup. Check the console favorite and title. Simulate a failed save and check that no partial move appears.
+**Acceptance.** Check a long group title at minimum width in both appearances. Rename a different chat from its context menu, check the current chat stays selected, then rename the group from inside it. Cancel a second rename and check that the name stays put.
+
+Drag two chats from different folders together. Add a third and label the group Screensaver. Open it, return to All chats, search for a line from a reply and open that member. With another group open, answer a question through its system notification and check it disappears. Archive one, rename the group and restore the member by searching for its text. Check all three grants, rename and favorite one, then ungroup. Check the console favorite and title. Simulate a failed save and check that no partial move appears.
 
 ## Review, agents and follow-ups
 

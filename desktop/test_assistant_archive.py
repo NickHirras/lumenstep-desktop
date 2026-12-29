@@ -470,6 +470,32 @@ class AssistantArchiveTests(unittest.TestCase):
         b._dispatch_ui_op(dict(op='dissolve_group', thread_id=c['id'], group=group))
         self.assertFalse(b._find_thread_locked(d['id'])['group_id'])
 
+    def test_rename_inactive_chat_and_group_independently(self):
+        b = self.broker()
+        first = b._create_thread_locked(title='Reading list')
+        other = b._create_thread_locked(title='May notes')
+        first['favorite'] = True
+        b._dispatch_ui_op(dict(op='group_with', thread_id=first['id'], target=other['id']))
+        group = first['group_id']
+        info = next(t for t in b.ui_state_payload()['threads'] if t['id'] == first['id'])
+        rename = dict(op='organize', thread_id=first['id'], group=group, action='keep',
+                      revision=info['library_revision'], favorite=True, title='Summer reading')
+        label = dict(op='label_group', thread_id=first['id'], group=group, expected_label='', label='Book club')
+        b._dispatch_ui_op(label)
+        b._dispatch_ui_op(rename)
+        b._dispatch_ui_op(label | dict(label='Stale label'))
+        b._dispatch_ui_op(rename | dict(title='Stale name'))
+        self.assertEqual(b.active_thread_id, other['id'])
+        self.assertEqual((first['title'], other['title']), ('Summer reading', 'May notes'))
+        self.assertTrue(first['favorite'])
+        self.assertEqual([t['group_title'] for t in (first, other)], ['Book club'] * 2)
+        b._dispatch_ui_op(label | dict(expected_label='Book club', label=''))
+        self.assertEqual([t['group_title'] for t in (first, other)], ['', ''])
+        b.shutdown()
+        b = self.broker()
+        self.assertEqual(b._find_thread_locked(first['id'])['title'], 'Summer reading')
+        self.assertEqual(b._find_thread_locked(other['id'])['group_id'], group)
+
     def test_group_refuses_stale_hidden_and_failed_writes(self):
         b = self.broker()
         a, c = b.threads[0], b._create_thread_locked()

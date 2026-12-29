@@ -48,7 +48,10 @@ def organize(broker, tid, msg):
                 raise ValueError('Use up to 64 characters on one line.')
             if op == 'new_group':
                 changes = [(thread, dict(group_id=uuid.uuid4().hex, group_title=label))]
-            elif members and msg.get('group') == group:
+            elif (not members or msg.get('group') != group or
+                  'expected_label' in msg and msg['expected_label'] != thread.get('group_title', '')):
+                raise ValueError('The group changed. Try again.')
+            else:
                 changes = [(t, dict(group_title=label)) for t in members]
         elif op in ('leave_group', 'dissolve_group') and group and msg.get('group') == group:
             changes = [(t, dict(group_id='', group_title=''))
