@@ -930,22 +930,34 @@ print(json.dumps(dict(type='result', result='Kyoto family travel', session_id='i
             t['_ci_offer'] = plan
             b._dispatch_ui_op(msg)
             self.assertEqual(submit.call_count, 1)
+            t['activity_at'] = 1.0
             assistant_streams._read_ci(b, t['id'], t['_ci'])
             self.assertIn('1 success', t['ci_status'])
             self.assertNotIn('_ci', t)
+            # The result is news of its own, whatever the chat said last.
+            self.assertEqual(t['ci_outcome'], 'passed')
+            self.assertGreater(t['activity_at'], 1.0)
+            # One run that failed among those that passed is a failure.
+            t['_ci_offer'] = plan
+            b._dispatch_ui_op(msg)
+            run.return_value = Mock(stdout=b'Linux\tsuccess\turl\nmacOS\tfailure\turl\n')
+            assistant_streams._read_ci(b, t['id'], t['_ci'])
+            self.assertEqual(t['ci_outcome'], 'failed')
             t['_ci_offer'] = plan
             b._dispatch_ui_op(msg)
             command[-1] = '2'*40
             assistant_streams._read_ci(b, t['id'], t['_ci'])
-            run.assert_called_once()
+            self.assertEqual(run.call_count, 2)
             self.assertNotIn('_ci', t)
+            self.assertFalse(t['ci_outcome'])  # ended without reading the runs
             t['_ci_offer'] = plan
             b._dispatch_ui_op(msg)
             watch = t['_ci']
             b._dispatch_ui_op(dict(op='watch_ci', thread_id=t['id']))
             assistant_streams._read_ci(b, t['id'], watch)
             self.assertFalse(t['ci_status'])
-            run.assert_called_once()
+            self.assertNotIn('ci_outcome', t)
+            self.assertEqual(run.call_count, 2)
 
     def test_schedule_preserves_drafts_and_never_sends(self):
         b = self.broker()
@@ -959,7 +971,9 @@ print(json.dumps(dict(type='result', result='Kyoto family travel', session_id='i
                 assistant_streams.tick(b)
                 self.assertEqual(t['schedule']['due'], 0)
                 t[field] = old
+            t['activity_at'] = 1.0
             assistant_streams.tick(b)
+            self.assertGreater(t['activity_at'], 1.0)
             self.assertEqual(t['draft_text'], '/review')
             self.assertGreater(t['schedule']['due'], 0)
             send.assert_not_called()

@@ -21,6 +21,9 @@ testenv.isolate(integration=True)
 
 CLAUDE = {'id': 'claude', 'name': 'Claude Code', 'protocol': 'claude_stream', 'installed': True, 'authState': 'signed_in'}
 SECRET = 'git push https://x:SECRET-TOKEN@example.invalid'
+# Every phrase the list once accepted from a chat's status. An agent can title a tool with any.
+PHRASES = ('Starting…', 'Responding…', 'Working…', 'Resuming…', 'Reading text in the image on this device…',
+           'Question skipped', 'Permission denied', 'Summarizing section 1 of 3 ·', 'Using a tool')
 TALL = 'Can we make the input box a little taller?'
 DOCK = 'Add a vertical Dock on the left or right'
 MEMORY = 'Identify Python memory use'
@@ -62,6 +65,17 @@ def controls() -> None:
     print(json.dumps(found))
 
 
+def elsewhere() -> None:
+    """Child process: a window of another app, to take the keyboard from Assistant."""
+    import gi
+    gi.require_version('Gtk', '3.0')
+    from gi.repository import Gtk
+    window = Gtk.Window(title='Elsewhere')
+    window.set_default_size(360, 240)
+    window.show()
+    Gtk.main()
+
+
 def chats(now: float) -> list[dict]:
     def chat(number: int, title: str, age: float, **values) -> dict:
         return {'id': f't-{number}', 'numeric_id': number, 'title': title, 'provider': 'claude', 'mode': 'safe',
@@ -69,7 +83,7 @@ def chats(now: float) -> list[dict]:
                              {'id': f'a{number}', 'role': 'assistant', 'provider': 'claude', 'text': 'Done.'}],
                 'starters': [], 'updated_at': now - age, 'activity_at': now - age, **values}
 
-    working = chat(1, TALL, 420, running=True, turn_started=now - 420, status=SECRET)
+    working = chat(1, TALL, 420, running=True, turn_started=now - 420, status=SECRET, activity={'kind': 'tool'})
     working['messages'][-1]['tools'] = [{'id': 'x', 'label': SECRET, 'state': 'running'}]
     failed = chat(4, TIMER, 180, unread='a4')
     failed['messages'][-1]['error'] = 'The agent stopped before it finished.'
@@ -82,7 +96,7 @@ def chats(now: float) -> list[dict]:
             failed, stopped,
             chat(6, TRAIN, 2 * 3600),
             chat(7, STYLUS, 300, group_id='release', group_title='Release work', running=True,
-                 turn_started=now - 300, status='Responding…'),
+                 turn_started=now - 300, status=SECRET, activity={'kind': 'responding'}),
             chat(8, BATTERY, 3 * 86400, group_id='release', group_title='Release work'),
             chat(9, LOGO, 20 * 86400)]
 
@@ -233,7 +247,7 @@ def main(out: Path) -> None:
 
     # A turn starts, and a minute passes with no word from the broker.
     chat(LOGO).update(running=True, turn_started=time.time() - 40, updated_at=time.time() - 40,
-                      activity_at=time.time() - 40, status='Starting…')
+                      activity_at=time.time() - 40, status=SECRET, activity={'kind': 'starting'})
     show()
     find(f'{LOGO}, Working, Starting, ')
     screen('turn-starts-light')
@@ -302,6 +316,120 @@ def main(out: Path) -> None:
 
     start()
     away()
+
+    # Whatever an agent calls a tool, none of it reaches the list or its search.
+    for phrase in PHRASES:
+        chat(TALL)['status'] = chat(STYLUS)['status'] = f'{phrase} {SECRET}'
+        chat(TALL)['messages'][-1]['tools'][0]['label'] = f'{phrase} {SECRET}'
+        show(.4)
+        find(f'{TALL}, Working for 7 minutes, Using a tool, ')
+        names = [item[0] for item in seen()]
+        said = [name for name in names if 'SECRET' in name or 'git push' in name]
+        assert not said, f'{phrase}: {said}'
+    # Nor does anything but a known word with whole numbers in range.
+    for activity, words in (({'kind': 'summarizing', 'part': 2, 'of': 5}, ', Summarizing section 2 of 5'),
+                            ({'kind': 'summarizing', 'part': SECRET, 'of': 3}, ''),
+                            ({'kind': 'summarizing', 'part': 5, 'of': 3}, ''),
+                            ({'kind': 'summarizing', 'part': 1.5, 'of': 3}, ''),
+                            ({'kind': SECRET}, ''), (SECRET, '')):
+        chat(STYLUS)['activity'] = activity
+        show(.6)
+        name = find(f'Go to {STYLUS}, ', scrolled=True)[0]
+        assert name == f'Go to {STYLUS}, Working for 5 minutes{words}', (activity, name)
+    key('-M', 'ctrl', '-M', 'shift', '-k', 'a', '-m', 'shift', '-m', 'ctrl')
+    key('-d', '20', 'SECRET')
+    find('No matching tabs')
+    key('-k', 'Escape')
+
+    # A commit's checks say how they ended, and Search Tabs finds a chat by what its row says.
+    for title, outcome, words in ((MEMORY, 'passed', 'CI passed'), (TIMER, 'failed', 'CI failed'),
+                                  (EXPORT, 'unfinished', 'CI did not finish'), (LOGO, '', 'CI watch ended')):
+        chat(title).update(unread='ci', ci_outcome=outcome, activity_at=time.time() - 120,
+                           ci_status='CI · 111111111111 · 1 failure, 2 success')
+    show()
+    for title, words in ((MEMORY, 'CI passed'), (TIMER, 'CI failed'), (EXPORT, 'CI did not finish'),
+                         (LOGO, 'CI watch ended')):
+        find(f'{title}, {words} 2 minutes ago, not yet seen, ', scrolled=True)
+    screen('ci-light')
+    for term, title in (('did not finish', EXPORT), ('needs answer', DOCK), ('CI passed', MEMORY)):
+        key('-M', 'ctrl', '-M', 'shift', '-k', 'a', '-m', 'shift', '-m', 'ctrl')
+        key('-d', '20', term)
+        find(f'{title}, ')
+        find('1 of 9 tabs')
+        key('-k', 'Escape')
+
+    # Two windows. A reply is seen only in a window that has the keyboard, so going back to
+    # one window must not read what another still shows unread.
+    start()
+    active = 't-9'
+    show()
+    find(f'{LOGO}, ')
+    click(f'{LOGO}, ')
+    show()
+    active = 't-6'
+    show()
+    key('-M', 'ctrl', '-M', 'shift', '-k', 'n', '-m', 'shift', '-m', 'ctrl', pause=2.5)
+    show()
+
+    def titles() -> list[str]:
+        return subprocess.check_output(['wlrctl', 'toplevel', 'list'], text=True).splitlines()
+
+    def focus(title: str) -> None:
+        subprocess.run(['wlrctl', 'toplevel', 'focus', f'title:{title}'], check=True)
+        time.sleep(1.2)
+
+    first, second = f'{LOGO} — Assistant', f'{TRAIN} — Assistant'
+    assert sum(' — Assistant' in line for line in titles()) == 2, titles()
+    assert any(first in line for line in titles()) and any(second in line for line in titles()), titles()
+    other = subprocess.Popen([sys.executable, '-B', __file__, 'elsewhere'])
+    time.sleep(2)
+
+    def read_logo() -> list:
+        return [m for m in heard if m['op'] == 'mark_read' and m['thread_id'] == 't-9']
+
+    try:
+        focus(first)
+        focus('Elsewhere')
+        before = len(read_logo())
+        chat(LOGO).update(unread='b9', activity_at=time.time())
+        show()
+        assert len(read_logo()) == before, 'Read with the keyboard in another app'
+        focus(second)
+        show()
+        assert len(read_logo()) == before, 'Read by going to the other Assistant window'
+        screen('two-windows-light')
+        focus(first)
+        show()
+        assert read_logo()[before:] == [{'op': 'mark_read', 'thread_id': 't-9', 'message_id': 'b9'}], read_logo()
+        chat(LOGO)['unread'] = ''
+        # The same with a reply that arrives while the other window is in use.
+        focus(second)
+        before = len(read_logo())
+        chat(LOGO).update(unread='c9', activity_at=time.time())
+        show()
+        assert len(read_logo()) == before, 'Read behind the window with the keyboard'
+        focus(first)
+        show()
+        assert len(read_logo()) == before + 1, read_logo()
+    finally:
+        other.kill()
+        other.wait(5)
+
+    # Minimized, a time is not redrawn, and it is brought up to date on the way back.
+    start()
+    away()
+    chat(LOGO).update(activity_at=time.time() - 50)
+    show()
+    find(f'{LOGO}, Claude Code, last active just now')
+    subprocess.run(['wlrctl', 'toplevel', 'minimize', f'title:{TRAIN} — Assistant'], check=True)
+    time.sleep(20)
+    subprocess.run(['wlrctl', 'toplevel', 'focus', f'title:{TRAIN} — Assistant'], check=True)
+    time.sleep(1.5)
+    find(f'{LOGO}, Claude Code, last active 1 minute ago')
+    screen('back-from-minimized-light')
+
+    start()
+    away()
     drag_edge(219, 187, 320)
     away()
     both('narrowest')
@@ -344,5 +472,7 @@ def main(out: Path) -> None:
 if __name__ == '__main__':
     if sys.argv[1] == 'controls':
         controls()
+    elif sys.argv[1] == 'elsewhere':
+        elsewhere()
     else:
         main(Path(sys.argv[1]))
