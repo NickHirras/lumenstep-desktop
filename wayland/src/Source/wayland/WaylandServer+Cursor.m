@@ -102,7 +102,12 @@ pointer_handle_enter(void *data, struct wl_pointer *pointer, uint32_t serial,
   wlconfig->pointer.y = sy;
   wlconfig->pointer.serial = serial;
   wlconfig->event_serial = serial;
-  [(WaylandServer *)GSCurrentServer() setcursor:wlconfig->cursor];
+  /* A surface that passed over a still pointer, such as a notification,
+     gives it back with an enter. That is no movement. */
+  if ([NSCursor isHiddenUntilMouseMoves])
+    [GSCurrentServer() hidecursor];
+  else
+    [GSCurrentServer() setcursor:wlconfig->cursor];
 }
 
 static void

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Verify wl_pointer.set_cursor always uses the latest wl_pointer.enter serial
-// (never keyboard or button serials) and mouseLocationOnScreen:window: tracks
-// the live NSWindow frame origin after configure events.
+// (never keyboard or button serials), a pointer hidden until it moves stays
+// hidden on enter, and mouseLocationOnScreen:window: tracks the live NSWindow frame origin after configure events.
 #import <AppKit/AppKit.h>
 #import "wayland/WaylandServer.h"
 #include <assert.h>
@@ -260,6 +260,17 @@ int main(void) {
     serve(&cfg);
     assert(setCursorCalls == 3 && lastCursorSerial == 42 && lastCursorSurface == NULL);
 
+    // A pointer hidden until it moves stays hidden when a surface above it goes away.
+    for (int hidden = 1; hidden >= 0; hidden--) {
+        uint32_t serial = 102 + 2 * (1 - hidden);
+        [NSCursor setHiddenUntilMouseMoves:hidden];
+        pointer_listener.leave(&cfg, cfg.pointer.wlpointer, serial, winSurface);
+        pointer_listener.enter(&cfg, cfg.pointer.wlpointer, serial + 1, winSurface,
+                               wl_fixed_from_int(120), wl_fixed_from_int(80));
+        serve(&cfg);
+        assert(lastCursorSerial == serial + 1 && (lastCursorSurface == NULL) == hidden);
+    }
+
     // Configure resets NSWindow->_frame.origin to (0, 0) while struct window retains stale pos_x/pos_y.
     fakeWin = [FakeNSWindow new];
     fakeWin.frame = NSMakeRect(0, 0, 960, 670);
@@ -273,10 +284,11 @@ int main(void) {
     winID = 99;
     loc = [testServer mouseLocationOnScreen:0 window:&winID];
     assert(winID == 0 && loc.x == -1.0 && loc.y == -1.0);
+    setCursorCalls = 0;
     [testServer setcursor:&cur];
     [testServer hidecursor];
     serve(&cfg);
-    assert(setCursorCalls == 3);
+    assert(setCursorCalls == 0);
 
     [fakeWin release];
     [pool drain];

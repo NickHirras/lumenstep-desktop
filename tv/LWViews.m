@@ -136,6 +136,7 @@ static void LWDrawChannelBadgeArt(NSRect rect, LWChannel *channel, CGFloat radiu
 - (void)dismissSourceSheet:(id)sender;
 - (void)revealTheatreControls;
 - (void)updateTheatreControls;
+- (BOOL)isChannelBadgeShown;
 - (void)refreshSingleSource:(LWSource *)source;
 - (void)removeSource:(LWSource *)source;
 - (void)startRecordingChannel:(LWChannel *)channel programTitle:(NSString *)progTitle;
@@ -1492,8 +1493,8 @@ static const CGFloat kLWChannelRowHeight = 52.0;
         [self drawBusyText];
     }
 
-    // Top-left status pill when playing or paused
-    if (![controller playingMovieName] && (st == LWPlayerPlaying || st == LWPlayerPaused)) {
+    // Top-left status pill when playing or paused. Over a bare picture it comes and goes with the controls.
+    if ([controller isChannelBadgeShown] && ![controller playingMovieName] && (st == LWPlayerPlaying || st == LWPlayerPaused)) {
         NSMutableString *pillText = [NSMutableString string];
         [pillText appendString:[engine isLiveStream] ? @"LIVE" : @"Recording"];
         LWChannel *activeCh = [controller playingChannel];
@@ -2037,6 +2038,15 @@ static const CGFloat kLWChannelRowHeight = 52.0;
     NSRectFill(NSMakeRect(0.0, NSHeight(b) - 1.0, NSWidth(b), 1.0));
 }
 @end
+
+// In full screen the pointer leaves with the controls and returns when it moves. It stays while
+// another window has the keyboard, or while it is over one, such as a menu or another display's.
+static void LWHidePointerInFullScreen(NSWindow *window) {
+    if (!LMWindowIsFullScreen(window) || ![window isKeyWindow] || [NSCursor isHiddenUntilMouseMoves]) return;
+    int under = 0;
+    [GSCurrentServer() mouseLocationOnScreen:[[window screen] screenNumber] window:&under];
+    if (under == [window windowNumber]) [NSCursor setHiddenUntilMouseMoves:YES];
+}
 
 #include "LWMovieView.inc"
 
@@ -5726,6 +5736,10 @@ static NSString *LMCastContentTypeForPath(NSString *pathOrURL) {
     [self updateTheatreControls];
 }
 
+- (BOOL)isChannelBadgeShown {
+    return !(theatreMode || fullScreenMode) || [self rootView]->theatreControlsVisible;
+}
+
 // The controls stay while they are used or nothing plays, and leave after a while of watching.
 - (void)updateTheatreControls {
     LWRootView *root = [self rootView];
@@ -5734,6 +5748,7 @@ static NSString *LMCastContentTypeForPath(NSString *pathOrURL) {
     BOOL visible = !sheetOpen && (![engine isPlaying] ||
         LMMotionNow() - root->lastTheatreInteraction < LMMediaControlsIdleMs / 1000.0 ||
         [root->transportBar isInUseByKeyboard:root->theatreKeyboardControls]);
+    if (!visible && !sheetOpen) LWHidePointerInFullScreen(mainWindow);
     if (root->theatreControlsVisible == visible) return;
     NSResponder *focus = [mainWindow firstResponder];
     if (!visible && [focus isKindOfClass:[NSView class]] && [(NSView *)focus isDescendantOf:root->transportBar]) {
@@ -5767,6 +5782,7 @@ static NSString *LMCastContentTypeForPath(NSString *pathOrURL) {
     }
     fullScreenMode = !fullScreenMode;
     theatreMode = fullScreenMode;
+    if (!fullScreenMode) [NSCursor setHiddenUntilMouseMoves:NO];
     LWRootView *root = [self rootView];
     if (root) root->theatreKeyboardControls = NO;
     [self revealTheatreControls];
@@ -6640,6 +6656,7 @@ static NSString *LMCastContentTypeForPath(NSString *pathOrURL) {
 - (void)leaveWatchFullScreen {
     fullScreenMode = NO;
     theatreMode = NO;
+    [NSCursor setHiddenUntilMouseMoves:NO];
     if (LMWindowSupportsFullScreen()) LMWindowSetFullScreen(mainWindow, NO);
     else if ([mainWindow respondsToSelector:@selector(toggleFullScreen:)]) [mainWindow toggleFullScreen:nil];
     else if ([mainWindow utilityMaximized]) [mainWindow maximizeAfterMap];
@@ -6967,9 +6984,11 @@ static NSString *LMCastContentTypeForPath(NSString *pathOrURL) {
         [NSNumber numberWithBool:([self isMovieWindowVisible] &&
             ![movieWindow->movieView->transport isHidden])], @"movie_controls_visible",
         [NSNumber numberWithBool:([self isMovieWindowVisible] && LMWindowIsFullScreen(movieWindow))], @"movie_full_screen",
+        [NSNumber numberWithBool:[NSCursor isHiddenUntilMouseMoves]], @"pointer_hidden",
         [NSNumber numberWithBool:theatreMode || fullScreenMode], @"theatre",
         [NSNumber numberWithBool:((theatreMode || fullScreenMode) &&
             ![[self rootView]->transportBar isHidden])], @"theatre_controls_visible",
+        [NSNumber numberWithBool:[self isChannelBadgeShown]], @"channel_badge_visible",
         (selectedScope ?: @"all"), @"selected_scope",
         (searchQuery ?: @""), @"search_query",
         [self mcpPlayerStateString], @"player_state",

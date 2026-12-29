@@ -153,7 +153,16 @@ expect theatre_controls_visible True
 shot theatre-controls
 point 700 400
 expect theatre_controls_visible False
-shot theatre
+expect channel_badge_visible False
+expect pointer_hidden True
+grim -c "$OUT/watch-theatre.png"
+# The pointer returns with the controls as soon as it moves, and leaves with them again.
+point 720 420
+expect pointer_hidden False
+expect theatre_controls_visible True
+expect channel_badge_visible True
+grim -c "$OUT/watch-theatre-pointer.png"
+expect pointer_hidden True
 # Tab brings them back, and they stay for the keyboard.
 key Tab
 sleep 3.2
@@ -161,6 +170,8 @@ expect theatre_controls_visible True
 # Finding a channel needs the list, so it leaves Theatre.
 ctrl f
 expect theatre False
+expect pointer_hidden False
+expect channel_badge_visible True
 ctrl q
 wait "$pid" || true
 
@@ -434,7 +445,21 @@ point 720 420
 expect_movie_field movie_controls_visible True
 shot movie-controls
 expect_movie_field movie_controls_visible False
+expect_movie_field pointer_hidden False # only full screen hides it
 shot movie
+# Full screen, the pointer leaves with the controls and returns when full screen ends.
+key f
+expect_movie_field movie_full_screen True
+point 760 440
+expect_movie_field movie_controls_visible True
+expect_movie_field pointer_hidden False
+grim -c "$OUT/watch-movie-fullscreen-pointer.png"
+expect_movie_field pointer_hidden True
+expect_movie_field movie_controls_visible False
+grim -c "$OUT/watch-movie-fullscreen-alone.png"
+key Escape
+expect_movie_field movie_full_screen False
+expect_movie_field pointer_hidden False
 key space
 expect_movie_field player_state paused
 key Left

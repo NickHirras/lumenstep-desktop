@@ -7,6 +7,7 @@
     NSView *header;
     NSTimeInterval lastInteraction;
     BOOL keyboardControls;
+    BOOL fullScreen;
 }
 - (id)initWithFrame:(NSRect)frame controller:(LWWatchController *)controller;
 - (void)layoutViews;
@@ -45,7 +46,6 @@
 
 - (void)layoutViews {
     NSRect bounds = [self bounds];
-    BOOL fullScreen = LMWindowIsFullScreen([self window]);
     [header setHidden:fullScreen];
     CGFloat headerHeight = header && !fullScreen ? LMSizeHeader : 0;
     [header setFrame:NSMakeRect(0, 0, NSWidth(bounds), LMSizeHeader)];
@@ -83,6 +83,7 @@
     NSWindow *window = [self window];
     BOOL keepVisible = ![stage->controller->engine isPlaying] || [transport isInUseByKeyboard:keyboardControls];
     BOOL hide = !keepVisible && LMMotionNow() - lastInteraction >= LMMediaControlsIdleMs / 1000.0;
+    if (hide) LWHidePointerInFullScreen(window);
     if ([transport isHidden] == hide) return;
     if (hide && [[window firstResponder] isKindOfClass:[NSView class]] &&
         [(NSView *)[window firstResponder] isDescendantOf:transport]) {
@@ -138,6 +139,12 @@
 
 - (void)toplevelChanged:(NSNotification *)note {
     (void)note;
+    BOOL fullScreen = LMWindowIsFullScreen(self);
+    if (movieView->fullScreen != fullScreen) {
+        movieView->fullScreen = fullScreen;
+        [movieView revealControls]; // They show the way back, then leave with the pointer.
+        if (!fullScreen) [NSCursor setHiddenUntilMouseMoves:NO];
+    }
     [movieView layoutViews];
     [movieView refreshState];
 }
