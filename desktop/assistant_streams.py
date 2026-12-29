@@ -1,5 +1,9 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Local conversation organization, reviewed team requests and follow-ups."""
+import json
+import os
+from pathlib import Path
+import stat
 import time
 import uuid
 
@@ -218,6 +222,126 @@ def review_schedule(broker, tid, msg, conn):
     broker._reply(conn, reply)
 
 
+RECOVERY_CREDENTIALS = {
+    'claude': ('.claude.json', '.claude/.credentials.json'),
+    'codex': ('.codex/auth.json',),
+    'grok': ('.grok/auth.json',),
+    'antigravity': (
+        '.gemini/antigravity-cli/antigravity-oauth-token',
+        '.config/antigravity-cli/antigravity-oauth-token',
+        '.local/share/antigravity-cli/antigravity-oauth-token',
+        '.antigravity-cli/antigravity-oauth-token',
+        'antigravity-cli/antigravity-oauth-token',
+    ),
+    'copilot': ('.copilot/config.json',),
+}
+
+RECOVERY_ROUTE_OVERRIDES = {
+    'claude': ('CLAUDE_CONFIG_DIR', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL',
+               'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY'),
+    'codex': ('CODEX_HOME', 'CODEX_API_KEY', 'OPENAI_API_KEY', 'OPENAI_BASE_URL'),
+    'grok': ('GROK_HOME', 'XAI_API_KEY', 'XAI_BASE_URL'),
+    'antigravity': ('ANTIGRAVITY_HOME', 'GOOGLE_APPLICATION_CREDENTIALS', 'GOOGLE_API_KEY', 'GEMINI_API_KEY'),
+    'copilot': ('COPILOT_HOME', 'COPILOT_GITHUB_TOKEN', 'GH_TOKEN', 'GITHUB_TOKEN'),
+}
+
+RECOVERY_PROMPT = (
+    'Assistant was interrupted. Review the existing conversation and verify what actually finished '
+    'before continuing the last request. Continue only work you can verify is still needed. '
+    'Never repeat an external action with an unknown outcome or rely on a prior approval. '
+    'Ask the user before proceeding if you cannot verify the state or need a fresh decision.'
+)
+
+
+def recovery_account(home, provider):
+    """Use the account identity where available. Otherwise pin the credential file revision."""
+    if any(os.environ.get(name) for name in RECOVERY_ROUTE_OVERRIDES[provider]):
+        return None  # The file identity cannot verify an alternate route.
+    for relative in RECOVERY_CREDENTIALS[provider]:
+        path = home / relative
+        try:
+            info = path.lstat()
+            if not stat.S_ISREG(info.st_mode):
+                continue
+            if relative in ('.claude.json', '.codex/auth.json') and info.st_size <= 1024 * 1024:
+                try:
+                    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as stream:
+                        data = json.loads(stream.read(1024 * 1024))
+                    if provider == 'codex' and data.get('auth_mode') == 'chatgpt':
+                        account = (data.get('tokens') or {}).get('account_id')
+                        if account:
+                            return [relative, account]
+                    if relative == '.claude.json':
+                        account = (data.get('oauthAccount') or {}).get('accountUuid')
+                        if account:
+                            return [relative, account]
+                except (OSError, ValueError, AttributeError):
+                    pass
+            if relative != '.claude.json':
+                return [relative, info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
+        except OSError:
+            continue
+    return None
+
+
+def agent_identity(pid):
+    """Bind a process to its boot and start time so PID reuse cannot block a later restart."""
+    try:
+        boot = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+        status = Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()
+        if status[0] != 'Z':
+            return [pid, boot, status[19]]
+    except (OSError, IndexError):
+        pass
+    return None
+
+
+def live_agent(identity):
+    return bool(isinstance(identity, list) and len(identity) == 3 and type(identity[0]) is int
+                and agent_identity(identity[0]) == identity)
+
+
+def show_interrupted(thread):
+    messages = thread['messages']
+    if not messages or messages[-1].get('role') != 'assistant':
+        return
+    message = messages[-1]
+    message['stopped'] = True
+    message['error'] = 'The turn was interrupted. Review the conversation before asking to continue.'
+    thread['status'] = message['error']
+
+
+def recover_turn(thread, *, was_running):
+    """Convert an interrupted turn to a startup candidate or an actionable pause."""
+    schedule = thread.get('schedule')
+    automatic = isinstance(schedule, dict) and schedule.get('awaiting_result')
+    turn_finished(thread, 'The previous session ended during an automatic prompt.')
+    recover(thread)
+    recovery = thread.get('turn_recovery')
+    messages = thread['messages']
+    message = messages[-1] if messages else {}
+    if not was_running and not (isinstance(recovery, dict) and recovery.get('paused')):
+        return
+    if (not automatic and isinstance(recovery, dict) and recovery.get('sid')
+            and not recovery.get('claimed') and not recovery.get('blocked')
+            and not thread.get('archived') and recovery.get('message') == message.get('id')
+            and not any(tool.get('state') == 'running' for tool in message.get('tools', ()))):
+        recovery['paused'] = True
+        message['stopped'] = True
+        thread['status'] = 'Paused. Assistant will check whether it can resume.'
+    else:
+        thread.pop('turn_recovery', None)
+        if message.pop('stop_requested', False):
+            message['stopped'] = True
+            if not message.get('text'):
+                message['text'] = 'Stopped.'
+        else:
+            show_interrupted(thread)
+    for tool in message.get('tools', ()):
+        if tool.get('state') == 'running':
+            tool['state'] = 'cancelled'
+
+
 def recover(thread):
     """Recover rather than replay after Stop, a crash, changed access, or a second draft."""
     thread.pop('_queue_revision', None)
@@ -257,6 +381,9 @@ def tick(broker):
         return False
     if broker._presentation_hidden or broker.lock_path.exists():
         return True
+    if getattr(broker, '_resume_deferred', False):
+        broker._resume_deferred = False
+        broker._pool.submit(broker._resume_interrupted_turns)
     poll_ci(broker)
     now = time.time()
     changed = False
@@ -264,7 +391,7 @@ def tick(broker):
         for t in broker.threads:
             schedule = t.get('schedule')
             if (not isinstance(schedule, dict) or schedule.get('paused') or t.get('archived') or schedule.get('due', now + 1) > now
-                    or t.get('draft_text') or t.get('attachments') or t.get('queued')
+                    or t.get('draft_text') or t.get('attachments') or t.get('queued') or t.get('turn_recovery')
                     or broker._thread_busy_locked(t)):
                 continue
             if schedule.get('mode', 'draft') == 'automatic':
@@ -323,6 +450,9 @@ def watch_ci(broker, tid, msg):
             t['ci_status'] = 'Waiting for GitHub Actions…'
         broker._save_threads_locked()
     broker._broadcast_state()
+    if getattr(broker, '_resume_deferred', False):
+        broker._resume_deferred = False
+        broker._pool.submit(broker._resume_interrupted_turns)
     poll_ci(broker)
 
 

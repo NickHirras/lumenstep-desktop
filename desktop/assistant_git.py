@@ -4,6 +4,9 @@ from collections import Counter
 from pathlib import Path
 import os
 import re
+import stat
+import subprocess
+import tempfile
 import threading
 import time
 import uuid
@@ -47,9 +50,10 @@ def inspect_repository(path: str | Path) -> dict:
 _BRANCH_NAME = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._/-]{0,119}$')
 WORKTREE_WARNING = ('This creates a separate checkout beside the selected project. The original checkout '
                     'may be shared with other chats and keeps its uncommitted changes. The new chat '
-                    'will be attached to this worktree only. Nothing is deleted.')
+                    'will be attached to this worktree only.')
 _review_lock = threading.Lock()
 _action_lock = threading.Lock()
+_CLEANUP_MARKER = 'lumen-assistant-worktree'
 _reviews: dict[str, tuple] = {}
 
 
@@ -132,7 +136,16 @@ def create_worktree(path: str | Path, branch: str, *, new_branch: bool = False,
         linked_branch, linked_head = linked.revision()
         if linked_branch != branch or linked_head != plan['head']:
             raise ValueError
-        return dict(ok=True, branch=branch, path=plan['path'], project_root=plan['project_root'])
+        result = dict(ok=True, branch=branch, path=plan['path'], project_root=plan['project_root'])
+        if new_branch:
+            token = uuid.uuid4().hex
+            try:
+                with (linked.directory / _CLEANUP_MARKER).open('x', encoding='ascii') as marker:
+                    marker.write(token)
+                result['cleanup_identity'] = [linked_head, [list(pair) for pair in linked.identity], token]
+            except OSError:
+                pass  # The created worktree is usable without automatic cleanup.
+        return result
     except (OSError, RuntimeError, ValueError):
         return dict(ok=False, error='Could not create the reviewed worktree. Refresh Git and review it again.')
 
@@ -164,11 +177,13 @@ def _worktree_action_snapshot(project_root, worktree_path, branch, action):
             raise ValueError
         if checkout.changes():
             raise _WorktreeProblem('Commit or move pending changes in both checkouts first.')
-    if action == 'cleanup':
+    if action in ('cleanup', 'auto_cleanup'):
         # Git can remove ignored files from a clean checkout. Refuse even those.
         if linked.git('ls-files', '--others', '-z'):
             raise _WorktreeProblem('Move ignored files out of the worktree before removing it.')
-        if original.git('merge-base', target_head, source_head).strip() != source_head:
+        if action == 'auto_cleanup':
+            _check_automatic_removal(linked, rows)
+        elif original.git('merge-base', target_head, source_head).strip() != source_head:
             raise _WorktreeProblem('Merge this branch into the original checkout before removing it.')
         return original, linked, dict(branch=branch, head=source_head, target_branch=target_branch,
                                       target_head=target_head, kind='cleanup')
@@ -192,6 +207,163 @@ def _worktree_action_snapshot(project_root, worktree_path, branch, action):
         raise _WorktreeProblem('This branch is already merged. You can remove its worktree.')
     return original, linked, dict(branch=branch, head=source_head, target_branch=target_branch,
                                   target_head=target_head, kind=kind)
+
+
+def _check_automatic_removal(linked, worktrees):
+    if any(Path(path).is_relative_to(linked.root) for path in worktrees if path != str(linked.root)):
+        raise ValueError
+    if any(os.path.lexists(linked.directory / name) for name in (
+            'index.lock', 'HEAD.lock', 'MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD',
+            'AUTO_MERGE', 'BISECT_START', 'rebase-merge', 'rebase-apply', 'sequencer')):
+        raise ValueError
+    if linked.git('for-each-ref', 'refs/bisect', 'refs/rewritten', 'refs/worktree'):
+        raise ValueError
+    # Assume-unchanged and sparse entries can hide changes from both status
+    # and worktree remove. Gitlinks can contain another checkout's data.
+    entries = linked.git('ls-files', '-v', '--stage', '-z').split('\0')
+    if any(entry and not entry.startswith(('H 100644 ', 'H 100755 ', 'H 120000 ')) for entry in entries):
+        raise ValueError
+
+
+def _upstream(linked, branch):
+    branch_ref = 'refs/heads/' + branch
+    row = linked.git('for-each-ref', '--count=1',
+                     '--format=%(refname)%00%(upstream:remotename)%00%(upstream:remoteref)', branch_ref)
+    ref, remote, remote_ref = row.removesuffix('\n').split('\0')
+    if (ref != branch_ref or not _BRANCH_NAME.fullmatch(remote)
+            or not remote_ref.startswith('refs/heads/')):
+        raise ValueError
+    linked.git('check-ref-format', remote_ref)
+    url = linked.git('config', '--get-all', 'remote.' + remote + '.url').removesuffix('\n')
+    push_url = linked.git('config', '--get-all', 'remote.' + remote + '.pushurl',
+                          optional=True).removesuffix('\n')
+    # Use a credential-free HTTPS endpoint. For GitHub's canonical SSH URL,
+    # the public HTTPS endpoint verifies the same repo without SSH config.
+    keys = linked.git('config', '--no-includes', '--name-only', '--list', '-z').lower().split('\0')
+    if (push_url and push_url != url) or any(key.startswith('url.') for key in keys):
+        raise ValueError
+    github = re.fullmatch(r'(?:git@github\.com:|ssh://git@github\.com/)'
+                          r'([a-zA-Z0-9-]+/[a-zA-Z0-9_-][a-zA-Z0-9._-]*)', url)
+    if github:
+        url = 'https://github.com/' + github[1]
+    if not re.fullmatch(r'https://[a-zA-Z0-9.-]+/[a-zA-Z0-9._/-]+', url):
+        raise ValueError
+    return url, remote_ref
+
+
+def _published_head(url, ref):
+    # Never call a transport from within the repository. Its credential
+    # helpers, URL rewrites, includes and HTTP settings are untrusted.
+    with tempfile.TemporaryDirectory(prefix='lumen-git-remote-') as directory:
+        result = subprocess.run(
+            ['/usr/bin/git', '-c', 'http.followRedirects=false', 'ls-remote',
+             '--exit-code', '--refs', '--', url, ref],
+            cwd=directory, timeout=5, stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            env=dict(LC_ALL='C.UTF-8', PATH='/usr/bin:/bin', HOME=directory,
+                     GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL='/dev/null',
+                     GIT_CEILING_DIRECTORIES=str(Path(directory).parent),
+                     GIT_ALLOW_PROTOCOL='https', GIT_TERMINAL_PROMPT='0'),
+        )
+    match = re.fullmatch(rb'([0-9a-f]{40}(?:[0-9a-f]{24})?)\t' + re.escape(ref.encode()) + rb'\n',
+                         result.stdout)
+    return match[1].decode() if result.returncode == 0 and match else ''
+
+
+def _cleanup_chat(broker, tid, msg_id):
+    """Return the unchanged, idle thread's removal inputs under the broker lock."""
+    thread = broker._find_thread_locked(tid)
+    if (not thread or getattr(broker, '_stopped', False) or thread.get('archived') or broker._presentation_hidden
+            or broker.lock_path.exists() or not broker._auto_remove_worktrees_enabled()
+            or getattr(broker, '_updating_checkouts', ()) or broker._thread_busy_locked(thread)
+            or any(thread.get(key) for key in ('pinned', 'favorite', 'draft_text', 'attachments',
+                                                '_retry_draft', 'queued', 'schedule', '_ci', '_ci_offer'))):
+        raise ValueError
+    messages = thread.get('messages') or ()
+    if (not messages or messages[-1].get('id') != msg_id or messages[-1].get('role') != 'assistant'
+            or messages[-1].get('error') or messages[-1].get('stopped')
+            or any(tool.get('state') in ('error', 'cancelled', 'running') for tool in messages[-1].get('tools', ()))):
+        raise ValueError
+    path = thread.get('cwd')
+    project = thread.get('project_root')
+    origin = thread.get('worktree_origin_thread_id')
+    branch = thread.get('worktree_branch')
+    ownership = thread.get('worktree_cleanup_identity')
+    if (not all(isinstance(value, str) and value for value in (path, project, origin, branch))
+            or not isinstance(ownership, list) or len(ownership) != 3
+            or list(thread.get('attached_folders') or ()) != [path]
+            or not broker._git_folder_allowed(tid, path) or not broker._git_folder_allowed(origin, project)):
+        raise ValueError
+    root = Path(path)
+    for other in broker.threads:
+        if other is thread:
+            continue
+        for folder in (other.get('cwd'), *other.get('attached_folders', ())):
+            if not folder:
+                continue
+            candidate = Path(folder).resolve()
+            # An idle chat granted Home does not use every checkout below it.
+            # A live turn with access to an ancestor could still be editing here.
+            if candidate.is_relative_to(root):
+                raise ValueError
+            if (candidate == Path(project) or root.is_relative_to(candidate)) and broker._thread_busy_locked(other):
+                raise ValueError
+    return project, path, branch, ownership
+
+
+def _removal_candidate(project, path, branch, ownership):
+    original, linked, snapshot = _worktree_action_snapshot(project, path, branch, 'auto_cleanup')
+    start, identity, token = ownership
+    marker = linked.directory / _CLEANUP_MARKER
+    if not isinstance(token, str) or not re.fullmatch(r'[0-9a-f]{32}', token):
+        raise ValueError
+    fd = os.open(marker, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode) or os.read(fd, 33) != token.encode('ascii'):
+            raise ValueError
+    finally:
+        os.close(fd)
+    head = snapshot['head']
+    if (identity != [list(pair) for pair in linked.identity]
+            or not isinstance(start, str) or not re.fullmatch(r'[0-9a-f]{40}(?:[0-9a-f]{24})?', start)
+            or start == head or linked.git('merge-base', start, head).strip() != start):
+        raise ValueError
+    return original, linked, head, _upstream(linked, branch)
+
+
+def auto_cleanup(broker, tid, msg_id):
+    """Retire an owned checkout after a completed turn if its work is published."""
+    if os.getenv('LUMEN_MCP_SESSION_TOKEN'):
+        return False
+    try:
+        with broker._lock:
+            inputs = _cleanup_chat(broker, tid, msg_id)
+        original, linked, head, upstream = _removal_candidate(*inputs)
+        if _published_head(*upstream) != head:
+            return False
+        # Team members may finish together. Only serialize the final local checks and write.
+        with _action_lock:
+            current, checkout, current_head, current_upstream = _removal_candidate(*inputs)
+            if ((original.identity, linked.identity, head, upstream)
+                    != (current.identity, checkout.identity, current_head, current_upstream)):
+                return False
+            with broker._lock:
+                if _cleanup_chat(broker, tid, msg_id) != inputs:
+                    return False
+                broker._updating_checkouts = (str(checkout.root), str(current.root))
+                try:
+                    current.check()
+                    checkout.check()
+                    if checkout.revision() != (inputs[2], head) or checkout.git('ls-files', '--others', '-z'):
+                        return False
+                    current.git('worktree', 'remove', '--', str(checkout.root))
+                    broker._worktree_removed(tid, str(checkout.root))
+                finally:
+                    broker._updating_checkouts = ()
+        broker._broadcast_state()
+        return True
+    except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired):
+        return False
 
 
 def review_worktree_action(project_root, worktree_path, branch, action):
@@ -406,6 +578,8 @@ def _dispatch_worktree(broker, msg, conn):
                           attached_folders=[destination], project_root=source.get('project_root') or path,
                           worktree_branch=str(result['branch']),
                           worktree_origin_thread_id=str(source.get('worktree_origin_thread_id') or tid))
+            if result.get('cleanup_identity'):
+                thread['worktree_cleanup_identity'] = result['cleanup_identity']
             broker.active_thread_id = thread['id']
             if broker._save_threads_locked() is False:
                 broker.threads.remove(thread)

@@ -4,6 +4,7 @@
 #import "LumenTransition.h"
 #import "LumenLayout.h"
 
+typedef NS_ENUM(NSInteger, LMTabActivity) { LMTabIdle, LMTabWorking, LMTabNeedsAttention };
 @class LMTabSidebar, LMPaneDivider;
 @protocol LMTabSidebarDelegate <NSObject>
 - (void)newTab:(id)sender;
@@ -21,6 +22,8 @@
 - (NSString *)tabGroupIDForID:(NSInteger)key;
 - (NSString *)tabGroupTitleForID:(NSInteger)key;
 - (NSString *)tabSearchTextForID:(NSInteger)key;
+// Opt in to a folder overview with direct access to tabs waiting for input.
+- (LMTabActivity)tabActivityForID:(NSInteger)key;
 // Clients can look up additional local matches without sending whole archives to the view.
 - (void)tabSidebar:(LMTabSidebar *)sidebar searchChanged:(NSString *)query;
 // A drag onto any member (or its group heading) joins the source to that group.
@@ -50,6 +53,13 @@
     NSArray *keys, *titles;
     NSMutableDictionary *buttons, *closers;
     NSMutableDictionary *groupHeadings, *collapsedGroups;
+    NSString *openGroup;
+    NSPoint overviewScroll;
+    LMBarButton *back;
+    NSTextField *collectionTitle, *needsTitle, *groupsTitle, *othersTitle;
+    NSMutableDictionary *shortcuts;
+    NSArray *folderNavigation;
+    NSNumber *hoverKey;
     NSNumber *dropTarget;
     NSInteger selected;
     LMTransition *motion;
@@ -79,6 +89,7 @@
 - (void)focusSelection;
 - (void)searchTabs:(id)sender;
 - (BOOL)isSearching;
+- (NSString *)openGroup;
 - (void)endSearch;
 // Forward key downs before the window dispatches to the field editor.
 - (BOOL)handleSearchKey:(NSEvent *)event;

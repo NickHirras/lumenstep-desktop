@@ -2496,6 +2496,8 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
         pageView = [[[AssistantFlippedView alloc] initWithFrame:NSZeroRect] autorelease];
         [root addSubview:pageView];
 
+        [[NSUserDefaults standardUserDefaults] registerDefaults:[NSDictionary dictionaryWithObject:
+            [NSNumber numberWithBool:YES] forKey:@"AssistantHideProjects"]];
         sidebar = [[[LMTabSidebar alloc] initWithOwner:self] autorelease];
         NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
         [sidebar restoreWidth:[defaults doubleForKey:@"ThreadSidebarWidth"]
@@ -2808,7 +2810,10 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     selectedThreadID = nil;
     [tabsBeforeNew release];
     tabsBeforeNew = [[dictArr([AssistantBrokerClient shared]->state, @"threads") valueForKey:@"id"] copy];
-    [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObject:@"new_thread" forKey:@"op"]];
+    NSMutableDictionary *request = [NSMutableDictionary dictionaryWithObject:@"new_thread" forKey:@"op"];
+    NSString *group = [sidebar openGroup];
+    if (group && ![group hasPrefix:@"project:"]) [request setObject:group forKey:@"group"];
+    [[AssistantBrokerClient shared] sendOp:request];
 }
 
 - (void)selectTabID:(NSInteger)key {
@@ -3992,7 +3997,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     leftX += mcpW + 6.0;
 
     CGFloat gitWidth = [gitButton fittingSize].width;
-    BOOL showGit = !hidden && [dictArr([self currentThread], @"attached_folders") count] &&
+    BOOL showGit = !hidden && [self hasProjectFolder:[self currentThread]] &&
         leftX + gitWidth + LMSpace2 <= rightX;
     [gitButton setHidden:!showGit];
     if (showGit) {
@@ -4932,11 +4937,11 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
         NSString *baseTitle = dictStr(t, @"title");
         if (![baseTitle length]) baseTitle = @"New Thread";
         BOOL needsAttention = (dictSub(t, @"pending_approval") != nil) || (dictSub(t, @"pending_question") != nil);
-        NSString *prefix = needsAttention ? @"! " : (dictBool(t, @"running") ? @"● " : @"");
+        NSString *prefix = @"";
         if (!needsAttention && !dictBool(t, @"running")) {
             if ([dictStr([dictArr(t, @"messages") lastObject], @"error") length]) prefix = @"Failed · ";
             else if ([dictStr(t, @"unread") length] && num != selectedNum) prefix = @"New · ";
-        } else if (needsAttention) prefix = @"Needs you · ";
+        }
         if (dictBool(t, @"favorite")) prefix = [@"★ " stringByAppendingString:prefix];
         [ids addObject:[NSNumber numberWithInteger:num]];
         [titles addObject:[prefix stringByAppendingString:baseTitle]];
@@ -5193,7 +5198,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     if ([dictStr(cur, @"queued") length])
         [self setNotice:@"Follow-up queued. Choose Threads → Edit or Cancel Follow-up to return it to the draft."];
     else if (![noticeText length] && [dictStr(cur, @"ci_status") length]) [self setNotice:dictStr(cur, @"ci_status")];
-    else if (![noticeText length] && [folders count]) {
+    else if (![noticeText length] && [dictStr(cur, @"worktree_branch") length]) {
         for (NSDictionary *other in threads) {
             if (other != cur && ![curID isEqual:dictStr(other, @"id")] && !dictBool(other, @"archived")
                 && [folders containsObject:dictStr(other, @"cwd")]) {
@@ -5615,15 +5620,15 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
         return NSTerminateNow;
     }
     AssistantWindowController *c = [self primaryController];
+    // Purposeful Lifetime exits the UI after the last window closes. The broker keeps working.
     if (!c) return NSTerminateNow;
     if ([LMReview activeIn:c->window]) return NSTerminateCancel;
-    // The threads keep everything written so far. Nothing is deleted.
     [[LMReview presentIn:c->window
                  header:[c headerInset]
-                  title:(runningCount == 1 ? @"Stop active Assistant turn and quit?"
-                                           : [NSString stringWithFormat:@"Stop %lu active Assistant turns and quit?", (unsigned long)runningCount])
-            explanation:@"Closing the window with Ctrl+W leaves active turns running in Live Activities. Quitting Assistant stops active agent turns."
-                confirm:@"Stop Turns and Quit"
+                  title:(runningCount == 1 ? @"Pause active Assistant turn and quit?"
+                                           : [NSString stringWithFormat:@"Pause %lu active Assistant turns and quit?", (unsigned long)runningCount])
+            explanation:@"Closing the window with Ctrl+W leaves active turns running in Live Activities. When you reopen Assistant, it resumes turns it can safely continue."
+                confirm:@"Pause and Quit"
                  target:self
                  action:@selector(quitReviewFinished:)] setConstructive:YES];
     return NSTerminateCancel;
@@ -5631,7 +5636,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
 
 - (void)quitReviewFinished:(LMReview *)sheet {
     if (![sheet confirmed]) return;
-    [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObject:@"stop_all_and_quit" forKey:@"op"]];
+    [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObject:@"pause_all_and_quit" forKey:@"op"]];
     forceTerminate = YES;
     [NSApp terminate:nil];
 }

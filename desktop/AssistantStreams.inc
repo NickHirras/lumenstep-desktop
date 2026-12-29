@@ -4,6 +4,12 @@
     return [tabsByNumber objectForKey:[NSNumber numberWithInteger:key]];
 }
 
+- (BOOL)hasProjectFolder:(NSDictionary *)t {
+    for (NSString *path in dictArr(t, @"attached_folders"))
+        if (![path isEqual:NSHomeDirectory()]) return YES;
+    return NO;
+}
+
 - (NSString *)projectForTab:(NSDictionary *)t {
     NSArray *paths = dictArr(t, @"attached_folders");
     if (![paths count]) return nil;
@@ -12,19 +18,34 @@
     return [paths containsObject:dictStr(t, @"cwd")] ? dictStr(t, @"cwd") : [paths firstObject];
 }
 
+- (LMTabActivity)tabActivityForID:(NSInteger)key {
+    NSDictionary *t = [self tabForNumber:key];
+    if (dictSub(t, @"pending_approval") || dictSub(t, @"pending_question")) return LMTabNeedsAttention;
+    return dictBool(t, @"running") ? LMTabWorking : LMTabIdle;
+}
+
 - (NSString *)tabGroupIDForID:(NSInteger)key {
     NSDictionary *t = [self tabForNumber:key];
     if (!t || dictBool(t, @"archived")) return nil;
     if ([dictStr(t, @"group_id") length]) return dictStr(t, @"group_id");
     if ([[NSUserDefaults standardUserDefaults] boolForKey:@"AssistantHideProjects"]) return nil;
     NSString *path = [self projectForTab:t];
-    return [path length] ? [@"project:" stringByAppendingString:path] : nil;
+    if ([path length]) for (NSDictionary *other in [tabsByNumber allValues])
+        if (other != t && !dictBool(other, @"archived") && ![dictStr(other, @"group_id") length]
+                && [[self projectForTab:other] isEqual:path]) return [@"project:" stringByAppendingString:path];
+    return nil;
 }
 
 - (NSString *)tabGroupTitleForID:(NSInteger)key {
     NSDictionary *t = [self tabForNumber:key];
-    if ([dictStr(t, @"group_id") length])
-        return [dictStr(t, @"group_title") length] ? dictStr(t, @"group_title") : @"Group";
+    NSString *group = dictStr(t, @"group_id");
+    if ([group length]) {
+        if ([dictStr(t, @"group_title") length]) return dictStr(t, @"group_title");
+        for (NSDictionary *member in [dictArr([AssistantBrokerClient shared]->state, @"threads") reverseObjectEnumerator])
+            if ([dictStr(member, @"group_id") isEqual:group] && !dictBool(member, @"archived"))
+                return dictStr(member, @"title");
+        return dictStr(t, @"title");
+    }
     NSString *project = [self projectForTab:t];
     return [project length] ? [@"Project · " stringByAppendingString:[project lastPathComponent]] : nil;
 }
@@ -100,7 +121,7 @@
     [sheet addControl:@"favorite" label:@"Position" control:favorite help:@"Favorites appear first."];
     LMChoice *group = [[[LMChoice alloc] initWithFrame:NSZeroRect pullsDown:NO] autorelease];
     NSString *current = dictStr(t, @"group_id");
-    [group addItemWithTitle:[current length] ? @"Keep group" : @"By project"];
+    [group addItemWithTitle:[current length] ? @"Keep group" : @"No group"];
     [group addItemWithTitle:@"New group"];
     if ([current length]) {
         [group addItemWithTitle:@"Remove from group"];
@@ -123,7 +144,7 @@
     }
     [sheet addControl:@"group" label:@"Group" control:group help:nil];
     [sheet addField:@"label" label:@"Group name" required:NO value:dictStr(t, @"group_title")
-        help:@"Optional for the current or a new group. Leave blank to show Group." remedy:@"Use a single line."];
+        help:@"Leave blank to use the first chat’s title." remedy:@"Use a single line."];
 }
 
 - (void)organized:(LMFormSheet *)sheet {
@@ -273,6 +294,11 @@
     if ([privacyLabel isHidden]) [self sendThreadOp:@"watch_ci" value:nil forKey:nil];
 }
 
+- (void)toggleWorktreeCleanup:(NSMenuItem *)sender {
+    if ([privacyLabel isHidden]) [self sendThreadOp:@"set_auto_remove_worktrees"
+        value:[NSNumber numberWithBool:[sender state] != NSOnState] forKey:@"enabled"];
+}
+
 - (void)showThreads:(id)sender {
     if ([LMReview activeIn:window] || ![privacyLabel isHidden]) return;
     NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"Threads"] autorelease];
@@ -284,7 +310,7 @@
     [projects setState:[[NSUserDefaults standardUserDefaults] boolForKey:@"AssistantHideProjects"] ? NSOffState : NSOnState];
     if (dictBool(t, @"watching_ci"))
         [[menu addItemWithTitle:@"Stop Watching CI" action:@selector(stopCI:) keyEquivalent:@""] setTarget:self];
-    if ([dictArr(t, @"attached_folders") count]) {
+    if ([self hasProjectFolder:t]) {
         [[menu addItemWithTitle:@"Start Coding Team…" action:@selector(startCodingTeam:) keyEquivalent:@""] setTarget:self];
         if ([dictStr(t, @"worktree_origin_thread_id") length]) {
             NSMenuItem *merge = [menu addItemWithTitle:@"Merge Worktree…" action:@selector(mergeAssistantWorktree:) keyEquivalent:@""];
@@ -292,6 +318,10 @@
             [merge setTarget:self]; [remove setTarget:self];
             [merge setEnabled:!dictBool(t, @"busy")]; [remove setEnabled:!dictBool(t, @"busy")];
         }
+        NSMenuItem *cleanup = [menu addItemWithTitle:@"Automatically Remove Pushed Worktrees"
+            action:@selector(toggleWorktreeCleanup:) keyEquivalent:@""];
+        [cleanup setTarget:self];
+        [cleanup setState:dictBool([AssistantBrokerClient shared]->state, @"auto_remove_worktrees") ? NSOnState : NSOffState];
         [[menu addItemWithTitle:@"Copy Worktree Path" action:@selector(copyWorktreePath:) keyEquivalent:@""] setTarget:self];
         [[menu addItemWithTitle:@"Copy Worktree Branch" action:@selector(copyWorktreeBranch:) keyEquivalent:@""] setTarget:self];
         [[menu addItemWithTitle:@"New Thread in Worktree…" action:@selector(newThreadInWorktree:) keyEquivalent:@""] setTarget:self];

@@ -92,6 +92,7 @@ def _start(broker, tid, token):
             raise ValueError(_CHANGED)
 
     created, threads, refs = [], [], []
+    ownership = {}
     try:
         # All checkouts are prepared before any provider gets a request. If preparation
         # stops, preserve the paths and branches so the user can inspect them.
@@ -102,6 +103,8 @@ def _start(broker, tid, token):
             if not made['ok']:
                 raise ValueError(made['error'])
             created.append(made['path'])
+            if made.get('cleanup_identity'):
+                ownership[made['path']] = made['cleanup_identity']
         _, catalog = recheck(len(members))
         for member in members:
             linked = Repo(member['path'])
@@ -118,6 +121,8 @@ def _start(broker, tid, token):
                     initial=dict(model=option['model'], model_label=option['label'], effort=option['effort']),
                     scratch=True, tools=True, persist=False)
                 threads.append(t)
+                if member['path'] in ownership:
+                    t['worktree_cleanup_identity'] = ownership[member['path']]
                 t.update(cwd=member['path'], attached_folders=[member['path']], worktree_origin_thread_id=tid,
                          project_root=path, worktree_branch=member['branch'], group_id=plan['group'],
                          group_title=plan['goal'].splitlines()[0][:64], draft_text=member['prompt'])

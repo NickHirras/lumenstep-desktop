@@ -349,6 +349,30 @@ for line in sys.stdin:
                                   BaseTurnHandle(), is_agy=False)
             self.assertEqual(denied, 'ACP outcome=deny')
 
+    def test_acp_recovery_never_falls_back_to_a_new_session(self):
+        fake = self._make_fake_cli(
+            'mock-no-acp-load',
+            '''import json, sys
+for line in sys.stdin:
+    msg = json.loads(line)
+    method = msg.get("method")
+    if method == "initialize":
+        print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {
+            "protocolVersion": 1, "agentCapabilities": {}
+        }}), flush=True)
+    elif method == "session/new":
+        print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {"sessionId": "replacement"}}),
+              flush=True)
+''',
+        )
+        sessions = []
+        req = TurnRequest(prompt='Continue', cwd=str(self.home), remote_session_id='missing-session',
+                          recovering=True)
+        with self.assertRaisesRegex(RuntimeError, 'could not reopen the original conversation'):
+            run_acp_turn(str(fake), req, TurnCallbacks(on_remote_session=sessions.append),
+                         BaseTurnHandle(), is_agy=False)
+        self.assertEqual(sessions, [])
+
     def test_copilot_acp_interactive_resume_effort_and_usage(self):
         capture = self.base / 'copilot-acp-log.jsonl'
         fake_cp = self._make_fake_cli(
@@ -3072,8 +3096,18 @@ def run_wayland_suite(shell_ui: str, shots_dir: Path, only_composer: bool = Fals
         if act_items:
             assert any('Needs approval' in str(it.get('status', '')) for it in act_items), f'Expected Live Activities approval status, got {act_items}'
 
-        # Reopen LumenAssistant via Super+A and approve inline
-        harness.Session.keys(None, '-M', 'logo', '-k', 'a', '-m', 'logo')
+        # The shell notice opens the right chat without answering it or exposing its contents.
+        def attention():
+            return [e for e in desktop.notifications.entries.values() if e.source == 'org.lumenstep.assistant']
+
+        harness.wait(lambda: len(attention()) == 1, timeout=4)
+        notice, = attention()
+        assert notice.attention and notice.actions['default'] == 'Open Chat'
+        assert 'OldScratch' not in notice.summary + notice.body
+        desktop.notifications.toggle()
+        harness.pump(0.6)
+        save_shot('assistant-approval-notice')
+        assert desktop.notifications.activate(notice, 'default')
         harness.wait(lambda: selected('LumenAssistant'), timeout=8)
         harness.pump(0.45)
         t_cur = desktop.assistant._find_thread_locked(active_tid)
@@ -3082,6 +3116,7 @@ def run_wayland_suite(shell_ui: str, shots_dir: Path, only_composer: bool = Fals
         harness.wait(lambda: desktop.assistant.active_turn_count() == 0, timeout=8)
         harness.pump(0.25)
         assert not scratch_victim.exists(), 'Approved files_move_to_trash should move victim to Trash'
+        harness.wait(lambda: not attention(), timeout=4)
 
         # ----------------------------------------------------------------
         # 3b. Markdown Formatting, Multi-Turn Selection & Right-Click Menu
@@ -3279,6 +3314,8 @@ def run_wayland_suite(shell_ui: str, shots_dir: Path, only_composer: bool = Fals
         harness.wait(lambda: assistant_ui_ctx().get('has_pending_question') is True, timeout=8)
         harness.pump(0.35)
         q_ctx = assistant_ui_ctx()
+        harness.wait(lambda: len(attention()) == 1, timeout=4)
+        assert 'Tidewatch' not in attention()[0].summary + attention()[0].body
         assert 'Tidewatch architecture' in q_ctx.get('pending_question_text', ''), f'Missing question text: {q_ctx}'
         assert len(q_ctx.get('pending_question_options', [])) == 3, f'Expected 3 options: {q_ctx}'
         assert q_ctx.get('send_button_label') == 'Stop', f'Expected Stop while composer empty, got {q_ctx}'
@@ -3305,6 +3342,7 @@ def run_wayland_suite(shell_ui: str, shots_dir: Path, only_composer: bool = Fals
             timeout=8,
         )
         harness.pump(0.4)
+        harness.wait(lambda: not attention(), timeout=4)
         out_ctx = assistant_ui_ctx()
         assert any('Editor' in lbl for lbl in out_ctx.get('last_outcome_labels', [])), (
             f'Expected verified Editor outcome chip on completed turn, got {out_ctx}'

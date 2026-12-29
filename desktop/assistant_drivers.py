@@ -1109,6 +1109,7 @@ class TurnRequest:
     history: list[dict] = field(default_factory=list, repr=False)
     open_app_ids: list[str] = field(default_factory=list)
     from_console: bool = False
+    recovering: bool = False
 
 
 _EXT_MCP_ID_RE = re.compile(r'^[a-zA-Z0-9_-]{1,32}$')
@@ -1515,12 +1516,15 @@ class BaseTurnHandle:
     def __init__(self):
         self._cancel_event = threading.Event()
         self._proc: subprocess.Popen | None = None
+        self.on_adopt = None
         self._lock = threading.Lock()
 
     def adopt(self, proc: subprocess.Popen) -> None:
         """Take over a process that was just started. Stop may have come before it did."""
         with self._lock:
             self._proc = proc
+        if callable(self.on_adopt):
+            self.on_adopt(proc)
         if self._cancel_event.is_set():
             self.cancel()
 
@@ -1954,7 +1958,8 @@ def run_acp_turn(
             options = params.get('options') if isinstance(params.get('options'), list) else []
             tc = params.get('toolCall') if isinstance(params.get('toolCall'), dict) else {}
             title = str(tc.get('title') or params.get('title') or 'Allow this action?')
-            outcome = _acp_permission(options, req, cb, title, tc)
+            outcome = ({'outcome': 'cancelled'} if req.recovering and not accepting_updates
+                       else _acp_permission(options, req, cb, title, tc))
             rpc.send({'jsonrpc': '2.0', 'id': rid, 'result': {'outcome': outcome}})
         else:
             return False
@@ -1992,6 +1997,8 @@ def run_acp_turn(
                 session_id = ''
                 sess_res = {}
         if not session_id:
+            if req.recovering:
+                raise RuntimeError(f'{name} could not reopen the original conversation.')
             sess_res = rpc.call('session/new', {'cwd': req.cwd, 'mcpServers': mcp_servers}, timeout=20.0)
             session_id = str(sess_res.get('sessionId') or '')
         if not session_id:
@@ -2072,6 +2079,7 @@ def run_codex_turn(
     turn_done = threading.Event()
     completed = False
     tid = ''
+    starting_turn = False
     turn_usage = totals = None
     collected: list[str] = []
     changes: dict[str, dict] = {}  # the files of each edit, which its approval names only by ID
@@ -2099,7 +2107,9 @@ def run_codex_turn(
                 )
         elif method in ('item/commandExecution/requestApproval', 'item/fileChange/requestApproval') and rid is not None:
             approved = req.full_access
-            if not approved and callable(cb.on_permission_request):
+            if req.recovering and not starting_turn:
+                approved = False
+            elif not approved and callable(cb.on_permission_request):
                 approved = _ask(cb, *_codex_action(method, params, changes))
             rpc.send({'jsonrpc': '2.0', 'id': rid, 'result': {'decision': 'accept' if approved else 'decline'}})
         elif method == 'thread/tokenUsage/updated':
@@ -2109,7 +2119,7 @@ def run_codex_turn(
             if (not req.remote_session_id and tid and params.get('threadId') == tid
                     and params.get('turnId') and isinstance(usage, dict)):
                 totals = (params['turnId'], usage.get('total'))
-        elif method == 'turn/completed':
+        elif method == 'turn/completed' and (not req.recovering or starting_turn):
             turn = params.get('turn', {})
             completed = (isinstance(turn, dict) and turn.get('status', 'completed') == 'completed'
                          and not turn.get('error'))
@@ -2132,7 +2142,10 @@ def run_codex_turn(
             else ('workspace-write' if req.mcp_command else 'read-only')
         )
         if req.remote_session_id:
-            t_res = rpc.call('thread/resume', {'threadId': req.remote_session_id}, timeout=20.0)
+            resume_params = {'threadId': req.remote_session_id}
+            if req.recovering:
+                resume_params.update(cwd=req.cwd, approvalPolicy=approval, sandbox=sandbox)
+            t_res = rpc.call('thread/resume', resume_params, timeout=20.0)
         else:
             start_params = {'cwd': req.cwd, 'approvalPolicy': approval, 'sandbox': sandbox}
             if req.model and req.model != 'default':
@@ -2152,6 +2165,7 @@ def run_codex_turn(
             turn_params['model'] = req.model
         if req.effort:
             turn_params['effort'] = req.effort
+        starting_turn = True
         rpc.call('turn/start', turn_params, timeout=20.0)
         while not turn_done.wait(0.1):
             if handle._cancel_event.is_set() or rpc.closed.is_set():
@@ -2445,10 +2459,10 @@ def connected_provider(assistant) -> dict | None:
 
 def check_console_route(provider_spec, req):
     """Recheck queued console turns before preprocessing or provider dispatch."""
-    if req.from_console:
+    if req.from_console or req.recovering:
         import console_policy
         if console_policy.local_only() and (
-                not console_policy.managed(provider_spec.get('id'), provider_spec.get('protocol'))
+                req.recovering or not console_policy.managed(provider_spec.get('id'), provider_spec.get('protocol'))
                 or req.mcp_session_token or req.external_mcp_servers):
             raise ValueError(console_policy.BLOCKED)
 

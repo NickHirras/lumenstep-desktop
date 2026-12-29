@@ -34,9 +34,10 @@ FOCUS = 'org.lumenstep.focus'
 CONTINUITY = 'org.lumenstep.continuity'
 UPDATES = 'org.lumenstep.updates'
 CAPTURE = 'org.lumenstep.capture'
+ASSISTANT = 'org.lumenstep.assistant'
 # Sources the shell speaks for. Only Mail is also an app that sends its own.
 INTERNAL = {MAIL: 'Mail', PRINTERS: 'Printers', FOCUS: 'Focus', CONTINUITY: 'Continuity', UPDATES: 'Updates',
-            CAPTURE: 'Screenshots'}
+            CAPTURE: 'Screenshots', ASSISTANT: 'Assistant'}
 # Names no other program can speak under.
 RESERVED = {UNKNOWN, POWER, 'chime', 'dnd', *INTERNAL} - {MAIL}
 MODES = ('panel', 'history', 'off')

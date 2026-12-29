@@ -61,6 +61,8 @@
     NSString *details = [NSString stringWithFormat:@"Create %lu worktrees and send these prompts in parallel. Agents can edit and commit locally. Uncommitted changes stay in your project. Each request may use quota. Desktop tools %@. External tools %@.",
         (unsigned long)[dictArr(reply, @"members") count], dictBool(teamCatalog, @"mcp") ? @"on" : @"off",
         [external length] ? external : @"off"];
+    if (dictBool([AssistantBrokerClient shared]->state, @"auto_remove_worktrees"))
+        details = [details stringByAppendingString:@" Assistant can remove clean, unused worktrees after a verified push. It keeps the branches and chats."];
     [teamArgs release]; teamArgs = [[NSArray alloc] initWithObjects:@"coding", @"send", dictStr(reply, @"token"), nil];
     LMReview *sheet = [LMReview presentIn:window header:[self headerInset] title:@"Start these assignments?"
         explanation:details confirm:@"Start Team" target:self action:@selector(teamSendConfirmed:)];

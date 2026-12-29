@@ -563,6 +563,7 @@
 @end
 
 @implementation LMVerticalPillMark
+- (void)setLeadingCue:(BOOL)flag { leadingCue = flag; [self setNeedsDisplay:YES]; }
 - (void)selectVerticalRect:(NSRect)rect palette:(LMPalette)colors animated:(BOOL)animated {
     BOOL snap = !animated || NSIsEmptyRect(destination) || LMReducedMotion();
     destination = rect;
@@ -598,6 +599,16 @@
     CGFloat bottom = MIN(NSHeight([self bounds]), round(spring.right.value));
     NSRect span = NSMakeRect(NSMinX(destination), top, NSWidth(destination), MAX(0, bottom - top));
     NSRect pill = NSInsetRect(span, LMStrokeFocus, LMStrokeFocus);
+    if (leadingCue && NSHeight(pill) > 2*LMSpace2) {
+        [LMRawColor(lmMarkPalette.accentSoft) setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:pill xRadius:LMRadiusControl yRadius:LMRadiusControl] fill];
+        [LMRawColor(lmMarkPalette.accentText) setFill];
+        NSRect cue = NSInsetRect(pill,0,LMSpace2);
+        if (LMViewIsRTL(self)) cue.origin.x = NSMaxX(cue)-LMStrokeFocus;
+        cue.size.width = LMStrokeFocus;
+        [[NSBezierPath bezierPathWithRoundedRect:cue xRadius:LMStrokeRule yRadius:LMStrokeRule] fill];
+        return;
+    }
     if (NSWidth(pill) < 2 || NSHeight(pill) < 2) return;
     CGFloat destH = MAX(1, NSHeight(destination));
     CGFloat stretch = MAX(0, (NSHeight(span) - destH) / destH);

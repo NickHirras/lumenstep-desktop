@@ -217,7 +217,9 @@
 // Vertical traveling tonal squircle pill + monochrome underline cue for vertical tabs.
 @interface LMVerticalPillMark : LMBarMark {
     LMPalette lmMarkPalette;
+    BOOL leadingCue;
 }
+- (void)setLeadingCue:(BOOL)flag;
 - (void)selectVerticalRect:(NSRect)rect palette:(LMPalette)colors animated:(BOOL)animated;
 - (void)syncHorizontalSpan:(NSRect)rect palette:(LMPalette)colors;
 @end

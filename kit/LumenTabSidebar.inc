@@ -12,6 +12,7 @@
 @end
 
 @interface LMTabSidebar (Internal)
+- (void)arrange;
 - (void)step:(NSInteger)delta;
 - (void)cancelDelay;
 - (void)choose:(id)sender;
@@ -23,19 +24,58 @@
 
 @interface LMTabItem : LMBarButton {
     NSString *resultTitle, *resultDetail;
-    BOOL dropTarget;
+    BOOL dropTarget, leading, secondary;
+    NSInteger symbol, disclosure;
+    NSString *badge;
 }
 - (void)setResultTitle:(NSString *)title detail:(NSString *)detail;
 - (void)setDropTarget:(BOOL)flag;
+- (void)showTitle:(NSString *)title icon:(NSInteger)icon detail:(BOOL)detail count:(NSUInteger)count arrow:(NSInteger)arrow;
 @end
 @implementation LMTabItem
 - (void)dealloc {
     [resultTitle release]; [resultDetail release];
+    [badge release];
     [super dealloc];
 }
 - (void)setResultTitle:(NSString *)title detail:(NSString *)detail {
+    leading = NO;
     [resultTitle release]; resultTitle = [title copy];
     [resultDetail release]; resultDetail = [detail copy];
+}
+- (void)showTitle:(NSString *)title icon:(NSInteger)icon detail:(BOOL)detail count:(NSUInteger)count arrow:(NSInteger)arrow {
+    [self setResultTitle:title detail:nil];
+    [self setIcon:-1];
+    leading = YES; secondary = detail; symbol = icon; disclosure = arrow;
+    [badge release]; badge = count ? [[NSString alloc] initWithFormat:@"%lu",(unsigned long)count] : nil;
+}
+- (void)drawLeadingTitle:(NSRect)box {
+    BOOL right = LMViewIsRTL(self);
+    CGFloat mid = NSMidY(box), side = LMTypeCaptionHeight;
+    CGFloat start = LMSpace2, end = NSWidth(box)-LMSpace2;
+    unsigned ink = marked ? palette.accentText : secondary ? palette.mutedStrong : palette.ink;
+    if (symbol >= 0) {
+        unsigned tint = symbol == LMIconWarning ? palette.warning : symbol == LMIconClock ? palette.accentText :
+            symbol == LMIconFolder ? palette.success : marked ? ink : palette.mutedStrong;
+        LMDrawIcon((LMIcon)symbol, NSMakeRect(right ? end-side : start,mid-side/2,side,side),LMRawColor(tint),right);
+    }
+    start += side + LMSpace2;
+    if (disclosure >= 0) {
+        end -= side;
+        LMDrawIcon((LMIcon)disclosure,NSMakeRect(right ? NSWidth(box)-end-side : end,mid-side/2,side,side),
+                   LMRawColor(palette.mutedStrong),right);
+    }
+    if (badge) {
+        NSFont *font = LMFont(LMTypeCaptionSize,NO);
+        CGFloat width = ceil([font widthOfString:badge])+LMSpace2;
+        end -= width;
+        LMDrawLabel(badge,NSMakeRect((right ? NSWidth(box)-end-width : end)+LMSpace1,mid-side/2,width,side),
+                    font,LMRawColor(palette.mutedStrong));
+        end -= LMSpace1;
+    }
+    CGFloat height = secondary ? LMTypeCaptionHeight : LMTypeLabelHeight;
+    LMDrawLabel(resultTitle, NSMakeRect(right ? NSWidth(box)-end : start, mid-height/2, end-start, height),
+        LMFont(secondary ? LMTypeCaptionSize : LMTypeLabelSize, !secondary && (symbol == LMIconFolder || marked)),LMRawColor(ink));
 }
 - (void)setDropTarget:(BOOL)flag { if (dropTarget != flag) { dropTarget = flag; [self setNeedsDisplay:YES]; } }
 - (void)mouseDown:(NSEvent *)event {
@@ -53,6 +93,7 @@
     }
     if ([[self title] length] || barIcon >= 0) return;
     NSRect box = [self bounds];
+    if (leading) { [self drawLeadingTitle:box]; return; }
     if (resultTitle) {
         CGFloat width = NSWidth(box)-2*LMSpace2;
         CGFloat y = (NSHeight(box)-LMTypeLabelHeight-LMTypeCaptionHeight)/2;
@@ -105,6 +146,13 @@
     [parent addSubview:b];
     return b;
 }
+- (NSTextField *)sectionIn:(NSView *)parent {
+    NSTextField *label = [[[NSTextField alloc] initWithFrame:NSZeroRect] autorelease];
+    [label setEditable:NO]; [label setBezeled:NO]; [label setDrawsBackground:NO];
+    [label setFont:LMFont(parent == self ? LMTypeLabelSize : LMTypeCaptionSize,YES)];
+    [parent addSubview:label];
+    return label;
+}
 - (id)initWithOwner:(id<LMTabSidebarDelegate>)delegate {
     if ((self = [super initWithFrame:NSZeroRect])) {
         owner = delegate;
@@ -138,8 +186,17 @@
         list = [[[LMTabList alloc] initWithFrame:NSZeroRect] autorelease];
         if ([owner respondsToSelector:@selector(isArchivedTabID:)] && [owner respondsToSelector:@selector(canArchiveTabID:)])
             archiveHeading = [self buttonIn:list action:@selector(toggleArchive:)];
+        if ([owner respondsToSelector:@selector(tabActivityForID:)]) {
+            shortcuts = [NSMutableDictionary new];
+            back = [self buttonIn:self action:@selector(allTabs:)];
+            collectionTitle = [self sectionIn:self];
+            needsTitle = [self sectionIn:list];
+            groupsTitle = [self sectionIn:list];
+            othersTitle = [self sectionIn:list];
+        }
         [pane setDocumentView:list]; [self addSubview:pane];
         mark = [[[LMVerticalPillMark alloc] initWithFrame:NSZeroRect] autorelease];
+        if (shortcuts) [(LMVerticalPillMark *)mark setLeadingCue:YES];
         [list addSubview:mark positioned:NSWindowBelow relativeTo:nil];
         divider = [[[LMPaneDivider alloc] initWithOwner:self pane:LMNavigation] autorelease];
     }
@@ -158,6 +215,7 @@
     if (tracking) { [self removeTrackingRect:tracking]; tracking = 0; }
     [motion stop]; [motion setLayoutDelegate:nil]; [motion release];
     [matches release];
+    [openGroup release]; [shortcuts release]; [hoverKey release]; [folderNavigation release];
     [keys release]; [titles release]; [buttons release]; [closers release];
     [groupHeadings release]; [collapsedGroups release]; [dropTarget release];
     [super dealloc];
@@ -194,15 +252,53 @@
     [summary setStringValue:[matches count] ? [NSString stringWithFormat:@"%lu of %lu tabs",
         (unsigned long)[matches count],(unsigned long)[keys count]] : @"No matching tabs"];
 }
+- (LMBarButton *)selectionButton:(NSNumber *)key {
+    LMBarButton *item = [buttons objectForKey:key];
+    if (!folderNavigation || ![item isHidden]) return item;
+    NSString *group = [self groupID:key];
+    LMBarButton *heading = group ? [groupHeadings objectForKey:group] : nil;
+    return heading && ![heading isHidden] ? heading : [folderNavigation firstObject];
+}
 - (void)revealSelection {
     NSNumber *key = searching ? candidate : [NSNumber numberWithInteger:selected];
-    if (key) [list scrollRectToVisible:[[buttons objectForKey:key] frame]];
+    if (key) [list scrollRectToVisible:[[self selectionButton:key] frame]];
 }
+- (void)showMark:(NSRect)activeMain key:(NSInteger)activeKey changed:(BOOL)modeChanged palette:(LMPalette)p {
+    LMVerticalPillMark *pillMark = (LMVerticalPillMark *)mark;
+    if (NSIsEmptyRect(activeMain)) {
+        [mark setHidden:YES];
+        lmTabLastKey = NSNotFound;
+        lmTabLastY = -1.0;
+    } else {
+        [mark setHidden:NO];
+        BOOL keyChanged = (lmTabLastKey != NSNotFound && activeKey != lmTabLastKey);
+        BOOL slotMoved = (!lmTabInTransition && !modeChanged && lmTabLastY >= 0 &&
+                          fabs(NSMinY(activeMain) - lmTabLastY) > 0.5);
+        if (lmTabInTransition && !keyChanged && !modeChanged) {
+            [pillMark syncHorizontalSpan:activeMain palette:p];
+        } else {
+            BOOL shouldAnimate = !modeChanged && (keyChanged || slotMoved) && !LMReducedMotion();
+            [pillMark selectVerticalRect:activeMain palette:p animated:shouldAnimate];
+        }
+        lmTabLastKey = activeKey;
+        lmTabLastY = NSMinY(activeMain);
+    }
+    [self setNeedsDisplay:YES];
+}
+#include "LumenTabFolders.inc"
 - (void)arrange {
     CGFloat w = NSWidth([self bounds]), h = NSHeight([self bounds]);
     if (!w || !h) return;
     CGFloat inset = LMSpace2, size = LMSizeTarget;
     BOOL wide = w >= LMLayoutNavigationMin;
+    BOOL folders = shortcuts && wide && !searching;
+    BOOL labels = wide && !folders;
+    [collectionTitle setHidden:!folders || openGroup != nil]; [back setHidden:!folders || !openGroup];
+    if (!folders && folderNavigation) {
+        [folderNavigation release]; folderNavigation = nil;
+        for (LMBarButton *item in [shortcuts allValues]) [item setHidden:YES];
+        [groupsTitle setHidden:YES]; [needsTitle setHidden:YES]; [othersTitle setHidden:YES];
+    }
     LMPalette p = LMPaletteCurrent();
     [query setHidden:!searching]; [summary setHidden:!searching]; [create setHidden:searching];
     [query setTextColor:LMColorInk()]; [query setBackgroundColor:LMColorSurfaceBg()];
@@ -215,28 +311,31 @@
     [find setFrame:NSMakeRect(inset,h-LMSizeHeader-inset-size,w-2*inset,size)];
     NSString *searchAction = searching ? @"End Search" : @"Search Tabs";
     [find setIcon:searching ? LMIconClose : LMIconSearch];
-    [find setOutlined:wide];
-    [find configure:searchAction label:wide ? searchAction : @"" selected:searching palette:p];
+    [find setOutlined:labels];
+    [find configure:searchAction label:labels ? searchAction : @"" selected:searching palette:p];
     [create setFrame:NSMakeRect(inset,inset,w-2*inset,size)];
     [create setIcon:LMIconPlus];
-    [create setOutlined:wide];
-    [create configure:@"New Tab" label:wide ? @"New Tab" : @"" selected:NO palette:p];
+    [create setOutlined:labels];
+    [create setTonal:folders];
+    [create configure:@"New Tab" label:labels ? @"New Tab" : @"" selected:NO palette:p];
     [pin setFrame:NSMakeRect(inset,h-inset-size,w-2*inset,size)];
     BOOL open = compact ? overlayOpen : pinned;
     NSString *action = open ? @"Collapse Tabs" : compact ? @"Show Tabs" : @"Pin Tabs Open";
-    [pin setOutlined:wide];
+    [pin setOutlined:labels];
     [pin setIcon:compact ? LMIconList : LMIconPin];
-    [pin configure:action label:wide ? action : @"" selected:open palette:p];
+    [pin configure:action label:labels ? action : @"" selected:open && !folders palette:p];
     CGFloat top = LMSizeHeader + (searching ? LMTypeLabelHeight : 0);
-    NSRect strip = NSMakeRect(0,top,w,MAX(0,h-top-2*LMSizeHeader));
+    NSRect strip = NSMakeRect(0,top,w,MAX(0,h-top-(folders ? 0 : 2*LMSizeHeader)));
     [pane setFrame:strip];
     // The grip sits inside this view so it follows the overlay and never
     // intercepts page events. Leave the tab actions and scrollbar reachable.
     CGFloat edge = rtl ? LMSizeDividerHit/2 : w-LMSizeDividerHit/2;
     NSRect grip = strip;
     grip.size.height = MIN(NSHeight(strip),2*LMSizeTarget);
-    grip.origin.y = floor(NSMidY(strip)-NSHeight(grip)/2);
+    // Keep the resize target stationary when the header actions move into one row.
+    grip.origin.y = floor(NSMidY(strip)-NSHeight(grip)/2-(folders ? LMSizeHeader : 0));
     [divider placeAt:edge inBounds:grip rtl:rtl visible:!searching];
+    if (folders) { [self arrangeFolders:w palette:p]; return; }
     BOOL details = searching && [owner respondsToSelector:@selector(tabDetailForID:)];
     CGFloat rowHeight = details ? LMSizeHeader : LMSizeRow;
     NSUInteger archived = [keys count] - openCount;
@@ -247,7 +346,7 @@
     for (NSUInteger i=0; i<openCount; ++i) {
         NSNumber *key = [keys objectAtIndex:i];
         if (searching && ![matches containsObject:key]) continue;
-        NSString *gid = [self groupID:key];
+        NSString *gid = shortcuts ? nil : [self groupID:key];
         if (gid && !searching && ![laidGroups containsObject:gid]) {
             [laidGroups addObject:gid]; openHeight += rowHeight;
         }
@@ -279,7 +378,7 @@
         LMTabItem *b = [buttons objectForKey:key];
         LMBarButton *x = [closers objectForKey:key];
         BOOL saved = i >= openCount;
-        NSString *gid = saved ? nil : [self groupID:key];
+        NSString *gid = saved || shortcuts ? nil : [self groupID:key];
         BOOL collapsed = gid && [[collapsedGroups objectForKey:gid] boolValue];
         BOOL hidden = searching ? ![matches containsObject:key] : (saved && !showingArchive);
         [b setHidden:hidden];
@@ -351,26 +450,7 @@
             activeMain = main;
         }
     }
-    LMVerticalPillMark *pillMark = (LMVerticalPillMark *)mark;
-    if (NSIsEmptyRect(activeMain)) {
-        [mark setHidden:YES];
-        lmTabLastKey = NSNotFound;
-        lmTabLastY = -1.0;
-    } else {
-        [mark setHidden:NO];
-        BOOL keyChanged = (lmTabLastKey != NSNotFound && activeKey != lmTabLastKey);
-        BOOL slotMoved = (!lmTabInTransition && !modeChanged && lmTabLastY >= 0 &&
-                          fabs(NSMinY(activeMain) - lmTabLastY) > 0.5);
-        if (lmTabInTransition && !keyChanged && !modeChanged) {
-            [pillMark syncHorizontalSpan:activeMain palette:p];
-        } else {
-            BOOL shouldAnimate = !modeChanged && (keyChanged || slotMoved) && !LMReducedMotion();
-            [pillMark selectVerticalRect:activeMain palette:p animated:shouldAnimate];
-        }
-        lmTabLastKey = activeKey;
-        lmTabLastY = NSMinY(activeMain);
-    }
-    [self setNeedsDisplay:YES];
+    [self showMark:activeMain key:activeKey changed:modeChanged palette:p];
 }
 - (void)setIDs:(NSArray *)ids titles:(NSArray *)names selected:(NSInteger)key {
     NSParameterAssert([ids count] == [names count]);
@@ -401,9 +481,13 @@
         for (NSString *old in [groupHeadings allKeys]) if (![live containsObject:old]) {
             [[groupHeadings objectForKey:old] removeFromSuperview];
             [groupHeadings removeObjectForKey:old];
+            [[shortcuts objectForKey:old] removeFromSuperview];
+            [shortcuts removeObjectForKey:old];
             [collapsedGroups removeObjectForKey:old];
         }
     }
+    if (openGroup && (key != selected || ![groupHeadings objectForKey:openGroup]))
+        [self enterGroup:key != selected ? [self groupID:[NSNumber numberWithInteger:key]] : nil];
     if (key != selected) {
         NSString *group = [self groupID:[NSNumber numberWithInteger:key]];
         if (group) [collapsedGroups removeObjectForKey:group];
@@ -423,6 +507,12 @@
     for (NSString *candidateID in groupHeadings)
         if ([groupHeadings objectForKey:candidateID] == sender) { gid = candidateID; break; }
     if (!gid) return;
+    if (folderNavigation) {
+        [self enterGroup:gid]; [self arrange];
+        [list scrollPoint:NSZeroPoint];
+        if ([[self window] firstResponder] == sender) [[self window] makeFirstResponder:back];
+        return;
+    }
     if ([[collapsedGroups objectForKey:gid] boolValue]) [collapsedGroups removeObjectForKey:gid];
     else [collapsedGroups setObject:[NSNumber numberWithBool:YES] forKey:gid];
     [self arrange];
@@ -457,7 +547,8 @@
                 }
                 if (!nextTarget) for (NSString *gid in groupHeadings) {
                     LMBarButton *heading = [groupHeadings objectForKey:gid];
-                    if (![heading isHidden] && NSPointInRect(local,[heading frame])) {
+                    if (![heading isHidden] && (NSPointInRect(local,[heading frame]) ||
+                        (shortcuts && NSPointInRect(local,[[shortcuts objectForKey:gid] frame])))) {
                         for (NSNumber *key in keys) if ([[self groupID:key] isEqual:gid]) { nextTarget = key; break; }
                         break;
                     }
@@ -550,6 +641,16 @@
         return;
     }
     NSPoint point = [self convertPoint:[event locationInWindow] fromView:nil];
+    if (folderNavigation) {
+        NSNumber *over = nil;
+        NSPoint local = [list convertPoint:[event locationInWindow] fromView:nil];
+        if (NSPointInRect(point,[pane frame])) for (LMBarButton *item in folderNavigation) {
+            if (sel_isEqual([item action],@selector(choose:)) && local.y >= NSMinY([item frame]) && local.y < NSMaxY([item frame])) {
+                over = [NSNumber numberWithInteger:[item tag]]; break;
+            }
+        }
+        [self hoverTab:over];
+    }
     if (NSPointInRect(point,[self bounds])) [self mouseEntered:event];
     else [self mouseExited:event];
 }
@@ -571,6 +672,7 @@
     if (!expanded) [self performSelector:@selector(reconcile) withObject:nil afterDelay:LMTimeSidebarReveal/1000.];
 }
 - (void)mouseExited:(NSEvent *)event {
+    [self hoverTab:nil];
     if (!inside) return;
     inside = NO; [self cancelDelay];
     if (expanded && !(compact ? overlayOpen : pinned) && !focused)
@@ -609,6 +711,17 @@
     [self reconcile];
 }
 - (BOOL)handleSearchKey:(NSEvent *)event {
+    if (folderNavigation && [[event charactersIgnoringModifiers] isEqual:@"\177"]) {
+        LMBarButton *item = (LMBarButton *)[[self window] firstResponder];
+        if ([folderNavigation containsObject:item] && [buttons objectForKey:[NSNumber numberWithInteger:[item tag]]] == item
+                && archiveHeading && [owner canArchiveTabID:[item tag]]) {
+            [owner closeTabID:[item tag]]; return YES;
+        }
+    }
+    if (openGroup && folderNavigation && [[event charactersIgnoringModifiers] isEqual:@"\033"]
+        && [[[self window] firstResponder] isKindOfClass:[LMTabItem class]]) {
+        [self allTabs:self]; return YES;
+    }
     if (!searching || ![query currentEditor]) return NO;
     NSString *text = [event charactersIgnoringModifiers];
     unichar c = [text length] ? [text characterAtIndex:0] : 0;
@@ -626,7 +739,7 @@
 }
 - (void)focusSelection {
     [self endSearch]; [self revealSelection];
-    [[self window] makeFirstResponder:[buttons objectForKey:[NSNumber numberWithInteger:selected]]];
+    [[self window] makeFirstResponder:[self selectionButton:[NSNumber numberWithInteger:selected]]];
 }
 - (void)dismiss {
     [self endSearch];
@@ -701,6 +814,11 @@
     NSString *group = [self groupID:[NSNumber numberWithInteger:key]];
     if (group) [collapsedGroups removeObjectForKey:group];
     [self endSearch];
+    if (shortcuts) {
+        BOOL keyboard = [[self window] firstResponder] == sender;
+        [self enterGroup:group]; [self hoverTab:nil]; [self arrange];
+        if (keyboard) [[self window] makeFirstResponder:[buttons objectForKey:[NSNumber numberWithInteger:key]]];
+    }
     [self dismissOverlay];
     [owner selectTabID:key];
     [self revealSelection];
@@ -714,6 +832,14 @@
 }
 - (void)close:(id)sender { [owner closeTabID:[sender tag]]; }
 - (void)step:(NSInteger)delta {
+    if ([folderNavigation count]) {
+        NSInteger pos = [folderNavigation indexOfObject:[[self window] firstResponder]];
+        NSInteger n = [folderNavigation count];
+        if (pos == NSNotFound) pos = delta > 0 ? -1 : 0;
+        LMBarButton *next = [folderNavigation objectAtIndex:(pos+n+delta)%n];
+        [[self window] makeFirstResponder:next]; [list scrollRectToVisible:[next frame]];
+        return;
+    }
     NSMutableArray *navigable = [NSMutableArray array];
     for (NSUInteger i=0; i<openCount; ++i) {
         NSNumber *key = [keys objectAtIndex:i];

@@ -70,7 +70,7 @@ def main(out: Path) -> None:
 
     def show(active: dict, *others: dict, provider: dict = CLAUDE, pause: float = .5) -> None:
         state = {'op': 'state', 'threads': [*others, active], 'active_thread_id': active['id'], 'providers': [provider],
-                 'raise_window': False, 'mcp_enabled': True}
+                 'raise_window': False, 'mcp_enabled': True, 'auto_remove_worktrees': True}
         broker.sendall(json.dumps(state).encode() + b'\n')
         time.sleep(pause)
 
@@ -181,6 +181,8 @@ def main(out: Path) -> None:
     frame('Summarize my open Editor notes')
     # Archive and restore the inactive chat by identity, then review a coding turn.
     blank = thread(id='t-2', numeric_id=2)
+    x, y, w, h = frame('Tidy the notes in my project')
+    point(f'{round((280+x+w/2)*1600/1440)} {round((154+y+h/2)*1000/900)}', .3)
     click('Archive Tidy the notes in my project')
     assert heard[-1] == {'op': 'set_archived', 'thread_id': old['id'], 'archived': True}, heard[-1]
     show(blank, old | {'archived': True})
@@ -244,10 +246,11 @@ def main(out: Path) -> None:
     grouped_source = group_source | {'group_id': 'fieldnotes', 'group_title': 'Screensaver'}
     grouped_target = group_target | {'group_id': 'fieldnotes', 'group_title': 'Screensaver'}
     show(project_chat, grouped_source, grouped_target, group_extra, group_saved)
-    frame('Collapse Screensaver')
-    drag('Test on battery', 'Preview animation')
+    frame('Open Screensaver')
+    drag('Test on battery', 'Open Screensaver')
     assert heard[-1] == dict(op='group_with', thread_id='t-5', target='t-3'), heard[-1]
     show(grouped_target, grouped_source, group_extra | {'group_id': 'fieldnotes', 'group_title': 'Screensaver'}, project_chat, group_saved)
+    click('Open Screensaver')
     click('Idle timer')
     assert heard[-1] == dict(op='select_thread', thread_id='t-4'), heard[-1]
     message = dict(id='reply', role='assistant', provider='claude', model_label='Sonnet', effort='high',
@@ -259,9 +262,24 @@ def main(out: Path) -> None:
          project_chat, group_saved)
     point('1300 740')
     both('groups')
-    click('Collapse Screensaver')
-    frame('Expand Screensaver')
-    click('Expand Screensaver')
+    click('All chats')
+    frame('Open Screensaver')
+    click('Hide Archived (1)')
+    frame('Preview animation', wanted=False)
+    waiting = thread(id='t-8', numeric_id=8, title='Plan the train trip', running=True,
+                     pending_question=dict(id='ask', question='When?', options=['Friday', 'Saturday']))
+    family = [thread(id=f't-{i}', numeric_id=i, title=title, group_id='travel', group_title='Summer holiday')
+              for i, title in [(9, 'Coastal walks'), (10, 'Packing list')]]
+    show(grouped_target, grouped_source, group_extra | {'group_id': 'fieldnotes', 'group_title': 'Screensaver'},
+         *family, waiting, project_chat, thread(title='Seattle weather'), group_saved,
+         thread(id='t-11', numeric_id=11, title='Dinner ideas', running=True))
+    point('1300 740')
+    both('overview')
+    click('Go to Idle timer')
+    frame('All chats')
+    frame('Plan the train trip')
+    show(grouped_target, grouped_source, group_extra | {'group_id': 'fieldnotes', 'group_title': 'Screensaver'},
+         project_chat, group_saved)
     subprocess.run(['wtype', '-M', 'ctrl', '-M', 'shift', '-k', 'j', '-m', 'shift', '-m', 'ctrl'], check=True)
     time.sleep(.5)
     screen('organize')
@@ -284,8 +302,11 @@ def main(out: Path) -> None:
         else:
             subprocess.run(['wtype', '-k', 'Escape'], check=True)
         time.sleep(.4)
+    click('All chats')
+    click('Show Archived (1)')
     frame('Restore Screensaver archive')
     click('Hide Archived (1)')
+    click('Open Screensaver')
     # A multi-model review stays unsent until the separate confirmation.
     subprocess.run(['wtype', '-M', 'ctrl', '-M', 'shift', '-k', 't', '-m', 'shift', '-m', 'ctrl'], check=True)
     time.sleep(.5)
@@ -330,6 +351,17 @@ def main(out: Path) -> None:
     point('440 650', .25)
     point('up', .5)
     assert heard[-1] == dict(op='leave_group', thread_id='t-3', group='fieldnotes'), heard[-1]
+    # A general-purpose chat has no Git UI, even when Home is the default folder.
+    everyday = thread(id='t-12', numeric_id=12, title='Dinner ideas', attached_folders=[str(Path.home())],
+                      messages=[dict(id='q', role='user', text='What can I make with chickpeas and a lemon?'),
+                                dict(id='a', role='assistant', text='Try **lemony chickpea salad**. Mash half the chickpeas with lemon juice and olive oil. Fold in the rest with chopped cucumber and herbs. Serve on toast.')])
+    show(everyday, waiting, *family, thread(title='Seattle weather'), group_saved)
+    frame('Git & Worktrees', wanted=False)
+    point('1120 710')
+    both('everyday')
+    click('Open Summer holiday')
+    click('New Tab')
+    assert heard[-1] == dict(op='new_thread', group='travel'), heard[-1]
     # Reviewed maintenance and parallel editing use the same native controls as real chats.
     def shortcut(key):
         subprocess.run(['wtype', '-M', 'ctrl', '-M', 'shift', '-k', key, '-m', 'shift', '-m', 'ctrl'], check=True)
@@ -409,6 +441,9 @@ def main(out: Path) -> None:
         else:
             keys('-k', 'Escape')
             assert heard[-1]['op'] == 'worktree_action_review', heard[-1]
+    shortcut('k')
+    keys(*(['-k', 'Down'] * 5), '-k', 'Return')
+    assert heard[-1] == dict(op='set_auto_remove_worktrees', enabled=False, thread_id='t-20'), heard[-1]
     assert app.poll() is None, 'Assistant quit'
     print('First use, questions, failures, tabs, scheduling, coding teams, annotations and worktree reviews')
 

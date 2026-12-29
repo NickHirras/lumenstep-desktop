@@ -15,7 +15,8 @@ import testenv
 testenv.isolate()
 
 from assistant_git import (
-    apply_worktree_action, create_worktree, dispatch_worktree, inspect_repository,
+    _published_head, apply_worktree_action, auto_cleanup, create_worktree, dispatch_worktree,
+    inspect_repository,
     review_worktree_action, review_worktree_creation, worktree_choices,
 )
 
@@ -35,6 +36,7 @@ class WorktreeBrokerStub:
         self._lock = threading.RLock()
         self._presentation_hidden = False
         self.allowed = True
+        self.auto_remove = True
         self.source = dict(id="source-thread", provider="claude", attached_folders=[str(folder)],
                            archived=False, cwd=str(folder))
         self.threads = [self.source]
@@ -66,6 +68,9 @@ class WorktreeBrokerStub:
 
     def _thread_busy_locked(self, thread):
         return False
+
+    def _auto_remove_worktrees_enabled(self):
+        return self.auto_remove
 
     def _worktree_removed(self, tid, path):
         thread = self._find_thread_locked(tid)
@@ -367,6 +372,134 @@ class AssistantGitTests(unittest.TestCase):
         (self.root / "incoming.txt").write_text("keep this ignored file\n")
         self.assertFalse(review_worktree_action(self.root, linked, "feature", "merge")["ok"])
         self.assertEqual((self.root / "incoming.txt").read_text(), "keep this ignored file\n")
+
+    def _automatic_checkout(self):
+        broker = WorktreeBrokerStub(self.root, Path(self.temp.name) / "home")
+        broker.home_dir.mkdir()
+        git(self.root, "remote", "add", "origin", "https://git.example.invalid/team/repo.git")
+        dispatch_worktree(broker, dict(op="worktree_review", thread_id="source-thread",
+            path=str(self.root), branch="feature", new_branch=True))
+        review = broker.replies[-1]
+        dispatch_worktree(broker, dict(op="create_worktree", thread_id="source-thread",
+            path=str(self.root), branch="feature", new_branch=True, start_branch="main",
+            destination=review["worktree_path"], expected_head=review["head"], review_id=review["review_id"]))
+        result = broker.replies[-1]
+        self.assertTrue(result["ok"], result)
+        work = broker._find_thread_locked(result["new_thread_id"])
+        work["messages"] = [dict(id="reply", role="assistant")]
+        linked = Path(work["cwd"])
+        git(linked, "commit", "--allow-empty", "-qm", "work")
+        head = git(linked, "rev-parse", "HEAD")
+        git(linked, "update-ref", "refs/remotes/origin/feature", head)
+        git(linked, "branch", "--set-upstream-to=origin/feature")
+        return broker, work, linked, head
+
+    def test_remote_lookup_has_no_ambient_repo_config_credentials_or_prompt(self):
+        url = "https://git.example.invalid/team/repo.git"
+        ref = "refs/heads/feature"
+        head = "a" * 40
+        result = subprocess.CompletedProcess([], 0, stdout=f"{head}\t{ref}\n".encode())
+        with patch("assistant_git.subprocess.run", return_value=result) as run:
+            self.assertEqual(_published_head(url, ref), head)
+        argv = run.call_args.args[0]
+        opts = run.call_args.kwargs
+        self.assertEqual(argv[-5:], ["--exit-code", "--refs", "--", url, ref])
+        self.assertEqual(opts["env"]["GIT_ALLOW_PROTOCOL"], "https")
+        self.assertEqual(opts["env"]["GIT_CONFIG_GLOBAL"], "/dev/null")
+        self.assertEqual(opts["env"]["GIT_TERMINAL_PROMPT"], "0")
+        self.assertEqual(opts["cwd"], opts["env"]["HOME"])
+        self.assertEqual(opts["stdin"], subprocess.DEVNULL)
+
+    def test_auto_cleanup_requires_live_upstream_and_preserves_branch(self):
+        broker, work, linked, head = self._automatic_checkout()
+        with patch("assistant_git._published_head", return_value="0" * 40) as upstream:
+            self.assertFalse(auto_cleanup(broker, work["id"], "reply"))
+            upstream.assert_called_once_with("https://git.example.invalid/team/repo.git", "refs/heads/feature")
+        self.assertTrue(linked.is_dir())
+        with patch("assistant_git._published_head", return_value=head):
+            self.assertTrue(auto_cleanup(broker, work["id"], "reply"))
+        self.assertFalse(linked.exists())
+        self.assertEqual(git(self.root, "rev-parse", "feature"), head)
+        self.assertEqual(work["messages"], [dict(id="reply", role="assistant")])
+        self.assertEqual(work["cwd"], "/scratch")
+
+    def test_github_ssh_uses_only_public_https_spelling(self):
+        broker, work, linked, _ = self._automatic_checkout()
+        with patch("assistant_git._published_head", return_value="") as upstream:
+            for url in ("git@github.com:team/repo.git", "ssh://git@github.com/team/repo.git"):
+                with self.subTest(url=url):
+                    git(linked, "remote", "set-url", "origin", url)
+                    self.assertFalse(auto_cleanup(broker, work["id"], "reply"))
+                    upstream.assert_called_once_with("https://github.com/team/repo.git", "refs/heads/feature")
+                    upstream.reset_mock()
+            for url in ("git@custom-alias:team/repo.git", "ssh://someone@github.com/team/repo.git",
+                        "ssh://git@github.com:443/team/repo.git", "ext::fake-helper"):
+                with self.subTest(url=url):
+                    git(linked, "remote", "set-url", "origin", url)
+                    self.assertFalse(auto_cleanup(broker, work["id"], "reply"))
+                    upstream.assert_not_called()
+        self.assertTrue(linked.is_dir())
+
+    def test_auto_cleanup_skips_when_disabled_shared_pinned_or_owner_is_missing(self):
+        broker, work, linked, head = self._automatic_checkout()
+        work_id = work["id"]
+        with patch("assistant_git._published_head", return_value=head) as upstream:
+            broker.auto_remove = False
+            self.assertFalse(auto_cleanup(broker, work_id, "reply"))
+            broker.auto_remove = True
+            broker.threads.append(dict(id="other", attached_folders=[str(linked / "nested")]))
+            self.assertFalse(auto_cleanup(broker, work_id, "reply"))
+            broker.threads.pop()
+            for key, value in (("favorite", True), ("schedule", {"enabled": True}),
+                               ("queued", ["next"]), ("draft_text", "Follow-up")):
+                with self.subTest(key=key), patch.dict(work, {key: value}):
+                    self.assertFalse(auto_cleanup(broker, work_id, "reply"))
+            self.assertFalse(auto_cleanup(broker, work_id, "earlier-reply"))
+            ownership = work.pop("worktree_cleanup_identity")
+            self.assertFalse(auto_cleanup(broker, work_id, "reply"))
+            work["worktree_cleanup_identity"] = ownership
+            admin = Path(git(linked, "rev-parse", "--absolute-git-dir"))
+            (admin / "lumen-assistant-worktree").unlink()
+            self.assertFalse(auto_cleanup(broker, work_id, "reply"))
+            upstream.assert_not_called()
+        self.assertTrue(linked.is_dir())
+
+    def test_auto_cleanup_refuses_git_lock_ignored_files_and_hidden_index_edits(self):
+        broker, work, linked, head = self._automatic_checkout()
+        with patch("assistant_git._published_head", return_value=head) as upstream:
+            git(self.root, "worktree", "lock", str(linked))
+            self.assertFalse(auto_cleanup(broker, work["id"], "reply"))
+            git(self.root, "worktree", "unlock", str(linked))
+            (self.root / ".git" / "info" / "exclude").write_text("ignored.tmp\n")
+            ignored = linked / "ignored.tmp"
+            ignored.write_text("keep")
+            self.assertFalse(auto_cleanup(broker, work["id"], "reply"))
+            self.assertEqual(ignored.read_text(), "keep")
+            ignored.unlink()
+            git(linked, "update-index", "--assume-unchanged", "tracked.txt")
+            (linked / "tracked.txt").write_text("keep hidden change")
+            self.assertFalse(auto_cleanup(broker, work["id"], "reply"))
+            upstream.assert_not_called()
+        self.assertTrue(linked.is_dir())
+
+    def test_auto_cleanup_rechecks_checkout_and_chat_after_remote_lookup(self):
+        broker, work, linked, head = self._automatic_checkout()
+
+        def edit_checkout(*args):
+            (linked / "tracked.txt").write_text("late edit")
+            return head
+
+        with patch("assistant_git._published_head", side_effect=edit_checkout):
+            self.assertFalse(auto_cleanup(broker, work["id"], "reply"))
+        git(linked, "restore", "tracked.txt")
+
+        def change_turn(*args):
+            work["messages"].append(dict(id="new-reply", role="assistant"))
+            return head
+
+        with patch("assistant_git._published_head", side_effect=change_turn):
+            self.assertFalse(auto_cleanup(broker, work["id"], "reply"))
+        self.assertTrue(linked.is_dir())
 
     def test_cleanup_loses_approval_if_access_changes_during_git_checks(self):
         import assistant_git

@@ -621,6 +621,7 @@ class AssistantConfig:
     default_folder_mode: str = 'scratch'  # 'scratch' | 'home' | 'custom'
     custom_default_folder: str = ''
     full_access_default: bool = False
+    auto_remove_worktrees: bool = True
     custom_agents: list[dict] = field(default_factory=list)
     external_mcp_servers: list[dict] = field(default_factory=list)
 
@@ -644,6 +645,8 @@ class AssistantConfig:
             cfg.custom_default_folder = data['customDefaultFolder'].strip()
         if isinstance(data.get('fullAccessDefault'), bool):
             cfg.full_access_default = data['fullAccessDefault']
+        if 'autoRemoveWorktrees' in data:
+            cfg.auto_remove_worktrees = data['autoRemoveWorktrees'] is True
         raw_custom = data.get('customAgents')
         if isinstance(raw_custom, list):
             cleaned = []
@@ -695,6 +698,7 @@ class AssistantConfig:
                 'defaultFolderMode': self.default_folder_mode,
                 'customDefaultFolder': self.custom_default_folder,
                 'fullAccessDefault': bool(self.full_access_default),
+                'autoRemoveWorktrees': self.auto_remove_worktrees,
                 'customAgents': self.custom_agents,
                 'externalMcpServers': self.external_mcp_servers,
             },
@@ -981,6 +985,7 @@ class AssistantBroker(CheckpointActions):
         self._mcp_tokens: dict[str, str] = {}
         self._clients: dict[socket.socket, _WindowFeed] = {}
         self._presentation_hidden = False
+        self._resume_deferred = False
         self._git_slots = threading.BoundedSemaphore(2)
         self.mentions = MentionCatalog(
             home_dir=self.home_dir, runtime_dir=self.runtime_dir, personal=self.personal, desktop=desktop)
@@ -2054,7 +2059,6 @@ class AssistantBroker(CheckpointActions):
             if not isinstance(raw, dict) or not raw.get('id'):
                 continue
             item = dict(raw)
-            assistant_streams.turn_finished(item, 'The previous session ended during an automatic prompt.')
             item['running'] = False
             item['pending_approval'] = None
             item['pending_question'] = None
@@ -2066,10 +2070,8 @@ class AssistantBroker(CheckpointActions):
             item.setdefault('attachments', [])
             item.setdefault('messages', [])
             item['archived'] = bool(item.get('archived', False))
-            if raw.get('running') and item['messages'] and item['messages'][-1].get('role') == 'assistant':
-                item['messages'][-1]['stopped'] = True
             item.setdefault('mode', 'safe')
-            assistant_streams.recover(item)
+            assistant_streams.recover_turn(item, was_running=bool(raw.get('running')))
             loaded.append(item)
         if loaded:
             self.threads = loaded
@@ -2968,24 +2970,7 @@ class AssistantBroker(CheckpointActions):
 
             thread_title = thread['title']
 
-            mcp_token = ''
-            mcp_sock = ''
-            if mcp is not None:
-                mcp_sock = str(mcp.socket_path)
-                asst_mid = asst_msg['id']
-                mcp_token = mcp.register_session(
-                    thread_id=tid,
-                    mode_getter=lambda t_id=tid: self._get_thread_mode(t_id),
-                    folders_getter=lambda t_id=tid: self._get_thread_allowed_folders(t_id),
-                    permission_requester=lambda title, detail='', tool_name='', t_id=tid: self._request_thread_permission(
-                        t_id, title=title, detail=detail, tool_name=tool_name, turn=handle
-                    ),
-                    question_requester=lambda question, options, allow_custom=True, t_id=tid: self._request_thread_question(
-                        t_id, question=question, options=options, allow_custom=allow_custom, turn=handle
-                    ),
-                    outcome_recorder=lambda oc, t_id=tid, m_id=asst_mid: self._record_turn_outcome(t_id, m_id, oc),
-                )
-                self._mcp_tokens[tid] = mcp_token
+            mcp_token, mcp_sock = self._register_turn_tools_locked(mcp, tid, asst_msg['id'], handle)
 
             full_acc = not inference and thread.get('mode') == 'full_access'
             cwd = str(self.home_dir) if full_acc else str(thread.get('cwd') or (self._scratch_root() / tid))
@@ -3025,6 +3010,12 @@ class AssistantBroker(CheckpointActions):
                 external_mcp_servers=ext_servers,
                 **extra,
             )
+            thread.pop('turn_recovery', None)
+            if self.personal and console_revision is None and not ext_servers and not image_paths:
+                if not (thread.get('schedule') or {}).get('awaiting_result'):
+                    scope = self._recovery_scope_locked(thread, prov_spec, turn_req)
+                    if scope:
+                        thread['turn_recovery'] = dict(message=asst_msg['id'], scope=scope)
             # Text models get the attachments again as sources, to fit them into a small context.
             fit = dict(sources=sources, request=full_prompt_parts[-1], recognized=from_image) if inference else {}
             self._save_threads_locked()
@@ -3033,6 +3024,142 @@ class AssistantBroker(CheckpointActions):
         self._broadcast_state()
         self._pool.submit(self._run_turn_worker, tid, prov_spec, turn_req, handle, asst_msg['id'], **fit)
         return {'ok': True, 'thread_id': tid}
+
+    def _register_turn_tools_locked(self, mcp, tid, message_id, handle):
+        if mcp is None:
+            return '', ''
+        token = mcp.register_session(
+            thread_id=tid,
+            mode_getter=lambda: self._get_thread_mode(tid),
+            folders_getter=lambda: self._get_thread_allowed_folders(tid),
+            permission_requester=lambda title, detail='', tool_name='': self._request_recovery_permission(
+                tid, title, detail, tool_name, handle),
+            question_requester=lambda question, options, allow_custom=True: self._recovery_question(
+                tid, question, options, allow_custom, handle),
+            outcome_recorder=lambda outcome: self._record_turn_outcome(tid, message_id, outcome),
+        )
+        self._mcp_tokens[tid] = token
+        return token, str(mcp.socket_path)
+
+    def _block_turn_recovery(self, tid, handle):
+        with self._lock:
+            thread = self._find_thread_locked(tid)
+            if thread and self._turn_handles.get(tid) is handle and thread.get('turn_recovery'):
+                thread['turn_recovery']['blocked'] = True
+                return self._save_threads_locked() is not False
+        return True
+
+    def _request_recovery_permission(self, tid, title, detail, tool_name, handle):
+        if not self._block_turn_recovery(tid, handle):
+            return False
+        return self._request_thread_permission(tid, title, detail, tool_name, turn=handle)
+
+    def _recovery_question(self, tid, question, options, allow_custom, handle):
+        if not self._block_turn_recovery(tid, handle):
+            return {'answered': False, 'cancelled': True}
+        return self._request_thread_question(
+            tid, question=question, options=options, allow_custom=allow_custom, turn=handle)
+
+    def _recovery_scope_locked(self, thread, spec, req):
+        """Bind continuation to the provider, account, model, mode, folders and tools."""
+        provider = thread['provider']
+        if spec['id'] != provider or provider not in assistant_streams.RECOVERY_CREDENTIALS:
+            return ''
+        status = self._provider_status_locked(provider)
+        if status.get('authState') != 'signed_in' or not status.get('binaryPath'):
+            return ''
+        account = assistant_streams.recovery_account(self.home_dir, provider)
+        if not account and not assistant_drivers.test_mode_enabled():
+            return ''
+        folders = []
+        for directory in dict.fromkeys((req.cwd, *req.attached_folders)):
+            try:
+                path = Path(directory).resolve(strict=True)
+                identity = path.stat()
+                if not path.is_dir():
+                    return ''
+                folders.append([directory, str(path), identity.st_dev, identity.st_ino])
+            except (OSError, RuntimeError):
+                return ''
+        mcp = getattr(self.desktop, 'mcp', None) if self.desktop is not None else None
+        tools = dict(vars(mcp.config)) if mcp is not None else {}
+        scope = [spec, status['binaryPath'], status.get('version'), account, req.model, req.effort,
+                 req.full_access, folders, req.mcp_command, self.config.full_access_default, tools,
+                 thread.get('mode'), thread.get('cwd'), thread.get('attached_folders'),
+                 thread.get('model'), thread.get('effort')]
+        return hashlib.sha256(json.dumps(scope, sort_keys=True).encode()).hexdigest()
+
+    def _resume_interrupted_turns(self):
+        with self._lock:
+            self._resume_deferred = False
+            if self._stopped or not self._clients:
+                return
+            if self._presentation_hidden or self.lock_path.exists():
+                self._resume_deferred = True
+                return
+            for thread in self.threads:
+                recovery = thread.get('turn_recovery')
+                if not isinstance(recovery, dict) or not recovery.get('paused'):
+                    continue
+                if thread.get('running'):
+                    # Quit is still settling. The worker retries after its process and tools exit.
+                    thread['_resume_when_paused'] = True
+                    continue
+                resumed = self._resume_turn_locked(thread, recovery)
+                if not resumed:
+                    thread.pop('turn_recovery', None)
+                    assistant_streams.show_interrupted(thread)
+                    self._save_threads_locked()
+        self._broadcast_state()
+
+    def _resume_turn_locked(self, thread, recovery):
+        import console_policy
+
+        tid = thread['id']
+        messages = thread['messages']
+        if (self._thread_busy_locked(thread) or thread.get('archived') or not messages
+                or messages[-1]['id'] != recovery.get('message') or recovery.get('blocked')
+                or recovery.get('claimed') or not recovery.get('sid')
+                or recovery['sid'] != thread.get('remote_session_id')
+                or assistant_streams.live_agent(recovery.get('process'))
+                or self.active_external_mcp_servers() or console_policy.local_only()):
+            return False
+        spec = self._provider_spec(thread['provider'])
+        mcp = getattr(self.desktop, 'mcp', None) if self.desktop is not None else None
+        full_access = thread.get('mode') == 'full_access'
+        cwd = str(self.home_dir) if full_access else str(thread.get('cwd') or (self._scratch_root() / tid))
+        folders = list(thread.get('attached_folders') or ())
+        if full_access and str(self.home_dir) not in folders:
+            folders.insert(0, str(self.home_dir))
+        req = TurnRequest(
+            prompt=assistant_streams.RECOVERY_PROMPT, cwd=cwd, attached_folders=folders,
+            full_access=full_access, mcp_command=resolve_lumen_mcp_command(),
+            remote_session_id=recovery['sid'], model=thread.get('model', ''), effort=thread.get('effort', ''),
+            open_app_ids=self._open_desktop_app_ids(), recovering=True,
+        )
+        if not recovery.get('scope') or recovery['scope'] != self._recovery_scope_locked(thread, spec, req):
+            return False
+
+        previous = messages[-1]
+        message = {key: previous[key] for key in
+                   ('role', 'provider', 'model', 'model_label', 'effort', 'effort_label') if key in previous}
+        message.update(id=f'm-{uuid.uuid4().hex[:8]}', text='', thinking='', tools=[], outcomes=[], error='')
+        # Commit the claim before dispatch. A crash during continuation must never replay it.
+        thread['turn_recovery'] = dict(recovery, paused=False, claimed=True, message=message['id'])
+        messages.append(message)
+        thread.update(running=True, status='Resuming…', updated_at=time.time())
+        if self._save_threads_locked() is False:
+            messages.pop()
+            thread.update(running=False, turn_recovery=recovery)
+            return False
+
+        handle = BaseTurnHandle()
+        self._turn_handles[tid] = handle
+        req.mcp_session_token, req.mcp_socket_path = self._register_turn_tools_locked(
+            mcp, tid, message['id'], handle)
+        self.activities.upsert(tid, f'{spec["name"]} · {thread["title"]}', 'Resuming…')
+        self._pool.submit(self._run_turn_worker, tid, spec, req, handle, message['id'])
+        return True
 
     def _get_thread_mode(self, thread_id: str) -> str:
         with self._lock:
@@ -3072,6 +3199,38 @@ class AssistantBroker(CheckpointActions):
                 return t
             self._asked.wait(0.5)  # also notices a turn that was stopped
 
+    def _attention_notice(self, tid, request, *, approval=False, clear=False):
+        """Keep protected chat text, filenames and commands out of notification history."""
+        store = getattr(self.desktop, 'notifications', None)
+        if not callable(getattr(store, 'shell_notice', None)):
+            return
+        key = 'assistant:' + request
+        if clear:
+            self._run_on_desktop_main(lambda: store.clear_notice(key))
+            return
+
+        def waiting():
+            with self._lock:
+                waiter = (self._approval_waiters if approval else self._question_waiters).get(request)
+                return (waiter and not self._stopped and not waiter[0].is_set()
+                        and time.monotonic() < waiter[1]['expires']
+                        and self._turn_handles.get(tid) is waiter[1]['turn']
+                        and not waiter[1]['turn']._cancel_event.is_set())
+
+        def open_chat():
+            if waiting() and not self._presentation_hidden and not self.lock_path.exists():
+                self.show(thread_id=tid)
+
+        def post():
+            from notifications import ASSISTANT
+            if waiting():
+                store.shell_notice(key, source=ASSISTANT, level='attention', action='Open Chat',
+                                   summary='Approval needed' if approval else 'Question for you',
+                                   body='Open the chat to review the request.' if approval else
+                                        'Your answer is needed to continue.', opens=open_chat)
+
+        self._run_on_desktop_main(post)
+
     def _request_thread_permission(self, thread_id: str, title: str, detail: str = '',
                                    tool_name: str = '', *, turn: BaseTurnHandle) -> bool:
         with self._lock:
@@ -3100,6 +3259,7 @@ class AssistantBroker(CheckpointActions):
         self.activities.upsert(thread_id, f'{prov_name} · {t_title}', f'Needs approval · {title}')
         self._broadcast_state()
 
+        self._attention_notice(thread_id, req_id, approval=True)
         approved = False
         if ev.wait(300.0):
             decision = str(box.get('decision') or 'deny')
@@ -3119,6 +3279,7 @@ class AssistantBroker(CheckpointActions):
                 t3['status'] = 'Working…' if approved else 'Permission denied'
                 prov_name = self._provider_spec(t3['provider']).get('name', 'Assistant')
                 self.activities.upsert(thread_id, f'{prov_name} · {t3["title"]}', t3['status'])
+        self._attention_notice(thread_id, req_id, clear=True)
         self._broadcast_state()
         return approved
 
@@ -3175,6 +3336,7 @@ class AssistantBroker(CheckpointActions):
         self.activities.upsert(thread_id, f'{prov_name} · {t_title}', f'Needs answer · {clean_q[:72]}')
         self._broadcast_state()
 
+        self._attention_notice(thread_id, q_id)
         result: dict = {'answered': False, 'cancelled': True}
         if ev.wait(300.0) and box.get('answered'):
             result = {
@@ -3194,6 +3356,7 @@ class AssistantBroker(CheckpointActions):
                 t3['status'] = 'Working…' if result.get('answered') else 'Question skipped'
                 prov_name = self._provider_spec(t3['provider']).get('name', 'Assistant')
                 self.activities.upsert(thread_id, f'{prov_name} · {t3["title"]}', t3['status'])
+        self._attention_notice(thread_id, q_id, clear=True)
         self._broadcast_state()
         return result
 
@@ -3774,7 +3937,7 @@ class AssistantBroker(CheckpointActions):
 
         return {'ok': False, 'error': f'Unsupported outcome action: {action}'}
 
-    def stop_turn(self, thread_id: str, *, expected_message=None) -> bool:
+    def stop_turn(self, thread_id: str, *, expected_message=None, pause=False) -> bool:
         with self._lock:
             t = self._find_thread_locked(thread_id)
             if t is None:
@@ -3785,7 +3948,19 @@ class AssistantBroker(CheckpointActions):
             tid = t['id']
             handle = self._turn_handles.get(tid)
             if handle is not None:
+                if pause:
+                    t['_pausing_turn'] = True
+                    recovery = t.get('turn_recovery')
+                    if recovery and not recovery.get('claimed'):
+                        recovery['paused'] = True
+                else:
+                    t.pop('_pausing_turn', None)
+                    t.pop('turn_recovery', None)
+                    t['_explicit_stop'] = True
+                    if t['messages'] and t['messages'][-1].get('role') == 'assistant':
+                        t['messages'][-1]['stop_requested'] = True
                 handle._cancel_event.set()  # first, so a question that waits its turn is not asked now
+                self._save_threads_locked()
             pending = t.get('pending_approval')
             if isinstance(pending, dict):
                 waiter = self._approval_waiters.get(pending.get('id', ''))
@@ -3875,6 +4050,13 @@ class AssistantBroker(CheckpointActions):
         prov_name = prov_spec.get('name', 'Assistant')
         last_bcast = [0.0]
         written = [0]
+        last_saved = 0.0
+
+        def save_progress(t, *, force=False):
+            nonlocal last_saved
+            if t.get('turn_recovery') and (force or time.monotonic() - last_saved >= 1.0):
+                if self._save_threads_locked() is not False:
+                    last_saved = time.monotonic()
 
         def _maybe_bcast(force: bool = False):
             now = time.monotonic()
@@ -3899,6 +4081,7 @@ class AssistantBroker(CheckpointActions):
                         m['text'] += delta
                         break
                 t['status'] = 'Responding…'
+                save_progress(t)
             _maybe_bcast()
 
         def on_think(delta: str):
@@ -3911,6 +4094,7 @@ class AssistantBroker(CheckpointActions):
                     if m['id'] == msg_id:
                         m['thinking'] = (m.get('thinking') or '') + delta
                         break
+                save_progress(t)
             _maybe_bcast()
 
         def on_tool(tc_id: str, label: str, state: str, detail: str):
@@ -3934,17 +4118,31 @@ class AssistantBroker(CheckpointActions):
                 if state == 'running' and label:
                     t['status'] = label
                     self.activities.upsert(thread_id, f'{prov_name} · {t["title"]}', label)
+                save_progress(t, force=True)
             _maybe_bcast(force=True)
 
         def on_perm(title: str, detail: str, tool_name: str) -> bool:
-            return self._request_thread_permission(thread_id, title, detail, tool_name, turn=handle)
+            return self._request_recovery_permission(thread_id, title, detail, tool_name, handle)
 
         def on_remote_sid(sid: str):
             with self._lock:
                 t = self._find_thread_locked(thread_id)
-                if t is not None:
+                if t is not None and not handle._cancel_event.is_set():
                     t['remote_session_id'] = sid
+                    recovery = t.get('turn_recovery')
+                    if recovery and not recovery.get('claimed') and recovery.get('sid') != sid:
+                        recovery['sid'] = sid
+                        save_progress(t, force=True)
 
+        def on_adopt(proc):
+            with self._lock:
+                t = self._find_thread_locked(thread_id)
+                recovery = t.get('turn_recovery') if t is not None else None
+                if recovery:
+                    recovery['process'] = assistant_streams.agent_identity(proc.pid)
+                    save_progress(t, force=True)
+
+        handle.on_adopt = on_adopt
         usage = {}
         cb = TurnCallbacks(
             on_usage=usage.update,
@@ -3962,7 +4160,16 @@ class AssistantBroker(CheckpointActions):
                 # Long attachments can start inference during preprocessing.
                 assistant_drivers.check_console_route(prov_spec, turn_req)
                 self._fit_inference_turn(thread_id, prov_spec, turn_req, handle, msg_id, sources, request, recognized)
-            if sources is None or not handle._cancel_event.is_set():
+            if turn_req.recovering:
+                with self._lock:
+                    t = self._find_thread_locked(thread_id)
+                    scope = (t or {}).get('turn_recovery', {}).get('scope')
+                    if (not handle._cancel_event.is_set()
+                            and (not t or self._stopped or self._presentation_hidden or self.lock_path.exists()
+                                 or self.active_external_mcp_servers()
+                                 or scope != self._recovery_scope_locked(t, self._provider_spec(t['provider']), turn_req))):
+                        raise RuntimeError('Access changed. Review the conversation before asking to continue.')
+            if not handle._cancel_event.is_set():
                 execute_provider_turn(prov_spec, turn_req, cb, handle, self.runtime_dir)
         except Exception as exc:
             if not handle._cancel_event.is_set():
@@ -3972,11 +4179,17 @@ class AssistantBroker(CheckpointActions):
                 else:
                     err_msg = assistant_drivers.words(exc, f'{prov_name} stopped before it finished. Try again.')
         finally:
+            if not handle._cancel_event.is_set():
+                self._block_turn_recovery(thread_id, handle)
             self._finish_checkpoint(thread_id, msg_id)
             mcp = getattr(self.desktop, 'mcp', None) if self.desktop is not None else None
+            resume = False
             with self._lock:
                 tok = self._mcp_tokens.pop(thread_id, '')
                 self._turn_handles.pop(thread_id, None)
+                if mcp is not None and tok:
+                    mcp.unregister_session(tok)
+                self.activities.remove(thread_id)
                 t = self._find_thread_locked(thread_id)
                 if t is not None:
                     t['running'] = False
@@ -3994,8 +4207,12 @@ class AssistantBroker(CheckpointActions):
                         elif on_device:  # an agent may open its files again in a later turn
                             for att in draft[1]:
                                 self._unlink_staged_attachment_locked(att)
+                    pausing = bool(t.pop('_pausing_turn', False))
                     for m in reversed(t['messages']):
                         if m['id'] == msg_id:
+                            m.pop('stop_requested', None)
+                            if pausing:
+                                break  # classify unfinished tools before changing their status
                             if err_msg:
                                 m['error'] = err_msg
                             elif handle._cancel_event.is_set():
@@ -4009,16 +4226,25 @@ class AssistantBroker(CheckpointActions):
                                     tl['state'] = 'error' if err_msg else 'cancelled' if m.get('stopped') else 'done'
                             break
                     t['unread'] = msg_id
-                    assistant_streams.turn_finished(t, err_msg or (
-                        'The automatic prompt was stopped.' if handle._cancel_event.is_set() else ''))
+                    t.pop('_explicit_stop', None)
+                    if pausing:
+                        assistant_streams.recover_turn(t, was_running=True)
+                        resume = bool(t.pop('_resume_when_paused', False))
+                    else:
+                        t.pop('turn_recovery', None)
+                        assistant_streams.turn_finished(t, err_msg or (
+                            'The automatic prompt was stopped.' if handle._cancel_event.is_set() else ''))
                     # Drop non-JSON transient set before persisting
                     t.pop('_thread_allowed_tools', None)
                     self._save_threads_locked()
-            if mcp is not None and tok:
-                mcp.unregister_session(tok)
-            self.activities.remove(thread_id)
             assistant_streams.advance(self, thread_id, msg_id)
+            if resume:
+                self._resume_interrupted_turns()
             self._broadcast_state()
+            if (t and t.get('worktree_cleanup_identity') and not err_msg
+                    and not handle._cancel_event.is_set() and not self._stopped):
+                import assistant_git
+                assistant_git.auto_cleanup(self, thread_id, msg_id)
 
     # --- Launching / Focusing Native `LumenAssistant.app` ---
 
@@ -4296,7 +4522,8 @@ class AssistantBroker(CheckpointActions):
                     threads_out.append(dict(id=t['id'], numeric_id=t['numeric_id'], title=t.get('title', ''),
                                             archived=True, messages=[]))
                     continue
-                pub_t = {k: v for k, v in t.items() if not str(k).startswith('_')}
+                pub_t = {k: v for k, v in t.items() if not str(k).startswith('_')
+                         and k not in ('turn_recovery', 'worktree_cleanup_identity')}
                 pub_t['library_revision'] = console_library._revision(t)
                 pub_t['watching_ci'] = bool(t.get('_ci'))
                 pub_t['busy'] = self._thread_busy_locked(t)
@@ -4326,6 +4553,7 @@ class AssistantBroker(CheckpointActions):
             'op': 'state',
             'raise_window': bool(raise_window),
             'hide_conversations': self._presentation_hidden,
+            'auto_remove_worktrees': self._auto_remove_worktrees_enabled(),
             'active_thread_id': active_id,
             'threads': threads_out,
             'providers': self.providers_snapshot(),
@@ -4498,6 +4726,9 @@ class AssistantBroker(CheckpointActions):
             return False
         return True
 
+    def _auto_remove_worktrees_enabled(self):
+        return self.config.auto_remove_worktrees
+
     def _worktree_removed(self, tid, path):
         """Retain the conversation, but retire the old checkout and provider context."""
         with self._lock:
@@ -4510,7 +4741,7 @@ class AssistantBroker(CheckpointActions):
                 scratch = self._scratch_root() / tid
                 scratch.mkdir(parents=True, exist_ok=True)
                 t['cwd'] = str(scratch)
-            for field in ('project_root', 'worktree_branch', 'worktree_origin_thread_id', 'schedule',
+            for field in ('project_root', 'worktree_branch', 'worktree_origin_thread_id', 'worktree_cleanup_identity', 'schedule',
                           '_ci', '_ci_offer', 'ci_status'):
                 t.pop(field, None)
             t.update(mode='safe', remote_session_id='', status='Worktree removed. The branch and chat are kept.')
@@ -4577,8 +4808,9 @@ class AssistantBroker(CheckpointActions):
         if op == 'keeps_messages':
             with self._lock:
                 feed = self._clients.get(conn)
-            if feed is not None:
+            if feed is not None and not feed.keeps_messages:
                 feed.keeps_messages = True
+                self._resume_interrupted_turns()
         elif op == 'search_archive':
             query = str(msg.get('query') or '').strip().casefold()
             ids = []
@@ -4606,9 +4838,28 @@ class AssistantBroker(CheckpointActions):
                     'worktree_action_review', 'worktree_action_apply'):
             import assistant_git
             self._pool.submit(self._report_failure, tid, lambda: assistant_git.dispatch_worktree(self, msg, conn))
+        elif op == 'set_auto_remove_worktrees':
+            enabled = msg.get('enabled')
+            with self._lock:
+                if not isinstance(enabled, bool) or self._presentation_hidden or self.lock_path.exists():
+                    return
+                previous = self.config.auto_remove_worktrees
+                self.config.auto_remove_worktrees = enabled
+                if not self.config.save(self.pref_path, personal=self.personal):
+                    self.config.auto_remove_worktrees = previous
+                    thread = self._find_thread_locked(tid)
+                    if thread:
+                        thread['status'] = 'Could not save the worktree preference. Check available space.'
+            self._broadcast_state()
         elif op == 'new_thread':
             with self._lock:
-                self._create_thread_locked(provider=str(msg.get('provider') or '') or None)
+                group = msg.get('group')
+                member = next((t for t in self.threads if group and not t.get('archived')
+                               and t.get('group_id') == group), None)
+                thread = self._create_thread_locked(provider=str(msg.get('provider') or '') or None, persist=False)
+                if member:
+                    thread.update(group_id=group, group_title=member.get('group_title', ''))
+                self._save_threads_locked()
             self._broadcast_state()
         elif op == 'select_thread':
             with self._lock:
@@ -4754,6 +5005,7 @@ class AssistantBroker(CheckpointActions):
                         t.pop('project_root', None)
                         t.pop('worktree_branch', None)
                         t.pop('worktree_origin_thread_id', None)
+                        t.pop('worktree_cleanup_identity', None)
                     if t.get('cwd') == folder or not t['attached_folders']:
                         t['cwd'] = next(iter(t['attached_folders']), str(self._scratch_root() / t['id']))
                     self._save_threads_locked()
@@ -4811,11 +5063,8 @@ class AssistantBroker(CheckpointActions):
             self._report_failure(tid, lambda: self.send_prompt(tid, str(msg.get('text') or ''), target=msg.get('target')))
         elif op == 'stop':
             self.stop_turn(tid)
-        elif op == 'stop_all_and_quit':
-            with self._lock:
-                ids = [t['id'] for t in self.threads if t.get('running')]
-            for r_id in ids:
-                self.stop_turn(r_id)
+        elif op == 'pause_all_and_quit':
+            self._pause_turns()
         elif op == 'approval':
             self.resolve_approval(
                 tid,
@@ -4872,14 +5121,19 @@ class AssistantBroker(CheckpointActions):
             else:
                 self.show(prompt=prompt, attachment=att, auto_send=False, new_thread=new_thr)
 
+    def _pause_turns(self) -> None:
+        with self._lock:
+            for tid in tuple(self._turn_handles):
+                thread = self._find_thread_locked(tid)
+                if thread and not thread.get('_explicit_stop'):
+                    self.stop_turn(tid, pause=True)
+
     def shutdown(self) -> None:
         self._stopped = True
         self.voice.cancel()
+        self._pause_turns()
         with self._lock:
-            running_ids = list(self._turn_handles.keys())
             feeds = list(self._clients.values())
-        for tid in running_ids:
-            self.stop_turn(tid)
         if self._auth_refresh_timer and GLib is not None:
             GLib.source_remove(self._auth_refresh_timer)
             self._auth_refresh_timer = 0

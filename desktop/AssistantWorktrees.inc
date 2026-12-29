@@ -130,6 +130,8 @@
         @"Project root: %@\nNew checkout: %@\nBranch: %@\nStarts from: %@\n\n%@",
         displayFolderLabel(dictStr(reply, @"project_root")), dictStr(reply, @"worktree_path"),
         dictStr(reply, @"branch"), dictStr(reply, @"start_branch"), dictStr(reply, @"warning")];
+    if (dictBool(reply, @"new_branch") && dictBool([AssistantBrokerClient shared]->state, @"auto_remove_worktrees"))
+        details = [details stringByAppendingString:@" After a verified push, Assistant can remove the clean, unused worktree. It keeps the branch and chat. Change this in Threads."];
     gitSheet = [LMReview presentIn:window header:[self headerInset] title:@"Create a new thread in this worktree?"
         explanation:details confirm:@"Create Worktree" target:self action:@selector(worktreeReviewDismissed:)];
     [gitSheet setConstructive:YES];

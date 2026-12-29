@@ -117,6 +117,7 @@ class TeamTests(unittest.TestCase):
             self.assertEqual(req.prompt, member['prompt'])
             self.assertEqual(thread['attached_folders'], [member['path']])
             self.assertEqual(thread['worktree_origin_thread_id'], self.source['id'])
+            self.assertEqual(len(thread['worktree_cleanup_identity']), 3)
             self.assertEqual(thread['group_title'], 'Screensaver')
             self.assertFalse(req.full_access)
             self.assertFalse((Path(req.cwd) / 'uncommitted').exists())
@@ -124,6 +125,36 @@ class TeamTests(unittest.TestCase):
         self.assertEqual((self.project / 'uncommitted').read_text(), 'keep')
         self.assertIn('error', self.coding('send', plan['token']))
         self.assertEqual(self.submit.call_count, 2)
+
+    def test_successful_agent_completion_retires_only_its_verified_checkout(self):
+        git = self.coding_project()
+        git('remote', 'add', 'origin', 'https://git.example.invalid/team/project.git')
+        plan = self.coding(*self.args)
+        sent = self.coding('send', plan['token'])
+        tid, _ = sent['refs'][0]
+        thread = self.broker._find_thread_locked(tid)
+        path, branch = thread['cwd'], thread['worktree_branch']
+        sibling = self.broker._find_thread_locked(sent['refs'][1][0])
+        git('-C', path, 'commit', '--allow-empty', '-qm', 'Work')
+        head = git('-C', path, 'rev-parse', 'HEAD')
+        git('update-ref', 'refs/remotes/origin/' + branch, head)
+        git('-C', path, 'branch', '--set-upstream-to=origin/' + branch)
+        self.broker._create_thread_locked(title='Unrelated Home chat')
+        self.assertEqual(self.broker.threads[0]['cwd'], str(self.broker.home_dir))
+        call = self.submit.call_args_list[0]
+        with patch('assistant_broker.execute_provider_turn') as provider, \
+                patch('assistant_git._published_head', return_value=head) as remote:
+            provider.side_effect = lambda spec, req, cb, handle, runtime: cb.on_text_delta('Ready.')
+            call.args[0](*call.args[1:], **call.kwargs)
+            remote.assert_called_once_with('https://git.example.invalid/team/project.git', 'refs/heads/' + branch)
+        self.assertFalse(Path(path).exists())
+        self.assertTrue(Path(sibling['cwd']).is_dir())
+        self.assertTrue(self.project.is_dir())
+        self.assertEqual(git('rev-parse', branch), head)
+        self.assertNotIn('worktree_cleanup_identity', thread)
+        self.assertEqual(thread['messages'][-1]['text'], 'Ready.')
+        self.assertEqual(thread['attached_folders'], [])
+        self.assertEqual(thread['mode'], 'safe')
 
     def test_review_merge_then_retire_a_coding_team_checkout(self):
         import assistant_git

@@ -329,6 +329,10 @@ Conversation sidebars may also show named tab groups. Keep each group's rows adj
 
 **Acceptance.** Archive an item while a second item is selected. The selection stays put. Find the saved item by title with the group collapsed. Only activating the result restores it. Other vertical tab strips retain Close.
 
+**Folder navigation.** For a collection with many independent conversations, show one folder row with a leading icon, title, count and disclosure. Give the preview beneath it a separate, named target for direct access. Use a quiet fill and leading selection mark across both lines, with a distinct focus ring on the focused control. Keep requests for input at the top across folder changes. Keep archive actions available on hover, by keyboard and through the menu.
+
+**Folder acceptance.** Switch folders by pointer and keyboard without switching the open document. Activate the preview, search for a different member, and return to the collection. Confirm the previous scroll position and selection. Include an unrelated request for input and confirm it remains reachable. Fold and resize the rail and verify the divider stays in place.
+
 **Grouping acceptance.** Drag one conversation onto another and verify one indented group heading and unchanged selection. Drag a third onto a member and then onto the heading. Both drops join the group. Collapse and expand with the pointer and keyboard, search for a hidden member, drag a member to blank sidebar space to ungroup it, and click a row with movement below the drag threshold to confirm normal selection. Verify the destination outline tracks pointer movement, Escape cancels, and an opted-out tab sidebar still closes tabs normally.
 
 Pause over the strip for 180 ms to reveal names over the page. Hold it open while focus or the pointer is inside, then dismiss after 300 ms. Escape dismisses a temporary reveal. Pinning reserves space only when the remaining page meets its minimum. Preserve the preference across compact layouts. Use the shared popover motion and respect reduced motion.

@@ -41,12 +41,49 @@
 - (void)tabSidebar:(LMTabSidebar *)sidebar ungroupID:(NSInteger)source { ungrouped = source; }
 @end
 
+@interface FolderHost : GroupHost @end
+@implementation FolderHost
+- (LMTabActivity)tabActivityForID:(NSInteger)key {
+    return key == 19 ? LMTabNeedsAttention : key == 81 ? LMTabWorking : LMTabIdle;
+}
+@end
+
 @interface TestSidebar : LMTabSidebar
 - (void)checkOverflowAndSearch;
 - (void)checkArchive;
 - (void)checkGroups;
+- (void)checkFolders;
 @end
 @implementation TestSidebar
+- (void)checkFolders {
+    NSArray *ids = [NSArray arrayWithObjects:[NSNumber numberWithInt:81],[NSNumber numberWithInt:42],
+        [NSNumber numberWithInt:19],nil];
+    NSArray *labels = [NSArray arrayWithObjects:@"A",@"B",@"Question",nil];
+    [self restoreWidth:LMLayoutNavigationMin pinned:YES];
+    [self setIDs:ids titles:labels selected:42];
+    [self layoutIn:NSMakeRect(0,0,900,500) minimumPage:400];
+    LMBarButton *heading = [groupHeadings objectForKey:@"work"];
+    LMBarButton *a = [buttons objectForKey:[ids firstObject]], *waiting = [buttons objectForKey:[ids lastObject]];
+    assert(heading && ![heading isHidden] && [a isHidden] && ![waiting isHidden]);
+    assert([[shortcuts objectForKey:@"work"] tag] == 42);
+    [self focusSelection];
+    assert([[self window] firstResponder] == heading);
+    [self step:-1];
+    assert([[self window] firstResponder] == waiting);
+    [self step:1];
+    [heading performClick:nil];
+    assert([openGroup isEqual:@"work"] && ![a isHidden] && ![waiting isHidden] && [heading isHidden]);
+    assert(selected == 42 && !((Host *)owner)->chosen);
+    [back performClick:nil];
+    assert(!openGroup && [a isHidden] && selected == 42);
+    [self searchTabs:nil];
+    [query setStringValue:@"message body"]; [self controlTextDidChange:nil];
+    assert([matches count] == 1 && ![a isHidden]);
+    [self choose:a];
+    assert(((Host *)owner)->chosen == 81 && [openGroup isEqual:@"work"]);
+    [self setIDs:[ids subarrayWithRange:NSMakeRange(2,1)] titles:[labels subarrayWithRange:NSMakeRange(2,1)] selected:19];
+    assert(!openGroup && ![groupHeadings count] && ![shortcuts count]);
+}
 - (void)checkGroups {
     NSArray *ids = [NSArray arrayWithObjects:[NSNumber numberWithInteger:81],[NSNumber numberWithInteger:42],[NSNumber numberWithInteger:19],nil];
     [self setIDs:ids titles:[NSArray arrayWithObjects:@"Conversation A",@"Conversation B",@"Solo",nil] selected:42];
@@ -192,6 +229,11 @@ int main(void) {
     [[win contentView] addSubview:grouped];
     [grouped checkGroups];
     [grouped removeFromSuperview]; [grouped release]; [groupHost release];
+    FolderHost *folderHost = [FolderHost new];
+    TestSidebar *folders = [[TestSidebar alloc] initWithOwner:folderHost];
+    [[win contentView] addSubview:folders];
+    [folders checkFolders];
+    [folders removeFromSuperview]; [folders release]; [folderHost release];
     [win close]; [pool drain];
     return 0;
 }

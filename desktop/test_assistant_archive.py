@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import Mock, patch
 
@@ -41,10 +42,234 @@ class AssistantArchiveTests(unittest.TestCase):
         self.addCleanup(broker.shutdown)
         return broker
 
+    def test_new_chat_in_group_copies_only_the_visual_group(self):
+        broker = self.broker()
+        source = broker.threads[0]
+        source.update(group_id='travel', group_title='Travel', attached_folders=['/holiday'],
+                      remote_session_id='other', messages=[{'role': 'user', 'text': 'Private'}])
+        broker._dispatch_ui_op(dict(op='new_thread', group='travel'))
+        chat = broker.threads[0]
+        self.assertEqual((chat['group_id'], chat['group_title']), ('travel', 'Travel'))
+        self.assertEqual((chat['attached_folders'], chat['messages'], chat['remote_session_id']), ([], [], ''))
+        broker._dispatch_ui_op(dict(op='new_thread', group='stale'))
+        self.assertNotIn('group_id', broker.threads[0])
+
+    def test_auto_removal_preference_is_persistent_and_rejects_invalid_input(self):
+        broker = self.broker()
+        self.assertTrue(broker.ui_state_payload()['auto_remove_worktrees'])
+        broker._dispatch_ui_op(dict(op='set_auto_remove_worktrees', enabled=False))
+        broker._dispatch_ui_op(dict(op='set_auto_remove_worktrees', enabled='yes'))
+        self.assertFalse(broker._auto_remove_worktrees_enabled())
+        restarted = self.broker()
+        self.assertFalse(restarted.ui_state_payload()['auto_remove_worktrees'])
+        with patch.object(restarted.config, 'save', return_value=False):
+            restarted._dispatch_ui_op(dict(op='set_auto_remove_worktrees', enabled=True))
+        self.assertFalse(restarted._auto_remove_worktrees_enabled())
+
+    def test_attention_notices_are_private_and_withdrawn_on_answer_or_stop(self):
+        try:
+            from notifications import ASSISTANT, Store
+        except ModuleNotFoundError as exc:
+            if exc.name == 'gi':
+                self.skipTest('The shell notification store requires PyGObject')
+            raise
+        import queue
+        from types import SimpleNamespace
+        broker = self.broker()
+        chat = broker.threads[0]
+        tid = chat['id']
+        chat.update(title='Private trip plans', running=True)
+        broker._create_thread_locked(title='Other conversation')
+        store = Store()
+        broker.desktop = SimpleNamespace(notifications=store)
+        callbacks = queue.Queue()
+        broker._run_on_desktop_main = callbacks.put
+        broker._broadcast_state = Mock()
+        broker.show = Mock()
+        for decision in ('answer', 'deny', 'stop'):
+            handle = broker._turn_handles[tid] = BaseTurnHandle()
+            store.dnd = decision == 'stop'
+            def ask():
+                if decision == 'deny':
+                    broker._request_thread_permission(tid, 'Private command', turn=handle)
+                else:
+                    broker._request_thread_question(tid, question='Private question', options=['A', 'B'], turn=handle)
+            worker = threading.Thread(target=ask, daemon=True)
+            worker.start()
+            callbacks.get(timeout=3)()
+            self.assertEqual(len(store.entries), 1)
+            entry = next(iter(store.entries.values()))
+            self.assertEqual(entry.source, ASSISTANT)
+            self.assertTrue(entry.attention)
+            self.assertNotIn('Private', entry.summary + entry.body)
+            self.assertEqual(entry.actions, {'default': 'Open Chat'})
+            broker.show.reset_mock()
+            self.assertTrue(store.activate(entry, 'default'))
+            broker.show.assert_called_once_with(thread_id=tid)
+            if decision == 'deny':
+                self.assertTrue(broker.resolve_approval(tid, chat['pending_approval']['id'], 'deny'))
+            elif decision == 'stop':
+                broker.stop_turn(tid)
+            else:
+                self.assertTrue(broker.resolve_question(tid, chat['pending_question']['id'], option_index=0))
+            worker.join(3)
+            self.assertFalse(worker.is_alive())
+            entry.opens()
+            broker.show.assert_called_once()
+            callbacks.get(timeout=3)()
+            self.assertFalse(store.entries)
+        broker._turn_handles.clear()
+        broker.desktop = None
+
     def schedule_review(self, broker, thread, **values):
         with patch.object(broker, '_reply') as reply:
             assistant_streams.review_schedule(broker, thread['id'], values, None)
         return reply.call_args.args[1]
+
+    def connect_assistant(self, broker):
+        conn = object()
+        with patch.dict(broker._clients, {conn: Mock(keeps_messages=False)}):
+            broker._dispatch_ui_op({'op': 'keeps_messages'}, conn)
+
+    def interrupted_turn(self, broker, *, stop=False, pause=False, blocked=False, unfinished_tool=False):
+        tid = broker.active_thread_id
+        started = threading.Event()
+        worker_done = threading.Event()
+
+        def provider(spec, req, cb, handle, runtime):
+            cb.on_remote_session('saved-provider-session')
+            cb.on_text_delta('Partial reply')
+            if blocked:
+                broker._block_turn_recovery(tid, handle)
+            if unfinished_tool:
+                cb.on_tool_event('in-flight', 'Send message', 'running', '')
+            started.set()
+            handle._cancel_event.wait(5)
+
+        original = broker._run_turn_worker
+
+        def worker(*args, **kwargs):
+            try:
+                original(*args, **kwargs)
+            finally:
+                worker_done.set()
+
+        thread = broker._find_thread_locked(tid)
+        thread.update(mode='full_access', provider='codex')
+        with patch('assistant_broker.execute_provider_turn', side_effect=provider), \
+                patch.object(broker, '_run_turn_worker', side_effect=worker):
+            broker.send_prompt(tid, 'Finish the report')
+            self.assertTrue(started.wait(5))
+            with broker._lock:
+                thread['queued'] = 'Check the citations afterwards.'
+                broker._save_threads_locked()
+            snapshot = json.loads(self.threads_path.read_text())
+            if pause:
+                broker._dispatch_ui_op({'op': 'pause_all_and_quit'})
+            elif stop:
+                broker.stop_turn(tid)
+                snapshot = json.loads(self.threads_path.read_text())
+            else:
+                broker.shutdown()
+            self.assertTrue(worker_done.wait(5))
+        return tid, snapshot
+
+    def test_crashed_agent_resumes_once_only_when_assistant_opens(self):
+        tid, snapshot = self.interrupted_turn(self.broker())
+        self.assertEqual(snapshot['threads'][0]['turn_recovery']['sid'], 'saved-provider-session')
+        restored = self.broker(existing=snapshot)
+        thread = restored._find_thread_locked(tid)
+        self.assertFalse(thread['running'])
+        self.assertEqual(thread['messages'][-1]['text'], 'Partial reply')
+        self.assertEqual(thread['draft_text'], 'Check the citations afterwards.')
+        with patch.object(restored._pool, 'submit') as submit:
+            self.connect_assistant(restored)
+            self.connect_assistant(restored)
+            submit.assert_called_once()
+            request = submit.call_args.args[3]
+            self.assertEqual(request.remote_session_id, 'saved-provider-session')
+            self.assertTrue(request.full_access)
+            self.assertTrue(request.recovering)
+            self.assertEqual(request.prompt, assistant_streams.RECOVERY_PROMPT)
+        claimed = json.loads(self.threads_path.read_text())
+        self.assertTrue(claimed['threads'][0]['turn_recovery']['claimed'])
+        restored.shutdown()
+        restarted = self.broker(existing=claimed)
+        with patch.object(restarted._pool, 'submit') as submit:
+            self.connect_assistant(restarted)
+            submit.assert_not_called()
+        self.assertIn('interrupted', restarted._find_thread_locked(tid)['messages'][-1]['error'])
+
+    def test_startup_during_screen_sharing_defers_recovery_until_private(self):
+        tid, snapshot = self.interrupted_turn(self.broker())
+        broker = self.broker(existing=snapshot)
+        broker.set_presentation_hidden(True)
+        with patch.object(broker._pool, 'submit') as submit:
+            self.connect_assistant(broker)
+            submit.assert_not_called()
+            broker.set_presentation_hidden(False)
+            assistant_streams.tick(broker)
+            submit.assert_called_once_with(broker._resume_interrupted_turns)
+            submit.reset_mock()
+            with patch.dict(broker._clients, {object(): Mock(keeps_messages=True)}):
+                broker._resume_interrupted_turns()
+            self.assertEqual(submit.call_args.args[1], tid)
+
+    def test_quit_pauses_the_turn_and_reopen_continues_in_the_same_broker(self):
+        broker = self.broker()
+        tid, _ = self.interrupted_turn(broker, pause=True)
+        thread = broker._find_thread_locked(tid)
+        self.assertTrue(thread['turn_recovery']['paused'])
+        with patch.object(broker._pool, 'submit') as submit:
+            self.connect_assistant(broker)
+            submit.assert_called_once()
+
+    def test_recovery_worker_finishes_without_resending_the_original_prompt(self):
+        tid, snapshot = self.interrupted_turn(self.broker())
+        broker = self.broker(existing=snapshot)
+        done = threading.Event()
+        original_worker = broker._run_turn_worker
+
+        def worker(*args, **kwargs):
+            try:
+                original_worker(*args, **kwargs)
+            finally:
+                done.set()
+
+        def continuation(spec, req, cb, handle, runtime):
+            self.assertEqual(req.remote_session_id, 'saved-provider-session')
+            self.assertEqual(req.prompt, assistant_streams.RECOVERY_PROMPT)
+            cb.on_text_delta('Finished the remaining work.')
+
+        with patch('assistant_broker.execute_provider_turn', side_effect=continuation) as provider, \
+                patch.object(broker, '_run_turn_worker', side_effect=worker):
+            self.connect_assistant(broker)
+            self.assertTrue(done.wait(5))
+            provider.assert_called_once()
+        thread = broker._find_thread_locked(tid)
+        self.assertFalse(thread['running'])
+        self.assertNotIn('turn_recovery', thread)
+        self.assertEqual([m['text'] for m in thread['messages']],
+                         ['Finish the report', 'Partial reply', 'Finished the remaining work.'])
+
+    def test_restart_holds_turns_with_stop_changed_scope_or_uncertain_actions(self):
+        for scenario in ('stop', 'access', 'approval', 'tool'):
+            with self.subTest(scenario=scenario):
+                tid, snapshot = self.interrupted_turn(
+                    self.broker(), stop=scenario == 'stop', blocked=scenario == 'approval',
+                    unfinished_tool=scenario == 'tool',
+                )
+                if scenario == 'access':
+                    snapshot['threads'][0]['mode'] = 'safe'
+                broker = self.broker(existing=snapshot)
+                with patch.object(broker._pool, 'submit') as submit:
+                    self.connect_assistant(broker)
+                    submit.assert_not_called()
+                thread = broker._find_thread_locked(tid)
+                self.assertFalse(thread['running'])
+                self.assertTrue(thread['messages'][-1]['stopped'])
+                self.assertNotIn('turn_recovery', thread)
+                broker.shutdown()
 
     def test_archive_restore_persists_drafts_history_and_selection(self):
         broker = self.broker()
