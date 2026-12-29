@@ -65,6 +65,7 @@ from assistant_drivers import (
 from assistant_checkpoints import CheckpointActions, TurnCheckpoints, public_message
 import assistant_timeline
 from assistant_timeline import Call, StepActions, StepDetails
+import protected_paths
 from assistant_mentions import MAX_AUDIO_FILE_BYTES, MentionCatalog, VoicePrompt
 from assistant_playbooks import PlaybookCatalog, default_playbooks_dir
 
@@ -438,9 +439,7 @@ def default_pref_path() -> Path:
 
 
 def default_threads_path() -> Path:
-    data = os.environ.get('XDG_DATA_HOME')
-    base = Path(data) if data else (Path.home() / '.local/share')
-    return base / THREADS_REL_PATH
+    return protected_paths.assistant_history(Path.home()) / Path(THREADS_REL_PATH).name
 
 
 def default_runtime_dir() -> Path:
@@ -1018,15 +1017,19 @@ class AssistantBroker(CheckpointActions, StepActions):
         )
 
         self.titles = assistant_titles.Writer(self)
-        self._load_threads()
+        self.step_details = StepDetails(home_dir=self.home_dir, runtime_dir=self.runtime_dir, personal=self.personal)
+        self._history_unread = False   # there is a history, and nothing may take its place
+        self._history_notice = ''
+        loaded = self._load_threads()
         self.checkpoints = TurnCheckpoints(
             home_dir=self.home_dir, runtime_dir=self.runtime_dir, personal=self.personal,
             exclude=(self.home_dir / 'LumenStep/Assistant', self.threads_path, self.pref_path))
-        self.checkpoints.retain_threads(t['id'] for t in self.threads)
-        self.step_details = StepDetails(home_dir=self.home_dir, runtime_dir=self.runtime_dir, personal=self.personal)
-        self.step_details.reconcile(self.threads)
+        if loaded:
+            self.checkpoints.retain_threads(t['id'] for t in self.threads)
+            self.step_details.reconcile(self.threads)
         if not self.active_thread_id:
-            self._create_thread_locked()
+            first = self._create_thread_locked()
+            first['status'] = self._history_notice or first['status']
         self._ensure_thread_models_locked()
         self._start_socket()
         if GLib is not None:
@@ -2053,17 +2056,51 @@ class AssistantBroker(CheckpointActions, StepActions):
             self._save_threads_locked()
         return t
 
-    def _load_threads(self) -> None:
-        if not self.personal or not self.threads_path.is_file():
-            return
+    def _read_history(self) -> dict | None:
+        """The saved conversations. None when there are some that cannot be read, which is not the same as none."""
+        for wait in (0.05, 0.2, None):
+            try:
+                data = json.loads(self.threads_path.read_bytes())
+                threads = data.get('threads') if isinstance(data, dict) else None
+                whole = isinstance(threads, list) and all(
+                    isinstance(t.get('messages', []), list) for t in threads if isinstance(t, dict))
+                return data if whole else None
+            except FileNotFoundError:
+                return {'threads': []}
+            except (ValueError, RecursionError):
+                return None
+            except OSError:   # a disk or a share may be back in a moment
+                if wait:
+                    time.sleep(wait)
+        return None
+
+    def _set_history_aside(self) -> None:
+        """Keep a history that cannot be read under another name. The next save would replace it."""
+        aside = self.threads_path.with_name(f'threads-unread-{time.strftime("%Y%m%d-%H%M%S")}.json')
         try:
-            data = json.loads(self.threads_path.read_text(encoding='utf-8'))
+            if os.path.lexists(aside):
+                raise FileExistsError(aside)
+            os.rename(self.threads_path, aside)
+            self._history_notice = f'Earlier conversations could not be read. They are kept in “{aside}”.'
+        except OSError:
+            self._history_unread = True
+            self._history_notice = ('Earlier conversations could not be read. New ones are not saved until Assistant '
+                                    'can read them again.')
+        print('Assistant could not read its conversations.', flush=True)
+
+    def _load_threads(self) -> bool:
+        """Return whether `threads` is every conversation there is, so that what belongs to none can go."""
+        if not self.personal:
+            return True
+        data = self._read_history()
+        if data is None:
+            self._set_history_aside()
+            return False
+        try:
             saved_at = self.threads_path.stat().st_mtime
-        except (OSError, ValueError):
-            return
-        if not isinstance(data, dict) or not isinstance(data.get('threads'), list):
-            return
-        loaded = []
+        except OSError:
+            saved_at = time.time()
+        loaded, cut_off = [], []
         for idx, raw in enumerate(data['threads']):
             if not isinstance(raw, dict) or not raw.get('id'):
                 continue
@@ -2086,8 +2123,16 @@ class AssistantBroker(CheckpointActions, StepActions):
                     item['title_pending'] = item['title']
             item['archived'] = bool(item.get('archived', False))
             item.setdefault('mode', 'safe')
+            item['messages'] = [m for m in item['messages'] if isinstance(m, dict)]
+            last_sign = saved_at
             for message in item['messages']:
-                assistant_timeline.restore(message, saved_at)
+                if 'started' in message and not assistant_timeline.over(message):
+                    found = self.step_details.read_journal(str(item['id']), str(message.get('id')))
+                    if found:
+                        self._continue_history(item, message, found[0])
+                        last_sign = max(saved_at, found[1])
+                        cut_off.append((str(item['id']), str(message.get('id'))))
+                assistant_timeline.restore(message, last_sign)
             assistant_streams.recover_turn(item, was_running=bool(raw.get('running')))
             loaded.append(item)
         if loaded:
@@ -2096,10 +2141,25 @@ class AssistantBroker(CheckpointActions, StepActions):
             active = next((t for t in loaded if t['id'] == saved_active and not t['archived']), None)
             active = active or next((t for t in loaded if not t['archived']), None)
             self.active_thread_id = active['id'] if active else ''
+        if cut_off and self._save_threads_locked() is False:
+            return False   # the journals are still all there is of those turns
+        # A history that was set aside may be put back, so what belongs to it stays.
+        return not any(self.threads_path.parent.glob('threads-unread-*.json'))
+
+    @staticmethod
+    def _continue_history(item: dict, message: dict, records: list) -> None:
+        session = assistant_timeline.replay(message, records)
+        if session.get('sid'):
+            item['remote_session_id'] = session['sid']
+        recovery = item.get('turn_recovery')
+        if isinstance(recovery, dict) and recovery.get('message') == message.get('id'):
+            recovery.update({k: v for k, v in session.items() if k != 'sid' or not recovery.get('claimed')})
 
     def _save_threads_locked(self) -> bool | None:
         if not self.personal:
             return
+        if self._history_unread:
+            return False
         serializable = []
         for t in self.threads:
             copy_t = {
@@ -2112,7 +2172,7 @@ class AssistantBroker(CheckpointActions, StepActions):
             {'active_thread_id': self.active_thread_id, 'threads': serializable},
             indent=2,
             ensure_ascii=False,
-        ).encode('utf-8') + b'\n'
+        ).encode('utf-8', 'replace') + b'\n'
         try:
             _atomic_write_private(self.threads_path, payload, 0o600)
         except OSError:
@@ -2227,7 +2287,7 @@ class AssistantBroker(CheckpointActions, StepActions):
                     'stopped', 'attached_count', 'attached_image', 'attached_titles', 'provenance') if k in message}
                 item['id'] = f'm-{uuid.uuid4().hex[:8]}'
                 item['tools'] = [{'id': f'tc-{n}', 'label': t.get('label', ''), 'state': t.get('state', '')}
-                                 for n, t in enumerate(message.get('tools') or ())]
+                                 for n, t in enumerate(assistant_timeline.tools_of(message))]
                 item.update(assistant_timeline.for_branch(message))
                 if item.get('role') == 'assistant':
                     item['copied'] = True
@@ -2281,11 +2341,9 @@ class AssistantBroker(CheckpointActions, StepActions):
             if message.get('provenance'):
                 out.append(f'*{one_line(message["provenance"])}*')
             words = {'done': 'done', 'error': 'failed', 'cancelled': 'stopped'}
-            parts = assistant_timeline.for_export(message)
+            parts = assistant_timeline.for_export(message) if message.get('role') == 'assistant' else []
             if not any(isinstance(part, str) for part in parts) and text:
-                parts.append(text)   # saved before actions had an order, or only “Stopped.”
-            if not message.get('steps') and message.get('tools'):
-                parts.append([(t.get('label'), t.get('state'), 1) for t in message['tools']])
+                parts.append(text)   # only “Stopped.”
             for part in parts:
                 out.append(part if isinstance(part, str) else '**Tools**\n\n' + '\n'.join(
                     f'- {one_line(label) or "Tool"}{f" (×{count})" if count > 1 else ""} — {words.get(state, "running")}'
@@ -3076,9 +3134,12 @@ class AssistantBroker(CheckpointActions, StepActions):
     def _block_turn_recovery(self, tid, handle):
         with self._lock:
             thread = self._find_thread_locked(tid)
-            if thread and self._turn_handles.get(tid) is handle and thread.get('turn_recovery'):
-                thread['turn_recovery']['blocked'] = True
-                return self._save_threads_locked() is not False
+            recovery = thread.get('turn_recovery') if thread and self._turn_handles.get(tid) is handle else None
+            if recovery and not getattr(handle, 'recovery_blocked', False):   # one write, however often it asks
+                recovery['blocked'] = True
+                if self._save_threads_locked() is False:
+                    return False
+                handle.recovery_blocked = True
         return True
 
     def _request_recovery_permission(self, tid, title, detail, tool_name, handle):
@@ -4083,15 +4144,35 @@ class AssistantBroker(CheckpointActions, StepActions):
         prov_name = prov_spec.get('name', 'Assistant')
         last_bcast = [0.0]
         written = [0]
-        last_saved = 0.0
-        recorder = assistant_timeline.Recorder(self.step_details, thread_id, msg_id, cwd=turn_req.cwd)
+        recorder = assistant_timeline.Recorder(
+            self.step_details, thread_id, msg_id, cwd=turn_req.cwd, journal=self.personal)
 
-        def save_progress(t, *, force=False):
-            nonlocal last_saved
-            # A turn that cannot resume after a crash still keeps what it did.
-            if self.personal and (force or time.monotonic() - last_saved >= 1.0):
-                if self._save_threads_locked() is not False:
-                    last_saved = time.monotonic()
+        def current():
+            """The conversation and the reply of this turn, while both are there. Needs the lock."""
+            t = self._find_thread_locked(thread_id)
+            return t, next((m for m in reversed(t['messages']) if m['id'] == msg_id), None) if t is not None else None
+
+        def stay_down(t) -> None:
+            """After a crash from here on, a person decides whether this turn goes on. Needs the lock."""
+            if t is not None and t.get('turn_recovery') and not t['turn_recovery'].get('blocked'):
+                t['turn_recovery']['blocked'] = True
+                recorder.log('r', {'blocked': True})
+
+        def keep(*, sync: bool = False) -> None:
+            """Write what is new to the journal. The history itself is written when the turn is over."""
+            if not recorder.flush(sync=sync) and not recorder.unkept:
+                recorder.unkept = True
+                with self._lock:   # nobody could tell afterwards whether an action was under way
+                    stay_down(self._find_thread_locked(thread_id))
+                    if self._save_threads_locked():
+                        self.step_details.drop_journal(thread_id, msg_id)   # the history knows more now
+
+        def live(callback, otherwise=None):
+            """Once the turn is over, nothing that its agent still sends counts."""
+            def call(*args):
+                with recorder.gate:
+                    return otherwise if recorder.done else callback(*args)
+            return call
 
         def _maybe_bcast(force: bool = False):
             now = time.monotonic()
@@ -4108,108 +4189,111 @@ class AssistantBroker(CheckpointActions, StepActions):
         def on_text(delta: str):
             count(delta)
             with self._lock:
-                t = self._find_thread_locked(thread_id)
-                if t is None:
+                t, m = current()
+                if m is None:
                     return
-                for m in reversed(t['messages']):
-                    if m['id'] == msg_id:
-                        recorder.text(m, delta)
-                        break
+                recorder.text(m, delta)
                 t['status'] = 'Responding…'
-                save_progress(t)
+            keep()
             _maybe_bcast()
 
         def on_think(delta: str):
             count(delta)
             with self._lock:
-                t = self._find_thread_locked(thread_id)
-                if t is None:
+                _t, m = current()
+                if m is None:
                     return
-                for m in reversed(t['messages']):
-                    if m['id'] == msg_id:
-                        recorder.thinking(m, delta)
-                        break
-                save_progress(t)
+                recorder.thinking(m, delta)
+            keep()
             _maybe_bcast()
 
         def on_note(text: str):
             with self._lock:
-                t = self._find_thread_locked(thread_id)
-                for m in reversed(t['messages'] if t is not None else ()):
-                    if m['id'] == msg_id:
-                        recorder.note(m, text)
-                        break
+                _t, m = current()
+                if m is None:
+                    return
+                recorder.note(m, text)
+            keep()
             _maybe_bcast()
 
         def on_tool(tc_id: str, label: str, state: str, detail: str, call: Call | None = None):
             quiet = call is not None and call.quiet
+            tc_id, label = assistant_timeline.short_id(tc_id), assistant_timeline.tool_label(label)
             change = None
             try:
                 change = recorder.observe(tc_id, label, state, call)
             except Exception as exc:   # an agent's odd arguments must not end its turn
                 print(f'Assistant step skipped: {type(exc).__name__}', flush=True)
             with self._lock:
-                t = self._find_thread_locked(thread_id)
-                if t is None:
+                t, m = current()
+                if m is None:
                     return
-                for m in reversed(t['messages']):
-                    if m['id'] == msg_id:
-                        if change is not None:
-                            recorder.apply(m, change)
-                            self.step_details.turn_off(t, change['dropped'])
-                            if change['private']:
-                                detail = ''   # the start of what was in a credential file
-                        if quiet or assistant_timeline.over(m):
-                            break
-                        tools = m.setdefault('tools', [])
-                        existing = next((x for x in tools if x.get('id') == tc_id and tc_id), None)
-                        if existing is not None:
-                            if label:
-                                existing['label'] = label
-                            existing['state'] = state or existing['state']
-                            if detail:
-                                existing['detail'] = detail
-                        else:
-                            tools.append({'id': tc_id or uuid.uuid4().hex[:8], 'label': label or 'tool', 'state': state or 'running', 'detail': detail})
-                        break
-                if state == 'running' and label and not quiet:
+                if change is not None:
+                    state = 'error' if change.get('failed') and state == 'done' else state
+                    recorder.apply(m, change)
+                    self.step_details.turn_off(t, change['dropped'])
+                tools = m.setdefault('tools', [])
+                tool = next((x for x in reversed(tools) if tc_id and x.get('id') == tc_id), None)
+                if not quiet and (tool is not None or len(tools) < assistant_timeline.MAX_STEPS):
+                    before = dict(tool or {})
+                    if tool is None:
+                        tool = {'id': tc_id or uuid.uuid4().hex[:8], 'label': 'Tool', 'state': 'running'}
+                        tools.append(tool)
+                    tool.update(label=label or tool['label'], state=state or tool['state'])
+                    # The terminal says how much a tool found. What it found is with the step.
+                    if found := assistant_timeline.counted(call.output if call is not None and call.output else detail):
+                        tool['found'] = found
+                    if tool != before:
+                        recorder.log('l', tool)
+                elif not quiet:
+                    stay_down(t)   # an action that is not listed cannot be seen to be under way
+                starts = state == 'running' and bool(label)
+                if starts and not quiet:
                     t['status'] = label
                     self.activities.upsert(thread_id, f'{prov_name} · {t["title"]}', label)
-                save_progress(t, force=True)
+                sync = starts and bool(t.get('turn_recovery'))
+            keep(sync=sync)
             _maybe_bcast(force=True)
 
         def on_perm(title: str, detail: str, tool_name: str) -> bool:
+            if recorder.done:
+                return False
             return self._request_recovery_permission(thread_id, title, detail, tool_name, handle)
 
         def on_remote_sid(sid: str):
+            sid = assistant_timeline.whole(sid)
             with self._lock:
                 t = self._find_thread_locked(thread_id)
-                if t is not None and not handle._cancel_event.is_set():
-                    t['remote_session_id'] = sid
-                    recovery = t.get('turn_recovery')
-                    if recovery and not recovery.get('claimed') and recovery.get('sid') != sid:
-                        recovery['sid'] = sid
-                        save_progress(t, force=True)
+                if t is None or handle._cancel_event.is_set() or t.get('remote_session_id') == sid == reported.get('sid'):
+                    return
+                t['remote_session_id'] = reported['sid'] = sid
+                recovery = t.get('turn_recovery')
+                if recovery and not recovery.get('claimed'):
+                    recovery['sid'] = sid
+                recorder.log('r', {'sid': sid})
+            keep(sync=True)
 
         def on_adopt(proc):
             with self._lock:
                 t = self._find_thread_locked(thread_id)
                 recovery = t.get('turn_recovery') if t is not None else None
-                if recovery:
-                    recovery['process'] = assistant_streams.agent_identity(proc.pid)
-                    save_progress(t, force=True)
+                if not recovery:
+                    return
+                recovery['process'] = assistant_streams.agent_identity(proc.pid)
+                recorder.log('r', {'process': recovery['process']})
+            keep(sync=True)
 
-        handle.on_adopt = on_adopt
-        usage = {}
+        handle.on_adopt = live(on_adopt)
+        usage, reported = {}, {}
         cb = TurnCallbacks(
-            on_usage=usage.update,
-            on_text_delta=on_text,
-            on_thinking_delta=on_think,
-            on_tool_event=on_tool,
-            on_step=on_tool,
-            on_note=on_note,
+            on_usage=live(usage.update),
+            on_text_delta=live(on_text),
+            on_thinking_delta=live(on_think),
+            on_tool_event=live(on_tool),
+            on_step=live(on_tool),
+            on_note=live(on_note),
             on_permission_request=on_perm,
-            on_remote_session=on_remote_sid,
+            on_remote_session=live(on_remote_sid),
         )
 
         err_msg = ''
@@ -4236,10 +4320,15 @@ class AssistantBroker(CheckpointActions, StepActions):
                     # A provider error can echo the request body.
                     err_msg = f'{prov_name} could not process this image. Check image support or use local OCR.'
                 else:
-                    err_msg = assistant_drivers.words(exc, f'{prov_name} stopped before it finished. Try again.')
+                    err_msg = assistant_timeline.whole(
+                        assistant_drivers.words(exc, f'{prov_name} stopped before it finished. Try again.'))
         finally:
-            if not handle._cancel_event.is_set():
-                self._block_turn_recovery(thread_id, handle)
+            with recorder.gate:
+                if not handle._cancel_event.is_set():
+                    with self._lock:   # its agent is done
+                        stay_down(self._find_thread_locked(thread_id))
+                    keep(sync=True)
+                recorder.finish()
             self._finish_checkpoint(thread_id, msg_id)
             mcp = getattr(self.desktop, 'mcp', None) if self.desktop is not None else None
             resume = False
@@ -4296,7 +4385,8 @@ class AssistantBroker(CheckpointActions, StepActions):
                             'The automatic prompt was stopped.' if handle._cancel_event.is_set() else ''))
                     # Drop non-JSON transient set before persisting
                     t.pop('_thread_allowed_tools', None)
-                    self._save_threads_locked()
+                    if self._save_threads_locked():
+                        self.step_details.drop_journal(thread_id, msg_id)
             assistant_streams.advance(self, thread_id, msg_id)
             if resume:
                 self._resume_interrupted_turns()
@@ -4586,8 +4676,8 @@ class AssistantBroker(CheckpointActions, StepActions):
                     threads_out.append(dict(id=t['id'], numeric_id=t['numeric_id'], title=t.get('title', ''),
                                             archived=True, messages=[]))
                     continue
-                pub_t = {k: v for k, v in t.items() if not str(k).startswith('_')
-                         and k not in ('turn_recovery', 'worktree_cleanup_identity', 'title_pending', 'title_origin', 'group_title_stamp')}
+                pub_t = {k: assistant_timeline.copied(v) for k, v in t.items() if not str(k).startswith('_')
+                         and k not in ('messages', 'turn_recovery', 'worktree_cleanup_identity', 'title_pending', 'title_origin', 'group_title_stamp')}
                 pub_t['library_revision'] = console_library._revision(t)
                 pub_t['watching_ci'] = bool(t.get('_ci'))
                 pub_t['busy'] = self._thread_busy_locked(t)

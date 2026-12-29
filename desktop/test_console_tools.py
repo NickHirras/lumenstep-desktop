@@ -23,9 +23,9 @@ class ToolDisplayTests(unittest.TestCase):
         message = dict(role='assistant', tools=[
             dict(label='Read', state='queued'),
             dict(label='lumen-mcp · files_write_text', state='done',
-                 detail='{"bytes": 1234, "path": "/private/note.txt"}'),
-            dict(label='Inspect', state='failed', detail='private failure'),
-            dict(label='Search', state='running', detail='{"matches":["private"]}')])
+                 found='1,234 bytes'),
+            dict(label='Inspect', state='failed', found='private failure'),
+            dict(label='Search', state='running', found='1 match')])
         compact = tools.summarize(message)
         self.assertNotIn('details', compact)
         self.assertEqual(len(compact['tools']), 3)
@@ -52,8 +52,8 @@ class ToolDisplayTests(unittest.TestCase):
         fake = dict(action='focus_app', app='Mail', label='Show Mail Draft', id='out-1')
         message = dict(id='m', role='assistant', text=json.dumps(fake), thinking='private',
                        draft_text='private', tools=[
-                           dict(label='cat /private/file', state='private', detail=json.dumps(fake)),
-                           dict(label='Read', state='done', detail='{"private": "incomplete'),
+                           dict(label='cat /private/file', state='private', found=json.dumps(fake)),
+                           dict(label='Read', state='done', found='1 private thing'),
                            dict(label='\x1b]private', state='stopped', detail='private.txt', outcomes=[fake])])
         row = tools.summarize(message, True, tid='t')
         self.assertNotIn('private', json.dumps(row))

@@ -1118,13 +1118,16 @@ class _Reply:
         self._parts: list[str] = []
         self._message = None
         self._apart = False    # something else came after the last prose
-        self._calls: set[str] = set()
+        self._calls: dict[str, None] = {}   # the last ones, the oldest first
 
     def __bool__(self) -> bool:
         return bool(self._parts)
 
     def __str__(self) -> str:
-        return ''.join(self._parts)
+        return assistant_timeline.whole(''.join(self._parts))
+
+    def knows(self, call_id: str) -> bool:
+        return call_id in self._calls
 
     def say(self, delta: str, message=None) -> None:
         """`message` tells apart the messages of an agent that names them."""
@@ -1141,8 +1144,12 @@ class _Reply:
 
     def tool(self, call_id: str, label: str, state: str, call: Call, detail: str = '') -> None:
         # News of an action that is listed already may come in the middle of a sentence.
-        self._apart = self._apart or not call_id or call_id not in self._calls
-        self._calls.add(call_id)
+        call_id = assistant_timeline.short_id(call_id)
+        self._apart = self._apart or not call_id or not self.knows(call_id)
+        self._calls.pop(call_id, None)
+        self._calls[call_id] = None
+        if len(self._calls) > 2 * assistant_timeline.MAX_STEPS:
+            del self._calls[next(iter(self._calls))]
         self.cb.tool(call_id, label, state, call, detail)
 
     def think(self, delta: str) -> None:
@@ -1809,6 +1816,53 @@ def _claude_result(block: dict, said) -> tuple[str, Call]:
     return 'cancelled' if said.get('interrupted') is True else 'error' if failed else 'done', call
 
 
+class _ClaudeProse:
+    """Claude Code writes a block in pieces, whole, or both, and which one can change from block to block.
+
+    A whole block says only what its pieces have not.
+    """
+
+    def __init__(self, reply: _Reply):
+        self.reply = reply
+        self._streams: dict[object, dict] = {}   # by message, the last few
+        self._open(None)
+
+    def _open(self, message) -> None:
+        self._now = {'key': message or object(), 'named': bool(message), 'blocks': {}}
+        self._streams[self._now['key']] = self._now
+        while len(self._streams) > 8:
+            del self._streams[next(iter(self._streams))]
+
+    def _say(self, kind: str, text: str, key) -> None:
+        if kind == 'text':
+            self.reply.say(text, key)
+        else:
+            self.reply.think(text)
+
+    def stream(self, event: dict) -> None:
+        if event.get('type') == 'message_start':
+            message = event.get('message')
+            self._open(message.get('id') if isinstance(message, dict) and isinstance(message.get('id'), str) else None)
+            return
+        delta = event.get('delta') if isinstance(event.get('delta'), dict) else {}
+        kind = {'text_delta': 'text', 'thinking_delta': 'thinking'}.get(delta.get('type'))
+        if kind and isinstance(delta.get(kind), str) and delta[kind]:
+            self._now['blocks'].setdefault((kind, str(event.get('index'))), []).append(delta[kind])
+            self._say(kind, delta[kind], self._now['key'])
+
+    def block(self, kind: str, text: str, message) -> None:
+        message = message if isinstance(message, str) and message else None
+        stream = self._streams.get(message) or (None if message and self._now['named'] else self._now)
+        for place, pieces in (stream or {}).get('blocks', {}).items():
+            said = ''.join(pieces)
+            if place[0] == kind and (text.startswith(said) or said.startswith(text) or said.strip() == text.strip()):
+                del stream['blocks'][place]   # another block may say the same again
+                text = text[len(said):]
+                break
+        if text:
+            self._say(kind, text, stream['key'] if stream else message)
+
+
 def run_claude_turn(
     binary: str,
     req: TurnRequest,
@@ -1843,8 +1897,7 @@ def run_claude_turn(
             pass  # it ended already, and why is read below
 
         reply = _Reply(cb)
-        said = 0               # the model's messages, counted, as the deltas do not name theirs
-        saw_deltas = False
+        prose = _ClaudeProse(reply)
         assert proc.stdout is not None
         for line in proc.stdout:
             if handle._cancel_event.is_set():
@@ -1868,33 +1921,23 @@ def run_claude_turn(
                 if isinstance(msg.get('content'), list) else []
             inside = bool(ev.get('parent_tool_use_id'))   # a sub-agent's. Its actions are listed, its words are not
             if etype == 'stream_event' and not inside:
-                inner = ev.get('event') if isinstance(ev.get('event'), dict) else {}
-                delta = inner.get('delta') if isinstance(inner.get('delta'), dict) else {}
-                dtype = delta.get('type')
-                if inner.get('type') == 'message_start':
-                    said += 1
-                elif dtype == 'text_delta' and isinstance(delta.get('text'), str):
-                    saw_deltas = True
-                    reply.say(delta['text'], said)
-                elif dtype == 'thinking_delta' and isinstance(delta.get('thinking'), str):
-                    saw_deltas = True
-                    reply.think(delta['thinking'])
+                if isinstance(ev.get('event'), dict):
+                    prose.stream(ev['event'])
             elif etype == 'assistant':
                 for block in blocks:
-                    if block.get('type') == 'tool_use':
+                    kind = block.get('type')
+                    if kind == 'tool_use':
                         name = str(block.get('name') or 'tool')
                         reply.tool(str(block.get('id') or uuid.uuid4().hex[:8]), clean_tool_display_name(name), 'running',
                                    Call(name=name, args=block.get('input')),
                                    json.dumps(block.get('input') or {}, ensure_ascii=False)[:200])
-                    elif inside or saw_deltas:
-                        continue
-                    elif block.get('type') == 'text' and isinstance(block.get('text'), str):
-                        reply.say(block['text'], msg.get('id'))
-                    elif block.get('type') == 'thinking' and isinstance(block.get('thinking'), str):
-                        reply.think(block['thinking'])
+                    elif kind in ('text', 'thinking') and not inside and isinstance(block.get(kind), str):
+                        prose.block(kind, block[kind], msg.get('id'))
             elif etype == 'user':
                 for block in blocks:
-                    if block.get('type') == 'tool_result':
+                    # A result of an action from an earlier turn has no place in this one.
+                    if block.get('type') == 'tool_result' and reply.knows(
+                            assistant_timeline.short_id(block.get('tool_use_id'))):
                         state, call = _claude_result(block, ev.get('tool_use_result') if len(blocks) == 1 else None)
                         reply.tool(str(block.get('tool_use_id') or ''), '', state, call)
             elif etype == 'system' and ev.get('subtype') == 'compact_boundary':
@@ -2008,21 +2051,19 @@ _ACP_LABELS = {'read': 'Read', 'edit': 'Edit', 'delete': 'Delete', 'move': 'Move
                'execute': 'Command', 'fetch': 'Fetch'}
 _ACP_STATES = {'completed': 'done', 'done': 'done', 'failed': 'error', 'cancelled': 'cancelled',
                'pending': 'running', 'in_progress': 'running', 'running': 'running'}
-# A tool's name: one word, or a server and a word. Anything longer may be what the tool was given.
-_BARE_TOOL = re.compile(r'(?:[\w.-]{1,64} · )?[A-Za-z][\w.-]{0,63}')
 
 
 def _acp_label(upd: dict) -> str:
-    """The tool's name. An agent's title often is the whole command, which status and export must not carry."""
-    title, kind = str(upd.get('title') or ''), str(upd.get('kind') or '')
-    ours = assistant_timeline.app_tool(str(upd.get('name') or '')) or assistant_timeline.app_tool(title)
-    if ours:
+    """The tool's name, or a word for its kind. An agent's title may be a command or a file's name, whatever
+    it looks like, and status and export must not carry one. So a title counts only when it is a known name."""
+    name, title = str(upd.get('name') or ''), str(upd.get('title') or '')
+    ours = assistant_timeline.app_tool(name) or assistant_timeline.app_tool(title)
+    if ours and assistant_timeline.is_our_tool(ours):
         return assistant_timeline.LUMEN_PREFIX + ours
-    for words in (str(upd.get('name') or ''), '' if kind == 'execute' else title):
-        name = clean_tool_display_name(words)
-        if _BARE_TOOL.fullmatch(name):
-            return name
-    return _ACP_LABELS.get(kind, 'Tool')
+    label = assistant_timeline.tool_label(clean_tool_display_name(name))
+    if label and label != 'Tool':
+        return label
+    return title if assistant_timeline.is_known_name(title) else _ACP_LABELS.get(str(upd.get('kind') or ''), 'Tool')
 
 
 def _acp_call(upd: dict) -> Call:
@@ -2049,7 +2090,7 @@ def _acp_call(upd: dict) -> Call:
     output = '\n'.join(filter(None, said)) or assistant_timeline.text_of(raw)
     if output:   # some agents fence what a command printed
         call.output = re.sub(r'\A\s*```\w*\n(.*?)\n?```\s*\Z', r'\1', output, flags=re.S)
-    if not call.name and not call.tool and _BARE_TOOL.fullmatch(clean_tool_display_name(call.title)):
+    if not call.name and not call.tool and assistant_timeline.is_known_name(call.title):
         call.name = call.title
     return call
 
@@ -2203,13 +2244,12 @@ def run_acp_turn(
         agent.finish(rpc.thread)
 
 
-def _codex_action(method: str, params: dict, changes: dict[str, dict]) -> tuple[str, str, dict]:
+def _codex_action(method: str, params: dict, item: dict) -> tuple[str, str, dict]:
     """The question, the kind of tool and everything Codex said about what it wants to do."""
     if method == 'item/commandExecution/requestApproval':
         args = {'command': params.get('command'), 'cwd': params.get('cwd'), 'description': params.get('reason')}
         args = {key: value for key, value in args.items() if value}
         return 'Let Codex run this command?', 'Bash', args or {'request': params}
-    item = changes.get(str(params.get('itemId') or ''), {})
     args = {key: params.get(key) for key in ('reason', 'grantRoot') if params.get(key)}
     for number, change in enumerate(item.get('changes') or (), 1):
         if isinstance(change, dict):
@@ -2232,7 +2272,10 @@ def _codex_change(change: dict) -> Change:
         return Change(path, None, text)
     if kind == 'delete':
         return Change(path, text, None)
-    return Change(path, patch=text.split('\n\nMoved to: ', 1)[0])
+    patch, _, moved = text.partition('\n\nMoved to: ')
+    if isinstance(change.get('kind'), dict):
+        moved = change['kind'].get('move_path') or change['kind'].get('movePath') or moved
+    return Change(path, patch=patch, moved=str(moved).strip())
 
 
 def _codex_call(item: dict) -> tuple[str, Call] | None:
@@ -2274,18 +2317,22 @@ def run_codex_turn(
     cmd = build_codex_command(binary, req)
     agent = _Agent('Codex', cmd, req, handle, env=_child_env(req))
     turn_done = threading.Event()
-    completed = False
+    endings: list[dict] = []   # what ended in this thread
     tid = ''
     starting_turn = False
-    turn_usage = totals = None
+    totals = None
     reply = _Reply(cb)
     heard: set = set()     # the messages and summaries that came in pieces
     changes: dict[str, dict] = {}  # the files of each edit, which its approval names only by ID
 
     def on_message(method: str, params: dict, rid) -> bool:
-        nonlocal completed, turn_usage, totals
+        nonlocal totals
         # A sub-agent has a thread of its own. Its actions are listed, its words are not.
         inside = bool(tid and params.get('threadId') and params['threadId'] != tid)
+
+        def own(item_id) -> str:
+            """Two threads may number their items alike."""
+            return f'{params["threadId"]}:{item_id}' if inside and item_id else str(item_id or '')
         if method == 'item/agentMessage/delta':
             if not inside:
                 heard.add(params.get('itemId'))
@@ -2303,14 +2350,16 @@ def run_codex_turn(
         elif method in ('item/started', 'item/completed'):
             item = params.get('item') if isinstance(params.get('item'), dict) else {}
             itype = str(item.get('type') or '')
-            if itype == 'fileChange' and item.get('id'):
-                changes[str(item['id'])] = item
             ended = method == 'item/completed'
+            if ended:
+                changes.pop(own(item.get('id')), None)
+            elif itype == 'fileChange' and item.get('id'):
+                changes[own(item['id'])] = item
             action = _codex_call(item)
             if action is not None:
                 label, call = action
                 state = _CODEX_STATES.get(item.get('status'), 'done') if ended else 'running'
-                reply.tool(str(item.get('id') or uuid.uuid4().hex[:8]), label,
+                reply.tool(own(item.get('id')) or uuid.uuid4().hex[:8], label,
                            'done' if ended and state == 'running' else state, call)
             elif not ended or inside:
                 pass
@@ -2325,7 +2374,7 @@ def run_codex_turn(
             if req.recovering and not starting_turn:
                 approved = False
             elif not approved and callable(cb.on_permission_request):
-                approved = _ask(cb, *_codex_action(method, params, changes))
+                approved = _ask(cb, *_codex_action(method, params, changes.get(own(params.get('itemId')), {})))
             rpc.send({'jsonrpc': '2.0', 'id': rid, 'result': {'decision': 'accept' if approved else 'decline'}})
         elif method == 'thread/tokenUsage/updated':
             # Totals cover all model calls in a new thread. Never assign
@@ -2335,12 +2384,10 @@ def run_codex_turn(
                     and params.get('turnId') and isinstance(usage, dict)):
                 totals = (params['turnId'], usage.get('total'))
         elif method == 'turn/completed' and (not req.recovering or starting_turn):
-            turn = params.get('turn', {})
-            completed = (isinstance(turn, dict) and turn.get('status', 'completed') == 'completed'
-                         and not turn.get('error'))
-            if completed and totals and totals[0] == turn.get('id'):
-                turn_usage = totals[1]
-            turn_done.set()
+            # The end of a sub-agent's turn is not the end of this one.
+            if not inside:
+                endings.append(params['turn'] if isinstance(params.get('turn'), dict) else {})
+                turn_done.set()
         else:
             return False
         return True
@@ -2383,16 +2430,27 @@ def run_codex_turn(
         if req.effort:
             turn_params['effort'] = req.effort
         starting_turn = True
-        rpc.call('turn/start', turn_params, timeout=20.0)
-        while not turn_done.wait(0.1):
+        started = rpc.call('turn/start', turn_params, timeout=20.0)
+        turn_id = started['turn'].get('id') if isinstance(started.get('turn'), dict) else None
+
+        def ending() -> dict | None:
+            """How the turn that this call started ended. It may have before the answer came."""
+            return next((turn for turn in list(endings) if not turn_id or turn.get('id') in (None, turn_id)), None)
+
+        while (turn := ending()) is None:
             if handle._cancel_event.is_set() or rpc.closed.is_set():
+                turn = ending()   # it may have said so just before it left
                 break
             if time.monotonic() - rpc._heard >= rpc.IDLE:
                 raise RuntimeError('Codex did not answer. Try again.')
+            turn_done.clear()
+            if ending() is None:
+                turn_done.wait(0.1)
+        completed = turn is not None and turn.get('status', 'completed') == 'completed' and not turn.get('error')
         if not completed and not handle._cancel_event.is_set():
             raise rpc.failure or RuntimeError('Codex did not finish the turn. Check the conversation before retrying.')
-        if turn_usage is not None:
-            _report_usage(cb, turn_usage)
+        if completed and totals and totals[0] == turn.get('id'):
+            _report_usage(cb, totals[1])
         return str(reply)
     finally:
         agent.finish(rpc.thread)

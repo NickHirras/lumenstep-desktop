@@ -13,12 +13,19 @@ Safety & privacy invariants:
   search, naming, notifications and `lumen-mcp` use labels, counts and prose.
 - Details are owner-only (`0600` files in `0700` folders). Personal sessions keep them in
   `$XDG_STATE_HOME/lumenstep/assistant-steps/<thread>/`, Preview sessions under the runtime
-  folder. They never enter `threads.json` or the state sent to the window.
+  folder. They never enter `threads.json` or the state sent to the window. No folder on the way
+  to one may be a link.
 - What was in a credential file is never kept, even in Full Access. Only its name is.
+- A label is the name of a tool or a generic word, never something the tool was given.
+
+While a turn runs, a journal beside its details gets one short line for each change. The whole
+history is written when a turn begins and ends, and the journal is what a crash leaves of the rest.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass, field, fields, replace
+from functools import lru_cache
 import hashlib
 import json
 import os
@@ -26,11 +33,13 @@ from pathlib import Path
 import re
 import shlex
 import shutil
+import stat
 import threading
 import time
 import uuid
 
 import assistant_approvals
+import protected_paths
 
 KINDS = ('command', 'read', 'edit', 'search', 'fetch', 'app', 'agent', 'plan', 'other')
 STATES = ('running', 'done', 'error', 'cancelled')
@@ -43,6 +52,10 @@ MAX_OUTPUT_BYTES = 32 * 1024
 MAX_DIFF_BYTES = 64 * 1024
 MAX_THREAD_BYTES = 16 * 1024 * 1024
 MAX_THREAD_DETAILS = 2000
+MAX_ID = 128                 # an agent's id for an action
+MAX_JOURNAL_BYTES = 64 * 1024 * 1024
+MAX_PATHS = 2000             # looked at in one action
+MAX_HELD_CHARS = 4 * 1024 * 1024   # of arguments, for actions that still run
 MAX_COMPARED_CHARS = 1024 * 1024   # longer texts are not compared line by line
 
 LUMEN_PREFIX = 'lumen-mcp · '
@@ -96,6 +109,53 @@ def kind_of(name: str) -> str:
     return _NAMES.get(re.sub(r'[^a-z0-9]', '', name.lower()), 'other')
 
 
+# Words an agent's own tools have, and those that stand in for a name nobody can vouch for.
+_WORDS = _NAMES.keys() | set('command delete move fetch tool inspect skill toolsearch lsp killshell bashoutput taskoutput '
+                             'taskstop askuserquestion enterworktree exitworktree sendmessage'.split())
+_BARE = re.compile(r'(?:[\w.-]{1,64} · )?[A-Za-z][\w.-]{0,63}')
+
+
+def is_known_name(label: str) -> bool:
+    """Whether it is the name of a tool that agents have, such as “Read file”, and nothing else."""
+    return bool(re.fullmatch('[A-Za-z][A-Za-z_ -]{0,40}', label)) and re.sub('[^a-z]', '', label.lower()) in _WORDS
+
+
+def is_our_tool(name: str) -> bool:
+    from lumen_mcp import TOOL_BY_NAME
+    return name in TOOL_BY_NAME
+
+
+def tool_label(name: str) -> str:
+    """The label of a tool whose agent says its name. Anything longer than a name is not one."""
+    return name if _BARE.fullmatch(name) or is_known_name(name) else 'Tool' if name else ''
+
+
+@lru_cache(maxsize=4096)
+def old_label(label: str, provider: str = '') -> str:
+    """A label from before steps, when some were the command itself or a file. Only known names stay."""
+    if is_known_name(label) or is_our_tool(app_tool(label) or label):
+        return label
+    if provider == 'claude' and ' · ' in label and _BARE.fullmatch(label):
+        return label   # Claude Code names the server and the tool
+    return 'Command' if provider == 'codex' and not _BARE.fullmatch(label) else 'Tool'
+
+
+def counted(raw) -> str:
+    """How much a tool found or wrote, as “3 matches”. Reads the number and forwards nothing else."""
+    if not isinstance(raw, str) or not 0 < len(raw) <= 64 * 1024 or not raw.lstrip().startswith('{'):
+        return ''
+    try:
+        data = json.loads(raw)
+    except (ValueError, RecursionError):
+        return ''
+    for key, unit in (('bytes', 'byte'), ('count', 'item'), ('matches', 'match'), ('windows', 'window'), ('items', 'item')):
+        n = data.get(key)
+        n = len(n) if isinstance(n, list) else n
+        if type(n) is int and 0 <= n < 2**53:
+            return f'{n:,} {unit if n == 1 else "matches" if unit == "match" else unit + "s"}'
+    return ''
+
+
 def app_words(name: str) -> str:
     """`calendar_list_events` as "Calendar · list events". The window's chips say the same."""
     words = name.split('_')
@@ -112,19 +172,35 @@ _CONTROLS = re.compile('[\x00-\x08\x0b-\x1f\x7f-\x9f]')
 _DIRECTIONS = re.compile('[\u200e\u200f\u202a-\u202e\u2066-\u2069]')
 
 
+_HALVES = re.compile('[\ud800-\udfff]')
+
+
+def whole(text: str) -> str:
+    """Text that can be written as UTF-8. JSON can carry half of a character, or one as two halves."""
+    if not _HALVES.search(text):
+        return text
+    return text.encode('utf-16-le', 'surrogatepass').decode('utf-16-le', 'replace')
+
+
+def short_id(agent_id) -> str:
+    """An agent's id for an action, whatever its length."""
+    agent_id = whole(str(agent_id or ''))
+    return agent_id if len(agent_id) <= MAX_ID else f'h-{hashlib.sha256(agent_id.encode()).hexdigest()[:32]}'
+
+
 def one_line(text, limit: int = MAX_LINE) -> str:
     """Text for one row: no line breaks, no control characters, nothing that turns the direction."""
     if not isinstance(text, str):
         return ''
-    whole = len(text) <= limit * 8
-    text = _DIRECTIONS.sub('', _ESCAPES.sub('', text[:limit * 8]))
+    complete = len(text) <= limit * 8
+    text = _DIRECTIONS.sub('', _ESCAPES.sub('', whole(text[:limit * 8])))
     text = ' '.join(_CONTROLS.sub(' ', text).replace('\u2028', ' ').replace('\u2029', ' ').split())
-    return text if whole and len(text) <= limit else text[:limit - 1].rstrip() + '…'
+    return text if complete and len(text) <= limit else text[:limit - 1].rstrip() + '…'
 
 
 def readable(text: str) -> str:
     """Output as a terminal would leave it: no colors, and one state of each progress line."""
-    text = _ESCAPES.sub('', text).replace('\r\n', '\n')
+    text = _ESCAPES.sub('', whole(text)).replace('\r\n', '\n')
     if '\r' in text:
         text = '\n'.join(line.rstrip('\r').rsplit('\r', 1)[-1] for line in text.split('\n'))
     return _DIRECTIONS.sub(lambda m: f'\\u{ord(m[0]):04x}', _CONTROLS.sub('', text))
@@ -137,6 +213,7 @@ def _cut(text: str, size: int, *, tail: bool = False) -> str:
 
 def squeeze(text: str, limit: int) -> tuple[str, int]:
     """Keep the beginning and the end within `limit` bytes. Return the text and how many characters went."""
+    text = whole(text)
     if len(text) <= limit // 4 or len(text.encode('utf-8', 'replace')) <= limit:
         return text, 0
     half = (limit - 64) // 2
@@ -180,6 +257,7 @@ class Change:
     old: str | None = None
     new: str | None = None
     patch: str = ''
+    moved: str = ''             # where the file went
 
 
 @dataclass
@@ -258,7 +336,7 @@ class _Places:
         self.folders = [os.path.normpath(p) for p in (folder, cwd) if p]
 
     def whole(self, path: str) -> str:
-        path = path.removeprefix('file://')
+        path = path.removeprefix('file://').replace('\0', '')
         return os.path.normpath(os.path.join(self.cwd, os.path.expanduser(path)))
 
     def short(self, path: str) -> str:
@@ -269,6 +347,48 @@ class _Places:
             if folder != '/' and whole.startswith(folder + '/'):
                 return whole[len(folder) + 1:]
         return whole
+
+
+_ALL_PATH_KEYS = frozenset((*_PATH_KEYS, 'uri', 'paths', 'files', 'file_paths', 'filePaths', 'source', 'destination',
+                           'old_path', 'oldPath', 'new_path', 'newPath', 'from', 'to'))
+_PATCH_HEADS = re.compile(r'^(?:\*\*\* (?:Add|Update|Delete) File: |\*\*\* Move to: |--- |\+\+\+ |Index: '
+                          r'|(?:rename|copy) (?:from|to) )([^\t\r\n]+)', re.M)
+_GIT_HEADS = re.compile(r'^diff --git "?(?:a/)?(.+?)"? "?b/(.+?)"?\r?$', re.M)
+_SHELL_WORD = re.compile(r'''[^\s|&;<>()`"'=,:]+''')
+_HIT = re.compile(r'^([^:\s][^:\n]{0,511}):', re.M)   # `file:line: text`, as a search prints it
+
+
+def _patch_paths(text: str) -> list[str]:
+    """The files that the headers of a patch name, in any of the formats agents write."""
+    found = [name.strip().strip('"') for name in _PATCH_HEADS.findall(text)]
+    found += [name for pair in _GIT_HEADS.findall(text) for name in pair]
+    return [name[2:] if name.startswith(('a/', 'b/')) else name for name in dict.fromkeys(found) if name != '/dev/null']
+
+
+def _all_paths(call: Call, args: dict, command: str) -> list[str]:
+    """Every path that an action names, whatever part of it does. Its result may hold what any of them held."""
+    found = [str(path) for path in call.files]
+    for change in call.changes:
+        found += [change.path, change.moved, *_patch_paths(change.patch)]
+
+    def look(value, key='', depth=0):
+        if isinstance(value, str):
+            if key in _ALL_PATH_KEYS:
+                found.append(value)
+            if key in _PATCH_KEYS or '*** Begin Patch' in value:
+                found.extend(_patch_paths(value))
+        elif isinstance(value, dict) and depth < 6:
+            for name, item in value.items():
+                look(item, str(name), depth + 1)
+        elif isinstance(value, list) and depth < 6:
+            for item in value:
+                look(item, key, depth + 1)
+
+    look(args)
+    if command:   # `cat .env`, `--env-file=.env` and `< .env`, as far as the words of the command tell
+        found += [word for word in _SHELL_WORD.findall(command[:64 * 1024]) if '.' in word or '/' in word or word.startswith('id_')]
+        found += _patch_paths(command)
+    return list(dict.fromkeys(path for path in found if path))
 
 
 def _changes(call: Call, args: dict, path: str) -> list[Change]:
@@ -340,6 +460,7 @@ def _patch(changes: list[Change], places: _Places) -> tuple[str, int, int]:
 
 
 def _clip_patch(patch: str) -> str:
+    patch = whole(patch)
     if len(patch.encode('utf-8', 'replace')) <= MAX_DIFF_BYTES:
         return patch
     lines = patch.split('\n')
@@ -362,6 +483,7 @@ class _Facts:
     title: str = ''
     note: str = ''
     path: str = ''
+    paths: list = field(default_factory=list)   # all that the action names
     input: str = ''
     more: bool = False   # the input says more than the title
     diff: str = ''
@@ -403,15 +525,18 @@ def understand(call: Call, places: _Places) -> _Facts:
     app = app_tool(name) or app_tool(call.title)
     tool = 'app' if app else call.tool if call.tool in KINDS else kind_of(name)
     args = call.args if isinstance(call.args, dict) else {} if call.args is None else {'input': call.args}
+    given = args
     said = call.title.strip().strip('`').strip()
     shown: set[str] = set()     # the arguments that the title already tells
     note = call.note or (args.get('description') if tool == 'command' else '')
     files = [str(p) for p in call.files if p] or [c.path for c in call.changes if c.path]
+    if tool == 'edit' and not files:
+        files = [name for k in _PATCH_KEYS if isinstance(args.get(k), str) for name in _patch_paths(args[k])]
     key, path = _first(args, _PATH_KEYS) if tool in ('read', 'edit', 'search', 'app') else ('', '')
     if key:
         shown.add(key)
     path = path or (files[0] if files else '')
-    text, diff, counts = '', '', None
+    text, diff, counts, command = '', '', None, ''
 
     if tool == 'command':
         key = next((k for k in _COMMAND_KEYS if args.get(k)), '')
@@ -419,7 +544,7 @@ def understand(call: Call, places: _Places) -> _Facts:
         command = shlex.join(map(str, value)) if isinstance(value, list) else str(value or '')
         source = _unwrapped(command) or said
         shown = {key, 'description', 'cwd', 'timeout', 'timeout_ms', 'yield_time_ms'}
-        text = readable(command)
+        text = readable(command or said)
         if said and command and said not in (command, source) and not call.note and not note:
             note = said
     elif tool == 'read':
@@ -471,53 +596,101 @@ def understand(call: Call, places: _Places) -> _Facts:
     left = {k: v for k, v in args.items() if k not in shown and v not in (None, '', False, [], {})}
     if tool != 'command' and not text and args:
         text = assistant_approvals.describe(args, whole=True)
+    if not text and source.strip() != title:   # the row has no room for it, and nothing else says it
+        text = readable(source)
     more = source.strip() != title or (tool != 'command' and bool(left))
-    return _Facts(tool=tool, title=title, note=one_line(note), path=places.whole(path) if path else '',
+    paths = [places.whole(p) for p in dict.fromkeys((*filter(None, [path]), *_all_paths(call, given, _unwrapped(command))))]
+    return _Facts(tool=tool, title=title, note=one_line(note), path=whole(places.whole(path)) if path else '', paths=paths,
                   input=squeeze(text, MAX_INPUT_BYTES)[0], more=more, diff=_clip_patch(diff), counts=counts)
 
 
 # --- Recording a turn --------------------------------------------------------
 
+def _weight(value, depth: int = 0) -> int:
+    if isinstance(value, str):
+        return len(value)
+    if isinstance(value, (dict, list)) and depth < 8:
+        return sum(_weight(item, depth + 1) + 8 for item in (value.values() if isinstance(value, dict) else value))
+    return 8
+
+
 @dataclass
 class _Action:
-    """One tool call while it can still change."""
+    """One tool call while it can still change. What is large about it is on disk."""
     step_id: str
     call: Call
     facts: _Facts
-    output: tuple[str, int] = ('', 0)   # as kept, and how many characters were not
-    more: bool = False
-    over: bool = False
+    exit: int | None = None
+    kept: bool = False      # it has a detail
+    private: bool = False   # it named a credential file
+    held: int = 0           # characters of `call`
+    fixed: bool = False     # `call` is gone, and later news are only about its result
 
 
 class Recorder:
     """The steps of one reply.
 
     `observe` reads an event, compares texts and writes the detail, so call it without the broker's
-    lock. The other methods change the message and need it. Events of a turn come from one thread.
+    lock. The other methods change the message and need it. Hold `gate` from before `observe` until
+    after `apply`: `finish` waits for it, and nothing is recorded after that.
     """
 
-    def __init__(self, details: 'StepDetails', thread_id: str, message_id: str, *, cwd: str, folder: str = ''):
+    def __init__(self, details: 'StepDetails', thread_id: str, message_id: str, *, cwd: str, folder: str = '',
+                 journal: bool = False):
         self.details, self.thread_id, self.message_id = details, thread_id, message_id
         self.places = _Places(cwd, folder)
-        self._actions: dict[str, _Action] = {}
+        self.gate = threading.RLock()
+        self.done = False
+        self.unkept = False    # the journal could not be written
+        self._actions: dict[str, _Action] = {}   # those that are steps, so there are at most MAX_STEPS
         self._taken: set[str] = set()
+        self._count = 0
+        self._held = 0
         self._plan = ''        # the to-do list at the end of the steps, which the next one replaces
         self._full = False
-        self._skipped = False  # an action went unlisted since the last prose
+        self._half: dict[str, str] = {}   # the first half of a character that two pieces share
+        self._journal = _Journal(details, thread_id, message_id) if journal else None
+
+    def log(self, what: str, value) -> None:
+        if self._journal is not None:
+            self._journal.add(what, value)
+
+    def flush(self, *, sync: bool = False) -> bool:
+        """Write the journal. False means that a crash from now on would lose what the turn did."""
+        return self._journal is None or self._journal.flush(sync=sync)
+
+    def finish(self) -> None:
+        """The turn is over. Its agent may still be on its way out, and nothing it sends counts any more."""
+        with self.gate:
+            self.done = True
+            self._actions.clear()
+            if self._journal is not None:
+                self._journal.close()
 
     # Prose, reasoning and notes
 
+    def _joined(self, kind: str, delta: str) -> str:
+        delta = self._half.pop(kind, '') + delta
+        if delta and '\ud800' <= delta[-1] <= '\udbff':
+            self._half[kind], delta = delta[-1], delta[:-1]
+        return whole(delta)
+
     def _append(self, message: dict, kind: str, **values) -> dict:
-        steps = message.setdefault('steps', [])
-        number = len(steps) + 1
+        number = self._count + 1
         while f's{number}' in self._taken:
             number += 1
         step = {'id': f's{number}', 'kind': kind, **values}
         self._taken.add(step['id'])
-        self._settle(message)
         self._plan = ''
-        steps.append(step)
+        self._add(message, step)
         return step
+
+    def _add(self, message: dict, step: dict) -> None:
+        self._settle(message)
+        self._half.clear()
+        message.setdefault('steps', []).append(step)
+        self._count += 1
+        self.log('s', step)
 
     @staticmethod
     def _settle(message: dict) -> None:
@@ -530,115 +703,176 @@ class Recorder:
     def text(self, message: dict, delta: str) -> None:
         if over(message):
             return
+        delta = self._joined('text', delta)
         steps = message.setdefault('steps', [])
         if steps and steps[-1]['kind'] == 'text':
-            if self._skipped:
-                self._settle(message)
-                delta = '\n\n' + delta.lstrip('\r\n')
-            steps[-1]['text'] += delta
-            message['text'] += delta
+            if delta:
+                _extend(steps[-1], 'text', delta)
+                _extend(message, 'text', delta)
+                self.log('t', delta)
         elif delta.strip():
             delta = delta.lstrip('\r\n')
             self._append(message, 'text', text=delta)
             message['text'] = f'{message["text"]}\n\n{delta}' if message.get('text') else delta
-        self._skipped = False
 
     def thinking(self, message: dict, delta: str) -> None:
         if over(message):
             return
+        delta = self._joined('thinking', delta)
         steps = message.setdefault('steps', [])
         if steps and steps[-1]['kind'] == 'thinking':
-            if len(steps[-1]['text']) < MAX_THINKING:
-                steps[-1]['text'] = _limited(steps[-1]['text'] + delta)
-        elif delta.strip() and len(steps) < MAX_STEPS:
+            if delta and len(steps[-1]['text']) < MAX_THINKING:
+                text = steps[-1]['text'] + delta
+                steps[-1]['text'] = _limited(text)
+                self.log(*(('t', delta) if len(text) <= MAX_THINKING else ('s', steps[-1])))
+        elif delta.strip() and self._count < MAX_STEPS:
             self._append(message, 'thinking', text=_limited(delta.lstrip()))
 
     def note(self, message: dict, text: str) -> None:
         text = one_line(text)
-        if text and not over(message) and len(message.get('steps') or ()) < MAX_STEPS:
+        if text and not over(message) and self._count < MAX_STEPS:
             self._append(message, 'note', text=text)
 
     # Actions
 
     def _step_id(self, agent_id: str) -> str:
         """The agent's own id while it can serve as one, so that a log and the window agree."""
-        wanted = agent_id if re.fullmatch(r'[\x21-\x7e]{1,128}', agent_id) else f't-{uuid.uuid4().hex[:12]}'
+        wanted = agent_id if re.fullmatch(r'[\x21-\x7e]+', agent_id) else f't-{uuid.uuid4().hex[:12]}'
         while wanted in self._taken:
             wanted = f't-{uuid.uuid4().hex[:12]}'
         self._taken.add(wanted)
         return wanted
 
+    def _learn(self, action: _Action, call: Call, *, first: bool = False) -> _Facts | None:
+        """Take in what an event says about an action, beside its result. None when that is nothing."""
+        news = _news(call)
+        if not first and (action.fixed or not news.keys() - {'output', 'exit', 'quiet'}):
+            return None
+        action.call = replace(action.call, **({} if first else news) | {'output': None})
+        facts = understand(action.call, self.places)
+        action.private = action.private or self._shielded(facts.paths)
+        action.facts = replace(facts, input='', diff='', paths=[])
+        self._held -= action.held
+        action.held = _weight([action.call.args, action.call.title, action.call.note, action.call.files,
+                               *([c.old, c.new, c.patch, c.path, c.moved] for c in action.call.changes)])
+        self._held += action.held
+        if self._held > MAX_HELD_CHARS:
+            self._let_go(action)
+        return facts
+
+    def _shielded(self, paths) -> bool:
+        paths = list(dict.fromkeys(paths))
+        return len(paths) > MAX_PATHS or any(map(self.details.shielded, paths))
+
+    def _let_go(self, action: _Action) -> None:
+        action.call = Call(name=action.call.name, tool=action.call.tool, quiet=action.call.quiet)
+        self._held -= action.held
+        action.held, action.fixed = 0, True
+
     def observe(self, agent_id: str, label: str, state: str, call: Call | None = None) -> dict:
         """Read one event of a tool. Pass the result to `apply`."""
         call = call or Call()
+        agent_id = short_id(agent_id)
         if call.quiet and call.tool == 'plan' and not agent_id:
             agent_id = self._plan
         action = self._actions.get(agent_id) if agent_id else None
+        change = dict(action=None, label=label, state=state, dropped=set(), detail=None)
         if action is None:
-            whole = call if call.name or call.tool else replace(call, name=label)
-            action = _Action(self._step_id(agent_id), whole, understand(whole, self.places))
+            if self._count >= MAX_STEPS:
+                return change
+            action = _Action(self._step_id(agent_id), call if call.name or call.tool else replace(call, name=label), _Facts())
+            facts = self._learn(action, call, first=True)
             self._actions[agent_id or action.step_id] = action
-        elif not action.over or call.quiet:
-            news = _news(call)
-            action.call = replace(action.call, **news)
-            if news.keys() - {'output', 'exit', 'quiet'}:
-                action.facts = understand(action.call, self.places)
-        if call.output is not None:
-            action.output = squeeze(readable(call.output), MAX_OUTPUT_BYTES)
-        facts, (output, omitted) = action.facts, action.output
-        if isinstance(call.exit, int) and call.exit != 0 and state == 'done':
-            state = 'error'
-        dropped: set[str] = set()
-        private = bool(facts.path) and self.details.shielded(facts.path)
-        action.more = not private and not self._full and bool(output.strip() or facts.diff or facts.more)
-        if action.more:
-            detail = {'input': facts.input, 'output': output, 'omitted': omitted}
-            if facts.diff:
-                detail['diff'] = facts.diff
-            if facts.path:
-                detail['path'] = facts.path
-            action.more, dropped = self.details.put(self.thread_id, self.message_id, action.step_id, detail)
-        action.over = action.over or state in STATES and state != 'running'
-        # An argument can be a whole file. What a person can see of it is on disk now.
-        action.call = replace(action.call, output=None, **(dict(args=None, changes=[]) if action.over else {}))
-        return dict(action=action, label=label, state=state, dropped=dropped, private=private)
+        else:
+            if call.quiet and call.tool == 'plan':
+                action.fixed = False   # each list replaces the one before
+            facts = self._learn(action, call)
+        if isinstance(call.exit, int):
+            action.exit = call.exit
+        if action.exit and state != 'running' and state != 'cancelled':
+            change['failed'] = True
+        if call.output is not None and not action.private and action.facts.tool in ('search', 'command'):
+            # A search of a whole folder, or a diff of it, names its files only in what it prints.
+            shown = squeeze(readable(call.output), MAX_OUTPUT_BYTES)[0]
+            action.private = self._shielded(self.places.whole(p) for p in (*_HIT.findall(shown), *_patch_paths(shown)))
+        if action.private:
+            if action.kept:
+                self.details.remove(self.thread_id, self.message_id, action.step_id)
+            action.kept = change['detail'] = False
+        elif facts is not None or call.output is not None:
+            self._keep(action, facts, call.output, change)
+        if state in STATES and state != 'running' and not action.fixed:
+            self._let_go(action)   # an argument can be a whole file. What a person can see of it is on disk
+        return change | dict(action=action)
+
+    def _keep(self, action: _Action, facts: _Facts | None, output: str | None, change: dict) -> None:
+        detail = {}
+        if action.kept and (facts is None or output is None):
+            detail = self.details.get(self.thread_id, self.message_id, action.step_id) or {}
+        if facts is None and not action.kept and not action.fixed:
+            facts = understand(action.call, self.places)   # until now the row told all of it
+        if facts is not None:
+            detail |= {'input': facts.input, 'diff': facts.diff, 'path': facts.path}
+        if output is not None:
+            detail['output'], detail['omitted'] = squeeze(readable(output), MAX_OUTPUT_BYTES)
+        if str(detail.get('output') or '').strip() or detail.get('diff') or action.facts.more or action.fixed:
+            kept, change['dropped'] = self.details.put(self.thread_id, self.message_id, action.step_id, {
+                'input': '', 'output': '', 'omitted': 0} | {k: v for k, v in detail.items() if v})
+            action.kept = change['detail'] = kept
+        else:
+            change['detail'] = action.kept
 
     def apply(self, message: dict, change: dict) -> None:
         if over(message):
             return
-        action, state, facts = change['action'], change['state'], change['action'].facts
-        now = clock()
+        action, state = change['action'], change['state']
+        if action is None:
+            if not self._full:
+                self._full = True
+                self._append(message, 'note', text='Further actions are not listed')
+            return
+        facts, now = action.facts, clock()
         steps = message.setdefault('steps', [])
         step = next((s for s in reversed(steps) if s['id'] == action.step_id), None)
-        if step is None:
-            if len(steps) >= MAX_STEPS:
-                if not self._full:
-                    self._full = True
-                    self._append(message, 'note', text='Further actions are not listed')
-                self._skipped = True
-                return
-            self._settle(message)
-            step = {'id': action.step_id, 'kind': 'tool', 'tool': facts.tool, 'label': change['label'] or 'tool',
+        fresh = step is None
+        if fresh:
+            step = {'id': action.step_id, 'kind': 'tool', 'tool': facts.tool, 'label': change['label'] or 'Tool',
                     'title': '', 'state': 'running', 'started': now, 'detail': False}
-            steps.append(step)
             self._plan = action.step_id if facts.tool == 'plan' and action.call.quiet else ''
             if self._plan:
                 self._actions.setdefault(self._plan, action)
-        step.update(tool=facts.tool, title=facts.title, detail=action.more)
+        before = dict(step)
+        step.update(tool=facts.tool, title=facts.title)
+        if change['detail'] is not None:
+            step['detail'] = change['detail']
         if change['label']:
             step['label'] = change['label']
         if facts.note:
             step['note'] = facts.note
-        if facts.tool == 'command' and isinstance(action.call.exit, int):
-            step['exit'] = action.call.exit
+        if facts.tool == 'command' and action.exit is not None:
+            step['exit'] = action.exit
         if facts.counts:
             step['added'], step['removed'] = facts.counts
         if state in STATES and state != 'running':
             step['state'] = state
             step.setdefault('ended', now)
-            if state != 'done':   # what it set out to change, not what changed. The diff still says it
-                step.pop('added', None)
-                step.pop('removed', None)
+        if change.get('failed') and step['state'] == 'done':
+            step['state'] = 'error'
+        if step['state'] in ('error', 'cancelled'):   # what it set out to change, not what changed. The diff still says it
+            step.pop('added', None)
+            step.pop('removed', None)
+        if fresh:
+            self._add(message, step)
+        elif step != before:
+            self.log('s', step)
+
+
+def _extend(holder: dict, key: str, piece: str) -> None:
+    """Add to a long text in place. With a second reference to it, Python would copy all of it each time."""
+    text = holder[key]
+    holder[key] = None
+    text += piece
+    holder[key] = text
 
 
 def _limited(text: str) -> str:
@@ -665,11 +899,38 @@ def begin(message: dict) -> dict:
 
 def restore(message: dict, when: float) -> None:
     """Read a saved reply. A turn cannot go on in a new broker, so `when` the file was written ends it."""
+    if message.get('tools'):
+        # Earlier releases kept the start of what a tool was given or returned.
+        message['tools'] = [tool | ({'found': found} if (found := old.get('found') or counted(old.get('detail'))) else {})
+                            for tool, old in zip(tools_of(message), [t for t in message['tools'] if isinstance(t, dict)])]
     if 'steps' in message:
         steps = message['steps'] if isinstance(message['steps'], list) else []
         message['steps'] = [s for s in steps if isinstance(s, dict) and s.get('id') and s.get('kind')
                             and (s['kind'] not in ('text', 'thinking', 'note') or isinstance(s.get('text'), str))]
         close(message, 'cancelled', when)
+
+
+def replay(message: dict, records: list) -> dict:
+    """Rebuild a reply that a crash cut off from its journal. Return what it says about the session."""
+    message['steps'], tools, session = [], {}, {}
+    steps, places = message['steps'], {}
+    message['text'] = ''
+    for what, value in records:
+        if what == 's' and isinstance(value, dict) and value.get('id'):
+            if value['id'] in places:
+                steps[places[value['id']]] = value
+            else:
+                Recorder._settle(message)
+                places[value['id']] = len(steps)
+                steps.append(value)
+        elif what == 't' and isinstance(value, str) and steps and isinstance(steps[-1].get('text'), str):
+            _extend(steps[-1], 'text', value)
+        elif what == 'l' and isinstance(value, dict):
+            tools[value.get('id')] = value
+        elif what == 'r' and isinstance(value, dict):
+            session |= value
+    message['text'], message['tools'] = prose(steps), list(tools.values())
+    return session
 
 
 def close(message: dict, state: str = 'cancelled', when: float | None = None) -> None:
@@ -687,13 +948,28 @@ def close(message: dict, state: str = 'cancelled', when: float | None = None) ->
 
 # --- What leaves the conversation --------------------------------------------
 
+def copied(value):
+    """A copy that shares nothing which can still change. The window's thread writes it out without the lock."""
+    if isinstance(value, dict):
+        return {key: copied(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [copied(item) for item in value]
+    return value
+
+
+def tools_of(message: dict) -> list[dict]:
+    """The names and states of a reply's tools. A reply without steps is from when a name could be a command."""
+    old, provider = 'steps' not in message, str(message.get('provider') or '')
+    return [{key: old_label(str(value or ''), provider) if old and key == 'label' else value
+             for key, value in tool.items() if key in ('id', 'label', 'state')}
+            for tool in message.get('tools') or () if isinstance(tool, dict)]
+
+
 def public(message: dict) -> dict:
-    """The message as the window gets it, many times a second. What an agent's tools were given stays here."""
-    if message.get('role') != 'assistant' or not (message.get('thinking') or message.get('tools')):
-        return message
-    light = {key: value for key, value in message.items() if key != 'thinking'}
-    light['tools'] = [{key: tool[key] for key in ('id', 'label', 'state') if key in tool}
-                      for tool in message.get('tools') or () if isinstance(tool, dict)]
+    """The message as the window gets it, many times a second. Call it with the broker's lock."""
+    light = {key: copied(value) for key, value in message.items() if key not in ('thinking', 'tools')}
+    if 'tools' in message:
+        light['tools'] = tools_of(message)
     return light
 
 
@@ -723,29 +999,75 @@ def for_export(message: dict) -> list:
                 out.append({})
             key = (step.get('label') or '', step.get('state') or '')
             out[-1][key] = out[-1].get(key, 0) + 1
-    return [part if isinstance(part, str) else [(*key, count) for key, count in part.items()] for part in out]
+    if 'steps' not in message:
+        out = [text] if (text := str(message.get('text') or '').strip()) else []
+        if tools := tools_of(message):
+            out.append({(tool.get('label') or '', tool.get('state') or '', n): 1 for n, tool in enumerate(tools)})
+    return [part if isinstance(part, str) else [(*key[:2], count) for key, count in part.items()] for part in out]
 
 
 # --- Details on disk ---------------------------------------------------------
 
+def _enter(parent: int, name: str, *, create: bool) -> int:
+    """Open a private folder in an open one. Never through a link."""
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    try:
+        fd = os.open(name, flags, dir_fd=parent)
+    except FileNotFoundError:
+        if not create:
+            raise
+        try:
+            os.mkdir(name, 0o700, dir_fd=parent)
+        except FileExistsError:
+            pass
+        fd = os.open(name, flags, dir_fd=parent)
+    try:
+        info = os.fstat(fd)
+        if info.st_uid != os.getuid():
+            raise PermissionError(f'{name} belongs to someone else.')
+        if stat.S_IMODE(info.st_mode) != 0o700:
+            os.fchmod(fd, 0o700)
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
 class StepDetails:
-    """What each action was given and what came back, outside the conversation file."""
+    """What each action was given and what came back, outside the conversation file.
+
+    Every access starts from an open folder and names one entry in it, so a link put in the way of
+    the store leads nowhere: reading and writing fail, and nothing behind it is listed or removed.
+    """
 
     def __init__(self, *, home_dir: Path, runtime_dir: Path, personal: bool):
         self.home = Path(os.path.realpath(home_dir))
-        if personal:
-            state = os.environ.get('XDG_STATE_HOME')
-            self.root = (Path(state) if state else Path(home_dir) / '.local/state') / 'lumenstep/assistant-steps'
-        else:
-            self.root = Path(runtime_dir) / 'lumen-assistant-steps'
+        root = protected_paths.assistant_steps(home_dir) if personal else protected_paths.preview_steps(runtime_dir)
+        # Someone may keep `~/.local` on another disk. From the store's own folder on, a link is refused.
+        self.root = Path(os.path.realpath(root.parent)) / root.name
         self._lock = threading.Lock()
         self._sizes: dict[str, dict[str, int]] = {}   # by conversation, the oldest first
         self._gone: set[str] = set()
 
+    @contextmanager
+    def _folder(self, thread_id: str = '', *, create: bool = False):
+        from assistant_checkpoints import _open_folder
+        if thread_id and not _ID.match(thread_id):
+            raise OSError('Not a conversation.')
+        fd = _open_folder(self.root.parent, create=create)
+        try:
+            for name in filter(None, (self.root.name, thread_id)):
+                inner = _enter(fd, name, create=create)
+                os.close(fd)
+                fd = inner
+            yield fd
+        finally:
+            os.close(fd)
+
     @staticmethod
     def _name(message_id: str, step_id: str) -> str:
         # An agent chooses its ids, so none becomes a file name.
-        return f'{message_id}.{hashlib.sha256(step_id.encode()).hexdigest()[:32]}.json'
+        return f'{message_id}.{hashlib.sha256(step_id.encode("utf-8", "replace")).hexdigest()[:32]}.json'
 
     def shielded(self, path: str) -> bool:
         from assistant_checkpoints import is_shielded
@@ -754,114 +1076,218 @@ class StepDetails:
         except (OSError, ValueError):
             return True
 
-    def _index(self, thread_id: str) -> dict[str, int]:
+    def _index(self, thread_id: str, folder: int) -> dict[str, int]:
         if thread_id not in self._sizes:
             found = []
-            try:
-                with os.scandir(self.root / thread_id) as entries:
-                    for entry in entries:
+            with os.scandir(folder) as entries:
+                for entry in entries:
+                    if entry.name.endswith('.json') and entry.is_file(follow_symlinks=False):
                         info = entry.stat(follow_symlinks=False)
                         found.append((info.st_mtime_ns, entry.name, info.st_size))
-            except OSError:
-                pass
             self._sizes[thread_id] = {name: size for _when, name, size in sorted(found)}
         return self._sizes[thread_id]
 
     def put(self, thread_id: str, message_id: str, step_id: str, detail: dict) -> tuple[bool, set[str]]:
         """Keep one detail. Return whether it was kept, and the names of the older ones that made room."""
-        if not _ID.match(thread_id) or not _ID.match(message_id):
-            return False, set()
-        raw = json.dumps(detail, ensure_ascii=False).encode('utf-8', 'replace')
-        folder, name = self.root / thread_id, self._name(message_id, step_id)
         dropped: set[str] = set()
+        if not _ID.match(message_id):
+            return False, dropped
+        raw = json.dumps(detail, ensure_ascii=False).encode('utf-8', 'replace')
+        name = self._name(message_id, step_id)
         with self._lock:
             if thread_id in self._gone:
                 return False, dropped
-            index = self._index(thread_id)
             try:
-                for path in (self.root, folder):
-                    path.mkdir(mode=0o700, parents=True, exist_ok=True)
-                    os.chmod(path, 0o700)
-                temp = folder / f'.{uuid.uuid4().hex}'
-                fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
-                try:
-                    with os.fdopen(fd, 'wb') as out:
-                        out.write(raw)
-                    os.replace(temp, folder / name)
-                except BaseException:
-                    temp.unlink(missing_ok=True)
-                    raise
+                with self._folder(thread_id, create=True) as folder:
+                    index = self._index(thread_id, folder)
+                    temp = f'.{uuid.uuid4().hex}'
+                    try:
+                        with os.fdopen(self._open(folder, temp, os.O_EXCL), 'wb') as out:
+                            out.write(raw)
+                        os.replace(temp, name, src_dir_fd=folder, dst_dir_fd=folder)
+                    except OSError:
+                        # An older version of it would tell a person less than what happened.
+                        self._drop(folder, temp, {})
+                        self._drop(folder, name, index)
+                        raise
+                    index[name] = len(raw)
+                    while len(index) > 1 and (len(index) > MAX_THREAD_DETAILS or sum(index.values()) > MAX_THREAD_BYTES):
+                        oldest = next(key for key in index if key != name)
+                        self._drop(folder, oldest, index)
+                        dropped.add(oldest)
             except OSError:
-                # An older version of it would tell a person less than what happened.
-                self._drop(folder, name, index)
                 return False, dropped
-            index[name] = len(raw)
-            while len(index) > 1 and (len(index) > MAX_THREAD_DETAILS or sum(index.values()) > MAX_THREAD_BYTES):
-                oldest = next(key for key in index if key != name)
-                self._drop(folder, oldest, index)
-                dropped.add(oldest)
         return True, dropped
 
     @staticmethod
-    def _drop(folder: Path, name: str, index: dict[str, int]) -> None:
+    def _open(folder: int, name: str, flags: int) -> int:
+        return os.open(name, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC | flags, 0o600, dir_fd=folder)
+
+    @staticmethod
+    def _drop(folder: int, name: str, index: dict[str, int]) -> None:
         index.pop(name, None)
         try:
-            (folder / name).unlink(missing_ok=True)
+            os.unlink(name, dir_fd=folder)
         except OSError:
             pass
 
-    def get(self, thread_id: str, message_id: str, step_id: str) -> dict | None:
-        if not _ID.match(thread_id) or not _ID.match(message_id):
-            return None
+    def _read(self, thread_id: str, name: str, limit: int) -> tuple[bytes, float] | None:
         try:
-            fd = os.open(self.root / thread_id / self._name(message_id, step_id),
-                         os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+            with self._folder(thread_id) as folder:
+                fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=folder)
             with os.fdopen(fd, 'rb') as handle:
-                detail = json.loads(handle.read(4 * (MAX_INPUT_BYTES + MAX_OUTPUT_BYTES + MAX_DIFF_BYTES)))
-        except (OSError, ValueError):
+                info = os.fstat(fd)
+                return (handle.read(limit), info.st_mtime) if stat.S_ISREG(info.st_mode) else None
+        except OSError:
+            return None
+
+    def get(self, thread_id: str, message_id: str, step_id: str) -> dict | None:
+        found = _ID.match(message_id) and self._read(
+            thread_id, self._name(message_id, step_id), 4 * (MAX_INPUT_BYTES + MAX_OUTPUT_BYTES + MAX_DIFF_BYTES))
+        try:
+            detail = json.loads(found[0]) if found else None
+        except ValueError:
             return None
         return detail if isinstance(detail, dict) else None
 
+    def remove(self, thread_id: str, message_id: str, step_id: str) -> None:
+        with self._lock:
+            try:
+                with self._folder(thread_id) as folder:
+                    self._drop(folder, self._name(message_id, step_id), self._index(thread_id, folder))
+            except OSError:
+                pass
+
+    # The journal of a running turn
+
+    def open_journal(self, thread_id: str, message_id: str) -> int:
+        with self._lock:
+            if thread_id in self._gone or not _ID.match(message_id):
+                raise OSError('The conversation is gone.')
+            with self._folder(thread_id, create=True) as folder:
+                return self._open(folder, f'{message_id}.journal', os.O_APPEND)
+
+    def read_journal(self, thread_id: str, message_id: str) -> tuple[list, float] | None:
+        """What a turn did before its broker went away, and when it last did something."""
+        found = _ID.match(message_id) and self._read(thread_id, f'{message_id}.journal', 2 * MAX_JOURNAL_BYTES)
+        if not found:
+            return None
+        records = []
+        for line in found[0].split(b'\n'):
+            try:
+                what, value = json.loads(line)
+            except (ValueError, TypeError):
+                continue   # the last line, cut off with the turn
+            records.append((what, value))
+        return (records, found[1]) if records else None
+
+    def drop_journal(self, thread_id: str, message_id: str) -> None:
+        try:
+            with self._folder(thread_id) as folder:
+                self._drop(folder, f'{message_id}.journal', {})
+        except OSError:
+            pass
+
+    # The life of a conversation
+
+    def _remove_thread(self, folder: int, thread_id: str) -> None:
+        try:
+            shutil.rmtree(thread_id, dir_fd=folder)   # refuses a link, and follows none inside
+        except OSError:
+            pass
+
     def forget_thread(self, thread_id: str) -> None:
-        if not _ID.match(thread_id):
-            return
         with self._lock:
             self._gone.add(thread_id)   # its agent may still be on its way out
             self._sizes.pop(thread_id, None)
-            shutil.rmtree(self.root / thread_id, ignore_errors=True)
+            try:
+                with self._folder() as folder:
+                    if _ID.match(thread_id):
+                        self._remove_thread(folder, thread_id)
+            except OSError:
+                pass
 
     def turn_off(self, thread: dict, names: set[str]) -> None:
         """Steps whose detail made room for newer ones no longer offer it."""
         messages = {name.split('.', 1)[0] for name in names}
-        for message in thread['messages']:
+        for message in thread['messages'] if names else ():
             if message.get('id') in messages:
                 for step in message.get('steps') or ():
                     if step.get('detail') and self._name(message['id'], step['id']) in names:
                         step['detail'] = False
 
-    def reconcile(self, threads: list[dict]) -> None:
-        """After a restart, make the steps and the files agree. A crash can leave either without the other."""
-        kept = {thread['id'] for thread in threads}
+    def reconcile(self, threads: list[dict], *, complete: bool = True) -> None:
+        """After a restart, make the steps and the files agree. A crash can leave either without the other.
+
+        Only call it with a history that was read. `complete` says that no conversation is missing
+        from it, so that a folder of none of them belongs to nobody.
+        """
         with self._lock:
-            try:
-                for name in os.listdir(self.root):
-                    if name not in kept and _ID.match(name):
-                        shutil.rmtree(self.root / name, ignore_errors=True)
-            except OSError:
-                pass
+            if complete:
+                kept = {thread['id'] for thread in threads}
+                try:
+                    with self._folder() as folder:
+                        for name in os.listdir(folder):
+                            if name not in kept and _ID.match(name):
+                                self._remove_thread(folder, name)
+                except OSError:
+                    pass
             for thread in threads:
-                if not _ID.match(str(thread['id'])):
-                    continue
-                index, wanted = self._index(thread['id']), set()
-                for message in thread['messages']:
-                    for step in message.get('steps') or ():
-                        if step.get('detail'):
-                            name = self._name(str(message.get('id')), str(step.get('id')))
-                            wanted.add(name)
+                steps = [(self._name(str(message.get('id')), str(step.get('id'))), step)
+                         for message in thread['messages'] for step in message.get('steps') or () if step.get('detail')]
+                try:
+                    with self._folder(str(thread['id'])) as folder:
+                        index = self._index(thread['id'], folder)
+                        for name, step in steps:
                             step['detail'] = name in index
-                for name in index.keys() - wanted:
-                    self._drop(self.root / thread['id'], name, index)
-                self._sizes.pop(thread['id'])   # only a conversation that goes on needs it
+                        for name in set(os.listdir(folder)) - {name for name, _step in steps}:
+                            self._drop(folder, name, {})
+                except OSError:
+                    for _name, step in steps:
+                        step['detail'] = False
+                self._sizes.pop(thread['id'], None)   # only a conversation that goes on needs it
+
+
+class _Journal:
+    """What a running turn does, a line for each change. The history file is too large to write that often."""
+
+    def __init__(self, details: StepDetails, thread_id: str, message_id: str):
+        self.details, self.names = details, (thread_id, message_id)
+        self._lines: list[str] = []
+        self._fd = -1
+        self._size = 0
+        self._shut = False
+
+    def add(self, what: str, value) -> None:
+        if not self._shut:
+            self._lines.append(json.dumps((what, value), ensure_ascii=False, separators=(',', ':')) + '\n')
+
+    def flush(self, *, sync: bool = False) -> bool:
+        if self._shut or not self._lines:
+            return not self._shut
+        raw = ''.join(self._lines).encode('utf-8', 'replace')
+        self._lines.clear()
+        try:
+            if self._fd < 0:
+                self._fd = self.details.open_journal(*self.names)
+            self._size += len(raw)
+            if self._size > MAX_JOURNAL_BYTES:
+                raise OSError('The journal is full.')
+            while raw:
+                raw = raw[os.write(self._fd, raw):]
+            if sync:
+                os.fdatasync(self._fd)
+        except OSError:
+            self.close()
+            return False
+        return True
+
+    def close(self) -> None:
+        self._shut = True
+        self._lines.clear()
+        if self._fd >= 0:
+            os.close(self._fd)
+            self._fd = -1
 
 
 # --- Broker command ----------------------------------------------------------

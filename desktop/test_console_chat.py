@@ -469,7 +469,7 @@ class ConsoleChatTests(unittest.TestCase):
         self.thread.update(running=True, messages=[
             dict(id='m1', role='user', text='# unchanged'),
             dict(id='m2', role='assistant', text='# Heading\n- item\n> note\n```sh\n/chat\n```',
-                 thinking='private', tools=[dict(label='Read', state='done', detail='{"path":"report.txt","count":3}')])])
+                 thinking='private', tools=[dict(label='Read', state='done', found='3 items', detail='report.txt')])])
         chat = self.chat()
         rows = list(chat.rows())
         self.assertIn(('text', '# unchanged'), rows)

@@ -49,26 +49,14 @@ def _state(value):
 
 
 def _detail(tool):
-    # Driver inputs and results can contain drafts, paths, or truncated JSON.
-    # Count known fields without forwarding payloads, even on parse failure.
-    raw = tool.get('detail')
-    if isinstance(raw, str) and 0 < len(raw) <= 480:
-        try:
-            data = json.loads(raw)
-        except (ValueError, RecursionError):
-            data = None
-        if isinstance(data, dict):
-            for key, unit in (('bytes', 'byte'), ('count', 'item'), ('matches', 'match'),
-                              ('windows', 'window'), ('items', 'item')):
-                n = data.get(key)
-                if isinstance(n, list):
-                    n = len(n)
-                if type(n) is int and 0 <= n < 2**53:
-                    plural = 'matches' if unit == 'match' else unit + 's'
-                    return f"{n:,} {unit if n == 1 else plural}"
-    if _state(tool.get('state')) == 'error':
+    # What a tool was given and returned is not in the conversation, only how much it found.
+    found = tool.get('found')
+    if isinstance(found, str) and re.fullmatch(r'[\d,]{1,21} [a-z]{4,7}', found):
+        return found
+    state = _state(tool.get('state'))
+    if state == 'error':
         return 'Check the failure in Assistant · Ctrl+O'
-    return 'Details in Assistant · Ctrl+O' if raw else ''
+    return '' if state == 'pending' else 'Details in Assistant · Ctrl+O'
 
 
 # A per-broker key avoids exposing even a guessable digest of a private path.

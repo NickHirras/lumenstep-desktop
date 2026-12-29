@@ -74,7 +74,9 @@ except ImportError:  # pragma: no cover
     clock_calendar = None
 
 from doors import listening
-from protected_paths import _PROTECTED_REL_PREFIXES, is_protected_credential_path
+from protected_paths import (
+    _PROTECTED_REL_PREFIXES, RECORDS_REFUSED, assistant_records, is_assistant_record, is_protected_credential_path,
+    named_record, without_records)
 
 
 CONFIG_FILENAME = 'lumenstep-mcp.json'
@@ -4670,8 +4672,15 @@ class MCPController:
         if name == 'vm_exec' and (is_external or full_access):
             raise PermissionError('Guest commands require a Safe Mode thread with inline approval in LumenAssistant.')
 
+        # Assistant's conversations are its own, so no switch, mode or answer opens them to a tool.
+        records = named_record(args, self.home_dir)
+        if records and name != 'request_permission':
+            raise PermissionError(RECORDS_REFUSED)
+
         # Handle Claude Code's `--permission-prompt-tool mcp__lumenstep__request_permission`
         if name == 'request_permission':
+            if records:
+                return {'behavior': 'deny', 'message': RECORDS_REFUSED}
             if full_access:
                 return {'behavior': 'allow', 'updatedInput': args.get('input') or {}}
             if sess is None or not callable(sess.get('permission_requester')):
@@ -4844,6 +4853,10 @@ class MCPController:
                     external=is_external,
                     allowed_folders=allowed_folders,
                 )
+                # What an app has open, a listing and a search are not named in the arguments.
+                result = without_records(result, self.home_dir)
+                if isinstance(result, dict) and named_record([v for v in result.values() if isinstance(v, str)], self.home_dir):
+                    raise PermissionError(RECORDS_REFUSED)
         finally:
             with self._calls_lock:
                 self.active_tool_calls = max(0, self.active_tool_calls - 1)
@@ -4925,6 +4938,8 @@ class MCPController:
         # and the second was never checked. A link can hide one, so the place it leads to is looked at too.
         if any(ord(ch) < 32 or ord(ch) == 127 for text in (str(raw_path), str(resolved)) for ch in text):
             raise ValueError('A path with a line break or another control character in it is refused.')
+        if is_assistant_record(resolved, self.home_dir):
+            raise PermissionError(RECORDS_REFUSED)
         if not full_access:
             if is_protected_credential_path(resolved, home=self.home_dir):
                 raise PermissionError('Access to credential and key directories is blocked in Safe Mode.')
@@ -4936,8 +4951,12 @@ class MCPController:
     _SEARCH_SECONDS = 8.0
     _SEARCH_MOST = 400_000
 
-    def _refuse_with_credentials(self, folder: Path) -> None:
+    def _refuse_with_credentials(self, folder: Path, *, full_access: bool) -> None:
         """Refuse to move, copy or trash a folder that has a shielded place somewhere inside."""
+        if any(folder in place.parents and place.exists() for place in assistant_records(self.home_dir)):
+            raise PermissionError('That folder holds Assistant’s conversations, which no agent may copy, move or remove.')
+        if full_access:
+            return
         home = self.home_dir.resolve()
         if any(folder in (home / rel).parents and os.path.lexists(home / rel) for rel in _PROTECTED_REL_PREFIXES):
             raise PermissionError('That folder holds sign-in files and keys, which are blocked in Safe Mode.')
@@ -5136,9 +5155,8 @@ class MCPController:
             ]
             if not checked:
                 raise ValueError('No valid paths to move to Trash.')
-            if not full_access:
-                for p in checked:
-                    self._refuse_with_credentials(Path(p))
+            for p in checked:
+                self._refuse_with_credentials(Path(p), full_access=full_access)
             res = self._dbus_app_mcp_perform('org.lumenstep.files', 'trash', {'paths': checked})
             if res and res.get('ok'):
                 return res
@@ -5166,8 +5184,7 @@ class MCPController:
             dst_raw = self._check_safe_path(args['destination'], full_access=full_access, allowed_folders=allowed_folders)
             if not src.exists():
                 raise FileNotFoundError(f'Source does not exist: {src}')
-            if not full_access:
-                self._refuse_with_credentials(src)
+            self._refuse_with_credentials(src, full_access=full_access)
             dest = (dst_raw / src.name) if dst_raw.is_dir() else dst_raw
             dest.parent.mkdir(parents=True, exist_ok=True)
             safe_dest = keep_both_destination(dest)
