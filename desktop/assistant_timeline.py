@@ -267,6 +267,7 @@ class Change:
     new: str | None = None
     patch: str = ''
     moved: str = ''             # where the file went
+    part: bool = False          # the texts are a piece of the file, or may be. Where they end says nothing of its end
 
 
 @dataclass
@@ -390,7 +391,7 @@ def _changes(call: Call, args: dict, path: str) -> list[Change]:
         old = next((edit[k] for k in _OLD_KEYS if isinstance(edit.get(k), str)), None)
         new = next((edit[k] for k in _NEW_KEYS if isinstance(edit.get(k), str)), None)
         if old is not None or new is not None:
-            found.append(Change(own or path, old or '', new or ''))
+            found.append(Change(own or path, old or '', new or '', part=True))
     if found:
         return found
     patch = next((args[k] for k in _PATCH_KEYS if isinstance(args.get(k), str)
@@ -436,8 +437,13 @@ def _patch(changes: list[Change], places: _Places) -> tuple[str, int, int]:
             if len(old or '') + len(new or '') > MAX_COMPARED_CHARS:
                 added, removed = added + (new or '').count('\n'), removed + (old or '').count('\n')
                 continue
+            if change.part:
+                ended = [text + '\n' if text and not text.endswith('\n') else text or '' for text in (old, new)]
+                old, new = ended if ended[0] != ended[1] else (old, new)
             made = unified_diff(rel, old, new, coarse=(old or '').count('\n') * (new or '').count('\n') > 4_000_000)
             body, plus, minus = made['diff'], made['added_lines'], made['removed_lines']
+            if change.part:   # left when the end of its last line is all that changed
+                body = body.replace('\n\\ No newline at end of file\n', '\n')
             if last == rel and '\n@@' in body:
                 body = body[body.index('\n@@') + 1:]   # another place in the same file
         last = rel

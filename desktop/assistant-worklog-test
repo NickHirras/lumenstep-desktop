@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Drive the work log of an Assistant reply, with a stand-in for the broker: a turn at work, its finished log,
-# opened actions, failures, small windows, large text and the cost of a long turn. The app is built once and
+# opened actions, failures, links, small windows, large text and the cost of a long turn. The app is built once and
 # three parts run at a time. What they cost is measured alone. The part "real" has the session's own broker with
 # a scripted agent, and "inside" is a program of its own, desktop/assistant-worklog-test.m. Pictures in light and
 # dark go to build/assistant-worklog/. WORKLOG_ONLY="live detail" runs some parts.

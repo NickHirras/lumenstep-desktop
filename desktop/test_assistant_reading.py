@@ -370,7 +370,7 @@ def follow(out: Path) -> None:
     gone = PROJECT / 'notes/old.md'
     gone.parent.mkdir()
     gone.write_text('x')
-    s.show(report('Read [the old notes](notes/old.md:3), the [folder](src/), [this one](https://example.org/a_(b)) or '
+    s.show(report('Read [the old notes](notes/old.md:3), the [folder](src/), [this one](https://example.org/a_(b)) or\n\n'
                   '[https://github.com/lumen/fieldnotes](https://evil.example/login?next=github.com).\n\n'
                   'You can also [run it](javascript:alert(1)), [write](mailto:jo@example.org) or see '
                   '[a key](~/.ssh/key.png) and [a server](smb://host/share).'), 1)

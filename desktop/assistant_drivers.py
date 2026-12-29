@@ -2098,9 +2098,9 @@ def _acp_call(upd: dict) -> Call:
         if not isinstance(part, dict):
             continue
         if part.get('type') == 'diff':
-            old = part.get('oldText')
-            call.changes.append(Change(str(part.get('path') or ''), old if isinstance(old, str) else None,
-                                       str(part.get('newText') or '')))
+            old = part.get('oldText') if isinstance(part.get('oldText'), str) else None
+            # Some agents put both files here and others only what they replaced. Neither says which.
+            call.changes.append(Change(str(part.get('path') or ''), old, str(part.get('newText') or ''), part=old is not None))
         elif isinstance(part.get('content'), dict):
             said.append(assistant_timeline.text_of(part['content']))
     raw = upd.get('rawOutput')

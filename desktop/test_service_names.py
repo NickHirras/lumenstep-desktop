@@ -75,7 +75,7 @@ class ServiceNames(unittest.TestCase):
 
     def test_assistants_control_for_apps_says_what_it_does(self):
         """In Assistant's window the control for working with apps, its help and its menu use the
-        setting's words, and a tool's chip leaves out the name of the server it came through."""
+        setting's words, and an action leaves out the name of the server it came through."""
         source = (ROOT / 'desktop/LumenAssistant.m').read_text(encoding='utf-8')
         control = source[source.index('[mcpStatusBtn configure:'):]
         said = re.findall(r'@"([^"]*)"', control[:control.index(';')])
@@ -85,11 +85,15 @@ class ServiceNames(unittest.TestCase):
         menu = re.search(r'addItemWithTitle:@"([^"]*)" action:@selector\(enableMCP:\)', source)
         self.assertEqual(menu.group(1), 'Work with Open Apps & Windows')
         # Nothing a person reads in that window says MCP: the one string left is what a stored label
-        # starts with, which the chip takes off before it says the app and what it did.
-        named = [text for text in re.findall(r'@"((?:[^"\\]|\\.)*)"', source)
+        # starts with, which is taken off before a label is shown, in the work log and in a reply from before it.
+        log = (ROOT / 'desktop/AssistantWorkLog.inc').read_text(encoding='utf-8')
+        named = [text for text in re.findall(r'@"((?:[^"\\]|\\.)*)"', source + log)
                  if re.search(r'mcp', text, re.I) and ' ' in text]
         self.assertEqual(named, ['lumen-mcp · '])
-        self.assertIn('tLabel = toolChipWords(tLabel);', source)
+        labels = [line.strip() for line in log.splitlines() if re.search(r'dictStr\(\w+, @"label"\)', line)]
+        self.assertEqual(len(labels), 2, labels)
+        for line in labels:
+            self.assertIn('toolChipWords(', line)
         self.assertIn('actions in your apps (including sending mail and moving files)', source)
 
     def test_settings_search_names_a_section_as_its_heading_does(self):

@@ -150,6 +150,7 @@ class Window:
     def __init__(self, out: Path, *options: str, watched: bool = False, real: bool = False):
         self.out, self.runtime, self.heard, self.replies = out, Path(os.environ['XDG_RUNTIME_DIR']), [], {}
         self.corner, self.middle, self.width = (280, 154), 550, 880
+        self.places = {}  # a path in a reply to what is there
         path = self.runtime / 'lumen-assistant.sock'
         path.unlink(missing_ok=True)
         self.broker = server = None
@@ -192,6 +193,8 @@ class Window:
         for line in self.broker.makefile('rb'):
             said = json.loads(line)
             self.heard.append(said)
+            if said['op'] == 'look_at_links':
+                self.tell({**said, 'ok': True, 'found': {path: self.places.get(path, {'kind': 'missing'}) for path in said['paths']}})
             # A list has an answer for each time it is asked, the last one for good.
             answers = self.replies.get(said.get('step_id'))
             if said['op'] == 'get_step_detail' and answers:
@@ -926,9 +929,39 @@ def part_patience(w: Window) -> None:
     w.click('Running ' + LONG)
     w.find('Copy output')
     w.show(finished([*FIRST, command(20, LONG, took=30), text(22, ANSWER)]) | {'id': 't-2', 'numeric_id': 2})
-    w.find('This is what there was while it ran. ' + GONE)
+    half = 'This is what there was while it ran. '
+    w.find(half + GONE)
     w.find('Copy output')
     w.both('half')
+    # Try Again asks once, says that it waits below what there is, and comes back when that was in vain.
+    asked = lambda: w.asked().count('t20')
+    before = asked()
+    w.replies['t20'] = (2, {'ok': False, 'error': GONE})
+    at = w.reveal('Try Again')
+    w.press(at[0] + at[2] / 2, at[1] + at[3] / 2, .5)
+    w.find('Getting the details…')
+    w.find('Copy output')
+    for name in ('Try Again', half + GONE):
+        w.find(name, wanted=False)
+    w.press(at[0] + at[2] / 2, at[1] + at[3] / 2, .2)
+    assert asked() == before + 1, w.asked()
+    w.both('half-again')
+    w.find(half + GONE)
+    w.find('Getting the details…', wanted=False)
+    # The same after no answer at all.
+    w.replies = {}
+    w.click('Try Again')
+    w.find('Getting the details…')
+    w.named(half + 'The details did not arrive.', 14)
+    w.replies = {'t20': (1.5, {'ok': True, 'input': LONG, 'output': OUTPUT, 'omitted': 0})}
+    w.click('Try Again')
+    w.find('Getting the details…')
+    w.find(half + 'The details did not arrive.', wanted=False)
+    w.find('Copy output')
+    time.sleep(1.5)
+    w.find('Getting the details…', wanted=False)
+    w.find('Try Again', wanted=False)
+    assert asked() == before + 3, w.asked()
 
 
 def part_focus(w: Window) -> None:
@@ -944,8 +977,77 @@ def part_focus(w: Window) -> None:
             break
         w.chord('Tab', pause=.1)
     assert w.focus().startswith('Running ./lumen build'), w.focus()
-    w.show(finished([*FIRST, command(14, './lumen build', took=30), text(22, ANSWER)]))
-    assert w.focus() == 'Worked for 6 minutes 47 seconds, 8 actions, closed', w.focus()
+    # Between two actions the live line does nothing, so the group above it gets the keyboard.
+    w.show(working(*FIRST, command(14, './lumen build', took=30)))
+    w.find('Thinking…')
+    assert w.focus() == 'Ran 1 command, open', w.focus()
+    w.keys('space')
+    w.find('Ran 1 command, closed')
+    w.show(finished([*FIRST, command(14, './lumen build', took=30), text(22, ANSWER)]) | {'id': 't-2', 'numeric_id': 2})
+    # So does the group of an action whose details are taken back.
+    w.click(SAID_8)
+    w.click('Ran 3 commands')
+    w.tab_to('Command git log --oneline -20 -- desktop/NativeDock.inc')
+    w.show(finished([s | {'detail': False} if s['id'] == 't3' else s for s in FIRST] + [command(14, './lumen build', took=30),
+                    text(22, ANSWER)]) | {'id': 't-2', 'numeric_id': 2})
+    assert w.focus() == 'Ran 3 commands, open', w.focus()
+
+
+def part_links(w: Window) -> None:
+    """The links of a reply stand between the lines of its log, and give the keyboard back to them."""
+    site, inc = 'https://example.org/scale', 'desktop/NativeDock.inc'
+    w.places = {FOLDER + '/' + inc: {'kind': 'file', 'path': FOLDER + '/' + inc, 'mark': '1'}}
+    said = text(5, f'The size comes from two places, as [the notes on scale]({site}) say. Let me check which one wins.')
+    steps = [FIRST[0], *FIRST[1:4], said, *FIRST[5:10]]
+    answer = text(22, ANSWER.replace('**What I changed**', f'[The notes on scale]({site}#order) say which comes first.\n\n**What I changed**'))
+    links = lambda: [c['name'] for c in w.controls() if c['role'] == 'link']
+    w.show(working(*steps))
+    w.find('the notes on scale')
+    w.tab_to('the notes on scale')
+    # News keeps it, and Tab goes on from it to the lines around it.
+    w.show(working(*steps, command(14, './lumen build', state='running')))
+    assert w.focus() == 'the notes on scale', w.focus()
+    w.chord('Tab')
+    after = w.focus()
+    w.chord('shift', 'Tab')
+    w.chord('shift', 'Tab')
+    assert (after, w.focus()) == ('4 actions: 3 reads, 1 search, open', 'Ran 3 commands, closed'), (after, w.focus())
+    w.chord('Tab')
+    assert w.focus() == 'the notes on scale', w.focus()
+    # The log folds over it, and its line gets the keyboard.
+    done = finished([*steps, command(14, './lumen build', took=30), answer])
+    w.show(done)
+    assert w.focus() == SAID_8 + ', closed', w.focus()
+    for _ in range(12):
+        if len(links()) == 2:
+            break
+        time.sleep(.25)
+    assert links() == ['The notes on scale', inc], links()
+    w.both('links-closed')
+    w.click(SAID_8)
+    w.click('Ran 3 commands')
+    w.find('the notes on scale')
+    assert links() == ['the notes on scale', 'The notes on scale', inc], links()
+    # Assistive technology reads all of it from the top to the bottom.
+    order = [c for c in w.controls() if c['role'] == 'link' or c['name'].startswith(('Worked', 'Ran', 'Command', '4 actions'))]
+    assert order == sorted(order, key=lambda c: c['at'][1] + (8 if c['role'] == 'link' else 0)), order
+    # Both ways: with the keyboard from the lines of the log, and the menu of a link has the whole reply below it.
+    w.both('links')
+    x, y, width, height = w.reveal('the notes on scale')
+    w.move(x + width / 2, y + height / 2, .2)
+    w.point('rdown')
+    w.point('rup', .5)
+    names = [c['name'] for c in w.controls() if c['name'] in ('Open Link', 'Copy Link', 'Copy', 'Copy Message')]
+    assert names == ['Open Link', 'Copy Link', 'Copy', 'Copy Message'], names
+    w.choose('Copy Message')
+    copied = w.copied()
+    assert f'as the notes on scale ({site}) say' in copied and copied.endswith('a real second display.'), copied
+    # A log that is closed by hand takes the keyboard from a link in it, too.
+    w.press(300, 530)
+    w.tab_to('the notes on scale')
+    x, y, width, height = w.reveal(SAID_8)
+    w.press(x + 100, y + height / 2)
+    assert w.focus() == SAID_8 + ', closed', w.focus()
 
 
 def part_names(w: Window) -> None:
@@ -1105,6 +1207,64 @@ def part_long(w: Window) -> None:
     w.find('Read desktop/file0.py:1–240')
     assert not [c for c in w.controls() if 'earlier action' in c['name']]
     w.picture('long-all')
+
+    # The count stands for the rows it hides, and for none that matters now: not one at work, that waits, that failed
+    # or that a person opened.
+    count = lambda: [c['name'].removesuffix(', closed') for c in w.controls() if 'earlier action' in c['name']]
+    grep = lambda *numbers, **more: [command(n, f'grep -rn dock{n} desktop', **more) for n in numbers]
+    helper = tool(1, 'agent', 'Task', 'Look for other readers of the size', state='running')
+    helps, says = 'Helper agent Look for other readers of the size', 'Helper agent at work: Look for other readers of the size'
+    w.replies = {name: (.1, {'ok': True, 'input': 'Look for them', 'output': 'Two so far', 'omitted': 0}) for name in ('t1', 't22')}
+    chat = lambda n, *steps, **more: working(*steps, **more) | {'id': f't-{n}', 'numeric_id': n}
+    seen = lambda name: 92 <= w.find(name)['at'][1] < w.find('Message composer')['at'][1] - 40
+    w.show(chat(2, helper, *grep(*range(2, 14))))
+    assert count() == ['4 earlier actions'], count()
+    # The live line shows the action it names, however long ago that began, and closes it again.
+    w.click(says)
+    w.find(helps + ', Running, open')
+    w.find('Copy result')
+    w.find(says + ', open')
+    assert seen(helps) and seen('Copy result'), 'The live line opened something out of sight'
+    w.both('long-helper')
+    w.click(says)
+    w.find('Copy result', wanted=False)
+    w.find(says + ', closed')
+    # Also in a log that was closed by hand.
+    w.click('13 actions so far')
+    w.find('Ran 12 commands', wanted=False)
+    w.click(says)
+    w.find('13 actions so far, open')
+    w.find('Copy result')
+    # Somebody who closes the log has closed the action in it, and the line opens both again.
+    w.click('13 actions so far')
+    w.find(says + ', closed')
+    w.click(says)
+    w.find('Copy result')
+    # And in a group that folded when the agent went on, far above what is in view.
+    w.show(chat(3, helper, *grep(2, 3, 4), text(5, ' '.join([THEN[1]['text']] * 60)), *grep(*range(6, 20))))
+    w.find('Ran 3 commands, closed')
+    w.click(says)
+    w.find('Copy result')
+    assert seen(helps), 'The live line opened something out of sight'
+    # What was opened by hand stays while others come, also for somebody who follows them, and so does what failed.
+    begun = [*grep(*range(1, 5)), command(5, 'make check', state='error', exit=2), *grep(*range(6, 30))]
+    w.show(chat(4, *begun[:22], *grep(23, state='running')))
+    assert count() == ['14 earlier actions'], count()
+    w.find('Command make check, Failed, exit code 2, closed')
+    w.click('Command grep -rn dock22 desktop')
+    w.find('Copy output')
+    w.click('Jump to latest message')
+    w.show(chat(4, *begun, *grep(*range(30, 36)), *grep(36, state='running')))
+    w.find('Jump to latest message', wanted=False)
+    w.find('Command grep -rn dock22 desktop, open')
+    w.find('Command make check, Failed, exit code 2, closed')
+    assert count() == ['26 earlier actions'], count()
+    w.both('long-kept')
+    # Nor does it hide what waits for an answer.
+    needs = {'pending_approval': {'id': 'p', 'title': 'Run a command?', 'detail': 'Command: make'}}
+    w.show(chat(5, *grep(1, 2), command(3, 'make install', state='running'), *grep(*range(4, 20)), **needs))
+    w.find('Command make install, Waiting, closed')
+    assert count() == ['10 earlier actions'], count()
 
 
 def part_sight(w: Window) -> None:

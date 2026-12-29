@@ -120,6 +120,18 @@ static NSArray *assistantSteps(NSDictionary *m, BOOL known) {
     return fit ?: steps;
 }
 
+// Actions with nothing said between them are one run, and the thoughts between two of them are in it.
+static NSUInteger assistantRunEnd(NSArray *steps, NSUInteger first) {
+    NSUInteger end = first + 1;
+    if (!assistantStepIs([steps objectAtIndex:first], @"tool")) return end;
+    for (NSUInteger i = end; i < [steps count]; i++) {
+        NSDictionary *step = [steps objectAtIndex:i];
+        if (assistantStepIs(step, @"text") && [assistantStepText(step) length]) break;
+        if (assistantStepIs(step, @"tool")) end = i + 1;
+    }
+    return end;
+}
+
 // "NativeDock.inc:12–80" is a part of NativeDock.inc. Any other colon belongs to the name.
 static NSString *assistantFileInTitle(NSString *title) {
     NSUInteger colon = [title rangeOfString:@":" options:NSBackwardsSearch].location, dash = NSNotFound;
@@ -474,6 +486,7 @@ static NSAttributedString *assistantMeasuredText(NSAttributedString *source, CGF
     CGFloat scrolledTo;
     NSString *thread;              // the conversation on show
     NSString *replyKey;            // the reply being laid out
+    NSString *newest;              // the group at its end that is still growing, when it is on show
     // The reply at work, and the line that says what is happening now.
     NSArray *steps;
     BOOL waits;                    // for an answer of the person
@@ -510,6 +523,7 @@ static NSAttributedString *assistantMeasuredText(NSAttributedString *source, CGF
     [placed release];
     [replies release];
     [replyKey release];
+    [newest release];
     [steps release];
     [anchors release];
     [selection release];
@@ -554,6 +568,7 @@ static NSAttributedString *assistantMeasuredText(NSAttributedString *source, CGF
     NSInteger request;             // the newest. An older one may be answered after it
     AssistantStepPhase phase;
     BOOL waiting, late, askedAtWork, askedAfter;
+    BOOL waitHasRoom, waitIsSaid;  // the line for a wait. One for the rest of what is there takes no room at first
     CGFloat laidWidth, laidScale, laidRoom;
     unsigned stamp;
 }
@@ -733,6 +748,7 @@ static void assistantSortViews(NSView *view) {
     NSString *text = dictStr(sender->payload, @"text"), *role = dictStr(sender->payload, @"role");
     if ([role isEqual:@"again"]) {
         [self ask];
+        waitHasRoom = YES;  // that of what it takes the place of
         [self layOut];
         [owner detailChanged:self];
         return;
@@ -888,8 +904,8 @@ static void assistantSortViews(NSView *view) {
         } else if (ok) y = [self addSentence:phase == AssistantStepAtWork ? @"No output yet." : runs ? @"It printed nothing." : @"It returned nothing." at:y];
     }
 
-    // Why there is not more. What was there while it ran stays above that.
-    if (waiting && !result) {
+    // Why there is not more, or that it is on its way. What was there while it ran stays above that.
+    if (waiting && waitHasRoom) {
         CGFloat line = ceil(LMTypeCaptionHeight * laidScale);
         if (!busy) {
             busy = [[[LMLoadingIndicator alloc] initWithFrame:NSMakeRect(0, 0, LMSizeLoading, LMSizeLoading)] autorelease];
@@ -898,10 +914,12 @@ static void assistantSortViews(NSView *view) {
             [busy setActive:NO];
             [self addSubview:busy];
             busyText = [self addLabel:@"Getting the details…" font:LMFont(LMTypeCaptionSize, NO) hex:0 frame:NSZeroRect];
-            [busyText setHidden:YES];
-            [busy setWorkingDelayed:YES];
-            [self performSelector:@selector(sayBusy) withObject:nil afterDelay:LMTimeActivityDelay / 1000.0];
+            if (waitIsSaid) {
+                [busy setActive:YES];
+                [busy setWorking:YES];
+            } else [busy setWorkingDelayed:YES];
         }
+        [busyText setHidden:!waitIsSaid];
         [busyText setFont:LMFont(LMTypeCaptionSize * laidScale, NO)];
         [busyText setTextColor:LMRawColor(LMPaletteCurrent().mutedStrong)];
         [busy setFrameOrigin:NSMakePoint(LMSpace3, y)];
@@ -939,7 +957,13 @@ static void assistantSortViews(NSView *view) {
     [self setNeedsDisplay:YES];
 }
 - (void)sayBusy {
+    waitIsSaid = YES;
     [busyText setHidden:NO];
+    if (!waitHasRoom) {
+        waitHasRoom = YES;
+        [self layOut];
+        [owner detailChanged:self];
+    }
     [[NSNotificationCenter defaultCenter] postNotificationName:LMAccessibilityCollectionChangedNotification object:self];
 }
 - (void)viewWillMoveToWindow:(NSWindow *)next {
@@ -952,8 +976,15 @@ static void assistantSortViews(NSView *view) {
     static NSInteger last;
     if (phase == AssistantStepAtWork || phase == AssistantStepWaits) askedAtWork = YES;
     else askedAfter = YES;
+    if (!waiting) {
+        waitIsSaid = NO;
+        waitHasRoom = !result;
+        [self performSelector:@selector(sayBusy) withObject:nil afterDelay:LMTimeActivityDelay / 1000.0];
+    }
     waiting = YES;
     late = NO;
+    [trouble autorelease];
+    trouble = nil;
     request = ++last;
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(waitedEnough) object:nil];
     [self performSelector:@selector(waitedEnough) withObject:nil afterDelay:AssistantPatience];
@@ -1121,6 +1152,7 @@ static NSInteger assistantPlaceOrder(id a, id b, void *context) {
     [work->parents removeAllObjects];
     [work->steps release]; work->steps = nil;
     [work->nowStep release]; work->nowStep = nil;
+    [work->newest release]; work->newest = nil;
 }
 // What a person opened is kept for as long as there is a reply to open it in.
 - (void)forgetGoneReplies {
@@ -1136,23 +1168,35 @@ static NSInteger assistantPlaceOrder(id a, id b, void *context) {
         if ([thread isEqual:shown] || ![threads containsObject:thread]) [work->logs removeObjectForKey:reply];
     }
 }
+- (BOOL)takesKeyboard:(NSString *)key {
+    return [work->placed containsObject:key] && [[work->views objectForKey:key] acceptsFirstResponder];
+}
+// The keyboard was in a line that is gone, or that does nothing any more. The nearest line that opened it and still
+// does something gets it.
+- (void)handOnKeyboardFrom:(NSString *)key {
+    do key = [work->parents objectForKey:key] ?: [work->before objectForKey:key];
+    while (key && ![self takesKeyboard:key]);
+    [window makeFirstResponder:key ? [work->views objectForKey:key] : (id)composerText];
+}
 // Views nothing asked for are gone: their group was closed, or their conversation is not on show.
 - (void)endWork {
     id focus = [window firstResponder];
     for (NSString *key in [work->views allKeys]) {
-        if ([work->placed containsObject:key]) continue;
         NSView *view = [work->views objectForKey:key];
-        if ([focus isKindOfClass:[NSView class]] && [focus isDescendantOf:view]) {
-            NSString *parent = [work->before objectForKey:key];
-            while (parent && !([work->placed containsObject:parent] && [[work->views objectForKey:parent] acceptsFirstResponder]))
-                parent = [work->before objectForKey:parent];
-            [window makeFirstResponder:parent ? [work->views objectForKey:parent] : (id)composerText];
-        }
+        BOOL here = [work->placed containsObject:key];
+        if (here ? focus == view && ![view acceptsFirstResponder] : [focus isKindOfClass:[NSView class]] && [focus isDescendantOf:view])
+            [self handOnKeyboardFrom:key];
+        if (here) continue;
         [view removeFromSuperview];
         [work->views removeObjectForKey:key];
     }
-    for (NSString *key in [work->texts allKeys])
-        if (![work->placed containsObject:key]) [work->texts removeObjectForKey:key];
+    AssistantLinkView *link = [feedDoc->reading focused];
+    for (NSString *key in [work->texts allKeys]) {
+        if ([work->placed containsObject:key]) continue;
+        AssistantTextCard *card = [work->texts objectForKey:key];
+        if (link && NSIntersectsRect([link firstRect], card->bodyRect)) [self handOnKeyboardFrom:key];
+        [work->texts removeObjectForKey:key];
+    }
     [self forgetGoneReplies];
 }
 // A reply that could not be shown leaves none of its lines behind.
@@ -1398,15 +1442,41 @@ static void assistantPutView(NSView *view, NSRect frame) {
                                                                     byDefault:NO following:YES]);
 }
 
-// Where the lines of an open group begin. A run that is growing shows its newest actions and any other long one a
-// hundred, under a line for those before them. It moves on with the work only for a reader who follows it.
-- (NSUInteger)startOf:(NSString *)key count:(NSUInteger)count newest:(BOOL)newest asked:(BOOL)asked log:(AssistantWorkLog *)log {
+// Whether the line for earlier actions may stand for this one. It does not for an action that is at work, that waits
+// or failed, or that a person opened. Nothing that is on show folds under somebody who is reading either.
+- (BOOL)folds:(NSDictionary *)step base:(NSString *)base log:(AssistantWorkLog *)log {
+    BOOL tool = assistantStepIs(step, @"tool");
+    if (tool) {
+        AssistantStepPhase phase = assistantStepPhase(step, log->live, work->waits);
+        if (phase == AssistantStepAtWork || phase == AssistantStepWaits || assistantStepFailed(step)) return NO;
+    }
+    if (work->following && ![log->choices count]) return YES;
+    NSString *key = [base stringByAppendingFormat:tool ? @"#s:%@" : @"#a:%@", dictStr(step, @"id")];
+    if ([log->choices objectForKey:key]) return NO;
+    return work->following || !([work->views objectForKey:key] || (!tool && [work->views objectForKey:[key stringByAppendingString:@"!"]]));
+}
+
+// What an open group leaves out. A run that is growing shows its newest actions and any other long one a hundred,
+// under a line that counts the actions before them. It moves on with the work only for a reader who follows it.
+- (NSIndexSet *)foldedIn:(NSArray *)run key:(NSString *)key newest:(BOOL)newest asked:(BOOL)asked base:(NSString *)base
+                     log:(AssistantWorkLog *)log actions:(NSUInteger *)actions {
     NSNumber *kept = [log->starts objectForKey:key];
-    NSUInteger most = newest ? AssistantNewestShown : AssistantShownAtOnce, start = count > most ? count - most : 0;
+    NSUInteger count = [run count], most = newest ? AssistantNewestShown : AssistantShownAtOnce, start = count > most ? count - most : 0;
     if (kept && (asked || !newest || !work->following)) start = MIN([kept unsignedIntegerValue], count);
-    if (start < 2) start = 0;  // a line that says one is there takes the room of that one
+    NSMutableIndexSet *folded = [NSMutableIndexSet indexSet];
+    *actions = 0;
+    for (NSUInteger i = 0; i < start; i++) {
+        NSDictionary *step = [run objectAtIndex:i];
+        if (![self folds:step base:base log:log]) continue;
+        [folded addIndex:i];
+        *actions += assistantStepIs(step, @"tool");
+    }
+    if (!*actions || [folded count] < 2) {  // a line that says one is there takes the room of that one
+        [folded removeAllIndexes];
+        *actions = start = 0;
+    }
     [log->starts setObject:[NSNumber numberWithUnsignedInteger:start] forKey:key];
-    return start;
+    return folded;
 }
 
 // Actions with nothing said between them fold into one line. The newest stay open while the agent works.
@@ -1443,33 +1513,26 @@ static void assistantPutView(NSView *view, NSRect frame) {
     [row setExpanded:open];
     assistantPutView(row, [self rowFrame:row level:0 lane:lane]);
     lane.origin.y = NSMaxY([row frame]);
+    if (newest) { [work->newest release]; work->newest = [key copy]; }
     if (!open) {
         [log->starts removeObjectForKey:key];
         return NSMinY(lane);
     }
 
     NSString *earlier = [NSString stringWithFormat:@"%@#e:%@", base, first];
-    NSUInteger start = [self startOf:key count:[run count] newest:newest asked:[log->choices objectForKey:earlier] != nil log:log];
-    NSUInteger hidden = 0;
-    failed = 0;
-    for (NSUInteger i = 0; i < start; i++) {
-        NSDictionary *step = [run objectAtIndex:i];
-        hidden += assistantStepIs(step, @"tool");
-        failed += assistantStepFailed(step);
-    }
-    if (hidden) {
+    NSUInteger actions = 0;
+    NSIndexSet *folded = [self foldedIn:run key:key newest:newest asked:[log->choices objectForKey:earlier] != nil base:base log:log actions:&actions];
+    if (actions) {
         AssistantWorkRow *more = [self rowForKey:earlier log:log parent:key];
         if (!more->group) more->group = [key copy];
-        NSString *count = assistantCount(hidden, @"1 earlier action", @"%@ earlier actions");
-        bad = failed ? [LMFormatInteger(failed) stringByAppendingString:@" failed"] : nil;
-        [more setLabel:[self words:count size:LMTypeMetadataSize code:NO hex:p.mutedStrong]
-                suffix:bad ? [self words:[@" · " stringByAppendingString:bad] size:LMTypeMetadataSize code:NO
-                                     hex:LMEnsureContrast(p.critical, p.canvas, p.dark, 4.5)] : nil trailing:nil];
-        [more setSpoken:bad ? [NSString stringWithFormat:@"%@, %@", count, bad] : count help:nil];
+        NSString *count = assistantCount(actions, @"1 earlier action", @"%@ earlier actions");
+        [more setLabel:[self words:count size:LMTypeMetadataSize code:NO hex:p.mutedStrong] suffix:nil trailing:nil];
+        [more setSpoken:count help:nil];
         assistantPutView(more, [self rowFrame:more level:1 lane:lane]);
         lane.origin.y = NSMaxY([more frame]);
-    } else start = 0;
-    for (NSUInteger i = start; i < [run count]; i++) {
+    }
+    for (NSUInteger i = 0; i < [run count]; i++) {
+        if ([folded containsIndex:i]) continue;
         NSDictionary *step = [run objectAtIndex:i];
         if (!assistantStepIs(step, @"tool")) lane.origin.y = [self placeAside:step base:base log:log level:1 parent:key lane:lane];
         else if (![self saysNow:step base:base log:log])
@@ -1511,7 +1574,10 @@ static void assistantPutView(NSView *view, NSRect frame) {
         [spoken addObject:count];
         AssistantWorkRow *row = [self rowForKey:head log:log parent:nil];
         open = [log isOpen:head byDefault:live || [log->choices count] following:work->following];
-        if (!open) [log->shown removeAllObjects];  // what stood open in it while the agent worked is folded with it
+        if (!open) {  // what stood open in it while the agent worked is folded with it
+            [log->shown removeAllObjects];
+            [log->starts removeAllObjects];
+        }
         NSString *bad = failed ? [LMFormatInteger(failed) stringByAppendingString:@" failed"] : nil;
         if (bad) [spoken addObject:bad];
         [row setLabel:[self words:[parts componentsJoinedByString:@" · "] size:LMTypeMetadataSize code:NO hex:p.mutedStrong]
@@ -1532,8 +1598,9 @@ static void assistantPutView(NSView *view, NSRect frame) {
                 BOOL rule = open && answers && !live && !ruled;
                 ruled = ruled || rule;
                 lane.origin.y += rule ? LMSpace5 : actions ? LMSpace2 : LMSpace1;
-                CGFloat y = [self placeText:text key:[NSString stringWithFormat:@"%@#x:%@", base, dictStr(step, @"id")]
-                                      quiet:!answers lane:lane];
+                NSString *key = [NSString stringWithFormat:@"%@#x:%@", base, dictStr(step, @"id")];
+                CGFloat y = [self placeText:text key:key quiet:!answers lane:lane];
+                if (actions) [work->parents setObject:head forKey:key];
                 if (rule) ((AssistantFeedCard *)[feedDoc->cards lastObject])->ruleAbove = LMSpace3;
                 lane.origin.y = y + LMSpace1;
                 afterText = YES;
@@ -1541,13 +1608,7 @@ static void assistantPutView(NSView *view, NSRect frame) {
             i++;
             continue;
         }
-        NSUInteger end = i + 1;
-        if (assistantStepIs(step, @"tool"))
-            for (NSUInteger j = i + 1; j < n; j++) {  // thoughts between two actions stay with them
-                NSDictionary *next = [steps objectAtIndex:j];
-                if (assistantStepIs(next, @"text") && [assistantStepText(next) length]) break;
-                if (assistantStepIs(next, @"tool")) end = j + 1;
-            }
+        NSUInteger end = assistantRunEnd(steps, i);
         // A turn without actions has no log to open. What it was told, that its context was compacted, stands in the
         // reply itself then. What it thought does not.
         if (open || (!actions && assistantStepIs(step, @"note"))) {
@@ -1707,13 +1768,24 @@ static void assistantPutView(NSView *view, NSRect frame) {
         if ([[work->parents objectForKey:child] isEqual:key]) end = MAX(end, NSMaxY([self frameForKey:child]));
     // Latest floats over the last lines, until the end of the conversation is in view.
     end = MIN(end + NSHeight([jumpLatestBtn frame]) + 2 * LMSpace3, NSHeight([feedDoc frame]));
-    CGFloat to = MIN(NSMinY(at) - LMSpace2, end - NSHeight(seen));
-    if (to <= NSMinY(seen)) return;
+    CGFloat top = MAX(0, NSMinY(at) - LMSpace2), to = MIN(top, end - NSHeight(seen));
+    if (NSMinY(at) < NSMinY(seen)) to = top;  // the live line opens what may stand far above it
+    else if (to <= NSMinY(seen)) return;
     BOOL was = buildingFeed;
     buildingFeed = YES;  // nobody scrolled
     [[feedScroll contentView] scrollToPoint:NSMakePoint(0, to)];
     [feedScroll reflectScrolledClipView:[feedScroll contentView]];
     buildingFeed = was;
+}
+
+// The live line opens an action that may stand in a closed log, or in a group that folded long ago. Both open too.
+- (void)openAroundNow:(AssistantWorkLog *)log {
+    NSUInteger at = [work->steps indexOfObjectIdenticalTo:work->nowStep], i = 0;
+    if (!work->nowStep || at == NSNotFound) return;
+    while (assistantRunEnd(work->steps, i) <= at) i = assistantRunEnd(work->steps, i);
+    NSString *group = [work->replyKey stringByAppendingFormat:@"#g:%@", dictStr([work->steps objectAtIndex:i], @"id")];
+    for (NSString *key in [NSArray arrayWithObjects:[work->replyKey stringByAppendingString:@"#log"], group, nil])
+        [log->choices setObject:[NSNumber numberWithBool:YES] forKey:key];
 }
 
 - (void)toggleWork:(AssistantWorkRow *)row {
@@ -1727,6 +1799,7 @@ static void assistantPutView(NSView *view, NSRect frame) {
                              forKey:row->group];
     }
     [row->log->choices setObject:[NSNumber numberWithBool:open] forKey:key];
+    if (open && ![row->key isEqual:key]) [self openAroundNow:row->log];
     // The line a person used stays where it is, and a reply that is still arriving does not carry it off.
     stickToBottom = NO;
     work->reading = open;
@@ -1809,12 +1882,12 @@ static void assistantPutView(NSView *view, NSRect frame) {
         else say = [status length] ? status : @"Working…";
         [words appendAttributedString:[self words:say size:LMTypeMetadataSize code:NO hex:p.ink]];
     }
-    AssistantWorkRow *row = [self rowForKey:@"#now" log:nil parent:[base stringByAppendingString:@"#log"]];
+    AssistantWorkRow *row = [self rowForKey:@"#now" log:nil parent:work->newest ?: [base stringByAppendingString:@"#log"]];
     [row setOpens:dictBool(step, @"detail") ? [NSString stringWithFormat:@"%@#s:%@", base, dictStr(step, @"id")] : nil];
     [row->log autorelease];
     row->log = [log retain];
     [row setShowsChevron:NO];
-    [row setExpanded:row->opens && [log isOpen:row->opens byDefault:NO following:YES]];
+    [row setExpanded:row->opens && [work->placed containsObject:[row->opens stringByAppendingString:@"/detail"]]];
     [row setSpoken:say
               help:step && [dictStr(step, @"note") length] ? [NSString stringWithFormat:@"%@\n%@", dictStr(step, @"note"), say] : say];
     work->nowWords = [words copy];

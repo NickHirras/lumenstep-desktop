@@ -1418,7 +1418,8 @@ static BOOL isWordChar(unichar ch) {
         if (ch == 'a' || ch == 'A') { [self selectAll:nil]; return; }
     } else {
         if (ch == 27 && selRange.length > 0) { [self clearSelection]; return; }
-        if (ch == '\t' || ch == NSBackTabCharacter) { [reading goOnFrom:mouseDownPoint back:ch == NSBackTabCharacter || (mods & NSShiftKeyMask)]; return; }
+        // Not a Tab from a line or a button in it, which goes on from there.
+        if ((ch == '\t' || ch == NSBackTabCharacter) && [[self window] firstResponder] == self) { [reading goOnFrom:mouseDownPoint back:ch == NSBackTabCharacter || (mods & NSShiftKeyMask)]; return; }
         if (ch == NSPageDownFunctionKey) { [self scrollByDeltaY:NSHeight([self visibleRect]) * 0.88]; return; }
         if (ch == NSPageUpFunctionKey) { [self scrollByDeltaY:-NSHeight([self visibleRect]) * 0.88]; return; }
         if (ch == NSHomeFunctionKey) { [self scrollByDeltaY:-NSHeight([self bounds])]; return; }

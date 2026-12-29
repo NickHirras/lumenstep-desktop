@@ -562,6 +562,33 @@ class Steps(Case):
         self.assertEqual((step['title'], step['added'], step['removed']), ('a.py, b.py', 2, 1))
         self.assertEqual(detail['path'], str(self.project / 'a.py'))
 
+    def test_where_a_file_ends(self):
+        """An agent that replaces a few words says nothing of the end of the file, so the diff does not either."""
+        mark = '\\ No newline at end of file'
+        shown = lambda step, detail: (detail['diff'].partition('@@\n')[2], step['added'], step['removed'])
+        piece = lambda old, new, **more: shown(*self.record('Edit', {'file_path': 'a.py', 'old_string': old, 'new_string': new, **more}))
+        self.assertEqual(piece('label = "%H:%M"', 'label = "%H:%M %Z"'), ('-label = "%H:%M"\n+label = "%H:%M %Z"\n', 1, 1))
+        self.assertEqual(piece('one\ntwo', 'one\ntwo\nthree'), (' one\n two\n+three\n', 1, 0))   # and `two` has not changed
+        self.assertEqual(piece('one\ntwo\n', 'one\ntwo'), (' one\n-two\n+two\n', 1, 1))         # what follows joins it
+        self.assertEqual(piece('one', ''), ('-one\n', 0, 1))
+        self.assertEqual(piece('', 'one'), ('+one\n', 1, 0))
+        step, detail = self.record('MultiEdit', {'file_path': 'a.py', 'edits': [
+            {'old_string': 'x', 'new_string': 'y'}, {'old_string': 'v\nw', 'new_string': 'w'}]})
+        self.assertNotIn(mark, detail['diff'])
+        self.assertEqual((step['added'], step['removed']), (1, 2))
+        for old, new, tells in (('x', 'y', False), (None, 'y', True)):   # an agent may put a few words or a whole file here
+            call = drivers._acp_call({'kind': 'edit', 'content': [{'type': 'diff', 'path': 'a.py', 'oldText': old, 'newText': new}]})
+            self.assertEqual(mark in self.record('Edit', {}, changes=call.changes)[1]['diff'], tells, (old, new))
+        # What is known of a whole file stays, and so does what the agent's own patch says.
+        whole = {'a file it wrote': dict(args={'file_path': 'a.py', 'content': 'one'}),
+                 'a new file': dict(args={}, changes=[drivers._codex_change({'path': 'a.py', 'kind': {'type': 'add'}, 'diff': 'one'})]),
+                 'both files': dict(args={}, changes=[Change('a.py', 'one\n', 'one')]),
+                 'a patch': dict(args={}, changes=[Change('a.py', patch=f'@@ -1 +1 @@\n-one\n+two\n{mark}\n')])}
+        for name, call in whole.items():
+            with self.subTest(name):
+                self.assertIn(mark, self.record('Edit', **call)[1]['diff'])
+        self.assertNotIn(mark, self.record('Write', {'file_path': 'a.py', 'content': 'one\n'})[1]['diff'])
+
     def test_prose_that_arrives_late_or_empty(self):
         _, _, message = self.play({'text': '\n\n'}, {'tool': 'Bash', 'input': {'command': 'a'}, 'id': 'one', 'state': 'running'},
                                   {'text': 'Half a sen'}, {'tool': 'Bash', 'id': 'one', 'output': 'ok'}, {'text': 'tence.'})
