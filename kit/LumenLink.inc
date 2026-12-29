@@ -58,6 +58,18 @@ static NSString *lmLinkUnescape(NSString *text)
     return [[[NSString alloc] initWithData:bytes encoding:NSUTF8StringEncoding] autorelease] ?: text;
 }
 
+// Control characters, in the text or in its bytes. Bytes that are no text are read as such by some programs.
+static BOOL lmLinkControls(NSString *text)
+{
+    if (lmLinkPart(text, @"(%[01][0-9a-f]|%7f)", 1)) return YES;
+    text = lmLinkUnescape(text);
+    for (NSUInteger i = 0; i < [text length]; i++) {
+        unichar c = [text characterAtIndex:i];
+        if (c < 0x20 || (c >= 0x7f && c < 0xa0) || c == 0x2028 || c == 0x2029) return YES;
+    }
+    return NO;
+}
+
 // The path with no . or .. in it, by its words alone.
 static NSString *lmLinkClean(NSString *path)
 {
@@ -181,6 +193,18 @@ static NSArray *LMMailPeople(void) { return [NSArray arrayWithObjects:@"to", @"c
         return [self readWeb:[@"https://" stringByAppendingString:written]];
     if ([scheme isEqual:@"mailto"]) {
         if (!lmLinkPart(written, @"^mailto:([^?]*[^?@\\s]@[^?@\\s]+)", 1)) return [self refuse:@"This link names nobody to write to."];
+        // Nothing that is filled in may break out of its line. Only a message has lines.
+        BOOL controls = lmLinkControls(lmLinkPart(address, @"^mailto:([^?]*)", 1));
+        for (NSString *pair in [(lmLinkPart(address, @"^mailto:[^?]*\\?(.*)$", 1) ?: @"") componentsSeparatedByString:@"&"]) {
+            NSRange equal = [pair rangeOfString:@"="];
+            NSString *name = equal.location == NSNotFound ? pair : [pair substringToIndex:equal.location];
+            NSString *value = equal.location == NSNotFound ? @"" : [pair substringFromIndex:NSMaxRange(equal)];
+            if ([[lmLinkUnescape(name) lowercaseString] isEqual:@"body"])
+                for (NSString *end in [NSArray arrayWithObjects:@"%0D", @"%0A", nil])
+                    value = [value stringByReplacingOccurrencesOfString:end withString:@"" options:NSCaseInsensitiveSearch range:NSMakeRange(0, [value length])];
+            controls = controls || lmLinkControls(name) || lmLinkControls(value);
+        }
+        if (controls) return [self refuse:@"This address has hidden characters in it."];
         for (NSArray *field in [self mailFields]) {
             if (lmLinkHidesSomething([field objectAtIndex:0]) ||
                 ([LMMailPeople() containsObject:[field objectAtIndex:0]] && lmLinkHidesSomething([field objectAtIndex:1])))
@@ -285,12 +309,12 @@ static NSString *lmLinkNormal(NSString *address)
         [path componentsJoinedByString:@"/"], asked];
 }
 
-// Endings of files, and those among them that a site's name can end in too.
+// Endings that files have. What ends in one is a file's name also where it could be a site's, such as setup.py.
 static NSString *const lmLinkFiles =
-    @"^(py|pyi|md|sh|rs|pl|pm|js|mjs|ts|tsx|jsx|json|txt|html?|css|m|mm|h|hpp|c|cc|cpp|inc|go|rb|java|kt|cs|lua|toml|ya?ml|"
-    @"ini|cfg|conf|log|xml|svg|png|jpe?g|gif|webp|pdf|csv|tsv|diff|patch|lock|service|desktop|zip|gz|deb|app|so|in|am|ac|mk)$";
-static NSString *const lmLinkFilesOrSites = @"^(py|md|sh|rs|pl|pm|mm|cc|zip|app|so|in|am|ac|mk)$";
-static NSString *const lmLinkPlainSites = @"^(com|org|net|edu|gov|mil|info|biz)$";   // what no method or field is called
+    @"^(py|pyi|ipynb|md|rst|sh|bat|ps1|rs|pl|pm|js|mjs|ts|tsx|jsx|vue|json|jsonl|txt|rtf|tex|html?|css|scss|m|mm|h|hpp|c|cc|cpp|"
+    @"inc|go|rb|java|kt|cs|lua|php|sql|swift|toml|ya?ml|ini|cfg|conf|log|xml|plist|gorm|svg|png|jpe?g|gif|webp|pdf|docx?|xlsx?|pptx?|"
+    @"od[tsp]|csv|tsv|diff|patch|lock|service|desktop|zip|gz|xz|bz2|zst|tar|7z|deb|rpm|iso|whl|app|so|in|am|ac|mk|mp[34]|webm|mkv|"
+    @"ogg|flac|wav|srt)$";
 
 // The name of a file at the end of a path or an address: its ending, without a line. nil when it has none.
 static NSString *lmLinkEnding(NSString *text)
@@ -299,25 +323,34 @@ static NSString *lmLinkEnding(NSString *text)
     return ending && lmLinkPart(ending, lmLinkFiles, 1) ? ending : nil;
 }
 
-// Whether a word names a place a person would expect to be taken to. `alone`: it is all of the link's words.
-- (BOOL)isClaimedBy:(NSString *)word alone:(BOOL)alone
+// Whether a word looks like a place: an address, a host, a path, or a name with any ending. `alone`: it is all of
+// the link's words. `call`: it stands before brackets, as Thread.run() does.
+- (BOOL)isClaimedBy:(NSString *)word alone:(BOOL)alone call:(BOOL)call
 {
     if (lmLinkPart(word, @"^([a-z][a-z0-9+.-]*://|mailto:|file:|www\\..)", 1)) return YES;
-    if (lmLinkPart(word, @"^([^@/:]+@[^@/:]+\\.[^@/:]+)$", 1)) return YES;                       // jo@example.org
-    if (lmLinkPart(word, @"^((?:~|\\.\\.?)?/[^/]|[^/]+(?:/[^/]+)*/$)", 1)) return YES;             // /srv/x, ~/x, ./x and src/
-    if (lmLinkPart(word, @"^((?:localhost|[0-9]+(?:\\.[0-9]+){3}):[0-9]+(?:/.*)?)$", 1)) return YES;
-    BOOL slash = [word rangeOfString:@"/"].location != NSNotFound;
-    NSString *ending = lmLinkEnding(word);
-    if (slash && (ending || (alone && kind == LMLinkFile))) return YES;                            // src/safe.py
-    NSString *last = lmLinkPart(word, @"^[^/:?#@]+\\.([^/:?#@.]{2,})(?::[0-9]+)?(?:[/?#].*)?$", 1);  // example.org/account
-    if (kind == LMLinkFile) return ending || (last && lmLinkPart(last, lmLinkPlainSites, 1));
-    if (!slash && ending)      // Node.js is no address and names no file of the web. setup.py could be either.
-        return lmLinkPart(ending, lmLinkFilesOrSites, 1) || lmLinkEnding(address);
-    return last && !lmLinkPart(last, @"^([0-9]+)$", 1);
+    if (lmLinkPart(word, @"^([^@/:]+@[^@/:]*[a-z][^@/:]*)$", 1)) return YES;                       // jo@example.org, not react@18
+    if (lmLinkPart(word, @"^((?:~|\\.\\.?)?/[^/]|[a-z]:[/\\\\]|[^/]+(?:/[^/]+)*/$)", 1)) return YES;   // /srv/x, ~/x, ./x, C:\x and src/
+    if (lmLinkPart(word, @"^((?:localhost|[0-9]{1,3}(?:\\.[0-9]{1,3}){3})(?::[0-9]+)?(?:/.*)?)$", 1)) return YES;
+    if (lmLinkPart(word, @"^((?=.*[0-9])[0-9a-f:]*::[0-9a-f:]*(?:\\]:[0-9]+)?(?:/.*)?)$", 1)) return YES;  // ::1
+    if (kind == LMLinkFile) {   // A line of this very file, whatever it is called: Makefile:4
+        LMLink *said = [LMLink linkTo:word from:folder];
+        if ([said line] && [[[said path] lastPathComponent] isEqual:[path lastPathComponent]]) return YES;
+    }
+    // 10 a.m., 2.10.4, v1.2-rc1 and 3.5mm are no names.
+    if (lmLinkPart(word, @"^(e\\.g|i\\.e|a\\.m|p\\.m|u\\.s|u\\.k|u\\.n|e\\.u|ph\\.d)$", 1)) return NO;
+    if (lmLinkEnding(word)) return YES;                                                            // src/safe.py
+    if (lmLinkPart(word, @"^([^a-z0-9]*v?[0-9]+(?:[.,][0-9]+)+[^./]*)$", 1)) return NO;
+    if (call) return lmLinkPart(word, @"\\.(com|org|net|edu|gov|mil|info|biz)$", 1) != nil;
+    if (lmLinkPart(word, @"^(\\.(?!net$)[a-z_][^/]*)$", 1)) return YES;                              // .env
+    if (lmLinkPart(word, @"^[^/:?#@]+\\.([\\p{L}\\p{N}][^/:?#@.]*)(?::[0-9]+(?:[:-][0-9]+)?)?(?:[/?#].*)?$", 1)) return YES;   // report.xyz, example.org/account
+    if (lmLinkPart(word, @"/[^/?#]*[^/?#.]\\.([\\p{L}\\p{N}][^/:?#.]*)(?::[0-9]+(?:[:-][0-9]+)?)?$", 1)) return YES;  // src/data.xyz
+    // src/safe is a path when nothing else is said, and TCP/IP and 24/7 are not.
+    return alone && [word rangeOfString:@"/"].location != NSNotFound && (kind == LMLinkFile || ![word isEqual:[word uppercaseString]]);
 }
 
 // Whether a word names exactly the place this leads to. Shorter names count for these alone:
-//  - a file or a folder by its name, with or without a line: sidebar.py for src/sidebar.py
+//  - a file or a folder by its name: sidebar.py for src/sidebar.py. A line that is said has to be the link's.
+//  - a file of the web by its name, and a project by its owner's and its own: README.md, lumen/desktop
 //  - a site by its host, for its first page over https: example.org for https://example.org/
 //  - this computer without its scheme: localhost:3000 for http://localhost:3000/
 - (BOOL)isNamedBy:(NSString *)word
@@ -327,19 +360,22 @@ static NSString *lmLinkEnding(NSString *text)
         return [who caseInsensitiveCompare:lmLinkPart(word, @"^mailto:(.+)$", 1) ?: word] == NSOrderedSame;
     }
     if (kind == LMLinkFile) {
-        LMLink *said = [LMLink linkTo:word from:folder], *place = [LMLink placeNamed:word from:folder];
-        if (([said path] && [[said path] isEqual:path]) || (place && [[place path] isEqual:path])) return YES;
+        for (LMLink *said in [NSArray arrayWithObjects:[LMLink linkTo:word from:folder], [LMLink placeNamed:word from:folder], nil])
+            if ([[said path] isEqual:path] && (![said line] || [said line] == line)) return YES;
         NSString *name = [word hasSuffix:@"/"] ? [word substringToIndex:[word length] - 1] : word;
         if (![name length] || [name rangeOfString:@"/"].location != NSNotFound) return NO;
-        return [[[LMLink linkTo:name from:@"/"] path] isEqual:[@"/" stringByAppendingString:[path lastPathComponent]]] ||
-            [name isEqual:[path lastPathComponent]];
+        LMLink *said = [LMLink linkTo:name from:@"/"];
+        return [name isEqual:[path lastPathComponent]] || ((![said line] || [said line] == line) &&
+            [[said path] isEqual:[@"/" stringByAppendingString:[path lastPathComponent]]]);
     }
     NSString *here = lmLinkNormal(address);
     if (!lmLinkPart(word, @"^(https?://)", 1)) {
         if (lmLinkPart(word, @"^((?:localhost|127\\.0\\.0\\.1):[0-9]+(?:/.*)?)$", 1) &&
             [here isEqual:lmLinkNormal(lmLinkEscape([@"http://" stringByAppendingString:word]))]) return YES;
-        if ([word rangeOfString:@"/"].location == NSNotFound && lmLinkEnding(word) &&
-            [word isEqual:lmLinkUnescape(lmLinkPart(address, @"/([^/?#]+)(?:[?#].*)?$", 1) ?: @"")]) return YES;
+        NSString *way = lmLinkUnescape(lmLinkPart(address, @"^https?://[^/?#]*(/[^?#]*)", 1) ?: @"");
+        BOOL slash = [word rangeOfString:@"/"].location != NSNotFound;
+        if ((slash ? !lmLinkPart(word, @"^(/|[^/]*\\.)", 1) && !lmLinkPart(word, @"(\\.[^/]*)$", 1) : lmLinkEnding(word) != nil) &&
+            [way hasSuffix:[@"/" stringByAppendingString:word]]) return YES;
         word = [@"https://" stringByAppendingString:word];
     }
     return here && [here isEqual:lmLinkNormal(lmLinkEscape(word))];
@@ -372,7 +408,9 @@ static NSString *lmLinkEnding(NSString *text)
             word = [word substringToIndex:[word length] - 1];
             named = [self isNamedBy:word];
         }
-        if (named || ![word length] || ![self isClaimedBy:word alone:[each isEqual:all]]) continue;
+        BOOL call = lmLinkPart(each, @"^([^()/]+\\([^()/.]*\\)[^()/]*)$", 1) != nil;
+        if (call) word = lmLinkPart(word, @"^([^()]+)", 1) ?: word;
+        if (named || ![word length] || ![self isClaimedBy:word alone:[each isEqual:all] call:call]) continue;
         NSString *there = kind == LMLinkMail ? lmLinkUnescape(lmLinkPart(address, @"^mailto:([^?]*)", 1) ?: @"") :
             kind == LMLinkFile ? [self destination] : host;
         NSString *said = kind == LMLinkWeb ? lmLinkNormal(lmLinkEscape(lmLinkPart(word, @"^(https?://)", 1) ? word

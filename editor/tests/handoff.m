@@ -12,8 +12,11 @@
 
 // In front of the C library's: a disk that takes a second and a half, and a file that is swapped at the last moment.
 static const char *swapped, *secret;
+static BOOL slowly;                 // every read takes a while, wherever it is
+static int looked;                  // times the main thread went to the disk to ask where Assistant's records are
 static int opening(const char *path, int flags, mode_t mode) {
     if (path && strstr(path, "/late/")) usleep(1500000);
+    if (path && slowly && ![NSThread isMainThread] && strstr(path, "/work/")) usleep(300000);
     if (path && swapped && !strcmp(path, swapped)) {
         swapped = NULL;
         assert(!unlink(path) && !symlink(secret, path));
@@ -35,7 +38,19 @@ int open64(const char *path, int flags, ...) {
     return opening(path, flags, mode);
 }
 
+static char *resolving(const char *path, char *resolved) {
+    static char *(*next)(const char *, char *);
+    if (!next) next = dlsym(RTLD_NEXT, "realpath");
+    if (path && strstr(path, "lumenstep") && [NSThread isMainThread]) looked++;
+    return next(path, resolved);
+}
+char *realpath(const char *path, char *resolved) { return resolving(path, resolved); }
+// What a build with optimization calls in its place.
+char *__realpath_chk(const char *path, char *resolved, size_t size) { return resolving(path, resolved); }
+
 @interface LEEditor (Handoff)
+- (void)open:(NSString *)path how:(NSDictionary *)how;
+- (void)checkDisk;
 - (NSDictionary *)lumenMCPPerform:(NSString *)op arguments:(NSDictionary *)args;
 @end
 
@@ -50,6 +65,21 @@ static NSDictionary *ask(LEEditor *app, NSString *path, int line) {
 static LETab *tabFor(LEEditor *app, NSString *path) {
     for (LETab *tab in app->tabs) if ([tab->doc->path isEqual:path]) return tab;
     return nil;
+}
+static BOOL soon(LEEditor *app, NSString *path, NSString *words) {
+    double start = now();
+    LETab *tab = nil;
+    while (now() - start < 5 && !((tab = tabFor(app, path)) && (!words || [tab->doc->buffer rangeOfString:words].location != NSNotFound)))
+        [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:.02]];
+    return tab && (!words || [tab->doc->buffer rangeOfString:words].location != NSNotFound);
+}
+static void later(LEEditor *app, double seconds) {
+    double start = now();
+    while (now() - start < seconds) [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:.02]];
+}
+static void put(NSString *path, NSString *text) {
+    [[NSFileManager defaultManager] removeItemAtPath:path error:NULL];
+    assert([text writeToFile:path atomically:NO encoding:NSUTF8StringEncoding error:NULL]);
 }
 static NSUInteger lineOf(LETab *tab) { return tab ? [tab->doc->buffer lineAt:tab->selection.location] + 1 : 0; }
 
@@ -96,6 +126,48 @@ int main(void) {
         CHECK(![[said objectForKey:@"ok"] boolValue] && [[said objectForKey:@"error"] isEqual:words]);
         CHECK([app->tabs count] == tabs);
     }
+    // A person's own way to such a file is not Assistant's. It opens, follows what another app writes, and also when a
+    // link to it has taken the place of an open document, as anywhere else in Editor.
+    NSString *settings = [dir stringByAppendingPathComponent:@"work/.env"], *notes = [dir stringByAppendingPathComponent:@"work/notes.txt"];
+    put(settings, @"MODE=one\n");
+    put(notes, @"plain\n");
+    CHECK(![[ask(app, settings, 1) objectForKey:@"ok"] boolValue] && !tabFor(app, settings));
+    for (NSString *path in [NSArray arrayWithObjects:notes, settings, nil]) {
+        [app open:path how:[NSDictionary dictionary]];
+        CHECK(soon(app, path, nil));
+    }
+    put(settings, @"MODE=two\n");
+    [app checkDisk];
+    CHECK(soon(app, settings, @"MODE=two"));
+    CHECK([[ask(app, notes, 1) objectForKey:@"ok"] boolValue]);
+    assert(!unlink([notes fileSystemRepresentation]) && !symlink([settings fileSystemRepresentation], [notes fileSystemRepresentation]));
+    [app checkDisk];
+    CHECK(soon(app, notes, @"MODE=two"));
+    // And while Assistant's own request for it is still being looked at.
+    NSString *local = [dir stringByAppendingPathComponent:@"work/.env.local"];
+    put(local, @"MODE=three\n");
+    slowly = YES;
+    NSMutableDictionary *answer = [NSMutableDictionary dictionaryWithObject:@"" forKey:@"asking"];
+    [app open:local how:[NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:YES], @"guarded", answer, @"answer", nil]];
+    [app open:local how:[NSDictionary dictionary]];
+    CHECK(soon(app, local, @"MODE=three"));
+    CHECK([[answer objectForKey:@"error"] hasSuffix:@"so it is not opened from here."] && ![answer objectForKey:@"path"]);
+    // Nothing of this went to the disk from the main thread to ask what is private.
+    if (looked) fprintf(stderr, "The main thread asked the disk %d times\n", looked);
+    CHECK(!looked);
+
+    // The line that was asked for last, while the file is still on its way.
+    NSString *twice = [dir stringByAppendingPathComponent:@"work/twice.py"];
+    put(twice, text);
+    ask(app, twice, 10);
+    ask(app, twice, 80);
+    ask(app, twice, 0);
+    CHECK(!tabFor(app, twice));
+    CHECK(soon(app, twice, nil));
+    later(app, 0.5);
+    CHECK(lineOf(tabFor(app, twice)) == 80);
+    slowly = NO;
+
     // Late: the answer does not wait, the loop goes on turning, and the line is not lost. This comes last, since
     // Editor stops waiting even a moment for a place that has been late.
     double start = now(), worst = 0;

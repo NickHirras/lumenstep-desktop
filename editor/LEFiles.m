@@ -10,7 +10,7 @@ static NSString *const LERichText = @"This document has fonts and styles that Ed
 - (void)open:(NSString *)path encoding:(NSString *)name recordRecent:(BOOL)recordRecent;
 - (void)open:(NSString *)path encoding:(NSString *)name recordRecent:(BOOL)recordRecent line:(NSInteger)line;
 - (void)open:(NSString *)path how:(NSDictionary *)how;
-- (void)showLine:(NSInteger)line of:(LETab *)shown;
+- (void)showLine:(NSDictionary *)how of:(LETab *)shown;
 - (LETab *)tabShowing:(NSString *)path in:(LEEditor **)owner;
 - (void)removeTabs:(NSArray *)targets;
 - (void)checkDisk;
@@ -23,8 +23,8 @@ static NSString *const LERichText = @"This document has fonts and styles that Ed
 
 // Everything that touches the file, on a reader thread. A document may be on
 // a drive that answers late or never, and the window must not wait for it.
-// context: "encoding" when the person chose one, "guarded" for a file that is not to
-// come from where sign-ins and keys are kept, whatever has taken its place since.
+// context: "encoding" when the person chose one, "guarded" for a file that Assistant
+// hands over, which is not to come from where sign-ins and keys are kept.
 static id LEReadDocument(NSString *path, id context, LMDiskAsk *ask) {
     NSString *resolved = nil, *from = nil, *error = nil;
     int held = -1;
@@ -36,7 +36,7 @@ static id LEReadDocument(NSString *path, id context, LMDiskAsk *ask) {
         }
         if (LMPlaceIsPrivate(path) || LMPlaceIsPrivate(resolved)) {
             close(held);
-            [ask fail:EACCES reason:LMPrivateRefusal(path)];
+            [ask fail:EACCES reason:LMPrivateRefusal(path, resolved)];
             return nil;
         }
         from = LMHeldPath(held);
@@ -558,8 +558,12 @@ static BOOL LEHasSessionContent(NSArray *items) {
         }
     return nil;
 }
-- (void)showLine:(NSInteger)line of:(LETab *)shown {
-    if (line < 1 || !shown) return;
+// The line that was asked for last is the one that is shown, in whatever order the disk answers.
+- (void)showLine:(NSDictionary *)how of:(LETab *)shown {
+    NSInteger line = [[how objectForKey:@"line"] integerValue];
+    NSUInteger asked = [[how objectForKey:@"asked"] unsignedIntegerValue];
+    if (line < 1 || !shown || asked < shown->doc->lineAsked) return;
+    shown->doc->lineAsked = asked;
     NSUInteger clamped = MIN((NSUInteger)line, MAX((NSUInteger)1, [shown->doc->buffer lineCount]));
     shown->selection = NSMakeRange([shown->doc->buffer startOfLine:clamped - 1], 0);
     if (tab == shown) [self showSelection];
@@ -590,16 +594,17 @@ static BOOL LEHasSessionContent(NSArray *items) {
 // "answer" is a dictionary for a caller that says itself what went wrong with a file read at once: while it
 // has "asking", an "error" is left there and nobody is shown an alert. "path" is where the file really is.
 - (void)open:(NSString *)path how:(NSDictionary *)how {
+    static NSUInteger serial;
     NSMutableDictionary *answer = [how objectForKey:@"answer"];
-    NSInteger line = [[how objectForKey:@"line"] integerValue];
+    // "place" has the line and the number of the request for it. Only the main thread looks at it.
+    NSMutableDictionary *place = [NSMutableDictionary dictionaryWithObjectsAndKeys:
+        [NSNumber numberWithInteger:[[how objectForKey:@"line"] integerValue]], @"line",
+        [NSNumber numberWithUnsignedInteger:++serial], @"asked", nil];
+    BOOL guarded = [[how objectForKey:@"guarded"] boolValue];
     BOOL recordRecent = [[how objectForKey:@"recent"] boolValue];
     if ([[[path pathExtension] lowercaseString] isEqual:@"rtf"]) {
         if (answer) [answer setObject:LERichText forKey:@"error"];
         else NSRunAlertPanel(@"Editor can’t change this kind of document", @"%@", @"OK", nil, nil, LERichText);
-        return;
-    }
-    if (answer && [[how objectForKey:@"guarded"] boolValue] && LMPlaceIsPrivate(path)) {
-        [answer setObject:LMPrivateRefusal(path) forKey:@"error"];
         return;
     }
     // By the name it was asked for, which needs no disk. A link to an open
@@ -607,11 +612,20 @@ static BOOL LEHasSessionContent(NSArray *items) {
     if ([self showOpen:path requested:path recordRecent:recordRecent]) {
         LEEditor *owner = nil;
         LETab *shown = [self tabShowing:path in:&owner];
-        [owner showLine:line of:shown];
+        [owner showLine:place of:shown];
         return;
     }
-    for (LMLoad *load in [LMLoad loadsIn:window]) if ([[load path] isEqual:path]) return;
-    [LMLoad open:path work:LEReadDocument context:how in:window target:self action:@selector(documentRead:)];
+    for (LMLoad *load in [LMLoad loadsIn:window]) {
+        NSDictionary *asked = [load context];
+        NSMutableDictionary *before = [asked objectForKey:@"place"];
+        // A file that Assistant handed over may be refused. The person's own way to it does not end with that.
+        if (![[load path] isEqual:path] || !before || ([[asked objectForKey:@"guarded"] boolValue] && !guarded)) continue;
+        if ([[place objectForKey:@"line"] integerValue] > 0) [before setDictionary:place];
+        return;
+    }
+    NSMutableDictionary *asked = [[how mutableCopy] autorelease];
+    [asked setObject:place forKey:@"place"];
+    [LMLoad open:path work:LEReadDocument context:asked in:window target:self action:@selector(documentRead:)];
 }
 - (void)documentRead:(LMLoad *)load {
     if ([load isStopped]) return;
@@ -638,7 +652,7 @@ static BOOL LEHasSessionContent(NSArray *items) {
     [answer setObject:path forKey:@"path"];
     LEEditor *owner = nil;
     LETab *shown = [self tabShowing:path in:&owner];
-    [owner showLine:[[asked objectForKey:@"line"] integerValue] of:shown];
+    [owner showLine:[asked objectForKey:@"place"] of:shown];
     // The empty tab the window started with while its document was on the way.
     LETab *blank = placeholder;
     if ([[LMLoad loadsIn:window] count]) return;
@@ -677,8 +691,6 @@ static BOOL LEHasSessionContent(NSArray *items) {
     }
     NSMutableDictionary *asked = [NSMutableDictionary dictionaryWithObject:doc->identity forKey:@"identity"];
     [asked setValue:doc->diskEncoding forKey:@"encoding"];
-    // A link to a key that has taken the document's place is not followed.
-    [asked setObject:[NSNumber numberWithBool:!LMPlaceIsPrivate(doc->path)] forKey:@"guarded"];
     [LMLoad open:doc->path work:LEReadDocument context:asked in:window target:self action:@selector(documentReread:)];
 }
 - (void)documentReread:(LMLoad *)load {

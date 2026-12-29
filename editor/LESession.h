@@ -8,7 +8,7 @@
 @public
     LEBuffer *buffer;
     NSString *path, *draft, *identity, *saveError, *versionKey, *diskEncoding;
-    NSUInteger editRevision, editEnd;
+    NSUInteger editRevision, editEnd, lineAsked; // lineAsked: the request that last chose a line
     BOOL dirty, changed, requiresSave, pendingBinding;
     NSUndoManager *history;
     NSTimer *timer;

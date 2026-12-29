@@ -41,6 +41,11 @@ int main(void)
             in(home, @".local/share/lumenstep/assistant/threads.json"), nil]) private(name, YES);
     for (NSString *name in [NSArray arrayWithObjects:@"/srv/data/notes.txt", @"/srv/data/lumenstep/x", @"/srv/run/x", nil]) private(name, NO);
 
+    assert([LMPrivateRefusal(@"/srv/notes.txt", @"/srv/data/lumenstep/assistant/threads.json") isEqual:@"Assistant keeps this file to itself."]);
+    assert([LMPrivateRefusal(@"/srv/data/lumenstep/assistant/threads.json", nil) isEqual:@"Assistant keeps this file to itself."]);
+    assert([LMPrivateRefusal(@"/srv/notes.txt", in(home, @".ssh/key")) isEqual:
+        @"“notes.txt” is kept with sign-ins and keys, so it is not opened from here."]);
+
     // A link that takes a file's place is seen, and what is held stays what it was.
     NSString *folder = in(NSTemporaryDirectory(), [[NSProcessInfo processInfo] globallyUniqueString]);
     NSFileManager *files = [NSFileManager defaultManager];

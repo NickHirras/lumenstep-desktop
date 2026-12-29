@@ -374,6 +374,127 @@ static void testLate(void) {
     [ctrl->window close];
 }
 
+// A link that goes while the person is asked about it opens nothing and says nothing.
+static NSMutableArray *gone;   // addresses that would have been handed to the browser and the mail app
+static BOOL takesAddress(id self, SEL _cmd) { (void)_cmd; [gone addObject:[self address]]; return YES; }
+static void confirm(AssistantWindowController *ctrl) {
+    LMReview *sheet = [LMReview activeIn:ctrl->window];
+    CHECK(sheet != nil);
+    [[sheet valueForKey:@"confirmButton"] performClick:nil];
+    settle(ctrl, 0.8);
+    CHECK(![LMReview activeIn:ctrl->window]);
+}
+static void testReviewed(void) {
+    gone = [NSMutableArray new];
+    method_setImplementation(class_getInstanceMethod([LMLink class], @selector(openAddress)), (IMP)takesAddress);
+    put(@"other.py", @"x");
+    static const char *const links[][2] = { { "example.org/account", "https://evil.example/" }, { "Write", "mailto:jo@example.org?bcc=eve@evil.example" },
+        { "safe.py", "other.py" } };
+    for (int i = 0; i < 3; i++) {
+        NSString *words = [NSString stringWithUTF8String:links[i][0]], *to = [NSString stringWithUTF8String:links[i][1]];
+        NSString *text = [NSString stringWithFormat:@"Before.\n\n[%@](%@)\n", words, to];
+        AssistantWindowController *ctrl = opened(text);
+        settle(ctrl, 0.3);
+        [gone removeAllObjects]; [sent removeAllObjects];
+        [ctrl->feedDoc->reading follow:linkNamed(ctrl, words)];
+        show(ctrl, @"t-1", @"Before.\n\nIt was taken back.\n");
+        confirm(ctrl);
+        CHECK(![gone count] && !noteSaid(ctrl));
+        for (NSDictionary *op in sent) CHECK(![dictStr(op, @"op") isEqual:@"open_link"]);
+        // Another link to the same place is not the one that was asked about.
+        show(ctrl, @"t-1", [NSString stringWithFormat:@"Take [%@](%@), or [the other](%@).\n", words, to, to]);
+        settle(ctrl, 0.2);
+        [ctrl->feedDoc->reading follow:linkNamed(ctrl, words)];
+        show(ctrl, @"t-1", [NSString stringWithFormat:@"Take [the other](%@).\n", to]);
+        confirm(ctrl);
+        CHECK(![gone count] && !noteSaid(ctrl));
+        for (NSDictionary *op in sent) CHECK(![dictStr(op, @"op") isEqual:@"open_link"]);
+        // One that is still there opens, also when the reply has grown.
+        show(ctrl, @"t-1", text);
+        settle(ctrl, 0.2);
+        [ctrl->feedDoc->reading follow:linkNamed(ctrl, words)];
+        show(ctrl, @"t-1", [text stringByAppendingString:@"\nAnd more.\n"]);
+        confirm(ctrl);
+        BOOL asked = NO;
+        for (NSDictionary *op in sent) if ([dictStr(op, @"op") isEqual:@"open_link"]) asked = YES;
+        CHECK(i < 2 ? [gone count] == 1 : asked);
+        [ctrl->window close];
+    }
+}
+
+// Of two links to the same file, the answer for the one that has gone is not said under the other.
+static NSDictionary *follow(AssistantWindowController *ctrl, NSString *words) {
+    [sent removeAllObjects];
+    [ctrl->feedDoc->reading follow:linkNamed(ctrl, words)];
+    for (NSDictionary *op in sent) if ([dictStr(op, @"op") isEqual:@"open_link"]) return [[op retain] autorelease];
+    return nil;
+}
+static void testTwice(void) {
+    put(@"one.py", @"x");
+    // In a sentence, in a table and as pictures of the same file.
+    static const char *const texts[][3] = {
+        { "See [First](one.py) and [Second](one.py).", "See [Second](one.py).", "See [First](one.py) and [Second](one.py). More." },
+        { "|A|B|\n|-|-|\n|[First](one.py)|x|\n|[Second](one.py)|y|\n", "|A|B|\n|-|-|\n|[Second](one.py)|y|\n",
+          "|A|B|\n|-|-|\n|[First](one.py)|x|\n|[Second](one.py)|y|\n|z|z|\n" },
+        { "![First](one.py)\n\n![Second](one.py)\n", "![Second](one.py)\n", "![First](one.py)\n\n![Second](one.py)\n\nMore.\n" },
+    };
+    for (int i = 0; i < 3; i++) {
+        NSString *both = [NSString stringWithUTF8String:texts[i][0]], *one = [NSString stringWithUTF8String:texts[i][1]], *more = [NSString stringWithUTF8String:texts[i][2]];
+        AssistantWindowController *ctrl = opened(both);
+        settle(ctrl, 0.3);
+        AssistantLinkView *second = linkNamed(ctrl, @"Second");
+        NSDictionary *open = follow(ctrl, @"First");
+        CHECK(open && second);
+        show(ctrl, @"t-1", one);
+        CHECK([ctrl->feedDoc->reading->order count] == 1 && linkNamed(ctrl, @"Second") == second);
+        late(ctrl, open, @"The drive did not answer.");
+        CHECK(![noteSaid(ctrl) isEqual:@"The drive did not answer."]);
+        // The one that stays gets its answer, and keeps the keyboard, with the other gone from above it or a reply that grew.
+        show(ctrl, @"t-1", both);
+        for (int grown = 0; grown < 2; grown++) {
+            open = follow(ctrl, @"Second");
+            show(ctrl, @"t-1", grown ? more : one);
+            CHECK([ctrl->window firstResponder] == linkNamed(ctrl, @"Second"));
+            late(ctrl, open, @"The drive did not answer.");
+            CHECK([noteSaid(ctrl) isEqual:@"The drive did not answer."] && ctrl->feedDoc->reading->noted == linkNamed(ctrl, @"Second"));
+            show(ctrl, @"t-1", both);
+        }
+        // Another conversation with the same words is another place.
+        open = follow(ctrl, @"First");
+        show(ctrl, @"t-2", both);
+        CHECK(![noteSaid(ctrl) hasPrefix:@"The drive"] && linkNamed(ctrl, @"Second") != second);
+        [ctrl->window close];
+    }
+}
+
+// A picture that is refused, gone or no picture any more is not shown again by a layout of the same words.
+static void testProblem(void) {
+    static const char *const kinds[] = { "missing", "private", "own", "hidden", "closed", "file", "other" };
+    NSString *path = draw(@"was.png", 80, 40, 200, 0);
+    pretend = [[NSMutableDictionary alloc] init];
+    AssistantWindowController *ctrl = opened(@"![Was](was.png)\n");
+    for (size_t i = 0; i < sizeof kinds / sizeof *kinds; i++) {
+        [pretend removeObjectForKey:path];
+        settle(ctrl, 1.6);
+        [ctrl rebuildFeedFromThread:[ctrl currentThread]];
+        settle(ctrl, 0.6);
+        CHECK(redOf(pictureNamed(ctrl, @"Was")) == 200);
+        [pretend setObject:[NSDictionary dictionaryWithObject:[NSString stringWithUTF8String:kinds[i]] forKey:@"kind"] forKey:path];
+        settle(ctrl, 1.6);
+        [ctrl rebuildFeedFromThread:[ctrl currentThread]];
+        settle(ctrl, 0.3);
+        for (int n = 0; n < 3; n++) {
+            LumenMarkdownPictureCell *cell = pictureNamed(ctrl, @"Was");
+            BOOL shown = !cell || cell->state != LumenPictureProblem || cell->image || ![cell->problem length];
+            CHECK(!shown);
+            if (shown) fprintf(stderr, "%s: shown again when it is %s\n", part, kinds[i]);
+            [ctrl rebuildFeedFromThread:[ctrl currentThread]];
+            settle(ctrl, 0.05);
+        }
+    }
+    [ctrl->window close];
+}
+
 // A link's commands join those of the message it is in.
 static NSString *titles(NSMenu *menu) {
     NSMutableArray *all = [NSMutableArray array];
@@ -538,7 +659,8 @@ static int check(const char *only) {
     [[NSFileManager defaultManager] createDirectoryAtPath:home withIntermediateDirectories:YES attributes:nil error:NULL];
     static const struct { const char *name; void (*run)(void); } parts[] = {
         { "closing", testClosing }, { "grows", testGrows }, { "broken", testBroken }, { "swap", testSwap }, { "many", testMany }, { "places", testPlaces },
-        { "late", testLate }, { "menu", testMenu }, { "focus", testFocus }, { "moving", testMoving }, { "memory", testMemory }, { "measure", measure },
+        { "late", testLate }, { "reviewed", testReviewed },
+        { "twice", testTwice }, { "problem", testProblem }, { "menu", testMenu }, { "focus", testFocus }, { "moving", testMoving }, { "memory", testMemory }, { "measure", measure },
     };
     for (size_t i = 0; i < sizeof parts / sizeof *parts; i++)
         if (!strcmp(only, parts[i].name)) { part = parts[i].name; parts[i].run(); }

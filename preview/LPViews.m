@@ -3660,7 +3660,7 @@ static id LPReadDocument(NSString *path, id context, LMDiskAsk *ask) {
     BOOL guarded = [[context objectForKey:@"guarded"] boolValue];
     if (guarded && (LMPlaceIsPrivate(path) || LMPlaceIsPrivate(real))) {
         close(held);
-        [ask fail:EACCES reason:LMPrivateRefusal(path)];
+        [ask fail:EACCES reason:LMPrivateRefusal(path, real)];
         return nil;
     }
     NSError *err = nil;

@@ -90,12 +90,21 @@ static CGFloat assistantReadingScale(void) {
 // through it. This is where the keyboard and a screen reader find it.
 @interface AssistantLinkView : NSView {
 @public
-    AssistantReading *reading;   // not retained, its owner
+    AssistantReading *reading;   // not retained, its owner. nil once the link has gone.
     LumenMarkdownSpot *spot;
     LMLink *link;
-    NSString *key;
 }
 - (NSRect)firstRect;   // in the conversation
+@end
+
+// Where the links of one message were in its words. The view of a link stays for as long as the link does. One that has
+// gone, also when another link to the same place is left, has no reader any more.
+@interface AssistantLinkPlaces : NSObject {
+@public
+    NSString *words;
+    NSMutableDictionary *views;   // the place of its first character to an AssistantLinkView
+}
+- (AssistantLinkView *)viewOf:(LumenMarkdownSpot *)spot in:(NSString *)now to:(LMLink *)link head:(NSUInteger)head tail:(NSUInteger)tail;
 @end
 
 // A picture file that this conversation shows, in one place or in several.
@@ -145,15 +154,14 @@ static CGFloat assistantReadingScale(void) {
     NSArray *framed;                 // views of pictures
     NSUInteger readers;
     BOOL scrolling, inSight;         // inSight: the link with the keyboard was on screen before this layout
-    NSMutableDictionary *views;      // key to AssistantLinkView
-    NSArray *order;                  // the same, as they are read
+    NSMutableDictionary *places;     // message to AssistantLinkPlaces
+    NSArray *order;                  // every AssistantLinkView, as they are read
     AssistantLinkView *hovered, *pressed, *noted;
     AssistantLinkNote *note;
     BOOL noteStays, relayout;
     NSInteger opening;               // the request that waits for an app
-    NSString *openingFrom;           // the key of its link
-    LMLink *reviewed;
-    NSString *reviewedFrom;
+    AssistantLinkView *openingFrom;  // its link
+    AssistantLinkView *reviewed;     // the link that the person is asked about
 }
 - (id)initWithFeed:(AssistantFeedView *)view;
 - (void)invalidate;                              // before the feed lets go of this
@@ -176,7 +184,7 @@ static CGFloat assistantReadingScale(void) {
 - (void)layOutAgain;
 - (void)show:(AssistantPicture *)picture in:(LumenMarkdownPictureCell *)cell;
 - (void)readNext;
-- (void)open:(LMLink *)link from:(NSString *)key;
+- (void)open:(AssistantLinkView *)view;
 - (void)opened:(NSDictionary *)reply;
 @end
 
@@ -195,7 +203,7 @@ static NSString *assistantFileName(NSString *path) {
 }
 
 @implementation AssistantLinkView
-- (void)dealloc { [spot release]; [link release]; [key release]; [super dealloc]; }
+- (void)dealloc { [spot release]; [link release]; [super dealloc]; }
 - (BOOL)isFlipped { return YES; }
 - (NSView *)hitTest:(NSPoint)point { (void)point; return nil; }
 - (BOOL)acceptsFirstResponder { return YES; }
@@ -254,6 +262,32 @@ static NSString *assistantFileName(NSString *path) {
 - (BOOL)accessibilityPerformPress { [reading follow:self]; return YES; }
 @end
 
+@implementation AssistantLinkPlaces
+- (id)init { if ((self = [super init])) views = [NSMutableDictionary new]; return self; }
+- (void)dealloc { [words release]; [views release]; [super dealloc]; }
+// The view that this link had, when the words around it stayed: it is in the `head` or the `tail` that both texts share.
+- (AssistantLinkView *)viewOf:(LumenMarkdownSpot *)spot in:(NSString *)now to:(LMLink *)link head:(NSUInteger)head tail:(NSUInteger)tail {
+    NSUInteger at = spot->words.location;
+    if (at + tail >= [now length]) at = at + [words length] - [now length];
+    else if (NSMaxRange(spot->words) > head) return nil;
+    AssistantLinkView *view = [views objectForKey:[NSNumber numberWithUnsignedInteger:at]];
+    return view && view->spot->words.length == spot->words.length && !view->spot->picture == !spot->picture &&
+        [[view->link address] isEqual:[link address]] ? view : nil;
+}
+@end
+// How much two texts share from their beginning, and of the rest from their end.
+static void assistantShared(NSString *a, NSString *b, NSUInteger *head, NSUInteger *tail) {
+    NSUInteger most = MIN([a length], [b length]);
+    *head = most; *tail = 0;
+    if ([a isEqual:b]) return;
+    NSMutableData *one = [NSMutableData dataWithLength:2 * [a length] + 2], *two = [NSMutableData dataWithLength:2 * [b length] + 2];
+    const unichar *x = [one bytes], *y = [two bytes];
+    [a getCharacters:[one mutableBytes] range:NSMakeRange(0, [a length])];
+    [b getCharacters:[two mutableBytes] range:NSMakeRange(0, [b length])];
+    for (*head = 0; *head < most && x[*head] == y[*head];) ++*head;
+    while (*tail < most - *head && x[[a length] - 1 - *tail] == y[[b length] - 1 - *tail]) ++*tail;
+}
+
 @implementation AssistantReading
 - (id)initWithFeed:(AssistantFeedView *)view {
     if (!(self = [super init])) return nil;
@@ -266,7 +300,7 @@ static NSString *assistantFileName(NSString *path) {
     texts = [NSMutableDictionary new];
     pictures = [NSMutableDictionary new];
     used = [NSMutableSet new];
-    views = [NSMutableDictionary new];
+    places = [NSMutableDictionary new];
     note = [[AssistantLinkNote alloc] initWithFrame:NSZeroRect];
     // A whole picture's memory goes back to the system once it has been made smaller. The heap of each
     // reading thread would keep it, many times what is shown.
@@ -277,10 +311,12 @@ static NSString *assistantFileName(NSString *path) {
     feed = nil;
     if (assistantReader == self) assistantReader = nil;
     [NSObject cancelPreviousPerformRequestsWithTarget:self];
-    for (AssistantLinkView *view in [views allValues]) view->reading = nil;
+    for (AssistantLinkView *view in order) view->reading = nil;
     hovered = pressed = noted = nil;
     // Views belong to this thread. The last to let go of the reader may be another one.
-    [views removeAllObjects];
+    [places removeAllObjects];
+    [openingFrom release]; openingFrom = nil;
+    [reviewed release]; reviewed = nil;
     [order release]; order = nil;
     [framed release]; framed = nil;
     [note release]; note = nil;
@@ -292,8 +328,8 @@ static NSString *assistantFileName(NSString *path) {
 }
 - (void)dealloc {
     [folder release]; [threadID release]; [facts release]; [wanted release]; [asked release]; [lookups release]; [slow release];
-    [texts release]; [texture release]; [pictures release]; [used release]; [framed release]; [views release]; [order release];
-    [note release]; [openingFrom release]; [reviewed release]; [reviewedFrom release];
+    [texts release]; [texture release]; [pictures release]; [used release]; [framed release]; [places release]; [order release];
+    [note release]; [openingFrom release]; [reviewed release];
     [super dealloc];
 }
 - (AssistantLinkView *)focused {
@@ -510,9 +546,13 @@ static NSString *assistantFileName(NSString *path) {
     [used addObject:path];
     if ([kind isEqual:@"missing"]) problem = [NSString stringWithFormat:@"There is no picture at %@.", [link destination]];
     else if ([kind isEqual:@"private"]) problem = [NSString stringWithFormat:@"%@ is kept with sign-ins and keys, so it is not shown.", [link destination]];
+    else if ([kind isEqual:@"own"]) problem = @"Assistant keeps this file to itself.";
+    else if ([kind isEqual:@"hidden"]) problem = @"The name of this file has hidden characters in it, so it is not shown.";
     else if ([kind isEqual:@"closed"]) problem = [NSString stringWithFormat:@"You don’t have permission to open %@.", name];
     else if (kind && ![kind isEqual:@"picture"]) problem = [NSString stringWithFormat:@"%@ is not a PNG, JPEG, GIF or WebP picture.", name];
     if (problem) {
+        // What was shown before is not shown again until the broker finds a picture there.
+        [pictures removeObjectForKey:path];
         cell->state = LumenPictureProblem;
         cell->problem = [problem copy];
         return YES;
@@ -765,47 +805,51 @@ static void assistantReadPicture(int fd, NSString *mark, BOOL make, NSMutableDic
 
 - (void)placeLinks {
     NSMutableDictionary *now = [NSMutableDictionary dictionary];
+    NSMutableSet *there = [NSMutableSet set];
     NSMutableArray *inOrder = [NSMutableArray array], *withPictures = [NSMutableArray array];
     NSUInteger n = 0;
     for (AssistantFeedCard *card in feed->cards) {
         if (!card->selectableBody || !card->bodyLayout || card->isApproval || card->isQuestion || card->isOnboarding) continue;
         n++;
-        NSMutableDictionary *seen = [NSMutableDictionary dictionary];
-        for (LumenMarkdownSpot *spot in LumenMarkdownSpots(card->bodyLayout, card->bodyRect.origin)) {
-            NSString *address = spot->link->address ?: @"";
-            NSNumber *times = [NSNumber numberWithInt:[[seen objectForKey:address] intValue] + 1];
-            [seen setObject:times forKey:address];
-            NSString *key = [NSString stringWithFormat:@"%lu %@ %@", (unsigned long)n, times, address];
-            AssistantLinkView *view = [views objectForKey:key];
+        NSArray *spots = LumenMarkdownSpots(card->bodyLayout, card->bodyRect.origin);
+        if (![spots count]) continue;
+        NSString *message = [NSString stringWithFormat:@"%@ %@ %lu", threadID, card->messageID, [card->messageID length] ? 0 : (unsigned long)n];
+        AssistantLinkPlaces *before = [places objectForKey:message], *here = [[AssistantLinkPlaces new] autorelease];
+        here->words = [LumenMarkdownWords(card->bodyStorage) copy];
+        [now setObject:here forKey:message];
+        NSUInteger head = 0, tail = 0;
+        if (before) assistantShared(before->words, here->words, &head, &tail);
+        for (LumenMarkdownSpot *spot in spots) {
+            if (!spot->link->place) spot->link->place = [[LMLink linkTo:spot->link->address ?: @"" from:folder] retain];
+            AssistantLinkView *view = [before viewOf:spot in:here->words to:spot->link->place head:head tail:tail];
             if (!view) {
                 view = [[[AssistantLinkView alloc] initWithFrame:NSZeroRect] autorelease];
                 view->reading = self;
-                view->key = [key copy];
             }
+            [here->views setObject:view forKey:[NSNumber numberWithUnsignedInteger:spot->words.location]];
             [view->spot release]; view->spot = [spot retain];
-            if (!spot->link->place) spot->link->place = [[LMLink linkTo:address from:folder] retain];
             [view->link release]; view->link = [spot->link->place retain];
             if ([view->link kind] == LMLinkFile) [self factAt:[view->link path]];
             NSRect whole = NSZeroRect;
             for (NSValue *rect in spot->rects) whole = NSIsEmptyRect(whole) ? [rect rectValue] : NSUnionRect(whole, [rect rectValue]);
             [view setFrame:NSIntegralRect(NSInsetRect(whole, -2 * LMSpace1, -2 * LMSpace1))];
             if ([view superview] != feed) [feed addSubview:view];
-            [now setObject:view forKey:key];
+            [there addObject:view];
             [inOrder addObject:view];
             if (spot->picture) [withPictures addObject:view];
         }
     }
     AssistantLinkView *focused = [self focused];
-    for (NSString *key in views) {
-        AssistantLinkView *old = [views objectForKey:key];
-        if ([now objectForKey:key]) continue;
+    for (AssistantLinkView *old in order) {
+        if ([there containsObject:old]) continue;
+        old->reading = nil;
         if (old == focused) [[self owner] returnToComposer];
         if (old == hovered) hovered = nil;
         if (old == pressed) pressed = nil;
         if (old == noted) [self hideNote];
         [old removeFromSuperview];
     }
-    [views setDictionary:now];
+    [places setDictionary:now];
     [order release]; order = [inOrder copy];
     [framed release]; framed = [withPictures copy];
     [self placeNote];
@@ -879,6 +923,8 @@ static void assistantReadPicture(int fd, NSString *mark, BOOL make, NSMutableDic
     if (picture && picture->state == LumenPictureProblem) return picture->problem;
     if ([kind isEqual:@"missing"]) return [NSString stringWithFormat:@"“%@” is no longer here.\n%@", assistantFileName([link path]), [link destination]];
     if ([kind isEqual:@"private"]) return [NSString stringWithFormat:@"“%@” is kept with sign-ins and keys, so it is not opened from here.", assistantFileName([link path])];
+    if ([kind isEqual:@"own"]) return @"Assistant keeps this file to itself.";
+    if ([kind isEqual:@"hidden"]) return @"The name of this file has hidden characters in it, so it is not opened from here.";
     NSString *mislead = [link warningForText:view->spot->link->text];
     if (mislead) return [NSString stringWithFormat:@"%@\n%@", mislead, [link destination]];
     if (warning) *warning = NO;
@@ -910,57 +956,54 @@ static void assistantReadPicture(int fd, NSString *mark, BOOL make, NSMutableDic
     LMCopyPlainText([view->link address], feed, [view firstRect]);
 }
 - (void)follow:(AssistantLinkView *)view {
+    LMLink *link = view->link;
+    if (!feed || !view->reading || !link || [LMReview activeIn:[feed window]]) return;
     [[view retain] autorelease];
     [[feed window] makeFirstResponder:view];
-    LMLink *link = view->link;
-    if (!feed || !link) return;
     NSString *mislead = [link warningForText:view->spot->link->text];
     if ([link kind] == LMLinkRefused) {
         [self say:[self destinationOf:view warning:NULL] warning:YES at:view stays:YES];
-    } else if (mislead && !reviewed) {
-        reviewed = [link retain];
-        [reviewedFrom release]; reviewedFrom = [view->key copy];
+    } else if (mislead) {
+        [reviewed release]; reviewed = [view retain];
         [self hideNote];
         LMReview *sheet = [LMReview presentIn:[feed window] header:[[self owner] headerInset] title:@"Open this link?"
             explanation:mislead confirm:@"Open" target:self action:@selector(linkReviewed:)];
         [sheet setConstructive:YES];
         [sheet setDocument:[link kind] == LMLinkMail ? [link destination] : [link address]];
         [sheet setTextScale:assistantReadingScale() touch:NO rightToLeft:NO];
-    } else [self open:link from:view->key];
+    } else [self open:view];
 }
+// The reply may have changed under the question. A link that has gone is not opened, and nothing is said about it.
 - (void)linkReviewed:(LMReview *)sheet {
-    LMLink *link = [reviewed autorelease];
+    AssistantLinkView *view = [reviewed autorelease];
     reviewed = nil;
-    if (feed && [sheet confirmed]) [self open:link from:reviewedFrom];
+    if (feed && view && view->reading && [sheet confirmed]) [self open:view];
 }
-// The link it was, wherever it is by now. nil when it has gone, or leads somewhere else.
-- (AssistantLinkView *)view:(NSString *)key to:(LMLink *)link {
-    AssistantLinkView *view = key ? [views objectForKey:key] : nil;
-    return link && ![[view->link address] isEqual:[link address]] ? nil : view;
-}
-- (void)open:(LMLink *)link from:(NSString *)key {
+- (void)open:(AssistantLinkView *)view {
+    LMLink *link = view->link;
     if ([link kind] != LMLinkFile) {
-        AssistantLinkView *view = [self view:key to:link];
-        if (![link openAddress] && view) [self say:@"Nothing on this computer took this address. Copy Link keeps it." warning:YES at:view stays:YES];
+        if (![link openAddress]) [self say:@"Nothing on this computer took this address. Copy Link keeps it." warning:YES at:view stays:YES];
         return;
     }
     static NSInteger serial;
     opening = ++serial;
-    [openingFrom release]; openingFrom = [key copy];
+    [view retain];
+    [openingFrom release]; openingFrom = view;
     [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:@"open_link", @"op", threadID, @"thread_id",
         [link path], @"path", [NSNumber numberWithInteger:[link line]], @"line", [NSNumber numberWithInteger:opening], @"request", nil]];
     [self performSelector:@selector(stillOpening:) withObject:[NSNumber numberWithInteger:opening] afterDelay:LMTimeActivityDelay / 1000.0];
 }
 // Said beside the link that was followed. When the person has gone on to another link, that one's words stay.
 - (void)stillOpening:(NSNumber *)request {
-    AssistantLinkView *view = [self view:openingFrom to:nil], *focus = [self focused];
-    if (!feed || [request integerValue] != opening || !view || (focus && focus != view) || (noted && noted != view)) return;
+    AssistantLinkView *view = openingFrom, *focus = [self focused];
+    if (!feed || [request integerValue] != opening || !view || !view->reading || (focus && focus != view) || (noted && noted != view)) return;
     [self say:[NSString stringWithFormat:@"Opening “%@”…", assistantFileName([view->link path] ?: @"")] warning:NO at:view stays:YES];
 }
 - (void)opened:(NSDictionary *)reply {
     opening = 0;
-    AssistantLinkView *view = [self view:openingFrom to:nil];
-    if (!feed || !view) return;
+    AssistantLinkView *view = [openingFrom autorelease];
+    openingFrom = nil;
+    if (!feed || !view || !view->reading) return;
     if (dictBool(reply, @"ok")) {
         if (noted != view || !noteStays) return;
         if (view == [self focused]) [self showDestinationOf:view];

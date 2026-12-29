@@ -1136,7 +1136,7 @@ static id filesFindForAssistant(NSString *path, id context, LMDiskAsk *ask)
     }
     close(held);
     if (!LMPlaceIsPrivate(path) && !LMPlaceIsPrivate(real)) return real;
-    [ask fail:EACCES reason:LMPrivateRefusal(path)];
+    [ask fail:EACCES reason:LMPrivateRefusal(path, real)];
     return nil;
 }
 

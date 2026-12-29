@@ -80,9 +80,42 @@ class LinkTests(CheckpointCase):
             link.symlink_to(place / 'kept.json')
             for path in (place, place / 'kept.json', link):
                 with self.subTest(path=path):
-                    self.assertEqual(self.look(path), {'kind': 'private'})
-                    with self.assertRaises(ValueError):
+                    self.assertEqual(self.look(path), {'kind': 'own'})
+                    with self.assertRaisesRegex(ValueError, '^Assistant keeps this file to itself.$'):
                         self.broker.open_link(self.tid, str(path))
+        self.assertEqual(self.opened, [])
+
+    def test_a_name_with_control_characters_opens_nowhere(self):
+        # Files takes its first targets from one text with a line for each.
+        for name, content in (('a\n/etc/passwd', None), ('b\r.txt', 'x\n'), ('c\x1b.png', PNG), ('d\x7f.bin', b'\0'), ('e\t.pdf', b'%PDF-1.7\n')):
+            path = self.project / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.mkdir() if content is None else path.write_bytes(content if isinstance(content, bytes) else content.encode())
+            link = self.project / 'plain'
+            link.unlink(missing_ok=True)
+            link.symlink_to(path)
+            for place in (link, path):
+                with self.subTest(name=name, place=place.name):
+                    self.assertEqual(self.look(place), {'kind': 'hidden'})
+                    with self.assertRaisesRegex(ValueError, 'hidden characters'):
+                        self.broker.open_link(self.tid, str(place))
+        self.assertEqual(self.opened, [])
+
+    def test_reads_the_file_that_was_looked_at(self):
+        path, other = self.write('a.txt', 'words\n'), self.write('b.txt', PNG)
+        real_open = os.open
+
+        def swapped(place, *args, **kwargs):
+            if place == str(path):
+                os.replace(other, path)
+            return real_open(place, *args, **kwargs)
+
+        fact = self.look(path)
+        with patch.object(assistant_links.os, 'open', swapped):
+            self.assertEqual(self.look(path), {'kind': 'missing'})
+            other.write_bytes(PNG)
+            with patch.object(assistant_links, 'look', lambda *args: fact), self.assertRaisesRegex(ValueError, 'no longer here'):
+                self.broker.open_link(self.tid, str(path))
         self.assertEqual(self.opened, [])
 
     def test_shows_and_never_runs(self):

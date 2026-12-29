@@ -99,7 +99,7 @@ Files uses GIO and the session's GVfs FUSE mount. The shell publishes network fo
 
 ## Places that Assistant names
 
-A folder or file that Assistant asks Files to show is looked up again first. When it is one where sign-ins and keys are kept, or a link to one has taken its place, Files says so and shows nothing. `files/handoff-test.m` checks this in `./lumen files-test`. Your own way to such a folder stays open.
+A folder or file that Assistant asks Files to show is looked up again first. When it is one where sign-ins and keys are kept, or a link to one, Files says so and shows nothing. `files/handoff-test.m` checks this in `./lumen files-test`. Your own way to such a folder stays open.
 
 ## Folders that answer late
 

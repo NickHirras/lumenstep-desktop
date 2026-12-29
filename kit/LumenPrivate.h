@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Where an account keeps its sign-ins and keys. What an agent names is never opened from there, and the
-// app that opens a file for one checks it itself: between the moment someone else looked and the moment
-// the app reads, a link can take the place of the file.
+// app that opens a file for one checks it itself, as the files stand when it comes to them.
+// This is only for what Assistant hands over. A file that a person opens is the person's to open.
 //
 //     // On a reader thread, for a file that Assistant handed over:
 //     NSString *real = nil;
 //     int held = LMHoldPlace(path, &real);          // the place itself, whatever happens to its name now
 //     if (held < 0) fail with errno
-//     if (LMPlaceIsPrivate(path) || LMPlaceIsPrivate(real)) refuse with LMPrivateRefusal(path)
+//     if (LMPlaceIsPrivate(path) || LMPlaceIsPrivate(real)) refuse with LMPrivateRefusal(path, real)
 //     read LMHeldPath(held), show it as `real`, then close(held)
 //
 // The rule is the one of desktop/protected_paths.py, desktop/recall.py and desktop/assistant_checkpoints.py.
@@ -59,6 +59,7 @@ static inline BOOL lmPrivateListed(const char *const *list, NSString *name)
 static inline BOOL lmPrivateUnder(NSString *path, NSString *place)
 {
     char real[PATH_MAX];
+    if (![path length]) return NO;
     NSString *whole = [path stringByAppendingString:@"/"];
     if ([whole hasPrefix:[place stringByAppendingString:@"/"]]) return YES;
     if (!realpath([place fileSystemRepresentation], real)) return NO;
@@ -77,7 +78,8 @@ static inline BOOL lmPrivateRecord(NSString *path)
     return NO;
 }
 
-// By its name alone. Ask for the name it was given and for the one it resolves to.
+// By its name alone. Ask for the name it was given and for the one it resolves to. This follows the folders of the
+// account to where they are, so it touches the disk: never call it on the main thread.
 static inline BOOL LMPlaceIsPrivate(NSString *path)
 {
     if (![path length]) return NO;
@@ -102,8 +104,9 @@ static inline BOOL LMPlaceIsPrivate(NSString *path)
     return lmPrivateListed(LMPrivateNames, name) || lmPrivateListed(LMPrivateStems, [name stringByDeletingPathExtension]);
 }
 
-static inline NSString *LMPrivateRefusal(NSString *path)
+static inline NSString *LMPrivateRefusal(NSString *path, NSString *real)
 {
+    if (lmPrivateRecord(path) || lmPrivateRecord(real)) return @"Assistant keeps this file to itself.";
     return [NSString stringWithFormat:@"“%@” is kept with sign-ins and keys, so it is not opened from here.", [path lastPathComponent]];
 }
 

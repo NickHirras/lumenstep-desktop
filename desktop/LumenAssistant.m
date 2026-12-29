@@ -913,6 +913,7 @@ static NSAttributedString *assistantReplyText(NSString *raw);
     CGFloat bodyBottomCodePad;
     CGFloat headerReserve; // width of the Branch and Copy buttons beside the title
     CGFloat captionHeight; // the provenance line below the title
+    NSString *messageID;
     NSString *title;
     NSString *body;
     NSString *errorText;
@@ -931,6 +932,7 @@ static NSAttributedString *assistantReplyText(NSString *raw);
 @end
 @implementation AssistantFeedCard
 - (void)dealloc {
+    [messageID release];
     [title release];
     [body release];
     [errorText release];
@@ -4411,6 +4413,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
                 CGFloat maxBubbleW = floor(laneW * 0.80);
                 AssistantFeedCard *card = [[AssistantFeedCard new] autorelease];
                 card->isUser = YES;
+                card->messageID = [dictStr(m, @"id") copy];
                 card->selectableBody = ([txt length] > 0);
                 card->body = [txt copy];
                 NSSize bodySz = [card layoutBody:txt width:(maxBubbleW - 28.0) markdown:YES caption:NO];
@@ -4454,6 +4457,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
                         ? [NSString stringWithFormat:@"%@ · %@", mModelLbl, mEffLbl]
                         : mModelLbl) copy];
                 }
+                card->messageID = [dictStr(m, @"id") copy];
                 card->body = [txt copy];
                 card->selectableBody = ([txt length] > 0);
                 card->errorText = [errTxt copy];

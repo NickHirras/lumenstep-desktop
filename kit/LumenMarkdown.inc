@@ -106,6 +106,7 @@ typedef enum { LumenPictureWaiting, LumenPictureShown, LumenPictureProblem } Lum
     LumenMarkdownLink *link;
     LumenMarkdownPictureCell *picture;   // nil for a link
     NSArray *rects;                      // NSValue
+    NSRange words;                       // of it, in what LumenMarkdownWords gives
 }
 - (LumenMarkdownSpot *)movedBy:(NSPoint)by;
 @end
@@ -117,6 +118,7 @@ typedef enum { LumenPictureWaiting, LumenPictureShown, LumenPictureProblem } Lum
     LumenMarkdownSpot *spot = [[LumenMarkdownSpot new] autorelease];
     spot->link = [link retain];
     spot->picture = [picture retain];
+    spot->words = words;
     NSMutableArray *moved = [NSMutableArray array];
     for (NSValue *rect in rects) [moved addObject:[NSValue valueWithRect:NSOffsetRect([rect rectValue], by.x, by.y)]];
     spot->rects = [moved copy];
@@ -125,6 +127,8 @@ typedef enum { LumenPictureWaiting, LumenPictureShown, LumenPictureProblem } Lum
 @end
 
 static NSArray *LumenMarkdownSpots(NSLayoutManager *manager, NSPoint origin);
+// All words of a text in one line, with those in its tables and the names of its pictures. Each link has one place in it.
+static NSString *LumenMarkdownWords(NSAttributedString *text);
 
 static void LumenMarkdownDrawUnder(NSLayoutManager *manager, NSPoint origin, NSRange characters);
 static void LumenMarkdownDrawOver(NSLayoutManager *manager, NSPoint origin, NSRange characters, BOOL links);
@@ -284,12 +288,15 @@ static const CGFloat MDPicturePad = 12;
     NSMutableData *tops;    // CGFloat: where each row starts, and the end of the last
     NSMutableDictionary *flows;   // number of a row to its NSArray of LumenMarkdownFlow, for those in use
     NSArray *spots;         // see LumenMarkdownSpots, from the table's corner
+    NSString *spoken;       // see LumenMarkdownWords
     CGFloat layoutWidth, scale;
     BOOL links;             // can be followed, so they are underlined
     BOOL records;
 }
 - (NSSize)layoutForWidth:(CGFloat)width;
 - (NSArray *)flowsOfRow:(NSUInteger)row;
+- (NSArray *)spots;
+- (NSString *)words;
 - (NSPoint)cornerOfRow:(NSUInteger)row column:(NSUInteger)column;   // of the words in it, from the table's corner
 - (CGFloat)recordLine:(LumenMarkdownFlow *)value column:(NSUInteger)column;
 @end
@@ -314,6 +321,7 @@ static const CGFloat MDCellX = 10, MDCellY = 6, MDRecordGap = 4;
     [tops release];
     [flows release];
     [spots release];
+    [spoken release];
     [super dealloc];
 }
 
@@ -501,6 +509,7 @@ static CGFloat markdownLongestWord(NSAttributedString *text, NSMutableDictionary
 {
     if (spots) return spots;
     NSMutableArray *found = [NSMutableArray array];
+    NSMutableString *said = [NSMutableString string];
     for (NSUInteger r = 0; r < [rows count]; r++) {
         NSAutoreleasePool *pool = [NSAutoreleasePool new];
         NSArray *row = [rows objectAtIndex:r];
@@ -512,13 +521,20 @@ static CGFloat markdownLongestWord(NSAttributedString *text, NSMutableDictionary
                 NSDictionary *attributes = [text attributesAtIndex:i effectiveRange:&run];
                 any = [attributes objectForKey:LumenMDLink] || [attributes objectForKey:NSAttachmentAttributeName];
             }
-            if (any) [found addObjectsFromArray:LumenMarkdownSpots(((LumenMarkdownFlow *)[[self flowsOfRow:r] objectAtIndex:c])->manager,
-                [self cornerOfRow:r column:c])];
+            if (any) for (LumenMarkdownSpot *spot in LumenMarkdownSpots(((LumenMarkdownFlow *)[[self flowsOfRow:r] objectAtIndex:c])->manager,
+                    [self cornerOfRow:r column:c])) {
+                spot->words.location += [said length];
+                [found addObject:spot];
+            }
+            [said appendString:any ? LumenMarkdownWords(text) : [text string]];
+            [said appendString:@"\t"];
         }
         [pool drain];
     }
+    [spoken release]; spoken = [said copy];
     return spots = [found copy];
 }
+- (NSString *)words { [self spots]; return spoken; }
 
 // The height of a value in a record, or of its column's name when that is taller.
 - (CGFloat)recordLine:(LumenMarkdownFlow *)value column:(NSUInteger)column
@@ -660,19 +676,38 @@ static NSRect markdownAttachmentRect(NSLayoutManager *manager, NSUInteger charac
     return NSMakeRect(NSMinX(fragment) + at.x, NSMinY(fragment) + at.y - size.height, size.width, size.height);
 }
 
+static NSString *LumenMarkdownWords(NSAttributedString *text)
+{
+    NSMutableString *words = [NSMutableString string];
+    NSRange all = NSMakeRange(0, [text length]), run;
+    for (NSUInteger i = 0; i < all.length; i = NSMaxRange(run)) {
+        id cell = [[text attribute:NSAttachmentAttributeName atIndex:i longestEffectiveRange:&run inRange:all] attachmentCell];
+        if ([cell isKindOfClass:[LumenMarkdownTableCell class]]) [words appendString:[(LumenMarkdownTableCell *)cell words]];
+        else if ([cell isKindOfClass:[LumenMarkdownPictureCell class]]) [words appendString:[(LumenMarkdownPictureCell *)cell name] ?: @""];
+        else { [words appendString:[[text string] substringWithRange:run]]; continue; }
+        [words appendString:@"\ufffc"];
+    }
+    return words;
+}
+
 // Every link and picture of a text, in the order they are read.
 static NSArray *LumenMarkdownSpots(NSLayoutManager *manager, NSPoint origin)
 {
     NSTextStorage *storage = [manager textStorage];
     NSMutableArray *spots = [NSMutableArray array];
     NSRange all = NSMakeRange(0, [storage length]), run;
+    NSUInteger more = 0;   // what tables and names of pictures have added so far
     for (NSUInteger i = 0; i < all.length; i = NSMaxRange(run)) {
         id cell = [[storage attribute:NSAttachmentAttributeName atIndex:i longestEffectiveRange:&run inRange:all] attachmentCell];
         if ([cell isKindOfClass:[LumenMarkdownTableCell class]]) {
             LumenMarkdownTableCell *table = cell;
             NSRect place = markdownAttachmentRect(manager, i, [table cellSize]);
-            for (LumenMarkdownSpot *inside in [table spots])
-                [spots addObject:[inside movedBy:NSMakePoint(origin.x + NSMinX(place), origin.y + NSMinY(place))]];
+            for (LumenMarkdownSpot *inside in [table spots]) {
+                LumenMarkdownSpot *spot = [inside movedBy:NSMakePoint(origin.x + NSMinX(place), origin.y + NSMinY(place))];
+                spot->words.location += i + more;
+                [spots addObject:spot];
+            }
+            more += [[table words] length] + 1 - run.length;
             continue;
         }
         if ([cell isKindOfClass:[LumenMarkdownPictureCell class]]) {
@@ -683,6 +718,8 @@ static NSArray *LumenMarkdownSpots(NSLayoutManager *manager, NSPoint origin)
             spot->picture = [picture retain];
             place.size = picture->box.height ? picture->box : picture->whole;
             spot->rects = [[NSArray alloc] initWithObjects:[NSValue valueWithRect:NSOffsetRect(place, origin.x, origin.y)], nil];
+            spot->words = NSMakeRange(i + more, [[picture name] length] + 1);
+            more += spot->words.length - run.length;
             [spots addObject:spot];
             continue;
         }
@@ -697,6 +734,7 @@ static NSArray *LumenMarkdownSpots(NSLayoutManager *manager, NSPoint origin)
             LumenMarkdownSpot *spot = [[LumenMarkdownSpot new] autorelease];
             spot->link = [link retain];
             spot->rects = [rects copy];
+            spot->words = NSMakeRange(part.location + more, part.length);
             [spots addObject:spot];
         }
     }

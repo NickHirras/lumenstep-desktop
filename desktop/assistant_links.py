@@ -6,11 +6,12 @@ path is, so the window can turn a path into a link or draw a picture. `open_link
 
 A reply is text from a model, so:
 - A path counts only when it is there. Where sign-ins and keys are kept, it is `private` even when it
-  is not, by its own name and by where links in it lead, and nothing about it is told or opened.
+  is not, by its own name and by where links in it lead, and nothing about it is told or opened. What
+  Assistant keeps for itself is `own`, and a name with control characters in it is `hidden`.
 - A file is only ever shown: text in Editor, a picture or a PDF in Preview, a folder in Files, and
   anything else selected in its folder. Nothing is run, and no app is given a file it would take in.
-- The app finds the file again and applies the same rule (kit/LumenPrivate.h), since a link may take its
-  place after the look here.
+- The app applies the same rule once more to the file it finds (kit/LumenPrivate.h). Both look at the files
+  as they stand. A program that changes them meanwhile runs as the person and can read them without a link.
 - A drive may take its time. What was asked before the screen was locked or shared comes to nothing.
 - The window asks on a thread of its own here, since a drive or an app may never answer.
 """
@@ -23,6 +24,7 @@ import threading
 
 import lumen_mcp
 from assistant_checkpoints import is_shielded
+from protected_paths import is_assistant_record
 
 MAX_LOOKS = 200
 MAX_PATH = 4096
@@ -34,22 +36,31 @@ def picture_kind(head: bytes) -> bool:
         head[:4] == b'RIFF' and head[8:12] == b'WEBP')
 
 
-def _head(path: str, size: int) -> bytes:
+def _head(path: str, size: int, mark: str) -> bytes:
+    """The start of the file that was looked at, and of no other that is there by now."""
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     try:
-        return os.read(fd, size) if stat.S_ISREG(os.fstat(fd).st_mode) else b''
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or not mark.startswith(f'{info.st_dev}-{info.st_ino}-'):
+            raise FileNotFoundError(path)
+        return os.read(fd, size)
     finally:
         os.close(fd)
 
 
 def look(path: str, home: Path) -> dict:
-    """What a path is: file, folder, picture, missing, closed (no permission), private or other."""
+    """What a path is: file, folder, picture, missing, closed (no permission), private, own, hidden or other."""
     if not isinstance(path, str) or not path.startswith('/') or '\0' in path or len(path) > MAX_PATH:
         return {'kind': 'missing'}
     try:
         real = os.path.realpath(path)
-        if is_shielded(Path(os.path.normpath(path)), home) or is_shielded(Path(real), home):
+        places = Path(os.path.normpath(path)), Path(real)
+        if any(is_assistant_record(place, home) for place in places):
+            return {'kind': 'own'}
+        if any(is_shielded(place, home) for place in places):
             return {'kind': 'private'}
+        if any(c < ' ' or c == '\x7f' for c in path + real):   # an app may read a line break as the end of a name
+            return {'kind': 'hidden'}
         info = os.stat(real, follow_symlinks=False)
         # Which file it is and which state of it, as AssistantReading.inc makes it of the file it reads.
         mark = f'{info.st_dev}-{info.st_ino}-{info.st_mtime_ns}-{info.st_ctime_ns}-{info.st_size}'
@@ -58,7 +69,7 @@ def look(path: str, home: Path) -> dict:
             return {'kind': 'folder', **fact}
         if not stat.S_ISREG(info.st_mode):
             return {'kind': 'other'}
-        return {'kind': 'picture' if picture_kind(_head(real, 16)) else 'file', **fact}
+        return {'kind': 'picture' if picture_kind(_head(real, 16, mark)) else 'file', **fact}
     except PermissionError:
         return {'kind': 'closed'}
     except (OSError, ValueError):
@@ -70,6 +81,8 @@ def refusal(kind: str, name: str) -> str:
         'missing': f'“{name}” is no longer here. It may have been moved, renamed or deleted.',
         'closed': f'You don’t have permission to open “{name}”.',
         'private': f'“{name}” is kept with sign-ins and keys, so it is not opened from here.',
+        'own': 'Assistant keeps this file to itself.',
+        'hidden': 'The name of this file has hidden characters in it, so it is not opened from here.',
     }.get(kind, f'“{name}” is not a file or folder that can be shown.')
 
 
@@ -108,11 +121,14 @@ class LinkActions:
     def open_link(self, thread_id: str, path: str, line: int = 0, era: int | None = None) -> dict:
         era = self._links_ready(thread_id, era)
         fact = look(path, self.checkpoints.home)
-        kind = fact['kind']
+        kind, name = fact['kind'], os.path.basename(str(path).rstrip('/')) or '/'
         if kind not in ('file', 'folder', 'picture'):
-            raise ValueError(refusal(kind, os.path.basename(str(path).rstrip('/')) or '/'))
+            raise ValueError(refusal(kind, name))
         real = fact['path']
-        head = b'' if kind == 'folder' else _head(real, 8192)
+        try:
+            head = b'' if kind == 'folder' else _head(real, 8192, fact['mark'])
+        except OSError as problem:
+            raise ValueError(refusal('closed' if isinstance(problem, PermissionError) else 'missing', name)) from None
         if kind == 'folder':
             app, bus, ask, args = 'Files', 'org.lumenstep.files', ('open_folder', {'path': real}), [real]
         elif kind == 'picture' or head.startswith(b'%PDF-'):

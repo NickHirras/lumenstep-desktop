@@ -68,6 +68,10 @@ class PrivatePlaces(unittest.TestCase):
         import assistant_links
         said = re.search(r'stringWithFormat:@"(“%@” is kept[^"]*)"', HEADER).group(1)
         self.assertEqual(said.replace('%@', 'x'), assistant_links.refusal('private', 'x'))
+        window = (ROOT / 'desktop/AssistantReading.inc').read_text()
+        for words in (HEADER, window):
+            self.assertIn(f'@"{assistant_links.refusal("own", "x")}"', words)
+        self.assertIn(f'@"{assistant_links.refusal("hidden", "x")}"', window)
 
 
 if __name__ == '__main__':
