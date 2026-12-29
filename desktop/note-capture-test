@@ -1,0 +1,156 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Exercise labwc, Actions and the native area picker up to Notes' private stdin.
+set -euo pipefail
+if [[ $# == 0 ]]; then
+    cd "$(dirname "$0")/.."
+    mkdir -p build/note-capture
+    notes=(-v "$PWD/desktop/note-capture-test:/usr/bin/lumen-notes:ro")
+    if [[ ${LUMEN_CAPTURE_NATIVE:-} == 1 ]]; then
+        [[ -x build/notes/LumenNotes.app/LumenNotes ]] || { echo "Run ./lumen notes-test first." >&2; exit 1; }
+        notes=(-v "$PWD/notes/start:/usr/bin/lumen-notes:ro" -v "$PWD/build/notes/LumenNotes.app:/opt/LumenNotes.app:ro")
+    fi
+    podman run --rm --init --network=none --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+        -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime -e WLR_RENDERER=pixman -e WLR_BACKENDS=headless \
+        -e WLR_HEADLESS_OUTPUTS=1 -e LUMEN_SESSION_TEST=1 -e LUMEN_FAMILY_TEST=1 -e LUMEN_SESSION=1 \
+        -e LUMEN_NATIVE=1 -e LUMEN_NOTE_CAPTURE_TEST=1 -e LUMEN_REDUCED_MOTION -e NO_AT_BRIDGE=0 \
+        --security-opt mask=/usr/bin/Xwayland \
+        -v "$PWD/desktop:/desktop:ro" -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" \
+        -v "$PWD/build/note-capture:/shots" \
+        -v "$PWD/desktop/note-capture:/usr/lib/lumenstep/note-capture:ro" \
+        -v "$PWD/desktop/capture_cli.py:/usr/lib/lumenstep/desktop/capture_cli.py:ro" \
+        "${notes[@]}" -e LUMEN_CAPTURE_NATIVE --tmpfs /out:mode=1777 \
+        "${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}" bash -ec '
+        mkdir -m700 "$XDG_RUNTIME_DIR"
+        python3 /desktop/decorations.py
+        cp -r /desktop/config "$XDG_RUNTIME_DIR/input-config"
+        mkdir -p "$HOME"/GNUstep/Library
+        cp /seed/FieldNotes.rtf /desktop/FieldNotes.md /tmp
+        LD_LIBRARY_PATH=/opt/lumen timeout 75 dbus-run-session -- /opt/lumen/labwc-native \
+            -C "$XDG_RUNTIME_DIR/input-config" -S "bash /desktop/session" 2>/out/labwc.log || {
+                tail -70 /out/labwc.log; exit 1; }
+        test -s /out/passed || { tail -70 /out/labwc.log; exit 1; }
+        cat /out/passed'
+    exit
+fi
+[[ $LUMEN_NOTE_CAPTURE_TEST == 1 && $WLR_BACKENDS == headless && $XDG_RUNTIME_DIR == /tmp/runtime ]]
+if [[ $1 == --json ]]; then
+    # The stand-in keeps sample requests on the private seat only.
+    cat >>/tmp/requests
+    echo >>/tmp/requests
+    echo '{"ok":true}'
+    exit
+fi
+[[ $1 == session ]]
+shortcut() { wtype -M logo -M shift -k "$1" -m shift -m logo; }
+picker() {
+    shortcut s
+    soon grep -q '^picking ' "$XDG_RUNTIME_DIR/lumen-capture-state"
+    sleep .35
+}
+received() { [[ $(wc -l </tmp/requests) == "$1" ]]; }
+if [[ ${LUMEN_CAPTURE_NATIVE:-} == 1 ]]; then
+    received() {
+        [[ -S "$XDG_RUNTIME_DIR/lumen-notes.sock" ]] &&
+            printf '{"action":"list"}' | lumen-notes --json | python3 -c 'import json,sys
+rows=json.load(sys.stdin)["notes"]
+sys.exit(sum("Inbox" in row["collections"] for row in rows) != int(sys.argv[1]))' "$1"
+    }
+fi
+touch /tmp/requests
+printf 'Spare clipboard' | wl-copy
+shortcut n
+soon received 1
+shortcut v
+soon received 2
+picker
+wtype -k Escape
+soon grep -q '^idle ' "$XDG_RUNTIME_DIR/lumen-capture-state"
+picker
+touch "$XDG_RUNTIME_DIR/locked"
+soon grep -q '^idle ' "$XDG_RUNTIME_DIR/lumen-capture-state"
+if /usr/lib/lumenstep/note-capture clipboard; then exit 1; fi
+rm "$XDG_RUNTIME_DIR/locked"
+if LUMEN_MCP_SESSION_TOKEN=test /usr/lib/lumenstep/note-capture quick; then exit 1; fi
+picker
+wtype -k Right -s 100 -k Return
+soon received 3
+picker
+point 300 220
+echo down >&3
+sleep .1
+point 620 440
+grim /shots/area.png
+echo up >&3
+soon received 4
+echo Editor >/out/launch
+expect_active LumenEditor
+sleep .5
+wtype -M ctrl -k n -m ctrl -s 300 -- 'Sample from Editor'
+wtype -M ctrl -k a -m ctrl -s 200 -M logo -k slash -m logo
+expect_active LumenActions
+sleep .4
+wtype -- 'note'
+sleep .4
+grim /shots/actions.png
+PYTHONPATH=/desktop LUMEN_ACTIONS_TEST=1 python3 -B - <<'PY'
+from test_actions import ActionsSessionTests
+names = ActionsSessionTests().find_atspi_names()
+for title, key in [('Quick Note', 'N'), ('Screen Area to Notes…', 'S'), ('Save Clipboard to Notes', 'V')]:
+    assert any(title in name and 'Super+Shift+' + key in name for name in names), (title, names)
+assert any('Save Selection to Notes' in name and 'On this device' in name for name in names), names
+PY
+wtype -M ctrl -k a -m ctrl
+wtype -- 'Save Selection to Notes'
+sleep .4
+wtype -k Return
+soon received 5
+if [[ ${LUMEN_CAPTURE_NATIVE:-} == 1 ]]; then
+    [[ $(wl-paste -n) == 'Spare clipboard' ]]
+    python3 -B - <<'VERIFY'
+import json, subprocess
+
+def notes(action, **kw):
+    raw = json.dumps(dict(action=action, **kw)).encode()
+    return json.loads(subprocess.check_output(['lumen-notes', '--json'], input=raw))
+
+assert not notes('list', agent=True)['notes']
+rows = [row for row in notes('list')['notes'] if 'Inbox' in row['collections']]
+assert [row['title'] for row in rows] == ['Sample from Editor', 'Screen area', 'Screen area', 'Spare clipboard', 'Quick Note'], rows
+for row, size in zip(rows[1:3], [(320, 220), (800, 500)]):
+    picture, = notes('read', id=row['id'])['note']['objects']
+    assert picture['type'] == 'image' and (picture['w'], picture['h']) == size, picture
+VERIFY
+    echo 'Native cold Quick Note, clipboard, selection, screen area and agent exclusion passed' >/out/passed
+    exit 0
+fi
+expect_active LumenEditor
+wtype -M logo -k slash -m logo
+expect_active LumenActions
+wtype -s 350 -- 'Switch to Dark Mode'
+wtype -s 300 -k Return
+soon grep -q '^dark ' "$XDG_RUNTIME_DIR/lumen-appearance"
+expect_active LumenEditor
+wtype -M logo -k slash -m logo
+expect_active LumenActions
+wtype -s 350 -- 'Quick Note'
+sleep .4
+grim /shots/quick-dark.png
+wtype -k Return
+soon received 6
+[[ $(wl-paste -n) == 'Spare clipboard' ]]
+if compgen -G "$HOME/Pictures/*.png" >/dev/null; then exit 1; fi
+python3 -B - <<'PY'
+import base64, io, json
+from PIL import Image
+rows = [json.loads(line) for line in open('/tmp/requests')]
+assert [r['kind'] for r in rows] == ['quick', 'clipboard', 'image', 'image', 'text', 'quick']
+assert all(r['action'] == 'capture' and r['source'] and 'agent' not in r for r in rows)
+assert set(rows[1]) == {'kind', 'action', 'source'}
+for row, expected in zip(rows[2:4], [(800, 500), (320, 220)]):
+    with Image.open(io.BytesIO(base64.b64decode(row['png'], validate=True))) as area:
+        assert area.size == expected, area.size
+        area.verify()
+assert rows[4]['text'] == 'Sample from Editor' and 'Editor' in rows[4]['source'], rows[4]
+PY
+echo 'Notes shortcuts, cancel, keyboard and drag, exact selection and source, clipboard preserved' >/out/passed

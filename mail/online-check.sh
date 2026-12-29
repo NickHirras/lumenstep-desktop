@@ -62,7 +62,8 @@ launch() {
 quit_app() {
     [[ -n $app_pid ]] || return 0
     kill "$app_pid" 2>/dev/null || true
-    if ! timeout 8 tail --pid="$app_pid" -s .1 -f /dev/null; then
+    # Ubuntu's tail cannot watch /dev/null in a rootless container.
+    if ! timeout 8 tail --pid="$app_pid" -s .1 -f "$LOG" >/dev/null; then
         echo 'Mail did not exit cleanly' >&2
         kill -KILL "$app_pid" 2>/dev/null || true
         exit 1
@@ -614,6 +615,22 @@ PY
     quit_app
 }
 
+notes_session() {
+    # Open only the designated account folder, even with the same id
+    # elsewhere. The second message is outside the initial page of 50.
+    launch -SelectMessage 'online-id:mail:studio@example.invalid/inbox|t1'
+    expect 'Mail selected: t1'
+    expect 'Mail body: loaded'
+    quit_app
+    launch -SelectMessage 'online-id:mail:alex@example.invalid/inbox|m129'
+    expect 'Mail body: loaded'
+    quit_app
+    launch -SelectMessage 'online-id:mail:studio@example.invalid/inbox|m0'
+    expect 'Mail view: Inbox'
+    sleep .4
+    if grep -Eq 'Mail selected: m0|Mail body: loaded attachments=2' "$LOG"; then exit 1; fi
+}
+
 launcher_session() {
     # The installed personal launcher starts online LumenMail; LUMEN_MAIL_LEGACY opens local mailboxes in LumenMail.
     : >"$LOG"
@@ -884,6 +901,7 @@ cancel_online_session() {
 
 declare -A checks=(
     [launcher]="Launcher"
+    [notes]="Exact message links from Notes"
     [first]="First look"
     [compose]="Compose"
     [recovery]="Recovery"
@@ -903,7 +921,7 @@ declare -A checks=(
     [activities]="A refusal after the wait"
     [cancel_online]="Compact RTL compose, 200% text and revoking a queued send"
 )
-order=(launcher first compose recovery quitting layout people states dark link progressive outbox damaged_pictures unreached attachment_close outgoing_files waiting_choices activities cancel_online)
+order=(launcher notes first compose recovery quitting layout people states dark link progressive outbox damaged_pictures unreached attachment_close outgoing_files waiting_choices activities cancel_online)
 if (( $# )); then order=("$@"); fi
 for name in "${order[@]}"; do
     [[ -n ${checks[$name]:-} ]] || { echo "No session '$name'. There are: ${!checks[*]}" >&2; exit 2; }

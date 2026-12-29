@@ -24,11 +24,30 @@ def _check_access():
 
 def _input():
     if sys.stdin.isatty():
-        raise ValueError('Pipe text or canvas objects into this command.')
+        raise ValueError('Pipe text, canvas objects or a diagram into this command.')
     text = sys.stdin.read(1024 * 1024 + 1)
     if len(text) > 1024 * 1024:
         raise ValueError('Use at most 1 MiB of text.')
     return text
+
+
+def _json_input():
+    try:
+        return json.loads(_input())
+    except (json.JSONDecodeError, RecursionError) as exc:
+        raise ValueError('Check the JSON sent to Notes.') from exc
+
+
+def _steps(labels):
+    if not 2 <= len(labels) <= 24:
+        raise ValueError('Give the diagram a title and 2 to 24 steps.')
+    nodes, edges = [], []
+    for i, label in enumerate(labels, 1):
+        kind = 'start' if i == 1 else 'end' if i == len(labels) else 'process'
+        nodes.append(dict(key=str(i), kind=kind, label=label))
+        if i > 1:
+            edges.append({'from': str(i - 1), 'to': str(i)})
+    return dict(nodes=nodes, edges=edges)
 
 
 def handle(args, *, interactive=False):
@@ -45,10 +64,21 @@ def handle(args, *, interactive=False):
             tool = 'notes_create_draft'
             fields = dict(title=title, text=_input() if text == '--stdin' else text)
         case ['propose', key, revision, '--stdin'] if not interactive:
-            tool, fields = 'notes_propose_edits', dict(id=key, revision=revision, objects=json.loads(_input()))
+            tool, fields = 'notes_propose_edits', dict(id=key, revision=revision, objects=_json_input())
+        case ['canvas', title, '--stdin'] if not interactive:
+            tool, fields = 'notes_create_canvas', dict(title=title, objects=_json_input())
+        case ['diagram', title, *target, '--stdin'] if not interactive and len(target) in (0, 2):
+            graph = _json_input()
+            if not isinstance(graph, dict) or graph.keys() != {'nodes', 'edges'}:
+                raise ValueError('Pipe a JSON object with nodes and edges into this command.')
+            tool, fields = 'notes_create_diagram', dict(title=title, **graph)
+            if target:
+                fields.update(id=target[0], revision=target[1])
+        case ['diagram', title, *labels] if '--stdin' not in labels:
+            tool, fields = 'notes_create_diagram', dict(title=title, **_steps(labels))
         case _:
             raise ValueError('Use /notes, /notes search TEXT, /notes collection NAME, /notes show ID, '
-                             '/notes open ID or /notes draft "Title" "Text".')
+                             '/notes open ID, /notes draft "Title" "Text" or /notes diagram "Title" "Start" "End".')
     _check_access()
     data = notes_mcp.dispatch(tool, fields, agent=False)
     _check_access()
@@ -90,7 +120,7 @@ class Notes:
 
     def _start(self, args):
         self.job = self.worker.submit(handle, args, interactive=True)
-        self.notice = 'Opening Notes…' if args[:1] in (['open'], ['draft']) else 'Reading Notes…'
+        self.notice = 'Opening Notes…' if args[:1] in (['open'], ['draft'], ['diagram']) else 'Reading Notes…'
         self.next_tick = time.monotonic() + .05
 
     def refresh(self):

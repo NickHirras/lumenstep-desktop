@@ -14,6 +14,7 @@ typedef enum {
 NSString *LRCaptureSourceKey(LRCaptureSource source);
 LRCaptureSource LRCaptureSourceFromString(NSString *raw);
 NSString *LRCaptureSourceDisplayLabel(LRCaptureSource source);
+NSString *LRDefaultRecordingTitle(LRCaptureSource source, NSTimeInterval time);
 
 NSString *LRFormatTimestamp(double seconds);
 double LRParseTimestampString(NSString *timestamp);
@@ -113,6 +114,7 @@ BOOL LRMicPrivacyLeaseExists(void);
 - (NSIndexSet *)matchingSegmentIndicesForQuery:(NSString *)query;
 - (NSUInteger)segmentIndexAtSeconds:(double)seconds;
 - (NSString *)plainTranscriptText;
+- (NSString *)plainTranscriptTextWithLimit:(NSUInteger)limit; // nil if it won't fit
 - (NSString *)mcpBoundedTranscriptWithMaxBytes:(NSUInteger)maxBytes truncated:(BOOL *)outTruncated;
 - (NSString *)markdownDocument;
 @end

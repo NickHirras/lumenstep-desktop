@@ -295,6 +295,20 @@ int main(void) {
            [[first objectAtIndex:4] doubleValue] == -15);
     [window display];
     drawing(v,sink);
+    NSMutableDictionary *node = [NSMutableDictionary dictionaryWithObjectsAndKeys:
+        @"decision",@"id",@"diamond",@"type",@"Amount valid?",@"text",nil];
+    NSRect box = NSMakeRect(30,20,220,120);
+    LNSetFrame(node,box);
+    [v showObjects:[NSArray arrayWithObject:node] paper:@"plain"];
+    assert([v lumenAccessibilityActivateAtIndex:0]);
+    [[[v subviews] lastObject] setString:@"Amount positive?"];
+    [v finishEditing];
+    assert([[v lumenAccessibilityLabelAtIndex:0] isEqual:@"Amount positive?"]);
+    assert(NSEqualRects(box,LNFrame([sink->items firstObject])));
+    assert([v lumenAccessibilityActivateAtIndex:0]);
+    [[[v subviews] lastObject] setString:@""]; [v finishEditing];
+    assert([sink->items count]==1 && ![[sink->items firstObject] objectForKey:@"text"]);
+    assert(NSEqualRects(box,LNFrame([sink->items firstObject])));
     if (getenv("LUMEN_NOTES_PROFILE")) profile(v);
     [v setDelegate:nil]; [sink release]; [v release]; [window close];
     puts("Notes ink, palm suppression, lasso, connectors, text, checks, copy, pinch and cancellation passed");

@@ -143,6 +143,64 @@ static void drawText(cairo_t *cr, NSString *text, double width) {
     }
 }
 
+// Keep labels as text in vector exports. Measure with the export font even
+// when the command runs without a display, and break long identifiers only
+// between composed characters. A manually resized node can be very small.
+static void drawLabel(cairo_t *cr, NSDictionary *object) {
+    NSString *text = [object objectForKey:@"text"];
+    if (![text length]) return;
+    NSRect r = LNDiagramLabelRect(object);
+    if (LNConnector(object)) {
+        color(cr,LMPaletteLightCanvas,1);
+        cairo_rectangle(cr,NSMinX(r),NSMinY(r),NSWidth(r),NSHeight(r));
+        cairo_fill(cr);
+        r = NSInsetRect(r,LMSpace1,0);
+    }
+    color(cr,LMPaletteLightInk,1);
+    cairo_select_font_face(cr,"Google Sans Flex",CAIRO_FONT_SLANT_NORMAL,CAIRO_FONT_WEIGHT_NORMAL);
+    cairo_set_font_size(cr,LMTypeBodySize);
+    NSCharacterSet *space = [NSCharacterSet whitespaceCharacterSet];
+    NSMutableArray *lines = [NSMutableArray array];
+    double widest = 1;
+    for (NSString *line in [text componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]]) {
+        for (NSUInteger start=0; start<[line length];) {
+            double width = 0;
+            NSUInteger end = start, word = start;
+            cairo_text_extents_t bounds;
+            while (end<[line length]) {
+                NSRange range = [line rangeOfComposedCharacterSequenceAtIndex:end];
+                cairo_text_extents(cr,[[line substringWithRange:range] UTF8String],&bounds);
+                if ([space characterIsMember:[line characterAtIndex:end]]) word = NSMaxRange(range);
+                if (end>start && width+bounds.x_advance>NSWidth(r)) {
+                    if (word>start) end = word;
+                    break;
+                }
+                end = NSMaxRange(range);
+                width += bounds.x_advance;
+            }
+            NSString *part = [[line substringWithRange:NSMakeRange(start,end-start)] stringByTrimmingCharactersInSet:space];
+            start = end;
+            if (![part length]) continue;
+            [lines addObject:part];
+            cairo_text_extents(cr,[part UTF8String],&bounds);
+            widest = MAX(widest,bounds.width);
+        }
+    }
+    if (![lines count]) return;
+    double height = [lines count]*LMTypeBodyHeight;
+    double scale = MIN(1,MIN(NSWidth(r)/widest,NSHeight(r)/height));
+    cairo_translate(cr,NSMidX(r),NSMidY(r));
+    cairo_scale(cr,scale,scale);
+    double y = (LMTypeBodyHeight-height)/2;
+    for (NSString *part in lines) {
+        cairo_text_extents_t bounds;
+        cairo_text_extents(cr,[part UTF8String],&bounds);
+        cairo_move_to(cr,-bounds.x_bearing-bounds.width/2,y-bounds.y_bearing-bounds.height/2);
+        cairo_show_text(cr,[part UTF8String]);
+        y += LMTypeBodyHeight;
+    }
+}
+
 static BOOL drawObject(cairo_t *cr, NSDictionary *object, NSUInteger *pixels, NSUInteger *grainBudget) {
     NSString *kind = [object objectForKey:@"type"];
     NSString *hex = [object objectForKey:@"color"];
@@ -157,6 +215,7 @@ static BOOL drawObject(cairo_t *cr, NSDictionary *object, NSUInteger *pixels, NS
     if (LNConnector(object) || LNShape(object)) {
         LMInkAppendPath(cr, LNDiagramPath(object));
         cairo_stroke(cr);
+        drawLabel(cr,object);
         return YES;
     }
     cairo_translate(cr, LNValue(object,@"x"), LNValue(object,@"y"));
@@ -351,6 +410,9 @@ static BOOL validSnapshot(NSDictionary *note) {
             !validString(text, letters) || LNValue(o,@"width") > 1024) return NO;
         id route = [o objectForKey:@"route"];
         if (route && (![kind isEqual:@"arrow"] || ![route isEqual:@"elbow"])) return NO;
+        id track = [o objectForKey:@"track"];
+        if (track && (![kind isEqual:@"arrow"] || !coordinate(track) || ![track doubleValue] ||
+                      !strcmp([track objCType],@encode(BOOL)))) return NO;
         if (text && [text rangeOfString:nul].location != NSNotFound) return NO;
         letters -= [text length];
         if ([kind isEqual:@"image"]) {
@@ -411,7 +473,7 @@ static NSData *editable(NSDictionary *note, NSError **error) {
         if (key) [included addObject:key];
     }
     NSArray *fields = [NSArray arrayWithObjects:@"id", @"type", @"x", @"y", @"w", @"h", @"text",
-        @"checked", @"width", @"marker", @"color", @"route", nil];
+        @"checked", @"width", @"marker", @"color", @"route", @"track", nil];
     NSArray *ends = [NSArray arrayWithObjects:@"from", @"to", nil];
     NSMutableArray *objects = [NSMutableArray array];
     for (NSDictionary *o in [note objectForKey:@"objects"]) {

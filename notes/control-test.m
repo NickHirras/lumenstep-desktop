@@ -138,7 +138,7 @@ int main(int argc, char **argv) {
 
     int stalled = connectClient(), oversized = connectClient(), deep = connectClient();
     CHECK(write(stalled, "\0", 1) == 1);
-    uint32_t size = htonl(2 * 1024 * 1024 + 1);
+    uint32_t size = htonl(LNRequestLimit + 1);
     CHECK(write(oversized, &size, sizeof(size)) == sizeof(size));
     const char json[] = "{\"a\":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}";
     size = htonl(strlen(json));

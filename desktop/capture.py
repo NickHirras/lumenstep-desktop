@@ -29,7 +29,7 @@ import uuid
 
 import media
 from demo_mode import DemoMode
-from capture_cli import CaptureServer
+from capture_cli import CaptureServer, target as capture_target
 from notifications import CAPTURE
 
 try:
@@ -2163,6 +2163,31 @@ def build_grim_command(
         cmd.extend(['-o', output_name])
     cmd.append(str(output_path))
     return cmd
+
+
+def note_area_png(region, outputs, locked):
+    """Read only the confirmed area, in memory. A changed target needs a fresh pick."""
+    changed = 'The display changed. Select the screen area again.'
+    if locked() or not region or outputs != discover_outputs():
+        raise ValueError(changed)
+    try:
+        _, region = capture_target(dict(command='screenshot', region=list(region)), outputs)
+    except ValueError:
+        raise ValueError(changed)
+    scale = max(out['scale'] for out in outputs)
+    too_large = 'This image is too large for Notes. Select a smaller area.'
+    width, height = (math.ceil(value * scale) for value in region[2:])
+    if max(width, height) > 16384 or width * height > 24_000_000:
+        raise ValueError(too_large)
+    cmd = build_grim_command('-', mode='selection', pointer=False, region=region)
+    if locked():
+        raise ValueError(changed)
+    png = subprocess.check_output(cmd, stderr=subprocess.DEVNULL, timeout=10)
+    if len(png) > 16 * 1024 * 1024:
+        raise ValueError(too_large)
+    if not png.startswith(b'\x89PNG\r\n\x1a\n') or locked() or outputs != discover_outputs():
+        raise ValueError(changed)
+    return png
 
 
 def build_screencopy_command(
@@ -4681,6 +4706,74 @@ class Capture:
         self.overlay = layers.controls.start_pick(
             mode, windows, outputs, done, allow_scroll=allow_scroll, scroll=scroll
         )
+
+    def can_pick_note_area(self):
+        return self.state == 'idle' and not (self.channel or self._opening or self.preparing or self.overlay)
+
+    def note(self, kind):
+        """Shortcuts and Actions share the native picker, cancellation and lock handling."""
+        from opening import Opening
+        import notes_mcp
+
+        if self.stopped or self.locked():
+            return
+        if not notes_mcp.installed():
+            self.desktop.settings.error('Install Notes to use this command.')
+            return
+        opening = Opening(self.desktop, self.lock_path())
+        if kind in ('quick', 'clipboard'):
+            opening.note_capture(kind, 'Clipboard' if kind == 'clipboard' else 'Quick Note')
+            return
+        if kind != 'area':
+            return
+        if not self.can_pick_note_area():
+            self.desktop.settings.error('Finish the current screen capture before selecting an area for Notes.')
+            return
+
+        def captured(future):
+            if self.stopped or self.preparing is not future:
+                return
+            self.preparing = None
+            self._set_state('idle')
+            if self.locked():
+                return
+            error = future.exception()
+            if error:
+                self.desktop.settings.error(str(error) if isinstance(error, ValueError) else
+                                            'Could not capture the screen. Select the area again.')
+            else:
+                opening.note_capture('image', 'Screen area', png=future.result())
+
+        def displays_ready(future):
+            if self.stopped or self.preparing is not future:
+                return
+            self.preparing = None
+            outputs = future.result()
+            if self.locked() or not outputs:
+                self._set_state('idle')
+                if not self.locked():
+                    self.desktop.settings.error('Could not find the display. Try selecting an area again.')
+                return
+
+            def picked(region):
+                self.overlay = None
+                if self.stopped:
+                    return
+                if region is None or self.locked():
+                    self._set_state('idle')
+                    return
+
+                def read_area():
+                    self.preparing = self.pool.submit(note_area_png, region, outputs, self.locked)
+                    self.preparing.add_done_callback(lambda f: GLib.idle_add(captured, f))
+
+                self._after_unmap(180, read_area)
+
+            self._set_state('picking')
+            self._open_picker('selection', [], outputs, picked)
+
+        self._set_state('pending')
+        self.preparing = self.with_outputs(displays_ready)
 
     def pick_color(self, outputs):
         # Keep the input grab while reading. Even with grim's cursor flag off,

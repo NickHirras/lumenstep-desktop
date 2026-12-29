@@ -18,15 +18,22 @@ podman run --rm --init --network none --userns=keep-id:uid=1000,gid=1000 --user 
             gcc $(gnustep-config --objc-flags) -std=gnu11 -Werror -O2 -o "/tmp/$name" \
                 "notes/$name-test.m" "$@" $(gnustep-config --gui-libs) $(pkg-config --cflags --libs cairo)
         }
-        compile library notes/LN{Library,Store}.m -lsqlite3
-        compile control notes/LNControl.m
+        model=(notes/LN{Library,Diagram}.m)
+        compile library "${model[@]}" notes/LNStore.m -lsqlite3
+        compile control "${model[@]}" notes/LN{Control,Capture}.m
+        compile diagram "${model[@]}"
+        compile recognition "${model[@]}" notes/LNRecognition.m
+        compile capture "${model[@]}" notes/LNCapture.m
         compile export notes/LNExport.m
-        compile canvas notes/LN{Canvas,Export}.m
+        compile canvas "${model[@]}" notes/LN{Canvas,Export}.m
         for unit in arrange gestures stencils; do
             compile "$unit"
             "/tmp/$unit"
         done
         /tmp/library
+        /tmp/diagram
+        /tmp/capture
+        xvfb-run -a /tmp/recognition -GSTheme /work/build/Lumen.theme -GSSuppressAppIcon YES
         /tmp/control
         /tmp/export
         xvfb-run -a /tmp/canvas -GSTheme /work/build/Lumen.theme -GSSuppressAppIcon YES

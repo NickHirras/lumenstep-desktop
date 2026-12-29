@@ -17,6 +17,18 @@ Part of the [LumenStep HIG](README.md). This is the design standard for the shel
 
 For GTK, Qt, browser and XWayland clients use only commands exported for the focused window. Show desktop commands alone if there is no reliable export. Never infer a selection from PRIMARY, the clipboard, accessibility APIs, screen pixels or a window title. When the shell is absent, native Help → Actions… still searches the local menu.
 
+## Capture in Notes
+
+Search **note** in Actions to see the available commands. Each desktop shortcut works with Notes closed or open. Keep **Super+N** for Notifications and **Super+V** for Clipboard History.
+
+| Desktop command | Shortcut | Result |
+| --- | --- | --- |
+| Quick Note | Super+Shift+N | Focus a new blank note in the Inbox |
+| Screen Area to Notes… | Super+Shift+S | Open the [area picker](capture.md#choose-what-to-capture). Drag or use arrows, Shift+arrows and Enter. Open only the selected area in the Inbox for annotation |
+| Save Clipboard to Notes | Super+Shift+V | Ask Notes to read the current clipboard once and save supported content to the Inbox, even with Clipboard History off |
+
+Keep captures local and private. Label a selection with its source app when available. Label a screen area or clipboard item by how it was captured. Never add surrounding document text or a window title. Leave both clipboards, capture preferences and Pictures unchanged. Escape, a secondary click or locking cancels the area picker. If the display changes, discard the capture. Never substitute the full screen. Report failures without including the content or retrying a save automatically.
+
 ## Local Recall
 
 In a personal session, a query of three or more non-space characters also searches the user's own content on this device. Show up to three results in a **Recall** group below Desktop and above **Ask Assistant…**. Recall uses no network, model or AI tokens.
@@ -49,6 +61,7 @@ An app can register an action for a type and count of selected objects. Use the 
 | Street address | Show on Map…, New Contact… | Open the chosen map provider or prefill a contact |
 | Email address | Compose Message…, Find Contact | Open an unsent draft or show matching contacts |
 | Selected text, including read-only documents | Add to Notes… | When Notes is installed and the selection fits, open the exact excerpt as a private draft. Use its first line as a suggested title. Save only on **Accept**. Leave the source, both clipboards and agent permissions unchanged |
+| Selected text, including read-only documents | Save Selection to Notes | Save the exact excerpt directly to the private Inbox with its source. Use the single-use selection channel and recheck the revision. Offer separately from the draft command and allow disabling it independently |
 | Foreign-language text | Translate…, Look Up | Show the result beside the source. Leave the original intact |
 | Several photos | Resize…, Convert…, Create PDF… | Show the count, order, destination and output preview. Preserve originals |
 | Selected terminal error | Search Documentation…, Explain Error… | Preview the selected excerpt. Never include surrounding scrollback or execute a proposed command |
@@ -56,7 +69,7 @@ An app can register an action for a type and count of selected objects. Use the 
 | One to three words | Look Up “word” | Show the part of speech and a one-line meaning in the row. Open that entry in Dictionary. Without an offline entry the row reads **Look Up in Dictionary** |
 | Editable cursor | Draft at Caret… | Review the drafted text in place and insert at the active cursor in one undo step without touching the clipboard |
 
-**Registration.** The session broker associates each installed provider with its verified application identity. A declaration includes a stable action ID, localized verb, accepted types and multiplicity, result type, effect (read, draft, edit or external action), execution location and any required grants. Keep shell commands in a separate trusted namespace. A display name or advertised type cannot claim another app's authority.
+**Registration.** The session broker associates each installed provider with its verified application identity. A declaration includes a stable action ID, localized verb, accepted types and multiplicity, result type, effect (read, draft, local save, edit or external action), execution location and any required grants. Reserve direct local saves for built-in commands that name the destination. Keep shell commands in a separate trusted namespace. A display name or advertised type cannot claim another app's authority.
 
 **Discovery.** The source classifies the selection locally on invocation. Offer type and count to the broker, keeping content and a revision-bound handle in the source. Match against registered declarations without waking providers. Exclude passwords, private sessions and protected content from cross-app offers. Keep ordinary in-app editing available. One exception shows a definition in the list: the source may include the text of a selection it classified as `word`, up to 48 characters. The shell reads the local dictionaries with it for that one row. It never stores or logs the word or passes it to a provider.
 
@@ -82,6 +95,8 @@ Use sample documents and instrumented test providers. Repeat with the keyboard, 
 | --- | --- |
 | Select a date in Mail, open Actions, search, cancel, then invoke New Event with networking disabled | No provider received a query or selection on discovery. One local draft contains the date alone. Focus returns on cancel and clipboard owners stay unchanged |
 | With networking and AI off, select a paragraph in Editor, choose **Add to Notes…** and dismiss the proposal. Repeat and accept | Dismiss leaves no note. Accept creates a private note containing only that paragraph. The original document and clipboard stay unchanged. Protected fields never offer the action |
+| Select a paragraph in Editor, then choose **Save Selection to Notes**. Repeat from a protected field and with a stale selection | One Inbox note preserves the exact paragraph and names Editor. Neither protected nor stale content reaches Notes |
+| Open a Quick Note. Capture an area by keyboard and by dragging. Repeat with Escape, then lock mid-pick. Save clipboard text with history off | The blank note takes focus. Only the two confirmed areas and clipboard text reach Notes. The clipboard stays intact and Pictures gains no files |
 | Change the focused tab, replace a menu item, then disconnect the exporter during separate invocations | No stale action. A foreign window with no menu export exposes desktop commands only |
 | Try a password field and a private tab. Decline online translation, then edit the source during an allowed translation | No protected offer or declined transfer. A late result never overwrites the changed text |
 | Search for a word that appears only inside a note, a PDF page and a recording. Repeat from a password field, in Preview and after deleting the note | Recall opens the exact page and time. Late rows leave the highlight alone. The protected field and Preview show no Recall group. The deleted note never appears |

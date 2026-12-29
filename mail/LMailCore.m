@@ -3,6 +3,7 @@
 #import <GNUstepBase/GSMime.h>
 #import "../kit/LumenFormats.h"
 #import "../kit/LumenNames.h"
+#import "../kit/LumenNotesReference.h"
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -213,6 +214,25 @@ static NSString *clipped(NSString *text, NSUInteger limit) {
     NSString *line = LMailCollapse(text);
     return [line length] > limit
         ? [line substringToIndex:[line rangeOfComposedCharacterSequenceAtIndex:limit].location] : line;
+}
+
+NSDictionary *LMailNotesReference(NSDictionary *row, BOOL local) {
+    if (LMailBool([row objectForKey:@"restricted"])) return nil;
+    // A position in an mbox can be reused after deletion. Only bind a link
+    // when the message has its own ID, and never fall back to subject search.
+    NSString *key = LMailString([row objectForKey:local ? @"flagKey" : @"id"]);
+    if (![key length] || [key length] > 8192 || (local && [key hasPrefix:@"idx:"]) ||
+        [key rangeOfCharacterFromSet:[NSCharacterSet controlCharacterSet]].length) return nil;
+    // IMAP identifiers are unique only within their source folder.
+    NSString *folder = LMailString([row objectForKey:@"source"]);
+    if (!local && (![folder length] || [folder length] > 8192 || [folder containsString:@"|"] ||
+        [folder rangeOfCharacterFromSet:[NSCharacterSet controlCharacterSet]].length)) return nil;
+    NSString *identifier = local ? [@"mbox-id:" stringByAppendingString:key] :
+        [NSString stringWithFormat:@"online-id:%@|%@", folder, key];
+    NSString *escaped = LMNotesEscape(identifier, NO);
+    if (![escaped length]) return nil;
+    return LMNotesReference(LMailCollapse(LMailString([row objectForKey:@"title"])), @"Mail",
+        [@"lumen-mail://message/" stringByAppendingString:escaped]);
 }
 
 NSDictionary *LMailDesktopFields(NSDictionary *row, NSString *mailboxPath) {
@@ -1399,7 +1419,10 @@ static NSInteger mboxNewestFirst(id a, id b, void *context) {
 
 - (NSDictionary *)rowMatchingID:(NSString *)identifier folder:(NSString *)folder subject:(NSString *)subject {
     NSString *position = nil;
-    if ([identifier hasPrefix:LMMboxSourcePrefix]) {
+    if ([identifier hasPrefix:@"mbox-id:"]) {
+        identifier = [identifier substringFromIndex:[@"mbox-id:" length]];
+        subject = nil;
+    } else if ([identifier hasPrefix:LMMboxSourcePrefix]) {
         NSRange colon = [identifier rangeOfString:@":" options:NSBackwardsSearch];
         if (colon.location >= [LMMboxSourcePrefix length]) {
             position = [identifier substringFromIndex:NSMaxRange(colon)];

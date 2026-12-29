@@ -79,6 +79,10 @@
                 key:@"e" mask:NSCommandKeyMask];
     [self addItemTo:fileMenu title:@"Save Transcript…" action:@selector(exportMarkdown:) target:controller
                 key:@"E" mask:NSCommandKeyMask | NSShiftKeyMask];
+    [self addItemTo:fileMenu title:@"Add to Notes" action:@selector(addToNotes:) target:controller
+                key:@"N" mask:NSCommandKeyMask | NSShiftKeyMask];
+    [self addItemTo:fileMenu title:@"Add to Notes with Transcript" action:@selector(addWithTranscriptToNotes:) target:controller
+                key:@"" mask:0];
     [self addItemTo:fileMenu title:@"Summarize in Assistant…" action:@selector(summarizeInAssistant:) target:controller
                 key:@"A" mask:NSCommandKeyMask | NSShiftKeyMask];
     [self addItemTo:fileMenu title:@"Keep on Desktop" action:@selector(keepOnDesktop:) target:controller

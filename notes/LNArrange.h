@@ -20,6 +20,8 @@ static inline NSDictionary *LNTransformItem(NSDictionary *item, NSPoint anchor, 
     if (NSEqualPoints(origin,p) && x == 1 && y == 1) return item;
     NSMutableDictionary *out = [NSMutableDictionary dictionaryWithDictionary:item];
     LNSetFrame(out,NSMakeRect(p.x,p.y,w*x,h*y));
+    if (x!=1 && [item objectForKey:@"track"])
+        [out setObject:[NSNumber numberWithDouble:x*LNValue(item,@"track")] forKey:@"track"];
     if ([LNKind(item) isEqual:@"ink"]) {
         NSArray *source = [item objectForKey:@"points"];
         NSMutableArray *points = [NSMutableArray arrayWithCapacity:[source count]];

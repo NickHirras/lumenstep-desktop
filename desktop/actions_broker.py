@@ -59,6 +59,7 @@ MAX_RECALL_ITEMS = 3
 RECALL_PREFIX = 'org.lumenstep.recall:'
 DICTIONARY_LOOKUP = 'org.lumenstep.dictionary:lookup'
 NOTES_DRAFT = 'org.lumenstep.notes:add-selection'
+NOTES_INBOX = 'org.lumenstep.notes:save-selection'
 
 CONFIG_FILE_NAME = 'lumenstep-actions.json'
 PROVIDERS_DIR_NAME = 'lumenstep-actions/providers'
@@ -1010,6 +1011,18 @@ def _builtin_providers() -> list[dict]:
             'default_enabled': True,
         },
         {
+            'id': NOTES_INBOX,
+            'label': 'Save Selection to Notes',
+            'provider': 'Notes',
+            'types': ['text'],
+            'effect': 'save',
+            'location': 'local',
+            'requires_editable': False,
+            'requires_review': False,
+            'is_ai': False,
+            'default_enabled': True,
+        },
+        {
             'id': 'org.lumenstep.editor:new-note',
             'label': 'New Note with Selection…',
             'provider': 'Editor',
@@ -1214,9 +1227,10 @@ class ProviderRegistry:
                 continue
             if not types.intersection(decl['types']):
                 continue
-            if did == NOTES_DRAFT and (count != 1 or not 0 < meta.get('char_count', 0) <= 16384
-                                       or not notes_mcp.installed()):
-                continue
+            if did in (NOTES_DRAFT, NOTES_INBOX):
+                limit = 16384 if did == NOTES_DRAFT else MAX_SELECTION_BYTES
+                if count != 1 or not 0 < meta.get('char_count', 0) <= limit or not notes_mcp.installed():
+                    continue
             if decl.get('requires_editable') and not editable:
                 continue
             if int(decl.get('min_lines') or 0) > line_count:
@@ -1631,7 +1645,7 @@ class ActionsBroker:
             pid = decl['id']
             if pid.startswith('com.example.') or pid in _CONTEXT_ACTIONS:
                 continue
-            if pid == NOTES_DRAFT and not notes_mcp.installed():
+            if pid in (NOTES_DRAFT, NOTES_INBOX) and not notes_mcp.installed():
                 continue
             enabled = self.registry.is_enabled(pid)
             prov_name = decl['provider']
@@ -1697,6 +1711,8 @@ class ActionsBroker:
                 cap.show_dialog()
 
         has_widgets = getattr(self.desktop, 'widgets', None) is not None
+        capture = getattr(self.desktop, 'capture', None)
+        has_notes = capture is not None and notes_mcp.installed()
         specs = [
             ('desktop:assistant', 'Assistant…', 'Super+A',
              self._assistant_available(), '',
@@ -1720,6 +1736,13 @@ class ActionsBroker:
             ('desktop:capture', 'Screenshots & Recording…', 'Print',
              getattr(self.desktop, 'capture', None) is not None, '',
              lambda: self.desktop.capture.show_dialog()),
+            ('desktop:quick-note', 'Quick Note', 'Super+Shift+N', has_notes, 'Notes is not installed',
+             lambda: capture.note('quick')),
+            ('desktop:note-area', 'Screen Area to Notes…', 'Super+Shift+S',
+             has_notes and capture.can_pick_note_area(),
+             'Finish the current capture' if has_notes else 'Notes is not installed', lambda: capture.note('area')),
+            ('desktop:note-clipboard', 'Save Clipboard to Notes', 'Super+Shift+V',
+             has_notes, 'Notes is not installed', lambda: capture.note('clipboard')),
             ('desktop:inspect', 'Inspect Screen Text…', '',
              getattr(self.desktop, 'capture', None) is not None, '',
              trigger_inspect),
@@ -2666,18 +2689,23 @@ class ActionsBroker:
                 self.opening.word(term)
             return
 
-        if action_id == NOTES_DRAFT:
+        if action_id in (NOTES_DRAFT, NOTES_INBOX):
             # The native source consumed the single-use selection. Recheck its
-            # revision and NSString length before opening a private draft.
+            # revision and NSString length before handing it to Notes.
             if (self.lock_path.exists() or not notes_mcp.installed() or not text.strip()
                     or rev <= 0 or rev != self.selection_meta.get('revision')
-                    or not any(row['id'] == NOTES_DRAFT for row in self.current_selection_actions)
+                    or not any(row['id'] == action_id for row in self.current_selection_actions)
+                    or len(text.encode()) > MAX_SELECTION_BYTES
                     or len(text.encode('utf-16-le')) != 2 * self.selection_meta['char_count']):
                 self._send({'op': 'done', 'ok': False})
                 return
+            source = ' '.join(self.menu_session.app_name.split()) if self.menu_session else ''
             self._send({'op': 'done', 'ok': True})
             self.dismiss()
-            self.opening.note_draft(text)
+            if action_id == NOTES_INBOX:
+                self.opening.note_capture('text', source[:256] or 'Selected text', text=text)
+            else:
+                self.opening.note_draft(text)
             return
 
         if action_id == 'org.lumenstep.editor:new-note':

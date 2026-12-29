@@ -38,6 +38,9 @@
     <keybind key="A-d"><action name="Execute" command="/usr/lib/lumenstep/show-notifications dictation"/></keybind>
     <keybind key="W-S-c"><action name="Execute" command="/usr/lib/lumenstep/show-notifications captions"/></keybind>
     <keybind key="W-n"><action name="Execute" command="/usr/lib/lumenstep/show-notifications"/></keybind>
+    <keybind key="W-S-n"><action name="Execute" command="/usr/lib/lumenstep/note-capture quick"/></keybind>
+    <keybind key="W-S-s"><action name="Execute" command="/usr/lib/lumenstep/note-capture area"/></keybind>
+    <keybind key="W-S-v"><action name="Execute" command="/usr/lib/lumenstep/note-capture clipboard"/></keybind>
     <keybind key="W-F10"><action name="Execute" command="/usr/lib/lumenstep/show-notifications focus-panel"/></keybind>
     <keybind key="W-F9"><action name="Execute" command="/usr/lib/lumenstep/show-apps focus-dock"/></keybind>
     <keybind key="C-S-Escape"><action name="Execute" command="/usr/lib/lumenstep/show-activity"/></keybind>

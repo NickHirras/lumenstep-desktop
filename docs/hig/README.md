@@ -781,6 +781,7 @@ The compositor reserves shell accelerators. In AppKit use the backend's Control-
 | Shell | Super+F10, Super+F9 | Focus panel, focus dock. Arrows move, Return opens, Escape returns |
 | Shell | Super+/ | Find [Actions](actions.md) for this selection, app and desktop |
 | Shell | Super+N | Toggle Notifications and [Activities](#activities) |
+| Shell | Super+Shift+N, Super+Shift+S, Super+Shift+V | [Quick Note, Screen Area to Notes…, Save Clipboard to Notes](actions.md#capture-in-notes) |
 | Shell | Super+F12 by default | [Summon or hide Lumen](../console-summon.md). Keep Super+Space for input layouts. |
 | Shell | Super+V | Open Clipboard History |
 | Shell | Alt+D / Super+D | Toggle opt-in [On-Device Voice Dictation](#on-device-voice-dictation) when enabled in Settings |

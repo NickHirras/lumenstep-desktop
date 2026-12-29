@@ -2,6 +2,7 @@
 // Compile with LNExport.m, gnustep-config --gui-libs and pkg-config --cflags --libs cairo.
 // No graphics session, network, or external test files.
 #import "LNExport.h"
+#import "LNGeometry.h"
 #include <cairo.h>
 
 #define CHECK(...) do { if (!(__VA_ARGS__)) { \
@@ -88,6 +89,8 @@ int main(void) {
     CHECK([note isEqual:roundTrip]);
     [note setObject:@"Private source" forKey:@"source"];
     [note setObject:[NSNumber numberWithBool:YES] forKey:@"shared"];
+    [note setObject:sample(@"{\"source\":\"Recorder\",\"uri\":\"lumen-recording:private\"}") forKey:@"capture"];
+    [note setObject:sample(@"[{\"ids\":[\"pen\"],\"text\":\"Private index\"}]") forKey:@"handwriting"];
     [photo setObject:@"file:///local" forKey:@"path"];
     CHECK([[NSJSONSerialization JSONObjectWithData:exportNote(note, @"json") options:0 error:NULL] isEqual:roundTrip]);
 
@@ -201,6 +204,37 @@ int main(void) {
     CHECK([[[parts lastObject] objectForKey:@"route"] isEqual:@"elbow"]);
     CHECK([exportNote(diagram,@"pdf") length] && [exportNote(diagram,@"svg") length]);
     CHECK(!LNExport(sample(@"{\"objects\":[{\"type\":\"arrow\",\"route\":[]}] }"), @"json", NULL));
+
+    // A multi-line node label stays centered inside the shape, rendered
+    // without an AppKit session. Look for both lines well inside its outline.
+    NSDictionary *label = sample(@"{\"objects\":[{\"type\":\"rect\",\"w\":180,\"h\":100,"
+        "\"text\":\"Deposit funds and confirm\"}]}");
+    image = picture(label);
+    int cx = cairo_image_surface_get_width(image)/2, cy = cairo_image_surface_get_height(image)/2;
+    int top = 0, bottom = 0;
+    for (int y=cy-45; y<cy+45; y++) for (int x=cx-82; x<cx+82; x++) {
+        if (pixel(image,x,y)==0xffffff) continue;
+        CHECK(abs(x-cx)<=75 && abs(y-cy)<=26);
+        if (y<cy-6) top++; else if (y>cy+6) bottom++;
+    }
+    CHECK(top>20 && bottom>20);
+    cairo_surface_destroy(image);
+    CHECK(![utf8(exportNote(label,@"svg")) containsString:@"<image"]);
+    CHECK([exportNote(label,@"pdf") length]>500);
+
+    // The return arrow's lane survives editable export and the line behind
+    // its caption is covered. It resumes just outside the caption.
+    NSDictionary *loop = sample(@"{\"objects\":[{\"type\":\"arrow\",\"track\":-80,\"h\":120,\"text\":\"Retry\"}]}");
+    CHECK([[NSJSONSerialization JSONObjectWithData:exportNote(loop,@"json") options:0 error:NULL] isEqual:loop]);
+    image = picture(loop);
+    NSRect caption = LNDiagramLabelRect([[loop objectForKey:@"objects"] firstObject]);
+    cx = LMSpace3+NSWidth(caption)/2;
+    cy = LMSpace3+1+NSMidY(caption);    // margin and half the 2pt stroke
+    CHECK(pixel(image,cx,cy-20)!=0xffffff && pixel(image,cx,cy-10)==0xffffff);
+    cairo_surface_destroy(image);
+    CHECK(!LNExport(sample(@"{\"objects\":[{\"type\":\"arrow\",\"track\":true}]}"),@"json",NULL));
+    CHECK(!LNExport(sample(@"{\"objects\":[{\"type\":\"arrow\",\"track\":1e25}]}"),@"png",NULL));
+    CHECK(!LNExport(sample(@"{\"objects\":[{\"type\":\"rect\",\"track\":40}]}"),@"pdf",NULL));
     [pool drain];
     puts("Notes export passed");
     return 0;

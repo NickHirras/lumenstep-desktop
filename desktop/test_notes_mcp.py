@@ -58,13 +58,18 @@ class Notes(unittest.TestCase):
         action = args['action']
         if action in ('list', 'search'):
             data['notes'] = [r for r in rows if args.get('query', '') in r['title']]
-        elif action != 'draft':
+        elif action not in ('draft', 'compose') and (action != 'diagram' or 'id' in args):
             row = next((r for r in rows if r['id'] == args['id']), None)
             if not row or args.get('revision', row['revision']) != row['revision']:
                 data = dict(ok=False, error='Note changed or unavailable.')
             elif action == 'read':
                 data['note'] = dict(row, objects=[dict(type='check', text='Check tides', checked=True),
-                                                  dict(type='ink', points=[[0, 0, 1]]), dict(type='image', png='secret')])
+                                                  dict(type='ink', points=[[0, 0, 1]], text='secret'),
+                                                  dict(type='image', png='secret', source='secret'),
+                                                  dict(type='rect', id='a', text='Check'),
+                                                  dict(type='diamond', id='b', text='Ready?'),
+                                                  {'type': 'arrow', 'from': 'a', 'to': 'b', 'route': 'elbow', 'text': 'Yes'},
+                                                  {'type': 'line', 'from': 'secret'}])
         return subprocess.CompletedProcess(argv, int(not data['ok']), stdout=json.dumps(data).encode())
 
     def call(self, tool, **args):
@@ -77,6 +82,9 @@ class Notes(unittest.TestCase):
         self.assertNotIn('secret', str(read))
         self.assertNotIn('points', str(read))
         self.assertIn('Check tides', str(read))
+        self.assertEqual(read['note']['objects'][-2], {'type': 'arrow', 'from': 'a', 'to': 'b',
+                                                       'route': 'elbow', 'text': 'Yes'})
+        self.assertIn('Check [Yes] → Ready?', list(notes_mcp.lines(read['note'])))
         with self.assertRaisesRegex(ValueError, 'unavailable'):
             self.call('notes_open', id='page-2')
         chip = self.outcomes[0]
@@ -91,7 +99,8 @@ class Notes(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.call('notes_list', agent=False)
         shape = dict(type='rect', x=1, y=2, w=100, h=25)
-        for bad in ([], [shape]*65, [dict(shape, checked=1)], [dict(shape, checked=False)], [dict(shape, text='hidden')], [dict(shape, x=float('nan'))],
+        for bad in ([], [shape]*65, [dict(shape, checked=1)], [dict(shape, checked=False)],
+                    [dict(shape, text='two\nlines')], [dict(shape, x=float('nan'))],
                     [dict(shape, png='private')], [dict(shape, type='script')]):
             with self.assertRaises(ValueError):
                 self.call('notes_propose_edits', id='page-1', revision='v1', objects=bad)
@@ -110,6 +119,56 @@ class Notes(unittest.TestCase):
         with self.assertRaises(PermissionError):
             self.call('notes_list')
         self.assertEqual(len(self.calls), 2)
+
+    def test_new_canvas_and_diagram_require_review(self):
+        self.controller.config.tier_write = 'off'
+        shape = dict(type='diamond', key='check', text='Ready?', x=20, y=10, w=150, h=90, width=3, color='#abcDEF')
+        arrow = {'type': 'arrow', 'from': 'check', 'to': 'start', 'route': 'elbow', 'text': 'Yes', 'x': 60, 'y': 55, 'w': -45, 'h': 90}
+        objects = [arrow, shape, dict(shape, type='ellipse', key='start', text='Start', y=145)]
+        diagram = dict(title='Tides', nodes=[dict(key='a', kind='start', label='Start'),
+                                             dict(key='b', kind='decision', label='High tide?')],
+                       edges=[{'from': 'a', 'to': 'b'}, {'from': 'b', 'to': 'a', 'label': 'No'}])
+        for name, action, args in (
+                ('notes_create_draft', 'draft', dict(title='Tides', text='High tide.')),
+                ('notes_create_canvas', 'compose', dict(title='Tides', objects=objects)),
+                ('notes_propose_edits', 'propose', dict(id='page-1', revision='v1', objects=objects)),
+                ('notes_create_diagram', 'diagram', diagram),
+                ('notes_create_diagram', 'diagram', dict(diagram, id='page-1', revision='v1'))):
+            with self.subTest(name=name):
+                self.assertIn('Review', self.call(name, **args)['status'])
+                self.assertEqual(self.calls[-1], dict(args, action=action, agent=True))
+                self.assertEqual(self.outcomes[-1]['app'], 'Notes')
+                self.controller.config.tier_draft = False
+                with self.assertRaises(PermissionError):
+                    self.call(name, **args)
+                self.controller.config.tier_draft = True
+        self.assertEqual(len(self.calls), 5)
+        for key, revision in [('page-1', 'v0'), ('page-2', 'v2')]:
+            with self.assertRaisesRegex(ValueError, 'unavailable'):
+                self.call('notes_create_diagram', **diagram, id=key, revision=revision)
+
+    def test_invalid_graph_and_canvas_never_reach_notes(self):
+        node = dict(key='a', kind='start', label='Start')
+        edge = {'from': 'a', 'to': 'b'}
+        diagram = dict(title='Tides', nodes=[node, dict(node, key='b')], edges=[edge])
+        for change in (dict(id='page-1'), dict(revision='v1'), dict(agent=False), dict(inbox=True),
+                       dict(nodes=[node, node]), dict(nodes=[node]), dict(nodes=[]), dict(nodes=[node]*25),
+                       dict(edges=[edge, edge]), dict(edges=[dict(edge, to='a')]), dict(edges=[dict(edge, label=' ')]),
+                       dict(edges=[dict(edge, label='z'*33)]), dict(edges=[dict(edge, url='file:///')]),
+                       dict(nodes=[dict(node, label='💡'*41)], edges=[]), dict(nodes=[dict(node, kind='file')], edges=[])):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.call('notes_create_diagram', **dict(diagram, **change))
+        shape = dict(type='rect', x=1, y=2, w=100, h=25, key='shape')
+        for item in (shape, dict(shape, key='bad key'), dict(shape, key='x', color='#BBA'),
+                     dict(shape, key='x', width=17), dict(shape, key='x', route='elbow'),
+                     dict(shape, key='x', type='text', width=1), dict(shape, key='x', type='line', text='x' * 33),
+                     dict(shape, key='x', type='arrow', to='missing'),
+                     dict(shape, key='x', type='arrow', to='shape', **{'from': 'shape'})):
+            with self.subTest(item=item), self.assertRaises(ValueError):
+                self.call('notes_create_canvas', title='Canvas', objects=[shape, item])
+        with self.assertRaises(ValueError):
+            self.call('notes_create_draft', title='Plan', text='test', inbox=True)
+        self.assertFalse(self.calls)
 
     def test_lock_during_read_discards_reply_and_chip(self):
         def lock(*args, **kwargs):
@@ -161,7 +220,7 @@ class Notes(unittest.TestCase):
         self.assertEqual(cli.execute(['notes', 'collections'])['collections'], ['Expeditions'])
         with patch.object(sys, 'stdin', io.StringIO('Private content')):
             self.assertIn('Review', cli.execute(['notes', 'draft', 'Plan', '--stdin'])['status'])
-        self.assertEqual(self.calls[-1], dict(action='draft', agent=False, title='Plan', text='Private content'))
+        self.assertEqual(self.calls[-1], dict(action='draft', agent=False, inbox=True, title='Plan', text='Private content'))
         with patch.dict(os.environ, LUMEN_MCP_SESSION_TOKEN='abc'), self.assertRaises(PermissionError):
             cli.execute(['notes'])
         self.status['sharing'] = True
@@ -178,6 +237,32 @@ class Notes(unittest.TestCase):
             self.assertFalse(self.calls)
             self.assertIn('Review', cli.execute(args)['status'])
         self.assertEqual(self.calls[-1], dict(action='propose', id='page-1', revision='v1', agent=False, objects=data))
+        with patch.object(sys, 'stdin', io.StringIO(json.dumps(data))):
+            cli.execute(['notes', 'canvas', 'Plan', '--stdin'])
+        self.assertEqual(self.calls[-1], dict(action='compose', title='Plan', agent=False, objects=data))
+
+    def test_diagram_from_terminal_and_tui(self):
+        self.assertIn('diagram', cli.candidates(['notes'], interactive=True))
+        self.assertIn('canvas', cli.candidates(['notes']))
+        self.assertNotIn('canvas', cli.candidates(['notes'], interactive=True))
+        args = ['notes', 'diagram', 'Field work']
+        cli.execute([*args, 'Check tides', 'Launch', 'Return'], interactive=True)
+        payload = self.calls[-1]
+        self.assertEqual([n['kind'] for n in payload['nodes']], ['start', 'process', 'end'])
+        self.assertEqual(payload['edges'], [{'from': '1', 'to': '2'}, {'from': '2', 'to': '3'}])
+        graph = dict(nodes=payload['nodes'], edges=payload['edges'])
+        with patch.object(sys, 'stdin', io.StringIO(json.dumps(graph))):
+            with self.assertRaises(ValueError):
+                cli.execute([*args, '--stdin'], interactive=True)
+            cli.execute([*args, 'page-2', 'v2', '--stdin'])
+        self.assertEqual(self.calls[-1], dict(graph, action='diagram', agent=False, title='Field work',
+                                              id='page-2', revision='v2'))
+        with patch.object(sys, 'stdin', io.StringIO(json.dumps(dict(graph, id='page-1', revision='v1')))):
+            with self.assertRaises(ValueError):
+                cli.execute([*args, '--stdin'])
+        with patch.dict(os.environ, LUMEN_MCP_SESSION_TOKEN='abc'), self.assertRaises(PermissionError):
+            cli.execute([*args, 'Launch', 'Return'])
+        self.assertEqual(len(self.calls), 2)
 
     def test_private_tui_search_read_open_and_forget(self):
         self.enterContext(patch('console_tui.execute', return_value=self.status))

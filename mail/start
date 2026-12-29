@@ -12,7 +12,7 @@ previous=
 for arg in "$@"; do
     if [[ $arg == --local-mail || $arg == -LOCALMAILDIR ]]; then local_req=1; fi
     # A message in a mailbox file on this computer. Online Mail doesn't list those.
-    if [[ $previous == -SelectMessage && $arg == mbox:* ]]; then local_req=1; fi
+    if [[ $previous == -SelectMessage && ( $arg == mbox:* || $arg == mbox-id:* ) ]]; then local_req=1; fi
     previous=$arg
 done
 

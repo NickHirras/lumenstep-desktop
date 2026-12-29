@@ -77,11 +77,12 @@
 
 @interface LRRecorderController : NSObject <NSWindowDelegate, NSTextFieldDelegate,
                                             LRCaptureSessionDelegate, LRPlayerDelegate,
-                                            LRTranscriptionDelegate> {
+                                            LRTranscriptionDelegate, LMSplitButtonMenuProvider> {
     LRStore *store;
     LRCaptureSession *capture;
     LRPlayer *player;
     LMActivity *recordingActivity;
+    LMActivity *notesActivity;
     NSMutableArray *transcriptions; // LRTranscription; the first one runs
     LMActivity *transcriptActivity;
     NSDictionary *backend;          // looked up now and then, not on every draw
@@ -126,6 +127,7 @@
     LMBarButton *copyTranscriptButton;
     LMBarButton *openEditorButton;
     LMBarButton *exportMarkdownButton;
+    LMSplitButton *notesButton;
     LMBarButton *summarizeAssistantButton;
 
     // Transcript pane
@@ -199,6 +201,8 @@
 - (void)copySelectedSegment:(id)sender;
 - (void)openTranscriptInEditor:(id)sender;
 - (void)exportMarkdown:(id)sender;
+- (void)addToNotes:(id)sender;
+- (void)addWithTranscriptToNotes:(id)sender;
 - (void)keepOnDesktop:(id)sender;
 - (void)summarizeInAssistant:(id)sender;
 - (void)showHelp:(id)sender;

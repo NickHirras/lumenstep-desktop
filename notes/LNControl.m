@@ -3,6 +3,7 @@
 #define _GNU_SOURCE
 #endif
 #import "LNControl.h"
+#import "LNCapture.h"
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -15,7 +16,7 @@
 #include <unistd.h>
 
 #define LN_SOCKET "lumen-notes.sock"
-enum { RequestLimit = 2 * 1024 * 1024, ReplyLimit = 8 * 1024 * 1024, MaxClients = 8 };
+enum { ReplyLimit = 8 * 1024 * 1024, MaxClients = 8 };
 static int listener = -1, ownerLock = -1, directory = -1;
 static ino_t socketInode;
 
@@ -109,7 +110,13 @@ static NSDictionary *readMessage(int fd, unsigned limit, int64_t deadline) {
     if (!transfer(fd, [data mutableBytes], size, NO, deadline, -1) ||
         !shallowJSON([data bytes], size)) return nil;
     id value = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
-    return [value isKindOfClass:[NSDictionary class]] ? value : nil;
+    if (![value isKindOfClass:[NSDictionary class]]) return nil;
+    if (limit==LNRequestLimit) {
+        if ([[value objectForKey:@"action"] isEqual:@"capture"]) {
+            if (!LNValidCapture(value)) return nil;
+        } else if (size>LNCommandLimit) return nil;
+    }
+    return value;
 }
 
 NSDictionary *LNControlSend(NSDictionary *request) {
@@ -122,7 +129,7 @@ NSDictionary *LNControlSend(NSDictionary *request) {
     int64_t deadline = nowMS() + 6000;
     @try {
         if (fd >= 0 && !connect(fd, (struct sockaddr *)&address, sizeof(address)) &&
-            sameUser(fd) && sendMessage(fd, dir, request, RequestLimit, deadline))
+            sameUser(fd) && sendMessage(fd, dir, request, LNRequestLimit, deadline))
             reply = readMessage(fd, ReplyLimit, deadline);
     } @catch (NSException *exception) { reply = nil; }
     if (fd >= 0) close(fd);
@@ -189,7 +196,7 @@ static NSMutableSet *clients;
 - (void)serve:(id)unused {
     NSAutoreleasePool *pool = [NSAutoreleasePool new];
     @try {
-        NSDictionary *request = readMessage(fd, RequestLimit, nowMS() + 2000);
+        NSDictionary *request = readMessage(fd, LNRequestLimit, nowMS() + 2000);
         if (request && unlocked(dir)) {
             [self performSelectorOnMainThread:@selector(dispatch:) withObject:request
                 waitUntilDone:NO modes:[NSArray arrayWithObject:NSDefaultRunLoopMode]];

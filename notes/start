@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
 set -eu
-export LUMEN_PEN=1
+export LUMEN_PEN=1 LUMEN_APP_ID=org.lumenstep.notes
 app=/opt/LumenNotes.app/LumenNotes
 if [[ ! -x $app ]]; then app=/work/build/notes/LumenNotes.app/LumenNotes; fi
 theme=/work/build/Lumen.theme

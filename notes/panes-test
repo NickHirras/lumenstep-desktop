@@ -19,7 +19,7 @@ image=${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}
 out=${LUMEN_PANES_OUT:-$PWD/build/notes/panes}
 mkdir -p "$out"
 podman run --rm --init --network=none --cpus=4 --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
-    --security-opt mask=/usr/bin/Xwayland -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime \
+    --security-opt mask=/usr/bin/Xwayland -e LUMEN_TEST_APPEARANCE -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime \
     -e WLR_RENDERER=pixman -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 \
     -v "$out:/out" -v "$PWD/desktop:/desktop:ro" -v "$PWD/notes:/notes:ro" \
     -v "$PWD/notes/start:/usr/bin/lumen-notes:ro" -v "$PWD/build/notes/LumenNotes.app:/opt/LumenNotes.app:ro" \
@@ -28,6 +28,7 @@ podman run --rm --init --network=none --cpus=4 --userns=keep-id:uid=1000,gid=100
     export LD_LIBRARY_PATH=/opt/lumen PATH=/opt/lumen:$PATH LC_ALL=C.UTF-8
     export LUMEN_DESKTOP=1 LUMEN_NATIVE=1 LUMEN_SESSION=1 LUMEN_NOTES_TEST=1
     export LUMEN_RUN="$XDG_RUNTIME_DIR" XDG_DATA_HOME=/tmp/notes-test XDG_STATE_HOME="$XDG_RUNTIME_DIR/state"
+    echo "${LUMEN_TEST_APPEARANCE:-light} 4263eb 0" > "$XDG_RUNTIME_DIR/lumen-appearance"
     python3 -B /desktop/decorations.py
     cp -r /desktop/config /tmp/config
     status=0

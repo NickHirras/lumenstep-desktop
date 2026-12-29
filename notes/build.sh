@@ -13,5 +13,5 @@ cat > "$app/Resources/Info-gnustep.plist" <<'PLIST'
 }
 PLIST
 gcc $(gnustep-config --objc-flags) -std=gnu11 -O2 -Wall $(pkg-config --cflags cairo) \
-    -o "$app/LumenNotes" notes/main.m notes/LN{Library,Store,Control,Canvas,Export,Jobs,Workspace}.m \
+    -o "$app/LumenNotes" notes/main.m notes/LN{Library,Diagram,Capture,Recognition,Recording,Store,Control,Canvas,Export,Jobs,Workspace}.m \
     $(gnustep-config --gui-libs) $(pkg-config --libs cairo) -lsqlite3

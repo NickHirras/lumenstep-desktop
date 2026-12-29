@@ -1,0 +1,17 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Forward only a shortcut name to this seat's capture controller."""
+import os
+import sys
+
+sys.path.insert(0, '/usr/lib/lumenstep/desktop')
+from capture_cli import run
+
+if 'LUMEN_MCP_SESSION_TOKEN' in os.environ or len(sys.argv) != 2 or sys.argv[1] not in ('quick', 'area', 'clipboard'):
+    sys.exit(2)
+try:
+    reply = run({'command': 'note', 'kind': sys.argv[1]})
+except (EOFError, OSError, ValueError):
+    sys.exit('Could not reach the desktop to open Notes.')
+if 'error' in reply:
+    sys.exit(reply['error'])

@@ -29,6 +29,12 @@ Press **Ctrl+Shift+S**, choose **Message → Summarize** or use **Summarize** be
 
 [LMSummary.h](LMSummary.h) is the card. Reader uses the same one.
 
+## Send to Notes
+
+Choose **Message → Send to Notes** to save the subject and a link to the message in the private Notes Inbox. Mail leaves out the body, recipients and attachments. This command requires Notes and a message with a stable ID. Drafts and restricted messages are excluded. To save an excerpt instead, select the text, press **Super+/** and choose **Add to Notes…**. Review the selection and choose **Accept** or **Dismiss**.
+
+In Notes, choose **Note → Capture Details… → Open in Mail**. A local link follows the Message-ID across mailbox files. An online link identifies both the folder and the message. Moving or deleting online mail can break its link. Mail never substitutes a subject match for a missing linked message.
+
 ## Opening one message
 
 `mail/start -SelectMessage <id or subject>` opens that message in a new or already running Mail. An id is one of:

@@ -311,6 +311,21 @@ def exercise():
     assert restored[caption] == refitted[caption], (restored[caption], refitted[caption])
     assert refitted[caption][2] > 400
     drawing_tools()
+    subprocess.run([sys.executable, '-B', '/notes/agent-test.py', 'private', 'diagram'], check=True, timeout=20)
+    size(900, 1440)
+    review = layout(False, False, True, 900)
+    assert 'Accept proposal' in review and 'Amount valid?' in review and 'More tools' not in review, review
+    shot('diagram-review')
+    tap(review, 'Accept proposal')
+    time.sleep(.3)
+    subprocess.run(['wtype', '-k', 'Escape'], check=True)
+    shortcut('0')
+    chart = layout(False, False, True, 900)
+    assert 'Amount valid?' in chart and 'Accept proposal' not in chart
+    shot('diagram-portrait')
+    size(1440, 900)
+    restored = layout(True, True, True, 1440)
+    assert restored['Note canvas'][0] == chosen and 'Credit account' in restored
     tap(restored, 'Close')
 
 

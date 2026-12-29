@@ -7,7 +7,10 @@ screen, drops what is still on its way.
 """
 from __future__ import annotations
 
+import base64
+import json
 from pathlib import Path
+import subprocess
 import threading
 from types import SimpleNamespace
 
@@ -47,6 +50,33 @@ class Opening:
         title = text.strip().splitlines()[0][:72].rstrip()
         self._start('Notes', lambda _launch: notes_mcp.dispatch(
             'notes_create_draft', {'title': title, 'text': text}, agent=False))
+
+    def note_capture(self, kind, source, *, text=None, png=None):
+        """Direct user action. Only the native app reads the clipboard or writes the Inbox."""
+        def send(_launch):
+            request = dict(action='capture', kind=kind, source=source)
+            if text is not None:
+                request['text'] = text
+            if png is not None:
+                request['png'] = base64.b64encode(png).decode('ascii')
+            payload = json.dumps(request, ensure_ascii=False).encode()
+            if self.locked():
+                return
+            try:
+                result = subprocess.run([notes_mcp.CLI, '--json'], input=payload, stdout=subprocess.PIPE,
+                                        stderr=subprocess.DEVNULL, timeout=15)
+                reply = json.loads(result.stdout)
+            except subprocess.TimeoutExpired:
+                raise RuntimeError('Notes did not respond. Check the Inbox before trying again.')
+            except (ValueError, RecursionError, OSError):
+                raise RuntimeError('Could not reach Notes. Check that it is installed and try again.')
+            if not isinstance(reply, dict) or result.returncode or reply.get('ok') is not True:
+                error = reply.get('error') if isinstance(reply, dict) else None
+                raise RuntimeError(error[:256] if isinstance(error, str) and error else
+                                   'Could not save to Notes. Check the Inbox before trying again.')
+
+        if not self.locked():
+            self._start('Notes', send)
 
     def hit(self, hit: dict) -> None:
         """Open the exact record that a Recall row names."""

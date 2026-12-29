@@ -59,6 +59,10 @@ with a screen-space tolerance at every scale, a switch and a modifier to
 bypass them. Give alignment and spacing commands keyboard access.
 Keep previews out of storage and publish one undoable change per gesture.
 
+## Read selected handwriting
+
+Keep selection, local recognition and sending material to an assistant separate actions. Read only selected ink on the device, away from the input loop. Let the writer correct or clear the search words and retain the original strokes. Discard a late reading if the selection, revision or session changes. Never make a private reading searchable by agents. For an assistant request, show the selected material and model in the composer and wait for Send.
+
 ## Review additions on paper
 
 Keep a user's marks intact when importing a selection or reviewing a suggestion. Show each addition at its proposed position, at a readable scale, with one dashed boundary around the group. Reserve room for review actions before fitting the preview. Keep proposed items out of the saved document, accessibility selection, exports and agent reads until **Accept**. Name the destination and explain the consequence. A new draft must say that it creates a separate note.
@@ -66,6 +70,8 @@ Keep a user's marks intact when importing a selection or reviewing a suggestion.
 Offer **Dismiss** and **Accept** in the canvas and from the keyboard. Dismiss restores the previous view. Accept makes a single undoable edit and selects the additions. Recheck the target revision and access before committing. If either changes, discard the preview and explain how to obtain a fresh one. Undoing artwork must never grant access.
 
 ## Acceptance
+
+Select a handwritten word on top of a picture. Correct the suggested reading, find it locally and verify an agent search cannot match it. Delete one of its strokes and undo. Repeat while changing selections during recognition. Open a diagram request from the selection and cancel before sending. Review a sample generated diagram in portrait and landscape, move a node and check its labels and attached connectors in the export.
 
 Write a small dot, a loop, a sharp corner and a long diagonal across the edge
 of the canvas. Repeat with light and heavy pressure, the eraser, a button held

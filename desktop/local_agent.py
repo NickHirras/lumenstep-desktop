@@ -48,7 +48,7 @@ _TRUNCATED = ' [truncated]'
 _TOPICS = tuple((re.compile(rf'\b(?:{words})', re.I), prefixes) for words, prefixes in (
     (r'search|find\b|recall|look(?:ing)? for|where (?:is|are|did)', ('desktop_search',)),
     (r'notes?\b|editor|markdown|write\b|writing|draft', ('editor_',)),
-    (r'notes?\b|canvas|wireframe|diagram|sketch|checklist', ('notes_',)),
+    (r'notes?\b|canvas|wireframe|diagram|flow[ -]?chart|sketch|checklist', ('notes_',)),
     (r'files?\b|folders?\b|director|archives?\b|zip\b|renam|trash|downloads?\b|documents?\b', ('files_',)),
     (r'e?-?mails?\b|inbox|repl(?:y|ies)\b|unread', ('mail_',)),
     (r'calendar|schedul|meetings?\b|events?\b|appointments?\b|agenda|free (?:slot|time)', ('calendar_',)),
@@ -84,11 +84,13 @@ _VERBS = tuple((re.compile(rf'\b(?:{words})', re.I), frozenset(parts.split())) f
     (r'writ|draft|creat|compos|new\b|add\b|schedul|mak(?:e|ing)\b|send\b|book\b', 'draft compose create save new write'),
     (r'repl(?:y|ies)', 'reply'),
     (r'draw|sketch|diagram|wireframe|propose|canvas', 'propose edits'),
+    (r'diagram|flow[ -]?chart', 'diagram'),
+    (r'canvas|wireframe|sketch|checklist', 'canvas'),
     (r'delet|trash|remov|clean', 'trash remove'),
     (r'renam', 'rename'),
     (r'mov(?:e|ing)|copy|organi', 'move copy list'),
     (r'open\b|show\b|reveal', 'open reveal'),
-    (r'read|summari|explain|what|review|list|check', 'read list search status snapshot tabs lookup'),
+    (r'read|summari|explain|what|review|list|check(?!list)', 'read list search status snapshot tabs lookup'),
     (r'search|find|look|recall|where', 'search list'),
     (r'edit|replac|insert|rewrit|chang', 'edit set'),
     (r'archiv|zip', 'archive'),
@@ -117,6 +119,7 @@ _HIDDEN = frozenset({'request_permission'})
 _BASELINE = ('desktop_search', 'desktop_get_context', 'app_open', 'files_search', 'files_read_text',
              'calendar_list_events', 'mail_search_messages', 'editor_new_note_draft', 'contacts_search',
              'settings_get_status')
+_PROJECT_FILES = ('files_list', 'files_search', 'files_read_text')
 _OBVIOUS = frozenset('query path title limit max_results text content name subject body location notes '
                      'email phone word family package'.split())
 
@@ -143,7 +146,7 @@ def _property(name: str, spec, describe: bool) -> dict:
         out['items'] = {key: items[key] for key in ('type', 'enum') if key in items}
     detail = str(spec.get('description') or '')
     # The compact projection drops nested properties. Preserve how to add a canvas object.
-    if name == 'objects' and detail:
+    if name in ('objects', 'nodes', 'edges') and detail:
         out['description'] = _clause(detail, 48)
         return out
     # A model cannot guess a date or time format, so that hint survives every level.
@@ -183,6 +186,10 @@ def _rank(tools, prompt, open_app_ids, attached_folders):
     intent = _intent(prompt)
     topics = {prefix for pattern, prefixes in _TOPICS if pattern.search(intent) for prefix in prefixes}
     verbs = set().union(*(parts for pattern, parts in _VERBS if pattern.search(intent)))
+    # “Notes” can also mean a text file in Editor. A canvas request needs
+    # Notes itself and, for an existing note, a way to find its revision.
+    canvas = verbs & {'diagram', 'canvas'}
+    project = canvas and re.search(r'\b(?:project\b|codebase|source code|function\b)', intent, re.I)
     literal = set(re.findall(r'[a-z]+(?:_[a-z]+)+', intent))
     apps = {str(app).lower().removesuffix('.desktop').rsplit('.', 1)[-1] for app in open_app_ids or () if app}
     opened = tuple(_APPS.get(app, app) + '_' for app in apps)
@@ -193,10 +200,17 @@ def _rank(tools, prompt, open_app_ids, attached_folders):
         score = 100 if name in literal else 0
         if name.startswith(tuple(topics)):
             score += 10
+        if canvas and name.startswith('notes_'):
+            if parts & canvas:
+                score += 8
+            elif name in ('notes_read', 'notes_search', 'notes_list', 'notes_propose_edits'):
+                score += 6
+        if project and name in _PROJECT_FILES:
+            score += 18
         if name.startswith(opened):
             score += 4 + 2 * name.endswith(('_active_window', '_open_tabs'))
         if attached_folders:
-            score += 6 * (name in ('files_list', 'files_search', 'files_read_text')) + 2 * name.startswith(
+            score += 6 * (name in _PROJECT_FILES) + 2 * name.startswith(
                 ('files_', 'projectcenter_', 'editor_'))
         if score:
             wanted = parts & verbs

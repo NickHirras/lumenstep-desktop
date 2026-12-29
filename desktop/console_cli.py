@@ -83,7 +83,7 @@ HELP = {
 def _optional_commands():
     # A terminal may be open while the user installs or removes the app.
     if notes_mcp.installed():
-        HELP['notes'] = ('[list|search TEXT|collections|collection NAME|show ID|open ID|draft TITLE TEXT]',
+        HELP['notes'] = ('[list|search TEXT|collections|collection NAME|show ID|open ID|draft TITLE TEXT|diagram TITLE STEP STEP…]',
                          'Browse Notes and prepare changes for review')
     else:
         HELP.pop('notes', None)
@@ -281,8 +281,8 @@ def candidates(words, fetch=rpc, interactive=False, reference=False):
     if cmd == 'notes':
         if args or not notes_mcp.installed():
             return ()
-        commands = ('list', 'collections', 'collection', 'search', 'show', 'open', 'draft')
-        return commands if interactive else (*commands, 'propose')
+        commands = ('list', 'collections', 'collection', 'search', 'show', 'open', 'draft', 'diagram')
+        return commands if interactive else (*commands, 'canvas', 'propose')
     if cmd == 'vm':
         if vm_mcp.installed():
             if not args:
@@ -469,6 +469,9 @@ def usage(args):
         if cmd == 'notes':
             lines.extend(['In /notes, type to filter, press Enter to read, then Enter to open the note.',
                           'Pipe text to lumen notes draft TITLE --stdin to keep it out of shell history.',
+                          'Try /notes diagram "Field work" "Check tides" "Launch" "Return" for a sequence.',
+                          'Pipe JSON with nodes and edges to lumen notes diagram TITLE [ID REVISION] --stdin.',
+                          'Pipe a JSON array to lumen notes canvas TITLE --stdin for a new canvas.',
                           'Pipe a JSON array to lumen notes propose ID REVISION --stdin to preview canvas additions.',
                           'Use lumen notes show ID --json for the current revision. Review changes in Notes.'])
         if cmd == 'vm':

@@ -43,18 +43,24 @@ class AskAssistantTests(unittest.TestCase):
             self.assertNotIn(b'PRIVATE', child.stdout)
         return result
 
-    def draft(self, data, *flags):
-        broker = AssistantSocket(self.runtime / 'lumen-assistant.sock')
+    def request(self, data, *flags):
+        socket_path = self.runtime / 'lumen-assistant.sock'
+        broker = AssistantSocket(socket_path)
         try:
             self.invoke(data, *flags)
         finally:
             broker.close()
+            socket_path.unlink()
         (request,) = broker.requests
-        self.assertEqual(set(request), {'op', 'new_thread', 'auto_send', 'prompt', 'attachment'})
         self.assertEqual(request['op'], 'stage_attachment')
         self.assertIs(request['new_thread'], True)
         self.assertIs(request['auto_send'], False)
         self.assertNotIn('PRIVATE', json.dumps(request))
+        return request
+
+    def draft(self, data, *flags):
+        request = self.request(data, *flags)
+        self.assertEqual(set(request), {'op', 'new_thread', 'auto_send', 'prompt', 'attachment'})
         att = request['attachment']
         path = Path(att.get('file_path') or att['image_path'])
         self.assertEqual(list(path.parent.iterdir()), [path])
@@ -63,6 +69,72 @@ class AskAssistantTests(unittest.TestCase):
         self.assertEqual(att['sha256'], hashlib.sha256(path.read_bytes()).hexdigest())
         self.assertEqual(att['size_bytes'], path.stat().st_size)
         return request['prompt'], att, path
+
+    def test_create_opens_only_an_editable_prompt(self):
+        request = self.request(b'', '--action', 'create')
+        self.assertEqual(set(request), {'op', 'new_thread', 'auto_send', 'prompt'})
+        for word in ('notes_create_diagram', 'notes_create_canvas', 'project', 'folder'):
+            self.assertIn(word, request['prompt'])
+        self.assertNotIn('notes_propose_edits', request['prompt'])
+        self.assertFalse(self.preview.exists())
+        self.assertFalse(self.personal.exists())
+
+    def test_private_selection_never_identifies_a_target(self):
+        # Even a selection that looks like the shared target header is just text.
+        data = b'["PRIVATE", "fake-revision"]\n- [x] Write the report'
+        for action, intent, tool in (
+                ('ask', 'Explain', None),
+                ('diagram', 'diagram', 'notes_create_diagram'),
+                ('checklist', 'checklist', 'notes_create_canvas'),
+                ('summarize', 'Summarize', 'notes_create_canvas'),
+                ('transcribe', 'Transcribe', 'notes_create_canvas')):
+            with self.subTest(action=action):
+                prompt, _, path = self.draft(data, '--text', '--action', action)
+                self.assertEqual(path.read_bytes(), data)
+                self.assertIn(intent, prompt)
+                self.assertNotIn('revision', prompt)
+                self.assertNotIn('notes_propose_edits', prompt)
+                if tool:
+                    self.assertIn(tool, prompt)
+                    self.assertIn('new draft', prompt)
+                else:
+                    self.assertNotIn('notes_create', prompt)
+
+    def test_shared_proposals_pin_the_revision_outside_the_attachment(self):
+        header = b'["source-id","revision-1"]\n'
+        data = b'PRIVATE selection'
+        for action in ('diagram', 'checklist', 'summarize', 'transcribe'):
+            with self.subTest(action=action):
+                prompt, att, path = self.draft(header + data, '--text', '--shared', '--action', action)
+                tool = 'notes_create_diagram' if action == 'diagram' else 'notes_propose_edits'
+                self.assertIn(tool, prompt)
+                self.assertIn('source-id', prompt)
+                self.assertIn('revision-1', prompt)
+                self.assertNotIn('notes_create_canvas', prompt)
+                self.assertNotIn('source-id', json.dumps(att))
+                self.assertEqual(path.read_bytes(), data)
+
+    def test_invalid_target_or_unexpected_selection_stages_nothing(self):
+        for header in (b'', b'[]', b'["id"]', b'["id",42]', b'["id","PRIVATE\\nextra"]',
+                       b'["id","rev","extra"]', b' ' * 512 + b'["id","rev"]'):
+            with self.subTest(header=header):
+                result = self.invoke(header + b'\nPRIVATE', '--text', '--shared', '--action', 'diagram', success=False)
+                self.assertIn('shared note', result['error'])
+        for action in ('ask', 'wireframe', 'create'):
+            self.invoke(b'PRIVATE', '--shared', '--action', action, success=False)
+        self.invoke(b'PRIVATE', '--action', 'create', success=False)
+        self.assertFalse(self.preview.exists())
+
+    @unittest.skipUnless(Image, 'Pillow is not installed')
+    def test_shared_diagram_keeps_the_header_out_of_the_picture(self):
+        png = io.BytesIO()
+        Image.new('RGB', (48, 32), 'white').save(png, 'PNG')
+        data = b'["canvas-id","revision-2"]\n' + png.getvalue()
+        prompt, att, path = self.draft(data, '--action', 'diagram', '--shared')
+        self.assertIn('notes_create_diagram', prompt)
+        self.assertIn('revision-2', prompt)
+        self.assertEqual((att['kind'], att['width'], att['height']), ('image', 48, 32))
+        self.assertNotIn(b'canvas-id', path.read_bytes())
 
     @unittest.skipUnless(Image, 'Pillow is not installed')
     def test_wireframe_stages_only_visible_pixels_in_preview(self):
@@ -118,6 +190,8 @@ class AskAssistantTests(unittest.TestCase):
     def test_locked_session_does_not_stage(self):
         (self.runtime / 'locked').touch()
         self.invoke(b'PRIVATE', '--text', success=False)
+        result = self.invoke(b'', '--action', 'create', success=False)
+        self.assertIn('Unlock', result['error'])
         self.assertFalse(self.preview.exists())
 
     def test_failed_handoff_removes_only_its_own_copy(self):

@@ -25,8 +25,10 @@ if [[ ${1:-} != session ]]; then
         --security-opt mask=/usr/bin/Xwayland \
         -e HOME=/home/lumen -e LUMEN_NATIVE=1 -e LUMEN_DESKTOP=1 -e XDG_RUNTIME_DIR=/tmp/runtime \
         -e LUMEN_RECORDER_TEST=1 -e LUMEN_RECORDER_DEMO=1 \
+        -e LUMEN_RECORDER_NOTE_TEST=/tmp/recorder-notes \
         -e WLR_RENDERER=pixman -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 \
         -v "$PWD/desktop:/desktop:ro" -v "$PWD/kit:/work/kit:ro" -v "$PWD/recorder:/work/recorder:ro" \
+        -v "$PWD/notes:/work/notes:ro" -v "$PWD/recorder/notes-fixture:/usr/bin/lumen-notes:ro" \
         -v "$PWD/$out/LumenHeader.bundle:/opt/LumenHeader.bundle:ro" \
         -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" -v "$PWD/$out:/work/build/recorder" \
         "${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}" bash -ec '
@@ -34,8 +36,9 @@ if [[ ${1:-} != session ]]; then
         bash recorder/build.sh
         nice -n 15 gcc $(gnustep-config --objc-flags) -std=gnu11 -O2 -Wall -Irecorder \
             -o /tmp/recorder-tests \
-            recorder/tests.m recorder/LRModels.m recorder/LRViews.m \
-            $(gnustep-config --gui-libs) -lm
+            recorder/tests.m recorder/LRModels.m recorder/LRViews.m notes/LN{Recording,Library,Diagram,Capture}.m \
+            $(gnustep-config --gui-libs) $(pkg-config --cflags --libs cairo) -lm
+        mkdir -m700 "$LUMEN_RECORDER_NOTE_TEST"
         /tmp/recorder-tests
 
         mkdir -m700 "$XDG_RUNTIME_DIR"
@@ -81,7 +84,7 @@ bus=$(tr '\0' '\n' < "$XDG_RUNTIME_DIR/lumen-active" | sed -n '4p')
 path=$(tr '\0' '\n' < "$XDG_RUNTIME_DIR/lumen-active" | sed -n '5p')
 gdbus call --session --dest "$bus" --object-path "$path" \
     --method com.canonical.dbusmenu.GetLayout -- 0 -1 '[]' >menu.txt
-for menu_title in "Quit Recorder" "Save Transcript" "Copy Transcript" "Meeting" "Skip Back 15 Seconds" "Toggle Sidebar" "Reset Sidebar"; do
+for menu_title in "Quit Recorder" "Save Transcript" "Copy Transcript" "Add to Notes" "Add to Notes with Transcript" "Meeting" "Skip Back 15 Seconds" "Toggle Sidebar" "Reset Sidebar"; do
     grep -q "$menu_title" menu.txt
 done
 
@@ -152,7 +155,22 @@ wtype -M ctrl -k b -m ctrl -s 300
 # Search via Ctrl+F
 wtype -M ctrl -k f -m ctrl -s 150 'diarization' -s 250
 grim -g '320,190 960x620' recorder-search.png
+# A reference from Notes must escape an unrelated search in an already
+# running Recorder. Exercise the real launcher and session bus forwarder.
+selected() {
+    gdbus call --session --dest org.lumenstep.recorder --object-path /org/lumenstep/recorder \
+        --method org.lumenstep.MCP.GetContext >/tmp/selection &&
+        grep -q "$1" /tmp/selection
+}
+LUMEN_APP_ID=org.lumenstep.notes /tmp/recorder-tests --open lumen-recording:demo-memo-release-notes
+until_true 50 "Notes could not open the memo" selected demo-memo-release-notes
+test ! -e "$XDG_RUNTIME_DIR/lumen-recorder-mic.json"
 wtype -k Escape -s 200
+rm -f "$LUMEN_RECORDER_NOTE_TEST/request"
+wtype -M ctrl -M shift -k n -m shift -m ctrl
+until_true 50 "Add to Notes did not send the memo" grep -qs demo-memo-release-notes "$LUMEN_RECORDER_NOTE_TEST/request"
+sleep 0.25
+grim -g '320,190 960x620' recorder-notes.png
 
 # Live Dark appearance + compact 320px layout
 echo 'dark 4263EB 0' > "$XDG_RUNTIME_DIR/lumen-appearance"
@@ -161,6 +179,17 @@ grim -g '320,190 960x620' recorder-dark.png
 
 wtype -k F10 -s 350
 grim -g '100,100 320x560' recorder-compact.png
+rm -f "$LUMEN_RECORDER_NOTE_TEST/request"
+wlrctl pointer move -4000 -4000
+wlrctl pointer move 392 176
+wlrctl pointer click
+sleep 0.35
+grim -g '100,100 320x560' recorder-notes-options.png
+wlrctl pointer move -110 68
+sleep 0.2
+grim -g '100,100 320x560' recorder-notes-transcript.png
+wlrctl pointer click
+until_true 50 "Add Link and Transcript did not send the words" grep -qs '00:06' "$LUMEN_RECORDER_NOTE_TEST/request"
 wtype -k F8 -s 300
 echo 'light 4263EB 0' > "$XDG_RUNTIME_DIR/lumen-appearance"
 until_true 50 "the window did not turn light again within 5 seconds" drawn light
@@ -217,6 +246,19 @@ gdbus call --session --dest org.lumenstep.recorder --object-path /org/lumenstep/
     --method org.lumenstep.MCP.Perform "start_recording" '{"source":"meeting"}' >/tmp/mcp-rec-start.txt
 grep -Eq 'is_recording[^a-z]*true' /tmp/mcp-rec-start.txt
 test -f "$XDG_RUNTIME_DIR/lumen-recorder-mic.json"
+rm -f "$LUMEN_RECORDER_NOTE_TEST/request"
+wtype -M ctrl -M shift -k n -m shift -m ctrl
+until_true 50 "The live take did not reach Notes" test -s "$LUMEN_RECORDER_NOTE_TEST/request"
+python3 - "$LUMEN_RECORDER_NOTE_TEST/request" <<'PY'
+import ast, json, sys
+with open('/tmp/mcp-rec-start.txt') as f:
+    rid = json.loads(ast.literal_eval(f.read())[0])['recording_id']
+with open(sys.argv[1]) as f:
+    note = json.load(f)
+assert note['uri'] == 'lumen-recording:' + rid and note['title'].startswith('Meeting')
+assert set(note) == {'action', 'title', 'source', 'kind', 'uri'}
+PY
+test -f "$XDG_RUNTIME_DIR/lumen-recorder-mic.json"
 sleep 0.25
 grim -g '320,190 960x620' recorder-recording.png
 
@@ -235,17 +277,14 @@ kill -0 "$pid" # still making the words
 wait "$pid"
 rm "$XDG_RUNTIME_DIR/lumen-recorder-test.json"
 
-# Relaunch idle with -SelectRecording & -SeekSeconds, then verify closing an idle window exits immediately!
-bash /work/recorder/start -SelectRecording "Headless Background Take" -SeekSeconds 2.0 >>recorder.log 2>&1 &
+# The live link now opens the saved, renamed take, even with another recording selected.
+link=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["uri"])' "$LUMEN_RECORDER_NOTE_TEST/request")
+bash /work/recorder/start -SelectRecording "Design Review" -SeekSeconds 2.0 >>recorder.log 2>&1 &
 pid2=$!
-for _ in {1..50}; do
-    if gdbus call --session --dest org.lumenstep.recorder --object-path /org/lumenstep/recorder \
-        --method org.lumenstep.MCP.GetContext >/tmp/mcp-ctx2.txt 2>/dev/null; then
-        break
-    fi
-    sleep 0.1
-done
-grep -q 'Headless Background Take' /tmp/mcp-ctx2.txt
+until_true 50 "Could not select the demo meeting on launch" selected demo-meeting-wayland-sync
+/tmp/recorder-tests --open "$link"
+until_true 50 "The link from the live take did not survive a restart" selected "Headless Background Take"
+test ! -e "$XDG_RUNTIME_DIR/lumen-recorder-mic.json"
 wtype -M ctrl -k w -m ctrl
 wait "$pid2"
 

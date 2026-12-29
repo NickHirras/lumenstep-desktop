@@ -2,6 +2,8 @@
 #pragma once
 #import <Foundation/Foundation.h>
 
+enum { LNRequestLimit=24*1024*1024, LNCommandLimit=2*1024*1024 };
+
 // Call on the main thread before creating NSApplication. The owner retains
 // target until Stop and calls -handleRequest: only after launch, on main.
 // Return an immutable snapshot. The worker serializes it off the main thread.

@@ -30,6 +30,8 @@ NSString *LMailCollapse(NSString *text);
 // Plain-text fields that Keep on Desktop shares for one message, or nil when
 // there is no message or its account restricts it. Never includes HTML.
 NSDictionary *LMailDesktopFields(NSDictionary *row, NSString *mailboxPath);
+// A private Notes link contains only the subject and an exact message key.
+NSDictionary *LMailNotesReference(NSDictionary *row, BOOL local);
 // Bounded private copy. A missing data field marks a failed import.
 NSDictionary *LMailImportFile(NSString *path, NSUInteger remaining);
 

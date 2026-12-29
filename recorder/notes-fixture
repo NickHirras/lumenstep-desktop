@@ -1,0 +1,15 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Only mounted as lumen-notes in the disposable test container.
+set -eu
+umask 077
+test "$#" = 1 && test "$1" = --json || exit 2
+dir=${LUMEN_RECORDER_NOTE_TEST:?}
+cat > "$dir/request.tmp"
+mv "$dir/request.tmp" "$dir/request"
+printf . >> "$dir/calls"
+if test -e "$dir/refuse"; then
+    echo '{"ok":false}'
+    exit 1
+fi
+echo '{"ok":true}'

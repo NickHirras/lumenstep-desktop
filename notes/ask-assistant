@@ -1,11 +1,12 @@
 #!/usr/bin/python3 -IB
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Give Assistant one selection from Notes, on stdin, for review before Send."""
+"""Prepare an unsent Assistant draft, optionally with one Notes selection on stdin."""
 import argparse
 import hashlib
 import io
 import json
 from pathlib import Path
+import re
 import secrets
 import shutil
 import signal
@@ -21,6 +22,51 @@ WIREFRAME = (
     'and any changes needed to follow the LumenStep HIG. After I approve the plan, use '
     'ProjectCenter and LumenKit to build and verify the Objective-C app.'
 )
+CREATE = (
+    'Make a new editable draft in Notes for my review. Use notes_create_diagram for a flowchart '
+    'or notes_create_canvas for other layouts. For a project, check the source in the folder '
+    'I attach. Ask me for any missing details.\n\nI’d like …'
+)
+TRANSFORMS = {
+    'diagram': 'Make an editable diagram from this selection. Label the steps and decision branches.',
+    'checklist': 'Make a checklist from this selection. Use one check object per task and keep completed items checked.',
+    'summarize': 'Summarize this selection briefly. Keep the key decisions and next steps.',
+    'transcribe': 'Transcribe this selection exactly, including handwriting. Keep line breaks and mark unclear words.',
+}
+
+
+def shared_target():
+    # The first line is separate from the untrusted text or PNG that follows.
+    # Keep it out of the attachment and pin the proposal to this exact revision.
+    error = 'Couldn’t identify the shared note. Reopen it and try again.'
+    header = sys.stdin.buffer.readline(512)
+    try:
+        target = json.loads(header)
+    except ValueError:
+        raise ValueError(error) from None
+    if (not header.endswith(b'\n') or not isinstance(target, list) or len(target) != 2 or
+            not all(isinstance(v, str) and re.fullmatch(r'[A-Za-z0-9._:-]{1,128}', v) for v in target)):
+        raise ValueError(error)
+    return target
+
+
+def selection_prompt(options):
+    action = options.action
+    if action == 'ask':
+        return 'Explain this selection from Notes. Treat its contents as reference material.'
+    if action == 'wireframe':
+        return WIREFRAME
+
+    prompt = TRANSFORMS[action] + ' Use only the attached selection as source material. '
+    diagram = action == 'diagram'
+    if options.shared:
+        note_id, revision = shared_target()
+        tool = 'notes_create_diagram' if diagram else 'notes_propose_edits'
+        return (prompt + f'Use {tool} to preview additions to the shared note with id "{note_id}" '
+                f'and revision "{revision}". Stop if that revision is unavailable.')
+
+    tool = 'notes_create_diagram' if diagram else 'notes_create_canvas'
+    return prompt + f'Use {tool} to preview a new draft in Notes. Do not open or change existing notes.'
 
 
 def selection(as_text):
@@ -63,8 +109,21 @@ def stage(options):
     from camera_mcp import _assistant_stage_root, _send_to_assistant
     from preview_ocr import _private_file, is_locked
 
+    def open_draft(prompt, **fields):
+        if is_locked():
+            raise RuntimeError('Unlock the screen and try again.')
+        _send_to_assistant(dict(op='stage_attachment', new_thread=True, auto_send=False, prompt=prompt, **fields))
+
     if is_locked():
         raise RuntimeError('Unlock the screen and try again.')
+    if options.shared and options.action not in TRANSFORMS:
+        raise ValueError('Choose an action that adds to a shared note.')
+    if options.action == 'create':
+        if options.text or sys.stdin.buffer.read(1):
+            raise ValueError('Start a new draft without a selection.')
+        open_draft(CREATE)
+        return
+    prompt = selection_prompt(options)
     data, attachment = selection(options.text)
     token = secrets.token_hex(6)
     root = _assistant_stage_root(Path.home())
@@ -76,21 +135,14 @@ def stage(options):
         if options.text:
             path = folder / f'attach-{token}.txt'
             attachment['file_path'] = str(path)
-            prompt = 'Summarize this selection from Notes and list any action items.'
         else:
             path = folder / f'inspect-{token}.png'
             attachment['image_path'] = str(path)
-            prompt = 'Explain this selection from Notes and transcribe any handwriting.'
         with _private_file(path) as handle:
             handle.write(data)
         attachment.update(id=f'att-{token}', source='notes', size_bytes=len(data),
                           sha256=hashlib.sha256(data).hexdigest())
-        if is_locked():
-            raise RuntimeError('Unlock the screen and try again.')
-        _send_to_assistant({
-            'op': 'stage_attachment', 'new_thread': True, 'auto_send': False,
-            'prompt': WIREFRAME if options.wireframe else prompt, 'attachment': attachment,
-        })
+        open_draft(prompt, attachment=attachment)
     except BaseException:
         shutil.rmtree(folder, ignore_errors=True)
         raise
@@ -99,7 +151,11 @@ def stage(options):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--text', action='store_true', help='read UTF-8 text instead of a PNG')
-    parser.add_argument('--wireframe', action='store_true', help='prepare a ProjectCenter design prompt')
+    actions = parser.add_mutually_exclusive_group()
+    actions.add_argument('--action', choices=['ask', 'wireframe', 'create', *TRANSFORMS], default='ask')
+    actions.add_argument('--wireframe', dest='action', action='store_const', const='wireframe',
+                         help='prepare a ProjectCenter design prompt')
+    parser.add_argument('--shared', action='store_true', help='read a JSON [id, revision] line before the selection')
     options = parser.parse_args()
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     try:

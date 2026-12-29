@@ -24,6 +24,16 @@
 - **Desktop MCP (`lumen-mcp`)**:
   - Exports live `org.lumenstep.MCP` on `org.lumenstep.recorder` (`open_recording`, `seek`, `play_pause`, `start_recording`, `stop_recording`, `search_recordings`, `read_transcript`) and supports offline `index.json` store queries via `recorder_get_status`, `recorder_list_recordings`, `recorder_read_transcript`, `recorder_open_recording`, `recorder_start_recording` (`TIER_WRITE`), and `recorder_stop_recording`.
 
+## Take notes during a meeting
+
+Click **Add to Notes** or press **Ctrl+Shift+N** while recording or paused. Notes creates a private note in its Inbox with a link to the current take. Recording continues as before. The link still works when you stop or rename the recording.
+
+For a saved recording, select it and click **Add to Notes** for just the link. To include a copy of the timestamped speaker lines, click the arrow beside the button and choose **Add Link and Transcript**. Both commands are also in **File**. Each creates a new note. Transcripts longer than 65,536 UTF-16 units stay in Recorder. You can still add the link and copy the parts you want.
+
+In Notes, choose **Note → Capture Details… → Open in Recorder**. Opening a link never starts playback, recording or transcription. The audio stays in Recorder and nothing goes to Assistant. If you delete the recording, or no sound was saved, its link stops working. Any words you copied into Notes remain there.
+
+The commands require Notes and an unlocked desktop session. The native handoff runs `/usr/bin/lumen-notes --json` with the request on standard input. A `lumen-recording:<id>` argument opens only that ID, including when a running Recorder receives it through the session bus. It never falls back to a title or transcript search.
+
 ## After you press Stop
 
 The recording is saved and listed at once, and you can play, rename, export or delete it while Recorder turns the speech into words. The transcript area shows how far it has got, with **Cancel**. Recordings are transcribed one at a time, and you can start a new recording meanwhile. The job shows in **Live Activities**, so you can close the window: Recorder leaves when the words are done.

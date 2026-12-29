@@ -23,6 +23,7 @@
 #import "../kit/LumenPrint.inc"
 #import "../kit/LumenLoad.inc"
 #import "../kit/LumenSend.inc"
+#import "../kit/LumenNotesCapture.h"
 #import "../kit/LumenHelper.inc"
 #import "LMSummary.inc"
 #import "../kit/AccountClient.h"
@@ -488,6 +489,7 @@ static NSString *const LMDraftsSource = @"local:drafts";
 
     NSString *selectedId;
     NSMutableDictionary *selectedRow;
+    LMActivity *sendingToNotes;
     BOOL bodyLoading, manualRefresh;
     NSString *bodyError;
     NSMutableDictionary *attachmentStates, *attachmentFiles;
@@ -4990,6 +4992,29 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     return menu;
 }
 
+- (NSDictionary *)notesReference {
+    if (sendingToNotes || phase != LMPhaseReady || !selectedRow || [self isDraftView] || [[self sourceKind] isEqual:@"drafts"] ||
+        bodyLoading || bodyError || ![linkSheet isHidden] || ![readingPanel isHidden] ||
+        [LMPrintSheet activeIn:window] || [LMReview activeIn:window] || !LMNotesAvailable()) return nil;
+    return LMailNotesReference(selectedRow, localStore != nil);
+}
+
+- (void)sendToNotes:(id)sender {
+    NSDictionary *request = [self notesReference];
+    if (!request) return;
+    sendingToNotes = [LMActivity begin:@"Sending a link to Notes" owner:self show:@selector(showMail:) stop:NULL];
+    [sendingToNotes setAppIdentifier:@"org.lumenstep.mail"];
+    [self showBanner:@"Sending a link to Notes…" kind:0];
+    [LMSend notesCapture:request target:self then:@selector(sentToNotes:)];
+}
+
+- (void)sentToNotes:(LMSend *)sent {
+    [sendingToNotes finish];
+    sendingToNotes = nil;
+    if ([sent ok]) [self showBanner:@"Link saved in the Notes Inbox." kind:0];
+    else [self showBanner:@"Couldn’t confirm the link. Check the Notes Inbox." kind:1];
+}
+
 - (NSDictionary *)lumenConsoleSelection {
     if (phase != LMPhaseReady || bodyLoading || bodyError || [self isDraftView] || !selectedRow
         || [[selectedRow objectForKey:@"restricted"] boolValue]
@@ -5067,6 +5092,7 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
         return [self showRowWithId:identifier];
     }
     if (localStore) {
+        if ([identifier hasPrefix:@"online-id:"]) return [self openMessageFailed:@"Open this message in online Mail."];
         NSDictionary *row = [localStore rowMatchingID:identifier folder:folder subject:subject];
         if (!row) {
             // Mail may have arrived since the folders were read.
@@ -5084,7 +5110,7 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
         return [self showRowWithId:rid];
     }
     if (!client) return [self openMessageFailed:@"Mail has no account to search."];
-    if ([identifier hasPrefix:@"mbox:"]) {
+    if ([identifier hasPrefix:@"mbox:"] || [identifier hasPrefix:@"mbox-id:"]) {
         // Mailbox files on this computer open in their own Local Mail window.
         BOOL opened = [self openLocalMailWithArguments:[NSArray arrayWithObjects:@"-SelectMessage", identifier, nil]];
         if (!opened) return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:NO], @"ok",
@@ -5092,10 +5118,20 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     } else {
         // The search index prefixes an online id with its account library.
         NSString *rid = identifier ?: @"";
+        BOOL exact = [rid hasPrefix:@"online-id:"];
         NSArray *parts = [rid componentsSeparatedByString:@":"];
-        if ([rid hasPrefix:@"hub:"] && [parts count] > 2)
+        if (exact) {
+            NSString *value = [rid substringFromIndex:[@"online-id:" length]];
+            NSRange separator = [value rangeOfString:@"|"];
+            if (!separator.length || !separator.location || NSMaxRange(separator) == [value length])
+                return [self openMessageFailed:@"Message not found."];
+            folder = [value substringToIndex:separator.location];
+            rid = [value substringFromIndex:NSMaxRange(separator)];
+            subject = nil;
+        } else if ([rid hasPrefix:@"hub:"] && [parts count] > 2)
             rid = [[parts subarrayWithRange:NSMakeRange(2, [parts count] - 2)] componentsJoinedByString:@":"];
         wantedMessage = [[NSDictionary alloc] initWithObjectsAndKeys:rid, @"id", folder ?: @"", @"folder", subject ?: @"", @"query",
+            [NSNumber numberWithBool:exact], @"exact",
             [NSNumber numberWithBool:![identifier length] || [identifier isEqual:subject]], @"words", nil];
         [self showMail:nil];
         NSDictionary *done = [self findWantedMessage];
@@ -5128,9 +5164,10 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
         // The named folder, or the open one, then inboxes, then the rest.
         NSMutableArray *order = [NSMutableArray array];
         NSString *first = [wantedMessage objectForKey:@"folder"];
-        if (![self sourceWithId:first]) first = [self selectedSourceId];
+        BOOL exact = [[wantedMessage objectForKey:@"exact"] boolValue];
+        if (!exact && ![self sourceWithId:first]) first = [self selectedSourceId];
         if ([self sourceWithId:first]) [order addObject:first];
-        for (int inbox = 1; inbox >= 0; inbox--)
+        if (!exact) for (int inbox = 1; inbox >= 0; inbox--)
             for (NSDictionary *s in sources)
                 if ([[s objectForKey:@"kind"] isEqual:@"inbox"] == inbox && ![order containsObject:[s objectForKey:@"source"]])
                     [order addObject:[s objectForKey:@"source"]];
@@ -5149,6 +5186,23 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
         if (loadingList) return nil;
         NSString *rid = [self idOfWantedRow];
         if (rid) return [self showRowWithId:rid];
+        if ([[wantedMessage objectForKey:@"exact"] boolValue]) {
+            // An older message can be outside the current page or search.
+            // Ask only its own folder for the exact ID. handleBody: checks
+            // both identifiers again before replacing the waiting reader.
+            [self clearLayout];
+            [selectedId release]; selectedId = [[wantedMessage objectForKey:@"id"] copy];
+            [selectedRow release]; selectedRow = [[NSMutableDictionary alloc] initWithObjectsAndKeys:
+                selectedId, @"id", sid, @"source", @"Opening message…", @"title", nil];
+            [self forgetWantedMessage];
+            [bodyError release]; bodyError = nil;
+            bodyLoading = YES;
+            page = LMDetail;
+            [self requestBodyFor:selectedId];
+            [self renderBody];
+            [self layoutAll];
+            return nil;
+        }
         wantedStep++;
         if (wantedStep == 1) {
             // The page on screen may be short, old or a search result.
@@ -5452,7 +5506,8 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     for (LMComposer *c in composers) if ([c isAway]) jobs--;
     if (jobs) {
         [self showMail:nil];
-        [self showBanner:@"Wait for attachments to finish saving before quitting." kind:0];
+        [self showBanner:sendingToNotes ? @"Wait for Notes to finish before quitting." :
+            @"Wait for attachments to finish saving before quitting." kind:0];
         return NO;
     }
     for (LMComposer *c in composers) {
@@ -5691,6 +5746,7 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     if (sel_isEqual(a,@selector(toggleRead:)) || sel_isEqual(a,@selector(toggleStar:)))
         return message && ![self sourceReadonly] && !LMailBool([selectedRow objectForKey:@"restricted"]);
     if (sel_isEqual(a,@selector(keepOnDesktop:))) return message && !LMailBool([selectedRow objectForKey:@"restricted"]);
+    if (sel_isEqual(a,@selector(sendToNotes:))) return [self notesReference] != nil;
     if (sel_isEqual(a,@selector(summarizeMessage:))) return [self canSummarize];
     if (sel_isEqual(a,@selector(selectNextMessage:))) return ready && ([nextBtn isEnabled] || hasMore);
     if (sel_isEqual(a,@selector(selectPreviousMessage:))) return ready && [prevBtn isEnabled];
@@ -5786,6 +5842,7 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     NSMenu *msg = [[[NSMenu alloc] initWithTitle:@"Message"] autorelease];
     [[main addItemWithTitle:@"Message" action:NULL keyEquivalent:@""] setSubmenu:msg];
     [self item:@"Save Attachments" in:msg action:@selector(saveAttachments:) target:controller key:@"" mask:0];
+    [self item:@"Send to Notes" in:msg action:@selector(sendToNotes:) target:controller key:@"" mask:0];
     [self item:@"Print Message…" in:msg action:@selector(printSelectedMessage:) target:controller key:@"" mask:0];
     [msg addItem:[NSMenuItem separatorItem]];
     [self item:@"Reply" in:msg action:@selector(replyToMessage:) target:controller key:@"r" mask:cmd];

@@ -22,6 +22,7 @@
 #define LUMEN_PRINT_EXTERNAL_PROGRESS 1
 #import "../kit/LumenPrint.inc"
 #import "../kit/LumenSend.inc"
+#import "../kit/LumenNotesCapture.h"
 #import "FilesTypes.inc"
 #import "ServerMount.inc"
 static NSString *const FilesConnect = @"Connect to Server…";
@@ -1126,6 +1127,7 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
     BOOL compactInspector;
     CGFloat previousWidth;
     BOOL pendingCollapse;
+    LMActivity *sendingToNotes;
     BOOL dragArmed;
     NSPoint dragStart;
     NSString *dragCandidatePath;
@@ -2714,6 +2716,37 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         }
         [self setNeedsDisplay:YES];
     }
+}
+
+- (NSDictionary *)notesReference
+{
+    if (sendingToNotes || !LMNotesAvailable() || [self isBusyForExternalOpen] ||
+        [self isBrowsingArchive] || isTrashDirectory([self currentPath])) return nil;
+    NSArray *nodes = [self selectedNodes];
+    if ([nodes count] != 1) return nil;
+    return LMNotesFileReference([[nodes firstObject] path]);
+}
+
+- (void)showNotesSource:(id)sender
+{
+    if (![self lumenActivateWithOptions:nil]) [FilesDemo handleActivateWithOptions:nil];
+}
+
+- (void)sendToNotes:(id)sender
+{
+    NSDictionary *request = [self notesReference];
+    if (!request) return;
+    sendingToNotes = [LMActivity begin:@"Sending a link to Notes" owner:self show:@selector(showNotesSource:) stop:NULL];
+    [sendingToNotes setAppIdentifier:@"org.lumenstep.files"];
+    [self showStatus:@"Sending a link to Notes…"];
+    [LMSend notesCapture:request target:self then:@selector(sentToNotes:)];
+}
+
+- (void)sentToNotes:(LMSend *)sent
+{
+    [sendingToNotes finish];
+    sendingToNotes = nil;
+    [self showStatus:[sent ok] ? @"Link saved in the Notes Inbox." : @"Couldn’t confirm the link. Check the Notes Inbox."];
 }
 
 - (void)sendSelectedToDevice:(NSMenuItem *)sender
@@ -6038,6 +6071,10 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
         }
 
         [self addContextSeparatorTo:entries];
+        if (single && !inTrash && !inArchive && LMNotesAvailable()) {
+            [self addContextItemTo:entries title:@"Send to Notes" shortcut:@"" action:@selector(sendToNotes:)
+                           enabled:[self notesReference] != nil checked:NO destructive:NO];
+        }
         if (!inTrash && selCount > 0 && continuityBaseDir()) {
             NSMenuItem *sendRoot = [entries addItemWithTitle:@"Send to Phone" action:NULL keyEquivalent:@""];
             [sendRoot setSubmenu:[self phoneMenu]];
@@ -8101,6 +8138,7 @@ static NSAttributedString *filesPaperRecolorAttributed(NSAttributedString *input
         return [batch count] && ![FilesActivity shared]->registration && ![[[self window] firstResponder] isKindOfClass:[NSTextView class]];
     }
     if (sel_isEqual(action,@selector(retryFailed:))) return [[FilesActivity shared] canRetry];
+    if (sel_isEqual(action,@selector(sendToNotes:))) return [self notesReference] != nil;
     if (sel_isEqual(action,@selector(openBeside:))) return [[collection selectedKeys] count] == 1;
     if (sel_isEqual(action,@selector(restoreSelectedFromTrash:))) return isTrashDirectory([self currentPath]) && selection;
     if (sel_isEqual(action,@selector(emptyTrash:))) return isTrashDirectory([self currentPath]) && [self trashHoldsAnything:[self currentPath]];
@@ -8328,6 +8366,7 @@ static NSAttributedString *filesPaperRecolorAttributed(NSAttributedString *input
             [menu addItemWithTitle:@"Add to Favorites" action:@selector(togglePinFavorite:) keyEquivalent:@"d"];
             [menu addItemWithTitle:@"Pin to Dock" action:@selector(togglePinDock:) keyEquivalent:@""];
             [menu addItemWithTitle:@"Keep on Desktop" action:@selector(keepOnDesktop:) keyEquivalent:@""];
+            [menu addItemWithTitle:@"Send to Notes" action:@selector(sendToNotes:) keyEquivalent:@""];
             [menu addItemWithTitle:@"Send to Phone…" action:@selector(sendSelectedToPhone:) keyEquivalent:@""];
             [menu addItemWithTitle:@"Cast to Device\u2026" action:@selector(castSelectedFromFileMenu:) keyEquivalent:@""];
             [menu addItemWithTitle:@"Eject" action:@selector(ejectCurrentVolume:) keyEquivalent:@"e"];

@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "LNWorkspace.h"
+#import "LNRecognition.h"
 #import "LNCanvas.h"
 #import "../kit/LumenMenu.h"
 #import "../kit/LumenFloating.inc"
 #import "../kit/LumenFormats.h"
 #import "../kit/LumenPaneDivider.inc"
 #import "../kit/LumenScroll.inc"
+#import "../kit/LumenForm.inc"
+#import "../kit/LumenOpen.inc"
 #import "../kit/LumenSelection.inc"
 #import "../kit/LumenRowList.inc"
 
@@ -881,7 +884,14 @@ static NSColor *LNInkColor(NSString *hex, NSString *tip) {
     NSView *bottom = [review isHidden] ? (NSView *)palette : review;
     return MAX(0,NSMaxY([canvas frame])-NSMinY([bottom frame]));
 }
-- (void)showProposal:(NSString *)message {
+- (void)showProposal:(NSString *)message draftTitle:(NSString *)title {
+    if (previewing || title) {
+        previewing = title != nil;
+        [titleField setEditable:!previewing];
+        NSString *name = title ?: [list nameForKey:currentID] ?: @"";
+        [titleField setStringValue:name];
+        [titleField setToolTip:name];
+    }
     [review show:message];
     [create setPrimary:![message length]];
     [self arrange];
@@ -917,7 +927,10 @@ static NSString *LNFolderKey(NSString *name) { return [@"folder/" stringByAppend
             if (!preview || LNContains(text,query)) preview = text;
             if (matches || LNContains(text,query)) { matches = YES; break; }
         }
-        if (!matches) continue;
+        if (!matches) {
+            preview = LNHandwritingMatch(note,query);
+            if (!preview) continue;
+        }
         if ([preview length] > 160) preview = [preview substringToIndex:NSMaxRange([preview rangeOfComposedCharacterSequenceAtIndex:159])];
         preview = LNTrim([[preview componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]]
                           componentsJoinedByString:@" "]);
@@ -952,6 +965,13 @@ static NSString *LNFolderKey(NSString *name) { return [@"folder/" stringByAppend
     NSMutableArray *keys = [NSMutableArray arrayWithObjects:@"all",@"unfiled",@"shared",nil];
     NSMutableArray *names = [NSMutableArray arrayWithObjects:@"All Notes",@"Unfiled",@"Agent Access",nil];
     NSMutableArray *facts = [NSMutableArray arrayWithObjects:LMFormatInteger([notes count]),LMFormatInteger(unfiled),LMFormatInteger(allowed),nil];
+    captured = [current objectForKey:@"capture"] != nil;
+    if ([counts objectForKey:@"Inbox"]) {
+        [keys insertObject:LNFolderKey(@"Inbox") atIndex:3];
+        [names insertObject:@"Inbox" atIndex:3];
+        [facts insertObject:LMFormatInteger([[counts objectForKey:@"Inbox"] integerValue]) atIndex:3];
+        [counts removeObjectForKey:@"Inbox"];
+    }
     for (NSString *name in [[counts allKeys] sortedArrayUsingSelector:@selector(localizedCaseInsensitiveCompare:)]) {
         [keys addObject:LNFolderKey(name)]; [names addObject:name]; [facts addObject:LMFormatInteger([[counts objectForKey:name] integerValue])];
     }
@@ -1095,8 +1115,8 @@ static NSString *LNFolderKey(NSString *name) { return [@"folder/" stringByAppend
 - (void)layoutDetail:(NSRect)r height:(CGFloat)h rtl:(BOOL)rtl {
     BOOL visible = !NSIsEmptyRect(r) && currentID;
     BOOL compact = [self singlePage];
-    BOOL metadata = !focused && (!compact || detailsOpen);
-    [details setHidden:!visible || !compact];
+    BOOL metadata = !previewing && !focused && (!compact || detailsOpen);
+    [details setHidden:!visible || !compact || previewing];
     [back setHidden:!visible || focused];
     [focus setHidden:!visible]; [titleField setHidden:!visible];
     for (NSView *v in [NSArray arrayWithObjects:file,collection,add,paper,share,nil]) [v setHidden:!visible || !metadata];
@@ -1115,7 +1135,7 @@ static NSString *LNFolderKey(NSString *name) { return [@"folder/" stringByAppend
         if (compact && end-x-bw < LMSizeTabHeaderMin*scale+h) { [back setTitle:@""]; bw=h; }
         LNPlace(back,LNBox(r,x,buttonY,bw,h,rtl)); x += bw+LMSpace1;
     }
-    if (compact) {
+    if (compact && !previewing) {
         [details configure:@"Note details" label:@"" selected:detailsOpen palette:LMPaletteCurrent()];
         [details setToolTip:shared ? @"Note details, agent access is on" : @"Note details"];
         [details setIcon:shared ? LMIconChip : LMIconSliders];
@@ -1160,9 +1180,15 @@ static NSString *LNFolderKey(NSString *name) { return [@"folder/" stringByAppend
     NSRect stage = LNBox(r,0,y,w,MAX(1,NSHeight(r)-y),rtl);
     // A fitted canvas reads both overlays during its resize callback.
     // Place them first so a rotation never reserves the old window height.
-    [self layoutPalette:stage];
     NSRect available = stage;
-    available.size.height = MAX(1,NSMinY([palette frame])-NSMinY(stage)-LMSpace2);
+    if (previewing) {
+        [self dismissInk];
+        [palette setHidden:YES];
+        available.size.height = MAX(1,NSHeight(stage)-LMSpace4);
+    } else {
+        [self layoutPalette:stage];
+        available.size.height = MAX(1,NSMinY([palette frame])-NSMinY(stage)-LMSpace2);
+    }
     [review placeIn:available scale:scale];
     LNPlace(canvas,stage);
 }
@@ -1223,6 +1249,14 @@ static NSString *LNFolderKey(NSString *name) { return [@"folder/" stringByAppend
     }
 }
 
+- (void)showInbox {
+    [filter release]; filter = [LNFolderKey(@"Inbox") copy];
+    [query release]; query = @"";
+    [search setStringValue:@""];
+    [folders publishRows:[folders lumenAccessibilityItemIDs] selected:filter];
+    [self refreshList]; [list reveal:currentID];
+    [self showDetail];
+}
 - (void)focusSearch {
     focused = NO; page = LMList;
     if (![self singlePage] && panes.listHidden) { panes.listHidden=NO; [self savePanes]; }
@@ -1449,6 +1483,10 @@ static NSString *LNFolderKey(NSString *name) { return [@"folder/" stringByAppend
         for (NSString *style in [NSArray arrayWithObjects:@"plain",@"ruled",@"grid",@"dots",nil])
             [self addEntry:[style capitalizedString] to:menu action:@"paper" value:style checked:[[paper command] isEqual:style]];
     } else {
+        if (sender==file && captured) {
+            [self addEntry:@"Capture Details…" to:menu action:@"captureDetails" value:@"" checked:NO];
+            [menu addItem:[NSMenuItem separatorItem]];
+        }
         for (NSString *key in [folders lumenAccessibilityItemIDs]) {
             NSString *name = [folders nameForKey:key];
             if (sender==browse) [self addEntry:name to:menu action:@"browse" value:key checked:[key isEqual:filter]];

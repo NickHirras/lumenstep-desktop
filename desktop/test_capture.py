@@ -23,6 +23,36 @@ import capture
 
 
 class CaptureUnitTests(unittest.TestCase):
+    @patch('capture.subprocess.check_output', return_value=b'\x89PNG\r\n\x1a\n')
+    @patch('capture.discover_outputs')
+    def test_note_capture_never_expands_or_reuses_a_stale_region(self, discover, read):
+        outputs = [dict(name='A', x=-320, y=0, width=320, height=240, scale=2)]
+        discover.return_value = outputs
+        region = (-200, 10, 120, 80)
+        for invalid in (None, (0, 0, 100, 80), (-200, 10, 0, 80)):
+            with self.assertRaises(ValueError):
+                capture.note_area_png(invalid, outputs, lambda: False)
+        with self.assertRaises(ValueError):
+            capture.note_area_png(region, outputs, lambda: True)
+        with self.assertRaises(ValueError):
+            capture.note_area_png(region, [dict(outputs[0], scale=1)], lambda: False)
+        discover.return_value = [dict(outputs[0], width=4000, height=3000)]
+        with self.assertRaisesRegex(ValueError, 'smaller'):
+            capture.note_area_png((-320, 0, 4000, 3000), discover.return_value, lambda: False)
+        discover.return_value = outputs
+        read.assert_not_called()
+        self.assertEqual(capture.note_area_png(region, outputs, lambda: False), read.return_value)
+        self.assertEqual(read.call_args.args[0], ['grim', '-g', '-200,10 120x80', '-'])
+        discover.side_effect = [outputs, []]
+        with self.assertRaises(ValueError):
+            capture.note_area_png(region, outputs, lambda: False)
+        discover.side_effect = None
+        with self.assertRaises(ValueError):
+            capture.note_area_png(region, outputs, Mock(side_effect=[False, False, True]))
+        read.return_value = b'X' * (16 * 1024 * 1024 + 1)
+        with self.assertRaisesRegex(ValueError, 'smaller'):
+            capture.note_area_png(region, outputs, lambda: False)
+
     def test_picker_cancels_if_renderer_or_output_disappears(self):
         controller = capture.Capture.__new__(capture.Capture)
         controller.desktop = Mock()

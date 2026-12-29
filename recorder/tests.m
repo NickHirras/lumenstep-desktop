@@ -6,6 +6,8 @@
 #import <AppKit/AppKit.h>
 #import "LRModels.h"
 #import "LRViews.h"
+#import "../notes/LNRecording.h"
+#import "../notes/LNCapture.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <math.h>
@@ -542,10 +544,92 @@ static NSData *queuedPin(NSString *queue) {
     return line;
 }
 
+// The isolated test mounts notes-fixture as /usr/bin/lumen-notes.
+static void testNotes(LRRecorderController *ctrl, NSString *runDir) {
+    NSString *dir = [NSString stringWithUTF8String:getenv("LUMEN_RECORDER_NOTE_TEST")];
+    NSString *file = [dir stringByAppendingPathComponent:@"request"];
+    NSString *calls = [dir stringByAppendingPathComponent:@"calls"];
+    NSString *locked = [runDir stringByAppendingPathComponent:@"locked"];
+    NSString *uri = @"lumen-recording:demo-meeting-wayland-sync";
+    LRRecording *meeting = [ctrl selectedRecording];
+    LRRecording *memo = [[ctrl store] recordingForId:@"demo-memo-release-notes"];
+    CHECK(LNIsRecordingURI(uri) && LNIsRecordingURI(@"lumen-recording:x_2"), "Valid recording references");
+    for (NSString *invalid in [NSArray arrayWithObjects:@"file:///tmp/a", @"lumen-recording:",
+             @"lumen-recording:-StartRecordingOnLaunch", @"lumen-recording:../a",
+             @"lumen-recording:abc\n", @"lumen-recording:x%2fy", @"lumen-recording:ab?z", nil])
+        CHECK(!LNIsRecordingURI(invalid), "Reject a non-ID, path, or command");
+
+    LRWriteDataAtomically0600(locked, [NSData data], NULL);
+    [ctrl addToNotes:nil];
+    unlink([locked fileSystemRepresentation]);
+    setenv("LUMEN_MCP_SESSION_TOKEN", "test", 1);
+    [ctrl addWithTranscriptToNotes:nil];
+    unsetenv("LUMEN_MCP_SESSION_TOKEN");
+    CHECK(![[[LMLifetime shared] activities] count] && fileSize(calls) < 0,
+          "Neither a locked session nor an agent sends a note");
+
+    [ctrl addToNotes:nil];
+    [ctrl addWithTranscriptToNotes:nil];
+    [ctrl selectRecording:memo moveToDetail:YES];
+    finishTranscripts();
+    NSDictionary *sent = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfFile:file]
+        options:0 error:NULL];
+    CHECK(fileSize(calls) == 1 && [sent count] == 5 && [[sent objectForKey:@"action"] isEqual:@"capture"] &&
+          [[sent objectForKey:@"kind"] isEqual:@"reference"] && [[sent objectForKey:@"source"] isEqual:@"Recorder"] &&
+          [[sent objectForKey:@"uri"] isEqual:uri] && [[sent objectForKey:@"title"] isEqual:[meeting title]],
+          "One request pinned to the selection, no transcript, audio path or agent");
+    CHECK(says([ctrl noticeText], @"Inbox") && ![ctrl lastAssistantStagePayload], "Local success only");
+
+    [ctrl applyCommandLineArguments:[NSArray arrayWithObjects:@"Recorder", @"lumen-recording:diarization", nil]];
+    CHECK([ctrl selectedRecording] == memo && says([ctrl noticeText], @"no longer"),
+          "Missing ID cannot select another recording by transcript");
+    [meeting setTitle:@"Renamed"];
+    [ctrl applyCommandLineArguments:[NSArray arrayWithObjects:@"Recorder", uri, nil]];
+    CHECK([ctrl selectedRecording] == meeting && ![[ctrl player] isPlaying] && !LRMicPrivacyLeaseExists(),
+          "A renamed recording opens by ID without starting playback or capture");
+    [ctrl addWithTranscriptToNotes:nil];
+    finishTranscripts();
+    sent = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfFile:file] options:0 error:NULL];
+    CHECK([sent count] == 6 && [[sent objectForKey:@"text"] isEqual:[meeting plainTranscriptText]] &&
+          [[sent objectForKey:@"uri"] isEqual:uri], "Explicit transcript keeps times, speakers and link");
+    NSDictionary *inbox = LNValidCapture(sent) ? LNInboxCapture(sent) : nil;
+    CHECK([[inbox objectForKey:@"collections"] containsObject:@"Inbox"] &&
+          ![[inbox objectForKey:@"shared"] boolValue] &&
+          [[inbox valueForKeyPath:@"capture.uri"] isEqual:uri] &&
+          [[[[inbox objectForKey:@"objects"] firstObject] objectForKey:@"text"] isEqual:[meeting plainTranscriptText]],
+          "Notes accepts the recording as a private Inbox note with the same words and link");
+
+    LRTranscriptSegment *line = [[meeting segments] objectAtIndex:0];
+    [meeting setSegments:[NSArray arrayWithObject:line]];
+    [line setText:@"文"];
+    NSUInteger length = 65537 - [[line formattedRowText] length];
+    [line setText:[@"文" stringByPaddingToLength:length withString:@"文" startingAtIndex:0]];
+    [ctrl addWithTranscriptToNotes:nil];
+    finishTranscripts();
+    sent = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfFile:file] options:0 error:NULL];
+    CHECK([[sent objectForKey:@"text"] length] == 65536, "Full Unicode transcript at the UTF-16 limit");
+    [line setText:[[line text] stringByAppendingString:@"!"]];
+    [ctrl addWithTranscriptToNotes:nil];
+    CHECK(says([ctrl noticeText], @"too long") && fileSize(calls) == 3,
+          "Never silently truncate or fall back to a link");
+
+    NSString *refuse = [dir stringByAppendingPathComponent:@"refuse"];
+    LRWriteDataAtomically0600(refuse, [NSData data], NULL);
+    [ctrl addToNotes:nil];
+    finishTranscripts();
+    unlink([refuse fileSystemRepresentation]);
+    CHECK(says([ctrl noticeText], @"before trying again") && fileSize(calls) == 4,
+          "Refusal has a recovery message and is never replayed");
+}
+
 int main(int argc, const char *argv[]) {
-    (void)argc;
-    (void)argv;
     NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+    if (argc == 3 && !strcmp(argv[1], "--open") && getenv("LUMEN_RECORDER_NOTE_TEST")) {
+        LNOpenRecording([NSString stringWithUTF8String:argv[2]], nil);
+        finishTranscripts();
+        [pool drain];
+        return 0;
+    }
 
     char tmpTmpl[] = "/tmp/lumen-recorder-unit-XXXXXX";
     char *tmpBase = mkdtemp(tmpTmpl);
@@ -693,6 +777,7 @@ int main(int argc, const char *argv[]) {
         [ctrl stopPlayback:nil];
         CHECK([[ctrl player] isPlaying] == NO && fabs([[ctrl player] positionSeconds]) < 0.01,
               "Stop resets playback cleanly");
+        if (getenv("LUMEN_RECORDER_NOTE_TEST")) testNotes(ctrl, runDir);
     }
 
     // 4. Dual-channel capture, microphone privacy lease, LMLifetime activity & MCP handlers

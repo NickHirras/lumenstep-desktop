@@ -85,6 +85,7 @@ COPY desktop/lumen-capture /usr/bin/lumen-capture
 COPY desktop/lumen-mcp /usr/bin/lumen-mcp
 COPY desktop/capture_cli.py /usr/lib/lumenstep/desktop/capture_cli.py
 COPY login/show-capture /usr/lib/lumenstep/show-capture
+COPY --chmod=0755 desktop/note-capture /usr/lib/lumenstep/note-capture
 COPY login/greeter login/greeter/
 COPY first-start/rules.m first-start/build first-start/
 COPY login/lumen-power-helper.c login/lumen-power-helper.c

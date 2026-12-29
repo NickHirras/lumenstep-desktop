@@ -99,6 +99,20 @@ class OpeningTest(unittest.TestCase):
             time.sleep(.002)
         return longest
 
+    @patch('opening.subprocess.run')
+    def test_note_capture_fails_once_and_stays_local(self, run):
+        run.return_value = SimpleNamespace(stdout=b'{"ok":false,"error":"Copy text or an image first."}', returncode=1)
+        self.opening.note_capture('clipboard', 'Clipboard')
+        self.pump(lambda: not self.opening.busy)
+        self.assertEqual(self.errors, ['Copy text or an image first.'])
+        self.assertEqual(run.call_args.args[0], ['/usr/bin/lumen-notes', '--json'])
+        self.assertEqual(json.loads(run.call_args.kwargs['input']),
+                         dict(action='capture', kind='clipboard', source='Clipboard'))
+        self.lock.touch()
+        self.opening.note_capture('text', 'Editor', text='private')
+        self.pump(lambda: not self.opening.busy)
+        run.assert_called_once()
+
     def test_an_app_that_never_answers(self):
         app = self.app('org.lumenstep.dictionary', answers=False)
         begun = time.monotonic()

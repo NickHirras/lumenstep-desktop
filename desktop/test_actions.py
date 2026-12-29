@@ -21,6 +21,7 @@ testenv.isolate()
 from actions_broker import (
     ActionsBroker,
     NOTES_DRAFT,
+    NOTES_INBOX,
     ProviderRegistry,
     apply_deterministic_format,
     build_ai_transform_prompt,
@@ -758,6 +759,41 @@ class ReferenceRowTests(unittest.TestCase):
         self.assertEqual(self.opened, [])
         self.assertEqual(self.failed, [])
         self.assertFalse((self.run_dir / 'drafts').exists())
+
+    @patch('notes_mcp.installed', return_value=True)
+    def test_save_selection_to_inbox(self, installed):
+        text = '  🎨\nFollow up.\n'
+        meta = dict(self.WORD, types=['text'], editable=False, char_count=len(text.encode('utf-16-le')) // 2)
+        invoke = dict(op='invoke_selection', action_id=NOTES_INBOX, revision=1, text=text)
+        capture = self.broker.opening.note_capture = Mock()
+
+        def offered(**changes):
+            self.broker._handle_message({**meta, **changes})
+            return any(row['id'] == NOTES_INBOX for row in self.sent[-1]['selection_actions'])
+
+        installed.return_value = False
+        self.assertFalse(offered())
+        installed.return_value = True
+        for changes in ({'protected': True}, {'types': ['caret']}, {'count': 2}, {'char_count': 32769}):
+            self.assertFalse(offered(**changes))
+            self.broker._handle_message(invoke)
+        self.assertTrue(offered(char_count=32768))
+        self.assertTrue(offered())
+        self.broker._handle_message(dict(invoke, revision=2))
+        self.broker._handle_message(dict(invoke, text='missing'))
+        self.broker.lock_path.touch()
+        self.broker._handle_message(invoke)
+        self.broker.lock_path.unlink()
+        self.broker.registry.set_enabled(NOTES_INBOX, False)
+        self.broker._handle_message(invoke)
+        self.assertFalse(offered())
+        capture.assert_not_called()
+        self.broker.registry.set_enabled(NOTES_INBOX, True)
+        self.assertTrue(offered())
+        self.broker.menu_session = Mock(app_name='Reader')
+        self.broker._handle_message(invoke)
+        self.broker._handle_message(invoke)
+        capture.assert_called_once_with('text', 'Reader', text=text)
 
     def test_selected_word_shows_its_definition(self):
         row = self.lookup_row(word='harbors')

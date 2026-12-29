@@ -171,6 +171,15 @@ int main(void) {
         @"\"Alex Morgan\" <alex@example.invalid>", @"subtitle",
         [@"First  line\n" stringByPaddingToLength:900 withString:@"x" startingAtIndex:0], @"detail",
         @"<b>secret markup</b>", @"markup", nil];
+    NSDictionary *link = LMailNotesReference(kept, YES);
+    CHECK([link count] == 5 && [[link objectForKey:@"action"] isEqual:@"capture"] &&
+        [[link objectForKey:@"kind"] isEqual:@"reference"] && [[link objectForKey:@"source"] isEqual:@"Mail"] &&
+        [[link objectForKey:@"title"] isEqual:@"Trail plan"] &&
+        [[link objectForKey:@"uri"] isEqual:@"lumen-mail://message/mbox-id%3A%3Cone%40example.invalid%3E"]);
+    CHECK(!LMailNotesReference(kept, NO));
+    [kept setObject:@"box/1" forKey:@"source"];
+    CHECK([[[LMailNotesReference(kept, NO) objectForKey:@"uri"] stringByRemovingPercentEncoding]
+        isEqual:@"lumen-mail://message/online-id:box/1|mbox:Inbox:4"]);
     NSDictionary *fields = LMailDesktopFields(kept, @"/mail/Inbox");
     CHECK([[fields objectForKey:@"subject"] isEqual:@"Trail plan"]);
     CHECK([[fields objectForKey:@"sender"] isEqual:@"Alex Morgan"]);
@@ -184,7 +193,9 @@ int main(void) {
     [kept removeObjectForKey:@"thread"];
     [kept setObject:@"idx:4" forKey:@"flagKey"];
     CHECK([[LMailDesktopFields(kept, nil) objectForKey:@"thread_id"] isEqual:@"mbox:Inbox:4"]);
+    CHECK(!LMailNotesReference(kept, YES));
     [kept setObject:[NSNumber numberWithBool:YES] forKey:@"restricted"];
+    CHECK(!LMailNotesReference(kept, NO));
     CHECK(!LMailDesktopFields(kept, nil) && !LMailDesktopFields(nil, nil));
 
     LMailDraftStore *blocked = [[LMailDraftStore alloc] initWithDirectory:first];
@@ -316,6 +327,8 @@ int main(void) {
     CHECK([FOUND(@"mbox:Team: news.mbox:0", nil, @"Gone") isEqual:@"mbox:Team: news.mbox:0"]);
     // The message was filed in another folder, and its old position holds a different one.
     CHECK([FOUND(@"mbox:Team: news.mbox:0", nil, [firstMsg objectForKey:@"title"]) isEqual:[firstMsg objectForKey:@"id"]]);
+    CHECK([FOUND(@"mbox-id:<two@example.com>", nil, nil) isEqual:@"mbox:Team: news.mbox:1"]);
+    CHECK(!FOUND(@"mbox-id:<gone@example.com>", nil, @"Lunch plans"));
     CHECK([FOUND(@"two@example.com", nil, nil) isEqual:@"mbox:Team: news.mbox:1"]);
     CHECK([FOUND(@"<one@example.com>", @"Inbox", nil) isEqual:@"mbox:Team: news.mbox:0"]);
     CHECK([FOUND(@"lunch", nil, @"lunch") isEqual:@"mbox:Team: news.mbox:0"]);

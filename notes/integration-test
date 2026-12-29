@@ -16,10 +16,11 @@ cd "$(dirname "$0")/.."
 image=${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}
 [[ -x build/notes/LumenNotes.app/LumenNotes && -d build/Lumen.theme ]] ||
     { echo 'Run ./lumen notes-test first.' >&2; exit 1; }
+mkdir -p build/notes/creation
 podman run --rm --init --network=none --cpus=4 --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
     --security-opt mask=/usr/bin/Xwayland -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime \
     -e WLR_RENDERER=pixman -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 \
-    -v "$PWD/desktop:/desktop:ro" -v "$PWD/notes:/notes:ro" \
+    -v "$PWD/build/notes/creation:/out" -v "$PWD/desktop:/desktop:ro" -v "$PWD/notes:/notes:ro" \
     -v "$PWD/notes/start:/usr/bin/lumen-notes:ro" -v "$PWD/build/notes/LumenNotes.app:/opt/LumenNotes.app:ro" \
     -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" "$image" bash -ec '
     mkdir -p -m 700 "$XDG_RUNTIME_DIR" "$HOME/GNUstep/Library" "$HOME/.config"
@@ -29,7 +30,7 @@ podman run --rm --init --network=none --cpus=4 --userns=keep-id:uid=1000,gid=100
     python3 -B /desktop/decorations.py
     cp -r /desktop/config /tmp/config
     status=0
-    timeout 60 dbus-run-session -- labwc-native -C /tmp/config \
+    timeout 90 dbus-run-session -- labwc-native -C /tmp/config \
         -S "bash /notes/integration-test session" 2>/tmp/labwc.log || status=$?
     cat /tmp/test.log || true
     [[ $status == 0 && -f /tmp/passed ]] || { tail -40 /tmp/labwc.log; exit 1; }'

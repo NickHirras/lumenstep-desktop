@@ -16,14 +16,15 @@
 // or switching notes cannot change which revision or selection is used.
 @interface LNJob : NSObject {
     NSDictionary *note;
-    NSString *format, *path;
+    NSString *format, *path, *action;
+    NSData *sharedTarget;
     NSWindow *window;
     id owner;
     LMActivity *activity;
-    BOOL wireframe, canceled, committing;
+    BOOL canceled, committing;
 }
 - (id)initWithNote:(NSDictionary *)revision window:(NSWindow *)source owner:(id)target;
-- (void)share:(BOOL)design;
+- (void)share:(NSString *)command source:(NSDictionary *)source;
 - (void)save:(NSString *)type;
 @end
 
@@ -42,6 +43,8 @@
     [owner release];
     [format release];
     [path release];
+    [action release];
+    [sharedTarget release];
     [super dealloc];
 }
 
@@ -139,7 +142,10 @@
 
     NSTask *task = [[[NSTask alloc] init] autorelease];
     [task setLaunchPath:helper];
-    if (text || wireframe) [task setArguments:[NSArray arrayWithObject:text ? @"--text" : @"--wireframe"]];
+    NSMutableArray *arguments = [NSMutableArray arrayWithObjects:@"--action", action, nil];
+    if (text) [arguments addObject:@"--text"];
+    if (sharedTarget) [arguments addObject:@"--shared"];
+    [task setArguments:arguments];
     NSPipe *input = [NSPipe pipe], *output = [NSPipe pipe];
     [task setStandardInput:input];
     [task setStandardOutput:output];
@@ -147,7 +153,12 @@
     [task launch];
     BOOL sent = YES;
     @try {
-        [[input fileHandleForWriting] writeData:bytes];
+        NSFileHandle *pipe = [input fileHandleForWriting];
+        if (sharedTarget) {
+            [pipe writeData:sharedTarget];
+            [pipe writeData:[NSData dataWithBytes:"\n" length:1]];
+        }
+        if (bytes) [pipe writeData:bytes];
     } @catch (NSException *exception) {
         sent = NO; // The helper can close early and still explain why.
     } @finally {
@@ -158,8 +169,11 @@
     id result = [reply length] ? [NSJSONSerialization JSONObjectWithData:reply options:0 error:NULL] : nil;
     if ([result isKindOfClass:[NSDictionary class]]) {
         if (sent && ended && ![task terminationStatus] && [[result objectForKey:@"ok"] boolValue] &&
-            [[result objectForKey:@"staged"] boolValue])
+            [[result objectForKey:@"staged"] boolValue]) {
+            if ([action isEqual:@"create"])
+                return @"Describe what to create in Assistant. Use File → Attach Folder… to include a project.";
             return @"Review the draft in Assistant before sending.";
+        }
         NSString *error = [result objectForKey:@"error"];
         if ([error isKindOfClass:[NSString class]] && [error length]) return error;
     }
@@ -168,7 +182,8 @@
 
 - (NSString *)performJob {
     NSError *error = nil;
-    NSData *bytes = !path && !wireframe ? [self selectionText] : nil;
+    if ([action isEqual:@"create"]) return [self stage:nil text:NO];
+    NSData *bytes = !path && ![action isEqual:@"wireframe"] ? [self selectionText] : nil;
     BOOL text = bytes != nil;
     if (!bytes) bytes = LNExport(note, format ?: @"png", &error);
     if (!bytes) return [error localizedDescription] ?: @"Couldn’t prepare the note. Try a smaller selection.";
@@ -202,12 +217,23 @@
         [self finish:@"Couldn’t start this task. Try again."];
     }
 }
-- (void)share:(BOOL)design {
-    if (![[note objectForKey:@"objects"] count]) {
+- (void)share:(NSString *)command source:(NSDictionary *)source {
+    if (![command isEqual:@"create"] && ![[note objectForKey:@"objects"] count]) {
         [owner jobMessage:@"Select something to share with Assistant."];
         return;
     }
-    wireframe = design;
+    action = [command copy];
+    // LNKeep gives the selection its own identity. Use only the current
+    // view's grant, never a linked original's. Keep IDs off the command line.
+    if ([[source objectForKey:@"shared"] boolValue] && ![source objectForKey:@"trash"] &&
+        [[NSArray arrayWithObjects:@"diagram", @"checklist", @"summarize", @"transcribe", nil] containsObject:action]) {
+        NSArray *target = [NSArray arrayWithObjects:[source objectForKey:@"id"], [source objectForKey:@"revision"], nil];
+        sharedTarget = [[NSJSONSerialization dataWithJSONObject:target options:0 error:NULL] retain];
+        if (!sharedTarget) {
+            [owner jobMessage:@"Couldn’t identify the shared note. Reopen it and try again."];
+            return;
+        }
+    }
     [self start:@"Preparing a draft for Assistant"];
 }
 
@@ -241,10 +267,14 @@
 }
 @end
 
-void LNShareSelection(NSDictionary *note, BOOL wireframe, id owner) {
-    LNJob *job = [[LNJob alloc] initWithNote:note window:[NSApp mainWindow] owner:owner];
-    [job share:wireframe];
+void LNShareSelection(NSDictionary *selection, NSDictionary *source, NSString *action, id owner) {
+    LNJob *job = [[LNJob alloc] initWithNote:selection window:[NSApp mainWindow] owner:owner];
+    [job share:action source:source];
     [job release];
+}
+
+void LNCreateWithAssistant(id owner) {
+    LNShareSelection(nil, nil, @"create", owner);
 }
 
 void LNExportNote(NSDictionary *note, NSString *format, NSWindow *window, id owner) {

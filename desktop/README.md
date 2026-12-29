@@ -14,12 +14,18 @@ The `desktop/` directory contains the Wayland shell (the Python service and its 
 
 ![Dark System Settings with coral accent and tinted surfaces](../docs/screenshots/settings-dark.png)
 
+## Capture in Notes
+
+Press **Super+Shift+N** for a blank Inbox note, **Super+Shift+S** to select a screen area for annotation, or **Super+Shift+V** to save the current clipboard. For an excerpt, select text in an app such as Editor, press **Super+/** and choose **Save Selection to Notes**. Choose **Add to Notes…** to review a draft first. Search **note** in Actions to see the [commands and their shortcuts](../docs/hig/actions.md#capture-in-notes).
+
 ## Running & Testing
 
 ```sh
 ./lumen desktop                  # Disposable Wayland demo (AppKit shell)
 PYTHONPATH=desktop /usr/bin/python3 -B -m unittest discover -s desktop -p 'test_*.py'
 ./lumen desktop-native-test      # Native Wayland shell, menus, and apps
+bash desktop/note-capture-test   # After ./lumen build and a desktop image. Tests shortcuts and private handoff with a stand-in for Notes
+LUMEN_CAPTURE_NATIVE=1 bash desktop/note-capture-test   # After ./lumen notes-test. Repeat through the native Inbox
 bash desktop/profile-shell       # Isolated idle and launcher CPU, memory and pactl counts
 bash desktop/about-ui-test       # Branded System Settings → About page across OEMs, themes, and 320px compact layout
 bash desktop/computer-name-ui-test  # System Settings → About → Computer name: the row, the sheet and a whole headless session

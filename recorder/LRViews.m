@@ -10,6 +10,8 @@
 #import "../kit/LumenRowList.inc"
 #import "../kit/LumenProgress.inc"
 #import "../kit/LumenSend.inc"
+#import "../kit/LumenNotesCapture.h"
+#import "../notes/LNRecording.h"
 #import "../kit/LumenClipboard.h"
 #import "../kit/LumenIcons.h"
 #include <errno.h>
@@ -853,6 +855,8 @@ static CGFloat lrTextHeight(NSString *text, CGFloat width, NSDictionary *attrs) 
 - (void)commitRenameRecording:(id)sender;
 - (NSDictionary *)backend;
 - (BOOL)canMakeTranscriptOf:(LRRecording *)rec;
+- (void)refreshNotesButton;
+- (void)sendToNotesWithTranscript:(BOOL)words;
 @end
 
 @implementation LRRecorderController
@@ -1158,6 +1162,14 @@ static CGFloat lrTextHeight(NSString *text, CGFloat width, NSDictionary *attrs) 
                                                   tooltip:@"Save the words as a text file"];
     [detailPane addSubview:exportMarkdownButton];
 
+    notesButton = [[[LMSplitButton alloc] initWithFrame:NSZeroRect title:@"Add to Notes"
+        target:self action:@selector(addToNotes:)] autorelease];
+    [notesButton setPrimaryLabel:@"Add a recording link to the Inbox in Notes (Ctrl+Shift+N)"];
+    [notesButton setMenuLabel:@"Choose whether to include the transcript"];
+    [notesButton setMenuProvider:self];
+    [notesButton setTonal:YES];
+    [detailPane addSubview:notesButton];
+
     summarizeAssistantButton = [self makeBarButtonWithCommand:@"summarize_assistant"
                                                         label:@"Summarize in Assistant…"
                                                          icon:-1
@@ -1262,9 +1274,15 @@ static CGFloat lrTextHeight(NSString *text, CGFloat width, NSDictionary *attrs) 
     CGFloat availW = MAX(200.0, NSWidth(cols.detail) - pad * 2);
     CGFloat y = pad;
 
+    // Use the spare end of the navigation row at phone widths. Another
+    // wrapped action here would push the transcript below the window.
+    CGFloat notesW = ceil([notesButton fittingSize].width);
+    BOOL besideBack = compactLayout && notesW + LMSpace2 + 118.0 <= availW;
     if (compactLayout) {
         [backToListButton setHidden:NO];
-        [backToListButton setFrame:NSMakeRect(pad, y, 118.0, LMSizeTarget)];
+        [backToListButton setFrame:LMLogicalRect([detailPane bounds], NSMakeRect(pad, y, 118.0, LMSizeTarget), opts.rtl)];
+        if (besideBack) [notesButton setFrame:LMLogicalRect([detailPane bounds],
+            NSMakeRect(pad + availW - notesW, y, notesW, LMSizeTarget), opts.rtl)];
         y += LMSizeTarget + LMSpace2;
     } else {
         [backToListButton setHidden:YES];
@@ -1338,13 +1356,13 @@ static CGFloat lrTextHeight(NSString *text, CGFloat width, NSDictionary *attrs) 
     // 1-Click Actions Row (uses intrinsic fittingSize so labels never truncate unnecessarily,
     // and wraps cleanly across lines at compact 320 widths!)
     NSArray *actionBtns = [NSArray arrayWithObjects:
-        copyTranscriptButton, openEditorButton, exportMarkdownButton, summarizeAssistantButton, nil];
+        copyTranscriptButton, openEditorButton, exportMarkdownButton, notesButton, summarizeAssistantButton, nil];
     CGFloat ax = pad;
-    BOOL words = [self showsWords]; // these act on the words, so they wait for them
-    for (NSUInteger i = 0; i < [actionBtns count]; i++) {
-        LMBarButton *btn = [actionBtns objectAtIndex:i];
-        [btn setHidden:!words];
-        if (!words) continue;
+    BOOL words = [self showsWords];
+    for (id btn in actionBtns) {
+        BOOL visible = btn == notesButton ? recActive || [self selectedRecording] != nil : words;
+        [btn setHidden:!visible];
+        if (!visible || (btn == notesButton && besideBack)) continue;
         CGFloat naturalW = ceil([btn fittingSize].width) + 4.0;
         CGFloat bw = MIN(availW, MAX(96.0, naturalW));
         if (ax > pad && (ax + bw > pad + availW)) {
@@ -1354,7 +1372,7 @@ static CGFloat lrTextHeight(NSString *text, CGFloat width, NSDictionary *attrs) 
         [btn setFrame:NSMakeRect(ax, y, bw, LMSizeTarget)];
         ax += bw + 6.0;
     }
-    y += words ? LMSizeTarget + LMSpace3 : LMSpace1;
+    y += ax > pad ? LMSizeTarget + LMSpace3 : LMSpace1;
 
     // Transcript Scroll Area
     CGFloat transH = MAX(100.0, NSHeight(cols.detail) - y - pad);
@@ -1375,6 +1393,21 @@ static CGFloat lrTextHeight(NSString *text, CGFloat width, NSDictionary *attrs) 
 
 - (BOOL)showsWords {
     return ![capture isActive] && [[[self selectedRecording] segments] count] > 0;
+}
+
+- (BOOL)canAddToNotesWithTranscript:(BOOL)words {
+    if (notesActivity || renamingTitle || LMWindowHasActiveSheet(mainWindow)) return NO;
+    if ([capture isActive]) return !words && [[capture recordingId] length];
+    LRRecording *rec = [self selectedRecording];
+    return rec && (![searchQuery length] || [rec matchesSearchQuery:searchQuery])
+        && (!words || [self showsWords]);
+}
+
+- (void)refreshNotesButton {
+    if (!notesButton) return;
+    BOOL enabled = [self canAddToNotesWithTranscript:NO] && LMNotesAvailable();
+    [notesButton setPrimaryEnabled:enabled];
+    [notesButton setMenuEnabled:enabled && [self showsWords]];
 }
 
 - (NSString *)activeSegmentIdForCurrentPosition {
@@ -1485,7 +1518,8 @@ static CGFloat lrTextHeight(NSString *text, CGFloat width, NSDictionary *attrs) 
         [playbackSlider displaySeconds:0.0 duration:0.0 identity:@"none"];
     }
 
-    if ([copyTranscriptButton isHidden] == [self showsWords]) [self layoutInterface];
+    if ([copyTranscriptButton isHidden] == [self showsWords] ||
+        [notesButton isHidden] == (recActive || hasSel)) [self layoutInterface];
 
     [titleLabel setTextColor:LMRawColor(p.ink)];
     [metaLabel setTextColor:LMRawColor(p.muted)];
@@ -1579,6 +1613,7 @@ static CGFloat lrTextHeight(NSString *text, CGFloat width, NSDictionary *attrs) 
                                          query:searchQuery
                                       forWidth:w];
     }
+    [self refreshNotesButton];
     [self refreshControlsState];
 }
 
@@ -1693,6 +1728,10 @@ static CGFloat lrTextHeight(NSString *text, CGFloat width, NSDictionary *attrs) 
         [self summarizeInAssistant:nil];
         return YES;
     }
+    if (ctrlShift && [low isEqualToString:@"n"]) {
+        if (![event isARepeat]) [self addToNotes:nil];
+        return YES;
+    }
     if (flags == NSAlternateKeyMask && key == NSLeftArrowFunctionKey && compactLayout && compactPage == LMDetail) {
         [self navigateBackToList:nil];
         return YES;
@@ -1704,6 +1743,7 @@ static CGFloat lrTextHeight(NSString *text, CGFloat width, NSDictionary *attrs) 
     if (flags == 0 && key == 0x1b) { // Escape
         if (renamingTitle) {
             renamingTitle = NO;
+            [self refreshNotesButton];
             [self layoutInterface];
             return YES;
         }
@@ -1748,6 +1788,13 @@ static CGFloat lrTextHeight(NSString *text, CGFloat width, NSDictionary *attrs) 
         return !recActive;
     }
     if (sel_isEqual(act, @selector(startNewRecording:))) return !recActive;
+    if (sel_isEqual(act, @selector(addToNotes:))) {
+        if ([[item keyEquivalent] length])
+            [item setTitle:recActive ? @"Add Live Recording to Notes" : @"Add to Notes"];
+        return [self canAddToNotesWithTranscript:NO] && LMNotesAvailable();
+    }
+    if (sel_isEqual(act, @selector(addWithTranscriptToNotes:)))
+        return [self canAddToNotesWithTranscript:YES] && LMNotesAvailable();
     if (sel_isEqual(act, @selector(makeTranscript:))) return [self canMakeTranscriptOf:sel];
     if (sel_isEqual(act, @selector(pauseOrResumeRecording:))) {
         [item setTitle:([capture isPaused] ? @"Resume Recording" : @"Pause Recording")];
@@ -1891,6 +1938,7 @@ static CGFloat lrTextHeight(NSString *text, CGFloat width, NSDictionary *attrs) 
 - (void)applicationDidBecomeActive:(NSNotification *)note {
     (void)note;
     [self forgetBackend];
+    [self refreshNotesButton];
     [transcriptListView reloadNotice];
 }
 
@@ -2090,6 +2138,7 @@ static CGFloat lrTextHeight(NSString *text, CGFloat width, NSDictionary *attrs) 
     [self showToast:nil];
     [self beginLiveRecordingActivity];
     compactPage = LMDetail;
+    [self refreshNotesButton];
     [self layoutInterface];
     [self refreshControlsState];
 }
@@ -2128,6 +2177,7 @@ static CGFloat lrTextHeight(NSString *text, CGFloat width, NSDictionary *attrs) 
     if (!rec) {
         [self endLiveRecordingActivity];
         [self showProblem:([err localizedDescription] ?: @"The recording wasn’t saved. Press Record to try again.")];
+        [self refreshNotesButton];
         [self layoutInterface];
         [self refreshControlsState];
         return;
@@ -2261,6 +2311,7 @@ static CGFloat lrTextHeight(NSString *text, CGFloat width, NSDictionary *attrs) 
     LRRecording *sel = [self selectedRecording];
     if (!sel || [capture isActive]) return;
     renamingTitle = YES;
+    [self refreshNotesButton];
     compactPage = LMDetail;
     [renameField setStringValue:[sel title]];
     [self layoutInterface];
@@ -2317,6 +2368,61 @@ static CGFloat lrTextHeight(NSString *text, CGFloat width, NSDictionary *attrs) 
     if (LMCopyPlainText(line, transcriptListView, [transcriptListView rectForRow:idx])) {
         [self showToast:@"Line copied"];
     }
+}
+
+- (void)addToNotes:(id)sender { [self sendToNotesWithTranscript:NO]; }
+- (void)addWithTranscriptToNotes:(id)sender { [self sendToNotesWithTranscript:YES]; }
+
+- (NSMenu *)menuForSplitButton:(LMSplitButton *)button {
+    if (button != notesButton) return nil;
+    NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"Add to Notes"] autorelease];
+    [[menu addItemWithTitle:@"Add Link Only" action:@selector(addToNotes:) keyEquivalent:@""] setTarget:self];
+    [[menu addItemWithTitle:@"Add Link and Transcript" action:@selector(addWithTranscriptToNotes:)
+              keyEquivalent:@""] setTarget:self];
+    return menu;
+}
+
+- (void)sendToNotesWithTranscript:(BOOL)words {
+    if (![self canAddToNotesWithTranscript:words]) return;
+    if (!LMNotesAvailable()) {
+        [self showProblem:@"Notes is unavailable. Check that it’s installed and the screen is unlocked."];
+        return;
+    }
+    // The previous selection remains in the sidebar during a take. Never
+    // give its title or words to a link for the live recording.
+    BOOL live = [capture isActive];
+    LRRecording *rec = live ? nil : [self selectedRecording];
+    NSString *rid = live ? [capture recordingId] : [rec recordingId];
+    NSString *uri = [LNRecordingScheme stringByAppendingString:rid];
+    NSString *title = live ? LRDefaultRecordingTitle([capture source], [[NSDate date] timeIntervalSince1970])
+                           : [rec title];
+    NSDictionary *link = LNIsRecordingURI(uri) ? LMNotesReference(title, @"Recorder", uri) : nil;
+    if (!link) {
+        [self showProblem:@"This recording has no usable link. You can still copy its transcript."];
+        return;
+    }
+    NSMutableDictionary *request = [NSMutableDictionary dictionaryWithDictionary:link];
+    if (words) {
+        NSString *text = [rec plainTranscriptTextWithLimit:65536];
+        if (![text length]) {
+            [self showProblem:@"The transcript is too long. Choose File → Add to Notes for just the link."];
+            return;
+        }
+        [request setObject:text forKey:@"text"];
+    }
+    notesActivity = [LMActivity begin:@"Adding to Notes" owner:self show:@selector(showRecorderFromActivity:) stop:NULL];
+    [self refreshNotesButton];
+    [notesActivity setAppIdentifier:@"org.lumenstep.recorder"];
+    [LMSend notesCapture:request target:self then:@selector(sentToNotes:)];
+}
+
+- (void)sentToNotes:(LMSend *)sent {
+    LMActivity *finished = notesActivity;
+    notesActivity = nil;
+    [self refreshNotesButton];
+    if ([sent ok]) [self showToast:@"Added to the Inbox in Notes"];
+    else [self showProblem:@"Couldn’t confirm the note. Check the Inbox in Notes before trying again."];
+    [finished finish];
 }
 
 - (void)launchEditorWithDraftPath:(NSString *)draftPath {
@@ -2517,6 +2623,31 @@ static CGFloat lrTextHeight(NSString *text, CGFloat width, NSDictionary *attrs) 
     return YES;
 }
 
+- (void)openRecordingLink:(NSString *)uri {
+    NSString *rid = LNIsRecordingURI(uri) ? [uri substringFromIndex:[LNRecordingScheme length]] : nil;
+    if ([capture isActive]) {
+        if ([[capture recordingId] isEqual:rid]) {
+            compactPage = LMDetail;
+            [self layoutInterface];
+        } else {
+            [self showProblem:@"Finish the current recording, then open the link again."];
+        }
+        return;
+    }
+    LRRecording *rec = [store recordingForId:rid];
+    if (!rec) {
+        [self showProblem:@"This recording is no longer in Recorder."];
+        return;
+    }
+    if (renamingTitle && ![selectedRecordingId isEqual:rid]) {
+        [self showProblem:@"Finish renaming this recording, then open the link again."];
+        return;
+    }
+    if ([searchQuery length]) [self clearSearch:nil];
+    [self dismissToast:nil];
+    [self selectRecording:rec moveToDetail:YES];
+}
+
 - (void)applyCommandLineArguments:(NSArray *)args {
     if (![args count]) return;
     NSString *selectArg = nil;
@@ -2526,7 +2657,10 @@ static CGFloat lrTextHeight(NSString *text, CGFloat width, NSDictionary *attrs) 
 
     for (NSUInteger i = 1; i < [args count]; i++) {
         NSString *a = [args objectAtIndex:i];
-        if ([a isEqualToString:@"-SelectRecording"] && i + 1 < [args count]) {
+        if ([a hasPrefix:LNRecordingScheme]) {
+            [self openRecordingLink:a];
+            return;
+        } else if ([a isEqualToString:@"-SelectRecording"] && i + 1 < [args count]) {
             selectArg = [args objectAtIndex:++i];
         } else if ([a isEqualToString:@"-SeekSeconds"] && i + 1 < [args count]) {
             seekSec = [[args objectAtIndex:++i] doubleValue];
@@ -2559,7 +2693,8 @@ static CGFloat lrTextHeight(NSString *text, CGFloat width, NSDictionary *attrs) 
         NSMutableArray *syntheticArgs = [NSMutableArray arrayWithObject:@"LumenRecorder"];
         [syntheticArgs addObjectsFromArray:urls];
         [self applyCommandLineArguments:syntheticArgs];
-        if ([urls count] == 1 && ![[urls objectAtIndex:0] hasPrefix:@"-"]) {
+        if ([urls count] == 1 && ![[urls objectAtIndex:0] hasPrefix:@"-"] &&
+            ![[urls objectAtIndex:0] hasPrefix:LNRecordingScheme]) {
             LRRecording *matched = [store resolveRecordingByIdOrQuery:[urls objectAtIndex:0]];
             if (matched) [self selectRecording:matched moveToDetail:YES];
         }

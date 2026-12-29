@@ -16,7 +16,6 @@ static inline NSRect LNBox(NSPoint a, NSPoint b) {
 }
 static inline NSPoint LNStart(NSDictionary *o) { return NSMakePoint(LNValue(o,@"x"), LNValue(o,@"y")); }
 static inline NSPoint LNEnd(NSDictionary *o) { return LNOffset(LNStart(o), LNValue(o,@"w"), LNValue(o,@"h")); }
-static inline NSRect LNFrame(NSDictionary *o) { return LNBox(LNStart(o), LNEnd(o)); }
 static inline void LNSetFrame(NSMutableDictionary *o, NSRect r) {
     [o setObject:[NSNumber numberWithDouble:r.origin.x] forKey:@"x"];
     [o setObject:[NSNumber numberWithDouble:r.origin.y] forKey:@"y"];
@@ -28,6 +27,53 @@ static inline BOOL LNShape(NSDictionary *o) {
 }
 static inline BOOL LNConnector(NSDictionary *o) {
     return [LNKind(o) isEqual:@"line"] || [LNKind(o) isEqual:@"arrow"];
+}
+
+// A bypass is an extra vertical run outside a flowchart. Keep only its
+// signed distance from the outer endpoint so the route follows a move, a
+// duplicate and an endpoint edit. A bypass can also enter from above when
+// its departure or arrival would otherwise cut through a sibling node.
+static inline CGFloat LNTrackX(NSDictionary *o) {
+    CGFloat track = LNValue(o,@"track");
+    NSPoint a = LNStart(o), b = LNEnd(o);
+    return (track<0 ? MIN(a.x,b.x) : MAX(a.x,b.x)) + track;
+}
+
+static inline NSSize LNCaptionSize(NSString *text) {
+    if (![text length]) return NSZeroSize;
+    CGFloat width = MIN(208,MAX(2*LMSpace4,ceil([text length]*LMTypeBodySize*.62)+LMSpace4));
+    return NSMakeSize(width,[text length]>18 ? 2*LMTypeBodyHeight : LMTypeBodyHeight);
+}
+
+// The paper, hit-testing and export all use the same label position. Leave
+// the corners of diamonds and the ends of ellipses clear of lettering.
+static inline NSRect LNDiagramLabelRect(NSDictionary *o) {
+    NSString *label = [o objectForKey:@"text"];
+    if (![label length]) return NSZeroRect;
+    NSPoint a = LNStart(o), b = LNEnd(o);
+    NSRect r = LNBox(a,b);
+    if (LNConnector(o)) {
+        NSPoint center = LNCenter(r);
+        if ([o objectForKey:@"track"]) center.x = LNTrackX(o);
+        else if ([[o objectForKey:@"route"] isEqual:@"elbow"]) center.x = b.x;
+        NSSize size = LNCaptionSize(label);
+        return NSMakeRect(center.x-size.width/2,center.y-size.height/2,size.width,size.height);
+    }
+    if ([LNKind(o) isEqual:@"diamond"]) return NSInsetRect(r,.20*NSWidth(r),.30*NSHeight(r));
+    if ([LNKind(o) isEqual:@"ellipse"]) return NSInsetRect(r,.125*NSWidth(r),.20*NSHeight(r));
+    return NSInsetRect(r,MIN(LMSpace4,.12*NSWidth(r)),MIN(LMSpace2,.12*NSHeight(r)));
+}
+
+static inline NSRect LNFrame(NSDictionary *o) {
+    NSRect box = LNBox(LNStart(o), LNEnd(o));
+    if ([o objectForKey:@"track"]) {
+        CGFloat x = LNTrackX(o);
+        box = NSUnionRect(box,NSMakeRect(x,NSMinY(box),.1,NSHeight(box)));
+        if ([o objectForKey:@"route"]) box = NSInsetRect(box,0,-LMSpace6);
+    }
+    if (LNConnector(o) && [[o objectForKey:@"text"] length])
+        box = NSUnionRect(box,LNDiagramLabelRect(o));
+    return box;
 }
 
 // Intersect the ray from the shape center with its actual boundary.
@@ -70,6 +116,13 @@ static inline NSDictionary *LNAttach(NSDictionary *connector, NSDictionary *from
     BOOL elbow = [[connector objectForKey:@"route"] isEqual:@"elbow"];
     NSPoint first = from ? (elbow ? LNElbowAnchor(from,b,YES) : LNAnchor(from,b)) : a;
     NSPoint last = to ? (elbow ? LNElbowAnchor(to,a,NO) : LNAnchor(to,a)) : b;
+    if ([connector objectForKey:@"track"]) {
+        CGFloat side = LNValue(connector,@"track")<0 ? -1 : 1;
+        if (from) first = elbow ? LNOffset(a,0,NSHeight(LNFrame(from))/2) :
+            LNOffset(a,side*NSWidth(LNFrame(from))/2,0);
+        if (to) last = elbow ? LNOffset(b,0,-NSHeight(LNFrame(to))/2) :
+            LNOffset(b,side*NSWidth(LNFrame(to))/2,0);
+    }
     NSMutableDictionary *o = [NSMutableDictionary dictionaryWithDictionary:connector];
     if (from) [o setObject:LNKey(from) forKey:@"from"]; else [o removeObjectForKey:@"from"];
     if (to) [o setObject:LNKey(to) forKey:@"to"]; else [o removeObjectForKey:@"to"];
@@ -98,7 +151,15 @@ static inline NSBezierPath *LNDiagramPath(NSDictionary *o) {
         [path setLineCapStyle:NSRoundLineCapStyle];
         [path setLineJoinStyle:NSRoundLineJoinStyle];
         [path moveToPoint:a];
-        if ([[o objectForKey:@"route"] isEqual:@"elbow"] && a.x != b.x && a.y != b.y) {
+        if ([o objectForKey:@"track"]) {
+            CGFloat x = LNTrackX(o);
+            CGFloat lead = [o objectForKey:@"route"] ? LMSpace6 : 0;
+            if (lead) [path lineToPoint:LNOffset(a,0,lead)];
+            [path lineToPoint:NSMakePoint(x,a.y+lead)];
+            a = NSMakePoint(x,b.y-lead);
+            [path lineToPoint:a];
+            if (lead) { a = LNOffset(b,0,-lead); [path lineToPoint:a]; }
+        } else if ([[o objectForKey:@"route"] isEqual:@"elbow"] && a.x != b.x && a.y != b.y) {
             a = NSMakePoint(b.x,a.y);
             [path lineToPoint:a];
         }
@@ -123,6 +184,7 @@ static inline BOOL LNDiagramHit(NSDictionary *o, NSPoint p, CGFloat tolerance) {
     CGFloat pad = reach + ([LNKind(o) isEqual:@"arrow"] ? LMSpace3+width : 0);
     NSRect bounds = NSInsetRect(LNFrame(o),-pad,-pad);
     if (p.x < NSMinX(bounds) || p.x > NSMaxX(bounds) || p.y < NSMinY(bounds) || p.y > NSMaxY(bounds)) return NO;
+    if (LNConnector(o) && NSPointInRect(p,LNDiagramLabelRect(o))) return YES;
     NSBezierPath *path = LNDiagramPath(o);
     if (LNShape(o) && [path containsPoint:p]) return YES;
     path = [path bezierPathByFlatteningPath];

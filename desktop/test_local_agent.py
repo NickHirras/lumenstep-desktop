@@ -64,6 +64,7 @@ class Selection(unittest.TestCase):
                 ('search for the harbor budget', 'desktop_search'),
                 ('write a new note about tides', 'editor_new_note_draft'),
                 ('draw a diagram in Notes', 'notes_propose_edits'),
+                ('make a wireframe of a settings window', 'notes_create_canvas'),
                 ('rename my holiday files', 'files_batch_rename'),
                 ('move old files to the trash', 'files_trash'),
                 ('reply to that email', 'mail_open_reply_draft'),
@@ -123,6 +124,17 @@ class Selection(unittest.TestCase):
         odd = dict(name='files_list', inputSchema=dict(properties=dict(path=None), required=['path', 'gone']))
         self.assertEqual(agent.select_tools_for_turn([odd], prompt='files')[0]['function']['parameters'],
                          dict(type='object', properties=dict(path={}), required=['path']))
+
+    def test_canvas_requests_keep_the_shared_note_and_drawing_tools(self):
+        project = self.pick('Make me a flowchart for the Deposit Funds function in this project')
+        self.assertTrue({'notes_create_diagram', 'files_search', 'files_read_text'} <= set(project))
+        for prompt, tool in [('Add a flowchart to the shared note about tides', 'notes_create_diagram'),
+                             ('Put a checklist in Notes', 'notes_create_canvas')]:
+            with self.subTest(prompt=prompt):
+                names = self.pick(prompt, attached_folders=['/project'])
+                self.assertIn(tool, names)
+                self.assertIn('notes_read', names)
+                self.assertIn('notes_search', names)
 
     def test_projection_keeps_types_and_formats(self):
         tool = next(tool for tool in self.catalog if tool['name'] == 'calendar_open_event_draft')
@@ -249,6 +261,28 @@ class TurnCase(unittest.TestCase):
 
 
 class Turns(TurnCase):
+    def test_project_flowchart_reads_source_then_stages_review(self):
+        path = self.folder / 'ledger.py'
+        path.write_text('def deposit_funds(balance, amount):\n    return balance + amount\n')
+        graph = dict(title='Deposit Funds', nodes=[dict(key='a', kind='start', label='Deposit Funds'),
+                                                   dict(key='b', kind='end', label='Return balance + amount')],
+                     edges=[{'from': 'a', 'to': 'b'}])
+        with patch('lumen_mcp.notes_mcp.installed', return_value=True), patch(
+                'lumen_mcp.notes_mcp.dispatch', return_value=dict(ok=True, status='Review in Notes.')) as dispatch:
+            self.turn(native(('files_read_text', dict(path=str(path)))), native(('notes_create_diagram', graph)),
+                      'Review the diagram in Notes.', attached_folders=[str(self.folder)],
+                      prompt='Make me a flowchart for the Deposit Funds function in this project')
+        tools = self.requests[0][1]
+        self.assertLessEqual(agent.estimate_tokens(tools), 650)
+        found = {t['function']['name']: t['function'] for t in tools}
+        self.assertIn('files_search', found)
+        fields = found['notes_create_diagram']['parameters']['properties']
+        self.assertIn('decision', fields['nodes']['description'])
+        self.assertIn('from,to', fields['edges']['description'])
+        self.assertIn('return balance + amount', self.results(1)[0])
+        dispatch.assert_called_once_with('notes_create_diagram', graph)
+        self.assertEqual(self.outcomes[-1]['app'], 'Notes')
+
     def test_native_calls_run_on_the_host(self):
         path = str(self.folder / 'tides.txt')
         reply = self.turn(native(('files_read_text', dict(path=path)), text='Let me read it.'), 'High tide is at 11:45.',

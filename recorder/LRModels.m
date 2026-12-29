@@ -107,6 +107,11 @@ NSString *LRCaptureSourceDisplayLabel(LRCaptureSource source) {
     }
 }
 
+NSString *LRDefaultRecordingTitle(LRCaptureSource source, NSTimeInterval time) {
+    NSString *prefix = source == LRSourceMicrophone ? @"Voice Memo" : LRCaptureSourceDisplayLabel(source);
+    return [NSString stringWithFormat:@"%@ · %@", prefix, lrShortLocalDateFromEpoch(time)];
+}
+
 NSString *LRFormatTimestamp(double seconds) {
     if (!isfinite(seconds) || seconds < 0.0) seconds = 0.0;
     long total = (long)floor(seconds + 1e-6);
@@ -845,12 +850,18 @@ static NSArray *lrQueryTokens(NSString *query) {
 }
 
 - (NSString *)plainTranscriptText {
-    if (![segments count]) return @"";
-    NSMutableArray *lines = [NSMutableArray arrayWithCapacity:[segments count]];
+    return [self plainTranscriptTextWithLimit:NSUIntegerMax];
+}
+
+- (NSString *)plainTranscriptTextWithLimit:(NSUInteger)limit {
+    NSMutableString *text = [NSMutableString string];
     for (LRTranscriptSegment *seg in segments) {
-        [lines addObject:[seg formattedRowText]];
+        NSString *line = [seg formattedRowText];
+        if ([text length]) [text appendString:@"\n"];
+        if ([text length] > limit || [line length] > limit - [text length]) return nil;
+        [text appendString:line];
     }
-    return [lines componentsJoinedByString:@"\n"];
+    return text;
 }
 
 - (NSString *)mcpBoundedTranscriptWithMaxBytes:(NSUInteger)maxBytes truncated:(BOOL *)outTruncated {
@@ -2553,12 +2564,8 @@ static void lrDropFront(NSMutableData *pcm, NSUInteger *dropped, NSUInteger upTo
     [self closeLiveFiles];
 
     NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
-    NSString *defaultPrefix = (source == LRSourceMeetingDual) ? @"Meeting"
-                            : (source == LRSourceSystemAudio ? @"System Audio" : @"Voice Memo");
     NSString *resolvedTitle = lrStripControlChars(customTitle);
-    if (![resolvedTitle length]) {
-        resolvedTitle = [NSString stringWithFormat:@"%@ · %@", defaultPrefix, lrShortLocalDateFromEpoch(now)];
-    }
+    if (![resolvedTitle length]) resolvedTitle = LRDefaultRecordingTitle(source, now);
 
     LRRecording *rec = [[[LRRecording alloc] init] autorelease];
     [rec setRecordingId:recordingId];

@@ -129,6 +129,12 @@ Some views have single-letter shortcuts. Start with **/** in Home, projects or b
 
 With Notes installed, type `/notes` to browse your library. Type to filter by title or collection, press **Enter** to read the text and checklist, and **Enter** again to open the original canvas. **→** offers **Open in Notes** directly. **Esc** returns to the list. Use `/notes search tide` to search inside notes and `/notes collections` to choose a collection. Open the canvas for images and handwriting. Sharing or locking the screen clears this view.
 
+For a quick flowchart, give `/notes diagram` a title and 2 to 24 steps. Notes connects them in order. You can move each step after accepting the draft.
+
+```text
+/notes diagram "Field work" "Check tides" "Launch" "Return to harbor"
+```
+
 The same commands work from the shell in an unlocked desktop session. Replace `ID` with the identifier in the list and `REVISION` with the current revision in the response from `show`.
 
 ```sh
@@ -138,13 +144,42 @@ lumen notes search tide
 lumen notes show ID --json
 lumen notes open ID
 git log -5 --oneline | lumen notes draft "Changes this week" --stdin
+printf '%s\n' '[{"type":"rect","x":40,"y":40,"w":280,"h":64,"text":"Departure board"}]' |
+    lumen notes canvas "Harbor display" --stdin
 printf '%s\n' '[{"type":"check","x":80,"y":150,"w":240,"h":36,"text":"Check tides"}]' |
     lumen notes propose ID REVISION --stdin
 ```
 
-Use standard input for private draft text to keep it out of shell history. Both draft commands open a review in Notes. If the note changed, read it again before preparing a new proposal. A successful command means the request reached Notes. Only accepting it in the app saves the changes.
+Use standard input for private text to keep it out of shell history. A local text draft goes to the Inbox when you accept it in Notes. Use `canvas` for a new layout and `propose` to add to an existing note. Both take a JSON array with up to 64 objects. Each needs a `type` (`text`, `check`, `rect`, `ellipse`, `diamond`, `line` or `arrow`) and `x`, `y`, `w`, `h`. Give shapes unique `key` values and use them as `from` and `to` on connectors in the same array. For lines and arrows, `w` and `h` are signed offsets from the start point.
 
-The console can read your own library. Agent sessions use the [Notes tools](hig/assistant.md#desktop-mcp-lumen-mcp-consequence-tiers) with a separate, explicitly shared set of notes.
+For branches or loops, send a graph with 1 to 24 nodes and up to 40 edges. Notes lays out the shapes and connects them.
+
+```sh
+lumen notes diagram "Launch plan" --stdin <<'JSON'
+{
+  "nodes": [
+    {"key":"start","kind":"start","label":"At the harbor"},
+    {"key":"tide","kind":"decision","label":"Safe to launch?"},
+    {"key":"wait","kind":"process","label":"Wait and check again"},
+    {"key":"go","kind":"end","label":"Launch"}
+  ],
+  "edges": [
+    {"from":"start","to":"tide"},
+    {"from":"tide","to":"wait","label":"No"},
+    {"from":"wait","to":"tide"},
+    {"from":"tide","to":"go","label":"Yes"}
+  ]
+}
+JSON
+```
+
+To add a graph to an existing note, use `lumen notes diagram "Launch plan" ID REVISION --stdin`. If the note changed, read it again before preparing a new proposal. A successful command means the request reached Notes. Only accepting it in the app saves the changes.
+
+### Ask Assistant to make a diagram
+
+With Desktop MCP enabled, attach the relevant project folder or source files to Assistant. Try “Make me a flowchart in Notes for the Deposit Funds function in this project. Read the implementation and tests first. Include the failure paths you can verify. Tell me which files you used and flag anything you couldn't confirm.” If the agent lacks access, attach the missing source before relying on the result.
+
+The console can read your own library. Agents can read only notes you explicitly share through the [Notes tools](hig/assistant.md#desktop-mcp-lumen-mcp-consequence-tiers). The `notes_create_diagram` tool takes a title and the same nodes and edges shown above. The `notes_create_canvas` tool takes a title and an objects array for precise layouts. To add a diagram or canvas objects to a shared note, pass both `id` and `revision` from `notes_read` to `notes_create_diagram` or `notes_propose_edits` respectively. Review the result in Notes before accepting it.
 
 ## Virtual Machines
 

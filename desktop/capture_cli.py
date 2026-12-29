@@ -243,6 +243,12 @@ class CaptureServer(SeatServer):
         command = message.get('command')
         if controller.locked():
             raise ValueError('Session locked. Unlock before using capture.')
+        if command == 'note':
+            if set(message) != {'command', 'kind'} or message['kind'] not in ('quick', 'area', 'clipboard'):
+                raise ValueError('Unknown Notes shortcut.')
+            controller.note(message['kind'])
+            self._reply(peer, ok=True)
+            return
         if command in ('status', 'outputs', 'stop', 'pause', 'resume', 'pick-color') and len(message) != 1:
             raise ValueError('Unexpected capture options.')
         if command == 'status':
