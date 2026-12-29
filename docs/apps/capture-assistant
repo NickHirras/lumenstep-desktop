@@ -1,0 +1,59 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Retake the website's Assistant pictures. Each scene is a disposable headless session of the real shell,
+# broker and apps, with a scripted agent, made-up projects and no network. See capture_assistant.py.
+#   bash docs/apps/capture-assistant                  every picture
+#   bash docs/apps/capture-assistant work-log links   some of them
+# Needs an up-to-date desktop image (bash desktop/run build), or LUMEN_TEST_IMAGE. PNG copies stay in
+# build/assistant-pictures/. Read each picture before committing it.
+set -euo pipefail
+if [[ ${1:-} == session ]]; then
+    trap '/opt/lumen/labwc-native --exit 2>/dev/null || true' EXIT
+    export LUMEN_DESKTOP=1 LUMEN_NATIVE=1 GDK_BACKEND=wayland LUMEN_ASSISTANT_TEST=1 LUMEN_RUN="$XDG_RUNTIME_DIR" LUMEN_OUT=/out \
+        LUMEN_TRASH="$HOME/.local/share/Trash/files" PATH="/opt/lumen:$PATH" NO_AT_BRIDGE=0 GTK_A11Y=atspi
+    mkdir -p "$LUMEN_TRASH"
+    /opt/lumen/gpbs --no-fork >/out/pasteboard.log 2>&1 &
+    wlr-randr --output HEADLESS-1 --custom-mode 1440x900 --pos 0,0
+    python3 -Bu /capture/capture_assistant.py "$2" </dev/null >/out/scene.log 2>&1 && touch /out/passed
+    exit
+fi
+
+cd "$(dirname "$0")/../.."
+image=${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}
+root=$PWD/build/assistant-pictures
+run=(podman run --rm --init --network=none --cpus=4 --userns=keep-id:uid=1000,gid=1000 --user 1000:1000)
+if [[ ! -f build/Lumen.theme/Lumen ]]; then
+    "${run[@]}" -e HOME=/tmp -v "$PWD:/work" -w /work "$image" nice -n 15 make -s build/Lumen.theme/Lumen
+fi
+scenes=("$@")
+if (( ! $# )); then mapfile -t scenes < <(sed -n 's/^def scene_\([a-z_]*\)(.*/\1/p' docs/apps/capture_assistant.py | tr _ -); fi
+one() {
+    local scene=$1 out=$root/$1
+    rm -rf "$out" && mkdir -p "$out"
+    # The battery of the computer that takes the pictures stays out of the panel.
+    "${run[@]}" --security-opt mask=/usr/bin/Xwayland --security-opt mask=/sys/class/power_supply \
+        -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime \
+        -e WLR_RENDERER=pixman -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 -e LUMEN_SESSION=1 \
+        -v "$PWD/desktop:/desktop:ro" -v "$PWD/docs/apps:/capture:ro" -v "$PWD/docs/hig:/docs/hig:ro" \
+        -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" -v "$out:/out" "$image" bash -ec '
+            mkdir -p -m 700 "$XDG_RUNTIME_DIR" "$HOME/GNUstep/Library" "$HOME/.config"
+            python3 /desktop/decorations.py
+            cp -r /desktop/config /tmp/config
+            LD_LIBRARY_PATH=/opt/lumen timeout 150 dbus-run-session -- /opt/lumen/labwc-native -C /tmp/config \
+                -S "bash /capture/capture-assistant session '"$scene"'" 2>/out/labwc.log' >"$out/run.log" 2>&1 || true
+    if [[ ! -f $out/passed ]]; then
+        printf '%s FAILED, see %s\n%s\n' "$scene" "$out" "$(tail -n 8 "$out/scene.log")" >&2
+        return 1
+    fi
+    "${run[@]}" -v "$out:/out:ro" -v "$PWD/docs/screenshots/tour:/tour" "$image" \
+        convert -limit thread 2 /out/picture.png -strip -quality 92 "/tour/assistant-$scene.webp"
+    echo "$scene: docs/screenshots/tour/assistant-$scene.webp"
+}
+# Four sessions at a time, four processors each at most.
+failed=0
+for scene in "${scenes[@]}"; do
+    while (( $(jobs -rp | wc -l) >= 4 )); do wait -n || failed=1; done
+    one "$scene" &
+done
+while [[ -n $(jobs -p) ]]; do wait -n || failed=1; done
+exit $failed

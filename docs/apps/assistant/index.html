@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Assistant — LumenStep</title>
-<meta name="description" content="Work across open apps with your existing AI subscription or a private model that runs on your own computer. Summarize mail and articles offline, review and revert turn file diffs in one click, drop files and images, expand /playbook routines, branch threads safely, jump straight to cited records and build native apps.">
+<meta name="description" content="Give coding work and everyday questions to your existing AI subscription or a private model that runs on your own computer. Follow a turn as it happens, open any command or change in place, review and revert the files it edited, and work across your open apps.">
 <link rel="icon" href="../../favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="../../site.css">
 </head>
@@ -13,46 +13,70 @@
 <main>
 <header>
 <h1>Assistant</h1>
-<p>Work across your open apps with the AI subscription you already have, or a private model that runs on this device—with zero stored API keys, scoped folder grants and reviewable actions.</p>
-<div class="links"><a href="#starters">Context starters</a><a href="#on-device">On-device models</a><a href="#playbooks">Files &amp; playbooks</a><a href="#checkpoints">Turn diffs &amp; revert</a><a href="#read">Read &amp; cite</a><a href="#write">Rewrite in place</a><a href="#studio">Build native apps</a><a href="#local">On-device voice &amp; focus</a></div>
+<p>Give coding work and everyday questions to the AI subscription you already have, or to a private model that runs on this device. Follow each step as it happens, open any command or change, and work across your open apps—with zero stored API keys and scoped folder grants.</p>
+<div class="links"><a href="#work">Follow the work</a><a href="#actions">Open any action</a><a href="#checkpoints">Review &amp; revert</a><a href="#links">Links &amp; pictures</a><a href="#chats">Chat states</a><a href="#starters">Context starters</a><a href="#on-device">On-device models</a><a href="#playbooks">Files &amp; playbooks</a><a href="#read">Read &amp; cite</a><a href="#write">Rewrite in place</a><a href="#studio">Build native apps</a><a href="#local">On-device voice &amp; focus</a></div>
 </header>
-<a class="shot" href="../../screenshots/tour/assistant-outcomes.webp"><img src="../../screenshots/tour/assistant-outcomes.webp" width="1440" height="900" alt="Assistant completing an architecture note draft over Editor with verified tool badges and a one-click Show in Editor outcome chip"></a>
+<a class="shot" href="../../screenshots/tour/assistant-work-log.webp"><img src="../../screenshots/tour/assistant-work-log.webp" width="1440" height="900" alt="Assistant during a coding turn, with a closed group of five actions, an open group with a failed test command and two reads, a line for the command that is running, and chats that need an answer, work, finished, failed and stopped"></a>
+<section id="work">
+<div><h2>Follow the work as it happens.</h2>
+<p>Ask for a fix and read along. What the agent says stays in order, with its actions grouped underneath, such as <strong>5 actions: 4 reads, 1 search</strong>. The last line names what is running now and for how long, and anything that failed is marked where it happened.</p>
+<p>When the turn ends, the log folds to one line, such as <strong>Worked for 6 min 47 s · 13 actions · 2 failed</strong>, and the answer stands below it. Click that line whenever you want to read the whole log again.</p></div>
+<a class="shot" href="../../screenshots/tour/assistant-finished.webp"><img loading="lazy" src="../../screenshots/tour/assistant-finished.webp" width="1440" height="900" alt="A finished coding turn in Assistant: one line that says Worked for 6 min 47 s, 13 actions, 2 failed, then the answer and a +13 / −1 · 3 files changed card"></a>
+</section>
+<section id="actions">
+<div><h2>Open any action where it stands.</h2>
+<p>Click a command to see the whole command and what it printed, with the exit code if it failed. Click an edit to see its diff, with the lines it added and removed. <strong>Copy</strong> takes the command, the output or the changes, and <strong>Open in Editor</strong> opens the file.</p>
+<p>An action that names a protected file, such as <code>.env</code>, shows only its kind and the file’s name, for example <strong>Command · .env</strong>. There is nothing more in it to open.</p></div>
+<a class="shot" href="../../screenshots/tour/assistant-action.webp"><img loading="lazy" src="../../screenshots/tour/assistant-action.webp" width="1440" height="900" alt="An opened edit in Assistant’s work log, in dark mode, showing two added lines in tides/table.py with Copy and Open in Editor, above two more edited files"></a>
+</section>
+<section id="checkpoints">
+<div><h2>Review the whole turn, and take it back.</h2>
+<p>Before an agent touches attached workspace folders, Assistant captures private <code>0600</code> file snapshots, skipping symlinks and credential directories and respecting uncommitted work in Git repos and plain folders alike. A turn that edited files ends with a <strong><code>+N / −M · K files changed</code></strong> card below the answer.</p>
+<p>Expand the card to read each file’s diff, open a file at its first changed line with <strong>Open in Editor</strong>, or copy a clean <code>git apply</code> patch with <strong>Copy Patch</strong>. <strong>Revert Turn Changes…</strong> restores your exact pre-turn files after a confirmation sheet that first checks for edits made since.</p></div>
+<a class="shot" href="../../screenshots/tour/assistant-checkpoints.webp"><img loading="lazy" src="../../screenshots/tour/assistant-checkpoints.webp" width="1440" height="900" alt="An expanded +7 / −4 · 3 files changed card in Assistant with Open File, Copy Patch and Revert Turn Changes, above the diff of a new TIMETABLE.md"></a>
+</section>
+<section id="links">
+<div><h2>Go from the answer to the file.</h2>
+<p>A file named in a reply opens in <strong>Editor</strong> at its line, a folder in <strong>Files</strong>, and a picture or PDF in <strong>Preview</strong>. Web and mail links open in your browser and mail app. Pictures on this computer, such as a chart or a screenshot the agent made, show right in the reply.</p>
+<p>If a link’s text names one place and the link leads to another, Assistant shows you the real address and asks <strong>Open this link?</strong> first. Folders with sign-ins and keys stay closed to links in a reply, and a picture from the web appears as a link.</p></div>
+<a class="shot" href="../../screenshots/tour/assistant-links.webp"><img loading="lazy" src="../../screenshots/tour/assistant-links.webp" width="1440" height="900" alt="A reply in Assistant with file links and a tide chart, beside Editor showing table.py at line 26, the line that the first link names"></a>
+</section>
+<section id="chats">
+<div><h2>See how every chat is doing.</h2>
+<p>Keep several chats going and read their state in the list: <strong>Working</strong>, <strong>Needs approval</strong>, <strong>Needs answer</strong>, <strong>Finished</strong>, <strong>Failed</strong> or <strong>Stopped</strong>, each with a time. A chat that waits for you is listed under <strong>Needs you</strong>, and a result keeps its mark until you have seen it.</p>
+<p>Drop one chat on another to group them. A closed group shows the most urgent state among its chats. Rows never quote the command an agent is running, only how the chat is doing.</p></div>
+<a class="shot" href="../../screenshots/tour/assistant-chats.webp"><img loading="lazy" src="../../screenshots/tour/assistant-chats.webp" width="1440" height="900" alt="Assistant’s chat list in dark mode: two chats under Needs you, a closed Tidewatch 2.4 group marked as waiting, and chats that are finished, working, failed and stopped, with their times"></a>
+</section>
 <section id="starters">
 <div><h2>Start from what’s in front of you.</h2>
 <p>Press <kbd>Super+A</kbd> to open Assistant, send a selection from <kbd>Super+/</kbd> <strong>Actions</strong>, hand off recent redacted shell output from <strong>Terminal</strong> (<kbd>Ctrl+Shift+A</kbd>), or stage a cropped region from <kbd>Print Screen</kbd> <strong>Inspect</strong> and saved photos from <strong>Camera</strong>. Empty threads offer local, zero-token starter prompts tailored to an attached error, image, project folder or open apps.</p>
 <p>Choosing a starter pre-fills and focuses the composer without sending anything online until you review or edit the prompt.</p></div>
-<a class="shot" href="../../screenshots/tour/assistant-starters.webp"><img loading="lazy" src="../../screenshots/tour/assistant-starters.webp" width="1440" height="900" alt="An empty Assistant thread with a Selected Error attachment and three local starter prompts tailored to troubleshooting and bug notes"></a>
+<a class="shot" href="../../screenshots/tour/assistant-starters.webp"><img loading="lazy" src="../../screenshots/tour/assistant-starters.webp" width="1440" height="900" alt="A new Assistant thread over Editor, with a Selected Error attachment and three starter prompts for explaining the error, troubleshooting it and drafting a bug note"></a>
 </section>
 <section id="on-device">
 <div><h2>Run private models on this device.</h2>
 <p>Download Qwen 3 or Gemma 3 in <strong>System Settings → Actions &amp; AI → On-Device Models</strong>, choose <strong>On This Device</strong> and keep working with the network off. Every GGUF file is pinned and checked against its SHA-256. <strong>Optimize</strong> finds the fastest processor, starting with your Vulkan GPU, and idle models unload on their own—sooner on battery, or right away with <strong>Activity Monitor → Unload Model</strong>.</p>
 <p>The model runs in an air-gapped <code>bwrap</code> sandbox with no network and no view of your files. Assistant stays outside and runs <strong>Desktop MCP</strong> tools for it in Safe Mode, with the same folder grants, inline approvals and <code>+N / −M</code> turn checkpoints. Photos and screenshots are read by offline OCR. Ask about a long PDF or a 45-minute transcript to get the best-matching passages with page and time citations, or summarize the whole thing section by section.</p>
 <p>In <a href="../#organize">Mail and Reader</a>, press <kbd>Ctrl+Shift+S</kbd> for a <strong>Summary · On this device</strong> card above the text. It uses only your downloaded model, so the text never leaves the machine. <a href="https://github.com/NickHirras/lumenstep-desktop/blob/main/docs/local-models.md">Set up on-device models ↗</a></p></div>
-<a class="shot" href="../../screenshots/tour/assistant-on-device.webp"><img loading="lazy" src="../../screenshots/tour/assistant-on-device.webp" width="1440" height="900" alt="Assistant using an On This Device model in Safe Mode, with Desktop MCP tool results and on-device provenance in the conversation"></a>
+<a class="shot" href="../../screenshots/tour/assistant-on-device.webp"><img loading="lazy" src="../../screenshots/tour/assistant-on-device.webp" width="1440" height="900" alt="Assistant answering with Qwen 3 on this device from 1 of 24 passages, with a Show in Editor button, over the checklist it drafted in Editor"></a>
 </section>
 <section id="playbooks">
 <div><h2>Mention context, speak offline or run a playbook.</h2>
 <p>Type <code>@</code> anywhere in the composer to attach privacy-aware <strong>Recent Files</strong>, live windows, <strong>Recorder</strong> transcripts or upcoming <strong>Calendar</strong> events in one keystroke—or drag images, unlocked PDFs, notes and project folders straight onto Assistant (<kbd>Ctrl+O</kbd> to attach files, <kbd>Ctrl+V</kbd> to stage a copied screenshot as a <code>0600</code> chip). Press <kbd>Ctrl+Shift+D</kbd> (or click <strong>Mic</strong>) to dictate a prompt completely on-device via Vulkan Whisper, lighting the green <strong>Hardware Privacy Pill</strong> and leaving editable text in the composer without auto-sending.</p>
 <p>Type <code>/</code> to expand built-in routines (<code>/briefing</code>, <code>/triage-mail</code>, <code>/meeting-notes</code>, <code>/fix-build</code>, <code>/summarize-doc</code>) or your own Markdown templates in <code>~/.config/lumenstep/playbooks/</code>, fork any turn into Safe Mode with <strong>Branch</strong> (<kbd>Ctrl+Shift+B</kbd>), or save clean notes to <strong>Editor</strong> with <strong>Export Markdown…</strong> (<kbd>Ctrl+Shift+E</kbd>).</p></div>
-<a class="shot" href="../../screenshots/tour/assistant-mentions.webp"><img loading="lazy" src="../../screenshots/tour/assistant-mentions.webp" width="1440" height="900" alt="Assistant showing the @ context mention picker listing recent files, an open Editor window, a Calendar event and a Recorder transcript above the composer with a Mic button"></a>
-</section>
-<section id="checkpoints">
-<div><h2>Inspect every changed line—and revert a turn in one click.</h2>
-<p>Before an agent touches attached workspace folders, Assistant captures private <code>0600</code> file snapshots—skipping symlinks and credential directories while respecting uncommitted work in Git repos and plain folders alike. Completed turns that edited files surface a compact, expandable <strong><code>+N / −M · K files changed</code></strong> summary card right below the reply.</p>
-<p>Expand the card to inspect per-file unified diffs, jump straight to the first changed line with <strong>Open in Editor</strong>, copy a clean <code>git apply</code> patch with <strong>Copy Patch</strong>, or click <strong>Revert Turn Changes…</strong> to restore your exact pre-turn files behind an owner-bound confirmation sheet that checks for post-turn edits outside Assistant first.</p></div>
-<a class="shot" href="../../screenshots/tour/assistant-checkpoints.webp"><img loading="lazy" src="../../screenshots/tour/assistant-checkpoints.webp" width="1440" height="900" alt="Assistant showing an expanded +6 / −4 · 3 files changed unified-diff checkpoint card with Open in Editor, Copy Patch and Revert Turn Changes actions"></a>
+<a class="shot" href="../../screenshots/tour/assistant-mentions.webp"><img loading="lazy" src="../../screenshots/tour/assistant-mentions.webp" width="1440" height="900" alt="Assistant’s @ picker listing three recent files, an open Editor window, a Calendar event and a Recorder transcript above the composer, with ReleaseNotes.md open in Editor behind"></a>
 </section>
 <section id="questions">
 <div><h2>Clarifying questions, not filler chat.</h2>
-<p>Completed replies stay quiet, without trailing “next prompt” clutter. When an agent genuinely needs a decision between concrete options mid-task, <code>ask_question</code> pauses the turn on an inline <strong>Clarification Needed</strong> card.</p>
+<p>Completed replies stay quiet, without trailing “next prompt” clutter. When an agent genuinely needs a decision between concrete options mid-task, <code>ask_question</code> pauses the turn on an inline <strong>One question first</strong> card.</p>
 <p>Pick an option in one click, choose <strong>Skip</strong>, or type in the composer to switch <strong>Stop</strong> to <strong>Answer</strong> (<kbd>Ctrl+Enter</kbd>) and reply in your own words.</p></div>
-<a class="shot" href="../../screenshots/tour/assistant-question.webp"><img loading="lazy" src="../../screenshots/tour/assistant-question.webp" width="1440" height="900" alt="Dark-mode Assistant paused on an inline Clarification Needed card with three options, Skip, and a custom reply switching the composer button to Answer"></a>
+<a class="shot" href="../../screenshots/tour/assistant-question.webp"><img loading="lazy" src="../../screenshots/tour/assistant-question.webp" width="1440" height="900" alt="Assistant in dark mode paused on a One question first card with three options and Skip, and a typed reply that turns the composer button into Answer"></a>
 </section>
 <section id="read">
 <div><h2>Search locally and jump straight to the record.</h2>
 <p>Type in <kbd>Super</kbd> <strong>All Apps</strong> (or <kbd>Super+/</kbd> <strong>Actions</strong>, or let an agent call <code>desktop_search</code>) to query an owner-only local SQLite FTS5 <strong>Recall</strong> index in under 10 ms across notes, unlocked PDFs, <strong>Recorder</strong> transcripts, <strong>Reader</strong> articles, <strong>Calendar</strong>, <strong>Contacts</strong> and local <strong>Mail</strong> with zero cloud embeddings—alongside instant math and unit conversions, offline <code>define &lt;word&gt;</code> glosses and a <kbd>Shift+Enter</kbd> unsent <strong>Ask Assistant…</strong> handoff. Selecting a hit opens the exact event, contact card, email message, PDF page or spoken timestamp.</p>
 <p>Agents can also recognize scanned, image-only PDFs offline via Tesseract (<code>preview_ocr_pdf_pages</code> and opt-in <code>ocr_fallback</code>, refusing password-locked PDFs), transcribe local tracks, downloaded podcast episodes and audiobook chapters offline via Whisper in <a href="../listen/#transcripts">Listen</a> (<code>listen_transcribe_media</code> and <code>Open at MM:SS in Listen</code> chips), inspect archives or preview undoable batch renames in <strong>Files</strong>, read offline photo OCR and QR codes in <strong>Camera</strong>, look up offline WordNet and GCIDE definitions in <strong>Dictionary</strong>, inspect typefaces in <strong>Fonts</strong>, or type a proposed fix onto an idle <strong>Terminal</strong> prompt without pressing <kbd>Enter</kbd>.</p></div>
-<a class="shot" href="../../screenshots/tour/assistant-preview.webp"><img loading="lazy" src="../../screenshots/tour/assistant-preview.webp" width="1440" height="900" alt="Assistant cross-checking an inspected chart against Page 14 of FieldManual.pdf tiled beside Preview in dark mode"></a>
+<a class="shot" href="../../screenshots/tour/assistant-preview.webp"><img loading="lazy" src="../../screenshots/tour/assistant-preview.webp" width="1440" height="900" alt="Assistant in dark mode with an answer that cites page 14 of FieldManual.pdf, beside Preview open at that page with the gauge name highlighted"></a>
 </section>
 <section id="write">
 <div><h2>Rewrite or format in place.</h2>
@@ -64,7 +88,7 @@
 <div><h2>Build, visually design and verify native apps.</h2>
 <p>With <strong>Desktop MCP</strong> enabled, coding agents drive <strong>ProjectCenter</strong> and <strong>Interface Builder</strong> directly. Ask for a unit converter, reading log or custom utility: your agent scaffolds an Objective-C <code>LumenKit</code> project (<code>LMForm</code>, <code>LMReader</code> or visual <code>.gorm</code>), composes a real editable GNUstep <code>.gorm</code> archive of windows, menus, controls, outlets and actions from JSON, cross-checks outlets against your source, compiles with line-and-column diagnostics and verifies the built <code>.app</code> offscreen across Light, Dark and compact 320-unit cells before launching it on Wayland.</p>
 <p>Click <strong>Open MainMenu.gorm in Interface Builder</strong>, <strong>Open Verification Sheet in Preview</strong> or <strong>Open in ProjectCenter</strong> on any turn to inspect or visually tweak the result.</p></div>
-<a class="shot" href="../../screenshots/tour/assistant-studio.webp"><img loading="lazy" src="../../screenshots/tour/assistant-studio.webp" width="1440" height="900" alt="A newly compiled native LumenKit FieldConverter app tiled beside Assistant with ProjectCenter outcome chips"></a>
+<a class="shot" href="../../screenshots/tour/assistant-studio.webp"><img loading="lazy" src="../../screenshots/tour/assistant-studio.webp" width="1440" height="900" alt="Assistant with buttons to open FieldConverter in ProjectCenter and to launch it, beside the new FieldConverter app showing 20 °C as 68 °F"></a>
 </section>
 <section id="local">
 <div><h2>On-device captions, focus sessions and quiet digests.</h2>
