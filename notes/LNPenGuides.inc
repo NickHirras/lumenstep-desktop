@@ -138,13 +138,7 @@
     [fit scaleBy:[self writingScale]];
     [fit translateXBy:-NSMinX(source) yBy:-NSMinY(source)];
     [fit concat];
-    const NSRect *rects = [frames bytes];
-    for (NSUInteger i=0; i<[objects count]; i++) {
-        if (!NSIntersectsRect(rects[i],source)) continue;
-        NSDictionary *item = [objects objectAtIndex:i];
-        if (![erased containsObject:LNKey(item)]) [self drawObject:item proposed:NO];
-    }
-    if (draft) [self drawObject:draft proposed:NO];
+    [self drawStackInRegion:source useOverview:NO];
     [NSGraphicsContext restoreGraphicsState];
 }
 - (void)drawPenGuides {

@@ -100,7 +100,17 @@ source identity, show its title and make the route back clear. Keep annotations
 editable separately. Hiding them must also hide their accessibility targets.
 Never infer a physical length from a photograph without a known scale.
 
+## Revisit and present artwork
+
+Keep source status close to the work it describes. Check approved files off the input thread on return or on request. A change is a reason to review the affected objects. Do not replace them, advance the comparison point or send the source to an assistant automatically. Distinguish a missing file from an unchanged one. If the source changes again during review, acknowledge only the version shown.
+
+Give the pen a reachable layer switcher and name the active layer when space permits. Hide removes a layer from picking, reading and presentation. Lock leaves it visible and protects it against direct and suggested changes. Draw a live stroke at the same depth and opacity it will have on pen lift. A grouped selection moves as one unit. Undo each grouping, precise transform or layer edit in one step.
+
+Presentation has its own read-only view. Keep an exit control in reach and return focus to the editing view without moving the page. Preview history in the same visual language as the canvas. Recovery creates an independent private copy. Distinguish a finished export from an editable copy that includes hidden content, and disclose what travels with the latter before saving.
+
 ## Acceptance
+
+Run `bash notes/studio-test` with a changed local source. Jump to its ink, change the layer opacity, enter and exit presentation, then recover the earlier version. Check both saved notes. The original keeps its layer edit and the copy has independent object identities, no source grants and the old appearance. Repeat in dark appearance.
 
 Run `bash notes/intelligence-test` in light and dark appearance. Select a handwritten list, check the unsent question and cancel it. Correct the second line, preview a checklist and undo the conversion. Verify that the ink survives. Confirm that a private selection cannot be read through agent tools. In a shared diagram, include only one of two changes, check the preview against the saved revision and undo. Reject a stale edit. Dismiss a finding and check its target is unchanged.
 

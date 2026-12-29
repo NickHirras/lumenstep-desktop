@@ -4,6 +4,7 @@
 #import "LNDiagram.h"
 #import "LNStencils.h"
 #import "LNPages.h"
+#import "LNLayerModel.h"
 
 // The bridge advertises the schema. Validate again in the owner, including
 // for direct clients. Only the owner supplies the note and selected IDs.
@@ -135,7 +136,7 @@ static NSArray *observations(NSArray *rows, NSDictionary *note, BOOL review) {
         NSString *action=[row objectForKey:@"action"];
         if (!words(key,128) || !words(text,512) || (review && !words(action,512))) return nil;
         NSDictionary *target=LNFind(objects,key);
-        if (!target) return nil;
+        if (!target || LNArtworkOpacity(note,target)<=0) return nil;
         if (review) text=[NSString stringWithFormat:@"%@\n%@",text,action];
         CGFloat y=NSMinY(LNFrame(target));
         CGFloat height=0;
@@ -173,8 +174,13 @@ NSDictionary *LNAgentRequest(NSDictionary *request, NSDictionary *note, NSArray 
     NSString *revision=[note objectForKey:@"revision"];
     if (!selection && ![action isEqual:@"compare"] && ![action isEqual:@"inspect"] &&
         ![revision isEqual:[request objectForKey:@"revision"]]) return LNError(@"Read the latest note and try again.");
-    NSArray *objects=[note objectForKey:@"objects"];
-    if ([action isEqual:@"patch"]) return patch(request,objects);
+    NSArray *objects=LNVisibleArtwork(note);
+    if ([action isEqual:@"patch"]) {
+        NSDictionary *plan=patch(request,objects);
+        for (NSDictionary *o in [plan objectForKey:@"replacements"])
+            if (LNArtworkLocked(note,o)) return LNError(@"Unlock the layer before changing its artwork.");
+        return plan;
+    }
     if ([action isEqual:@"annotate"]) return proposal(observations([request objectForKey:@"annotations"],note,NO),nil);
     if ([action isEqual:@"review"]) return proposal(observations([request objectForKey:@"findings"],note,YES),nil);
 

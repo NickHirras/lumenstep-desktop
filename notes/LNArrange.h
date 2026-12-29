@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
-#import "LNGeometry.h"
+#import "LNArtboard.h"
 #import "../kit/LumenCanvas.h"
 
 // Apply the same transform to signed line vectors and absolute samples.
@@ -73,6 +73,11 @@ static inline NSDictionary *LNOriginalInk(NSDictionary *item) {
         out = [NSMutableDictionary dictionaryWithDictionary:LNTransformItem(ink,a,delta,scale)];
     }
     [out setObject:LNKey(item) forKey:@"id"];
+    // Membership can change after recognition, including on a pasted copy.
+    for (NSString *key in [NSArray arrayWithObjects:@"layer",@"groups",nil]) {
+        if ([item objectForKey:key]) [out setObject:[item objectForKey:key] forKey:key];
+        else [out removeObjectForKey:key];
+    }
     return out;
 }
 
@@ -110,17 +115,33 @@ static inline NSArray *LNArrange(NSArray *objects, NSSet *keys, NSString *comman
     else if ([command isEqual:@"centerX"] || [command isEqual:@"centerY"]) alignment = LMCanvasCenter;
     else if ([command isEqual:@"distributeX"] || [command isEqual:@"distributeY"]) alignment = LMCanvasDistribute;
     else return objects;
-    LMCanvasItem *items = calloc([objects count],sizeof(*items));
-    if (!items) return objects;
-    NSUInteger count = 0, index = 0;
+    // Project a group once, using its complete envelope. Apply its offset
+    // to all members, including internal connectors, before reconnecting.
+    NSMutableDictionary *groups = [NSMutableDictionary dictionary];
+    NSMutableArray *units = [NSMutableArray array];
+    NSUInteger index = 0;
     for (NSDictionary *item in objects) {
-        if ([keys containsObject:LNKey(item)] && ![item objectForKey:@"from"] && ![item objectForKey:@"to"])
-            items[count++] = LMCanvasProject(LNFrame(item),vertical,index);
-        ++index;
+        NSUInteger i = index++;
+        if (![keys containsObject:LNKey(item)]) continue;
+        NSString *group = LNOuterGroup(item);
+        if (!group && ([item objectForKey:@"from"] || [item objectForKey:@"to"])) continue;
+        NSMutableIndexSet *unit = group ? [groups objectForKey:group] : nil;
+        if (!unit) {
+            unit = [NSMutableIndexSet indexSet];
+            [units addObject:unit];
+            if (group) [groups setObject:unit forKey:group];
+        }
+        [unit addIndex:i];
     }
-    if (count < 2 || (alignment == LMCanvasDistribute && count < 3)) {
-        free(items);
-        return objects;
+    NSUInteger count = [units count];
+    if (count < 2 || (alignment == LMCanvasDistribute && count < 3)) return objects;
+    LMCanvasItem *items = calloc(count,sizeof(*items));
+    if (!items) return objects;
+    for (NSUInteger i=0; i<count; ++i) {
+        NSRect bounds = NSZeroRect;
+        for (NSDictionary *item in [objects objectsAtIndexes:[units objectAtIndex:i]])
+            bounds = NSUnionRect(bounds,LNFrame(item));
+        items[i] = LMCanvasProject(bounds,vertical,i);
     }
     LMCanvasArrange(items,count,alignment);
     NSMutableArray *result = nil;
@@ -128,9 +149,12 @@ static inline NSArray *LNArrange(NSArray *objects, NSSet *keys, NSString *comman
         CGFloat d = items[i].offset;
         if (!d) continue;
         if (!result) result = [NSMutableArray arrayWithArray:objects];
-        NSDictionary *item = [objects objectAtIndex:items[i].index];
         NSPoint shift = vertical ? NSMakePoint(0,d) : NSMakePoint(d,0);
-        [result replaceObjectAtIndex:items[i].index withObject:LNTransformItem(item,NSZeroPoint,shift,NSMakeSize(1,1))];
+        NSIndexSet *unit = [units objectAtIndex:items[i].index];
+        for (NSUInteger j=[unit firstIndex]; j!=NSNotFound; j=[unit indexGreaterThanIndex:j]) {
+            NSDictionary *item = [objects objectAtIndex:j];
+            [result replaceObjectAtIndex:j withObject:LNTransformItem(item,NSZeroPoint,shift,NSMakeSize(1,1))];
+        }
     }
     free(items);
     return result ? LNReconnectSnapshot(result,NO) : objects;

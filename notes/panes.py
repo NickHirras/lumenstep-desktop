@@ -87,6 +87,16 @@ def sample():
     item('text', 44, 354, 490, 28, text='Before sunrise', color='#4263eb')
     for index, task in enumerate(('Mark the west lookout', 'Pack a wide-angle lens', 'Sketch the valley in shadow')):
         item('check', 44, 404 + 45 * index, 480, 30, text=task, checked=index == 0)
+    if os.getenv('LUMEN_STUDIO_TEST'):
+        source = Path('/tmp/Trail survey.txt')
+        source.write_text('The south approach is closed for repairs.')
+        notes[0].update(project=[dict(path=str(source), ids=['1-2'], baseline={'folder': False})],
+                        layers=[dict(id='base', title='Landscape'), dict(id='marks', title='Field notes')],
+                        activeLayer='marks')
+        for key in notes[0]['objects'][8:]:
+            obj = json.loads(db.execute('SELECT data FROM objects WHERE id=?', (key,)).fetchone()[0])
+            obj['layer'] = 'marks'
+            db.execute('UPDATE objects SET data=? WHERE id=?', (json.dumps(obj).encode(), key))
     if os.getenv('LUMEN_FOLIO_TEST'):
         import cairo
         document = cairo.PDFSurface('/tmp/Trail survey.pdf', 540, 720)
@@ -205,7 +215,7 @@ def shot(name):
     if not left:
         move(width - 1, height - 1)
     time.sleep(.3)
-    region = ['-g', '170,112 1260x800'] if os.getenv('LUMEN_INK_TEST') else []
+    region = ['-g', '170,112 1260x800'] if os.getenv('LUMEN_INK_TEST') or os.getenv('LUMEN_STUDIO_TEST') else []
     subprocess.run(['grim', *region, f'/out/{name}.png'], check=True)
 
 
@@ -271,6 +281,66 @@ def drawing_tools():
     remaining = controls()
     assert 'Ready?' not in remaining and 'Trip checklist' in remaining, remaining
     print('Ink chooser, wireframes, selection zoom, per-note viewport and one-step Undo passed')
+
+
+def studio():
+    def wait(name):
+        for _ in range(45):
+            views = controls()
+            if name in views:
+                return views
+            time.sleep(.1)
+        raise AssertionError((name, list(views)))
+
+    def press(name):
+        tap(wait(name), name)
+        time.sleep(.4)
+
+    def key(value):
+        subprocess.run(['wtype', '-k', value], check=True)
+        time.sleep(.4)
+
+    layout(True, True, True, 1260)
+    wait('Sources changed')
+    shot('notebook')
+    press('Sources changed')
+    wait('Show Affected Items')
+    shot('sources')
+    press('Show Affected Items')
+    subprocess.run(['wtype', '-M', 'ctrl', '-M', 'shift', '-k', 'l', '-m', 'shift', '-m', 'ctrl'], check=True)
+    wait('Apply')
+    shot('layers')
+    # Change a real value so the test can recover the previous artwork.
+    views = controls()
+    tap(views, 'Opacity (%)')
+    shortcut('a')
+    subprocess.run(['wtype', '65'], check=True)
+    press('Apply')
+    wait('Sources changed')
+    shortcut('p')
+    wait('Exit presentation')
+    shot('present')
+    key('Right')
+    key('Escape')
+    wait('Sources changed')
+    shortcut('h')
+    wait('Recover Copy')
+    time.sleep(.55)
+    shot('versions')
+    press('Recover Copy')
+    assert any(name.startswith('Recovered — North ridge') for name in controls()), list(controls())
+    press('Close')
+
+
+def verify_studio():
+    with sqlite3.connect('file:/tmp/notes-test/lumenstep/notes/library.sqlite3?mode=ro', uri=True) as db:
+        library = json.loads(db.execute('SELECT data FROM library WHERE id=?', ('notes',)).fetchone()[0])
+    original = next(n for n in library if n['title'] == 'North ridge')
+    copy = next(n for n in library if n['title'] == 'Recovered — North ridge')
+    assert original['layers'][1]['opacity'] == .65 and original['project']
+    assert copy['layers'][1].get('opacity', 1) == 1 and 'project' not in copy and not copy['shared']
+    assert not set(copy['objects']).intersection(original['objects'])
+    print('Source changes, affected ink, layers, presenting and private recovery passed.')
 
 
 def intelligence():
@@ -676,7 +746,9 @@ with subprocess.Popen([sys.executable, '-B', '/desktop/pointer.py'],
                       stdin=subprocess.PIPE, text=True) as pointer:
     app = subprocess.Popen(['/usr/bin/lumen-notes'])
     try:
-        if os.getenv('LUMEN_INK_TEST'):
+        if os.getenv('LUMEN_STUDIO_TEST'):
+            studio()
+        elif os.getenv('LUMEN_INK_TEST'):
             intelligence()
         elif os.getenv('LUMEN_FOLIO_TEST'):
             original = Path('/tmp/Trail survey.pdf').read_bytes()
@@ -684,6 +756,8 @@ with subprocess.Popen([sys.executable, '-B', '/desktop/pointer.py'],
         else:
             exercise()
         assert app.wait(timeout=5) == 0
+        if os.getenv('LUMEN_STUDIO_TEST'):
+            verify_studio()
         if os.getenv('LUMEN_FOLIO_TEST'):
             verify_notebook(original)
     except Exception:

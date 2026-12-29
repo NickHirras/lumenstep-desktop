@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "LNReferences.h"
 #import "LNLibrary.h"
-#import "LNGeometry.h"
+#import "LNArtboard.h"
 
 static NSRect extent(NSArray *objects) {
     NSRect frame=NSZeroRect;
@@ -15,7 +15,7 @@ NSDictionary *LNReferencePreview(NSDictionary *card, NSDictionary *source) {
     if (![keys isKindOfClass:[NSArray class]]) return nil;
     NSSet *wanted=[NSSet setWithArray:keys];
     NSMutableArray *visible=[NSMutableArray array];
-    for (NSDictionary *item in [source objectForKey:@"objects"]) {
+    for (NSDictionary *item in LNVisibleArtwork(source)) {
         if (![wanted count]) break;
         // Never expand another card. Cycles are safe, even in linked notes.
         if ([wanted containsObject:LNKey(item)] && ![LNKind(item) isEqual:@"reference"]) [visible addObject:item];
@@ -28,7 +28,7 @@ NSDictionary *LNReferencePreview(NSDictionary *card, NSDictionary *source) {
         bounds=region;
     }
     return [NSDictionary dictionaryWithObjectsAndKeys:[source objectForKey:@"title"],@"title",
-        visible,@"objects",[NSValue valueWithRect:bounds],@"bounds",nil];
+        visible,@"objects",[NSValue valueWithRect:bounds],@"bounds",[source objectForKey:@"layers"],@"layers",nil];
 }
 
 NSDictionary *LNReferenceCard(NSDictionary *source, NSArray *ids, NSDictionary *destination) {

@@ -128,6 +128,8 @@ static NSArray *LNTranslate(NSArray *list, NSSet *keys, CGFloat dx, CGFloat dy) 
 @interface LNCanvas (Rendering)
 - (void)cancelGesture;
 - (void)drawObject:(NSDictionary *)item proposed:(BOOL)proposed;
+- (void)drawObject:(NSDictionary *)item proposed:(BOOL)proposed opacity:(CGFloat)alpha;
+- (void)drawStackInRegion:(NSRect)region useOverview:(BOOL)useOverview;
 - (void)endWritingZoom;
 - (void)lumenTouchCancelled;
 @end
@@ -136,6 +138,7 @@ static NSArray *LNTranslate(NSArray *list, NSSet *keys, CGFloat dx, CGFloat dy) 
 - (id)initWithFrame:(NSRect)frame {
     if ((self = [super initWithFrame:frame])) {
         [self registerForDraggedTypes:LNDropTypes()];
+        artboard = [NSMutableDictionary new];
         objects = [NSArray new];
         frames = [NSMutableData new];
         selection = [NSMutableSet new];
@@ -157,6 +160,7 @@ static NSArray *LNTranslate(NSArray *list, NSSet *keys, CGFloat dx, CGFloat dy) 
 
 - (void)dealloc {
     [editor setDelegate:nil];
+    [artboard release];
     [editor release]; [editing release]; [objects release]; [frames release]; [paper release];
     [tool release]; [inkColor release]; [selection release]; [focusID release];
     [touches release]; [paths release]; [images release]; [overview release]; [gesture release];
@@ -170,7 +174,13 @@ static NSArray *LNTranslate(NSArray *list, NSSet *keys, CGFloat dx, CGFloat dy) 
 - (BOOL)acceptsFirstResponder { return YES; }
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
 - (void)setDelegate:(id)owner { delegate = owner; }
-- (void)setReadOnly:(BOOL)flag { readOnly=flag; }
+- (void)setReadOnly:(BOOL)flag {
+    if (flag == readOnly) return;
+    [self finishEditing];
+    [self cancelGesture];
+    readOnly = flag;
+    if ([selection count]) [self selectIDs:[self selectedIDs]];
+}
 - (BOOL)annotationsHidden { return annotationsHidden; }
 - (void)setAnnotationsHidden:(BOOL)flag {
     if (flag==annotationsHidden) return;
@@ -224,6 +234,20 @@ static NSArray *LNTranslate(NSArray *list, NSSet *keys, CGFloat dx, CGFloat dy) 
     if ([option isEqual:@"snap"]) snap = enabled;
 }
 - (void)setFingerDrawing:(BOOL)enabled { fingerDrawing = enabled; }
+- (NSMutableSet *)expandedSelection:(NSSet *)keys {
+    NSMutableSet *found = [NSMutableSet set], *groups = [NSMutableSet set];
+    if (annotationsHidden || ![keys count]) return found;
+    for (NSDictionary *item in objects) {
+        if (![keys containsObject:LNKey(item)] || (!readOnly && LNArtworkLocked(artboard,item))) continue;
+        [found addObject:LNKey(item)];
+        if (LNOuterGroup(item)) [groups addObject:LNOuterGroup(item)];
+    }
+    if ([groups count]) for (NSDictionary *item in objects) {
+        if (LNOuterGroup(item) && [groups containsObject:LNOuterGroup(item)] &&
+            (readOnly || !LNArtworkLocked(artboard,item))) [found addObject:LNKey(item)];
+    }
+    return found;
+}
 - (NSArray *)selectedIDs {
     if (![selection count]) return [NSArray array];
     NSMutableArray *keys = [NSMutableArray array];
@@ -233,12 +257,8 @@ static NSArray *LNTranslate(NSArray *list, NSSet *keys, CGFloat dx, CGFloat dy) 
 }
 - (void)selectIDs:(NSArray *)keys {
     circled = NO;
-    [selection removeAllObjects];
-    if (!annotationsHidden) [selection addObjectsFromArray:keys ?: [NSArray array]];
-    if (!readOnly && [selection count])
-        for (NSDictionary *item in objects)
-            if ([[item objectForKey:@"locked"] boolValue]) [selection removeObject:LNKey(item)];
-    if ([selection count]) [selection intersectSet:[NSSet setWithArray:[objects valueForKey:@"id"]]];
+    if ([keys count]) [selection setSet:[self expandedSelection:[NSSet setWithArray:keys]]];
+    else [selection removeAllObjects];
     [focusID release]; focusID = [[[self selectedIDs] lastObject] copy];
     [self setNeedsDisplay:YES];
     if ([delegate respondsToSelector:@selector(canvasSelectionChanged:)])
@@ -249,7 +269,10 @@ static NSArray *LNTranslate(NSArray *list, NSSet *keys, CGFloat dx, CGFloat dy) 
 // Cull offscreen objects and reject hit tests without parsing dictionaries
 // in the input loop. Reuse the rectangles of unchanged objects after an edit.
 - (void)replaceSnapshot:(NSArray *)values {
-    NSArray *copy = [values copy] ?: [NSArray new];
+    // Keep the entire document for publishing, but use the same visible
+    // stack for drawing, selection, hit tests, zoom and accessibility.
+    [artboard setObject:([[values copy] autorelease] ?: [NSArray array]) forKey:@"objects"];
+    NSArray *copy = [LNArtworkStack(artboard,&layerInsertion) copy];
     NSUInteger count = [copy count], previous = [objects count];
     BOOL invalidate = count < NSMaxRange(overviewRange);
     BOOL book = LNNotebook(paper);
@@ -273,12 +296,34 @@ static NSArray *LNTranslate(NSArray *list, NSSet *keys, CGFloat dx, CGFloat dy) 
         }
     }
     if (invalidate) { [overview release]; overview = nil; overviewRange = NSMakeRange(0,0); }
-    if (recount) occupiedPages = LNPageCount(copy,1);
+    if (recount || (book && count<[values count])) occupiedPages = LNPageCount(values,1);
     if (!book) occupiedPages = 0;
     [objects release]; objects = copy;
 }
+- (void)setLayers:(NSArray *)layers active:(NSString *)key {
+    layers = layers ?: [NSArray array];
+    key = key ?: @"base";
+    if ([[artboard objectForKey:@"layers"] isEqual:layers] && [[artboard objectForKey:@"activeLayer"] isEqual:key]) return;
+    [self finishEditing];
+    [self cancelGesture];
+    [artboard setObject:[[layers copy] autorelease] forKey:@"layers"];
+    [artboard setObject:key forKey:@"activeLayer"];
+    [overview release]; overview = nil; overviewRange = NSMakeRange(0,0);
+    [self replaceSnapshot:[artboard objectForKey:@"objects"]];
+    [self selectIDs:[self selectedIDs]];
+    if (fitting) [self zoomToFit:nil];
+}
+- (BOOL)canAddArtwork {
+    NSDictionary *layer = LNLayerForID(artboard,[artboard objectForKey:@"activeLayer"]);
+    return !readOnly && !annotationsHidden && !newDraft && LNWritableLayer(layer);
+}
+- (void)assignLayer:(NSMutableDictionary *)item {
+    NSString *key = [artboard objectForKey:@"activeLayer"];
+    if (key && ![key isEqual:@"base"]) [item setObject:key forKey:@"layer"];
+    else [item removeObjectForKey:@"layer"];
+}
 - (void)showObjects:(NSArray *)values paper:(NSString *)style {
-    if ([paper isEqual:style] && [objects isEqual:values]) return;
+    if ([paper isEqual:style] && [[artboard objectForKey:@"objects"] isEqual:values]) return;
     [self cancelGesture];
     NSString *page = [style copy] ?: @"plain";
     [paper release]; paper = page;
@@ -302,7 +347,7 @@ static NSArray *LNTranslate(NSArray *list, NSSet *keys, CGFloat dx, CGFloat dy) 
     return result;
 }
 - (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
-    return proposals ? NSDragOperationNone : LNDropOperation(sender);
+    return proposals || ![self canAddArtwork] ? NSDragOperationNone : LNDropOperation(sender);
 }
 - (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)sender { return [self draggingEntered:sender]; }
 - (BOOL)performDragOperation:(id<NSDraggingInfo>)sender {
@@ -332,13 +377,27 @@ static NSArray *LNTranslate(NSArray *list, NSSet *keys, CGFloat dx, CGFloat dy) 
 - (void)publish:(NSArray *)values selected:(NSArray *)keys {
     if (readOnly || annotationsHidden) { [self cancelGesture]; return; }
     if (newDraft) return;
+    NSArray *all = [artboard objectForKey:@"objects"];
+    if ([all count] > [objects count]) {
+        // Keep hidden entries in the replacement. Append new strokes last
+        // so the recording owner can still identify a newly linked mark.
+        NSMutableArray *complete = [NSMutableArray arrayWithCapacity:[all count]];
+        NSUInteger index = 0;
+        for (NSDictionary *item in all) {
+            if (LNArtworkOpacity(artboard,item)<=0) [complete addObject:item];
+            else if (index<[values count]) [complete addObject:[values objectAtIndex:index++]];
+        }
+        while (index<[values count]) [complete addObject:[values objectAtIndex:index++]];
+        values = complete;
+    }
     [self replaceSnapshot:values];
     [self cancelGesture];
     [self selectIDs:keys];
-    [delegate canvas:self replaceObjects:objects];
+    [delegate canvas:self replaceObjects:[artboard objectForKey:@"objects"]];
     if (fitting) [self zoomToFit:nil];
 }
-- (void)append:(NSDictionary *)o {
+- (void)append:(NSMutableDictionary *)o {
+    [self assignLayer:o];
     [self publish:[objects arrayByAddingObject:o] selected:[NSArray arrayWithObject:LNKey(o)]];
 }
 
@@ -570,7 +629,7 @@ static NSArray *LNTranslate(NSArray *list, NSSet *keys, CGFloat dx, CGFloat dy) 
 - (NSDictionary *)previewForCard:(NSDictionary *)card {
     return [delegate respondsToSelector:@selector(previewForCard:)] ? [delegate previewForCard:card] : nil;
 }
-- (void)drawCard:(NSDictionary *)card {
+- (void)drawCard:(NSDictionary *)card opacity:(CGFloat)alpha {
     NSRect rect=LNFrame(card);
     NSDictionary *source=[self previewForCard:card];
     BOOL live=[[card objectForKey:@"ids"] count]>0;
@@ -578,23 +637,25 @@ static NSArray *LNTranslate(NSArray *list, NSSet *keys, CGFloat dx, CGFloat dy) 
     NSBezierPath *path=[NSBezierPath bezierPathWithRoundedRect:rect xRadius:LMRadiusPlate yRadius:LMRadiusPlate];
     [NSGraphicsContext saveGraphicsState];
     [path addClip];
-    [LMColorSurfaceBg() set]; NSRectFill(rect);
-    [LMColorAccentSoft() set];
-    NSRectFill(NSMakeRect(NSMinX(rect),NSMinY(rect),NSWidth(rect),live ? header : NSHeight(rect)));
+    [[LMColorSurfaceBg() colorWithAlphaComponent:alpha] set]; NSRectFillUsingOperation(rect,NSCompositeSourceOver);
+    NSColor *accent=[LMColorAccentText() colorWithAlphaComponent:alpha];
+    NSColor *muted=[LMColorMuted() colorWithAlphaComponent:alpha];
+    [[LMColorAccentSoft() colorWithAlphaComponent:alpha] set];
+    NSRectFillUsingOperation(NSMakeRect(NSMinX(rect),NSMinY(rect),NSWidth(rect),live ? header : NSHeight(rect)),NSCompositeSourceOver);
     NSRect line=NSMakeRect(NSMinX(rect)+pad,NSMinY(rect)+LMSpace1,
         NSWidth(rect)-3*pad-LMSizeIcon, LMTypeBodyHeight);
-    LMDrawLabel([source objectForKey:@"title"] ?: @"Note unavailable",line,LMFont(LMTypeBodySize,YES),LMColorInk());
+    LMDrawLabel([source objectForKey:@"title"] ?: @"Note unavailable",line,LMFont(LMTypeBodySize,YES),[LMColorInk() colorWithAlphaComponent:alpha]);
     line.origin.y+=LMTypeBodyHeight; line.size.height=LMTypeLabelHeight;
-    LMDrawLabel(live ? @"Live excerpt" : @"Linked note",line,LMFont(LMTypeLabelSize,NO),LMColorAccentText());
+    LMDrawLabel(live ? @"Live excerpt" : @"Linked note",line,LMFont(LMTypeLabelSize,NO),accent);
     if (source) LMDrawIcon(LMIconArrowUpLeft,NSMakeRect(NSMaxX(rect)-pad-LMSizeIcon,
-        NSMinY(rect)+(header-LMSizeIcon)/2,LMSizeIcon,LMSizeIcon),LMColorAccentText(),NO);
+        NSMinY(rect)+(header-LMSizeIcon)/2,LMSizeIcon,LMSizeIcon),accent,NO);
     NSRect body=NSInsetRect(rect,pad,pad);
     body.origin.y+=header; body.size.height-=header;
     if (live && !NSIsEmptyRect(body)) {
         NSRect box=[[source objectForKey:@"bounds"] rectValue];
         if (!source || NSIsEmptyRect(box)) {
             LMDrawLabel(source ? @"Selection removed" : @"Check Trash for the original.",body,
-                LMFont(LMTypeLabelSize,NO),LMColorMuted());
+                LMFont(LMTypeLabelSize,NO),muted);
         } else {
             NSRectClip(body);
             NSAffineTransform *fit=[NSAffineTransform transform];
@@ -604,21 +665,25 @@ static NSArray *LNTranslate(NSArray *list, NSSet *keys, CGFloat dx, CGFloat dy) 
             [fit concat];
             if ([card objectForKey:@"crop"]) NSRectClip(box);
             drawingExcerpt=YES;
-            for (NSDictionary *item in [source objectForKey:@"objects"]) [self drawObject:item proposed:NO];
+            for (NSDictionary *item in [source objectForKey:@"objects"])
+                [self drawObject:item proposed:NO opacity:alpha*LNArtworkOpacity(source,item)];
             drawingExcerpt=NO;
         }
     }
     [NSGraphicsContext restoreGraphicsState];
-    [LMColorBorder() set]; [path stroke];
+    [[LMColorBorder() colorWithAlphaComponent:alpha] set]; [path stroke];
 }
 - (void)drawObject:(NSDictionary *)o proposed:(BOOL)proposed {
+    CGFloat alpha = proposed ? (LNText(o) ? 1 : .58) : LNArtworkOpacity(artboard,o==heldShape ? draft : o);
+    [self drawObject:o proposed:proposed opacity:alpha];
+}
+- (void)drawObject:(NSDictionary *)o proposed:(BOOL)proposed opacity:(CGFloat)alpha {
     NSString *kind = LNKind(o);
     NSRect r = LNFrame(o);
     LMPalette p = LMPaletteCurrent();
     CGFloat width = LNValue(o,@"width") ?: 2;
     NSColor *color = LMColorFromHex([o objectForKey:@"color"]) ?: LMColorInk();
     BOOL marker = [[o objectForKey:@"marker"] boolValue];
-    CGFloat alpha = proposed && !LNText(o) ? .58 : 1;
     if (proposed && LNText(o)) color = LMColorAccentText();
     color = [color colorWithAlphaComponent:marker ? alpha*.32 : alpha];
     [color set];
@@ -648,14 +713,17 @@ static NSArray *LNTranslate(NSArray *list, NSSet *keys, CGFloat dx, CGFloat dy) 
         NSRect box = LNDiagramLabelRect(o);
         if (!NSIsEmptyRect(box)) {
             [NSGraphicsContext saveGraphicsState];
-            if (LNConnector(o)) { [LMRawColor(p.canvas) setFill]; NSRectFill(box); }
+            if (LNConnector(o)) {
+                [[LMRawColor(p.canvas) colorWithAlphaComponent:alpha] setFill];
+                NSRectFillUsingOperation(box,NSCompositeSourceOver);
+            }
             NSRectClip(box);
             NSString *label = [o objectForKey:@"text"];
             NSMutableParagraphStyle *style = [[[NSMutableParagraphStyle alloc] init] autorelease];
             [style setAlignment:NSCenterTextAlignment];
             for (CGFloat size=LMTypeBodySize; size>=LMTypeCaptionSize; --size) {
                 NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
-                    LMFont(size,NO),NSFontAttributeName,LMColorInk(),NSForegroundColorAttributeName,
+                    LMFont(size,NO),NSFontAttributeName,[LMColorInk() colorWithAlphaComponent:alpha],NSForegroundColorAttributeName,
                     style,NSParagraphStyleAttributeName,nil];
                 NSRect measured = [label boundingRectWithSize:NSMakeSize(NSWidth(box),1e5)
                     options:NSStringDrawingUsesLineFragmentOrigin attributes:attrs];
@@ -667,7 +735,7 @@ static NSArray *LNTranslate(NSArray *list, NSSet *keys, CGFloat dx, CGFloat dy) 
             [NSGraphicsContext restoreGraphicsState];
         }
     } else if ([kind isEqual:@"reference"]) {
-        if (!drawingExcerpt) [self drawCard:o];
+        if (!drawingExcerpt) [self drawCard:o opacity:alpha];
     } else if ([kind isEqual:@"image"]) {
         NSString *png = [o objectForKey:@"png"];
         NSImage *image = [images objectForKey:png];
@@ -679,7 +747,7 @@ static NSArray *LNTranslate(NSArray *list, NSSet *keys, CGFloat dx, CGFloat dy) 
         [image drawInRect:r fromRect:NSZeroRect operation:NSCompositeSourceOver fraction:alpha respectFlipped:YES hints:nil];
     } else if (LNText(o) && [[o objectForKey:@"locked"] boolValue]) {
         NSDictionary *attrs=[NSDictionary dictionaryWithObjectsAndKeys:LMCodeFont(LMTypeLabelSize,NO),
-            NSFontAttributeName,LMColorInk(),NSForegroundColorAttributeName,nil];
+            NSFontAttributeName,[LMColorInk() colorWithAlphaComponent:alpha],NSForegroundColorAttributeName,nil];
         [NSGraphicsContext saveGraphicsState];
         NSRectClip(r);
         CGFloat y=NSMinY(r);
@@ -695,13 +763,13 @@ static NSArray *LNTranslate(NSArray *list, NSSet *keys, CGFloat dx, CGFloat dy) 
             NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:box xRadius:LMRadiusCheckbox yRadius:LMRadiusCheckbox];
             [[LMRawColor(done ? p.accentFill : p.checkboxBorder) colorWithAlphaComponent:alpha] set];
             if (done) {
-                [path fill]; [LMColorOnAccent() set];
+                [path fill]; [[LMColorOnAccent() colorWithAlphaComponent:alpha] set];
                 path = [NSBezierPath bezierPath];
                 [path moveToPoint:LNOffset(box.origin,5,10)];
                 [path lineToPoint:LNOffset(box.origin,9,14)];
                 [path lineToPoint:LNOffset(box.origin,16,6)];
                 [path setLineWidth:2];
-                color = LMColorMuted();
+                color = [LMColorMuted() colorWithAlphaComponent:alpha];
             }
             [path stroke];
             r.origin.x += LMSizeChoiceMark+LMSpace2;
@@ -713,7 +781,7 @@ static NSArray *LNTranslate(NSArray *list, NSSet *keys, CGFloat dx, CGFloat dy) 
         if ([text containsString:@"[["] && !drawingExcerpt && !proposed) {
             NSMutableAttributedString *links=[[[NSMutableAttributedString alloc] initWithString:text attributes:attrs] autorelease];
             for (NSValue *value in LNWikiRanges(text)) {
-                [links addAttribute:NSForegroundColorAttributeName value:LMColorAccentText() range:[value rangeValue]];
+                [links addAttribute:NSForegroundColorAttributeName value:[LMColorAccentText() colorWithAlphaComponent:alpha] range:[value rangeValue]];
                 [links addAttribute:NSUnderlineStyleAttributeName value:[NSNumber numberWithInt:NSUnderlineStyleSingle] range:[value rangeValue]];
             }
             [links drawInRect:r];
@@ -777,6 +845,8 @@ static NSArray *LNTranslate(NSArray *list, NSSet *keys, CGFloat dx, CGFloat dy) 
     if (overview && overviewInk == p.ink && zoom <= overviewScale*1.25) return overviewRange;
     NSRange run = NSMakeRange(0,0), best = run;
     for (NSUInteger i=0; i<count; ++i) {
+        // A cached image must never straddle the live stroke.
+        if (i==layerInsertion) run = NSMakeRange(i,0);
         NSDictionary *o = [objects objectAtIndex:i];
         if (LNText(o) || [LNKind(o) isEqual:@"image"] || [LNKind(o) isEqual:@"reference"]) run = NSMakeRange(i+1,0);
         else run.length++;
@@ -828,7 +898,8 @@ static NSArray *LNTranslate(NSArray *list, NSSet *keys, CGFloat dx, CGFloat dy) 
             if ([[o objectForKey:@"brush"] isEqual:@"fineliner"]) pressure = [points count];
             [path setLineWidth:width*(.26+.74*pressure/[points count])];
             NSColor *color = LMColorFromHex([o objectForKey:@"color"]) ?: LMRawColor(p.ink);
-            if ([[o objectForKey:@"marker"] boolValue]) color = [color colorWithAlphaComponent:.32];
+            CGFloat alpha = LNArtworkOpacity(artboard,o);
+            color = [color colorWithAlphaComponent:[[o objectForKey:@"marker"] boolValue] ? alpha*.32 : alpha];
             [color setStroke]; [path stroke];
         } else [self drawObject:o proposed:NO];
     }
@@ -836,19 +907,12 @@ static NSArray *LNTranslate(NSArray *list, NSSet *keys, CGFloat dx, CGFloat dy) 
     return best;
 }
 
-- (void)drawRect:(NSRect)dirty {
-    [LMRawColor(LMPaletteCurrent().canvas) setFill]; NSRectFill(dirty);
-    [NSGraphicsContext saveGraphicsState];
-    NSAffineTransform *transform = [NSAffineTransform transform];
-    [transform translateXBy:-origin.x yBy:-origin.y]; [transform scaleBy:zoom]; [transform concat];
-    NSRect region = NSMakeRect((NSMinX(dirty)+origin.x)/zoom, (NSMinY(dirty)+origin.y)/zoom,
-                                 NSWidth(dirty)/zoom, NSHeight(dirty)/zoom);
-    if (!newDraft) [self drawPaper:NSInsetRect(region,-2/zoom,-2/zoom)];
-    region = NSInsetRect(region,-8/zoom,-8/zoom);
+- (void)drawStackInRegion:(NSRect)region useOverview:(BOOL)useOverview {
     const NSRect *rects = [frames bytes];
-    NSUInteger count = newDraft ? 0 : [objects count];
-    NSRange cached = count && !annotationsHidden ? [self prepareOverview] : NSMakeRange(NSNotFound,0);
+    NSUInteger count = [objects count];
+    NSRange cached = useOverview && !annotationsHidden ? [self prepareOverview] : NSMakeRange(NSNotFound,0);
     for (NSUInteger i=0; i<count; i++) {
+        if (draft && i==layerInsertion) [self drawObject:heldShape ?: draft proposed:NO];
         if (i == cached.location) {
             [overview drawInRect:overviewBounds fromRect:NSZeroRect operation:NSCompositeSourceOver
                         fraction:1 respectFlipped:YES hints:nil];
@@ -863,7 +927,19 @@ static NSArray *LNTranslate(NSArray *list, NSSet *keys, CGFloat dx, CGFloat dy) 
         if ([erased containsObject:LNKey(o)] || [LNKey(editing) isEqual:LNKey(o)]) continue;
         [self drawObject:o proposed:NO];
     }
-    if (draft) [self drawObject:heldShape ?: draft proposed:NO];
+    if (draft && layerInsertion>=count) [self drawObject:heldShape ?: draft proposed:NO];
+}
+
+- (void)drawRect:(NSRect)dirty {
+    [LMRawColor(LMPaletteCurrent().canvas) setFill]; NSRectFill(dirty);
+    [NSGraphicsContext saveGraphicsState];
+    NSAffineTransform *transform = [NSAffineTransform transform];
+    [transform translateXBy:-origin.x yBy:-origin.y]; [transform scaleBy:zoom]; [transform concat];
+    NSRect region = NSMakeRect((NSMinX(dirty)+origin.x)/zoom, (NSMinY(dirty)+origin.y)/zoom,
+                                 NSWidth(dirty)/zoom, NSHeight(dirty)/zoom);
+    if (!newDraft) [self drawPaper:NSInsetRect(region,-2/zoom,-2/zoom)];
+    region = NSInsetRect(region,-8/zoom,-8/zoom);
+    if (!newDraft) [self drawStackInRegion:region useOverview:YES];
     if (!proposals && [selection count]>1) {
         NSRect box = LNSelectionBounds(preview ?: objects,selection);
         [LMColorAccentText() set];
@@ -982,7 +1058,7 @@ static NSArray *LNTranslate(NSArray *list, NSSet *keys, CGFloat dx, CGFloat dy) 
     return NO;
 }
 - (void)edit:(NSDictionary *)item {
-    if (readOnly || annotationsHidden || [[item objectForKey:@"locked"] boolValue]) return;
+    if (readOnly || annotationsHidden || LNArtworkLocked(artboard,item)) return;
     [self finishEditing];
     editing = [item retain];
     NSRect label = LNText(item) ? NSZeroRect : LNDiagramLabelRect(item);
@@ -1010,7 +1086,7 @@ static NSArray *LNTranslate(NSArray *list, NSSet *keys, CGFloat dx, CGFloat dy) 
     for (NSUInteger i=[objects count]; i>0; --i) {
         if (!NSPointInRect(p,NSInsetRect(rects[i-1],-reach,-reach))) continue;
         NSDictionary *o = [objects objectAtIndex:i-1];
-        if (!readOnly && [[o objectForKey:@"locked"] boolValue]) continue;
+        if (!readOnly && LNArtworkLocked(artboard,o)) continue;
         // Erasing a mark over a screenshot or paragraph must leave its
         // source intact. Delete those objects explicitly through selection.
         if ([gesture isEqual:@"eraser"] && (LNText(o) || [LNKind(o) isEqual:@"image"] || [LNKind(o) isEqual:@"reference"])) continue;
@@ -1058,6 +1134,7 @@ static NSArray *LNTranslate(NSArray *list, NSSet *keys, CGFloat dx, CGFloat dy) 
     return NO;
 }
 - (void)toggle:(NSDictionary *)item {
+    if (LNArtworkLocked(artboard,item)) return;
     NSMutableDictionary *o = [NSMutableDictionary dictionaryWithDictionary:item];
     [o setObject:[NSNumber numberWithBool:![[o objectForKey:@"checked"] boolValue]] forKey:@"checked"];
     NSMutableArray *next = [NSMutableArray arrayWithArray:objects];
@@ -1094,6 +1171,8 @@ static NSArray *LNTranslate(NSArray *list, NSSet *keys, CGFloat dx, CGFloat dy) 
 // The original frame lets a later restore follow moves, copies and resizes.
 static NSDictionary *LNCorrectedInk(NSDictionary *raw, NSDictionary *shape) {
     NSMutableDictionary *item = [NSMutableDictionary dictionaryWithDictionary:shape];
+    for (NSString *key in [NSArray arrayWithObjects:@"layer",@"groups",nil])
+        if ([raw objectForKey:key]) [item setObject:[raw objectForKey:key] forKey:key];
     [item setObject:[NSDictionary dictionaryWithDictionary:raw] forKey:@"sourceInk"];
     [item setObject:[shape dictionaryWithValuesForKeys:[NSArray arrayWithObjects:@"x",@"y",@"w",@"h",nil]]
              forKey:@"sourceFrame"];
@@ -1180,9 +1259,9 @@ static NSDictionary *LNCorrectedInk(NSDictionary *raw, NSDictionary *shape) {
     }
     if (((text || clicks > 1) && LNText(hit)) ||
         (([mode isEqual:@"text"] || clicks > 1) && (LNShape(hit) || LNConnector(hit)))) { [self edit:hit]; return; }
-    if (selecting && hit && ([[NSApp currentEvent] modifierFlags]&NSShiftKeyMask)) {
+    if (selecting && hit && ([[NSApp currentEvent] modifierFlags]&(NSShiftKeyMask|NSControlKeyMask))) {
         NSMutableSet *next = [NSMutableSet setWithSet:selection];
-        if ([next containsObject:LNKey(hit)]) [next removeObject:LNKey(hit)];
+        if ([next containsObject:LNKey(hit)]) [next minusSet:[self expandedSelection:[NSSet setWithObject:LNKey(hit)]]];
         else [next addObject:LNKey(hit)];
         [self selectIDs:[next allObjects]];
         return;
@@ -1194,10 +1273,13 @@ static NSDictionary *LNCorrectedInk(NSDictionary *raw, NSDictionary *shape) {
         gesture = @"move";
         return;
     }
+    if (!selecting && ![mode isEqual:@"eraser"] && ![self canAddArtwork]) { NSBeep(); return; }
     if ([selection count]) [self selectIDs:nil];
     if (text) {
         CGFloat width = MAX(160,MIN(360,NSMaxX([self visiblePaperRect])-start.x));
-        [self edit:LNObject(mode,NSMakeRect(start.x,start.y,width,LMSpace6))];
+        NSMutableDictionary *item = LNObject(mode,NSMakeRect(start.x,start.y,width,LMSpace6));
+        [self assignLayer:item];
+        [self edit:item];
         return;
     }
     if ([mode isEqual:@"eraser"]) {
@@ -1215,6 +1297,7 @@ static NSDictionary *LNCorrectedInk(NSDictionary *raw, NSDictionary *shape) {
         mode = @"ink";
     }
     draft = [LNObject([mode isEqual:@"elbow"] ? @"arrow" : mode,LNBox(start,start)) retain];
+    [self assignLayer:draft];
     if ([mode isEqual:@"elbow"]) [draft setObject:@"elbow" forKey:@"route"];
     if (samples) [draft setObject:[NSNumber numberWithInteger:smoothing] forKey:@"smoothing"];
     if (brush) [draft setObject:gesture forKey:@"brush"];
@@ -1348,9 +1431,14 @@ static NSDictionary *LNCorrectedInk(NSDictionary *raw, NSDictionary *shape) {
         NSDictionary *item = heldShape ? LNCorrectedInk(draft,heldShape) : draft;
         if (!heldShape && samples && !linedStroke && !inStrip && ![gesture isEqual:@"highlighter"]) {
             NSSet *remove = scratch ? LNScratchTargets(draft,objects,zoom) : nil;
-            if ([remove count]) { [self removeIDs:remove]; return; }
+            if ([remove count]) {
+                NSMutableSet *keys = [NSMutableSet setWithSet:remove];
+                for (NSDictionary *o in objects) if ([keys containsObject:LNKey(o)] && LNArtworkLocked(artboard,o))
+                    [keys removeObject:LNKey(o)];
+                if ([keys count]) { [self removeIDs:keys]; return; }
+            }
             NSSet *inside = circle ? LNCircledIDs(draft,objects,zoom) : nil;
-            if ([inside count]) {
+            if ([inside count] && [[self expandedSelection:inside] count]) {
                 [self cancelGesture];
                 [self selectIDs:[inside allObjects]];
                 circled = YES;
@@ -1608,6 +1696,7 @@ static NSDictionary *LNCorrectedInk(NSDictionary *raw, NSDictionary *shape) {
 - (BOOL)lumenAccessibilityActivateAtIndex:(NSUInteger)index {
     if (readOnly || annotationsHidden || ![self lumenAccessibilityFocusAtIndex:index]) return NO;
     NSDictionary *item = [objects objectAtIndex:index];
+    if (LNArtworkLocked(artboard,item)) return NO;
     if ([LNKind(item) isEqual:@"reference"] && [delegate respondsToSelector:@selector(openCanvasItem:label:)])
         [delegate openCanvasItem:item label:nil];
     else if ([LNKind(item) isEqual:@"check"]) [self toggle:item];
@@ -1643,11 +1732,17 @@ static NSDictionary *LNCorrectedInk(NSDictionary *raw, NSDictionary *shape) {
                                    : LNTranslate(objects,selection,dx*delta,dy*delta);
             [self publish:next selected:[self selectedIDs]];
         } else {
-            NSInteger index = [self lumenAccessibilityFocusIndex];
-            if (index == NSNotFound) index = 0;
-            else index = MAX(0,MIN((NSInteger)[objects count]-1,index+dx+dy));
-            [self lumenAccessibilityFocusAtIndex:index];
-            [self selectIDs:[NSArray arrayWithObject:focusID]];
+            NSInteger index = [self lumenAccessibilityFocusIndex], step = dx+dy;
+            NSString *currentGroup = index==NSNotFound ? nil : LNOuterGroup([objects objectAtIndex:index]);
+            index = index == NSNotFound ? (step>0 ? 0 : (NSInteger)[objects count]-1) : index+step;
+            for (; index>=0 && index<(NSInteger)[objects count]; index+=step) {
+                NSDictionary *candidate = [objects objectAtIndex:index];
+                if ((!readOnly && LNArtworkLocked(artboard,candidate)) ||
+                    [currentGroup isEqual:LNOuterGroup(candidate)]) continue;
+                [self selectIDs:[NSArray arrayWithObject:LNKey(candidate)]];
+                [self lumenAccessibilityFocusAtIndex:index];
+                break;
+            }
         }
     } else [super keyDown:event];
 }
@@ -1670,7 +1765,8 @@ static NSInteger copiedGeneration;
     if ([items count] == [lines count]) {
         if (!LMCopyPlainText([lines componentsJoinedByString:@"\n"],self,[self viewRect:bounds])) return NO;
     } else {
-        NSData *png = LNExport([NSDictionary dictionaryWithObject:items forKey:@"objects"],@"png",NULL);
+        NSDictionary *note = [NSDictionary dictionaryWithObjectsAndKeys:items,@"objects",[artboard objectForKey:@"layers"],@"layers",nil];
+        NSData *png = LNExport(note,@"png",NULL);
         if (![png length]) return NO;
         [board declareTypes:[NSArray arrayWithObject:@"image/png"] owner:nil];
         if (![board setData:png forType:@"image/png"]) return NO;
@@ -1682,8 +1778,10 @@ static NSInteger copiedGeneration;
 - (void)copy:(id)sender { if (![self copySelection]) NSBeep(); }
 - (void)cut:(id)sender { if ([self copySelection]) [self delete:nil]; else NSBeep(); }
 - (void)pasteObjects:(NSArray *)source {
+    if (![self canAddArtwork]) { NSBeep(); return; }
     NSMutableArray *items = [NSMutableArray array];
     NSMutableDictionary *remap = [NSMutableDictionary dictionary];
+    NSMutableDictionary *groupIDs = [NSMutableDictionary dictionary];
     NSRect box = NSZeroRect;
     for (NSDictionary *o in source) {
         [remap setObject:[[NSUUID UUID] UUIDString] forKey:LNKey(o)];
@@ -1691,7 +1789,9 @@ static NSInteger copiedGeneration;
     }
     for (NSDictionary *o in source) {
         NSMutableDictionary *next = [NSMutableDictionary dictionaryWithDictionary:o];
+        [self assignLayer:next];
         [next setObject:[remap objectForKey:LNKey(o)] forKey:@"id"];
+        if (LNOuterGroup(o)) [next setObject:LNRemappedGroups(o,groupIDs) forKey:@"groups"];
         for (NSString *key in [NSArray arrayWithObjects:@"from",@"to",nil]) {
             NSString *value = [o objectForKey:key];
             if (!value) continue;
@@ -1712,6 +1812,7 @@ static NSInteger copiedGeneration;
 
 - (void)paste:(id)sender {
     [self finishEditing];
+    if (![self canAddArtwork]) { NSBeep(); return; }
     NSPasteboard *board = [NSPasteboard generalPasteboard];
     if (copied && [board changeCount] == copiedGeneration) { [self pasteObjects:copied]; return; }
     [copied release]; copied = nil;
@@ -1782,6 +1883,59 @@ static NSInteger copiedGeneration;
     }
     [self publish:next selected:[self selectedIDs]];
 }
+- (NSRect)selectionBounds { return LNSelectionBounds(objects,selection); }
+- (void)positionSelection:(NSRect)rect {
+    [self finishEditing];
+    if (readOnly || proposals || annotationsHidden || ![selection count] || NSIsEmptyRect(rect)) return;
+    if (!(fabs(NSMinX(rect))<=100000 && fabs(NSMinY(rect))<=100000 &&
+          NSWidth(rect)>=.1 && NSHeight(rect)>=.1 && NSWidth(rect)<=100000 && NSHeight(rect)<=100000)) return;
+    NSRect from = [self selectionBounds];
+    if ([selection count]==1 && LNText(LNFind(objects,[selection anyObject]))) rect.size = from.size;
+    NSArray *next = LNScaleSelection(objects,selection,from,rect);
+    if (![next isEqual:objects]) [self publish:next selected:[self selectedIDs]];
+}
+- (BOOL)canGroupSelection {
+    if (readOnly || proposals || annotationsHidden || [selection count]<2) return NO;
+    // A group belongs to one layer so hiding or locking that layer can
+    // never leave a partially editable group. An existing group is one unit.
+    NSString *layer = nil, *first = nil;
+    BOOL multiple = NO;
+    for (NSDictionary *item in objects) if ([selection containsObject:LNKey(item)]) {
+        if ([[item objectForKey:@"groups"] count] >= LNGroupLimit) return NO;
+        if (!layer) layer = LNLayerID(item);
+        else if (![layer isEqual:LNLayerID(item)]) return NO;
+        NSString *unit = LNOuterGroup(item) ?: LNKey(item);
+        if (!first) first = unit;
+        else if (![first isEqual:unit]) multiple = YES;
+    }
+    return multiple;
+}
+- (BOOL)canUngroupSelection {
+    if (readOnly || proposals || annotationsHidden || ![selection count]) return NO;
+    for (NSDictionary *item in objects)
+        if ([selection containsObject:LNKey(item)] && LNOuterGroup(item)) return YES;
+    return NO;
+}
+- (void)groupSelection:(BOOL)group {
+    [self finishEditing];
+    if (!(group ? [self canGroupSelection] : [self canUngroupSelection])) return;
+    NSString *key = group ? [[NSUUID UUID] UUIDString] : nil;
+    NSMutableArray *result = [NSMutableArray arrayWithCapacity:[objects count]];
+    for (NSDictionary *item in objects) {
+        if (![selection containsObject:LNKey(item)] || (!group && !LNOuterGroup(item))) {
+            [result addObject:item];
+            continue;
+        }
+        NSMutableDictionary *next = [NSMutableDictionary dictionaryWithDictionary:item];
+        NSMutableArray *path = [NSMutableArray arrayWithArray:[item objectForKey:@"groups"] ?: [NSArray array]];
+        if (group) [path insertObject:key atIndex:0];
+        else [path removeObjectAtIndex:0];
+        if ([path count]) [next setObject:path forKey:@"groups"];
+        else [next removeObjectForKey:@"groups"];
+        [result addObject:next];
+    }
+    [self publish:result selected:[self selectedIDs]];
+}
 - (void)arrangeSelection:(NSString *)command {
     if (![selection count]) return;
     if ([command isEqual:@"duplicate"]) {
@@ -1795,6 +1949,7 @@ static NSInteger copiedGeneration;
 }
 - (void)insertStencil:(NSString *)name {
     [self finishEditing];
+    if (![self canAddArtwork]) { NSBeep(); return; }
     NSRect area = [self visiblePaperRect];
     if ([[self superview] respondsToSelector:@selector(canvasBottomInset)])
         area.size.height -= [[self superview] canvasBottomInset]/zoom;
@@ -1811,7 +1966,13 @@ static NSInteger copiedGeneration;
             NSMakePoint(NSMaxX(prior)+LMSpace6+NSWidth(box)/2,NSMidY(prior));
         items = LNStencil(name,center);
     }
-    [self publish:[objects arrayByAddingObjectsFromArray:items] selected:[items valueForKey:@"id"]];
+    NSMutableArray *next = [NSMutableArray arrayWithArray:objects];
+    for (NSDictionary *item in items) {
+        NSMutableDictionary *part = [NSMutableDictionary dictionaryWithDictionary:item];
+        [self assignLayer:part];
+        [next addObject:part];
+    }
+    [self publish:next selected:[items valueForKey:@"id"]];
     NSRect box = LNSelectionBounds(objects,selection);
     if (!NSContainsRect(area,box)) {
         if (!NSIntersectsRect(area,prior)) [self zoomToSelection:nil];

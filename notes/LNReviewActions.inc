@@ -15,7 +15,13 @@
     [canvas reviewNewDraft:draftTitle!=nil];
     [workspace showDetail];
     [workspace showProposal:message draftTitle:draftTitle];
-    [canvas showProposedObjects:LNReviewPreview([self reviewBase],proposal)];
+    NSArray *preview=LNReviewPreview([self reviewBase],proposal);
+    if (!draftTitle && [[[self note] objectForKey:@"layers"] count]) {
+        NSMutableArray *visible=[NSMutableArray array];
+        for (NSDictionary *o in preview) if (LNArtworkOpacity([self note],o)>0) [visible addObject:o];
+        preview=visible;
+    }
+    [canvas showProposedObjects:preview];
     [canvas showProposalBounds];
 }
 - (void)stageChanges:(NSArray *)changes {
@@ -25,6 +31,8 @@
     NSMutableArray *rows=[NSMutableArray array];
     for (NSDictionary *o in [canvas sizedAdditions:changes]) {
         NSMutableDictionary *row=[[o mutableCopy] autorelease];
+        if (!draftTitle && [[[self note] objectForKey:@"layers"] count] && !LNFind(contents([self note]),keyOf(o)))
+            [row setObject:LNActiveLayer([self note]) forKey:@"layer"];
         [row setObject:convertingInk ? @"Ink conversion" : @"Assistant" forKey:@"attribution"];
         [rows addObject:row];
     }

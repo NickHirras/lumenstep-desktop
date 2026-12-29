@@ -13,6 +13,7 @@
 #import "../kit/LumenRowList.inc"
 
 @interface NSObject (LNWorkspaceActions)
+- (NSMenu *)studioMenu;
 - (void)workspaceAction:(NSString *)action value:(NSString *)value;
 @end
 
@@ -828,7 +829,7 @@ static NSString *LNFavoriteTitle(NSDictionary *item) {
 // Keep the key loop closed across every reflow. GNUstep walks from the
 // current responder when hiding a view and skips hidden controls itself.
 - (void)connectKeyViews {
-    NSMutableArray *order = [NSMutableArray arrayWithObjects:folders,browse,create,search,searchOptions,list,back,returnLink,titleField,connections,
+    NSMutableArray *order = [NSMutableArray arrayWithObjects:folders,browse,create,search,searchOptions,list,back,returnLink,titleField,connections,projectStatus,studio,
                              details,focus,file,collection,add,paper,share,canvas,nil];
     [order addObjectsFromArray:[palette controls]];
     [order addObjectsFromArray:[review keyViews]];
@@ -979,6 +980,9 @@ static NSString *LNFavoriteTitle(NSDictionary *item) {
         [connections setTarget:self]; [connections setAction:@selector(pressed:)];
         [connections setToolTip:@"Connections"];
         [self addSubview:connections];
+        studio=LNButton(self,@"Notebook Tools",@"",LMIconGrid,self);
+        [studio setToolTip:@"Notebook Tools"];
+        projectStatus=LNButton(self,@"Project Sources",@"",LMIconFolder,self);
         titleField = [self field:@"Note title"];
         [titleField setBezeled:NO]; [titleField setBordered:NO]; [titleField setDrawsBackground:NO];
         focus = LNButton(self,@"Focus mode",@"Focus",LMIconColumns,self);
@@ -1010,6 +1014,7 @@ static NSString *LNFavoriteTitle(NSDictionary *item) {
 - (void)dealloc {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     [search setDelegate:nil]; [titleField setDelegate:nil]; [collection setDelegate:nil];
+    [statusText release]; [layerName release];
     [library release]; [notes release]; [currentID release]; [filter release]; [memberships release];
     [favorites release]; [favoriteButtons release];
     [drawingOptions release]; [tools release]; [tool release]; [ink release]; [positions release]; [query release];
@@ -1195,6 +1200,12 @@ static NSString *LNFavoriteTitle(NSDictionary *item) {
     [share setIcon:shared ? LMIconChip : LMIconLock];
     [share setToolTip:shared ? @"Agent access is on. Agents can read text and geometry, render selected shapes and suggest changes. Click to turn off."
                             : @"Allow Agent Access to share text and geometry, render selected shapes and review suggested edits."];
+    NSString *active=[current objectForKey:@"activeLayer"] ?: @"base";
+    NSString *layerTitle=nil;
+    for (NSDictionary *row in [current objectForKey:@"layers"])
+        if ([[row objectForKey:@"id"] isEqual:active]) layerTitle=[row objectForKey:@"title"];
+    [layerName release]; layerName=[layerTitle copy];
+    [studio setToolTip:layerName ? [@"Notebook Tools · " stringByAppendingString:layerName] : @"Notebook Tools"];
     NSString *style = [current objectForKey:@"paper"] ?: @"plain";
     NSString *name = [[style componentsSeparatedByString:@":"] lastObject];
     name = [name capitalizedString];
@@ -1344,6 +1355,15 @@ static NSString *LNFavoriteTitle(NSDictionary *item) {
     y += h+LMSpace2;
     [list fit:LNBox(r,0,y,w-LMStrokeRule,NSHeight(r)-y,rtl) scale:scale];
 }
+- (void)setProjectStatus:(NSString *)status {
+    if (statusText==status || [statusText isEqual:status]) return;
+    [statusText release]; statusText=[status copy];
+    BOOL changed=status && ![status isEqual:@"Sources unchanged"] && ![status isEqual:@"Project sources"];
+    [projectStatus configure:@"Project Sources" label:status ?: @"" selected:changed palette:LMPaletteCurrent()];
+    [projectStatus setIcon:changed ? LMIconUpdates : LMIconFolder];
+    [projectStatus setToolTip:status ?: @"Project Sources"];
+    [self arrange];
+}
 - (void)layoutDetail:(NSRect)r height:(CGFloat)h rtl:(BOOL)rtl {
     BOOL visible = !NSIsEmptyRect(r) && currentID;
     BOOL compact = [self singlePage];
@@ -1356,6 +1376,7 @@ static NSString *LNFavoriteTitle(NSDictionary *item) {
     [details setHidden:!visible || !compact || previewing];
     [back setHidden:!visible || focused];
     [connections setHidden:!visible || previewing];
+    [studio setHidden:YES]; [projectStatus setHidden:YES];
     [returnLink setHidden:!visible || !canReturn || previewing];
     [focus setHidden:!visible]; [titleField setHidden:!visible];
     for (NSView *v in [NSArray arrayWithObjects:file,collection,add,paper,share,nil]) [v setHidden:!visible || !metadata];
@@ -1401,6 +1422,22 @@ static NSString *LNFavoriteTitle(NSDictionary *item) {
     if (!previewing) {
         end -= h+LMSpace1;
         LNPlace(connections,LNBox(r,end,buttonY,h,h,rtl));
+    }
+    if (!previewing && !focused) {
+        CGFloat room=end-x-LMSizeButtonMinWidth*scale-LMSpace1;
+        for (LMBarButton *button in [NSArray arrayWithObjects:studio,projectStatus,nil]) {
+            if (room<h+LMSpace1 || (button==projectStatus && !statusText)) break;
+            NSString *label=button==studio ? layerName : statusText;
+            [button setTitle:label ?: @""];
+            CGFloat width=MAX(h,[button fittingSize].width);
+            CGFloat reserve=button==studio && statusText ? h+LMSpace1 : 0;
+            if (width+LMSpace1+reserve>room || width>LMSizeTabHeaderMin*2 || compact) {
+                width=h; [button setTitle:@""];
+            }
+            [button setHidden:NO];
+            end-=width+LMSpace1; room-=width+LMSpace1;
+            LNPlace(button,LNBox(r,end,buttonY,width,h,rtl));
+        }
     }
     if (end-x-LMSpace1<LMSizeButtonMinWidth*scale) {
         x = inset; end = w-inset;
@@ -1928,6 +1965,10 @@ static NSString *LNFavoriteTitle(NSDictionary *item) {
     } else if ([[sender command] isEqual:@"shapes"]) {
         [self fillShapes:menu];
     } else if (sender==more) {
+        if ([studio isHidden]) {
+            [menu setSubmenu:[delegate studioMenu] forItem:[menu addItemWithTitle:@"Notebook Tools" action:NULL keyEquivalent:@""]];
+            [menu addItem:[NSMenuItem separatorItem]];
+        }
         if (selectedObjects && [selection isHidden]) {
             [menu setSubmenu:[delegate selectionMenu] forItem:[menu addItemWithTitle:@"Selection" action:NULL keyEquivalent:@""]];
             [menu addItem:[NSMenuItem separatorItem]];
@@ -1963,6 +2004,8 @@ static NSString *LNFavoriteTitle(NSDictionary *item) {
 }
 - (void)pressed:(LMBarButton *)sender {
     if (sender==back) [self toggleSidebar];
+    else if (sender==studio) [studio showMenu:[delegate studioMenu]];
+    else if (sender==projectStatus) [delegate workspaceAction:@"project.status" value:nil];
     else if (sender==connections) [delegate workspaceAction:@"connections" value:nil];
     else if (sender==returnLink) [delegate workspaceAction:@"returnLink" value:nil];
     else if (sender==searchOptions) [self openMenu:sender];

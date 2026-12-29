@@ -120,6 +120,15 @@ static void testNotebook(NSString *png) {
     CHECK([[saved objectForKey:@"locked"] boolValue]);
     CHECK([[saved objectForKey:@"png"] isEqual:png]);
     CHECK(![[photo objectForKey:@"png"] isEqual:png]);
+    // Pasted pictures are no more entitled to carry private metadata than
+    // imported pages. Decode the derivative to check the canonical PNG.
+    [photo removeObjectForKey:@"locked"];
+    [photo setObject:@"private-ocr" forKey:@"text"];
+    copy = [NSJSONSerialization JSONObjectWithData:exportNote(note,@"json") options:0 error:NULL];
+    saved = [[copy objectForKey:@"objects"] objectAtIndex:1];
+    CHECK([[saved objectForKey:@"png"] isEqual:png] && ![saved objectForKey:@"text"]);
+    [photo setObject:[NSNumber numberWithBool:YES] forKey:@"locked"];
+    [photo removeObjectForKey:@"text"];
     [note setObject:[NSNumber numberWithInt:1] forKey:@"pages"];
     g_object_unref(openPDF(note, 3)); // content beyond the explicit minimum
     [note setObject:@"plain" forKey:@"paper"];
@@ -182,6 +191,60 @@ static void testNotebook(NSString *png) {
     CHECK([[text componentsSeparatedByString:row] count] == 36);
     cairo_surface_destroy(image);
     g_object_unref(pdf);
+}
+
+// Compare what a reader sees, not just the source dictionaries. In object
+// order the red line is last. In layer order translucent blue goes over it.
+static void testLayers(void) {
+    NSMutableDictionary *note = sample(@"{\"paper\":\"notebook:plain\",\"pages\":2,"
+        "\"layers\":[{\"id\":\"base\"},{\"id\":\"proof\",\"title\":\"private-layer\",\"opacity\":0.5,\"locked\":true},"
+        "{\"id\":\"draft\",\"hidden\":true},{\"id\":\"clear\",\"opacity\":0}],\"objects\":["
+        "{\"type\":\"line\",\"x\":50,\"y\":100,\"w\":150,\"width\":10,\"color\":\"#0000ff\",\"layer\":\"proof\"},"
+        "{\"type\":\"line\",\"x\":100,\"y\":100,\"w\":100,\"width\":10,\"color\":\"#ff0000\"},"
+        "{\"type\":\"rect\",\"text\":\"Check stock\",\"x\":50,\"y\":220,\"w\":240,\"h\":100,\"layer\":\"proof\"},"
+        "{\"type\":\"arrow\",\"text\":\"Order\",\"x\":170,\"y\":320,\"h\":100},"
+        "{\"type\":\"text\",\"text\":\"private-text\",\"x\":45,\"y\":70,\"layer\":\"draft\"},"
+        "{\"type\":\"text\",\"text\":\"private-clear\",\"x\":100,\"y\":70,\"layer\":\"clear\"},"
+        "{\"type\":\"image\",\"png\":\"iVBORw0KGgo=\",\"y\":5000,\"layer\":\"draft\"}]}");
+    PopplerDocument *pdf = openPDF(note,2);
+    NSString *text;
+    cairo_surface_t *image = sheet(pdf,1,&text);
+    CHECK([text containsString:@"Check stock"] && [text containsString:@"Order"] && ![text containsString:@"private-"]);
+    unsigned violet = pixel(image,140,100), blue = pixel(image,80,100);
+    CHECK(abs((int)(violet>>16)-128)<=1 && (violet&0xff00)==0 && abs((int)(violet&255)-128)<=1);
+    CHECK((blue&255)==255 && abs((int)(blue>>16)-128)<=1);
+    cairo_surface_destroy(image);
+    g_object_unref(pdf);
+
+    NSData *data = exportNote(note,@"svg");
+    CHECK([[[[NSXMLParser alloc] initWithData:data] autorelease] parse]);
+    NSString *svg = utf8(data);
+    CHECK([svg containsString:[NSString stringWithFormat:@"viewBox=\"0 0 %d %d\"",LNPageWidth,LNPageStride+LNPageHeight]]);
+    CHECK([svg containsString:@"<path"] && [svg containsString:@"<use"] && [svg containsString:@"opacity"]);
+    CHECK(![svg containsString:@"<image"] && ![svg containsString:@"private-"]);
+    CHECK(![utf8(exportNote(note,@"md")) containsString:@"private-"]);
+    CHECK(![utf8(exportNote(note,@"json")) containsString:@"private-"]);
+
+    [note setObject:@"plain" forKey:@"paper"];
+    image = picture(note);
+    CHECK(cairo_image_surface_get_height(image)<400);
+    cairo_surface_destroy(image);
+    pdf = openPDF(note,1);
+    PopplerPage *page = poppler_document_get_page(pdf,0);
+    double w, h;
+    poppler_page_get_size(page,&w,&h);
+    CHECK(w<300 && h<400);
+    char *extracted = poppler_page_get_text(page);
+    CHECK(extracted && strstr(extracted,"Check stock") && strstr(extracted,"Order") && !strstr(extracted,"private-"));
+    g_free(extracted);
+    g_object_unref(page);
+    g_object_unref(pdf);
+    CHECK([[note objectForKey:@"objects"] count]==7);
+    for (id invalid in sample(@"[{},[null],[{}],[{\"id\":\"a\"},{\"id\":\"a\"}],"
+        "[{\"id\":\"a\",\"opacity\":-1}],[{\"id\":\"a\",\"hidden\":[]}]]")) {
+        [note setObject:invalid forKey:@"layers"];
+        CHECK(!LNExport(note,@"svg",NULL));
+    }
 }
 
 static void testBrushes(void) {
@@ -302,6 +365,7 @@ int main(void) {
     testReferences([photo objectForKey:@"png"]);
     testNotebook([photo objectForKey:@"png"]);
     testBrushes();
+    testLayers();
     NSDictionary *roundTrip = [NSJSONSerialization JSONObjectWithData:exportNote(note, @"json")
                                                            options:0 error:NULL];
     CHECK([roundTrip isEqual:note]);

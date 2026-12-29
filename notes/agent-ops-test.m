@@ -165,12 +165,37 @@ static void drafts(void) {
     assert([note isEqual:sample()]);
 }
 
+// Sharing a page never publishes hidden layers. A visible, locked layer
+// can still be read, but a patch must not edit it.
+static void layerAccess(void) {
+    NSMutableDictionary *note=sample();
+    [note setObject:json(@"[{\"id\":\"base\",\"locked\":true},{\"id\":\"draft\",\"hidden\":true}]") forKey:@"layers"];
+    NSArray *objects=[note objectForKey:@"objects"];
+    [(NSMutableDictionary *)LNFind(objects,@"b") setObject:@"draft" forKey:@"layer"];
+    NSArray *library=[NSArray arrayWithObject:note];
+    NSDictionary *request=json(@"{\"action\":\"read\",\"id\":\"page\",\"agent\":true}");
+    NSArray *public=[[[LNRead(library,request) objectForKey:@"note"] objectForKey:@"objects"] copy];
+    assert(!LNFind(public,@"b") && ![LNFind(public,@"ab") objectForKey:@"to"] && LNFind(public,@"a"));
+    [public release];
+    request=json(@"{\"action\":\"search\",\"query\":\"Ready?\",\"agent\":true}");
+    assert(![[LNRead(library,request) objectForKey:@"notes"] count]);
+    request=json(@"{\"action\":\"inspect\",\"id\":\"page\"}");
+    assert(!LNFind([LNAgentRequest(request,note,nil) objectForKey:@"nodes"],@"b"));
+    request=json(@"{\"action\":\"patch\",\"id\":\"page\",\"revision\":\"v1\",\"updates\":[{\"id\":\"a\",\"text\":\"Change\"}]}");
+    assert([LNAgentRequest(request,note,nil) objectForKey:@"error"]);
+    request=json(@"{\"action\":\"render\",\"id\":\"page\",\"revision\":\"v1\"}");
+    assert([LNAgentRequest(request,note,[NSArray arrayWithObject:@"b"]) objectForKey:@"error"]);
+    request=json(@"{\"action\":\"annotate\",\"id\":\"page\",\"revision\":\"v1\",\"annotations\":[{\"target\":\"b\",\"text\":\"Review\"}]}");
+    assert([LNAgentRequest(request,note,nil) objectForKey:@"error"]);
+}
+
 int main(void) {
     NSAutoreleasePool *pool=[NSAutoreleasePool new];
     assert(!LNAgentAction((id)[NSNull null]) && !LNAgentAction(@"read") && LNAgentAction(@"patch"));
     for (id bad in json(@"[null,[],{}, {\"action\":1}, {\"action\":\"inspect\",\"id\":\"page\",\"agent\":1},"
         "{\"action\":\"inspect\",\"id\":\"page\",\"uri\":\"file:///private\"}]"))
         assert([LNAgentRequest(bad,sample(),nil) objectForKey:@"error"]);
+    layerAccess();
     reads();
     changes();
     drafts();

@@ -281,6 +281,7 @@
                 hasImages = YES; break;
             }
     if (!hasImages && [reference cropping]) [reference setCropping:NO];
+    [reference setLayers:[note objectForKey:@"layers"] active:[note objectForKey:@"activeLayer"]];
     [reference showObjects:objects paper:[note objectForKey:@"paper"]];
     [reference setMinimumPages:[[note objectForKey:@"pages"] unsignedIntegerValue]];
     [self arrange];

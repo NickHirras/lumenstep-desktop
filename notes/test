@@ -19,7 +19,11 @@ podman run --rm --init --network none --userns=keep-id:uid=1000,gid=1000 --user 
                 "notes/$name-test.m" "$@" $(gnustep-config --gui-libs) $(pkg-config --cflags --libs cairo)
         }
         model=(notes/LN{Library,Diagram}.m)
-        compile library "${model[@]}" notes/LNStore.m -lsqlite3
+        compile library "${model[@]}" notes/LN{Store,History}.m -lsqlite3
+        compile history "${model[@]}" notes/LN{Store,History}.m -lsqlite3
+        compile assets "${model[@]}" notes/LN{Assets,Store,History}.m -lsqlite3
+        compile bundle "${model[@]}" notes/LN{Export,Bundle,Knowledge,Collections}.m
+        compile project "${model[@]}" notes/LN{Project,Knowledge,Collections}.m $(pkg-config --cflags --libs gio-2.0)
         compile control "${model[@]}" notes/LN{Control,Capture}.m
         compile agent-ops "${model[@]}" notes/LN{Agent,Export}.m
         compile conversion "${model[@]}" notes/LNConversion.m
@@ -30,11 +34,13 @@ podman run --rm --init --network none --userns=keep-id:uid=1000,gid=1000 --user 
         compile export notes/LNExport.m $(pkg-config --cflags --libs poppler-glib)
         canvas=( "${model[@]}" notes/LN{Canvas,Export,Knowledge,Collections,Pages}.m )
         compile canvas "${canvas[@]}"
+        compile artboard "${canvas[@]}"
+        compile presentation "${canvas[@]}" notes/LNPresentation.m
         compile pen-input "${canvas[@]}"
         compile reference-pane "${canvas[@]}" notes/LNReferencePane.m
         compile pages notes/LNPages.m
         compile import notes/LNImport.m $(pkg-config --cflags --libs poppler-glib libarchive libxml-2.0)
-        compile audio "${model[@]}" notes/LN{Audio,Recording,Store}.m recorder/LR{Models,Views}.m \
+        compile audio "${model[@]}" notes/LN{Audio,Recording,Store,History}.m recorder/LR{Models,Views}.m \
             -Wno-error=unused-result -lsqlite3 $(pkg-config --cflags --libs gio-2.0)
         compile connections notes/LNConnections.m
         compile knowledge "${model[@]}" notes/LN{Knowledge,Collections}.m
@@ -47,7 +53,7 @@ podman run --rm --init --network none --userns=keep-id:uid=1000,gid=1000 --user 
         /tmp/pages
         /tmp/import
         dbus-run-session -- /tmp/audio
-        for unit in pen-input reference-pane; do
+        for unit in pen-input reference-pane artboard presentation; do
             xvfb-run -a "/tmp/$unit" -GSTheme /work/build/Lumen.theme -GSSuppressAppIcon YES
         done
         /tmp/knowledge
@@ -55,6 +61,10 @@ podman run --rm --init --network none --userns=keep-id:uid=1000,gid=1000 --user 
         /tmp/references
         xvfb-run -a /tmp/connections -GSTheme /work/build/Lumen.theme -GSSuppressAppIcon YES
         /tmp/library
+        /tmp/history
+        /tmp/assets
+        /tmp/bundle
+        /tmp/project
         /tmp/agent-ops
         /tmp/conversion
         xvfb-run -a /tmp/change-review -GSTheme /work/build/Lumen.theme -GSSuppressAppIcon YES

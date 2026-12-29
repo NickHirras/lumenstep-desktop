@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "LNLibrary.h"
 #import "LNRecognition.h"
-#import "LNGeometry.h"
+#import "LNArtboard.h"
 
 NSString *LNID(void) { return [[NSUUID UUID] UUIDString]; }
 static id keyOf(NSDictionary *d) { return [d objectForKey:@"id"]; }
@@ -77,6 +77,8 @@ NSArray *LNKeep(NSArray *library, NSString *key, NSArray *selection) {
         LNBlank(@"Linked selection",[note objectForKey:@"collections"])];
     [link setObject:([note objectForKey:@"source"] ?: key) forKey:@"source"];
     [link setObject:[note objectForKey:@"paper"] forKey:@"paper"];
+    for (NSString *field in [NSArray arrayWithObjects:@"layers",@"activeLayer",nil])
+        if ([note objectForKey:field]) [link setObject:[note objectForKey:field] forKey:field];
     [link setObject:kept forKey:@"objects"];
     return [[NSArray arrayWithObject:link] arrayByAddingObjectsFromArray:library];
 }
@@ -161,7 +163,7 @@ static BOOL matches(NSDictionary *note, NSString *query, BOOL local) {
     if (!query || (local && LNHandwritingMatch(note,query))) return YES;
     NSMutableArray *fields = [NSMutableArray arrayWithArray:[note objectForKey:@"collections"]];
     [fields addObject:[note objectForKey:@"title"]];
-    for (NSDictionary *o in items(note)) if ((local || publicText(o)) && [o objectForKey:@"text"])
+    for (NSDictionary *o in (local ? items(note) : LNVisibleArtwork(note))) if ((local || publicText(o)) && [o objectForKey:@"text"])
         [fields addObject:[o objectForKey:@"text"]];
     for (NSString *s in fields) if ([s rangeOfString:query options:NSCaseInsensitiveSearch].length) return YES;
     return NO;
@@ -219,7 +221,7 @@ NSDictionary *LNRead(NSArray *library, NSDictionary *request) {
             [row setObject:[n objectForKey:k] forKey:k];
         if (read) {
             NSMutableArray *content = [NSMutableArray array];
-            if ([[request objectForKey:@"agent"] boolValue]) [content addObjectsFromArray:LNSharedObjects(items(n))];
+            if ([[request objectForKey:@"agent"] boolValue]) [content addObjectsFromArray:LNSharedObjects(LNVisibleArtwork(n))];
             else for (NSDictionary *o in items(n)) {
                 NSMutableDictionary *obj = [NSMutableDictionary dictionaryWithDictionary:o];
                 [obj removeObjectsForKeys:[NSArray arrayWithObjects:@"points",@"png",@"sourceInk",@"sourceFrame",@"target",@"ids",@"crop",nil]];

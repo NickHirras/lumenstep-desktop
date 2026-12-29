@@ -28,6 +28,9 @@
 }
 - (void)readSelection:(NSString *)purpose {
     if (recognizing || proposal || LNLocked()) return;
+    if ([purpose hasPrefix:@"convert."] && !LNWritableLayer(LNLayerForID([self note],LNActiveLayer([self note])))) {
+        [self message:@"Choose an editable layer before converting handwriting."]; return;
+    }
     NSArray *ids=[canvas selectedIDs];
     if (![ids count]) { [self message:@"Select part of your note first."]; return; }
     readingPurpose=[purpose copy];

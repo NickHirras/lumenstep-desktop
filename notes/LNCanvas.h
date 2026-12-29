@@ -74,7 +74,9 @@ static inline NSArray *LNInkLayers(NSDictionary *stroke, CGFloat width) {
 // privately until it publishes one immutable replacement to the document owner.
 @interface LNCanvas : NSView <LMAccessibleCollection> {
     id delegate;
+    NSMutableDictionary *artboard;
     NSArray *objects;
+    NSUInteger layerInsertion;
     NSMutableData *frames;
     NSMutableSet *selection;
     NSString *focusID, *paper, *tool, *inkColor;
@@ -123,6 +125,7 @@ static inline NSArray *LNInkLayers(NSDictionary *stroke, CGFloat width) {
 - (void)setAnnotationsHidden:(BOOL)flag;
 - (NSPoint)paperPoint:(NSPoint)point;
 - (void)setDelegate:(id)owner;
+- (void)setLayers:(NSArray *)layers active:(NSString *)key;
 - (void)showObjects:(NSArray *)values paper:(NSString *)style;
 - (void)setMinimumPages:(NSUInteger)minimum;
 - (NSUInteger)pageCount;
@@ -152,6 +155,11 @@ static inline NSArray *LNInkLayers(NSDictionary *stroke, CGFloat width) {
 - (void)setOption:(NSString *)option enabled:(BOOL)enabled;
 - (BOOL)optionEnabled:(NSString *)option;
 - (void)arrangeSelection:(NSString *)command;
+- (NSRect)selectionBounds;
+- (void)positionSelection:(NSRect)rect;
+- (BOOL)canGroupSelection;
+- (BOOL)canUngroupSelection;
+- (void)groupSelection:(BOOL)group;
 - (void)insertStencil:(NSString *)name;
 - (BOOL)visitHeadingForward:(BOOL)forward;
 - (void)zoomToSelection:(id)sender;

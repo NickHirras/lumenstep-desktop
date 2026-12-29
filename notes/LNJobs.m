@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #define _GNU_SOURCE
 #import "LNJobs.h"
+#import "LNBundle.h"
 #import "LNDiagram.h"
 #import "LNExport.h"
 #import "LNGeometry.h"
@@ -222,7 +223,8 @@
     if ([action isEqual:@"create"]) return [self stage:nil text:NO];
     NSData *bytes = !path && !question && ![action isEqual:@"wireframe"] ? [self selectionText] : nil;
     BOOL text = bytes != nil;
-    if (!bytes) bytes = LNExport(note, format ?: @"png", &error);
+    if ([format isEqual:LNBundleExtension]) bytes = LNBundleExport(note, &error);
+    else if (!bytes) bytes = LNExport(note, format ?: @"png", &error);
     if (!bytes) return [error localizedDescription] ?: @"Couldn’t prepare the note. Try a smaller selection.";
     if ([self isCanceled]) return nil;
     return path ? [self publish:bytes] : [self stage:bytes text:text];
@@ -283,7 +285,7 @@
 }
 
 - (void)save:(NSString *)type {
-    if (![[NSArray arrayWithObjects:@"png", @"svg", @"pdf", @"md", @"json", nil] containsObject:type]) {
+    if (![[NSArray arrayWithObjects:@"png", @"svg", @"pdf", @"md", @"json", LNBundleExtension, nil] containsObject:type]) {
         [owner jobMessage:@"Choose PNG, SVG, PDF, Markdown or JSON."];
         return;
     }
@@ -297,7 +299,8 @@
     NSString *name = [stem stringByAppendingPathExtension:format];
     NSSavePanel *panel = [NSSavePanel savePanel];
     NSString *label = [format isEqual:@"md"] ? @"Markdown" : [format uppercaseString];
-    [panel setTitle:[NSString stringWithFormat:@"Export Note as %@", label]];
+    [panel setTitle:[format isEqual:LNBundleExtension] ? @"Export Editable Notebook" :
+        [NSString stringWithFormat:@"Export Note as %@", label]];
     [panel setPrompt:@"Export"];
     [panel setAllowedFileTypes:[NSArray arrayWithObject:format]];
     [panel setAllowsOtherFileTypes:NO];

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "LNLibrary.h"
+#import "LNHistory.h"
 #include <sqlite3.h>
 
 NSString *LNPath(void) {
@@ -96,7 +97,7 @@ static BOOL persist(NSString *path, NSArray *previous, NSArray *notes) {
     sqlite3 *db = openDB(path,YES);
     if (!db) return NO;
     sqlite3_stmt *put=NULL,*del=NULL,*manifest=NULL,*check=NULL;
-    BOOL ok = execSQL(db,"BEGIN IMMEDIATE;"
+    BOOL ok = execSQL(db,"PRAGMA foreign_keys=ON; BEGIN IMMEDIATE;"
         "CREATE TABLE IF NOT EXISTS objects (id TEXT PRIMARY KEY, data BLOB NOT NULL);"
         "CREATE TABLE IF NOT EXISTS library (id TEXT PRIMARY KEY, data BLOB NOT NULL);")
         && sqlite3_prepare_v2(db,"SELECT data FROM library",-1,&check,NULL)==SQLITE_OK;
@@ -108,7 +109,8 @@ static BOOL persist(NSString *path, NSArray *previous, NSArray *notes) {
             [[disk valueForKey:@"revision"] isEqual:[previous valueForKey:@"revision"]]);
     }
     sqlite3_finalize(check);
-    ok = ok && sqlite3_prepare_v2(db,"REPLACE INTO objects VALUES (?,?)",-1,&put,NULL)==SQLITE_OK
+    ok = ok && LNHistoryPreserve(db,previous,notes)
+        && sqlite3_prepare_v2(db,"REPLACE INTO objects VALUES (?,?)",-1,&put,NULL)==SQLITE_OK
         && sqlite3_prepare_v2(db,"DELETE FROM objects WHERE id=?",-1,&del,NULL)==SQLITE_OK
         && sqlite3_prepare_v2(db,"REPLACE INTO library VALUES (?,?)",-1,&manifest,NULL)==SQLITE_OK;
     NSMutableArray *rows = [NSMutableArray array];

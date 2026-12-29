@@ -1,5 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "LNWorkspace.h"
+#import "LNProject.h"
+#import "LNAssets.h"
+#import "LNHistory.h"
+#import "LNBundle.h"
+#import "LNPresentation.h"
+#import "LNLayerModel.h"
 #import "LNAgent.h"
 #import "LNChangeReview.h"
 #import "LNConversion.h"
@@ -82,7 +88,11 @@ static BOOL drawingOption(NSString *action) {
     NSMutableArray *waypoints;
     NSMutableDictionary *previews;
     LNConnectionsView *connections;
-    LMFormSheet *destinationSheet;
+    LMFormSheet *destinationSheet, *layerSheet;
+    LNProject *project;
+    NSDictionary *projectReview, *assetRequest, *historyRequest;
+    BOOL historyBusy;
+    NSArray *bundleCopies;
     NSArray *excerptIDs;
     NSMutableArray *past, *future;
     NSMutableDictionary *viewports;
@@ -97,7 +107,13 @@ static BOOL drawingOption(NSString *action) {
 - (void)closeReference:(id)sender;
 - (void)openReference:(NSDictionary *)source;
 - (void)recognitionFinished:(NSDictionary *)result;
+- (void)syncProject;
+- (void)add:(NSMenu *)menu title:(NSString *)title key:(NSString *)key action:(NSString *)action;
 - (void)workspaceAction:(NSString *)action value:(NSString *)value;
+@end
+
+@interface LNApp (History)
+- (BOOL)historyAction:(NSString *)action;
 @end
 
 @implementation LNApp
@@ -143,12 +159,14 @@ static BOOL drawingOption(NSString *action) {
         [canvas resetViewport];
     }
     NSDictionary *note = [self note];
+    [canvas setLayers:[note objectForKey:@"layers"] active:LNActiveLayer(note)];
     [canvas showObjects:contents(note) paper:[note objectForKey:@"paper"]];
     [canvas setMinimumPages:[[note objectForKey:@"pages"] unsignedIntegerValue]];
     [self refresh];
     if (changed && [viewports objectForKey:current]) [canvas restoreViewport:[viewports objectForKey:current]];
     else if (reset && [canvas pageCount]) [canvas goToPage:1];
     else if (reset && [note objectForKey:@"source"]) [canvas revealContents];
+    [self syncProject];
 }
 - (void)open:(NSString *)key {
     if (![key isEqual:current]) {
@@ -191,7 +209,7 @@ static BOOL drawingOption(NSString *action) {
     [self install:next select:key];
 }
 - (void)restoreFrom:(NSMutableArray *)from to:(NSMutableArray *)to {
-    if (connections || [LMReview activeIn:window]) return;
+    if (connections || [LMReview activeIn:window] || [LNPresentation activeInView:host]) return;
     [canvas finishEditing];
     if (![from count]) return;
     [to addObject:[self state]];
@@ -483,11 +501,27 @@ static BOOL drawingOption(NSString *action) {
         [LNInkIDs([self note],[canvas selectedIDs]) isEqual:[result objectForKey:@"ids"]];
 }
 - (BOOL)formSheet:(LMFormSheet *)sheet acceptsValue:(NSString *)value forKey:(NSString *)key {
+    if ([key isEqual:@"assetName"]) return LNAssetNameValid(value);
+    if ([key isEqual:@"layerTitle"]) {
+        NSString *name=[value stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        NSString *editing=[[(LMChoice *)[sheet controlForKey:@"layer"] selectedItem] representedObject];
+        for (NSDictionary *row in LNLayerList([self note]))
+            if (![LNKey(row) isEqual:editing] && [[row objectForKey:@"title"] caseInsensitiveCompare:name]==NSOrderedSame) return NO;
+        return [name length]>0 && [name length]<=64 && [name rangeOfCharacterFromSet:[NSCharacterSet controlCharacterSet]].location==NSNotFound;
+    }
+    double number;
+    if ([key isEqual:@"opacity"]) return LMParseNumber(value,&number) && number>=1 && number<=100;
+    if ([key hasPrefix:@"pos"]) return LMParseNumber(value,&number) && fabs(number)<=100000 &&
+        ([key isEqual:@"posX"] || [key isEqual:@"posY"] || number>=.1);
     return [value length]<=LNInkTextLimit;
 }
 #import "LNReadingActions.inc"
+#import "LNProjectActions.inc"
+#import "LNBundleActions.inc"
+#import "LNAssetActions.inc"
+#import "LNStudioActions.inc"
 - (void)workspaceAction:(NSString *)action value:(NSString *)value {
-    if (connections || [LMReview activeIn:window]) return;
+    if (connections || [LMReview activeIn:window] || [LNPresentation activeInView:host]) return;
     // Finishing the field editor can itself commit a revision.
     NSString *arg = [[value copy] autorelease];
     if ([action isEqual:@"open"]) { [waypoints removeAllObjects]; [self updateReturn]; if (draftTitle) [self clearProposal]; [self open:arg]; return; }
@@ -499,7 +533,21 @@ static BOOL drawingOption(NSString *action) {
     }
     [canvas finishEditing];
     if (!saveFailed) [self message:nil];
-    if (!proposal && [self notebookAction:action value:arg]) return;
+    if (!proposal) {
+        if ([action hasPrefix:@"project."]) { if ([self canProject:action]) [self projectAction:action]; return; }
+        if ([action hasPrefix:@"bundle."]) { [self bundleAction:action]; return; }
+        if ([action isEqual:@"layers"] || [action isEqual:@"newLayer"]) {
+            [self showLayers:[action isEqual:@"newLayer"]]; return;
+        }
+        if ([action isEqual:@"positionArt"]) { [self positionArtwork]; return; }
+        if ([action isEqual:@"group"] || [action isEqual:@"ungroup"]) {
+            [canvas groupSelection:[action isEqual:@"group"]]; return;
+        }
+        if ([action isEqual:@"presentNote"]) {
+            [LNPresentation presentNote:[self note] inView:host page:[canvas currentPage]]; return;
+        }
+        if ([self historyAction:action] || [self assetAction:action] || [self notebookAction:action value:arg]) return;
+    }
     if ([action isEqual:@"connections"] || [action isEqual:@"returnLink"] ||
         [action isEqual:@"placeLink"] || [action isEqual:@"excerpt"]) {
         if (proposal) { [self message:@"Finish reviewing this proposal first."]; return; }
@@ -612,6 +660,7 @@ static BOOL drawingOption(NSString *action) {
     [self edit:next select:keyOf(restored)];
 }
 - (void)command:(NSMenuItem *)sender {
+    if ([LNPresentation activeInView:host]) return;
     NSString *action=[sender representedObject];
     if (connections) {
         if ([action isEqual:@"connections"] || [action isEqual:@"back"]) [self followConnection:nil];
@@ -665,7 +714,16 @@ static BOOL drawingOption(NSString *action) {
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
     NSString *action=[item representedObject];
     if (connections) return [action isEqual:@"connections"] || [action isEqual:@"back"];
-    if ([LMReview activeIn:window]) return NO;
+    if ([LMReview activeIn:window] || [LNPresentation activeInView:host]) return NO;
+    if ([action hasPrefix:@"project."]) return [self canProject:action];
+    if ([action hasPrefix:@"bundle."]) return !proposal && ![[LMLoad loadsIn:window] count];
+    if ([action isEqual:@"versionHistory"] || [action isEqual:@"nameVersion"]) return !proposal && !historyBusy;
+    if ([action isEqual:@"group"]) return !proposal && [canvas canGroupSelection];
+    if ([action isEqual:@"ungroup"]) return !proposal && [canvas canUngroupSelection];
+    if ([action isEqual:@"saveTemplate"]) return !proposal && [canvas pageCount]>0;
+    if ([action isEqual:@"saveSymbol"] || [action isEqual:@"positionArt"]) return !proposal && [[canvas selectedIDs] count]>0;
+    if ([action isEqual:@"newLayer"] || [action isEqual:@"layers"] || [action isEqual:@"presentNote"] ||
+        [action isEqual:@"insertSymbol"] || [action isEqual:@"newFromTemplate"]) return !proposal;
     if ([action isEqual:@"closeReference"]) return reference!=nil;
     if ([action isEqual:@"annotateFile"]) return !proposal && [[[[self note] objectForKey:@"capture"] objectForKey:@"uri"] hasPrefix:@"file:"];
     if ([action hasPrefix:@"audio."]) return LNAudioURI([self note]) && !proposal &&
@@ -770,6 +828,9 @@ static BOOL drawingOption(NSString *action) {
     [self add:menu title:@"Keep Selection as Linked Note" key:@"" action:@"keep"];
     [self add:menu title:@"Zoom to Selection" key:@"" action:@"zoomSelection"];
     [self arrangementCommands:LMSubmenu(menu,@"Arrange")];
+    [self precisionCommands:menu];
+    [self add:menu title:@"Save Selection as Symbol…" key:@"" action:@"saveSymbol"];
+    [self add:menu title:@"Link File or Folder…" key:@"" action:@"project.link"];
     [self add:menu title:@"Refine Selection" key:@"" action:@"refine"];
     if ([canvas canRestoreInk]) [self add:menu title:@"Restore Original Ink" key:@"" action:@"restoreInk"];
     if ([LNInkIDs([self note],[canvas selectedIDs]) count])
@@ -785,6 +846,16 @@ static BOOL drawingOption(NSString *action) {
     NSMenu *tools=LMSubmenu([NSApp mainMenu],@"Tools"), *view=LMSubmenu([NSApp mainMenu],@"View");
     [self add:note title:@"New Note" key:@"n" action:@"new"];
     [self add:note title:@"New Notebook" key:@"" action:@"newBook"];
+    [self add:note title:@"Import Notebook…" key:@"" action:@"bundle.import"];
+    [self projectCommands:LMSubmenu(note,@"Project")];
+    NSMenu *versions=LMSubmenu(note,@"Versions");
+    [self add:versions title:@"Name Version…" key:@"" action:@"nameVersion"];
+    [self add:versions title:@"Version History…" key:@"h" action:@"versionHistory"];
+    [self add:tools title:@"Layers…" key:@"l" action:@"layers"];
+    [[tools itemAtIndex:[tools numberOfItems]-1] setKeyEquivalentModifierMask:NSCommandKeyMask|NSShiftKeyMask];
+    [self add:tools title:@"New Layer…" key:@"" action:@"newLayer"];
+    [self assetCommands:LMSubmenu(tools,@"Symbols and Templates")];
+    [self add:view title:@"Present" key:@"p" action:@"presentNote"];
     [self add:note title:@"Import Document…" key:@"o" action:@"import"];
     [self add:note title:@"Annotate Captured File" key:@"7" action:@"annotateFile"];
     [self add:note title:@"Clip Article from Clipboard…" key:@"" action:@"clip"];
@@ -827,6 +898,7 @@ static BOOL drawingOption(NSString *action) {
     [self add:note title:@"Accept Proposal" key:@"" action:@"accept"];
     [self add:note title:@"Dismiss Proposal" key:@"" action:@"dismiss"];
     NSMenu *formats = LMSubmenu(note,@"Export");
+    [self add:formats title:@"Editable Notebook…" key:@"" action:@"bundle.export"];
     for (NSString *format in [NSArray arrayWithObjects:@"png",@"pdf",@"svg",@"md",@"json",nil])
         [self add:formats title:[([format isEqual:@"md"] ? @"Markdown" : [format uppercaseString])
             stringByAppendingString:@"…"] key:@"" action:[@"export." stringByAppendingString:format]];
@@ -866,7 +938,10 @@ static BOOL drawingOption(NSString *action) {
     NSMenu *stencils=LMSubmenu(tools,@"Wireframes");
     for (NSUInteger i=0; i<sizeof(stencilIDs)/sizeof(*stencilIDs); i++)
         [self add:stencils title:stencilNames[i] key:@"" action:[@"stencil." stringByAppendingString:stencilIDs[i]]];
-    [self arrangementCommands:LMSubmenu([NSApp mainMenu],@"Arrange")];
+    NSMenu *arrange=LMSubmenu([NSApp mainMenu],@"Arrange");
+    [self precisionCommands:arrange];
+    [arrange addItem:[NSMenuItem separatorItem]];
+    [self arrangementCommands:arrange];
     [self add:tools title:@"Restore Original Ink" key:@"" action:@"restoreInk"];
     [self add:tools title:@"Draw with Finger" key:@"" action:@"finger"];
     [self add:tools title:@"Refine Selection" key:@"" action:@"refine"];
@@ -876,6 +951,7 @@ static BOOL drawingOption(NSString *action) {
     if (LNLocked() || !writer) return LNError(@"Notes is unavailable.");
     if (isRead(action)) return LNRead(library,request);
     BOOL draft=isDraft(request), show=[action isEqual:@"show"], capture=[action isEqual:@"capture"];
+    if (!show && [LNPresentation activeInView:host]) return LNError(@"End the presentation in Notes first.");
     if (!show && connections) return LNError(@"Close Connections in Notes first.");
     if (!show && [LMReview activeIn:window]) return LNError(@"Finish the open sheet in Notes first.");
     BOOL agentAction=LNAgentAction(action);
@@ -902,6 +978,8 @@ static BOOL drawingOption(NSString *action) {
         if (!draft && (!accessible(n,request) || ![[n objectForKey:@"revision"] isEqual:
                 [request objectForKey:@"revision"]])) return LNError(@"The note changed. Read it again.");
         if (!draft) [self open:keyOf(n)];
+        if (!draft && !LNWritableLayer(LNLayerForID(n,LNActiveLayer(n))))
+            return LNError(@"Choose an editable layer in Notes first.");
         if (!draft && [action isEqual:@"diagram"] && [contents(n) count]) {
             NSRect old=NSZeroRect, fresh=NSZeroRect;
             for (NSDictionary *item in contents(n)) old=NSUnionRect(old,LNFrame(item));
@@ -976,6 +1054,7 @@ static BOOL drawingOption(NSString *action) {
 }
 - (void)load { NSArray *notes=LNLoad(LNPath()); library=notes ? [LNBindLinks(notes,nil) retain] : nil; }
 - (BOOL)canLeave {
+    if (historyBusy) { [self message:@"Wait for version history to finish, then close Notes."]; return NO; }
     [audio stop]; [LMLoad stopIn:window];
     [window makeFirstResponder:canvas]; [canvas finishEditing];
     if (writer && ![writer flush]) {
@@ -994,6 +1073,8 @@ static BOOL drawingOption(NSString *action) {
 }
 - (void)applicationWillTerminate:(NSNotification *)n { [opener stop]; LNControlStop(); }
 @end
+
+#import "LNHistoryActions.inc"
 
 // A cold read needs neither a display nor an application launch. A request
 // requiring review always travels through the same user-visible owner.
