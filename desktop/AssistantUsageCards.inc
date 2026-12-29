@@ -42,6 +42,159 @@ static BOOL usageIsOut(NSDictionary *limit) {
     return [usageText(limit, @"state") isEqual:@"out"] || (usageHas(limit, @"left") && usageNumber(limit, @"left") <= 0);
 }
 
+// MARK: Holding it to what can be shown. Both apps do this once, as a reading arrives, and draw only what comes out.
+
+enum { UsageAgentsMost = 24, UsageLimitsMost = 48, UsageNameMost = 24, UsageAgentNameMost = 80, UsageIDMost = 120, UsagePageMost = 200 };
+#define UsageTimeLast 4102444800.0      // the year 2100
+
+// A name that is fit to show or to speak, or @"". No controls, nothing that turns the reading direction or hides.
+static NSString *usageFit(id value, NSUInteger most) {
+    static NSCharacterSet *never;
+    if (!never) {
+        NSMutableCharacterSet *set = [[NSMutableCharacterSet new] autorelease];
+        for (NSCharacterSet *one in [NSArray arrayWithObjects:[NSCharacterSet controlCharacterSet], [NSCharacterSet illegalCharacterSet], nil])
+            [set formUnionWithCharacterSet:one];
+        unsigned int ranges[][2] = { { 0x7f, 0x9f }, { 0xad, 0xad }, { 0x61c, 0x61c }, { 0x180e, 0x180e }, { 0x200b, 0x200f },
+            { 0x2028, 0x202e }, { 0x2060, 0x206f }, { 0xe000, 0xf8ff }, { 0xfeff, 0xfeff }, { 0xfff9, 0xfffd } };
+        for (size_t i = 0; i < sizeof ranges / sizeof *ranges; i++)
+            [set addCharactersInRange:NSMakeRange(ranges[i][0], ranges[i][1] - ranges[i][0] + 1)];
+        never = [set copy];
+    }
+    if (![value isKindOfClass:[NSString class]]) return @"";
+    NSString *text = [value stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+    return [text length] <= most && [text rangeOfCharacterFromSet:never].location == NSNotFound ? text : @"";
+}
+// A figure between two ends. One that is there and is anything else sets `bad`. Yes and no are not figures.
+static NSNumber *usageFigure(NSDictionary *d, NSString *key, double low, double high, BOOL *bad) {
+    id v = [d objectForKey:key];
+    if (!v || v == [NSNull null]) return nil;
+    BOOL yes = v == (id)[NSNumber numberWithBool:YES] || v == (id)[NSNumber numberWithBool:NO];
+    double n = [v isKindOfClass:[NSNumber class]] && !yes ? [v doubleValue] : NAN;
+    if (n >= low && n <= high) return v;
+    *bad = YES;
+    return nil;
+}
+static NSString *usageWord(NSDictionary *d, NSString *key, NSString *known) {
+    NSString *word = usageText(d, key);
+    return [word length] && [[known componentsSeparatedByString:@" "] containsObject:word] ? word : @"";
+}
+static NSNumber *usageFlag(NSDictionary *d, NSString *key) {
+    return [NSNumber numberWithBool:usageHas(d, key) && usageNumber(d, key) != 0];
+}
+static NSNumber *usageLeftFigure(NSNumber *left) {
+    // Down to a whole percent, but only what is used up says 0.
+    double n = [left doubleValue];
+    return [NSNumber numberWithInt:n > 0 ? MAX(1, (int)n) : 0];
+}
+// nil for a limit that cannot be shown as it was meant: a figure out of its range, or a name that is not fit to show.
+static NSDictionary *usageCleanLimit(NSDictionary *raw) {
+    NSString *identifier = usageFit([raw objectForKey:@"id"], UsageIDMost), *kind = usageWord(raw, @"kind", @"session week month");
+    NSString *scope = usageFit([raw objectForKey:@"scope"], UsageNameMost);
+    id given = [raw objectForKey:@"scope"];
+    if (![identifier length] || (given && given != [NSNull null] && ![given isEqual:@""] && ![scope length])) return nil;
+    NSMutableDictionary *limit = [NSMutableDictionary dictionaryWithObjectsAndKeys:identifier, @"id", [kind length] ? kind : @"other", @"kind",
+        scope, @"scope", usageWord(raw, @"state", @"ok low out"), @"state", usageFlag(raw, @"unlimited"), @"unlimited",
+        usageFlag(raw, @"reset"), @"reset", usageFlag(raw, @"fresh"), @"fresh", nil];
+    struct { NSString *key; double most; } figures[] = { { @"left", 100 }, { @"window", 400 * 86400 }, { @"resets", UsageTimeLast },
+        { @"runs_out", UsageTimeLast }, { @"used_count", 1e9 }, { @"limit_count", 1e9 } };
+    BOOL bad = NO;
+    for (size_t i = 0; i < sizeof figures / sizeof *figures; i++) {
+        NSNumber *figure = usageFigure(raw, figures[i].key, 0, figures[i].most, &bad);
+        if (figure) [limit setObject:i ? figure : usageLeftFigure(figure) forKey:figures[i].key];
+    }
+    return bad ? nil : limit;
+}
+static NSDictionary *usageCleanAgent(NSDictionary *raw, NSString *identifier) {
+    NSMutableDictionary *agent = [NSMutableDictionary dictionaryWithObjectsAndKeys:identifier, @"id",
+        usageFit([raw objectForKey:@"name"], UsageAgentNameMost), @"name", usageFit([raw objectForKey:@"plan"], UsageNameMost), @"plan",
+        usageWord(raw, @"note", @"after_next_reply not_shared billed_by_use needs_update no_answer not_understood"), @"note",
+        usageFit([raw objectForKey:@"note_version"], UsageNameMost), @"note_version", usageFit([raw objectForKey:@"page"], UsagePageMost), @"page",
+        usageWord(raw, @"early_reset_result", @"reset nothing_to_reset none_left already_used failed"), @"early_reset_result", nil];
+    NSString *state = usageWord(raw, @"state", @"ok low out over unknown unreported error"), *binding = usageText(raw, @"binding");
+    // Enough of the limits for any agent, and always the one that the state speaks about.
+    NSMutableArray *limits = [NSMutableArray array];
+    NSMutableSet *ids = [NSMutableSet set];
+    BOOL bound = ![binding length];
+    for (NSDictionary *given in usageList(raw, @"limits")) {
+        BOOL matters = [binding length] && [usageText(given, @"id") isEqual:binding];
+        if ([limits count] >= UsageLimitsMost - (bound ? 0 : 1) && !matters) continue;
+        if ([limits count] >= UsageLimitsMost) break;
+        NSDictionary *limit = usageCleanLimit(given);
+        if (!limit || [ids containsObject:[limit objectForKey:@"id"]]) continue;
+        [ids addObject:[limit objectForKey:@"id"]];
+        [limits addObject:limit];
+        bound = bound || matters;
+    }
+    BOOL claims = [[NSArray arrayWithObjects:@"ok", @"low", @"out", @"over", nil] containsObject:state], offers = !!usageNumber(raw, @"early_reset_offer");
+    if (claims && !bound) {     // what the state rests on could not be read, so it is not repeated
+        state = @"error"; offers = NO;
+        [agent setObject:@"not_understood" forKey:@"note"];
+    }
+    [agent setObject:[state length] ? state : @"unknown" forKey:@"state"];
+    [agent setObject:limits forKey:@"limits"];
+    [agent setObject:[ids containsObject:binding] ? binding : @"" forKey:@"binding"];
+    NSMutableArray *gone = [NSMutableArray array];
+    id listed = [raw objectForKey:@"scopes_out"];
+    if ([listed isKindOfClass:[NSArray class]]) for (id one in listed) {
+        NSString *scope = usageFit(one, UsageNameMost);
+        if ([gone count] >= UsageLimitsMost) break;
+        if ([scope length] && ![gone containsObject:scope]) [gone addObject:scope];
+    }
+    [agent setObject:gone forKey:@"scopes_out"];
+    BOOL bad = NO;
+    NSNumber *none = [NSNumber numberWithInt:0], *resets = usageFigure(raw, @"early_resets", 0, 1000, &bad);
+    [agent setObject:resets ?: none forKey:@"early_resets"];
+    [agent setObject:[NSNumber numberWithBool:offers && !bad] forKey:@"early_reset_offer"];
+    [agent setObject:usageFigure(raw, @"checked", 0, UsageTimeLast, &bad) ?: none forKey:@"checked"];
+    [agent setObject:usageFigure(raw, @"back", 0, UsageTimeLast, &bad) ?: none forKey:@"back"];
+    NSDictionary *bill = [raw objectForKey:@"extra"];
+    if ([bill isKindOfClass:[NSDictionary class]]) {
+        NSMutableDictionary *extra = [NSMutableDictionary dictionaryWithObject:usageFlag(bill, @"on") forKey:@"on"];
+        for (NSString *key in [NSArray arrayWithObjects:@"used", @"limit", @"used_count", nil]) {
+            NSNumber *figure = usageFigure(bill, key, 0, 1e9, &bad);
+            if (figure) [extra setObject:figure forKey:key];
+        }
+        [extra setObject:usageFit([bill objectForKey:@"currency"], 3) forKey:@"currency"];
+        [agent setObject:extra forKey:@"extra"];
+    }
+    return agent;
+}
+// The whole of `usage`, or nil where there is none. An agent without an ID of its own could not be told from another.
+static NSDictionary *usageClean(id raw) {
+    if (![raw isKindOfClass:[NSDictionary class]]) return nil;
+    NSMutableArray *agents = [NSMutableArray array];
+    NSMutableSet *ids = [NSMutableSet set];
+    for (NSDictionary *given in usageAgents(raw)) {
+        NSString *identifier = usageFit([given objectForKey:@"id"], UsageIDMost);
+        if (![identifier length] || [ids containsObject:identifier]) continue;
+        if ([agents count] >= UsageAgentsMost) break;
+        [ids addObject:identifier];
+        [agents addObject:usageCleanAgent(given, identifier)];
+    }
+    return [NSDictionary dictionaryWithObjectsAndKeys:usageFlag(raw, @"checking"), @"checking", agents, @"agents", nil];
+}
+// `usage_alert` of a chat, held the same way, or nil.
+static inline NSDictionary *usageCleanAlert(id raw) {
+    if (![raw isKindOfClass:[NSDictionary class]]) return nil;
+    NSString *state = usageWord(raw, @"state", @"low out over"), *scope = usageFit([raw objectForKey:@"scope"], UsageNameMost);
+    BOOL bad = [usageText(raw, @"scope") length] && ![scope length];
+    NSNumber *left = usageFigure(raw, @"left", 0, 100, &bad), *back = usageFigure(raw, @"back", 0, UsageTimeLast, &bad);
+    if (bad || ![state length]) return nil;
+    NSMutableDictionary *alert = [NSMutableDictionary dictionaryWithObjectsAndKeys:state, @"state", scope, @"scope", usageText(raw, @"limit"), @"limit",
+        usageWord(raw, @"kind", @"session week month"), @"kind", back ?: [NSNumber numberWithInt:0], @"back", nil];
+    if (left) [alert setObject:usageLeftFigure(left) forKey:@"left"];
+    return alert;
+}
+// `error_limit` of a reply, or nil: then the agent's own words stay.
+static inline NSDictionary *usageCleanError(id raw) {
+    if (![raw isKindOfClass:[NSDictionary class]]) return nil;
+    NSString *scope = usageFit([raw objectForKey:@"scope"], UsageNameMost);
+    BOOL bad = [usageText(raw, @"scope") length] && ![scope length];
+    NSNumber *resets = usageFigure(raw, @"resets", 0, UsageTimeLast, &bad);
+    return bad ? nil : [NSDictionary dictionaryWithObjectsAndKeys:usageText(raw, @"agent"), @"agent", scope, @"scope",
+        usageWord(raw, @"kind", @"session week month"), @"kind", resets ?: [NSNumber numberWithInt:0], @"resets", nil];
+}
+
 // What is true now of a reading taken earlier. The broker does the same before it sends one. A limit whose reset
 // passes while this window shows the old one must not go on saying what was left before it.
 static NSDictionary *usageAt(NSDictionary *agent, NSTimeInterval now) {
@@ -62,17 +215,19 @@ static NSDictionary *usageAt(NSDictionary *agent, NSTimeInterval now) {
     NSMutableDictionary *next = [[agent mutableCopy] autorelease];
     [next setObject:limits forKey:@"limits"];
     NSString *state = usageText(agent, @"state");
+    [next setObject:[NSNumber numberWithBool:NO] forKey:@"early_reset_offer"];
     if ([state isEqual:@"error"] || [state isEqual:@"unreported"]) return next;
     BOOL general = NO, known = NO;
     for (NSDictionary *limit in limits) general = general || ![usageText(limit, @"scope") length];
     NSDictionary *binding = nil;
     NSMutableArray *gone = [NSMutableArray array];
+    NSMutableSet *went = [NSMutableSet set];
     NSMutableDictionary *scopes = [NSMutableDictionary dictionary];     // the least each group of models has left
     double most = -1, least = 101, back = 0;
     for (NSDictionary *limit in limits) {
         NSString *scope = usageText(limit, @"scope");
         BOOL out = usageIsOut(limit);
-        if ([scope length] && out && ![gone containsObject:scope]) [gone addObject:scope];
+        if ([scope length] && out && ![went containsObject:scope]) { [went addObject:scope]; [gone addObject:scope]; }
         if (general && [scope length]) continue;
         if (usageNumber(limit, @"unlimited")) { known = YES; most = 100; continue; }
         if (!out && !usageHas(limit, @"left")) continue;
@@ -195,8 +350,9 @@ static NSString *usageResetWords(NSDictionary *limit, NSTimeInterval now) {
 }
 static NSString *usageCountWords(NSDictionary *limit) {
     if (!usageHas(limit, @"used_count") || usageNumber(limit, @"limit_count") <= 0) return @"";
-    return [NSString stringWithFormat:@"%@ of %@ requests used", LMFormatInteger((long long)usageNumber(limit, @"used_count")),
-        LMFormatInteger((long long)usageNumber(limit, @"limit_count"))];
+    long long all = (long long)usageNumber(limit, @"limit_count");
+    return [NSString stringWithFormat:@"%@ of %@ %@ used", LMFormatInteger((long long)usageNumber(limit, @"used_count")),
+        LMFormatInteger(all), all == 1 ? @"request" : @"requests"];
 }
 // One sentence for the meter of a limit, which is one stop for a screen reader.
 static NSString *usageSpoken(NSDictionary *limit, NSTimeInterval now) {
@@ -245,13 +401,13 @@ static UsageMark usageMark(NSDictionary *agent) {
     NSString *state = usageText(agent, @"state");
     if ([state isEqual:@"ok"]) return (UsageMark){ @"Plenty left", LMIconCheck, p.success };
     if ([state isEqual:@"low"]) return (UsageMark){ @"Running low", LMIconWarning, p.warning };
-    if ([state isEqual:@"out"]) return (UsageMark){ @"Used up", LMIconWarning, p.critical };
+    if ([state isEqual:@"out"]) return (UsageMark){ @"Used up", LMIconClock, p.critical };
     if ([state isEqual:@"over"]) return (UsageMark){ @"Extra usage", LMIconPlus, p.warning };
     if ([state isEqual:@"error"]) return (UsageMark){ @"Couldn’t check", LMIconInfo, p.muted };
     if ([state isEqual:@"unreported"])
         return [usageText(agent, @"note") isEqual:@"billed_by_use"] ? (UsageMark){ @"Billed by use", LMIconInfo, p.muted }
             : (UsageMark){ @"Not reported", LMIconInfo, p.muted };
-    return (UsageMark){ @"Not checked", LMIconClock, p.muted };
+    return (UsageMark){ @"Not checked", LMIconInfo, p.muted };
 }
 
 static NSString *usageName(NSDictionary *agent) {
@@ -266,18 +422,28 @@ static NSString *usageScopesOut(NSDictionary *agent, NSTimeInterval now) {
     double until = 0;
     BOOL same = YES;
     id listed = [agent objectForKey:@"scopes_out"];
-    if (![listed isKindOfClass:[NSArray class]]) return @"";
+    if (![listed isKindOfClass:[NSArray class]] || ![listed count]) return @"";
+    NSMutableDictionary *returns = [NSMutableDictionary dictionary];      // when each group of models is back
+    for (NSDictionary *limit in usageList(agent, @"limits")) if (usageIsOut(limit)) {
+        NSString *scope = usageText(limit, @"scope");
+        double back = MAX(usageNumber(limit, @"resets"), [[returns objectForKey:scope] doubleValue]);
+        [returns setObject:[NSNumber numberWithDouble:back] forKey:scope];
+    }
+    NSMutableSet *seen = [NSMutableSet set];
     for (NSString *scope in listed) {
-        if (![scope isKindOfClass:[NSString class]] || ![scope length] || [names containsObject:scope]) continue;
-        double back = 0;
-        for (NSDictionary *limit in usageList(agent, @"limits"))
-            if ([usageText(limit, @"scope") isEqual:scope] && usageIsOut(limit)) back = MAX(back, usageNumber(limit, @"resets"));
+        if (![scope isKindOfClass:[NSString class]] || ![scope length] || [seen containsObject:scope]) continue;
+        [seen addObject:scope];
+        double back = [[returns objectForKey:scope] doubleValue];
         same = same && back > 0 && (![names count] || back == until);
         until = back;
         [names addObject:scope];
     }
     if (![names count]) return @"";
     BOOL plural = [names count] > 1 || usagePlural([names lastObject]);
+    // Three by name. The rows have the rest.
+    NSUInteger more = [names count] > 4 ? [names count] - 3 : 0;
+    if (more) [names replaceObjectsInRange:NSMakeRange(3, more)
+        withObjectsFromArray:[NSArray arrayWithObject:[NSString stringWithFormat:@"%lu other models", (unsigned long)more]]];
     return [NSString stringWithFormat:@"%@ %@ used up%@.", usageNames(names), plural ? @"are" : @"is",
         same ? [@" " stringByAppendingString:usageUntil(until, now)] : @""];
 }
@@ -381,7 +547,7 @@ static NSString *usageSummary(NSDictionary *usage, NSTimeInterval now) {
         ? [usageCountName(n) stringByAppendingString:@" agents have room."]
         : [NSString stringWithFormat:@"%@ %@ room.", usageNames(room), n == 1 ? @"has" : @"have"]];
     // Only when it is plainly so. Plans differ in size, so this compares how much of its own limit each has left.
-    if (n > 1 && second >= 0 && best - second >= 10) [said addObject:[leader stringByAppendingString:@" has the most of its limit left."]];
+    if (n > 1 && second >= 0 && best - second >= 10) [said addObject:[leader stringByAppendingString:@" has the most left."]];
     if ([failed count]) [said addObject:[NSString stringWithFormat:@"Couldn’t check %@.", usageNames(failed)]];
     if ([said count]) return [said componentsJoinedByString:@" "];
     if (usageNumber(usage, @"checking")) return @"Checking your agents.";
@@ -407,6 +573,17 @@ static NSString *usageResetReason(NSDictionary *agent, NSTimeInterval now) {
         resets > now ? [@" instead of " stringByAppendingString:usageWhen(resets, now)] : @"",
         n > 1 ? [NSString stringWithFormat:@"one of your %ld early resets", n] : @"your only early reset"];
 }
+// The offer a person said yes to must still be the one that stands. What it is about counts, not the last percent.
+static inline BOOL usageSameOffer(NSDictionary *shown, NSDictionary *current, NSTimeInterval now) {
+    shown = usageAt(shown, now); current = usageAt(current, now);
+    if (!usageOffersReset(shown) || !usageOffersReset(current)) return NO;
+    for (NSString *key in [NSArray arrayWithObjects:@"id", @"binding", nil])
+        if (![usageText(shown, key) isEqual:usageText(current, key)]) return NO;
+    NSDictionary *one = usageLimit(shown, usageText(shown, @"binding")), *other = usageLimit(current, usageText(current, @"binding"));
+    return usageNumber(shown, @"early_resets") == usageNumber(current, @"early_resets") &&
+        [usageText(one, @"kind") isEqual:usageText(other, @"kind")] && fabs(usageNumber(one, @"resets") - usageNumber(other, @"resets")) < 60;
+}
+#define UsageOfferChanged @"The offer changed, so no early reset was used. Check the limits before you try again."
 static NSString *usageResetResult(NSDictionary *agent) {
     NSString *result = usageText(agent, @"early_reset_result");
     if ([result isEqual:@"reset"]) return @"The early reset was used.";
@@ -426,15 +603,24 @@ static inline NSString *usageMenuState(NSDictionary *agent, NSTimeInterval now) 
     if (![state isEqual:@"out"]) return nil;
     return back > now ? [@"Used up " stringByAppendingString:usageUntil(back, now)] : @"Used up";
 }
+// What is true now of a chat's alert. nil once the limit it speaks of has reset: the next reading says what is left.
+static inline NSDictionary *usageAlertAt(NSDictionary *alert, NSDictionary *agent, NSTimeInterval now) {
+    double back = usageNumber(alert, @"back"), resets = usageNumber(usageLimit(agent, usageText(alert, @"limit")), @"resets");
+    return (back > 0 && back <= now) || (resets > 0 && resets <= now) ? nil : alert;
+}
 // The chip for the agent and model of one chat, from the broker's `usage_alert`: its label, and all of it in words for
 // a tooltip and a screen reader. nil when there is nothing to say.
 static inline NSString *usageAlertLabel(NSDictionary *alert) {
     NSString *state = usageText(alert, @"state");
     return [state isEqual:@"low"] ? @"Usage · Low" : [state isEqual:@"out"] ? @"Usage · Used Up" : [state isEqual:@"over"] ? @"Extra Usage" : nil;
 }
+static inline int usageAlertIcon(NSDictionary *alert) {
+    NSString *state = usageText(alert, @"state");
+    return [state isEqual:@"over"] ? LMIconPlus : [state isEqual:@"out"] ? LMIconClock : LMIconWarning;
+}
 static inline NSString *usageAlertWords(NSDictionary *alert, NSString *name, NSTimeInterval now) {
     NSString *state = usageText(alert, @"state"), *left = usageHas(alert, @"left") ?
-        [NSString stringWithFormat:@"%ld%% left", (long)MAX(0, MIN(100, floor(usageNumber(alert, @"left"))))] : @"running low";
+        [NSString stringWithFormat:@"%ld%% left", (long)usageNumber(alert, @"left")] : @"running low";
     double back = usageNumber(alert, @"back");
     if ([state isEqual:@"over"]) left = @"used up. Extra usage is on";
     if ([state isEqual:@"out"]) left = back > now ? [@"used up " stringByAppendingString:usageUntil(back, now)] : @"used up";
@@ -444,10 +630,11 @@ static inline NSString *usageAlertWords(NSDictionary *alert, NSString *name, NST
 static inline NSString *usageFailure(NSDictionary *error, NSString *name, NSTimeInterval now) {
     NSString *scope = usageText(error, @"scope");
     double resets = usageNumber(error, @"resets");
-    NSString *said = [NSString stringWithFormat:@"%@’s %@%@ is used up.", [name length] ? name : @"This agent", usageKind(usageText(error, @"kind")),
+    BOOL over = resets > 0 && resets <= now;
+    NSString *said = [NSString stringWithFormat:over ? @"%@’s %@%@ was used up." : @"%@’s %@%@ is used up.", [name length] ? name : @"This agent", usageKind(usageText(error, @"kind")),
         [scope length] ? [@" for " stringByAppendingString:scope] : @""];
     if (resets <= 0) return said;
-    return [said stringByAppendingFormat:resets > now ? @" It resets %@." : @" It reset %@.", usageWhen(resets, now)];
+    return [said stringByAppendingFormat:over ? @" It reset %@." : @" It resets %@.", usageWhen(resets, now)];
 }
 
 // Many limits: six are shown whole. Of more, five, starting with the one that matters, those for every model and those
@@ -473,14 +660,24 @@ static NSArray *usageShown(NSDictionary *agent, BOOL all) {
         }
     return [limits objectsAtIndexes:kept];
 }
-// The page an agent named for itself comes from the broker's own table. Only a web page is ever opened.
+// Where an agent that shares nothing says it itself. The address comes from the broker's own table. Only a plain web page
+// is ever opened: https, without a user, a password or a port.
 static LMLink *usagePage(NSDictionary *agent) {
-    if (![usageText(agent, @"state") isEqual:@"unreported"]) return nil;
-    LMLink *page = [usageText(agent, @"page") hasPrefix:@"https://"] ? [LMLink linkTo:usageText(agent, @"page") from:nil] : nil;
-    return [page kind] == LMLinkWeb ? page : nil;
+    NSString *page = usageText(agent, @"page");
+    if (![usageText(agent, @"state") isEqual:@"unreported"] || ![usageText(agent, @"note") isEqual:@"not_shared"]) return nil;
+    if (![page hasPrefix:@"https://"] || [page length] > UsagePageMost) return nil;
+    NSString *host = [page substringFromIndex:8];
+    NSRange end = [host rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"/?#\\"]];
+    if (end.location != NSNotFound) host = [host substringToIndex:end.location];
+    if (![host length] || [host rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"@:%"]].length) return nil;
+    LMLink *link = [LMLink linkTo:page from:nil];
+    return [link kind] == LMLinkWeb ? link : nil;
 }
 
 // MARK: The card
+
+// How wide the words beside the meters are. Shared by the cards of a page, so that their meters stand under each other.
+typedef struct { CGFloat label, left, reset; } UsageColumns;
 
 @interface AgentUsageCard : NSView {
     NSDictionary *agent;
@@ -491,19 +688,24 @@ static LMLink *usagePage(NSDictionary *agent) {
     NSTimeInterval now;
     NSRect mark;
     CGFloat textScale, width, height;
+    UsageColumns wanted, shared;
     BOOL checking, all, rtl;
 }
 // NO when it already shows just this. Nothing is drawn, moved or said again then.
 - (BOOL)configure:(NSDictionary *)reading at:(NSTimeInterval)time checking:(BOOL)busy all:(BOOL)every
     scale:(CGFloat)scale rtl:(BOOL)right;
 // Buttons belong to the owner, which gives them their targets, names and place in the Tab order. nil for none.
-- (void)setReset:(NSButton *)reset page:(NSButton *)page more:(NSButton *)more;
+// YES when one came or went.
+- (BOOL)setReset:(NSButton *)reset page:(NSButton *)page more:(NSButton *)more;
+// Gives the cards of a page the same columns, after all of them were configured. YES when one of them moved.
++ (BOOL)align:(NSArray *)cards;
 - (CGFloat)preferredHeightForWidth:(CGFloat)w scale:(CGFloat)s;
 - (NSString *)accessibilityLabel;
 @end
 
 @interface AgentUsageCard (Parts)
 - (void)arrange:(CGFloat)w;
+- (void)measure;
 - (BOOL)hasMeter:(NSDictionary *)limit;
 - (CGFloat)widthOf:(NSButton *)button;
 @end
@@ -581,21 +783,56 @@ static NSComparisonResult usageDown(NSView *a, NSView *b, void *context) {
     for (NSDictionary *limit in [self limits]) [shown appendFormat:@"%@|%@|", usageText(limit, @"id"), usageSpoken(limit, now)];
     if (!turned && [shown isEqual:look]) return NO;
     [look release]; look = [shown copy];
+    [self measure];
     width = 0;
     [self arrange:NSWidth([self bounds])];
     [self setNeedsDisplay:YES];
     return YES;
 }
-- (void)setReset:(NSButton *)reset page:(NSButton *)page more:(NSButton *)more {
+// Of every limit, also of those that are folded away: opening them moves no meter sideways.
+- (void)measure {
+    CGFloat s = textScale;
+    NSFont *strong = LMFont(LMTypeLabelSize * s, YES), *caption = LMFont(LMTypeCaptionSize * s, NO);
+    wanted = (UsageColumns){0};
+    for (NSDictionary *limit in usageList(agent, @"limits")) {
+        NSString *note = usageLabelNote(limit);
+        wanted.label = MAX(wanted.label, usageWide(usageLabel(limit), strong) + ([note length] ? LMSpace2 + usageWide(note, caption) : 0));
+        wanted.left = MAX(wanted.left, usageWide(usageLeftWords(limit), strong));
+        wanted.reset = MAX(wanted.reset, usageWide(usageResetWords(limit, now), caption));
+    }
+    if (!wanted.label) return;
+    wanted.left = MAX(wanted.left, usageWide(@"100% left", strong));
+    wanted.reset = MAX(wanted.reset, usageWide(@"Resets Wednesday at 10:00 AM", caption));
+}
++ (BOOL)align:(NSArray *)cards {
+    UsageColumns wide = {0};
+    BOOL moved = NO;
+    for (AgentUsageCard *card in cards) {
+        wide.label = MAX(wide.label, card->wanted.label);
+        wide.left = MAX(wide.left, card->wanted.left);
+        wide.reset = MAX(wide.reset, card->wanted.reset);
+    }
+    for (AgentUsageCard *card in cards) {
+        if (card->shared.label == wide.label && card->shared.left == wide.left && card->shared.reset == wide.reset) continue;
+        card->shared = wide;
+        card->width = 0;
+        [card arrange:NSWidth([card bounds])];
+        [card setNeedsDisplay:YES];
+        moved = YES;
+    }
+    return moved;
+}
+- (BOOL)setReset:(NSButton *)reset page:(NSButton *)page more:(NSButton *)more {
     BOOL same = resetButton == reset && pageButton == page && moreButton == more;
     resetButton = reset; pageButton = page; moreButton = more;
     for (NSButton *button in [NSArray arrayWithObjects:moreButton ?: (id)[NSNull null], pageButton ?: (id)[NSNull null], resetButton ?: (id)[NSNull null], nil])
         if ([button isKindOfClass:[NSButton class]] && [button superview] != self) [self addSubview:button];
     for (NSView *view in [[[self subviews] copy] autorelease])
         if ([view isKindOfClass:[NSButton class]] && view != reset && view != page && view != more) [view removeFromSuperview];
-    if (same) return;
+    if (same) return NO;
     width = 0;
     [self arrange:NSWidth([self bounds])];
+    return YES;
 }
 
 - (NSRect)put:(NSString *)text at:(NSRect)rect font:(NSFont *)font ink:(unsigned)ink trailing:(BOOL)trailing {
@@ -608,7 +845,7 @@ static NSComparisonResult usageDown(NSView *a, NSView *b, void *context) {
 // Whole, on as many lines as it needs. Returns where the next thing starts.
 - (CGFloat)wrap:(NSString *)text x:(CGFloat)x y:(CGFloat)y width:(CGFloat)w font:(NSFont *)font ink:(unsigned)ink {
     if (![text length]) return y;
-    CGFloat h = MAX(usageLine(font), LMTextHeight(text, font, w)) + 2;
+    CGFloat h = (usageWide(text, font) <= w ? usageLine(font) : MAX(usageLine(font), LMTextHeight(text, font, w))) + 2;
     [self put:text at:NSMakeRect(x, y, w, h) font:font ink:ink trailing:NO];
     ((UsageRun *)[runs lastObject])->wraps = YES;
     return y + h;
@@ -635,7 +872,8 @@ static NSComparisonResult usageDown(NSView *a, NSView *b, void *context) {
     BOOL beside = nameW + LMSpace3 + markW <= inner;
     CGFloat room = beside ? inner - markW - LMSpace3 : inner;
     CGFloat nameH = nameW <= room ? line : LMTextHeight(name, title, room);
-    [self put:name at:NSMakeRect(pad, y, nameW <= room ? nameW : room, nameH) font:title ink:p.ink trailing:NO];
+    if (nameW <= room) [self put:name at:NSMakeRect(pad, y, nameW, nameH) font:title ink:p.ink trailing:NO];
+    else nameH = [self wrap:name x:pad y:y width:room font:title ink:p.ink] - y;
     BOOL planBeside = nameW + LMSpace2 + planW <= room;
     CGFloat drop = floor((line - usageLine(caption)) * .72);     // on one baseline
     if (planBeside) [self put:plan at:NSMakeRect(pad + nameW + LMSpace2, y + drop, planW, usageLine(caption)) font:caption ink:p.muted trailing:NO];
@@ -655,14 +893,13 @@ static NSComparisonResult usageDown(NSView *a, NSView *b, void *context) {
     NSArray *limits = [self limits];
     NSString *binding = usageText(agent, @"binding");
     BOOL single = [limits count] < 2;
-    CGFloat labelW = floor(inner * .27), leftW = usageWide(@"100% left", LMFont(LMTypeLabelSize * s, YES)), resetW = usageWide(@"Resets Wednesday at 10:00 AM", caption);
-    for (NSDictionary *limit in limits) {
-        NSString *note = usageLabelNote(limit);
-        labelW = MAX(labelW, usageWide(usageLabel(limit), LMFont(LMTypeLabelSize * s, YES)) + ([note length] ? LMSpace2 + usageWide(note, caption) : 0));
-        leftW = MAX(leftW, usageWide(usageLeftWords(limit), LMFont(LMTypeLabelSize * s, YES)));
-        resetW = MAX(resetW, usageWide(usageResetWords(limit, now), caption));
+    // In the page's columns where a meter still fits between them, else in this card's own.
+    CGFloat meterH = round(LMSizeMeterTrack * s), labelW = 0, leftW = 0, resetW = 0, meterW = 0;
+    UsageColumns tries[] = { shared, wanted };
+    for (int i = shared.label > 0 ? 0 : 1; i < 2 && meterW < 72 * s; i++) {
+        labelW = MAX(floor(inner * .27), tries[i].label); leftW = tries[i].left; resetW = tries[i].reset;
+        meterW = inner - labelW - leftW - resetW - 3 * LMSpace3;
     }
-    CGFloat meterW = inner - labelW - leftW - resetW - 3 * LMSpace3, meterH = round(LMSizeMeterTrack * s);
     BOOL columns = meterW >= 72 * s;
     NSMutableSet *kept = [NSMutableSet set];
     if ([limits count]) y += LMSpace3;
@@ -767,7 +1004,7 @@ static NSComparisonResult usageDown(NSView *a, NSView *b, void *context) {
     return MAX(LMSizeButtonMinWidth, usageWide([button title], font) + LMSpace6);
 }
 - (CGFloat)preferredHeightForWidth:(CGFloat)w scale:(CGFloat)s {
-    if (MAX(1, s) != textScale) { textScale = MAX(1, s); width = 0; }
+    if (MAX(1, s) != textScale) { textScale = MAX(1, s); [self measure]; width = 0; }
     [self arrange:w];
     return height;
 }
@@ -871,19 +1108,22 @@ static NSComparisonResult usageDown(NSView *a, NSView *b, void *context) {
 
 // MARK: Being looked at
 
-// Tells its owner when its window comes on screen or leaves it, and when an age on show would read differently: at most
-// once a minute, never while the window is minimized, covered whole or closed. There is no timer then.
+// Tells its owner when its window comes on screen or leaves it, and when something on show stops being true: at the moment
+// a limit resets, and for an age that reads differently at most once a minute. It has one timer, and none while the window
+// is minimized, covered whole or closed.
 @interface AgentUsageClock : NSObject {
     id owner;                        // not retained
     SEL aged, seen;
     NSWindow *window;                // not retained
     NSArray *agents;
-    NSTimeInterval last, due;
-    BOOL wasSeen;
+    NSTimeInterval last, due, back;
+    BOOL wasSeen, ages, soon;        // soon: it wakes on the next turn of the loop
 }
 - (id)initWithOwner:(id)object aged:(SEL)tick seen:(SEL)look;
 - (void)follow:(NSWindow *)next;     // nil when the owner's part of it is not showing
-- (void)setAgents:(NSArray *)shown;  // after each reading or draw. Plans the next change.
+// After each reading or draw. Plans the next change. `shows` is whether their ages are on screen, and `when` one more
+// moment to wake at, or 0.
+- (void)setAgents:(NSArray *)shown ages:(BOOL)shows until:(double)when;
 - (BOOL)isSeen;
 - (void)stop;                        // before the owner goes
 - (void)check;
@@ -907,7 +1147,7 @@ static NSComparisonResult usageDown(NSView *a, NSView *b, void *context) {
 - (BOOL)isSeen { return window && [window isVisible] && ![window isMiniaturized] && !lmOffScreens(window); }
 - (void)cancel {
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(tick) object:nil];
-    due = 0;
+    due = 0; soon = NO;
 }
 - (void)stop {
     [self cancel];
@@ -915,42 +1155,48 @@ static NSComparisonResult usageDown(NSView *a, NSView *b, void *context) {
     owner = nil; window = nil;
 }
 - (void)plan {
-    NSTimeInterval now = [[NSDate date] timeIntervalSince1970], next = 0;
-    if ([self isSeen]) for (NSDictionary *agent in agents) {
-        NSTimeInterval one = LMRowNextChange(LMRowQuiet, usageNumber(agent, @"checked"), now);
-        if (one && (!next || one < next)) next = one;
+    if (!wasSeen || ![self isSeen]) { [self cancel]; return; }
+    if (soon) return;
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970], at = back > now ? back : 0, age = 0;
+    for (NSDictionary *agent in agents) {
+        NSTimeInterval one = ages ? LMRowNextChange(LMRowQuiet, usageNumber(agent, @"checked"), now) : 0;
+        if (one && (!age || one < age)) age = one;
         for (NSDictionary *limit in usageList(agent, @"limits")) {
             one = usageNumber(limit, @"resets");
-            if (one > now && (!next || one < next)) next = one;
+            if (one > now && (!at || one < at)) at = one;
         }
     }
-    if (!next) { [self cancel]; return; }
-    NSTimeInterval at = MAX(next, last + 60);
+    // An age can wait for the minute. A limit that resets cannot, and takes the ages along.
+    if (age) { age = MAX(age, last + 60); at = at ? MIN(at, age) : age; }
+    if (!at) { [self cancel]; return; }
     if (due && fabs(due - at) < .5) return;
     [self cancel];
     due = at;
-    [self performSelector:@selector(tick) withObject:nil afterDelay:MAX(1, at - now + .05)];
+    [self performSelector:@selector(tick) withObject:nil afterDelay:MAX(.05, at - now + .05)];
 }
 - (void)tick {
-    due = 0;
+    due = 0; soon = NO;
     last = [[NSDate date] timeIntervalSince1970];
     [owner performSelector:aged];
+    [window update];       // no event led here, and a screen reader hears of changes after one
     [self plan];
 }
 - (void)check {
     BOOL now = [self isSeen];
     if (now == wasSeen) { [self plan]; return; }
     wasSeen = now;
-    if (now) [owner performSelector:aged];
-    [self plan];
+    [self cancel];
+    // What stood there while nobody looked may be old. Not from inside the owner's own drawing.
+    if (now) { soon = YES; [self performSelector:@selector(tick) withObject:nil afterDelay:0]; }
     if (seen) [owner performSelector:seen];
 }
 - (void)follow:(NSWindow *)next {
     window = next;
     [self check];
 }
-- (void)setAgents:(NSArray *)shown {
+- (void)setAgents:(NSArray *)shown ages:(BOOL)shows until:(double)when {
     if (agents != shown) { [agents release]; agents = [shown retain]; }
+    ages = shows; back = when;
     [self plan];
 }
 - (void)windowMoved:(NSNotification *)note {

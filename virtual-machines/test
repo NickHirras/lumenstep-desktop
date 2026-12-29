@@ -3,6 +3,15 @@
 # Always run the session inside a private container, even on an installed desktop.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# From the sources, without packages: what the library and the sheet for a new machine show.
+if [[ ${1:-} == selection ]]; then
+    exec podman run --rm --init --network=none --security-opt label=disable -v "$PWD:/work:ro" -w /work \
+        "${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}" bash -euc '
+            gcc $(gnustep-config --objc-flags) -std=gnu11 -UNDEBUG -MF /dev/null -o /tmp/test-selection \
+                virtual-machines/{test-selection,VMDisplay}.m $(gnustep-config --gui-libs) -lpulse
+            mkdir -m700 /tmp/run
+            HOME=/tmp XDG_RUNTIME_DIR=/tmp/run timeout -k 2 60 dbus-run-session -- xvfb-run -a /tmp/test-selection'
+fi
 source login/suite
 if ! compgen -G "$packages/lumenstep-virtual-machines_*.deb" >/dev/null; then
     echo 'Build ./lumen packages first.' >&2

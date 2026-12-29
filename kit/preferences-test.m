@@ -1,6 +1,31 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 #import <LumenStep/LumenPreferences.inc>
 
+// In a window that reads from the right.
+@interface MirroredChoice : LMChoice
+@end
+@implementation MirroredChoice
+- (NSUserInterfaceLayoutDirection)userInterfaceLayoutDirection { return NSUserInterfaceLayoutDirectionRightToLeft; }
+@end
+// How far the first and the last thing in a row of an open list are from its two ends.
+static NSPoint margins(LMChoice *choice, NSUInteger row) {
+    LMChoiceMenu *menu=[[[LMChoiceMenu alloc] init] autorelease];
+    [menu open:choice];
+    NSRect box=NSInsetRect([menu lumenAccessibilityFrameAtIndex:row],0,2);
+    [[choice window] display];
+    NSBitmapImageRep *rep=[menu bitmapImageRepForCachingDisplayInRect:[menu bounds]];
+    [menu cacheDisplayInRect:[menu bounds] toBitmapImageRep:rep];
+    NSInteger first=-1, last=-1, step=[rep bitsPerPixel]/8;
+    for (NSInteger x=(NSInteger)NSMinX(box)+2;x<NSMaxX(box)-2;x++) for (NSInteger y=(NSInteger)NSMinY(box);y<NSMaxY(box);y++) {
+        unsigned char *at=[rep bitmapData]+y*[rep bytesPerRow]+x*step, *bare=[rep bitmapData]+y*[rep bytesPerRow]+((NSInteger)NSMinX(box)+1)*step;
+        if (abs(at[0]-bare[0])+abs(at[1]-bare[1])+abs(at[2]-bare[2])<40) continue;
+        if (first<0) first=x;
+        last=x;
+    }
+    [menu finish:NO];
+    return NSMakePoint(first-NSMinX(box),NSMaxX(box)-1-last);
+}
+
 @interface OwnedChoice : LMChoice
 @end
 @implementation OwnedChoice
@@ -119,6 +144,25 @@ int main(void) {
     id<LMAccessibleCollection> opened=(id)[win firstResponder];
     NSCAssert([opened lumenAccessibilityFocusIndex]==1 && [opened lumenAccessibilityActivateAtIndex:0],@"Activate an option");
     NSCAssert([routes indexOfSelectedItem]==0 && ![routes accessibilityExpanded] && [win firstResponder]==routes,@"Commit and close");
+    // Read from the right, the title starts after the check mark's place at the right and the note ends at the left.
+    NSWindow *shown=[[[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,320,240) styleMask:NSTitledWindowMask
+        backing:NSBackingStoreBuffered defer:NO] autorelease];
+    [shown setReleasedWhenClosed:NO];
+    [shown orderFront:nil];
+    NSPoint side[2];
+    for (int i=0;i<2;i++) {
+        LMChoice *noted=[[[(i ? [MirroredChoice class] : [LMChoice class]) alloc] initWithFrame:NSMakeRect(20,140,240,30)] autorelease];
+        [noted addItemsWithTitles:[NSArray arrayWithObjects:@"Tide",@"Harbor",nil]];
+        [[noted itemAtIndex:1] setRepresentedObject:@"Used up"];
+        [noted setShowsNotes:YES];
+        [[shown contentView] addSubview:noted];
+        side[i]=margins(noted,1);
+        [noted removeFromSuperview];
+    }
+    [shown close];
+    NSCAssert(side[0].x>15 && side[0].y<15,@"A title leads and its note trails, not %g and %g",side[0].x,side[0].y);
+    NSCAssert(fabs(side[1].y-side[0].x)<4 && fabs(side[1].x-side[0].y)<4,@"Mirrored it is the other way round: %g and %g, then %g and %g",
+        side[0].x,side[0].y,side[1].x,side[1].y);
     // An editable field can own the list: it hangs from the field and gives focus back.
     NSTextField *typed=[[[NSTextField alloc] initWithFrame:NSMakeRect(20,90,260,30)] autorelease];
     OwnedChoice *owned=[[[OwnedChoice alloc] initWithFrame:NSMakeRect(230,0,30,30)] autorelease];

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Drive what Assistant shows of each agent's limits, for desktop/assistant-usage-test. The broker here is a stand-in.
 
-The Usage sheet by pointer and keyboard, an early reset, the chip that speaks for the chosen agent and model, the agent
+The Usage sheet by pointer and keyboard, an early reset, a limit that resets, the chip that speaks for the chosen agent and model, the agent
 menu, a turn that ran into a limit, and what the broker hears about being looked at. Pictures go to build/assistant-usage-ui/.
 """
 import json
@@ -125,8 +125,9 @@ class Window:
         print(command, file=self.pointer.stdin, flush=True)
         time.sleep(pause)
 
-    def click(self, start: str) -> None:
-        _, _, x, y, w, h = self.find(start)
+    def click(self, start: str, exactly: bool = False) -> None:
+        self.find(start)
+        _, _, x, y, w, h = next(item for item in self.seen() if item[0] == start or not exactly and item[0].startswith(start))
         self.at(x + w / 2, y + h / 2)
         self.point('down')
         self.point('up', .5)
@@ -134,6 +135,16 @@ class Window:
     def key(self, *arguments: str, pause: float = .4) -> None:
         subprocess.run(['wtype', *arguments], check=True)
         time.sleep(pause)
+
+    def picture(self, start: str) -> tuple[list[bytes], int]:
+        """The pixels of a control, row by row from the top, and how wide it is."""
+        _, _, x, y, w, h = self.find(start)
+        self.point('0 0', .3)      # nothing under the pointer
+        raw = subprocess.run(['grim', '-t', 'ppm', '-g', f'{280 + round(x)},{154 + round(y)} {round(w)}x{round(h)}', '-'],
+                             check=True, capture_output=True).stdout
+        _, size, _, data = raw.split(b'\n', 3)
+        wide = int(size.split()[0])
+        return [data[i:i + 3] for i in range(0, len(data), 3)], wide
 
     def focus(self) -> str | None:
         return next((item[0] for item in self.seen() if item[1]), None)
@@ -246,10 +257,18 @@ def part_chip(w: Window) -> None:
              'Claude Code usage: This week · Opus, used up until '),
         over=(dict(state='over', limit='week', kind='week', scope='', left=0, back=int(now + 4 * DAY)),
               'Claude Code usage: This week, used up. Extra usage is on'))
+    looks = {}
     for name, (alert, words) in alerts.items():
         w.show(usage_alert=alert, **folder)
         w.find(words)
         w.shot(f'chip-{name}', both=True)
+        looks[name] = w.picture('Claude Code usage: ')
+    # It reports, and is no red button: only its picture has a color, and each state has a picture of its own.
+    middle = {name: data[wide * (len(data) // wide // 2) + 5] for name, (data, wide) in looks.items()}
+    assert len(set(middle.values())) == 1, middle
+    icon = {name: [data[y * wide + x] != middle[name] for y in range(8, len(data) // wide - 8) for x in range(5, 32)]
+            for name, (data, wide) in looks.items()}
+    assert len({tuple(mask) for mask in icon.values()}) == 3, 'two states have the same picture'
     w.show(usage_alert=None)
     w.absent('Claude Code usage: ')
 
@@ -282,8 +301,91 @@ def part_chip(w: Window) -> None:
     w.smallest()
     w.find('Claude Code usage: This week · Opus, used up until ')
     w.shot('chip-smallest', both=True)
+    assert w.find('Claude Code usage: ')[4] < 50, 'the smallest window has room for the words'
     w.click('Claude Code usage: ')
     w.shot('sheet-smallest')
+    w.key('-k', 'Escape')
+    # With room again it has its words again, without any news from the broker.
+    subprocess.run(['wlrctl', 'toplevel', 'maximize', 'title:Tide tables — Assistant'], check=True)
+    time.sleep(1)
+    assert w.find('Claude Code usage: ')[4] > 100, w.find('Claude Code usage: ')
+    w.shot('chip-wide-again', both=True)
+
+
+def part_still(w: Window) -> None:
+    """With Reduce Motion a question is gone at once. Its answer still leads back, and only what it said is used."""
+    s = samples()
+    low = s['low']
+    week = low['limits'][0]
+    others = s['out'], s['groups']
+    w.show(s['out'], low, s['groups'], provider='codex', usage_alert=dict(state='low', limit='week', kind='week', scope='', left=12, back=0))
+    w.click('OpenAI Codex usage: ')
+    w.find('Check Again')
+
+    def ask() -> None:
+        w.click('Use Early Reset…')
+        w.find('Use an early reset for OpenAI Codex?')
+
+    ask()
+    w.key('-k', 'Escape')
+    w.find('Check Again')
+    assert w.focus() == 'Done', w.focus()
+    ask()
+    w.click('Use Reset')
+    w.find('Check Again')
+    assert w.sent('use_early_reset') == [dict(op='use_early_reset', agent='codex')], w.heard[-3:]
+    # The offer changes while its question is open.
+    for now in ((), (dict(low, early_resets=1),), (dict(low, limits=[limit('session', 5, 2 * HOUR), week], binding='session'),)):
+        ask()
+        w.show(*others, *now)
+        w.find('Use an early reset for OpenAI Codex?', 1)
+        w.click('Use Reset')
+        w.find('The offer changed, so no early reset was used.')
+        assert len(w.sent('use_early_reset')) == 1, (now, w.heard[-3:])
+        w.shot(f'offer-changed-{len(now) and now[0]["binding"]}')
+        w.key('-k', 'Escape')
+        w.show(s['out'], low, s['groups'])
+        w.click('OpenAI Codex usage: ')
+        w.find('Check Again')
+    # A button that goes away hands the keyboard on, also where not one word of its card differs.
+    for _ in range(3):
+        w.key('-k', 'Tab')
+    assert w.focus() == 'Use Early Reset…', w.focus()
+    w.show(s['out'], dict(low, early_reset_offer=False), s['groups'])
+    w.absent('Use Early Reset…')
+    assert w.focus() == 'Check Again', w.focus()
+    # What arrives from outside is held to what can be shown, and the next state is not lost.
+    odd = '\u202e'
+    for reading in (dict(checking=[], agents=[dict(low, id={}), 7]), [], dict(checking=False, agents=[dict(
+            low, plan=f'Pl{odd}us', scopes_out=[f'Op{odd}us'], limits=[week, dict(week, id='a', scope='Opus', left=171), dict(week, id='b', scope=f'Op{odd}us')])])):
+        w.reading, kept = reading, w.reading
+        w.show(usage_alert=dict(state='low', limit='week', kind='week', scope=f'Op{odd}us', left=171, back=0))
+        said = ' '.join(w.names())
+        assert odd not in said and '171' not in said, said
+        w.reading = kept
+        w.show()
+        w.find('OpenAI Codex, Plus plan')
+
+
+def part_expiry(w: Window) -> None:
+    """A limit resets with the sheet closed: its chip and its note in the menu go at that moment, without news from the broker."""
+    s = samples()
+    now = int(time.time())
+    low = dict(s['low'], limits=[dict(limit('week', 12), resets=now + 14)])
+    out = dict(s['out'], limits=[dict(limit('session', 0), resets=now + 14)], back=now + 14)
+    w.show(out, low, provider='codex', usage_alert=dict(state='low', limit='week', kind='week', scope='', left=12, back=0))
+    w.find('OpenAI Codex usage: This week, 12% left')
+    w.click('OpenAI Codex', exactly=True)
+    names = w.names()
+    assert 'OpenAI Codex, Running low' in names and any(name.startswith('Claude Code, Used up until ') for name in names), names
+    assert time.time() < now + 13, 'too slow to have seen it before'
+    time.sleep(now + 16 - time.time())
+    w.shot('menu-expired')
+    names = w.names()                # with the menu still open
+    assert 'OpenAI Codex' in names and 'Claude Code' in names and not [name for name in names if 'Used up' in name or 'Running low' in name], names
+    w.key('-k', 'Escape')
+    w.absent('OpenAI Codex usage: ')
+    w.shot('chip-expired')
 
 
 def part_watch(w: Window) -> None:
@@ -342,6 +444,7 @@ def part_large(w: Window) -> None:
 
 
 part_large.options = ('-LumenTextScale', '2', '-LumenReducedMotion', 'YES')
+part_still.options = ('-LumenReducedMotion', 'YES')
 
 out = Path(sys.argv[1])
 part = globals()['part_' + out.name]

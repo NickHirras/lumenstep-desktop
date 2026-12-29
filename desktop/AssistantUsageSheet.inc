@@ -22,20 +22,23 @@
     AgentUsageHeader *head;
     NSMutableDictionary *cards, *buttons;
     NSMutableSet *open;            // agents whose every limit is shown
+    NSMutableSet *wanted;          // the keys of the buttons this reading has a use for
     NSString *said;                // by the header, to leave an unchanged sheet as it is
 }
 - (void)show:(NSDictionary *)reading agent:(NSString *)chosen;
+- (void)tell:(NSString *)words;    // above the figures, and aloud
 @end
 
 @implementation AssistantUsageSheet
 - (void)dealloc {
     [early release]; [first release]; [order release]; [usage release];
-    [cards release]; [buttons release]; [open release]; [said release];
+    [cards release]; [buttons release]; [open release]; [wanted release]; [said release];
     [super dealloc];
 }
 
 - (NSButton *)button:(NSString *)title key:(NSString *)key action:(SEL)selector {
     NSButton *button = [buttons objectForKey:key];
+    [wanted addObject:key];
     if (!button) {
         button = [self button:title action:selector];
         [button removeFromSuperview];      // the card or the header takes it
@@ -53,7 +56,7 @@
 - (void)show:(NSDictionary *)reading agent:(NSString *)chosen {
     if (dismissed) return;
     if (!cards) {
-        cards = [NSMutableDictionary new]; buttons = [NSMutableDictionary new]; open = [NSMutableSet new];
+        cards = [NSMutableDictionary new]; buttons = [NSMutableDictionary new]; open = [NSMutableSet new]; wanted = [NSMutableSet new];
         first = [chosen copy];
         head = [[[AgentUsageHeader alloc] initWithFrame:NSZeroRect] autorelease];
         [[body documentView] addSubview:head];
@@ -64,7 +67,10 @@
     }
     if (reading != usage) { [usage release]; usage = [reading retain]; }
     NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
-    BOOL checking = dictBool(usage, @"checking"), moved = NO;
+    BOOL checking = usageNumber(usage, @"checking") != 0, moved = NO;
+    // Which of the sheet's own buttons has the keyboard, before one of them goes.
+    NSString *focus = [[[[buttons allKeysForObject:[[self window] firstResponder]] lastObject] retain] autorelease];
+    [wanted removeAllObjects];
     NSMutableArray *ids = [NSMutableArray array];
     NSMutableDictionary *kept = [NSMutableDictionary dictionary];
     for (NSDictionary *agent in usageAgents(usage)) {
@@ -89,8 +95,9 @@
             [reset setToolTip:[NSString stringWithFormat:@"Use an early reset for %@", usageName(current)]];
         }
         moved |= [card configure:agent at:now checking:checking all:all scale:textScale rtl:rtl];
-        [card setReset:reset page:web more:more];
+        moved |= [card setReset:reset page:web more:more];
     }
+    moved |= [AgentUsageCard align:[kept allValues]];
     BOOL nobody = usage && ![ids count];
     NSString *summary = usageSummary(usage, now), *next = [NSString stringWithFormat:@"%d %@", checking, summary];
     moved |= ![said isEqual:next];
@@ -102,16 +109,31 @@
     [cards setDictionary:kept];
     moved |= ![order isEqual:ids];
     [order release]; order = [ids copy];
+    // A button without a use would be offered again with an old name.
+    for (NSString *key in [buttons allKeys]) if (![wanted containsObject:key]) {
+        [[buttons objectForKey:key] removeFromSuperview];
+        [buttons removeObjectForKey:key];
+        moved = YES;
+    }
     if (!moved) return;
     // Reading order is the order of the views.
     for (NSString *aid in order) {
         NSView *card = [cards objectForKey:aid];
         if ([card superview] != [body documentView]) [[body documentView] addSubview:card];
     }
-    NSView *focus = (NSView *)[[self window] firstResponder];
     [self setTextScale:textScale touch:touch rightToLeft:rtl];
-    // The button that had the keyboard may be gone, as after an early reset.
-    if ([focus isKindOfClass:[NSView class]] && [focus window] != [self window]) [[self window] makeFirstResponder:cancelButton];
+    // The button that had the keyboard may be gone, as after an early reset. Another one of its agent takes it.
+    if (!focus || [buttons objectForKey:focus]) return;
+    NSString *aid = [focus substringFromIndex:NSMaxRange([focus rangeOfString:@"."])];
+    NSButton *heir = [buttons objectForKey:[@"more." stringByAppendingString:aid]] ?: [buttons objectForKey:[@"page." stringByAppendingString:aid]] ?:
+        [buttons objectForKey:@"check."] ?: cancelButton;
+    [[self window] makeFirstResponder:heir];
+    if (heir != cancelButton) [heir scrollRectToVisible:NSInsetRect([heir bounds], -LMSpace1, -LMSpace1)];
+}
+- (void)tell:(NSString *)words {
+    [explanation setStringValue:words];
+    [self setTextScale:textScale touch:touch rightToLeft:rtl];
+    LMAnnounce(self, words);
 }
 
 - (CGFloat)measureBody:(CGFloat)width {
@@ -139,7 +161,7 @@
 }
 
 - (void)checkAgain:(id)sender {
-    if (dictBool(usage, @"checking")) return;       // it is under way
+    if (usageNumber(usage, @"checking")) return;       // it is under way
     [head personAsked];
     [(id<AssistantUsageOwner>)target checkUsageAgain:self];
 }
@@ -150,8 +172,7 @@
 }
 - (void)openPage:(NSButton *)sender {
     if (![usagePage(usageAgentNamed(usage, [self agentOf:sender])) openAddress])
-        [explanation setStringValue:@"The page couldn’t be opened. Check the default browser in Default Apps."];
-    [self setTextScale:textScale touch:touch rightToLeft:rtl];
+        [self tell:@"The page couldn’t be opened. Check the default browser in Default Apps."];
 }
 - (void)askForReset:(NSButton *)sender {
     early = [[self agentOf:sender] copy];

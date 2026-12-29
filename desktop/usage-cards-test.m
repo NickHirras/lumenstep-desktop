@@ -5,6 +5,11 @@
 #import "../kit/LumenProgress.inc"
 #import "AssistantUsageCards.inc"
 
+// What the sheet of LumenAssistant.m takes from around it.
+static NSString *dictStr(NSDictionary *d, NSString *key) { return usageText(d, key); }
+static CGFloat assistantReadingScale(void) { return 1; }
+#import "AssistantUsageSheet.inc"
+
 static int failures;
 #define SAYS(got, want) do { NSString *g = (got), *w = (want); if (![(g ?: @"(nil)") isEqual:(w)]) { failures++; \
     fprintf(stderr, "line %d\n  said   %s\n  wanted %s\n", __LINE__, [[g description] UTF8String] ?: "(nil)", [w UTF8String]); } } while (0)
@@ -29,6 +34,204 @@ static NSString *limit(NSString *identifier, NSString *kind, NSString *scope, in
     long window = [kind isEqual:@"session"] ? 18000 : [kind isEqual:@"week"] ? 604800 : [kind isEqual:@"month"] ? 2592000 : 259200;
     return [NSString stringWithFormat:@"{'id':'%@','kind':'%@','scope':'%@','left':%d,'window':%ld,'resets':%.0f%@}",
         identifier, kind, scope, left, window, resets, more ?: @""];
+}
+
+static BOOL near(double a, double b) { return fabs(a - b) < .5; }
+static void wait(double seconds) { [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:seconds]]; }
+
+@interface AgentUsageCard (Checks)
+- (UsageRun *)runOf:(NSString *)text;
+- (LMMeter *)meter;
+@end
+@interface AgentUsageClock (Checks)
+- (NSTimeInterval)due;
+- (void)drewAt:(NSTimeInterval)when;
+@end
+@implementation AgentUsageCard (Checks)
+- (UsageRun *)runOf:(NSString *)text {
+    for (UsageRun *run in runs) if ([run->text isEqual:text]) return run;
+    return nil;
+}
+- (LMMeter *)meter {
+    for (NSView *view in [self subviews]) if ([view isKindOfClass:[LMMeter class]]) return (LMMeter *)view;
+    return nil;
+}
+@end
+@implementation AgentUsageClock (Checks)
+- (NSTimeInterval)due { return due; }
+- (void)drewAt:(NSTimeInterval)when { last = when; [self plan]; }
+@end
+
+@interface Owner : NSObject { @public int aged, asked; }
+@end
+@implementation Owner
+- (void)aged { aged++; }
+- (void)seen { asked++; }
+- (void)checkUsageAgain:(id)sheet {}
+- (void)answered:(id)sheet {}
+@end
+
+// What arrives from outside is held to what can be shown, once.
+static void checkClean(double now) {
+#define CLEAN(text) usageClean(json(text))
+    HOLDS(!usageClean(nil) && !usageClean([NSArray array]) && !usageClean(@"usage"));
+    HOLDS([usageAgents(CLEAN(@"{'checking':[],'agents':{}}")) count] == 0 && !usageNumber(CLEAN(@"{'checking':[],'agents':[]}"), @"checking"));
+    HOLDS(usageNumber(CLEAN(@"{'checking':true,'agents':[]}"), @"checking"));
+    // An agent has an ID of its own. The first of two with the same one counts.
+    NSDictionary *clean = CLEAN(@"{'agents':[{'id':{}},{'id':7},{'id':''},{},3,{'id':'a','name':'A'},{'id':'a','name':'B'},{'id':'b\\n'}]}");
+    HOLDS([usageAgents(clean) count] == 1);
+    SAYS(usageText(usageAgentNamed(clean, @"a"), @"name"), @"A");
+    // Names are plain and short, in every place that is shown.
+    for (NSString *bad in [NSArray arrayWithObjects:@"Op\\u202eus", @"Op\\u2066us", @"Op\\u200fus", @"Op\\u0007us", @"Op\\nus", @"Op\\u200bus", @"Op\\ufeffus",
+            @"Twenty-five characters ok", nil]) {
+        clean = CLEAN(([NSString stringWithFormat:@"{'agents':[{'id':'a','name':'A','state':'ok','binding':'w','plan':'%@','note_version':'%@','scopes_out':['%@','Opus'],"
+            @"'limits':[%@,{'id':'s','kind':'week','scope':'%@','left':50}]}]}", bad, bad, bad, limit(@"w", @"week", @"", 62, now + 9e4, nil), bad]));
+        NSDictionary *one = usageAgentNamed(clean, @"a");
+        HOLDS(![usageText(one, @"plan") length] && ![usageText(one, @"note_version") length]);
+        SAYS([[one objectForKey:@"scopes_out"] componentsJoinedByString:@","], @"Opus");
+        SAYS([[usageList(one, @"limits") valueForKey:@"id"] componentsJoinedByString:@","], @"w");
+        SAYS(usageText(one, @"state"), @"ok");
+        NSString *thread = [NSString stringWithFormat:@"{'state':'low','kind':'week','scope':'%@','left':9,'agent':'a'}", bad];
+        HOLDS(!usageCleanAlert(json(thread)) && !usageCleanError(json(thread)));
+    }
+    SAYS(usageText(usageAgentNamed(CLEAN(@"{'agents':[{'id':'a','name':'Zoë’s Größe 日本語'}]}"), @"a"), @"name"), @"Zoë’s Größe 日本語");
+    // A figure out of its range is no figure, and its limit is not shown. It is not bent into range either.
+    for (NSString *bad in [NSArray arrayWithObjects:@"'left':171", @"'left':-1", @"'left':'50'", @"'left':true", @"'left':[]", @"'left':50,'resets':1e300",
+            @"'left':50,'resets':-5", @"'left':50,'window':1e12", @"'left':50,'used_count':-3,'limit_count':9", @"'left':50,'runs_out':1e18", nil]) {
+        clean = CLEAN(([NSString stringWithFormat:@"{'agents':[{'id':'a','state':'ok','binding':'w','limits':[%@,{'id':'s','kind':'session',%@}]}]}",
+            limit(@"w", @"week", @"", 62, now + 9e4, nil), bad]));
+        SAYS([[usageList(usageAgentNamed(clean, @"a"), @"limits") valueForKey:@"id"] componentsJoinedByString:@","], @"w");
+    }
+    HOLDS(!usageCleanAlert(json(@"{'state':'low','left':171}")) && !usageCleanAlert(json(@"{'state':'fine'}")) && !usageCleanAlert(json(@"[]")));
+    HOLDS(!usageCleanError(json(@"{'resets':1e300}")) && usageCleanError(json(@"{}")));
+    // Where that was the limit the state rests on, the state is not repeated and nothing is offered.
+    clean = usageAgentNamed(CLEAN(@"{'agents':[{'id':'a','name':'A','state':'ok','binding':'w','early_resets':1,'early_reset_offer':true,'limits':[{'id':'w','left':171}]}]}"), @"a");
+    SAYS(usageVerdict(clean, now, NO), @"Couldn’t check A. Its answer wasn’t understood.");
+    HOLDS(!usageOffersReset(clean));
+    // Down to a whole percent. Only what is used up says 0.
+    clean = usageAgentNamed(CLEAN(@"{'agents':[{'id':'a','limits':[{'id':'x','left':99.9},{'id':'y','left':0.2},{'id':'z','left':0}]}]}"), @"a");
+    SAYS([[usageList(clean, @"limits") valueForKey:@"left"] componentsJoinedByString:@","], @"99,1,0");
+    // Doing it twice changes nothing, so an unchanged reading is known for one.
+    clean = CLEAN(([NSString stringWithFormat:@"{'agents':[%@]}", @"{'id':'a','state':'low','binding':'w','limits':[{'id':'w','kind':'week','left':9.5}],'extra':{'on':true,'used':3}}"]));
+    HOLDS([usageClean(clean) isEqual:clean]);
+}
+
+// Hundreds of limits cost next to nothing, and what a card says of them stays short.
+static void checkMany(double now) {
+    NSMutableArray *limits = [NSMutableArray array], *gone = [NSMutableArray array], *agents = [NSMutableArray array];
+    for (int i = 0; i < 4000; i++) {
+        NSString *scope = [NSString stringWithFormat:@"Model %d", i];
+        [gone addObject:scope];
+        [limits addObject:json(limit([NSString stringWithFormat:@"l%d", i], @"week", scope, 0, i < 2000 ? now - 5 : now + 9e4, nil))];
+    }
+    [limits addObject:json(limit(@"last", @"week", @"", 62, now + 9e4, nil))];
+    for (int i = 0; i < 200; i++) [agents addObject:[NSDictionary dictionaryWithObjectsAndKeys:[NSString stringWithFormat:@"a%d", i], @"id", @"ok", @"state",
+        @"last", @"binding", limits, @"limits", gone, @"scopes_out", nil]];
+    NSDictionary *whole = [NSDictionary dictionaryWithObject:agents forKey:@"agents"];
+    NSDictionary *clean = usageClean(whole), *one = [usageAgents(clean) lastObject];
+    HOLDS([usageAgents(clean) count] == UsageAgentsMost && [usageList(one, @"limits") count] == UsageLimitsMost);
+    SAYS(usageText(one, @"binding"), @"last");
+    HOLDS(usageLimit(one, @"last") && [usageScopesOut(one, now) length] < 200);
+    // The words by themselves, of what was never cut.
+    NSDictionary *raw = [agents lastObject];
+    NSDate *start = [NSDate date];
+    usageVerdict(usageAt(raw, now), now, NO);
+    double took = -[start timeIntervalSinceNow];
+    if (took > .25) { failures++; fprintf(stderr, "4000 limits took %.0f ms\n", took * 1000); }
+}
+
+static void checkCard(double now) {
+    // The name is whole on as many lines as it takes, at any size.
+    AgentUsageCard *card = [[[AgentUsageCard alloc] initWithFrame:NSMakeRect(0, 0, 280, 10)] autorelease];
+    NSDictionary *long_ = json(@"{'id':'x','name':'Google Antigravity','state':'ok'}");
+    [card configure:long_ at:now checking:NO all:NO scale:2 rtl:NO];
+    [card preferredHeightForWidth:280 scale:2];
+    UsageRun *name = [card runOf:@"Google Antigravity"];
+    HOLDS(name && name->wraps && NSHeight(name->rect) > 1.8 * usageLine(name->font));
+    // One column of meters down the page, whatever each card has to say.
+    NSString *scoped = @"Claude and GPT models";
+    NSArray *cards = [NSArray arrayWithObjects:[[AgentUsageCard new] autorelease], [[AgentUsageCard new] autorelease], nil];
+    [[cards objectAtIndex:0] configure:agent(@"ok", @"w", limit(@"w", @"week", @"", 62, now + 9e4, nil), nil) at:now checking:NO all:NO scale:1 rtl:NO];
+    [[cards objectAtIndex:1] configure:agent(@"ok", @"w", limit(@"w", @"week", scoped, 62, now + 9e4, nil), nil) at:now checking:NO all:NO scale:1 rtl:NO];
+    HOLDS([AgentUsageCard align:cards] && ![AgentUsageCard align:cards]);
+    for (NSNumber *wide in [NSArray arrayWithObjects:[NSNumber numberWithInt:860], [NSNumber numberWithInt:600], [NSNumber numberWithInt:300], nil]) {
+        NSRect frames[2];
+        for (int i = 0; i < 2; i++) {
+            [[cards objectAtIndex:i] preferredHeightForWidth:[wide doubleValue] scale:1];
+            frames[i] = [[[cards objectAtIndex:i] meter] frame];
+        }
+        // Between the two widths the long names stand on lines of their own, and the short ones keep their columns.
+        if ([wide intValue] == 600) HOLDS(NSMinX(frames[0]) > 100 && NSMinX(frames[1]) < 20);
+        else HOLDS(near(NSMinX(frames[0]), NSMinX(frames[1])) && near(NSWidth(frames[0]), NSWidth(frames[1])));
+    }
+}
+
+// A reset is noticed when it happens, whatever else was drawn just before, and nothing waits while nobody looks.
+static void checkClock(NSWindow *window) {
+    Owner *owner = [[Owner new] autorelease];
+    AgentUsageClock *clock = [[AgentUsageClock alloc] initWithOwner:owner aged:@selector(aged) seen:@selector(seen)];
+    double now = [[NSDate date] timeIntervalSince1970];
+    NSArray *agents = [NSArray arrayWithObject:agent(@"low", @"w", limit(@"w", @"week", @"", 12, 0, nil), nil)];
+    NSMutableDictionary *one = [[[agents lastObject] mutableCopy] autorelease];
+    [one setObject:[NSNumber numberWithDouble:now - 57] forKey:@"checked"];
+    [one setObject:[NSArray arrayWithObject:[NSDictionary dictionaryWithObjectsAndKeys:@"w", @"id", [NSNumber numberWithDouble:now + 20], @"resets", nil]] forKey:@"limits"];
+    agents = [NSArray arrayWithObject:one];
+    [clock setAgents:agents ages:YES until:0];
+    HOLDS(![clock due]);                                     // nobody looks
+    [clock follow:window];
+    HOLDS([clock isSeen] && owner->asked == 1 && !owner->aged);    // not from inside the caller
+    wait(.1);
+    HOLDS(owner->aged == 1);
+    [clock drewAt:now];
+    HOLDS(near([clock due], now + 20));                    // the age waits for its minute, the reset does not
+    [clock setAgents:agents ages:NO until:now + 9];
+    HOLDS(near([clock due], now + 9));
+    [clock setAgents:nil ages:NO until:now + 9];
+    HOLDS(near([clock due], now + 9));
+    [clock setAgents:agents ages:YES until:0];
+    [one setObject:[NSArray array] forKey:@"limits"];
+    [clock setAgents:agents ages:YES until:0];
+    HOLDS(near([clock due], now + 60));
+    int aged = owner->aged;
+    now = [[NSDate date] timeIntervalSince1970];
+    [clock setAgents:nil ages:NO until:now + .3];
+    wait(.6);
+    HOLDS(owner->aged == aged + 1 && ![clock due]);
+    [clock setAgents:agents ages:YES until:0];
+    HOLDS([clock due]);
+    [clock follow:nil];
+    HOLDS(![clock due] && owner->asked == 2);
+    [clock stop];
+    [clock release];
+}
+
+// The sheet keeps the keyboard on something, and drops the buttons it has no use for.
+static NSButton *buttonIn(NSView *view, NSString *title) {
+    for (NSView *one in [view subviews]) {
+        if ([one isKindOfClass:[NSButton class]] && [[(NSButton *)one title] isEqual:title]) return (NSButton *)one;
+        NSButton *found = buttonIn(one, title);
+        if (found) return found;
+    }
+    return nil;
+}
+static void checkSheet(NSWindow *window, double now) {
+    Owner *owner = [[Owner new] autorelease];
+    AssistantUsageSheet *sheet = [AssistantUsageSheet presentIn:window header:0 title:@"Usage" explanation:@"" confirm:nil target:owner action:@selector(answered:)];
+    NSString *week = limit(@"w", @"week", @"", 12, now + 9e4, nil), *text = @"{'agents':[{'id':'codex','name':'Codex','state':'low','binding':'w',"
+        @"'limits':[%@],'early_resets':2,'early_reset_offer':%@}]}";
+    [sheet show:usageClean(json([NSString stringWithFormat:text, week, @"true"])) agent:@"codex"];
+    NSButton *reset = buttonIn(sheet, @"Use Early Reset…");
+    HOLDS(reset && [sheet->buttons count] == 2);
+    [window makeFirstResponder:reset];
+    HOLDS([window firstResponder] == reset);
+    // The offer goes and not a word of the card differs.
+    [sheet show:usageClean(json([NSString stringWithFormat:text, week, @"false"])) agent:nil];
+    HOLDS(!buttonIn(sheet, @"Use Early Reset…") && [sheet->buttons count] == 1);
+    HOLDS([window firstResponder] == buttonIn(sheet, @"Check Again"));
+    [sheet show:usageClean(json(@"{'agents':[]}")) agent:nil];
+    HOLDS(![sheet->buttons count] && [window firstResponder] == buttonIn(sheet, @"Done"));
+    [sheet tell:UsageOfferChanged];
+    [sheet withdraw];
 }
 
 int main(void) {
@@ -111,6 +314,9 @@ int main(void) {
     SAYS(usageSpoken(json(limit(@"w", @"session", @"", 100, 0, @",'fresh':true")), now), @"Session, 100% left, not used yet");
     SAYS(usageSpoken(json(limit(@"w", @"month", @"", 29, at(28, 9, 0), @",'used_count':1212,'limit_count':1700")), now),
         @"This month, 29% left, 1,212 of 1,700 requests used, resets on Feb 1 at 9:00 AM");
+    // One word for one request, and for the many that are allowed.
+    SAYS(usageCountWords(json(@"{'used_count':1,'limit_count':1}")), @"1 of 1 request used");
+    SAYS(usageCountWords(json(@"{'used_count':1,'limit_count':300}")), @"1 of 300 requests used");
     SAYS(usageLabel(json(limit(@"w", @"other", @"", 29, 0, nil))), @"Every 3 days");
     SAYS(usageLabelNote(json(session)), @"5 hours");
     // Summary
@@ -118,7 +324,7 @@ int main(void) {
 #define LEFT(n) [NSString stringWithFormat:@",'binding':'w','limits':[%@]", limit(@"w", @"week", @"", n, sunday, nil)]
 #define S(...) usageSummary(json([NSString stringWithFormat:@"{'agents':[%@]}", [[NSArray arrayWithObjects:__VA_ARGS__, nil] componentsJoinedByString:@","]]), now)
     SAYS(S(ONE(@"A", @"ok", LEFT(60)), ONE(@"B", @"ok", LEFT(65)), ONE(@"C", @"ok", LEFT(62)), ONE(@"D", @"ok", LEFT(61))), @"All four agents have room.");
-    SAYS(S(ONE(@"A", @"ok", LEFT(60)), ONE(@"B", @"ok", LEFT(95))), @"Both agents have room. B has the most of its limit left.");
+    SAYS(S(ONE(@"A", @"ok", LEFT(60)), ONE(@"B", @"ok", LEFT(95))), @"Both agents have room. B has the most left.");
     SAYS(S(ONE(@"A", @"out", ([NSString stringWithFormat:@",'back':%.0f", at(1, 15, 40)])), ONE(@"B", @"ok", @""), ONE(@"C", @"ok", @""), ONE(@"D", @"ok", @"")),
         @"A is used up until 3:40 PM. B, C and D have room.");
     SAYS(S(ONE(@"A", @"low", @""), ONE(@"B", @"over", @""), ONE(@"C", @"error", @""), ONE(@"D", @"unreported", @""), ONE(@"E", @"ok", @"")),
@@ -133,6 +339,34 @@ int main(void) {
     SAYS(usageResetTitle(codex), @"Use an early reset for Codex?");
     SAYS(usageResetReason(codex, now), @"Its weekly limit resets now instead of Sunday at 9:00 AM. This uses one of your 2 early resets.");
     SAYS(usageResetsLeft(codex), @"2 early resets available");
+    // A person said yes to these terms and to no others.
+#define OFFER(kind, resets, count, offer) json([NSString stringWithFormat:@"{'id':'codex','state':'low','binding':'%@','limits':[%@],'early_resets':%d,'early_reset_offer':%@}", \
+        kind, limit(kind, kind, @"", 4, resets, nil), count, offer])
+    NSDictionary *terms = OFFER(@"week", sunday, 2, @"true");
+    HOLDS(usageSameOffer(terms, terms, now) && usageSameOffer(terms, OFFER(@"week", sunday + 20, 2, @"true"), now));
+    HOLDS(!usageSameOffer(terms, nil, now) && !usageSameOffer(terms, OFFER(@"week", sunday, 2, @"false"), now));
+    HOLDS(!usageSameOffer(terms, OFFER(@"week", sunday, 1, @"true"), now) && !usageSameOffer(terms, OFFER(@"session", sunday, 2, @"true"), now));
+    HOLDS(!usageSameOffer(terms, OFFER(@"week", sunday + 3600, 2, @"true"), now) && !usageSameOffer(terms, terms, sunday + 1));
+    // An offer made on the last good reading does not outlive its limit either.
+    HOLDS(!usageOffersReset(usageAt(json([NSString stringWithFormat:@"{'id':'codex','state':'error','binding':'w','limits':[%@],'early_resets':2,'early_reset_offer':true}",
+        limit(@"w", @"week", @"", 4, now - 5, nil)]), now)));
+    // The chip goes with its limit. Each state has a picture of its own.
+    NSDictionary *alert = usageCleanAlert(json([NSString stringWithFormat:@"{'state':'out','limit':'w','kind':'week','left':0,'back':%.0f}", now + 60]));
+    HOLDS(usageAlertAt(alert, nil, now) && !usageAlertAt(alert, nil, now + 61));
+    alert = usageCleanAlert(json(@"{'state':'low','limit':'w','kind':'week','left':9,'back':0}"));
+    HOLDS(usageAlertAt(alert, terms, now) && usageAlertAt(alert, agent(@"low", @"w", limit(@"w", @"week", @"", 9, now + 60, nil), nil), now));
+    HOLDS(!usageAlertAt(alert, agent(@"low", @"w", limit(@"w", @"week", @"", 9, now + 60, nil), nil), now + 61));
+    HOLDS(usageMark(agent(@"low", @"", @"", nil)).icon != usageMark(agent(@"out", @"", @"", nil)).icon);
+    HOLDS(usageAlertIcon(json(@"{'state':'low'}")) != usageAlertIcon(json(@"{'state':'out'}")) &&
+        usageAlertIcon(json(@"{'state':'over'}")) != usageAlertIcon(json(@"{'state':'out'}")));
+    checkClean(now);
+    checkMany(now);
+    checkCard(now);
+    NSWindow *window = [[[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 700, 600) styleMask:NSTitledWindowMask backing:NSBackingStoreBuffered defer:NO] autorelease];
+    [window setReleasedWhenClosed:NO];
+    [window orderFront:nil];
+    checkClock(window);
+    checkSheet(window, [[NSDate date] timeIntervalSince1970]);
     // Assistant's menu and its failure card
     SAYS(usageMenuState(agent(@"out", @"s", limit(@"s", @"session", @"", 0, at(1, 15, 40), nil), ([NSString stringWithFormat:@",'back':%.0f", at(1, 15, 40)])), now),
         @"Used up until 3:40 PM");
@@ -140,13 +374,19 @@ int main(void) {
     SAYS(usageFailure(json([NSString stringWithFormat:@"{'kind':'week','resets':%.0f}", sunday]), @"Claude Code", now),
         @"Claude Code’s weekly limit is used up. It resets Sunday at 9:00 AM.");
     SAYS(usageFailure(json([NSString stringWithFormat:@"{'kind':'session','resets':%.0f}", at(0, 9, 0)]), @"Claude Code", now),
-        @"Claude Code’s session limit is used up. It reset yesterday at 9:00 AM.");
+        @"Claude Code’s session limit was used up. It reset yesterday at 9:00 AM.");
     SAYS(usageFailure(json(@"{'kind':'week','scope':'Opus'}"), @"Claude Code", now), @"Claude Code’s weekly limit for Opus is used up.");
     SAYS(usageFailure(json(@"{}"), @"Codex", now), @"Codex’s limit is used up.");
     // Only a web page of the table is opened.
-    HOLDS(usagePage(json(@"{'state':'unreported','page':'https://example.com/usage'}")));
-    HOLDS(!usagePage(json(@"{'state':'unreported','page':'file:///etc/passwd'}")) && !usagePage(json(@"{'state':'unreported','page':'http://example.com'}")));
-    HOLDS(!usagePage(json(@"{'state':'ok','page':'https://example.com/usage'}")));
+#define PAGE(note, page) usagePage(json([NSString stringWithFormat:@"{'state':'unreported','note':'%@','page':'%@'}", note, page]))
+    HOLDS(PAGE(@"not_shared", @"https://example.com/usage") && PAGE(@"not_shared", @"https://example.com/?_s=billing"));
+    for (NSString *page in [NSArray arrayWithObjects:@"file:///etc/passwd", @"http://example.com", @"https://", @"https:///usage", @"https://someone@example.com/",
+            @"https://someone:secret@example.com/", @"https://example.com:8443/", @"https://example.com:443/", @"https://[::1]/", @"https://example.com%40example.org/",
+            [@"https://example.com/" stringByPaddingToLength:201 withString:@"a" startingAtIndex:0], nil])
+        if (PAGE(@"not_shared", page)) { failures++; fprintf(stderr, "opens %s\n", [page UTF8String]); }
+    HOLDS(PAGE(@"not_shared", ([@"https://example.com/" stringByPaddingToLength:200 withString:@"a" startingAtIndex:0])));
+    HOLDS(!PAGE(@"billed_by_use", @"https://example.com/usage") && !PAGE(@"", @"https://example.com/usage"));
+    HOLDS(!usagePage(json(@"{'state':'ok','note':'not_shared','page':'https://example.com/usage'}")));
     // Many limits: the one that matters is always among the first five, in the agent's order.
     NSMutableArray *many = [NSMutableArray array];
     for (int i = 0; i < 9; i++) [many addObject:limit([NSString stringWithFormat:@"l%d", i], @"week", i ? [NSString stringWithFormat:@"Model %d", i] : @"", i == 7 ? 3 : 80, sunday, nil)];

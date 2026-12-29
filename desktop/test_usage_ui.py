@@ -8,6 +8,7 @@ news which changes nothing moves nothing.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -22,7 +23,7 @@ import testenv
 testenv.isolate(integration=True)
 
 from settings_ui_driver import OUT, Driver  # noqa: E402
-from usage_samples import DAY, agent, limit, samples, usage  # noqa: E402
+from usage_samples import DAY, HOUR, agent, limit, samples, usage  # noqa: E402
 
 import gi  # noqa: E402
 gi.require_version('Atspi', '2.0')
@@ -30,7 +31,7 @@ from gi.repository import Atspi  # noqa: E402
 
 MIRRORED = bool(os.environ.get('ROW_NOTES_RTL'))
 WHOLE = os.environ.get('LUMEN_TEST_APPEARANCE') != 'dark' and not MIRRORED
-CHECK, WATCH = 'assistant.usage.check', 'assistant.usage.watch'
+CHECK, WATCH, EARLY = 'assistant.usage.check', 'assistant.usage.watch', 'assistant.usage.early_reset'
 
 
 class Page:
@@ -50,6 +51,11 @@ class Page:
     def cards(self):
         """The panels of the cards and what each says, in reading order."""
         return [node for node in self.d.nodes() if node.get_role() == Atspi.Role.PANEL and '. ' in node.get_name()]
+
+    def places(self):
+        """Where each meter starts and how wide it is."""
+        boxes = [node.get_extents(Atspi.CoordType.WINDOW) for node in self.d.nodes() if node.get_role() == Atspi.Role.LEVEL_BAR]
+        return {(box.x, box.width) for box in boxes}
 
     def meters(self):
         return [node.get_name() for node in self.d.nodes() if node.get_role() == Atspi.Role.LEVEL_BAR]
@@ -82,6 +88,7 @@ def check_mix(d):
     assert len(meters) == 8 and meters[0].startswith('Session, used up, resets '), meters
     assert any(name.startswith('This month, 29% left, 212 of 300 requests used, resets ') for name in meters), meters
     assert 'Session, Gemini Models, 100% left, not used yet' in meters, meters
+    assert len(page.places()) == 1, f'the meters do not line up down the page: {page.places()}'
     d.resize(872, 640)
     d.shot('mix-window')
     print('Usage: the summary, the cards in the order of Accounts and one spoken sentence for each limit')
@@ -207,7 +214,7 @@ def check_reset(d):
     page.show(s['plenty'], dict(s['low'], checked=int(time.time())))
     d.key('Tab')
     d.focused('Use Reset')
-    assert d.press('space') == [['assistant.usage.early_reset', 'codex']], d.last
+    assert d.press('space') == [[EARLY, 'codex']], d.last
     done = agent('OpenAI Codex', 'ok', limit('week', 100, 7 * DAY), id='codex', plan='Plus', binding='week', early_resets=1, checked=0) | {
         'checked': int(time.time()), 'early_reset_result': 'reset'}
     page.show(s['plenty'], done)
@@ -221,6 +228,117 @@ def check_reset(d):
         assert words in page.cards()[1].get_name(), page.cards()[1].get_name()
     d.shot('reset-failed')
     print('Usage: an early reset asks first, Cancel sends nothing, and the card says what became of it')
+
+
+def check_offer(d):
+    """The offer changes while its question is open. Then a yes was given to something else, and nothing is sent."""
+    s = samples()
+    low = s['low']
+    week, session = low['limits'][0], limit('session', 6, 2 * HOUR)
+    page = Page(d, s['plenty'], low)
+    d.resize(872, 900)
+    for name, now in dict(gone=[s['plenty']], withdrawn=[s['plenty'], dict(low, early_reset_offer=False)],
+                          fewer=[s['plenty'], dict(low, early_resets=1)],
+                          another=[s['plenty'], dict(low, limits=[session, week], binding='session')],
+                          later=[s['plenty'], dict(low, limits=[dict(week, resets=week['resets'] + DAY)])]).items():
+        page.show(s['plenty'], low)
+        d.click('usage.reset.codex')
+        page.show(*now)
+        assert 'Use an early reset for OpenAI Codex?' in d.names(), (name, d.names())
+        d.key('Tab')
+        d.focused('Use Reset')
+        sent = d.press('space')
+        assert [EARLY, 'codex'] not in sent, (name, sent)
+        assert 'The offer changed, so no early reset was used. Check the limits before you try again.' in d.names(), (name, d.names())
+        d.shot('offer-' + name)
+    print('Usage: an early reset whose offer changed under the question sends nothing and says so')
+
+
+def check_malformed(d):
+    """What arrives from outside is held to what can be shown, and the page goes on."""
+    s = samples()
+    page = Page(d, s['plenty'], s['low'])
+    good, odd = usage(s['low']), '\u202e'
+    week = limit('week', 62, 4 * DAY)
+    for reading in (dict(good, checking=[]), dict(good, agents=[dict(s['plenty'], id={}), s['low']]), dict(good, agents={}), [], 'usage',
+                    dict(good, agents=[s['low'], dict(s['plenty'], id='codex'), dict(s['plenty'], id=''), 7, None]),
+                    dict(good, agents=[dict(s['plenty'], id=[], name={}, state=[], limits='x', scopes_out=4, extra=[]), s['low']])):
+        page.d.push({}, assistant=dict(usage=reading))
+        assert d.process.poll() is None, reading
+        page.show()     # and the next one is not lost
+        assert any('12% left' in name for name in page.meters()), (reading, page.meters())
+    twice = dict(good, agents=[s['low'], dict(s['low'], name='Another')])
+    page.d.push({}, assistant=dict(usage=twice))
+    assert len(page.cards()) == 1, d.names()
+    page.show(dict(s['plenty'], plan=f'Ma{odd}x', scopes_out=[f'Op{odd}us'], limits=[
+        week, dict(week, id='a', scope=f'Op{odd}us'), dict(week, id='b', scope='Sonnet', left=171), dict(week, id='c', scope='Haiku', left=-4)]))
+    d.shot('malformed')
+    said = ' '.join(d.names())
+    assert odd not in said and '171%' not in said and 'Haiku' not in said, said
+    assert [name.split(',')[:2] for name in page.meters()] == [['This week', ' 62% left']], page.meters()
+    print('Usage: malformed readings, odd names and figures out of range never reach the page, and the next reading does')
+
+
+def check_expiry(d):
+    """A limit resets shortly after an age was brought up to date."""
+    s = samples()
+    now = time.time()
+    low = dict(s['low'], limits=[dict(limit('week', 12, 0), resets=int(now + 10))], checked=int(now - 54))    # its age changes in six seconds
+    page = Page(d, low)
+    d.goto('early reset')
+    d.focused('Use Early Reset…')
+    assert any('12% left' in name for name in page.meters()), page.meters()
+    time.sleep(max(0, now + 12.5 - time.time()))
+    names = d.names()
+    assert not page.meters() and 'Use Early Reset…' not in names, names
+    assert any('Not checked since.' in name for name in names), names
+    d.focused('Check Again')
+    d.shot('expired')
+    print('Usage: at the moment a limit resets its figure and its offer go')
+
+
+def check_compact(d):
+    """In a narrow window the list of pages takes the page's place. Nobody looks at the figures then."""
+    watched = lambda messages: [value for key, value in messages if key == WATCH]
+    d.resize(320, 640)
+    page = Page(d, *mix())
+    assert watched(page.first) == [True], page.first
+    assert watched(d.press('ctrl+f')) == [False], d.last
+    assert watched(page.show()) == [], 'told again with nothing new'
+    d.goto('usage limits')
+    assert watched(d.messages(0.6)) == [True]
+    assert watched(d.press('Escape')) == [False], d.last             # Back
+    d.goto('usage limits')
+    d.messages(0.6)
+    d.key('ctrl+f')
+    d.messages(0.3)
+    d.resize(872, 640)                                               # and with room for both it shows again
+    assert watched(d.messages(0.6)) == [True]
+    # Settings quits: nobody looks any more, and it says so before it goes.
+    d.process.terminate()
+    d.mine.settimeout(5)
+    last = b''
+    while chunk := d.mine.recv(65536):
+        last += chunk
+    assert watched(map(json.loads, last.splitlines())) == [False], last
+    print('Usage: the shell hears when the page gives its place to the list, comes back, and when Settings quits')
+
+
+def check_battery(d):
+    """The other card that draws a meter: it grows with the text."""
+    pen = dict(id='pen0', name='Sample Pen', category='stylus', capacity=78, hasBattery=True, status='Connected')
+    tall = {}
+    for font in (14, 28):
+        d.push({}, page=10, tab=6, font_size=font, inputs=dict(layoutNames=['System default'], layout=0), peripheralBatteries=dict(byCategory=dict(stylus=[pen]), stylus=dict(pen, present=True)))
+        d.shot(f'battery-{font}')
+        x, y, w, h = d.frame('bat.stylus.pen0')
+        # The rows of the bar in the middle of the card, up from its lower edge.
+        picture = subprocess.check_output(['convert', f'{OUT}/battery-{font}.png', '-crop', f'1x40+{x}+{y + h // 2 - 42}', '+repage',
+                                           '-depth', '8', 'rgb:-'])
+        rows = [picture[i:i + 3] for i in range(0, len(picture), 3)]
+        tall[font] = sum(sum(abs(a - b) for a, b in zip(row, rows[-1])) > 12 for row in rows)
+    assert 5 <= tall[14] <= 7 and 11 <= tall[28] <= 13, tall
+    print('Input Devices: the battery card’s meter grows with the text')
 
 
 def check_nobody(d):
@@ -274,8 +392,9 @@ def check_still(_):
     print('Usage: with Reduce Motion nothing on the page moves')
 
 
-CHECKS = [check_mix, check_states, check_keyboard, check_steady, check_again, check_reset, check_nobody, check_sizes, check_still]
-LOOKS = [check_mix, check_states, check_again, check_reset, check_sizes]
+CHECKS = [check_mix, check_states, check_keyboard, check_steady, check_again, check_reset, check_offer, check_malformed, check_expiry,
+          check_compact, check_battery, check_nobody, check_sizes, check_still]
+LOOKS = [check_mix, check_states, check_again, check_reset, check_battery, check_sizes]
 
 
 def main():

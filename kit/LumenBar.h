@@ -3,14 +3,18 @@
 #import "LumenKit.h"
 #import "LumenMotion.h"
 
+// What a button that reports a state reports. See setStatus:.
+typedef NS_ENUM(NSInteger, LMBarStatus) { LMBarStatusNone, LMBarStatusCaution, LMBarStatusCritical };
+
 // Actual AppKit controls, including the Close target of each tab.
 @interface LMBarButton : NSButton {
     LMControlMotion motion;
     LMSpring symbolPulse;
     BOOL hover, marked, tab, dirty, held, primary;
-    BOOL barOutlined, barDestructive, barCautious, barTonal, hideSelectedBg;
+    BOOL barOutlined, barDestructive, barTonal, hideSelectedBg;
     BOOL menuOpen, copyConfirming;
     NSInteger barIcon;
+    LMBarStatus barStatus;
     NSTrackingRectTag tracking;
     NSString *command;
     LMPalette palette;
@@ -24,9 +28,10 @@
 - (BOOL)isOutlined;
 - (void)setDestructive:(BOOL)flag;
 - (BOOL)isDestructive;
-// Something is running low or needs a look, in the warning color. The words must say it too.
-- (void)setCautious:(BOOL)flag;
-- (BOOL)isCautious;
+// It opens what it reports, such as a limit that runs low. The button stays an ordinary one and only its icon takes the
+// warning or the critical color: a red button is for what destroys. Give each status an icon of its own, and say it in words.
+- (void)setStatus:(LMBarStatus)status;
+- (LMBarStatus)status;
 - (void)setTonal:(BOOL)flag;
 - (BOOL)isTonal;
 - (void)setDrawsSelectedBackground:(BOOL)flag;

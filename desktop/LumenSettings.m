@@ -1425,7 +1425,7 @@ static void drawCardWithDot(CardRow c, NSRect b, unsigned dot, NSString *badge, 
         pill=NSMakeSize(ceil(pill.width)+16,ceil(pill.height)+6);
     }
     CardRow c=arrangeCard(w,LMSpace3+LMSizeRow+LMSpace3,0,[self titleText],[self detailText],pill,textScale);
-    if ([self hasBattery]) c.height+=LMSpace2+LMSizeMeterTrack;
+    if ([self hasBattery]) c.height+=LMSpace2+round(LMSizeMeterTrack*textScale);
     return c;
 }
 - (CGFloat)preferredHeightForWidth:(CGFloat)width scale:(CGFloat)s {
@@ -1467,8 +1467,8 @@ static void drawCardWithDot(CardRow c, NSRect b, unsigned dot, NSString *badge, 
         [[NSBezierPath bezierPathWithRoundedRect:pill xRadius:NSHeight(pill)/2 yRadius:NSHeight(pill)/2] fill];
         LMDrawTabularString(bt,NSMakePoint(NSMinX(pill)+8,NSMinY(pill)+3),[self badgeAttributes]);
 
-        CGFloat barX=LMSpace3+LMSizeRow+LMSpace3;
-        NSRect track=NSMakeRect(barX,NSHeight(b)-LMSpace3-LMSizeMeterTrack,MAX(40,NSWidth(b)-barX-LMSpace3),LMSizeMeterTrack);
+        CGFloat barX=LMSpace3+LMSizeRow+LMSpace3, barH=round(LMSizeMeterTrack*textScale);
+        NSRect track=NSMakeRect(barX,NSHeight(b)-LMSpace3-barH,MAX(40,NSWidth(b)-barX-LMSpace3),barH);
         LMDrawMeter(LMLogicalRect(b,track,rtl),cap,
             crit ? LMMeterCritical : low ? LMMeterLow : charging ? LMMeterFilling : LMMeterPlenty,rtl);
     }
@@ -1984,6 +1984,8 @@ static NSString *refusalReason(NSString *result, NSString *unavailable) {
     BOOL actionsTabsAsMenu;
     AgentUsageClock *usageClock;
     NSMutableSet *usageOpen;            // agents whose every limit is shown
+    NSDictionary *usage;                // what is left of each agent's limits, held to what can be shown (usageClean)
+    NSDictionary *usageOffer;           // the agent whose early reset is being confirmed, as the question showed it
     PointingStickHeroView *stickHero;
     UserProfileHero *userHero;
     UsersAvatarGallery *userGallery;
@@ -2011,8 +2013,10 @@ static NSString *refusalReason(NSString *result, NSString *unavailable) {
     NSString *lastPairingSource;
 
 }
-- (NSDictionary *)usage;
-- (BOOL)usageIsSame:(NSDictionary *)next;
+- (BOOL)usageIsSame:(NSDictionary *)next reading:(NSDictionary *)fresh;
+- (void)watchUsage;
+- (void)answer:(NSString *)words error:(BOOL)error;
+- (void)leaveUsage;
 - (NSString *)message;
 - (void)send:(NSString *)key value:(id)value;
 - (void)send:(NSString *)key value:(id)value from:(NSString *)control;
@@ -4120,6 +4124,7 @@ static BOOL wholeState(id message) {
             [grid fit]; [grid configure:field(state,@"gallery") owner:self];
         }
     }
+    [self watchUsage];
     if (getenv("LUMEN_SESSION_TEST") && [self window]) {
         // For a test: where each control is, what the strip says and what each row says under itself.
         NSMutableDictionary *frames=[NSMutableDictionary dictionary], *rows=[NSMutableDictionary dictionary];
@@ -4308,7 +4313,7 @@ static BOOL wholeState(id message) {
         }
     }
     if (!v && d && [d->key isEqual:@"usage.reset"]) {
-        for (NSDictionary *agent in usageAgents([self usage]))
+        for (NSDictionary *agent in usageAgents(usage))
             if (!v) v=[controls objectForKey:[@"usage.reset." stringByAppendingString:text(agent,@"id")]];
     }
     if (!v && d && [d->key hasPrefix:@"usage."]) v=[controls objectForKey:@"usage.check"] ?: [controls objectForKey:@"usage.accounts"];
@@ -4723,12 +4728,14 @@ static BOOL wholeState(id message) {
             if (field(next,@"tab")) *[self tabRef]=number(next,@"tab");
             [search setStringValue:@""];
         }
+        id assistant=field(next,@"assistant");
+        NSDictionary *fresh=[assistant isKindOfClass:[NSDictionary class]] ? usageClean([assistant objectForKey:@"usage"]) : nil;
         NSDictionary *oldProfile=field(state,@"profile"), *newProfile=field(next,@"profile");
         // Plugging a camera in or out adds or removes Take a Photo.
         BOOL unchanged=!select && ((page==11 && [oldProfile isEqual:newProfile] &&
                 [cameraPath(state) isEqual:cameraPath(next)]) ||
             (page==9 && number(state,@"accounts")==number(next,@"accounts") &&
-             [field(state,@"online") isEqual:field(next,@"online")]) || [self usageIsSame:next]);
+             [field(state,@"online") isEqual:field(next,@"online")]) || [self usageIsSame:next reading:fresh]);
         // A photo change or saving one field must not discard the other draft or an active caret.
         NSString *draftName=nil, *draftEmail=nil;
         BOOL nameEditing=(page==11 && lastPage==11 && profileName && [profileName currentEditor]!=nil);
@@ -4742,6 +4749,7 @@ static BOOL wholeState(id message) {
                 draftEmail=[[[(LMLabeledField *)profileEmail currentValue] copy] autorelease];
         }
         [state release]; state=[next retain];
+        [usage release]; usage=[fresh retain];
         // The service has read a photo once it has been busy with it and no longer is.
         BOOL saving=number(newProfile,@"busy");
         if (photoSent==1 && saving) photoSent=2;
@@ -4813,6 +4821,7 @@ static BOOL wholeState(id message) {
 - (void)review:(LMReview *)review {
     NSString *key=[decision firstObject];
     id value=[decision lastObject];
+    BOOL changed=NO;
     if ([review confirmed]) {
         acting=asker;       // the control that opened the sheet asked for what it confirms
         if ([key isEqual:@"accounts.remove"]) {
@@ -4824,13 +4833,18 @@ static BOOL wholeState(id message) {
             [self send:key value:value];
         } else if ([key isEqual:@"continuity.unpair"] || [key isEqual:@"casting.forget"]) {
             [self send:key value:value];
-        } else if ([key isEqual:@"assistant.fullAccessDefault"] || [key isEqual:@"assistant.removeCustom"] || [key isEqual:@"assistant.model"]
-                   || [key isEqual:@"assistant.usage.early_reset"]) {
+        } else if ([key isEqual:@"assistant.fullAccessDefault"] || [key isEqual:@"assistant.removeCustom"] || [key isEqual:@"assistant.model"]) {
             [self send:key value:value];
+        } else if ([key isEqual:@"assistant.usage.early_reset"]) {
+            // Only what the question said is used.
+            if (usageSameOffer(usageOffer,usageAgentNamed(usage,value),[[NSDate date] timeIntervalSince1970])) [self send:key value:value];
+            else changed=YES;
         } else [self send:key value:nil];
         acting=nil;
     }
     [decision release]; decision=nil;
+    [usageOffer release]; usageOffer=nil;
+    if (changed) [self answer:UsageOfferChanged error:YES];
 }
 - (void)review:(NSString *)title reason:(NSString *)reason confirm:(NSString *)label request:(NSArray *)request {
     if (decision || sheet || pairingSheet) return;
@@ -5174,10 +5188,10 @@ static BOOL wholeState(id message) {
         NSString *aid=nil;
         for (NSString *kind in words(@"usage.more.|usage.page.|usage.reset."))
             if ([key hasPrefix:kind]) aid=[key substringFromIndex:[kind length]];
-        NSDictionary *agent=usageAgentNamed([self usage],aid);
+        NSDictionary *agent=usageAgentNamed(usage,aid);
         NSTimeInterval now=[[NSDate date] timeIntervalSince1970];
         if ([key isEqual:@"usage.check"]) {
-            if (number([self usage],@"checking")) return;       // it is under way
+            if (usageNumber(usage,@"checking")) return;       // it is under way
             [(AgentUsageHeader *)[controls objectForKey:@"usage.summary"] personAsked];
             [self send:@"assistant.usage.check" value:nil];
         } else if ([key isEqual:@"usage.accounts"]) {
@@ -5192,6 +5206,7 @@ static BOOL wholeState(id message) {
             agent=usageAt(agent,now);
             [self review:usageResetTitle(agent) reason:usageResetReason(agent,now) confirm:@"Use Reset"
                 request:[NSArray arrayWithObjects:@"assistant.usage.early_reset",aid,nil]];
+            if (decision && !usageOffer) usageOffer=[agent retain];
         }
         return;
     }
@@ -7973,11 +7988,9 @@ static BOOL wholeState(id message) {
     }
 }
 // How much of each agent's limits is left. The words and the cards are in AssistantUsageCards.inc.
-- (NSDictionary *)usage { return field(field(state,@"assistant"),@"usage"); }
 - (void)usageTab {
-    NSDictionary *usage=[self usage];
     NSTimeInterval now=[[NSDate date] timeIntervalSince1970];
-    BOOL checking=number(usage,@"checking"), nobody=usage && ![usageAgents(usage) count];
+    BOOL checking=usageNumber(usage,@"checking")!=0, nobody=usage && ![usageAgents(usage) count];
     AgentUsageHeader *head=[controls objectForKey:@"usage.summary"];
     if (![head isKindOfClass:[AgentUsageHeader class]]) head=[[[AgentUsageHeader alloc] initWithFrame:NSZeroRect] autorelease];
     [nextControls setObject:head forKey:@"usage.summary"];
@@ -7986,8 +7999,9 @@ static BOOL wholeState(id message) {
     row->ungrouped=YES; row->gap=LMSpace4;
     [cardRows addObject:row];
     if (nobody) [self buttons:[NSArray arrayWithObject:[self button:@"Show AI Accounts" key:@"usage.accounts"]]];
+    NSMutableArray *cards=[NSMutableArray array];
     for (NSDictionary *agent in usageAgents(usage)) {
-        NSString *aid=text(agent,@"id"), *key=[@"usage.card." stringByAppendingString:aid];
+        NSString *aid=usageText(agent,@"id"), *key=[@"usage.card." stringByAppendingString:aid];
         BOOL all=[usageOpen containsObject:aid];
         AgentUsageCard *card=[controls objectForKey:key];
         if (![card isKindOfClass:[AgentUsageCard class]]) card=[[[AgentUsageCard alloc] initWithFrame:NSZeroRect] autorelease];
@@ -8011,21 +8025,42 @@ static BOOL wholeState(id message) {
         row=[form addRow:nil controls:[NSArray arrayWithObject:card]];
         row->ungrouped=YES; row->gap=LMSpace3;
         [cardRows addObject:row];
+        [cards addObject:card];
     }
+    [AgentUsageCard align:cards];
 }
-// Ages and passed resets, at most once a minute and only while somebody can see them.
-- (void)usageAged { if (page==17 && actionsTab==ActionsUsageTab && !decision && !waitingForMenu) [self render]; }
+// Whether the tab is what stands in the window. In a narrow window the list of pages takes its place.
+- (BOOL)usageShows { return visibleCount && page==17 && actionsTab==ActionsUsageTab && ![content isHidden]; }
+- (void)watchUsage {
+    BOOL on=[self usageShows];
+    [usageClock setAgents:on ? usageAgents(usage) : nil ages:on until:0];
+    [usageClock follow:on ? [self window] : nil];
+}
+- (void)leaveUsage {
+    [usageClock follow:nil];        // says that nobody looks any more
+    [usageClock stop]; [usageClock release]; usageClock=nil;
+    [usageOpen release]; usageOpen=nil;
+    [usageOffer release]; usageOffer=nil;
+    [usage release]; usage=nil;
+}
+// A limit that reset, at that moment, and ages, at most once a minute. Only while somebody can see them.
+- (void)usageAged {
+    if (![self usageShows] || ![usageClock isSeen]) return;
+    // An open menu keeps its page, as it does when news arrives.
+    if (waitingForMenu || [[[self window] firstResponder] isKindOfClass:[LMChoiceMenu class]])
+        [self performSelector:@selector(usageAged) withObject:nil afterDelay:0.2];
+    else [self render];
+}
 // The broker reads the agents while this tab is in view, and rests otherwise.
 - (void)usageSeen { [self send:@"assistant.usage.watch" value:[NSNumber numberWithBool:[usageClock isSeen]] from:nil]; }
 // Nothing this tab shows differs, so the page is left exactly as it is, with its focus and its scroll.
-- (BOOL)usageIsSame:(NSDictionary *)next {
+- (BOOL)usageIsSame:(NSDictionary *)next reading:(NSDictionary *)fresh {
     if (page!=17 || lastPage!=17 || actionsTab!=ActionsUsageTab || lastTab!=ActionsUsageTab) return NO;
     for (NSString *key in words(@"font_size|note|noteFor|noteError|notePage|message|personal|seat")) {
         id a=field(state,key), b=field(next,key);
         if (a!=b && ![a isEqual:b]) return NO;
     }
-    NSDictionary *usage=field(field(next,@"assistant"),@"usage");
-    return usage && [usage isEqual:[self usage]];
+    return fresh && [fresh isEqual:usage];
 }
 - (void)actionsAndAIPage {
     if (actionsTab<0 || actionsTab>ActionsUsageTab) actionsTab=0;
@@ -8151,9 +8186,7 @@ static BOOL wholeState(id message) {
     }
     BOOL printing=visibleCount && page==18;
     if (printing!=(lastPage==18)) [self send:@"printers.pageActive" value:[NSNumber numberWithBool:printing]];
-    BOOL usageOn=visibleCount && page==17 && actionsTab==ActionsUsageTab;
-    [usageClock setAgents:usageOn ? usageAgents([self usage]) : nil];
-    [usageClock follow:usageOn ? [self window] : nil];
+    [self watchUsage];
     BOOL castingPageOn=visibleCount && page==20;
     if (castingPageOn!=(lastPage==20)) [self send:@"casting.pageActive" value:[NSNumber numberWithBool:castingPageOn]];
     lastPage=visibleCount ? page : -1; lastTab=*[self tabRef]; lastBrowsing=browsing;
@@ -8557,7 +8590,9 @@ static BOOL wholeState(id message) {
 }
 @end
 
-@interface SettingsApp : NSObject
+@interface SettingsApp : NSObject {
+    SettingsView *settings;     // in its window, which stays
+}
 @end
 @implementation SettingsApp
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
@@ -8568,7 +8603,7 @@ static BOOL wholeState(id message) {
     [window setContentMinSize:NSMakeSize(LMLayoutCompactMin,300)];
     [window setAcceptsMouseMovedEvents:YES];
     [window setTitle:@"System Settings"];
-    SettingsView *settings=[[[SettingsView alloc] initWithFrame:r] autorelease];
+    settings=[[[SettingsView alloc] initWithFrame:r] autorelease];
     [window setContentView:settings]; [window setDelegate:settings];
     // GNUstep inserts a second application menu if the first title differs from the process name.
     NSMenu *menu=LMUtilityMenu([[NSProcessInfo processInfo] processName],@"Navigate",YES);
@@ -8584,6 +8619,7 @@ static BOOL wholeState(id message) {
 // A photo nobody is waiting for is not left behind.
 - (void)applicationWillTerminate:(NSNotification *)note {
     if (!photoSent) LMCameraForgetPhotos();
+    [settings leaveUsage];
 }
 @end
 

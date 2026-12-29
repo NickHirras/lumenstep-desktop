@@ -144,6 +144,7 @@ static NSString *displayFolderLabel(NSString *path) {
     int sockFD;
     NSMutableData *rxBuf;
     NSDictionary *state;
+    NSDictionary *usage;           // what is left of each agent's limits, held to what can be shown (usageClean)
     AssistantAppDelegate *delegate;
 }
 + (AssistantBrokerClient *)shared;
@@ -194,7 +195,7 @@ static NSString *displayFolderLabel(NSString *path) {
 - (void)dealloc {
     [self disconnect];
     [rxBuf release];
-    [state release];
+    [state release]; [usage release];
     [super dealloc];
 }
 - (NSString *)socketPath {
@@ -326,6 +327,8 @@ static NSString *displayFolderLabel(NSString *path) {
                 msg = [self stateWithKeptMessages:msg];
                 [state release];
                 state = [msg retain];
+                [usage release];
+                usage = [usageClean([msg objectForKey:@"usage"]) retain];
                 BOOL shouldRaise = dictBool(msg, @"raise_window");
                 [delegate brokerDidUpdateState:msg raiseWindow:shouldRaise];
             } else {
@@ -2091,7 +2094,8 @@ static NSAttributedString *assistantDiffText(NSString *diff, CGFloat scale) {
     LMBarButton *sendStopBtn;
     LMBarButton *mcpStatusBtn, *usageBtn, *gitButton;
     AgentUsageClock *usageClock;
-    NSString *usageResetAgent;  // whose early reset is being confirmed
+    NSDictionary *usageOffer;  // the agent whose early reset is being confirmed, as the question showed it
+    NSString *usageChip;       // the chip's words. A narrow window shows only its picture.
     LMBarButton *threadsButton;
     NSDictionary *organizing, *teamCatalog, *ciOffer, *scheduleReview;
     NSArray *teamArgs;
@@ -2168,6 +2172,9 @@ static NSAttributedString *assistantDiffText(NSString *diff, CGFloat scale) {
 - (NSString *)usageErrorOf:(NSDictionary *)m agent:(NSString *)name;
 - (NSDictionary *)currentThread;
 - (NSDictionary *)providerForID:(NSString *)pid;
+- (void)noteProviders;
+- (void)planUsage;
+- (void)showUsageChip:(LMPalette)p;
 - (void)layoutInterface;
 - (void)scrollToFeedBottom;
 - (void)updateSendButtonForThread:(NSDictionary *)t;
@@ -2683,7 +2690,7 @@ static NSAttributedString *assistantDiffText(NSString *diff, CGFloat scale) {
 
 - (void)dealloc {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
-    [usageClock stop]; [usageClock release]; [usageResetAgent release];
+    [usageClock stop]; [usageClock release]; [usageOffer release]; [usageChip release];
     [scheduleReview release]; [ciOffer release]; [organizing release]; [queueThreadID release]; [scheduleThreadID release];
     [archiveQuery release]; [archiveHits release]; [readReceipt release]; [actedOn release];
     [teamCatalog release]; [teamArgs release]; [teamThreadID release];
@@ -3985,6 +3992,7 @@ static NSAttributedString *assistantDiffText(NSString *diff, CGFloat scale) {
     // What is left of a limit comes before the chips that hide. Where even its words do not fit, its picture stays.
     CGFloat mcpW = MAX(116.0, [mcpStatusBtn fittingSize].width), usageW = 0;
     if (![usageBtn isHidden]) {
+        [usageBtn setTitle:usageChip];       // whole again before it is measured
         usageW = [usageBtn fittingSize].width;
         if (leftX + mcpW + 6.0 + usageW + LMSpace2 > rightX) { [usageBtn setTitle:@""]; usageW = LMSizeTarget; }
         usageW += 6.0;
@@ -4804,6 +4812,22 @@ static NSAttributedString *assistantDiffText(NSString *diff, CGFloat scale) {
     restoreComposerFocus = YES;
 }
 
+// What to do first with an agent, or what is left of its limits, after its name in the menu.
+- (void)noteProviders {
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+    for (NSUInteger i = 0; i < [providerIDs count] && i < (NSUInteger)[providerChoice numberOfItems]; i++) {
+        NSString *pid = [providerIDs objectAtIndex:i];
+        NSDictionary *pr = [self providerForID:pid];
+        NSString *auth = dictStr(pr, @"authState"), *note = nil;
+        if ([auth isEqualToString:@"unavailable"]) note = @"Set Up";
+        else if ([auth isEqualToString:@"needs_login"]) note = @"Sign in";
+        else if (!dictBool(pr, @"installed") || [auth isEqualToString:@"not_installed"]) note = @"Install";
+        else note = usageMenuState(usageAgentNamed([self usage], pid), now);
+        [[providerChoice itemAtIndex:(NSInteger)i] setRepresentedObject:note];
+    }
+    if ([providerChoice accessibilityExpanded]) [(NSView *)[window firstResponder] setNeedsDisplay:YES];
+}
+
 - (void)applyBrokerState:(NSDictionary *)state {
     if (!state) return;
     if (awaitingState) [self showWaiting:NO];
@@ -4890,23 +4914,17 @@ static NSAttributedString *assistantDiffText(NSString *diff, CGFloat scale) {
     [providerChoice removeAllItems];
     NSString *curProv = dictStr(cur, @"provider");
     NSInteger selIdx = 0;
-    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
     for (NSUInteger i = 0; i < [provs count]; i++) {
         NSDictionary *pr = [provs objectAtIndex:i];
         NSString *pid = dictStr(pr, @"id");
         NSString *pname = dictStr(pr, @"name");
-        NSString *auth = dictStr(pr, @"authState");
         [pIDs addObject:pid];
         [providerChoice addItemWithTitle:[pname length] ? pname : pid];
-        NSMenuItem *item = [providerChoice itemAtIndex:(NSInteger)i];
-        if ([auth isEqualToString:@"unavailable"]) [item setRepresentedObject:@"Set Up"];
-        else if ([auth isEqualToString:@"needs_login"]) [item setRepresentedObject:@"Sign in"];
-        else if (!dictBool(pr, @"installed") || [auth isEqualToString:@"not_installed"]) [item setRepresentedObject:@"Install"];
-        else [item setRepresentedObject:usageMenuState(usageAgentNamed([self usage], pid), now)];
         if ([pid isEqualToString:curProv]) selIdx = (NSInteger)i;
     }
     [providerIDs release];
     providerIDs = [pIDs retain];
+    [self noteProviders];
     if ([providerChoice numberOfItems] > 0) {
         [providerChoice selectItemAtIndex:selIdx];
     }
@@ -5030,7 +5048,7 @@ static NSAttributedString *assistantDiffText(NSString *diff, CGFloat scale) {
               selected:fullAcc
                palette:p];
 
-    [self updateUsage:cur palette:p];
+    [self updateUsage:p];
     [threadsButton configure:@"Thread actions" label:@"Threads" selected:NO palette:p];
     [gitButton configure:@"Git & Worktrees" label:@"Git" selected:NO palette:p];
     if (hidden || ![curID isEqual:lastSyncedDraftThreadID] || ![dictArr(cur, @"attached_folders") containsObject:gitPath ?: @""]) {

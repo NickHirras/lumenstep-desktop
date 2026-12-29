@@ -3,7 +3,7 @@
 // model runs low, and word to the broker whether anybody looks. The words and cards are in AssistantUsageCards.inc,
 // which System Settings draws too. LumenAssistant.m includes this inside AssistantWindowController.
 
-- (NSDictionary *)usage { return dictSub([AssistantBrokerClient shared]->state, @"usage"); }
+- (NSDictionary *)usage { return [AssistantBrokerClient shared]->usage; }
 
 - (void)sendUsage:(NSString *)op with:(id)value forKey:(NSString *)key {
     [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:op, @"op", value, key, nil]];
@@ -15,7 +15,7 @@
         confirm:nil target:self action:@selector(usageSheetFinished:)];
     if (!sheet) return nil;
     [sheet show:[self usage] agent:dictStr([self currentThread], @"provider")];
-    [usageClock setAgents:usageAgents([self usage])];
+    [self planUsage];
     return sheet;
 }
 
@@ -25,61 +25,83 @@
 }
 
 - (void)checkUsageAgain:(AssistantUsageSheet *)sheet {
-    if (!dictBool([self usage], @"checking")) [self sendUsage:@"check_usage" with:nil forKey:nil];
+    if (!usageNumber([self usage], @"checking")) [self sendUsage:@"check_usage" with:nil forKey:nil];
 }
 
 // The sheet is over, or makes room for a question about an early reset and comes back after it.
 - (void)usageSheetFinished:(AssistantUsageSheet *)sheet {
-    [usageClock setAgents:nil];
+    [self planUsage];
     if ([sheet choseAlternative]) { [self sendUsage:@"open_settings" with:@"usage" forKey:@"tab"]; return; }
+    if (!sheet->early) return;
     NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
     NSDictionary *agent = usageAt(usageAgentNamed([self usage], sheet->early), now);
-    if (!usageOffersReset(agent)) return;
+    if (!usageOffersReset(agent)) { [[self presentUsage] tell:UsageOfferChanged]; return; }
     LMReview *review = [LMReview presentIn:window header:[self headerInset] title:usageResetTitle(agent)
         explanation:usageResetReason(agent, now) confirm:@"Use Reset" target:self action:@selector(earlyResetAnswered:)];
     [review setConstructive:YES];
     [review setTextScale:assistantReadingScale() touch:NO rightToLeft:LMViewIsRTL(root)];
-    [usageResetAgent release];
-    usageResetAgent = review ? [sheet->early copy] : nil;
+    [usageOffer release];
+    usageOffer = review ? [agent retain] : nil;
 }
 
+// Only what the question said is used. When the offer changed under it, nothing is sent and the sheet says so.
 - (void)earlyResetAnswered:(LMReview *)review {
-    if ([review confirmed] && [usageResetAgent length]) [self sendUsage:@"use_early_reset" with:usageResetAgent forKey:@"agent"];
-    [usageResetAgent release]; usageResetAgent = nil;
-    if ([review window] && [window isVisible]) [self presentUsage];   // to say what became of it
+    NSDictionary *offer = [usageOffer autorelease];
+    usageOffer = nil;
+    NSString *aid = dictStr(offer, @"id");
+    BOOL stands = usageSameOffer(offer, usageAgentNamed([self usage], aid), [[NSDate date] timeIntervalSince1970]);
+    if ([review confirmed] && stands) [self sendUsage:@"use_early_reset" with:aid forKey:@"agent"];
+    // Back to the figures, to say what became of it. With Reduce Motion the question has left the window already.
+    if ([review closedWithWindow] || ![window isVisible]) return;
+    AssistantUsageSheet *sheet = [self presentUsage];
+    if ([review confirmed] && !stands) [sheet tell:UsageOfferChanged];
 }
 
-// Ages and passed resets in an open sheet, at most once a minute and only while somebody can see them.
-- (void)usageAged {
+- (AssistantUsageSheet *)usageSheet {
     LMReview *sheet = [LMReview activeIn:window];
-    BOOL open = [sheet isKindOfClass:[AssistantUsageSheet class]];
-    if (open) [(AssistantUsageSheet *)sheet show:[self usage] agent:nil];
-    [usageClock setAgents:open ? usageAgents([self usage]) : nil];
+    return [sheet isKindOfClass:[AssistantUsageSheet class]] ? (AssistantUsageSheet *)sheet : nil;
+}
+// The chip and the agent menu wait for the next reset. Ages are only in the sheet.
+- (void)planUsage {
+    NSDictionary *alert = [usageBtn isHidden] ? nil : usageCleanAlert([[self currentThread] objectForKey:@"usage_alert"]);
+    [usageClock setAgents:usageAgents([self usage]) ages:[self usageSheet] != nil until:usageNumber(alert, @"back")];
+}
+// A limit reset, or an age in the sheet reads differently. Only while somebody can see it.
+- (void)usageAged {
+    NSString *chip = [[usageChip retain] autorelease];
+    [self noteProviders];
+    [self showUsageChip:LMPaletteCurrent()];
+    if (chip != usageChip && ![chip isEqual:usageChip]) [self layoutInterface];
+    [[self usageSheet] show:[self usage] agent:nil];
+    [self planUsage];
 }
 - (void)usageSeen { [(AssistantAppDelegate *)[NSApp delegate] watchUsage]; }
 
 // The chip speaks for the agent and model chosen in this chat, and only when there is something to say.
-- (void)updateUsage:(NSDictionary *)thread palette:(LMPalette)p {
-    NSDictionary *alert = dictSub(thread, @"usage_alert");
+- (void)showUsageChip:(LMPalette)p {
+    NSDictionary *thread = [self currentThread];
+    NSString *provider = dictStr(thread, @"provider");
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+    NSDictionary *alert = usageAlertAt(usageCleanAlert([thread objectForKey:@"usage_alert"]), usageAgentNamed([self usage], provider), now);
     NSString *label = dictBool([AssistantBrokerClient shared]->state, @"hide_conversations") ? nil : usageAlertLabel(alert);
+    [usageChip release]; usageChip = [label copy];
     [usageBtn setHidden:!label];
-    if (label) {
-        BOOL extra = [dictStr(alert, @"state") isEqual:@"over"], out = [dictStr(alert, @"state") isEqual:@"out"];
-        NSDictionary *agent = [self providerForID:dictStr(thread, @"provider")];
-        [usageBtn setIcon:extra ? LMIconPlus : LMIconWarning];
-        [usageBtn setDestructive:out];
-        [usageBtn setCautious:!out];
-        [usageBtn configure:usageAlertWords(alert, dictStr(agent, @"name"), [[NSDate date] timeIntervalSince1970])
-                      label:label selected:NO palette:p];
-    }
+    if (!label) return;
+    [usageBtn setIcon:usageAlertIcon(alert)];
+    [usageBtn setStatus:[usageText(alert, @"state") isEqual:@"out"] ? LMBarStatusCritical : LMBarStatusCaution];
+    [usageBtn configure:usageAlertWords(alert, dictStr([self providerForID:provider], @"name"), now) label:label selected:NO palette:p];
+}
+- (void)updateUsage:(LMPalette)p {
+    [self showUsageChip:p];
     [usageClock follow:window];
     [self usageSeen];      // a broker that started again has heard nothing yet
-    [self usageAged];
+    [[self usageSheet] show:[self usage] agent:nil];
+    [self planUsage];
 }
 
 // A turn that ran into a limit says which and until when, in our words. nil when that is not known.
 - (NSString *)usageErrorOf:(NSDictionary *)m agent:(NSString *)name {
-    NSDictionary *hit = [dictStr(m, @"error_kind") isEqual:@"limit"] ? dictSub(m, @"error_limit") : nil;
+    NSDictionary *hit = [dictStr(m, @"error_kind") isEqual:@"limit"] ? usageCleanError([m objectForKey:@"error_limit"]) : nil;
     // Of the agent that hit it, which may not be the one the chat has now. An unknown one is left as it was given.
     for (NSDictionary *one in dictArr([AssistantBrokerClient shared]->state, @"providers"))
         if ([dictStr(one, @"id") isEqual:dictStr(hit, @"agent")] && [dictStr(one, @"name") length]) name = dictStr(one, @"name");

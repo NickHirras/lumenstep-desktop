@@ -186,7 +186,7 @@ static NSInteger lmChoiceStep(NSPopUpButton *b, NSInteger from, NSInteger dir) {
                 LMRawColor(enabled?p.mutedStrong:p.disabledText),NSForegroundColorAttributeName,nil];
             NSSize bs=[badge sizeWithAttributes:ba];
             CGFloat pw=ceil(bs.width)+14.0, ph=18.0;
-            NSRect pr=NSMakeRect(NSMaxX(box)-10.0-pw,round(top+15.5-ph*0.5),pw,ph);
+            NSRect pr=LMLogicalRect(box,NSMakeRect(NSMaxX(box)-10.0-pw,round(top+15.5-ph*0.5),pw,ph),rtl);
             NSBezierPath *pill=[NSBezierPath bezierPathWithRoundedRect:pr xRadius:ph*0.5 yRadius:ph*0.5];
             [[LMRawColor(p.ink) colorWithAlphaComponent:0.045] setFill]; [pill fill];
             [[LMRawColor(p.outline) colorWithAlphaComponent:0.42] setStroke];
@@ -195,19 +195,18 @@ static NSInteger lmChoiceStep(NSPopUpButton *b, NSInteger from, NSInteger dir) {
                 withAttributes:ba];
             trailing=25.0+pw+18.0;
         }
-        if (!enabled) {
-            LMDrawLabel([button itemTitleAtIndex:index],
-                        NSMakeRect(box.origin.x+27,top+7,MAX(0.0,box.size.width-trailing-2),19),
-                        LMFont(13,NO),LMRawColor(p.disabledText));
-        } else {
-            LMDrawLabel([button itemTitleAtIndex:index],
-                        NSMakeRect(box.origin.x+27,top+7,MAX(0.0,box.size.width-trailing-2),19),
-                        LMFont(13,index==highlight),LMRawColor(p.ink));
-        }
+        // From the leading edge, after the check mark. A label is drawn from the left of its rectangle, so mirrored it
+        // gets one as wide as its words.
+        NSFont *face=LMFont(13,enabled && index==highlight);
+        NSString *words=[button itemTitleAtIndex:index];
+        CGFloat room=MAX(0.0,box.size.width-trailing-2);
+        if (rtl) room=MIN(room,ceil([words sizeWithAttributes:[NSDictionary dictionaryWithObject:face forKey:NSFontAttributeName]].width)+2);
+        LMDrawLabel(words,LMLogicalRect(box,NSMakeRect(box.origin.x+27,top+7,room,19),rtl),face,
+            LMRawColor(enabled ? p.ink : p.disabledText));
     }
     if ([button numberOfItems]>count) {
         CGFloat h=box.size.height*count/[button numberOfItems];
-        LMFill(NSMakeRect(NSMaxX(box)-8,box.origin.y+first*box.size.height/[button numberOfItems],4,h),p.muted,2);
+        LMFill(LMLogicalRect(box,NSMakeRect(NSMaxX(box)-8,box.origin.y+first*box.size.height/[button numberOfItems],4,h),rtl),p.muted,2);
     }
 }
 - (void)finish:(BOOL)apply {

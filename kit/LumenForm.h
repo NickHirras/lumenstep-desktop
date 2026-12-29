@@ -83,7 +83,7 @@
     id target;
     SEL action;
     CGFloat textScale;
-    BOOL touch, rtl, confirmed, dismissed, choseSave, choseAlternative, safeDefault, constructive;
+    BOOL touch, rtl, confirmed, dismissed, choseSave, choseAlternative, safeDefault, constructive, ownerWent;
     NSImage *departure;
     LMSpring travel, scrim;
     CGFloat departFrom;
@@ -157,6 +157,7 @@
 - (NSString *)accessibilityHelp;
 - (BOOL)choseSave;
 - (BOOL)confirmed;
+- (BOOL)closedWithWindow; // its owner closed under it, so there is nowhere to come back to
 - (void)cancel:(id)sender;
 // What the question was about is over, such as a device that stopped waiting.
 // The sheet goes without an answer: its action is not sent.

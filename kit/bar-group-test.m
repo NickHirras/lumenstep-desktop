@@ -439,6 +439,40 @@ static void testButtonGroup(NSWindow *win, NSView *ltrHost, NSView *rtlHost, LMB
     [rtlGroup release];
 }
 
+static NSBitmapImageRep *drawnBar(LMBarButton *button) {
+    [[button window] display];
+    NSBitmapImageRep *rep = [button bitmapImageRepForCachingDisplayInRect:[button bounds]];
+    [button cacheDisplayInRect:[button bounds] toBitmapImageRep:rep];
+    return rep;
+}
+// A status colors the icon and nothing else. Only a destructive button is red all over.
+static void testStatus(NSView *host) {
+    LMBarButton *button = [[[LMBarButton alloc] initWithFrame:NSMakeRect(10, 10, 140, 36)] autorelease];
+    [host addSubview:button];
+    [button setOutlined:YES];
+    [button setIcon:LMIconClock];
+    [button configure:@"Usage" label:@"Used Up" selected:NO palette:LMPaletteCurrent()];
+    NSBitmapImageRep *plain = drawnBar(button);
+    [button setStatus:LMBarStatusCritical];
+    assert([button status] == LMBarStatusCritical && ![button isDestructive]);
+    NSBitmapImageRep *critical = drawnBar(button);
+    [button setStatus:LMBarStatusCaution];
+    NSBitmapImageRep *caution = drawnBar(button);
+    [button setStatus:LMBarStatusNone];
+    [button setDestructive:YES];
+    NSBitmapImageRep *red = drawnBar(button);
+    NSInteger step = [plain bitsPerPixel] / 8, first = 140, last = -1, all = 0, between = 0;
+    for (NSInteger y = 0; y < 36; y++) for (NSInteger x = 0; x < 140; x++) {
+        NSInteger at = y * [plain bytesPerRow] + x * step;
+        if (memcmp([plain bitmapData] + at, [critical bitmapData] + at, 3)) { first = MIN(first, x); last = MAX(last, x); }
+        if (memcmp([caution bitmapData] + at, [critical bitmapData] + at, 3)) between++;
+        if (memcmp([plain bitmapData] + at, [red bitmapData] + at, 3)) all++;
+    }
+    assert(last >= first && last - first <= LMSizeIcon && between > 10);
+    assert(all > 140 * 36 / 2);
+    [button removeFromSuperview];
+}
+
 int main(void) {
     NSAutoreleasePool *pool = [NSAutoreleasePool new];
     [NSApplication sharedApplication];
@@ -454,6 +488,7 @@ int main(void) {
     testSplitButton(win, ltrHost, rtlHost, target);
     testMenuAccessibility(win, ltrHost, target);
     testButtonGroup(win, ltrHost, rtlHost, target);
+    testStatus(ltrHost);
 
     [ltrHost release];
     [rtlHost release];

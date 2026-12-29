@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// What is selected when the library changes by itself. No machine is made or started.
+// What is selected when the library changes by itself, and what the sheet for a new machine says of processors. No machine
+// is made or started. "bash virtual-machines/test selection" runs this alone, from the sources.
 #define main VMMain
 #import "main.m"
 #undef main
@@ -38,6 +39,21 @@ static NSDictionary *library(NSArray *machines) {
 }
 @end
 
+@implementation VMController (NewMachine)
+- (void)checkArchitectures {
+    Replace(&source,@"/tmp/Trial.qcow2");
+    Replace(&profile,[NSDictionary dictionaryWithObjectsAndKeys:@"Trial",@"name",[NSNumber numberWithInt:4096],@"memory",
+        [NSNumber numberWithInt:2],@"cpus",[self hostArch],@"arch",nil]);
+    [self edit:nil];
+    LMChoice *made = (LMChoice *)[(LMFormSheet *)[LMReview activeIn:window] controlForKey:@"arch"];
+    NSCAssert(made && [made numberOfItems]==2,@"a new machine asks which kind of computer it is made for");
+    NSCAssert([[made noteAtIndex:0] isEqual:VMArchLabel([self hostArch])],@"“This computer’s kind” says which that is, not %@",[made noteAtIndex:0]);
+    NSCAssert(![made noteAtIndex:1],@"the other kind has it in its name");
+    [LMReview cancelActiveIn:window];
+    Replace(&source,nil); Replace(&profile,nil);
+}
+@end
+
 static int check(void) {
     NSAutoreleasePool *pool = [NSAutoreleasePool new];
     [VMApplication sharedApplication];
@@ -61,8 +77,9 @@ static int check(void) {
     [owner receivedLibrary:library([NSArray arrayWithObject:a])];
     NSCAssert([[owner chosen] isEqual:@"a"],@"the first machine of an empty library is shown");
     [owner checkSidebar];
+    [owner checkArchitectures];
     [pool drain];
-    puts("Virtual Machines: selection when the library changes passed");
+    puts("Virtual Machines: selection when the library changes and the kinds of processor passed");
     return 0;
 }
 

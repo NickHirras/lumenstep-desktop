@@ -1667,6 +1667,7 @@ static NSArray *ImageTypes(void) {
     if (creating && !downloading) {
         LMChoice *archChoice = [[[LMChoice alloc] initWithFrame:NSZeroRect pullsDown:NO] autorelease];
         [archChoice setAutoenablesItems:NO];
+        [archChoice setShowsNotes:YES];     // which kind this computer is, after its item
         [archChoice addItemsWithTitles:[NSArray arrayWithObjects:@"This computer’s kind",[VMArchLabel(other) stringByAppendingString:@" (slower)"],nil]];
         [[archChoice itemAtIndex:0] setRepresentedObject:VMArchLabel(host)];
         [archChoice selectItemAtIndex:[guestArch isEqual:other] ? 1 : 0];

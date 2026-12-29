@@ -1207,6 +1207,7 @@ static void LMAnnounce(NSView *view, NSString *text) {
 - (NSView *)highlightView { return highlightView; }
 - (BOOL)choseSave { return choseSave; }
 - (BOOL)confirmed { return confirmed; }
+- (BOOL)closedWithWindow { return ownerWent; }
 - (NSString *)accessibilityRole { return NSAccessibilitySheetRole; }
 - (NSString *)accessibilityLabel { return [heading stringValue]; }
 - (NSString *)accessibilityHelp {
@@ -1327,6 +1328,7 @@ static void LMAnnounce(NSView *view, NSString *text) {
     if (dismissed || ![self superview]) return;
     [[self retain] autorelease];
     dismissed = YES;
+    ownerWent = closing;
     confirmed = accepted && confirmButton != nil;
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     NSWindow *owner = [[[self window] retain] autorelease];

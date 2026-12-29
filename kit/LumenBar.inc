@@ -225,8 +225,8 @@
 - (BOOL)isOutlined { return barOutlined; }
 - (void)setDestructive:(BOOL)flag { barDestructive = flag; [self setNeedsDisplay:YES]; }
 - (BOOL)isDestructive { return barDestructive; }
-- (void)setCautious:(BOOL)flag { barCautious = flag; [self setNeedsDisplay:YES]; }
-- (BOOL)isCautious { return barCautious; }
+- (void)setStatus:(LMBarStatus)status { barStatus = status; [self setNeedsDisplay:YES]; }
+- (LMBarStatus)status { return barStatus; }
 - (void)setTonal:(BOOL)flag { barTonal = flag; [self setNeedsDisplay:YES]; }
 - (BOOL)isTonal { return barTonal; }
 - (void)setDrawsSelectedBackground:(BOOL)flag { hideSelectedBg = !flag; [self setNeedsDisplay:YES]; }
@@ -392,7 +392,7 @@
         : LMAsymmetricRoundedRect(face, tl, tr, br, bl);
     BOOL fillSelected = activeState && !hideSelectedBg;
     // Zero for an ordinary button.
-    unsigned alarm = barDestructive ? palette.critical : barCautious ? palette.warning : 0;
+    unsigned alarm = barDestructive ? palette.critical : 0;
     if (primary) {
         if (enabled) {
             [LMRawColor(barDestructive ? palette.criticalFill : palette.accentFill) set]; [path fill];
@@ -444,6 +444,10 @@
     unsigned ink = !enabled ? palette.disabledText : primary ? palette.onAccent :
         alarm ? alarm : activeState ? palette.accentText :
         tab ? palette.mutedStrong : palette.ink;
+    unsigned sign = ink;
+    if (enabled && !primary && barStatus != LMBarStatusNone)
+        sign = LMEnsureContrast(barStatus == LMBarStatusCritical ? palette.critical : palette.warning,
+            palette.buttonBg ? palette.buttonBg : palette.controlBg, palette.dark, 4.5);
     if (tab) {
         if (dirty) {
             [LMRawColor(palette.accentText) setFill];
@@ -460,7 +464,7 @@
     if (barIcon >= 0 && ![title length]) {
         CGFloat side = LMSizeIcon * iconScale;
         NSRect iconBox = NSMakeRect(NSMidX(box)-side/2.0, NSMidY(box)-side/2.0, side, side);
-        LMDrawAnimatedIcon((LMIcon)barIcon, iconBox, LMRawColor(ink), rtl, symState, symPulse);
+        LMDrawAnimatedIcon((LMIcon)barIcon, iconBox, LMRawColor(sign), rtl, symState, symPulse);
         return;
     }
     CGFloat pt = [[self font] pointSize] > 0 ? [[self font] pointSize] : (CGFloat)LMTypeActionSize;
@@ -478,7 +482,7 @@
         CGFloat textOffset = tab ? 0.0 : round((slotW - size.width) / 2.0);
         NSRect slot = LMLogicalRect(box, NSMakeRect(startX, NSMidY(box)-LMSizeIcon/2.0, LMSizeIcon, LMSizeIcon), rtl);
         CGFloat inset = LMSizeIcon * (1.0 - iconScale) / 2.0;
-        LMDrawAnimatedIcon((LMIcon)barIcon, NSInsetRect(slot, inset, inset), LMRawColor(ink), rtl, symState, symPulse);
+        LMDrawAnimatedIcon((LMIcon)barIcon, NSInsetRect(slot, inset, inset), LMRawColor(sign), rtl, symState, symPulse);
         NSRect labelRect = LMLogicalRect(box, NSMakeRect(startX + iconReserve + textOffset, round(NSMidY(box)-size.height/2.0), size.width, size.height), rtl);
         [s drawAtPoint:labelRect.origin withAttributes:attrs];
         return;
