@@ -1582,7 +1582,7 @@ class Settings:
         if pool is None:
             return
         self.system_info_busy = True
-        say(self, 'Waiting for administrator authorization…', 'about.serial')
+        say(self, 'Reading the serial number…', 'about.serial')
         self.publish()
 
         def finish(task):

@@ -3,7 +3,9 @@
 import os
 from pathlib import Path
 import tempfile
+import subprocess
 import unittest
+from unittest.mock import MagicMock, patch
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -268,6 +270,31 @@ class SystemInfoTest(unittest.TestCase):
             )
             self.assertNotIn(' · LumenStep', info_no_distrib['heroOs'])
             self.assertTrue(info_no_distrib['heroOs'].startswith('LumenStep'))
+
+    def reveal(self, *replies):
+        """Reveal the serial number with sudo's replies made up, and polkit's way standing by."""
+        gio = MagicMock()
+        gio.Gio.bus_get_sync.return_value.call_sync.return_value.unpack.return_value = ('FROM-POLKIT',)
+        with patch.object(system_info.subprocess, 'run', side_effect=replies) as run, \
+                patch.dict(sys.modules, {'gi': MagicMock(repository=gio), 'gi.repository': gio}):
+            try:
+                serial = system_info.reveal_hardware_serial()
+            except ValueError:
+                serial = None
+        for call in run.call_args_list:
+            self.assertEqual(call.args[0][:3], ['/usr/bin/sudo', '-k', '-n'])
+        return serial, gio.Gio.bus_get_sync.called
+
+    def test_serial_asks_polkit_only_when_sudo_needs_a_password(self):
+        def said(text):
+            return subprocess.CompletedProcess([], 0, stdout=text)
+        refused = subprocess.CalledProcessError(1, 'sudo')
+        self.assertEqual(self.reveal(said(b''), said(b'{"type":"s","data":["FRAN1234"]}')), ('FRAN1234', False))
+        # Firmware without a serial number is an answer: a password would not change it.
+        self.assertEqual(self.reveal(said(b''), said(b'{"type":"s","data":["Default string"]}')), (None, False))
+        for replies in ((refused,), (said(b''), refused), (FileNotFoundError(),), (said(b''), said(b'nonsense')),
+                        (subprocess.TimeoutExpired('sudo', 15),)):
+            self.assertEqual(self.reveal(*replies), ('FROM-POLKIT', True))
 
 
 if __name__ == '__main__':

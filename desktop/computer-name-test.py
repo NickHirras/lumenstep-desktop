@@ -4,7 +4,8 @@
 Each mode is one caller. `policy` reads what Ubuntu's rule asks of whoever
 renames a computer. `asked` is a person: with nothing to ask them for a
 password, then dismissing the prompt, then giving the administrator's
-password. `root` is asked nothing, and `unanswered` is a computer whose
+password. `serial` reveals the serial number, `asked` for a password or not.
+`root` is asked nothing, and `unanswered` is a computer whose
 hostnamed is gone.
 """
 import os
@@ -20,6 +21,7 @@ if not Path('/run/.containerenv').exists() or os.environ.get('LUMEN_HOSTNAME'):
     raise SystemExit('Only in the container of desktop/computer-name-test: this renames the computer it runs on.')
 
 import computer_name
+import system_info
 
 HOSTNAME = Path('/etc/hostname')
 ACTION = 'org.freedesktop.hostname1.set-static-hostname'
@@ -116,6 +118,13 @@ elif mode == 'root':
     assert service.set('maya-laptop') == 'maya-laptop'
     named('maya-laptop')
     print('root is asked nothing: the computer is renamed at once and for the next start, and knows its new name')
+elif mode == 'serial':
+    assert os.getuid() != 0
+    dialog = Dialog('--password', 'ada-pass')
+    assert system_info.reveal_hardware_serial() == 'SAMPLE0001'
+    asked = dialog.asked()
+    assert len(asked) == (sys.argv[2] == 'asked'), asked
+    print(f'the serial number is revealed, and a password was {sys.argv[2]}')
 elif mode == 'unanswered':
     assert refused('z16') == computer_name.UNAVAILABLE
     named('maya-laptop')

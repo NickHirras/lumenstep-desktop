@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Read-only hardware, firmware, storage and brand detection for System Settings → About."""
 from datetime import date
+import json
 import os
 from pathlib import Path
 import platform
@@ -12,6 +13,7 @@ import subprocess
 SYS_ROOT = Path('/sys')
 PROC_ROOT = Path('/proc')
 ETC_ROOT = Path('/etc')
+_HOSTNAMED = ('org.freedesktop.hostname1', '/org/freedesktop/hostname1', 'org.freedesktop.hostname1')
 PCI_IDS_PATHS = (
     Path('/usr/share/misc/pci.ids'),
     Path('/usr/share/hwdata/pci.ids'),
@@ -1051,22 +1053,40 @@ def format_copy_text(info):
     return '\n'.join(lines)
 
 
+def _serial_through_sudo():
+    """The serial number, or None unless sudo's own rules let this account be root without a password.
+
+    polkit does not read those rules and would ask anyway. As in Store, listing first avoids a
+    refused command, -n never prompts and -k ignores a password typed into a terminal a moment ago.
+    Root asks the same service as everyone else, which then has nothing to authorize.
+    """
+    command = ['/usr/bin/busctl', '--system', '--json=short', '--timeout=10', 'call', *_HOSTNAMED, 'GetHardwareSerial']
+    sudo = ['/usr/bin/sudo', '-k', '-n']
+    try:
+        for arguments in (['-l', '--', *command], ['--', *command]):
+            result = subprocess.run([*sudo, *arguments], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                    stderr=subprocess.DEVNULL, timeout=15, check=True)
+        return _clean(json.loads(result.stdout)['data'][0])
+    except (OSError, subprocess.SubprocessError, ValueError, LookupError, TypeError):
+        return None
+
+
 def reveal_hardware_serial():
-    """Request the hardware serial number from systemd-hostnamed with interactive polkit auth."""
-    from gi.repository import Gio, GLib
-    bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
-    result = bus.call_sync(
-        'org.freedesktop.hostname1',
-        '/org/freedesktop/hostname1',
-        'org.freedesktop.hostname1',
-        'GetHardwareSerial',
-        None,
-        GLib.VariantType.new('(s)'),
-        Gio.DBusCallFlags.ALLOW_INTERACTIVE_AUTHORIZATION,
-        30000,
-        None,
-    )
-    serial = _clean(result.unpack()[0])
+    """Ask systemd-hostnamed for the hardware serial number, with a password only when one is needed."""
+    serial = _serial_through_sudo()
+    if serial is None:
+        from gi.repository import Gio, GLib
+        bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+        result = bus.call_sync(
+            *_HOSTNAMED,
+            'GetHardwareSerial',
+            None,
+            GLib.VariantType.new('(s)'),
+            Gio.DBusCallFlags.ALLOW_INTERACTIVE_AUTHORIZATION,
+            30000,
+            None,
+        )
+        serial = _clean(result.unpack()[0])
     if not serial:
         raise ValueError('No hardware serial number is reported by firmware.')
     return serial

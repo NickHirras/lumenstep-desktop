@@ -190,6 +190,8 @@ Nothing needs signing out or restarting. The service writes `/etc/hostname` and 
 
 A preview or nested desktop cannot rename the host: the row is shown without **Change…** and says to use the host computer. `bash desktop/computer-name-ui-test` drives the page and a whole headless session against a stand-in for the hostname service, and `bash desktop/computer-name-test` renames a disposable container through the real service, polkit and PAM.
 
+**About → Serial number → Reveal…** asks the same service (`GetHardwareSerial`), whose polkit rule wants an administrator's password. polkit does not read sudo's rules, so Settings first tries `sudo -k -n`, as [Store does](../store/README.md#when-a-password-is-asked). An account that sudo already lets act as root without a password is not asked for one. Everyone else gets the usual dialog.
+
 ## Formats
 
 Dates, the clock, the first day of the week, numbers, paper, units and money follow the place the computer is in, and the language stays English. The installer sets them from the country of the time zone, without asking: see [Formats](../docs/installer.md#formats) for the table and how it is decided. A system installed before this, or with `docs/install.sh`, keeps what it has.

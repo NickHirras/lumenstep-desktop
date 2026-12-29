@@ -7,7 +7,9 @@
 # administrator's password, that administrator, and root. polkit's own text
 # agent stands in for the password dialog, answered by store/test-agent.py.
 # The container has its own name, apart from this computer's, and goes away
-# afterwards. Needs the network for Ubuntu's packages.
+# afterwards. The same accounts then reveal a made-up serial number
+# (desktop/system_info.py), with and without a sudo rule that asks for no
+# password. Needs the network for Ubuntu's packages.
 #
 # hostnamed and polkit are started by hand: a container may not build the
 # sandbox their units ask systemd for. Giving the container's own name away
@@ -20,7 +22,7 @@ if [[ ${1:-} == inside ]]; then
     apt-get update -qq
     # libnss-myhostname is what lumenstep-shell depends on to keep a renamed computer known to itself.
     grep -q '^shell=.*libnss-myhostname' /login/dependencies
-    apt-get install -y -qq --no-install-recommends systemd dbus polkitd python3-gi gir1.2-glib-2.0 \
+    apt-get install -y -qq --no-install-recommends systemd dbus polkitd sudo python3-gi gir1.2-glib-2.0 \
         libnss-myhostname >/dev/null
     # The computer as the installer leaves it: its name, and the same name in /etc/hosts.
     echo maya-laptop >/etc/hostname
@@ -43,7 +45,8 @@ if [[ ${1:-} == inside ]]; then
         chmod 666 /run/polkit/agent-helper.socket
     fi
     runuser -u polkitd -- /usr/lib/polkit-1/polkitd --no-debug >/tmp/polkitd.log 2>&1 &
-    /usr/lib/systemd/systemd-hostnamed >/tmp/hostnamed.log 2>&1 &
+    # In a container hostnamed leaves the hardware alone unless it is told otherwise.
+    SYSTEMD_HOSTNAME_FORCE_DMI=1 /usr/lib/systemd/systemd-hostnamed >/tmp/hostnamed.log 2>&1 &
     for _ in {1..50}; do
         owners=$(busctl --system list --no-legend 2>/dev/null |
             awk '$1 ~ /^org\.freedesktop\.(hostname1|PolicyKit1)$/ && $2 != "-"' | wc -l)
@@ -56,13 +59,21 @@ if [[ ${1:-} == inside ]]; then
     as kit asked maya-laptop kit-laptop
     as ada asked kit-laptop ada-laptop
     timeout 120 python3 -IB /desktop/computer-name-test.py root ada-laptop
+    as kit serial asked
+    as ada serial asked
+    echo 'ada ALL=(ALL:ALL) NOPASSWD: ALL' >/etc/sudoers.d/ada && chmod 440 /etc/sudoers.d/ada
+    as ada serial unasked
     pkill -x systemd-hostnam
     timeout 120 python3 -IB /desktop/computer-name-test.py unanswered
-    echo 'Verified renaming a computer through the real hostnamed and polkit'
+    echo 'Verified renaming a computer and revealing its serial number through the real hostnamed and polkit'
     exit 0
 fi
 cd "$(dirname "$0")/.."
-exec podman run --rm --init --cpus=2 --cap-add SYS_ADMIN --no-hostname --no-hosts \
+serial=$(mktemp)
+trap 'rm -f "$serial"' EXIT
+echo SAMPLE0001 >"$serial"
+podman run --rm --init --cpus=2 --cap-add SYS_ADMIN --no-hostname --no-hosts \
     -v "$PWD/desktop:/desktop:ro" -v "$PWD/login/dependencies:/login/dependencies:ro" \
+    -v "$serial:/sys/class/dmi/id/product_serial:ro" \
     -v "$PWD/store/test-agent.py:/store/test-agent.py:ro" \
     "${LUMEN_TEST_IMAGE:-docker.io/library/ubuntu:26.04}" bash /desktop/computer-name-test inside

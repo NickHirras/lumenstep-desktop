@@ -6613,7 +6613,7 @@ static BOOL wholeState(id message) {
     } else if (number(info,@"canRevealSerial")) {
         NSButton *reveal=[self button:@"Reveal…" key:@"about.serial"];
         [reveal setEnabled:!number(info,@"busy")];
-        [reveal setToolTip:@"Authenticate as administrator to view the hardware serial number"];
+        [reveal setToolTip:@"Show the hardware serial number. This may need an administrator’s password."];
         LMPreferenceRow *sr=[form addRow:@"Serial number" controls:[NSArray arrayWithObject:reveal]];
         sr->hugControls=YES;
         sr->gap=LMSpace4;

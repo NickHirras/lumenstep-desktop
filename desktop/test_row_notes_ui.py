@@ -424,10 +424,12 @@ def check_about(d):
     assert said['error'] == said['words'].startswith('Could not'), said
     page.strip()
     page.shot('about-copy')
-    # The serial number needs an administrator. What became of asking is under Reveal….
-    expect(d.click('about.serial'), 'about.serial')
-    page.answer('Waiting for administrator authorization…', 'about.serial')
-    page.under('about.serial', 'Waiting for administrator authorization…')
+    # The serial number may need an administrator. What became of asking is under Reveal….
+    # The row can be below the window, so the keyboard goes to it, which brings it into view.
+    d.goto('serial number')
+    expect(d.press('space'), 'about.serial')
+    page.answer('Reading the serial number…', 'about.serial')
+    page.under('about.serial', 'Reading the serial number…')
     failed = 'Could not read the hardware serial number.'
     page.answer(failed, 'about.serial', error=True)
     page.under('about.serial', failed, error=True)
