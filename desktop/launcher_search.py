@@ -56,6 +56,7 @@ SETTINGS_DESTINATIONS: tuple[dict[str, str], ...] = (
     {'page': 'casting', 'key': 'casting', 'title': 'Casting', 'keywords': 'wireless cast screen mirror tv miracast chromecast'},
     {'page': 'actions', 'key': 'ambient.enabled', 'title': 'Actions & AI', 'keywords': 'assistant ai recall mcp local models on-device'},
     {'page': 'actions', 'key': 'launcher.webSuggestions', 'title': 'Web search suggestions in All Apps', 'keywords': 'web search suggestions autocomplete launcher super online duckduckgo'},
+    {'page': 'backups', 'key': 'backups.enabled', 'title': 'Backups & Restore', 'keywords': 'file history time machine backup drive recovery snapshots versions excluded folders'},
     {'page': 'about', 'key': 'about', 'title': 'About', 'keywords': 'this computer version system info hardware specs updates'},
 )
 
@@ -77,6 +78,12 @@ _SETTING_CONTROLS = {
     'lock': {
         'startup': 'login startup restore previous session crash recovery',
         'session.terminalWarning': 'terminal running commands restart shutdown reboot logout log out',
+    },
+    'backups': {
+        'backups.milestone': 'milestone checkpoint save copy',
+        'backups.setupDrive': 'external usb drive encrypted',
+        'backups.freeSpace': 'free up space reclaim storage',
+        'backups.openRestore': 'system rollback broken update',
     },
     'region': {
         'timeZone.change': 'zone timezone travel',

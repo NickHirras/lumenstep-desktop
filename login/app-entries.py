@@ -9,7 +9,7 @@ APPS = {
     'files': (
         'Files',
         'System;FileTools;FileManager',
-        'folders;documents;directory;archives;zip;tar;7z;compress;extract;ISO;disk image;burn;USB drive;DVD',
+        'folders;documents;directory;archives;zip;tar;7z;compress;extract;ISO;disk image;burn;USB drive;DVD;file history;time machine;earlier versions;backups;restore',
         'inode/directory;application/zip;application/x-tar;application/gzip;'
         'application/x-compressed-tar;application/x-bzip2;application/x-bzip-compressed-tar;'
         'application/x-xz;application/x-xz-compressed-tar;application/zstd;'
@@ -50,7 +50,7 @@ APPS = {
     'installer': ('Install LumenStep', 'System', 'install;setup;drive', ''),
     'virtual-machines': ('Virtual Machines', 'System;Emulator', 'VM;QEMU;KVM;ISO;disk image;virtualization',
                          'application/x-cd-image;application/x-iso9660-image;application/x-qemu-disk;application/x-raw-disk-image'),
-    'restore': ('Restore LumenStep', 'System;Settings', 'restore;snapshot;saved copy;go back;undo update;recover;rollback', ''),
+    'restore': ('Restore LumenStep', 'System;Settings', 'restore;snapshot;saved copy;go back;undo update;recover;rollback;time machine;system copies;backups', ''),
     'welcome': ('Welcome', 'System;Settings', 'get started;first sign-in;set up;picture;accounts;assistant', ''),
     'dictionary': ('Dictionary', 'Office;Dictionary', 'words;definitions', ''),
     'chess': ('Chess', 'Game;BoardGame', 'board game', ''),
@@ -175,6 +175,9 @@ exec {command} "$@"
         'X-TerminalArgTitle=-T\n'
         'X-TerminalArgDir=--working-directory=\n'
     ) if package == 'terminal' else ''
+    actions = (
+        f'\nActions=History;\n\n[Desktop Action History]\nName=Browse File History\nExec={executable} --history\n'
+    ) if package == 'files' else ''
     entry.write_text(f'''[Desktop Entry]
 Type=Application
 Name={title}
@@ -185,7 +188,8 @@ TryExec={executable}
 Exec={executable}{args}
 ''' + (f'StartupWMClass={wm_class}\n' if wm_class else '')
       + (f'MimeType={types};\n' if types else '')
-      + terminal_meta)
+      + terminal_meta
+      + actions)
 
 
 if __name__ == '__main__':

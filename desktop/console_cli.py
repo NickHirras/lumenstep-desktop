@@ -57,6 +57,8 @@ HELP = {
     'assistant': ('[list|search TEXT|read ID|open ID]', 'Find or resume an Assistant conversation'),
     'widgets': ('[list|show ID|enable|disable|peek|browse|create [PROMPT]|validate PATH|import PATH|move ID DISPLAY|scene ID SCENE|visibility ID desktop|lock_screen|both|remove ID|undo]',
                 'Inspect, create and arrange Desktop Widgets'),
+    'backups': ('[status|list [PATH]|save [LABEL]|open]',
+                'Inspect File History, Backup Drives or save a milestone'),
     'chat': ('[new|ID]', 'Chat in a shared Assistant thread'),
     'chats': ('[SEARCH]', 'Search and organize conversations'),
     'agents': ('[SEARCH]', 'Monitor background conversations'),
@@ -157,6 +159,7 @@ CHOICES = {
     'displays': ('open',),
     'jobs': ('show', 'cancel'), 'assistant': ('list', 'search', 'read', 'open'),
     'widgets': console_widgets.SUBCOMMANDS,
+    'backups': ('status', 'list', 'save', 'open'),
     'theme': ('light', 'dark', 'auto'), 'watch': WATCH, 'events': WATCH,
     'notifications': ('open',), 'help': tuple(HELP), 'logs': ('list',),
     'quiet': ('on', 'off', '30m', '1h', '2h'),
@@ -544,6 +547,11 @@ def usage(args):
                           'disable hides every widget and keeps the layout. on and off also work.',
                           'move ID DISPLAY takes a connector such as DP-1 or part of a display name.',
                           'scene ID all shows a widget in every scene again.'])
+        if cmd == 'backups':
+            lines.extend(['status shows File History, Backup Drive and drive health status.',
+                          'list [PATH] lists snapshots newest first, optionally filtered by folder or file.',
+                          'save [LABEL] saves a manual File History milestone.',
+                          'open opens System Settings → Backups & Restore.'])
         if cmd == 'capture':
             lines.append('See lumen-capture COMMAND --help for capture options.')
     else:
@@ -690,6 +698,36 @@ def execute(argv, *, interactive=False):
         return piped_text()
     if verb == 'widgets':
         return console_widgets.run(args, rpc)
+    if verb == 'backups':
+        import file_history
+        sub = args[0] if args else 'status'
+        if sub == 'open' and len(args) == 1:
+            return rpc(['settings', 'open', 'backups'])
+        if sub == 'status' and len(args) <= 1:
+            info = file_history.status()
+            lines = [file_history.format_history_summary(info),
+                     file_history.format_backup_summary(info.get('backup_drive') or {})]
+            health = file_history.format_health_summary(info.get('scrub') or {})
+            if health:
+                lines.append(health)
+            return dict(lines=lines, status=info)
+        if sub == 'list' and len(args) <= 2:
+            rel = args[1] if len(args) == 2 else None
+            snaps = file_history.list_snapshots(rel_path=rel)
+            lines = [f'{file_history.format_when(s.get("date", ""))} · {file_history.format_milestone_label(s)}'
+                     + (' · Backup Drive' if s.get('source') == 'drive' else '')
+                     for s in snaps] or ['No File History snapshots found.']
+            return dict(lines=lines, snapshots=snaps)
+        if sub == 'save':
+            label = ' '.join(args[1:]).strip() or 'Saved milestone'
+            result = file_history.create_snapshot(kind='manual', label=label)
+            snap = result.get('snapshot') or {}
+            when = file_history.format_when(snap.get('date', ''))
+            text = f'Saved milestone “{file_history.format_milestone_label(snap)}”'
+            if when:
+                text += f' ({when})'
+            return dict(lines=[text], snapshot=snap)
+        raise ValueError('Use lumen backups [status|list [PATH]|save [LABEL]|open].')
     if verb == 'files':
         if len(args) > 1:
             raise ValueError('Choose one file or folder.')

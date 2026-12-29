@@ -400,5 +400,44 @@ class CheckpointFicloneTests(unittest.TestCase):
         self.assertEqual(target.read_text(encoding='utf-8'), 'three\n')
 
 
+class ConsoleBackupsCommandTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        base = Path(self.tmp.name)
+        home = base / 'home'
+        (home / 'Documents').mkdir(parents=True)
+        (home / 'Documents' / 'note.txt').write_text('hello\n', encoding='utf-8')
+        self.env_patch = mock.patch.dict(os.environ, {
+            'HOME': str(home),
+            'USER': 'maya',
+            'LUMEN_HISTORY_HELPER': str(HISTORY_BIN),
+            'LUMEN_HISTORY_SOURCE': str(home),
+            'LUMEN_HISTORY_DIR': str(home / '.history'),
+            'LUMEN_HISTORY_CONFIG': str(base / 'config' / 'history.json'),
+            'LUMEN_BACKUP_HISTORY_DIR': str(base / 'backup'),
+        })
+        self.env_patch.start()
+        self.addCleanup(self.env_patch.stop)
+
+    def test_console_backups_status_save_list_and_open(self):
+        import console_cli
+        saved = console_cli.execute(['backups', 'save', 'Before', 'migration'])
+        self.assertEqual(saved['snapshot']['kind'], 'manual')
+        self.assertIn('Before migration', saved['lines'][0])
+
+        status = console_cli.execute(['backups', 'status'])
+        self.assertEqual(status['status']['snapshot_count'], 1)
+        self.assertTrue(any('1 snapshot' in line for line in status['lines']))
+
+        listed = console_cli.execute(['backups', 'list', 'Documents'])
+        self.assertEqual(len(listed['snapshots']), 1)
+        self.assertTrue(any('Before migration' in line for line in listed['lines']))
+
+        with mock.patch.object(console_cli, 'rpc', return_value={'lines': ['Opened']}) as fake_rpc:
+            console_cli.execute(['backups', 'open'])
+            fake_rpc.assert_called_once_with(['settings', 'open', 'backups'])
+
+
 if __name__ == '__main__':
     unittest.main()

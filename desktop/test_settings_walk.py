@@ -173,6 +173,13 @@ def pages():
                        sleepDelayChoices=['15 minutes', '30 minutes'])),
         lock=dict(page=2, startups=['Restore my session', 'None'], startup=0, idle=1, lock=1, idleChoices=['1 minute', '5 minutes'], lockChoices=['Immediately', 'After 1 minute']),
         about=dict(page=14, about=about, computerName=dict(name='sample', editable=True, reason='', busy=False, result='')),
+        backups=dict(page=22, backups=dict(
+            available=True, local_enabled=True, snapshot_count=4,
+            oldest='2026-12-01T09:00:00-06:00', latest='2026-12-29T13:00:00-06:00',
+            history_bytes=1400000000, excluded=['/home/alex/Downloads'],
+            auto_excluded=['Caches', 'Trash', 'Containers', 'Downloaded AI models', 'Virtual machines'],
+            scrub=dict(state='healthy', checked='2026-12-28T09:00:00-06:00', errors=0),
+            backup_drive=dict(configured=False, connected=False), removable_drives=[])),
         accounts=dict(page=9, accounts=1, online=dict(loaded=True, busy=False, accounts=[account])),
         users=dict(page=11, profile=dict(login='alex', name='Alex Rivera', email='alex@example.com', admin=True, photo='', removable=True,
                                          passwordSet=True), webcam=dict(devices=[], selected=None)))

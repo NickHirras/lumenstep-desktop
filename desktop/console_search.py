@@ -14,6 +14,7 @@ PAGES = {
     'accounts': ('Online Accounts', 'Mail, calendar and contacts'),
     'actions': ('Actions & AI', 'Assistant, models, providers and Desktop MCP'),
     'appearance': ('Appearance', 'Light or dark mode, accent color, theme and wallpaper (desktop background picture)'),
+    'backups': ('Backups & Restore', 'File History, Backup Drive, earlier versions, excluded folders and system recovery'),
     'bluetooth': ('Bluetooth', 'Pair headphones, keyboards and other devices'),
     'clipboard': ('Clipboard', 'Clipboard history and pinned items'),
     'continuity': ('Continuity', 'Pair a phone and send files to it'),

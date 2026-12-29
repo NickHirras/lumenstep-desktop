@@ -111,6 +111,8 @@ mcp-test :: Test the MCP server that lets an assistant use the desktop.
     Uses the desktop image as it is. bash desktop/run build builds it.
 casting-test :: Test Google Cast, AirPlay and Miracast against stand-in receivers.
     Uses the desktop image as it is. bash desktop/run build builds it.
+backups-test :: Test File History, Backup Drives, Restore labels and Backups UI.
+    Runs helper unit tests plus Restore, Files History and Settings UI checks.
 console-test :: Test the Lumen console.
     LUMEN_TEST_IMAGE=IMAGE  Test an image that has the packages installed.
 wayland-test :: Test the GNUstep Wayland backend with Gallery under Weston.

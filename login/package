@@ -304,7 +304,7 @@ EOF
 mkdir -p "$dest/usr/share/icons/hicolor/scalable/apps"
 PYTHONPATH=login python3 -B -c "from app_icons import svg; open('$dest/usr/share/icons/hicolor/scalable/apps/org.lumenstep.assistant.svg', 'w').write(svg('assistant')); open('$dest/usr/share/icons/hicolor/scalable/apps/org.lumenstep.widgets.svg', 'w').write(svg('widgets'))"
 install -Dm644 desktop/lumenstep-applications.menu "$dest/etc/xdg/menus/lumenstep-applications.menu"
-cp desktop/native_*.py desktop/{launcher,doors,desktop_services,screen_time,protected_paths,lazy,launcher_search,catalog,dock_place,dock_stacks,desktop_trash,open_claims,recent_history,tile_pairs,clipboard,actions_broker,clock_calendar,calendar_reminders,clock_format,account_formats,file_manager,notifications,mail_alerts,notification_ui,online_accounts,continuity,cast_streaming,airplay_mirroring,airplay_playback,airplay_sound,casting,casting_crypto,casting_media,casting_protocols,dictation,focused_field,opening,captions,osk,osk_engine,autorotate,adaptive_brightness,focus_session,lumen_mcp,project_studio,system_mcp,terminal_mcp,camera_mcp,preview_ocr,listen_mcp,reference_mcp,resident,held,processes,rest,vm_mcp,notes_mcp,recall,ambient,recall_concepts,assistant_approvals,assistant_checkpoints,assistant_timeline,assistant_git,assistant_links,assistant_streams,assistant_titles,assistant_usage,assistant_playbooks,assistant_mentions,assistant_drivers,assistant_broker,local_models,local_backends,local_ryzen,local_metrics,local_policy,local_runtime,local_agent,local_context,local_summarize,widgets,widget_registry,widget_producers,widget_weather,widget_network,widget_author,widget_secrets,my_place,lumen_widget,testenv}.py "$root/desktop/"
+cp desktop/native_*.py desktop/{launcher,doors,desktop_services,screen_time,protected_paths,lazy,launcher_search,catalog,dock_place,dock_stacks,desktop_trash,open_claims,recent_history,tile_pairs,clipboard,actions_broker,clock_calendar,calendar_reminders,clock_format,account_formats,file_manager,notifications,mail_alerts,notification_ui,online_accounts,continuity,backups,file_history,cast_streaming,airplay_mirroring,airplay_playback,airplay_sound,casting,casting_crypto,casting_media,casting_protocols,dictation,focused_field,opening,captions,osk,osk_engine,autorotate,adaptive_brightness,focus_session,lumen_mcp,project_studio,system_mcp,terminal_mcp,camera_mcp,preview_ocr,listen_mcp,reference_mcp,resident,held,processes,rest,vm_mcp,notes_mcp,recall,ambient,recall_concepts,assistant_approvals,assistant_checkpoints,assistant_timeline,assistant_git,assistant_links,assistant_streams,assistant_titles,assistant_usage,assistant_playbooks,assistant_mentions,assistant_drivers,assistant_broker,local_models,local_backends,local_ryzen,local_metrics,local_policy,local_runtime,local_agent,local_context,local_summarize,widgets,widget_registry,widget_producers,widget_weather,widget_network,widget_author,widget_secrets,my_place,lumen_widget,testenv}.py "$root/desktop/"
 install -m644 desktop/osk_lexicon.tsv "$root/desktop/osk_lexicon.tsv"
 install -m755 desktop/check-widget-bundle "$root/desktop/check-widget-bundle"
 cp -r desktop/widget_bundles "$root/desktop/"
@@ -471,22 +471,28 @@ mkdir -p "$root/opt"
 cp -r /opt/LumenRestore.app "$root/opt/"
 install -Dm755 restore/start "$root/work/restore/start"
 install -Dm755 restore/restore "$root/restore/restore"
-install -m755 restore/setup restore/screen "$root/restore/"
+install -m755 restore/setup restore/screen restore/history restore/81lumenstep-restore-label "$root/restore/"
 install -m644 restore/rc.xml "$root/restore/"
+mkdir -p "$dest/etc/apt/apt.conf.d"
+cat >"$dest/etc/apt/apt.conf.d/79lumenstep-restore-label" <<'APTCONF'
+DPkg::Pre-Install-Pkgs { "/usr/lib/lumenstep/restore/81lumenstep-restore-label || true"; };
+DPkg::Tools::Options::/usr/lib/lumenstep/restore/81lumenstep-restore-label::Version "3";
+APTCONF
+chmod 644 "$dest/etc/apt/apt.conf.d/79lumenstep-restore-label"
 # grub-btrfs writes the copies into the startup menu. Ours words them after it.
 install -Dm755 /opt/lumen/grub-btrfs/41_snapshots-btrfs "$dest/etc/grub.d/41_snapshots-btrfs"
 install -m755 restore/42_lumenstep-restore "$dest/etc/grub.d/"
 install -Dm644 restore/grub-btrfs.config "$dest/etc/default/grub-btrfs/config"
 install -m644 /opt/lumen/grub-btrfs/LICENSE "$doc/grub-btrfs.copyright"
 install -Dm644 restore/pam "$dest/etc/pam.d/lumenstep-restore"
-install -Dm644 -t "$dest/usr/lib/systemd/system" restore/systemd/lumenstep-restore*
+install -Dm644 -t "$dest/usr/lib/systemd/system" restore/systemd/lumenstep-{restore,history}*
 for unit in snapper-boot snapper-timeline snapper-cleanup; do
     install -Dm644 restore/systemd/no-copies-of-a-copy.conf \
         "$dest/usr/lib/systemd/system/$unit.service.d/lumenstep-restore.conf"
 done
 install -Dm644 restore/org.lumenstep.restore.policy "$dest/usr/share/polkit-1/actions/org.lumenstep.restore.policy"
 install -m644 restore/README.md "$doc/README.md"
-printf '%s\n' /etc/grub.d/41_snapshots-btrfs /etc/grub.d/42_lumenstep-restore /etc/default/grub-btrfs/config \
+printf '%s\n' /etc/apt/apt.conf.d/79lumenstep-restore-label /etc/grub.d/41_snapshots-btrfs /etc/grub.d/42_lumenstep-restore /etc/default/grub-btrfs/config \
     /etc/pam.d/lumenstep-restore >"$dest/DEBIAN/conffiles"
 install -m755 restore/{postinst,prerm,postrm} "$dest/DEBIAN/"
 finish 'Saved copies of LumenStep and the way back to one' runtime compositor

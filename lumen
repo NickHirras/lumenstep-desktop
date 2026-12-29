@@ -101,6 +101,12 @@ if [[ ${1:-} == first-start-test ]]; then
     bash first-start/app/unit-test
     exec bash first-start/app/ui-test "$@"
 fi
+if [[ ${1:-} == backups-test ]]; then
+    python3 -B -m unittest -q restore/test_restore.py desktop/test_file_history.py desktop/test_backups.py
+    LUMEN_TEST_IMAGE=localhost/lumen-dev bash restore/app/ui-test
+    bash files/history-ui-test
+    exec bash desktop/backups-ui-test
+fi
 python3 -B desktop/image_cache.py ensure localhost/lumen-dev Containerfile .
 opts=(--rm --network=none -v "$PWD:/work" -e HOME=/tmp)
 image=localhost/lumen-dev

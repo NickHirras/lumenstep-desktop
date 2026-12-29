@@ -56,4 +56,4 @@ installer.amd64=grub-efi-amd64-signed
 installer.arm64=grub-efi-arm64-signed
 first-start=greetd, adduser, passwd, python3, libgnustep-base1.31, tzdata, systemd
 protection=libpam-modules, libpam-modules-bin, libpam-runtime, unattended-upgrades
-restore=snapper, btrfs-assistant, btrfs-progs, grub2-common, grub-common, pkexec, polkitd, python3, swaybg, util-linux, sed
+restore=snapper, btrfs-assistant, btrfs-progs, cryptsetup-bin, grub2-common, grub-common, pkexec, polkitd, python3, swaybg, util-linux, sed
