@@ -2313,7 +2313,7 @@ def _codex_call(item: dict) -> tuple[str, Call] | None:
         return 'Command', Call(tool='command', args={'command': item.get('command')},
                                output=item.get('aggregatedOutput') if isinstance(item.get('aggregatedOutput'), str) else None,
                                exit=code if type(code) is int else None)
-    if kind == 'fileChange':
+    if kind == 'fileChange':   # `changes` is not looked through again, since the text of a new file is no patch
         return kind, Call(tool='edit', changes=[_codex_change(c) for c in item.get('changes') or () if isinstance(c, dict)])
     if kind == 'mcpToolCall':
         tool, server = str(item.get('tool') or kind), str(item.get('server') or '')
@@ -2450,7 +2450,7 @@ def run_codex_turn(
             action = _codex_call(item)
             if action is not None:
                 label, call = action
-                call.raw = {key: value for key, value in item.items() if key not in _CODEX_RESULT}
+                call.raw = {key: value for key, value in item.items() if key not in (*_CODEX_RESULT, 'changes')}
                 call.result = [item.get(key) for key in _CODEX_RESULT]
                 if ended and (pieces := printed.pop(own(item.get('id')), None)) and not call.output:
                     call.output = str(pieces)

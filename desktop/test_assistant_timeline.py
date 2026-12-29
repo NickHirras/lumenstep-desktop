@@ -1467,6 +1467,94 @@ class Refused(Case):
                 broker.shutdown()
                 self.threads_path.unlink()
 
+    # What an edit names is the file it changes, and not what it writes there.
+
+    MENTIONS = (('.gitignore', 'build/\n', 'build/\n.env\n~/.ssh/id_rsa\n'), ('.gitignore', 'build/\n', '.env'),
+                ('README.md', 'See .env\n', 'Copy ~/.ssh/id_rsa and .env\n.env: your keys\n--- a/.env\n+++ b/.env\n'),
+                ('tides/keys.py', "KEY = '.env'\n", "KEYS = ['.env', '~/.ssh/id_rsa']\n"))
+
+    def edits(self, path, old, new):
+        """The same edit as each agent sends it, and as a new file."""
+        from assistant_checkpoints import unified_diff
+        whole, hunks = str(self.project / path), unified_diff(path, old, new)['diff'].split('\n', 2)[2]
+        lines = hunks.splitlines()
+        block = lambda role, **b: {'type': role, 'message': {'id': 'm', 'role': role, 'content': [b]}, 'session_id': 's'}
+        call = lambda **fields: {'sessionUpdate': 'tool_call', 'toolCallId': '1', 'kind': 'edit', 'status': 'in_progress', **fields}
+        news = lambda **fields: {'sessionUpdate': 'tool_call_update', 'toolCallId': '1', 'status': 'completed', **fields}
+        change = lambda kind, diff: [{'path': whole, 'kind': {'type': kind}, 'diff': diff}]
+        done = {'type': 'result', 'is_error': False, 'result': 'Done.', 'session_id': 's'}
+
+        def claude(name, args, **said):
+            return self.agent(drivers.run_claude_turn, [
+                block('assistant', type='tool_use', id='1', name=name, input={'file_path': whole, **args}),
+                {**block('user', type='tool_result', tool_use_id='1', content='The file has been updated.'), 'tool_use_result': {
+                    'filePath': whole, 'originalFile': old, 'structuredPatch': [
+                        {'oldStart': 1, 'oldLines': 1, 'newStart': 1, 'newLines': 2, 'lines': lines[1:]}], **said}}, done])
+
+        def codex(kind, diff):
+            return self.codex(*(('item/' + when, {'item': {'id': '1', 'type': 'fileChange', 'status': state, 'changes': change(kind, diff)}})
+                                for when, state in (('started', 'inProgress'), ('completed', 'completed'))))
+
+        return {
+            'claude edit': lambda: claude('Edit', {'old_string': old, 'new_string': new}, oldString=old, newString=new),
+            'claude edits': lambda: claude('MultiEdit', {'edits': [{'old_string': old, 'new_string': new}]}),
+            'claude write': lambda: claude('Write', {'content': new}, content=new),
+            'codex update': lambda: codex('update', hunks),
+            'codex add': lambda: codex('add', new),
+            'acp diff': lambda: self.acp(
+                call(title=f'Add .env and ~/.ssh/id_rsa to {path}', locations=[{'path': whole}]),
+                news(content=[{'type': 'diff', 'path': whole, 'oldText': old, 'newText': new}])),
+            'acp input': lambda: self.acp(
+                call(title='Edit', rawInput={'filePath': whole, 'oldString': old, 'newString': new}),
+                news(rawOutput={'path': whole, 'oldText': old, 'newText': new}, content=[
+                    {'type': 'diff', 'path': whole, 'oldText': old, 'newText': new}])),
+            'acp write': lambda: self.acp(
+                call(title=f'Write {path}', rawInput={'path': whole, 'content': new}), news(rawOutput={'output': 'Written.'})),
+            'a desktop tool': lambda: self.act(('1', 'files_write_text', 'done', Call(
+                name='mcp__lumenstep__files_write_text', args={'path': whole, 'content': new}, output='{"bytes": 20}'))),
+        }
+
+    def test_an_edit_that_only_mentions_a_protected_file(self):
+        for path, old, new in self.MENTIONS:
+            for name, run in self.edits(path, old, new).items():
+                with self.subTest(name, path=path):
+                    broker, thread, message = run()
+                    step, = self.tools(message)
+                    self.assertEqual((step['title'].removeprefix('Files · write text · '), step['detail']), (path, True))
+                    shown = self.detail(broker, thread, message, step)
+                    self.assertIn(new.split('\n')[0], shown.get('diff', '') + shown['input'])
+                    self.assertEqual(shown['path'], str(self.project / path))
+                    broker.shutdown()
+                    self.threads_path.unlink()
+
+    def test_an_edit_of_a_protected_file(self):
+        """With a harmless text, and one that names another protected file."""
+        for path in ('.env', 'keys/.env.local'):
+            for old, new in (('a\n', 'b\n'), ('a\n', 'See ~/.ssh/id_rsa\n')):
+                for name, run in self.edits(path, old, new).items():
+                    with self.subTest(name, path=path, new=new):
+                        broker, _, message = run()
+                        step, = self.tools(message)
+                        self.assertEqual((step['title'].split(' · ')[1], step['detail']), (Path(path).name, False))
+                        self.assertEqual(self.files(), [])
+                        broker.shutdown()
+                        self.threads_path.unlink()
+        for name, call in {
+            'a move': Call(name='move_file', args={'source': 'a', 'destination': '.env'}),
+            'a deletion': Call(name='delete_file', args={'target': '.env'}),
+            'a list': Call(name='mcp__lumenstep__files_trash', args={'paths': ['a', '.env']}),
+            'a title': Call(tool='edit', title='Write to `.env`'),
+            'files by name': Call(name='write_file', args={'files': {'a.py': 'x', '.env': 'x'}}),
+            'the second file of a patch': Call(name='apply_patch', args={
+                'input': '*** Begin Patch\n*** Update File: .gitignore\n@@\n+.env\n*** Update File: .env\n@@\n+a\n*** End Patch'}),
+            'another server': Call(name='mcp__disk__write_file', args={'path': '.env', 'content': 'a'})}.items():
+            with self.subTest(name):
+                _, _, message = self.act(('1', 'Edit', 'done', call))
+                self.assertEqual((self.tools(message)[0]['title'].split(' · ')[1], self.files()), ('.env', []))
+        # A command is still looked through whole.
+        _, _, message = self.act(('1', 'Bash', 'done', Call(name='Bash', args={'command': 'echo .env >> .gitignore'}, output='ok')))
+        self.assertEqual(self.tools(message)[0]['title'], 'Command · .env')
+
     # What came back, for an action that was not asked for a protected file.
 
     def test_a_result_that_prints_a_protected_file(self):

@@ -366,8 +366,9 @@ class _Places:
         return whole
 
 
-_PATCH_HEADS = re.compile(r'^(?:\*\*\* (?:Add|Update|Delete) File: |\*\*\* Move to: |--- |\+\+\+ |Index: '
-                          r'|(?:rename|copy) (?:from|to) )([^\t\r\n]+)', re.M)
+_PATCH_HEADS = re.compile(r'^(?:\*\*\* (?:Add|Update|Delete) File: |\*\*\* Move to: |Index: |(?:rename|copy) (?:from|to) )'
+                          r'([^\t\r\n]+)', re.M)
+_OLD_AND_NEW = re.compile(r'^--- ([^\t\r\n]+)[^\n]*\n\+\+\+ ([^\t\r\n]+)', re.M)   # a pair, or it is a line that goes
 _GIT_HEADS = re.compile(r'^diff --git "?(?:a/)?(.+?)"? "?b/(.+?)"?\r?$', re.M)
 
 
@@ -379,7 +380,7 @@ def _first_line(text: str) -> str:
 def _patch_paths(text: str) -> list[str]:
     """The files that the headers of a patch name, in any of the formats agents write."""
     found = [name.strip().strip('"') for name in _PATCH_HEADS.findall(text)]
-    found += [name for pair in _GIT_HEADS.findall(text) for name in pair]
+    found += [name.strip().strip('"') for pair in (*_OLD_AND_NEW.findall(text), *_GIT_HEADS.findall(text)) for name in pair]
     return [name[2:] if name.startswith(('a/', 'b/')) else name for name in dict.fromkeys(found) if name != '/dev/null']
 
 
@@ -515,11 +516,17 @@ def _plan_text(args: dict) -> str:
                      for t in _todos(args))
 
 
+def _kind(call: Call) -> str:
+    if app_tool(call.name) or app_tool(call.title):
+        return 'app'
+    return call.tool if call.tool in KINDS else kind_of(call.name)
+
+
 def understand(call: Call, places: _Places) -> _Facts:
     """Read a call: its kind, the one line that names it, and what a person sees on asking for more."""
     name = call.name or ''
     app = app_tool(name) or app_tool(call.title)
-    tool = 'app' if app else call.tool if call.tool in KINDS else kind_of(name)
+    tool = _kind(call)
     args = call.args if isinstance(call.args, dict) else {} if call.args is None else {'input': call.args}
     said = call.title.strip().strip('`').strip()
     shown: set[str] = set()     # the arguments that the title already tells
@@ -689,8 +696,71 @@ def protected_name(asked, places: _Places, shielded) -> str | None:
     return None
 
 
+_TEXT_KEYS = frozenset((*_OLD_KEYS, *_NEW_KEYS, *_WHOLE_KEYS, *_PATCH_KEYS, 'old', 'new', 'text', 'body', 'code', 'lines',
+                       'line', 'find', 'search', 'replace', 'replacement', 'insert', 'insert_text', 'old_contents',
+                       'new_contents', 'file_content', 'code_edit', 'originalFile', 'oldString', 'newString',
+                       'structuredPatch', 'gitDiff', 'unified_diff', 'note', 'notes', 'title', 'description', 'instruction',
+                       'instructions', 'reason', 'explanation'))
+_WRITES = re.compile(r'(?:^|_)(?:write|edit|edits|create|new|save|draft|update|patch|trash|move|rename)(?:_|$)')
+_TITLE_FILE = re.compile(r'`?(?:\w+(?: to| file)?:? +)?`?([^\s`]+)`?')   # `.env`, and `Write to .env`
+
+
+def is_edit(call: Call, tool: str = '') -> bool:
+    """Whether an action writes, moves or deletes, whichever tool does it. `tool` is its kind as far as it is known."""
+    if app := app_tool(call.name) or app_tool(call.title):
+        return bool(_WRITES.search(app))
+    if call.name.startswith('mcp__'):
+        return kind_of(call.name.rsplit('__', 1)[-1]) == 'edit'
+    return (_kind(call) if call.tool in KINDS or call.name else tool) == 'edit'
+
+
+def _targets(call: Call):
+    """The files that an edit is to change. The text it writes or replaces is content, whatever that mentions."""
+    yield from call.files
+    for change in call.changes:
+        yield from (change.path, change.moved, *_patch_paths(change.patch))
+    left = [('', call.args), ('', call.raw)]
+    while left:
+        key, value = left.pop()
+        if isinstance(value, str):
+            if value.lstrip()[:1] in ('{', '['):
+                try:
+                    left.append((key, json.loads(value)))
+                    continue
+                except (ValueError, RecursionError):
+                    pass
+            if key in _PATCH_KEYS or not key:
+                yield from _patch_paths(value)
+            if '\n' not in value and (key in _PATH_KEYS or key not in _TEXT_KEYS and not re.search(r'\s', value)):
+                yield value
+        elif isinstance(value, dict):
+            for name, item in value.items():
+                name = str(name)
+                named = bool(re.search('[/.]', name))   # a file, and what goes in it
+                if named:
+                    yield name
+                if name not in _TEXT_KEYS or name in _PATCH_KEYS:
+                    if not (named and isinstance(item, str)):
+                        left.append((name, item))
+        elif isinstance(value, (list, tuple)):
+            left += [(key, item) for item in value]
+
+
+def protected_target(call: Call, places: _Places, shielded, *, known: bool = False) -> str | None:
+    """The name of the protected file that an edit is to change, or None. `known` says that its file is known."""
+    for target in filter(None, map(str, _targets(call))):
+        known = True
+        target = whole(target).replace('${HOME}', '~').replace('$HOME', '~')
+        for path in {target, unquote(target)}:
+            if _is_protected(path, places, shielded):
+                return one_line(os.path.basename(places.whole(path)), 80)
+    # Without a path, a title such as “Write .env” is all there is to tell.
+    title = None if known else _TITLE_FILE.fullmatch(call.title.strip())
+    return protected_name(title[1], places, shielded) if title else None
+
+
 def _asked(call: Call) -> list:
-    """What a call says about what the action is to do, and to which files."""
+    """What a call says about what an action that is no edit is to do, and to which files."""
     return [call.name, call.title, call.note, call.args, call.files, call.raw, *(
         [change.path, change.moved, *_patch_paths(change.patch)] for change in call.changes)]
 
@@ -723,10 +793,11 @@ def _printed_files(text: str, places: _Places, searches: bool):
     yield from _patch_paths(plain)
 
 
-def prints_protected(result, places: _Places, shielded, *, searches: bool = False) -> bool:
+def prints_protected(result, places: _Places, shielded, *, searches: bool = False, edits: bool = False) -> bool:
     """Whether what came back says that it prints a protected file: a search hit, the header of a patch or a banner.
 
     `searches` says that the action is a search, which writes `file:text` whatever the text begins with.
+    `edits` says that it is an edit, whose result may hold the texts of its file once more.
     """
     seen: set[str] = set()
 
@@ -745,6 +816,9 @@ def prints_protected(result, places: _Places, shielded, *, searches: bool = Fals
     while left:
         item = left.pop()
         if isinstance(item, dict):
+            if edits:
+                left += [value for key, value in item.items() if key not in _TEXT_KEYS]
+                continue
             if any(isinstance(item.get(key), (str, list, dict)) and item[key] for key in _CONTENT_KEYS) and any(protected(item.get(key)) for key in _FILE_KEYS):
                 return True
             left += item.values()
@@ -787,6 +861,7 @@ class _Action:
     marked: bool = False    # it named a protected file, and stays marked
     shut: bool = False      # it printed one, and never has a detail again
     searches: bool = False
+    edits: bool = False     # it writes, whatever its kind
     held: int = 0           # characters of `call`
     fixed: bool = False     # `call` is gone, and later news are only about its result
 
@@ -934,9 +1009,16 @@ class Recorder:
         change = dict(action=None, label=label, state=state, dropped=set(), detail=None, todos=todos)
         if action is None and self._count >= MAX_STEPS:
             return change
-        name = None if action and action.marked else protected_name(_asked(call), self.places, self.details.shielded)
+        if action is None and not (call.name or call.tool):
+            call = replace(call, name=label)
+        edits = is_edit(call, action.facts.tool if action else '') or bool(action and action.edits)
+        name = None
+        if edits and not (action and action.marked):
+            name = protected_target(call, self.places, self.details.shielded, known=bool(action and action.facts.path))
+        elif not (action and action.marked):
+            name = protected_name(_asked(call), self.places, self.details.shielded)
         if action is None:
-            action = _Action('', call if call.name or call.tool else replace(call, name=label), _Facts())
+            action = _Action('', call, _Facts(), edits=edits)
             facts = self._learn(action, call, first=True)
             action.step_id = self._step_id(agent_id)   # not before the call was understood, or the id would be lost
             self._actions[agent_id or action.step_id] = action
@@ -952,7 +1034,7 @@ class Recorder:
         if name is not None and not action.marked:
             self._mark(action, name)
         if not action.marked and not action.shut and prints_protected(
-                [call.output, call.result], self.places, self.details.shielded, searches=action.searches):
+                [call.output, call.result], self.places, self.details.shielded, searches=action.searches, edits=edits):
             action.shut, action.kept = True, False
             self.details.remove(self.thread_id, self.message_id, action.step_id)
         if action.marked or action.shut:
