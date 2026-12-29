@@ -4,7 +4,7 @@ Part of the [LumenStep HIG](README.md). Use the same rules for an ordinary file 
 
 [Jobs](#jobs-and-partial-completion) · [Review](#review-a-changing-target) · [File commands](#open-save-and-export) · [Conflicts](#collisions-and-moves) · [Archives](#archives) · [Disk images](#disk-images) · [Format a drive](#format-a-drive) · [Print](#print) · [Accounts](#accounts-and-permissions) · [Delivery](#outbox-and-delivery) · [Project inputs](#project-inputs) · [Setup flows](#setup-flows) · [Take a photo](#take-a-photo) · [Time zone](#time-zone) · [Computer name](#computer-name) · [Password](#password) · [Device continuity](#continue-on-another-device)
 
-Follow [Protect the work](safety.md) for Undo, Trash, version history and offline changes. A notification can offer a shortcut to recovery. The owning app keeps the recovery command available.
+Follow [Protect the work](safety.md) for Undo, Trash, version history and offline changes, and [File History, Backup Drives and System Restore](backups.md) for local snapshots and encrypted backup drives. A notification can offer a shortcut to recovery. The owning app keeps the recovery command available.
 
 ## Jobs and partial completion
 
@@ -208,6 +208,8 @@ For an unrelated existing destination, keep the current sheet and replace its bo
 * **Ready means open.** A formatted drive appears under its new name like one just plugged in, and the status says it is ready to use. If formatting stops after erasing began, say that the drive has to be formatted again. Offer neither Undo nor Retry.
 
 **Acceptance.** Open a drive's menu and choose **Format…**: the sheet opens on that drive, its own name and **Windows, Mac and Linux**. Choose **Cameras, TVs and older devices** with a name of twelve letters: the limit is said under the name and Continue does not pass. Shorten it and press Enter through the review: nothing is erased. Format with Tab and Space on **Erase and Format**: the drive returns under its name and the status says it is ready. Keep a file on the drive open, swap the drive while the review is open and dismiss the password prompt: each changes nothing. Attach a drive over 2 TB: the older devices are not offered for it. Run `bash files/disk-ui-test` in both appearances and `bash files/disk-vm-test`.
+
+**Format a drive** uses this same safety flow when erasing a removable drive to set up a [Backup Drive](backups.md#backups-and-restore-settings), offering only removable drives and keeping Cancel focused on the destructive review.
 
 **Rejected** — A list of FAT32, exFAT, NTFS and ext4 asks a question most people can't answer and punishes a wrong guess months later, when a file won't copy or a TV shows nothing. A “Mac only” use would need a file system Linux can't safely make, and the first use already works on a Mac. Formatting one partition of several leaves a casual user with a drive whose other parts they can't see.
 

@@ -11,6 +11,7 @@ Imagine correcting a phone number on a train. The tunnel cuts the connection. Th
 | I just moved twelve files | **Edit → Undo Move 12 Files** reverses the successful moves together |
 | I deleted something yesterday | Open **Trash** in the source app, select the item and choose **Restore** |
 | I saved over the right paragraph | Open **File → Version History**, preview yesterday's text and copy just that paragraph |
+| I deleted a file days ago or need an older folder | Open that folder in **Files**, press **Ctrl+Y** for [File History](backups.md#file-history-in-files), and click **Restore** |
 | I closed a window or quit before saving | [Draft recovery](README.md#app-responsibilities) flushes open tabs, scratch notes and active form edits silently on window close, quit and logout, restoring them on reopen |
 | The app crashed before I saved | [Draft recovery](README.md#app-responsibilities) restores the last durable edit, including untitled work |
 | I lost the connection while sending | [Outbox](workflows.md#outbox-and-delivery) shows what is known and offers **Check Sent** when delivery is uncertain |
@@ -48,7 +49,7 @@ Give editable documents, projects and app-owned records a history that survives 
 4. Scope history to the [private profile](README.md#app-responsibilities), account and object. Respect access revocation, private mode, provider retention and storage restrictions. Show the available range and whether history is local or provider-owned. Offer **Clear History…** for local versions with the permanent loss review. Purging an object also purges its app-managed history. Keep secrets out. History on one device cannot recover a lost drive.
 5. If a required version cannot be stored, keep the original and the working copy. Offer **Retry** and **Save a Copy…**. If the source forbids retaining history, disclose that limit before a destructive replacement. Never silently shorten the promised recovery window under storage pressure.
 
-Use [LumenKit local versions and comparison](../../kit/README.md#linked-views-and-local-versions) for native text documents. A restore holds automatic publication until explicit Save, including after relaunch. If another view changes the object during preview, tell the user what changed and require a new Restore action. A failed history binding after successful file replacement must report that the file was saved and offer to retry the binding.
+Use [LumenKit local versions and comparison](../../kit/README.md#linked-views-and-local-versions) for native text documents. On installed LumenStep systems, `LMVersions` combines app-captured milestones with deduplicated local [File History](backups.md#document-version-history) snapshots so edits made outside the app appear in the same timeline, and [Backup Drives](backups.md#backups-and-restore-settings) carry encrypted copies off this computer. A restore holds automatic publication until explicit Save, including after relaunch. If another view changes the object during preview, tell the user what changed and require a new Restore action. A failed history binding after successful file replacement must report that the file was saved and offer to retry the binding.
 
 ## Working through an outage
 

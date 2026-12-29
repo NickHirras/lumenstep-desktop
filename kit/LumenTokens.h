@@ -53,6 +53,7 @@ enum {
     LMSizeFab = 48,
     LMSizeFabInset = 20,
     LMSizeFloatingBar = 44,
+    LMSizeHistoryBar = 44,
     LMSizeLoading = 20,
     LMSizeLoadingContainer = 36,
     LMSizeProgressTrack = 4,
