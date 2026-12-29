@@ -163,6 +163,30 @@ static NSString *plainError(int code) {
     return @"The system didn’t allow it. Refresh, then try again.";
 }
 
+static BOOL parseDRMEngineSeconds(const char *s, double *outSecs) {
+    while (*s && isspace((unsigned char)*s)) s++;
+    if (!*s) return NO;
+    char *end = NULL;
+    errno = 0;
+    double val = strtod(s, &end);
+    if (errno || end == s || !isfinite(val) || val < 0.0) return NO;
+    while (*end && isspace((unsigned char)*end)) end++;
+    double scale = 1e-9; // Linux DRM fdinfo engine counters default to ns
+    if (strncasecmp(end, "ns", 2) == 0) scale = 1e-9;
+    else if (strncasecmp(end, "us", 2) == 0) scale = 1e-6;
+    else if (strncasecmp(end, "ms", 2) == 0) scale = 1e-3;
+    else if (*end == 's' || *end == 'S') scale = 1.0;
+    if (outSecs) *outSecs = val * scale;
+    return YES;
+}
+
+static NSString *trimmedFieldValue(const char *s) {
+    NSString *str = [NSString stringWithUTF8String:s];
+    if (!str) return nil;
+    NSString *t = [str stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    return [t length] ? t : nil;
+}
+
 @implementation LAProcessEntry
 - (BOOL)holdsSession {
     if (groupMemberCount > 0 || pid <= 1 || pid == getpid()) return NO;
@@ -236,6 +260,16 @@ static NSString *plainError(int code) {
         hasIORate:(BOOL)aHasIO
 ioReadBytesPerSec:(double)aIoRead
 ioWriteBytesPerSec:(double)aIoWrite
+         hasPower:(BOOL)aHasPower
+       powerScore:(double)aPowerScore
+       powerWatts:(double)aPowerWatts
+         powerCPU:(double)aPowerCPU
+         powerGPU:(double)aPowerGPU
+      powerWakeup:(double)aPowerWakeup
+          powerIO:(double)aPowerIO
+    wakeupsPerSec:(double)aWakeups
+   hasGPUActivity:(BOOL)aHasGPU
+       gpuPercent:(double)aGpuPct
         treeDepth:(NSUInteger)aDepth
     treeLastChild:(BOOL)aLastChild
  groupMemberCount:(NSUInteger)aGroupCount
@@ -263,6 +297,16 @@ ioWriteBytesPerSec:(double)aIoWrite
     hasIORate = aHasIO;
     ioReadBytesPerSec = aIoRead;
     ioWriteBytesPerSec = aIoWrite;
+    hasPower = aHasPower;
+    powerScore = aPowerScore;
+    powerWatts = aPowerWatts;
+    powerCPU = aPowerCPU;
+    powerGPU = aPowerGPU;
+    powerWakeup = aPowerWakeup;
+    powerIO = aPowerIO;
+    wakeupsPerSec = aWakeups;
+    hasGPUActivity = aHasGPU;
+    gpuPercent = aGpuPct;
     treeDepth = aDepth;
     treeLastChild = aLastChild;
     groupMemberCount = aGroupCount;
@@ -277,6 +321,7 @@ ioWriteBytesPerSec:(double)aIoWrite
     [appGroup release];
     [cgroupUnit release];
     [groupMemberPIDs release];
+    [drmFDs release];
     [super dealloc];
 }
 
@@ -302,6 +347,156 @@ ioWriteBytesPerSec:(double)aIoWrite
 - (double)ioReadBytesPerSec { return ioReadBytesPerSec; }
 - (double)ioWriteBytesPerSec { return ioWriteBytesPerSec; }
 - (double)ioTotalBytesPerSec { return hasIORate ? (ioReadBytesPerSec + ioWriteBytesPerSec) : 0.0; }
+- (BOOL)hasPower { return hasPower; }
+- (double)powerScore { return powerScore; }
+- (double)powerWatts { return powerWatts; }
+- (double)powerCPU { return powerCPU; }
+- (double)powerGPU { return powerGPU; }
+- (double)powerWakeup { return powerWakeup; }
+- (double)powerIO { return powerIO; }
+- (double)wakeupsPerSec { return wakeupsPerSec; }
+- (BOOL)hasGPUActivity { return hasGPUActivity; }
+- (double)gpuPercent { return gpuPercent; }
+
++ (NSString *)formatPowerScore:(double)score watts:(double)watts available:(BOOL)available {
+    if (!available || !isfinite(score) || score < 0.05) return @"—";
+    if (isfinite(watts) && watts >= 0.0) {
+        if (watts < 0.05) return @"<0.1 W";
+        return [NSString stringWithFormat:@"~%.1f W", watts];
+    }
+    if (score >= 100.0) return [NSString stringWithFormat:@"%.0f", score];
+    return [NSString stringWithFormat:@"%.1f", score];
+}
+
+- (NSString *)formattedPower {
+    return [LAProcessEntry formatPowerScore:powerScore watts:powerWatts available:hasPower];
+}
+
+- (NSString *)formattedPowerDetail {
+    if (!hasPower || !isfinite(powerScore)) return @"—";
+    if (powerScore < 0.05) return @"Idle";
+    NSString *impact = powerScore >= 100.0
+        ? [NSString stringWithFormat:@"Impact %.0f", powerScore]
+        : [NSString stringWithFormat:@"Impact %.1f", powerScore];
+    if (isfinite(powerWatts) && powerWatts >= 0.0) {
+        NSString *wStr = powerWatts < 0.05 ? @"<0.1 W" : [NSString stringWithFormat:@"~%.1f W", powerWatts];
+        return [NSString stringWithFormat:@"%@ · %@", wStr, impact];
+    }
+    return impact;
+}
+
+- (NSString *)formattedPowerBreakdown {
+    if (!hasPower || !isfinite(powerScore) || powerScore < 0.05) return nil;
+    double sum = MAX(0.0, powerCPU) + MAX(0.0, powerGPU) + MAX(0.0, powerWakeup) + MAX(0.0, powerIO);
+    if (sum <= 0.0) return nil;
+    const char *labels[] = {"CPU", "GPU", "Wakeups", "I/O"};
+    double vals[] = {MAX(0.0, powerCPU), MAX(0.0, powerGPU), MAX(0.0, powerWakeup), MAX(0.0, powerIO)};
+    NSMutableArray *parts = [NSMutableArray arrayWithCapacity:4];
+    for (int i = 0; i < 4; i++) {
+        double pct = (vals[i] / sum) * 100.0;
+        if (pct >= 1.0) {
+            [parts addObject:[NSString stringWithFormat:@"%s %.0f%%", labels[i], pct]];
+        }
+    }
+    return [parts count] ? [parts componentsJoinedByString:@" · "] : nil;
+}
+
++ (double)powerScoreForCPUPercent:(double)cpuPct
+                            cores:(NSUInteger)cores
+                       gpuPercent:(double)gpuPct
+                    wakeupsPerSec:(double)wakeups
+                    ioBytesPerSec:(double)ioBps
+                           outCPU:(double *)outCPU
+                           outGPU:(double *)outGPU
+                        outWakeup:(double *)outWakeup
+                            outIO:(double *)outIO {
+    double c = MAX(0.0, isfinite(cpuPct) ? cpuPct : 0.0) * (double)MAX((NSUInteger)1, cores);
+    double g = MAX(0.0, isfinite(gpuPct) ? gpuPct : 0.0) * 1.2;
+    double w = MAX(0.0, isfinite(wakeups) ? wakeups : 0.0) * 0.01;
+    double io = (MAX(0.0, isfinite(ioBps) ? ioBps : 0.0) / (1024.0 * 1024.0)) * 0.5;
+    if (outCPU) *outCPU = c;
+    if (outGPU) *outGPU = g;
+    if (outWakeup) *outWakeup = w;
+    if (outIO) *outIO = io;
+    return c + g + w + io;
+}
+
++ (double)parseDRMEngineSecondsFromFDInfo:(const char *)text
+                                   driver:(NSString **)outDriver
+                                 clientID:(NSString **)outClientID
+                                   hasDRM:(BOOL *)outHasDRM {
+    if (outDriver) *outDriver = nil;
+    if (outClientID) *outClientID = nil;
+    if (outHasDRM) *outHasDRM = NO;
+    if (!text || !*text) return 0.0;
+
+    NSString *drv = nil;
+    NSString *cid = nil;
+    BOOL hasDRM = NO;
+    double engineSecs = 0.0;
+
+    const char *p = text;
+    while (*p) {
+        const char *nl = strchr(p, '\n');
+        size_t len = nl ? (size_t)(nl - p) : strlen(p);
+        char line[256];
+        size_t copyLen = MIN(len, sizeof(line) - 1);
+        memcpy(line, p, copyLen);
+        line[copyLen] = '\0';
+
+        if (strncmp(line, "drm-driver:", 11) == 0) {
+            NSString *val = trimmedFieldValue(line + 11);
+            if (val) { drv = val; hasDRM = YES; }
+        } else if (strncmp(line, "drm-client-id:", 14) == 0) {
+            NSString *val = trimmedFieldValue(line + 14);
+            if (val) cid = val;
+        } else if (strncmp(line, "drm-engine-", 11) == 0 &&
+                   strncmp(line + 11, "capacity-", 9) != 0) {
+            const char *colon = strchr(line + 11, ':');
+            if (colon) {
+                double sec = 0.0;
+                if (parseDRMEngineSeconds(colon + 1, &sec)) {
+                    engineSecs += sec;
+                    hasDRM = YES;
+                }
+            }
+        }
+        if (!nl) break;
+        p = nl + 1;
+    }
+    if (outDriver) *outDriver = drv;
+    if (outClientID) *outClientID = cid;
+    if (outHasDRM) *outHasDRM = hasDRM;
+    return engineSecs;
+}
+
++ (void)attributePowerWatts:(double)batteryDrainWatts
+                discharging:(BOOL)discharging
+                toProcesses:(NSArray *)entries {
+    // Platform/display/idle baseline prevents a single nearly-idle process from
+    // claiming the entire laptop's battery draw.
+    static const double kPowerBaselineScore = 25.0;
+    BOOL canAttribute = discharging && isfinite(batteryDrainWatts) && batteryDrainWatts > 0.05;
+    double totalScore = 0.0;
+    if (canAttribute) {
+        for (LAProcessEntry *e in entries) {
+            if (e->hasPower && isfinite(e->powerScore) && e->powerScore > 0.0) {
+                totalScore += e->powerScore;
+            }
+        }
+    }
+    double denom = totalScore + kPowerBaselineScore;
+    for (LAProcessEntry *e in entries) {
+        if (canAttribute && e->hasPower) {
+            e->powerWatts = (e->powerScore > 0.0)
+                ? (batteryDrainWatts * (e->powerScore / denom))
+                : 0.0;
+        } else {
+            e->powerWatts = NAN;
+        }
+    }
+}
+
 - (NSUInteger)treeDepth { return treeDepth; }
 - (BOOL)treeLastChild { return treeLastChild; }
 - (BOOL)isGroup { return groupMemberCount > 0; }
@@ -331,6 +526,16 @@ ioWriteBytesPerSec:(double)aIoWrite
           hasIORate:hasIORate
   ioReadBytesPerSec:ioReadBytesPerSec
  ioWriteBytesPerSec:ioWriteBytesPerSec
+           hasPower:hasPower
+         powerScore:powerScore
+         powerWatts:powerWatts
+           powerCPU:powerCPU
+           powerGPU:powerGPU
+        powerWakeup:powerWakeup
+            powerIO:powerIO
+      wakeupsPerSec:wakeupsPerSec
+     hasGPUActivity:hasGPUActivity
+         gpuPercent:gpuPercent
           treeDepth:depth
       treeLastChild:last
    groupMemberCount:groupMemberCount
@@ -1122,6 +1327,101 @@ static NSString *deriveAppGroup(NSString *cgroupUnit, NSString *procName) {
     return name;
 }
 
+// Read DRM engine times (in seconds) keyed by unique "driver:clientId" for one
+// process. Reuses cached DRM FD numbers across ticks so non-GPU processes incur
+// zero extra syscalls on 7 of 8 samples, and rescans /proc/<pid>/fd on "again"
+// or if any cached FD no longer points to a DRM client.
+static NSDictionary *readProcessDRMClients(int pid, NSArray *cachedFDs, BOOL forceScan, NSArray **outFDs) {
+    char buf[4096];
+    char path[128];
+
+    if (!forceScan && cachedFDs != nil) {
+        if ([cachedFDs count] == 0) {
+            if (outFDs) *outFDs = cachedFDs;
+            return nil;
+        }
+        NSMutableDictionary *clients = [NSMutableDictionary dictionaryWithCapacity:[cachedFDs count]];
+        BOOL allValid = YES;
+        for (NSNumber *fdNum in cachedFDs) {
+            int fdn = [fdNum intValue];
+            snprintf(path, sizeof(path), "/proc/%d/fdinfo/%d", pid, fdn);
+            int fd = open(path, O_RDONLY | O_CLOEXEC);
+            if (fd < 0) { allValid = NO; break; }
+            ssize_t n = read(fd, buf, sizeof(buf) - 1);
+            close(fd);
+            if (n <= 0) { allValid = NO; break; }
+            buf[n] = '\0';
+            NSString *drv = nil, *cid = nil;
+            BOOL hasDRM = NO;
+            double secs = [LAProcessEntry parseDRMEngineSecondsFromFDInfo:buf
+                                                                   driver:&drv
+                                                                 clientID:&cid
+                                                                   hasDRM:&hasDRM];
+            if (!hasDRM) { allValid = NO; break; }
+            NSString *key = [cid length]
+                ? [NSString stringWithFormat:@"%@:%@", drv ?: @"", cid]
+                : [NSString stringWithFormat:@"%d:fd:%d", pid, fdn];
+            if (![clients objectForKey:key]) {
+                [clients setObject:[NSNumber numberWithDouble:secs] forKey:key];
+            }
+        }
+        if (allValid) {
+            if (outFDs) *outFDs = cachedFDs;
+            return [clients count] ? clients : nil;
+        }
+    }
+
+    snprintf(path, sizeof(path), "/proc/%d/fd", pid);
+    DIR *fdd = opendir(path);
+    if (!fdd) {
+        if (outFDs) *outFDs = [NSArray array];
+        return nil;
+    }
+
+    NSMutableArray *foundFDs = [NSMutableArray array];
+    NSMutableDictionary *clients = [NSMutableDictionary dictionary];
+    struct dirent *de;
+    NSUInteger scanned = 0;
+    while (scanned < 512 && [foundFDs count] < 16 && (de = readdir(fdd)) != NULL) {
+        if (!isdigit((unsigned char)de->d_name[0])) continue;
+        scanned++;
+        int fdn = atoi(de->d_name);
+        char linkPath[128], target[128];
+        snprintf(linkPath, sizeof(linkPath), "/proc/%d/fd/%d", pid, fdn);
+        ssize_t tlen = readlink(linkPath, target, sizeof(target) - 1);
+        if (tlen < 9) continue;
+        target[tlen] = '\0';
+        if (strncmp(target, "/dev/dri/", 9) != 0) continue;
+
+        snprintf(path, sizeof(path), "/proc/%d/fdinfo/%d", pid, fdn);
+        int fd = open(path, O_RDONLY | O_CLOEXEC);
+        if (fd < 0) continue;
+        ssize_t n = read(fd, buf, sizeof(buf) - 1);
+        close(fd);
+        if (n <= 0) continue;
+        buf[n] = '\0';
+
+        NSString *drv = nil, *cid = nil;
+        BOOL hasDRM = NO;
+        double secs = [LAProcessEntry parseDRMEngineSecondsFromFDInfo:buf
+                                                               driver:&drv
+                                                             clientID:&cid
+                                                               hasDRM:&hasDRM];
+        if (!hasDRM) continue;
+
+        NSString *key = [cid length]
+            ? [NSString stringWithFormat:@"%@:%@", drv ?: @"", cid]
+            : [NSString stringWithFormat:@"%d:fd:%d", pid, fdn];
+        if ([clients objectForKey:key]) continue;
+        [clients setObject:[NSNumber numberWithDouble:secs] forKey:key];
+        [foundFDs addObject:[NSNumber numberWithInt:fdn]];
+    }
+    closedir(fdd);
+
+    if (outFDs) *outFDs = [NSArray arrayWithArray:foundFDs];
+    return [clients count] ? clients : nil;
+}
+
 - (void)sampleProcesses:(NSDictionary *)before cpuDelta:(unsigned long long)deltaTotalTicks
               deltaTime:(double)dt {
     DIR *dir = opendir("/proc");
@@ -1129,6 +1429,8 @@ static NSString *deriveAppGroup(NSString *cgroupUnit, NSString *procName) {
 
     NSMutableArray *list = [NSMutableArray arrayWithCapacity:256];
     NSMutableDictionary *next = [NSMutableDictionary dictionaryWithCapacity:MAX([before count], 256)];
+    NSMutableDictionary *entryClients = [NSMutableDictionary dictionary];
+    NSMutableDictionary *clientOwner = [NSMutableDictionary dictionary];
 
     NSUInteger nRun = 0, nSleep = 0, nThreads = 0;
 
@@ -1175,15 +1477,24 @@ static NSString *deriveAppGroup(NSString *cgroupUnit, NSString *procName) {
 
         unsigned int uid = UINT_MAX;
         unsigned long long swapBytes = 0;
+        unsigned long long ctxtSwitches = 0;
+        BOOL hasCtxt = NO;
         unsigned long long rssBytes = (rssPages > 0) ? ((unsigned long long)rssPages * (unsigned long long)pageSizeBytes) : 0;
 
-        // The owner, and what of it is swapped out. The first bytes of the
-        // file are the name, which may say anything but a line of its own.
+        // The owner, what of it is swapped out, and main-thread context switches.
+        // The first bytes of the file are the name, which may say anything but a
+        // line of its own.
         char status[4096];
         if (readProcess(pid, "status", status, sizeof(status)) > 0) {
-            unsigned long long number = 0;
+            unsigned long long number = 0, vol = 0, nonvol = 0;
             if (numberIn(status, "\nUid:", &number)) uid = (unsigned int)number;
             if (numberIn(status, "\nVmSwap:", &number)) swapBytes = number * 1024ULL;
+            BOOL gotVol = numberIn(status, "\nvoluntary_ctxt_switches:", &vol);
+            BOOL gotNonVol = numberIn(status, "\nnonvoluntary_ctxt_switches:", &nonvol);
+            if (gotVol || gotNonVol) {
+                ctxtSwitches = vol + nonvol;
+                hasCtxt = YES;
+            }
         }
 
         unsigned long long procTotal = utime + stime;
@@ -1199,6 +1510,11 @@ static NSString *deriveAppGroup(NSString *cgroupUnit, NSString *procName) {
         if (!again) comm = [known name];  // The history keeps one copy, not sixty.
         char cbuf[1024];
         ssize_t cn = again ? readProcess(pid, "cmdline", cbuf, sizeof(cbuf)) : 0;
+        // During execve(), stat's comm updates briefly before mm->arg_start is set.
+        for (int tries = 0; again && cn == 0 && vsize > 0 && state != 'Z' && state != 'X' && tries < 4; tries++) {
+            usleep(500);
+            cn = readProcess(pid, "cmdline", cbuf, sizeof(cbuf));
+        }
         if (cn > 0) {
             BOOL cut = cn == (ssize_t)sizeof(cbuf)-1;
             while (cn > 0 && cbuf[cn - 1] == '\0') cn--;
@@ -1229,6 +1545,8 @@ static NSString *deriveAppGroup(NSString *cgroupUnit, NSString *procName) {
         BOOL hasIORate = NO, hasIO = NO;
         unsigned long long rBytes = 0, wBytes = 0;
         double ioReadBps = 0.0, ioWriteBps = 0.0;
+        NSDictionary *drmClients = nil;
+        NSArray *drmFDs = nil;
         if (uid == currentUid) {
             char io[512];
             if (readProcess(pid, "io", io, sizeof(io)) > 0) {
@@ -1240,6 +1558,12 @@ static NSString *deriveAppGroup(NSString *cgroupUnit, NSString *procName) {
                     ioWriteBps = wBytes >= known->writtenBytes ? (double)(wBytes - known->writtenBytes) / dt : 0;
                 }
             }
+            drmClients = readProcessDRMClients(pid, known ? known->drmFDs : nil, again, &drmFDs);
+        }
+
+        double wakeupsPerSec = 0.0;
+        if (hasCtxt && known && known->hasCtxtSwitches && dt > 0.01 && ctxtSwitches >= known->ctxtSwitches) {
+            wakeupsPerSec = (double)(ctxtSwitches - known->ctxtSwitches) / dt;
         }
 
         NSString *cgUnit = again ? extractCgroupUnit(pid) : [known cgroupUnit];
@@ -1248,6 +1572,21 @@ static NSString *deriveAppGroup(NSString *cgroupUnit, NSString *procName) {
         if (state == 'R') nRun++;
         else if (state == 'S' || state == 'I') nSleep++;
         if (numThreads > 0) nThreads += (NSUInteger)numThreads;
+
+        BOOL hasPower = (known != nil && dt > 0.01);
+        double pCPU = 0.0, pGPU = 0.0, pWake = 0.0, pIO = 0.0;
+        double pScore = 0.0;
+        if (hasPower) {
+            pScore = [LAProcessEntry powerScoreForCPUPercent:cpuPct
+                                                       cores:coreCount
+                                                  gpuPercent:0.0
+                                               wakeupsPerSec:wakeupsPerSec
+                                               ioBytesPerSec:hasIORate ? (ioReadBps + ioWriteBps) : 0.0
+                                                      outCPU:&pCPU
+                                                      outGPU:&pGPU
+                                                   outWakeup:&pWake
+                                                       outIO:&pIO];
+        }
 
         LAProcessEntry *entry = [[[LAProcessEntry alloc]
             initWithPID:pid
@@ -1271,6 +1610,16 @@ static NSString *deriveAppGroup(NSString *cgroupUnit, NSString *procName) {
               hasIORate:hasIORate
       ioReadBytesPerSec:ioReadBps
      ioWriteBytesPerSec:ioWriteBps
+               hasPower:hasPower
+             powerScore:pScore
+             powerWatts:NAN
+               powerCPU:pCPU
+               powerGPU:pGPU
+            powerWakeup:pWake
+                powerIO:pIO
+          wakeupsPerSec:wakeupsPerSec
+         hasGPUActivity:NO
+             gpuPercent:0.0
               treeDepth:0
           treeLastChild:NO
        groupMemberCount:0
@@ -1279,10 +1628,111 @@ static NSString *deriveAppGroup(NSString *cgroupUnit, NSString *procName) {
         entry->hasIOBytes = hasIO;
         entry->readBytes = rBytes;
         entry->writtenBytes = wBytes;
+        entry->hasCtxtSwitches = hasCtxt;
+        entry->ctxtSwitches = ctxtSwitches;
+        entry->drmFDs = [drmFDs retain];
+        if ([drmClients count]) {
+            [entryClients setObject:drmClients forKey:procKey];
+            for (NSString *ckey in drmClients) {
+                LAProcessEntry *owner = [clientOwner objectForKey:ckey];
+                if (!owner ||
+                    startTime < [owner startTimeTicks] ||
+                    (startTime == [owner startTimeTicks] && pid < [owner pid])) {
+                    [clientOwner setObject:entry forKey:ckey];
+                }
+            }
+        }
         [list addObject:entry];
         [next setObject:entry forKey:procKey];
     }
     closedir(dir);
+
+    // Deduplicate inherited DRM client FDs across processes: only the earliest-
+    // started process holding a (driver, client-id) pair is credited with its
+    // GPU engine time, then fold GPU activity into powerScore.
+    if ([entryClients count]) {
+        for (NSString *procKey in entryClients) {
+            LAProcessEntry *entry = [next objectForKey:procKey];
+            if (!entry) continue;
+            NSDictionary *clients = [entryClients objectForKey:procKey];
+            double totalGpuSecs = 0.0;
+            BOOL ownsClient = NO;
+            for (NSString *ckey in clients) {
+                if ([clientOwner objectForKey:ckey] == entry) {
+                    totalGpuSecs += [[clients objectForKey:ckey] doubleValue];
+                    ownsClient = YES;
+                }
+            }
+            if (!ownsClient) continue;
+            entry->hasGPUEngineSeconds = YES;
+            entry->gpuEngineSeconds = totalGpuSecs;
+            LAProcessEntry *known = [before objectForKey:procKey];
+            if (known && known->hasGPUEngineSeconds && dt > 0.01) {
+                double dGpu = (totalGpuSecs >= known->gpuEngineSeconds)
+                    ? (totalGpuSecs - known->gpuEngineSeconds) : 0.0;
+                double gPct = MIN(400.0, MAX(0.0, (dGpu / dt) * 100.0));
+                double pCPU = 0.0, pGPU = 0.0, pWake = 0.0, pIO = 0.0;
+                double pScore = [LAProcessEntry powerScoreForCPUPercent:[entry cpuPercent]
+                                                                  cores:coreCount
+                                                             gpuPercent:gPct
+                                                          wakeupsPerSec:[entry wakeupsPerSec]
+                                                          ioBytesPerSec:[entry ioTotalBytesPerSec]
+                                                                 outCPU:&pCPU
+                                                                 outGPU:&pGPU
+                                                              outWakeup:&pWake
+                                                                  outIO:&pIO];
+                // Replace with updated GPU + power breakdown while preserving caches.
+                LAProcessEntry *updated = [[[LAProcessEntry alloc]
+                    initWithPID:[entry pid]
+                           ppid:[entry ppid]
+                            uid:[entry uid]
+                           user:[entry user]
+                           name:[entry name]
+                    commandLine:[entry commandLine]
+                       appGroup:[entry appGroup]
+                     cgroupUnit:[entry cgroupUnit]
+                      stateChar:[entry stateChar]
+                      niceValue:[entry niceValue]
+                        threads:[entry threads]
+                     cpuPercent:[entry cpuPercent]
+                 cpuTimeSeconds:[entry cpuTimeSeconds]
+                       rssBytes:[entry rssBytes]
+                     vsizeBytes:[entry vsizeBytes]
+                      swapBytes:[entry swapBytes]
+                     memPercent:[entry memPercent]
+                 startTimeTicks:[entry startTimeTicks]
+                      hasIORate:[entry hasIORate]
+              ioReadBytesPerSec:[entry ioReadBytesPerSec]
+             ioWriteBytesPerSec:[entry ioWriteBytesPerSec]
+                       hasPower:YES
+                     powerScore:pScore
+                     powerWatts:NAN
+                       powerCPU:pCPU
+                       powerGPU:pGPU
+                    powerWakeup:pWake
+                        powerIO:pIO
+                  wakeupsPerSec:[entry wakeupsPerSec]
+                 hasGPUActivity:YES
+                     gpuPercent:gPct
+                      treeDepth:0
+                  treeLastChild:NO
+               groupMemberCount:0
+                groupMemberPIDs:nil] autorelease];
+                updated->cpuTicks = entry->cpuTicks;
+                updated->hasIOBytes = entry->hasIOBytes;
+                updated->readBytes = entry->readBytes;
+                updated->writtenBytes = entry->writtenBytes;
+                updated->hasCtxtSwitches = entry->hasCtxtSwitches;
+                updated->ctxtSwitches = entry->ctxtSwitches;
+                updated->hasGPUEngineSeconds = YES;
+                updated->gpuEngineSeconds = totalGpuSecs;
+                updated->drmFDs = [entry->drmFDs retain];
+                NSUInteger idx = [list indexOfObjectIdenticalTo:entry];
+                if (idx != NSNotFound) [list replaceObjectAtIndex:idx withObject:updated];
+                [next setObject:updated forKey:procKey];
+            }
+        }
+    }
 
     [knownProcesses release];
     knownProcesses = [next copy];
@@ -1319,6 +1769,13 @@ static NSString *deriveAppGroup(NSString *cgroupUnit, NSString *procName) {
                                              gpuInodes:gpuInodes
                                           historyCount:historyCount
                                                 append:append] retain];
+
+    LAPowerStatus *pw = [telemetry power];
+    BOOL discharging = pw && [pw hasBattery] && [pw batteryStatus] &&
+        [[pw batteryStatus] caseInsensitiveCompare:@"Discharging"] == NSOrderedSame;
+    [LAProcessEntry attributePowerWatts:(pw ? [pw batteryPowerWatts] : NAN)
+                            discharging:discharging
+                            toProcesses:processes];
 
     if (append) {
         if (coreHistory) {
@@ -1358,30 +1815,6 @@ static BOOL parseDRMBytes(const char *s, unsigned long long *outBytes) {
     }
     if (outBytes) *outBytes = (unsigned long long)llround(val * mult);
     return YES;
-}
-
-static BOOL parseDRMEngineSeconds(const char *s, double *outSecs) {
-    while (*s && isspace((unsigned char)*s)) s++;
-    if (!*s) return NO;
-    char *end = NULL;
-    errno = 0;
-    double val = strtod(s, &end);
-    if (errno || end == s || !isfinite(val) || val < 0.0) return NO;
-    while (*end && isspace((unsigned char)*end)) end++;
-    double scale = 1e-9; // Linux DRM fdinfo engine counters default to ns
-    if (strncasecmp(end, "ns", 2) == 0) scale = 1e-9;
-    else if (strncasecmp(end, "us", 2) == 0) scale = 1e-6;
-    else if (strncasecmp(end, "ms", 2) == 0) scale = 1e-3;
-    else if (*end == 's' || *end == 'S') scale = 1.0;
-    if (outSecs) *outSecs = val * scale;
-    return YES;
-}
-
-static NSString *trimmedFieldValue(const char *s) {
-    NSString *str = [NSString stringWithUTF8String:s];
-    if (!str) return nil;
-    NSString *t = [str stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    return [t length] ? t : nil;
 }
 
 - (LAProcessDetail *)inspectDetailForPID:(int)pid {
@@ -1479,15 +1912,11 @@ static NSString *trimmedFieldValue(const char *s) {
                         fdVRAM += b;
                         fdHasDRM = YES;
                     }
-                } else if (strncmp(fline, "drm-engine-gfx:", 15) == 0) {
+                } else if (strncmp(fline, "drm-engine-", 11) == 0 &&
+                           strncmp(fline + 11, "capacity-", 9) != 0) {
+                    const char *colon = strchr(fline + 11, ':');
                     double sec = 0.0;
-                    if (parseDRMEngineSeconds(fline + 15, &sec)) {
-                        fdEngine += sec;
-                        fdHasDRM = YES;
-                    }
-                } else if (strncmp(fline, "drm-engine-render:", 18) == 0) {
-                    double sec = 0.0;
-                    if (parseDRMEngineSeconds(fline + 18, &sec)) {
+                    if (colon && parseDRMEngineSeconds(colon + 1, &sec)) {
                         fdEngine += sec;
                         fdHasDRM = YES;
                     }
@@ -1627,6 +2056,15 @@ static NSInteger compareProcesses(id a, id b, void *ctx) {
                 r = ([pa cpuPercent] < [pb cpuPercent]) ? NSOrderedAscending : NSOrderedDescending;
             break;
         }
+        case LASortByPower: {
+            double wa = [pa hasPower] ? [pa powerScore] : -1.0;
+            double wb = [pb hasPower] ? [pb powerScore] : -1.0;
+            if (wa != wb)
+                r = (wa < wb) ? NSOrderedAscending : NSOrderedDescending;
+            else if ([pa cpuPercent] != [pb cpuPercent])
+                r = ([pa cpuPercent] < [pb cpuPercent]) ? NSOrderedAscending : NSOrderedDescending;
+            break;
+        }
     }
     if (r == NSOrderedSame) {
         return ([pa pid] < [pb pid]) ? NSOrderedAscending : (([pa pid] > [pb pid]) ? NSOrderedDescending : NSOrderedSame);
@@ -1701,7 +2139,7 @@ static void flattenProcessTree(LAProcessEntry *node,
     NSMutableArray *res = [NSMutableArray arrayWithCapacity:[processes count]];
     for (LAProcessEntry *p in processes) {
         if (scope == LAFilterMine && [p uid] != currentUid) continue;
-        if (scope == LAFilterActive && [p cpuPercent] < 0.05 && [p stateChar] != 'R') continue;
+        if (scope == LAFilterActive && [p cpuPercent] < 0.05 && [p gpuPercent] < 0.5 && [p stateChar] != 'R') continue;
         if ([q length]) {
             NSString *pidStr = [NSString stringWithFormat:@"%d", [p pid]];
             if ([q hasPrefix:@"pid:"]) {
@@ -1755,7 +2193,10 @@ static void flattenProcessTree(LAProcessEntry *node,
             NSMutableArray *pids = [NSMutableArray arrayWithCapacity:[members count]];
             double sumCpu = 0.0, sumCpuTime = 0.0, sumMemPct = 0.0;
             double sumIoRead = 0.0, sumIoWrite = 0.0;
-            BOOL anyIO = NO, anyRunning = NO;
+            double sumPowerScore = 0.0, sumPowerWatts = 0.0;
+            double sumPowerCPU = 0.0, sumPowerGPU = 0.0, sumPowerWake = 0.0, sumPowerIO = 0.0;
+            double sumWakeups = 0.0, sumGpuPct = 0.0;
+            BOOL anyIO = NO, anyRunning = NO, anyPower = NO, anyWatts = NO, anyGPU = NO;
             unsigned long long sumRss = 0, sumVsize = 0, sumSwap = 0;
             NSInteger sumThreads = 0;
 
@@ -1777,6 +2218,23 @@ static void flattenProcessTree(LAProcessEntry *node,
                     anyIO = YES;
                     sumIoRead += [m ioReadBytesPerSec];
                     sumIoWrite += [m ioWriteBytesPerSec];
+                }
+                if ([m hasPower]) {
+                    anyPower = YES;
+                    sumPowerScore += [m powerScore];
+                    sumPowerCPU += [m powerCPU];
+                    sumPowerGPU += [m powerGPU];
+                    sumPowerWake += [m powerWakeup];
+                    sumPowerIO += [m powerIO];
+                    sumWakeups += [m wakeupsPerSec];
+                    if (isfinite([m powerWatts])) {
+                        anyWatts = YES;
+                        sumPowerWatts += [m powerWatts];
+                    }
+                }
+                if ([m hasGPUActivity]) {
+                    anyGPU = YES;
+                    sumGpuPct += [m gpuPercent];
                 }
                 if ([m stateChar] == 'R') anyRunning = YES;
             }
@@ -1806,6 +2264,16 @@ static void flattenProcessTree(LAProcessEntry *node,
                   hasIORate:anyIO
           ioReadBytesPerSec:sumIoRead
          ioWriteBytesPerSec:sumIoWrite
+                   hasPower:anyPower
+                 powerScore:sumPowerScore
+                 powerWatts:anyWatts ? sumPowerWatts : NAN
+                   powerCPU:sumPowerCPU
+                   powerGPU:sumPowerGPU
+                powerWakeup:sumPowerWake
+                    powerIO:sumPowerIO
+              wakeupsPerSec:sumWakeups
+             hasGPUActivity:anyGPU
+                 gpuPercent:MIN(400.0, sumGpuPct)
                   treeDepth:0
               treeLastChild:NO
            groupMemberCount:[members count]
@@ -2071,8 +2539,9 @@ static NSString *jsonNum(double v, int decimals) {
     [out appendFormat:@"\nTop %lu Processes (by CPU):\n", (unsigned long)limit];
     for (NSUInteger i = 0; i < limit; i++) {
         LAProcessEntry *p = [top objectAtIndex:i];
-        [out appendFormat:@"  %6d  %-12s  %5.1f%%  %9s  %-9s  %@\n",
+        [out appendFormat:@"  %6d  %-12s  %5.1f%%  %7s  %9s  %-9s  %@\n",
             [p pid], [[p user] UTF8String], [p cpuPercent],
+            [[p formattedPower] UTF8String],
             [[LAProcSampler formatBytes:[p rssBytes]] UTF8String],
             [[p stateLabel] UTF8String], [p name]];
     }
@@ -2241,9 +2710,14 @@ static NSString *jsonNum(double v, int decimals) {
             jsonNum([p cpuPercent], 2), jsonNum([p cpuTimeSeconds], 2)];
         [j appendFormat:@"\"rssBytes\": %llu, \"vsizeBytes\": %llu, \"swapBytes\": %llu, \"memPercent\": %@, ",
             [p rssBytes], [p vsizeBytes], [p swapBytes], jsonNum([p memPercent], 2)];
-        [j appendFormat:@"\"ioReadBytesPerSec\": %@, \"ioWriteBytesPerSec\": %@, \"commandLine\": %@",
+        [j appendFormat:@"\"ioReadBytesPerSec\": %@, \"ioWriteBytesPerSec\": %@, ",
             jsonNum([p hasIORate] ? [p ioReadBytesPerSec] : NAN, 2),
-            jsonNum([p hasIORate] ? [p ioWriteBytesPerSec] : NAN, 2),
+            jsonNum([p hasIORate] ? [p ioWriteBytesPerSec] : NAN, 2)];
+        [j appendFormat:@"\"powerScore\": %@, \"powerWatts\": %@, \"wakeupsPerSec\": %@, \"gpuPercent\": %@, \"commandLine\": %@",
+            jsonNum([p hasPower] ? [p powerScore] : NAN, 2),
+            jsonNum([p hasPower] ? [p powerWatts] : NAN, 2),
+            jsonNum([p hasPower] ? [p wakeupsPerSec] : NAN, 1),
+            jsonNum([p hasGPUActivity] ? [p gpuPercent] : NAN, 2),
             jsonEscape([p commandLine])];
         [j appendString:@"}"];
     }

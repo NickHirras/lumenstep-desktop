@@ -1313,7 +1313,8 @@ static void ringSegment(NSPoint center, CGFloat radius, CGFloat thickness,
 
 static BOOL inspectorWrapsKey(NSString *key) {
     return [key isEqual:@"Executable"] || [key isEqual:@"Working directory"] ||
-        [key isEqual:@"Command"] || [key isEqual:@"Member PIDs"] || [key isEqual:@"Note"];
+        [key isEqual:@"Command"] || [key isEqual:@"Member PIDs"] ||
+        [key isEqual:@"Note"] || [key isEqual:@"Power mix"];
 }
 
 @implementation LAInspector
@@ -1332,10 +1333,25 @@ static BOOL inspectorWrapsKey(NSString *key) {
             @"Processes", [NSString stringWithFormat:@"%lu", (unsigned long)memberCount],
             @"Total CPU", LAPercent([entry cpuPercent]),
             @"CPU time", [entry formattedCPUTime] ?: @"—",
+            @"Power", [entry formattedPowerDetail] ?: @"—", nil];
+        NSString *mix = [entry formattedPowerBreakdown];
+        if ([mix length]) {
+            [list addObject:@"Power mix"];
+            [list addObject:mix];
+        }
+        if ([entry hasPower]) {
+            [list addObject:@"Wakeups"];
+            [list addObject:[NSString stringWithFormat:@"%.0f /s", [entry wakeupsPerSec]]];
+        }
+        if ([entry hasGPUActivity]) {
+            [list addObject:@"GPU activity"];
+            [list addObject:LAPercent([entry gpuPercent])];
+        }
+        [list addObjectsFromArray:[NSArray arrayWithObjects:
             @"Total memory", LABytes([entry rssBytes]),
             @"Virtual", LABytes([entry vsizeBytes]),
             @"Swap", LABytes([entry swapBytes]),
-            @"Threads", [NSString stringWithFormat:@"%ld", (long)[entry threads]], nil];
+            @"Threads", [NSString stringWithFormat:@"%ld", (long)[entry threads]], nil]];
         if ([entry hasIORate]) {
             [list addObject:@"Disk I/O rate"];
             [list addObject:[NSString stringWithFormat:@"%@ / %@",
@@ -1375,13 +1391,28 @@ static BOOL inspectorWrapsKey(NSString *key) {
             @"Parent PID",[NSString stringWithFormat:@"%d",[entry ppid]],
             @"CPU",LAPercent([entry cpuPercent]),
             @"CPU time",[entry formattedCPUTime] ?: @"—",
+            @"Power",[entry formattedPowerDetail] ?: @"—",nil];
+        NSString *mix = [entry formattedPowerBreakdown];
+        if ([mix length]) {
+            [list addObject:@"Power mix"];
+            [list addObject:mix];
+        }
+        if ([entry hasPower]) {
+            [list addObject:@"Wakeups"];
+            [list addObject:[NSString stringWithFormat:@"%.0f /s", [entry wakeupsPerSec]]];
+        }
+        if ([entry hasGPUActivity]) {
+            [list addObject:@"GPU activity"];
+            [list addObject:LAPercent([entry gpuPercent])];
+        }
+        [list addObjectsFromArray:[NSArray arrayWithObjects:
             @"Memory",LABytes([entry rssBytes]),
             @"Virtual",LABytes([entry vsizeBytes]),
             @"Swap",LABytes([entry swapBytes]),
             @"Threads",[NSString stringWithFormat:@"%ld",(long)[entry threads]],
             @"Nice",[NSString stringWithFormat:@"%ld",(long)[entry niceValue]],
             @"Open files",detail && [detail openFDs]>=0 ? [NSString stringWithFormat:@"%ld",(long)[detail openFDs]] : @"—",
-            @"Read / written",io,nil];
+            @"Read / written",io,nil]];
         if ([entry hasIORate]) {
             [list addObject:@"Disk I/O rate"];
             [list addObject:[NSString stringWithFormat:@"%@ / %@",
@@ -1432,7 +1463,7 @@ static BOOL inspectorWrapsKey(NSString *key) {
             if (draw) LAText(key,line,LMTypeLabelSize*scale,YES,p.muted,NSLeftTextAlignment);
             y += h;
             NSMutableParagraphStyle *style = [[[NSMutableParagraphStyle alloc] init] autorelease];
-            BOOL wordWrap = [key isEqual:@"Note"] || [key isEqual:@"Member PIDs"];
+            BOOL wordWrap = [key isEqual:@"Note"] || [key isEqual:@"Member PIDs"] || [key isEqual:@"Power mix"];
             [style setLineBreakMode:wordWrap ? NSLineBreakByWordWrapping : NSLineBreakByCharWrapping];
             NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:LMFont(LMTypeLabelSize*scale,NO),
                 NSFontAttributeName,LMRawColor(p.ink),NSForegroundColorAttributeName,style,NSParagraphStyleAttributeName,nil];

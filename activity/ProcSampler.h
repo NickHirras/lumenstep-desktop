@@ -11,7 +11,8 @@ typedef enum {
     LASortByUser,
     LASortByThreads,
     LASortByCPUTime,
-    LASortByIO
+    LASortByIO,
+    LASortByPower
 } LASortColumn;
 
 typedef enum {
@@ -48,14 +49,26 @@ typedef enum {
     BOOL hasIORate;
     double ioReadBytesPerSec;
     double ioWriteBytesPerSec;
+    BOOL hasPower;
+    double powerScore;
+    double powerWatts;
+    double powerCPU;
+    double powerGPU;
+    double powerWakeup;
+    double powerIO;
+    double wakeupsPerSec;
+    BOOL hasGPUActivity;
+    double gpuPercent;
     NSUInteger treeDepth;
     BOOL treeLastChild;
     NSUInteger groupMemberCount;
     NSArray *groupMemberPIDs;
 @public
     // What the next sample subtracts to tell what happened in between.
-    unsigned long long cpuTicks, readBytes, writtenBytes;
-    BOOL hasIOBytes;
+    unsigned long long cpuTicks, readBytes, writtenBytes, ctxtSwitches;
+    BOOL hasIOBytes, hasCtxtSwitches, hasGPUEngineSeconds;
+    double gpuEngineSeconds;
+    NSArray *drmFDs;
 }
 
 - (NSString *)identity;
@@ -88,6 +101,36 @@ typedef enum {
 - (double)ioReadBytesPerSec;
 - (double)ioWriteBytesPerSec;
 - (double)ioTotalBytesPerSec;
+- (BOOL)hasPower;
+- (double)powerScore;
+- (double)powerWatts;
+- (double)powerCPU;
+- (double)powerGPU;
+- (double)powerWakeup;
+- (double)powerIO;
+- (double)wakeupsPerSec;
+- (BOOL)hasGPUActivity;
+- (double)gpuPercent;
+- (NSString *)formattedPower;
+- (NSString *)formattedPowerDetail;
+- (NSString *)formattedPowerBreakdown;
++ (NSString *)formatPowerScore:(double)score watts:(double)watts available:(BOOL)available;
++ (double)powerScoreForCPUPercent:(double)cpuPct
+                            cores:(NSUInteger)cores
+                       gpuPercent:(double)gpuPct
+                    wakeupsPerSec:(double)wakeups
+                    ioBytesPerSec:(double)ioBps
+                           outCPU:(double *)outCPU
+                           outGPU:(double *)outGPU
+                        outWakeup:(double *)outWakeup
+                            outIO:(double *)outIO;
++ (double)parseDRMEngineSecondsFromFDInfo:(const char *)text
+                                   driver:(NSString **)outDriver
+                                 clientID:(NSString **)outClientID
+                                   hasDRM:(BOOL *)outHasDRM;
++ (void)attributePowerWatts:(double)batteryDrainWatts
+                discharging:(BOOL)discharging
+                toProcesses:(NSArray *)entries;
 - (NSUInteger)treeDepth;
 - (BOOL)treeLastChild;
 - (BOOL)isGroup;

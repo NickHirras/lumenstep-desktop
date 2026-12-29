@@ -522,17 +522,18 @@ static void testTreeGroupServicesAndControls(void) {
     LAProcSampler *withThreads = advance(afterNice);
     LAProcessEntry *worker = find(withThreads,c3);
     assert([worker threads] == 4);
-    assert([LAProcessReview setNice:10 forEntry:worker] == nil);
+    int lowerNice = (int)MIN(19L, MAX([worker niceValue] + 1L, 10L));
+    assert([LAProcessReview setNice:lowerNice forEntry:worker] == nil);
     NSString *tasks = [NSString stringWithFormat:@"/proc/%d/task",c3];
     NSArray *ids = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:tasks error:NULL];
     assert([ids count] == 4);
-    for (NSString *thread in ids) assert(getpriority(PRIO_PROCESS,[thread intValue]) == 10);
+    for (NSString *thread in ids) assert(getpriority(PRIO_PROCESS,[thread intValue]) == lowerNice);
     // Nobody but an administrator gets a priority back, so it is not offered.
     assert([LAProcessReview mayChangeNice:0 to:10] && [LAProcessReview mayChangeNice:10 to:10]);
     if (geteuid()) {
         struct rlimit none = {0,0};
         assert(setrlimit(RLIMIT_NICE,&none) == 0);
-        assert(![LAProcessReview mayChangeNice:10 to:0]);
+        assert(![LAProcessReview mayChangeNice:lowerNice to:0]);
         NSString *refusal = [LAProcessReview setNice:0 forEntry:find(advance(withThreads),c3)];
         assert([refusal rangeOfString:@"administrator"].location != NSNotFound);
     }
@@ -567,6 +568,160 @@ static void testTreeGroupServicesAndControls(void) {
     waitpid(c2, NULL, 0);
 }
 
+static void testProcessPowerScoring(void) {
+    // 1. DRM fdinfo parser: sums all drm-engine-* lines and ignores drm-engine-capacity-*.
+    const char *i915Info =
+        "pos:\t0\n"
+        "flags:\t0100002\n"
+        "drm-driver:\ti915\n"
+        "drm-client-id:\t79\n"
+        "drm-engine-render:\t1500000000 ns\n"
+        "drm-engine-video:\t500000000 ns\n"
+        "drm-engine-capacity-render:\t1\n";
+    NSString *drv = nil, *cid = nil;
+    BOOL hasDRM = NO;
+    double secs = [LAProcessEntry parseDRMEngineSecondsFromFDInfo:i915Info
+                                                           driver:&drv
+                                                         clientID:&cid
+                                                           hasDRM:&hasDRM];
+    assert(hasDRM && [drv isEqual:@"i915"] && [cid isEqual:@"79"]);
+    assert(fabs(secs - 2.0) < 1e-6);
+
+    const char *amdInfo =
+        "drm-driver:\tamdgpu\n"
+        "drm-client-id:\t42\n"
+        "drm-engine-gfx:\t250 ms\n"
+        "drm-engine-dec:\t100000 us\n"
+        "drm-engine-compute:\t1.5 s\n"
+        "drm-engine-capacity-gfx:\t4\n";
+    secs = [LAProcessEntry parseDRMEngineSecondsFromFDInfo:amdInfo
+                                                    driver:&drv
+                                                  clientID:&cid
+                                                    hasDRM:&hasDRM];
+    assert(hasDRM && [drv isEqual:@"amdgpu"] && [cid isEqual:@"42"]);
+    assert(fabs(secs - 1.85) < 1e-6);
+
+    const char *plainPipe = "pos:\t0\nflags:\t00\nmnt_id:\t15\nino:\t9912\n";
+    secs = [LAProcessEntry parseDRMEngineSecondsFromFDInfo:plainPipe
+                                                    driver:&drv
+                                                  clientID:&cid
+                                                    hasDRM:&hasDRM];
+    assert(!hasDRM && secs == 0.0 && drv == nil);
+
+    // 2. Weighted Energy Impact score formula (CPU + GPU + Wakeups + Disk I/O).
+    double pCPU = 0, pGPU = 0, pWake = 0, pIO = 0;
+    double score = [LAProcessEntry powerScoreForCPUPercent:12.5
+                                                     cores:8
+                                                gpuPercent:50.0
+                                             wakeupsPerSec:200.0
+                                             ioBytesPerSec:(10.0 * 1024.0 * 1024.0)
+                                                    outCPU:&pCPU
+                                                    outGPU:&pGPU
+                                                 outWakeup:&pWake
+                                                     outIO:&pIO];
+    assert(fabs(pCPU - 100.0) < 1e-6);
+    assert(fabs(pGPU - 60.0) < 1e-6);
+    assert(fabs(pWake - 2.0) < 1e-6);
+    assert(fabs(pIO - 5.0) < 1e-6);
+    assert(fabs(score - 167.0) < 1e-6);
+
+    // 3. Formatting across unavailable, idle, AC score, and battery watts.
+    assert([[LAProcessEntry formatPowerScore:50.0 watts:NAN available:NO] isEqual:@"—"]);
+    assert([[LAProcessEntry formatPowerScore:0.01 watts:NAN available:YES] isEqual:@"—"]);
+    assert([[LAProcessEntry formatPowerScore:42.5 watts:NAN available:YES] isEqual:@"42.5"]);
+    assert([[LAProcessEntry formatPowerScore:142.4 watts:NAN available:YES] isEqual:@"142"]);
+    assert([[LAProcessEntry formatPowerScore:12.0 watts:1.44 available:YES] isEqual:@"~1.4 W"]);
+    assert([[LAProcessEntry formatPowerScore:0.5 watts:0.02 available:YES] isEqual:@"<0.1 W"]);
+
+    // 4. Live process power sampling: Charging (no ~W) vs Discharging (~W attributed).
+    const char *sys = "/tmp/test-power-sys";
+    [[NSFileManager defaultManager] removeItemAtPath:[NSString stringWithUTF8String:sys] error:NULL];
+    makeDir("/tmp/test-power-sys/class/power_supply/AC");
+    makeDir("/tmp/test-power-sys/class/power_supply/BAT0");
+    writeMetric("/tmp/test-power-sys/class/power_supply/AC/type", "Mains");
+    writeMetric("/tmp/test-power-sys/class/power_supply/AC/online", "1");
+    writeMetric("/tmp/test-power-sys/class/power_supply/BAT0/type", "Battery");
+    writeMetric("/tmp/test-power-sys/class/power_supply/BAT0/status", "Charging");
+    writeMetric("/tmp/test-power-sys/class/power_supply/BAT0/capacity", "80");
+    writeMetric("/tmp/test-power-sys/class/power_supply/BAT0/power_now", "25000000");
+
+    setenv("LUMEN_ACTIVITY_SYS_ROOT", sys, 1);
+    pid_t sleeper = fork();
+    assert(sleeper >= 0);
+    if (sleeper == 0) { execl("/bin/sleep", "sleep", "30", (char *)NULL); _exit(1); }
+
+    LAProcSampler *s0 = [[[LAProcSampler alloc] init] autorelease];
+    assert([s0 available]);
+    assert(![find(s0, getpid()) hasPower]);
+
+    // Burn CPU briefly so our own process has clear non-zero power impact.
+    volatile double spin = 0;
+    double until = [NSDate timeIntervalSinceReferenceDate] + 0.25;
+    while ([NSDate timeIntervalSinceReferenceDate] < until) spin += 1.0;
+
+    // While Charging on AC: powerScore > 0, but powerWatts MUST be NAN (not charging rate!).
+    LAProcSampler *sCharge = advance(s0);
+    LAProcessEntry *meCharge = find(sCharge, getpid());
+    LAProcessEntry *sleepCharge = find(sCharge, sleeper);
+    assert([meCharge hasPower] && [meCharge powerScore] > [sleepCharge powerScore]);
+    assert(isnan([meCharge powerWatts]));
+    assert([[meCharge formattedPowerDetail] rangeOfString:@"Impact"].location != NSNotFound);
+    assert([[meCharge formattedPowerBreakdown] rangeOfString:@"CPU"].location != NSNotFound);
+
+    // Switch battery to Discharging at 12.0 W: powerWatts must be attributed and bounded.
+    writeMetric("/tmp/test-power-sys/class/power_supply/AC/online", "0");
+    writeMetric("/tmp/test-power-sys/class/power_supply/BAT0/status", "Discharging");
+    writeMetric("/tmp/test-power-sys/class/power_supply/BAT0/power_now", "12000000");
+
+    until = [NSDate timeIntervalSinceReferenceDate] + 0.25;
+    while ([NSDate timeIntervalSinceReferenceDate] < until) spin += 1.0;
+    LAProcSampler *sBatt = advance(sCharge);
+    LAProcessEntry *meBatt = find(sBatt, getpid());
+    LAProcessEntry *sleepBatt = find(sBatt, sleeper);
+    assert([meBatt hasPower] && [meBatt powerScore] > [sleepBatt powerScore]);
+    assert(isfinite([meBatt powerWatts]) && [meBatt powerWatts] > 0.0 && [meBatt powerWatts] < 12.0);
+    assert([[meBatt formattedPower] hasPrefix:@"~"] || [[meBatt formattedPower] isEqual:@"<0.1 W"]);
+    assert([[meBatt formattedPowerDetail] rangeOfString:@"W"].location != NSNotFound);
+
+    double totalWatts = 0.0;
+    for (LAProcessEntry *e in [sBatt processes]) {
+        if (isfinite([e powerWatts])) totalWatts += [e powerWatts];
+    }
+    assert(totalWatts > 0.0 && totalWatts <= 12.001);
+
+    // Sorting by LASortByPower puts busy process ahead of sleeper.
+    NSArray *byPower = [sBatt filteredProcessesWithScope:LAFilterMine
+                                                   query:@""
+                                                  sortBy:LASortByPower
+                                               ascending:NO
+                                             displayMode:LAProcessListFlat];
+    NSUInteger idxMe = NSNotFound, idxSleep = NSNotFound;
+    for (NSUInteger i = 0; i < [byPower count]; i++) {
+        int p = [[byPower objectAtIndex:i] pid];
+        if (p == getpid()) idxMe = i;
+        if (p == sleeper) idxSleep = i;
+    }
+    assert(idxMe != NSNotFound && idxSleep != NSNotFound && idxMe < idxSleep);
+
+    // Tree copy preserves power fields.
+    LAProcessEntry *treeCopy = [[meBatt copyWithTreeDepth:2 lastChild:YES] autorelease];
+    assert([treeCopy hasPower] == [meBatt hasPower]);
+    assert(fabs([treeCopy powerScore] - [meBatt powerScore]) < 1e-6);
+    assert(fabs([treeCopy powerWatts] - [meBatt powerWatts]) < 1e-6);
+
+    // JSON export includes power fields.
+    NSString *json = [sBatt exportJSONReport];
+    assert([json rangeOfString:@"\"powerScore\":"].location != NSNotFound);
+    assert([json rangeOfString:@"\"powerWatts\":"].location != NSNotFound);
+    assert([json rangeOfString:@"\"wakeupsPerSec\":"].location != NSNotFound);
+    assert([json rangeOfString:@"\"gpuPercent\":"].location != NSNotFound);
+
+    kill(sleeper, SIGKILL);
+    waitpid(sleeper, NULL, 0);
+    unsetenv("LUMEN_ACTIVITY_SYS_ROOT");
+    [[NSFileManager defaultManager] removeItemAtPath:[NSString stringWithUTF8String:sys] error:NULL];
+}
+
 int main(void) {
     NSAutoreleasePool *pool = [NSAutoreleasePool new];
     double readings[] = {NAN, 12, 6, INFINITY, 3};
@@ -585,6 +740,7 @@ int main(void) {
     testGPUs();
     testTelemetryAndSensors();
     testTreeGroupServicesAndControls();
+    testProcessPowerScoring();
 
     LAProcSampler *sample = [LAProcSampler new];
     assert([sample available] && ![sample historyCount]);

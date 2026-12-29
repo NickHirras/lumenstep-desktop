@@ -26,8 +26,8 @@ static NSString *modes[] = {@"Overview",@"Processes",@"Resources",@"Services"};
 static NSString *scopes[] = {@"All processes",@"My processes",@"Active"};
 static NSString *serviceScopes[] = {@"All services",@"Running",@"User",@"Failed"};
 enum { ServiceScopeAll = 0, ServiceScopeRunning, ServiceScopeUser, ServiceScopeFailed, ServiceScopeCount };
-static NSString *columns[] = {@"CPU",@"Memory",@"PID",@"Process",@"User",@"Threads",@"CPU time",@"Disk I/O"};
-enum { ColumnCount = 8 };
+static NSString *columns[] = {@"CPU",@"Memory",@"PID",@"Process",@"User",@"Threads",@"CPU time",@"Disk I/O",@"Power"};
+enum { ColumnCount = 9 };
 
 @interface LAWindow : LMUtilityWindow @end
 @class LAMonitor, LAProcessList, LAServiceList, LAServiceHeader, LARecorderScrubber;
@@ -215,6 +215,8 @@ static const NSTimeInterval kPointerRest = 4;
             LABytes([entry rssBytes]),(long)[entry threads],[entry formattedCPUTime]];
         if ([entry hasIORate] && [entry ioTotalBytesPerSec] > 0)
             [label appendFormat:@", Disk I/O %@",LARate([entry ioTotalBytesPerSec])];
+        if ([entry hasPower] && [entry powerScore] >= 0.05)
+            [label appendFormat:@", Power %@",[entry formattedPower]];
         return label;
     }
     NSMutableString *label = [NSMutableString stringWithFormat:
@@ -223,6 +225,8 @@ static const NSTimeInterval kPointerRest = 4;
         LABytes([entry rssBytes]),(long)[entry threads],[entry formattedCPUTime]];
     if ([entry hasIORate] && [entry ioTotalBytesPerSec] > 0)
         [label appendFormat:@", Disk I/O %@",LARate([entry ioTotalBytesPerSec])];
+    if ([entry hasPower] && [entry powerScore] >= 0.05)
+        [label appendFormat:@", Power %@",[entry formattedPower]];
     if (displayMode == LAProcessListTree && [entry treeDepth] > 0)
         [label appendFormat:@", level %lu",(unsigned long)[entry treeDepth]];
     return label;
@@ -369,12 +373,12 @@ static const NSTimeInterval kPointerRest = 4;
     CGFloat width = NSWidth([self bounds]), free = width;
     // Reserve identity first. Reintroduce measurements in priority order.
     CGFloat widths[ColumnCount] = {0};
-    int priority[] = {LASortByCPU,LASortByMemory,LASortByPID,LASortByUser,LASortByThreads,LASortByCPUTime,LASortByIO};
-    NSString *examples[] = {@"100.0%",@"999.9 MiB",@"4194304",@"Process",@"systemd",@"Threads ↓",@"CPU time ↓",@"999.9 MiB/s"};
-    if (column == LASortByIO) {
-        CGFloat preferred = ceil([LMFont(LMTypeLabelSize*scale,YES) widthOfString:examples[LASortByIO]])+2*LMSpace3;
+    int priority[] = {LASortByCPU,LASortByMemory,LASortByPower,LASortByPID,LASortByUser,LASortByThreads,LASortByCPUTime,LASortByIO};
+    NSString *examples[] = {@"100.0%",@"999.9 MiB",@"4194304",@"Process",@"systemd",@"Threads ↓",@"CPU time ↓",@"999.9 MiB/s",@"~99.9 W"};
+    if (column == LASortByIO || column == LASortByPower) {
+        CGFloat preferred = ceil([LMFont(LMTypeLabelSize*scale,YES) widthOfString:examples[column]])+2*LMSpace3;
         if (free >= preferred+(LMLayoutNavigationMin-LMSpace10)*scale) {
-            widths[LASortByIO] = preferred;
+            widths[column] = preferred;
             free -= preferred;
         }
     }
@@ -390,7 +394,7 @@ static const NSTimeInterval kPointerRest = 4;
         free -= preferred;
     }
     widths[LASortByName] = free;
-    int order[] = {LASortByName,LASortByPID,LASortByUser,LASortByCPU,LASortByMemory,LASortByThreads,LASortByCPUTime,LASortByIO};
+    int order[] = {LASortByName,LASortByPID,LASortByUser,LASortByCPU,LASortByPower,LASortByMemory,LASortByThreads,LASortByCPUTime,LASortByIO};
     CGFloat x = 0;
     NSRect clip = [[self enclosingScrollView] frame];
     for (int i=0;i<ColumnCount;i++) {
@@ -431,10 +435,11 @@ static const NSTimeInterval kPointerRest = 4;
         }
         [self drawSelectionForRow:i inRect:selRect];
         NSString *ioText = [e hasIORate] ? LARate([e ioTotalBytesPerSec]) : @"—";
+        NSString *powerText = [e formattedPower];
         NSString *pidText = [e isGroup] ? @"—" : [NSString stringWithFormat:@"%d",[e pid]];
         NSString *values[] = {LAPercent([e cpuPercent]),LABytes([e rssBytes]),
             pidText,[e name],[e user],
-            [NSString stringWithFormat:@"%ld",(long)[e threads]],[e formattedCPUTime],ioText};
+            [NSString stringWithFormat:@"%ld",(long)[e threads]],[e formattedCPUTime],ioText,powerText};
         BOOL isRTL = [owner isRightToLeft];
         for (int k=0;k<ColumnCount;k++) {
             if (!NSWidth(cells[k])) continue;
@@ -493,6 +498,13 @@ static const NSTimeInterval kPointerRest = 4;
                     NSRect cpuBar = NSMakeRect(NSMinX(field)+LMSpace2, NSMaxY(field)-LMSpace1, barW, LMStrokeFocus);
                     [LMRawColor(p.accentText) setFill];
                     [[NSBezierPath bezierPathWithRoundedRect:cpuBar xRadius:LMStrokeFocus*0.5 yRadius:LMStrokeFocus*0.5] fill];
+                } else if (k==LASortByPower && [e hasPower] && [e powerScore] >= 1.0) {
+                    double frac = MIN(1.0, MAX(0.0, [e powerScore] / 100.0));
+                    CGFloat maxW = MAX(0, NSWidth(field) - 2*LMSpace2);
+                    CGFloat barW = MIN(maxW, MAX(LMStrokeFocus, maxW * frac));
+                    NSRect pwrBar = NSMakeRect(NSMinX(field)+LMSpace2, NSMaxY(field)-LMSpace1, barW, LMStrokeFocus);
+                    [LMRawColor(p.accentText) setFill];
+                    [[NSBezierPath bezierPathWithRoundedRect:pwrBar xRadius:LMStrokeFocus*0.5 yRadius:LMStrokeFocus*0.5] fill];
                 }
                 field = NSInsetRect(field,LMSpace2,0);
             }
@@ -525,8 +537,11 @@ static const NSTimeInterval kPointerRest = 4;
                 }
                 continue;
             }
-            unsigned textInk = (k==LASortByCPU && [e cpuPercent]>0) ? p.accentText :
-                ((k==LASortByIO && ![e hasIORate]) || (k==LASortByPID && [e isGroup])) ? p.muted : p.ink;
+            unsigned textInk = ((k==LASortByCPU && [e cpuPercent]>0) ||
+                (k==LASortByPower && [e hasPower] && [e powerScore] >= 1.0)) ? p.accentText :
+                ((k==LASortByIO && ![e hasIORate]) ||
+                 (k==LASortByPower && (![e hasPower] || [e powerScore] < 0.05)) ||
+                 (k==LASortByPID && [e isGroup])) ? p.muted : p.ink;
             NSTextAlignment align = k==LASortByName ? (isRTL ? NSRightTextAlignment : NSLeftTextAlignment) : NSCenterTextAlignment;
             LAText(values[k],field,LMTypeLabelSize*scale,k==LASortByName,textInk,align);
         }
@@ -1434,7 +1449,10 @@ static const NSTimeInterval kPointerRest = 4;
     }
     NSString *order = [NSString stringWithFormat:@"%@ %@",columns[sort],ascending ? @"↑" : @"↓"];
     NSString *sortTitle = [@"Sort by " stringByAppendingString:order];
-    [sortMenu configure:sortTitle label:filter < 2*unit || sort==LASortByCPUTime || sort==LASortByIO ? order : sortTitle selected:NO palette:p];
+    CGFloat chevronReserve = LMSpace3 * MAX(1, scale) + 2 * LMSpace3;
+    BOOL shortSort = filter < 2*unit || sort==LASortByCPUTime || sort==LASortByIO ||
+        ceil([LMFont(LMTypeLabelSize*scale, NO) widthOfString:sortTitle]) + chevronReserve > filter;
+    [sortMenu configure:sortTitle label:shortSort ? order : sortTitle selected:NO palette:p];
     y += target+gap;
     NSRect area = NSMakeRect(0,y,w,MAX(1,bottom-y));
     [serviceHeader setHidden:!isServices];
@@ -1879,6 +1897,8 @@ static const NSTimeInterval kPointerRest = 4;
             LABytes([entry rssBytes]),(long)[entry threads]];
     if ([entry hasIORate] && [entry ioTotalBytesPerSec] > 0)
         [text appendFormat:@" · Disk I/O %@",LARate([entry ioTotalBytesPerSec])];
+    if ([entry hasPower] && [entry powerScore] >= 0.05)
+        [text appendFormat:@" · Power %@",[entry formattedPowerDetail]];
     [text appendFormat:@" · %@",[entry commandLine]];
     NSView *source = [copyInfo isHidden] ? (NSView *)list : (NSView *)copyInfo;
     if (!LMCopyPlainText(text,source,[source visibleRect])) [self feedback:@"Copy failed. Try Copy Info again." error:YES];
@@ -2199,10 +2219,17 @@ static NSDictionary *bridgeError(NSString *text) {
     NSMutableArray *top = [NSMutableArray array];
     for (LAProcessEntry *entry in rows) {
         if ([top count] == 10) break;
-        [top addObject:[NSDictionary dictionaryWithObjectsAndKeys:
+        NSMutableDictionary *item = [NSMutableDictionary dictionaryWithObjectsAndKeys:
             [NSNumber numberWithInt:[entry pid]],@"pid",[entry name] ?: @"",@"name",
             [NSNumber numberWithDouble:round([entry cpuPercent]*10)/10],@"cpu_percent",
-            [NSNumber numberWithUnsignedLongLong:[entry rssBytes]],@"rss_bytes",nil]];
+            [NSNumber numberWithUnsignedLongLong:[entry rssBytes]],@"rss_bytes",nil];
+        if ([entry hasPower]) {
+            [item setObject:[NSNumber numberWithDouble:round([entry powerScore]*10)/10] forKey:@"power_score"];
+            if (isfinite([entry powerWatts])) {
+                [item setObject:[NSNumber numberWithDouble:round([entry powerWatts]*100)/100] forKey:@"power_watts"];
+            }
+        }
+        [top addObject:item];
     }
     return [NSDictionary dictionaryWithObjectsAndKeys:
         [NSNumber numberWithBool:YES],@"ok",@"LumenActivity",@"app",

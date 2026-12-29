@@ -276,8 +276,22 @@ probe tree-memory
 grep -q 'list box Processes by Memory, descending' tree-memory
 click 676 274
 click 360 350
+# Exercise Power column sort and live discharging ~W attribution.
+echo 0 >/tmp/sim-sys/class/power_supply/AC/online
+echo Discharging >/tmp/sim-sys/class/power_supply/BAT0/status
+echo 14500000 >/tmp/sim-sys/class/power_supply/BAT0/power_now
+click 1028 314 .5
+probe tree-power
+grep -q 'list box Processes by Power, descending' tree-power
+grep -q 'Power ~\|Power <0.1 W' tree-power
+wtype -k Home -s 150 -k Return -s 350
+shot power-battery
+wtype -k Escape -s 250
+echo 1 >/tmp/sim-sys/class/power_supply/AC/online
+echo Charging >/tmp/sim-sys/class/power_supply/BAT0/status
+echo 31800000 >/tmp/sim-sys/class/power_supply/BAT0/power_now
 # A PID sort makes insertion and removal above the selection deterministic.
-click 855 314
+click 775 314
 probe tree-sort
 grep -q 'list box Processes by PID, ascending' tree-sort
 wtype -k Home -s 100
