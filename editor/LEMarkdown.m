@@ -47,11 +47,13 @@ BOOL LELooksLikeMarkdown(NSString *text) {
     [source release];
     [output release];
     [spans release];
+    [checkboxes release];
     free(offsets);
     free(cellEnds);
     [super dealloc];
 }
 - (NSAttributedString *)display { return output; }
+- (NSArray *)checkboxes { return checkboxes; }
 - (NSUInteger)indexAt:(NSUInteger)position {
     NSUInteger lo = 0, hi = [output length];
     while (lo < hi) {
@@ -83,7 +85,7 @@ BOOL LELooksLikeMarkdown(NSString *text) {
         NSRange body = [[pair objectAtIndex:0] rangeValue];
         if (body.location > NSMaxRange(edit)) break;
         if (edit.location <= body.location && NSMaxRange(edit) >= NSMaxRange(body) &&
-            (deleting || !NSEqualRanges(edit, body)))
+            (deleting || [pair count] > 2 || !NSEqualRanges(edit, body)))
             edit = NSUnionRange(edit, [[pair objectAtIndex:1] rangeValue]);
         else if (NSIntersectionRange(edit, body).length) {
             // If only part of the styled run survives on either side, keep
@@ -107,6 +109,23 @@ BOOL LELooksLikeMarkdown(NSString *text) {
     for (NSUInteger i = 0; i < r.length; i++) offsets[first+i] = r.location+i;
     NSString *s = replacement ?: [source substringWithRange:r];
     [output appendAttributedString:[[[NSAttributedString alloc] initWithString:s attributes:attrs] autorelease]];
+}
+// "[ ]" or "[x]" followed by a space or the end of its item or cell becomes one
+// character. Deleting that character also removes the syntax from start on.
+- (BOOL)checkboxAt:(NSUInteger)p before:(NSUInteger)stop from:(NSUInteger)start attributes:(NSDictionary *)attrs {
+    if (p + 3 > stop || [source characterAtIndex:p] != '[' || [source characterAtIndex:p+2] != ']') return NO;
+    unichar mark = [source characterAtIndex:p+1], after = p + 3 < stop ? [source characterAtIndex:p+3] : ' ';
+    if ((mark != ' ' && mark != 'x' && mark != 'X') || (after != ' ' && after != '\t')) return NO;
+    LECheckbox *box = [[LECheckbox new] autorelease];
+    box->on = mark != ' ';
+    box->palette = palette;
+    NSMutableDictionary *style = [NSMutableDictionary dictionaryWithDictionary:attrs];
+    [style setObject:box forKey:LECheckboxAttribute];
+    NSValue *full = [NSValue valueWithRange:NSMakeRange(start, p+3-start)];
+    [spans addObject:[NSArray arrayWithObjects:[NSValue valueWithRange:NSMakeRange(p, 1)], full, box, nil]];
+    [checkboxes addObject:[NSValue valueWithRange:NSMakeRange(p, 3)]];
+    [self append:NSMakeRange(p, 1) substitute:box->on ? @"☑" : @"☐" attributes:style];
+    return YES;
 }
 - (void)inlineText:(NSRange)r attributes:(NSDictionary *)attrs {
     NSUInteger pos = r.location;
@@ -146,7 +165,11 @@ BOOL LELooksLikeMarkdown(NSString *text) {
         if (i > start && [source characterAtIndex:start] == ' ') start++;
         NSUInteger stop = i;
         if (stop > start && [source characterAtIndex:stop-1] == ' ') stop--;
-        [self inlineText:NSMakeRange(start, stop-start) attributes:attrs];
+        NSUInteger text = start;
+        while (text < stop && [source characterAtIndex:text] == ' ') text++;
+        [self append:NSMakeRange(start, text-start) substitute:nil attributes:attrs];
+        if ([self checkboxAt:text before:stop from:text attributes:attrs]) text += 3;
+        [self inlineText:NSMakeRange(text, stop-text) attributes:attrs];
         cellEnds[[output length]] = stop + 1;
         if (i < end) [self append:NSMakeRange(i, 1) substitute:@"\t" attributes:attrs];
         start = i+1;
@@ -157,6 +180,7 @@ BOOL LELooksLikeMarkdown(NSString *text) {
     source = [page copy];
     output = [NSMutableAttributedString new];
     spans = [NSMutableArray new];
+    checkboxes = [NSMutableArray new];
     offsets = calloc([page length]+1, sizeof *offsets);
     palette = colors;
     CGFloat size = 16. * zoom / 100.;
@@ -203,11 +227,15 @@ BOOL LELooksLikeMarkdown(NSString *text) {
             body = NSMakeRange(pos+skip, len-skip);
             [spans addObject:[NSArray arrayWithObjects:[NSValue valueWithRange:body],
                 [NSValue valueWithRange:NSMakeRange(pos,len)], nil]];
-        } else if (!level && [marker length] == 1) {
-            NSUInteger bullet = pos + [m rangeAtIndex:2].location;
-            [self append:NSMakeRange(pos,bullet-pos) substitute:nil attributes:attrs];
-            [self append:NSMakeRange(bullet,1) substitute:@"•" attributes:attrs];
-            body = NSMakeRange(bullet+1,end-bullet-1);
+        } else if (!level && marker) {
+            // A checkbox takes the place of a bullet and follows a number.
+            BOOL bulleted = [marker length] == 1;
+            NSUInteger bullet = pos + [m rangeAtIndex:2].location, item = pos + [m range].length;
+            NSUInteger lead = bulleted ? bullet : item;
+            [self append:NSMakeRange(pos,lead-pos) substitute:nil attributes:attrs];
+            if ([self checkboxAt:item before:end from:lead attributes:attrs]) lead = item+3;
+            else if (bulleted) [self append:NSMakeRange(lead++,1) substitute:@"•" attributes:attrs];
+            body = NSMakeRange(lead,end-lead);
         }
         if (code) [self append:body substitute:nil attributes:attrs];
         else if (table) [self tableRow:body attributes:attrs];

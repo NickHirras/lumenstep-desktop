@@ -84,7 +84,7 @@ static NSArray *LERecentPaths(void) {
     if ([name isEqual:@"After Delay"])
         items = List(@"1 second", @"2 seconds", @"3 seconds", @"4 seconds", @"5 seconds");
     if ([name isEqual:@"Lines"]) items = LELineCommands();
-    if ([name isEqual:@"Markdown"]) items = LEMarkdownCommands();
+    if ([name isEqual:@"Markdown"]) items = [LEMarkdownCommands() arrayByAddingObject:@"Check or Uncheck"];
     if ([name isEqual:@"Zoom"] || [name isEqual:@"Default Zoom"]) {
         for (NSString *n in LEZooms())
             [self add:[n stringByAppendingString:@"%"] to:menu key:nil];
@@ -255,6 +255,7 @@ static NSArray *LERecentPaths(void) {
         return tab->doc->path != nil || [tab->doc->buffer length] > 0;
     if ([key isEqual:@"Undo"]) return [tab->doc->history canUndo];
     if ([key isEqual:@"Redo"]) return [tab->doc->history canRedo];
+    if ([key isEqual:@"Check or Uncheck"]) return [[self selectedCheckboxes] count] > 0;
     if ([group isEqual:@"Markdown"] || [key isEqual:@"Export Plain Text…"])
         return ![Preferences boolForKey:@"NoFormatting"];
 
@@ -525,6 +526,10 @@ static NSArray *LERecentPaths(void) {
         LETab *copy = [[[LETab alloc] initWithBuffer:b path:nil] autorelease];
         copy->language = [@"Plain Text" copy];
         [self save:copy as:YES];
+        return;
+    }
+    if (Is("Check or Uncheck")) {
+        [self toggleCheckboxes:[self selectedCheckboxes]];
         return;
     }
     if ([LELineCommands() containsObject:key] || [LEMarkdownCommands() containsObject:key]) {

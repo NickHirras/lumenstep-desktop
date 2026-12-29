@@ -42,6 +42,45 @@ static LEPanel *panel(LEEditor *owner, NSView *parent) {
     if (range.location != NSNotFound) range.location += tab->base;
     return range;
 }
+- (NSArray *)selectedCheckboxes {
+    NSRange s = tab->selection;
+    if (!markdown || s.location < tab->base || NSMaxRange(s) > tab->base + pageLength) return nil;
+    s.location -= tab->base;
+    NSRange lines = [pageText lineRangeForRange:NSMakeRange(s.location, s.length ? s.length - 1 : 0)];
+    NSMutableArray *found = [NSMutableArray array];
+    for (NSValue *value in [markdown checkboxes])
+        if (NSLocationInRange([value rangeValue].location, lines)) [found addObject:value];
+    while (!s.length && [found count] > 1) // The cell the caret is in, or the first after it.
+        if ([[found objectAtIndex:1] rangeValue].location <= s.location) [found removeObjectAtIndex:0];
+        else [found removeLastObject];
+    return found;
+}
+// One edit, so one Undo. A mixed group is checked first.
+- (void)toggleCheckboxes:(NSArray *)boxes {
+    if (![boxes count] || loading) return;
+    BOOL check = NO;
+    for (NSValue *value in boxes)
+        check |= [pageText characterAtIndex:[value rangeValue].location + 1] == ' ';
+    // Keep to the capital X of a document that uses it.
+    BOOL capital = [pageText rangeOfString:@"[X]"].length && ![pageText rangeOfString:@"[x]"].length;
+    NSUInteger from = [[boxes objectAtIndex:0] rangeValue].location + 1;
+    NSRange edit = NSMakeRange(from, [[boxes lastObject] rangeValue].location + 2 - from);
+    NSMutableString *value = [NSMutableString stringWithString:[pageText substringWithRange:edit]];
+    for (NSValue *box in boxes) {
+        NSUInteger mark = [box rangeValue].location + 1;
+        if (!check || [pageText characterAtIndex:mark] == ' ')
+            [value replaceCharactersInRange:NSMakeRange(mark - from, 1)
+                                 withString:!check ? @" " : capital ? @"X" : @"x"];
+    }
+    NSRange selection = tab->selection;
+    edit.location += tab->base;
+    [tab edit:edit with:value];
+    tab->selection = selection;
+    [self modified];
+    [self refresh];
+    NSAccessibilityPostNotificationWithUserInfo(text, NSAccessibilityAnnouncementRequestedNotification,
+        [NSDictionary dictionaryWithObject:check ? @"Checked" : @"Not checked" forKey:NSAccessibilityAnnouncementKey]);
+}
 static NSString *lePathSuffix(NSString *dir, NSUInteger depth) {
     NSArray *parts = [[dir stringByAbbreviatingWithTildeInPath] pathComponents];
     NSMutableArray *clean = [NSMutableArray array];

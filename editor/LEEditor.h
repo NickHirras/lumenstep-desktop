@@ -137,6 +137,10 @@ typedef enum {
 - (BOOL)offersFormatting;
 - (BOOL)showsMarkdownControls;
 - (NSRange)documentRange:(NSRange)range;
+// Formatted checkboxes, as source ranges on the page. The selected ones are
+// those of its lines, or the nearest one on the caret's line.
+- (NSArray *)selectedCheckboxes;
+- (void)toggleCheckboxes:(NSArray *)boxes;
 - (void)layout;
 - (void)updateChrome;
 - (NSString *)titleForTab:(LETab *)item;

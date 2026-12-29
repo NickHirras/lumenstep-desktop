@@ -735,6 +735,17 @@ static inline NSColor *LMColorMuted(void) { return LMRawColor(LMPaletteCurrent()
 static inline NSColor *LMColorAccent(void) { return LMRawColor(LMPaletteCurrent().accentFill); }
 static inline NSColor *LMColorAccentText(void) { return LMRawColor(LMPaletteCurrent().accentText); }
 static inline NSColor *LMColorAccentSoft(void) { return LMRawColor(LMPaletteCurrent().accentSoft); }
+// The check of a checkbox that fills r. The theme's controls and Editor share it.
+static inline NSBezierPath *LMCheckPath(NSRect r, BOOL flipped) {
+    CGFloat side = MIN(NSWidth(r), NSHeight(r)), x = NSMidX(r), y = NSMidY(r), d = flipped ? -1 : 1;
+    NSBezierPath *path = [NSBezierPath bezierPath];
+    [path setLineCapStyle:NSRoundLineCapStyle];
+    [path setLineJoinStyle:NSRoundLineJoinStyle];
+    [path moveToPoint:NSMakePoint(x-side*.26, y)];
+    [path lineToPoint:NSMakePoint(x-side*.07, y-d*side*.18)];
+    [path lineToPoint:NSMakePoint(x+side*.27, y+d*side*.20)];
+    return path;
+}
 static inline NSColor *LMColorOnAccent(void) { return LMRawColor(LMPaletteCurrent().onAccent); }
 static inline NSColor *LMColorButtonBg(void) { return LMRawColor(LMPaletteCurrent().buttonBg); }
 static inline NSColor *LMColorButtonBorder(void) { return LMRawColor(LMPaletteCurrent().buttonBorder); }

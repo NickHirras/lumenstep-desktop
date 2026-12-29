@@ -134,6 +134,10 @@
                 [c command:[s isEqual:@"b"] ? @"Bold" : [s isEqual:@"i"] ? @"Italic" : @"Link"];
                 return YES;
             }
+            if ([s isEqual:@"\r"] && [[c selectedCheckboxes] count]) {
+                [c command:@"Check or Uncheck"];
+                return YES;
+            }
             if ([s isEqual:@"z"] || [s isEqual:@"y"]) {
                 [c command:[s isEqual:@"z"] ? @"Undo" : @"Redo"];
                 return YES;

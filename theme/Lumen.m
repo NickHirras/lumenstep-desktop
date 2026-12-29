@@ -558,19 +558,13 @@ static void choiceMark(NSRect r, BOOL radio, NSInteger state, BOOL enabled, CGFl
         pillOpt(NSInsetRect(r, side*.29, side*.29), radius, foreground, 0);
         return;
     }
-    NSBezierPath *path = [NSBezierPath bezierPath];
-    [path setLineWidth:LMStrokeFocus];
-    [path setLineCapStyle:NSRoundLineCapStyle];
-    [path setLineJoinStyle:NSRoundLineJoinStyle];
-    CGFloat x = NSMidX(r), y = NSMidY(r), d = flipped ? -1 : 1;
+    NSBezierPath *path = LMCheckPath(r, flipped);
     if (state == NSMixedState) {
-        [path moveToPoint:NSMakePoint(x-side*.25, y)];
-        [path lineToPoint:NSMakePoint(x+side*.25, y)];
-    } else {
-        [path moveToPoint:NSMakePoint(x-side*.26, y)];
-        [path lineToPoint:NSMakePoint(x-side*.07, y-d*side*.18)];
-        [path lineToPoint:NSMakePoint(x+side*.27, y+d*side*.20)];
+        [path removeAllPoints];
+        [path moveToPoint:NSMakePoint(NSMidX(r)-side*.25, NSMidY(r))];
+        [path lineToPoint:NSMakePoint(NSMidX(r)+side*.25, NSMidY(r))];
     }
+    [path setLineWidth:LMStrokeFocus];
     [rgb(foreground) setStroke];
     [path stroke];
 }

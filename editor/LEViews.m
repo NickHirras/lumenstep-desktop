@@ -1364,7 +1364,40 @@ static void LEDrawGlyph(LEButtonIcon kind, NSRect box, NSColor *color, CGFloat s
         [owner zoom:LEStep(owner->tab->zoom, [event magnification] > 0 ? 1 : -1)
                  at:[self convertPoint:[event locationInWindow] fromView:nil]];
 }
+// The character of the checkbox under the pointer, with some room around it.
+- (NSUInteger)checkboxFor:(NSEvent *)event {
+    if (!owner || !owner->markdown || ![self isEditable]) return NSNotFound;
+    LETableLayout *lm = (LETableLayout *)[self layoutManager];
+    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil], o = [self textContainerOrigin];
+    p = NSMakePoint(p.x - o.x, p.y - o.y);
+    NSUInteger glyph = [lm glyphIndexForPoint:p inTextContainer:[self textContainer]];
+    if (glyph >= [lm numberOfGlyphs]) return NSNotFound;
+    NSUInteger near = [lm characterIndexForGlyphAtIndex:glyph];
+    for (NSUInteger i = near ? near - 1 : 0; i <= near + 1; i++) {
+        NSRect box = [lm checkboxRectAt:i];
+        if (NSPointInRect(p, NSInsetRect(box, -LMSpace1, -LMSpace1)) && !NSIsEmptyRect(box)) return i;
+    }
+    return NSNotFound;
+}
 - (void)mouseDown:(NSEvent *)event {
+    NSUInteger box = [event modifierFlags] & (NSShiftKeyMask | NSControlKeyMask | NSCommandKeyMask | NSAlternateKeyMask)
+        ? NSNotFound : [self checkboxFor:event];
+    if (box != NSNotFound) {
+        // Like any checkbox, it changes on release. The caret stays where it is.
+        LETableLayout *lm = (LETableLayout *)[self layoutManager];
+        BOOL inside = YES;
+        do {
+            lm->pressed = inside ? box : NSNotFound;
+            [self setNeedsDisplay:YES];
+            event = [[self window] nextEventMatchingMask:NSLeftMouseUpMask | NSLeftMouseDraggedMask];
+            inside = [self checkboxFor:event] == box;
+        } while ([event type] != NSLeftMouseUp);
+        lm->pressed = NSNotFound;
+        [self setNeedsDisplay:YES];
+        NSUInteger start = [owner->markdown sourceRange:NSMakeRange(box, 1)].location;
+        if (inside) [owner toggleCheckboxes:[NSArray arrayWithObject:[NSValue valueWithRange:NSMakeRange(start, 3)]]];
+        return;
+    }
     if (owner->detached) {
         owner->detached = NO;
         owner->tab->selection = NSMakeRange(owner->tab->base, 0);

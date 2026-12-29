@@ -110,7 +110,7 @@ int main(void) {
         assert(NSMinX(lineOf(v, at(v, @"Scope"))) == NSMinX(lineOf(v, at(v, @"creative"))));
         assert(NSMaxX(lineOf(v, at(v, @"Done"))) < NSMinX(lineOf(v, at(v, @"Wave"))));
         assert(NSMaxX(lineOf(v, at(v, @"Wave"))) < NSMinX(lineOf(v, at(v, @"annotation"))));
-        assert(NSMinY(lineOf(v, at(v, @"[X]"))) == NSMinY(lineOf(v, at(v, @"First"))));
+        assert(NSMinY(lineOf(v, at(v, @"☑"))) == NSMinY(lineOf(v, at(v, @"First"))));
         for (NSString *zoom in List(@"200%", @"50%", @"100%")) {
             [c command:zoom];
             check(c);
@@ -137,7 +137,7 @@ int main(void) {
     NSUInteger from = at(v, @"3A") + 1;
     [v setSelectedRange:NSMakeRange(from, 0)];
     NSUInteger next = move(v, @selector(moveDown:));
-    assert(NSMinY(caret(v, next)) > NSMinY(caret(v, from)) && next < at(v, @"[ ]"));
+    assert(NSMinY(caret(v, next)) > NSMinY(caret(v, from)) && next < at(v, @"☐"));
     assert(NSMinX(lineOf(v, next)) == NSMinX(lineOf(v, from)));
     [v setSelectedRange:NSMakeRange(at(v, @"First") + 2, 0)];
     assert(NSLocationInRange(move(v, @selector(moveDown:)), NSMakeRange(at(v, @"Second"), 7)));

@@ -12,11 +12,14 @@ BOOL LELooksLikeMarkdown(NSString *text);
     NSUInteger *offsets;
     NSMutableArray *spans;
     NSUInteger *cellEnds;
+    NSMutableArray *checkboxes;
     LMPalette palette;
 }
 - (id)initWithPage:(NSString *)page zoom:(NSInteger)zoom palette:(LMPalette)colors;
 - (NSAttributedString *)display;
 - (NSRange)displayRange:(NSRange)range;
 - (NSRange)sourceRange:(NSRange)range;
+// Source ranges of each "[ ]" and "[x]" that starts a list item or a cell.
+- (NSArray *)checkboxes;
 - (NSRange)editRange:(NSRange)range replacement:(NSString **)value;
 @end

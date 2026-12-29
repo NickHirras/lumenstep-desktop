@@ -4,6 +4,7 @@
 #import <GNUstepGUI/GSHorizontalTypesetter.h>
 
 NSString *const LETableAttribute = @"LETable";
+NSString *const LECheckboxAttribute = @"LECheckbox";
 static const CGFloat MinimumCell = 24, LongestWord = 160;
 
 typedef struct LERow {
@@ -31,6 +32,9 @@ typedef struct LERow {
     [alignments release];
     [super dealloc];
 }
+@end
+
+@implementation LECheckbox
 @end
 
 typedef struct {
@@ -189,6 +193,7 @@ static void addLine(NSMutableData *lines, NSUInteger from, NSUInteger to, CGFloa
 - (id)init {
     if (!(self = [super init])) return nil;
     edges = [[NSMapTable strongToStrongObjectsMapTable] retain];
+    pressed = NSNotFound;
     LETableTypesetter *setter = [LETableTypesetter new];
     [self setTypesetter:setter];
     [setter release];
@@ -406,6 +411,64 @@ static void addLine(NSMutableData *lines, NSUInteger from, NSUInteger to, CGFloa
     if (fraction > .5 && [self characterOfGlyph:hit] != '\n' &&
         (hit + 1 < NSMaxRange(line) || character + 1 == length)) character++;
     return character;
+}
+// The font may lack ☐ and ☑, or a stand-in may draw them at any width. Give the
+// box one width where glyphs are stored, so layout, drawing and clicks agree.
+- (void)insertGlyphs:(const NSGlyph *)list withAdvancements:(const NSSize *)advancements length:(NSUInteger)length
+    forStartingGlyphAtIndex:(NSUInteger)glyph characterIndex:(NSUInteger)index {
+    NSTextStorage *store = [self textStorage];
+    NSSize sizes[MAX(length, 1)];
+    memcpy(sizes, advancements, length * sizeof *sizes);
+    for (NSUInteger i = index; i < MIN(index + length, [store length]); i++)
+        if ([store attribute:LECheckboxAttribute atIndex:i effectiveRange:NULL])
+            sizes[i - index].width = [[store attribute:NSFontAttributeName atIndex:i effectiveRange:NULL] pointSize];
+    [super insertGlyphs:list withAdvancements:sizes length:length forStartingGlyphAtIndex:glyph characterIndex:index];
+}
+- (NSRect)checkboxRectAt:(NSUInteger)character {
+    NSTextStorage *store = [self textStorage];
+    if (character >= [store length] ||
+        ![store attribute:LECheckboxAttribute atIndex:character effectiveRange:NULL]) return NSZeroRect;
+    NSUInteger glyph = [self glyphRangeForCharacterRange:NSMakeRange(character, 1) actualCharacterRange:NULL].location;
+    NSPoint line = [self lineFragmentRectForGlyphAtIndex:glyph effectiveRange:NULL].origin;
+    NSPoint start = [self locationForGlyphAtIndex:glyph];
+    CGFloat size = [[store attribute:NSFontAttributeName atIndex:character effectiveRange:NULL] pointSize];
+    CGFloat side = round(size);
+    // Centered on the capitals beside it.
+    return NSMakeRect(round(line.x + start.x),
+                      round(line.y + start.y - size * .36 - side / 2), side, side);
+}
+- (void)drawCheckbox:(LECheckbox *)box in:(NSRect)r pressed:(BOOL)down {
+    const LMPalette *p = &box->palette;
+    CGFloat radius = NSWidth(r) * LMRadiusCheckbox / LMSizeChoiceMark, rule = LMStrokeRule;
+    unsigned fill = box->on ? p->accentFill : p->fieldBg;
+    if (down) fill = LMMixHex(fill, box->on ? 0 : p->ink, LMOpacityPressed);
+    [LMRawColor(box->on ? p->accentFill : p->fieldBorder) setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:r xRadius:radius yRadius:radius] fill];
+    [LMRawColor(fill) setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(r, rule, rule) xRadius:radius - rule yRadius:radius - rule] fill];
+    if (!box->on) return;
+    NSBezierPath *check = LMCheckPath(r, YES);
+    [check setLineWidth:NSWidth(r) * LMStrokeFocus / LMSizeChoiceMark];
+    [LMRawColor(p->onAccent) setStroke];
+    [check stroke];
+}
+// Text as usual, with a control in place of each ☐ and ☑.
+- (void)drawGlyphsForGlyphRange:(NSRange)range atPoint:(NSPoint)origin {
+    if (!range.length) return;
+    NSTextStorage *store = [self textStorage];
+    NSRange characters = [self characterRangeForGlyphRange:range actualGlyphRange:NULL], run;
+    NSUInteger from = range.location;
+    for (NSUInteger i = characters.location; i < NSMaxRange(characters); i = NSMaxRange(run)) {
+        LECheckbox *box = [store attribute:LECheckboxAttribute atIndex:i longestEffectiveRange:&run inRange:characters];
+        if (!box) continue;
+        NSRange glyph = [self glyphRangeForCharacterRange:run actualCharacterRange:NULL];
+        if (glyph.location > from)
+            [super drawGlyphsForGlyphRange:NSMakeRange(from, glyph.location - from) atPoint:origin];
+        from = NSMaxRange(glyph);
+        [self drawCheckbox:box in:NSOffsetRect([self checkboxRectAt:i], origin.x, origin.y) pressed:i == pressed];
+    }
+    if (from < NSMaxRange(range))
+        [super drawGlyphsForGlyphRange:NSMakeRange(from, NSMaxRange(range) - from) atPoint:origin];
 }
 - (void)drawBlocksInRect:(NSRect)rect container:(NSTextContainer *)container atPoint:(NSPoint)origin {
     [self glyphRangeForTextContainer:container];
