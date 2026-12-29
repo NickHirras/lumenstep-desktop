@@ -90,7 +90,10 @@ class BranchTests(unittest.TestCase):
         request = self.submit.call_args.args[3]
         self.assertEqual(request.prompt, 'A different question')
         self.assertFalse(request.remote_session_id or request.full_access or request.attached_folders)
-        self.assertEqual(self.parent, parent)
+        # Every save dates the chats for Assistant's list, the untouched parent too.
+        dated = ('activity_at', 'activity_seen')
+        self.assertEqual({k: v for k, v in self.parent.items() if k not in dated},
+                         {k: v for k, v in parent.items() if k not in dated})
 
     def test_interrupted_and_failed_turns_are_never_offered_or_quoted(self):
         self.parent['messages'] = (pair(0, error='failure') + pair(1, stopped=True)
