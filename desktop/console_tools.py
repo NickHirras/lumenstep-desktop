@@ -48,7 +48,7 @@ def _state(value):
     return 'unknown'
 
 
-def _detail(tool):
+def _detail(tool, kept):
     # What a tool was given and returned is not in the conversation, only how much it found.
     found = tool.get('found')
     if isinstance(found, str) and re.fullmatch(r'[\d,]{1,21} [a-z]{4,7}', found):
@@ -56,7 +56,7 @@ def _detail(tool):
     state = _state(tool.get('state'))
     if state == 'error':
         return 'Check the failure in Assistant · Ctrl+O'
-    return '' if state == 'pending' else 'Details in Assistant · Ctrl+O'
+    return 'Details in Assistant · Ctrl+O' if tool.get('id') in kept else ''
 
 
 # A per-broker key avoids exposing even a guessable digest of a private path.
@@ -153,7 +153,8 @@ def summarize(message, details=False, *, tid=None):
     if len(tools) > len(recent):
         row['earlierTools'] = len(tools) - len(recent)
     if details:
-        row['details'] = [_detail(t) for t in recent]
+        kept = {s.get('id') for s in message.get('steps') or () if isinstance(s, dict) and s.get('detail') is True}
+        row['details'] = [_detail(t, kept) for t in recent]
     if outcomes := [item for item, _ in _verified(tid, message)]:
         row['outcomes'] = outcomes
     return row

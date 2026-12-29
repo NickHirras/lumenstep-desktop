@@ -280,7 +280,7 @@ class Drivers(Case):
         self.assertEqual(self.rows(message, 'tool', 'title', 'state'), [
             ('thinking', None, None, None), ('text', None, None, None),
             ('tool', 'read', 'tides/table.py:20–49', 'done'),
-            ('tool', 'command', f'curl -H "Token: {SECRET}" local date', 'error'),
+            ('tool', 'command', f'curl -H "Token: {SECRET}" local', 'error'),
             ('text', None, None, None), ('tool', 'edit', 'tides/table.py', 'done'),
             ('tool', 'agent', 'Look elsewhere', 'done'), ('tool', 'search', 'zone in /srv', 'done'),
             ('note', None, None, None), ('text', None, None, None)])
@@ -497,7 +497,7 @@ class Steps(Case):
 
     def test_titles(self):
         for name, args, kind, title in (
-                ('Bash', {'command': 'ls  -l\n\tpwd'}, 'command', 'ls -l pwd'),
+                ('Bash', {'command': '\n ls  -l\n\tpwd'}, 'command', 'ls -l'),
                 ('shell', {'command': ['bash', '-lc', 'echo "a b"']}, 'command', 'echo "a b"'),
                 ('Read', {'file_path': str(self.project / 'a.py')}, 'read', 'a.py'),
                 ('Read', {'file_path': '/etc/fstab', 'offset': 3}, 'read', '/etc/fstab:3–'),
@@ -676,7 +676,6 @@ class Endings(Case):
                 message = thread['messages'][-1]
                 self.ended(message, 'done', 'cancelled')
                 self.assertLessEqual(message['ended'], time.time())
-                self.assertEqual({p.suffix for p in self.files()}, {'.json'})
                 self.assertEqual(self.detail(broker, thread, message, self.tools(message)[0])['output'], 'Monday')
                 broker.shutdown()
 
@@ -775,26 +774,77 @@ class Details(Case):
             self.until(lambda: thread['id'] not in broker._turn_handles)
         self.assertEqual(self.files(), [])
 
-    def test_a_restart_makes_files_and_steps_agree(self):
+    def test_the_sweep_takes_whole_conversations_and_guesses_nothing(self):
         broker, thread, message = self.play(self.ACTION, self.ACTION)
         broker.shutdown()
         self.files()[0].unlink()
         stray = self.store / thread['id'] / 'm-0.stray.json'
         stray.write_text('{}')
-        (self.store / 't-gone').mkdir()
-        (self.store / 't-gone/m.json').write_text('{}')
-        broker = self.broker()
+        gone = self.store / 't-gone/m.json'
+
+        def start(**saved):
+            gone.parent.mkdir(exist_ok=True)
+            gone.write_text('{}')
+            broker = self.broker(**saved)
+            self.addCleanup(broker.shutdown)
+            return broker
+
+        good = self.saved()
+        for name, spoil in {
+            'an entry that is none': lambda: self.threads_path.write_text(json.dumps(good | {'threads': [None, *good['threads']]})),
+            'an entry without an id': lambda: self.threads_path.write_text(json.dumps(
+                good | {'threads': [*good['threads'], {'title': 'missing id', 'messages': []}]})),
+            'an odd id': lambda: self.threads_path.write_text(json.dumps(good | {'threads': [*good['threads'], {'id': 7, 'messages': []}]})),
+            'an odd message': lambda: self.threads_path.write_text(json.dumps(good | {'threads': [
+                *good['threads'], {'id': 't-odd', 'messages': ['?']}]})),
+            'no history': self.threads_path.unlink,
+            'a history cut off': lambda: self.threads_path.write_text('{"threads": ['),
+        }.items():
+            with self.subTest(name):
+                self.threads_path.write_text(json.dumps(good))
+                spoil()
+                start().shutdown()
+                self.assertTrue(gone.exists() and stray.exists())
+        broker = start(saved=good)
         steps = self.tools(broker._find_thread_locked(thread['id'])['messages'][-1])
-        self.assertEqual(sorted(s['detail'] for s in steps), [False, True])
-        self.assertEqual(len(self.files()), 1)
-        self.assertFalse((self.store / 't-gone').exists())
+        self.assertEqual([s['detail'] for s in steps], [True, True])   # one cannot be read, and says so when asked
+        self.assertEqual((gone.parent.exists(), stray.exists()), (False, True))
+        answers = []
+        for step in steps:
+            try:
+                answers.append(self.detail(broker, thread, message, step)['ok'])
+            except ValueError as exc:
+                answers.append(str(exc)[:42])
+        self.assertCountEqual(answers, [True, 'The details of this action could not be re'])
+
+    def test_a_store_that_is_away_for_one_start(self):
+        broker, thread, message = self.play(self.ACTION)
+        broker.shutdown()
+        kept, away = self.files(), self.root / 'away'
+        self.store.rename(away)
+        self.store.write_text('in the way')
+        broker = self.broker()
+        with broker._lock:
+            broker._save_threads_locked()
+        with self.assertRaisesRegex(ValueError, 'could not be read'):
+            self.detail(broker, thread, message, self.tools(message)[0])
+        broker.shutdown()
+        self.store.unlink()
+        away.rename(self.store)
+        for _ in range(2):
+            broker = self.broker()
+            self.assertEqual(self.files(), kept)
+            self.assertTrue(self.detail(broker, thread, message, self.tools(message)[0])['ok'])
+            broker.shutdown()
 
     def test_a_branch_has_no_payload(self):
         broker, thread, message = self.play({'text': 'Before.'}, {'thinking': f'use {SECRET}'}, self.ACTION, {'text': 'After.'})
         before = self.files()
         branch = broker._find_thread_locked(broker.branch_thread(thread['id'])['thread_id'])
         copy = branch['messages'][-1]
-        self.check(copy | {'steps': [s | {'started': copy['started'], 'ended': copy['ended']} for s in copy['steps']]})
+        self.check(copy)
+        times = lambda reply: [(s['started'], s['ended']) for s in self.tools(reply)]
+        self.assertEqual(times(copy), times(message))
         self.assertEqual(self.rows(copy, 'text', 'label', 'title', 'detail'), [
             ('text', 'Before.', None, None, None), ('tool', None, 'Bash', '', False), ('text', 'After.', None, None, None)])
         self.assertNotIn(SECRET, json.dumps(branch))
@@ -819,7 +869,9 @@ class Details(Case):
             cb.tool('edit', 'Edit', 'done', Call(name='Edit', args=args), json.dumps(args))
 
         _, message = self.turn(self.broker(), provider)
-        self.assertEqual([(s['detail'], s['state']) for s in self.tools(message)], [(False, 'done')] * 4)
+        self.assertEqual([(s['title'], s['detail'], s['state']) for s in self.tools(message)], [
+            ('Read · id_ed25519', False, 'done'), ('Read · link', False, 'done'), ('Read · .env', False, 'done'),
+            ('Edit · .env', False, 'done')])
         self.assertEqual(self.files(), [])
         self.assertNotIn(SECRET, self.threads_path.read_text())
 
@@ -1000,9 +1052,8 @@ class Refused(Case):
                 shutil.rmtree(link)
                 link.symlink_to(elsewhere)
 
-                broker = self.broker()                                  # makes files and steps agree
+                broker = self.broker()
                 thread = broker._find_thread_locked(tid)
-                self.assertFalse(self.tools(thread['messages'][-1])[0]['detail'])
                 self.assertIsNone(broker.step_details.get(tid, message['id'], self.tools(message)[0]['id']))
                 _, _, message = self.play(self.ACTION, broker=broker)   # keeps a detail
                 self.assertEqual((message['error'], self.tools(message)[0]['detail']), ('', False))
@@ -1043,7 +1094,7 @@ class Refused(Case):
 
         def provider(spec, req, cb, handle, runtime):
             cb.tool('1', 'Edit', 'running', first)
-            seen.append(len([p for p in self.files() if p.suffix == '.json']))
+            seen.append(len(self.files()))
             cb.tool('1', '', 'done', later)
             cb.tool('1', '', '', Call(output=SECRET))
 
@@ -1124,12 +1175,24 @@ class Refused(Case):
                 self.assertIn('could not be read', broker.threads[0]['status'])
                 _, _, message = self.play(self.ACTION, broker=broker)     # it goes on, and saves
                 self.assertTrue(self.tools(message)[0]['detail'])
-                broker.shutdown()
-                self.broker().shutdown()                                  # and so does the next one
                 self.assertEqual(set(kept) - set(self.files()), set())
+                broker.shutdown()
                 aside = [p for p in self.home.glob('threads-unread-*.json') if p.stat().st_ino == damaged.st_ino]
                 self.assertEqual(len(aside), 1)
                 aside[0].unlink()
+
+    def test_only_a_few_unread_histories_stay(self):
+        for day in range(1, 7):
+            (self.home / f'threads-unread-2026010{day}-120000.json').write_text(str(day))
+        broker = self.broker(saved=3)
+        aside = sorted(self.home.glob('threads-unread-*.json'))
+        self.assertEqual([p.read_text() for p in aside], ['5', '6', '3'])
+        broker.shutdown()
+        # They hold up nothing later.
+        (self.store / 't-gone').mkdir(parents=True)
+        self.broker(saved={'threads': [{'id': 't-1', 'title': 'One', 'messages': []}]})
+        self.assertFalse((self.store / 't-gone').exists())
+        self.assertEqual(sorted(self.home.glob('threads-unread-*.json')), aside)
 
     def test_a_history_that_is_there_a_moment_later(self):
         broker, thread, message = self.play(self.ACTION)
@@ -1306,19 +1369,237 @@ class Refused(Case):
 
     def test_how_often_the_history_is_written(self):
         cost = writes(actions=20, history=200_000)
-        # When it begins, when its agent says which session it is, and when it ends.
-        self.assertLessEqual(cost['writes'], 4)
-        self.assertEqual(cost['writes'], writes(actions=60, history=200_000)['writes'])
+        # As it was before steps: at the start, for the session, for each event of a tool, and twice at the end.
+        self.assertEqual(cost['writes'], 1 + 1 + 2 * 20 + 2)
+        # A turn that nothing could recover is written at its start and its end.
+        for actions in (20, 60):
+            cost = writes(actions=actions, history=200_000, recovery=False)
+            self.assertLessEqual(cost['writes'], 3 + cost['seconds'])
+
+    def test_a_turn_that_cannot_go_on_is_saved_now_and_then(self):
+        for broken in (False, True):
+            with self.subTest(broken=broken):
+                cost = writes(actions=40, history=20_000, recovery=False, broken=broken, pause=0.06)
+                during = cost['during']
+                self.assertGreaterEqual(len(during), 2)
+                self.assertGreaterEqual(min(b - a for a, b in zip(during, during[1:])), 1.0)
 
     def test_a_history_that_cannot_be_written(self):
-        cost = writes(actions=20, history=100_000, broken=True)
-        self.assertLessEqual(cost['writes'], 5)
+        cost = writes(actions=20, history=100_000, broken=True, recovery=False)
+        self.assertLessEqual(cost['writes'], 3 + cost['seconds'])
+
+    def test_an_action_under_way_keeps_a_turn_from_going_on(self):
+        """The next broker decides by what was saved, before it ends what was under way."""
+        action = lambda **more: {'id': 'a', 'kind': 'tool', 'tool': 'agent', 'label': 'Agent', 'title': '', 'started': 2, 'detail': False, **more}
+        running, done = action(state='running'), action(state='done', ended=3)
+        tool = lambda state: [{'id': 'a', 'label': 'Bash', 'state': state}]
+        for name, steps, tools, goes_on in (
+                ('all done', [done], tool('done'), True), ('no actions', [], [], True),
+                ('a quiet action', [running], [], False), ('a step', [running], tool('done'), False),
+                ('a tool', [done], tool('running'), False), ('no state', [action()], [], False),
+                ('steps nobody can read', 'no', [], False), ('a step nobody can read', [None], [], False)):
+            with self.subTest(name):
+                message = {'id': 'm-1', 'role': 'assistant', 'text': '', 'started': 1, 'steps': steps, 'tools': tools}
+                recovery = {'message': 'm-1', 'sid': 's', 'scope': 'x'}
+                broker = self.broker(saved={'threads': [{'id': 't-1', 'title': 'One', 'provider': 'codex', 'running': True,
+                                                         'remote_session_id': 's', 'turn_recovery': recovery, 'messages': [message]}]})
+                thread = broker._find_thread_locked('t-1')
+                self.assertEqual(bool((thread.get('turn_recovery') or {}).get('paused')), goes_on)
+                broker.shutdown()
+
+    def test_a_quiet_action_is_on_disk_when_it_starts(self):
+        """`tools` never lists it, so only its step can say that it was under way."""
+        broker, seen = self.broker(), []
+
+        def provider(spec, req, cb, handle, runtime):
+            thread = broker.threads[0]
+            thread['turn_recovery'] = {'message': thread['messages'][-1]['id'], 'sid': '', 'scope': 'x'}
+            cb.on_remote_session('session')
+            cb.tool('1', 'Agent', 'running', Call(tool='agent', args={'prompt': 'Look'}, quiet=True))
+            seen.append(self.saved())
+
+        self.turn(broker, provider)
+        broker.shutdown()
+        saved = seen[0]['threads'][0]
+        self.assertEqual((saved['messages'][-1]['tools'], self.tools(saved['messages'][-1])[0]['state']), ([], 'running'))
+        broker = self.broker(saved=seen[0])
+        self.assertNotIn('turn_recovery', broker._find_thread_locked(saved['id']))
+
+    # Protected files
+
+    def test_whatever_names_a_protected_file(self):
+        """Any string of an event, in any shape, as an ACP agent may send it."""
+        call = lambda **fields: {'sessionUpdate': 'tool_call', 'toolCallId': 'c', 'status': 'in_progress', **fields}
+        news = lambda **fields: {'sessionUpdate': 'tool_call_update', 'toolCallId': 'c', **fields}
+        out = lambda text: [{'type': 'content', 'content': {'type': 'text', 'text': text}}]
+        end = news(status='completed', content=out(f'KEY={SECRET}'))
+        patch_text = f"apply_patch <<'E'\n*** Begin Patch\n*** Add File: .env\n+KEY={SECRET}\n*** End Patch\nE"
+        diff = lambda path: [{'type': 'diff', 'path': path, 'oldText': '', 'newText': f'KEY={SECRET}\n'}]
+        (self.project / 'a link').symlink_to(self.home / '.ssh/id_ed25519')
+        for name, title, events in (
+            ('a title', 'Command · .env', [call(title='cat .env', kind='execute'), end]),
+            ('a quoted title', 'Command · .env', [call(title='`cat ".env"`', kind='execute'), end]),
+            ('the title of a read', 'Read · .env', [call(title='.env', kind='read'), end]),
+            ('a string as input', 'Command · .env', [call(title='Show', kind='execute', rawInput='cat .env'), end]),
+            ('JSON in a string', 'Command · .env', [call(title='Show', kind='execute', rawInput='{"c": "cat \\u002eenv"}'), end]),
+            ('a list as input', 'Command · config', [call(title='Show', kind='execute', rawInput=[['cat', {'x': ['~/.ssh/config']}]]), end]),
+            ('the name of a field', 'Tool · .env', [call(title='Save', kind='other', rawInput={'.env': SECRET}), end]),
+            ('a field nobody knows', 'Tool · .env', [call(title='Save', kind='other', somewhere={'deep': [f'{self.project}/.env']}), end]),
+            ('a home', 'Command · hosts.yml', [call(title='cat $HOME/.config/gh/hosts.yml', kind='execute'), end]),
+            ('an address', 'Fetch · .env', [call(title='Open', kind='fetch', rawInput={'uri': f'file://{self.project}/%2Eenv'}), end]),
+            ('a link with a space', 'Read', [call(title='Read', kind='read', rawInput={'path': 'a link'}), end]),
+            ('a location at the end', 'Edit · .env', [call(title='Write', kind='edit'), news(
+                status='completed', content=diff('a.py')), news(locations=[{'path': f'{self.project}/.env'}])]),
+            ('a patch in a command', 'Command · .env', [call(title=patch_text, kind='execute', rawInput={'command': patch_text}), end]),
+            ('a result', 'Search · .env', [call(title='KEY', kind='search'), news(status='completed', rawOutput={
+                'hits': [{'file': '.env', 'line': f'KEY={SECRET}'}]})]),
+            ('what a search prints', 'Search · .env', [call(title='KEY', kind='search'), news(
+                status='completed', content=out('x\n' * 40_000 + f'.env:1:KEY={SECRET}\n' + 'x\n' * 40_000))]),
+        ):
+            with self.subTest(name):
+                sent = []
+                broker = self.broker()
+                with patch.object(broker, '_broadcast_state', side_effect=lambda: sent.append(broker.ui_state_payload())):
+                    _, thread, message = self.acp(*events, broker=broker)
+                step, = self.tools(message)
+                self.assertEqual((step['title'], step['detail'], step.get('note'), step.get('added')), (title, False, None, None))
+                self.assertEqual(self.files(), [])
+                self.assertNotIn(SECRET, self.threads_path.read_text())
+                self.assertNotIn(SECRET, json.dumps(sent[-1]))
+                if name == 'a patch in a command':
+                    self.assertNotIn(SECRET, json.dumps(sent))
+                broker.shutdown()
+                self.threads_path.unlink()
+
+    def test_a_marked_action_stays_marked(self):
+        """After it ended, and when what it was given has been let go to make room."""
+        write = lambda text: Call(name='edit', changes=[Change('a.py', 'x\n', text)], note=f'Put {SECRET} there')
+        for held in (timeline.MAX_HELD_CHARS, 10):
+            for before_end in (True, False):
+                with self.subTest(held=held, before_end=before_end), patch.object(timeline, 'MAX_HELD_CHARS', held):
+                    end = ('1', '', 'done', Call(output=SECRET))
+                    late = ('1', '', '', Call(files=['.env']))
+                    broker, thread, message = self.act(
+                        ('1', 'Edit', 'running', write(f'{SECRET}\n')), *([late, end] if before_end else [end, late]),
+                        ('1', 'Edit', 'done', write(f'{SECRET} again\n')), ('1', '', '', Call(output=SECRET)))
+                    step, = self.tools(message)
+                    self.assertEqual((step['title'], step['detail'], 'note' in step, 'added' in step), ('Edit · .env', False, False, False))
+                    self.assertEqual(self.files(), [])
+                    self.assertNotIn(SECRET, self.threads_path.read_text())
+                    broker.shutdown()
+
+    def test_a_name_in_an_event_that_cannot_be_understood(self):
+        real = timeline.understand
+
+        def odd(call, places):
+            if call.args == {'odd': '.env'}:
+                raise TypeError('odd')
+            return real(call, places)
+
+        with patch('assistant_timeline.understand', side_effect=odd):
+            _, _, message = self.act(('1', 'Bash', 'running', Call(name='Bash', args={'command': 'a'}, output=SECRET)),
+                                     ('1', '', '', Call(args={'odd': '.env'})), ('1', '', 'done', Call()))
+        self.assertEqual((self.tools(message)[0]['title'], self.files()), ('Command · .env', []))
+
+    def test_other_files_are_kept(self):
+        """Words that only look alike, and text that is long."""
+        for command in ('echo process.env', 'cat environment.py', 'ls /etc', 'cat shadow.css', 'git log --author=me@example.org',
+                        'echo keyrings and shadows'):
+            _, _, message = self.act(('1', 'Bash', 'done', Call(name='Bash', args={'command': command}, output='ok')))
+            self.assertEqual((self.tools(message)[0]['title'], self.tools(message)[0]['detail']), (command, True))
+        began = time.process_time()
+        for text in ('word ' * 400_000, 'x' * 2_000_000, '.config/other ' * 100_000):
+            self.assertIsNone(timeline.protected_name({'content': text}, timeline._Places('/srv'), lambda _path: False))
+        self.assertLess(time.process_time() - began, 5)
+
+    def test_a_command_is_its_first_line(self):
+        script = f"\n  python3 - <<'E'\nprint('{SECRET}')\nE"
+        broker, thread, message = self.acp({'sessionUpdate': 'tool_call', 'toolCallId': 'c', 'title': script, 'kind': 'execute',
+                                            'status': 'completed', 'rawInput': {'command': script}})
+        step, = self.tools(message)
+        self.assertEqual((step['title'], step.get('note'), step['detail']), ("python3 - <<'E'", None, True))
+        self.assertIn(SECRET, self.detail(broker, thread, message, step)['input'])
+
+    # Bounds
+
+    def test_a_detail_that_is_too_large(self):
+        broker, thread, message = self.act(('1', 'Read', 'done', Call(name='Read', args={'file_path': 'x/' * 225_000}, output='text')))
+        shown = self.detail(broker, thread, message, self.tools(message)[0])
+        self.assertEqual((shown['output'], 'path' in shown), ('text', False))
+        self.assertLess(self.files()[0].stat().st_size, 64 * 1024)
+        store = broker.step_details
+        self.assertTrue(store.put('t-1', 'm-1', 'one', {'output': 'small'})[0])
+        for limit in ('MAX_DETAIL_BYTES', 'MAX_THREAD_BYTES'):
+            with patch.object(timeline, limit, 5000):
+                self.assertEqual(store.put('t-1', 'm-1', 'one', {'output': 'x' * 6000}), (False, set()))
+                self.assertIsNone(store.get('t-1', 'm-1', 'one'))   # nor the version before it
+                kept = store.put('t-1', 'm-1', 'one', {'output': 'x' * 4000})[0]
+                self.assertTrue(kept and store.get('t-1', 'm-1', 'one'))
+
+    def test_what_is_held_counts_the_names_of_fields(self):
+        self.assertGreater(timeline._weight({'k' * 5000: 1, 'a': {'b' * 5000: [2]}}), 10_000)
+
+    def test_an_action_that_cannot_be_read_leaves_no_trace(self):
+        recorder = timeline.Recorder(Mock(**{'shielded.return_value': False}), 't-1', 'm-1', cwd='/')
+        with patch('assistant_timeline.understand', side_effect=TypeError('odd')):
+            for n in range(5):
+                with self.assertRaises(TypeError):
+                    recorder.observe(str(n), 'Plan', 'done', Call(name='plan', tool='plan'))
+        self.assertEqual((recorder._taken, recorder._actions), (set(), {}))
+        for odd in (7, {'a': 1}, 'text', [1, None]):
+            self.assertEqual(timeline.understand(Call(tool='plan', args={'todos': odd}), recorder.places).tool, 'plan')
 
     def test_a_long_reply_is_not_copied_for_every_piece(self):
         short, long = (min(prose_seconds(size) for _ in range(3)) for size in (500_000, 2_000_000))
         self.assertLess(long, 12 * short + 0.05)   # four times the text, and sixteen times the work if it were copied
 
     # Labels
+
+    def test_a_label_is_spelled_from_the_vocabulary(self):
+        _, _, message = self.acp({'sessionUpdate': 'tool_call', 'toolCallId': 'c', 'title': 'open FILE', 'kind': 'read', 'status': 'completed'})
+        self.assertEqual((message['tools'][0]['label'], self.tools(message)[0]['label']), ('Open file', 'Open file'))
+        self.assertEqual((timeline.tool_label('open FILE'), timeline.old_label('open FILE')), ('Open file', 'Open file'))
+        for said, label in {'open FILE': 'Open file', 'Read File': 'Read file', 'read_file': 'read_file', 'ReadFile': 'ReadFile',
+                            'readFile': 'readFile', 'MultiEdit': 'MultiEdit', 'LS': 'LS', 'WebFetch': 'WebFetch', 'READ file': 'Read file',
+                            'ex-ecute SHELL command': '', 'l S': 'Ls', 'Bash': 'Bash', 'r e a d': 'Read'}.items():
+            self.assertEqual(timeline.known_name(said), label, said)
+
+    def test_a_question_says_nothing_in_status(self):
+        """The card in the window has all of it. The status and Live Activities are read elsewhere."""
+        broker, seen = self.broker(), []
+        thread = broker.threads[0]
+
+        def see(*args):
+            seen.append((thread['status'], args[2]))
+
+        def provider(spec, req, cb, handle, runtime):
+            for ask in (lambda: broker._request_thread_permission(thread['id'], f'Run {SECRET}?', SECRET, 'Bash', turn=handle),
+                        lambda: broker._request_thread_question(thread['id'], question=f'Is it {SECRET}?', options=['a', 'b'], turn=handle)):
+                asking = threading.Thread(target=ask)
+                asking.start()
+                self.until(lambda: thread.get('pending_approval') or thread.get('pending_question'))
+                card = thread.get('pending_approval') or thread['pending_question']
+                self.assertIn(SECRET, card.get('title') or card['question'])
+                with broker._lock:
+                    waiter, = (*broker._approval_waiters.values(), *broker._question_waiters.values())
+                waiter[0].set()
+                asking.join()
+
+        with patch.object(broker.activities, 'upsert', side_effect=see):
+            _, message = self.turn(broker, provider)
+        self.assertEqual(message['error'], '')
+        self.assertIn(('Needs approval', 'Needs approval'), seen)
+        self.assertIn(('Needs answer', 'Needs answer'), seen)
+        self.assertNotIn(SECRET, json.dumps(seen))
+
+    def test_the_terminal_offers_only_what_is_kept(self):
+        import console_tools
+        _, _, message = self.act(('1', 'Bash', 'done', Call(name='Bash', args={'command': 'a'}, output='b')),
+                                 ('2', 'Bash', 'done', Call(name='Bash', args={'command': 'cat .env'}, output='b')),
+                                 ('3', 'Bash', 'done', Call(name='Bash', args={'command': 'true'}, exit=0)),
+                                 ('4', 'Bash', 'error', Call(name='Bash', args={'command': 'false'})))
+        self.assertEqual(console_tools.summarize(message, True)['details'], [
+            'Details in Assistant · Ctrl+O', '', '', 'Check the failure in Assistant · Ctrl+O'])
 
     def test_a_title_is_not_a_label(self):
         labels = {
@@ -1383,11 +1664,11 @@ class Refused(Case):
                 self.assertEqual([self.detail(broker, thread, message, s)['output'] for s in self.tools(message)], ['theirs', 'ours'])
                 broker.shutdown()
 
-    def acp(self, *updates):
+    def acp(self, *updates, broker=None):
         return self.agent(
             lambda program, req, cb, handle, _run: drivers.run_acp_turn(program, req, cb, handle, name='Made-up'),
-            [{'jsonrpc': '2.0', 'method': 'session/update', 'params': {'sessionId': 'one', 'update': update}} for update in updates],
-            rpc=True)
+            [{'jsonrpc': '2.0', 'method': 'session/update', 'params': {'sessionId': update.pop('session', 'one'), 'update': update}} for update in updates],
+            rpc=True, broker=broker)
 
     def test_an_exit_code_that_comes_before_the_end(self):
         news = lambda **more: {'sessionUpdate': 'tool_call_update', 'toolCallId': 'c', **more}
@@ -1398,6 +1679,114 @@ class Refused(Case):
         step, = self.tools(message)
         self.assertEqual((step['state'], step['exit'], message['tools'][0]['state']), ('error', 1, 'error'))
         self.assertEqual(self.detail(broker, thread, message, step)['output'], 'broken')
+
+    def test_an_exit_code_is_not_output(self):
+        news = lambda **more: {'sessionUpdate': 'tool_call_update', 'toolCallId': 'c', **more}
+        start = {'sessionUpdate': 'tool_call', 'toolCallId': 'c', 'title': 'make', 'kind': 'execute', 'status': 'in_progress'}
+        said = news(content=[{'type': 'content', 'content': {'type': 'text', 'text': 'broken'}}])
+        for about in ({'exitCode': 1}, {'metadata': {'exit': 1, 'truncated': False}}, {'exit_code': 1, 'signal': None, 'duration': '3 s'}):
+            # The second turn ends without a word on how the action ended.
+            for end in ([news(status='completed', rawOutput=about)], [news(rawOutput=about)]):
+                with self.subTest(about, ended=len(end[0])):
+                    broker, thread, message = self.acp(dict(start), dict(said), *end)
+                    step, = self.tools(message)
+                    self.assertEqual((step['state'], step['exit'], message['tools'][0]['state']), ('error', 1, 'error'))
+                    self.assertEqual(self.detail(broker, thread, message, step)['output'], 'broken')
+                    broker.shutdown()
+
+    def test_another_conversation_of_the_same_agent(self):
+        says = lambda text, **more: {'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': text}, **more}
+        _, _, message = self.acp(says('Ours.'), says('Theirs.', session='two'), {
+            'sessionUpdate': 'tool_call', 'toolCallId': 'c', 'title': 'make', 'kind': 'execute', 'session': 'two'})
+        self.assertEqual(self.rows(message), [('text', 'Ours.')])
+
+    def codex(self, *events, broker=None):
+        """`events` are (method, params). A dict alone is an item that has ended."""
+        events = [e if isinstance(e, tuple) else ('item/completed', {'item': e}) for e in events]
+        return self.agent(
+            lambda program, req, cb, handle, _run: drivers.run_codex_turn(program, req, cb, handle),
+            [{'jsonrpc': '2.0', 'method': method, 'params': {'threadId': 'main', **params}} for method, params in (
+                *events, ('turn/completed', {'turn': {'id': 't', 'status': 'completed'}}))], rpc=True, broker=broker)
+
+    def test_what_a_command_of_codex_prints_on_the_way(self):
+        start = lambda id: ('item/started', {'item': {'id': id, 'type': 'commandExecution', 'command': 'make', 'status': 'inProgress'}})
+        piece = lambda id, text: ('item/commandExecution/outputDelta', {'itemId': id, 'delta': text})
+        end = lambda id, **more: {'id': id, 'type': 'commandExecution', 'command': 'make', 'status': 'completed', **more}
+        broker, thread, message = self.codex(
+            start('a'), piece('a', 'one\n'), piece('a', 'two\n'), end('a'),
+            start('b'), piece('b', 'half'), end('b', aggregatedOutput='all of it'), start('c'), piece('c', 'still going'))
+        self.assertEqual([self.detail(broker, thread, message, s)['output'] for s in self.tools(message)],
+                         ['one\ntwo\n', 'all of it', 'still going'])
+        pieces = drivers._Pieces()
+        for _ in range(300):
+            pieces.add('x' * 10_000, bounded=True)
+        pieces.add('the end', bounded=True)
+        self.assertLess(len(str(pieces)), 4 * pieces.LIMIT)
+        self.assertTrue(str(pieces).endswith('the end') and 'characters left out' in str(pieces))
+
+    def test_the_whole_text_of_codex_counts(self):
+        says = lambda id, text: ('item/agentMessage/delta', {'itemId': id, 'delta': text})
+        thinks = lambda id, text: ('item/reasoning/summaryTextDelta', {'itemId': id, 'delta': text, 'summaryIndex': 0})
+        _, _, message = self.codex(
+            thinks('r', 'First'), {'id': 'r', 'type': 'reasoning', 'summary': ['First part', 'Second part']},
+            says('m', 'I will'), {'id': 'm', 'type': 'agentMessage', 'text': 'I will test.'},
+            says('n', 'Done.'), {'id': 'n', 'type': 'agentMessage', 'text': 'Done.'})
+        self.assertEqual(self.rows(message), [('thinking', 'First part\n\nSecond part'), ('text', 'I will test.\n\nDone.')])
+
+    def test_every_action_of_codex(self):
+        broker, thread, message = self.codex(
+            {'id': '1', 'type': 'imageView', 'path': str(self.project / 'chart.png')},
+            {'id': '2', 'type': 'plan', 'text': '# Tides\n\n1. Read'},
+            {'id': '3', 'type': 'collabToolCall', 'tool': 'spawnAgent', 'prompt': 'Look', 'status': 'completed'},
+            {'id': '4', 'type': 'somethingNew', 'name': 'tides', 'picture': 'A' * 9000, 'status': 'failed'},
+            {'id': '5', 'type': 'userMessage', 'content': []}, {'id': '6', 'type': 'exitedReviewMode', 'review': 'x'})
+        self.assertEqual(self.rows(message, 'tool', 'label', 'title', 'state'), [
+            ('tool', 'read', 'Read', 'chart.png', 'done'), ('tool', 'plan', 'Plan', '# Tides', 'done'),
+            ('tool', 'agent', 'Agent', 'Look', 'done'), ('tool', 'other', 'Tool', 'tides', 'error')])
+        self.assertEqual(message['tools'], [])
+        self.assertIn('1. Read', self.detail(broker, thread, message, self.tools(message)[1])['input'])
+
+    def test_what_codex_never_ends_is_bounded(self):
+        kept = []
+        real = drivers._lately
+
+        def lately(items, *args):
+            kept.append(items)
+            return real(items, *args)
+
+        with patch.object(drivers, '_lately', lately):
+            self.codex(*(event for n in range(200) for event in (
+                ('item/started', {'item': {'id': f'f{n}', 'type': 'fileChange', 'changes': [], 'status': 'inProgress'}}),
+                ('item/reasoning/summaryTextDelta', {'itemId': f'r{n}', 'delta': 'x', 'summaryIndex': 0}),
+                ('item/commandExecution/outputDelta', {'itemId': f'c{n}', 'delta': 'x'}))))
+        self.assertEqual({len(items) for items in kept}, {drivers.MAX_OPEN_ITEMS})
+
+    def test_only_what_grok_says_is_prose(self):
+        chunk = lambda text: {'type': 'assistant', 'message': {'content': [{'type': 'text', 'text': text}]}, 'timestamp_ms': 1}
+        whole = lambda text: {**chunk(text), 'model_call_id': 'call'}
+        result = lambda text: {'type': 'result', 'is_error': False, 'result': text}
+        use = {'type': 'tool_call', 'subtype': 'started', 'call_id': '1', 'tool_call': {'shellToolCall': {'args': {'command': 'a'}}}}
+        for name, events, text in (
+            ('an event nobody knows', [chunk('Hi.'), {'type': 'tool_output', 'text': SECRET, 'delta': SECRET}, result('Hi.')], 'Hi.'),
+            ('two equal pieces', [chunk('Ha'), chunk('Ha'), result('HaHa')], 'HaHa'),
+            ('two equal pieces after an action', [chunk('Hm.'), whole('Hm.'), use, chunk('Ha'), chunk('Ha'), result('Hm.HaHa')], 'Hm.\n\nHaHa'),
+            ('a piece and the whole', [chunk('Ha'), chunk('Ha'), result('Ha')], 'Ha'),
+            ('the same reply twice', [chunk('Ha'), whole('Ha'), use, chunk('Ha'), chunk('Ha'), result('HaHa')], 'Ha\n\nHa'),
+            ('only a result', [{'type': 'tool_output', 'text': SECRET}, result('Hi.')], 'Hi.')):
+            with self.subTest(name):
+                broker, _, message = self.agent(drivers.run_grok_turn, events)
+                self.assertEqual(message['text'], text)
+                broker.shutdown()
+
+    def test_a_character_split_at_the_start(self):
+        def provider(spec, req, cb, handle, runtime):
+            cb.think('Hm \ud83d')
+            cb.think('\ude00')
+            cb.on_text_delta('Hi \ud83d')
+            cb.on_text_delta('\ude00!')
+
+        _, message = self.turn(self.broker(), provider)
+        self.assertEqual(self.rows(message), [('thinking', 'Hm \U0001f600'), ('text', 'Hi \U0001f600!')])
 
     def test_a_command_that_only_its_title_tells(self):
         command = 'python3 -m tides ' + ' '.join(f'--station {n}' for n in range(60))
@@ -1446,6 +1835,9 @@ class Refused(Case):
                 *pieces('1', ('text', 'Again.')), *whole('1', text('Again.'), use('a')), *got('a'),
                 *whole('2', text('Again.'), use('b')), *got('b'), *whole('3', text('After.'))],
                 [T('Again.'), A, T('Again.'), A, T('After.')]),
+            ('whole blocks that begin alike', [
+                *pieces('1', ('text', 'World hello')), *whole('1', text('World'), text('World hello'))],
+                [T('World hello')]),
             ('a sub-agent between', [
                 *pieces('1', ('text', 'Before.')), *whole('1', text('Before.'), use('a')),
                 *pieces('c', ('text', 'Inner.'), parent='a'), *whole('c', text('Inner.'), parent='a'), *got('a'),
@@ -1459,84 +1851,27 @@ class Refused(Case):
                 self.assertEqual(self.rows(message), wanted)
                 broker.shutdown()
 
-    # A journal stands in for the history while a turn runs
 
-    def test_a_journal_that_cannot_be_written(self):
-        with patch.object(timeline, 'MAX_JOURNAL_BYTES', 300):
-            broker, thread, message = self.play(self.ACTION, self.ACTION, {'text': 'Done.'})
-        self.assertEqual((message['error'], message['text'], len(self.tools(message))), ('', 'Done.', 2))
-        self.assertEqual({p.suffix for p in self.files()}, {'.json'})
+def writes(*, actions: int, history: int, broken: bool = False, recovery: bool = True, pause: float = 0) -> dict:
+    """What a turn costs the history file: how often all of it is written, and how much that is.
 
-    def test_a_crash_that_can_go_on(self):
-        """The session and the last action are in the journal only."""
-        for state, goes_on in (('done', True), ('running', False)):
-            with self.subTest(state):
-                broker = self.broker()
-
-                def provider(spec, req, cb, handle, runtime):
-                    thread = broker.threads[0]
-                    thread['turn_recovery'] = {'message': thread['messages'][-1]['id'], 'sid': '', 'scope': 'x'}
-                    with broker._lock:
-                        broker._save_threads_locked()
-                    cb.on_remote_session('session')
-                    cb.on_text_delta('Looking.')
-                    cb.tool('1', 'Bash', state, Call(name='Bash', args={'command': 'a'}))
-                    shutil.copytree(self.home, self.root / f'crash-{state}')
-
-                self.turn(broker, provider)
-                broker.shutdown()
-                shutil.rmtree(self.home)
-                (self.root / f'crash-{state}').rename(self.home)
-                broker = self.broker()
-                thread, = broker.threads
-                message = thread['messages'][-1]
-                self.assertEqual((message['text'], thread['remote_session_id']), ('Looking.', 'session'))
-                self.assertEqual([s['state'] for s in self.tools(message)], ['done' if goes_on else 'cancelled'])
-                recovery = thread.get('turn_recovery') or {}
-                self.assertEqual((recovery.get('paused'), recovery.get('sid')), (True, 'session') if goes_on else (None, None))
-                self.assertEqual([p for p in self.files() if p.suffix == '.journal'], [])
-                self.assertEqual(self.saved()['threads'][0]['messages'][-1]['text'], 'Looking.')
-                broker.shutdown()
-                self.threads_path.unlink()
-
-    def test_a_crash_after_the_agent_was_done(self):
-        """Its turn must not start again."""
-        broker = self.broker()
-        seen = []
-
-        def provider(spec, req, cb, handle, runtime):
-            broker.threads[0]['turn_recovery'] = {'message': broker.threads[0]['messages'][-1]['id'], 'sid': '', 'scope': 'x'}
-            cb.on_remote_session('session')
-            cb.on_text_delta('Done.')
-
-        def finish(tid, mid):
-            seen.append((self.saved(), broker.step_details.read_journal(tid, mid)[0]))
-
-        with patch.object(broker, '_finish_checkpoint', side_effect=finish):
-            self.turn(broker, provider)
-        (saved, records), = seen
-        message, thread = saved['threads'][0]['messages'][-1], saved['threads'][0]
-        thread['turn_recovery'] = {'message': message['id'], 'sid': '', 'scope': 'x'}
-        broker._continue_history(thread, message, records)
-        self.assertEqual((message['text'], thread['remote_session_id']), ('Done.', 'session'))
-        self.assertEqual((thread['turn_recovery']['blocked'], thread['turn_recovery']['sid']), (True, 'session'))
-
-
-def writes(*, actions: int, history: int, broken: bool = False) -> dict[str, float]:
-    """What a turn costs the history file: how often all of it is written, and how much that is."""
+    `recovery` is for a turn that can go on after a crash, for which each event of a tool is saved.
+    """
     import assistant_broker
     case = Case()
     case.setUp()
     try:
         broker = case.broker(saved={'threads': [{'id': 't-big', 'title': 'Big', 'provider': 'claude', 'messages': [
             {'id': f'm-{n}', 'role': 'user', 'text': 'x' * 10_000} for n in range(history // 10_000)]}]})
-        sizes, real, held = [], assistant_broker._atomic_write_private, [0.0]
+        sizes, real, held, times, now = [], assistant_broker._atomic_write_private, [0.0], [], [False]
 
         def write(path, data, mode):
             if Path(path) != case.threads_path:
                 return real(path, data, mode)
             sizes.append(len(data))
             began = time.monotonic()
+            if now[0]:
+                times.append(began)
             try:
                 if broken and len(sizes) > 1:
                     raise OSError(28, 'No space left on device')
@@ -1546,19 +1881,25 @@ def writes(*, actions: int, history: int, broken: bool = False) -> dict[str, flo
 
         def provider(spec, req, cb, handle, runtime):
             thread = broker._find_thread_locked('t-big')
-            thread['turn_recovery'] = {'message': thread['messages'][-1]['id'], 'sid': '', 'scope': 'x'}
+            thread.pop('turn_recovery', None)
+            if recovery:
+                thread['turn_recovery'] = {'message': thread['messages'][-1]['id'], 'sid': '', 'scope': 'x'}
+            now[0] = True
             cb.on_remote_session('session')
             for n in range(actions):
+                time.sleep(pause)
                 cb.on_text_delta(f'Now {n}. ')
                 cb.tool(str(n), 'Bash', 'running', Call(name='Bash', args={'command': f'make {n}'}))
                 cb.tool(str(n), '', 'done', Call(output='made', exit=0))
+            now[0] = False
 
         with patch.object(assistant_broker, '_atomic_write_private', side_effect=write):
             broker._pool.submit(int).result()
             began = time.monotonic()
             case.turn(broker, provider, thread=broker._find_thread_locked('t-big'))
             took = time.monotonic() - began
-        return dict(writes=len(sizes), megabytes=round(sum(sizes) / 1e6, 2), seconds_writing=round(held[0], 3), seconds=round(took, 3))
+        return dict(writes=len(sizes), megabytes=round(sum(sizes) / 1e6, 2), seconds_writing=round(held[0], 3), seconds=round(took, 3),
+                    during=times)
     finally:
         case.doCleanups()
 
@@ -1612,7 +1953,11 @@ if __name__ == '__main__':
     elif sys.argv[1:2] == ['size']:
         print(json.dumps(sizes(), indent=1))
     elif sys.argv[1:2] == ['cost']:
-        print(json.dumps(dict(history_of_1_MB_and_20_actions=writes(actions=20, history=1_000_000),
+        turns = {name: writes(actions=20, history=1_000_000, recovery=recovery, pause=0.1)
+                 for name, recovery in (('that_can_go_on_after_a_crash', True), ('that_cannot', False))}
+        for turn in turns.values():
+            del turn['during']
+        print(json.dumps(dict(turn_of_20_actions_with_1_MB_of_history=turns,
                               reply_of_2_MB_seconds=round(prose_seconds(2_000_000), 3)), indent=1))
     else:
         unittest.main()

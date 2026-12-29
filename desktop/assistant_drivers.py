@@ -15,6 +15,7 @@ Supported protocols:
 from __future__ import annotations
 
 import base64
+from collections import deque
 from dataclasses import dataclass, field
 import json
 import os
@@ -1800,7 +1801,7 @@ def _claude_result(block: dict, said) -> tuple[str, Call]:
     output = assistant_timeline.text_of(block.get('content'))
     failed = bool(block.get('is_error'))
     said = said if isinstance(said, dict) else {}
-    call = Call(output=re.sub(r'^<tool_use_error>(.*)</tool_use_error>$', r'\1', output, flags=re.S))
+    call = Call(raw=(block, said), output=re.sub(r'^<tool_use_error>(.*)</tool_use_error>$', r'\1', output, flags=re.S))
     if failed:
         code = re.match(r'(?:Error: )?Exit code (\d{1,3})(?:\n|$)', output)
         call.exit = int(code[1]) if code else None
@@ -1817,50 +1818,54 @@ def _claude_result(block: dict, said) -> tuple[str, Call]:
 
 
 class _ClaudeProse:
-    """Claude Code writes a block in pieces, whole, or both, and which one can change from block to block.
+    """Claude Code writes a message in pieces, whole, or both, which can differ between its reasoning and its text.
 
-    A whole block says only what its pieces have not.
+    The id of the message says what belongs together. What came in pieces is not said again when it
+    comes whole, except for an end that no piece had.
     """
 
     def __init__(self, reply: _Reply):
         self.reply = reply
-        self._streams: dict[object, dict] = {}   # by message, the last few
-        self._open(None)
+        self._messages: dict[object, dict] = {}   # the last few
+        self._now = self._open(None)
 
-    def _open(self, message) -> None:
-        self._now = {'key': message or object(), 'named': bool(message), 'blocks': {}}
-        self._streams[self._now['key']] = self._now
-        while len(self._streams) > 8:
-            del self._streams[next(iter(self._streams))]
+    def _open(self, message) -> dict:
+        now = dict(key=message or object(), id=message, said=dict(text=[], thinking=[]), whole=dict(text='', thinking=''))
+        self._messages[now['key']] = now
+        while len(self._messages) > 8:
+            del self._messages[next(iter(self._messages))]
+        return now
 
-    def _say(self, kind: str, text: str, key) -> None:
+    def _say(self, now: dict, kind: str, text: str) -> None:
+        if not text:
+            return
+        now['said'][kind].append(text)
         if kind == 'text':
-            self.reply.say(text, key)
+            self.reply.say(text, now['key'])
         else:
             self.reply.think(text)
 
     def stream(self, event: dict) -> None:
         if event.get('type') == 'message_start':
             message = event.get('message')
-            self._open(message.get('id') if isinstance(message, dict) and isinstance(message.get('id'), str) else None)
+            self._now = self._open(message.get('id') if isinstance(message, dict) and isinstance(message.get('id'), str) else None)
             return
         delta = event.get('delta') if isinstance(event.get('delta'), dict) else {}
         kind = {'text_delta': 'text', 'thinking_delta': 'thinking'}.get(delta.get('type'))
-        if kind and isinstance(delta.get(kind), str) and delta[kind]:
-            self._now['blocks'].setdefault((kind, str(event.get('index'))), []).append(delta[kind])
-            self._say(kind, delta[kind], self._now['key'])
+        if kind and isinstance(delta.get(kind), str):
+            self._say(self._now, kind, delta[kind])
 
     def block(self, kind: str, text: str, message) -> None:
-        message = message if isinstance(message, str) and message else None
-        stream = self._streams.get(message) or (None if message and self._now['named'] else self._now)
-        for place, pieces in (stream or {}).get('blocks', {}).items():
-            said = ''.join(pieces)
-            if place[0] == kind and (text.startswith(said) or said.startswith(text) or said.strip() == text.strip()):
-                del stream['blocks'][place]   # another block may say the same again
-                text = text[len(said):]
-                break
-        if text:
-            self._say(kind, text, stream['key'] if stream else message)
+        if not isinstance(message, str) or not message or self._now['id'] in (None, message):
+            now = self._now   # pieces without an id belong to the first whole message after them
+            now['id'] = now['id'] or message or None
+        else:
+            now = self._messages.get(message) or next(
+                (m for m in self._messages.values() if m['id'] == message), None) or self._open(message)
+        now['whole'][kind] += text
+        said = ''.join(now['said'][kind])
+        if now['whole'][kind].startswith(said):
+            self._say(now, kind, now['whole'][kind][len(said):])
 
 
 def run_claude_turn(
@@ -1929,7 +1934,7 @@ def run_claude_turn(
                     if kind == 'tool_use':
                         name = str(block.get('name') or 'tool')
                         reply.tool(str(block.get('id') or uuid.uuid4().hex[:8]), clean_tool_display_name(name), 'running',
-                                   Call(name=name, args=block.get('input')),
+                                   Call(name=name, args=block.get('input'), raw=block),
                                    json.dumps(block.get('input') or {}, ensure_ascii=False)[:200])
                     elif kind in ('text', 'thinking') and not inside and isinstance(block.get(kind), str):
                         prose.block(kind, block[kind], msg.get('id'))
@@ -2063,12 +2068,24 @@ def _acp_label(upd: dict) -> str:
     label = assistant_timeline.tool_label(clean_tool_display_name(name))
     if label and label != 'Tool':
         return label
-    return title if assistant_timeline.is_known_name(title) else _ACP_LABELS.get(str(upd.get('kind') or ''), 'Tool')
+    return assistant_timeline.known_name(title) or _ACP_LABELS.get(str(upd.get('kind') or ''), 'Tool')
+
+
+# What a result says about the run, beside what it printed.
+_ACP_ABOUT = {'metadata', 'status', 'state', 'signal', 'type', 'title', 'description', 'command', 'cwd', 'duration'}
+
+
+def _acp_output(raw) -> str:
+    """What a tool gave back. An exit code or a duration on its own is not output, and must not replace any."""
+    if isinstance(raw, dict) and not any(isinstance(value, (str, list, dict)) and value
+                                         for key, value in raw.items() if key not in _ACP_ABOUT):
+        return ''
+    return '' if isinstance(raw, (int, float)) else assistant_timeline.text_of(raw)
 
 
 def _acp_call(upd: dict) -> Call:
     """What an ACP `tool_call` or `tool_call_update` says. Either may leave out any part."""
-    call = Call(name=str(upd.get('name') or ''), tool=_ACP_KINDS.get(upd.get('kind'), ''),
+    call = Call(raw=upd, name=str(upd.get('name') or ''), tool=_ACP_KINDS.get(upd.get('kind'), ''),
                 args=upd.get('rawInput'), title=str(upd.get('title') or ''),
                 files=[str(place['path']) for place in upd.get('locations') or ()
                        if isinstance(place, dict) and place.get('path')])
@@ -2087,11 +2104,11 @@ def _acp_call(upd: dict) -> Call:
         found = [raw, *(raw[key] for key in ('metadata', 'result') if isinstance(raw.get(key), dict))]
         call.exit = next((place[key] for place in found for key in ('exitCode', 'exit_code', 'exit')
                           if type(place.get(key)) is int), None)
-    output = '\n'.join(filter(None, said)) or assistant_timeline.text_of(raw)
+    output = '\n'.join(filter(None, said)) or _acp_output(raw)
     if output:   # some agents fence what a command printed
         call.output = re.sub(r'\A\s*```\w*\n(.*?)\n?```\s*\Z', r'\1', output, flags=re.S)
-    if not call.name and not call.tool and assistant_timeline.is_known_name(call.title):
-        call.name = call.title
+    if not call.name and not call.tool:
+        call.name = assistant_timeline.known_name(call.title)
     return call
 
 
@@ -2121,12 +2138,13 @@ def run_acp_turn(
     reply = _Reply(cb)
     accepting_updates = False
     saw_message_id = False
+    session_id = ''
 
     def on_message(method: str, params: dict, rid) -> bool:
         nonlocal saw_message_id
         if method == 'session/update':
-            if not accepting_updates:
-                return True
+            if not accepting_updates or params.get('sessionId') not in (None, session_id):
+                return True   # what it said before, or what it says in another conversation
             upd = params.get('update') if isinstance(params.get('update'), dict) else params
             kind = upd.get('sessionUpdate') or upd.get('type')
             content = upd.get('content') if isinstance(upd.get('content'), dict) else {}
@@ -2177,7 +2195,6 @@ def run_acp_turn(
         if req.image and not supports_acp_image:
             raise RuntimeError(f'{name} does not accept pictures. Choose another agent, or attach the text of the picture.')
         mcp_servers = build_acp_mcp_servers(req)
-        session_id = ''
         sess_res: dict = {}
         if req.remote_session_id and agent_caps.get('loadSession'):
             try:
@@ -2278,8 +2295,13 @@ def _codex_change(change: dict) -> Change:
     return Change(path, patch=patch, moved=str(moved).strip())
 
 
+# Items that are not actions. Prose, reasoning and a compacted context are read where they come in.
+_CODEX_WORDS = {'', 'userMessage', 'hookPrompt', 'agentMessage', 'reasoning', 'contextCompaction',
+                'enteredReviewMode', 'exitedReviewMode'}
+
+
 def _codex_call(item: dict) -> tuple[str, Call] | None:
-    """The label and the content of a Codex item that is an action. The last three kinds are steps only."""
+    """The label and the content of a Codex item that is an action. Those after `mcpToolCall` are steps only."""
     kind, text = item.get('type'), assistant_timeline.text_of
     if kind == 'commandExecution':
         code = item.get('exitCode')
@@ -2302,9 +2324,55 @@ def _codex_call(item: dict) -> tuple[str, Call] | None:
         opened = action.get('url')
         return 'WebSearch', Call(tool='fetch' if opened else 'search', quiet=True, args={
             'url': opened, 'pattern': action.get('pattern')} if opened else {'query': item.get('query')})
-    if kind == 'collabAgentToolCall':
+    if kind in ('collabAgentToolCall', 'collabToolCall'):
         return 'Agent', Call(tool='agent', args={'prompt': item.get('prompt')}, title=str(item.get('tool') or ''), quiet=True)
-    return None
+    if kind == 'imageView':
+        return 'Read', Call(tool='read', args={'path': item.get('path')}, quiet=True)
+    if kind == 'plan':
+        words = str(item.get('text') or '')
+        return 'Plan', Call(tool='plan', args={'text': words}, title=next(filter(str.strip, words.splitlines()), ''), quiet=True)
+    if not isinstance(kind, str) or kind in _CODEX_WORDS:
+        return None
+    # An item that a newer Codex has. A long text in it may be a picture.
+    return 'Tool', Call(name=kind, tool='other', quiet=True, args={
+        key: value for key, value in item.items()
+        if key not in ('id', 'type', 'status') and not (isinstance(value, str) and len(value) > MAX_ODD_TEXT)})
+
+
+MAX_ODD_TEXT = 4096      # characters of one field of an item nobody knows
+MAX_OPEN_ITEMS = 64      # that Codex began and has not ended
+
+
+class _Pieces:
+    """The pieces of a message, or of what a command prints. Of a long output the beginning and the end stay."""
+
+    LIMIT = 256 * 1024
+
+    def __init__(self):
+        self.part = None       # of a summary
+        self._parts: list[str] = []
+        self._size = self.left_out = 0
+
+    def add(self, text: str, *, bounded: bool = False) -> None:
+        self._parts.append(text)
+        self._size += len(text)
+        if bounded and self._size > 3 * self.LIMIT:
+            joined = ''.join(self._parts)
+            self._parts = [joined[:self.LIMIT], joined[-self.LIMIT:]]
+            self.left_out += len(joined) - 2 * self.LIMIT
+            self._size = 2 * self.LIMIT
+
+    def __str__(self) -> str:
+        if not self.left_out:
+            return ''.join(self._parts)
+        return f'{self._parts[0]}\n… {self.left_out:,} characters left out …\n{"".join(self._parts[1:])}'
+
+
+def _lately(items: dict, key: str, make):
+    """The entry of `key` among the last few, and the one that made room for it."""
+    items[key] = items.pop(key) if key in items else make()
+    old = next(iter(items)) if len(items) > MAX_OPEN_ITEMS else None
+    return items[key], (old, items.pop(old)) if old is not None else None
 
 
 def run_codex_turn(
@@ -2317,16 +2385,28 @@ def run_codex_turn(
     cmd = build_codex_command(binary, req)
     agent = _Agent('Codex', cmd, req, handle, env=_child_env(req))
     turn_done = threading.Event()
-    endings: list[dict] = []   # what ended in this thread
+    endings: deque = deque(maxlen=MAX_OPEN_ITEMS)   # what ended in this thread
     tid = ''
+    turn_id = None
     starting_turn = False
     totals = None
     reply = _Reply(cb)
-    heard: set = set()     # the messages and summaries that came in pieces
+    heard: dict[str, _Pieces] = {}     # the messages and summaries that came in pieces
+    printed: dict[str, _Pieces] = {}   # what commands have printed, until they say it whole
     changes: dict[str, dict] = {}  # the files of each edit, which its approval names only by ID
+
+    def tell_output(item_id: str, pieces: _Pieces) -> None:
+        """What a command printed that never said it whole, because it still runs or its end got lost."""
+        if reply.knows(assistant_timeline.short_id(item_id)):
+            reply.tool(item_id, '', '', Call(output=str(pieces)))
 
     def on_message(method: str, params: dict, rid) -> bool:
         nonlocal totals
+
+        def said_of(item_id) -> str:
+            """What the pieces of a message or a summary have said."""
+            return str(heard.pop(str(item_id or ''), None) or heard.pop('', None) or '')
+
         # A sub-agent has a thread of its own. Its actions are listed, its words are not.
         inside = bool(tid and params.get('threadId') and params['threadId'] != tid)
 
@@ -2335,15 +2415,21 @@ def run_codex_turn(
             return f'{params["threadId"]}:{item_id}' if inside and item_id else str(item_id or '')
         if method == 'item/agentMessage/delta':
             if not inside:
-                heard.add(params.get('itemId'))
+                _lately(heard, str(params.get('itemId') or ''), _Pieces)[0].add(str(params.get('delta') or ''))
                 reply.say(str(params.get('delta') or ''), params.get('itemId'))
         elif method == 'item/reasoning/summaryTextDelta':
             if not inside:
-                part = (params.get('itemId'), params.get('summaryIndex'))
-                if part not in heard and params.get('itemId') in heard:
-                    reply.think('\n\n')
-                heard.update((part, params.get('itemId')))
-                reply.think(str(params.get('delta') or ''))
+                pieces, _ = _lately(heard, str(params.get('itemId') or ''), _Pieces)
+                delta = ('\n\n' if pieces.part not in (None, params.get('summaryIndex')) else '') + str(params.get('delta') or '')
+                pieces.part = params.get('summaryIndex')
+                pieces.add(delta)
+                reply.think(delta)
+        elif method == 'item/commandExecution/outputDelta':
+            if isinstance(params.get('delta'), str) and params.get('itemId'):
+                pieces, old = _lately(printed, own(params['itemId']), _Pieces)
+                pieces.add(params['delta'], bounded=True)
+                if old:
+                    tell_output(*old)
         elif method == 'turn/plan/updated':
             if not inside:
                 reply.tool('', 'Plan', 'done', assistant_timeline.plan_call(params.get('plan')))
@@ -2354,19 +2440,28 @@ def run_codex_turn(
             if ended:
                 changes.pop(own(item.get('id')), None)
             elif itype == 'fileChange' and item.get('id'):
-                changes[own(item['id'])] = item
+                _lately(changes, own(item['id']), dict)[0].update(item)
             action = _codex_call(item)
             if action is not None:
                 label, call = action
+                call.raw = item
+                if ended and (pieces := printed.pop(own(item.get('id')), None)) and not call.output:
+                    call.output = str(pieces)
                 state = _CODEX_STATES.get(item.get('status'), 'done') if ended else 'running'
                 reply.tool(own(item.get('id')) or uuid.uuid4().hex[:8], label,
                            'done' if ended and state == 'running' else state, call)
             elif not ended or inside:
                 pass
-            elif itype == 'agentMessage' and item.get('id') and None not in heard and item['id'] not in heard:
-                reply.say(str(item.get('text') or ''), item['id'])
-            elif itype == 'reasoning' and item.get('id') not in heard:
-                reply.think('\n\n'.join(str(part) for part in item.get('summary') or ()))
+            elif itype == 'agentMessage':
+                text, said = str(item.get('text') or ''), said_of(item.get('id'))
+                if text.startswith(said):
+                    reply.say(text[len(said):], item.get('id'))
+                elif text.strip() != said.strip():   # pieces went missing, and the whole text is what counts
+                    reply.say('\n\n' + text, item.get('id'))
+            elif itype == 'reasoning':
+                text, said = '\n\n'.join(str(part) for part in item.get('summary') or ()), said_of(item.get('id'))
+                if text.startswith(said):
+                    reply.think(text[len(said):])
             elif itype == 'contextCompaction':
                 reply.note('Context compacted')
         elif method in ('item/commandExecution/requestApproval', 'item/fileChange/requestApproval') and rid is not None:
@@ -2385,8 +2480,9 @@ def run_codex_turn(
                 totals = (params['turnId'], usage.get('total'))
         elif method == 'turn/completed' and (not req.recovering or starting_turn):
             # The end of a sub-agent's turn is not the end of this one.
-            if not inside:
-                endings.append(params['turn'] if isinstance(params.get('turn'), dict) else {})
+            turn = params['turn'] if isinstance(params.get('turn'), dict) else {}
+            if not inside and (not turn_id or turn.get('id') in (None, turn_id)):
+                endings.append(turn)
                 turn_done.set()
         else:
             return False
@@ -2454,6 +2550,8 @@ def run_codex_turn(
         return str(reply)
     finally:
         agent.finish(rpc.thread)
+        for item_id, pieces in list(printed.items()):
+            tell_output(item_id, pieces)
 
 
 def _grok_call(body: dict) -> tuple[str, str, Call]:
@@ -2472,10 +2570,10 @@ def _grok_call(body: dict) -> tuple[str, str, Call]:
         output = fields.get('stdout') or fields.get('error') or ''
         if fields.get('aborted') and fields.get('abortReason') == 'SHELL_ABORT_REASON_USER_ABORT':
             state = 'cancelled'
-        return 'Command', state, Call(tool='command', args=call.get('args'), exit=known if known != -1 else None,
+        return 'Command', state, Call(raw=body, tool='command', args=call.get('args'), exit=known if known != -1 else None,
                                       output=str(output) if ended else None)
     if key == 'readToolCall':
-        return 'Read', state, Call(tool='read', args=call.get('args'), output=str(
+        return 'Read', state, Call(raw=body, tool='read', args=call.get('args'), output=str(
             fields.get('content') or fields.get('errorMessage') or '') if ended else None)
     name, args = str(call.get('name') or key.removesuffix('ToolCall') or 'tool'), call.get('arguments', call.get('args'))
     if isinstance(args, str):
@@ -2485,7 +2583,7 @@ def _grok_call(body: dict) -> tuple[str, str, Call]:
             pass
     ours = assistant_timeline.app_tool(name)
     label = assistant_timeline.LUMEN_PREFIX + ours if ours else clean_tool_display_name(name)
-    return label, state, Call(name=name, args=args, output=assistant_timeline.text_of(got) if ended else None)
+    return label, state, Call(raw=body, name=name, args=args, output=assistant_timeline.text_of(got) if ended else None)
 
 
 class _GrokReader:
@@ -2496,21 +2594,27 @@ class _GrokReader:
         self._pieces = ''      # what the pieces of this message have said
         self._held = ''        # a line that repeats them: the whole message, or one more piece like them
         self._message = 0
+        self._said = ''        # by all the messages
+        self.heard = False     # an event, so that a line which is none is not its reply
+
+    def _say(self, text: str) -> None:
+        self._said += text
+        self.reply.say(text, self._message)
 
     def _assistant(self, text: str, whole: bool) -> None:
         if self._held:         # after a whole message comes an action or the end, never more prose
             self._pieces += self._held
-            self.reply.say(self._held, self._message)
+            self._say(self._held)
             self._held = ''
         if whole:
             rest = text[len(self._pieces):] if text.startswith(self._pieces) else ''
-            self.reply.say(rest, self._message)
+            self._say(rest)
             self._next()
         elif text == self._pieces:
             self._held = text
         else:
             self._pieces += text
-            self.reply.say(text, self._message)
+            self._say(text)
 
     def _next(self) -> None:
         self._pieces = self._held = ''
@@ -2518,6 +2622,7 @@ class _GrokReader:
 
     def read(self, ev: dict) -> None:
         kind = ev.get('type')
+        self.heard = True
         if kind == 'assistant':
             message = ev.get('message') if isinstance(ev.get('message'), dict) else {}
             text = assistant_timeline.text_of(message.get('content'))
@@ -2534,12 +2639,14 @@ class _GrokReader:
                 state = 'done'
             self.reply.tool(str(ev.get('call_id') or ''), label, state, call)
         elif kind == 'result':
-            if not self.reply and isinstance(ev.get('result'), str):
-                self.reply.say(ev['result'])
-        elif kind not in ('system', 'user', 'retry'):
-            text = ev.get('delta') or ev.get('text') or ev.get('result')
-            if isinstance(text, str):
-                self.reply.say(text)
+            whole = ev.get('result') if isinstance(ev.get('result'), str) else ''
+            if not self.reply:
+                self._say(whole)
+            elif self._held and whole != self._said and whole in (self._said + self._held, self._pieces + self._held):
+                self._say(self._held)   # it was one more piece, and not the whole message
+                self._held = ''
+        elif kind is None and isinstance(ev.get('text'), str):
+            self._say(ev['text'])       # the reply of `--output-format json`
 
     def end(self) -> None:
         self._next()
@@ -2572,7 +2679,8 @@ def run_grok_turn(
             try:
                 ev = json.loads(raw)
             except ValueError:
-                reply.say(line)
+                if not reader.heard:   # a version that writes plain text
+                    reply.say(line)
                 continue
             if not isinstance(ev, dict):
                 continue

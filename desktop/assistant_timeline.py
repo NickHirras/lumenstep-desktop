@@ -15,11 +15,9 @@ Safety & privacy invariants:
   `$XDG_STATE_HOME/lumenstep/assistant-steps/<thread>/`, Preview sessions under the runtime
   folder. They never enter `threads.json` or the state sent to the window. No folder on the way
   to one may be a link.
-- What was in a credential file is never kept, even in Full Access. Only its name is.
+- `Recorder.observe` looks through every string of an event for a protected file. An action that
+  names one, at any time, keeps nothing but its kind and that file's name, even in Full Access.
 - A label is the name of a tool or a generic word, never something the tool was given.
-
-While a turn runs, a journal beside its details gets one short line for each change. The whole
-history is written when a turn begins and ends, and the journal is what a crash leaves of the rest.
 """
 from __future__ import annotations
 
@@ -36,6 +34,7 @@ import shutil
 import stat
 import threading
 import time
+from urllib.parse import unquote
 import uuid
 
 import assistant_approvals
@@ -53,8 +52,9 @@ MAX_DIFF_BYTES = 64 * 1024
 MAX_THREAD_BYTES = 16 * 1024 * 1024
 MAX_THREAD_DETAILS = 2000
 MAX_ID = 128                 # an agent's id for an action
-MAX_JOURNAL_BYTES = 64 * 1024 * 1024
-MAX_PATHS = 2000             # looked at in one action
+MAX_PATH = 4096              # characters
+MAX_DETAIL_BYTES = 1024 * 1024     # of one file, with the marks that JSON adds
+MAX_LINKS = 2000             # words of one event that are followed when they are links
 MAX_HELD_CHARS = 4 * 1024 * 1024   # of arguments, for actions that still run
 MAX_COMPARED_CHARS = 1024 * 1024   # longer texts are not compared line by line
 
@@ -64,20 +64,25 @@ _ID = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
 
 # --- Kinds -------------------------------------------------------------------
 
-# Tool names without case, spaces or underscores, across the agents.
-_NAMES = {name: kind for kind, names in {
-    'command': 'bash shell powershell exec execute execcommand shellcommand runcommand runshellcommand '
-               'runterminalcmd runterminalcommand commandexecution terminal monitor',
-    'read': 'read readfile readmanyfiles view viewfile viewimage imageview notebookread openfile',
-    'edit': 'edit multiedit editfile write writefile createfile create strreplace strreplaceeditor searchreplace '
-            'replace applypatch notebookedit filechange deletefile delete movefile move',
-    'search': 'grep greptool glob globtool search searchfiles searchfilecontent codebasesearch filesearch findfiles '
-              'ripgrep rg ls listdir listdirectory listfiles websearch googlewebsearch',
-    'fetch': 'webfetch fetch openpage browse',
-    'agent': 'task agent spawnagent spawnsubagent subagent delegate',
-    'plan': 'todowrite todoread updateplan updatetodolist writetodos plan taskcreate taskupdate tasklist taskget '
-            'exitplanmode enterplanmode',
+# The names of tools across the agents, and what each does.
+_VOCABULARY = {name: kind for kind, names in {
+    'command': 'bash shell powershell exec execute exec_command shell_command run_command run_shell_command '
+               'run_terminal_cmd run_terminal_command command_execution terminal monitor',
+    'read': 'read read_file read_many_files view view_file view_image image_view notebook_read open_file',
+    'edit': 'edit multi_edit edit_file write write_file create_file create str_replace str_replace_editor search_replace '
+            'replace apply_patch notebook_edit file_change delete_file delete move_file move',
+    'search': 'grep grep_tool glob glob_tool search search_files search_file_content codebase_search file_search '
+              'find_files ripgrep rg ls list_dir list_directory list_files web_search google_web_search',
+    'fetch': 'web_fetch fetch open_page browse',
+    'agent': 'task agent spawn_agent spawn_subagent subagent delegate',
+    'plan': 'todo_write todo_read update_plan update_todo_list write_todos plan task_create task_update task_list '
+            'task_get exit_plan_mode enter_plan_mode',
 }.items() for name in names.split()}
+_NAMES = {name.replace('_', ''): kind for name, kind in _VOCABULARY.items()}
+# With the words that stand in for a name nobody can vouch for, and tools whose kind says nothing.
+_SPELLED = {name.replace('_', ''): name for name in (*_VOCABULARY, *(
+    'command tool inspect skill tool_search lsp kill_shell bash_output task_output task_stop ask_user_question '
+    'enter_worktree exit_worktree send_message').split())}
 # How agents write the name of a tool that belongs to the desktop.
 _APP_NAME = re.compile(r'^(?:mcp__lumenstep__|lumenstep(?:__|[-./:])|lumen-mcp · )(\w+)$')
 _APP_TITLE = re.compile(r'^(\w+) \(lumenstep MCP Server\)$', re.I)
@@ -109,15 +114,22 @@ def kind_of(name: str) -> str:
     return _NAMES.get(re.sub(r'[^a-z0-9]', '', name.lower()), 'other')
 
 
-# Words an agent's own tools have, and those that stand in for a name nobody can vouch for.
-_WORDS = _NAMES.keys() | set('command delete move fetch tool inspect skill toolsearch lsp killshell bashoutput taskoutput '
-                             'taskstop askuserquestion enterworktree exitworktree sendmessage'.split())
 _BARE = re.compile(r'(?:[\w.-]{1,64} · )?[A-Za-z][\w.-]{0,63}')
 
 
-def is_known_name(label: str) -> bool:
-    """Whether it is the name of a tool that agents have, such as “Read file”, and nothing else."""
-    return bool(re.fullmatch('[A-Za-z][A-Za-z_ -]{0,40}', label)) and re.sub('[^a-z]', '', label.lower()) in _WORDS
+def known_name(label: str) -> str:
+    """The tool that a label names, such as “Read file”, or an empty string.
+
+    It is spelled from the vocabulary and never copied: `open SECRET` is not a name because `open file` is.
+    """
+    if not re.fullmatch('[A-Za-z][A-Za-z_ -]{0,40}', label):
+        return ''
+    name = _SPELLED.get(re.sub('[^a-z]', '', label.lower()))
+    if not name:
+        return ''
+    pascal = ''.join(word.capitalize() for word in name.split('_'))
+    usual = {name, pascal, pascal[0].lower() + pascal[1:], *([name.upper()] if len(name) <= 3 else [])}
+    return next((spelling for spelling in usual if spelling == label), name.replace('_', ' ').capitalize())
 
 
 def is_our_tool(name: str) -> bool:
@@ -127,13 +139,15 @@ def is_our_tool(name: str) -> bool:
 
 def tool_label(name: str) -> str:
     """The label of a tool whose agent says its name. Anything longer than a name is not one."""
-    return name if _BARE.fullmatch(name) or is_known_name(name) else 'Tool' if name else ''
+    return known_name(name) or (name if _BARE.fullmatch(name) else 'Tool' if name else '')
 
 
 @lru_cache(maxsize=4096)
 def old_label(label: str, provider: str = '') -> str:
     """A label from before steps, when some were the command itself or a file. Only known names stay."""
-    if is_known_name(label) or is_our_tool(app_tool(label) or label):
+    if known := known_name(label):
+        return known
+    if is_our_tool(app_tool(label) or label):
         return label
     if provider == 'claude' and ' · ' in label and _BARE.fullmatch(label):
         return label   # Claude Code names the server and the tool
@@ -274,11 +288,12 @@ class Call:
     output: str | None = None
     exit: int | None = None
     quiet: bool = False         # a step only. `tools` never listed this one
+    raw: object = None          # the event itself. It is looked through for protected files and never kept
 
 
 def _news(call: Call) -> dict:
     """What a call says. An exit code of 0 is something it says."""
-    values = ((item.name, getattr(call, item.name)) for item in fields(Call))
+    values = ((item.name, getattr(call, item.name)) for item in fields(Call) if item.name != 'raw')
     return {name: value for name, value in values if value is not None and value is not False and value not in ('', [])}
 
 
@@ -336,7 +351,7 @@ class _Places:
         self.folders = [os.path.normpath(p) for p in (folder, cwd) if p]
 
     def whole(self, path: str) -> str:
-        path = path.removeprefix('file://').replace('\0', '')
+        path = re.sub('^//+', '/', path.removeprefix('file://').replace('\0', ''))
         return os.path.normpath(os.path.join(self.cwd, os.path.expanduser(path)))
 
     def short(self, path: str) -> str:
@@ -349,13 +364,14 @@ class _Places:
         return whole
 
 
-_ALL_PATH_KEYS = frozenset((*_PATH_KEYS, 'uri', 'paths', 'files', 'file_paths', 'filePaths', 'source', 'destination',
-                           'old_path', 'oldPath', 'new_path', 'newPath', 'from', 'to'))
 _PATCH_HEADS = re.compile(r'^(?:\*\*\* (?:Add|Update|Delete) File: |\*\*\* Move to: |--- |\+\+\+ |Index: '
                           r'|(?:rename|copy) (?:from|to) )([^\t\r\n]+)', re.M)
 _GIT_HEADS = re.compile(r'^diff --git "?(?:a/)?(.+?)"? "?b/(.+?)"?\r?$', re.M)
-_SHELL_WORD = re.compile(r'''[^\s|&;<>()`"'=,:]+''')
-_HIT = re.compile(r'^([^:\s][^:\n]{0,511}):', re.M)   # `file:line: text`, as a search prints it
+
+
+def _first_line(text: str) -> str:
+    """The row of a command. What a script or an inline patch goes on to say belongs in its detail."""
+    return next((line.strip() for line in text.splitlines() if line.strip()), '')
 
 
 def _patch_paths(text: str) -> list[str]:
@@ -363,32 +379,6 @@ def _patch_paths(text: str) -> list[str]:
     found = [name.strip().strip('"') for name in _PATCH_HEADS.findall(text)]
     found += [name for pair in _GIT_HEADS.findall(text) for name in pair]
     return [name[2:] if name.startswith(('a/', 'b/')) else name for name in dict.fromkeys(found) if name != '/dev/null']
-
-
-def _all_paths(call: Call, args: dict, command: str) -> list[str]:
-    """Every path that an action names, whatever part of it does. Its result may hold what any of them held."""
-    found = [str(path) for path in call.files]
-    for change in call.changes:
-        found += [change.path, change.moved, *_patch_paths(change.patch)]
-
-    def look(value, key='', depth=0):
-        if isinstance(value, str):
-            if key in _ALL_PATH_KEYS:
-                found.append(value)
-            if key in _PATCH_KEYS or '*** Begin Patch' in value:
-                found.extend(_patch_paths(value))
-        elif isinstance(value, dict) and depth < 6:
-            for name, item in value.items():
-                look(item, str(name), depth + 1)
-        elif isinstance(value, list) and depth < 6:
-            for item in value:
-                look(item, key, depth + 1)
-
-    look(args)
-    if command:   # `cat .env`, `--env-file=.env` and `< .env`, as far as the words of the command tell
-        found += [word for word in _SHELL_WORD.findall(command[:64 * 1024]) if '.' in word or '/' in word or word.startswith('id_')]
-        found += _patch_paths(command)
-    return list(dict.fromkeys(path for path in found if path))
 
 
 def _changes(call: Call, args: dict, path: str) -> list[Change]:
@@ -483,7 +473,6 @@ class _Facts:
     title: str = ''
     note: str = ''
     path: str = ''
-    paths: list = field(default_factory=list)   # all that the action names
     input: str = ''
     more: bool = False   # the input says more than the title
     diff: str = ''
@@ -500,8 +489,13 @@ def _span(call: Call, args: dict) -> str:
     return f':{first}–' if first > 1 else ''
 
 
+def _todos(args: dict) -> list[dict]:
+    return [t for value in (args.get('todos') or args.get('plan'),) if isinstance(value, list)
+            for t in value if isinstance(t, dict)]
+
+
 def _plan_title(args: dict) -> str:
-    todos = [t for t in args.get('todos') or args.get('plan') or () if isinstance(t, dict)]
+    todos = _todos(args)
     if not todos:
         subject = _first(args, ('subject', 'title', 'explanation'))[1]
         task = _first(args, ('taskId', 'task_id'))[1]
@@ -516,7 +510,7 @@ def _plan_title(args: dict) -> str:
 def _plan_text(args: dict) -> str:
     marks = {'completed': '✓', 'done': '✓', 'in_progress': '●', 'inProgress': '●'}
     return '\n'.join(f'{marks.get(t.get("status"), "○")} {_first(t, ("content", "step"))[1]}'
-                     for t in args.get('todos') or args.get('plan') or () if isinstance(t, dict))
+                     for t in _todos(args))
 
 
 def understand(call: Call, places: _Places) -> _Facts:
@@ -525,7 +519,6 @@ def understand(call: Call, places: _Places) -> _Facts:
     app = app_tool(name) or app_tool(call.title)
     tool = 'app' if app else call.tool if call.tool in KINDS else kind_of(name)
     args = call.args if isinstance(call.args, dict) else {} if call.args is None else {'input': call.args}
-    given = args
     said = call.title.strip().strip('`').strip()
     shown: set[str] = set()     # the arguments that the title already tells
     note = call.note or (args.get('description') if tool == 'command' else '')
@@ -542,10 +535,12 @@ def understand(call: Call, places: _Places) -> _Facts:
         key = next((k for k in _COMMAND_KEYS if args.get(k)), '')
         value = args.get(key)
         command = shlex.join(map(str, value)) if isinstance(value, list) else str(value or '')
-        source = _unwrapped(command) or said
+        whole_command = _unwrapped(command) or said
+        source = _first_line(whole_command)
+        said = _first_line(said)
         shown = {key, 'description', 'cwd', 'timeout', 'timeout_ms', 'yield_time_ms'}
-        text = readable(command or said)
-        if said and command and said not in (command, source) and not call.note and not note:
+        text = readable(command or whole_command)
+        if said and command and said not in (_first_line(command), source) and not call.note and not note:
             note = said
     elif tool == 'read':
         source = places.short(path) + _span(call, args) if path else said
@@ -583,7 +578,7 @@ def understand(call: Call, places: _Places) -> _Facts:
         source = source or said
         shown.add(key)
     elif tool == 'plan':
-        source, text = _plan_title(args) or said, _plan_text(args)
+        source, text = _plan_title(args) or said, _plan_text(args) or str(args.get('text') or '')
     else:
         key, main = _first(args, _MAIN_KEYS)
         shown.add(key)
@@ -598,10 +593,96 @@ def understand(call: Call, places: _Places) -> _Facts:
         text = assistant_approvals.describe(args, whole=True)
     if not text and source.strip() != title:   # the row has no room for it, and nothing else says it
         text = readable(source)
-    more = source.strip() != title or (tool != 'command' and bool(left))
-    paths = [places.whole(p) for p in dict.fromkeys((*filter(None, [path]), *_all_paths(call, given, _unwrapped(command))))]
-    return _Facts(tool=tool, title=title, note=one_line(note), path=whole(places.whole(path)) if path else '', paths=paths,
+    more = (whole_command if tool == 'command' else source).strip() != title or (tool != 'command' and bool(left))
+    path = whole(places.whole(path)) if path else ''
+    return _Facts(tool=tool, title=title, note=one_line(note), path=path if len(path) <= MAX_PATH else '',
                   input=squeeze(text, MAX_INPUT_BYTES)[0], more=more, diff=_clip_patch(diff), counts=counts)
+
+
+# --- Protected files ---------------------------------------------------------
+
+_GENERIC = {'command': 'Command', 'read': 'Read', 'edit': 'Edit', 'search': 'Search', 'fetch': 'Fetch', 'app': 'App',
+            'agent': 'Agent', 'plan': 'Plan', 'other': 'Tool'}
+_APART = re.compile(r'''[\s\0|&;<>()\[\]{}"'`“”‘’=,:@\\]+''')
+
+
+@lru_cache(maxsize=1)
+def _telltales() -> tuple[tuple[str, ...], re.Pattern]:
+    """What the path of every protected file has in it, so that a long text is read once and not word by word."""
+    import assistant_checkpoints
+    import recall
+    folders = (*protected_paths._PROTECTED_REL_PREFIXES, *assistant_checkpoints._AUTH_DIRS)
+    names = {'.env', '/shadow', '/gshadow', 'lumenstep/assistant', protected_paths.preview_steps('/').name,
+             *(folder.split('/')[0] for folder in folders), *assistant_checkpoints._SECRET_NAMES,
+             *recall._CREDENTIAL_PARTS, *recall._CREDENTIAL_STEMS}
+    names = tuple(sorted(name.lower() for name in names if not any(other != name and other in name for other in names)))
+    return names, re.compile('|'.join(map(re.escape, names)), re.I)
+
+
+def _tells(text: str) -> bool:
+    low = text.lower()
+    return any(name in low for name in _telltales()[0])
+
+
+def _strings(event):
+    """Every string of an event, whatever its shape: the names of its fields too, and JSON inside a string."""
+    left, seen = [event], set()
+    while left:
+        item = left.pop()
+        if isinstance(item, str):
+            item = whole(item)
+            if item and item not in seen:
+                seen.add(item)
+                yield item
+                if '\\' in item and item.lstrip()[:1] in ('{', '['):
+                    try:
+                        left.append(json.loads(item))
+                    except (ValueError, RecursionError):
+                        pass
+        elif isinstance(item, dict):
+            left += [*item, *item.values()]
+        elif isinstance(item, (list, tuple)):
+            left += item
+        elif isinstance(item, (Call, Change)):
+            left += vars(item).values()
+
+
+def _words_of(text: str):
+    """The words of a text that could be a path. In a long one, those that look like a protected file."""
+    if '$' in text:
+        text = text.replace('${HOME}', '~').replace('$HOME', '~')
+    if len(text) <= MAX_PATH:
+        words = _APART.split(text)
+        yield from words
+        if '%' in text:
+            yield from map(unquote, words)
+        yield text.strip()     # a name with a space in it
+    elif _tells(text):
+        for word in filter(_tells, dict.fromkeys(_APART.split(text))):
+            at = _telltales()[1].search(word)
+            yield word[max(0, at.start() - MAX_PATH):at.end() + MAX_PATH] if at else word
+
+
+def protected_name(event, places: _Places, shielded) -> str | None:
+    """The one check for protected files. The name of the first that anything in `event` names, or None.
+
+    The file rules of `assistant_checkpoints.is_shielded` decide, for the path as it is written and,
+    within reason, for what a link of that name leads to.
+    """
+    seen: set[str] = set()
+    for text in _strings(event):
+        for word in _words_of(text):
+            word = word.rstrip('.!?')
+            if not word or word in seen:
+                continue
+            seen.add(word)
+            path = places.whole(word)
+            if not re.search('[/._]', word) and not os.path.lexists(path):
+                continue   # a word such as “keyrings”, and no file here
+            if (_tells(path) or len(seen) <= MAX_LINKS and _tells(os.path.realpath(path))) and shielded(path):
+                name = os.path.basename(path)
+                return '' if _APART.search(name) else one_line(name, 80)
+    return None
 
 
 # --- Recording a turn --------------------------------------------------------
@@ -610,7 +691,8 @@ def _weight(value, depth: int = 0) -> int:
     if isinstance(value, str):
         return len(value)
     if isinstance(value, (dict, list)) and depth < 8:
-        return sum(_weight(item, depth + 1) + 8 for item in (value.values() if isinstance(value, dict) else value))
+        parts = [*value, *value.values()] if isinstance(value, dict) else value
+        return sum(_weight(item, depth + 1) + 8 for item in parts)
     return 8
 
 
@@ -622,7 +704,7 @@ class _Action:
     facts: _Facts
     exit: int | None = None
     kept: bool = False      # it has a detail
-    private: bool = False   # it named a credential file
+    marked: bool = False    # it named a protected file, and stays marked
     held: int = 0           # characters of `call`
     fixed: bool = False     # `call` is gone, and later news are only about its result
 
@@ -635,13 +717,12 @@ class Recorder:
     after `apply`: `finish` waits for it, and nothing is recorded after that.
     """
 
-    def __init__(self, details: 'StepDetails', thread_id: str, message_id: str, *, cwd: str, folder: str = '',
-                 journal: bool = False):
+    def __init__(self, details: 'StepDetails', thread_id: str, message_id: str, *, cwd: str, folder: str = ''):
         self.details, self.thread_id, self.message_id = details, thread_id, message_id
         self.places = _Places(cwd, folder)
         self.gate = threading.RLock()
         self.done = False
-        self.unkept = False    # the journal could not be written
+        self.failed: set[str] = set()   # the ids of actions with an exit code that is not 0
         self._actions: dict[str, _Action] = {}   # those that are steps, so there are at most MAX_STEPS
         self._taken: set[str] = set()
         self._count = 0
@@ -649,23 +730,12 @@ class Recorder:
         self._plan = ''        # the to-do list at the end of the steps, which the next one replaces
         self._full = False
         self._half: dict[str, str] = {}   # the first half of a character that two pieces share
-        self._journal = _Journal(details, thread_id, message_id) if journal else None
-
-    def log(self, what: str, value) -> None:
-        if self._journal is not None:
-            self._journal.add(what, value)
-
-    def flush(self, *, sync: bool = False) -> bool:
-        """Write the journal. False means that a crash from now on would lose what the turn did."""
-        return self._journal is None or self._journal.flush(sync=sync)
 
     def finish(self) -> None:
         """The turn is over. Its agent may still be on its way out, and nothing it sends counts any more."""
         with self.gate:
             self.done = True
             self._actions.clear()
-            if self._journal is not None:
-                self._journal.close()
 
     # Prose, reasoning and notes
 
@@ -687,10 +757,9 @@ class Recorder:
 
     def _add(self, message: dict, step: dict) -> None:
         self._settle(message)
-        self._half.clear()
+        self._half = {kind: half for kind, half in self._half.items() if kind == step['kind']}
         message.setdefault('steps', []).append(step)
         self._count += 1
-        self.log('s', step)
 
     @staticmethod
     def _settle(message: dict) -> None:
@@ -709,7 +778,6 @@ class Recorder:
             if delta:
                 _extend(steps[-1], 'text', delta)
                 _extend(message, 'text', delta)
-                self.log('t', delta)
         elif delta.strip():
             delta = delta.lstrip('\r\n')
             self._append(message, 'text', text=delta)
@@ -722,9 +790,7 @@ class Recorder:
         steps = message.setdefault('steps', [])
         if steps and steps[-1]['kind'] == 'thinking':
             if delta and len(steps[-1]['text']) < MAX_THINKING:
-                text = steps[-1]['text'] + delta
-                steps[-1]['text'] = _limited(text)
-                self.log(*(('t', delta) if len(text) <= MAX_THINKING else ('s', steps[-1])))
+                steps[-1]['text'] = _limited(steps[-1]['text'] + delta)
         elif delta.strip() and self._count < MAX_STEPS:
             self._append(message, 'thinking', text=_limited(delta.lstrip()))
 
@@ -748,10 +814,9 @@ class Recorder:
         news = _news(call)
         if not first and (action.fixed or not news.keys() - {'output', 'exit', 'quiet'}):
             return None
-        action.call = replace(action.call, **({} if first else news) | {'output': None})
+        action.call = replace(action.call, **({} if first else news) | {'output': None, 'raw': None})
         facts = understand(action.call, self.places)
-        action.private = action.private or self._shielded(facts.paths)
-        action.facts = replace(facts, input='', diff='', paths=[])
+        action.facts = replace(facts, input='', diff='')
         self._held -= action.held
         action.held = _weight([action.call.args, action.call.title, action.call.note, action.call.files,
                                *([c.old, c.new, c.patch, c.path, c.moved] for c in action.call.changes)])
@@ -760,9 +825,14 @@ class Recorder:
             self._let_go(action)
         return facts
 
-    def _shielded(self, paths) -> bool:
-        paths = list(dict.fromkeys(paths))
-        return len(paths) > MAX_PATHS or any(map(self.details.shielded, paths))
+    def _mark(self, action: _Action, name: str) -> None:
+        """It named a protected file. Nothing is kept for it from now on, and what was kept goes."""
+        generic = _GENERIC[action.facts.tool]
+        action.marked = True
+        action.facts = _Facts(tool=action.facts.tool, title=f'{generic} · {name}' if name else generic)
+        self.details.remove(self.thread_id, self.message_id, action.step_id)
+        action.kept = False
+        self._let_go(action)
 
     def _let_go(self, action: _Action) -> None:
         action.call = Call(name=action.call.name, tool=action.call.tool, quiet=action.call.quiet)
@@ -773,32 +843,32 @@ class Recorder:
         """Read one event of a tool. Pass the result to `apply`."""
         call = call or Call()
         agent_id = short_id(agent_id)
-        if call.quiet and call.tool == 'plan' and not agent_id:
+        todos = call.quiet and call.tool == 'plan' and not agent_id   # the list that the next one replaces
+        if todos:
             agent_id = self._plan
         action = self._actions.get(agent_id) if agent_id else None
-        change = dict(action=None, label=label, state=state, dropped=set(), detail=None)
+        change = dict(action=None, label=label, state=state, dropped=set(), detail=None, todos=todos)
+        if action is None and self._count >= MAX_STEPS:
+            return change
+        name = None if action and action.marked else protected_name(call, self.places, self.details.shielded)
         if action is None:
-            if self._count >= MAX_STEPS:
-                return change
-            action = _Action(self._step_id(agent_id), call if call.name or call.tool else replace(call, name=label), _Facts())
+            action = _Action('', call if call.name or call.tool else replace(call, name=label), _Facts())
             facts = self._learn(action, call, first=True)
+            action.step_id = self._step_id(agent_id)   # not before the call was understood, or the id would be lost
             self._actions[agent_id or action.step_id] = action
         else:
-            if call.quiet and call.tool == 'plan':
+            if name is not None:
+                self._mark(action, name)   # first, whatever else about the event cannot be understood
+            if todos and not action.marked:
                 action.fixed = False   # each list replaces the one before
             facts = self._learn(action, call)
         if isinstance(call.exit, int):
             action.exit = call.exit
-        if action.exit and state != 'running' and state != 'cancelled':
-            change['failed'] = True
-        if call.output is not None and not action.private and action.facts.tool in ('search', 'command'):
-            # A search of a whole folder, or a diff of it, names its files only in what it prints.
-            shown = squeeze(readable(call.output), MAX_OUTPUT_BYTES)[0]
-            action.private = self._shielded(self.places.whole(p) for p in (*_HIT.findall(shown), *_patch_paths(shown)))
-        if action.private:
-            if action.kept:
-                self.details.remove(self.thread_id, self.message_id, action.step_id)
-            action.kept = change['detail'] = False
+            (self.failed.add if call.exit else self.failed.discard)(agent_id)
+        if name is not None and not action.marked:
+            self._mark(action, name)
+        if action.marked:
+            change['detail'] = False
         elif facts is not None or call.output is not None:
             self._keep(action, facts, call.output, change)
         if state in STATES and state != 'running' and not action.fixed:
@@ -838,10 +908,9 @@ class Recorder:
         if fresh:
             step = {'id': action.step_id, 'kind': 'tool', 'tool': facts.tool, 'label': change['label'] or 'Tool',
                     'title': '', 'state': 'running', 'started': now, 'detail': False}
-            self._plan = action.step_id if facts.tool == 'plan' and action.call.quiet else ''
+            self._plan = action.step_id if change['todos'] else ''
             if self._plan:
                 self._actions.setdefault(self._plan, action)
-        before = dict(step)
         step.update(tool=facts.tool, title=facts.title)
         if change['detail'] is not None:
             step['detail'] = change['detail']
@@ -849,22 +918,23 @@ class Recorder:
             step['label'] = change['label']
         if facts.note:
             step['note'] = facts.note
-        if facts.tool == 'command' and action.exit is not None:
+        if action.exit or action.exit == 0 and facts.tool == 'command':
             step['exit'] = action.exit
         if facts.counts:
             step['added'], step['removed'] = facts.counts
         if state in STATES and state != 'running':
             step['state'] = state
             step.setdefault('ended', now)
-        if change.get('failed') and step['state'] == 'done':
-            step['state'] = 'error'
-        if step['state'] in ('error', 'cancelled'):   # what it set out to change, not what changed. The diff still says it
+        if step['state'] == 'done':
+            step['state'] = ended_state(step)
+        if step['state'] in ('error', 'cancelled') or action.marked:
+            # What it set out to change is not what changed. The diff still says it.
             step.pop('added', None)
             step.pop('removed', None)
+        if action.marked:
+            step.pop('note', None)
         if fresh:
             self._add(message, step)
-        elif step != before:
-            self.log('s', step)
 
 
 def _extend(holder: dict, key: str, piece: str) -> None:
@@ -910,27 +980,26 @@ def restore(message: dict, when: float) -> None:
         close(message, 'cancelled', when)
 
 
-def replay(message: dict, records: list) -> dict:
-    """Rebuild a reply that a crash cut off from its journal. Return what it says about the session."""
-    message['steps'], tools, session = [], {}, {}
-    steps, places = message['steps'], {}
-    message['text'] = ''
-    for what, value in records:
-        if what == 's' and isinstance(value, dict) and value.get('id'):
-            if value['id'] in places:
-                steps[places[value['id']]] = value
-            else:
-                Recorder._settle(message)
-                places[value['id']] = len(steps)
-                steps.append(value)
-        elif what == 't' and isinstance(value, str) and steps and isinstance(steps[-1].get('text'), str):
-            _extend(steps[-1], 'text', value)
-        elif what == 'l' and isinstance(value, dict):
-            tools[value.get('id')] = value
-        elif what == 'r' and isinstance(value, dict):
-            session |= value
-    message['text'], message['tools'] = prose(steps), list(tools.values())
-    return session
+def unfinished(message: dict) -> bool:
+    """Whether an action of a saved reply had not ended. Ask before `restore`, which ends them all.
+
+    A list that cannot be read counts as one that had not, since nobody can tell what it did.
+    """
+    for key, tools in (('tools', True), ('steps', False)):
+        actions = message.get(key, [])
+        if not isinstance(actions, list):
+            return True
+        for action in actions:
+            if not isinstance(action, dict):
+                return True
+            if (tools or action.get('kind') == 'tool') and action.get('state') not in ('done', 'error', 'cancelled'):
+                return True
+    return False
+
+
+def ended_state(step: dict) -> str:
+    """How an action ended that nothing went wrong with, unless its exit code says otherwise."""
+    return 'error' if step.get('exit') else 'done'
 
 
 def close(message: dict, state: str = 'cancelled', when: float | None = None) -> None:
@@ -943,7 +1012,7 @@ def close(message: dict, state: str = 'cancelled', when: float | None = None) ->
     message['ended'] = max(min(when or clock(), clock()), *seen)
     for step in steps:
         if step.get('kind') == 'tool' and step.get('state') == 'running':
-            step.update(state=state, ended=message['ended'])
+            step.update(state=ended_state(step) if state == 'done' else state, ended=message['ended'])
 
 
 # --- What leaves the conversation --------------------------------------------
@@ -984,7 +1053,8 @@ def for_branch(message: dict) -> dict:
             steps.append({'id': number, 'kind': 'text', 'text': step['text']})
         elif step.get('kind') == 'tool':
             steps.append({'id': number, 'kind': 'tool', 'tool': step.get('tool', 'other'), 'title': '',
-                          'label': step.get('label', ''), 'state': step.get('state', 'done'), 'detail': False})
+                          'label': step.get('label', ''), 'state': step.get('state', 'done'), 'detail': False,
+                          **{key: step[key] for key in ('started', 'ended') if key in step}})
     return {'steps': steps} | {key: message[key] for key in ('started', 'ended') if key in message}
 
 
@@ -1100,6 +1170,9 @@ class StepDetails:
             try:
                 with self._folder(thread_id, create=True) as folder:
                     index = self._index(thread_id, folder)
+                    if len(raw) > min(MAX_DETAIL_BYTES, MAX_THREAD_BYTES):   # `get` would not read it
+                        self._drop(folder, name, index)
+                        return False, dropped
                     temp = f'.{uuid.uuid4().hex}'
                     try:
                         with os.fdopen(self._open(folder, temp, os.O_EXCL), 'wb') as out:
@@ -1131,21 +1204,20 @@ class StepDetails:
         except OSError:
             pass
 
-    def _read(self, thread_id: str, name: str, limit: int) -> tuple[bytes, float] | None:
+    def _read(self, thread_id: str, name: str) -> bytes | None:
         try:
             with self._folder(thread_id) as folder:
                 fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=folder)
             with os.fdopen(fd, 'rb') as handle:
-                info = os.fstat(fd)
-                return (handle.read(limit), info.st_mtime) if stat.S_ISREG(info.st_mode) else None
+                return handle.read(MAX_DETAIL_BYTES) if stat.S_ISREG(os.fstat(fd).st_mode) else None
         except OSError:
             return None
 
     def get(self, thread_id: str, message_id: str, step_id: str) -> dict | None:
         found = _ID.match(message_id) and self._read(
-            thread_id, self._name(message_id, step_id), 4 * (MAX_INPUT_BYTES + MAX_OUTPUT_BYTES + MAX_DIFF_BYTES))
+            thread_id, self._name(message_id, step_id))
         try:
-            detail = json.loads(found[0]) if found else None
+            detail = json.loads(found) if found else None
         except ValueError:
             return None
         return detail if isinstance(detail, dict) else None
@@ -1157,36 +1229,6 @@ class StepDetails:
                     self._drop(folder, self._name(message_id, step_id), self._index(thread_id, folder))
             except OSError:
                 pass
-
-    # The journal of a running turn
-
-    def open_journal(self, thread_id: str, message_id: str) -> int:
-        with self._lock:
-            if thread_id in self._gone or not _ID.match(message_id):
-                raise OSError('The conversation is gone.')
-            with self._folder(thread_id, create=True) as folder:
-                return self._open(folder, f'{message_id}.journal', os.O_APPEND)
-
-    def read_journal(self, thread_id: str, message_id: str) -> tuple[list, float] | None:
-        """What a turn did before its broker went away, and when it last did something."""
-        found = _ID.match(message_id) and self._read(thread_id, f'{message_id}.journal', 2 * MAX_JOURNAL_BYTES)
-        if not found:
-            return None
-        records = []
-        for line in found[0].split(b'\n'):
-            try:
-                what, value = json.loads(line)
-            except (ValueError, TypeError):
-                continue   # the last line, cut off with the turn
-            records.append((what, value))
-        return (records, found[1]) if records else None
-
-    def drop_journal(self, thread_id: str, message_id: str) -> None:
-        try:
-            with self._folder(thread_id) as folder:
-                self._drop(folder, f'{message_id}.journal', {})
-        except OSError:
-            pass
 
     # The life of a conversation
 
@@ -1216,78 +1258,21 @@ class StepDetails:
                     if step.get('detail') and self._name(message['id'], step['id']) in names:
                         step['detail'] = False
 
-    def reconcile(self, threads: list[dict], *, complete: bool = True) -> None:
-        """After a restart, make the steps and the files agree. A crash can leave either without the other.
+    def sweep(self, threads: list[dict]) -> None:
+        """Remove the folders of conversations that are gone, such as one deleted just before a crash.
 
-        Only call it with a history that was read. `complete` says that no conversation is missing
-        from it, so that a folder of none of them belongs to nobody.
+        Only call it with a history that was read whole, or it would take a conversation that could not
+        be read for one that is gone. It looks at no file inside a folder that stays.
         """
+        kept = {thread['id'] for thread in threads}
         with self._lock:
-            if complete:
-                kept = {thread['id'] for thread in threads}
-                try:
-                    with self._folder() as folder:
-                        for name in os.listdir(folder):
-                            if name not in kept and _ID.match(name):
-                                self._remove_thread(folder, name)
-                except OSError:
-                    pass
-            for thread in threads:
-                steps = [(self._name(str(message.get('id')), str(step.get('id'))), step)
-                         for message in thread['messages'] for step in message.get('steps') or () if step.get('detail')]
-                try:
-                    with self._folder(str(thread['id'])) as folder:
-                        index = self._index(thread['id'], folder)
-                        for name, step in steps:
-                            step['detail'] = name in index
-                        for name in set(os.listdir(folder)) - {name for name, _step in steps}:
-                            self._drop(folder, name, {})
-                except OSError:
-                    for _name, step in steps:
-                        step['detail'] = False
-                self._sizes.pop(thread['id'], None)   # only a conversation that goes on needs it
-
-
-class _Journal:
-    """What a running turn does, a line for each change. The history file is too large to write that often."""
-
-    def __init__(self, details: StepDetails, thread_id: str, message_id: str):
-        self.details, self.names = details, (thread_id, message_id)
-        self._lines: list[str] = []
-        self._fd = -1
-        self._size = 0
-        self._shut = False
-
-    def add(self, what: str, value) -> None:
-        if not self._shut:
-            self._lines.append(json.dumps((what, value), ensure_ascii=False, separators=(',', ':')) + '\n')
-
-    def flush(self, *, sync: bool = False) -> bool:
-        if self._shut or not self._lines:
-            return not self._shut
-        raw = ''.join(self._lines).encode('utf-8', 'replace')
-        self._lines.clear()
-        try:
-            if self._fd < 0:
-                self._fd = self.details.open_journal(*self.names)
-            self._size += len(raw)
-            if self._size > MAX_JOURNAL_BYTES:
-                raise OSError('The journal is full.')
-            while raw:
-                raw = raw[os.write(self._fd, raw):]
-            if sync:
-                os.fdatasync(self._fd)
-        except OSError:
-            self.close()
-            return False
-        return True
-
-    def close(self) -> None:
-        self._shut = True
-        self._lines.clear()
-        if self._fd >= 0:
-            os.close(self._fd)
-            self._fd = -1
+            try:
+                with self._folder() as folder:
+                    for name in os.listdir(folder):
+                        if name not in kept and _ID.match(name):
+                            self._remove_thread(folder, name)
+            except OSError:
+                pass
 
 
 # --- Broker command ----------------------------------------------------------

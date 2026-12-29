@@ -322,8 +322,11 @@ def show_interrupted(thread):
     thread['status'] = message['error']
 
 
-def recover_turn(thread, *, was_running):
-    """Convert an interrupted turn to a startup candidate or an actionable pause."""
+def recover_turn(thread, *, was_running, unfinished=False):
+    """Convert an interrupted turn to a startup candidate or an actionable pause.
+
+    `unfinished` says that an action was under way in the reply as it was saved, before anything ended it.
+    """
     schedule = thread.get('schedule')
     automatic = isinstance(schedule, dict) and schedule.get('awaiting_result')
     turn_finished(thread, 'The previous session ended during an automatic prompt.')
@@ -336,7 +339,7 @@ def recover_turn(thread, *, was_running):
     if (not automatic and isinstance(recovery, dict) and recovery.get('sid')
             and not recovery.get('claimed') and not recovery.get('blocked')
             and not thread.get('archived') and recovery.get('message') == message.get('id')
-            and not any(tool.get('state') == 'running' for tool in message.get('tools', ()))):
+            and not unfinished and not assistant_timeline.unfinished(message)):
         recovery['paused'] = True
         message['stopped'] = True
         thread['status'] = 'Paused. Assistant will check whether it can resume.'
