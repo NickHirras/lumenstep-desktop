@@ -41,6 +41,14 @@ static void testHostileFiles(NSString *outDir) {
     CHECK(!opened([NSData dataWithBytes:gif length:sizeof gif - 1], @"colors.gif", outDir, &error) && [error code] == 301,
           "A GIF without colors is damaged, not a crash");
 
+    // Agents and browsers save their screenshots like this. Three by two, red.
+    uint8_t webp[] = { 0x52, 0x49, 0x46, 0x46, 0x1c, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x4c, 0x0f, 0x00,
+                       0x00, 0x00, 0x2f, 0x02, 0x40, 0x00, 0x00, 0x07, 0x10, 0xfd, 0x8f, 0xfe, 0x07, 0x22, 0xa2, 0xff, 0x01, 0x00 };
+    LPDocument *web = opened([NSData dataWithBytes:webp length:sizeof webp], @"screen.webp", outDir, &error);
+    NSBitmapImageRep *red = [[[web renderedPage:0 scale:1] representations] lastObject];
+    CHECK([LPDocument isSupportedPath:@"/a/Screen.WebP"] && [web imageWidth] == 3 && [web displaySizeForPage:0].height == 2 &&
+          [red bitmapData][0] > 240 && [red bitmapData][1] < 16, "A WebP picture opens");
+
     // Three by two, held on its side: the first row becomes the right column.
     NSBitmapImageRep *small = [[[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:30 pixelsHigh:20
         bitsPerSample:8 samplesPerPixel:3 hasAlpha:NO isPlanar:NO colorSpaceName:NSCalibratedRGBColorSpace

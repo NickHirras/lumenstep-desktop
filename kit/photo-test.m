@@ -58,6 +58,22 @@ int main(void)
     LMPhotoFacts bomb;
     assert(!LMPhotoMake([NSData dataWithBytes:png length:33], 100, &bomb) && LMPhotoTooLarge(bomb) && bomb.wide == 65535);
     assert(!LMPhotoTooLarge((LMPhotoFacts){ 12000, 9000, 1 }));
+    // The three kinds of WebP, and what may be read at all when someone else chose the file.
+    static const struct { const char *bytes; long wide, high; BOOL plain; } webp[] = {
+        { "RIFF\x40\0\0\0WEBPVP8 \x30\0\0\0\x30\x01\0\x9d\x01\x2a\x90\x01\x2c\x01", 400, 300, YES },
+        { "RIFF\x40\0\0\0WEBPVP8L\x30\0\0\0\x2f\x8f\xc1\x4a\0\0\0\0\0\0", 400, 300, YES },
+        { "RIFF\x40\0\0\0WEBPVP8X\x0a\0\0\0\x10\0\0\0\x8f\x01\0\x2b\x01\0", 400, 300, YES },
+        { "RIFF\x40\0\0\0WEBPVP8X\x0a\0\0\0\x02\0\0\0\x8f\x01\0\x2b\x01\0", 400, 300, NO },
+    };
+    for (size_t i = 0; i < sizeof webp / sizeof *webp; i++) {
+        NSData *file = [NSData dataWithBytes:webp[i].bytes length:30];
+        LMPhotoFacts said = LMPhotoLook(file);
+        assert(said.wide == webp[i].wide && said.high == webp[i].high && !said.broken);
+        assert(LMPhotoIsPlain(file) == webp[i].plain);
+    }
+    assert(LMPhotoIsPlain([NSData dataWithBytes:png length:33]) && LMPhotoIsPlain(header(1, 40, 30, YES)));
+    assert(!LMPhotoIsPlain([@"push graphic-context viewbox 0 0 640 480 image over 0,0" dataUsingEncoding:NSUTF8StringEncoding]));
+    assert(!LMPhotoIsPlain([@"<svg xmlns='http://www.w3.org/2000/svg'/>" dataUsingEncoding:NSUTF8StringEncoding]) && !LMPhotoIsPlain(nil));
     // GNUstep would crash on a GIF without colors, or with an empty note before its picture.
     uint8_t gif[] = "GIF89a\2\0\2\0\0\0\0,\0\0\0\0\2\0\2\0\0\2\2\204Q\0;";
     uint8_t note[] = "GIF89a\2\0\2\0\200\0\0\0\0\0\377\377\377!\371\0,\0\0\0\0\2\0\2\0\0\2\2\204Q\0;";

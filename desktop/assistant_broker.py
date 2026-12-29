@@ -66,6 +66,7 @@ from assistant_checkpoints import CheckpointActions, TurnCheckpoints, public_mes
 import assistant_timeline
 from assistant_timeline import Call, StepActions, StepDetails
 import protected_paths
+from assistant_links import LinkActions
 from assistant_mentions import MAX_AUDIO_FILE_BYTES, MentionCatalog, VoicePrompt
 from assistant_playbooks import PlaybookCatalog, default_playbooks_dir
 
@@ -944,7 +945,7 @@ def _wire(payload) -> bytes:
     return (json.dumps(payload, separators=(',', ':'), ensure_ascii=False) + '\n').encode('utf-8', 'replace')
 
 
-class AssistantBroker(CheckpointActions, StepActions):
+class AssistantBroker(CheckpointActions, LinkActions, StepActions):
     """Desktop service managing `LumenAssistant.app`, agent turns, and Settings state."""
 
     def __init__(
@@ -5229,6 +5230,8 @@ class AssistantBroker(CheckpointActions, StepActions):
                 self._open_for(tid, str(oc.get('app') or 'the app'), lambda: self.activate_outcome(tid, oc))
         elif op in self.CHECKPOINT_OPS:
             self._dispatch_checkpoint_op(op, tid, msg, conn)
+        elif op in self.LINK_OPS:
+            self._dispatch_link_op(op, tid, msg, conn)
         elif op == 'login_provider':
             self.launch_provider_login(str(msg.get('provider') or 'claude'))
         elif op == 'install_provider':

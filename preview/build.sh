@@ -23,7 +23,7 @@ cat > "$app/Resources/Info-gnustep.plist" <<'PLIST'
             NSHumanReadableName = "PDF Document";
         },
         {
-            NSUnixExtensions = ( "png", "jpg", "jpeg", "tif", "tiff", "gif", "bmp", "ico" );
+            NSUnixExtensions = ( "png", "jpg", "jpeg", "tif", "tiff", "gif", "bmp", "ico", "webp" );
             NSRole = Editor;
             NSHumanReadableName = "Image Document";
         }

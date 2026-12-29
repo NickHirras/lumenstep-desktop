@@ -501,7 +501,11 @@ static AtkRole roleFor(id view) {
         [[view accessibilityRole] isEqual:NSAccessibilityProgressIndicatorRole]) return ATK_ROLE_PROGRESS_BAR;
     if (customCollection(view)) return isMenu(view) ? ATK_ROLE_MENU : ATK_ROLE_LIST_BOX;
     if ([view isKindOfClass:[NSTableView class]]) return ATK_ROLE_TABLE;
-    if ([view respondsToSelector:@selector(accessibilityPerformPress)]) return ATK_ROLE_PUSH_BUTTON;
+    if ([view respondsToSelector:@selector(accessibilityPerformPress)]) {
+        NSString *said = [view respondsToSelector:@selector(accessibilityRole)] ? [view accessibilityRole] : nil;
+        return [said isEqual:NSAccessibilityLinkRole] ? ATK_ROLE_LINK
+            : [said isEqual:NSAccessibilityImageRole] ? ATK_ROLE_IMAGE : ATK_ROLE_PUSH_BUTTON;
+    }
     if ([view respondsToSelector:@selector(accessibilityRole)] &&
         [[view accessibilityRole] isEqual:NSAccessibilitySheetRole]) return ATK_ROLE_DIALOG;
     if ([view respondsToSelector:@selector(accessibilityLabel)]) return ATK_ROLE_PANEL;

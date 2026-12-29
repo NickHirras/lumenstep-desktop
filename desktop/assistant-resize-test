@@ -3,7 +3,10 @@
 # Resize Assistant by its edge after a tab's tooltip has shown, with a stand-in for the broker.
 # Hiding the shared tooltip window delivers the next resize while the conversation is being laid
 # out, which once left copies of its buttons behind. Screenshots go to build/assistant-resize/.
-# desktop/assistant-states-test runs another script the same way.
+# desktop/assistant-states-test and desktop/assistant-reading-test run other scripts the same way.
+# LUMEN_TEST_PARTS are words that start a session each, side by side, with pictures in a folder of
+# their own. LUMEN_TEST_LIMIT is how many seconds one may take. What opens an address is a stand-in that writes
+# it to opened.log.
 set -euo pipefail
 export LUMEN_TEST_SCRIPT=${LUMEN_TEST_SCRIPT:-test_assistant_resize.py}
 name=${LUMEN_TEST_SCRIPT#test_} name=${name%.py} name=${name//_/-}
@@ -11,9 +14,9 @@ name=${LUMEN_TEST_SCRIPT#test_} name=${name%.py} name=${name//_/-}
 if [[ ${1:-} == session ]]; then
     trap '/opt/lumen/labwc-native --exit 2>/dev/null || true' EXIT
     export LUMEN_DESKTOP=1 LUMEN_NATIVE=1 LUMEN_RUN="$XDG_RUNTIME_DIR" PATH="/opt/lumen:$PATH" LC_ALL=C.UTF-8
-    /opt/lumen/gpbs --no-fork >/out/pasteboard.log 2>&1 &
+    /opt/lumen/gpbs --no-fork >"$LUMEN_TEST_OUT/pasteboard.log" 2>&1 &
     wlr-randr --output HEADLESS-1 --custom-mode 1440x900 --pos 0,0
-    python3 -Bu "/desktop/$LUMEN_TEST_SCRIPT" /out >/out/test.log 2>&1 && touch /out/passed
+    python3 -Bu "/desktop/$LUMEN_TEST_SCRIPT" "$LUMEN_TEST_OUT" >"$LUMEN_TEST_OUT/test.log" 2>&1 && touch "$LUMEN_TEST_OUT/passed"
     exit
 fi
 
@@ -32,18 +35,29 @@ run=(podman run --rm --init --network=none --cpus=4 --userns=keep-id:uid=1000,gi
     mkdir -p /out/LumenHeader.bundle/Resources
     echo "{ NSExecutable = LumenHeader; NSPrincipalClass = LumenHeader; }" >/out/LumenHeader.bundle/Resources/Info-gnustep.plist
     gcc $(gnustep-config --objc-flags) -std=gnu11 -shared -o /out/LumenHeader.bundle/LumenHeader desktop/LumenHeader.m $(gnustep-config --gui-libs)
+    printf "#!/bin/sh\nprintf \"%%s\\\\n\" \"\$@\" >>\"\$LUMEN_TEST_OUT/opened.log\"\n" >/out/xdg-open
+    chmod +x /out/xdg-open
+    OUT=/out bash desktop/build-accessibility
     wait $!'
-"${run[@]}" --security-opt mask=/usr/bin/Xwayland -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime \
-    -e WLR_RENDERER=pixman -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 -e LUMEN_TEST_SCRIPT -e NO_AT_BRIDGE=0 -e GTK_A11Y=atspi \
-    -v "$PWD/desktop:/desktop:ro" -v "$theme:/work/build/Lumen.theme:ro" \
-    -v "$out/LumenHeader.bundle:/opt/LumenHeader.bundle:ro" -v "$out:/out" "$image" bash -ec '
+session() {
+    local folder=$out${1:+/$1}
+    mkdir -p "$folder"
+    "${run[@]}" --security-opt mask=/usr/bin/Xwayland -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime \
+        -e WLR_RENDERER=pixman -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 -e LUMEN_TEST_SCRIPT -e LUMEN_TEST_OUT="/out${1:+/$1}" -e LUMEN_TEST_LIMIT="${LUMEN_TEST_LIMIT:-90}" -e NO_AT_BRIDGE=0 -e GTK_A11Y=atspi \
+        -v "$PWD/desktop:/desktop:ro" -v "$theme:/work/build/Lumen.theme:ro" \
+        -v "$out/LumenHeader.bundle:/opt/LumenHeader.bundle:ro" \
+    -v "$out/LumenAccessibility.bundle:/opt/LumenAccessibility.bundle:ro" -v "$out/xdg-open:/usr/lib/lumenstep/bin/xdg-open:ro" -v "$out:/out" "$image" bash -ec '
     mkdir -p -m 700 "$XDG_RUNTIME_DIR" "$HOME/GNUstep/Library"
     python3 /desktop/decorations.py
     cp -r /desktop/config /tmp/config
-    limit=90
-    if [[ $LUMEN_TEST_SCRIPT == test_assistant_states.py ]]; then limit=265; fi
-    LD_LIBRARY_PATH=/opt/lumen timeout "$limit" dbus-run-session -- /opt/lumen/labwc-native -C /tmp/config \
-        -S "bash /desktop/assistant-resize-test session" 2>/out/labwc.log' || true
-cat "$out/test.log"
-test -f "$out/passed" || { echo "$name-test FAILED" >&2; exit 1; }
+    LD_LIBRARY_PATH=/opt/lumen timeout "$LUMEN_TEST_LIMIT" dbus-run-session -- /opt/lumen/labwc-native -C /tmp/config \
+        -S "bash /desktop/assistant-resize-test session" 2>"$LUMEN_TEST_OUT/labwc.log"' || true
+    cat "$folder/test.log"
+    test -f "$folder/passed" || { echo "$name-test${1:+ $1} FAILED" >&2; return 1; }
+}
+pids=() failed=0
+for part in ${LUMEN_TEST_PARTS:-}; do session "$part" & pids+=($!); done
+if [[ -z ${LUMEN_TEST_PARTS:-} ]]; then session "" & pids+=($!); fi
+for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
+(( ! failed )) || exit 1
 echo "$name-test PASSED"

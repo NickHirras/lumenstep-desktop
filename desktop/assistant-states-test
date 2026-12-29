@@ -2,5 +2,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Drive Assistant's first use, its questions, a failed reply and a conversation it keeps, with a
 # stand-in for the broker. Pictures in light and dark go to build/assistant-states/.
-export LUMEN_TEST_SCRIPT=test_assistant_states.py
+export LUMEN_TEST_SCRIPT=test_assistant_states.py LUMEN_TEST_LIMIT=265
 exec bash "$(dirname "$0")/assistant-resize-test"

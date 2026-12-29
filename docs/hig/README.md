@@ -828,14 +828,24 @@ Use the system multi-click interval. A drag over a link selects text. Follow the
 **Context menu.** Offer [Actions…](actions.md) after the standard groups for an eligible selection. Secondary click inside the range keeps it. Outside it, place the caret at the hit point and clear the old range. Secondary click alone never pastes or opens a link. Shift+F10 and the Menu key open at the active end without moving it. Escape returns focus to the same control.
 
 * Editable text uses **Undo · Redo** / **Cut · Copy · Paste · Paste as Plain Text · Paste from History…** / **Select All**. Separate groups with rules. Disable invalid actions in place. Append document actions after these groups.
-* Read-only selectable text uses **Copy · Select All**. Add Copy Link Address on links. Password fields allow Paste and Select All, suppress export, history, drag and previews.
+* Read-only selectable text uses **Copy · Select All**. On a link put **Open Link · Copy Link** first. Password fields allow Paste and Select All, suppress export, history, drag and previews.
 * Terminal uses Ctrl+Shift+C/V for its local clipboard. Preserve the PTY's Ctrl+C and Ctrl+V. Extend an existing local selection with Shift+arrows in normal scrollback. Respect application mouse reporting and alternate-screen keys. Shift+drag overrides mouse reporting for local selection.
+
+**Links in selectable text.** Links and pictures that open something are controls, even where one view draws the whole text.
+
+* Tab and Shift+Tab go to each in reading order, together with the buttons around the text, and scroll it into view. Start after the place that was last clicked. Return and Space follow it. Escape leads back to the control the text belongs to. The rest of the text needs no focus of its own.
+* Draw the focus ring around each line of the link. Give it the link role, its words as its name and its destination as its description. A picture has the image role and its caption.
+* Say where a link leads in a small note beside it: at once on focus, and after `activityDelay` under the pointer. The note never takes the pointer, moves the text or covers the link. The same note says why a link was not followed.
+* When the words show one address and the link leads to another, or the address is made to look like another, say so in the note and [review it](workflows.md#review-a-changing-target) before opening. **Cancel** is the default.
+* Copied text keeps a link's address in parentheses after its words, unless the words are the address.
+
+**Acceptance.** From a message field, reach a link in the text above it by keyboard, read its destination, follow it and return with Escape. Click a word before another link and press Tab. Drag across a link and check that it only selects. Follow a link whose words show another site and press Return at the question. Nothing opens. Paste a selection that spans a link and find its address.
 
 **Rejected** — Resetting the anchor when switching devices forces people to repeat a long selection just to correct one character.
 
 ### Copy, cut and paste
 
-**Copy keeps the selection.** Once the pasteboard accepts the data, strengthen the existing selection wash by 12 percentage points, then ease back to its resting value over **250 ms** with the direct curve. Use the original base, preserve text contrast and never invert the glyphs. Repeated copies restart one pulse. Never clear the range, scroll, play a sound or show a toast. Announce “Copied” once without reading the contents. With reduced motion show a stationary check beside the active end for 750 ms. Use that same check at the invoker for Copy Link Address when no range is visible. Clear the cue when its target changes.
+**Copy keeps the selection.** Once the pasteboard accepts the data, strengthen the existing selection wash by 12 percentage points, then ease back to its resting value over **250 ms** with the direct curve. Use the original base, preserve text contrast and never invert the glyphs. Repeated copies restart one pulse. Never clear the range, scroll, play a sound or show a toast. Announce “Copied” once without reading the contents. With reduced motion show a stationary check beside the active end for 750 ms. Use that same check at the invoker for Copy Link when no range is visible. Clear the cue when its target changes.
 
 * **Copy** publishes an immutable snapshot. Empty range disables Copy and Cut. A failed write leaves the selection and document intact, with a local error and no success cue.
 * **Text Cut** deletes only after successful publication. Place the caret at the former start. **Paste** replaces exactly the current selection or inserts at the caret. End just after the insertion. Each action is one undo step. Undo restores the prior selection and leaves the clipboard alone.

@@ -1,0 +1,7 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Read a coding agent's report in Assistant: follow its links, open its pictures and copy it, with
+# stand-ins for the broker and for what opens things. Pictures go to build/assistant-reading/.
+export LUMEN_TEST_SCRIPT=test_assistant_reading.py LUMEN_TEST_PARTS="${LUMEN_TEST_PARTS:-follow pictures looks large}" \
+    LUMEN_TEST_LIMIT=${LUMEN_TEST_LIMIT:-240}
+exec bash "$(dirname "$0")/assistant-resize-test"

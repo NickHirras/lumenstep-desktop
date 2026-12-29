@@ -106,6 +106,7 @@ enum {
     LMSizeOptionTile = 88,
     LMSizeOptionTileMin = 52,
     LMSizeCameraPreview = 320,
+    LMSizeReplyPicture = 320,
     LMLayoutNavigationMin = 192,
     LMLayoutNavigationInitial = 224,
     LMLayoutNavigationMax = 320,

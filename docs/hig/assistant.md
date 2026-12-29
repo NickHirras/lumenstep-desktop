@@ -85,6 +85,20 @@ Keep **Agent**, **Model** and **Level** together. Disable all three for the dura
 
 **Acceptance.** Archive the last open chat, restart, restore it by title and verify the draft and checkpoint. Archive one of two chats while the other works. Reopen it from search. Try changing Level during an approval and again after the turn finishes. Expand a long activity summary, refresh the same reply and collapse it again without losing your place.
 
+## Links and pictures in a reply
+
+A reply is text from a model. Show what it names, and never do what it says.
+
+1. **Links.** Follow [Links in selectable text](README.md#text-selection). Web and mail addresses open in the person's browser and mail app. Refuse every other scheme by name, and an address with hidden characters in it.
+2. **Files.** A link to a file opens it in Editor at its line, a folder in Files, and a picture or a PDF in Preview. Show any other file selected in its folder. Never run one. Relative paths start at the conversation's folder. Accept `path:42`, `path:42:7`, `path:42-50` and `path#L42`.
+3. **Paths in words and code.** Agents write most paths as code and not as links. Turn one into a link only when it names something that is there, so that `origin/main` and *and/or* stay words. Look again when the link is followed, and say beside it when the file is gone.
+4. **Private places.** Folders with sign-ins and keys stay closed to a click and to a picture, whatever the link is called and wherever it leads.
+5. **Pictures.** Show a PNG, JPEG, WebP or GIF of this computer in the line of the text, no taller than `replyPicture` and never larger than it is, with its caption below. Return or a click opens it in Preview. Keep its place from the moment its size is known. Name a picture that is missing, damaged, private or too large where it would be, with the reason. One that is still being written appears when it is whole.
+6. **Nothing is fetched.** A picture from the web is a link with its caption. While the screen is shared, show, look up and open nothing.
+7. **Tables.** Wrap the columns to the width of the reply. Where their longest words do not fit side by side, show each row as a record, with the name of the column beside each value.
+
+**Acceptance.** With a stand-in for the browser, follow a web link and a link to a line of a file, by pointer and by keyboard. Delete a file and follow its link. Try a link that shows one site and leads to another, a `javascript:` link and one to `~/.ssh`. None opens on its own. Show a damaged picture, one of 60,000 by 60,000 pixels, one that is missing and one that is half written, then finish writing it. The words below it stay where they are. Repeat at 200% text and in the smallest window, with a table of seven columns.
+
 ## Projects, groups and search
 
 Start with **Chats** and left-aligned titles. Grouping is optional. A project follows the attached working folder. **Threads → Group by Project** groups chats sharing a project, including its worktrees. Leave single chats on their own. Manual groups take precedence and can include unrelated folders or scratch chats. A visual group never shares a transcript, model, permission, attachment or working directory.

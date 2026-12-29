@@ -724,7 +724,8 @@ static NSBitmapImageRep *bitmapRepFromCairoARGB32Surface(cairo_surface_t *surfac
 
 + (NSArray *)supportedFileExtensions {
     return [NSArray arrayWithObjects:
-        @"pdf", @"png", @"jpg", @"jpeg", @"tif", @"tiff", @"gif", @"bmp", @"ico", @"ppm", @"pgm", @"pbm", nil];
+        @"pdf", @"png", @"jpg", @"jpeg", @"tif", @"tiff", @"gif", @"bmp", @"ico", @"webp",
+        @"ppm", @"pgm", @"pbm", nil];
 }
 
 + (BOOL)isSupportedPath:(NSString *)path {

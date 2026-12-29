@@ -106,6 +106,41 @@ static inline NSData *LMPhotoStill(NSData *data)
     return still;
 }
 
+static inline BOOL lmPhotoIsWebP(const uint8_t *p, size_t length)
+{
+    return length >= 30 && !memcmp(p, "RIFF", 4) && !memcmp(p + 8, "WEBP", 4);
+}
+
+static inline void lmPhotoLookInWebP(const uint8_t *p, LMPhotoFacts *facts)
+{
+    if (!memcmp(p + 12, "VP8X", 4)) {
+        facts->wide = lmPhotoNumber(p + 24, 3, YES) + 1;
+        facts->high = lmPhotoNumber(p + 27, 3, YES) + 1;
+    } else if (!memcmp(p + 12, "VP8L", 4) && p[20] == 0x2f) {
+        uint32_t both = lmPhotoNumber(p + 21, 4, YES);
+        facts->wide = (both & 0x3fff) + 1;
+        facts->high = (both >> 14 & 0x3fff) + 1;
+    } else if (!memcmp(p + 12, "VP8 ", 4) && !memcmp(p + 23, "\x9d\x01\x2a", 3)) {
+        facts->wide = lmPhotoNumber(p + 26, 2, YES) & 0x3fff;
+        facts->high = lmPhotoNumber(p + 28, 2, YES) & 0x3fff;
+    }
+}
+
+// One still PNG, JPEG, GIF or WebP by its first bytes, whatever its name says.
+// GNUstep hands everything it does not know to ImageMagick, which also reads
+// kinds that run commands of their own or fetch other files. Ask this first
+// for a file that someone else chose. A WebP that moves is read whole, so it
+// is not one either.
+static inline BOOL LMPhotoIsPlain(NSData *data)
+{
+    const uint8_t *p = [data bytes];
+    size_t length = [data length];
+    if (length < 26) return NO;
+    if (lmPhotoIsWebP(p, length)) return memcmp(p + 12, "VP8X", 4) || !(p[20] & 2);
+    return !memcmp(p, "\x89PNG\r\n\x1a\n", 8) || !memcmp(p, "\xff\xd8\xff", 3) ||
+        !memcmp(p, "GIF87a", 6) || !memcmp(p, "GIF89a", 6);
+}
+
 static inline LMPhotoFacts LMPhotoLook(NSData *data)
 {
     LMPhotoFacts facts = { 0, 0, 1, NO };
@@ -125,6 +160,8 @@ static inline LMPhotoFacts LMPhotoLook(NSData *data)
         facts.broken = !at;
         facts.wide = MAX(lmPhotoNumber(p + 6, 2, YES), at ? lmPhotoNumber(p + at + 5, 2, YES) : 0);
         facts.high = MAX(lmPhotoNumber(p + 8, 2, YES), at ? lmPhotoNumber(p + at + 7, 2, YES) : 0);
+    } else if (lmPhotoIsWebP(p, length)) {
+        lmPhotoLookInWebP(p, &facts);
     } else if (!memcmp(p, "BM", 2)) {
         facts.wide = labs((long)(int32_t)lmPhotoNumber(p + 18, 4, YES));
         facts.high = labs((long)(int32_t)lmPhotoNumber(p + 22, 4, YES));
