@@ -1094,6 +1094,7 @@ class TurnCallbacks:
     on_usage: object = None
     on_step: object = None               # (id, label, state, detail, Call), in place of on_tool_event
     on_note: object = None               # (text)
+    on_limits: object = None             # (what the agent said of its plan's limits). See assistant_usage.py
 
     def tool(self, call_id: str, label: str, state: str, call: Call, detail: str = '') -> None:
         """Report an action. An empty label or state is one that has not changed."""
@@ -1109,6 +1110,18 @@ class TurnCallbacks:
     def note(self, text: str) -> None:
         if callable(self.on_note):
             self.on_note(text)
+
+    def limits(self, said) -> None:
+        if isinstance(said, dict) and callable(self.on_limits):
+            self.on_limits(said)
+
+
+class LimitReached(RuntimeError):
+    """A turn that failed because a limit of the plan is used up. `facts` is what the agent said of it."""
+
+    def __init__(self, words, facts: dict):
+        super().__init__(str(words))
+        self.facts = facts
 
 
 class _Reply:
@@ -1903,6 +1916,11 @@ def run_claude_turn(
 
         reply = _Reply(cb)
         prose = _ClaudeProse(reply)
+        refused: dict = {}   # the limit that turned the last request down
+        why = None           # what kind of error the last message was, if it was one
+
+        def ended(error: RuntimeError) -> RuntimeError:
+            return LimitReached(error, refused) if refused and why in (None, 'rate_limit', 'billing_error') else error
         assert proc.stdout is not None
         for line in proc.stdout:
             if handle._cancel_event.is_set():
@@ -1928,7 +1946,13 @@ def run_claude_turn(
             if etype == 'stream_event' and not inside:
                 if isinstance(ev.get('event'), dict):
                     prose.stream(ev['event'])
+            elif etype == 'rate_limit_event' and isinstance(ev.get('rate_limit_info'), dict):
+                refused = ev['rate_limit_info'] if ev['rate_limit_info'].get('status') == 'rejected' else {}
+                cb.limits(ev['rate_limit_info'])
             elif etype == 'assistant':
+                if not inside:
+                    why = ev.get('error') if isinstance(ev.get('error'), str) else None
+                    refused = refused if why else {}   # it goes on, with another model for one
                 for block in blocks:
                     kind = block.get('type')
                     if kind == 'tool_use':
@@ -1951,7 +1975,7 @@ def run_claude_turn(
                 if ev.get('is_error'):
                     if ev.get('api_error') == 'no_credential':
                         raise RuntimeError('Sign in to Claude Code in Actions & AI.')
-                    raise RuntimeError('Claude Code could not complete the request.')
+                    raise ended(RuntimeError('Claude Code could not complete the request.'))
                 if not req.remote_session_id:
                     _report_usage(cb, ev.get('usage'), ev.get('total_cost_usd'))
                 res_txt = ev.get('result')
@@ -1967,7 +1991,7 @@ def run_claude_turn(
         except subprocess.TimeoutExpired:
             failed = True
         if failed:
-            raise agent.stopped_early()
+            raise ended(agent.stopped_early())
         return str(reply)
     finally:
         if agent is not None:
@@ -2381,6 +2405,12 @@ def _lately(items: dict, key: str, make):
     return items[key], (old, items.pop(old)) if old is not None else None
 
 
+# How Codex says that a turn failed on a limit of the plan or on a cap of spending. `rateLimitExceeded` is
+# neither: it passes in a moment.
+_CODEX_LIMITS = ('usageLimitExceeded', 'apiKeySpendLimitExceeded', 'projectSpendLimitExceeded',
+                 'organizationSpendLimitExceeded', 'gatewaySpendLimitExceeded')
+
+
 def run_codex_turn(
     binary: str,
     req: TurnRequest,
@@ -2485,6 +2515,8 @@ def run_codex_turn(
             if (not req.remote_session_id and tid and params.get('threadId') == tid
                     and params.get('turnId') and isinstance(usage, dict)):
                 totals = (params['turnId'], usage.get('total'))
+        elif method == 'account/rateLimits/updated':
+            cb.limits(params.get('rateLimits'))
         elif method == 'turn/completed' and (not req.recovering or starting_turn):
             # The end of a sub-agent's turn is not the end of this one.
             turn = params['turn'] if isinstance(params.get('turn'), dict) else {}
@@ -2551,7 +2583,9 @@ def run_codex_turn(
                 turn_done.wait(0.1)
         completed = turn is not None and turn.get('status', 'completed') == 'completed' and not turn.get('error')
         if not completed and not handle._cancel_event.is_set():
-            raise rpc.failure or RuntimeError('Codex did not finish the turn. Check the conversation before retrying.')
+            failure = rpc.failure or RuntimeError('Codex did not finish the turn. Check the conversation before retrying.')
+            why = turn['error'].get('codexErrorInfo') if turn and isinstance(turn.get('error'), dict) else None
+            raise LimitReached(failure, {'codexErrorInfo': why}) if why in _CODEX_LIMITS else failure
         if completed and totals and totals[0] == turn.get('id'):
             _report_usage(cb, totals[1])
         return str(reply)
@@ -2780,6 +2814,10 @@ def run_fixture_turn(
     delay_ms = int(spec.get('delay_ms') or 30)
     reply = _Reply(cb)
 
+    def failure() -> RuntimeError:
+        error, limit = RuntimeError(str(spec['error'])), spec.get('error_limit')
+        return LimitReached(error, limit) if isinstance(limit, dict) else error
+
     # Optional inline CLI permission request simulation
     perm_spec = spec.get('request_permission')
     if isinstance(perm_spec, dict) and not req.full_access and callable(cb.on_permission_request):
@@ -2855,7 +2893,7 @@ def run_fixture_turn(
     if isinstance(spec.get('steps'), list):
         _play_steps(spec['steps'], reply, handle, float(spec.get('delay_ms', 30)) / 1000)
         if spec.get('error') and not handle._cancel_event.is_set():
-            raise RuntimeError(str(spec['error']))
+            raise failure()
         return str(reply)
 
     ext_ids = [srv['id'] for srv in sanitize_external_mcp_servers(req.external_mcp_servers)]

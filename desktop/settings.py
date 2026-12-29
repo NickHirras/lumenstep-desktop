@@ -107,12 +107,14 @@ INPUT_TABS = dict(keyboard=0, mouse=1, touchpad=2, trackpad=2,
                   stylus=6, pen=6, tablet=6, digitizer=6,
                   **{'pointing-stick': 3, 'pointing_stick': 3, 'touch-screen': 5})
 # The tabs of Actions & AI, by the names show() accepts. LumenSettings.m keeps the same order.
-ACTIONS_TABS = dict(permissions=1, models=2, recall=3, connections=4)
+ACTIONS_TABS = dict(permissions=1, models=2, recall=3, connections=4, usage=5)
 
 
 def actions_tab(key):
     """The tab of Actions & AI that holds the setting with this key."""
     prefix = key.partition('.')[0]
+    if key.startswith('assistant.usage'):
+        return ACTIONS_TABS['usage']
     if key == 'mcp.allowExternalCLIs' or key.startswith(('assistant.externalMcp', 'assistant.mcp')):
         return ACTIONS_TABS['connections']
     if prefix == 'mcp' or key.startswith(('assistant.fullAccessDefault', 'assistant.defaultFolderMode',
@@ -344,6 +346,7 @@ def animate_gtk(animate):
 
 class Settings:
     error_dialog = None
+    usage_shown = False   # the Usage tab of Actions & AI is in view
     unsaid = None   # what a window that just opened is told first, once it is known
     hibernation, hibernate_pending = {'supported': False, 'delay': 0}, False
 
@@ -1455,6 +1458,9 @@ class Settings:
         if self.channel is channel:
             self.channel = self.last = None
             self.revealed_serial = ''
+            if self.usage_shown:
+                self.usage_shown = False
+                doors.tell(self.desktop, 'assistant', 'show_usage', False)
             if getattr(self, '_bt_active_page', False):
                 self._bt_active_page = False
                 bt_svc = getattr(self, 'bluetooth_service', None)
@@ -2811,7 +2817,7 @@ class Settings:
         key, value = message
         try:
             # Background refreshes must never clear the result of a user action.
-            if key not in ('gallery.previews', 'accounts.refresh'):
+            if key not in ('gallery.previews', 'accounts.refresh', 'assistant.usage.watch'):
                 say(self, '', key)
                 self.time_zone_result = ''
                 self.computer_name_result = ''
@@ -2914,6 +2920,17 @@ class Settings:
                 assistant = getattr(self.desktop, 'assistant', None)
                 if assistant is not None:
                     assistant.refresh_providers()
+            elif key == 'assistant.usage.watch':   # the tab came into view, or left it
+                self.usage_shown = value is True
+                doors.tell(self.desktop, 'assistant', 'show_usage', self.usage_shown)
+            elif key == 'assistant.usage.check':   # it reads on threads of its own
+                assistant = getattr(self.desktop, 'assistant', None)
+                if assistant is not None:
+                    assistant.usage.check()
+            elif key == 'assistant.usage.early_reset' and isinstance(value, str):
+                assistant = getattr(self.desktop, 'assistant', None)
+                if assistant is not None:
+                    assistant.usage.early_reset(value)
             elif key == 'assistant.login' and isinstance(value, str):
                 assistant = getattr(self.desktop, 'assistant', None)
                 if assistant is not None:

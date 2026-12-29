@@ -47,6 +47,7 @@ import assistant_approvals
 import assistant_drivers
 import assistant_streams
 import assistant_titles
+import assistant_usage
 import console_library
 from doors import listening
 from assistant_drivers import (
@@ -1011,6 +1012,10 @@ class AssistantBroker(CheckpointActions, LinkActions, StepActions):
         self._auth_refresh_timer = 0
         self._poll_timer = 0
         self._stopped = False
+        self.usage = assistant_usage.Usage(
+            protected_paths.assistant_usage(self.home_dir) if self.personal else self.runtime_dir / 'assistant-usage.json',
+            agents=self._usage_agents, home=self.home_dir, runtime_dir=self.runtime_dir,
+            on_battery=self._on_battery, changed=self._emit_change)
 
         self.activities = _AssistantActivitiesBridge(
             self.runtime_dir,
@@ -1037,7 +1042,35 @@ class AssistantBroker(CheckpointActions, LinkActions, StepActions):
         if GLib is not None:
             self._start_trigger_watcher()
             self._start_auth_watchers()
-            self._schedule_timer = GLib.timeout_add_seconds(30, assistant_streams.tick, self)
+            self._schedule_timer = GLib.timeout_add_seconds(30, self._tick)
+
+    def _tick(self) -> bool:
+        self.usage.tick()
+        return assistant_streams.tick(self)
+
+    # --- Usage and limits ---
+
+    def _usage_agents(self) -> list[dict]:
+        """The signed-in online agents, for assistant_usage. It starts no program: a list not made yet is empty."""
+        if not self.personal and not assistant_drivers.test_mode_enabled():
+            return []   # a preview has nobody's accounts
+        with self._lock:
+            rows, active = self._provider_cache or (), self._find_thread_locked(self.active_thread_id)
+            chosen = (active or {}).get('provider') or self.config.default_provider
+            return [dict(id=p['id'], name=p['name'], binary=p.get('binaryPath') or '', version=p.get('version') or '',
+                         chosen=p['id'] == chosen)
+                    for p in rows if p.get('authState') == 'signed_in' and p.get('protocol') != 'inference'
+                    and p['id'] not in INFERENCE_PROVIDERS]
+
+    def _on_battery(self) -> bool:
+        manager = getattr(getattr(self.desktop, 'settings', None), 'power_manager', None)
+        return getattr(manager, 'source', None) == 'battery'
+
+    def show_usage(self, shown: bool) -> None:
+        """The Usage tab of System Settings is showing, or no longer is."""
+        self.usage.watch('settings', shown)
+        if shown:
+            self.usage.opened()
 
     # --- Provider Catalog & Auth Probing ---
 
@@ -1340,6 +1373,7 @@ class AssistantBroker(CheckpointActions, LinkActions, StepActions):
             'activeExternalMcpCount': len(active_ext),
             'activeExternalMcpNames': [s['name'] for s in active_ext],
             'playbooks': self.playbooks.all(),
+            'usage': self.usage.public(),
             'note': self._last_note,
             'error': self._last_error,
         }
@@ -1469,14 +1503,10 @@ class AssistantBroker(CheckpointActions, LinkActions, StepActions):
         opened_note = f"Opened {spec['name']} sign-in in Terminal."
         self._last_note = opened_note
         self._last_error = ''
-        self._refresh_after(
-            lambda: self._wait_for_login(
-                spec,
-                was_signed_in=was_signed_in,
-                proc=proc,
-                opened_note=opened_note,
-            )
-        )
+        def signed_in():
+            self._wait_for_login(spec, was_signed_in=was_signed_in, proc=proc, opened_note=opened_note)
+            self.usage.forget(provider_id)   # it may be another account
+        self._refresh_after(signed_in)
         self._emit_change()
         return True
 
@@ -2286,7 +2316,7 @@ class AssistantBroker(CheckpointActions, LinkActions, StepActions):
             for message in messages[:end + 1]:
                 item = {k: message[k] for k in (
                     'role', 'text', 'provider', 'model', 'model_label', 'effort', 'effort_label', 'error',
-                    'stopped', 'attached_count', 'attached_image', 'attached_titles', 'provenance') if k in message}
+                    'error_kind', 'error_limit', 'stopped', 'attached_count', 'attached_image', 'attached_titles', 'provenance') if k in message}
                 item['id'] = f'm-{uuid.uuid4().hex[:8]}'
                 item['tools'] = [{'id': f'tc-{n}', 'label': t.get('label', ''), 'state': t.get('state', '')}
                                  for n, t in enumerate(assistant_timeline.tools_of(message))]
@@ -4289,6 +4319,11 @@ class AssistantBroker(CheckpointActions, LinkActions, StepActions):
                     recovery['process'] = assistant_streams.agent_identity(proc.pid)
                     save_progress(t, force=True)
 
+        told = []   # whether the agent gave a figure of its limits
+
+        def on_limits(said: dict):
+            told.append(self.usage.heard(prov_spec['id'], said))
+
         handle.on_adopt = live(on_adopt)
         usage = {}
         cb = TurnCallbacks(
@@ -4300,9 +4335,10 @@ class AssistantBroker(CheckpointActions, LinkActions, StepActions):
             on_note=live(on_note),
             on_permission_request=on_perm,
             on_remote_session=live(on_remote_sid),
+            on_limits=live(on_limits),
         )
 
-        err_msg = ''
+        err_msg, err_limit = '', None
         self._begin_checkpoint(thread_id, msg_id)
         try:
             if sources is not None:
@@ -4328,6 +4364,8 @@ class AssistantBroker(CheckpointActions, LinkActions, StepActions):
                 else:
                     err_msg = assistant_timeline.whole(
                         assistant_drivers.words(exc, f'{prov_name} stopped before it finished. Try again.'))
+                if isinstance(exc, assistant_drivers.LimitReached):
+                    err_limit = self.usage.reached(prov_spec['id'], exc.facts, turn_req.model)
         finally:
             recorder.finish()
             if not handle._cancel_event.is_set():
@@ -4366,6 +4404,8 @@ class AssistantBroker(CheckpointActions, LinkActions, StepActions):
                                 break  # classify unfinished tools before changing their status
                             if err_msg:
                                 m['error'] = err_msg
+                                if err_limit:
+                                    m.update(error_kind='limit', error_limit=err_limit)
                             elif handle._cancel_event.is_set():
                                 m['stopped'] = True
                                 if not m['text']:
@@ -4394,6 +4434,7 @@ class AssistantBroker(CheckpointActions, LinkActions, StepActions):
             if resume:
                 self._resume_interrupted_turns()
             self._broadcast_state()
+            self.usage.turn_ended(prov_spec['id'], told=any(told), limited=bool(err_limit))
             if t and t.get('title_pending') and not pausing:
                 self.titles.request()
             if (t and t.get('worktree_cleanup_identity') and not err_msg
@@ -4706,6 +4747,9 @@ class AssistantBroker(CheckpointActions, LinkActions, StepActions):
                 names = [] if t.get('provider') in INFERENCE_PROVIDERS else list(ext_names)
                 pub_t['external_mcp_count'] = len(names)
                 pub_t['external_mcp_names'] = names
+                alert = self.usage.alert(str(t.get('provider') or ''), str(t.get('model') or ''), str(t.get('model_label') or ''))
+                if alert:
+                    pub_t['usage_alert'] = alert
                 threads_out.append(pub_t)
             active_id = self.active_thread_id or next(
                 (t['id'] for t in threads_out if not t.get('archived')), '')
@@ -4724,6 +4768,7 @@ class AssistantBroker(CheckpointActions, LinkActions, StepActions):
             'playbooks': self.playbooks.all(),
             'attachment_types': [*ATTACHMENT_EXTENSIONS, 'wav'],
             'voice': self.voice.snapshot(),
+            'usage': self.usage.public(),
         }
 
     def _reply(self, conn: socket.socket | None, payload: dict) -> None:
@@ -4818,6 +4863,7 @@ class AssistantBroker(CheckpointActions, LinkActions, StepActions):
             with self._lock:
                 self._clients.pop(conn, None)
                 unattended = not self._clients
+            self.usage.watch(conn, False)
             feed.close()
             try:
                 conn.close()
@@ -4966,6 +5012,12 @@ class AssistantBroker(CheckpointActions, LinkActions, StepActions):
                 feed.keeps_messages = True
                 self._resume_interrupted_turns()
                 self.titles.request()
+        elif op == 'usage_watch':   # the window came on screen, or was minimized or covered
+            self.usage.watch(conn, msg.get('on') is True)
+        elif op == 'check_usage':
+            self.usage.opened() if msg.get('opened') is True else self.usage.check()
+        elif op == 'use_early_reset':
+            self.usage.early_reset(str(msg.get('agent') or ''))
         elif op == 'search_archive':
             query = str(msg.get('query') or '').strip().casefold()
             ids = []
@@ -5261,11 +5313,12 @@ class AssistantBroker(CheckpointActions, LinkActions, StepActions):
             self.refresh_providers()
             self._broadcast_state()
         elif op == 'open_settings':
+            page = 'usage' if msg.get('tab') == 'usage' else 'actions'
             if self.desktop is not None and getattr(self.desktop, 'settings', None) is not None:
                 if GLib is not None:
-                    GLib.idle_add(lambda: (self.desktop.settings.show('actions'), False)[1])
+                    GLib.idle_add(lambda: (self.desktop.settings.show(page), False)[1])
                 else:
-                    self.desktop.settings.show('actions')
+                    self.desktop.settings.show(page)
         elif op == 'enable_mcp':
             mcp = getattr(self.desktop, 'mcp', None) if self.desktop is not None else None
             if mcp is not None:
@@ -5330,5 +5383,6 @@ class AssistantBroker(CheckpointActions, LinkActions, StepActions):
         for feed in feeds:
             feed.close()
         self.activities.close()
+        self.usage.shutdown()
         self.titles.shutdown()
         self._pool.shutdown(wait=False)

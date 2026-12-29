@@ -60,6 +60,11 @@ def assistant_steps(home: str | Path) -> Path:
     return _base('XDG_STATE_HOME', home, '.local/state') / 'lumenstep/assistant-steps'
 
 
+def assistant_usage(home: str | Path) -> Path:
+    """What was left of each agent's limits when it was last asked. It names no account."""
+    return _base('XDG_STATE_HOME', home, '.local/state') / 'lumenstep/assistant-usage.json'
+
+
 def preview_steps(runtime: str | Path) -> Path:
     return Path(runtime) / 'lumen-assistant-steps'
 

@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 import tempfile
 import unittest
-from unittest.mock import MagicMock, patch
+from unittest.mock import call, MagicMock, patch
 
 os.environ.setdefault('XDG_RUNTIME_DIR', tempfile.mkdtemp())
 import sys
@@ -191,12 +191,13 @@ class SettingsAccountsTest(unittest.TestCase):
                          ('ambient.enabled', tabs['recall']), ('launcher.webSuggestions', tabs['recall']),
                          ('actions.provider.translate', tabs['recall']),
                          ('mcp.allowExternalCLIs', tabs['connections']),
-                         ('assistant.externalMcp', tabs['connections']), ('assistant.mcpAdd', tabs['connections'])):
+                         ('assistant.externalMcp', tabs['connections']), ('assistant.mcpAdd', tabs['connections']),
+                         ('assistant.usage', tabs['usage']), ('assistant.usage.check', tabs['usage'])):
             self.assertEqual(settings.actions_tab(key), tab, key)
             self.assertEqual(settings.setting_page(key), settings.PAGES['actions'], key)
         # The page's own source lists the same tabs in the same order.
         source = (Path(settings.__file__).parent / 'LumenSettings.m').read_text()
-        self.assertIn('words(@"Assistant|Permissions|On This Device|Actions & Recall|Connections")', source)
+        self.assertIn('words(@"Assistant|Permissions|On This Device|Actions & Recall|Connections', source)
         for key, tab in (('mcp.tierWrite', 1), ('assistant.models', 2), ('ambient.enabled', 3),
                          ('mcp.allowExternalCLIs', 4)):
             self.assertRegex(source, r'\{17,@"%s",[^\n]*,%d\},' % (re.escape(key), tab))
@@ -209,6 +210,24 @@ class SettingsAccountsTest(unittest.TestCase):
         self.assertEqual([(c.args, c.kwargs) for c in stub.publish.call_args_list],
                          [((17,), dict(tab=tabs['models'])), ((17,), dict(tab=None)),
                           ((17,), dict(tab=tabs['permissions'], focus_key='mcp.tierWrite'))])
+
+    def test_the_usage_tab_says_when_it_shows_and_asks_only_for_a_person(self):
+        stub = self.stub()
+        assistant = stub.desktop.assistant = MagicMock()
+        stub.note = 'Kept.'
+        stub.dispatch(stub.channel, ['assistant.usage.watch', True])
+        self.assertEqual(stub.note, 'Kept.')   # the page says this by itself, so it clears no answer to a person
+        for message in (['assistant.usage.check', None], ['assistant.usage.early_reset', 'codex'],
+                        ['assistant.usage.early_reset', ['codex']], ['assistant.usage.early_reset', None]):
+            stub.dispatch(stub.channel, message)
+        self.assertEqual(assistant.method_calls, [call.show_usage(True), call.usage.check(), call.usage.early_reset('codex')])
+        assistant.reset_mock()
+        for _ in range(2):   # a window that closes with the tab open says so once
+            stub.channel = channel = MagicMock()
+            for name in ('displays', 'process'):
+                setattr(stub, name, MagicMock())
+            settings.Settings.closed(stub, channel)
+        self.assertEqual(assistant.method_calls, [call.show_usage(False)])
 
     def test_pages_open_by_name_and_refresh_accounts(self):
         self.assertEqual(settings.PAGES['accounts'], 9)
