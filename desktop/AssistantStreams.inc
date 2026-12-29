@@ -41,6 +41,7 @@
     NSString *group = dictStr(t, @"group_id");
     if ([group length]) {
         if ([dictStr(t, @"group_title") length]) return dictStr(t, @"group_title");
+        if ([dictStr(t, @"auto_group_title") length]) return dictStr(t, @"auto_group_title");
         for (NSDictionary *member in [dictArr([AssistantBrokerClient shared]->state, @"threads") reverseObjectEnumerator])
             if ([dictStr(member, @"group_id") isEqual:group] && !dictBool(member, @"archived"))
                 return dictStr(member, @"title");
@@ -65,6 +66,7 @@
     NSDictionary *t = [self tabForNumber:key];
     if (dictBool(t, @"archived")) return [archiveHits containsObject:dictStr(t, @"id")] ? archiveQuery : @"";
     NSMutableString *text = [NSMutableString stringWithString:dictStr(t, @"group_title")];
+    if (![text length]) [text appendString:dictStr(t, @"auto_group_title")];
     [text appendFormat:@"\n%@", [self projectForTab:t] ?: @""];
     for (NSDictionary *message in dictArr(t, @"messages"))
         if ([dictStr(message, @"role") isEqual:@"user"] || [dictStr(message, @"role") isEqual:@"assistant"])
@@ -134,7 +136,7 @@
             confirm:@"Rename" target:self action:@selector(renamed:)];
         [sheet setValidator:self];
         [sheet addField:group ? @"label" : @"title" label:group ? @"Group name" : @"Chat name"
-            required:!group value:name help:group ? @"Leave blank to use the oldest open chat’s title." : nil
+            required:!group value:name help:group ? @"Leave blank to name this group automatically." : nil
             remedy:@"Use up to 64 characters on one line."];
         return;
     }
@@ -213,7 +215,7 @@
     }
     [sheet addControl:@"group" label:@"Group" control:group help:nil];
     [sheet addField:@"label" label:@"Group name" required:NO value:dictStr(t, @"group_title")
-        help:@"Leave blank to use the oldest open chat’s title." remedy:@"Use a single line."];
+        help:@"Leave blank to name this group automatically." remedy:@"Use a single line."];
 }
 
 - (void)organized:(LMFormSheet *)sheet {

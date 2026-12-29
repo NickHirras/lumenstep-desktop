@@ -19,6 +19,12 @@ Press **Super+A**, open a new conversation, choose **On This Device** and check 
 
 The desktop recommends the **lumenstep-inference** package. If you installed without recommendations, install it with `sudo apt install lumenstep-inference` from the LumenStep APT archive. No language model comes with the package. Preview has no model setup.
 
+## Automatic chat titles
+
+Assistant gives a new chat a short name after the first successful reply. Groups you create get a name from their open chats’ titles. Right-click a chat or group and choose **Rename** to keep your own name. Clear a group name to switch back to automatic naming. Project headings always use the folder name.
+
+Naming stays on your computer, including when you chat with an online agent. Assistant uses an installed on-device model when power, memory and other work allow. Otherwise it picks key phrases locally. No download or extra subscription request is required.
+
 ## On-Device Assistance
 
 In a personal session open **System Settings → Actions & AI → On-Device Assistance**. The first switch clears the existing on-demand keyword cache. Choose each source you want to search. All start off, including background updates. If you leave the feature untouched, regular keyword Recall continues to work on demand.

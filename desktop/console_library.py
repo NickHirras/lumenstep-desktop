@@ -156,14 +156,19 @@ def request(broker, args):
         if thread.get('archived'):
             raise ValueError('Restore this conversation in Assistant first.')
         previous = thread.get(key)
+        pending = thread.pop('title_pending', None) if action == 'rename' else None
         thread[key] = value
         if broker._save_threads_locked() is False:
+            if pending:
+                thread['title_pending'] = pending
             if previous is None:
                 thread.pop(key)
             else:
                 thread[key] = previous
             raise ValueError('Could not save the conversation. Check available space.')
     broker._broadcast_state()
+    if action == 'rename':
+        broker.titles.request()
     return dict(ok=True)
 
 

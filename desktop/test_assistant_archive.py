@@ -16,6 +16,7 @@ import testenv
 testenv.isolate()
 
 import assistant_streams
+import assistant_titles
 from assistant_broker import AssistantBroker
 from assistant_drivers import BaseTurnHandle
 
@@ -41,6 +42,147 @@ class AssistantArchiveTests(unittest.TestCase):
         )
         self.addCleanup(broker.shutdown)
         return broker
+
+    def test_first_reply_names_chat_once_without_a_second_agent_turn(self):
+        b = self.broker()
+        chat = b.threads[0]
+        chat.update(provider='codex')
+        original = 'Can you help me plan a three day trip to Kyoto with my parents?'
+        assistant = Mock(side_effect=lambda spec, req, cb, handle, runtime: cb.on_text_delta('Here is a plan.'))
+        with patch.object(b._pool, 'submit') as submit, patch('assistant_broker.execute_provider_turn', assistant):
+            b.send_prompt(chat['id'], original)
+            worker, *args = submit.call_args.args
+            self.assertEqual(args[2].prompt, original)
+            worker(*args, **submit.call_args.kwargs)
+            self.assertEqual(submit.call_args.args[0], b.titles._run)
+            with patch('assistant_titles._name', return_value='Kyoto family trip') as name:
+                b.titles._run()
+                name.assert_called_once_with(b, [original], False, False)
+            assistant.assert_called_once()
+            self.assertEqual(chat['title'], 'Kyoto family trip')
+            self.assertEqual(len(chat['messages']), 2)
+            self.assertEqual(chat['messages'][0]['text'], original)
+            self.assertNotIn('title_pending', b.ui_state_payload()['threads'][0])
+        b.shutdown()
+        restarted = self.broker()
+        self.assertEqual(restarted.threads[0]['title'], 'Kyoto family trip')
+        with patch.object(restarted._pool, 'submit') as submit:
+            self.connect_assistant(restarted)
+            submit.assert_not_called()
+
+    def test_local_title_generation_is_bounded_and_never_uses_connected_services(self):
+        b = self.broker()
+        with patch.dict(os.environ, {'LUMEN_PERSONAL': '1'}), \
+                patch('local_runtime.background_available', return_value=True) as available, \
+                patch('local_runtime.status', return_value=dict(available=True, loaded='')), \
+                patch('local_models._default', return_value='qwen3-0.6b'), \
+                patch('local_models.generate', return_value='“Kyoto travel”') as generate:
+            def name():
+                return assistant_titles._name(b, ['Plan a trip to Kyoto token=abc123 https://example.org'], False, False)
+            self.assertEqual(name(), 'Kyoto travel')
+            provider, model, messages, *_ = generate.call_args.args
+            self.assertEqual((provider, model), ('local', 'qwen3-0.6b'))
+            self.assertNotIn('abc123', str(messages))
+            self.assertNotIn('example.org', str(messages))
+            generate.return_value = 'bad\nanswer'
+            self.assertIn('Kyoto', name())
+            generate.side_effect = RuntimeError('offline')
+            self.assertIn('Kyoto', name())
+            available.return_value = False
+            generate.reset_mock()
+            self.assertIn('Kyoto', name())
+            generate.assert_not_called()
+
+    def test_automatic_group_is_generated_once_in_background_and_survives_restart(self):
+        b = self.broker()
+        a = b._create_thread_locked(title='Screensaver timer')
+        c = b._create_thread_locked(title='Screensaver animation')
+        ready = threading.Event()
+        broadcast = b._broadcast_state
+
+        def check_state():
+            broadcast()
+            if a.get('auto_group_title') and c.get('auto_group_title'):
+                ready.set()
+
+        with patch.object(b, '_broadcast_state', side_effect=check_state):
+            b._dispatch_ui_op(dict(op='group_with', thread_id=a['id'], target=c['id']))
+            self.assertTrue(ready.wait(5))
+        self.assertEqual(a['auto_group_title'], 'Screensaver')
+        b.shutdown()
+        restarted = self.broker()
+        with patch.object(restarted._pool, 'submit') as submit:
+            self.connect_assistant(restarted)
+            submit.assert_not_called()
+        self.assertEqual(restarted._find_thread_locked(c['id'])['auto_group_title'], 'Screensaver')
+
+    def test_automatic_group_names_follow_members_and_respect_manual_names(self):
+        b = self.broker()
+        a, c, d = [b._create_thread_locked(title=name) for name in
+                   ('Screensaver animation', 'Screensaver battery tests', 'Idle timer')]
+        a.update(draft_text='private draft', messages=[dict(role='user', text='private prompt')])
+        with patch.object(b._pool, 'submit') as submit:
+            b._dispatch_ui_op(dict(op='group_with', thread_id=a['id'], target=c['id']))
+            submit.assert_called_once()
+            b.titles._run()
+            self.assertEqual([t['auto_group_title'] for t in (a, c)], ['Screensaver'] * 2)
+            group = a['group_id']
+            label = dict(op='label_group', thread_id=a['id'], group=group, label='Personal')
+            b._dispatch_ui_op(dict(op='group_with', thread_id=d['id'], target=c['id']))
+
+            def intervene(broker, names, is_group, legacy):
+                self.assertTrue(is_group)
+                self.assertCountEqual(names, [t['title'] for t in (a, c, d)])
+                broker._dispatch_ui_op(label)
+                return 'Stale suggestion'
+
+            with patch('assistant_titles._name', side_effect=intervene):
+                b.titles._run()
+            self.assertTrue(all(t['group_title'] == 'Personal' for t in (a, c, d)))
+            b._dispatch_ui_op(label | dict(label=''))
+            b.titles._run()
+            self.assertTrue(all(t['auto_group_title'] == 'Screensaver' for t in (a, c, d)))
+            b._dispatch_ui_op(dict(op='leave_group', thread_id=d['id'], group=group))
+            self.assertNotIn('auto_group_title', d)
+
+    def test_stale_or_failed_title_never_overwrites_a_manual_edit(self):
+        b = self.broker()
+        t = b.threads[0]
+        t.update(title='Prompt', title_pending='Prompt', messages=[
+            dict(role='user', text='Prompt'), dict(role='assistant', text='Reply')])
+        with patch.object(b, '_save_threads_locked', return_value=False):
+            b.titles._run()
+        self.assertEqual(t['title_pending'], 'Prompt')
+        before = b.ui_state_payload()['threads'][0]['library_revision']
+
+        def rename(*args):
+            b._dispatch_ui_op(dict(op='organize', action='keep', thread_id=t['id'],
+                                   group='', revision=before, title='My choice'))
+            return 'Too late'
+
+        with patch('assistant_titles._name', side_effect=rename):
+            b.titles._run()
+        self.assertEqual(t['title'], 'My choice')
+        self.assertNotIn('title_pending', t)
+
+    def test_legacy_titles_only_migrate_unambiguous_openers_and_wait_for_privacy(self):
+        text = 'How do I change the display scaling on my Chromebook when I connect an external monitor?'
+        rows = [dict(id=str(i), title=title, messages=[dict(role='user', text=text),
+                     dict(role='assistant', text='Reply')], provider='claude', archived=i == 2)
+                for i, title in enumerate((text, 'Hand written', text))]
+        b = self.broker(existing=dict(threads=rows))
+        with patch.object(b._pool, 'submit') as submit:
+            b.lock_path.touch()
+            b.titles.request()
+            b.lock_path.unlink()
+            b.set_presentation_hidden(True)
+            b.titles.request()
+            submit.assert_not_called()
+            b.set_presentation_hidden(False)
+            submit.assert_called_once()
+            b.titles._run()
+        self.assertLessEqual(len(b.threads[0]['title']), 42)
+        self.assertEqual([t['title'] for t in b.threads[1:]], ['Hand written', text])
 
     def test_new_chat_in_group_copies_only_the_visual_group(self):
         broker = self.broker()

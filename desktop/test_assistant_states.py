@@ -454,6 +454,13 @@ def main(out: Path) -> None:
     click('Open ' + notes['title'])
     point('1100 730')
     both('long-group')
+    # A late title updates the open heading without turning it into a manual label.
+    reading.update(auto_group_title='Reading plans')
+    notes.update(title='May meeting notes', auto_group_title='Reading plans')
+    show(notes, reading)
+    frame('Rename Group, Reading plans')
+    frame('May meeting notes')
+    both('automatic-titles')
     click('Rename Group')
     keys('-s', '300', '-d', '20', 'Book club', '-k', 'Return')
     assert heard[-1] == dict(op='label_group', thread_id='t-91', group='club',
@@ -475,6 +482,7 @@ def main(out: Path) -> None:
     show(notes, reading)
     frame('★ Summer reading')
     click('All chats')
+    frame('Open Reading plans', wanted=False)
     click('Open Book club', right=True)
     keys('-k', 'Down', '-k', 'Return')
     frame('Rename')

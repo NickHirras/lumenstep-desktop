@@ -64,6 +64,11 @@ def organize(broker, tid, msg):
             changes.append((thread, metadata))
         before = [(t, t.copy()) for t, _ in changes]
         for item, fields in changes:
+            if 'title' in fields and fields['title'] != item['title']:
+                item.pop('title_pending', None)
+            if 'group_id' in fields and fields['group_id'] != item.get('group_id'):
+                item.pop('auto_group_title', None)
+                item.pop('group_title_stamp', None)
             item.update(fields)
         if changes and broker._save_threads_locked() is False:
             for item, saved in before:
@@ -71,6 +76,8 @@ def organize(broker, tid, msg):
                 item.update(saved)
             raise ValueError('Could not save the conversation. Check available space.')
     broker._broadcast_state()
+    if changes and op != 'mark_read':
+        broker.titles.request()
 
 
 def team(broker, tid, msg, conn):
@@ -384,6 +391,8 @@ def tick(broker):
         return False
     if broker._presentation_hidden or broker.lock_path.exists():
         return True
+    if broker.titles.deferred:
+        broker.titles.request()
     if getattr(broker, '_resume_deferred', False):
         broker._resume_deferred = False
         broker._pool.submit(broker._resume_interrupted_turns)

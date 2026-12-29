@@ -46,6 +46,7 @@ except ImportError:  # pragma: no cover
 import assistant_approvals
 import assistant_drivers
 import assistant_streams
+import assistant_titles
 import console_library
 from doors import listening
 from assistant_drivers import (
@@ -1014,6 +1015,7 @@ class AssistantBroker(CheckpointActions):
             on_stop_thread=self.stop_turn,
         )
 
+        self.titles = assistant_titles.Writer(self)
         self._load_threads()
         self.checkpoints = TurnCheckpoints(
             home_dir=self.home_dir, runtime_dir=self.runtime_dir, personal=self.personal,
@@ -2071,6 +2073,12 @@ class AssistantBroker(CheckpointActions):
             item.setdefault('attached_folders', [])
             item.setdefault('attachments', [])
             item.setdefault('messages', [])
+            # Earlier releases used the first line verbatim. Only migrate clear
+            # matches longer than any name a person could have entered.
+            if len(item.get('title', '')) > 64 and not item.get('title_pending'):
+                opener = next((m['text'] for m in item['messages'] if m.get('role') == 'user' and m.get('text')), '')
+                if opener and _short_title(opener.splitlines()[0].strip()) == item['title']:
+                    item['title_pending'] = item['title']
             item['archived'] = bool(item.get('archived', False))
             item.setdefault('mode', 'safe')
             assistant_streams.recover_turn(item, was_running=bool(raw.get('running')))
@@ -2902,10 +2910,13 @@ class AssistantBroker(CheckpointActions):
             if thread['title'] == 'New Thread':
                 if clean_prompt:
                     first_line = _plain_mentions(clean_prompt, attachments, '').splitlines()[0].strip()
-                    thread['title'] = _short_title(first_line)
+                    thread['title'] = _short_title(first_line, 42) or 'New Thread'
+                    if first_line:
+                        thread['title_pending'] = thread['title']
                 elif attachments and isinstance(attachments[0], dict) and attachments[0].get('title'):
                     att_t = str(attachments[0]['title']).strip()
-                    thread['title'] = _short_title(att_t)
+                    thread['title'] = _short_title(att_t, 42)
+                    thread['title_pending'] = thread['title']
 
             fallback_user_label = '(Attached context)'
             if not clean_prompt and attachments and isinstance(attachments[0], dict):
@@ -4243,6 +4254,8 @@ class AssistantBroker(CheckpointActions):
             if resume:
                 self._resume_interrupted_turns()
             self._broadcast_state()
+            if t and t.get('title_pending') and not pausing:
+                self.titles.request()
             if (t and t.get('worktree_cleanup_identity') and not err_msg
                     and not handle._cancel_event.is_set() and not self._stopped):
                 import assistant_git
@@ -4507,6 +4520,8 @@ class AssistantBroker(CheckpointActions):
         if hidden != self._presentation_hidden:
             self._presentation_hidden = hidden
             self._broadcast_state()
+            if not hidden:
+                self.titles.request()
 
     def ui_state_payload(self, *, raise_window: bool = False) -> dict:
         mcp = getattr(self.desktop, 'mcp', None) if self.desktop is not None else None
@@ -4525,7 +4540,7 @@ class AssistantBroker(CheckpointActions):
                                             archived=True, messages=[]))
                     continue
                 pub_t = {k: v for k, v in t.items() if not str(k).startswith('_')
-                         and k not in ('turn_recovery', 'worktree_cleanup_identity')}
+                         and k not in ('turn_recovery', 'worktree_cleanup_identity', 'title_pending', 'group_title_stamp')}
                 pub_t['library_revision'] = console_library._revision(t)
                 pub_t['watching_ci'] = bool(t.get('_ci'))
                 pub_t['busy'] = self._thread_busy_locked(t)
@@ -4807,13 +4822,14 @@ class AssistantBroker(CheckpointActions):
             if feed is not None and not feed.keeps_messages:
                 feed.keeps_messages = True
                 self._resume_interrupted_turns()
+                self.titles.request()
         elif op == 'search_archive':
             query = str(msg.get('query') or '').strip().casefold()
             ids = []
             with self._lock:
                 if 0 < len(query) <= 256 and not self._presentation_hidden and not self.lock_path.exists():
                     ids = [t['id'] for t in self.threads if t.get('archived') and (
-                        query in str(t.get('group_title', '')).casefold()
+                        query in str(t.get('group_title') or t.get('auto_group_title', '')).casefold()
                         or console_library._matches(t, query))]
             self._reply(conn, dict(op='archive_matches', request=msg.get('request'), ids=ids))
         elif op in ('group_with', 'new_group', 'label_group', 'leave_group', 'dissolve_group',
@@ -4854,7 +4870,9 @@ class AssistantBroker(CheckpointActions):
                                and t.get('group_id') == group), None)
                 thread = self._create_thread_locked(provider=str(msg.get('provider') or '') or None, persist=False)
                 if member:
-                    thread.update(group_id=group, group_title=member.get('group_title', ''))
+                    thread.update(group_id=group, group_title=member.get('group_title', ''),
+                                  auto_group_title=member.get('auto_group_title', ''),
+                                  group_title_stamp=member.get('group_title_stamp', ''))
                 self._save_threads_locked()
             self._broadcast_state()
         elif op == 'select_thread':
@@ -4892,6 +4910,7 @@ class AssistantBroker(CheckpointActions):
                             self.active_thread_id = previous_active
                             t['status'] = 'Could not save this conversation change.'
             self._broadcast_state()
+            self.titles.request()
         elif op == 'close_thread':
             idle_only = msg.get('idle_only') is True
             if not idle_only:
@@ -4908,6 +4927,7 @@ class AssistantBroker(CheckpointActions):
                     self.voice.cancel()
                 self.activities.remove(t['id'])
             self._broadcast_state()
+            self.titles.request()
         elif op == 'set_provider':
             prov = str(msg.get('provider') or '')
             with self._lock:
