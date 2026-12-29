@@ -3,12 +3,12 @@
 # Headless verification for Pinned Dock Folder Stacks, Desktop Actions & Recent Files (W5.1):
 #   - Compiles Lumen.theme, LumenShell.app, and LumenAccessibility.bundle into build/dock-stacks/ (no podman build)
 #   - Drags running apps among the pins with a virtual pointer (test_dock_pins.py)
+#   - Moves the Dock to the left and right of the display (test_dock_side.py)
 #   - Runs unit tests + launcher/panel/restart regressions
 #   - Writes Light & Dark PNG screenshots under build/dock-stacks/
 set -euo pipefail
 
 if [[ ${1:-} == session ]]; then
-    shell_ui=appkit
     out=/out
     cleanup() {
         /opt/lumen/labwc-native --exit 2>/dev/null || true
@@ -21,8 +21,11 @@ if [[ ${1:-} == session ]]; then
     mkdir -p "$HOME/GNUstep/Library" "$HOME/.config" "$HOME/.local/share/applications"
     /opt/lumen/gpbs --no-fork >"$out/pasteboard.log" 2>&1 &
     wlr-randr --output HEADLESS-1 --custom-mode 1440x900 --pos 0,0
-    python3 -Bu /desktop/test_dock_stacks.py shell "$shell_ui" | tee "$out/dock-stacks.log"
-    python3 -Bu /desktop/test_dock_pins.py | tee "$out/dock-pins.log"
+    case $2 in
+        stacks) python3 -Bu /desktop/test_dock_stacks.py shell appkit ;;
+        pins) python3 -Bu /desktop/test_dock_pins.py ;;
+        *) python3 -Bu /desktop/test_dock_side.py "$2" ;;
+    esac 2>&1 | tee "$out/session.log"
     touch "$out/passed"
     exit 0
 fi
@@ -49,54 +52,73 @@ podman run --rm --init --network=none --cpus=4 \
         OUT=/out bash desktop/build-accessibility
     '
 
-echo "=== Suite 1: Unit tests & regressions ==="
-podman run --rm --init --network=none --cpus=4 \
-    --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
-    -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime -e NO_AT_BRIDGE=1 \
-    -v "$PWD/desktop:/desktop:ro" \
-    -v "$PWD/login:/login:ro" \
-    -v "$PWD/docs/hig/tokens.json:/opt/lumen/tokens.json:ro" \
-    "$image" bash -ec '
-        mkdir -p -m 700 "$XDG_RUNTIME_DIR"
-        exec dbus-run-session -- bash -ec "
-            cd /desktop
-            python3 -B test_dock_stacks.py unit
-            xvfb-run -a -s \"-screen 0 1280x800x24\" python3 -B -m unittest \
-                test_native_launcher.py test_native_panel.py test_shell_restart.py
-        "
-    '
+unit() {
+    podman run --rm --init --network=none --cpus=4 \
+        --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+        -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime -e NO_AT_BRIDGE=1 \
+        -v "$PWD/desktop:/desktop:ro" \
+        -v "$PWD/login:/login:ro" \
+        -v "$PWD/docs/hig/tokens.json:/opt/lumen/tokens.json:ro" \
+        "$image" bash -ec '
+            mkdir -p -m 700 "$XDG_RUNTIME_DIR"
+            exec dbus-run-session -- bash -ec "
+                cd /desktop
+                python3 -B test_dock_stacks.py unit
+                python3 -B -m unittest test_dock_side.py
+                xvfb-run -a -s \"-screen 0 1280x800x24\" python3 -B -m unittest \
+                    test_native_launcher.py test_native_panel.py test_shell_restart.py
+            "
+        '
+}
 
-shell_ui=appkit
-out=$root_out/native-${shell_ui}
-mkdir -p "$out"
-rm -f "$out/passed"
-echo "=== Suite 2: Headless Wayland shell ($shell_ui) ==="
-podman run --rm --init --network=none --cpus=4 \
-    --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
-    --security-opt mask=/usr/bin/Xwayland \
-    -e HOME=/home/lumen \
-    -e XDG_RUNTIME_DIR=/tmp/runtime \
-    -e WLR_RENDERER=pixman \
-    -e WLR_BACKENDS=headless \
-    -e WLR_HEADLESS_OUTPUTS=1 \
-    -e LUMEN_SESSION=1 \
-    -e NO_AT_BRIDGE=0 \
-    -e GTK_A11Y=atspi \
-    -v "$PWD/desktop:/desktop:ro" \
-    -v "$PWD/docs/hig/tokens.json:/opt/lumen/tokens.json:ro" \
-    -v "$root_out/Lumen.theme:/work/build/Lumen.theme:ro" \
-    -v "$root_out/LumenShell.app:/opt/LumenShell.app:ro" \
-    -v "$root_out/LumenAccessibility.bundle:/opt/LumenAccessibility.bundle:ro" \
-    -v "$out:/out" \
-    -v "$root_out:/shots" \
-    "$image" bash -ec '
-        mkdir -p -m 700 "$XDG_RUNTIME_DIR" "$HOME/GNUstep/Library" "$HOME/.config"
-        python3 /desktop/decorations.py
-        cp -r /desktop/config /tmp/config
-        LD_LIBRARY_PATH=/opt/lumen timeout 260 dbus-run-session -- /opt/lumen/labwc-native -C /tmp/config \
-            -S "bash /desktop/dock-stacks-test session '"$shell_ui"'" 2>/out/labwc.log
-    '
-test -f "$out/passed" || { cat "$out/dock-stacks.log" "$out/dock-pins.log" 2>/dev/null || true; tail -40 "$out/labwc.log"; exit 1; }
-echo "=== Wayland shell ($shell_ui) PASSED ==="
+# Each part has a compositor, a home and an output directory of its own.
+session() {
+    local part=$1 out=$root_out/$1
+    mkdir -p "$out"
+    podman run --rm --init --network=none --cpus=4 \
+        --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+        --security-opt mask=/usr/bin/Xwayland \
+        -e HOME=/home/lumen \
+        -e XDG_RUNTIME_DIR=/tmp/runtime \
+        -e WLR_RENDERER=pixman \
+        -e WLR_BACKENDS=headless \
+        -e WLR_HEADLESS_OUTPUTS=1 \
+        -e LUMEN_SESSION=1 \
+        -e NO_AT_BRIDGE=0 \
+        -e GTK_A11Y=atspi \
+        -v "$PWD/desktop:/desktop:ro" \
+        -v "$PWD/docs/hig/tokens.json:/opt/lumen/tokens.json:ro" \
+        -v "$root_out/Lumen.theme:/work/build/Lumen.theme:ro" \
+        -v "$root_out/LumenShell.app:/opt/LumenShell.app:ro" \
+        -v "$root_out/LumenAccessibility.bundle:/opt/LumenAccessibility.bundle:ro" \
+        -v "$out:/out" \
+        -v "$root_out:/shots" \
+        "$image" bash -ec '
+            mkdir -p -m 700 "$XDG_RUNTIME_DIR" "$HOME/GNUstep/Library" "$HOME/.config"
+            python3 /desktop/decorations.py
+            cp -r /desktop/config /tmp/config
+            LD_LIBRARY_PATH=/opt/lumen timeout 260 dbus-run-session -- /opt/lumen/labwc-native -C /tmp/config \
+                -S "bash /desktop/dock-stacks-test session '"$part"'" 2>/out/labwc.log
+        '
+    test -f "$out/passed" || { cat "$out/session.log" || true; tail -40 "$out/labwc.log"; return 1; }
+}
+
+echo "=== Unit tests & regressions, and headless Wayland shells: stacks, pins, left, right ==="
+declare -A jobs
+unit >"$root_out/unit.log" 2>&1 & jobs[unit]=$!
+for part in stacks pins left right; do
+    session "$part" >"$root_out/$part.log" 2>&1 & jobs[$part]=$!
+done
+failed=0
+for part in unit stacks pins left right; do
+    if wait "${jobs[$part]}"; then
+        echo "=== $part PASSED ==="
+    else
+        echo "=== $part FAILED ==="
+        tail -60 "$root_out/$part.log"
+        failed=1
+    fi
+done
+[[ $failed == 0 ]] || exit 1
 
 ls -la "$root_out"/*.png

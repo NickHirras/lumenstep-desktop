@@ -522,6 +522,10 @@ class Desktop:
     def configure_dock(self):
         self.layers.dock()
 
+    def move_dock(self):
+        self.configure_dock()
+        doors.tell(self, 'widgets', 'dock_moved')
+
     def toggle_scheme(self):
         appearance = self.settings.appearance
         appearance.set_mode('light' if appearance.effective_scheme() == 'dark' else 'dark')

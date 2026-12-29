@@ -93,8 +93,36 @@ typedef struct {
     BOOL initialized;
 } DockMotion;
 
+typedef enum { DockBottom, DockLeft, DockRight } DockEdge;
+
+static DockEdge dockEdge(NSDictionary *state) {
+    NSString *position = [state objectForKey:@"position"];
+    return [position isEqual:@"left"] ? DockLeft : [position isEqual:@"right"] ? DockRight : DockBottom;
+}
+
+// Where a menu or stack opens, beside its slot and inside the display. The views are flipped.
+// `offset` is the slot's distance from the middle of the display, or from its top for a Dock at a
+// side. `bottom` is the distance from the Dock's own edge. `slide` moves the card toward that edge.
+static NSRect dockCard(NSDictionary *state, NSSize room, NSSize card, CGFloat top, CGFloat slide) {
+    DockEdge edge = dockEdge(state);
+    CGFloat offset = number(state, @"offset"), away = number(state, @"bottom") - slide;
+    CGFloat x, y;
+    if (edge == DockBottom) {
+        x = round(round(room.width * 0.5 + offset) - card.width * 0.5);
+        y = MAX(top, room.height - away - card.height);
+        x = MAX(12.0, MIN(room.width - card.width - 12.0, x));
+    } else {
+        x = edge == DockLeft ? away : room.width - away - card.width;
+        y = MAX(LMSizePanel + 8.0, MIN(room.height - card.height - 12.0, round(offset - card.height * 0.5)));
+    }
+    return NSMakeRect(x, y, card.width, card.height);
+}
+
+// Slots, drags and motion run along the edge the Dock is on. `along` grows from the first pin
+// toward the last, left to right or top to bottom, and `across` grows from the edge inward.
 @interface Dock : NSView <LMAccessibleCollection> {
     NSDictionary *state;
+    DockEdge edge;
     NSMutableArray *images;
     int size, pitch, pinned, hover, pressed, gapIndex, focus;
     NSPoint start;
@@ -113,8 +141,25 @@ typedef struct {
 - (void)focusSlot:(int)i;
 - (void)continueMotionFrom:(Dock *)other;
 - (void)setExternalDropHighlight:(NSString *)target;
+- (DockEdge)edge;
 @end
 @implementation Dock
+- (DockEdge)edge { return edge; }
+- (CGFloat)depth { return pitch + 2 * LMSizeDockInset; }
+- (CGFloat)along:(NSPoint)p { return edge == DockBottom ? p.x : NSHeight([self bounds]) - p.y; }
+- (CGFloat)across:(NSPoint)p {
+    return edge == DockBottom ? p.y : edge == DockLeft ? p.x : NSWidth([self bounds]) - p.x;
+}
+// The square slot that starts at a distance along the edge.
+- (NSRect)slotFrom:(CGFloat)along {
+    if (edge == DockBottom) return NSMakeRect(along, LMSizeDockInset, pitch, pitch);
+    return NSMakeRect(LMSizeDockInset, NSHeight([self bounds]) - along - pitch, pitch, pitch);
+}
+// Moves along the edge, then inward.
+- (NSRect)shift:(NSRect)r along:(CGFloat)along inward:(CGFloat)inward {
+    if (edge == DockBottom) return NSOffsetRect(r, along, inward);
+    return NSOffsetRect(r, edge == DockLeft ? inward : -inward, -along);
+}
 - (BOOL)acceptsFirstResponder { return YES; }
 - (BOOL)motionsEnabled {
     return number(state, @"animate") && !LMReducedMotion();
@@ -133,8 +178,10 @@ typedef struct {
     separated = number(message, @"separated");
     size = number(message, @"size");
     pitch = size + LMSizeDockSlot - LMSizeDockIcon;
-    self = [super initWithFrame:NSMakeRect(0,0,2*LMSizeDockInset+count*pitch+(separated?12:0),
-                                           pitch+2*LMSizeDockInset)];
+    edge = dockEdge(message);
+    CGFloat along = 2*LMSizeDockInset+count*pitch+(separated?12:0);
+    self = [super initWithFrame:edge == DockBottom ? NSMakeRect(0, 0, along, [self depth])
+                                                   : NSMakeRect(0, 0, [self depth], along)];
     state = [message retain];
     images = [NSMutableArray new];
     for (NSDictionary *tile in tiles) [images addObject:shellImage([tile objectForKey:@"image"])];
@@ -156,16 +203,19 @@ typedef struct {
     return self;
 }
 - (BOOL)dodge { return number(state, @"dodge") != 0; }
-- (CGFloat)pinnedX:(int)i { return LMSizeDockInset + i * pitch; }
+// All Apps leads the row at the bottom. At a side it has the lower end to itself and the pins start at the top.
+- (CGFloat)pinnedStart:(int)i { return LMSizeDockInset + (edge == DockBottom ? i : i - 1) * pitch; }
+- (CGFloat)slotStart:(int)i {
+    if (i == 0 && edge != DockBottom) return NSHeight([self bounds]) - LMSizeDockInset - pitch;
+    return [self pinnedStart:i] + (separated && i >= pinned ? 12 : 0);
+}
 - (BOOL)isPinnableAt:(int)i {
     return i >= pinned && i < (int)[images count] &&
         number([[state objectForKey:@"tiles"] objectAtIndex:i], @"pinnable");
 }
 // A running app without a pin is dragged across the divider to pin it.
 - (BOOL)isPinning { return dragging && pressed >= pinned; }
-- (NSRect)slot:(int)i {
-    return NSMakeRect(LMSizeDockInset+i*pitch+(separated && i>=pinned ? 12 : 0), LMSizeDockInset, pitch, pitch);
-}
+- (NSRect)slot:(int)i { return [self slotFrom:[self slotStart:i]]; }
 - (int)hit:(NSEvent *)event {
     NSPoint point = [self convertPoint:[event locationInWindow] fromView:nil];
     for (int i=0; i<[images count]; i++)
@@ -182,6 +232,18 @@ typedef struct {
 - (void)showTip {
     if (hover < 0 || ![[self window] isVisible]) return;
     NSDictionary *tile = [[state objectForKey:@"tiles"] objectAtIndex:hover];
+    if (edge != DockBottom) {
+        // The label sits at the end of its view that is nearer the Dock, 21 points above the view's bottom.
+        CGFloat width = 320.0, away = [self depth] + 4.0;
+        DockTip *side = [[DockTip alloc] initWithTitle:[tile objectForKey:@"title"]
+            center:edge == DockLeft ? 0 : width width:width dark:number(state, @"dark") != 0];
+        int top = LMSizePanel + NSHeight([self bounds]) - NSMidY([self slot:hover]) + 21.0 - NSHeight([side frame]);
+        tip = [[LayerWindow alloc] initOn:[(LayerWindow *)[self window] output] view:side role:@"lumenstep-tooltip"
+            layer:Overlay anchors:TopEdge | (edge == DockLeft ? LeftEdge : RightEdge) zone:-1 bottom:0];
+        [tip setTop:top right:edge == DockRight ? away : 0 left:edge == DockLeft ? away : 0];
+        [side release];
+        return;
+    }
     CGFloat dockW = [self bounds].size.width;
     CGFloat pad = 24.0;
     CGFloat tipW = MAX(dockW + 2 * pad, 320.0);
@@ -328,8 +390,9 @@ typedef struct {
             }
         }
         if (nextSlot < 0 && NSPointInRect(p, [self bounds])) {
-            CGFloat zoneStart = (pinned < (int)[images count]) ? NSMinX([self slot:pinned]) - 12.0 : NSMinX([self slot:(int)[images count] - 1]);
-            if (p.x >= zoneStart) {
+            CGFloat zoneStart = pinned < (int)[images count] ? [self slotStart:pinned] - 12.0
+                                                             : [self slotStart:(int)[images count] - 1];
+            if ([self along:p] >= zoneStart) {
                 NSFileManager *fm = [NSFileManager defaultManager];
                 for (NSString *path in paths) {
                     BOOL isDir = NO;
@@ -486,7 +549,7 @@ typedef struct {
     for (int i=1; i<last; i++) {
         for (int j=1; j<last; j++) {
             if ([[self keyAt:i] isEqual:[other keyAt:j]]) {
-                motion[i].x = other->motion[j].x + NSMinX([other slot:j]) - NSMinX([self slot:i]);
+                motion[i].x = other->motion[j].x + [other slotStart:j] - [self slotStart:i];
                 motion[i].velocity = other->motion[j].velocity;
                 if (motion[i].x || motion[i].velocity) [self animate];
                 break;
@@ -521,18 +584,24 @@ typedef struct {
     [self hideTip];
     if (focus >= 0) [self focusSlot:-1];
     LayerWindow *window = (LayerWindow *)[self window];
+    NSRect slot = [self slot:i];
+    // See dockCard. Only a Dock at the bottom has a margin under it.
+    CGFloat offset = edge == DockBottom ? NSMidX(slot) - NSMidX([self bounds])
+                                        : LMSizePanel + NSHeight([self bounds]) - NSMidY(slot);
     sendEvent([NSDictionary dictionaryWithObjectsAndKeys:context && i ? @"launcherContext" : @"activate", @"kind",
         [self keyAt:i], @"key", [window output], @"output",
-        [NSNumber numberWithDouble:NSMidX([self slot:i])-NSMidX([self bounds])], @"offset",
-        [NSNumber numberWithDouble:NSHeight([self bounds])+16], @"bottom", nil]);
+        [state objectForKey:@"position"] ?: @"bottom", @"position",
+        [NSNumber numberWithDouble:offset], @"offset",
+        [NSNumber numberWithDouble:[self depth] + 8 + (edge == DockBottom ? LMSizeDockMargin : 0)], @"bottom", nil]);
 }
 - (void)rightMouseDown:(NSEvent *)event { [self invoke:[self hit:event] context:YES]; }
 - (int)pinTarget:(NSPoint)p {
-    if (p.y < 0 || p.y > NSHeight([self bounds]) || p.x < 0) return -1;
-    CGFloat center = NSMidX([self slot:pressed]) + p.x - start.x;
+    CGFloat along = [self along:p], across = [self across:p];
+    if (across < 0 || across > [self depth] || along < 0) return -1;
+    CGFloat center = [self slotStart:pressed] + pitch * 0.5 + along - [self along:start];
     // Pin once the icon reaches the divider. Let go of the gap a little later than it opened.
-    if (center > [self pinnedX:pinned] + pitch * (gapIndex < 0 ? .35 : .5)) return -1;
-    CGFloat slot = (center - LMSizeDockInset) / pitch - .5;
+    if (center > [self pinnedStart:pinned] + pitch * (gapIndex < 0 ? .35 : .5)) return -1;
+    CGFloat slot = (center - [self pinnedStart:0]) / pitch - .5;
     if (gapIndex >= 0 && fabs(slot-gapIndex) < .55) return gapIndex;
     return MIN(pinned, MAX(1, (int)round(slot)));
 }
@@ -541,9 +610,10 @@ typedef struct {
     if ([self isPinning]) return [self pinTarget:p];
     int lastIdx = (int)[images count] - 1;
     if (lastIdx >= 0 && [self isTrashAt:lastIdx] && NSPointInRect(p, [self slot:lastIdx])) return lastIdx;
-    if (p.y < 0 || p.y > NSHeight([self bounds]) ||
-        p.x < NSMinX([self slot:1])-1 || p.x > NSMaxX([self slot:pinned-1])+1) return -1;
-    CGFloat slot = pressed + (p.x-start.x)/pitch;
+    CGFloat along = [self along:p], across = [self across:p];
+    if (across < 0 || across > [self depth] ||
+        along < [self slotStart:1]-1 || along > [self slotStart:pinned-1]+pitch+1) return -1;
+    CGFloat slot = pressed + (along-[self along:start])/pitch;
     // A small dead band at the midpoint prevents chatter on touchpads.
     if (gapIndex >= 0 && fabs(slot-gapIndex) < .55) return gapIndex;
     return MIN(pinned-1, MAX(1, (int)round(slot)));
@@ -566,7 +636,7 @@ typedef struct {
     if (tileDragging) {
         int last = (int)[images count] - 1;
         if (!movable || !NSPointInRect(p, [self bounds]) ||
-            ([self isTrashAt:last] && p.x >= NSMinX([self slot:last]))) {
+            ([self isTrashAt:last] && [self along:p] >= [self slotStart:last])) {
             [self sendTileDrag:@"move" point:p];
             return;
         }
@@ -575,7 +645,7 @@ typedef struct {
         tileDragging = NO;
         dragging = YES;
     }
-    if ([self isTileDraggableAt:pressed] && p.y > NSHeight([self bounds]) + 14.0 &&
+    if ([self isTileDraggableAt:pressed] && [self across:p] > [self depth] + 14.0 &&
         hypot(p.x - start.x, p.y - start.y) >= 8.0) {
         if (dragging) {
             dragging = NO;
@@ -596,10 +666,10 @@ typedef struct {
         [(LayerWindow *)[self window] setKeyboardActive:YES];
         [self syncSlotSprings:NO];
     }
-    // A pin stays among the pins. An app without one only goes left, toward them.
-    CGFloat home = NSMinX([self slot:pressed]);
-    CGFloat right = pressed < pinned ? [self pinnedX:pinned-1] - home : 0;
-    motion[pressed].x = MIN(right, MAX([self pinnedX:1] - home, p.x-start.x));
+    // A pin stays among the pins. An app without one only goes back, toward them.
+    CGFloat home = [self slotStart:pressed];
+    CGFloat last = pressed < pinned ? [self pinnedStart:pinned-1] - home : 0;
+    motion[pressed].x = MIN(last, MAX([self pinnedStart:1] - home, [self along:p] - [self along:start]));
     motion[pressed].velocity = 0;
     int target = [self target:event];
     if (target != gapIndex) [self moveGap:target];
@@ -616,7 +686,7 @@ typedef struct {
             @"launcherUnpinItem", @"kind",
             [self keyAt:pressed], @"key", nil]);
     } else if (pinning && target >= 0) {
-        motion[pressed].target = [self pinnedX:target] - NSMinX([self slot:pressed]);
+        motion[pressed].target = [self pinnedStart:target] - [self slotStart:pressed];
         // No target puts it after the last pin.
         sendEvent([NSDictionary dictionaryWithObjectsAndKeys:@"launcherPinAt", @"kind",
             [self keyAt:pressed], @"key", target < pinned ? [self keyAt:target] : @"", @"target", nil]);
@@ -645,12 +715,18 @@ typedef struct {
     if (dragging) { if (key == 27) [self finishDrag:-1]; return; }
     if (focus < 0) return;
     int n = [images count];
+    // At a side All Apps is the lowest slot, so the first one is the first pin.
+    int first = edge == DockBottom ? 0 : 1;
+    unichar back = edge == DockBottom ? NSLeftArrowFunctionKey : NSUpArrowFunctionKey;
+    unichar forward = edge == DockBottom ? NSRightArrowFunctionKey : NSDownArrowFunctionKey;
+    unichar inward = edge == DockBottom ? NSUpArrowFunctionKey
+        : edge == DockLeft ? NSRightArrowFunctionKey : NSLeftArrowFunctionKey;
     if (key == 27) [self focusSlot:-1];
-    else if (key == NSHomeFunctionKey) [self focusSlot:0];
-    else if (key == NSEndFunctionKey) [self focusSlot:n-1];
-    else if (key == NSLeftArrowFunctionKey || key == NSRightArrowFunctionKey)
-        [self focusSlot:(focus+n+(key == NSLeftArrowFunctionKey ? -1 : 1))%n];
-    else if (key == NSUpArrowFunctionKey || (key == NSF10FunctionKey && ([event modifierFlags]&NSShiftKeyMask)))
+    else if (key == NSHomeFunctionKey) [self focusSlot:first];
+    else if (key == NSEndFunctionKey) [self focusSlot:(first+n-1)%n];
+    else if (key == back || key == forward)
+        [self focusSlot:(focus+n+(key == back ? -1 : 1))%n];
+    else if (key == inward || (key == NSF10FunctionKey && ([event modifierFlags]&NSShiftKeyMask)))
         [self invoke:focus context:YES];
     else if (key == NSCarriageReturnCharacter || key == NSEnterCharacter || key == ' ') {
         if ([self motionsEnabled] && focus >= 0 && focus < n) {
@@ -720,33 +796,47 @@ typedef struct {
     NSRectFillUsingOperation(rect, NSCompositeClear);
     BOOL dark = number(state, @"dark") != 0;
     BOOL canAnimate = [self motionsEnabled];
-    NSRect plateRect = NSInsetRect([self bounds], .5, .5);
-    NSBezierPath *plate = [NSBezierPath bezierPathWithRoundedRect:plateRect
-                                                          xRadius:LMRadiusDock yRadius:LMRadiusDock];
     [rgba([state objectForKey:@"fill"]) setFill];
-    [plate fill];
-    [NSGraphicsContext saveGraphicsState];
-    [plate addClip];
-    [[NSColor colorWithCalibratedWhite:1.0 alpha:dark ? 0.10 : 0.42] setStroke];
-    [NSBezierPath strokeLineFromPoint:NSMakePoint(NSMinX(plateRect) + LMRadiusDock * 0.5, NSMaxY(plateRect) - 1.0)
-                              toPoint:NSMakePoint(NSMaxX(plateRect) - LMRadiusDock * 0.5, NSMaxY(plateRect) - 1.0)];
-    [NSGraphicsContext restoreGraphicsState];
-    [rgba([state objectForKey:@"border"]) setStroke];
-    [plate stroke];
+    if (edge == DockBottom) {
+        NSRect plateRect = NSInsetRect([self bounds], .5, .5);
+        NSBezierPath *plate = [NSBezierPath bezierPathWithRoundedRect:plateRect
+                                                              xRadius:LMRadiusDock yRadius:LMRadiusDock];
+        [plate fill];
+        [NSGraphicsContext saveGraphicsState];
+        [plate addClip];
+        [[NSColor colorWithCalibratedWhite:1.0 alpha:dark ? 0.10 : 0.42] setStroke];
+        [NSBezierPath strokeLineFromPoint:NSMakePoint(NSMinX(plateRect) + LMRadiusDock * 0.5, NSMaxY(plateRect) - 1.0)
+                                  toPoint:NSMakePoint(NSMaxX(plateRect) - LMRadiusDock * 0.5, NSMaxY(plateRect) - 1.0)];
+        [NSGraphicsContext restoreGraphicsState];
+        [rgba([state objectForKey:@"border"]) setStroke];
+        [plate stroke];
+    } else {
+        // Flush with the panel, the display's edge and its bottom. Only the side toward the windows has a rim.
+        NSRectFill([self bounds]);
+        [rgba([state objectForKey:@"border"]) setFill];
+        NSRectFillUsingOperation(NSMakeRect(edge == DockLeft ? NSWidth([self bounds]) - 1 : 0, 0,
+                                            1, NSHeight([self bounds])), NSCompositeSourceOver);
+    }
     if (separated) {
-        CGFloat x = NSMinX([self slot:pinned])-6.5 + round(motion[[images count]].x);
+        CGFloat along = [self slotStart:pinned]-6.5 + round(motion[[images count]].x);
         [[rgba([state objectForKey:@"ink"]) colorWithAlphaComponent:.24] setStroke];
-        [NSBezierPath strokeLineFromPoint:NSMakePoint(x,16) toPoint:NSMakePoint(x,size+8)];
+        if (edge == DockBottom)
+            [NSBezierPath strokeLineFromPoint:NSMakePoint(along,16) toPoint:NSMakePoint(along,size+8)];
+        else {
+            CGFloat y = NSHeight([self bounds]) - along;
+            [NSBezierPath strokeLineFromPoint:NSMakePoint(16,y) toPoint:NSMakePoint(size+8,y)];
+        }
     }
     if (dragging && gapIndex >= 0) {
         [[rgba([state objectForKey:@"ink"]) colorWithAlphaComponent:.12] setFill];
-        NSRect gap = [self slot:gapIndex];
-        if ([self isPinning]) gap.origin.x = [self pinnedX:gapIndex];
+        NSRect gap = [self isPinning] ? [self slotFrom:[self pinnedStart:gapIndex]] : [self slot:gapIndex];
         [[NSBezierPath bezierPathWithRoundedRect:gap xRadius:13 yRadius:13] fill];
     }
     if (dropPinZone || dropPinHighlight) {
         int lastIdx = MAX(0, (int)[images count] - 1);
-        NSRect pinHint = NSMakeRect(NSMinX([self slot:lastIdx]) - 5.0, LMSizeDockInset + 4, 3.0, size + 8);
+        NSRect before = [self slot:lastIdx];
+        NSRect pinHint = edge == DockBottom ? NSMakeRect(NSMinX(before) - 5.0, LMSizeDockInset + 4, 3.0, size + 8)
+                                            : NSMakeRect(LMSizeDockInset + 4, NSMaxY(before) + 2.0, size + 8, 3.0);
         [rgba([state objectForKey:@"accent"]) setFill];
         [[NSBezierPath bezierPathWithRoundedRect:pinHint xRadius:1.5 yRadius:1.5] fill];
     }
@@ -754,7 +844,7 @@ typedef struct {
         if (dragging && k == pressed) continue;
         int i = k == [images count] ? pressed : k;
         DockMotion *m = &motion[i];
-        NSRect slot = NSOffsetRect([self slot:i], round(m->x), 0);
+        NSRect slot = [self shift:[self slot:i] along:round(m->x) inward:0];
         if (dropSlot == i || (dropTrashHighlight && [self isTrashAt:i])) {
             [[rgba([state objectForKey:@"accent"]) colorWithAlphaComponent:0.22] setFill];
             NSBezierPath *dropPath = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(slot, 1, 1) xRadius:13 yRadius:13];
@@ -766,7 +856,7 @@ typedef struct {
         CGFloat pressVal = MAX(0.0, m->press.value);
         CGFloat slotRadius = LMInterpolateRadius(12.0, 8.0, MIN(1.25, pressVal));
         if (dragging && i == pressed) {
-            slot = NSInsetRect(NSOffsetRect(slot,0,5),-2,-2);
+            slot = NSInsetRect([self shift:slot along:0 inward:5],-2,-2);
             [[NSColor colorWithCalibratedWhite:0 alpha:.23] setFill];
             [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(slot,5,5) xRadius:14 yRadius:14] fill];
         } else if (m->wash.value > 0.002) {
@@ -783,15 +873,14 @@ typedef struct {
         NSString *key = [self keyAt:i];
         CGFloat baseInset = (i == 0 || [key isEqual:@":more"]) ? 12 : 8;
         NSRect iconRect = NSInsetRect(slot, baseInset, baseInset);
-        CGFloat liftY = 0.0;
+        CGFloat lift = 0.0;
         if (!dragging && canAnimate) {
             CGFloat scale = 1.0 - LMSpringCompression * m->press.value;
             CGFloat iconW = NSWidth(iconRect) * scale;
             CGFloat iconH = NSHeight(iconRect) * scale;
-            liftY = 2.0 * MAX(0.0, m->lift.value) * (1.0 - MIN(1.0, pressVal));
-            iconRect = NSMakeRect(NSMidX(slot) - iconW * 0.5,
-                                  NSMidY(slot) - iconH * 0.5 + liftY,
-                                  iconW, iconH);
+            lift = 2.0 * MAX(0.0, m->lift.value) * (1.0 - MIN(1.0, pressVal));
+            iconRect = [self shift:NSMakeRect(NSMidX(slot) - iconW * 0.5, NSMidY(slot) - iconH * 0.5, iconW, iconH)
+                             along:0 inward:lift];
         }
         [[images objectAtIndex:i] drawInRect:iconRect fromRect:NSZeroRect
                                    operation:NSCompositeSourceOver fraction:1];
@@ -802,8 +891,11 @@ typedef struct {
             BOOL active = count > 0 && number(item, @"active");
             CGFloat drawW = MAX((CGFloat)LMSizeDockLineHeight, pillW);
             CGFloat pillR = LMSizeDockLineHeight * 0.5;
-            NSRect pillRect = NSMakeRect(NSMidX(slot) - drawW * 0.5, NSMinY(slot) + 2.0,
-                                         drawW, LMSizeDockLineHeight);
+            // The mark is on the side of the icon that faces the edge of the display.
+            NSRect pillRect = edge == DockBottom
+                ? NSMakeRect(NSMidX(slot) - drawW * 0.5, NSMinY(slot) + 2.0, drawW, LMSizeDockLineHeight)
+                : NSMakeRect(edge == DockLeft ? NSMinX(slot) + 2.0 : NSMaxX(slot) - 2.0 - LMSizeDockLineHeight,
+                             NSMidY(slot) - drawW * 0.5, LMSizeDockLineHeight, drawW);
             NSColor *pillColor = rgba([state objectForKey:active ? @"accent" : @"ink"]);
             if (!count)
                 pillColor = [pillColor colorWithAlphaComponent:MIN(1.0, pillW / (CGFloat)LMSizeDockOpenWidth)];
@@ -817,9 +909,10 @@ typedef struct {
             CGFloat textW = ceil([label sizeWithAttributes:font].width);
             CGFloat badgeH = 18.0;
             CGFloat badgeW = MAX(badgeH, textW + 10.0);
-            NSRect badge = NSMakeRect(NSMaxX(slot) - badgeW - 3.0,
-                                      NSMaxY(slot) - badgeH - 2.0 + round(liftY * 0.5),
-                                      badgeW, badgeH);
+            // The number keeps clear of the mark at the right edge.
+            NSRect badge = [self shift:NSMakeRect(edge == DockRight ? NSMinX(slot) + 3.0 : NSMaxX(slot) - badgeW - 3.0,
+                                                  NSMaxY(slot) - badgeH - 2.0, badgeW, badgeH)
+                                 along:0 inward:round(lift * 0.5)];
             NSBezierPath *halo = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(badge, -1.25, -1.25)
                                                                  xRadius:(badgeH + 2.5) * 0.5
                                                                  yRadius:(badgeH + 2.5) * 0.5];
@@ -964,11 +1057,9 @@ static LMIcon dockIconForPath(NSString *path) {
 - (NSRect)cardRect {
     NSRect bounds = [self bounds];
     CGFloat w = MIN(360.0, MAX(200.0, NSWidth(bounds) - 24.0));
-    CGFloat h = MIN(cardHeight, MAX(48.0, NSHeight(bounds) - number(state, @"bottom") - 24.0));
-    CGFloat cx = round(NSMidX(bounds) + number(state, @"offset"));
-    CGFloat x = MAX(12.0, MIN(NSWidth(bounds) - w - 12.0, round(cx - w * 0.5)));
-    CGFloat y = MAX(14.0, NSHeight(bounds) - number(state, @"bottom") - h);
-    return NSMakeRect(x, y, w, h);
+    CGFloat taken = dockEdge(state) == DockBottom ? number(state, @"bottom") : LMSizePanel;
+    CGFloat h = MIN(cardHeight, MAX(48.0, NSHeight(bounds) - taken - 24.0));
+    return dockCard(state, bounds.size, NSMakeSize(w, h), 14.0, 0.0);
 }
 - (NSRect)rectForEntry:(NSDictionary *)entry {
     NSRect card = [self cardRect];
@@ -1260,12 +1351,8 @@ static LMIcon dockIconForPath(NSString *path) {
     int count = (int)[[self items] count];
     CGFloat bodyH = count > 0 ? MIN(count * 42.0, 420.0) : 56.0;
     CGFloat h = 58.0 + bodyH + 46.0;
-    CGFloat bottom = MAX(56.0, number(state, @"bottom"));
-    CGFloat cx = round(NSMidX(bounds) + number(state, @"offset"));
-    CGFloat x = MAX(12.0, MIN(NSWidth(bounds) - w - 12.0, round(cx - w * 0.5)));
     CGFloat slide = [self isReduced] ? 0.0 : round((1.0 - entrance.value) * 14.0);
-    CGFloat y = MAX(16.0, NSHeight(bounds) - bottom - h + slide);
-    return NSMakeRect(x, y, w, h);
+    return dockCard(state, bounds.size, NSMakeSize(w, h), 16.0, slide);
 }
 - (NSRect)qlCardRect {
     if (![self quickLook]) return NSZeroRect;
@@ -1273,12 +1360,12 @@ static LMIcon dockIconForPath(NSString *path) {
     NSRect main = [self cardRect];
     CGFloat w = NSWidth(main);
     CGFloat h = qlImage ? 290.0 : 240.0;
-    CGFloat bottom = MAX(56.0, number(state, @"bottom"));
-    CGFloat slide = [self isReduced] ? 0.0 : round((1.0 - entrance.value) * 14.0);
     CGFloat x = NSMaxX(main) + 10.0;
     if (x + w > NSWidth(bounds) - 12.0) x = NSMinX(main) - w - 10.0;
     if (x < 12.0) x = MAX(12.0, NSWidth(bounds) - w - 12.0);
-    CGFloat y = MAX(16.0, NSHeight(bounds) - bottom - h + slide);
+    // Level with the end of the stack that is nearer its slot: the bottom above a Dock, the top beside one.
+    CGFloat y = dockEdge(state) == DockBottom ? MAX(16.0, NSMaxY(main) - h)
+                                              : MIN(NSMinY(main), NSHeight(bounds) - h - 12.0);
     return NSMakeRect(x, y, w, h);
 }
 - (NSRect)sortRecentRect {

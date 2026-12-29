@@ -129,7 +129,9 @@ def main():
                 needed = system_tree.assemble(source, root, None, user.pw_name)
                 needed += personal.copy_home(HOME_SNAPSHOT, root, user, disk.MAX_CONTENT - needed, check_client)
             else:
-                options = dict(size=prefs['size'], dodge=prefs.get('dodge') is True)
+                position = prefs.get('position')
+                options = dict(size=prefs['size'], dodge=prefs.get('dodge') is True,
+                               position=position if position in ('left', 'right') else 'bottom')
                 needed = system_tree.assemble(source, root, options)
         check_client()
         if shutil.disk_usage(WORK).free < needed + 3 * system_tree.GIB:

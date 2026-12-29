@@ -19,6 +19,7 @@ from gi.repository import Atk, Gdk, Gio, GLib, Gtk, GtkLayerShell as Layer, Pang
 
 import appearance
 import clock_format
+import dock_place
 import doors
 from notifications import Store, POWER, PRINTERS, FOCUS, UPDATES, CAPTURE, UNKNOWN, POLICY, TOKENS
 import power
@@ -1418,7 +1419,7 @@ class History:
         root.pack_start(filters, False, False, 0)
 
         dodge = bool(getattr(getattr(store.desktop, 'preferences', None), 'dodge', False))
-        dock_reserve = 0 if dodge else (SIZE['dockSlot'] + 2 * SIZE['dockInset'] + SIZE['dockMargin'])
+        dock_reserve = 0 if dodge or dock_place.position(store.desktop) != 'bottom' else (SIZE['dockSlot'] + 2 * SIZE['dockInset'] + SIZE['dockMargin'])
         max_win_h = max(260, geom.height - SIZE['panel'] - dock_reserve - 2 * GAP)
         max_list_h = max(120, max_win_h - 208)
 

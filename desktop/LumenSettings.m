@@ -112,7 +112,7 @@ static const SettingsPage settingsPages[] = {
     {5, Personalization, @"Fonts & Text Size", @"Fonts and sizes for the desktop and Terminal",
      @"typography typeface family desktop system terminal monospace nerd larger smaller bigger restore defaults"},
     {7, Personalization, @"Desktop & Dock", @"Choose a wallpaper and customize your dock",
-     @"wallpaper backgrounds pictures browse collection gallery add folder icons size small medium large visibility hide auto-hide autohide dodge windows always visible fullscreen startup open at login restore previous session reopen windows crash recovery clock time format 12-hour 24-hour 12h 24h am/pm am pm military time zone timezone date travel"},
+     @"wallpaper backgrounds pictures browse collection gallery add folder icons size small medium large position left right side bottom vertical visibility hide auto-hide autohide dodge windows always visible fullscreen startup open at login restore previous session reopen windows crash recovery clock time format 12-hour 24-hour 12h 24h am/pm am pm military time zone timezone date travel"},
     {8, Personalization, @"Default Apps", @"Choose which app opens your files and links",
      @"applications associations open with terminal console emulator xdg-terminal-exec folders directories file manager plain text markdown pdf jpeg jpg png webp svg images video streams iptv watch audio music listen feeds rss opml reader fonts archives zip web links protocols uri schemes email mailto browser files calendar ics contacts vcard packages deb store"},
 
@@ -241,6 +241,7 @@ static const Destination destinations[]={
     {5,@"terminalSize",@"Terminal size",@"font text"},
     {7,@"browse",@"Wallpaper",@"pictures backgrounds gallery browse dusk dawn aurora dunes fjord canopy prism obsidian"},
     {7,@"size",@"Dock icons",@"size small medium large"},
+    {7,@"position",@"Dock position",@"left right side bottom vertical horizontal edge move"},
     {7,@"dodge",@"Dock visibility",@"dodge windows always visible hide auto-hide autohide"},
     {7,@"clock.format",@"Clock format",@"time format clock 12-hour 24-hour 12h 24h hour am/pm am pm military locale"},
     {7,@"timeZone.change",@"Time zone",@"timezone time zone clock date travel moving daylight saving region town city"},
@@ -8108,6 +8109,8 @@ static BOOL wholeState(id message) {
 
             [self heading:@"Dock"];
             [self choice:@"Dock icons" key:@"size" items:words(@"Small|Medium|Large") index:number(state,@"size")];
+            if (field(state,@"position"))
+                [self choice:@"Dock position" key:@"position" items:words(@"Bottom|Left|Right") index:number(state,@"position")];
             if (field(state,@"dodge"))
                 [self choice:@"Dock visibility" key:@"dodge" items:words(@"Always visible|Dodge windows") index:number(state,@"dodge")];
 
@@ -8336,7 +8339,11 @@ static BOOL wholeState(id message) {
         if (row.destination) LMLabel(row.item->title,x,y+LMTypeLabelHeight*scale,width,LMTypeCaptionSize*scale,NO,p.muted);
     }
 }
-static NSString *const DODGE_HINT=@"Move the pointer to the bottom edge to reveal the dock.";
+- (NSString *)dodgeHint {
+    NSArray *edges=words(@"bottom|left|right");
+    return [NSString stringWithFormat:@"Move the pointer to the %@ edge to reveal the dock.",
+        [edges objectAtIndex:MIN((NSUInteger)number(state,@"position"),[edges count]-1)]];
+}
 // Puts words under the row of a control that is on the page, and says whether it did. A row says one thing.
 - (BOOL)say:(NSString *)words error:(BOOL)error under:(NSString *)key now:(NSMutableSet *)now {
     NSView *control=key ? [nextControls objectForKey:key] : nil;
@@ -8361,7 +8368,7 @@ static NSString *const DODGE_HINT=@"Move the pointer to the bottom edge to revea
         NSString *result=text(zone,@"result");
         [self say:[self timeZoneNote] error:!number(zone,@"busy") && [result length] && ![result isEqual:@"changed"]
             under:@"timeZone.change" now:now];
-        if (number(state,@"dodge")) [self say:DODGE_HINT error:NO under:@"dodge" now:now];
+        if (number(state,@"dodge")) [self say:[self dodgeHint] error:NO under:@"dodge" now:now];
     } else if (page==14) {
         NSDictionary *computer=field(state,@"computerName");
         NSString *result=text(computer,@"result");
@@ -8440,7 +8447,7 @@ static NSString *const DODGE_HINT=@"Move the pointer to the bottom edge to revea
     if (page==7) SAID([self timeZoneNote]);
     if (page==14) SAID([self computerNameNote]);
     if (number(state,@"notePage")==page) SAID(text(state,@"note"));
-    if (page==7 && number(state,@"dodge")) SAID(DODGE_HINT);
+    if (page==7 && number(state,@"dodge")) SAID([self dodgeHint]);
     if (page==3) SAID(text(field(state,@"screens"),@"message"));
 #undef SAID
     return number(state,@"personal") ? @"" : @"Preview changes last for this session.";

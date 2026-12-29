@@ -106,6 +106,7 @@ class Completion(unittest.TestCase):
         self.assertEqual(self.draft('/wndws')[0], 'windows')
         self.assertEqual(self.draft('/settings set appearance.mode ')[0], 'dark')
         self.assertEqual(self.draft('/settings set dock.dodge '), ['off', 'on'])
+        self.assertEqual(self.draft('/settings set dock.position '), ['bottom', 'left', 'right'])
         self.assertEqual(self.draft('/settings set appearance.tint '), ['on', 'off'])
         self.assertEqual(self.draft('/run "Morning plan" --'), ['--dry-run'])
         self.assertEqual(cli.candidates(['workflow', 'delete', 'Morning', '2']), ('--dry-run',))

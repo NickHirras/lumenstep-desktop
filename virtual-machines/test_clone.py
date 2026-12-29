@@ -59,13 +59,13 @@ class Clone(unittest.TestCase):
                 patch("signal.signal"):
             return VM["clone"](args)
 
-    def test_system_only_uses_two_desktop_choices(self):
+    def test_system_only_uses_three_desktop_choices(self):
         profile = self.home / ".config/lumenstep-desktop.json"
         profile.parent.mkdir()
-        profile.write_text('{"size":52,"dodge":true,"token":"private","startup":"Trace"}')
-        self.assertEqual(VM["desktop_preferences"](), dict(size=52, dodge=True))
-        defaults = dict(size=40, dodge=False)
-        for bad in ('{"size":"52","dodge":1}', '[]', '{', ' ' * 65536 + '{"size":52}'):
+        profile.write_text('{"size":52,"dodge":true,"position":"left","token":"private","startup":"Trace"}')
+        self.assertEqual(VM["desktop_preferences"](), dict(size=52, dodge=True, position="left"))
+        defaults = dict(size=40, dodge=False, position="bottom")
+        for bad in ('{"size":"52","dodge":1,"position":["left"]}', '[]', '{', ' ' * 65536 + '{"size":52}'):
             profile.write_text(bad)
             self.assertEqual(VM["desktop_preferences"](), defaults)
         profile.write_text('{"size":32,"dodge":true}')
@@ -92,7 +92,7 @@ class Clone(unittest.TestCase):
                 VM["prepare_clone"](destination, False)
             destination.unlink()
             script = ("import json, sys; "
-                      "assert json.load(sys.stdin) == dict(size=40, dodge=False); "
+                      "assert json.load(sys.stdin) == dict(size=40, dodge=False, position='bottom'); "
                       f"sys.stdout.buffer.write({self.payload!r})")
             VM["prepare_clone"](destination, False)
             destination.unlink()

@@ -147,7 +147,7 @@ def pages():
         appearance=dict(page=4, accent='1766D8', tinted=0, mode='auto', light_time='07:00', dark_time='19:00'),
         typography=dict(page=5, terminalSize=12, terminalIndex=0, fonts=['Google Sans Flex', 'Sample Mono'], terminalFace='SampleMono', font_family='Google Sans Flex', terminalFont=0,
                         terminalFonts=['Sample Mono'], terminal_font='Google Sans Flex', terminal_size=12),
-        desktop=dict(page=7, wallpaper='Dusk', size=1, dodge=1, clockFormat=1, startups=['Restore my session', 'None'], startup=0,
+        desktop=dict(page=7, wallpaper='Dusk', size=1, position=1, dodge=1, clockFormat=1, startups=['Restore my session', 'None'], startup=0,
                      widgetsEnabled=1, widgetsCount=0, placeLabel='Lisbon, Portugal',
                      timeZone=dict(zone='America/Chicago', editable=True, reason='', busy=False, result='')),
         defaults=dict(page=8, defaults=defaults),

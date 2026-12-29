@@ -33,6 +33,18 @@ def packaged():
     return found
 
 
+def in_image():
+    """The Python files that desktop/Containerfile puts beside the lumen command, for tests of an installed one."""
+    found = set()
+    for line in (ROOT / 'desktop/Containerfile').read_text(encoding='utf-8').splitlines():
+        words = line.split()
+        if words[:1] == ['COPY'] and words[-1].startswith('/usr/lib/lumenstep/desktop/'):
+            for word in words[1:-1]:
+                if word.startswith('desktop/'):
+                    found.update(path.name for path in ROOT.glob(word) if path.suffix == '.py')
+    return found
+
+
 def imported(path):
     for node in ast.walk(ast.parse(path.read_text(encoding='utf-8'))):
         if isinstance(node, ast.Import):
@@ -49,6 +61,22 @@ class PackagedModules(unittest.TestCase):
         missing = {f'{name} imports {module}' for name in files for module in imported(ROOT / 'desktop' / name)
                    if (ROOT / 'desktop' / f'{module}.py').exists() and f'{module}.py' not in files}
         self.assertEqual(sorted(missing), [])
+
+    def test_the_image_has_what_the_lumen_command_needs_to_start(self):
+        files, wanted, missing = in_image(), ['console_cli.py'], []
+        self.assertIn('console_cli.py', files)
+        for name in wanted:  # Grows as it goes.
+            if name not in files:
+                missing.append(name)
+                continue
+            # Only what is imported at the top. The image leaves out some of what a command imports as it runs.
+            for node in ast.parse((ROOT / 'desktop' / name).read_text(encoding='utf-8')).body:
+                modules = [alias.name for alias in node.names] if isinstance(node, ast.Import) else \
+                    [node.module] if isinstance(node, ast.ImportFrom) else []
+                wanted += [f'{module}.py' for module in modules
+                           if (ROOT / 'desktop' / f'{module}.py').exists() and f'{module}.py' not in wanted]
+        self.assertGreater(len(wanted), 10)
+        self.assertEqual(missing, [])
 
     def test_every_helper_is_looked_for_where_it_is_installed(self):
         # The copies into "$root/opt/lumen/", with one or more names each.

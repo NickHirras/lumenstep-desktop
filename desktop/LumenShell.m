@@ -72,7 +72,8 @@ static int number(NSDictionary *message, NSString *key) {
            clickThrough:(BOOL)pass;
 @end
 
-enum { Background = 0, Top = 2, Overlay = 3, BottomEdge = 2, AllEdges = 15 };
+enum { Background = 0, Top = 2, Overlay = 3 };
+enum { TopEdge = 1, BottomEdge = 2, LeftEdge = 4, RightEdge = 8, AllEdges = 15 };
 
 @interface NSView (LayerControls)
 - (BOOL)consumeLayerEvent:(NSEvent *)event;
@@ -91,6 +92,7 @@ enum { Background = 0, Top = 2, Overlay = 3, BottomEdge = 2, AllEdges = 15 };
 - (void)refreshBufferScale;
 - (void)setKeyboardActive:(BOOL)active;
 - (void)setTop:(int)top left:(int)left keyboardOnDemand:(BOOL)onDemand;
+- (void)setTop:(int)top right:(int)right left:(int)left;
 @end
 
 @implementation LayerWindow
@@ -115,7 +117,8 @@ enum { Background = 0, Top = 2, Overlay = 3, BottomEdge = 2, AllEdges = 15 };
     [self setBackgroundColor:[NSColor clearColor]];
     [self setContentView:view];
     NSSize size = anchors == AllEdges ? NSZeroSize : [view bounds].size;
-    if ((anchors & 12) == 12) size.width = 0;
+    if ((anchors & (LeftEdge | RightEdge)) == (LeftEdge | RightEdge)) size.width = 0;
+    if ((anchors & (TopEdge | BottomEdge)) == (TopEdge | BottomEdge)) size.height = 0;
     BOOL passive = [role isEqual:@"lumenstep-background"] || [role isEqual:@"lumenstep-identify"] ||
                    [role isEqual:@"lumenstep-tooltip"] || [role isEqual:@"lumenstep-osd"];
     if (![server setDesktopLayer:layer forWindow:[self windowNumber] output:name
@@ -146,6 +149,10 @@ enum { Background = 0, Top = 2, Overlay = 3, BottomEdge = 2, AllEdges = 15 };
 - (void)setTop:(int)top left:(int)left keyboardOnDemand:(BOOL)onDemand {
     keyboard = onDemand;
     [GSCurrentServer() desktopKeyboard:onDemand ? 2 : 0 forWindow:[self windowNumber] top:top left:left];
+}
+- (void)setTop:(int)top right:(int)right left:(int)left {
+    // A zone below -1 keeps the one the layer has.
+    [GSCurrentServer() setDesktopMarginTop:top right:right bottom:0 left:left zone:-2 forWindow:[self windowNumber]];
 }
 - (void)sendEvent:(NSEvent *)event {
     // Each layer owns a single custom view. Avoid AppKit changing the key
@@ -506,12 +513,17 @@ static void drawSearchText(NSString *query, NSString *marked, NSRect box, NSDict
     [model removeObjectForKey:@"layouts"];
     [model addEntriesFromDictionary:layout];
     Dock *view = [[Dock alloc] initWithState:model];
+    DockEdge edge = [view edge];
     BOOL dodge = number(dockState, @"dodge");
-    // labwc adds the bottom margin to the positive exclusive zone.
-    int zone = dodge ? -1 : [view frame].size.height;
+    // labwc adds the bottom margin to the positive exclusive zone. At a side, zero
+    // reserves nothing and still leaves the panel its room.
+    int zone = edge == DockBottom ? (dodge ? -1 : NSHeight([view frame])) : (dodge ? 0 : NSWidth([view frame]));
     LayerWindow *current = [docks objectForKey:name];
+    // The compositor decides how long a Dock at a side is.
+    if (current && edge != DockBottom)
+        [view setFrameSize:NSMakeSize(NSWidth([view frame]), NSHeight([current frame]))];
     if (current && NSEqualSizes([current frame].size, [view frame].size) &&
-        [(Dock *)[current contentView] dodge] == dodge) {
+        [(Dock *)[current contentView] dodge] == dodge && [(Dock *)[current contentView] edge] == edge) {
         [view continueMotionFrom:(Dock *)[current contentView]];
         [current setContentView:view];
         [current display];
@@ -526,7 +538,9 @@ static void drawSearchText(NSString *query, NSString *marked, NSRect box, NSDict
     [current close];
     [docks removeObjectForKey:name];
     LayerWindow *dock = [[LayerWindow alloc] initOn:name view:view role:@"lumenstep-dock"
-        layer:dodge ? Overlay : Top anchors:BottomEdge zone:zone bottom:LMSizeDockMargin];
+        layer:dodge ? Overlay : Top
+        anchors:edge == DockBottom ? BottomEdge : TopEdge | BottomEdge | (edge == DockLeft ? LeftEdge : RightEdge)
+        zone:zone bottom:edge == DockBottom ? LMSizeDockMargin : 0];
     if (dock) {
         [dock setAcceptsMouseMovedEvents:YES];
         [docks setObject:dock forKey:name];
@@ -537,6 +551,13 @@ static void drawSearchText(NSString *query, NSString *marked, NSRect box, NSDict
 }
 - (void)configured:(NSNotification *)note {
     LayerWindow *window = [note object];
+    if ([[window contentView] isKindOfClass:[Dock class]]) {
+        // A docked keyboard also takes room from a Dock at a side. More Apps then holds what no longer fits.
+        if ([(Dock *)[window contentView] edge] != DockBottom)
+            sendEvent([NSDictionary dictionaryWithObjectsAndKeys:@"launcherDockRoom", @"kind", [window output], @"output",
+                [NSNumber numberWithInt:NSHeight([window frame])], @"length", nil]);
+        return;
+    }
     if (![[window contentView] isKindOfClass:[Wallpaper class]]) return;
     NSSize size = [window frame].size;
     sendEvent([NSDictionary dictionaryWithObjectsAndKeys:@"size", @"kind", [window output], @"output",

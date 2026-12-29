@@ -77,10 +77,10 @@ def animations():
             and Gtk.Settings.get_default().get_property('gtk-enable-animations'))
 
 
-def dock_layout(width, size, pins, transient, *, fixed_slots=2):
-    """Keep fixed targets and a full-sized overflow slot on compact outputs."""
+def dock_layout(length, size, pins, transient, *, fixed_slots=2):
+    """Keep fixed targets and a full-sized overflow slot where the edge of the display is short."""
     keys = pins + transient
-    available = max(fixed_slots + 1, (width - 24 - (12 if transient else 0)) // (size + 16))
+    available = max(fixed_slots + 1, (length - 24 - (12 if transient else 0)) // (size + 16))
     shown = len(keys) if len(keys) + fixed_slots <= available else max(0, available - fixed_slots - 1)
     return pins[:shown], transient[:max(0, shown - len(pins))], keys[shown:]
 

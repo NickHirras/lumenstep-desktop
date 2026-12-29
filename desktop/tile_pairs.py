@@ -13,6 +13,7 @@ from pathlib import Path
 import time
 
 from gi.repository import GLib, Gtk
+import dock_place
 
 TILE_UNIT = 6_000_000
 LAYOUT_PAIR = 0
@@ -323,8 +324,9 @@ def resolve_snap_target(
         return g['group_id'], g['cuts'], members
 
     # 1. 32x32 corner priority -> Quarters.
-    left_d = x
-    right_d = ow - 1 - x
+    # A Dock at a side keeps the display's own edge, so the edge of the work area stands in for it.
+    left_d = x - work_area[0]
+    right_d = work_area[0] + work_area[2] - 1 - x
     top_d = y
     bottom_d = oh - 1 - y
     if min(left_d, right_d) < TILE_CORNER and min(top_d, bottom_d) < TILE_CORNER:
@@ -465,15 +467,15 @@ class TilePairsController:
         top = PANEL_TOP_DEFAULT
         prefs = getattr(self.desktop, 'preferences', None)
         dodge = bool(getattr(prefs, 'dodge', False))
-        bottom = 0 if dodge else min(oh // 4, int(getattr(prefs, 'size', 48)) + 32)
-        if dodge:
-            bottom = 0
+        left, right = dock_place.side_room(self.desktop)
+        bottom = 0 if dodge or left or right else min(oh // 4, int(getattr(prefs, 'size', 48)) + 32)
+        width = max(1, ow - left - right)
         # Prefer live compositor usable area when cached.
         if output_name in self._output_info:
             _, cached_w, cached_h = self._output_info[output_name]
-            if 0 < cached_w <= ow and 0 < cached_h <= oh:
-                return (ow, oh), (0, top, cached_w, cached_h)
-        return (ow, oh), (0, top, max(1, ow), max(1, oh - top - bottom))
+            if 0 < cached_w <= width and 0 < cached_h <= oh:
+                return (ow, oh), (left, top, cached_w, cached_h)
+        return (ow, oh), (left, top, width, max(1, oh - top - bottom))
 
     def _cache_session_windows(self, windows: list[dict] | None) -> None:
         if not windows:

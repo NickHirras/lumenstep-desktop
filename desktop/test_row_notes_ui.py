@@ -67,16 +67,20 @@ class Page:
 
 def check_desktop(d):
     zone = dict(zone='America/Chicago', editable=True, reason='', busy=False, result='')
-    page = Page(d, 'desktop', wallpaper='Dusk', size=1, dodge=0, clockFormat=1, startups=['Restore my session', 'None'],
-                startup=0, widgetsEnabled=1, widgetsCount=0, placeLabel='', timeZone=zone)
+    page = Page(d, 'desktop', wallpaper='Dusk', size=1, position=0, dodge=0, clockFormat=1,
+                startups=['Restore my session', 'None'], startup=0, widgetsEnabled=1, widgetsCount=0, placeLabel='', timeZone=zone)
     hint = 'Move the pointer to the bottom edge to reveal the dock.'
     assert 'dodge' not in d.said()['rows'], d.said()
-    still = d.frame('dodge')
+    first, still = d.frame('size')[1], d.frame('dodge')
     # The dock's hint is about the dock's row.
     page.show(dodge=1)
     page.under('dodge', hint)
-    assert d.frame('dodge') == still, (still, d.frame('dodge'))
+    # The hint can make the page taller than the window. Its scroll bar moves everything aside.
+    assert d.frame('dodge')[1:] == still[1:], (still, d.frame('dodge'))
     page.strip()
+    page.show(position=1)
+    page.under('dodge', 'Move the pointer to the left edge to reveal the dock.')
+    page.show(position=0)
     # A time zone that was not changed: under the Time zone row, as an error.
     below = d.frame('place.name')[1]
     page.show(timeZone=dict(zone, busy=True))
@@ -97,9 +101,10 @@ def check_desktop(d):
     page.answer('My place is Lisbon, Portugal.', 'place.set', placeLabel='Lisbon, Portugal')
     page.under('place.name', 'My place is Lisbon, Portugal.')
     # Every row kept its room: nothing above moved, and what is below the time zone only went down.
-    # A page that has become taller than the window has a scroll bar, which moves everything aside.
-    assert d.frame('dodge')[1:] == still[1:], (still, d.frame('dodge'))
-    assert d.frame('place.name')[1] >= below, (below, d.frame('place.name'))
+    # A page that has become taller than the window scrolls to the field, so rows are measured from the first one.
+    top = d.frame('size')[1]
+    assert d.frame('dodge')[1] - top == still[1] - first, (still, first, d.frame('dodge'), top)
+    assert d.frame('place.name')[1] - top >= below - first, (below, first, d.frame('place.name'), top)
     # Remove My Place goes when the place does. What it did is said where a place is set.
     # It can be below the window by now, so the keyboard goes to it, which brings it into view.
     expect(d.press('Tab', 'Tab', 'space'), 'place.clear')

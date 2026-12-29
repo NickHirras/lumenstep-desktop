@@ -16,6 +16,7 @@ from adaptive_brightness import AmbientBrightness, PREFERENCES as ADAPTIVE_LIGHT
 import wifi
 import account_formats
 import clock_format
+import dock_place
 import my_place
 import region_formats
 import time_zone
@@ -199,7 +200,7 @@ def setting_page(key):
         return PAGES['appearance']
     if key in ('family', 'fontSize', 'terminalSize', 'terminalFont', 'resetFont'):
         return PAGES['typography']
-    if prefix in ('gallery', 'startup', 'size', 'dodge', 'clock', 'timeZone', 'formats', 'widgets', 'place'):
+    if prefix in ('gallery', 'startup', 'size', 'position', 'dodge', 'clock', 'timeZone', 'formats', 'widgets', 'place'):
         return PAGES['desktop']
     if key in ('brightness', 'kbdBrightness', 'autoKeyboardBrightness', 'powerProfile', 'autoSaver', 'stayAwake',
                'stayAwakeDuration', 'chargeLimit', 'hibernateAfter', *POWER_CHOICES):
@@ -1975,7 +1976,7 @@ class Settings:
                     powerProfileLabel=power.PROFILE_LABELS.get(self.power_profiles_snapshot().get('active'), ''),
                     idle=idle_index(),
                     idleFailed=(RUNTIME / 'idle-failed').exists(), wallpaper=self.desktop.background, gallery=self.gallery,
-                    dodge=int(prefs.dodge),
+                    dodge=int(prefs.dodge), position=dock_place.POSITIONS.index(dock_place.position(self.desktop)),
                     webSuggestions=int(bool(getattr(prefs, 'web_suggestions', False))),
                     clockFormat=clock_format.VALID_CLOCK_FORMATS.index(clock_format.read_clock_format_pref()),
                     # What Automatic comes to here, so the page's own clocks read as the panel's does.
@@ -2439,9 +2440,10 @@ class Settings:
             return {key: clock_format.VALID_CLOCK_FORMATS.index(clock_format.read_clock_format_pref())}
         if key == 'launcher.webSuggestions':
             return {key: int(bool(getattr(self.desktop.preferences, 'web_suggestions', False)))}
-        if key in ('size', 'dodge', 'startup'):
+        if key in ('size', 'position', 'dodge', 'startup'):
             prefs = self.desktop.preferences
             return {'size': list(SIZES.values()).index(prefs.size), 'dodge': int(prefs.dodge),
+                    'position': dock_place.POSITIONS.index(dock_place.position(self.desktop)),
                     'startup': prefs.startups.index(prefs.startup)}
         if key.startswith('input.') and self.inputs:
             if key in ('input.touch.output', 'input.stylus.output') and type(value) is int:

@@ -380,7 +380,7 @@ CLONE_HELPER = "/usr/lib/lumenstep/clone/prepare"
 def desktop_preferences():
     # The administrator helper never opens paths in the caller's home. Pass
     # only these scalar choices, not a profile, account name or environment.
-    prefs = {"size": 40, "dodge": False}
+    prefs = {"size": 40, "dodge": False, "position": "bottom"}
     path = Path.home() / ".config/lumenstep-desktop.json"
     try:
         with open_image(path, None) as stream:
@@ -391,6 +391,8 @@ def desktop_preferences():
                 if type(profile.get("size")) is int and profile["size"] in (32, 40, 52):
                     prefs["size"] = profile["size"]
                 prefs["dodge"] = profile.get("dodge") is True
+                if profile.get("position") in ("left", "right"):
+                    prefs["position"] = profile["position"]
     except (OSError, ValueError, RecursionError):
         pass
     return prefs

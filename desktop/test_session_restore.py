@@ -80,7 +80,7 @@ class RestoreTests(unittest.TestCase):
             self.assertEqual(preferences.load(True, PROGRAMS)[1], 'Automatic')
             prefs.update('startup', prefs.startups.index(preferences.ALWAYS_RESTORE))
             self.desktop.startup_changed.assert_called_once()
-            self.assertEqual(preferences.load(True, PROGRAMS), (40, preferences.ALWAYS_RESTORE, False))
+            self.assertEqual(preferences.load(True, PROGRAMS), (40, preferences.ALWAYS_RESTORE, False, 'bottom'))
             self.assertEqual(preferences.load(False, PROGRAMS)[1], 'Automatic')
 
     def test_peek_validates_without_consuming_until_answered(self):

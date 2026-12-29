@@ -6,6 +6,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from gi.repository import Gio, GLib
 from catalog import STOCK
+from dock_place import POSITIONS
 from open_claims import ENTRY as OPENER_ENTRY
 
 PROFILE = Path.home() / '.config/lumenstep-desktop.json'
@@ -211,7 +212,7 @@ def load(personal, programs):
         try:
             data = json.loads(PROFILE.read_text())
             if isinstance(data, dict):
-                size = data.get('size')
+                size, position = data.get('size'), data.get('position')
                 if size in (38, 45):
                     size = 32 if size == 38 else 40
                 app = data.get('startup')
@@ -221,12 +222,13 @@ def load(personal, programs):
                     app = ASK_RESTORE
                 return (size if size in SIZES.values() else 40,
                         app if isinstance(app, str) and app in (*programs, 'None', *RESTORE_MODES) else 'Automatic',
-                        data.get('dodge') is True)
+                        data.get('dodge') is True,
+                        position if position in POSITIONS else 'bottom')
         except FileNotFoundError:
-            return 40, ASK_RESTORE, False
+            return 40, ASK_RESTORE, False, 'bottom'
         except (ValueError, OSError):
             pass
-    return 40, 'Automatic', False
+    return 40, 'Automatic', False, 'bottom'
 
 
 def load_web_suggestions(personal):
@@ -245,7 +247,7 @@ class Preferences:
 
     def __init__(self, desktop, personal, programs):
         self.desktop, self.personal = desktop, personal
-        self.size, self.startup, self.dodge = load(personal, programs)
+        self.size, self.startup, self.dodge, self.position = load(personal, programs)
         self.web_suggestions = load_web_suggestions(personal)
         self.startups = [ASK_RESTORE, ALWAYS_RESTORE, 'None', 'Automatic', *programs]
         self.choices = {}
@@ -476,6 +478,9 @@ class Preferences:
         elif key == 'dodge' and value in (0, 1):
             self.dodge = bool(value)
             self.desktop.configure_dock()
+        elif key == 'position' and value in range(len(POSITIONS)):
+            self.position = POSITIONS[value]
+            self.desktop.move_dock()
         elif key == 'launcher.webSuggestions' and value in (0, 1, True, False):
             self.web_suggestions = bool(value)
         elif key == 'startup' and self.personal:
@@ -488,6 +493,7 @@ class Preferences:
                 size=self.size,
                 startup=self.startup,
                 dodge=self.dodge,
+                position=self.position,
                 web_suggestions=self.web_suggestions,
             )) + '\n')
             if key == 'startup':

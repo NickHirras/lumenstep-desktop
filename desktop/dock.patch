@@ -5,7 +5,7 @@
  	bool mapped;
  
 +	/* Resting position is owned by layer-shell, independent of animation. */
-+	int dock_y;
++	int dock_x, dock_y;
 +	double dock_progress;
 +	int64_t dock_tick;
 +	bool dock_hiding;
@@ -76,7 +76,7 @@
  		 * We are not mixing the gamma state with
 --- a/src/layers.c
 +++ b/src/layers.c
-@@ -23,6 +23,143 @@
+@@ -23,6 +23,163 @@
  
  #define LAB_LAYERSHELL_VERSION 4
  
@@ -130,18 +130,32 @@
 +		}
 +		int width, height;
 +		wlr_output_effective_resolution(output->wlr_output, &width, &height);
-+		int bottom = output->scene_output->y + height;
++		/* A dock at the bottom is anchored to that edge alone. One at a
++		 * side is anchored to its edge, the top and the bottom. */
++		bool left = dock->current.anchor & ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT;
++		bool right = dock->current.anchor & ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT;
++		int dock_width = dock->surface->current.width;
++		int dock_height = dock->surface->current.height;
 +		struct wlr_box zone = {
-+			.x = output->scene_output->x + node->x - 8,
-+			.y = output->scene_output->y + layer->dock_y - 8,
-+			.width = dock->surface->current.width + 16,
++			.x = layer->dock_x - 8, .y = layer->dock_y - 8,
++			.width = dock_width + 16, .height = dock_height + 16,
 +		};
-+		zone.height = bottom - zone.y;
++		/* Take in the margin under a dock at the bottom, and nothing past the output. */
++		if (!left && !right) {
++			zone.height = height - zone.y;
++		}
++		struct wlr_box screen = { .width = width, .height = height };
++		wlr_box_intersection(&zone, &zone, &screen);
++		zone.x += output->scene_output->x;
++		zone.y += output->scene_output->y;
 +		struct wlr_cursor *cursor = server->seat.cursor;
++		double x_in = cursor->x - output->scene_output->x;
++		double y_in = cursor->y - output->scene_output->y;
++		bool at_edge = left ? x_in < 2 : right ? x_in >= width - 2 : y_in >= height - 2;
 +		bool hover = wlr_box_contains_point(&zone, cursor->x, cursor->y);
 +		bool reveal = dock->current.keyboard_interactive == ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_EXCLUSIVE
 +			|| dock_menu_open(tree, dock)
-+			|| (hover && (!layer->dock_hiding || cursor->y >= bottom - 2));
++			|| (hover && (!layer->dock_hiding || at_edge));
 +		bool overlap = false;
 +		struct view *view;
 +		wl_list_for_each(view, &server->views, link) {
@@ -164,7 +178,7 @@
 +				break;
 +			}
 +		}
-+		/* Reverse along the same smoothstep curve. Only the bottom edge
++		/* Reverse along the same smoothstep curve. Only the display's edge
 +		 * can interrupt a retreat, so sliding under the pointer never
 +		 * causes the dock to bounce back. */
 +		bool hide = osk_docked || (overlap && !reveal);
@@ -201,14 +215,20 @@
 +		double t = layer->dock_progress;
 +		bool moving = hide ? t < 1 : t > 0;
 +		layer->dock_tick = moving ? tick : 0;
-+		int travel = height - layer->dock_y;
++		int travel = left ? layer->dock_x + dock_width
++			: right ? width - layer->dock_x : height - layer->dock_y;
 +		int offset = (int)(travel * t * t * (3 - 2 * t) + 0.5);
 +		int visible = travel - offset;
-+		/* Clip at this output's edge, even with a monitor below it. */
-+		struct wlr_box clip = { .width = dock->surface->current.width,
-+			.height = visible };
++		/* Clip at this output's edge, even with a monitor beyond it. */
++		struct wlr_box clip = {
++			.x = left ? offset - layer->dock_x : 0,
++			.width = left || right ? visible : dock_width,
++			.height = left || right ? dock_height : visible,
++		};
 +		wlr_scene_node_set_enabled(node, visible > 0);
-+		wlr_scene_node_set_position(node, node->x, layer->dock_y + offset);
++		wlr_scene_node_set_position(node,
++			layer->dock_x + (left ? -offset : right ? offset : 0),
++			layer->dock_y + (left || right ? 0 : offset));
 +		wlr_scene_subsurface_tree_set_clip(node,
 +			offset && visible > 0 ? &clip : NULL);
 +		if (moving) {
@@ -220,15 +240,16 @@
  static void
  apply_override(struct output *output, struct wlr_box *usable_area)
  {
-@@ -50,6 +155,7 @@
+@@ -50,6 +207,8 @@
  			continue;
  		}
  		wlr_scene_layer_surface_v1_configure(scene, full_area, usable_area);
++		surface->dock_x = node->x;
 +		surface->dock_y = node->y;
  	}
  }
  
-@@ -260,6 +366,15 @@
+@@ -260,6 +419,15 @@
  	if (committed & WLR_LAYER_SURFACE_V1_STATE_LAYER) {
  		wlr_scene_node_reparent(&layer->scene_layer_surface->tree->node,
  			output->layer_tree[layer_surface->current.layer]);
@@ -244,7 +265,7 @@
  	}
  	/* Process keyboard-interactivity change */
  	if (committed & WLR_LAYER_SURFACE_V1_STATE_KEYBOARD_INTERACTIVITY) {
-@@ -318,12 +433,16 @@
+@@ -318,12 +486,16 @@
  	struct lab_layer_surface *layer = wl_container_of(listener, layer, unmap);
  	struct wlr_layer_surface_v1 *layer_surface =
  		layer->scene_layer_surface->layer_surface;
@@ -262,7 +283,7 @@
  }
  
  static void
-@@ -354,34 +473,80 @@
+@@ -354,34 +526,80 @@
  }
  
  static void
@@ -344,7 +365,7 @@
  		/* Prevent getting called over and over again */
  		wl_list_remove(&popup->commit.link);
  		popup->commit.notify = NULL;
-@@ -453,6 +614,7 @@
+@@ -453,6 +671,7 @@
  
  	new_popup->output_toplevel_sx_box =
  		lab_layer_popup->output_toplevel_sx_box;
@@ -352,7 +373,7 @@
  }
  
  /*
-@@ -518,5 +680,7 @@
+@@ -518,5 +737,7 @@
  	}
  
  	popup->output_toplevel_sx_box = output_toplevel_sx_box;

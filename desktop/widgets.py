@@ -91,6 +91,7 @@ from lumen_mcp import (
     split_mbox,
 )
 import clock_format
+import dock_place
 import my_place
 import widget_author
 import widget_network
@@ -5714,6 +5715,16 @@ class WidgetBroker:
             changed = True
         return changed
 
+    def dock_moved(self) -> None:
+        """Move widgets out of the way of a Dock that took another edge."""
+        with self._lock:
+            changed = self._bind_widget_bays()
+            if changed:
+                self._save_registry()
+        if changed:
+            self.compute_occlusion()
+            self.publish_state()
+
     def _live_output(self, name: str, display_id: str = '') -> dict[str, Any] | None:
         """The connected display for a saved bay, or None while it is disconnected."""
         if _is_monitor_id(display_id):
@@ -8411,9 +8422,11 @@ class WidgetBroker:
         """First and last grid cells for a card on one display, in that display's own coordinates."""
         out = next((out for out in self._outputs if out['name'] == output), self._outputs[0])
         cw, ch = ITEM_SIZE_DIMENSIONS.get(size_name, SIZE_DIMENSIONS['small'])
-        min_x, min_y = GRID_GAP, PANEL_RESERVATION + GRID_GAP
-        cols = max(0, out['width'] - cw - GRID_GAP - min_x) // GRID_GAP
-        rows = max(0, out['height'] - DOCK_RESERVATION - ch - GRID_GAP - min_y) // GRID_GAP
+        dock = dock_place.position(self.desktop)
+        # The reservation is a multiple of the grid, so the cells are the same ones wherever the Dock is.
+        min_x, min_y = GRID_GAP + (dock == 'left') * DOCK_RESERVATION, PANEL_RESERVATION + GRID_GAP
+        cols = max(0, out['width'] - (dock == 'right') * DOCK_RESERVATION - cw - GRID_GAP - min_x) // GRID_GAP
+        rows = max(0, out['height'] - (dock == 'bottom') * DOCK_RESERVATION - ch - GRID_GAP - min_y) // GRID_GAP
         return min_x, min_y, min_x + cols * GRID_GAP, min_y + rows * GRID_GAP
 
     def _occupied_rects(
@@ -8993,31 +9006,9 @@ class WidgetBroker:
             layers.send('dockDropHighlight', target='')
 
     def _dock_hit_at(self, output: str, x: float, y: float) -> dict[str, Any] | None:
-        if self.desktop is None:
-            return None
-        layers = getattr(self.desktop, 'layers', None)
-        launcher = getattr(self.desktop, 'launcher', None)
-        if layers is None or launcher is None:
-            return None
-        ow, oh = layers.sizes.get(output, (1440, 900))
-        size = int(getattr(self.desktop.preferences, 'size', 40))
-        pitch = size + 16
-        pins = launcher._pinned_keys()
-        trailing = [*launcher._transient_order, *launcher._pair_keys(), *launcher._folder_keys()]
-        from launcher import dock_layout
-        fixed, running, overflow = dock_layout(ow, size, pins, trailing, fixed_slots=3)
-        count = 1 + len(fixed) + len(running) + (1 if overflow else 0) + 2
-        sep = 12 if running else 0
-        dock_w = 8 + count * pitch + sep
-        dock_h = pitch + 8
-        dock_left = (ow - dock_w) * 0.5
-        dock_top = oh - dock_h - 8
-        if dock_top - 12 <= y <= oh and dock_left - 8 <= x <= dock_left + dock_w + 8:
-            trash_left = dock_left + 4 + (count - 1) * pitch + sep
-            if x >= trash_left:
-                return {'zone': 'trash', 'output': output}
-            return {'zone': 'pin', 'output': output}
-        return None
+        dock = getattr(getattr(self.desktop, 'layers', None), 'launcher', None)
+        zone = dock.dock_drop_zone(output, x, y) if dock is not None else None
+        return {'zone': zone, 'output': output} if zone in ('trash', 'pin') else None
 
     def preview_external_app_drag(self, desktop_id: str, output: str, x: int, y: int) -> dict[str, Any]:
         with self._lock:

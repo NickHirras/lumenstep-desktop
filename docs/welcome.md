@@ -54,7 +54,7 @@ The camera is never left on where nobody can see its picture. LumenKit closes it
 
 | Row | What it says | Where that is decided |
 | --- | --- | --- |
-| All Apps | The first button in the dock at the bottom of the screen. Open it and type to search | The dock's order in `desktop/native_launcher.py`. The search has the keyboard when All Apps opens. The dock stays at the bottom when it is set to dodge windows |
+| All Apps | The first button in the dock at the bottom of the screen. Open it and type to search | The dock's order in `desktop/native_launcher.py`. The search has the keyboard when All Apps opens. The dock stays at the bottom when it is set to dodge windows. A new account has it at the bottom |
 | System Settings | The last button in the dock | The same order |
 | Menus | Most apps keep their menus at the top of the screen, not in their window | The panel, `desktop/native_panel.py`. An app that hands over no menus keeps them in its window, hence "most" |
 | The star | At the top left. Open it for Lock Screen, Log Out and Shut Down | `build_system_menu` in `desktop/shell.py`, for an installed session, which is the only place Welcome is offered |

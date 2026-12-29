@@ -13,6 +13,8 @@ import re
 import secrets
 import time
 
+import dock_place
+
 
 COMMAND_HELP = {
     'status': ('', 'Summarize this desktop session'),
@@ -155,6 +157,7 @@ KEYS = {
     'appearance.tint': 'tint',
     'appearance.accent': 'accent',
     'dock.size': 'size',
+    'dock.position': 'position',
     'dock.dodge': 'dodge',
     'clock.format': 'clock.format',
 }
@@ -185,6 +188,7 @@ def preferences(desktop):
         'appearance.tint': state['tinted'],
         'appearance.accent': '#' + state['accent'],
         'dock.size': next(name.lower() for name, size in SIZES.items() if size == prefs.size),
+        'dock.position': dock_place.position(desktop),
         'dock.dodge': prefs.dodge,
         'clock.format': read_clock_format_pref(),
     }
@@ -199,7 +203,8 @@ def set_preference(desktop, key, value):
         raise ValueError('Choose a setting from ' + ', '.join(KEYS))
     field = KEYS[key]
     value = str(value).lower()
-    enums = {'mode': VALID_MODES, 'size': [name.lower() for name in SIZES], 'clock.format': VALID_CLOCK_FORMATS}
+    enums = {'mode': VALID_MODES, 'size': [name.lower() for name in SIZES], 'position': dock_place.POSITIONS,
+             'clock.format': VALID_CLOCK_FORMATS}
     if field in enums:
         choices = enums[field]
         if value not in choices:

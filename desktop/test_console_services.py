@@ -511,10 +511,11 @@ class ConsoleServices(unittest.TestCase):
         self.desktop.preferences = NS(size=40, dodge=True)
         self.assertEqual(self.call('theme', 'dark')['value'], 'dark')
         self.assertEqual(self.call('settings', 'get', 'dock.size')['value'], 'medium')
+        self.assertEqual(self.call('settings', 'get', 'dock.position')['value'], 'bottom')
         s.publish.assert_called_once_with()
         for args in [('set', 'mcp.enabled', '1'), ('set', 'terminal.size', '29'),
                      ('set', 'dock.dodge', 'yes'), ('set', 'appearance.mode', '2'),
-                     ('set', 'dock.size', '1'), ('set', 'clock.format', '13h'), ('open', 'unknown')]:
+                     ('set', 'dock.size', '1'), ('set', 'dock.position', 'top'), ('set', 'clock.format', '13h'), ('open', 'unknown')]:
             with self.assertRaises(ValueError):
                 self.call('settings', *args)
         self.call('settings', 'open', 'network')

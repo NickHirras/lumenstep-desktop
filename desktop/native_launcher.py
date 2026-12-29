@@ -15,6 +15,7 @@ from gi.repository import Gio, GLib
 import doors
 import recall
 import reference_mcp
+import dock_place
 from launcher import GRID, MORE, SETTINGS, TRASH, animations, dock_layout
 from desktop_trash import (
     open_trash_in_files,
@@ -445,6 +446,7 @@ class NativeLauncher:
         self.actions = []
         self.generation = 0
         self.stack_serial = 0
+        self.room = {}  # How long the Dock at a side of each display really is, once the compositor says.
         self.pending = False
         self.overflow = {}
         self.images = {}
@@ -541,6 +543,7 @@ class NativeLauncher:
         if not hasattr(d, 'launcher'):
             return
         appearance = d.settings.appearance
+        position = dock_place.position(d)
         pins = self.keys()
         transient = self.apps._transient_order
         pair_keys = self._pair_keys()
@@ -575,7 +578,7 @@ class NativeLauncher:
         trash_count = self._trash_count()
         signature = (tuple(self.layers.sizes.items()), tuple(self.layers.scales.items()), tuple(pins),
                      tuple(transient), pair_sigs, folder_sigs, status, act_sig, trash_count,
-                     d.preferences.size, d.preferences.dodge,
+                     d.preferences.size, d.preferences.dodge, position, tuple(self.room.items()),
                      appearance.effective_scheme(), appearance.effective_accent(), appearance.state['tinted'], animate)
         if self.signature == signature:
             return
@@ -586,8 +589,9 @@ class NativeLauncher:
         layouts = {}
         self.overflow.clear()
         trailing = [*transient, *pair_keys, *folder_keys]
-        for output, (width, _) in self.layers.sizes.items():
-            fixed, running, overflow = dock_layout(width, d.preferences.size, pins, trailing, fixed_slots=3)
+        for output in self.layers.sizes:
+            fixed, running, overflow = dock_layout(self._dock_length(output), d.preferences.size, pins, trailing,
+                                                   fixed_slots=3)
             self.overflow[output] = overflow
             tiles = []
             for key in [GRID, *fixed, *running, *([MORE] if overflow else []), SETTINGS, TRASH]:
@@ -607,7 +611,7 @@ class NativeLauncher:
                 tiles.append(tile)
             layouts[output] = dict(tiles=tiles, pinned=len(fixed), separated=bool(running))
         self.layers.send('dock', layouts=layouts, size=d.preferences.size, animate=animate,
-                         dodge=d.preferences.dodge, fill=palette['dock_fill'], border=palette['dock_rim'],
+                         dodge=d.preferences.dodge, position=position, fill=palette['dock_fill'], border=palette['dock_rim'],
                          cardBg=(*palette['card_bg'], 1),
                          ink=(*palette['fg_primary'], 1), accent=(*palette['accent_outline'], 1),
                          dark=palette['scheme'] == 'dark')
@@ -637,6 +641,7 @@ class NativeLauncher:
             output=message.get('output') or next(iter(self.layers.sizes), None),
             offset=message.get('offset', 0),
             bottom=message.get('bottom', 80),
+            position=message.get('position', 'bottom'),
             selected=0,
             quickLook=False,
         )
@@ -695,6 +700,7 @@ class NativeLauncher:
             output=st.get('output'),
             offset=st.get('offset', 0),
             bottom=st.get('bottom', 80),
+            position=st.get('position', 'bottom'),
             path=snap.path,
             title=snap.title,
             sortMode=snap.sort_mode,
@@ -890,7 +896,8 @@ class NativeLauncher:
         self.search = None
         self.close_stack()
         self.context = dict(key=key, output=output, context=context,
-                            offset=message.get('offset', 0), bottom=message.get('bottom', 80))
+                            offset=message.get('offset', 0), bottom=message.get('bottom', 80),
+                            position=message.get('position', 'bottom'))
         self.refresh_menu(show=True)
 
     def refresh_menu(self, show=False):
@@ -917,6 +924,10 @@ class NativeLauncher:
             target = message['target']
             if key in self.keys() and target in self.keys() and key != target:
                 self.change(key, target)
+        elif kind == 'launcherDockRoom':
+            if self.room.get(message['output']) != message['length']:
+                self.room[message['output']] = message['length']
+                self.dock()
         elif kind == 'launcherPinAt':
             target = message.get('target')
             pins = self.keys()
@@ -1030,24 +1041,32 @@ class NativeLauncher:
             return True
         return False
 
-    def _dock_drop_zone(self, out, x, y):
+    def _dock_length(self, output):
+        place, size = dock_place.position(self.desktop), self.layers.sizes[output]
+        length = dock_place.length(size, place)
+        return length if place == 'bottom' else min(length, self.room.get(output, length))
+
+    def dock_drop_zone(self, out, x, y):
+        """'trash' or 'pin' for a point over the Dock of a display, else None."""
         if out not in self.layers.sizes:
             return None
-        ow, oh = self.layers.sizes[out]
         size = int(getattr(self.desktop.preferences, 'size', 40))
-        pitch = size + 16
+        place, length = dock_place.position(self.desktop), self._dock_length(out)
+        pitch = size + dock_place.SLOT_PADDING
         pins = self.keys()
         trailing = [*self.apps._transient_order, *self._pair_keys(), *self._folder_keys()]
-        fixed, running, overflow = dock_layout(ow, size, pins, trailing, fixed_slots=3)
-        count = 1 + len(fixed) + len(running) + (1 if overflow else 0) + 2
-        sep = 12 if running else 0
-        dock_w = 8 + count * pitch + sep
-        dock_h = pitch + 8
-        dock_left = (ow - dock_w) * 0.5
-        dock_top = oh - dock_h - 8
-        if dock_top - 12 <= y <= oh and dock_left - 8 <= x <= dock_left + dock_w + 8:
-            trash_left = dock_left + 4 + (count - 1) * pitch + sep
-            return 'trash' if x >= trash_left else 'pin'
+        fixed, running, overflow = dock_layout(length, size, pins, trailing, fixed_slots=3)
+        # All Apps comes first at the bottom, and has the far end to itself at a side.
+        before_trash = len(fixed) + len(running) + bool(overflow) + 1 + (place == 'bottom')
+        trash = dock_place.INSET + before_trash * pitch + (dock_place.DIVIDER if running else 0)
+        if place == 'bottom':
+            length = trash + pitch + dock_place.INSET
+        left, top, width, height = dock_place.frame(self.layers.sizes[out], place, dock_place.depth(size), length)
+        if place == 'bottom':
+            if top - 12 <= y <= self.layers.sizes[out][1] and left - 8 <= x <= left + width + 8:
+                return 'trash' if x >= left + trash else 'pin'
+        elif left - 12 <= x <= left + width + 12 and top <= y <= top + height:
+            return 'trash' if trash <= y - top < trash + pitch else 'pin'
         return None
 
     def _dispatch_tile_drag(self, message):
@@ -1071,20 +1090,18 @@ class NativeLauncher:
         source = message.get('source', 'dock')
         dock_rect = None
         if source == 'dock':
-            dock_w = float(message.get('dockWidth', 0))
-            dock_h = float(message.get('dockHeight', 0))
-            dx = float(message.get('dockX', 0))
-            dy_from_bottom = float(message.get('dockY', 0))
-            dock_left = (ow - dock_w) * 0.5
-            dock_top = oh - dock_h - 8.0
-            dock_rect = (dock_left, dock_top, dock_w, dock_h)
-            x = dock_left + dx
-            y = oh - 8.0 - dy_from_bottom
+            place = dock_place.position(self.desktop)
+            across, along = float(message.get('dockHeight', 0)), float(message.get('dockWidth', 0))
+            if place != 'bottom':
+                across, along = along, across
+            dock_rect = dock_place.frame((ow, oh), place, across, along)
+            x = dock_rect[0] + float(message.get('dockX', 0))
+            y = dock_rect[1] + dock_rect[3] - float(message.get('dockY', 0))  # AppKit counts from the bottom.
         else:
             x = float(message.get('x', -1))
             y = float(message.get('y', -1))
         key = message.get('key')
-        zone = self._dock_drop_zone(out, x, y)
+        zone = self.dock_drop_zone(out, x, y)
 
         # Priority 1: Trash target on the Dock.
         if zone == 'trash':
@@ -1119,11 +1136,19 @@ class NativeLauncher:
 
         self.layers.send('dockDropHighlight', target='')
 
+        # The rest of a Dock at a side is no place to drop an app. The desktop under it is not in sight.
+        if zone == 'pin' and dock_place.position(self.desktop) != 'bottom':
+            if tp is not None:
+                tp.cancel_drag()
+            if widgets_svc is not None and hasattr(widgets_svc, 'cancel_external_app_drag'):
+                widgets_svc.cancel_external_app_drag()
+            return
+
         # Priority 3: Edge / corner / vacant tile snap target.
         if tp is not None:
             from tile_pairs import resolve_snap_target
-            work_area = (0, 36, ow, max(100, oh - 116))
             try:
+                work_area = tp._output_and_work_area(out)[1]
                 live = list(self.desktop.switcher.windows) if hasattr(self.desktop, 'switcher') else []
                 ws = int(getattr(getattr(self.desktop, 'workspaces', None), 'active', 0) or 0)
                 snap = resolve_snap_target(
