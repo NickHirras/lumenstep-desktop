@@ -695,12 +695,12 @@ class _Asker:
             raise Unread('no_answer') from None
         return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
 
-    def open(self, *args: str, framed: bool = False) -> _Cli:
+    def run(self, *args: str, framed: bool = False) -> _Cli:
         return _Cli([self.binary, *args], self.env, self.folder, self.until, self.live, framed=framed)
 
 
 def _codex_server(asker: _Asker) -> _Cli:
-    cli = asker.open(*drivers.build_codex_command('', asker.request)[1:])
+    cli = asker.run(*drivers.build_codex_command('', asker.request)[1:])
     try:
         cli.call('initialize', {'clientInfo': {'name': 'LumenAssistant', 'version': '0.10.0'}})
         cli.send({'jsonrpc': '2.0', 'method': 'initialized'})
@@ -737,7 +737,7 @@ def ask_claude(asker: _Asker, now: float) -> dict:
     way for a usage meter. An answer that reports any cost or model time is refused in `read_claude`.
     """
     asker.env['DISABLE_AUTOUPDATER'] = '1'   # it ends again too soon for that
-    with asker.open('-p', '--verbose', '--input-format', 'stream-json', '--output-format', 'stream-json',
+    with asker.run('-p', '--verbose', '--input-format', 'stream-json', '--output-format', 'stream-json',
                     '--no-session-persistence', '--setting-sources', 'project', '--strict-mcp-config', '--tools', '') as cli:
         for subtype, more in (('initialize', {}), ('get_usage', {'skip_behaviors': True})):
             cli.send({'type': 'control_request', 'request_id': subtype, 'request': {'subtype': subtype, **more}})
@@ -760,7 +760,7 @@ def ask_antigravity(asker: _Asker, now: float) -> dict:
     # An older one could take "usage" for a prompt. The program may have been replaced since anybody looked, so the one
     # that is there now says its version first, every time.
     program = asker.program()
-    with asker.open('--version') as cli:
+    with asker.run('--version') as cli:
         said = cli.everything()[:200].decode('utf-8', 'replace')
     version = _version(said)
     if not version:
@@ -769,7 +769,7 @@ def ask_antigravity(asker: _Asker, now: float) -> dict:
         raise Unread('needs_update', '.'.join(map(str, AGY_FIRST)))
     if asker.program() != program:
         raise Unread('no_answer')
-    with asker.open('usage', '--json') as cli:
+    with asker.run('usage', '--json') as cli:
         raw = cli.everything()
     try:
         return read_antigravity(_dict(json.loads(raw)), now)
@@ -778,7 +778,7 @@ def ask_antigravity(asker: _Asker, now: float) -> dict:
 
 
 def ask_copilot(asker: _Asker, now: float) -> dict:
-    with asker.open('--headless', '--no-auto-update', '--stdio', framed=True) as cli:
+    with asker.run('--headless', '--no-auto-update', '--stdio', framed=True) as cli:
         try:
             cli.call('ping', {'message': ''})
             return read_copilot(cli.call('account.getQuota', {}), now)
@@ -787,7 +787,7 @@ def ask_copilot(asker: _Asker, now: float) -> dict:
 
 
 def ask_grok(asker: _Asker, now: float) -> dict:
-    with asker.open('agent', 'stdio') as cli:
+    with asker.run('agent', 'stdio') as cli:
         try:
             cli.call('initialize', {'protocolVersion': 1, 'clientCapabilities': {}})
             return read_grok(cli.call('_x.ai/billing', {}), now)
