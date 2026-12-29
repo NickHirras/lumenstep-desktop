@@ -43,6 +43,18 @@ static BOOL pictureLate(struct window *window, double now); // Pictures.inc
 - (void)lumenFramesLate:(NSTimer *)timer;
 @end
 
+/* Let AppKit update windows first. A zero-delay timer per frame leaves
+   expired timers in GNUstep's modal and tracking modes while they are idle. */
+static void
+afterWindowUpdate(struct window *window, SEL selector)
+{
+  [[NSRunLoop currentRunLoop] performSelector:selector
+                                      target:window->instance
+                                    argument:[NSNumber numberWithInt:window->window_id]
+                                       order:NSUpdateWindowsRunLoopOrdering + 1
+                                       modes:frameModes()];
+}
+
 /* The compositor has shown the last commit, or will not say. */
 static void
 frameShown(struct window *window)
@@ -56,10 +68,7 @@ frameShown(struct window *window)
       // The views draw before this turn of the run loop ends, and their
       // flush takes what is queued with it. Send it alone if they do not.
       if ([views count])
-        [window->instance performSelector:@selector(lumenPresentQueued:)
-                               withObject:[NSNumber numberWithInt:window->window_id]
-                               afterDelay:0
-                                  inModes:frameModes()];
+        afterWindowUpdate(window, @selector(lumenPresentQueued:));
       else
         [(WaylandCairoShmSurface *)window->wcs present];
     }
@@ -109,6 +118,10 @@ WLFrameRequest(struct window *window)
 void
 WLFrameForget(struct window *window)
 {
+  NSRunLoop *loop = [NSRunLoop currentRunLoop];
+  NSNumber *number = [NSNumber numberWithInt:window->window_id];
+  [loop cancelPerformSelector:@selector(lumenAskFrame:) target:window->instance argument:number];
+  [loop cancelPerformSelector:@selector(lumenPresentQueued:) target:window->instance argument:number];
   if (window->frame)
     {
       wl_callback_destroy(window->frame);
@@ -142,10 +155,7 @@ WLFrameForget(struct window *window)
       // A view asks while it draws, and the commit that follows asks the
       // compositor. Ask alone only if nothing is drawn in this turn.
       window->frame_asked = YES;
-      [self performSelector:@selector(lumenAskFrame:)
-                 withObject:[NSNumber numberWithInt:win]
-                 afterDelay:0
-                    inModes:frameModes()];
+      afterWindowUpdate(window, @selector(lumenAskFrame:));
     }
   return YES;
 }

@@ -19,12 +19,23 @@
 #include <unistd.h>
 
 @interface WaylandServer (FrameTest)
+- (void)lumenAskFrame:(NSNumber *)number;
+- (void)lumenPresentQueued:(NSNumber *)number;
 - (BOOL)lumenRedraw:(NSView *)view atFrameOfWindow:(int)win;
 - (BOOL)lumenAwaitsFrameOfWindow:(int)win;
 - (void)destroySurfaceRole:(struct window *)window;
 - (BOOL)lumenShowPicture:(const void *)pixels size:(NSSize)size bytesPerRow:(int)stride
                   serial:(unsigned long long)serial in:(NSRect)rect clippedTo:(NSRect)clip ofWindow:(int)win;
 - (void)lumenHidePictureOfWindow:(int)win;
+@end
+
+// Count even a callback that finds the surface gone and returns immediately.
+static int frameCalls;
+@interface FrameServer : WaylandServer
+@end
+@implementation FrameServer
+- (void)lumenAskFrame:(NSNumber *)number { frameCalls++; [super lumenAskFrame:number]; }
+- (void)lumenPresentQueued:(NSNumber *)number { frameCalls++; [super lumenPresentQueued:number]; }
 @end
 
 // AppKit's window for a number: one that says whether it is opaque.
@@ -523,7 +534,7 @@ int main(void) {
     config.display = wl_display_connect_to_fd(ends[1]);
     wl_list_init(&config.output_list);
     wl_list_init(&config.window_list);
-    testServer = [WaylandServer alloc];
+    testServer = [FrameServer alloc];
     Ivar iv = class_getInstanceVariable([WaylandServer class], "wlconfig");
     *(WaylandConfig **)((char *)testServer + ivar_getOffset(iv)) = &config;
     appWindow = [Stand new];
@@ -594,6 +605,36 @@ int main(void) {
     assert(![testServer lumenRedraw:(NSView *)view atFrameOfWindow:1]);
     window.presented = YES;
     puts("A moving view is redrawn at each frame, and slowly out of sight");
+
+    // Ask while tracking, then let a modal loop send the drawing that waited
+    // for that frame. Each callback runs only once across all three modes.
+    NSRunLoop *loop = [NSRunLoop currentRunLoop];
+    int calls = frameCalls;
+    assert([testServer lumenRedraw:(NSView *)view atFrameOfWindow:1]);
+    [loop runMode:NSEventTrackingRunLoopMode beforeDate:[NSDate date]];
+    settle();
+    assert(frameCalls == calls + 1 && window.frame && !last()->attached);
+    paint(NSMakeRect(5, 5, 10, 10), 0.2, 1);
+    show();
+    assert(window.frame_queued && !window.frame);
+    [loop runMode:NSModalPanelRunLoopMode beforeDate:[NSDate date]];
+    settle();
+    assert(frameCalls == calls + 2 && window.frame && last()->attached && matches(last()));
+    show();
+
+    // Both callbacks are pending if the compositor answers before the next
+    // turn. Losing this role must cancel both, even if the window lives on.
+    assert([testServer lumenRedraw:(NSView *)view atFrameOfWindow:1]);
+    paint(NSMakeRect(5, 5, 10, 10), 0.4, 1);
+    paint(NSMakeRect(5, 5, 10, 10), 0.6, 1);
+    settle();
+    show();
+    assert(window.frame_asked && window.frame_queued && !window.frame);
+    [testServer destroySurfaceRole:&window];
+    wait(0.02);
+    assert(frameCalls == calls + 2);
+    window.configured = YES;
+    puts("Frame requests and queued drawing follow run loop modes and end with the surface role");
 
     // Two pixels to a unit: the buffer is twice the size and says so, and
     // damage is counted in its pixels.
