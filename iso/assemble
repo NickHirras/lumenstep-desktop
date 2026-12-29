@@ -5,14 +5,40 @@
 # and SOURCE_DATE_EPOCH give the same bytes.
 set -euo pipefail
 : "${SOURCE_DATE_EPOCH:?}" "${LUMEN_ISO_NAME:?}" "${LUMEN_ISO_VERSION:?}"
+arch=${LUMEN_ISO_ARCH:-$(dpkg --print-architecture)}
+case $arch in
+    amd64)
+        bcj=x86
+        archive_uri=http://archive.ubuntu.com/ubuntu/
+        security_uri=http://security.ubuntu.com/ubuntu/
+        shim_rel=usr/lib/shim/shimx64.efi.signed
+        mok_rel=usr/lib/shim/mmx64.efi
+        grub_rel=usr/lib/grub/x86_64-efi-signed/gcdx64.efi.signed
+        boot_efi=BOOTX64.EFI
+        grub_efi=grubx64.efi
+        mok_efi=mmx64.efi
+        ;;
+    arm64)
+        bcj=arm64
+        archive_uri=http://ports.ubuntu.com/ubuntu-ports/
+        security_uri=http://ports.ubuntu.com/ubuntu-ports/
+        shim_rel=usr/lib/shim/shimaa64.efi.signed
+        mok_rel=usr/lib/shim/mmaa64.efi
+        grub_rel=usr/lib/grub/arm64-efi-signed/gcdaa64.efi.signed
+        boot_efi=BOOTAA64.EFI
+        grub_efi=grubaa64.efi
+        mok_efi=mmaa64.efi
+        ;;
+    *) echo "Unsupported ISO architecture: $arch" >&2; exit 2 ;;
+esac
 # xz makes the system about a tenth smaller than zstd at its level 19, which
-# is what keeps the ISO under the 2 GiB a GitHub release takes. It unpacks
-# more slowly, in the live session and while installing only. LUMEN_ISO_LEVEL
-# asks for zstd at that level instead, for a quicker ISO to work on.
+# keeps the ISO compact. It unpacks more slowly, in the live session and while
+# installing only. LUMEN_ISO_LEVEL asks for zstd at that level instead, for a
+# quicker ISO to work on.
 if [[ -n ${LUMEN_ISO_LEVEL:-} ]]; then
     compression=(-comp zstd -Xcompression-level "$LUMEN_ISO_LEVEL")
 else
-    compression=(-comp xz -Xbcj x86 -Xdict-size 100%)
+    compression=(-comp xz -Xbcj "$bcj" -Xdict-size 100%)
 fi
 jobs=${LUMEN_ISO_JOBS:-8}
 export TZ=UTC LC_ALL=C.UTF-8
@@ -63,15 +89,15 @@ HOSTS
 chmod 644 etc/hostname etc/hosts etc/resolv.conf
 # The installed system follows Ubuntu 26.04 LTS and its security updates,
 # including restricted and multiverse for firmware and hardware casting codecs.
-cat >etc/apt/sources.list.d/ubuntu.sources <<'SOURCES'
+cat >etc/apt/sources.list.d/ubuntu.sources <<SOURCES
 Types: deb
-URIs: http://archive.ubuntu.com/ubuntu/
+URIs: $archive_uri
 Suites: resolute resolute-updates resolute-backports
 Components: main universe restricted multiverse
 Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
 
 Types: deb
-URIs: http://security.ubuntu.com/ubuntu/
+URIs: $security_uri
 Suites: resolute-security
 Components: main universe restricted multiverse
 Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
@@ -92,9 +118,9 @@ inside() {
     done
     printf '%s\n' "$path"
 }
-shim=$(inside usr/lib/shim/shimx64.efi.signed)
-mok=usr/lib/shim/mmx64.efi
-grub=usr/lib/grub/x86_64-efi-signed/gcdx64.efi.signed
+shim=$(inside "$shim_rel")
+mok=$mok_rel
+grub=$grub_rel
 test -s "$shim" -a -s "$mok" -a -s "$grub"
 if [[ -d boot/grub/themes/lumenstep ]]; then
     mkdir -p "$tree/boot/grub/themes"
@@ -118,14 +144,14 @@ efi=$work/efi.img
 truncate -s 16M "$efi"
 mkfs.vfat --invariant -i "$(printf '%08x' "$((SOURCE_DATE_EPOCH & 0xffffffff))")" -n LUMENSTEP "$efi" >/dev/null
 mmd -i "$efi" ::/EFI ::/EFI/BOOT
-mcopy -i "$efi" "$shim" ::/EFI/BOOT/BOOTX64.EFI
-mcopy -i "$efi" "$grub" ::/EFI/BOOT/grubx64.efi
-mcopy -i "$efi" "$mok" ::/EFI/BOOT/mmx64.efi
+mcopy -i "$efi" "$shim" "::/EFI/BOOT/$boot_efi"
+mcopy -i "$efi" "$grub" "::/EFI/BOOT/$grub_efi"
+mcopy -i "$efi" "$mok" "::/EFI/BOOT/$mok_efi"
 
 cd "$tree"
 cp /source/grub.cfg boot/grub/grub.cfg
 # The signed GRUB finds the drive by this file.
-printf 'LumenStep %s amd64 (%s)\n' "$LUMEN_ISO_VERSION" "$(date -u -d "@$SOURCE_DATE_EPOCH" +%Y-%m-%d)" >.disk/info
+printf 'LumenStep %s %s (%s)\n' "$LUMEN_ISO_VERSION" "$arch" "$(date -u -d "@$SOURCE_DATE_EPOCH" +%Y-%m-%d)" >.disk/info
 # Lets the live session check the stick before it installs from it.
 (cd live && sha256sum vmlinuz initrd.img filesystem.squashfs filesystem.size) >.disk/sha256sums
 find . -print0 | xargs -0r touch -h -d "@$SOURCE_DATE_EPOCH"

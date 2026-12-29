@@ -47,13 +47,13 @@ On both architectures, **checks** runs the cache and ISO decision tests and `./l
 
 The [image action](../.github/actions/images/action.yml) saves each archive as soon as its images are ready. The base archive can reuse unchanged images from an earlier key. Capture, Whisper and inference each cache only their installed files, keyed by source, recipe and restored parent image. A change to one leaves the other two alone. The first run after a cache eviction can take longer. Look for `Built localhost/…` in the preparation steps to see which images needed rebuilding.
 
-On amd64, `bash installer/build-engine --key` prints the key for the Calamares module. It covers the snapshot, build script, Containerfile and compiled inputs. The build checks the output files before reusing them. To force a local rebuild, remove `build/installer-engine/` first.
+On both architectures, `bash installer/build-engine --key` prints the key for the Calamares module. It covers the snapshot, build script, Containerfile and compiled inputs. The build checks the output files before reusing them. To force a local rebuild, remove `build/installer-engine/` first.
 
 ## Release procedure
 
 The [workflow](../.github/workflows/packages.yml) builds the Ubuntu 26.04 LTS packages for main, pull requests to main and manual runs. amd64 and arm64 build and run the same checks in parallel on native runners, so a release waits only for the slower one. Only a pushed tag matching `v` followed by the exact login/version string publishes a GitHub Release. Its commit must be on main. Versions follow Ubuntu-aligned `YY.MM.PATCH-REV` numbering starting at `26.04.1-1`. Bump `login/version` in a reviewed commit before publishing changed binaries. Test the resulting main build and check the repository's tag rules first.
 
-The amd64 build also makes `lumenstep-installer`, the live session and installer of the USB drive, and the release's archive carries it: an installer on a USB drive looks there for a newer one and offers to [update itself](installer.md#updating-the-installer). `.github/check-bundles` and `login/sign-release` both stop a release whose amd64 bundle lacks it. It is the one package arm64 does not have. Like every package it is only seen as newer under a new version, so a fix to the installer reaches USB drives with the release that follows it.
+Both the amd64 and arm64 builds also make `lumenstep-installer`, the live session and installer of the USB drive, and the release's archive carries both: an installer on a USB drive looks there for a newer one and offers to [update itself](installer.md#updating-the-installer). `.github/check-bundles` and `login/sign-release` stop a release whose bundle lacks it for either architecture. Like every package it is only seen as newer under a new version, so a fix to the installer reaches USB drives with the release that follows it.
 
 A released installer has to work on USB drives made from earlier releases, back to the version in `installer/base`. Before tagging, with an ISO of that earlier release in `build/iso/` and this release's packages in `build/packages` (`LUMEN_INSTALLER=1 ./lumen packages`), run `./lumen iso-test update`: it updates the older USB drive to the new installer from an archive made for the test and installs with it. If the new installer needs something the older live system lacks, set `installer/base` to this release's version in a reviewed commit instead. Older USB drives are then not offered it.
 
@@ -84,10 +84,10 @@ Most releases need no ISO of their own: an installer on a USB drive updates itse
 
 It names the rules that call for one: the last ISO's installer cannot update itself or is older than `installer/base`, its Ubuntu packages are more than 60 days old, or Ubuntu has had a point release since. It also lists changes to the live system, Welcome and first start, which reach new installations only with an ISO. Weigh those yourself, and any serious fix to a fresh or offline installation. The release's own workflow run repeats the answer in its summary.
 
-1. **Rehearse** when the ISO or its tests changed. Once the main build of the commit is green, run `gh workflow run iso.yml`. It builds and tests an ISO from main's packages and publishes nothing.
-2. **Build** after the release is out: `gh workflow run iso.yml -f release=v0.12.0-1`. It takes the packages from that release's signed archive and everything else from its tag, and runs the [virtual machine tests](installer.md#build-and-test) except those beside another system. Run `./lumen iso-test beside` locally when that part changed.
-3. **Try it.** Download the `iso` artifact from the run, write it to a USB drive and install on a real computer.
-4. **Approve** the waiting `publish` job, within 30 days. It uploads the ISO, its `.buildinfo` and its `.sha256` (last) to Cloudflare R2 (`iso/<tag>/`), verifies the public HTTPS URL (`R2_PUBLIC_URL`), attaches only the `.buildinfo` and `.sha256` receipts to the GitHub Release, and deploys the website, whose [/iso/](https://lumenstep.org/iso/) page serves the newest one directly from R2.
+1. **Rehearse** when the ISO or its tests changed. Once the main build of the commit is green, run `gh workflow run iso.yml`. It builds both amd64 and arm64 ISOs from main's packages, runs the full amd64 KVM scenarios plus the arm64 UEFI Secure Boot menu check, and publishes nothing.
+2. **Build** after the release is out: `gh workflow run iso.yml -f release=v26.04.1-3`. It takes the packages from that release's signed archive and everything else from its tag, and runs the [virtual machine tests](installer.md#build-and-test) except those beside another system. Run `./lumen iso-test beside` locally when that part changed.
+3. **Try it.** Download the `iso-amd64` and `iso-arm64` artifacts from the run, test them on real or virtual hardware, and approve.
+4. **Approve** the waiting `publish` job, within 30 days. It uploads both ISOs, their `.buildinfo` files and their `.sha256` receipts to Cloudflare R2 (`iso/<tag>/`), verifies each public HTTPS URL (`R2_PUBLIC_URL`), attaches the receipts to the GitHub Release (arm64 first, amd64 last), and deploys the website, whose [/iso/](https://lumenstep.org/iso/) page serves both directly from R2.
 
 Never replace a published ISO. A fix or a newer snapshot goes into the next version. Never make a separate release for an ISO either: the website takes the APT archive from the latest release.
 
@@ -98,7 +98,8 @@ If GitHub cannot do it, the same steps work here, from a clean checkout of the t
 ```bash
 bash iso/packages-from v0.12.0-1
 LUMEN_ISO_PACKAGES=keep ./lumen iso && ./lumen iso-test
-python3 -B iso/upload_r2.py --release v0.12.0-1 --dir build/iso
+python3 -B iso/upload_r2.py --release v26.04.1-3 --arch amd64 --dir build/iso
+python3 -B iso/upload_r2.py --release v26.04.1-3 --arch arm64 --dir build/iso
 ```
 
 Try that ISO on a real computer, upload the three files to R2, attach the `.buildinfo` and `.sha256` receipts (`.sha256` last) with `gh release upload`, and run the Website workflow.

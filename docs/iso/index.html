@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Download LumenStep · Live ISO &amp; Installer</title>
-<meta name="description" content="Download the LumenStep Live ISO (2.1 GB) for most 64-bit Intel and AMD PCs. Try the OS from a USB drive or in a virtual machine with Secure Boot left on.">
+<meta name="description" content="Download LumenStep free and open source for Intel, AMD and ARM64. Try from a USB drive or at native speed in a virtual machine on macOS, Windows and Linux.">
 <link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml" sizes="any">
 <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
@@ -26,16 +26,16 @@
 <header>
 <p class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span>Live USB &amp; Installer · Built on Ubuntu 26.04 LTS</p>
 <h1>Download LumenStep.</h1>
-<p>Try the whole operating system from a USB drive without touching your files, run it inside a virtual machine on Windows, macOS or Linux, or install it on its own drive or beside your current OS.</p>
+<p>Free and open source. Try the whole operating system from a USB drive without touching your files, run it at native speed inside a virtual machine on macOS (including Apple Silicon), Windows or Linux, or install it on its own drive or beside your current OS.</p>
 </header>
 
 <div class="download-card" id="download">
 <div class="download-top">
 <div>
-<h2>LumenStep <span data-iso="version">26.04.1</span></h2>
-<p>Free · 2.1 GB · For most 64-bit Intel and AMD PCs (won’t boot directly on Apple Silicon Macs)</p>
+<h2>LumenStep <span data-iso="version">26.04.1</span> · Intel &amp; AMD</h2>
+<p>Free &amp; open source · ~2.1 GB · Most 64-bit Intel and AMD laptops, desktops and VMs</p>
 </div>
-<a class="cta" data-iso-href="iso" href="https://downloads.lumenstep.org/iso/v26.04.1-2/lumenstep-26.04.1-2-amd64.iso">Download Live ISO</a>
+<a class="cta" data-iso-href="iso" href="https://downloads.lumenstep.org/iso/v26.04.1-2/lumenstep-26.04.1-2-amd64.iso">Download for Intel &amp; AMD</a>
 </div>
 
 <dl class="download-meta">
@@ -74,6 +74,54 @@
 </details>
 </div>
 
+<div class="download-card download-card-last" id="download-arm64">
+<div class="download-top">
+<div>
+<h2>LumenStep <span data-iso="version-arm64">26.04.1</span> · ARM64</h2>
+<p>Free &amp; open source · ~2.0 GB · Apple Silicon Mac VMs (UTM, Parallels, VMware), ARM64 VMs &amp; UEFI ARM64 PCs</p>
+</div>
+<a class="cta" data-iso-ready="arm64" data-iso-href="iso-arm64" href="https://downloads.lumenstep.org/iso/v26.04.1-2/lumenstep-26.04.1-2-arm64.iso" hidden>Download for ARM64</a>
+<span class="pending-pill" data-iso-pending="arm64">ARM64 ISO publishing…</span>
+</div>
+
+<dl class="download-meta" data-iso-ready="arm64" hidden>
+<div class="meta-item"><dt>Release</dt><dd><span data-iso="tag-arm64">v26.04.1-2</span></dd></div>
+<div class="meta-item"><dt>Computers</dt><dd>64-bit ARM64 · UEFI</dd></div>
+<div class="meta-item"><dt>Download size</dt><dd>~2.0 GB (.iso)</dd></div>
+<div class="meta-item"><dt>Image file</dt><dd><code data-iso="filename-arm64">lumenstep-26.04.1-2-arm64.iso</code></dd></div>
+</dl>
+
+<div class="verify-links">
+<a data-iso-ready="arm64" data-iso-href="sha256-arm64" href="https://downloads.lumenstep.org/iso/v26.04.1-2/lumenstep-26.04.1-2-arm64.iso.sha256" hidden>Checksum (.sha256)</a>
+<a data-iso-ready="arm64" data-iso-href="buildinfo-arm64" href="https://downloads.lumenstep.org/iso/v26.04.1-2/lumenstep-26.04.1-2-arm64.iso.buildinfo" hidden>Build record (.buildinfo)</a>
+<a data-iso-href="release-arm64" href="https://github.com/NickHirras/lumenstep-desktop/releases/tag/v26.04.1-2">Release notes ↗</a>
+</div>
+
+<details class="verify-drawer" data-iso-ready="arm64" hidden>
+<summary>Optional: verify your ARM64 download (SHA-256)</summary>
+<div class="verify-body">
+<p style="margin:0;font-size:0.9rem">Expected digest: <code data-iso="sha256-arm64">pending</code></p>
+<p class="cmd-label">Linux</p>
+<div class="command">
+<code id="verify-command-arm64">pending</code>
+<button hidden type="button" data-copy-target="verify-command-arm64" aria-label="Copy ARM64 Linux verification command"><span>Copy</span></button>
+</div>
+<p class="cmd-label">macOS</p>
+<div class="command">
+<code id="verify-command-mac-arm64">pending</code>
+<button hidden type="button" data-copy-target="verify-command-mac-arm64" aria-label="Copy ARM64 macOS verification command"><span>Copy</span></button>
+</div>
+<p class="cmd-label">Windows (PowerShell)</p>
+<div class="command">
+<code id="verify-command-win-arm64">pending</code>
+<button hidden type="button" data-copy-target="verify-command-win-arm64" aria-label="Copy ARM64 Windows PowerShell verification command"><span>Copy</span></button>
+</div>
+</div>
+</details>
+
+<p style="margin:14px 0 0;font-size:0.9rem">Starts at native speed in Apple Silicon Mac VMs, Windows and Linux ARM64 VMs, and standard UEFI ARM64 workstations and boards. It will not boot bare-metal on Apple Silicon Macs, or on Snapdragon laptops that need a device-specific hardware file.</p>
+</div>
+
 <div class="chapter" id="usb">
 <div class="chapter-head">
 <p class="eyebrow">Get Started</p>
@@ -90,9 +138,9 @@
 <h3>Flash with balenaEtcher or Rufus</h3>
 <ol>
 <li>Back up anything on your USB flash drive first; flashing erases it completely.</li>
-<li>Download and open <strong>balenaEtcher</strong> (Windows or macOS) or <strong>Rufus</strong> (Windows).</li>
-<li>Choose the downloaded <code>.iso</code> file, select your USB drive, and click <strong>Flash!</strong> (if Rufus asks about mode, pick <strong>DD Image mode</strong>).</li>
-<li>If you flashed on a Mac, move the finished USB drive to a 64-bit Intel or AMD PC. Restart that PC, open its boot menu (commonly <kbd>F12</kbd>, <kbd>F2</kbd>, <kbd>Esc</kbd> or <kbd>Del</kbd>) and select the USB drive.</li>
+<li>Download the image matching your target computer (Intel &amp; AMD for most PCs, or ARM64 for UEFI ARM64 PCs and workstations).</li>
+<li>Open <strong>balenaEtcher</strong> (Windows or macOS) or <strong>Rufus</strong> (Windows), choose the <code>.iso</code> file, select your USB drive, and click <strong>Flash!</strong> (if Rufus asks about mode, pick <strong>DD Image mode</strong>).</li>
+<li>If you flashed on a Mac, move the finished USB drive to your PC. Restart that PC, open its boot menu (commonly <kbd>F12</kbd>, <kbd>F2</kbd>, <kbd>Esc</kbd> or <kbd>Del</kbd>) and select the USB drive.</li>
 </ol>
 </div>
 </figure>
@@ -106,9 +154,17 @@
 <li>On LumenStep, open <strong>Files</strong>, select the ISO and choose <strong>File → Write Image to Drive…</strong>.</li>
 <li>Advanced: run <code>lsblk</code> first to confirm your USB drive’s device path (writing to the wrong drive erases it). Then replace <code>/dev/sdX</code> below and run:</li>
 </ol>
-<div class="command" style="margin-top:12px">
+<p class="cmd-label" style="margin-top:14px">Intel &amp; AMD (amd64)</p>
+<div class="command" style="margin-top:8px">
 <code id="dd-command">sudo dd if=lumenstep-26.04.1-2-amd64.iso of=/dev/sdX bs=4M status=progress oflag=sync</code>
-<button hidden type="button" data-copy-target="dd-command" aria-label="Copy dd command"><span>Copy</span></button>
+<button hidden type="button" data-copy-target="dd-command" aria-label="Copy Intel and AMD dd command"><span>Copy</span></button>
+</div>
+<div data-iso-ready="arm64" style="margin-top:14px" hidden>
+<p class="cmd-label">ARM64</p>
+<div class="command" style="margin-top:8px">
+<code id="dd-command-arm64">pending</code>
+<button hidden type="button" data-copy-target="dd-command-arm64" aria-label="Copy ARM64 dd command"><span>Copy</span></button>
+</div>
 </div>
 </div>
 </figure>
@@ -119,9 +175,9 @@
 <div class="tab-panel">
 <h3>Preview in UTM, Parallels or VMware Fusion</h3>
 <ol>
-<li><strong>On Intel Macs:</strong> Create a 64-bit Linux UEFI virtual machine in <strong>UTM</strong>, <strong>Parallels Desktop</strong> or <strong>VMware Fusion</strong> with <strong>4–8 GB RAM</strong>, <strong>2+ vCPUs</strong> and a <strong>64 GB</strong> disk, attach the downloaded <code>.iso</code>, and start it directly.</li>
-<li><strong>On Apple Silicon Macs:</strong> Open <strong>UTM</strong> in <em>Emulate</em> mode (<code>x86_64</code>, UEFI boot, <strong>4–8 GB RAM</strong>). Emulation works for exploring the desktop in a window, though it runs noticeably slower than native speed.</li>
-<li><strong>For full native speed and local GPU AI:</strong> Flash the ISO to a USB drive on your Mac using balenaEtcher, then boot it on a 64-bit Intel or AMD PC.</li>
+<li><strong>On Apple Silicon Macs (M1 to M5):</strong> Download the <strong>ARM64</strong> ISO above. Open <strong>UTM</strong> in <em>Virtualize</em> mode (or create a 64-bit ARM Linux UEFI VM in <strong>Parallels Desktop</strong> or <strong>VMware Fusion</strong>) with <strong>4–8 GB RAM</strong>, <strong>2+ vCPUs</strong> and a <strong>64 GB</strong> disk. It runs at near-native speed without altering your Mac.</li>
+<li><strong>On Intel Macs:</strong> Download the <strong>Intel &amp; AMD</strong> ISO and attach it to a standard 64-bit Linux UEFI virtual machine with <strong>4–8 GB RAM</strong>, <strong>2+ vCPUs</strong> and a <strong>64 GB</strong> disk.</li>
+<li><strong>For bare-metal PC speed:</strong> Flash the matching ISO to a USB drive on your Mac using balenaEtcher, then boot it on your Intel, AMD or UEFI ARM64 PC.</li>
 </ol>
 </div>
 </figure>
@@ -132,9 +188,9 @@
 <div class="tab-panel">
 <h3>Boot the ISO in a window</h3>
 <ol>
-<li>Create a new <strong>64-bit UEFI</strong> virtual machine in <strong>VirtualBox</strong>, <strong>VMware Workstation</strong>, <strong>Hyper-V (Generation 2)</strong>, <strong>GNOME Boxes</strong>, <strong>QEMU/KVM</strong> or <strong>LumenStep Virtual Machines</strong>.</li>
-<li>Give it at least <strong>4 GB RAM</strong> (8 GB recommended), <strong>2+ vCPUs</strong> and a <strong>64 GB</strong> dynamic virtual disk. Enable hardware virtualization (on Hyper-V, enable <em>Microsoft UEFI Certificate Authority</em> under Security).</li>
-<li>Attach the downloaded <code>.iso</code> and choose <strong>LumenStep</strong> in the startup menu to try the live session immediately or run the installer on the virtual disk.</li>
+<li>Download the ISO matching your computer’s processor (<strong>Intel &amp; AMD</strong> on x64 PCs, or <strong>ARM64</strong> on Windows or Linux ARM64 systems).</li>
+<li>Create a new <strong>64-bit UEFI</strong> virtual machine in <strong>VirtualBox</strong>, <strong>VMware Workstation</strong>, <strong>Hyper-V (Generation 2)</strong>, <strong>GNOME Boxes</strong>, <strong>QEMU/KVM</strong> or <strong>LumenStep Virtual Machines</strong> with at least <strong>4 GB RAM</strong> (8 GB recommended), <strong>2+ vCPUs</strong> and a <strong>64 GB</strong> dynamic disk. On Hyper-V, enable <em>Microsoft UEFI Certificate Authority</em> under Security.</li>
+<li>Attach the downloaded <code>.iso</code> and choose <strong>Start LumenStep</strong> in the startup menu to try the live session or run the installer on the virtual disk.</li>
 </ol>
 </div>
 </figure>
@@ -174,15 +230,15 @@
 <article class="card">
 <p class="card-meta">System Notes</p>
 <h3>Requirements &amp; current limits</h3>
-<p><strong>Minimum:</strong> 64-bit Intel or AMD PC with UEFI firmware, 4 GB RAM and 32 GB free storage. <strong>Recommended:</strong> 8 GB+ RAM (for VMs or local AI models) and 64 GB+ free storage.</p>
+<p><strong>Minimum:</strong> 64-bit Intel, AMD or UEFI ARM64 system (including Apple Silicon VMs), 4 GB RAM and 32 GB free storage. <strong>Recommended:</strong> 8 GB+ RAM (for VMs or local AI models) and 64 GB+ free storage.</p>
 <p><strong>Current limitation:</strong> graphical disk encryption is not built yet. Use <strong>Set Up for Someone Else</strong> on the Name page when preparing a computer to hand over.</p>
 </article>
 <article class="card">
 <p class="card-meta">Optional Add-On Bundles</p>
 <h3>Developer tools &amp; Virtual Machines</h3>
-<p>Kept off the USB image so the download stays 2.1 GB. After installing, add them anytime from <strong>Store</strong> or Terminal:</p>
+<p>Kept off the USB images so each download stays compact. After installing, add them anytime from <strong>Store</strong> or Terminal:</p>
 <p><code>sudo apt install lumenstep-virtual-machines lumenstep-developer</code></p>
-<p style="font-size:0.9rem">Adds <strong>ProjectCenter</strong>, <strong>Interface Builder</strong>, <strong>LumenKit</strong> headers, and <strong>Clone This Computer</strong>.</p>
+<p style="font-size:0.9rem">Adds <strong>ProjectCenter</strong>, <strong>Interface Builder</strong> and <strong>LumenKit</strong> headers on both architectures, plus <strong>Clone This Computer</strong> on Intel and AMD PCs.</p>
 </article>
 </div>
 </main>

@@ -28,29 +28,41 @@ ARG DEBIAN_FRONTEND=noninteractive
 # rule stays on an installed computer, so updates do not bring them back.
 # Remove /etc/dpkg/dpkg.cfg.d/lumenstep-firmware and install linux-firmware
 # again to have them.
-RUN rm -f /etc/apt/sources.list.d/* /etc/apt/apt.conf.d/docker-* /etc/dpkg/dpkg.cfg.d/docker* && \
+RUN arch=$(dpkg --print-architecture) && \
+    case "$arch" in \
+        amd64) \
+            archive_uri=http://archive.ubuntu.com/ubuntu/; \
+            security_uri=http://security.ubuntu.com/ubuntu/; \
+            fw_qcom='path-exclude=/usr/lib/firmware/qcom/*';; \
+        arm64) \
+            archive_uri=http://ports.ubuntu.com/ubuntu-ports/; \
+            security_uri=http://ports.ubuntu.com/ubuntu-ports/; \
+            fw_qcom='';; \
+        *) echo "Unsupported ISO architecture: $arch" >&2; exit 1;; \
+    esac && \
+    rm -f /etc/apt/sources.list.d/* /etc/apt/apt.conf.d/docker-* /etc/dpkg/dpkg.cfg.d/docker* && \
     if [ -f /etc/dpkg/dpkg.cfg.d/excludes ]; then \
         sed -i '/^# Drop all man pages$/d; \|^path-exclude=/usr/share/man/|d' /etc/dpkg/dpkg.cfg.d/excludes; fi && \
     ! grep -rs 'path-exclude=/usr/share/man' /etc/dpkg/dpkg.cfg.d && \
-    printf '%s\n' \
-        '# Written by the LumenStep ISO. Firmware for hardware that is not part of a PC.' \
-        'path-exclude=/usr/lib/firmware/qcom/*' \
-        'path-exclude=/usr/lib/firmware/mellanox/*' \
-        'path-exclude=/usr/lib/firmware/mrvl/prestera/*' \
-        'path-exclude=/usr/lib/firmware/netronome/*' \
-        >/etc/dpkg/dpkg.cfg.d/lumenstep-firmware && \
+    { \
+        echo '# Written by the LumenStep ISO. Firmware for hardware that is not part of a PC.'; \
+        [ -n "$fw_qcom" ] && echo "$fw_qcom"; \
+        echo 'path-exclude=/usr/lib/firmware/mellanox/*'; \
+        echo 'path-exclude=/usr/lib/firmware/mrvl/prestera/*'; \
+        echo 'path-exclude=/usr/lib/firmware/netronome/*'; \
+    } >/etc/dpkg/dpkg.cfg.d/lumenstep-firmware && \
     if dpkg-divert --list /usr/bin/man | grep -q 'local diversion'; then \
         rm -f /usr/bin/man && dpkg-divert --quiet --remove --rename /usr/bin/man; fi && \
     ! dpkg-divert --list | grep /usr/bin/man && \
     printf '%s\n' \
         'Types: deb' \
-        'URIs: http://archive.ubuntu.com/ubuntu/' \
+        "URIs: $archive_uri" \
         'Suites: resolute resolute-updates resolute-backports' \
         'Components: main universe restricted multiverse' \
         'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg' \
         '' \
         'Types: deb' \
-        'URIs: http://security.ubuntu.com/ubuntu/' \
+        "URIs: $security_uri" \
         'Suites: resolute-security' \
         'Components: main universe restricted multiverse' \
         'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg' \
@@ -76,14 +88,18 @@ RUN apt-get -y install --no-install-recommends \
 
 # Startup: Ubuntu's signed shim, GRUB and kernel, unmodified, so Secure Boot
 # needs no keys enrolled. live-boot is what finds the system on the USB drive.
-RUN apt-get -y install --no-install-recommends \
+RUN arch=$(dpkg --print-architecture) && \
+    apt-get -y install --no-install-recommends \
         linux-image-generic initramfs-tools live-boot live-boot-initramfs-tools \
-        grub-efi-amd64 grub-efi-amd64-signed shim-signed efibootmgr mokutil os-prober \
+        "grub-efi-$arch" "grub-efi-$arch-signed" shim-signed efibootmgr mokutil os-prober \
         plymouth plymouth-label
 
 # Hardware support for real laptops and desktops.
-RUN apt-get -y install --no-install-recommends \
-        linux-firmware intel-microcode amd64-microcode wireless-regdb
+RUN arch=$(dpkg --print-architecture) && \
+    extra='' && \
+    [ "$arch" = amd64 ] && extra='intel-microcode amd64-microcode'; \
+    apt-get -y install --no-install-recommends \
+        linux-firmware $extra wireless-regdb
 
 # Storage, snapshots and the install engine.
 RUN apt-get -y install --no-install-recommends \
@@ -93,13 +109,16 @@ RUN apt-get -y install --no-install-recommends \
 
 # Services the desktop packages recommend. Installed first so this layer is
 # reused while the LumenStep packages change.
-RUN apt-get -y install \
+RUN arch=$(dpkg --print-architecture) && \
+    extra='' && \
+    [ "$arch" = amd64 ] && extra='intel-media-va-driver-non-free i965-va-driver-shaders'; \
+    apt-get -y install \
         network-manager wpasupplicant polkitd pipewire-audio pipewire-pulse wireplumber rtkit \
         alsa-utils upower power-profiles-daemon bluez iw udisks2 udiskie gvfs gvfs-backends \
         systemd-oomd systemd-zram-generator \
         gvfs-fuse fonts-noto-core fonts-noto-color-emoji epiphany-browser \
         mesa-va-drivers libfdk-aac2 gstreamer1.0-fdkaac \
-        intel-media-va-driver-non-free i965-va-driver-shaders \
+        $extra \
         cups ipp-usb python3-cups cups-pk-helper avahi-daemon libnss-mdns \
         printer-driver-cups-pdf printer-driver-all greetd mate-polkit swaybg fwupd
 

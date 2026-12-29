@@ -18,14 +18,20 @@ git diff --quiet HEAD || { echo 'The checkout has changes. Use a clean one.' >&2
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 
+arch=$(dpkg --print-architecture)
+case $arch in
+    amd64|arm64) ;;
+    *) echo "Unsupported architecture: $arch" >&2; exit 2 ;;
+esac
+
 if [[ $from == main ]]; then
     run=$(gh api "repos/$GH_REPO/actions/workflows/packages.yml/runs?event=push&branch=main&head_sha=$commit&status=success&per_page=1" \
         --jq '.workflow_runs[0].id // empty')
     [[ -n $run ]] || { echo "The Ubuntu packages run for $commit on main has not succeeded (yet)." >&2; exit 1; }
-    gh run download "$run" -n ubuntu-amd64 -D "$stage/download"
-    bash .github/check-bundles "$stage/download" amd64
-    tar -xzf "$stage/download/lumenstep-$suite-$version-amd64.tar.gz" -C "$stage"
-    found=$stage/lumenstep-$suite-$version-amd64
+    gh run download "$run" -n "ubuntu-$arch" -D "$stage/download"
+    bash .github/check-bundles "$stage/download" "$arch"
+    tar -xzf "$stage/download/lumenstep-$suite-$version-$arch.tar.gz" -C "$stage"
+    found=$stage/lumenstep-$suite-$version-$arch
 else
     [[ $from == "v$version" && $(git rev-parse --verify --quiet "refs/tags/$from^{commit}") == "$commit" ]] ||
         { echo "Check out $from first. This is $version at $commit." >&2; exit 1; }
@@ -44,11 +50,11 @@ while read -r _ name; do
     name=${name#./}
     case $name in
         */* | lumenstep-archive_*) ;;
-        lumenstep-*_"$version"_amd64.deb | lumenstep-*_"$version"_all.deb) cp "$found/$name" "$packages/" ;;
+        lumenstep-*_"$version"_"$arch".deb | lumenstep-*_"$version"_all.deb) cp "$found/$name" "$packages/" ;;
     esac
 done <"$found/SHA256SUMS"
-if [[ ! -f $packages/lumenstep-installer_${version}_amd64.deb ]]; then
-    echo "$from has no lumenstep-installer, so no ISO can be made from it." >&2
+if [[ ! -f $packages/lumenstep-installer_${version}_${arch}.deb ]]; then
+    echo "$from has no lumenstep-installer for $arch, so no ISO can be made from it." >&2
     exit 1
 fi
 echo "build/packages holds $(ls "$packages"/lumenstep-*_"$version"_*.deb | wc -l) packages from $from"

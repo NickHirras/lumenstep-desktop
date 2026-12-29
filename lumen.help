@@ -176,12 +176,13 @@ local-install [OPTION...] :: Print the command that installs your local packages
 
 == ISO
 iso :: Build the packages and a live ISO into build/iso.
-    Needs an amd64 computer and network access.
+    Needs an amd64 or arm64 computer and network access.
     LUMEN_ISO_PACKAGES=keep  Use the packages already in build/packages.
     LUMEN_ISO_LEVEL=6        Compress with zstd at this level: faster, but larger.
 iso-test [SCENARIO...] :: Start the ISO in virtual machines and test it. Needs ./lumen iso first.
-    Needs qemu-system-x86, qemu-utils, ovmf and tesseract-ocr. Only virtual
-    drives are used. Captures go to build/iso/test.
+    Needs qemu-system-x86 + ovmf (amd64) or qemu-system-arm + qemu-efi-aarch64
+    (arm64), plus qemu-utils and tesseract-ocr. Only virtual drives are used.
+    Captures go to build/iso/test.
     With no SCENARIO: live install virtual restore protection small failure
                       someone-else
     Only by name:     update update-refused update-offline, or updates for all

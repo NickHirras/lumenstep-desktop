@@ -2,13 +2,14 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Builds the install engine's Calamares module against Ubuntu 26.04 LTS,
 # and leaves it in build/installer-engine for login/package.
-# amd64 only, like the ISO.
+# amd64 and arm64, like the ISO.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-if [[ $(dpkg --print-architecture) != amd64 ]]; then
-    echo "The LumenStep installer is built for amd64 only." >&2
-    exit 2
-fi
+arch=$(dpkg --print-architecture)
+case $arch in
+    amd64|arm64) ;;
+    *) echo "The LumenStep installer is built for amd64 and arm64 only (this machine is $arch)." >&2; exit 2 ;;
+esac
 image=localhost/lumen-installer-engine
 out=build/installer-engine
 # Keep the key and local reuse check together. These are the inputs copied

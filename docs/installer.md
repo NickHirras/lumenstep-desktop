@@ -7,7 +7,7 @@ This page is for people working on it. It covers the build, the design, the driv
 ## Build and test
 
 ```bash
-./lumen iso                 # build/iso/lumenstep-<version>-amd64.iso, with .sha256 and .buildinfo
+./lumen iso                 # build/iso/lumenstep-<version>-<arch>.iso, with .sha256 and .buildinfo
 ./lumen iso-due             # does the next release need a new ISO?
 ./lumen iso-test            # every scenario below, in QEMU with Secure Boot on
 ./lumen iso-test restore    # one scenario
@@ -16,7 +16,7 @@ This page is for people working on it. It covers the build, the design, the driv
 ./lumen installer-test      # the installer app alone, against stand-in helpers, no VM
 ```
 
-`./lumen iso` needs Podman and network access. `./lumen iso-test` also needs `qemu-system-x86`, `qemu-utils`, `ovmf` and `tesseract-ocr` on the host. The `beside` scenarios need `xorriso` and `curl` as well: `iso/media.py` downloads Microsoft's Windows 11 evaluation disc (7 GB) and an Ubuntu cloud image, checks each against a pinned digest, and sets both up on virtual drives the first time they are needed. That takes about half an hour for Windows, once. The system on the ISO is compressed with xz, which keeps the ISO under the 2 GiB a GitHub release takes. Set `LUMEN_ISO_LEVEL=6` for zstd at that level: a faster, larger image while working on it.
+`./lumen iso` needs Podman and network access. `./lumen iso-test` also needs `qemu-system-x86` and `ovmf` (on amd64) or `qemu-system-arm` and `qemu-efi-aarch64` (on arm64), plus `qemu-utils` and `tesseract-ocr` on the host. The `beside` scenarios need `xorriso` and `curl` as well: `iso/media.py` downloads Microsoft's Windows 11 evaluation disc (7 GB) and an Ubuntu cloud image, checks each against a pinned digest, and sets both up on virtual drives the first time they are needed. That takes about half an hour for Windows, once. The system on the ISO is compressed with xz, which keeps each ISO compact. Set `LUMEN_ISO_LEVEL=6` for zstd at that level: a faster, larger image while working on it.
 
 The build is one command and its inputs are pinned:
 
@@ -33,7 +33,7 @@ The same checkout, packages and snapshot give the same ISO, byte for byte, also 
 LUMEN_ISO_PACKAGES=keep BUILDAH_LAYERS=false ./lumen iso && cmp build/iso/*.sha256 build/first.sha256
 ```
 
-The ISO is amd64 and UEFI only. Not every release has one. The [Live ISO workflow](../.github/workflows/iso.yml) makes one from a published release when it is [started by hand](recovery.md#publish-an-iso), and https://lumenstep.org/iso/ leads to the newest. Every release has the installer package: the amd64 package build makes `lumenstep-installer`, and each release's archive carries it, so that a USB drive can [update its installer](#updating-the-installer).
+The ISO supports amd64 and arm64 UEFI systems (including Apple Silicon Mac VMs). Not every release has one. The [Live ISO workflow](../.github/workflows/iso.yml) builds both architectures from a published release when it is [started by hand](recovery.md#publish-an-iso), and https://lumenstep.org/iso/ leads to the newest. Every release has the installer package on both architectures: each package build makes `lumenstep-installer`, and each release's archive carries it, so that a USB drive can [update its installer](#updating-the-installer).
 
 ## What is on the ISO
 

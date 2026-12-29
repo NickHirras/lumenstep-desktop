@@ -46,6 +46,7 @@ Only virtual drives below build/ are attached. See iso/vm.py.
 """
 import json
 import os
+import platform
 import re
 import shutil
 import sys
@@ -56,6 +57,7 @@ import media  # noqa: E402
 import vm  # noqa: E402
 
 ROOT = vm.ROOT
+ARCH = 'arm64' if platform.machine() == 'aarch64' else 'amd64'
 OUT = os.path.join(vm.BUILD, 'iso', 'test')
 # What virt-manager and GNOME's virtual machine app make unless told otherwise.
 SMALLEST = '20G'
@@ -193,7 +195,7 @@ class Scenario:
 
 def iso():
     found = sorted(name for name in os.listdir(os.path.join(vm.BUILD, 'iso'))
-                   if name.startswith('lumenstep-') and name.endswith('-amd64.iso'))
+                   if name.startswith('lumenstep-') and name.endswith(f'-{ARCH}.iso'))
     if not found:
         raise vm.Failure('no ISO in build/iso: run ./lumen iso first')
     return os.path.join(vm.BUILD, 'iso', found[-1])
@@ -433,7 +435,7 @@ def install(run, size='64G', model=DRIVE, disc=False):
         return
     # An update to GRUB puts Ubuntu's startup programs back where they are,
     # under Ubuntu's name, whatever the menu calls the system.
-    folders = run.guest('DEBIAN_FRONTEND=noninteractive dpkg-reconfigure grub-efi-amd64 >/dev/null 2>&1; '
+    folders = run.guest(f'DEBIAN_FRONTEND=noninteractive dpkg-reconfigure grub-efi-{ARCH} >/dev/null 2>&1; '
                         'ls /boot/efi/EFI | paste -sd" "', seconds=300)
     run.note(f'startup programs after a GRUB update: {folders}')
     assert sorted(folders.lower().split()) == ['boot', 'ubuntu'], folders
@@ -560,7 +562,7 @@ def first_start(run, disk, model=DRIVE, started=False):
     checked(run, run.checks)
     facts = run.guest('''
         mokutil --sb-state
-        echo "started by: $(efibootmgr | sed -n 's/^BootCurrent: //p') $(efibootmgr | grep -c shimx64) shim entries"
+        echo "started by: $(efibootmgr | sed -n 's/^BootCurrent: //p') $(efibootmgr | grep -Ec 'shim(x64|aa64)') shim entries"
         lsblk -no NAME,SIZE,FSTYPE,LABEL,MOUNTPOINT /dev/[sv]da | sed 's/[^[:print:]]//g'
         btrfs subvolume list / | awk '{print $NF}' | paste -sd' '
         snapper --no-dbus -c root list --columns number,type,description | tail -n +3 | paste -sd';'

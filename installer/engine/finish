@@ -49,18 +49,25 @@ GRUB_TIMEOUT_STYLE=menu
 GRUB_RECORDFAIL_TIMEOUT=5
 END
 
+arch=$(inside dpkg --print-architecture)
+case $arch in
+    amd64) grub_pkg=grub-efi-amd64 shim_efi=shimx64.efi boot_csv=BOOTX64.CSV ;;
+    arm64) grub_pkg=grub-efi-arm64 shim_efi=shimaa64.efi boot_csv=BOOTAA64.CSV ;;
+    *) echo "finish: unsupported architecture: $arch" >&2; exit 1 ;;
+esac
+
 if [[ $mode == erase ]]; then
     # The whole drive is LumenStep's, so Ubuntu also keeps its signed startup
     # programs at the path every UEFI computer falls back to. The answer is
     # stored where later GRUB updates read it. A shared drive keeps the other
     # system's fallback untouched.
-    echo 'grub-efi-amd64 grub2/force_efi_extra_removable boolean true' | inside debconf-set-selections
-    inside dpkg-reconfigure grub-efi-amd64
+    echo "$grub_pkg grub2/force_efi_extra_removable boolean true" | inside debconf-set-selections
+    inside dpkg-reconfigure "$grub_pkg"
 fi
 inside update-grub
 if [[ -d $root/boot/efi/EFI/ubuntu ]]; then
-    python3 -c 'import sys; open(sys.argv[1], "wb").write("shimx64.efi,LumenStep,,This is the boot entry for LumenStep\n".encode("utf-16-le"))' \
-        "$root/boot/efi/EFI/ubuntu/BOOTX64.CSV"
+    python3 -c 'import sys; open(sys.argv[1], "wb").write((sys.argv[2] + ",LumenStep,,This is the boot entry for LumenStep\n").encode("utf-16-le"))' \
+        "$root/boot/efi/EFI/ubuntu/$boot_csv" "$shim_efi"
     if [[ -d /sys/firmware/efi/efivars ]] && command -v efibootmgr >/dev/null 2>&1; then
         esp_src=$(findmnt -no SOURCE "$root/boot/efi" 2>/dev/null || :)
         esp_disk=/dev/$(lsblk -no PKNAME "$esp_src" 2>/dev/null | head -1 | tr -d '[:space:]')
@@ -69,12 +76,12 @@ if [[ -d $root/boot/efi/EFI/ubuntu ]]; then
         if [[ -b $esp_disk && $esp_part =~ ^[0-9]+$ && -n $esp_partuuid ]]; then
             while read -r boot_num; do
                 [[ -n $boot_num ]] && efibootmgr -q -b "$boot_num" -B 2>/dev/null || true
-            done < <(efibootmgr -v 2>/dev/null | awk -v pu="$esp_partuuid" '
+            done < <(efibootmgr -v 2>/dev/null | awk -v pu="$esp_partuuid" -v shim="/efi/ubuntu/$shim_efi" '
                 { low = tolower($0); gsub(/\\/, "/", low) }
-                tolower($2) ~ /^(ubuntu|lumenstep)$/ && index(low, pu) && index(low, "/efi/ubuntu/shimx64.efi") {
+                tolower($2) ~ /^(ubuntu|lumenstep)$/ && index(low, pu) && index(low, shim) {
                     sub(/^Boot/, "", $1); sub(/\*$/, "", $1); print $1
                 }')
-            efibootmgr -q -c -d "$esp_disk" -p "$esp_part" -L LumenStep -l '\EFI\ubuntu\shimx64.efi' 2>/dev/null || true
+            efibootmgr -q -c -d "$esp_disk" -p "$esp_part" -L LumenStep -l "\\EFI\\ubuntu\\$shim_efi" 2>/dev/null || true
         fi
     fi
 fi

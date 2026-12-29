@@ -19,7 +19,7 @@ fi
 # The live session and installer are packaged when asked for: by iso/build for
 # the ISO, and by the release build so the archive carries the installer for
 # USB drives to update to. Their engine is built against the ISO's Debian
-# snapshot. amd64 only.
+# snapshot. amd64 and arm64.
 if [[ ${LUMEN_INSTALLER:-} == 1 ]]; then
     bash installer/build-engine
     opts+=(-e LUMEN_INSTALLER)

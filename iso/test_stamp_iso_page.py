@@ -34,11 +34,24 @@ _FIXTURE = """<!doctype html>
 <code id="verify-command-mac">old</code>
 <code id="verify-command-win">old</code>
 <code id="dd-command">old</code>
+<span data-iso="version-arm64">0.0.0</span>
+<span data-iso-pending="arm64">Publishing</span>
+<a data-iso-ready="arm64" data-iso-href="iso-arm64" href="https://old.invalid/old-arm64.iso" hidden>Download ARM64</a>
+<span data-iso-ready="arm64" data-iso="tag-arm64" hidden>v0.0.0-1</span>
+<code data-iso-ready="arm64" data-iso="filename-arm64" hidden>old-arm64.iso</code>
+<code data-iso-ready="arm64" data-iso="sha256-arm64" hidden>0000</code>
+<a data-iso-ready="arm64" data-iso-href="sha256-arm64" href="https://old.invalid/old-arm64.sha256" hidden>SHA</a>
+<a data-iso-ready="arm64" data-iso-href="buildinfo-arm64" href="https://old.invalid/old-arm64.buildinfo" hidden>BI</a>
+<a data-iso-href="release-arm64" href="https://github.com/NickHirras/lumenstep-desktop/releases/tag/v0.0.0-1">Notes</a>
+<code data-iso-ready="arm64" id="verify-command-arm64" hidden>old</code>
+<code data-iso-ready="arm64" id="verify-command-mac-arm64" hidden>old</code>
+<code data-iso-ready="arm64" id="verify-command-win-arm64" hidden>old</code>
+<code data-iso-ready="arm64" id="dd-command-arm64" hidden>old</code>
 """
 
 
 class StampIsoPageTests(unittest.TestCase):
-    def test_stamps_all_slots_and_is_idempotent(self):
+    def test_stamps_amd64_only_and_hides_arm64_ready_blocks(self):
         sha = "a" * 64
         once = stamp_iso_page.stamp_html(_FIXTURE, "v26.04.2-1", sha, "https://downloads.lumenstep.org/")
         self.assertIn("https://downloads.lumenstep.org/iso/v26.04.2-1/lumenstep-26.04.2-1-amd64.iso\"", once)
@@ -46,13 +59,43 @@ class StampIsoPageTests(unittest.TestCase):
         self.assertIn("https://downloads.lumenstep.org/iso/v26.04.2-1/lumenstep-26.04.2-1-amd64.iso.buildinfo\"", once)
         self.assertIn("https://github.com/NickHirras/lumenstep-desktop/releases/tag/v26.04.2-1\"", once)
         self.assertIn('<span data-iso="version">26.04.2</span>', once)
+        self.assertIn('<span data-iso="version-arm64">26.04.2</span>', once)
         self.assertIn('<span data-iso="tag">v26.04.2-1</span>', once)
         self.assertIn(f"echo '{sha}  lumenstep-26.04.2-1-amd64.iso' | sha256sum -c -", once)
         self.assertIn(f"echo '{sha}  lumenstep-26.04.2-1-amd64.iso' | shasum -a 256 -c -", once)
         self.assertIn("Get-FileHash .\\lumenstep-26.04.2-1-amd64.iso -Algorithm SHA256", once)
         self.assertIn("sudo dd if=lumenstep-26.04.2-1-amd64.iso of=/dev/sdX bs=4M status=progress oflag=sync", once)
+        self.assertIn('<span data-iso-pending="arm64">Publishing</span>', once)
+        self.assertIn('<a data-iso-ready="arm64" data-iso-href="iso-arm64" href="https://old.invalid/old-arm64.iso" hidden>', once)
         twice = stamp_iso_page.stamp_html(once, "v26.04.2-1", sha, "https://downloads.lumenstep.org")
         self.assertEqual(once, twice)
+
+    def test_stamps_dual_arch_and_toggles_cleanly(self):
+        sha = "a" * 64
+        arm_sha = "e" * 64
+        pending = stamp_iso_page.stamp_html(_FIXTURE, "v26.04.1-3", sha, "https://downloads.lumenstep.org")
+        ready = stamp_iso_page.stamp_html(
+            pending, "v26.04.1-3", sha, "https://downloads.lumenstep.org", arm64_sha256=arm_sha
+        )
+        self.assertIn("https://downloads.lumenstep.org/iso/v26.04.1-3/lumenstep-26.04.1-3-arm64.iso\"", ready)
+        self.assertIn("https://downloads.lumenstep.org/iso/v26.04.1-3/lumenstep-26.04.1-3-arm64.iso.sha256\"", ready)
+        self.assertIn("https://downloads.lumenstep.org/iso/v26.04.1-3/lumenstep-26.04.1-3-arm64.iso.buildinfo\"", ready)
+        self.assertIn(f"echo '{arm_sha}  lumenstep-26.04.1-3-arm64.iso' | sha256sum -c -", ready)
+        self.assertIn(f"echo '{arm_sha}  lumenstep-26.04.1-3-arm64.iso' | shasum -a 256 -c -", ready)
+        self.assertIn("Get-FileHash .\\lumenstep-26.04.1-3-arm64.iso -Algorithm SHA256", ready)
+        self.assertIn("sudo dd if=lumenstep-26.04.1-3-arm64.iso of=/dev/sdX bs=4M status=progress oflag=sync", ready)
+        self.assertIn('<span data-iso-pending="arm64" hidden>Publishing</span>', ready)
+        self.assertIn('data-iso-href="iso-arm64" href="https://downloads.lumenstep.org/iso/v26.04.1-3/lumenstep-26.04.1-3-arm64.iso">Download ARM64</a>', ready)
+        self.assertEqual(
+            ready,
+            stamp_iso_page.stamp_html(
+                ready, "v26.04.1-3", sha, "https://downloads.lumenstep.org", arm64_sha256=arm_sha
+            ),
+        )
+        back_to_pending = stamp_iso_page.stamp_html(ready, "v26.04.1-3", sha, "https://downloads.lumenstep.org")
+        self.assertIn('<span data-iso-pending="arm64">Publishing</span>', back_to_pending)
+        self.assertIn('data-iso-ready="arm64" data-iso-href="iso-arm64"', back_to_pending)
+        self.assertIn('hidden>Download ARM64</a>', back_to_pending)
 
     def test_rejects_bad_inputs(self):
         sha = "b" * 64
@@ -60,6 +103,10 @@ class StampIsoPageTests(unittest.TestCase):
             stamp_iso_page.stamp_html(_FIXTURE, "26.04.2", sha, "https://downloads.lumenstep.org")
         with self.assertRaisesRegex(ValueError, "Invalid sha256"):
             stamp_iso_page.stamp_html(_FIXTURE, "v26.04.2-1", "NOTHEX", "https://downloads.lumenstep.org")
+        with self.assertRaisesRegex(ValueError, "Invalid arm64 sha256"):
+            stamp_iso_page.stamp_html(
+                _FIXTURE, "v26.04.2-1", sha, "https://downloads.lumenstep.org", arm64_sha256="BAD"
+            )
         with self.assertRaisesRegex(ValueError, "https://"):
             stamp_iso_page.stamp_html(_FIXTURE, "v26.04.2-1", sha, "http://downloads.lumenstep.org")
 

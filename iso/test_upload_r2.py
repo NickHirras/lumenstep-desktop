@@ -53,8 +53,8 @@ class FakeHTTPStream(io.BytesIO):
             self.headers[k] = v
 
 
-def write_fixture_release(root: Path, version: str, iso_bytes: bytes) -> tuple[str, Path, str]:
-    name = f"lumenstep-{version}-amd64.iso"
+def write_fixture_release(root: Path, version: str, iso_bytes: bytes, arch: str = "amd64") -> tuple[str, Path, str]:
+    name = f"lumenstep-{version}-{arch}.iso"
     digest = hashlib.sha256(iso_bytes).hexdigest()
     (root / name).write_bytes(iso_bytes)
     (root / f"{name}.buildinfo").write_text(f"name={name}\nsha256={digest}\n", encoding="utf-8")
@@ -289,6 +289,63 @@ class UploadR2Tests(unittest.TestCase):
                 opener=opener,
                 log=lambda *a, **kw: None,
             )
+
+    def test_arm64_upload_and_unsupported_arch_rejection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            release, iso_path, digest = write_fixture_release(root, "26.04.1-3", b"arm64-iso-fixture", arch="arm64")
+            self.assertEqual(iso_path.name, "lumenstep-26.04.1-3-arm64.iso")
+            calls = []
+            objects = {}
+
+            def handler(method, target, body, headers):
+                calls.append((method, target))
+                if method == "HEAD":
+                    if target in objects:
+                        return FakeResponse(200, headers={"Content-Length": str(len(objects[target]))})
+                    return FakeResponse(404)
+                if method == "PUT":
+                    objects[target] = body
+                    return FakeResponse(200, headers={"ETag": '"etag-arm64"'})
+                raise AssertionError(f"Unexpected {method} {target}")
+
+            client = upload_r2.R2Client(
+                account_id="a" * 32,
+                bucket="lumenstep-iso",
+                access_key_id="ak",
+                secret_access_key="sk",
+                connection_factory=lambda: FakeConnection(handler),
+            )
+
+            def opener(req, timeout=20):
+                if req.method == "HEAD":
+                    return FakeHTTPStream(200, headers={"Content-Length": str(iso_path.stat().st_size)})
+                return FakeHTTPStream(200, f"{digest}  {iso_path.name}\n".encode("utf-8"))
+
+            result = upload_r2.publish_release(
+                client,
+                public_url="https://downloads.lumenstep.org",
+                release=release,
+                directory=root,
+                arch="arm64",
+                opener=opener,
+                log=lambda *a, **kw: None,
+            )
+            puts = [target for method, target in calls if method == "PUT"]
+            self.assertEqual(
+                puts,
+                [
+                    f"/lumenstep-iso/iso/{release}/lumenstep-26.04.1-3-arm64.iso",
+                    f"/lumenstep-iso/iso/{release}/lumenstep-26.04.1-3-arm64.iso.buildinfo",
+                    f"/lumenstep-iso/iso/{release}/lumenstep-26.04.1-3-arm64.iso.sha256",
+                ],
+            )
+            self.assertEqual(
+                result["iso_url"],
+                f"https://downloads.lumenstep.org/iso/{release}/lumenstep-26.04.1-3-arm64.iso",
+            )
+            with self.assertRaisesRegex(upload_r2.UploadError, "Unsupported architecture"):
+                upload_r2.verify_local_release(release, root, arch="riscv64")
 
 
 if __name__ == "__main__":

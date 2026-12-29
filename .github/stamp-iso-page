@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Stamp docs/iso/index.html with the latest R2-hosted Live ISO release.
+"""Stamp docs/iso/index.html with the latest R2-hosted Live ISO release(s).
 
 Usage:
-  .github/stamp-iso-page <html_path> <tag> <sha256> <r2_public_url>
+  .github/stamp-iso-page <html_path> <tag> <sha256> <r2_public_url> [--arm64-sha256 <digest>]
 """
 
 from __future__ import annotations
 
+import argparse
 import html
 from pathlib import Path
 import re
@@ -18,17 +19,24 @@ _TAG_RE = re.compile(r"^v([0-9]+\.[0-9]+\.[0-9]+)-[0-9]+$")
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
-def validate_inputs(tag: str, sha256: str, public_url: str) -> tuple[str, str, str]:
+def validate_inputs(
+    tag: str,
+    sha256: str,
+    public_url: str,
+    arm64_sha256: str | None = None,
+) -> tuple[str, str, str, str | None]:
     tag_match = _TAG_RE.match(tag)
     if not tag_match:
         raise ValueError(f"Invalid release tag: {tag!r}")
     if not _SHA256_RE.match(sha256):
         raise ValueError(f"Invalid sha256 digest: {sha256!r}")
+    if arm64_sha256 is not None and not _SHA256_RE.match(arm64_sha256):
+        raise ValueError(f"Invalid arm64 sha256 digest: {arm64_sha256!r}")
     base = public_url.strip().rstrip("/")
     parsed = urllib.parse.urlsplit(base)
     if parsed.scheme != "https" or not parsed.hostname or parsed.username is not None or parsed.query or parsed.fragment:
         raise ValueError(f"R2 public URL must be a clean https:// URL: {public_url!r}")
-    return tag_match.group(1), sha256, base
+    return tag_match.group(1), sha256, base, arm64_sha256
 
 
 def _replace_attr(text: str, marker: str, attr: str, new_value: str) -> tuple[str, int]:
@@ -41,15 +49,38 @@ def _replace_element_text(text: str, marker: str, new_value: str) -> tuple[str, 
     return pattern.subn(lambda m: m.group(1) + html.escape(new_value, quote=False) + m.group(3), text)
 
 
-def stamp_html(content: str, tag: str, sha256: str, public_url: str) -> str:
-    display_version, digest, base = validate_inputs(tag, sha256, public_url)
+def _set_hidden(text: str, marker: str, hide: bool) -> tuple[str, int]:
+    pattern = re.compile(rf"<[a-zA-Z0-9-]+\b[^>]*\b{re.escape(marker)}[^>]*>")
+
+    def repl(match: re.Match[str]) -> str:
+        tag = match.group(0)
+        without = re.sub(r"\s+hidden(?=\s|/?>)", "", tag)
+        if not hide:
+            return without
+        if without.endswith("/>"):
+            return without[:-2].rstrip() + " hidden/>"
+        return without[:-1].rstrip() + " hidden>"
+
+    return pattern.subn(repl, text)
+
+
+def stamp_html(
+    content: str,
+    tag: str,
+    sha256: str,
+    public_url: str,
+    *,
+    arm64_sha256: str | None = None,
+) -> str:
+    display_version, digest, base, arm_digest = validate_inputs(tag, sha256, public_url, arm64_sha256)
     version = tag[1:]
-    filename = f"lumenstep-{version}-amd64.iso"
     release_prefix = f"{base}/iso/{tag}"
+    release_url = f"https://github.com/NickHirras/lumenstep-desktop/releases/tag/{tag}"
+
+    filename = f"lumenstep-{version}-amd64.iso"
     iso_url = f"{release_prefix}/{filename}"
     sha_url = f"{release_prefix}/{filename}.sha256"
     buildinfo_url = f"{release_prefix}/{filename}.buildinfo"
-    release_url = f"https://github.com/NickHirras/lumenstep-desktop/releases/tag/{tag}"
     verify_cmd = f"echo '{digest}  {filename}' | sha256sum -c -"
     verify_mac = f"echo '{digest}  {filename}' | shasum -a 256 -c -"
     verify_win = f"Get-FileHash .\\{filename} -Algorithm SHA256"
@@ -61,15 +92,13 @@ def stamp_html(content: str, tag: str, sha256: str, public_url: str) -> str:
         ("href", 'data-iso-href="sha256"', sha_url),
         ("href", 'data-iso-href="buildinfo"', buildinfo_url),
         ("href", 'data-iso-href="release"', release_url),
+        ("href", 'data-iso-href="release-arm64"', release_url),
     ]
-    for attr, marker, value in checks:
-        updated, count = _replace_attr(updated, marker, attr, value)
-        if count < 1:
-            raise ValueError(f"Missing required {marker} link in ISO page")
-
     text_checks = [
         ('data-iso="version"', display_version),
+        ('data-iso="version-arm64"', display_version),
         ('data-iso="tag"', tag),
+        ('data-iso="tag-arm64"', tag),
         ('data-iso="filename"', filename),
         ('data-iso="sha256"', digest),
         ('id="verify-command"', verify_cmd),
@@ -77,26 +106,63 @@ def stamp_html(content: str, tag: str, sha256: str, public_url: str) -> str:
         ('id="verify-command-win"', verify_win),
         ('id="dd-command"', dd_cmd),
     ]
+
+    if arm_digest is not None:
+        arm_filename = f"lumenstep-{version}-arm64.iso"
+        checks.extend([
+            ("href", 'data-iso-href="iso-arm64"', f"{release_prefix}/{arm_filename}"),
+            ("href", 'data-iso-href="sha256-arm64"', f"{release_prefix}/{arm_filename}.sha256"),
+            ("href", 'data-iso-href="buildinfo-arm64"', f"{release_prefix}/{arm_filename}.buildinfo"),
+        ])
+        text_checks.extend([
+            ('data-iso="filename-arm64"', arm_filename),
+            ('data-iso="sha256-arm64"', arm_digest),
+            ('id="verify-command-arm64"', f"echo '{arm_digest}  {arm_filename}' | sha256sum -c -"),
+            ('id="verify-command-mac-arm64"', f"echo '{arm_digest}  {arm_filename}' | shasum -a 256 -c -"),
+            ('id="verify-command-win-arm64"', f"Get-FileHash .\\{arm_filename} -Algorithm SHA256"),
+            ('id="dd-command-arm64"', f"sudo dd if={arm_filename} of=/dev/sdX bs=4M status=progress oflag=sync"),
+        ])
+
+    for attr, marker, value in checks:
+        updated, count = _replace_attr(updated, marker, attr, value)
+        if count < 1:
+            raise ValueError(f"Missing required {marker} link in ISO page")
+
     for marker, value in text_checks:
         updated, count = _replace_element_text(updated, marker, value)
         if count < 1:
             raise ValueError(f"Missing required {marker} slot in ISO page")
 
+    updated, ready_count = _set_hidden(updated, 'data-iso-ready="arm64"', hide=(arm_digest is None))
+    if ready_count < 1:
+        raise ValueError('Missing required data-iso-ready="arm64" block in ISO page')
+    updated, pending_count = _set_hidden(updated, 'data-iso-pending="arm64"', hide=(arm_digest is not None))
+    if pending_count < 1:
+        raise ValueError('Missing required data-iso-pending="arm64" block in ISO page')
+
     return updated
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = sys.argv[1:] if argv is None else argv
-    if len(args) != 4:
-        print("Usage: stamp-iso-page <html_path> <tag> <sha256> <r2_public_url>", file=sys.stderr)
-        return 2
-    path = Path(args[0])
+    parser = argparse.ArgumentParser(description="Stamp docs/iso/index.html with R2-hosted Live ISO releases.")
+    parser.add_argument("html_path", type=Path)
+    parser.add_argument("tag")
+    parser.add_argument("sha256")
+    parser.add_argument("r2_public_url")
+    parser.add_argument("--arm64-sha256", default=None)
+    args = parser.parse_args(argv)
     try:
-        stamped = stamp_html(path.read_text(encoding="utf-8"), args[1], args[2], args[3])
+        stamped = stamp_html(
+            args.html_path.read_text(encoding="utf-8"),
+            args.tag,
+            args.sha256,
+            args.r2_public_url,
+            arm64_sha256=args.arm64_sha256,
+        )
     except ValueError as exc:
         print(f"stamp-iso-page: error: {exc}", file=sys.stderr)
         return 1
-    path.write_text(stamped, encoding="utf-8")
+    args.html_path.write_text(stamped, encoding="utf-8")
     return 0
 
 

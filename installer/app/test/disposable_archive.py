@@ -179,7 +179,8 @@ def repack(version, mark):
     if mark:
         with open(root + MARK, 'w') as file:
             file.write(version + '\n')
-    deb = f'{HOME}/{PACKAGE}_{version}_amd64.deb'
+    arch = next((line.split(':', 1)[1].strip() for line in control if line.startswith('Architecture:')), 'all')
+    deb = f'{HOME}/{PACKAGE}_{version}_{arch}.deb'
     run('dpkg-deb', '--root-owner-group', '--build', root, deb)
     return deb
 

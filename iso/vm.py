@@ -17,6 +17,7 @@ import base64
 import hashlib
 import json
 import os
+import platform
 import shutil
 import socket
 import stat
@@ -25,7 +26,8 @@ import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 BUILD = os.path.join(ROOT, "build")
-FIRMWARE = "/usr/share/OVMF"
+ARCH = "arm64" if platform.machine() == "aarch64" else "amd64"
+FIRMWARE = "/usr/share/AAVMF" if ARCH == "arm64" else "/usr/share/OVMF"
 
 AGENT_UNIT = """\
 [Unit]
@@ -173,8 +175,24 @@ class Machine:
         if self.process:
             raise Failure("machine is already running")
         suffix = ".ms.fd" if self.secure_boot else ".fd"
+        arm = ARCH == "arm64"
+        code_file = f"{FIRMWARE}/AAVMF_CODE{suffix}" if arm else f"{FIRMWARE}/OVMF_CODE_4M{suffix}"
+        vars_template = f"{FIRMWARE}/AAVMF_VARS{suffix}" if arm else f"{FIRMWARE}/OVMF_VARS_4M{suffix}"
         if not os.path.exists(self.vars):
-            shutil.copyfile(f"{FIRMWARE}/OVMF_VARS_4M{suffix}", self.vars)
+            if arm:
+                with open(vars_template, "rb") as src, open(self.vars, "wb") as dst:
+                    offset = 0
+                    while True:
+                        chunk = src.read(65536)
+                        if not chunk:
+                            break
+                        if any(chunk):
+                            dst.seek(offset)
+                            dst.write(chunk)
+                        offset += len(chunk)
+                    dst.truncate(offset)
+            else:
+                shutil.copyfile(vars_template, self.vars)
         for name in ("in", "out"):
             shutil.rmtree(os.path.join(self.share, name), ignore_errors=True)
             os.makedirs(os.path.join(self.share, name))
@@ -184,42 +202,69 @@ class Machine:
         if os.path.exists(control):
             os.unlink(control)
         kvm = os.access("/dev/kvm", os.R_OK | os.W_OK)
-        command = [
-            "qemu-system-x86_64", "-name", "lumenstep-test", "-nodefaults", "-no-user-config",
-            "-machine", "q35,smm=on,vmport=off", "-m", str(self.memory), "-smp", "4",
-            *(["-accel", "kvm", "-cpu", "host"] if kvm else ["-accel", "tcg", "-cpu", "max"]),
-            "-global", "driver=cfi.pflash01,property=secure,value=on",
-            "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={FIRMWARE}/OVMF_CODE_4M{suffix}",
-            "-drive", f"if=pflash,format=raw,unit=1,file={self.vars}",
-            "-device", f"virtio-vga,xres={self.size[0]},yres={self.size[1]}", "-display", self.display,
-            "-device", "qemu-xhci,id=usb", "-device", "usb-kbd,bus=usb.0",
-            "-device", "usb-tablet,bus=usb.0", "-device", "virtio-rng-pci",
-            "-audiodev", "none,id=audio", "-device", "ich9-intel-hda",
-            "-device", "hda-duplex,audiodev=audio",
-            "-virtfs", f"local,path={self.share},mount_tag=lumentest,security_model=none",
-            "-smbios", "type=11,value=" + credential("systemd.extra-unit.lumenstep-test.service", AGENT_UNIT),
-            "-smbios", "type=11,value=" + credential("systemd.unit-dropin.multi-user.target", AGENT_WANTS),
-            # A system started from a saved copy shows only the restore screen.
-            "-smbios", "type=11,value=" + credential("systemd.unit-dropin.lumenstep-restore.target", AGENT_WANTS),
-            # By its short name, from inside the directory: a socket's path
-            # holds 107 bytes, and a worktree's can be longer than that.
-            "-qmp", "unix:control,server=on,wait=off",
-            "-serial", "file:" + os.path.join(self.work, "serial.log"),
-        ]
+        if arm:
+            command = [
+                "qemu-system-aarch64", "-name", "lumenstep-test", "-nodefaults", "-no-user-config",
+                "-machine", "virt", "-m", str(self.memory), "-smp", "4",
+                *(["-accel", "kvm", "-cpu", "host"] if kvm else ["-accel", "tcg", "-cpu", "max"]),
+                "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={code_file}",
+                "-drive", f"if=pflash,format=raw,unit=1,file={self.vars}",
+                "-device", f"virtio-gpu-pci,xres={self.size[0]},yres={self.size[1]}", "-display", self.display,
+                "-device", "qemu-xhci,id=usb", "-device", "usb-kbd,bus=usb.0",
+                "-device", "usb-tablet,bus=usb.0", "-device", "virtio-rng-pci",
+                "-audiodev", "none,id=audio", "-device", "intel-hda",
+                "-device", "hda-duplex,audiodev=audio",
+                "-virtfs", f"local,path={self.share},mount_tag=lumentest,security_model=none",
+                "-smbios", "type=11,value=" + credential("systemd.extra-unit.lumenstep-test.service", AGENT_UNIT),
+                "-smbios", "type=11,value=" + credential("systemd.unit-dropin.multi-user.target", AGENT_WANTS),
+                "-smbios", "type=11,value=" + credential("systemd.unit-dropin.lumenstep-restore.target", AGENT_WANTS),
+                "-qmp", "unix:control,server=on,wait=off",
+                "-serial", "file:" + os.path.join(self.work, "serial.log"),
+            ]
+        else:
+            command = [
+                "qemu-system-x86_64", "-name", "lumenstep-test", "-nodefaults", "-no-user-config",
+                "-machine", "q35,smm=on,vmport=off", "-m", str(self.memory), "-smp", "4",
+                *(["-accel", "kvm", "-cpu", "host"] if kvm else ["-accel", "tcg", "-cpu", "max"]),
+                "-global", "driver=cfi.pflash01,property=secure,value=on",
+                "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={code_file}",
+                "-drive", f"if=pflash,format=raw,unit=1,file={self.vars}",
+                "-device", f"virtio-vga,xres={self.size[0]},yres={self.size[1]}", "-display", self.display,
+                "-device", "qemu-xhci,id=usb", "-device", "usb-kbd,bus=usb.0",
+                "-device", "usb-tablet,bus=usb.0", "-device", "virtio-rng-pci",
+                "-audiodev", "none,id=audio", "-device", "ich9-intel-hda",
+                "-device", "hda-duplex,audiodev=audio",
+                "-virtfs", f"local,path={self.share},mount_tag=lumentest,security_model=none",
+                "-smbios", "type=11,value=" + credential("systemd.extra-unit.lumenstep-test.service", AGENT_UNIT),
+                "-smbios", "type=11,value=" + credential("systemd.unit-dropin.multi-user.target", AGENT_WANTS),
+                # A system started from a saved copy shows only the restore screen.
+                "-smbios", "type=11,value=" + credential("systemd.unit-dropin.lumenstep-restore.target", AGENT_WANTS),
+                # By its short name, from inside the directory: a socket's path
+                # holds 107 bytes, and a worktree's can be longer than that.
+                "-qmp", "unix:control,server=on,wait=off",
+                "-serial", "file:" + os.path.join(self.work, "serial.log"),
+            ]
         if self.direct_boot:
             kernel, initrd, options = self.direct_boot
             command += ["-kernel", image(kernel), "-initrd", image(initrd), "-append", options]
         if self.iso:
             command += ["-drive", f"if=none,id=stick,format=raw,readonly=on,file={self.iso}",
                         "-device", "usb-storage,bus=usb.0,drive=stick,removable=on,bootindex=1"]
+        if arm and (any(model for _, model in self.disks) or self.discs):
+            command += ["-device", "virtio-scsi-pci,id=scsi0"]
         for index, (path, model) in enumerate(self.disks):
-            kind = (f"ide-hd,bus=ide.{index},model={model},rotation_rate=1,serial=LUMENTEST{index:04d}"
-                    if model else "virtio-blk-pci")
+            if arm:
+                kind = (f"scsi-hd,bus=scsi0.0,model={model},rotation_rate=1,serial=LUMENTEST{index:04d}"
+                        if model else "virtio-blk-pci")
+            else:
+                kind = (f"ide-hd,bus=ide.{index},model={model},rotation_rate=1,serial=LUMENTEST{index:04d}"
+                        if model else "virtio-blk-pci")
             command += ["-drive", f"if=none,id=disk{index},format=qcow2,discard=unmap,file={path}",
                         "-device", f"{kind},drive=disk{index},bootindex={index + 2}"]
         for index, path in enumerate(self.discs, len(self.disks)):
+            disc_dev = "scsi-cd,bus=scsi0.0" if arm else f"ide-cd,bus=ide.{index}"
             command += ["-drive", f"if=none,id=disc{index},format=raw,readonly=on,media=cdrom,file={path}",
-                        "-device", f"ide-cd,bus=ide.{index},drive=disc{index},bootindex={index + 2}"]
+                        "-device", f"{disc_dev},drive=disc{index},bootindex={index + 2}"]
         if self.network == "none":
             command += ["-nic", "none"]
         else:

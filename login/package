@@ -547,8 +547,8 @@ if [[ ${LUMEN_INSTALLER:-} == 1 ]]; then
     # an installer on a USB drive can replace itself with a newer one
     # (installer/app/update). No other package depends on it.
     engine=build/installer-engine
-    if [[ $native_arch != amd64 || ! -f $engine/modules/partition/libcalamares_viewmodule_lumenpilot.so ]]; then
-        echo "The installer needs its engine in $engine (amd64 only). Run ./lumen iso." >&2
+    if [[ ! -f $engine/modules/partition/libcalamares_viewmodule_lumenpilot.so ]]; then
+        echo "The installer needs its engine in $engine. Run ./lumen iso." >&2
         exit 1
     fi
     begin installer

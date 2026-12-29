@@ -160,13 +160,18 @@ def _sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def verify_local_release(release: str, directory: Path) -> tuple[Path, Path, Path, str]:
-    """Validate release tag format, presence of all three artifacts, and local SHA-256."""
+_SUPPORTED_ARCHES = ("amd64", "arm64")
+
+
+def verify_local_release(release: str, directory: Path, arch: str = "amd64") -> tuple[Path, Path, Path, str]:
+    """Validate release tag format, architecture, presence of all three artifacts, and local SHA-256."""
     match = _RELEASE_RE.match(release)
     if not match:
         raise UploadError(f"Invalid release tag: {release!r} (expected vX.Y.Z-R)")
+    if arch not in _SUPPORTED_ARCHES:
+        raise UploadError(f"Unsupported architecture: {arch!r} (expected one of {', '.join(_SUPPORTED_ARCHES)})")
     version = match.group(1)
-    name = f"lumenstep-{version}-amd64.iso"
+    name = f"lumenstep-{version}-{arch}.iso"
     iso_path = directory / name
     buildinfo_path = directory / f"{name}.buildinfo"
     sha256_path = directory / f"{name}.sha256"
@@ -447,6 +452,7 @@ def publish_release(
     public_url: str,
     release: str,
     directory: Path,
+    arch: str = "amd64",
     skip_if_identical: bool = False,
     verify_timeout: int = _VERIFY_TIMEOUT_SECONDS,
     opener=None,
@@ -454,7 +460,7 @@ def publish_release(
 ) -> dict[str, str]:
     """Upload the ISO, .buildinfo, and .sha256 (last) to R2 and verify via public URL."""
     public_base = validate_public_url(public_url)
-    iso_path, buildinfo_path, sha256_path, digest = verify_local_release(release, directory)
+    iso_path, buildinfo_path, sha256_path, digest = verify_local_release(release, directory, arch=arch)
     prefix = f"iso/{release}"
     items = [
         (
@@ -538,6 +544,7 @@ def _read_value(env_name: str, file_path: str | None) -> str:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Upload a LumenStep Live ISO release to Cloudflare R2.")
     parser.add_argument("--release", required=True, help="Release tag, e.g. v26.04.1-2")
+    parser.add_argument("--arch", choices=_SUPPORTED_ARCHES, default="amd64", help="ISO architecture (amd64 or arm64)")
     parser.add_argument("--dir", required=True, type=Path, help="Directory holding .iso, .buildinfo, .sha256")
     parser.add_argument("--account-id-file", help="Read R2_ACCOUNT_ID from file")
     parser.add_argument("--access-key-file", help="Read R2_ACCESS_KEY_ID from file")
@@ -568,6 +575,7 @@ def main(argv: list[str] | None = None) -> int:
             public_url=public_url,
             release=args.release,
             directory=args.dir,
+            arch=args.arch,
             skip_if_identical=args.skip_if_identical,
         )
     except UploadError as exc:

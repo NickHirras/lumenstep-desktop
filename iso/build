@@ -12,10 +12,10 @@ snapshot=$(cat iso/snapshot)
 export SOURCE_DATE_EPOCH
 SOURCE_DATE_EPOCH=$(date -u -d "${BASH_REMATCH[1]}-${BASH_REMATCH[2]}-${BASH_REMATCH[3]} ${BASH_REMATCH[4]}:${BASH_REMATCH[5]}:${BASH_REMATCH[6]}" +%s)
 arch=$(dpkg --print-architecture)
-if [[ $arch != amd64 ]]; then
-    echo "The LumenStep ISO is built for amd64 only (this machine is $arch)." >&2
-    exit 2
-fi
+case $arch in
+    amd64|arm64) ;;
+    *) echo "The LumenStep ISO is built for amd64 and arm64 only (this machine is $arch)." >&2; exit 2 ;;
+esac
 out=$PWD/build/iso
 name=lumenstep-$version-$arch
 # Keep optional apps, developer tools and alternative components off the live image.
@@ -23,14 +23,15 @@ skip='lumenstep-(developer|projectcenter|interface-builder|kit-dev|virtual-machi
 
 # The ISO is made from the sources as they are now. LUMEN_ISO_PACKAGES=keep
 # reuses build/packages while working on the ISO itself.
-if ! ls "$packages"/lumenstep-installer_"$version"_*.deb >/dev/null 2>&1 || [[ ${LUMEN_ISO_PACKAGES:-} != keep ]]; then
+if ! ls "$packages"/lumenstep-installer_"$version"_"$arch".deb >/dev/null 2>&1 || [[ ${LUMEN_ISO_PACKAGES:-} != keep ]]; then
     LUMEN_INSTALLER=1 bash desktop/run session-package
 fi
 
 context=$out/context
 rm -rf "$context"
 mkdir -p "$context/packages"
-for deb in "$packages"/lumenstep-*_"$version"_*.deb; do
+for deb in "$packages"/lumenstep-*_"$version"_all.deb "$packages"/lumenstep-*_"$version"_"$arch".deb; do
+    [[ -e $deb ]] || continue
     if [[ ! ${deb##*/} =~ $skip ]]; then cp "$deb" "$context/packages/"; fi
 done
 # Installed systems get LumenStep updates from the published archive, checked
@@ -52,12 +53,13 @@ container=$(podman create "$live" /bin/true)
 trap 'podman rm -f "$container" >/dev/null' EXIT
 podman export "$container" | podman run --rm -i --network=none \
     -e SOURCE_DATE_EPOCH -e LUMEN_ISO_NAME="$name" -e LUMEN_ISO_VERSION="$version" \
-    -e LUMEN_ISO_LEVEL -e LUMEN_ISO_JOBS \
+    -e LUMEN_ISO_ARCH="$arch" -e LUMEN_ISO_LEVEL -e LUMEN_ISO_JOBS \
     -v "$PWD/iso:/source:ro" -v "$out:/export" "$tools" bash /source/assemble
 
 # Record what went in, so anyone can rebuild this ISO and compare.
 {
     echo "name=$name.iso"
+    echo "arch=$arch"
     echo "sha256=$(cut -d' ' -f1 "$out/$name.iso.sha256")"
     echo "commit=$(git rev-parse HEAD 2>/dev/null || echo unknown)$(git diff --quiet HEAD 2>/dev/null || echo +modified)"
     echo "snapshot=$snapshot"
