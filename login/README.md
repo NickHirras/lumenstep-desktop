@@ -116,8 +116,6 @@ On a computer with a camera, **Take a Photo…** sits beside **Choose Picture…
 
 **Password** has **Change…**, which asks for the current password once and the new one twice in a [sheet](../docs/hig/workflows.md#password). Settings gives them to a small program beside it, `desktop/change-password.c`, over a pipe. That program runs as your account, with no privileges of its own, and answers Ubuntu's `/usr/bin/passwd` on a private terminal, so the system's rules for a password apply and the Login keyring takes the new password too. The shell service never sees them. Once the sheet has been open, Settings cannot be read by your account's other programs and leaves no core dump if it crashes. Preview cannot change the host account. `bash desktop/password-ui-test` drives the sheet with a stand-in for `passwd`, `bash desktop/change-password-test` changes made-up accounts in a container through the real one and through stand-ins that hang or refuse, and `bash login/test-keyring` checks the keyring at the next sign-in.
 
-If logout pauses for Terminal, choose **Review** to return to the window. Check for a foreground job or an open decision in each pane. Finish the work or close the pane to keep a resumable session running in the background before trying logout again.
-
 Terminal can keep shells alive after a window closes. **Sessions → Keep Sessions After Logout** is optional and enables systemd lingering for the entire account. A new Terminal session server must start for the preference to take effect. See [Terminal session recovery](../terminal/README.md#keep-a-session-running).
 
 ## Launching applications

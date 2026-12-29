@@ -371,8 +371,7 @@ int main(void) {
     [ctrl moveRight:nil];
     LT_ASSERT([ctrl activeIndex] == 2 && [ctrl activeTab] == middle, "Moving tab keeps identity");
     [ctrl closeActiveTab:nil];
-    LT_ASSERT([ctrl isReviewing] && ![[ctrl activeTerminalView] readyForSessionExit],
-        "Plain live PTY requires a decision");
+    LT_ASSERT([ctrl isReviewing], "Plain live PTY requires a decision");
     [[LMReview activeIn:win] cancel:nil];
     LT_ASSERT([ctrl activeTab] == middle && ![ctrl isReviewing], "Cancel preserves pane");
 

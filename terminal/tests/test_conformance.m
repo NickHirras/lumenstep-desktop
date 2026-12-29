@@ -152,12 +152,10 @@ int main(void) {
 
     for (NSDictionary *info in [LTSessionStore sessionsForHost:nil error:NULL])
         if ([[info objectForKey:@"id"] isEqual:sid]) [view updateSessionInfo:info];
-    LT_ASSERT([view readyForSessionExit], "Idle local shell can checkpoint");
 
     // 1. Unmodified navigation & function keys through tmux
     printf("[Conformance] Unmodified navigation & function keys through tmux...\n");
     startRawReader(view, win, scriptPath, @"", @"", readyFile, outFile, 0.8);
-    LT_ASSERT(![view readyForSessionExit], "Live foreground process blocks logout");
     sendKey(view, win, NSUpArrowFunctionKey, 0);
     sendKey(view, win, NSDownArrowFunctionKey, 0);
     sendKey(view, win, NSRightArrowFunctionKey, 0);
@@ -315,7 +313,6 @@ int main(void) {
     LT_ASSERT([[NSUserDefaults standardUserDefaults] boolForKey:LTConfirmMultilinePasteKey],
               "One-shot Paste keeps Confirm Multiline Paste preference enabled");
     pumpRunLoopMs(200);
-    LT_ASSERT([view readyForSessionExit], "Readiness returns after foreground job");
 
     startRawReader(view, win, scriptPath, @"\\x1b[?2004h", @"\\x1b[?2004l", readyFile, outFile, 1.4);
     [pb setString:@"always1\nalways2\n" forType:NSStringPboardType];

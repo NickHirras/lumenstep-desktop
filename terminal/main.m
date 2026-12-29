@@ -681,7 +681,6 @@
 - (void)terminalWindowDidChangeTabs:(LTWindowController *)controller {
     if ([[controller window] isKeyWindow]) lastActive = controller;
     [self rebuildTabsMenu];
-    [[NSNotificationCenter defaultCenter] postNotificationName:@"LumenSessionRevisionChanged" object:self];
 }
 
 - (void)parkAllWindows {
@@ -771,19 +770,9 @@
     [workspace discard];
 }
 
-- (BOOL)lumenValidateSessionExit {
-    if (awaitingQuitConfirm) return NO;
-    for (LTWindowController *ctrl in windows) {
-        if ([ctrl isReviewing]) return NO;
-        for (LTTerminalView *pane in [ctrl allTerminalViews])
-            if (![pane readyForSessionExit]) return NO;
-    }
-    return YES;
-}
-
 - (BOOL)lumenPrepareSessionExit {
-    if (![self lumenValidateSessionExit]) return NO;
-    return !workspace || [workspace checkpoint:[self windowLayouts]];
+    if (workspace) [workspace checkpoint:[self windowLayouts]];
+    return YES;
 }
 
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {

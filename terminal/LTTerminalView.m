@@ -773,13 +773,6 @@ static BOOL persistentSessions;
     [[NSNotificationCenter defaultCenter] postNotificationName:LTTerminalTitleDidChange object:self];
 }
 
-- (BOOL)readyForSessionExit {
-    if (![session isRunning]) return YES;
-    if (!sessionID) return NO;
-    if ([sessionHost length]) return YES;
-    return panePid > 0 && [LTSession foregroundGroupForShell:panePid] == panePid;
-}
-
 - (void)checkForegroundJob {
     if (!panePid || ![session isRunning]) return;
     pid_t group = [LTSession foregroundGroupForShell:panePid];

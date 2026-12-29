@@ -26,7 +26,7 @@ For local foreground jobs lasting at least ten seconds, Terminal marks a backgro
 
 When you [reopen apps at login](../login/README.md#reopen-apps-at-login), Terminal checks for detached local sessions and reconnects to those that survived. Other panes open fresh local shells in their last available folders. Remote panes start locally at home. Terminal does not replay commands or enable lingering for you.
 
-If logout pauses for Terminal, finish any open review, then check each pane. Wait for foreground jobs to finish, interrupt them with **Ctrl+C** if safe, or close their panes to keep resumable sessions running in the background. A temporary shell without a session server must finish or be ended explicitly. Detached jobs can still end at logout under the host’s policy. Terminal checks foreground jobs again before logout and saves only the private layout.
+Logging out, restarting or shutting down never pauses for running commands in Terminal. Terminal saves only its private layout so your tabs, splits and local folders can reopen if session restore is enabled; restarting or shutting down ends running processes, and detached jobs can still end at logout under the host’s policy.
 
 ### Tabs, panes and saved workspaces
 
