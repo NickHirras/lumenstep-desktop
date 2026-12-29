@@ -25,6 +25,7 @@ import uuid
 
 import assistant_drivers
 import clock_format
+import doors
 import notes_mcp
 from opening import Opening
 import recall
@@ -1599,7 +1600,7 @@ class ActionsBroker:
         return self.process is not None and self.process.poll() is None
 
     def _assistant_available(self) -> bool:
-        return bool(self.desktop is not None and getattr(self.desktop, 'assistant', None) is not None)
+        return self.desktop is not None and doors.there(self.desktop, 'assistant')
 
     def _active_ai_provider_info(self) -> dict | None:
         """Resolve the connected Assistant provider/model and On-this-device vs Online provenance."""
@@ -1710,22 +1711,22 @@ class ActionsBroker:
                 cap.prefs['kind'] = 'inspect'
                 cap.show_dialog()
 
-        has_widgets = getattr(self.desktop, 'widgets', None) is not None
+        has_widgets = doors.there(self.desktop, 'widgets')
         capture = getattr(self.desktop, 'capture', None)
         has_notes = capture is not None and notes_mcp.installed()
         specs = [
             ('desktop:assistant', 'Assistant…', 'Super+A',
              self._assistant_available(), '',
-             lambda: self.desktop.assistant.show()),
+             lambda: doors.soon(self.desktop, 'assistant', lambda assistant: assistant.show())),
             ('desktop:widgets', 'Browse Widgets…', '',
              has_widgets, '',
-             lambda: self.desktop.widgets.show_browser()),
+             lambda: doors.soon(self.desktop, 'widgets', lambda widgets: widgets.show_browser())),
             ('desktop:widgets-create', 'Create My Widget…', 'Super+Shift+W',
              has_widgets, '',
-             lambda: self.desktop.widgets.show_studio(mode='create')),
+             lambda: doors.soon(self.desktop, 'widgets', lambda widgets: widgets.show_studio(mode='create'))),
             ('desktop:widgets-peek', 'Quick Peek Widgets', 'Super+W',
              has_widgets, '',
-             lambda: self.desktop.widgets.toggle_quick_peek()),
+             lambda: doors.soon(self.desktop, 'widgets', lambda widgets: widgets.toggle_quick_peek())),
             ('desktop:theme', 'Switch to Light Mode' if dark else 'Switch to Dark Mode', '', True, '',
              getattr(self.desktop, 'toggle_scheme', None)),
             ('desktop:arrange', 'Arrange Windows…', 'Super+Z', has_target,

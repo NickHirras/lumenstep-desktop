@@ -17,6 +17,7 @@ import cairo
 import gi
 gi.require_version('Gtk', '3.0')
 from gi.repository import Gio, Gtk, GLib, Gdk
+import doors
 import processes
 
 SYS_ROOT = Path('/sys')
@@ -668,11 +669,11 @@ def desktop_agent_reasons(desktop, *, now=None):
     """Name agent work that the shell's own controllers report as running."""
     now = time.monotonic() if now is None else now
     reasons = []
-    threads = getattr(getattr(desktop, 'assistant', None), 'threads', ())
+    threads = getattr(doors.running(desktop, 'assistant'), 'threads', ())
     if isinstance(threads, (list, tuple)) and any(
             isinstance(t, dict) and t.get('running') is True for t in list(threads)):
         reasons.append('Assistant')
-    mcp = getattr(desktop, 'mcp', None)
+    mcp = doors.running(desktop, 'mcp')
     calls = [getattr(mcp, name, 0) for name in ('active_tool_calls', '_privacy_leases')]
     seen = getattr(mcp, 'last_external_call', None)
     if (any(type(count) is int and count > 0 for count in calls)

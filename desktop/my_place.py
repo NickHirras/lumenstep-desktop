@@ -16,7 +16,6 @@ from typing import Any, Callable
 import widget_weather
 
 PREFERENCE_FILE = 'lumenstep/place.json'
-LOOKUP_HOST = widget_weather.GEOCODING_HOST
 SETTINGS_PATH = 'System Settings → Desktop & Dock'
 # What a widget may read. Nothing else about the lookup is kept.
 FIELDS = ('name', 'region', 'country', 'country_code', 'latitude', 'longitude', 'timezone')
@@ -97,7 +96,7 @@ def label(place: dict[str, Any] | None) -> str:
 
 
 def lookup(query: str, fetch: Callable[[str], str]) -> dict[str, Any]:
-    """Find the town the owner typed. `fetch` reads one address from `LOOKUP_HOST`.
+    """Find the town the owner typed. `fetch` reads one address from the host it is given.
 
     Network errors propagate. A name nothing matches raises `PlaceError`.
     """

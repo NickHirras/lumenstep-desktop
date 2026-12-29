@@ -15,11 +15,7 @@ try:
 except ImportError:  # pragma: no cover
     cairo = None
 
-try:
-    from lumen_mcp import is_protected_credential_path
-except ImportError:  # pragma: no cover
-    def is_protected_credential_path(_path: Path) -> bool:
-        return False
+from protected_paths import is_protected_credential_path
 
 
 def trash_root() -> Path:

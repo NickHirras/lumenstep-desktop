@@ -1,6 +1,6 @@
 # Shell service performance
 
-Keep the service in Python and the renderer in Objective-C. The service owns the session bus, hardware and app state, private sockets and recovery. Its [AppKit peer](../desktop/LumenShell.m) already owns the high-frequency work of layout, drawing, pointer handling and animation. The two processes exchange state changes and a heartbeat every four seconds. Either language can spawn expensive commands or run unnecessary timers. Measure the remaining work on a physical seat before porting a specific component.
+Keep the service in Python and the renderer in Objective-C. The service owns the session bus, hardware and app state, private sockets and recovery. Its [AppKit peer](../desktop/LumenShell.m) already owns the high-frequency work of layout, drawing, pointer handling and animation. The two processes exchange state changes and a heartbeat, every four seconds while something happens and every twenty at rest. Either language can spawn expensive commands or run unnecessary timers. [At rest](#at-rest) has the current figures, the budget a test holds the service to and what another language would change.
 
 ## Reproduce the measurements
 
@@ -40,7 +40,7 @@ These are workload measurements. No input latency, electrical power, package sle
 ## What changed
 
 - Debian compiles the shell modules once during package configuration and cleans them before upgrade or removal. The login still uses `-B -E -s` and reads the system cache. Preview also sees the read-only cache.
-- Settings and the privacy monitor share five read-only PulseAudio queries after the subscriber receives its first event. Device changes and explicit actions invalidate replies. They expire after 15 seconds even without an event. Live recording lists and failures are never cached. Losing the subscriber restores direct queries. Camera and screen checks followed later, see [Waiting for events](#waiting-for-events).
+- Settings and the privacy monitor share five read-only PulseAudio queries after the subscriber receives its first event. Device changes and explicit actions invalidate replies. They expire after a minute even without an event. Live recording lists and failures are never cached. Losing the subscriber restores direct queries. Camera and screen checks followed later, see [Waiting for events](#waiting-for-events).
 - Shortcut files use their existing file monitors. The short polling timers remain available if watch setup fails. Notification visibility checks run at their fast cadence while history or a cue is open. An idle player list waits for D-Bus name changes. The shell itself skips the application menu exporter. The accessibility bridge remains active.
 - At the time of the benchmark, AppKit sessions shared one set of indicators and stopped constructing an unused GTK desktop on each output. Scrolling the sound indicator uses the selected device directly.
 
@@ -75,9 +75,67 @@ A second pass counted how often an idle session wakes up, from the voluntary con
 
 To measure again, start a session as above, wait 20 seconds, then compare the `voluntary_ctxt_switches` of `/proc/PID/task/*/status` over 20 seconds.
 
+## At rest
+
+A third pass asked what the service costs on a day when little is asked of it. `bash desktop/profile-shell session` measures that: a session with stand-ins for NetworkManager, UPower, the power modes and logind, 300 other programs, a program that starts twice a second, a microphone in use, and then ten things a person does, from the launcher to System Settings and Assistant. It names what each timer, thread, command and memory mapping belongs to.
+
+Medians of three runs each, taking turns on a Ryzen 9 PRO 6950H, in December 2026. **Waiting** has every change below except that services start and modules are read when something asks. **On demand** has those too. Private memory is what the shell's own process adds.
+
+| The shell's process | Before | Waiting | On demand |
+| --- | ---: | ---: | ---: |
+| Private memory, quiet | 73.0 MB | 57.2 MB | 38.4 MB |
+| Private memory, after each thing was used once | 90.3 MB | 62.4 MB | 57.5 MB |
+| Wakeups per second, quiet | 55.1 | 3.1 | 3.9 |
+| Wakeups per second, programs starting | 77.3 | 9.2 | 6.4 |
+| Wakeups per second, microphone in use | 85.8 | 4.8 | 5.0 |
+| Share of one CPU, quiet | 0.99% | 0.18% | 0.20% |
+| Programs started per second, quiet | 1.67 | 0 | 0 |
+| All processes of the session, each page once | 244 MB | 225 MB | 206 MB |
+| The same, after use | 292 MB | 263 MB | 258 MB |
+
+Over a whole minute, which includes three full readings of the status, the last column wakes 4.6 times a second and takes 0.17% of a CPU. The longest the desktop stood still at a first use:
+
+| First use | Before | On demand |
+| --- | ---: | ---: |
+| Launcher | 64 ms | 6 ms |
+| Quick Settings, clock and network panels | 61 ms | 5 ms |
+| System Settings | 42 ms | 22 ms |
+| Notification list | 68 ms | 68 ms |
+| Changing the appearance | 36 ms | 28 ms |
+
+Eight rounds of the ten things grew the shell from 90 to 107 MB before, and from 58 to 62 MB now. Most of what remains is memory that GTK keeps each time the notification list opens, 0.2 MB, and the launcher, 0.1 MB. No Python objects stay behind.
+
+**What cost the most.** The status for the panel ran `nmcli` and three other programs every four seconds. Each new process made the privacy indicators read the whole of `/proc` again. Together that was most of the wakeups and of the processor time.
+
+- [held.py](../desktop/held.py) keeps the answers of NetworkManager, UPower, the power modes and logind until one of them says that something changed, for a minute at most. The whole status is read every four seconds while it shows or settles, and every twenty otherwise.
+- [rest.py](../desktop/rest.py) runs every check that has no event behind it from one timer. It looks each second for five seconds after something happens, then every ten. A change that nothing announces is noticed within ten seconds. Looking for a program that records the screen stays at one second. Everything does while System Settings is open or the shell itself captures the screen, takes dictation or shows captions.
+- [processes.py](../desktop/processes.py) looks through `/proc` in a small C library, which reads 450 processes in 1.2 ms where Python took 3.9.
+- The words of the On-Screen Keyboard and of Dictionary are let go some minutes after their last use, and a closed notification list is freed.
+- [doors.py](../desktop/doors.py) stands in for Assistant, desktop widgets and desktop tools until something asks. It holds the service's socket and watches the files that ask for it. The first one to connect gets the real service, with the connection still waiting. An account with a widget on the desktop or with a scheduled prompt has that service from the start.
+- [lazy.py](../desktop/lazy.py) puts off reading a module until its first use. `shell.py` lists them.
+- Opening Quick Settings started the screen encoder once to find its name, which nothing showed.
+
+A service that was asked for stays until the end of the session, since Python gives little memory back.
+
+### The budget
+
+`bash desktop/shell-budget-test` runs that session once, in two minutes, and fails when it goes past a limit in [shell_budget.py](../desktop/shell_budget.py): private memory, wakeups, processor time and started programs in each state, a service that was made without anyone asking, the longest pause at a first use and the memory of all processes together. Run it after adding a timer, a poll, an import at the top of a module or a service that starts with the shell.
+
+### Another language
+
+The smallest service that could keep a session running owns the bus names, keeps the network, battery and power answers, watches the marker files and cameras, looks for screen recorders, holds notifications, feeds the renderer and pings it. Written both ways for this comparison, with nothing else in it:
+
+| Smallest service | Objective-C | Python |
+| --- | ---: | ---: |
+| Anonymous memory | 3.6 MB | 14.8 MB |
+| Wakeups per second | 1.05 | 1.05 |
+| Share of one CPU | 0.006% | 0.012% |
+
+The language decides neither the wakeups nor, at this rate, the processor time. It decides about 11 MB, and what the features on top weigh. So a port saves memory only, and only when all of the resident service has moved, because a Python that is still running for one feature costs its 15 MB. Prefer moving a feature behind a door, and prefer the renderer, the largest process of a session, when looking for memory next.
+
 ## Drawing
 
-A third pass looked at what a native app sends the compositor for a frame, after the backend learned to send only what changed, once for each frame shown, at the display's scale, and to hand a film's pictures over as they are. [Drawing](../wayland/README.md#drawing) describes the mechanisms. The numbers come from `WAYLAND_DEBUG=client` traces of single runs in a headless container, where the compositor renders in software and the host was busy with other builds. Read them as orders of magnitude, and the frame rates as what that machine managed.
+Another pass looked at what a native app sends the compositor for a frame, after the backend learned to send only what changed, once for each frame shown, at the display's scale, and to hand a film's pictures over as they are. [Drawing](../wayland/README.md#drawing) describes the mechanisms. The numbers come from `WAYLAND_DEBUG=client` traces of single runs in a headless container, where the compositor renders in software and the host was busy with other builds. Read them as orders of magnitude, and the frame rates as what that machine managed.
 
 | Editor, one pixel to a unit | Before | After |
 | --- | ---: | ---: |
@@ -113,4 +171,4 @@ None of this was measured on a graphics card, on a display that refreshes faster
 
 The service now [restarts LumenShell](../DESKTOP.md#appkit-shell-migration) with rate limiting. It no longer constructs a second set of shell surfaces or hidden indicator widgets. Tray menus use DBusMenu GLib. GTK remains in the process for notification history, activity cards and other shared integrations. Moving history to AppKit would require separate checks for accessibility, input, lock redaction and mixed scales.
 
-On an isolated physical seat, measure `pw-dump --monitor` with a real graph, and NetworkManager status commands. Compare wall power or battery discharge at fixed brightness, refresh rate and power mode. Prioritize event-driven device updates if these probes dominate. Revisit a native worker only for a measured CPU or memory cost that persists after removing unnecessary work.
+On an isolated physical seat, measure `pw-dump --monitor` with a real graph, and NetworkManager status commands. Compare wall power or battery discharge at fixed brightness, refresh rate and power mode, which none of these containers can show.

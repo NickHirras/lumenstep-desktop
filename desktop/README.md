@@ -27,6 +27,7 @@ PYTHONPATH=desktop /usr/bin/python3 -B -m unittest discover -s desktop -p 'test_
 bash desktop/note-capture-test   # After ./lumen build and a desktop image. Tests shortcuts and private handoff with a stand-in for Notes
 LUMEN_CAPTURE_NATIVE=1 bash desktop/note-capture-test   # After ./lumen notes-test. Repeat through the native Inbox
 bash desktop/profile-shell       # Isolated idle and launcher CPU, memory and pactl counts
+bash desktop/shell-budget-test   # Fails when the shell at rest costs more memory, wakeups or time than its budget
 bash desktop/about-ui-test       # Branded System Settings → About page across OEMs, themes, and 320px compact layout
 bash desktop/computer-name-ui-test  # System Settings → About → Computer name: the row, the sheet and a whole headless session
 bash desktop/computer-name-test  # Renaming a disposable container through Ubuntu's real hostnamed, polkit and PAM

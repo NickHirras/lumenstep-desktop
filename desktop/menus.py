@@ -2,7 +2,6 @@
 """Import the focused Wayland or XWayland window's DBusMenu or GTK GMenuModel."""
 import os
 from gi.repository import Gio, GLib
-from Xlib import X, display, error
 
 from registrar import Registrar
 import rest
@@ -53,6 +52,7 @@ class GlobalMenu:
             self.refresh()
 
     def connect_x(self):
+        from Xlib import X, display
         self.x = display.Display()
         self.root = self.x.screen().root
         self.atom = self.x.intern_atom('_NET_ACTIVE_WINDOW')
@@ -94,8 +94,19 @@ class GlobalMenu:
             if source:
                 return (surface, name, 'DBusMenu', *source)
             return (surface, name, 'local')
+        return self._active_x()
+
+    def _active_x(self):
+        # Many sessions never have an XWayland window in front, and this library is read for one.
+        from Xlib import X, error
         if self.x is None:
             self.connect_x()
+        try:
+            return self._read_x(X, error)
+        except error.BadWindow:
+            return None
+
+    def _read_x(self, X, error):
         prop = self.root.get_full_property(self.atom, X.AnyPropertyType)
         if not prop or not prop.value[0]:
             return None
@@ -124,10 +135,7 @@ class GlobalMenu:
         return (xid, name, 'local')
 
     def refresh(self):
-        try:
-            active = self.active()
-        except error.BadWindow:
-            active = None
+        active = self.active()
         if active == ('LUMEN_ACTIONS_BORROW',) and self.current is not None:
             return True
         if active == ('LUMEN_ACTIONS_BORROW',):

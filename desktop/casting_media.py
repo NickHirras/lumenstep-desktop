@@ -131,25 +131,6 @@ def probe_screencast(command: list[str]) -> tuple[int, int, str, str] | None:
     return (width, height, encoder, node) if width > 0 and height > 0 else None
 
 
-_ENCODER_LABEL: tuple[float, str] | None = None
-
-
-def screencast_encoder_label() -> str:
-    """What encodes the screen on this computer, for Settings."""
-    global _ENCODER_LABEL
-    now = time.monotonic()
-    if _ENCODER_LABEL is not None and now < _ENCODER_LABEL[0]:
-        return _ENCODER_LABEL[1]
-    command = screencast_command(QUALITY_PRESETS['1080p30'])
-    found = probe_screencast(command) if command else None
-    label = 'Software (H.264)'
-    if found is not None and found[2] == 'h264_vaapi':
-        label = f'Hardware VA-API ({Path(found[3]).name})'
-    # An answer holds for the session. No answer may be a compositor still starting.
-    _ENCODER_LABEL = (now + (86400.0 if found is not None else 30.0), label)
-    return label
-
-
 class _CastHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = True
     daemon_threads = True

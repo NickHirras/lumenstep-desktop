@@ -11,6 +11,8 @@ import socket
 import stat
 import time
 
+import doors
+
 try:
     from gi.repository import Gio, GLib
 except ImportError:  # pragma: no cover - headless unit tests without GI
@@ -856,12 +858,10 @@ class FocusSessionController:
                     return str(applied.get('undo') or '')
             except Exception:
                 pass
-        widgets = getattr(self.desktop, 'widgets', None)
-        if widgets is not None and callable(getattr(widgets, 'set_active_scene', None)):
-            try:
-                widgets.set_active_scene(scene_name)
-            except Exception:
-                pass
+        try:
+            doors.tell(self.desktop, 'widgets', 'set_active_scene', scene_name, remember=True)
+        except Exception:
+            pass
         return ''
 
     def _undo_scene(self, undo_receipt: str) -> bool:

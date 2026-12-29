@@ -5,9 +5,19 @@ from pathlib import Path
 import os
 import shutil
 import subprocess
+import sys
 import threading
 import resident
 resident.configure()
+import lazy
+# Read when first used. Their files are most of the shell's code, and what they do is asked for now and then.
+lazy.later(
+    'assistant_drivers', 'lumen_mcp', 'notes_mcp', 'recall', 'reference_mcp', 'widget_weather',
+    'airplay_mirroring', 'airplay_playback', 'cast_streaming', 'casting_crypto', 'casting_protocols', 'casting_media',
+    'local_models', 'local_runtime', 'local_backends', 'local_ryzen', 'local_metrics', 'system_info', 'hardware_report',
+    'account_formats', 'region_formats', 'user_profile',
+    'configparser', 'defusedxml.ElementTree', 'http.client', 'http.server', 'ipaddress', 'plistlib', 'sqlite3',
+    'urllib.request', 'wave')
 import gi
 gi.require_version('Gtk', '3.0')
 gi.require_version('GtkLayerShell', '0.1')
@@ -46,9 +56,9 @@ from dictation import DictationController
 from captions import CaptionsController
 from osk import OSKService
 from autorotate import AutoRotateController
-from lumen_mcp import MCPController, default_runtime_dir
-from assistant_broker import AssistantBroker
-from widgets import WidgetBroker
+import doors
+from doors import Behind, runtime_dir
+import desktop_services
 from console_server import ConsoleServer
 from console_summon import Summon
 import rest
@@ -286,6 +296,9 @@ class MonitorView:
 
 
 class Desktop:
+    mcp, assistant, widgets = Behind(), Behind(), Behind()
+    personal = PERSONAL
+
     def __init__(self):
         _install_css()
         self.restart = is_restart()
@@ -305,7 +318,7 @@ class Desktop:
             self.drives = Drives()
         self.global_menu = GlobalMenu({**{v[0]:k for k,v in PROGRAMS.items()}, 'LumenSettings':'System Settings', 'LumenCapture':'Screenshots & Recording', 'LumenWidgets':'Widgets'})
         self.preferences = Preferences(self, PERSONAL, PROGRAMS)
-        self.ambient = Ambient(PERSONAL, default_runtime_dir())
+        self.ambient = Ambient(PERSONAL, runtime_dir())
         self.settings = Settings(self, ROOT, THEME)
         self.capture = Capture(self, ROOT, THEME)
         self.switcher = WindowSwitcher(self, surface)
@@ -329,28 +342,10 @@ class Desktop:
         self.update_notice = None
         if self.leaving.installed and not TEST:
             self.watch_updates()
+        self.lock_path = runtime_dir() / 'locked'
         self._was_locked = False
         self._was_private = False
-        self.mcp = MCPController(
-            self,
-            personal=PERSONAL,
-            on_change=self._desktop_tools_changed,
-        )
-        self.assistant = AssistantBroker(
-            self,
-            root=ROOT,
-            out_dir=OUT,
-            theme=THEME,
-            personal=PERSONAL,
-            on_change=lambda: self.settings.publish() if self.settings.channel else None,
-        )
-        self.widgets = WidgetBroker(
-            self,
-            root=ROOT,
-            out_dir=OUT,
-            theme=THEME,
-            personal=PERSONAL,
-        )
+        self.doors = desktop_services.doors(self, ROOT, OUT, THEME, PERSONAL)
         self.dictation = DictationController(
             self,
             out_dir=OUT,
@@ -365,12 +360,12 @@ class Desktop:
         )
         self.osk = OSKService(
             self,
-            runtime=default_runtime_dir(),
+            runtime=runtime_dir(),
             personal=PERSONAL,
         )
         self.autorotate = AutoRotateController(
             self,
-            runtime=default_runtime_dir(),
+            runtime=runtime_dir(),
             personal=PERSONAL,
         )
         self.continuity = ContinuityService(
@@ -547,8 +542,7 @@ class Desktop:
             self.launcher.sync_appearance()
         if getattr(self, 'tile_pairs', None):
             self.tile_pairs.sync_appearance()
-        if getattr(self, 'widgets', None):
-            self.widgets.sync_appearance()
+        self.doors['widgets'].tell('sync_appearance')
         self.settings.bluetooth_controls.sync_appearance()
         self.settings.network_controls.sync_appearance()
         if getattr(self.settings, 'casting_controls', None):
@@ -621,9 +615,8 @@ class Desktop:
         """Settings and Assistant's window both show whether desktop tools are on."""
         if self.settings.channel:
             self.settings.publish()
-        assistant = getattr(self, 'assistant', None)
-        if assistant is not None:
-            assistant._broadcast_state()
+        if hasattr(self, 'doors'):
+            self.doors['assistant'].tell('_broadcast_state')
 
     def watch_updates(self, **files):
         """Say once when updates need a restart or a new login to finish.
@@ -643,7 +636,7 @@ class Desktop:
     def ambient_changed(self):
         """Discard visible results and pending responses from a previous grant."""
         self.notifications.ambient_preferences_changed()
-        self.assistant._broadcast_state()
+        self.doors['assistant'].tell('_broadcast_state')
         self.clipboard.actions.invalidate_ambient_actions()
         self.clipboard.actions.on_lock()
         launcher = self.layers.launcher
@@ -696,16 +689,14 @@ class Desktop:
             self.osk.shutdown()
         if getattr(self, 'autorotate', None):
             self.autorotate.shutdown()
-        if getattr(self, 'assistant', None):
-            self.assistant.shutdown()
-        import local_models
-        import local_runtime
-        local_models.shutdown()
-        local_runtime.shutdown()
-        if getattr(self, 'widgets', None):
-            self.widgets.shutdown()
-        if getattr(self, 'mcp', None):
-            self.mcp.shutdown()
+        if getattr(self, 'doors', None):
+            self.doors['assistant'].shutdown()
+        for name in ('local_models', 'local_runtime'):
+            if lazy.was_read(name):
+                sys.modules[name].shutdown()
+        if getattr(self, 'doors', None):
+            self.doors['widgets'].shutdown()
+            self.doors['mcp'].shutdown()
         if getattr(self, 'continuity', None):
             self.continuity.shutdown()
         if getattr(self, 'casting', None):
@@ -743,8 +734,8 @@ class Desktop:
     def build_system_menu(self):
         self.leaving.refresh()
         choices = [('System Settings…', lambda: self.settings.show()),
-                   ('Assistant…     Super+A', lambda: self.assistant.show()),
-                   ('Widgets…     Super+W', self.widgets.show_browser),
+                   ('Assistant…     Super+A', lambda: self.open('Assistant')),
+                   ('Widgets…     Super+W', lambda: self.doors['widgets'].soon(lambda widgets: widgets.show_browser())),
                    ('Actions…     Super+/', self.clipboard.actions.show),
                    ('Clipboard History…     Super+V', self.clipboard.show)]
         if 'Terminal' in PROGRAMS:
@@ -825,25 +816,22 @@ class Desktop:
             self.dictation.check_health()
         if getattr(self, 'captions', None):
             self.captions.check_health()
-        if getattr(self, 'assistant', None):
-            locked_now = self.assistant.lock_path.exists()
-            prev_locked = getattr(self, '_was_locked', False)
-            if locked_now and not prev_locked:
-                self.assistant.on_lock()
-                self.summon.forget()
-                if getattr(self, 'casting', None):
-                    self.casting.on_screen_locked()
-            private = locked_now or self.notifications.private()
-            if private and not self._was_private:
-                self.ambient_changed()
-            self._was_private = private
-            if locked_now != prev_locked and getattr(self, 'widgets', None):
-                self.widgets.on_lock_changed(locked_now)
-            if locked_now != prev_locked and getattr(self, 'focus_session', None):
-                self.focus_session.on_lock_changed(locked_now)
-            self._was_locked = locked_now
+        locked_now = self.lock_path.exists()
+        if locked_now and not self._was_locked:
+            self.doors['assistant'].tell('on_lock', remember=True)
+            self.summon.forget()
+            self.casting.on_screen_locked()
+        private = locked_now or self.notifications.private()
+        if private and not self._was_private:
+            self.ambient_changed()
+        self._was_private = private
+        if locked_now != self._was_locked:
+            self.doors['widgets'].tell('on_lock_changed', locked_now)
+            self.focus_session.on_lock_changed(locked_now)
+        self._was_locked = locked_now
         if self.console:
             self.console.events.check_access()
+        self.layers.tick()
         self.layers.look()
         for name,proc in list(self.apps.items()):
             if proc.poll() is not None:
@@ -856,8 +844,8 @@ class Desktop:
             workspace = getattr(self, 'workspace', None)
             if workspace is not None:
                 workspace.skip_prompt()
-        if name == 'Assistant' and getattr(self, 'assistant', None) is not None:
-            self.assistant.show()
+        if name == 'Assistant' and doors.there(self, 'assistant'):
+            doors.soon(self, 'assistant', lambda assistant: assistant.show())
             return False
         ident,argv=PROGRAMS[name]
         if TEST and name == 'Calendar':

@@ -157,7 +157,7 @@ class ShellRestartWindowReuseTests(unittest.TestCase):
 class ShellRestartIntegrationComponentTests(unittest.TestCase):
     def test_shortcut_retries_when_a_file_watch_is_unavailable(self):
         import assistant_broker
-        broker = shell.AssistantBroker.__new__(shell.AssistantBroker)
+        broker = assistant_broker.AssistantBroker.__new__(assistant_broker.AssistantBroker)
         broker._stopped = False
         broker.show = MagicMock()
         with tempfile.TemporaryDirectory() as output, \

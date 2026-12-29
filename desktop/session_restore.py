@@ -484,6 +484,8 @@ class Workspace:
     def _assistant_available(self) -> bool:
         if not self._is_personal_session():
             return False
+        if isinstance(getattr(self.desktop, 'doors', None), dict):
+            return 'assistant' in self.desktop.doors
         assistant = getattr(self.desktop, 'assistant', None)
         if assistant is None or not callable(getattr(assistant, 'show', None)):
             return False

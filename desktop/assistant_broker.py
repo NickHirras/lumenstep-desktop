@@ -47,6 +47,7 @@ import assistant_approvals
 import assistant_drivers
 import assistant_streams
 import console_library
+from doors import listening
 from assistant_drivers import (
     BUILTIN_PROVIDERS,
     INFERENCE_PROVIDERS,
@@ -956,6 +957,7 @@ class AssistantBroker(CheckpointActions):
         theme: str = '',
         personal: bool = False,
         on_change=None,
+        server: socket.socket | None = None,
     ):
         self.desktop = desktop
         self.root = Path(root) if root is not None else (Path('/usr/lib/lumenstep') if os.getenv('LUMEN_INSTALLED') else Path('/'))
@@ -997,7 +999,7 @@ class AssistantBroker(CheckpointActions):
         self._last_note = ''
         self._last_error = ''
         self._ui_proc: subprocess.Popen | None = None
-        self._server_sock: socket.socket | None = None
+        self._server_sock = server   # already listening when the shell held it for us
         self._server_watch = 0
         self._trigger_monitor = None
         self._auth_monitors: list = []
@@ -4582,13 +4584,7 @@ class AssistantBroker(CheckpointActions):
 
     def _start_socket(self) -> None:
         try:
-            self.runtime_dir.mkdir(parents=True, exist_ok=True)
-            self.socket_path.unlink(missing_ok=True)
-            srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            srv.bind(str(self.socket_path))
-            os.chmod(self.socket_path, 0o600)
-            srv.listen(8)
-            self._server_sock = srv
+            srv = self._server_sock = self._server_sock or listening(self.socket_path)
             if GLib is not None:
                 srv.setblocking(False)
                 self._server_watch = GLib.io_add_watch(

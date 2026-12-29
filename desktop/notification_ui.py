@@ -19,6 +19,7 @@ from gi.repository import Atk, Gdk, Gio, GLib, Gtk, GtkLayerShell as Layer, Pang
 
 import appearance
 import clock_format
+import doors
 from notifications import Store, POWER, PRINTERS, FOCUS, UPDATES, CAPTURE, UNKNOWN, POLICY, TOKENS
 import power
 import rest
@@ -334,9 +335,7 @@ class Notifications(Store):
         self._presentation = state
         self.changed()
         for name in ('assistant', 'widgets'):
-            broker = getattr(self.desktop, name, None)
-            if broker:
-                broker.set_presentation_hidden(state[0] and name not in visible)
+            doors.tell(self.desktop, name, 'set_presentation_hidden', state[0] and name not in visible, remember=True)
 
     def visible_digest(self):
         """The digest names senders and subjects. Demo Mode has no choice for it."""
@@ -354,7 +353,7 @@ class Notifications(Store):
             self.history.sync_ambient_digest()
 
     def assistant_available(self):
-        return getattr(self.desktop, 'assistant', None) is not None or assistant_socket(self.runtime).exists()
+        return doors.there(self.desktop, 'assistant') or assistant_socket(self.runtime).exists()
 
     def summarize_digest(self):
         """Open the digest as an unsent Assistant draft. Only the person can send it."""

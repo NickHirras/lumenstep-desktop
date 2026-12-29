@@ -73,6 +73,9 @@ try:
 except ImportError:  # pragma: no cover
     clock_calendar = None
 
+from doors import listening
+from protected_paths import _PROTECTED_REL_PREFIXES, is_protected_credential_path
+
 
 CONFIG_FILENAME = 'lumenstep-mcp.json'
 SOCKET_FILENAME = 'lumen-mcp.sock'
@@ -85,42 +88,6 @@ TIER_READ = 'read'
 TIER_DRAFT = 'draft'
 TIER_WRITE = 'write'
 TIER_FULL_ACCESS_ONLY = 'full_access_only'
-
-_PROTECTED_REL_PREFIXES: tuple[str, ...] = (
-    '.ssh',
-    '.gnupg',
-    '.aws',
-    '.kube',
-    '.docker',
-    '.netrc',
-    '.git-credentials',
-    '.npmrc',
-    '.pypirc',
-    '.pgpass',
-    '.password-store',
-    '.pki',
-    '.mozilla',
-    '.thunderbird',
-    '.config/BraveSoftware',
-    '.config/chromium',
-    '.config/evolution',
-    '.config/gcloud',
-    '.config/gh',
-    '.config/git/credentials',
-    '.config/goa-1.0',
-    '.config/google-chrome',
-    '.config/rclone',
-    '.local/share/keyrings',
-    '.local/share/gnupg',
-    '.config/lumenstep-mcp.json',
-    '.config/lumenstep-assistant.json',
-    '.t3/userdata',
-    '.claude/.credentials.json',
-    '.codex/auth.json',
-    '.grok/auth.json',
-    '.grok/credentials.json',
-    '.copilot/config.json',
-)
 
 _SAFE_SETTINGS_KEYS = frozenset({
     'mode',
@@ -162,28 +129,6 @@ def _atomic_write_private(path: Path, payload: bytes, mode: int = 0o600) -> None
         except OSError:
             pass
         raise
-
-
-def is_protected_credential_path(target: str | Path, home: Path | None = None) -> bool:
-    """Return True when `target` points inside sensitive credential storage."""
-    base_home = (home or Path.home()).resolve()
-    try:
-        resolved = Path(target).expanduser().resolve()
-    except OSError:
-        return True
-    if resolved == Path('/etc/shadow') or resolved == Path('/etc/gshadow'):
-        return True
-    try:
-        rel = resolved.relative_to(base_home).as_posix()
-    except ValueError:
-        return False
-    for prefix in _PROTECTED_REL_PREFIXES:
-        if rel == prefix or rel.startswith(prefix + '/'):
-            return True
-    name = resolved.name.lower()
-    if name in ('id_rsa', 'id_ed25519', 'id_ecdsa', 'antigravity-oauth-token'):
-        return True
-    return False
 
 
 def keep_both_destination(dest: Path) -> Path:
@@ -4373,6 +4318,7 @@ class MCPController:
         home_dir: Path | None = None,
         personal: bool = False,
         on_change=None,
+        server: socket.socket | None = None,
     ):
         self.desktop = desktop
         self.runtime_dir = Path(runtime_dir) if runtime_dir is not None else default_runtime_dir()
@@ -4398,7 +4344,7 @@ class MCPController:
         self._pool = ThreadPoolExecutor(max_workers=24)
         self._recall_lock = threading.Lock()
         self._recall = None
-        self._server_sock: socket.socket | None = None
+        self._server_sock = server   # already listening when the shell held it for us
         self._server_watch = 0
         self._accept_thread: threading.Thread | None = None
         self._stopped = False
@@ -7202,13 +7148,7 @@ class MCPController:
 
     def _start_socket(self) -> None:
         try:
-            self.runtime_dir.mkdir(parents=True, exist_ok=True)
-            self.socket_path.unlink(missing_ok=True)
-            srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            srv.bind(str(self.socket_path))
-            os.chmod(self.socket_path, 0o600)
-            srv.listen(16)
-            self._server_sock = srv
+            srv = self._server_sock = self._server_sock or listening(self.socket_path, 16)
             if self.desktop is not None and GLib is not None:
                 srv.setblocking(False)
                 self._server_watch = GLib.io_add_watch(

@@ -1,0 +1,11 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Fail when the shell costs more than its budget in desktop/shell_budget.py: private memory, wakeups, processor time
+# and programs started at rest, services made before anyone asked, and how long the desktop stands still for a first
+# use. Two minutes, in a disposable session with stand-ins for the system's services. Run it with little else going on.
+#   bash desktop/shell-budget-test
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export LUMEN_PROFILE_OUT=${LUMEN_PROFILE_OUT:-$PWD/build/shell-budget} LUMEN_PROFILE_SECONDS=${LUMEN_PROFILE_SECONDS:-15} LUMEN_PROFILE_CYCLES=1
+bash desktop/profile-shell session
+python3 -B desktop/shell_budget.py "$LUMEN_PROFILE_OUT/session.json"

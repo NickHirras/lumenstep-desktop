@@ -17,6 +17,7 @@ from gi.repository import GLib
 from appearance import VALID_MODES
 import console_scene_options as options
 import console_widgets
+import doors
 import session_restore as restore
 import tile_pairs as tiles
 from workspace_names import current_name
@@ -490,8 +491,7 @@ def _apply(desktop, windows, scene, name, preview, revision, targets, skipped, o
     changed = bool(switch or prefs or plan or routes or awake or launches)
     started = []
     if not preview:
-        if getattr(desktop, 'widgets', None) is not None:
-            desktop.widgets.set_active_scene(name)
+        doors.tell(desktop, 'widgets', 'set_active_scene', name, remember=True)
     if not preview and changed:
         before = {w['id']: (ws.workspaces[w['workspace']]['id'], _layout(w), slot) for w, slot in plan}
         previous = getattr(desktop, 'console_undo', None)

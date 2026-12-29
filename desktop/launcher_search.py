@@ -10,18 +10,14 @@ import threading
 import time
 from urllib.error import URLError
 from urllib.parse import quote
-from urllib.request import Request, urlopen
+import urllib.request
 
 try:
     from gi.repository import GLib
 except ImportError:  # pragma: no cover
     GLib = None
 
-try:
-    from lumen_mcp import is_protected_credential_path
-except ImportError:  # pragma: no cover
-    def is_protected_credential_path(_path: Path) -> bool:
-        return False
+from protected_paths import is_protected_credential_path
 
 try:
     import recent_history
@@ -257,9 +253,9 @@ def fetch_web_suggestions(query: str, *, limit: int = 4, timeout_s: float = WEB_
         return parse_web_suggest_payload(raw, limit=limit)
 
     url = WEB_SUGGEST_URL.format(query=quote(q, safe=''))
-    req = Request(url, headers={'User-Agent': 'LumenStep-Launcher/1.0', 'Accept': 'application/json'})
+    req = urllib.request.Request(url, headers={'User-Agent': 'LumenStep-Launcher/1.0', 'Accept': 'application/json'})
     try:
-        with urlopen(req, timeout=timeout_s) as resp:
+        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
             raw = resp.read(65536)
         return parse_web_suggest_payload(raw, limit=limit)
     except (URLError, OSError, ValueError):

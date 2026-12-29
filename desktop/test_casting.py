@@ -871,8 +871,7 @@ class HostileDeviceTests(unittest.TestCase):
         home = tempfile.TemporaryDirectory()
         self.addCleanup(home.cleanup)
         for change in (patch.dict(os.environ, {'XDG_CONFIG_HOME': f'{home.name}/config',
-                                               'XDG_STATE_HOME': f'{home.name}/state'}),
-                       patch.object(casting, 'screencast_encoder_label', return_value='Software (H.264)')):
+                                               'XDG_STATE_HOME': f'{home.name}/state'}),):
             change.start()
             self.addCleanup(change.stop)
         self.home = Path(home.name)
@@ -1061,11 +1060,11 @@ class HostileDeviceTests(unittest.TestCase):
         sender.wait_until_playing.return_value = False
         code = MagicMock()
         code.begin_pin_pairing.side_effect = casting.airplay_mirroring.CodeNotShown(404)
-        with patch.object(casting, 'MirroringProcess', return_value=sender), \
-                patch.object(casting, 'screencast_command', return_value=['x']), \
-                patch.object(casting, 'probe_screencast', return_value=(1280, 720, 'a', 'b')), \
+        with patch.object(casting_media, 'MirroringProcess', return_value=sender), \
+                patch.object(casting_media, 'screencast_command', return_value=['x']), \
+                patch.object(casting_media, 'probe_screencast', return_value=(1280, 720, 'a', 'b')), \
                 patch.object(svc, '_code_pairing', return_value=code), \
-                patch.object(casting, 'AirPlay2Session') as video:
+                patch.object(proto, 'AirPlay2Session') as video:
             svc.start_screen_cast(target.id, source_mode='screen')
             deadline = time.monotonic() + 3
             while not svc.error and time.monotonic() < deadline:
@@ -1082,7 +1081,7 @@ class HostileDeviceTests(unittest.TestCase):
         svc.pairings.set(mac.id, kept)
         speaker = MagicMock()
         speaker.connect.side_effect = proto.PairingRequiredError('Enter the code.')
-        with patch.object(casting, 'AirPlaySpeaker', return_value=speaker), \
+        with patch.object(proto, 'AirPlaySpeaker', return_value=speaker), \
                 patch.object(svc, '_code_pairing', return_value=code):
             svc.start_screen_cast(mac.id, source_mode='audio', include_audio=False)
             deadline = time.monotonic() + 3
@@ -1166,7 +1165,7 @@ class HostileDeviceTests(unittest.TestCase):
         params = dict(source='http://192.0.2.1/a.mp4', content_type='video/mp4', title='a', subtitle='',
                       is_live=False, start_seconds=0.0, kind='media', attempt={'state': 'connecting'})
         svc._session_info = params['attempt']
-        with patch.object(casting, 'GoogleCastSession', Leaves):
+        with patch.object(proto, 'GoogleCastSession', Leaves):
             svc._run_start(target, params)
         settle(svc)
         self.assertEqual(ended, [True])
@@ -1197,9 +1196,9 @@ class HostileDeviceTests(unittest.TestCase):
         params = dict(source_mode='screen', output_name='', region=None, include_audio=False,
                       test_pattern=True, window_title='', kind='screen', attempt={'state': 'connecting'})
         svc._session_info = params['attempt']
-        with patch.object(casting, 'GoogleCastSession', Leaves), patch.object(casting, 'CastMediaServer'), \
-                patch.object(casting, 'ScreenCastPipeline'), \
-                patch.object(casting, 'route_local_ip', return_value='127.0.0.1'):
+        with patch.object(proto, 'GoogleCastSession', Leaves), patch.object(casting_media, 'CastMediaServer'), \
+                patch.object(casting_media, 'ScreenCastPipeline'), \
+                patch.object(casting_media, 'route_local_ip', return_value='127.0.0.1'):
             svc._run_start(target, params)
             settle(svc)
         self.assertEqual(ended, [True])
@@ -1207,7 +1206,7 @@ class HostileDeviceTests(unittest.TestCase):
     def test_an_address_that_hangs_up_does_not_stay_being_checked(self):
         svc = casting.CastingService(enabled=True, runtime_dir=self.home / 'run', start_socket=False)
         self.addCleanup(svc.shutdown)
-        with patch.object(casting, 'probe_address', side_effect=EOFError('AirPlay socket closed')):
+        with patch.object(proto, 'probe_address', side_effect=EOFError('AirPlay socket closed')):
             svc.add_address('192.0.2.9')
             svc._pool.shutdown(wait=True)
         self.assertEqual(svc.note, '')
@@ -1215,7 +1214,7 @@ class HostileDeviceTests(unittest.TestCase):
 
     def test_a_device_is_pictured_as_what_a_person_would_call_it(self):
         def kind(protocol, model, category='tv'):
-            return casting.CastTarget(id='x', name='X', protocol=protocol, host='192.0.2.1', port=1,
+            return proto.CastTarget(id='x', name='X', protocol=protocol, host='192.0.2.1', port=1,
                                       model=model, category=category).to_dict()['kind']
         for model in ('MacBookPro18,1', 'Mac14,2', 'Macmini9,1', 'iMac21,1'):
             self.assertEqual(kind('airplay2', model), 'computer', model)
@@ -1319,7 +1318,6 @@ class AwayAndLateTests(unittest.TestCase):
         self.home = Path(home.name)
         for change in (patch.dict(os.environ, {'XDG_CONFIG_HOME': f'{home.name}/config',
                                                'XDG_STATE_HOME': f'{home.name}/state'}),
-                       patch.object(casting, 'screencast_encoder_label', return_value='Software (H.264)'),
                        patch.object(proto, 'AIRPLAY_POLL_SECONDS', 0.05, create=True),
                        patch.object(proto, 'CAST_SILENCE_SECONDS', 0.3)):
             change.start()
@@ -1487,7 +1485,7 @@ class AwayAndLateTests(unittest.TestCase):
         params = dict(source='http://192.0.2.1/a.mp4', content_type='video/mp4', title='a', subtitle='',
                       is_live=False, start_seconds=0.0, kind='media', attempt={'state': 'connecting', 'targetId': 'old'})
         self.svc._session_info = params['attempt']
-        with patch.object(casting, 'AirPlay2Session', receiver):
+        with patch.object(proto, 'AirPlay2Session', receiver):
             self.svc._run_start(self.old, params)
         settle(self.svc)
         return made
@@ -1538,9 +1536,9 @@ class AwayAndLateTests(unittest.TestCase):
                       test_pattern=True, window_title='', kind='screen', attempt={'state': 'connecting'})
         service._session_info = params['attempt']
         session = _Receiver()
-        with patch.object(casting, 'AirPlay2Session', return_value=session), \
-                patch.object(casting, 'CastMediaServer'), patch.object(casting, 'ScreenCastPipeline', Capture), \
-                patch.object(casting, 'route_local_ip', return_value='127.0.0.1'):
+        with patch.object(proto, 'AirPlay2Session', return_value=session), \
+                patch.object(casting_media, 'CastMediaServer'), patch.object(casting_media, 'ScreenCastPipeline', Capture), \
+                patch.object(casting_media, 'route_local_ip', return_value='127.0.0.1'):
             service._run_start(self.old, params)
         settle(service)
         self.assertEqual(running, [])
@@ -1566,9 +1564,9 @@ class AwayAndLateTests(unittest.TestCase):
         params = dict(source_mode='screen', output_name='', region=None, include_audio=False,
                       attempt={'state': 'connecting'})
         service._session_info = params['attempt']
-        with patch.object(casting, 'MirroringProcess', Mirroring), \
-                patch.object(casting, 'screencast_command', return_value=['x']), \
-                patch.object(casting, 'probe_screencast', return_value=(1280, 720, 'a', 'b')):
+        with patch.object(casting_media, 'MirroringProcess', Mirroring), \
+                patch.object(casting_media, 'screencast_command', return_value=['x']), \
+                patch.object(casting_media, 'probe_screencast', return_value=(1280, 720, 'a', 'b')):
             with self.assertRaises(casting._CastStopped):
                 service._start_airplay_mirroring(self.old, params)
         settle(service)
@@ -1638,7 +1636,6 @@ class SameCastDeviceTests(unittest.TestCase):
         self.home = Path(home.name)
         for change in (patch.dict(os.environ, {'XDG_CONFIG_HOME': f'{home.name}/config',
                                                'XDG_STATE_HOME': f'{home.name}/state'}),
-                       patch.object(casting, 'screencast_encoder_label', return_value='Software (H.264)'),
                        patch.object(proto, 'CAST_AUTH_SECONDS', 0.5)):
             change.start()
             self.addCleanup(change.stop)
@@ -1719,10 +1716,6 @@ class CastingUnitTests(unittest.TestCase):
                                             'XDG_STATE_HOME': f'{home.name}/state'})
         elsewhere.start()
         self.addCleanup(elsewhere.stop)
-        # Nor is the compositor this test may have been started under: nothing here asks it what it encodes with.
-        label = patch.object(casting, 'screencast_encoder_label', return_value='Software (H.264)')
-        label.start()
-        self.addCleanup(label.stop)
 
     def test_activities_say_pairing_until_something_is_on_the_tv(self):
         shown = {}
@@ -2119,9 +2112,9 @@ class CastingUnitTests(unittest.TestCase):
                 host='127.0.0.1', port=mock.port, model='BRAVIA 4K',
             )])
 
-            with patch.object(casting, 'screencast_command', command), \
-                 patch.object(casting, 'probe_screencast', return_value=(1728, 1080, 'h264_vaapi', '/dev/dri/renderD129')), \
-                 patch.object(casting, 'pulse_monitor_available', return_value=False):
+            with patch.object(casting_media, 'screencast_command', command), \
+                 patch.object(casting_media, 'probe_screencast', return_value=(1728, 1080, 'h264_vaapi', '/dev/dri/renderD129')), \
+                 patch.object(casting_media, 'pulse_monitor_available', return_value=False):
                 self.assertTrue(svc.start_screen_cast('sony-1', source_mode='window', region=(10, 20, 800, 600)))
                 self._wait_state(svc, 'casting')
 
@@ -2186,9 +2179,9 @@ class CastingUnitTests(unittest.TestCase):
                 svc.register_targets([proto.CastTarget(
                     id='tv-1', name='Hall TV', protocol='googlecast', host='127.0.0.1', port=mock.port,
                 )])
-                with patch.object(casting, 'screencast_command', lambda video, **where: ['true']), \
-                     patch.object(casting, 'probe_screencast', return_value=(1280, 720, 'libx264', '-')), \
-                     patch.object(casting, 'pulse_monitor_available', return_value=False), \
+                with patch.object(casting_media, 'screencast_command', lambda video, **where: ['true']), \
+                     patch.object(casting_media, 'probe_screencast', return_value=(1280, 720, 'libx264', '-')), \
+                     patch.object(casting_media, 'pulse_monitor_available', return_value=False), \
                      patch.object(casting_media, 'pulse_monitor_available', return_value=False), \
                      patch.object(casting_media, 'screencast_command', lambda video, **where: steady):
                     self.assertTrue(svc.start_screen_cast('tv-1'))
@@ -2227,8 +2220,8 @@ class CastingUnitTests(unittest.TestCase):
                 id='uxplay-1', name='Den Projector', protocol='airplay2', host='127.0.0.1', port=receiver.port,
             )])
 
-            with patch.object(casting, 'screencast_command', command), \
-                 patch.object(casting, 'probe_screencast', return_value=(1728, 1080, 'h264_vaapi', '/dev/dri/renderD129')), \
+            with patch.object(casting_media, 'screencast_command', command), \
+                 patch.object(casting_media, 'probe_screencast', return_value=(1728, 1080, 'h264_vaapi', '/dev/dri/renderD129')), \
                  patch.object(svc, '_apply_local_mute') as muted:
                 self.assertTrue(svc.start_screen_cast('uxplay-1', source_mode='screen', include_audio=True))
                 self._wait_state(svc, 'casting')
@@ -2265,8 +2258,8 @@ class CastingUnitTests(unittest.TestCase):
             svc.register_targets([proto.CastTarget(
                 id='uxplay-2', name='Den Projector', protocol='airplay2', host='127.0.0.1', port=receiver.port,
             )])
-            with patch.object(casting, 'screencast_command', command), \
-                 patch.object(casting, 'probe_screencast', return_value=(1728, 1080, 'h264_vaapi', '/dev/dri/renderD129')):
+            with patch.object(casting_media, 'screencast_command', command), \
+                 patch.object(casting_media, 'probe_screencast', return_value=(1728, 1080, 'h264_vaapi', '/dev/dri/renderD129')):
                 self.assertTrue(svc.start_screen_cast('uxplay-2', include_audio=False))
                 self._wait_state(svc, 'casting')
                 self.assertEqual(svc.snapshot()['note'], '')
@@ -2295,9 +2288,9 @@ class CastingUnitTests(unittest.TestCase):
                 self.assertEqual((request['kind'], request['deviceName']), ('pin', 'Living Room TV'))
                 svc.reply_pairing(request['id'], accepted, code)
 
-            with patch.object(casting, 'screencast_command',
+            with patch.object(casting_media, 'screencast_command',
                               lambda video, **where: airplay_receiver.capture_command(tmp_path / 'capture.log')), \
-                 patch.object(casting, 'probe_screencast', return_value=(1728, 1080, 'h264_vaapi', '/dev/dri/renderD129')):
+                 patch.object(casting_media, 'probe_screencast', return_value=(1728, 1080, 'h264_vaapi', '/dev/dri/renderD129')):
                 # The first time, the television shows its code and nothing is sent to it yet.
                 cast()
                 self._wait_code_asked(svc)
@@ -2413,9 +2406,9 @@ class CastingUnitTests(unittest.TestCase):
             svc.stop()
 
             # Cast, which has to wait for the same thing.
-            with patch.object(casting, 'screencast_command',
+            with patch.object(casting_media, 'screencast_command',
                               lambda video, **where: airplay_receiver.capture_command(tmp_path / 'capture.log')), \
-                 patch.object(casting, 'probe_screencast', return_value=(1728, 1080, 'h264_vaapi', '/dev/dri/renderD129')):
+                 patch.object(casting_media, 'probe_screencast', return_value=(1728, 1080, 'h264_vaapi', '/dev/dri/renderD129')):
                 receiver = mac()
                 told = len(asked)
                 svc.start_screen_cast('mac-1', source_mode='screen')
@@ -2499,10 +2492,10 @@ class CastingUnitTests(unittest.TestCase):
             def sound():
                 return airplay_receiver.sound_command(tmp_path / 'sound.log', **playing)
 
-            with patch.object(casting, 'screencast_command',
+            with patch.object(casting_media, 'screencast_command',
                               lambda video, **where: airplay_receiver.capture_command(tmp_path / 'capture.log')), \
-                 patch.object(casting, 'probe_screencast', return_value=(1728, 1080, 'h264_vaapi', '/dev/dri/renderD129')), \
-                 patch.object(casting, 'pulse_monitor_available', return_value=True), \
+                 patch.object(casting_media, 'probe_screencast', return_value=(1728, 1080, 'h264_vaapi', '/dev/dri/renderD129')), \
+                 patch.object(casting_media, 'pulse_monitor_available', return_value=True), \
                  patch.object(casting.airplay_mirroring, 'sound_capture_command', sound), \
                  patch.object(svc, '_apply_local_mute') as muted, \
                  patch.object(svc, '_restore_local_mute') as restored:
@@ -2556,8 +2549,8 @@ class CastingUnitTests(unittest.TestCase):
             svc.register_targets([proto.CastTarget(
                 id='atv-1', name='Living Room Apple TV', protocol='airplay2', host='127.0.0.1', port=mock.port,
             )])
-            with patch.object(casting, 'screencast_command', lambda video, **where: ['true']), \
-                 patch.object(casting, 'probe_screencast', return_value=(1280, 720, 'libx264', '-')), \
+            with patch.object(casting_media, 'screencast_command', lambda video, **where: ['true']), \
+                 patch.object(casting_media, 'probe_screencast', return_value=(1280, 720, 'libx264', '-')), \
                  patch.object(casting_media, 'pulse_monitor_available', return_value=False), \
                  patch.object(casting_media, 'screencast_command', lambda video, **where: steady):
                 self.assertTrue(svc.start_screen_cast('atv-1'))
@@ -2736,7 +2729,6 @@ def _sample_casting_state(**overrides) -> dict:
         'muteLocal': False,
         'quality': '1080p30',
         'qualityIndex': 1,
-        'encoder': 'Hardware VA-API (renderD129)',
         'devices': [
             {
                 'id': 'sony-1', 'name': 'Sony BRAVIA Google TV', 'protocol': 'googlecast',

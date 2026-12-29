@@ -20,11 +20,13 @@ import my_place
 import region_formats
 import time_zone
 import computer_name
+import doors
 import bluetooth
 import printers
 import recent_history
 from demo_mode import CHOICES as DEMO_CHOICES
 import held
+import lazy
 import status_controls
 from tray import Indicator
 import input_devices
@@ -339,6 +341,7 @@ def animate_gtk(animate):
 
 class Settings:
     error_dialog = None
+    unsaid = None   # what a window that just opened is told first, once it is known
     hibernation, hibernate_pending = {'supported': False, 'delay': 0}, False
 
     def __init__(self, desktop, root, theme):
@@ -424,6 +427,7 @@ class Settings:
         )
         self.battery = Indicator('Power', 'battery-symbolic')
         self.pool = ThreadPoolExecutor(max_workers=1)
+        self.defaults = {}   # Default Apps, listed whenever the window opens
         # A level or switch must not wait behind a slow status reading.
         self.writes = ThreadPoolExecutor(max_workers=1)
         self.media_errors = {}
@@ -1251,7 +1255,7 @@ class Settings:
             locked=(RUNTIME / 'locked').exists())
         on_ac = power.on_external_power(battery)
         saver = self.battery_saver.saver_active or self.power_profiles.get('active') == 'power-saver'
-        local_runtime.set_power(on_ac=on_ac, saver=saver)
+        lazy.when_read('local_runtime', lambda: local_runtime.set_power(on_ac=on_ac, saver=saver))
         if getattr(self.desktop, 'ambient', None):
             self.desktop.ambient.power_ok = on_ac and not saver
         if self.battery_saver.saver_active != was_saver or self.battery_saver.alert_stage != prev_stage:
@@ -1331,8 +1335,8 @@ class Settings:
             self.online.refresh()
         if page == PAGES['about']:
             self.refresh_system_info()
-        if page == PAGES['actions'] and getattr(self.desktop, 'assistant', None) is not None:
-            self.desktop.assistant.refresh_providers()
+        if page == PAGES['actions'] and doors.there(self.desktop, 'assistant'):
+            doors.soon(self.desktop, 'assistant', lambda assistant: assistant.refresh_providers())
         bt_svc = getattr(self, 'bluetooth_service', None)
         if bt_svc is not None:
             if page == PAGES['bluetooth']:
@@ -1367,7 +1371,8 @@ class Settings:
         self.gallery = {}
         self.revealed_serial = ''
         self.networks = self.saved = []
-        self.defaults = self.desktop.preferences.defaults()
+        self.pool.submit(self.desktop.preferences.defaults).add_done_callback(
+            lambda task: GLib.idle_add(self._defaults_found, task))
         self._read_terminal_font()
         self.pool.submit(monospace_faces).add_done_callback(
             lambda task: GLib.idle_add(self._monospace_found, task))
@@ -1386,10 +1391,18 @@ class Settings:
                 '-NSInterfaceStyleDefault', 'NSWindows95InterfaceStyle'], env=env, stdin=child)
         self.channel = with_child
         threading.Thread(target=self.listen, args=(with_child,), daemon=True).start()
-        self.publish(page, tab=tab)
+        # The window shows what Assistant, desktop tools and widgets are set to. They are made while it starts, and
+        # what is to be shown waits for that, so that the first thing it hears is complete.
+        self.unsaid = dict(page=page, tab=tab)
+        doors.ready(self.desktop, ('assistant', 'mcp', 'widgets'), self._say_first)
         self.user_action('read', '')
         self.refresh_system_info()
         self.refresh()
+
+    def _say_first(self):
+        first, self.unsaid = self.unsaid, None
+        if first:
+            self.publish(**first)
 
     def listen(self, channel):
         try:
@@ -1417,6 +1430,13 @@ class Settings:
                 self.monospace[config['face']] = self.terminal['face'] = config['face']
         except (KeyError, OSError, ValueError, TypeError):
             pass
+
+    def _defaults_found(self, task):
+        if task.exception() is not None:
+            print('Default apps could not be listed:', repr(task.exception()), file=sys.stderr, flush=True)
+            return
+        self.defaults = task.result()
+        self.publish()
 
     def _monospace_found(self, task):
         if task.exception() is not None:
@@ -1872,6 +1892,10 @@ class Settings:
             qs.sync_appearance()
         if not self.channel:
             return
+        if self.unsaid:
+            if page is not None:
+                self.unsaid = dict(page=page, tab=tab, focus_key=focus_key)
+            return
         prefs = self.desktop.preferences
         state = power.shown_power_state(self.live, upower=self.upower)
         about_data = dict(getattr(self, 'system_info', {}) or {})
@@ -2019,9 +2043,10 @@ class Settings:
 
     def _find_place(self, typed):
         try:
+            import widget_weather
             import widgets      # its fetcher keeps the request on the one approved host
             fetcher = widgets.WidgetHttpFetcher()
-            found = my_place.lookup(typed, lambda url: fetcher.fetch(url, [my_place.LOOKUP_HOST]))
+            found = my_place.lookup(typed, lambda url: fetcher.fetch(url, [widget_weather.GEOCODING_HOST]))
             error = ''
         except my_place.PlaceError as exc:
             found, error = None, str(exc)

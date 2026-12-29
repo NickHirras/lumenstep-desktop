@@ -10,6 +10,7 @@ import threading
 
 import cairo
 from gi.repository import Gtk, Gdk, Gio, GLib
+import doors
 from appearance import DEFAULT_FONT_FAMILY
 from arrangements import group_icon
 from catalog import Catalog, Pins
@@ -980,10 +981,9 @@ class Launcher:
                 ))
         if key != SETTINGS and app:
             choices.append(('pin', self.pin_label(key), lambda: self.change(key)))
-            widgets_svc = getattr(self.desktop, 'widgets', None)
-            if widgets_svc is not None and hasattr(widgets_svc, 'install_app_launcher'):
-                choices.append(('add-to-desktop', 'Add to Desktop',
-                                lambda k=key: widgets_svc.install_app_launcher(k)))
+            if doors.there(self.desktop, 'widgets'):
+                choices.append(('add-to-desktop', 'Add to Desktop', lambda k=key: doors.soon(
+                    self.desktop, 'widgets', lambda widgets: widgets.install_app_launcher(k))))
         if windows:
             ids = [w['id'] for w in windows]
             choices.append(('close', 'Close All' if len(ids) > 1 else 'Close',

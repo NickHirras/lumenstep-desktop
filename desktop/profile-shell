@@ -51,7 +51,7 @@ image=${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}
 [[ -n ${LUMEN_TEST_IMAGE:-} ]] || bash desktop/run build
 result=result.json limit=100
 if [[ $kind == session ]]; then
-    result=session.json limit=900
+    result=session.json limit=${LUMEN_PROFILE_LIMIT:-900}
     image=$(podman build -q --build-arg BASE="$image" -f desktop/Containerfile.shell-profile desktop)
 fi
 out=${LUMEN_PROFILE_OUT:-$PWD/build/shell-profile}

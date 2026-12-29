@@ -16,6 +16,7 @@ from types import SimpleNamespace
 
 from gi.repository import GLib
 
+import doors
 import lumen_mcp
 import notes_mcp
 import recall
@@ -38,9 +39,12 @@ class Opening:
         """Show a word in Dictionary. A running window changes entry in place."""
         if not word:
             return
-        _context, perform = lumen_mcp.asks(getattr(self.desktop, 'mcp', None))
-        self._start('Dictionary', lambda launch: reference_mcp.activate_reference_outcome(
-            reference_mcp.dictionary_outcome(word), perform=perform, launch=launch, is_locked=self.locked))
+
+        def look_up(launch):
+            _context, perform = lumen_mcp.asks(getattr(self.desktop, 'mcp', None))
+            return reference_mcp.activate_reference_outcome(
+                reference_mcp.dictionary_outcome(word), perform=perform, launch=launch, is_locked=self.locked)
+        self._start('Dictionary', look_up)
 
     def shared_note(self, index: recall.RecallIndex, hit: dict) -> None:
         self._start('Notes', lambda _launch: index.open_shared_note(hit))
@@ -84,15 +88,14 @@ class Opening:
             self.desktop.settings.error(f"“{hit['title']}” is no longer there.")
             return
         outcome = recall.outcome_for_hit(hit)
-        assistant = getattr(self.desktop, 'assistant', None)
         if outcome['action'] in recall.DEEP_LINKS:
-            mcp = getattr(self.desktop, 'mcp', None)
             self._start(hit['app'], lambda launch: recall.activate_deep_link_outcome(
-                outcome, desktop=SimpleNamespace(open=lambda app, args=None: launch(app, args), mcp=mcp),
+                outcome, desktop=SimpleNamespace(open=lambda app, args=None: launch(app, args),
+                                                 mcp=getattr(self.desktop, 'mcp', None)),
                 lock_path=self.lock_path or lumen_mcp.default_runtime_dir() / 'locked'))
-        elif assistant is not None:
+        elif doors.there(self.desktop, 'assistant'):
             # Shares path checks and running-app navigation with the Assistant chips.
-            self._start(hit['app'], lambda _launch: assistant.activate_outcome('', outcome))
+            self._start(hit['app'], lambda _launch: self.desktop.assistant.activate_outcome('', outcome))
         else:
             kind = hit['kind']
             if kind == 'note':

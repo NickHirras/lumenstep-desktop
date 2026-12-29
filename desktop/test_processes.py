@@ -56,10 +56,12 @@ class Finding(unittest.TestCase):
         self.add(15, None, ['/usr/bin/kooha'], 'kooha')     # Its exe link is protected.
         self.add(16, None, [], 'kthreadd')
         self.add(17, '/usr/bin/not-wf-recorder', ['wf-recorder'], 'wf-recorder')
+        self.add(18, '/opt/lumen/lumen-screencast', ['lumen-screencast', '--h264', '--record'], 'lumen-screencas')
+        self.add(19, '/opt/lumen/lumen-screencast', ['lumen-screencast', '--h264'], 'lumen-screencas')   # for a cast
         (self.root / 'self').mkdir()
         self.assertEqual(sorted(processes.running(privacy._SCREEN_CAPTURE_BINS, self.root)), ['11', '12', '15'])
         found = self.recorders()
-        self.assertEqual(found, [11, 12, 13, 15])
+        self.assertEqual(found, [11, 12, 13, 15, 18])
         with patch.object(processes, '_find', None):
             self.assertEqual(self.recorders(), found)
 

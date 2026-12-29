@@ -231,20 +231,41 @@ class Stalls(threading.Thread):
     def __init__(self, add):
         super().__init__(daemon=True)
         self.add, self.action, self.waits, self.done = add, '', {}, False
+        self.during, self.collected, self.began = {}, Counter(), 0
+        self.main = threading.main_thread().ident
+        gc.callbacks.append(self.collecting)
+
+    def collecting(self, phase, _info):
+        if phase == 'start':
+            self.began = time.monotonic()
+        else:
+            self.collected[self.action] = max(self.collected[self.action], (time.monotonic() - self.began) * 1000)
 
     def run(self):
         while not self.done:
             answered, asked = threading.Event(), time.monotonic()
             action = self.action
             self.add(lambda: answered.set() and False, priority=GLib.PRIORITY_HIGH)
-            answered.wait()
-            self.waits.setdefault(action, []).append((time.monotonic() - asked) * 1000)
+            if not answered.wait(.016):
+                frame, code = sys._current_frames().get(self.main), []
+                while frame and len(code) < 8:
+                    if 'importlib' not in frame.f_code.co_filename:
+                        code.append(f'{Path(frame.f_code.co_filename).stem}:{frame.f_lineno}')
+                    frame = frame.f_back
+                answered.wait()
+                self.during.setdefault(action, {})[round((time.monotonic() - asked) * 1000)] = ' < '.join(code)
+            # Totals only, so that the measuring does not grow the process it measures.
+            wait, seen = (time.monotonic() - asked) * 1000, self.waits.setdefault(action, [0, 0, 0])
+            seen[:] = max(seen[0], wait), seen[1] + (wait > 16), seen[2] + 1
             time.sleep(.01)
 
     def report(self):
-        """For each action, the longest wait in ms, how many were over a frame, and how many there were."""
-        return {action: dict(worst_ms=round(max(waits), 1), late=sum(wait > 16 for wait in waits), asked=len(waits))
-                for action, waits in self.waits.items() if action}
+        """For each action, the longest wait in ms, how many were over a frame, how many there were, the longest garbage
+        collection and what the shell was doing in the slowest waits."""
+        return {action: dict(worst_ms=round(worst, 1), late=late, asked=asked,
+                             collected_ms=round(self.collected[action], 1),
+                             during=dict(sorted(self.during.get(action, {}).items(), reverse=True)[:4]))
+                for action, (worst, late, asked) in self.waits.items() if action}
 
 
 def end(name):
@@ -401,6 +422,7 @@ try:
     wait(10)
     rest('quiet')
     report['session'] = session()
+    report['services'] = [name for name, door in getattr(desktop, 'doors', {}).items() if door.service]
 
     if not CYCLES:
         raise SystemExit

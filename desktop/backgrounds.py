@@ -14,7 +14,6 @@ import cairo
 import gi
 gi.require_version('Gdk', '3.0')
 from gi.repository import Gdk, GdkPixbuf, GLib
-from PIL import Image
 from art import wallpaper
 
 BUILTINS = ('Dusk', 'Dawn', 'Aurora', 'Dunes', 'Fjord', 'Canopy', 'Prism', 'Obsidian')
@@ -58,6 +57,7 @@ def render(name, width, height):
 
 
 def thumbnail(name):
+    from PIL import Image   # only the picture library of Settings needs it
     surface = render(name, 168, 94)
     pix = Gdk.pixbuf_get_from_surface(surface, 0, 0, 168, 94)
     # Encode our own small RGB buffer locally. GdkPixbuf's JPEG writer

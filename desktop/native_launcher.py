@@ -12,7 +12,7 @@ from urllib.parse import quote
 
 from gi.repository import Gio, GLib
 
-import lumen_mcp
+import doors
 import recall
 import reference_mcp
 from launcher import GRID, MORE, SETTINGS, TRASH, animations, dock_layout
@@ -348,7 +348,7 @@ _RECALL_ICONS = {'note': 'document', 'pdf': 'document', 'recording': 'audio', 'a
 
 
 def _locked():
-    return (lumen_mcp.default_runtime_dir() / 'locked').exists()
+    return (doors.runtime_dir() / 'locked').exists()
 
 
 class RecallSearch:
@@ -387,7 +387,7 @@ class RecallSearch:
             return self.hits
 
     def _index(self):
-        return recall.RecallIndex(runtime_dir=lumen_mcp.default_runtime_dir(), personal=True)
+        return recall.RecallIndex(runtime_dir=doors.runtime_dir(), personal=True)
 
     def _search(self):
         while True:
@@ -864,15 +864,14 @@ class NativeLauncher:
 
     def _ask(self, query):
         """Leave the query in Assistant as a draft. Only the person can send it."""
-        assistant = getattr(self.desktop, 'assistant', None)
-        if assistant is not None:
-            assistant.show(prompt=query, auto_send=False)
+        if doors.there(self.desktop, 'assistant'):
+            doors.soon(self.desktop, 'assistant', lambda assistant: assistant.show(prompt=query, auto_send=False))
             return
 
         def deliver():
             from notification_ui import assistant_socket, stage_prompt
             try:
-                stage_prompt(assistant_socket(lumen_mcp.default_runtime_dir()), query)
+                stage_prompt(assistant_socket(doors.runtime_dir()), query)
             except OSError:
                 GLib.idle_add(lambda: (self.desktop.settings.error('Could not open Assistant. Try again.'), False)[1])
 
@@ -1053,8 +1052,13 @@ class NativeLauncher:
 
     def _dispatch_tile_drag(self, message):
         tp = getattr(self.desktop, 'tile_pairs', None)
-        widgets_svc = getattr(self.desktop, 'widgets', None)
         phase = message.get('phase')
+        if phase == 'drop':
+            widgets_svc = getattr(self.desktop, 'widgets', None)
+        else:
+            widgets_svc = doors.running(self.desktop, 'widgets')
+            if widgets_svc is None and phase == 'move' and doors.there(self.desktop, 'widgets'):
+                doors.soon(self.desktop, 'widgets')   # it shows where the app will land
         if phase == 'cancel':
             self.layers.send('dockDropHighlight', target='')
             if tp is not None:

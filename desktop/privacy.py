@@ -100,6 +100,8 @@ _SCREEN_CAPTURE_BINS = frozenset({'wf-recorder', 'wl-screenrec', 'kooha', 'lumen
 # lumen-screencast records the screen to a file with --record. Without it, it
 # feeds a cast, which Casting reports itself.
 _RECORDER_BIN, _RECORDER_ARG = 'lumen-screencast', '--record'
+# Programs that can record the screen. What they were started with decides.
+_RECORDERS = _SCREEN_CAPTURE_BINS | {'ffmpeg', _RECORDER_BIN}
 _SCREEN_FFMPEG_INPUTS = frozenset({'kmsgrab', 'x11grab', 'pipewire', 'screencopy', 'xcbgrab'})
 _CAPTURE_BINARIES = frozenset({'lumencapture', 'lumen-screencopy'})
 
@@ -698,7 +700,7 @@ def probe_screen_capture_processes(
     own_set = {int(p) for p in own_pids if _parse_int(p) is not None}
     capture_set = {int(p) for p in capture_pids if _parse_int(p) is not None}
     accesses: list[PrivacyAccess] = []
-    found = processes.running(_SCREEN_CAPTURE_BINS | {'ffmpeg'}, proc_dir)
+    found = processes.running(_RECORDERS, proc_dir)
     try:
         entries = list(proc_dir.iterdir()) if found is None else [proc_dir / pid for pid in found]
     except OSError:
@@ -713,7 +715,7 @@ def probe_screen_capture_processes(
         # Protected or missing exe links still need the argv[0] fallback.
         exe = _proc_exe(entry)
         name = os.path.basename(exe).casefold()
-        if exe and name not in _SCREEN_CAPTURE_BINS and name not in ('ffmpeg', _RECORDER_BIN):
+        if exe and name not in _RECORDERS:
             continue
         comm, argv = _read_proc_identity(entry)
         if not argv:

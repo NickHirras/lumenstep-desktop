@@ -27,6 +27,7 @@ import time
 from urllib.parse import quote, urlsplit
 import uuid
 
+import doors
 import media
 from demo_mode import DemoMode
 from capture_cli import CaptureServer, target as capture_target
@@ -4449,7 +4450,7 @@ class Capture:
             'inspectSeq': self.inspect_seq,
             'inspectHasImage': bool(self.last_inspect_png),
             'inspect': self.last_inspect,
-            'inspectAssistantReady': bool(getattr(self.desktop, 'assistant', None) is not None),
+            'inspectAssistantReady': doors.there(self.desktop, 'assistant'),
             'deviceAudio': bool(self.prefs['deviceAudio']),
             'micAudio': bool(self.prefs['micAudio']),
             'micAgc': bool(self.prefs.get('micAgc', True)),
