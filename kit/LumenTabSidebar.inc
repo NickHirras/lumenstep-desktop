@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 #pragma once
 #import "LumenTabSidebar.h"
+#import "LumenAccessibleCollection.h"
 #import "LumenBar.inc"
 #import "LumenIcons.h"
 #import "LumenTransition.inc"
 #import "LumenPaneDivider.inc"
+#import "LumenRowStatus.inc"
 
 @interface LMTabList : NSView @end
 @implementation LMTabList
@@ -21,6 +23,14 @@
 - (void)trackTabPress:(NSEvent *)event button:(LMBarButton *)button;
 - (void)toggleGroup:(id)sender;
 - (NSMenuItem *)renameItemForButton:(LMBarButton *)item;
+- (BOOL)reports;
+- (CGFloat)textScale;
+- (LMRowStatus *)status:(NSNumber *)key;
+- (CGFloat)plainRow;
+- (CGFloat)stackedRow;
+- (CGFloat)railRow;
+- (void)noteAge:(LMRowStatus *)status now:(NSTimeInterval)now;
+- (void)scheduleAges;
 @end
 
 @interface LMTabItem : LMBarButton {
@@ -28,7 +38,18 @@
     BOOL dropTarget, leading, secondary;
     NSInteger symbol, disclosure;
     NSString *badge;
+    // A row that reports: its mark, and for two lines the words and time under the title.
+    LMStatusMark *report;
+    NSString *words, *when;
+    CGFloat scale;
+    BOOL stacked, railed;
 }
+- (void)setScale:(CGFloat)value;
+- (void)setState:(LMRowState)value;
+- (void)showStacked:(NSString *)title status:(LMRowStatus *)status time:(NSString *)time;
+- (void)showRailed:(NSString *)number state:(LMRowState)value;
+- (void)placeMark;
+- (void)setBadge:(NSString *)text;
 - (void)setResultTitle:(NSString *)title detail:(NSString *)detail;
 - (void)setDropTarget:(BOOL)flag;
 - (void)showTitle:(NSString *)title icon:(NSInteger)icon detail:(BOOL)detail count:(NSUInteger)count arrow:(NSInteger)arrow;
@@ -36,13 +57,90 @@
 @implementation LMTabItem
 - (void)dealloc {
     [resultTitle release]; [resultDetail release];
-    [badge release];
+    [badge release]; [words release]; [when release];
     [super dealloc];
 }
+- (CGFloat)scale { return scale > 1 ? scale : 1; }
+- (void)setScale:(CGFloat)value {
+    if (scale != value) { scale = value; [self setNeedsDisplay:YES]; }
+}
+- (void)setState:(LMRowState)value {
+    if (!report && value != LMRowQuiet) {
+        report = [[[LMStatusMark alloc] initWithFrame:NSZeroRect] autorelease];
+        [self addSubview:report];
+    }
+    [report setState:value];
+}
+- (void)showStacked:(NSString *)title status:(LMRowStatus *)status time:(NSString *)time {
+    [self setResultTitle:title detail:nil];
+    [self setIcon:-1];
+    stacked = YES;
+    [words release]; words = [[status words] copy];
+    [when release]; when = [time copy];
+    [self setState:[status state]];
+    [self setNeedsDisplay:YES];
+}
+// A collapsed row that reports: the number, or the icon, with the mark under it.
+- (void)showRailed:(NSString *)number state:(LMRowState)value {
+    [self setResultTitle:number detail:nil];
+    [self setIcon:-1];
+    railed = YES;
+    [self setState:value];
+    [self setNeedsDisplay:YES];
+}
+- (NSFont *)titleFont {
+    return LMFontWeight(LMTypeLabelSize*[self scale],[self effectiveFontWeight]);
+}
+// Large text gives a title a second line, broken at the last space that fits.
+- (NSString *)titleBefore:(NSString **)rest width:(CGFloat)width {
+    *rest = nil;
+    NSDictionary *attrs = [NSDictionary dictionaryWithObject:[self titleFont] forKey:NSFontAttributeName];
+    if ([self scale] < 1.5 || [resultTitle sizeWithAttributes:attrs].width <= width) return resultTitle;
+    for (NSUInteger end = [resultTitle length]; end; ) {
+        NSRange space = [resultTitle rangeOfString:@" " options:NSBackwardsSearch range:NSMakeRange(0,end)];
+        if (space.location == NSNotFound) break;
+        end = space.location;
+        NSString *first = [resultTitle substringToIndex:end];
+        if ([first sizeWithAttributes:attrs].width <= width) {
+            *rest = [resultTitle substringFromIndex:end+1];
+            return first;
+        }
+    }
+    return resultTitle;
+}
+// Where the title and its state line go: from the mark's column to the far edge.
+- (CGFloat)stackedStart { return LMSpace2+ceil(LMTypeCaptionHeight*[self scale])+LMSpace2; }
+- (CGFloat)stackedTop:(NSUInteger)lines {
+    return floor((NSHeight([self bounds])-lines*ceil(LMTypeLabelHeight*[self scale])
+        -ceil(LMTypeCaptionHeight*[self scale]))/2);
+}
+// The marks keep one column, leading every row that has a title; in a rail they sit under the number.
+- (NSRect)markBox {
+    BOOL right = LMViewIsRTL(self);
+    CGFloat width = NSWidth([self bounds]), height = NSHeight([self bounds]);
+    CGFloat side = ceil(LMTypeCaptionHeight*[self scale]), x = LMSpace2, y = (height-side)/2;
+    if (stacked) {
+        NSString *rest = nil;
+        [self titleBefore:&rest width:MAX(0,width-[self stackedStart]-LMSpace2)];
+        y = [self stackedTop:rest ? 2 : 1] + (ceil(LMTypeLabelHeight*[self scale])-side)/2;
+    } else if (railed) {
+        x = (width-side)/2; y = height-side-LMSpace1;
+    } else if (!leading) {
+        side = LMSpace3; x = width-side-LMSpace1; y = LMSpace1;
+    }
+    return NSMakeRect(floor(right ? width-x-side : x),floor(y),side,side);
+}
+- (void)placeMark {
+    if (report && !NSEqualRects([report frame],[self markBox])) [report setFrame:[self markBox]];
+}
 - (void)setResultTitle:(NSString *)title detail:(NSString *)detail {
-    leading = NO;
+    leading = NO; stacked = NO; railed = NO;
     [resultTitle release]; resultTitle = [title copy];
     [resultDetail release]; resultDetail = [detail copy];
+}
+- (void)setBadge:(NSString *)text {
+    [badge release]; badge = [text length] ? [text copy] : nil;
+    [self setNeedsDisplay:YES];
 }
 - (void)showTitle:(NSString *)title icon:(NSInteger)icon detail:(BOOL)detail count:(NSUInteger)count arrow:(NSInteger)arrow {
     [self setResultTitle:title detail:nil];
@@ -52,10 +150,11 @@
 }
 - (void)drawLeadingTitle:(NSRect)box {
     BOOL right = LMViewIsRTL(self);
-    CGFloat mid = NSMidY(box), side = LMTypeCaptionHeight;
+    CGFloat mid = NSMidY(box), side = ceil(LMTypeCaptionHeight*[self scale]);
     CGFloat start = LMSpace2, end = NSWidth(box)-LMSpace2;
     unsigned ink = marked ? palette.accentText : secondary ? palette.mutedStrong : palette.ink;
-    if (symbol >= 0) {
+    // What a folder holds takes its icon's place, so the name keeps all its room.
+    if (symbol >= 0 && !(report && ![report isHidden] && !secondary)) {
         unsigned tint = symbol == LMIconWarning ? palette.warning : symbol == LMIconClock ? palette.accentText :
             symbol == LMIconFolder ? palette.success : marked ? ink : palette.mutedStrong;
         LMDrawIcon((LMIcon)symbol, NSMakeRect(right ? end-side : start,mid-side/2,side,side),LMRawColor(tint),right);
@@ -67,16 +166,63 @@
                    LMRawColor(palette.mutedStrong),right);
     }
     if (badge) {
-        NSFont *font = LMFont(LMTypeCaptionSize,NO);
+        NSFont *font = LMFont(LMTypeCaptionSize*[self scale],NO);
         CGFloat width = ceil([font widthOfString:badge])+LMSpace2;
         end -= width;
         LMDrawLabel(badge,NSMakeRect((right ? NSWidth(box)-end-width : end)+LMSpace1,mid-side/2,width,side),
                     font,LMRawColor(palette.mutedStrong));
         end -= LMSpace1;
     }
-    CGFloat height = secondary ? LMTypeCaptionHeight : LMTypeLabelHeight;
+    CGFloat height = ceil((secondary ? LMTypeCaptionHeight : LMTypeLabelHeight)*[self scale]);
     LMDrawLabel(resultTitle, NSMakeRect(right ? NSWidth(box)-end : start, mid-height/2, end-start, height),
-        LMFont(secondary ? LMTypeCaptionSize : LMTypeLabelSize, !secondary && (symbol == LMIconFolder || disclosure == LMIconEdit || marked)),LMRawColor(ink));
+        LMFont((secondary ? LMTypeCaptionSize : LMTypeLabelSize)*[self scale], !secondary && (symbol == LMIconFolder || disclosure == LMIconEdit || marked)),LMRawColor(ink));
+}
+// Title on its own line, so neither the state nor the time takes letters from it.
+- (void)drawStacked:(NSRect)box {
+    BOOL right = LMViewIsRTL(self);
+    CGFloat line = ceil(LMTypeLabelHeight*[self scale]), small = ceil(LMTypeCaptionHeight*[self scale]);
+    CGFloat start = [self stackedStart], end = NSWidth(box)-LMSpace2;
+    NSString *rest = nil;
+    NSString *first = [self titleBefore:&rest width:MAX(0,end-start)];
+    CGFloat y = [self stackedTop:rest ? 2 : 1];
+    NSFont *title = [self titleFont];
+    NSFont *caption = LMFont(LMTypeCaptionSize*[self scale],NO);
+    for (NSString *text in [NSArray arrayWithObjects:first,rest,nil]) {
+        LMDrawLabel(text,NSMakeRect(right ? NSWidth(box)-end : start,y,end-start,line),
+            title,LMRawColor(marked ? palette.accentText : palette.ink));
+        y += line;
+    }
+    CGFloat time = [when length] ? ceil([caption widthOfString:when])+LMSpace1 : 0;
+    // Large text can leave the words and the time too little room beside the mark's column.
+    if (ceil([caption widthOfString:words ?: @""])+(time ? time+LMSpace2 : 0) > end-start) start = LMSpace2;
+    CGFloat space = MAX(0,end-start-(time ? time+LMSpace1 : 0));
+    unsigned tint = [report state] == LMRowNeedsYou ? palette.warning :
+        [report state] == LMRowFailed ? palette.critical : palette.mutedStrong;
+    NSMutableParagraphStyle *side = [[[NSMutableParagraphStyle alloc] init] autorelease];
+    [side setAlignment:right ? NSRightTextAlignment : NSLeftTextAlignment];
+    if ([words length]) {
+        NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:caption,NSFontAttributeName,
+            LMRawColor(tint),NSForegroundColorAttributeName,side,NSParagraphStyleAttributeName,nil];
+        [LMFit(words,space,attrs) drawInRect:NSMakeRect(right ? NSWidth(box)-start-space : start,y,space,small)
+              withAttributes:attrs];
+    }
+    if (time) LMDrawLabel(when,NSMakeRect(right ? NSWidth(box)-end : end-time,y,time,small),
+        caption,LMRawColor(palette.mutedStrong));
+}
+- (void)drawRailed:(NSRect)box {
+    CGFloat line = ceil(LMTypeLabelHeight*[self scale]);
+    CGFloat room = NSHeight(box)-ceil(LMTypeCaptionHeight*[self scale])-LMSpace1;
+    CGFloat y = floor((room-line)/2);
+    if ([self image]) {
+        CGFloat side = MIN(LMSizeIcon,room);
+        [[self image] drawInRect:NSMakeRect(floor(NSMidX(box)-side/2),floor((room-side)/2),side,side)
+            fromRect:NSZeroRect operation:NSCompositeSourceOver fraction:1 respectFlipped:YES hints:nil];
+        return;
+    }
+    NSFont *font = [self titleFont];
+    CGFloat width = ceil([font widthOfString:resultTitle]);
+    LMDrawLabel(resultTitle,NSMakeRect(floor(NSMidX(box)-width/2),y,width+1,line),font,
+        LMRawColor(marked ? palette.accentText : palette.ink));
 }
 - (void)setDropTarget:(BOOL)flag { if (dropTarget != flag) { dropTarget = flag; [self setNeedsDisplay:YES]; } }
 - (NSMenu *)lumenContextMenuForEvent:(NSEvent *)event {
@@ -101,14 +247,17 @@
     }
     if ([[self title] length] || barIcon >= 0) return;
     NSRect box = [self bounds];
+    if (stacked) { [self drawStacked:box]; return; }
+    if (railed) { [self drawRailed:box]; return; }
     if (leading) { [self drawLeadingTitle:box]; return; }
     if (resultTitle) {
         CGFloat width = NSWidth(box)-2*LMSpace2;
-        CGFloat y = (NSHeight(box)-LMTypeLabelHeight-LMTypeCaptionHeight)/2;
-        LMDrawLabel(resultTitle, NSMakeRect(LMSpace2, y, width, LMTypeLabelSize + 6),
-                    LMFontWeight(LMTypeLabelSize, [self effectiveFontWeight]),
+        CGFloat line = ceil(LMTypeLabelHeight*[self scale]), small = ceil(LMTypeCaptionHeight*[self scale]);
+        CGFloat y = (NSHeight(box)-line-small)/2;
+        LMDrawLabel(resultTitle, NSMakeRect(LMSpace2, y, width, line),
+                    LMFontWeight(LMTypeLabelSize*[self scale], [self effectiveFontWeight]),
                     LMRawColor(marked ? palette.accentText : palette.ink));
-        LMLabel(resultDetail,LMSpace2,y+LMTypeLabelHeight,width,LMTypeCaptionSize,NO,palette.mutedStrong);
+        LMLabel(resultDetail,LMSpace2,y+line,width,LMTypeCaptionSize*[self scale],NO,palette.mutedStrong);
         return;
     }
     CGFloat side = MIN(LMSizeIcon,MIN(NSWidth(box),NSHeight(box)));
@@ -211,11 +360,83 @@
         if (shortcuts) [(LMVerticalPillMark *)mark setLeadingCue:YES];
         [list addSubview:mark positioned:NSWindowBelow relativeTo:nil];
         divider = [[[LMPaneDivider alloc] initWithOwner:self pane:LMNavigation] autorelease];
+        if ([self reports]) for (NSString *name in [NSArray arrayWithObjects:LMStatusFocusMoved,
+                NSWindowDidBecomeKeyNotification, NSWindowDidDeminiaturizeNotification, nil])
+            [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(wakeAges:) name:name object:nil];
     }
     return self;
 }
+- (BOOL)reports { return [owner respondsToSelector:@selector(tabStatusForID:)]; }
+// A list that reports on work follows the large text setting, up to twice the size.
+- (CGFloat)textScale {
+    return [self reports] ? MAX(1.0, MIN(2.0, [[NSUserDefaults standardUserDefaults] doubleForKey:@"LumenTextScale"])) : 1;
+}
+- (LMRowStatus *)status:(NSNumber *)key {
+    if (![self reports] || (archiveHeading && [owner isArchivedTabID:[key integerValue]])) return nil;
+    return [owner tabStatusForID:[key integerValue]];
+}
+- (CGFloat)plainRow { return MAX(LMSizeRow, ceil(LMTypeLabelHeight*[self textScale])+LMSpace4); }
+- (CGFloat)stackedRow {
+    CGFloat s = [self textScale];
+    return MAX(LMSizeHeader, (s < 1.5 ? 1 : 2)*ceil(LMTypeLabelHeight*s)+ceil(LMTypeCaptionHeight*s)+LMSpace3);
+}
+- (CGFloat)railRow {
+    CGFloat s = [self textScale];
+    return MAX(LMSizeHeader, ceil(LMTypeLabelHeight*s)+ceil(LMTypeCaptionHeight*s)+LMSpace2);
+}
+// Times show minutes, so they wake the app at most once a minute, only while one of them
+// would read differently, and not while the list or the window is out of sight.
+- (void)cancelAges {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(ageTick) object:nil];
+    agesDue = 0;
+}
+- (void)scheduleAges {
+    NSWindow *window = [self window];
+    if (!agesNext || agesRest || ![window isVisible] || [window isMiniaturized] || [self isHiddenOrHasHiddenAncestor]) {
+        [self cancelAges];
+        return;
+    }
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970], due = MAX(agesNext, agesAt+60);
+    if (agesDue && fabs(agesDue-due) < 0.5) return;
+    [self cancelAges];
+    agesDue = due;
+    [self performSelector:@selector(ageTick) withObject:nil afterDelay:MAX(1.0, due-now+0.05)];
+}
+- (void)noteAge:(LMRowStatus *)status now:(NSTimeInterval)now {
+    NSTimeInterval next = LMRowNextChange([status state], [status since], now);
+    if (next && (!agesNext || next < agesNext)) agesNext = next;
+}
+- (void)ageTick {
+    agesDue = 0;
+    agesAt = [[NSDate date] timeIntervalSince1970];
+    // The keyboard is elsewhere and the compositor still has not shown the last picture: nobody
+    // sees the window, minimized or covered. Draw this once and wake no more until something
+    // happens. A window in use can be waiting for a frame only because it just drew one.
+    GSDisplayServer *server = GSCurrentServer();
+    NSInteger number = [[self window] windowNumber];
+    agesRest = (lmStatusAway || ![[self window] isKeyWindow]) && number > 0 &&
+        [server respondsToSelector:@selector(lumenAwaitsFrameOfWindow:)] &&
+        [server lumenAwaitsFrameOfWindow:(int)number];
+    [self arrange];
+    // No event comes with a minute, so say that the spoken names changed.
+    [[NSNotificationCenter defaultCenter] postNotificationName:LMAccessibilityCollectionChangedNotification object:self];
+}
+- (void)wakeAges:(NSNotification *)note {
+    if ([[note name] isEqual:LMStatusFocusMoved]) lmStatusAway = ![[note object] integerValue];
+    if ([[note object] isKindOfClass:[NSWindow class]] && [note object] != [self window]) return;
+    agesRest = NO;
+    if ([self window]) [self arrange];
+}
+- (void)setHidden:(BOOL)flag {
+    BOOL changed = flag != [self isHidden];
+    [super setHidden:flag];
+    if (!changed || ![self reports]) return;
+    if (flag) [self cancelAges];
+    else [self arrange];
+}
 - (void)viewWillMoveToWindow:(NSWindow *)newWindow {
     if (!newWindow) {
+        [self cancelAges];
         [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(reconcile) object:nil];
         if (tracking) { [self removeTrackingRect:tracking]; tracking = 0; }
         inside = NO;
@@ -223,6 +444,8 @@
     [super viewWillMoveToWindow:newWindow];
 }
 - (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+    [self cancelAges];
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(reconcile) object:nil];
     if (tracking) { [self removeTrackingRect:tracking]; tracking = 0; }
     [motion stop]; [motion setLayoutDelegate:nil]; [motion release];
@@ -347,9 +570,13 @@
     // Keep the resize target stationary when the header actions move into one row.
     grip.origin.y = floor(NSMidY(strip)-NSHeight(grip)/2-(folders ? LMSizeHeader : 0));
     [divider placeAt:edge inBounds:grip rtl:rtl visible:!searching];
-    if (folders) { [self arrangeFolders:w palette:p]; return; }
+    agesNext = 0;
+    if (folders) { [self arrangeFolders:w palette:p]; [self scheduleAges]; return; }
     BOOL details = searching && [owner respondsToSelector:@selector(tabDetailForID:)];
-    CGFloat rowHeight = details ? LMSizeHeader : LMSizeRow;
+    CGFloat scale = [self textScale];
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+    CGFloat rowHeight = [self reports] ? (wide ? [self stackedRow] : [self railRow]) :
+        details ? LMSizeHeader : LMSizeRow;
     NSUInteger archived = [keys count] - openCount;
     BOOL group = archived && !searching;
     [archiveHeading setHidden:!group];
@@ -417,11 +644,21 @@
                 NSUInteger memberCount = 0;
                 for (NSUInteger j=0; j<openCount; ++j)
                     if ([[self groupID:[keys objectAtIndex:j]] isEqual:gid]) ++memberCount;
+                // The folder overview draws this button itself; here it is a plain one again.
+                [(LMTabItem *)heading setResultTitle:nil detail:nil];
+                [(LMTabItem *)heading setScale:scale];
                 [heading setIcon:wide ? (closed ? LMIconChevron : LMIconChevronDown) : LMIconFolder];
                 NSString *counted = [NSString stringWithFormat:@"%@ (%lu)", label, (unsigned long)memberCount];
                 [heading configure:[NSString stringWithFormat:@"%@ %@, %lu %@", closed ? @"Expand" : @"Collapse",label,
                     (unsigned long)memberCount, memberCount == 1 ? @"tab" : @"tabs"]
                     label:wide ? counted : @"" selected:closed palette:p];
+                LMRowState urgent = LMRowQuiet;
+                for (NSUInteger j=0; j<openCount; ++j) if ([[self groupID:[keys objectAtIndex:j]] isEqual:gid]) {
+                    LMRowState one = [[self status:[keys objectAtIndex:j]] state];
+                    if (LMRowUrgency(one) > LMRowUrgency(urgent)) urgent = one;
+                }
+                [(LMTabItem *)heading setState:urgent];
+                [(LMTabItem *)heading placeMark];
             }
             if (collapsed && !searching) { [b setHidden:YES]; [x setHidden:YES]; continue; }
             y = visible++*rowHeight;
@@ -443,12 +680,24 @@
         NSString *name = [NSString stringWithFormat:@"%@, %@ of %lu",title,number,(unsigned long)[keys count]];
         if (saved) name = [@"Restore " stringByAppendingString:name];
         BOOL active = searching ? [candidate isEqual:key] : selected == [key integerValue];
-        NSString *detail = details ? [self detail:key] : nil;
-        if ([detail length]) name = [NSString stringWithFormat:@"%@, %@",name,detail];
+        LMRowStatus *status = saved ? nil : [self status:key];
+        BOOL stack = status && wide;
+        NSString *detail = details && !status ? [self detail:key] : nil;
+        if (status) name = [NSString stringWithFormat:@"%@, %@, %@ of %lu",title,[status spokenAt:now],number,
+            (unsigned long)[keys count]];
+        else if ([detail length]) name = [NSString stringWithFormat:@"%@, %@",name,detail];
         [b setResultTitle:[detail length] ? title : nil detail:detail];
         BOOL icon = !wide && [owner respondsToSelector:@selector(tabIconForID:)];
         [b setImage:icon ? [owner tabIconForID:[key integerValue]] : nil];
-        NSString *label = icon || [detail length] ? @"" : (wide ? title : number);
+        BOOL rail = !wide && [self reports];
+        NSString *label = icon || [detail length] || stack || rail ? @"" : (wide ? title : number);
+        [b setScale:scale];
+        if (stack) {
+            [b showStacked:title status:status time:[status timeAt:now]];
+            [self noteAge:status now:now];
+        } else if (rail) [b showRailed:number state:[status state]];
+        else [b setState:[status state]];
+        [b placeMark];
         [b configure:name label:label selected:active palette:p];
         if (wide && !searching && !saved) {
             [x setFrame:NSMakeRect(rtl ? gap : NSMaxX(row)-size,y,size,LMSizeRow)];
@@ -463,6 +712,7 @@
         }
     }
     [self showMark:activeMain key:activeKey changed:modeChanged palette:p];
+    [self scheduleAges];
 }
 - (void)setIDs:(NSArray *)ids titles:(NSArray *)names selected:(NSInteger)key {
     NSParameterAssert([ids count] == [names count]);
@@ -505,6 +755,7 @@
         if (group) [collapsedGroups removeObjectForKey:group];
     }
     selected = key;
+    agesRest = NO;
     if (searching) {
         NSArray *previous = [matches retain];
         [self filterTabs];

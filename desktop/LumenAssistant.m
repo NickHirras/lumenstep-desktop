@@ -2190,6 +2190,8 @@ static NSAttributedString *assistantDiffText(NSString *diff, CGFloat scale) {
 - (void)finishChangesReviewWhenLoaded;
 - (void)newThreadInWorktree:(id)sender;
 - (void)sendThreadOp:(NSString *)op value:(id)value forKey:(NSString *)key;
+- (void)followReader;
+- (void)readCurrentChat:(NSDictionary *)state;
 - (void)showAgents:(id)sender;
 - (void)refreshAgents:(LMFormSheet *)sheet;
 - (void)askTeam:(id)sender;
@@ -2639,6 +2641,7 @@ static NSAttributedString *assistantDiffText(NSString *diff, CGFloat scale) {
                                                    object:nil];
 
         [[LMLifetime shared] openWindow:window];
+        [self followReader];
         if ([AssistantBrokerClient shared]->state) {
             [self layoutInterface];
             [self applyBrokerState:[AssistantBrokerClient shared]->state];
@@ -2763,6 +2766,7 @@ static NSAttributedString *assistantDiffText(NSString *diff, CGFloat scale) {
 }
 
 #include "AssistantStreams.inc"
+#include "AssistantSidebar.inc"
 #include "AssistantAgents.inc"
 #include "AssistantReview.inc"
 #include "AssistantWorktrees.inc"
@@ -2870,24 +2874,6 @@ static NSAttributedString *assistantDiffText(NSString *diff, CGFloat scale) {
     [self layoutInterface];
     if (oldWidth != NSWidth([pageView frame]) && [AssistantBrokerClient shared]->state)
         [self rebuildFeedFromThread:[self currentThread]];
-}
-
-- (NSString *)tabDetailForID:(NSInteger)key {
-    NSArray *threads = dictArr([AssistantBrokerClient shared]->state, @"threads");
-    for (NSDictionary *t in threads) {
-        if (dictInt(t, @"numeric_id") == key) {
-            if (dictBool(t, @"archived")) return @"Archived · Restore thread";
-            if (dictSub(t, @"pending_approval")) return @"Needs approval";
-            if (dictSub(t, @"pending_question")) return @"Needs answer";
-            if (dictBool(t, @"running")) {
-                NSString *st = dictStr(t, @"status");
-                return [st length] ? st : @"Working…";
-            }
-            NSDictionary *prov = [self providerForID:dictStr(t, @"provider")];
-            return dictStr(prov, @"name");
-        }
-    }
-    return @"";
 }
 
 // --- Attachments ---
@@ -4816,15 +4802,8 @@ static NSAttributedString *assistantDiffText(NSString *diff, CGFloat scale) {
         NSInteger num = dictInt(t, @"numeric_id");
         NSString *baseTitle = dictStr(t, @"title");
         if (![baseTitle length]) baseTitle = @"New Thread";
-        BOOL needsAttention = (dictSub(t, @"pending_approval") != nil) || (dictSub(t, @"pending_question") != nil);
-        NSString *prefix = @"";
-        if (!needsAttention && !dictBool(t, @"running")) {
-            if ([dictStr([dictArr(t, @"messages") lastObject], @"error") length]) prefix = @"Failed · ";
-            else if ([dictStr(t, @"unread") length] && num != selectedNum) prefix = @"New · ";
-        }
-        if (dictBool(t, @"favorite")) prefix = [@"★ " stringByAppendingString:prefix];
         [ids addObject:[NSNumber numberWithInteger:num]];
-        [titles addObject:[prefix stringByAppendingString:baseTitle]];
+        [titles addObject:dictBool(t, @"favorite") ? [@"★ " stringByAppendingString:baseTitle] : baseTitle];
     }
     if ([ids count]) {
         [sidebar setIDs:ids titles:titles selected:selectedNum];
@@ -4832,14 +4811,7 @@ static NSAttributedString *assistantDiffText(NSString *diff, CGFloat scale) {
 
     // Hide the presentation, keeping the thread, draft and Safe Mode lock intact.
     BOOL hidden = dictBool(state, @"hide_conversations");
-    NSString *unread = dictStr(cur, @"unread");
-    NSString *receipt = !hidden && [window isKeyWindow] && [unread length]
-        ? [NSString stringWithFormat:@"%@/%@", curID, unread] : nil;
-    // A failed save can broadcast the same unread message again.
-    if (receipt != readReceipt && ![receipt isEqual:readReceipt]) {
-        [readReceipt release]; readReceipt = [receipt copy];
-        if (receipt) [self sendThreadOp:@"mark_read" value:unread forKey:@"message_id"];
-    }
+    [self readCurrentChat:state];
     if (hidden && [privacyLabel isHidden]) {
         [scheduleReview release]; scheduleReview = nil;
         worktreeRequest = 0;

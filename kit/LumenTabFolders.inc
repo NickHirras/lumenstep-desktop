@@ -24,18 +24,34 @@
     [label setHidden:NO]; [label setStringValue:title];
     [label setAlignment:rtl ? NSRightTextAlignment : NSLeftTextAlignment];
     [label setTextColor:label == collectionTitle ? LMColorInk() : LMColorMuted()];
-    [label setFrame:NSMakeRect(LMSpace4,y,MAX(0,width-2*LMSpace4),LMTypeLabelHeight)];
+    if ([self reports]) {
+        CGFloat points = (label == collectionTitle ? LMTypeLabelSize : LMTypeCaptionSize)*[self textScale];
+        // The header shares its line with three buttons: large text stops growing where it would be cut.
+        if (label == collectionTitle)
+            while (points > LMTypeLabelSize && [LMFont(points,YES) widthOfString:title] > width-2*LMSpace4-LMSpace1)
+                points -= 1;
+        [label setFont:LMFont(points,YES)];
+    }
+    [label setFrame:NSMakeRect(LMSpace4,y,MAX(0,width-2*LMSpace4),ceil(LMTypeLabelHeight*[self textScale]))];
     [label setToolTip:title];
 }
 - (void)arrangeFolders:(CGFloat)w palette:(LMPalette)p {
     CGFloat size = LMSizeTarget, inset = LMSpace2;
     CGFloat available = w-3*size-inset;
     if (openGroup) {
-        [back setFrame:NSMakeRect(rtl ? w-available : inset,inset,available-inset,size)];
-        [(LMTabItem *)back showTitle:available < 3*size ? @"Back" : @"All chats" icon:LMIconBack detail:NO count:0 arrow:-1];
+        CGFloat line = MAX(size,MIN(LMSizeHeader,ceil(LMTypeLabelHeight*[self textScale])));
+        [back setFrame:NSMakeRect(rtl ? w-available : inset,(LMSizeHeader-line)/2,available-inset,line)];
+        // Like the header beside it, Back stops growing where its word would be cut.
+        CGFloat large = [self textScale];
+        NSString *word = available < 3*size*large ? @"Back" : @"All chats";
+        while (large > 1 && [LMFont(LMTypeLabelSize*large,NO) widthOfString:word]
+                > available-inset-4*LMSpace2-ceil(LMTypeCaptionHeight*large)) large -= 0.1;
+        [(LMTabItem *)back setScale:large];
+        [(LMTabItem *)back showTitle:word icon:LMIconBack detail:NO count:0 arrow:-1];
         [back configure:@"All chats" label:@"" selected:NO palette:p];
     } else {
-        [self placeSection:collectionTitle title:@"Chats" at:(LMSizeHeader-LMTypeLabelHeight)/2 width:available];
+        [self placeSection:collectionTitle title:@"Chats"
+            at:(LMSizeHeader-ceil(LMTypeLabelHeight*[self textScale]))/2 width:available];
         if (rtl) [collectionTitle setFrameOrigin:NSMakePoint(w-available+LMSpace4,NSMinY([collectionTitle frame]))];
     }
     CGFloat x = inset;
@@ -76,7 +92,15 @@
         [rows addObject:archiveHeading];
         if (showingArchive) [rows addObjectsFromArray:[keys subarrayWithRange:NSMakeRange(openCount,archived)]];
     }
-    CGFloat height = [rows count]*LMSizeRow + [groups count]*(2*size-LMSizeRow);
+    CGFloat scale = [self textScale], plain = [self plainRow], tall = [self stackedRow];
+    CGFloat headingHeight = MAX(size,ceil(LMTypeLabelHeight*scale)+LMSpace3);
+    CGFloat jumpHeight = MAX(size,ceil(LMTypeCaptionHeight*scale)+LMSpace4);
+    CGFloat sectionHeight = MAX(LMSizeRow,ceil(LMTypeCaptionHeight*scale)+LMSpace5);
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+    CGFloat height = 0;
+    for (id row in rows) height += [row isKindOfClass:[NSTextField class]] ? sectionHeight :
+        [row isKindOfClass:[NSString class]] ? headingHeight+jumpHeight :
+        [row isKindOfClass:[NSNumber class]] && [self status:row] ? tall : plain;
     CGFloat gap = archived && !showingArchive ? MAX(0,[pane contentSize].height-height) : 0;
     height += gap;
     [list setFrameSize:NSMakeSize(w,height)];
@@ -100,7 +124,8 @@
         if (hidden) [[closers objectForKey:key] setHidden:YES];
     }
     for (id row in rows) {
-        NSRect frame = NSMakeRect(inset,y,width-2*inset,LMSizeRow);
+        CGFloat rowHeight = [row isKindOfClass:[NSTextField class]] ? sectionHeight : plain;
+        NSRect frame = NSMakeRect(inset,y,width-2*inset,rowHeight);
         if ([row isKindOfClass:[NSTextField class]]) {
             NSString *title = row == needsTitle ? @"Needs you" : row == groupsTitle ? @"Groups" : @"Other chats";
             if (row == othersTitle && openGroup)
@@ -109,6 +134,7 @@
         } else if (row == folderTitle) {
             NSString *title = [self groupTitle:openGroup fallback:[[members objectForKey:openGroup] firstObject]];
             [folderTitle setFrame:frame];
+            [(LMTabItem *)folderTitle setScale:scale];
             [(LMTabItem *)folderTitle showTitle:title icon:-1 detail:NO count:0 arrow:LMIconEdit];
             [folderTitle configure:[@"Rename Group, " stringByAppendingString:title] label:@"" selected:NO palette:p];
             [navigation addObject:folderTitle];
@@ -116,6 +142,7 @@
             y += gap; frame.origin.y = y;
             NSString *name = [NSString stringWithFormat:@"%@ Archived (%lu)",showingArchive ? @"Hide" : @"Show",(unsigned long)archived];
             [archiveHeading setFrame:frame];
+            [(LMTabItem *)archiveHeading setScale:scale];
             [(LMTabItem *)archiveHeading showTitle:@"Archived" icon:LMIconArchive detail:NO count:archived
                 arrow:showingArchive ? LMIconChevronDown : LMIconChevron];
             [archiveHeading configure:name label:@"" selected:NO palette:p];
@@ -132,29 +159,57 @@
             NSString *title = [self groupTitle:row fallback:[items firstObject]];
             BOOL chosen = [items containsObject:current] && ![needs containsObject:current];
             NSNumber *preview = chosen ? current : nil;
+            int best = 0;
             if (!chosen) for (NSNumber *item in items) {
                 // Waiting members already have a direct row at the top of the list.
                 if ([needs containsObject:item]) continue;
-                if ([owner tabActivityForID:[item integerValue]] == LMTabWorking) { preview = item; break; }
-                if (!preview || [[names objectForKey:preview] isEqual:title]) preview = item;
+                int urgency = [owner tabActivityForID:[item integerValue]] == LMTabWorking ?
+                    LMRowUrgency(LMRowWorking) : LMRowUrgency([[self status:item] state]);
+                if (urgency > best) { preview = item; best = urgency; }
+                else if (!best && (!preview || [[names objectForKey:preview] isEqual:title])) preview = item;
             }
             if (!preview) preview = [items firstObject];
             LMTabActivity state = [owner tabActivityForID:[preview integerValue]];
             NSString *detail = [names objectForKey:preview];
             NSString *status = state == LMTabNeedsAttention ? @", needs you" : state == LMTabWorking ? @", working" : @"";
-            frame.size.height = size;
+            frame.size.height = headingHeight;
             [heading setFrame:frame];
+            [heading setScale:scale];
             [heading showTitle:title icon:LMIconFolder detail:NO count:[items count] arrow:LMIconChevron];
-            [heading configure:[NSString stringWithFormat:@"Open %@, %lu %@", title,(unsigned long)[items count],
-                [items count] == 1 ? @"chat" : @"chats"] label:@"" selected:chosen palette:p];
+            // A closed folder still says that something in it is waiting, at work or unseen.
+            NSMutableString *held = [NSMutableString string];
+            LMRowState urgent = LMRowQuiet;
+            LMRowState order[] = {LMRowNeedsYou,LMRowWorking,LMRowFailed,LMRowStopped,LMRowFinished};
+            NSString *said[] = {@"needs you",@"working",@"failed",@"stopped",@"finished"};
+            for (int k=0; k<5; ++k) {
+                NSUInteger n = 0;
+                for (NSNumber *item in items) if ([[self status:item] state] == order[k]) ++n;
+                if (!n) continue;
+                if (!urgent) urgent = order[k];
+                [held appendFormat:@", %lu %@",(unsigned long)n,said[k]];
+            }
+            [heading setState:urgent];
+            [heading placeMark];
+            [heading configure:[NSString stringWithFormat:@"Open %@, %lu %@%@", title,(unsigned long)[items count],
+                [items count] == 1 ? @"chat" : @"chats",held] label:@"" selected:chosen palette:p];
             [heading setDropTarget:dropTarget && [items containsObject:dropTarget]];
-            [jump setFrame:NSOffsetRect(frame,0,size)]; [jump setTag:[preview integerValue]];
-            [jump showTitle:detail icon:state == LMTabWorking ? LMIconClock : state == LMTabNeedsAttention ?
-                LMIconWarning : -1 detail:YES count:0 arrow:-1];
+            [jump setFrame:NSMakeRect(NSMinX(frame),NSMaxY(frame),NSWidth(frame),jumpHeight)];
+            [jump setTag:[preview integerValue]];
+            [jump setScale:scale];
+            LMRowStatus *report = [self status:preview];
+            [jump showTitle:detail icon:report || state == LMTabIdle ? -1 : state == LMTabWorking ?
+                LMIconClock : LMIconWarning detail:YES count:0 arrow:-1];
+            if (report) {
+                [jump setBadge:[report timeAt:now]];
+                [self noteAge:report now:now];
+                status = [@", " stringByAppendingString:[report spokenAt:now]];
+            }
+            [jump setState:[report state]];
+            [jump placeMark];
             [jump configure:[NSString stringWithFormat:@"Go to %@%@",detail,status] label:@"" selected:NO palette:p];
             [navigation addObject:heading]; [navigation addObject:jump];
             if (chosen) active = NSUnionRect(frame,[jump frame]);
-            y += 2*size; continue;
+            y += headingHeight+jumpHeight; continue;
         } else {
             NSInteger key = [row integerValue];
             BOOL saved = archiveHeading && [owner isArchivedTabID:key], chosen = [row isEqual:current];
@@ -162,26 +217,37 @@
             LMTabItem *item = [buttons objectForKey:row];
             LMBarButton *close = [closers objectForKey:row];
             NSString *title = [names objectForKey:row];
-            NSString *name = [NSString stringWithFormat:@"%@%@%@, %lu of %lu",saved ? @"Restore " : @"",title,
-                state == LMTabWorking ? @", working" : state == LMTabNeedsAttention ? @", needs you" : @"",
+            LMRowStatus *report = saved ? nil : [self status:row];
+            NSString *said = report ? [@", " stringByAppendingString:[report spokenAt:now]] :
+                state == LMTabWorking ? @", working" : state == LMTabNeedsAttention ? @", needs you" : @"";
+            NSString *name = [NSString stringWithFormat:@"%@%@%@, %lu of %lu",saved ? @"Restore " : @"",title,said,
                 (unsigned long)[keys indexOfObject:row]+1,(unsigned long)[keys count]];
+            if (report) rowHeight = frame.size.height = tall;
             BOOL reveal = !saved && (!archiveHeading || [owner canArchiveTabID:key]) && ([hoverKey isEqual:row] ||
                 [[self window] firstResponder] == item || [[self window] firstResponder] == close);
             [close setHidden:!reveal];
             if (reveal) {
-                [close setFrame:NSMakeRect(rtl ? inset : NSMaxX(frame)-size,y,size,LMSizeRow)];
+                [close setFrame:NSMakeRect(rtl ? inset : NSMaxX(frame)-size,y+(rowHeight-LMSizeRow)/2,size,LMSizeRow)];
                 [close setIcon:LMIconArchive]; [close setEnabled:YES];
                 [close configure:[@"Archive " stringByAppendingString:title] label:@"" selected:NO palette:p];
                 frame.size.width -= size; if (rtl) frame.origin.x += size;
             }
             [item setFrame:frame]; [item setDropTarget:[dropTarget isEqual:row]];
-            [item showTitle:title icon:state == LMTabWorking ? LMIconClock : state == LMTabNeedsAttention ?
-                LMIconWarning : LMIconDocument detail:NO count:0 arrow:-1];
+            [item setScale:scale];
+            if (report) {
+                [item showStacked:title status:report time:[report timeAt:now]];
+                [self noteAge:report now:now];
+            } else {
+                [item showTitle:title icon:state == LMTabWorking ? LMIconClock : state == LMTabNeedsAttention ?
+                    LMIconWarning : LMIconDocument detail:NO count:0 arrow:-1];
+                [item setState:LMRowQuiet];
+            }
+            [item placeMark];
             [item configure:name label:@"" selected:chosen palette:p];
             if (!saved) [navigation addObject:item];
             if (chosen) active = frame;
         }
-        y += LMSizeRow;
+        y += rowHeight;
     }
     [self showMark:active key:selected changed:!folderNavigation palette:p];
     lmTabLastSearch = NO;

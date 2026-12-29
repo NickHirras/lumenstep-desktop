@@ -244,6 +244,7 @@ enum {
     LMTimeSidebarReveal = 180,
     LMTimeSidebarDismiss = 300,
     LMTimeActivityDelay = 300,
+    LMTimeStatusStep = 333,
     LMTimeLoadingMorph = 650,
     LMTimeProgressCycle = 1000,
     LMTimeProgressTravel = 1600,

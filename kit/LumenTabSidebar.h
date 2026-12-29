@@ -3,6 +3,7 @@
 #import "LumenBar.h"
 #import "LumenTransition.h"
 #import "LumenLayout.h"
+#import "LumenRowStatus.h"
 
 typedef NS_ENUM(NSInteger, LMTabActivity) { LMTabIdle, LMTabWorking, LMTabNeedsAttention };
 @class LMTabSidebar, LMPaneDivider;
@@ -36,6 +37,10 @@ typedef NS_ENUM(NSInteger, LMTabActivity) { LMTabIdle, LMTabWorking, LMTabNeedsA
 - (NSImage *)tabIconForID:(NSInteger)key;
 // Additional searchable context, such as a URL or file path.
 - (NSString *)tabDetailForID:(NSInteger)key;
+// Opt in to rows that report on work: a second line with the state and a time, a mark for
+// the row and its folder, and large text. Nil leaves a row as it is, and archived rows are
+// never asked. Keep it consistent with tabActivityForID:.
+- (LMRowStatus *)tabStatusForID:(NSInteger)key;
 @end
 
 // The owner supplies unique integer occurrence IDs, independent of URLs or titles.
@@ -76,6 +81,9 @@ typedef NS_ENUM(NSInteger, LMTabActivity) { LMTabIdle, LMTabWorking, LMTabNeedsA
     NSInteger lmTabLastKey;
     CGFloat lmTabLastY;
     BOOL lmTabLastSearch, lmTabInTransition;
+    // The one wake a minute for times, and whether nobody could see the last one.
+    NSTimeInterval agesDue, agesAt, agesNext;
+    BOOL agesRest;
 }
 - (id)initWithOwner:(id<LMTabSidebarDelegate>)delegate;
 - (void)setIDs:(NSArray *)ids titles:(NSArray *)names selected:(NSInteger)key;

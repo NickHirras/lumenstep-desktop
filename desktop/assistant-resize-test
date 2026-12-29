@@ -3,8 +3,8 @@
 # Resize Assistant by its edge after a tab's tooltip has shown, with a stand-in for the broker.
 # Hiding the shared tooltip window delivers the next resize while the conversation is being laid
 # out, which once left copies of its buttons behind. Screenshots go to build/assistant-resize/.
-# LUMEN_TEST_APPEARANCE=dark runs it in the dark. desktop/assistant-states-test, desktop/assistant-reading-test and
-# desktop/assistant-worklog-test run other scripts the same way.
+# LUMEN_TEST_APPEARANCE=dark runs it in the dark. desktop/assistant-states-test, desktop/assistant-reading-test,
+# desktop/assistant-worklog-test and desktop/assistant-sidebar-test run other scripts the same way.
 # LUMEN_TEST_PARTS are words that start a session each, side by side, with pictures in a folder of
 # their own. LUMEN_TEST_LIMIT is how many seconds one may take. What opens an address is a stand-in that writes
 # it to opened.log. With `build` it only builds the app, for LUMEN_TEST_APP of later runs.

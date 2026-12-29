@@ -341,6 +341,29 @@ Keep New Tab, Search Tabs and the pin command outside the scrolling rows. Reveal
 
 **Acceptance.** Open enough tabs to overflow. Scroll from the last to the first, search by address, cancel and verify the original scroll position. Reopen search, filter by title and choose the second match with ↓ and Enter. Open two visits to the same URL. Reveal the strip without moving either page, pin it, resize to compact width and back, and close the inactive visit. The selected page keeps its history and scroll position. Reach titles and close the active tab from the keyboard.
 
+### Rows that report on work
+
+A list whose rows stand for work that goes on by itself says how each one is doing without being opened. Give such a row two lines: the title alone on the first, then a short state at the leading edge and a time at the trailing edge. Never take letters from the title for either. Keep the height the same in every state, so news moves no row.
+
+| State | Mark | Words | Time |
+| --- | --- | --- | --- |
+| Waiting for the person | warning sign, warning ink | what it needs, in warning ink | how long ago it asked |
+| Working | turning open ring, accent | **Working** | how long it has run, from the first minute |
+| Failed and not yet seen | cross, critical ink | **Failed**, in critical ink | how long ago |
+| Stopped and not yet seen | square | **Stopped** | how long ago |
+| Finished and not yet seen | check, success ink | **Finished** | how long ago |
+| Nothing to report | none | what tells rows apart, such as who does the work | how long since it last mattered |
+
+Each state has its own shape and its own words, so none depends on color. An outcome's mark goes once the row is opened in a window the person is using. Put the mark in one leading column. Where one row stands for several, such as a closed folder, show the most urgent of theirs in the order of the table above, in place of the folder's icon, and count the states in its spoken name. In a collapsed strip keep the number and put the mark under it.
+
+Write ages as **now**, **16m**, **2h** and **3d**, and after a week as a date in the person's [formats](workflows.md). Say the same facts in the spoken name and the tooltip in full words: “Working for 7 minutes”, “Failed 3 minutes ago, not yet seen”, “Claude Code, last active 2 hours ago”. Use only words the app writes itself. A command, a path, a question's text or anything else from a tool stays out of the list, the tooltip and any notice.
+
+The ring steps eight times a turn, `time.statusStep` apart, and all rings step together. It stands still under Reduce Motion, when its window is not in use and when it is out of sight. A time wakes the app at most once a minute, and only while a label would change and the list can be seen. A minimized window draws at most one more change and then rests.
+
+Where large text leaves a title few letters, give it a second line. Let the state and time start under the mark when they no longer fit beside it. A list with nothing to report keeps its single-line rows.
+
+**Acceptance.** Show one row in each state, and a closed folder holding one that works and one that failed. Read every spoken name. Let a minute pass without news: the working time counts up. Finish a row's work while another is open: it says **Finished**. Open it: the mark goes. Check that no command from a running tool appears anywhere. Collapse the strip, narrow it to its least width, set text to 200% and mirror the window: the marks keep their column and titles stay readable. Under Reduce Motion nothing moves. Run `./lumen kit-test` and `bash desktop/assistant-sidebar-test`.
+
 ### Sidebar Favorites
 
 Use one **Favorites** list for shortcuts. Seed it once on first use. People can add, remove and reorder every entry, including the defaults. Append a new shortcut once. Distinguish destinations by identity and show enough context to tell equal names apart. Keep system destinations and mounted services under **Locations**. Removing a shortcut leaves the destination, current view and mount intact.

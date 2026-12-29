@@ -2156,6 +2156,8 @@ class AssistantBroker(CheckpointActions, LinkActions, StepActions):
         return complete
 
     def _save_threads_locked(self) -> bool | None:
+        for t in self.threads:
+            assistant_streams.note_activity(t)
         if not self.personal:
             return
         if self._history_unread:
@@ -4666,7 +4668,8 @@ class AssistantBroker(CheckpointActions, LinkActions, StepActions):
                                             archived=True, messages=[]))
                     continue
                 pub_t = {k: assistant_timeline.copied(v) for k, v in t.items() if not str(k).startswith('_')
-                         and k not in ('messages', 'turn_recovery', 'worktree_cleanup_identity', 'title_pending', 'title_origin', 'group_title_stamp')}
+                         and k not in ('messages', 'turn_recovery', 'worktree_cleanup_identity', 'title_pending', 'title_origin', 'group_title_stamp', 'activity_seen')}
+                pub_t.update(assistant_streams.row_times(t))
                 pub_t['library_revision'] = console_library._revision(t)
                 pub_t['watching_ci'] = bool(t.get('_ci'))
                 pub_t['busy'] = self._thread_busy_locked(t)

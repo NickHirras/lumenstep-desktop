@@ -1,0 +1,6 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Take Assistant's chat list through chats that work, wait, finish, fail and grow old, with a
+# stand-in for the broker. Pictures go to build/assistant-sidebar/.
+export LUMEN_TEST_SCRIPT=test_assistant_sidebar.py LUMEN_TEST_LIMIT=${LUMEN_TEST_LIMIT:-420}
+exec bash "$(dirname "$0")/assistant-resize-test"

@@ -320,6 +320,7 @@ def show_interrupted(thread):
     message['stopped'] = True
     message['error'] = 'The turn was interrupted. Review the conversation before asking to continue.'
     thread['status'] = message['error']
+    thread['unread'] = message.get('id')
 
 
 def recover_turn(thread, *, was_running, unfinished=False):
@@ -327,6 +328,9 @@ def recover_turn(thread, *, was_running, unfinished=False):
 
     `unfinished` says that an action was under way in the reply as it was saved, before anything ended it.
     """
+    seen = thread.get('activity_seen')
+    if isinstance(seen, list) and len(seen) == 3:
+        seen[1] = False  # a restart ending a turn does not make the chat new again
     schedule = thread.get('schedule')
     automatic = isinstance(schedule, dict) and schedule.get('awaiting_result')
     turn_finished(thread, 'The previous session ended during an automatic prompt.')
@@ -440,6 +444,33 @@ def tick(broker):
     if changed:
         broker._broadcast_state()
     return True
+
+
+def note_activity(thread):
+    """Date the last thing a person would care about: a message, a reply, a question.
+
+    The list shows its age. What was seen is saved with it, so a restart or a
+    rename does not make an old chat look new."""
+    messages = thread.get('messages') or []
+    asking = thread.get('pending_question') or thread.get('pending_approval')
+    seen = [messages[-1].get('id') if messages else None, bool(thread.get('running')), bool(asking)]
+    before = thread.get('activity_seen')
+    if before == seen:
+        return
+    if before is not None:
+        thread['activity_at'] = time.time()
+    elif not thread.get('activity_at'):
+        thread['activity_at'] = thread.get('updated_at')
+    thread['activity_seen'] = seen
+
+
+def row_times(thread):
+    """The times a chat's row counts from: its last activity, and a running turn's start."""
+    note_activity(thread)
+    times = {'activity_at': thread.get('activity_at')}
+    if thread.get('running'):
+        times['turn_started'] = thread.get('updated_at')  # set when a turn starts or resumes
+    return times
 
 
 def turn_finished(thread, error=''):
