@@ -18,6 +18,7 @@ testenv.isolate()
 import assistant_streams
 from assistant_broker import AssistantBroker
 from assistant_drivers import BaseTurnHandle
+import console_project
 
 # Every phrase the list once accepted from a chat's status. An agent can title a tool with any.
 PHRASES = ('Starting…', 'Responding…', 'Working…', 'Resuming…', 'Reading text in the image on this device…',
@@ -182,6 +183,74 @@ class BrokerActivityTest(unittest.TestCase):
             broker.resolve_approval(thread['id'], thread['pending_approval']['id'], 'allow_once')
             asking.join(5)
         self.assertGreaterEqual(self.saved()['activity_at'], asked)
+        broker._turn_handles.clear()
+
+    def watched(self, broker):
+        """The first chat watching the checks of a commit."""
+        path = self.home / 'project'
+        (path / '.git').mkdir(parents=True, exist_ok=True)
+
+        def git(root, *args, optional=False):  # a checkout on GitHub, for the real `_ci` to read
+            if args[:1] == ('rev-parse',):
+                return '1' * 40 + '\n'
+            return 'https://github.com/sample/project.git\n' if '--get' in args else ''
+
+        self.enterContext(mock.patch.object(console_project, '_git', side_effect=git))
+        thread = broker.threads[0]
+        thread.update(attached_folders=[str(path)], cwd=str(path))
+        plan = dict(path=str(path), repo='github.com/sample/project', commit='1' * 40)
+        thread['_ci_offer'] = plan
+        with mock.patch.object(broker._pool, 'submit'):
+            broker._dispatch_ui_op(dict(op='watch_ci', thread_id=thread['id'], **plan))
+        return thread
+
+    def checks_end(self, broker, thread, runs):
+        """GitHub has these runs for the commit, newest first, and gives as many as are asked for."""
+        def gh(argv, **kwargs):
+            self.assertEqual(argv[0], '/usr/bin/gh')
+            limit = int(argv[argv.index('--limit')+1])
+            return mock.Mock(stdout=''.join(run + '\n' for run in runs[:limit]).encode())
+
+        with mock.patch('subprocess.run', side_effect=gh):
+            assistant_streams._read_ci(broker, thread['id'], thread['_ci'])
+
+    def test_ci_passed_is_said_only_when_every_run_was_read(self):
+        broker = self.broker()
+        good, bad, cut = 'Build\tsuccess\turl', 'Build\tfailure\turl', 'Build'
+        for name, runs, outcome in (
+                ('the eleventh run failed', [good]*10 + [bad], 'failed'),
+                ('ninety-nine passed', [good]*99, 'passed'),
+                ('the list came back full', [good]*100 + [bad], ''),
+                ('full, with a failure in it', [good, bad] + [good]*99, 'failed'),
+                ('a line that cannot be read', [good, cut], ''),
+                ('a failure beside such a line', [bad, cut], 'failed')):
+            with self.subTest(name):
+                thread = self.watched(broker)
+                self.checks_end(broker, thread, runs)
+                self.assertEqual(thread['ci_outcome'], outcome)
+                self.assertNotIn('_ci', thread)
+
+    def test_checks_ending_do_not_redate_a_question(self):
+        broker = self.broker()
+        thread = self.watched(broker)
+        thread.update(running=True, messages=[{'id': 'a', 'role': 'assistant', 'text': ''}])
+        handle = broker._turn_handles[thread['id']] = BaseTurnHandle()
+        asked = time.time()
+        with mock.patch.object(broker, '_attention_notice'):
+            asking = threading.Thread(target=broker._request_thread_question, args=(thread['id'],),
+                                      kwargs=dict(question='Which?', options=['A', 'B'], turn=handle),
+                                      daemon=True)
+            asking.start()
+            deadline = time.monotonic() + 5
+            while not thread.get('pending_question') and time.monotonic() < deadline:
+                time.sleep(.01)
+            with mock.patch.object(assistant_streams.time, 'time', return_value=asked + 240):
+                self.checks_end(broker, thread, ['Build\tsuccess\turl'])
+            row = broker.ui_state_payload()['threads'][0]
+            self.assertEqual(row['activity_at'], asked + 240)  # the checks are news of their own
+            self.assertAlmostEqual(row['pending_question']['asked_at'], asked, delta=5)
+            broker.resolve_question(thread['id'], thread['pending_question']['id'], option_index=0)
+            asking.join(5)
         broker._turn_handles.clear()
 
     def test_choosing_a_chat_is_not_yet_seeing_it(self):

@@ -472,6 +472,7 @@
 }
 // Bring the times up to date and say that the spoken names changed: no other event does.
 - (void)refreshAges {
+    if (![self timesInView]) return;  // hidden or gone from the screens since this was asked for
     [self arrange];
     [[NSNotificationCenter defaultCenter] postNotificationName:LMAccessibilityCollectionChangedNotification object:self];
 }

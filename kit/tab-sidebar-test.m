@@ -97,6 +97,7 @@ static int asked;
 }
 @end
 
+static NSUInteger refreshed;  // times the rows were brought up to date and said so
 @interface TestSidebar : LMTabSidebar
 - (void)checkFlatReports;
 - (void)checkReports;
@@ -121,6 +122,7 @@ static BOOL mirrored;
     [[NSNotificationCenter defaultCenter] postNotificationName:name object:[self window]];
 }
 - (void)turnRunLoop { [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.2]]; }
+- (void)countRefresh:(NSNotification *)note { refreshed++; }
 // Only times that can be seen wake the app.
 - (void)checkAges {
     ReportHost *host = (ReportHost *)owner;
@@ -148,6 +150,25 @@ static BOOL mirrored;
     [self arrange];
     [list scrollPoint:NSMakePoint(0,LMSizeHeader/2)];
     assert(agesDue == 0);
+    // A refresh that scrolling asked for does nothing if the list goes out of sight first.
+    [self post:@"LumenWindowDidEnterScreens"];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(countRefresh:)
+        name:LMAccessibilityCollectionChangedNotification object:self];
+    for (int hidden=0; hidden<2; ++hidden) {
+        [list scrollPoint:NSMakePoint(0,30*LMSizeHeader)];
+        [[self itemFor:100] showTime:[[self itemFor:100] timed] text:@"old"];
+        [list scrollPoint:NSZeroPoint];  // the recent row is back in view, out of date
+        NSUInteger before = refreshed;
+        if (hidden) [self setHidden:YES];
+        else [self post:@"LumenWindowDidLeaveScreens"];
+        [self turnRunLoop];
+        assert(refreshed == before && agesDue == 0);
+        if (hidden) [self setHidden:NO];
+        else [self post:@"LumenWindowDidEnterScreens"];
+    }
+    [[NSNotificationCenter defaultCenter] removeObserver:self name:LMAccessibilityCollectionChangedNotification
+        object:self];
+    [self post:@"LumenWindowDidLeaveScreens"];
     // Seen again, without the keyboard: brought up to date once, and waited for.
     [[self itemFor:100] showTime:[[self itemFor:100] timed] text:@"old"];
     [self post:@"LumenWindowDidEnterScreens"];

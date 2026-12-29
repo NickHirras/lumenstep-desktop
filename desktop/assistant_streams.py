@@ -555,7 +555,7 @@ def _read_ci(broker, tid, watch):
     import os
     from pathlib import Path
     import subprocess
-    from console_project import _ci
+    from console_project import CI_RUNS, _ci
 
     path = watch['path']
     done = True
@@ -579,13 +579,16 @@ def _read_ci(broker, tid, watch):
                                          GH_NO_UPDATE_NOTIFIER='1', NO_COLOR='1', TERM='dumb'))
         rows = [line.split('\t') for line in result.stdout.decode().splitlines()]
         states = [row[1] for row in rows if len(row) == 3]
-        if len(states) != len(rows):
-            raise ValueError
+        whole = len(states) == len(rows) < CI_RUNS  # every run of the commit is here and legible
         done = bool(states) and all(s in ('success', 'skipped', 'failure', 'cancelled', 'timed_out',
                                           'neutral', 'action_required', 'startup_failure', 'stale') for s in states)
-        status = ', '.join(f'{states.count(s)} {s}' for s in sorted(set(states))) or 'No runs yet'
+        done = done or len(states) != len(rows)  # what cannot be read is not waited for
+        counts = ', '.join(f'{states.count(s)} {s}' for s in sorted(set(states)))
+        status = ' · '.join(filter(None, (counts, '' if whole else 'Not every run was read'))) or 'No runs yet'
         if done:
             outcome = ci_outcome(states)
+            if not whole and outcome != 'failed':  # a run that was not read may have failed
+                outcome = ''
         else:
             status += ' · Watching'
     except (OSError, subprocess.SubprocessError):

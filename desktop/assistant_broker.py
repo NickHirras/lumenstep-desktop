@@ -3346,6 +3346,7 @@ class AssistantBroker(CheckpointActions, LinkActions, StepActions):
                 'title': title,
                 'detail': detail,
                 'tool_name': tool_name,
+                'asked_at': time.time(),  # the row's age while it waits, whatever else happens
             }
             t['status'] = 'Needs approval'
             self._save_threads_locked()  # the row's age is that of the request, restart or not
@@ -3426,6 +3427,7 @@ class AssistantBroker(CheckpointActions, LinkActions, StepActions):
                 'question': clean_q,
                 'options': clean_opts,
                 'allow_custom': bool(allow_custom),
+                'asked_at': time.time(),
             }
             t['status'] = 'Needs answer'
             self._save_threads_locked()

@@ -1,6 +1,17 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Take Assistant's chat list through chats that work, wait, finish, fail and grow old, with a
-# stand-in for the broker. Pictures go to build/assistant-sidebar/.
+# stand-in for the broker. Pictures go to build/assistant-sidebar/. First, desktop/sidebar-test.m
+# gives the window's own code what a real compositor cannot: AppKit ahead of the keyboard's
+# announcement, a window off every screen and numbers no broker should send.
+set -euo pipefail
+podman run --rm --init --network=none --cpus=4 --security-opt label=disable -v "$(cd "$(dirname "$0")/.." && pwd):/work:ro" -w /work \
+    "${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}" bash -ec '
+    set -o pipefail
+    gcc $(gnustep-config --objc-flags) -std=gnu11 -MF /dev/null -o /tmp/sidebar-test desktop/sidebar-test.m \
+        $(gnustep-config --gui-libs) $(pkg-config --cflags --libs md4c)
+    mkdir -m 700 /tmp/run
+    HOME=/tmp XDG_RUNTIME_DIR=/tmp/run timeout -k 2 120 xvfb-run -a /tmp/sidebar-test 2>&1 |
+        grep -vE "X-Windows error|on display:|^ +type:|serial number:|request code:|NSRegularExpression|offsets for style|^$"'
 export LUMEN_TEST_SCRIPT=test_assistant_sidebar.py LUMEN_TEST_LIMIT=${LUMEN_TEST_LIMIT:-420}
 exec bash "$(dirname "$0")/assistant-resize-test"

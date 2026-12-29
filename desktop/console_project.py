@@ -24,6 +24,7 @@ _ACTIONS = {
 }
 _CI = re.compile(r'(?:https://github\.com/|git@github\.com:)([\w-]+/[\w.-]+?)(?:\.git)?/?', re.ASCII)
 _FAILURE = re.compile(r'\b(error|failed|failure|fail|traceback|fatal)\b', re.I)
+CI_RUNS = 100  # `gh run list` gives no more than it is asked for: a full list may not be all
 _CHANGED = 'The project changed. Open it again to review the new contents.'
 _ENTER = ('\n', '\r', curses.KEY_ENTER)
 _BACK = ('\x1b', '\x03', '\x04')
@@ -130,7 +131,7 @@ def _ci(root):
     if not match or not head or match[1].endswith(('/.', '/..')):
         raise ValueError('CI needs a commit and a github.com origin.')
     return ['/usr/bin/gh', 'run', 'list', '--repo', 'github.com/'+match[1], '--commit', head,
-            '--limit', '10', '--json', 'workflowName,status,conclusion,url',
+            '--limit', str(CI_RUNS), '--json', 'workflowName,status,conclusion,url',
             '--jq', '.[] | [.workflowName, (if .conclusion == "" then .status else .conclusion end), .url] | @tsv']
 
 

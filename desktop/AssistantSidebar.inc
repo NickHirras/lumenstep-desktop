@@ -3,16 +3,30 @@
 // window's own or the person's: never the chat's status or a tool's label, which an agent writes
 // and which can be a whole command or a path, secrets and all.
 
-// The window that has the keyboard as the theme says it, 0 when another app has it, -1 until
-// told. AppKit does not know, and goes on calling the last window key.
-static NSInteger assistantKeyboardWindow = -1;
+// The window that has the keyboard as the theme says it, 0 when another app has it or nothing has
+// been said yet: what is not announced is not focus. AppKit does not know, and goes on calling the
+// last window key.
+static NSInteger assistantKeyboardWindow = 0;
+
+// JSON's true and false are numbers to Foundation, and would count as 1 and 0.
+static BOOL assistantIsNumber(id value) {
+    return [value isKindOfClass:[NSNumber class]] && ![value isKindOfClass:[[NSNumber numberWithBool:YES] class]];
+}
 
 // A whole number from the broker, or 0 for anything else.
 static long assistantWhole(NSDictionary *d, NSString *key) {
     id value = [d objectForKey:key];
-    if (![value isKindOfClass:[NSNumber class]]) return 0;
+    if (!assistantIsNumber(value)) return 0;
     double number = [value doubleValue];
     return number >= 1 && number <= 1000000 && number == (long)number ? (long)number : 0;
+}
+
+// Seconds since 1970 from the broker, or 0 for unknown: no number, not finite, negative or more
+// than a day ahead of this clock.
+static NSTimeInterval assistantTime(NSDictionary *d, NSString *key) {
+    id value = [d objectForKey:key];
+    double when = assistantIsNumber(value) ? [value doubleValue] : 0;
+    return isfinite(when) && when >= 0 && when <= [[NSDate date] timeIntervalSince1970] + 86400 ? when : 0;
 }
 
 // What a running turn is doing, worded from the broker's closed set. Nil for just working.
@@ -33,11 +47,13 @@ static NSString *assistantActivity(NSDictionary *t) {
     [center addObserver:self selector:@selector(readerMoved:) name:@"LumenKeyboardFocus" object:nil];
     [center addObserver:self selector:@selector(readerMoved:) name:NSWindowDidBecomeKeyNotification object:window];
     [center addObserver:self selector:@selector(readerMoved:) name:NSWindowDidDeminiaturizeNotification object:window];
+    [center addObserver:self selector:@selector(readerMoved:) name:LMStatusLeftScreens object:window];
+    [center addObserver:self selector:@selector(readerMoved:) name:LMStatusEnteredScreens object:window];
 }
 
 - (BOOL)isBeingRead {
-    return [window isKeyWindow] && (assistantKeyboardWindow < 0 || assistantKeyboardWindow == [window windowNumber]) &&
-        [window isVisible] && ![window isMiniaturized];
+    return [window isKeyWindow] && assistantKeyboardWindow == [window windowNumber] &&
+        [window isVisible] && ![window isMiniaturized] && !lmOffScreens(window);
 }
 
 // The open chat counts as seen only while its window is on screen and has the keyboard.
@@ -55,6 +71,8 @@ static NSString *assistantActivity(NSDictionary *t) {
 
 - (void)readerMoved:(NSNotification *)note {
     if ([[note name] isEqual:@"LumenKeyboardFocus"]) assistantKeyboardWindow = [[note object] integerValue];
+    else if ([[note name] isEqual:LMStatusLeftScreens] || [[note name] isEqual:LMStatusEnteredScreens])
+        lmNoteScreens(note);
     NSDictionary *state = [AssistantBrokerClient shared]->state;
     if (state && !awaitingState) [self readCurrentChat:state];
 }
@@ -62,18 +80,14 @@ static NSString *assistantActivity(NSDictionary *t) {
 - (LMRowStatus *)tabStatusForID:(NSInteger)key {
     NSDictionary *t = [self tabForNumber:key];
     if (!t) return nil;
-    id stamp = [t objectForKey:@"activity_at"];
-    if (![stamp isKindOfClass:[NSNumber class]]) stamp = [t objectForKey:@"updated_at"];
-    NSTimeInterval active = [stamp isKindOfClass:[NSNumber class]] ? [stamp doubleValue] : 0;
-    if (dictSub(t, @"pending_approval") || dictSub(t, @"pending_question"))
-        return [LMRowStatus statusWithState:LMRowNeedsYou since:active
-            words:dictSub(t, @"pending_approval") ? @"Needs approval" : @"Needs answer" detail:nil];
-    if (dictBool(t, @"running")) {
-        id start = [t objectForKey:@"turn_started"];
-        return [LMRowStatus statusWithState:LMRowWorking
-            since:[start isKindOfClass:[NSNumber class]] ? [start doubleValue] : 0 words:@"Working"
+    NSTimeInterval active = assistantTime(t, @"activity_at") ?: assistantTime(t, @"updated_at");
+    NSDictionary *approval = dictSub(t, @"pending_approval"), *request = approval ?: dictSub(t, @"pending_question");
+    if (request)  // as old as the request, not as anything that has happened to the chat since
+        return [LMRowStatus statusWithState:LMRowNeedsYou since:assistantTime(request, @"asked_at") ?: active
+            words:approval ? @"Needs approval" : @"Needs answer" detail:nil];
+    if (dictBool(t, @"running"))
+        return [LMRowStatus statusWithState:LMRowWorking since:assistantTime(t, @"turn_started") words:@"Working"
             detail:assistantActivity(t)];
-    }
     NSString *unread = dictStr(t, @"unread");
     BOOL seen = [dictStr(t, @"id") isEqual:selectedThreadID] && [self isBeingRead];
     if ([unread length] && !seen) {
