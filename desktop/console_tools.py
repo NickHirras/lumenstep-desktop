@@ -12,7 +12,8 @@ import time
 # Driver labels can contain an entire shell command. Only carry known names
 # into the terminal. A matching name never confers permission to run a tool.
 _AGENT_TOOLS = {'Bash', 'Edit', 'Glob', 'Grep', 'Inspect', 'Read', 'Search', 'Write',
-                'MultiEdit', 'WebFetch', 'WebSearch', 'Task', 'fileChange', 'commandExecution'}
+                'MultiEdit', 'WebFetch', 'WebSearch', 'Task', 'fileChange', 'commandExecution',
+                'Command', 'Delete', 'Move', 'Fetch', 'Plan'}
 _STATES = {
     'pending': ('warning', '○', 'Pending'),
     'running': ('accent', '●', 'Running'),

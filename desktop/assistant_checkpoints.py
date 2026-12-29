@@ -59,7 +59,7 @@ COARSE_DIFF_CELLS = 40_000_000
 DELETED = 'DELETED'
 SKIP_DIRS = frozenset({
     '.git', 'node_modules', '__pycache__', '.venv', 'venv', 'target', 'dist', '.cache',
-    'assistant-checkpoints', 'lumen-assistant-checkpoints',
+    'assistant-checkpoints', 'lumen-assistant-checkpoints', 'assistant-steps', 'lumen-assistant-steps',
 })
 # Beyond the shared credential shield: agent sign-ins, and files that hold a token.
 _AUTH_DIRS = ('.claude', '.codex', '.grok', '.copilot', '.gemini', '.config/gh', '.config/gcloud')

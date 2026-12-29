@@ -18,6 +18,7 @@ import socket
 import time
 from typing import TYPE_CHECKING
 
+from assistant_timeline import Call, text_of
 import local_models
 import local_runtime
 
@@ -491,7 +492,6 @@ def run_local_agent_turn(provider_id: str, req: TurnRequest, cb: TurnCallbacks, 
                          runtime_dir: Path) -> str:
     """Answer one turn, running up to MAX_TOOL_ROUNDS rounds of desktop tools."""
     on_text = cb.on_text_delta or (lambda _: None)
-    on_tool = cb.on_tool_event or (lambda *_: None)
     stopped = handle._cancel_event.is_set
 
     def plain():
@@ -575,12 +575,13 @@ def run_local_agent_turn(provider_id: str, req: TurnRequest, cb: TurnCallbacks, 
                 if stopped():
                     return text
                 label = f'lumen-mcp · {name}'
-                on_tool(call_id, label, 'running', _shorten(json.dumps(arguments, ensure_ascii=False), 160))
+                cb.tool(call_id, label, 'running', Call(name=label, args=arguments),
+                        _shorten(json.dumps(arguments, ensure_ascii=False), 160))
                 ok, result = _call_tool(path, token, name, arguments, stopped)
                 if stopped() and not ok:
                     return text  # Stop also declines an open approval. That is not a tool error.
                 output = compact_result(result)
-                on_tool(call_id, label, 'done' if ok else 'error', _shorten(output, 160))
+                cb.tool(call_id, label, 'done' if ok else 'error', Call(output=text_of(result)), _shorten(output, 160))
                 item.add(call_id, name, arguments, output if ok else f'Error: {output}')
                 if stopped():
                     return text

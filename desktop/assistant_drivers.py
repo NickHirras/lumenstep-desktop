@@ -32,6 +32,8 @@ import time
 import uuid
 
 import assistant_approvals
+import assistant_timeline
+from assistant_timeline import Call, Change
 
 
 # Each built-in `install_hint` is the vendor's own Linux installer command. It installs for the
@@ -1085,10 +1087,71 @@ def probe_provider_status(
 class TurnCallbacks:
     on_text_delta: object = None
     on_thinking_delta: object = None
-    on_tool_event: object = None
+    on_tool_event: object = None         # (id, label, state, detail)
     on_permission_request: object = None
     on_remote_session: object = None
     on_usage: object = None
+    on_step: object = None               # (id, label, state, detail, Call), in place of on_tool_event
+    on_note: object = None               # (text)
+
+    def tool(self, call_id: str, label: str, state: str, call: Call, detail: str = '') -> None:
+        """Report an action. An empty label or state is one that has not changed."""
+        if callable(self.on_step):
+            self.on_step(call_id, label, state, detail, call)
+        elif callable(self.on_tool_event) and not call.quiet:
+            self.on_tool_event(call_id, label, state or 'running', detail)
+
+    def think(self, delta: str) -> None:
+        if delta and callable(self.on_thinking_delta):
+            self.on_thinking_delta(delta)
+
+    def note(self, text: str) -> None:
+        if callable(self.on_note):
+            self.on_note(text)
+
+
+class _Reply:
+    """The prose of a turn as it arrives. What an agent says in two messages is two paragraphs."""
+
+    def __init__(self, cb: TurnCallbacks):
+        self.cb = cb
+        self._parts: list[str] = []
+        self._message = None
+        self._apart = False    # something else came after the last prose
+        self._calls: set[str] = set()
+
+    def __bool__(self) -> bool:
+        return bool(self._parts)
+
+    def __str__(self) -> str:
+        return ''.join(self._parts)
+
+    def say(self, delta: str, message=None) -> None:
+        """`message` tells apart the messages of an agent that names them."""
+        if not delta:
+            return
+        other = None not in (message, self._message) and message != self._message
+        if (self._apart or other) and self._parts and not self._parts[-1].endswith('\n\n'):
+            delta = '\n\n' + delta.lstrip('\r\n')
+        self._message = message if message is not None else self._message
+        self._apart = False
+        self._parts.append(delta)
+        if callable(self.cb.on_text_delta):
+            self.cb.on_text_delta(delta)
+
+    def tool(self, call_id: str, label: str, state: str, call: Call, detail: str = '') -> None:
+        # News of an action that is listed already may come in the middle of a sentence.
+        self._apart = self._apart or not call_id or call_id not in self._calls
+        self._calls.add(call_id)
+        self.cb.tool(call_id, label, state, call, detail)
+
+    def think(self, delta: str) -> None:
+        self._apart = self._apart or bool(delta.strip())
+        self.cb.think(delta)
+
+    def note(self, text: str) -> None:
+        self._apart = True
+        self.cb.note(text)
 
 
 def _report_usage(cb, counts, cost=None):
@@ -1725,6 +1788,27 @@ class _AgentRpc:
             self.closed.set()
 
 
+def _claude_result(block: dict, said) -> tuple[str, Call]:
+    """What a tool returned. `said` is Claude Code's own record of it, which has the exact lines of an edit."""
+    output = assistant_timeline.text_of(block.get('content'))
+    failed = bool(block.get('is_error'))
+    said = said if isinstance(said, dict) else {}
+    call = Call(output=re.sub(r'^<tool_use_error>(.*)</tool_use_error>$', r'\1', output, flags=re.S))
+    if failed:
+        code = re.match(r'(?:Error: )?Exit code (\d{1,3})(?:\n|$)', output)
+        call.exit = int(code[1]) if code else None
+    elif said.get('interrupted') is False and not (said.get('backgroundTaskId') or said.get('returnCodeInterpretation')):
+        call.exit = 0
+    patch = assistant_timeline.structured_patch(said.get('structuredPatch'))
+    if patch and isinstance(said.get('filePath'), str):
+        call.changes = [Change(said['filePath'], patch=patch)]
+    read = said.get('file') if isinstance(said.get('file'), dict) else {}
+    start, count, total = (read.get(key) for key in ('startLine', 'numLines', 'totalLines'))
+    if all(type(n) is int for n in (start, count, total)) and 0 < count < total:
+        call.lines = (start, start + count - 1)
+    return 'cancelled' if said.get('interrupted') is True else 'error' if failed else 'done', call
+
+
 def run_claude_turn(
     binary: str,
     req: TurnRequest,
@@ -1758,7 +1842,8 @@ def run_claude_turn(
         except OSError:
             pass  # it ended already, and why is read below
 
-        collected = []
+        reply = _Reply(cb)
+        said = 0               # the model's messages, counted, as the deltas do not name theirs
         saw_deltas = False
         assert proc.stdout is not None
         for line in proc.stdout:
@@ -1778,44 +1863,42 @@ def run_claude_turn(
                 cb.on_remote_session(sid)
 
             etype = ev.get('type')
-            if etype == 'stream_event':
+            msg = ev.get('message') if isinstance(ev.get('message'), dict) else {}
+            blocks = [b for b in msg.get('content') or () if isinstance(b, dict)] \
+                if isinstance(msg.get('content'), list) else []
+            inside = bool(ev.get('parent_tool_use_id'))   # a sub-agent's. Its actions are listed, its words are not
+            if etype == 'stream_event' and not inside:
                 inner = ev.get('event') if isinstance(ev.get('event'), dict) else {}
                 delta = inner.get('delta') if isinstance(inner.get('delta'), dict) else {}
                 dtype = delta.get('type')
-                if dtype == 'text_delta' and isinstance(delta.get('text'), str):
+                if inner.get('type') == 'message_start':
+                    said += 1
+                elif dtype == 'text_delta' and isinstance(delta.get('text'), str):
                     saw_deltas = True
-                    collected.append(delta['text'])
-                    if callable(cb.on_text_delta):
-                        cb.on_text_delta(delta['text'])
+                    reply.say(delta['text'], said)
                 elif dtype == 'thinking_delta' and isinstance(delta.get('thinking'), str):
-                    if callable(cb.on_thinking_delta):
-                        cb.on_thinking_delta(delta['thinking'])
+                    saw_deltas = True
+                    reply.think(delta['thinking'])
             elif etype == 'assistant':
-                msg = ev.get('message') if isinstance(ev.get('message'), dict) else {}
-                for block in msg.get('content') or ():
-                    if not isinstance(block, dict):
+                for block in blocks:
+                    if block.get('type') == 'tool_use':
+                        name = str(block.get('name') or 'tool')
+                        reply.tool(str(block.get('id') or uuid.uuid4().hex[:8]), clean_tool_display_name(name), 'running',
+                                   Call(name=name, args=block.get('input')),
+                                   json.dumps(block.get('input') or {}, ensure_ascii=False)[:200])
+                    elif inside or saw_deltas:
                         continue
-                    if block.get('type') == 'tool_use' and callable(cb.on_tool_event):
-                        cb.on_tool_event(
-                            str(block.get('id') or uuid.uuid4().hex[:8]),
-                            clean_tool_display_name(str(block.get('name') or 'tool')),
-                            'running',
-                            json.dumps(block.get('input') or {}, ensure_ascii=False)[:200],
-                        )
-                    elif block.get('type') == 'text' and not saw_deltas and isinstance(block.get('text'), str):
-                        collected.append(block['text'])
-                        if callable(cb.on_text_delta):
-                            cb.on_text_delta(block['text'])
+                    elif block.get('type') == 'text' and isinstance(block.get('text'), str):
+                        reply.say(block['text'], msg.get('id'))
+                    elif block.get('type') == 'thinking' and isinstance(block.get('thinking'), str):
+                        reply.think(block['thinking'])
             elif etype == 'user':
-                msg = ev.get('message') if isinstance(ev.get('message'), dict) else {}
-                for block in msg.get('content') or ():
-                    if isinstance(block, dict) and block.get('type') == 'tool_result' and callable(cb.on_tool_event):
-                        cb.on_tool_event(
-                            str(block.get('tool_use_id') or ''),
-                            '',
-                            'error' if block.get('is_error') else 'done',
-                            '',
-                        )
+                for block in blocks:
+                    if block.get('type') == 'tool_result':
+                        state, call = _claude_result(block, ev.get('tool_use_result') if len(blocks) == 1 else None)
+                        reply.tool(str(block.get('tool_use_id') or ''), '', state, call)
+            elif etype == 'system' and ev.get('subtype') == 'compact_boundary':
+                reply.note('Context compacted')
             elif etype == 'result':
                 if ev.get('is_error'):
                     if ev.get('api_error') == 'no_credential':
@@ -1824,22 +1907,20 @@ def run_claude_turn(
                 if not req.remote_session_id:
                     _report_usage(cb, ev.get('usage'), ev.get('total_cost_usd'))
                 res_txt = ev.get('result')
-                if isinstance(res_txt, str) and res_txt and not collected:
-                    collected.append(res_txt)
-                    if callable(cb.on_text_delta):
-                        cb.on_text_delta(res_txt)
+                if isinstance(res_txt, str) and not reply:
+                    reply.say(res_txt)
                 # The last event. A command it left running may keep the output open much longer.
-                return ''.join(collected)
+                return str(reply)
 
         if handle._cancel_event.is_set():
-            return ''.join(collected)
+            return str(reply)
         try:
             failed = proc.wait(timeout=5.0) != 0
         except subprocess.TimeoutExpired:
             failed = True
         if failed:
             raise agent.stopped_early()
-        return ''.join(collected)
+        return str(reply)
     finally:
         if agent is not None:
             agent.finish()
@@ -1921,6 +2002,58 @@ def _acp_permission(options, req, cb, title, tool_call):
     return {'outcome': 'selected', 'optionId': chosen}
 
 
+_ACP_KINDS = {'read': 'read', 'edit': 'edit', 'delete': 'edit', 'move': 'edit', 'search': 'search',
+              'execute': 'command', 'fetch': 'fetch'}
+_ACP_LABELS = {'read': 'Read', 'edit': 'Edit', 'delete': 'Delete', 'move': 'Move', 'search': 'Search',
+               'execute': 'Command', 'fetch': 'Fetch'}
+_ACP_STATES = {'completed': 'done', 'done': 'done', 'failed': 'error', 'cancelled': 'cancelled',
+               'pending': 'running', 'in_progress': 'running', 'running': 'running'}
+# A tool's name: one word, or a server and a word. Anything longer may be what the tool was given.
+_BARE_TOOL = re.compile(r'(?:[\w.-]{1,64} · )?[A-Za-z][\w.-]{0,63}')
+
+
+def _acp_label(upd: dict) -> str:
+    """The tool's name. An agent's title often is the whole command, which status and export must not carry."""
+    title, kind = str(upd.get('title') or ''), str(upd.get('kind') or '')
+    ours = assistant_timeline.app_tool(str(upd.get('name') or '')) or assistant_timeline.app_tool(title)
+    if ours:
+        return assistant_timeline.LUMEN_PREFIX + ours
+    for words in (str(upd.get('name') or ''), '' if kind == 'execute' else title):
+        name = clean_tool_display_name(words)
+        if _BARE_TOOL.fullmatch(name):
+            return name
+    return _ACP_LABELS.get(kind, 'Tool')
+
+
+def _acp_call(upd: dict) -> Call:
+    """What an ACP `tool_call` or `tool_call_update` says. Either may leave out any part."""
+    call = Call(name=str(upd.get('name') or ''), tool=_ACP_KINDS.get(upd.get('kind'), ''),
+                args=upd.get('rawInput'), title=str(upd.get('title') or ''),
+                files=[str(place['path']) for place in upd.get('locations') or ()
+                       if isinstance(place, dict) and place.get('path')])
+    said = []
+    for part in upd.get('content') or () if isinstance(upd.get('content'), list) else ():
+        if not isinstance(part, dict):
+            continue
+        if part.get('type') == 'diff':
+            old = part.get('oldText')
+            call.changes.append(Change(str(part.get('path') or ''), old if isinstance(old, str) else None,
+                                       str(part.get('newText') or '')))
+        elif isinstance(part.get('content'), dict):
+            said.append(assistant_timeline.text_of(part['content']))
+    raw = upd.get('rawOutput')
+    if isinstance(raw, dict):
+        found = [raw, *(raw[key] for key in ('metadata', 'result') if isinstance(raw.get(key), dict))]
+        call.exit = next((place[key] for place in found for key in ('exitCode', 'exit_code', 'exit')
+                          if type(place.get(key)) is int), None)
+    output = '\n'.join(filter(None, said)) or assistant_timeline.text_of(raw)
+    if output:   # some agents fence what a command printed
+        call.output = re.sub(r'\A\s*```\w*\n(.*?)\n?```\s*\Z', r'\1', output, flags=re.S)
+    if not call.name and not call.tool and _BARE_TOOL.fullmatch(clean_tool_display_name(call.title)):
+        call.name = call.title
+    return call
+
+
 _ACP_STOPS = {
     'cancelled': '{name} stopped before it finished.',
     'max_tokens': '{name} reached the longest reply it can write. Ask it to go on.',
@@ -1944,7 +2077,7 @@ def run_acp_turn(
     cmd = build_acp_command(binary, req, extra_args=extra_args, is_agy=is_agy, is_copilot=is_copilot)
     name = name or ('Google Antigravity' if is_agy else 'GitHub Copilot' if is_copilot else 'The agent')
     agent = _Agent(name, cmd, req, handle, env=_child_env(req, is_agy=is_agy, is_copilot=is_copilot))
-    collected: list[str] = []
+    reply = _Reply(cb)
     accepting_updates = False
     saw_message_id = False
 
@@ -1960,22 +2093,20 @@ def run_acp_turn(
                 if upd.get('messageId'):
                     saw_message_id = True
                 txt = content.get('text') if isinstance(content.get('text'), str) else str(upd.get('text') or '')
-                if txt:
-                    collected.append(txt)
-                    if callable(cb.on_text_delta):
-                        cb.on_text_delta(txt)
+                reply.say(txt, upd.get('messageId') or None)
             elif kind == 'agent_thought_chunk':
                 txt = content.get('text') if isinstance(content.get('text'), str) else ''
-                if txt and callable(cb.on_thinking_delta):
-                    cb.on_thinking_delta(txt)
-            elif kind in ('tool_call', 'tool_call_update') and callable(cb.on_tool_event):
-                st = str(upd.get('status') or ('running' if kind == 'tool_call' else 'done'))
-                cb.on_tool_event(
-                    str(upd.get('toolCallId') or uuid.uuid4().hex[:8]),
-                    clean_tool_display_name(str(upd.get('title') or upd.get('name') or 'tool')),
-                    'done' if st in ('completed', 'done') else ('error' if st == 'failed' else 'running'),
-                    '',
-                )
+                reply.think(txt)
+            elif kind in ('tool_call', 'tool_call_update'):
+                # An update names only what is new. A missing status is one that has not changed.
+                state = _ACP_STATES.get(str(upd.get('status') or ''), 'running' if kind == 'tool_call' else '')
+                first = kind == 'tool_call' or bool(upd.get('name') or upd.get('kind'))
+                reply.tool(str(upd.get('toolCallId') or uuid.uuid4().hex[:8]), _acp_label(upd) if first else '',
+                           state, _acp_call(upd))
+            elif kind == 'plan':
+                reply.tool('', 'Plan', 'done', assistant_timeline.plan_call(upd.get('entries')))
+            elif kind == 'compaction_update' and upd.get('status') == 'completed':
+                reply.note('Context compacted')
         elif method == 'session/request_permission' and rid is not None:
             options = params.get('options') if isinstance(params.get('options'), list) else []
             tc = params.get('toolCall') if isinstance(params.get('toolCall'), dict) else {}
@@ -2062,7 +2193,7 @@ def run_acp_turn(
         )
         if result.get('stopReason') in ('cancelled', 'max_tokens', 'max_turn_requests', 'refusal'):
             raise RuntimeError(_ACP_STOPS[result['stopReason']].format(name=name))
-        full_text = ''.join(collected)
+        full_text = str(reply)
         if is_copilot and not saw_message_id and not result.get('usage') and full_text.lstrip().startswith('Error:'):
             raise RuntimeError(full_text.strip())
         if not req.remote_session_id:
@@ -2089,6 +2220,50 @@ def _codex_action(method: str, params: dict, changes: dict[str, dict]) -> tuple[
     return 'Let Codex change these files?', 'Edit' if known else 'execute', args or {'request': params}
 
 
+_CODEX_STATES = {'inProgress': 'running', 'completed': 'done', 'failed': 'error', 'declined': 'cancelled',
+                 'interrupted': 'cancelled'}
+
+
+def _codex_change(change: dict) -> Change:
+    path, text = str(change.get('path') or ''), str(change.get('diff') or '')
+    kind = change.get('kind')
+    kind = kind.get('type') if isinstance(kind, dict) else kind
+    if kind == 'add':        # the whole file, not a patch
+        return Change(path, None, text)
+    if kind == 'delete':
+        return Change(path, text, None)
+    return Change(path, patch=text.split('\n\nMoved to: ', 1)[0])
+
+
+def _codex_call(item: dict) -> tuple[str, Call] | None:
+    """The label and the content of a Codex item that is an action. The last three kinds are steps only."""
+    kind, text = item.get('type'), assistant_timeline.text_of
+    if kind == 'commandExecution':
+        code = item.get('exitCode')
+        # The command itself was the label once. Status and export show the label.
+        return 'Command', Call(tool='command', args={'command': item.get('command')},
+                               output=item.get('aggregatedOutput') if isinstance(item.get('aggregatedOutput'), str) else None,
+                               exit=code if type(code) is int else None)
+    if kind == 'fileChange':
+        return kind, Call(tool='edit', changes=[_codex_change(c) for c in item.get('changes') or () if isinstance(c, dict)])
+    if kind == 'mcpToolCall':
+        tool, server = str(item.get('tool') or kind), str(item.get('server') or '')
+        result = item.get('error') or item.get('result')
+        return tool[:80], Call(name=f'mcp__{server}__{tool}' if server else tool, args=item.get('arguments'),
+                               output=text(result) if result else None)
+    if kind == 'dynamicToolCall':
+        tool = str(item.get('tool') or 'Tool')
+        return tool[:80], Call(name=tool, args=item.get('arguments'), output=text(item.get('contentItems')) or None, quiet=True)
+    if kind == 'webSearch':
+        action = item.get('action') if isinstance(item.get('action'), dict) else {}
+        opened = action.get('url')
+        return 'WebSearch', Call(tool='fetch' if opened else 'search', quiet=True, args={
+            'url': opened, 'pattern': action.get('pattern')} if opened else {'query': item.get('query')})
+    if kind == 'collabAgentToolCall':
+        return 'Agent', Call(tool='agent', args={'prompt': item.get('prompt')}, title=str(item.get('tool') or ''), quiet=True)
+    return None
+
+
 def run_codex_turn(
     binary: str,
     req: TurnRequest,
@@ -2103,30 +2278,48 @@ def run_codex_turn(
     tid = ''
     starting_turn = False
     turn_usage = totals = None
-    collected: list[str] = []
+    reply = _Reply(cb)
+    heard: set = set()     # the messages and summaries that came in pieces
     changes: dict[str, dict] = {}  # the files of each edit, which its approval names only by ID
 
     def on_message(method: str, params: dict, rid) -> bool:
         nonlocal completed, turn_usage, totals
+        # A sub-agent has a thread of its own. Its actions are listed, its words are not.
+        inside = bool(tid and params.get('threadId') and params['threadId'] != tid)
         if method == 'item/agentMessage/delta':
-            delta = str(params.get('delta') or '')
-            if delta:
-                collected.append(delta)
-                if callable(cb.on_text_delta):
-                    cb.on_text_delta(delta)
+            if not inside:
+                heard.add(params.get('itemId'))
+                reply.say(str(params.get('delta') or ''), params.get('itemId'))
+        elif method == 'item/reasoning/summaryTextDelta':
+            if not inside:
+                part = (params.get('itemId'), params.get('summaryIndex'))
+                if part not in heard and params.get('itemId') in heard:
+                    reply.think('\n\n')
+                heard.update((part, params.get('itemId')))
+                reply.think(str(params.get('delta') or ''))
+        elif method == 'turn/plan/updated':
+            if not inside:
+                reply.tool('', 'Plan', 'done', assistant_timeline.plan_call(params.get('plan')))
         elif method in ('item/started', 'item/completed'):
             item = params.get('item') if isinstance(params.get('item'), dict) else {}
             itype = str(item.get('type') or '')
             if itype == 'fileChange' and item.get('id'):
                 changes[str(item['id'])] = item
-            if itype in ('mcpToolCall', 'commandExecution', 'fileChange') and callable(cb.on_tool_event):
-                label = str(item.get('tool') or item.get('command') or itype)
-                cb.on_tool_event(
-                    str(item.get('id') or uuid.uuid4().hex[:8]),
-                    label[:80],
-                    'running' if method == 'item/started' else 'done',
-                    '',
-                )
+            ended = method == 'item/completed'
+            action = _codex_call(item)
+            if action is not None:
+                label, call = action
+                state = _CODEX_STATES.get(item.get('status'), 'done') if ended else 'running'
+                reply.tool(str(item.get('id') or uuid.uuid4().hex[:8]), label,
+                           'done' if ended and state == 'running' else state, call)
+            elif not ended or inside:
+                pass
+            elif itype == 'agentMessage' and item.get('id') and None not in heard and item['id'] not in heard:
+                reply.say(str(item.get('text') or ''), item['id'])
+            elif itype == 'reasoning' and item.get('id') not in heard:
+                reply.think('\n\n'.join(str(part) for part in item.get('summary') or ()))
+            elif itype == 'contextCompaction':
+                reply.note('Context compacted')
         elif method in ('item/commandExecution/requestApproval', 'item/fileChange/requestApproval') and rid is not None:
             approved = req.full_access
             if req.recovering and not starting_turn:
@@ -2200,9 +2393,98 @@ def run_codex_turn(
             raise rpc.failure or RuntimeError('Codex did not finish the turn. Check the conversation before retrying.')
         if turn_usage is not None:
             _report_usage(cb, turn_usage)
-        return ''.join(collected)
+        return str(reply)
     finally:
         agent.finish(rpc.thread)
+
+
+def _grok_call(body: dict) -> tuple[str, str, Call]:
+    """The label, state and content of one `tool_call`, whose first key names the tool."""
+    key = next((k for k in body if k.endswith('ToolCall') or k == 'function'), '')
+    call = body[key] if isinstance(body.get(key), dict) else {}
+    result = call.get('result') if isinstance(call.get('result'), dict) else {}
+    ended = next((k for k in ('success', 'failure', 'spawnError', 'error') if k in result), '')
+    got = result.get(ended)
+    state = 'done' if ended == 'success' else 'error' if ended else 'running'
+    fields = got if isinstance(got, dict) else {}
+    if key == 'shellToolCall':
+        code = fields.get('exitCode')
+        # A command that ended well has no exit code on the line. One in the background has not ended.
+        known = code if type(code) is int else 0 if ended == 'success' and result.get('isBackground') is False else None
+        output = fields.get('stdout') or fields.get('error') or ''
+        if fields.get('aborted') and fields.get('abortReason') == 'SHELL_ABORT_REASON_USER_ABORT':
+            state = 'cancelled'
+        return 'Command', state, Call(tool='command', args=call.get('args'), exit=known if known != -1 else None,
+                                      output=str(output) if ended else None)
+    if key == 'readToolCall':
+        return 'Read', state, Call(tool='read', args=call.get('args'), output=str(
+            fields.get('content') or fields.get('errorMessage') or '') if ended else None)
+    name, args = str(call.get('name') or key.removesuffix('ToolCall') or 'tool'), call.get('arguments', call.get('args'))
+    if isinstance(args, str):
+        try:
+            args = json.loads(args)
+        except ValueError:
+            pass
+    ours = assistant_timeline.app_tool(name)
+    label = assistant_timeline.LUMEN_PREFIX + ours if ours else clean_tool_display_name(name)
+    return label, state, Call(name=name, args=args, output=assistant_timeline.text_of(got) if ended else None)
+
+
+class _GrokReader:
+    """Grok's `stream-json`. With partial messages it writes a message in pieces and then once more, whole."""
+
+    def __init__(self, cb: TurnCallbacks):
+        self.reply = _Reply(cb)
+        self._pieces = ''      # what the pieces of this message have said
+        self._held = ''        # a line that repeats them: the whole message, or one more piece like them
+        self._message = 0
+
+    def _assistant(self, text: str, whole: bool) -> None:
+        if self._held:         # after a whole message comes an action or the end, never more prose
+            self._pieces += self._held
+            self.reply.say(self._held, self._message)
+            self._held = ''
+        if whole:
+            rest = text[len(self._pieces):] if text.startswith(self._pieces) else ''
+            self.reply.say(rest, self._message)
+            self._next()
+        elif text == self._pieces:
+            self._held = text
+        else:
+            self._pieces += text
+            self.reply.say(text, self._message)
+
+    def _next(self) -> None:
+        self._pieces = self._held = ''
+        self._message += 1
+
+    def read(self, ev: dict) -> None:
+        kind = ev.get('type')
+        if kind == 'assistant':
+            message = ev.get('message') if isinstance(ev.get('message'), dict) else {}
+            text = assistant_timeline.text_of(message.get('content'))
+            if text:
+                self._assistant(text, bool(ev.get('model_call_id')) or 'timestamp_ms' not in ev)
+        elif kind == 'thinking':
+            if ev.get('subtype') == 'delta':
+                self.reply.think(str(ev.get('text') or ''))
+        elif kind == 'tool_call':
+            self._next()
+            body = ev.get('tool_call') if isinstance(ev.get('tool_call'), dict) else {}
+            label, state, call = _grok_call(body)
+            if ev.get('subtype') == 'completed' and state == 'running':
+                state = 'done'
+            self.reply.tool(str(ev.get('call_id') or ''), label, state, call)
+        elif kind == 'result':
+            if not self.reply and isinstance(ev.get('result'), str):
+                self.reply.say(ev['result'])
+        elif kind not in ('system', 'user', 'retry'):
+            text = ev.get('delta') or ev.get('text') or ev.get('result')
+            if isinstance(text, str):
+                self.reply.say(text)
+
+    def end(self) -> None:
+        self._next()
 
 
 def run_grok_turn(
@@ -2220,7 +2502,8 @@ def run_grok_turn(
         # Its errors can repeat the prompt.
         agent = _Agent('Grok', cmd, req, handle, env=_child_env(req), stdin=subprocess.DEVNULL, quiet=True)
         proc = agent.proc
-        collected: list[str] = []
+        reader = _GrokReader(cb)
+        reply = reader.reply
         assert proc.stdout is not None
         for line in proc.stdout:
             if handle._cancel_event.is_set():
@@ -2231,9 +2514,7 @@ def run_grok_turn(
             try:
                 ev = json.loads(raw)
             except ValueError:
-                collected.append(line)
-                if callable(cb.on_text_delta):
-                    cb.on_text_delta(line)
+                reply.say(line)
                 continue
             if not isinstance(ev, dict):
                 continue
@@ -2242,26 +2523,62 @@ def run_grok_turn(
             sid = ev.get('session_id') or ev.get('sessionId')
             if isinstance(sid, str) and sid and callable(cb.on_remote_session):
                 cb.on_remote_session(sid)
-            txt = ev.get('delta') or ev.get('text') or ev.get('result')
-            if isinstance(txt, str) and txt:
-                collected.append(txt)
-                if callable(cb.on_text_delta):
-                    cb.on_text_delta(txt)
+            reader.read(ev)
+        reader.end()
         if handle._cancel_event.is_set():
-            return ''.join(collected)
+            return str(reply)
         try:
             failed = proc.wait(timeout=5.0) != 0
         except subprocess.TimeoutExpired:
             failed = True
         if failed:
             raise agent.stopped_early()
-        return ''.join(collected)
+        return str(reply)
     finally:
         try:
             if agent is not None:
                 agent.finish()
         finally:
             prompt_file.unlink(missing_ok=True)
+
+
+def _play_steps(entries: list, reply: _Reply, handle: BaseTurnHandle, delay: float) -> None:
+    """Play a scripted turn through the callbacks a real agent uses.
+
+    An entry is `{"text"}`, `{"thinking"}`, `{"note"}` or an action: `{"tool": "Bash", "input": {…},
+    "output": "…", "state": "done"}`, with `exit`, `changes`, `lines`, `title` and `label` where an
+    agent would tell them. `ms` is how long an action runs and the pause before anything else. An
+    action whose state is "running" stays open until an entry with its `id` ends it, or the turn does.
+    """
+    def wait(seconds: float) -> bool:
+        return handle._cancel_event.wait(seconds) if seconds > 0 else handle._cancel_event.is_set()
+
+    for number, entry in enumerate(entries, start=1):
+        if not isinstance(entry, dict) or handle._cancel_event.is_set():
+            continue
+        pause = entry['ms'] / 1000 if type(entry.get('ms')) in (int, float) else delay
+        if 'tool' not in entry:
+            if wait(pause):
+                return
+            for say, words in ((reply.say, entry.get('text')), (reply.think, entry.get('thinking'))):
+                for start in range(0, len(words or ''), 24):
+                    if wait(delay):
+                        return
+                    say(words[start:start + 24])
+            if entry.get('note'):
+                reply.note(str(entry['note']))
+            continue
+        name, call_id = str(entry['tool']), str(entry.get('id') or f'fixture-{number}')
+        state, code = str(entry.get('state') or 'done'), entry.get('exit')
+        reply.tool(call_id, str(entry.get('label') or clean_tool_display_name(name)), 'running', Call(
+            name=name, args=entry.get('input'), title=str(entry.get('title') or '')))
+        if wait(pause):
+            return
+        if state != 'running':
+            reply.tool(call_id, '', state, Call(
+                output=str(entry.get('output') or ''), exit=code if type(code) is int else None,
+                lines=tuple(entry['lines']) if entry.get('lines') else None,
+                changes=[Change(**change) for change in entry.get('changes') or ()]))
 
 
 def run_fixture_turn(
@@ -2287,6 +2604,7 @@ def run_fixture_turn(
         cb.on_remote_session(req.remote_session_id or f'fixture-{uuid.uuid4().hex[:8]}')
 
     delay_ms = int(spec.get('delay_ms') or 30)
+    reply = _Reply(cb)
 
     # Optional inline CLI permission request simulation
     perm_spec = spec.get('request_permission')
@@ -2300,8 +2618,7 @@ def run_fixture_turn(
         )
         if not approved:
             msg = 'Cancelled because permission was denied.'
-            if callable(cb.on_text_delta):
-                cb.on_text_delta(msg)
+            reply.say(msg)
             return msg
 
     # Optional real `lumen-mcp` stdio subprocess calls (disabled when `mcp_command == ''`)
@@ -2331,8 +2648,8 @@ def run_fixture_turn(
                 tname = str(call.get('name') or '')
                 targs = call.get('arguments') if isinstance(call.get('arguments'), dict) else {}
                 tid = f'tc-{idx}'
-                if callable(cb.on_tool_event):
-                    cb.on_tool_event(tid, f'lumen-mcp · {tname}', 'running', json.dumps(targs)[:160])
+                label = assistant_timeline.LUMEN_PREFIX + tname
+                reply.tool(tid, label, 'running', Call(name=label, args=targs), json.dumps(targs)[:160])
                 mcp_proc.stdin.write(
                     json.dumps({'jsonrpc': '2.0', 'id': idx, 'method': 'tools/call', 'params': {'name': tname, 'arguments': targs}}) + '\n'
                 )
@@ -2344,8 +2661,7 @@ def run_fixture_turn(
                 content_list = result_obj.get('content') or []
                 first_txt = content_list[0].get('text', '') if content_list and isinstance(content_list[0], dict) else ''
                 tool_outputs.append(f'{tname}: {first_txt}')
-                if callable(cb.on_tool_event):
-                    cb.on_tool_event(tid, f'lumen-mcp · {tname}', 'error' if is_err else 'done', first_txt[:160])
+                reply.tool(tid, label, 'error' if is_err else 'done', Call(output=first_txt), first_txt[:160])
         finally:
             try:
                 mcp_proc.terminate()
@@ -2361,6 +2677,12 @@ def run_fixture_turn(
             if handle._cancel_event.is_set():
                 return 'Stopped.'
             time.sleep(0.05)
+
+    if isinstance(spec.get('steps'), list):
+        _play_steps(spec['steps'], reply, handle, float(spec.get('delay_ms', 30)) / 1000)
+        if spec.get('error') and not handle._cancel_event.is_set():
+            raise RuntimeError(str(spec['error']))
+        return str(reply)
 
     ext_ids = [srv['id'] for srv in sanitize_external_mcp_servers(req.external_mcp_servers)]
     handle.external_mcp_ids = list(ext_ids)
@@ -2392,16 +2714,13 @@ def run_fixture_turn(
         reply_text += '\n' + '\n'.join(tool_outputs)
 
     chunks = [reply_text[i:i + 24] for i in range(0, len(reply_text), 24)] or [reply_text]
-    out_parts = []
     for ch in chunks:
         if handle._cancel_event.is_set():
             break
         if delay_ms > 0:
             time.sleep(min(0.1, delay_ms / 1000.0))
-        out_parts.append(ch)
-        if callable(cb.on_text_delta):
-            cb.on_text_delta(ch)
-    return ''.join(out_parts)
+        reply.say(ch)
+    return str(reply)
 
 
 # Stable identities even when a model is removed or a service is disabled.

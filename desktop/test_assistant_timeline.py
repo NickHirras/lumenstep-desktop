@@ -1,0 +1,998 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""What Assistant records of a turn: every agent's own events, what is kept, and what never leaves.
+
+`python3 -B desktop/test_assistant_timeline.py fixture PATH` writes a coding turn of more than
+sixty actions, for the scripted agent of a preview or a test session (`LUMEN_ASSISTANT_TEST=1`).
+`python3 -B desktop/test_assistant_timeline.py size` measures one state message.
+"""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import stat
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from unittest.mock import Mock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import testenv
+testenv.isolate()
+
+import assistant_drivers as drivers
+import assistant_timeline as timeline
+from assistant_broker import AssistantBroker, _wire
+from assistant_timeline import Call, Change
+
+SECRET = 'tok_9f31c7d2'   # made up. No test may find it outside the conversation
+
+
+def coding_turn() -> dict:
+    """The fixture for one long turn: prose, a failed command, edits, a long output and a summary of reasoning."""
+    steps: list[dict] = []
+
+    def say(text):
+        steps.append({'text': text})
+
+    def act(tool, args, output='', state='done', **more):
+        steps.append({'tool': tool, 'input': args, 'output': output, 'state': state, 'ms': 120, **more})
+
+    def read(path, first=0, count=0):
+        text = '\n'.join(f'{n}\tline {n} of {path}' for n in range(first or 1, (first or 1) + (count or 40)))
+        act('Read', {'file_path': path} | ({'offset': first, 'limit': count} if first else {}), text)
+
+    say('I’ll start with how the tide table is read, then look at the tests that cover it.')
+    steps.append({'thinking': 'The report says that high tide is an hour off in summer. **Time zones** are the likely '
+                              'cause, so I should compare how the table and the chart read a time.'})
+    act('TodoWrite', {'todos': [
+        {'content': 'Find where times are read', 'status': 'in_progress', 'activeForm': 'Finding where times are read'},
+        {'content': 'Fix the time zone', 'status': 'pending'}, {'content': 'Run the tests', 'status': 'pending'}]})
+    for path in ('README.md', 'tides/__init__.py', 'tides/table.py', 'tides/chart.py', 'tides/stations.py',
+                 'tests/test_table.py', 'tests/test_chart.py'):
+        read(path)
+    for pattern, where in (('fromisoformat', 'tides'), ('tzinfo', 'tides'), ('ZoneInfo', ''), ('utcnow', 'tides'),
+                           ('def test_', 'tests')):
+        act('Grep', {'pattern': pattern} | ({'path': where} if where else {}),
+            '\n'.join(f'tides/table.py:{n}:    when = datetime.{pattern}(row[{n}])' for n in range(12, 24)))
+    act('Glob', {'pattern': 'data/**/*.csv'}, '\n'.join(f'data/2026/station-{n:02}.csv' for n in range(1, 25)))
+    say('Times are read without a time zone in `tides/table.py`. The chart then takes them for local time. '
+        'I’ll confirm that with the tests before I change anything.')
+    act('Bash', {'command': 'python3 -m pytest -q tests', 'description': 'Run the tests as they are'},
+        '....F..F....\n' + '\n'.join(f'tests/test_chart.py:{n}: AssertionError: 11:45 != 12:45' for n in (31, 58))
+        + '\n2 failed, 10 passed in 1.42s', 'error', exit=1)
+    for number in range(1, 9):
+        read(f'tides/readers/reader_{number}.py', 20 * number, 30)
+    act('Bash', {'command': 'git log --oneline -5 -- tides/table.py', 'description': 'See what changed last'},
+        '4c1e0aa Read stations from the table\n91b2f7d Draw the chart in local time\n0d5e3c1 First version', exit=0)
+    say('Two tests fail in the same way, an hour early. This is the change:\n\n'
+        '```python\nwhen = datetime.fromisoformat(row[0]).replace(tzinfo=station.zone)\n```')
+    act('Edit', {'file_path': 'tides/table.py', 'old_string': '    when = datetime.fromisoformat(row[0])\n    return when, float(row[1])',
+                 'new_string': '    when = datetime.fromisoformat(row[0])\n    if when.tzinfo is None:\n        when = when.replace(tzinfo=station.zone)\n    return when, float(row[1])'},
+        'The file tides/table.py has been updated.')
+    act('Edit', {'file_path': 'tides/chart.py', 'old_string': 'label = when.strftime("%H:%M")',
+                 'new_string': 'label = when.astimezone(zone).strftime("%H:%M")'}, 'The file tides/chart.py has been updated.')
+    act('Write', {'file_path': 'tests/test_summer_time.py', 'content': 'from tides.table import read\n\n\n'
+                  'def test_high_tide_in_summer(station):\n    assert read(station)[0].hour == 12\n'}, 'File created.')
+    for number in range(1, 9):
+        act('Edit', {'file_path': f'tides/readers/reader_{number}.py', 'old_string': 'read(row)',
+                     'new_string': 'read(row, station)'}, 'Updated.')
+    act('Bash', {'command': 'python3 -m pytest -v tests', 'description': 'Run every test'},
+        '\n'.join(f'tests/test_table.py::test_station[{n}] PASSED' for n in range(1, 1600)) + '\n1612 passed in 9.80s',
+        exit=0, ms=900)
+    act('TodoWrite', {'todos': [
+        {'content': 'Find where times are read', 'status': 'completed'}, {'content': 'Fix the time zone', 'status': 'completed'},
+        {'content': 'Run the tests', 'status': 'in_progress', 'activeForm': 'Running the tests'}]})
+    say('The tests pass. I’ll check the other readers and the documentation for the same mistake.')
+    act('Task', {'description': 'Look for other times without a zone', 'prompt': 'Search the project for naive datetimes.'},
+        'Three places were already correct. Nothing else to change.', ms=600)
+    for number in range(9, 21):
+        read(f'tides/readers/reader_{number}.py')
+    act('WebFetch', {'url': 'https://docs.python.org/3/library/zoneinfo.html', 'prompt': 'What happens in a fold?'},
+        'A time that happens twice has a fold attribute.')
+    act('WebSearch', {'query': 'python zoneinfo fold attribute'}, 'zoneinfo — IANA time zone support')
+    act('mcp__lumenstep__calendar_list_events', {'date': '2026-07-04'}, 'No events.')
+    for number in range(1, 6):
+        act('Bash', {'command': f'python3 -m tides station-{number:02} --date 2026-07-04', 'description': f'Try station {number}'},
+            f'High tide 12:4{number}\nLow tide 18:5{number}', exit=0)
+    act('Edit', {'file_path': 'README.md', 'old_string': 'Times are local.', 'new_string': 'Times are in the zone of the station.'},
+        'Updated.')
+    act('Bash', {'command': 'ruff check .', 'description': 'Check the style'}, '/bin/sh: 1: ruff: not found', 'error', exit=127)
+    act('Bash', {'command': 'python3 -m compileall -q tides && git diff --stat'},
+        ' tides/table.py | 3 ++-\n tides/chart.py | 2 +-\n 11 files changed, 14 insertions(+), 11 deletions(-)', exit=0)
+    steps.append({'note': 'Context compacted'})
+    say('High tide is right in summer now.\n\n- `tides/table.py` gives each time the zone of its station.\n'
+        '- `tides/chart.py` draws the label in that zone.\n- A new test covers 4 July.\n\n'
+        'I could not check the style, because `ruff` is not installed here.')
+    return {'delay_ms': 10, 'steps': steps}
+
+
+# Plays the lines of a file: all of them at once, or after the request that starts a turn.
+STREAM = '''import sys
+sys.stdin.read()
+sys.stdout.write(open({events!r}).read())
+'''
+RPC = '''import json, sys
+events = open({events!r}).read()
+for line in sys.stdin:
+    request = json.loads(line)
+    if "id" not in request or "method" not in request:
+        continue
+    method = request["method"]
+    answers = {{"session/new": {{"sessionId": "one"}}, "session/prompt": {{"stopReason": "end_turn"}},
+                "thread/start": {{"thread": {{"id": "main"}}}}, "turn/start": {{"turn": {{"id": "t"}}}}}}
+    reply = json.dumps(dict(jsonrpc="2.0", id=request["id"], result=answers.get(method, {{}}))) + "\\n"
+    if method == "session/prompt":
+        reply = events + reply
+    elif method == "turn/start":
+        reply += events
+    sys.stdout.write(reply)
+    sys.stdout.flush()
+'''
+
+
+class Case(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(os.path.realpath(temporary.name))
+        self.home, self.runtime, self.project = (self.root / name for name in ('home', 'run', 'home/tides'))
+        self.home.mkdir()
+        self.project.mkdir()
+        self.runtime.mkdir(mode=0o700)
+        self.threads_path = self.home / 'threads.json'
+        self.enterContext(patch.dict(os.environ, {'HOME': str(self.home), 'LUMEN_ASSISTANT_TEST': '1',
+                                                  'XDG_STATE_HOME': str(self.home / 'state')}))
+        self.store = self.home / 'state/lumenstep/assistant-steps'
+
+    def broker(self, *, saved=None, personal=True, desktop=None):
+        if saved is not None:
+            self.threads_path.write_text(json.dumps(saved), encoding='utf-8')
+        broker = AssistantBroker(
+            desktop=desktop, runtime_dir=self.runtime, out_dir=self.runtime, home_dir=self.home, personal=personal,
+            pref_path=self.home / 'prefs.json', threads_path=self.threads_path)
+        self.addCleanup(broker.shutdown)
+        return broker
+
+    def saved(self) -> dict:
+        return json.loads(self.threads_path.read_text(encoding='utf-8'))
+
+    def files(self) -> list[Path]:
+        return sorted(p for p in self.store.rglob('*') if p.is_file()) if self.store.exists() else []
+
+    def until(self, check, seconds=15):
+        end = time.monotonic() + seconds
+        while not check():
+            self.assertLess(time.monotonic(), end, 'It took too long.')
+            time.sleep(0.01)
+
+    def turn(self, broker, provider, *, prompt='Check the tides', thread=None):
+        """One turn through the real worker. `provider` is an agent's driver or what plays one."""
+        thread = thread or broker._find_thread_locked(broker.active_thread_id)
+        thread.setdefault('cwd', str(self.project))
+        thread['cwd'] = str(self.project)
+        with patch('assistant_broker.execute_provider_turn', side_effect=provider):
+            broker.send_prompt(thread['id'], prompt)
+            self.until(lambda: not thread['running'])
+        return thread, thread['messages'][-1]
+
+    def play(self, *steps, broker=None, spec=None, **fields):
+        """A turn of the scripted agent."""
+        (self.runtime / 'lumen-assistant-test.json').write_text(
+            json.dumps(spec or dict(delay_ms=0, steps=list(steps), **fields)), encoding='utf-8')
+        broker = broker or self.broker()
+        return broker, *self.turn(broker, drivers.execute_provider_turn)
+
+    def agent(self, run, events, *, rpc=False, broker=None):
+        """A turn of a real driver, whose program is a script that prints `events`."""
+        path, program = self.root / 'events.jsonl', self.root / 'agent'
+        path.write_text(''.join(json.dumps(event) + '\n' for event in events), encoding='utf-8')
+        program.write_text(f'#!{sys.executable}\n' + (RPC if rpc else STREAM).format(events=str(path)), encoding='utf-8')
+        program.chmod(0o755)
+        broker = broker or self.broker()
+        thread, message = self.turn(broker, lambda spec, req, cb, handle, runtime: run(str(program), req, cb, handle, runtime))
+        self.assertEqual(message.get('error'), '')
+        self.check(message)
+        return broker, thread, message
+
+    def check(self, message):
+        """The rules every reply keeps."""
+        steps = message['steps']
+        self.assertEqual(len({s['id'] for s in steps}), len(steps))
+        prose = '\n\n'.join(s['text'] for s in steps if s['kind'] == 'text')
+        if prose or not message.get('stopped'):   # “Stopped.” may stand in for a reply
+            self.assertEqual(message['text'], prose)
+        self.assertFalse([1 for a, b in zip(steps, steps[1:]) if a['kind'] == b['kind'] == 'text'])
+        for step in steps:
+            if step['kind'] != 'tool':
+                self.assertTrue(step['text'].strip())
+                continue
+            self.assertIn(step['tool'], timeline.KINDS)
+            self.assertIn(step['state'], timeline.STATES)
+            for key in ('title', 'note'):
+                self.assertLessEqual(len(step.get(key, '')), 240)
+                self.assertTrue(step.get(key, '').isprintable() or not step.get(key))
+            self.assertLessEqual(message['started'], step['started'])
+            if 'ended' in message:
+                self.assertNotEqual(step['state'], 'running')
+                self.assertLessEqual(step['started'], step['ended'])
+                self.assertLessEqual(step['ended'], message['ended'])
+
+    @staticmethod
+    def rows(message, *keys):
+        return [tuple(s.get(k) for k in ('kind', *(keys or ('text',)))) for s in message['steps']]
+
+    def detail(self, broker, thread, message, step):
+        return broker.get_step_detail(thread['id'], message['id'], step['id'])
+
+    @staticmethod
+    def tools(message):
+        return [s for s in message['steps'] if s['kind'] == 'tool']
+
+
+class Drivers(Case):
+    """Events as each agent writes them."""
+
+    @staticmethod
+    def claude(kind, *blocks, parent=None, **more):
+        return {'type': kind, 'message': {'id': 'msg', 'role': kind, 'content': list(blocks)},
+                'parent_tool_use_id': parent, 'session_id': 'c-1', **more}
+
+    @staticmethod
+    def claude_says(text, kind='text'):
+        start = {'type': 'stream_event', 'event': {'type': 'message_start', 'message': {}}, 'parent_tool_use_id': None}
+        return [start, *({'type': 'stream_event', 'parent_tool_use_id': None, 'event': {
+            'type': 'content_block_delta', 'delta': {'type': f'{kind}_delta', kind: text[i:i + 9]}}}
+            for i in range(0, len(text), 9))]
+
+    def test_claude_code(self):
+        use = lambda id, name, **args: {'type': 'tool_use', 'id': id, 'name': name, 'input': args}
+        got = lambda id, text, **more: {'type': 'tool_result', 'tool_use_id': id, 'content': text, **more}
+        table = str(self.project / 'tides/table.py')
+        broker, thread, message = self.agent(drivers.run_claude_turn, [
+            {'type': 'system', 'subtype': 'init', 'session_id': 'c-1'},
+            *self.claude_says('Compare the readers.', 'thinking'),
+            *self.claude_says('First, the table.')[1:],
+            self.claude('assistant', {'type': 'text', 'text': 'First, the table.'}),
+            self.claude('assistant', use('toolu_1', 'Read', file_path=table, offset=20, limit=30)),
+            self.claude('assistant', use('toolu_2', 'Bash', command=f'curl -H "Token: {SECRET}" local\ndate', description='Ask the station')),
+            self.claude('user', got('toolu_2', 'Exit code 7\ncould not connect', is_error=True), tool_use_result='Error: Exit code 7'),
+            self.claude('user', got('toolu_1', '20\tzone'), tool_use_result={'type': 'text', 'file': {
+                'filePath': table, 'content': 'zone', 'numLines': 30, 'startLine': 20, 'totalLines': 90}}),
+            *self.claude_says('Now the change.\n'),
+            self.claude('assistant', use('toolu_3', 'Edit', file_path=table, old_string='a', new_string='b\nc')),
+            self.claude('user', got('toolu_3', 'Updated.'), tool_use_result={'filePath': table, 'structuredPatch': [
+                {'oldStart': 41, 'oldLines': 2, 'newStart': 41, 'newLines': 3, 'lines': [' x', '-a', '+b', '+c']}]}),
+            self.claude('assistant', use('toolu_4', 'Task', description='Look elsewhere', prompt='Look')),
+            self.claude('assistant', {'type': 'text', 'text': 'The sub-agent speaks.'}, use('toolu_5', 'Grep', pattern='zone', path='/srv'),
+                        parent='toolu_4'),
+            self.claude('user', got('toolu_5', 'No files found'), parent='toolu_4'),
+            self.claude('user', got('toolu_4', [{'type': 'text', 'text': 'Nothing else.'}])),
+            {'type': 'system', 'subtype': 'compact_boundary'},
+            *self.claude_says('Done.'),
+            {'type': 'result', 'subtype': 'success', 'is_error': False, 'result': 'Done.', 'session_id': 'c-1'},
+        ])
+        self.assertEqual(self.rows(message, 'tool', 'title', 'state'), [
+            ('thinking', None, None, None), ('text', None, None, None),
+            ('tool', 'read', 'tides/table.py:20–49', 'done'),
+            ('tool', 'command', f'curl -H "Token: {SECRET}" local date', 'error'),
+            ('text', None, None, None), ('tool', 'edit', 'tides/table.py', 'done'),
+            ('tool', 'agent', 'Look elsewhere', 'done'), ('tool', 'search', 'zone in /srv', 'done'),
+            ('note', None, None, None), ('text', None, None, None)])
+        self.assertEqual(message['text'], 'First, the table.\n\nNow the change.\n\nDone.')
+        read, command, edit, agent, _search = self.tools(message)
+        self.assertEqual((command['id'], command['label'], command['note'], command['exit']), ('toolu_2', 'Bash', 'Ask the station', 7))
+        self.assertEqual((edit['added'], edit['removed']), (2, 1))
+        shown = self.detail(broker, thread, message, edit)
+        self.assertIn('@@ -41,2 +41,3 @@\n x\n-a\n+b\n+c', shown['diff'])
+        self.assertEqual(shown['path'], table)
+        self.assertEqual(self.detail(broker, thread, message, command)['output'], 'Exit code 7\ncould not connect')
+        self.assertIn('Nothing else.', self.detail(broker, thread, message, agent)['output'])
+        self.assertEqual(self.detail(broker, thread, message, read)['output'], '20\tzone')
+        self.assertEqual([t['label'] for t in message['tools']], ['Read', 'Bash', 'Edit', 'Task', 'Grep'])
+
+    def test_claude_code_without_partial_messages(self):
+        _, _, message = self.agent(drivers.run_claude_turn, [
+            self.claude('assistant', {'type': 'thinking', 'thinking': 'Which one?'}, {'type': 'text', 'text': 'One moment.'}),
+            self.claude('assistant', {'type': 'tool_use', 'id': 'a', 'name': 'Bash', 'input': {'command': 'sleep 9'}}),
+            self.claude('user', {'type': 'tool_result', 'tool_use_id': 'a', 'content': ''},
+                        tool_use_result={'stdout': '', 'interrupted': True}),
+            self.claude('assistant', {'type': 'text', 'text': 'Finished.'}),
+            {'type': 'result', 'is_error': False, 'result': 'Finished.'}])
+        self.assertEqual([(s['kind'], s.get('state')) for s in message['steps']],
+                         [('thinking', None), ('text', None), ('tool', 'cancelled'), ('text', None)])
+
+    def test_acp(self):
+        path = str(self.project / 'tides/table.py')
+
+        def update(what, **fields):
+            return {'jsonrpc': '2.0', 'method': 'session/update', 'params': {
+                'sessionId': 'one', 'update': {'sessionUpdate': what, **fields}}}
+
+        text = lambda words: {'type': 'text', 'text': words}
+        broker, thread, message = self.agent(
+            lambda program, req, cb, handle, _run: drivers.run_acp_turn(program, req, cb, handle, name='Made-up'), [
+                update('agent_thought_chunk', content=text('Think ')), update('agent_thought_chunk', content=text('first.')),
+                update('agent_message_chunk', messageId='1', content=text('One.')),
+                update('agent_message_chunk', messageId='2', content=text('Two.')),
+                update('plan', entries=[{'content': 'Read', 'status': 'completed'}, {'content': 'Fix', 'status': 'in_progress'}]),
+                update('plan', entries=[{'content': 'Read', 'status': 'completed'}, {'content': 'Fix', 'status': 'completed'}]),
+                update('tool_call', toolCallId='c1', title=f'export KEY={SECRET}; make', kind='execute', status='pending',
+                       rawInput={'command': f'export KEY={SECRET}; make'}),
+                update('tool_call_update', toolCallId='c1', status='in_progress'),
+                update('agent_message_chunk', messageId='3', content=text('While it ')),
+                update('tool_call_update', toolCallId='c1', content=[{'type': 'content', 'content': text('```\nmade\n```')}]),
+                update('agent_message_chunk', messageId='3', content=text('runs.')),
+                update('tool_call', toolCallId='c2', title='Editing table.py', kind='edit', status='in_progress',
+                       locations=[{'path': path, 'line': 3}]),
+                update('tool_call_update', toolCallId='c2', status='completed',
+                       content=[{'type': 'diff', 'path': path, 'oldText': 'a\nb\n', 'newText': 'a\nc\nd\n'}]),
+                update('tool_call_update', toolCallId='c1', status='completed', rawOutput={'exitCode': 2, 'output': 'made'}),
+                update('tool_call', toolCallId='c3', title='calendar_list_events (lumenstep MCP Server)', kind='other',
+                       rawInput={'date': '2026-07-04'}, status='completed'),
+            ], rpc=True)
+        self.assertEqual(self.rows(message, 'tool', 'label', 'title', 'state'), [
+            ('thinking', None, None, None, None), ('text', None, None, None, None),
+            ('tool', 'plan', 'Plan', '2 of 2 done', 'done'),
+            ('tool', 'command', 'Command', f'export KEY={SECRET}; make', 'error'),
+            ('text', None, None, None, None), ('tool', 'edit', 'Edit', 'tides/table.py', 'done'),
+            ('tool', 'app', 'lumen-mcp · calendar_list_events', 'Calendar · list events · 2026-07-04', 'done')])
+        self.assertEqual(message['text'], 'One.\n\nTwo.\n\nWhile it runs.')
+        _plan, command, edit, _app = self.tools(message)
+        self.assertEqual((command['exit'], edit['added'], edit['removed']), (2, 2, 1))
+        self.assertEqual(self.detail(broker, thread, message, command)['output'].strip(), 'made')
+        self.assertIn('-b\n+c\n+d', self.detail(broker, thread, message, edit)['diff'])
+        self.assertNotIn(SECRET, json.dumps(message['tools']))
+        self.assertEqual([t['label'] for t in message['tools']], ['Command', 'Edit', 'lumen-mcp · calendar_list_events'])
+
+    def test_codex(self):
+        def event(method, **params):
+            return {'jsonrpc': '2.0', 'method': method, 'params': {'threadId': 'main', 'turnId': 't', **params}}
+
+        def item(id, type, *, done=True, **fields):
+            return event('item/completed' if done else 'item/started', item={'id': id, 'type': type, **fields})
+
+        command = f"/bin/bash -lc 'KEY={SECRET} make test'"
+        broker, thread, message = self.agent(
+            lambda program, req, cb, handle, _run: drivers.run_codex_turn(program, req, cb, handle), [
+                event('item/reasoning/summaryTextDelta', itemId='r1', delta='First part', summaryIndex=0),
+                event('item/reasoning/summaryTextDelta', itemId='r1', delta='Second part', summaryIndex=1),
+                event('item/reasoning/textDelta', itemId='r1', delta='raw thoughts', contentIndex=0),
+                item('r1', 'reasoning', summary=['First part', 'Second part'], content=['raw thoughts']),
+                event('item/agentMessage/delta', itemId='m1', delta='I will test.'),
+                item('m1', 'agentMessage', text='I will test.'),
+                item('m2', 'agentMessage', text='Starting.'),
+                event('turn/plan/updated', plan=[{'step': 'Test', 'status': 'inProgress'}, {'step': 'Fix', 'status': 'pending'}]),
+                item('x1', 'commandExecution', done=False, command=command, cwd=str(self.project), status='inProgress'),
+                item('x1', 'commandExecution', command=command, cwd=str(self.project), status='failed', exitCode=2,
+                     aggregatedOutput='\x1b[31mFAILED\x1b[0m\n'),
+                item('x2', 'commandExecution', command='rm -r build', status='declined'),
+                item('f1', 'fileChange', done=False, status='inProgress', changes=[]),
+                item('f1', 'fileChange', status='completed', changes=[
+                    {'path': str(self.project / 'new.py'), 'kind': {'type': 'add'}, 'diff': 'one\ntwo\n'},
+                    {'path': str(self.project / 'old.py'), 'kind': {'type': 'delete'}, 'diff': 'gone\n'},
+                    {'path': str(self.project / 'a.py'), 'kind': {'type': 'update', 'move_path': None}, 'diff': '@@ -1,2 +1,2 @@\n x\n-a\n+b\n'}]),
+                item('t1', 'mcpToolCall', server='lumenstep', tool='notes_search', arguments={'query': 'tides'},
+                     status='completed', result={'content': [{'type': 'text', 'text': 'Two notes'}]}),
+                item('w1', 'webSearch', query='tide tables', action={'type': 'search', 'query': 'tide tables'}),
+                {'jsonrpc': '2.0', 'method': 'item/agentMessage/delta', 'params': {'threadId': 'other', 'itemId': 'z', 'delta': 'Elsewhere.'}},
+                item('k1', 'contextCompaction'),
+                event('item/agentMessage/delta', itemId='m3', delta='All done.'),
+                event('turn/completed', turn={'id': 't', 'status': 'completed'}),
+            ], rpc=True)
+        self.assertEqual(self.rows(message, 'tool', 'label', 'title', 'state'), [
+            ('thinking', None, None, None, None), ('text', None, None, None, None),
+            ('tool', 'plan', 'Plan', '0 of 2 done · Test', 'done'),
+            ('tool', 'command', 'Command', f'KEY={SECRET} make test', 'error'),
+            ('tool', 'command', 'Command', 'rm -r build', 'cancelled'),
+            ('tool', 'edit', 'fileChange', 'new.py, old.py and 1 more', 'done'),
+            ('tool', 'app', 'notes_search', 'Notes · search · tides', 'done'),
+            ('tool', 'search', 'WebSearch', 'tide tables', 'done'),
+            ('note', None, None, None, None), ('text', None, None, None, None)])
+        self.assertEqual(message['steps'][0]['text'], 'First part\n\nSecond part')
+        self.assertEqual(message['text'], 'I will test.\n\nStarting.\n\nAll done.')
+        _plan, failed, _declined, edit, app, _web = self.tools(message)
+        self.assertEqual((failed['exit'], edit['added'], edit['removed']), (2, 3, 2))
+        self.assertEqual(self.detail(broker, thread, message, failed)['output'], 'FAILED\n')
+        self.assertIn('--- /dev/null', self.detail(broker, thread, message, edit)['diff'])
+        self.assertEqual(self.detail(broker, thread, message, app)['output'], 'Two notes')
+        self.assertNotIn('raw thoughts', self.threads_path.read_text())
+        self.assertNotIn(SECRET, json.dumps(message['tools']))
+
+    def test_grok(self):
+        chunk = lambda text: {'type': 'assistant', 'message': {'role': 'assistant', 'content': [{'type': 'text', 'text': text}]},
+                              'session_id': 'g', 'timestamp_ms': 1}
+        whole = lambda text: {**chunk(text), 'model_call_id': 'call'}
+        think = lambda text: {'type': 'thinking', 'subtype': 'delta', 'text': text, 'session_id': 'g'}
+
+        def call(id, done=False, **tool):
+            return {'type': 'tool_call', 'subtype': 'completed' if done else 'started', 'call_id': id, 'tool_call': tool}
+
+        shell, page = {'command': 'make'}, {'path': 'tides/table.py', 'offset': 5, 'limit': 10}
+        broker, thread, message = self.agent(drivers.run_grok_turn, [
+            {'type': 'system', 'subtype': 'init', 'session_id': 'g'},
+            {'type': 'user', 'message': {'role': 'user', 'content': [{'type': 'text', 'text': 'The prompt, repeated'}]}},
+            think('Hm, '), think('tides.'), {'type': 'thinking', 'subtype': 'completed'},
+            chunk('Ha'), chunk('Ha'), chunk('! Reading.'), whole('HaHa! Reading.'),
+            call('1', shellToolCall={'args': shell}),
+            call('2', readToolCall={'args': page}),
+            call('2', True, readToolCall={'args': page, 'result': {'success': {'content': 'zone', 'totalLines': 90}}}),
+            call('1', True, shellToolCall={'args': shell, 'result': {'failure': {'stdout': 'broken', 'exitCode': 2}}}),
+            call('3', True, function={'name': 'lumenstep__notes_search', 'arguments': '{"query": "tides"}', 'result': {'success': {'content': 'One note'}}}),
+            chunk('Fini'), chunk('shed.'), chunk('Finished.'),
+            {'type': 'result', 'subtype': 'success', 'is_error': False, 'result': 'HaHa! Reading.Finished.', 'session_id': 'g'},
+        ])
+        self.assertEqual(self.rows(message, 'tool', 'label', 'title', 'state'), [
+            ('thinking', None, None, None, None), ('text', None, None, None, None),
+            ('tool', 'command', 'Command', 'make', 'error'), ('tool', 'read', 'Read', 'tides/table.py:5–14', 'done'),
+            ('tool', 'app', 'lumen-mcp · notes_search', 'Notes · search · tides', 'done'), ('text', None, None, None, None)])
+        self.assertEqual(message['text'], 'HaHa! Reading.\n\nFinished.')
+        self.assertEqual(self.tools(message)[0]['exit'], 2)
+        self.assertEqual(self.detail(broker, thread, message, self.tools(message)[0])['output'], 'broken')
+
+    def test_the_model_on_this_device(self):
+        import local_agent
+        path = str(self.project / 'tides.txt')
+        rounds = [('Let me look.', [('files_read_text', {'path': path}, '')]), ('High tide is at 11:45.', [])]
+        answers = iter(rounds)
+
+        def generate(provider, model, messages, on_text, stopped):
+            text, _ = self.asked = next(answers)
+            on_text(text)
+            return text
+
+        def provider(spec, req, cb, handle, runtime):
+            req.mcp_session_token = 'made-up'
+            return local_agent.run_local_agent_turn('local', req, cb, handle, runtime)
+
+        listed = [dict(name='files_read_text', description='Read a file', inputSchema=dict(type='object', properties={}))]
+        with patch('local_agent._list_tools', return_value=listed), \
+                patch('local_agent._read_calls', side_effect=lambda *_: self.asked[1]), \
+                patch('local_agent._call_tool', return_value=(True, dict(text='11:45\n' * 400))), \
+                patch('local_models.generate', generate):
+            broker = self.broker()
+            thread, message = self.turn(broker, provider, prompt=f'Read the file {path}')
+        self.assertEqual(message['error'], '')
+        self.check(message)
+        self.assertEqual(self.rows(message, 'tool', 'title'), [
+            ('text', None, None), ('tool', 'app', 'Files · read text · tides.txt'), ('text', None, None)])
+        self.assertEqual(message['text'], 'Let me look.\n\nHigh tide is at 11:45.')
+        self.assertEqual(message['tools'][0]['label'], 'lumen-mcp · files_read_text')
+        # The model gets a short version of a result. A person can see all of it.
+        self.assertEqual(self.detail(broker, thread, message, self.tools(message)[0])['output'], '11:45\n' * 400)
+
+    def test_the_scripted_coding_turn(self):
+        broker, thread, message = self.play(spec=coding_turn() | {'delay_ms': 0, 'steps': [
+            s | {'ms': 0} for s in coding_turn()['steps']]})
+        self.check(message)
+        tools = self.tools(message)
+        self.assertGreaterEqual(len(tools), 60)
+        self.assertEqual({s['tool'] for s in tools}, set(timeline.KINDS) - {'other'})
+        self.assertEqual([s['exit'] for s in tools if s['state'] == 'error'], [1, 127])
+        self.assertEqual(sum(s['kind'] == 'text' for s in message['steps']), 5)
+        long = next(s for s in tools if s['title'] == 'python3 -m pytest -v tests')
+        shown = self.detail(broker, thread, message, long)
+        self.assertGreater(shown['omitted'], 0)
+        self.assertIn('1612 passed', shown['output'])
+        edit = next(s for s in tools if s['tool'] == 'edit')
+        self.assertEqual((edit['added'], edit['removed']), (2, 0))
+        self.assertIn('+    if when.tzinfo is None:', self.detail(broker, thread, message, edit)['diff'])
+
+
+class Steps(Case):
+    """The model that all agents share."""
+
+    def record(self, name='', args=None, state='done', label='Tool', **call):
+        details = timeline.StepDetails(home_dir=self.home, runtime_dir=self.runtime, personal=True)
+        recorder = timeline.Recorder(details, 't-1', 'm-1', cwd=str(self.project))
+        message = timeline.begin(dict(id='m-1', role='assistant', text=''))
+        recorder.apply(message, recorder.observe('a', label, state, Call(name=name, args=args, **call)))
+        step = message['steps'][0]
+        return step, details.get('t-1', 'm-1', 'a')
+
+    def test_titles(self):
+        for name, args, kind, title in (
+                ('Bash', {'command': 'ls  -l\n\tpwd'}, 'command', 'ls -l pwd'),
+                ('shell', {'command': ['bash', '-lc', 'echo "a b"']}, 'command', 'echo "a b"'),
+                ('Read', {'file_path': str(self.project / 'a.py')}, 'read', 'a.py'),
+                ('Read', {'file_path': '/etc/fstab', 'offset': 3}, 'read', '/etc/fstab:3–'),
+                ('read_file', {'path': f'{self.home}/tides-old/a.py'}, 'read', f'{self.home}/tides-old/a.py'),
+                ('Write', {'file_path': 'b.py', 'content': 'x\n'}, 'edit', 'b.py'),
+                ('Grep', {'pattern': 'def \\w+', 'path': 'src', 'glob': '*.py'}, 'search', 'def \\w+ in src, *.py'),
+                ('Glob', {'pattern': '**/*.m'}, 'search', '**/*.m'),
+                ('WebFetch', {'url': 'https://example.org/a', 'prompt': 'Read'}, 'fetch', 'https://example.org/a'),
+                ('mcp__lumenstep__mail_search_messages', {'query': 'invoice'}, 'app', 'Mail · search messages · invoice'),
+                ('mcp__git__commit', {'title': 'Fix'}, 'other', 'Fix'),
+                ('Unheard', {}, 'other', '')):
+            with self.subTest(name, args=args):
+                step, _ = self.record(name, args)
+                self.assertEqual((step['tool'], step['title']), (kind, title))
+
+    def test_a_title_is_one_safe_line(self):
+        step, detail = self.record('Bash', {'command': 'echo \x1b[31m\u202egnp.exe\x07 ' + 'é' * 500})
+        self.assertEqual(len(step['title']), 240)
+        self.assertTrue(step['title'].startswith('echo gnp.exe éé'))
+        self.assertTrue(step['title'].endswith('…') and step['detail'])
+        self.assertIn('é' * 500, detail['input'])
+        self.assertNotIn('\x1b', detail['input'])
+
+    def test_bounds_of_one_detail(self):
+        _, detail = self.record('Bash', {'command': 'x' * 20_000}, output='start\n' + 'line é\n' * 20_000 + 'the end')
+        self.assertLessEqual(len(detail['input'].encode()), 8 * 1024)
+        self.assertLessEqual(len(detail['output'].encode()), 32 * 1024)
+        self.assertTrue(detail['output'].startswith('start\n') and detail['output'].endswith('the end'))
+        gap = [line for line in detail['output'].split('\n') if 'left out' in line]
+        self.assertEqual(gap, [f'… {detail["omitted"]:,} characters left out …'])
+        step, detail = self.record('Write', {'file_path': 'big.txt', 'content': 'line é\n' * 20_000})
+        self.assertLessEqual(len(detail['diff'].encode()), 64 * 1024)
+        self.assertIn('more lines not shown', detail['diff'])
+        self.assertEqual((step['added'], step['removed']), (20_000, 0))
+
+    def test_what_a_step_offers(self):
+        self.assertFalse(self.record('Read', {'file_path': 'a.py'})[0]['detail'])
+        self.assertTrue(self.record('Read', {'file_path': 'a.py'}, output='text')[0]['detail'])
+        self.assertTrue(self.record('Bash', {'command': 'a\nb'})[0]['detail'])
+        self.assertEqual(self.record('Bash', {'command': 'true'}, exit=0)[0]['exit'], 0)
+        self.assertNotIn('exit', self.record('Bash', {'command': 'true'})[0])
+        failed, detail = self.record('Edit', {'file_path': 'a', 'old_string': 'x', 'new_string': 'y'}, 'error', output='No match')
+        self.assertNotIn('added', failed)
+        self.assertIn('+y', detail['diff'])
+
+    def test_arguments_of_any_shape(self):
+        for args in (None, 'text', 7, [1, {'a': 2}], {'command': None}, {'file_path': 3}, {'todos': 'x'}, {'edits': [1, None]},
+                     {'input': {'deep': [{}]}}, {'path': '\ud800'}, {'path': '\0'}):
+            for name in ('Bash', 'Read', 'Edit', 'Grep', 'TodoWrite', 'Task', 'WebFetch', 'mcp__lumenstep__x_y', 'Other'):
+                with self.subTest(name, args=args):
+                    step, _ = self.record(name, args)
+                    json.dumps(step).encode()
+
+    def test_an_edit_with_its_own_patch(self):
+        patch_text = '*** Begin Patch\n*** Update File: a.py\n@@\n-old\n+new\n+more\n*** End Patch'
+        step, detail = self.record('apply_patch', {'input': patch_text})
+        self.assertEqual((step['tool'], step['added'], step['removed']), ('edit', 2, 1))
+        self.assertIn('+more', detail['diff'])
+        both = [Change('a.py', 'one\n', 'two\n'), Change('b.py', None, 'new\n')]
+        step, detail = self.record('Edit', {}, changes=both)
+        self.assertEqual((step['title'], step['added'], step['removed']), ('a.py, b.py', 2, 1))
+        self.assertEqual(detail['path'], str(self.project / 'a.py'))
+
+    def test_prose_that_arrives_late_or_empty(self):
+        _, _, message = self.play({'text': '\n\n'}, {'tool': 'Bash', 'input': {'command': 'a'}, 'id': 'one', 'state': 'running'},
+                                  {'text': 'Half a sen'}, {'tool': 'Bash', 'id': 'one', 'output': 'ok'}, {'text': 'tence.'})
+        self.check(message)
+        self.assertEqual(self.rows(message), [('tool', None), ('text', 'Half a sentence.')])
+
+    def test_reasoning_is_bounded(self):
+        _, _, message = self.play({'thinking': 'word ' * 900}, {'text': 'Done.'})
+        self.assertEqual(len(message['steps'][0]['text']), 2000)
+        self.assertEqual(message['thinking'], '')
+
+    def test_a_turn_with_too_many_actions(self):
+        with patch.object(timeline, 'MAX_STEPS', 5):
+            steps = [{'tool': 'Bash', 'input': {'command': f'echo {n}'}, 'output': 'x'} for n in range(9)]
+            _, _, message = self.play(*steps, {'text': 'One.'}, steps[0], {'text': 'Two.'})
+        self.check(message)
+        self.assertEqual([s['kind'] for s in message['steps']], ['tool'] * 5 + ['note', 'text'])
+        self.assertEqual(message['text'], 'One.\n\nTwo.')
+        self.assertEqual(len(message['tools']), 10)
+        self.assertEqual(len(self.files()), 5)
+
+    def test_odd_events_do_not_end_a_turn(self):
+        with patch('assistant_timeline.understand', side_effect=TypeError('odd')):
+            _, _, message = self.play({'tool': 'Bash', 'input': {'command': 'a'}}, {'text': 'Done.'})
+        self.assertEqual((message['text'], message['error'], message['tools'][0]['state']), ('Done.', '', 'done'))
+
+    def test_callers_that_only_know_tool_events(self):
+        events = []
+        cb = drivers.TurnCallbacks(on_tool_event=lambda *event: events.append(event))
+        cb.tool('1', 'Bash', 'running', Call(name='Bash'), 'detail')
+        cb.tool('1', '', 'done', Call())
+        cb.tool('', 'Plan', 'done', timeline.plan_call([]))
+        cb.note('Context compacted')
+        self.assertEqual(events, [('1', 'Bash', 'running', 'detail'), ('1', '', 'done', '')])
+
+
+class Endings(Case):
+    """No action stays open once the turn is over, and nothing recorded is lost."""
+
+    OPEN = {'tool': 'Bash', 'id': 'open', 'input': {'command': 'sleep 60'}, 'state': 'running'}
+    DONE = {'tool': 'Bash', 'id': 'shut', 'input': {'command': 'date'}, 'output': 'Monday'}
+
+    def ended(self, message, *states):
+        self.check(message)
+        self.assertIn('ended', message)
+        self.assertEqual([s['state'] for s in self.tools(message)], list(states))
+
+    def test_finished_and_failed(self):
+        broker, _, message = self.play(self.DONE, self.OPEN)
+        self.ended(message, 'done', 'done')
+        _, _, message = self.play(self.DONE, self.OPEN, error='It broke.', broker=broker)
+        self.assertEqual(message['error'], 'It broke.')
+        self.ended(message, 'done', 'error')
+
+    def stopped(self, how):
+        broker = self.broker()
+        (self.runtime / 'lumen-assistant-test.json').write_text(json.dumps(dict(
+            delay_ms=0, steps=[self.DONE, self.OPEN, {'text': 'Later', 'ms': 60_000}])))
+        thread = broker._find_thread_locked(broker.active_thread_id)
+        broker.send_prompt(thread['id'], 'Go')
+        self.until(lambda: len(thread['messages'][-1]['steps']) == 2)
+        how(broker, thread)
+        self.until(lambda: not thread['running'])
+        return broker, thread, thread['messages'][-1]
+
+    def test_stop(self):
+        broker, thread, message = self.stopped(lambda broker, thread: broker.stop_turn(thread['id']))
+        self.ended(message, 'done', 'cancelled')
+        self.assertEqual(self.detail(broker, thread, message, self.tools(message)[0])['output'], 'Monday')
+        # “Stopped.” stands in for a reply. The agent never said it.
+        self.assertEqual((message['text'], [s['kind'] for s in message['steps']]), ('Stopped.', ['tool', 'tool']))
+
+    def test_nothing_changes_after_the_end(self):
+        held = []
+
+        def provider(spec, req, cb, handle, runtime):
+            held.append(cb)
+            cb.tool('1', 'Bash', 'done', Call(name='Bash', args={'command': 'a'}))
+            cb.on_text_delta('Done.')
+
+        thread, message = self.turn(self.broker(), provider)
+        before = json.dumps(message)
+        held[0].on_text_delta(' More')
+        held[0].think('More')
+        held[0].note('More')
+        held[0].tool('2', 'Bash', 'running', Call(name='Bash'))
+        self.assertEqual(json.dumps(message), before)
+
+    def test_a_crash(self):
+        """The file as it was while an action ran, read by the next broker."""
+        for thread_fields in ({}, {'turn_recovery': {'message': 'later', 'sid': 's', 'scope': 'x'}}):
+            with self.subTest(recovery=bool(thread_fields)):
+                snapshot = {}
+
+                def keep(broker, thread):
+                    self.until(lambda: len(self.saved()['threads'][0]['messages'][-1].get('steps', ())) == 2)
+                    snapshot.update(self.saved())
+                    broker.stop_turn(thread['id'])
+
+                self.stopped(keep)[0].shutdown()
+                saved = snapshot['threads'][0]
+                self.assertTrue(saved['running'])
+                self.assertNotIn('ended', saved['messages'][-1])
+                if thread_fields:
+                    saved.update(thread_fields)
+                    saved['turn_recovery']['message'] = saved['messages'][-1]['id']
+                broker = self.broker(saved=snapshot)
+                thread = broker._find_thread_locked(saved['id'])
+                message = thread['messages'][-1]
+                self.ended(message, 'done', 'cancelled')
+                self.assertLessEqual(message['ended'], self.threads_path.stat().st_mtime + 0.01)
+                self.assertEqual(self.detail(broker, thread, message, self.tools(message)[0])['output'], 'Monday')
+                broker.shutdown()
+
+    def test_quit_and_a_resumed_turn(self):
+        broker, thread, message = self.stopped(lambda broker, _t: broker._dispatch_ui_op({'op': 'pause_all_and_quit'}))
+        self.ended(message, 'done', 'cancelled')
+        recovery = dict(message=message['id'], sid='s', scope='x', paused=True)
+        thread.update(remote_session_id='s')
+        with patch.object(broker, '_recovery_scope_locked', return_value='x'), patch.object(broker._pool, 'submit'), \
+                patch('assistant_streams.live_agent', return_value=False), broker._lock:
+            self.assertTrue(broker._resume_turn_locked(thread, recovery))
+        following = thread['messages'][-1]
+        self.assertEqual(following['steps'], [])
+        self.assertIn('started', following)
+        self.assertEqual(len(message['steps']), 2)
+
+    def test_conversations_from_before(self):
+        old = {'id': 'm-2', 'role': 'assistant', 'text': 'Hello', 'thinking': 'Hm', 'provider': 'claude',
+               'tools': [{'id': '1', 'label': 'Read', 'state': 'done', 'detail': '{}'}]}
+        odd = {**old, 'id': 'm-3', 'started': 5, 'steps': [None, {'kind': 'text'}, {'id': 's1', 'kind': 'text', 'text': 'Hi'}]}
+        broker = self.broker(saved={'threads': [{'id': 't-old', 'title': 'Old', 'provider': 'claude', 'messages': [
+            {'id': 'm-1', 'role': 'user', 'text': 'Hi', 'tools': []}, dict(old), odd, {**old, 'id': 'm-4', 'started': 5, 'steps': 'no'}]}]})
+        messages = broker._find_thread_locked('t-old')['messages']
+        self.assertEqual(messages[1], old)
+        self.assertEqual([len(m['steps']) for m in messages[2:]], [1, 0])
+        self.assertIn('ended', messages[2])
+        broker.ui_state_payload()
+        broker._thread_markdown(broker._find_thread_locked('t-old'))
+        broker.branch_thread('t-old')
+
+
+class Details(Case):
+    """The life of what is kept beside the conversation."""
+
+    ACTION = {'tool': 'Bash', 'input': {'command': f'login {SECRET}'}, 'output': f'welcome {SECRET}'}
+
+    def test_private_files_outside_the_conversation(self):
+        long = {'tool': 'Bash', 'input': {'command': 'cat log'}, 'output': f'{SECRET}\n' * 500}
+        self.addCleanup(os.umask, os.umask(0o022))   # a stricter one would hide a mistake
+        _, _, message = self.play(long)
+        (path,) = self.files()
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        for folder in (path.parent, path.parent.parent):
+            self.assertEqual(stat.S_IMODE(folder.stat().st_mode), 0o700)
+        self.assertNotIn(self.tools(message)[0]['id'], path.name)
+        steps = json.dumps(self.saved()['threads'][0]['messages'][-1]['steps'])
+        self.assertNotIn(SECRET, steps)
+
+    def test_the_oldest_make_room(self):
+        action = {'tool': 'Bash', 'input': {'command': 'x'}, 'output': 'y' * 1000}
+        with patch.object(timeline, 'MAX_THREAD_DETAILS', 3):
+            broker, _, first = self.play(action, action)
+            _, thread, second = self.play(action, action, broker=broker)
+        self.assertEqual([s['detail'] for m in (first, second) for s in self.tools(m)], [False, True, True, True])
+        self.assertEqual(len(self.files()), 3)
+        with self.assertRaisesRegex(ValueError, 'Nothing more is kept'):
+            self.detail(broker, thread, first, self.tools(first)[0])
+        with patch.object(timeline, 'MAX_THREAD_BYTES', 2500):
+            _, _, third = self.play(action, broker=broker)
+        self.assertEqual(sum(s['detail'] for m in (first, second, third) for s in self.tools(m)), 2)
+        self.assertLessEqual(sum(p.stat().st_size for p in self.files()), 2500)
+
+    def test_restart_archive_and_delete(self):
+        broker, thread, message = self.play(self.ACTION)
+        tid = thread['id']
+        broker._dispatch_ui_op({'op': 'set_archived', 'thread_id': tid, 'archived': True})
+        self.assertTrue(thread['archived'])
+        broker.shutdown()
+        broker = self.broker()
+        thread = broker._find_thread_locked(tid)
+        message = thread['messages'][-1]
+        self.assertTrue(thread['archived'])
+        self.assertIn(SECRET, self.detail(broker, thread, message, self.tools(message)[0])['output'])
+        with broker._lock:
+            broker._remove_thread_locked(thread)
+        self.assertEqual(self.files(), [])
+        self.assertFalse((self.store / tid).exists())
+
+    def test_a_conversation_deleted_while_it_runs(self):
+        started, go = threading.Event(), threading.Event()
+
+        def provider(spec, req, cb, handle, runtime):
+            cb.tool('1', 'Bash', 'done', Call(name='Bash', args={'command': 'a'}, output='b'))
+            started.set()
+            go.wait(5)
+            cb.tool('2', 'Bash', 'done', Call(name='Bash', args={'command': 'a'}, output='b'))
+
+        broker = self.broker()
+        thread = broker._find_thread_locked(broker.active_thread_id)
+        with patch('assistant_broker.execute_provider_turn', side_effect=provider):
+            broker.send_prompt(thread['id'], 'Go')
+            self.assertTrue(started.wait(5))
+            with broker._lock:
+                broker._remove_thread_locked(thread)
+            go.set()
+            self.until(lambda: thread['id'] not in broker._turn_handles)
+        self.assertEqual(self.files(), [])
+
+    def test_a_restart_makes_files_and_steps_agree(self):
+        broker, thread, message = self.play(self.ACTION, self.ACTION)
+        broker.shutdown()
+        self.files()[0].unlink()
+        stray = self.store / thread['id'] / 'm-0.stray.json'
+        stray.write_text('{}')
+        (self.store / 't-gone').mkdir()
+        (self.store / 't-gone/m.json').write_text('{}')
+        broker = self.broker()
+        steps = self.tools(broker._find_thread_locked(thread['id'])['messages'][-1])
+        self.assertEqual(sorted(s['detail'] for s in steps), [False, True])
+        self.assertEqual(len(self.files()), 1)
+        self.assertFalse((self.store / 't-gone').exists())
+
+    def test_a_branch_has_no_payload(self):
+        broker, thread, message = self.play({'text': 'Before.'}, {'thinking': f'use {SECRET}'}, self.ACTION, {'text': 'After.'})
+        before = self.files()
+        branch = broker._find_thread_locked(broker.branch_thread(thread['id'])['thread_id'])
+        copy = branch['messages'][-1]
+        self.check(copy | {'steps': [s | {'started': copy['started'], 'ended': copy['ended']} for s in copy['steps']]})
+        self.assertEqual(self.rows(copy, 'text', 'label', 'title', 'detail'), [
+            ('text', 'Before.', None, None, None), ('tool', None, 'Bash', '', False), ('text', 'After.', None, None, None)])
+        self.assertNotIn(SECRET, json.dumps(branch))
+        self.assertEqual(self.files(), before)
+
+    def test_preview_keeps_nothing_in_the_home(self):
+        broker = self.broker(personal=False)
+        _, thread, message = self.play(self.ACTION, broker=broker)
+        self.assertEqual(self.files(), [])
+        self.assertTrue(any((self.runtime / 'lumen-assistant-steps').rglob('*.json')))
+        self.assertIn(SECRET, self.detail(broker, thread, message, self.tools(message)[0])['output'])
+
+    def test_credential_files(self):
+        (self.project / 'link').symlink_to(self.home / '.ssh/id_ed25519')
+        paths = [str(self.home / '.ssh/id_ed25519'), 'link', '.env']
+
+        def provider(spec, req, cb, handle, runtime):
+            for number, path in enumerate(paths):
+                cb.tool(str(number), 'Read', 'running', Call(name='Read', args={'file_path': path}))
+                cb.tool(str(number), '', 'done', Call(output=SECRET), SECRET)
+            args = {'file_path': '.env', 'old_string': 'a', 'new_string': SECRET}
+            cb.tool('edit', 'Edit', 'done', Call(name='Edit', args=args), json.dumps(args))
+
+        _, message = self.turn(self.broker(), provider)
+        self.assertEqual([(s['detail'], s['state']) for s in self.tools(message)], [(False, 'done')] * 4)
+        self.assertEqual(self.files(), [])
+        self.assertNotIn(SECRET, self.threads_path.read_text())
+
+    def test_a_folder_that_cannot_be_written(self):
+        self.store.parent.mkdir(parents=True)
+        self.store.write_text('in the way')
+        _, _, message = self.play(self.ACTION, {'text': 'Done.'})
+        self.assertEqual((message['error'], self.tools(message)[0]['detail']), ('', False))
+
+
+class Privacy(Case):
+    """An action's payload stays in the conversation."""
+
+    STEPS = ({'text': 'Reading the log.'}, {'thinking': f'It holds {SECRET}'},
+             {'tool': 'Bash', 'input': {'command': f'curl {SECRET}', 'description': f'Send {SECRET}'}, 'output': SECRET},
+             {'tool': 'Bash', 'input': {'command': 'date'}, 'output': 'Monday'},
+             {'tool': 'Read', 'input': {'file_path': f'{SECRET}.txt'}, 'output': SECRET, 'state': 'error'},
+             {'text': 'It is Monday.'})
+
+    def test_export_has_the_order_and_no_payload(self):
+        broker, thread, _ = self.play(*self.STEPS)
+        text = broker._thread_markdown(thread)
+        self.assertIn('Reading the log.\n\n**Tools**\n\n- Bash (×2) — done\n- Read — failed\n\nIt is Monday.', text)
+        self.assertNotIn(SECRET, text)
+
+    def test_status_and_live_activities_say_the_tool_only(self):
+        broker = self.broker()
+        seen, upsert = [], broker.activities.upsert
+        with patch.object(broker.activities, 'upsert', side_effect=lambda *args: (seen.append(args), upsert(*args))):
+            real = broker._broadcast_state
+            with patch.object(broker, '_broadcast_state', side_effect=lambda **k: (seen.append(
+                    [t.get('status') for t in broker.threads]), real(**k))):
+                self.play(*self.STEPS, broker=broker)
+        self.assertIn('Bash', str(seen))
+        self.assertNotIn(SECRET, str(seen))
+
+    def test_search_finds_prose_only(self):
+        import console_library
+        broker, thread, _ = self.play(*self.STEPS)
+        self.assertTrue(console_library._matches(thread, 'monday'))
+        self.assertFalse(console_library._matches(thread, SECRET))
+        thread['archived'] = True
+        broker._reply = Mock()
+        for query, found in (('monday', [thread['id']]), (SECRET, [])):
+            broker._dispatch_ui_op({'op': 'search_archive', 'query': query})
+            self.assertEqual(broker._reply.call_args.args[1]['ids'], found)
+
+    def test_the_agents_list_and_the_console(self):
+        import console_library
+        import console_server
+        broker, thread, message = self.play(*self.STEPS)
+        with broker._lock:
+            for topic in ('agents', 'threads'):
+                self.assertNotIn(SECRET, json.dumps(console_library._snapshot(broker, topic, '')))
+                self.assertEqual(console_library._snapshot(broker, topic, SECRET)['total'], 0)
+        for argv in (['chat', 'list'], ['chat', 'read', thread['id']], ['chat', 'search', 'monday'], ['chat', 'search', SECRET]):
+            shown = console_server.assistant(broker, argv)
+            self.assertNotIn(SECRET, json.dumps(shown))
+        self.assertEqual(shown['threads'], [])
+        self.assertIn('It is Monday.', json.dumps(console_server.assistant(broker, ['chat', 'read', thread['id']])))
+
+    def test_the_tools_of_agents_cannot_reach_a_conversation(self):
+        source = Path(__file__).with_name('lumen_mcp.py').read_text(encoding='utf-8')
+        self.assertNotRegex(source, r'\.threads\b|step_detail|assistant_timeline')
+        from assistant_broker import THREADS_REL_PATH
+        from assistant_checkpoints import SKIP_DIRS
+        from lumen_mcp import is_protected_credential_path
+        root = timeline.StepDetails(home_dir=self.home, runtime_dir=self.runtime, personal=True).root.name
+        for path in (f'.local/state/lumenstep/{root}/t/m.json', f'.local/share/{THREADS_REL_PATH}'):
+            self.assertTrue(is_protected_credential_path(self.home / path, home=self.home))
+        self.assertIn(root, SKIP_DIRS)
+
+    def test_naming_gets_no_payload(self):
+        broker = self.broker()
+        asked = []
+        with patch('assistant_titles._name', side_effect=lambda *args: asked.append(args[1:]) or 'Tide log'), \
+                patch.object(broker.titles._pool, 'submit', side_effect=lambda work, *args: work(*args)):
+            _, thread, _ = self.play(*self.STEPS, broker=broker)
+            broker.titles.request()
+        self.assertNotIn(SECRET, repr(asked))
+        self.assertNotIn(SECRET, thread['title'])
+
+    def test_the_agent_of_a_branch_is_told_prose(self):
+        broker, thread, _ = self.play(*self.STEPS)
+        self.assertNotIn(SECRET, broker._history_block(thread['messages']))
+        self.assertNotIn(SECRET, repr(broker._inference_history(thread['messages'])))
+
+    def test_the_state_has_no_details(self):
+        broker, thread, message = self.play({'tool': 'Bash', 'input': {'command': 'cat log', 'timeout': SECRET}, 'output': SECRET})
+        self.assertIn(SECRET, self.detail(broker, thread, message, self.tools(message)[0])['output'])
+        self.assertNotIn(SECRET, json.dumps(broker.ui_state_payload()))
+
+    def test_a_locked_or_shared_screen_refuses(self):
+        broker, thread, message = self.play(*self.STEPS)
+        step = self.tools(message)[0]
+        self.assertIn(SECRET, self.detail(broker, thread, message, step)['output'])
+        broker.lock_path.touch()
+        self.refused(broker, thread, message, step, 'locked')
+        broker.lock_path.unlink()
+        broker.set_presentation_hidden(True)
+        self.refused(broker, thread, message, step, 'shared')
+        broker.set_presentation_hidden(False)
+        self.assertTrue(self.detail(broker, thread, message, step)['ok'])
+        # Locked while the file was read.
+        read = broker.step_details.get
+        with patch.object(broker.step_details, 'get', side_effect=lambda *a: (broker.lock_path.touch(), read(*a))[1]):
+            self.refused(broker, thread, message, step, 'locked')
+
+    def refused(self, broker, thread, message, step, word):
+        answer = self.ask(broker, thread['id'], message['id'], step['id'])['result']
+        self.assertEqual((answer['ok'], set(answer)), (False, {'ok', 'error'}))
+        self.assertIn(word, answer['error'])
+
+    def ask(self, broker, *ids):
+        answers = []
+        with patch.object(broker, '_reply', side_effect=lambda conn, payload: answers.append(payload)):
+            broker._dispatch_ui_op({'op': 'get_step_detail', **dict(zip(('thread_id', 'message_id', 'step_id'), ids))})
+            self.until(lambda: answers)
+        return answers[0]
+
+    def test_the_request(self):
+        broker, thread, message = self.play(*self.STEPS)
+        step = self.tools(message)[0]
+        ids = thread['id'], message['id'], step['id']
+        answer = self.ask(broker, *ids)
+        self.assertEqual({k: v for k, v in answer.items() if k != 'result'}, dict(
+            op='get_step_detail', thread_id=ids[0], message_id=ids[1], step_id=ids[2]))
+        self.assertEqual(answer['result'], dict(ok=True, input=f'curl {SECRET}', output=SECRET, omitted=0))
+        for wrong in ((ids[0], ids[1], 'no'), (ids[0], '../x', ids[2]), ('../x', ids[1], ids[2]), (ids[0], '', '')):
+            self.assertFalse(self.ask(broker, *wrong)['result']['ok'])
+        for damaged in ('not JSON', '[]'):
+            for path in self.files():
+                path.write_text(damaged)
+            self.assertIn('could not be read', self.ask(broker, *ids)['result']['error'])
+
+    def test_answers_come_while_every_worker_is_busy(self):
+        broker, thread, message = self.play(*self.STEPS)
+        go = threading.Event()
+        self.addCleanup(go.set)
+        for _ in range(6):
+            broker._pool.submit(go.wait, 20)
+        self.assertTrue(self.ask(broker, thread['id'], message['id'], self.tools(message)[0]['id'])['result']['ok'])
+
+
+def sizes() -> dict[str, int]:
+    """Bytes of one state message for a turn of 300 actions."""
+    case = Case()
+    case.setUp()
+    try:
+        steps = [s for s in coding_turn()['steps']]
+        actions = [s for s in steps if 'tool' in s]
+        play = [{**actions[n % len(actions)], 'ms': 0} for n in range(300)]
+        broker, thread, message = case.play(*play)
+        state = len(_wire(broker.ui_state_payload()))
+        kept = sum(p.stat().st_size for p in case.files())
+        for step in message['steps']:
+            step['detail'] = False
+        without = len(_wire(broker.ui_state_payload()))
+        steps, message['steps'] = message['steps'], []
+        bare = len(_wire(broker.ui_state_payload()))
+        details = [broker.step_details.get(thread['id'], message['id'], s['id']) for s in steps]
+        return dict(actions=len(steps), state_with_details_recorded=state, state_without_details=without,
+                    state_without_steps=bare, details_on_disk=kept, state_if_details_rode_along=state + len(_wire(details)))
+    finally:
+        case.doCleanups()
+
+
+class Size(Case):
+    def test_details_do_not_ride_in_the_state(self):
+        found = sizes()
+        self.assertEqual(found['actions'], 300)
+        # Only the word that says whether there is more differs.
+        self.assertLess(abs(found['state_with_details_recorded'] - found['state_without_details']), 301)
+        self.assertLess(found['state_with_details_recorded'] - found['state_without_steps'], 300 * 400)
+        self.assertGreater(found['details_on_disk'], 200_000)
+
+
+if __name__ == '__main__':
+    if sys.argv[1:2] == ['fixture']:
+        Path(sys.argv[2]).write_text(json.dumps(coding_turn(), ensure_ascii=False, indent=1) + '\n', encoding='utf-8')
+    elif sys.argv[1:2] == ['size']:
+        print(json.dumps(sizes(), indent=1))
+    else:
+        unittest.main()

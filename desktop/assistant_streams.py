@@ -7,6 +7,7 @@ import stat
 import time
 import uuid
 
+import assistant_timeline
 import console_library
 
 
@@ -350,6 +351,7 @@ def recover_turn(thread, *, was_running):
     for tool in message.get('tools', ()):
         if tool.get('state') == 'running':
             tool['state'] = 'cancelled'
+    assistant_timeline.close(message, 'cancelled')
 
 
 def recover(thread):

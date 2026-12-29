@@ -63,6 +63,8 @@ from assistant_drivers import (
     resolve_lumen_mcp_command,
 )
 from assistant_checkpoints import CheckpointActions, TurnCheckpoints, public_message
+import assistant_timeline
+from assistant_timeline import Call, StepActions, StepDetails
 from assistant_mentions import MAX_AUDIO_FILE_BYTES, MentionCatalog, VoicePrompt
 from assistant_playbooks import PlaybookCatalog, default_playbooks_dir
 
@@ -942,7 +944,7 @@ def _wire(payload) -> bytes:
     return (json.dumps(payload, separators=(',', ':'), ensure_ascii=False) + '\n').encode('utf-8', 'replace')
 
 
-class AssistantBroker(CheckpointActions):
+class AssistantBroker(CheckpointActions, StepActions):
     """Desktop service managing `LumenAssistant.app`, agent turns, and Settings state."""
 
     def __init__(
@@ -1021,6 +1023,8 @@ class AssistantBroker(CheckpointActions):
             home_dir=self.home_dir, runtime_dir=self.runtime_dir, personal=self.personal,
             exclude=(self.home_dir / 'LumenStep/Assistant', self.threads_path, self.pref_path))
         self.checkpoints.retain_threads(t['id'] for t in self.threads)
+        self.step_details = StepDetails(home_dir=self.home_dir, runtime_dir=self.runtime_dir, personal=self.personal)
+        self.step_details.reconcile(self.threads)
         if not self.active_thread_id:
             self._create_thread_locked()
         self._ensure_thread_models_locked()
@@ -2054,6 +2058,7 @@ class AssistantBroker(CheckpointActions):
             return
         try:
             data = json.loads(self.threads_path.read_text(encoding='utf-8'))
+            saved_at = self.threads_path.stat().st_mtime
         except (OSError, ValueError):
             return
         if not isinstance(data, dict) or not isinstance(data.get('threads'), list):
@@ -2081,6 +2086,8 @@ class AssistantBroker(CheckpointActions):
                     item['title_pending'] = item['title']
             item['archived'] = bool(item.get('archived', False))
             item.setdefault('mode', 'safe')
+            for message in item['messages']:
+                assistant_timeline.restore(message, saved_at)
             assistant_streams.recover_turn(item, was_running=bool(raw.get('running')))
             loaded.append(item)
         if loaded:
@@ -2161,6 +2168,7 @@ class AssistantBroker(CheckpointActions):
             for attachment in thread['_retry_draft'][1]:
                 self._unlink_staged_attachment_locked(attachment)
         self.checkpoints.forget_thread(thread['id'])
+        self.step_details.forget_thread(thread['id'])
 
     def active_turn_count(self) -> int:
         with self._lock:
@@ -2220,6 +2228,7 @@ class AssistantBroker(CheckpointActions):
                 item['id'] = f'm-{uuid.uuid4().hex[:8]}'
                 item['tools'] = [{'id': f'tc-{n}', 'label': t.get('label', ''), 'state': t.get('state', '')}
                                  for n, t in enumerate(message.get('tools') or ())]
+                item.update(assistant_timeline.for_branch(message))
                 if item.get('role') == 'assistant':
                     item['copied'] = True
                 copied.append(item)
@@ -2271,13 +2280,16 @@ class AssistantBroker(CheckpointActions):
                 out += ['## Assistant', f'*{agent(message)}*']
             if message.get('provenance'):
                 out.append(f'*{one_line(message["provenance"])}*')
-            if text:
-                out.append(text)
             words = {'done': 'done', 'error': 'failed', 'cancelled': 'stopped'}
-            tools = [f'- {one_line(t.get("label")) or "Tool"} — {words.get(t.get("state"), "running")}'
-                     for t in message.get('tools') or ()]
-            if tools:
-                out.append('**Tools**\n\n' + '\n'.join(tools))
+            parts = assistant_timeline.for_export(message)
+            if not any(isinstance(part, str) for part in parts) and text:
+                parts.append(text)   # saved before actions had an order, or only “Stopped.”
+            if not message.get('steps') and message.get('tools'):
+                parts.append([(t.get('label'), t.get('state'), 1) for t in message['tools']])
+            for part in parts:
+                out.append(part if isinstance(part, str) else '**Tools**\n\n' + '\n'.join(
+                    f'- {one_line(label) or "Tool"}{f" (×{count})" if count > 1 else ""} — {words.get(state, "running")}'
+                    for label, state, count in part))
             if message.get('error'):
                 out.append(f'> Failed: {one_line(message["error"])}')
             elif message.get('stopped') and text != 'Stopped.':
@@ -2973,7 +2985,7 @@ class AssistantBroker(CheckpointActions):
                     recognized=from_image, vision=bool(pixels), offline=thread['provider'] == 'local')
             if tools_off:
                 asst_msg['provenance'] = ' · '.join(filter(None, (asst_msg.get('provenance'), TOOLS_OFF_LINE)))
-            thread['messages'].append(asst_msg)
+            thread['messages'].append(assistant_timeline.begin(asst_msg))
             # Keep the local draft for retry until the worker completes.
             # Console attachments have a separate lifetime and review flow.
             if console_revision is None:
@@ -3164,6 +3176,7 @@ class AssistantBroker(CheckpointActions):
         message = {key: previous[key] for key in
                    ('role', 'provider', 'model', 'model_label', 'effort', 'effort_label') if key in previous}
         message.update(id=f'm-{uuid.uuid4().hex[:8]}', text='', thinking='', tools=[], outcomes=[], error='')
+        assistant_timeline.begin(message)
         # Commit the claim before dispatch. A crash during continuation must never replay it.
         thread['turn_recovery'] = dict(recovery, paused=False, claimed=True, message=message['id'])
         messages.append(message)
@@ -4071,10 +4084,12 @@ class AssistantBroker(CheckpointActions):
         last_bcast = [0.0]
         written = [0]
         last_saved = 0.0
+        recorder = assistant_timeline.Recorder(self.step_details, thread_id, msg_id, cwd=turn_req.cwd)
 
         def save_progress(t, *, force=False):
             nonlocal last_saved
-            if t.get('turn_recovery') and (force or time.monotonic() - last_saved >= 1.0):
+            # A turn that cannot resume after a crash still keeps what it did.
+            if self.personal and (force or time.monotonic() - last_saved >= 1.0):
                 if self._save_threads_locked() is not False:
                     last_saved = time.monotonic()
 
@@ -4098,7 +4113,7 @@ class AssistantBroker(CheckpointActions):
                     return
                 for m in reversed(t['messages']):
                     if m['id'] == msg_id:
-                        m['text'] += delta
+                        recorder.text(m, delta)
                         break
                 t['status'] = 'Responding…'
                 save_progress(t)
@@ -4112,30 +4127,52 @@ class AssistantBroker(CheckpointActions):
                     return
                 for m in reversed(t['messages']):
                     if m['id'] == msg_id:
-                        m['thinking'] = (m.get('thinking') or '') + delta
+                        recorder.thinking(m, delta)
                         break
                 save_progress(t)
             _maybe_bcast()
 
-        def on_tool(tc_id: str, label: str, state: str, detail: str):
+        def on_note(text: str):
+            with self._lock:
+                t = self._find_thread_locked(thread_id)
+                for m in reversed(t['messages'] if t is not None else ()):
+                    if m['id'] == msg_id:
+                        recorder.note(m, text)
+                        break
+            _maybe_bcast()
+
+        def on_tool(tc_id: str, label: str, state: str, detail: str, call: Call | None = None):
+            quiet = call is not None and call.quiet
+            change = None
+            try:
+                change = recorder.observe(tc_id, label, state, call)
+            except Exception as exc:   # an agent's odd arguments must not end its turn
+                print(f'Assistant step skipped: {type(exc).__name__}', flush=True)
             with self._lock:
                 t = self._find_thread_locked(thread_id)
                 if t is None:
                     return
                 for m in reversed(t['messages']):
                     if m['id'] == msg_id:
+                        if change is not None:
+                            recorder.apply(m, change)
+                            self.step_details.turn_off(t, change['dropped'])
+                            if change['private']:
+                                detail = ''   # the start of what was in a credential file
+                        if quiet or assistant_timeline.over(m):
+                            break
                         tools = m.setdefault('tools', [])
                         existing = next((x for x in tools if x.get('id') == tc_id and tc_id), None)
                         if existing is not None:
                             if label:
                                 existing['label'] = label
-                            existing['state'] = state
+                            existing['state'] = state or existing['state']
                             if detail:
                                 existing['detail'] = detail
                         else:
-                            tools.append({'id': tc_id or uuid.uuid4().hex[:8], 'label': label or 'tool', 'state': state, 'detail': detail})
+                            tools.append({'id': tc_id or uuid.uuid4().hex[:8], 'label': label or 'tool', 'state': state or 'running', 'detail': detail})
                         break
-                if state == 'running' and label:
+                if state == 'running' and label and not quiet:
                     t['status'] = label
                     self.activities.upsert(thread_id, f'{prov_name} · {t["title"]}', label)
                 save_progress(t, force=True)
@@ -4169,6 +4206,8 @@ class AssistantBroker(CheckpointActions):
             on_text_delta=on_text,
             on_thinking_delta=on_think,
             on_tool_event=on_tool,
+            on_step=on_tool,
+            on_note=on_note,
             on_permission_request=on_perm,
             on_remote_session=on_remote_sid,
         )
@@ -4244,6 +4283,7 @@ class AssistantBroker(CheckpointActions):
                             for tl in m.get('tools') or ():
                                 if tl.get('state') == 'running':
                                     tl['state'] = 'error' if err_msg else 'cancelled' if m.get('stopped') else 'done'
+                            assistant_timeline.close(m, 'error' if err_msg else 'cancelled' if m.get('stopped') else 'done')
                             break
                     t['unread'] = msg_id
                     t.pop('_explicit_stop', None)
@@ -4566,7 +4606,7 @@ class AssistantBroker(CheckpointActions):
                             pub_t['attachments'].append({**att, **preview})
                 pub_t['starters'] = starter_prompts_for_thread(
                     pub_t, open_apps, home_dir=self.home_dir, meeting_help=meeting_help)
-                pub_t['messages'] = [public_message(m) for m in t['messages']]
+                pub_t['messages'] = [public_message(assistant_timeline.public(m)) for m in t['messages']]
                 names = [] if t.get('provider') in INFERENCE_PROVIDERS else list(ext_names)
                 pub_t['external_mcp_count'] = len(names)
                 pub_t['external_mcp_names'] = names
@@ -5084,6 +5124,8 @@ class AssistantBroker(CheckpointActions):
             self._report_failure(tid, lambda: self.export_thread_markdown(tid))
         elif op == 'send':
             self._report_failure(tid, lambda: self.send_prompt(tid, str(msg.get('text') or ''), target=msg.get('target')))
+        elif op == 'get_step_detail':
+            self._dispatch_step_op(tid, msg, conn)
         elif op == 'stop':
             self.stop_turn(tid)
         elif op == 'pause_all_and_quit':

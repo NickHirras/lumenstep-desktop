@@ -32,6 +32,9 @@ _PROTECTED_REL_PREFIXES: tuple[str, ...] = (
     '.local/share/gnupg',
     '.config/lumenstep-mcp.json',
     '.config/lumenstep-assistant.json',
+    # Conversations, and what agents ran and got back. A command line can hold a token.
+    '.local/share/lumenstep/assistant',
+    '.local/state/lumenstep/assistant-steps',
     '.t3/userdata',
     '.claude/.credentials.json',
     '.codex/auth.json',
