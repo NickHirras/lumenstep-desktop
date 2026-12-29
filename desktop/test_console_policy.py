@@ -3,6 +3,7 @@
 import os
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
@@ -79,7 +80,7 @@ class ConsolePolicyTests(unittest.TestCase):
         self.external = self.enterContext(patch('local_models._external'))
         self.fixture = self.enterContext(patch('assistant_drivers.run_fixture_turn'))
         desktop = Mock()
-        desktop.mcp.config.enabled = False
+        desktop.mcp.config = SimpleNamespace(enabled=False)
         desktop.notifications.private.return_value = False
         self.broker = b = AssistantBroker(desktop, runtime_dir=home, out_dir=home, home_dir=home,
                                          pref_path=home/'settings', threads_path=home/'threads', personal=True)

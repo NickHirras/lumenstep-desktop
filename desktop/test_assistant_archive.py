@@ -43,7 +43,7 @@ class AssistantArchiveTests(unittest.TestCase):
         self.addCleanup(broker.shutdown)
         return broker
 
-    def test_first_reply_names_chat_once_without_a_second_agent_turn(self):
+    def test_first_reply_names_chat_once_outside_the_conversation(self):
         b = self.broker()
         chat = b.threads[0]
         chat.update(provider='codex')
@@ -57,7 +57,10 @@ class AssistantArchiveTests(unittest.TestCase):
             self.assertEqual(submit.call_args.args[0], b.titles._run)
             with patch('assistant_titles._name', return_value='Kyoto family trip') as name:
                 b.titles._run()
-                name.assert_called_once_with(b, [original], False, False)
+                name.assert_called_once()
+                self.assertEqual(name.call_args.args[:3], (b, [original], False))
+                self.assertEqual(name.call_args.args[3][:2], ('codex', chat['title_origin']))
+                self.assertNotIn('title_origin', b.ui_state_payload()['threads'][0])
             assistant.assert_called_once()
             self.assertEqual(chat['title'], 'Kyoto family trip')
             self.assertEqual(len(chat['messages']), 2)
@@ -70,15 +73,137 @@ class AssistantArchiveTests(unittest.TestCase):
             self.connect_assistant(restarted)
             submit.assert_not_called()
 
+    def test_title_model_uses_lightest_available_tier_and_supported_effort(self):
+        for active, fast in [('claude-opus', 'claude-haiku'), ('gpt-astra', 'gpt-sol'),
+                             ('gemini-pro', 'gemini-flash'), ('grok', 'grok-fast'),
+                             ('large-12b', 'small-1.5b')]:
+            with self.subTest(active=active):
+                catalog = [dict(id='tiny', suggested=True), dict(id='nano', disabled=True),
+                           dict(id=active, efforts=['high', 'low'])]
+                self.assertEqual(assistant_titles._choice(catalog, active), (active, 'low'))
+                catalog.append(dict(id=fast, efforts=['high', 'medium', 'minimal']))
+                self.assertEqual(assistant_titles._choice(catalog, active), (fast, 'minimal'))
+        self.assertEqual(assistant_titles._choice([dict(id='custom', suggested=True)], 'custom'), ('custom', ''))
+        self.assertEqual(assistant_titles._choice([dict(id='nano', suggested=True)], 'other'), ('', ''))
+
+    def test_agent_titles_with_a_private_one_shot_request_and_no_local_model(self):
+        b = self.broker()
+        binary = self.root / 'claude'
+        binary.write_text("""#!/usr/bin/python3
+import json, os, sys
+from pathlib import Path
+args = sys.argv
+assert args[args.index('--model')+1] == 'claude-haiku'
+assert args[args.index('--effort')+1] == 'low'
+assert '--no-session-persistence' in args and '--strict-mcp-config' in args
+assert args[args.index('--tools')+1] == ''
+assert not {'--resume', '--add-dir', '--dangerously-skip-permissions'}.intersection(args)
+assert 'LUMEN_MCP_SESSION_TOKEN' not in os.environ and 'LUMEN_MCP_SOCKET' not in os.environ
+data = json.dumps(json.load(sys.stdin))
+assert 'Kyoto' in data and 'private' + '-data' not in data
+Path.home().joinpath('cwd').write_text(os.getcwd())
+print(json.dumps(dict(type='result', result='Kyoto family travel', session_id='ignored')))
+""")
+        binary.chmod(0o700)
+        status = dict(id='claude', binaryPath=str(binary), installed=True, authState='signed_in',
+                      models=[dict(id='claude-opus'), dict(id='claude-haiku', efforts=['high', 'low'])])
+        b._provider_cache = [status]
+        t = b.threads[0]
+        t.update(provider='claude', model='claude-opus', effort='high', title='Plan', title_pending='Plan',
+                 title_origin=b.titles.origin(b._provider_spec('claude'), status),
+                 draft_text='private-data', remote_session_id='original', full_access=True,
+                 messages=[dict(role='user', text='Plan a trip to Kyoto token=private-data'),
+                           dict(role='assistant', model='claude-opus', provider='claude', text='private-data')])
+        with patch.dict(os.environ, dict(LUMEN_PERSONAL='1', LUMEN_ASSISTANT_TEST='0',
+                                         LUMEN_MCP_SESSION_TOKEN='secret', LUMEN_MCP_SOCKET='socket')), \
+                patch('local_models.generate') as local:
+            b.titles._run()
+            local.assert_not_called()
+        self.assertEqual(t['title'], 'Kyoto family travel')
+        cwd = Path((self.home / 'cwd').read_text())
+        self.assertEqual(cwd.parent, self.runtime)
+        self.assertFalse(cwd.exists())
+        self.assertEqual((t['model'], t['effort'], t['remote_session_id'], len(t['messages'])),
+                         ('claude-opus', 'high', 'original', 2))
+
+    def test_group_titles_are_bound_to_one_provider_and_account(self):
+        b = self.broker()
+        status = b._provider_status_locked('codex')
+        b._provider_cache = [status]
+        origin = b.titles.origin(b._provider_spec('codex'), status)
+        a, c = [b._create_thread_locked(title=name) for name in ('Kyoto trains', 'Kyoto gardens')]
+        for t in (a, c):
+            t.update(group_id='trip', provider='codex', title_origin=origin, messages=[
+                dict(role='user', text='secret opener'),
+                dict(role='assistant', provider='codex', model=status['defaultModel'], text='secret reply')])
+        with patch.dict(os.environ, LUMEN_PERSONAL='1'), \
+                patch('assistant_drivers.execute_provider_turn', return_value='Japan travel') as ask:
+            b.titles._run()
+            ask.assert_called_once()
+            req = ask.call_args.args[1]
+            self.assertIn('Kyoto gardens', req.prompt)
+            self.assertNotIn('secret', req.prompt)
+            self.assertFalse(req.history or req.full_access or req.external_mcp_servers)
+            self.assertEqual(a['auto_group_title'], 'Japan travel')
+            ask.reset_mock()
+            c.update(title='Kyoto tours', title_origin='other account')
+            b.titles._run()
+            self.assertEqual(a['auto_group_title'], 'Kyoto')
+            c.update(title='Kyoto buses', title_origin=origin, provider='claude')
+            b.titles._run()
+            c.update(title='Kyoto food', provider='codex')
+            with patch('console_policy.local_only', return_value=True):
+                b.titles._run()
+            c['messages'][-1]['error'] = True
+            c.update(title='Kyoto lodging')
+            b.titles._run()
+            c['messages'][-1].pop('error')
+            status['authState'] = 'needs_login'
+            c.update(title='Kyoto tea')
+            b.titles._run()
+            ask.assert_not_called()
+
+    def test_title_deadline_cancels_the_provider_and_keeps_a_local_name(self):
+        b = self.broker()
+        status = b._provider_status_locked('codex')
+        route = ('codex', b.titles.origin(b._provider_spec('codex'), status), status['defaultModel'])
+
+        def slow(spec, request, callbacks, handle, runtime):
+            self.assertFalse(callbacks.on_permission_request('read', 'files', 'tool'))
+            self.assertTrue(handle._cancel_event.wait(2))
+            return 'Too late'
+
+        with patch.dict(os.environ, LUMEN_PERSONAL='1'), patch('assistant_titles._TIMEOUT', .05), \
+                patch('assistant_drivers.execute_provider_turn', side_effect=slow) as ask:
+            self.assertIn('Kyoto', assistant_titles._name(b, ['Plan a trip to Kyoto'], False, route))
+            ask.assert_called_once()
+
+    def test_connected_service_titles_use_only_that_services_models(self):
+        b = self.broker()
+        status = dict(id='ollama', installed=True, authState='signed_in',
+                      models=[dict(id='model:8b'), dict(id='model:1.5b')])
+        b._provider_cache = [status]
+        route = ('ollama', b.titles.origin(b._provider_spec('ollama'), status), 'model:8b')
+        with patch.dict(os.environ, LUMEN_PERSONAL='1'), \
+                patch('local_models.generate', return_value='Spring in Kyoto') as generate:
+            self.assertEqual(assistant_titles._name(b, ['Kyoto travel plans'], False, route), 'Spring in Kyoto')
+            self.assertEqual(generate.call_args.args[:2], ('ollama', 'model:1.5b'))
+            with patch('console_policy.local_only', return_value=True):
+                self.assertEqual(assistant_titles._name(b, ['Kyoto travel plans'], False, route), 'Kyoto travel plans')
+            generate.assert_called_once()
+
     def test_local_title_generation_is_bounded_and_never_uses_connected_services(self):
         b = self.broker()
+        status = dict(id='local', installed=True, authState='signed_in',
+                      models=[dict(id='qwen3-4b'), dict(id='qwen3-0.6b')])
+        b._provider_cache = [status]
+        route = ('local', b.titles.origin(b._provider_spec('local'), status), 'qwen3-4b')
         with patch.dict(os.environ, {'LUMEN_PERSONAL': '1'}), \
                 patch('local_runtime.background_available', return_value=True) as available, \
-                patch('local_runtime.status', return_value=dict(available=True, loaded='')), \
-                patch('local_models._default', return_value='qwen3-0.6b'), \
+                patch('local_models.performance', return_value='balanced'), \
                 patch('local_models.generate', return_value='“Kyoto travel”') as generate:
             def name():
-                return assistant_titles._name(b, ['Plan a trip to Kyoto token=abc123 https://example.org'], False, False)
+                return assistant_titles._name(b, ['Plan a trip to Kyoto token=abc123 https://example.org'], False, route)
             self.assertEqual(name(), 'Kyoto travel')
             provider, model, messages, *_ = generate.call_args.args
             self.assertEqual((provider, model), ('local', 'qwen3-0.6b'))
@@ -130,7 +255,7 @@ class AssistantArchiveTests(unittest.TestCase):
             label = dict(op='label_group', thread_id=a['id'], group=group, label='Personal')
             b._dispatch_ui_op(dict(op='group_with', thread_id=d['id'], target=c['id']))
 
-            def intervene(broker, names, is_group, legacy):
+            def intervene(broker, names, is_group, route):
                 self.assertTrue(is_group)
                 self.assertCountEqual(names, [t['title'] for t in (a, c, d)])
                 broker._dispatch_ui_op(label)

@@ -102,6 +102,7 @@ class AssistantDriversUnitTests(unittest.TestCase):
         self.assertEqual(st2['statusLabel'], 'Connected')
         self.assertTrue(len(st2['models']) >= 2)
         self.assertIn('Default:', st2['summarySubtitle'])
+        self.assertTrue(all(m.get('suggested') for m in st2['models']))
 
         # 4. Antigravity supports both keyring (`agy login --status`) and file token, never `~/.gemini` dir alone
         agy_spec = next(s for s in BUILTIN_PROVIDERS if s['id'] == 'antigravity')
@@ -140,6 +141,7 @@ class AssistantDriversUnitTests(unittest.TestCase):
             encoding='utf-8',
         )
         st_cl = probe_provider_status(claude_spec, home=self.home, env=env)
+        self.assertFalse(any(m.get('suggested') for m in st_cl['models']))
         groups = [m['group'] for m in st_cl['models']]
         self.assertEqual(groups, sorted(groups, key=lambda g: ['Opus', 'Fable', 'Sonnet', 'Haiku'].index(g)))
         opus_ids = [m['id'] for m in st_cl['models'] if m['group'] == 'Opus']
@@ -508,6 +510,42 @@ for line in sys.stdin:
                 cb = TurnCallbacks(on_permission_request=lambda *_: decision)
                 self.assertEqual(assistant_drivers._acp_permission(options, req, cb, 'Action?', {}),
                                  {'outcome': 'cancelled'})
+
+    def test_codex_title_uses_a_temporary_read_only_thread_and_reported_effort(self):
+        agent = self._make_fake_cli('codex', '''import json, sys
+if '--version' in sys.argv:
+    print('codex test')
+    sys.exit()
+assert 'mcp_servers={}' in sys.argv
+for line in sys.stdin:
+    msg = json.loads(line)
+    if 'id' not in msg:
+        continue
+    args = msg['params']
+    if msg['method'] == 'thread/start':
+        assert args['ephemeral'] and args['sandbox'] == 'read-only'
+        assert args['config']['web_search'] == 'disabled'
+        assert args['config']['features.shell_tool'] is False
+    print(json.dumps(dict(id=msg['id'], result=dict(id='temporary'))), flush=True)
+    if msg['method'] == 'turn/start':
+        assert args['threadId'] == 'temporary'
+        assert args['model'] == 'gpt-mini' and args['effort'] == 'minimal'
+        print(json.dumps(dict(method='item/agentMessage/delta', params=dict(delta='Weekend trip'))), flush=True)
+        print(json.dumps(dict(method='turn/completed', params=dict(turn=dict(status='completed')))), flush=True)
+        break
+''')
+        cache = self.home / '.codex'
+        cache.mkdir(exist_ok=True)
+        (cache / 'auth.json').write_text('{}')
+        (cache / 'models_cache.json').write_text(json.dumps(dict(models=[
+            dict(slug='gpt-astra'), dict(slug='gpt-nano', visibility='hide'),
+            dict(slug='gpt-mini', supported_reasoning_levels=[dict(effort='high'), dict(effort='minimal')])])))
+        spec = next(s for s in BUILTIN_PROVIDERS if s['id'] == 'codex')
+        status = probe_provider_status(spec, home=self.home, env=dict(HOME=str(self.home), PATH=str(self.bin_dir)))
+        import assistant_titles
+        model, effort = assistant_titles._choice(status['models'], 'gpt-astra')
+        req = TurnRequest(prompt='Name the trip', cwd=str(self.home), model=model, effort=effort, title_only=True)
+        self.assertEqual(run_codex_turn(str(agent), req, TurnCallbacks(), BaseTurnHandle()), 'Weekend trip')
 
     def test_codex_approval_requires_a_decision_in_safe_mode(self):
         req = TurnRequest(prompt='Help', cwd=str(self.home))

@@ -463,8 +463,11 @@ def discover_provider_models(
     auth_state: str = '',
     run_fn=subprocess.run,
     env: dict | None = None,
+    reported: set[str] | None = None,
 ) -> tuple[list[dict], str, str]:
-    """Return `(models, default_model_id, default_effort)` grouped by family and sorted newest-first."""
+    """Return models, default ID and effort. Separate CLI reports from picker suggestions."""
+    if reported is None:
+        reported = set()
     if pid == 'claude':
         efforts = ['low', 'medium', 'high', 'xhigh', 'max']
         def_model = ''
@@ -501,6 +504,7 @@ def discover_provider_models(
             except (OSError, ValueError):
                 pass
 
+        reported.update(cached_ids)
         source_set = set(cached_ids) if cached_ids else {
             'claude-opus-5-5', 'claude-opus-5',
             'claude-fable-5-2', 'claude-fable-5-1',
@@ -569,6 +573,9 @@ def discover_provider_models(
                     if not isinstance(item, dict) or not item.get('slug'):
                         continue
                     slug = str(item['slug'])
+                    available = item.get('visibility', 'list') == 'list' and not item.get('disabled')
+                    if available:
+                        reported.add(slug)
                     disp = str(item.get('display_name') or _pretty_generic_model_label(slug))
                     sup = [
                         str(e.get('effort')).lower()
@@ -581,6 +588,7 @@ def discover_provider_models(
                     f_rank, f_name = _codex_family_group(slug)
                     raw_models.append({
                         'id': slug,
+                        **({} if available else {'disabled': True}),
                         'label': disp,
                         'group': f_name,
                         '_rank': f_rank,
@@ -646,6 +654,7 @@ def discover_provider_models(
                         _GROK_MODELS_CACHE[bin_path] = (now, list(raw_ids), def_id or raw_ids[0])
                 except (OSError, subprocess.SubprocessError):
                     pass
+        reported.update(raw_ids)
         if not raw_ids:
             raw_ids = ['grok-4.7', 'grok-4.6', 'composer-2.5']
         if not def_id or def_id not in raw_ids:
@@ -707,7 +716,9 @@ def discover_provider_models(
                 except (OSError, subprocess.SubprocessError):
                     pass
         if pairs:
-            return _parse_agy_models_into_catalog(pairs)
+            catalog = _parse_agy_models_into_catalog(pairs)
+            reported.update(m['id'] for m in catalog[0])
+            return catalog
 
         efforts = ['low', 'medium', 'high', 'xhigh']
         models = [
@@ -757,6 +768,7 @@ def discover_provider_models(
                         _COPILOT_MODELS_CACHE[bin_path] = (now, list(parsed))
                 except (OSError, subprocess.SubprocessError):
                     pass
+        reported.update(raw_ids)
         if not raw_ids:
             raw_ids = [
                 'claude-sonnet-5.5',
@@ -1024,14 +1036,18 @@ def probe_provider_status(
     else:
         auth_state = 'signed_in'
 
+    reported = set()
     models, def_model, def_effort = discover_provider_models(
         pid,
         home_dir=home_dir,
         bin_path=bin_path,
         auth_state=auth_state,
         run_fn=run_fn,
-        env=env,
+        env=env, reported=reported,
     )
+    for model in models:
+        if model['id'] not in reported:
+            model['suggested'] = True
     def_label = next((m['label'] for m in models if m['id'] == def_model), _pretty_generic_model_label(def_model))
 
     label_map = {
@@ -1110,6 +1126,7 @@ class TurnRequest:
     open_app_ids: list[str] = field(default_factory=list)
     from_console: bool = False
     recovering: bool = False
+    title_only: bool = False
 
 
 _EXT_MCP_ID_RE = re.compile(r'^[a-zA-Z0-9_-]{1,32}$')
@@ -1356,6 +1373,9 @@ def _content(req: TurnRequest, protocol: str, *, supports_acp_image: bool = True
 def _child_env(req: TurnRequest, *, is_agy: bool = False, is_copilot: bool = False) -> dict[str, str]:
     env = _clean_agy_env(os.environ) if is_agy else os.environ.copy()
     env['PATH'] = _augmented_search_path(env)
+    if req.title_only:
+        env.pop('LUMEN_MCP_SESSION_TOKEN', None)
+        env.pop('LUMEN_MCP_SOCKET', None)
     if is_copilot:
         env.setdefault('COPILOT_DISABLE_DESKTOP_NOTIFICATIONS', '1')
     if req.mcp_session_token:
@@ -1383,6 +1403,8 @@ def build_claude_command(
         '--include-partial-messages',
         '--mcp-config', str(mcp_config_path),
     ]
+    if req.title_only:
+        cmd.extend(['--no-session-persistence', '--max-turns', '1'])
     if req.model and req.model != 'default':
         cmd.extend(['--model', req.model])
     if req.effort:
@@ -2148,6 +2170,8 @@ def run_codex_turn(
             t_res = rpc.call('thread/resume', resume_params, timeout=20.0)
         else:
             start_params = {'cwd': req.cwd, 'approvalPolicy': approval, 'sandbox': sandbox}
+            if req.title_only:
+                start_params.update(ephemeral=True, config={'features.shell_tool': False, 'web_search': 'disabled'})
             if req.model and req.model != 'default':
                 start_params['model'] = req.model
             t_res = rpc.call('thread/start', start_params, timeout=20.0)
@@ -2459,7 +2483,7 @@ def connected_provider(assistant) -> dict | None:
 
 def check_console_route(provider_spec, req):
     """Recheck queued console turns before preprocessing or provider dispatch."""
-    if req.from_console or req.recovering:
+    if req.from_console or req.recovering or req.title_only:
         import console_policy
         if console_policy.local_only() and (
                 req.recovering or not console_policy.managed(provider_spec.get('id'), provider_spec.get('protocol'))

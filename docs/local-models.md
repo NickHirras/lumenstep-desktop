@@ -23,7 +23,11 @@ The desktop recommends the **lumenstep-inference** package. If you installed wit
 
 Assistant gives a new chat a short name after the first successful reply. Groups you create get a name from their open chats’ titles. Right-click a chat or group and choose **Rename** to keep your own name. Clear a group name to switch back to automatic naming. Project headings always use the folder name.
 
-Naming stays on your computer, including when you chat with an online agent. Assistant uses an installed on-device model when power, memory and other work allow. Otherwise it picks key phrases locally. No download or extra subscription request is required.
+Assistant asks the same provider in a separate background request. It prefers a lightweight model from that provider’s available models and the lowest supported thinking level. If it can’t identify a lighter model, it can reuse the one that answered you. Your conversation keeps its own model, level and history. No on-device model or extra download is required.
+
+For an online agent, this can use a little more of your plan. Assistant sends up to the first 800 characters of the opening message or an attachment label. For a group it sends up to 12 open chat names, which can include names you chose yourself. It leaves out file contents, drafts and replies.
+
+If chats use different providers, the original provider can’t be verified, or the request fails or takes too long, Assistant picks key phrases on your computer. Chats started from a reviewed Console prompt also use local key phrases. Local Only blocks online naming. On-device naming also respects power and background activity limits.
 
 ## On-Device Assistance
 

@@ -2907,6 +2907,10 @@ class AssistantBroker(CheckpointActions):
                 if tools_off and inference:
                     mcp = None
 
+            # Console users reviewed exactly one request. Keep those titles offline.
+            if not thread['messages'] and console_revision is None:
+                status = self._provider_status_locked(thread['provider'])
+                thread['title_origin'] = self.titles.origin(prov_spec, status)
             if thread['title'] == 'New Thread':
                 if clean_prompt:
                     first_line = _plain_mentions(clean_prompt, attachments, '').splitlines()[0].strip()
@@ -4540,7 +4544,7 @@ class AssistantBroker(CheckpointActions):
                                             archived=True, messages=[]))
                     continue
                 pub_t = {k: v for k, v in t.items() if not str(k).startswith('_')
-                         and k not in ('turn_recovery', 'worktree_cleanup_identity', 'title_pending', 'group_title_stamp')}
+                         and k not in ('turn_recovery', 'worktree_cleanup_identity', 'title_pending', 'title_origin', 'group_title_stamp')}
                 pub_t['library_revision'] = console_library._revision(t)
                 pub_t['watching_ci'] = bool(t.get('_ci'))
                 pub_t['busy'] = self._thread_busy_locked(t)
