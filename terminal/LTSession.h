@@ -129,6 +129,7 @@ typedef struct {
 - (BOOL)isReadingPassword;
 - (pid_t)foregroundGroup;
 + (NSString *)directoryOfProcess:(pid_t)pid;
++ (NSString *)commandNameForProcess:(pid_t)pid;
 
 // Geometry & I/O
 - (int)rows;

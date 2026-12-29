@@ -379,6 +379,77 @@ class RestoreTests(unittest.TestCase):
                 'Other people are signed in. They will be signed out too, and lose what they have not saved. Save your own work first.')
             leave.answer(False)
 
+    def test_running_terminal_commands_filters_and_caps(self):
+        import session_exit
+        bus = Mock()
+        sessions = [
+            {'session_id': 'idle-1', 'running': True, 'host': '', 'foreground_command': '', 'tab': 1, 'cwd': '/home/u'},
+            {'session_id': 'ssh-1', 'running': True, 'host': 'prod', 'foreground_command': 'vim', 'tab': 1, 'cwd': '/srv'},
+            {'session_id': 'job-1', 'running': True, 'host': '', 'foreground_command': 'rsync', 'tab': 2, 'cwd': '/tmp/backups'},
+            {'session_id': 'job-2', 'running': True, 'host': '', 'foreground_command': 'cargo', 'tab': 3, 'cwd': '/tmp/a/b/c/d'},
+            {'session_id': 'job-3', 'running': True, 'host': '', 'foreground_command': 'make', 'tab': 4, 'cwd': ''},
+            {'session_id': 'job-4', 'running': True, 'host': '', 'foreground_command': 'sleep', 'tab': 5, 'cwd': '/tmp'},
+        ]
+        bus.call_sync.return_value = SimpleNamespace(
+            unpack=lambda: (json.dumps({'ok': True, 'sessions': sessions}),))
+        with patch.object(session_exit.Gio, 'bus_get_sync', return_value=bus) as get_bus:
+            self.assertEqual(session_exit.running_terminal_commands([{'id': 1, 'app_id': 'LumenEditor'}]), ([], 0))
+            get_bus.assert_not_called()
+            jobs, more = session_exit.running_terminal_commands([{'id': 2, 'app_id': 'LumenTerminal', 'pid': 99}])
+            self.assertEqual(more, 1)
+            self.assertEqual([j['command'] for j in jobs], ['rsync', 'cargo', 'make'])
+            self.assertEqual([j['id'] for j in jobs], ['job-1', 'job-2', 'job-3'])
+            self.assertEqual(jobs[0]['meta'], '/tmp/backups · Tab 2')
+            self.assertEqual(jobs[1]['meta'], '…/…/c/d · Tab 3')
+            self.assertEqual(jobs[2]['meta'], 'Tab 4')
+        with patch.object(session_exit.Gio, 'bus_get_sync',
+                          side_effect=session_exit.GLib.Error('no bus')):
+            self.assertEqual(session_exit.running_terminal_commands([{'id': 2, 'app_id': 'LumenTerminal'}]), ([], 0))
+
+    def test_terminal_exit_warning_toggle_and_show_action(self):
+        import session_exit
+        leave = session_exit.SessionExit(self.desktop, True, True, True)
+        leave.later = lambda work, done: done(work())
+        leave.dialog = Mock()
+        self.desktop.preferences.startup = preferences.RESTORE
+        self.desktop.preferences.terminal_exit_warning = True
+        self.desktop.switcher.live_windows = [
+            {'id': 10, 'pid': 101, 'app_id': 'LumenTerminal'},
+        ]
+        sample = ([{'id': 'pane-2', 'command': 'rsync', 'meta': '~/Backups · Tab 2', 'tab': 2}], 0)
+        with patch.object(session_exit, 'has_unmanaged_windows', return_value=False), \
+             patch.object(session_exit, 'running_terminal_commands', return_value=sample) as query, \
+             patch.object(session_exit, 'focus_terminal_command', return_value=True) as focus_cmd:
+            leave.request('logout')
+            query.assert_called_once()
+            self.assertEqual(leave.dialog.call_args.kwargs['terminal_jobs'], (sample[0][0],))
+            # Clicking Show cancels logout, focuses Terminal window, and switches to that pane.
+            leave.show_terminal_job(0)
+            self.assertIsNone(leave.pending)
+            self.desktop.switcher.focus_view.assert_called_once_with(10)
+            focus_cmd.assert_called_once_with('pane-2')
+            self.desktop.end_session.assert_not_called()
+
+            # Turning off the preference suppresses the query and the inline strip.
+            query.reset_mock()
+            leave.dialog.reset_mock()
+            self.desktop.preferences.terminal_exit_warning = False
+            leave.request('logout')
+            query.assert_not_called()
+            self.assertNotIn('terminal_jobs', leave.dialog.call_args.kwargs)
+            leave.answer(False)
+
+    def test_terminal_exit_warning_preference_defaults_on_and_persists(self):
+        with patch.object(preferences, 'PROFILE', self.root / 'desktop.json'):
+            prefs = preferences.Preferences(self.desktop, True, {})
+            self.assertTrue(prefs.terminal_exit_warning)
+            prefs.update('session.terminalWarning', False)
+            self.assertFalse(prefs.terminal_exit_warning)
+            reloaded = preferences.Preferences(self.desktop, True, {})
+            self.assertFalse(reloaded.terminal_exit_warning)
+            reloaded.update('session.terminalWarning', True)
+            self.assertTrue(preferences.load_terminal_exit_warning(True))
+
     @patch.object(session.GLib, 'source_remove')
     @patch.object(session.GLib, 'timeout_add', side_effect=[8,9])
     def test_replace_splash_before_placing_real_window(self, timer, remove):
@@ -529,6 +600,34 @@ class NativeDialogTests(unittest.TestCase):
             self.dialogs.dispatch(dict(name='logout', serial=serial, action='primary'))
             self.desktop.leaving.answer.assert_called_once_with(decision == 'primary')
             self.desktop.leaving.answer.reset_mock()
+
+    def test_logout_dialog_terminal_jobs_sizing_and_show_dispatch(self):
+        self.desktop.switcher.live_windows = []
+        one = [{'id': 'p1', 'command': 'rsync', 'meta': '~/Backups · Tab 2', 'tab': 2}]
+        self.dialogs.offer_logout('Restart this computer?', 'Open apps will close.', 'Restart',
+                                  terminal_jobs=one)
+        sent = self.layers.send.call_args.kwargs
+        self.assertEqual(sent['height'], 280)
+        self.assertEqual(sent['terminalJobs'], one)
+        self.assertNotIn('terminalJobsMore', sent)
+        serial = self.dialogs.serial
+        self.dialogs.dispatch(dict(name='logout', serial=serial - 1, action='terminal_show', index=0))
+        self.desktop.leaving.show_terminal_job.assert_not_called()
+        self.dialogs.dispatch(dict(name='logout', serial=serial, action='terminal_show', index=0))
+        self.desktop.leaving.show_terminal_job.assert_called_once_with(0)
+        self.desktop.leaving.show_terminal_job.reset_mock()
+
+        three = [
+            {'id': 'p1', 'command': 'rsync', 'meta': '~/Backups · Tab 2', 'tab': 2},
+            {'id': 'p2', 'command': 'cargo', 'meta': '~/Work/app · Tab 3', 'tab': 3},
+            {'id': 'p3', 'command': 'make', 'meta': 'Tab 4', 'tab': 4},
+        ]
+        self.dialogs.offer_logout('Restart this computer?', 'Open apps will close.', 'Restart',
+                                  terminal_jobs=three, terminal_jobs_more=2)
+        sent_multi = self.layers.send.call_args.kwargs
+        self.assertEqual(sent_multi['height'], 218 + 26 + 36 * 3 + 24 + 18)
+        self.assertEqual(sent_multi['terminalJobsMore'], 2)
+        self.dialogs.hide('logout')
 
     def test_capture_resume_recovery_dialog_dispatch_and_stale_serial(self):
         self.layers.sizes = {'eDP-1': (1280, 720)}

@@ -110,6 +110,7 @@ extern NSString *const LTConfirmMultilinePasteKey;
 - (BOOL)stageLine:(NSString *)line error:(NSString **)error;
 - (BOOL)needsSessionInfo;
 - (void)checkForegroundJob;
+- (NSString *)foregroundCommandName;
 - (BOOL)canCoast;
 - (NSString *)accessibilitySelectedText;
 - (void)updateSessionInfo:(NSDictionary *)info;

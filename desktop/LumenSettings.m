@@ -248,6 +248,7 @@ static const Destination destinations[]={
     {7,@"formats.change",@"Formats",@"formats region country date time number decimal week monday sunday paper a4 letter units celsius fahrenheit locale"},
     {7,@"place.name",@"My place",@"location town city where i am home region weather widgets local"},
     {7,@"startup",@"When I log in",@"startup login open restore previous session reopen windows crash recovery empty desktop"},
+    {7,@"session.terminalWarning",@"Show running Terminal commands when leaving",@"terminal running commands processes restart shutdown reboot log out leave warning confirmation"},
     {8,@"Terminal",@"Terminal",@"console shell emulator alacritty xterm btop"},
     {8,@"Web links",@"Web links",@"browser http https html"},
     {8,@"Email",@"Email",@"mail mailto"},
@@ -8129,6 +8130,10 @@ static BOOL wholeState(id message) {
                 [self choice:@"When I log in" key:@"startup" items:choices index:number(state,@"startup")];
                 if (number(state,@"checkpointSeconds"))
                     [self row:@"Crash recovery" detail:[NSString stringWithFormat:@"Saves open apps every %ld seconds", (long)number(state,@"checkpointSeconds")]];
+                [self check:@"Show running Terminal commands when leaving"
+                     detail:@"Lists active commands in the Restart, Shut Down and Log Out confirmation without blocking."
+                        key:@"session.terminalWarning"
+                         on:field(state,@"terminalExitWarning") ? number(state,@"terminalExitWarning") : YES];
             }
             [self heading:@"Desktop Widgets"];
             [self check:@"Show widgets on desktop" key:@"widgets.enabled" on:field(state,@"widgetsEnabled") ? number(state,@"widgetsEnabled") : YES];

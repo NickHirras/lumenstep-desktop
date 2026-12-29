@@ -254,16 +254,16 @@ static NSBezierPath *dialogBox(NSRect box, CGFloat radius, NSColor *fill) {
 }
 @end
 
-enum { DialogCancel, DialogAccept, DialogBrief };
+enum { DialogCancel, DialogAccept, DialogBrief, DialogTermBase = 10 };
 
 @interface PromptView : ShellDialog {
-    NSRect card, buttons[3];
+    NSRect card, buttons[3], termBox, termRows[3];
     LMControlMotion buttonMotion[3];
     NSString *title, *body, *secondary, *primary, *briefLabel;
     NSImage *icon;
-    NSArray *items, *recapRows;
+    NSArray *items, *recapRows, *terminalJobs;
     NSMutableArray *itemIcons;
-    int moreCount;
+    int moreCount, terminalJobsMore;
     BOOL logout, restore, captureResume, canBrief, danger;
     int focus;
 }
@@ -282,9 +282,14 @@ enum { DialogCancel, DialogAccept, DialogBrief };
     items = nil;
     [recapRows release];
     recapRows = nil;
+    [terminalJobs release];
+    terminalJobs = nil;
     [itemIcons release];
     itemIcons = nil;
     moreCount = 0;
+    terminalJobsMore = 0;
+    termBox = NSZeroRect;
+    for (int i = 0; i < 3; i++) termRows[i] = NSZeroRect;
     canBrief = NO;
     briefLabel = nil;
     buttons[DialogBrief] = NSZeroRect;
@@ -339,11 +344,29 @@ enum { DialogCancel, DialogAccept, DialogBrief };
     } else if (logout) {
         title = [state objectForKey:@"title"];
         body = [state objectForKey:@"body"];
-        card = NSMakeRect(20,24,420,174);
-        buttons[DialogCancel] = NSMakeRect(154,44,104,36);
-        buttons[DialogAccept] = NSMakeRect(270,44,146,36);
+        terminalJobs = [[state objectForKey:@"terminalJobs"] retain];
+        terminalJobsMore = number(state, @"terminalJobsMore");
+        CGFloat winH = MAX(218, number(state, @"height") ?: 218);
+        card = NSMakeRect(20, 24, 420, winH - 44);
+        buttons[DialogCancel] = NSMakeRect(154, 44, 104, 36);
+        buttons[DialogAccept] = NSMakeRect(270, 44, 146, 36);
         secondary = @"Cancel";
         primary = [state objectForKey:@"primary"];
+        NSUInteger tjCount = MIN((NSUInteger)3, [terminalJobs count]);
+        if (tjCount > 0) {
+            CGFloat tx = NSMinX(card) + 24, tw = NSWidth(card) - 46;
+            BOOL single = (tjCount == 1 && terminalJobsMore == 0);
+            CGFloat boxH = single ? 42.0 : (26.0 + 36.0 * tjCount + (terminalJobsMore > 0 ? 24.0 : 0.0));
+            termBox = NSMakeRect(tx, 96.0, tw, boxH);
+            if (single) {
+                termRows[0] = termBox;
+            } else {
+                CGFloat rowTop = NSMaxY(termBox) - 26.0;
+                for (NSUInteger i = 0; i < tjCount; i++) {
+                    termRows[i] = NSMakeRect(tx, rowTop - 36.0 * (i + 1), tw, 36.0);
+                }
+            }
+        }
     } else {
         card = [self box:@"card"];
         buttons[DialogCancel] = [self box:@"secondary_btn"];
@@ -361,9 +384,17 @@ enum { DialogCancel, DialogAccept, DialogBrief };
     NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
     int count = ((restore || captureResume) && canBrief) ? 3 : 2;
     for (int i=0; i<count; i++) if (NSPointInRect(p,buttons[i])) return i;
+    if (logout) {
+        int tjCount = (int)MIN((NSUInteger)3, [terminalJobs count]);
+        for (int i=0; i<tjCount; i++) if (NSPointInRect(p, termRows[i])) return DialogTermBase + i;
+    }
     return NSPointInRect(p,card) ? -1 : -2;
 }
 - (void)activate:(int)button {
+    if (button >= DialogTermBase) {
+        [self respond:@"terminal_show" index:button - DialogTermBase];
+        return;
+    }
     NSString *act = (button == DialogBrief) ? @"brief" : (button == DialogAccept ? @"primary" : @"cancel");
     [self respond:act index:button];
 }
@@ -385,13 +416,21 @@ enum { DialogCancel, DialogAccept, DialogBrief };
     BOOL modalCard = logout || restore || captureResume;
     if (key == 27) [self activate:DialogCancel];
     else if (modalCard && (key == NSTabCharacter || key == NSBackTabCharacter ||
-                           key == NSLeftArrowFunctionKey || key == NSRightArrowFunctionKey)) {
+                           key == NSLeftArrowFunctionKey || key == NSRightArrowFunctionKey ||
+                           key == NSUpArrowFunctionKey || key == NSDownArrowFunctionKey)) {
+        BOOL backward = (key == NSBackTabCharacter || key == NSLeftArrowFunctionKey || key == NSUpArrowFunctionKey) ||
+                        (key == NSTabCharacter && ([event modifierFlags] & NSShiftKeyMask));
         if ((restore || captureResume) && canBrief) {
             int order[3] = { DialogBrief, DialogCancel, DialogAccept };
             int idx = (focus == DialogBrief) ? 0 : ((focus == DialogCancel) ? 1 : 2);
-            BOOL backward = (key == NSBackTabCharacter || key == NSLeftArrowFunctionKey) ||
-                            (key == NSTabCharacter && ([event modifierFlags] & NSShiftKeyMask));
             focus = order[(idx + (backward ? 2 : 1)) % 3];
+        } else if (logout && [terminalJobs count] > 0) {
+            int tjCount = (int)MIN((NSUInteger)3, [terminalJobs count]);
+            int total = 2 + tjCount;
+            int order[5] = { DialogCancel, DialogAccept, DialogTermBase, DialogTermBase + 1, DialogTermBase + 2 };
+            int idx = 0;
+            for (int i = 0; i < total; i++) if (order[i] == focus) { idx = i; break; }
+            focus = order[(idx + (backward ? total - 1 : 1)) % total];
         } else {
             focus = focus == DialogCancel ? DialogAccept : DialogCancel;
         }
@@ -509,6 +548,134 @@ enum { DialogCancel, DialogAccept, DialogBrief };
                 cursorY -= 6;
             }
         }
+    } else if (logout && [terminalJobs count] > 0) {
+        CGFloat bodyBottom = NSMaxY(termBox) + 14.0;
+        [body drawInRect:NSMakeRect(x, bodyBottom, width, y - 24.0 - bodyBottom)
+            withAttributes:[self attributes:muted size:12.5 bold:NO]];
+        BOOL dark = number(state, @"dark") != 0;
+        NSUInteger tjCount = MIN((NSUInteger)3, [terminalJobs count]);
+        BOOL single = (tjCount == 1 && terminalJobsMore == 0);
+        NSBezierPath *boxPath = dialogBox(termBox, 11.0, [ink colorWithAlphaComponent:dark ? 0.055 : 0.045]);
+        [[ink colorWithAlphaComponent:0.10] setStroke];
+        [boxPath setLineWidth:1.0];
+        [boxPath stroke];
+        NSColor *showInk = dark ? LMRawColor(0x5ea0ff) : accent;
+        NSDictionary *badgeAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
+            [NSFont userFixedPitchFontOfSize:10.5] ?: overlayFont(state, 10.5, YES), NSFontAttributeName,
+            [ink colorWithAlphaComponent:0.85], NSForegroundColorAttributeName, nil];
+        NSDictionary *cmdAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
+            [NSFont userFixedPitchFontOfSize:11.5] ?: overlayFont(state, 11.5, YES), NSFontAttributeName,
+            ink, NSForegroundColorAttributeName, nil];
+        NSDictionary *metaAttrs = [self attributes:muted size:11.5 bold:NO];
+        NSDictionary *showAttrs = [self attributes:showInk size:12.0 bold:YES];
+        NSSize showSize = [@"Show" sizeWithAttributes:showAttrs];
+
+        if (single) {
+            NSDictionary *job = [terminalJobs objectAtIndex:0];
+            NSString *cmd = [job objectForKey:@"command"] ?: @"";
+            int tabNum = number(job, @"tab");
+            NSString *suffix = tabNum > 0 ? [NSString stringWithFormat:@" · Tab %d", tabNum] : @"";
+            if (hover == DialogTermBase || pressed == DialogTermBase) {
+                dialogBox(termBox, 11.0, [ink colorWithAlphaComponent:pressed == DialogTermBase ? 0.10 : 0.05]);
+            }
+            if (focus == DialogTermBase) {
+                [accent setStroke];
+                NSBezierPath *ring = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(termBox, -3, -3)
+                                                                     xRadius:13.0 yRadius:13.0];
+                [ring setLineWidth:LMStrokeFocus];
+                [ring stroke];
+            }
+            NSRect badge = NSMakeRect(NSMinX(termBox) + 10.0, round(NSMidY(termBox) - 12.0), 24.0, 24.0);
+            dialogBox(badge, 6.0, [ink colorWithAlphaComponent:0.08]);
+            NSSize gtSz = [@">_" sizeWithAttributes:badgeAttrs];
+            [@">_" drawAtPoint:NSMakePoint(round(NSMidX(badge) - gtSz.width / 2.0),
+                                           round(NSMidY(badge) - gtSz.height / 2.0))
+                withAttributes:badgeAttrs];
+            CGFloat showX = NSMaxX(termBox) - 12.0 - showSize.width;
+            [@"Show" drawAtPoint:NSMakePoint(round(showX), round(NSMidY(termBox) - showSize.height / 2.0))
+                  withAttributes:showAttrs];
+            CGFloat tx = NSMaxX(badge) + 9.0;
+            CGFloat avail = MAX(20.0, showX - 10.0 - tx);
+            NSString *prefix = @"Running in Terminal: ";
+            NSDictionary *prefixAttrs = [self attributes:[ink colorWithAlphaComponent:0.80] size:12.0 bold:NO];
+            NSSize pSz = [prefix sizeWithAttributes:prefixAttrs];
+            CGFloat textY = round(NSMidY(termBox) - pSz.height / 2.0);
+            [prefix drawAtPoint:NSMakePoint(tx, textY) withAttributes:prefixAttrs];
+            CGFloat cx = tx + pSz.width;
+            CGFloat rem = MAX(0.0, tx + avail - cx);
+            NSString *fitCmd = LMFit(cmd, rem, cmdAttrs);
+            NSSize cSz = [fitCmd sizeWithAttributes:cmdAttrs];
+            [fitCmd drawAtPoint:NSMakePoint(cx, round(NSMidY(termBox) - cSz.height / 2.0)) withAttributes:cmdAttrs];
+            CGFloat sx = cx + cSz.width;
+            if ([suffix length] && sx + 12.0 < tx + avail) {
+                NSString *fitSuf = LMFit(suffix, tx + avail - sx, metaAttrs);
+                NSSize sSz = [fitSuf sizeWithAttributes:metaAttrs];
+                [fitSuf drawAtPoint:NSMakePoint(sx, round(NSMidY(termBox) - sSz.height / 2.0)) withAttributes:metaAttrs];
+            }
+        } else {
+            CGFloat headY = NSMaxY(termBox) - 26.0;
+            NSDictionary *headAttrs = [self attributes:muted size:11.0 bold:YES];
+            NSSize hSz = [@"Running in Terminal" sizeWithAttributes:headAttrs];
+            [@"Running in Terminal" drawAtPoint:NSMakePoint(NSMinX(termBox) + 11.0,
+                                                            round(headY + (26.0 - hSz.height) / 2.0))
+                                 withAttributes:headAttrs];
+            [[ink colorWithAlphaComponent:0.08] setFill];
+            NSRectFill(NSMakeRect(NSMinX(termBox) + 1.0, headY, NSWidth(termBox) - 2.0, 1.0));
+            for (NSUInteger i = 0; i < tjCount; i++) {
+                NSRect row = termRows[i];
+                int hitId = DialogTermBase + (int)i;
+                if (i > 0) {
+                    [[ink colorWithAlphaComponent:0.07] setFill];
+                    NSRectFill(NSMakeRect(NSMinX(row) + 1.0, NSMaxY(row), NSWidth(row) - 2.0, 1.0));
+                }
+                if (hover == hitId || pressed == hitId) {
+                    NSRect wash = NSInsetRect(row, 1.0, 0.5);
+                    [[ink colorWithAlphaComponent:pressed == hitId ? 0.10 : 0.055] setFill];
+                    NSRectFill(wash);
+                }
+                if (focus == hitId) {
+                    [accent setStroke];
+                    NSBezierPath *ring = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(row, 2.0, 2.0)
+                                                                         xRadius:7.0 yRadius:7.0];
+                    [ring setLineWidth:LMStrokeFocus];
+                    [ring stroke];
+                }
+                NSDictionary *job = [terminalJobs objectAtIndex:i];
+                NSString *cmd = [job objectForKey:@"command"] ?: @"";
+                NSString *meta = [job objectForKey:@"meta"] ?: @"";
+                NSRect badge = NSMakeRect(NSMinX(row) + 10.0, round(NSMidY(row) - 11.0), 22.0, 22.0);
+                dialogBox(badge, 6.0, [ink colorWithAlphaComponent:0.08]);
+                NSSize gtSz = [@">_" sizeWithAttributes:badgeAttrs];
+                [@">_" drawAtPoint:NSMakePoint(round(NSMidX(badge) - gtSz.width / 2.0),
+                                               round(NSMidY(badge) - gtSz.height / 2.0))
+                    withAttributes:badgeAttrs];
+                CGFloat showX = NSMaxX(row) - 12.0 - showSize.width;
+                [@"Show" drawAtPoint:NSMakePoint(round(showX), round(NSMidY(row) - showSize.height / 2.0))
+                      withAttributes:showAttrs];
+                CGFloat cx = NSMaxX(badge) + 9.0;
+                CGFloat avail = MAX(20.0, showX - 10.0 - cx);
+                NSString *fitCmd = LMFit(cmd, avail, cmdAttrs);
+                NSSize cSz = [fitCmd sizeWithAttributes:cmdAttrs];
+                [fitCmd drawAtPoint:NSMakePoint(cx, round(NSMidY(row) - cSz.height / 2.0)) withAttributes:cmdAttrs];
+                CGFloat mx = cx + cSz.width + 8.0;
+                if ([meta length] && mx + 12.0 < cx + avail) {
+                    NSString *fitMeta = LMFit(meta, cx + avail - mx, metaAttrs);
+                    NSSize mSz = [fitMeta sizeWithAttributes:metaAttrs];
+                    [fitMeta drawAtPoint:NSMakePoint(mx, round(NSMidY(row) - mSz.height / 2.0)) withAttributes:metaAttrs];
+                }
+            }
+            if (terminalJobsMore > 0) {
+                CGFloat footTop = NSMinY(termBox) + 24.0;
+                [[ink colorWithAlphaComponent:0.07] setFill];
+                NSRectFill(NSMakeRect(NSMinX(termBox) + 1.0, footTop, NSWidth(termBox) - 2.0, 1.0));
+                NSString *moreText = [NSString stringWithFormat:@"and %d more in Terminal", terminalJobsMore];
+                NSDictionary *footAttrs = [self attributes:muted size:11.0 bold:NO];
+                NSSize fSz = [moreText sizeWithAttributes:footAttrs];
+                [moreText drawAtPoint:NSMakePoint(NSMinX(termBox) + 11.0,
+                                                  round(NSMinY(termBox) + (24.0 - fSz.height) / 2.0))
+                       withAttributes:footAttrs];
+            }
+        }
     } else {
         CGFloat bottom = NSMaxY(buttons[DialogAccept])+6;
         [body drawInRect:NSMakeRect(x,bottom,width,y-24-bottom)
@@ -516,6 +683,7 @@ enum { DialogCancel, DialogAccept, DialogBrief };
     }
 }
 - (void)dealloc {
+    [terminalJobs release];
     [recapRows release];
     [items release];
     [itemIcons release];

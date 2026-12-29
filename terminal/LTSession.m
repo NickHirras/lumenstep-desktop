@@ -1177,6 +1177,22 @@ static BOOL lt_pid_terminal(pid_t pid, int *tty, pid_t *group) {
     return [path isAbsolutePath] ? path : nil;
 }
 
++ (NSString *)commandNameForProcess:(pid_t)pid {
+    if (pid <= 0) return nil;
+    char path[64], buf[64];
+    snprintf(path, sizeof(path), "/proc/%d/comm", (int)pid);
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return nil;
+    ssize_t n = read(fd, buf, sizeof(buf) - 1);
+    close(fd);
+    if (n <= 0) return nil;
+    while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r' || buf[n - 1] == ' ' || buf[n - 1] == '\t')) n--;
+    buf[n] = 0;
+    if (n <= 0) return nil;
+    NSString *name = [NSString stringWithUTF8String:buf];
+    return [name length] ? name : nil;
+}
+
 // The modes of the PTY that the person's keys end up in, and who reads there.
 - (BOOL)getModes:(struct termios *)tio group:(pid_t *)group {
     if (!running || masterFd < 0) return NO;

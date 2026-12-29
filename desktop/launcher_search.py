@@ -42,7 +42,7 @@ SETTINGS_DESTINATIONS: tuple[dict[str, str], ...] = (
     {'page': 'typography', 'key': 'family', 'title': 'Fonts & Text Size', 'keywords': 'typography font text size monospace terminal font'},
     {'page': 'power', 'key': 'batterySaver', 'title': 'Power', 'keywords': 'battery saver charge limit suspend sleep brightness lid'},
     {'page': 'lock', 'key': 'idle', 'title': 'Lock Screen', 'keywords': 'lock idle timeout automatic security password'},
-    {'page': 'desktop', 'key': 'wallpaper', 'title': 'Desktop & Dock', 'keywords': 'wallpaper background dock size position left right side bottom dodge icons widgets clock 12h 24h time zone'},
+    {'page': 'desktop', 'key': 'wallpaper', 'title': 'Desktop & Dock', 'keywords': 'wallpaper background dock size position left right side bottom dodge icons widgets clock 12h 24h time zone terminal running commands restart shutdown reboot log out'},
     {'page': 'defaults', 'key': 'defaults', 'title': 'Default Apps', 'keywords': 'browser mail terminal pdf open with associations'},
     {'page': 'accounts', 'key': 'accounts', 'title': 'Online Accounts', 'keywords': 'google calendar mail contacts oauth sync'},
     {'page': 'input', 'key': 'input.layout', 'title': 'Input Devices', 'keywords': 'keyboard mouse touchpad trackpoint dictation shortcuts'},

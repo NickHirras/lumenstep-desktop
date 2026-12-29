@@ -242,6 +242,17 @@ def load_web_suggestions(personal):
     return bool(personal)
 
 
+def load_terminal_exit_warning(personal):
+    if personal:
+        try:
+            data = json.loads(PROFILE.read_text())
+            if isinstance(data, dict) and 'terminal_exit_warning' in data:
+                return bool(data['terminal_exit_warning'])
+        except (ValueError, OSError):
+            pass
+    return True
+
+
 class Preferences:
     _is_preferences = True
 
@@ -249,6 +260,7 @@ class Preferences:
         self.desktop, self.personal = desktop, personal
         self.size, self.startup, self.dodge, self.position = load(personal, programs)
         self.web_suggestions = load_web_suggestions(personal)
+        self.terminal_exit_warning = load_terminal_exit_warning(personal)
         self.startups = [ASK_RESTORE, ALWAYS_RESTORE, 'None', 'Automatic', *programs]
         self.choices = {}
         self.companions = {}
@@ -483,6 +495,8 @@ class Preferences:
             self.desktop.move_dock()
         elif key == 'launcher.webSuggestions' and value in (0, 1, True, False):
             self.web_suggestions = bool(value)
+        elif key == 'session.terminalWarning' and value in (0, 1, True, False):
+            self.terminal_exit_warning = bool(value)
         elif key == 'startup' and self.personal:
             self.startup = self.startups[value]
         else:
@@ -495,6 +509,7 @@ class Preferences:
                 dodge=self.dodge,
                 position=self.position,
                 web_suggestions=self.web_suggestions,
+                terminal_exit_warning=self.terminal_exit_warning,
             )) + '\n')
             if key == 'startup':
                 self.desktop.startup_changed()

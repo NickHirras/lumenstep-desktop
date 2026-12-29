@@ -3,6 +3,7 @@
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
+from pathlib import Path
 import socket
 import time
 
@@ -17,6 +18,78 @@ VERBS = {
     'logout': ('Log out of LumenStep?', 'Log Out'),
     'end': ('End this nested session?', 'End Session'),
 }
+
+MAX_TERMINAL_JOBS = 3
+_TERMINAL_BUS = 'org.lumenstep.terminal'
+_TERMINAL_PATH = '/org/lumenstep/terminal'
+_MCP_IFACE = 'org.lumenstep.MCP'
+
+
+def _short_cwd(cwd):
+    text = str(cwd or '').strip()
+    if not text:
+        return ''
+    home = str(Path.home())
+    if text == home:
+        return '~'
+    if home and text.startswith(home + '/'):
+        text = '~' + text[len(home):]
+    parts = [p for p in text.split('/') if p]
+    if len(parts) > 3:
+        prefix = '~/' if text.startswith('~/') else '…/'
+        return prefix + '…/' + '/'.join(parts[-2:])
+    return text
+
+
+def running_terminal_commands(windows):
+    """Return (items[:3], more_count) for local Terminal panes running a
+    foreground command. Never auto-starts Terminal or blocks on failure."""
+    if not any(w.get('app_id') == 'LumenTerminal' and not w.get('transient') for w in windows or ()):
+        return [], 0
+    try:
+        bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        raw, = bus.call_sync(
+            _TERMINAL_BUS, _TERMINAL_PATH, _MCP_IFACE, 'GetContext',
+            None, None, Gio.DBusCallFlags.NO_AUTO_START, 600, None).unpack()
+        data = json.loads(raw) if isinstance(raw, str) else {}
+    except (GLib.Error, OSError, ValueError, TypeError):
+        return [], 0
+    if not isinstance(data, dict) or not data.get('ok'):
+        return [], 0
+    jobs = []
+    for entry in data.get('sessions') or ():
+        if not isinstance(entry, dict) or not entry.get('running') or entry.get('host'):
+            continue
+        cmd = str(entry.get('foreground_command') or '').strip()
+        sid = str(entry.get('session_id') or '').strip()
+        if not cmd or not sid:
+            continue
+        tab = entry.get('tab')
+        tab_num = int(tab) if isinstance(tab, int) and not isinstance(tab, bool) and tab > 0 else 0
+        cwd = _short_cwd(entry.get('cwd') or '')
+        if cwd and tab_num:
+            meta = f'{cwd} · Tab {tab_num}'
+        elif tab_num:
+            meta = f'Tab {tab_num}'
+        else:
+            meta = cwd
+        jobs.append(dict(id=sid, command=cmd[:32], meta=meta[:64], tab=tab_num))
+    return jobs[:MAX_TERMINAL_JOBS], max(0, len(jobs) - MAX_TERMINAL_JOBS)
+
+
+def focus_terminal_command(session_id):
+    """Reveal a specific Terminal tab/pane via org.lumenstep.terminal."""
+    if not session_id:
+        return False
+    try:
+        bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        bus.call_sync(
+            _TERMINAL_BUS, _TERMINAL_PATH, _MCP_IFACE, 'Perform',
+            GLib.Variant('(ss)', ('focus_session', json.dumps({'session_id': str(session_id)}))),
+            None, Gio.DBusCallFlags.NO_AUTO_START, 1500, None)
+        return True
+    except (GLib.Error, OSError, ValueError, TypeError):
+        return False
 
 
 def _window_pids(windows):
@@ -94,6 +167,8 @@ class SessionExit:
         self.installed = installed and personal and seat
         self.pending = None
         self.review = None
+        self.terminal_jobs = ()
+        self.terminal_jobs_more = 0
         self.capabilities = {}
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='session-review')
         self.serial = int.from_bytes(os.urandom(8))
@@ -169,19 +244,35 @@ class SessionExit:
             return self.dispatch_power()
         windows = list(self.desktop.switcher.live_windows)
         self.known = {w.get('id') for w in windows}
-        if not _window_pids(windows):
+        self.terminal_jobs = ()
+        self.terminal_jobs_more = 0
+        want_terminal = (
+            bool(getattr(getattr(self.desktop, 'preferences', None), 'terminal_exit_warning', True))
+            and any(w.get('app_id') == 'LumenTerminal' and not w.get('transient') for w in windows)
+        )
+        if not _window_pids(windows) and not want_terminal:
             return self._present_ask(status, False)
         action = self.pending
-        def finish(unmanaged):
+        def probe():
+            unmanaged = has_unmanaged_windows(windows) if _window_pids(windows) else False
+            jobs, more = running_terminal_commands(windows) if want_terminal else ([], 0)
+            return unmanaged, jobs, more
+        def finish(result):
             if self.pending != action or self.status is not status:
                 return
-            self._present_ask(status, True if unmanaged is None else bool(unmanaged))
-        self.later(lambda: has_unmanaged_windows(windows), finish)
+            if result is None:
+                unmanaged, jobs, more = bool(_window_pids(windows)), [], 0
+            else:
+                unmanaged, jobs, more = result
+            self._present_ask(status, bool(unmanaged), jobs, more)
+        self.later(probe, finish)
 
-    def _present_ask(self, status, unmanaged):
+    def _present_ask(self, status, unmanaged, terminal_jobs=(), terminal_jobs_more=0):
         workspace = getattr(self.desktop, 'workspace', None)
         if workspace is not None:
             workspace.set_prompt_visible(False)
+        self.terminal_jobs = tuple(terminal_jobs or ())
+        self.terminal_jobs_more = max(0, int(terminal_jobs_more or 0))
         title, verb = VERBS[self.pending]
         if unmanaged:
             if status.get('shared'):
@@ -196,12 +287,44 @@ class SessionExit:
             body = 'Open apps will close. LumenStep’s own apps keep unsaved drafts.'
         if getattr(getattr(self.desktop, 'capture', None), 'state', None) in ('recording', 'paused'):
             body += ' The screen recording will stop and be saved.'
-        self.dialog(title, body, verb)
+        if self.terminal_jobs:
+            self.dialog(title, body, verb,
+                        terminal_jobs=self.terminal_jobs,
+                        terminal_jobs_more=self.terminal_jobs_more)
+        else:
+            self.dialog(title, body, verb)
 
-    def dialog(self, title, body, primary):
-        self.desktop.layers.dialogs.offer_logout(title, body, primary)
+    def dialog(self, title, body, primary, *, terminal_jobs=(), terminal_jobs_more=0):
+        if terminal_jobs:
+            self.desktop.layers.dialogs.offer_logout(
+                title, body, primary,
+                terminal_jobs=terminal_jobs,
+                terminal_jobs_more=terminal_jobs_more,
+            )
+        else:
+            self.desktop.layers.dialogs.offer_logout(title, body, primary)
+
+    def show_terminal_job(self, index):
+        jobs = self.terminal_jobs
+        self.pending = None
+        self.review = None
+        self.terminal_jobs = ()
+        self.terminal_jobs_more = 0
+        workspace = getattr(self.desktop, 'workspace', None)
+        if workspace is not None:
+            workspace.set_prompt_visible(True)
+        if not isinstance(index, int) or index < 0 or index >= len(jobs):
+            return
+        job = jobs[index]
+        for w in getattr(self.desktop.switcher, 'live_windows', ()) or ():
+            if w.get('app_id') == 'LumenTerminal' and not w.get('transient') and w.get('id') is not None:
+                self.desktop.switcher.focus_view(w['id'])
+                break
+        self.later(lambda: focus_terminal_command(job['id']), lambda _r: None)
 
     def answer(self, accepted):
+        self.terminal_jobs = ()
+        self.terminal_jobs_more = 0
         if not accepted or not self.pending:
             self.pending = None
             self.review = None
@@ -305,6 +428,8 @@ class SessionExit:
 
     def error(self, message):
         self.pending = None
+        self.terminal_jobs = ()
+        self.terminal_jobs_more = 0
         workspace = getattr(self.desktop, 'workspace', None)
         if workspace is not None:
             workspace.set_prompt_visible(True)

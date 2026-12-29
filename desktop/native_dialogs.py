@@ -80,11 +80,23 @@ class NativeDialogs:
                   height=layout.surface_h, layout=asdict(layout), image=artwork(icon),
                   confirm=p.reason == 'force_quit')
 
-    def offer_logout(self, title, body, primary):
+    def offer_logout(self, title, body, primary, *, terminal_jobs=None, terminal_jobs_more=0):
         if 'logout' not in self.visible:
             window = next((w for w in self.desktop.switcher.live_windows if w.get('focused')), {})
-            self.show('logout', width=460, height=218, title=title, body=body, primary=primary,
-                      output=window.get('output') or '')
+            jobs = list(terminal_jobs or ())[:3]
+            more = max(0, int(terminal_jobs_more or 0))
+            height = 218
+            extra = {}
+            if jobs:
+                if len(jobs) == 1 and more == 0:
+                    height = 280
+                else:
+                    height = 218 + 26 + 36 * len(jobs) + (24 if more else 0) + 18
+                extra['terminalJobs'] = jobs
+                if more:
+                    extra['terminalJobsMore'] = more
+            self.show('logout', width=460, height=height, title=title, body=body, primary=primary,
+                      output=window.get('output') or '', **extra)
 
     def confirm_loss(self, title, body, primary, on_confirm):
         """Ask before something is gone for good. Only the red button itself says yes."""
@@ -281,6 +293,10 @@ class NativeDialogs:
         elif name == 'logout' and action in ('primary', 'cancel'):
             self.hide(name)
             self.desktop.leaving.answer(action == 'primary')
+        elif name == 'logout' and action == 'terminal_show':
+            self.hide(name)
+            idx = message.get('index')
+            self.desktop.leaving.show_terminal_job(idx if type(idx) is int else -1)
         elif name == 'confirm' and action in ('primary', 'cancel'):
             self.hide(name)
             confirmed, self.on_confirm = self.on_confirm, None

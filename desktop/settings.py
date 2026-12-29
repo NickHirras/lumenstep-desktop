@@ -200,7 +200,7 @@ def setting_page(key):
         return PAGES['appearance']
     if key in ('family', 'fontSize', 'terminalSize', 'terminalFont', 'resetFont'):
         return PAGES['typography']
-    if prefix in ('gallery', 'startup', 'size', 'position', 'dodge', 'clock', 'timeZone', 'formats', 'widgets', 'place'):
+    if prefix in ('gallery', 'startup', 'size', 'position', 'dodge', 'clock', 'timeZone', 'formats', 'widgets', 'place', 'session'):
         return PAGES['desktop']
     if key in ('brightness', 'kbdBrightness', 'autoKeyboardBrightness', 'powerProfile', 'autoSaver', 'stayAwake',
                'stayAwakeDuration', 'chargeLimit', 'hibernateAfter', *POWER_CHOICES):
@@ -1983,7 +1983,9 @@ class Settings:
                     clockHours=12 if clock_format.effective_clock_format() == '12h' else 24,
                     size=list(SIZES.values()).index(prefs.size), startups=prefs.startups,
                     checkpointSeconds=CHECKPOINT_SECONDS if prefs.startup in RESTORE_MODES else 0,
-                    startup=prefs.startups.index(prefs.startup), screens=self.displays.snapshot(),
+                    startup=prefs.startups.index(prefs.startup),
+                    terminalExitWarning=int(bool(getattr(prefs, 'terminal_exit_warning', True))),
+                    screens=self.displays.snapshot(),
                     networkBusy=self.network_busy, canScan=wifi.can_scan(self.data),
                     networks=[wifi.network_row(entry) for entry in self.networks],
                     saved=[dict(id=uuid, name=name) for name, uuid in self.saved],
@@ -2440,6 +2442,8 @@ class Settings:
             return {key: clock_format.VALID_CLOCK_FORMATS.index(clock_format.read_clock_format_pref())}
         if key == 'launcher.webSuggestions':
             return {key: int(bool(getattr(self.desktop.preferences, 'web_suggestions', False)))}
+        if key == 'session.terminalWarning':
+            return {key: int(bool(getattr(self.desktop.preferences, 'terminal_exit_warning', True)))}
         if key in ('size', 'position', 'dodge', 'startup'):
             prefs = self.desktop.preferences
             return {'size': list(SIZES.values()).index(prefs.size), 'dodge': int(prefs.dodge),

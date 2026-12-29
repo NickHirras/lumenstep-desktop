@@ -631,6 +631,7 @@ static BOOL persistentSessions;
         [NSNumber numberWithInt:[session rows]], @"rows",
         [NSNumber numberWithInt:[session cols]], @"cols",
         [NSNumber numberWithBool:alive], @"running",
+        [self foregroundCommandName] ?: @"", @"foreground_command",
         [NSNumber numberWithBool:[self isElevated]], @"elevated",
         [NSNumber numberWithBool:alive && input == LTInputHidden], @"password_prompt_active",
         [NSNumber numberWithBool:alive && input == LTInputPrompt], @"at_prompt",
@@ -771,6 +772,13 @@ static BOOL persistentSessions;
     if (jobFinished == finished) return;
     jobFinished = finished;
     [[NSNotificationCenter defaultCenter] postNotificationName:LTTerminalTitleDidChange object:self];
+}
+
+- (NSString *)foregroundCommandName {
+    if (![session isRunning] || !sessionID || [sessionHost length] || panePid <= 0) return nil;
+    pid_t group = [LTSession foregroundGroupForShell:panePid];
+    if (group <= 0 || group == panePid) return nil;
+    return [LTSession commandNameForProcess:group];
 }
 
 - (void)checkForegroundJob {

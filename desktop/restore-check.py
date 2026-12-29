@@ -167,15 +167,43 @@ elif phase == 'save':
     before = snapshot()
     assert before['LumenTerminal']['placement'][0] != before['LumenFiles']['placement'][0]
 
-    # The dialog defaults to Cancel and returns focus without a snapshot.
+    # The dialog defaults to Cancel, lists the running Terminal command inline,
+    # and returns focus without a snapshot when cancelled.
     for key in ('Return', 'Escape'):
         desktop.logout()
-        wait(.5)
+        wait(2, lambda: 'logout' in desktop.layers.dialogs.visible)
+        assert any(j['command'] == 'sleep' and j['tab'] == 2 for j in desktop.leaving.terminal_jobs), desktop.leaving.terminal_jobs
+        if key == 'Return':
+            wait(.3)
+            capture('logout-terminal-job')
         keys('-k', 'Shift_L', '-s', '150', '-k', key)
         assert desktop.leaving.pending is None and not STATE.exists(), (key, desktop.leaving.pending, STATE.exists())
         assert set(snapshot()) == set(before)
+
+    # Turning off the setting hides the inline Terminal warning (Option 1 behavior).
+    desktop.preferences.update('session.terminalWarning', False)
     desktop.logout()
-    wait(.5)
+    wait(2, lambda: 'logout' in desktop.layers.dialogs.visible)
+    assert desktop.leaving.terminal_jobs == (), desktop.leaving.terminal_jobs
+    wait(.3)
+    capture('logout-warning-off')
+    keys('-k', 'Shift_L', '-s', '150', '-k', 'Escape')
+    assert desktop.leaving.pending is None
+    desktop.preferences.update('session.terminalWarning', True)
+
+    # Activating Show via keyboard cancels logout and jumps to Terminal.
+    desktop.switcher.focus_view(before['LumenFiles']['id'])
+    wait(.3)
+    desktop.logout()
+    wait(2, lambda: 'logout' in desktop.layers.dialogs.visible)
+    assert desktop.leaving.terminal_jobs, 'Expected running sleep command in logout dialog'
+    keys('-k', 'Shift_L', '-s', '150', '-k', 'Tab', '-s', '150', '-k', 'Tab', '-s', '150', '-k', 'Return')
+    wait(2, lambda: desktop.leaving.pending is None and snapshot()['LumenTerminal']['focused'])
+    assert not STATE.exists()
+
+    # Confirming Log Out still proceeds in one click even with sleep running.
+    desktop.logout()
+    wait(2, lambda: 'logout' in desktop.layers.dialogs.visible)
     capture('logout')
     subprocess.Popen(['wtype', '-k', 'Shift_L', '-s', '150', '-k', 'Tab', '-s', '150', '-k', 'Return'])
     shell.Gtk.main()
