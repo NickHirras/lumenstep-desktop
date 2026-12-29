@@ -641,7 +641,7 @@ class BrokerTests(CheckpointCase):
         tid, message = self.send(broker)
         # The first file is deleted, so the turn opens the next one.
         broker.open_checkpoint_file(tid, message['id'])
-        self.assertEqual(opened, [('Editor', ['-LumenLine', '3', str(path)])])
+        self.assertEqual(opened, [('Editor', ['-LumenGuarded', 'YES', '-LumenLine', '3', str(path)])])
         with self.assertRaises(ValueError):
             broker.open_checkpoint_file(tid, message['id'], '/etc/hostname')
         calls = []

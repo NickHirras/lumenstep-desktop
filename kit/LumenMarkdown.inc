@@ -50,11 +50,12 @@ static NSString *markdownWithoutBreaks(NSString *text)
 @public
     NSString *address;   // as it was written, not to be trusted
     NSString *text;      // the words it is on
+    id place;            // what its owner has read it as and looked for, so that this is what opens
 }
 @end
 
 @implementation LumenMarkdownLink
-- (void)dealloc { [address release]; [text release]; [super dealloc]; }
+- (void)dealloc { [address release]; [text release]; [place release]; [super dealloc]; }
 @end
 
 typedef enum { LumenPictureWaiting, LumenPictureShown, LumenPictureProblem } LumenPictureState;
@@ -106,11 +107,24 @@ typedef enum { LumenPictureWaiting, LumenPictureShown, LumenPictureProblem } Lum
     LumenMarkdownPictureCell *picture;   // nil for a link
     NSArray *rects;                      // NSValue
 }
+- (LumenMarkdownSpot *)movedBy:(NSPoint)by;
 @end
 
 @implementation LumenMarkdownSpot
 - (void)dealloc { [link release]; [picture release]; [rects release]; [super dealloc]; }
+- (LumenMarkdownSpot *)movedBy:(NSPoint)by
+{
+    LumenMarkdownSpot *spot = [[LumenMarkdownSpot new] autorelease];
+    spot->link = [link retain];
+    spot->picture = [picture retain];
+    NSMutableArray *moved = [NSMutableArray array];
+    for (NSValue *rect in rects) [moved addObject:[NSValue valueWithRect:NSOffsetRect([rect rectValue], by.x, by.y)]];
+    spot->rects = [moved copy];
+    return spot;
+}
 @end
+
+static NSArray *LumenMarkdownSpots(NSLayoutManager *manager, NSPoint origin);
 
 static void LumenMarkdownDrawUnder(NSLayoutManager *manager, NSPoint origin, NSRange characters);
 static void LumenMarkdownDrawOver(NSLayoutManager *manager, NSPoint origin, NSRange characters, BOOL links);
@@ -266,18 +280,23 @@ static const CGFloat MDPicturePad = 12;
 @public
     NSMutableArray *rows;   // NSArray of NSAttributedString, header first
     CGFloat indent;
-    NSMutableArray *widths, *heights, *flows;   // flows: NSArray of LumenMarkdownFlow for each row
+    NSMutableArray *widths;
+    NSMutableData *tops;    // CGFloat: where each row starts, and the end of the last
+    NSMutableDictionary *flows;   // number of a row to its NSArray of LumenMarkdownFlow, for those in use
+    NSArray *spots;         // see LumenMarkdownSpots, from the table's corner
     CGFloat layoutWidth, scale;
     BOOL links;             // can be followed, so they are underlined
     BOOL records;
 }
 - (NSSize)layoutForWidth:(CGFloat)width;
+- (NSArray *)flowsOfRow:(NSUInteger)row;
 - (NSPoint)cornerOfRow:(NSUInteger)row column:(NSUInteger)column;   // of the words in it, from the table's corner
 - (CGFloat)recordLine:(LumenMarkdownFlow *)value column:(NSUInteger)column;
 @end
 
 @implementation LumenMarkdownTableCell
 
+static const NSUInteger MDRowsKept = 200;
 static const CGFloat MDCellX = 10, MDCellY = 6, MDRecordGap = 4;
 
 - (id)init
@@ -292,8 +311,9 @@ static const CGFloat MDCellX = 10, MDCellY = 6, MDRecordGap = 4;
 {
     [rows release];
     [widths release];
-    [heights release];
+    [tops release];
     [flows release];
+    [spots release];
     [super dealloc];
 }
 
@@ -307,16 +327,46 @@ static CGFloat markdownWidth(NSAttributedString *text)
     return ceil(width);
 }
 
-static CGFloat markdownLongestWord(NSAttributedString *text)
+// Latin words in one style, which are as tall as any other such words on one line.
+static BOOL markdownIsOneRun(NSAttributedString *text)
+{
+    NSRange run;
+    NSUInteger length = [text length];
+    if ([text attribute:NSAttachmentAttributeName atIndex:0 effectiveRange:NULL]) return NO;
+    [text attributesAtIndex:0 longestEffectiveRange:&run inRange:NSMakeRange(0, length)];
+    if (run.length < length) return NO;
+    NSString *string = [text string];
+    for (NSUInteger i = 0; i < length; i++) {
+        unichar c = [string characterAtIndex:i];
+        if (c < ' ' || (c > 0x24f && c != MDBreak)) return NO;
+    }
+    return YES;
+}
+
+// `known` keeps the widths of words in one style, by their font. The rows of a table repeat most of them.
+static CGFloat markdownLongestWord(NSAttributedString *text, NSMutableDictionary *known)
 {
     CGFloat longest = 0;
+    NSMutableDictionary *widths = nil;
+    NSFont *font = [text length] && markdownIsOneRun(text) ? [text attribute:NSFontAttributeName atIndex:0 effectiveRange:NULL] : nil;
+    if (font) {
+        NSString *name = [NSString stringWithFormat:@"%@ %g", [font fontName], [font pointSize]];
+        if (!(widths = [known objectForKey:name])) [known setObject:widths = [NSMutableDictionary dictionary] forKey:name];
+    }
     NSCharacterSet *space = [NSCharacterSet whitespaceAndNewlineCharacterSet];
     NSString *s = [text string];
     NSUInteger start = 0, n = [s length];
     for (NSUInteger i = 0; i <= n; i++) {
         if (i < n && [s characterAtIndex:i] != MDBreak && ![space characterIsMember:[s characterAtIndex:i]]) continue;
-        if (i > start)
-            longest = MAX(longest, markdownWidth([text attributedSubstringFromRange:NSMakeRange(start, i - start)]));
+        if (i > start) {
+            NSString *word = widths ? [s substringWithRange:NSMakeRange(start, i - start)] : nil;
+            NSNumber *width = word ? [widths objectForKey:word] : nil;
+            if (!width) {
+                width = [NSNumber numberWithDouble:markdownWidth([text attributedSubstringFromRange:NSMakeRange(start, i - start)])];
+                if (word) [widths setObject:width forKey:word];
+            }
+            longest = MAX(longest, [width doubleValue]);
+        }
         start = i + 1;
     }
     return longest;
@@ -327,18 +377,25 @@ static CGFloat markdownLongestWord(NSAttributedString *text)
     width = floor(MAX(width, 60));
     NSUInteger columns = [rows count] ? [[rows objectAtIndex:0] count] : 0;
     if (!columns) return NSMakeSize(1, 1);
+    const NSUInteger count = columns;
     if (!widths || layoutWidth != width) {
         layoutWidth = width;
         CGFloat natural[columns], minimum[columns], shared[columns], least = 0, label = 0;
+        NSMutableDictionary *words = [NSMutableDictionary dictionary];
+        CGFloat *wide = [[NSMutableData dataWithLength:[rows count] * columns * sizeof(CGFloat)] mutableBytes];
         for (NSUInteger c = 0; c < columns; c++) {
             natural[c] = minimum[c] = 24;
+            NSUInteger at = c;
             for (NSArray *row in rows) {
+                CGFloat *here = wide + at;
+                at += count;
                 if (c >= [row count]) continue;
                 NSAttributedString *text = [row objectAtIndex:c];
-                CGFloat whole = markdownWidth(text) + 2;
+                CGFloat whole = *here = markdownWidth(text) + 2;
                 natural[c] = MAX(natural[c], whole);
+                if (whole <= minimum[c]) continue;
                 // A few characters, such as a number and its unit, stay on one line.
-                minimum[c] = MAX(minimum[c], whole <= 64 * scale ? whole : MIN(160 * scale, markdownLongestWord(text) + 2));
+                minimum[c] = MAX(minimum[c], whole <= 64 * scale ? whole : MIN(160 * scale, markdownLongestWord(text, words) + 2));
             }
             natural[c] += 2 * MDCellX;
             minimum[c] = MIN(natural[c], minimum[c] + 2 * MDCellX);
@@ -354,54 +411,131 @@ static CGFloat markdownLongestWord(NSAttributedString *text)
             shared[1] = width - shared[0];
         } else LMTableColumnWidths(natural, minimum, columns, width, shared);
         for (NSUInteger c = 0; c < columns; c++) [widths addObject:[NSNumber numberWithDouble:shared[c]]];
-        [heights release];
-        heights = [NSMutableArray new];
+        [tops release];
+        tops = [[NSMutableData alloc] initWithLength:([rows count] + 1) * sizeof(CGFloat)];
         [flows release];
-        flows = [NSMutableArray new];
-        for (NSArray *row in rows) {
+        flows = [NSMutableDictionary new];
+        [spots release]; spots = nil;
+        CGFloat *top = [tops mutableBytes];
+        // Most cells of a long table are a few plain words on one line, all as tall as each other.
+        NSMutableDictionary *lines = [NSMutableDictionary dictionary];   // attributes to height
+        for (NSUInteger r = 0; r < [rows count]; r++) {
+            NSAutoreleasePool *pool = [NSAutoreleasePool new];
             CGFloat tallest = records ? 0 : 14;
-            NSMutableArray *laid = [NSMutableArray array];
-            BOOL names = row == [rows objectAtIndex:0];
-            for (NSUInteger c = 0; c < MIN([[rows objectAtIndex:0] count], [row count]); c++) {
-                CGFloat inner = MAX(8, shared[records ? !names : c] - 2 * MDCellX);
+            BOOL plain = !records;
+            NSArray *row = [rows objectAtIndex:r];
+            for (NSUInteger c = 0; c < MIN(count, [row count]) && plain; c++) {
                 NSAttributedString *text = [row objectAtIndex:c];
-                if (records) {
-                    NSMutableAttributedString *plain = [[text mutableCopy] autorelease];
-                    [plain setAlignment:NSNaturalTextAlignment range:NSMakeRange(0, [plain length])];
-                    text = plain;
+                if (![text length]) continue;
+                if (!(plain = wide[r * count + c] <= shared[c] - 2 * MDCellX && markdownIsOneRun(text))) break;
+                NSDictionary *style = [text attributesAtIndex:0 effectiveRange:NULL];
+                NSNumber *known = [lines objectForKey:style];
+                if (!known) {
+                    LumenMarkdownFlow *line = [[[LumenMarkdownFlow alloc] initWithText:text width:shared[c] - 2 * MDCellX] autorelease];
+                    [lines setObject:known = [NSNumber numberWithDouble:[line size].height] forKey:style];
                 }
-                LumenMarkdownFlow *flow = [[[LumenMarkdownFlow alloc] initWithText:text width:inner] autorelease];
-                [laid addObject:flow];
-                if (!records) tallest = MAX(tallest, [flow size].height);
-                else if (!names) tallest += [self recordLine:flow column:c] + (c ? MDRecordGap : 0);
+                tallest = MAX(tallest, [known doubleValue]);
             }
-            [flows addObject:laid];
-            [heights addObject:[NSNumber numberWithDouble:records && names ? 0 : tallest + 2 * MDCellY]];
+            if (plain) {
+                top[r + 1] = top[r] + tallest + 2 * MDCellY;
+                [pool drain];
+                continue;
+            }
+            tallest = records ? 0 : 14;
+            NSArray *laid = [self flowsOfRow:r];
+            for (NSUInteger c = 0; c < [laid count]; c++) {
+                if (!records) tallest = MAX(tallest, [[laid objectAtIndex:c] size].height);
+                else if (r) tallest += [self recordLine:[laid objectAtIndex:c] column:c] + (c ? MDRecordGap : 0);
+            }
+            top[r + 1] = top[r] + (records && !r ? 0 : tallest + 2 * MDCellY);
+            [pool drain];
         }
     }
     NSSize size = NSZeroSize;
     for (NSNumber *w in widths) size.width += [w doubleValue];
-    for (NSNumber *h in heights) size.height += [h doubleValue];
+    size.height = ((const CGFloat *)[tops bytes])[[rows count]];
     return size;
+}
+
+// The words of a row, laid out. A long table keeps those of a few screens and makes the others again.
+- (NSArray *)flowsOfRow:(NSUInteger)r
+{
+    NSNumber *key = [NSNumber numberWithUnsignedInteger:r];
+    NSArray *known = [flows objectForKey:key];
+    if (known) return [[known retain] autorelease];
+    NSArray *row = [rows objectAtIndex:r], *names = [rows objectAtIndex:0];
+    NSMutableArray *laid = [NSMutableArray array];
+    for (NSUInteger c = 0; c < MIN([names count], [row count]); c++) {
+        CGFloat inner = MAX(8, [[widths objectAtIndex:records ? r > 0 : c] doubleValue] - 2 * MDCellX);
+        NSAttributedString *text = [row objectAtIndex:c];
+        if (records) {
+            NSMutableAttributedString *plain = [[text mutableCopy] autorelease];
+            [plain setAlignment:NSNaturalTextAlignment range:NSMakeRange(0, [plain length])];
+            text = plain;
+        }
+        [laid addObject:[[[LumenMarkdownFlow alloc] initWithText:text width:inner] autorelease]];
+    }
+    if ([flows count] > MDRowsKept) {
+        NSArray *head = [[[flows objectForKey:[NSNumber numberWithInt:0]] retain] autorelease];
+        [flows removeAllObjects];
+        if (head) [flows setObject:head forKey:[NSNumber numberWithInt:0]];
+    }
+    [flows setObject:laid forKey:key];
+    return laid;
+}
+
+// The first row that ends below `y`, from the top of the table.
+- (NSUInteger)rowAt:(CGFloat)y
+{
+    const CGFloat *top = [tops bytes];
+    NSUInteger from = 0, to = [rows count];
+    while (from < to) {
+        NSUInteger middle = (from + to) / 2;
+        if (top[middle + 1] <= y) from = middle + 1; else to = middle;
+    }
+    return from;
+}
+
+// Links and pictures in the cells, looked for once in a layout.
+- (NSArray *)spots
+{
+    if (spots) return spots;
+    NSMutableArray *found = [NSMutableArray array];
+    for (NSUInteger r = 0; r < [rows count]; r++) {
+        NSAutoreleasePool *pool = [NSAutoreleasePool new];
+        NSArray *row = [rows objectAtIndex:r];
+        for (NSUInteger c = 0; c < MIN([[rows objectAtIndex:0] count], [row count]); c++) {
+            NSAttributedString *text = [row objectAtIndex:c];
+            BOOL any = NO;
+            NSRange run;
+            for (NSUInteger i = 0; i < [text length] && !any; i = NSMaxRange(run)) {
+                NSDictionary *attributes = [text attributesAtIndex:i effectiveRange:&run];
+                any = [attributes objectForKey:LumenMDLink] || [attributes objectForKey:NSAttachmentAttributeName];
+            }
+            if (any) [found addObjectsFromArray:LumenMarkdownSpots(((LumenMarkdownFlow *)[[self flowsOfRow:r] objectAtIndex:c])->manager,
+                [self cornerOfRow:r column:c])];
+        }
+        [pool drain];
+    }
+    return spots = [found copy];
 }
 
 // The height of a value in a record, or of its column's name when that is taller.
 - (CGFloat)recordLine:(LumenMarkdownFlow *)value column:(NSUInteger)column
 {
-    return MAX([value size].height, [[[flows objectAtIndex:0] objectAtIndex:column] size].height);
+    return MAX([value size].height, [[[self flowsOfRow:0] objectAtIndex:column] size].height);
 }
 
 - (NSPoint)cornerOfRow:(NSUInteger)row column:(NSUInteger)column
 {
-    NSPoint at = NSMakePoint(MDCellX, MDCellY);
-    for (NSUInteger r = 0; r < row; r++) at.y += [[heights objectAtIndex:r] doubleValue];
+    NSPoint at = NSMakePoint(MDCellX, MDCellY + ((const CGFloat *)[tops bytes])[row]);
     if (!records) {
         for (NSUInteger c = 0; c < column; c++) at.x += [[widths objectAtIndex:c] doubleValue];
         return at;
     }
     // The names of the columns are read in the first record.
     if (row) at.x += [[widths objectAtIndex:0] doubleValue];
-    NSArray *values = [flows objectAtIndex:MAX(row, 1)];
+    NSArray *values = [self flowsOfRow:MAX(row, 1)];
     for (NSUInteger c = 0; c < MIN(column, [values count]); c++)
         at.y += [self recordLine:[values objectAtIndex:c] column:c] + MDRecordGap;
     return at;
@@ -425,26 +559,34 @@ static CGFloat markdownLongestWord(NSAttributedString *text)
 
 - (void)drawWithFrame:(NSRect)frame inView:(NSView *)view
 {
-    (void)view;
     NSColor *border = LMColorBorder();
-    if (![flows count]) return;
-    CGFloat y = NSMinY(frame);
+    if (![tops length]) return;
+    const CGFloat *top = [tops bytes];
+    // Of a long table, the rows that are on screen.
+    NSUInteger first = 0, end = [rows count];
+    if (!view) view = [NSView focusView];
+    if ([view window] && [NSGraphicsContext currentContextDrawingToScreen]) {
+        NSRect seen = NSIntersectionRect([view visibleRect], frame);
+        if (NSIsEmptyRect(seen)) return;
+        first = [self rowAt:NSMinY(seen) - NSMinY(frame)];
+        end = MIN(end, [self rowAt:NSMaxY(seen) - NSMinY(frame)] + 1);
+    }
     [LMColorHeaderBg() setFill];
-    NSRectFill(records ? NSMakeRect(NSMinX(frame), y, [[widths objectAtIndex:0] doubleValue], NSHeight(frame))
-                       : NSMakeRect(NSMinX(frame), y, NSWidth(frame), [[heights objectAtIndex:0] doubleValue]));
-    for (NSUInteger r = 0; r < [flows count]; r++) {
-        NSArray *row = [flows objectAtIndex:r];
+    NSRectFill(records ? NSMakeRect(NSMinX(frame), NSMinY(frame), [[widths objectAtIndex:0] doubleValue], NSHeight(frame))
+                       : NSMakeRect(NSMinX(frame), NSMinY(frame), NSWidth(frame), top[1]));
+    for (NSUInteger r = first; r < end; r++) {
+        NSArray *row = [self flowsOfRow:r];
         for (NSUInteger c = 0; c < [row count] && !(records && !r); c++) {
             NSPoint at = [self cornerOfRow:r column:c];
             at.x += NSMinX(frame);
             at.y += NSMinY(frame);
             [[row objectAtIndex:c] drawAtPoint:at links:links];
-            if (records) [[[flows objectAtIndex:0] objectAtIndex:c] drawAtPoint:NSMakePoint(NSMinX(frame) + MDCellX, at.y) links:links];
+            if (records) [[[self flowsOfRow:0] objectAtIndex:c] drawAtPoint:NSMakePoint(NSMinX(frame) + MDCellX, at.y) links:links];
         }
-        y += [[heights objectAtIndex:r] doubleValue];
         [border setFill];
-        if (r + 1 < [flows count] && y > NSMinY(frame)) NSRectFill(NSMakeRect(NSMinX(frame), y - 1, NSWidth(frame), 1));
+        if (r + 1 < [rows count] && top[r + 1] > 0) NSRectFill(NSMakeRect(NSMinX(frame), NSMinY(frame) + top[r + 1] - 1, NSWidth(frame), 1));
     }
+    [border setFill];
     CGFloat x = NSMinX(frame);
     for (NSUInteger c = 0; c + 1 < [widths count]; c++) {
         x += [[widths objectAtIndex:c] doubleValue];
@@ -529,13 +671,8 @@ static NSArray *LumenMarkdownSpots(NSLayoutManager *manager, NSPoint origin)
         if ([cell isKindOfClass:[LumenMarkdownTableCell class]]) {
             LumenMarkdownTableCell *table = cell;
             NSRect place = markdownAttachmentRect(manager, i, [table cellSize]);
-            for (NSUInteger r = 0; r < [table->flows count]; r++)
-                for (NSUInteger c = 0; c < [[table->flows objectAtIndex:r] count]; c++) {
-                    LumenMarkdownFlow *flow = [[table->flows objectAtIndex:r] objectAtIndex:c];
-                    NSPoint corner = [table cornerOfRow:r column:c];
-                    [spots addObjectsFromArray:LumenMarkdownSpots(flow->manager,
-                        NSMakePoint(origin.x + NSMinX(place) + corner.x, origin.y + NSMinY(place) + corner.y))];
-                }
+            for (LumenMarkdownSpot *inside in [table spots])
+                [spots addObject:[inside movedBy:NSMakePoint(origin.x + NSMinX(place), origin.y + NSMinY(place))]];
             continue;
         }
         if ([cell isKindOfClass:[LumenMarkdownPictureCell class]]) {

@@ -8,6 +8,9 @@
 //    and refuses the places where keys are kept. See assistant_links.py.
 //  - A picture is read only after the broker has called it one, on a thread of its own, and is kept at the
 //    size it is shown. Nothing is fetched. A picture from the web is a link.
+//
+// Its feed calls -invalidate before it lets go. A thread that reads a picture, a delayed note and an app that is
+// still opening all keep the reader for a while longer, and come back to nothing.
 
 #include <malloc.h>
 
@@ -15,6 +18,9 @@ static const NSTimeInterval AssistantLookAgain = 1.5;      // a path is asked ab
 static const NSTimeInterval AssistantStillWritten = 10;    // a picture that changed this recently may be half there
 static const CGFloat AssistantReadingLane = 680;           // the widest a reply is set
 static const off_t AssistantPictureFile = 64 * 1024 * 1024;
+static const size_t AssistantPictureHead = 256 * 1024;     // of a file, which says how large its picture is
+static const NSUInteger AssistantPictureMemory = 48 * 1024 * 1024;   // for pictures that are out of sight
+static const NSUInteger AssistantLookMost = 200, AssistantLooksAtOnce = 4;   // paths in one question, as assistant_links.py takes them
 
 static CGFloat assistantReadingScale(void) {
     return MAX(1, MIN(2, [[NSUserDefaults standardUserDefaults] doubleForKey:@"LumenTextScale"]));
@@ -92,30 +98,70 @@ static CGFloat assistantReadingScale(void) {
 - (NSRect)firstRect;   // in the conversation
 @end
 
+// A picture file that this conversation shows, in one place or in several.
+@interface AssistantPicture : NSObject {
+@public
+    NSString *path, *real, *mark;   // as the reply has it, where that leads now, and which state of which file it is
+    NSSize size;                    // in pixels, once its head has been read
+    NSImage *image;                 // as large as it is shown, while it is near what is on screen
+    NSUInteger bytes;               // the memory of that
+    NSString *problem;
+    BOOL looked, busy, waits, old;  // its size was read; a thread is at it; it is looked at again soon; `image` is of the state before
+    int tries;
+    NSMutableArray *cells;
+}
+@end
+@implementation AssistantPicture
+- (id)init { if ((self = [super init])) cells = [NSMutableArray new]; return self; }
+- (void)dealloc { [path release]; [real release]; [mark release]; [image release]; [problem release]; [cells release]; [super dealloc]; }
+@end
+
+// A reply as it was made for the last layout, for the next one.
+@interface AssistantReadText : NSObject {
+@public
+    NSAttributedString *text;
+    NSMutableSet *paths;       // what was asked about for it
+    NSMutableArray *cells;     // its pictures
+    BOOL taken;                // it is in this layout. The same words a second time are made again.
+}
+@end
+@implementation AssistantReadText
+- (void)dealloc { [text release]; [paths release]; [cells release]; [super dealloc]; }
+@end
+
 @interface AssistantReading : NSObject <LumenMarkdownPictures> {
 @public
-    AssistantFeedView *feed;     // not retained, its owner
+    AssistantFeedView *feed;     // not retained, its owner. nil once that is gone.
     NSString *folder, *threadID;
     NSMutableDictionary *facts;      // path to what the broker found there, and when it was asked
-    NSMutableSet *wanted;            // paths to ask about after this layout
-    NSMutableDictionary *asked;      // paths on their way to when they were asked
-    NSMutableDictionary *pictures;   // path to { mark, size, image, problem, tries }
+    NSMutableSet *wanted, *asked;    // paths to ask about, and those on their way
+    NSMutableDictionary *lookups;    // the number of a question to its paths
+    NSMutableSet *slow;              // questions that nobody waits for any more. An answer is still welcome.
+    NSMutableDictionary *texts;      // Markdown to AssistantReadText
+    AssistantReadText *making;
+    NSData *texture;                 // the palette and the size of text they were made for
+    NSMutableDictionary *pictures;   // path to AssistantPicture
     NSMutableSet *used;              // pictures in this layout
-    NSMutableArray *cells;           // their cells
-    NSMutableArray *unread;          // pictures no thread has taken yet
+    NSArray *framed;                 // views of pictures
     NSUInteger readers;
+    BOOL scrolling, inSight;         // inSight: the link with the keyboard was on screen before this layout
     NSMutableDictionary *views;      // key to AssistantLinkView
     NSArray *order;                  // the same, as they are read
     AssistantLinkView *hovered, *pressed, *noted;
     AssistantLinkNote *note;
     BOOL noteStays, relayout;
     NSInteger opening;               // the request that waits for an app
+    NSString *openingFrom;           // the key of its link
     LMLink *reviewed;
+    NSString *reviewedFrom;
 }
 - (id)initWithFeed:(AssistantFeedView *)view;
+- (void)invalidate;                              // before the feed lets go of this
 - (void)beginThread:(NSDictionary *)thread;      // before the feed is laid out
 - (NSAttributedString *)textFor:(NSString *)raw;
 - (void)placeLinks;                              // after it
+- (void)scrolled;
+- (void)keepFocusInSight;                        // after the feed was laid out and scrolled
 - (BOOL)reply:(NSDictionary *)reply;
 - (AssistantLinkView *)viewAt:(NSPoint)point;
 - (void)follow:(AssistantLinkView *)view;
@@ -128,13 +174,17 @@ static CGFloat assistantReadingScale(void) {
 - (void)goOnFrom:(NSPoint)point back:(BOOL)back;  // Tab in the conversation's text
 - (void)placeNote;                               // again, after a scroll or a layout
 - (void)layOutAgain;
-- (void)show:(NSDictionary *)made in:(LumenMarkdownPictureCell *)cell;
+- (void)show:(AssistantPicture *)picture in:(LumenMarkdownPictureCell *)cell;
 - (void)readNext;
-- (void)open:(LMLink *)link at:(AssistantLinkView *)view;
+- (void)open:(LMLink *)link from:(NSString *)key;
 - (void)opened:(NSDictionary *)reply;
 @end
 
-static AssistantReading *assistantReader;   // the conversation that is being laid out
+static AssistantReading *assistantReader;
+static NSInteger assistantNearestFirst(id a, id b, void *far) {
+    NSNumber *none = [NSNumber numberWithDouble:1e9];
+    return [[(NSDictionary *)far objectForKey:a] ?: none compare:[(NSDictionary *)far objectForKey:b] ?: none];
+}   // the conversation that is being laid out
 
 static NSAttributedString *assistantReplyText(NSString *raw) {
     return assistantReader ? [assistantReader textFor:raw] : renderMarkdownAs(raw, assistantReadingScale(), nil);
@@ -157,7 +207,7 @@ static NSString *assistantFileName(NSString *path) {
 }
 - (BOOL)resignFirstResponder {
     [self setNeedsDisplay:YES];
-    if (reading->noted == self) [reading hideNote];
+    if (reading && reading->noted == self) [reading hideNote];
     return YES;
 }
 - (NSRect)firstRect { return [[spot->rects objectAtIndex:0] rectValue]; }
@@ -178,6 +228,7 @@ static NSString *assistantFileName(NSString *path) {
     NSString *typed = [event charactersIgnoringModifiers];
     unichar c = [typed length] ? [typed characterAtIndex:0] : 0;
     BOOL plain = !([event modifierFlags] & (NSControlKeyMask | NSCommandKeyMask | NSAlternateKeyMask));
+    if (!reading) return;
     if (plain && (c == '\r' || c == '\n' || c == NSEnterCharacter || c == ' ')) {
         if (![event isARepeat]) [reading follow:self];
     } else if (plain && c == 27) [(id<AssistantReadingOwner>)[[self window] delegate] returnToComposer];
@@ -191,7 +242,7 @@ static NSString *assistantFileName(NSString *path) {
 - (void)copyLink:(id)sender { (void)sender; [reading copyLink:self]; }
 - (NSMenu *)lumenContextMenuForEvent:(NSEvent *)event {
     (void)event;
-    return [reading->feed menuForLink:self];
+    return reading ? [reading->feed menuForLink:self] : nil;
 }
 - (NSRect)lumenContextMenuAnchor { return NSOffsetRect([self firstRect], -NSMinX([self frame]), -NSMinY([self frame])); }
 - (NSString *)accessibilityLabel {
@@ -209,11 +260,12 @@ static NSString *assistantFileName(NSString *path) {
     feed = view;
     facts = [NSMutableDictionary new];
     wanted = [NSMutableSet new];
-    asked = [NSMutableDictionary new];
+    asked = [NSMutableSet new];
+    lookups = [NSMutableDictionary new];
+    slow = [NSMutableSet new];
+    texts = [NSMutableDictionary new];
     pictures = [NSMutableDictionary new];
     used = [NSMutableSet new];
-    cells = [NSMutableArray new];
-    unread = [NSMutableArray new];
     views = [NSMutableDictionary new];
     note = [[AssistantLinkNote alloc] initWithFrame:NSZeroRect];
     // A whole picture's memory goes back to the system once it has been made smaller. The heap of each
@@ -221,11 +273,27 @@ static NSString *assistantFileName(NSString *path) {
     mallopt(M_MMAP_THRESHOLD, 1024 * 1024);
     return self;
 }
-- (void)dealloc {
+- (void)invalidate {
+    feed = nil;
     if (assistantReader == self) assistantReader = nil;
     [NSObject cancelPreviousPerformRequestsWithTarget:self];
-    [folder release]; [threadID release]; [facts release]; [wanted release]; [asked release]; [pictures release];
-    [used release]; [cells release]; [unread release]; [views release]; [order release]; [note release]; [reviewed release];
+    for (AssistantLinkView *view in [views allValues]) view->reading = nil;
+    hovered = pressed = noted = nil;
+    // Views belong to this thread. The last to let go of the reader may be another one.
+    [views removeAllObjects];
+    [order release]; order = nil;
+    [framed release]; framed = nil;
+    [note release]; note = nil;
+    [texts removeAllObjects];
+    [pictures removeAllObjects];
+    [wanted removeAllObjects];
+    [lookups removeAllObjects];
+    opening = 0;
+}
+- (void)dealloc {
+    [folder release]; [threadID release]; [facts release]; [wanted release]; [asked release]; [lookups release]; [slow release];
+    [texts release]; [texture release]; [pictures release]; [used release]; [framed release]; [views release]; [order release];
+    [note release]; [openingFrom release]; [reviewed release]; [reviewedFrom release];
     [super dealloc];
 }
 - (AssistantLinkView *)focused {
@@ -237,38 +305,98 @@ static NSString *assistantFileName(NSString *path) {
 // --- What the text names ---
 
 - (void)beginThread:(NSDictionary *)thread {
+    AssistantLinkView *focus = [self focused];
+    if (focus && NSIntersectsRect([focus firstRect], [[feed enclosingScrollView] documentVisibleRect])) inSight = YES;
     assistantReader = self;
     NSString *tid = dictStr(thread, @"id");
     if (![tid isEqual:threadID]) {
         [threadID release]; threadID = [tid copy];
         [self hideNote];
         opening = 0;
+        [wanted removeAllObjects];
+        [asked removeAllObjects];
+        [lookups removeAllObjects];
+        [slow removeAllObjects];
+        [texts removeAllObjects];
     }
     NSString *cwd = dictStr(thread, @"cwd");
     if (![cwd length]) cwd = [[dictArr(thread, @"attached_folders") firstObject] description];
-    [folder release]; folder = [cwd length] ? [cwd copy] : nil;
+    if (![cwd length]) cwd = nil;
+    struct { LMPalette palette; CGFloat scale; } now;
+    memset(&now, 0, sizeof now);
+    now.palette = LMPaletteCurrent();
+    now.scale = assistantReadingScale();
+    NSData *look = [NSData dataWithBytes:&now length:sizeof now];
+    if (![look isEqual:texture] || (cwd != folder && ![cwd isEqual:folder])) [texts removeAllObjects];
+    [texture release]; texture = [look copy];
+    [folder release]; folder = [cwd copy];
     [used removeAllObjects];
-    [cells removeAllObjects];
+    for (AssistantPicture *picture in [pictures allValues]) [picture->cells removeAllObjects];
+    for (AssistantReadText *text in [texts allValues]) text->taken = NO;
+}
+// What was made with something else at this path is made again.
+- (void)forgetTextsWith:(NSString *)path {
+    for (NSString *raw in [texts allKeys])
+        if ([((AssistantReadText *)[texts objectForKey:raw])->paths containsObject:path]) [texts removeObjectForKey:raw];
 }
 // What is at a path, or nil until the broker has said. Asks again when the last answer is not new.
 - (NSDictionary *)factAt:(NSString *)path {
     NSDictionary *fact = [facts objectForKey:path];
     double now = [NSDate timeIntervalSinceReferenceDate];
+    if (making) [making->paths addObject:path];
     if (!fact || now - [[fact objectForKey:@"asked"] doubleValue] > AssistantLookAgain) [wanted addObject:path];
     return fact;
 }
+// Relayouts during a stream want the same paths each time, so each is asked about once at a time. A long reply can
+// name thousands: they go in questions of the size the broker takes, a few at once and the rest as answers come.
 - (void)askAboutPlaces {
-    double now = [NSDate timeIntervalSinceReferenceDate];
-    // Relayouts during a stream want the same paths each time. One question at a time is enough for each.
-    for (NSString *path in [wanted allObjects]) {
-        NSNumber *when = [asked objectForKey:path];
-        if (when && now - [when doubleValue] < 30) [wanted removeObject:path];
-        else [asked setObject:[NSNumber numberWithDouble:now] forKey:path];
-    }
-    if ([wanted count] && [threadID length])
+    static NSInteger serial;
+    [wanted minusSet:asked];
+    while ([wanted count] && [threadID length] && [lookups count] - [slow count] < AssistantLooksAtOnce) {
+        NSArray *paths = [wanted allObjects];
+        if ([paths count] > AssistantLookMost) paths = [paths subarrayWithRange:NSMakeRange(0, AssistantLookMost)];
+        NSSet *batch = [NSSet setWithArray:paths];
+        NSNumber *request = [NSNumber numberWithInteger:++serial];
+        [wanted minusSet:batch];
+        [asked unionSet:batch];
+        [lookups setObject:batch forKey:request];
         [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:@"look_at_links", @"op",
-            threadID, @"thread_id", [wanted allObjects], @"paths", nil]];
-    [wanted removeAllObjects];
+            threadID, @"thread_id", paths, @"paths", request, @"request", nil]];
+        [self performSelector:@selector(lookIsSlow:) withObject:request afterDelay:30];
+    }
+}
+// A drive that does not answer holds nobody else up, and may be asked about again.
+- (void)lookIsSlow:(NSNumber *)request {
+    if (![lookups objectForKey:request]) return;
+    [slow addObject:request];
+    [asked minusSet:[lookups objectForKey:request]];
+    [self askAboutPlaces];
+}
+- (void)looked:(NSDictionary *)reply {
+    NSNumber *request = [NSNumber numberWithInteger:dictInt(reply, @"request")];
+    NSSet *batch = [[[lookups objectForKey:request] retain] autorelease];
+    if (!batch) return;   // for another window, or for a conversation that has been left
+    [lookups removeObjectForKey:request];
+    [slow removeObject:request];
+    [asked minusSet:batch];
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(lookIsSlow:) object:request];
+    NSDictionary *found = dictBool(reply, @"ok") ? dictSub(reply, @"found") : nil;
+    BOOL changed = NO;
+    for (NSString *path in found) {
+        NSMutableDictionary *fact = [[dictSub(found, path) mutableCopy] autorelease];
+        if (!fact || ![batch containsObject:path]) continue;
+        NSDictionary *old = [facts objectForKey:path];
+        for (NSString *part in [NSArray arrayWithObjects:@"kind", @"path", @"mark", nil])
+            if (![[old objectForKey:part] ?: @"" isEqual:[fact objectForKey:part] ?: @""]) {
+                changed = YES;
+                [self forgetTextsWith:path];
+                break;
+            }
+        [fact setObject:[NSNumber numberWithDouble:[NSDate timeIntervalSinceReferenceDate]] forKey:@"asked"];
+        [facts setObject:fact forKey:path];
+    }
+    if (changed) [self layOutAgain];
+    [self askAboutPlaces];
 }
 // Paths in code and in sentences that name something that is there.
 - (void)markPlacesIn:(NSMutableAttributedString *)text {
@@ -301,12 +429,33 @@ static NSString *assistantFileName(NSString *path) {
             if (!place) continue;
             NSString *kind = [[self factAt:[place path]] objectForKey:@"kind"];
             if (![[NSArray arrayWithObjects:@"file", @"folder", @"picture", nil] containsObject:kind ?: @""]) continue;
-            [text addAttribute:LumenMDLink value:markdownLink(said, said) range:word];
+            // What was looked for is what opens. Read again as a link, `a%20b` would be another file.
+            LumenMarkdownLink *link = markdownLink(said, said);
+            link->place = [place retain];
+            [text addAttribute:LumenMDLink value:link range:word];
             [text addAttribute:NSForegroundColorAttributeName value:LMColorAccentText() range:word];
         }
     }
 }
 - (NSAttributedString *)textFor:(NSString *)raw {
+    AssistantReadText *known = [texts objectForKey:raw];
+    if (known && !known->taken) {
+        // Nothing it names has changed since. What is there may have, so it is asked about again now and then.
+        known->taken = YES;
+        for (NSString *path in known->paths) [self factAt:path];
+        for (LumenMarkdownPictureCell *cell in known->cells) {
+            AssistantPicture *picture = [pictures objectForKey:[(LMLink *)cell->link->place path]];
+            [used addObject:[(LMLink *)cell->link->place path]];
+            if (!picture) continue;
+            [picture->cells addObject:cell];
+            [self show:picture in:cell];
+        }
+        return known->text;
+    }
+    making = [[AssistantReadText new] autorelease];
+    making->paths = [NSMutableSet new];
+    making->cells = [NSMutableArray new];
+    making->taken = YES;
     NSMutableAttributedString *text = [[renderMarkdownAs(raw, assistantReadingScale(), self) mutableCopy] autorelease];
     [self markPlacesIn:text];
     NSRange all = NSMakeRange(0, [text length]), run;
@@ -316,6 +465,9 @@ static NSString *assistantFileName(NSString *path) {
             for (NSArray *row in ((LumenMarkdownTableCell *)cell)->rows)
                 for (NSMutableAttributedString *words in row) [self markPlacesIn:words];
     }
+    making->text = [text retain];
+    if (!known && raw) [texts setObject:making forKey:raw];
+    making = nil;
     return text;
 }
 - (BOOL)reply:(NSDictionary *)reply {
@@ -325,31 +477,21 @@ static NSString *assistantFileName(NSString *path) {
         return YES;
     }
     if (![op isEqual:@"look_at_links"]) return NO;
-    if (![dictStr(reply, @"thread_id") isEqual:threadID]) return YES;
-    if (!dictBool(reply, @"ok")) { [asked removeAllObjects]; return YES; }
-    NSDictionary *found = dictSub(reply, @"found");
-    BOOL changed = NO;
-    for (NSString *path in found) {
-        NSMutableDictionary *fact = [[dictSub(found, path) mutableCopy] autorelease];
-        if (!fact || ![asked objectForKey:path]) continue;
-        [asked removeObjectForKey:path];
-        NSDictionary *old = [facts objectForKey:path];
-        for (NSString *part in [NSArray arrayWithObjects:@"kind", @"path", @"mark", nil])
-            if (![[old objectForKey:part] ?: @"" isEqual:[fact objectForKey:part] ?: @""]) changed = YES;
-        [fact setObject:[NSNumber numberWithDouble:[NSDate timeIntervalSinceReferenceDate]] forKey:@"asked"];
-        [facts setObject:fact forKey:path];
-    }
-    if (changed) [self layOutAgain];
+    [self looked:reply];
     return YES;
 }
 - (void)layOutAgain {
-    if (relayout) return;
+    if (relayout || !feed) return;
     relayout = YES;
-    [self performSelector:@selector(layOutNow) withObject:nil afterDelay:0
+    // The sizes of many pictures come one after another. They are taken together.
+    double wait = 0;
+    for (AssistantPicture *picture in [pictures allValues]) if (!picture->looked && !picture->waits) wait = 0.1;
+    [self performSelector:@selector(layOutNow) withObject:nil afterDelay:wait
                   inModes:[NSArray arrayWithObjects:NSDefaultRunLoopMode, NSModalPanelRunLoopMode, nil]];
 }
 - (void)layOutNow {
     relayout = NO;
+    if (!feed) return;
     // Not under a drag, which counts in the characters of the layout it began in.
     if (feed->trackingSelection) { [self performSelector:@selector(layOutAgain) withObject:nil afterDelay:0.2]; return; }
     [[self owner] rebuildFeedFromThread:[[self owner] currentThread]];
@@ -358,12 +500,13 @@ static NSString *assistantFileName(NSString *path) {
 // --- Pictures ---
 
 - (BOOL)fillPicture:(LumenMarkdownPictureCell *)cell {
-    LMLink *link = [LMLink linkTo:cell->link->address from:folder];
+    if (!cell->link->place) cell->link->place = [[LMLink linkTo:cell->link->address from:folder] retain];
+    LMLink *link = cell->link->place;
     if ([link kind] != LMLinkFile) return NO;
-    NSString *path = [link path], *name = assistantFileName(path), *kind = nil, *problem = nil;
+    NSString *path = [link path], *name = assistantFileName(path), *problem = nil;
     NSDictionary *fact = [self factAt:path];
-    kind = [fact objectForKey:@"kind"];
-    [cells addObject:cell];
+    NSString *kind = [fact objectForKey:@"kind"];
+    [making->cells addObject:cell];
     [used addObject:path];
     if ([kind isEqual:@"missing"]) problem = [NSString stringWithFormat:@"There is no picture at %@.", [link destination]];
     else if ([kind isEqual:@"private"]) problem = [NSString stringWithFormat:@"%@ is kept with sign-ins and keys, so it is not shown.", [link destination]];
@@ -375,35 +518,101 @@ static NSString *assistantFileName(NSString *path) {
         return YES;
     }
     if (!kind) return YES;
-    NSMutableDictionary *made = [pictures objectForKey:path];
-    if (![[made objectForKey:@"mark"] isEqual:[fact objectForKey:@"mark"]]) {
-        // What was there before stays until the new one has been read.
-        if (!made) [pictures setObject:(made = [NSMutableDictionary dictionary]) forKey:path];
-        [made setObject:[fact objectForKey:@"mark"] forKey:@"mark"];
-        [unread addObject:[NSDictionary dictionaryWithObjectsAndKeys:path, @"path", [fact objectForKey:@"path"], @"real",
-            [fact objectForKey:@"mark"], @"mark", nil]];
-        [self readNext];
+    AssistantPicture *picture = [pictures objectForKey:path];
+    if (!picture) {
+        picture = [[AssistantPicture new] autorelease];
+        picture->path = [path copy];
+        [pictures setObject:picture forKey:path];
     }
-    [self show:made in:cell];
+    NSString *real = [fact objectForKey:@"path"], *mark = [fact objectForKey:@"mark"];
+    if (![picture->real isEqual:real] || ![picture->mark isEqual:mark]) {
+        // A file that was written again keeps its old picture until the new one has been read. Another file does not.
+        if (![picture->real isEqual:real]) {
+            [picture->image release]; picture->image = nil;
+            picture->bytes = 0;
+            picture->size = NSZeroSize;
+        }
+        [picture->real release]; picture->real = [real copy];
+        [picture->mark release]; picture->mark = [mark copy];
+        picture->looked = picture->busy = picture->waits = NO;
+        picture->old = picture->image != nil;
+    }
+    [picture->cells addObject:cell];
+    [self show:picture in:cell];
     return YES;
 }
-- (void)show:(NSDictionary *)made in:(LumenMarkdownPictureCell *)cell {
-    NSString *problem = [made objectForKey:@"problem"];
-    NSValue *size = [made objectForKey:@"size"];
-    if (problem) { cell->state = LumenPictureProblem; [cell->problem release]; cell->problem = [problem copy]; return; }
-    if (!size) return;
-    cell->state = LumenPictureShown;
-    cell->natural = [size sizeValue];
-    [cell->image release];
-    cell->image = [[made objectForKey:@"image"] retain];
+- (void)show:(AssistantPicture *)picture in:(LumenMarkdownPictureCell *)cell {
+    if (cell->image != picture->image) { [cell->image release]; cell->image = [picture->image retain]; }
+    LumenPictureState state = picture->problem ? LumenPictureProblem : picture->size.width > 0 ? LumenPictureShown : LumenPictureWaiting;
+    if (cell->state == state && NSEqualSizes(cell->natural, picture->size) &&
+        (cell->problem == picture->problem || [cell->problem isEqual:picture->problem])) return;
+    cell->state = state;
+    cell->natural = picture->size;
+    [cell->problem release]; cell->problem = [picture->problem copy];
+    cell->laidOut = 0;
 }
-// Two at a time: each takes the memory of the whole picture while it is made smaller.
+// How far each picture is from what is on screen, by its path.
+- (NSDictionary *)distances {
+    NSRect seen = [[feed enclosingScrollView] documentVisibleRect];
+    NSMutableDictionary *far = [NSMutableDictionary dictionary];
+    for (AssistantLinkView *view in framed) {
+        NSString *path = [view->link path];
+        NSRect r = [view frame];
+        CGFloat away = MAX(0, MAX(NSMinY(seen) - NSMaxY(r), NSMinY(r) - NSMaxY(seen)));
+        NSNumber *known = [far objectForKey:path];
+        if (path && (!known || [known doubleValue] > away)) [far setObject:[NSNumber numberWithDouble:away] forKey:path];
+    }
+    return far;
+}
+- (void)scrolled {
+    if (scrolling || !feed) return;
+    scrolling = YES;
+    [self performSelector:@selector(stoodStill) withObject:nil afterDelay:0.05
+                  inModes:[NSArray arrayWithObjects:NSDefaultRunLoopMode, NSModalPanelRunLoopMode, NSEventTrackingRunLoopMode, nil]];
+}
+- (void)stoodStill { scrolling = NO; [self readNext]; }
+// The sizes of all pictures are read first, so that the text finds its place. Then those on screen and one screenful
+// around it are made, two at a time: each takes the memory of the whole picture while it is made smaller. The rest are
+// made when they are scrolled to, and kept while there is room for them.
 - (void)readNext {
-    while (readers < 2 && [unread count]) {
-        NSDictionary *next = [[[unread objectAtIndex:0] retain] autorelease];
-        [unread removeObjectAtIndex:0];
+    if (!feed) return;
+    NSDictionary *far = [self distances];
+    CGFloat near = NSHeight([[feed enclosingScrollView] documentVisibleRect]);
+    while (readers < 2) {
+        AssistantPicture *next = nil;
+        double least = 0;
+        for (NSString *path in pictures) {
+            AssistantPicture *picture = [pictures objectForKey:path];
+            NSNumber *away = [far objectForKey:path];
+            double at = away ? [away doubleValue] : 1e9;
+            if (picture->busy || picture->waits || (picture->looked && (picture->problem || (picture->image && !picture->old) || at > near))) continue;
+            if (picture->looked) at += 1e10;
+            if (!next || at < least) { next = picture; least = at; }
+        }
+        if (!next) break;
+        next->busy = YES;
         readers++;
-        [NSThread detachNewThreadSelector:@selector(readPicture:) toTarget:self withObject:next];
+        [NSThread detachNewThreadSelector:@selector(readPicture:) toTarget:self withObject:
+            [NSDictionary dictionaryWithObjectsAndKeys:next->path, @"path", next->real, @"real", next->mark, @"mark",
+                [NSNumber numberWithBool:next->looked], @"make", nil]];
+    }
+    NSUInteger total = 0;
+    NSMutableArray *spare = [NSMutableArray array];
+    for (NSString *path in pictures) {
+        AssistantPicture *picture = [pictures objectForKey:path];
+        if (!picture->image || (([far objectForKey:path] ? [[far objectForKey:path] doubleValue] : 1e9) <= near)) continue;
+        total += picture->bytes;
+        [spare addObject:path];
+    }
+    if (total <= AssistantPictureMemory) return;
+    [spare sortUsingFunction:assistantNearestFirst context:far];
+    while (total > AssistantPictureMemory && [spare count]) {
+        AssistantPicture *picture = [pictures objectForKey:[spare lastObject]];
+        total -= picture->bytes;
+        [picture->image release]; picture->image = nil;
+        picture->bytes = 0;
+        for (LumenMarkdownPictureCell *cell in picture->cells) [self show:picture in:cell];
+        [spare removeLastObject];
     }
 }
 static BOOL assistantPictureIsWhole(NSData *data) {
@@ -415,103 +624,152 @@ static BOOL assistantPictureIsWhole(NSData *data) {
     if (p[0] == 'G') return memchr(p + n - end, 0x3b, end) != NULL;
     return n >= (size_t)lmPhotoNumber(p + 4, 4, YES) + 8;
 }
+// As file_mark in assistant_links.py says it.
+static BOOL assistantFileIs(int fd, NSString *mark, struct stat *info) {
+    return !fstat(fd, info) && S_ISREG(info->st_mode) && [mark isEqual:[NSString stringWithFormat:@"%llu-%llu-%lld-%lld-%lld",
+        (unsigned long long)info->st_dev, (unsigned long long)info->st_ino,
+        (long long)info->st_mtim.tv_sec * 1000000000LL + info->st_mtim.tv_nsec,
+        (long long)info->st_ctim.tv_sec * 1000000000LL + info->st_ctim.tv_nsec, (long long)info->st_size]];
+}
+// At most `most` bytes from the start. nil when the file could not be read.
+static NSData *assistantReadPart(int fd, size_t most) {
+    NSMutableData *data = [NSMutableData dataWithLength:most];
+    size_t have = 0;
+    while (data && have < most) {
+        ssize_t n = pread(fd, (char *)[data mutableBytes] + have, MIN(most - have, 1 << 20), (off_t)have);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) return nil;
+        if (!n) break;
+        have += (size_t)n;
+    }
+    [data setLength:have];
+    return data;
+}
+// On a thread of its own. Fills in the answer.
+static void assistantReadPicture(int fd, NSString *mark, BOOL make, NSMutableDictionary *answer) {
+    struct stat info;
+    if (!assistantFileIs(fd, mark, &info)) { [answer setObject:mark forKey:@"changed"]; return; }
+    if (info.st_size > AssistantPictureFile) { [answer setObject:@"This file is" forKey:@"large"]; return; }
+    // One byte to spare shows a file that has grown since it was asked for its size.
+    size_t whole = (size_t)info.st_size + 1;
+    NSData *data = assistantReadPart(fd, make ? whole : MIN(whole, AssistantPictureHead));
+    LMPhotoFacts said = LMPhotoLook(data);
+    if (data && !make && whole > AssistantPictureHead && !LMPhotoMoves(data) && (said.broken || said.wide <= 0 || said.high <= 0)) {
+        data = assistantReadPart(fd, whole);   // It starts with a long note, such as the profile of its colors.
+        said = LMPhotoLook(data);
+    }
+    if ([data length] >= whole || !assistantFileIs(fd, mark, &info)) { [answer setObject:mark forKey:@"changed"]; return; }
+    if (!data) { [answer setObject:@"%@ could not be read." forKey:@"problem"]; return; }
+    if (LMPhotoMoves(data)) { [answer setObject:@"%@ moves. Moving WebP pictures are not shown here." forKey:@"problem"]; return; }
+    if ([data length] + 1 == whole && !assistantPictureIsWhole(data)) [answer setObject:mark forKey:@"cut"];
+    if (!LMPhotoIsPlain(data) || said.broken || said.wide <= 0 || said.high <= 0) return;
+    if (LMPhotoTooLarge(said)) { [answer setObject:[NSString stringWithFormat:@"%ld × %ld pixels is", said.wide, said.high] forKey:@"large"]; return; }
+    [answer setObject:[NSValue valueWithSize:NSMakeSize(said.wide, said.high)] forKey:@"size"];
+    if (!make) return;
+    // Twice the size it is shown at, for a dense display.
+    double fit = MIN(1, MIN(AssistantReadingLane / (double)said.wide, LMSizeReplyPicture / (double)said.high));
+    NSImage *image = LMPhotoMake(data, MAX(1, lround(2 * fit * MAX(said.wide, said.high))), NULL);
+    if (image) [answer setObject:image forKey:@"image"];
+}
 - (void)readPicture:(NSDictionary *)request {
     NSAutoreleasePool *pool = [NSAutoreleasePool new];
-    NSMutableDictionary *made = [NSMutableDictionary dictionaryWithDictionary:request];
+    NSMutableDictionary *answer = [NSMutableDictionary dictionaryWithDictionary:request];
+    NSString *mark = [request objectForKey:@"mark"];
     const char *real = [[request objectForKey:@"real"] fileSystemRepresentation];
-    NSData *data = nil;
-    off_t length = 0;
     // The very file the broker looked at, and not a link that has taken its place.
     char itself[32], where[PATH_MAX];
     int fd = open(real, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
-    if (fd >= 0) {
-        struct stat info;
-        snprintf(itself, sizeof itself, "/proc/self/fd/%d", fd);
-        ssize_t n = readlink(itself, where, sizeof where - 1);
-        if (n > 0 && (where[n] = 0, !strcmp(where, real)) && !fstat(fd, &info) && S_ISREG(info.st_mode)) {
-            length = info.st_size;
-            if (length <= AssistantPictureFile)
-                data = [[[[NSFileHandle alloc] initWithFileDescriptor:fd closeOnDealloc:NO] autorelease] readDataToEndOfFile];
+    @try {
+        ssize_t n = -1;
+        if (fd >= 0) {
+            snprintf(itself, sizeof itself, "/proc/self/fd/%d", fd);
+            n = readlink(itself, where, sizeof where - 1);
         }
-        close(fd);
+        if (n > 0 && (where[n] = 0, !strcmp(where, real))) assistantReadPicture(fd, mark, [[request objectForKey:@"make"] boolValue], answer);
+        else [answer setObject:mark forKey:@"changed"];
+    } @catch (NSException *problem) {
+        NSLog(@"Assistant could not read a picture: %@", [problem reason]);
+        [answer removeObjectForKey:@"size"];
+        [answer removeObjectForKey:@"image"];
     }
-    LMPhotoFacts said = { 0, 0, 1, YES };
-    NSImage *image = nil;
-    if (LMPhotoIsPlain(data)) {
-        said = LMPhotoLook(data);
-        if (!said.broken && !LMPhotoTooLarge(said) && said.wide > 0 && said.high > 0) {
-            [made setObject:[NSValue valueWithSize:NSMakeSize(said.wide, said.high)] forKey:@"size"];
-            [self performSelectorOnMainThread:@selector(pictureMeasured:) withObject:[[made copy] autorelease] waitUntilDone:NO];
-            // Twice the size it is shown at, for a dense display.
-            double fit = MIN(1, MIN(AssistantReadingLane / (double)said.wide, LMSizeReplyPicture / (double)said.high));
-            image = LMPhotoMake(data, MAX(1, lround(2 * fit * MAX(said.wide, said.high))), NULL);
-        }
-    }
-    if (image) [made setObject:image forKey:@"image"];
-    if (!assistantPictureIsWhole(data)) [made setObject:[NSNumber numberWithBool:YES] forKey:@"cut"];
-    if (length > AssistantPictureFile || (!said.broken && LMPhotoTooLarge(said)))
-        [made setObject:said.wide > 0 ? [NSString stringWithFormat:@"%ld × %ld pixels is", said.wide, said.high] : @"This file is" forKey:@"large"];
-    [self performSelectorOnMainThread:@selector(pictureRead:) withObject:made waitUntilDone:NO];
+    if (fd >= 0) close(fd);
+    [self performSelectorOnMainThread:@selector(pictureRead:) withObject:answer waitUntilDone:NO];
     [pool drain];
 }
-// The entry this answer is for, or nil when the file has changed or left the conversation since.
-- (NSMutableDictionary *)entryFor:(NSDictionary *)answer {
-    NSMutableDictionary *made = [pictures objectForKey:[answer objectForKey:@"path"]];
-    return [[made objectForKey:@"mark"] isEqual:[answer objectForKey:@"mark"]] ? made : nil;
-}
-- (void)pictureMeasured:(NSDictionary *)answer {
-    NSMutableDictionary *made = [self entryFor:answer];
-    if (!made || ([made objectForKey:@"size"] && [[made objectForKey:@"size"] isEqual:[answer objectForKey:@"size"]])) return;
-    [made setObject:[answer objectForKey:@"size"] forKey:@"size"];
-    [made removeObjectForKey:@"problem"];
+- (void)take:(NSDictionary *)answer for:(AssistantPicture *)picture {
+    NSImage *image = [answer objectForKey:@"image"];
+    NSValue *size = [answer objectForKey:@"size"];
+    NSString *name = assistantFileName(picture->path), *large = [answer objectForKey:@"large"], *problem = [answer objectForKey:@"problem"];
+    BOOL made = [[answer objectForKey:@"make"] boolValue], changed = [answer objectForKey:@"changed"] != nil;
+    picture->busy = NO;
+    double age = [[NSDate date] timeIntervalSince1970] - [[[facts objectForKey:picture->path] objectForKey:@"changed"] doubleValue];
+    BOOL again = picture->tries < 60 && (changed || ([answer objectForKey:@"cut"] && age < AssistantStillWritten && (made || !size)));
+    if (again) {
+        // Still being written. Look again until it is whole, or has stopped growing.
+        picture->tries++;
+        picture->waits = YES;
+        [self performSelector:@selector(lookAgainAt:) withObject:picture->path afterDelay:1];
+        if (!image) return;
+    } else if (made && image) picture->tries = 0;
+    picture->looked = YES;
+    if (size && (image || !made)) {
+        BOOL moved = picture->problem || !NSEqualSizes(picture->size, [size sizeValue]);
+        picture->size = [size sizeValue];
+        [picture->problem release]; picture->problem = nil;
+        if (image) {
+            NSImageRep *rep = [[image representations] count] ? [[image representations] objectAtIndex:0] : nil;
+            [picture->image release]; picture->image = [image retain];
+            picture->old = NO;
+            picture->bytes = [rep isKindOfClass:[NSBitmapImageRep class]] ? (NSUInteger)([(NSBitmapImageRep *)rep bytesPerRow] * [rep pixelsHigh])
+                : (NSUInteger)([rep pixelsWide] * [rep pixelsHigh] * 4);
+        }
+        if (moved) { [self forgetTextsWith:picture->path]; [self layOutAgain]; return; }
+        for (LumenMarkdownPictureCell *cell in picture->cells) [self show:picture in:cell];
+        for (AssistantLinkView *view in framed)
+            if ([[view->link path] isEqual:picture->path]) [feed setNeedsDisplayInRect:[view frame]];
+        return;
+    }
+    [picture->image release]; picture->image = nil;
+    picture->bytes = 0;
+    picture->old = NO;
+    picture->size = NSZeroSize;
+    [picture->problem release];
+    picture->problem = [(problem ? [NSString stringWithFormat:problem, name]
+        : large ? [NSString stringWithFormat:@"%@ is too large to show here. %@ more than fits in a reply.", name, large]
+        : changed ? [NSString stringWithFormat:@"%@ keeps changing, so it is not shown.", name]
+        : [NSString stringWithFormat:@"%@ is damaged and cannot be shown.", name]) retain];
+    [self forgetTextsWith:picture->path];
     [self layOutAgain];
 }
 - (void)pictureRead:(NSDictionary *)answer {
     readers--;
+    if (!feed) return;
+    AssistantPicture *picture = [pictures objectForKey:[answer objectForKey:@"path"]];
+    // Not for a file that has changed, or left the conversation, since.
+    if (picture && [picture->real isEqual:[answer objectForKey:@"real"]] && [picture->mark isEqual:[answer objectForKey:@"mark"]])
+        [self take:answer for:picture];
     [self readNext];
-    NSMutableDictionary *made = [self entryFor:answer];
-    if (!made) return;
-    NSString *path = [answer objectForKey:@"path"];
-    NSImage *image = [answer objectForKey:@"image"];
-    double age = [[NSDate date] timeIntervalSince1970] - [[[facts objectForKey:path] objectForKey:@"changed"] doubleValue];
-    if ([answer objectForKey:@"cut"] && age < AssistantStillWritten && [[made objectForKey:@"tries"] intValue] < 60) {
-        // Still being written. Look again until it is whole, or has stopped growing.
-        [made setObject:[NSNumber numberWithInt:[[made objectForKey:@"tries"] intValue] + 1] forKey:@"tries"];
-        [self performSelector:@selector(lookAgainAt:) withObject:path afterDelay:1];
-        if (!image) return;
-    }
-    if (image) {
-        [made setObject:image forKey:@"image"];
-        for (LumenMarkdownPictureCell *cell in cells)
-            if ([[[LMLink linkTo:cell->link->address from:folder] path] isEqual:path]) [self show:made in:cell];
-        [feed setNeedsDisplay:YES];
-        return;
-    }
-    NSString *name = assistantFileName(path), *large = [answer objectForKey:@"large"];
-    [made removeObjectForKey:@"image"];
-    [made removeObjectForKey:@"size"];
-    [made setObject:large ? [NSString stringWithFormat:@"%@ is too large to show here. %@ more than fits in a reply.", name, large]
-        : [NSString stringWithFormat:@"%@ is damaged and cannot be shown.", name] forKey:@"problem"];
-    [self layOutAgain];
 }
 - (void)lookAgainAt:(NSString *)path {
-    if (![pictures objectForKey:path]) return;
-    if ([[[pictures objectForKey:path] objectForKey:@"mark"] length] && ![[pictures objectForKey:path] objectForKey:@"image"])
-        [[pictures objectForKey:path] setObject:@"" forKey:@"mark"];   // Read it again even when it has not grown.
+    AssistantPicture *picture = [pictures objectForKey:path];
+    if (!picture) return;
+    picture->waits = NO;
+    if (!picture->image) picture->looked = NO;   // Read it again even when it has not grown.
     [facts removeObjectForKey:path];
     [wanted addObject:path];
     [self askAboutPlaces];
+    [self readNext];
 }
 
 // --- Where they are ---
 
 - (void)placeLinks {
     NSMutableDictionary *now = [NSMutableDictionary dictionary];
-    NSMutableArray *inOrder = [NSMutableArray array];
+    NSMutableArray *inOrder = [NSMutableArray array], *withPictures = [NSMutableArray array];
     NSUInteger n = 0;
     for (AssistantFeedCard *card in feed->cards) {
-        n++;
         if (!card->selectableBody || !card->bodyLayout || card->isApproval || card->isQuestion || card->isOnboarding) continue;
+        n++;
         NSMutableDictionary *seen = [NSMutableDictionary dictionary];
         for (LumenMarkdownSpot *spot in LumenMarkdownSpots(card->bodyLayout, card->bodyRect.origin)) {
             NSString *address = spot->link->address ?: @"";
@@ -525,7 +783,8 @@ static BOOL assistantPictureIsWhole(NSData *data) {
                 view->key = [key copy];
             }
             [view->spot release]; view->spot = [spot retain];
-            [view->link release]; view->link = [[LMLink linkTo:address from:folder] retain];
+            if (!spot->link->place) spot->link->place = [[LMLink linkTo:address from:folder] retain];
+            [view->link release]; view->link = [spot->link->place retain];
             if ([view->link kind] == LMLinkFile) [self factAt:[view->link path]];
             NSRect whole = NSZeroRect;
             for (NSValue *rect in spot->rects) whole = NSIsEmptyRect(whole) ? [rect rectValue] : NSUnionRect(whole, [rect rectValue]);
@@ -533,6 +792,7 @@ static BOOL assistantPictureIsWhole(NSData *data) {
             if ([view superview] != feed) [feed addSubview:view];
             [now setObject:view forKey:key];
             [inOrder addObject:view];
+            if (spot->picture) [withPictures addObject:view];
         }
     }
     AssistantLinkView *focused = [self focused];
@@ -547,11 +807,22 @@ static BOOL assistantPictureIsWhole(NSData *data) {
     }
     [views setDictionary:now];
     [order release]; order = [inOrder copy];
+    [framed release]; framed = [withPictures copy];
     [self placeNote];
 
     for (NSString *path in [pictures allKeys]) if (![used containsObject:path]) [pictures removeObjectForKey:path];
+    for (NSString *raw in [texts allKeys]) if (!((AssistantReadText *)[texts objectForKey:raw])->taken) [texts removeObjectForKey:raw];
     [self askAboutPlaces];
+    [self readNext];
     if (assistantReader == self) assistantReader = nil;
+}
+// What grows above or below a link does not take it from under the keyboard.
+- (void)keepFocusInSight {
+    AssistantLinkView *focus = inSight ? [self focused] : nil;
+    inSight = NO;
+    if (!focus || NSContainsRect([[feed enclosingScrollView] documentVisibleRect], [focus firstRect])) return;
+    [focus scrollRectToVisible:[focus convertRect:NSInsetRect([focus firstRect], 0, -LMSpace2) fromView:feed]];
+    [self placeNote];
 }
 - (AssistantLinkView *)viewAt:(NSPoint)point {
     for (AssistantLinkView *view in order)
@@ -595,7 +866,7 @@ static BOOL assistantPictureIsWhole(NSData *data) {
     } else if (back) [[feed window] selectPreviousKeyView:feed];
     else [[self owner] returnToComposer];
 }
-- (void)showHovered { if (hovered && !(noted == hovered && noteStays)) [self showDestinationOf:hovered]; }
+- (void)showHovered { if (hovered && ![LMReview activeIn:[feed window]] && !(noted == hovered && noteStays)) [self showDestinationOf:hovered]; }
 
 // --- Saying where, and going there ---
 
@@ -642,49 +913,65 @@ static BOOL assistantPictureIsWhole(NSData *data) {
     [[view retain] autorelease];
     [[feed window] makeFirstResponder:view];
     LMLink *link = view->link;
+    if (!feed || !link) return;
     NSString *mislead = [link warningForText:view->spot->link->text];
     if ([link kind] == LMLinkRefused) {
         [self say:[self destinationOf:view warning:NULL] warning:YES at:view stays:YES];
     } else if (mislead && !reviewed) {
         reviewed = [link retain];
+        [reviewedFrom release]; reviewedFrom = [view->key copy];
         [self hideNote];
         LMReview *sheet = [LMReview presentIn:[feed window] header:[[self owner] headerInset] title:@"Open this link?"
             explanation:mislead confirm:@"Open" target:self action:@selector(linkReviewed:)];
         [sheet setConstructive:YES];
         [sheet setDocument:[link kind] == LMLinkMail ? [link destination] : [link address]];
         [sheet setTextScale:assistantReadingScale() touch:NO rightToLeft:NO];
-    } else [self open:link at:view];
+    } else [self open:link from:view->key];
 }
 - (void)linkReviewed:(LMReview *)sheet {
     LMLink *link = [reviewed autorelease];
     reviewed = nil;
-    if (![sheet confirmed]) return;
-    AssistantLinkView *view = [self focused];
-    if (view && ![[view->link address] isEqual:[link address]]) view = nil;
-    [self open:link at:view];
+    if (feed && [sheet confirmed]) [self open:link from:reviewedFrom];
 }
-- (void)open:(LMLink *)link at:(AssistantLinkView *)view {
+// The link it was, wherever it is by now. nil when it has gone, or leads somewhere else.
+- (AssistantLinkView *)view:(NSString *)key to:(LMLink *)link {
+    AssistantLinkView *view = key ? [views objectForKey:key] : nil;
+    return link && ![[view->link address] isEqual:[link address]] ? nil : view;
+}
+- (void)open:(LMLink *)link from:(NSString *)key {
     if ([link kind] != LMLinkFile) {
+        AssistantLinkView *view = [self view:key to:link];
         if (![link openAddress] && view) [self say:@"Nothing on this computer took this address. Copy Link keeps it." warning:YES at:view stays:YES];
         return;
     }
     static NSInteger serial;
     opening = ++serial;
+    [openingFrom release]; openingFrom = [key copy];
     [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:@"open_link", @"op", threadID, @"thread_id",
         [link path], @"path", [NSNumber numberWithInteger:[link line]], @"line", [NSNumber numberWithInteger:opening], @"request", nil]];
     [self performSelector:@selector(stillOpening:) withObject:[NSNumber numberWithInteger:opening] afterDelay:LMTimeActivityDelay / 1000.0];
 }
+// Said beside the link that was followed. When the person has gone on to another link, that one's words stay.
 - (void)stillOpening:(NSNumber *)request {
-    AssistantLinkView *view = [self focused];
-    if ([request integerValue] != opening || !view) return;
+    AssistantLinkView *view = [self view:openingFrom to:nil], *focus = [self focused];
+    if (!feed || [request integerValue] != opening || !view || (focus && focus != view) || (noted && noted != view)) return;
     [self say:[NSString stringWithFormat:@"Opening “%@”…", assistantFileName([view->link path] ?: @"")] warning:NO at:view stays:YES];
 }
 - (void)opened:(NSDictionary *)reply {
     opening = 0;
-    AssistantLinkView *view = [self focused];
-    if (!view) return;
-    if (dictBool(reply, @"ok")) { if (noteStays) [self showDestinationOf:view]; return; }
+    AssistantLinkView *view = [self view:openingFrom to:nil];
+    if (!feed || !view) return;
+    if (dictBool(reply, @"ok")) {
+        if (noted != view || !noteStays) return;
+        if (view == [self focused]) [self showDestinationOf:view];
+        else [self hideNote];
+        return;
+    }
     [self say:dictStr(reply, @"error") warning:YES at:view stays:YES];
-    if ([view->link path]) { [facts removeObjectForKey:[view->link path]]; [wanted addObject:[view->link path]]; [self askAboutPlaces]; }
+    NSString *path = [view->link path];
+    if (!path) return;
+    [facts removeObjectForKey:path];
+    [wanted addObject:path];
+    [self askAboutPlaces];
 }
 @end

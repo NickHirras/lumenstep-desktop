@@ -213,6 +213,8 @@ extern NSString * const LPDocumentDidDrawNotification;
 
 + (LPDocument *)lockedPDFDocumentWithFilePath:(NSString *)path;
 - (id)initWithFilePath:(NSString *)path password:(NSString *)password error:(NSError **)outError;
+// The same, read by another name: what LMHoldPlace holds, whatever has happened to its own name since.
+- (id)initWithFilePath:(NSString *)path readAs:(NSString *)held password:(NSString *)password error:(NSError **)outError;
 
 - (LPDocumentKind)kind;
 - (NSString *)filePath;

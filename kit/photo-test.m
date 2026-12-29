@@ -104,6 +104,22 @@ int main(void)
         memcpy(exact, good, cut);
         LMPhotoStill([NSData dataWithBytesNoCopy:exact length:cut freeWhenDone:YES]);
     }
+    // Nor of a WebP, wherever it is cut. One frame can be larger than the picture says it is.
+    static const uint8_t frame[] = "ANMF\x28\0\0\0\0\0\0\0\0\0\2\0\0\1\0\0\x28\0\0\0" "VP8L\x0f\0\0\0\x2f\2\x40\0\0\7\x10\xfd\x8f\xfe\7\x22\xa2\xff\1";
+    moving = [NSMutableData dataWithBytes:"RIFF\0\0\0\0WEBPVP8X\x0a\0\0\0\2\0\0\0\2\0\0\1\0\0" "ANIM\6\0\0\0\0\0\0\0\0" length:44];
+    for (int i = 0; i < 5000; i++) [moving appendBytes:frame length:sizeof frame];
+    assert(LMPhotoMoves(moving) && !LMPhotoIsPlain(moving) && !LMPhotoMoves(LMPhotoStill(moving)) && [LMPhotoStill(moving) length] == 54);
+    double since = [NSDate timeIntervalSinceReferenceDate];
+    NSImage *first = LMPhotoMake(moving, 100, NULL);
+    assert([first size].width == 3 && [first size].height == 2 && [NSDate timeIntervalSinceReferenceDate] - since < 0.5);
+    for (size_t cut = 0; cut < 44 + sizeof frame; cut++) {
+        void *exact = malloc(cut ?: 1);
+        memcpy(exact, [moving bytes], cut);
+        assert(cut < 30 || ![LMPhotoStill([NSData dataWithBytesNoCopy:exact length:cut freeWhenDone:YES]) length]);
+        if (cut < 30) free(exact);
+    }
+    memset((uint8_t *)[moving mutableBytes] + 44 + 14, 0x7f, 6);
+    assert(!LMPhotoTooLarge(LMPhotoLook(moving)) && !LMPhotoMake(moving, 100, NULL));
     // A large photo is kept small and says how large it is. Clear stays clear.
     NSBitmapImageRep *large = bitmap(3000, 1000, 4);
     memset([large bitmapData], 0, 3000 * 4 * 500);

@@ -155,6 +155,8 @@ int main(int argc, char **argv) {
     size_t record_kind = 0;
     bool literal = false;
     bool no_recent = false;
+    bool guarded = false;            /* an agent named it: the app keeps out of where keys are */
+    const char *line = NULL;
 
     const char *caller_pwd = getenv("LUMEN_CALLER_PWD");
     gchar *cwd = (caller_pwd && caller_pwd[0] == '/') ? g_strdup(caller_pwd) : g_get_current_dir();
@@ -185,6 +187,14 @@ int main(int argc, char **argv) {
             }
             if (!strcmp(arg, "-LumenNoRecent") && i + 1 < argc) {
                 no_recent = !g_ascii_strcasecmp(argv[++i], "YES");
+                continue;
+            }
+            if (!strcmp(arg, "-LumenGuarded") && i + 1 < argc) {
+                guarded = !g_ascii_strcasecmp(argv[++i], "YES");
+                continue;
+            }
+            if (!strcmp(arg, "-LumenLine") && i + 1 < argc) {
+                line = argv[++i];
                 continue;
             }
             if (!strcmp(arg, "-SelectDate") && i + 1 < argc) {
@@ -279,6 +289,8 @@ int main(int argc, char **argv) {
     if (no_recent) {
         g_variant_builder_add(&pdata, "{sv}", "lumen-no-recent", g_variant_new_string("yes"));
     }
+    if (guarded) g_variant_builder_add(&pdata, "{sv}", "lumen-guarded", g_variant_new_string("yes"));
+    if (line && *line) g_variant_builder_add(&pdata, "{sv}", "lumen-line", g_variant_new_string(line));
 
     gchar *obj_path = object_path_for_app(app_id);
 

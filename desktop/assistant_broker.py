@@ -4623,6 +4623,7 @@ class AssistantBroker(CheckpointActions, LinkActions, StepActions):
         return True
 
     def on_lock(self) -> None:
+        self.drop_links()
         self.voice.cancel()
         self.mentions.clear()
         with self._lock:
@@ -4643,6 +4644,7 @@ class AssistantBroker(CheckpointActions, LinkActions, StepActions):
     def set_presentation_hidden(self, hidden):
         if hidden != self._presentation_hidden:
             self._presentation_hidden = hidden
+            self.drop_links()
             self._broadcast_state()
             if not hidden:
                 self.titles.request()

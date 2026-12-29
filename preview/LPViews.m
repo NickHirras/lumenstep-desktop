@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#import "../kit/LumenPrivate.h"
 #import "LPViews.h"
 #import "../kit/LumenBar.inc"
 #import "../kit/LumenFormats.h"
@@ -2389,7 +2390,7 @@ enum { kTextPaneTop = 86, kTextPaneRow = LMSizeControl + LMSpace2 };
 - (void)refreshProgressIndicator;
 - (BOOL)openDocumentAtPath:(NSString *)path allowPasswordPrompt:(BOOL)allowPrompt recordRecent:(BOOL)recordRecent;
 - (BOOL)openChosen:(NSString *)path password:(NSString *)password recordRecent:(BOOL)recordRecent
-              page:(NSUInteger)page search:(NSString *)query;
+              page:(NSUInteger)page search:(NSString *)query guarded:(BOOL)guarded;
 @end
 
 @class LPTabItemButton;
@@ -2835,7 +2836,7 @@ static NSString *LPDecodeLocalPath(NSString *entry) {
     [additionalFiles removeAllObjects];
     startupOpenInspector = NO;
     startupOpenMarkup = NO;
-    startupNoRecent = NO;
+    startupNoRecent = startupGuarded = NO;
     startupPage = 0;
     BOOL literal = NO;
     for (NSUInteger i = 1; i < [args count]; i++) {
@@ -2867,6 +2868,10 @@ static NSString *LPDecodeLocalPath(NSString *entry) {
         }
         if (!literal && [arg isEqualToString:@"-LumenNoRecent"] && i + 1 < [args count]) {
             startupNoRecent = [[[args objectAtIndex:++i] uppercaseString] isEqualToString:@"YES"];
+            continue;
+        }
+        if (!literal && [arg isEqualToString:@"-LumenGuarded"] && i + 1 < [args count]) {
+            startupGuarded = [[[args objectAtIndex:++i] uppercaseString] isEqualToString:@"YES"];
             continue;
         }
         if (!literal && ([arg isEqualToString:@"-Search"] || [arg isEqualToString:@"-Find"]) && i + 1 < [args count]) {
@@ -3293,9 +3298,9 @@ static void lpEnsureSheetsOnTop(NSView *surface) {
     if ([startupDocumentPath length] || [additionalFiles count]) {
         if ([startupDocumentPath length])
             [self openChosen:startupDocumentPath password:nil recordRecent:!startupNoRecent
-                        page:startupPage search:startupSearchQuery];
+                        page:startupPage search:startupSearchQuery guarded:startupGuarded];
         for (NSString *path in additionalFiles)
-            [self openChosen:path recordRecent:!startupNoRecent];
+            [self openChosen:path recordRecent:!startupNoRecent guarded:startupGuarded];
         startupReturns = startupPage > 0 && [additionalFiles count] > 0 && [[LMLoad loadsIn:window] count] > 0;
         if (startupPage > 0 && [additionalFiles count] > 0 && !startupReturns && [tabs count] > 0) {
             [self activateTab:[tabs objectAtIndex:0]];
@@ -3354,7 +3359,7 @@ static void lpEnsureSheetsOnTop(NSView *surface) {
     [NSApp activateIgnoringOtherApps:YES];
 }
 
-- (BOOL)openURLs:(NSArray *)urls recordRecent:(BOOL)recordRecent {
+- (BOOL)openURLs:(NSArray *)urls recordRecent:(BOOL)recordRecent guarded:(BOOL)guarded {
     if (!window || [LMReview activeIn:window] || [LMPrintSheet activeIn:window]) return NO;
     if (![urls count]) {
         [self activateWindow];
@@ -3363,7 +3368,7 @@ static void lpEnsureSheetsOnTop(NSView *surface) {
     BOOL opened = NO;
     for (NSString *entry in urls) {
         NSString *path = LPDecodeLocalPath(entry);
-        if ([path length] && [self openChosen:path recordRecent:recordRecent]) opened = YES;
+        if ([path length] && [self openChosen:path recordRecent:recordRecent guarded:guarded]) opened = YES;
     }
     if (!opened) return NO;
     [self activateWindow];
@@ -3643,16 +3648,25 @@ static void lpEnsureSheetsOnTop(NSView *surface) {
 
 // Everything that touches the file, on a reader thread: it may be on a drive
 // that answers late or never, and the window must not wait for it.
-// context: "password" when the person has given one.
+// context: "password" when the person has given one, and "guarded" for a file that is
+// not to come from where sign-ins and keys are kept, whatever has taken its place since.
 static id LPReadDocument(NSString *path, id context, LMDiskAsk *ask) {
-    struct stat st;
-    if (stat([[path stringByStandardizingPath] fileSystemRepresentation], &st)) {
+    NSString *real = nil;
+    int held = LMHoldPlace([path stringByStandardizingPath], &real);
+    if (held < 0) {
         [ask fail:errno reason:nil];   // The kit says what a disk's refusal means.
         return nil;
     }
+    BOOL guarded = [[context objectForKey:@"guarded"] boolValue];
+    if (guarded && (LMPlaceIsPrivate(path) || LMPlaceIsPrivate(real))) {
+        close(held);
+        [ask fail:EACCES reason:LMPrivateRefusal(path)];
+        return nil;
+    }
     NSError *err = nil;
-    LPDocument *doc = [[[LPDocument alloc] initWithFilePath:path password:[context objectForKey:@"password"]
-                                                      error:&err] autorelease];
+    LPDocument *doc = [[[LPDocument alloc] initWithFilePath:guarded ? real : path readAs:guarded ? LMHeldPath(held) : nil
+        password:[context objectForKey:@"password"] error:&err] autorelease];
+    close(held);
     if (!doc) {
         [ask fail:err ? (int)[err code] : EIO reason:err ? [err localizedDescription] : @"Preview doesn’t know this kind of file."];
         return nil;
@@ -3664,16 +3678,21 @@ static id LPReadDocument(NSString *path, id context, LMDiskAsk *ask) {
 // Returns at once. The tab appears when the file has been read, and the kit's
 // notice says so meanwhile and offers Stop.
 - (BOOL)openChosen:(NSString *)path recordRecent:(BOOL)recordRecent {
-    return [self openChosen:path password:nil recordRecent:recordRecent page:0 search:nil];
+    return [self openChosen:path recordRecent:recordRecent guarded:NO];
+}
+
+- (BOOL)openChosen:(NSString *)path recordRecent:(BOOL)recordRecent guarded:(BOOL)guarded {
+    return [self openChosen:path password:nil recordRecent:recordRecent page:0 search:nil guarded:guarded];
 }
 
 - (BOOL)openChosen:(NSString *)path password:(NSString *)password recordRecent:(BOOL)recordRecent
-              page:(NSUInteger)page search:(NSString *)query {
+              page:(NSUInteger)page search:(NSString *)query guarded:(BOOL)guarded {
     if (![path length]) return NO;
     if (window && ([LMReview activeIn:window] || [LMPrintSheet activeIn:window])) return NO;
     if (operation) {
         NSDictionary *request = [NSDictionary dictionaryWithObjectsAndKeys:path, @"path",
-            [NSNumber numberWithBool:YES], @"prompt", [NSNumber numberWithBool:recordRecent], @"recent", nil];
+            [NSNumber numberWithBool:YES], @"prompt", [NSNumber numberWithBool:recordRecent], @"recent",
+            [NSNumber numberWithBool:guarded], @"guarded", nil];
         NSUInteger index = [[pendingOpen valueForKey:@"path"] indexOfObject:path];
         if (index == NSNotFound) [pendingOpen addObject:request];
         else if (recordRecent) [pendingOpen replaceObjectAtIndex:index withObject:request];
@@ -3699,6 +3718,7 @@ static id LPReadDocument(NSString *path, id context, LMDiskAsk *ask) {
     [asked setValue:[NSNumber numberWithBool:recordRecent] forKey:@"recent"];
     [asked setValue:[NSNumber numberWithUnsignedInteger:page] forKey:@"page"];
     [asked setValue:query forKey:@"search"];
+    [asked setValue:[NSNumber numberWithBool:guarded] forKey:@"guarded"];
     [LMLoad open:path work:LPReadDocument context:asked in:window target:self action:@selector(documentRead:)];
     return YES;
 }
@@ -3736,7 +3756,8 @@ static id LPReadDocument(NSString *path, id context, LMDiskAsk *ask) {
                 awaitingPasswordPath = nil;
                 if ([pw length]) {
                     [self openChosen:path password:pw recordRecent:recordRecent
-                                page:[[asked objectForKey:@"page"] unsignedIntegerValue] search:[asked objectForKey:@"search"]];
+                                page:[[asked objectForKey:@"page"] unsignedIntegerValue] search:[asked objectForKey:@"search"]
+                             guarded:[[asked objectForKey:@"guarded"] boolValue]];
                     return;
                 }
             } else {

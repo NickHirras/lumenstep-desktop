@@ -4,6 +4,7 @@
 #include <assert.h>
 #include <stdio.h>
 
+static BOOL failed;
 static NSString *const FOLDER = @"/work/notes";
 
 static LMLink *link(NSString *written) { return [LMLink linkTo:written from:FOLDER]; }
@@ -13,7 +14,7 @@ static void leads(NSString *written, LMLinkKind kind, NSString *address)
     LMLink *l = link(written);
     if ([l kind] == kind && [[l address] isEqual:address]) return;
     fprintf(stderr, "%s: kind %d, %s, %s\n", [written UTF8String], [l kind], [[l address] UTF8String], [[l reason] UTF8String]);
-    assert(NO);
+    failed = YES;
 }
 
 static void refused(NSString *written)
@@ -21,7 +22,7 @@ static void refused(NSString *written)
     LMLink *l = link(written);
     if ([l kind] == LMLinkRefused && [[l reason] length] && ![l openAddress]) return;
     fprintf(stderr, "%s was not refused\n", [written UTF8String]);
-    assert(NO);
+    failed = YES;
 }
 
 static void warned(NSString *text, NSString *written, BOOL expected)
@@ -29,7 +30,7 @@ static void warned(NSString *text, NSString *written, BOOL expected)
     NSString *said = [link(written) warningForText:text];
     if ((said != nil) == expected) return;
     fprintf(stderr, "[%s](%s): %s\n", [text UTF8String], [written UTF8String], [said UTF8String] ?: "no warning");
-    assert(NO);
+    failed = YES;
 }
 
 static void place(NSString *text, NSString *path, NSInteger line)
@@ -37,7 +38,7 @@ static void place(NSString *text, NSString *path, NSInteger line)
     LMLink *l = [LMLink placeNamed:text from:FOLDER];
     if (path ? [[l path] isEqual:path] && [l line] == line : l == nil) return;
     fprintf(stderr, "%s: %s line %ld\n", [text UTF8String], [[l path] UTF8String] ?: "no place", (long)[l line]);
-    assert(NO);
+    failed = YES;
 }
 
 int main(void)
@@ -49,7 +50,10 @@ int main(void)
     leads(@"www.example.org/a", LMLinkWeb, @"https://www.example.org/a");
     leads(@"http://[::1]:80/", LMLinkWeb, @"http://[::1]:80/");
     leads(@"mailto:jo@example.org?subject=Hi", LMLinkMail, @"mailto:jo@example.org?subject=Hi");
-    assert([[link(@"mailto:jo@example.org?subject=Hi") destination] isEqual:@"New message to jo@example.org"]);
+    assert([[link(@"mailto:jo@example.org") destination] isEqual:@"New message to jo@example.org"]);
+    assert([[link(@"mailto:jo@example.org?subject=Hi") destination] isEqual:@"To: jo@example.org\nThe subject is already written."]);
+    assert([[link(@"mailto:jo@example.org,al@example.org?CC=b%40example.net&%62cc=o@example.net&body=x%0Ay&subject=&from=me@x.org") destination]
+        isEqual:@"To: jo@example.org,al@example.org\nCc: b@example.net\nBcc: o@example.net\nThe message is already written.\nIt also sets: from"]);
 
     leads(@"src/sidebar.py:42", LMLinkFile, @"/work/notes/src/sidebar.py:42");
     leads(@"sidebar.py:42", LMLinkFile, @"/work/notes/sidebar.py:42");
@@ -73,34 +77,76 @@ int main(void)
 
     for (NSString *bad in [NSArray arrayWithObjects:@"", @"#top", @"javascript:alert(1)", @"JavaScript:alert(1)", @"data:text/html,x",
             @"ssh://host/x", @"vbscript:x", @"smb://host/x", @"tel:555", @"lumen:quit", @"file://server/share/x", @"file:////server/x",
+            @"mailto:a@b.c?attach=/etc/passwd", @"mailto:a@b.c?bcc=x%0Ay@z.org", @"mailto:a%0D@b.c",
             @"https://", @"https:///x", @"https://a@/x", @"https://good.example\\@evil.example/", @"mailto:", @"mailto:?cc=a@b.c",
             @"https://exa\u200bmple.org", @"https://example.org/\u202egnp.exe", @"src/\u202egnp.py", @"a%00b", @"a%0Ab", @"https://a.org/\n b",
             [@"https://example.org/" stringByPaddingToLength:5000 withString:@"a" startingAtIndex:0], nil]) refused(bad);
 
-    // The text shows another address than the one it leads to.
-    warned(@"LumenStep HIG", @"https://lumenstep.org/hig", NO);
-    warned(@"https://lumenstep.org/hig", @"https://lumenstep.org/hig/", NO);
-    warned(@"lumenstep.org", @"https://www.lumenstep.org/hig", NO);
-    warned(@"https://lumenstep.org/h…", @"https://lumenstep.org/hig", NO);
-    warned(@"README.md", @"https://github.com/x/y/README.md", NO);
-    warned(@"src/app.py:4", @"https://github.com/x/y/app.py#L4", NO);
-    warned(@"version 2.10.4", @"https://example.org/notes", NO);
-    warned(@"github.com", @"https://evil.example/", YES);
-    warned(@"See https://github.com/lumen for more", @"https://evil.example/", YES);
-    warned(@"github.com/lumen", @"https://github.com.evil.example/lumen", YES);
-    warned(@"www.bank.py", @"https://evil.example/", YES);
-    warned(@"https://github.com/good/repo", @"https://github.com/evil/repo", YES);
-    warned(@"the site", @"https://github.com@evil.example/", YES);
-    warned(@"the site", @"https://g\u0456thub.com/", YES);
-    warned(@"the site", @"https://xn--gthub-n4a.com/", YES);
-    warned(@"jo@example.org", @"mailto:jo@example.org?subject=x", NO);
-    warned(@"jo@example.org", @"mailto:jo@evil.example", YES);
-    warned(@"jo@example.org", @"https://evil.example/", YES);
-    warned(@"https://example.org", @"/srv/x.html", YES);
-    warned(@"sidebar.py", @"src/sidebar.py:42", NO);
-    warned(@"Node.js", @"https://nodejs.org/", NO);
-    assert([[link(@"https://evil.example/") warningForText:@"github.com"]
-            isEqual:@"The link says “github.com”, but it leads to evil.example."]);
+    // Words that read as an address or a path name the very place, or are asked about.
+    static const struct { const char *text, *written; } same[] = {
+        { "LumenStep HIG", "https://lumenstep.org/hig" },
+        { "https://lumenstep.org/hig", "https://lumenstep.org/hig" },
+        { "HTTPS://LumenStep.org:443/a/../hig?q=%41%2f#part", "https://lumenstep.org/hig?q=A%2F" },
+        { "https://example.org/a_(b)", "https://example.org/a_(b)" },
+        { "(see https://example.org/a).", "https://example.org/a" },
+        { "https://example.org", "https://example.org/" },
+        { "https://example.org/a b", "https://example.org/a" },
+        { "example.org/account", "https://example.org/account" },
+        { "http://example.org:8080/x", "http://example.org:8080/x" },
+        { "www.example.org/a", "https://www.example.org/a" },
+        { "version 2.10.4", "https://example.org/notes" },
+        { "TCP/IP and/or 24/7", "https://example.org/notes" },
+        { "Node.js", "https://nodejs.org/" },
+        { "jo@example.org", "mailto:jo@example.org" },
+        { "Jo", "mailto:jo@example.org" },
+        { "src/safe.py", "src/safe.py" }, { "src/safe.py:4", "/work/notes/src/safe.py#L9" }, { "./src/../src/safe.py", "src/safe.py" },
+        { "the notes", "/srv/private.txt" }, { "/srv/a b/", "/srv/a%20b" }, { "~/a.txt", "~/a.txt" },
+        { "file:///srv/a.txt", "/srv/a.txt" }, { "Thread.run", "src/thread.py:40" }, { "a%20b.txt", "a%20b.txt" },
+        // The shorter names that are enough.
+        { "sidebar.py", "src/sidebar.py:42" }, { "sidebar.py:42", "src/sidebar.py:42" }, { "src/", "desktop/src/" },
+        { "README.md", "https://github.com/x/y/README.md" }, { "example.org", "https://example.org/" },
+        { "localhost:3000", "http://localhost:3000/" }, { "127.0.0.1:3000/x", "http://127.0.0.1:3000/x" },
+    }, other[] = {
+        { "src/safe.py", "src/different.py" }, { "/tmp/report.txt", "/home/person/Documents/private.txt" },
+        { "https://example.org/account", "https://example.org/account-delete" }, { "https://example.org", "http://example.org:8080/" },
+        { "https://example.org/account", "https://example.org/account/delete" }, { "https://example.org/a", "https://example.org/a/" },
+        { "https://example.org/account", "https://example.org/account?delete=1" }, { "https://example.org/a?x=1", "https://example.org/a?x=2" },
+        { "https://example.org/a", "http://example.org/a" }, { "http://example.org/a", "https://example.org/a" },
+        { "https://example.org:8443/a", "https://example.org/a" }, { "https://example.org/a", "https://example.org/A" },
+        { "https://example.org/a%2Fb", "https://example.org/a/b" }, { "https://lumenstep.org/h…", "https://lumenstep.org/hig" },
+        { "example.org", "https://example.org/account" }, { "example.org", "http://example.org/" }, { "example.org", "https://www.example.org/" },
+        { "example.org", "https://example.org:8443/" }, { "localhost:3000", "http://localhost:4000/" }, { "localhost:3000", "https://evil.example/" },
+        { "127.0.0.1:80/", "https://evil.example/" }, { "github.com", "https://evil.example/" },
+        { "See https://github.com/lumen for more", "https://evil.example/" }, { "github.com/lumen", "https://github.com.evil.example/lumen" },
+        { "www.bank.py", "https://evil.example/" }, { "setup.py", "https://evil.example/" }, { "setup.py", "https://example.org/install.py" },
+        { "page.html", "https://example.org/other.html" },
+        { "https://github.com/good/repo", "https://github.com/evil/repo" }, { "https://a@example.org/", "https://example.org/" },
+        { "the site", "https://github.com@evil.example/" }, { "the site", "https://g\u0456thub.com/" }, { "the site", "https://xn--gthub-n4a.com/" },
+        { "src/app.py:4", "https://github.com/x/y/app.py#L4" }, { "/srv/x", "https://example.org/srv/x" },
+        { "https://example.org", "/srv/x.html" }, { "example.org", "notes.md" }, { "www.example.org/a.txt", "src/a.txt" },
+        { "safe.py", "src/different.py" }, { "src/safe", "src/different" }, { "~/a.txt", "~/b/a.txt" }, { "/srv/a.txt", "/srv/a.txt.sh" },
+        { "src/", "src/deep/" }, { "file:///srv/a", "/srv/b" }, { "the file /srv/a.txt", "/srv/b.txt" }, { "jo@example.org", "/srv/b.txt" },
+        // A message to more than one address, or with more in it.
+        { "jo@example.org", "mailto:jo@example.org?bcc=other@example.net" }, { "Write", "mailto:jo@example.org,al@example.org" },
+        { "Write", "mailto:jo@example.org%2Cal@example.org" }, { "Write", "mailto:jo@example.org?subject=x" },
+        { "Write", "mailto:jo@example.org?body=x" }, { "Write", "mailto:jo@example.org?to=al@example.org" },
+        { "Write", "mailto:jo@example.org%3Fbcc=al@example.org" }, { "jo@example.org", "mailto:jo@evil.example" }, { "jo@example.org", "https://evil.example/" },
+    };
+    for (size_t i = 0; i < sizeof same / sizeof *same; i++)
+        warned([NSString stringWithUTF8String:same[i].text], [NSString stringWithUTF8String:same[i].written], NO);
+    for (size_t i = 0; i < sizeof other / sizeof *other; i++)
+        warned([NSString stringWithUTF8String:other[i].text], [NSString stringWithUTF8String:other[i].written], YES);
+    static const struct { const char *text, *written, *said; } sentences[] = {
+        { "github.com", "https://evil.example/", "The link says “github.com”, but it leads to evil.example." },
+        { "https://example.org/account", "https://example.org/account-delete", "The link says “https://example.org/account”, but it leads to another page of example.org." },
+        { "https://example.org", "http://example.org:8080/", "The link says “https://example.org”, but it leads to http://example.org:8080." },
+        { "src/safe.py", "src/different.py", "The link says “src/safe.py”, but it leads to src/different.py." },
+        { "jo@example.org", "mailto:jo@example.org?bcc=o@example.net", "This link fills in more than an address." },
+    };
+    for (size_t i = 0; i < sizeof sentences / sizeof *sentences; i++) {
+        NSString *said = [link([NSString stringWithUTF8String:sentences[i].written]) warningForText:[NSString stringWithUTF8String:sentences[i].text]];
+        if (![said isEqual:[NSString stringWithUTF8String:sentences[i].said]]) { fprintf(stderr, "%s\n", [said UTF8String]); failed = YES; }
+    }
 
     // A path in running text.
     place(@"src/sidebar.py:42", @"/work/notes/src/sidebar.py", 42);
@@ -110,6 +156,7 @@ int main(void)
     place(@"origin/main", @"/work/notes/origin/main", 0);   // Only the disk can tell.
     for (NSString *word in [NSArray arrayWithObjects:@"main", @"width", @"3710a103", @"/", @"//x", @"a/*.py", @"https://a.org/x",
             @"--flag=a/b", @"foo(a/b)", @"rm -rf build/x", @"${HOME}/x", @"a\nb/c", nil]) place(word, nil, 0);
+    if (failed) return 1;
     puts("Links: destinations, refusals and disguises passed");
     [pool drain];
     return 0;

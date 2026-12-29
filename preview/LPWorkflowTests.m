@@ -335,6 +335,31 @@ int main(void) {
     assert([@"Broken PDF" writeToFile:broken atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
     assert(![owner openDocumentAtPath:broken] && !isRecent(broken));
     assert([owner document]==doc);
+    // A picture that Assistant names and that has become a link to where keys are kept is refused, and so is one in a
+    // folder that has. A person's own way to it stays open.
+    NSString *keys = [home stringByAppendingPathComponent:@".ssh"], *card = [keys stringByAppendingPathComponent:@"card.png"];
+    NSString *swapped = [fixtures stringByAppendingPathComponent:@"swapped.png"], *folder = [fixtures stringByAppendingPathComponent:@"shots"];
+    NSFileManager *manager = [NSFileManager defaultManager];
+    for (NSString *path in [NSArray arrayWithObjects:keys, swapped, folder, nil]) [manager removeItemAtPath:path error:NULL];
+    [manager createDirectoryAtPath:keys withIntermediateDirectories:YES attributes:nil error:NULL];
+    assert([manager copyItemAtPath:[fixtures stringByAppendingPathComponent:@"CoastalStudio.png"] toPath:card error:NULL]);
+    assert([manager createSymbolicLinkAtPath:swapped withDestinationPath:card error:NULL]);
+    assert([manager createSymbolicLinkAtPath:folder withDestinationPath:keys error:NULL]);
+    for (NSString *path in [NSArray arrayWithObjects:swapped, [folder stringByAppendingPathComponent:@"card.png"], nil]) {
+        [owner openURLs:[NSArray arrayWithObject:[[NSURL fileURLWithPath:path] absoluteString]] recordRecent:YES guarded:YES];
+        waitForIdle();
+        settle(.3);
+        assert([owner document]==doc && !isRecent(path) && [owner bannerIsError]);
+        assert([[owner bannerText] hasSuffix:@"is kept with sign-ins and keys, so it is not opened from here."]);
+    }
+    [owner openURLs:[NSArray arrayWithObject:[[NSURL fileURLWithPath:swapped] absoluteString]] recordRecent:NO guarded:NO];
+    waitForIdle();
+    settle(.3);
+    assert([owner document]!=doc && [[owner document] imageWidth] > 0);
+    [owner closeTab:nil];
+    settle(.2);
+    assert([owner document]==doc);
+    assert(![owner openDocumentAtPath:broken]);
     // What happened and what to do are told apart, and a long name gives way in the middle.
     NSDictionary *look = [NSDictionary dictionaryWithObject:LMFont(18, YES) forKey:NSFontAttributeName];
     NSString *advice = nil;

@@ -162,12 +162,44 @@ static void links(void)
         assert(NSMinX(first) == NSMinX(second) && NSMinX(first) > [[table->widths objectAtIndex:0] doubleValue]);
         assert([((LumenMarkdownSpot *)[spots objectAtIndex:1])->rects count] == 1 && NSMaxX(second) <= [width doubleValue]);
         assert(NSMinY(second) - NSMinY(first) > (table->records ? 60 : 20));
-        CGFloat bottom = 0;
-        for (NSNumber *height in table->heights) bottom += [height doubleValue];
-        LumenMarkdownFlow *last = [[table->flows lastObject] lastObject];
+        CGFloat bottom = ((const CGFloat *)[table->tops bytes])[[table->rows count]];
+        LumenMarkdownFlow *last = [[table flowsOfRow:2] lastObject];
         CGFloat end = [table cornerOfRow:2 column:3].y + [last size].height;
         assert(end <= bottom && end > bottom - 12);
         assert([LumenMarkdownPlainText(made->storage, NSMakeRange(0, 1)) hasSuffix:@"Closing\ttest_closing.py (b.py)\t38 ms\t37 ms"]);
+    }
+
+    // A long table keeps the words of a few rows laid out, and the rest are where they were.
+    NSMutableString *many = [NSMutableString stringWithString:@"|Case|File|\n|-|-|\n"];
+    for (int i = 1; i <= 1000; i++) [many appendFormat:i % 100 ? @"|%d|plain|\n" : @"|%d|[f](f%d.py)|\n", i, i];
+    made = flow(many, 1, 600);
+    LumenMarkdownTableCell *table = (id)[[made->storage attribute:NSAttachmentAttributeName atIndex:0 effectiveRange:NULL] attachmentCell];
+    [made size];
+    assert([table->rows count] == 1001 && [table->flows count] < 300);
+    const CGFloat *top = [table->tops bytes];
+    spots = LumenMarkdownSpots(made->manager, NSZeroPoint);
+    assert([spots count] == 10 && [table->flows count] < 300);
+    for (NSUInteger i = 0; i < 10; i++) {
+        LumenMarkdownSpot *spot = [spots objectAtIndex:i];
+        NSUInteger row = 100 * (i + 1);
+        NSRect r = [[spot->rects objectAtIndex:0] rectValue];
+        NSString *leads = [NSString stringWithFormat:@"f%lu.py", (unsigned long)row];
+        assert([spot->link->address isEqual:leads]);
+        assert(NSMinY(r) > top[row] && NSMaxY(r) < top[row + 1] && [table rowAt:NSMidY(r)] == row);
+    }
+    assert([table rowAt:-5] == 0 && [table rowAt:0] == 0 && [table rowAt:top[1]] == 1 && [table rowAt:1e7] == 1001);
+    // Rows of plain words are not laid out for their height. It is the same as if they were.
+    for (NSNumber *width in [NSArray arrayWithObjects:[NSNumber numberWithInt:600], [NSNumber numberWithInt:300], [NSNumber numberWithInt:120], nil]) {
+        made = flow(@"|Name|What it does|Time|\n|-|:-:|-:|\n|a|Some words that need more than one line where it is narrow|1 ms|\n|b||22 ms|\n"
+                    @"|c|`code` and words|3 ms|\n|d|**all of it**|4 ms|\n|e|日本語 words|5 ms|\n|f|*x*|6 ms|\n", 1, [width doubleValue]);
+        table = (id)[[made->storage attribute:NSAttachmentAttributeName atIndex:0 effectiveRange:NULL] attachmentCell];
+        [made size];
+        top = [table->tops bytes];
+        for (NSUInteger i = 0; i < [table->rows count] && !table->records; i++) {
+            CGFloat tallest = 14;
+            for (LumenMarkdownFlow *each in [table flowsOfRow:i]) tallest = MAX(tallest, [each size].height);
+            assert(top[i + 1] - top[i] == tallest + 2 * MDCellY);
+        }
     }
 
     // Boxes and hollow bullets are drawn, and stay characters in the text.

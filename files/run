@@ -58,6 +58,11 @@ if [[ $mode == test ]]; then
         /tmp/associations-test
         gcc $(gnustep-config --objc-flags) -MF /dev/null -Wno-unused-function -std=gnu11 -Ifiles -Ikit \
             -o /tmp/markdown-test files/markdown-test.m $(gnustep-config --gui-libs) $(pkg-config --cflags --libs md4c)
+        gcc $(gnustep-config --objc-flags) -MF /dev/null -std=gnu11 -Ifiles -Ikit \
+            -o /tmp/handoff-test files/handoff-test.m $(gnustep-config --gui-libs) \
+            $(pkg-config --cflags --libs gio-2.0 gstreamer-1.0 gstreamer-app-1.0 gstreamer-video-1.0 md4c libarchive) -lpthread -lm
+        mkdir -p /tmp/handoff
+        HOME=/tmp/handoff LUMEN_INSTALLED=1 xvfb-run -a /tmp/handoff-test
         HOME=/tmp xvfb-run -a /tmp/markdown-test files/markdown-sample.md'
     exec podman run "${opts[@]}" -e LUMEN_FILES_TEST=1 -v "$PWD/build/files:/out" "$image" \
         xvfb-run -a -s '-screen 0 1440x960x24' bash /demo/test.sh

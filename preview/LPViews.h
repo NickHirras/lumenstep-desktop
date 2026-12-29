@@ -364,7 +364,7 @@ extern NSTimeInterval LPPagePatience;
     NSString *startupDocumentPath;
     BOOL startupOpenInspector;
     BOOL startupOpenMarkup;
-    BOOL startupNoRecent;
+    BOOL startupNoRecent, startupGuarded;
     NSString *startupSearchQuery;
     BOOL startupReturns; // The first document comes to the front again once the others are in.
     NSUInteger startupPage;
@@ -401,10 +401,12 @@ extern NSTimeInterval LPPagePatience;
 // The same for a document a person chose, without waiting for its disk: the
 // tab appears when the file has been read. See kit/LumenLoad.h.
 - (BOOL)openChosen:(NSString *)path recordRecent:(BOOL)recordRecent;
+// guarded: somebody else named the file, so it does not open from where sign-ins and keys are kept.
+- (BOOL)openChosen:(NSString *)path recordRecent:(BOOL)recordRecent guarded:(BOOL)guarded;
 - (BOOL)openDocumentAtPath:(NSString *)path allowPasswordPrompt:(BOOL)allowPrompt;
 - (BOOL)attachDocumentTab:(LPDocument *)doc;
 - (void)applySearchQuery:(NSString *)query preferringPage:(NSInteger)preferredPageIndex;
-- (BOOL)openURLs:(NSArray *)urls recordRecent:(BOOL)recordRecent;
+- (BOOL)openURLs:(NSArray *)urls recordRecent:(BOOL)recordRecent guarded:(BOOL)guarded;
 - (void)activateWindow;
 - (NSDictionary *)lumenMCPContext;
 - (NSDictionary *)lumenMCPPerform:(NSString *)op arguments:(NSDictionary *)args;

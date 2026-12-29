@@ -84,7 +84,7 @@ class LinkTests(CheckpointCase):
             with self.subTest(path=path.name):
                 self.opened.clear()
                 self.assertEqual(self.broker.open_link(self.tid, str(path), line)['app'], opened[0])
-                self.assertEqual(self.opened, [opened])
+                self.assertEqual(self.opened, [(opened[0], ['-LumenGuarded', 'YES', *opened[1]])])
 
     def test_asks_the_editor_that_runs(self):
         asked = []
@@ -92,6 +92,11 @@ class LinkTests(CheckpointCase):
         path = self.write('a.py', 'x\n')
         self.broker.open_link(self.tid, str(path), 7)
         self.assertEqual((asked, self.opened), ([('org.lumenstep.editor', 'open_file', {'path': str(path), 'line': 7})], []))
+        # What a running app refuses is said, and the app is not started over it.
+        self.desktop.mcp = SimpleNamespace(_dbus_app_mcp_perform=lambda *args: {'ok': False, 'error': 'Finish the sheet first.'})
+        with self.assertRaisesRegex(ValueError, 'Finish the sheet first.'):
+            self.broker.open_link(self.tid, str(path), 7)
+        self.assertEqual(self.opened, [])
 
     def test_refuses_what_is_gone_locked_or_hidden(self):
         path = self.write('a.py', 'x\n')
@@ -106,6 +111,82 @@ class LinkTests(CheckpointCase):
         with self.assertRaisesRegex(RuntimeError, 'locked'):
             self.broker.open_link(self.tid, str(path))
         self.assertEqual(self.opened, [])
+
+    def lock(self) -> None:
+        (self.runtime / 'locked').touch()
+        self.broker.on_lock()
+
+    def lock_and_unlock(self) -> None:
+        self.lock()
+        (self.runtime / 'locked').unlink()
+
+    def share(self) -> None:
+        self.broker.set_presentation_hidden(True)
+
+    def share_and_stop(self) -> None:
+        self.share()
+        self.broker.set_presentation_hidden(False)
+
+    def undo(self) -> None:
+        (self.runtime / 'locked').unlink(missing_ok=True)
+        self.broker.set_presentation_hidden(False)
+
+    def test_nothing_opens_or_is_told_when_the_screen_was_locked_or_shared_meanwhile(self):
+        path = self.write('a.py', 'x\n')
+        look = assistant_links.look
+        for meanwhile in (self.lock, self.lock_and_unlock, self.share, self.share_and_stop):
+            asked, answers, waiting, go_on = [], [], threading.Event(), threading.Event()
+            self.desktop.mcp = SimpleNamespace(_dbus_app_mcp_perform=lambda *args: asked.append(args) or {'ok': True})
+
+            def slowly(place, home):
+                waiting.set()
+                go_on.wait(10)
+                return look(place, home)
+
+            with self.subTest(meanwhile=meanwhile.__name__), \
+                    patch.object(self.broker, '_reply', lambda conn, payload: answers.append(payload)), \
+                    patch.object(assistant_links, 'look', slowly):
+                self.broker._dispatch_ui_op({'op': 'open_link', 'thread_id': self.tid, 'path': str(path), 'request': 1})
+                self.broker._dispatch_ui_op({'op': 'look_at_links', 'thread_id': self.tid, 'paths': [str(path)], 'request': 2})
+                self.assertTrue(waiting.wait(5))
+                meanwhile()
+                go_on.set()
+                deadline = time.monotonic() + 5
+                while len(answers) < 2 and time.monotonic() < deadline:
+                    time.sleep(.005)
+                self.assertEqual([(a['ok'], 'found' in a, 'path' in a) for a in answers], [(False, False, False)] * 2)
+                self.assertEqual((asked, self.opened), ([], []))
+            self.undo()
+
+    def test_the_desktop_asks_once_more_before_it_starts_an_app(self):
+        picture = self.write('b.png', PNG)
+        for meanwhile in (self.lock, self.lock_and_unlock, self.share, self.share_and_stop):
+            later = []
+            with self.subTest(meanwhile=meanwhile.__name__), patch.object(self.broker, '_run_on_desktop_main', later.append):
+                self.broker.open_link(self.tid, str(picture))
+                meanwhile()
+                later[0]()
+                self.assertEqual(self.opened, [])
+            self.undo()
+        self.broker.open_link(self.tid, str(picture))
+        self.assertEqual(len(self.opened), 1)
+
+    def test_another_file_under_the_same_name_is_another_mark(self):
+        first, second = self.write('one.png', PNG), self.write('two.png', PNG)
+        for path in (first, second):
+            os.utime(path, (1000, 1000))
+        link = self.project / 'latest.png'
+        link.symlink_to(first)
+        before = self.look(link)
+        link.unlink()
+        link.symlink_to(second)
+        after = self.look(link)
+        self.assertNotEqual((before['path'], before['mark']), (after['path'], after['mark']))
+        # The same name, length and times for another file.
+        third = self.write('three.png', PNG)
+        os.utime(third, (1000, 1000))
+        os.replace(third, second)
+        self.assertNotEqual(self.look(link)['mark'], after['mark'])
 
     def test_a_place_that_never_answers_keeps_nobody_waiting(self):
         answers, stuck = [], threading.Event()

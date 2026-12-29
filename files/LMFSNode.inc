@@ -8,6 +8,7 @@
 #import "../kit/LumenWaiting.h"
 #import "../kit/LumenNames.h"
 #import "../kit/LumenPhoto.h"
+#import "../kit/LumenPrivate.h"
 #include <dirent.h>
 #include <errno.h>
 #include <glib.h>

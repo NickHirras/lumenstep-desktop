@@ -528,6 +528,8 @@ def run_clients():
         assert subprocess.run(page + ['-LumenNoRecent', 'YES'], env=env).returncode == 0
         assert subprocess.run([BIN, 'org.lumenstep.preview', '-LumenNoRecent', 'YES', 'manual.pdf'],
                               env=env).returncode == 0
+        guarded = [BIN, 'org.lumenstep.preview', '-LumenGuarded', 'YES']
+        assert subprocess.run(guarded + ['-LumenLine', '42', 'notes.py'], env=env).returncode == 0
         for ext in ('flatpakref', 'flatpakrepo', 'flatpak'):
             subprocess.run([BIN, 'org.lumenstep.store', '-GSBackend', 'libgnustep-wayland',
                             'An app.' + ext], env=env, check=True)
@@ -545,7 +547,7 @@ loop.run()
 if errors:
     raise errors[0]
 
-assert len(calls) == 9, calls
+assert len(calls) == 10, calls
 assert calls[0][0] == 'Activate' and calls[0][1][0]['activation-token'] == 'tok-xyz'
 assert calls[1][0] == 'Open' and calls[1][1][0] == [f'file://{{TMP}}/sub/folder']
 assert calls[2][0] == 'ActivateAction' and calls[2][1][0] == 'select' and calls[2][1][1] == [[f'file://{{TMP}}/note.txt']]
@@ -555,7 +557,9 @@ for call in calls[3:5]:
 assert json.loads(calls[3][1][1])['user_open'] is True
 assert 'user_open' not in json.loads(calls[4][1][1])
 assert calls[5][0] == 'Open' and calls[5][1][1]['lumen-no-recent'] == 'yes'
-for call, ext in zip(calls[6:], ('flatpakref', 'flatpakrepo', 'flatpak')):
+assert calls[6][0] == 'Open' and calls[6][1][1]['lumen-guarded'] == 'yes' and calls[6][1][1]['lumen-line'] == '42', calls[6]
+assert 'lumen-guarded' not in calls[5][1][1]
+for call, ext in zip(calls[7:], ('flatpakref', 'flatpakrepo', 'flatpak')):
     assert call[0] == 'Open' and call[1][0] == [f'file://{{TMP}}/An%20app.' + ext], call
 """)
             subprocess.run(['dbus-run-session', '--', sys.executable, str(harness)], check=True)

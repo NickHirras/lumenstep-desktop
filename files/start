@@ -45,6 +45,12 @@ while (($# > 0)); do
                 shift
             fi
             ;;
+        -LumenGuarded)
+            [[ ${1:-} != YES ]] || export LUMEN_FILES_GUARDED=1
+            if (($# > 0)); then
+                shift
+            fi
+            ;;
         -GS*|-NS*)
             if (($# > 0)); then
                 shift

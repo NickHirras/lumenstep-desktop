@@ -1063,6 +1063,8 @@
     NSString *actionStr = (rawAction && rawAction[0]) ? [NSString stringWithUTF8String:rawAction] : nil;
     unsetenv("LUMEN_FILES_OPEN");
     unsetenv("LUMEN_FILES_ACTION");
+    BOOL guarded = getenv("LUMEN_FILES_GUARDED") != NULL;
+    unsetenv("LUMEN_FILES_GUARDED");
     if (![openStr length]) return;
 
     NSMutableArray *urls = [NSMutableArray array];
@@ -1070,6 +1072,10 @@
         if ([line length]) [urls addObject:line];
     }
     if (![urls count]) return;
+    if (guarded) {
+        [FilesDemo handleOpenURLs:urls action:actionStr options:[NSDictionary dictionaryWithObject:@"yes" forKey:@"lumen-guarded"]];
+        return;
+    }
     BOOL canReuseDefault = (!restoredInitialTabs && [tabs count] == 1);
     [self openTargets:urls action:actionStr reuseInitialTab:canReuseDefault animatedInspector:NO];
 }
@@ -1116,9 +1122,70 @@
     return [target lumenActivateWithOptions:options];
 }
 
+// A place that Assistant names is shown only when it is not where sign-ins and keys are kept, and a link
+// may have taken its place since Assistant looked. So it is found again here, off the main thread.
+static NSDictionary *filesMCPError(NSString *text);
+static id filesFindForAssistant(NSString *path, id context, LMDiskAsk *ask)
+{
+    (void)context;
+    NSString *real = nil;
+    int held = LMHoldPlace(path, &real);
+    if (held < 0) {
+        [ask fail:errno reason:@"File unavailable in this workspace"];
+        return nil;
+    }
+    close(held);
+    if (!LMPlaceIsPrivate(path) && !LMPlaceIsPrivate(real)) return real;
+    [ask fail:EACCES reason:LMPrivateRefusal(path)];
+    return nil;
+}
+
+static NSDictionary *filesShownForAssistant;   // what came of the last one
+
++ (NSDictionary *)openForAssistant:(NSString *)raw operation:(NSString *)op
+{
+    NSString *path = localPathFromURIOrPath(raw);
+    if (![path length] || !isInsideRoot(path)) return filesMCPError(@"Path is outside this workspace.");
+    if (LMArchiveIsVirtualPath(path)) return [self showForAssistant:path operation:op];
+    [filesShownForAssistant release];
+    filesShownForAssistant = nil;
+    [[LMDisk shared] carryOut:filesFindForAssistant path:path context:op target:self then:@selector(foundForAssistant:)];
+    return filesShownForAssistant ?: [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:YES], @"ok", path, @"path",
+        [NSNumber numberWithBool:YES], @"loading", nil];
+}
+
++ (void)foundForAssistant:(LMDiskAsk *)ask
+{
+    [filesShownForAssistant release];
+    if ([ask answer]) {
+        // What was read there before may be about what stood in its place.
+        [[LMDisk shared] forget:[ask answer]];
+        filesShownForAssistant = [[self showForAssistant:[ask answer] operation:ask->context] retain];
+        return;
+    }
+    filesShownForAssistant = [filesMCPError([ask failure]) retain];
+    [[self bestWindow] showStatus:[ask failure]];
+}
+
++ (NSDictionary *)showForAssistant:(NSString *)path operation:(NSString *)op
+{
+    if (![op isEqual:@"open_folder"]) {
+        BOOL ok = [self handleOpenURLs:[NSArray arrayWithObject:path] action:[op isEqual:@"reveal"] ? @"select" : nil options:nil];
+        return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:ok], @"ok", path, @"path", nil];
+    }
+    if (![self bestWindow]) [self handleActivateWithOptions:nil];
+    FilesDemo *view = [self bestWindow];
+    if (!view || [view isBusyForExternalOpen]) return filesMCPError(@"Files is waiting for a decision or an edit.");
+    return [view mcpOpenFolder:path];
+}
+
 + (BOOL)handleOpenURLs:(NSArray *)urls action:(NSString *)action options:(NSDictionary *)options
 {
     if (![urls count]) return [self handleActivateWithOptions:options];
+    if ([[options objectForKey:@"lumen-guarded"] isEqual:@"yes"]) {
+        for (id url in urls) [self openForAssistant:[url description] operation:[action isEqual:@"select"] ? @"reveal" : @"open_directory"];
+        return YES;
+    }
     FilesDemo *target = [self bestWindow];
     if (!target || [target isBusyForExternalOpen]) {
         FilesDemo *fresh = [self createDocumentWindowWithSize:NSMakeSize(1110, 645) template:target];
@@ -1168,9 +1235,7 @@
         if (![path length]) {
             return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:NO], @"ok", @"Missing path.", @"error", nil];
         }
-        NSString *act = [op isEqualToString:@"reveal"] ? @"select" : nil;
-        BOOL ok = [self handleOpenURLs:[NSArray arrayWithObject:path] action:act options:nil];
-        return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:ok], @"ok", path, @"path", nil];
+        return [self openForAssistant:path operation:op];
     }
     if ([op isEqualToString:@"trash"]) {
         NSArray *paths = [args objectForKey:@"paths"];

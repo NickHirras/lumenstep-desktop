@@ -363,7 +363,8 @@ static void LPExportProgressTrampoline(NSUInteger completed, NSUInteger total, v
     // Asked for while an export held the window. One that may ask for a
     // password is a person's own, and is read without holding the window.
     if ([[request objectForKey:@"prompt"] boolValue])
-        [self openChosen:[request objectForKey:@"path"] recordRecent:[[request objectForKey:@"recent"] boolValue]];
+        [self openChosen:[request objectForKey:@"path"] recordRecent:[[request objectForKey:@"recent"] boolValue]
+                 guarded:[[request objectForKey:@"guarded"] boolValue]];
     else
         [self openDocumentAtPath:[request objectForKey:@"path"] allowPasswordPrompt:NO
                     recordRecent:[[request objectForKey:@"recent"] boolValue]];

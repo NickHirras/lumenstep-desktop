@@ -1040,6 +1040,7 @@ static NSAttributedString *assistantReplyText(NSString *raw);
     AssistantReading *reading;
 }
 - (NSMenu *)menuForLink:(AssistantLinkView *)link;
+- (NSMenu *)menuAt:(const NSPoint *)at;   // NULL for the conversation as a whole
 - (NSMenu *)lumenContextMenuForEvent:(NSEvent *)event;
 - (void)rebuildTranscriptAndRestoreThread:(NSString *)tid previousRange:(NSRange)prevRange;
 - (void)setSelectionRange:(NSRange)range;
@@ -1059,6 +1060,7 @@ static NSAttributedString *assistantReplyText(NSString *raw);
     return self;
 }
 - (void)dealloc {
+    [reading invalidate];
     [reading release];
     [cards release];
     [emptyHeading release];
@@ -1389,25 +1391,23 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
                       NSWidth(c->bodyRect), NSMaxY(last) - NSMinY(first));
 }
 
-- (NSMenu *)menuForLink:(AssistantLinkView *)link {
-    NSMenu *menu = [self lumenContextMenuForEvent:nil];
-    [menu insertItem:[NSMenuItem separatorItem] atIndex:0];
-    [[menu insertItemWithTitle:@"Copy Link" action:@selector(copyLink:) keyEquivalent:@"" atIndex:0] setTarget:link];
-    NSMenuItem *open = [menu insertItemWithTitle:link->spot->picture ? @"Open Picture" : @"Open Link"
-                                          action:@selector(openLink:) keyEquivalent:@"" atIndex:0];
-    [open setTarget:link];
-    [open setEnabled:[link->link kind] != LMLinkRefused];
-    return menu;
-}
-
 - (NSMenu *)lumenContextMenuForEvent:(NSEvent *)event {
+    if (!event || [event type] == NSKeyDown) return [self menuAt:NULL];
+    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+    return [self menuAt:&p];
+}
+- (NSMenu *)menuForLink:(AssistantLinkView *)link {
+    NSRect r = [link firstRect];
+    NSPoint p = NSMakePoint(NSMidX(r), NSMidY(r));
+    return [self menuAt:&p];
+}
+- (NSMenu *)menuAt:(const NSPoint *)at {
     [contextCodeText release]; contextCodeText = nil;
     [contextMessageText release]; contextMessageText = nil;
 
-    if (event && [event type] != NSKeyDown) {
-        NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
-        AssistantLinkView *link = [reading viewAt:p];
-        if (link) return [self menuForLink:link];
+    AssistantLinkView *link = at ? [reading viewAt:*at] : nil;
+    if (at) {
+        NSPoint p = *at;
         for (AssistantFeedCard *c in cards) {
             if (!NSPointInRect(p, NSInsetRect(c->frame, -4.0, -4.0))) continue;
             if (!c->isApproval && !c->isQuestion && !c->isOnboarding && [c->body length]) {
@@ -1432,6 +1432,15 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
 
     NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"Transcript"] autorelease];
     [menu setAutoenablesItems:NO];
+
+    if (link) {
+        NSMenuItem *open = [menu addItemWithTitle:link->spot->picture ? @"Open Picture" : @"Open Link"
+                                           action:@selector(openLink:) keyEquivalent:@""];
+        [open setTarget:link];
+        [open setEnabled:[link->link kind] != LMLinkRefused];
+        [[menu addItemWithTitle:@"Copy Link" action:@selector(copyLink:) keyEquivalent:@""] setTarget:link];
+        [menu addItem:[NSMenuItem separatorItem]];
+    }
 
     NSMenuItem *copyItem = [menu addItemWithTitle:@"Copy" action:@selector(copy:) keyEquivalent:@"c"];
     [copyItem setTarget:self];
@@ -3861,6 +3870,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     CGFloat docH = NSHeight([feedDoc frame]);
     stickToBottom = (docH <= NSHeight(vis) + 36.0) || (NSMaxY(vis) >= docH - 36.0);
     [jumpLatestBtn setHidden:stickToBottom];
+    [feedDoc->reading scrolled];
 }
 
 - (void)jumpToLatest:(id)sender {
@@ -4767,6 +4777,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
         [self scrollToFeedBottom];
         [jumpLatestBtn setHidden:YES];
     }
+    [feedDoc->reading keepFocusInSight];
 }
 
 - (void)updateAttachmentChips:(NSDictionary *)thread palette:(LMPalette)palette {

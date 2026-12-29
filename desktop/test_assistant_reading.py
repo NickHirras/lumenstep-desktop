@@ -23,6 +23,7 @@ from assistant_links import LinkActions
 
 CLAUDE = {'id': 'claude', 'name': 'Claude Code', 'protocol': 'claude_stream', 'installed': True, 'authState': 'signed_in'}
 PROJECT = Path.home() / 'Projects/Fieldnotes'
+GUARDED = '-LumenGuarded', 'YES'   # The app looks again itself. See kit/LumenPrivate.h.
 
 REPORT = """\
 The sidebar now remembers its width. It is on `main` as `3710a103`, and every check passes.
@@ -85,6 +86,8 @@ def sample(project: Path) -> None:
         picture.save(shots / f'{name}.png')
     Image.new('RGB', (900, 1600), '#1766d8').save(shots / 'phone.webp')
     Image.new('RGB', (1200, 300), '#1a7f4b').save(shots / 'wide.gif')
+    frames = [Image.new('RGB', (64, 48), (n * 40, 90, 160)) for n in range(6)]
+    frames[0].save(shots / 'moving.webp', save_all=True, append_images=frames[1:], duration=80)
     whole = (shots / 'sidebar-light.png').read_bytes()
     (shots / 'damaged.png').write_bytes(whole[:200] + bytes(5000))
     # 60,000 by 60,000 pixels in a few bytes, which would take 14 GB.
@@ -110,6 +113,7 @@ def report(text: str = REPORT, **values) -> dict:
 
 class Session(LinkActions):
     """The window with a broker that answers about links as the real one does, and apps that only take notes."""
+    _links_era = 0
 
     def __init__(self, out: Path, *defaults: str):
         self.out = out
@@ -303,7 +307,7 @@ def follow(out: Path) -> None:
     assert s.focus() == hig, 'Following a link keeps the keyboard on it'
     s.reach('sidebar.py')
     s.keys('space')
-    s.until('Space opens a file at its line', lambda: s.opened == [('Editor', '-LumenLine', '42', file)])
+    s.until('Space opens a file at its line', lambda: s.opened == [('Editor', *GUARDED, '-LumenLine', '42', file)])
     # The order they are read in.
     s.keys('Tab')
     s.focused(hig)
@@ -320,7 +324,7 @@ def follow(out: Path) -> None:
     s.click(hig, 'link')
     s.until('A click follows a web link', lambda: len(s.addresses()) == 2)
     s.click('src/window.py:18', 'link')
-    s.until('A click opens a file', lambda: s.opened[1:] == [('Editor', '-LumenLine', '18', str(PROJECT / 'src/window.py'))])
+    s.until('A click opens a file', lambda: s.opened[1:] == [('Editor', *GUARDED, '-LumenLine', '18', str(PROJECT / 'src/window.py'))])
     x, y = s.at(hig, 'link')
     s.point('down')
     s.move(x + 30, y)
@@ -376,7 +380,7 @@ def follow(out: Path) -> None:
     s.until('A missing file is said in place', lambda: '“old.md” is no longer here' in s.find('the old notes')['says'])
     s.screen('link-missing')
     s.click('folder', 'link')
-    s.until('A folder opens in Files', lambda: s.opened == [('Files', str(PROJECT / 'src'))])
+    s.until('A folder opens in Files', lambda: s.opened == [('Files', *GUARDED, str(PROJECT / 'src'))])
     before = s.addresses()
     fake = 'https://github.com/lumen/fieldnotes'
     assert 'leads to evil.example' in s.find(fake)['says']
@@ -415,6 +419,55 @@ def follow(out: Path) -> None:
     held.set()
 
 
+ASKS = """\
+I changed [src/window.py](src/sidebar.py:42) and wrote [/tmp/report.txt](sidebar.json).
+
+See [https://example.org/account](https://example.org/account-delete), [https://example.org](http://example.org:8080/)
+and [example.org/a](https://example.org/a?next=b).
+
+These say what they are: [sidebar.py](src/sidebar.py:42), [https://example.org/a](https://example.org/a), [the account](https://example.org/account-delete).
+
+Write to [the team](mailto:team@example.org), [the team and more](mailto:team@example.org?bcc=eve@evil.example&cc=jo@example.org&subject=Report&body=All%20of%20it)
+or [team@example.org](mailto:team@example.org?bcc=eve@evil.example)."""
+
+
+def asks(out: Path) -> None:
+    """Links whose words name another place, and mail that is more than an address, ask before they open."""
+    s = Reader(out)
+    s.show(report(ASKS), 1)
+    s.keys('Shift_L')
+    leads = {'src/window.py': 'src/sidebar.py', '/tmp/report.txt': 'sidebar.json',
+             'https://example.org/account': 'another page of example.org', 'https://example.org': 'http://example.org:8080',
+             'example.org/a': 'another page of example.org'}
+    for name, where in leads.items():
+        assert f'The link says “{name}”, but it leads to {where}' in s.find(name, 'link')['says'], s.find(name)
+        s.click(name, 'link')
+        s.until(f'{name} asks first', lambda: any(n['name'] == 'Open' for n in s.spoken()))
+        if name in ('src/window.py', 'https://example.org/account'):
+            s.screen('asks-' + name.rsplit('/', 1)[-1].replace('.', '-'))
+        s.keys('Escape', pause=.4)
+    assert not s.opened and not s.addresses(), 'It opened before anyone was asked'
+    for name, told in (('the team and more', ('To: team@example.org', 'Cc: jo@example.org', 'Bcc: eve@evil.example',
+                                              'The subject is already written.', 'The message is already written.')),
+                       ('team@example.org', ('To: team@example.org', 'Bcc: eve@evil.example'))):
+        for line in told:
+            assert line in s.find(name, 'link')['says'], s.find(name)
+        s.click(name, 'link')
+        s.until(f'{name} asks first', lambda: any(n['name'] == 'Open' for n in s.spoken()))
+        time.sleep(.6)   # A note under the question would have come by now.
+        s.screen('asks-mail-' + ('all' if 'Cc: jo@example.org' in told else 'hidden'))
+        s.keys('Escape', pause=.4)
+    assert not s.addresses()
+    # What says where it leads goes there at once.
+    s.click('sidebar.py', 'link')
+    s.until('A name of the file itself', lambda: s.opened == [('Editor', *GUARDED, '-LumenLine', '42', str(PROJECT / 'src/sidebar.py'))])
+    for name in ('https://example.org/a', 'the account', 'the team'):
+        before = len(s.addresses())
+        s.click(name, 'link')
+        s.until(f'{name} opens', lambda: len(s.addresses()) == before + 1)
+    assert s.addresses() == ['https://example.org/a', 'https://example.org/account-delete', 'mailto:team@example.org']
+
+
 PICTURES = """\
 Two shapes: ![A phone](shots/phone.webp) ![A banner](shots/wide.gif)
 
@@ -427,6 +480,8 @@ Two shapes: ![A phone](shots/phone.webp) ![A banner](shots/wide.gif)
 ![Only words](shots/words.png)
 
 ![A key](~/.ssh/key.png)
+
+![Six frames](shots/moving.webp)
 
 ![On the web](https://example.org/a.png)
 
@@ -447,6 +502,7 @@ def pictures(out: Path) -> None:
         'Cut off': 'damaged.png is damaged and cannot be shown.',
         'A poster': 'enormous.png is too large to show here. 60000 × 60000 pixels is more than fits in a reply.',
         'Only words': 'words.png is not a PNG, JPEG, GIF or WebP picture.',
+        'Six frames': 'moving.webp moves. Moving WebP pictures are not shown here.',
         'A key': '~/.ssh/key.png is kept with sign-ins and keys, so it is not shown.'}
     for name, says in problems.items():
         assert s.find(name, 'image')['says'] == says, s.find(name)
@@ -476,12 +532,12 @@ def pictures(out: Path) -> None:
     s.move(280 + phone[0] + 60, 154 + phone[1] + 60)
     s.point('down')
     s.point('up', .4)
-    s.until('A click opens a picture', lambda: s.opened == [('Preview', str(PROJECT / 'shots/phone.webp'))])
+    s.until('A click opens a picture', lambda: s.opened == [('Preview', *GUARDED, str(PROJECT / 'shots/phone.webp'))])
     s.keys('Tab')
     s.focused('A banner')
     s.screen('picture-focused')
     s.keys('Return')
-    s.until('Return opens a picture', lambda: s.opened[1:] == [('Preview', str(PROJECT / 'shots/wide.gif'))])
+    s.until('Return opens a picture', lambda: s.opened[1:] == [('Preview', *GUARDED, str(PROJECT / 'shots/wide.gif'))])
     s.reach('A key', 'Tab')
     s.keys('Return', pause=.4)
     assert len(s.opened) == 2
@@ -579,10 +635,10 @@ def looks(out: Path, *defaults: str, name: str = '') -> None:
         if node['role'] in ('link', 'image'):
             assert x >= 0 and x + w <= 372, f'{node} is cut off'
     s.keys('Return')
-    s.until('The keyboard opens a picture', lambda: s.opened == [('Preview', str(PROJECT / 'shots/sidebar-light.png'))])
+    s.until('The keyboard opens a picture', lambda: s.opened == [('Preview', *GUARDED, str(PROJECT / 'shots/sidebar-light.png'))])
 
 
-PARTS = {'follow': follow, 'pictures': pictures, 'looks': looks,
+PARTS = {'follow': follow, 'asks': asks, 'pictures': pictures, 'looks': looks,
          'large': lambda out: looks(out, '-LumenTextScale', '2', name='-large')}
 
 

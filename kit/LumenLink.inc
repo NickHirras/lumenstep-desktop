@@ -138,6 +138,32 @@ static NSString *lmLinkClean(NSString *path)
     return self;
 }
 
+static NSArray *LMMailPeople(void) { return [NSArray arrayWithObjects:@"to", @"cc", @"bcc", nil]; }
+
+// What a mail address fills in, as (name, value), read as Mail reads it: the address before the
+// question mark first, then each field.
+- (NSArray *)mailFields
+{
+    NSMutableArray *fields = [NSMutableArray array];
+    NSString *who = lmLinkUnescape(lmLinkPart(address, @"^mailto:([^?]*)", 1) ?: @"");
+    [fields addObject:[NSArray arrayWithObjects:@"to", who, nil]];
+    for (NSString *pair in [(lmLinkPart(address, @"^mailto:[^?]*\\?(.*)$", 1) ?: @"") componentsSeparatedByString:@"&"]) {
+        NSRange equal = [pair rangeOfString:@"="];
+        if (equal.location == NSNotFound) continue;
+        NSString *name = [[lmLinkUnescape([pair substringToIndex:equal.location]) stringByTrimmingCharactersInSet:
+            [NSCharacterSet whitespaceAndNewlineCharacterSet]] lowercaseString];
+        [fields addObject:[NSArray arrayWithObjects:name, lmLinkUnescape([pair substringFromIndex:NSMaxRange(equal)]), nil]];
+    }
+    return fields;
+}
+
+// One address and nothing else.
+- (BOOL)isPlainMail
+{
+    return kind == LMLinkMail && lmLinkPart(address, @"^mailto:([^?]*)$", 1) &&
+        lmLinkPart(lmLinkUnescape(address), @"^mailto:([^\\s@,;<>()\\[\\]\"\\\\?&]+@[^\\s@,;<>()\\[\\]\"\\\\?&]+)$", 1);
+}
+
 - (LMLink *)read:(NSString *)written
 {
     written = [written stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
@@ -155,6 +181,12 @@ static NSString *lmLinkClean(NSString *path)
         return [self readWeb:[@"https://" stringByAppendingString:written]];
     if ([scheme isEqual:@"mailto"]) {
         if (!lmLinkPart(written, @"^mailto:([^?]*[^?@\\s]@[^?@\\s]+)", 1)) return [self refuse:@"This link names nobody to write to."];
+        for (NSArray *field in [self mailFields]) {
+            if (lmLinkHidesSomething([field objectAtIndex:0]) ||
+                ([LMMailPeople() containsObject:[field objectAtIndex:0]] && lmLinkHidesSomething([field objectAtIndex:1])))
+                return [self refuse:@"This address has hidden characters in it."];
+            if ([[field objectAtIndex:0] hasPrefix:@"attach"]) return [self refuse:@"This link would add a file of yours to a message."];
+        }
         kind = LMLinkMail;
         return self;
     }
@@ -190,8 +222,24 @@ static NSString *lmLinkClean(NSString *path)
 - (NSString *)destination
 {
     if (kind == LMLinkMail) {
-        NSString *who = lmLinkUnescape(lmLinkPart(address, @"^mailto:([^?]*)", 1) ?: @"");
-        return lmLinkHidesSomething(who) ? address : [@"New message to " stringByAppendingString:who];
+        if ([self isPlainMail]) return [@"New message to " stringByAppendingString:lmLinkUnescape([address substringFromIndex:7])];
+        NSMutableArray *lines = [NSMutableArray array], *others = [NSMutableArray array];
+        BOOL subject = NO, body = NO;
+        for (NSArray *field in [self mailFields]) {
+            NSString *name = [field objectAtIndex:0], *value = [field objectAtIndex:1];
+            if (![value length]) continue;
+            if ([name isEqual:@"subject"]) subject = YES;
+            else if ([name isEqual:@"body"]) body = YES;
+            else if (![LMMailPeople() containsObject:name]) [others addObject:name];
+        }
+        for (NSString *name in LMMailPeople())
+            for (NSArray *field in [self mailFields])
+                if ([name isEqual:[field objectAtIndex:0]] && [[field objectAtIndex:1] length])
+                    [lines addObject:[NSString stringWithFormat:@"%@: %@", [name capitalizedString], [field objectAtIndex:1]]];
+        if (subject) [lines addObject:@"The subject is already written."];
+        if (body) [lines addObject:@"The message is already written."];
+        if ([others count]) [lines addObject:[@"It also sets: " stringByAppendingString:[others componentsJoinedByString:@", "]]];
+        return [lines componentsJoinedByString:@"\n"];
     }
     if (kind != LMLinkFile) return address;
     NSString *shown = path, *home = NSHomeDirectory();
@@ -203,16 +251,98 @@ static NSString *lmLinkClean(NSString *path)
     return line ? [NSString stringWithFormat:@"%@, line %ld", shown, (long)line] : shown;
 }
 
-static NSString *lmLinkSite(NSString *host)
+// A web address as two spellings of the same one agree: scheme, host, port, path and query. The part of the
+// page is left out. nil when it is none, or has a name before the host.
+static NSString *lmLinkNormal(NSString *address)
 {
-    host = [host lowercaseString];
+    NSString *const rule = @"^(https?)://(\\[[0-9a-f:.]+\\]|[^/?#@:\\[\\]]+)(?::([0-9]*))?(/[^?#]*)?(\\?[^#]*)?(?:#.*)?$";
+    NSString *scheme = [lmLinkPart(address, rule, 1) lowercaseString], *host = [lmLinkPart(address, rule, 2) lowercaseString];
+    if (!scheme || !host) return nil;
     while ([host hasSuffix:@"."]) host = [host substringToIndex:[host length] - 1];
-    return [host hasPrefix:@"www."] ? [host substringFromIndex:4] : host;
+    NSInteger port = [lmLinkPart(address, rule, 3) integerValue], usual = [scheme isEqual:@"https"] ? 443 : 80;
+    // Letters, digits and -._~ may be written as bytes and mean the same.
+    NSMutableString *rest = [NSMutableString string];
+    for (const char *c = [[NSString stringWithFormat:@"%@%@", lmLinkPart(address, rule, 4) ?: @"/", lmLinkPart(address, rule, 5) ?: @""] UTF8String]; *c; c++) {
+        if (*c != '%' || !isxdigit((unsigned char)c[1]) || !isxdigit((unsigned char)c[2])) { [rest appendFormat:@"%c", *c]; continue; }
+        char pair[3] = { c[1], c[2], 0 };
+        int byte = (int)strtol(pair, NULL, 16);
+        if (byte < 0x80 && (isalnum(byte) || strchr("-._~", byte))) [rest appendFormat:@"%c", byte];
+        else [rest appendFormat:@"%%%02X", byte];
+        c += 2;
+    }
+    NSRange query = [rest rangeOfString:@"?"];
+    NSString *asked = query.location == NSNotFound ? @"" : [rest substringFromIndex:query.location];
+    NSArray *steps = [(query.location == NSNotFound ? rest : [rest substringToIndex:query.location]) componentsSeparatedByString:@"/"];
+    NSMutableArray *path = [NSMutableArray array];
+    for (NSUInteger i = 1; i < [steps count]; i++) {
+        NSString *step = [steps objectAtIndex:i];
+        BOOL up = [step isEqual:@".."], last = i + 1 == [steps count];
+        if (up) [path removeLastObject];
+        if (!up && ![step isEqual:@"."]) [path addObject:step];
+        else if (last) [path addObject:@""];
+    }
+    return [NSString stringWithFormat:@"%@://%@%@/%@%@", scheme, host, port && port != usual ? [NSString stringWithFormat:@":%ld", (long)port] : @"",
+        [path componentsJoinedByString:@"/"], asked];
 }
 
-static NSString *lmLinkBare(NSString *address)
+// Endings of files, and those among them that a site's name can end in too.
+static NSString *const lmLinkFiles =
+    @"^(py|pyi|md|sh|rs|pl|pm|js|mjs|ts|tsx|jsx|json|txt|html?|css|m|mm|h|hpp|c|cc|cpp|inc|go|rb|java|kt|cs|lua|toml|ya?ml|"
+    @"ini|cfg|conf|log|xml|svg|png|jpe?g|gif|webp|pdf|csv|tsv|diff|patch|lock|service|desktop|zip|gz|deb|app|so|in|am|ac|mk)$";
+static NSString *const lmLinkFilesOrSites = @"^(py|md|sh|rs|pl|pm|mm|cc|zip|app|so|in|am|ac|mk)$";
+static NSString *const lmLinkPlainSites = @"^(com|org|net|edu|gov|mil|info|biz)$";   // what no method or field is called
+
+// The name of a file at the end of a path or an address: its ending, without a line. nil when it has none.
+static NSString *lmLinkEnding(NSString *text)
 {
-    return [lmLinkPart(address, @"^https?://(?:www\\.)?(.*?)/?$", 1) ?: address lowercaseString];
+    NSString *ending = lmLinkPart(text, @"(?:^|/)[^/?#]*[^/?#.]\\.([a-z0-9]{1,8})(?::[0-9]+(?:[:-][0-9]+)?|#L?[0-9][^/]*)?$", 1);
+    return ending && lmLinkPart(ending, lmLinkFiles, 1) ? ending : nil;
+}
+
+// Whether a word names a place a person would expect to be taken to. `alone`: it is all of the link's words.
+- (BOOL)isClaimedBy:(NSString *)word alone:(BOOL)alone
+{
+    if (lmLinkPart(word, @"^([a-z][a-z0-9+.-]*://|mailto:|file:|www\\..)", 1)) return YES;
+    if (lmLinkPart(word, @"^([^@/:]+@[^@/:]+\\.[^@/:]+)$", 1)) return YES;                       // jo@example.org
+    if (lmLinkPart(word, @"^((?:~|\\.\\.?)?/[^/]|[^/]+(?:/[^/]+)*/$)", 1)) return YES;             // /srv/x, ~/x, ./x and src/
+    if (lmLinkPart(word, @"^((?:localhost|[0-9]+(?:\\.[0-9]+){3}):[0-9]+(?:/.*)?)$", 1)) return YES;
+    BOOL slash = [word rangeOfString:@"/"].location != NSNotFound;
+    NSString *ending = lmLinkEnding(word);
+    if (slash && (ending || (alone && kind == LMLinkFile))) return YES;                            // src/safe.py
+    NSString *last = lmLinkPart(word, @"^[^/:?#@]+\\.([^/:?#@.]{2,})(?::[0-9]+)?(?:[/?#].*)?$", 1);  // example.org/account
+    if (kind == LMLinkFile) return ending || (last && lmLinkPart(last, lmLinkPlainSites, 1));
+    if (!slash && ending)      // Node.js is no address and names no file of the web. setup.py could be either.
+        return lmLinkPart(ending, lmLinkFilesOrSites, 1) || lmLinkEnding(address);
+    return last && !lmLinkPart(last, @"^([0-9]+)$", 1);
+}
+
+// Whether a word names exactly the place this leads to. Shorter names count for these alone:
+//  - a file or a folder by its name, with or without a line: sidebar.py for src/sidebar.py
+//  - a site by its host, for its first page over https: example.org for https://example.org/
+//  - this computer without its scheme: localhost:3000 for http://localhost:3000/
+- (BOOL)isNamedBy:(NSString *)word
+{
+    if (kind == LMLinkMail) {
+        NSString *who = lmLinkUnescape(lmLinkPart(address, @"^mailto:([^?]*)", 1) ?: @"");
+        return [who caseInsensitiveCompare:lmLinkPart(word, @"^mailto:(.+)$", 1) ?: word] == NSOrderedSame;
+    }
+    if (kind == LMLinkFile) {
+        LMLink *said = [LMLink linkTo:word from:folder], *place = [LMLink placeNamed:word from:folder];
+        if (([said path] && [[said path] isEqual:path]) || (place && [[place path] isEqual:path])) return YES;
+        NSString *name = [word hasSuffix:@"/"] ? [word substringToIndex:[word length] - 1] : word;
+        if (![name length] || [name rangeOfString:@"/"].location != NSNotFound) return NO;
+        return [[[LMLink linkTo:name from:@"/"] path] isEqual:[@"/" stringByAppendingString:[path lastPathComponent]]] ||
+            [name isEqual:[path lastPathComponent]];
+    }
+    NSString *here = lmLinkNormal(address);
+    if (!lmLinkPart(word, @"^(https?://)", 1)) {
+        if (lmLinkPart(word, @"^((?:localhost|127\\.0\\.0\\.1):[0-9]+(?:/.*)?)$", 1) &&
+            [here isEqual:lmLinkNormal(lmLinkEscape([@"http://" stringByAppendingString:word]))]) return YES;
+        if ([word rangeOfString:@"/"].location == NSNotFound && lmLinkEnding(word) &&
+            [word isEqual:lmLinkUnescape(lmLinkPart(address, @"/([^/?#]+)(?:[?#].*)?$", 1) ?: @"")]) return YES;
+        word = [@"https://" stringByAppendingString:word];
+    }
+    return here && [here isEqual:lmLinkNormal(lmLinkEscape(word))];
 }
 
 - (NSString *)warningForText:(NSString *)text
@@ -226,37 +356,37 @@ static NSString *lmLinkBare(NSString *address)
     if (host && [[@"." stringByAppendingString:host] rangeOfString:@".xn--"].location != NSNotFound)
         return @"The name of this site has letters that can be mistaken for others.";
 
-    // What the text itself claims: every word of it that reads as an address.
-    static NSString *const files =
-        @"^(py|pyi|md|sh|rs|pl|pm|js|mjs|ts|tsx|jsx|json|txt|html?|css|m|mm|h|hpp|c|cc|cpp|inc|go|rb|java|kt|cs|lua|toml|ya?ml|"
-        @"ini|cfg|conf|log|xml|svg|png|jpe?g|gif|webp|pdf|csv|tsv|diff|patch|lock|service|desktop|zip|gz|deb|app|so|in|am|ac|mk)$";
+    // What the words themselves claim. One that reads as an address or a path has to name this very place.
+    NSCharacterSet *space = [NSCharacterSet whitespaceAndNewlineCharacterSet];
     NSCharacterSet *around = [NSCharacterSet characterSetWithCharactersInString:@"\"'“”‘’«»<>()[]{},;!…"];
-    for (NSString *each in [text componentsSeparatedByCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]]) {
-        NSString *word = [each stringByTrimmingCharactersInSet:around];
-        while ([word hasSuffix:@"."] || [word hasSuffix:@":"]) word = [word substringToIndex:[word length] - 1];
-        NSString *shown = lmLinkPart(word, @"^mailto:(.+)$", 1) ?: word;
-        NSString *letter = lmLinkPart(shown, @"^([^@/:]+@[^@/:]+\\.[^@/:]+)$", 1);
-        if (letter) {
-            NSString *who = lmLinkUnescape(lmLinkPart(address, @"^mailto:([^?]*)", 1) ?: @"");
-            if ([who caseInsensitiveCompare:letter] == NSOrderedSame) continue;
-            return [NSString stringWithFormat:@"The link says “%@”, but it leads to %@.", word, kind == LMLinkMail ? who : host ?: [self destination]];
+    NSString *all = [text stringByTrimmingCharactersInSet:space];
+    NSArray *words = [self isNamedBy:all] ? [NSArray array] : [all componentsSeparatedByCharactersInSet:space];
+    for (NSString *each in words) {
+        // What stands around it in a sentence is not part of it, but an address may end in a bracket.
+        NSUInteger first = 0;
+        while (first < [each length] && [around characterIsMember:[each characterAtIndex:first]]) first++;
+        NSString *word = [each substringFromIndex:first];
+        BOOL named = [self isNamedBy:each] || [self isNamedBy:word];
+        while (!named && [word length] && ([around characterIsMember:[word characterAtIndex:[word length] - 1]] ||
+               [word hasSuffix:@"."] || [word hasSuffix:@":"])) {
+            word = [word substringToIndex:[word length] - 1];
+            named = [self isNamedBy:word];
         }
-        NSString *scheme = lmLinkPart(word, @"^([a-z][a-z0-9+.-]*)://", 1);
-        NSString *site = lmLinkPart(word, @"^(?:[a-z][a-z0-9+.-]*://)?(?:[^/@]*@)?([^/:?#@]+\\.[^/:?#@.]{2,})(?::[0-9]+)?(?:[/?#].*)?$", 1);
-        if (!site) continue;
-        BOOL www = [[site lowercaseString] hasPrefix:@"www."];
-        BOOL more = [word rangeOfString:[site stringByAppendingString:@"/"]].location != NSNotFound;
-        NSString *last = [[site componentsSeparatedByString:@"."] lastObject];
-        if (!scheme && !www && (kind == LMLinkFile || (!more && lmLinkPart(last, files, 1)) || lmLinkPart(last, @"^([0-9]+)$", 1))) continue;
-        if (host && [lmLinkSite(site) isEqual:lmLinkSite(host)]) {
-            // The same site, but another page than the one written out in full.
-            NSString *whole = lmLinkEscape(scheme ? word : [@"https://" stringByAppendingString:word]);
-            if (!more || [lmLinkBare(address) hasPrefix:lmLinkBare(whole)]) continue;
-            return [NSString stringWithFormat:@"The link says “%@”, but it leads to another page of %@.", word, host];
+        if (named || ![word length] || ![self isClaimedBy:word alone:[each isEqual:all]]) continue;
+        NSString *there = kind == LMLinkMail ? lmLinkUnescape(lmLinkPart(address, @"^mailto:([^?]*)", 1) ?: @"") :
+            kind == LMLinkFile ? [self destination] : host;
+        NSString *said = kind == LMLinkWeb ? lmLinkNormal(lmLinkEscape(lmLinkPart(word, @"^(https?://)", 1) ? word
+            : [@"https://" stringByAppendingString:word])) : nil;
+        if (said) {
+            // The same site, but another page of it or another way to it.
+            NSString *const start = @"^(https?://[^/]*)", *const site = @"^https?://(\\[[^/]*\\]|[^/:]*)";
+            NSString *here = lmLinkNormal(address);
+            if ([lmLinkPart(here, start, 1) isEqual:lmLinkPart(said, start, 1)]) there = [@"another page of " stringByAppendingString:host];
+            else if ([lmLinkPart(here, site, 1) isEqual:lmLinkPart(said, site, 1)]) there = lmLinkPart(here, start, 1);
         }
-        return [NSString stringWithFormat:@"The link says “%@”, but it leads to %@.", word,
-                kind == LMLinkWeb ? host : [self destination]];
+        return [NSString stringWithFormat:@"The link says “%@”, but it leads to %@.", word, there];
     }
+    if (kind == LMLinkMail && ![self isPlainMail]) return @"This link fills in more than an address.";
     return nil;
 }
 

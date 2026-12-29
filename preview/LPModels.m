@@ -971,6 +971,11 @@ static BOOL LPPictureTooLarge(LMPhotoFacts facts, NSError **outError) {
     }
     if (LPPictureTooLarge(facts, outError)) return NO;
     data = LMPhotoStill(data);
+    if (![data length]) {
+        if (outError) *outError = LPMakeError(301, LPDamagedPicture);
+        return NO;
+    }
+    if (LPPictureTooLarge(LMPhotoLook(data), outError)) return NO;   // A frame has a size of its own.
 
     NSBitmapImageRep *rep = [NSBitmapImageRep imageRepWithData:data];
     if (!rep) {
@@ -1122,6 +1127,10 @@ static BOOL LPPictureTooLarge(LMPhotoFacts facts, NSError **outError) {
 }
 
 - (id)initWithFilePath:(NSString *)path password:(NSString *)password error:(NSError **)outError {
+    return [self initWithFilePath:path readAs:nil password:password error:outError];
+}
+
+- (id)initWithFilePath:(NSString *)path readAs:(NSString *)held password:(NSString *)password error:(NSError **)outError {
     self = [super init];
     if (!self) return nil;
 
@@ -1136,34 +1145,34 @@ static BOOL LPPictureTooLarge(LMPhotoFacts facts, NSError **outError) {
 
     NSString *expanded = [path stringByStandardizingPath];
     NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *from = held ?: expanded;
     BOOL isDir = NO;
-    if (![expanded length] || ![fm fileExistsAtPath:expanded isDirectory:&isDir] || isDir) {
+    if (![expanded length] || ![fm fileExistsAtPath:from isDirectory:&isDir] || isDir) {
         if (outError) *outError = LPMakeError(1, @"The file is no longer there.");
         [self release];
         return nil;
     }
 
     struct stat source;
-    if (stat([expanded fileSystemRepresentation],&source) || !S_ISREG(source.st_mode)) {
+    if (stat([from fileSystemRepresentation],&source) || !S_ISREG(source.st_mode)) {
         if (outError) *outError = LPMakeError(2, @"Preview can’t open this. Choose a PDF or a picture.");
         [self release];
         return nil;
     }
-    sourceVersion = [LPFileVersion(expanded) copy];
+    sourceVersion = [LPFileVersion(from) copy];
     filePath = [expanded copy];
     identityPath = [[expanded stringByResolvingSymlinksInPath] copy];
     fileName = [[expanded lastPathComponent] copy];
-    NSDictionary *attrs = [fm attributesOfItemAtPath:expanded error:NULL];
-    fileSizeBytes = [[attrs objectForKey:NSFileSize] unsignedLongLongValue];
-    fileModifiedDate = [[attrs objectForKey:NSFileModificationDate] retain];
+    fileSizeBytes = (unsigned long long)source.st_size;
+    fileModifiedDate = [[NSDate dateWithTimeIntervalSince1970:source.st_mtim.tv_sec + source.st_mtim.tv_nsec / 1e9] retain];
 
     // The whole file, once. An app that opens a person's file has this done on
     // a reader thread (kit/LumenLoad.h), since the drive may answer late.
-    NSData *bytes = fileSizeBytes <= LPSourceInMemoryLimit ? [NSData dataWithContentsOfFile:expanded] : nil;
+    NSData *bytes = fileSizeBytes <= LPSourceInMemoryLimit ? [NSData dataWithContentsOfFile:from] : nil;
     // Sniff magic bytes to distinguish PDF from raster images regardless of extension
     NSData *head = bytes;
     if (!head) {
-        NSFileHandle *fh = [NSFileHandle fileHandleForReadingAtPath:expanded];
+        NSFileHandle *fh = [NSFileHandle fileHandleForReadingAtPath:from];
         head = fh ? [fh readDataOfLength:8] : nil;
         [fh closeFile];
     }

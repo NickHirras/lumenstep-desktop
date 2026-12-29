@@ -901,7 +901,7 @@ class CheckpointActions:
         done = perform('org.lumenstep.editor', 'open_file', {'path': str(target), 'line': line})
         if isinstance(done, dict) and done.get('ok'):
             return {'ok': True, 'path': str(target), 'line': line}
-        self._run_on_desktop_main(lambda: self.desktop.open('Editor', args=['-LumenLine', str(line), str(target)]))
+        self._run_on_desktop_main(lambda: self.desktop.open('Editor', args=['-LumenGuarded', 'YES', '-LumenLine', str(line), str(target)]))
         return {'ok': True, 'path': str(target), 'line': line}
 
     def _revertable(self, thread_id: str, msg_id: str) -> dict:

@@ -97,6 +97,10 @@ The server appears under **Locations** in every Files window. Open a folder, cop
 
 Files uses GIO and the session's GVfs FUSE mount. The shell publishes network folders alongside attached volumes in `volumes.json`. The offline demo and nested workspace don't connect to servers. After `./lumen files-test`, run `bash files/network-ui-test` to exercise the native UI with disposable Samba, OpenSSH, FTP, FTPS and WebDAV servers on a private loopback network. The test needs rootless Podman with `/dev/fuse`. Repeat with `LUMEN_TEST_APPEARANCE=dark` for reduced motion and dark appearance.
 
+## Places that Assistant names
+
+A folder or file that Assistant asks Files to show is looked up again first. When it is one where sign-ins and keys are kept, or a link to one has taken its place, Files says so and shows nothing. `files/handoff-test.m` checks this in `./lumen files-test`. Your own way to such a folder stays open.
+
 ## Folders that answer late
 
 Files never waits for a disk. An online drive, a stick that is failing, a disc that has to spin up, a share and the computer's own disk when it is busy or asleep can each take seconds over one question, or never answer it. Files follows the HIG's [Never wait for a disk](../docs/hig/workflows.md#never-wait-for-a-disk) for every location it shows.

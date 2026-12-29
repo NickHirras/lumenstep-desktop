@@ -49,6 +49,25 @@ static void testHostileFiles(NSString *outDir) {
     CHECK([LPDocument isSupportedPath:@"/a/Screen.WebP"] && [web imageWidth] == 3 && [web displaySizeForPage:0].height == 2 &&
           [red bitmapData][0] > 240 && [red bitmapData][1] < 16, "A WebP picture opens");
 
+    // The same as twenty thousand frames. Only the first is made.
+    NSMutableData *moving = [NSMutableData dataWithBytes:"RIFF\0\0\0\0WEBPVP8X\x0a\0\0\0\x02\0\0\0\x02\0\0\x01\0\0" "ANIM\x06\0\0\0\0\0\0\0\0\0" length:44];
+    uint8_t frame[24] = { 'A', 'N', 'M', 'F', 40, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 1, 0, 0, 40, 0, 0, 0 };
+    for (int i = 0; i < 20000; i++) {
+        [moving appendBytes:frame length:24];
+        [moving appendBytes:webp + 12 length:24];
+    }
+    uint32_t body = (uint32_t)[moving length] - 8;
+    for (int i = 0; i < 4; i++) ((uint8_t *)[moving mutableBytes])[4 + i] = (uint8_t)(body >> (8 * i));
+    double since = seconds();
+    LPDocument *still = opened(moving, @"moving.webp", outDir, &error);
+    since = seconds() - since;
+    red = [[[still renderedPage:0 scale:1] representations] lastObject];
+    printf("A moving WebP: %.3f s\n", since);
+    CHECK([still imageWidth] == 3 && [red bitmapData][0] > 240 && [red bitmapData][1] < 16, "A WebP that moves opens as its first picture");
+    CHECK(since < 0.5, "and the others are left alone");
+    [moving setLength:60];
+    CHECK(!opened(moving, @"cut.webp", outDir, &error) && [error code] == 301, "One without a whole first picture is damaged");
+
     // Three by two, held on its side: the first row becomes the right column.
     NSBitmapImageRep *small = [[[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:30 pixelsHigh:20
         bitsPerSample:8 samplesPerPixel:3 hasAlpha:NO isPlanar:NO colorSpaceName:NSCalibratedRGBColorSpace

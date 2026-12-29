@@ -836,10 +836,13 @@ Use the system multi-click interval. A drag over a link selects text. Follow the
 * Tab and Shift+Tab go to each in reading order, together with the buttons around the text, and scroll it into view. Start after the place that was last clicked. Return and Space follow it. Escape leads back to the control the text belongs to. The rest of the text needs no focus of its own.
 * Draw the focus ring around each line of the link. Give it the link role, its words as its name and its destination as its description. A picture has the image role and its caption.
 * Say where a link leads in a small note beside it: at once on focus, and after `activityDelay` under the pointer. The note never takes the pointer, moves the text or covers the link. The same note says why a link was not followed.
-* When the words show one address and the link leads to another, or the address is made to look like another, say so in the note and [review it](workflows.md#review-a-changing-target) before opening. **Cancel** is the default.
+* Words that look like an address or a path must name the very place the link leads to: the same scheme, host, port, path and query, or the same file and line. A beginning that is the same proves nothing. Otherwise say so in the note and [review it](workflows.md#review-a-changing-target) before opening. **Cancel** is the default. Two short forms are enough: the name of a file alone for that file, and a host alone for its first page over https.
+* A mail link that holds more than one plain address asks first as well. List every recipient by field, and say when a subject or a message is already written.
+* A command of a link joins the menu of the text it is in. **Copy Message** and **Copy Code Block** stay.
+* A late answer to opening a link belongs beside that link, wherever the keyboard is by then. When the link is gone, drop it. A layout never moves a link that has the keyboard off the screen.
 * Copied text keeps a link's address in parentheses after its words, unless the words are the address.
 
-**Acceptance.** From a message field, reach a link in the text above it by keyboard, read its destination, follow it and return with Escape. Click a word before another link and press Tab. Drag across a link and check that it only selects. Follow a link whose words show another site and press Return at the question. Nothing opens. Paste a selection that spans a link and find its address.
+**Acceptance.** From a message field, reach a link in the text above it by keyboard, read its destination, follow it and return with Escape. Click a word before another link and press Tab. Drag across a link and check that it only selects. Follow a link whose words show another site and press Return at the question. Nothing opens. Repeat with `https://example.org/account` for a link to `https://example.org/account-delete`, and with a mail link that has a `bcc`. Paste a selection that spans a link and find its address.
 
 **Rejected** — Resetting the anchor when switching devices forces people to repeat a long selection just to correct one character.
 

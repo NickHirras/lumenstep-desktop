@@ -1,0 +1,26 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Assistant's reader of links and pictures, by itself with a stand-in for the broker, in a disposable container with no
+# network: a window that closes while a picture is read (closing), files that grow, fail or are swapped (grows, broken, swap),
+# hundreds of paths (many), names that look like something else (places), late answers (late), the menu of a link (menu),
+# the keyboard while a reply grows (focus), a WebP that moves (moving) and two hundred pictures (memory).
+# LUMEN_TEST_PARTS="closing late" picks parts. "measure" prints times and memory and judges nothing.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+podman run --rm --init --network=none --cpus=4 --security-opt label=disable -v "$PWD:/work:ro" -w /work \
+    -e PARTS="${LUMEN_TEST_PARTS:-closing grows broken swap many places late menu focus moving memory}" -e READING_CFLAGS -e READING_ONLY \
+    "${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}" bash -ec '
+    set -o pipefail
+    gcc $(gnustep-config --objc-flags) -std=gnu11 -MF /dev/null $READING_CFLAGS -o /tmp/reading-test desktop/reading-test.m \
+        $(gnustep-config --gui-libs) $(pkg-config --cflags --libs md4c)
+    pids=()
+    for part in $PARTS; do
+        mkdir -p "/tmp/$part/run"
+        # Freed memory is overwritten, so that nothing can go on using it by luck.
+        HOME=/tmp/$part XDG_RUNTIME_DIR=/tmp/$part/run MALLOC_PERTURB_=165 timeout -k 2 300 xvfb-run -a /tmp/reading-test $part 2>&1 |
+            grep -vE "X-Windows error|on display:|^ +type:|serial number:|request code:|NSRegularExpression|offsets for style|^$" &
+        pids+=($!)
+    done
+    failed=0
+    for pid in "${pids[@]}"; do wait $pid || { echo "A part ended with $?" >&2; failed=1; }; done
+    exit $failed'

@@ -91,10 +91,53 @@ static inline size_t lmPhotoFrameOfGIF(const uint8_t *p, size_t length)
     return at;
 }
 
-// A GIF that moves, as its first picture. GNUstep decodes every picture of one
+static inline BOOL lmPhotoIsWebP(const uint8_t *p, size_t length)
+{
+    return length >= 30 && !memcmp(p, "RIFF", 4) && !memcmp(p + 8, "WEBP", 4);
+}
+
+// A WebP that moves. What reads one here reads all of its pictures before it shows the first, and each may be small
+// in the file and large in memory. Say that it moves, or show LMPhotoStill of it.
+static inline BOOL LMPhotoMoves(NSData *data)
+{
+    const uint8_t *p = [data bytes];
+    return lmPhotoIsWebP(p, [data length]) && !memcmp(p + 12, "VP8X", 4) && (p[20] & 2);
+}
+
+// The first picture of a WebP that moves, as a file of its own. Empty when it is not all there.
+static inline NSData *lmPhotoStillOfWebP(const uint8_t *p, size_t length)
+{
+    size_t at = 12, size = 0;
+    while (at + 8 <= length && (size = lmPhotoNumber(p + at + 4, 4, YES)) <= length - at - 8 && memcmp(p + at, "ANMF", 4)) at += 8 + size + (size & 1);
+    if (at + 8 > length || size > length - at - 8 || size < 16 + 8) return [NSData data];
+    const uint8_t *frame = p + at + 8, *in = frame + 16;
+    size_t left = size - 16;
+    NSMutableData *file = [NSMutableData dataWithBytes:"RIFF\0\0\0\0WEBPVP8X\x0a\0\0\0\0\0\0\0" length:24];
+    [file appendBytes:frame + 6 length:6];   // How wide and high it is, written as in the header.
+    while (left >= 8 && (size = lmPhotoNumber(in + 4, 4, YES)) <= left - 8) {
+        BOOL clear = !memcmp(in, "ALPH", 4), whole = !memcmp(in, "VP8 ", 4) || !memcmp(in, "VP8L", 4);
+        if (clear) ((uint8_t *)[file mutableBytes])[20] = 0x10;
+        if (clear || whole) {
+            [file appendBytes:in length:8 + size];
+            if (size & 1) [file appendBytes:"" length:1];
+        }
+        if (whole) {
+            size_t body = [file length] - 8;
+            for (int i = 0; i < 4; i++) ((uint8_t *)[file mutableBytes])[4 + i] = (uint8_t)(body >> (8 * i));
+            return file;
+        }
+        size = MIN(left, 8 + size + (size & 1));
+        in += size;
+        left -= size;
+    }
+    return [NSData data];
+}
+
+// A GIF or WebP that moves, as its first picture. GNUstep decodes every picture of one
 // before it shows the first, and a few kilobytes can hold a hundred large ones.
 static inline NSData *LMPhotoStill(NSData *data)
 {
+    if (LMPhotoMoves(data)) return lmPhotoStillOfWebP([data bytes], [data length]);
     const uint8_t *p = [data bytes];
     size_t length = [data length], at = length >= 26 && !memcmp(p, "GIF", 3) ? lmPhotoFrameOfGIF(p, length) : 0;
     if (!at) return data;
@@ -104,11 +147,6 @@ static inline NSData *LMPhotoStill(NSData *data)
     NSMutableData *still = [NSMutableData dataWithBytes:p length:at + 1];
     [still appendBytes:";" length:1];
     return still;
-}
-
-static inline BOOL lmPhotoIsWebP(const uint8_t *p, size_t length)
-{
-    return length >= 30 && !memcmp(p, "RIFF", 4) && !memcmp(p + 8, "WEBP", 4);
 }
 
 static inline void lmPhotoLookInWebP(const uint8_t *p, LMPhotoFacts *facts)
@@ -129,14 +167,13 @@ static inline void lmPhotoLookInWebP(const uint8_t *p, LMPhotoFacts *facts)
 // One still PNG, JPEG, GIF or WebP by its first bytes, whatever its name says.
 // GNUstep hands everything it does not know to ImageMagick, which also reads
 // kinds that run commands of their own or fetch other files. Ask this first
-// for a file that someone else chose. A WebP that moves is read whole, so it
-// is not one either.
+// for a file that someone else chose.
 static inline BOOL LMPhotoIsPlain(NSData *data)
 {
     const uint8_t *p = [data bytes];
     size_t length = [data length];
     if (length < 26) return NO;
-    if (lmPhotoIsWebP(p, length)) return memcmp(p + 12, "VP8X", 4) || !(p[20] & 2);
+    if (lmPhotoIsWebP(p, length)) return !LMPhotoMoves(data);
     return !memcmp(p, "\x89PNG\r\n\x1a\n", 8) || !memcmp(p, "\xff\xd8\xff", 3) ||
         !memcmp(p, "GIF87a", 6) || !memcmp(p, "GIF89a", 6);
 }
@@ -257,7 +294,9 @@ static inline NSImage *LMPhotoMake(NSData *data, long edge, LMPhotoFacts *said)
     LMPhotoFacts facts = LMPhotoLook(data);
     if (said) *said = facts;
     if (![data length] || facts.broken || LMPhotoTooLarge(facts)) return nil;
-    NSImage *image = [[[NSImage alloc] initWithData:LMPhotoStill(data)] autorelease];
+    data = LMPhotoStill(data);
+    if (![data length] || LMPhotoTooLarge(LMPhotoLook(data))) return nil;   // A frame has a size of its own.
+    NSImage *image = [[[NSImage alloc] initWithData:data] autorelease];
     NSImageRep *rep = nil;
     for (NSImageRep *each in [image representations])
         if ([each pixelsWide] * [each pixelsHigh] > [rep pixelsWide] * [rep pixelsHigh]) rep = each;

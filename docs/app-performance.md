@@ -63,6 +63,7 @@ Each wakeup figure is over 10 or 20 seconds, once per app. Files, Listen, Watch 
 - **Files** asked each of its menu's items for the same folder, and each question started the next. The menu asks once now.
 - **Listen** and **Watch** looked at their players many times a second with nothing on, and refilled the Cast menu for as long as they were open. Looking at the menus gave GLib work, and serving GLib looked at the menus again.
 - **Assistant** asked its broker for news 28 times a second. It waits for the broker's message now.
+- **Assistant** made every picture of a conversation and kept it, and laid out every cell of a table again for each new line. It makes the pictures near the screen, keeps 48 MiB of the others, and draws the rows on screen. With 200 pictures it takes 54 MiB instead of 521, and with a table of 5,000 rows 94 MiB instead of 543. Laying the same table out again takes 0.07 seconds instead of 2.2, and with one more line 0.6 instead of 2.1 (`LUMEN_TEST_PARTS=measure bash desktop/reading-test`).
 - **ProjectCenter** turned GLib a second time beside the menu bar.
 - **Controls**, and any app with an indicator or a text field, went on drawing in a minimized window.
 - **Settings** and **Assistant** showed a window before they had anything to put in it.

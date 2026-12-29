@@ -181,13 +181,15 @@ static BOOL Sync(NSString *path)
 }
 
 // One writer per user. Other invocations leave atomic open requests.
-- (BOOL)forward:(NSArray *)paths recordRecent:(BOOL)recordRecent
+- (BOOL)forward:(NSArray *)paths recordRecent:(BOOL)recordRecent line:(NSInteger)line guarded:(BOOL)guarded
 {
     if (!flock(lockFD, LOCK_EX | LOCK_NB)) return NO;
     if (errno != EWOULDBLOCK) [NSException raise:@"Editor" format:@"Another part of Editor is still starting. Try again in a moment."];
     NSString *prefix = recordRecent ? @"open-" : @"open-quiet-";
     NSString *name = [prefix stringByAppendingString:[[NSUUID UUID] UUIDString]];
-    if (![paths writeToFile:[self file:name] atomically:YES])
+    NSDictionary *request = [NSDictionary dictionaryWithObjectsAndKeys:paths, @"paths", [NSNumber numberWithInteger:line], @"line",
+        [NSNumber numberWithBool:guarded], @"guarded", nil];
+    if (![request writeToFile:[self file:name] atomically:YES])
         [NSException raise:@"Editor" format:@"The document could not be handed to the Editor window that is open. Check that there is space left, then try again."];
     return YES;
 }
@@ -199,10 +201,10 @@ static BOOL Sync(NSString *path)
     for (NSString *name in [fm contentsOfDirectoryAtPath:directory error:NULL]) {
         BOOL recordRecent = [name hasPrefix:@"open-"] && [name length] == 41;
         if (!recordRecent && !([name hasPrefix:@"open-quiet-"] && [name length] == 47)) continue;
-        NSArray *paths = [NSArray arrayWithContentsOfFile:[self file:name]];
-        if (paths && [fm removeItemAtPath:[self file:name] error:NULL])
-            [result addObject:[NSDictionary dictionaryWithObjectsAndKeys:paths, @"paths",
-                [NSNumber numberWithBool:recordRecent], @"recent", nil]];
+        NSMutableDictionary *request = [NSMutableDictionary dictionaryWithContentsOfFile:[self file:name]];
+        if (!request || ![fm removeItemAtPath:[self file:name] error:NULL]) continue;
+        [request setObject:[NSNumber numberWithBool:recordRecent] forKey:@"recent"];
+        [result addObject:request];
     }
     return result;
 }

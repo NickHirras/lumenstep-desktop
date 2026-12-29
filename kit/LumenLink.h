@@ -42,9 +42,15 @@ typedef enum {
 - (NSString *)host;         // Lowercase. nil unless it is a web page.
 - (NSString *)reason;       // Why it is refused, as a sentence.
 // Where it leads, for a person: the address, "New message to a@b.example", or
-// the path from the folder, with ", line 42".
+// the path from the folder, with ", line 42". A mail address that fills in more
+// lists everyone it writes to, a line for each field, and says when a subject or
+// a message is already written.
 - (NSString *)destination;
-// A sentence when the link's own text would mislead about where it leads, else nil.
+// A sentence when it has to be asked about first, else nil: its own text would
+// mislead about where it leads, or it fills in more of a message than one address.
+// Words that read as an address or a path have to name this very place, the same
+// scheme, host, port, path and query or the same file. The only shorter names are
+// a file's own name, a host for its first page over https, and localhost:3000.
 - (NSString *)warningForText:(NSString *)text;
 // Hand a web or mail address to the browser or mail app the person chose. NO
 // when nothing took it.

@@ -1329,6 +1329,9 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
 + (BOOL)handleActivateWithOptions:(NSDictionary *)options;
 + (NSDictionary *)handleMCPContext;
 + (NSDictionary *)handleMCPPerform:(NSString *)op arguments:(NSDictionary *)args;
++ (NSDictionary *)openForAssistant:(NSString *)raw operation:(NSString *)op;
++ (NSDictionary *)showForAssistant:(NSString *)path operation:(NSString *)op;
+- (NSDictionary *)mcpOpenFolder:(NSString *)raw;
 - (BOOL)isBusyForExternalOpen;
 - (void)ensureInspectorVisible:(BOOL)animated;
 - (BOOL)openTargets:(NSArray *)urls action:(NSString *)action reuseInitialTab:(BOOL)reuseInitialTab animatedInspector:(BOOL)animatedInspector;
@@ -8883,6 +8886,10 @@ static void parseLaunchOpenArguments(void)
                 action = @"properties";
                 continue;
             }
+            if ([arg isEqualToString:@"-LumenGuarded"] && i + 1 < [args count]) {
+                if ([[args objectAtIndex:++i] isEqual:@"YES"]) setenv("LUMEN_FILES_GUARDED", "1", 1);
+                continue;
+            }
             if ([arg isEqualToString:@"-GSFilePath"] || [arg isEqualToString:@"-NSOpen"]) {
                 if (i + 1 < [args count]) {
                     NSString *val = [args objectAtIndex:++i];
@@ -8988,10 +8995,10 @@ static void parseLaunchOpenArguments(void)
     if (!open && ![op isEqual:@"select_items"]) return [FilesDemo handleMCPPerform:op arguments:args];
     id paths = [args objectForKey:@"paths"], names = [args objectForKey:@"names"], path = [args objectForKey:@"path"];
     if (open && (![path isKindOfClass:[NSString class]] || ![path length])) return filesMCPError(@"Missing path.");
+    if (open) return [FilesDemo openForAssistant:path operation:op];
     if (![FilesDemo bestWindow]) [FilesDemo handleActivateWithOptions:nil];
     FilesDemo *view = [FilesDemo bestWindow];
     if (!view || [view isBusyForExternalOpen]) return filesMCPError(@"Files is waiting for a decision or an edit.");
-    if (open) return [view mcpOpenFolder:path];
     BOOL byName = [names isKindOfClass:[NSArray class]];
     if (!byName && ![paths isKindOfClass:[NSArray class]])
         return filesMCPError(@"Give the names or paths of items in the open folder.");

@@ -9,6 +9,9 @@ A reply is text from a model, so:
   is not, by its own name and by where links in it lead, and nothing about it is told or opened.
 - A file is only ever shown: text in Editor, a picture or a PDF in Preview, a folder in Files, and
   anything else selected in its folder. Nothing is run, and no app is given a file it would take in.
+- The app finds the file again and applies the same rule (kit/LumenPrivate.h), since a link may take its
+  place after the look here.
+- A drive may take its time. What was asked before the screen was locked or shared comes to nothing.
 - The window asks on a thread of its own here, since a drive or an app may never answer.
 """
 from __future__ import annotations
@@ -48,7 +51,9 @@ def look(path: str, home: Path) -> dict:
         if is_shielded(Path(os.path.normpath(path)), home) or is_shielded(Path(real), home):
             return {'kind': 'private'}
         info = os.stat(real, follow_symlinks=False)
-        fact = {'path': real, 'mark': f'{info.st_mtime_ns}-{info.st_size}', 'changed': info.st_mtime}
+        # Which file it is and which state of it, as AssistantReading.inc makes it of the file it reads.
+        mark = f'{info.st_dev}-{info.st_ino}-{info.st_mtime_ns}-{info.st_ctime_ns}-{info.st_size}'
+        fact = {'path': real, 'mark': mark, 'changed': info.st_mtime}
         if stat.S_ISDIR(info.st_mode):
             return {'kind': 'folder', **fact}
         if not stat.S_ISREG(info.st_mode):
@@ -72,56 +77,84 @@ class LinkActions:
     """Commands of the window about what a reply names, for AssistantBroker."""
 
     LINK_OPS = frozenset({'look_at_links', 'open_link'})
+    _links_era = 0   # A request belongs to the era it was made in.
 
-    def _links_ready(self, thread_id: str) -> None:
+    def drop_links(self) -> None:
+        """The screen was locked, or what is private changed: whatever is still on its way comes to nothing."""
+        with self._lock:
+            self._links_era += 1
+
+    def _links_ready(self, thread_id: str, era: int | None = None) -> int:
+        """Whether a request may go on, and its era. Ask again after anything that took time."""
         with self._lock:
             if self.lock_path.exists():
                 raise RuntimeError('The screen is locked.')
             if self._presentation_hidden:
                 raise RuntimeError('Conversations are hidden while your screen is shared or recorded.')
+            if era not in (None, self._links_era):
+                raise RuntimeError('This was not opened, because the screen was locked or shared meanwhile. Try again.')
             if self._find_thread_locked(thread_id) is None:
                 raise ValueError('This conversation is no longer open.')
+            return self._links_era
 
-    def look_at_links(self, thread_id: str, paths) -> dict:
-        self._links_ready(thread_id)
-        names = [p for p in paths if isinstance(p, str)][:MAX_LOOKS] if isinstance(paths, list) else []
-        return {'ok': True, 'found': {path: look(path, self.checkpoints.home) for path in names}}
+    def look_at_links(self, thread_id: str, paths, era: int | None = None) -> dict:
+        era = self._links_ready(thread_id, era)
+        found = {}
+        for path in [p for p in paths if isinstance(p, str)][:MAX_LOOKS] if isinstance(paths, list) else []:
+            found[path] = look(path, self.checkpoints.home)
+            self._links_ready(thread_id, era)
+        return {'ok': True, 'found': found}
 
-    def open_link(self, thread_id: str, path: str, line: int = 0) -> dict:
-        self._links_ready(thread_id)
+    def open_link(self, thread_id: str, path: str, line: int = 0, era: int | None = None) -> dict:
+        era = self._links_ready(thread_id, era)
         fact = look(path, self.checkpoints.home)
         kind = fact['kind']
         if kind not in ('file', 'folder', 'picture'):
             raise ValueError(refusal(kind, os.path.basename(str(path).rstrip('/')) or '/'))
         real = fact['path']
-        _context, perform = lumen_mcp.asks(getattr(self.desktop, 'mcp', None))
-
-        def show(app: str, bus: str, operation: str, values: dict, args: list[str]) -> dict:
-            done = perform(bus, operation, values)
-            if not (isinstance(done, dict) and done.get('ok')):
-                self._run_on_desktop_main(lambda: self.desktop.open(app, args=args))
-            return {'ok': True, 'app': app, 'path': real}
-
+        head = b'' if kind == 'folder' else _head(real, 8192)
         if kind == 'folder':
-            return show('Files', 'org.lumenstep.files', 'open_folder', {'path': real}, [real])
-        head = _head(real, 8192)
-        if kind == 'picture' or head.startswith(b'%PDF-'):
-            self._run_on_desktop_main(lambda: self.desktop.open('Preview', args=[real]))
-            return {'ok': True, 'app': 'Preview', 'path': real}
-        if b'\0' in head:
-            return show('Files', 'org.lumenstep.files', 'reveal', {'path': real}, ['--select', real])
-        at = max(1, line)
-        return show('Editor', 'org.lumenstep.editor', 'open_file', {'path': real, 'line': at},
-                    ['-LumenLine', str(at), real])
+            app, bus, ask, args = 'Files', 'org.lumenstep.files', ('open_folder', {'path': real}), [real]
+        elif kind == 'picture' or head.startswith(b'%PDF-'):
+            app, bus, ask, args = 'Preview', '', None, [real]
+        elif b'\0' in head:
+            app, bus, ask, args = 'Files', 'org.lumenstep.files', ('reveal', {'path': real}), ['--select', real]
+        else:
+            at = max(1, line)
+            app, bus, ask, args = ('Editor', 'org.lumenstep.editor', ('open_file', {'path': real, 'line': at}),
+                                   ['-LumenLine', str(at), real])
+        if ask:
+            _context, perform = lumen_mcp.asks(getattr(self.desktop, 'mcp', None))
+            self._links_ready(thread_id, era)
+            done = perform(bus, *ask)
+            if isinstance(done, dict):
+                if not done.get('ok'):
+                    raise ValueError(str(done.get('error') or f'{app} could not open this.'))
+                return {'ok': True, 'app': app, 'path': real}
+        self._links_ready(thread_id, era)
+
+        def launch() -> None:
+            # The desktop comes to this later, and the screen may be locked or shared by then.
+            try:
+                self._links_ready(thread_id, era)
+            except (RuntimeError, ValueError):
+                return
+            # The app finds the file again and keeps out of where keys are, whatever has taken its place.
+            self.desktop.open(app, args=['-LumenGuarded', 'YES', *args])
+
+        self._run_on_desktop_main(launch)
+        return {'ok': True, 'app': app, 'path': real}
 
     def _dispatch_link_op(self, op: str, thread_id: str, msg: dict, conn) -> None:
+        era = self._links_era
+
         def run() -> None:
             try:
                 if op == 'open_link':
                     line = msg.get('line')
-                    result = self.open_link(thread_id, str(msg.get('path') or ''), line if type(line) is int else 0)
+                    result = self.open_link(thread_id, str(msg.get('path') or ''), line if type(line) is int else 0, era)
                 else:
-                    result = self.look_at_links(thread_id, msg.get('paths'))
+                    result = self.look_at_links(thread_id, msg.get('paths'), era)
             except Exception as problem:
                 result = {'ok': False, 'error': str(problem)}
             self._reply(conn, {'op': op, 'thread_id': thread_id, 'request': msg.get('request'), **result})

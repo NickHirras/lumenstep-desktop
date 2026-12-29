@@ -38,7 +38,7 @@
  NSMutableArray *unavailable, *late;
 }
 - (id)initAt:(NSString *)folder;
-- (BOOL)forward:(NSArray *)paths recordRecent:(BOOL)recordRecent;
+- (BOOL)forward:(NSArray *)paths recordRecent:(BOOL)recordRecent line:(NSInteger)line guarded:(BOOL)guarded;
 - (NSArray *)requests;
 - (NSArray *)restore:(NSUInteger *)index errors:(NSMutableArray *)errors;
 // After -restore:errors: the records of documents on a drive, a disc, a share
