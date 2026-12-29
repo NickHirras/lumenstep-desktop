@@ -2272,13 +2272,17 @@ def sizes() -> dict[str, int]:
         actions = [s for s in steps if 'tool' in s]
         play = [{**actions[n % len(actions)], 'ms': 0} for n in range(300)]
         broker, thread, message = case.play(*play)
-        state = len(_wire(broker.ui_state_payload()))
+        first = broker.ui_state_payload()
+
+        def size():   # the rest may change by itself, as the microphone and the agent's limits are looked at
+            return len(_wire(dict(first, threads=broker.ui_state_payload()['threads'])))
+        state = size()
         kept = sum(p.stat().st_size for p in case.files())
         for step in message['steps']:
             step['detail'] = False
-        without = len(_wire(broker.ui_state_payload()))
+        without = size()
         steps, message['steps'] = message['steps'], []
-        bare = len(_wire(broker.ui_state_payload()))
+        bare = size()
         details = [broker.step_details.get(thread['id'], message['id'], s['id']) for s in steps]
         return dict(actions=len(steps), state_with_details_recorded=state, state_without_details=without,
                     state_without_steps=bare, details_on_disk=kept, state_if_details_rode_along=state + len(_wire(details)))

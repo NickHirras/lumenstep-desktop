@@ -31,7 +31,9 @@ A sample of an error keeps the reading from before it, as a real one does.
 """
 from __future__ import annotations
 
+import copy
 from datetime import datetime, timezone
+import hashlib
 import json
 import math
 import os
@@ -39,6 +41,7 @@ from pathlib import Path
 import re
 import select
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -48,10 +51,11 @@ import uuid
 
 from adaptive_brightness import PAUSE_MARKERS   # what the seat puts in the runtime folder while nobody looks
 import assistant_drivers as drivers
-from screen_time import write_private
+from assistant_timeline import private_folder
 
 TIMEOUT = 10.0            # seconds an agent has to answer
 MOST_BYTES = 4 << 20      # what it may say in that time
+MOST_KEPT = 256 << 10     # of our own file
 INTERVAL = 300            # between background reads on wall power
 ON_BATTERY = 900
 LONGEST = 3600            # between tries of an agent that keeps failing
@@ -60,6 +64,7 @@ OPENED = 60               # a person who opens a window gets a reading no older 
 AFTER_TURN = 60
 AFTER_LIMIT = 10
 AGAIN = 10                # between two presses of Check Again
+LAST_SAVE = 2.0           # that the end of the session waits for the disk
 LOW = 20                  # percent left
 
 HOUR, DAY = 3600, 86400
@@ -78,6 +83,12 @@ _CODEX_BY_USE = ('self_serve_business_usage_based', 'enterprise_cbp_usage_based'
 _CLAUDE_PLANS = {'pro': 'Pro', 'max': 'Max', 'ultra': 'Ultra', 'team': 'Team', 'enterprise': 'Enterprise'}
 _GROK_PLANS = {'supergrok': 'SuperGrok', 'supergroklite': 'SuperGrok Lite', 'supergrokheavy': 'SuperGrok Heavy',
                'xpremium': 'X Premium', 'xpremiumplus': 'X Premium+'}
+# Why Codex says that a limit is reached.
+_CODEX_REACHED = ('rate_limit_reached', 'workspace_owner_credits_depleted', 'workspace_member_credits_depleted',
+                  'workspace_owner_usage_limit_reached', 'workspace_member_usage_limit_reached')
+# The rows of `get_usage` that we know: kind, length and whether it is for one model.
+_CLAUDE_ROWS = {'session': ('session', SESSION, False), 'weekly_all': ('week', WEEK, False),
+                'weekly_scoped': ('week', WEEK, True)}
 # The limits Claude Code names in an event: kind, scope and length.
 _CLAUDE_EVENTS = {
     'five_hour': ('session', '', SESSION), 'seven_day': ('week', '', WEEK),
@@ -107,6 +118,10 @@ class Refused(Exception):
         super().__init__(self.code)
 
 
+class Stopped(Exception):
+    """Nothing was asked: the screen is locked or dark, the session ends, or the account is another by now."""
+
+
 # ============================================================================
 # What an agent said, as numbers, times and names
 # ============================================================================
@@ -114,6 +129,14 @@ class Refused(Exception):
 def _number(value, low: float = 0.0, high: float = 1e12) -> float | None:
     """A real number in a range. True, NaN and a number in quotes are none."""
     return float(value) if type(value) in (int, float) and low <= value <= high else None
+
+
+def _percent(value) -> float | None:
+    """A share from 0 to 100, or None where it was left out. With anything else there, the reply is not understood."""
+    share = _number(value, 0, 100)
+    if share is None and value is not None:
+        raise Unread('not_understood')
+    return share
 
 
 def _count(value) -> int | None:
@@ -135,7 +158,15 @@ def _when(value, now: float) -> int:
 def _name(value) -> str:
     """A model's name that is fit to show, or ''. `isprintable` is false for control and bidi characters."""
     text = value.strip() if isinstance(value, str) else ''
-    return text if len(text) <= 24 and text.isprintable() and any(c.isalnum() for c in text) else ''
+    fits = len(text) <= 24 and text.isprintable() and '@' not in text and any(c.isalnum() for c in text)
+    return text if fits else ''
+
+
+def _opaque(value) -> str:
+    """An id of theirs as one of ours. It is only ever compared, and could hold anything, such as an address."""
+    if not isinstance(value, str) or not value:
+        return ''
+    return value if value == 'codex' else hashlib.sha256(value.encode('utf-8', 'surrogatepass')).hexdigest()[:16]
 
 
 def _dict(value) -> dict:
@@ -215,7 +246,7 @@ def _codex_windows(bucket: dict, name: str, scope: str, now: float, old=()) -> l
     found = []
     for slot in ('primary', 'secondary'):
         window = _dict(bucket.get(slot))
-        used = _number(window.get('usedPercent'), 0, 1000)
+        used = _percent(window.get('usedPercent'))
         if used is None:
             continue
         source = f'{name}/{slot}'
@@ -228,7 +259,7 @@ def _codex_windows(bucket: dict, name: str, scope: str, now: float, old=()) -> l
         if before.get('reached') and before['resets'] == limit['resets'] and used >= before.get('used', 0):
             limit['reached'] = True
         found.append(limit)
-    if isinstance(bucket.get('rateLimitReachedType'), str):
+    if bucket.get('rateLimitReachedType') in _CODEX_REACHED:
         _reach(found)
     return found
 
@@ -237,14 +268,14 @@ def read_codex(reply: dict, now: float) -> dict:
     general = _dict(reply.get('rateLimits'))
     if not general:
         raise Unread('not_understood')
-    name = general.get('limitId') if isinstance(general.get('limitId'), str) else 'codex'
-    limits = _codex_windows(general, name[:64], '', now)
+    name = _opaque(general.get('limitId')) or 'codex'
+    limits = _codex_windows(general, name, '', now)
     if reply.get('ordinaryUsageAllowed') is False:
         _reach(limits)
     by_use = general.get('planType') in _CODEX_BY_USE or _dict(general.get('credits')).get('unlimited') is True
     if not limits and (own := _dict(general.get('individualLimit'))):
         # A workspace may give each person a sum for the month in place of windows.
-        left, resets = _number(own.get('remainingPercent'), 0, 100), _when(own.get('resetsAt'), now)
+        left, resets = _percent(own.get('remainingPercent')), _when(own.get('resetsAt'), now)
         if own.get('limit') == 'unlimited':
             limits = [make_limit('month', resets=resets, at=now, unlimited=True)]
         elif left is not None:
@@ -254,9 +285,9 @@ def read_codex(reply: dict, now: float) -> dict:
         raise Unread('not_understood')
     for key, bucket in list(_dict(reply.get('rateLimitsByLimitId')).items())[:16]:
         # The general limit is listed here again. One without a name we can show is left out.
-        bucket = _dict(bucket)
-        if key != name and bucket.get('limitId') != name and (scope := _name(bucket.get('limitName'))):
-            limits += _codex_windows(bucket, str(key)[:64], scope, now)
+        bucket, key = _dict(bucket), _opaque(key)
+        if name not in (key, _opaque(bucket.get('limitId'))) and (scope := _name(bucket.get('limitName'))):
+            limits += _codex_windows(bucket, key, scope, now)
     resets = _count(_dict(reply.get('rateLimitResetCredits')).get('availableCount')) or 0
     return reading(limits, plan=_CODEX_PLANS.get(str(general.get('planType')), ''), early_resets=min(resets, 99),
                    billed=not limits)
@@ -266,10 +297,7 @@ def _codex_update(record: dict, snapshot: dict, now: float) -> bool:
     """Merge what Codex says during a turn. It leaves out what it does not know, which clears nothing."""
     limits = record['limits']
     known = {limit['source'].rpartition('/')[0]: limit['scope'] for limit in limits if limit.get('source')}
-    name = snapshot.get('limitId')
-    if not isinstance(name, str):
-        name = next((bucket for bucket, scope in known.items() if not scope), 'codex')
-    name = name[:64]
+    name = _opaque(snapshot.get('limitId')) or next((bucket for bucket, scope in known.items() if not scope), 'codex')
     scope = known.get(name, '' if name == 'codex' else _name(snapshot.get('limitName')))
     if not scope and name != 'codex' and name not in known:
         return False
@@ -277,7 +305,7 @@ def _codex_update(record: dict, snapshot: dict, now: float) -> bool:
     if found:
         gone = {limit['source'] for limit in found}
         record['limits'] = _apart(found + [limit for limit in limits if limit.get('source') not in gone])
-    elif isinstance(snapshot.get('rateLimitReachedType'), str):
+    elif snapshot.get('rateLimitReachedType') in _CODEX_REACHED:
         _reach([limit for limit in limits if limit['scope'] == scope])
     record['plan'] = _CODEX_PLANS.get(str(snapshot.get('planType')), '') or record['plan']
     return bool(found)
@@ -309,10 +337,19 @@ def _claude_extra(limits: dict) -> dict:
     return extra
 
 
+def _claude_was_free(session) -> None:
+    """Refuse an answer that does not show in full that asking used no model."""
+    session = _dict(session)
+    used = [_number(session.get(key)) for key in ('total_cost_usd', 'total_api_duration_ms')]
+    models = session.get('model_usage')
+    if any(used) or isinstance(models, dict) and models:
+        raise Unread('spent')   # see Usage._settle
+    if used != [0, 0] or models != {}:
+        raise Unread('not_understood')
+
+
 def read_claude(reply: dict, now: float) -> dict:
-    session = _dict(reply.get('session'))
-    if session.get('total_cost_usd') or session.get('total_api_duration_ms') or session.get('model_usage'):
-        raise Unread('spent')   # see Usage._look
+    _claude_was_free(reply.get('session'))
     available, plan = reply.get('rate_limits_available'), reply.get('subscription_type')
     if available is False:
         if plan is None:
@@ -321,12 +358,9 @@ def read_claude(reply: dict, now: float) -> dict:
     said = _dict(reply.get('rate_limits'))
     found = []   # kind, scope, length, percent used, and the row with the rest
     for row in _rows(said.get('limits')):
-        group = str(row.get('group') or row.get('kind') or '')
-        kind, window = (('session', SESSION) if group.startswith('session') else
-                        ('week', WEEK) if group.startswith('weekly') else ('', 0))
-        scoped = row.get('scope') is not None or str(row.get('kind')).endswith('_scoped')
+        kind, window, scoped = _CLAUDE_ROWS.get(str(row.get('kind')), ('', 0, False))
         scope = _name(_dict(_dict(row.get('scope')).get('model')).get('display_name'))
-        if kind and bool(scope) == scoped:   # one for a part we cannot name is left out
+        if kind and (row.get('scope') is not None) == scoped == bool(scope):   # one for a part we cannot name is left out
             found.append((kind, scope, window, row.get('percent_precise'), row.get('percent'), row))
     if not found:   # a version from before that list
         older = [(*what, _dict(said.get(key))) for key, what in _CLAUDE_EVENTS.items()]
@@ -335,8 +369,8 @@ def read_claude(reply: dict, now: float) -> dict:
         found = [(*what, row.get('utilization_precise'), row.get('utilization'), row) for *what, row in older]
     limits = []
     for kind, scope, window, precise, whole, row in found:
-        used = _number(precise, 0, 1000)
-        used = _number(whole, 0, 1000) if used is None else used
+        used = _percent(precise)
+        used = _percent(whole) if used is None else used
         if used is not None:
             limits.append(make_limit(kind, scope, used=used, window=window, resets=_when(row.get('resets_at'), now), at=now))
     if not limits:
@@ -349,6 +383,8 @@ def read_claude(reply: dict, now: float) -> dict:
 def _claude_event(record: dict, info: dict, now: float) -> bool:
     """Merge a `rate_limit_event`. It is about one limit and has a figure only sometimes."""
     what = _CLAUDE_EVENTS.get(str(info.get('rateLimitType')))
+    if info.get('status') not in ('allowed', 'allowed_warning', 'rejected'):
+        return False
     if info.get('isUsingOverage') is True or info.get('overageInUse') is True:
         record['extra'] = {**record['extra'], 'on': True}
     elif info.get('status') == 'rejected' and info.get('overageStatus') == 'rejected':
@@ -356,7 +392,7 @@ def _claude_event(record: dict, info: dict, now: float) -> bool:
     if what is None:
         return False
     kind, scope, window = what
-    used, resets = _number(info.get('utilization'), 0, 2), _when(info.get('resetsAt'), now)   # 1 is all of it
+    used, resets = _number(info.get('utilization'), 0, 1), _when(info.get('resetsAt'), now)   # 1 is all of it
     new = make_limit(kind, scope, used=None if used is None else used * 100, window=window, resets=resets, at=now)
     # An event says "opus" where a reading has the model's own name.
     old = next((limit for limit in record['limits'] if limit['kind'] == kind
@@ -368,7 +404,7 @@ def _claude_event(record: dict, info: dict, now: float) -> bool:
             record['limits'].remove(old)   # a new window, and the figure was about the one before
         return False
     if old is not None:
-        new.update(id=old['id'], scope=old['scope'], resets=resets or old['resets'])
+        new.update(id=old['id'], scope=old['scope'], resets=resets or (old['resets'] if old['resets'] > now else 0))
     record['limits'] = _apart([new] + [limit for limit in record['limits'] if limit is not old])
     return True
 
@@ -387,6 +423,8 @@ def read_antigravity(reply: dict, now: float) -> dict:
         for bucket in _rows(group.get('buckets')):
             kind, window = {'5h': ('session', SESSION), 'weekly': ('week', WEEK)}.get(str(bucket.get('window')), ('', 0))
             left = _number(bucket.get('remaining_fraction'), 0, 1)
+            if left is None and bucket.get('remaining_fraction') is not None:
+                raise Unread('not_understood')
             if scope and kind and left is not None and bucket.get('disabled') is not True:
                 limits.append(make_limit(kind, scope, used=100 * (1 - left), window=window,
                                          resets=_when(bucket.get('reset_time'), now), at=now, models=models))
@@ -402,16 +440,23 @@ def read_copilot(reply: dict, now: float) -> dict:
     limits, endless, by_use, extra = [], False, False, {'on': False}
     # `completions` are the suggestions of an editor, which Assistant does not use.
     for key, scope in (('premium_interactions', ''), ('chat', 'Chat')):
-        shot = _dict(shots.get(key))
+        if shots.get(key) is None:
+            continue
+        shot = _dict(shots[key])
         total, used = _count(shot.get('entitlementRequests')), _number(shot.get('usedRequests'), 0, 1e9)
         pays_on = shot.get('overageAllowedWithExhaustedQuota') is True
+        if shot.get('hasQuota') is False:   # this plan has no such allowance
+            by_use |= pays_on
+            continue
+        if shot.get('hasQuota') is not True:
+            raise Unread('not_understood')
         if shot.get('isUnlimitedEntitlement') is True or shot.get('entitlementRequests') == -1:
             endless = True
             continue
-        if not total or shot.get('hasQuota') is False:   # this plan has no such allowance
+        if not total:
             by_use |= pays_on
             continue
-        left = _number(shot.get('remainingPercentage'), 0, 100)
+        left = _percent(shot.get('remainingPercentage'))
         if left is None and used is not None:
             left = max(0.0, 100 * (1 - used / total))
         if left is None:
@@ -437,7 +482,7 @@ def read_grok(reply: dict, now: float) -> dict:
     period = _dict(config.get('currentPeriod'))
     kind = {'USAGE_PERIOD_TYPE_WEEKLY': 'week', 'USAGE_PERIOD_TYPE_MONTHLY': 'month'}.get(str(period.get('type')))
     start, end = _when(period.get('start'), now), _when(period.get('end'), now)
-    used = _number(config.get('creditUsagePercent', 0), 0, 1000)   # it leaves a zero out
+    used = _percent(config.get('creditUsagePercent', 0))   # it leaves a zero out
     if not kind or not end or used is None:
         raise Unread('not_understood')
     window = end - start if start and _kind(end - start) == kind else WEEK if kind == 'week' else _month_before(end)
@@ -449,21 +494,51 @@ def read_grok(reply: dict, now: float) -> dict:
 # Asking an agent's program
 # ============================================================================
 
-class _Cli:
-    """An agent's program for one question: a deadline, a bound on what it may say, and nothing left behind."""
+class Children:
+    """The programs that run for a question. None starts once nobody may look, and none outlives the desktop."""
 
-    def __init__(self, cmd: list[str], env: dict, cwd: str, until: float, live: set, *, framed: bool = False):
+    def __init__(self, may=lambda: True):
+        self._may, self._lock = may, threading.Lock()
+        self._all: set[_Cli] = set()
+        self._closed = False
+
+    def start(self, cli: _Cli, cmd: list[str], **how) -> None:
+        with self._lock:   # so that `close` meets every program that was started
+            if self._closed or not self._may():
+                raise Stopped
+            cli.proc = subprocess.Popen(cmd, **how)
+            self._all.add(cli)
+
+    def left(self) -> int:
+        with self._lock:
+            return len(self._all)
+
+    def drop(self, cli: _Cli) -> None:
+        with self._lock:
+            self._all.discard(cli)
+
+    def close(self) -> None:
+        with self._lock:
+            self._closed, running = True, list(self._all)
+        for cli in running:
+            cli.kill()
+
+
+class _Cli:
+    """An agent's program for one question: a deadline and a bound for all that is said, and nothing left behind."""
+
+    def __init__(self, cmd: list[str], env: dict, cwd: str, until: float, live: Children, *, framed: bool = False):
         self.until, self.framed, self._live = until, framed, live
         self._buffer, self._total, self._next = b'', 0, 0
+        self._reaping = threading.Lock()   # its number means its own group only until it is reaped
         try:
             # Its errors may name the account, so nobody keeps them.
-            self.proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                         stderr=subprocess.DEVNULL, start_new_session=True)
+            live.start(self, cmd, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                       stderr=subprocess.DEVNULL, start_new_session=True, bufsize=0)
         except (OSError, ValueError):
             raise Unread('no_answer') from None
-        self._live.add(self)
-        self._poll = select.poll()
-        self._poll.register(self.proc.stdout, select.POLLIN | select.POLLHUP)
+        self._in, self._out = self.proc.stdin.fileno(), self.proc.stdout.fileno()
+        os.set_blocking(self._in, False)
 
     def __enter__(self):
         return self
@@ -471,17 +546,29 @@ class _Cli:
     def __exit__(self, *_):
         self.close()
 
-    def _more(self) -> bool:
-        """Read what is there. False at its end."""
-        wait = self.until - time.monotonic()
-        if wait <= 0 or not self._poll.poll(wait * 1000):
+    def _ready(self, writing: bool = False) -> set[int]:
+        """Wait until it says something, or listens. Its ends that are ready."""
+        poll, left = select.poll(), self.until - time.monotonic()
+        poll.register(self._out, select.POLLIN)
+        if writing:
+            poll.register(self._in, select.POLLOUT)
+        ready = {end for end, _what in poll.poll(left * 1000)} if left > 0 else ()
+        if not ready:
             raise Unread('no_answer')
-        chunk = os.read(self.proc.stdout.fileno(), 65536)
+        return ready
+
+    def _read(self) -> bool:
+        """Take what it said. False at its end."""
+        chunk = os.read(self._out, 65536)
         self._buffer += chunk
         self._total += len(chunk)
         if self._total > MOST_BYTES:
             raise Unread('not_understood')
         return bool(chunk)
+
+    def _more(self) -> bool:
+        self._ready()
+        return self._read()
 
     def everything(self) -> bytes:
         self.proc.stdin.close()
@@ -490,13 +577,20 @@ class _Cli:
         return self._buffer
 
     def send(self, message: dict) -> None:
+        """Say all of it by the deadline. It is heard out meanwhile, or both could wait for each other."""
         raw = json.dumps(message, separators=(',', ':')).encode()
         raw = b'Content-Length: %d\r\n\r\n%s' % (len(raw), raw) if self.framed else raw + b'\n'
-        try:
-            self.proc.stdin.write(raw)
-            self.proc.stdin.flush()
-        except (OSError, ValueError):
-            raise Unread('no_answer') from None
+        while raw:
+            ready = self._ready(writing=True)
+            if self._out in ready and not self._read():
+                raise Unread('no_answer')
+            if self._in in ready:
+                try:
+                    raw = raw[os.write(self._in, raw):]
+                except BlockingIOError:
+                    pass
+                except OSError:
+                    raise Unread('no_answer') from None
 
     def _take(self) -> bytes | None:
         """One message, once all of it is there."""
@@ -530,14 +624,15 @@ class _Cli:
                 return message
 
     def call(self, method: str, params: dict | None = None) -> dict:
-        """Ask in JSON-RPC. What it asks back is refused."""
+        """Ask in JSON-RPC. What it asks back is refused, if its number is one that we would give back."""
         self._next += 1
         self.send({'jsonrpc': '2.0', 'id': self._next, 'method': method, **({} if params is None else {'params': params})})
         while True:
             message = self.hear()
             if 'method' in message:
-                if 'id' in message:
-                    self.send({'jsonrpc': '2.0', 'id': message['id'],
+                number = message.get('id')
+                if type(number) is int and abs(number) < 1 << 63 or isinstance(number, str) and 0 < len(number) <= 64:
+                    self.send({'jsonrpc': '2.0', 'id': number,
                                'error': {'code': -32601, 'message': 'Not available.'}})
             elif message.get('id') == self._next:
                 if 'error' in message:
@@ -557,34 +652,48 @@ class _Cli:
                 return False
             time.sleep(0.02)
 
-    def close(self, *, now: bool = False) -> None:
-        """Let it leave by itself for a moment, then end it with all it started."""
-        try:
-            self.proc.stdin.close()
-        except OSError:
-            pass
-        if self.proc.returncode is None:
-            for number, patience in ((signal.SIGTERM, 0 if now else 0.5), (signal.SIGKILL, 0 if now else 1.5)):
-                self._gone(patience)
+    def _signal(self, number: int) -> None:
+        with self._reaping:
+            if self.proc.returncode is None:
                 try:
                     os.killpg(self.proc.pid, number)
                 except OSError:
                     pass
-            self.proc.wait()
-        if not now:   # another thread may still read
-            self.proc.stdout.close()
-        self._live.discard(self)
+
+    def kill(self) -> None:
+        """End it now, from any thread. The one that asks wakes up and closes the rest: its ends may be in use there."""
+        self._signal(signal.SIGKILL)
+
+    def close(self) -> None:
+        """Let it leave by itself for a moment, then end it with all it started."""
+        self.proc.stdin.close()
+        for number, patience in ((signal.SIGTERM, 0.5), (signal.SIGKILL, 1.5)):
+            self._gone(patience)
+            self._signal(number)
+        if self._gone(1.0):
+            with self._reaping:
+                self.proc.wait()
+        self.proc.stdout.close()
+        self._live.drop(self)
 
 
 class _Asker:
     """How to start one agent for a question, in an empty folder of its own."""
 
-    def __init__(self, agent: dict, home: Path, folder: str, live: set):
-        self.id, self.binary, self.version = agent['id'], agent['binary'], str(agent.get('version') or '')
+    def __init__(self, agent: dict, home: Path, folder: str, live: Children):
+        self.id, self.binary = agent['id'], agent['binary']
         self.folder, self.live, self.until = folder, live, time.monotonic() + TIMEOUT
         self.request = drivers.TurnRequest('', folder, title_only=True)   # no desktop tools
         self.env = drivers._child_env(self.request, is_agy=self.id == 'antigravity', is_copilot=self.id == 'copilot')
         self.env['HOME'] = str(home)
+
+    def program(self) -> tuple:
+        """What tells the program on disk from one that takes its place."""
+        try:
+            info = os.stat(self.binary)
+        except OSError:
+            raise Unread('no_answer') from None
+        return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
 
     def open(self, *args: str, framed: bool = False) -> _Cli:
         return _Cli([self.binary, *args], self.env, self.folder, self.until, self.live, framed=framed)
@@ -601,7 +710,7 @@ def _codex_server(asker: _Asker) -> _Cli:
     return cli
 
 
-def _codex_limits(cli: _Cli, clock) -> dict:
+def _codex_limits(cli: _Cli, now: float) -> dict:
     try:
         reply = cli.call('account/rateLimits/read')
     except Refused as exc:
@@ -612,15 +721,15 @@ def _codex_limits(cli: _Cli, clock) -> dict:
         if isinstance(kind, str) and kind != 'chatgpt':
             return reading([], billed=True)
         raise Unread('no_answer') from None
-    return read_codex(reply, clock())
+    return read_codex(reply, now)
 
 
-def ask_codex(asker: _Asker, clock) -> dict:
+def ask_codex(asker: _Asker, now: float) -> dict:
     with _codex_server(asker) as cli:
-        return _codex_limits(cli, clock)
+        return _codex_limits(cli, now)
 
 
-def ask_claude(asker: _Asker, clock) -> dict:
+def ask_claude(asker: _Asker, now: float) -> dict:
     """Ask for the limits of the plan alone.
 
     Claude Code starts a turn only for a message of type `user`, and this function has no way to write one: both
@@ -639,7 +748,7 @@ def ask_claude(asker: _Asker, clock) -> dict:
                     break
             if answer.get('subtype') != 'success':
                 raise Unread('after_next_reply')   # a version that cannot say. It still does during a turn
-        return read_claude(_dict(answer.get('response')), clock())
+        return read_claude(_dict(answer.get('response')), now)
 
 
 def _version(text: str) -> tuple[int, ...]:
@@ -647,37 +756,41 @@ def _version(text: str) -> tuple[int, ...]:
     return tuple(int(part) for part in match.groups()) if match else ()
 
 
-def ask_antigravity(asker: _Asker, clock) -> dict:
-    if _version(asker.version) < AGY_FIRST:
-        # It may have been updated since. An older one could take "usage" for a prompt, so it is never asked.
-        with asker.open('--version') as cli:
-            version = _version(cli.everything()[:200].decode('utf-8', 'replace'))
-        if not version:
-            raise Unread('not_understood')
-        if version < AGY_FIRST:
-            raise Unread('needs_update', '.'.join(map(str, AGY_FIRST)))
+def ask_antigravity(asker: _Asker, now: float) -> dict:
+    # An older one could take "usage" for a prompt. The program may have been replaced since anybody looked, so the one
+    # that is there now says its version first, every time.
+    program = asker.program()
+    with asker.open('--version') as cli:
+        said = cli.everything()[:200].decode('utf-8', 'replace')
+    version = _version(said)
+    if not version:
+        raise Unread('not_understood' if said.strip() else 'no_answer')
+    if version < AGY_FIRST:
+        raise Unread('needs_update', '.'.join(map(str, AGY_FIRST)))
+    if asker.program() != program:
+        raise Unread('no_answer')
     with asker.open('usage', '--json') as cli:
         raw = cli.everything()
     try:
-        return read_antigravity(_dict(json.loads(raw)), clock())
+        return read_antigravity(_dict(json.loads(raw)), now)
     except (ValueError, RecursionError):
         raise Unread('not_understood' if raw.strip() else 'no_answer') from None
 
 
-def ask_copilot(asker: _Asker, clock) -> dict:
+def ask_copilot(asker: _Asker, now: float) -> dict:
     with asker.open('--headless', '--no-auto-update', '--stdio', framed=True) as cli:
         try:
             cli.call('ping', {'message': ''})
-            return read_copilot(cli.call('account.getQuota', {}), clock())
+            return read_copilot(cli.call('account.getQuota', {}), now)
         except Refused as exc:
             raise Unread('needs_update' if exc.unknown else 'no_answer') from None
 
 
-def ask_grok(asker: _Asker, clock) -> dict:
+def ask_grok(asker: _Asker, now: float) -> dict:
     with asker.open('agent', 'stdio') as cli:
         try:
             cli.call('initialize', {'protocolVersion': 1, 'clientCapabilities': {}})
-            return read_grok(cli.call('_x.ai/billing', {}), clock())
+            return read_grok(cli.call('_x.ai/billing', {}), now)
         except (Refused, Unread) as exc:
             # Nobody promised this method. An answer we do not know is no error of the person's.
             raise Unread('no_answer' if getattr(exc, 'note', '') == 'no_answer' else 'not_shared') from None
@@ -688,37 +801,59 @@ READERS = {'codex': ask_codex, 'claude': ask_claude, 'antigravity': ask_antigrav
 RESETS = ('codex',)   # agents whose early reset can be used from here
 
 
-def ask(agent: dict, home: Path, runtime_dir: Path, live: set, clock=time.time) -> dict:
-    """Read one agent now. Raises `Unread`."""
+def ask(agent: dict, home: Path, runtime_dir: Path, live: Children | None = None, clock=time.time) -> dict:
+    """Read one agent now. Raises `Unread`, or `Stopped` when nothing may start."""
+    now = clock()   # a figure is no newer than the question
     if drivers.test_mode_enabled():
-        return sample(agent['id'], runtime_dir, clock())
+        return sample(agent['id'], runtime_dir, now)
     with tempfile.TemporaryDirectory(prefix='usage-', dir=runtime_dir) as folder:
         try:
-            return READERS[agent['id']](_Asker(agent, home, folder, live), clock)
+            return READERS[agent['id']](_Asker(agent, home, folder, live or Children()), now)
         except Refused:
             raise Unread('no_answer') from None
 
 
-def redeem(agent: dict, key: str, home: Path, runtime_dir: Path, live: set, clock=time.time) -> tuple[str, dict | None]:
-    """Use an early reset. Returns the outcome, or 'failed' when none came, and a new reading if there is one."""
+def redeem(agent: dict, key: str, home: Path, runtime_dir: Path, live: Children | None = None, clock=time.time,
+           may=lambda: True) -> tuple[str, dict | None, bool]:
+    """Use an early reset, if the account still has one to offer.
+
+    Returns the outcome, or 'failed' when none came, a new reading if there is one, and whether the agent said how
+    this request ended. Raises `Unread` when the limits could not be read before, and `Stopped` when `may`, asked
+    last of all, says no. Nothing was used then.
+    """
+    def refused(before):
+        if _offered(before, clock()):
+            return None
+        return 'nothing_to_reset' if before['early_resets'] else 'none_left', before, False
+
     if drivers.test_mode_enabled():
-        fresh = sample(agent['id'], runtime_dir, clock(), after_reset=True)
-        return 'reset', fresh
+        if no := refused(sample(agent['id'], runtime_dir, clock())):
+            return no
+        if not may():
+            raise Stopped
+        return 'reset', sample(agent['id'], runtime_dir, clock(), after_reset=True), True
     with tempfile.TemporaryDirectory(prefix='usage-', dir=runtime_dir) as folder:
-        outcome, fresh = 'failed', None
         try:
-            with _codex_server(_Asker(agent, home, folder, live)) as cli:
+            with _codex_server(_Asker(agent, home, folder, live or Children())) as cli:
+                if no := refused(_codex_limits(cli, clock())):
+                    return no
+                if not may():
+                    raise Stopped
+                outcome, fresh = 'failed', None
                 cli.until = time.monotonic() + TIMEOUT
                 try:
                     said = cli.call('account/rateLimitResetCredit/consume', {'idempotencyKey': key}).get('outcome')
                     outcome = _RESET_OUTCOMES.get(said if isinstance(said, str) else '', 'failed')
-                except Refused:
+                except (Refused, Unread):
                     pass
                 cli.until = time.monotonic() + TIMEOUT
-                fresh = _codex_limits(cli, clock)
-        except (Unread, Refused):
-            pass
-        return outcome, fresh
+                try:
+                    fresh = _codex_limits(cli, clock())
+                except (Refused, Unread):
+                    pass
+                return outcome, fresh, outcome != 'failed'
+        except Refused:
+            raise Unread('no_answer') from None
 
 
 # ============================================================================
@@ -867,22 +1002,36 @@ def _verdict(limits: list[dict], extra_on: bool) -> dict:
     return dict(best, scopes_out=[scope for scope, verdict in verdicts.items() if scope and verdict['state'] == 'out'])
 
 
-def _tokens(name: str) -> set[str]:
-    return set(re.findall(r'[a-z]+|\d+', name.casefold()))
+def _offered(read: dict, now: float) -> bool:
+    """Whether an early reset would help: one is left, and a limit that counts for everything is low."""
+    return read['early_resets'] > 0 and any(
+        not limit['scope'] and _shown(limit, now).get('left', 100) <= LOW for limit in read['limits'])
+
+
+def _words(name: str) -> set[str]:
+    """The words of a model's name or id. A version is one word, so that 5 is not 5.5, and `5-5` is."""
+    return {word.replace('-', '.') for word in re.findall(r'[^\W\d_]+|\d{4,}|\d{1,3}(?:[.-]\d{1,3}(?!\d))*', name.casefold())}
+
+
+# What a name may have beside another and still mean the same model. `mini` or `spark` make another one of it.
+_SAME_MODEL = {'claude', 'anthropic', 'gpt', 'openai', 'gemini', 'google', 'grok', 'xai', 'models', 'model', 'thinking',
+               'preview', 'latest', 'low', 'medium', 'high'}
+
+
+def _same(scope: str, name: str) -> bool:
+    of, chosen = _words(scope), _words(name)
+    letters = {word for word in of if not word[0].isdigit()}
+    if not letters or not chosen:
+        return False
+    if of <= chosen:   # one word names a family, such as Opus. More of them name a model
+        return len(of) == 1 or all(word[0].isdigit() or word in _SAME_MODEL for word in chosen - of)
+    return len(chosen) == 1 and chosen == letters   # `opus`, for the newest of a family
 
 
 def applies(limit: dict, names: list[str]) -> bool:
     """Whether a limit counts for a model, given by its id and its label."""
-    if not limit['scope']:
-        return True
-    for scope in (limit['scope'], *limit.get('models', ())):
-        for name in names:
-            of, chosen = scope.casefold(), name.casefold()
-            if of in chosen or len(chosen) >= 3 and chosen in of and not of.startswith(chosen + '-'):   # -mini is another
-                return True
-            if len(_tokens(scope)) > 1 and _tokens(scope) <= _tokens(name):
-                return True
-    return False
+    return not limit['scope'] or any(
+        _same(scope, name) for scope in (limit['scope'], *limit.get('models', ())) for name in names)
 
 
 # ============================================================================
@@ -901,7 +1050,7 @@ def _oldest(record: dict) -> float:
 
 def _blank() -> dict:
     return dict(limits=[], plan='', early_resets=0, extra={'on': False}, billed=False, at=0.0, source='',
-                note='', version='', tried=0.0, failures=0, key='', result='')
+                note='', version='', tried=0.0, failures=0, key='', result='', heard=set())
 
 
 def _thread(work) -> None:
@@ -916,7 +1065,9 @@ class Usage:
 
     def __init__(self, path: Path, *, agents, home: Path, runtime_dir: Path, on_battery=lambda: False,
                  changed=lambda: None, clock=time.time, start=_thread, ask=ask, redeem=redeem):
-        self.path, self.home, self.runtime_dir = Path(path), Path(home), Path(runtime_dir)
+        path = Path(path)   # someone may keep `~/.local` on another disk. From the folder itself on, no link is followed
+        self.path = Path(os.path.realpath(path.parent.parent)) / path.parent.name / path.name
+        self.home, self.runtime_dir = Path(home), Path(runtime_dir)
         self._agents = agents   # the signed-in online ones, in the order of the Accounts tab
         self._on_battery, self._changed, self._clock = on_battery, changed, clock
         self._start, self._ask, self._redeem = start, ask, redeem
@@ -927,19 +1078,29 @@ class Usage:
         self._reading: set[str] = set()
         self._asked: set[str] = set()   # agents a person waits for
         self._never: set[str] = set()   # agents not to ask again in this session
-        self._live: set = set()         # their programs
+        self._accounts: dict[str, int] = {}    # how often the account of an agent may have changed
+        self._signing_in: set[str] = set()     # agents whose account may change at any moment
+        self._live = Children(lambda: not self._away())   # their programs
         self._checked = self._looked = 0.0
         self._round = self._dirty = False
         self._load()
 
     # --- The file ---
 
+    def _read_file(self) -> bytes:
+        """The file, if it is one, and ours. Anything else in its place is not waited for and not followed."""
+        with private_folder(self.path.parent) as folder:
+            fd = os.open(self.path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=folder)
+        with os.fdopen(fd, 'rb') as file:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_size > MOST_KEPT:
+                return b''
+            return file.read(MOST_KEPT)
+
     def _load(self) -> None:
         """Take over the last readings. Whatever is odd in the file is left out."""
         try:
-            if self.path.stat().st_size > 256 * 1024:
-                return
-            saved = _dict(json.loads(self.path.read_text(encoding='utf-8')))
+            saved = _dict(json.loads(self._read_file()))
         except (OSError, ValueError, RecursionError):
             return
         now = self._clock()
@@ -951,12 +1112,12 @@ class Usage:
                     continue
                 more = {key: limit[key] for key in ('reached', 'unlimited') if limit.get(key) is True}
                 more |= {key: limit[key] for key in ('used_count', 'limit_count') if _count(limit.get(key)) is not None}
-                if isinstance(limit.get('source'), str):
-                    more['source'] = limit['source'][:80]
+                if re.fullmatch('(codex|[0-9a-f]{16})/(primary|secondary)', str(limit.get('source'))):
+                    more['source'] = limit['source']
                 if isinstance(limit.get('models'), list):
                     more['models'] = [name for name in limit['models'][:32] if _name(name)]
                 record['limits'].append(make_limit(
-                    kind, scope, used=_number(limit.get('used'), 0, 1000), window=_number(limit.get('window')) or 0,
+                    kind, scope, used=_number(limit.get('used'), 0, 100), window=_number(limit.get('window')) or 0,
                     resets=int(_number(limit.get('resets')) or 0), at=at, **more))
             extra = _dict(row.get('extra'))
             record['extra'] = {'on': extra.get('on') is True, **{
@@ -970,19 +1131,41 @@ class Usage:
                 record['key'] = row['key']
             self._records[str(agent_id)[:80]] = record
 
-    def _save(self) -> None:
-        """Write the readings. A disk can be slow, so this is no work for the main loop, and no window waits for it."""
+    def _save(self, *, last: bool = False) -> bool:
+        """Write the readings, and say whether they will still be there after a power cut.
+
+        A disk can be slow, so this is no work for the main loop, and no window waits for it. Once the session ends,
+        only the last one is made, and only if there is something new.
+        """
+        kept = ('limits', 'plan', 'early_resets', 'extra', 'billed', 'at', 'source', 'key')
+        name = f'.{self.path.name}.{uuid.uuid4().hex}'
         with self._saving:
-            with self._lock:
-                kept = ('limits', 'plan', 'early_resets', 'extra', 'billed', 'at', 'source', 'key')
-                raw = json.dumps({'version': 1, 'agents': {
-                    agent_id: {key: record[key] for key in kept} for agent_id, record in self._records.items()
-                    if record['at'] or record['key']}}, ensure_ascii=False).encode()
-                self._dirty = False
+            if not self._dirty if last else self._ended.is_set():
+                return False
             try:
-                write_private(self.path, raw)
-            except OSError as exc:   # the readings still count until the session ends
+                with self._lock:
+                    raw = json.dumps({'version': 1, 'agents': {
+                        agent_id: {key: record[key] for key in kept} for agent_id, record in self._records.items()
+                        if record['at'] or record['key']}}).encode()
+                    self._dirty = False
+                with private_folder(self.path.parent, create=True) as folder:
+                    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+                    fd = os.open(name, flags, 0o600, dir_fd=folder)
+                    try:
+                        with os.fdopen(fd, 'wb') as file:
+                            file.write(raw)
+                            file.flush()
+                            os.fsync(fd)
+                        os.replace(name, self.path.name, src_dir_fd=folder, dst_dir_fd=folder)
+                    except BaseException:
+                        os.unlink(name, dir_fd=folder)
+                        raise
+                    os.fsync(folder)
+                return True
+            except Exception as exc:   # the readings still count until the session ends
                 print(f'Assistant usage was not saved: {type(exc).__name__}', file=sys.stderr)
+                self._dirty = True
+                return False
 
     # --- What the windows get ---
 
@@ -1009,22 +1192,20 @@ class Usage:
             note = note if state == 'unknown' and not limits else ''
         elif note:
             state = 'error'
-        offers = (agent_id in RESETS and record['early_resets'] > 0
-                  and any(not limit['scope'] and limit.get('left', 100) <= LOW for limit in limits))
         out = dict(
             id=agent_id, name=agent['name'], state=state, plan=record['plan'],
             checked=int(_oldest(record)),   # so that no figure looks newer than it is
             source=record['source'], note=note, note_version=record['version'],
             page=PAGES.get(agent_id, '') if state == 'unreported' else '', limits=limits,
             binding=(verdict['binding'] or {}).get('id', ''), back=verdict['back'] if verdict['state'] == 'out' else 0,
-            scopes_out=verdict['scopes_out'], early_resets=record['early_resets'], early_reset_offer=offers,
-            extra=dict(record['extra']))
+            scopes_out=verdict['scopes_out'], early_resets=record['early_resets'],
+            early_reset_offer=agent_id in RESETS and _offered(record, now), extra=dict(record['extra']))
         if record['result']:
             out['early_reset_result'] = record['result']
         return out
 
     def alert(self, agent_id: str, model: str = '', label: str = '') -> dict | None:
-        """What a chat with this agent and model has to say about its limits, or None."""
+        """What a chat with this agent and model has to say about its limits, or None. Ask only for a signed-in agent."""
         now = self._clock()
         with self._lock:
             verdict = self._for_model(agent_id, model, label, now)
@@ -1036,11 +1217,12 @@ class Usage:
 
     def _for_model(self, agent_id: str, model: str, label: str, now: float) -> dict:
         record = self._records.get(agent_id) or _blank()
-        names, extra_on = [name for name in (model, label) if name], record['extra']['on']
-        chosen = [_shown(limit, now) for limit in record['limits'] if applies(limit, names)]
-        if chosen:
-            return _judge(chosen, extra_on)
-        return _verdict([_shown(limit, now) for limit in record['limits']], extra_on)
+        names, limits = [name for name in (model, label) if name], [_shown(limit, now) for limit in record['limits']]
+        if not names:
+            return _verdict(limits, record['extra']['on'])
+        # A model that belongs to no group has nothing said about it.
+        about = [shown for shown, limit in zip(limits, record['limits']) if applies(limit, names)]
+        return _judge(about, record['extra']['on'])
 
     # --- What an agent says during a turn ---
 
@@ -1058,7 +1240,17 @@ class Usage:
         with self._lock:
             record = self._record(agent_id)
             before = self._looks(agent_id, now)
-            told = merge(record, said, now)
+            after = copy.deepcopy(record)
+            try:
+                told = merge(after, said, now)
+            except Unread:
+                return False
+            # A check that is under way asked before this was said. See `_take`.
+            was, is_ = ({limit['id']: limit for limit in each['limits']} for each in (record, after))
+            record['heard'] |= {limit_id for limit_id in was.keys() | is_.keys() if was.get(limit_id) != is_.get(limit_id)}
+            if after['extra'] != record['extra']:
+                record['heard'].add('extra')
+            record.update({key: after[key] for key in ('limits', 'extra', 'plan')})
             if told:
                 record.update(at=now, source='turn', note='', version='', billed=False)
                 self._dirty = True
@@ -1135,19 +1327,26 @@ class Usage:
 
     def _go_round(self, agents: list[dict], interval: float) -> None:
         """Read one after the other, so that a computer is not asked to start them all at once."""
+        begun = time.monotonic()
         try:
             for number, agent in enumerate(agents):
-                if number and self._ended.wait(SPREAD / len(agents)) or not self._watching or self._away():
+                wait = begun + SPREAD * number / len(agents) - time.monotonic()   # however long the ones before took
+                if number and self._ended.wait(max(0.0, wait)) or not self._watching or self._away():
                     return
-                now = self._clock()
                 with self._lock:
-                    if not self._due(agent, now, interval):   # a person was quicker
+                    if not self._due(agent, self._clock(), interval):   # a person was quicker
                         continue
-                    self._reading.add(agent['id'])
-                    self._record(agent['id'])['tried'] = now
+                    self._mark(agent['id'])
                 self._look(agent)
         finally:
             self._round = False
+
+    def _mark(self, agent_id: str) -> dict:
+        """The agent is about to be asked."""
+        self._reading.add(agent_id)
+        record = self._record(agent_id)
+        record.update(tried=self._clock(), heard=set())
+        return record
 
     def watch(self, who, on: bool) -> None:
         """A window shows Assistant or the Usage tab, or no longer does. `who` tells the windows apart."""
@@ -1174,24 +1373,26 @@ class Usage:
     def _check(self, older_than: float) -> None:
         if self._away():
             return
-        agents, now = self._agents(), self._clock()
+        agents, now, due = self._agents(), self._clock(), []
         with self._lock:
             for record in self._records.values():
                 record['result'] = ''
-            agents = [agent for agent in agents if (record := self._record(agent['id']))
-                      and min(_since(record['tried'], now), _since(_oldest(record), now)) >= older_than]
-        self._begin(agents, asked=True)
+            for agent in agents:
+                record = self._record(agent['id'])
+                if agent['id'] in self._reading:   # the person waits for that one
+                    self._asked.add(agent['id'])
+                elif min(_since(record['tried'], now), _since(_oldest(record), now)) >= older_than:
+                    due.append(agent)
+        self._begin(due, asked=True)
 
     def _begin(self, agents: list[dict], *, asked: bool = False) -> None:
-        now = self._clock()
         with self._lock:
-            agents = [agent for agent in agents if agent['id'] in READERS and agent['id'] not in self._never]
-            if asked:
-                self._asked.update(agent['id'] for agent in agents)
-            agents = [agent for agent in agents if agent['id'] not in self._reading]
+            agents = [agent for agent in agents if agent['id'] in READERS and agent['id'] not in self._never
+                      and agent['id'] not in self._reading]
             for agent in agents:
-                self._reading.add(agent['id'])
-                self._record(agent['id'])['tried'] = now
+                self._mark(agent['id'])
+                if asked:
+                    self._asked.add(agent['id'])
         if asked:
             self._changed()
         for agent in agents:
@@ -1203,7 +1404,12 @@ class Usage:
         with self._lock:
             record = self._record(agent['id'])
         try:
+            if self._away():   # since it was decided
+                raise Stopped
             fresh = self._ask(agent, self.home, self.runtime_dir, self._live, self._clock)
+        except Stopped:
+            with self._lock:
+                record['tried'] = 0.0
         except Unread as exc:
             why = exc
         except Exception as exc:   # an odd reply or a full disk must not leave the page checking
@@ -1212,14 +1418,16 @@ class Usage:
         self._settle(agent['id'], record, fresh, why)
 
     def _settle(self, agent_id: str, record: dict, fresh: dict | None, why: Unread | None) -> None:
+        """An agent answered, or did not. With neither a reading nor a reason it was not asked."""
         with self._lock:
             self._reading.discard(agent_id)
             self._asked.discard(agent_id)
             if self._records.get(agent_id) is not record:
                 pass   # forgotten meanwhile: the answer is about the account from before
             elif fresh is not None:
-                record.update(fresh, at=self._clock(), source='check', note='', version='', failures=0)
-            else:
+                self._take(record, fresh)
+                self._dirty = True
+            elif why is not None:
                 note = why.note
                 if note == 'spent':
                     # Measuring must be free. Until the next session this agent is heard during turns only.
@@ -1230,59 +1438,103 @@ class Usage:
                     note = 'not_shared'
                 if note == 'not_shared':
                     record.update(limits=[], at=0.0, plan='', billed=False)
-                record.update(note=note, version=why.version, failures=record['failures'] + 1)
+                if not record['heard']:   # what a turn told since is no failure
+                    record.update(note=note, version=why.version)
+                record['failures'] += 1
         if self._ended.is_set():
             return
         if fresh is not None:
             self._save()
         self._changed()
 
-    def forget(self, agent_id: str) -> None:
-        """Another account may be signed in from now on, so the old figures are not about it."""
+    def _take(self, record: dict, fresh: dict) -> None:
+        """Keep a reading, except where a turn told something newer while it was on its way."""
+        heard = record['heard']
+        told = [limit for limit in record['limits'] if limit['id'] in heard]
+        limits = _apart(told + [limit for limit in fresh['limits'] if limit['id'] not in heard])
+        record.update(fresh, limits=limits, billed=fresh['billed'] and not limits,
+                      extra=record['extra'] if 'extra' in heard else fresh['extra'], at=self._clock(),
+                      source='turn' if told else 'check', note='', version='', failures=0)
+
+    # --- The account ---
+
+    def signing_in(self, agent_id: str) -> None:
+        """A person is signing in, perhaps to another account. A reset they asked for was meant for this one."""
         with self._lock:
+            self._accounts[agent_id] = self._accounts.get(agent_id, 0) + 1
+            self._signing_in.add(agent_id)
+
+    def signed_in(self, agent_id: str) -> None:
+        """They are done, and another account may be signed in from now on."""
+        with self._lock:
+            self._signing_in.discard(agent_id)
+        self.forget(agent_id)
+
+    def forget(self, agent_id: str) -> None:
+        """The figures are about an account, so they go with it."""
+        with self._lock:
+            self._accounts[agent_id] = self._accounts.get(agent_id, 0) + 1
             if self._records.pop(agent_id, None) is None:
                 return
-        self._save()
+            self._dirty = True
+        self._start(self._save)
         self._changed()
 
     # --- An early reset ---
 
     def early_reset(self, agent_id: str) -> bool:
-        """Use one of the resets that the agent gave. The window has asked the person before."""
+        """Use one of the resets that the agent gave, if there is an offer. The window has asked the person before."""
         agent = next((agent for agent in self._agents() if agent['id'] == agent_id), None)
-        if agent is None or agent_id not in RESETS or self._away():
+        if agent is None or self._away():
             return False
         with self._lock:
-            record = self._record(agent_id)
-            if record['early_resets'] < 1 or agent_id in self._reading:
+            if (agent_id in self._reading or agent_id in self._signing_in
+                    or not self._public(agent, self._clock())['early_reset_offer']):
                 return False
-            self._reading.add(agent_id)
+            record, account = self._mark(agent_id), self._accounts.get(agent_id, 0)
             self._asked.add(agent_id)
             # Until it says how one ended, a second try is the same request and cannot use a second reset.
-            record.update(key=record['key'] or str(uuid.uuid4()), result='', tried=self._clock())
-            key = record['key']
+            record.update(key=record['key'] or str(uuid.uuid4()), result='')
         self._changed()
-        self._start(lambda: self._use_reset(agent, key))
+        self._start(lambda: self._use_reset(agent, record, account))
         return True
 
-    def _use_reset(self, agent: dict, key: str) -> None:
-        outcome, fresh = 'failed', None
-        with self._lock:
-            record = self._record(agent['id'])
-        self._save()   # the key is kept before it is used
+    def _use_reset(self, agent: dict, record: dict, account: int) -> None:
+        agent_id, outcome, fresh, ended, why = agent['id'], 'failed', None, False, None
+
+        def may() -> bool:
+            """Whether the request still stands. It is asked last of all before the reset is used."""
+            with self._lock:
+                if self._away() or self._records.get(agent_id) is not record or self._accounts.get(agent_id, 0) != account:
+                    return False
+                record['heard'] = set()   # what was said until now is about the time before the reset
+                return True
+
         try:
-            outcome, fresh = self._redeem(agent, key, self.home, self.runtime_dir, self._live, self._clock)
+            if may() and self._save():   # with no key on the disk, a lost answer could cost a second reset
+                outcome, fresh, ended = self._redeem(
+                    agent, record['key'], self.home, self.runtime_dir, self._live, self._clock, may)
+                why = Unread('no_answer')
+        except Stopped:
+            pass
+        except Unread as exc:
+            why = exc
         except Exception as exc:
             print(f'Assistant early reset: {type(exc).__name__}', file=sys.stderr)
         with self._lock:
-            record.update(result=outcome, key=key if outcome == 'failed' else '')
-        self._settle(agent['id'], record, fresh, None if fresh is not None else Unread('no_answer'))
-        if fresh is None:
-            self._save()
+            record['result'] = outcome
+            if outcome != 'failed':
+                record['early_resets'] = 0   # there is no offer until a reading says how many are left
+            if ended:
+                record['key'] = ''
+            self._dirty = True
+        self._settle(agent_id, record, fresh, why)
+        self._save()
 
     def shutdown(self) -> None:
+        """The session ends: stop every program, and wait a moment for what is being written, so that no part is left."""
         self._ended.set()
-        for cli in list(self._live):
-            cli.close(now=True)
-        if self._dirty:
-            self._save()
+        self._live.close()
+        last = threading.Thread(target=lambda: self._save(last=True), name='assistant-usage', daemon=True)
+        last.start()
+        last.join(LAST_SAVE)

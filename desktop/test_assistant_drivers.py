@@ -45,17 +45,23 @@ class AssistantDriversUnitTests(unittest.TestCase):
         # This unit suite has no GLib main loop. Use the controller's headless
         # socket listener even when PyGObject is installed in the test image.
         self.enterContext(patch('lumen_mcp.GLib', None))
-        self._tmp = tempfile.TemporaryDirectory()
-        self.base = Path(self._tmp.name)
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)   # after every broker that a test made has ended
+        self.base = Path(temporary.name)
         self.home = self.base / 'home'
         self.bin_dir = self.home / '.local/bin'
         self.runtime = self.base / 'run'
         for d in (self.home, self.bin_dir, self.runtime):
             d.mkdir(parents=True, exist_ok=True)
         os.chmod(self.runtime, 0o700)
+        # The real search looks in /usr/local/bin first, and this computer may have agents there that are signed in.
+        agents, find = {spec['binary'] for spec in BUILTIN_PROVIDERS}, assistant_drivers.find_cli_binary
 
-    def tearDown(self):
-        self._tmp.cleanup()
+        def pinned(name, **how):
+            if name not in agents:
+                return find(name, **how)
+            return str(self.bin_dir / name) if (self.bin_dir / name).is_file() else None
+        self.enterContext(patch.object(assistant_drivers, 'find_cli_binary', pinned))
 
     def _make_fake_cli(self, name: str, script_body: str) -> Path:
         p = self.bin_dir / name

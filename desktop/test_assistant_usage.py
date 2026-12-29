@@ -13,6 +13,7 @@ import math
 import os
 from pathlib import Path
 import re
+import shutil
 import socket
 import stat
 import sys
@@ -93,6 +94,11 @@ def heard():
 if name == 'agy':
     if sys.argv[1:] == ['--version']:
         print(how.get('version', '1.6.0'))
+        if how.get('swap'):   # another program takes its place just then
+            with open(sys.argv[0]) as old, open(sys.argv[0] + '.new', 'w') as new:
+                new.write(old.read())
+            os.chmod(new.name, 0o755)
+            os.replace(new.name, sys.argv[0])
     else:
         print(how['raw'] if 'raw' in how else json.dumps(how.get('reply')))
 elif name == 'claude':
@@ -121,7 +127,8 @@ else:
         def answer(**what):
             say(dict(jsonrpc='2.0', id=message['id'], **what))
         if name in how.get('asks', ()):
-            say(dict(jsonrpc='2.0', id=77, method='fs/read', params={}))
+            for odd in ('x' * 300_000, None, [], 1.5, True, '', 'last', 77):
+                say(dict(jsonrpc='2.0', id=odd, method='fs/read', params={}))
         if method in ('initialize', 'ping'):
             answer(result=dict(protocolVersion=4, userAgent='x'))
         elif method == 'thread/start':
@@ -136,9 +143,34 @@ else:
             answer(error=how['errors'][method])
         elif method in how.get('replies', {}):
             answer(result=how['replies'][method])
+            if method.endswith('/consume'):
+                how['replies'].update(how.get('after', {}))
         else:
             answer(error=dict(code=-32601, message='Method not found'))
 '''
+
+
+_guarded: list = []
+
+
+def _started(event, args):
+    if event in ('subprocess.Popen', 'os.system', 'os.posix_spawn') and _guarded:
+        allowed, strangers = _guarded[-1]
+        program = os.fsdecode(args[1][0] if event == 'subprocess.Popen' and not isinstance(args[1], (str, bytes)) else args[0])
+        if not Path(shutil.which(program) or program).is_relative_to(allowed):
+            strangers.append(program)
+            raise AssertionError(f'{program} is not one of the made-up programs.')
+
+
+sys.addaudithook(_started)   # it sees every start, however a module asks for it
+
+
+def guard_programs(test: unittest.TestCase, allowed: Path) -> list[str]:
+    """Refuse every program outside a folder until the test ends, which fails if one was tried and that was hushed up."""
+    guard = allowed, []
+    _guarded.append(guard)
+    test.addCleanup(lambda: (_guarded.remove(guard), test.assertEqual(guard[1], [])))
+    return guard[1]
 
 
 class Made(unittest.TestCase):
@@ -162,9 +194,19 @@ class Made(unittest.TestCase):
             path = self.bin / name
             path.write_text(FAKE % dict(python=os.path.realpath(sys.executable), how=str(self.how), log=str(self.log)))
             path.chmod(0o755)
+        for name in ('git', 'pactl'):   # the broker's own, which have nothing to say here
+            (self.bin / name).write_text('#!/bin/sh\nexit 1\n')
+            (self.bin / name).chmod(0o755)
         self.enterContext(patch.dict(os.environ, {'HOME': str(self.home), 'PATH': f'{self.bin}:/usr/bin:/bin'}))
         os.environ.pop('LUMEN_ASSISTANT_TEST', None)
-        self.live = set()
+        # The real search looks in /usr/local/bin first, and this computer may have agents there that are signed in.
+        self.enterContext(patch.object(drivers, 'find_cli_binary', self.find))
+        self.strangers = guard_programs(self, self.bin)
+        self.live = usage.Children()
+
+    def find(self, name, **_how):
+        path = self.bin / Path(name).name
+        return str(path) if name and path.is_file() else None
 
     def play(self, **how):
         self.how.write_text(json.dumps({NAMES[agent]: what for agent, what in how.items()}))
@@ -261,7 +303,7 @@ class ReaderTests(Made):
         self.assertNotIn('SECRET', json.dumps(read))
         self.assertNotIn('ada', json.dumps(read))
         self.assertEqual([p.name for p in self.runtime.iterdir()], [])   # its private folders are gone again
-        self.assertFalse(self.live)
+        self.assertFalse(self.live.left())
         for agent in GOOD:
             for start in (row for row in self.said(agent) if 'argv' in row):
                 self.assertEqual((start['files'], start['home'], start['token'], start['session']),
@@ -309,7 +351,7 @@ class ReaderTests(Made):
                 want = 'not_understood' if (agent, mode) == ('antigravity', 'garbage') else note
                 want = 'not_shared' if (agent, mode) == ('grok', 'huge') else want
                 self.assertEqual((why, version), (want, ''), (agent, mode))
-        self.assertFalse(self.live)
+        self.assertFalse(self.live.left())
 
     def test_nothing_an_agent_started_is_left_running(self):
         self.enterContext(patch.object(usage, 'TIMEOUT', 0.8))
@@ -334,7 +376,8 @@ class ReaderTests(Made):
                   codex=dict(errors={'account/rateLimits/read': dict(code=-32600, message='Invalid request: unknown variant `account/…`')}),
                   claude=dict(refuse='Unsupported control request subtype: get_usage'))
         self.assertEqual(self.why('antigravity'), ('needs_update', '1.5.22'))
-        self.assertEqual(self.why('antigravity', version='1.4.0'), ('needs_update', '1.5.22'))   # it looks again: it may be newer now
+        # Whatever was known of an earlier program there, the one there now is asked.
+        self.assertEqual(self.why('antigravity', version='1.6.0'), ('needs_update', '1.5.22'))
         self.assertEqual([row['argv'] for row in self.said('antigravity')], [['--version']] * 2)   # and never says "usage"
         self.assertEqual(self.why('codex'), ('needs_update', ''))
         self.assertEqual(self.why('copilot'), ('needs_update', ''))
@@ -346,21 +389,103 @@ class ReaderTests(Made):
         self.play(antigravity=dict(version='1.5.22', reply=AGY))
         self.assertEqual(len(self.ask('antigravity')['limits']), 4)
         self.assertEqual(self.said('antigravity')[-1]['argv'], ['usage', '--json'])
+        self.play(antigravity=dict(version='1.6.0', reply=AGY, swap=True))   # replaced between the two
+        self.assertEqual(self.why('antigravity'), ('no_answer', ''))
+        self.assertEqual(self.said('antigravity')[-1]['argv'], ['--version'])
+
+    def test_no_real_agent_is_in_reach(self):
+        self.assertEqual(drivers.find_cli_binary('claude'), str(self.bin / 'claude'))
+        (self.bin / 'claude').unlink()
+        self.assertIsNone(drivers.find_cli_binary('claude'))
+        with self.assertRaisesRegex(AssertionError, 'made-up'):
+            drivers.subprocess.run(['/usr/bin/true'])
+        self.assertEqual(self.strangers, ['/usr/bin/true'])
+        self.strangers.clear()
 
     def test_a_question_back_is_refused_and_an_api_key_has_no_limits(self):
         refused = {'account/rateLimits/read': dict(code=-32600, message='chatgpt authentication required to read rate limits')}
         self.play(codex=dict(errors=refused, asks=['codex'], replies={'account/read': dict(account=dict(type='apiKey'))}))
         read = self.ask('codex')
         self.assertEqual((read['billed'], read['limits']), (True, []))
-        self.assertIn(-32601, [m.get('error', {}).get('code') for m in self.heard('codex')])
+        # Only a short name or number is given back.
+        self.assertEqual({m['id'] for m in self.heard('codex') if m.get('error', {}).get('code') == -32601}, {'last', 77})
         email = dict(account=dict(type='chatgpt', email='ada@example.org', planType='plus'))
         self.play(codex=dict(errors=refused, replies={'account/read': email}))
         self.assertEqual(self.why('codex')[0], 'no_answer')
 
     def test_reading_claude_code_that_was_not_free_stops(self):
-        for session in (dict(total_cost_usd=0.01), dict(total_api_duration_ms=5), dict(model_usage={'opus': {}})):
+        free = CLAUDE['session']
+        for session in (dict(free, total_cost_usd=0.01), dict(free, total_api_duration_ms=5), dict(free, model_usage={'opus': {}}),
+                        dict(total_cost_usd=0.01)):
             with self.assertRaisesRegex(Unread, 'spent'):
                 usage.read_claude(dict(CLAUDE, session=session), NOW)
+        # Without proof that it was free there is no reading, and no reason never to ask again.
+        for session in (None, [], 'free', {}, *(dict(free, **{key: value}) for key in ('total_cost_usd', 'total_api_duration_ms')
+                                                for value in (None, '0', False, -1, float('nan'), [])),
+                        *(dict(free, model_usage=value) for value in (None, [], '', 0)),
+                        {key: value for key, value in free.items() if key != 'model_usage'}):
+            with self.assertRaisesRegex(Unread, 'not_understood', msg=session):
+                usage.read_claude(dict(CLAUDE, session=session), NOW)
+
+    def deaf(self, seconds):
+        """A program that never listens, and that is ended however the test ends."""
+        path = self.bin / 'deaf'
+        path.write_text(f'#!{sys.executable} -IS\nimport time\ntime.sleep(60)\n')
+        path.chmod(0o755)
+        cli = usage._Cli([str(path)], dict(os.environ), str(self.base), time.monotonic() + seconds, self.live)
+        self.addCleanup(cli.proc.wait)
+        self.addCleanup(cli.proc.kill)
+        return cli
+
+    def begin(self, work):
+        ended = []
+
+        def run():
+            try:
+                ended.append(work())
+            except Exception as exc:
+                ended.append(exc)
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        return thread, ended
+
+    def test_an_agent_that_does_not_listen_cannot_hold_a_question(self):
+        cli = self.deaf(0.4)
+        thread, ended = self.begin(lambda: cli.send(dict(much='x' * 2_000_000)))
+        thread.join(3)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(ended[0].note, 'no_answer')
+
+    def test_the_end_of_the_session_ends_a_question_in_the_middle(self):
+        for work in (lambda cli: cli.send(dict(much='x' * 2_000_000)), lambda cli: cli.hear()):
+            self.live, cli = usage.Children(), None
+            cli = self.deaf(30)
+
+            def ask():
+                with cli:
+                    work(cli)
+            thread, ended = self.begin(ask)
+            time.sleep(0.2)
+            closing, _ = self.begin(self.live.close)
+            closing.join(2)
+            self.assertFalse(closing.is_alive())
+            thread.join(3)
+            self.assertFalse(thread.is_alive())
+            self.assertEqual((ended[0].note, cli.proc.returncode, self.live.left()), ('no_answer', -9, 0))
+
+    def test_no_program_starts_once_nobody_may_look(self):
+        self.play(**GOOD)
+        looks = iter([True, False])   # the screen locks between the two programs that one question needs
+        self.live = usage.Children(lambda: next(looks))
+        with self.assertRaises(usage.Stopped):
+            self.ask('antigravity')
+        self.assertEqual([row['argv'] for row in self.said('antigravity')], [['--version']])
+        self.live = usage.Children()
+        self.live.close()
+        for agent in GOOD:
+            with self.assertRaises(usage.Stopped):
+                self.ask(agent)
+        self.assertFalse(self.said('codex'))
 
 
 class ShapeTests(unittest.TestCase):
@@ -390,6 +515,25 @@ class ShapeTests(unittest.TestCase):
         self.refuses(usage.read_antigravity, dict(AGY, status='ERROR'))
         self.refuses(usage.read_grok, dict(config=dict(GROK['config'], currentPeriod=dict(type='USAGE_PERIOD_TYPE_DAILY'))))
 
+    def test_only_values_we_know_give_a_verdict(self):
+        for value in (None, 0, 1, 'false', 'true', [], {}):
+            self.refuses(usage.read_copilot, dict(quotaSnapshots=dict(chat=dict(QUOTA, hasQuota=value, remainingPercentage=0))))
+        for value in ('', 'soon', 'RATE_LIMIT_REACHED', True, 1, {}):
+            odd = dict(CODEX, rateLimits=dict(CODEX['rateLimits'], rateLimitReachedType=value))
+            self.assertEqual(shown(usage.read_codex(odd, NOW))['week']['left'], 64, value)
+
+        def claude(**row):
+            row = dict(dict(kind='weekly_all', group='weekly', percent=9, resets_at=iso(LATER), scope=None), **row)
+            return dict(CLAUDE, rate_limits=dict(limits=[dict(kind='session', group='session', percent=5, scope=None), row]))
+        for kind in ('weekly_junk', 'weekly', 'week', None, ['weekly_all']):
+            self.assertEqual(list(shown(usage.read_claude(claude(kind=kind, percent=250), NOW))), ['session'])
+        # One wrong figure makes the whole answer doubtful. The others could say that there is room.
+        for value in (250, 100.5, -1, '9', True):
+            self.refuses(usage.read_claude, claude(percent=value))
+            self.refuses(usage.read_codex, dict(CODEX, rateLimits=dict(CODEX['rateLimits'], secondary=dict(usedPercent=value))))
+            self.refuses(usage.read_grok, dict(GROK, config=dict(GROK['config'], creditUsagePercent=value)))
+            self.refuses(usage.read_copilot, dict(quotaSnapshots=dict(chat=dict(QUOTA, remainingPercentage=value))))
+
     def test_times_are_checked(self):
         for value, want in ((LATER, LATER), (iso(LATER), LATER), (iso(LATER).replace('+00:00', 'Z'), LATER), ('soon', 0), (True, 0),
                             (0, 0), ('1970-01-01T00:00:00Z', 0), (NOW + 900 * DAY, 0), (LATER * 1000, 0), (None, 0), (float('inf'), 0)):
@@ -404,7 +548,8 @@ class ShapeTests(unittest.TestCase):
 
     def test_names_of_models(self):
         good = ('Opus', 'Claude and GPT models', 'GPT-5.3-Codex-Spark', 'Mod\u00e8le 3')
-        bad = ('', ' ', '\u2014', 'x' * 25, 'Op\nus', 'Op\u202eus', 'Op\u2066us', '\x1b[31mOpus', 'Op\u00adus', None, 3, ['Opus'])
+        bad = ('ada@example.org', 'Opus\ud800', '', ' ', '\u2014', 'x' * 25, 'Op\nus', 'Op\u202eus', 'Op\u2066us', '\x1b[31mOpus',
+               'Op\u00adus', None, 3, ['Opus'])
         self.assertEqual([usage._name(name) for name in good], list(good))
         self.assertEqual({usage._name(name) for name in bad}, {''})
         rows = [dict(kind='weekly_scoped', group='weekly', percent=99, scope=dict(model=dict(display_name=name))) for name in bad]
@@ -457,7 +602,9 @@ class ShapeTests(unittest.TestCase):
         spent = dict(QUOTA, usedRequests=200, remainingPercentage=0, overage=4, overageAllowedWithExhaustedQuota=True)
         self.assertEqual((read(spent)['extra'], shown(read(spent))['month']['state']), (dict(on=True, used_count=4), 'out'))
         self.assertTrue(read(dict(NONE, overageAllowedWithExhaustedQuota=True))['billed'])
-        old = shown(read({key: value for key, value in QUOTA.items() if key != 'hasQuota'} | dict(resetDate=iso(NOW - DAY))))['month']
+        self.refuses(usage.read_copilot, dict(quotaSnapshots=dict(chat={
+            key: value for key, value in QUOTA.items() if key != 'hasQuota'})))
+        old = shown(read(dict(QUOTA, resetDate=iso(NOW - DAY))))['month']
         self.assertEqual((old['resets'], old['left'], old['window']), (0, 98, 0))   # only a coming date is one
         untouched = shown(read(dict(QUOTA, usedRequests=0, remainingPercentage=100, resetDate=None)))['month']
         self.assertEqual((untouched['fresh'], untouched['used_count']), (True, 0))
@@ -530,7 +677,12 @@ class RuleTests(unittest.TestCase):
                 (self.limit('week', 1, scope='Opus 5.5'), ['opus'], True), (opus, [], False),
                 (gemini, ['gemini-4-neon', 'Gemini 4 Neon'], True), (gemini, ['claude-opus-5-5', 'Opus 5.5'], False),
                 (claude, ['claude-opus-5-5', 'Claude Opus 5.5'], True), (claude, ['gemini-4-neon'], False),
-                (spark, ['gpt-5.3-codex-spark'], True), (spark, ['gpt-5.3-codex'], False), (self.limit('week', 1), ['anything'], True)):
+                (spark, ['gpt-5.3-codex-spark'], True), (spark, ['gpt-5.3-codex'], False), (self.limit('week', 1), ['anything'], True),
+                *((self.limit('week', 1, scope=scope), [name], want) for scope, name, want in (
+                    ('Pro', 'Prototype', False), ('Pro', 'gemini-3.1-pro', True), ('1', 'gemini-3.1', False), ('1', 'model-1', False),
+                    ('Opus 5', 'claude-opus-5-5', False), ('Opus 5.5', 'claude-opus-5-5-20270101', True), ('Opus 5.5', 'pus', False),
+                    ('GPT-5.3-Codex', 'gpt-5.3-codex-spark', False), ('GPT-5.3-Codex-Spark', 'codex', False),
+                    ('Mod\u00e8le 3', 'mod\u00e8le-3', True)))):
             self.assertIs(usage.applies(limit, names), want, (limit['scope'], names))
 
 
@@ -543,7 +695,7 @@ class Store(Made):
         self.answers, self.held = {}, None
         self.agents = [dict(id=agent, name=agent.title(), binary='/none', version='') for agent in ('claude', 'codex', 'grok')]
         self.enterContext(patch.object(usage, 'SPREAD', 0))
-        self.path = self.base / 'state/assistant-usage.json'
+        self.path = self.base / 'state/usage.json'
 
     def store(self, **more) -> usage.Usage:
         def ask(agent, home, runtime_dir, live, clock):
@@ -663,7 +815,17 @@ class ScheduleTests(Store):
         store._ended = NS(is_set=lambda: False, wait=lambda seconds: waited.append(seconds))
         with patch.object(usage, 'SPREAD', 30):
             store.watch('one', True)
-        self.assertEqual((self.took(), waited), (['grok', 'claude', 'codex'], [10, 10]))
+        self.assertEqual((self.took(), [round(seconds) for seconds in waited]), (['grok', 'claude', 'codex'], [10, 20]))
+        # An agent that takes long to answer does not put off the ones after it.
+        clock = [100.0]
+        self.answers['grok'] = lambda: clock.__setitem__(0, clock[0] + 9) or usage.reading(self.week(3))
+        self.answers['claude'] = lambda: clock.__setitem__(0, clock[0] + 40) or usage.reading(self.week(3))
+        store._ended.wait = lambda seconds: waited.append(seconds) or clock.__setitem__(0, clock[0] + seconds)
+        self.now += 400
+        waited.clear()
+        with patch.object(usage, 'SPREAD', 30), patch.object(usage, 'time', NS(monotonic=lambda: clock[0])):
+            store.tick()
+        self.assertEqual((self.took(), waited), (['grok', 'claude', 'codex'], [1, 0]))
         # A window that goes away in the middle ends the round.
         self.now += 400
         store._ended = NS(is_set=lambda: False, wait=lambda seconds: store.watch('one', False))
@@ -719,6 +881,42 @@ class ScheduleTests(Store):
         self.now += 1
         store.opened()
         self.assertEqual(len(self.took()), 3)
+
+    def test_a_person_waits_for_a_reading_that_is_already_under_way(self):
+        self.agents = self.agents[1:2]
+        store = self.store()
+
+        checking = []
+
+        def opened():   # the tab says that it shows, which starts a round, and then that a person looks
+            store.opened()
+            checking.append(store.public()['checking'])
+            return usage.reading(self.week(8))
+        self.answers['codex'] = opened
+        store.watch('settings', True)
+        self.assertEqual((checking, store.public()['checking']), ([True], False))
+        self.assertEqual(self.took(), ['codex'])   # once is enough
+
+    def test_a_reading_that_was_about_to_start(self):
+        for stop in (lambda store: (self.runtime / 'locked').touch(), lambda store: store.shutdown()):
+            self.held, store = [], self.store()
+            store.check()
+            stop(store)
+            for work in self.held:
+                work()
+            self.assertEqual((self.took(), store.public()['checking']), ([], False))
+            self.held = None
+            (self.runtime / 'locked').unlink(missing_ok=True)
+        # What was not asked is asked as soon as somebody looks again.
+        self.held, store = [], self.store()
+        store.check()
+        (self.runtime / 'locked').touch()
+        for work in self.held:
+            work()
+        self.held = None
+        (self.runtime / 'locked').unlink()
+        store.watch('one', True)
+        self.assertEqual(self.took(), ['claude', 'codex', 'grok'])
 
     def test_after_a_turn(self):
         store = self.store()
@@ -836,6 +1034,113 @@ class KeptTests(Store):
             self.path.write_text(odd)
             self.assertEqual({(row['state'], row['plan'], row['checked']) for row in self.store().public()['agents']}, {('unknown', '', 0)})
 
+    def test_ids_and_names_of_theirs_cannot_hold_a_person_or_break_the_file(self):
+        def bucket(limit_id, name):
+            return dict(limitId=limit_id, limitName=name, primary=dict(usedPercent=5, windowDurationMins=300, resetsAt=LATER))
+        ids = ('ada@example.org', 'ada\ud800', 'account-of-ada')
+        self.agents = self.agents[1:2]
+        self.answers['codex'] = lambda: usage.read_codex(dict(
+            rateLimits=dict(CODEX['rateLimits'], limitId=ids[1]),
+            rateLimitsByLimitId={ids[0]: bucket(ids[0], 'Spark'), ids[2]: bucket(ids[2], 'ada@example.org')}), self.now)
+        store = self.store()
+        store.check()
+        self.assertEqual([limit['id'] for limit in self.of(store, 'codex')['limits']], ['week', 'session:spark'])
+        self.assertNotRegex(self.path.read_text() + json.dumps(store.public()), 'ada')
+        self.now += 60
+        self.assertTrue(store.heard('codex', dict(bucket(ids[0], None), primary=dict(usedPercent=60))))   # and is still known
+        self.assertEqual(self.of(self.store(), 'codex')['limits'][1]['left'], 95)
+        store.turn_ended('codex', told=True, limited=False)
+        self.assertEqual(self.of(self.store(), 'codex')['limits'][1]['left'], 40)
+
+    def test_a_file_that_cannot_be_written_stops_nothing(self):
+        store = self.store()
+        for problem in (OSError(28, 'full'), UnicodeEncodeError('utf-8', 'x', 0, 1, 'no'), RuntimeError()):
+            self.now += 60
+            with patch.object(usage.os, 'fsync', side_effect=problem), patch('sys.stderr'):
+                store.check()
+            self.assertEqual((self.of(store, 'claude')['state'], store.public()['checking']), ('ok', False))
+        self.assertEqual([path.name for path in self.path.parent.iterdir()], [])   # nor leaves a part of it
+        store.shutdown()   # tries once more
+        self.assertEqual(self.of(self.store(), 'claude')['limits'][0]['left'], 70)
+
+    def test_the_end_of_the_session_waits_a_moment_for_the_disk(self):
+        disk, writing, sync = threading.Event(), threading.Event(), os.fsync
+
+        def slow(fd):
+            writing.set()
+            disk.wait(10)
+            sync(fd)
+        self.addCleanup(disk.set)
+        store = self.store()
+        with patch.object(usage.os, 'fsync', slow):
+            work = threading.Thread(target=store.check)
+            work.start()
+            self.assertTrue(writing.wait(5))
+            threading.Timer(0.3, disk.set).start()
+            store.shutdown()
+            self.assertEqual([path.name for path in self.path.parent.iterdir()], ['usage.json'])   # and no part of one
+            work.join(5)
+            written = self.path.stat().st_mtime_ns
+            self.assertFalse(store._save())   # nothing is written once it has ended
+            self.assertEqual(self.path.stat().st_mtime_ns, written)
+            disk.clear()   # and one that hangs holds nobody up
+            store = self.store()
+            store._dirty = True
+            with patch.object(usage, 'LAST_SAVE', 0.2):
+                begun = time.monotonic()
+                store.shutdown()
+            self.assertLess(time.monotonic() - begun, 2)
+            disk.set()
+            for thread in threading.enumerate():
+                if thread.name == 'assistant-usage':
+                    thread.join(5)
+
+    def test_something_else_in_the_place_of_the_file(self):
+        store = self.store()
+        store.check()
+        real = self.path.read_bytes()
+        target = self.base / 'elsewhere.json'
+        target.write_bytes(real)
+
+        def load():
+            done = []
+            thread = threading.Thread(target=lambda: done.append(self.store()), daemon=True)
+            thread.start()
+            thread.join(3)
+            if thread.is_alive():   # let go of it, for the next test
+                os.close(os.open(self.path, os.O_RDWR | os.O_NONBLOCK))
+            self.assertTrue(done, 'The session could not start.')
+            return self.of(done[0], 'claude')['checked']
+        self.assertTrue(load())
+        self.path.unlink()
+        os.mkfifo(self.path)
+        self.assertFalse(load())
+        self.path.unlink()
+        self.path.symlink_to(target)
+        self.assertFalse(load())
+        self.assertTrue(store._save())   # a link is replaced and not written through
+        self.assertEqual((self.path.is_symlink(), target.read_bytes()), (False, real))
+        self.path.unlink()
+        self.path.mkdir()
+        self.assertFalse(load())
+        self.path.rmdir()
+        self.path.parent.rename(self.base / 'moved')
+        self.path.parent.symlink_to(self.base / 'moved')   # nor a link in the place of its folder
+        with patch('sys.stderr'):
+            self.assertFalse(store._save())
+        self.assertFalse(load())
+        self.assertEqual(list((self.base / 'moved').iterdir()), [])
+
+    def test_the_file_is_one_of_assistants_own_records(self):
+        import protected_paths
+        for personal in (True, False):
+            with patch.dict(os.environ, LUMEN_RUN=str(self.runtime), XDG_DATA_HOME=str(self.home / 'data')):
+                protected_paths._records.cache_clear()
+                path = protected_paths.assistant_usage(self.home, self.runtime, personal=personal)
+                self.assertTrue(protected_paths.is_assistant_record(path, self.home), path)
+                self.assertTrue(protected_paths.is_protected_credential_path(path, self.home), path)
+        protected_paths._records.cache_clear()
+
     def test_public_has_the_agreed_keys(self):
         self.answers['claude'] = lambda: usage.reading(self.week(82, int(NOW + DAY)), plan='Max')
         store = self.store()
@@ -883,6 +1188,56 @@ class TurnTests(Store):
         for odd in (None, [], 'x', dict(primary='x'), dict(primary=dict(usedPercent='9'))):
             self.assertFalse(store.heard('codex', odd))
 
+    def test_a_slow_check_does_not_undo_what_a_turn_told(self):
+        def spent(**more):
+            self.assertTrue(store.heard('codex', dict(primary=dict(usedPercent=100, windowDurationMins=10080, resetsAt=LATER), **more)))
+
+        def slow():
+            asked = self.week(20) + [usage.make_limit('session', used=20, window=SESSION, resets=int(NOW + HOUR), at=self.now)]
+            self.now += 5
+            spent()
+            self.now += 5
+            return usage.reading(asked, plan='Pro')
+        self.answers['codex'] = slow
+        store = self.store()
+        store.check()
+        row = self.of(store, 'codex')
+        self.assertEqual({limit['id']: limit['left'] for limit in row['limits']}, {'week': 0, 'session': 80})
+        self.assertEqual((row['state'], row['plan'], row['source']), ('out', 'Pro', 'turn'))
+        self.now += 60
+        self.answers['codex'] = 20   # one that was asked afterwards counts
+        store.check()
+        self.assertEqual((self.of(store, 'codex')['state'], self.of(store, 'codex')['source']), ('ok', 'check'))
+
+        def fails():
+            spent()
+            raise Unread('no_answer')
+        self.now += 60
+        self.answers['codex'] = fails
+        store.check()
+        self.assertEqual((self.of(store, 'codex')['state'], self.of(store, 'codex')['note']), ('out', ''))
+
+        def pays():
+            store.heard('claude', dict(status='rejected', rateLimitType='seven_day', resetsAt=LATER, isUsingOverage=True))
+            return usage.reading(self.week(20))
+        self.now += 60
+        self.answers['claude'] = pays
+        store.check()
+        self.assertEqual(self.of(store, 'claude')['state'], 'over')
+
+    def test_a_rejection_does_not_take_over_a_reset_that_has_passed(self):
+        self.answers['claude'] = lambda: usage.reading(self.week(60, int(NOW + HOUR)))
+        store = self.store()
+        store.check()
+        event = dict(status='rejected', rateLimitType='seven_day')
+        self.now += 60
+        store.heard('claude', event)
+        self.assertEqual((self.of(store, 'claude')['state'], self.of(store, 'claude')['back']), ('out', int(NOW + HOUR)))
+        self.now += 2 * HOUR
+        store.heard('claude', event)
+        self.assertEqual((self.of(store, 'claude')['state'], self.of(store, 'claude')['back']), ('out', 0))
+        self.assertEqual(store.alert('claude', 'claude-opus-5-5')['state'], 'out')
+
     def test_claude_code_events(self):
         self.answers['claude'] = lambda: usage.read_claude(CLAUDE, self.now)
         store = self.store()
@@ -902,7 +1257,8 @@ class TurnTests(Store):
         self.assertEqual(self.of(store, 'claude')['state'], 'over')
         store.heard('claude', dict(event, rateLimitType='seven_day_opus', utilization=.5))
         self.assertEqual([l['left'] for l in self.of(store, 'claude')['limits'] if l['scope'] == 'Opus'], [50])
-        for odd in (dict(event, utilization=62), dict(event, rateLimitType='lunar', utilization=1), {}, 'x', dict(event, utilization='1')):
+        for odd in (dict(event, utilization=62), dict(event, rateLimitType='lunar', utilization=1), {}, 'x', dict(event, utilization='1'),
+                    dict(event, status='odd', utilization=1)):
             self.assertFalse(store.heard('claude', odd), odd)
         self.assertFalse(store.heard('copilot', event))
 
@@ -946,6 +1302,14 @@ class TurnTests(Store):
         store.check()
         self.assertEqual(store.alert('antigravity', 'gemini-4-neon', 'Gemini 4 Neon')['left'], 15)
         self.assertIsNone(store.alert('antigravity', 'claude-opus-5-5', 'Claude Opus 5.5'))
+        # A model that belongs to no group has nothing said about it, even with every group used up.
+        self.answers['antigravity'] = lambda: usage.reading([
+            usage.make_limit('week', scope, used=100, window=WEEK, resets=LATER, at=self.now) for scope in ('Gemini', 'Opus')])
+        self.now += 60
+        store.check()
+        self.assertEqual(store.alert('antigravity')['state'], 'out')
+        self.assertEqual(store.alert('antigravity', 'gemini-4-neon')['state'], 'out')
+        self.assertIsNone(store.alert('antigravity', 'gpt-oss-120b', 'GPT-OSS 120B'))
 
     def test_what_is_known_of_a_limit_that_ended_a_turn(self):
         store = self.store()
@@ -960,77 +1324,163 @@ class TurnTests(Store):
 
 
 class EarlyResetTests(Store):
+    READ, USE = 'account/rateLimits/read', 'account/rateLimitResetCredit/consume'
+
     def setUp(self):
         super().setUp()
         self.agents = [self.agent('codex')]
         self.codex(88, 2)
 
-    def codex(self, used, resets, **more):
-        reply = dict(CODEX, rateLimitResetCredits=dict(availableCount=resets), rateLimits=dict(
-            CODEX['rateLimits'], primary=dict(usedPercent=used, windowDurationMins=10080, resetsAt=LATER)))
-        how = dict(replies={'account/rateLimits/read': reply}, **more)
-        self.play(codex=how)
-        return how
-
-    def consume(self, used=0, resets=1, **outcome):
-        how = self.codex(used, resets)
+    def codex(self, used, resets, *, outcome=None, after=(0, 1), **more):
+        """What Codex says of its limits, how it answers to a reset, and what it says then."""
+        def reply(used, resets):
+            return dict(CODEX, rateLimitResetCredits=dict(availableCount=resets), rateLimits=dict(
+                CODEX['rateLimits'], primary=dict(usedPercent=used, windowDurationMins=10080, resetsAt=LATER)))
+        replies = {self.READ: reply(used, resets)}
         if outcome:
-            how['replies']['account/rateLimitResetCredit/consume'] = outcome
-        self.play(codex=how)
+            replies[self.USE] = dict(outcome=outcome)
+        self.play(codex=dict(replies=replies, after={self.READ: reply(*after) if after else 'Later.'}, **more))
 
     def keys(self):
-        return [m['params'] for m in self.heard('codex') if m.get('method') == 'account/rateLimitResetCredit/consume']
+        return [m['params']['idempotencyKey'] for m in self.heard('codex') if m.get('method') == self.USE]
+
+    def result(self, store):
+        row = self.of(store, 'codex')
+        return row.get('early_reset_result'), row['early_resets'], row['early_reset_offer']
 
     def test_outcomes(self):
         store = self.store(ask=usage.ask)
         self.assertFalse(store.early_reset('codex'))   # not read yet, so none is known
-        store.check()
-        self.assertTrue(self.of(store, 'codex')['early_reset_offer'])
         self.assertFalse(store.early_reset('claude'))
         for said, result in (('reset', 'reset'), ('nothingToReset', 'nothing_to_reset'), ('noCredit', 'none_left'),
                              ('alreadyRedeemed', 'already_used')):
-            self.consume(outcome=said)
+            self.codex(88, 2, outcome=said)
+            self.now += 60
+            store.check()
+            self.assertEqual(self.result(store), (None, 2, True))
             self.assertTrue(store.early_reset('codex'))
-            row = self.of(store, 'codex')
-            self.assertEqual((row['early_reset_result'], row['state'], row['early_resets'], row['early_reset_offer']), (result, 'ok', 1, False))
+            self.assertEqual((self.result(store), self.of(store, 'codex')['state']), ((result, 1, False), 'ok'))
             self.assertFalse(store.public()['checking'])
-        keys = [key['idempotencyKey'] for key in self.keys()]
-        self.assertEqual((len(set(keys)), {tuple(key) for key in self.keys()}), (4, {('idempotencyKey',)}))
+            self.assertFalse(store.early_reset('codex'))   # the offer went with it
+        self.assertEqual((len(self.keys()), len(set(self.keys()))), (4, 4))
+        last = [m.get('method') for m in self.heard('codex')][-5:]
+        self.assertEqual(last, ['initialize', 'initialized', self.READ, self.USE, self.READ])
+
+    def test_nothing_is_used_without_an_offer(self):
+        store = self.store(ask=usage.ask)
+        self.codex(50, 2, outcome='reset')
+        store.check()
+        self.assertEqual((self.result(store), store.early_reset('codex')), ((None, 2, False), False))
+        # The offer that a window shows can be out of date, so the limits are read again just before.
+        for now, result in (((50, 2), 'nothing_to_reset'), ((95, 0), 'none_left')):
+            self.codex(88, 2)
+            self.now += 60
+            store.check()
+            self.codex(*now, outcome='reset')
+            self.assertTrue(store.early_reset('codex'))
+            self.assertEqual((self.result(store), self.of(store, 'codex')['limits'][0]['left']), ((result, now[1], False), 100 - now[0]))
+        self.codex(88, 2)
         self.now += 60
         store.check()
-        self.assertNotIn('early_reset_result', self.of(store, 'codex'))
-        self.codex(95, 0)
+        self.play(codex=dict(errors={self.READ: dict(code=-32000, message='Later.')}, replies={self.USE: dict(outcome='reset')}))
+        self.assertTrue(store.early_reset('codex'))
+        self.assertEqual((self.result(store)[0], self.of(store, 'codex')['note']), ('failed', 'no_answer'))
+        self.assertEqual(self.keys(), [])
+
+    def test_a_used_reset_is_not_offered_again_before_a_reading(self):
+        store = self.store(ask=usage.ask)
+        store.check()
+        self.codex(88, 2, outcome='reset', after=None)   # it resets, and then does not say what is left
+        self.assertTrue(store.early_reset('codex'))
+        self.assertFalse(store.early_reset('codex'))
+        self.assertEqual((self.result(store), len(self.keys())), (('reset', 0, False), 1))
+        self.codex(88, 2, outcome='reset')
+        self.assertFalse(self.store(ask=usage.ask).early_reset('codex'))   # nor in the next session
+        self.assertEqual(len(self.keys()), 1)
         self.now += 60
         store.check()
-        self.assertEqual((store.early_reset('codex'), len(self.keys())), (False, 4))   # none is left
+        self.assertEqual(self.result(store), (None, 2, True))
 
     def test_a_second_try_is_the_same_request(self):
         store = self.store(ask=usage.ask)
         store.check()
-        self.consume(used=88, resets=2)   # it answers with an error
+        self.codex(88, 2)   # it answers with an error
         store.early_reset('codex')
-        self.assertEqual(self.of(store, 'codex')['early_reset_result'], 'failed')
-        self.consume(outcome='surprise')
+        self.codex(88, 2, outcome='surprise', after=(88, 2))
         store.early_reset('codex')
-        self.assertEqual(self.of(store, 'codex')['early_reset_result'], 'failed')
+        self.assertEqual(self.result(store), ('failed', 2, True))
         again = self.store(ask=usage.ask)   # the session ended in between
         self.play(codex=dict(mode='silent'))
         again.early_reset('codex')
-        self.assertEqual((self.of(again, 'codex')['early_reset_result'], self.of(again, 'codex')['note']), ('failed', 'no_answer'))
-        self.consume(outcome='reset')
+        self.assertEqual((self.result(again)[0], self.of(again, 'codex')['note']), ('failed', 'no_answer'))
+        with patch.object(usage, 'TIMEOUT', 0.8):   # the answer is lost
+            self.codex(88, 2, stall=[self.USE])
+            again.early_reset('codex')
+        self.assertEqual(self.result(again), ('failed', 2, True))
+        again = self.store(ask=usage.ask)
+        self.codex(88, 2, outcome='reset')
         again.early_reset('codex')
-        self.assertEqual(self.of(again, 'codex')['early_reset_result'], 'reset')
-        self.assertEqual((len(self.keys()), len({key['idempotencyKey'] for key in self.keys()})), (3, 1))
+        self.assertEqual(self.result(again)[0], 'reset')
+        self.assertEqual((len(self.keys()), len(set(self.keys()))), (4, 1))
+        self.codex(88, 1, outcome='reset')
         self.now += 60
-        again.early_reset('codex')
-        self.assertEqual(len({key['idempotencyKey'] for key in self.keys()}), 2)
+        again.check()
+        self.assertTrue(again.early_reset('codex'))
+        self.assertEqual(len(set(self.keys())), 2)
 
-    def test_one_at_a_time(self):
-        self.held = []
+    def test_a_request_that_cannot_be_kept_uses_nothing(self):
         store = self.store(ask=usage.ask)
         store.check()
-        self.held.pop()()
-        self.consume(outcome='reset')
+        self.codex(88, 2, outcome='reset')
+        with patch.object(usage.os, 'fsync', side_effect=OSError(28, 'full')), patch('sys.stderr'):
+            self.assertTrue(store.early_reset('codex'))
+        self.assertEqual((self.result(store), self.keys()), (('failed', 2, True), []))
+        self.assertTrue(store.early_reset('codex'))
+        self.assertEqual((self.result(store)[0], len(self.keys())), ('reset', 1))
+
+    def test_a_reset_is_for_the_account_it_was_asked_for(self):
+        def signs_in(store):
+            store.signing_in('codex')
+        for change in (lambda store: store.forget('codex'), signs_in, lambda store: (self.runtime / 'locked').touch(),
+                       lambda store: store.shutdown()):
+            self.held, store = None, self.store(ask=usage.ask)
+            store.check()
+            self.codex(88, 2, outcome='reset')
+            self.held = []
+            self.assertTrue(store.early_reset('codex'))
+            change(store)
+            for work in self.held:
+                work()
+            self.held = None
+            self.assertEqual((self.keys(), store.public()['checking']), ([], False))
+            (self.runtime / 'locked').unlink(missing_ok=True)
+        # The same when it changes while the limits are read, just before.
+        store = self.store(ask=usage.ask)
+        store.check()
+        read = usage._codex_limits
+
+        def meanwhile(*args):
+            store.forget('codex')
+            return read(*args)
+        with patch.object(usage, '_codex_limits', meanwhile):
+            self.assertTrue(store.early_reset('codex'))
+        self.assertEqual(self.keys(), [])
+        # While a sign-in window is open nobody knows whose reset it would be.
+        store.check()
+        store.signing_in('codex')
+        self.assertFalse(store.early_reset('codex'))
+        store.signed_in('codex')
+        self.assertEqual(self.of(store, 'codex')['limits'], [])
+        self.now += 60
+        store.check()
+        self.assertTrue(store.early_reset('codex'))
+        self.assertEqual(len(self.keys()), 1)
+
+    def test_one_at_a_time(self):
+        store = self.store(ask=usage.ask)
+        store.check()
+        self.codex(88, 2, outcome='reset')
+        self.held = []
         self.assertTrue(store.early_reset('codex'))
         self.assertTrue(store.public()['checking'])
         self.assertFalse(store.early_reset('codex'))
@@ -1065,11 +1515,19 @@ class DriverTests(Made):
         exc, _ = self.turn('claude', [limit, words(error='rate_limit')], code=1)
         self.assertIsInstance(exc, drivers.LimitReached)
         self.assertIn('stopped before it finished', str(exc))
-        for events in ([words(), failed], [limit, words(error='server_error'), failed],
+        # A sub-agent was turned down, and this one failed for another reason. An event may not say whose it is.
+        child = dict(parent_tool_use_id='t1')
+        for events in ([limit, failed], [limit, words(error='rate_limit', **child), words(error='server_error'), failed],
+                       [dict(limit, **child), words(error='rate_limit', **child), failed],
+                       [dict(limit, **child), words(error='rate_limit'), failed],
+                       [words(), failed], [limit, words(error='server_error'), failed],
                        [limit, words(), failed],   # it went on with another model, and failed later
                        [limit, dict(limit, rate_limit_info=dict(info, status='allowed')), failed]):
             exc, _ = self.turn('claude', events)
             self.assertIs(type(exc), RuntimeError, events)
+        going_on = dict(limit, rate_limit_info=dict(info, status='allowed'), **child)
+        exc, said = self.turn('claude', [limit, going_on, words(error='rate_limit'), failed])
+        self.assertEqual((type(exc), exc.facts, len(said)), (drivers.LimitReached, info, 2))   # both count for the figures
         reply, said = self.turn('claude', [limit, words(), dict(type='result', result='')])
         self.assertEqual((reply, len(said)), ('You hit your limit', 1))
 
@@ -1135,10 +1593,16 @@ class BrokerTests(Made):
         self.enterContext(patch.object(assistant_broker, 'GLib', None))
         self.shown = []
         self.desktop = NS(settings=NS(show=self.shown.append, power_manager=NS(source='ac')), mcp=None)
-        self.broker = assistant_broker.AssistantBroker(
-            self.desktop, runtime_dir=self.runtime, out_dir=self.runtime, home_dir=self.home, personal=False,
+        self.made = dict(
+            desktop=self.desktop, runtime_dir=self.runtime, out_dir=self.runtime, home_dir=self.home, personal=False,
             pref_path=self.base / 'prefs.json', threads_path=self.base / 'threads.json')
+        self.broker = assistant_broker.AssistantBroker(**self.made)
+        self.addCleanup(self.idle)
         self.addCleanup(self.broker.shutdown)
+
+    def idle(self):
+        """Wait until nothing reads or saves any more. A figure shows before it is on the disk."""
+        self.wait(lambda: not any(thread.name == 'assistant-usage' for thread in threading.enumerate()))
 
     def wait(self, what, seconds=8.0):
         until = time.monotonic() + seconds
@@ -1165,7 +1629,47 @@ class BrokerTests(Made):
         other = next(m for m in self.broker._provider_status_locked('claude')['models'] if 'opus' not in m['id'])
         thread.update(model=other['id'], model_label=other['label'])
         self.assertNotIn('usage_alert', self.broker.ui_state_payload()['threads'][0])
-        self.assertTrue((self.runtime / 'assistant-usage.json').is_file())   # a preview keeps nothing in the home
+        self.idle()
+        self.assertTrue((self.runtime / 'lumen-assistant-steps/usage.json').is_file())   # a preview keeps nothing in the home
+
+    def test_signing_out_takes_the_figures_along(self):
+        self.choose(usage='out')
+        self.broker.threads[0].update(provider='claude')
+        self.broker._dispatch_ui_op({'op': 'check_usage'})
+        self.wait(lambda: self.broker.ui_state_payload()['threads'][0].get('usage_alert') and not self.broker.usage.public()['checking'])
+        probe = self.module.probe_provider_status
+
+        def signed_out(spec, **how):
+            row = probe(spec, **how)
+            return dict(row, authState='needs_login') if row['id'] == 'claude' else row
+        rows = self.broker._provider_cache
+        self.broker._provider_cache = [dict(row, authState='unknown') if row['id'] == 'claude' else row for row in rows]
+        self.assertNotIn('usage_alert', self.broker.ui_state_payload()['threads'][0])
+        with patch.object(self.module, 'probe_provider_status', signed_out):
+            self.broker.refresh_providers()
+        self.assertNotIn('usage_alert', self.broker.ui_state_payload()['threads'][0])
+        self.broker.refresh_providers()   # signed in again, and perhaps as somebody else
+        row = self.broker.usage.public()['agents'][0]
+        self.assertEqual((row['id'], row['state'], row['limits']), ('claude', 'unknown', []))
+        self.idle()
+        kept = json.loads((self.runtime / 'lumen-assistant-steps/usage.json').read_text())
+        self.assertEqual(sorted(kept['agents']), ['antigravity', 'codex', 'copilot', 'grok'])
+
+    def test_a_start_without_a_sign_in_drops_what_was_kept(self):
+        self.choose(usage='out')
+        self.broker._dispatch_ui_op({'op': 'check_usage'})
+        self.wait(lambda: self.broker.usage.public()['agents'][0]['checked'])
+        self.broker.shutdown()
+        self.idle()
+        probe = self.module.probe_provider_status
+        with patch.object(self.module, 'probe_provider_status', lambda spec, **how: dict(probe(spec, **how), authState='needs_login')):
+            self.broker = self.module.AssistantBroker(**self.made)
+        self.addCleanup(self.idle)
+        self.addCleanup(self.broker.shutdown)
+        self.idle()
+        self.assertEqual(json.loads((self.runtime / 'lumen-assistant-steps/usage.json').read_text())['agents'], {})
+        self.broker.refresh_providers()
+        self.assertEqual({row['state'] for row in self.broker.usage.public()['agents']}, {'unknown'})
 
     def test_a_window_is_watched_until_it_goes(self):
         with socket.socket(socket.AF_UNIX) as window:

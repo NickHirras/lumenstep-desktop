@@ -1013,7 +1013,7 @@ class AssistantBroker(CheckpointActions, LinkActions, StepActions):
         self._poll_timer = 0
         self._stopped = False
         self.usage = assistant_usage.Usage(
-            protected_paths.assistant_usage(self.home_dir) if self.personal else self.runtime_dir / 'assistant-usage.json',
+            protected_paths.assistant_usage(self.home_dir, self.runtime_dir, personal=self.personal),
             agents=self._usage_agents, home=self.home_dir, runtime_dir=self.runtime_dir,
             on_battery=self._on_battery, changed=self._emit_change)
 
@@ -1057,8 +1057,7 @@ class AssistantBroker(CheckpointActions, LinkActions, StepActions):
         with self._lock:
             rows, active = self._provider_cache or (), self._find_thread_locked(self.active_thread_id)
             chosen = (active or {}).get('provider') or self.config.default_provider
-            return [dict(id=p['id'], name=p['name'], binary=p.get('binaryPath') or '', version=p.get('version') or '',
-                         chosen=p['id'] == chosen)
+            return [dict(id=p['id'], name=p['name'], binary=p.get('binaryPath') or '', chosen=p['id'] == chosen)
                     for p in rows if p.get('authState') == 'signed_in' and p.get('protocol') != 'inference'
                     and p['id'] not in INFERENCE_PROVIDERS]
 
@@ -1109,6 +1108,9 @@ class AssistantBroker(CheckpointActions, LinkActions, StepActions):
         with self._lock:
             self._provider_cache = rows
             self._ensure_thread_models_locked()
+        for row in rows:
+            if row.get('authState') == 'needs_login':
+                self.usage.forget(row['id'])   # signed out, here or in a terminal
         if GLib is not None and not self._stopped:
             GLib.idle_add(lambda: (self._start_auth_watchers(), False)[1])
         return rows
@@ -1505,7 +1507,8 @@ class AssistantBroker(CheckpointActions, LinkActions, StepActions):
         self._last_error = ''
         def signed_in():
             self._wait_for_login(spec, was_signed_in=was_signed_in, proc=proc, opened_note=opened_note)
-            self.usage.forget(provider_id)   # it may be another account
+            self.usage.signed_in(provider_id)
+        self.usage.signing_in(provider_id)
         self._refresh_after(signed_in)
         self._emit_change()
         return True
@@ -4715,7 +4718,7 @@ class AssistantBroker(CheckpointActions, LinkActions, StepActions):
         active_ext = self.active_external_mcp_servers()
         ext_names = [s['name'] for s in active_ext]
         with self._lock:
-            threads_out = []
+            threads_out, signed_in = [], {agent['id'] for agent in self._usage_agents()}
             for t in self.threads:
                 # Only the sidebar needs archived threads. Restore sends the full history again.
                 if t.get('archived'):
@@ -4747,7 +4750,8 @@ class AssistantBroker(CheckpointActions, LinkActions, StepActions):
                 names = [] if t.get('provider') in INFERENCE_PROVIDERS else list(ext_names)
                 pub_t['external_mcp_count'] = len(names)
                 pub_t['external_mcp_names'] = names
-                alert = self.usage.alert(str(t.get('provider') or ''), str(t.get('model') or ''), str(t.get('model_label') or ''))
+                alert = pub_t.get('provider') in signed_in and self.usage.alert(
+                    t['provider'], str(t.get('model') or ''), str(t.get('model_label') or ''))
                 if alert:
                     pub_t['usage_alert'] = alert
                 threads_out.append(pub_t)

@@ -229,6 +229,28 @@ class SettingsAccountsTest(unittest.TestCase):
             settings.Settings.closed(stub, channel)
         self.assertEqual(assistant.method_calls, [call.show_usage(False)])
 
+    def test_the_usage_tab_does_not_look_at_every_agent_again(self):
+        stub = self.stub()
+        assistant = stub.desktop.assistant = MagicMock()
+
+        def looks():
+            count = assistant.refresh_providers.call_count
+            assistant.reset_mock()
+            return count
+        with patch.object(settings.subprocess, 'Popen'):
+            stub.show('usage')
+            stub.dispatch(stub.channel, ['assistant.refresh', None])   # the page says this when it opens
+            stub.dispatch(stub.channel, ['assistant.usage.watch', True])
+            stub.dispatch(stub.channel, ['assistant.refresh', None])   # and again every few seconds
+            stub.dispatch(stub.channel, ['assistant.usage.check', None])
+            self.assertEqual(looks(), 0)
+            stub.dispatch(stub.channel, ['assistant.usage.watch', False])   # another tab of the page looks as before
+            stub.dispatch(stub.channel, ['assistant.refresh', None])
+            self.assertEqual(looks(), 1)
+            stub.show('actions')
+            stub.dispatch(stub.channel, ['assistant.refresh', None])
+            self.assertEqual(looks(), 2)
+
     def test_pages_open_by_name_and_refresh_accounts(self):
         self.assertEqual(settings.PAGES['accounts'], 9)
         self.assertEqual(settings.PAGES['users'], 11)

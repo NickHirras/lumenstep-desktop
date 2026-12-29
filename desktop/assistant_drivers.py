@@ -1920,7 +1920,9 @@ def run_claude_turn(
         why = None           # what kind of error the last message was, if it was one
 
         def ended(error: RuntimeError) -> RuntimeError:
-            return LimitReached(error, refused) if refused and why in (None, 'rate_limit', 'billing_error') else error
+            # An event does not say whose request it was about, and a sub-agent's may be turned down too. So the
+            # message that this agent itself ended with has to say it as well.
+            return LimitReached(error, refused) if refused and why in ('rate_limit', 'billing_error') else error
         assert proc.stdout is not None
         for line in proc.stdout:
             if handle._cancel_event.is_set():
@@ -1947,7 +1949,8 @@ def run_claude_turn(
                 if isinstance(ev.get('event'), dict):
                     prose.stream(ev['event'])
             elif etype == 'rate_limit_event' and isinstance(ev.get('rate_limit_info'), dict):
-                refused = ev['rate_limit_info'] if ev['rate_limit_info'].get('status') == 'rejected' else {}
+                if not inside:
+                    refused = ev['rate_limit_info'] if ev['rate_limit_info'].get('status') == 'rejected' else {}
                 cb.limits(ev['rate_limit_info'])
             elif etype == 'assistant':
                 if not inside:

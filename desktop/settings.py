@@ -347,6 +347,7 @@ def animate_gtk(animate):
 class Settings:
     error_dialog = None
     usage_shown = False   # the Usage tab of Actions & AI is in view
+    usage_opening = False   # it was asked for, and the page has yet to ask for the agents, as it does when it opens
     unsaid = None   # what a window that just opened is told first, once it is known
     hibernation, hibernate_pending = {'supported': False, 'delay': 0}, False
 
@@ -1341,7 +1342,9 @@ class Settings:
             self.online.refresh()
         if page == PAGES['about']:
             self.refresh_system_info()
-        if page == PAGES['actions'] and doors.there(self.desktop, 'assistant'):
+        # The Usage tab shows what is known of the agents already. Looking at each of them again would hold it up.
+        self.usage_opening = page == PAGES['actions'] and tab == ACTIONS_TABS['usage']
+        if page == PAGES['actions'] and not self.usage_opening and doors.there(self.desktop, 'assistant'):
             doors.soon(self.desktop, 'assistant', lambda assistant: assistant.refresh_providers())
         bt_svc = getattr(self, 'bluetooth_service', None)
         if bt_svc is not None:
@@ -2917,8 +2920,9 @@ class Settings:
                 if assistant is not None:
                     assistant.show()
             elif key == 'assistant.refresh':
+                opening, self.usage_opening = self.usage_opening, False
                 assistant = getattr(self.desktop, 'assistant', None)
-                if assistant is not None:
+                if assistant is not None and not opening and not self.usage_shown:
                     assistant.refresh_providers()
             elif key == 'assistant.usage.watch':   # the tab came into view, or left it
                 self.usage_shown = value is True

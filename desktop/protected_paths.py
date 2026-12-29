@@ -60,13 +60,13 @@ def assistant_steps(home: str | Path) -> Path:
     return _base('XDG_STATE_HOME', home, '.local/state') / 'lumenstep/assistant-steps'
 
 
-def assistant_usage(home: str | Path) -> Path:
-    """What was left of each agent's limits when it was last asked. It names no account."""
-    return _base('XDG_STATE_HOME', home, '.local/state') / 'lumenstep/assistant-usage.json'
-
-
 def preview_steps(runtime: str | Path) -> Path:
     return Path(runtime) / 'lumen-assistant-steps'
+
+
+def assistant_usage(home: str | Path, runtime: str | Path, *, personal: bool) -> Path:
+    """What was left of each agent's limits when it was last asked. It is in a folder of records, and so protected as one."""
+    return (assistant_history(home) if personal else preview_steps(runtime)) / 'usage.json'
 
 
 @lru_cache(maxsize=8)

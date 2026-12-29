@@ -1306,6 +1306,21 @@ def _enter(parent: int, name: str, *, create: bool) -> int:
     return fd
 
 
+@contextmanager
+def private_folder(root: Path, inside: str = '', *, create: bool = False):
+    """An open folder of Assistant's own records, or one in it. From `root` on, a link is refused."""
+    from assistant_checkpoints import _open_folder
+    fd = _open_folder(root.parent, create=create)
+    try:
+        for name in filter(None, (root.name, inside)):
+            inner = _enter(fd, name, create=create)
+            os.close(fd)
+            fd = inner
+        yield fd
+    finally:
+        os.close(fd)
+
+
 class StepDetails:
     """What each action was given and what came back, outside the conversation file.
 
@@ -1322,20 +1337,10 @@ class StepDetails:
         self._sizes: dict[str, dict[str, int]] = {}   # by conversation, the oldest first
         self._gone: set[str] = set()
 
-    @contextmanager
     def _folder(self, thread_id: str = '', *, create: bool = False):
-        from assistant_checkpoints import _open_folder
         if thread_id and not _ID.match(thread_id):
             raise OSError('Not a conversation.')
-        fd = _open_folder(self.root.parent, create=create)
-        try:
-            for name in filter(None, (self.root.name, thread_id)):
-                inner = _enter(fd, name, create=create)
-                os.close(fd)
-                fd = inner
-            yield fd
-        finally:
-            os.close(fd)
+        return private_folder(self.root, thread_id, create=create)
 
     @staticmethod
     def _name(message_id: str, step_id: str) -> str:
