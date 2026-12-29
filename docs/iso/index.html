@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Download LumenStep — Live ISO &amp; Installer</title>
-<meta name="description" content="Download the LumenStep Live ISO for 64-bit UEFI PCs. Try the complete OS from a USB drive with Secure Boot enabled, or install solo or alongside Windows and Linux.">
+<title>Download LumenStep · Live ISO &amp; Installer</title>
+<meta name="description" content="Download the LumenStep Live ISO (2.1 GB) for most 64-bit Intel and AMD PCs. Try the OS from a USB drive or in a virtual machine with Secure Boot left on.">
 <link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml" sizes="any">
 <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
@@ -14,9 +14,9 @@
 <body>
 <nav aria-label="Primary">
 <strong><a href="../"><span aria-hidden="true">✦</span>LumenStep</a></strong>
-<a class="hide-mobile" href="../#ai">AI &amp; Privacy</a>
-<a class="hide-mobile" href="../#hardware">Input &amp; Media</a>
-<a class="hide-mobile" href="../#developers">Developers &amp; VMs</a>
+<a class="hide-mobile" href="../#ai">AI &amp; Widgets</a>
+<a class="hide-mobile" href="../#developers">Terminal &amp; Tools</a>
+<a class="hide-mobile" href="../#hardware">Pen &amp; Voice</a>
 <a class="hide-mobile" href="../#themes">Themes</a>
 <a href="../apps/">Apps</a>
 <a class="hide-mobile" href="https://github.com/NickHirras/lumenstep-desktop">GitHub ↗</a>
@@ -24,51 +24,61 @@
 </nav>
 <main>
 <header>
-<p class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span>Official Live USB &amp; Installer</p>
+<p class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span>Live USB &amp; Installer · Built on Ubuntu 26.04 LTS</p>
 <h1>Download LumenStep.</h1>
-<p>Boot the full operating system live from a USB drive without touching your files, try it in a virtual machine on your Mac or Windows PC, or install solo or alongside your existing OS.</p>
+<p>Try the whole operating system from a USB drive without touching your files, run it inside a virtual machine on Windows, macOS or Linux, or install it on its own drive or beside your current OS.</p>
 </header>
 
 <div class="download-card" id="download">
 <div class="download-top">
 <div>
 <h2>LumenStep <span data-iso="version">26.04.1</span></h2>
-<p>Live ISO for 64-bit (amd64) UEFI PCs · Secure Boot ready · Free &amp; open source</p>
+<p>Free · 2.1 GB · For most 64-bit Intel and AMD PCs (won’t boot directly on Apple Silicon Macs)</p>
 </div>
 <a class="cta" data-iso-href="iso" href="https://downloads.lumenstep.org/iso/v26.04.1-2/lumenstep-26.04.1-2-amd64.iso">Download Live ISO</a>
 </div>
 
 <dl class="download-meta">
-<div class="meta-item"><dt>Build tag</dt><dd><span data-iso="tag">v26.04.1-2</span></dd></div>
-<div class="meta-item"><dt>Architecture</dt><dd>amd64 · UEFI</dd></div>
+<div class="meta-item"><dt>Release</dt><dd><span data-iso="tag">v26.04.1-2</span></dd></div>
+<div class="meta-item"><dt>Computers</dt><dd>64-bit Intel / AMD · UEFI</dd></div>
+<div class="meta-item"><dt>Download size</dt><dd>2.1 GB (.iso)</dd></div>
 <div class="meta-item"><dt>Image file</dt><dd><code data-iso="filename">lumenstep-26.04.1-2-amd64.iso</code></dd></div>
-<div class="meta-item"><dt>Hosted via</dt><dd>Cloudflare R2 CDN</dd></div>
 </dl>
 
-<div class="verify-box">
-<h3>Verify your download (SHA-256)</h3>
-<p style="margin:0;font-size:0.9rem">Expected digest: <code data-iso="sha256">566ecab0d7cf4d7dbc5b83df6e82e70abf9456454d3a9985afc0f28b0482535a</code></p>
-<div class="command">
-<code id="verify-command">echo '566ecab0d7cf4d7dbc5b83df6e82e70abf9456454d3a9985afc0f28b0482535a  lumenstep-26.04.1-2-amd64.iso' | sha256sum -c -</code>
-<button hidden type="button" data-copy-target="verify-command" aria-label="Copy Linux verification command"><span>Copy</span></button>
-</div>
-<div class="command">
-<code id="verify-command-mac">echo '566ecab0d7cf4d7dbc5b83df6e82e70abf9456454d3a9985afc0f28b0482535a  lumenstep-26.04.1-2-amd64.iso' | shasum -a 256 -c -</code>
-<button hidden type="button" data-copy-target="verify-command-mac" aria-label="Copy macOS verification command"><span>Copy</span></button>
-</div>
 <div class="verify-links">
 <a data-iso-href="sha256" href="https://downloads.lumenstep.org/iso/v26.04.1-2/lumenstep-26.04.1-2-amd64.iso.sha256">Checksum (.sha256)</a>
 <a data-iso-href="buildinfo" href="https://downloads.lumenstep.org/iso/v26.04.1-2/lumenstep-26.04.1-2-amd64.iso.buildinfo">Build record (.buildinfo)</a>
 <a data-iso-href="release" href="https://github.com/NickHirras/lumenstep-desktop/releases/tag/v26.04.1-2">Release notes ↗</a>
 </div>
+
+<details class="verify-drawer">
+<summary>Optional: verify your download (SHA-256)</summary>
+<div class="verify-body">
+<p style="margin:0;font-size:0.9rem">Expected digest: <code data-iso="sha256">566ecab0d7cf4d7dbc5b83df6e82e70abf9456454d3a9985afc0f28b0482535a</code></p>
+<p class="cmd-label">Linux</p>
+<div class="command">
+<code id="verify-command">echo '566ecab0d7cf4d7dbc5b83df6e82e70abf9456454d3a9985afc0f28b0482535a  lumenstep-26.04.1-2-amd64.iso' | sha256sum -c -</code>
+<button hidden type="button" data-copy-target="verify-command" aria-label="Copy Linux verification command"><span>Copy</span></button>
 </div>
+<p class="cmd-label">macOS</p>
+<div class="command">
+<code id="verify-command-mac">echo '566ecab0d7cf4d7dbc5b83df6e82e70abf9456454d3a9985afc0f28b0482535a  lumenstep-26.04.1-2-amd64.iso' | shasum -a 256 -c -</code>
+<button hidden type="button" data-copy-target="verify-command-mac" aria-label="Copy macOS verification command"><span>Copy</span></button>
+</div>
+<p class="cmd-label">Windows (PowerShell)</p>
+<div class="command">
+<code id="verify-command-win">Get-FileHash .\lumenstep-26.04.1-2-amd64.iso -Algorithm SHA256</code>
+<button hidden type="button" data-copy-target="verify-command-win" aria-label="Copy Windows PowerShell verification command"><span>Copy</span></button>
+</div>
+</div>
+</details>
 </div>
 
 <div class="chapter" id="usb">
 <div class="chapter-head">
 <p class="eyebrow">Get Started</p>
-<h2>Create a bootable USB drive—or try in a VM.</h2>
-<p>You’ll need a 4 GB or larger USB flash drive (its contents will be erased when flashing).</p>
+<h2>Make a startup USB drive, or try in a VM.</h2>
+<p>Use a 4 GB or larger USB flash drive you do not mind wiping. Flashing erases everything already on that drive.</p>
 </div>
 
 <fieldset class="tour">
@@ -79,10 +89,10 @@
 <div class="tab-panel">
 <h3>Flash with balenaEtcher or Rufus</h3>
 <ol>
-<li>Download and open <strong>balenaEtcher</strong> (Windows / macOS) or <strong>Rufus</strong> (Windows).</li>
-<li>Select the downloaded <code>.iso</code> file, then pick your USB flash drive.</li>
-<li>Click <strong>Flash!</strong> (if Rufus asks about mode, choose <strong>DD Image mode</strong>).</li>
-<li>Restart your PC, open the boot menu (commonly <kbd>F12</kbd>, <kbd>F2</kbd>, <kbd>Esc</kbd> or <kbd>Del</kbd>) and select the USB drive.</li>
+<li>Back up anything on your USB flash drive first; flashing erases it completely.</li>
+<li>Download and open <strong>balenaEtcher</strong> (Windows or macOS) or <strong>Rufus</strong> (Windows).</li>
+<li>Choose the downloaded <code>.iso</code> file, select your USB drive, and click <strong>Flash!</strong> (if Rufus asks about mode, pick <strong>DD Image mode</strong>).</li>
+<li>If you flashed on a Mac, move the finished USB drive to a 64-bit Intel or AMD PC. Restart that PC, open its boot menu (commonly <kbd>F12</kbd>, <kbd>F2</kbd>, <kbd>Esc</kbd> or <kbd>Del</kbd>) and select the USB drive.</li>
 </ol>
 </div>
 </figure>
@@ -94,7 +104,7 @@
 <h3>Write from Files or with <code>dd</code></h3>
 <ol>
 <li>On LumenStep, open <strong>Files</strong>, select the ISO and choose <strong>File → Write Image to Drive…</strong>.</li>
-<li>Or write directly from a terminal (replace <code>/dev/sdX</code> with your USB drive’s device path—double-check with <code>lsblk</code>):</li>
+<li>Advanced: run <code>lsblk</code> first to confirm your USB drive’s device path (writing to the wrong drive erases it). Then replace <code>/dev/sdX</code> below and run:</li>
 </ol>
 <div class="command" style="margin-top:12px">
 <code id="dd-command">sudo dd if=lumenstep-26.04.1-2-amd64.iso of=/dev/sdX bs=4M status=progress oflag=sync</code>
@@ -109,9 +119,9 @@
 <div class="tab-panel">
 <h3>Preview in UTM, Parallels or VMware Fusion</h3>
 <ol>
-<li><strong>On Intel Macs:</strong> Create a standard 64-bit Linux UEFI virtual machine in <strong>UTM</strong>, <strong>Parallels Desktop</strong> or <strong>VMware Fusion</strong> with <strong>4–8 GB RAM</strong>, <strong>2+ vCPUs</strong> and a <strong>64 GB</strong> disk, attach the downloaded <code>.iso</code>, and boot natively.</li>
-<li><strong>On Apple Silicon Macs:</strong> Use <strong>UTM</strong> in <em>Emulate</em> mode (<code>x86_64</code>, UEFI boot, <strong>4–8 GB RAM</strong>) to explore the desktop in a window without altering your Mac.</li>
-<li><strong>For full native speed &amp; GPU AI:</strong> Flash the ISO onto a USB stick with balenaEtcher on your Mac and boot any 64-bit PC, ThinkPad or laptop live in memory.</li>
+<li><strong>On Intel Macs:</strong> Create a 64-bit Linux UEFI virtual machine in <strong>UTM</strong>, <strong>Parallels Desktop</strong> or <strong>VMware Fusion</strong> with <strong>4–8 GB RAM</strong>, <strong>2+ vCPUs</strong> and a <strong>64 GB</strong> disk, attach the downloaded <code>.iso</code>, and start it directly.</li>
+<li><strong>On Apple Silicon Macs:</strong> Open <strong>UTM</strong> in <em>Emulate</em> mode (<code>x86_64</code>, UEFI boot, <strong>4–8 GB RAM</strong>). Emulation works for exploring the desktop in a window, though it runs noticeably slower than native speed.</li>
+<li><strong>For full native speed and local GPU AI:</strong> Flash the ISO to a USB drive on your Mac using balenaEtcher, then boot it on a 64-bit Intel or AMD PC.</li>
 </ol>
 </div>
 </figure>
@@ -124,7 +134,7 @@
 <ol>
 <li>Create a new <strong>64-bit UEFI</strong> virtual machine in <strong>VirtualBox</strong>, <strong>VMware Workstation</strong>, <strong>Hyper-V (Generation 2)</strong>, <strong>GNOME Boxes</strong>, <strong>QEMU/KVM</strong> or <strong>LumenStep Virtual Machines</strong>.</li>
 <li>Give it at least <strong>4 GB RAM</strong> (8 GB recommended), <strong>2+ vCPUs</strong> and a <strong>64 GB</strong> dynamic virtual disk. Enable hardware virtualization (on Hyper-V, enable <em>Microsoft UEFI Certificate Authority</em> under Security).</li>
-<li>Attach the downloaded <code>.iso</code> and choose <strong>LumenStep</strong> in the boot menu to try the live session immediately or run the installer on the virtual disk.</li>
+<li>Attach the downloaded <code>.iso</code> and choose <strong>LumenStep</strong> in the startup menu to try the live session immediately or run the installer on the virtual disk.</li>
 </ol>
 </div>
 </figure>
@@ -138,41 +148,41 @@
 </div>
 <div class="bento three">
 <article class="card">
-<p class="card-meta">Step 1 · Boot Live</p>
-<h3>Zero changes to your PC.</h3>
-<p>The live session runs in memory and leaves your internal drives alone. Secure Boot can stay turned on (on some Lenovo Secured-Core PCs, enable <em>Allow Microsoft 3rd Party UEFI CA</em> in firmware first).</p>
+<p class="card-meta">Step 1 · Try Live</p>
+<h3>Nothing on your computer changes.</h3>
+<p>The live trial runs in memory and leaves your internal drives alone. Files and settings you make during the trial disappear when you shut down, so save anything you want to keep somewhere else. Secure Boot can stay on (on some Lenovo Secured-Core PCs, enable <em>Allow Microsoft 3rd Party UEFI CA</em> in firmware first).</p>
 </article>
 <article class="card">
 <p class="card-meta">Step 2 · Install</p>
 <h3>One question per page.</h3>
-<p>Launch <strong>Install LumenStep</strong> from the dock. Install on a whole drive or safely alongside Windows or Linux. Nothing is written until the confirmation screen names the drive. The installer even updates itself when online.</p>
+<p>Launch <strong>Install LumenStep</strong> from the dock. Install on a whole drive or beside Windows or Linux. Nothing is written until the confirmation screen names the drive. When online, the installer offers to update itself before starting.</p>
 </article>
 <article class="card">
-<p class="card-meta">Step 3 · Own It</p>
-<h3>Snapshots &amp; quiet updates.</h3>
-<p>Installed systems set up Btrfs snapshots before every update (<strong>Restore LumenStep</strong> in the boot menu), daily unattended security updates that never force a reboot, and <strong>Welcome</strong> setup for accounts and optional AI.</p>
+<p class="card-meta">Step 3 · Keep It Safe</p>
+<h3>Saved system copies &amp; quiet updates.</h3>
+<p>Installed systems save a copy of the system before and after every update (<strong>Restore LumenStep</strong> in the startup menu), apply daily security updates that never force a reboot, and open <strong>Welcome</strong> for optional accounts and AI setup.</p>
 </article>
 </div>
 </div>
 
 <div class="bento three" style="margin-bottom:72px">
 <article class="card">
-<p class="card-meta">Coming From Mac or Windows</p>
-<h3>Familiar from the first minute.</h3>
-<p>Global top-panel menus, <kbd>Space</kbd> Quick Look in Files, AirPlay 2 and Google Cast streaming, side-by-side dual-boot resizing that keeps Windows intact, and zero forced accounts or telemetry.</p>
+<p class="card-meta">Before You Install Beside Windows</p>
+<h3>Check three things first.</h3>
+<p>Back up important files before resizing a drive. In Windows, run a full shutdown (hold <kbd>Shift</kbd> while clicking Restart, then choose Shut down) so Fast Startup leaves the disk clean. If BitLocker or Windows Device Encryption is turned on, suspend it first so Windows does not ask for a recovery key afterward.</p>
 </article>
 <article class="card">
 <p class="card-meta">System Notes</p>
-<h3>Requirements &amp; current scope</h3>
-<p><strong>Recommended:</strong> 64-bit Intel or AMD PC with UEFI firmware, 4 GB+ RAM (8 GB+ recommended for VMs or local AI models), and 32 GB+ free storage (64 GB+ recommended).</p>
-<p><strong>Good to know:</strong> Disk encryption (LUKS) in the graphical installer is not built yet. Use <strong>Set Up for Someone Else</strong> on the Name page when preparing a computer to hand over.</p>
+<h3>Requirements &amp; current limits</h3>
+<p><strong>Minimum:</strong> 64-bit Intel or AMD PC with UEFI firmware, 4 GB RAM and 32 GB free storage. <strong>Recommended:</strong> 8 GB+ RAM (for VMs or local AI models) and 64 GB+ free storage.</p>
+<p><strong>Current limitation:</strong> graphical disk encryption is not built yet. Use <strong>Set Up for Someone Else</strong> on the Name page when preparing a computer to hand over.</p>
 </article>
 <article class="card">
-<p class="card-meta">Optional Bundles</p>
+<p class="card-meta">Optional Add-On Bundles</p>
 <h3>Developer tools &amp; Virtual Machines</h3>
-<p>After installing, add the optional developer suite or Virtual Machines app anytime from <strong>Store</strong> or Terminal:</p>
+<p>Kept off the USB image so the download stays 2.1 GB. After installing, add them anytime from <strong>Store</strong> or Terminal:</p>
 <p><code>sudo apt install lumenstep-virtual-machines lumenstep-developer</code></p>
-<p style="font-size:0.9rem">Includes <strong>ProjectCenter</strong>, <strong>Interface Builder</strong>, <strong>LumenKit</strong> headers, and <strong>Clone This Computer</strong>.</p>
+<p style="font-size:0.9rem">Adds <strong>ProjectCenter</strong>, <strong>Interface Builder</strong>, <strong>LumenKit</strong> headers, and <strong>Clone This Computer</strong>.</p>
 </article>
 </div>
 </main>

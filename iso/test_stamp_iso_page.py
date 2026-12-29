@@ -32,6 +32,8 @@ _FIXTURE = """<!doctype html>
 <code data-iso="sha256">0000</code>
 <code id="verify-command">old</code>
 <code id="verify-command-mac">old</code>
+<code id="verify-command-win">old</code>
+<code id="dd-command">old</code>
 """
 
 
@@ -47,6 +49,8 @@ class StampIsoPageTests(unittest.TestCase):
         self.assertIn('<span data-iso="tag">v26.04.2-1</span>', once)
         self.assertIn(f"echo '{sha}  lumenstep-26.04.2-1-amd64.iso' | sha256sum -c -", once)
         self.assertIn(f"echo '{sha}  lumenstep-26.04.2-1-amd64.iso' | shasum -a 256 -c -", once)
+        self.assertIn("Get-FileHash .\\lumenstep-26.04.2-1-amd64.iso -Algorithm SHA256", once)
+        self.assertIn("sudo dd if=lumenstep-26.04.2-1-amd64.iso of=/dev/sdX bs=4M status=progress oflag=sync", once)
         twice = stamp_iso_page.stamp_html(once, "v26.04.2-1", sha, "https://downloads.lumenstep.org")
         self.assertEqual(once, twice)
 

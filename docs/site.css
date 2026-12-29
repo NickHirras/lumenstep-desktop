@@ -788,6 +788,63 @@ section p {
   margin-top: 6px;
 }
 
+.verify-drawer {
+  margin-top: 14px;
+  border: 1px solid var(--rule-subtle);
+  border-radius: 12px;
+  background: var(--well);
+  overflow: hidden;
+}
+
+.verify-drawer summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  font-size: 0.92rem;
+  font-weight: 600;
+  color: var(--ink);
+  cursor: pointer;
+  user-select: none;
+}
+
+.verify-drawer summary::-webkit-details-marker { display: none; }
+
+.verify-drawer summary::after {
+  content: "+";
+  font-family: var(--font-mono);
+  font-size: 1.05rem;
+  line-height: 1;
+  color: var(--accent-text);
+}
+
+.verify-drawer[open] summary::after { content: "−"; }
+
+.verify-drawer summary:hover { background: var(--well-strong); }
+
+.verify-drawer summary:focus-visible {
+  outline: 3px solid var(--accent-text);
+  outline-offset: -3px;
+}
+
+.verify-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px 16px;
+  border-top: 1px solid var(--rule-subtle);
+}
+
+.cmd-label {
+  margin: 4px 0 -4px;
+  font-size: 0.8rem;
+  font-weight: 620;
+  letter-spacing: 0.02em;
+  color: var(--ink-muted);
+}
+
 .tab-panel {
   background: var(--surface);
   border: 1px solid var(--rule-subtle);

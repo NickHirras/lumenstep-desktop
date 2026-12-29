@@ -1,6 +1,6 @@
 # LumenStep
 
-LumenStep is a cohesive, private and agentic Linux operating system built as one on Ubuntu 26.04 LTS. Run the full OS from a live USB drive or install it solo or alongside Windows and Linux—with 25+ native GNUstep and LumenKit apps, deep private and bring-your-own AI integration, an integrated TUI and persistent Terminal, touch and stylus fluency, and instant desktop cloning. GTK, Qt and Electron apps run alongside native apps on a custom Wayland stack, with optional on-demand XWayland compatibility in installed sessions.
+LumenStep is a cohesive, private and agentic Linux operating system built on Ubuntu 26.04 LTS for people moving from Windows, macOS or another Linux desktop. Run the full OS from a live USB drive or install it solo or alongside Windows and Linux. It pairs more than 25 native GNUstep and LumenKit apps with a Terminal that keeps running when you close its window, an integrated `lumen` console, pen and offline voice tools, and optional virtual-machine copies for testing changes safely. Use an AI subscription you already pay for, run a model privately on your computer, or use neither. GTK, Qt and Electron apps run alongside native apps on a custom Wayland stack, with optional on-demand XWayland compatibility in installed sessions.
 
 [![Watch LumenStep in action, with Files open on the Wayland desktop](docs/video/poster.webp)](https://lumenstep.org/video/)
 

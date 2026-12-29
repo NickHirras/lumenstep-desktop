@@ -52,6 +52,8 @@ def stamp_html(content: str, tag: str, sha256: str, public_url: str) -> str:
     release_url = f"https://github.com/NickHirras/lumenstep-desktop/releases/tag/{tag}"
     verify_cmd = f"echo '{digest}  {filename}' | sha256sum -c -"
     verify_mac = f"echo '{digest}  {filename}' | shasum -a 256 -c -"
+    verify_win = f"Get-FileHash .\\{filename} -Algorithm SHA256"
+    dd_cmd = f"sudo dd if={filename} of=/dev/sdX bs=4M status=progress oflag=sync"
 
     updated = content
     checks = [
@@ -72,6 +74,8 @@ def stamp_html(content: str, tag: str, sha256: str, public_url: str) -> str:
         ('data-iso="sha256"', digest),
         ('id="verify-command"', verify_cmd),
         ('id="verify-command-mac"', verify_mac),
+        ('id="verify-command-win"', verify_win),
+        ('id="dd-command"', dd_cmd),
     ]
     for marker, value in text_checks:
         updated, count = _replace_element_text(updated, marker, value)

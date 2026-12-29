@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Startup and shutdown — LumenStep</title>
-<meta name="description" content="Follow the LumenStep boot menu, disk unlock prompt, sign-in screen and shutdown. Learn how Live ISO installations keep bootable snapshots and quiet updates.">
+<title>Startup and shutdown · LumenStep</title>
+<meta name="description" content="Follow the LumenStep startup menu, disk unlock prompt, sign-in screen and shutdown. Learn how Live ISO installations keep saved system copies and quiet updates.">
 <link rel="icon" href="../favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="../site.css">
 <link rel="stylesheet" href="../tour.css">
@@ -14,22 +14,22 @@
 <main>
 <header>
 <h1>Startup and shutdown</h1>
-<p>Follow the Dusk landscape from the boot menu to your desktop and back. Select any screenshot for a full-size view.</p>
+<p>What you will see from turning your computer on to shutting it down. Select any screenshot for a full-size view.</p>
 </header>
 
 <fieldset class="tour">
 <legend>Stages of a LumenStep session</legend>
 <input id="boot" name="view" type="radio" checked aria-describedby="boot-tip">
-<label for="boot">GRUB</label>
+<label for="boot">Startup menu</label>
 <figure>
-<a class="shot" href="../screenshots/tour/boot-grub.webp"><img src="../screenshots/tour/boot-grub.webp" width="1280" height="800" alt="GRUB with LumenStep GNU/Linux selected above Advanced options and UEFI Firmware Settings"></a>
-<figcaption id="boot-tip">Use the arrow keys to choose a GRUB entry and <kbd>Enter</kbd> to start it. Your boot order and countdown stay the same. A hidden menu stays hidden.</figcaption>
+<a class="shot" href="../screenshots/tour/boot-grub.webp"><img src="../screenshots/tour/boot-grub.webp" width="1280" height="800" alt="Startup menu with LumenStep selected above Advanced options and UEFI Firmware Settings"></a>
+<figcaption id="boot-tip">Use the arrow keys to pick an entry and press <kbd>Enter</kbd> to start it. Your boot order and countdown stay the same, and a hidden menu stays hidden.</figcaption>
 </figure>
 <input id="startup" name="view" type="radio" aria-describedby="startup-tip">
 <label for="startup">Startup</label>
 <figure>
 <a class="shot" href="../screenshots/tour/boot-start.webp"><img src="../screenshots/tour/boot-start.webp" width="1280" height="800" alt="A four-point star above LumenStep and the Starting up message"></a>
-<figcaption id="startup-tip">The star slowly brightens and dims as LumenStep starts. Press <kbd>Esc</kbd> to see startup messages and press it again to return to the Plymouth splash.</figcaption>
+<figcaption id="startup-tip">The star slowly brightens and dims while LumenStep starts. Press <kbd>Esc</kbd> to view startup messages, and press it again to return to the startup screen.</figcaption>
 </figure>
 <input id="unlock" name="view" type="radio" aria-describedby="unlock-tip">
 <label for="unlock">Unlock</label>
@@ -53,7 +53,7 @@
 <label for="restart">Restart</label>
 <figure>
 <a class="shot" href="../screenshots/tour/boot-restart.webp"><img src="../screenshots/tour/boot-restart.webp" width="1280" height="800" alt="LumenStep star with the Restarting message over a darkened Dusk landscape"></a>
-<figcaption id="restart-tip">You can restart from the desktop or Lumen Greeter. Once you confirm, Plymouth shows “Restarting…” before the next boot.</figcaption>
+<figcaption id="restart-tip">You can restart from the desktop or Lumen Greeter. Once you confirm, the screen displays “Restarting…” before starting again.</figcaption>
 </figure>
 <input id="shutdown" name="view" type="radio" aria-describedby="shutdown-tip">
 <label for="shutdown">Shut down</label>
@@ -64,11 +64,11 @@
 </fieldset>
 
 <section>
-<div><h2>Built as one from boot to shutdown.</h2>
-<p>Installed from the Live ISO, LumenStep owns the entire experience from the HiDPI Dusk GRUB menu and early-framebuffer Plymouth splash to sign-in, session recovery and shutdown.</p></div>
-<div><p>The installer configures automatic Btrfs snapshots before and after every update, so <strong>Restore LumenStep</strong> appears directly in the boot menu if an update ever goes wrong—leaving your home folder untouched.</p>
-<p>With Secure Boot left on, GRUB chooses a legible display mode on high-resolution screens automatically, and Lumen Greeter waits for the native GPU driver before drawing Dusk so sign-in hands off smoothly.</p>
-<a href="https://github.com/NickHirras/lumenstep-desktop/blob/main/login/README.md#startup-and-shutdown">Boot settings and recovery ↗</a></div>
+<div><h2>One calm look from startup to shutdown.</h2>
+<p>When you install from the Live ISO, the Dusk landscape carries cleanly across the startup menu, the startup screen, sign-in, your desktop and shutdown.</p></div>
+<div><p>The installer saves a copy of the system before and after every update, so <strong>Restore LumenStep</strong> appears directly in the startup menu if an update ever goes wrong. Your personal files in your home folder stay untouched, so keep a separate backup of those files.</p>
+<p>Secure Boot can stay on, the startup menu scales cleanly for sharp high-resolution displays, and Lumen Greeter waits for your graphics driver to be ready before drawing the sign-in screen.</p>
+<a href="https://github.com/NickHirras/lumenstep-desktop/blob/main/login/README.md#startup-and-shutdown">Startup settings and recovery ↗</a></div>
 </section>
 </main>
 <footer><a href="../iso/">Download LumenStep</a><a href="../apps/">Explore the apps</a></footer>
