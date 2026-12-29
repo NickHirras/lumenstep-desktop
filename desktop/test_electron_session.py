@@ -127,6 +127,8 @@ def single():
     pump(.5)
     registrar._name_id = Gio.bus_own_name_on_connection(registrar.bus, NAME, OWNER_FLAGS, None, None)
     pump(5, published, 'the menu again')
+    pump(1, lambda: list(rows()) == ['File', 'Edit', 'View'], 'its titles again')
+    pump(.5)
     shot('again')
     choose('File', 'Up')
     pump(5, lambda: not registrar.local_windows, 'the window to close')
