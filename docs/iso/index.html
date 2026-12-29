@@ -17,6 +17,7 @@
 <a class="hide-mobile" href="../#ai">AI &amp; Privacy</a>
 <a class="hide-mobile" href="../#hardware">Input &amp; Media</a>
 <a class="hide-mobile" href="../#developers">Developers &amp; VMs</a>
+<a class="hide-mobile" href="../#themes">Themes</a>
 <a href="../apps/">Apps</a>
 <a class="hide-mobile" href="https://github.com/NickHirras/lumenstep-desktop">GitHub ↗</a>
 <a class="nav-cta" href="./">Download</a>
@@ -25,7 +26,7 @@
 <header>
 <p class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span>Official Live USB &amp; Installer</p>
 <h1>Download LumenStep.</h1>
-<p>Boot directly into the full operating system from a USB drive without touching your files. When you’re ready, run <strong>Install LumenStep</strong> from the dock.</p>
+<p>Boot the full operating system live from a USB drive without touching your files, try it in a virtual machine on your Mac or Windows PC, or install solo or alongside your existing OS.</p>
 </header>
 
 <div class="download-card" id="download">
@@ -73,7 +74,7 @@
 <fieldset class="tour">
 <legend>How to write or boot the ISO</legend>
 <input id="tab-winmac" name="iso-method" type="radio" checked>
-<label for="tab-winmac">Windows &amp; macOS</label>
+<label for="tab-winmac">USB · Windows &amp; macOS</label>
 <figure>
 <div class="tab-panel">
 <h3>Flash with balenaEtcher or Rufus</h3>
@@ -87,7 +88,7 @@
 </figure>
 
 <input id="tab-linux" name="iso-method" type="radio">
-<label for="tab-linux">Linux &amp; LumenStep</label>
+<label for="tab-linux">USB · Linux &amp; LumenStep</label>
 <figure>
 <div class="tab-panel">
 <h3>Write from Files or with <code>dd</code></h3>
@@ -102,15 +103,28 @@
 </div>
 </figure>
 
-<input id="tab-vm" name="iso-method" type="radio">
-<label for="tab-vm">Virtual Machines</label>
+<input id="tab-mac-vm" name="iso-method" type="radio">
+<label for="tab-mac-vm">Try on a Mac (VM)</label>
+<figure>
+<div class="tab-panel">
+<h3>Preview in UTM, Parallels or VMware Fusion</h3>
+<ol>
+<li><strong>On Intel Macs:</strong> Create a standard 64-bit Linux UEFI virtual machine in <strong>UTM</strong>, <strong>Parallels Desktop</strong> or <strong>VMware Fusion</strong> with <strong>4–8 GB RAM</strong>, <strong>2+ vCPUs</strong> and a <strong>64 GB</strong> disk, attach the downloaded <code>.iso</code>, and boot natively.</li>
+<li><strong>On Apple Silicon Macs:</strong> Use <strong>UTM</strong> in <em>Emulate</em> mode (<code>x86_64</code>, UEFI boot, <strong>4–8 GB RAM</strong>) to explore the desktop in a window without altering your Mac.</li>
+<li><strong>For full native speed &amp; GPU AI:</strong> Flash the ISO onto a USB stick with balenaEtcher on your Mac and boot any 64-bit PC, ThinkPad or laptop live in memory.</li>
+</ol>
+</div>
+</figure>
+
+<input id="tab-win-vm" name="iso-method" type="radio">
+<label for="tab-win-vm">Try on Windows or Linux (VM)</label>
 <figure>
 <div class="tab-panel">
 <h3>Boot the ISO in a window</h3>
 <ol>
-<li>Attach the <code>.iso</code> to a UEFI virtual machine with at least <strong>4 GB RAM</strong>, <strong>2 vCPUs</strong> and a <strong>64 GB</strong> dynamic virtual disk (<strong>LumenStep Virtual Machines</strong>, <strong>QEMU</strong>, <strong>GNOME Boxes</strong> or <strong>VirtualBox</strong>).</li>
-<li>Enable KVM / hardware virtualization for smooth native Wayland performance.</li>
-<li>Choose <strong>LumenStep</strong> in the boot menu to try the live session immediately or run the installer on the virtual disk.</li>
+<li>Create a new <strong>64-bit UEFI</strong> virtual machine in <strong>VirtualBox</strong>, <strong>VMware Workstation</strong>, <strong>Hyper-V (Generation 2)</strong>, <strong>GNOME Boxes</strong>, <strong>QEMU/KVM</strong> or <strong>LumenStep Virtual Machines</strong>.</li>
+<li>Give it at least <strong>4 GB RAM</strong> (8 GB recommended), <strong>2+ vCPUs</strong> and a <strong>64 GB</strong> dynamic virtual disk. Enable hardware virtualization (on Hyper-V, enable <em>Microsoft UEFI Certificate Authority</em> under Security).</li>
+<li>Attach the downloaded <code>.iso</code> and choose <strong>LumenStep</strong> in the boot menu to try the live session immediately or run the installer on the virtual disk.</li>
 </ol>
 </div>
 </figure>
@@ -141,7 +155,12 @@
 </div>
 </div>
 
-<div class="bento" style="margin-bottom:72px">
+<div class="bento three" style="margin-bottom:72px">
+<article class="card">
+<p class="card-meta">Coming From Mac or Windows</p>
+<h3>Familiar from the first minute.</h3>
+<p>Global top-panel menus, <kbd>Space</kbd> Quick Look in Files, AirPlay 2 and Google Cast streaming, side-by-side dual-boot resizing that keeps Windows intact, and zero forced accounts or telemetry.</p>
+</article>
 <article class="card">
 <p class="card-meta">System Notes</p>
 <h3>Requirements &amp; current scope</h3>
@@ -158,7 +177,7 @@
 </div>
 </main>
 <footer>
-<span><span aria-hidden="true">✦</span> LumenStep · Built from Wayland up</span>
+<span><span aria-hidden="true">✦</span> LumenStep · The agentic Linux OS</span>
 <div class="footer-links">
 <a href="../">Overview</a>
 <a href="../apps/">Apps</a>

@@ -232,7 +232,7 @@ header {
 h1 {
   font-size: clamp(2.65rem, 6.2vw, 4.9rem);
   margin: 0 auto 20px;
-  max-width: 15ch;
+  max-width: 16ch;
   letter-spacing: -0.05em;
 }
 
@@ -962,7 +962,7 @@ footer .footer-links {
   body > nav > strong { font-size: 1.05rem; }
   body > nav a { font-size: 0.88rem; }
   body > nav a.nav-cta { padding: 6px 12px; font-size: 0.85rem; }
-  .eyebrow { font-size: 0.76rem; padding: 5px 11px; gap: 6px; max-width: 100%; }
+  .eyebrow { font-size: 0.72rem; padding: 5px 10px; gap: 6px; max-width: 100%; white-space: nowrap; }
   .eyebrow-dot { flex-shrink: 0; }
   #clone .tour label { padding-inline: 8px; }
   #virtual-machines .cta { font-size: 0.9rem; padding-inline: 16px; }
