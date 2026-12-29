@@ -22,6 +22,7 @@ from __future__ import annotations
 from collections import Counter
 import base64
 import difflib
+import fcntl
 import hashlib
 import io
 import json
@@ -55,6 +56,7 @@ MAX_DIFF_BYTES = 12 * 1024
 MAX_DIFF_TOTAL_BYTES = 64 * 1024
 MAX_PATCH_BYTES = 128 * 1024
 COARSE_DIFF_CELLS = 40_000_000
+FICLONE = 0x40049409
 
 DELETED = 'DELETED'
 SKIP_DIRS = frozenset({
@@ -73,7 +75,7 @@ _ID = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
 _GIT_ENTRY = re.compile(
     rb'(\d{6}) ([0-9a-f]{40,64}) (\d)\t([^\0]+)\0'
     rb'(?:  ctime: \d+:\d+\n  mtime: (\d+):(\d+)\n  dev: \d+\tino: \d+\n  uid: \d+\tgid: \d+\n  size: (\d+)\tflags: \w+\n)?')
-_DIR_FLAGS = os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+_DIR_FLAGS = getattr(os, 'O_PATH', os.O_RDONLY) | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 
 
 # --- Path rules and link-safe file access ------------------------------------
@@ -145,6 +147,53 @@ def _write_private(folder: Path, name: str, data: bytes) -> None:
     fd = os.open(folder / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     with os.fdopen(fd, 'wb') as handle:
         handle.write(data)
+
+
+def _clone_or_write_fd(dst_fd: int, data: bytes, expected_sha: str, src_fd: int | None = None) -> bool:
+    """Clone src_fd into dst_fd via FICLONE when supported, verifying size and digest."""
+    if src_fd is not None:
+        try:
+            fcntl.ioctl(dst_fd, FICLONE, src_fd)
+            if os.fstat(dst_fd).st_size == len(data):
+                os.lseek(dst_fd, 0, os.SEEK_SET)
+                digest = hashlib.sha256()
+                while True:
+                    chunk = os.read(dst_fd, 1 << 20)
+                    if not chunk:
+                        break
+                    digest.update(chunk)
+                if digest.hexdigest() == expected_sha:
+                    return True
+        except (OSError, ValueError):
+            pass
+    os.ftruncate(dst_fd, 0)
+    os.lseek(dst_fd, 0, os.SEEK_SET)
+    view = memoryview(data)
+    while view:
+        written = os.write(dst_fd, view)
+        view = view[written:]
+    return False
+
+
+def _open_regular_nofollow(path: Path) -> int | None:
+    try:
+        folder = _open_folder(path.parent)
+    except OSError:
+        return None
+    try:
+        fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=folder)
+    except OSError:
+        return None
+    finally:
+        os.close(folder)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            os.close(fd)
+            return None
+        return fd
+    except OSError:
+        os.close(fd)
+        return None
 
 
 def _image_pair(old: bytes, new: bytes) -> list[str]:
@@ -469,18 +518,32 @@ class TurnCheckpoints:
             state, sha, data = _read(Path(key))
             if state != 'file' or data is None or total + len(data) > MAX_TOTAL_BYTES:
                 continue
-            self._keep(target, entry, sha, data)
+            self._keep(target, entry, sha, data, source=Path(key))
             count, total = count + 1, total + len(data)
         with self._lock:
             self._open[thread_id, turn_id] = (scan, roots)
         return {'files': count, 'bytes': total, 'complete': scan.complete, 'git_detected': scan.git_detected}
 
     @staticmethod
-    def _keep(target: Path, entry: _Entry, sha: str, data: bytes) -> None:
+    def _keep(target: Path, entry: _Entry, sha: str, data: bytes, source: Path | None = None) -> None:
+        src_fd = _open_regular_nofollow(source) if source is not None else None
+        dst_dir_fd = -1
+        dst_fd = -1
         try:
-            _write_private(target, sha, data)
+            dst_dir_fd = _open_folder(Path(os.path.realpath(target)))
+            dst_fd = os.open(sha, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600,
+                             dir_fd=dst_dir_fd)
+            _clone_or_write_fd(dst_fd, data, sha, src_fd)
+            os.fchmod(dst_fd, 0o600)
         except FileExistsError:
             pass  # another file with the same content
+        finally:
+            if dst_fd >= 0:
+                os.close(dst_fd)
+            if dst_dir_fd >= 0:
+                os.close(dst_dir_fd)
+            if src_fd is not None:
+                os.close(src_fd)
         entry.blob, entry.sha, entry.text = sha, sha, _text(data) is not None
 
     # After a turn
@@ -751,18 +814,41 @@ class TurnCheckpoints:
                     if item['status'] == 'added':
                         staged.append((item, _open_folder(path.parent), ''))
                         continue
-                    data = self._stored(target, item['pre_blob'])
-                    if data is None:
+                    blob_name = item['pre_blob']
+                    if not re.fullmatch(r'[0-9a-f]{64}', blob_name or ''):
                         raise OSError('The saved copy could not be read.')
-                    folder, temp = _open_folder(path.parent, create=True), f'.lumen-revert-{uuid.uuid4().hex}'
-                    staged.append((item, folder, temp))
-                    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600,
-                                 dir_fd=folder)
-                    with os.fdopen(fd, 'wb') as handle:
-                        handle.write(data)
-                        handle.flush()
-                        os.fchmod(handle.fileno(), item['mode'])
-                        os.fsync(handle.fileno())
+                    src_dir_fd = _open_folder(Path(os.path.realpath(target)))
+                    src_fd = -1
+                    dst_fd = -1
+                    try:
+                        src_fd = os.open(blob_name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=src_dir_fd)
+                        src_info = os.fstat(src_fd)
+                        if not stat.S_ISREG(src_info.st_mode) or src_info.st_size > MAX_HASH_BYTES:
+                            raise OSError('The saved copy could not be read.')
+                        chunks = []
+                        digest = hashlib.sha256()
+                        while True:
+                            chunk = os.read(src_fd, 1 << 20)
+                            if not chunk:
+                                break
+                            digest.update(chunk)
+                            chunks.append(chunk)
+                        if digest.hexdigest() != blob_name:
+                            raise OSError('The saved copy could not be read.')
+                        data = b''.join(chunks)
+                        folder, temp = _open_folder(path.parent, create=True), f'.lumen-revert-{uuid.uuid4().hex}'
+                        staged.append((item, folder, temp))
+                        dst_fd = os.open(temp, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600,
+                                         dir_fd=folder)
+                        _clone_or_write_fd(dst_fd, data, blob_name, src_fd)
+                        os.fchmod(dst_fd, item['mode'])
+                        os.fsync(dst_fd)
+                    finally:
+                        if dst_fd >= 0:
+                            os.close(dst_fd)
+                        if src_fd >= 0:
+                            os.close(src_fd)
+                        os.close(src_dir_fd)
                 for index, (item, folder, temp) in enumerate(staged):
                     path = Path(item['path'])
                     state, sha, _data = _read(path, 0)

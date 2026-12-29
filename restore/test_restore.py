@@ -10,6 +10,8 @@ import io
 import json
 import os
 import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -500,6 +502,170 @@ class RestoreTest(unittest.TestCase):
         self.assertEqual(restore.friendly('2026-12-23T13:38:00'), 'Wed Dec 23, 1:38 PM')
         self.assertEqual(restore.friendly('2026-12-03T00:05:00'), 'Thu Dec 3, 12:05 AM')
         self.assertEqual(restore.friendly('soon'), 'soon')
+
+
+class AptLabelAndDiffTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.state = Path(self.tmp.name, 'run')
+        self.kept = Path(self.tmp.name, 'kept')
+        self.info = Path(self.tmp.name, 'info')
+        self.apps = Path(self.tmp.name, 'apps')
+        self.status_file = Path(self.tmp.name, 'status')
+        self.config_file = Path(self.tmp.name, 'root-config')
+        for folder in (self.state, self.kept, self.info, self.apps):
+            folder.mkdir(parents=True)
+        self.config_file.write_text('SUBVOLUME="/"\n')
+        self.status_file.write_text(
+            'Package: firefox\nStatus: install ok installed\nVersion: 120.0\n\n'
+            'Package: gnome-chess\nStatus: install ok installed\nVersion: 1:43.0\n\n'
+        )
+        self.machine = Machine()
+        self.machine.kept = str(self.kept)
+        for name, value in (
+            ('CONFIG', str(self.config_file)),
+            ('STATE', str(self.state)),
+            ('KEPT', str(self.kept)),
+            ('DPKG_STATUS', str(self.status_file)),
+            ('LOG', str(Path(self.tmp.name, 'log'))),
+            ('run', self.machine.run),
+            ('mounted', self.machine.mounted),
+        ):
+            patcher = mock.patch.object(restore, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def run_hook(self, text, state=None):
+        env = dict(
+            os.environ,
+            LUMEN_RESTORE_STATE=str(state or self.state),
+            LUMEN_RESTORE_KEPT=str(self.kept),
+            LUMEN_RESTORE_DPKG_STATUS=str(self.status_file),
+            LUMEN_RESTORE_DPKG_INFO=str(self.info),
+            LUMEN_RESTORE_APPLICATIONS=str(self.apps),
+        )
+        return subprocess.run(
+            [sys.executable, '-IB', str(HERE / '81lumenstep-restore-label')],
+            input=text,
+            text=True,
+            capture_output=True,
+            env=env,
+        )
+
+    def call_restore(self, *args):
+        out = io.StringIO()
+        with mock.patch('sys.argv', ['restore', *args]), redirect_stdout(out):
+            status = restore.main()
+        return status, [json.loads(line) for line in out.getvalue().splitlines()]
+
+    def test_hook_parses_apt_v2_updates_and_skips_configure(self):
+        (self.kept / '1').mkdir()
+        hook_input = (
+            'VERSION 2\n'
+            'APT::Architecture=amd64\n'
+            '\n'
+            'libfoo1 1.0 < 1.1 /var/cache/apt/archives/libfoo1_1.1_amd64.deb\n'
+            'firefox 120.0 < 121.0 /var/cache/apt/archives/firefox_121.0_amd64.deb\n'
+            'firefox 121.0 = 121.0 **CONFIGURE**\n'
+            'libbar2 2.0 < 2.1 /var/cache/apt/archives/libbar2_2.1_amd64.deb\n'
+            'libbaz3 3.0 < 3.1 /var/cache/apt/archives/libbaz3_3.1_amd64.deb\n'
+            'tzdata 2026a < 2026b /var/cache/apt/archives/tzdata_2026b_all.deb\n'
+        )
+        res = self.run_hook(hook_input)
+        self.assertEqual(res.returncode, 0)
+        saved = json.loads((self.state / 'next-apt.json').read_text())
+        self.assertEqual(saved['after_snapshot'], 1)
+        self.assertEqual(saved['label'], 'Before updating Firefox and 4 packages')
+        self.assertEqual(saved['changes']['updated'], ['libfoo1', 'Firefox', 'libbar2', 'libbaz3', 'tzdata'])
+
+        with mock.patch.object(os, 'geteuid', lambda: 0):
+            (self.kept / '2').mkdir()
+            status, (report,) = self.call_restore('list')
+        self.assertEqual(status, 0)
+        pre = next(copy for copy in report['copies'] if copy['number'] == 2)
+        self.assertEqual(pre['label'], 'Before updating Firefox and 4 packages')
+        self.assertEqual(pre['changes']['updated'][1], 'Firefox')
+        self.assertTrue((self.kept / '2/apt.json').is_file())
+        self.assertFalse((self.state / 'next-apt.json').exists())
+
+    def test_hook_parses_apt_v3_removal_and_v1_install(self):
+        v3 = (
+            'VERSION 3\n'
+            'APT::Architecture=amd64\n'
+            '\n'
+            'gnome-chess 1:43.0 amd64 none > - - none **REMOVE**\n'
+        )
+        self.assertEqual(self.run_hook(v3).returncode, 0)
+        saved = json.loads((self.state / 'next-apt.json').read_text())
+        self.assertEqual(saved['label'], 'Before removing Chess')
+        self.assertEqual(saved['changes'], {'added': [], 'updated': [], 'removed': ['Chess']})
+
+        v1 = '/var/cache/apt/archives/lumenstep-notes_1.2.0_amd64.deb\n'
+        self.assertEqual(self.run_hook(v1).returncode, 0)
+        saved = json.loads((self.state / 'next-apt.json').read_text())
+        self.assertEqual(saved['label'], 'Before installing Notes')
+        self.assertEqual(saved['changes'], {'added': ['Notes'], 'updated': [], 'removed': []})
+
+    def test_hook_resolves_desktop_file_name_and_never_fails_apt(self):
+        desktop = self.apps / 'example-paint.desktop'
+        desktop.write_text('[Desktop Entry]\nName=Paint Studio\nNoDisplay=false\n')
+        (self.info / 'example-paint.list').write_text('/usr/share/applications/example-paint.desktop\n')
+        res = self.run_hook('/var/cache/apt/archives/example-paint_2.0_amd64.deb\n')
+        self.assertEqual(res.returncode, 0)
+        saved = json.loads((self.state / 'next-apt.json').read_text())
+        self.assertEqual(saved['label'], 'Before installing Paint Studio')
+
+        # Broken input and unwritable state path still exit 0.
+        self.assertEqual(self.run_hook('VERSION 3\n\ngarbage line\n').returncode, 0)
+        unwritable = Path(self.tmp.name, 'file-not-dir')
+        unwritable.write_text('x')
+        self.assertEqual(self.run_hook('/tmp/foo_1.0_amd64.deb\n', state=unwritable).returncode, 0)
+
+    def test_diff_compares_dpkg_status_refuses_symlinks_and_falls_back(self):
+        snap_status = self.kept / '2/snapshot/var/lib/dpkg/status'
+        snap_status.parent.mkdir(parents=True)
+        snap_status.write_text(
+            'Package: firefox\nStatus: install ok installed\nVersion: 119.0\n\n'
+            'Package: gnome-chess\nStatus: install ok installed\nVersion: 1:43.0\n\n'
+        )
+        self.status_file.write_text(
+            'Package: firefox\nStatus: install ok installed\nVersion: 120.0\n\n'
+            'Package: lumenstep-notes\nStatus: install ok installed\nVersion: 1.0\n\n'
+        )
+        status, (report,) = self.call_restore('diff', '2')
+        self.assertEqual(status, 0)
+        self.assertEqual(report, {
+            'event': 'diff',
+            'number': 2,
+            'added': ['Notes'],
+            'updated': ['Firefox'],
+            'removed': ['Chess'],
+        })
+
+        # Symlink inside snapshot is never followed; falls back to recorded apt.json.
+        snap_status.unlink()
+        outside = Path(self.tmp.name, 'outside-status')
+        outside.write_text('Package: secret-pkg\nStatus: install ok installed\nVersion: 1.0\n\n')
+        os.symlink(outside, snap_status)
+        (self.kept / '2/apt.json').write_text(json.dumps({
+            'label': 'Before updating Firefox',
+            'changes': {'added': ['Notes'], 'updated': ['Firefox'], 'removed': []},
+        }))
+        status, (fallback,) = self.call_restore('diff', '2')
+        self.assertEqual(status, 0)
+        self.assertEqual(fallback, {
+            'event': 'diff',
+            'number': 2,
+            'added': ['Notes'],
+            'updated': ['Firefox'],
+            'removed': [],
+        })
+        self.assertNotIn('secret-pkg', json.dumps(fallback))
+
+        # Missing snapshot returns error JSON.
+        status, (missing,) = self.call_restore('diff', '99')
+        self.assertEqual((status, missing['event'], missing['code']), (1, 'failed', 'missing'))
 
 
 if __name__ == '__main__':

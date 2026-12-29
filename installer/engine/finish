@@ -182,6 +182,67 @@ if [[ -x $root/usr/sbin/make-ssl-cert ]]; then
         echo "finish: no self-signed certificate was made" >&2
 fi
 
+# Prepare per-account home and excluded nested subvolumes on Btrfs so hourly
+# File History skips caches, Trash, containers, AI models and VM disk images.
+if [[ $(findmnt -n -o FSTYPE --mountpoint "$root/home" 2>/dev/null || :) == btrfs ]] && command -v btrfs >/dev/null 2>&1; then
+    while IFS=: read -r acct _ uid gid _ home_path _; do
+        [[ $uid =~ ^[0-9]+$ && $uid -ge 1000 && $uid -lt 65534 ]] || continue
+        [[ $home_path == "/home/$acct" ]] || continue
+        home="$root$home_path"
+        [[ -d $home && ! -L $home ]] || continue
+        mode=$(stat -c '%a' "$home")
+        owner_uid=$(stat -c '%u' "$home")
+        owner_gid=$(stat -c '%g' "$home")
+        if ! btrfs subvolume show "$home" >/dev/null 2>&1; then
+            prep="$root/home/.lumenstep-prep-$acct"
+            rm -rf "$prep"
+            mv "$home" "$prep"
+            if btrfs subvolume create "$home" >/dev/null 2>&1; then
+                chmod "$mode" "$home"
+                chown "$owner_uid:$owner_gid" "$home"
+                cp -a "$prep/." "$home/"
+                rm -rf "$prep"
+            else
+                mv "$prep" "$home"
+                echo "finish: left home folder as a plain directory" >&2
+                continue
+            fi
+        fi
+        for parent_rel in .local .local/share; do
+            parent="$home/$parent_rel"
+            [[ ! -L $parent ]] || continue 2
+            if [[ ! -d $parent ]]; then
+                install -d -m 700 -o "$owner_uid" -g "$owner_gid" "$parent"
+            fi
+        done
+        for rel in .history .cache .local/share/Trash .local/share/containers .local/share/lumenstep .local/share/lumenstep-vms; do
+            target="$home/$rel"
+            [[ ! -L $target ]] || continue
+            if btrfs subvolume show "$target" >/dev/null 2>&1; then
+                chmod 700 "$target"
+                chown "$owner_uid:$owner_gid" "$target"
+            elif [[ -d $target ]]; then
+                sub_prep="${target%/*}/.lumenstep-prep-${target##*/}"
+                rm -rf "$sub_prep"
+                mv "$target" "$sub_prep"
+                if btrfs subvolume create "$target" >/dev/null 2>&1; then
+                    chmod 700 "$target"
+                    chown "$owner_uid:$owner_gid" "$target"
+                    cp -a "$sub_prep/." "$target/"
+                    rm -rf "$sub_prep"
+                else
+                    mv "$sub_prep" "$target"
+                fi
+            elif [[ ! -e $target ]]; then
+                if btrfs subvolume create "$target" >/dev/null 2>&1; then
+                    chmod 700 "$target"
+                    chown "$owner_uid:$owner_gid" "$target"
+                fi
+            fi
+        done
+    done <"$root/etc/passwd"
+fi
+
 # Saved copies, starting with the system exactly as installed. This comes
 # last, so that the first copy is the finished system.
 if [[ -x $root/usr/lib/lumenstep/restore/setup ]]; then

@@ -23,6 +23,7 @@ import json
 import os
 import pwd
 import re
+import shutil
 import signal
 import socket
 import stat
@@ -55,6 +56,14 @@ GROUPS = ('cdrom', 'floppy', 'sudo', 'audio', 'dip', 'video', 'plugdev', 'netdev
           'bluetooth')
 SHELL = '/bin/bash'
 HOMES = '/home'
+EXCLUDED_SUBVOLUMES = (
+    '.history',
+    '.cache',
+    '.local/share/Trash',
+    '.local/share/containers',
+    '.local/share/lumenstep',
+    '.local/share/lumenstep-vms',
+)
 # The accounts the sign-in screen can offer: login/greeter/LumenGreeter.m.
 PEOPLE = range(1000, 65534)
 ZONES = '/usr/share/zoneinfo'
@@ -285,6 +294,106 @@ def spare_number():
     raise Refused('account')
 
 
+def prepare_home_subvolumes(login):
+    """On Btrfs /home, promote a newly created home folder and its excluded
+    folders to nested subvolumes while preserving useradd's mode and owner."""
+    if not shutil.which('findmnt') or not shutil.which('btrfs'):
+        return
+    try:
+        found = subprocess.run(
+            ['findmnt', '-n', '-o', 'FSTYPE', '--mountpoint', HOMES],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            text=True, timeout=15, env=TOOLS, cwd='/')
+    except (OSError, subprocess.SubprocessError):
+        return
+    if found.returncode != 0 or found.stdout.strip() != 'btrfs':
+        return
+    home = os.path.join(HOMES, login)
+    try:
+        home_st = os.lstat(home)
+    except OSError:
+        return
+    if not stat.S_ISDIR(home_st.st_mode):
+        return
+    mode = stat.S_IMODE(home_st.st_mode)
+    uid, gid = home_st.st_uid, home_st.st_gid
+    if not tool('btrfs', 'subvolume', 'show', home, seconds=30):
+        prep = os.path.join(HOMES, f'.lumenstep-prep-{os.getpid()}')
+        if os.path.lexists(prep):
+            shutil.rmtree(prep, ignore_errors=True)
+        try:
+            os.rename(home, prep)
+        except OSError:
+            return
+        if not tool('btrfs', 'subvolume', 'create', home, seconds=30):
+            try:
+                os.rename(prep, home)
+            except OSError:
+                note('could not restore home folder after subvolume creation failed')
+            return
+        try:
+            os.chmod(home, mode)
+            os.chown(home, uid, gid)
+            for entry in os.scandir(prep):
+                shutil.move(entry.path, os.path.join(home, entry.name))
+        except OSError:
+            note('could not move default files into home subvolume')
+        finally:
+            shutil.rmtree(prep, ignore_errors=True)
+    for parent_rel in ('.local', '.local/share'):
+        parent = os.path.join(home, parent_rel)
+        if os.path.islink(parent):
+            return
+        if not os.path.exists(parent):
+            try:
+                os.mkdir(parent, 0o700)
+                os.chmod(parent, 0o700)
+                os.chown(parent, uid, gid)
+            except OSError:
+                return
+    for rel in EXCLUDED_SUBVOLUMES:
+        target = os.path.join(home, rel)
+        if os.path.islink(target):
+            continue
+        if tool('btrfs', 'subvolume', 'show', target, seconds=30):
+            try:
+                os.chmod(target, 0o700)
+                os.chown(target, uid, gid)
+            except OSError:
+                pass
+            continue
+        if os.path.isdir(target):
+            prep = os.path.join(os.path.dirname(target), f'.lumenstep-prep-{os.path.basename(target)}')
+            if os.path.lexists(prep):
+                shutil.rmtree(prep, ignore_errors=True)
+            try:
+                os.rename(target, prep)
+            except OSError:
+                continue
+            if tool('btrfs', 'subvolume', 'create', target, seconds=30):
+                try:
+                    os.chmod(target, 0o700)
+                    os.chown(target, uid, gid)
+                    for entry in os.scandir(prep):
+                        shutil.move(entry.path, os.path.join(target, entry.name))
+                except OSError:
+                    note('could not populate excluded home subvolume')
+                finally:
+                    shutil.rmtree(prep, ignore_errors=True)
+            else:
+                try:
+                    os.rename(prep, target)
+                except OSError:
+                    pass
+        elif not os.path.lexists(target):
+            if tool('btrfs', 'subvolume', 'create', target, seconds=30):
+                try:
+                    os.chmod(target, 0o700)
+                    os.chown(target, uid, gid)
+                except OSError:
+                    pass
+
+
 def make_account(journal, password):
     """One administrator, made locked and given its password at once. Until
     the password is in place nobody can sign in to it, and a start that finds
@@ -299,6 +408,8 @@ def make_account(journal, password):
         command += ['--groups', groups]
     if not tool(*command, '--', login):
         raise Refused('account')
+    if not kept:
+        prepare_home_subvolumes(login)
     write_journal(journal, 'account')
     # chpasswd reads "name:password" and nothing else, so the password must be one line.
     if not tool('chpasswd', send=f'{login}:{password}\n') or not has_password(login):

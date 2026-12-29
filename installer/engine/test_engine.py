@@ -387,5 +387,117 @@ class SomeoneElse(unittest.TestCase):
         self.assertIsNone(engine.settings_for('first-start', broken, state))
 
 
+class BackupDrivesProbe(unittest.TestCase):
+    def setUp(self):
+        self.scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(self.scratch.cleanup)
+
+    def make_backup_dir(self, name, payload=None):
+        root = Path(self.scratch.name, name)
+        meta_dir = root / '.lumenstep-backup'
+        meta_dir.mkdir(parents=True)
+        if payload is not None:
+            (meta_dir / 'drive.json').write_text(payload if isinstance(payload, str) else __import__('json').dumps(payload))
+        return root
+
+    def test_detects_partitioned_and_whole_disk_backup_drives(self):
+        import json
+        vol = self.make_backup_dir('vol', {
+            'uuid': 'backup-uuid-1',
+            'name': 'Desk Backup',
+            'encrypted': True,
+            'last_backup': '2026-12-28T18:00:00-06:00',
+            'accounts': ['maya'],
+        })
+        whole = self.make_backup_dir('whole', {
+            'uuid': 'backup-uuid-2',
+            'name': 'Travel Drive',
+            'encrypted': False,
+            'last_backup': '2026-12-27T09:15:00-06:00',
+            'accounts': ['maya', 'sam'],
+        })
+        plain = Path(self.scratch.name, 'plain')
+        plain.mkdir()
+        report = {
+            'drives': [
+                {'path': '/dev/sdb', 'volumes': [{'path': str(vol), 'kind': 'btrfs'}, {'path': str(plain), 'kind': 'ext4'}]},
+                {'path': str(whole), 'volumes': []},
+            ],
+        }
+        engine.look_closer(report)
+        self.assertEqual(report['backup_drives'], [
+            {
+                'path': str(vol), 'drive': '/dev/sdb', 'uuid': 'backup-uuid-1', 'name': 'Desk Backup',
+                'encrypted': True, 'locked': False, 'last_backup': '2026-12-28T18:00:00-06:00', 'accounts': ['maya'],
+            },
+            {
+                'path': str(whole), 'drive': str(whole), 'uuid': 'backup-uuid-2', 'name': 'Travel Drive',
+                'encrypted': False, 'locked': False, 'last_backup': '2026-12-27T09:15:00-06:00', 'accounts': ['maya', 'sam'],
+            },
+        ])
+
+    def test_ignores_missing_malformed_and_symlinked_metadata(self):
+        bad_json = self.make_backup_dir('bad', '{not valid')
+        missing_fields = self.make_backup_dir('missing', '{"name":"No UUID"}')
+        target = Path(self.scratch.name, 'real-backup')
+        target.mkdir()
+        (target / 'drive.json').write_text('{"uuid":"u","name":"Linked","encrypted":false,"last_backup":""}')
+        sym_dir = Path(self.scratch.name, 'sym-dir')
+        sym_dir.mkdir()
+        os.symlink(target, sym_dir / '.lumenstep-backup')
+        sym_file = self.make_backup_dir('sym-file')
+        os.symlink(target / 'drive.json', sym_file / '.lumenstep-backup' / 'drive.json')
+
+        for path in (bad_json, missing_fields, sym_dir, sym_file):
+            self.assertIsNone(engine.backup_volume(str(path)), str(path))
+
+    def test_detects_locked_luks2_backup_drive_read_only(self):
+        luks_dump = (
+            'LUKS header information\n'
+            'Version:       \t2\n'
+            'Label:         \tHome Backup\n'
+            'Subsystem:     \tlumenstep-backup\n'
+            'UUID:          \t11111111-2222-3333-4444-555555555555\n'
+        )
+
+        def fake_look(command, *rest):
+            if command[0] == 'findmnt':
+                return subprocess.CompletedProcess(command, 1, '', '')
+            if command[:2] == ['cryptsetup', 'luksDump']:
+                return subprocess.CompletedProcess(command, 0, luks_dump, '')
+            return None
+
+        with mock.patch.object(engine, 'look', fake_look):
+            meta = engine.backup_volume('/dev/sdb1', kind='luks2', locked=True)
+        self.assertEqual(meta, {
+            'uuid': '11111111-2222-3333-4444-555555555555',
+            'name': 'Home Backup',
+            'encrypted': True,
+            'locked': True,
+            'last_backup': '',
+            'accounts': [],
+        })
+
+    def test_root_mount_uses_read_only_norecovery_options(self):
+        calls = []
+
+        def fake_look(command, *rest):
+            calls.append(command)
+            if command[0] == 'findmnt':
+                return subprocess.CompletedProcess(command, 1, '', '')
+            if command[0] in ('mount', 'umount'):
+                return subprocess.CompletedProcess(command, 0, '', '')
+            return None
+
+        with mock.patch.object(engine, 'look', fake_look), \
+                mock.patch.object(engine, 'STATE', self.scratch.name), \
+                mock.patch.object(os, 'geteuid', lambda: 0), \
+                mock.patch.object(engine, '_read_drive_json', return_value=None):
+            self.assertIsNone(engine.backup_volume('/dev/sdc1', kind='btrfs'))
+        mount_cmd = next(cmd for cmd in calls if cmd[0] == 'mount')
+        self.assertEqual(mount_cmd[:5], ['mount', '-t', 'btrfs', '-o', 'ro,norecovery,nosuid,nodev,noexec'])
+        self.assertTrue(any(cmd[0] == 'umount' for cmd in calls))
+
+
 if __name__ == '__main__':
     unittest.main()

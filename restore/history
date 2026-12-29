@@ -1,0 +1,1677 @@
+#!/usr/bin/python3 -IB
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""File History and Backup Drive helper for LumenStep.
+
+    history status
+    history list [--path RELPATH]
+    history create [--kind KIND] [--label LABEL]
+    history set-enabled true|false
+    history add-excluded PATH
+    history remove-excluded PATH
+    history thin [--keep-hours N]
+    history backup-setup       (reads JSON config + optional password on stdin)
+    history backup-run         (reads optional JSON password on stdin)
+    history backup-forget
+
+Emits single-line JSON objects on stdout. Passwords arrive strictly on
+standard input and are never placed in arguments, environment variables,
+logs or reports.
+"""
+from __future__ import annotations
+
+import datetime
+import errno
+import fcntl
+import getpass
+import hashlib
+import json
+import os
+from pathlib import Path
+import pwd
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import time
+import uuid
+
+ID_RE = re.compile(r'^[A-Za-z0-9._-]{1,64}$')
+KINDS = ('hourly', 'daily', 'manual', 'assistant', 'pre-restore', 'backup')
+DEFAULT_LABELS = {
+    'hourly': 'Saved automatically',
+    'daily': 'Saved automatically',
+    'manual': 'Saved milestone',
+    'assistant': 'Before Assistant edit',
+    'pre-restore': 'Before restoring files',
+    'backup': 'Saved to backup drive',
+}
+AUTO_EXCLUDED_REL = (
+    '.history',
+    '.cache',
+    '.local/share/Trash',
+    '.local/share/containers',
+    '.local/share/lumenstep',
+    '.local/share/lumenstep-vms',
+)
+AUTO_EXCLUDED_NAMES = [
+    'Caches',
+    'Trash',
+    'Containers',
+    'Downloaded AI models',
+    'Virtual machines',
+]
+DEFAULT_HOURLY_HOURS = 24
+DEFAULT_DAILY_DAYS = 30
+DEFAULT_FREE_FLOOR = 0.20
+FICLONE = 0x40049409
+SYSTEM_MOUNTS = ('/', '/home', '/boot', '/boot/efi', '/.snapshots', '/run/live', '/run/live/medium', '/cdrom',
+                 '/System/Volumes/Data')
+TOOLS_ENV = {'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LC_ALL': 'C.UTF-8'}
+PEOPLE = range(1000, 65534)
+
+
+class HistoryError(Exception):
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
+def emit(**payload) -> None:
+    try:
+        sys.stdout.write(json.dumps(payload) + '\n')
+        sys.stdout.flush()
+    except OSError:
+        pass
+
+
+def fail(code: str, message: str, exit_code: int = 1) -> int:
+    emit(event='failed', code=code, message=message)
+    return exit_code
+
+
+def _now() -> datetime.datetime:
+    return datetime.datetime.now().astimezone()
+
+
+def _source_root() -> Path:
+    override = os.environ.get('LUMEN_HISTORY_SOURCE', '').strip()
+    if override:
+        return Path(os.path.abspath(os.path.expanduser(override)))
+    home = os.environ.get('HOME', '').strip()
+    return Path(os.path.abspath(home if home else os.path.expanduser('~')))
+
+
+def _history_root(source_root: Path) -> Path:
+    override = os.environ.get('LUMEN_HISTORY_DIR', '').strip()
+    if override:
+        return Path(os.path.abspath(os.path.expanduser(override)))
+    return source_root / '.history'
+
+
+def _config_path() -> Path:
+    override = os.environ.get('LUMEN_HISTORY_CONFIG', '').strip()
+    if override:
+        return Path(os.path.abspath(os.path.expanduser(override)))
+    xdg = os.environ.get('XDG_CONFIG_HOME', '').strip()
+    if xdg:
+        return Path(os.path.abspath(xdg)) / 'lumenstep' / 'history.json'
+    home = os.environ.get('HOME', '').strip()
+    base = Path(home if home else os.path.expanduser('~'))
+    return base / '.config' / 'lumenstep' / 'history.json'
+
+
+def _login_name(source_root: Path) -> str:
+    env_user = os.environ.get('USER', '').strip()
+    if env_user and ID_RE.match(env_user):
+        return env_user
+    try:
+        name = getpass.getuser()
+        if ID_RE.match(name):
+            return name
+    except Exception:
+        pass
+    base = source_root.name
+    return base if ID_RE.match(base) else 'user'
+
+
+def _run(command: list[str], *, check: bool = False, input_bytes: bytes | None = None,
+         timeout: float = 120.0) -> subprocess.CompletedProcess:
+    try:
+        result = subprocess.run(
+            command,
+            input=input_bytes,
+            stdin=subprocess.DEVNULL if input_bytes is None else None,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env={**TOOLS_ENV, 'PATH': os.environ.get('PATH', TOOLS_ENV['PATH'])},
+            timeout=timeout,
+            cwd='/',
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        if check:
+            raise HistoryError('tool', 'A storage command could not be completed.') from exc
+        return subprocess.CompletedProcess(command, 1, b'', str(exc).encode('utf-8', 'replace'))
+    if check and result.returncode != 0:
+        raise HistoryError('tool', 'A storage command could not be completed.')
+    return result
+
+
+def _read_json_nofollow(path: Path, max_bytes: int = 256 * 1024) -> dict | None:
+    try:
+        parent_st = os.lstat(path.parent)
+        if not stat.S_ISDIR(parent_st.st_mode):
+            return None
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, 'O_CLOEXEC', 0))
+    except OSError:
+        return None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > max_bytes:
+            return None
+        with os.fdopen(fd, 'rb') as handle:
+            fd = -1
+            data = json.loads(handle.read(max_bytes + 1).decode('utf-8'))
+            return data if isinstance(data, dict) else None
+    except (OSError, ValueError, UnicodeDecodeError):
+        return None
+    finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
+def _write_json_atomic(path: Path, payload: dict, mode: int = 0o600) -> None:
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    tmp = path.parent / f'.{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp'
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | getattr(os, 'O_CLOEXEC', 0)
+    fd = os.open(tmp, flags, mode)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as handle:
+            fd = -1
+            json.dump(payload, handle, indent=2, sort_keys=False)
+            handle.write('\n')
+            handle.flush()
+            os.fchmod(handle.fileno(), mode)
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _load_config() -> dict:
+    cfg_path = _config_path()
+    raw = _read_json_nofollow(cfg_path) or {}
+    excluded = []
+    for item in raw.get('excluded') or []:
+        if isinstance(item, str) and item.strip():
+            norm = item.strip().strip('/')
+            if norm and norm not in excluded:
+                excluded.append(norm)
+    drive = raw.get('backup_drive')
+    if not isinstance(drive, dict):
+        drive = None
+    return {
+        'local_enabled': bool(raw.get('local_enabled', True)),
+        'excluded': excluded,
+        'backup_drive': drive,
+    }
+
+
+def _save_config(cfg: dict) -> None:
+    data = {
+        'local_enabled': bool(cfg.get('local_enabled', True)),
+        'excluded': list(cfg.get('excluded') or []),
+    }
+    if isinstance(cfg.get('backup_drive'), dict):
+        data['backup_drive'] = cfg['backup_drive']
+    _write_json_atomic(_config_path(), data, mode=0o600)
+
+
+def _is_live_boot() -> bool:
+    try:
+        with open('/proc/cmdline', encoding='utf-8', errors='replace') as handle:
+            return 'boot=live' in handle.read().split()
+    except OSError:
+        return False
+
+
+def detect_filesystem(source_root: Path) -> tuple[str, bool]:
+    force_btrfs = os.environ.get('LUMEN_HISTORY_FORCE_BTRFS') == '1'
+    fixture_mode = bool(os.environ.get('LUMEN_HISTORY_DIR', '').strip()
+                        or os.environ.get('LUMEN_HISTORY_SOURCE', '').strip())
+    avail_env = os.environ.get('LUMEN_HISTORY_AVAILABLE', '').strip()
+    if avail_env == '0':
+        return ('btrfs' if force_btrfs else 'directory'), False
+    if force_btrfs:
+        return 'btrfs', True
+    if fixture_mode:
+        return 'directory', source_root.is_dir() or avail_env == '1'
+    if _is_live_boot():
+        return 'directory', False
+    if not source_root.is_dir():
+        return 'directory', False
+    res = _run(['findmnt', '-n', '-o', 'FSTYPE,FSROOT,UUID', '--target', str(source_root)])
+    fields = res.stdout.decode('utf-8', 'replace').split()
+    if res.returncode == 0 and fields and fields[0] == 'btrfs':
+        show = _run(['btrfs', 'subvolume', 'show', str(source_root)])
+        if show.returncode == 0:
+            return 'btrfs', True
+    return 'directory', source_root.is_dir()
+
+
+def _clone_file(src_path: Path, dst_path: Path, mode: int, times_ns: tuple[int, int]) -> bool:
+    """Copy a regular file, attempting an instant clone before byte copy."""
+    src_fd = os.open(src_path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, 'O_CLOEXEC', 0))
+    dst_fd = -1
+    cloned = False
+    try:
+        src_st = os.fstat(src_fd)
+        if not stat.S_ISREG(src_st.st_mode):
+            return False
+        dst_flags = os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | getattr(os, 'O_CLOEXEC', 0)
+        dst_fd = os.open(dst_path, dst_flags, 0o600)
+        try:
+            fcntl.ioctl(dst_fd, FICLONE, src_fd)
+            if os.fstat(dst_fd).st_size == src_st.st_size:
+                cloned = True
+        except (OSError, ValueError):
+            cloned = False
+        if not cloned:
+            os.ftruncate(dst_fd, 0)
+            os.lseek(dst_fd, 0, os.SEEK_SET)
+            os.lseek(src_fd, 0, os.SEEK_SET)
+            while True:
+                chunk = os.read(src_fd, 1 << 20)
+                if not chunk:
+                    break
+                view = memoryview(chunk)
+                while view:
+                    written = os.write(dst_fd, view)
+                    view = view[written:]
+        os.fchmod(dst_fd, mode)
+        os.close(dst_fd)
+        dst_fd = -1
+        try:
+            os.utime(dst_path, ns=times_ns, follow_symlinks=False)
+        except (OSError, NotImplementedError):
+            try:
+                os.utime(dst_path, ns=times_ns)
+            except OSError:
+                pass
+        return True
+    finally:
+        if dst_fd >= 0:
+            try:
+                os.close(dst_fd)
+            except OSError:
+                pass
+        try:
+            os.close(src_fd)
+        except OSError:
+            pass
+
+
+def ensure_excluded_subvolumes(home_path: Path, uid: int | None = None, gid: int | None = None) -> None:
+    """Create nested excluded storage regions on compatible volumes."""
+    if not home_path.is_dir() or home_path.is_symlink():
+        return
+
+    def _own(target: Path, mode: int = 0o700) -> None:
+        try:
+            os.chmod(target, mode)
+        except OSError:
+            pass
+        if uid is not None and gid is not None:
+            try:
+                os.chown(target, uid, gid)
+            except OSError:
+                pass
+
+    for parent_rel in ('.local', '.local/share'):
+        parent = home_path / parent_rel
+        if parent.is_symlink():
+            return
+        if not parent.exists():
+            parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            _own(parent, 0o700)
+
+    for rel in AUTO_EXCLUDED_REL:
+        target = home_path / rel
+        if target.is_symlink():
+            continue
+        show = _run(['btrfs', 'subvolume', 'show', str(target)])
+        if show.returncode == 0:
+            _own(target, 0o700)
+            continue
+        if target.exists() and target.is_dir():
+            prep = target.parent / f'.{target.name}.prep-{os.getpid()}'
+            os.rename(target, prep)
+            created = _run(['btrfs', 'subvolume', 'create', str(target)])
+            if created.returncode != 0:
+                os.rename(prep, target)
+                continue
+            _own(target, 0o700)
+            try:
+                for entry in os.scandir(prep):
+                    shutil.move(entry.path, str(target / entry.name))
+            finally:
+                shutil.rmtree(prep, ignore_errors=True)
+        elif not target.exists():
+            created = _run(['btrfs', 'subvolume', 'create', str(target)])
+            if created.returncode == 0:
+                _own(target, 0o700)
+
+
+def _normalize_meta(raw: dict, fallback_id: str, source: str, default_drive_name: str = '') -> dict | None:
+    snap_id = raw.get('id') or fallback_id
+    if not isinstance(snap_id, str) or not ID_RE.match(snap_id):
+        return None
+    kind = str(raw.get('kind') or 'manual')
+    if kind not in KINDS:
+        kind = 'manual'
+    date_str = str(raw.get('date') or '')
+    ts = raw.get('timestamp')
+    if not isinstance(ts, (int, float)):
+        try:
+            ts = int(datetime.datetime.fromisoformat(date_str).timestamp()) if date_str else 0
+        except ValueError:
+            ts = 0
+    else:
+        ts = int(ts)
+    if not date_str and ts > 0:
+        date_str = datetime.datetime.fromtimestamp(ts).astimezone().isoformat(timespec='seconds')
+    label = str(raw.get('label') or DEFAULT_LABELS[kind])
+    gen = raw.get('generation')
+    generation = int(gen) if isinstance(gen, (int, float)) else 0
+    meta = {
+        'id': snap_id,
+        'date': date_str,
+        'timestamp': ts,
+        'kind': kind,
+        'label': label,
+        'source': 'drive' if source == 'drive' else 'local',
+        'generation': generation,
+    }
+    if meta['source'] == 'drive':
+        drive_name = str(raw.get('drive_name') or default_drive_name or 'Backup Drive')
+        meta['drive_name'] = drive_name
+    return meta
+
+
+def _scan_snapshot_root(root: Path, source: str, default_drive_name: str = '') -> list[tuple[Path, dict]]:
+    found: list[tuple[Path, dict]] = []
+    if not root.is_dir() or root.is_symlink():
+        return found
+    try:
+        entries = list(os.scandir(root))
+    except OSError:
+        return found
+    for entry in entries:
+        if not ID_RE.match(entry.name):
+            continue
+        try:
+            if not entry.is_dir(follow_symlinks=False):
+                continue
+        except OSError:
+            continue
+        snap_dir = Path(entry.path)
+        files_dir = snap_dir / 'files'
+        try:
+            if not stat.S_ISDIR(os.lstat(files_dir).st_mode):
+                continue
+        except OSError:
+            continue
+        meta_raw = _read_json_nofollow(snap_dir / 'meta.json')
+        if meta_raw is None:
+            continue
+        meta = _normalize_meta(meta_raw, entry.name, source, default_drive_name)
+        if meta is not None:
+            found.append((snap_dir, meta))
+    return found
+
+
+def _local_snapshots(history_root: Path) -> list[tuple[Path, dict]]:
+    snaps = _scan_snapshot_root(history_root, 'local')
+    snaps.sort(key=lambda item: (item[1]['timestamp'], item[1]['generation'], item[1]['date'], item[1]['id']), reverse=True)
+    return snaps
+
+
+def _dir_size_unique(paths: list[Path]) -> int:
+    seen: set[tuple[int, int]] = set()
+    total = 0
+    for root in paths:
+        if not root.exists():
+            continue
+        stack = [root]
+        while stack:
+            current = stack.pop()
+            try:
+                with os.scandir(current) as it:
+                    for entry in it:
+                        try:
+                            st = entry.stat(follow_symlinks=False)
+                        except OSError:
+                            continue
+                        if stat.S_ISDIR(st.st_mode):
+                            stack.append(Path(entry.path))
+                        elif stat.S_ISREG(st.st_mode):
+                            key = (st.st_dev, st.st_ino)
+                            if key not in seen:
+                                seen.add(key)
+                                total += st.st_size
+            except OSError:
+                continue
+    return total
+
+
+def _history_bytes(local_snaps: list[tuple[Path, dict]], filesystem: str) -> int:
+    if not local_snaps:
+        return 0
+    if filesystem == 'btrfs':
+        total = 0
+        ok = True
+        for snap_dir, _meta in local_snaps:
+            res = _run(['btrfs', 'filesystem', 'du', '-s', '--raw', str(snap_dir / 'files')])
+            if res.returncode != 0:
+                ok = False
+                break
+            lines = res.stdout.decode('utf-8', 'replace').strip().splitlines()
+            if len(lines) < 2:
+                ok = False
+                break
+            cols = lines[-1].split()
+            if len(cols) >= 2 and cols[1].isdigit():
+                total += int(cols[1])
+            else:
+                ok = False
+                break
+        if ok:
+            return total
+    return _dir_size_unique([snap_dir / 'files' for snap_dir, _meta in local_snaps])
+
+
+def _space_for(path: Path) -> tuple[int, int]:
+    probe = path
+    while not probe.exists() and probe != probe.parent:
+        probe = probe.parent
+    try:
+        st = os.statvfs(probe)
+        return st.f_bavail * st.f_frsize, st.f_blocks * st.f_frsize
+    except OSError:
+        return 0, 0
+
+
+def _scrub_status(source_root: Path, filesystem: str) -> dict:
+    override = os.environ.get('LUMEN_HISTORY_SCRUB_STATE', '').strip()
+    if override:
+        if override in ('healthy', 'warning', 'unknown'):
+            return {'state': override, 'checked': '', 'errors': 1 if override == 'warning' else 0}
+        try:
+            parsed = json.loads(override)
+            if isinstance(parsed, dict):
+                state = str(parsed.get('state') or 'unknown')
+                if state not in ('healthy', 'warning', 'unknown'):
+                    state = 'unknown'
+                errors = int(parsed.get('errors') or 0)
+                return {'state': state, 'checked': str(parsed.get('checked') or ''), 'errors': max(0, errors)}
+        except (ValueError, TypeError):
+            pass
+    if filesystem != 'btrfs':
+        return {'state': 'unknown', 'checked': '', 'errors': 0}
+    res = _run(['btrfs', 'scrub', 'status', str(source_root)])
+    if res.returncode != 0:
+        return {'state': 'unknown', 'checked': '', 'errors': 0}
+    text = res.stdout.decode('utf-8', 'replace')
+    checked = ''
+    match_done = re.search(r'(?:Scrub started|Last scrub):\s*(.+)', text)
+    if match_done:
+        checked = match_done.group(1).strip()
+    match_err = re.search(r'Error summary:.*?(\d+)\s+error', text, re.I | re.S)
+    errors = int(match_err.group(1)) if match_err else 0
+    if 'no errors found' in text.lower():
+        return {'state': 'healthy', 'checked': checked, 'errors': 0}
+    if errors > 0 or 'uncorrectable' in text.lower():
+        return {'state': 'warning', 'checked': checked, 'errors': max(1, errors)}
+    return {'state': 'healthy' if checked else 'unknown', 'checked': checked, 'errors': 0}
+
+
+def _lsblk_json() -> list[dict]:
+    res = _run(['lsblk', '-Jb', '-o',
+                'PATH,NAME,KNAME,PKNAME,TYPE,RM,HOTPLUG,TRAN,SIZE,MODEL,VENDOR,LABEL,UUID,FSTYPE,MOUNTPOINTS'])
+    if res.returncode != 0:
+        return []
+    try:
+        data = json.loads(res.stdout.decode('utf-8', 'replace'))
+        devices = data.get('blockdevices')
+        return devices if isinstance(devices, list) else []
+    except (ValueError, TypeError):
+        return []
+
+
+def _walk_blockdevices(nodes: list[dict]):
+    for node in nodes:
+        if isinstance(node, dict):
+            yield node
+            children = node.get('children')
+            if isinstance(children, list):
+                yield from _walk_blockdevices(children)
+
+
+def _node_mounts(node: dict) -> list[str]:
+    mounts = node.get('mountpoints') or []
+    result = []
+    if isinstance(mounts, list):
+        for item in mounts:
+            if isinstance(item, str) and item:
+                result.append(item)
+    return result
+
+
+def _is_system_node(node: dict) -> bool:
+    for mp in _node_mounts(node):
+        if mp in SYSTEM_MOUNTS or mp.startswith('/run/live/') or mp == '[SWAP]':
+            return True
+    if str(node.get('fstype') or '').lower() == 'swap':
+        return True
+    for child in node.get('children') or []:
+        if isinstance(child, dict) and _is_system_node(child):
+            return True
+    return False
+
+
+def _removable_drives() -> list[dict]:
+    override = os.environ.get('LUMEN_HISTORY_REMOVABLE_JSON', '').strip()
+    if override:
+        raw_text = override
+        if os.path.isfile(override):
+            try:
+                raw_text = Path(override).read_text(encoding='utf-8')
+            except OSError:
+                return []
+        try:
+            items = json.loads(raw_text)
+        except ValueError:
+            return []
+        out = []
+        if isinstance(items, list):
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                device = str(item.get('device') or '')
+                if not device:
+                    continue
+                vols = [str(v) for v in (item.get('volumes') or []) if isinstance(v, str)]
+                out.append({
+                    'device': device,
+                    'name': str(item.get('name') or device),
+                    'size_bytes': max(0, int(item.get('size_bytes') or 0)),
+                    'volumes': vols,
+                })
+        return out
+
+    drives = []
+    for node in _lsblk_json():
+        if not isinstance(node, dict) or node.get('type') != 'disk':
+            continue
+        if _is_system_node(node):
+            continue
+        tran = str(node.get('tran') or '').lower()
+        removable = bool(node.get('rm')) or bool(node.get('hotplug')) or tran in ('usb', 'mmc')
+        if not removable:
+            continue
+        size_bytes = int(node.get('size') or 0)
+        if size_bytes <= 0:
+            continue
+        path = str(node.get('path') or '')
+        if not path:
+            continue
+        vendor = str(node.get('vendor') or '').strip()
+        model = str(node.get('model') or '').strip()
+        label = ' '.join(part for part in (vendor, model) if part) or path
+        vols = []
+        for child in _walk_blockdevices(node.get('children') or []):
+            vol_label = str(child.get('label') or child.get('name') or '').strip()
+            if vol_label:
+                vols.append(vol_label)
+        drives.append({
+            'device': path,
+            'name': label,
+            'size_bytes': size_bytes,
+            'volumes': vols,
+        })
+    return drives
+
+
+def _backup_root_override() -> Path | None:
+    override = os.environ.get('LUMEN_BACKUP_HISTORY_DIR', '').strip()
+    if override:
+        return Path(os.path.abspath(os.path.expanduser(override)))
+    return None
+
+
+def _find_mounted_backup_mount(target_uuid: str) -> tuple[str, bool]:
+    """Return (mount_path, locked) for a paired backup drive UUID."""
+    if not target_uuid:
+        return '', False
+    for node in _walk_blockdevices(_lsblk_json()):
+        if str(node.get('uuid') or '') == target_uuid:
+            mounts = _node_mounts(node)
+            if mounts:
+                return mounts[0], False
+            fstype = str(node.get('fstype') or '').lower()
+            if fstype == 'crypto_luks':
+                # Check if a decrypted child is mounted.
+                for child in _walk_blockdevices(node.get('children') or []):
+                    child_mounts = _node_mounts(child)
+                    if child_mounts:
+                        return child_mounts[0], False
+                return '', True
+    return '', False
+
+
+def _backup_drive_info(cfg: dict) -> tuple[dict, Path | None]:
+    paired = cfg.get('backup_drive') if isinstance(cfg.get('backup_drive'), dict) else None
+    info = {
+        'configured': bool(paired),
+        'connected': False,
+        'uuid': str(paired.get('uuid') or '') if paired else '',
+        'name': str(paired.get('name') or '') if paired else '',
+        'encrypted': bool(paired.get('encrypted', False)) if paired else False,
+        'locked': False,
+        'last_backup': str(paired.get('last_backup') or '') if paired else '',
+        'used_bytes': 0,
+        'total_bytes': 0,
+        'mount_path': '',
+    }
+    override = _backup_root_override()
+    if override is not None:
+        if override.is_dir():
+            drive_meta = _read_json_nofollow(override / 'drive.json') or {}
+            if drive_meta:
+                info['uuid'] = info['uuid'] or str(drive_meta.get('uuid') or '')
+                info['name'] = info['name'] or str(drive_meta.get('name') or '')
+                if not paired:
+                    info['encrypted'] = bool(drive_meta.get('encrypted', False))
+                info['last_backup'] = str(drive_meta.get('last_backup') or info['last_backup'])
+            info['connected'] = True
+            info['mount_path'] = str(override)
+            if os.environ.get('LUMEN_BACKUP_LOCKED') == '1':
+                info['locked'] = True
+                return info, None
+            free_b, total_b = _space_for(override)
+            info['total_bytes'] = total_b
+            info['used_bytes'] = max(0, total_b - free_b)
+            return info, override
+        return info, None
+
+    if paired and info['uuid']:
+        mount_path, locked = _find_mounted_backup_mount(info['uuid'])
+        if locked:
+            info['connected'] = True
+            info['locked'] = True
+            return info, None
+        if mount_path:
+            backup_root = Path(mount_path) / '.lumenstep-backup'
+            drive_meta = _read_json_nofollow(backup_root / 'drive.json') or {}
+            if drive_meta.get('last_backup'):
+                info['last_backup'] = str(drive_meta['last_backup'])
+            if drive_meta.get('name') and not info['name']:
+                info['name'] = str(drive_meta['name'])
+            free_b, total_b = _space_for(Path(mount_path))
+            info['connected'] = True
+            info['mount_path'] = mount_path
+            info['total_bytes'] = total_b
+            info['used_bytes'] = max(0, total_b - free_b)
+            return info, backup_root if backup_root.is_dir() else None
+    return info, None
+
+
+def _build_status() -> dict:
+    source_root = _source_root()
+    history_root = _history_root(source_root)
+    cfg = _load_config()
+    filesystem, available = detect_filesystem(source_root)
+    local_snaps = _local_snapshots(history_root)
+    oldest = local_snaps[-1][1]['date'] if local_snaps else ''
+    latest = local_snaps[0][1]['date'] if local_snaps else ''
+    free_b, total_b = _space_for(history_root if history_root.exists() else source_root)
+    backup_info, _ = _backup_drive_info(cfg)
+    return {
+        'event': 'status',
+        'available': available,
+        'filesystem': filesystem,
+        'local_enabled': bool(cfg['local_enabled']),
+        'snapshot_count': len(local_snaps),
+        'oldest': oldest,
+        'latest': latest,
+        'history_bytes': _history_bytes(local_snaps, filesystem),
+        'free_bytes': free_b,
+        'total_bytes': total_b,
+        'excluded': list(cfg['excluded']),
+        'auto_excluded': list(AUTO_EXCLUDED_NAMES),
+        'scrub': _scrub_status(source_root, filesystem),
+        'backup_drive': backup_info,
+        'removable_drives': _removable_drives(),
+    }
+
+
+def _normalize_rel_subpath(raw: str) -> str:
+    cleaned = raw.strip()
+    if not cleaned or cleaned in ('.', '/'):
+        return ''
+    if cleaned.startswith('/'):
+        raise HistoryError('bad-path', 'Choose a folder or file inside your home folder.')
+    parts = []
+    for piece in cleaned.split('/'):
+        if piece in ('', '.'):
+            continue
+        if piece == '..':
+            raise HistoryError('bad-path', 'Choose a folder or file inside your home folder.')
+        parts.append(piece)
+    return '/'.join(parts)
+
+
+def _safe_walk_rel(base: Path, rel: str) -> Path | None:
+    if not rel:
+        try:
+            st = os.lstat(base)
+            return base if stat.S_ISDIR(st.st_mode) else None
+        except OSError:
+            return None
+    current = base
+    for piece in rel.split('/'):
+        current = current / piece
+        try:
+            st = os.lstat(current)
+        except OSError:
+            return None
+        if stat.S_ISLNK(st.st_mode):
+            return None
+    return current
+
+
+def _sha256_file_nofollow(path: Path) -> tuple[int, str] | None:
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, 'O_CLOEXEC', 0))
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return None
+        digest = hashlib.sha256()
+        with os.fdopen(fd, 'rb') as handle:
+            fd = -1
+            while True:
+                chunk = handle.read(1 << 20)
+                if not chunk:
+                    break
+                digest.update(chunk)
+        return st.st_size, digest.hexdigest()
+    except OSError:
+        return None
+    finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
+def _path_signature(files_root: Path, rel: str):
+    target = _safe_walk_rel(files_root, rel)
+    if target is None:
+        return None
+    try:
+        st = os.lstat(target)
+    except OSError:
+        return None
+    if stat.S_ISREG(st.st_mode):
+        info = _sha256_file_nofollow(target)
+        return ('f', info[0], info[1]) if info is not None else None
+    if stat.S_ISDIR(st.st_mode):
+        children = []
+        try:
+            entries = sorted(os.scandir(target), key=lambda item: item.name)
+        except OSError:
+            return None
+        for entry in entries:
+            try:
+                child_st = entry.stat(follow_symlinks=False)
+            except OSError:
+                continue
+            if stat.S_ISLNK(child_st.st_mode):
+                continue
+            if stat.S_ISDIR(child_st.st_mode):
+                children.append((entry.name, 'd'))
+            elif stat.S_ISREG(child_st.st_mode):
+                info = _sha256_file_nofollow(Path(entry.path))
+                if info is not None:
+                    children.append((entry.name, 'f', info[0], info[1]))
+        return ('d', tuple(children))
+    return None
+
+
+def _cmd_list(rel_path: str | None) -> int:
+    source_root = _source_root()
+    history_root = _history_root(source_root)
+    cfg = _load_config()
+    login = _login_name(source_root)
+    norm_rel = _normalize_rel_subpath(rel_path) if rel_path is not None else None
+
+    combined: dict[str, tuple[Path, dict]] = {}
+    for snap_dir, meta in _local_snapshots(history_root):
+        combined[meta['id']] = (snap_dir, meta)
+
+    backup_info, backup_root = _backup_drive_info(cfg)
+    if backup_root is not None and not backup_info['locked']:
+        drive_name = backup_info['name'] or 'Backup Drive'
+        for candidate in (backup_root / login, backup_root):
+            for snap_dir, meta in _scan_snapshot_root(candidate, 'drive', drive_name):
+                if meta['id'] not in combined:
+                    combined[meta['id']] = (snap_dir, meta)
+
+    ordered = sorted(combined.values(),
+                     key=lambda item: (item[1]['timestamp'], item[1]['generation'], item[1]['date'], item[1]['id']))
+    if norm_rel is None:
+        snapshots = [dict(meta, changed=True) for _snap_dir, meta in ordered]
+    else:
+        snapshots = []
+        prev_sig = None
+        have_prev = False
+        for snap_dir, meta in ordered:
+            sig = _path_signature(snap_dir / 'files', norm_rel)
+            if not have_prev:
+                changed = sig is not None
+                have_prev = True
+            else:
+                changed = sig != prev_sig
+            prev_sig = sig
+            snapshots.append(dict(meta, changed=changed))
+    snapshots.reverse()
+    emit(event='snapshots', snapshots=snapshots)
+    return 0
+
+
+def _is_excluded_rel(rel_posix: str, excluded_set: set[str], history_rel: str | None) -> bool:
+    if history_rel and (rel_posix == history_rel or rel_posix.startswith(history_rel + '/')):
+        return True
+    for rule in excluded_set:
+        if rel_posix == rule or rel_posix.startswith(rule + '/'):
+            return True
+    return False
+
+
+def _copy_tree_snapshot(source_root: Path, dst_root: Path, prev_files: Path | None,
+                        excluded_set: set[str], history_root: Path) -> None:
+    os.makedirs(dst_root, mode=0o700, exist_ok=True)
+    source_real = os.path.realpath(source_root)
+    history_real = os.path.realpath(history_root)
+    history_rel: str | None = None
+    if history_real.startswith(source_real + os.sep):
+        history_rel = history_real[len(source_real) + 1:].replace(os.sep, '/')
+
+    stack: list[tuple[Path, str]] = [(source_root, '')]
+    while stack:
+        current, rel_dir = stack.pop()
+        try:
+            entries = sorted(os.scandir(current), key=lambda item: item.name)
+        except OSError:
+            continue
+        for entry in entries:
+            rel_posix = f'{rel_dir}/{entry.name}' if rel_dir else entry.name
+            if _is_excluded_rel(rel_posix, excluded_set, history_rel):
+                continue
+            try:
+                st = entry.stat(follow_symlinks=False)
+            except OSError:
+                continue
+            if stat.S_ISLNK(st.st_mode):
+                continue
+            dst_path = dst_root / rel_posix
+            if stat.S_ISDIR(st.st_mode):
+                os.makedirs(dst_path, mode=0o700, exist_ok=True)
+                stack.append((Path(entry.path), rel_posix))
+            elif stat.S_ISREG(st.st_mode):
+                mode = (stat.S_IMODE(st.st_mode) & 0o500) | 0o400
+                linked = False
+                if prev_files is not None:
+                    prev_candidate = prev_files / rel_posix
+                    try:
+                        prev_st = os.lstat(prev_candidate)
+                        if (stat.S_ISREG(prev_st.st_mode)
+                                and prev_st.st_size == st.st_size
+                                and prev_st.st_mtime_ns == st.st_mtime_ns):
+                            os.link(prev_candidate, dst_path)
+                            linked = True
+                    except OSError:
+                        linked = False
+                if not linked:
+                    _clone_file(Path(entry.path), dst_path, mode, (st.st_atime_ns, st.st_mtime_ns))
+
+
+def _make_snapshot_id(history_root: Path, kind: str, moment: datetime.datetime) -> str:
+    base = f'{moment.strftime("%Y%m%d-%H%M%S")}-{kind}'
+    if not (history_root / base).exists():
+        return base
+    suffix = 2
+    while True:
+        candidate = f'{base}-{suffix}'
+        if ID_RE.match(candidate) and not (history_root / candidate).exists():
+            return candidate
+        suffix += 1
+
+
+def _next_generation(history_root: Path, source_root: Path, filesystem: str) -> int:
+    existing = _local_snapshots(history_root)
+    max_gen = max((meta['generation'] for _p, meta in existing), default=0)
+    if filesystem == 'btrfs':
+        res = _run(['btrfs', 'subvolume', 'show', str(source_root)])
+        if res.returncode == 0:
+            match = re.search(r'Generation:\s+(\d+)', res.stdout.decode('utf-8', 'replace'))
+            if match:
+                return max(int(match.group(1)), max_gen + 1)
+    return max_gen + 1
+
+
+def _create_local_snapshot(kind: str = 'manual', label: str | None = None,
+                           *, allow_when_disabled: bool = False) -> tuple[Path | None, dict | None]:
+    if kind not in KINDS:
+        raise HistoryError('bad-kind', 'Unknown history milestone kind.')
+    source_root = _source_root()
+    history_root = _history_root(source_root)
+    cfg = _load_config()
+    if not allow_when_disabled and not cfg['local_enabled'] and kind in ('hourly', 'daily'):
+        return None, None
+    filesystem, available = detect_filesystem(source_root)
+    if not available:
+        raise HistoryError('unavailable', 'File History is not available on this folder.')
+
+    os.makedirs(history_root, mode=0o700, exist_ok=True)
+    try:
+        os.chmod(history_root, 0o700)
+    except OSError:
+        pass
+
+    moment = _now()
+    snap_id = _make_snapshot_id(history_root, kind, moment)
+    snap_dir = history_root / snap_id
+    files_dir = snap_dir / 'files'
+    prev_snaps = _local_snapshots(history_root)
+    prev_files = prev_snaps[0][0] / 'files' if prev_snaps else None
+
+    os.makedirs(snap_dir, mode=0o700, exist_ok=False)
+    try:
+        if filesystem == 'btrfs':
+            ensure_excluded_subvolumes(source_root)
+            _run(['btrfs', 'subvolume', 'snapshot', '-r', str(source_root), str(files_dir)], check=True)
+        else:
+            excluded_set = set(AUTO_EXCLUDED_REL) | set(cfg['excluded'])
+            _copy_tree_snapshot(source_root, files_dir, prev_files, excluded_set, history_root)
+        meta = {
+            'id': snap_id,
+            'date': moment.isoformat(timespec='seconds'),
+            'timestamp': int(moment.timestamp()),
+            'kind': kind,
+            'label': (label.strip() if isinstance(label, str) and label.strip() else DEFAULT_LABELS[kind]),
+            'source': 'local',
+            'generation': _next_generation(history_root, source_root, filesystem),
+        }
+        _write_json_atomic(snap_dir / 'meta.json', meta, mode=0o600)
+    except BaseException:
+        _delete_snapshot(snap_dir, filesystem)
+        raise
+    return snap_dir, meta
+
+
+def _make_writable_tree(root: Path) -> None:
+    if not os.path.lexists(root):
+        return
+    try:
+        st = os.lstat(root)
+    except OSError:
+        return
+    if stat.S_ISLNK(st.st_mode):
+        return
+    if stat.S_ISDIR(st.st_mode):
+        try:
+            os.chmod(root, 0o700)
+        except OSError:
+            pass
+        try:
+            for entry in os.scandir(root):
+                _make_writable_tree(Path(entry.path))
+        except OSError:
+            pass
+    elif stat.S_ISREG(st.st_mode):
+        try:
+            os.chmod(root, 0o600)
+        except OSError:
+            pass
+
+
+def _delete_snapshot(snap_dir: Path, filesystem: str) -> None:
+    files_dir = snap_dir / 'files'
+    if filesystem == 'btrfs' and os.path.lexists(files_dir):
+        _run(['btrfs', 'subvolume', 'delete', str(files_dir)])
+    _make_writable_tree(snap_dir)
+    shutil.rmtree(snap_dir, ignore_errors=True)
+
+
+def _inode_map(files_dir: Path) -> dict[tuple[int, int], int]:
+    found: dict[tuple[int, int], int] = {}
+    if not files_dir.exists():
+        return found
+    stack = [files_dir]
+    while stack:
+        current = stack.pop()
+        try:
+            with os.scandir(current) as it:
+                for entry in it:
+                    try:
+                        st = entry.stat(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    if stat.S_ISDIR(st.st_mode):
+                        stack.append(Path(entry.path))
+                    elif stat.S_ISREG(st.st_mode):
+                        found[(st.st_dev, st.st_ino)] = st.st_size
+        except OSError:
+            continue
+    return found
+
+
+def _validate_excluded_path(raw: str, source_root: Path) -> str:
+    candidate_raw = raw.strip()
+    if not candidate_raw:
+        raise HistoryError('bad-path', 'Choose a folder inside your home folder.')
+    expanded = os.path.expanduser(candidate_raw)
+    if os.path.isabs(expanded):
+        candidate = Path(os.path.normpath(expanded))
+    else:
+        if any(part == '..' for part in expanded.split('/')):
+            raise HistoryError('bad-path', 'Choose a folder inside your home folder.')
+        candidate = Path(os.path.normpath(str(source_root / expanded)))
+    source_abs = Path(os.path.realpath(source_root))
+    # Reject symlinks anywhere along the path that escape source_root.
+    if os.path.lexists(candidate):
+        resolved = Path(os.path.realpath(candidate))
+    else:
+        parent = candidate.parent
+        suffix = [candidate.name]
+        while not os.path.lexists(parent) and parent != parent.parent:
+            suffix.append(parent.name)
+            parent = parent.parent
+        resolved = Path(os.path.realpath(parent))
+        for part in reversed(suffix):
+            resolved = resolved / part
+    try:
+        rel = resolved.relative_to(source_abs)
+    except ValueError:
+        raise HistoryError('bad-path', 'Choose a folder inside your home folder.') from None
+    rel_posix = rel.as_posix()
+    if not rel_posix or rel_posix == '.':
+        raise HistoryError('bad-path', 'Your whole home folder cannot be excluded.')
+    if rel_posix == '.history' or rel_posix.startswith('.history/'):
+        raise HistoryError('bad-path', 'File History is already excluded automatically.')
+    return rel_posix
+
+
+def _cmd_thin(keep_hours: float | None) -> int:
+    source_root = _source_root()
+    history_root = _history_root(source_root)
+    filesystem, _ = detect_filesystem(source_root)
+    snaps = _local_snapshots(history_root)
+    if not snaps:
+        emit(event='thinned', removed=0, freed_bytes=0)
+        return 0
+
+    now_ts = int(_now().timestamp())
+    to_remove: list[tuple[Path, dict]] = []
+    keep: list[tuple[Path, dict]] = []
+
+    if keep_hours is not None:
+        if keep_hours < 0:
+            return fail('bad-arg', 'Choose zero or more hours to keep.')
+        cutoff = now_ts - keep_hours * 3600.0
+        for item in snaps:
+            _path, meta = item
+            if meta['kind'] != 'manual' and meta['timestamp'] < cutoff:
+                to_remove.append(item)
+            else:
+                keep.append(item)
+    else:
+        hourly_cutoff = now_ts - DEFAULT_HOURLY_HOURS * 3600
+        daily_cutoff = now_ts - DEFAULT_DAILY_DAYS * 86400
+        seen_days: set[str] = set()
+        for item in snaps:  # newest first
+            _path, meta = item
+            if meta['kind'] == 'manual':
+                keep.append(item)
+            elif meta['timestamp'] >= hourly_cutoff:
+                keep.append(item)
+            elif meta['timestamp'] >= daily_cutoff:
+                day_key = meta['date'][:10] if len(meta['date']) >= 10 else str(meta['timestamp'] // 86400)
+                if day_key in seen_days:
+                    to_remove.append(item)
+                else:
+                    seen_days.add(day_key)
+                    keep.append(item)
+            else:
+                to_remove.append(item)
+
+        # Enforce 20% free-space floor without touching manual milestones.
+        free_b, total_b = _space_for(history_root)
+        if total_b > 0 and (free_b / total_b) < DEFAULT_FREE_FLOOR:
+            target_free = int(total_b * DEFAULT_FREE_FLOOR)
+            removable_kept = [item for item in reversed(keep) if item[1]['kind'] != 'manual']  # oldest first
+            kept_inodes: dict[tuple[int, int], int] = {}
+            for snap_dir, _meta in keep:
+                kept_inodes.update(_inode_map(snap_dir / 'files'))
+            estimated_free = free_b
+            for item in removable_kept:
+                if estimated_free >= target_free:
+                    break
+                to_remove.append(item)
+                keep.remove(item)
+                removed_inodes = _inode_map(item[0] / 'files')
+                still_kept: set[tuple[int, int]] = set()
+                for snap_dir, _meta in keep:
+                    still_kept.update(_inode_map(snap_dir / 'files').keys())
+                estimated_free += sum(sz for key, sz in removed_inodes.items() if key not in still_kept)
+
+    if not to_remove:
+        emit(event='thinned', removed=0, freed_bytes=0)
+        return 0
+
+    before_inodes: dict[tuple[int, int], int] = {}
+    for snap_dir, _meta in snaps:
+        before_inodes.update(_inode_map(snap_dir / 'files'))
+    after_inodes: set[tuple[int, int]] = set()
+    for snap_dir, _meta in keep:
+        after_inodes.update(_inode_map(snap_dir / 'files').keys())
+    freed_est = sum(sz for key, sz in before_inodes.items() if key not in after_inodes)
+
+    for snap_dir, _meta in to_remove:
+        _delete_snapshot(snap_dir, filesystem)
+
+    emit(event='thinned', removed=len(to_remove), freed_bytes=freed_est)
+    return 0
+
+
+def _read_stdin_json(required: bool = True) -> dict:
+    if sys.stdin.isatty():
+        if required:
+            raise HistoryError('bad-request', 'No settings were received.')
+        return {}
+    raw = sys.stdin.read(65536)
+    if not raw.strip():
+        if required:
+            raise HistoryError('bad-request', 'No settings were received.')
+        return {}
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        raise HistoryError('bad-request', 'The settings could not be read.') from None
+    if not isinstance(parsed, dict):
+        raise HistoryError('bad-request', 'The settings could not be read.')
+    return parsed
+
+
+def _is_forbidden_device(device: str) -> bool:
+    if not device or not device.startswith('/'):
+        return True
+    low = device.lower()
+    if 'boot' in low or 'live' in low:
+        return True
+    removable_override = os.environ.get('LUMEN_HISTORY_REMOVABLE_JSON', '').strip()
+    if removable_override:
+        allowed = {item['device'] for item in _removable_drives()}
+        return device not in allowed
+    fake_mode = bool(_backup_root_override() is not None or os.environ.get('LUMEN_BACKUP_FAKE') == '1')
+    if fake_mode:
+        if low.startswith('/dev/nvme'):
+            return True
+        kname = os.path.basename(device)
+        rem_file = Path('/sys/block') / kname / 'removable'
+        try:
+            if rem_file.read_text(encoding='utf-8').strip() == '0':
+                return True
+        except OSError:
+            pass
+        return False
+    allowed = {item['device'] for item in _removable_drives()}
+    return device not in allowed
+
+
+def _copy_snapshot_to_backup(src_snap: Path, meta: dict, dest_dir: Path, drive_name: str) -> None:
+    if dest_dir.exists():
+        return
+    os.makedirs(dest_dir, mode=0o700, exist_ok=True)
+    src_files = src_snap / 'files'
+    dst_files = dest_dir / 'files'
+    os.makedirs(dst_files, mode=0o700, exist_ok=True)
+    stack = [(src_files, '')]
+    while stack:
+        current, rel_dir = stack.pop()
+        try:
+            entries = sorted(os.scandir(current), key=lambda item: item.name)
+        except OSError:
+            continue
+        for entry in entries:
+            rel_posix = f'{rel_dir}/{entry.name}' if rel_dir else entry.name
+            try:
+                st = entry.stat(follow_symlinks=False)
+            except OSError:
+                continue
+            if stat.S_ISLNK(st.st_mode):
+                continue
+            dst_path = dst_files / rel_posix
+            if stat.S_ISDIR(st.st_mode):
+                os.makedirs(dst_path, mode=0o700, exist_ok=True)
+                stack.append((Path(entry.path), rel_posix))
+            elif stat.S_ISREG(st.st_mode):
+                mode = (stat.S_IMODE(st.st_mode) & 0o500) | 0o400
+                _clone_file(Path(entry.path), dst_path, mode, (st.st_atime_ns, st.st_mtime_ns))
+    backup_meta = dict(meta, source='drive', drive_name=drive_name)
+    _write_json_atomic(dest_dir / 'meta.json', backup_meta, mode=0o600)
+
+
+def _send_btrfs_snapshot(src_files: Path, dest_dir: Path, parent_files: Path | None,
+                         meta: dict, drive_name: str) -> None:
+    os.makedirs(dest_dir, mode=0o700, exist_ok=True)
+    send_cmd = ['btrfs', 'send']
+    if parent_files is not None:
+        send_cmd += ['-p', str(parent_files)]
+    send_cmd.append(str(src_files))
+    send_proc = subprocess.Popen(send_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=TOOLS_ENV, cwd='/')
+    try:
+        recv_proc = subprocess.run(['btrfs', 'receive', str(dest_dir)], stdin=send_proc.stdout,
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=TOOLS_ENV, cwd='/')
+        assert send_proc.stdout is not None
+        send_proc.stdout.close()
+        send_rc = send_proc.wait()
+    except BaseException:
+        send_proc.kill()
+        send_proc.wait()
+        raise
+    if send_rc != 0 or recv_proc.returncode != 0:
+        raise HistoryError('tool', 'The backup copy could not be written to the drive.')
+    received = dest_dir / src_files.name
+    if received != dest_dir / 'files' and received.exists() and not (dest_dir / 'files').exists():
+        os.rename(received, dest_dir / 'files')
+    backup_meta = dict(meta, source='drive', drive_name=drive_name)
+    _write_json_atomic(dest_dir / 'meta.json', backup_meta, mode=0o600)
+
+
+def _cmd_backup_setup() -> int:
+    req = _read_stdin_json(required=True)
+    device = str(req.get('device') or '').strip()
+    name = str(req.get('name') or '').strip()
+    encrypt = bool(req.get('encrypt', True))
+    password = req.get('password') if isinstance(req.get('password'), str) else ''
+
+    if not device or not name:
+        return fail('bad-request', 'Choose a removable drive and a name for the backup.')
+    if encrypt and not password:
+        return fail('password', 'Enter a password to lock this backup drive.')
+    if _is_forbidden_device(device):
+        return fail('internal-drive', 'Choose a removable drive. This computer’s own drive cannot be used.')
+
+    source_root = _source_root()
+    history_root = _history_root(source_root)
+    login = _login_name(source_root)
+    cfg = _load_config()
+    filesystem, _ = detect_filesystem(source_root)
+    fake_mode = bool(_backup_root_override() is not None or os.environ.get('LUMEN_BACKUP_FAKE') == '1')
+
+    emit(event='progress', stage='prepare', fraction=0.1, message='Preparing backup drive…')
+    now_iso = _now().isoformat(timespec='seconds')
+    drive_uuid = str(uuid.uuid4())
+
+    if fake_mode:
+        backup_root = _backup_root_override() or (history_root.parent / '.lumenstep-fake-backup')
+        emit(event='progress', stage='format', fraction=0.4, message='Setting up backup drive…')
+        os.makedirs(backup_root / login, mode=0o700, exist_ok=True)
+        snaps = _local_snapshots(history_root)
+        if not snaps:
+            snap_dir, meta = _create_local_snapshot('backup', 'Saved to backup drive', allow_when_disabled=True)
+            if snap_dir is not None and meta is not None:
+                snaps = [(snap_dir, meta)]
+        emit(event='progress', stage='transfer', fraction=0.7, message='Copying your file history…')
+        for idx, (snap_dir, meta) in enumerate(reversed(snaps)):
+            _copy_snapshot_to_backup(snap_dir, meta, backup_root / login / meta['id'], name)
+            if len(snaps) > 1:
+                emit(event='progress', stage='transfer',
+                     fraction=round(0.7 + 0.25 * (idx + 1) / len(snaps), 2),
+                     message='Copying your file history…')
+        drive_meta = {
+            'uuid': drive_uuid,
+            'name': name,
+            'encrypted': encrypt,
+            'created': now_iso,
+            'last_backup': now_iso,
+            'accounts': [login],
+        }
+        _write_json_atomic(backup_root / 'drive.json', drive_meta, mode=0o644)
+        cfg['backup_drive'] = {
+            'uuid': drive_uuid,
+            'name': name,
+            'encrypted': encrypt,
+            'last_backup': now_iso,
+            'device': device,
+        }
+        _save_config(cfg)
+        emit(event='progress', stage='transfer', fraction=1.0, message='Finishing backup…')
+        emit(event='done', uuid=drive_uuid, name=name, encrypted=encrypt, last_backup=now_iso)
+        return 0
+
+    if os.geteuid() != 0:
+        return fail('denied', 'Setting up a backup drive needs permission.')
+
+    # Unmount any mounted volumes on the chosen removable drive.
+    for node in _lsblk_json():
+        if node.get('path') == device:
+            for child in _walk_blockdevices(node.get('children') or []):
+                for mp in _node_mounts(child):
+                    _run(['umount', mp])
+
+    emit(event='progress', stage='format', fraction=0.35, message='Setting up backup drive…')
+    target_dev = device
+    mapper_name = f'lumenstep-backup-{uuid.uuid4().hex[:12]}'
+    opened_mapper = False
+    mount_dir = Path('/run/lumenstep-backup') / mapper_name
+    mounted = False
+    try:
+        if encrypt:
+            pw_bytes = password.encode('utf-8')
+            _run(['cryptsetup', 'luksFormat', '--batch-mode', '--type', 'luks2',
+                  '--label', name, '--subsystem', 'lumenstep-backup', device, '-'],
+                 check=True, input_bytes=pw_bytes)
+            _run(['cryptsetup', 'open', '--type', 'luks2', device, mapper_name, '-'],
+                 check=True, input_bytes=pw_bytes)
+            opened_mapper = True
+            target_dev = f'/dev/mapper/{mapper_name}'
+        _run(['mkfs.btrfs', '-f', '-m', 'dup', '-L', name, target_dev], check=True)
+        uuid_res = _run(['blkid', '-s', 'UUID', '-o', 'value', target_dev], check=True)
+        detected_uuid = uuid_res.stdout.decode('utf-8', 'replace').strip()
+        if detected_uuid:
+            drive_uuid = detected_uuid
+        os.makedirs(mount_dir, mode=0o700, exist_ok=True)
+        _run(['mount', '-o', 'noatime,compress=zstd:3', target_dev, str(mount_dir)], check=True)
+        mounted = True
+        backup_root = mount_dir / '.lumenstep-backup'
+        os.makedirs(backup_root / login, mode=0o700, exist_ok=True)
+        emit(event='progress', stage='transfer', fraction=0.65, message='Copying your file history…')
+        snaps = _local_snapshots(history_root)
+        if not snaps:
+            snap_dir, meta = _create_local_snapshot('backup', 'Saved to backup drive', allow_when_disabled=True)
+            if snap_dir is not None and meta is not None:
+                snaps = [(snap_dir, meta)]
+        parent_files: Path | None = None
+        for snap_dir, meta in reversed(snaps):
+            dest_dir = backup_root / login / meta['id']
+            if filesystem == 'btrfs':
+                _send_btrfs_snapshot(snap_dir / 'files', dest_dir, parent_files, meta, name)
+                parent_files = snap_dir / 'files'
+            else:
+                _copy_snapshot_to_backup(snap_dir, meta, dest_dir, name)
+        drive_meta = {
+            'uuid': drive_uuid,
+            'name': name,
+            'encrypted': encrypt,
+            'created': now_iso,
+            'last_backup': now_iso,
+            'accounts': [login],
+        }
+        _write_json_atomic(backup_root / 'drive.json', drive_meta, mode=0o644)
+        cfg['backup_drive'] = {
+            'uuid': drive_uuid,
+            'name': name,
+            'encrypted': encrypt,
+            'last_backup': now_iso,
+            'device': device,
+        }
+        _save_config(cfg)
+        emit(event='done', uuid=drive_uuid, name=name, encrypted=encrypt, last_backup=now_iso)
+        return 0
+    finally:
+        if mounted:
+            _run(['umount', str(mount_dir)])
+            try:
+                os.rmdir(mount_dir)
+            except OSError:
+                pass
+        if opened_mapper:
+            _run(['cryptsetup', 'close', mapper_name])
+
+
+def _cmd_backup_run() -> int:
+    req = _read_stdin_json(required=False)
+    password = req.get('password') if isinstance(req.get('password'), str) else ''
+    cfg = _load_config()
+    paired = cfg.get('backup_drive')
+    if not isinstance(paired, dict):
+        return fail('not-configured', 'No backup drive is set up yet.')
+
+    source_root = _source_root()
+    history_root = _history_root(source_root)
+    login = _login_name(source_root)
+    filesystem, _ = detect_filesystem(source_root)
+    fake_mode = bool(_backup_root_override() is not None or os.environ.get('LUMEN_BACKUP_FAKE') == '1')
+    backup_info, backup_root = _backup_drive_info(cfg)
+    drive_name = backup_info['name'] or 'Backup Drive'
+    now_iso = _now().isoformat(timespec='seconds')
+
+    opened_mapper = ''
+    mounted_dir: Path | None = None
+    try:
+        if backup_root is None and fake_mode:
+            backup_root = _backup_root_override() or (history_root.parent / '.lumenstep-fake-backup')
+        if backup_root is None:
+            if backup_info['locked'] and password and os.geteuid() == 0:
+                device = str(paired.get('device') or '')
+                if not device:
+                    return fail('disconnected', 'Connect your backup drive and try again.')
+                opened_mapper = f'lumenstep-backup-{uuid.uuid4().hex[:12]}'
+                _run(['cryptsetup', 'open', '--type', 'luks2', device, opened_mapper, '-'],
+                     check=True, input_bytes=password.encode('utf-8'))
+                mounted_dir = Path('/run/lumenstep-backup') / opened_mapper
+                os.makedirs(mounted_dir, mode=0o700, exist_ok=True)
+                _run(['mount', '-o', 'noatime,compress=zstd:3', f'/dev/mapper/{opened_mapper}', str(mounted_dir)],
+                     check=True)
+                backup_root = mounted_dir / '.lumenstep-backup'
+            else:
+                if backup_info['locked']:
+                    return fail('locked', 'Unlock your backup drive before backing up.')
+                return fail('disconnected', 'Connect your backup drive and try again.')
+
+        emit(event='progress', stage='prepare', fraction=0.15, message='Preparing backup…')
+        os.makedirs(backup_root / login, mode=0o700, exist_ok=True)
+        latest_dir, latest_meta = _create_local_snapshot('backup', 'Saved to backup drive', allow_when_disabled=True)
+        local_snaps = _local_snapshots(history_root)
+        if latest_dir is not None and latest_meta is not None and all(m['id'] != latest_meta['id'] for _p, m in local_snaps):
+            local_snaps.insert(0, (latest_dir, latest_meta))
+
+        existing_ids = {meta['id'] for _p, meta in _scan_snapshot_root(backup_root / login, 'drive', drive_name)}
+        parent_files: Path | None = None
+        for snap_dir, meta in reversed(local_snaps):
+            if meta['id'] in existing_ids:
+                parent_files = snap_dir / 'files'
+                continue
+            dest_dir = backup_root / login / meta['id']
+            emit(event='progress', stage='transfer', fraction=0.6, message='Backing up your files…')
+            if filesystem == 'btrfs' and not fake_mode:
+                _send_btrfs_snapshot(snap_dir / 'files', dest_dir, parent_files, meta, drive_name)
+            else:
+                _copy_snapshot_to_backup(snap_dir, meta, dest_dir, drive_name)
+            parent_files = snap_dir / 'files'
+
+        drive_meta = _read_json_nofollow(backup_root / 'drive.json') or {
+            'uuid': backup_info['uuid'],
+            'name': drive_name,
+            'encrypted': backup_info['encrypted'],
+            'created': now_iso,
+        }
+        drive_meta['last_backup'] = now_iso
+        accounts = list(drive_meta.get('accounts') or [])
+        if login not in accounts:
+            accounts.append(login)
+        drive_meta['accounts'] = accounts
+        _write_json_atomic(backup_root / 'drive.json', drive_meta, mode=0o644)
+
+        paired['last_backup'] = now_iso
+        cfg['backup_drive'] = paired
+        _save_config(cfg)
+        emit(event='progress', stage='transfer', fraction=1.0, message='Finishing backup…')
+        emit(event='done', last_backup=now_iso)
+        return 0
+    finally:
+        if mounted_dir is not None:
+            _run(['umount', str(mounted_dir)])
+            try:
+                os.rmdir(mounted_dir)
+            except OSError:
+                pass
+        if opened_mapper:
+            _run(['cryptsetup', 'close', opened_mapper])
+
+
+def _dispatch_all_users(argv: list[str]) -> int:
+    rc = 0
+    script = os.path.abspath(__file__)
+    try:
+        entries = list(pwd.getpwall())
+    except OSError:
+        return 0
+    for entry in entries:
+        if entry.pw_uid not in PEOPLE:
+            continue
+        home = Path(entry.pw_dir)
+        if not home.is_dir() or home.is_symlink():
+            continue
+        env = {
+            'HOME': str(home),
+            'USER': entry.pw_name,
+            'LOGNAME': entry.pw_name,
+            'PATH': os.environ.get('PATH', TOOLS_ENV['PATH']),
+            'LANG': os.environ.get('LANG', 'C.UTF-8'),
+        }
+        if shutil.which('runuser'):
+            cmd = ['runuser', '-u', entry.pw_name, '--', sys.executable, '-IB', script, *argv]
+            res = subprocess.run(cmd, env=env, stdin=subprocess.DEVNULL, cwd=str(home))
+        else:
+            res = subprocess.run([sys.executable, '-IB', script, *argv], env=env, stdin=subprocess.DEVNULL,
+                                 cwd=str(home), user=entry.pw_uid, group=entry.pw_gid)
+        if res.returncode != 0:
+            rc = res.returncode
+    return rc
+
+
+def _parse_flag(args: list[str], name: str) -> str | None:
+    if name in args:
+        idx = args.index(name)
+        if idx + 1 >= len(args):
+            raise HistoryError('bad-arg', f'Missing value for {name}.')
+        return args[idx + 1]
+    return None
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    action = args[0] if args else ''
+    rest = args[1:]
+
+    if (os.geteuid() == 0 and action in ('create', 'thin')
+            and not os.environ.get('LUMEN_HISTORY_DIR', '').strip()
+            and not os.environ.get('LUMEN_HISTORY_SOURCE', '').strip()
+            and not os.environ.get('LUMEN_HISTORY_CONFIG', '').strip()
+            and os.environ.get('HOME', '/root').strip() in ('', '/', '/root')):
+        return _dispatch_all_users(args)
+
+    try:
+        if action == 'status' and not rest:
+            emit(**_build_status())
+            return 0
+        if action == 'list':
+            rel = _parse_flag(rest, '--path')
+            return _cmd_list(rel)
+        if action == 'create':
+            kind = _parse_flag(rest, '--kind') or 'manual'
+            label = _parse_flag(rest, '--label')
+            snap_dir, meta = _create_local_snapshot(kind, label)
+            if snap_dir is None or meta is None:
+                emit(event='skipped', reason='disabled')
+                return 0
+            emit(event='created', snapshot=meta)
+            return 0
+        if action == 'set-enabled' and len(rest) == 1 and rest[0] in ('true', 'false'):
+            cfg = _load_config()
+            cfg['local_enabled'] = (rest[0] == 'true')
+            _save_config(cfg)
+            emit(**_build_status())
+            return 0
+        if action == 'add-excluded' and len(rest) == 1:
+            source_root = _source_root()
+            rel = _validate_excluded_path(rest[0], source_root)
+            cfg = _load_config()
+            if rel not in cfg['excluded']:
+                cfg['excluded'].append(rel)
+                cfg['excluded'].sort()
+                _save_config(cfg)
+            emit(**_build_status())
+            return 0
+        if action == 'remove-excluded' and len(rest) == 1:
+            source_root = _source_root()
+            cfg = _load_config()
+            target = rest[0].strip().strip('/')
+            try:
+                norm = _validate_excluded_path(rest[0], source_root)
+            except HistoryError:
+                norm = target
+            cfg['excluded'] = [item for item in cfg['excluded'] if item not in (target, norm)]
+            _save_config(cfg)
+            emit(**_build_status())
+            return 0
+        if action == 'thin':
+            keep_raw = _parse_flag(rest, '--keep-hours')
+            keep_hours = None
+            if keep_raw is not None:
+                try:
+                    keep_hours = float(keep_raw)
+                except ValueError:
+                    return fail('bad-arg', 'Hours to keep must be a number.')
+            return _cmd_thin(keep_hours)
+        if action == 'backup-setup' and not rest:
+            return _cmd_backup_setup()
+        if action == 'backup-run' and not rest:
+            return _cmd_backup_run()
+        if action == 'backup-forget' and not rest:
+            cfg = _load_config()
+            cfg.pop('backup_drive', None)
+            _save_config(cfg)
+            emit(**_build_status())
+            return 0
+        return fail('bad-request', 'Unknown history command.', 2)
+    except HistoryError as err:
+        return fail(err.code, str(err))
+    except OSError as exc:
+        if exc.errno == errno.ENOSPC:
+            return fail('no-space', 'There is not enough free space on this drive.')
+        return fail('io', 'The file history could not be updated.')
+
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -11,6 +11,7 @@
 #import "../../kit/LumenUtility.inc"
 #import "../../kit/LumenProgress.inc"
 #import "../../kit/LumenSetup.inc"
+#import "../../kit/LumenDisclosureRow.inc"
 #import "../../kit/LumenHelper.inc"
 #import "../../kit/LumenMenu.h"
 #import "../../kit/LumenFormats.h"
@@ -40,13 +41,26 @@ static NSString *LRFormat(NSString *key, ...) {
 }
 
 // One saved copy, as the helper lists it.
+static NSArray *LRStringArray(id value) {
+    if (![value isKindOfClass:[NSArray class]]) return nil;
+    NSMutableArray *items = [NSMutableArray array];
+    for (id entry in value) {
+        if ([entry isKindOfClass:[NSString class]] && [entry length]) [items addObject:entry];
+    }
+    return [items count] ? [[items copy] autorelease] : nil;
+}
+
 @interface LRCopy : NSObject {
 @public
     NSInteger number;
     NSString *kind, *label;
     NSCalendarDate *date;
+    NSArray *added, *updated, *removed;
 }
 + (LRCopy *)copyFrom:(NSDictionary *)entry;
+- (void)setChangesFrom:(NSDictionary *)report;
+- (BOOL)hasChanges;
+- (NSString *)changesText;
 - (NSString *)when:(BOOL)full;
 - (NSInteger)icon;
 @end
@@ -64,9 +78,28 @@ static NSString *LRFormat(NSString *key, ...) {
         && sscanf([date UTF8String], "%d-%d-%dT%d:%d:%d", &year, &month, &day, &hour, &minute, &second) >= 5)
         copy->date = [[NSCalendarDate alloc] initWithYear:year month:month day:day hour:hour minute:minute
                                                     second:second timeZone:[NSTimeZone localTimeZone]];
+    id changes = [entry objectForKey:@"changes"];
+    if ([changes isKindOfClass:[NSDictionary class]]) [copy setChangesFrom:changes];
     return copy;
 }
-- (void)dealloc { [kind release]; [label release]; [date release]; [super dealloc]; }
+- (void)setChangesFrom:(NSDictionary *)report {
+    [added release]; added = [LRStringArray([report objectForKey:@"added"]) retain];
+    [updated release]; updated = [LRStringArray([report objectForKey:@"updated"]) retain];
+    [removed release]; removed = [LRStringArray([report objectForKey:@"removed"]) retain];
+}
+- (BOOL)hasChanges { return [added count] || [updated count] || [removed count]; }
+- (NSString *)changesText {
+    NSMutableArray *lines = [NSMutableArray array];
+    if ([added count]) [lines addObject:LRFormat(@"ask.changes.added", [added componentsJoinedByString:@", "])];
+    if ([updated count]) [lines addObject:LRFormat(@"ask.changes.updated", [updated componentsJoinedByString:@", "])];
+    if ([removed count]) [lines addObject:LRFormat(@"ask.changes.removed", [removed componentsJoinedByString:@", "])];
+    return [lines componentsJoinedByString:@"\n"];
+}
+- (void)dealloc {
+    [kind release]; [label release]; [date release];
+    [added release]; [updated release]; [removed release];
+    [super dealloc];
+}
 // "Today, 1:38 PM" in a list, and "Wednesday, December 23 at 1:38 PM" when asking.
 - (NSString *)when:(BOOL)full {
     if (!date) return @"";
@@ -130,16 +163,138 @@ static NSString *LRFormat(NSString *key, ...) {
 }
 @end
 
+// Confirmation note with an expandable list of app and package changes.
+@interface LRAskNote : LMSetupNote {
+    LMDisclosureRow *changesRow;
+    NSTextField *changesDetail;
+    BOOL changesOpen;
+    id toggleTarget;
+    SEL toggleAction;
+}
+- (void)setChangesTarget:(id)target action:(SEL)selector;
+- (void)setChangesText:(NSString *)details expanded:(BOOL)open;
+@end
+@implementation LRAskNote
+- (void)lmUpdateChangesLabel {
+    if (!changesRow) return;
+    NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
+        LMSetupFont(LMTypeLabelSize, YES), NSFontAttributeName,
+        LMRawColor(LMPaletteCurrent().ink), NSForegroundColorAttributeName, nil];
+    NSAttributedString *title = [[[NSAttributedString alloc] initWithString:LRText(@"ask.changes")
+                                                                 attributes:attrs] autorelease];
+    [changesRow setTextScale:LMSetupTextScale()];
+    [changesRow setLabel:title suffix:nil trailing:nil];
+    [changesRow setSpoken:LRText(@"ask.changes") help:LRText(@"ask.changes")];
+}
+- (id)initWithHeading:(NSString *)title text:(NSString *)body {
+    if (!(self = [super initWithHeading:title text:body])) return nil;
+    changesRow = [[[LMDisclosureRow alloc] initWithFrame:NSZeroRect] autorelease];
+    [changesRow setSymbol:LMIconPackage ink:nil];
+    [changesRow setTarget:self];
+    [changesRow setAction:@selector(toggleChanges:)];
+    [changesRow setHidden:YES];
+    [self addSubview:changesRow];
+    changesDetail = [self label:@"" font:LMSetupFont(LMTypeLabelSize, NO) role:LMSetupRoleMuted];
+    [changesDetail setHidden:YES];
+    [self lmUpdateChangesLabel];
+    return self;
+}
+- (void)setChangesTarget:(id)target action:(SEL)selector {
+    toggleTarget = target;
+    toggleAction = selector;
+}
+- (void)setChangesText:(NSString *)details expanded:(BOOL)open {
+    BOOL hasText = [details length] > 0;
+    changesOpen = hasText && open;
+    [changesDetail setStringValue:details ?: @""];
+    [changesRow setExpanded:changesOpen];
+    [changesRow setHidden:!hasText];
+    [changesDetail setHidden:!(hasText && changesOpen)];
+    [self lmUpdateChangesLabel];
+    [self arrange];
+    [self fitPage];
+    [[self window] recalculateKeyViewLoop];
+}
+- (void)toggleChanges:(id)sender {
+    (void)sender;
+    if ([changesRow isHidden]) return;
+    changesOpen = !changesOpen;
+    [changesRow setExpanded:changesOpen];
+    [changesDetail setHidden:!changesOpen];
+    if (toggleTarget && toggleAction)
+        [toggleTarget performSelector:toggleAction withObject:[NSNumber numberWithBool:changesOpen]];
+    [self arrange];
+    [self fitPage];
+    [[self window] recalculateKeyViewLoop];
+}
+- (void)recolor:(NSNotification *)note {
+    [super recolor:note];
+    [self lmUpdateChangesLabel];
+}
+- (CGFloat)lrStatusHeightForWidth:(CGFloat)width {
+    return MAX(3 * LMSetupLine(LMTypeLabelHeight), LMSetupTextHeight([status stringValue], [status font], width));
+}
+- (void)arrange {
+    if ([changesRow isHidden]) {
+        [super arrange];
+        return;
+    }
+    NSRect b = [self bounds];
+    CGFloat width = NSWidth(b), y = 0;
+    BOOL rtl = LMViewIsRTL(self);
+    [heading setHidden:![[heading stringValue] length]];
+    [text setHidden:![[text stringValue] length]];
+    if (![heading isHidden]) y = [self place:heading x:0 y:y width:width minimum:LMSetupLine(LMTypeLabelHeight)] + LMSpace2;
+    if (![text isHidden]) y = [self place:text x:0 y:y width:width minimum:LMSetupLine(LMTypeBodyHeight)] + LMSpace4;
+    CGFloat rowH = [changesRow rowHeight];
+    [changesRow setFrame:LMLogicalRect(b, NSMakeRect(0, y, width, rowH), rtl)];
+    y += rowH + (changesOpen ? LMSpace2 : LMSpace4);
+    if (changesOpen) {
+        CGFloat inset = [changesRow labelInset];
+        CGFloat detailW = MAX(1, width - inset);
+        CGFloat detailH = MAX(LMSetupLine(LMTypeLabelHeight),
+                              LMSetupTextHeight([changesDetail stringValue], [changesDetail font], detailW));
+        [changesDetail setFrame:LMLogicalRect(b, NSMakeRect(inset, y, detailW, detailH), rtl)];
+        y += detailH + LMSpace4;
+    }
+    if (action) {
+        CGFloat extent = MIN(width, MAX(LMSpace10 + LMSpace8, ceil([action fittingSize].width) + 2 * LMSpace2));
+        [action setFrame:LMLogicalRect(b, NSMakeRect(0, y, extent, LMSetupControl()), rtl)];
+        y += LMSetupControl() + LMSpace4;
+    }
+    [status setFrame:NSMakeRect(0, y, width, [self lrStatusHeightForWidth:width])];
+    [waiting setFrame:NSMakeRect(0, y, width, [waiting heightForWidth:width])];
+}
+- (CGFloat)heightForWidth:(CGFloat)width {
+    if ([changesRow isHidden]) return [super heightForWidth:width];
+    CGFloat y = 0;
+    if ([[heading stringValue] length])
+        y += MAX(LMSetupLine(LMTypeLabelHeight), LMSetupTextHeight([heading stringValue], [heading font], width)) + LMSpace2;
+    if ([[text stringValue] length])
+        y += MAX(LMSetupLine(LMTypeBodyHeight), LMSetupTextHeight([text stringValue], [text font], width)) + LMSpace4;
+    y += [changesRow rowHeight] + (changesOpen ? LMSpace2 : LMSpace4);
+    if (changesOpen) {
+        CGFloat detailW = MAX(1, width - [changesRow labelInset]);
+        y += MAX(LMSetupLine(LMTypeLabelHeight),
+                 LMSetupTextHeight([changesDetail stringValue], [changesDetail font], detailW)) + LMSpace4;
+    }
+    if (action) y += LMSetupControl() + LMSpace4;
+    return y + MAX([self lrStatusHeightForWidth:width], [waiting isHidden] ? 0 : [waiting heightForWidth:width]);
+}
+@end
+
 @interface LRController : NSObject <LMSetupFlowDelegate, LMHelperDelegate> {
     GSTheme *theme;
     LMUtilityWindow *window;
     LMSetupFlow *flow;
     BOOL screen;                 // The only thing on screen: started from a copy.
 
-    LMHelper *listTask, *applyTask;
+    LMHelper *listTask, *diffTask, *applyTask;
     NSMutableArray *copies;      // LRCopy, newest first.
     NSNumber *started;           // The copy this system started from, or nil.
     LRCopy *chosen;
+    NSInteger diffLoadedFor;
+    NSMutableSet *expandedCopies;
     NSString *listProblem, *applyProblem;
     LMSetupWaiting *working;     // The body of the page shown during a restore.
     BOOL approving;              // The session is asking for a password.
@@ -156,6 +311,8 @@ static NSString *LRFormat(NSString *key, ...) {
 }
 - (void)show:(NSString *)identifier forward:(BOOL)forward;
 - (void)showWindow:(id)sender;
+- (NSArray *)helper:(NSString *)action;
+- (LMHelper *)run:(NSString *)name command:(NSArray *)command;
 - (void)list;
 - (void)listFinished;
 - (void)restore;
@@ -186,6 +343,8 @@ static NSString *LRFormat(NSString *key, ...) {
     [self loadTheme];
     copies = [NSMutableArray new];
     events = [NSMutableArray new];
+    expandedCopies = [NSMutableSet new];
+    diffLoadedFor = -1;
     // restore/screen says so when this is the only thing the computer shows.
     screen = [[NSUserDefaults standardUserDefaults] boolForKey:@"LumenRestoreScreen"];
 
@@ -237,6 +396,7 @@ static NSString *LRFormat(NSString *key, ...) {
         return NSTerminateCancel;
     }
     [listTask abandon:YES];
+    [diffTask abandon:YES];
     return NSTerminateNow;
 }
 - (BOOL)lumenValidateSessionExit { return !restoring; }
@@ -316,15 +476,38 @@ static NSString *LRFormat(NSString *key, ...) {
     [self listCopies];
 }
 
+- (void)changesToggled:(NSNumber *)open {
+    if (!chosen) return;
+    NSNumber *key = [NSNumber numberWithInteger:chosen->number];
+    if ([open boolValue]) [expandedCopies addObject:key];
+    else [expandedCopies removeObject:key];
+}
+
+- (void)fetchDiffForChosen {
+    if (!chosen || diffLoadedFor == chosen->number) return;
+    [diffTask abandon:YES];
+    [diffTask release]; diffTask = nil;
+    diffLoadedFor = chosen->number;
+    NSString *number = [NSString stringWithFormat:@"%ld", (long)chosen->number];
+    NSArray *command = [[self helper:@"diff"] arrayByAddingObject:number];
+    diffTask = [self run:@"diff" command:command];
+}
+
 - (LMSetupPage *)askPage {
     LMSetupPage *page = [self page:LRAsk text:LRAsk shape:4 icon:LMIconUndo];
-    LMSetupNote *body = [self noteWithHeading:LRText(@"ask.copy")
-                                         text:LRFormat(@"ask.copyText", [chosen when:YES], chosen->label)];
+    [note release];
+    LRAskNote *body = [[LRAskNote alloc] initWithHeading:LRText(@"ask.copy")
+                                                    text:LRFormat(@"ask.copyText", [chosen when:YES], chosen->label)];
+    note = body;
+    [body setChangesTarget:self action:@selector(changesToggled:)];
+    BOOL isOpen = chosen && [expandedCopies containsObject:[NSNumber numberWithInteger:chosen->number]];
+    [body setChangesText:[chosen changesText] expanded:isOpen];
     [body setStatus:LRText(started ? @"ask.keeps.started" : @"ask.keeps") attention:NO];
     page->body = [body retain];
     page->primary = [LRText(@"ask.restore") copy];
     if (started) page->secondary = [LRText(@"ask.leave") copy];
     else page->leading = [LRText(@"action.back") copy];
+    [self fetchDiffForChosen];
     return page;
 }
 
@@ -432,6 +615,9 @@ static NSString *LRFormat(NSString *key, ...) {
 - (void)list {
     [listTask abandon:YES];
     [listTask release];
+    [diffTask abandon:YES];
+    [diffTask release]; diffTask = nil;
+    diffLoadedFor = -1;
     [listProblem release]; listProblem = nil;
     [applyProblem release]; applyProblem = nil;
     [copies removeAllObjects];
@@ -463,6 +649,8 @@ static NSString *LRFormat(NSString *key, ...) {
 
 - (void)restore {
     if (restoring || !chosen) return;
+    [diffTask abandon:YES];
+    [diffTask release]; diffTask = nil;
     NSString *number = [NSString stringWithFormat:@"%ld", (long)chosen->number];
     NSArray *command = [[self helper:@"apply"] arrayByAddingObject:number];
     // The helper needs to run as root. as-root has the session ask for a password when one is needed.
@@ -531,6 +719,15 @@ static NSString *LRFormat(NSString *key, ...) {
         [started autorelease];
         started = [([from isKindOfClass:[NSNumber class]] ? from : nil) retain];
         listed = YES;
+    } else if (task == diffTask) {
+        if (![event isEqual:@"diff"]) return;
+        id num = [report objectForKey:@"number"];
+        if (![num isKindOfClass:[NSNumber class]] || !chosen || [num integerValue] != chosen->number) return;
+        [chosen setChangesFrom:report];
+        if ([flow page] && [[flow page]->identifier isEqual:LRAsk] && [note isKindOfClass:[LRAskNote class]]) {
+            BOOL isOpen = [expandedCopies containsObject:[NSNumber numberWithInteger:chosen->number]];
+            [(LRAskNote *)note setChangesText:[chosen changesText] expanded:isOpen];
+        }
     } else if (task == applyTask) {
         [events addObject:report];
         if ([event isEqual:@"started"]) {
@@ -548,6 +745,7 @@ static NSString *LRFormat(NSString *key, ...) {
 
 - (void)task:(LMHelper *)task finished:(int)status {
     if (task == applyTask && restoring) [self restoreFinished:status];
+    else if (task == diffTask) { [diffTask release]; diffTask = nil; }
     else if (task == listTask) [self listFinished];
 }
 

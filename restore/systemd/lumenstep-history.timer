@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+[Unit]
+Description=Hourly File History schedule
+ConditionKernelCommandLine=!boot=live
+ConditionKernelCommandLine=!systemd.unit=lumenstep-restore.target
+
+[Timer]
+OnCalendar=hourly
+Persistent=true
+RandomizedDelaySec=2m
+
+[Install]
+WantedBy=timers.target

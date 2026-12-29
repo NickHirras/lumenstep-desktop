@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+[Unit]
+Description=Save hourly File History snapshots and thin old copies
+ConditionKernelCommandLine=!boot=live
+ConditionKernelCommandLine=!systemd.unit=lumenstep-restore.target
+After=local-fs.target
+
+[Service]
+Type=oneshot
+Nice=10
+IOSchedulingClass=idle
+ExecStart=/usr/lib/lumenstep/restore/history create --kind hourly --label "Saved automatically"
+ExecStart=/usr/lib/lumenstep/restore/history thin

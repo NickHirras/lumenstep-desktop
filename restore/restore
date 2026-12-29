@@ -3,6 +3,7 @@
 """Saved copies of LumenStep, and the way back to one.
 
     restore list            the copies that can be restored, as JSON
+    restore diff NUMBER     apps and packages changed since that copy, as JSON
     restore apply NUMBER    go back to that copy (root)
     restore menu            refresh the copies offered when the computer starts (root)
     restore tidy            remove what earlier restores set aside, except the newest (root)
@@ -37,6 +38,36 @@ GENERATOR = '/etc/grub.d/41_snapshots-btrfs'
 SYSTEM = '@rootfs'
 COPIES = '@snapshots'
 KEPT = '/.snapshots'
+DPKG_STATUS = '/var/lib/dpkg/status'
+APP_NAMES = {
+    'firefox': 'Firefox',
+    'firefox-esr': 'Firefox',
+    'chromium': 'Chromium',
+    'chromium-browser': 'Chromium',
+    'epiphany-browser': 'Web',
+    'gnome-chess': 'Chess',
+    'libreoffice-writer': 'LibreOffice Writer',
+    'libreoffice-calc': 'LibreOffice Calc',
+    'libreoffice-impress': 'LibreOffice Impress',
+    'lumenstep-files': 'Files',
+    'lumenstep-mail': 'Mail',
+    'lumenstep-notes': 'Notes',
+    'lumenstep-calendar': 'Calendar',
+    'lumenstep-contacts': 'Contacts',
+    'lumenstep-editor': 'Editor',
+    'lumenstep-preview': 'Preview',
+    'lumenstep-store': 'Store',
+    'lumenstep-terminal': 'Terminal',
+    'lumenstep-music': 'Listen',
+    'lumenstep-tv': 'Watch',
+    'lumenstep-camera': 'Camera',
+    'lumenstep-calculator': 'Calculator',
+    'lumenstep-dictionary': 'Dictionary',
+    'lumenstep-recorder': 'Recorder',
+    'lumenstep-chess': 'Chess',
+    'lumenstep-fonts': 'Fonts',
+    'lumenstep-reader': 'Reader',
+}
 # The accounts a sign-in screen lists: people, whatever their shell.
 PEOPLE = range(1000, 65534)
 COPY = re.compile(r'^/@snapshots/([1-9][0-9]*)/snapshot$')
@@ -112,6 +143,78 @@ LABELS = {
 }
 
 
+def _read_json(path):
+    try:
+        if not stat.S_ISREG(os.lstat(path).st_mode):
+            return None
+        with open(path, encoding='utf-8', errors='replace') as file:
+            data = json.load(file)
+        return data if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def _clean_changes(raw):
+    if not isinstance(raw, dict):
+        return None
+    cleaned = {}
+    for key in ('added', 'updated', 'removed'):
+        items = raw.get(key)
+        cleaned[key] = [str(item) for item in items if isinstance(item, str) and item] if isinstance(items, list) else []
+    return cleaned if any(cleaned.values()) else None
+
+
+def _persist_apt_meta(number, data):
+    target_dir = f'{KEPT}/{number}'
+    if os.geteuid() != 0 or not os.path.isdir(target_dir) or os.path.islink(target_dir):
+        return False
+    target = f'{target_dir}/apt.json'
+    try:
+        with tempfile.NamedTemporaryFile('w', dir=target_dir, prefix='.apt-', delete=False, encoding='utf-8') as draft:
+            json.dump(data, draft)
+            draft.write('\n')
+            draft.flush()
+            draft_path = draft.name
+        os.chmod(draft_path, 0o644)
+        os.replace(draft_path, target)
+        return True
+    except OSError:
+        return False
+
+
+def _apt_meta_for_entries(entries):
+    found = {}
+    for entry in entries:
+        number = entry.get('number')
+        if not isinstance(number, int) or number < 1:
+            continue
+        meta = _read_json(f'{KEPT}/{number}/apt.json') or _read_json(f'{STATE}/apt/{number}.json')
+        if meta:
+            found[number] = meta
+    next_path = f'{STATE}/next-apt.json'
+    pending = _read_json(next_path)
+    if pending:
+        after = pending.get('after_snapshot')
+        after_num = after if isinstance(after, int) and after >= 0 else 0
+        candidates = sorted(
+            entry['number'] for entry in entries
+            if isinstance(entry.get('number'), int)
+            and entry['number'] > after_num
+            and entry['number'] not in found
+            and entry.get('type') == 'pre'
+            and str(entry.get('description') or '').strip() == 'apt'
+        )
+        if candidates:
+            target_num = candidates[-1]
+            found[target_num] = pending
+            if _persist_apt_meta(target_num, pending):
+                try:
+                    os.unlink(next_path)
+                except OSError:
+                    pass
+    return found
+
+
 def copies():
     """The copies snapper holds, newest first."""
     command = ['snapper', '--jsonout', '--iso', '-c', 'root', 'list', '--disable-used-space',
@@ -124,15 +227,117 @@ def copies():
     if result.returncode:
         denied = 'permission' in result.stderr.lower()
         raise Stop('denied' if denied else 'tool', 'The saved copies could not be listed')
+    entries = json.loads(result.stdout).get('root', [])
+    apt_meta = _apt_meta_for_entries(entries)
     found = []
-    for entry in json.loads(result.stdout).get('root', []):
+    for entry in entries:
         number, date = entry.get('number'), entry.get('date') or ''
         if not isinstance(number, int) or number < 1 or not date:
             continue
+        entry_type = entry.get('type')
         description = str(entry.get('description') or '').strip()
-        kind, label = LABELS.get((entry.get('type'), description), ('named', description or 'Saved copy'))
-        found.append({'number': number, 'date': date.replace(' ', 'T'), 'kind': kind, 'label': label})
+        if (entry_type, description) in LABELS:
+            kind, label = LABELS[(entry_type, description)]
+        elif entry_type == 'pre' and description.startswith('Before '):
+            kind, label = 'before-update', description
+        else:
+            kind, label = 'named', description or 'Saved copy'
+        record = {'number': number, 'date': date.replace(' ', 'T'), 'kind': kind, 'label': label}
+        meta = apt_meta.get(number)
+        if meta:
+            human = meta.get('label')
+            if entry_type == 'pre' and description == 'apt' and isinstance(human, str) and human.strip():
+                record['label'] = human.strip()
+            changes = _clean_changes(meta.get('changes'))
+            if changes:
+                record['changes'] = changes
+        found.append(record)
     return sorted(found, key=lambda copy: (copy['date'], copy['number']), reverse=True)
+
+
+def _dpkg_versions(path):
+    installed = {}
+    with open(path, encoding='utf-8', errors='replace') as table:
+        pkg, version, is_installed = '', '', False
+        for raw in table:
+            line = raw.rstrip('\n')
+            if not line:
+                if pkg and is_installed:
+                    installed[pkg] = version
+                pkg, version, is_installed = '', '', False
+            elif line.startswith('Package:'):
+                pkg = line.split(':', 1)[1].strip().split(':', 1)[0]
+            elif line.startswith('Version:'):
+                version = line.split(':', 1)[1].strip()
+            elif line.startswith('Status:'):
+                is_installed = 'install ok installed' in line
+        if pkg and is_installed:
+            installed[pkg] = version
+    return installed
+
+
+def _display_package(pkg):
+    return APP_NAMES.get(pkg, pkg)
+
+
+def _diff_packages(number, found):
+    snap_root = f'{KEPT}/{number}/snapshot'
+    snap_status = f'{snap_root}/var/lib/dpkg/status'
+    try:
+        have_snap = holds(snap_root, 'var/lib/dpkg/status') and stat.S_ISREG(os.lstat(snap_status).st_mode)
+    except OSError:
+        have_snap = False
+    have_live = os.path.isfile(DPKG_STATUS) and not os.path.islink(DPKG_STATUS)
+    if have_snap and have_live:
+        old = _dpkg_versions(snap_status)
+        new = _dpkg_versions(DPKG_STATUS)
+        added = sorted({_display_package(pkg) for pkg in new if pkg not in old})
+        updated = sorted({_display_package(pkg) for pkg in new if pkg in old and new[pkg] != old[pkg]})
+        removed = sorted({_display_package(pkg) for pkg in old if pkg not in new})
+        return added, updated, removed
+
+    # Fallback: reconcile recorded APT summaries from snapshots >= number.
+    state = {}
+    for copy in sorted(found, key=lambda item: item['number']):
+        if copy['number'] < number:
+            continue
+        changes = copy.get('changes')
+        if not isinstance(changes, dict):
+            continue
+        for name in changes.get('added', ()):
+            if state.get(name) == 'removed':
+                state[name] = 'updated'
+            else:
+                state[name] = 'added'
+        for name in changes.get('updated', ()):
+            if name not in state:
+                state[name] = 'updated'
+        for name in changes.get('removed', ()):
+            if state.get(name) == 'added':
+                del state[name]
+            else:
+                state[name] = 'removed'
+    return (
+        sorted(name for name, kind in state.items() if kind == 'added'),
+        sorted(name for name, kind in state.items() if kind == 'updated'),
+        sorted(name for name, kind in state.items() if kind == 'removed'),
+    )
+
+
+def diffing(number):
+    try:
+        layout()
+        if number < 1:
+            raise Stop('missing', 'No copy was named')
+        found = copies()
+        if not any(copy['number'] == number for copy in found):
+            raise Stop('missing', 'That copy no longer exists')
+        added, updated, removed = _diff_packages(number, found)
+        say(event='diff', number=number, added=added, updated=updated, removed=removed)
+    except Stop as stop:
+        say(event='failed', code=stop.code, message=str(stop))
+        return 1
+    return 0
 
 
 def listing():
@@ -560,6 +765,9 @@ def main():
     action = sys.argv[1] if len(sys.argv) > 1 else ''
     if action == 'list' and len(sys.argv) == 2:
         return listing()
+    if action == 'diff':
+        number = int(sys.argv[2]) if len(sys.argv) == 3 and sys.argv[2].isascii() and sys.argv[2].isdigit() else 0
+        return diffing(number)
     if action not in ('apply', 'menu', 'tidy', 'ready', 'console', 'forget-unowned'):
         sys.exit(__doc__)
     if action == 'ready':

@@ -33,6 +33,7 @@ import re
 import select
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -305,10 +306,176 @@ def closer(volume):
     return {}
 
 
+def _parse_drive_json_text(raw):
+    try:
+        data = json.loads(raw)
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    name = data.get('name')
+    uuid_val = data.get('uuid')
+    if not isinstance(name, str) or not name.strip() or not isinstance(uuid_val, str) or not uuid_val.strip():
+        return None
+    accounts_raw = data.get('accounts')
+    accounts = [item for item in accounts_raw if isinstance(item, str) and item] if isinstance(accounts_raw, list) else []
+    last_backup = data.get('last_backup')
+    return {
+        'uuid': uuid_val.strip(),
+        'name': name.strip(),
+        'encrypted': bool(data.get('encrypted', False)),
+        'locked': False,
+        'last_backup': last_backup.strip() if isinstance(last_backup, str) else '',
+        'accounts': accounts,
+    }
+
+
+def _read_drive_json(folder):
+    """Read .lumenstep-backup/drive.json without following symlinks."""
+    dir_flags = getattr(os, 'O_RDONLY', 0) | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, 'O_CLOEXEC', 0)
+    file_flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, 'O_CLOEXEC', 0)
+    backup_fd = -1
+    file_fd = -1
+    try:
+        root_fd = os.open(folder, dir_flags)
+    except OSError:
+        return None
+    try:
+        backup_fd = os.open('.lumenstep-backup', dir_flags, dir_fd=root_fd)
+    except OSError:
+        return None
+    finally:
+        os.close(root_fd)
+    try:
+        file_fd = os.open('drive.json', file_flags, dir_fd=backup_fd)
+        info = os.fstat(file_fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > 65536:
+            return None
+        with os.fdopen(file_fd, 'r', encoding='utf-8') as handle:
+            file_fd = -1
+            raw = handle.read(65537)
+        if len(raw) > 65536:
+            return None
+        return _parse_drive_json_text(raw)
+    except (OSError, UnicodeDecodeError):
+        return None
+    finally:
+        if file_fd >= 0:
+            try:
+                os.close(file_fd)
+            except OSError:
+                pass
+        if backup_fd >= 0:
+            try:
+                os.close(backup_fd)
+            except OSError:
+                pass
+
+
+def _parse_luks_backup(path, label=''):
+    dump = look(['cryptsetup', 'luksDump', path])
+    is_backup = False
+    uuid_val = ''
+    found_label = label.strip() if isinstance(label, str) else ''
+    if dump is not None and dump.returncode == 0:
+        for line in dump.stdout.splitlines():
+            stripped = line.strip()
+            low = stripped.lower()
+            if low.startswith('subsystem:') and 'lumenstep-backup' in low:
+                is_backup = True
+            elif low.startswith('uuid:') and not uuid_val:
+                uuid_val = stripped.split(':', 1)[1].strip()
+            elif low.startswith('label:') and not found_label:
+                candidate = stripped.split(':', 1)[1].strip()
+                if candidate and candidate != '(no label)':
+                    found_label = candidate
+    else:
+        probe = look(['blkid', '-p', '-o', 'export', path])
+        if probe is not None and probe.returncode == 0:
+            fields = {}
+            for line in probe.stdout.splitlines():
+                if '=' in line:
+                    k, v = line.split('=', 1)
+                    fields[k.strip()] = v.strip()
+            if fields.get('SUBSYSTEM') == 'lumenstep-backup' or 'lumenstep backup' in fields.get('LABEL', '').lower():
+                is_backup = True
+                uuid_val = fields.get('UUID', '')
+                found_label = found_label or fields.get('LABEL', '')
+    if not is_backup and 'lumenstep backup' in found_label.lower():
+        is_backup = True
+    if not is_backup:
+        return None
+    return {
+        'uuid': uuid_val,
+        'name': found_label or 'LumenStep Backup',
+        'encrypted': True,
+        'locked': True,
+        'last_backup': '',
+        'accounts': [],
+    }
+
+
+def backup_volume(path, kind='', locked=False, label=''):
+    """Safely inspect a volume or fixture directory for LumenStep backup metadata."""
+    if not path:
+        return None
+    if os.path.isdir(path):
+        return _read_drive_json(path)
+    mounted = look(['findmnt', '-rn', '-o', 'TARGET', '--source', path])
+    if mounted is not None and mounted.returncode == 0 and mounted.stdout.strip():
+        target = mounted.stdout.strip().splitlines()[0]
+        return _read_drive_json(target)
+    kind_low = (kind or '').lower()
+    if locked or kind_low in ('luks', 'luks2', 'crypto_luks'):
+        return _parse_luks_backup(path, label=label)
+    if kind_low == 'ext4':
+        dumped = look(['debugfs', '-R', 'cat .lumenstep-backup/drive.json', path])
+        if dumped is not None and dumped.returncode == 0:
+            parsed = _parse_drive_json_text(dumped.stdout)
+            if parsed is not None:
+                return parsed
+    if os.geteuid() == 0 and kind_low in ('btrfs', 'ext4', 'vfat', 'fat32'):
+        where = STATE + '/look-backup'
+        os.makedirs(where, exist_ok=True)
+        options = 'ro,nosuid,nodev,noexec' if kind_low in ('vfat', 'fat32') else 'ro,norecovery,nosuid,nodev,noexec'
+        fs_type = 'vfat' if kind_low == 'fat32' else kind_low
+        res = look(['mount', '-t', fs_type, '-o', options, path, where])
+        if res is None or res.returncode != 0:
+            return None
+        try:
+            return _read_drive_json(where)
+        finally:
+            look(['umount', where])
+    return None
+
+
+def detect_backup_drives(report):
+    found = []
+    for drive in report.get('drives', []):
+        drive_path = drive.get('path', '')
+        vols = drive.get('volumes') or []
+        if vols:
+            for volume in vols:
+                meta = backup_volume(
+                    volume.get('path', ''),
+                    kind=volume.get('kind', ''),
+                    locked=bool(volume.get('locked', False)),
+                    label=volume.get('label', ''),
+                )
+                if meta is not None:
+                    found.append({'path': volume.get('path', ''), 'drive': drive_path, **meta})
+        elif drive_path:
+            meta = backup_volume(drive_path, kind=drive.get('kind', ''), label=drive.get('model', ''))
+            if meta is not None:
+                found.append({'path': drive_path, 'drive': drive_path, **meta})
+    return found
+
+
 def look_closer(report):
     for drive in report.get('drives', []):
         for volume in drive.get('volumes', []):
             volume.update(closer(volume))
+    report['backup_drives'] = detect_backup_drives(report)
 
 
 def volumes():

@@ -1,0 +1,309 @@
+#!/usr/bin/python3 -IB
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Record a plain-language summary before an APT package transaction runs.
+
+Installed as a DPkg::Pre-Install-Pkgs hook. Writes next-apt.json under
+/run/lumenstep-restore so Restore LumenStep can describe the snapshot taken
+right before the change. Never fails APT, even on unexpected input or errors.
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import time
+import uuid
+
+APP_NAMES = {
+    'firefox': 'Firefox',
+    'firefox-esr': 'Firefox',
+    'chromium': 'Chromium',
+    'chromium-browser': 'Chromium',
+    'epiphany-browser': 'Web',
+    'gnome-chess': 'Chess',
+    'libreoffice-writer': 'LibreOffice Writer',
+    'libreoffice-calc': 'LibreOffice Calc',
+    'libreoffice-impress': 'LibreOffice Impress',
+    'lumenstep-files': 'Files',
+    'lumenstep-mail': 'Mail',
+    'lumenstep-notes': 'Notes',
+    'lumenstep-calendar': 'Calendar',
+    'lumenstep-contacts': 'Contacts',
+    'lumenstep-editor': 'Editor',
+    'lumenstep-preview': 'Preview',
+    'lumenstep-store': 'Store',
+    'lumenstep-terminal': 'Terminal',
+    'lumenstep-music': 'Listen',
+    'lumenstep-tv': 'Watch',
+    'lumenstep-camera': 'Camera',
+    'lumenstep-calculator': 'Calculator',
+    'lumenstep-dictionary': 'Dictionary',
+    'lumenstep-recorder': 'Recorder',
+    'lumenstep-chess': 'Chess',
+    'lumenstep-fonts': 'Fonts',
+    'lumenstep-reader': 'Reader',
+}
+
+
+def _clean_pkg(raw: str) -> str:
+    return raw.strip().split(':', 1)[0]
+
+
+def _desktop_name_for(pkg: str, info_dir: str, apps_dir: str) -> str | None:
+    if pkg in APP_NAMES:
+        return APP_NAMES[pkg]
+    list_path = os.path.join(info_dir, f'{pkg}.list')
+    try:
+        with open(list_path, encoding='utf-8', errors='replace') as handle:
+            candidates = [line.strip() for line in handle if line.strip().endswith('.desktop')]
+    except OSError:
+        return None
+    for entry in candidates:
+        if '/applications/' not in entry:
+            continue
+        desktop_path = entry
+        if apps_dir and not entry.startswith(apps_dir):
+            base = os.path.basename(entry)
+            alt = os.path.join(apps_dir, base)
+            if os.path.isfile(alt):
+                desktop_path = alt
+        try:
+            with open(desktop_path, encoding='utf-8', errors='replace') as handle:
+                in_entry = False
+                no_display = False
+                name = ''
+                for raw in handle:
+                    line = raw.strip()
+                    if line.startswith('['):
+                        if in_entry:
+                            break
+                        in_entry = (line == '[Desktop Entry]')
+                        continue
+                    if not in_entry:
+                        continue
+                    if line.startswith('NoDisplay=') and line.split('=', 1)[1].strip().lower() == 'true':
+                        no_display = True
+                    elif line.startswith('Name=') and not name:
+                        name = line.split('=', 1)[1].strip()
+                if name and not no_display:
+                    return name
+        except OSError:
+            continue
+    return None
+
+
+def _installed_packages(status_path: str) -> set[str]:
+    installed: set[str] = set()
+    try:
+        with open(status_path, encoding='utf-8', errors='replace') as handle:
+            pkg = ''
+            is_installed = False
+            for raw in handle:
+                line = raw.rstrip('\n')
+                if not line:
+                    if pkg and is_installed:
+                        installed.add(pkg)
+                    pkg, is_installed = '', False
+                elif line.startswith('Package:'):
+                    pkg = _clean_pkg(line.split(':', 1)[1])
+                elif line.startswith('Status:'):
+                    is_installed = 'install ok installed' in line
+            if pkg and is_installed:
+                installed.add(pkg)
+    except OSError:
+        pass
+    return installed
+
+
+def _parse_actions(lines: list[str], status_path: str) -> tuple[list[str], list[str], list[str]]:
+    added: list[str] = []
+    updated: list[str] = []
+    removed: list[str] = []
+    seen: dict[str, str] = {}
+
+    def record(pkg: str, bucket: str) -> None:
+        if not pkg or pkg.startswith('**'):
+            return
+        if pkg in seen:
+            prev = seen[pkg]
+            if prev == bucket or (prev == 'updated' and bucket != 'removed'):
+                return
+            for lst in (added, updated, removed):
+                if pkg in lst:
+                    lst.remove(pkg)
+        seen[pkg] = bucket
+        if bucket == 'added':
+            added.append(pkg)
+        elif bucket == 'removed':
+            removed.append(pkg)
+        else:
+            updated.append(pkg)
+
+    first = lines[0].strip() if lines else ''
+    if first in ('VERSION 2', 'VERSION 3'):
+        version = 3 if first == 'VERSION 3' else 2
+        idx = 1
+        while idx < len(lines) and lines[idx].strip():
+            idx += 1
+        idx += 1  # blank separator line
+        for raw in lines[idx:]:
+            line = raw.strip()
+            if not line:
+                continue
+            fields = line.split()
+            if any(tok == '**CONFIGURE**' for tok in fields):
+                continue
+            pkg = _clean_pkg(fields[0])
+            if version == 2 and len(fields) >= 5 and fields[2] in ('<', '>', '='):
+                old_ver, new_ver = fields[1], fields[3]
+                tail = fields[4]
+            elif version == 3 and len(fields) >= 9 and fields[4] in ('<', '>', '='):
+                old_ver, new_ver = fields[1], fields[5]
+                tail = fields[-1]
+            else:
+                continue
+            if tail in ('**REMOVE**', '**PURGE**') or new_ver == '-':
+                record(pkg, 'removed')
+            elif old_ver == '-':
+                record(pkg, 'added')
+            else:
+                record(pkg, 'updated')
+    else:
+        installed = _installed_packages(status_path)
+        for raw in lines:
+            line = raw.strip()
+            if not line or not line.endswith('.deb'):
+                continue
+            base = os.path.basename(line)
+            if '_' not in base:
+                continue
+            pkg = _clean_pkg(base.split('_', 1)[0])
+            record(pkg, 'updated' if pkg in installed else 'added')
+
+    return added, updated, removed
+
+
+def _max_snapshot_number(kept_dir: str) -> int:
+    try:
+        nums = [int(name) for name in os.listdir(kept_dir) if name.isascii() and name.isdigit()]
+        return max(nums) if nums else 0
+    except OSError:
+        return 0
+
+
+def _is_generic_pkg(pkg: str) -> bool:
+    return pkg.startswith('lib') or pkg.endswith(('-data', '-common', '-dbg', '-dev', '-doc', '-l10n'))
+
+
+def _summarize(added: list[str], updated: list[str], removed: list[str],
+               display_map: dict[str, str], app_set: set[str]) -> str:
+    if added and not updated and not removed:
+        verb, primary = 'installing', added
+    elif removed and not added and not updated:
+        verb, primary = 'removing', removed
+    else:
+        verb = 'updating'
+        primary = updated or added or removed
+    featured_pkg = next((p for p in primary if p in app_set and not _is_generic_pkg(p)), None)
+    if featured_pkg is None:
+        featured_pkg = next((p for p in primary if not _is_generic_pkg(p)), primary[0])
+    featured = display_map.get(featured_pkg, featured_pkg)
+    total = len(added) + len(updated) + len(removed)
+    if total == 1:
+        return f'Before {verb} {featured}'
+    rest = total - 1
+    noun = 'package' if rest == 1 else 'packages'
+    return f'Before {verb} {featured} and {rest} {noun}'
+
+
+def _write_atomic(path: str, payload: dict) -> None:
+    folder = os.path.dirname(path)
+    os.makedirs(folder, mode=0o755, exist_ok=True)
+    tmp = os.path.join(folder, f'.next-apt.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp')
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as handle:
+            fd = -1
+            json.dump(payload, handle)
+            handle.write('\n')
+            handle.flush()
+            os.fchmod(handle.fileno(), 0o644)
+        os.replace(tmp, path)
+    except BaseException:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def run() -> None:
+    state_dir = os.environ.get('LUMEN_RESTORE_STATE') or '/run/lumenstep-restore'
+    kept_dir = os.environ.get('LUMEN_RESTORE_KEPT') or '/.snapshots'
+    status_path = os.environ.get('LUMEN_RESTORE_DPKG_STATUS') or '/var/lib/dpkg/status'
+    info_dir = os.environ.get('LUMEN_RESTORE_DPKG_INFO') or '/var/lib/dpkg/info'
+    apps_dir = os.environ.get('LUMEN_RESTORE_APPLICATIONS') or '/usr/share/applications'
+    out_path = os.path.join(state_dir, 'next-apt.json')
+
+    raw_text = sys.stdin.read(4 * 1024 * 1024)
+    lines = raw_text.splitlines()
+    added, updated, removed = _parse_actions(lines, status_path)
+    total = len(added) + len(updated) + len(removed)
+    if total == 0:
+        try:
+            os.unlink(out_path)
+        except OSError:
+            pass
+        return
+
+    display_map: dict[str, str] = {}
+    app_set: set[str] = set()
+    for pkg in added + updated + removed:
+        friendly = _desktop_name_for(pkg, info_dir, apps_dir)
+        if friendly:
+            display_map[pkg] = friendly
+            app_set.add(pkg)
+        else:
+            display_map[pkg] = pkg
+
+    def shown(items: list[str]) -> list[str]:
+        out: list[str] = []
+        for pkg in items:
+            label = display_map.get(pkg, pkg)
+            if label not in out:
+                out.append(label)
+        return out
+
+    payload = {
+        'timestamp': int(time.time()),
+        'after_snapshot': _max_snapshot_number(kept_dir),
+        'label': _summarize(added, updated, removed, display_map, app_set),
+        'changes': {
+            'added': shown(added),
+            'updated': shown(updated),
+            'removed': shown(removed),
+        },
+        'packages': {
+            'added': added,
+            'updated': updated,
+            'removed': removed,
+        },
+    }
+    _write_atomic(out_path, payload)
+
+
+def main() -> int:
+    try:
+        run()
+    except BaseException:
+        pass
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

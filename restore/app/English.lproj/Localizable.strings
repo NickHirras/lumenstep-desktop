@@ -27,6 +27,10 @@
 "ask.copyText" = "%@\n%@";
 "ask.keeps" = "LumenStep saves how things are now first, so you can come back.";
 "ask.keeps.started" = "The system you have now is set aside, not erased.";
+"ask.changes" = "Apps and packages changed since this copy";
+"ask.changes.added" = "Added: %@";
+"ask.changes.updated" = "Updated: %@";
+"ask.changes.removed" = "Removed: %@";
 "ask.restore" = "Restore";
 "ask.leave" = "Restart Without Restoring";
 "ask.declined" = "Restoring needs an administrator's password. Nothing was changed.";
