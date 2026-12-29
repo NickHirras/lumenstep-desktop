@@ -440,7 +440,7 @@ typedef enum { LMPillSecondary = 0, LMPillPrimary, LMPillGhost, LMPillActive, LM
 
 typedef enum { LMPhaseLoading = 0, LMPhaseReady, LMPhaseNoAccounts, LMPhaseError, LMPhaseUnavailable } LMPhase;
 
-@class LMLinkSheet, LMReadingPanel, LMComposer, LMSurface, LMSidebarView, LMListView, LMReaderHeader, LMBodyText, LMWindow;
+@class LMLinkSheet, LMReadingPanel, LMComposer, LMSurface, LMSidebarView, LMListView, LMReaderHeader, LMBodyText, LMWindow, LMSearchTokenBar, LMSearchPopover;
 
 static NSString *const LMOutboxSource = @"local:outbox";
 static NSString *const LMDraftsSource = @"local:drafts";
@@ -478,6 +478,11 @@ static NSString *const LMReadingSample = @"The gallery confirmed our dates for t
     BOOL previousHTML, previousPictures;
     NSScrollView *sidebarScroll, *listScroll, *bodyScroll;
     NSSearchField *searchField;
+    LMSearchTokenBar *searchTokenBar;
+    LMSearchPopover *searchPopover;
+    NSMutableArray *searchTokens;
+    NSString *searchReturnSourceId;
+    NSMutableDictionary *knownSendersByAccount;
     LMPill *composeBtn, *refreshBtn, *mailboxesBtn, *backBtn, *readBtn, *starBtn,
            *prevBtn, *nextBtn, *localBtn, *accountsBtn, *emptyBtn, *bannerBtn, *bannerDismiss, *editDraftBtn, *discardDraftBtn,
            *summarizeBtn;
@@ -605,6 +610,21 @@ static NSString *const LMReadingSample = @"The gallery confirmed our dates for t
 - (void)refreshMail:(id)sender;
 - (void)focusSearch:(id)sender;
 - (void)clearSearch:(id)sender;
+- (CGFloat)listHeaderHeight;
+- (void)showSearchPopover;
+- (void)hideSearchPopover;
+- (void)handleWindowMouseDown:(NSEvent *)event;
+- (void)searchSetScopeAll:(NSNumber *)useAll;
+- (void)searchClearScope;
+- (void)searchInsertPrefix:(NSString *)prefix;
+- (void)searchToggleFlag:(NSArray *)pair;
+- (void)searchApplyDateToken:(NSDictionary *)tok;
+- (void)searchApplySuggestion:(NSDictionary *)sug;
+- (void)searchRemoveTokenAtIndex:(NSNumber *)index;
+- (void)searchCycleTokenAtIndex:(NSNumber *)index;
+- (void)recordKnownSenders:(NSArray *)list;
+- (BOOL)canSwitchSearchScope;
+- (void)runSearchForce:(BOOL)force;
 - (void)showMailboxes:(id)sender;
 - (void)showMessages:(id)sender;
 - (void)focusReader:(id)sender;
@@ -648,6 +668,8 @@ static NSString *const LMReadingSample = @"The gallery confirmed our dates for t
 - (NSDictionary *)findWantedMessage;
 - (BOOL)openLocalMailWithArguments:(NSArray *)extra;
 @end
+
+#import "LMSearch.inc"
 
 // ============================================================================
 // LMSidebarView: accounts and mailboxes
@@ -1575,6 +1597,7 @@ static void LMSetDirectLinks(BOOL direct) {
             CGFloat x = NSMinX(r) + ([controller layoutMode] != 0 && [controller showsSidebar] == NO && NSMinX(r) >= 0 ? 108 : 18);
             NSString *title = [controller sourceTitle];
             CGFloat room = NSMaxX(r)-x-16, scale = MailScale();
+            CGFloat hdrHList = [controller listHeaderHeight];
             if (MailRTL(self)) {
                 LMLabelRight(title,NSMinX(r)+room+16,NSMinY(r)+14,room,17*scale,YES,kInk);
                 LMLabelRight([controller countText],NSMinX(r)+room+16,NSMinY(r)+14+23*scale,room,11.5*scale,NO,kMutedLight);
@@ -1582,10 +1605,11 @@ static void LMSetDirectLinks(BOOL direct) {
                 LMLabel(title,x,NSMinY(r)+14,room,17*scale,YES,kInk);
                 LMLabel([controller countText],x,NSMinY(r)+14+23*scale,room,11.5*scale,NO,kMutedLight);
             }
-            LMLine(NSMinX(r), NSMinY(r) + kListHeaderH - 0.5, NSMaxX(r) - 1, NSMinY(r) + kListHeaderH - 0.5, kHair, 1.0);
+            LMLine(NSMinX(r), NSMinY(r) + hdrHList - 0.5, NSMaxX(r) - 1, NSMinY(r) + hdrHList - 0.5, kHair, 1.0);
         }
         if (![[controller listRows] count] || !ready) {
-            NSRect area = ready ? NSMakeRect(NSMinX(r), NSMinY(r) + kListHeaderH, NSWidth(r) - 1, NSHeight(r) - kListHeaderH) : r;
+            CGFloat hdrHList = [controller listHeaderHeight];
+            NSRect area = ready ? NSMakeRect(NSMinX(r), NSMinY(r) + hdrHList, NSWidth(r) - 1, NSHeight(r) - hdrHList) : r;
             LMGlyph g = LMGMail;
             if (phase == LMPhaseError || (ready && [[controller listError] length])) g = LMGWarning;
             else if (ready && [[controller query] length]) g = LMGInbox;
@@ -1619,6 +1643,8 @@ static void LMSetDirectLinks(BOOL direct) {
 - (void)printCurrentMail:(id)sender { [mailController printSelectedMessage:sender]; }
 - (void)sendEvent:(NSEvent *)event {
     if ([event type] == NSKeyDown && [mailController handlePanelKey:event]) return;
+    if ([event type] == NSLeftMouseDown || [event type] == NSRightMouseDown)
+        [mailController handleWindowMouseDown:event];
     if ([event type] == NSScrollWheel) {
         BOOL modified = ([event modifierFlags] & (NSControlKeyMask | NSCommandKeyMask)) != 0;
         BOOL mouse = [event respondsToSelector:@selector(lumenIsMouseWheel)] &&
@@ -3073,6 +3099,8 @@ static LMGlyph LMGlyphForKind(NSString *kind) {
     [documentCache setCountLimit:8];
     [documentCache setTotalCostLimit:16 * 1024 * 1024];
     query = [@"" retain];
+    searchTokens = [[NSMutableArray alloc] init];
+    knownSendersByAccount = [[NSMutableDictionary alloc] init];
     id savedZoom = [[NSUserDefaults standardUserDefaults] objectForKey:LMReadingZoomKey];
     readingZoom = [savedZoom isKindOfClass:[NSNumber class]] ? LMZoomTextScale([savedZoom doubleValue]) : 1;
     page = LMList;
@@ -3092,6 +3120,7 @@ static LMGlyph LMGlyphForKind(NSString *kind) {
     [browserTask release];
     [documentCache release]; [documentView release]; [bodyText release];
     [searchTimer invalidate];
+    [searchTokens release]; [searchReturnSourceId release]; [knownSendersByAccount release];
     [discarded release]; [locations release]; [searchOrigin release]; [localDrafts release];
     [drafts release]; [composers release]; [pendingMailtoURLs release]; [window release];
     [sources release]; [source release]; [rows release];
@@ -3337,6 +3366,7 @@ static NSString *LMResolveSeedDirectory(void) {
     NSDictionary *reply = [localStore listFolder:[self sourceTitle] query:query offset:0 limit:localLimit];
     NSArray *list = [reply objectForKey:@"rows"];
     [rows setArray:list ?: [NSArray array]];
+    [self recordKnownSenders:rows];
     total = LMailNumber([reply objectForKey:@"total"]);
     hasMore = LMailBool([reply objectForKey:@"more"]);
     loadingList = NO;
@@ -3420,6 +3450,10 @@ static NSString *LMResolveSeedDirectory(void) {
     [searchField setDelegate:(id)self];
     [surface addSubview:searchField];
 
+    searchTokenBar = [[[LMSearchTokenBar alloc] initWithController:self] autorelease];
+    [searchTokenBar setHidden:YES];
+    [surface addSubview:searchTokenBar];
+
     composeBtn = [self pill:@"Compose" style:LMPillPrimary glyph:LMGCompose action:@selector(composeMessage:)];
     refreshBtn = [self pill:@"" style:LMPillSecondary glyph:LMGRefresh action:@selector(refreshMail:)];
     mailboxesBtn = [self pill:@"Folders" style:LMPillGhost glyph:LMGSidebar action:@selector(showMailboxes:)];
@@ -3459,6 +3493,9 @@ static NSString *LMResolveSeedDirectory(void) {
     [nextBtn setToolTip:@"Next Message"];
     [searchField setToolTip:@"Search this mailbox"];
     if (LMHeaderClass()) [LMHeaderClass() attachTo:surface title:@"Mail"];
+    searchPopover = [[[LMSearchPopover alloc] initWithController:self] autorelease];
+    [searchPopover setHidden:YES];
+    [surface addSubview:searchPopover];
     readingPanel = [[[LMReadingPanel alloc] initWithController:self] autorelease];
     [readingPanel setHidden:YES];
     [surface addSubview:readingPanel];
@@ -3531,6 +3568,8 @@ static NSString *LMResolveSeedDirectory(void) {
     [searchField setBackgroundColor:LMRawColor(p.controlBg)];
     [searchField setTextColor:LMRawColor(p.ink)];
     LMSyncTextFieldEditor(searchField);
+    [searchTokenBar setNeedsDisplay:YES];
+    [searchPopover restyle];
     for (NSArray *pair in [NSArray arrayWithObjects:
             [NSArray arrayWithObjects:sidebarScroll, [NSNumber numberWithInt:kSidebarBg], nil],
             [NSArray arrayWithObjects:listScroll, [NSNumber numberWithInt:kListBg], nil],
@@ -3619,6 +3658,7 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
         case LMPhaseReady:
             if ([rows count] || loadingList) return nil;
             if ([listError length]) return @"Try Again";
+            if ([query length] && [self canSwitchSearchScope] && !searchReturnSourceId) return @"Search All Mail";
             if ([query length]) return @"Clear Search";
             return nil;
         default: return nil;
@@ -3632,6 +3672,7 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
         case LMPhaseUnavailable: [self openLocalMail:nil]; break;
         default:
             if ([listError length]) [self refreshMail:nil];
+            else if ([query length] && [self canSwitchSearchScope] && !searchReturnSourceId) [self searchSetScopeAll:[NSNumber numberWithBool:YES]];
             else [self clearSearch:nil];
     }
 }
@@ -3666,6 +3707,7 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
         .detailMin=ceil(LMLayoutDetailMin*scale) };
     id focus = [window firstResponder];
     if (focus == [searchField currentEditor]) focus = searchField;
+    if (focus == [[searchPopover customDateField] currentEditor]) focus = [searchPopover customDateField];
     NSRect work = NSMakeRect(0,topY,w,bodyH);
     LMLayout columns = LMSidebarColumns(surface, self, @selector(layoutAll), work, options);
     // A saved fold can request the reader on first launch, before a message exists.
@@ -3759,11 +3801,19 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
         BOOL back = mode != 0 && page != LMNavigation;
         LMPlace(mailboxesBtn, LMLogicalRect(listRect,NSMakeRect(lx + 8, topY + 10, 94, LMSizeControl),rtl), back);
         [searchField setFont:LMFont(13*scale,NO)];
-        LMPlace(searchField, NSMakeRect(lx + 14, topY + 60+44*(scale-1), lw - 29, 32+20*(scale-1)), ready);
+        [[searchField cell] setPlaceholderString:[searchTokens count] ? @"Add keywords or date…" : @"Search this mailbox"];
+        CGFloat sfY = topY + 60 + 44*(scale-1);
+        CGFloat sfH = 32 + 20*(scale-1);
+        LMPlace(searchField, NSMakeRect(lx + 14, sfY, lw - 29, sfH), ready);
+        BOOL showTokens = ready && ([searchTokens count] > 0 || searchReturnSourceId != nil);
+        [searchTokenBar setTokens:searchTokens allMailScope:(searchReturnSourceId != nil)];
+        CGFloat tokH = showTokens ? [searchTokenBar heightForWidth:lw] : 0;
+        LMPlace(searchTokenBar, NSMakeRect(lx, sfY + sfH + 4, lw - 1, tokH), showTokens && tokH > 0);
+        CGFloat hdrHList = [self listHeaderHeight];
         if (listBusy) {
             NSString *opLabel = [query length] ? @"Searching mailbox" : (refreshing ? @"Refreshing mailbox" : @"Loading messages");
             [listProgress setCompleted:0 total:0 label:opLabel];
-            CGFloat py = ready ? (topY + kListHeaderH - LMSizeProgressHeight) : (topY + 8);
+            CGFloat py = ready ? (topY + hdrHList - LMSizeProgressHeight) : (topY + 8);
             [listProgress setFrame:NSMakeRect(lx + 14, py, MAX(40, lw - 29), LMSizeProgressHeight)];
             if (phase == LMPhaseLoading || (loadingList && ![rows count])) {
                 [listProgress setActive:YES];
@@ -3774,11 +3824,11 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
         } else {
             [listProgress setWorkingDelayed:NO];
         }
-        LMPlace(listScroll, NSMakeRect(lx, topY + kListHeaderH, lw - 1, bodyH - kListHeaderH), ready && ([rows count] > 0));
+        LMPlace(listScroll, NSMakeRect(lx, topY + hdrHList, lw - 1, bodyH - hdrHList), ready && ([rows count] > 0));
         [self reloadListView];
         emptyTitle = [self emptyActionTitle];
         if (emptyTitle) {
-            NSRect area = ready ? NSMakeRect(lx, topY + kListHeaderH, lw - 1, bodyH - kListHeaderH) : listRect;
+            NSRect area = ready ? NSMakeRect(lx, topY + hdrHList, lw - 1, bodyH - hdrHList) : listRect;
             CGFloat y = NSMinY(area) + MAX(30, NSHeight(area) * 0.30) + 98 + 26;
             NSDictionary *attrs = [NSDictionary dictionaryWithObject:LMFont(12.5, NO) forKey:NSFontAttributeName];
             y += [LMWrap([self emptyListDetail], MIN(300, NSWidth(area) - 40), attrs, 3) count] * 19 + 8;
@@ -3787,10 +3837,22 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
         } else {
             LMPlace(emptyBtn, NSZeroRect, NO);
         }
+        if (ready && ![searchPopover isHidden] && [readingPanel isHidden] && [linkSheet isHidden]) {
+            CGFloat popW = MIN(MAX(260.0, lw - 20.0), w - 20.0);
+            CGFloat popH = [searchPopover heightForWidth:popW];
+            CGFloat popX = MAX(10.0, MIN(lx + 10.0, w - popW - 10.0));
+            CGFloat popY = topY + hdrHList - 4.0;
+            [searchPopover setFrame:NSMakeRect(popX, popY, popW, popH)];
+            [searchPopover layoutContent];
+        } else if (!ready || ![readingPanel isHidden] || ![linkSheet isHidden]) {
+            [searchPopover setHidden:YES];
+        }
     } else {
         [listProgress setWorkingDelayed:NO];
         LMPlace(mailboxesBtn, NSZeroRect, NO);
         LMPlace(searchField, NSZeroRect, NO);
+        LMPlace(searchTokenBar, NSZeroRect, NO);
+        [searchPopover setHidden:YES];
         LMPlace(listScroll, NSZeroRect, NO);
         LMPlace(emptyBtn, NSZeroRect, NO);
     }
@@ -4169,6 +4231,7 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     if (bannerAction && sel_isEqual(bannerAction,@selector(refreshMail:))) [self dismissBanner:nil];
     if (keepScroll && [rows count] && !pendingLocation) pendingLocation = [[self listLocation] retain];
     [rows setArray:fresh];
+    [self recordKnownSenders:rows];
     hasMore = LMailBool([reply objectForKey:@"more"]);
     total = LMailNumber([reply objectForKey:@"total"]);
     [listStatus release];
@@ -4220,6 +4283,7 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
         [known addObject:[r objectForKey:@"id"]];
         [rows addObject:[NSMutableDictionary dictionaryWithDictionary:r]];
     }
+    [self recordKnownSenders:rows];
     hasMore = LMailBool([reply objectForKey:@"more"]);
     if (LMailNumber([reply objectForKey:@"total"])) total = LMailNumber([reply objectForKey:@"total"]);
     LMTrace(@"Mail view: %@ rows=%lu more=%d total=%lld", [self sourceTitle], (unsigned long)[rows count], hasMore, total);
@@ -4241,6 +4305,8 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
 
 - (BOOL)handleWheel:(NSEvent *)event {
     if (![linkSheet isHidden] || ![readingPanel isHidden] || LMWindowHasActiveSheet(window)) return YES;
+    if (![searchPopover isHidden] && NSPointInRect([searchPopover convertPoint:[event locationInWindow] fromView:nil], [searchPopover bounds]))
+        return YES;
     if (LMRouteZoomWheel(window, event)) return YES;
     if (![event respondsToSelector:@selector(lumenIsMouseWheel)] ||
         ![event lumenIsMouseWheel] || ![event deltaY]) return NO;
@@ -4345,6 +4411,9 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     if (local) phase = LMPhaseReady;
     [searchTimer invalidate]; searchTimer = nil;
     [query release]; query = [@"" retain];
+    [searchTokens removeAllObjects];
+    [searchReturnSourceId release]; searchReturnSourceId = nil;
+    [searchPopover setHidden:YES];
     [searchField setStringValue:@""];
     [notificationTarget release]; notificationTarget = nil;
     [source release]; source = [match retain];
@@ -4434,7 +4503,13 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
             if ([c isWaiting]) label = @"Will be sent when online · Review to cancel";
         }
         NSString *to = LMailString([d objectForKey:@"to"]), *subject = LMailString([d objectForKey:@"subject"]), *body = LMailString([d objectForKey:@"body"]);
-        if ([q length] && [[[to stringByAppendingFormat:@" %@ %@", subject, body] lowercaseString] rangeOfString:q].location == NSNotFound) continue;
+        if ([q length]) {
+            NSDictionary *probe = [NSDictionary dictionaryWithObjectsAndKeys:
+                subject, @"title", to, @"to", body, @"detail", body, @"preview",
+                [d objectForKey:@"updated"] ?: [NSNumber numberWithDouble:0], @"updated",
+                [NSNumber numberWithBool:NO], @"unread", [NSNumber numberWithBool:NO], @"star", nil];
+            if (!LMailRowMatchesQuery(probe, query)) continue;
+        }
         NSDate *when = [NSDate dateWithTimeIntervalSince1970:[[d objectForKey:@"updated"] doubleValue]];
         NSString *shown = [when timeIntervalSinceNow] > -72000 ? LMFormatTime(when, nil, NO) : LMFormatDate(when, nil, 0);
         [list addObject:[NSMutableDictionary dictionaryWithObjectsAndKeys:
@@ -5784,22 +5859,346 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
 
 // ---- Search -----------------------------------------------------------------
 
+- (CGFloat)listHeaderHeight {
+    CGFloat base = kListHeaderH;
+    if (phase != LMPhaseReady || (![searchTokens count] && !searchReturnSourceId)) return base;
+    CGFloat lw = NSWidth(listRect);
+    if (lw <= 0) return base;
+    CGFloat tokH = [searchTokenBar heightForWidth:lw];
+    return tokH > 0 ? (base + tokH + 6.0) : base;
+}
+
+- (NSDictionary *)allMailSourceForAccount:(NSString *)account {
+    for (NSDictionary *s in sources) {
+        if (![LMailString([s objectForKey:@"account"]) isEqual:account]) continue;
+        NSString *name = [LMailString([s objectForKey:@"name"]) lowercaseString];
+        if ([name isEqual:@"all mail"] || [name hasSuffix:@"/all mail"]) return s;
+    }
+    return nil;
+}
+
+- (BOOL)canSwitchSearchScope {
+    if (localStore || [self isDraftView] || phase != LMPhaseReady) return NO;
+    NSString *originId = searchReturnSourceId ?: [self selectedSourceId];
+    NSDictionary *originSrc = [self sourceWithId:originId];
+    if (!originSrc) return NO;
+    NSDictionary *allSrc = [self allMailSourceForAccount:LMailString([originSrc objectForKey:@"account"])];
+    return allSrc != nil && ![[allSrc objectForKey:@"source"] isEqual:[originSrc objectForKey:@"source"]];
+}
+
+- (void)recordKnownSenders:(NSArray *)list {
+    NSString *account = LMailString([source objectForKey:@"account"]);
+    if (![account length]) account = localStore ? @"local" : @"";
+    if (![account length]) return;
+    NSMutableArray *known = [knownSendersByAccount objectForKey:account];
+    if (!known) {
+        known = [NSMutableArray array];
+        [knownSendersByAccount setObject:known forKey:account];
+    }
+    for (NSDictionary *r in list) {
+        if ([known count] >= 200) break;
+        NSString *addr = [[LMailString([r objectForKey:@"address"]) stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] lowercaseString];
+        NSString *name = LMailDisplayName(LMailString([r objectForKey:@"subtitle"]));
+        if (![addr length] && ![name length]) continue;
+        NSString *key = [addr length] ? addr : [name lowercaseString];
+        BOOL exists = NO;
+        for (NSDictionary *entry in known) {
+            if ([[entry objectForKey:@"key"] isEqual:key]) { exists = YES; break; }
+        }
+        if (exists) continue;
+        [known addObject:[NSDictionary dictionaryWithObjectsAndKeys:
+            key, @"key", [name length] ? name : addr, @"name", addr ?: @"", @"address", nil]];
+    }
+}
+
+- (NSArray *)searchSuggestionsForText:(NSString *)raw {
+    NSString *q = [raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (![q length]) return [NSArray array];
+    NSMutableArray *out = [NSMutableArray array];
+    NSRange colon = [q rangeOfString:@":"];
+    if (colon.location != NSNotFound && colon.location > 0) {
+        NSString *op = [[q substringToIndex:colon.location] lowercaseString];
+        NSString *val = [[q substringFromIndex:colon.location + 1] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (([op isEqual:@"from"] || [op isEqual:@"to"] || [op isEqual:@"subject"]) && [val length]) {
+            NSDictionary *tok = [NSDictionary dictionaryWithObjectsAndKeys:op, @"kind", val, @"value", nil];
+            [out addObject:[NSDictionary dictionaryWithObjectsAndKeys:
+                [op capitalizedString], @"badge", val, @"label", @"Add filter", @"sub",
+                [NSNumber numberWithBool:NO], @"isDate", @"token", @"action", tok, @"token", nil]];
+            return out;
+        }
+    }
+    NSDictionary *dateTok = LMailParseDatePhrase(q, [NSDate date]);
+    if (dateTok) {
+        NSString *label = LMailString([dateTok objectForKey:@"value"]);
+        BOOL single = LMailBool([dateTok objectForKey:@"singleDay"]);
+        if (single) {
+            NSMutableDictionary *onTok = [NSMutableDictionary dictionaryWithDictionary:dateTok];
+            [onTok setObject:@"on" forKey:@"mode"];
+            NSMutableDictionary *afterTok = [NSMutableDictionary dictionaryWithDictionary:dateTok];
+            [afterTok setObject:@"after" forKey:@"mode"];
+            NSMutableDictionary *beforeTok = [NSMutableDictionary dictionaryWithDictionary:dateTok];
+            [beforeTok setObject:@"before" forKey:@"mode"];
+            [out addObject:[NSDictionary dictionaryWithObjectsAndKeys:
+                @"On", @"badge", label, @"label", @"Sent on this day", @"sub",
+                [NSNumber numberWithBool:YES], @"isDate", @"date", @"action", onTok, @"token", nil]];
+            [out addObject:[NSDictionary dictionaryWithObjectsAndKeys:
+                @"After", @"badge", label, @"label", [NSString stringWithFormat:@"On or after %@", label], @"sub",
+                [NSNumber numberWithBool:YES], @"isDate", @"date", @"action", afterTok, @"token", nil]];
+            [out addObject:[NSDictionary dictionaryWithObjectsAndKeys:
+                @"Before", @"badge", label, @"label", [NSString stringWithFormat:@"Before %@", label], @"sub",
+                [NSNumber numberWithBool:YES], @"isDate", @"date", @"action", beforeTok, @"token", nil]];
+        } else {
+            [out addObject:[NSDictionary dictionaryWithObjectsAndKeys:
+                @"Date", @"badge", label, @"label", LMailString([dateTok objectForKey:@"detail"]), @"sub",
+                [NSNumber numberWithBool:YES], @"isDate", @"date", @"action", dateTok, @"token", nil]];
+        }
+        [out addObject:[NSDictionary dictionaryWithObjectsAndKeys:
+            @"Text", @"badge", [NSString stringWithFormat:@"mentions “%@”", q], @"label", @"Text search", @"sub",
+            [NSNumber numberWithBool:NO], @"isDate", @"text", @"action", nil]];
+        return out;
+    }
+    NSString *low = [q lowercaseString];
+    NSString *account = LMailString([source objectForKey:@"account"]);
+    if (![account length] && localStore) account = @"local";
+    NSUInteger added = 0;
+    for (NSDictionary *entry in [knownSendersByAccount objectForKey:account]) {
+        NSString *name = [entry objectForKey:@"name"], *addr = [entry objectForKey:@"address"];
+        if ([[name lowercaseString] rangeOfString:low].location != NSNotFound ||
+            [[addr lowercaseString] rangeOfString:low].location != NSNotFound) {
+            NSDictionary *tok = [NSDictionary dictionaryWithObjectsAndKeys:@"from", @"kind", name, @"value", nil];
+            [out addObject:[NSDictionary dictionaryWithObjectsAndKeys:
+                @"From", @"badge", name, @"label", addr, @"sub",
+                [NSNumber numberWithBool:NO], @"isDate", @"token", @"action", tok, @"token", nil]];
+            if (++added >= 2) break;
+        }
+    }
+    [out addObject:[NSDictionary dictionaryWithObjectsAndKeys:
+        @"From", @"badge", [NSString stringWithFormat:@"contains “%@”", q], @"label", @"Sender", @"sub",
+        [NSNumber numberWithBool:NO], @"isDate", @"token", @"action",
+        [NSDictionary dictionaryWithObjectsAndKeys:@"from", @"kind", q, @"value", nil], @"token", nil]];
+    [out addObject:[NSDictionary dictionaryWithObjectsAndKeys:
+        @"Subject", @"badge", [NSString stringWithFormat:@"contains “%@”", q], @"label", @"Subject line", @"sub",
+        [NSNumber numberWithBool:NO], @"isDate", @"token", @"action",
+        [NSDictionary dictionaryWithObjectsAndKeys:@"subject", @"kind", q, @"value", nil], @"token", nil]];
+    return out;
+}
+
+- (BOOL)hasSearchTokenKind:(NSString *)kind value:(NSString *)value {
+    for (NSDictionary *t in searchTokens) {
+        if (![[LMailString([t objectForKey:@"kind"]) lowercaseString] isEqual:kind]) continue;
+        if (!value || [[LMailString([t objectForKey:@"value"]) lowercaseString] isEqual:[value lowercaseString]])
+            return YES;
+    }
+    return NO;
+}
+
+- (void)addSearchToken:(NSDictionary *)tok {
+    if (!tok) return;
+    NSString *kind = [LMailString([tok objectForKey:@"kind"]) lowercaseString];
+    if ([kind isEqual:@"date"]) {
+        for (NSInteger i = (NSInteger)[searchTokens count] - 1; i >= 0; i--) {
+            if ([[LMailString([[searchTokens objectAtIndex:(NSUInteger)i] objectForKey:@"kind"]) lowercaseString] isEqual:@"date"])
+                [searchTokens removeObjectAtIndex:(NSUInteger)i];
+        }
+        [searchTokens addObject:tok];
+        return;
+    }
+    NSString *val = LMailString([tok objectForKey:@"value"]);
+    if (![self hasSearchTokenKind:kind value:val]) [searchTokens addObject:tok];
+}
+
+- (NSString *)liveSearchText {
+    NSText *ed = [searchField currentEditor];
+    return ed ? ([ed string] ?: @"") : ([searchField stringValue] ?: @"");
+}
+
+- (void)refreshSearchPopover {
+    NSString *originId = searchReturnSourceId ?: [self selectedSourceId];
+    NSDictionary *originSrc = [self sourceWithId:originId];
+    NSString *originName = LMailString([originSrc objectForKey:@"name"]);
+    NSArray *sugs = [self searchSuggestionsForText:[self liveSearchText]];
+    [searchPopover configureScopeAvailable:[self canSwitchSearchScope]
+                                originName:[originName length] ? originName : @"Inbox"
+                                   allMail:(searchReturnSourceId != nil)
+                           allowAttachment:![self isDraftView]
+                                    unread:[self hasSearchTokenKind:@"is" value:@"unread"]
+                                   starred:[self hasSearchTokenKind:@"is" value:@"starred"]
+                                attachment:[self hasSearchTokenKind:@"has" value:@"attachment"]
+                                dateActive:[self hasSearchTokenKind:@"date" value:nil]
+                               suggestions:sugs];
+}
+
+- (void)showSearchPopover {
+    if (phase != LMPhaseReady || !showList || ![readingPanel isHidden] || ![linkSheet isHidden] || LMWindowHasActiveSheet(window))
+        return;
+    [self refreshSearchPopover];
+    [searchPopover setHidden:NO];
+    [self layoutAll];
+}
+
+- (void)hideSearchPopover {
+    if ([searchPopover isHidden]) return;
+    [searchPopover setHighlightedIndex:-1];
+    [searchPopover closeDateDrawer];
+    [searchPopover setHidden:YES];
+    [self layoutAll];
+}
+
+- (void)handleWindowMouseDown:(NSEvent *)event {
+    if ([event type] == NSLeftMouseDown && [searchPopover isHidden] && phase == LMPhaseReady &&
+        ![searchField isHidden] && [readingPanel isHidden] && [linkSheet isHidden] && !LMWindowHasActiveSheet(window)) {
+        NSPoint sp = [surface convertPoint:[event locationInWindow] fromView:nil];
+        if (NSPointInRect(sp, [searchField frame])) [self showSearchPopover];
+        return;
+    }
+    if ([searchPopover isHidden]) return;
+    NSPoint sp = [surface convertPoint:[event locationInWindow] fromView:nil];
+    if (NSPointInRect(sp, [searchPopover frame]) || NSPointInRect(sp, [searchField frame]) ||
+        (![searchTokenBar isHidden] && NSPointInRect(sp, [searchTokenBar frame])))
+        return;
+    [self hideSearchPopover];
+}
+
+- (void)searchSetScopeAll:(NSNumber *)useAll {
+    BOOL wantAll = [useAll boolValue];
+    if (wantAll) {
+        if (searchReturnSourceId) return;
+        NSDictionary *allSrc = [self allMailSourceForAccount:LMailString([source objectForKey:@"account"])];
+        if (!allSrc || [[allSrc objectForKey:@"source"] isEqual:[self selectedSourceId]]) return;
+        searchReturnSourceId = [[self selectedSourceId] copy];
+        if (!searchOrigin) { [searchOrigin release]; searchOrigin = [[self listLocation] retain]; }
+        [source release];
+        source = [allSrc retain];
+        LMTrace(@"Mail search scope: all");
+    } else {
+        if (!searchReturnSourceId) return;
+        NSDictionary *orig = [self sourceWithId:searchReturnSourceId];
+        [searchReturnSourceId release];
+        searchReturnSourceId = nil;
+        if (orig) { [source release]; source = [orig retain]; }
+        LMTrace(@"Mail search scope: folder");
+    }
+    [self refreshSearchPopover];
+    [self runSearchForce:YES];
+}
+
+- (void)searchClearScope { [self searchSetScopeAll:[NSNumber numberWithBool:NO]]; }
+
+- (void)searchInsertPrefix:(NSString *)prefix {
+    [searchField setStringValue:prefix ?: @""];
+    [window makeFirstResponder:searchField];
+    NSText *editor = [searchField currentEditor];
+    [editor setString:prefix ?: @""];
+    [editor setSelectedRange:NSMakeRange([prefix length], 0)];
+    [self refreshSearchPopover];
+    [self showSearchPopover];
+}
+
+- (void)searchToggleFlag:(NSArray *)pair {
+    if ([pair count] < 2) return;
+    NSString *kind = [pair objectAtIndex:0], *val = [pair objectAtIndex:1];
+    BOOL removed = NO;
+    for (NSInteger i = (NSInteger)[searchTokens count] - 1; i >= 0; i--) {
+        NSDictionary *t = [searchTokens objectAtIndex:(NSUInteger)i];
+        if ([[t objectForKey:@"kind"] isEqual:kind] && [[t objectForKey:@"value"] isEqual:val]) {
+            [searchTokens removeObjectAtIndex:(NSUInteger)i];
+            removed = YES;
+        }
+    }
+    if (!removed) [searchTokens addObject:[NSDictionary dictionaryWithObjectsAndKeys:kind, @"kind", val, @"value", nil]];
+    LMTrace(@"Mail search filter: %@ %@:%@", removed ? @"removed" : @"added", kind, val);
+    [self refreshSearchPopover];
+    [self runSearchForce:YES];
+}
+
+- (void)searchApplyDateToken:(NSDictionary *)tok {
+    if (!tok) return;
+    [self addSearchToken:tok];
+    LMTrace(@"Mail search filter: added date:%@", [tok objectForKey:@"mode"]);
+    [window makeFirstResponder:searchField];
+    [self refreshSearchPopover];
+    [self runSearchForce:YES];
+}
+
+- (void)searchApplySuggestion:(NSDictionary *)sug {
+    NSString *action = LMailString([sug objectForKey:@"action"]);
+    if ([action isEqual:@"text"]) {
+        [self hideSearchPopover];
+        [self runSearchForce:NO];
+        return;
+    }
+    NSDictionary *tok = [sug objectForKey:@"token"];
+    if (!tok) return;
+    [self addSearchToken:tok];
+    [[searchField currentEditor] setString:@""];
+    [searchField setStringValue:@""];
+    [searchPopover setHighlightedIndex:-1];
+    LMTrace(@"Mail search filter: added %@", [tok objectForKey:@"kind"]);
+    [window makeFirstResponder:searchField];
+    [self refreshSearchPopover];
+    [self runSearchForce:YES];
+}
+
+- (void)searchRemoveTokenAtIndex:(NSNumber *)index {
+    NSUInteger i = [index unsignedIntegerValue];
+    if (i >= [searchTokens count]) return;
+    [searchTokens removeObjectAtIndex:i];
+    LMTrace(@"Mail search filter: removed index %lu", (unsigned long)i);
+    [self refreshSearchPopover];
+    [self runSearchForce:YES];
+}
+
+- (void)searchCycleTokenAtIndex:(NSNumber *)index {
+    NSUInteger i = [index unsignedIntegerValue];
+    if (i >= [searchTokens count]) return;
+    NSDictionary *next = LMSearchCycleToken([searchTokens objectAtIndex:i]);
+    [searchTokens replaceObjectAtIndex:i withObject:next];
+    LMTrace(@"Mail search filter: cycled to %@/%@", [next objectForKey:@"kind"], [next objectForKey:@"mode"] ?: @"");
+    [self refreshSearchPopover];
+    [self runSearchForce:YES];
+}
+
 - (void)searchChanged:(NSNotification *)n {
     LMSyncTextFieldEditor(searchField);
     [notificationTarget release]; notificationTarget = nil;
     [self forgetWantedMessage];
+    NSString *raw = [self liveSearchText];
+    NSString *rem = nil;
+    NSDictionary *autoTok = LMailAutoTokenFromInput(raw, &rem);
+    if (autoTok) {
+        [self addSearchToken:autoTok];
+        NSString *tail = rem ?: @"";
+        [searchField setStringValue:tail];
+        NSText *editor = [searchField currentEditor];
+        [editor setString:tail];
+        [editor setSelectedRange:NSMakeRange([tail length], 0)];
+        LMTrace(@"Mail search filter: added %@", [autoTok objectForKey:@"kind"]);
+        [self refreshSearchPopover];
+        [self runSearchForce:YES];
+        return;
+    }
+    [searchPopover setHighlightedIndex:-1];
+    [self refreshSearchPopover];
+    if ([searchPopover isHidden]) [self showSearchPopover];
+    else [self layoutAll];
     [searchTimer invalidate];
     searchTimer = [NSTimer scheduledTimerWithTimeInterval:0.35 target:self selector:@selector(searchFired:) userInfo:nil repeats:NO];
 }
 
-- (void)searchFired:(NSTimer *)timer {
+- (void)runSearchForce:(BOOL)force {
     [searchTimer invalidate];
     searchTimer = nil;
-    NSString *text = [[searchField stringValue] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    if ([text isEqual:query] || phase != LMPhaseReady) return;
-    if (![query length]) { [searchOrigin release]; searchOrigin = [[self listLocation] retain]; }
+    if (phase != LMPhaseReady) return;
+    NSString *freeText = [[self liveSearchText] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    NSString *text = LMailSerializeSearchQuery(searchTokens, freeText);
+    if (!force && [text isEqual:query]) return;
+    if (![query length] && [text length] && !searchOrigin) {
+        searchOrigin = [[self listLocation] retain];
+    }
     [pendingLocation release]; pendingLocation = nil;
-    if (![text length]) { pendingLocation = searchOrigin; searchOrigin = nil; }
+    if (![text length] && !searchReturnSourceId) {
+        pendingLocation = searchOrigin; searchOrigin = nil;
+    }
     [query release]; query = [text copy];
     [rows removeAllObjects]; total = 0; hasMore = NO;
     [self selectRowAtIndex:NSNotFound];
@@ -5817,22 +6216,72 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     [self layoutAll];
 }
 
+- (void)searchFired:(NSTimer *)timer {
+    [self runSearchForce:NO];
+}
+
 - (void)focusSearch:(id)sender {
     if ([searchField isHidden]) [self showMessages:nil];
     [window makeFirstResponder:searchField];
+    [self showSearchPopover];
 }
 
 - (void)clearSearch:(id)sender {
     [[searchField currentEditor] setString:@""];
     [searchField setStringValue:@""];
-    [self searchFired:nil];
+    [searchTokens removeAllObjects];
+    [searchPopover setHighlightedIndex:-1];
+    [searchPopover closeDateDrawer];
+    [searchPopover setHidden:YES];
+    BOOL hadScope = (searchReturnSourceId != nil);
+    if (hadScope) {
+        NSDictionary *orig = [self sourceWithId:searchReturnSourceId];
+        [searchReturnSourceId release]; searchReturnSourceId = nil;
+        if (orig) { [source release]; source = [orig retain]; }
+    }
+    [self runSearchForce:hadScope];
     [window makeFirstResponder:listView];
 }
 
 - (BOOL)control:(NSControl *)control textView:(NSTextView *)tv doCommandBySelector:(SEL)command {
-    if (control == searchField && sel_isEqual(command, @selector(insertNewline:))) { [self searchFired:nil]; return YES; }
-    if (control == searchField && (sel_isEqual(command, @selector(cancelOperation:)) || sel_isEqual(command, @selector(complete:)))) { [self clearSearch:nil]; return YES; }
-    if (control == searchField && sel_isEqual(command,@selector(moveDown:))) { [window makeFirstResponder:listView]; return YES; }
+    if (control == searchField && sel_isEqual(command, @selector(insertNewline:))) {
+        if (![searchPopover isHidden] && [searchPopover highlightedIndex] >= 0) {
+            NSDictionary *sug = [searchPopover highlightedSuggestion];
+            if (sug) { [self searchApplySuggestion:sug]; return YES; }
+        }
+        [self hideSearchPopover];
+        [self runSearchForce:NO];
+        return YES;
+    }
+    if (control == searchField && (sel_isEqual(command, @selector(cancelOperation:)) || sel_isEqual(command, @selector(complete:)))) {
+        [self clearSearch:nil];
+        return YES;
+    }
+    if (control == searchField && sel_isEqual(command, @selector(deleteBackward:))) {
+        if (![[self liveSearchText] length] && [searchTokens count] > 0) {
+            [searchTokens removeLastObject];
+            [self refreshSearchPopover];
+            [self runSearchForce:YES];
+            return YES;
+        }
+        return NO;
+    }
+    if (control == searchField && sel_isEqual(command, @selector(moveDown:))) {
+        if (![searchPopover isHidden] && [searchPopover hasSuggestions]) {
+            [searchPopover moveHighlightBy:1];
+            return YES;
+        }
+        [self hideSearchPopover];
+        [window makeFirstResponder:listView];
+        return YES;
+    }
+    if (control == searchField && sel_isEqual(command, @selector(moveUp:))) {
+        if (![searchPopover isHidden] && [searchPopover hasSuggestions]) {
+            [searchPopover moveHighlightBy:-1];
+            return YES;
+        }
+        return NO;
+    }
     return NO;
 }
 
@@ -5921,7 +6370,8 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
             [self printSelectedMessage:nil];
             return YES;
         }
-        if ([chars isEqual:@"\033"] && [searchField currentEditor]) { [self clearSearch:nil]; return YES; }
+        if ([chars isEqual:@"\033"] && [[searchPopover customDateField] currentEditor]) { [searchPopover closeDateDrawer]; [self focusSearch:nil]; return YES; }
+        if ([chars isEqual:@"\033"] && ([searchField currentEditor] || ![searchPopover isHidden])) { [self clearSearch:nil]; return YES; }
         if ([chars isEqual:@"\033"] && page == LMNavigation) { [self showMessages:nil]; return YES; }
         if ([chars isEqual:@"\033"] && [summaryCard isShown] && ![summaryCard isHidden]) { [self endSummary]; return YES; }
         if ([chars isEqual:@"\033"] && [window firstResponder] == [bodyScroll documentView]) { [self showMessages:nil]; return YES; }

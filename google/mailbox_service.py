@@ -38,7 +38,7 @@ import tempfile
 import threading
 import time
 import urllib.parse
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from email import message_from_bytes, policy, utils
 from email import header as emailheader
 from email.message import EmailMessage
@@ -84,6 +84,167 @@ NAMED = {"sent": "sent", "sent items": "sent", "sent mail": "sent",
          "deleted messages": "trash", "archive": "archive", "all mail": "archive"}
 DEFAULT_PORTS = {993: "ssl", 995: "ssl", 465: "ssl", 143: "starttls",
                  110: "starttls", 587: "starttls", 25: "starttls"}
+IMAP_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun",
+               "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+_SEARCH_OP = re.compile(r"^(from|to|subject|is|has|after|before|on):(.*)$", re.IGNORECASE | re.DOTALL)
+
+
+def _parse_ymd(text):
+    m = re.fullmatch(r"(\d{4})[-/](\d{1,2})[-/](\d{1,2})", str(text).strip())
+    if not m:
+        return None
+    try:
+        return date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+    except ValueError:
+        return None
+
+
+def _imap_date(d):
+    return f"{d.day:02d}-{IMAP_MONTHS[d.month - 1]}-{d.year:04d}"
+
+
+def _unquote_search(text):
+    if len(text) >= 2 and text[0] == '"' and text[-1] == '"':
+        inner = text[1:-1]
+    elif text.startswith('"'):
+        inner = text[1:]
+    else:
+        return text
+    out, i, n = [], 0, len(inner)
+    while i < n:
+        ch = inner[i]
+        if ch == "\\" and i + 1 < n:
+            out.append(inner[i + 1])
+            i += 2
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
+def _scan_search_tokens(query):
+    """Yield (start, end, raw) spans, splitting on whitespace outside quotes."""
+    i, n = 0, len(query)
+    while i < n:
+        while i < n and query[i].isspace():
+            i += 1
+        if i >= n:
+            break
+        start = i
+        while i < n and not query[i].isspace():
+            if query[i] == '"':
+                i += 1
+                while i < n:
+                    if query[i] == "\\" and i + 1 < n:
+                        i += 2
+                    elif query[i] == '"':
+                        i += 1
+                        break
+                    else:
+                        i += 1
+            else:
+                i += 1
+        yield start, i, query[start:i]
+
+
+def parse_search_query(query):
+    """Parse structured Mail search operators into (kind, value) clauses."""
+    clauses = []
+    for _, _, raw in _scan_search_tokens(query or ""):
+        m = _SEARCH_OP.match(raw)
+        if m:
+            op = m.group(1).lower()
+            val = _unquote_search(m.group(2))
+            if op in ("from", "to", "subject"):
+                if val:
+                    clauses.append((op, val))
+                continue
+            if op == "is":
+                low = val.lower()
+                if low in ("unread", "read", "starred"):
+                    clauses.append(("is", low))
+                    continue
+            elif op == "has":
+                if val.lower() == "attachment":
+                    clauses.append(("has", "attachment"))
+                    continue
+            elif op in ("after", "before", "on"):
+                parsed = _parse_ymd(val)
+                if parsed is not None:
+                    clauses.append((op, parsed))
+                    continue
+        val = _unquote_search(raw) if raw.startswith('"') else raw
+        if val:
+            clauses.append(("text", val))
+    return clauses
+
+
+def gmail_search_query(query):
+    """Keep Gmail X-GM-RAW syntax intact while expanding on:YYYY/MM/DD."""
+    text = query or ""
+    pieces, pos = [], 0
+    for start, end, raw in _scan_search_tokens(text):
+        m = _SEARCH_OP.match(raw)
+        if m and m.group(1).lower() == "on":
+            parsed = _parse_ymd(_unquote_search(m.group(2)))
+            if parsed is not None:
+                nxt = parsed + timedelta(days=1)
+                pieces.append(text[pos:start])
+                pieces.append(
+                    f"after:{parsed.year:04d}/{parsed.month:02d}/{parsed.day:02d} "
+                    f"before:{nxt.year:04d}/{nxt.month:02d}/{nxt.day:02d}"
+                )
+                pos = end
+    if not pos:
+        return text
+    pieces.append(text[pos:])
+    return "".join(pieces)
+
+
+def _pop_matches(head, seen, star, clauses):
+    subject = head["subject"].casefold()
+    senders = " ".join(x for p in head["from"] for x in p).casefold()
+    recips = " ".join(x for p in head["to"] for x in p).casefold()
+    all_text = " ".join([subject, senders, recips])
+    msg_date = None
+    ts = head.get("ts")
+    if ts:
+        try:
+            msg_date = datetime.fromtimestamp(float(ts)).date()
+        except (OSError, OverflowError, TypeError, ValueError):
+            msg_date = None
+    for kind, val in clauses:
+        if kind == "from":
+            if val.casefold() not in senders:
+                return False
+        elif kind == "to":
+            if val.casefold() not in recips:
+                return False
+        elif kind == "subject":
+            if val.casefold() not in subject:
+                return False
+        elif kind == "is":
+            if val == "unread" and seen:
+                return False
+            if val == "read" and not seen:
+                return False
+            if val == "starred" and not star:
+                return False
+        elif kind == "has" and val == "attachment":
+            return False
+        elif kind == "after":
+            if msg_date is None or msg_date < val:
+                return False
+        elif kind == "before":
+            if msg_date is None or msg_date >= val:
+                return False
+        elif kind == "on":
+            if msg_date is None or msg_date != val:
+                return False
+        elif kind == "text":
+            if val.casefold() not in all_text:
+                return False
+    return True
 
 
 class MailError(Exception):
@@ -1067,11 +1228,36 @@ class Imap:
 
     def search(self, query, gmail):
         if gmail:
-            res = self.command("UID SEARCH X-GM-RAW ", quote(query))
-        elif re.fullmatch(r"[\x20-\x7e]*", query):
-            res = self.command("UID SEARCH TEXT ", quote(query))
+            res = self.command("UID SEARCH X-GM-RAW ", quote(gmail_search_query(query)))
         else:
-            res = self.command("UID SEARCH CHARSET UTF-8 TEXT ", quote(query))
+            clauses = parse_search_query(query)
+            if not clauses:
+                return []
+            needs_utf8 = any(kind in ("from", "to", "subject", "text") and not re.fullmatch(r"[\x20-\x7e]*", val)
+                             for kind, val in clauses)
+            parts = ["UID SEARCH CHARSET UTF-8 " if needs_utf8 else "UID SEARCH "]
+            for idx, (kind, val) in enumerate(clauses):
+                if idx:
+                    parts.append(" ")
+                if kind == "from":
+                    parts.extend(("FROM ", quote(val)))
+                elif kind == "to":
+                    parts.extend(("TO ", quote(val)))
+                elif kind == "subject":
+                    parts.extend(("SUBJECT ", quote(val)))
+                elif kind == "is":
+                    parts.append({"unread": "UNSEEN", "read": "SEEN", "starred": "FLAGGED"}[val])
+                elif kind == "has":
+                    parts.append('HEADER Content-Type "multipart/mixed"')
+                elif kind == "after":
+                    parts.append(f"SINCE {_imap_date(val)}")
+                elif kind == "before":
+                    parts.append(f"BEFORE {_imap_date(val)}")
+                elif kind == "on":
+                    parts.append(f"ON {_imap_date(val)}")
+                else:
+                    parts.extend(("TEXT ", quote(val)))
+            res = self.command(*parts)
         found = []
         for r in res.data:
             if r[0] == "data" and r[1] and str(r[1][0]).upper() == "SEARCH":
@@ -1870,11 +2056,10 @@ class Mailbox:
             return cache[uidl]
 
         if query:
-            needle = query.casefold()
+            clauses = parse_search_query(query)
             pool = newest[:POP_SEARCH]
             hits = [(n, u) for n, u in pool
-                    if needle in " ".join([head(n, u)["subject"]] + [x for p in head(n, u)["from"] + head(n, u)["to"]
-                                                                      for x in p]).casefold()]
+                    if _pop_matches(head(n, u), u in state["seen"], u in state["star"], clauses)]
             note = f"; searched the newest {len(pool)} messages" if len(newest) > POP_SEARCH else ""
         else:
             hits, note = newest, ""

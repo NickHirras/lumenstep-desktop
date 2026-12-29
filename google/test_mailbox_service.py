@@ -256,8 +256,7 @@ class ImapServer(Server):
                 self.fetch(c, tag, folder, verb == "UID FETCH", rest)
             elif verb == "UID SEARCH":
                 words = self.tokens(rest, lits)
-                needle = words[-1].lower().encode()
-                hits = [m.uid for m in folder.msgs if needle in m.raw.lower()]
+                hits = self._search_folder(folder, words)
                 c.send("* SEARCH " + " ".join(map(str, hits)) + "\r\n")
                 ok()
             elif verb == "APPEND":
@@ -280,6 +279,63 @@ class ImapServer(Server):
                 ok()
             else:
                 c.send(f"{tag} BAD unknown\r\n")
+
+    def _search_folder(self, folder, words):
+        if len(words) == 2 and words[0].upper() == "X-GM-RAW":
+            needle = words[1].lower().encode("utf-8")
+            return [m.uid for m in folder.msgs if needle in m.raw.lower()]
+        from datetime import datetime
+        def parse_imap_d(tok):
+            return datetime.strptime(tok, "%d-%b-%Y").date()
+        hits = []
+        for m in folder.msgs:
+            parsed = message_from_bytes(m.raw, policy=policy.default)
+            msg_date = datetime.strptime(m.internal[:11], "%d-%b-%Y").date()
+            ok = True
+            i = 0
+            if i + 1 < len(words) and words[i].upper() == "CHARSET":
+                i += 2
+            while i < len(words) and ok:
+                key = words[i].upper()
+                i += 1
+                if key == "X-GM-RAW" and i < len(words):
+                    raw_q = words[i].lower()
+                    i += 1
+                    ok = raw_q in m.raw.decode("latin-1", "replace").lower()
+                elif key == "FROM" and i < len(words):
+                    ok = words[i].lower() in (parsed.get("From") or "").lower()
+                    i += 1
+                elif key == "TO" and i < len(words):
+                    ok = words[i].lower() in (parsed.get("To") or "").lower()
+                    i += 1
+                elif key == "SUBJECT" and i < len(words):
+                    ok = words[i].lower() in (parsed.get("Subject") or "").lower()
+                    i += 1
+                elif key == "TEXT" and i < len(words):
+                    ok = words[i].lower() in m.raw.decode("utf-8", "replace").lower()
+                    i += 1
+                elif key == "HEADER" and i + 1 < len(words):
+                    hdr, val = words[i], words[i + 1].lower()
+                    i += 2
+                    ok = val in (parsed.get(hdr) or "").lower()
+                elif key == "UNSEEN":
+                    ok = "\\Seen" not in m.flags
+                elif key == "SEEN":
+                    ok = "\\Seen" in m.flags
+                elif key == "FLAGGED":
+                    ok = "\\Flagged" in m.flags
+                elif key == "SINCE" and i < len(words):
+                    ok = msg_date >= parse_imap_d(words[i])
+                    i += 1
+                elif key == "BEFORE" and i < len(words):
+                    ok = msg_date < parse_imap_d(words[i])
+                    i += 1
+                elif key == "ON" and i < len(words):
+                    ok = msg_date == parse_imap_d(words[i])
+                    i += 1
+            if ok:
+                hits.append(m.uid)
+        return hits
 
     def select(self, folder, by_uid, spec):
         out = []
@@ -862,6 +918,64 @@ class ImapTests(Base):
         self.assertIn("UID SEARCH CHARSET UTF-8 TEXT <literal:caf\xe9>", other.log)
         self.assertNotIn("labels", box.request("INBOX", {"op": "list"})["rows"][0])
 
+    def test_parse_search_query_and_operators(self):
+        from datetime import date
+        self.assertEqual(ms.parse_search_query('from:"Apple Developer" subject:review is:unread has:attachment '
+                                               'after:2026/11/01 before:2026-12-01 on:2026/03/19 "exact phrase" bare'),
+                         [("from", "Apple Developer"), ("subject", "review"), ("is", "unread"),
+                          ("has", "attachment"), ("after", date(2026, 11, 1)), ("before", date(2026, 12, 1)),
+                          ("on", date(2026, 3, 19)), ("text", "exact phrase"), ("text", "bare")])
+        self.assertEqual(ms.parse_search_query("on:2026/02/30 is:unknown from: \"unclosed"),
+                         [("text", "on:2026/02/30"), ("text", "is:unknown"), ("text", "unclosed")])
+        self.assertEqual(ms.gmail_search_query("invoice"), "invoice")
+        self.assertEqual(ms.gmail_search_query("from:apple on:2026/03/19 -spam"),
+                         "from:apple after:2026/03/19 before:2026/03/20 -spam")
+
+    def test_search_gmail_structured_and_on_date(self):
+        inbox = Folder(7, [Msg(1, build("Holiday review", sender="Apple Developer <developer@insideapple.apple.com>",
+                                        body="December schedule\n"))])
+        server = self.server(inbox)
+        box = self.mailbox(server)
+        box.request("INBOX", {"op": "list", "q": 'from:"Apple Developer" after:2026/11/01 before:2026/12/01'})
+        self.assertIn('UID SEARCH X-GM-RAW "from:\\"Apple Developer\\" after:2026/11/01 before:2026/12/01"', server.log)
+        box.request("INBOX", {"op": "list", "q": "on:2026/03/19"})
+        self.assertIn('UID SEARCH X-GM-RAW "after:2026/03/19 before:2026/03/20"', server.log)
+        injected = box.request("INBOX", {"op": "list", "q": 'from:"x ) UID STORE 1 +FLAGS (\\Deleted\r\nA1 NOOP"'})
+        self.assertEqual(injected["rows"], [])
+        self.assertEqual(server.stores, 0)
+        self.assertFalse(any(l.startswith(("NOOP", "UID STORE")) for l in server.log))
+
+    def test_search_standard_imap_structured(self):
+        m1 = Msg(1, build("Holiday review", sender="Apple Developer <dev@apple.example>",
+                          to="Nick <nick@example.invalid>", body="December schedule\n",
+                          attachments=[("plan.txt", b"hi")]),
+                 flags=(), internal="19-Mar-2026 10:00:00 +0000")
+        m2 = Msg(2, build("Lunch café", sender="Maya <maya@example.invalid>",
+                          to="Team <team@example.invalid>", body="Meet Friday\n"),
+                 flags=("\\Seen", "\\Flagged"), internal="10-Nov-2026 10:00:00 +0000")
+        m3 = Msg(3, build("Spring notes", sender="Apple Developer <dev@apple.example>",
+                          to="Nick <nick@example.invalid>", body="Archive item\n"),
+                 flags=("\\Seen",), internal="02-Nov-2026 10:00:00 +0000")
+        inbox = Folder(7, [m1, m2, m3])
+        other = self.serve(ImapServer({"INBOX": inbox}, caps="IMAP4rev1 AUTH=XOAUTH2"))
+        box = self.mailbox(other)
+
+        r = box.request("INBOX", {"op": "list", "q": 'from:"Apple Developer" is:unread has:attachment on:2026/03/19'})
+        self.assertEqual([x["title"] for x in r["rows"]], ["Holiday review"])
+        self.assertIn('UID SEARCH FROM "Apple Developer" UNSEEN HEADER Content-Type "multipart/mixed" ON 19-Mar-2026', other.log)
+
+        r = box.request("INBOX", {"op": "list", "q": "is:starred to:team@example.invalid after:2026/11/01 before:2026/12/01"})
+        self.assertEqual([x["title"] for x in r["rows"]], ["Lunch café"])
+        self.assertIn('UID SEARCH FLAGGED TO "team@example.invalid" SINCE 01-Nov-2026 BEFORE 01-Dec-2026', other.log)
+
+        r = box.request("INBOX", {"op": "list", "q": "subject:spring archive"})
+        self.assertEqual([x["title"] for x in r["rows"]], ["Spring notes"])
+        self.assertIn('UID SEARCH SUBJECT "spring" TEXT "archive"', other.log)
+
+        r = box.request("INBOX", {"op": "list", "q": "subject:caf\xe9"})
+        self.assertEqual([x["title"] for x in r["rows"]], ["Lunch café"])
+        self.assertIn("UID SEARCH CHARSET UTF-8 SUBJECT <literal:caf\xe9>", other.log)
+
     def test_gmail_labels(self):
         inbox = Folder(7, [Msg(1, build("Tagged"), labels=("\\Inbox", "Work/Plans", "&AOk-"))])
         box = self.mailbox(self.server(inbox))
@@ -1323,6 +1437,31 @@ class PopTests(Base):
         self.assertEqual(rich["inlineImages"], {"art": base64.b64encode(PNG).decode()})
         self.assertEqual(sum(line.startswith("RETR ") for line in server.log), 1)
         self.assertFalse(any(l.startswith("DELE") for l in server.log))
+
+    def test_pop_structured_search(self):
+        server = self.server(0)
+        self.msgs.extend([
+            ("UID101", build("Spring review", sender="Apple Developer <dev@apple.example>",
+                             to="nick@example.invalid", date="Thu, 19 Mar 2026 12:00:00 +0000")),
+            ("UID102", build("December release", sender="Apple Developer <dev@apple.example>",
+                             to="nick@example.invalid", date="Tue, 10 Nov 2026 12:00:00 +0000")),
+            ("UID103", build("Lunch notes", sender="Maya <maya@example.invalid>",
+                             to="team@example.invalid", date="Wed, 11 Nov 2026 12:00:00 +0000")),
+        ])
+        box = self.mailbox(server, "pop")
+        self.assertEqual([r["title"] for r in box.request("INBOX", {"op": "list", "q": "from:apple after:2026/11/01"})["rows"]],
+                         ["December release"])
+        self.assertEqual([r["title"] for r in box.request("INBOX", {"op": "list", "q": "on:2026/03/19"})["rows"]],
+                         ["Spring review"])
+        self.assertEqual([r["title"] for r in box.request("INBOX", {"op": "list", "q": "subject:lunch maya"})["rows"]],
+                         ["Lunch notes"])
+        self.assertEqual(box.request("INBOX", {"op": "list", "q": "has:attachment"})["rows"], [])
+        row = box.request("INBOX", {"op": "list"})["rows"][0]
+        box.request("INBOX", {"op": "write", "action": "read", "id": row["id"], "version": row["version"]})
+        self.assertEqual([r["title"] for r in box.request("INBOX", {"op": "list", "q": "is:unread"})["rows"]],
+                         ["December release", "Spring review"])
+        self.assertEqual([r["title"] for r in box.request("INBOX", {"op": "list", "q": "is:read"})["rows"]],
+                         ["Lunch notes"])
 
     def test_flags_are_local_and_verified(self):
         server = self.server()

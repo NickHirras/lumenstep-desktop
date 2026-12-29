@@ -1359,18 +1359,10 @@ static NSInteger mboxNewestFirst(id a, id b, void *context) {
 - (NSDictionary *)listFolder:(NSString *)folderName query:(NSString *)q
                       offset:(NSUInteger)offset limit:(NSUInteger)limit {
     NSArray *all = [self parseFolderNamed:folderName ?: @"Inbox"];
-    NSString *needle = [trim(q ?: @"") lowercaseString];
+    NSString *trimmedQuery = trim(q ?: @"");
     NSMutableArray *filtered = [NSMutableArray array];
     for (NSMutableDictionary *row in all) {
-        if ([needle length]) {
-            NSString *hay = [[NSString stringWithFormat:@"%@ %@ %@ %@ %@",
-                LMailString([row objectForKey:@"title"]),
-                LMailString([row objectForKey:@"subtitle"]),
-                LMailString([row objectForKey:@"address"]),
-                LMailString([row objectForKey:@"preview"]),
-                LMailString([row objectForKey:@"detail"])] lowercaseString];
-            if ([hay rangeOfString:needle].location == NSNotFound) continue;
-        }
+        if ([trimmedQuery length] && !LMailRowMatchesQuery(row, trimmedQuery)) continue;
         [filtered addObject:row];
     }
     NSUInteger total = [filtered count];
@@ -1518,3 +1510,472 @@ static NSInteger mboxNewestFirst(id a, id b, void *context) {
 }
 
 @end
+
+// ============================================================================
+// Smart Search & Date Helpers
+// ============================================================================
+
+static NSString *const kLMailMonthsFull[12] = {
+    @"January", @"February", @"March", @"April", @"May", @"June",
+    @"July", @"August", @"September", @"October", @"November", @"December"
+};
+static NSString *const kLMailMonthsShort[12] = {
+    @"Jan", @"Feb", @"Mar", @"Apr", @"May", @"Jun",
+    @"Jul", @"Aug", @"Sep", @"Oct", @"Nov", @"Dec"
+};
+
+static BOOL lmailMakeDay(int y, int m, int d, struct tm *out) {
+    if (y < 1900 || y > 2199 || m < 1 || m > 12 || d < 1 || d > 31) return NO;
+    struct tm t;
+    memset(&t, 0, sizeof(t));
+    t.tm_year = y - 1900;
+    t.tm_mon = m - 1;
+    t.tm_mday = d;
+    t.tm_hour = 12;
+    t.tm_isdst = -1;
+    if (mktime(&t) == (time_t)-1) return NO;
+    if (t.tm_year != y - 1900 || t.tm_mon != m - 1 || t.tm_mday != d) return NO;
+    if (out) *out = t;
+    return YES;
+}
+
+static void lmailAddDays(int y, int m, int d, int delta, int *oy, int *om, int *od) {
+    struct tm t;
+    memset(&t, 0, sizeof(t));
+    t.tm_year = y - 1900;
+    t.tm_mon = m - 1;
+    t.tm_mday = d + delta;
+    t.tm_hour = 12;
+    t.tm_isdst = -1;
+    mktime(&t);
+    if (oy) *oy = t.tm_year + 1900;
+    if (om) *om = t.tm_mon + 1;
+    if (od) *od = t.tm_mday;
+}
+
+static NSString *lmailYMD(int y, int m, int d) {
+    return [NSString stringWithFormat:@"%04d/%02d/%02d", y, m, d];
+}
+
+static NSString *lmailHumanDate(int y, int m, int d) {
+    if (m < 1 || m > 12) return lmailYMD(y, m, d);
+    return [NSString stringWithFormat:@"%@ %d, %04d", kLMailMonthsShort[m - 1], d, y];
+}
+
+static int lmailDayKey(int y, int m, int d) {
+    return y * 10000 + m * 100 + d;
+}
+
+static BOOL lmailAllDigits(NSString *s) {
+    if (![s length]) return NO;
+    for (NSUInteger i = 0; i < [s length]; i++) {
+        unichar c = [s characterAtIndex:i];
+        if (c < '0' || c > '9') return NO;
+    }
+    return YES;
+}
+
+static BOOL lmailParseStrictYMD(NSString *text, int *oy, int *om, int *od) {
+    NSString *s = trim(text ?: @"");
+    NSString *sep = [s rangeOfString:@"/"].location != NSNotFound ? @"/" :
+                    ([s rangeOfString:@"-"].location != NSNotFound ? @"-" : nil);
+    if (!sep) return NO;
+    NSArray *parts = [s componentsSeparatedByString:sep];
+    if ([parts count] != 3) return NO;
+    NSString *a = [parts objectAtIndex:0], *b = [parts objectAtIndex:1], *c = [parts objectAtIndex:2];
+    if ([a length] != 4 || !lmailAllDigits(a) || !lmailAllDigits(b) || !lmailAllDigits(c)) return NO;
+    int y = [a intValue], m = [b intValue], d = [c intValue];
+    if (!lmailMakeDay(y, m, d, NULL)) return NO;
+    if (oy) *oy = y;
+    if (om) *om = m;
+    if (od) *od = d;
+    return YES;
+}
+
+static int lmailMonthIndex(NSString *word) {
+    NSString *low = [word lowercaseString];
+    if ([low length] < 3 || [low length] > 9) return -1;
+    for (NSUInteger i = 0; i < [low length]; i++) {
+        unichar c = [low characterAtIndex:i];
+        if (c < 'a' || c > 'z') return -1;
+    }
+    for (int i = 0; i < 12; i++) {
+        if ([[kLMailMonthsFull[i] lowercaseString] hasPrefix:low]) return i + 1;
+    }
+    return -1;
+}
+
+static NSDictionary *lmailDateToken(NSString *label, NSString *detail, NSString *mode,
+                                    int sy, int sm, int sd, int ey, int em, int ed, BOOL singleDay) {
+    return [NSDictionary dictionaryWithObjectsAndKeys:
+        @"date", @"kind",
+        label, @"value",
+        detail, @"detail",
+        mode, @"mode",
+        lmailYMD(sy, sm, sd), @"start",
+        lmailYMD(ey, em, ed), @"end",
+        [NSNumber numberWithBool:singleDay], @"singleDay",
+        nil];
+}
+
+static NSDictionary *lmailSingleDayToken(NSString *label, NSString *detail, NSString *mode, int y, int m, int d) {
+    int ny = 0, nm = 0, nd = 0;
+    lmailAddDays(y, m, d, 1, &ny, &nm, &nd);
+    return lmailDateToken(label, detail ?: @"Sent on this day", mode ?: @"on", y, m, d, ny, nm, nd, YES);
+}
+
+static NSDictionary *lmailRangeToken(NSString *label, int sy, int sm, int sd, int ey, int em, int ed) {
+    int ly = 0, lm = 0, ld = 0;
+    lmailAddDays(ey, em, ed, -1, &ly, &lm, &ld);
+    NSString *detail = [NSString stringWithFormat:@"%@ %d – %@ %d, %04d",
+        kLMailMonthsShort[sm - 1], sd, kLMailMonthsShort[lm - 1], ld, ly];
+    if (sy != ly) {
+        detail = [NSString stringWithFormat:@"%@ – %@", lmailHumanDate(sy, sm, sd), lmailHumanDate(ly, lm, ld)];
+    }
+    return lmailDateToken(label, detail, @"range", sy, sm, sd, ey, em, ed, NO);
+}
+
+NSDictionary *LMailParseDatePhrase(NSString *text, NSDate *referenceDate) {
+    NSString *raw = trim(text ?: @"");
+    if (![raw length]) return nil;
+    NSString *low = [raw lowercaseString];
+    time_t now = (time_t)[(referenceDate ?: [NSDate date]) timeIntervalSince1970];
+    struct tm rt;
+    if (!localtime_r(&now, &rt)) return nil;
+    int ry = rt.tm_year + 1900, rm = rt.tm_mon + 1, rd = rt.tm_mday;
+
+    if ([low isEqual:@"today"])
+        return lmailSingleDayToken(@"Today", lmailHumanDate(ry, rm, rd), @"on", ry, rm, rd);
+    if ([low isEqual:@"yesterday"]) {
+        int y = 0, m = 0, d = 0;
+        lmailAddDays(ry, rm, rd, -1, &y, &m, &d);
+        return lmailSingleDayToken(@"Yesterday", lmailHumanDate(y, m, d), @"on", y, m, d);
+    }
+    if ([low isEqual:@"tomorrow"]) {
+        int y = 0, m = 0, d = 0;
+        lmailAddDays(ry, rm, rd, 1, &y, &m, &d);
+        return lmailSingleDayToken(@"Tomorrow", lmailHumanDate(y, m, d), @"on", y, m, d);
+    }
+
+    // Normalize internal whitespace and strip commas for multi-word phrases
+    NSMutableArray *words = [NSMutableArray array];
+    NSArray *rawParts = [low componentsSeparatedByCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@" \t\r\n,"]];
+    for (NSString *p in rawParts) if ([p length]) [words addObject:p];
+    NSString *norm = [words componentsJoinedByString:@" "];
+
+    if ([norm isEqual:@"last week"] || [norm isEqual:@"last 7 days"]) {
+        int sy = 0, sm = 0, sd = 0, ey = 0, em = 0, ed = 0;
+        lmailAddDays(ry, rm, rd, -7, &sy, &sm, &sd);
+        lmailAddDays(ry, rm, rd, 1, &ey, &em, &ed);
+        return lmailDateToken(@"Last 7 days",
+            [NSString stringWithFormat:@"Since %@", lmailHumanDate(sy, sm, sd)],
+            @"after", sy, sm, sd, ey, em, ed, NO);
+    }
+    if ([norm isEqual:@"last 30 days"]) {
+        int sy = 0, sm = 0, sd = 0, ey = 0, em = 0, ed = 0;
+        lmailAddDays(ry, rm, rd, -30, &sy, &sm, &sd);
+        lmailAddDays(ry, rm, rd, 1, &ey, &em, &ed);
+        return lmailDateToken(@"Last 30 days",
+            [NSString stringWithFormat:@"Since %@", lmailHumanDate(sy, sm, sd)],
+            @"after", sy, sm, sd, ey, em, ed, NO);
+    }
+    if ([norm isEqual:@"this month"]) {
+        int ey = (rm == 12) ? ry + 1 : ry, em = (rm == 12) ? 1 : rm + 1;
+        return lmailRangeToken([NSString stringWithFormat:@"%@ %04d", kLMailMonthsShort[rm - 1], ry],
+                               ry, rm, 1, ey, em, 1);
+    }
+    if ([norm isEqual:@"last month"]) {
+        int sy = (rm == 1) ? ry - 1 : ry, sm = (rm == 1) ? 12 : rm - 1;
+        return lmailRangeToken(@"Last month", sy, sm, 1, ry, rm, 1);
+    }
+    if ([norm isEqual:@"this year"])
+        return lmailRangeToken([NSString stringWithFormat:@"%04d", ry], ry, 1, 1, ry + 1, 1, 1);
+    if ([norm isEqual:@"last year"])
+        return lmailRangeToken([NSString stringWithFormat:@"%04d", ry - 1], ry - 1, 1, 1, ry, 1, 1);
+
+    // 4-digit year 1990..2099
+    if ([norm length] == 4 && lmailAllDigits(norm)) {
+        int y = [norm intValue];
+        if (y >= 1990 && y <= 2099)
+            return lmailRangeToken([NSString stringWithFormat:@"%04d", y], y, 1, 1, y + 1, 1, 1);
+        return nil;
+    }
+
+    // YYYY-MM-DD or YYYY/MM/DD
+    int py = 0, pm = 0, pd = 0;
+    if (lmailParseStrictYMD(norm, &py, &pm, &pd)) {
+        return lmailSingleDayToken(lmailHumanDate(py, pm, pd), @"Sent on this day", @"on", py, pm, pd);
+    }
+
+    // M/D/YYYY or M/D/YY
+    if ([words count] == 1 && [norm rangeOfString:@"/"].location != NSNotFound) {
+        NSArray *parts = [norm componentsSeparatedByString:@"/"];
+        if ([parts count] == 3 &&
+            lmailAllDigits([parts objectAtIndex:0]) &&
+            lmailAllDigits([parts objectAtIndex:1]) &&
+            lmailAllDigits([parts objectAtIndex:2])) {
+            NSString *ys = [parts objectAtIndex:2];
+            if ([ys length] == 2 || [ys length] == 4) {
+                int m = [[parts objectAtIndex:0] intValue];
+                int d = [[parts objectAtIndex:1] intValue];
+                int y = [ys intValue];
+                if ([ys length] == 2) y += 2000;
+                if (lmailMakeDay(y, m, d, NULL))
+                    return lmailSingleDayToken(lmailHumanDate(y, m, d), @"Sent on this day", @"on", y, m, d);
+            }
+        }
+        return nil;
+    }
+
+    // Month name [+ year] or Month + Day [+ year] or Day + Month [+ year]
+    if ([words count] == 1) {
+        int m = lmailMonthIndex([words objectAtIndex:0]);
+        if (m > 0) {
+            int ey = (m == 12) ? ry + 1 : ry, em = (m == 12) ? 1 : m + 1;
+            return lmailRangeToken([NSString stringWithFormat:@"%@ %04d", kLMailMonthsFull[m - 1], ry],
+                                   ry, m, 1, ey, em, 1);
+        }
+    } else if ([words count] == 2) {
+        NSString *w0 = [words objectAtIndex:0], *w1 = [words objectAtIndex:1];
+        int m0 = lmailMonthIndex(w0), m1 = lmailMonthIndex(w1);
+        if (m0 > 0 && lmailAllDigits(w1)) {
+            int v = [w1 intValue];
+            if ([w1 length] == 4 && v >= 1990 && v <= 2099) {
+                int ey = (m0 == 12) ? v + 1 : v, em = (m0 == 12) ? 1 : m0 + 1;
+                return lmailRangeToken([NSString stringWithFormat:@"%@ %04d", kLMailMonthsFull[m0 - 1], v],
+                                       v, m0, 1, ey, em, 1);
+            }
+            if ([w1 length] <= 2 && lmailMakeDay(ry, m0, v, NULL))
+                return lmailSingleDayToken(lmailHumanDate(ry, m0, v), @"Sent on this day", @"on", ry, m0, v);
+        } else if (lmailAllDigits(w0) && [w0 length] <= 2 && m1 > 0) {
+            int d = [w0 intValue];
+            if (lmailMakeDay(ry, m1, d, NULL))
+                return lmailSingleDayToken(lmailHumanDate(ry, m1, d), @"Sent on this day", @"on", ry, m1, d);
+        }
+    } else if ([words count] == 3) {
+        NSString *w0 = [words objectAtIndex:0], *w1 = [words objectAtIndex:1], *w2 = [words objectAtIndex:2];
+        int m0 = lmailMonthIndex(w0), m1 = lmailMonthIndex(w1);
+        if (lmailAllDigits(w2) && [w2 length] == 4) {
+            int y = [w2 intValue];
+            if (m0 > 0 && lmailAllDigits(w1) && [w1 length] <= 2) {
+                int d = [w1 intValue];
+                if (lmailMakeDay(y, m0, d, NULL))
+                    return lmailSingleDayToken(lmailHumanDate(y, m0, d), @"Sent on this day", @"on", y, m0, d);
+            } else if (lmailAllDigits(w0) && [w0 length] <= 2 && m1 > 0) {
+                int d = [w0 intValue];
+                if (lmailMakeDay(y, m1, d, NULL))
+                    return lmailSingleDayToken(lmailHumanDate(y, m1, d), @"Sent on this day", @"on", y, m1, d);
+            }
+        }
+    }
+
+    return nil;
+}
+
+static NSString *lmailQuoteSearchValue(NSString *value) {
+    NSString *v = value ?: @"";
+    BOOL needsQuote = NO;
+    for (NSUInteger i = 0; i < [v length]; i++) {
+        unichar c = [v characterAtIndex:i];
+        if (c == ' ' || c == '\t' || c == '"' || c == '\\') { needsQuote = YES; break; }
+    }
+    if (!needsQuote) return v;
+    NSMutableString *out = [NSMutableString stringWithString:@"\""];
+    for (NSUInteger i = 0; i < [v length]; i++) {
+        unichar c = [v characterAtIndex:i];
+        if (c == '"' || c == '\\') [out appendString:@"\\"];
+        [out appendFormat:@"%C", c];
+    }
+    [out appendString:@"\""];
+    return out;
+}
+
+NSString *LMailSerializeSearchQuery(NSArray *tokens, NSString *freeText) {
+    NSMutableArray *parts = [NSMutableArray array];
+    for (NSDictionary *tok in tokens) {
+        if (![tok isKindOfClass:[NSDictionary class]]) continue;
+        NSString *kind = [LMailString([tok objectForKey:@"kind"]) lowercaseString];
+        if ([kind isEqual:@"date"]) {
+            NSString *mode = [LMailString([tok objectForKey:@"mode"]) lowercaseString];
+            NSString *start = LMailString([tok objectForKey:@"start"]);
+            NSString *end = LMailString([tok objectForKey:@"end"]);
+            if ([mode isEqual:@"on"] && [start length])
+                [parts addObject:[NSString stringWithFormat:@"on:%@", start]];
+            else if ([mode isEqual:@"after"] && [start length])
+                [parts addObject:[NSString stringWithFormat:@"after:%@", start]];
+            else if ([mode isEqual:@"before"] && [start length])
+                [parts addObject:[NSString stringWithFormat:@"before:%@", start]];
+            else if ([mode isEqual:@"range"] && [start length] && [end length]) {
+                [parts addObject:[NSString stringWithFormat:@"after:%@", start]];
+                [parts addObject:[NSString stringWithFormat:@"before:%@", end]];
+            }
+            continue;
+        }
+        NSString *val = trim(LMailString([tok objectForKey:@"value"]));
+        if (![val length]) continue;
+        if ([kind isEqual:@"from"] || [kind isEqual:@"to"] || [kind isEqual:@"subject"] ||
+            [kind isEqual:@"is"] || [kind isEqual:@"has"]) {
+            [parts addObject:[NSString stringWithFormat:@"%@:%@", kind, lmailQuoteSearchValue(val)]];
+        }
+    }
+    NSString *tail = trim(freeText ?: @"");
+    if ([tail length]) [parts addObject:tail];
+    return [parts componentsJoinedByString:@" "];
+}
+
+static NSString *lmailUnquoteSearch(NSString *raw) {
+    if (![raw hasPrefix:@"\""]) return raw;
+    NSUInteger n = [raw length];
+    NSUInteger end = (n >= 2 && [raw hasSuffix:@"\""]) ? n - 1 : n;
+    NSMutableString *out = [NSMutableString string];
+    for (NSUInteger i = 1; i < end; i++) {
+        unichar c = [raw characterAtIndex:i];
+        if (c == '\\' && i + 1 < end) [out appendFormat:@"%C", [raw characterAtIndex:++i]];
+        else [out appendFormat:@"%C", c];
+    }
+    return out;
+}
+
+static NSArray *lmailScanSearchSpans(NSString *query) {
+    NSMutableArray *spans = [NSMutableArray array];
+    NSCharacterSet *ws = [NSCharacterSet whitespaceAndNewlineCharacterSet];
+    NSUInteger i = 0, n = [query length];
+    while (i < n) {
+        while (i < n && [ws characterIsMember:[query characterAtIndex:i]]) i++;
+        if (i >= n) break;
+        NSUInteger start = i;
+        while (i < n && ![ws characterIsMember:[query characterAtIndex:i]]) {
+            if ([query characterAtIndex:i] == '"') {
+                i++;
+                while (i < n) {
+                    unichar c = [query characterAtIndex:i];
+                    if (c == '\\' && i + 1 < n) i += 2;
+                    else if (c == '"') { i++; break; }
+                    else i++;
+                }
+            } else {
+                i++;
+            }
+        }
+        [spans addObject:[NSValue valueWithRange:NSMakeRange(start, i - start)]];
+    }
+    return spans;
+}
+
+static NSDictionary *lmailParseOperatorToken(NSString *raw) {
+    NSRange colon = [raw rangeOfString:@":"];
+    if (colon.location == NSNotFound || colon.location == 0) return nil;
+    NSString *op = [[raw substringToIndex:colon.location] lowercaseString];
+    NSString *val = lmailUnquoteSearch([raw substringFromIndex:colon.location + 1]);
+    if ([op isEqual:@"from"] || [op isEqual:@"to"] || [op isEqual:@"subject"]) {
+        if (![trim(val) length]) return nil;
+        return [NSDictionary dictionaryWithObjectsAndKeys:op, @"kind", trim(val), @"value", nil];
+    }
+    if ([op isEqual:@"is"]) {
+        NSString *low = [val lowercaseString];
+        if ([low isEqual:@"unread"] || [low isEqual:@"read"] || [low isEqual:@"starred"])
+            return [NSDictionary dictionaryWithObjectsAndKeys:@"is", @"kind", low, @"value", nil];
+        return nil;
+    }
+    if ([op isEqual:@"has"]) {
+        if ([[val lowercaseString] isEqual:@"attachment"])
+            return [NSDictionary dictionaryWithObjectsAndKeys:@"has", @"kind", @"attachment", @"value", nil];
+        return nil;
+    }
+    if ([op isEqual:@"after"] || [op isEqual:@"before"] || [op isEqual:@"on"]) {
+        int y = 0, m = 0, d = 0;
+        if (lmailParseStrictYMD(val, &y, &m, &d)) {
+            NSString *detail = [op isEqual:@"after"] ? [NSString stringWithFormat:@"On or after %@", lmailHumanDate(y, m, d)] :
+                               ([op isEqual:@"before"] ? [NSString stringWithFormat:@"Before %@", lmailHumanDate(y, m, d)] : @"Sent on this day");
+            return lmailSingleDayToken(lmailHumanDate(y, m, d), detail, op, y, m, d);
+        }
+    }
+    return nil;
+}
+
+NSDictionary *LMailAutoTokenFromInput(NSString *input, NSString **remainder) {
+    if (!input || ![input length]) return nil;
+    NSCharacterSet *ws = [NSCharacterSet whitespaceAndNewlineCharacterSet];
+    NSArray *spans = lmailScanSearchSpans(input);
+    if (![spans count]) return nil;
+    NSRange r = [[spans objectAtIndex:0] rangeValue];
+    NSUInteger after = NSMaxRange(r);
+    if (after >= [input length] || ![ws characterIsMember:[input characterAtIndex:after]]) return nil;
+    NSString *raw = [input substringWithRange:r];
+    NSDictionary *tok = lmailParseOperatorToken(raw);
+    if (!tok) return nil;
+    if (remainder) {
+        NSUInteger pos = after;
+        while (pos < [input length] && [ws characterIsMember:[input characterAtIndex:pos]]) pos++;
+        *remainder = [input substringFromIndex:pos];
+    }
+    return tok;
+}
+
+BOOL LMailRowMatchesQuery(NSDictionary *row, NSString *query) {
+    NSString *q = trim(query ?: @"");
+    if (![q length]) return YES;
+    NSArray *spans = lmailScanSearchSpans(q);
+    NSString *title = [LMailString([row objectForKey:@"title"]) lowercaseString];
+    NSString *subtitle = [LMailString([row objectForKey:@"subtitle"]) lowercaseString];
+    NSString *address = [LMailString([row objectForKey:@"address"]) lowercaseString];
+    NSString *to = [LMailString([row objectForKey:@"to"]) lowercaseString];
+    NSString *cc = [LMailString([row objectForKey:@"cc"]) lowercaseString];
+    NSString *preview = [LMailString([row objectForKey:@"preview"]) lowercaseString];
+    NSString *detail = [LMailString([row objectForKey:@"detail"]) lowercaseString];
+    NSString *fromHay = [NSString stringWithFormat:@"%@ %@", subtitle, address];
+    NSString *toHay = [NSString stringWithFormat:@"%@ %@ %@", to, cc, address];
+    NSString *allHay = [NSString stringWithFormat:@"%@ %@ %@ %@ %@ %@", title, subtitle, address, to, preview, detail];
+
+    int rowDay = 0;
+    BOOL haveDay = NO;
+    double ts = [[row objectForKey:@"timestamp"] doubleValue];
+    if (ts <= 0) ts = [[row objectForKey:@"time"] doubleValue];
+    if (ts <= 0) ts = [[row objectForKey:@"updated"] doubleValue];
+    if (ts > 0) {
+        time_t tt = (time_t)ts;
+        struct tm lt;
+        if (localtime_r(&tt, &lt)) {
+            rowDay = lmailDayKey(lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday);
+            haveDay = YES;
+        }
+    }
+
+    for (NSValue *val in spans) {
+        NSString *raw = [q substringWithRange:[val rangeValue]];
+        NSDictionary *op = lmailParseOperatorToken(raw);
+        if (op) {
+            NSString *kind = [op objectForKey:@"kind"];
+            if ([kind isEqual:@"from"]) {
+                if ([fromHay rangeOfString:[[op objectForKey:@"value"] lowercaseString]].location == NSNotFound) return NO;
+            } else if ([kind isEqual:@"to"]) {
+                if ([toHay rangeOfString:[[op objectForKey:@"value"] lowercaseString]].location == NSNotFound) return NO;
+            } else if ([kind isEqual:@"subject"]) {
+                if ([title rangeOfString:[[op objectForKey:@"value"] lowercaseString]].location == NSNotFound) return NO;
+            } else if ([kind isEqual:@"is"]) {
+                NSString *state = [op objectForKey:@"value"];
+                BOOL unread = LMailBool([row objectForKey:@"unread"]);
+                BOOL star = LMailBool([row objectForKey:@"star"]);
+                if ([state isEqual:@"unread"] && !unread) return NO;
+                if ([state isEqual:@"read"] && unread) return NO;
+                if ([state isEqual:@"starred"] && !star) return NO;
+            } else if ([kind isEqual:@"has"]) {
+                NSArray *atts = [row objectForKey:@"attachments"];
+                if (![atts isKindOfClass:[NSArray class]] || ![atts count]) return NO;
+            } else if ([kind isEqual:@"date"]) {
+                if (!haveDay) return NO;
+                int sy = 0, sm = 0, sd = 0;
+                if (!lmailParseStrictYMD([op objectForKey:@"start"], &sy, &sm, &sd)) return NO;
+                int targetDay = lmailDayKey(sy, sm, sd);
+                NSString *mode = [op objectForKey:@"mode"];
+                if ([mode isEqual:@"on"] && rowDay != targetDay) return NO;
+                if ([mode isEqual:@"after"] && rowDay < targetDay) return NO;
+                if ([mode isEqual:@"before"] && rowDay >= targetDay) return NO;
+            }
+            continue;
+        }
+        NSString *needle = [[raw hasPrefix:@"\""] ? lmailUnquoteSearch(raw) : raw lowercaseString];
+        if ([needle length] && [allHay rangeOfString:needle].location == NSNotFound) return NO;
+    }
+    return YES;
+}

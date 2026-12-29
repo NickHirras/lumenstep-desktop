@@ -353,6 +353,100 @@ int main(void) {
     chmod([mboxDir fileSystemRepresentation], 0755);
     [reloaded release];
 
+    // Smart search date parsing, query serialization, auto-tokenization, and matching.
+    // Reference: 2026-12-29 12:00:00 UTC.
+    NSDate *refDate = [NSDate dateWithTimeIntervalSince1970:1798545600];
+    NSDictionary *dToday = LMailParseDatePhrase(@"today", refDate);
+    CHECK(dToday && [[dToday objectForKey:@"value"] isEqual:@"Today"] &&
+          [[dToday objectForKey:@"mode"] isEqual:@"on"] &&
+          LMailBool([dToday objectForKey:@"singleDay"]) == YES &&
+          [[dToday objectForKey:@"start"] isEqual:@"2026/12/29"] &&
+          [[dToday objectForKey:@"end"] isEqual:@"2026/12/30"]);
+    NSDictionary *dYest = LMailParseDatePhrase(@"yesterday", refDate);
+    CHECK(dYest && [[dYest objectForKey:@"start"] isEqual:@"2026/12/28"]);
+    NSDictionary *dTom = LMailParseDatePhrase(@"tomorrow", refDate);
+    CHECK(dTom && [[dTom objectForKey:@"start"] isEqual:@"2026/12/30"]);
+    NSDictionary *dLastMonth = LMailParseDatePhrase(@"last month", refDate);
+    CHECK(dLastMonth && [[dLastMonth objectForKey:@"mode"] isEqual:@"range"] &&
+          [[dLastMonth objectForKey:@"start"] isEqual:@"2026/11/01"] &&
+          [[dLastMonth objectForKey:@"end"] isEqual:@"2026/12/01"]);
+    NSDictionary *dThisMonth = LMailParseDatePhrase(@"this month", refDate);
+    CHECK(dThisMonth && [[dThisMonth objectForKey:@"start"] isEqual:@"2026/12/01"] &&
+          [[dThisMonth objectForKey:@"end"] isEqual:@"2027/01/01"]);
+    NSDictionary *dLastWeek = LMailParseDatePhrase(@"last week", refDate);
+    CHECK(dLastWeek && [[dLastWeek objectForKey:@"mode"] isEqual:@"after"] &&
+          [[dLastWeek objectForKey:@"start"] isEqual:@"2026/12/22"]);
+    NSDictionary *dSlash = LMailParseDatePhrase(@"3/19/2026", refDate);
+    CHECK(dSlash && [[dSlash objectForKey:@"value"] isEqual:@"Mar 19, 2026"] &&
+          [[dSlash objectForKey:@"start"] isEqual:@"2026/03/19"]);
+    NSDictionary *dSlash2 = LMailParseDatePhrase(@"3/19/26", refDate);
+    CHECK(dSlash2 && [[dSlash2 objectForKey:@"start"] isEqual:@"2026/03/19"]);
+    NSDictionary *dIso = LMailParseDatePhrase(@"2026-11-18", refDate);
+    CHECK(dIso && [[dIso objectForKey:@"start"] isEqual:@"2026/11/18"]);
+    NSDictionary *dMonth = LMailParseDatePhrase(@"MarcH", refDate);
+    CHECK(dMonth && [[dMonth objectForKey:@"value"] isEqual:@"March 2026"] &&
+          [[dMonth objectForKey:@"start"] isEqual:@"2026/03/01"] &&
+          [[dMonth objectForKey:@"end"] isEqual:@"2026/04/01"]);
+    NSDictionary *dMonthYear = LMailParseDatePhrase(@"nov 2025", refDate);
+    CHECK(dMonthYear && [[dMonthYear objectForKey:@"start"] isEqual:@"2025/11/01"] &&
+          [[dMonthYear objectForKey:@"end"] isEqual:@"2025/12/01"]);
+    NSDictionary *dMonthDay = LMailParseDatePhrase(@"March 19, 2026", refDate);
+    CHECK(dMonthDay && LMailBool([dMonthDay objectForKey:@"singleDay"]) == YES &&
+          [[dMonthDay objectForKey:@"start"] isEqual:@"2026/03/19"]);
+    NSDictionary *dDayMonth = LMailParseDatePhrase(@"9 dec 2026", refDate);
+    CHECK(dDayMonth && [[dDayMonth objectForKey:@"start"] isEqual:@"2026/12/09"]);
+    NSDictionary *dYear = LMailParseDatePhrase(@"2026", refDate);
+    CHECK(dYear && [[dYear objectForKey:@"start"] isEqual:@"2026/01/01"] &&
+          [[dYear objectForKey:@"end"] isEqual:@"2027/01/01"]);
+    CHECK(LMailParseDatePhrase(@"2/29/2024", refDate) != nil);
+    CHECK(LMailParseDatePhrase(@"2/29/2026", refDate) == nil);
+    CHECK(LMailParseDatePhrase(@"2/30/2026", refDate) == nil);
+    CHECK(LMailParseDatePhrase(@"13/1/2026", refDate) == nil);
+    CHECK(LMailParseDatePhrase(@"apple", refDate) == nil);
+
+    NSArray *tokens = [NSArray arrayWithObjects:
+        [NSDictionary dictionaryWithObjectsAndKeys:@"from", @"kind", @"Apple Developer", @"value", nil],
+        dLastMonth,
+        [NSDictionary dictionaryWithObjectsAndKeys:@"is", @"kind", @"unread", @"value", nil],
+        nil];
+    CHECK([LMailSerializeSearchQuery(tokens, @"december") isEqual:
+        @"from:\"Apple Developer\" after:2026/11/01 before:2026/12/01 is:unread december"]);
+    CHECK([LMailSerializeSearchQuery([NSArray arrayWithObject:dSlash], @"") isEqual:@"on:2026/03/19"]);
+
+    NSString *rem = nil;
+    CHECK(LMailAutoTokenFromInput(@"from:apple", &rem) == nil);
+    NSDictionary *autoFrom = LMailAutoTokenFromInput(@"from:\"Apple Developer\" december", &rem);
+    CHECK(autoFrom && [[autoFrom objectForKey:@"kind"] isEqual:@"from"] &&
+          [[autoFrom objectForKey:@"value"] isEqual:@"Apple Developer"] &&
+          [rem isEqual:@"december"]);
+    NSDictionary *autoDate = LMailAutoTokenFromInput(@"after:2026-11-01 ", &rem);
+    CHECK(autoDate && [[autoDate objectForKey:@"kind"] isEqual:@"date"] &&
+          [[autoDate objectForKey:@"mode"] isEqual:@"after"] &&
+          [[autoDate objectForKey:@"start"] isEqual:@"2026/11/01"] && [rem isEqual:@""]);
+    CHECK(LMailAutoTokenFromInput(@"from: ", &rem) == nil);
+
+    struct tm sampleTm;
+    memset(&sampleTm, 0, sizeof(sampleTm));
+    sampleTm.tm_year = 2026 - 1900; sampleTm.tm_mon = 10; sampleTm.tm_mday = 18;
+    sampleTm.tm_hour = 12; sampleTm.tm_isdst = -1;
+    time_t nov18 = mktime(&sampleTm);
+    NSDictionary *sampleRow = [NSDictionary dictionaryWithObjectsAndKeys:
+        @"Upcoming events: Touch on Mac", @"title",
+        @"Apple Developer <developer@insideapple.apple.com>", @"subtitle",
+        @"developer@insideapple.apple.com", @"address",
+        @"nick@example.invalid", @"to",
+        @"App Review times in December.", @"detail",
+        [NSNumber numberWithDouble:(double)nov18], @"timestamp",
+        [NSNumber numberWithBool:YES], @"unread",
+        [NSNumber numberWithBool:NO], @"star",
+        [NSArray arrayWithObject:[NSDictionary dictionaryWithObject:@"schedule.pdf" forKey:@"name"]], @"attachments",
+        nil];
+    CHECK(LMailRowMatchesQuery(sampleRow, @"from:apple is:unread has:attachment after:2026/11/01 before:2026/12/01 december"));
+    CHECK(LMailRowMatchesQuery(sampleRow, @"on:2026/11/18 subject:touch"));
+    CHECK(!LMailRowMatchesQuery(sampleRow, @"on:2026/11/19"));
+    CHECK(!LMailRowMatchesQuery(sampleRow, @"is:starred"));
+    CHECK(!LMailRowMatchesQuery(sampleRow, @"from:lenny"));
+
     [[NSFileManager defaultManager] removeItemAtPath:dir error:NULL];
 
     if (failures) fprintf(stderr, "%d check(s) failed\n", failures);

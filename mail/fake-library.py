@@ -6,9 +6,11 @@ Speaks the account service JSON-lines protocol for the mail
 service with fictional accounts and messages. Nothing here touches real data.
 Usage: fake-library.py SOCKET_PATH [LOG_PATH]
 """
+from datetime import date, datetime
 import base64
 import json
 import os
+import re
 import socketserver
 import sys
 import threading
@@ -165,11 +167,122 @@ def date_label(i):
     return "Oct %d" % max(1, 15 - i // 4)
 
 
+def row_timestamp(date):
+    try:
+        if ":" in date:
+            return time.time()
+        if date == "Yesterday":
+            return time.time() - 86400
+        parts = date.split()
+        if len(parts) == 2 and parts[0] == "Oct":
+            return datetime(2026, 10, int(parts[1]), 12, 0).timestamp()
+    except (TypeError, ValueError):
+        pass
+    return 0
+
+
+def scan_search_tokens(query):
+    i, n = 0, len(query)
+    while i < n:
+        while i < n and query[i].isspace():
+            i += 1
+        if i >= n:
+            break
+        start = i
+        while i < n and not query[i].isspace():
+            if query[i] == '"':
+                i += 1
+                while i < n:
+                    if query[i] == "\\" and i + 1 < n:
+                        i += 2
+                    elif query[i] == '"':
+                        i += 1
+                        break
+                    else:
+                        i += 1
+            else:
+                i += 1
+        yield query[start:i]
+
+
+def unquote_search(val):
+    if not val.startswith('"'):
+        return val
+    inner = val[1:-1] if len(val) >= 2 and val.endswith('"') else val[1:]
+    return re.sub(r"\\(.)", r"\1", inner)
+
+
+def parse_ymd(text):
+    m = re.fullmatch(r"(\d{4})[-/](\d{1,2})[-/](\d{1,2})", text.strip())
+    if not m:
+        return None
+    try:
+        return date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+    except ValueError:
+        return None
+
+
+def row_matches_query(r, query):
+    title = r["title"].lower()
+    subtitle = r["subtitle"].lower()
+    address = r.get("address", "").lower()
+    to_text = " ".join(r.get("people", {}).get("toAddresses", [])).lower()
+    cc_text = r.get("people", {}).get("cc", "").lower()
+    all_text = " ".join((title, subtitle, address, to_text, r["body"].lower()))
+    msg_date = datetime.fromtimestamp(r["time"]).date() if r.get("time") else None
+    for raw in scan_search_tokens(query):
+        m = re.match(r"^(from|to|subject|is|has|after|before|on):(.*)$", raw, re.I | re.S)
+        if m:
+            op, val = m.group(1).lower(), unquote_search(m.group(2))
+            if op == "from":
+                if val.lower() not in subtitle + " " + address:
+                    return False
+                continue
+            if op == "to":
+                if val.lower() not in to_text + " " + cc_text + " " + address:
+                    return False
+                continue
+            if op == "subject":
+                if val.lower() not in title:
+                    return False
+                continue
+            if op == "is":
+                low = val.lower()
+                if low == "unread" and not r["unread"]:
+                    return False
+                if low == "read" and r["unread"]:
+                    return False
+                if low == "starred" and not r["star"]:
+                    return False
+                if low in ("unread", "read", "starred"):
+                    continue
+            if op == "has" and val.lower() == "attachment":
+                if not STATE["attachments"].get(r["id"]):
+                    return False
+                continue
+            if op in ("after", "before", "on"):
+                d = parse_ymd(val)
+                if d is not None:
+                    if msg_date is None:
+                        return False
+                    if op == "after" and msg_date < d:
+                        return False
+                    if op == "before" and msg_date >= d:
+                        return False
+                    if op == "on" and msg_date != d:
+                        return False
+                    continue
+        needle = unquote_search(raw).lower()
+        if needle and needle not in all_text:
+            return False
+    return True
+
+
 def row(source, ident, subject, sender, date, unread, star, body):
     address = sender[sender.rfind("<") + 1:-1] if "<" in sender else sender
     return {"source": source, "id": ident, "version": "1", "title": subject, "subtitle": sender, "detail": "",
-            "values": [], "restricted": False, "date": date, "unread": unread, "star": star,
-            "preview": body[:120], "address": address, "body": body}
+            "values": [], "restricted": False, "date": date, "time": row_timestamp(date),
+            "unread": unread, "star": star, "preview": body[:120], "address": address, "body": body}
 
 
 def public(r, full):
@@ -218,9 +331,9 @@ def handle(req):
     rows = STATE["rows"][source]
     if op == "list":
         offset, limit = int(req.get("offset", 0)), min(200, int(req.get("limit", 100)))
-        query = (req.get("q") or "").lower()
+        query = (req.get("q") or "").strip()
         if query:
-            rows = [r for r in rows if query in (r["title"] + r["subtitle"] + r["body"]).lower()]
+            rows = [r for r in rows if row_matches_query(r, query)]
         page = rows[offset:offset + limit]
         return {"rows": [public(r, False) for r in page], "more": offset + limit < len(rows),
                 "status": "Synced · 2 min ago", "total": len(rows)}

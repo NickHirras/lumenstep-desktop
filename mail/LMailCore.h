@@ -49,6 +49,12 @@ NSDictionary *LMParsedMailtoURL(NSString *rawURL);
 // The identifier in a lumen-draft: address, or nil when it is not one.
 NSString *LMailDraftURL(NSString *url);
 
+// Smart search & date helpers shared by LumenMail, Local Mail, and core-test.
+NSDictionary *LMailParseDatePhrase(NSString *text, NSDate *referenceDate);
+NSString *LMailSerializeSearchQuery(NSArray *tokens, NSString *freeText);
+NSDictionary *LMailAutoTokenFromInput(NSString *input, NSString **remainder);
+BOOL LMailRowMatchesQuery(NSDictionary *row, NSString *query);
+
 // Unsent messages are kept as private JSON files so that a crash, a closed
 // window or a failed send never loses what the person typed.
 @interface LMailDraftStore : NSObject {
