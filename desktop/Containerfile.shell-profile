@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# The desktop's image with the sound server an installed session has and
+# stand-ins for the computer's services, for desktop/profile-shell session.
+ARG BASE=localhost/lumen-desktop:latest
+FROM ${BASE}
+USER root
+RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -yqq --no-install-recommends \
+        pipewire pipewire-bin pipewire-pulse wireplumber network-manager python3-dbusmock >/dev/null && rm -rf /var/lib/apt/lists/*

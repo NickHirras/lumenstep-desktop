@@ -8,7 +8,7 @@ import shutil
 import socket
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
-from gi.repository import Gtk, GLib, Gdk
+from gi.repository import Gio, Gtk, GLib, Gdk
 import displays as D
 import media
 import power
@@ -24,6 +24,7 @@ import bluetooth
 import printers
 import recent_history
 from demo_mode import CHOICES as DEMO_CHOICES
+import held
 import status_controls
 from tray import Indicator
 import input_devices
@@ -212,12 +213,17 @@ def setting_page(key):
     return PAGES['network']
 
 
+# How often the status is read when it does not show and every service says what changes.
+REST_SECONDS = 20
+
 command = media.command
 audio_devices = media.audio_devices
 audio_request = media.audio_request
 
 
-def status(selected_webcam=None, audio_query=command):
+def status(selected_webcam=None, audio_query=command, answers=None):
+    """Read what the panel and System Settings show. `answers` is a Held, which keeps those of services that say when they change."""
+    keep = answers.read if answers else lambda _source, _key, ask: ask()
     taken = time.monotonic()
     data = dict(taken=taken, device='', ip='', gateway='', connection='', internet='Unknown', wireless=None,
                 volume=None, mute=False, input_volume=None, input_mute=False)
@@ -251,9 +257,8 @@ def status(selected_webcam=None, audio_query=command):
             vpns=[dict(v) for v in fixture.get('vpns') or ()],
         )
     elif NM:
-        wifi.read_status(data, command)
-        if data.get('manager'):
-            data['vpns'] = wifi.vpn_profiles()
+        # The route comes from the kernel. A new one is another question.
+        data.update(keep('network', (data['device'], data['gateway'], data['ip']), lambda: _network(dict(data))))
     if AUDIO:
         for kind in ('sink', 'source'):
             try:
@@ -267,17 +272,26 @@ def status(selected_webcam=None, audio_query=command):
         if source:
             data.update(input_volume=source['volume'], input_mute=source['mute'])
     data['webcam'] = media.webcam_devices(selected_webcam, personal=PERSONAL)
-    data['power_profiles'] = power.read_power_profiles(
+    data['power_profiles'] = keep('power mode', None, lambda: power.read_power_profiles(
         enabled=bool(PERSONAL and SEAT and os.getenv('LUMEN_INSTALLED') == '1'
                      and 'DBUS_SYSTEM_BUS_ADDRESS' in os.environ)
-    )
+    ))
     # A nested desktop can see its host's processes, which are not its own work.
     seated = PERSONAL and SEAT
-    data['upower'] = power.read_upower_display_device(enabled=seated) or False
-    data['hibernation'] = power.read_hibernation(enabled=seated)
+    data['upower'] = keep('battery', None, lambda: power.read_upower_display_device(enabled=seated)) or False
+    data['hibernation'] = keep('sign-ins', 'hibernation', lambda: power.read_hibernation(enabled=seated))
     data['agents'] = power.scan_agent_processes() if seated else []
-    data['ssh_sessions'] = power.detect_active_ssh_sessions(enabled=seated)
+    data['ssh_sessions'] = keep('sign-ins', 'ssh', lambda: power.detect_active_ssh_sessions(enabled=seated))
     return data
+
+
+def _network(data):
+    """What NetworkManager's command says about the route in `data`. Four programs each time."""
+    known = dict(data)
+    wifi.read_status(data, command)
+    if data.get('manager'):
+        data['vpns'] = wifi.vpn_profiles()
+    return {key: value for key, value in data.items() if key not in known or known[key] != value}
 
 
 def request_machine_setting(exits, action, **value):
@@ -422,8 +436,15 @@ class Settings:
         self.feedback_proc = None
         self._last_feedback_at = 0.0
         self.pending = self.updating = self.look_again = False
-        self.pulse = media.PulseQueries()
+        self.held = held.Held(self._news)
+        self.pulse = media.PulseQueries(lambda: GLib.idle_add(self.held.soon))
+        if PERSONAL:
+            self.routes = Gio.NetworkMonitor.get_default()
+            self.routes.connect('network-changed', lambda *_: self.held.soon())
+            if 'DBUS_SYSTEM_BUS_ADDRESS' in os.environ:
+                self.held.start()
         self.revision = 0
+        self.looked = 0.0
         self.selected_webcam = media.load_selected_webcam(PERSONAL)
         self.data = {}
         self.sound = Indicator('Media controls', 'audio-volume-high-symbolic')
@@ -452,7 +473,7 @@ class Settings:
         self.quick_settings = status_controls.QuickSettingsControls(self, personal=PERSONAL)
         self._sync_bluetooth_indicator(self.bluetooth_service.snapshot())
         self.refresh()
-        GLib.timeout_add_seconds(4, self.refresh, True)
+        GLib.timeout_add_seconds(4, self._look)
 
     def _sync_bluetooth_indicator(self, bt_state):
         self.bluetooth = None
@@ -1103,18 +1124,40 @@ class Settings:
         self.refresh()
         return False
 
+    def _news(self):
+        """A service said that something changed. A reading under way may be from before it."""
+        self.look_again = self.pending
+        self.refresh(True)
+
+    def watched(self):
+        """Can someone see the status, other than the few symbols on the panel?"""
+        surfaces = (self.network_controls, self.bluetooth_controls, self.casting_controls, self.quick_settings)
+        controls = getattr(getattr(self.desktop, 'layers', None), 'controls', None)
+        return bool(self.channel or self.power_controls.output is not None
+                    or getattr(controls, 'output', None) is not None
+                    or any(getattr(surface, 'native_output', None) is not None for surface in surfaces))
+
+    def _look(self):
+        """Read the status often while it shows, while a change settles, or when nothing says that sound changed."""
+        if (time.monotonic() - self.looked >= REST_SECONDS - 1 or self.watched() or self.power_manager.settling
+                or AUDIO and not self.pulse.live):
+            self.refresh(True)
+        return True
+
     def refresh(self, periodic=False):
         if not periodic:
             # A user action may complete before its subscription event arrives.
             self.pulse.invalidate()
+            self.held.forget()
         if self.pending:
             # The reading under way may be from before the action that asked for this one.
             self.look_again = self.look_again or not periodic
         else:
             self.pending = True
+            self.looked = time.monotonic()
             revision = self.revision
             chosen_webcam = self.selected_webcam
-            self.pool.submit(status, chosen_webcam, self.pulse.read).add_done_callback(
+            self.pool.submit(status, chosen_webcam, self.pulse.read, self.held).add_done_callback(
                 lambda task: GLib.idle_add(self._status_read, task, revision))
         return True
 

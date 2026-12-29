@@ -18,6 +18,8 @@ import time
 import unicodedata
 import zlib
 
+import resident
+
 TIER_READ = 'read'
 TIER_DRAFT = 'draft'
 
@@ -199,8 +201,24 @@ def _decode(raw: bytes) -> str:
         return raw.decode('latin-1')
 
 
+KEEP_SECONDS = 60      # The indexes take 11 MB. Someone who looks up one word often looks up another.
 _loaded: dict[tuple, _Database | None] = {}
 _load_lock = threading.Lock()
+_used = 0.0
+_keeper: threading.Thread | None = None
+
+
+def _let_go() -> None:
+    """Drop the indexes once nobody has looked anything up for a while."""
+    global _keeper
+    while True:
+        time.sleep(max(.01, _used + KEEP_SECONDS - time.monotonic()))
+        with _load_lock:
+            if time.monotonic() >= _used + KEEP_SECONDS:
+                _loaded.clear()
+                _keeper = None
+                break
+    resident.give_back()
 
 
 def _source_folders() -> list[Path]:
@@ -242,7 +260,12 @@ def _open_databases(folders: list[Path]) -> list[_Database]:
 
 
 def _databases() -> list[_Database]:
+    global _used, _keeper
     with _load_lock:
+        _used = time.monotonic()
+        if _keeper is None:
+            _keeper = threading.Thread(target=_let_go, name='dictionary-keeper', daemon=True)
+            _keeper.start()
         found = _open_databases(_source_folders()) or _open_databases(_fallback_folders())
         for key in [k for k, db in _loaded.items() if db is not None and db not in found]:
             del _loaded[key]

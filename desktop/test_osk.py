@@ -12,7 +12,7 @@ import tempfile
 import time
 import unittest
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import testenv
@@ -210,6 +210,46 @@ class OSKUnitTests(unittest.TestCase):
             svc.dispatch_native({'kind': 'oskSwipe', 'points': path})
             self.assertEqual(sent[-1]['text'].strip(), word)
         self.assertEqual(svc.engine.coords['p'], tuple(drawn['p']))
+
+    def test_words_are_held_only_while_the_keyboard_is_in_use(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            svc, _sent, _layers, _dic, _clip, _rt = self._make_rig(
+                personal=True, config_path=Path(tmp) / 'osk.json', user_words_path=Path(tmp) / 'words.json')
+            engine = svc.engine
+            timers = {}
+            fake = SimpleNamespace(
+                timeout_add_seconds=lambda seconds, call: timers.update({len(timers) + 1: (seconds, call)}) or len(timers),
+                source_remove=lambda timer: timers.pop(timer))
+            with patch.object(osk_mod, 'GLib', fake):
+                self.assertFalse(engine.words)
+                engine.record_user_word('lumenwort')
+                self.assertFalse(engine.words, 'learning a word read all of them')
+                svc.show()
+                self.assertIn('the', engine.words)
+                self.assertIn('lumenwort', engine.predict_tap('lumenw')[0])
+                svc.hide()
+                [(seconds, release)] = timers.values()
+                self.assertEqual(seconds, osk_mod.WORDS_KEPT_SECONDS)
+                svc.show()
+                self.assertFalse(timers, 'the words would go while the keyboard shows')
+                svc.hide()
+                self.assertFalse(release())
+                self.assertFalse(engine.words or engine.by_prefix or engine.bigrams)
+                svc.show()
+                self.assertIn('lumenwort', engine.predict_tap('lumenw')[0])
+                svc.shutdown()
+
+    def test_a_late_word_list_is_dropped(self):
+        engine = OSKEngine(aspell_path=None)
+        engine.load()
+        late = engine._loads
+        engine.release()
+        with patch('osk_engine._decode_aspell_cwl', return_value=['zyzzyva'] * 3):
+            engine._merge_aspell(Path('/none'), late)
+            self.assertFalse(engine.words)
+            engine.load()
+            engine._merge_aspell(Path('/none'), engine._loads)
+        self.assertIn('zyzzyva', engine.words)
 
 
 def _run_shell_integration():

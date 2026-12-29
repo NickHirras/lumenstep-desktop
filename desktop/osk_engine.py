@@ -22,6 +22,7 @@ SIGMA_Y = 0.085
 DEFAULT_ASPELL_CWL = Path('/usr/share/aspell/en-common.cwl.gz')
 DEFAULT_LEXICON = Path(__file__).with_name('osk_lexicon.tsv')
 MAX_USER_WORDS = 500
+MERGE_WORDS = 250
 _ALPHA_RE = re.compile(r"^[a-zA-Z][a-zA-Z'-]{0,24}$")
 
 LAYOUT_ROWS: dict[str, tuple[str, str, str]] = {
@@ -223,18 +224,41 @@ class OSKEngine:
         self.user_words: dict[str, int] = {}
         self._template_cache: dict[tuple[str, str], tuple[list[tuple[float, float]], list[tuple[float, float]]]] = {}
         self.last_autocorrect: tuple[str, str] | None = None
+        self._lexicon_path = Path(lexicon_path) if lexicon_path is not None else DEFAULT_LEXICON
+        self._aspell_path = Path(aspell_path) if aspell_path is not None else None
+        self._load_aspell_async = load_aspell_async
+        self._loads = 0     # moves when the words are let go, so a late load is dropped
+        self._loaded = False
 
         self.set_layout(layout)
-        self._load_lexicon(Path(lexicon_path) if lexicon_path is not None else DEFAULT_LEXICON)
         if self.personal and self.user_words_path is not None:
-            self._load_user_words()
+            self._read_user_words()
 
-        if aspell_path is not None and Path(aspell_path).is_file():
-            if load_aspell_async:
-                t = threading.Thread(target=self._merge_aspell, args=(Path(aspell_path),), daemon=True)
-                t.start()
+    def load(self) -> None:
+        """Read the words, which take 16 MB. The keyboard calls this when it shows, and anything that needs them does."""
+        with self._lock:
+            if self._loaded:
+                return
+            self._loaded = True
+            self._load_lexicon(self._lexicon_path)
+            for word, count in self.user_words.items():
+                self._add_word(word, 1500.0 + min(count, 50) * 150.0)
+            self._sort_buckets()
+            if self._aspell_path is None or not self._aspell_path.is_file():
+                return
+            if self._load_aspell_async:
+                threading.Thread(target=self._merge_aspell, args=(self._aspell_path, self._loads), daemon=True).start()
             else:
-                self._merge_aspell(Path(aspell_path))
+                self._merge_aspell(self._aspell_path, self._loads)
+
+    def release(self) -> None:
+        """Let go of the words. The layout and what the person taught the keyboard stay."""
+        with self._lock:
+            self._loads += 1
+            self._loaded = False
+            for held in (self.words, self.norm_map, self.by_prefix, self.by_ends, self.by_len_prefix,
+                         self.bigrams, self.contractions, self._template_cache):
+                held.clear()
 
     def set_layout(self, layout: str) -> None:
         code = (layout or 'us').split(',', 1)[0].split('_', 1)[0].lower()
@@ -315,17 +339,24 @@ class OSKEngine:
         for bucket in self.by_ends.values():
             bucket.sort(key=lambda e: -e.freq)
 
-    def _merge_aspell(self, path: Path) -> None:
+    def _merge_aspell(self, path: Path, load: int) -> None:
         extra = _decode_aspell_cwl(path)
         if not extra:
             return
+        # The keyboard is on screen by now, so a key waits for a few of the words at most.
+        for start in range(0, len(extra), MERGE_WORDS):
+            with self._lock:
+                if load != self._loads:
+                    return
+                for w in extra[start:start + MERGE_WORDS]:
+                    if w not in self.words and w not in self.norm_map:
+                        self._add_word(w, 60.0)
+            if self._load_aspell_async:
+                time.sleep(.0005)
         with self._lock:
-            for w in extra:
-                if w not in self.words and w not in self.norm_map:
-                    self._add_word(w, 60.0)
             self._sort_buckets()
 
-    def _load_user_words(self) -> None:
+    def _read_user_words(self) -> None:
         if not self.user_words_path or not self.user_words_path.is_file():
             return
         try:
@@ -338,8 +369,6 @@ class OSKEngine:
             for word, count in list(data.items())[:MAX_USER_WORDS]:
                 if isinstance(word, str) and _ALPHA_RE.match(word) and isinstance(count, int) and count > 0:
                     self.user_words[word] = min(count, 1000)
-                    self._add_word(word, 1500.0 + min(count, 50) * 150.0)
-            self._sort_buckets()
 
     def _save_user_words(self) -> None:
         if not self.personal or self.user_words_path is None:
@@ -378,7 +407,8 @@ class OSKEngine:
                 oldest = min(self.user_words.items(), key=lambda kv: kv[1])[0]
                 self.user_words.pop(oldest, None)
             self.user_words[cleaned] = self.user_words.get(cleaned, 0) + 1
-            self._add_word(cleaned, 1500.0 + min(self.user_words[cleaned], 50) * 150.0)
+            if self._loaded:
+                self._add_word(cleaned, 1500.0 + min(self.user_words[cleaned], 50) * 150.0)
             self._save_user_words()
         return True
 
@@ -443,6 +473,7 @@ class OSKEngine:
     ) -> list[str]:
         if sensitive or locked:
             return []
+        self.load()
         with self._lock:
             pw = (prev_word or '').strip().lower()
             raw = list(self.bigrams.get(pw, ()))
@@ -476,6 +507,7 @@ class OSKEngine:
         if not norm:
             return [lit], False
 
+        self.load()
         with self._lock:
             pw = (prev_word or '').strip().lower()
             bigram_boost = {b.lower(): (len(self.bigrams[pw]) - idx) * 1.1
@@ -627,6 +659,7 @@ class OSKEngine:
             ch = self.nearest_key(xy_pts[0][0], xy_pts[0][1])
             return [ch.upper() if (shifted or caps) else ch] if ch else []
 
+        self.load()
         with self._lock:
             res = _resample_polyline(xy_pts, RESAMPLE_N)
             shp = _normalize_shape(res)

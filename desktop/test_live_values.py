@@ -355,7 +355,7 @@ class ReadingTests(unittest.TestCase):
     def test_a_reading_that_fails_does_not_end_all_readings(self):
         s = self.settings
         s.pending, s.look_again, s.revision, s.selected_webcam = False, False, 0, None
-        s.pool, s.pulse, s.update = ThreadPoolExecutor(1), Mock(), Mock()
+        s.pool, s.pulse, s.held, s.update = ThreadPoolExecutor(1), Mock(), Mock(), Mock()
         self.addCleanup(s.pool.shutdown)
         with patch.object(settings, 'status', side_effect=[UnicodeDecodeError('utf-8', b'x', 0, 1, 'bad'), dict(manager=True)]):
             with contextlib.redirect_stderr(io.StringIO()):
@@ -371,7 +371,7 @@ class ReadingTests(unittest.TestCase):
 
     def test_an_action_during_a_reading_asks_for_another(self):
         s = self.settings
-        s.pulse, s.pool, s.pending, s.look_again = Mock(), Mock(), True, False
+        s.pulse, s.held, s.pool, s.pending, s.look_again = Mock(), Mock(), Mock(), True, False
         s.refresh(True)
         self.assertFalse(s.look_again)
         s.refresh()

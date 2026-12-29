@@ -19,11 +19,13 @@ from native_panel import NativePanel
 from native_dialogs import NativeDialogs
 from native_launcher import NativeLauncher
 from art import wallpaper
+import rest
 
 HEARTBEAT_TIMEOUT_SECONDS = 8.0
 TICK_STALL_SECONDS = 2.5
 WAKE_GRACE_SECONDS = 15.0
 PING_SECONDS = 4.0  # each one wakes both processes
+PING_REST_SECONDS = 20.0  # while nobody uses the desktop
 QUEUE_MAXSIZE = 256
 # One event carries every path of a drop, so a few hundred files fit.
 MAX_EVENT_BYTES = 4 * 1024 * 1024
@@ -241,6 +243,8 @@ class NativeLayers:
     def send(self, kind, data=b'', **fields):
         if self._stopped or self.recovering or self.pending is None:
             return
+        if kind != 'ping':
+            rest.stir()
         try:
             self.pending.put_nowait((dict(kind=kind, length=len(data), **fields), data))
         except queue.Full:
@@ -257,6 +261,8 @@ class NativeLayers:
             return
         self.note_reply()
         kind = message.get('kind')
+        if kind != 'pong':
+            rest.stir()
         if kind.startswith('panel'):
             self.panel.dispatch(message)
         elif kind in ('mediaControls', 'controlCapture', 'powerControls'):
@@ -382,9 +388,15 @@ class NativeLayers:
             if self.silence > HEARTBEAT_TIMEOUT_SECONDS:
                 self._on_helper_failed(self.generation)
                 return
-        if not self.awaiting_ping and now - self.last_ping >= PING_SECONDS - .5:
+        often = PING_REST_SECONDS if rest.resting() else PING_SECONDS
+        if not self.awaiting_ping and now - self.last_ping >= often - .5:
             self.awaiting_ping, self.last_ping = True, now
             self.send('ping')
+
+    def look(self):
+        """Show what changed without a word."""
+        if self.recovering:
+            return
         self.controls.tick()
         self.panel.tick()
         self.dock()

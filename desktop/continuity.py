@@ -24,6 +24,7 @@ try:
     from gi.repository import Gio, GLib
 except (ImportError, ValueError):  # pragma: no cover - pure stdlib unit env
     Gio = GLib = None
+import rest
 
 MAX_CONTROL_LINE_BYTES = 4 * 1024 * 1024     # the paths of thousands of files
 SCAN_SECONDS = 15
@@ -558,7 +559,7 @@ class ContinuityService:
         self._kdeconnect = KDEConnectAdapter(bus=bus, started=self.runtime_dir / 'kdeconnect-started.json')
         self._control_sock: socket.socket | None = None
         self._control_watch = 0
-        self._tick_timer = 0
+        self._each_second = 0
         self._stopped = False
 
         self._load_persisted_state()
@@ -570,7 +571,7 @@ class ContinuityService:
         elif self._turned_off:
             self._end_kde_connect()
         if GLib is not None and desktop is not None:
-            self._tick_timer = GLib.timeout_add_seconds(1, self._on_tick)
+            self._each_second = rest.every_second(self.check_timers, busy=lambda: self.scanning)
 
     # --- What is kept, and what Files reads ---
 
@@ -769,12 +770,6 @@ class ContinuityService:
         if self.sharing_privacy != bool(active):
             self.sharing_privacy = bool(active)
             self._emit_change()
-
-    def _on_tick(self) -> bool:
-        if self._stopped:
-            return False
-        self.check_timers()
-        return True
 
     def check_timers(self) -> bool:
         """The lock screen, the end of a search, and what Files left when it could not reach the socket."""
@@ -1621,7 +1616,8 @@ class ContinuityService:
 
     def shutdown(self) -> None:
         self._stopped = True
-        for name in ('_tick_timer', '_refresh_timer', '_control_watch'):
+        rest.stop(self._each_second)
+        for name in ('_refresh_timer', '_control_watch'):
             if getattr(self, name):
                 GLib.source_remove(getattr(self, name))
                 setattr(self, name, 0)

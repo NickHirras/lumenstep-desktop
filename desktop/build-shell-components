@@ -50,6 +50,7 @@ task_media_helpers() {
     chmod 755 /usr/lib/lumenstep/media-key
     gcc -O2 -Wall -o /usr/lib/lumenstep/mic-peak desktop/mic-peak.c -lpulse -lm
     chmod 755 /usr/lib/lumenstep/mic-peak
+    gcc -O2 -Wall -Wextra -shared -fPIC -o /usr/lib/lumenstep/processes.so desktop/lumen-processes.c
     if [[ -f login/lumen-power-helper.c ]]; then
         gcc -O2 -Wall -Wextra -std=gnu11 -o /usr/libexec/lumen-power-helper login/lumen-power-helper.c
         chmod 755 /usr/libexec/lumen-power-helper

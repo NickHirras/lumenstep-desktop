@@ -18,8 +18,10 @@ except (ImportError, ValueError):  # pragma: no cover - pure unit tests
     Gio = GLib = None
 
 from osk_engine import OSKEngine, default_user_words_path
+import resident
 
 PREF_FILENAME = 'lumenstep-osk.json'
+WORDS_KEPT_SECONDS = 300    # after the keyboard hides
 TABLET_STATE_FILE = 'lumen-tablet-state.json'
 TABLET_SOCK_FILE = 'lumen-tablet.sock'
 ACTIVE_APP_FILE = 'lumen-active'
@@ -211,6 +213,7 @@ class OSKService:
         # Subprocess & monitors
         self._proc: subprocess.Popen | None = None
         self._stdout_watch = 0
+        self._words_timer = 0
         self._rx_buf = b''
         self._runtime_monitor = None
         self._last_note = ''
@@ -541,6 +544,7 @@ class OSKService:
         if not self.output:
             return
         self.visible = True
+        self._keep_words()
         if self.hides_text() or self.ime_purpose == PURPOSE_TERMINAL:
             self.shift_state = 0
         elif self.prefs.get('auto_capitalize', True) and not self.current_word and not self.prev_word:
@@ -564,12 +568,29 @@ class OSKService:
         if not self.visible:
             return
         self.visible = False
+        self._keep_words()
         self._clear_modifiers()
         self._reset_word_buffer()
         layers = getattr(self.desktop, 'layers', None)
         if layers is not None:
             layers.send('oskState', present=0)
         self._notify_shell()
+
+    def _keep_words(self) -> None:
+        """Have the words while the keyboard shows and for a while after, not all day."""
+        if self._words_timer:
+            GLib.source_remove(self._words_timer)
+            self._words_timer = 0
+        if self.visible:
+            self.engine.load()
+        elif GLib is not None:
+            self._words_timer = GLib.timeout_add_seconds(WORDS_KEPT_SECONDS, self._release_words)
+
+    def _release_words(self) -> bool:
+        self._words_timer = 0
+        self.engine.release()
+        resident.give_back()
+        return False
 
     def toggle(self) -> None:
         if self.visible:
@@ -701,7 +722,7 @@ class OSKService:
             self.super_state = 0
 
     def _sync_candidates(self) -> None:
-        if not self._predictions_active():
+        if not self.visible or not self._predictions_active():
             self.candidates = ['', '', '']
             return
         cands, _ = self.engine.predict_tap(
@@ -1127,6 +1148,9 @@ class OSKService:
 
     def shutdown(self) -> None:
         self._stopped = True
+        if self._words_timer:
+            GLib.source_remove(self._words_timer)
+            self._words_timer = 0
         if self._stdout_watch and GLib is not None:
             GLib.source_remove(self._stdout_watch)
             self._stdout_watch = 0

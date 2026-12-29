@@ -1593,7 +1593,6 @@ class CastingService:
             srv.bind(str(sock_path))
             os.chmod(sock_path, 0o600)
             srv.listen(8)
-            srv.settimeout(0.5)
             self._sock = srv
             self._sock_thread = threading.Thread(target=self._serve_socket, daemon=True, name='cast-ipc')
             self._sock_thread.start()
@@ -1604,8 +1603,6 @@ class CastingService:
         while not self._stopped and self._sock is not None:
             try:
                 conn, _ = self._sock.accept()
-            except socket.timeout:
-                continue
             except OSError:
                 break
             try:
@@ -1675,6 +1672,7 @@ class CastingService:
         srv, self._sock = self._sock, None
         if srv is not None:
             try:
+                srv.shutdown(socket.SHUT_RDWR)  # Ends the wait for a caller. Closing it alone does not.
                 srv.close()
             except OSError:
                 pass

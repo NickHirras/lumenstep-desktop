@@ -42,15 +42,29 @@ def command(*args, timeout=5):
 
 
 class PulseQueries:
-    """Share read-only pactl replies while the subscription is delivering events."""
+    """Share read-only pactl replies while the subscription is delivering events.
 
-    def __init__(self):
+    `changed` is called on the subscription's thread when a device changes, or nothing says so any longer.
+    """
+
+    def __init__(self, changed=lambda: None):
         self._lock = threading.Lock()
         self._replies = None
+        self._changed = changed
+
+    @property
+    def live(self):
+        return self._replies is not None
 
     def subscription(self, connected):
         with self._lock:
-            self._replies = {} if connected else None
+            was, self._replies = self._replies, {} if connected else None
+        if was is not None or connected:
+            self._changed()
+
+    def event(self):
+        self.invalidate()
+        self._changed()
 
     def invalidate(self):
         with self._lock:
@@ -84,7 +98,7 @@ class PulseQueries:
             # An event during the query replaces the dictionary. Never refill
             # the new one with a reply from before the change.
             if self._replies is replies:
-                replies[args] = (now + 15, reply)
+                replies[args] = (now + 60, reply)
         return reply
 
 

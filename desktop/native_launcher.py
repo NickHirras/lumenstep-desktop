@@ -732,9 +732,6 @@ class NativeLauncher:
         self.files.forget()
         self.web.forget()
         self.results(show=True)
-        if not _locked():
-            # The first `define` would otherwise wait while the word index is read.
-            threading.Thread(target=reference_mcp.warm_offline_dictionary, name='lumen-dictionary', daemon=True).start()
 
     def refresh(self):
         self.signature = None
@@ -788,6 +785,9 @@ class NativeLauncher:
                 lambda: self._copy(value), value=value)
         if _locked():
             return rows
+        if len(query) > 1 and 'define'.startswith(query.casefold()):
+            # The word would otherwise wait while the index is read.
+            threading.Thread(target=reference_mcp.warm_offline_dictionary, name='lumen-dictionary', daemon=True).start()
         asked = re.fullmatch(r'define\s+(.+)', query, re.I)
         word = reference_mcp.lexical_term(asked[1]) if asked else ''
         found = reference_mcp.lookup_offline_dictionary(word, max_definitions=1) if word else None

@@ -27,7 +27,9 @@ class MediaLogicTests(unittest.TestCase):
             pulse.subscription(True)
             self.assertEqual(pulse.read(*query), 'c')
             self.assertEqual(pulse.read(*query), 'c')
-            clock.return_value += 16
+            clock.return_value += 59
+            self.assertEqual(pulse.read(*query), 'c')
+            clock.return_value += 2
             self.assertEqual(pulse.read(*query), 'd')
             pulse.invalidate()
             self.assertEqual(pulse.read(*query), 'e')
@@ -35,6 +37,18 @@ class MediaLogicTests(unittest.TestCase):
             self.assertEqual(pulse.read(*query), 'f')
             with self.assertRaises(ValueError):
                 pulse.read('pactl', 'set-source-mute', 'mic', '1')
+
+    def test_a_device_that_changes_is_told_once_and_a_choice_made_here_is_not(self):
+        told = []
+        pulse = media.PulseQueries(lambda: told.append(1))
+        pulse.subscription(False)   # There was none.
+        self.assertEqual((told, pulse.live), ([], False))
+        pulse.subscription(True)
+        pulse.event()
+        pulse.invalidate()
+        self.assertEqual((len(told), pulse.live), (2, True))
+        pulse.subscription(False)
+        self.assertEqual((len(told), pulse.live), (3, False))
 
     def test_pulse_does_not_cache_errors_recordings_or_superseded_results(self):
         pulse = media.PulseQueries()

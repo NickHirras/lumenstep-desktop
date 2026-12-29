@@ -21,6 +21,7 @@ import appearance
 import clock_format
 from notifications import Store, POWER, PRINTERS, FOCUS, UPDATES, CAPTURE, UNKNOWN, POLICY, TOKENS
 import power
+import rest
 from switcher import APP_ID_TO_DESKTOP, rounded_rect
 
 APP_ICONS = {desktop.removesuffix('.desktop'): key for key, desktop in APP_ID_TO_DESKTOP.items()}
@@ -227,7 +228,7 @@ class Notifications(Store):
             from mail_alerts import MailAlerts
             self.mail = MailAlerts(self)
             self.mail.poll()
-            GLib.timeout_add_seconds(1, self.mail.poll)
+            rest.every_second(self.mail.poll)
         self.monitors = []
         directories = {self.runtime, out}
         for directory in directories:
@@ -242,7 +243,7 @@ class Notifications(Store):
         if len(self.monitors) == len(directories):
             # File and window events drive updates. Retain a grouped backstop
             # for theme changes, pre-existing requests and missed events.
-            GLib.timeout_add_seconds(1, self.poll)
+            rest.every_second(self.poll)
         else:
             self._fast_poll = GLib.timeout_add(200, self.poll)
 
@@ -400,8 +401,11 @@ class Notifications(Store):
         if len(args) > 1 and args[1].get_basename() in ('locked', 'sharing', 'presenting'):
             # Even a marker removed before this event was dispatched ends consent.
             self.desktop.capture.demo.revoke()
+        if len(args) > 1 and args[1].get_basename() in ('lock-failed', 'power-failed'):
+            self.desktop.settings.refresh(True)     # It says so.
         if len(args) == 1 or args[1].get_basename() in (
                 'locked', 'sharing', 'presenting', 'focus-panel', 'show-notifications'):
+            rest.stir()
             self.poll()
 
     def _watch_visibility(self):
@@ -1487,6 +1491,9 @@ class History:
             bd.destroy()
         if self.window is not None:
             win, self.window = self.window, None
+            if not self.redacted and hasattr(self, 'list'):
+                # The scroller only lets go of the list. Its cards point back here, so they would stay for good.
+                self.list.destroy()
             win.destroy()
         self.rows.clear()
 

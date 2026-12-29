@@ -6,6 +6,8 @@ import os
 import shutil
 import subprocess
 import threading
+import resident
+resident.configure()
 import gi
 gi.require_version('Gtk', '3.0')
 gi.require_version('GtkLayerShell', '0.1')
@@ -49,6 +51,7 @@ from assistant_broker import AssistantBroker
 from widgets import WidgetBroker
 from console_server import ConsoleServer
 from console_summon import Summon
+import rest
 
 PERSONAL = 'LUMEN_PERSONAL' in os.environ
 INSTALLED = 'LUMEN_INSTALLED' in os.environ
@@ -68,6 +71,21 @@ PROGRAMS = {
     'Store': ('LumenStore', ['env', 'LUMEN_STORE_OFFLINE=0' if PERSONAL else 'LUMEN_STORE_OFFLINE=1', *([] if INSTALLED else ['LUMEN_STORE_PREVIEW=1']),
         'bash', 'store/start', '-GSBackend', 'libgnustep-wayland']),
 }
+
+def watch_exit(proc, then):
+    """An app that ends before it shows a window has no event of its own, and the Dock says it is opening."""
+    try:
+        ended = os.pidfd_open(proc.pid)
+    except (OSError, TypeError):
+        return
+
+    def gone(*_):
+        os.close(ended)
+        rest.stir()
+        then()
+        return False
+    GLib.io_add_watch(ended, GLib.PRIORITY_DEFAULT, GLib.IO_IN, gone)
+
 
 def application_package(title):
     # Listen keeps Music's package and desktop ID across upgrades.
@@ -418,7 +436,11 @@ class Desktop:
         self.workspace = session_restore.Workspace(self, PROGRAMS)
         self.tick()
         (OUT / 'ready').touch()
-        GLib.timeout_add_seconds(1,self.tick)
+        self.switcher.add_windows_listener(lambda *_: rest.stir())
+        rest.allow()
+        rest.every_second(self.tick, busy=lambda: bool(
+            self.settings.channel or self.capture.state != 'idle' or self.dictation.state != 'idle' or self.captions.enabled))
+        rest.every_second(lambda: self.layers.tick(), always=True)
         if TEST:
             GLib.timeout_add(600, self.exercise)
         else:
@@ -822,7 +844,7 @@ class Desktop:
             self._was_locked = locked_now
         if self.console:
             self.console.events.check_access()
-        self.layers.tick()
+        self.layers.look()
         for name,proc in list(self.apps.items()):
             if proc.poll() is not None:
                 del self.apps[name]
@@ -859,6 +881,7 @@ class Desktop:
         proc = spawn_app(name, argv, args, restore_env, startup_id, already_running)
         if name not in self.apps or self.apps[name].poll() is not None:
             self.apps[name] = proc
+            watch_exit(proc, lambda: self.tick())
         self.redraw_app(name)
         return False
 

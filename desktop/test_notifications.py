@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Policy and real-bus integration. See desktop/notification-test."""
+import gc
 import json
 import os
 from pathlib import Path
@@ -10,6 +11,7 @@ import tempfile
 import threading
 import time
 import unittest
+import weakref
 from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -796,8 +798,10 @@ class Session(unittest.TestCase):
         self.atspi('Notifications, 1 needs attention, 1 new group')
         self.atspi('Mail · New message')
         self.keys("-k", "Shift_L")
-        bounds = diff.crop((1160, 0, 1440, 36)).getbbox()
-        self.click(1160+(bounds[0]+bounds[2])/2, 18)
+        # The bell changed too. It is the last thing that did, a gap after the cue, and moves with the clock's date.
+        columns = [x for x in range(1440) if diff.crop((x, 0, x+1, 36)).getbbox()]
+        start = next(x for x, before in zip(columns[:0:-1], columns[-2::-1]) if x - before > 8)
+        self.click((start+columns[-1])/2, 18)
         wait(lambda: n.history)
         self.shot("pointer")
         self.keys('-k', 'Escape')
@@ -853,10 +857,14 @@ class Session(unittest.TestCase):
         self.assertFalse(n.activate(item, 'save'))
         self.keys('-M', 'logo', '-k', 'n', '-m', 'logo')
         wait(lambda: n.history)
+        shown = weakref.ref(n.history)
         locked = n.runtime/'locked'
         locked.touch()
         wait(lambda: not n.history)
         locked.unlink()
+        pump()
+        gc.collect()
+        self.assertIsNone(shown(), 'a closed list of notifications was never let go')
         n.next_cue = 0
         n.silence.clear()
         sharing = n.runtime/'sharing'

@@ -170,6 +170,17 @@ class DictionaryTests(Fixture):
                      'x' * 49, 'me@example.org', 'foo_bar', None, 7, ['harbor']):
             self.assertEqual(ref.lexical_term(term), '', term)
 
+    def test_the_index_goes_when_nobody_looks_anything_up(self):
+        write_dictionary(self.dir, 'wn', ENTRIES)
+        with mock.patch.multiple(ref, KEEP_SECONDS=.2, _keeper=None):
+            self.assertTrue(ref.lookup_offline_dictionary('harbor')['found'])
+            self.assertTrue(ref._loaded)
+            keeper = ref._keeper
+            if keeper:
+                keeper.join(5)
+            self.assertFalse(ref._loaded)
+        self.assertTrue(ref.lookup_offline_dictionary('harbor')['found'])
+
     def test_no_subprocess_or_socket(self):
         write_dictionary(self.dir, 'wn', ENTRIES)
         with mock.patch('subprocess.Popen', side_effect=AssertionError), \

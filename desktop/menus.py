@@ -5,6 +5,7 @@ from gi.repository import Gio, GLib
 from Xlib import X, display, error
 
 from registrar import Registrar
+import rest
 
 
 class GlobalMenu:
@@ -34,9 +35,9 @@ class GlobalMenu:
         # The compositor atomically publishes Wayland focus and menu changes.
         # Keep a coalesced backstop for lost events and poll faster without a watch.
         if self.monitor:
-            self._poll = GLib.timeout_add_seconds(1, self.refresh)
+            rest.every_second(self.refresh)
         else:
-            self._poll = GLib.timeout_add(250, self.refresh)
+            GLib.timeout_add(250, self.refresh)
 
     def add_listener(self, callback):
         if callback not in self.listeners:
@@ -48,6 +49,7 @@ class GlobalMenu:
 
     def focus_changed(self, monitor, file, other, event):
         if file.get_path() == self.snapshot:
+            rest.stir()
             self.refresh()
 
     def connect_x(self):

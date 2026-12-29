@@ -14,6 +14,7 @@ from gi.repository import GLib
 from Xlib import X, Xatom, display
 
 import menus
+import rest
 
 
 @unittest.skipUnless(os.environ.get('DISPLAY') and os.environ.get('DBUS_SESSION_BUS_ADDRESS'), 'needs a display and a bus')
@@ -29,7 +30,7 @@ class LateMenu(unittest.TestCase):
         shown = []
         menu = menus.GlobalMenu({})
         self.assertIsNotNone(menu.monitor)
-        GLib.source_remove(menu._poll)  # Only what X says may bring it here.
+        rest._seconds.checks.clear()  # Only what X says may bring it here.
         self.addCleanup(menu.x.close) if menu.x else None
         menu.add_listener(lambda active, _generation: shown.append(active))
         menu.refresh()

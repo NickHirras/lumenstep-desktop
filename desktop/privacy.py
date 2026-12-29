@@ -19,7 +19,9 @@ import threading
 import time
 
 import media
+import processes
 from privacy_events import CameraWatch, PipeWireWatch
+import rest
 
 try:
     from gi.repository import Gio, GLib
@@ -45,7 +47,6 @@ CAP_SHORT_LABELS = {
 
 RECENT_LINGER_SECONDS = 5.0
 POPOVER_WIDTH = 320
-POLL_INTERVAL_SECONDS = 1.0
 TEST_HOOK_FILENAME = 'lumen-privacy-test.json'
 
 _GENERIC_WRAPPERS = frozenset({
@@ -697,8 +698,9 @@ def probe_screen_capture_processes(
     own_set = {int(p) for p in own_pids if _parse_int(p) is not None}
     capture_set = {int(p) for p in capture_pids if _parse_int(p) is not None}
     accesses: list[PrivacyAccess] = []
+    found = processes.running(_SCREEN_CAPTURE_BINS | {'ffmpeg'}, proc_dir)
     try:
-        entries = list(proc_dir.iterdir())
+        entries = list(proc_dir.iterdir()) if found is None else [proc_dir / pid for pid in found]
     except OSError:
         return []
     for entry in entries:
@@ -1407,7 +1409,7 @@ class PrivacyController:
         self._polling = False
         self._pending_refresh = False
         self._stopped = False
-        self._poll_timer = 0
+        self._each_second = 0
         self._expiry_timer = 0
         self._debounce_timer = 0
         self._camera_source = 0
@@ -1415,8 +1417,10 @@ class PrivacyController:
         self._pa_proc = None
         self._pa_thread = None
         self._last_sharing = False
-        self._last_process = ''
-        self._in_use = True
+        self._load = None
+        self._last_process = b''
+        self._recorders: set[str] = set()
+        self._watch_streams = True  # Until the first look.
         self._leases: dict[str, PrivacyAccess] = {}
         self._leases_lock = threading.Lock()
 
@@ -1429,8 +1433,7 @@ class PrivacyController:
             self.refresh_now()
 
     def _start_monitors(self) -> None:
-        # Wakes together with the shell's other timers.
-        self._poll_timer = GLib.timeout_add_seconds(int(POLL_INTERVAL_SECONDS), self._on_poll_tick)
+        self._each_second = rest.every_second(self._on_poll_tick, always=True)
         rt = getattr(self.backend, 'runtime_dir', None)
         if rt is not None and Gio is not None:
             try:
@@ -1475,7 +1478,7 @@ class PrivacyController:
                             connected = True
                             pulse.subscription(True)
                         elif any(name in line for name in (' on source', ' on server', ' on card', ' on sink ')):
-                            pulse.invalidate()
+                            pulse.event()
                         if first or ' on source' in line or ' on server' in line:
                             GLib.idle_add(self._schedule_debounced_refresh)
                 proc.wait()
@@ -1512,21 +1515,45 @@ class PrivacyController:
         self.refresh_now()
         return False
 
-    def _on_poll_tick(self) -> bool:
+    def _events(self) -> bool:
+        """Does everything that can start or stop a stream say so?"""
+        backend = self.backend
+        return (self._rt_monitor is not None and isinstance(backend, SystemProbeBackend) and backend.cameras.live
+                and (backend.pipewire is None or backend.pipewire.objects() is not None))
+
+    def _on_poll_tick(self) -> None:
         """Streams and cameras say when they start. A screen recorder run by name does not, but it is a new process."""
         if self._stopped:
-            return False
-        try:
-            process = Path('/proc/loadavg').read_text().split()[-1]
-        except OSError:
-            process = ''
-        backend, demo = self.backend, getattr(getattr(self.desktop, 'capture', None), 'demo', None)
-        events = (self._rt_monitor is not None and isinstance(backend, SystemProbeBackend) and backend.cameras.live
-                  and (backend.pipewire is None or backend.pipewire.objects() is not None))
-        if not events or self._in_use or process != self._last_process or not process or (demo and demo.owner):
+            return
+        process = self._newest_process()
+        demo = getattr(getattr(self.desktop, 'capture', None), 'demo', None)
+        if not self._events() or self._watch_streams or not process or (demo and demo.owner):
             self._last_process = process
             self.refresh_now()
-        return True
+        elif process != self._last_process and not self._polling:
+            self._last_process = process
+            self._pool.submit(self._look_for_recorders)
+
+    def _newest_process(self) -> bytes:
+        """The number of the process started last, or nothing."""
+        try:
+            if self._load is None:
+                self._load = os.open('/proc/loadavg', os.O_RDONLY | os.O_CLOEXEC)
+            return os.pread(self._load, 128, 0).split()[-1]
+        except (OSError, IndexError):
+            return b''
+
+    def _look_for_recorders(self) -> None:
+        """A new process is seldom a recorder. Only one that is asks for everything, which starts programs too."""
+        found = {access.stream_id for access in probe_screen_capture_processes(
+            resolver=self.backend.resolver, own_pids={os.getpid()})}
+        if found != self._recorders:
+            GLib.idle_add(lambda: self.refresh_now() and False)
+
+    def _ends_unsaid(self, access) -> bool:
+        """Can this stream end without an event? Then look each second until it has."""
+        kind = access.stream_id.partition(':')[0]
+        return kind not in ('pw', 'v4l2', 'pa') or kind == 'pa' and not self.backend.pulse.live
 
     def refresh_now(self) -> None:
         if self._stopped:
@@ -1551,7 +1578,9 @@ class PrivacyController:
             except Exception:
                 result = None
             if isinstance(result, dict):
-                self._in_use = bool(result.get('accesses'))
+                accesses = result.get('accesses') or []
+                self._watch_streams = any(map(self._ends_unsaid, accesses))
+                self._recorders = {access.stream_id for access in accesses if access.stream_id.startswith('proc:')}
                 self._apply_probe_result(result)
             if demo and demo.shown_to and not (isinstance(result, dict) and result.get('screen_probe_ok', True)):
                 self.desktop.capture.restore_privacy()  # Nobody can say who sees the screen now.
@@ -1759,7 +1788,8 @@ class PrivacyController:
         with self._leases_lock:
             self._leases.clear()
         self.hide()
-        for attr in ('_poll_timer', '_expiry_timer', '_debounce_timer'):
+        rest.stop(self._each_second)
+        for attr in ('_expiry_timer', '_debounce_timer'):
             tid = getattr(self, attr, 0)
             if tid and GLib is not None:
                 GLib.source_remove(tid)
@@ -1769,6 +1799,9 @@ class PrivacyController:
             self._camera_source = 0
         if hasattr(self.backend, 'stop'):
             self.backend.stop()
+        if self._load is not None:
+            os.close(self._load)
+            self._load = None
         if self._rt_monitor is not None:
             self._rt_monitor.cancel()
             self._rt_monitor = None

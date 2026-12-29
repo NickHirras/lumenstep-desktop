@@ -17,6 +17,7 @@ import cairo
 import gi
 gi.require_version('Gtk', '3.0')
 from gi.repository import Gio, Gtk, GLib, Gdk
+import processes
 
 SYS_ROOT = Path('/sys')
 PROC_ROOT = Path('/proc')
@@ -651,7 +652,8 @@ def scan_agent_processes(procfs=PROC_ROOT, uid=None):
     """Name the user's running agent CLIs. Reads command names, never their output."""
     uid = os.getuid() if uid is None else uid
     found = set()
-    for pid in _process_ids(procfs, uid):
+    maybe = processes.titled((*AGENT_COMMANDS, *AGENT_RUNTIMES), uid) if str(procfs) == '/proc' else None
+    for pid in _process_ids(procfs, uid) if maybe is None else maybe:
         directory = f'{procfs}/{pid}'
         comm = _read_proc(f'{directory}/comm', 64).strip().decode('utf-8', 'replace')
         if comm not in AGENT_COMMANDS and not comm.startswith(AGENT_RUNTIMES):
@@ -1776,6 +1778,11 @@ class PowerManager:
 
     def _tolerance(self, light):
         return level_rounding(light)
+
+    @property
+    def settling(self):
+        """Does a rule that just set the brightness wait for the hardware to report it?"""
+        return bool(self._settling and self._state.get('backlight'))
 
     def _undimmed(self, state):
         """Hide the seat's idle dimming, which is neither a choice nor a new baseline."""

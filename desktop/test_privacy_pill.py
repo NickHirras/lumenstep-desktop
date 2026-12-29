@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import testenv
 testenv.isolate(integration=__name__ == '__main__' and sys.argv[1:2] != ['unit'])
 
+from gi.repository import GLib
 import privacy
 from privacy_events import CameraWatch, PipeWireWatch
 
@@ -402,19 +403,58 @@ class PrivacyUnitTests(unittest.TestCase):
             self.addCleanup(control.shutdown)
             if not backend.cameras.live:
                 self.skipTest('this container keeps its cameras to itself')
+            control._polling = False
+            self.assertRegex(control._newest_process(), rb'^\d+$')
             refresh.reset_mock()
-            with patch('privacy.Path.read_text', return_value='0.1 0.2 0.3 1/200 4242'):
-                control._on_poll_tick()  # The first look finds a new process number.
-                control._in_use = False
+            process = self.enterContext(patch.object(control, '_newest_process', return_value=b'4242'))
+            recorders = self.enterContext(patch('privacy.probe_screen_capture_processes', return_value=[]))
+
+            def tick():
                 control._on_poll_tick()
-                refresh.assert_called_once()
-                control._in_use = True  # Something is shown, so see when it ends.
-                control._on_poll_tick()
-                self.assertEqual(refresh.call_count, 2)
-            control._in_use = False
-            with patch('privacy.Path.read_text', return_value='0.1 0.2 0.3 1/201 4243'):
-                control._on_poll_tick()  # A recorder may have started.
-            self.assertEqual(refresh.call_count, 3)
+                control._pool.submit(lambda: None).result(5)
+                while GLib.MainContext.default().iteration(False):
+                    pass
+
+            tick()  # Nothing was looked at yet.
+            refresh.assert_called_once()
+            control._watch_streams = False
+            tick()
+            refresh.assert_called_once()
+            recorders.assert_not_called()
+
+            process.return_value = b'4243'  # Another process, but not a recorder. Asking for all would start more.
+            tick()
+            recorders.assert_called_once()
+            refresh.assert_called_once()
+
+            process.return_value = b'4244'
+            recorders.return_value = [privacy.PrivacyAccess(capability=privacy.CAP_SCREEN, app_id='kooha',
+                                                            app_name='Kooha', stream_id='proc:4244:screen')]
+            tick()
+            self.assertEqual(refresh.call_count, 2)
+
+            process.return_value = b''  # Nobody can say. Look each second.
+            tick()
+            tick()
+            self.assertEqual(refresh.call_count, 4)
+
+    def test_what_ends_without_an_event_is_watched_until_it_has(self):
+        backend = privacy.SystemProbeBackend(runtime_dir=self.root)
+        backend._has_pactl = backend._has_pw_dump = False
+        control = privacy.PrivacyController(SimpleNamespace(), backend=backend)
+        self.addCleanup(control.shutdown)
+
+        def watched(stream_id):
+            return control._ends_unsaid(privacy.PrivacyAccess(
+                capability=privacy.CAP_MIC, app_id='sample', app_name='Sample', stream_id=stream_id))
+
+        for stream_id in ('proc:12:screen', 'mic-lease:/run/a', 'marker:/run/sharing', 'hook:1'):
+            self.assertTrue(watched(stream_id), stream_id)
+        for stream_id in ('pw:34:screen', 'v4l2:12:/dev/video0'):
+            self.assertFalse(watched(stream_id), stream_id)
+        self.assertTrue(watched('pa:7'))        # Nothing says when a microphone is let go,
+        backend.pulse.subscription(True)
+        self.assertFalse(watched('pa:7'))       # until the subscription does.
 
     def test_notifications_sharing_dnd_suppression(self):
         from notifications import Store
