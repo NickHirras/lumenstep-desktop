@@ -333,6 +333,17 @@ class DisplayOutput:
             return f'{title} ({self.name})'
         return self.name
 
+    def settings_name(self) -> str:
+        if is_internal_connector(self.name):
+            return 'Built-in display'
+        make, model = (self.make or '').strip(), (self.model or '').strip()
+        if make.casefold() == 'lenovo group limited':
+            make = 'Lenovo'
+            model = model.removeprefix('LEN ')
+        if not make or model.casefold().startswith(make.casefold()):
+            return model or self.name
+        return f'{make} {model}'.strip()
+
     def short_label(self) -> str:
         if self.model and self.model.strip():
             return self.model.strip()
@@ -808,7 +819,9 @@ def outputs_equivalent(a: list[DisplayOutput], b: list[DisplayOutput]) -> bool:
         ma, mb = oa.active_mode(), ob.active_mode()
         if ma is None and mb is None:
             continue
-        if ma is None or mb is None or not ma.matches(mb):
+        # A compositor can advertise 59.951 and 60 Hz as separate choices.
+        # The tolerance for finding a compatible saved mode would conflate them.
+        if ma is None or mb is None or not ma.matches(mb) or ma.refresh_mhz != mb.refresh_mhz:
             return False
     return True
 
@@ -3087,8 +3100,13 @@ class DisplaysPane:
     # Apply, Independent Watchdog, Confirmation Timeout, and Rollback
     # ------------------------------------------------------------------
 
-    def apply_changes(self) -> bool:
-        """Validate, apply draft display changes, and require timed confirmation."""
+    def _apply_failed(self, message):
+        self._show_banner(message, error=True)
+        self._update_action_buttons()
+        return False
+
+    def apply_changes(self, *, immediate=None) -> bool:
+        """Preview a layout, or verify it immediately and report the accepted change."""
         if self._applying or self._confirming:
             return False
         if not self.live_outputs or not self.draft_outputs:
@@ -3107,8 +3125,7 @@ class DisplaysPane:
                     if _rects_overlap(a.x, a.y, *a.logical_size(), b.x, b.y, *b.logical_size()):
                         raise DisplayError('Arrange displays so they do not overlap.')
         except DisplayError as exc:
-            self._show_banner(str(exc), error=True)
-            return False
+            return self._apply_failed(str(exc))
 
         before = [o.clone() for o in self.live_outputs]
 
@@ -3148,11 +3165,14 @@ class DisplaysPane:
                 self._apply_queried_outputs(now, self._revision)
                 return False
             if problem:
-                self._show_banner(problem, error=True)
-                self._update_action_buttons()
-                return False
+                return self._apply_failed(problem)
             self._rollback_outputs = before
             self._applied_outputs = [o.clone() for o in desired]
+            if immediate is not None:
+                # Same readback and watchdog as Keep, without a sheet or a timer.
+                self._confirming = True
+                self._confirm_deadline = time.monotonic() + self.confirm_seconds
+                return self.confirm_changes(finished=immediate)
             self._begin_confirmation()
             if self._watchdog:
                 self._watchdog.set_deadline(self._confirm_deadline + self.watchdog_grace_seconds)
@@ -3291,7 +3311,7 @@ class DisplaysPane:
             except Exception:
                 pass
 
-    def confirm_changes(self) -> bool:
+    def confirm_changes(self, *, finished=None) -> bool:
         """Confirm the applied display settings, disarm rollback, and persist if personal."""
         if not self._confirming or self._checking:
             return False
@@ -3314,6 +3334,7 @@ class DisplaysPane:
                 return False
             self._confirming = False
             self._close_confirm_dialog()
+            before = self._rollback_outputs
             self._rollback_outputs = None
             self._applied_outputs = None
 
@@ -3330,6 +3351,8 @@ class DisplaysPane:
             else:
                 self._show_banner('Display settings applied for this session.', error=False)
 
+            if finished is not None:
+                finished(before, current_live)
             self._sync_ui_from_draft()
             return True
 

@@ -692,6 +692,14 @@ Open related documents as tabs in the last active document window. Hide the tab 
 
 **Rejected** — A prechecked box still asks everyone to read it and decide whether it applies this time. Move the decision to Settings and keep it there.
 
+### Display changes
+
+Apply one completed choice at a time. Selecting a display, highlighting a menu item or dragging a tile before release changes no hardware. Show each connected display once in the map, including displays that are off. Keep the numbering consistent with **Identify**. The selected display’s controls follow the map. Offer only the refresh rates for the current resolution and show the effective workspace under **Scale**.
+
+Apply placement and usable scale changes immediately with Undo. Preview a new resolution, refresh rate, manual orientation, a change to which displays are on, or a scale that leaves too little workspace for recovery. Keep any necessary scale, refresh rate and placement adjustments in the same preview. Name the display and change in the [15-second sheet](#3-dialogs-and-feedback). Keep at least one display on. Verify the result before saving, including on Undo. Never apply an old layout to a different set of displays.
+
+**Acceptance.** With two displays, move one by pointer and by keyboard and undo each move. Change scale, then change resolution and let the preview expire. The accepted scale survives. Keep a different refresh rate, turn off one display and select it again to turn it back on. Unplug a display during a preview and close Settings during another. The session recovers without saving either preview.
+
 ### App Settings
 
 Use **App → Settings…** and Ctrl+Comma to open one modeless window per app. Bring it forward on repeat. Use a 640-unit initial width, 24-unit margins and labeled rows with help below. Up to three groups share one scrolling page. From four groups use a 192-unit category list with search above it, collapsing to category → page below 640. Keep search and the last page while the window is open. Respect the [wide-window form limit](#wide-windows) and apply reversible changes immediately. Show pending state for asynchronous writes, revert failed values with a reason and provide per-group Restore Defaults. Use a sheet for a risky change. No global Apply button. System-wide choices link to [System Settings](../../desktop/LumenSettings.m) through its existing [service bridge](../../desktop/settings.py).

@@ -1961,6 +1961,8 @@ class Settings:
                                    clearOnLock=history.clear_on_lock, persist=history.persist,
                                    available=history.available, error=history.error) if history else {},
                     notifications=self.notification_preferences(), canUndo=bool(self.undo), canRedo=bool(self.redo),
+                    canUndoLayout=bool(self.undo and 'display.layout' in self.undo[-1][1] and
+                                       self.displays._matches_preview(self.undo[-1][1]['display.layout'], self.displays.live_outputs)),
                     adaptiveBrightness=self._adaptive_snapshot(state),
                     brightness=(state['backlight'] or {}).get('percent'),
                     lid=power.format_lid(state['lid']),
@@ -2771,12 +2773,41 @@ class Settings:
             del self.undo[:-100]
             self.redo.clear()
 
+    def kept_display_mode(self, before, after):
+        # A layout from another mode could silently change the signal during Undo.
+        for stack in (self.undo, self.redo):
+            stack[:] = [entry for entry in stack if 'display.layout' not in entry[0]]
+
+    def remember_layout(self, before, after):
+        self.undo.append(({'display.layout': before}, {'display.layout': after}))
+        del self.undo[:-100]
+        self.redo.clear()
+
     def reverse_edit(self, redo):
         source, target = (self.redo, self.undo) if redo else (self.undo, self.redo)
         if not source:
             return
         new, expected = source[-1]
         self.note_page = setting_page(next(iter(new)))
+        if 'display.layout' in new:
+            displays = self.displays
+            if displays._applying or displays._confirming:
+                return
+            if not displays._matches_preview(expected['display.layout'], displays.live_outputs):
+                source.pop()
+                displays.message = 'Displays changed. Review the current arrangement.'
+                return
+
+            def accepted(before, after):
+                # Only move the entry once the compositor has verified the change.
+                if source and source[-1][0] is new:
+                    source.pop()
+                    target.append((expected, new))
+
+            displays._revision += 1
+            displays.draft_outputs = [o.clone() for o in new['display.layout']]
+            displays.apply_changes(immediate=accepted)
+            return
         for key, value in expected.items():
             if self.values_for_edit(key, value)[key] != value:
                 say(self, 'This preference changed elsewhere. Review its current value.', key)
@@ -3134,7 +3165,7 @@ class Settings:
             elif key == 'display.identify':
                 self.desktop.identify(self.displays.live_outputs)
             elif key.startswith('display.'):
-                self.displays.edit(key[8:], value)
+                self.displays.edit(key[8:], value, self.remember_layout, self.kept_display_mode)
             else:
                 prefs = self.desktop.preferences
                 prefs.update(key, value)
@@ -3243,6 +3274,11 @@ class Outputs(D.DisplaysPane):
         self.selected_name = next((o.name for o in self.live_outputs if o.enabled), None)
         self.message = ''
 
+    def _apply_failed(self, message):
+        # There is no pending form to correct. Put the real values back.
+        self.draft_outputs = [o.clone() for o in self.live_outputs]
+        return super()._apply_failed(message)
+
     def _set_unavailable_state(self):
         self.live_outputs, self.draft_outputs = [], []
         self.changed()
@@ -3252,11 +3288,14 @@ class Outputs(D.DisplaysPane):
             return
         if self._last_topology is None and outputs:
             self._last_topology = D.topology_signature(outputs)
-        if not D.outputs_equivalent(outputs, self.live_outputs) or D.hardware_signature(outputs) != D.hardware_signature(self.live_outputs):
+        if not self._matches_preview(outputs, self.live_outputs) or any(
+                o.modes != previous.modes for o, previous in zip(outputs, self.live_outputs)):
             had_draft = self.has_unsaved_changes()
+            self._revision += 1
             self.live_outputs = outputs
             self.draft_outputs = [o.clone() for o in outputs]
-            self.selected_name = next((o.name for o in outputs if o.enabled), None)
+            if not self.get_draft_output(self.selected_name):
+                self.selected_name = next((o.name for o in outputs if o.enabled), None)
             self.message = 'Displays changed. Review the current arrangement.' if had_draft else ''
         self.changed()
 
@@ -3302,76 +3341,129 @@ class Outputs(D.DisplaysPane):
             self.changed()
         return running
 
+    @staticmethod
+    def _mode_choices(item):
+        active = item.active_mode()
+        if not active:
+            return [], [], -1, -1
+        modes = list(item.modes)
+        if active not in modes:
+            modes.append(active)
+        sizes = D.unique_resolutions(modes)
+        index = next(i for i, (w, h, _) in enumerate(sizes) if (w, h) == (active.width, active.height))
+        matching = {m.refresh_mhz: m for m in modes if (m.width, m.height) == (active.width, active.height)}
+        rates = D.format_refresh_labels(list(matching.values()))
+        rate = next(i for i, (m, _) in enumerate(rates) if m.refresh_mhz == active.refresh_mhz)
+        return sizes, rates, index, rate
+
     def snapshot(self):
         outputs = self.draft_outputs
         item = self.get_draft_output(self.selected_name)
-        data = dict(message=self.message, busy=self._applying, seconds=self._confirm_remaining if self._confirming else 0)
+        data = dict(message=self.message, revision=self._revision, busy=self._applying or self._checking,
+                    seconds=self._confirm_remaining if self._confirming and not self._checking else 0)
         if not item and outputs:
             item = next((o for o in outputs if o.enabled), outputs[0])
             self.selected_name = item.name
         if item:
-            modes = item.modes
+            sizes, rates, mode, rate = self._mode_choices(item)
             options = D.scale_options_for_output(item)
             scale_nums = [opt.numerator for opt in options]
-            scales = [opt.factor for opt in options]
-            scale_labels = [opt.label for opt in options]
-            scale = scale_nums.index(item.scale_num)
-            data.update(names=[o.display_title() for o in outputs], selected=outputs.index(item),
-                        enabled=item.enabled, scales=scales, scale_nums=scale_nums,
-                        scale_labels=scale_labels, scale=scale,
-                        modes=[m.label() for m in modes],
-                        mode=next((i for i,m in enumerate(modes) if m == item.active_mode()), -1),
-                        transforms=[D.transform_label(t) for t in D.VALID_TRANSFORMS],
+            w, h = item.logical_size()
+            transforms = dict(D.UI_TRANSFORMS)
+            if data['seconds']:
+                old = next(o for o in self._rollback_outputs if o.name == item.name)
+                if old.enabled != item.enabled:
+                    change = 'On' if item.enabled else 'Off'
+                elif old.transform != item.transform:
+                    change = transforms.get(item.transform, D.transform_label(item.transform))
+                else:
+                    change = item.active_mode().label() if item.active_mode() else ''
+                    if old.scale_num != item.scale_num:
+                        change += ' · ' + options[scale_nums.index(item.scale_num)].label
+                data['change'] = f'{item.settings_name()} · {change}'
+            data.update(names=[o.settings_name() for o in outputs], selected=outputs.index(item),
+                        connectors=[o.name for o in outputs], enabled=item.enabled,
+                        scales=[opt.factor for opt in options], scale_nums=scale_nums,
+                        scale_labels=[opt.label for opt in options], scale=scale_nums.index(item.scale_num),
+                        workspace=f'Looks like {w} × {h}',
+                        modes=[f'{x} × {y}' + (' (Recommended)' if preferred else '')
+                               for x, y, preferred in sizes], mode=mode,
+                        rates=[label for _, label in rates], rate=rate,
+                        transforms=[transforms.get(t, D.transform_label(t)) for t in D.VALID_TRANSFORMS],
                         transform=D.VALID_TRANSFORMS.index(item.transform),
                         positions=[(o.name, o.x, o.y, *o.logical_size(), i)
-                                   for i, o in enumerate(outputs) if o.enabled],
-                        dirty=self.has_unsaved_changes())
+                                   for i, o in enumerate(outputs) if o.enabled])
         return data
 
-    def edit(self, key, value):
+    def edit(self, key, value, remember=None, kept=None):
+        if self._checking or self._applying:
+            return
         if self._confirming:
             if key == 'keep':
-                self.confirm_changes()
+                self.confirm_changes(finished=kept)
             elif key == 'revert':
                 self._revert_changes()
             return
-        if self._applying:
-            return
-        outputs = self.draft_outputs
-        item = self.get_draft_output(self.selected_name)
+        # A menu or drag can outlive the screen or selection that its indices describe.
+        if isinstance(value, dict):
+            if value.get('revision') != self._revision:
+                self.message = 'Displays changed. Review the current arrangement.'
+                return
+            value = value['value']
+        outputs = [o.clone() for o in self.live_outputs]
         if key == 'select':
             self.selected_name = outputs[value].name
-        elif key == 'reset':
-            self.draft_outputs = [o.clone() for o in self.live_outputs]
-            self.message = ''
-        elif key == 'apply':
-            if self.has_unsaved_changes():
-                self.apply_changes()
-        elif item:
-            self.message = ''
-            if key == 'enable':
-                if not value and sum(o.enabled for o in outputs) <= 1:
-                    self.message = 'Keep at least one display enabled.'
-                    return
-                item.enabled = bool(value)
-                if value:
-                    item.current_mode = item.active_mode()
-                    D.move_monitor_direction(item.name, 'right', outputs)
-            elif key == 'mode':
-                item.current_mode = item.modes[value]
-                item.scale_num = D.closest_valid_scale_num(item)
-            elif key == 'scale':
-                item.scale_num = self.snapshot()['scale_nums'][value]
-            elif key == 'transform':
-                item.transform = D.VALID_TRANSFORMS[value]
-            elif key == 'place':
-                name, x, y = value
-                target = self.get_draft_output(name)
-                if target and target.enabled:
-                    self.selected_name = name
-                    D.place_monitor_adjacent(name, D.validate_coord(x), D.validate_coord(y), outputs)
-                    D.repack_monitors(outputs, name)
+            self._revision += 1
+            return
+        name = value[0] if key == 'place' else self.selected_name
+        item = next((o for o in outputs if o.name == name), None)
+        if not item or (not item.enabled and key != 'enable'):
+            return
+        self.message = ''
+        if key == 'enable':
+            if bool(value) == item.enabled:
                 return
-            elif key == 'move':
-                D.move_monitor_direction(item.name, value, outputs)
-            D.repack_monitors(outputs, item.name if item.enabled else None)
+            if not value and sum(o.enabled for o in outputs) <= 1:
+                self.message = 'Keep at least one display enabled.'
+                return
+            item.enabled = bool(value)
+            if value:
+                item.current_mode = item.active_mode()
+                D.move_monitor_direction(item.name, 'right', outputs)
+        elif key in ('mode', 'rate'):
+            sizes, rates, mode, rate = self._mode_choices(item)
+            if key == 'mode':
+                if mode == value:
+                    return
+                w, h, _ = sizes[value]
+                current = item.active_mode()
+                item.current_mode = min((m for m in item.modes if (m.width, m.height) == (w, h)),
+                                        key=lambda m: (abs(m.refresh - current.refresh), not m.preferred, -m.refresh))
+                item.scale_num = D.closest_valid_scale_num(item)
+            else:
+                if rate == value:
+                    return
+                item.current_mode = rates[value][0]
+        elif key == 'scale':
+            item.scale_num = D.scale_options_for_output(item)[value].numerator
+        elif key == 'transform':
+            item.transform = D.VALID_TRANSFORMS[value]
+        elif key == 'place':
+            _, x, y = value
+            self.selected_name = name
+            D.place_monitor_adjacent(name, D.validate_coord(x), D.validate_coord(y), outputs)
+        elif key == 'move':
+            D.move_monitor_direction(item.name, value, outputs)
+        else:
+            return
+        D.repack_monitors(outputs, item.name if item.enabled else None)
+        if D.outputs_equivalent(outputs, self.live_outputs):
+            return
+        self._revision += 1
+        self.draft_outputs = outputs
+        w, h = item.logical_size()
+        safe_scale = key == 'scale' and min(w, h) >= D.MIN_LOGICAL_HEIGHT and max(w, h) >= D.MIN_LOGICAL_WIDTH
+        if key in ('place', 'move') or safe_scale:
+            self.apply_changes(immediate=remember or (lambda before, after: None))
+        else:
+            self.apply_changes()

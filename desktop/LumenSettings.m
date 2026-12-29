@@ -102,8 +102,8 @@ static const SettingsPage settingsPages[] = {
      @"cast casting chromecast google tv sony bravia airplay airplay 2 apple tv miracast wireless display screen mirroring wifi direct mice raop speaker tv"},
     {1, Hardware, @"Sound", @"Speakers, microphone and camera",
      @"audio media volume mute unmute speakers input output device level microphone mic headphones webcam camera video"},
-    {3, Hardware, @"Displays", @"Arrange your monitors and apply changes to preview them",
-     @"monitors resolution and refresh rate scale scaling rotation rotate orientation arrangement layout identify screen portrait landscape move selected enable apply changes reset"},
+    {3, Hardware, @"Displays", @"",
+     @"monitors resolution and refresh rate scale scaling rotation rotate orientation arrangement layout identify screen portrait landscape move selected enable"},
     {10, Hardware, @"Input Devices", @"Keyboard, mouse, touchpad and typing by voice",
      @"keyboard mouse touchpad pointing stick trackpoint dictation voice speech whisper microphone rambler typing stylus pen digitizer tablet pressure barrel button palm rejection battery"},
     {18, Hardware, @"Printers", @"Add printers and manage print queues",
@@ -176,8 +176,9 @@ static const Destination destinations[]={
     {1,@"source.test",@"Test microphone",@"test microphone mic signal meter level"},
     {1,@"source.autoLevel",@"Adjust microphone for me",@"auto-level auto level calibrate microphone mic gain boost"},
     {1,@"webcam.device",@"Webcam",@"camera video"},
-    {3,@"display.select",@"Monitor",@"screen arrange"},
-    {3,@"display.mode",@"Resolution",@"refresh rate hz picture sharp smooth"},
+    {3,@"display.select",@"Display arrangement",@"monitor screen arrange"},
+    {3,@"display.mode",@"Resolution",@"picture sharp"},
+    {3,@"display.rate",@"Refresh rate",@"refresh rate hz smooth"},
     {3,@"display.scale",@"Scale",@"scaling zoom"},
     {3,@"display.transform",@"Orientation",@"rotation rotate portrait landscape"},
     {3,@"autoDisplayBrightness",@"Automatic brightness",@"adaptive display brightness ambient light sensor dim screen"},
@@ -668,18 +669,19 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
 - (void)fit;
 @end
 
-// Numbers match the order of the Monitor choice. The shell owns the geometry.
+// Numbers match Identify, including gaps for displays that are off. The shell owns the geometry.
 // A drag uses one fixed transform and commits a connector and logical origin on release.
 @interface DisplayArrangement : NSView {
     SettingsView *owner;
     NSArray *positions, *names;
-    int selected, dragging;
+    int selected, dragging, activeCount;
     NSRect landing;
     NSPoint dragOrigin;
     BOOL editable;
     CGFloat textScale;
 }
 - (void)configure:(NSDictionary *)screens owner:(SettingsView *)view scale:(CGFloat)scale;
+- (NSString *)caption;
 - (CGFloat)preferredHeightForWidth:(CGFloat)width;
 @end
 
@@ -1977,6 +1979,8 @@ static NSString *refusalReason(NSString *result, NSString *unavailable) {
     NSScrollView *galleryScroll;
     WallpaperGrid *grid;
     DisplayArrangement *arrangement;
+    NSString *displayFocus;
+    NSButton *undoLayout;
     SystemAboutHero *aboutHero;
     SystemStorageBar *aboutStorageBar;
     InputDeviceSegments *deviceTabs;
@@ -3498,7 +3502,8 @@ static NSArray *bundledProfileAvatars(void) {
 - (BOOL)isFlipped { return YES; }
 - (BOOL)isOpaque { return YES; }
 - (NSString *)accessibilityLabel {
-    return [NSString stringWithFormat:@"Display arrangement, monitor %d selected. Use number keys to select and arrows to move.",selected+1];
+    return [NSString stringWithFormat:@"Display arrangement, %d, %@ selected. %@",selected+1,
+        [names objectAtIndex:selected],[self caption]];
 }
 - (BOOL)acceptsFirstResponder { return editable; }
 - (BOOL)becomeFirstResponder { [self setNeedsDisplay:YES]; return YES; }
@@ -3507,10 +3512,11 @@ static NSArray *bundledProfileAvatars(void) {
 // What to do with the displays, on as many lines as it takes, under them.
 - (NSString *)caption {
     return dragging>=0 ? @"Release to place the display. Press Esc to cancel." :
-        @"Drag a display to arrange it, or select one and use the arrow keys.";
+        activeCount<2 ? @"Select a display or press its number to change its settings." :
+        @"Drag to arrange. Press a number to select a display, then use the arrow keys to move it.";
 }
 - (CGFloat)captionHeightForWidth:(CGFloat)width {
-    return aboutTextHeight(@"Drag a display to arrange it, or select one and use the arrow keys.",
+    return aboutTextHeight([self caption],
         LMFont(LMTypeCaptionSize*MAX(1,textScale),NO),MAX(80,width-2*LMSpace4))+2;
 }
 - (CGFloat)preferredHeightForWidth:(CGFloat)width {
@@ -3518,14 +3524,29 @@ static NSArray *bundledProfileAvatars(void) {
 }
 - (void)configure:(NSDictionary *)screens owner:(SettingsView *)view scale:(CGFloat)scale {
     owner=view; textScale=scale;
-    [positions release]; positions=[field(screens,@"positions") retain];
     [names release]; names=[field(screens,@"names") retain];
+    // Off displays stay selectable, but are never snap targets or part of a drag.
+    NSMutableArray *tiles=[NSMutableArray arrayWithArray:field(screens,@"positions")];
+    activeCount=[tiles count];
+    NSMutableIndexSet *active=[NSMutableIndexSet indexSet];
+    int right=0;
+    for (NSArray *tile in tiles) {
+        [active addIndex:[[tile objectAtIndex:5] intValue]];
+        right=MAX(right,[[tile objectAtIndex:1] intValue]+[[tile objectAtIndex:3] intValue]);
+    }
+    for (int i=0;i<(int)[names count];i++) if (![active containsIndex:i]) {
+        [tiles addObject:[NSArray arrayWithObjects:@"Off",[NSNumber numberWithInt:right],
+            [NSNumber numberWithInt:0],[NSNumber numberWithInt:1280],[NSNumber numberWithInt:800],
+            [NSNumber numberWithInt:i],nil]];
+        right+=1280;
+    }
+    [positions release]; positions=[tiles copy];
     selected=number(screens,@"selected");
     editable=!number(screens,@"seconds") && !number(screens,@"busy");
     dragging=-1;
     [self setNeedsDisplay:YES];
 }
-// The bridge includes the menu index even when a disabled output has no tile.
+// Tiles are ordered by activity. Their numbers follow the connected displays.
 - (int)output:(int)i {
     return [[[positions objectAtIndex:i] objectAtIndex:5] intValue];
 }
@@ -3551,7 +3572,7 @@ static NSArray *bundledProfileAvatars(void) {
 - (NSRect)landingNear:(NSPoint)point {
     NSRect moving=[self monitor:dragging], best=moving;
     CGFloat distance=CGFLOAT_MAX, w=NSWidth(moving), h=NSHeight(moving);
-    for (int i=0;i<(int)[positions count];i++) {
+    for (int i=0;i<activeCount;i++) {
         if (i==dragging) continue;
         NSRect other=[self monitor:i];
         CGFloat dx=MIN(64,MIN(w,NSWidth(other))), dy=MIN(64,MIN(h,NSHeight(other)));
@@ -3569,7 +3590,7 @@ static NSArray *bundledProfileAvatars(void) {
             CGFloat d=hypot(point.x-moving.origin.x,point.y-moving.origin.y);
             if (d>=distance) continue;
             BOOL clear=YES;
-            for (int j=0;j<(int)[positions count];j++)
+            for (int j=0;j<activeCount;j++)
                 if (j!=dragging && NSIntersectsRect(moving,[self monitor:j])) { clear=NO; break; }
             if (clear) { distance=d; best=moving; }
         }
@@ -3592,25 +3613,21 @@ static NSArray *bundledProfileAvatars(void) {
     NSBezierPath *shape=[NSBezierPath bezierPathWithRoundedRect:r xRadius:7 yRadius:7];
     [LMRawColor(on ? p.accentFill : p.surfaceAltBg) setFill]; [shape fill];
     [LMRawColor(on ? p.accentFill : p.borderStrong) setStroke]; [shape setLineWidth:1]; [shape stroke];
-    NSString *name=[[positions objectAtIndex:i] objectAtIndex:0];
-    NSString *title=output<0 ? name : [names objectAtIndex:output];
-    NSString *suffix=[NSString stringWithFormat:@" (%@)",name];
-    if ([title hasSuffix:suffix]) title=[title substringToIndex:[title length]-[suffix length]];
-    NSString *label=output<0 ? @"–" : [NSString stringWithFormat:@"%d",output+1];
+    NSString *title=[names objectAtIndex:output];
+    NSString *label=[NSString stringWithFormat:i<activeCount ? @"%d" : @"%d · Off",output+1];
     BOOL roomy=NSHeight(r)>=64 && NSWidth(r)>=70;
     // The number says which one it is. The name grows with the text until the display is full.
     CGFloat size=roomy ? 25 : MAX(9,MIN(18,NSHeight(r)-10)), words=LMTypeCaptionSize*MAX(1,textScale);
+    if (i>=activeCount) size=MIN(size,MAX(9,NSWidth(r)/4));
     if (roomy) {
         CGFloat wide=[title sizeWithAttributes:[NSDictionary dictionaryWithObject:LMFont(words,YES) forKey:NSFontAttributeName]].width;
         words=MAX(11,MIN(words,floor(words*(NSWidth(r)-12)/MAX(1,wide))));
     }
     CGFloat line=ceil(words*1.45);
-    BOOL connector=roomy && NSHeight(r)>=size+6+2*line+LMSpace2 && ![title isEqual:name];
-    CGFloat height=size+6+(roomy ? line : 0)+(connector ? line : 0);
+    CGFloat height=size+6+(roomy ? line : 0);
     CGFloat top=NSMidY(r)-height/2;
     [self center:label in:r top:top size:size bold:YES color:color];
     if (roomy) [self center:title in:r top:top+size+7 size:words bold:YES color:color];
-    if (connector) [self center:name in:r top:top+size+7+line size:MAX(10,words-1) bold:NO color:color];
 }
 - (void)drawRect:(NSRect)dirty {
     LMPalette p=LMPaletteCurrent();
@@ -3667,7 +3684,7 @@ static NSArray *bundledProfileAvatars(void) {
         }
         NSPoint p=[self convertPoint:[event locationInWindow] fromView:nil];
         CGFloat dx=p.x-start.x, dy=p.y-start.y;
-        if (dragging>=0 || (hypot(dx,dy)>=5 && [positions count]>1)) {
+        if (dragging>=0 || (hypot(dx,dy)>=5 && activeCount>1 && hit<activeCount)) {
             dragging=hit;
             dragOrigin=NSMakePoint(
                 MAX(2,MIN(NSWidth([self bounds])-NSWidth(from)-2,NSMinX(from)+dx)),
@@ -3693,7 +3710,15 @@ static NSArray *bundledProfileAvatars(void) {
     if (key=='\t' || key==NSBackTabCharacter) { [[self window] selectPreviousKeyView:self]; return; }
     NSString *direction=key==NSLeftArrowFunctionKey ? @"left" : key==NSRightArrowFunctionKey ? @"right" :
         key==NSUpArrowFunctionKey ? @"above" : key==NSDownArrowFunctionKey ? @"below" : nil;
-    if (editable && direction) { [owner send:@"display.move" value:direction]; return; }
+    if (editable && direction) {
+        if (![event isARepeat] && activeCount>1) [owner send:@"display.move" value:direction];
+        return;
+    }
+    if (editable && (key==NSPageUpFunctionKey || key==NSPageDownFunctionKey)) {
+        int count=[names count], step=key==NSPageUpFunctionKey ? -1 : 1;
+        [owner send:@"display.select" value:[NSNumber numberWithInt:(selected+count+step)%count]];
+        return;
+    }
     if (editable && key>='1' && key<='9' && key-'1'<(int)[names count]) {
         [owner send:@"display.select" value:[NSNumber numberWithInt:key-'1']]; return;
     }
@@ -3786,13 +3811,14 @@ static NSArray *bundledProfileAvatars(void) {
 @interface DisplaySheet : NSView {
     SettingsView *owner;
     NSButton *revert, *keep;
+    NSString *change;
     int seconds;
     CGFloat offset;
     LMSpring travel, scrim;
     NSTimeInterval requested;
     BOOL resolved, keyboard, keepSelected;
 }
-- (void)present:(SettingsView *)view seconds:(int)value;
+- (void)present:(SettingsView *)view seconds:(int)value change:(NSString *)summary;
 - (void)update:(int)value;
 @end
 
@@ -3800,10 +3826,13 @@ static NSArray *bundledProfileAvatars(void) {
 - (BOOL)isFlipped { return YES; }
 - (BOOL)acceptsFirstResponder { return YES; }
 - (NSString *)accessibilityRole { return NSAccessibilitySheetRole; }
+- (NSString *)accessibilityLabel {
+    return [NSString stringWithFormat:@"Keep display changes? %@ Previous settings return in %d seconds.",change,seconds];
+}
 - (BOOL)lumenBlocksScrollMomentum { return YES; }
 - (void)dealloc {
     [NSObject cancelPreviousPerformRequestsWithTarget:self];
-    [super dealloc];
+    [change release]; [super dealloc];
 }
 - (void)removeFromSuperview {
     [NSObject cancelPreviousPerformRequestsWithTarget:self];
@@ -3811,16 +3840,16 @@ static NSArray *bundledProfileAvatars(void) {
 }
 - (void)positionButtons {
     CGFloat x=floor(NSMidX([self bounds]));
-    [revert setFrame:NSMakeRect(x-138,91+offset,116,34)];
-    [keep setFrame:NSMakeRect(x-12,91+offset,150,34)];
+    [revert setFrame:NSMakeRect(x-138,91+offset+([change length] ? LMSpace6 : 0),116,34)];
+    [keep setFrame:NSMakeRect(x-12,91+offset+([change length] ? LMSpace6 : 0),150,34)];
 }
 - (void)layoutButtons {
     [self positionButtons];
     [self setNeedsDisplay:YES];
 }
 - (void)resizeSubviewsWithOldSize:(NSSize)old { [self layoutButtons]; }
-- (void)present:(SettingsView *)view seconds:(int)value {
-    owner=view; seconds=value;
+- (void)present:(SettingsView *)view seconds:(int)value change:(NSString *)summary {
+    owner=view; seconds=value; change=[summary copy];
     NSView *root=[[view window] contentView];
     [self setFrame:[root bounds]];
     [self setAutoresizingMask:NSViewWidthSizable|NSViewHeightSizable];
@@ -3843,6 +3872,8 @@ static NSArray *bundledProfileAvatars(void) {
     LMSpringTargetSpec(&scrim,1,now,LMSpringEffectsDefault,reduced);
     offset=travel.value;
     [self layoutButtons];
+    NSAccessibilityPostNotificationWithUserInfo(self,NSAccessibilityAnnouncementRequestedNotification,
+        [NSDictionary dictionaryWithObject:[self accessibilityLabel] forKey:NSAccessibilityAnnouncementKey]);
 }
 - (void)update:(int)value {
     if (seconds!=value) { seconds=value; [self setNeedsDisplay:YES]; }
@@ -3878,9 +3909,10 @@ static NSArray *bundledProfileAvatars(void) {
     CGFloat alpha=(p.dark ? LMOpacityScrimDark : LMOpacityScrimLight)*MAX(0.0,MIN(1.0,scrim.value));
     [[NSColor colorWithCalibratedWhite:0 alpha:alpha] setFill];
     NSRectFillUsingOperation([self bounds],NSCompositeSourceOver);
-    CGFloat width=MIN(400,NSWidth([self bounds]));
+    CGFloat width=MIN(LMSizeSheet,NSWidth([self bounds])-2*LMSpace4);
     CGFloat x=floor((NSWidth([self bounds])-width)/2);
-    NSRect box=NSMakeRect(x,offset-24,width,170);
+    CGFloat extra=[change length] ? LMSpace6 : 0;
+    NSRect box=NSMakeRect(x,offset-24,width,170+extra);
     [NSGraphicsContext saveGraphicsState];
     NSShadow *shadow=[[[NSShadow alloc] init] autorelease];
     [shadow setShadowOffset:NSMakeSize(0,-4)]; [shadow setShadowBlurRadius:12]; [shadow set];
@@ -3894,11 +3926,12 @@ static NSArray *bundledProfileAvatars(void) {
         [ring setLineWidth:2]; [ring stroke];
     }
     drawCategory(3,x+23,offset+20,p.accentText);
-    LMLabel(@"Keep these display settings?",x+56,offset+17,width-62,16,YES,p.ink);
+    LMLabel(@"Keep display changes?",x+56,offset+17,width-62,16,YES,p.ink);
     NSString *line=[NSString stringWithFormat:@"Previous settings return in %d second%@.",seconds,seconds==1 ? @"" : @"s"];
-    LMLabel(line,x+56,offset+46,width-62,12,NO,p.muted);
-    LMFill(NSMakeRect(x+24,offset+73,(width-48),4),p.border,2);
-    LMFill(NSMakeRect(x+24,offset+73,(width-48)*MIN(1,seconds/15.0),4),p.accentFill,2);
+    if (extra) LMLabel(change,x+24,offset+46,width-48,LMTypeLabelSize,NO,p.ink);
+    LMLabel(line,x+24,offset+46+extra,width-48,12,NO,p.muted);
+    LMFill(NSMakeRect(x+24,offset+73+extra,(width-48),4),p.border,2);
+    LMFill(NSMakeRect(x+24,offset+73+extra,(width-48)*MIN(1,seconds/15.0),4),p.accentFill,2);
 }
 @end
 
@@ -4007,6 +4040,9 @@ static BOOL wholeState(id message) {
     [search setHidden:hideNav]; [caption setHidden:hideNav]; [sidebar setHidden:hideNav];
     [back setHidden:!compact || !detail]; [content setHidden:NSIsEmptyRect(layout.detail)];
     [feedback setHidden:[content isHidden] || !visibleCount];
+    [undoLayout setHidden:[feedback isHidden] || page!=3 || !number(state,@"canUndoLayout")];
+    [undoLayout setEnabled:!number(field(state,@"screens"),@"busy")];
+    [undoLayout setTarget:[self window]];
     id responder=[[self window] firstResponder];
     if (!decision && !sheet && [responder isKindOfClass:[NSView class]] && [responder isHiddenOrHasHiddenAncestor])
         [[self window] makeFirstResponder:detail ? (NSView *)back : list];
@@ -4080,7 +4116,15 @@ static BOOL wholeState(id message) {
                 [busyIndicator setFrame:LMLogicalRect(band,NSMakeRect(fx,h-footer+LMSpace2,side,side),rtl)];
             }
             CGFloat textLead=showBusy ? (side+LMSpace2) : 0;
-            [feedback setFrame:NSMakeRect(rtl ? fx : (fx+textLead),h-footer+LMSpace2,MAX(1,measure-textLead),MAX(0,footer-LMSpace2))];
+            CGFloat tail=0;
+            if (![undoLayout isHidden]) {
+                [undoLayout setFont:LMFont(LMTypeLabelSize*scale,NO)];
+                CGFloat bw=lmPrefButtonWidth(undoLayout,[undoLayout font],scale);
+                tail=bw+LMSpace2;
+                [undoLayout setFrame:NSMakeRect(rtl ? fx : fx+measure-bw,h-footer+LMSpace1,bw,target)];
+            }
+            [feedback setFrame:NSMakeRect(fx+(rtl ? tail : textLead),h-footer+LMSpace2,
+                MAX(1,measure-textLead-tail),MAX(0,footer-LMSpace2))];
             [feedback setScrollTextScale:scale];
             [status setFont:LMFont(LMTypeCaptionSize*scale,NO)];
             [status setTextColor:LMRawColor(LMPaletteCurrent().muted)];
@@ -4225,6 +4269,9 @@ static BOOL wholeState(id message) {
     [self addSubview:search];
     status=[[[LMPreferenceLabel alloc] initWithFrame:NSZeroRect] autorelease];
     feedback=[self pane:status];
+    undoLayout=[[[NSButton alloc] initWithFrame:NSZeroRect] autorelease];
+    [undoLayout setTitle:@"Undo"]; [undoLayout setAction:@selector(undo:)];
+    [undoLayout setHidden:YES]; [self addSubview:undoLayout];
     busyIndicator=[[[LMLoadingIndicator alloc] initWithFrame:NSMakeRect(0,0,LMSizeLoading,LMSizeLoading)] autorelease];
     [busyIndicator setActive:NO];
     [self addSubview:busyIndicator];
@@ -4466,6 +4513,7 @@ static BOOL wholeState(id message) {
         if (![content isHidden]) for (NSView *v in order) if ((v==focus || [v acceptsFirstResponder] ||
             ([v isKindOfClass:[NSTextField class]] && [(NSTextField *)v isEnabled])) && ![v isHiddenOrHasHiddenAncestor])
             [chain addObject:v];
+        if (![undoLayout isHidden] && [undoLayout isEnabled]) [chain addObject:undoLayout];
         if (![chain count]) return YES;
         if ([focus isKindOfClass:[NSText class]]) focus=[focus delegate];
         NSInteger i=[chain indexOfObject:focus], n=[chain count];
@@ -4712,8 +4760,9 @@ static BOOL wholeState(id message) {
         int seconds=number(field(next,@"screens"),@"seconds");
         if (seconds) {
             if (!sheet) {
+                [busyIndicator setWorkingDelayed:NO];
                 sheet=[[[DisplaySheet alloc] initWithFrame:NSZeroRect] autorelease];
-                [sheet present:self seconds:seconds];
+                [sheet present:self seconds:seconds change:text(field(next,@"screens"),@"change")];
             } else [sheet update:seconds];
             continue;
         }
@@ -4760,6 +4809,14 @@ static BOOL wholeState(id message) {
         [self settleAddress];
         if (unchanged) { [self syncPairingSheet:next]; continue; }
         [self filterForSearchChange:select];
+        if (displayFocus && !number(field(state,@"screens"),@"busy")) {
+            if (page==3 && !select) {
+                NSView *control=[controls objectForKey:displayFocus];
+                if (![control acceptsFirstResponder]) control=[controls objectForKey:@"display.select"];
+                if (control) [self focusControl:control];
+            }
+            [displayFocus release]; displayFocus=nil;
+        }
         if (draftName) [profileName setStringValue:draftName];
         if (draftEmail) [profileEmail setStringValue:draftEmail];
         if (nameEditing && profileName) {
@@ -4793,6 +4850,13 @@ static BOOL wholeState(id message) {
 // The answer to a request goes under the row of the control that sent it. A request nobody on the page
 // sent, such as Undo from the menu, is answered in the strip.
 - (void)send:(NSString *)key value:(id)value from:(NSString *)control {
+    if ([key isEqual:@"display.enable"] || [key isEqual:@"display.mode"] ||
+        [key isEqual:@"display.rate"] || [key isEqual:@"display.transform"]) {
+        [displayFocus release]; displayFocus=[key copy];
+    }
+    NSNumber *revision=field(field(state,@"screens"),@"revision");
+    if (revision && value && [key hasPrefix:@"display."] && ![key isEqual:@"display.identify"])
+        value=[NSDictionary dictionaryWithObjectsAndKeys:revision,@"revision",value,@"value",nil];
     if (control) [askedBy setObject:control forKey:key]; else [askedBy removeObjectForKey:key];
     NSMutableData *data=[NSMutableData dataWithData:[NSJSONSerialization dataWithJSONObject:
         [NSArray arrayWithObjects:key,value ?: @"",nil] options:0 error:NULL]];
@@ -6275,59 +6339,58 @@ static BOOL wholeState(id message) {
 }
 - (void)displays {
     NSDictionary *d=field(state,@"screens");
-    if (!field(d,@"names")) { [self row:@"Displays" detail:@"No outputs available"]; return; }
-    // While the hardware follows, the page keeps what was asked for and takes no other change.
-    BOOL several=[field(d,@"names") count]>1, live=!number(d,@"busy");
-    if ([field(d,@"positions") count]>1) {
+    NSArray *names=field(d,@"names"), *ports=field(d,@"connectors");
+    if (![names count]) { [self row:@"Displays" detail:@"No displays available"]; return; }
+    BOOL several=[names count]>1, live=!number(d,@"busy"), enabled=number(d,@"enabled");
+    BOOL multipleActive=[field(d,@"positions") count]>1;
+    if (several) {
         [arrangement configure:d owner:self scale:scale]; [order addObject:arrangement];
-        LMPreferenceRow *arrRow=arrangementRow=[form addRow:nil controls:[NSArray arrayWithObject:arrangement]];
-        arrRow->ungrouped=YES;
-        arrRow->gap=LMSpace3;
-    }
-    NSMutableArray *buttons=[NSMutableArray array];
-    if (several) [buttons addObject:[self button:@"Identify" key:@"display.identify"]];
-    NSButton *reset=[self button:@"Reset" key:@"display.reset"], *apply=[self button:@"Apply Changes" key:@"display.apply"];
-    [reset setEnabled:live && number(d,@"dirty")]; [apply setEnabled:live && number(d,@"dirty")];
-    [buttons addObject:reset]; [buttons addObject:apply]; [self buttons:buttons];
-
-    [self heading:several ? @"Selected Display" : @"Display"];
-    NSMutableArray *monitors=[NSMutableArray array];
-    for (NSString *name in field(d,@"names"))
-        [monitors addObject:several ? [NSString stringWithFormat:@"%d · %@",(int)[monitors count]+1,name] : name];
-    [[self choice:@"Monitor" key:@"display.select" items:monitors index:number(d,@"selected")] setEnabled:live];
-    [[self check:@"Use this display" key:@"display.enable" on:number(d,@"enabled")] setEnabled:live];
-    if (number(d,@"enabled")) {
-        [[self choice:@"Resolution" detail:@"More dots are sharper. More Hz is smoother." key:@"display.mode" items:field(d,@"modes") index:number(d,@"mode")] setEnabled:live];
-        NSArray *scales=field(d,@"scale_labels");
-        if (!scales) {
-            NSMutableArray *fallback=[NSMutableArray array];
-            for (NSNumber *v in field(d,@"scales")) [fallback addObject:pct(round([v doubleValue]*100))];
-            scales=fallback;
+        [nextControls setObject:arrangement forKey:@"display.select"];
+        arrangementRow=[form addRow:nil controls:[NSArray arrayWithObject:arrangement]];
+        arrangementRow->ungrouped=YES;
+        arrangementRow->gap=LMSpace3;
+        if (multipleActive) {
+            LMButtonGroup *moves=[controls objectForKey:@"display.moves"];
+            if (!moves) {
+                moves=[[[LMButtonGroup alloc] initWithFrame:NSZeroRect] autorelease];
+                [moves setGroupLabel:@"Move selected display"];
+                for (NSString *side in words(@"left|above|below|right"))
+                    [moves addItemWithTitle:[side capitalizedString] icon:-1
+                        command:[@"Move selected display " stringByAppendingString:side] target:self action:@selector(action:)];
+            }
+            [moves setEnabled:live && enabled];
+            [moves setFont:LMFont(LMTypeLabelSize*scale,NO)];
+            [nextControls setObject:moves forKey:@"display.moves"];
+            for (LMBarButton *b in [moves buttons]) {
+                [nextControls setObject:b forKey:[@"display.move." stringByAppendingString:[[b title] lowercaseString]]];
+                [order addObject:b];
+            }
+            LMPreferenceRow *move=[form addRow:@"Move selected display" controls:[NSArray arrayWithObject:moves]];
+            move->ungrouped=YES; move->minimum=[moves fittingSize].width;
         }
-        [[self choice:@"Scale" key:@"display.scale" items:scales index:number(d,@"scale")] setEnabled:live];
+    }
+    int index=number(d,@"selected");
+    NSString *name=[names objectAtIndex:index];
+    LMPreferenceRow *heading=[self heading:several ? [NSString stringWithFormat:@"%d · %@",index+1,name] : name];
+    if (index<[ports count] && ![name isEqual:[ports objectAtIndex:index]]) [heading setDetail:[ports objectAtIndex:index]];
+    if (several || !enabled) {
+        BOOL last=enabled && !multipleActive;
+        [[self check:@"Use this display" detail:last ? @"At least one display must stay on." : nil
+            key:@"display.enable" on:enabled] setEnabled:live && !last];
+    }
+    if (enabled) {
+        [[self choice:@"Scale" detail:text(d,@"workspace") key:@"display.scale" items:field(d,@"scale_labels")
+            index:number(d,@"scale")] setEnabled:live && [field(d,@"scale_labels") count]>1];
+        [[self choice:@"Resolution" key:@"display.mode" items:field(d,@"modes")
+            index:number(d,@"mode")] setEnabled:live && [field(d,@"modes") count]>1];
+        if ([field(d,@"rates") count]>1)
+            [[self choice:@"Refresh rate" key:@"display.rate" items:field(d,@"rates") index:number(d,@"rate")] setEnabled:live];
         [[self choice:@"Orientation" key:@"display.transform" items:field(d,@"transforms") index:number(d,@"transform")] setEnabled:live];
     }
     NSDictionary *ar=field(state,@"autorotate");
-    if ([ar count]) {
-        BOOL avail=number(ar,@"available");
-        NSSwitch *rot=[self check:@"Automatic screen rotation"
-                           detail:avail ? @"The picture stays upright as you turn the device."
-                                        : @"This computer has no sensor that tells which way it is held."
-                              key:@"autorotate.enabled" on:avail && number(ar,@"enabled")];
-        [rot setEnabled:avail];
-    }
-    if ([field(d,@"positions") count]>1) {
-        NSMutableArray *directions=[NSMutableArray array];
-        for (NSString *side in words(@"left|right|above|below")) {
-            NSButton *b=[self button:[side capitalizedString] key:[@"display.move." stringByAppendingString:side]];
-            [b setEnabled:live && number(d,@"enabled") && !number(d,@"seconds")];
-            [b setToolTip:[@"Move selected display " stringByAppendingString:side]];
-            [directions addObject:b];
-        }
-        LMPreferenceRow *moveRow=[form addRow:@"Move selected display" controls:directions];
-        moveRow->hugControls=YES;
-        moveRow->gap=LMSpace4;
-    }
+    if (number(ar,@"available"))
+        [self check:@"Automatic screen rotation" detail:@"The picture stays upright as you turn the device."
+            key:@"autorotate.enabled" on:number(ar,@"enabled")];
     NSDictionary *adaptive=field(state,@"adaptiveBrightness");
     if (number(state,@"seat") && number(state,@"personal") && field(adaptive,@"autoDisplayBrightness")) {
         if (several) [self heading:@"Built-in display"];
@@ -8130,7 +8193,12 @@ static BOOL wholeState(id message) {
         NSString *path=[NSString stringWithFormat:@"%s/settings-page",getenv("LUMEN_OUT") ?: "/out"];
         [title writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:NULL];
     }
-    LMPreferenceRow *titleRow=[self heading:!item ? @"No matching settings" : browsing ? @"Wallpaper" : title];
+    LMPreferenceRow *titleRow;
+    if (item && page==3 && [field(field(state,@"screens"),@"names") count]>1) {
+        NSButton *identify=[self button:@"Identify" key:@"display.identify"];
+        titleRow=[form addRow:title controls:[NSArray arrayWithObject:identify]];
+        titleRow->ungrouped=titleRow->hugControls=titleRow->bold=YES;
+    } else titleRow=[self heading:!item ? @"No matching settings" : browsing ? @"Wallpaper" : title];
     titleRow->size=LMTypeTitleSize;
     titleRow->topGap=0;
     if (!item) {

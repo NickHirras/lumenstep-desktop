@@ -133,7 +133,7 @@ class ServiceNames(unittest.TestCase):
             shown += NATIVE.findall((ROOT / 'desktop' / name).read_text(encoding='utf-8'))
         shown += [name for name, _ in searched.values()]
         self.assertEqual([text for text in shown if re.search(r'linux modifier|modifier row|auto-level|calibrate|\band rate\b', text, re.I)], [])
-        for key, old in (('osk.modifierRow', 'linux modifier row'), ('source.autoLevel', 'auto-level'), ('display.mode', 'refresh rate')):
+        for key, old in (('osk.modifierRow', 'linux modifier row'), ('source.autoLevel', 'auto-level'), ('display.rate', 'refresh rate')):
             self.assertIn(old, searched[key][1])
 
     def test_a_switch_is_named_for_what_it_turns_on(self):

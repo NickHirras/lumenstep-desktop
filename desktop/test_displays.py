@@ -180,7 +180,7 @@ class FakeBackend:
                     nxt.modes = [
                         D.DisplayMode(
                             m.width, m.height, m.refresh, m.preferred,
-                            current=m.matches(target.current_mode),
+                            current=m.matches(target.current_mode, tolerance_hz=0),
                         )
                         for m in nxt.modes
                     ]
@@ -1440,10 +1440,12 @@ class TestDisplaysPaneGTK(unittest.TestCase):
         bridge.edit('place', ['HDMI-A-1', -1920, 100])
         self.assertEqual(bridge.selected_name, 'HDMI-A-1')
         self.assertEqual(bridge.get_draft_output('HDMI-A-1').y, 100)
-        self.assertTrue(bridge.has_unsaved_changes())
+        self.assertFalse(bridge.has_unsaved_changes())
+        self.assertEqual(backend.outputs[1].y, 100)
+        self.assertFalse(bridge.snapshot()['seconds'])
         bridge.edit('enable', False)
         self.assertEqual([p[5] for p in bridge.snapshot()['positions']], [0])
-        bridge.edit('reset', '')
+        bridge.edit('revert', '')
         bridge.edit('select', 0)
 
         # DP-1 (3840x2160) dynamically exposes exact hardware-aligned scales only.
@@ -1473,13 +1475,15 @@ class TestDisplaysPaneGTK(unittest.TestCase):
         self.assertEqual(bridge.snapshot()['scale'], 8)
 
         # Switching DP-1 resolution down to 1920x1080 snaps 300% cleanly to closest valid scale (167%).
-        mode_1080_idx = next(i for i, m in enumerate(bridge.get_draft_output('DP-1').modes) if m.width == 1920)
-        bridge.edit('mode', mode_1080_idx)
+        self.assertEqual(len(bridge.snapshot()['modes']), 3)
+        bridge.edit('mode', bridge.snapshot()['modes'].index('1920 × 1080'))
+        self.assertEqual(bridge.snapshot()['rates'], ['120 Hz', '60 Hz'])
+        self.assertTrue(bridge.snapshot()['seconds'])
         self.assertEqual(bridge.get_draft_output('DP-1').scale_num, 200)
         self.assertEqual(bridge.snapshot()['scale_nums'], [120, 150, 160, 180, 200])
 
         # Switch back to 3840x2160 and test external wl_fixed_t scale canonicalization.
-        bridge.edit('mode', 0)
+        bridge.edit('revert', '')
         bridge.get_draft_output('DP-1').scale = 2.664062  # wl_fixed_t for 320/120
         snap_wlfixed = bridge.snapshot()
         self.assertEqual(snap_wlfixed['scale_nums'], expected_nums)
@@ -1507,6 +1511,81 @@ class TestDisplaysPaneGTK(unittest.TestCase):
         bridge.changed = lambda: None
         return bridge, backend
 
+    def test_rate_preview_distinguishes_nearby_modes_and_never_disables_the_last_screen(self):
+        outputs = D.parse_wlr_randr_json(SAMPLE_REAL_JSON)
+        outputs[0].make, outputs[0].model = 'Lenovo Group Limited', 'LEN P24q-20'
+        outputs[1].name = 'eDP-1'
+        bridge, backend = self._bridge(outputs)
+        bridge.refresh(sync=True)
+        self.assertEqual(bridge.snapshot()['names'], ['Lenovo P24q-20', 'Built-in display'])
+        self.assertEqual(bridge.snapshot()['rates'], ['60 Hz (Recommended)', '59.95 Hz'])
+        revision = bridge.snapshot()['revision']
+        bridge.edit('select', 1)
+        bridge.edit('enable', dict(revision=revision, value=False))
+        self.assertFalse(backend.apply_calls, 'a stale switch must not turn off a different display')
+        bridge.edit('select', 0)
+        bridge.edit('rate', dict(revision=bridge.snapshot()['revision'], value=1))
+        self.assertTrue(bridge.snapshot()['seconds'])
+        self.assertIn('59.95 Hz', bridge.snapshot()['change'])
+        self.assertEqual(backend.outputs[0].active_mode().refresh_mhz, 59951)
+        self.assertFalse(self.cfg.exists())
+        bridge.edit('keep', None)
+        self.assertEqual(bridge.snapshot()['rate'], 1)
+        bridge.edit('enable', False)
+        bridge.edit('keep', None)
+        bridge.edit('select', 1)
+        bridge.edit('enable', False)
+        self.assertTrue(bridge.snapshot()['enabled'])
+        self.assertIn('at least one', bridge.message)
+        bridge.edit('select', 0)
+        bridge.edit('enable', True)
+        self.assertTrue(bridge.snapshot()['seconds'])
+        bridge.edit('revert', None)
+        self.assertFalse(bridge.snapshot()['enabled'])
+
+    def test_immediate_history_follows_verified_layout_only(self):
+        import settings as S
+        bridge, backend = self._bridge(D.parse_wlr_randr_json(SAMPLE_REAL_JSON))
+        bridge.refresh(sync=True)
+        view = S.Settings.__new__(S.Settings)
+        view.undo, view.redo, view.displays = [], [], bridge
+        before = backend.query()
+        bridge.edit('scale', 1, view.remember_layout)
+        self.assertEqual(bridge.snapshot()['workspace'], 'Looks like 3072 × 1728')
+        scaled = backend.query()
+        bridge.edit('move', 'below', view.remember_layout)
+        self.assertEqual(len(view.undo), 2)
+        backend.fail_next_apply = 'refused'
+        view.reverse_edit(False)
+        self.assertEqual(len(view.undo), 2)
+        self.assertFalse(bridge.has_unsaved_changes())
+        view.reverse_edit(False)
+        self.assertTrue(D.outputs_equivalent(scaled, backend.query()))
+        view.reverse_edit(False)
+        self.assertTrue(D.outputs_equivalent(before, backend.query()))
+        view.reverse_edit(True)
+        self.assertTrue(D.outputs_equivalent(scaled, backend.query()))
+        backend.outputs[0].serial = 'replacement'
+        bridge.refresh(sync=True)
+        count = len(backend.apply_calls)
+        view.reverse_edit(False)
+        self.assertEqual(len(backend.apply_calls), count)
+
+    def test_keep_retires_old_layout_undo_but_revert_preserves_it(self):
+        import settings as S
+        bridge, backend = self._bridge(D.parse_wlr_randr_json(SAMPLE_REAL_JSON))
+        bridge.refresh(sync=True)
+        view = S.Settings.__new__(S.Settings)
+        view.undo, view.redo, view.displays = [], [], bridge
+        bridge.edit('scale', 1, view.remember_layout)
+        bridge.edit('rate', 1)
+        bridge.edit('revert', None)
+        self.assertEqual(len(view.undo), 1)
+        bridge.edit('rate', 1)
+        bridge.edit('keep', None, kept=view.kept_display_mode)
+        self.assertFalse(view.undo)
+        self.assertEqual(backend.outputs[0].active_mode().refresh_mhz, 59951)
+
     def test_first_sign_in_on_a_dense_laptop_starts_at_2x_without_saving(self):
         bridge, backend = self._bridge(_outputs(_sample_output(**DENSE_LAPTOP)))
         self.assertTrue(bridge.restore())
@@ -1527,8 +1606,7 @@ class TestDisplaysPaneGTK(unittest.TestCase):
         self.assertTrue(bridge.restore())
         # The person picks 100% in Displays and keeps it.
         bridge.edit('scale', bridge.snapshot()['scale_nums'].index(120))
-        self.assertTrue(bridge.apply_changes())
-        self.assertTrue(bridge.confirm_changes())
+        self.assertFalse(bridge.snapshot()['seconds'])
         self.assertTrue(self.cfg.exists())
         self.assertEqual(backend.outputs[0].scale_num, 120)
         # Their next sign-in starts at 1× and stays there.
@@ -1710,10 +1788,11 @@ class TestThePanelNeverWaitsForADisplay(unittest.TestCase):
         b.background = True
         b.changed = lambda: self.shown.append(b.snapshot())
         b.live_outputs = [o.clone() for o in self.backend.outputs]
+        b.selected_name = b.live_outputs[0].name
         b.draft_outputs = [o.clone() for o in self.backend.outputs]
         b._last_topology = D.topology_signature(self.backend.outputs)
         self.addCleanup(b._on_destroy)
-        self.before = self.backend.outputs[0].scale_num
+        self.before = self.backend.outputs[0].transform
         self.longest, self.last = 0, time.monotonic()
         timer = D.GLib.timeout_add(5, self.turn)
         self.addCleanup(D.GLib.source_remove, timer)
@@ -1730,10 +1809,16 @@ class TestThePanelNeverWaitsForADisplay(unittest.TestCase):
             _pump_gtk(.01)
         self.assertLess(self.longest, .2, 'the main loop stopped while the display changed')
 
-    def choose(self, scale=180):
+    def choose(self):
         self.last = time.monotonic()
-        self.bridge.edit('scale', self.bridge.snapshot()['scale_nums'].index(scale))
-        self.bridge.edit('apply', None)
+        self.bridge.edit('transform', D.VALID_TRANSFORMS.index('90'))
+
+    def test_scale_is_verified_and_saved_without_presenting_a_sheet(self):
+        self.bridge.edit('scale', self.bridge.snapshot()['scale_nums'].index(180))
+        self.until(lambda: self.cfg.exists())
+        self.assertEqual(self.backend.outputs[0].scale_num, 180)
+        self.assertFalse(any(s['seconds'] for s in self.shown))
+        self.assertFalse(self.bridge.snapshot()['busy'])
 
     def seconds(self):
         return self.bridge.snapshot()['seconds']
@@ -1742,28 +1827,28 @@ class TestThePanelNeverWaitsForADisplay(unittest.TestCase):
         self.choose()
         self.assertTrue(self.bridge.snapshot().get('busy'))
         self.bridge.edit('scale', 0)
-        self.assertEqual(self.bridge.draft_outputs[0].scale_num, 180, 'nothing else changes meanwhile')
+        self.assertEqual(self.bridge.draft_outputs[0].transform, '90', 'nothing else changes meanwhile')
         self.until(self.seconds)
-        self.assertEqual((self.backend.outputs[0].scale_num, self.bridge.snapshot().get('busy')), (180, False))
+        self.assertEqual((self.backend.outputs[0].transform, self.bridge.snapshot().get('busy')), ('90', False))
         self.assertFalse(self.cfg.exists(), 'nothing is saved before it is kept')
         self.bridge.edit('keep', None)
         self.until(lambda: self.cfg.exists() and not self.seconds())
-        self.assertEqual(self.backend.outputs[0].scale_num, 180)
+        self.assertEqual(self.backend.outputs[0].transform, '90')
         self.assertEqual(self.shown[-1]['message'], 'Display settings saved.')
 
     def test_the_old_layout_comes_back_by_itself(self):
         self.choose()
         self.until(self.seconds)
-        self.until(lambda: self.backend.outputs[0].scale_num == self.before)
+        self.until(lambda: self.backend.outputs[0].transform == self.before)
         self.until(lambda: not self.bridge.snapshot().get('busy'))
         self.assertFalse(self.cfg.exists())
-        self.assertEqual(self.bridge.draft_outputs[0].scale_num, self.before)
+        self.assertEqual(self.bridge.draft_outputs[0].transform, self.before)
 
     def test_revert(self):
         self.choose()
         self.until(self.seconds)
         self.bridge.edit('revert', None)
-        self.until(lambda: self.backend.outputs[0].scale_num == self.before)
+        self.until(lambda: self.backend.outputs[0].transform == self.before)
 
     def test_keep_at_the_last_moment_never_leaves_an_unsaved_layout(self):
         self.choose()
@@ -1771,7 +1856,7 @@ class TestThePanelNeverWaitsForADisplay(unittest.TestCase):
         self.bridge._confirm_deadline = time.monotonic() + .1
         self.bridge.edit('keep', None)
         self.until(lambda: not self.seconds() and not self.bridge.snapshot().get('busy'))
-        self.assertEqual(self.backend.outputs[0].scale_num, self.before)
+        self.assertEqual(self.backend.outputs[0].transform, self.before)
         self.assertFalse(self.cfg.exists())
 
     def test_settings_closed_while_the_display_changes(self):
@@ -1779,13 +1864,13 @@ class TestThePanelNeverWaitsForADisplay(unittest.TestCase):
         self.bridge._on_window_closing()
         self.until(lambda: self.backend.apply_calls)
         self.until(lambda: not self.bridge.snapshot().get('busy'))
-        self.assertEqual((self.backend.outputs[0].scale_num, self.seconds()), (self.before, 0))
+        self.assertEqual((self.backend.outputs[0].transform, self.seconds()), (self.before, 0))
 
     def test_a_refusal_puts_the_old_layout_back_and_says_so(self):
         self.backend.fail_next_apply = 'compositor rejected configuration'
         self.choose()
         self.until(lambda: not self.bridge.snapshot().get('busy'))
-        self.assertEqual((self.backend.outputs[0].scale_num, self.seconds()), (self.before, 0))
+        self.assertEqual((self.backend.outputs[0].transform, self.seconds()), (self.before, 0))
         self.assertIn('Could not apply display settings', self.shown[-1]['message'])
 
     def test_a_display_plugged_in_meanwhile_is_looked_at_afterwards(self):
@@ -1801,10 +1886,9 @@ class TestThePanelNeverWaitsForADisplay(unittest.TestCase):
         self.until(lambda: len(self.bridge.snapshot().get('names', ())) == 2 and not self.bridge.snapshot().get('busy'))
 
     def test_a_display_that_changed_since_it_was_arranged_is_shown_not_applied(self):
-        self.bridge.edit('scale', self.bridge.snapshot()['scale_nums'].index(180))
         self.backend.outputs[0].transform = '90'
         self.last = time.monotonic()
-        self.bridge.edit('apply', None)
+        self.bridge.edit('scale', self.bridge.snapshot()['scale_nums'].index(180))
         self.until(lambda: not self.bridge.snapshot().get('busy'))
         self.assertEqual((self.backend.apply_calls, self.seconds()), ([], 0))
         self.assertEqual(self.bridge.live_outputs[0].transform, '90')
@@ -1862,7 +1946,6 @@ class TestLiveLabwcWlrRandrIntegration(unittest.TestCase):
             bridge.edit('select', next(i for i, o in enumerate(bridge.draft_outputs)
                                        if o.name == 'HEADLESS-2'))
             bridge.edit('enable', enabled)
-            bridge.edit('apply', '')
             self.assertTrue(bridge._confirming, bridge.message)
             self.assertTrue(bridge.confirm_changes(), bridge.message)
             self.assertEqual(bridge.get_draft_output('HEADLESS-2').enabled, enabled)
@@ -1908,7 +1991,7 @@ class TestLiveLabwcWlrRandrIntegration(unittest.TestCase):
         bridge.refresh(sync=True)
 
         # User arranges HEADLESS-2 (4K external) on the LEFT at 150% scale (2560x1440),
-        # and HEADLESS-1 (laptop) on the RIGHT at 125% scale (1536x960), then confirms.
+        # and HEADLESS-1 (laptop) on the RIGHT at 125% scale (1536x960).
         idx_h1 = next(i for i, o in enumerate(bridge.draft_outputs) if o.name == 'HEADLESS-1')
         bridge.edit('select', idx_h1)
         scale_125 = bridge.snapshot()['scale_nums'].index(150)
@@ -1919,9 +2002,8 @@ class TestLiveLabwcWlrRandrIntegration(unittest.TestCase):
         scale_150 = bridge.snapshot()['scale_nums'].index(180)
         bridge.edit('scale', scale_150)
         bridge.edit('move', 'left')
-        bridge.edit('apply', '')
-        self.assertTrue(bridge._confirming, bridge.message)
-        self.assertTrue(bridge.confirm_changes(), bridge.message)
+        self.assertFalse(bridge._confirming, bridge.message)
+        self.assertTrue(self.cfg.exists(), bridge.message)
 
         # Simulate starting undocked (only HEADLESS-1 visible), then hotplugging HEADLESS-2
         # where labwc initialized HEADLESS-1 on left at 100% and HEADLESS-2 on right at 100%!

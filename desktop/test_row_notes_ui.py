@@ -353,18 +353,83 @@ def check_sound_and_displays(d):
     assert {'Test microphone', 'Adjust for me'} <= set(d.names()), d.names()
     page.shot()
     page = Page(d, 'displays', screens=dict(
-        names=['Built-in Display'], selected=0, enabled=True, positions=[], modes=['2560 × 1600   60.00 Hz', '1920 × 1200   60.00 Hz'],
+        names=['Built-in display'], selected=0, enabled=True, positions=[], workspace='Looks like 1280 × 800',
+        modes=['2560 × 1600 (Recommended)', '1920 × 1200'], rates=['120 Hz', '60 Hz'], rate=1,
         mode=0, scales=[1, 2], scale_labels=['100%', '200%'], scale=1, transforms=['Normal', 'Left'], transform=0))
     assert 'Resolution' in d.names(), d.names()
+    assert not {'Identify', 'Use this display', 'Move selected display'} & set(d.names())
     page.shot()
-    for old, key in (('auto-level', 'Adjust microphone for me, Sound'), ('refresh rate', 'Resolution, Displays')):
+    d.resize(1100, 820)
+    for old, key in (('auto-level', 'Adjust microphone for me, Sound'), ('refresh rate', 'Refresh rate, Displays')):
         d.goto(old)
         assert key in d.names(), (old, d.names())
     print('Sound and Displays: everyday words, still found by the old ones')
 
 
+def check_displays(d):
+    """One completed gesture sends one edit. Off displays are still reachable."""
+    d.resize(1060, 815)
+    screens = dict(names=['Lenovo P24q-20', 'Built-in display'], connectors=['DP-9', 'eDP-1'],
+                   positions=[['DP-9', 0, 0, 2048, 1152, 0], ['eDP-1', 2048, 0, 1536, 960, 1]],
+                   selected=0, enabled=True, scale_labels=['100%', '125%'], scale=1, workspace='Looks like 2048 × 1152',
+                   modes=['2560 × 1440 (Recommended)', '1920 × 1080'], mode=0, rates=['59.95 Hz', '50 Hz'], rate=0,
+                   transforms=['Landscape', 'Portrait right'], transform=0)
+    d.push({}, page=3, screens=screens, autorotate=dict(available=False))
+    names = set(d.names())
+    assert {'Looks like 2048 × 1152', 'Refresh rate', '1 · Lenovo P24q-20'} <= names, names
+    assert not {'Apply Changes', 'Reset', 'Monitor', 'Automatic screen rotation'} & names, names
+    d.shot('displays-pair')
+    expect(d.click('display.identify'), 'display.identify')
+    expect(d.click('display.select', 65), 'display.select', 1)
+    d.push({}, screens=dict(screens, selected=1, rates=['60 Hz']))
+    assert 'Refresh rate' not in d.names()
+    expect(d.press('1'), 'display.select', 0)
+    d.push({}, screens=screens)
+    expect(d.press('Right'), 'display.move', 'right')
+    expect(d.click('display.move.below'), 'display.move', 'below')
+    x, y, _, _ = d.frame('display.select')
+    d.xdo('mousemove', '--window', d.window, str(x-70), str(y), 'mousedown', '1',
+          'mousemove_relative', '0', '170', 'sleep', '.2', 'mouseup', '1')
+    placed = d.messages()
+    assert len(placed) == 1 and placed[0][0] == 'display.place' and placed[0][1][0] == 'DP-9', placed
+    d.click('display.scale')
+    expect(d.press('Up', 'Return'), 'display.scale', 0)
+    d.push({}, screens=dict(screens, scale=0, workspace='Looks like 2560 × 1440', message='Display settings saved.'),
+           canUndo=True, canUndoLayout=True)
+    assert 'Undo' in d.names()
+    d.shot('displays-undo')
+    expect(d.press('ctrl+z'), 'undo')
+    box = d.node('Undo').get_extents(Atspi.CoordType.SCREEN)
+    d.xdo('mousemove', str(box.x + box.width // 2), str(box.y + box.height // 2), 'click', '1')
+    expect(d.messages(), 'undo')
+    d.push({}, screens=dict(screens, revision=7))
+    d.click('display.rate')
+    assert not d.press('Down', 'Escape')
+    d.click('display.rate')
+    expect(d.press('Down', 'Return'), 'display.rate', dict(revision=7, value=1))
+    d.push({}, screens=dict(screens, busy=True, rate=1))
+    d.push({}, screens=dict(screens, seconds=15, rate=1, change='Lenovo P24q-20 · 2560 × 1440   50 Hz'))
+    d.shot('displays-preview')
+    expect(d.press('Escape'), 'display.revert')
+    d.push({}, screens=dict(screens, busy=True))
+    d.push({}, screens=screens)
+    d.focused('Refresh rate, 59.95 Hz')
+    expect(d.click('display.enable'), 'display.enable', 0)
+    off = dict(screens, positions=[['eDP-1', 0, 0, 1536, 960, 1]], enabled=False)
+    d.push({}, screens=dict(off, seconds=15, change='Lenovo P24q-20 · Off'))
+    expect(d.press('Tab', 'Tab', 'space'), 'display.keep')
+    d.push({}, screens=off)
+    d.shot('displays-off')
+    expect(d.click('display.enable'), 'display.enable', 1)
+    d.push({}, screens=dict(off, selected=1, enabled=True))
+    assert 'At least one display must stay on.' in d.names()
+    assert not d.click('display.enable')
+    expect(d.click('display.select', 60), 'display.select', 0)
+    print('Displays: map, placement, scale, undo, preview, keyboard focus and off screens')
+
+
 def check_adaptive_brightness(d):
-    screen = dict(names=['Built-in Display'], selected=0, enabled=True, positions=[], modes=['1920 × 1200   60.00 Hz'],
+    screen = dict(names=['Built-in Display'], selected=0, enabled=True, positions=[], modes=['1920 × 1200'],
                   mode=0, scales=[1], scale_labels=['100%'], scale=0, transforms=['Normal'], transform=0)
     page = Page(d, 'displays', screens=screen)
     assert 'autoDisplayBrightness' not in json.loads(Path(OUT, 'settings-frames.json').read_text())
@@ -897,7 +962,7 @@ def check_stopping(d):
     print('Asked to stop while it draws a page, Settings stops, fifteen times of fifteen')
 
 
-CHECKS = [check_desktop, check_wallpaper, check_gallery, check_appearance, check_typography, check_lock, check_power, check_sound_and_displays, check_adaptive_brightness, check_input, check_about,
+CHECKS = [check_desktop, check_wallpaper, check_gallery, check_appearance, check_typography, check_lock, check_power, check_sound_and_displays, check_displays, check_adaptive_brightness, check_input, check_about,
           check_privacy, check_users, check_printers, check_casting, check_pairing, check_actions, check_actions_tabs,
           check_network, check_preview,
           check_stopping]
