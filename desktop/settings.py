@@ -100,7 +100,8 @@ BUNDLED_MONOSPACE = {'GeistMonoNFM': 'GeistMono Nerd Font Mono'}
 PAGES = dict(network=0, sound=1, lock=2, displays=3, appearance=4, typography=5, power=6,
              desktop=7, widgets=7, defaults=8, accounts=9, input=10, users=11, notifications=12, clipboard=13,
              about=14, bluetooth=15, continuity=16, actions=17, ai=17, printers=18, privacy=19,
-             casting=20, cast=20, region=21, clock=21, wallpaper=4)
+             casting=20, cast=20, region=21, clock=21, wallpaper=4,
+             backups=22, backup=22, restore=22, history=22, timemachine=22)
 INPUT_TABS = dict(keyboard=0, mouse=1, touchpad=2, trackpad=2,
                   stick=3, trackpoint=3, dictation=4,
                   touch=5, touchscreen=5,
@@ -217,6 +218,8 @@ def setting_page(key):
         return PAGES['continuity']
     if key.startswith('casting'):
         return PAGES['casting']
+    if prefix in ('backups', 'backup', 'history'):
+        return PAGES['backups']
     if is_default_setting_key(key):
         return PAGES['defaults']
     return PAGES['network']
@@ -366,6 +369,7 @@ class Settings:
         self.profile_busy = False
         self.system_info = {}
         self.system_info_busy = False
+        self.backups_service = None
         self.revealed_serial = ''
         self.hardware_report = {}
         self.report_busy = False
@@ -1366,6 +1370,10 @@ class Settings:
         cast_svc = getattr(self, 'casting_service', None)
         if cast_svc is not None:
             cast_svc.set_page_active(page == PAGES['casting'])
+        if page == PAGES['backups']:
+            self._ensure_backups().set_active(True)
+        elif getattr(self, 'backups_service', None) is not None:
+            self.backups_service.set_active(False)
         workspace = getattr(self.desktop, 'workspace', None)
         if workspace is not None:
             workspace.skip_prompt()
@@ -1476,6 +1484,9 @@ class Settings:
             printer_svc = getattr(self, 'printer_service', None)
             if printer_svc is not None:
                 printer_svc.set_active(False)
+            backups_svc = getattr(self, 'backups_service', None)
+            if backups_svc is not None:
+                backups_svc.set_active(False)
             self.displays._on_window_closing()
             self.displays.reset()
             self.process.poll()
@@ -1552,6 +1563,102 @@ class Settings:
         self.publish()
         # The helper says afterwards whether a report like this one is now on record.
         self.read_hardware_report(send=text)
+
+    def _backups_battery_saver(self):
+        saver = getattr(self, 'battery_saver', None)
+        if saver is not None:
+            return bool(getattr(saver, 'saver_active', False))
+        return False
+
+    def _backups_notify(self, key, *, summary, body, action='Backups & Restore'):
+        host = getattr(self.desktop, 'notifications', None)
+        if host is None or not hasattr(host, 'shell_notice'):
+            return
+        from notifications import UPDATES
+        host.shell_notice(
+            key,
+            source=UPDATES,
+            level='quiet',
+            announce=False,
+            summary=summary,
+            body=body,
+            action=action,
+            opens=lambda: self.show(PAGES['backups']),
+        )
+
+    def _backups_clear_notify(self, key):
+        host = getattr(self.desktop, 'notifications', None)
+        if host is not None and hasattr(host, 'clear_notice'):
+            host.clear_notice(key)
+
+    def _ensure_backups(self):
+        svc = getattr(self, 'backups_service', None)
+        if svc is None:
+            import backups
+            svc = backups.BackupsService(
+                schedule=GLib.idle_add,
+                on_change=lambda: self.publish() if self.channel else None,
+                activities=getattr(self.desktop, 'activities', None),
+                notify=self._backups_notify,
+                clear_notify=self._backups_clear_notify,
+                is_battery_saver=self._backups_battery_saver,
+                personal=PERSONAL,
+            )
+            self.backups_service = svc
+        return svc
+
+    def _backups_action(self, key, value):
+        if key == 'backups.pageActive':
+            if value:
+                self._ensure_backups().set_active(True)
+            elif getattr(self, 'backups_service', None) is not None:
+                self.backups_service.set_active(False)
+            return
+        svc = self._ensure_backups()
+        if key == 'backups.refresh':
+            svc.refresh()
+        elif key == 'backups.setEnabled':
+            svc.set_enabled(bool(value), on_done=self.refresh_system_info)
+        elif key == 'backups.browseHistory':
+            self.desktop.open('Files', args=['--history'])
+        elif key == 'backups.createMilestone':
+            label = value if isinstance(value, str) else ''
+            svc.create_milestone(label)
+        elif key == 'backups.setupDrive' and isinstance(value, dict):
+            svc.setup_drive(
+                device=str(value.get('device') or ''),
+                name=str(value.get('name') or 'LumenStep Backup'),
+                encrypt=bool(value.get('encrypt', True)),
+                password=str(value.get('password') or ''),
+            )
+        elif key == 'backups.runNow':
+            password = value.get('password', '') if isinstance(value, dict) else (value if isinstance(value, str) else '')
+            svc.run_backup(password=str(password or ''), manual=True)
+        elif key == 'backups.cancelJob':
+            svc.cancel_job()
+        elif key == 'backups.browseDrive':
+            mount_path = ''
+            if isinstance(value, str) and value.strip():
+                mount_path = value.strip()
+            else:
+                mount_path = str((svc.snapshot().get('backup_drive') or {}).get('mount_path') or '').strip()
+            args = ['--history', mount_path] if mount_path else ['--history']
+            self.desktop.open('Files', args=args)
+        elif key == 'backups.forgetDrive':
+            svc.forget_drive()
+        elif key == 'backups.addExcluded' and isinstance(value, str):
+            svc.add_excluded(value)
+        elif key == 'backups.removeExcluded' and isinstance(value, str):
+            svc.remove_excluded(value)
+        elif key == 'backups.thin':
+            hours = int(value) if isinstance(value, (int, float, str)) and str(value).strip() else 168
+            svc.thin(hours, on_done=self.refresh_system_info)
+        elif key == 'backups.openRestore':
+            try:
+                self.desktop.open('Restore LumenStep')
+            except KeyError:
+                say(self, 'Restore LumenStep is not installed on this computer.', 'backups.openRestore', error=True)
+                self.publish()
 
     def refresh_system_info(self):
         if may_send_hardware_report() and not getattr(self, 'report_busy', False):
@@ -2010,6 +2117,7 @@ class Settings:
                     demo=sorted(self.desktop.capture.demo.selected),
                     continuity=self.continuity_service.snapshot() if getattr(self, 'continuity_service', None) is not None else {},
                     casting=self.casting_service.snapshot() if getattr(self, 'casting_service', None) is not None else {},
+                    backups=self.backups_service.snapshot() if getattr(self, 'backups_service', None) is not None else {},
                     vpns=list(self.data.get('vpns') or ()),
                     **self.widget_state(), **self.place_state(), **self.time_zone_state(), **self.computer_name_state(),
                     **self.formats_state(),
@@ -2855,7 +2963,7 @@ class Settings:
         key, value = message
         try:
             # Background refreshes must never clear the result of a user action.
-            if key not in ('gallery.previews', 'accounts.refresh', 'assistant.usage.watch'):
+            if key not in ('gallery.previews', 'accounts.refresh', 'assistant.usage.watch', 'backups.pageActive'):
                 say(self, '', key)
                 self.time_zone_result = ''
                 self.computer_name_result = ''
@@ -3165,6 +3273,9 @@ class Settings:
                     svc.media_control('volume', float(value))
                 elif key == 'casting.mute':
                     svc.media_control('mute', 1.0 if value else 0.0)
+                return
+            elif key.startswith('backups.'):
+                self._backups_action(key, value)
                 return
             elif key == 'display.identify':
                 self.desktop.identify(self.displays.live_outputs)

@@ -7,6 +7,131 @@
 #import "StorePlan.h"
 #import "../kit/LumenChoice.h"
 #include "StoreWorker.inc"
+
+@interface StoreValidators (SystemRestore)
++ (BOOL)hasSystemRestore;
++ (BOOL)isUpdateTransactionAction:(NSString *)action;
++ (NSArray *)systemRestoreLaunchArguments;
+@end
+
+@interface StoreRestoreReceiptBar : NSView {
+    NSTextField *label;
+    NSButton *openButton;
+}
+- (NSButton *)openButton;
+- (CGFloat)preferredHeightForWidth:(CGFloat)width scale:(CGFloat)scale;
+- (void)layoutForScale:(CGFloat)scale rtl:(BOOL)rtl;
+@end
+
+static CGFloat storeRestoreTextHeight(NSString *text, NSFont *font, CGFloat width) {
+    if (![text length]) return 0;
+    return ceil([text boundingRectWithSize:NSMakeSize(MAX(1.0, width), CGFLOAT_MAX)
+        options:NSStringDrawingUsesLineFragmentOrigin
+        attributes:[NSDictionary dictionaryWithObject:font forKey:NSFontAttributeName]].size.height);
+}
+
+@implementation StoreRestoreReceiptBar
+- (BOOL)isFlipped { return YES; }
+- (id)initWithFrame:(NSRect)frame target:(id)target action:(SEL)action {
+    if (!(self = [super initWithFrame:frame])) return nil;
+    label = [[NSTextField alloc] initWithFrame:NSZeroRect];
+    [label setEditable:NO];
+    [label setSelectable:NO];
+    [label setBordered:NO];
+    [label setBezeled:NO];
+    [label setDrawsBackground:NO];
+    [[label cell] setWraps:YES];
+    [label setStringValue:@"Saved copy created before update"];
+    [self addSubview:label];
+
+    openButton = [[NSButton alloc] initWithFrame:NSZeroRect];
+    [openButton setTitle:@"Open Restore LumenStep…"];
+    [openButton setTarget:target];
+    [openButton setAction:action];
+    [self addSubview:openButton];
+    return self;
+}
+- (void)dealloc {
+    [label release];
+    [openButton release];
+    [super dealloc];
+}
+- (NSButton *)openButton { return openButton; }
+- (CGFloat)buttonWidthForScale:(CGFloat)scale {
+    CGFloat sc = MAX(1.0, scale);
+    return MAX(ceil(120.0 * sc), ceil([LMFont(LMTypeLabelSize * sc, NO) widthOfString:[openButton title]]) + LMSpace6);
+}
+- (CGFloat)preferredHeightForWidth:(CGFloat)width scale:(CGFloat)scale {
+    CGFloat sc = MAX(1.0, scale);
+    CGFloat btnH = MAX(LMSizeTarget, ceil(LMTypeLabelHeight * sc) + LMSpace2);
+    CGFloat innerW = MAX(80.0, width - LMSpace4 * 2);
+    CGFloat btnW = MIN(innerW, [self buttonWidthForScale:sc]);
+    if (innerW >= btnW + LMSpace3 + 180.0) {
+        return ceil(MAX(btnH, LMTypeLabelHeight * sc) + LMSpace2 * 2);
+    }
+    CGFloat textH = storeRestoreTextHeight([label stringValue], LMFont(LMTypeLabelSize * sc, NO), innerW);
+    return ceil(LMSpace2 + textH + LMSpace2 + btnH + LMSpace2);
+}
+- (void)layoutForScale:(CGFloat)scale rtl:(BOOL)rtl {
+    CGFloat sc = MAX(1.0, scale);
+    LMPalette p = LMPaletteCurrent();
+    [label setFont:LMFont(LMTypeLabelSize * sc, NO)];
+    [label setTextColor:LMRawColor(p.ink)];
+    [openButton setFont:LMFont(LMTypeLabelSize * sc, NO)];
+    NSRect b = [self bounds];
+    CGFloat padX = LMSpace4;
+    CGFloat innerW = MAX(80.0, NSWidth(b) - padX * 2);
+    CGFloat btnH = MAX(LMSizeTarget, ceil(LMTypeLabelHeight * sc) + LMSpace2);
+    CGFloat btnW = MIN(innerW, [self buttonWidthForScale:sc]);
+    if (innerW >= btnW + LMSpace3 + 180.0) {
+        CGFloat textW = innerW - btnW - LMSpace3;
+        CGFloat textH = storeRestoreTextHeight([label stringValue], [label font], textW);
+        [label setAlignment:rtl ? NSRightTextAlignment : NSLeftTextAlignment];
+        [label setFrame:LMLogicalRect(b, NSMakeRect(padX, floor((NSHeight(b) - textH) / 2.0), textW, textH + 2), rtl)];
+        [openButton setFrame:LMLogicalRect(b, NSMakeRect(padX + innerW - btnW, floor((NSHeight(b) - btnH) / 2.0), btnW, btnH), rtl)];
+    } else {
+        CGFloat textH = storeRestoreTextHeight([label stringValue], [label font], innerW);
+        [label setAlignment:rtl ? NSRightTextAlignment : NSLeftTextAlignment];
+        [label setFrame:LMLogicalRect(b, NSMakeRect(padX, LMSpace2, innerW, textH + 2), rtl)];
+        [openButton setFrame:LMLogicalRect(b, NSMakeRect(padX, LMSpace2 + textH + LMSpace2, btnW, btnH), rtl)];
+    }
+    [self setNeedsDisplay:YES];
+}
+- (void)drawRect:(NSRect)dirty {
+    LMPalette p = LMPaletteCurrent();
+    NSRect box = NSInsetRect([self bounds], 1, 1);
+    NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:box xRadius:LMRadiusControl yRadius:LMRadiusControl];
+    [LMRawColor(p.controlBg) setFill];
+    [path fill];
+    [LMRawColor(p.border) setStroke];
+    [path setLineWidth:LMStrokeRule];
+    [path stroke];
+}
+@end
+
+static NSMutableDictionary *storeRestoreStates(void) {
+    static NSMutableDictionary *map = nil;
+    if (!map) map = [[NSMutableDictionary alloc] init];
+    return map;
+}
+
+static NSMutableDictionary *storeRestoreStateFor(id controller, BOOL create) {
+    NSValue *key = [NSValue valueWithNonretainedObject:controller];
+    NSMutableDictionary *state = [storeRestoreStates() objectForKey:key];
+    if (!state && create) {
+        state = [NSMutableDictionary dictionary];
+        [storeRestoreStates() setObject:state forKey:key];
+    }
+    return state;
+}
+
+static BOOL storeRestoreVisible(id controller) {
+    return [[storeRestoreStateFor(controller, NO) objectForKey:@"visible"] boolValue];
+}
+
+static StoreRestoreReceiptBar *storeRestoreBarFor(id controller) {
+    return [storeRestoreStateFor(controller, NO) objectForKey:@"bar"];
+}
 #import "StoreKinds.h"
 #import "../kit/LumenUtility.inc"
 #import "../kit/LumenSidebar.inc"
@@ -1839,7 +1964,40 @@ static NSString *namesInWords(NSArray *names, NSUInteger limit, NSString *more);
     [txStep release]; [txLockHolder release]; [txLiveOutput release]; [recoveryRecord release];
     [launchCommand release]; [outcome release]; [diagnostic release]; [checkpoint release];
     [listsRefreshed release]; [refreshOutcome release]; [meantQuery release]; [sourceProblems release]; [unfinished release];
+    [storeRestoreStates() removeObjectForKey:[NSValue valueWithNonretainedObject:self]];
     [super dealloc];
+}
+
+- (void)setRestoreReceiptVisible:(BOOL)visible {
+    NSMutableDictionary *st = storeRestoreStateFor(self, YES);
+    BOOL prev = [[st objectForKey:@"visible"] boolValue];
+    [st setObject:[NSNumber numberWithBool:visible] forKey:@"visible"];
+    if (visible && ![st objectForKey:@"bar"] && surface) {
+        StoreRestoreReceiptBar *bar = [[[StoreRestoreReceiptBar alloc]
+            initWithFrame:NSZeroRect target:self action:@selector(openRestoreLumenStep:)] autorelease];
+        [bar setHidden:YES];
+        [surface addSubview:bar];
+        [st setObject:bar forKey:@"bar"];
+    }
+    if (prev != visible) {
+        [self layoutMainWindow];
+        if (activityWindow && [activityWindow isVisible]) [self updateStatus];
+    }
+}
+
+- (void)openRestoreLumenStep:(id)sender {
+    (void)sender;
+    NSArray *args = [StoreValidators systemRestoreLaunchArguments];
+    if (![args count]) {
+        if (getenv("LUMEN_STORE_TEST")) NSLog(@"Store: open-restore requested (binary absent)");
+        return;
+    }
+    @try {
+        [NSTask launchedTaskWithLaunchPath:[args firstObject]
+                                 arguments:[args subarrayWithRange:NSMakeRange(1, [args count] - 1)]];
+    } @catch (NSException *error) {
+        (void)error;
+    }
 }
 
 - (void)transition:(LMTransition *)change layoutAtProgress:(CGFloat)p {
@@ -2470,6 +2628,19 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     }
 
     NSRect body = NSMakeRect(NSMinX(layout.detail), y, NSWidth(layout.detail), MAX(1, foot - y));
+    StoreRestoreReceiptBar *receiptBar = storeRestoreBarFor(self);
+    BOOL showReceiptBar = !navOnly && list && storeRestoreVisible(self) && receiptBar != nil;
+    if (receiptBar) [receiptBar setHidden:!showReceiptBar];
+    if (showReceiptBar) {
+        CGFloat margin = LMPageInset(NSWidth(body));
+        CGFloat barW = MAX(80.0, NSWidth(body) - margin * 2);
+        CGFloat barH = [receiptBar preferredHeightForWidth:barW scale:scale];
+        [receiptBar setFrame:NSMakeRect(NSMinX(body) + margin, NSMinY(body), barW, barH)];
+        [receiptBar layoutForScale:scale rtl:rtl];
+        [[receiptBar openButton] setEnabled:[StoreValidators hasSystemRestore]];
+        body.origin.y += barH + LMSpace2;
+        body.size.height = MAX(1, body.size.height - barH - LMSpace2);
+    }
     [form setHidden:navOnly || !editingRepo];
     [listScroll setHidden:navOnly || !list];
     [pageScroll setHidden:navOnly || !showPage || editingRepo];
@@ -2498,6 +2669,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         NSArray *candidates = [NSArray arrayWithObjects:
             navigation, back, searchField, clear, reload, checkButton, updateAllButton, finishButton,
             filterStop ?: (NSView *)[NSNull null],
+            (receiptBar && ![receiptBar isHidden]) ? (NSView *)[receiptBar openButton] : (NSView *)[NSNull null],
             results, activityButton, cancel, nil];
         for (id item in candidates) {
             if (item == [NSNull null]) continue;
@@ -2595,6 +2767,14 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
             }
             [page endActions];
             [self renderLiveTransactionOnPage];
+        }
+        if (storeRestoreVisible(self)) {
+            [page line:@"restore-receipt" text:@"Saved copy created before update"];
+            [page beginActions];
+            [[page action:@"Open Restore LumenStep…" selector:@selector(openRestoreLumenStep:)
+                     key:@"restore-open" icon:LMIconForward primary:NO]
+                setEnabled:[StoreValidators hasSystemRestore]];
+            [page endActions];
         }
         [page line:@"review-error" text:[sourceErrors objectForKey:F(@"review.%@", [pkg name])]];
         if ([issueEdition isEqual:[pkg name]] && failed && [outcome length] && !job)
@@ -3224,7 +3404,12 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
             if (![pkg isInstalled] && [featured count] < 8) [featured addObject:pkg];
     replace(&featuredPackages, featured);
     [self markApps];
-    if ([self settleUpdateAll] || [self settleFinishing]) {
+    BOOL wasUpgradeAll = [[recoveryRecord objectForKey:@"action"] isEqual:@"upgrade-all"];
+    BOOL settledAll = [self settleUpdateAll];
+    if (settledAll || [self settleFinishing]) {
+        if (settledAll && wasUpgradeAll && !failed && !batchUnfinished && [StoreValidators hasSystemRestore]) {
+            [self setRestoreReceiptVisible:YES];
+        }
         recovering = NO;
     } else if (recovering) {
         recovering = NO;
@@ -3930,12 +4115,20 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         }
     } else {
         if (catalogError && outcome) [activityPage line:@"issue" text:outcome];
+        if (!failed && !catalogError && storeRestoreVisible(self)) {
+            [activityPage line:@"restore-receipt" text:@"Saved copy created before update"];
+        }
         [activityPage beginActions];
         // Store has already read what is installed after trying to finish an
         // installation. What is left to do there is to pass the log on.
         if ((failed || catalogError) && !finishLeft) {
             [[activityPage action:@"Check Again" selector:@selector(recover:) key:@"recover"
                              icon:-1 primary:YES] setEnabled:!loading];
+        }
+        if (!failed && !catalogError && storeRestoreVisible(self)) {
+            [[activityPage action:@"Open Restore LumenStep…" selector:@selector(openRestoreLumenStep:)
+                             key:@"restore-open" icon:LMIconForward primary:NO]
+                setEnabled:[StoreValidators hasSystemRestore]];
         }
         if ([diagnostic length]) {
             [activityPage action:@"Copy Log" selector:@selector(copyTransactionLog:) key:@"copylog"
@@ -4440,6 +4633,7 @@ static NSString *packagePlanDetails(StoreTransactionPreview *preview) {
         return;
     }
     applying = YES;
+    [self setRestoreReceiptVisible:NO];
     cancelingAuth = cancelingWait = cancelTooLate = txCommitted = stopAsked = NO;
     // A later review can discover a new policy while this job is running.
     BOOL usesPolkit = [backend requiresPolkitAuthorization];
@@ -4642,6 +4836,9 @@ static NSString *packagePlanDetails(StoreTransactionPreview *preview) {
     }
     if (failed) [self showActivity:nil];
     else {
+        if (!code && [StoreValidators isUpdateTransactionAction:action] && [StoreValidators hasSystemRestore]) {
+            [self setRestoreReceiptVisible:YES];
+        }
         if ([[detailPackage localDebPath] length]) [self selectCategory:StoreCategoryInstalled];
         if (editingRepo) [self selectCategory:StoreCategoryRepositories];
         if (isFwupdAction || installedFwupd) {

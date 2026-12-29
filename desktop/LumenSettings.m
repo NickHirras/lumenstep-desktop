@@ -133,6 +133,8 @@ static const SettingsPage settingsPages[] = {
      @"login startup restore previous session crash recovery logout security password idle automatic delay timeout lock after now never"},
     {14, System, @"About", @"Hardware, firmware, storage and system details",
      @"about this computer mac pc device specs specifications hardware system cpu processor gpu graphics ram memory storage disk ssd nvme bios uefi efi firmware secure boot tpm serial model sku motherboard board manufacturer brand lenovo thinkpad dell hp framework apple kernel os debian lumenstep uptime hostname copy"},
+    {22, System, @"Backups & Restore", @"File History on this computer, Backup Drive and system restore",
+     @"backup backups restore history time machine recovery snapshots earlier versions excluded folders free up space drive health milestone encrypted off-computer"},
 
     {9, Accounts, @"Online Accounts", @"Connect accounts and choose which apps can use them",
      @"google gmail contacts calendar drive disconnect imap pop email webdav caldav carddav files sign in sync add remove incoming outgoing server protocol"},
@@ -334,7 +336,13 @@ static const Destination destinations[]={
     {14,@"about.refresh",@"Refresh System Info",@"about uptime storage hardware"},
     {14,@"about.serial",@"Serial Number",@"serial dmi hardware identifier"},
     {14,@"computerName.change",@"Computer name",@"hostname host name rename device network identity"},
-    {14,@"about.report",@"Hardware Report",@"send share report compatibility recognized parts help improve lumenstep project"}
+    {14,@"about.report",@"Hardware Report",@"send share report compatibility recognized parts help improve lumenstep project"},
+    {22,@"backups.enabled",@"Keep file history on this computer",@"backup history time machine snapshots earlier versions hourly daily milestone"},
+    {22,@"backups.drive",@"Backup drive",@"backup external removable drive encrypted password off computer forget"},
+    {22,@"backups.excluded",@"Excluded folders",@"backup exclude ignore caches trash models virtual machines"},
+    {22,@"backups.freeSpace",@"Free up space",@"backup history reclaimable thin storage clean snapshots"},
+    {22,@"backups.openRestore",@"Restore system copy",@"restore lumenstep rollback system update recovery"},
+    {22,@"backups.health",@"Drive health",@"backup drive integrity check health verified errors"}
 };
 
 enum { PageCount=sizeof(settingsPages)/sizeof(*settingsPages), MatchCount=sizeof(destinations)/sizeof(*destinations) };
@@ -515,6 +523,16 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
             [path moveToPoint:NSMakePoint(3.0,11.3)];
             [path appendBezierPathWithArcWithCenter:NSMakePoint(3.0,15.5) radius:4.2 startAngle:270 endAngle:360 clockwise:NO];
             [path appendBezierPathWithOvalInRect:NSMakeRect(2.5,14.5,1.4,1.4)];
+            break;
+        case 22:
+            // Clock with counter-clockwise return arrow for File History & Backups.
+            [path appendBezierPathWithArcWithCenter:NSMakePoint(10,10) radius:7 startAngle:210 endAngle:145 clockwise:NO];
+            [path moveToPoint:NSMakePoint(2.6,6.3)];
+            [path lineToPoint:NSMakePoint(3.2,9.7)];
+            [path lineToPoint:NSMakePoint(6.4,8.6)];
+            [path moveToPoint:NSMakePoint(10,6.2)];
+            [path lineToPoint:NSMakePoint(10,10.2)];
+            [path lineToPoint:NSMakePoint(13,12)];
             break;
     }
     [path stroke]; [NSGraphicsContext restoreGraphicsState];
@@ -968,6 +986,8 @@ static void drawBrandEmblem(NSString *brandId, NSString *chassisKind, unsigned i
     NSString *model=text(info,@"model");
     NSString *sub=text(info,@"heroSubtitle");
     NSString *specs=text(info,@"heroSpecs");
+    NSString *hist=text(info,@"historySummary");
+    if ([hist length]) return [NSString stringWithFormat:@"%@. %@. %@. %@",model,sub,specs,hist];
     return [NSString stringWithFormat:@"%@. %@. %@",model,sub,specs];
 }
 - (CGFloat)preferredHeightForWidth:(CGFloat)width scale:(CGFloat)s {
@@ -984,6 +1004,7 @@ static void drawBrandEmblem(NSString *brandId, NSString *chassisKind, unsigned i
     NSString *sub=text(info,@"heroSubtitle");
     NSString *specs=text(info,@"heroSpecs");
     NSString *osLine=text(info,@"heroOs");
+    NSString *histLine=text(info,@"historySummary");
     if (narrow) {
         CGFloat topW=MAX(60,width-pad*2-side-LMSpace3-4);
         CGFloat fullW=MAX(80,width-pad*2-4);
@@ -992,6 +1013,7 @@ static void drawBrandEmblem(NSString *brandId, NSString *chassisKind, unsigned i
         if ([sub length]) y+=LMSpace2+aboutTextHeight(sub,subFont,fullW);
         if ([specs length]) y+=LMSpace2+aboutTextHeight(specs,specFont,fullW);
         if ([osLine length]) y+=LMSpace1+aboutTextHeight(osLine,osFont,fullW);
+        if ([histLine length]) y+=LMSpace2+aboutTextHeight(histLine,specFont,fullW)+LMSpace1;
         return ceil(y+pad);
     }
     CGFloat textW=MAX(120,width-pad*2-side-LMSpace4-6);
@@ -999,6 +1021,7 @@ static void drawBrandEmblem(NSString *brandId, NSString *chassisKind, unsigned i
     if ([sub length]) y+=LMSpace1+aboutTextHeight(sub,subFont,textW);
     if ([specs length]) y+=LMSpace2+aboutTextHeight(specs,specFont,textW);
     if ([osLine length]) y+=LMSpace1+aboutTextHeight(osLine,osFont,textW);
+    if ([histLine length]) y+=LMSpace2+aboutTextHeight(histLine,specFont,textW)+LMSpace1;
     return ceil(MAX(pad*2+side,y+pad));
 }
 - (void)drawRect:(NSRect)dirty {
@@ -1079,13 +1102,30 @@ static void drawBrandEmblem(NSString *brandId, NSString *chassisKind, unsigned i
         y+=LMSpace1;
         CGFloat oh=aboutTextHeight(osLine,osFont,bodyW);
         aboutDrawWrapped(osLine,LMLogicalRect(b,NSMakeRect(bodyX,y,bodyW,oh+2),rtl),osFont,LMRawColor(p.muted),align);
+        y+=oh;
+    }
+    NSString *histLine=text(info,@"historySummary");
+    if ([histLine length]) {
+        y+=LMSpace2;
+        CGFloat hh=aboutTextHeight(histLine,specFont,bodyW);
+        unsigned int segBg=LMMixHex(cardBg,p.warning,p.dark ? 0.22 : 0.12);
+        unsigned int segInk=LMEnsureContrast(p.warning,segBg,p.dark,4.5);
+        CGFloat pillW=MIN(bodyW,ceil([specFont widthOfString:histLine])+LMSpace4);
+        NSRect pill=LMLogicalRect(b,NSMakeRect(bodyX,y,pillW,hh+LMSpace1),rtl);
+        [LMRawColor(segBg) setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:pill xRadius:4 yRadius:4] fill];
+        aboutDrawWrapped(histLine,LMLogicalRect(pill,NSMakeRect(NSMinX(pill)+LMSpace2,NSMinY(pill)+2,MAX(1,NSWidth(pill)-LMSpace4),hh+2),rtl),
+            specFont,LMRawColor(segInk),align);
     }
 }
 @end
 
 @interface SystemStorageBar : NSView {
     NSString *summary;
+    NSString *historySummary;
     int percent;
+    long long totalBytes;
+    long long historyBytes;
     NSDictionary *brand;
     CGFloat textScale;
     BOOL rtl;
@@ -1096,9 +1136,14 @@ static void drawBrandEmblem(NSString *brandId, NSString *chassisKind, unsigned i
 
 @implementation SystemStorageBar
 - (BOOL)isFlipped { return YES; }
-- (void)dealloc { [summary release]; [brand release]; [super dealloc]; }
+- (void)dealloc { [summary release]; [historySummary release]; [brand release]; [super dealloc]; }
 - (void)configure:(NSDictionary *)storage brand:(NSDictionary *)brandInfo scale:(CGFloat)s rtl:(BOOL)rightToLeft {
     [summary release]; summary=[text(storage,@"summary") copy];
+    [historySummary release]; historySummary=[text(storage,@"historySummary") copy];
+    id tot=field(storage,@"totalBytes");
+    totalBytes=[tot respondsToSelector:@selector(longLongValue)] ? MAX(0LL,[tot longLongValue]) : 0LL;
+    id hist=field(storage,@"historyBytes");
+    historyBytes=[hist respondsToSelector:@selector(longLongValue)] ? MAX(0LL,[hist longLongValue]) : 0LL;
     percent=MAX(0,MIN(100,number(storage,@"percent")));
     [brand release]; brand=[brandInfo retain];
     textScale=MAX(1.0,s);
@@ -1106,13 +1151,19 @@ static void drawBrandEmblem(NSString *brandId, NSString *chassisKind, unsigned i
     [self setNeedsDisplay:YES];
 }
 - (NSString *)accessibilityLabel {
+    if (historyBytes>0 && [historySummary length]) {
+        return [NSString stringWithFormat:@"Root volume storage: %@, %d percent used. %@",summary ?: @"",percent,historySummary];
+    }
     return [NSString stringWithFormat:@"Root volume storage: %@, %d percent used",summary ?: @"",percent];
 }
 - (CGFloat)preferredHeightForWidth:(CGFloat)width scale:(CGFloat)s {
     CGFloat sc=MAX(1.0,s);
     CGFloat headH=ceil(LMTypeLabelHeight*sc);
-    CGFloat subH=aboutTextHeight(summary,LMFont(LMTypeCaptionSize*sc,NO),MAX(60,width-LMSpace6));
-    return ceil(LMSpace3+headH+LMSpace2+8+LMSpace2+subH+LMSpace3);
+    CGFloat innerW=MAX(60,width-LMSpace6);
+    CGFloat subH=aboutTextHeight(summary,LMFont(LMTypeCaptionSize*sc,NO),innerW);
+    CGFloat histH=(historyBytes>0 && [historySummary length])
+        ? (LMSpace1+aboutTextHeight(historySummary,LMFont(LMTypeCaptionSize*sc,YES),MAX(40,innerW-14))) : 0;
+    return ceil(LMSpace3+headH+LMSpace2+8+LMSpace2+subH+histH+LMSpace3);
 }
 - (void)drawRect:(NSRect)dirty {
     LMPalette p=LMPaletteCurrent();
@@ -1145,6 +1196,7 @@ static void drawBrandEmblem(NSString *brandId, NSString *chassisKind, unsigned i
     [trackPath fill];
 
     unsigned int fillHex=percent>=95 ? p.critical : percent>=85 ? p.warning : p.accentFill;
+    unsigned int histHex=fillHex==p.warning ? p.accentFill : p.warning;
     CGFloat fillW=percent>0 ? MAX(8,round(innerW*(percent/100.0))) : 0;
     if (fillW>0) {
         [NSGraphicsContext saveGraphicsState];
@@ -1152,6 +1204,13 @@ static void drawBrandEmblem(NSString *brandId, NSString *chassisKind, unsigned i
         NSRect filled=LMLogicalRect(track,NSMakeRect(NSMinX(track),NSMinY(track),MIN(innerW,fillW),NSHeight(track)),rtl);
         [LMRawColor(fillHex) setFill];
         [[NSBezierPath bezierPathWithRoundedRect:filled xRadius:4 yRadius:4] fill];
+        if (historyBytes>0 && totalBytes>0) {
+            CGFloat histW=MAX(6,round(innerW*((double)historyBytes/(double)totalBytes)));
+            if (histW>fillW) histW=fillW;
+            NSRect seg=LMLogicalRect(track,NSMakeRect(NSMinX(track)+MAX(0,fillW-histW),NSMinY(track),histW,NSHeight(track)),rtl);
+            [LMRawColor(histHex) setFill];
+            NSRectFill(seg);
+        }
         [NSGraphicsContext restoreGraphicsState];
     }
 
@@ -1160,6 +1219,18 @@ static void drawBrandEmblem(NSString *brandId, NSString *chassisKind, unsigned i
     NSRect subYRect=NSMakeRect(pad,subY,innerW,subH+2);
     aboutDrawWrapped(summary,subYRect,capFont,LMRawColor(p.muted),
         rtl ? NSRightTextAlignment : NSLeftTextAlignment);
+    if (historyBytes>0 && [historySummary length]) {
+        CGFloat legY=subY+subH+LMSpace1;
+        CGFloat dotS=8.0;
+        CGFloat legTextW=MAX(40,innerW-dotS-LMSpace2);
+        CGFloat legH=aboutTextHeight(historySummary,pctFont,legTextW);
+        NSRect dotRect=LMLogicalRect(b,NSMakeRect(pad,legY+floor(MAX(0,legH-dotS)/2.0),dotS,dotS),rtl);
+        [LMRawColor(histHex) setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:dotRect xRadius:2 yRadius:2] fill];
+        NSRect legRect=LMLogicalRect(b,NSMakeRect(pad+dotS+LMSpace2,legY,legTextW,legH+2),rtl);
+        aboutDrawWrapped(historySummary,legRect,pctFont,LMRawColor(p.ink),
+            rtl ? NSRightTextAlignment : NSLeftTextAlignment);
+    }
 }
 @end
 
@@ -1946,6 +2017,9 @@ static NSString *refusalReason(NSString *result, NSString *unavailable) {
 #include "NativePassword.inc"
 #include "NativePairing.inc"
 
+@class BackupDriveCard;
+@class BackupHealthView;
+
 @interface SettingsView : NSView <NSTextFieldDelegate, LMSplitButtonMenuProvider, LMFormSheetValidator, PasswordChangeOwner, PairingPromptOwner> {
     NSDictionary *state;
     NSArray *colors;
@@ -2012,7 +2086,11 @@ static NSString *refusalReason(NSString *result, NSString *unavailable) {
     UsersAvatarGallery *userGallery;
     WallpaperHeroRow *wallpaperHero;
     LMPeakMeter *sourceMeter;
-    LMPreferenceRow *aboutHeroRow, *aboutStorageRow;
+    LMPreferenceRow *aboutHeroRow, *aboutStorageRow, *backupsHealthRow;
+    BackupDriveCard *backupsCard;
+    BackupHealthView *backupsHealth;
+    LMFormSheet *backupsSetupForm;
+    NSDictionary *backupsPendingSetup;
     LMPreferenceRow *deviceTabsRow, *stickHeroRow, *userHeroRow, *userGalleryRow, *wallpaperHeroRow, *arrangementRow;
     NSMutableArray *cardRows;
     NSSet *addressKnown;
@@ -4023,6 +4101,14 @@ static BOOL wholeState(id message) {
 }
 @end
 
+@interface SettingsView (BackupsRestore)
+- (void)backupsPage;
+- (void)backupsPlaceNotes:(NSMutableSet *)now;
+- (void)backupsAction:(NSString *)key sender:(NSControl *)sender;
+@end
+
+static NSDictionary *backupsSheetTestInfo(NSWindow *window);
+
 @implementation SettingsView
 - (BOOL)canReverse:(NSString *)key { return !sheet && !pairingSheet && !decision && number(state,key); }
 - (DisplaySheet *)displaySheet { return sheet; }
@@ -4187,6 +4273,7 @@ static BOOL wholeState(id message) {
             CGFloat fw=LMFormWidth(cw,LMPageInset(cw));
             if (aboutHeroRow) aboutHeroRow->height=[aboutHero preferredHeightForWidth:fw scale:scale];
             if (aboutStorageRow) aboutStorageRow->height=[aboutStorageBar preferredHeightForWidth:fw scale:scale];
+            if (backupsHealthRow) backupsHealthRow->height=[(BluetoothDeviceRow *)backupsHealth preferredHeightForWidth:fw scale:scale];
             if (deviceTabsRow) deviceTabsRow->height=[deviceTabs configureForWidth:fw scale:scale selected:tab];
             if (stickHeroRow) stickHeroRow->height=[stickHero preferredHeightForWidth:fw scale:scale];
             if (userHeroRow) userHeroRow->height=[userHero preferredHeightForWidth:fw scale:scale];
@@ -4222,7 +4309,7 @@ static BOOL wholeState(id message) {
                 BOOL card=[v isKindOfClass:[BluetoothDeviceRow class]] || [v isKindOfClass:[InputBatteryCard class]]
                     || [v isKindOfClass:[PrinterRow class]]
                     || [v isKindOfClass:[AssistantAccountRow class]] || [v isKindOfClass:[ExternalMCPRow class]]
-                    || [v isKindOfClass:[AgentUsageCard class]];
+                    || [v isKindOfClass:[AgentUsageCard class]] || [v isKindOfClass:NSClassFromString(@"BackupDriveCard")];
                 [rows setObject:[NSDictionary dictionaryWithObjectsAndKeys:[says stringValue],@"words",
                     [NSNumber numberWithBool:wrong],@"error",[NSNumber numberWithBool:card],@"card",
                     [NSNumber numberWithInt:(int)llround(winH-NSMaxY(nr))],@"top",
@@ -4241,8 +4328,11 @@ static BOOL wholeState(id message) {
         }
         // Written only when it changes, so a layout pass that changes nothing costs a test nothing.
         static NSData *written;
-        json=[NSJSONSerialization dataWithJSONObject:[NSDictionary dictionaryWithObjectsAndKeys:
-            [status stringValue] ?: @"",@"strip",rows,@"rows",nil] options:0 error:NULL];
+        NSMutableDictionary *noteDump=[NSMutableDictionary dictionaryWithObjectsAndKeys:
+            [status stringValue] ?: @"",@"strip",rows,@"rows",nil];
+        NSDictionary *sheetInfo=backupsSheetTestInfo([self window]);
+        if (sheetInfo) [noteDump setObject:sheetInfo forKey:@"sheet"];
+        json=[NSJSONSerialization dataWithJSONObject:noteDump options:0 error:NULL];
         if (json && ![json isEqual:written]) {
             [written release]; written=[json retain];
             [json writeToFile:[NSString stringWithFormat:@"%s/settings-notes.json",getenv("LUMEN_OUT") ?: "/out"] atomically:YES];
@@ -4420,6 +4510,12 @@ static BOOL wholeState(id message) {
         for (NSDictionary *job in field(field(state,@"printers"),@"jobs"))
             if (!v) v=[controls objectForKey:[@"printers.job.cancel." stringByAppendingString:[field(job,@"id") description]]];
         if (!v) v=[controls objectForKey:@"printers.search"];
+    }
+    if (!v && d && [d->key isEqual:@"backups.excluded"]) {
+        v=[controls objectForKey:@"backups.addExcluded"];
+    }
+    if (!v && d && [d->key isEqual:@"backups.drive"]) {
+        v=[controls objectForKey:@"backups.setupDrive"] ?: [controls objectForKey:@"backups.runNow"];
     }
     if (!v && d && [d->key isEqual:@"printers.list"]) {
         NSDictionary *first=[field(field(state,@"printers"),@"printers") firstObject];
@@ -5178,6 +5274,7 @@ static BOOL wholeState(id message) {
         return;
     }
     if ([key hasPrefix:@"wifi."]) { [self wifiAction:[key substringFromIndex:5]]; return; }
+    if ([key hasPrefix:@"backups."]) { [self backupsAction:key sender:sender]; return; }
     if ([key isEqual:@"motion"]) {
         BOOL on=[(NSSwitch *)sender state]==NSOnState;
         NSUserDefaults *defaults=[NSUserDefaults standardUserDefaults];
@@ -7009,7 +7106,27 @@ static BOOL wholeState(id message) {
     [asked focusFieldForKey:@"name" selectingRange:NSMakeRange(0,[name length])];
 }
 - (BOOL)formSheet:(LMFormSheet *)asked acceptsValue:(NSString *)value forKey:(NSString *)key {
+    if (asked==backupsSetupForm) {
+        if ([key isEqual:@"name"]) {
+            return [[(value ?: @"") stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] length]>0;
+        }
+        if ([key isEqual:@"password"]) {
+            BOOL encrypt=[(NSButton *)[asked controlForKey:@"encrypt"] state]==NSOnState;
+            return !encrypt || [(value ?: @"") length]>0;
+        }
+        return YES;
+    }
     return ![key isEqual:@"name"] || LMAccountComputerNameIsValid(LMAccountComputerNameFromTyped(value));
+}
+- (BOOL)formSheetMayClose:(LMFormSheet *)asked {
+    if (asked==backupsSetupForm) {
+        BOOL encrypt=[(NSButton *)[asked controlForKey:@"encrypt"] state]==NSOnState;
+        if (encrypt && ![[asked stringForKey:@"password"] length]) {
+            [asked answerProblem:@"Enter a password to lock this backup drive." forKey:@"password"];
+            return NO;
+        }
+    }
+    return YES;
 }
 - (void)computerNameAnswered:(LMFormSheet *)asked {
     NSString *name=[asked confirmed] ? LMAccountComputerNameFromTyped([asked stringForKey:@"name"]) : nil;
@@ -8379,7 +8496,7 @@ static BOOL wholeState(id message) {
     [back setTitle:filtering ? @"‹ Search results" : @"‹ All Settings"];
     if (page!=4 || !visibleCount) browsing=NO;
     if (page!=4 || browsing || !visibleCount) { [accentPanel close]; custom=nil; }
-    aboutHeroRow=nil; aboutStorageRow=nil; zoneValue=nil; formatsValue=nil; reportValue=nil; computerValue=nil;
+    aboutHeroRow=nil; aboutStorageRow=nil; backupsHealthRow=nil; zoneValue=nil; formatsValue=nil; reportValue=nil; computerValue=nil;
     deviceTabsRow=nil; stickHeroRow=nil; userHeroRow=nil; userGalleryRow=nil; wallpaperHeroRow=nil; arrangementRow=nil;
     // A field belongs to one tab of Actions & AI and is gone while another tab shows.
     acpNameField=acpCmdField=acpArgsField=mcpSrvNameField=mcpSrvCmdField=mcpSrvArgsField=assistantCustomFolderField=nil;
@@ -8471,6 +8588,8 @@ static BOOL wholeState(id message) {
     [self watchUsage];
     BOOL castingPageOn=visibleCount && page==20;
     if (castingPageOn!=(lastPage==20)) [self send:@"casting.pageActive" value:[NSNumber numberWithBool:castingPageOn]];
+    BOOL backupsPageOn=visibleCount && page==22;
+    if (backupsPageOn!=(lastPage==22)) [self send:@"backups.pageActive" value:[NSNumber numberWithBool:backupsPageOn]];
     lastPage=visibleCount ? page : -1; lastTab=*[self tabRef]; lastBrowsing=browsing;
     // State arrives without an input event. Tell the accessibility bridge the controls changed.
     [[self window] update];
@@ -8715,6 +8834,7 @@ static BOOL wholeState(id message) {
         case 18: [self printersPage]; break;
         case 19: [self privacyPage]; break;
         case 20: [self castingPage]; break;
+        case 22: [self backupsPage]; break;
         case 12: [self notifications]; break;
         case 11: [self users]; break;
         case 10: [self inputDevices]; break;
@@ -8837,6 +8957,8 @@ static BOOL wholeState(id message) {
         NSDictionary *profile=field(state,@"profile");
         [self say:text(profile,@"status") error:number(profile,@"statusError")
             under:[askedBy objectForKey:text(profile,@"statusFor")] now:now];
+    } else if (page==22) {
+        [self backupsPlaceNotes:now];
     }
     // A row that has spoken keeps its room while the page is open, so nothing moves when it falls silent.
     for (NSString *key in spoken) {
@@ -8864,6 +8986,10 @@ static BOOL wholeState(id message) {
     if (page==20) {
         SAID(text(field(state,@"casting"),@"error"));
         SAID(text(field(state,@"casting"),@"note"));
+    }
+    if (page==22) {
+        SAID(text(field(state,@"backups"),@"error"));
+        SAID(text(field(state,@"backups"),@"note"));
     }
     if (page==17) {
         SAID(text(field(state,@"assistant"),@"error"));
@@ -8896,6 +9022,9 @@ static BOOL wholeState(id message) {
     SettingsView *settings;     // in its window, which stays
 }
 @end
+
+#include "NativeBackupsControls.inc"
+
 @implementation SettingsApp
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
     NSRect r=NSMakeRect(0,0,872,640);

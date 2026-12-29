@@ -20,14 +20,15 @@ testenv.isolate()
 from test_saved_passwords import NATIVE, ROOT, sentences
 
 # System Settings, and what speaks through its pages and through the panel's own network list.
-PYTHON = ('desktop/settings.py', 'desktop/online_accounts.py', 'desktop/wifi.py', 'desktop/displays.py',
+PYTHON = ('desktop/settings.py', 'desktop/backups.py', 'desktop/online_accounts.py', 'desktop/wifi.py', 'desktop/displays.py',
           'desktop/appearance.py', 'desktop/input_devices.py', 'desktop/user_profile.py', 'desktop/printers.py',
           'desktop/bluetooth.py', 'desktop/casting.py', 'desktop/casting_protocols.py', 'desktop/hardware_report.py',
           'desktop/osk.py', 'desktop/autorotate.py',
           'google/hub.py', 'google/profiles.py', 'google/drive_mount.py', 'google/library_eds.py', 'google/sign_in.py')
 SERVICES = re.compile(
     r'(?<![\w/.~_-])(?:NetworkManager|power-profiles-daemon|AccountsService|GNOME Online Accounts|Evolution|'
-    r'polkit|systemd|D-Bus|UDisks2?|BlueZ|PipeWire|WirePlumber|rclone|GVfs|labwc|compositor|APT|CUPS)(?![\w/_-])')
+    r'polkit|systemd|D-Bus|UDisks2?|BlueZ|PipeWire|WirePlumber|rclone|GVfs|labwc|compositor|APT|CUPS|'
+    r'Btrfs|snapper|LUKS2?|cryptsetup)(?![\w/_-])')
 # A Debian package by its own name: lower case with a hyphen, or one of the two that have none.
 PACKAGE = re.compile(r'(?<![\w/.~_-])(?:[a-z][a-z0-9]+(?:-[a-z0-9]+)+|cups)(?![\w/_-])')
 WORDS = {'built-in', 'sign-in', 'on-device', 'read-only', 'plug-in', 'full-screen', 'right-click', 'two-finger',
@@ -62,15 +63,16 @@ class ServiceNames(unittest.TestCase):
         self.assertEqual(found, [], 'say what happened and what to do, and log the service')
 
     def test_settings_says_what_happened(self):
-        text = (ROOT / 'desktop/LumenSettings.m').read_text(encoding='utf-8', errors='replace')
-        text = re.sub(r'/\*.*?\*/', '', text, flags=re.S)
         found = []
-        for line in text.splitlines():
-            code = line.split('//')[0] if '@"' not in line.partition('//')[2] else line
-            for literal in NATIVE.findall(code):
-                why = trouble(literal)
-                if why:
-                    found.append((why, literal[:120]))
+        for path in ('desktop/LumenSettings.m', 'desktop/NativeBackupsControls.inc'):
+            text = (ROOT / path).read_text(encoding='utf-8', errors='replace')
+            text = re.sub(r'/\*.*?\*/', '', text, flags=re.S)
+            for line in text.splitlines():
+                code = line.split('//')[0] if '@"' not in line.partition('//')[2] else line
+                for literal in NATIVE.findall(code):
+                    why = trouble(literal)
+                    if why:
+                        found.append((path, why, literal[:120]))
         self.assertEqual(found, [], 'say what happened and what to do')
 
     def test_assistants_control_for_apps_says_what_it_does(self):
@@ -149,7 +151,7 @@ class ServiceNames(unittest.TestCase):
 
     def test_marks_the_typeface_lacks_are_drawn(self):
         """Google Sans Flex has no check mark or dot. One from another font has its own size and weight. LMDrawIcon draws them."""
-        for name in ('desktop/LumenSettings.m', 'desktop/NativePanel.inc', 'desktop/NativeQuickSettings.inc',
+        for name in ('desktop/LumenSettings.m', 'desktop/NativeBackupsControls.inc', 'desktop/NativePanel.inc', 'desktop/NativeQuickSettings.inc',
                      'desktop/NativeConnectivity.inc', 'theme/Lumen.m'):
             source = (ROOT / name).read_text(encoding='utf-8')
             self.assertEqual([text for text in NATIVE.findall(source) if re.search('[✓✔●☑★]', text)], [], name)

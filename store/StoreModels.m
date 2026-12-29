@@ -934,4 +934,40 @@ static NSString *closestWord(NSArray *packages, NSString *typed, NSOperation *op
     return list;
 }
 
++ (BOOL)hasSystemRestore {
+    const char *override = getenv("LUMEN_STORE_HAS_RESTORE");
+    if (override && override[0] != '\0') {
+        return strcmp(override, "1") == 0;
+    }
+    return [[NSFileManager defaultManager] fileExistsAtPath:@"/usr/lib/lumenstep/restore/restore"];
+}
+
++ (BOOL)isUpdateTransactionAction:(NSString *)action {
+    return [action isEqual:@"upgrade-all"] || [action isEqual:@"upgrade-pkg"] || [action isEqual:@"update"];
+}
+
++ (NSArray *)systemRestoreLaunchArguments {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSArray *scripts = [NSArray arrayWithObjects:
+        @"/usr/lib/lumenstep/work/restore/start-installed",
+        @"/usr/lib/lumenstep/restore/start",
+        @"/work/restore/start",
+        nil];
+    for (NSString *script in scripts) {
+        if ([fm isExecutableFileAtPath:script]) {
+            return [NSArray arrayWithObjects:@"/bin/bash", script, nil];
+        }
+    }
+    NSArray *bins = [NSArray arrayWithObjects:
+        @"/usr/lib/lumenstep/opt/LumenRestore.app/LumenRestore",
+        @"/opt/LumenRestore.app/LumenRestore",
+        nil];
+    for (NSString *bin in bins) {
+        if ([fm isExecutableFileAtPath:bin]) {
+            return [NSArray arrayWithObject:bin];
+        }
+    }
+    return [NSArray array];
+}
+
 @end

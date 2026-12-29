@@ -910,10 +910,73 @@ def _read_uptime(procfs=PROC_ROOT):
         return ''
 
 
+def _format_history_bytes(num_bytes):
+    """Format reclaimable history size with one decimal place (SI units)."""
+    try:
+        value = float(num_bytes or 0)
+    except (TypeError, ValueError):
+        return ''
+    if value <= 0:
+        return ''
+    if value >= 1_000_000_000_000:
+        return f'{value / 1_000_000_000_000:.1f} TB'
+    if value >= 1_000_000_000:
+        return f'{value / 1_000_000_000:.1f} GB'
+    if value >= 1_000_000:
+        return f'{value / 1_000_000:.1f} MB'
+    return f'{max(1, round(value / 1000.0))} KB'
+
+
+def _read_history_bytes(helper_runner=None):
+    """Safely read reclaimable File History bytes without blocking or crashing."""
+    env_override = os.getenv('LUMEN_TEST_HISTORY_BYTES')
+    if env_override is not None and env_override.strip() != '':
+        try:
+            return max(0, int(env_override.strip()))
+        except ValueError:
+            return 0
+    if helper_runner is not None:
+        try:
+            val = helper_runner()
+            return max(0, int(val or 0))
+        except (OSError, TypeError, ValueError, subprocess.SubprocessError):
+            return 0
+    exe = (os.getenv('LUMEN_HISTORY_HELPER') or '').strip() or '/usr/lib/lumenstep/restore/history'
+    if not (os.path.isfile(exe) and os.access(exe, os.X_OK)):
+        return 0
+    try:
+        proc = subprocess.run(
+            [exe, 'status'],
+            capture_output=True,
+            text=True,
+            timeout=1.0,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return 0
+    if proc.returncode != 0:
+        return 0
+    import json
+    for line in reversed((proc.stdout or '').splitlines()):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict) and (event.get('event') == 'status' or 'history_bytes' in event):
+            try:
+                return max(0, int(event.get('history_bytes') or 0))
+            except (TypeError, ValueError):
+                return 0
+    return 0
+
+
 def read_system_info(*, sysfs=SYS_ROOT, procfs=PROC_ROOT, etc=ETC_ROOT, root_path='/',
                      pci_ids_paths=PCI_IDS_PATHS, udev_runner=None, personal=True,
                      can_reveal_serial=False, revealed_serial='', displays=None,
-                     xwayland=False):
+                     xwayland=False, history_bytes=None, history_runner=None):
     """Collect a snapshot of hardware, firmware, storage and OS details."""
     udev_props = _udev_dmi_properties(runner=udev_runner)
     dmi = _read_dmi(sysfs=sysfs, udev_props=udev_props)
@@ -922,6 +985,18 @@ def read_system_info(*, sysfs=SYS_ROOT, procfs=PROC_ROOT, etc=ETC_ROOT, root_pat
     memory = _read_memory(procfs=procfs, udev_props=udev_props)
     storage = _read_storage(sysfs=sysfs, root_path=root_path)
     battery_health = _read_battery_health(sysfs=sysfs)
+    if history_bytes is None:
+        resolved_history = _read_history_bytes(helper_runner=history_runner)
+    else:
+        try:
+            resolved_history = max(0, int(history_bytes))
+        except (TypeError, ValueError):
+            resolved_history = 0
+    history_text = _format_history_bytes(resolved_history) if resolved_history > 0 else ''
+    history_summary = f'Saved history · {history_text} reclaimable' if history_text else ''
+    if storage['root'] and resolved_history > 0:
+        storage['root']['historyBytes'] = resolved_history
+        storage['root']['historySummary'] = history_summary
 
     os_name = _read_os_release(etc=etc)
     lumen_ver = _read_lumenstep_version()
@@ -987,6 +1062,8 @@ def read_system_info(*, sysfs=SYS_ROOT, procfs=PROC_ROOT, etc=ETC_ROOT, root_pat
         displays=list(displays or []),
         disks=[d['label'] for d in storage['disks']],
         storage=storage['root'],
+        history_bytes=resolved_history,
+        historySummary=history_summary,
         desktop=desktop_label,
         os=os_name,
         kernel=kernel,
@@ -1034,6 +1111,8 @@ def format_copy_text(info):
     root = info.get('storage') or {}
     if root.get('summary'):
         add('Root Volume', f'{root["summary"]} ({root.get("percent", 0)}%)')
+    if info.get('history_bytes') and info.get('historySummary'):
+        add('Saved History', f'{_format_history_bytes(info["history_bytes"])} reclaimable')
     add('BIOS / UEFI', info.get('bios'))
     add('Firmware Mode', info.get('firmwareMode'))
     add('Firmware Date', info.get('firmwareDate'))

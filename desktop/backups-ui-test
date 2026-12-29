@@ -1,0 +1,580 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Headless UI verification for System Settings -> Backups & Restore, About
+# reclaimable history segment, and Store pre-update copy build/launch smoke test.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+OUT="${LUMEN_BACKUPS_OUT:-$ROOT/build/backups-ui-out}"
+mkdir -p "$OUT"
+
+if [[ -n "${LUMEN_TEST_IMAGE:-}" ]]; then
+    IMAGE="$LUMEN_TEST_IMAGE"
+elif podman image exists localhost/lumen-desktop 2>/dev/null; then
+    IMAGE="localhost/lumen-desktop"
+else
+    IMAGE="localhost/lumen-dev"
+fi
+
+if ! podman image exists "$IMAGE" 2>/dev/null; then
+    echo "Error: container image $IMAGE is missing." >&2
+    exit 1
+fi
+
+if [[ ! -d "$ROOT/build/Lumen.theme" ]]; then
+    (cd "$ROOT" && ./lumen build)
+fi
+
+echo "Using image: $IMAGE"
+podman run --rm --network=none \
+    -v "$ROOT:/work" \
+    -v "$OUT:/out" \
+    -w /work \
+    -e LUMEN_OUT=/out \
+    "$IMAGE" bash -euo pipefail -c '
+export HOME=/tmp/backups-home
+export XDG_RUNTIME_DIR=/tmp/backups-run
+export XDG_STATE_HOME=/tmp/backups-state
+export XDG_CONFIG_HOME=/tmp/backups-config
+mkdir -p "$HOME" "$XDG_RUNTIME_DIR" "$XDG_STATE_HOME" "$XDG_CONFIG_HOME"
+chmod 700 "$XDG_RUNTIME_DIR"
+
+echo "Building LumenSettings.app..."
+bash desktop/build-settings /work/build/backups-ui/LumenSettings.app
+
+echo "Building LumenStore.app..."
+bash store/build.sh
+
+cat > /tmp/fake-history <<"PY"
+#!/usr/bin/env python3
+import json, os, sys
+
+STATE = "/tmp/fake-history-state.json"
+LOG = "/out/helper-calls.jsonl"
+
+DEFAULT = {
+    "event": "status",
+    "available": True,
+    "filesystem": "btrfs",
+    "local_enabled": True,
+    "snapshot_count": 18,
+    "oldest": "Nov 29",
+    "latest": "20m ago",
+    "history_bytes": 2800000000,
+    "free_bytes": 120000000000,
+    "total_bytes": 500000000000,
+    "excluded": ["/tmp/backups-home/Downloads"],
+    "auto_excluded": ["Caches", "Trash", "Containers", "Downloaded AI models", "Virtual machines"],
+    "scrub": {"state": "healthy", "checked": "Dec 28", "errors": 0},
+    "backup_drive": {
+        "configured": False, "connected": False, "uuid": "", "name": "",
+        "encrypted": False, "locked": False, "last_backup": "",
+        "used_bytes": 0, "total_bytes": 0, "mount_path": ""
+    },
+    "removable_drives": [
+        {"device": "/dev/sdb", "name": "Samsung T7", "size_bytes": 1000000000000, "volumes": ["Ventoy"]},
+        {"device": "/dev/nvme0n1", "name": "Internal NVMe", "size_bytes": 512000000000, "internal": True, "volumes": ["/"]},
+    ],
+}
+
+def load_state():
+    if os.path.exists(STATE):
+        with open(STATE, "r", encoding="utf-8") as f:
+            return json.load(f)
+    return json.loads(json.dumps(DEFAULT))
+
+def save_state(st):
+    with open(STATE, "w", encoding="utf-8") as f:
+        json.dump(st, f)
+
+argv = sys.argv[1:]
+cmd = argv[0] if argv else "status"
+stdin_raw = sys.stdin.read() if cmd in ("backup-setup", "backup-run") else ""
+with open(LOG, "a", encoding="utf-8") as f:
+    f.write(json.dumps({"argv": argv, "stdin_len": len(stdin_raw.strip())}) + "\n")
+
+st = load_state()
+if cmd == "status":
+    print(json.dumps(st), flush=True)
+elif cmd == "set-enabled":
+    st["local_enabled"] = (len(argv) > 1 and argv[1] == "true")
+    save_state(st)
+    print(json.dumps(st), flush=True)
+elif cmd == "create":
+    st["snapshot_count"] += 1
+    st["latest"] = "Just now"
+    save_state(st)
+    print(json.dumps({"event": "created", "snapshot": {"id": "m1"}}), flush=True)
+elif cmd == "add-excluded":
+    if len(argv) > 1 and argv[1] not in st["excluded"]:
+        st["excluded"].append(argv[1])
+    save_state(st)
+    print(json.dumps(st), flush=True)
+elif cmd == "remove-excluded":
+    if len(argv) > 1:
+        st["excluded"] = [p for p in st["excluded"] if p != argv[1]]
+    save_state(st)
+    print(json.dumps(st), flush=True)
+elif cmd == "thin":
+    st["snapshot_count"] = max(1, st["snapshot_count"] - 4)
+    st["history_bytes"] = 1400000000
+    save_state(st)
+    print(json.dumps({"event": "thinned", "removed": 4, "freed_bytes": 1400000000}), flush=True)
+elif cmd == "backup-setup":
+    payload = json.loads(stdin_raw or "{}")
+    if not payload.get("device") == "/dev/sdb":
+        print(json.dumps({"event": "error", "error": "Unexpected drive."}), flush=True)
+        sys.exit(1)
+    print(json.dumps({"event": "progress", "phase": "Formatting drive…", "completed": 45, "total": 100}), flush=True)
+    print(json.dumps({"event": "progress", "phase": "Copying backup…", "completed": 90, "total": 100}), flush=True)
+    st["backup_drive"] = {
+        "configured": True, "connected": True, "uuid": "uuid-t7",
+        "name": payload.get("name") or "LumenStep Backup",
+        "encrypted": bool(payload.get("encrypt", True)),
+        "locked": False,
+        "last_backup": "Dec 29, 2:00 PM",
+        "used_bytes": 42000000000,
+        "total_bytes": 1000000000000,
+        "mount_path": "/tmp/backups-home/BackupDrive"
+    }
+    save_state(st)
+    print(json.dumps({"event": "done"}), flush=True)
+elif cmd == "backup-run":
+    print(json.dumps({"event": "progress", "message": "Copying changes…", "completed": 60, "total": 100}), flush=True)
+    st["backup_drive"]["last_backup"] = "Just now"
+    st["backup_drive"]["used_bytes"] = 43200000000
+    save_state(st)
+    print(json.dumps({"event": "done", "last_backup": "Just now"}), flush=True)
+elif cmd == "backup-forget":
+    st["backup_drive"] = json.loads(json.dumps(DEFAULT["backup_drive"]))
+    save_state(st)
+    print(json.dumps(st), flush=True)
+else:
+    print(json.dumps({"event": "error", "error": "Unknown command"}), flush=True)
+    sys.exit(2)
+PY
+chmod 755 /tmp/fake-history
+export LUMEN_HISTORY_HELPER=/tmp/fake-history
+export LUMEN_SESSION_TEST=1
+export LUMEN_OUT=/out
+
+rm -f /out/helper-calls.jsonl /tmp/fake-history-state.json /out/settings-notes.json /out/settings-frames.json
+
+xvfb-run -a -s "-screen 0 1280x1120x24" python3 - <<"DRIVER"
+import json
+import os
+from pathlib import Path
+import re
+import socket
+import subprocess
+import sys
+import threading
+import time
+
+sys.path.insert(0, "/work/desktop")
+import backups
+import system_info
+
+OUT = Path("/out")
+BANNED = re.compile(
+    r"\b(?:btrfs|snapper|udisks2?|polkit|systemd|d-bus|rclone|gvfs|labwc|compositor|apt|cups|luks2?|cryptsetup)\b",
+    re.IGNORECASE,
+)
+
+def load_json(path):
+    for _ in range(40):
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            time.sleep(0.05)
+    raise AssertionError(f"Could not read {path}")
+
+def wait_for(pred, desc, timeout=8.0):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        val = pred()
+        if val:
+            return val
+        time.sleep(0.08)
+    raise AssertionError(f"Timed out waiting for: {desc}")
+
+def find_win():
+    if proc.poll() is not None:
+        out_txt, err_txt = proc.communicate(timeout=1)
+        out_s = out_txt.decode(errors="replace")
+        err_s = err_txt.decode(errors="replace")
+        raise RuntimeError(f"LumenSettings exited early rc={proc.returncode}\nSTDOUT:\n{out_s}\nSTDERR:\n{err_s}")
+    try:
+        out = subprocess.check_output(["xdotool", "search", "--onlyvisible", "--name", "^System Settings$"], text=True, stderr=subprocess.DEVNULL).strip()
+    except subprocess.CalledProcessError:
+        return ""
+    return out.splitlines()[-1] if out else ""
+
+def shot(win, name):
+    time.sleep(0.35)
+    subprocess.check_call(["import", "-window", win, str(OUT / name)])
+
+MENU_DY = [0]
+
+def win_size(win):
+    geom = subprocess.check_output(["xdotool", "getwindowgeometry", "--shell", win], text=True)
+    vals = {}
+    for line in geom.splitlines():
+        if "=" in line:
+            k, v = line.split("=", 1)
+            vals[k] = v
+    return int(vals["WIDTH"]), int(vals["HEIGHT"])
+
+def resize_win(win, w, h):
+    subprocess.check_call(["xdotool", "windowmove", win, "0", "0", "windowsize", win, str(w), str(h), "windowfocus", win])
+    time.sleep(0.45)
+
+def click_xy(win, x, y):
+    subprocess.check_call([
+        "xdotool", "windowfocus", win,
+        "mousemove", "--window", win, str(int(x)), str(int(y) + MENU_DY[0]),
+        "sleep", "0.08", "mousedown", "1", "sleep", "0.08", "mouseup", "1", "sleep", "0.25",
+    ])
+
+def type_text(win, text):
+    subprocess.check_call(["xdotool", "windowfocus", win, "type", "--delay", "25", "--clearmodifiers", text])
+    time.sleep(0.2)
+
+def press_key(win, key):
+    subprocess.check_call(["xdotool", "windowfocus", win, "key", "--clearmodifiers", key])
+    time.sleep(0.25)
+
+def click_key(win, key):
+    frames = wait_for(
+        lambda: load_json(OUT / "settings-frames.json").get(key),
+        f"control frame {key}",
+    )
+    click_xy(win, frames[0], frames[1])
+
+def current_notes():
+    p = OUT / "settings-notes.json"
+    return load_json(p) if p.exists() else {}
+
+def row_note(key):
+    return (current_notes().get("rows") or {}).get(key)
+
+def active_sheet(is_form=None):
+    s = current_notes().get("sheet")
+    if not s:
+        return None
+    if is_form is not None and bool(s.get("isForm")) != is_form:
+        return None
+    return s
+
+def click_sheet_button(win, title):
+    def find_btn():
+        sheet = active_sheet() or {}
+        for btn in sheet.get("buttons") or []:
+            if btn.get("title") == title:
+                return btn
+        return None
+    btn = wait_for(find_btn, f"sheet button {title}")
+    fr = btn["frame"]
+    click_xy(win, fr[0], fr[1])
+
+def helper_calls():
+    log = OUT / "helper-calls.jsonl"
+    if not log.exists():
+        return []
+    return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+def base_state(mode=0, font_size=13, page=None, backups_snap=None, about_info=None):
+    data = {
+        "mode": mode,
+        "font_family": "Google Sans Flex",
+        "font_size": font_size,
+        "accent": "1766D8",
+        "tint": 0,
+        "motion": 1,
+        "personal": True,
+        "seat": True,
+        "fonts": ["Google Sans Flex", "DejaVu Sans"],
+        "terminalFonts": ["DejaVu Sans Mono"],
+        "terminalFace": "DejaVu Sans Mono",
+        "terminalSize": 13,
+        "terminalIndex": 0,
+        "size": 1,
+        "startups": ["None"],
+        "startup": 0,
+        "about": about_info or system_info.read_system_info(personal=False, root_path="/"),
+        "backups": backups_snap if backups_snap is not None else {},
+    }
+    if page is not None:
+        data["page"] = page
+    return data
+
+# Wire up socketpair and real BackupsService.
+parent_sock, child_sock = socket.socketpair()
+env = dict(os.environ)
+env["GSTheme"] = "Lumen"
+env["GNUSTEP_USER_ROOT"] = "/tmp/gnustep-user"
+env["LUMEN_REDUCED_MOTION"] = "1"
+Path("/tmp/gnustep-user/Library/Themes").mkdir(parents=True, exist_ok=True)
+theme_link = Path("/tmp/gnustep-user/Library/Themes/Lumen.theme")
+if not theme_link.exists():
+    theme_link.symlink_to("/work/build/Lumen.theme")
+subprocess.call(["defaults", "write", "NSGlobalDomain", "NSInterfaceStyleDefault", "NSWindows95InterfaceStyle"], env=env)
+subprocess.call(["defaults", "write", "NSGlobalDomain", "GSTheme", "Lumen"], env=env)
+
+proc = subprocess.Popen(
+    ["/work/build/backups-ui/LumenSettings.app/LumenSettings",
+     "-GSTheme", "/work/build/Lumen.theme", "-GSSuppressAppIcon", "YES",
+     "-NSInterfaceStyleDefault", "NSWindows95InterfaceStyle"],
+    env=env,
+    stdin=child_sock,
+    stdout=subprocess.PIPE,
+    stderr=subprocess.PIPE,
+)
+child_sock.close()
+
+def set_appearance(mode_name):
+    Path(os.environ["XDG_RUNTIME_DIR"], "lumen-appearance").write_text(f"{mode_name} 1766D8 0\n", encoding="utf-8")
+    ui_mode[0] = mode_name
+    publish()
+    time.sleep(0.9)
+
+ui_mode = ["light"]
+ui_font_size = [13]
+send_lock = threading.Lock()
+about_cache = [system_info.read_system_info(personal=False, root_path="/")]
+
+def publish(page=None):
+    snap = svc.snapshot()
+    payload = base_state(
+        mode=ui_mode[0],
+        font_size=ui_font_size[0],
+        page=page,
+        backups_snap=snap,
+        about_info=about_cache[0],
+    )
+    raw = (json.dumps(payload) + "\n").encode("utf-8")
+    with send_lock:
+        try:
+            parent_sock.sendall(raw)
+        except OSError:
+            pass
+
+def refresh_about():
+    about_cache[0] = system_info.read_system_info(personal=False, root_path="/")
+    publish()
+
+svc = backups.BackupsService(
+    on_change=lambda: publish(),
+    personal=True,
+)
+
+def reader():
+    try:
+        with parent_sock.makefile("rb") as inp:
+            for line in inp:
+                if not line.strip():
+                    continue
+                try:
+                    key, value = json.loads(line)
+                except ValueError:
+                    continue
+                if key == "backups.pageActive":
+                    svc.set_active(bool(value))
+                elif key == "backups.refresh":
+                    svc.refresh()
+                elif key == "backups.setEnabled":
+                    svc.set_enabled(bool(value), on_done=refresh_about)
+                elif key == "backups.createMilestone":
+                    svc.create_milestone(str(value or ""))
+                elif key == "backups.setupDrive" and isinstance(value, dict):
+                    svc.setup_drive(
+                        device=str(value.get("device") or ""),
+                        name=str(value.get("name") or "LumenStep Backup"),
+                        encrypt=bool(value.get("encrypt", True)),
+                        password=str(value.get("password") or ""),
+                    )
+                elif key == "backups.runNow":
+                    pw = value.get("password", "") if isinstance(value, dict) else ""
+                    svc.run_backup(password=str(pw or ""), manual=True)
+                elif key == "backups.cancelJob":
+                    svc.cancel_job()
+                elif key == "backups.forgetDrive":
+                    svc.forget_drive()
+                elif key == "backups.addExcluded" and isinstance(value, str):
+                    svc.add_excluded(value)
+                elif key == "backups.removeExcluded" and isinstance(value, str):
+                    svc.remove_excluded(value)
+                elif key == "backups.thin":
+                    svc.thin(int(value), on_done=refresh_about)
+                elif key == "about.refresh":
+                    refresh_about()
+    except OSError:
+        pass
+
+threading.Thread(target=reader, daemon=True).start()
+
+try:
+    # 1. Open Backups & Restore in Light mode.
+    svc.refresh()
+    wait_for(lambda: svc.snapshot().get("loaded"), "initial helper status")
+    publish(page=22)
+    win = wait_for(find_win, "System Settings window")
+    subprocess.check_call(["xdotool", "windowfocus", win, "sleep", "0.3"])
+    # Wait for initial Backups & Restore render (openWindow has finished).
+    wait_for(
+        lambda: current_notes() if row_note("backups.enabled") else None,
+        "backups.enabled zero-shift note",
+    )
+    _, initial_h = win_size(win)
+    MENU_DY[0] = max(0, initial_h - 640)
+    print(f"Window initial height={initial_h}, menu bar offset={MENU_DY[0]}")
+    # Keep landscape aspect (width > height) so sidebar stays expanded and all 4 plates fit above the footer.
+    resize_win(win, 1020, 960 + MENU_DY[0])
+    time.sleep(0.35)
+    notes = current_notes()
+    enabled_note_before = notes["rows"]["backups.enabled"]
+    assert "2.8 GB" in enabled_note_before["words"], enabled_note_before
+    assert not BANNED.search(json.dumps(notes)), f"Banned term found in notes: {notes}"
+    shot(win, "settings-backups-light.png")
+    print("Captured settings-backups-light.png")
+
+    # 2. Toggle File History off and back on, confirming zero row shift.
+    click_key(win, "backups.enabled")
+    wait_for(lambda: any(c["argv"] == ["set-enabled", "false"] for c in helper_calls()), "set-enabled false")
+    notes_paused = wait_for(
+        lambda: row_note("backups.enabled") if "Paused" in (row_note("backups.enabled") or {}).get("words", "") else None,
+        "paused note",
+    )
+    assert abs(notes_paused["height"] - enabled_note_before["height"]) <= 2, (
+        enabled_note_before, notes_paused
+    )
+    click_key(win, "backups.enabled")
+    wait_for(lambda: any(c["argv"] == ["set-enabled", "true"] for c in helper_calls()), "set-enabled true")
+    print("Verified File History toggle zero-shift")
+
+    # 3. Save Milestone sheet.
+    click_key(win, "backups.milestone")
+    sheet = wait_for(lambda: active_sheet(is_form=True), "Save Milestone sheet")
+    assert sheet["isForm"], sheet
+    if sheet.get("fields"):
+        lf = sheet["fields"][0]["frame"]
+        click_xy(win, lf[0], lf[1])
+    type_text(win, "Before tax filing")
+    click_sheet_button(win, "Save Milestone")
+    wait_for(lambda: any(c["argv"][0] == "create" for c in helper_calls()), "create milestone call")
+    wait_for(lambda: active_sheet() is None, "milestone sheet dismissed")
+    print("Verified Save Milestone sheet")
+
+    # 4. Set Up Backup Drive: internal excluded, password checked by default, Cancel default on review.
+    click_key(win, "backups.setupDrive")
+    setup_sheet = wait_for(lambda: active_sheet(is_form=True), "Set Up Backup Drive form sheet")
+    popup_items = [item for p in setup_sheet.get("popups") or [] for item in p.get("items") or []]
+    assert any("Samsung T7" in item for item in popup_items), popup_items
+    assert not any("Internal NVMe" in item for item in popup_items), popup_items
+    enc_btns = [b for b in setup_sheet.get("buttons") or [] if b.get("title") == "Lock backup drive with a password"]
+    assert enc_btns and enc_btns[0].get("checked") is True, enc_btns
+    pw_fields = setup_sheet.get("fields") or []
+    assert pw_fields, setup_sheet
+    pw_frame = pw_fields[-1]["frame"]
+    click_xy(win, pw_frame[0], pw_frame[1])
+    type_text(win, "TestPass!99")
+    click_sheet_button(win, "Continue…")
+
+    review_sheet = wait_for(lambda: active_sheet(is_form=False), "destructive setup review sheet")
+    assert review_sheet.get("focusedButton") == "Cancel", review_sheet
+    # Return cancels without running backup-setup.
+    press_key(win, "Return")
+    wait_for(lambda: active_sheet() is None, "review dismissed on Return")
+    assert not any(c["argv"][0] == "backup-setup" for c in helper_calls())
+
+    # Repeat and confirm Erase and Set Up Backup.
+    click_key(win, "backups.setupDrive")
+    setup_sheet2 = wait_for(lambda: active_sheet(is_form=True), "setup form reopen")
+    pw_frame2 = (setup_sheet2.get("fields") or [])[-1]["frame"]
+    click_xy(win, pw_frame2[0], pw_frame2[1])
+    type_text(win, "TestPass!99")
+    click_sheet_button(win, "Continue…")
+    wait_for(lambda: active_sheet(is_form=False), "review reopen")
+    click_sheet_button(win, "Erase and Set Up Backup")
+
+    wait_for(lambda: any(c["argv"][0] == "backup-setup" for c in helper_calls()), "backup-setup call")
+    for call in helper_calls():
+        assert "TestPass!99" not in " ".join(call["argv"]), f"Secret leaked in argv: {call}"
+    setup_call = [c for c in helper_calls() if c["argv"][0] == "backup-setup"][0]
+    assert setup_call["stdin_len"] > 0, setup_call
+    wait_for(
+        lambda: (row_note("backups.drive") or {}).get("card") is True,
+        "paired backup drive card",
+    )
+    print("Verified Set Up Backup Drive flow and stdin-only secret")
+
+    # 5. Back Up Now on paired card.
+    click_key(win, "backups.runNow")
+    wait_for(lambda: any(c["argv"][0] == "backup-run" for c in helper_calls()), "backup-run call")
+    time.sleep(0.4)
+
+    # 6. Dark mode screenshot with paired card.
+    resize_win(win, 1080, 1020 + MENU_DY[0])
+    set_appearance("dark")
+    shot(win, "settings-backups-dark.png")
+    print("Captured settings-backups-dark.png")
+
+    # 7. Free Up Space review (Cancel default -> Keep Past 7 Days).
+    click_key(win, "backups.freeSpace")
+    free_sheet = wait_for(lambda: active_sheet(is_form=False), "Free Up Space review")
+    assert free_sheet.get("focusedButton") == "Cancel", free_sheet
+    click_sheet_button(win, "Keep Past 7 Days")
+    wait_for(lambda: any(c["argv"] == ["thin", "--keep-hours", "168"] for c in helper_calls()), "thin --keep-hours 168")
+    wait_for(lambda: active_sheet() is None, "free space review dismissed")
+    print("Verified Free Up Space review")
+
+    # 8. Compact 320px width + 200% text check.
+    set_appearance("light")
+    resize_win(win, 320, 820 + MENU_DY[0])
+    publish(page=22)
+    time.sleep(0.5)
+    shot(win, "settings-backups-compact.png")
+    print("Captured settings-backups-compact.png")
+
+    ui_font_size[0] = 26
+    publish(page=22)
+    time.sleep(0.4)
+    # Switch back to default scale and width for About screenshot.
+    ui_font_size[0] = 13
+    resize_win(win, 980, 820 + MENU_DY[0])
+    refresh_about()
+    assert about_cache[0].get("history_bytes", 0) > 0, about_cache[0]
+    assert "reclaimable" in about_cache[0].get("historySummary", ""), about_cache[0]
+    publish(page=14)
+    time.sleep(0.6)
+    shot(win, "settings-about-history.png")
+    print("Captured settings-about-history.png")
+
+finally:
+    parent_sock.close()
+    proc.terminate()
+    try:
+        proc.wait(timeout=3)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+DRIVER
+
+# Smoke-test Store launch with LUMEN_STORE_HAS_RESTORE=1.
+echo "Smoke-testing LumenStore.app launch..."
+xvfb-run -a -s "-screen 0 1280x800x24" bash -c "
+export LUMEN_STORE_HAS_RESTORE=1
+export LUMEN_STORE_PREVIEW=1
+export LUMEN_STORE_TEST=1
+export GNUSTEP_USER_ROOT=/tmp/gnustep-user
+timeout 3 /work/build/store/LumenStore.app/LumenStore -GSTheme Lumen -GSSuppressAppIcon YES >/out/store-smoke.log 2>&1 || rc=\$?
+if [[ \"\${rc:-0}\" -ne 0 && \"\${rc:-0}\" -ne 124 ]]; then
+    echo \"Store smoke test failed with rc=\$rc\" >&2
+    cat /out/store-smoke.log >&2
+    exit 1
+fi
+echo \"Store smoke test OK (rc=\${rc:-0})\"
+"
+
+echo "PASS: backups-ui-test completed"
+'
+ls -lh "$OUT"/settings-*.png
