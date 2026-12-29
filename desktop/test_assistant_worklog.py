@@ -321,7 +321,8 @@ class Window:
 
     def turn_to(self, title: str) -> None:
         """Choose another conversation at the side."""
-        x, y, width, height = next(c['at'] for c in self.controls() if re.fullmatch(re.escape(title) + r', \d+ of \d+', c['name']))
+        row = re.escape(title) + r', (.*, )?\d+ of \d+'  # the row says what its chat is doing in between
+        x, y, width, height = next(c['at'] for c in self.controls() if re.fullmatch(row, c['name']))
         self.press(x + width / 2, y + height / 2, .6)
 
     def choose(self, command: str) -> None:

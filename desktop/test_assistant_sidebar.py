@@ -186,6 +186,9 @@ def main(out: Path) -> None:
 
     pointer = subprocess.Popen([sys.executable, '-B', str(Path(__file__).with_name('pointer.py'))],
                                stdin=subprocess.PIPE, text=True)
+    # A computer has a keyboard before any window opens. A headless seat has none until something
+    # types, so no window would be told it has the keyboard: keep one connected to the end.
+    subprocess.Popen(['wtype', '-s', '3600000', '-k', 'Shift_L'])
 
     def point(command: str, pause: float = .05) -> None:
         print(command, file=pointer.stdin, flush=True)
