@@ -20,7 +20,7 @@ testenv.isolate()
 from test_saved_passwords import NATIVE, ROOT, sentences
 
 # System Settings, and what speaks through its pages and through the panel's own network list.
-PYTHON = ('desktop/settings.py', 'desktop/backups.py', 'desktop/online_accounts.py', 'desktop/wifi.py', 'desktop/displays.py',
+PYTHON = ('desktop/settings.py', 'desktop/backups.py', 'desktop/file_history.py', 'desktop/online_accounts.py', 'desktop/wifi.py', 'desktop/displays.py',
           'desktop/appearance.py', 'desktop/input_devices.py', 'desktop/user_profile.py', 'desktop/printers.py',
           'desktop/bluetooth.py', 'desktop/casting.py', 'desktop/casting_protocols.py', 'desktop/hardware_report.py',
           'desktop/osk.py', 'desktop/autorotate.py',
