@@ -186,9 +186,6 @@ def main(out: Path) -> None:
 
     pointer = subprocess.Popen([sys.executable, '-B', str(Path(__file__).with_name('pointer.py'))],
                                stdin=subprocess.PIPE, text=True)
-    # A computer has a keyboard before any window opens. A headless seat has none until something
-    # types, so no window would be told it has the keyboard: keep one connected to the end.
-    subprocess.Popen(['wtype', '-s', '3600000', '-k', 'Shift_L'])
 
     def point(command: str, pause: float = .05) -> None:
         print(command, file=pointer.stdin, flush=True)
@@ -237,6 +234,21 @@ def main(out: Path) -> None:
         said = [item[0] for item in seen() if 'SECRET' in item[0] or 'git push' in item[0]]
         assert not said, f'A command reached the list: {said}'
 
+    # With no keyboard on the seat, as on a touch-only tablet, no window is ever told it has one:
+    # a reply counts as seen once the person presses in the window. This runs before any typing.
+    start()
+    away()
+    chat(TRAIN)['unread'] = 'a6'
+    show()
+    read = {'op': 'mark_read', 'thread_id': 't-6', 'message_id': 'a6'}
+    assert read not in heard, 'Read with nobody at the window'
+    point('down')
+    point('up', 1)
+    assert read in heard, heard[-4:]
+
+    # A computer with a keyboard has it before any window opens, and then only the compositor's
+    # word counts. A headless seat has none until something types: keep one connected to the end.
+    subprocess.Popen(['wtype', '-s', '3600000', '-k', 'Shift_L'])
     start()
     away()
     check_rows()

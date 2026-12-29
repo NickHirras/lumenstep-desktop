@@ -356,7 +356,7 @@ A list whose rows stand for work that goes on by itself says how each one is doi
 
 Each state has its own shape and its own words, so none depends on color.
 
-**Seen.** An outcome counts as seen only when its row is the one selected in a window that is on screen and that the compositor has said has the keyboard. Until it says so, the window does not have it, whatever the toolkit reports. Choosing the row is not enough, and another window of the same app taking the keyboard reads nothing here. A restart loses no unseen outcome and makes no row look new.
+**Seen.** An outcome counts as seen only when its row is the one selected in a window that is on screen and that the compositor has said has the keyboard. Until it says so, the window does not have it, whatever the toolkit reports; where the app has never been told of the keyboard for any window, as on a touch-only tablet, a press, touch or key in this window after the outcome arrived counts instead. A selected row alone is not enough, and another window of the same app taking the keyboard reads nothing here. A restart loses no unseen outcome and makes no row look new.
 
 Put the mark in one leading column. Where one row stands for several, such as a closed folder, show the most urgent of theirs in the order of the table above, in place of the folder's icon, and count the states in its spoken name. In a collapsed strip keep the number and put the mark under it.
 

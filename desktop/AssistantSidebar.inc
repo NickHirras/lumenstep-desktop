@@ -7,6 +7,13 @@
 // been said yet: what is not announced is not focus. AppKit does not know, and goes on calling the
 // last window key.
 static NSInteger assistantKeyboardWindow = 0;
+// Whether this process has been told about the keyboard at all. On a touch-only tablet, or where
+// no notice is passed on, a person's own press, finger or key is what says they are at a window.
+static BOOL assistantKeyboardTold = NO;
+
+static NSString *assistantReceipt(NSDictionary *t) {
+    return [NSString stringWithFormat:@"%@/%@", dictStr(t, @"id"), dictStr(t, @"unread")];
+}
 
 // JSON's true and false are numbers to Foundation, and would count as 1 and 0.
 static BOOL assistantIsNumber(id value) {
@@ -51,17 +58,31 @@ static NSString *assistantActivity(NSDictionary *t) {
     [center addObserver:self selector:@selector(readerMoved:) name:LMStatusEnteredScreens object:window];
 }
 
-- (BOOL)isBeingRead {
-    return [window isKeyWindow] && assistantKeyboardWindow == [window windowNumber] &&
-        [window isVisible] && ![window isMiniaturized] && !lmOffScreens(window);
+// Whether the outcome of this chat, were it the one open here, is in front of the person.
+- (BOOL)isBeingRead:(NSDictionary *)t {
+    if (![window isVisible] || [window isMiniaturized] || lmOffScreens(window)) return NO;
+    if (assistantKeyboardTold) return [window isKeyWindow] && assistantKeyboardWindow == [window windowNumber];
+    // Never told: only what had arrived when they last acted here. Key in AppKit proves nothing.
+    return [actedOn containsObject:assistantReceipt(t)];
 }
 
-// The open chat counts as seen only while its window is on screen and has the keyboard.
+// A press, a finger or a key from the person, delivered to this window.
+- (void)personActed {
+    if (assistantKeyboardTold) return;
+    NSMutableSet *arrived = [NSMutableSet set];
+    for (NSDictionary *t in dictArr([AssistantBrokerClient shared]->state, @"threads"))
+        if ([dictStr(t, @"unread") length]) [arrived addObject:assistantReceipt(t)];
+    [actedOn release];
+    actedOn = [arrived copy];
+    [self readerMoved:nil];
+}
+
+// The open chat counts as seen only while it is in front of the person.
 - (void)readCurrentChat:(NSDictionary *)state {
     NSDictionary *cur = [self currentThread];
     NSString *unread = dictStr(cur, @"unread");
-    NSString *receipt = !dictBool(state, @"hide_conversations") && [self isBeingRead] && [unread length]
-        ? [NSString stringWithFormat:@"%@/%@", dictStr(cur, @"id"), unread] : nil;
+    NSString *receipt = !dictBool(state, @"hide_conversations") && [unread length] && [self isBeingRead:cur]
+        ? assistantReceipt(cur) : nil;
     // A failed save can broadcast the same unread message again.
     if (receipt != readReceipt && ![receipt isEqual:readReceipt]) {
         [readReceipt release]; readReceipt = [receipt copy];
@@ -70,8 +91,10 @@ static NSString *assistantActivity(NSDictionary *t) {
 }
 
 - (void)readerMoved:(NSNotification *)note {
-    if ([[note name] isEqual:@"LumenKeyboardFocus"]) assistantKeyboardWindow = [[note object] integerValue];
-    else if ([[note name] isEqual:LMStatusLeftScreens] || [[note name] isEqual:LMStatusEnteredScreens])
+    if ([[note name] isEqual:@"LumenKeyboardFocus"]) {
+        assistantKeyboardTold = YES;
+        assistantKeyboardWindow = [[note object] integerValue];
+    } else if ([[note name] isEqual:LMStatusLeftScreens] || [[note name] isEqual:LMStatusEnteredScreens])
         lmNoteScreens(note);
     NSDictionary *state = [AssistantBrokerClient shared]->state;
     if (state && !awaitingState) [self readCurrentChat:state];
@@ -89,7 +112,7 @@ static NSString *assistantActivity(NSDictionary *t) {
         return [LMRowStatus statusWithState:LMRowWorking since:assistantTime(t, @"turn_started") words:@"Working"
             detail:assistantActivity(t)];
     NSString *unread = dictStr(t, @"unread");
-    BOOL seen = [dictStr(t, @"id") isEqual:selectedThreadID] && [self isBeingRead];
+    BOOL seen = [dictStr(t, @"id") isEqual:selectedThreadID] && [self isBeingRead:t];
     if ([unread length] && !seen) {
         NSDictionary *last = [dictArr(t, @"messages") lastObject];
         LMRowState state = LMRowFinished;

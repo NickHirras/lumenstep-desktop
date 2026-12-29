@@ -48,6 +48,71 @@ static void post(NSString *name, id object) {
 }
 static void keyboard(NSInteger window) { post(@"LumenKeyboardFocus", [NSNumber numberWithInteger:window]); }
 
+// What a person's hand does, delivered to the window as the backend delivers it.
+@interface TestScroll : NSEvent { @public BOOL wheel, coasting; }
+@end
+@implementation TestScroll
+- (BOOL)lumenIsMouseWheel { return wheel; }
+- (BOOL)lumenIsMomentum { return coasting; }
+@end
+static NSEvent *mouse(Class class, NSEventType type, NSWindow *window) {
+    return [class mouseEventWithType:type location:NSMakePoint(1, 1) modifierFlags:0 timestamp:0
+        windowNumber:[window windowNumber] context:nil eventNumber:0 clickCount:1 pressure:1];
+}
+static void press(NSWindow *window) {
+    [NSApp postEvent:mouse([NSEvent class], NSLeftMouseUp, window) atStart:NO];  // ends any tracking
+    [window sendEvent:mouse([NSEvent class], NSLeftMouseDown, window)];
+}
+static void type(NSWindow *window) {
+    [window sendEvent:[NSEvent keyEventWithType:NSKeyDown location:NSZeroPoint modifierFlags:0 timestamp:0
+        windowNumber:[window windowNumber] context:nil characters:@"a" charactersIgnoringModifiers:@"a"
+        isARepeat:NO keyCode:0]];
+}
+static void scroll(NSWindow *window, BOOL wheel, BOOL coasting) {
+    TestScroll *event = (TestScroll *)mouse([TestScroll class], NSScrollWheel, window);
+    event->wheel = wheel; event->coasting = coasting;
+    [window sendEvent:event];
+}
+
+// A touch-only tablet, or a session that passes on no notice: nothing ever says where the
+// keyboard is, so this has to run before anything does.
+static void testNeverTold(AssistantWindowController *ctrl) {
+    NSWindow *window = ctrl->window;
+    [window makeKeyAndOrderFront:nil];
+    CHECK([window isKeyWindow] && [window isVisible]);
+    show(ctrl, chat(@"n-1"));
+    CHECK([seen() count] == 0);  // nobody has done anything here
+    press(window);
+    CHECK([seen() isEqual:[NSArray arrayWithObject:@"n-1"]]);
+    // What arrives after they last acted waits for them to act again.
+    show(ctrl, chat(@"n-2"));
+    CHECK([seen() count] == 0);
+    CHECK([[[ctrl tabStatusForID:1] words] isEqual:@"Finished"]);
+    type(window);
+    CHECK([seen() isEqual:[NSArray arrayWithObject:@"n-2"]]);
+    show(ctrl, chat(@"n-3"));
+    scroll(window, YES, NO);   // a mouse wheel
+    scroll(window, NO, YES);   // a list still coasting
+    CHECK([seen() count] == 0);
+    scroll(window, NO, NO);    // a finger
+    CHECK([seen() isEqual:[NSArray arrayWithObject:@"n-3"]]);
+    post(@"LumenWindowDidLeaveScreens", window);
+    show(ctrl, chat(@"n-4"));
+    press(window);
+    CHECK([seen() count] == 0);
+    post(@"LumenWindowDidEnterScreens", window);
+    [seen() count];
+    // A notice for any window: from then on only the compositor's word counts.
+    keyboard([window windowNumber] + 1);
+    show(ctrl, chat(@"n-5"));
+    press(window);
+    type(window);
+    CHECK([seen() count] == 0);
+    keyboard([window windowNumber]);
+    CHECK([seen() isEqual:[NSArray arrayWithObject:@"n-5"]]);
+    keyboard(0);
+}
+
 static void testSeen(AssistantWindowController *ctrl) {
     NSWindow *window = ctrl->window;
     [window makeKeyAndOrderFront:nil];
@@ -127,6 +192,7 @@ static int check(void) {
     sent = [NSMutableArray new];
     take(chat(@""));
     AssistantWindowController *ctrl = [[AssistantWindowController alloc] initWithThreadID:@"t-1"];
+    testNeverTold(ctrl);
     testSeen(ctrl);
     testNumbers(ctrl);
     testRequestAge(ctrl);

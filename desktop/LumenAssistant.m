@@ -2089,6 +2089,7 @@ static NSAttributedString *assistantDiffText(NSString *diff, CGFloat scale) {
     NSArray *teamArgs;
     NSString *scheduleThreadID, *queueThreadID, *teamThreadID;
     NSString *archiveQuery, *readReceipt;
+    NSSet *actedOn;  // the unread outcomes there when the person last acted in this window
     NSSet *archiveHits;
     NSInteger archiveSearchRequest, teamRequest, worktreeRequest;
     BOOL copyBranchAfterInspection;
@@ -2191,6 +2192,8 @@ static NSAttributedString *assistantDiffText(NSString *diff, CGFloat scale) {
 - (void)newThreadInWorktree:(id)sender;
 - (void)sendThreadOp:(NSString *)op value:(id)value forKey:(NSString *)key;
 - (void)followReader;
+- (void)personActed;
+- (void)readerMoved:(NSNotification *)note;
 - (void)readCurrentChat:(NSDictionary *)state;
 - (void)showAgents:(id)sender;
 - (void)refreshAgents:(LMFormSheet *)sheet;
@@ -2402,6 +2405,11 @@ static NSAttributedString *assistantDiffText(NSString *diff, CGFloat scale) {
 - (void)sendEvent:(NSEvent *)event {
     AssistantWindowController *ctrl = (AssistantWindowController *)[self delegate];
     NSEventType type = [event type];
+    // A finger that scrolls makes no press. A wheel, or a list still coasting, is nobody's touch.
+    if (type == NSLeftMouseDown || type == NSRightMouseDown || type == NSOtherMouseDown || type == NSKeyDown ||
+        (type == NSScrollWheel && [event respondsToSelector:@selector(lumenIsMouseWheel)] &&
+         ![event lumenIsMouseWheel] && ![event lumenIsMomentum]))
+        [ctrl personActed];
     if (ctrl && ctrl->sidebar && !LMWindowHasActiveSheet(self) &&
         (type == NSMouseMoved || type == NSLeftMouseDragged)) {
         [ctrl->sidebar trackPointer:event];
@@ -2656,7 +2664,7 @@ static NSAttributedString *assistantDiffText(NSString *diff, CGFloat scale) {
 - (void)dealloc {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     [scheduleReview release]; [ciOffer release]; [organizing release]; [queueThreadID release]; [scheduleThreadID release];
-    [archiveQuery release]; [archiveHits release]; [readReceipt release];
+    [archiveQuery release]; [archiveHits release]; [readReceipt release]; [actedOn release];
     [teamCatalog release]; [teamArgs release]; [teamThreadID release];
     [worktreePath release]; [worktreeReview release];
     [changesReviewThreadID release]; [changesReviewScope release];
