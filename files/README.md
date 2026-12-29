@@ -192,3 +192,14 @@ Secondary-click selected files and choose **Send to Phone → `<Phone Name>`**, 
 ## Wireless Casting
 
 Secondary-click a single video, audio or image file outside Trash and archives (or use **File → Cast to Device**) to stream it directly to a discovered Google Cast or AirPlay 2 TV or speaker via shared `LumenCast.h` and `LMIconCast`. Files sends only the resolved path over the private casting control socket; the shell serves it via a per-session IP-allowlisted, capability-token HTTP URL.
+
+## File History
+
+Press **Ctrl+Y** (**View → Browse File History**), click **History** in the toolbar, secondary-click a folder and choose **Browse Earlier Versions…**, or launch `LumenFiles --history [PATH]` to scrub earlier versions of the open folder in place without leaving List, Icons or Columns view.
+
+- **Timeline bar (`44` units, wrapping cleanly at `320` wide):** Lists **Now** and newest-first milestone pills from `$LUMEN_HISTORY_DIR` (`~/.history`) and any mounted Backup Drive using tabular numerals so switching milestones does not shift pill widths. Use **← Earlier** and **Later →** to step through time. **Changed Here** (on by default) dims and skips milestones where the folder did not change. **Show Removed** overlays items that were deleted from the folder with `Removed <when>` labels.
+- **Non-blocking, read-only browsing:** Snapshot discovery, change detection, removed-item scans and comparisons run off the main thread without following links. Mutating commands (New Folder, Rename, Move to Trash, Cut, Paste into a snapshot) stay disabled, while **Space** Quick Look, Search, Inspector, **Copy** (**Ctrl+C**) and drag-out copy remain live. The footer names the source as `Read-only · <When> · On this computer` or `On “<Drive>”`.
+- **Compare and Restore:** For a selected text, Markdown or source file whose current counterpart exists, **Compare with Current…** opens the side-by-side comparison view with **Copy**, **Save a Copy…** and **Restore This Version**. The primary **Restore** split button offers **Restore to Current Folder**, **Restore a Copy** and **Restore to Folder…**. Free names restore immediately using instant file cloning where supported (falling back cleanly to atomic staged copying), returning to **Now** with the restored items selected, a 4-second notice and **Ctrl+Z** (**Edit → Undo Restore**). Existing names open a review sheet defaulting to **Keep Both** (`Name (Date).ext`), with **Replace** preserving the displaced item so **Ctrl+Z** (**Edit → Undo Replace**) recovers it.
+- **Instant copies:** Same-volume copies and **Duplicate** (**Ctrl+Shift+D**) also attempt instant file cloning before falling back to `copy_file_range` and read/write copying.
+
+Run `bash files/history-ui-test` (or `LUMEN_TEST_APPEARANCE=dark bash files/history-ui-test`) to exercise File History in a disposable headless Wayland session with sample snapshots.

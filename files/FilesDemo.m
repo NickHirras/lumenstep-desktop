@@ -363,9 +363,12 @@ static NSString *lumenFavoritePathWithContinuity(NSString *name)
     return favoritePath(name);
 }
 
+static BOOL lumenIsHistorySnapshotPath(NSString *raw);
+
 static BOOL lumenIsInsideRoot(NSString *path)
 {
     if (isInsideRoot(path)) return YES;
+    if (lumenIsHistorySnapshotPath(path)) return YES;
     return continuityMountRoot(path) != nil;
 }
 
@@ -375,6 +378,7 @@ static BOOL lumenIsStrictlyInsideRoot(NSString *path)
     if (![path length]) return NO;
     NSString *arcFile = nil;
     if (LMArchiveParseVirtualPath(path, &arcFile, NULL)) path = arcFile;
+    if (lumenIsHistorySnapshotPath(path)) return ![path isEqualToString:@"/"];
     NSString *root = continuityMountRoot(path);
     if (!root) return NO;
     NSString *real = LMFSReal(path);
@@ -763,6 +767,8 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
 }
 
 @class FilesDemo;
+@class FilesHistoryBarView;
+@class FilesHistoryComparison;
 
 @interface FilesMotionBox : NSObject {
 @public
@@ -1165,6 +1171,43 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
     BOOL pendingWatchRefresh;
     BOOL forceInspectorReload;
     NSUInteger prevSelectedCount;
+
+    // File History state and controls (FilesHistory.inc).
+    BOOL historyActive;
+    BOOL historyChangedHereOnly;
+    BOOL historyShowRemoved;
+    BOOL historyCovered;
+    BOOL historyLoading;
+    NSString *historyMilestoneId;
+    NSArray *historyMilestones;
+    NSArray *historyNodesCache;
+    NSString *historyNodesCacheKey;
+    NSString *historyDesiredSelectionLive;
+    LMTransition *historyBarMotion;
+    CGFloat historyBarProgress;
+    NSTimeInterval historyToggleBegan;
+    LMRevealView *historyBarClip;
+    FilesHistoryBarView *historyBarView;
+    LMBarButton *historyButton;
+    LMSplitButton *restoreHistoryButton;
+    id historySplitMenuProvider;
+    LMBarButton *inspectorCompareButton;
+    FilesHistoryComparison *historyComparison;
+    NSMutableArray *historyHiddenSubviews;
+    NSDictionary *historyCompareTexts;
+    NSDictionary *historyComparePaths;
+    NSDictionary *historyCompareDates;
+    NSString *historyCompareLivePath;
+    NSString *historyCompareCurrentText;
+    NSArray *historyPendingRestorePlan;
+    NSString *historyPendingDestDir;
+    NSArray *historyPendingRestoreItems;
+    NSArray *historyDestPaths;
+    LMFormSheet *historyRestoreSheet;
+    LMChoice *historyDestChoice;
+    NSString *historySaveCopyText;
+    NSDate *historySaveCopyDate;
+    NSString *historySaveCopyName;
 }
 - (id)initWithFrame:(NSRect)frame secondary:(BOOL)isSecondary;
 - (void)refresh;
@@ -1175,6 +1218,36 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
 - (void)resetCurrentFolderView:(id)sender;
 - (CGFloat)scrollLimit;
 - (void)showStatus:(NSString *)message;
+- (void)showStatus:(NSString *)message duration:(NSTimeInterval)seconds;
+- (BOOL)isBrowsingHistory;
+- (BOOL)isHistoryComparisonOpen;
+- (CGFloat)historyBarTargetHeight;
+- (CGFloat)historyBarVisibleHeight;
+- (void)historyTransitionProgress:(CGFloat)progress;
+- (void)enterHistoryModeForPath:(NSString *)optionalPath;
+- (void)exitHistoryMode;
+- (void)toggleHistoryMode:(id)sender;
+- (void)browseEarlierVersionsContext:(id)sender;
+- (void)historyFolderDidChange;
+- (BOOL)canCompareSelectedWithCurrent;
+- (void)compareSelectedWithCurrent:(id)sender;
+- (void)dismissHistoryComparison;
+- (NSArray *)restorableHistoryItems;
+- (void)restoreHistoryDefault:(id)sender;
+- (void)restoreHistoryCopy:(id)sender;
+- (void)restoreHistoryToFolder:(id)sender;
+- (void)toggleHistoryChangedHere:(id)sender;
+- (void)toggleHistoryShowRemoved:(id)sender;
+- (void)historyStepEarlier:(id)sender;
+- (void)historyStepLater:(id)sender;
+- (NSString *)historyFooterLabel;
+- (NSArray *)historySubnodesOfPath:(NSString *)dirPath;
+- (NSInteger)historyTargetIndexForStep:(NSInteger)dir;
+- (void)requestHistoryListingPreservingSelection:(BOOL)keepSelection;
+- (void)beginHistoryRestoreItems:(NSArray *)itemsToRestore toDirectory:(NSString *)destDir copyOnly:(BOOL)copyOnly;
+- (void)executeHistoryRestorePlan:(NSArray *)plan destDir:(NSString *)destDir mode:(NSString *)mode;
+- (void)setupHistoryUI;
+- (void)teardownHistoryState;
 - (void)trashPaths:(NSArray *)paths;
 + (void)releaseVolume:(NSArray *)request;
 - (void)readFolderPhase;
@@ -1751,6 +1824,10 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         withAttributes:attrs];
 }
 
+#define FILES_HISTORY_CLASSES 1
+#include "FilesHistory.inc"
+#undef FILES_HISTORY_CLASSES
+
 @implementation FilesDemo
 
 - (BOOL)isFlipped { return YES; }
@@ -1813,10 +1890,13 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 #import "FilesImages.inc"
 #import "FilesWindows.inc"
 #import "FilesWaiting.inc"
+#define FILES_HISTORY_METHODS 1
+#include "FilesHistory.inc"
+#undef FILES_HISTORY_METHODS
 
 - (CGFloat)contentTop
 {
-    return [self toolbarHeight];
+    return [self toolbarHeight] + [self historyBarVisibleHeight];
 }
 
 - (CGFloat)inspectorWidth
@@ -1826,6 +1906,10 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 
 - (void)transition:(LMTransition *)change layoutAtProgress:(CGFloat)progress
 {
+    if (change == historyBarMotion) {
+        [self historyTransitionProgress:progress];
+        return;
+    }
     inspectorProgress = progress;
     [self layoutControls];
     [self setNeedsDisplay:YES];
@@ -2105,6 +2189,11 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 
 - (void)showStatus:(NSString *)message
 {
+    [self showStatus:message duration:3.2];
+}
+
+- (void)showStatus:(NSString *)message duration:(NSTimeInterval)seconds
+{
     LMAnnounce(self,message);
     if (message && getenv("LUMEN_FILES_TEST")) NSLog(@"FilesStatus: %@", message);
     [statusTimer invalidate];
@@ -2113,7 +2202,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     [statusMessage release];
     statusMessage = message;
     if (statusMessage) {
-        statusTimer = [NSTimer scheduledTimerWithTimeInterval:3.2
+        statusTimer = [NSTimer scheduledTimerWithTimeInterval:seconds
                                                        target:self
                                                      selector:@selector(clearStatus:)
                                                      userInfo:nil
@@ -2504,6 +2593,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     [nc addObserver:self selector:@selector(appearanceChanged:) name:@"GSThemeDidActivateNotification" object:nil];
     [nc addObserver:self selector:@selector(appearanceChanged:) name:NSSystemColorsDidChangeNotification object:nil];
 
+    [self setupHistoryUI];
     [inspectorMotion setExpanded:[self docksInspector] && inspectorVisible animated:NO];
     if ([self inRecents]) [self loadRecentsKeepingOrder:NO];
     [self refresh];
@@ -2528,6 +2618,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     [watchedPathsByWD release];
     [watchDescriptorsByPath release];
     [inspectorMotion stop]; [inspectorMotion setLayoutDelegate:nil]; [inspectorMotion release];
+    [self teardownHistoryState];
     [listColumns release];
     [directoryReads release];
     [pendingRecentSelection release];
@@ -2693,6 +2784,9 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 - (NSArray *)rawSubnodesOfPath:(NSString *)dirPath
 {
     if (![dirPath length]) return [NSArray array];
+    if (historyActive && historyCovered && [LMFSReal(dirPath) isEqualToString:LMFSReal([self currentPath])]) {
+        return [self historySubnodesOfPath:dirPath];
+    }
     // After a change the folder is read again, never answered from memory.
     return readAgain ? [LMFSNode nodesInFolderAgain:dirPath] : [LMFSNode nodesInFolder:dirPath];
 }
@@ -3904,6 +3998,9 @@ static BOOL filesIsCastableExtension(NSString *ext, BOOL *outRequireVideo, NSStr
     if (enteringArchive && getenv("LUMEN_FILES_TEST")) {
         NSLog(@"FilesArchive: browse %@ (%@)", [arcFile lastPathComponent], [arcInner length] ? arcInner : @"/");
     }
+    if (historyActive && ![prevPath isEqual:real]) {
+        [self historyFolderDidChange];
+    }
     [self persistState];
 }
 
@@ -4275,6 +4372,14 @@ static BOOL filesIsCastableExtension(NSString *ext, BOOL *outRequireVideo, NSStr
             [self toggleQuickLook:self];
         } else {
             [self navigate:LMArchiveVirtualRootPath(path) record:YES];
+        }
+        return;
+    }
+    if ([node isHistoryEntry] && ![node isDirectory]) {
+        if (sender == nil && previewWindow && [previewWindow isVisible]) {
+            [self quickLookClose];
+        } else {
+            [self showQuickLookForNode:node];
         }
         return;
     }
@@ -4840,8 +4945,13 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
             nodeIcon(node, NSMinX(rowR) + 6, NSMinY(rowR) + 5.5, 20);
             if (!isRenaming) {
                 CGFloat textMaxW = NSWidth(rowR) - (isExpandable ? 52 : 36);
-                unsigned textHex = !isCurrentHighlight && (isCut || isHidden) ? p.mutedStrong : p.ink;
-                LMDrawLabel(displayNodeName(node), NSMakeRect(NSMinX(rowR) + 32, NSMinY(rowR) + 7, textMaxW, 18),
+                NSString *remText = [node historyRemovedText];
+                BOOL isRemoved = [node isRemovedHistoryEntry];
+                NSString *colLabel = [remText length]
+                    ? [NSString stringWithFormat:@"%@  ·  %@", displayNodeName(node), remText]
+                    : displayNodeName(node);
+                unsigned textHex = !isCurrentHighlight && (isCut || isHidden || isRemoved) ? p.mutedStrong : p.ink;
+                LMDrawLabel(colLabel, NSMakeRect(NSMinX(rowR) + 32, NSMinY(rowR) + 7, textMaxW, 18),
                             LMFont(12, isCurrentHighlight || isAncestor), LMRawColor(textHex));
             }
             if (isExpandable) {
@@ -5008,7 +5118,10 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
             [self drawDropOutline:r radius:7];
         }
         unsigned rowBg = active ? LMSelectionOnSurface(&p, p.canvas, keyWin) : p.canvas;
-        unsigned labelHex = LMEnsureContrast(!active && (isCut || isHidden) ? p.mutedStrong : p.ink,
+        BOOL isRemoved = [node isRemovedHistoryEntry];
+        NSString *removedText = [node historyRemovedText];
+        NSString *subText = [removedText length] ? removedText : (isCut ? @"Pending move" : nil);
+        unsigned labelHex = LMEnsureContrast(!active && (isCut || isHidden || isRemoved) ? p.mutedStrong : p.ink,
                                              rowBg, p.dark, 4.5);
         unsigned subHex = LMEnsureContrast(p.mutedStrong, rowBg, p.dark, 4.5);
         if ([self inRecents]) {
@@ -5018,7 +5131,7 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
             CGFloat icon = MIN(imageHeight, MAX(0, NSWidth(r) - 16));
             nodeIcon(node, NSMidX(r) - icon / 2, NSMinY(r) + 11 + (imageHeight - icon) / 2, icon);
             if (!isRenaming) tileLabel(displayNodeName(node), r, imageHeight + 21, 12, active, LMRawColor(labelHex));
-            tileLabel(isCut ? @"Pending move" : kind(node), r, imageHeight + 38, 10.5, NO, LMRawColor(subHex));
+            tileLabel([subText length] ? subText : kind(node), r, imageHeight + 38, 10.5, NO, LMRawColor(subHex));
         } else {
             nodeIcon(node, startX + 23, NSMinY(r) + 7, 27);
             if (!isRenaming) {
@@ -5031,11 +5144,11 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
                     }
                 }
                 CGFloat room = [listColumns pinnedWidth] - 69;
-                if (isCut) {
-                    LMDrawLabel(@"Pending move", NSMakeRect(startX + 61, NSMinY(r) + 22, room, 16),
+                if ([subText length]) {
+                    LMDrawLabel(subText, NSMakeRect(startX + 61, NSMinY(r) + 22, room, 16),
                                 LMFont(11, NO), LMRawColor(subHex));
                 }
-                LMDrawLabel(label, NSMakeRect(startX + 61, NSMinY(r) + (isCut ? 3 : 11), room, 20),
+                LMDrawLabel(label, NSMakeRect(startX + 61, NSMinY(r) + ([subText length] ? 3 : 11), room, 20),
                             LMFont(13, active), LMRawColor(labelHex));
             }
             [self drawListFields:node at:NSMinY(r) keys:order];
@@ -5292,9 +5405,16 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
         rowY += 23;
     }
 
+    if (rowY + 18 < buttonTop && [[inspected historyRemovedText] length]) {
+        LMDrawLabel(@"History", NSMakeRect(x + inset, rowY, 78, 18), LMFont(12, NO), LMRawColor(p.mutedStrong));
+        LMDrawLabel([inspected historyRemovedText], NSMakeRect(x + 100, rowY, Preview - 114, 18), LMFont(12, NO), LMRawColor(p.ink));
+        rowY += 23;
+    }
+
     if (rowY + 18 < buttonTop) {
         LMDrawLabel(@"Access", NSMakeRect(x + inset, rowY, 78, 18), LMFont(12, NO), LMRawColor(p.mutedStrong));
-        LMDrawLabel(formatPermissions(inspected), NSMakeRect(x + 100, rowY, Preview - 114, 18), LMFont(12, NO), LMRawColor(p.ink));
+        LMDrawLabel(([self isBrowsingHistory] || [inspected isHistoryEntry]) ? @"Read Only (File History)" : formatPermissions(inspected),
+                    NSMakeRect(x + 100, rowY, Preview - 114, 18), LMFont(12, NO), LMRawColor(p.ink));
     }
 
     [NSGraphicsContext restoreGraphicsState];
@@ -5381,21 +5501,23 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
     } else {
         rightText = [NSString stringWithFormat:@"%lu %@", (unsigned long)[items count], [items count] == 1 ? @"item" : @"items"];
         NSUInteger selCount = [[collection selectedKeys] count] ? [[collection selectedKeys] count] : (selection ? 1 : 0);
-        if ([self isBrowsingArchive]) {
+        if ([self isBrowsingHistory]) {
+            rightText = [self historyFooterLabel];
+        } else if ([self isBrowsingArchive]) {
             rightText = [rightText stringByAppendingString:@"  ·  Read-only archive"];
         } else if (!selCount && networkRoot([self currentPath])) {
             rightText = [rightText stringByAppendingString:@"  ·  Network folder"];
         } else if (!selCount && driveRoot([self currentPath])) {
             rightText = [rightText stringByAppendingString:@"  ·  Cloud storage"];
         }
-        if (selCount > 0) {
+        if (selCount > 0 && ![self isBrowsingHistory]) {
             rightText = [rightText stringByAppendingFormat:@"  ·  %lu selected", (unsigned long)selCount];
         }
     }
 
     // What is here and not shown is said, and a click on it shows what can be done.
     unreadableRect = NSZeroRect;
-    NSUInteger unreadable = 0, apart = [self isBrowsingArchive] || [self inRecents] || hint || hasLiveJob || [statusMessage length] ? 1 : 0;
+    NSUInteger unreadable = 0, apart = [self isBrowsingHistory] || [self isBrowsingArchive] || [self inRecents] || hint || hasLiveJob || [statusMessage length] ? 1 : 0;
     if (!apart && folderPhase == LMWaitReady && ![[collection selectedKeys] count] && !selection) {
         unreadable = [LMFSNode stateOfFolder:resolveBrowsePath([self currentPath])].unreadable;
         NSUInteger hidden = isTrashDirectory([self currentPath]) && ![[searchField stringValue] length]
@@ -5444,6 +5566,11 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
     if (renameShaking) LMRequestFrame(self, &renameErrorRequested);
 
     LMPalette p = LMPaletteCurrent();
+    if (historyComparison) {
+        [LMRawColor(p.windowBg) setFill];
+        NSRectFill(dirty);
+        return;
+    }
     NSRect bounds = [self bounds];
     CGFloat w = NSWidth(bounds), h = NSHeight(bounds);
     [LMRawColor(p.canvas) setFill];
@@ -5761,6 +5888,10 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
     if (getenv("LUMEN_FILES_TEST")) NSLog(@"FilesContextMenu: open");
     [self addContextItemTo:entries title:@"Edit Path…" shortcut:@"Ctrl+L" action:@selector(beginPathEdit:) enabled:YES checked:NO destructive:NO];
     if (![self inRecents]) [self addContextItemTo:entries title:@"Copy Folder Path" shortcut:@"Ctrl+Shift+C" action:@selector(copyContextPath:) enabled:YES checked:NO destructive:NO];
+    if (![self inRecents] && ![self isBrowsingArchive] && !isTrashDirectory([self currentPath])) {
+        [self addContextItemTo:entries title:(historyActive ? @"Exit File History" : @"Browse Earlier Versions…")
+                      shortcut:@"Ctrl+Y" action:@selector(toggleHistoryMode:) enabled:YES checked:historyActive destructive:NO];
+    }
     [self addContextSeparatorTo:entries];
     [self addContextItemTo:entries title:@"Refresh" shortcut:@"Ctrl+R" action:@selector(reloadFolder:) enabled:YES checked:NO destructive:NO];
     return entries;
@@ -5990,6 +6121,26 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
         BOOL canRename = single && !inTrash && !inArchive && lead && ![lead isLink] && !isProtectedItemPath([lead path]) &&
             [[LMFSNode nodeWithPath:[[lead path] stringByDeletingLastPathComponent]] isWritable];
 
+        if ([self isBrowsingHistory]) {
+            BOOL canCmp = [self canCompareSelectedWithCurrent];
+            BOOL canRest = [[self restorableHistoryItems] count] > 0;
+            [self addContextItemTo:entries title:(singleDir ? @"Open" : @"Quick Look") shortcut:(singleDir ? @"Enter" : @"Space")
+                            action:@selector(openSelected:) enabled:single checked:NO destructive:NO];
+            [self addContextItemTo:entries title:@"Compare with Current…" shortcut:@""
+                            action:@selector(compareSelectedWithCurrent:) enabled:canCmp checked:NO destructive:NO];
+            [self addContextSeparatorTo:entries];
+            [self addContextItemTo:entries title:(selCount > 1 ? @"Restore Selected" : @"Restore") shortcut:@""
+                            action:@selector(restoreHistoryDefault:) enabled:canRest checked:NO destructive:NO];
+            [self addContextItemTo:entries title:@"Restore a Copy" shortcut:@""
+                            action:@selector(restoreHistoryCopy:) enabled:canRest checked:NO destructive:NO];
+            [self addContextItemTo:entries title:@"Restore to Folder…" shortcut:@""
+                            action:@selector(restoreHistoryToFolder:) enabled:canRest checked:NO destructive:NO];
+            [self addContextSeparatorTo:entries];
+            [self addContextItemTo:entries title:@"Copy" shortcut:@"Ctrl+C" action:@selector(copy:) enabled:(selCount > 0) checked:NO destructive:NO];
+            [self addContextItemTo:entries title:(selCount > 1 ? @"Copy Paths" : @"Copy Path") shortcut:@"Ctrl+Shift+C" action:@selector(copyPath:) enabled:(selCount > 0) checked:NO destructive:NO];
+            return entries;
+        }
+
         BOOL audioBatch = !inTrash && filesAreBatchAudioNodes(sel);
         if (single || audioBatch) {
             NSString *openTitle = audioBatch ? [NSString stringWithFormat:@"Open %lu Items", (unsigned long)selCount]
@@ -6090,6 +6241,11 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
                 [self addContextItemTo:entries title:(pinned ? @"Remove from Favorites" : @"Add to Favorites")
                               shortcut:@"Ctrl+D" action:@selector(togglePinFavorite:) enabled:YES checked:NO destructive:NO];
             }
+            if (singleDir && !inTrash && !inArchive) {
+                contextTargetPath = [[lead path] copy];
+                [self addContextItemTo:entries title:@"Browse Earlier Versions…" shortcut:@""
+                              action:@selector(browseEarlierVersionsContext:) enabled:YES checked:NO destructive:NO];
+            }
             NSString *dockP = [self dockPinnableFolderPath:(lead ? [lead path] : nil)];
             if (dockP && singleDir && !inTrash) {
                 BOOL dockPinned = lumenIsFolderPinnedToDock(dockP);
@@ -6136,7 +6292,11 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
     } else {
         [self select:nil];
         if ([self inRecents]) return [self locationContextMenu];
-        if (inArchive) {
+        if (historyActive) {
+            [self addContextItemTo:entries title:@"Changed Here" shortcut:@"" action:@selector(toggleHistoryChangedHere:) enabled:YES checked:historyChangedHereOnly destructive:NO];
+            [self addContextItemTo:entries title:@"Show Removed" shortcut:@"" action:@selector(toggleHistoryShowRemoved:) enabled:YES checked:historyShowRemoved destructive:NO];
+            [self addContextItemTo:entries title:@"Exit File History" shortcut:@"Ctrl+Y" action:@selector(toggleHistoryMode:) enabled:YES checked:NO destructive:NO];
+        } else if (inArchive) {
             [self addContextItemTo:entries title:@"Extract All" shortcut:@"" action:@selector(extractAllFromCurrentArchive:) enabled:YES checked:NO destructive:NO];
             [self addContextItemTo:entries title:@"Extract to Folder…" shortcut:@"" action:@selector(presentExtractDestinationSheet:) enabled:YES checked:NO destructive:NO];
         } else {
@@ -6144,6 +6304,9 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
             if (!inTrash) {
                 [self addContextItemTo:entries title:@"New Folder" shortcut:@"Ctrl+Shift+N" action:@selector(createNewFolder:) enabled:writableDir checked:NO destructive:NO];
                 [self addContextItemTo:entries title:@"Paste" shortcut:@"Ctrl+V" action:@selector(paste:) enabled:(canPaste && writableDir) checked:NO destructive:NO];
+                [self addContextSeparatorTo:entries];
+                [self addContextItemTo:entries title:@"Browse Earlier Versions…" shortcut:@"Ctrl+Y"
+                              action:@selector(toggleHistoryMode:) enabled:YES checked:NO destructive:NO];
             } else {
                 [self addContextItemTo:entries title:@"Empty Trash…" shortcut:@"" action:@selector(emptyTrash:) enabled:[self trashHoldsAnything:[self currentPath]] checked:NO destructive:NO];
             }
@@ -6569,10 +6732,10 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
 // matches the operation queued for every item.
 - (BOOL)shouldMoveDrop:(NSArray *)paths sender:(id<NSDraggingInfo>)sender
 {
-    // Recents is read-only even for a Shift-drag onto a folder tab.
+    // Recents and File History snapshots are read-only even for a Shift-drag.
     if ([self inRecents]) return NO;
     for (NSString *source in paths) {
-        if (LMArchiveIsVirtualPath(source)) return NO;
+        if (LMArchiveIsVirtualPath(source) || lumenIsHistorySnapshotPath(source)) return NO;
     }
     // Native Wayland dispatches drag updates directly to the destination
     // window. NSApp.currentEvent may still be the original pointer press.
@@ -8192,18 +8355,35 @@ static NSAttributedString *filesPaperRecolorAttributed(NSAttributedString *input
         NSArray *batch = [(redo ? redoBatches : undoBatches) lastObject];
         NSString *title = redo ? @"Redo" : @"Undo";
         if ([batch count]) {
-            FilesOperation op = ((FilesTransfer *)[batch firstObject])->originalOperation;
-            NSString *verb = op == FilesCopy ? @"Copy" : op == FilesMove ? @"Move"
-                : op == FilesCompress ? @"Compress" : op == FilesExtract ? @"Extract"
-                : op == FilesReadImage ? @"Create Image of"
-                : op == FilesTrash ? @"Trash" : @"Restore";
-            for (FilesTransfer *tItem in batch)
-                if (tItem->originalOperation != op) { verb = @"Transfer"; break; }
-            title = [title stringByAppendingFormat:@" %@ %lu %@",verb,
-                (unsigned long)[batch count],[batch count] == 1 ? @"Item" : @"Items"];
+            id firstObj = [batch firstObject];
+            if ([firstObj isKindOfClass:[FilesHistoryUndoTransfer class]]) {
+                title = [title stringByAppendingString:((FilesHistoryUndoTransfer *)firstObj)->isReplace ? @" Replace" : @" Restore"];
+            } else {
+                FilesOperation op = ((FilesTransfer *)firstObj)->originalOperation;
+                NSString *verb = op == FilesCopy ? @"Copy" : op == FilesMove ? @"Move"
+                    : op == FilesCompress ? @"Compress" : op == FilesExtract ? @"Extract"
+                    : op == FilesReadImage ? @"Create Image of"
+                    : op == FilesTrash ? @"Trash" : @"Restore";
+                for (FilesTransfer *tItem in batch)
+                    if (tItem->originalOperation != op) { verb = @"Transfer"; break; }
+                title = [title stringByAppendingFormat:@" %@ %lu %@",verb,
+                    (unsigned long)[batch count],[batch count] == 1 ? @"Item" : @"Items"];
+            }
         }
         [item setTitle:title];
         return [batch count] && ![FilesActivity shared]->registration && ![[[self window] firstResponder] isKindOfClass:[NSTextView class]];
+    }
+    if (sel_isEqual(action, @selector(toggleHistoryMode:))) {
+        [item setTitle:historyActive ? @"Exit File History" : @"Browse File History"];
+        return ![self inRecents] && !isTrashDirectory([self currentPath]) && ![self isBrowsingArchive];
+    }
+    if (sel_isEqual(action, @selector(compareSelectedWithCurrent:))) {
+        return [self canCompareSelectedWithCurrent];
+    }
+    if (sel_isEqual(action, @selector(restoreHistoryDefault:)) ||
+        sel_isEqual(action, @selector(restoreHistoryCopy:)) ||
+        sel_isEqual(action, @selector(restoreHistoryToFolder:))) {
+        return historyActive && [[self restorableHistoryItems] count] > 0;
     }
     if (sel_isEqual(action,@selector(retryFailed:))) return [[FilesActivity shared] canRetry];
     if (sel_isEqual(action,@selector(sendToNotes:))) return [self notesReference] != nil;
@@ -8222,6 +8402,17 @@ static NSAttributedString *filesPaperRecolorAttributed(NSAttributedString *input
     }
     BOOL inTrash = isTrashDirectory([self currentPath]);
     BOOL inArchive = [self isBrowsingArchive];
+    BOOL inHistory = [self isBrowsingHistory];
+    if (inHistory) {
+        if (sel_isEqual(action,@selector(createNewFolder:)) || sel_isEqual(action,@selector(beginRenameSelected:)) ||
+            sel_isEqual(action,@selector(trashSelected:)) || sel_isEqual(action,@selector(deleteSelectedPermanently:)) ||
+            sel_isEqual(action,@selector(cut:)) || sel_isEqual(action,@selector(paste:)) ||
+            sel_isEqual(action,@selector(duplicateSelected:)) || sel_isEqual(action,@selector(compressSelected:)) ||
+            sel_isEqual(action,@selector(presentCreateArchiveSheet:)) || sel_isEqual(action,@selector(showUnreadable:)) ||
+            sel_isEqual(action,@selector(extractSelectedHere:)) || sel_isEqual(action,@selector(presentExtractDestinationSheet:))) {
+            return NO;
+        }
+    }
     if (sel_isEqual(action,@selector(forgetRecents:))) return [self inRecents] && hasSel;
     if ([self inRecents]) {
         if (sel_isEqual(action,@selector(goUp:))) { [item setTitle:@"Reveal in Folder"]; return singleSel; }
@@ -8410,7 +8601,8 @@ static NSAttributedString *filesPaperRecolorAttributed(NSAttributedString *input
         } else if ([name isEqual:@"File"]) {
             [menu addItemWithTitle:@"New Folder" action:@selector(createNewFolder:) keyEquivalent:@"N"];
             [menu addItemWithTitle:@"Open Selection" action:@selector(openSelected:) keyEquivalent:@"o"];
-            [menu addItemWithTitle:@"Quick Look" action:@selector(toggleQuickLook:) keyEquivalent:@"y"];
+            [menu addItemWithTitle:@"Quick Look" action:@selector(toggleQuickLook:) keyEquivalent:@""];
+            [menu addItemWithTitle:@"Compare with Current…" action:@selector(compareSelectedWithCurrent:) keyEquivalent:@""];
             [menu addItemWithTitle:@"Print…" action:@selector(printSelected:) keyEquivalent:@"p"];
             [menu addItemWithTitle:@"New Tab" action:@selector(newTab:) keyEquivalent:@"t"];
             [menu addItemWithTitle:@"Close Tab" action:@selector(closeTab:) keyEquivalent:@"w"];
@@ -8454,6 +8646,7 @@ static NSAttributedString *filesPaperRecolorAttributed(NSAttributedString *input
             [menu addItemWithTitle:@"Hide Inspector" action:@selector(toggleInspector:) keyEquivalent:@"i"];
             [menu addItemWithTitle:@"Show Tab Bar" action:@selector(toggleTabBar:) keyEquivalent:@""];
             [menu addItemWithTitle:@"Show Hidden Files" action:@selector(toggleHiddenFiles:) keyEquivalent:@"h"];
+            [menu addItemWithTitle:@"Browse File History" action:@selector(toggleHistoryMode:) keyEquivalent:@"y"];
             [[menu addItemWithTitle:@"Sort by Name" action:@selector(setSortMode:) keyEquivalent:@""] setTag:0];
             [[menu addItemWithTitle:@"Sort by Kind" action:@selector(setSortMode:) keyEquivalent:@""] setTag:1];
             [[menu addItemWithTitle:@"Sort by Date" action:@selector(setSortMode:) keyEquivalent:@""] setTag:2];
@@ -8544,6 +8737,10 @@ static NSAttributedString *filesPaperRecolorAttributed(NSAttributedString *input
         return YES;
     }
     if (review) return [review performKeyEquivalent:event];
+    if (historyComparison) {
+        if ([historyComparison handleKey:event]) return YES;
+        return [super performKeyEquivalent:event];
+    }
     NSInteger zoomKey = LMZoomKey(event);
     if (!editingText && zoomKey >= -1 && zoomKey <= 1 && [self lumenZoomScale] > 0) {
         [self zoomBy:zoomKey];
@@ -8662,7 +8859,10 @@ static NSAttributedString *filesPaperRecolorAttributed(NSAttributedString *input
             else [self extractSelectedHere:self];
             return YES;
         }
-        if ([lower isEqual:@"y"]) { [self toggleQuickLook:self]; return YES; }
+        if ([lower isEqual:@"y"] && !shifted && !(mods & NSAlternateKeyMask)) {
+            if (![event isARepeat]) [self toggleHistoryMode:self];
+            return YES;
+        }
         if ([self moveFocusForKey:[chars characterAtIndex:0] modifiers:mods]) return YES;
         if ([chars characterAtIndex:0] == NSTabCharacter) {
             if (shifted) [self previousTab:self];
@@ -8745,6 +8945,8 @@ static NSAttributedString *filesPaperRecolorAttributed(NSAttributedString *input
         if ([[searchField stringValue] length] > 0) { [self clearSearch:self]; return; }
         if (connecting) { [self stopServer:self]; return; }
         if (openingShown) { [self stopOpening:self]; return; }
+        if (historyComparison) { [self dismissHistoryComparison]; return; }
+        if (historyActive) { [self exitHistoryMode]; return; }
         if ([self leaveUnopenedFolder]) return;
         if (clipboardIsCut && [clipboardPaths count]) {
             [clipboardPaths removeAllObjects];
@@ -8958,6 +9160,10 @@ static void parseLaunchOpenArguments(void)
                 action = @"properties";
                 continue;
             }
+            if ([arg isEqualToString:@"--history"]) {
+                action = @"history";
+                continue;
+            }
             if ([arg isEqualToString:@"-LumenGuarded"] && i + 1 < [args count]) {
                 if ([[args objectAtIndex:++i] isEqual:@"YES"]) setenv("LUMEN_FILES_GUARDED", "1", 1);
                 continue;
@@ -8989,6 +9195,8 @@ static void parseLaunchOpenArguments(void)
     if ([targets count]) {
         setenv("LUMEN_FILES_OPEN", [[targets componentsJoinedByString:@"\n"] UTF8String], 1);
         if (action) setenv("LUMEN_FILES_ACTION", [action UTF8String], 1);
+    } else if (action) {
+        setenv("LUMEN_FILES_ACTION", [action UTF8String], 1);
     }
 }
 
@@ -9017,11 +9225,24 @@ static void parseLaunchOpenArguments(void)
     NSWindow *win = [view window];
     [win setInitialFirstResponder:view];
     [win makeFirstResponder:view];
+    const char *launchAct = getenv("LUMEN_FILES_ACTION");
+    BOOL openHistory = (launchAct && !strcmp(launchAct, "history"));
+    NSString *historyTarget = nil;
+    if (openHistory) {
+        const char *rawOpen = getenv("LUMEN_FILES_OPEN");
+        if (rawOpen && rawOpen[0]) {
+            historyTarget = [[NSString stringWithUTF8String:rawOpen] componentsSeparatedByString:@"\n"].firstObject;
+        }
+        unsetenv("LUMEN_FILES_ACTION");
+    }
     [view consumeColdOpenTargets];
     [win center];
     [win makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
     [win makeMainWindow];
+    if (openHistory) {
+        [view enterHistoryModeForPath:([historyTarget length] ? historyTarget : lumenHistorySourceRoot())];
+    }
     [[LMDisk shared] performSelector:@selector(waitAsUsual) withObject:nil afterDelay:0];
     if (getenv("LUMEN_FILES_TEST")) NSLog(@"FilesStart: window shown");
 }
@@ -9041,6 +9262,13 @@ static void parseLaunchOpenArguments(void)
 
 - (BOOL)lumenOpenURLs:(NSArray *)urls action:(NSString *)action options:(NSDictionary *)options
 {
+    if ([action isEqualToString:@"history"]) {
+        FilesDemo *target = [FilesDemo bestWindow] ?: [FilesDemo createDocumentWindowWithSize:NSMakeSize(1110, 645) template:nil];
+        NSString *first = [urls count] ? [[urls objectAtIndex:0] description] : lumenHistorySourceRoot();
+        [target lumenActivateWithOptions:options];
+        [target enterHistoryModeForPath:localPathFromURIOrPath(first) ?: first];
+        return YES;
+    }
     return [FilesDemo handleOpenURLs:urls action:action options:options];
 }
 

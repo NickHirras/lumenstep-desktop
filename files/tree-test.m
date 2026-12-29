@@ -15,6 +15,51 @@ static int testRename(int a, const char *from, int b, const char *to, unsigned f
     return renameat2(a,from,b,to,flags);
 }
 #define renameat2 testRename
+#ifdef __linux__
+#include <stdarg.h>
+#include <sys/ioctl.h>
+#include <unistd.h>
+#ifndef FICLONE
+#define FICLONE 0x40049409
+#endif
+// 0: real ioctl, 1: simulated FICLONE success, <0: fail with errno = -mode.
+static int ficloneMode;
+static int ficloneAttempts;
+static int ficloneSuccesses;
+static int testIoctl(int fd, unsigned long request, ...)
+{
+    va_list ap;
+    va_start(ap, request);
+    if (request == (unsigned long)FICLONE) {
+        int inFd = va_arg(ap, int);
+        va_end(ap);
+        ficloneAttempts++;
+        if (ficloneMode == 0) return ioctl(fd, request, inFd);
+        if (ficloneMode < 0) { errno = -ficloneMode; return -1; }
+        char buf[65536];
+        off_t pos = 0;
+        for (;;) {
+            ssize_t n = pread(inFd, buf, sizeof buf, pos);
+            if (n < 0 && errno == EINTR) continue;
+            if (n < 0) return -1;
+            if (!n) break;
+            for (ssize_t put = 0; put < n; ) {
+                ssize_t m = pwrite(fd, buf + put, (size_t)(n - put), pos + put);
+                if (m < 0 && errno == EINTR) continue;
+                if (m <= 0) return -1;
+                put += m;
+            }
+            pos += n;
+        }
+        ficloneSuccesses++;
+        return 0;
+    }
+    void *arg = va_arg(ap, void *);
+    va_end(ap);
+    return ioctl(fd, request, arg);
+}
+#define ioctl testIoctl
+#endif
 #include <time.h>
 static time_t later;
 #define time(at) (time(at) + later)
@@ -302,6 +347,60 @@ static void testClosed(void)
     assert(!seteuid(0));
 }
 
+static void testFiclone(void)
+{
+#ifdef __linux__
+    sh(@"mkdir -p clone; head -c 262144 /dev/urandom > clone/data.bin; chmod 640 clone/data.bin;"
+        "touch -d 2022-05-06 clone/data.bin; echo '#!/bin/sh' > clone/tool; chmod 4755 clone/tool");
+    BOOL hasXattr = (setxattr([at(@"clone/data.bin") fileSystemRepresentation], "user.note", "ok", 2, 0) == 0);
+
+    // 1. Pass-through mode attempts FICLONE and falls back cleanly on tmpfs/non-CoW storage.
+    ficloneMode = 0; ficloneAttempts = 0; ficloneSuccesses = 0;
+    assert(![job(FilesCopy, at(@"clone/data.bin"), at(@"clone/pass.bin")) run]);
+    assert(ficloneAttempts > 0);
+    sh(@"cmp clone/data.bin clone/pass.bin; test \"$(stat -c %a%Y clone/pass.bin)\" = \"$(stat -c %a%Y clone/data.bin)\"");
+    if (hasXattr) {
+        char val[16] = {0};
+        ssize_t n = getxattr([at(@"clone/pass.bin") fileSystemRepresentation], "user.note", val, sizeof val);
+        assert(n == 2 && !memcmp(val, "ok", 2));
+    }
+
+    // 2. Simulated FICLONE success preserves bytes, xattrs, mtime, strips setuid, and supports Undo.
+    ficloneMode = 1; ficloneAttempts = 0; ficloneSuccesses = 0;
+    FilesTransfer *copy = job(FilesCopy, at(@"clone"), at(@"clone-cow"));
+    assert(![copy run]);
+    assert(ficloneAttempts >= 2 && ficloneSuccesses >= 2);
+    sh(@"cmp clone/data.bin clone-cow/data.bin; test \"$(stat -c %a%Y clone-cow/data.bin)\" = \"$(stat -c %a%Y clone/data.bin)\";"
+        "test \"$(stat -c %a clone-cow/tool)\" = 755");
+    if (hasXattr) {
+        char val[16] = {0};
+        ssize_t n = getxattr([at(@"clone-cow/data.bin") fileSystemRepresentation], "user.note", val, sizeof val);
+        assert(n == 2 && !memcmp(val, "ok", 2));
+    }
+    assert(copy->undo && ![copy->undo run] && !there(at(@"clone-cow")));
+
+    // 3. Fallback errnos copy cleanly without failing.
+    int fallbacks[] = { EXDEV, EOPNOTSUPP, EINVAL, EPERM };
+    for (size_t i = 0; i < sizeof fallbacks / sizeof *fallbacks; i++) {
+        ficloneMode = -fallbacks[i]; ficloneAttempts = 0; ficloneSuccesses = 0;
+        NSString *dst = at([NSString stringWithFormat:@"clone/fb-%zu.bin", i]);
+        assert(![job(FilesCopy, at(@"clone/data.bin"), dst) run]);
+        assert(ficloneAttempts == 1 && ficloneSuccesses == 0);
+        sh([NSString stringWithFormat:@"cmp clone/data.bin clone/fb-%zu.bin", i]);
+    }
+
+    // 4. Space exhaustion stops immediately with a plain-language error and leaves no stage folder.
+    ficloneMode = -ENOSPC; ficloneAttempts = 0; ficloneSuccesses = 0;
+    NSString *said = [job(FilesCopy, at(@"clone/data.bin"), at(@"clone/full.bin")) run];
+    assert(ficloneAttempts == 1 && ficloneSuccesses == 0);
+    assert(says(said, @"There isn’t enough room") && !there(at(@"clone/full.bin")));
+    for (NSString *name in [[NSFileManager defaultManager] contentsOfDirectoryAtPath:at(@"clone") error:NULL])
+        assert(![name hasPrefix:@".lumen-"]);
+    ficloneMode = 0;
+    sh(@"rm -r clone");
+#endif
+}
+
 int main(void)
 {
     NSAutoreleasePool *pool = [NSAutoreleasePool new];
@@ -320,6 +419,7 @@ int main(void)
     testStops();
     testNames();
     testTrash();
+    testFiclone();
     testClosed();
     treeDiscard(base);
     assert(!there(base));

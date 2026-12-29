@@ -10,6 +10,12 @@
 #include <sys/syscall.h>
 #include <sys/vfs.h>
 #include <sys/xattr.h>
+#ifdef __linux__
+#include <sys/ioctl.h>
+#ifndef FICLONE
+#define FICLONE 0x40049409
+#endif
+#endif
 
 enum { FilesTreeChanged = -1, FilesTreeStopped = -2, FilesTreeLink = -3 };
 
@@ -125,6 +131,17 @@ static BOOL treeWrite(int out, const char *from, size_t length)
 static BOOL treePour(int in, int out, const char *name, off_t size, FilesTree *t)
 {
     enum { Piece = 1 << 20 };
+    if (treeStopped(t)) return NO;
+#ifdef __linux__
+    if (size > 0) {
+        if (ioctl(out, FICLONE, in) == 0) {
+            t->done += (unsigned long long)size;
+            if (t->moved) t->moved(t->context);
+            return YES;
+        }
+        if (errno == ENOSPC || errno == EDQUOT || errno == EFBIG) return treeFail(t, errno, NO, name);
+    }
+#endif
     off_t done = 0;
     // The kernel copies by itself where it can, at once within some disks.
     while (done < size) {

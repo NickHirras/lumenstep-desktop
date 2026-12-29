@@ -174,3 +174,11 @@ LMArchiveIndex *LMFSArchive(NSString *path, NSString **error, BOOL *pending);
 
 // A name that is not text, from an older system, as text.
 NSString *LMFSReadableName(const char *raw);
+
+@interface LMFSNode (History)
+- (BOOL)isHistoryEntry;
+- (BOOL)isRemovedHistoryEntry;
+- (NSString *)historyRemovedText;
+- (NSString *)historyMilestoneId;
+- (NSString *)historyLivePath;
+@end

@@ -1,0 +1,464 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Headless Wayland UI verification for LumenFiles File History (Slice 2B):
+# - Ctrl+Y and --history [PATH] entry points
+# - Changed Here skipping unchanged milestones
+# - Show Removed revealing a deleted file
+# - Space Quick Look on a historical file
+# - Compare with Current… (LMComparison) on a modified text file
+# - 1-click Restore of a deleted file -> return to Now, selected, toast, Ctrl+Z undo
+# - Collision Restore -> Keep Both default, and Replace + Ctrl+Z undo
+# - Light, Dark, 320px compact width (overlap=0 clipped=0), and Reduce Motion (0 ms)
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+mode=${LUMEN_TEST_APPEARANCE:-light}
+case "$mode" in
+    light) out=build/history-ui ;;
+    dark) out=build/history-ui-dark ;;
+    *) echo "LUMEN_TEST_APPEARANCE must be light or dark" >&2; exit 2 ;;
+esac
+rm -rf "$out"
+mkdir -p "$out"
+
+if [[ ! -f build/Lumen.theme/Lumen ]]; then
+    ./lumen build
+fi
+
+image=${LUMEN_TEST_IMAGE:-}
+if [[ -z "$image" ]]; then
+    if podman image exists localhost/lumen-desktop:latest; then
+        image=localhost/lumen-desktop:latest
+    else
+        if ! podman image exists localhost/lumen-dev; then
+            echo "ERROR: localhost/lumen-dev is not built yet. Wait for base image warm-up first." >&2
+            exit 1
+        fi
+        if ! podman image exists localhost/lumen-files; then
+            podman build -q -f files/Containerfile -t localhost/lumen-files . >/dev/null
+        fi
+        if ! podman image exists localhost/lumen-wayland; then
+            python3 -B desktop/image_cache.py ensure localhost/lumen-wayland wayland/Containerfile .
+        fi
+        image=localhost/lumen-files-wayland:tmp
+        if ! podman image exists "$image"; then
+            tmpdir=$(mktemp -d)
+            cat > "$tmpdir/Containerfile" <<'EOF'
+FROM localhost/lumen-files:latest
+ARG DEBIAN_FRONTEND=noninteractive
+RUN apt-get update -qq && apt-get install -y --no-install-recommends \
+      labwc wtype grim wlrctl wlr-randr dbus-bin dbus-daemon libxkbcommon0 \
+      libharfbuzz0b libunistring5 libcairo2 libwayland-client0 libwayland-cursor0 \
+      libwayland-server0 fonts-noto-color-emoji && \
+    rm -rf /var/lib/apt/lists/* && \
+    mkdir -p /opt/lumen && \
+    (id -u ubuntu >/dev/null 2>&1 && userdel -rf ubuntu || true) && \
+    useradd -m -u 1000 lumen
+COPY --from=localhost/lumen-wayland:latest /usr/local/lib/GNUstep/Bundles/libgnustep-wayland-032.bundle /usr/local/lib/GNUstep/Bundles/libgnustep-wayland-032.bundle
+COPY --from=localhost/lumen-wayland:latest /usr/local/bin/gpbs /opt/lumen/gpbs
+EOF
+            podman build -f "$tmpdir/Containerfile" -t "$image" "$tmpdir"
+            rm -rf "$tmpdir"
+        fi
+    fi
+fi
+
+# Compile LumenFiles.app and LumenHeader.bundle cleanly into $out inside the container.
+podman run --rm --network=none \
+    -v "$PWD/files:/work/files:ro" \
+    -v "$PWD/kit:/work/kit:ro" \
+    -v "$PWD/desktop:/work/desktop:ro" \
+    -v "$PWD/build/files:/work/build/files" \
+    -v "$PWD/$out:/out" \
+    "$image" bash -ec '
+    cd /work
+    bash files/compile 2>/out/compile.log || { cat /out/compile.log; exit 1; }
+    mkdir -p /out/LumenHeader.bundle/Resources
+    echo "{ NSExecutable = LumenHeader; NSPrincipalClass = LumenHeader; }" > /out/LumenHeader.bundle/Resources/Info-gnustep.plist
+    gcc $(gnustep-config --objc-flags) -std=gnu11 -shared \
+        -o /out/LumenHeader.bundle/LumenHeader desktop/LumenHeader.m $(gnustep-config --gui-libs) \
+        2>>/out/compile.log || { cat /out/compile.log; exit 1; }
+'
+
+run_session() {
+    local sub=$1
+    local sess_mode=$2
+    local reduced=$3
+    local subout="$out/$sub"
+    mkdir -p "$subout"
+    rm -f "$subout"/*
+
+    local mask_args=()
+    if [[ $image == localhost/lumen-desktop* ]]; then
+        mask_args=(--security-opt mask=/usr/bin/Xwayland)
+    fi
+
+    podman run --rm --init --network=none \
+        --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+        ${mask_args[@]+"${mask_args[@]}"} \
+        -e HOME=/home/lumen \
+        -e XDG_RUNTIME_DIR=/tmp/runtime \
+        -e WLR_RENDERER=pixman \
+        -e WLR_BACKENDS=headless \
+        -e WLR_HEADLESS_OUTPUTS=1 \
+        -e LUMEN_HISTORY_MODE="$sess_mode" \
+        -e LUMEN_HISTORY_SUB="$sub" \
+        -e LUMEN_TEST_APPEARANCE="$mode" \
+        -e LUMEN_REDUCED_MOTION="$reduced" \
+        -v "$PWD/desktop:/desktop:ro" \
+        -v "$PWD/files:/work/files:ro" \
+        -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" \
+        -v "$PWD/build/files/LumenFiles.app:/opt/LumenFiles.app:ro" \
+        -v "$PWD/$out/LumenHeader.bundle:/opt/LumenHeader.bundle:ro" \
+        -v "$PWD/$subout:/out" \
+        "$image" bash -ec '
+        set -euo pipefail
+        mkdir -p -m 700 "$XDG_RUNTIME_DIR" "$HOME/GNUstep/Library" "$HOME/Documents" "$HOME/.history"
+        if [[ -x /opt/lumen/labwc-native ]]; then
+            compositor=/opt/lumen/labwc-native
+            deco=border
+            python3 -B /desktop/decorations.py 2>/dev/null || true
+        else
+            compositor=/usr/bin/labwc
+            deco=none
+        fi
+        mkdir -p /tmp/labwc-cfg
+        cat > /tmp/labwc-cfg/rc.xml <<XML
+<?xml version="1.0"?>
+<labwc_config>
+  <theme><name>LumenStep</name><titlebar><layout>menu:iconify,max,close</layout></titlebar></theme>
+  <keyboard>
+    <default/>
+    <keybind key="F9"><action name="MoveTo" x="40" y="40"/></keybind>
+    <keybind key="F10"><action name="ResizeTo" width="320" height="602"/></keybind>
+  </keyboard>
+  <windowRules>
+    <windowRule identifier="LumenFiles" title="*">
+      <action name="SetDecorations" decorations="$deco"/>
+    </windowRule>
+  </windowRules>
+</labwc_config>
+XML
+        cat > /tmp/run-inside.sh <<'\''INNER'\''
+#!/bin/bash
+exec >/out/inner.log 2>&1
+set -euo pipefail
+unset DISPLAY
+export LUMEN_RUN="$XDG_RUNTIME_DIR"
+export LUMEN_NATIVE=1 LUMEN_DESKTOP=1 LUMEN_PERSONAL=1 LUMEN_FILES_TEST=1
+export LUMEN_HISTORY_SOURCE="$HOME"
+export LUMEN_HISTORY_DIR="$HOME/.history"
+export XDG_DATA_HOME="$HOME/.local/share"
+export LUMEN_TRASH="$XDG_DATA_HOME/Trash/files"
+mkdir -p "$LUMEN_TRASH" "$XDG_DATA_HOME/Trash/info"
+echo "$LUMEN_TEST_APPEARANCE 1766D8 0" > "$XDG_RUNTIME_DIR/lumen-appearance"
+
+wlr-randr --output HEADLESS-1 --custom-mode 1600x1000 --pos 0,0 || true
+if [[ -x /opt/lumen/gpbs ]]; then
+    /opt/lumen/gpbs --no-fork >/out/gpbs.log 2>&1 &
+fi
+
+# Seed disposable Home/Documents and 4 File History milestones (0700 / meta.json 0600).
+doc="$HOME/Documents"
+rm -rf "$doc"/* "$LUMEN_HISTORY_DIR"/*
+cat > "$doc/Notes.txt" <<'\''TXT'\''
+Weekly notes
+Everything stays calm and steady.
+TXT
+cat > "$doc/Project Plan.md" <<'\''MD'\''
+# Project Plan
+
+Phase 1: Complete
+Phase 2: Approved and finalized
+Phase 3: Scheduled for release
+MD
+# Old Sketch.txt is deleted from Now!
+
+now=$(date +%s)
+mk_snap() {
+    local id=$1 ts=$2 kind=$3 label=$4
+    local sdir="$LUMEN_HISTORY_DIR/$id"
+    mkdir -p -m 700 "$sdir/files/Documents"
+    cat > "$sdir/meta.json" <<JSON
+{"id":"$id","date":"$(date -Iseconds -d "@$ts")","timestamp":$ts,"kind":"$kind","label":"$label","source":"local","generation":$ts}
+JSON
+    chmod 600 "$sdir/meta.json"
+}
+
+# m0 (20m ago, hourly): identical to m1 -> Changed Here = NO (must be skipped!)
+mk_snap m0-20m $((now - 1200)) hourly "Saved automatically"
+cp "$doc/Notes.txt" "$LUMEN_HISTORY_DIR/m0-20m/files/Documents/Notes.txt"
+cat > "$LUMEN_HISTORY_DIR/m0-20m/files/Documents/Project Plan.md" <<'\''MD'\''
+# Project Plan
+
+Phase 1: Complete
+Phase 2: Draft under review
+MD
+
+# m1 (3h ago, assistant): changed vs m2 -> Changed Here = YES
+mk_snap m1-assistant $((now - 10800)) assistant "Before Assistant edit"
+cp "$doc/Notes.txt" "$LUMEN_HISTORY_DIR/m1-assistant/files/Documents/Notes.txt"
+cp "$LUMEN_HISTORY_DIR/m0-20m/files/Documents/Project Plan.md" "$LUMEN_HISTORY_DIR/m1-assistant/files/Documents/Project Plan.md"
+
+# m2 (Yesterday, daily): holds Old Sketch.txt + Project Plan v1 -> Changed Here = YES
+mk_snap m2-yesterday $((now - 86400)) daily "Saved automatically"
+cp "$doc/Notes.txt" "$LUMEN_HISTORY_DIR/m2-yesterday/files/Documents/Notes.txt"
+cat > "$LUMEN_HISTORY_DIR/m2-yesterday/files/Documents/Project Plan.md" <<'\''MD'\''
+# Project Plan
+
+Phase 1: Outline started
+Phase 2: Waiting on sketches
+MD
+cat > "$LUMEN_HISTORY_DIR/m2-yesterday/files/Documents/Old Sketch.txt" <<'\''SKETCH'\''
+Old Sketch
+Draft layout notes before cleanup.
+Line 3 preserved in File History.
+SKETCH
+
+# m3 (4 days ago, daily): Notes.txt only -> Changed Here = YES
+mk_snap m3-older $((now - 345600)) daily "Saved automatically"
+cp "$doc/Notes.txt" "$LUMEN_HISTORY_DIR/m3-older/files/Documents/Notes.txt"
+
+# Launch pointer helper
+exec 3> >(python3 /desktop/pointer.py)
+for _ in {1..200}; do [[ -e $XDG_RUNTIME_DIR/pointer-ready ]] && break; sleep .02; done
+test -e "$XDG_RUNTIME_DIR/pointer-ready"
+wtype -k Shift_L
+
+wait_log() {
+    local needle=$1
+    for _ in {1..100}; do
+        if grep -Fq -- "$needle" /out/files.log; then return 0; fi
+        sleep .1
+    done
+    echo "MISSING LOG LINE: $needle" >&2
+    tail -40 /out/files.log >&2
+    grim /out/failure.png || true
+    return 1
+}
+
+# Launch Files (either --history PATH directly or normal launch then Ctrl+Y)
+app_args=(-GSBackend libgnustep-wayland -GSTheme /work/build/Lumen.theme -GSSuppressAppIcon YES -NSInterfaceStyleDefault NSWindows95InterfaceStyle -NSMenuInterfaceStyle NSWindows95InterfaceStyle)
+if [[ $LUMEN_HISTORY_MODE == cli ]]; then
+    /opt/LumenFiles.app/LumenFiles --history "$doc" "${app_args[@]}" >/out/files.log 2>&1 &
+else
+    /opt/LumenFiles.app/LumenFiles "${app_args[@]}" >/out/files.log 2>&1 &
+fi
+app_pid=$!
+trap '\''kill "$app_pid" 2>/dev/null || true; sleep .1; /opt/lumen/labwc-native --exit 2>/dev/null || pkill labwc 2>/dev/null || true'\'' EXIT
+
+wait_log "FilesStart: window shown"
+sleep .8
+
+point() { echo "$(($1+1)) $2" >&3; sleep .04; echo "$1 $2" >&3; sleep .12; }
+click() { point "$1" "$2"; echo down >&3; sleep .06; echo up >&3; sleep .35; }
+wkey() { wtype "$@" ; sleep .35; }
+
+# Pin window to deterministic top-left (40, 40) inside 1600x1000 output (matching desktop/pointer.py).
+wkey -k F9
+sleep .25
+WIN_X=40
+WIN_Y=40
+
+btn_coords() {
+    local name=$1
+    local line=""
+    for _ in {1..50}; do
+        line=$(grep -F "FilesButton: [$name " /out/files.log | tail -1 || true)
+        if [[ -n $line ]]; then
+            echo "$line" | sed -E "s/.*\[$name ([0-9-]+) ([0-9-]+)\].*/\1 \2/"
+            return 0
+        fi
+        sleep .1
+    done
+    echo "MISSING BUTTON COORDS: $name" >&2
+    grep -F "FilesButton:" /out/files.log >&2 || true
+    return 1
+}
+
+click_btn() {
+    local name=$1
+    local xy bx by
+    xy=$(btn_coords "$name")
+    bx=${xy% *}
+    by=${xy#* }
+    click $((WIN_X + bx)) $((WIN_Y + by))
+}
+
+if [[ $LUMEN_HISTORY_MODE == cli ]]; then
+    wait_log "FilesHistory: entered Documents"
+    wait_log "FilesHistory: discovered=4 changed=3"
+    wait_log "FilesHistory: mode=on step=Now changedHere=1 showRemoved=0 settled_ms=0"
+    echo "CLI --history + Reduce Motion (settled_ms=0) PASSED" > /out/passed
+    exit 0
+fi
+
+# Main interactive walkthrough (Ctrl+Y)
+wait_log "Files: Documents, 2 items"
+# Press Ctrl+Y to enter File History
+wtype -M ctrl -k y -m ctrl
+wait_log "FilesHistory: entered Documents"
+wait_log "FilesHistory: discovered=4 changed=3"
+wait_log "FilesHistory: mode=on"
+sleep .6
+
+# Derive content top and row click centers from HistEarlier (handles 22px standalone menu strip).
+ear_xy=$(btn_coords HistEarlier)
+ear_y=${ear_xy#* }
+MENU_H=$((ear_y - 118))
+CONTENT_Y=$((WIN_Y + MENU_H))
+LIST_TOP=$((ear_y + 22))
+ROW_X=$((WIN_X + 360))
+ROW1_Y=$((WIN_Y + LIST_TOP + 37 + 43 + 20))
+ROW2_Y=$((WIN_Y + LIST_TOP + 37 + 86 + 20))
+
+# 1. Changed Here (default ON) skips unchanged m0-20m when clicking ← Earlier!
+click_btn HistEarlier
+wait_log "FilesHistory: step=m1-assistant"
+if grep -Fq "FilesHistory: step=m0-20m" /out/files.log; then
+    echo "ERROR: Changed Here failed to skip unchanged m0-20m!" >&2
+    exit 1
+fi
+
+# Step ← Earlier again -> m2-yesterday (holds Old Sketch.txt + Project Plan v1)
+click_btn HistEarlier
+wait_log "FilesHistory: step=m2-yesterday"
+wait_log "FilesHistory: listed step=m2-yesterday showRemoved=0 count=3"
+
+# Toggle Show Removed ON
+click_btn HistShowRemoved
+wait_log "FilesHistory: showRemoved=1"
+wait_log "FilesHistory: listed step=m2-yesterday showRemoved=1 count=3"
+
+# Select Old Sketch.txt (row 1: Notes.txt=0, Old Sketch.txt=1, Project Plan.md=2)
+click "$ROW_X" "$ROW1_Y"
+sleep .45
+grim -g "${WIN_X},${CONTENT_Y} 1110x645" /out/files-history-main.png
+if [[ $LUMEN_TEST_APPEARANCE == dark ]]; then
+    grim -g "${WIN_X},${CONTENT_Y} 1110x645" /out/files-history-dark.png
+else
+    grim -g "${WIN_X},${CONTENT_Y} 1110x645" /out/files-history-light.png
+fi
+
+# Open Space Quick Look on historical Old Sketch.txt and close it
+wkey -k space
+wait_log "FilesQuickLook: open Old Sketch.txt"
+sleep .35
+wkey -k space
+wait_log "FilesQuickLook: close"
+sleep .35
+
+# Also check Show Removed while on Now!
+click_btn HistNow
+wait_log "FilesHistory: listed step=Now showRemoved=1 count=3"
+
+# Select removed Old Sketch.txt on Now and do 1-click Restore -> returns to Now, selected, 4s toast, Ctrl+Z undo!
+click "$ROW_X" "$ROW1_Y"
+sleep .45
+click_btn HistRestore
+wait_log "FilesHistory: restored mode=free count=1 first=Old Sketch.txt"
+test -f "$doc/Old Sketch.txt"
+grep -Fq "Old Sketch" "$doc/Old Sketch.txt"
+sleep .4
+wtype -M ctrl -k z -m ctrl
+sleep .7
+test ! -e "$doc/Old Sketch.txt"
+
+# 3. Enter History again, step to m2-yesterday, select Project Plan.md, open Compare with Current…
+wtype -M ctrl -k y -m ctrl
+wait_log "FilesHistory: mode=on step=Now"
+sleep .5
+click_btn HistEarlier
+sleep .35
+click_btn HistEarlier
+wait_log "FilesHistory: listed step=m2-yesterday"
+# Select Project Plan.md (row 2)
+click "$ROW_X" "$ROW2_Y"
+sleep .45
+if grep -Fq "FilesButton: [HistCompare " /out/files.log; then
+    click_btn HistCompare
+else
+    point "$ROW_X" "$ROW2_Y"
+    echo rdown >&3; sleep .06; echo rup >&3; sleep .4
+    wkey -k Down
+    wkey -k Down
+    wkey -k Return
+fi
+wait_log "FilesHistory: compare opened Project Plan.md"
+sleep .5
+wkey -k Escape
+wait_log "FilesHistory: compare closed"
+sleep .4
+
+# 4. Collision Restore on Project Plan.md -> LMReview (Keep Both default!)
+click_btn HistRestore
+wait_log "FilesHistory: collision title="
+sleep .5
+if [[ $LUMEN_TEST_APPEARANCE == light ]]; then
+    grim -g "${WIN_X},${CONTENT_Y} 1110x645" /out/files-history-restore-review.png
+fi
+# Press Return -> Keep Both default! Live Project Plan.md stays untouched, dated copy created!
+wkey -k Return
+wait_log "FilesHistory: restored mode=keepboth count=1"
+grep -Fq "Phase 2: Approved and finalized" "$doc/Project Plan.md"
+copy_count=$(find "$doc" -maxdepth 1 -name "Project Plan (*).md" | wc -l)
+test "$copy_count" -eq 1
+# Undo the restored copy with Ctrl+Z
+wtype -M ctrl -k z -m ctrl
+sleep .7
+copy_count_after=$(find "$doc" -maxdepth 1 -name "Project Plan (*).md" | wc -l)
+test "$copy_count_after" -eq 0
+
+# Repeat Collision Restore choosing Replace -> Ctrl+Z Undo Replace restores previous live bytes!
+wtype -M ctrl -k y -m ctrl
+sleep .5
+click_btn HistEarlier
+sleep .35
+click_btn HistEarlier
+wait_log "FilesHistory: listed step=m2-yesterday"
+click "$ROW_X" "$ROW2_Y"
+sleep .4
+click_btn HistRestore
+wait_log "FilesHistory: collision title="
+sleep .4
+# Tab from Keep Both (default) to Replace (leading destructive), press Space!
+wkey -k Tab
+wkey -k space
+wait_log "FilesHistory: restored mode=replace count=1 first=Project Plan.md"
+grep -Fq "Phase 1: Outline started" "$doc/Project Plan.md"
+# Undo Replace -> previous live bytes return!
+wtype -M ctrl -k z -m ctrl
+sleep .8
+grep -Fq "Phase 2: Approved and finalized" "$doc/Project Plan.md"
+
+# 5. Re-enter History and resize to 320px compact width via labwc F10 keybind
+wtype -M ctrl -k y -m ctrl
+sleep .5
+wkey -k F10
+wkey -k F9
+sleep .6
+wait_log "FilesHistory: bounds width=320"
+grep "FilesHistory: bounds width=320" /out/files.log | tail -1 | grep -Fq "overlap=0 clipped=0"
+if [[ $LUMEN_TEST_APPEARANCE == light ]]; then
+    grim -g "${WIN_X},${CONTENT_Y} 320x580" /out/files-history-compact.png
+fi
+
+echo "ALL HISTORY UI CHECKS PASSED ($LUMEN_TEST_APPEARANCE)" > /out/passed
+INNER
+        chmod +x /tmp/run-inside.sh
+        timeout 120 dbus-run-session -- "$compositor" -C /tmp/labwc-cfg -S "bash /tmp/run-inside.sh" 2>/out/labwc.log || true
+        test -s /out/passed && cat /out/passed || {
+            echo "history-ui-test ($LUMEN_HISTORY_SUB) FAILED" >&2
+            tail -40 /out/inner.log >&2 || true
+            tail -50 /out/files.log >&2 || true
+            tail -30 /out/labwc.log >&2 || true
+            exit 1
+        }
+    '
+}
+
+run_session "main-$mode" main 0
+if [[ $mode == light ]]; then
+    run_session "cli-reduced" cli 1
+fi
+echo "history-ui-test ($mode) PASSED"
