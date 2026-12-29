@@ -15,7 +15,7 @@ static cairo_status_t consume(void *context, unsigned char *out, unsigned int co
     data->bytes += count; data->left -= count;
     return CAIRO_STATUS_SUCCESS;
 }
-static NSSize picture(NSString *png, BOOL verify) {
+static NSSize picture(NSString *png, BOOL verify, NSMutableDictionary *item) {
     if (![png isKindOfClass:[NSString class]] || [png length]<32 || [png length]>22369624) return NSZeroSize;
     NSData *data = [[[NSData alloc] initWithBase64EncodedString:verify ? png : [png substringToIndex:32]
                                                         options:0] autorelease];
@@ -32,6 +32,8 @@ static NSSize picture(NSString *png, BOOL verify) {
         cairo_surface_destroy(surface);
         if (!ok) return NSZeroSize;
     }
+    [item setObject:[NSNumber numberWithUnsignedInt:w] forKey:@"pixelWidth"];
+    [item setObject:[NSNumber numberWithUnsignedInt:h] forKey:@"pixelHeight"];
     CGFloat scale = MIN(1.,900./w);
     return NSMakeSize(w*scale,h*scale);
 }
@@ -62,7 +64,7 @@ BOOL LNValidCapture(NSDictionary *request) {
     id source=[request objectForKey:@"source"], uri=[request objectForKey:@"uri"];
     id text=[request objectForKey:@"text"], png=[request objectForKey:@"png"];
     if ((title && !LNDiagramLabel(title,200)) || (source && !LNDiagramLabel(source,512))) return NO;
-    if ([kind isEqual:@"image"]) return !uri && !text && picture(png,YES).width>0;
+    if ([kind isEqual:@"image"]) return !uri && !text && picture(png,YES,nil).width>0;
     if (png) return NO;
     if (text && (![text isKindOfClass:[NSString class]] || [text length]>65536 ||
         ![[text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] length] ||
@@ -91,7 +93,11 @@ NSDictionary *LNInboxCapture(NSDictionary *request) {
     if (png || text) {
         NSMutableDictionary *item=[NSMutableDictionary dictionaryWithObjectsAndKeys:LNID(),@"id",
             png ? @"image" : @"text",@"type",png ?: text,png ? @"png" : @"text",nil];
-        NSSize size=png ? picture(png,NO) : NSMakeSize(460,LMTypeBodyHeight);
+        NSSize size=png ? picture(png,NO,item) : NSMakeSize(460,LMTypeBodyHeight);
+        if (png) {
+            [item setObject:[NSNumber numberWithBool:YES] forKey:@"locked"];
+            [note setObject:@"image" forKey:@"document"];
+        }
         LNSetFrame(item,NSMakeRect(42,42,size.width,size.height));
         [note setObject:[NSArray arrayWithObject:item] forKey:@"objects"];
     }

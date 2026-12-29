@@ -1833,8 +1833,8 @@ static NSString *LNFavoriteTitle(NSDictionary *item) {
         note = entry; break;
     }
     BOOL imported = [note objectForKey:@"document"]!=nil;
+    LNCanvas *view = (LNCanvas *)canvas;
     if ([style hasPrefix:@"notebook:"]) {
-        LNCanvas *view = (LNCanvas *)canvas;
         NSUInteger number = [view currentPage], total = [view pageCount];
         NSArray *marks = [note objectForKey:@"bookmarks"];
         NSString *title = [NSString stringWithFormat:@"Page %@ of %@",LMFormatInteger(number),LMFormatInteger(total)];
@@ -1861,10 +1861,10 @@ static NSString *LNFavoriteTitle(NSDictionary *item) {
                 [self addEntry:[@"Page " stringByAppendingString:LMFormatInteger([mark integerValue])] to:bookmarks
                     action:@"goPage" value:[mark stringValue] checked:[mark unsignedIntegerValue]==number];
         }
-        if (imported) [self addEntry:[view annotationsHidden] ? @"Show Annotations" : @"Hide Annotations"
-            to:menu action:@"annotations" value:@"" checked:NO];
         [menu addItem:[NSMenuItem separatorItem]];
     }
+    if (imported) [self addEntry:[view annotationsHidden] ? @"Show Annotations" : @"Hide Annotations"
+        to:menu action:@"annotations" value:@"" checked:NO];
     NSMenu *notebook = LMSubmenu(menu,@"Notebook");
     NSMenu *infinite = LMSubmenu(menu,@"Infinite Canvas");
     NSArray *basic = [NSArray arrayWithObjects:@"plain",@"ruled",@"grid",@"dots",nil];

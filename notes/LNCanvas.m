@@ -1179,6 +1179,16 @@ static NSDictionary *LNCorrectedInk(NSDictionary *raw, NSDictionary *shape) {
     [draft setObject:[NSNumber numberWithDouble:width] forKey:@"width"];
     if (marker) [draft setObject:[NSNumber numberWithBool:YES] forKey:@"marker"];
     NSString *hex = inkColor ?: (marker ? LMHexFromColor(LMColorAccent()) : nil);
+    // A rendered PDF keeps its original paper when the desktop goes dark.
+    // Pin automatic ink to print contrast only inside the rendered page.
+    if (!hex) for (NSDictionary *base in objects) {
+        if (![[base objectForKey:@"locked"] boolValue]) break;
+        if ([LNKind(base) isEqual:@"image"] && ![base objectForKey:@"pixelWidth"] &&
+            NSPointInRect(start,LNFrame(base))) {
+            hex=LMHexFromColor(LMRawColor(LMPaletteLightInk));
+            break;
+        }
+    }
     if (hex) [draft setObject:hex forKey:@"color"];
     if (samples) [self setNeedsDisplayInRect:[self viewRect:NSInsetRect(LNFrame(draft),-LNMaxWidth(draft)-2,-LNMaxWidth(draft)-2)]];
 }
@@ -1483,9 +1493,19 @@ static NSDictionary *LNCorrectedInk(NSDictionary *raw, NSDictionary *shape) {
 - (void)delete:(id)sender { [self removeIDs:selection]; }
 - (void)selectAll:(id)sender { [self selectIDs:[self lumenAccessibilityItemIDs]]; }
 - (NSString *)accessibilityLabel { return @"Note canvas"; }
-- (NSArray *)lumenAccessibilityItemIDs { return [(newDraft ? proposals : objects) valueForKey:@"id"]; }
+- (NSArray *)accessibleObjects {
+    if (newDraft) return proposals;
+    if (!annotationsHidden) return objects;
+    NSUInteger count=0;
+    for (NSDictionary *item in objects) {
+        if (![[item objectForKey:@"locked"] boolValue]) break;
+        count++;
+    }
+    return [objects subarrayWithRange:NSMakeRange(0,count)];
+}
+- (NSArray *)lumenAccessibilityItemIDs { return [[self accessibleObjects] valueForKey:@"id"]; }
 - (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)index {
-    NSArray *visible = newDraft ? proposals : objects;
+    NSArray *visible = [self accessibleObjects];
     if (index >= [visible count]) return nil;
     NSDictionary *o = [visible objectAtIndex:index];
     NSString *type = LNKind(o), *text = [o objectForKey:@"text"];
@@ -1505,7 +1525,7 @@ static NSDictionary *LNCorrectedInk(NSDictionary *raw, NSDictionary *shape) {
     return [type capitalizedString];
 }
 - (NSRect)lumenAccessibilityFrameAtIndex:(NSUInteger)index {
-    NSArray *visible = newDraft ? proposals : objects;
+    NSArray *visible = [self accessibleObjects];
     if (index >= [visible count]) return NSZeroRect;
     return NSIntersectionRect([self bounds],[self viewRect:LNFrame([visible objectAtIndex:index])]);
 }
@@ -1522,12 +1542,12 @@ static NSDictionary *LNCorrectedInk(NSDictionary *raw, NSDictionary *shape) {
     return focusID ? [[self lumenAccessibilityItemIDs] indexOfObject:focusID] : NSNotFound;
 }
 - (BOOL)lumenAccessibilitySetSelection:(NSIndexSet *)indexes {
-    if ([indexes count] && [indexes lastIndex] >= [objects count]) return NO;
+    if (newDraft || annotationsHidden || ([indexes count] && [indexes lastIndex] >= [objects count])) return NO;
     [self selectIDs:[[self lumenAccessibilityItemIDs] objectsAtIndexes:indexes]];
     return YES;
 }
 - (BOOL)lumenAccessibilityFocusAtIndex:(NSUInteger)index {
-    if (newDraft || index >= [objects count] || ![[self window] makeFirstResponder:self]) return NO;
+    if (newDraft || index >= [[self accessibleObjects] count] || ![[self window] makeFirstResponder:self]) return NO;
     NSDictionary *o = [objects objectAtIndex:index];
     [focusID release]; focusID = [LNKey(o) copy];
     NSRect rect = [self viewRect:LNFrame(o)];

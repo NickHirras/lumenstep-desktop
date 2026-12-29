@@ -244,6 +244,22 @@ def drawing_tools():
     print('Ink chooser, wireframes, selection zoom, per-note viewport and one-step Undo passed')
 
 
+def verify_notebook(original):
+    assert Path('/tmp/Trail survey.pdf').read_bytes() == original
+    with sqlite3.connect('file:/tmp/notes-test/lumenstep/notes/library.sqlite3?mode=ro', uri=True) as db:
+        manifest = json.loads(db.execute('SELECT data FROM library').fetchone()[0])
+        objects = {key: json.loads(data) for key, data in db.execute('SELECT id,data FROM objects')}
+    book, = [note for note in manifest if note.get('document') == 'pdf']
+    assert book['pages'] == 2 and not book['shared']
+    first, second, mark = [objects[key] for key in book['objects']]
+    assert first['locked'] and second['locked'] and first['page'] == 1 and second['page'] == 2
+    assert mark['type'] == 'ink' and not mark.get('locked')
+    card, = [o for o in objects.values() if o['type'] == 'reference']
+    assert card['target'] == book['id'] and card['ids'] == [first['id']]
+    assert card['crop'] and 'png' not in card
+    print('Unmodified original, two private page images, independent ink and linked crop saved.')
+
+
 def notebook():
     global left, top
     tap(layout(True, True, True, 1260), 'Maximize')
@@ -265,9 +281,11 @@ def notebook():
     assert 'Pen stroke' in controls()
     shortcut('4')
     shot('original')
+    assert 'Pen stroke' not in controls()
     shortcut('4')
     shortcut('bracketright')
     shot('second')
+    assert 'Pen stroke' in controls()
     shortcut('n')
     time.sleep(.4)
     shortcut('j')
@@ -296,9 +314,17 @@ def notebook():
     tap(controls(), 'Close Reference')
     size(1440, 900)
     layout(True, True, True, 1440)
+    shortcut('n')
+    time.sleep(.35)
     shortcut('5')
     time.sleep(.25)
     tap(controls(), 'Next writing line')
+    move(622, 760)
+    point('down')
+    for i in range(110):
+        move(622 + 5*i + 20*math.sin(.3*i), 752 - 31*math.cos(.3*i), .008)
+    point('up')
+    assert 'Pen stroke' in controls()
     shot('writing')
     tap(controls(), 'Close writing zoom')
     shortcut('6')
@@ -521,10 +547,13 @@ with subprocess.Popen([sys.executable, '-B', '/desktop/pointer.py'],
     app = subprocess.Popen(['/usr/bin/lumen-notes'])
     try:
         if os.getenv('LUMEN_FOLIO_TEST'):
+            original = Path('/tmp/Trail survey.pdf').read_bytes()
             notebook()
         else:
             exercise()
         assert app.wait(timeout=5) == 0
+        if os.getenv('LUMEN_FOLIO_TEST'):
+            verify_notebook(original)
     except Exception:
         shot('failure')
         raise

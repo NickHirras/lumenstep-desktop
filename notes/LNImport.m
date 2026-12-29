@@ -38,7 +38,12 @@ static NSDictionary *photo(NSData *data) {
     NSBitmapImageRep *rep=LMPhotoUpright([NSBitmapImageRep imageRepWithData:data],facts.turn,2048);
     if (!rep || [rep pixelsWide]>2048 || [rep pixelsHigh]>2048) return nil;
     NSData *png=[rep representationUsingType:NSPNGFileType properties:[NSDictionary dictionary]];
-    return picture(png,[rep pixelsWide],[rep pixelsHigh]);
+    NSMutableDictionary *page=[[picture(png,[rep pixelsWide],[rep pixelsHigh]) mutableCopy] autorelease];
+    // The display copy can be downsampled. Keep the oriented source resolution
+    // for measurements even when the original file is subsequently moved.
+    [page setObject:[NSNumber numberWithLong:facts.wide] forKey:@"pixelWidth"];
+    [page setObject:[NSNumber numberWithLong:facts.high] forKey:@"pixelHeight"];
+    return page;
 }
 
 static cairo_status_t appendPNG(void *context, const unsigned char *bytes, unsigned length) {

@@ -111,7 +111,11 @@
     if (!proposal && !connections && ![LMReview activeIn:window]) [workspace showPenMenuAt:point];
 }
 - (BOOL)notebookAction:(NSString *)action value:(NSString *)value {
-    if ([action hasPrefix:@"audio."]) {
+    if ([action isEqual:@"measure"]) {
+        NSArray *next=LNMeasureLine(library,current,[canvas selectedIDs]);
+        if (next==library) [self message:@"Select one unlabelled straight line inside the picture."];
+        else [self edit:next select:current];
+    } else if ([action hasPrefix:@"audio."]) {
         NSString *uri=LNAudioURI([self note]);
         if (!uri) { [self message:@"Open a note captured from Recorder first."]; return YES; }
         if ([action isEqual:@"audio.play"]) [audio playURI:uri at:-1];

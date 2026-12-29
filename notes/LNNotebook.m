@@ -3,6 +3,7 @@
 #import "LNPages.h"
 #import "LNLibrary.h"
 #import "LNReferences.h"
+#import "../kit/LumenFormats.h"
 
 NSDictionary *LNDocumentNote(NSDictionary *imported) {
     NSArray *pages=[imported objectForKey:@"pages"];
@@ -27,6 +28,10 @@ NSDictionary *LNDocumentNote(NSDictionary *imported) {
             CGFloat scale=MIN(NSWidth(frame)/w,NSHeight(frame)/h);
             frame=NSMakeRect(NSMidX(frame)-w*scale/2,NSMidY(frame)-h*scale/2,w*scale,h*scale);
             [item setObject:png forKey:@"png"];
+            if ([page objectForKey:@"pixelWidth"] && [page objectForKey:@"pixelHeight"]) {
+                [item setObject:[page objectForKey:@"pixelWidth"] forKey:@"pixelWidth"];
+                [item setObject:[page objectForKey:@"pixelHeight"] forKey:@"pixelHeight"];
+            }
         } else [item setObject:[page objectForKey:@"text"] ?: @"" forKey:@"text"];
         LNSetFrame(item,frame);
         [objects addObject:item];
@@ -70,4 +75,28 @@ NSDictionary *LNRegionCard(NSDictionary *source, NSRect crop, NSDictionary *dest
         MIN(NSWidth(frame),MAX(2*LMSizeTouchTarget,NSHeight(crop)*MIN(1,NSWidth(frame)/NSWidth(crop))));
     LNSetFrame(card,frame);
     return card;
+}
+
+// A label records a measurement at the time of the command. Only measure a
+// straight segment contained by one picture, never infer a real-world scale.
+NSArray *LNMeasureLine(NSArray *library, NSString *key, NSArray *ids) {
+    NSArray *objects=[LNFind(library,key) objectForKey:@"objects"];
+    if ([ids count]!=1) return library;
+    NSDictionary *line=LNFind(objects,[ids firstObject]);
+    if (![LNKind(line) isEqual:@"line"] || [[line objectForKey:@"text"] length]) return library;
+    NSPoint a=LNStart(line), b=LNEnd(line);
+    for (NSDictionary *photo in objects) {
+        NSRect frame=LNFrame(photo);
+        CGFloat width=LNValue(photo,@"pixelWidth"), height=LNValue(photo,@"pixelHeight");
+        if (!(width>0 && height>0) || NSIsEmptyRect(frame) ||
+            !NSPointInRect(a,frame) || !NSPointInRect(b,frame)) continue;
+        CGFloat px=hypot((b.x-a.x)*width/NSWidth(frame),(b.y-a.y)*height/NSHeight(frame));
+        if (!isfinite(px) || px<.5) return library;
+        NSMutableDictionary *label=[[line mutableCopy] autorelease];
+        [label setObject:[LMFormatInteger(lround(px)) stringByAppendingString:@" px"] forKey:@"text"];
+        NSMutableArray *next=[[objects mutableCopy] autorelease];
+        [next replaceObjectAtIndex:[objects indexOfObjectIdenticalTo:line] withObject:label];
+        return LNEdit(library,key,next);
+    }
+    return library;
 }

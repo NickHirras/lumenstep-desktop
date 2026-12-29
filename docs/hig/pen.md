@@ -20,8 +20,9 @@ in lists, toolbars and text fields.
   and retire unfinished finger gestures. A hand already resting on the glass
   must stay inert when the pen leaves. Resume touch navigation on fresh contact.
   On devices without proximity events, leave finger drawing off by default.
-* The back of the pen temporarily erases. Where available, hold the first
-  side button for selection and the second for erasing. Latch the operation
+* The back of the pen temporarily erases. Respect the system mappings for
+  selection and erasing. By default the first side button selects and the
+  second erases. Latch the operation
   at tip-down so a button released in mid-stroke cannot change the mark.
   Offer both tools visibly, including on hardware without buttons.
 * Keep the stroke with the surface where it started, even when the tip crosses
@@ -69,6 +70,32 @@ Keep a user's marks intact when importing a selection or reviewing a suggestion.
 
 Offer **Dismiss** and **Accept** in the canvas and from the keyboard. Dismiss restores the previous view. Accept makes a single undoable edit and selects the additions. Recheck the target revision and access before committing. If either changes, discard the preview and explain how to obtain a fresh one. Undoing artwork must never grant access.
 
+## Write with one hand free
+
+Keep pen controls near the hand, with a mirrored layout available. Leave the
+page and writing direction alone when changing hands. Holding the selection
+button in hover for the ink hold interval may offer a radial menu. Tip-down
+before the menu appears still selects. Cancel the pending menu on departure,
+release or disconnection. Give every stop a spoken name, a keyboard path and
+an ordinary visible control. Escape dismisses the menu without a mark.
+
+A magnified writing area shows where its ink lands on the page. Tapping the
+page repositions the area without a dot. Offer visible next-line and close
+controls. Constrain a straightedge stroke from its starting point and preserve
+its pressure. Leave other marks alone. Two- and three-finger taps may undo
+and redo only after every finger lifts. Movement, a resting hand, pen proximity
+or interrupted contact cancels the shortcut. Keep Undo and Redo visible.
+
+## Read alongside writing
+
+Prefer one read-only source and one writable surface. Temporarily fold
+navigation to give them room. In portrait, move the source into a collapsible
+drawer above the paper. Keep its page, selection and scroll position. Provide
+a named placement action equivalent to dragging an excerpt. Preserve the
+source identity, show its title and make the route back clear. Keep annotations
+editable separately. Hiding them must also hide their accessibility targets.
+Never infer a physical length from a photograph without a known scale.
+
 ## Acceptance
 
 Select a handwritten word on top of a picture. Correct the suggested reading, find it locally and verify an agent search cannot match it. Delete one of its strokes and undo. Repeat while changing selections during recognition. Open a diagram request from the selection and cancel before sending. Review a sample generated diagram in portrait and landscape, move a node and check its labels and attached connectors in the export.
@@ -99,3 +126,10 @@ a long stroke. Measure input-to-buffer time separately from visible latency.
 Review a proposed diagram over a page of real marks. Rotate into portrait,
 dismiss it, and verify the original data and view. Repeat, accept and undo
 once. Revoke access and redo the artwork. The note must stay private.
+
+Run `bash notes/notebook-test` with sample data. Compare the original PDF with
+its annotated view. Crop a figure, place it in a note, rotate into portrait,
+fold the drawer and return to landscape. Check the previous navigation widths.
+Write in the magnified strip, advance a line, and compare the saved mark at
+normal size. Try the pen menu with either hand, enlarged text and keyboard
+alone. Repeat with dark appearance and check contrast on white source pages.

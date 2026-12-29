@@ -751,6 +751,8 @@ static BOOL drawingOption(NSString *action) {
 }
 - (NSMenu *)selectionMenu {
     NSMenu *menu=[[[NSMenu alloc] initWithTitle:@"Selection"] autorelease];
+    if ([[[self note] objectForKey:@"document"] isEqual:@"image"])
+        [self add:menu title:@"Label Length in Pixels" key:@"" action:@"measure"];
     if (LNAudioURI([self note])) {
         [self add:menu title:@"Link Selection to This Moment" key:@"" action:@"audio.link"];
         [self add:menu title:@"Play from Selection" key:@"" action:@"audio.seek"];

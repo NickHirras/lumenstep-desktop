@@ -72,7 +72,21 @@ int main(void) {
     assert([[region objectForKey:@"ids"] count]==1);
     assert(NSEqualRects([[LNReferencePreview(region,book) objectForKey:@"bounds"] rectValue],crop));
     assert(!LNRegionCard(book,NSMakeRect(-100,-100,10,10),board));
-    puts("Document underlays, page bookmarks and attributed region crops passed.");
+    NSMutableDictionary *photo=[[task mutableCopy] autorelease];
+    [photo setObject:@"image" forKey:@"type"];
+    [photo setObject:[NSNumber numberWithInt:2400] forKey:@"pixelWidth"];
+    [photo setObject:[NSNumber numberWithInt:300] forKey:@"pixelHeight"];
+    [photo setObject:[NSNumber numberWithBool:YES] forKey:@"locked"];
+    NSMutableDictionary *line=[NSMutableDictionary dictionaryWithObjectsAndKeys:@"scale",@"id",@"line",@"type",nil];
+    LNSetFrame(line,NSMakeRect(122,207,30,0));
+    NSDictionary *image=page(@"Survey",[NSArray arrayWithObjects:photo,line,nil]);
+    NSArray *pictures=[NSArray arrayWithObject:image], *ids=[NSArray arrayWithObject:@"scale"];
+    NSArray *measured=LNMeasureLine(pictures,LNKey(image),ids);
+    assert([[[[[measured firstObject] objectForKey:@"objects"] lastObject] objectForKey:@"text"] isEqual:@"300 px"]);
+    assert(LNMeasureLine(measured,LNKey(image),ids)==measured);
+    LNSetFrame(line,NSMakeRect(122,207,300,0));
+    assert(LNMeasureLine(pictures,LNKey(image),ids)==pictures);
+    puts("Document underlays, bookmarks, picture measurements and attributed region crops passed.");
     [pool drain];
     return 0;
 }

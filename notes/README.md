@@ -4,12 +4,30 @@ Open **All Apps → Office → Notes**, run `lumen-notes` in an installed sessio
 
 ## From paper to a collection
 
-* Write with the pen. The color dot opens **Pen**, **Fountain Pen**, **Fineliner**, **Pencil**, **Highlighter**, four widths and the ink colors. Automatic ink follows light and dark appearance. Fixed pigments keep their color. Pressure changes pen width. Tilt shades a pencil and turns the fountain nib. Pick **Raw**, **Balanced** or **Steady** under **Smoothing**. Each stroke keeps its own setting.
+* Write with the pen. The color dot opens **Pen**, **Fountain Pen**, **Fineliner**, **Brush**, **Pencil**, **Highlighter**, four widths and the ink colors. Automatic ink follows light and dark appearance. Fixed pigments keep their color. Pressure changes pen width. Tilt shades a pencil and turns the fountain nib. Pick **Raw**, **Balanced** or **Steady** under **Smoothing**. Each stroke keeps its own setting.
 * Pan with a finger and pinch with two. For a finger stroke, choose **Tools → Draw with Finger**. The eraser end and pen side buttons temporarily erase or select on supported hardware. A mouse also works. **Ctrl+0** fits the page and **Ctrl+1** returns to actual size. **Ctrl+2** zooms to your selection. Each note remembers its view while Notes is open.
 * Add text and checklist items anywhere, paste a PNG screenshot or plain text, and draw shapes on the same paper. Pick **Select** to draw around several items, Shift-click to add or remove one, or drag a corner to resize. Double-click a label to edit it.
 * Name the page at the top. Add it to as many collections as you like. Use the folder control to change membership. **Ctrl+F** searches titles and typed content. **Note → Move to Trash** keeps the note locally. **Restore from Trash** brings back the last discarded note with agent access off.
 * In landscape, use the list button by the title or **Ctrl+B** for the sidebar. Drag either divider to change width or pull it past the minimum to fold. Tap the small grip at the edge or drag it inward to reopen. **View → Reset Sidebar** restores defaults. **Ctrl+.** toggles Focus.
 * In portrait, the paper gets the full width. Tap **Notes** to change pages and **Collections** to go up another level. Tap the sliders beside Focus for collection, paper and agent settings. Turning back restores the landscape widths and visibility you chose. Temporary folds never rewrite those choices.
+
+## Set up a writing surface
+
+**Note → New Notebook** starts a ruled page. Use the paper menu to switch between an infinite canvas and a stack of US Letter sheets. Choose plain, dots, lines, grid, Cornell, engineering, music or storyboard paper. Existing marks keep their coordinates. The next blank sheet joins the book when you write on it. **Add Page** keeps a blank sheet even without marks. Bookmark a page in the paper menu and use **Next Bookmark** to cycle. **Ctrl+3** fits the current page. Notebook PDF export keeps each page and its guides.
+
+* Hold the selection button while hovering for half a second, or press **Ctrl+6**, to open the pen menu. Touch down sooner to select. Use the arrow keys and Return, or Escape to close. Save up to four favorites with their tip, pigment, width and fountain nib. The two most recent appear in the wheel.
+* Under **Drawing aids**, choose **Left-Handed Layout**, **Fountain Nib** or **Straightedge**. The straightedge constrains the next strokes through their starting points until turned off. It and writing zoom are mutually exclusive.
+* **Ctrl+5** opens **Writing Zoom**. Tap the page to position the box, then write large in the strip. The ink belongs to the page. Writing near the right edge advances along the line. Use the down arrow for another line.
+* With the pen away, tap with two fingers to undo or three to redo. Moving two fingers still pans and zooms. The palette and menu commands work without gestures.
+
+## Read beside a note
+
+**Note → Import Document…** (**Ctrl+O**) makes a private Inbox copy. For a file already sent from Files, use **Annotate Captured File** (**Ctrl+7**). Source pages sit below the editable marks. Try a highlight, then **Ctrl+4** to compare with the original. Show annotations again to resume. The source file stays untouched. **Capture Details…** shows provenance.
+
+* Import PDF pages as pictures, or PNG and JPEG photos. Draw a line within a photo or captured screenshot, select it and choose **Label Length in Pixels**. This adds an editable label at the original image resolution. It records the measurement once, so measure again after moving an endpoint.
+* PPTX and ODP imports keep slide text in order. Use a PDF for slide graphics and layout. Saved HTML becomes readable text. **Clip Article from Clipboard…** pairs copied text with a web address without visiting it. Code and plain text wrap onto pages. For source files, Notes records the local Git HEAD when available. That identifies the checkout, which may contain uncommitted changes.
+* Imports accept up to 32 MiB and 64 pages. Decoded pictures, markup and expanded slide archives have additional limits. Escape cancels an in-progress load.
+* In the note you want to write in, press **Ctrl+J** and find a source by title or collection. Select and drag a mark, or use **Crop** on a picture and **Add Excerpt**. A live card points back to the original. The reading pane can be folded, resized and closed. It becomes a top drawer in portrait. The library folds temporarily while reading side by side.
 
 ## Capture without leaving your work
 
@@ -17,6 +35,8 @@ Open **All Apps → Office → Notes**, run `lumen-notes` in an installed sessio
 * With text selected, **Super+/ → Save Selection to Notes** saves the excerpt with its source. Choose **Add to Notes…** instead to review the draft first. Drop text or up to 16 files on the canvas to create Inbox notes. Dropping files links to them without copying their contents.
 * Choose **Send to Notes** in Files or Mail. In Recorder, **Add to Notes** works during a meeting or afterwards. **Add Link and Transcript** includes a copy of the timestamped words. Audio stays in Recorder.
 * Tap **Inbox** under Collections to find captures. Open the folder menu beside the collection field or choose **Note → Capture Details…** (**Ctrl+I**) for the source and time. Open the linked file, message or recording from there. Moved or deleted originals can make a link unavailable. Remove the Inbox membership when filing a capture. This leaves the note and its other collections intact.
+
+In a Recorder capture, choose **Note → Recording → Play or Resume**. New strokes link to playback time while Recorder confirms playback. Select them and choose **Play from Selection** to hear that moment again. You can pause, skip ten seconds either way, or link an existing selection to the current moment. Times are private to the capture. Recorder owns the sound and microphone. Notes works with saved recordings.
 
 ## From handwriting to a diagram
 
@@ -74,4 +94,4 @@ To work from paper, enable **Circle to Select** or use **Select**, then open **S
 
 The app saves in `$XDG_DATA_HOME/lumenstep/notes/library.sqlite3` (by default `~/.local/share/lumenstep/notes/library.sqlite3`). An asynchronous writer commits changed objects and the revision manifest in one SQLite transaction. The current library resides in memory. Back up the database with Notes closed. **Note → Export** writes PNG, PDF, SVG, Markdown or JSON. Markdown is a text representation. JSON preserves editable objects, including brush settings, routed connectors and their included endpoints. Notes does not yet import those exports as a library.
 
-Run `./lumen notes-test` for storage, input, export, automation and review in isolated sessions. Set `LUMEN_NOTES_PROFILE=1` for the 10,000-stroke drawing probe. With this build, run `bash notes/panes-test` for landscape, drag, fold, portrait, live excerpts, wiki links, Connections and return, and `bash notes/pen-test` for a virtual tablet and touchscreen under labwc. The latter writes `build/notes-pen/latency.json` with motion-to-commit samples and frame gaps. This is a software regression check. It excludes digitizer, compositor presentation and screen latency. See [the pen acceptance cases](../docs/hig/pen.md) for checks that need physical hardware.
+Run `./lumen notes-test` for storage, input, export, automation and review in isolated sessions. Set `LUMEN_NOTES_PROFILE=1` for the 10,000-stroke drawing probe. Run `bash notes/notebook-test` to follow a sample PDF through annotation, a cropped reference, rotation and magnified writing. With this build, run `bash notes/panes-test` for landscape, drag, fold, portrait, live excerpts, wiki links, Connections and return, and `bash notes/pen-test` for a virtual tablet and touchscreen under labwc. The latter writes `build/notes-pen/latency.json` with motion-to-commit samples and frame gaps. This is a software regression check. It excludes digitizer, compositor presentation and screen latency. See [the pen acceptance cases](../docs/hig/pen.md) for checks that need physical hardware.
