@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Native Notes protocol, Assistant, local model and terminal boundaries."""
+import base64
 import io
 import json
 import os
@@ -21,6 +22,9 @@ import console_tui as tui
 import local_agent
 import lumen_mcp
 import notes_mcp
+
+
+PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
 
 
 class Notes(unittest.TestCase):
@@ -58,8 +62,9 @@ class Notes(unittest.TestCase):
         action = args['action']
         if action in ('list', 'search'):
             data['notes'] = [r for r in rows if args.get('query', '') in r['title']]
-        elif action not in ('draft', 'compose') and (action != 'diagram' or 'id' in args):
-            row = next((r for r in rows if r['id'] == args['id']), None)
+        elif action not in ('draft', 'compose', 'wireframe', 'table') and (action != 'diagram' or 'id' in args):
+            key = 'page-1' if action == 'selection' else args['id']
+            row = next((r for r in rows if r['id'] == key), None)
             if not row or args.get('revision', row['revision']) != row['revision']:
                 data = dict(ok=False, error='Note changed or unavailable.')
             elif action == 'read':
@@ -70,6 +75,20 @@ class Notes(unittest.TestCase):
                                                   dict(type='diamond', id='b', text='Ready?'),
                                                   {'type': 'arrow', 'from': 'a', 'to': 'b', 'route': 'elbow', 'text': 'Yes'},
                                                   {'type': 'line', 'from': 'secret'}])
+            elif action in ('selection', 'inspect', 'render', 'compare'):
+                nodes = [dict(id='a', type='rect', text='Start', source='secret', anchor='secret', locked=True),
+                         dict(id='b', type='ellipse', attribution='Assistant', anchor='a')]
+                edges = [{'type': 'arrow', 'from': 'a', 'to': 'b', 'text': 'Go', 'raw': 'secret'}]
+                data.update(id=key, revision=row['revision'], uri='secret')
+                if action == 'selection':
+                    data.update(objects=[*nodes, *edges, dict(type='ink', points='secret', text='secret'),
+                                         dict(type='image', png='secret')])
+                elif action == 'inspect':
+                    data.update(nodes=nodes, edges=edges)
+                elif action == 'render':
+                    data.update(png=PNG)
+                else:
+                    data.update(matches=args['source_revision'] == 'a'*40)
         return subprocess.CompletedProcess(argv, int(not data['ok']), stdout=json.dumps(data).encode())
 
     def call(self, tool, **args):
@@ -119,6 +138,108 @@ class Notes(unittest.TestCase):
         with self.assertRaises(PermissionError):
             self.call('notes_list')
         self.assertEqual(len(self.calls), 2)
+
+    def test_inspection_is_scoped_and_only_render_returns_an_image(self):
+        self.controller.config.tier_draft = False
+        target = dict(id='page-1', revision='v1')
+        selection = self.call('notes_get_selection')
+        self.assertEqual(self.calls[-1], dict(action='selection', agent=True))
+        self.assertNotIn('secret', str(selection))
+        self.assertNotIn('png', str(selection))
+        self.assertEqual(selection['objects'][0]['text'], 'Start')
+        self.assertTrue(selection['objects'][0]['locked'])
+        self.assertEqual(selection['objects'][1]['anchor'], 'a')
+        self.assertEqual(selection['objects'][1]['attribution'], 'Assistant')
+        graph = self.call('notes_inspect_diagram', id='page-1')
+        self.assertNotIn('secret', str(graph))
+        self.assertEqual(graph['edges'][0]['from'], graph['nodes'][0]['id'])
+        for commit, matches in [('a'*40, True), ('b'*64, False)]:
+            self.assertEqual(self.call('notes_compare_source', id='page-1', source_revision=commit),
+                             dict(ok=True, matches=matches, **target))
+        image = self.call('notes_render_region', **target)
+        self.assertEqual(image, dict(ok=True, png=PNG, **target))
+        self.assertEqual(self.outcomes[-1]['note_id'], 'page-1')
+        with patch.object(lumen_mcp, '_broker_exchange', return_value=dict(ok=True, result=image)):
+            reply = lumen_mcp.handle_mcp_jsonrpc_message(dict(id=1, method='tools/call',
+                         params=dict(name='notes_render_region', arguments=target)))
+        text, picture = reply['result']['content']
+        self.assertEqual(json.loads(text['text']), dict(ok=True, **target))
+        self.assertEqual(picture, dict(type='image', mimeType='image/png', data=PNG))
+        self.rows.clear()
+        with self.assertRaisesRegex(ValueError, 'unavailable'):
+            self.call('notes_get_selection')
+
+    def test_render_fails_closed_on_malformed_or_mismatched_reply(self):
+        png = base64.b64decode(PNG)
+        too_wide = base64.b64encode(png[:16] + (1537).to_bytes(4, 'big') + png[20:]).decode()
+        target = dict(id='page-1', revision='v1')
+        self.run.side_effect = None
+        for invalid in [dict(png=''), dict(png='!'), dict(png=too_wide), dict(id='page-2'), dict(revision='v2')]:
+            reply = dict(ok=True, png=PNG, **target) | invalid
+            self.run.return_value = subprocess.CompletedProcess([], 0, stdout=json.dumps(reply).encode())
+            with self.assertRaises(ValueError):
+                self.call('notes_render_region', **target)
+        self.assertFalse(self.outcomes)
+
+    def test_new_commands_through_console_and_mcp(self):
+        target = dict(id='page-1', revision='v1')
+        patch_args = dict(updates=[dict(id='a', text='Ready')],
+                          objects=[{'type': 'arrow', 'x': 10, 'y': 20, 'w': 100, 'h': 0, 'from': 'a', 'to': 'b'}])
+        annotation = dict(target='a', text='Is this step mandatory?')
+        self.assertEqual(cli.execute(['notes', 'selection'])['id'], 'page-1')
+        self.assertEqual(cli.execute(['notes', 'inspect', 'page-1'])['edges'][0]['to'], 'b')
+        self.assertTrue(cli.execute(['notes', 'compare', 'page-1', 'a'*40])['matches'])
+        self.assertEqual(cli.execute(['notes', 'render', 'page-1', 'v1'])['png'], PNG)
+        self.controller.config.tier_write = 'off'
+        for tool, command, args, payload in (
+                ('notes_propose_patch', 'patch', target, patch_args),
+                ('notes_create_wireframe', 'wireframe', dict(title='Plan'), dict(controls=[dict(kind='button', label='Go')])),
+                ('notes_create_table', 'table', dict(title='Plan'), dict(columns=['When', 'Where'], rows=[['Dawn', 'Pier']])),
+                ('notes_annotate', 'annotate', target, dict(annotations=[annotation])),
+                ('notes_create_review', 'review', target, dict(findings=[dict(annotation, action='Check tides')]))):
+            with self.subTest(command=command):
+                fields = args | payload
+                self.assertIn('Review', self.call(tool, **fields)['status'])
+                self.assertEqual(self.calls[-1], dict(agent=True, action=command, **fields))
+                self.assertEqual(self.outcomes[-1]['label'], 'Review in Notes')
+                self.controller.config.tier_draft = False
+                with self.assertRaises(PermissionError):
+                    self.call(tool, **fields)
+                self.controller.config.tier_draft = True
+                if args is target:
+                    with self.assertRaisesRegex(ValueError, 'changed'):
+                        self.call(tool, **dict(fields, revision='v0'))
+                self.assertIn(command, cli.candidates(['notes']))
+                argv = ['notes', command, *args.values(), '--stdin']
+                body = payload if command in ('patch', 'table') else next(iter(payload.values()))
+                with patch.object(sys, 'stdin', io.StringIO(json.dumps(body))):
+                    with self.assertRaises(ValueError):
+                        cli.execute(argv, interactive=True)
+                    self.assertIn('Review', cli.execute(argv)['status'])
+                self.assertEqual(self.calls[-1], dict(agent=False, action=command, **fields))
+
+    def test_no_raw_data_or_arbitrary_targets_in_selection_and_patch(self):
+        target = dict(id='page-1', revision='v1')
+        update = dict(id='a', text='Start')
+        for tool, args in (
+                ('notes_get_selection', target), ('notes_render_region', dict(target, ids=['other'])),
+                ('notes_compare_source', dict(id='page-1', source_revision='HEAD')),
+                ('notes_inspect_diagram', dict(id='page-1', agent=False)),
+                ('notes_propose_patch', target), ('notes_propose_patch', dict(target, updates=[dict(id='a')])),
+                ('notes_propose_patch', dict(target, updates=[update, update])),
+                ('notes_propose_patch', dict(target, updates=[dict(update, png='fake')])),
+                ('notes_propose_patch', dict(target, updates=[update], accept=True)),
+                ('notes_create_table', dict(title='Plan', columns=['A', 'B'], rows=[['1']])),
+                ('notes_create_table', dict(title='Plan', columns=['A']*8, rows=[['1']*8]*8)),
+                ('notes_create_wireframe', dict(title='Plan', controls=[dict(kind='script', label='Go')])),
+                ('notes_annotate', dict(target, annotations=[dict(target='a', text=' ')])),
+                ('notes_create_review', dict(target, findings=[dict(target='a', text='Check')])),
+        ):
+            with self.subTest(tool=tool), self.assertRaises(ValueError):
+                self.call(tool, **args)
+        with patch.object(sys, 'stdin', io.StringIO(json.dumps(dict(target, updates=[update])))), self.assertRaises(ValueError):
+            cli.execute(['notes', 'patch', 'page-2', 'v2', '--stdin'])
+        self.assertFalse(self.calls)
 
     def test_new_canvas_and_diagram_require_review(self):
         self.controller.config.tier_write = 'off'

@@ -156,7 +156,8 @@ time.sleep(.45)
 stroke([(795 + i*3, 452 + 35*math.sin(i*math.pi/15), 7 + i//2) for i in range(stroke_steps+1)], palm=True)
 pen, = saved(1)
 pressure = [sample[2] for sample in pen["points"]]
-assert len(pressure) > 100 and min(pressure) < .15 and max(pressure) > .9
+assert len(pressure) > 100 and min(pressure) < .15 and max(pressure) > .9, (
+    len(pressure), min(pressure), max(pressure), len(contacts(log.read_text())))
 stroke([(887, 886, 45)])
 stroke([(795 + i*3, 665 + 35*math.sin(i*math.pi/15),
          int(52 + 45*math.cos(i*math.pi/15))) for i in range(stroke_steps+1)])

@@ -19,7 +19,7 @@ image=${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}
 out=${LUMEN_PANES_OUT:-$PWD/build/notes/panes}
 mkdir -p "$out"
 podman run --rm --init --network=none --cpus=4 --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
-    --security-opt mask=/usr/bin/Xwayland -e LUMEN_FOLIO_TEST -e LUMEN_TEST_APPEARANCE -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime \
+    --security-opt mask=/usr/bin/Xwayland -e LUMEN_INK_TEST -e LUMEN_FOLIO_TEST -e LUMEN_TEST_APPEARANCE -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime \
     -e WLR_RENDERER=pixman -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 \
     -v "$out:/out" -v "$PWD/desktop:/desktop:ro" -v "$PWD/notes:/notes:ro" \
     -v "$PWD/notes/start:/usr/bin/lumen-notes:ro" -v "$PWD/build/notes/LumenNotes.app:/opt/LumenNotes.app:ro" \

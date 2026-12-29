@@ -108,13 +108,18 @@ _VERBS = tuple((re.compile(rf'\b(?:{words})', re.I), frozenset(parts.split())) f
     (r'defin|meaning', 'lookup'),
 ))
 
+_NOTES = {r'wireframe': 'wireframe', r'table\b|grid\b': 'table', r'select': 'selection',
+          r'annotat|comment': 'annotate', r'patch|edit|chang|updat': 'patch',
+          r'review|finding': 'review', r'compar|commit\b': 'compare'}
+
 # Most app IDs end in the tool prefix. These do not.
 _APPS = {'tv': 'watch', 'music': 'listen', 'videoeditor': 'clip', 'interface-builder': 'gorm',
          'virtual-machines': 'vm', 'textedit': 'editor', 'lumennotes': 'notes'}
 _ATTACHMENT = re.compile(r'<(attached_(?:file|image|context))\b([^>]*)>.*?</\1>', re.S | re.I)
 _NAME = re.compile(r'[A-Za-z0-9_-]{1,64}')
-# The CLI permission bridge. A model must never raise its own approval request.
-_HIDDEN = frozenset({'request_permission'})
+# Never raise an approval request from the model. This tool loop also accepts
+# only text results, so offer selection metadata instead of a base64 image.
+_HIDDEN = frozenset({'request_permission', 'notes_render_region'})
 # Offered in this order when there is room and nothing more specific applies.
 _BASELINE = ('desktop_search', 'desktop_get_context', 'app_open', 'files_search', 'files_read_text',
              'calendar_list_events', 'mail_search_messages', 'editor_new_note_draft', 'contacts_search',
@@ -146,7 +151,7 @@ def _property(name: str, spec, describe: bool) -> dict:
         out['items'] = {key: items[key] for key in ('type', 'enum') if key in items}
     detail = str(spec.get('description') or '')
     # The compact projection drops nested properties. Preserve how to add a canvas object.
-    if name in ('objects', 'nodes', 'edges') and detail:
+    if name in ('objects', 'nodes', 'edges', 'controls', 'updates', 'rows', 'annotations', 'findings') and detail:
         out['description'] = _clause(detail, 48)
         return out
     # A model cannot guess a date or time format, so that hint survives every level.
@@ -189,7 +194,9 @@ def _rank(tools, prompt, open_app_ids, attached_folders):
     # “Notes” can also mean a text file in Editor. A canvas request needs
     # Notes itself and, for an existing note, a way to find its revision.
     canvas = verbs & {'diagram', 'canvas'}
-    project = canvas and re.search(r'\b(?:project\b|codebase|source code|function\b)', intent, re.I)
+    project = bool(canvas) and re.search(r'\b(?:project\b|codebase|source code|function\b)', intent, re.I)
+    if 'notes_' in topics:
+        canvas.update(part for pattern, part in _NOTES.items() if re.search(rf'\b(?:{pattern})', intent, re.I))
     literal = set(re.findall(r'[a-z]+(?:_[a-z]+)+', intent))
     apps = {str(app).lower().removesuffix('.desktop').rsplit('.', 1)[-1] for app in open_app_ids or () if app}
     opened = tuple(_APPS.get(app, app) + '_' for app in apps)

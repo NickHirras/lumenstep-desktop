@@ -175,6 +175,38 @@ JSON
 
 To add a graph to an existing note, use `lumen notes diagram "Launch plan" ID REVISION --stdin`. If the note changed, read it again before preparing a new proposal. A successful command means the request reached Notes. Only accepting it in the app saves the changes.
 
+### Inspect a selection and review changes
+
+For the commands below that work on an existing note, enable **Allow Agent Access** on that note. Select up to 64 objects in Notes and run `lumen notes selection --json`. Use the returned note ID and revision in place of `ID` and `REVISION`. In the examples, replace `step-1` with an object ID from the result. These commands run in the terminal outside the interactive console.
+
+| Terminal command after `lumen notes` | Desktop MCP tool | Result |
+| --- | --- | --- |
+| `selection --json` | `notes_get_selection` | Public fields of the current selection in the open shared note |
+| `inspect ID --json` | `notes_inspect_diagram` | Shapes in `nodes` and connectors in `edges`, with object IDs and attached endpoints |
+| `render ID REVISION --json` | `notes_render_region` | The current selection as a base64 PNG in `png`. MCP clients receive an image block |
+| `compare ID COMMIT --json` | `notes_compare_source` | Whether a full Git commit ID matches the recorded source revision |
+
+Rendering accepts only editable text, checklist items, shapes and connectors. Notes refuses a selection containing ink, pictures, live references or locked items. The image is limited to 1536 pixels per side and 1 MiB. To compare revisions, supply a 40- or 64-digit hexadecimal commit ID from an authorized project. Notes reads the recorded revision locally and returns `matches` without opening the source.
+
+Each of these commands opens a draft for review. Finish one review before starting the next. After accepting a change, read the current revision again.
+
+```sh
+printf '%s' '{"updates":[{"id":"step-1","text":"Check the tide"}]}' |
+    lumen notes patch ID REVISION --stdin
+printf '%s' '[{"target":"step-1","text":"Confirm the departure time."}]' |
+    lumen notes annotate ID REVISION --stdin
+printf '%s' '[{"target":"step-1","text":"Missing tide data","action":"Add the tide chart."}]' |
+    lumen notes review ID REVISION --stdin
+printf '%s' '[{"kind":"heading","label":"Trips"},{"kind":"button","label":"Add trip"}]' |
+    lumen notes wireframe "Departures" --stdin
+printf '%s' '{"columns":["Trip","Time"],"rows":[["Ferry","8 am"],["Launch","9 am"]]}' |
+    lumen notes table "Departures" --stdin
+```
+
+* `notes_propose_patch` takes `id`, `revision` and the fields from the piped object. Provide `updates`, `objects` or both, up to 64 changes total. Each update names one object by `id` and changes one or more of `text`, `checked`, `color`, `x`, `y`, `w` and `h`. New objects use the canvas format above. Connectors can also refer to existing shape IDs.
+* `notes_annotate` and `notes_create_review` take `id`, `revision` and the piped array as `annotations` or `findings`. Each of up to 32 entries names a `target` object and supplies `text`. Findings also need an `action`. Each field of prose is limited to 512 characters.
+* `notes_create_wireframe` takes a `title` and the piped array as `controls`. Choose 1 to 24 controls with a `label` and a `kind` of `heading`, `field`, `button`, `check` or `text`. `notes_create_table` takes a `title`, 1 to 8 `columns` and 1 to 31 `rows`, up to 64 cells including headings. Use single-line labels and cells of up to 80 characters. Both commands create editable private drafts.
+
 ### Ask Assistant to make a diagram
 
 With Desktop MCP enabled, attach the relevant project folder or source files to Assistant. Try “Make me a flowchart in Notes for the Deposit Funds function in this project. Read the implementation and tests first. Include the failure paths you can verify. Tell me which files you used and flag anything you couldn't confirm.” If the agent lacks access, attach the missing source before relying on the result.

@@ -150,6 +150,21 @@ class Selection(unittest.TestCase):
                 self.assertLessEqual(len(spec.get('description', '')), 48, (tool['name'], name))
                 self.assertEqual(spec.get('enum'), tool['inputSchema']['properties'][name].get('enum'))
 
+    def test_notes_selection_and_review_tools_fit_the_text_budget(self):
+        for prompt, wanted in (
+                ('Get the selection in Notes', 'notes_get_selection'),
+                ('Inspect my diagram in Notes', 'notes_inspect_diagram'),
+                ('Compare the commit in Notes', 'notes_compare_source'),
+                ('Patch the selected object in Notes', 'notes_propose_patch'),
+                ('Make a wireframe in Notes', 'notes_create_wireframe'),
+                ('Make a table in Notes', 'notes_create_table'),
+                ('Annotate my shared note', 'notes_annotate'),
+                ('Create a review in Notes', 'notes_create_review')):
+            with self.subTest(prompt=prompt):
+                tools = self.pick(prompt)
+                self.assertIn(wanted, tools)
+                self.assertNotIn('notes_render_region', tools)
+
 
 class Parsing(unittest.TestCase):
     def filter(self, *chunks):

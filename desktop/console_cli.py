@@ -282,7 +282,8 @@ def candidates(words, fetch=rpc, interactive=False, reference=False):
         if args or not notes_mcp.installed():
             return ()
         commands = ('list', 'collections', 'collection', 'search', 'show', 'open', 'draft', 'diagram')
-        return commands if interactive else (*commands, 'canvas', 'propose')
+        return commands if interactive else (*commands, 'canvas', 'propose', 'selection', 'inspect', 'render',
+                                              'compare', 'wireframe', 'table', 'patch', 'annotate', 'review')
     if cmd == 'vm':
         if vm_mcp.installed():
             if not args:
@@ -473,6 +474,12 @@ def usage(args):
                           'Pipe JSON with nodes and edges to lumen notes diagram TITLE [ID REVISION] --stdin.',
                           'Pipe a JSON array to lumen notes canvas TITLE --stdin for a new canvas.',
                           'Pipe a JSON array to lumen notes propose ID REVISION --stdin to preview canvas additions.',
+                          'Use lumen notes selection or lumen notes inspect ID for selected objects or a diagram.',
+                          'Use lumen notes render ID REVISION --json for a PNG of the current selection.',
+                          'Use lumen notes compare ID COMMIT to compare a full Git revision.',
+                          'Pipe JSON to lumen notes wireframe TITLE --stdin (controls) or table TITLE --stdin (columns and rows).',
+                          'Pipe JSON to lumen notes patch ID REVISION --stdin (updates or objects),',
+                          'annotate ID REVISION --stdin (comments) or review ID REVISION --stdin (findings).',
                           'Use lumen notes show ID --json for the current revision. Review changes in Notes.'])
         if cmd == 'vm':
             lines.extend(['Open /vm and press → for power, installer and restore point actions.',

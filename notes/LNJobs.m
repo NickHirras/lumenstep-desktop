@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #define _GNU_SOURCE
 #import "LNJobs.h"
+#import "LNDiagram.h"
 #import "LNExport.h"
+#import "LNGeometry.h"
 #import "../kit/LumenLifetime.h"
 #import "../kit/LumenTask.h"
 #include <fcntl.h>
@@ -16,7 +18,7 @@
 // or switching notes cannot change which revision or selection is used.
 @interface LNJob : NSObject {
     NSDictionary *note;
-    NSString *format, *path, *action;
+    NSString *format, *path, *action, *question;
     NSData *sharedTarget;
     NSWindow *window;
     id owner;
@@ -24,7 +26,7 @@
     BOOL canceled, committing;
 }
 - (id)initWithNote:(NSDictionary *)revision window:(NSWindow *)source owner:(id)target;
-- (void)share:(NSString *)command source:(NSDictionary *)source;
+- (void)share:(NSString *)command source:(NSDictionary *)source question:(NSString *)reviewed;
 - (void)save:(NSString *)type;
 @end
 
@@ -44,6 +46,7 @@
     [format release];
     [path release];
     [action release];
+    [question release];
     [sharedTarget release];
     [super dealloc];
 }
@@ -138,6 +141,25 @@
     return [[lines componentsJoinedByString:@"\n"] dataUsingEncoding:NSUTF8StringEncoding];
 }
 
+// The selection can contain links, source paths and private readings. Derive
+// the optional object index from selected shapes and connectors alone. In
+// particular, a connector's endpoints may be outside the selection.
+- (NSData *)inkHeader {
+    NSMutableDictionary *header = [NSMutableDictionary dictionaryWithObject:question forKey:@"question"];
+    if (sharedTarget) {
+        NSMutableDictionary *graph = [NSMutableDictionary dictionary];
+        for (NSDictionary *item in [note objectForKey:@"objects"]) {
+            if ((!LNShape(item) && !LNConnector(item)) || !LNDiagramKey(LNKey(item))) continue;
+            NSString *label = [item objectForKey:@"text"];
+            if (!LNDiagramLabel(label, LNShape(item) ? 80 : 32)) label = @"";
+            [graph setObject:label forKey:LNKey(item)];
+            if ([graph count] == 64) break;
+        }
+        [header setObject:graph forKey:@"graph"];
+    }
+    return [NSJSONSerialization dataWithJSONObject:header options:0 error:NULL];
+}
+
 - (NSString *)stage:(NSData *)bytes text:(BOOL)text {
     if ([bytes length] > (text ? 128 * 1024 : 16 * 1024 * 1024))
         return @"The selection is too large for Assistant. Select a smaller part.";
@@ -147,6 +169,8 @@
     if (![[NSFileManager defaultManager] isExecutableFileAtPath:helper])
         return @"Assistant is unavailable. Check the LumenStep installation.";
 
+    NSData *ink = question ? [self inkHeader] : nil;
+    if (question && !ink) return @"Couldn’t prepare the question. Check the text and try again.";
     NSTask *task = [[[NSTask alloc] init] autorelease];
     [task setLaunchPath:helper];
     NSMutableArray *arguments = [NSMutableArray arrayWithObjects:@"--action", action, nil];
@@ -163,6 +187,10 @@
         NSFileHandle *pipe = [input fileHandleForWriting];
         if (sharedTarget) {
             [pipe writeData:sharedTarget];
+            [pipe writeData:[NSData dataWithBytes:"\n" length:1]];
+        }
+        if (ink) {
+            [pipe writeData:ink];
             [pipe writeData:[NSData dataWithBytes:"\n" length:1]];
         }
         if (bytes) [pipe writeData:bytes];
@@ -192,7 +220,7 @@
 - (NSString *)performJob {
     NSError *error = nil;
     if ([action isEqual:@"create"]) return [self stage:nil text:NO];
-    NSData *bytes = !path && ![action isEqual:@"wireframe"] ? [self selectionText] : nil;
+    NSData *bytes = !path && !question && ![action isEqual:@"wireframe"] ? [self selectionText] : nil;
     BOOL text = bytes != nil;
     if (!bytes) bytes = LNExport(note, format ?: @"png", &error);
     if (!bytes) return [error localizedDescription] ?: @"Couldn’t prepare the note. Try a smaller selection.";
@@ -226,16 +254,24 @@
         [self finish:@"Couldn’t start this task. Try again."];
     }
 }
-- (void)share:(NSString *)command source:(NSDictionary *)source {
+- (void)share:(NSString *)command source:(NSDictionary *)source question:(NSString *)reviewed {
     if (![command isEqual:@"create"] && ![[note objectForKey:@"objects"] count]) {
         [owner jobMessage:@"Select something to share with Assistant."];
         return;
     }
     action = [command copy];
+    if ([action isEqual:@"ink"]) {
+        if (![reviewed isKindOfClass:[NSString class]] || [reviewed length] > 8192 ||
+            ![[reviewed stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] length]) {
+            [owner jobMessage:@"Enter a question of up to 8,192 characters."];
+            return;
+        }
+        question = [reviewed copy];
+    }
     // LNKeep gives the selection its own identity. Use only the current
     // view's grant, never a linked original's. Keep IDs off the command line.
     if ([[source objectForKey:@"shared"] boolValue] && ![source objectForKey:@"trash"] &&
-        [[NSArray arrayWithObjects:@"diagram", @"checklist", @"summarize", @"transcribe", nil] containsObject:action]) {
+        [[NSArray arrayWithObjects:@"diagram", @"checklist", @"summarize", @"transcribe", @"ink", nil] containsObject:action]) {
         NSArray *target = [NSArray arrayWithObjects:[source objectForKey:@"id"], [source objectForKey:@"revision"], nil];
         sharedTarget = [[NSJSONSerialization dataWithJSONObject:target options:0 error:NULL] retain];
         if (!sharedTarget) {
@@ -278,7 +314,13 @@
 
 void LNShareSelection(NSDictionary *selection, NSDictionary *source, NSString *action, id owner) {
     LNJob *job = [[LNJob alloc] initWithNote:selection window:[NSApp mainWindow] owner:owner];
-    [job share:action source:source];
+    [job share:action source:source question:nil];
+    [job release];
+}
+
+void LNAskInk(NSDictionary *selection, NSDictionary *source, NSString *question, id owner) {
+    LNJob *job = [[LNJob alloc] initWithNote:selection window:[NSApp mainWindow] owner:owner];
+    [job share:@"ink" source:source question:question];
     [job release];
 }
 

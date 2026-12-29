@@ -1631,9 +1631,11 @@ def outcomes_for_mcp_tool(name: str, args: dict, result: dict) -> list[dict]:
         return _record_chips([dict(action='open_note', note_id=row['id'], icon='document',
                                    label='Open ' + ' '.join(row['title'].split())[:40] + ' in Notes')
                               for row in rows[:3]])
-    if name in ('notes_create_draft', 'notes_create_canvas', 'notes_create_diagram', 'notes_propose_edits', 'notes_open'):
+    if name in notes_mcp.DRAFT_TOOLS:
         label = 'Show Notes' if name == 'notes_open' else 'Review in Notes'
         return [dict(label=label, action='focus_app', app='Notes', icon='document')]
+    if name.startswith('notes_') and result.get('id'):
+        return [dict(action='open_note', note_id=result['id'], icon='document', label='Open in Notes')]
 
     if name in ('editor_open_file', 'editor_new_note_draft', 'editor_edit_tab'):
         p = str(result.get('path') or args.get('path') or '').strip()
@@ -7356,6 +7358,12 @@ def handle_mcp_jsonrpc_message(
             reply = _broker_exchange(request, socket_path=socket_path)
         if reply.get('ok'):
             res_obj = reply.get('result')
+            if tname == 'notes_render_region' and isinstance(res_obj, dict) and res_obj.get('png'):
+                # Keep the image out of the text context and let vision clients see it directly.
+                metadata = {k: v for k, v in res_obj.items() if k != 'png'}
+                return _ok({'content': [{'type': 'text', 'text': json.dumps(metadata)},
+                                        {'type': 'image', 'mimeType': 'image/png', 'data': res_obj['png']}],
+                            'isError': False})
             text = json.dumps(res_obj, indent=2, ensure_ascii=False) if not isinstance(res_obj, str) else res_obj
             return _ok({'content': [{'type': 'text', 'text': text}], 'isError': False})
         err_text = str(reply.get('error') or 'Tool execution failed.')

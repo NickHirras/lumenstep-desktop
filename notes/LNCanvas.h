@@ -114,6 +114,7 @@ static inline NSArray *LNInkLayers(NSDictionary *stroke, CGFloat width) {
     NSMutableDictionary *draft;
     NSMutableSet *erased;
     NSArray *preview, *proposals;
+    NSSet *previewIDs;
     NSTextView *editor;
     NSDictionary *editing;
 }

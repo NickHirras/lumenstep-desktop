@@ -13,7 +13,10 @@ NSArray *LNChange(NSArray *library, NSString *key, NSString *field, id value);
 NSArray *LNKeep(NSArray *library, NSString *key, NSArray *selection);
 NSArray *LNReissue(NSArray *snapshot, NSArray *live);
 NSDictionary *LNRead(NSArray *library, NSDictionary *request);
+NSArray *LNSharedObjects(NSArray *objects);
 NSArray *LNAdditions(NSDictionary *request);
+NSArray *LNLinkedAdditions(NSArray *entries, NSDictionary *existingByID);
+NSDictionary *LNPatchedObject(NSDictionary *old, NSDictionary *update);
 NSDictionary *LNError(NSString *message);
 BOOL LNLocked(void);
 

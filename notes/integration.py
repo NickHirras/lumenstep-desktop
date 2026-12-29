@@ -156,6 +156,7 @@ def exercise():
     click(1368, 828)  # Accept
     accepted = read()
     assert [o.get('text') for o in accepted['objects']] == ['Check stylus input'], accepted
+    subprocess.run([sys.executable, '-B', '/notes/agent-test.py', shared, 'selection'], check=True, timeout=20)
     click(1220, 886)  # Undo
     undone = read()
     assert not undone['objects'] and undone['revision'] != pending['revision'], undone

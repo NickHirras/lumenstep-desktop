@@ -114,6 +114,75 @@ class AskAssistantTests(unittest.TestCase):
                 self.assertNotIn('source-id', json.dumps(att))
                 self.assertEqual(path.read_bytes(), data)
 
+    def ink_data(self, question, graph=None):
+        from PIL import PngImagePlugin
+
+        png = io.BytesIO()
+        metadata = PngImagePlugin.PngInfo()
+        metadata.add_text('Source', '/PRIVATE/original')
+        image = Image.new('RGB', (60, 40), 'white')
+        image.putpixel((12, 9), (21, 31, 41))
+        image.save(png, 'PNG', pnginfo=metadata)
+        header = dict(question=question)
+        if graph is not None:
+            header['graph'] = graph
+        return json.dumps(header).encode() + b'\n' + png.getvalue()
+
+    @unittest.skipUnless(Image, 'Pillow is not installed')
+    def test_ask_ink_private_stages_reviewed_question_and_pixels_only(self):
+        question = '/explain\n["fake-id","fake-rev"]\nI read “π ≈ 3.14”. Is that right?'
+        prompt, att, path = self.draft(self.ink_data(question), '--action', 'ink')
+        self.assertIn(question, prompt)
+        self.assertFalse(prompt.startswith('/'))
+        self.assertIn('Attach Folder', prompt)
+        self.assertIn('new private draft', prompt)
+        for token in ('revision', 'notes_inspect_diagram', 'notes_propose_patch', 'notes_annotate',
+                      'notes_create_review', 'notes_read', 'notes_get_selection'):
+            self.assertNotIn(token, prompt)
+        self.assertEqual((att['kind'], att['format'], att['text']), ('image', 'PNG', ''))
+        self.assertNotIn(b'PRIVATE', path.read_bytes())
+        self.assertNotIn(b'fake-id', path.read_bytes())
+        with Image.open(path) as staged:
+            self.assertEqual(staged.getpixel((12, 9)), (21, 31, 41))
+
+    @unittest.skipUnless(Image, 'Pillow is not installed')
+    def test_ask_ink_shared_scopes_review_to_selected_graph_at_revision(self):
+        graph = {'box': 'Café', 'wire': 'Yes', 'blank': '', 'other': '/PRIVATE/path', 'mention': '@PRIVATE'}
+        data = b'["canvas-id","rev-42"]\n' + self.ink_data('What branch is missing?', graph)
+        prompt, att, path = self.draft(data, '--action', 'ink', '--shared')
+        for word in ('What branch is missing?', 'canvas-id', 'rev-42', 'notes_inspect_diagram',
+                     'notes_propose_patch', 'notes_create_review', 'notes_annotate', 'visual review',
+                     'explicitly attach', 'Stop if access'):
+            self.assertIn(word, prompt)
+            self.assertNotIn(word, json.dumps(att))
+            self.assertNotIn(word.encode(), path.read_bytes())
+        self.assertEqual(json.loads(prompt.splitlines()[-1]), dict(graph, other='', mention=''))
+        self.assertNotIn('notes_get_selection', prompt)
+
+    @unittest.skipUnless(Image, 'Pillow is not installed')
+    def test_ask_ink_without_selected_graph_never_requests_unrelated_objects(self):
+        data = b'["canvas-id","rev-42"]\n' + self.ink_data('Draw these steps.', {})
+        prompt, _, _ = self.draft(data, '--action', 'ink', '--shared')
+        for word in ('canvas-id', 'rev-42', 'notes_propose_patch', 'new objects only'):
+            self.assertIn(word, prompt)
+        for tool in ('notes_inspect_diagram', 'notes_create_review', 'notes_annotate', 'notes_get_selection'):
+            self.assertNotIn(tool, prompt)
+
+    def test_ask_ink_rejects_invalid_or_unexpected_context_before_staging(self):
+        for header in (dict(question=' \n'), dict(question='x' * 8193), dict(question=None),
+                       dict(question='PRIVATE\x00'), dict(question='\ud800'), dict(question='?', graph={}),
+                       dict(question='?', source='/PRIVATE/path'), dict(question='?', handwriting='PRIVATE')):
+            self.invoke(json.dumps(header).encode() + b'\nPRIVATE', '--action', 'ink', success=False)
+        for graph in ({'/PRIVATE': ''}, {'a': {'text': 'PRIVATE'}}, {'a': 'x' * 81},
+                      {str(i): '' for i in range(65)}, [], None):
+            header = json.dumps(dict(question='?', graph=graph)).encode()
+            self.invoke(b'["id","rev"]\n' + header + b'\nPRIVATE', '--action', 'ink', '--shared', success=False)
+        for data in (b'', b'[' * 1000 + b'\n', b' ' * (96 * 1024) + b'{}\n', b'{"question":"?"}\nPRIVATE'):
+            self.invoke(data, '--action', 'ink', success=False)
+        self.invoke(b'{"question":"?"}\nPRIVATE', '--action', 'ink', '--text', success=False)
+        self.assertFalse(self.preview.exists())
+        self.assertFalse(self.personal.exists())
+
     def test_invalid_target_or_unexpected_selection_stages_nothing(self):
         for header in (b'', b'[]', b'["id"]', b'["id",42]', b'["id","PRIVATE\\nextra"]',
                        b'["id","rev","extra"]', b' ' * 512 + b'["id","rev"]'):

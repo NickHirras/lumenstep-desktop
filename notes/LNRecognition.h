@@ -44,8 +44,16 @@ NSString *LNInkText(NSDictionary *note, NSArray *ids);
 // no handwriting or Notes is locked. Otherwise the owner receives exactly
 // one -recognitionFinished: on the main thread with id, revision, ids,
 // text, cancelled and optional error. Even an empty candidate can be edited.
+// Table mode preserves wide spaces between columns.
 // Recheck the visible note, selection and revision before presenting review.
-BOOL LNRecognizeInk(NSDictionary *note, NSArray *selectedIDs, NSWindow *window, id owner);
+BOOL LNRecognizeInk(NSDictionary *note, NSArray *selectedIDs, NSWindow *window, id owner, BOOL table);
+
+// After explicit consent, pass a frozen library on the main thread. YES
+// promises one -libraryInkFinished: on that thread. Each candidate has id,
+// revision, ids and text for one note's previously unindexed pen strokes.
+// Stop or lock discards all candidates. An empty array can also mean that
+// nothing new was readable. Apply with LNIndexInk in one undoable edit.
+BOOL LNReadLibraryInk(NSArray *library, NSWindow *window, id owner);
 
 // Return nil on stale or invalid review. Empty text removes the entry.
 // Install the result as one ordinary undoable library edit.

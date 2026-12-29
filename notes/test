@@ -21,6 +21,9 @@ podman run --rm --init --network none --userns=keep-id:uid=1000,gid=1000 --user 
         model=(notes/LN{Library,Diagram}.m)
         compile library "${model[@]}" notes/LNStore.m -lsqlite3
         compile control "${model[@]}" notes/LN{Control,Capture}.m
+        compile agent-ops "${model[@]}" notes/LN{Agent,Export}.m
+        compile conversion "${model[@]}" notes/LNConversion.m
+        compile change-review notes/LNChangeReview.m
         compile diagram "${model[@]}"
         compile recognition "${model[@]}" notes/LNRecognition.m
         compile capture "${model[@]}" notes/LNCapture.m
@@ -52,6 +55,9 @@ podman run --rm --init --network none --userns=keep-id:uid=1000,gid=1000 --user 
         /tmp/references
         xvfb-run -a /tmp/connections -GSTheme /work/build/Lumen.theme -GSSuppressAppIcon YES
         /tmp/library
+        /tmp/agent-ops
+        /tmp/conversion
+        xvfb-run -a /tmp/change-review -GSTheme /work/build/Lumen.theme -GSSuppressAppIcon YES
         /tmp/diagram
         /tmp/capture
         xvfb-run -a /tmp/recognition -GSTheme /work/build/Lumen.theme -GSSuppressAppIcon YES

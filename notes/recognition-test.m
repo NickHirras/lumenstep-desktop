@@ -10,6 +10,7 @@
 @interface Review : NSObject {
 @public
     NSDictionary *result;
+    NSArray *results;
 }
 @end
 @implementation Review
@@ -17,15 +18,20 @@
     CHECK([NSThread isMainThread] && !result);
     result = [value retain];
 }
+- (void)libraryInkFinished:(NSArray *)values {
+    CHECK([NSThread isMainThread] && !results && ![[[LMLifetime shared] activities] count]);
+    results = [values retain];
+}
 - (void)dealloc {
     [result release];
+    [results release];
     [super dealloc];
 }
 @end
 
 static NSDictionary *recognize(NSDictionary *note, NSArray *ids, BOOL cancel) {
     Review *sink = [[[Review alloc] init] autorelease];
-    CHECK(LNRecognizeInk(note,ids,nil,sink));
+    CHECK(LNRecognizeInk(note,ids,nil,sink,NO));
     CHECK(!sink->result && [[[LMLifetime shared] activities] count]==1);
     if (cancel) [[[[LMLifetime shared] activities] lastObject] stop:nil];
     NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:16];
@@ -34,6 +40,37 @@ static NSDictionary *recognize(NSDictionary *note, NSArray *ids, BOOL cancel) {
     CHECK(sink->result && ![[[LMLifetime shared] activities] count]);
     CHECK([[sink->result objectForKey:@"cancelled"] boolValue]==cancel);
     return sink->result;
+}
+
+static Review *beginScan(NSArray *library) {
+    Review *sink = [[[Review alloc] init] autorelease];
+    CHECK(LNReadLibraryInk(library,nil,sink));
+    CHECK(!sink->results && !LNReadLibraryInk(library,nil,sink));
+    NSArray *activities = [[LMLifetime shared] activities];
+    CHECK([activities count]==1 && [[activities lastObject] canStop]);
+    CHECK([[activities lastObject] totalUnits]==[library count]);
+    return sink;
+}
+
+static NSArray *finishScan(Review *sink) {
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:30];
+    while (!sink->results && [deadline timeIntervalSinceNow]>0)
+        [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.02]];
+    CHECK(sink->results && !sink->result);
+    return sink->results;
+}
+
+// GNUstep may keep terminated tasks alive. They must not pin three file
+// descriptors (and two anonymous files) for each note in the library.
+static NSUInteger recognitionHandles(void) {
+    NSFileManager *files = [NSFileManager defaultManager];
+    NSString *dir = @"/proc/self/fd";
+    NSUInteger count = 0;
+    for (NSString *name in [files contentsOfDirectoryAtPath:dir error:NULL]) {
+        NSString *path = [files pathContentOfSymbolicLinkAtPath:[dir stringByAppendingPathComponent:name]];
+        if ([path isEqual:@"/dev/null"] || [path hasPrefix:@"/memfd:notes-ink"]) count++;
+    }
+    return count;
 }
 
 static id decoded(NSString *json) {
@@ -66,7 +103,7 @@ int main(void) {
     NSArray *selection = decoded(@"[\"bar\",\"shape\",\"n\",\"highlight\",\"o\",\"t\",\"stem\",\"e\"]");
     NSArray *ids = LNInkIDs(note,selection);
     Review *sink = [[[Review alloc] init] autorelease];
-    CHECK([ids count]==6 && !LNRecognizeInk(note,decoded(@"[\"shape\",\"highlight\"]"),nil,sink));
+    CHECK([ids count]==6 && !LNRecognizeInk(note,decoded(@"[\"shape\",\"highlight\"]"),nil,sink,NO));
 
     NSDictionary *review = recognize(note,selection,NO);
     CHECK([[[review objectForKey:@"text"] uppercaseString] isEqual:@"NOTE"]);
@@ -118,16 +155,75 @@ int main(void) {
     CHECK(LNIndexInk(library,manual,@"One"));
     NSDictionary *cancelled = recognize(note,ids,YES);
     CHECK(![[cancelled objectForKey:@"text"] length] && !LNIndexInk(library,cancelled,@"Never"));
+
+    // An indexed stroke far outside NOTE must stay out of its raster. The
+    // same six strokes in a linked note have a separate, private reading.
+    CHECK(!LNReadLibraryInk([NSArray array],nil,sink) && !LNReadLibraryInk(library,nil,nil));
+    NSArray *other = [NSArray arrayWithObject:@"other"];
+    NSArray *partial = LNIndexInk(library,recognize(note,other,NO),@"Margin correction");
+    NSArray *both = LNKeep(partial,key,ids);
+    NSString *linkKey = [[both firstObject] objectForKey:@"id"];
+    NSMutableDictionary *trashed = [NSMutableDictionary dictionaryWithDictionary:[both firstObject]];
+    [trashed setObject:LNID() forKey:@"id"];
+    [trashed setObject:@"yes" forKey:@"trash"];
+    NSMutableDictionary *unreadable = [NSMutableDictionary dictionaryWithDictionary:blank];
+    [unreadable setObject:LNID() forKey:@"id"];
+    [unreadable setObject:decoded(@"[{\"type\":\"ink\",\"id\":\"bad\",\"points\":[[1,2]]}]") forKey:@"objects"];
+    NSMutableArray *snapshot = [NSMutableArray arrayWithObjects:trashed,unreadable,nil];
+    [snapshot addObjectsFromArray:both];
+    NSUInteger handles = recognitionHandles();
+    Review *batch = beginScan(snapshot);
+    [snapshot removeAllObjects];
+    NSArray *readings = finishScan(batch);
+    CHECK([readings count]==2 && !LNInkText(LNFind(both,key),ids));
+    NSArray *indexed = both;
+    for (NSDictionary *candidate in readings) {
+        CHECK([[candidate objectForKey:@"ids"] isEqual:ids]);
+        CHECK([[[candidate objectForKey:@"text"] uppercaseString] isEqual:@"NOTE"]);
+        indexed = LNIndexInk(indexed,candidate,[candidate objectForKey:@"text"]);
+        CHECK(indexed && !LNIndexInk(indexed,candidate,@"stale"));
+    }
+    CHECK([LNInkText(LNFind(indexed,key),other) isEqual:@"Margin correction"]);
+    CHECK(LNInkText(LNFind(indexed,linkKey),ids) && LNInkText(LNFind(indexed,key),ids));
+    CHECK(![finishScan(beginScan(indexed)) count]);
+    CHECK(![[LNRead(indexed,decoded(@"{\"action\":\"search\",\"agent\":true,\"query\":\"NOTE\"}")) objectForKey:@"notes"] count]);
+    NSDictionary *correction = recognize(LNFind(indexed,key),ids,NO);
+    NSArray *corrected = LNIndexInk(indexed,correction,@"Personal spelling");
+    CHECK([LNInkText(LNFind(corrected,key),ids) isEqual:@"Personal spelling"]);
+    CHECK(![finishScan(beginScan(corrected)) count]);
+    NSArray *cleared = LNIndexInk(corrected,recognize(LNFind(corrected,key),ids,NO),@"");
+    NSArray *retry = finishScan(beginScan(cleared));
+    CHECK([retry count]==1 && [[[retry firstObject] objectForKey:@"id"] isEqual:key]);
+    CHECK(!LNIndexInk(LNChange(cleared,key,@"title",@"Changed"),[retry firstObject],@"stale"));
+
+    // Stop after the first candidate. No partial index should escape.
+    batch = beginScan(both);
+    LMActivity *activity = [[[LMLifetime shared] activities] lastObject];
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:16];
+    while (![activity completedUnits] && [deadline timeIntervalSinceNow]>0)
+        [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode beforeDate:deadline];
+    CHECK([activity completedUnits]==1 && !batch->results);
+    [activity stop:nil];
+    CHECK([activity isStopping] && ![finishScan(batch) count]);
     // Only in the private disposable runtime created by notes/test.
     CHECK(getenv("XDG_RUNTIME_DIR") && !strcmp(getenv("XDG_RUNTIME_DIR"),"/tmp/session"));
+    batch = beginScan(both);
     int marker = open("/tmp/session/locked",O_WRONLY|O_EXCL|O_CREAT,0600);
     CHECK(marker>=0);
     close(marker);
-    CHECK(!LNRecognizeInk(note,ids,window,sink) && !LNIndexInk(library,review,@"Never"));
+    CHECK(!LNRecognizeInk(note,ids,window,sink,NO) && !LNIndexInk(library,review,@"Never"));
     CHECK(!unlink("/tmp/session/locked"));
+    CHECK(![finishScan(batch) count]);
+    marker = open("/tmp/session/locked",O_WRONLY|O_EXCL|O_CREAT,0600);
+    CHECK(marker>=0);
+    close(marker);
+    CHECK(!LNReadLibraryInk(both,nil,sink));
+    CHECK(!unlink("/tmp/session/locked"));
+    CHECK([finishScan(beginScan(both)) count]==2);
+    CHECK(recognitionHandles()<=handles);
     [[LMLifetime shared] retireWindow:window];
     [window release];
-    puts("Local ink recognition, review, search, privacy and cancellation passed");
+    puts("Local ink recognition, library indexing, review, search, privacy and cancellation passed");
     [pool drain];
     return 0;
 }

@@ -1,0 +1,6 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export LUMEN_INK_TEST=1 LUMEN_PANES_OUT=${LUMEN_PANES_OUT:-$PWD/build/notes/intelligence}
+exec bash notes/panes-test

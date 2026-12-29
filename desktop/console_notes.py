@@ -24,7 +24,7 @@ def _check_access():
 
 def _input():
     if sys.stdin.isatty():
-        raise ValueError('Pipe text, canvas objects or a diagram into this command.')
+        raise ValueError('Pipe text or JSON into this command.')
     text = sys.stdin.read(1024 * 1024 + 1)
     if len(text) > 1024 * 1024:
         raise ValueError('Use at most 1 MiB of text.')
@@ -76,6 +76,30 @@ def handle(args, *, interactive=False):
                 fields.update(id=target[0], revision=target[1])
         case ['diagram', title, *labels] if '--stdin' not in labels:
             tool, fields = 'notes_create_diagram', dict(title=title, **_steps(labels))
+        case ['selection'] if not interactive:
+            tool, fields = 'notes_get_selection', {}
+        case ['inspect', key] if not interactive:
+            tool, fields = 'notes_inspect_diagram', dict(id=key)
+        case ['render', key, revision] if not interactive:
+            tool, fields = 'notes_render_region', dict(id=key, revision=revision)
+        case ['compare', key, commit] if not interactive:
+            tool, fields = 'notes_compare_source', dict(id=key, source_revision=commit)
+        case ['wireframe', title, '--stdin'] if not interactive:
+            tool, fields = 'notes_create_wireframe', dict(title=title, controls=_json_input())
+        case ['table', title, '--stdin'] if not interactive:
+            table = _json_input()
+            if not isinstance(table, dict) or table.keys() != {'columns', 'rows'}:
+                raise ValueError('Pipe a JSON object with columns and rows into this command.')
+            tool, fields = 'notes_create_table', dict(title=title, **table)
+        case ['patch', key, revision, '--stdin'] if not interactive:
+            changes = _json_input()
+            if not isinstance(changes, dict) or not changes.keys() <= {'updates', 'objects'}:
+                raise ValueError('Pipe a JSON object with updates or objects into this command.')
+            tool, fields = 'notes_propose_patch', dict(id=key, revision=revision, **changes)
+        case ['annotate', key, revision, '--stdin'] if not interactive:
+            tool, fields = 'notes_annotate', dict(id=key, revision=revision, annotations=_json_input())
+        case ['review', key, revision, '--stdin'] if not interactive:
+            tool, fields = 'notes_create_review', dict(id=key, revision=revision, findings=_json_input())
         case _:
             raise ValueError('Use /notes, /notes search TEXT, /notes collection NAME, /notes show ID, '
                              '/notes open ID, /notes draft "Title" "Text" or /notes diagram "Title" "Start" "End".')
@@ -92,6 +116,13 @@ def handle(args, *, interactive=False):
         data['lines'] = [f"{r['id']}   {r['title']}" for r in data['notes']] or ['No matching notes.']
     elif 'note' in data:
         data['lines'] = list(notes_mcp.lines(data['note']))
+    elif 'matches' in data:
+        data['lines'] = ['Source revision matches.' if data['matches'] else 'Source revision differs.']
+    elif 'png' in data:
+        data['lines'] = ['Use --json to read the selection as a base64 PNG.']
+    elif 'objects' in data or 'nodes' in data:
+        items = data['objects'] if 'objects' in data else data['nodes'] + data['edges']
+        data['lines'] = list(notes_mcp.lines(dict(title=f"{data['id']}   {data['revision']}", objects=items)))
     else:
         data['lines'] = [data['status']]
     return data

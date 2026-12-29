@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
-#import "LNGeometry.h"
+#import "LNPages.h"
 
 // Only the individual parts enter the note. Text and uncolored strokes
 // follow the paper appearance. Fixed pigments are document colors.
@@ -24,6 +24,34 @@ static inline NSDictionary *LNStencilPart(LNStencilPage page, NSString *type, NS
 
 static inline void LNStencilLabel(LNStencilPage page, CGFloat x, CGFloat y, CGFloat width, NSString *text) {
     LNStencilPart(page,@"text",NSMakeRect(x,y,width,LMTypeBodyHeight),0,0,text);
+}
+
+// Each cell is one editable shape. Both ink and agent proposals supply
+// validated rectangular rows, including the header. Reserve enough space
+// for full-width characters without needing a font server in the agent.
+static inline NSArray *LNTableCells(NSArray *rows, BOOL book) {
+    NSUInteger columns = [[rows firstObject] count];
+    if (!columns || columns>8 || [rows count]>64/columns) return nil;
+    CGFloat width = 3*LMSpace10;
+    if (book) width = MIN(width,floor(NSWidth(LNPageContentRect(1))/columns));
+    LNStencilPage page = { [NSMutableArray array], NSZeroPoint };
+    for (NSArray *row in rows) {
+        if ([row count]!=columns) return nil;
+        CGFloat height = LMSizeTouchTarget;
+        for (NSString *label in row) {
+            CGFloat lines = ceil([label length]*LMTypeBodySize/(width-2*LMSpace4));
+            height = MAX(height,lines*LMTypeBodyHeight+2*LMSpace3);
+        }
+        BOOL header = ![page.items count];
+        CGFloat x = 0;
+        for (NSString *label in row) {
+            LNStencilPart(page,@"rect",NSMakeRect(x,0,width,height),header ? 2 : LMStrokeRule,
+                          header ? LMAccentSeed : 0,[label length] ? label : nil);
+            x += width;
+        }
+        page.origin.y += height;
+    }
+    return page.items;
 }
 
 static inline void LNStencilWire(LNStencilPage page, NSDictionary *from, NSDictionary *to) {

@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "LNWorkspace.h"
+#import "LNAgent.h"
+#import "LNChangeReview.h"
+#import "LNConversion.h"
+#import "LNReviewPlan.h"
+#import "LNExport.h"
 #import "LNImport.h"
 #import "LNAudio.h"
 #import "LNNotebook.h"
@@ -30,6 +35,8 @@
 #include <fcntl.h>
 #include <sys/file.h>
 
+#import "LNInkReview.inc"
+
 static NSString *keyOf(NSDictionary *note) { return [note objectForKey:@"id"]; }
 static NSArray *contents(NSDictionary *note) { return [note objectForKey:@"objects"]; }
 static NSDictionary *success(void) {
@@ -40,7 +47,7 @@ static BOOL isRead(NSString *action) {
 }
 static BOOL isDraft(NSDictionary *request) {
     NSString *action=[request objectForKey:@"action"];
-    return [action isEqual:@"draft"] || [action isEqual:@"compose"] ||
+    return [action isEqual:@"table"] || [action isEqual:@"wireframe"] || [action isEqual:@"draft"] || [action isEqual:@"compose"] ||
         ([action isEqual:@"diagram"] && !keyOf(request));
 }
 static BOOL isAssistantAction(NSString *action) {
@@ -66,7 +73,10 @@ static BOOL drawingOption(NSString *action) {
     NSString *referenceID, *articleText;
     BOOL choosingReference;
     LNCanvas *canvas;
-    NSArray *library, *proposal;
+    NSArray *library, *proposal, *allChanges, *readingSelection;
+    BOOL convertingInk;
+    NSString *readingPurpose;
+    BOOL requiresGrant, indexing;
     NSString *current, *proposalRevision, *draftTitle;
     LNWriter *writer;
     NSMutableArray *waypoints;
@@ -86,6 +96,7 @@ static BOOL drawingOption(NSString *action) {
 - (void)updateReturn;
 - (void)closeReference:(id)sender;
 - (void)openReference:(NSDictionary *)source;
+- (void)recognitionFinished:(NSDictionary *)result;
 - (void)workspaceAction:(NSString *)action value:(NSString *)value;
 @end
 
@@ -99,6 +110,9 @@ static BOOL drawingOption(NSString *action) {
 }
 - (void)clearProposal {
     [proposal release]; proposal=nil;
+    [allChanges release]; allChanges=nil;
+    convertingInk=NO;
+    requiresGrant=NO;
     [proposalRevision release]; proposalRevision=nil;
     [draftTitle release]; draftTitle=nil; draftInbox=NO;
     [workspace showProposal:nil draftTitle:nil];
@@ -385,28 +399,7 @@ static BOOL drawingOption(NSString *action) {
     if (connections) [self followConnection:nil];
     [self chooseDestination:NO];
 }
-- (void)accept {
-    [canvas finishEditing];
-    if (!proposal || LNLocked()) return;
-    if (![proposalRevision isEqual:[[self note] objectForKey:@"revision"]]) {
-        [self clearProposal]; [self message:@"That version changed. Ask for a fresh proposal."]; return;
-    }
-    NSArray *additions = [[proposal retain] autorelease];
-    NSString *title = [[draftTitle retain] autorelease];
-    BOOL inbox=draftInbox;
-    [self clearProposal];
-    if (title) {
-        NSDictionary *note = LNBlank(title,inbox ? [NSArray arrayWithObject:@"Inbox"] : [NSArray array]);
-        NSArray *newLibrary = [[NSArray arrayWithObject:note] arrayByAddingObjectsFromArray:library];
-        [self edit:LNEdit(newLibrary,keyOf(note),additions) select:keyOf(note)];
-    } else {
-        [self edit:LNEdit(library,current,[contents([self note]) arrayByAddingObjectsFromArray:additions]) select:current];
-    }
-    if (inbox) [workspace showInbox];
-    [canvas setTool:@"select"]; [workspace setTool:@"select"];
-    [canvas selectIDs:[additions valueForKey:@"id"]];
-    [canvas revealContents];
-}
+#import "LNReviewActions.inc"
 - (BOOL)captureDrops:(NSArray *)requests {
     for (NSDictionary *request in requests) if (!LNValidCapture(request)) return NO;
     return [self installCaptures:requests];
@@ -492,30 +485,13 @@ static BOOL drawingOption(NSString *action) {
 - (BOOL)formSheet:(LMFormSheet *)sheet acceptsValue:(NSString *)value forKey:(NSString *)key {
     return [value length]<=LNInkTextLimit;
 }
-- (void)indexed:(LMFormSheet *)sheet {
-    NSDictionary *result=[reading autorelease]; reading=nil;
-    if (![sheet confirmed]) return;
-    NSArray *next=[self currentReading:result] ? LNIndexInk(library,result,[sheet stringForKey:@"words"]) : nil;
-    if (next) [self edit:next select:current];
-    else [self message:@"Check the selected ink and try again with shorter text."];
-}
-- (void)recognitionFinished:(NSDictionary *)result {
-    recognizing=NO;
-    if (connections || [[result objectForKey:@"cancelled"] boolValue] || ![self currentReading:result] || [LMReview activeIn:window]) return;
-    reading=[result copy];
-    LMFormSheet *sheet=[LMFormSheet presentFormIn:window header:LMHeaderClass()?LMSizeHeader:0 title:@"Make Handwriting Searchable"
-        explanation:[result objectForKey:@"error"] ?: @"Check the words read on this device. Only you can search them. Your ink stays as drawn."
-        confirm:@"Save" target:self action:@selector(indexed:)];
-    [sheet setValidator:self];
-    [sheet addField:@"words" label:@"Search text" required:NO value:[result objectForKey:@"text"]
-        help:@"Clear the field to remove these search words."
-        remedy:[NSString stringWithFormat:@"Use up to %@ characters.",LMFormatInteger(LNInkTextLimit)]];
-}
+#import "LNReadingActions.inc"
 - (void)workspaceAction:(NSString *)action value:(NSString *)value {
     if (connections || [LMReview activeIn:window]) return;
     // Finishing the field editor can itself commit a revision.
     NSString *arg = [[value copy] autorelease];
     if ([action isEqual:@"open"]) { [waypoints removeAllObjects]; [self updateReturn]; if (draftTitle) [self clearProposal]; [self open:arg]; return; }
+    if ([action isEqual:@"chooseChanges"]) { [self chooseChanges]; return; }
     if (draftTitle && ![action isEqual:@"accept"] && ![action isEqual:@"dismiss"] &&
         ![action isEqual:@"new"]) {
         [self message:@"Finish reviewing this draft before editing a note."];
@@ -571,9 +547,13 @@ static BOOL drawingOption(NSString *action) {
         NSDictionary *request=[NSDictionary dictionaryWithObjectsAndKeys:@"capture",@"action",action,@"kind",nil];
         if (![self capture:request]) [self message:@"Check the clipboard and finish any open proposal first."];
     } else if ([action isEqual:@"captureDetails"]) [self captureDetails];
-    else if ([action isEqual:@"recognize"] && !recognizing) {
-        recognizing=LNRecognizeInk([self note],[canvas selectedIDs],window,self);
-        if (!recognizing) [self message:@"Select some handwriting first."];
+    else if ([action isEqual:@"indexLibrary"]) {
+        if (!indexing && !proposal) [LMReview presentIn:window header:LMHeaderClass()?LMSizeHeader:0
+            title:@"Search Handwriting Across Notes?"
+            explanation:@"Read unindexed handwriting on this device. Search words stay private. Review or correct them by selecting ink. Undo removes this batch."
+            confirm:@"Index" target:self action:@selector(startIndex:)];
+    } else if ([action isEqual:@"recognize"] || [action hasPrefix:@"convert."] || [action isEqual:@"askInk"]) {
+        [self readSelection:action];
     } else if ([action isEqual:@"create"]) LNCreateWithAssistant(self);
     else if (isAssistantAction(action)) {
         NSArray *selection = LNKeep(library,current,[canvas selectedIDs]);
@@ -647,6 +627,14 @@ static BOOL drawingOption(NSString *action) {
     else if ([action isEqual:@"back"]) [self workspaceAction:@"returnLink" value:nil];
     else if ([action isEqual:@"refine"]) [canvas refineSelection:nil];
     else if ([action isEqual:@"restoreInk"]) [canvas restoreInk:nil];
+    else if ([action isEqual:@"showTarget"] && !proposal) {
+        NSDictionary *item=LNFind(contents([self note]),[[canvas selectedIDs] firstObject]);
+        NSString *target=[item objectForKey:@"anchor"];
+        if (target && LNFind(contents([self note]),target)) {
+            [canvas selectIDs:[NSArray arrayWithObject:target]];
+            [canvas zoomToSelection:nil];
+        }
+    }
     else if ([action isEqual:@"zoomSelection"]) [canvas zoomToSelection:nil];
     else if ([action isEqual:@"nextHeading"] || [action isEqual:@"previousHeading"]) {
         if (![canvas visitHeadingForward:[action isEqual:@"nextHeading"]])
@@ -698,7 +686,10 @@ static BOOL drawingOption(NSString *action) {
     if (draftTitle && ([action isEqual:@"captureDetails"] || [action isEqual:@"trash"] ||
         [action hasPrefix:@"export."] || [action isEqual:@"source"])) return NO;
     if ([action isEqual:@"captureDetails"]) return [[self note] objectForKey:@"capture"]!=nil;
-    if ([action isEqual:@"recognize"]) return !recognizing && [LNInkIDs([self note],[canvas selectedIDs]) count]>0;
+    if ([action isEqual:@"chooseChanges"]) return proposal!=nil;
+    if ([action isEqual:@"indexLibrary"]) return !proposal && !indexing && !recognizing;
+    if ([action isEqual:@"askInk"]) return !proposal && !recognizing && [[canvas selectedIDs] count];
+    if ([action isEqual:@"recognize"] || [action hasPrefix:@"convert."]) return !proposal && !recognizing && [LNInkIDs([self note],[canvas selectedIDs]) count]>0;
     if ([action isEqual:@"restoreInk"]) return [canvas canRestoreInk];
     if ([action isEqual:@"zoomSelection"]) return [[canvas selectedIDs] count]>0;
     if ([action hasPrefix:@"arrange."]) {
@@ -749,8 +740,26 @@ static BOOL drawingOption(NSString *action) {
     [self add:menu title:@"Transcribe…" key:@"" action:@"transcribe"];
     [self add:menu title:@"Design in ProjectCenter…" key:@"" action:@"wireframe"];
 }
+- (void)conversionCommands:(NSMenu *)menu {
+    [self add:menu title:@"Editable Text…" key:@"8" action:@"convert.text"];
+    [self add:menu title:@"Checklist…" key:@"9" action:@"convert.checklist"];
+    [self add:menu title:@"Table…" key:@"" action:@"convert.table"];
+    [self add:menu title:@"Diagram…" key:@"" action:@"convert.diagram"];
+    [self add:menu title:@"Math…" key:@"" action:@"convert.math"];
+}
 - (NSMenu *)selectionMenu {
     NSMenu *menu=[[[NSMenu alloc] initWithTitle:@"Selection"] autorelease];
+    if ([LNInkIDs([self note],[canvas selectedIDs]) count])
+        [self conversionCommands:LMSubmenu(menu,@"Convert Ink")];
+    NSArray *selected=[canvas selectedIDs];
+    if ([selected count]==1) {
+        NSDictionary *item=LNFind(contents([self note]),[selected firstObject]);
+        NSString *source=[item objectForKey:@"attribution"], *anchor=[item objectForKey:@"anchor"];
+        if ([source length]) [menu addItemWithTitle:source action:NULL keyEquivalent:@""];
+        if (anchor && LNFind(contents([self note]),anchor))
+            [self add:menu title:@"Show Related Object" key:@"" action:@"showTarget"];
+    }
+    [self add:menu title:@"Ask with Selection…" key:@"" action:@"askInk"];
     if ([[[self note] objectForKey:@"document"] isEqual:@"image"])
         [self add:menu title:@"Label Length in Pixels" key:@"" action:@"measure"];
     if (LNAudioURI([self note])) {
@@ -811,6 +820,10 @@ static BOOL drawingOption(NSString *action) {
     [self add:note title:@"Make Handwriting Searchable…" key:@"r" action:@"recognize"];
     [self add:note title:@"Create with Assistant…" key:@"" action:@"create"];
     [self assistantCommands:LMSubmenu(note,@"Assistant")];
+    [self conversionCommands:LMSubmenu(tools,@"Convert Ink")];
+    [self add:tools title:@"Index Library Handwriting…" key:@"" action:@"indexLibrary"];
+    [self add:tools title:@"Ask with Selection…" key:@"u" action:@"askInk"];
+    [self add:note title:@"Choose Changes…" key:@"y" action:@"chooseChanges"];
     [self add:note title:@"Accept Proposal" key:@"" action:@"accept"];
     [self add:note title:@"Dismiss Proposal" key:@"" action:@"dismiss"];
     NSMenu *formats = LMSubmenu(note,@"Export");
@@ -865,15 +878,23 @@ static BOOL drawingOption(NSString *action) {
     BOOL draft=isDraft(request), show=[action isEqual:@"show"], capture=[action isEqual:@"capture"];
     if (!show && connections) return LNError(@"Close Connections in Notes first.");
     if (!show && [LMReview activeIn:window]) return LNError(@"Finish the open sheet in Notes first.");
-    if (!draft && !show && !capture && ![action isEqual:@"open"] && ![action isEqual:@"propose"] && ![action isEqual:@"diagram"])
+    BOOL agentAction=LNAgentAction(action);
+    if (!agentAction && !draft && !show && !capture && ![action isEqual:@"open"] && ![action isEqual:@"propose"] && ![action isEqual:@"diagram"])
         return LNError(@"Unknown Notes command.");
     if (!show && proposal) return LNError(@"Finish reviewing the open proposal in Notes first.");
     NSDictionary *n = LNFind(library,keyOf(request));
+    NSDictionary *plan=nil;
+    if (agentAction) {
+        BOOL live=[action isEqual:@"selection"] || [action isEqual:@"render"];
+        plan=LNAgentRequest(request,live ? [self note] : n,live ? [canvas selectedIDs] : nil);
+        if (![plan objectForKey:@"additions"]) return plan;
+    }
     if (!draft && !show && !capture && !accessible(n,request)) return LNError(@"That note is unavailable.");
     if (capture) {
         if (![self capture:request]) return LNError(@"Couldn’t capture that item. Try text or a smaller PNG.");
-    } else if (draft || [action isEqual:@"propose"] || [action isEqual:@"diagram"]) {
-        NSArray *additions=LNAdditions(request);
+    } else if (agentAction || draft || [action isEqual:@"propose"] || [action isEqual:@"diagram"]) {
+        NSArray *additions=plan ? [[plan objectForKey:@"replacements"] arrayByAddingObjectsFromArray:
+            [plan objectForKey:@"additions"]] : LNAdditions(request);
         if (!additions) return LNError(@"Check the proposed additions.");
         [window makeFirstResponder:canvas];
         [canvas finishEditing];
@@ -888,22 +909,12 @@ static BOOL drawingOption(NSString *action) {
             NSRect target=NSOffsetRect(fresh,NSMaxX(old)+2*LMSpace6-NSMinX(fresh),NSMinY(old)-NSMinY(fresh));
             additions=LNScaleSelection(additions,[NSSet setWithArray:[additions valueForKey:@"id"]],fresh,target);
         }
-        proposal=[[canvas sizedAdditions:additions] copy];
-        proposalRevision=[[[self note] objectForKey:@"revision"] copy];
+        requiresGrant=!draft && (agentAction || [[request objectForKey:@"agent"] boolValue]);
         if (draft) {
             draftTitle=[[request objectForKey:@"title"] copy];
             draftInbox=[[request objectForKey:@"inbox"] boolValue];
         }
-        [canvas reviewNewDraft:draft];
-        [workspace showDetail];
-        NSString *message = draft ? ([action isEqual:@"draft"] ?
-            [NSString stringWithFormat:@"New private note%@\n%@",draftInbox ? @" in Inbox" : @"",[request objectForKey:@"text"]] :
-            @"New private note · Accept to keep this editable canvas.") :
-            [NSString stringWithFormat:@"Add %@ to “%@”? You can undo this in one step.",
-            [proposal count]==1 ? @"one item" : [LMFormatInteger([proposal count]) stringByAppendingString:@" items"],
-            [n objectForKey:@"title"]];
-        [workspace showProposal:message draftTitle:draftTitle];
-        [canvas showProposedObjects:proposal]; [canvas showProposalBounds];
+        [self stageChanges:additions];
     } else if (!show) {
         [self open:keyOf(n)]; [workspace showDetail];
     }
@@ -1005,11 +1016,23 @@ static NSDictionary *command(int argc, char **argv) {
     BOOL capture=[action isEqual:@"capture"];
     if (capture && !LNValidCapture(req)) return LNError(@"Check the capture and unlock Notes.");
     if (!capture && [input length]>LNCommandLimit) return LNError(@"Notes request too large.");
-    if (!read && !capture && ![action isEqual:@"open"] && !isDraft(req) &&
+    BOOL advanced=LNAgentAction(action);
+    if (!advanced && !read && !capture && ![action isEqual:@"open"] && !isDraft(req) &&
         ![action isEqual:@"diagram"] && ![action isEqual:@"propose"])
         return LNError(@"Unknown Notes command.");
     NSDictionary *reply=LNControlSend(req);
-    if (reply || LNLocked()) return reply;
+    if (LNLocked()) return LNError(@"Unlock the session to use Notes.");
+    if (reply && [action isEqual:@"render"] && [[reply objectForKey:@"ok"] boolValue]) {
+        // Render only the authorized structural projection, in the client
+        // process. No window capture, page pixels or private ink can enter it.
+        NSData *data=LNRegionPNG(contents(reply));
+        if (!data || LNLocked()) return LNError(@"Select a smaller diagram and try again.");
+        NSMutableDictionary *out=[[reply mutableCopy] autorelease];
+        [out removeObjectForKey:@"objects"];
+        [out setObject:[data base64EncodedStringWithOptions:0] forKey:@"png"];
+        return out;
+    }
+    if (reply) return reply;
     // Don't replay an interrupted request or bypass a running app's newer
     // sharing decision. Check its ownership lock before reading from disk.
     const char *dir=getenv("LUMEN_RUN") ?: getenv("XDG_RUNTIME_DIR");
@@ -1024,9 +1047,14 @@ static NSDictionary *command(int argc, char **argv) {
     NSArray *disk=LNLoad(LNPath());
     if (!disk) return LNError(@"Couldn’t read Notes.");
     if (read) return LNRead(disk,req);
+    if (advanced) {
+        if ([action isEqual:@"selection"] || [action isEqual:@"render"]) return LNError(@"Open Notes and select items first.");
+        NSDictionary *result=LNAgentRequest(req,LNFind(disk,keyOf(req)),nil);
+        if (![result objectForKey:@"additions"]) return result;
+    }
     if (!capture && !isDraft(req) && !accessible(LNFind(disk,keyOf(req)),req))
         return LNError(@"That note is unavailable.");
-    if (!capture && ![action isEqual:@"open"] && !LNAdditions(req)) return LNError(@"Check the proposed additions.");
+    if (!advanced && !capture && ![action isEqual:@"open"] && !LNAdditions(req)) return LNError(@"Check the proposed additions.");
     NSTask *app=[[[NSTask alloc] init] autorelease];
     // GNUstep derives the app name and its defaults domain from argv[0].
     NSString *binary=[[NSFileManager defaultManager] pathContentOfSymbolicLinkAtPath:@"/proc/self/exe"];

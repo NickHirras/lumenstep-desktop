@@ -8,3 +8,6 @@
 // for mixed notes. json retains the editable objects in document coordinates.
 // No file access or running application required.
 NSData *LNExport(NSDictionary *note, NSString *format, NSError **error);
+
+// Render only an already authorized projection of a selection.
+NSData *LNRegionPNG(NSArray *objects);

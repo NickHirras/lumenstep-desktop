@@ -154,14 +154,55 @@ static BOOL nonempty(id s, NSUInteger limit) {
     return stringOK(s,limit) && [[s stringByTrimmingCharactersInSet:
         [NSCharacterSet whitespaceAndNewlineCharacterSet]] length];
 }
+static BOOL publicText(NSDictionary *o) {
+    return [LNKind(o) isEqual:@"text"] || [LNKind(o) isEqual:@"check"] || LNShape(o) || LNConnector(o);
+}
 static BOOL matches(NSDictionary *note, NSString *query, BOOL local) {
     if (!query || (local && LNHandwritingMatch(note,query))) return YES;
     NSMutableArray *fields = [NSMutableArray arrayWithArray:[note objectForKey:@"collections"]];
     [fields addObject:[note objectForKey:@"title"]];
-    for (NSDictionary *o in items(note)) if ([o objectForKey:@"text"]) [fields addObject:[o objectForKey:@"text"]];
+    for (NSDictionary *o in items(note)) if ((local || publicText(o)) && [o objectForKey:@"text"])
+        [fields addObject:[o objectForKey:@"text"]];
     for (NSString *s in fields) if ([s rangeOfString:query options:NSCaseInsensitiveSearch].length) return YES;
     return NO;
 }
+// Project only public scalar fields. Live references, private ink, future
+// metadata and endpoints outside this particular view stay in Notes.
+NSArray *LNSharedObjects(NSArray *objects) {
+    NSMutableDictionary *byID=[NSMutableDictionary dictionary];
+    for (NSDictionary *o in objects) [byID setObject:o forKey:LNKey(o)];
+    NSArray *fields=[@"id type x y w h color width locked page" componentsSeparatedByString:@" "];
+    NSArray *ends=[NSArray arrayWithObjects:@"from",@"to",nil];
+    NSMutableArray *out=[NSMutableArray array];
+    for (NSDictionary *o in objects) {
+        NSMutableDictionary *row=[NSMutableDictionary dictionary];
+        for (NSString *key in fields) {
+            id value=[o objectForKey:key];
+            if ([value isKindOfClass:[NSString class]] || [value isKindOfClass:[NSNumber class]])
+                [row setObject:value forKey:key];
+        }
+        id text=[o objectForKey:@"text"], checked=[o objectForKey:@"checked"];
+        if (publicText(o) && [text isKindOfClass:[NSString class]]) [row setObject:text forKey:@"text"];
+        if ([LNKind(o) isEqual:@"check"] && [checked isKindOfClass:[NSNumber class]])
+            [row setObject:checked forKey:@"checked"];
+        id author=[o objectForKey:@"attribution"], anchor=[o objectForKey:@"anchor"];
+        if ([author isEqual:@"Assistant"] || [author isEqual:@"Ink conversion"])
+            [row setObject:author forKey:@"attribution"];
+        if (anchor && [byID objectForKey:anchor]) [row setObject:anchor forKey:@"anchor"];
+        if (LNConnector(o)) {
+            for (NSString *key in ends) {
+                id endpoint=[o objectForKey:key];
+                if (endpoint && LNShape([byID objectForKey:endpoint])) [row setObject:endpoint forKey:key];
+            }
+            if ([[o objectForKey:@"route"] isEqual:@"elbow"]) [row setObject:@"elbow" forKey:@"route"];
+            id track=[o objectForKey:@"track"];
+            if ([track isKindOfClass:[NSNumber class]]) [row setObject:track forKey:@"track"];
+        }
+        [out addObject:row];
+    }
+    return out;
+}
+
 NSDictionary *LNRead(NSArray *library, NSDictionary *request) {
     NSString *action = [request objectForKey:@"action"];
     BOOL read = [action isEqual:@"read"];
@@ -178,7 +219,8 @@ NSDictionary *LNRead(NSArray *library, NSDictionary *request) {
             [row setObject:[n objectForKey:k] forKey:k];
         if (read) {
             NSMutableArray *content = [NSMutableArray array];
-            for (NSDictionary *o in items(n)) {
+            if ([[request objectForKey:@"agent"] boolValue]) [content addObjectsFromArray:LNSharedObjects(items(n))];
+            else for (NSDictionary *o in items(n)) {
                 NSMutableDictionary *obj = [NSMutableDictionary dictionaryWithDictionary:o];
                 [obj removeObjectsForKeys:[NSArray arrayWithObjects:@"points",@"png",@"sourceInk",@"sourceFrame",@"target",@"ids",@"crop",nil]];
                 [content addObject:obj];
@@ -191,8 +233,8 @@ NSDictionary *LNRead(NSArray *library, NSDictionary *request) {
     if (read) return LNError(@"That note is unavailable.");
     return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:YES],@"ok",rows,@"notes",nil];
 }
-// Only additions can cross the proposal boundary. IDs are always assigned
-// here. Drop no unknown properties silently (in particular no file paths).
+// IDs for additions are always assigned here. Drop no unknown properties
+// silently (in particular no file paths).
 #import "LNDiagram.h"
 
 static BOOL drawingNumber(id n, double low, double high) {
@@ -212,6 +254,34 @@ static BOOL allowedFields(NSDictionary *request, NSString *names) {
     for (id k in request) if (![keys containsObject:k]) return NO;
     return YES;
 }
+
+// Updates and additions share the same value limits. An update only
+// validates fields it changes. Attached coordinates follow the nodes.
+static BOOL validDrawing(NSDictionary *o, NSDictionary *old, BOOL draft) {
+    NSDictionary *target = old ?: o;
+    if (!publicText(target) || [[target objectForKey:@"locked"] boolValue]) return NO;
+    for (id key in [NSArray arrayWithObjects:@"x",@"y",@"w",@"h",nil]) {
+        id value = [o objectForKey:key];
+        if (old && !value) continue;
+        if ([old objectForKey:@"from"] || [old objectForKey:@"to"] || !drawingNumber(value,-100000,100000)) return NO;
+    }
+    id text = [o objectForKey:@"text"], checked = [o objectForKey:@"checked"], color = [o objectForKey:@"color"];
+    if (text && !stringOK(text,draft ? 16384 : 4096)) return NO;
+    if ([text length] && (LNConnector(target) || LNShape(target)) &&
+        !LNDiagramLabel(text,LNConnector(target) ? 32 : 80)) return NO;
+    if (checked && (![LNKind(target) isEqual:@"check"] || !drawingBool(checked))) return NO;
+    return !color || drawingColor(color);
+}
+
+NSDictionary *LNPatchedObject(NSDictionary *old, NSDictionary *update) {
+    if (![update isKindOfClass:[NSDictionary class]] || ![LNKey(old) isEqual:LNKey(update)] ||
+        !allowedFields(update,@"id text checked color x y w h") || !validDrawing(update,old,NO)) return nil;
+    NSMutableDictionary *next = [NSMutableDictionary dictionaryWithDictionary:old];
+    [next addEntriesFromDictionary:update];
+    return [next isEqual:old] ? nil : next;
+}
+
+static NSArray *additions(NSArray *entries, BOOL draft, NSDictionary *existingByID);
 
 NSArray *LNAdditions(NSDictionary *request) {
     if (![request isKindOfClass:[NSDictionary class]]) return nil;
@@ -236,8 +306,15 @@ NSArray *LNAdditions(NSDictionary *request) {
             [NSNumber numberWithInt:42],@"x",[NSNumber numberWithInt:42],@"y",
             [NSNumber numberWithInt:460],@"w",[NSNumber numberWithInt:320],@"h",nil]];
     }
+    return additions(entries,draft,nil);
+}
+
+NSArray *LNLinkedAdditions(NSArray *entries, NSDictionary *existingByID) {
+    return additions(entries,NO,existingByID);
+}
+
+static NSArray *additions(NSArray *entries, BOOL draft, NSDictionary *existingByID) {
     if (![entries isKindOfClass:[NSArray class]] || ![entries count] || [entries count]>64) return nil;
-    NSArray *geometry = [NSArray arrayWithObjects:@"x",@"y",@"w",@"h",nil];
     NSMutableDictionary *names = [NSMutableDictionary dictionary];
     NSMutableArray *out = [NSMutableArray array];
     // Register every key before resolving endpoints. Agents can choose paint
@@ -246,18 +323,13 @@ NSArray *LNAdditions(NSDictionary *request) {
         if (![o isKindOfClass:[NSDictionary class]] ||
             !allowedFields(o,@"type x y w h text checked key color width route from to")) return nil;
         NSString *kind = LNKind(o), *key = [o objectForKey:@"key"];
-        BOOL check = [kind isEqual:@"check"], writing = check || [kind isEqual:@"text"];
-        if (!writing && !LNShape(o) && !LNConnector(o)) return nil;
-        for (id k in geometry) if (!drawingNumber([o objectForKey:k],-100000,100000)) return nil;
-        id text = [o objectForKey:@"text"], checked = [o objectForKey:@"checked"];
-        if (text && !stringOK(text,draft ? 16384 : 4096)) return nil;
-        if (!writing && [text length] && !LNDiagramLabel(text,LNConnector(o) ? 32 : 80)) return nil;
-        if (checked && (!check || !drawingBool(checked))) return nil;
+        if (!validDrawing(o,nil,draft)) return nil;
+        BOOL writing = [kind isEqual:@"check"] || [kind isEqual:@"text"];
+        id text = [o objectForKey:@"text"];
         id width = [o objectForKey:@"width"], color = [o objectForKey:@"color"], route = [o objectForKey:@"route"];
         if (width && (writing || !drawingNumber(width,1,16))) return nil;
-        if (color && !drawingColor(color)) return nil;
         if (route && (![kind isEqual:@"arrow"] || ![route isEqual:@"elbow"])) return nil;
-        if (key && (!LNDiagramKey(key) || [names objectForKey:key])) return nil;
+        if (key && (!LNDiagramKey(key) || [names objectForKey:key] || [existingByID objectForKey:key])) return nil;
         NSMutableDictionary *item = [NSMutableDictionary dictionaryWithDictionary:o];
         [item removeObjectForKey:@"key"];
         [item setObject:LNID() forKey:@"id"];
@@ -268,16 +340,19 @@ NSArray *LNAdditions(NSDictionary *request) {
         if (key) [names setObject:item forKey:key];
         [out addObject:item];
     }
+    NSMutableArray *resolved = [NSMutableArray array];
     for (NSMutableDictionary *item in out) {
+        NSDictionary *from = nil, *to = nil;
         for (NSString *end in [NSArray arrayWithObjects:@"from",@"to",nil]) {
             NSString *key = [item objectForKey:end];
             if (!key) continue;
             if (!LNConnector(item) || !LNDiagramKey(key)) return nil;
-            NSDictionary *shape = [names objectForKey:key];
+            NSDictionary *shape = [names objectForKey:key] ?: [existingByID objectForKey:key];
             if (!LNShape(shape)) return nil;
-            [item setObject:LNKey(shape) forKey:end];
+            if ([end isEqual:@"from"]) from = shape; else to = shape;
         }
-        if ([[item objectForKey:@"from"] isEqual:[item objectForKey:@"to"]]) return nil;
+        if (from && from == to) return nil;
+        [resolved addObject:(from || to) ? LNAttach(item,from,to) : item];
     }
-    return LNReconnect(out);
+    return resolved;
 }

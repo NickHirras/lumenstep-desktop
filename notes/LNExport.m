@@ -419,7 +419,7 @@ static NSData *notebookPDF(NSDictionary *note, NSError **error) {
 }
 
 // Other targets crop to painted marks. Keep paths in SVG and freeform PDF.
-static NSData *render(NSDictionary *note, NSString *format, NSError **error) {
+static NSData *render(NSDictionary *note, NSString *format, NSError **error, NSInteger edge) {
     if ([format isEqual:@"pdf"] && LNNotebook([note objectForKey:@"paper"]))
         return notebookPDF(note, error);
     DrawingBudget budget = { maxSourcePixels, maxGrainElements };
@@ -438,7 +438,7 @@ static NSData *render(NSDictionary *note, NSString *format, NSError **error) {
     w += 2 * margin;
     h += 2 * margin;
     BOOL png = [format isEqual:@"png"];
-    double scale = MIN(1, (png ? maxRasterEdge : 14400.) / MAX(w, h));
+    double scale = MIN(1, (png ? edge : 14400.) / MAX(w, h));
     // Leave room for both axes to round up to whole pixels.
     if (png) scale = MIN(scale, sqrt((maxRasterPixels - 2 * maxRasterEdge) / (w*h)));
     double width = ceil(w * scale), height = ceil(h * scale);
@@ -496,7 +496,7 @@ static NSData *markdown(NSDictionary *note, NSError **error) {
     }
     NSMutableData *data = [NSMutableData dataWithData:[body dataUsingEncoding:NSUTF8StringEncoding]];
     if (picture) {
-        NSData *png = render(note, @"png", error);
+        NSData *png = render(note, @"png", error, maxRasterEdge);
         if (!png) return nil;
         if ([png length] > (maxBytes - [data length] - 64) * 3 / 4)
             return failure(error, @"The picture is too large for Markdown. Export as PNG instead.");
@@ -690,6 +690,19 @@ NSData *LNExport(NSDictionary *note, NSString *format, NSError **error) {
     if ([format isEqual:@"json"]) return editable(note, error);
     if ([format isEqual:@"md"]) return markdown(note, error);
     if ([format isEqual:@"png"] || [format isEqual:@"svg"] || [format isEqual:@"pdf"])
-        return render(note, format, error);
+        return render(note, format, error, maxRasterEdge);
     return failure(error, @"Choose PNG, PDF, SVG, Markdown or JSON.");
+}
+
+NSData *LNRegionPNG(NSArray *objects) {
+    if (![objects count] || [objects count]>64) return nil;
+    for (NSDictionary *object in objects) {
+        NSString *type=LNKind(object);
+        if ([[object objectForKey:@"locked"] boolValue] || !(LNShape(object) || LNConnector(object) ||
+                [type isEqual:@"text"] || [type isEqual:@"check"])) return nil;
+    }
+    NSDictionary *snapshot=[NSDictionary dictionaryWithObject:objects forKey:@"objects"];
+    if (!validSnapshot(snapshot)) return nil;
+    NSData *png=render(snapshot,@"png",NULL,1536);
+    return [png length]<=1024*1024 ? png : nil;
 }

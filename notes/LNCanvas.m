@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "LNCanvas.h"
 #import "LNKnowledge.h"
+#import "LNLibrary.h"
 #import "../kit/LumenIcons.h"
 #import "../kit/LumenBar.h"
 #import "../kit/LumenLayout.h"
@@ -159,7 +160,7 @@ static NSArray *LNTranslate(NSArray *list, NSSet *keys, CGFloat dx, CGFloat dy) 
     [editor release]; [editing release]; [objects release]; [frames release]; [paper release];
     [tool release]; [inkColor release]; [selection release]; [focusID release];
     [touches release]; [paths release]; [images release]; [overview release]; [gesture release];
-    [samples release]; [draft release]; [erased release]; [preview release]; [proposals release];
+    [samples release]; [draft release]; [erased release]; [preview release]; [proposals release]; [previewIDs release];
     [heldShape release]; [snapTargets release];
     [super dealloc];
 }
@@ -318,6 +319,8 @@ static NSArray *LNTranslate(NSArray *list, NSSet *keys, CGFloat dx, CGFloat dy) 
     if (!proposed) newDraft = NO;
     NSArray *copy = [proposed copy];
     [proposals release]; proposals = copy;
+    [previewIDs release];
+    previewIDs = proposed ? [[NSSet alloc] initWithArray:[proposed valueForKey:@"id"]] : nil;
     if (![proposals count] && reviewingBounds) {
         reviewingBounds = NO;
         zoom = savedZoom; origin = savedOrigin; fitting = savedFitting;
@@ -407,7 +410,30 @@ static NSArray *LNTranslate(NSArray *list, NSSet *keys, CGFloat dx, CGFloat dy) 
 - (void)showProposalBounds {
     if (editor || gesture) return;
     NSRect content = NSZeroRect;
-    for (NSDictionary *o in proposals) content = NSUnionRect(content,LNFrame(o));
+    for (NSDictionary *o in proposals) {
+        content = NSUnionRect(content,LNFrame(o));
+        NSString *anchor=[o objectForKey:@"anchor"];
+        NSDictionary *target=anchor && !newDraft ? LNFind(objects,anchor) : nil;
+        if (target) content=NSUnionRect(content,LNFrame(target));
+    }
+    // Keep nearby branches visible in a small diagram. A large board must
+    // never shrink a single finding to a speck.
+    if (!newDraft && [objects count]<=128 && !LNNotebook(paper)) {
+        NSRect diagram=content;
+        BOOL context=NO;
+        for (NSDictionary *o in objects) {
+            if (!LNShape(o) && !LNConnector(o)) continue;
+            if ([previewIDs containsObject:LNKey(o)]) context=YES;
+            else diagram=NSUnionRect(diagram,LNFrame(o));
+        }
+        for (NSDictionary *o in proposals) if ([o objectForKey:@"anchor"]) context=YES;
+        if (context) {
+            NSSize available=NSInsetRect([self bounds],LMSpace6,LMSpace6).size;
+            NSView *owner=[self superview];
+            if ([owner respondsToSelector:@selector(canvasBottomInset)]) available.height-=[owner canvasBottomInset];
+            if (LMCanvasFit(available,diagram.size,NO)>=.75) content=diagram;
+        }
+    }
     [self fitRect:content review:YES];
 }
 - (void)setMinimumPages:(NSUInteger)minimum {
@@ -833,11 +859,12 @@ static NSArray *LNTranslate(NSArray *list, NSSet *keys, CGFloat dx, CGFloat dy) 
             (!preview || [preview objectAtIndex:i] == [objects objectAtIndex:i])) continue;
         NSDictionary *o = [(preview ?: objects) objectAtIndex:i];
         if (annotationsHidden && ![[o objectForKey:@"locked"] boolValue]) continue;
+        if (previewIDs && [previewIDs containsObject:LNKey(o)]) continue;
         if ([erased containsObject:LNKey(o)] || [LNKey(editing) isEqual:LNKey(o)]) continue;
         [self drawObject:o proposed:NO];
     }
     if (draft) [self drawObject:heldShape ?: draft proposed:NO];
-    if ([selection count]>1) {
+    if (!proposals && [selection count]>1) {
         NSRect box = LNSelectionBounds(preview ?: objects,selection);
         [LMColorAccentText() set];
         NSBezierPath *outline = [NSBezierPath bezierPathWithRect:NSInsetRect(box,-LMSpace1/zoom,-LMSpace1/zoom)];
@@ -857,6 +884,26 @@ static NSArray *LNTranslate(NSArray *list, NSSet *keys, CGFloat dx, CGFloat dy) 
             [lines lineToPoint:NSMakePoint(NSMaxX(region),guides.y)];
         }
         [LMColorAccentText() setStroke]; [lines setLineWidth:LMStrokeRule/zoom]; [lines stroke];
+    }
+    // A leader belongs to the review, never to the exported drawing.
+    // Selecting a saved finding brings the same relationship back into view.
+    NSArray *findings=proposals;
+    if (!proposals && [selection count]==1 && !annotationsHidden && !gesture) {
+        NSDictionary *o=LNFind(objects,[selection anyObject]);
+        if ([o objectForKey:@"anchor"]) findings=[NSArray arrayWithObject:o];
+    }
+    if (!newDraft) for (NSDictionary *o in findings) {
+        NSString *key=[o objectForKey:@"anchor"];
+        NSDictionary *target=key ? LNFind(objects,key) : nil;
+        if (!target || NSIntersectsRect(LNFrame(target),LNFrame(o))) continue;
+        NSBezierPath *leader=[NSBezierPath bezierPath];
+        [leader moveToPoint:LNAnchor(target,LNCenter(LNFrame(o)))];
+        [leader lineToPoint:LNAnchor(o,LNCenter(LNFrame(target)))];
+        [LMColorAccentText() setStroke];
+        CGFloat dash[]={LMSpace1/zoom,LMSpace1/zoom};
+        [leader setLineDash:dash count:2 phase:0];
+        [leader setLineWidth:LMStrokeRule/zoom];
+        [leader stroke];
     }
     if ([proposals count]) {
         NSRect group = NSZeroRect;

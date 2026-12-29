@@ -41,7 +41,7 @@ static NSString *const optionIDs[] = {@"hold",@"scratch",@"circle",@"snap"};
     NSArray *notes, *memberships;
     NSString *currentID, *filter, *tool, *ink, *query;
     NSMutableDictionary *positions;
-    BOOL previewing, captured, shared, focused, selecting, detailsOpen, selectedObjects, resizing;
+    BOOL draftPreview, captured, shared, focused, selecting, detailsOpen, selectedObjects, resizing;
     LMPane resizingPane;
     LMPane page;
     LMLayout columns;

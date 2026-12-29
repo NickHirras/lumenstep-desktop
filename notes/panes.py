@@ -48,6 +48,34 @@ def sample():
         item('ink', min(xs), min(ys), max(xs) - min(xs), max(ys) - min(ys),
              width=width, color=color, points=samples)
 
+    if os.getenv('LUMEN_INK_TEST'):
+        notes.append(dict(id='ink', revision='1', title='Field work', collections=['Field notes'],
+                          paper='ruled', shared=False, objects=[]))
+        # Hand-plotted pen samples, with a previously corrected private reading.
+        letters = {
+            'C': [(17, 3), (10, 0), (3, 6), (0, 18), (2, 25), (10, 27), (17, 22)],
+            'a': [(14, 14), (9, 10), (2, 15), (1, 24), (4, 27), (10, 24), (16, 10), (12, 24), (15, 27)],
+            'l': [(0, 21), (8, 12), (11, 2), (9, 0), (5, 6), (1, 24), (4, 27), (10, 23)],
+            'B': [(0, 26), (6, 1), (0, 4), (15, 0), (19, 4), (14, 12), (5, 14), (18, 14),
+                  (20, 20), (14, 26), (0, 26)],
+            'o': [(13, 11), (6, 12), (0, 20), (2, 26), (9, 26), (15, 17), (12, 11), (7, 14)],
+            'b': [(0, 25), (9, 0), (0, 22), (11, 11), (15, 14), (13, 21), (6, 26), (1, 23)],
+            'F': [(2, 27), (8, 0), (0, 3), (20, 1), (7, 2), (5, 14), (15, 12)],
+            'i': [(5, 10), (1, 26), (8, 24)],
+            'e': [(0, 22), (12, 15), (10, 10), (4, 13), (0, 24), (5, 27), (15, 22)],
+            'g': [(13, 14), (8, 10), (0, 19), (1, 26), (6, 25), (16, 11), (7, 38), (0, 41), (-3, 36), (16, 24)],
+        }
+        for row, label in enumerate(('Call Bob', 'File log')):
+            x, y = 100, 85 + 72 * row
+            for char in label:
+                points = letters.get(char)
+                if points:
+                    pen([(x + 1.55*a, y + 1.55*b) for a, b in points], '#4263eb', 3)
+                    if char == 'i':
+                        pen([(x+10, y+5), (x+11, y+6)], '#4263eb', 3)
+                x += 20 if char in 'il ' else 30
+        notes[-1]['handwriting'] = [dict(ids=list(notes[-1]['objects']), text='Call Bob\nFile log')]
+
     page('North ridge', 'Field notes', 'Catch the light just above the tree line.')
     pen([(468 + 29 * math.cos(t / 8), 140 + 29 * math.sin(t / 8)) for t in range(53)], '#ed9022', 5)
     pen([(44, 260), (90, 228), (135, 173), (149, 181), (181, 150), (202, 169), (235, 209),
@@ -177,7 +205,8 @@ def shot(name):
     if not left:
         move(width - 1, height - 1)
     time.sleep(.3)
-    subprocess.run(['grim', f'/out/{name}.png'], check=True)
+    region = ['-g', '170,112 1260x800'] if os.getenv('LUMEN_INK_TEST') else []
+    subprocess.run(['grim', *region, f'/out/{name}.png'], check=True)
 
 
 def size(w, h):
@@ -242,6 +271,107 @@ def drawing_tools():
     remaining = controls()
     assert 'Ready?' not in remaining and 'Trip checklist' in remaining, remaining
     print('Ink chooser, wireframes, selection zoom, per-note viewport and one-step Undo passed')
+
+
+def intelligence():
+    import base64
+
+    def command(action, allowed=True, **fields):
+        result = subprocess.run(['/usr/bin/lumen-notes', '--json'], text=True, capture_output=True,
+                                input=json.dumps(dict(action=action, agent=True, **fields)), timeout=9)
+        reply = json.loads(result.stdout)
+        assert reply['ok'] == allowed, (action, reply)
+        return reply
+
+    def wait(label):
+        for _ in range(45):
+            views = controls()
+            if label in views:
+                return views
+            time.sleep(.1)
+        raise AssertionError((label, views))
+
+    def press(label):
+        tap(wait(label), label)
+        time.sleep(.3)
+
+    layout(True, True, True, 1260)
+    shortcut('a')
+    shortcut('6')
+    shot('wheel')
+    assert 'Ask Assistant' in controls(), controls()
+    subprocess.run(['wtype', '-k', 'Escape'], check=True)
+    shortcut('u')
+    wait('Open Assistant')
+    shortcut('a')
+    subprocess.run(['wtype', 'Which task should I start first?'], check=True)
+    shot('question')
+    subprocess.run(['wtype', '-k', 'Escape'], check=True)
+    shortcut('9')
+    wait('Preview')
+    shortcut('a')
+    subprocess.run(['wtype', 'Call Bob', '-k', 'Return', '[x] File log'], check=True)
+    shot('reading')
+    shortcut('Return')
+    wait('Accept proposal')
+    shot('checklist')
+    command('selection', allowed=False)
+    press('Accept proposal')
+    assert {'Unchecked, Call Bob', 'Checked, File log'} <= controls().keys(), controls()
+    shortcut('z')
+    time.sleep(.3)
+    assert 'Unchecked, Call Bob' not in controls() and 'Pen stroke' in controls()
+    subprocess.run([sys.executable, '-B', '/notes/agent-test.py', 'private', 'diagram'], check=True)
+    press('Accept proposal')
+    command('selection', allowed=False)
+    press(next(k for k in controls() if k.startswith('Allow Agent Access')))
+    picked = command('selection')
+    target = dict(id=picked['id'], revision=picked['revision'])
+    image = base64.b64decode(command('render', **target)['png'], validate=True)
+    assert image.startswith(bytes.fromhex('89504e470d0a1a0a'))
+    graph = command('inspect', id=picked['id'])
+    assert len(graph['nodes']) == 5 and len(graph['edges']) == 4
+    nodes = {o['text']: o['id'] for o in graph['nodes']}
+    updates = [dict(id=nodes['Amount valid?'], text='Bank confirmed?'),
+               dict(id=nodes['Decline deposit'], text='Retry payment')]
+    command('patch', updates=updates, **target)
+    assert command('read', id=picked['id'])['note']['revision'] == picked['revision']
+    shortcut('y')
+    wait('Preview Changes')
+    shot('changes')
+    views = controls()
+    press(next(k for k in views if 'Retry payment' in k))
+    press('Preview Changes')
+    shot('patch')
+    press('Accept proposal')
+    accepted = command('read', id=picked['id'])['note']
+    labels = {o.get('text') for o in accepted['objects']}
+    assert 'Bank confirmed?' in labels and 'Decline deposit' in labels and 'Retry payment' not in labels
+    command('patch', allowed=False, updates=updates, **target)
+    shortcut('z')
+    time.sleep(.35)
+    restored = command('read', id=picked['id'])['note']
+    assert 'Amount valid?' in {o.get('text') for o in restored['objects']}
+    command('review', id=picked['id'], revision=restored['revision'],
+            findings=[dict(target=nodes['Amount valid?'], text='A timeout may leave a deposit pending.',
+                           action='Check the transaction status before retrying.')])
+    wait('Accept proposal')
+    shot('finding')
+    press('Dismiss proposal')
+    assert command('read', id=picked['id'])['note']['revision'] == restored['revision']
+    command('table', title='Deposit cases', columns=['State', 'Next step'],
+            rows=[['Confirmed', 'Post credit'], ['Pending', 'Check status'], ['Declined', 'Send notice']])
+    wait('Accept proposal')
+    shot('table')
+    press('Dismiss proposal')
+    command('wireframe', title='Deposit form', controls=[dict(kind=k, label=v) for k, v in [
+        ('heading', 'Deposit funds'), ('field', 'Account'), ('field', 'Amount'),
+        ('check', 'Email me a receipt'), ('button', 'Review deposit')]])
+    wait('Accept proposal')
+    shot('wireframe')
+    press('Dismiss proposal')
+    press('Close')
+    print('Ink, private selection, diagram inspection, region PNG, selective patch, undo and review passed.')
 
 
 def verify_notebook(original):
@@ -546,7 +676,9 @@ with subprocess.Popen([sys.executable, '-B', '/desktop/pointer.py'],
                       stdin=subprocess.PIPE, text=True) as pointer:
     app = subprocess.Popen(['/usr/bin/lumen-notes'])
     try:
-        if os.getenv('LUMEN_FOLIO_TEST'):
+        if os.getenv('LUMEN_INK_TEST'):
+            intelligence()
+        elif os.getenv('LUMEN_FOLIO_TEST'):
             original = Path('/tmp/Trail survey.pdf').read_bytes()
             notebook()
         else:

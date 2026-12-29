@@ -362,7 +362,7 @@ static NSString *LNFavoriteTitle(NSDictionary *item) {
 }
 - (void)drawRect:(NSRect)damage {
     [super drawRect:damage];
-    if ([self icon] >= 0) return;
+    if ([self icon] >= 0 || [[self title] length]) return;
     NSRect box = NSMakeRect(NSMidX([self bounds])-LMSizeIcon/2,NSMidY([self bounds])-LMSizeIcon/2,LMSizeIcon,LMSizeIcon);
     NSColor *ink = [self accessibilitySelected] ? LMColorAccentText() : LMColorInk();
     if ([command isEqual:@"favorite"]) {
@@ -706,10 +706,11 @@ static NSString *LNFavoriteTitle(NSDictionary *item) {
 @interface LNNotice : NSView {
     LMScrollView *scroll;
     NSTextView *body;
-    LMBarButton *dismiss, *accept;
+    LMBarButton *changes, *dismiss, *accept;
 }
 - (id)initIn:(LNWorkspace *)workspace review:(BOOL)review;
 - (void)show:(NSString *)message;
+- (BOOL)hasMessage;
 - (void)placeIn:(NSRect)area scale:(CGFloat)scale;
 - (NSArray *)keyViews;
 @end
@@ -728,11 +729,16 @@ static NSString *LNFavoriteTitle(NSDictionary *item) {
         [[body textContainer] setWidthTracksTextView:YES];
         [body setAutoresizingMask:NSViewWidthSizable];
         [scroll setDocumentView:body]; [self addSubview:scroll];
-        dismiss = LNButton(self,review ? @"Dismiss proposal" : @"Close message",
+        dismiss = LNButton(self,review ? @"dismiss" : @"Close message",
                            review ? @"Dismiss" : @"",review ? -1 : (NSInteger)LMIconClose,workspace);
         if (review) {
+            changes = LNButton(self,@"chooseChanges",@"Choose Changes…",-1,workspace);
+            [changes setToolTip:[changes title]];
+            [changes setTonal:YES];
+            [dismiss setToolTip:@"Dismiss proposal"];
             [dismiss setTonal:YES];
-            accept = LNButton(self,@"Accept proposal",@"Accept",-1,workspace);
+            accept = LNButton(self,@"accept",@"Accept",-1,workspace);
+            [accept setToolTip:@"Accept proposal"];
             [accept setPrimary:YES];
         }
         [self setHidden:YES];
@@ -747,34 +753,51 @@ static NSString *LNFavoriteTitle(NSDictionary *item) {
         [body scrollRangeToVisible:NSMakeRange(0,0)];
     }
 }
-- (NSArray *)keyViews { return [NSArray arrayWithObjects:body,dismiss,accept,nil]; }
+- (BOOL)hasMessage { return [[body string] length]>0; }
+- (NSArray *)keyViews {
+    return changes ? [NSArray arrayWithObjects:body,changes,dismiss,accept,nil]
+                   : [NSArray arrayWithObjects:body,dismiss,nil];
+}
 - (void)placeIn:(NSRect)area scale:(CGFloat)s {
-    if (![[body string] length] || NSIsEmptyRect(area)) { [self setHidden:YES]; return; }
+    if (![self hasMessage] || NSIsEmptyRect(area)) { [self setHidden:YES]; return; }
     CGFloat inset = LMSpace3, w = MIN(NSWidth(area)-2*inset,LMLayoutSettingsFormMax);
-    CGFloat h = MAX(LMSizeTarget,ceil(LMTypeLabelHeight*s)+LMSpace2);
+    CGFloat h = MAX(accept ? LMSizeTouchTarget : LMSizeTarget,ceil(LMTypeLabelHeight*s)+LMSpace2);
     BOOL rtl = LMViewIsRTL(self);
-    for (LMBarButton *b in [NSArray arrayWithObjects:dismiss,accept,nil]) {
+    for (LMBarButton *b in [NSArray arrayWithObjects:dismiss,accept,changes,nil]) {
         [b setFont:LMFont(LMTypeActionSize*s,NO)];
         [b configure:[b command] label:[b title] selected:NO palette:LMPaletteCurrent()];
     }
-    BOOL multiline = [[body string] rangeOfString:@"\n"].location != NSNotFound;
-    CGFloat textH = MAX(h,ceil((multiline ? 4 : 2)*LMTypeLabelHeight*s));
-    CGFloat buttonH = accept ? h+LMSpace2 : 0;
-    textH = MAX(h,MIN(textH,NSHeight(area)-buttonH-2*inset));
+    CGFloat room = w-2*inset, gap = LMSpace2;
+    CGFloat acceptW = 0, dismissW = 0, changesW = 0;
+    BOOL stacked = NO;
+    if (accept) {
+        acceptW = MAX(LMSizeButtonMinWidth,[accept fittingSize].width);
+        dismissW = MAX(LMSizeButtonMinWidth,[dismiss fittingSize].width);
+        [changes setTitle:[changes toolTip]];
+        if ([changes fittingSize].width+acceptW+dismissW+2*gap>room) [changes setTitle:@"Changes"];
+        changesW = [changes fittingSize].width;
+        stacked = changesW+acceptW+dismissW+2*gap>room;
+    }
+    CGFloat buttonH = accept ? (stacked ? 2 : 1)*(h+gap) : 0;
+    NSFont *font = LMFont(LMTypeLabelSize*s,NO);
+    CGFloat textW = room-(accept ? 0 : h+LMSpace1);
+    CGFloat line = ceil(LMTypeLabelHeight*s);
+    CGFloat textH = MIN(4*line,LMTextHeight([body string],font,textW-LMSpace2)+LMSpace1);
+    // Keep the canvas fit target and its margins visible above the review.
+    CGFloat paper = accept ? LMSizeTouchTarget+2*LMSpace6 : 0;
+    textH = MAX(accept ? line : h,MIN(textH,NSHeight(area)-paper-buttonH-2*inset));
     CGFloat height = textH+buttonH+2*inset;
     LNPlace(self,NSMakeRect(round(NSMidX(area)-w/2),NSMaxY(area)-height,w,height));
     NSRect b = [self bounds];
-    CGFloat end = w-inset;
     if (accept) {
-        CGFloat a = MAX(LMSizeButtonMinWidth,[accept fittingSize].width);
-        end -= a; LNPlace(accept,LNBox(b,end,height-inset-h,a,h,rtl));
-        end -= LMSpace2;
-    }
-    CGFloat d = accept ? MAX(LMSizeButtonMinWidth,[dismiss fittingSize].width) : h;
-    LNPlace(dismiss,LNBox(b,end-d,accept ? height-inset-h : inset,d,h,rtl));
-    LNPlace(scroll,LNBox(b,inset,inset,w-2*inset-(accept ? 0 : h+LMSpace1),textH,rtl));
+        CGFloat y = height-inset-h;
+        LNPlace(changes,LNBox(b,inset,stacked ? y-h-gap : y,stacked ? room : changesW,h,rtl));
+        LNPlace(dismiss,LNBox(b,w-inset-acceptW-gap-dismissW,y,dismissW,h,rtl));
+        LNPlace(accept,LNBox(b,w-inset-acceptW,y,acceptW,h,rtl));
+    } else LNPlace(dismiss,LNBox(b,w-inset-h,inset,h,h,rtl));
+    LNPlace(scroll,LNBox(b,inset,inset,textW,textH,rtl));
     [scroll setScrollTextScale:s];
-    [body setFont:LMFont(LMTypeLabelSize*s,NO)];
+    [body setFont:font];
     [body setTextColor:LMColorInk()];
     [body setMinSize:NSMakeSize(0,textH)];
     [body setMaxSize:NSMakeSize(FLT_MAX,FLT_MAX)];
@@ -1086,6 +1109,7 @@ static NSString *LNFavoriteTitle(NSDictionary *item) {
 }
 - (void)setHasSelection:(BOOL)selected {
     if (selectedObjects==selected) return;
+    if (penMenu) [self dismissInk];
     selectedObjects=selected;
     [self arrange];
 }
@@ -1094,9 +1118,10 @@ static NSString *LNFavoriteTitle(NSDictionary *item) {
     return MAX(0,NSMaxY([canvas frame])-NSMinY([bottom frame]));
 }
 - (void)showProposal:(NSString *)message draftTitle:(NSString *)title {
-    if (previewing || title) {
-        previewing = title != nil;
-        [titleField setEditable:!previewing];
+    if ([message length]) [self dismissInk];
+    if (draftPreview || title) {
+        draftPreview = title != nil;
+        [titleField setEditable:!draftPreview];
         NSString *name = title ?: [list nameForKey:currentID] ?: @"";
         [titleField setStringValue:name];
         [titleField setToolTip:name];
@@ -1168,8 +1193,8 @@ static NSString *LNFavoriteTitle(NSDictionary *item) {
     shared = [[current objectForKey:@"shared"] boolValue];
     [share configure:@"Allow Agent Access" label:[share title] selected:shared palette:LMPaletteCurrent()];
     [share setIcon:shared ? LMIconChip : LMIconLock];
-    [share setToolTip:shared ? @"Agent access is on. Agents can read this note and propose additions. Click to turn off."
-                            : @"Allow Agent Access so agents can read this note and propose additions."];
+    [share setToolTip:shared ? @"Agent access is on. Agents can read text and geometry, render selected shapes and suggest changes. Click to turn off."
+                            : @"Allow Agent Access to share text and geometry, render selected shapes and review suggested edits."];
     NSString *style = [current objectForKey:@"paper"] ?: @"plain";
     NSString *name = [[style componentsSeparatedByString:@":"] lastObject];
     name = [name capitalizedString];
@@ -1322,6 +1347,9 @@ static NSString *LNFavoriteTitle(NSDictionary *item) {
 - (void)layoutDetail:(NSRect)r height:(CGFloat)h rtl:(BOOL)rtl {
     BOOL visible = !NSIsEmptyRect(r) && currentID;
     BOOL compact = [self singlePage];
+    // On one page, give a review the same room as a new draft. At large
+    // text sizes the editing tools would otherwise cover the entire preview.
+    BOOL previewing = draftPreview || ([review hasMessage] && (compact || focused));
     BOOL metadata = !previewing && !focused && (!compact || detailsOpen);
     BOOL pageButton = !metadata && !previewing && [[paper command] hasPrefix:@"notebook:"] &&
         (focused || NSWidth(r)>=2*LMSpace3+(5+canReturn)*(h+LMSpace1)-LMSpace1);
@@ -1713,7 +1741,7 @@ static NSString *LNFavoriteTitle(NSDictionary *item) {
     [chooser focusTip:[self currentTip]];
 }
 - (void)showPenMenuAt:(NSPoint)point {
-    if (previewing || !currentID || [canvas isHiddenOrHasHiddenAncestor] || ![self window]) return;
+    if (draftPreview || [review hasMessage] || !currentID || [canvas isHiddenOrHasHiddenAncestor] || ![self window]) return;
     [self dismissInk];
     penMenu = [[[LNRadialMenu alloc] initIn:self at:point] autorelease];
     LNInkButton *pen = [penMenu add:@"pen" name:[(LMBarButton *)[tools firstObject] toolTip]
@@ -1742,6 +1770,7 @@ static NSString *LNFavoriteTitle(NSDictionary *item) {
             alternative--;
         }
     }
+    if (selectedObjects) [penMenu addSelectionActionsAtScale:scale];
     [[penMenu add:@"cancel" name:@"Close Pen Menu" selected:NO] setIcon:LMIconClose];
     [penMenu placeIn:[canvas frame] above:[palette frame]];
     [penMenu focusFirst];
@@ -1753,7 +1782,8 @@ static NSString *LNFavoriteTitle(NSDictionary *item) {
     if ([key isEqual:@"cancel"]) return;
     if ([key isEqual:@"Ink color"]) [self openInkFrom:color];
     else if ([key isEqual:@"favorite"]) [self pickFavorite:sender];
-    else if ([key isEqual:@"writingZoom"]) [delegate workspaceAction:key value:nil];
+    else if ([key isEqual:@"writingZoom"] || [key isEqual:@"askInk"] || [key isEqual:@"convert.text"])
+        [delegate workspaceAction:key value:nil];
     else {
         if ([key isEqual:@"pen"]) key = tipIDs[[sender tag]];
         [delegate workspaceAction:@"tool" value:key];
@@ -1964,7 +1994,7 @@ static NSString *LNFavoriteTitle(NSDictionary *item) {
         [delegate workspaceAction:@"tool" value:sender==[tools firstObject] ? tipIDs[penTip] : [sender command]];
     } else if ([sender superview] == notice) [self showMessage:nil];
     else if ([sender superview] == review) {
-        [delegate workspaceAction:[[sender command] isEqual:@"Accept proposal"] ? @"accept" : @"dismiss" value:nil];
+        [delegate workspaceAction:[sender command] value:nil];
     } else {
         [delegate workspaceAction:sender==undo ? @"undo" : @"redo" value:nil];
     }

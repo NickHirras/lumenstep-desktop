@@ -62,11 +62,15 @@ Keep previews out of storage and publish one undoable change per gesture.
 
 ## Read selected handwriting
 
-Keep selection, local recognition and sending material to an assistant separate actions. Read only selected ink on the device, away from the input loop. Let the writer correct or clear the search words and retain the original strokes. Discard a late reading if the selection, revision or session changes. Never make a private reading searchable by agents. For an assistant request, show the selected material and model in the composer and wait for Send.
+Keep selection, local recognition and sending material to an assistant separate actions. Read only selected ink on the device, away from the input loop. A separate, explicit library indexing action may read unindexed ink in the background. Explain its scope, preserve corrections, skip changed revisions and let the person stop or undo the batch. Let the writer correct or clear the search words and retain the original strokes. Discard a late reading if the selection, revision or session changes. Never make a private reading searchable by agents. For an assistant request, show the selected material and model in the composer and wait for Send.
 
-## Review additions on paper
+A handwriting conversion makes a second, editable object. Show the reading in a multiline editor before arranging words, tables or formulas. Keep line breaks meaningful. Support Return to add a line, Ctrl+Return to preview and Escape to cancel. Keep corrections to private search words separate from conversions into ordinary shared content.
+
+## Review changes on paper
 
 Keep a user's marks intact when importing a selection or reviewing a suggestion. Show each addition at its proposed position, at a readable scale, with one dashed boundary around the group. Reserve room for review actions before fitting the preview. Keep proposed items out of the saved document, accessibility selection, exports and agent reads until **Accept**. Name the destination and explain the consequence. A new draft must say that it creates a separate note.
+
+For replacements, render the result in place. Name the source of the change and show the old and new labels in the chooser. Keep a finding and its subject visible together, connected by a temporary guide. Keep the guide out of the document. Offer a way to choose individual changes before acceptance. Rebuild that preview from the original each time. Exclude connectors that would lose an endpoint and explain the omission.
 
 Offer **Dismiss** and **Accept** in the canvas and from the keyboard. Dismiss restores the previous view. Accept makes a single undoable edit and selects the additions. Recheck the target revision and access before committing. If either changes, discard the preview and explain how to obtain a fresh one. Undoing artwork must never grant access.
 
@@ -97,6 +101,8 @@ editable separately. Hiding them must also hide their accessibility targets.
 Never infer a physical length from a photograph without a known scale.
 
 ## Acceptance
+
+Run `bash notes/intelligence-test` in light and dark appearance. Select a handwritten list, check the unsent question and cancel it. Correct the second line, preview a checklist and undo the conversion. Verify that the ink survives. Confirm that a private selection cannot be read through agent tools. In a shared diagram, include only one of two changes, check the preview against the saved revision and undo. Reject a stale edit. Dismiss a finding and check its target is unchanged.
 
 Select a handwritten word on top of a picture. Correct the suggested reading, find it locally and verify an agent search cannot match it. Delete one of its strokes and undo. Repeat while changing selections during recognition. Open a diagram request from the selection and cancel before sending. Review a sample generated diagram in portrait and landscape, move a node and check its labels and attached connectors in the export.
 
