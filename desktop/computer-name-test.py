@@ -4,9 +4,9 @@
 Each mode is one caller. `policy` reads what Ubuntu's rule asks of whoever
 renames a computer. `asked` is a person: with nothing to ask them for a
 password, then dismissing the prompt, then giving the administrator's
-password. `serial` reveals the serial number, `asked` for a password or not.
-`root` is asked nothing, and `unanswered` is a computer whose
-hostnamed is gone.
+password. `unasked` is an administrator whom sudo lets act without one.
+`serial` reveals the serial number, `asked` for a password or not. `root` is
+asked nothing, and `unanswered` is a computer whose hostnamed is gone.
 """
 import os
 from pathlib import Path
@@ -98,6 +98,15 @@ elif mode == 'asked':
     named(after)
     print(f'{os.environ.get("HOME", "").rsplit("/", 1)[-1]}: no way to ask, a dismissed prompt and a wrong password '
           f'change nothing, and the administrator’s password renames the computer {after}')
+elif mode == 'unasked':
+    before, after = sys.argv[2:4]
+    assert os.getuid() != 0
+    named(before)
+    dialog = Dialog('--dismiss')
+    assert service.set(after) == after
+    assert dialog.asked() == []
+    named(after)
+    print(f'an administrator whom sudo asks for no password renames the computer {after} without one')
 elif mode == 'root':
     before = sys.argv[2]
     assert os.getuid() == 0

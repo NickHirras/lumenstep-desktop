@@ -12,6 +12,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import testenv
 testenv.isolate()
 
+import computer_name
 import system_info
 
 
@@ -275,7 +276,7 @@ class SystemInfoTest(unittest.TestCase):
         """Reveal the serial number with sudo's replies made up, and polkit's way standing by."""
         gio = MagicMock()
         gio.Gio.bus_get_sync.return_value.call_sync.return_value.unpack.return_value = ('FROM-POLKIT',)
-        with patch.object(system_info.subprocess, 'run', side_effect=replies) as run, \
+        with patch.object(computer_name.subprocess, 'run', side_effect=replies) as run, \
                 patch.dict(sys.modules, {'gi': MagicMock(repository=gio), 'gi.repository': gio}):
             try:
                 serial = system_info.reveal_hardware_serial()
@@ -289,10 +290,10 @@ class SystemInfoTest(unittest.TestCase):
         def said(text):
             return subprocess.CompletedProcess([], 0, stdout=text)
         refused = subprocess.CalledProcessError(1, 'sudo')
-        self.assertEqual(self.reveal(said(b''), said(b'{"type":"s","data":["FRAN1234"]}')), ('FRAN1234', False))
+        self.assertEqual(self.reveal(said(''), said('{"type":"s","data":["FRAN1234"]}')), ('FRAN1234', False))
         # Firmware without a serial number is an answer: a password would not change it.
-        self.assertEqual(self.reveal(said(b''), said(b'{"type":"s","data":["Default string"]}')), (None, False))
-        for replies in ((refused,), (said(b''), refused), (FileNotFoundError(),), (said(b''), said(b'nonsense')),
+        self.assertEqual(self.reveal(said(''), said('{"type":"s","data":["Default string"]}')), (None, False))
+        for replies in ((refused,), (said(''), refused), (FileNotFoundError(),), (said(''), said('nonsense')),
                         (subprocess.TimeoutExpired('sudo', 15),)):
             self.assertEqual(self.reveal(*replies), ('FROM-POLKIT', True))
 

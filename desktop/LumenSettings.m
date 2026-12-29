@@ -6681,7 +6681,7 @@ static BOOL wholeState(id message) {
     NSDictionary *info=field(state,@"computerName");
     if (decision || sheet || pairingSheet || !number(info,@"editable") || number(info,@"busy")) return;
     LMFormSheet *asked=[LMFormSheet presentFormIn:[self window] header:0 title:@"Change Computer Name"
-        explanation:@"Other computers and devices on a network see this computer by this name. Changing it needs an administrator’s password."
+        explanation:@"Other computers and devices on a network see this computer by this name. Changing it may need an administrator’s password."
         confirm:@"Change" target:self action:@selector(computerNameAnswered:)];
     if (!asked) return;
     decision=[[NSArray alloc] initWithObjects:@"computerName.set",nil];

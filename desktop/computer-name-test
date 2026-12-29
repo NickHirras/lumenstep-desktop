@@ -8,7 +8,7 @@
 # agent stands in for the password dialog, answered by store/test-agent.py.
 # The container has its own name, apart from this computer's, and goes away
 # afterwards. The same accounts then reveal a made-up serial number
-# (desktop/system_info.py), with and without a sudo rule that asks for no
+# (desktop/system_info.py), and the administrator renames it once more, with and without a sudo rule that asks for no
 # password. Needs the network for Ubuntu's packages.
 #
 # hostnamed and polkit are started by hand: a container may not build the
@@ -63,6 +63,8 @@ if [[ ${1:-} == inside ]]; then
     as ada serial asked
     echo 'ada ALL=(ALL:ALL) NOPASSWD: ALL' >/etc/sudoers.d/ada && chmod 440 /etc/sudoers.d/ada
     as ada serial unasked
+    as ada unasked maya-laptop ada-tablet
+    timeout 60 python3 -IB /desktop/computer-name-test.py root ada-tablet
     pkill -x systemd-hostnam
     timeout 120 python3 -IB /desktop/computer-name-test.py unanswered
     echo 'Verified renaming a computer and revealing its serial number through the real hostnamed and polkit'
