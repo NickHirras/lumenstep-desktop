@@ -1488,14 +1488,23 @@ class Usage:
         if agent is None or self._away():
             return False
         with self._lock:
-            if (agent_id in self._reading or agent_id in self._signing_in
-                    or not self._public(agent, self._clock())['early_reset_offer']):
+            if agent_id in self._signing_in or agent_id not in RESETS:
                 return False
-            record, account = self._mark(agent_id), self._accounts.get(agent_id, 0)
-            self._asked.add(agent_id)
-            # Until it says how one ended, a second try is the same request and cannot use a second reset.
-            record.update(key=record['key'] or str(uuid.uuid4()), result='')
+            # A person said yes, so they are told when none is used: the agent is being read, or the offer is gone.
+            refused = ('busy' if agent_id in self._reading else
+                       '' if self._public(agent, self._clock())['early_reset_offer'] else 'changed')
+            record = self._record(agent_id)
+            if refused:
+                record['result'] = record['result'] or refused   # how the last one ended stays
+            else:
+                self._mark(agent_id)
+                account = self._accounts.get(agent_id, 0)
+                self._asked.add(agent_id)
+                # Until it says how one ended, a second try is the same request and cannot use a second reset.
+                record.update(key=record['key'] or str(uuid.uuid4()), result='')
         self._changed()
+        if refused:
+            return False
         self._start(lambda: self._use_reset(agent, record, account))
         return True
 

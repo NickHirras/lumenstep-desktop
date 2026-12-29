@@ -1401,6 +1401,32 @@ class EarlyResetTests(Store):
         store.check()
         self.assertEqual(self.result(store), (None, 2, True))
 
+    def test_a_request_that_is_not_taken_says_so(self):
+        store = self.store(ask=usage.ask)
+        self.codex(88, 2, outcome='reset')
+        store.check()
+        self.now += 120
+        self.held = []
+        store.turn_ended('codex', told=False, limited=False)   # a read that nobody asked for is on its way
+        self.assertEqual((len(self.held), store.public()['checking']), (1, False))
+        self.assertFalse(store.early_reset('codex'))
+        self.assertEqual((self.result(store), self.keys()), (('busy', 2, True), []))
+        for work in self.held:
+            work()
+        self.held = None
+        self.assertTrue(store.early_reset('codex'))   # the next press is taken
+        self.assertEqual((self.result(store)[0], len(self.keys())), ('reset', 1))
+        self.assertFalse(store.early_reset('codex'))   # none is offered now, and how the last one ended stays
+        self.assertEqual(self.result(store)[0], 'reset')
+        self.now += 60
+        store.check()
+        self.assertIsNone(self.result(store)[0])
+        gone = self.store(ask=usage.ask)
+        self.codex(88, 0)
+        gone.check()
+        self.assertFalse(gone.early_reset('codex'))
+        self.assertEqual((self.result(gone), len(self.keys())), (('changed', 0, False), 1))   # the one from before
+
     def test_a_second_try_is_the_same_request(self):
         store = self.store(ask=usage.ask)
         store.check()

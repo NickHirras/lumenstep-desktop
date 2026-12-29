@@ -111,7 +111,7 @@ static NSDictionary *usageCleanAgent(NSDictionary *raw, NSString *identifier) {
         usageFit([raw objectForKey:@"name"], UsageAgentNameMost), @"name", usageFit([raw objectForKey:@"plan"], UsageNameMost), @"plan",
         usageWord(raw, @"note", @"after_next_reply not_shared billed_by_use needs_update no_answer not_understood"), @"note",
         usageFit([raw objectForKey:@"note_version"], UsageNameMost), @"note_version", usageFit([raw objectForKey:@"page"], UsagePageMost), @"page",
-        usageWord(raw, @"early_reset_result", @"reset nothing_to_reset none_left already_used failed"), @"early_reset_result", nil];
+        usageWord(raw, @"early_reset_result", @"reset nothing_to_reset none_left already_used failed busy changed"), @"early_reset_result", nil];
     NSString *state = usageWord(raw, @"state", @"ok low out over unknown unreported error"), *binding = usageText(raw, @"binding");
     // Enough of the limits for any agent, and always the one that the state speaks about.
     NSMutableArray *limits = [NSMutableArray array];
@@ -599,6 +599,9 @@ static NSString *usageResetResult(NSDictionary *agent) {
     if ([result isEqual:@"none_left"]) return @"No early resets are left.";
     if ([result isEqual:@"already_used"]) return @"This early reset was already used.";
     if ([result isEqual:@"failed"]) return @"The early reset couldn’t be confirmed. Check again before you try once more.";
+    // The broker took no request: it was reading the agent, or the offer had gone by the time it looked.
+    if ([result isEqual:@"busy"]) return UsageOfferBusy;
+    if ([result isEqual:@"changed"]) return UsageOfferChanged;
     return @"";
 }
 // Beside an agent's name in a menu. Nothing while it has room.

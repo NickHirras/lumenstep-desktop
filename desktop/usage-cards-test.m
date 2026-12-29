@@ -349,6 +349,10 @@ int main(void) {
     HOLDS(!usageOfferRefused(terms, still, now));
     SAYS(usageOfferRefused(terms, reads, now), UsageOfferBusy);
     SAYS(usageOfferRefused(terms, nil, now), UsageOfferChanged);
+    // The broker says the same when it took none.
+    SAYS(usageResetResult(usageCleanAgent(json(@"{'id':'codex','early_reset_result':'busy'}"), @"codex")), UsageOfferBusy);
+    SAYS(usageResetResult(usageCleanAgent(json(@"{'id':'codex','early_reset_result':'changed'}"), @"codex")), UsageOfferChanged);
+    SAYS(usageResetResult(usageCleanAgent(json(@"{'id':'codex','early_reset_result':'whatever'}"), @"codex")), @"");
     HOLDS(usageSameOffer(terms, terms, now) && usageSameOffer(terms, OFFER(@"week", sunday + 20, 2, @"true"), now));
     HOLDS(!usageSameOffer(terms, nil, now) && !usageSameOffer(terms, OFFER(@"week", sunday, 2, @"false"), now));
     HOLDS(!usageSameOffer(terms, OFFER(@"week", sunday, 1, @"true"), now) && !usageSameOffer(terms, OFFER(@"session", sunday, 2, @"true"), now));
