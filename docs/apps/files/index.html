@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Files — LumenStep</title>
-<meta name="description" content="Browse folders, archives, USB drives and cloud accounts in tabs. Open any archive like a folder, preview files with Space, and compress or extract safely with one-step Undo.">
+<meta name="description" content="Browse folders, hourly File History, archives, USB drives and cloud accounts in tabs. Recover deleted files in place, pair a password-protected Backup Drive, preview with Space, and undo file operations with Ctrl+Z.">
 <link rel="icon" href="../../favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="../../site.css">
 </head>
@@ -13,13 +13,25 @@
 <main>
 <header>
 <h1>Files</h1>
-<p>Browse folders, archives, USB drives and online accounts in one place. Preview with <kbd>Space</kbd>, work across tabs, and undo file operations with <kbd>Ctrl+Z</kbd>.</p>
-<div class="links"><a href="#archives">Browse archives</a><a href="#compress">Create archives</a><a href="#quick-look">Quick Look</a><a href="#locations">Drives &amp; cloud</a></div>
+<p>Browse folders, earlier versions, archives, USB drives and online accounts in one place. Preview with <kbd>Space</kbd>, scrub File History with <kbd>Ctrl+Y</kbd>, and undo file operations with <kbd>Ctrl+Z</kbd>.</p>
+<div class="links"><a href="#history">File History</a><a href="#backups">Backup Drives</a><a href="#archives">Browse archives</a><a href="#compress">Create archives</a><a href="#quick-look">Quick Look</a><a href="#locations">Drives &amp; cloud</a></div>
 </header>
 <figure>
 <a class="shot" href="../../screenshots/tour/files-archive-browse.webp"><img src="../../screenshots/tour/files-archive-browse.webp" width="1360" height="920" alt="Files browsing inside Archive.zip on the native Wayland desktop with the Extract All split button in the toolbar and Read Only (Archive) in the Inspector"></a>
 <figcaption>Browsing inside an archive · <a href="https://github.com/NickHirras/lumenstep-desktop/tree/main/files">Files guide ↗</a></figcaption>
 </figure>
+<section id="history">
+<div><h2>Step back in time right inside your folder.</h2>
+<p>Press <kbd>Ctrl+Y</kbd> (or click <b>History</b> in the toolbar) to open a quiet timeline strip without leaving your current folder, tabs or view. Turn on <b>Changed Here</b> to skip unchanged hours, or toggle <b>Show Removed</b> to spot files deleted past Trash along with when they disappeared.</p>
+<p>Preview earlier copies with <kbd>Space</kbd>, inspect text changes with <b>Compare with Current…</b>, and click <b>Restore</b> for an instant copy back into the folder. If a newer file already uses that name, LumenStep defaults to <b>Keep Both</b> so nothing is overwritten silently, and <kbd>Ctrl+Z</kbd> undoes the restore in one step.</p></div>
+<a class="shot" href="../../screenshots/tour/files-history.webp"><img loading="lazy" src="../../screenshots/tour/files-history.webp" width="1110" height="645" alt="Files browsing yesterday's File History in place with Changed Here, Show Removed revealing Old Sketch.txt, and a one-click Restore button"></a>
+</section>
+<section class="reverse" id="backups">
+<div><h2>Automatic hourly history, plus encrypted Backup Drives.</h2>
+<p>Installed systems keep hourly copies for 24 hours, daily copies for 30 days and any named milestones you save, while automatically skipping caches, Trash, containers, downloaded AI models and virtual machines. Open <b>System Settings → Backups &amp; Restore</b> to check space used, exclude extra folders or run <code>lumen history</code> from Terminal.</p>
+<p>Local history protects against mistakes, not a broken or lost computer. Pair a removable USB drive in <b>Backups &amp; Restore</b> for automatic password-protected backups whenever you plug it in, paused automatically during Battery Saver. Moving to a replacement PC? <b>Install LumenStep</b> detects an attached Backup Drive during setup so you can bring your personal files back safely.</p></div>
+<a class="shot" href="../../screenshots/tour/backups.webp"><img loading="lazy" src="../../screenshots/tour/backups.webp" width="1440" height="900" alt="System Settings Backups and Restore showing File History, a connected password-protected LumenStep Backup drive, excluded folders and System Restore"></a>
+</section>
 <section id="archives">
 <div><h2>Open an archive like a folder.</h2>
 <p>Double-click or press <kbd>Return</kbd> on a <code>.zip</code>, <code>.tar.gz</code>, <code>.tar.xz</code>, <code>.tar.zst</code>, <code>.7z</code> or <code>.rar</code> file to step right inside it—without unpacking anything to your disk first. Switch between Icons, List and Columns, search subfolders, or copy and drag out just the one file you need.</p>
