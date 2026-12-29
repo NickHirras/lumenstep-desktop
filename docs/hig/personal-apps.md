@@ -1,0 +1,50 @@
+# Personal Apps (`~/Apps/`), `LumenAppHost` & App Builder
+
+Part of the [LumenStep HIG](README.md). This is the design standard for live personal applications stored directly as folders inside `~/Apps/<Name>/`, the native Objective-C / LumenKit host ([LumenAppHost.m](../../desktop/LumenAppHost.m)), the zero-`pip` Python 3 SDK ([lumen_app_sdk.py](../../desktop/lumen_app_sdk.py)), the Bubblewrap worker ([lumen_app_worker.py](../../desktop/lumen_app_worker.py)), and the visual + conversational studio ([LumenAppBuilder.m](../../desktop/LumenAppBuilder.m)).
+
+**Describe an app, tweak a control, or edit a handler—hit Run, and use a real native Wayland app in milliseconds.** There is no packaging step, no separate install directory, no virtualenv, and no permission-dialog maze.
+
+## 1. Plain folders in `~/Apps/`
+
+Each personal app is a self-contained directory inside `~/Apps/`:
+
+```text
+~/Apps/MiniCRM/
+  app.json      # Window kind, menus, initial state and keyed LumenKit view tree
+  app.py        # Event handlers & logic (Python 3 stdlib + built-in `lumen` SDK)
+  assets/       # Optional images/templates included when sharing
+  data/         # Private runtime state & WAL SQLite database (`app.sqlite3`)
+```
+
+* **Zero-polling discovery.** `desktop/catalog.py` watches `~/Apps/` with `Gio.FileMonitor` (`inotify`). Adding, editing or deleting a folder updates **Super** / **All Apps** immediately with zero periodic timers and zero extra background processes at rest.
+* **True per-app Wayland identity.** `LumenAppHost` sets `NSProcessInfo`'s process name to `userapp-<slug>` before initializing AppKit, so every personal app gets its own Wayland `app_id`, Dock icon, running line, Live Activity ring badge, Global Menu, and **`Super+/` Actions** commands.
+* **Drag-to-Trash uninstall.** Because `Catalog` synthesizes desktop entries in memory and writable app state stays in `~/Apps/<Name>/data/`, moving the folder to Trash removes the app completely.
+
+## 2. Capabilities (built for real apps, not toys)
+
+* **Native LumenKit UI vocabulary:** `split` (adaptive collapse with Back at `< 680` / `320` units), `tabs`, `tab_sidebar`, `stack`, `group`, `scroll`, `toolbar`, `form` (`LMForm`), `table` (`NSTableView` + `LMTableColumns`), `list` (`LMRowList`), `reader` (`LMReader`), `chart` (`LMChartDraw` area/line/bars), `stat` (tabular numerals), `editor` (`NSTextView`), `markdown`, `html_preview`, and interactive 2D `canvas` (click-to-select, pointer drag-to-move, keyboard arrow nudging).
+* **Zero-`pip` `lumen` Python SDK (`from lumen import App`):**
+  * `ctx.db` — pre-opened WAL-mode SQLite (`query`, `exec`, `script`) stored at `data/app.sqlite3`.
+  * `ctx.open_file()` / `ctx.save_file()` — native `LMOpenPanel` / `LMSavePanel` Powerbox passing open file descriptors over `SCM_RIGHTS` with zero copies and atomic save commits.
+  * `ctx.confirm()` — native confirmation dialog.
+  * `ctx.progress()` — drives `LMProgress` / `LMLoadingIndicator` + Live Activities and honors **Stop** cancellation.
+  * `ctx.http_text()` / `ctx.http_json()` — direct for local apps; brokered HTTPS host-allowlisted for imported apps.
+  * `ctx.serve_static_preview()` — ephemeral `127.0.0.1` HTTP server for Website Builders and HTML tools.
+  * `ctx.ocr()` / `ctx.transcribe()` / `ctx.ask_ai()` / `ctx.send_to_notes()` / `ctx.notify()`.
+* **Five built-in starters:** **MiniCRM** (SQLite CRM + pipeline chart + CSV export), **PageStudio** (2D canvas Website Builder + HTML preview + browser preview), **FillUp** (SQLite fuel & MPG chart tracker), **CleanCSV** (batch Open/Save CSV deduplicator & filter), and **FieldSlips** (offline OCR & Whisper voice memo reader with Send to Notes).
+
+## 3. Unfreezable host, smart isolation & `.lumenapp` sharing
+
+* **Split-process supervision.** `LumenAppHost` runs `app.py` out-of-process over an anonymous `AF_UNIX` `socketpair()`. Actions taking longer than `300 ms` (`LMTimeActivityDelay`) reveal `LMLoadingIndicator` + **Stop**; a wedged handler ignoring cancel for `500 ms` is terminated and restarted cleanly with the last committed state. Unhandled Python exceptions show an inline banner with **Details…** and **Fix in App Builder** instead of crashing.
+* **Keyed hot-reload (`< 100 ms`).** Saving `app.json` or `app.py` reloads the running window via `inotify` or `Ctrl+R`, keeping the active field's text, caret range, selection, and window placement intact.
+* **Trust & Bubblewrap isolation.** Apps created on this device are recorded in a private HMAC-salted trust store (`~/.local/state/lumenstep/personal-apps-trust.json`, `0600`) and get normal networking while `bwrap` keeps real `$HOME`, `_PROTECTED_REL_PREFIXES` and Assistant records unmounted. External `.lumenapp` bundles default to `origin="imported"` (`bwrap --unshare-net`) until reviewed.
+* **1-click sharing (`.lumenapp`).** **Share App…** exports `app.json`, `app.py`, and `assets/` as `application/x-lumenstep-app` while strictly stripping `data/`, SQLite databases, and local trust metadata. Double-clicking a `.lumenapp` opens a capability review card in **App Builder** before unpacking into `~/Apps/` with an empty `data/` folder.
+
+## 4. Verification
+
+Run `./lumen personal-apps-test` to check:
+* 4-cell Light/Dark/`320px`/`200%` validation across all five starters (`< 100 ms` each).
+* Compact authoring guide + largest starter fitting inside the 4,096-token on-device model budget.
+* Automatic 1-turn validation repair during AI authoring.
+* `.lumenapp` export stripping personal databases and enforcing imported-app isolation.
+* Bubblewrap isolation (`0` credential bytes readable, `--unshare-net` on imported apps), `SCM_RIGHTS` FD Powerbox, wedged-worker recovery, and live Wayland `userapp-*` identity + hot-reload captures.

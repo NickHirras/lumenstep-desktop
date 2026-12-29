@@ -1,0 +1,8 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -eu
+app=${1:-/opt/LumenAppHost.app}
+mkdir -p "$app/Resources"
+echo '{ NSExecutable = LumenAppHost; NSPrincipalClass = NSApplication; }' >"$app/Resources/Info-gnustep.plist"
+gcc $(gnustep-config --objc-flags) -Wall -Wextra -Werror -Wno-unused-parameter -Wno-expansion-to-defined -std=gnu11 \
+    -o "$app/LumenAppHost" desktop/LumenAppHost.m $(gnustep-config --gui-libs) $(pkg-config --cflags --libs md4c)

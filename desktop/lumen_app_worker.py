@@ -1,0 +1,631 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Supervised Python 3 worker & Bubblewrap (`bwrap`) launcher for Personal Apps.
+
+Security posture:
+- Every personal app runs out-of-process over an anonymous `AF_UNIX` `socketpair()`.
+- `bwrap` mounts `/usr`, `/lib`, `/lib64` and the LumenStep SDK read-only, maps a
+  fresh tmpfs onto `/home`, and binds ONLY `~/Apps/<Name>/data/` writable at
+  `/home/app/data`. Real `$HOME`, `_PROTECTED_REL_PREFIXES` (`~/.ssh`, `~/.gnupg`,
+  keyrings, browser profiles, CLI agent credentials), and `assistant_records()` are
+  NEVER mounted into the worker namespace.
+- Locally created apps (`origin="local"`) may use normal stdlib networking and
+  ephemeral `127.0.0.1` preview servers.
+- Externally imported `.lumenapp` apps (`origin="imported"`) run with `--unshare-net`
+  and must route approved HTTPS requests through the host broker.
+"""
+from __future__ import annotations
+
+import array
+import importlib.util
+import json
+import os
+from pathlib import Path
+import select
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import traceback
+import types
+from typing import Any
+
+_HERE = Path(__file__).resolve().parent
+if str(_HERE) not in sys.path:
+    sys.path.insert(0, str(_HERE))
+
+import lumen_app_sdk  # noqa: E402
+
+_MAX_FRAME_BYTES = 16 * 1024 * 1024
+
+
+def _bwrap_usable() -> bool:
+    bwrap = shutil.which('bwrap')
+    if not bwrap:
+        return False
+    try:
+        proc = subprocess.run(
+            [bwrap, '--ro-bind', '/', '/', '--unshare-pid', '--proc', '/proc', '--dev', '/dev', '/bin/true'],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+            check=False,
+        )
+        return proc.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def build_bwrap_command(
+    app_dir: str | Path,
+    *,
+    child_fd: int = 3,
+    origin: str = 'imported',
+    allow_network: bool = False,
+    sdk_dir: str | Path | None = None,
+    python_bin: str = '/usr/bin/python3',
+) -> list[str]:
+    bwrap = shutil.which('bwrap') or 'bwrap'
+    app_path = Path(app_dir).resolve()
+    data_path = app_path / 'data'
+    data_path.mkdir(parents=True, exist_ok=True)
+    sdk_path = Path(sdk_dir or _HERE).resolve()
+
+    cmd = [
+        bwrap,
+        '--die-with-parent',
+        '--new-session',
+        '--unshare-pid',
+        '--unshare-ipc',
+        '--unshare-uts',
+    ]
+    if origin != 'local':
+        cmd.append('--unshare-net')
+
+    cmd.extend([
+        '--ro-bind', '/usr', '/usr',
+        '--symlink', 'usr/bin', '/bin',
+        '--symlink', 'usr/lib', '/lib',
+    ])
+    if Path('/lib64').exists():
+        cmd.extend(['--ro-bind-try', '/lib64', '/lib64'])
+    if Path('/usr/lib64').exists():
+        cmd.extend(['--ro-bind-try', '/usr/lib64', '/usr/lib64'])
+
+    cmd.extend([
+        '--ro-bind-try', '/etc/localtime', '/etc/localtime',
+        '--ro-bind-try', '/etc/ssl', '/etc/ssl',
+        '--ro-bind-try', '/etc/ca-certificates', '/etc/ca-certificates',
+        '--ro-bind-try', '/etc/alternatives', '/etc/alternatives',
+    ])
+    if origin == 'local':
+        cmd.extend([
+            '--ro-bind-try', '/etc/resolv.conf', '/etc/resolv.conf',
+            '--ro-bind-try', '/etc/hosts', '/etc/hosts',
+            '--ro-bind-try', '/etc/nsswitch.conf', '/etc/nsswitch.conf',
+        ])
+
+    cmd.extend([
+        '--proc', '/proc',
+        '--dev', '/dev',
+        '--tmpfs', '/tmp',
+        '--tmpfs', '/home',
+        '--dir', '/home/app',
+        '--bind', str(data_path), '/home/app/data',
+        '--ro-bind', str(app_path), '/app',
+        '--tmpfs', '/app/data',
+        '--ro-bind', str(sdk_path), '/opt/lumen-sdk',
+        '--setenv', 'HOME', '/home/app/data',
+        '--setenv', 'XDG_DATA_HOME', '/home/app/data',
+        '--setenv', 'XDG_CONFIG_HOME', '/home/app/data/.config',
+        '--setenv', 'XDG_CACHE_HOME', '/home/app/data/.cache',
+        '--setenv', 'LUMEN_APP_DIR', '/app',
+        '--setenv', 'LUMEN_APP_DATA', '/home/app/data',
+        '--setenv', 'LUMEN_APP_ORIGIN', origin,
+        '--setenv', 'LUMEN_APP_ALLOW_NETWORK', '1' if (origin == 'local' or allow_network) else '0',
+        '--setenv', 'LUMEN_APP_FD', str(child_fd),
+        '--setenv', 'LUMEN_APP_SANDBOX', 'bwrap',
+        '--setenv', 'PYTHONUNBUFFERED', '1',
+        '--chdir', '/app',
+        python_bin, '-I', '-B', '/opt/lumen-sdk/lumen_app_worker.py',
+    ])
+    return cmd
+
+
+def spawn_worker_process(
+    app_dir: str | Path,
+    sock_fd: int,
+    *,
+    origin: str = 'imported',
+    allow_network: bool = False,
+    sdk_dir: str | Path | None = None,
+) -> subprocess.Popen[bytes]:
+    app_path = Path(app_dir).resolve()
+    data_path = app_path / 'data'
+    data_path.mkdir(parents=True, exist_ok=True)
+    sdk_path = Path(sdk_dir or _HERE).resolve()
+    python_bin = shutil.which('python3') or '/usr/bin/python3'
+    os.set_inheritable(sock_fd, True)
+
+    if _bwrap_usable():
+        cmd = build_bwrap_command(
+            app_path,
+            child_fd=sock_fd,
+            origin=origin,
+            allow_network=allow_network,
+            sdk_dir=sdk_path,
+            python_bin=python_bin,
+        )
+        return subprocess.Popen(cmd, pass_fds=(sock_fd,), stdin=subprocess.DEVNULL)
+
+    if os.environ.get('LUMEN_ALLOW_CONTAINER_SANDBOX_FALLBACK') != '1':
+        raise RuntimeError('Bubblewrap (bwrap) is required to run personal apps.')
+
+    env = {
+        'PATH': '/usr/bin:/bin',
+        'HOME': str(data_path),
+        'XDG_DATA_HOME': str(data_path),
+        'XDG_CONFIG_HOME': str(data_path / '.config'),
+        'XDG_CACHE_HOME': str(data_path / '.cache'),
+        'LUMEN_APP_DIR': str(app_path),
+        'LUMEN_APP_DATA': str(data_path),
+        'LUMEN_APP_ORIGIN': origin,
+        'LUMEN_APP_ALLOW_NETWORK': '1' if (origin == 'local' or allow_network) else '0',
+        'LUMEN_APP_FD': str(sock_fd),
+        'LUMEN_APP_SANDBOX': 'fallback',
+        'LUMEN_SDK_DIR': str(sdk_path),
+        'PYTHONUNBUFFERED': '1',
+    }
+    return subprocess.Popen(
+        [python_bin, '-I', '-B', str(sdk_path / 'lumen_app_worker.py')],
+        cwd=str(app_path),
+        env=env,
+        pass_fds=(sock_fd,),
+        stdin=subprocess.DEVNULL,
+    )
+
+
+class _SocketTransport:
+    """Line-delimited JSON + SCM_RIGHTS FD transport over the host socketpair."""
+
+    def __init__(self, fd: int) -> None:
+        self._sock = socket.socket(fileno=fd)
+        self._sock.setblocking(True)
+        self._buf = bytearray()
+        self._pending: list[tuple[dict[str, Any], list[int]]] = []
+        self._cancelled_reqs: set[int] = set()
+
+    def send_json(self, obj: dict[str, Any]) -> None:
+        raw = (json.dumps(obj, ensure_ascii=False) + '\n').encode('utf-8')
+        self._sock.sendall(raw)
+
+    def _recv_into_buf(self) -> tuple[dict[str, Any] | None, list[int]]:
+        fds_seen: list[int] = []
+        while True:
+            nl = self._buf.find(b'\n')
+            if nl >= 0:
+                line = bytes(self._buf[:nl])
+                del self._buf[:nl + 1]
+                if not line.strip():
+                    continue
+                try:
+                    msg = json.loads(line.decode('utf-8'))
+                except ValueError:
+                    continue
+                if isinstance(msg, dict):
+                    return msg, fds_seen
+            chunk, ancdata, _flags, _addr = self._sock.recvmsg(65536, socket.CMSG_SPACE(4 * 4))
+            if not chunk:
+                for fd in fds_seen:
+                    os.close(fd)
+                return None, []
+            for cmsg_level, cmsg_type, cmsg_data in ancdata:
+                if cmsg_level == socket.SOL_SOCKET and cmsg_type == socket.SCM_RIGHTS:
+                    arr = array.array('i')
+                    arr.frombytes(cmsg_data[:len(cmsg_data) - (len(cmsg_data) % arr.itemsize)])
+                    fds_seen.extend(arr.tolist())
+            if len(self._buf) + len(chunk) > _MAX_FRAME_BYTES:
+                raise RuntimeError('IPC frame exceeded limit.')
+            self._buf.extend(chunk)
+
+    def recv_msg(self) -> tuple[dict[str, Any] | None, list[int]]:
+        if self._pending:
+            return self._pending.pop(0)
+        return self._recv_into_buf()
+
+    def poll_cancel(self, req_id: int) -> bool:
+        if req_id in self._cancelled_reqs:
+            return True
+        while True:
+            rlist, _, _ = select.select([self._sock], [], [], 0)
+            if not rlist:
+                break
+            msg, fds = self._recv_into_buf()
+            if msg is None:
+                return True
+            if msg.get('op') == 'cancel':
+                try:
+                    self._cancelled_reqs.add(int(msg.get('req', 0)))
+                except (TypeError, ValueError):
+                    pass
+                for fd in fds:
+                    os.close(fd)
+                if req_id in self._cancelled_reqs:
+                    return True
+            else:
+                self._pending.append((msg, fds))
+        return req_id in self._cancelled_reqs
+
+    def rpc_with_fds(self, request: dict[str, Any]) -> tuple[dict[str, Any] | None, list[int]]:
+        self.send_json(request)
+        req_id = int(request.get('req', 0))
+        while True:
+            msg, fds = self._recv_into_buf()
+            if msg is None:
+                return None, []
+            if msg.get('op') == 'cancel':
+                for fd in fds:
+                    os.close(fd)
+                try:
+                    self._cancelled_reqs.add(int(msg.get('req', req_id)))
+                except (TypeError, ValueError):
+                    pass
+                raise lumen_app_sdk.AppCancelledError('Stopped by user.')
+            if msg.get('op') in ('panel_reply', 'service_reply'):
+                return msg, fds
+            self._pending.append((msg, fds))
+
+    def rpc(self, request: dict[str, Any]) -> dict[str, Any] | None:
+        msg, fds = self.rpc_with_fds(request)
+        for fd in fds:
+            os.close(fd)
+        return msg
+
+    def close(self) -> None:
+        try:
+            self._sock.close()
+        except OSError:
+            pass
+
+
+def _install_sdk_aliases() -> None:
+    sdk_dir = os.environ.get('LUMEN_SDK_DIR') or '/opt/lumen-sdk'
+    if os.path.isdir(sdk_dir) and sdk_dir not in sys.path:
+        sys.path.insert(0, sdk_dir)
+    if 'lumen' not in sys.modules:
+        mod = types.ModuleType('lumen')
+        mod.App = lumen_app_sdk.App  # type: ignore[attr-defined]
+        mod.AppContext = lumen_app_sdk.AppContext  # type: ignore[attr-defined]
+        mod.AppCancelledError = lumen_app_sdk.AppCancelledError  # type: ignore[attr-defined]
+        sys.modules['lumen'] = mod
+
+
+def _load_user_app(app_py_path: Path) -> lumen_app_sdk.App:
+    _install_sdk_aliases()
+    # Keep user imports deterministic and drop stale module state on reload.
+    spec = importlib.util.spec_from_file_location('lumen_user_app_main', str(app_py_path))
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f'Unable to load {app_py_path}')
+    module = importlib.util.module_from_spec(spec)
+    sys.modules['lumen_user_app_main'] = module
+    spec.loader.exec_module(module)
+    app_obj = getattr(module, 'app', None)
+    if not isinstance(app_obj, lumen_app_sdk.App):
+        raise RuntimeError('app.py must define `app = App()`.')
+    return app_obj
+
+
+def _format_exception_payload(req_id: int, handler: str, exc: BaseException) -> dict[str, Any]:
+    tb = traceback.extract_tb(exc.__traceback__)
+    line = 0
+    filename = 'app.py'
+    for frame in reversed(tb):
+        if frame.filename.endswith('app.py') or 'lumen_user_app_main' in frame.filename:
+            line = int(frame.lineno or 0)
+            filename = 'app.py'
+            break
+    if line == 0 and tb:
+        line = int(tb[-1].lineno or 0)
+        filename = os.path.basename(tb[-1].filename)
+    return {
+        'op': 'error',
+        'req': req_id,
+        'handler': handler,
+        'file': filename,
+        'line': line,
+        'exc_type': type(exc).__name__,
+        'message': str(exc) or type(exc).__name__,
+        'traceback': ''.join(traceback.format_exception(type(exc), exc, exc.__traceback__))[-8192:],
+    }
+
+
+def _emit_commit(transport: _SocketTransport, req_id: int, rev: int, ctx: lumen_app_sdk.AppContext) -> None:
+    msg: dict[str, Any] = {
+        'op': 'commit',
+        'req': req_id,
+        'rev': rev,
+        'state': ctx.state,
+    }
+    if ctx.focus_id:
+        msg['focus'] = ctx.focus_id
+    if ctx.toast_text:
+        msg['toast'] = ctx.toast_text
+    if ctx.remedies:
+        msg['remedies'] = dict(ctx.remedies)
+    transport.send_json(msg)
+
+
+def _dry_run_init(app_dir_str: str) -> int:
+    app_dir = Path(app_dir_str).resolve()
+    manifest = json.loads((app_dir / 'app.json').read_text(encoding='utf-8'))
+    state = dict(manifest.get('state') or {})
+    with tempfile.TemporaryDirectory(prefix='lumen-app-dryrun-') as tmp:
+        ctx = lumen_app_sdk.AppContext(state=state, storage=Path(tmp), transport=None, origin='local')
+        try:
+            user_app = _load_user_app(app_dir / 'app.py')
+            if user_app._init_fn is not None:
+                user_app._init_fn(ctx)
+            print(json.dumps({'ok': True, 'state': ctx.state, 'handlers': sorted(user_app._actions)}))
+            return 0
+        except BaseException as exc:
+            err = _format_exception_payload(0, 'init', exc)
+            print(json.dumps({'ok': False, 'error': err}))
+            return 1
+        finally:
+            ctx.close()
+
+
+def _exec_launch(app_dir_str: str, fd_str: str) -> int:
+    """Resolve verified trust grants and exec into bwrap (or container fallback) directly."""
+    import personal_apps
+    app_path = Path(app_dir_str).resolve()
+    sock_fd = int(fd_str)
+    grants = personal_apps.get_app_grants(app_path)
+    origin = grants['origin']
+    allow_network = bool(grants.get('allow_network'))
+    data_path = app_path / 'data'
+    data_path.mkdir(parents=True, exist_ok=True)
+    python_bin = shutil.which('python3') or '/usr/bin/python3'
+    os.set_inheritable(sock_fd, True)
+    if _bwrap_usable():
+        cmd = build_bwrap_command(
+            app_path,
+            child_fd=sock_fd,
+            origin=origin,
+            allow_network=allow_network,
+            sdk_dir=_HERE,
+            python_bin=python_bin,
+        )
+        os.execv(cmd[0], cmd)
+    if os.environ.get('LUMEN_ALLOW_CONTAINER_SANDBOX_FALLBACK') != '1':
+        sys.stderr.write('Bubblewrap (bwrap) is required to run personal apps.\n')
+        return 1
+    env = {
+        'PATH': '/usr/bin:/bin',
+        'HOME': str(data_path),
+        'XDG_DATA_HOME': str(data_path),
+        'XDG_CONFIG_HOME': str(data_path / '.config'),
+        'XDG_CACHE_HOME': str(data_path / '.cache'),
+        'LUMEN_APP_DIR': str(app_path),
+        'LUMEN_APP_DATA': str(data_path),
+        'LUMEN_APP_ORIGIN': origin,
+        'LUMEN_APP_ALLOW_NETWORK': '1' if (origin == 'local' or allow_network) else '0',
+        'LUMEN_APP_FD': str(sock_fd),
+        'LUMEN_APP_SANDBOX': 'fallback',
+        'LUMEN_SDK_DIR': str(_HERE),
+        'PYTHONUNBUFFERED': '1',
+    }
+    os.chdir(str(app_path))
+    os.execve(python_bin, [python_bin, '-I', '-B', str(_HERE / 'lumen_app_worker.py')], env)
+    return 1
+
+
+def _handle_host_service() -> int:
+    """Handle one host-side brokered service call (`ocr`, `http`, `transcribe`, `send_to_notes`, `notify`)."""
+    import base64
+    import ipaddress
+    import urllib.parse
+    import urllib.request
+    import personal_apps
+    req = json.loads(sys.stdin.read() or '{}')
+    svc = str(req.get('service') or '')
+    app_dir = str(req.get('app_dir') or '')
+    try:
+        if svc == 'ocr':
+            blob = base64.b64decode(str(req.get('data_b64') or '').encode('ascii'))
+            tess = shutil.which('tesseract')
+            if not tess:
+                print(json.dumps({'ok': False, 'error': 'Offline OCR (tesseract) is not installed.'}))
+                return 0
+            with tempfile.NamedTemporaryFile(suffix='.png', delete=False) as tf:
+                tf.write(blob)
+                tmp_path = tf.name
+            try:
+                proc = subprocess.run([tess, tmp_path, 'stdout'], capture_output=True, text=True, timeout=20, check=False)
+                print(json.dumps({'ok': proc.returncode == 0, 'text': proc.stdout or '', 'error': proc.stderr.strip() if proc.returncode else ''}))
+            finally:
+                Path(tmp_path).unlink(missing_ok=True)
+            return 0
+        if svc == 'http':
+            url = str(req.get('url') or '')
+            parsed = urllib.parse.urlparse(url)
+            host = (parsed.hostname or '').lower()
+            if parsed.scheme != 'https' or not host:
+                print(json.dumps({'ok': False, 'error': 'Only https:// URLs are allowed for imported apps.'}))
+                return 0
+            try:
+                ip = ipaddress.ip_address(host)
+                if ip.is_private or ip.is_loopback or ip.is_link_local:
+                    print(json.dumps({'ok': False, 'error': 'Local or private network addresses are blocked.'}))
+                    return 0
+            except ValueError:
+                pass
+            grants = personal_apps.get_app_grants(app_dir) if app_dir else {'origin': 'imported', 'hosts': [], 'allow_network': False}
+            if grants['origin'] != 'local' and (not grants.get('allow_network') or host not in grants.get('hosts', [])):
+                print(json.dumps({'ok': False, 'error': f'Host {host} is not allowed for this imported app.'}))
+                return 0
+            hdrs = {str(k): str(v) for k, v in (req.get('headers') or {}).items()} if isinstance(req.get('headers'), dict) else {}
+            hdrs.setdefault('User-Agent', 'LumenStep-App/1.0')
+            with urllib.request.urlopen(urllib.request.Request(url, headers=hdrs), timeout=15) as resp:
+                body = resp.read(4 * 1024 * 1024).decode('utf-8', errors='replace')
+            print(json.dumps({'ok': True, 'body': body}))
+            return 0
+        if svc == 'send_to_notes':
+            notes_bin = shutil.which('lumen-notes') or '/usr/bin/lumen-notes'
+            if not os.access(notes_bin, os.X_OK):
+                print(json.dumps({'ok': False, 'error': 'Notes is not installed.'}))
+                return 0
+            payload = json.dumps({
+                'action': 'create',
+                'title': str(req.get('title') or 'Captured Note')[:120],
+                'text': str(req.get('body') or ''),
+            })
+            proc = subprocess.run([notes_bin, '--json'], input=payload, text=True, capture_output=True, timeout=10, check=False)
+            print(json.dumps({'ok': proc.returncode == 0, 'error': proc.stderr.strip() if proc.returncode else ''}))
+            return 0
+        if svc == 'transcribe':
+            whisper = next((p for p in ('/usr/lib/lumenstep/opt/lumen/whisper-cli', '/opt/lumen/whisper-cli') if os.access(p, os.X_OK)), '')
+            model_dir = Path(os.environ.get('XDG_DATA_HOME') or Path.home() / '.local/share') / 'lumenstep/whisper'
+            models = sorted(model_dir.glob('*.bin')) if model_dir.is_dir() else []
+            if not whisper or not models:
+                print(json.dumps({'ok': False, 'error': 'Download a Whisper model in System Settings → Input Devices → Dictation.'}))
+                return 0
+            blob = base64.b64decode(str(req.get('data_b64') or '').encode('ascii'))
+            with tempfile.NamedTemporaryFile(suffix='.wav', delete=False) as tf:
+                tf.write(blob)
+                tmp_path = tf.name
+            try:
+                proc = subprocess.run([whisper, '-m', str(models[0]), '-f', tmp_path, '-nt'], capture_output=True, text=True, timeout=60, check=False)
+                print(json.dumps({'ok': proc.returncode == 0, 'text': (proc.stdout or '').strip(), 'error': proc.stderr.strip() if proc.returncode else ''}))
+            finally:
+                Path(tmp_path).unlink(missing_ok=True)
+            return 0
+        if svc == 'notify':
+            notify_bin = shutil.which('notify-send')
+            if notify_bin:
+                subprocess.Popen([notify_bin, str(req.get('title') or 'App'), str(req.get('body') or '')],
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                print(json.dumps({'ok': True}))
+            else:
+                print(json.dumps({'ok': False, 'error': 'Notifications unavailable.'}))
+            return 0
+        if svc == 'open_url':
+            url = str(req.get('url') or '')
+            if not url.startswith(('http://', 'https://')):
+                print(json.dumps({'ok': False, 'error': 'Only http:// and https:// URLs can be opened.'}))
+                return 0
+            opener = shutil.which('xdg-open') or '/usr/lib/lumenstep/bin/xdg-open'
+            subprocess.Popen([opener, url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            print(json.dumps({'ok': True}))
+            return 0
+        if svc == 'ask_ai':
+            import app_author
+            author = app_author.discover_active_author()
+            if not author:
+                print(json.dumps({'ok': False, 'error': 'Connect an AI agent or local model in System Settings → Actions & AI.'}))
+                return 0
+            text = app_author.default_ask_fn(author)(str(req.get('prompt') or ''), 0)
+            print(json.dumps({'ok': True, 'text': text}))
+            return 0
+        print(json.dumps({'ok': False, 'error': f'Unknown service: {svc}'}))
+        return 0
+    except Exception as exc:
+        print(json.dumps({'ok': False, 'error': str(exc)[:300]}))
+        return 0
+
+
+def main() -> int:
+    if len(sys.argv) == 3 and sys.argv[1] == '--dry-run-init':
+        return _dry_run_init(sys.argv[2])
+    if len(sys.argv) == 4 and sys.argv[1] == '--launch':
+        return _exec_launch(sys.argv[2], sys.argv[3])
+    if len(sys.argv) == 2 and sys.argv[1] == '--host-service':
+        return _handle_host_service()
+
+    fd = int(os.environ.get('LUMEN_APP_FD', '3'))
+    app_dir = Path(os.environ.get('LUMEN_APP_DIR', '.')).resolve()
+    data_dir = Path(os.environ.get('LUMEN_APP_DATA', str(app_dir / 'data'))).resolve()
+    origin = os.environ.get('LUMEN_APP_ORIGIN', 'imported')
+
+    transport = _SocketTransport(fd)
+    ctx = lumen_app_sdk.AppContext(state={}, storage=data_dir, transport=transport, origin=origin)
+    user_app: lumen_app_sdk.App | None = None
+    rev = 0
+    try:
+        while True:
+            msg, fds = transport.recv_msg()
+            for extra in fds:
+                os.close(extra)
+            if msg is None:
+                break
+            op = msg.get('op')
+            req_id = int(msg.get('req', 0) or 0)
+            if op == 'shutdown':
+                break
+            if op == 'cancel':
+                try:
+                    transport._cancelled_reqs.add(req_id)
+                except (TypeError, ValueError):
+                    pass
+                continue
+            if op == 'init':
+                rev = int(msg.get('rev', rev) or rev)
+                ctx.time_format = str(msg.get('time_format') or '24h')
+                if isinstance(msg.get('state'), dict):
+                    ctx.state = dict(msg['state'])
+                ctx._begin_request(req_id)
+                try:
+                    user_app = _load_user_app(app_dir / 'app.py')
+                    if user_app._init_fn is not None:
+                        user_app._init_fn(ctx)
+                    _emit_commit(transport, req_id, rev, ctx)
+                except lumen_app_sdk.AppCancelledError:
+                    transport.send_json({'op': 'cancelled', 'req': req_id})
+                except BaseException as exc:
+                    transport.send_json(_format_exception_payload(req_id, 'init', exc))
+            elif op == 'reload':
+                rev = int(msg.get('rev', rev) or rev)
+                if isinstance(msg.get('state_snapshot'), dict):
+                    merged = dict(msg['state_snapshot'])
+                    # Preserve live runtime values while accepting newly declared keys.
+                    for k, v in ctx.state.items():
+                        merged[k] = v
+                    ctx.state = merged
+                ctx._begin_request(req_id)
+                try:
+                    user_app = _load_user_app(app_dir / 'app.py')
+                    if user_app._init_fn is not None and not msg.get('skip_init'):
+                        user_app._init_fn(ctx)
+                    _emit_commit(transport, req_id, rev, ctx)
+                except lumen_app_sdk.AppCancelledError:
+                    transport.send_json({'op': 'cancelled', 'req': req_id})
+                except BaseException as exc:
+                    transport.send_json(_format_exception_payload(req_id, 'reload', exc))
+            elif op == 'event':
+                rev = int(msg.get('rev', rev) or rev)
+                action_name = str(msg.get('action') or '')
+                if isinstance(msg.get('state_patch'), dict):
+                    ctx.state.update(msg['state_patch'])
+                ctx._begin_request(req_id)
+                try:
+                    if user_app is None:
+                        user_app = _load_user_app(app_dir / 'app.py')
+                    fn = user_app._actions.get(action_name)
+                    if fn is None:
+                        raise KeyError(f'No @app.action("{action_name}") handler found in app.py.')
+                    fn(ctx, dict(msg.get('args') or {}))
+                    _emit_commit(transport, req_id, rev, ctx)
+                except lumen_app_sdk.AppCancelledError:
+                    transport.send_json({'op': 'cancelled', 'req': req_id})
+                except BaseException as exc:
+                    transport.send_json(_format_exception_payload(req_id, action_name, exc))
+            elif op == 'appearance':
+                ctx.time_format = str(msg.get('time_format') or ctx.time_format)
+    finally:
+        ctx.close()
+        transport.close()
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

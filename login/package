@@ -251,7 +251,7 @@ fi
 begin shell
 mkdir -p "$root/opt/lumen" "$root/desktop"
 python3 -B desktop/backgrounds.py --build-previews "$root/desktop/wallpaper-previews"
-cp -r /opt/LumenSettings.app /opt/LumenCapture.app /opt/LumenClip.app /opt/LumenClipboard.app /opt/LumenShell.app /opt/LumenNowPlaying.app /opt/LumenQuickInsert.app /opt/LumenActions.app /opt/LumenAssistant.app /opt/LumenWidgets.app "$root/opt/"
+cp -r /opt/LumenSettings.app /opt/LumenCapture.app /opt/LumenClip.app /opt/LumenClipboard.app /opt/LumenShell.app /opt/LumenNowPlaying.app /opt/LumenQuickInsert.app /opt/LumenActions.app /opt/LumenAssistant.app /opt/LumenWidgets.app /opt/LumenAppHost.app /opt/LumenAppBuilder.app "$root/opt/"
 cp /opt/lumen/lumen-screencopy /opt/lumen/lumen-screencast /opt/lumen/whisper-cli /opt/lumen/lumen-whisper-stream /opt/lumen/lumen-vkbd "$root/opt/lumen/"
 install -Dm755 login/show-apps "$root/show-apps"
 install -Dm755 desktop/copy-capture "$root/copy-capture"
@@ -290,7 +290,26 @@ install -Dm644 login/org.lumenstep.lumen.svg "$dest/usr/share/icons/hicolor/scal
 install -Dm644 login/org.lumenstep.settings-symbolic.svg "$dest/usr/share/icons/hicolor/scalable/apps/org.lumenstep.settings-symbolic.svg"
 install -Dm644 login/org.lumenstep.assistant.desktop "$dest/usr/share/applications/org.lumenstep.assistant.desktop"
 install -Dm644 login/org.lumenstep.widgets.desktop "$dest/usr/share/applications/org.lumenstep.widgets.desktop"
+install -Dm644 login/org.lumenstep.app-builder.desktop "$dest/usr/share/applications/org.lumenstep.app-builder.desktop"
+cat >"$work/lumen-app-builder" <<'APPB'
+#!/bin/sh
+set -eu
+export GNUSTEP_CONFIG_FILE=/usr/lib/lumenstep/runtime.conf
+export LUMEN_INSTALLED=1
+exec /usr/lib/lumenstep/opt/LumenAppBuilder.app/LumenAppBuilder "$@"
+APPB
+install -Dm755 "$work/lumen-app-builder" "$dest/usr/bin/lumen-app-builder"
 mkdir -p "$dest/usr/share/mime/packages"
+cat >"$dest/usr/share/mime/packages/org.lumenstep.apps.xml" <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-lumenstep-app">
+    <comment>LumenStep Personal App Bundle</comment>
+    <sub-class-of type="application/json"/>
+    <glob pattern="*.lumenapp"/>
+  </mime-type>
+</mime-info>
+EOF
 cat >"$dest/usr/share/mime/packages/org.lumenstep.widgets.xml" <<'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
 <mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
@@ -302,9 +321,9 @@ cat >"$dest/usr/share/mime/packages/org.lumenstep.widgets.xml" <<'EOF'
 </mime-info>
 EOF
 mkdir -p "$dest/usr/share/icons/hicolor/scalable/apps"
-PYTHONPATH=login python3 -B -c "from app_icons import svg; open('$dest/usr/share/icons/hicolor/scalable/apps/org.lumenstep.assistant.svg', 'w').write(svg('assistant')); open('$dest/usr/share/icons/hicolor/scalable/apps/org.lumenstep.widgets.svg', 'w').write(svg('widgets'))"
+PYTHONPATH=login python3 -B -c "from app_icons import svg; open('$dest/usr/share/icons/hicolor/scalable/apps/org.lumenstep.assistant.svg', 'w').write(svg('assistant')); open('$dest/usr/share/icons/hicolor/scalable/apps/org.lumenstep.widgets.svg', 'w').write(svg('widgets')); open('$dest/usr/share/icons/hicolor/scalable/apps/org.lumenstep.app-builder.svg', 'w').write(svg('app-builder'))"
 install -Dm644 desktop/lumenstep-applications.menu "$dest/etc/xdg/menus/lumenstep-applications.menu"
-cp desktop/native_*.py desktop/{launcher,doors,desktop_services,screen_time,protected_paths,lazy,launcher_search,catalog,dock_place,dock_stacks,desktop_trash,open_claims,recent_history,tile_pairs,clipboard,actions_broker,clock_calendar,calendar_reminders,clock_format,account_formats,file_manager,notifications,mail_alerts,notification_ui,online_accounts,continuity,backups,file_history,cast_streaming,airplay_mirroring,airplay_playback,airplay_sound,casting,casting_crypto,casting_media,casting_protocols,dictation,focused_field,opening,captions,osk,osk_engine,autorotate,adaptive_brightness,focus_session,lumen_mcp,project_studio,system_mcp,terminal_mcp,camera_mcp,preview_ocr,listen_mcp,reference_mcp,resident,held,processes,rest,vm_mcp,notes_mcp,recall,ambient,recall_concepts,assistant_approvals,assistant_checkpoints,assistant_timeline,assistant_git,assistant_links,assistant_streams,assistant_titles,assistant_usage,assistant_playbooks,assistant_mentions,assistant_drivers,assistant_broker,local_models,local_backends,local_ryzen,local_metrics,local_policy,local_runtime,local_agent,local_context,local_summarize,widgets,widget_registry,widget_producers,widget_weather,widget_network,widget_author,widget_secrets,my_place,lumen_widget,testenv}.py "$root/desktop/"
+cp desktop/native_*.py desktop/{launcher,doors,desktop_services,screen_time,protected_paths,lazy,launcher_search,catalog,dock_place,dock_stacks,desktop_trash,open_claims,recent_history,tile_pairs,clipboard,actions_broker,clock_calendar,calendar_reminders,clock_format,account_formats,file_manager,notifications,mail_alerts,notification_ui,online_accounts,continuity,backups,file_history,cast_streaming,airplay_mirroring,airplay_playback,airplay_sound,casting,casting_crypto,casting_media,casting_protocols,dictation,focused_field,opening,captions,osk,osk_engine,autorotate,adaptive_brightness,focus_session,lumen_mcp,project_studio,system_mcp,terminal_mcp,camera_mcp,preview_ocr,listen_mcp,reference_mcp,resident,held,processes,rest,vm_mcp,notes_mcp,recall,ambient,recall_concepts,assistant_approvals,assistant_checkpoints,assistant_timeline,assistant_git,assistant_links,assistant_streams,assistant_titles,assistant_usage,assistant_playbooks,assistant_mentions,assistant_drivers,assistant_broker,local_models,local_backends,local_ryzen,local_metrics,local_policy,local_runtime,local_agent,local_context,local_summarize,widgets,widget_registry,widget_producers,widget_weather,widget_network,widget_author,widget_secrets,my_place,lumen_widget,personal_apps,app_author,lumen_app_sdk,lumen_app_worker,app_builder_backend,testenv}.py "$root/desktop/"
 install -m644 desktop/osk_lexicon.tsv "$root/desktop/osk_lexicon.tsv"
 install -m755 desktop/check-widget-bundle "$root/desktop/check-widget-bundle"
 cp -r desktop/widget_bundles "$root/desktop/"

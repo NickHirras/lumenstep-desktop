@@ -71,3 +71,4 @@ application/vnd.flatpak.repo=org.lumenstep.store.desktop
 text/x-opml=org.lumenstep.reader.desktop
 text/x-opml+xml=org.lumenstep.reader.desktop
 application/x-lumenstep-widget=org.lumenstep.widgets.desktop
+application/x-lumenstep-app=org.lumenstep.app-builder.desktop

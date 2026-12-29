@@ -11,6 +11,7 @@ import tempfile
 import time
 
 from capture_cli import endpoint, same_user, packet, LIMIT, REPLY_LIMIT
+import console_apps
 import console_automation as automation
 import console_diagnose
 import console_events
@@ -42,7 +43,7 @@ HELP = {
     'comparisons': ('[list]', 'List saved comparisons and teams'),
     'commands': ('[list|show NAME]', 'Inspect custom slash commands'),
     'recipe': ('[list|show NAME|run NAME [key=value…]|import FILE [NAME]|export NAME FILE]', 'Preview a reusable desktop plan'),
-    'apps': ('[SEARCH]', 'Find applications in All Apps'),
+    'apps': ('[SEARCH | list|templates|create NAME [--template ID]|validate PATH|run NAME|export NAME DEST.lumenapp|import PATH.lumenapp]', 'Find apps or manage personal apps in ~/Apps/'),
     'open': ('APP… | --stdin --app Editor', 'Open apps or send piped text to Editor'),
     'windows': ('[list|focus TARGET|move TARGET DESK|tile TARGET POSITION]', 'Find, move and tile windows'),
     'workspace': ('[list|switch DESK|create [NAME]|rename DESK NAME]', 'Manage desktops by name or number'),
@@ -696,6 +697,8 @@ def execute(argv, *, interactive=False):
         if interactive or args not in (['--stdin'], ['--stdin', '--app', 'Editor']):
             raise ValueError('From your shell, pipe text to lumen open --stdin --app Editor.')
         return piped_text()
+    if verb == 'apps' and console_apps.is_subcommand(args):
+        return console_apps.run(args)
     if verb == 'widgets':
         return console_widgets.run(args, rpc)
     if verb == 'backups':

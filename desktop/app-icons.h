@@ -86,6 +86,8 @@ static inline const char *lm_match_app_icon_path(const char *ident) {
         { "mail", "M6 10h20v13H6z M6 10l10 8 10-8" },
         { "gnumail", "M6 10h20v13H6z M6 10l10 8 10-8" },
         { "projectcenter", "M11 11l-5 5 5 5m10-10 5 5-5 5M18 8l-4 16" },
+        { "appbuilder", "M6 8h20v16H6z M6 13h20 M12 19l3-3 3 3 M15 16v6 M21 16h2" },
+        { "app-builder", "M6 8h20v16H6z M6 13h20 M12 19l3-3 3 3 M15 16v6 M21 16h2" },
         { "gorm", "M6 8h20v16H6zM6 13h20M13 13v11M17 17h5m-5 3h3" },
     };
     for (size_t i = 0; i < sizeof(map) / sizeof(map[0]); i++) {
@@ -94,7 +96,19 @@ static inline const char *lm_match_app_icon_path(const char *ident) {
     return NULL;
 }
 
+static inline int lm_safe_svg_path(const char *s) {
+    if (!s || !*s) return 0;
+    size_t n = 0;
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++, n++) {
+        if (n >= 512) return 0;
+        if (strchr("MmLlHhVvCcQqSsTtAaZz0123456789.,+- ", (int)*p) == NULL) return 0;
+    }
+    return n > 0;
+}
+
 static inline const char *lm_resolve_app_icon_path(const char *primary, const char *fallback_name) {
+    const char *env_path = getenv("LUMEN_USERAPP_ICON_PATH");
+    if (env_path && lm_safe_svg_path(env_path)) return env_path;
     const char *path = lm_match_app_icon_path(primary);
     if (path) return path;
     path = lm_match_app_icon_path(fallback_name);
@@ -200,6 +214,8 @@ static inline const char *lm_match_builtin_ssd_icon_path(const char *app_id) {
         { "org.lumenstep.mail", "M6 10h20v13H6z M6 10l10 8 10-8" },
         { "projectcenter", "M11 11l-5 5 5 5m10-10 5 5-5 5M18 8l-4 16" },
         { "org.lumenstep.projectcenter", "M11 11l-5 5 5 5m10-10 5 5-5 5M18 8l-4 16" },
+        { "lumenappbuilder", "M6 8h20v16H6z M6 13h20 M12 19l3-3 3 3 M15 16v6 M21 16h2" },
+        { "org.lumenstep.app-builder", "M6 8h20v16H6z M6 13h20 M12 19l3-3 3 3 M15 16v6 M21 16h2" },
         { "interfacebuilder", "M6 8h20v16H6zM6 13h20M13 13v11M17 17h5m-5 3h3" },
         { "org.lumenstep.interface-builder", "M6 8h20v16H6zM6 13h20M13 13v11M17 17h5m-5 3h3" },
         { "gorm", "M6 8h20v16H6zM6 13h20M13 13v11M17 17h5m-5 3h3" },

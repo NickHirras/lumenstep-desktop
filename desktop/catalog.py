@@ -116,10 +116,115 @@ class Catalog:
                        if not keys.isdisjoint(self.apps)}
         self.terms = {}
         self._actions_cache = {}
+        self._personal_apps_monitor = None
+        self._on_personal_apps_changed = None
+        self.load_personal_apps()
         for key, app in self.apps.items():
             self.terms[key] = ' '.join(filter(None, [
                 app.get_display_name(), app.get_generic_name(), app.get_description(),
                 *(app.get_keywords() or ()), app.get_executable(), key])).casefold()
+
+    def _resolve_exec_bin(self, *candidates):
+        for cand in candidates:
+            if os.access(cand, os.X_OK):
+                return cand
+        return candidates[0]
+
+    @staticmethod
+    def _personal_apps_dir():
+        raw = (os.environ.get('LUMEN_APPS_DIR') or '').strip()
+        return Path(raw).expanduser() if raw else (Path.home() / 'Apps')
+
+    def load_personal_apps(self):
+        """Register plain folders in ~/Apps/ (or LUMEN_APPS_DIR) as in-memory desktop entries."""
+        # Remove previously synthesized personal apps before re-scanning.
+        for key in [k for k in self.apps if k.startswith('userapp.')]:
+            self.apps.pop(key, None)
+            self.terms.pop(key, None)
+            if hasattr(self, '_actions_cache'):
+                self._actions_cache.pop(key, None)
+            for grp in self.groups.values():
+                grp.discard(key)
+        base = self._personal_apps_dir()
+        if not base.is_dir():
+            return
+        try:
+            has_any = any((entry / 'app.json').is_file() for entry in base.iterdir() if entry.is_dir())
+        except OSError:
+            return
+        if not has_any:
+            return
+        try:
+            import personal_apps
+        except ImportError:
+            return
+        host_bin = self._resolve_exec_bin(
+            '/opt/LumenAppHost.app/LumenAppHost',
+            '/usr/lib/lumenstep/opt/LumenAppHost.app/LumenAppHost',
+        )
+        builder_bin = self._resolve_exec_bin(
+            '/opt/LumenAppBuilder.app/LumenAppBuilder',
+            '/usr/lib/lumenstep/opt/LumenAppBuilder.app/LumenAppBuilder',
+            '/usr/bin/lumen-app-builder',
+        )
+        run_dir = Path(os.environ.get('LUMEN_RUN') or os.environ.get('XDG_RUNTIME_DIR') or f'/tmp/lumen-runtime-{os.getuid()}')
+        icon_dir = run_dir / 'lumen-userapp-icons'
+        try:
+            icon_dir.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            icon_dir = None
+        import shlex
+        for info in personal_apps.list_personal_apps(base):
+            key = info['desktop_id']
+            app_path = info['path']
+            kf = GLib.KeyFile()
+            kf.set_string('Desktop Entry', 'Type', 'Application')
+            kf.set_string('Desktop Entry', 'Name', info['name'])
+            if info['description']:
+                kf.set_string('Desktop Entry', 'Comment', info['description'])
+            kf.set_string('Desktop Entry', 'StartupWMClass', info['app_id'])
+            kf.set_string('Desktop Entry', 'Categories', 'Utility;')
+            kf.set_string('Desktop Entry', 'Keywords', f"personal app;custom;{info['slug']};")
+            kf.set_string('Desktop Entry', 'Exec', f'{shlex.quote(host_bin)} {shlex.quote(app_path)}')
+            kf.set_string('Desktop Entry', 'Actions', 'edit;')
+            kf.set_string('Desktop Action edit', 'Name', 'Edit in App Builder')
+            kf.set_string('Desktop Action edit', 'Exec', f'{shlex.quote(builder_bin)} {shlex.quote(app_path)}')
+            if icon_dir is not None:
+                svg_path = icon_dir / f"userapp.{info['slug']}.svg"
+                try:
+                    svg_path.write_text(personal_apps.render_app_icon_svg(info['icon'], info['name']), encoding='utf-8')
+                    kf.set_string('Desktop Entry', 'Icon', str(svg_path))
+                except OSError:
+                    pass
+            try:
+                app_info = Gio.DesktopAppInfo.new_from_keyfile(kf)
+            except (TypeError, GLib.Error):
+                continue
+            self.apps[key] = app_info
+            self.groups.setdefault('My Apps', set()).add(key)
+            self.terms[key] = f"{info['name']} {info['description']} personal app custom {info['slug']} {key}".casefold()
+
+    def watch_personal_apps(self, callback):
+        """Attach one zero-polling inotify monitor on ~/Apps/ (creates nothing if absent)."""
+        self._on_personal_apps_changed = callback
+        if getattr(self, '_personal_apps_monitor', None) is not None:
+            return
+        base = self._personal_apps_dir()
+        if not base.is_dir():
+            return
+        try:
+            mon = Gio.File.new_for_path(str(base)).monitor_directory(
+                Gio.FileMonitorFlags.WATCH_MOVES, None,
+            )
+            mon.connect('changed', self._personal_apps_event)
+            self._personal_apps_monitor = mon
+        except GLib.Error:
+            self._personal_apps_monitor = None
+
+    def _personal_apps_event(self, *_args):
+        cb = getattr(self, '_on_personal_apps_changed', None)
+        if callable(cb):
+            cb()
 
     def desktop_actions(self, key):
         cache = getattr(self, '_actions_cache', None)

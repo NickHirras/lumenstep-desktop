@@ -334,6 +334,10 @@ class Launcher:
             self.claims.refresh()
             if self.catalog.tree is not None:
                 self.catalog.tree.connect('changed', self.refresh)
+            self.catalog.watch_personal_apps(self.refresh)
+        elif hasattr(self.catalog, 'watch_personal_apps'):
+            self.catalog.load_personal_apps()
+            self.catalog.watch_personal_apps(self._refresh_personal_apps)
         self._file_jobs, self._stopping = [], threading.Event()
         self._setup_dock_watch()
         self._setup_trash_watch()
@@ -582,6 +586,16 @@ class Launcher:
         self.catalog = Catalog()
         if self.catalog.tree is not None:
             self.catalog.tree.connect('changed', self.refresh)
+        if hasattr(self.catalog, 'watch_personal_apps'):
+            self.catalog.watch_personal_apps(self.refresh)
+        self.desktop.switcher.resolver.clear_cache()
+        if self.desktop.layers:
+            self.desktop.layers.launcher.refresh()
+        self._sync_windows(rebuild=True)
+
+    def _refresh_personal_apps(self, *_):
+        if hasattr(self.catalog, 'load_personal_apps'):
+            self.catalog.load_personal_apps()
         self.desktop.switcher.resolver.clear_cache()
         if self.desktop.layers:
             self.desktop.layers.launcher.refresh()

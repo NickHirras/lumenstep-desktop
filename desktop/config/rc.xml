@@ -215,6 +215,12 @@
     <windowRule identifier="LumenWidgets" title="*">
       <action name="SetDecorations" decorations="border"/>
     </windowRule>
+    <windowRule identifier="LumenAppBuilder" title="*">
+      <action name="SetDecorations" decorations="border"/>
+    </windowRule>
+    <windowRule identifier="userapp-*" title="*">
+      <action name="SetDecorations" decorations="border"/>
+    </windowRule>
     <windowRule identifier="ProjectCenter" title="* — ProjectCenter">
       <action name="SetDecorations" decorations="border"/>
     </windowRule>

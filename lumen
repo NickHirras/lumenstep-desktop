@@ -123,6 +123,7 @@ case $mode in
   mcp-test) exec bash desktop/mcp-test ;;
   assistant-test) exec bash desktop/assistant-test ;;
   widgets-test) exec bash desktop/widgets-test ;;
+  personal-apps-test) exec bash desktop/personal-apps-test ;;
   capture-test) exec bash desktop/run native-capture-test ;;
   switcher-test) exec bash desktop/run native-switcher-test ;;
   unresponsive-test) exec bash desktop/run native-unresponsive-test ;;

@@ -1207,6 +1207,73 @@ TOOL_DEFINITIONS: list[dict] = [
             ['title'],
         ),
     },
+    # --- Personal Apps (`~/Apps/` & App Builder) ---
+    {
+        'name': 'apps_list',
+        'tier': TIER_READ,
+        'description': 'List personal apps in ~/Apps/ and built-in starter templates (MiniCRM, PageStudio, FillUp, CleanCSV, FieldSlips).',
+        'inputSchema': _schema(),
+    },
+    {
+        'name': 'apps_validate',
+        'tier': TIER_READ,
+        'description': 'Validate a personal app manifest and Python source across the 4-cell Light/Dark/320px/200% layout & contrast matrix in <100 ms.',
+        'inputSchema': _schema(
+            {
+                'manifest': {'type': 'object', 'description': 'app.json manifest object.'},
+                'app_py': {'type': 'string', 'description': 'app.py Python 3 source code.'},
+            },
+            ['manifest', 'app_py'],
+        ),
+    },
+    {
+        'name': 'apps_run',
+        'tier': TIER_DRAFT,
+        'description': 'Launch or hot-reload a personal app folder in ~/Apps/ on native Wayland via LumenAppHost.',
+        'inputSchema': _schema(
+            {'name_or_path': {'type': 'string', 'description': 'App name or folder path in ~/Apps/.'}},
+            ['name_or_path'],
+        ),
+    },
+    {
+        'name': 'apps_create',
+        'tier': TIER_WRITE,
+        'description': 'Create a new personal app folder inside ~/Apps/ from a starter template or custom app.json + app.py.',
+        'inputSchema': _schema(
+            {
+                'name': {'type': 'string', 'description': 'App name (1..32 chars).'},
+                'template_id': {'type': 'string', 'description': 'Starter template ID (crm, website_builder, tracker, csv_tool, field_slips).'},
+                'manifest': {'type': 'object', 'description': 'Optional custom app.json manifest.'},
+                'app_py': {'type': 'string', 'description': 'Optional custom app.py source.'},
+            },
+            ['name'],
+        ),
+    },
+    {
+        'name': 'apps_update',
+        'tier': TIER_WRITE,
+        'description': 'Update an existing personal app in ~/Apps/ after validation and hot-reload its live window.',
+        'inputSchema': _schema(
+            {
+                'name_or_path': {'type': 'string'},
+                'manifest': {'type': 'object'},
+                'app_py': {'type': 'string'},
+            },
+            ['name_or_path', 'manifest', 'app_py'],
+        ),
+    },
+    {
+        'name': 'apps_export',
+        'tier': TIER_WRITE,
+        'description': 'Export a personal app to a shareable .lumenapp bundle, stripping data/ and SQLite databases.',
+        'inputSchema': _schema(
+            {
+                'name_or_path': {'type': 'string'},
+                'destination': {'type': 'string', 'description': 'Output .lumenapp file path.'},
+            },
+            ['name_or_path', 'destination'],
+        ),
+    },
     # --- Desktop Widgets ---
     {
         'name': 'widgets_catalog',
@@ -5855,6 +5922,10 @@ class MCPController:
         if name == 'notifications_post':
             return self._tool_notifications_post(str(args['title']), str(args.get('body') or ''))
 
+        # --- Personal Apps ---
+        if name.startswith('apps_'):
+            return self._dispatch_personal_apps_tool(name, args)
+
         # --- Desktop Widgets ---
         if name.startswith('widgets_'):
             return self._dispatch_widgets_tool(
@@ -6603,6 +6674,41 @@ class MCPController:
                 runtime_dir=self.runtime_dir,
             )
         return self._headless_widget_broker
+
+    def _dispatch_personal_apps_tool(self, name: str, args: dict) -> dict:
+        import app_builder_backend
+        import personal_apps
+        if name == 'apps_list':
+            return {
+                'ok': True,
+                'apps_dir': str(personal_apps.apps_root()),
+                'apps': personal_apps.list_personal_apps(),
+                'templates': [
+                    {'id': t['id'], 'title': t['title'], 'description': t['description']}
+                    for t in personal_apps.starter_templates()
+                ],
+            }
+        if name == 'apps_validate':
+            return personal_apps.validate_personal_app(args['manifest'], str(args['app_py']), origin='local')
+        if name == 'apps_run':
+            return app_builder_backend.launch_or_reload_app(str(args['name_or_path']))
+        if name == 'apps_create':
+            return personal_apps.create_personal_app(
+                str(args['name']),
+                template_id=str(args.get('template_id') or 'tracker'),
+                manifest=args.get('manifest') if isinstance(args.get('manifest'), dict) else None,
+                source_py=str(args['app_py']) if isinstance(args.get('app_py'), str) else None,
+            )
+        if name == 'apps_update':
+            return app_builder_backend.handle_rpc({
+                'op': 'save',
+                'path': str(args['name_or_path']),
+                'manifest': args['manifest'],
+                'app_py': str(args['app_py']),
+            })
+        if name == 'apps_export':
+            return personal_apps.export_lumenapp(str(args['name_or_path']), str(args['destination']))
+        raise ValueError(f'Unknown personal apps tool: {name}')
 
     def _dispatch_widgets_tool(
         self,

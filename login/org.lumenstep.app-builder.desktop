@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=App Builder
+Comment=Build, inspect, run and share personal LumenStep apps in ~/Apps/
+Icon=org.lumenstep.app-builder
+Categories=Development;Utility;
+Keywords=apps;builder;creator;low-code;visual;sqlite;crm;website;python;ai;
+TryExec=/usr/bin/lumen-app-builder
+Exec=/usr/bin/lumen-app-builder %f
+MimeType=application/x-lumenstep-app;
+StartupWMClass=LumenAppBuilder

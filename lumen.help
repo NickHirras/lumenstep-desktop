@@ -105,6 +105,8 @@ touch-test :: Test touch dragging, scrolling and glide typing.
     Uses the desktop image as it is. ./lumen desktop-test builds it.
 widgets-test :: Test desktop widgets and the Create My Widget studio.
     Uses the desktop image as it is. bash desktop/run build builds it.
+personal-apps-test :: Test ~/Apps/, LumenAppHost, App Builder and .lumenapp.
+    Validates starters, sandbox, Powerbox, live Wayland identity and captures.
 assistant-test :: Test Assistant, its settings and its shell integration.
     Uses the desktop image as it is. bash desktop/run build builds it.
 mcp-test :: Test the MCP server that lets an assistant use the desktop.

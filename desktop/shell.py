@@ -13,6 +13,7 @@ import lazy
 # Read when first used. Their files are most of the shell's code, and what they do is asked for now and then.
 lazy.later(
     'assistant_drivers', 'lumen_mcp', 'notes_mcp', 'recall', 'reference_mcp', 'widget_weather',
+    'personal_apps', 'app_author', 'app_builder_backend',
     'airplay_mirroring', 'airplay_playback', 'cast_streaming', 'casting_crypto', 'casting_protocols', 'casting_media',
     'local_models', 'local_runtime', 'local_backends', 'local_ryzen', 'local_metrics', 'system_info', 'hardware_report',
     'account_formats', 'region_formats', 'user_profile',

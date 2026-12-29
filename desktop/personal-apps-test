@@ -1,0 +1,112 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Headless verification for LumenStep Personal Apps (~/Apps/, LumenAppHost, App Builder, .lumenapp).
+set -euo pipefail
+
+if [[ ${1:-} == session ]]; then
+    exec </dev/null
+    out=/out
+    cleanup() {
+        /opt/lumen/labwc-native --exit 2>/dev/null || true
+    }
+    trap cleanup EXIT
+    appearance=${LUMEN_TEST_APPEARANCE:-light}
+    export LUMEN_DESKTOP=1 LUMEN_NATIVE=1 GDK_BACKEND=wayland
+    export LUMEN_RUN="$XDG_RUNTIME_DIR" LUMEN_OUT="$out"
+    export LUMEN_ALLOW_CONTAINER_SANDBOX_FALLBACK=1
+    export LUMEN_TEST_APPEARANCE="$appearance"
+    export LUMEN_STALL_MS=200 LUMEN_STALL_LOG="$out/stalls.log"
+    export PATH="/opt/lumen:$PATH"
+    mkdir -p "$HOME/.local/share/applications" "$HOME/GNUstep/Library" "$HOME/GNUstep/Defaults" "$HOME/Apps"
+    if [[ ! -f "$HOME/GNUstep/Defaults/.GNUstepDefaults" ]]; then
+        printf '{\n  NSGlobalDomain = {\n    GSAppKitUserBundles = ("/opt/LumenHeader.bundle");\n    GSTheme = "/work/build/Lumen.theme";\n    GSSuppressAppIcon = YES;\n  };\n}\n' >"$HOME/GNUstep/Defaults/.GNUstepDefaults"
+    fi
+    printf '%s 1766D8 0' "$appearance" >"$XDG_RUNTIME_DIR/lumen-appearance"
+    /opt/lumen/gpbs --no-fork >"$out/pasteboard.log" 2>&1 &
+    wlr-randr --output HEADLESS-1 --custom-mode 1440x900 --pos 0,0
+    if command -v swaybg >/dev/null; then
+        bg='#E8EEF5'
+        [[ $appearance == dark ]] && bg='#12161F'
+        swaybg -c "$bg" >/dev/null 2>&1 &
+    fi
+    python3 -Bu /desktop/test_personal_apps.py wayland /shots | tee "$out/personal-apps-$appearance.log"
+    touch "$out/passed-$appearance"
+    exit 0
+fi
+
+cd "$(dirname "$0")/.."
+image=${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}
+root_out=$PWD/build/personal-apps
+rm -rf "$root_out" && mkdir -p "$root_out/shots"
+
+echo "=== Suite 1: Validator, 4K Token Audit, AI Auto-Repair, .lumenapp, Powerbox, CLI & MCP ==="
+PYTHONPATH=desktop python3 -B desktop/test_personal_apps.py
+
+if ! podman image exists "$image"; then
+    bash desktop/run build
+fi
+
+echo "=== Suite 1b: Linux Container Unit Tests & bwrap Credential Shield ==="
+podman run --rm --init --network=none \
+    --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+    -e HOME=/tmp -e PYTHONPATH=/source/desktop -v "$PWD:/source:ro" \
+    "$image" python3 -B /source/desktop/test_personal_apps.py
+
+if [[ ! -d build/Lumen.theme ]]; then
+    podman run --rm --init --network=none --cpus=4 \
+        --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+        -e HOME=/tmp -v "$PWD:/work" -w /work \
+        "$image" nice -n 15 bash -ec 'make -s build/Lumen.theme/Lumen'
+fi
+
+echo "=== Suite 2: Compiling LumenHeader.bundle, LumenAppHost & LumenAppBuilder with -Werror ==="
+podman run --rm --init --network=none --cpus=4 \
+    --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+    -e HOME=/tmp -v "$PWD:/source:ro" -v "$root_out:/out" \
+    "$image" nice -n 15 bash -ec '
+        cd /tmp
+        cp -r /source/desktop /source/kit /source/wayland .
+        mkdir -p /out/LumenHeader.bundle/Resources
+        echo "{ NSExecutable = LumenHeader; NSPrincipalClass = LumenHeader; }" >/out/LumenHeader.bundle/Resources/Info-gnustep.plist
+        gcc $(gnustep-config --objc-flags) -Wall -Werror -std=gnu11 -shared \
+            -o /out/LumenHeader.bundle/LumenHeader desktop/LumenHeader.m $(gnustep-config --gui-libs)
+        bash desktop/build-app-host /out/LumenAppHost.app
+        bash desktop/build-app-builder /out/LumenAppBuilder.app
+        ls -lh /out/LumenHeader.bundle/LumenHeader /out/LumenAppHost.app/LumenAppHost /out/LumenAppBuilder.app/LumenAppBuilder
+    '
+
+run_wayland() {
+    local appearance=$1
+    local sess_out=$root_out/session-$appearance
+    mkdir -p "$sess_out"
+    echo "=== Suite 3 ($appearance): Live Headless Wayland Session & Screenshots ==="
+    podman run --rm --init --network=none \
+        --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+        -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime \
+        -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 -e WLR_RENDERER=pixman \
+        -e LUMEN_TEST_APPEARANCE="$appearance" \
+        -v "$PWD/desktop:/desktop:ro" \
+        -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" \
+        -v "$root_out/LumenHeader.bundle:/opt/LumenHeader.bundle:ro" \
+        -v "$root_out/LumenAppHost.app:/out/LumenAppHost.app:ro" \
+        -v "$root_out/LumenAppBuilder.app:/out/LumenAppBuilder.app:ro" \
+        -v "$sess_out:/out" \
+        -v "$root_out/shots:/shots" \
+        "$image" bash -ec '
+            mkdir -p -m700 "$XDG_RUNTIME_DIR" "$HOME/GNUstep/Library" "$HOME/Apps"
+            python3 /desktop/decorations.py
+            cp -r /desktop/config "$XDG_RUNTIME_DIR/input-config"
+            sed -i "/<keyboard>/a <keybind key=\"F10\"><action name=\"ResizeTo\" width=\"360\" height=\"540\"/></keybind>" "$XDG_RUNTIME_DIR/input-config/rc.xml"
+            LUMEN_SESSION=1 LD_LIBRARY_PATH=/opt/lumen dbus-run-session -- \
+                /opt/lumen/labwc-native -C "$XDG_RUNTIME_DIR/input-config" \
+                -S "bash /desktop/personal-apps-test session" 2>"/out/labwc.log" || {
+                    tail -30 /out/labwc.log >&2
+                    exit 1
+                }
+        '
+    test -e "$sess_out/passed-$appearance"
+}
+
+run_wayland light
+run_wayland dark
+ls -lh "$root_out/shots/"
