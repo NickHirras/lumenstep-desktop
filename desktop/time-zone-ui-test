@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Drive System Settings -> Desktop & Dock -> Time zone headlessly, by keyboard,
+# Drive System Settings -> Clock & Region -> Time zone headlessly, by keyboard,
 # with hand-written state, then run the shell, its panel clock, the bridge and
 # Settings together against a stand-in for systemd-timedated. Nothing here can
 # change a system's time zone: the stand-in moves a link in the test's own

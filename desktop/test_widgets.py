@@ -3041,7 +3041,7 @@ def load(ctx):
         # With no place set, a request for "here" is told where to set one, and nothing is fetched.
         made = broker.generate_studio_draft('Local weather please')
         self.assertIn('Which place should it show?', made['summary'])
-        self.assertIn('set My place in System Settings → Desktop & Dock', made['summary'])
+        self.assertIn('set My place in System Settings → Clock & Region', made['summary'])
         self.assertNotIn('My place', broker.generate_studio_draft('A weather widget')['summary'])
         self.assertEqual(self._draft(broker)['settings_hints'], {'location': 'Town or city'})
         self.assertEqual(calls, [])
@@ -3122,7 +3122,7 @@ def load(ctx):
 
         # No place set: nothing is sent, and the card says where to set one.
         self.assertEqual((calls, w.last_good_data), ([], None))
-        self.assertEqual(w.notice, 'Set My place in System Settings → Desktop & Dock to use this widget.')
+        self.assertEqual(w.notice, 'Set My place in System Settings → Clock & Region to use this widget.')
         self._home()
         broker.on_place_changed()
         self.assertEqual(calls, ['https://air.example/v1/now?lat=39.8&lon=-89.65'])
@@ -5259,12 +5259,12 @@ def run_wayland_integration(shell_ui: str, shots_dir: Path) -> None:
         # 7c. My place is typed once in System Settings. A weather widget asked for afterwards shows it
         #     without asking, and reads only the forecast.
         settings_app = _wait_until(lambda: _find_atspi_app('LumenSettings'), timeout=8.0)
-        _wait_until(lambda: _atspi_find(settings_app, 'entry', 'Town or city'), timeout=20.0)
-        assert _atspi_find(settings_app, 'label', 'Not set') is not None
+        assert _atspi_find(settings_app, 'entry', 'Town or city') is None
         # Found the way the owner finds it: search for it, and the field is brought into view with the caret.
         subprocess.run(['wlrctl', 'toplevel', 'focus', 'app_id:LumenSettings'], check=False)
         subprocess.run(['wtype', '-s', '300', '-M', 'ctrl', '-k', 'f', '-m', 'ctrl', '-s', '200', 'My place',
                         '-s', '300', '-k', 'Return', '-s', '300'], check=True)
+        _wait_until(lambda: _atspi_find(settings_app, 'entry', 'Town or city'), timeout=20.0)
         assert _wait_until(lambda: _atspi_focused(settings_app), timeout=4.0) == ['entry', 'Town or city'], \
             _atspi_focused(settings_app)
         subprocess.run(['wtype', 'Springfield, IL', '-s', '150', '-k', 'Return', '-s', '100'], check=True)

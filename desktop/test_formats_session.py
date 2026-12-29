@@ -126,7 +126,7 @@ with patch.object(shell, 'choose_startup_app', return_value=None), \
         assert settings.formats_state()['formats'] == dict(
             country='US', language='en_US.UTF-8', words=False, busy=False, result='')
         pump(5, lambda: panel_shows('%-I:%M %p'), 'the panel clock with AM or PM')
-        settings.show('desktop')
+        settings.show('region')
         pump(10, lambda: settings.channel is not None, 'System Settings to open')
         pump(1)
         shot('session-before')

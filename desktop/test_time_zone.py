@@ -264,7 +264,7 @@ class BridgeTest(WithStandIn):
         self.assertEqual(self.view.time_zone_state()['timeZone'],
                          dict(zone='America/New_York', editable=True, reason='', busy=False, result='changed'))
         self.assertEqual(self.stand_in.calls, [('America/New_York', True)])
-        self.assertEqual(self.view.note_page, self.settings.PAGES['desktop'])
+        self.assertEqual(self.view.note_page, self.settings.PAGES['region'])
         self.applied.assert_called_once_with('America/New_York')
         self.view.desktop.layers.panel.redraw.assert_called_once_with()
         self.view.desktop.clock_popover.on_time_zone_changed.assert_called_once_with()

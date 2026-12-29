@@ -251,6 +251,24 @@ class SettingsAccountsTest(unittest.TestCase):
             stub.dispatch(stub.channel, ['assistant.refresh', None])
             self.assertEqual(looks(), 2)
 
+    def test_personalization_shortcuts_and_row_replies_go_to_their_own_pages(self):
+        for page, keys in {
+            'appearance': ('gallery.pick', 'wallpaper', 'mode', 'accent'),
+            'region': ('clock.format', 'timeZone.set', 'formats.set', 'place.set', 'place.clear'),
+            'desktop': ('size', 'position', 'dodge', 'widgets.enabled'),
+            'lock': ('startup', 'session.terminalWarning', 'idle'),
+        }.items():
+            for key in keys:
+                self.assertEqual(settings.setting_page(key), settings.PAGES[page], key)
+        stub = self.stub()
+        with patch.object(settings.subprocess, 'Popen'):
+            stub.show('wallpaper')
+            stub.show('appearance')
+            stub.show('clock')
+            stub.show('region')
+        self.assertEqual(stub.publish.call_args_list, [call(4, tab=None, focus_key='browse'), call(4, tab=None),
+                                                       call(21, tab=None), call(21, tab=None)])
+
     def test_pages_open_by_name_and_refresh_accounts(self):
         self.assertEqual(settings.PAGES['accounts'], 9)
         self.assertEqual(settings.PAGES['users'], 11)

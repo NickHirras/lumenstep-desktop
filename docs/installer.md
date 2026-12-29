@@ -144,7 +144,7 @@ The clock needs a time zone, and nothing more exact than that is kept. People do
 
 The towns are Debian's own list, the one GNOME uses: `desktop/places.py` writes `desktop/places.tsv` (4,570 towns, every zone reachable) from `libgweather-4-common` and tzdata, and `python3 desktop/places.py --check` says when it is out of date. `lumenstep-shell` installs it for the desktop, and `lumenstep-installer` carries its own copy, because an installer that [updated itself](#updating-the-installer) may be newer than the desktop on the USB drive. [LumenPlaces](../kit/LumenPlaces.h) reads it and names zones through ICU, in the language chosen.
 
-After installation, **System Settings → Desktop & Dock → Time zone** asks the same question from the same table, for someone who moves or travels. See [Time zone](../login/README.md#time-zone).
+After installation, **System Settings → Clock & Region → Time zone** asks the same question from the same table, for someone who moves or travels. See [Time zone](../login/README.md#time-zone).
 
 **Windows and the clock.** Windows keeps the computer's own clock in local time and Linux keeps it in UTC, so two systems on one computer show times hours apart after each restart unless one gives way. Like Debian's installer, LumenStep gives way: when a Windows that will still be there after the install is found on any built-in drive, the installed system is told the clock holds local time (`LOCAL` in `/etc/adjtime`). The clock itself is rewritten as local time only when the live session's time came from the network. Otherwise it is left exactly as Windows set it.
 
@@ -198,7 +198,7 @@ The installer asks nothing about formats. The installed system starts with the f
   - *Hong Kong and the Philippines.* glibc spells their dates out in words. The desktop writes 25/12/2026 and 12/25/2026.
 - **No locale at all** (a session started without one, the C locale, a name the table does not have) is written the way the language is, the United States', in the panel and in apps. A session that was given no locale variables is read from `/etc/locale.conf` first.
 - **When nothing is known.** A zone no table places, a country not in the table, a USB drive whose desktop predates the step and a step that fails all leave the formats as the language has them, which is what every installation had before. None of them fails the installation.
-- **Changing them later.** Each person chooses for their own account in **System Settings → Desktop & Dock → Formats**, by naming a country, with no password: see [Formats](../login/README.md#formats). What the installer chose is the computer's, and is what an account has until then. `sudo /usr/lib/lumenstep/region-formats apply --country GB` changes the computer's, from the next sign-in. The step is part of `lumenstep-shell`, so it stays on the installed system and can be run again. Changing the time zone never changes the formats.
+- **Changing them later.** Each person chooses for their own account in **System Settings → Clock & Region → Formats**, by naming a country, with no password: see [Formats](../login/README.md#formats). What the installer chose is the computer's, and is what an account has until then. `sudo /usr/lib/lumenstep/region-formats apply --country GB` changes the computer's, from the next sign-in. The step is part of `lumenstep-shell`, so it stays on the installed system and can be run again. Changing the time zone never changes the formats.
 
 What follows them today, and what does not, is listed in [Formats](../login/README.md#formats).
 

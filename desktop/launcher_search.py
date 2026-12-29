@@ -38,11 +38,12 @@ SETTINGS_DESTINATIONS: tuple[dict[str, str], ...] = (
     {'page': 'bluetooth', 'key': 'bluetooth.power', 'title': 'Bluetooth', 'keywords': 'bluetooth pair headphones earbuds mouse keyboard'},
     {'page': 'sound', 'key': 'sink', 'title': 'Sound', 'keywords': 'audio volume speaker microphone input output webcam'},
     {'page': 'displays', 'key': 'display', 'title': 'Displays', 'keywords': 'monitor resolution scale refresh rate night light'},
-    {'page': 'appearance', 'key': 'mode', 'title': 'Theme & Colors', 'keywords': 'appearance dark light theme accent color reduced motion tint'},
+    {'page': 'appearance', 'key': 'mode.1', 'title': 'Appearance', 'keywords': 'dark mode theme'},
     {'page': 'typography', 'key': 'family', 'title': 'Fonts & Text Size', 'keywords': 'typography font text size monospace terminal font'},
     {'page': 'power', 'key': 'batterySaver', 'title': 'Power', 'keywords': 'battery saver charge limit suspend sleep brightness lid'},
-    {'page': 'lock', 'key': 'idle', 'title': 'Lock Screen', 'keywords': 'lock idle timeout automatic security password'},
-    {'page': 'desktop', 'key': 'wallpaper', 'title': 'Desktop & Dock', 'keywords': 'wallpaper background dock size position left right side bottom dodge icons widgets clock 12h 24h time zone terminal running commands restart shutdown reboot log out'},
+    {'page': 'lock', 'key': 'idle', 'title': 'Sign-In & Lock Screen', 'keywords': 'lock idle timeout automatic security password'},
+    {'page': 'desktop', 'key': 'size', 'title': 'Desktop & Dock', 'keywords': 'dock size icons'},
+    {'page': 'region', 'key': 'clock.format', 'title': 'Clock & Region', 'keywords': 'clock format 12h 24h 12-hour 24-hour time'},
     {'page': 'defaults', 'key': 'defaults', 'title': 'Default Apps', 'keywords': 'browser mail terminal pdf open with associations'},
     {'page': 'accounts', 'key': 'accounts', 'title': 'Online Accounts', 'keywords': 'google calendar mail contacts oauth sync'},
     {'page': 'input', 'key': 'input.layout', 'title': 'Input Devices', 'keywords': 'keyboard mouse touchpad trackpoint dictation shortcuts'},
@@ -59,6 +60,32 @@ SETTINGS_DESTINATIONS: tuple[dict[str, str], ...] = (
 )
 
 
+# Send a more specific match to its control without listing the same page several times.
+_SETTING_CONTROLS = {
+    'appearance': {
+        'browse': 'wallpapers backgrounds desktop pictures',
+        'mode.0': 'light',
+        'custom': 'accent color colour',
+        'motion': 'reduce reduced motion',
+        'tint': 'tint',
+    },
+    'desktop': {
+        'position': 'position left right side bottom',
+        'dodge': 'dodge visibility hide',
+        'widgets.enabled': 'widgets',
+    },
+    'lock': {
+        'startup': 'login startup restore previous session crash recovery',
+        'session.terminalWarning': 'terminal running commands restart shutdown reboot logout log out',
+    },
+    'region': {
+        'timeZone.change': 'zone timezone travel',
+        'formats.change': 'date formats country',
+        'place.name': 'my place town city location weather',
+    },
+}
+
+
 def search_settings(query: str, *, limit: int = 4) -> list[dict[str, str]]:
     tokens = [t for t in query.casefold().split() if t]
     if not tokens or limit < 1:
@@ -66,7 +93,8 @@ def search_settings(query: str, *, limit: int = 4) -> list[dict[str, str]]:
     scored: list[tuple[int, dict[str, str]]] = []
     for entry in SETTINGS_DESTINATIONS:
         title_l = entry['title'].casefold()
-        hay = f"{title_l} {entry['page']} {entry['keywords']}"
+        controls = _SETTING_CONTROLS.get(entry['page'], {})
+        hay = f"{title_l} {entry['page']} {entry['keywords']} {' '.join(controls.values())}"
         # A name is typed from the start of a word: “cal” is not in the middle of “scale”.
         words = hay.split() + re.findall(r'[^\W_]+', hay)
         if not all(any(word.startswith(t) for word in words) for t in tokens):
@@ -81,6 +109,15 @@ def search_settings(query: str, *, limit: int = 4) -> list[dict[str, str]]:
                 score += 2
             else:
                 score += 1
+        # Give an exact word such as “format” in “clock format” precedence over “formats”.
+        for token in reversed(tokens):
+            if token in entry['keywords'].split():
+                continue
+            key = next((key for key, terms in controls.items()
+                        if any(word.startswith(token) for word in terms.split())), None)
+            if key:
+                entry = dict(entry, key=key)
+                break
         scored.append((-score, entry))
     scored.sort(key=lambda pair: (pair[0], pair[1]['title']))
     return [dict(item) for _, item in scored[:limit]]

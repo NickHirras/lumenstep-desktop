@@ -221,7 +221,7 @@ def _recover():
                       'Use lumen logs --find supervisor or lumen logs list to inspect the logs.'])
     else:
         lines.append('No session log available.')
-    lines.append('Review restore options in System Settings → Desktop & Dock.')
+    lines.append('Review restore options in System Settings → Sign-In & Lock Screen.')
     return dict(lines=lines, layout=checkpoint, abnormal_exits=events, logs=list(files))
 
 

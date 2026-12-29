@@ -153,7 +153,7 @@ assert Pins(['first.desktop']).order == ['first.desktop']
                     env.update(LUMEN_INSTALLED='1', LUMEN_RUN=tmp)
                     dest = Path(tmp) / 'out' / 'show-settings'
                     dest.parent.mkdir()
-                for page in ('desktop', 'appearance', 'displays', ''):
+                for page in ('desktop', 'appearance', 'wallpaper', 'region', 'clock', 'displays', ''):
                     args = ['sh', LOGIN / 'show-apps', '--settings']
                     subprocess.run(args + ([page] if page else []), env=env, check=True)
                     self.assertEqual(dest.read_text().strip(), page)

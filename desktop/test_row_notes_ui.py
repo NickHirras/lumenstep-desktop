@@ -29,7 +29,7 @@ gi.require_version('Atspi', '2.0')
 from gi.repository import Atspi  # noqa: E402
 
 PAGES = dict(network=0, sound=1, lock=2, displays=3, appearance=4, typography=5, power=6, desktop=7, input=10, users=11, about=14,
-             actions=17, printers=18, privacy=19, casting=20)
+             actions=17, printers=18, privacy=19, casting=20, region=21)
 PREVIEW = 'Preview changes last for this session.'
 LABEL_SIZE = 13    # LMTypeLabelSize, the text size at which nothing is scaled
 
@@ -66,13 +66,17 @@ class Page:
         self.d.shot(name or self.name)
 
 
+def controls():
+    return set(json.loads(Path(OUT, 'settings-frames.json').read_text()))
+
+
 def check_desktop(d):
-    zone = dict(zone='America/Chicago', editable=True, reason='', busy=False, result='')
-    page = Page(d, 'desktop', wallpaper='Dusk', size=1, position=0, dodge=0, clockFormat=1,
-                startups=['Restore my session', 'None'], startup=0, widgetsEnabled=1, widgetsCount=0, placeLabel='', timeZone=zone)
+    page = Page(d, 'desktop', size=1, position=0, dodge=0, widgetsEnabled=1, widgetsCount=0)
+    assert {'size', 'position', 'dodge', 'widgets.enabled', 'widgets.browse', 'widgets.create'} <= controls()
+    assert not {'browse', 'clock.format', 'startup', 'place.name', 'session.terminalWarning'} & controls()
     hint = 'Move the pointer to the bottom edge to reveal the dock.'
     assert 'dodge' not in d.said()['rows'], d.said()
-    first, still = d.frame('size')[1], d.frame('dodge')
+    still = d.frame('dodge')
     # The dock's hint is about the dock's row.
     page.show(dodge=1)
     page.under('dodge', hint)
@@ -82,8 +86,17 @@ def check_desktop(d):
     page.show(position=1)
     page.under('dodge', 'Move the pointer to the left edge to reveal the dock.')
     page.show(position=0)
+    page.shot('desktop-dock')
+    print('Desktop & Dock: the Dock hint stays with its row, and widgets share the page')
+
+
+def check_region(d):
+    zone = dict(zone='America/Chicago', editable=True, reason='', busy=False, result='')
+    page = Page(d, 'region', clockFormat=1, placeLabel='', timeZone=zone,
+                formats=dict(country='US', language='en_US.UTF-8', words=False, busy=False, result=''))
+    assert {'clock.format', 'timeZone.change', 'formats.change', 'place.name'} <= controls()
     # A time zone that was not changed: under the Time zone row, as an error.
-    below = d.frame('place.name')[1]
+    below = d.frame('place.name')[1] - d.frame('clock.format')[1]
     page.show(timeZone=dict(zone, busy=True))
     page.under('timeZone.change', 'Waiting for permission to change the time zone…')
     page.show(timeZone=dict(zone, result='denied'))
@@ -98,37 +111,70 @@ def check_desktop(d):
     failed = 'Could not look that up. Check your connection and try again.'
     page.answer(failed, 'place.set', error=True)
     page.under('place.name', failed, error=True)
-    page.shot('desktop-dock')
-    page.answer('My place is Lisbon, Portugal.', 'place.set', placeLabel='Lisbon, Portugal')
-    page.under('place.name', 'My place is Lisbon, Portugal.')
-    # Every row kept its room: nothing above moved, and what is below the time zone only went down.
-    # A page that has become taller than the window scrolls to the field, so rows are measured from the first one.
-    top = d.frame('size')[1]
-    assert d.frame('dodge')[1] - top == still[1] - first, (still, first, d.frame('dodge'), top)
-    assert d.frame('place.name')[1] - top >= below - first, (below, first, d.frame('place.name'), top)
-    # Remove My Place goes when the place does. What it did is said where a place is set.
-    # It can be below the window by now, so the keyboard goes to it, which brings it into view.
-    expect(d.press('Tab', 'Tab', 'space'), 'place.clear')
+    assert d.frame('place.name')[1] - d.frame('clock.format')[1] >= below
+    page.shot('region-error')
+    # Retry with the same town. When the lookup succeeds, the field folds away.
+    expect(d.press('Return'), 'place.set', 'Lisbon')
+    page.answer('My place is Lisbon, Portugal.', 'place.set', placeLabel='Lisbon, Portugal', timeZone=zone)
+    assert {'place.change', 'place.clear'} <= controls() and 'place.name' not in controls(), controls()
+    assert 'Lisbon, Portugal' in d.names(), d.names()
+    page.shot('region')
+    d.click('place.change')
+    d.key('ctrl+a')
+    d.type('Porto')
+    assert 'Porto' in d.typed(), d.typed()
+    assert not d.click('place.cancel'), d.last
+    assert 'place.name' not in controls() and 'Lisbon, Portugal' in d.names(), d.names()
+    expect(d.click('place.clear'), 'place.clear')
     page.answer('My place was removed.', 'place.clear', placeLabel='')
     page.under('place.name', 'My place was removed.')
     page.strip()
-    print('Desktop & Dock: the dock hint, the time zone and My place speak under their own rows')
+    print('Clock & Region: time zone, My Place, failed lookup, retry, cancel and removal')
 
 
 def check_wallpaper(d):
     """A damaged picture as the wallpaper leaves its place empty. It used to take Settings with it."""
-    seen = lambda: subprocess.run(['convert', f'{OUT}/wallpaper-row.png', '-crop', '1x1+310+130', '-depth', '8', 'txt:'],
-                                  check=True, capture_output=True, text=True).stdout.splitlines()[-1].split()[2]
     damaged, whole = Path(OUT, 'damaged.gif'), Path(OUT, 'whole.png')
     damaged.write_bytes(b'GIF89a\2\0\2\0\0\0\0,\0\0\0\0\2\0\2\0\0\2\2\204Q\0;')     # no colors
     subprocess.run(['convert', '-size', '1600x1000', 'xc:#20C040', str(whole)], check=True)
-    page = Page(d, 'desktop', wallpaper=str(damaged), widgetsEnabled=1, widgetsCount=0, placeLabel='')
+    page = Page(d, 'appearance', wallpaper=str(damaged))
     page.strip()
     page.show(wallpaper=str(whole))
     time.sleep(0.5)
     page.shot('wallpaper-row')
-    assert seen().upper().startswith('#20C040'), seen()
-    print('Desktop & Dock: a damaged wallpaper is refused, and a whole one shows')
+    # Look for a thumbnail's worth of the test color wherever the sidebar and text put it.
+    rgb = subprocess.run(['convert', f'{OUT}/wallpaper-row.png', '-depth', '8', 'rgb:-'],
+                         check=True, capture_output=True).stdout
+    assert rgb.count(bytes.fromhex('20C040')) > 4000, 'The wallpaper preview did not load'
+    print('Appearance: a damaged wallpaper is refused, and a whole one shows')
+
+
+def check_navigation(d):
+    """Every way to Wallpaper puts the keyboard on Browse, including a second visit."""
+    d.resize(1140, 920)  # Keep the result list visible beside the focused control.
+    Page(d, 'desktop', wallpaper='Dusk', size=1, widgetsEnabled=1, widgetsCount=0)
+    for query in ('wallpaper', 'background', 'desktop picture'):
+        d.goto(query)
+        assert 'Wallpaper, Appearance' in d.names(), (query, d.names())
+        d.focused('Browse…')
+    # The desktop shortcut uses focusKey even when Settings is already open.
+    Page(d, 'appearance', wallpaper='Dusk', focusKey='browse')
+    d.focused('Browse…')
+    expect(d.press('space'), 'gallery.open')
+    d.focused('‹ Appearance')
+    assert 'browse' not in controls() and 'back' in controls()
+    d.key('space')
+    d.focused('Browse…')
+    assert {'browse', 'mode.1', 'custom'} <= controls() and 'back' not in controls()
+    # A saved town is displayed without an editor. Search and the launcher reach Change.
+    Page(d, 'region', placeLabel='Lisbon, Portugal', focusKey='place.name', clockFormat=1)
+    expect_focus = d.focus()
+    assert len(expect_focus) == 1 and 'Change' in expect_focus[0], expect_focus
+    d.goto('my place')
+    assert d.focus() == expect_focus, d.focus()
+    d.key('space')
+    assert 'place.name' in controls() and 'place.cancel' in controls()
+    print('Wallpaper aliases, shortcut, keyboard round trip through the gallery and My Place search')
 
 
 def check_gallery(d):
@@ -144,7 +190,7 @@ def check_gallery(d):
     gallery.sources = [str(folder), photo]
     gallery.current = photo
     d.resize(1140, 920)
-    Page(d, 'desktop', wallpaper=photo)
+    Page(d, 'appearance', wallpaper=photo)
     expect(d.click('browse'), 'gallery.open')
     state = gallery.request('open', None)
     assert state['selected'] >= 40
@@ -220,7 +266,7 @@ def check_appearance(d):
     page.shot('theme-automatic')
     page.show(mode='light')
     assert 'Dark from' not in d.names(), d.names()
-    print('Theme & Colors: a color that cannot be read is refused, and Automatic has its start times')
+    print('Appearance: a color that cannot be read is refused, and Automatic has its start times')
 
 
 def check_typography(d):
@@ -245,9 +291,12 @@ def check_typography(d):
 
 
 def check_lock(d):
-    page = Page(d, 'lock', personal=1, seat=1, idle=1, lock=1, idleChoices=['1 minute', '5 minutes'], lockChoices=['Immediately', 'After 1 minute'])
+    page = Page(d, 'lock', personal=1, seat=1, idle=1, lock=1, idleChoices=['1 minute', '5 minutes'],
+                lockChoices=['Immediately', 'After 1 minute'], startups=['Restore my session', 'None'], startup=0,
+                checkpointSeconds=30, terminalExitWarning=1)
+    assert {'startup', 'session.terminalWarning'} <= controls(), controls()
     keys = [key for key in json.loads(Path(OUT, 'settings-frames.json').read_text()) if key in ('idle', 'lock')]
-    assert keys, 'the Lock Screen page shows neither delay'
+    assert keys, 'the Sign-In & Lock Screen page shows neither delay'
     assert 'Lock right away' in d.names() and 'Lock now' not in d.names(), d.names()
     key = keys[0]
     d.click(key)
@@ -258,7 +307,7 @@ def check_lock(d):
     page.under(key, failed, error=True)
     page.strip()
     page.shot('lock-screen')
-    print('Lock Screen: a setting that could not be applied says so under itself')
+    print('Sign-In & Lock Screen: a setting that could not be applied says so under itself')
 
 
 def check_power(d):
@@ -363,7 +412,12 @@ def check_sound_and_displays(d):
     for old, key in (('auto-level', 'Adjust microphone for me, Sound'), ('refresh rate', 'Refresh rate, Displays')):
         d.goto(old)
         assert key in d.names(), (old, d.names())
-    print('Sound and Displays: everyday words, still found by the old ones')
+    d.key('Escape')
+    page.show()
+    d.click('wallpaper.link')
+    assert Path(OUT, 'settings-page').read_text().strip() == 'Appearance'
+    expect(d.press('space'), 'gallery.open')
+    print('Sound and Displays: everyday words, old search terms and direct access to Wallpaper')
 
 
 def check_displays(d):
@@ -955,14 +1009,14 @@ def check_stopping(d):
         d.push({}, wait=0.3, page=PAGES['desktop'], wallpaper='Dusk', size=1, dodge=0, clockFormat=1,
                startups=['Restore my session', 'None'], startup=0, widgetsEnabled=1, widgetsCount=0, placeLabel='',
                timeZone=zone)
-        for page in ('network', 'appearance', 'typography', 'power', 'desktop', 'about'):
+        for page in ('network', 'appearance', 'typography', 'power', 'desktop', 'region', 'lock', 'about'):
             d.mine.sendall(json.dumps(dict(page=PAGES[page])).encode() + b'\n')
             time.sleep(0.01 * (turn % 7))
         d.close()
     print('Asked to stop while it draws a page, Settings stops, fifteen times of fifteen')
 
 
-CHECKS = [check_desktop, check_wallpaper, check_gallery, check_appearance, check_typography, check_lock, check_power, check_sound_and_displays, check_displays, check_adaptive_brightness, check_input, check_about,
+CHECKS = [check_desktop, check_region, check_wallpaper, check_navigation, check_gallery, check_appearance, check_typography, check_lock, check_power, check_sound_and_displays, check_displays, check_adaptive_brightness, check_input, check_about,
           check_privacy, check_users, check_printers, check_casting, check_pairing, check_actions, check_actions_tabs,
           check_network, check_preview,
           check_stopping]

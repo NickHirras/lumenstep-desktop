@@ -109,12 +109,12 @@ static const SettingsPage settingsPages[] = {
     {18, Hardware, @"Printers", @"Add printers and manage print queues",
      @"printer printing print queue jobs documents ink toner supplies paper default test page add remove pause resume cancel airprint ipp usb network driverless cups"},
 
-    {4, Personalization, @"Theme & Colors", @"Light or dark, your accent color and how things move",
-     @"appearance light dark mode automatic schedule set start times accent custom hex colours apply tint window surfaces restore defaults"},
+    {4, Personalization, @"Appearance", @"Choose your wallpaper, theme and accent color",
+     @"theme & colors wallpaper backgrounds pictures browse collection gallery add folder light dark mode automatic schedule set start times accent custom hex colours apply tint window surfaces restore defaults"},
     {5, Personalization, @"Fonts & Text Size", @"Fonts and sizes for the desktop and Terminal",
      @"typography typeface family desktop system terminal monospace nerd larger smaller bigger restore defaults"},
-    {7, Personalization, @"Desktop & Dock", @"Choose a wallpaper and customize your dock",
-     @"wallpaper backgrounds pictures browse collection gallery add folder icons size small medium large position left right side bottom vertical visibility hide auto-hide autohide dodge windows always visible fullscreen startup open at login restore previous session reopen windows crash recovery clock time format 12-hour 24-hour 12h 24h am/pm am pm military time zone timezone date travel"},
+    {7, Personalization, @"Desktop & Dock", @"Arrange your Dock and manage desktop widgets",
+     @"icons size small medium large position left right side bottom vertical visibility hide auto-hide autohide dodge windows always visible fullscreen widgets"},
     {8, Personalization, @"Default Apps", @"Choose which app opens your files and links",
      @"applications associations open with terminal console emulator xdg-terminal-exec folders directories file manager plain text markdown pdf jpeg jpg png webp svg images video streams iptv watch audio music listen feeds rss opml reader fonts archives zip web links protocols uri schemes email mailto browser files calendar ics contacts vcard packages deb store"},
 
@@ -122,12 +122,14 @@ static const SettingsPage settingsPages[] = {
      @"actions services super slash providers assistant ai agent mcp lumen-mcp external servers stdio json import github sqlite claude codex antigravity grok copilot github copilot acp install sign in subscription full access unsupervised yolo external cli terminal ide usage limits quota plan left remaining reset"},
     {13, System, @"Clipboard", @"Find and reuse copied text and images", @"copy paste history memory super v"},
     {12, System, @"Notifications", @"Choose how apps reach you on the panel and in history", @"alerts do not disturb bell silent"},
+    {21, System, @"Clock & Region", @"Set your time zone, regional formats and place",
+     @"clock time format 12-hour 24-hour 12h 24h am/pm military time zone timezone date travel location weather"},
     {19, System, @"Privacy", @"Manage file history and what to show in recordings",
      @"privacy recent files history remember retention exclude private folders clear forget demo recording"},
     {6, System, @"Power", @"Battery, brightness, power mode and when to suspend",
      @"battery suspend brightness lid sleep backlight energy saver performance balanced low stay awake caffeine health charge limit keyboard display off timers"},
-    {2, System, @"Lock Screen", @"Protect your session when you step away",
-     @"security password idle automatic delay timeout lock after now never"},
+    {2, System, @"Sign-In & Lock Screen", @"Choose how your session starts, locks and resumes",
+     @"login startup restore previous session crash recovery logout security password idle automatic delay timeout lock after now never"},
     {14, System, @"About", @"Hardware, firmware, storage and system details",
      @"about this computer mac pc device specs specifications hardware system cpu processor gpu graphics ram memory storage disk ssd nvme bios uefi efi firmware secure boot tpm serial model sku motherboard board manufacturer brand lenovo thinkpad dell hp framework apple kernel os debian lumenstep uptime hostname copy"},
 
@@ -243,16 +245,19 @@ static const Destination destinations[]={
     {5,@"fontSize",@"Text size",@"font larger smaller bigger system desktop"},
     {5,@"terminalFont",@"Terminal font",@"monospace nerd"},
     {5,@"terminalSize",@"Terminal size",@"font text"},
-    {7,@"browse",@"Wallpaper",@"pictures backgrounds gallery browse dusk dawn aurora dunes fjord canopy prism obsidian"},
+    {4,@"browse",@"Wallpaper",@"desktop picture pictures backgrounds gallery browse dusk dawn aurora dunes fjord canopy prism obsidian"},
+    {7,@"widgets.enabled",@"Show widgets on desktop",@"desktop widgets"},
+    {7,@"widgets.browse",@"Browse Widgets…",@"gallery add desktop widgets"},
+    {7,@"widgets.create",@"Create My Widget…",@"make desktop widgets"},
     {7,@"size",@"Dock icons",@"size small medium large"},
     {7,@"position",@"Dock position",@"left right side bottom vertical horizontal edge move"},
     {7,@"dodge",@"Dock visibility",@"dodge windows always visible hide auto-hide autohide"},
-    {7,@"clock.format",@"Clock format",@"time format clock 12-hour 24-hour 12h 24h hour am/pm am pm military locale"},
-    {7,@"timeZone.change",@"Time zone",@"timezone time zone clock date travel moving daylight saving region town city"},
-    {7,@"formats.change",@"Formats",@"formats region country date time number decimal week monday sunday paper a4 letter units celsius fahrenheit locale"},
-    {7,@"place.name",@"My place",@"location town city where i am home region weather widgets local"},
-    {7,@"startup",@"When I log in",@"startup login open restore previous session reopen windows crash recovery empty desktop"},
-    {7,@"session.terminalWarning",@"Show running Terminal commands when leaving",@"terminal running commands processes restart shutdown reboot log out leave warning confirmation"},
+    {21,@"clock.format",@"Clock format",@"time format clock 12-hour 24-hour 12h 24h hour am/pm am pm military locale"},
+    {21,@"timeZone.change",@"Time zone",@"timezone time zone clock date travel moving daylight saving region town city"},
+    {21,@"formats.change",@"Formats",@"formats region country date time number decimal week monday sunday paper a4 letter units celsius fahrenheit locale"},
+    {21,@"place.name",@"My place",@"location town city where i am home region weather widgets local"},
+    {2,@"startup",@"When I log in",@"startup login open restore previous session reopen windows crash recovery empty desktop"},
+    {2,@"session.terminalWarning",@"Show running Terminal commands when leaving",@"terminal running commands processes restart shutdown reboot log out leave warning confirmation"},
     {8,@"Terminal",@"Terminal",@"console shell emulator alacritty xterm btop"},
     {8,@"Web links",@"Web links",@"browser http https html"},
     {8,@"Email",@"Email",@"mail mailto"},
@@ -487,6 +492,12 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
             [path curveToPoint:NSMakePoint(10,18) controlPoint1:NSMakePoint(17,12) controlPoint2:NSMakePoint(15,15)];
             [path curveToPoint:NSMakePoint(3,5) controlPoint1:NSMakePoint(5,15) controlPoint2:NSMakePoint(3,12)];
             [path closePath];
+            break;
+        case 21:
+            [path appendBezierPathWithOvalInRect:NSMakeRect(2,2,16,16)];
+            [path moveToPoint:NSMakePoint(10,5)];
+            [path lineToPoint:NSMakePoint(10,10)];
+            [path lineToPoint:NSMakePoint(14,12)];
             break;
         case 20:
             [path setLineJoinStyle:NSRoundLineJoinStyle];
@@ -2000,6 +2011,7 @@ static NSString *refusalReason(NSString *result, NSString *unavailable) {
     NSMutableArray *cardRows;
     NSSet *addressKnown;
     BOOL addressBusy;
+    BOOL editingPlace;
     NSString *placeSeen;    // My place as last drawn, so a typed town is kept until it is found
     LMPlaces *places;               // The table of towns, read when a time zone is first asked for
     LMPlaceOptions *zoneOptions;    // What the time zone sheet lists
@@ -4031,7 +4043,7 @@ static BOOL wholeState(id message) {
         CGFloat tw=LMStableTextWidth(settingsPages[i].title,LMTypeLabelSize*scale,LMTypeSemiBoldWeight);
         if (tw>widestCat) widestCat=tw;
     }
-    CGFloat nav=MAX(LMLayoutNavigationInitial,ceil(widestCat)+LMSizeIcon+LMSpace2*5+18);
+    CGFloat nav=MAX(LMLayoutNavigationInitial,ceil(widestCat)+LMSizeIcon+LMSpace2*5+[NSScroller scrollerWidth]+LMSpace2);
     LMLayout layout=LMSidebarColumns(self,self,@selector(layoutPanes),bounds,(LMColumnOptions){.hasNavigation=YES,.rtl=rtl,
         .navigationMin=nav,.navigationWidth=nav,.detailMin=LMLayoutSettingsWidth-LMLayoutNavigationMin,
         .page=detail ? LMDetail : LMNavigation});
@@ -4087,7 +4099,7 @@ static BOOL wholeState(id message) {
             (page==18 && (number(field(state,@"printers"),@"busy") || number(field(state,@"printers"),@"searching"))) ||
             (page==9 && (number(field(state,@"online"),@"busy") || !number(field(state,@"online"),@"loaded"))) ||
             (page==11 && number(field(state,@"profile"),@"busy")) ||
-            (page==7 && number(field(state,@"timeZone"),@"busy")) ||
+            (page==21 && number(field(state,@"timeZone"),@"busy")) ||
             (page==3 && number(field(state,@"screens"),@"busy")) ||
             (page==14 && (number(field(state,@"about"),@"busy") || number(field(state,@"computerName"),@"busy")));
         if (pageBusy) {
@@ -4098,7 +4110,7 @@ static BOOL wholeState(id message) {
                 page==3 ? @"Changing the display" :
                 page==14 ? (number(field(state,@"computerName"),@"busy") ?
                     @"Waiting for permission to change the computer name" : @"Loading system information") :
-                page==7 ? @"Waiting for permission to change the time zone" : @"Saving profile"];
+                page==21 ? @"Waiting for permission to change the time zone" : @"Saving profile"];
             [busyIndicator setWorkingDelayed:YES];
         } else {
             [busyIndicator setWorkingDelayed:NO];
@@ -4319,6 +4331,7 @@ static BOOL wholeState(id message) {
     NSView *v=d ? [controls objectForKey:d->key] : nil;
     // A report that was sent has no button, and neither has a name this session cannot change.
     // The row is still what was looked for.
+    if (!v && d && [d->key isEqual:@"place.name"]) return [controls objectForKey:@"place.change"];
     if (!v && d && [d->key isEqual:@"about.report"]) return reportValue;
     if (!v && d && [d->key isEqual:@"computerName.change"]) return computerValue;
     if (!v && d && [d->key isEqual:@"delivery"]) {
@@ -4432,7 +4445,6 @@ static BOOL wholeState(id message) {
         if (item->page==10 && ![field(state,@"inputs") count] && ![field(state,@"dictation") count]) continue;
         BOOL title=matchesSearch(terms,item->title,nil);
         if (pass==1) {
-            if (title) continue;
             for (int j=0;j<MatchCount;j++) {
                 const Destination *d=destinations+j;
                 if (item->page!=d->page) continue;
@@ -4440,7 +4452,8 @@ static BOOL wholeState(id message) {
                 if (([d->key isEqual:@"autoDisplayBrightness"] || [d->key isEqual:@"autoKeyboardBrightness"])
                     && !field(field(state,@"adaptiveBrightness"),d->key)) continue;
                 if ([d->key isEqual:@"about.report"] && ![field(state,@"hardwareReport") count]) continue;
-                NSString *name=[NSString stringWithFormat:@"%@ %@",d->name,item->title];
+                // A category match such as “clock” can also name specific controls.
+                NSString *name=title ? d->name : [NSString stringWithFormat:@"%@ %@",d->name,item->title];
                 if (!matchesSearch(terms,name,d->aliases)) continue;
                 if (!changed && prior==d) selected=visibleCount;
                 visible[visibleCount++]=(SidebarRow){.item=item,.destination=d};
@@ -4495,6 +4508,9 @@ static BOOL wholeState(id message) {
     BOOL inDefaultsFilter=page==8 && defaultsFilter && [defaultsFilter currentEditor] && [defaultsFilter currentEditor]==focus;
     if (key==27 && inDefaultsFilter && [[defaultsFilter stringValue] length]) {
         [defaultsFilter setStringValue:@""]; [defaultsFilter setTag:0]; [self render]; return YES;
+    }
+    if (key==27 && !inSearch && [controls objectForKey:@"place.cancel"] && !number(state,@"placeBusy")) {
+        [[controls objectForKey:@"place.cancel"] performClick:nil]; return YES;
     }
     if (key==27 && inSearch && filtering) { [self clearSearch:nil]; return YES; }
     if (key==NSF6FunctionKey) {
@@ -4797,6 +4813,12 @@ static BOOL wholeState(id message) {
             if (emailEditing || [profileEmail tag] || [text(oldProfile,@"email") isEqual:text(newProfile,@"email")])
                 draftEmail=[[[(LMLabeledField *)profileEmail currentValue] copy] autorelease];
         }
+        // Looking up the same town again also finishes editing, even though the label stays the same.
+        if (editingPlace && number(state,@"placeBusy") && !number(next,@"placeBusy")
+            && [text(next,@"noteFor") isEqual:@"place.set"] && !number(next,@"noteError")) {
+            editingPlace=NO;
+            [draft removeObjectForKey:@"placeName"];
+        }
         [state release]; state=[next retain];
         [usage release]; usage=[fresh retain];
         // The service has read a photo once it has been busy with it and no longer is.
@@ -4835,7 +4857,11 @@ static BOOL wholeState(id message) {
             }
         }
         if (select) [[self window] makeKeyAndOrderFront:nil];
-        if (select && page==19) [self focusControl:[controls objectForKey:@"demo.history"]];
+        if (select && [text(next,@"focusKey") length]) {
+            NSString *key=text(next,@"focusKey");
+            if ([key isEqual:@"place.name"] && ![controls objectForKey:key]) key=@"place.change";
+            [self focusControl:[controls objectForKey:key]];
+        } else if (select && page==19) [self focusControl:[controls objectForKey:@"demo.history"]];
         [self openWindow];
         [self syncPairingSheet:next];
     }
@@ -4944,6 +4970,14 @@ static BOOL wholeState(id message) {
 - (void)act:(NSControl *)sender key:(NSString *)key {
     if (!key || [key isEqual:@"typing"]) return;
     if ([key isEqual:@"password"]) key=@"join";
+    if ([key isEqual:@"place.change"] || [key isEqual:@"place.cancel"]) {
+        editingPlace=[key isEqual:@"place.change"];
+        [draft removeObjectForKey:@"placeName"];
+        [askedBy removeObjectForKey:@"place.set"];
+        [self render];
+        [self focusControl:[controls objectForKey:editingPlace ? @"place.name" : @"place.change"]];
+        return;
+    }
     if ([key isEqual:@"place.name"] || [key isEqual:@"place.set"]) {
         NSString *typed=[[controls objectForKey:@"place.name"] stringValue];
         if (![typed length]) typed=text(draft,@"placeName");
@@ -5369,6 +5403,13 @@ static BOOL wholeState(id message) {
         return;
     }
     if ([key isEqual:@"back"]) { [self goBack:nil]; return; }
+    if ([key isEqual:@"wallpaper.link"]) {
+        [search setStringValue:@""];
+        filtering=NO; page=4; detail=YES;
+        [self filterForSearchChange:YES];
+        [self focusControl:[controls objectForKey:@"browse"]];
+        return;
+    }
     if ([key isEqual:@"browse"]) {
         browsing=detail=YES; [self send:@"gallery.open" value:@""];
         [self render]; [self focusControl:[controls objectForKey:@"back"]];
@@ -6400,7 +6441,7 @@ static BOOL wholeState(id message) {
 }
 - (void)backgrounds {
     NSDictionary *gallery=field(state,@"gallery");
-    NSMutableArray *topBtns=[NSMutableArray arrayWithObjects:[self button:@"‹ Desktop & Dock" key:@"back"],
+    NSMutableArray *topBtns=[NSMutableArray arrayWithObjects:[self button:@"‹ Appearance" key:@"back"],
         [self button:@"Add Files…" key:@"addFiles"],[self button:@"Add Folder…" key:@"addFolder"],
         [self button:@"Refresh" key:@"gallery.refresh"],nil];
     int index=number(gallery,@"index");
@@ -7056,7 +7097,6 @@ static BOOL wholeState(id message) {
     [advanced setEnabled:number(info,@"canAdvanced")];
     [self buttons:[NSArray arrayWithObject:advanced]];
 }
-// My place: a town the owner types once, for the widgets they allow to use it.
 // The clock chosen in Clock format, as the panel shows it: 12 or 24 hours. The
 // shell says what Automatic comes to. Without that, 0 leaves it to the locale.
 - (int)clockHours {
@@ -7395,13 +7435,23 @@ static BOOL wholeState(id message) {
 - (void)placeRows {
     NSString *place=text(state,@"placeLabel");
     BOOL busy=number(state,@"placeBusy");
-    if (placeSeen && ![placeSeen isEqual:place]) {      // found: the typed name has done its work
+    if (placeSeen && ![placeSeen isEqual:place]) {
+        editingPlace=NO;
         [draft removeObjectForKey:@"placeName"];
         [[controls objectForKey:@"place.name"] setStringValue:@""];
     }
     [placeSeen autorelease]; placeSeen=[place copy];
     [self heading:@"My Place"];
-    [self row:@"My place" detail:[place length] ? place : @"Not set"];
+    if ([place length] && !editingPlace) {
+        NSButton *change=[self control:[SettingsObjectButton class] key:@"place.change"];
+        [change setTitle:@"Change…"];
+        [change setToolTip:@"Change My place"];
+        LMPreferenceRow *row=[form addRow:place controls:[NSArray arrayWithObject:change]];
+        row->hugControls=YES;
+        [row setDetail:@"Used by Weather and other widgets you allow."];
+        [self buttons:[NSArray arrayWithObject:[self button:@"Remove My Place" key:@"place.clear"]]];
+        return;
+    }
     NSTextField *town=[self input:text(draft,@"placeName") key:@"place.name"];
     [(LMLabeledField *)town setLeadingIcon:LMIconGlobe];
     [[town cell] setPlaceholderString:@"Such as Springfield, IL"];
@@ -7412,7 +7462,11 @@ static BOOL wholeState(id message) {
     LMPreferenceRow *row=[form addRow:[place length] ? @"Change to" : @"Town or city" controls:[NSArray arrayWithObjects:town,set,nil]];
     [row setDetail:@"For local weather. Open-Meteo looks it up, and only the rough area is kept."];
     row->gap=LMSpace4;
-    if ([place length]) [self buttons:[NSArray arrayWithObject:[self button:@"Remove My Place" key:@"place.clear"]]];
+    if ([place length]) {
+        NSButton *cancel=[self button:@"Cancel" key:@"place.cancel"];
+        [cancel setEnabled:!busy];
+        [self buttons:[NSArray arrayWithObject:cancel]];
+    }
 }
 - (void)privacyPage {
     NSDictionary *recent=field(state,@"recent");
@@ -8165,8 +8219,8 @@ static BOOL wholeState(id message) {
             visible[i].destination ? visible[i].destination->key : @""]];
     [list publishRows:ids selected:visibleCount ? [ids objectAtIndex:selected] : nil];
     [back setTitle:filtering ? @"‹ Search results" : @"‹ All Settings"];
-    if (page!=7 || !visibleCount) browsing=NO;
-    if (page!=4 || !visibleCount) { [accentPanel close]; custom=nil; }
+    if (page!=4 || !visibleCount) browsing=NO;
+    if (page!=4 || browsing || !visibleCount) { [accentPanel close]; custom=nil; }
     aboutHeroRow=nil; aboutStorageRow=nil; zoneValue=nil; formatsValue=nil; reportValue=nil; computerValue=nil;
     deviceTabsRow=nil; stickHeroRow=nil; userHeroRow=nil; userGalleryRow=nil; wallpaperHeroRow=nil; arrangementRow=nil;
     // A field belongs to one tab of Actions & AI and is gone while another tab shows.
@@ -8235,6 +8289,8 @@ static BOOL wholeState(id message) {
         NSString *drive=@"accounts.toggle.files.";
         if ([lostKey hasPrefix:drive])
             next=[controls objectForKey:[@"accounts.remove." stringByAppendingString:[lostKey substringFromIndex:[drive length]]]];
+        if ([lostKey hasPrefix:@"place."])
+            next=[controls objectForKey:@"place.change"] ?: [controls objectForKey:@"place.name"];
         // An early reset that was used takes its button away.
         if ([lostKey hasPrefix:@"usage."] && !changed) next=[controls objectForKey:@"usage.check"] ?: [controls objectForKey:@"usage.accounts"];
         if (page==19 && !changed && add) [self focusControl:add];
@@ -8268,6 +8324,16 @@ static BOOL wholeState(id message) {
         case 1:
             [self audio:@"sink"];  [self audio:@"source"];  [self webcam]; break;
         case 2: {
+            if (personal) {
+                [self heading:@"Sign-In"];
+                NSMutableArray *choices=[NSMutableArray arrayWithArray:field(state,@"startups")];
+                NSUInteger none=[choices indexOfObject:@"None"];
+                if (none!=NSNotFound) [choices replaceObjectAtIndex:none withObject:@"Start with an empty desktop"];
+                int seconds=number(state,@"checkpointSeconds");
+                NSString *recovery=seconds ? [NSString stringWithFormat:@"For crash recovery, open apps are saved every %d seconds.",seconds] : nil;
+                [self choice:@"When I log in" detail:recovery key:@"startup" items:choices index:number(state,@"startup")];
+            }
+            [self heading:@"Lock Screen"];
             NSString *powerNote=(personal && seat && number(state,@"batteryPresent"))
                 ? ([text(field(state,@"power"),@"source") isEqual:@"battery"]
                     ? @"Applies on battery. Set the plugged-in delay in Power."
@@ -8284,10 +8350,31 @@ static BOOL wholeState(id message) {
                 [self row:@"Session locking" detail:@"Lock the host computer to secure this session."];
             }
             if (number(state,@"idleFailed")) [self row:@"Automatic lock" detail:@"Unavailable"];
+            if (personal) {
+                [self heading:@"Signing Out"];
+                [self check:@"Show running Terminal commands when leaving"
+                     detail:@"Lists active commands in the Restart, Shut Down and Log Out confirmation without blocking."
+                        key:@"session.terminalWarning"
+                         on:field(state,@"terminalExitWarning") ? number(state,@"terminalExitWarning") : YES];
+            }
             break;
         }
-        case 3: [self displays]; break;
-        case 4: [self appearance]; break;
+        case 3:
+            [self displays];
+            [self buttons:[NSArray arrayWithObject:[self button:@"Change Wallpaper…" key:@"wallpaper.link"]]];
+            break;
+        case 4: {
+            if (browsing) { [self backgrounds]; break; }
+            NSButton *browseBtn=[self button:@"Browse…" key:@"browse"];
+            [wallpaperHero configure:[self wallpaper] button:browseBtn scale:scale rtl:rtl];
+            wallpaperHeroRow=[form addRow:nil controls:[NSArray arrayWithObject:wallpaperHero]];
+            wallpaperHeroRow->ungrouped=YES;
+            wallpaperHeroRow->gap=LMSpace4;
+
+            [self heading:@"Theme"];
+            [self appearance];
+            break;
+        }
         case 5:
             [self heading:@"Desktop"];
             [self choice:@"Font family" key:@"family" items:field(state,@"fonts") index:[field(state,@"fonts") indexOfObject:text(state,@"font_family")]];
@@ -8300,13 +8387,6 @@ static BOOL wholeState(id message) {
             [self buttons:[NSArray arrayWithObject:[self button:@"Restore font defaults" key:@"resetFont"]]]; break;
         case 6: [self powerPage:seat && personal]; break;
         case 7: {
-            if (browsing) { [self backgrounds]; break; }
-            NSButton *browseBtn=[self button:@"Browse…" key:@"browse"];
-            [wallpaperHero configure:[self wallpaper] button:browseBtn scale:scale rtl:rtl];
-            wallpaperHeroRow=[form addRow:nil controls:[NSArray arrayWithObject:wallpaperHero]];
-            wallpaperHeroRow->ungrouped=YES;
-            wallpaperHeroRow->gap=LMSpace4;
-
             [self heading:@"Dock"];
             [self choice:@"Dock icons" key:@"size" items:words(@"Small|Medium|Large") index:number(state,@"size")];
             if (field(state,@"position"))
@@ -8314,30 +8394,21 @@ static BOOL wholeState(id message) {
             if (field(state,@"dodge"))
                 [self choice:@"Dock visibility" key:@"dodge" items:words(@"Always visible|Dodge windows") index:number(state,@"dodge")];
 
-            [self heading:@"Clock & Region"];
-            // The first choice follows the country of the Formats row below, and is named after that row.
-            if (field(state,@"clockFormat"))
-                [self choice:@"Clock format" key:@"clock.format" items:words(@"Same as Formats|12-Hour (AM/PM)|24-Hour") index:number(state,@"clockFormat")];
-            [self timeZoneRow];
-            [self formatsRow];
-
-            if (personal) {
-                [self heading:@"Sign-In & Recovery"];
-                NSMutableArray *choices=[NSMutableArray arrayWithArray:field(state,@"startups")];
-                NSUInteger none=[choices indexOfObject:@"None"];
-                if (none!=NSNotFound) [choices replaceObjectAtIndex:none withObject:@"Start with an empty desktop"];
-                [self choice:@"When I log in" key:@"startup" items:choices index:number(state,@"startup")];
-                if (number(state,@"checkpointSeconds"))
-                    [self row:@"Crash recovery" detail:[NSString stringWithFormat:@"Saves open apps every %ld seconds", (long)number(state,@"checkpointSeconds")]];
-                [self check:@"Show running Terminal commands when leaving"
-                     detail:@"Lists active commands in the Restart, Shut Down and Log Out confirmation without blocking."
-                        key:@"session.terminalWarning"
-                         on:field(state,@"terminalExitWarning") ? number(state,@"terminalExitWarning") : YES];
-            }
             [self heading:@"Desktop Widgets"];
             [self check:@"Show widgets on desktop" key:@"widgets.enabled" on:field(state,@"widgetsEnabled") ? number(state,@"widgetsEnabled") : YES];
             [self row:@"Placed widgets" detail:number(state,@"widgetsCount") ? [NSString stringWithFormat:@"%ld on desktop", (long)number(state,@"widgetsCount")] : @"None placed"];
             [self buttons:[NSArray arrayWithObjects:[self button:@"Browse Widgets…" key:@"widgets.browse"], [self button:@"Create My Widget…" key:@"widgets.create"], nil]];
+            break;
+        }
+        case 21: {
+            [self heading:@"Clock"];
+            // The first choice follows the country of the Formats row below, and is named after that row.
+            if (field(state,@"clockFormat"))
+                [self choice:@"Clock format" key:@"clock.format" items:words(@"Same as Formats|12-Hour (AM/PM)|24-Hour") index:number(state,@"clockFormat")];
+            [self timeZoneRow];
+            if (field(state,@"formats")) [self heading:@"Region"];
+            [self formatsRow];
+
             [self placeRows];
             break;
         }
@@ -8564,14 +8635,19 @@ static BOOL wholeState(id message) {
     if (number(state,@"notePage")==page) {
         NSString *request=text(state,@"noteFor"), *key=[askedBy objectForKey:request];
         // Remove My Place goes when the place does, so what it did is said where a place is set.
-        if ([request hasPrefix:@"place."] && ![nextControls objectForKey:key]) key=@"place.name";
+        if ([request isEqual:@"place.clear"] && ![nextControls objectForKey:key]) key=@"place.name";
+        if ([request isEqual:@"place.set"] && (!key || ![nextControls objectForKey:@"place.name"])) {
+            [placed addObject:text(state,@"note")];
+            key=nil;
+        }
         [self say:text(state,@"note") error:number(state,@"noteError") under:key now:now];
     }
-    if (page==7) {
+    if (page==21) {
         NSDictionary *zone=field(state,@"timeZone");
         NSString *result=text(zone,@"result");
         [self say:[self timeZoneNote] error:!number(zone,@"busy") && [result length] && ![result isEqual:@"changed"]
             under:@"timeZone.change" now:now];
+    } else if (page==7) {
         if (number(state,@"dodge")) [self say:[self dodgeHint] error:NO under:@"dodge" now:now];
     } else if (page==14) {
         NSDictionary *computer=field(state,@"computerName");
@@ -8648,7 +8724,7 @@ static BOOL wholeState(id message) {
         SAID(text(online,@"note"));
     }
     if (page==11) SAID(text(field(state,@"profile"),@"status"));
-    if (page==7) SAID([self timeZoneNote]);
+    if (page==21) SAID([self timeZoneNote]);
     if (page==14) SAID([self computerNameNote]);
     if (number(state,@"notePage")==page) SAID(text(state,@"note"));
     if (page==7 && number(state,@"dodge")) SAID([self dodgeHint]);

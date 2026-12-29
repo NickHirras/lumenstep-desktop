@@ -100,7 +100,7 @@ BUNDLED_MONOSPACE = {'GeistMonoNFM': 'GeistMono Nerd Font Mono'}
 PAGES = dict(network=0, sound=1, lock=2, displays=3, appearance=4, typography=5, power=6,
              desktop=7, widgets=7, defaults=8, accounts=9, input=10, users=11, notifications=12, clipboard=13,
              about=14, bluetooth=15, continuity=16, actions=17, ai=17, printers=18, privacy=19,
-             casting=20, cast=20)
+             casting=20, cast=20, region=21, clock=21, wallpaper=4)
 INPUT_TABS = dict(keyboard=0, mouse=1, touchpad=2, trackpad=2,
                   stick=3, trackpoint=3, dictation=4,
                   touch=5, touchscreen=5,
@@ -198,16 +198,18 @@ def setting_page(key):
         return PAGES['privacy']
     if prefix in ('assistant', 'mcp', 'actions', 'ai', 'ambient', 'launcher') or key == 'localPerformance':
         return PAGES['actions']
-    if key in ('mode', 'schedule', 'accent', 'tint', 'resetTheme', 'motion'):
+    if prefix == 'gallery' or key in ('browse', 'wallpaper', 'mode', 'schedule', 'accent', 'tint', 'resetTheme', 'motion'):
         return PAGES['appearance']
     if key in ('family', 'fontSize', 'terminalSize', 'terminalFont', 'resetFont'):
         return PAGES['typography']
-    if prefix in ('gallery', 'startup', 'size', 'position', 'dodge', 'clock', 'timeZone', 'formats', 'widgets', 'place', 'session'):
+    if prefix in ('clock', 'timeZone', 'formats', 'place'):
+        return PAGES['region']
+    if prefix in ('size', 'position', 'dodge', 'widgets'):
         return PAGES['desktop']
     if key in ('brightness', 'kbdBrightness', 'autoKeyboardBrightness', 'powerProfile', 'autoSaver', 'stayAwake',
                'stayAwakeDuration', 'chargeLimit', 'hibernateAfter', *POWER_CHOICES):
         return PAGES['power']
-    if key == 'idle':
+    if prefix in ('idle', 'startup', 'session'):
         return PAGES['lock']
     if key.startswith('bluetooth'):
         return PAGES['bluetooth']
@@ -1318,6 +1320,8 @@ class Settings:
         tab = None
         if isinstance(page, str):
             norm = page.strip().lower()
+            if norm == 'wallpaper':
+                focus_key = 'browse'
             if norm in INPUT_TABS:
                 page, tab = PAGES['input'], INPUT_TABS[norm]
             elif norm in ACTIONS_TABS:
@@ -1402,7 +1406,7 @@ class Settings:
         threading.Thread(target=self.listen, args=(with_child,), daemon=True).start()
         # The window shows what Assistant, desktop tools and widgets are set to. They are made while it starts, and
         # what is to be shown waits for that, so that the first thing it hears is complete.
-        self.unsaid = dict(page=page, tab=tab)
+        self.unsaid = dict(page=page, tab=tab, focus_key=focus_key)
         doors.ready(self.desktop, ('assistant', 'mcp', 'widgets'), self._say_first)
         self.user_action('read', '')
         self.refresh_system_info()
@@ -2655,7 +2659,7 @@ class Settings:
         elif key == 'idle' and SEAT and PERSONAL:
             if type(value) is not int or not 0 <= value < len(DELAYS):
                 raise ValueError()
-            # Lock Screen edits the rule for the power source in use.
+            # Sign-In & Lock Screen edits the rule for the power source in use.
             input_devices.write(IDLE, f'{DELAYS[value]}\n'.encode())
             manager = getattr(self, 'power_manager', None)
             published = manager.policy_revision if manager else 0

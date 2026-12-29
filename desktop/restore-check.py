@@ -122,7 +122,7 @@ elif phase == 'recover':
     desktop.switcher.shutdown()
 elif phase == 'save':
     wait(.6)
-    desktop.settings.show(7)
+    desktop.settings.show('lock')
     wait(1.5)
     capture('settings')
     subprocess.run(['wlrctl', 'toplevel', 'close', 'app_id:LumenSettings'], check=True)

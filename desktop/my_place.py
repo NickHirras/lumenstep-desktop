@@ -16,7 +16,7 @@ from typing import Any, Callable
 import widget_weather
 
 PREFERENCE_FILE = 'lumenstep/place.json'
-SETTINGS_PATH = 'System Settings → Desktop & Dock'
+SETTINGS_PATH = 'System Settings → Clock & Region'
 # What a widget may read. Nothing else about the lookup is kept.
 FIELDS = ('name', 'region', 'country', 'country_code', 'latitude', 'longitude', 'timezone')
 _UNSET: Any = object()

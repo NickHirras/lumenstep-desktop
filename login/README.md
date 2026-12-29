@@ -54,7 +54,7 @@ In Files, choose [**Go → Recents**](../files/README.md#recents) to find docume
 
 New personal profiles save open apps automatically and ask whether to reopen them when you sign back in. The first login starts empty. When a previous session has open apps, a centered **Welcome back** card previews those apps on the desktop with **Restore** focused (`Enter`) and **Start Fresh** (`Esc`). In a personal login, the card also includes a local, zero-token recap when non-empty—up to three upcoming Calendar events today, counts of unsent Mail drafts, Editor/Preview recovery drafts and parked Terminal sessions (never message or document bodies), and up to three saved scene names—plus an optional **Brief Me…** button when Assistant is available that restores the workspace and opens `LumenAssistant` with a pre-filled, unsent morning-briefing prompt. Fresh profiles omit empty recap rows, and Preview never runs the personal recap. Launching another app or opening **All Apps** or **System Settings** dismisses the card and starts fresh.
 
-Choose **System Settings → Desktop & Dock → When I log in** to switch between **Ask to restore previous session** (the default), **Always restore previous session** (reopens immediately without prompting), **Start with an empty desktop**, **Automatic** or an individual startup app. Log Out never changes the preference, and choosing **Start Fresh** never deletes per-app drafts.
+Choose **System Settings → Sign-In & Lock Screen → When I log in** to switch between **Ask to restore previous session** (the default), **Always restore previous session** (reopens immediately without prompting), **Start with an empty desktop**, **Automatic** or an individual startup app. Log Out never changes the preference, and choosing **Start Fresh** never deletes per-app drafts.
 
 With either restore option enabled, LumenStep checks the workspace every 30 seconds and writes a private checkpoint when it changes. A normal logout saves the final layout. After a crash or power loss, the next login uses the last complete checkpoint. Switching away from session restore deletes the checkpoint.
 
@@ -176,7 +176,7 @@ These go through it: the time zone, the computer name, revealing the serial numb
 
 ## Time zone
 
-The installer sets the time zone once. Afterwards **System Settings → Desktop & Dock → Time zone** shows it by its everyday name with the time there, and **Change…** lists the country's time zones and finds any town, as the installer does. Search Settings for "time zone", "clock" or "travel" to reach it.
+The installer sets the time zone once. Afterwards **System Settings → Clock & Region → Time zone** shows it by its everyday name with the time there, and **Change…** lists the country's time zones and finds any town, as the installer does. This system time zone is separate from **My Place**, the optional town that widgets may use. Search Settings for "time zone", "clock" or "travel" to reach it.
 
 The change is made by systemd's own `org.freedesktop.timedate1` service (`SetTimezone`, with interactive authorization), so there is no LumenStep helper and no polkit rule. Ubuntu's policy for `org.freedesktop.timedate1.set-timezone` asks for an administrator's password and remembers it for a few minutes. A member of the `sudo` group types their own password in the session's authentication dialog, under "Authentication is required to set the system timezone." The name is checked against the system's own zones before it is sent. If the dialog is dismissed or the password refused, nothing changes and the page says the time zone was not changed and which zone is still in effect. An account that [needs no password](#when-a-password-is-asked) is not asked.
 
@@ -196,13 +196,17 @@ A preview or nested desktop cannot rename the host: the row is shown without **C
 
 **About → Serial number → Reveal…** asks the same service (`GetHardwareSerial`), whose polkit rule wants an administrator's password. An account that [needs none](#when-a-password-is-asked) is not asked.
 
+## Clock & Region
+
+**System Settings → Clock & Region** keeps **Clock format**, **Time zone**, **Formats** and **My Place** together while preserving their independence. Clock format may follow Formats or be set to 12-hour or 24-hour. Changing the computer’s time zone may require an administrator’s password. Formats choose regional conventions without changing language. My Place is an optional town for widgets. Choose **Change…** beside the saved town to edit it. Each widget still needs permission to use it.
+
 ## Formats
 
 Dates, the clock, the first day of the week, numbers, paper, units and money follow the place the computer is in, and the language stays English. The installer sets them from the country of the time zone, without asking: see [Formats](../docs/installer.md#formats) for the table and how it is decided. A system installed before this keeps what it has.
 
 ### For one account
 
-**System Settings → Desktop & Dock → Formats** shows whose formats the account has, with a date and a time written in them, and **Change…** asks one question: the country or region, with the one in use and the one the clock is in on top. The sheet shows what the highlighted country looks like before anything changes: a date, the time, a number, the day the week starts on and the paper. It never shows the name of a locale, and it never changes the language.
+**System Settings → Clock & Region → Formats** shows whose formats the account has, with a date and a time written in them, and **Change…** asks one question: the country or region, with the one in use and the one the clock is in on top. The sheet shows what the highlighted country looks like before anything changes: a date, the time, a number, the day the week starts on and the paper. It never shows the name of a locale, and it never changes the language. No language selector is shown until translated interface language choices are available.
 
 The choice belongs to the account, not to the computer, so nobody is asked for a password and nobody else's dates change. It is one small file, `~/.config/lumenstep-formats.conf`: the country and a locale name for each of the seven variables, from the same table the installer reads ([account_formats.py](../desktop/account_formats.py)). An account without the file has the computer's formats. What follows it, and when:
 
@@ -266,7 +270,7 @@ The compositor package includes a private build of swaylock 1.8.6 with a custom 
 
 The compositor keeps a locked screen locked when the locker crashes, so `login/lock` starts another one and keeps the desktop private until the right password. A request that finds the screen locked already succeeds, because sleep after an idle lock asks for it again. `bash login/locker/recovery-test` checks both with the real locker and compositor in a disposable container.
 
-In the personal session, **Lock Screen → Lock after → Never** disables idle locking. Anyone at an unattended unlocked machine has access to your account. Manual locking and locking before sleep remain active. The session remembers the idle interval in `~/.config/lumenstep-idle`. The preview uses ten minutes. swayidle also requests a lock before sleep and on a logind lock signal. Confirm that locking works with your hardware, account and PAM policy before relying on it. Physical suspend and multiple displays are untested.
+In the personal session, **System Settings → Sign-In & Lock Screen → Lock after → Never** disables idle locking. Anyone at an unattended unlocked machine has access to your account. Manual locking and locking before sleep remain active. The session remembers the idle interval in `~/.config/lumenstep-idle`. The preview uses ten minutes. swayidle also requests a lock before sleep and on a logind lock signal. Confirm that locking works with your hardware, account and PAM policy before relying on it. Physical suspend and multiple displays are untested.
 
 Nested windows cannot secure the host. Use your host’s screen lock. `./lumen personal` uses slirp4netns for outbound networking with host loopback disabled. It does not expose the host NetworkManager or audio socket. `./lumen desktop` and the installed preview keep applications offline.
 

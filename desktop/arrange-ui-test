@@ -54,11 +54,11 @@ echo rdown >&3
 sleep .1
 echo rup >&3
 shot desktop-menu
-# Change Wallpaper is the second item, after Browse Widgets, and opens Desktop & Dock.
+# Change Wallpaper is the second item, after Browse Widgets, and opens Appearance.
 wtype -k Down -s 100 -k Down -s 100 -k Return
 expect_active LumenSettings
 shot desktop-settings
-grep -Fxq "Desktop & Dock" /out/settings-page
+grep -Fxq "Appearance" /out/settings-page
 wtype -M ctrl -k w -m ctrl
 sleep .4
 native_launch LumenFiles

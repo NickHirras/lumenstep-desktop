@@ -117,7 +117,7 @@ with patch.object(shell, 'choose_startup_app', return_value=None), \
         assert settings.time_zone.enabled and settings.time_zone.zone() == 'America/Chicago'
         pump(5, lambda: panel_shows('America/Chicago'), 'the panel clock in Central Time')
         assert time.strftime('%Z') in ('CST', 'CDT'), time.strftime('%Z')
-        settings.show('desktop')
+        settings.show('region')
         pump(10, lambda: settings.channel is not None, 'System Settings to open')
         pump(1)
         shot('session-before')

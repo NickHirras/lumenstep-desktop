@@ -320,6 +320,15 @@ class HomeScreenTests(unittest.TestCase):
         self.assertTrue(hits and hits[0]['page'] == 'bluetooth')
         self.assertTrue(any(h['key'] == 'launcher.webSuggestions' for h in launcher_search.search_settings('web suggestions')))
 
+        for query in ('wallpaper', 'background', 'desktop picture'):
+            hit = launcher_search.search_settings(query)[0]
+            self.assertEqual((hit['page'], hit['key']), ('appearance', 'browse'), query)
+        for query, page, key in (('dock', 'desktop', 'size'), ('weather', 'region', 'place.name'),
+                                 ('clock format', 'region', 'clock.format'), ('time zone', 'region', 'timeZone.change'),
+                                 ('restore session', 'lock', 'startup'), ('terminal commands', 'lock', 'session.terminalWarning')):
+            hit = launcher_search.search_settings(query)[0]
+            self.assertEqual((hit['page'], hit['key']), (page, key), query)
+
         # A name is typed from the start of a word: “cal” means a calendar, not the end of “scale”.
         self.assertEqual({h['page'] for h in launcher_search.search_settings('cal')}, {'accounts'})
         self.assertEqual(launcher_search.search_settings('wi-fi')[0]['page'], 'network')

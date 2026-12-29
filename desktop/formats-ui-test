@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Drive System Settings -> Desktop & Dock -> Formats headlessly, by keyboard,
+# Drive System Settings -> Clock & Region -> Formats headlessly, by keyboard,
 # with hand-written state, then run the shell, its panel clock, the bridge and
 # Settings together, with stand-ins for the computer's locales and for the
 # helper that makes them. Nothing here can change a system's formats or an

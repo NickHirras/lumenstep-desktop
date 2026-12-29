@@ -196,7 +196,7 @@ class ClockSettingTest(unittest.TestCase):
     def test_choice_updates_every_clock_and_can_be_undone(self):
         desktop = self.view.desktop
         self.assertEqual(self.send('clock.format', 2), '24h')
-        self.assertEqual(self.view.note_page, self.settings.PAGES['desktop'])
+        self.assertEqual(self.view.note_page, self.settings.PAGES['region'])
         desktop.layers.panel.redraw.assert_called_once_with()
         desktop.clock_popover.on_clock_format_changed.assert_called_once_with()
         desktop.widgets.on_clock_format_changed.assert_called_once_with()

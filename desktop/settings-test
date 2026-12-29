@@ -25,13 +25,19 @@ search_settings() {
     sleep .45
     grep -Fx "$2" /out/settings-page
 }
-search_settings 'wallpaper' 'Desktop & Dock'
-grim /out/settings-dock.png
+search_settings 'wallpaper' 'Appearance'
+search_settings 'desktop picture' 'Appearance'
+search_settings 'background' 'Appearance'
+search_settings 'clock format' 'Clock & Region'
+search_settings 'weather' 'Clock & Region'
+search_settings 'restore previous session' 'Sign-In & Lock Screen'
+search_settings 'terminal commands' 'Sign-In & Lock Screen'
 search_settings 'text size' 'Fonts & Text Size'
 search_settings 'dock size' 'Desktop & Dock'
-search_settings 'dark mode' 'Theme & Colors'
+grim /out/settings-dock.png
+search_settings 'dark mode' 'Appearance'
 search_settings 'typography' 'Fonts & Text Size'
-search_settings 'appearance' 'Theme & Colors'
+search_settings 'appearance' 'Appearance'
 search_settings 'monitor' 'Displays'
 grim /out/settings-displays.png
 search_settings 'app default' 'Default Apps'
@@ -51,14 +57,14 @@ sleep .25
 grep -Fx 'Fonts & Text Size' /out/settings-page
 wtype -k Up
 sleep .25
-grep -Fx 'Theme & Colors' /out/settings-page
+grep -Fx 'Appearance' /out/settings-page
 grim /out/settings-groups.png
 wtype -d 50 'zzzz'
 sleep .3
 test ! -s /out/settings-page
 grim /out/settings-empty.png
 wtype -k Escape -s 250
-search_settings 'accent' 'Theme & Colors'
+search_settings 'accent' 'Appearance'
 sleep .4
 point 1599 999
 grim /out/settings-light.png
@@ -99,7 +105,7 @@ appearance 'dark E11D48 1'
 setting mode.2
 point 1599 999
 grim /out/settings-auto.png
-search_settings 'reduce motion' 'Theme & Colors'
+search_settings 'reduce motion' 'Appearance'
 wtype -k Return -s 120 -k space -s 200
 defaults read NSGlobalDomain LumenReducedMotion | grep -E ' (YES|1)$'
 # The shell service keeps the flag where the compositor looks.

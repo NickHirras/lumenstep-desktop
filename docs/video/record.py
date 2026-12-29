@@ -165,24 +165,30 @@ def key(*args):
     sleep(.35)
 
 
-# Select Theme & Colors via Settings search, leaving actual app windows behind it.
+def setting(name, pause=.4):
+    # Window-relative control centers on the same centered 1600 × 1000 seat as desktop/settings-test.
+    x, y, *_ = json.loads((out / 'settings-frames.json').read_text())[name]
+    click(360 + x, 180 + y, pause)
+
+
+# Select Appearance via Settings search, leaving actual app windows behind it.
 minimize()  # Reveal Store so its surfaces change alongside Settings.
 click(23, 18)
 click(95, 56)
 verify('LumenSettings')
 key('-M', 'ctrl', '-k', 'f', '-m', 'ctrl', '-d', '60', 'accent')
 sleep(.6)
-if (out / 'settings-page').read_text() != 'Theme & Colors':
-    raise RuntimeError('Theme & Colors page did not open')
+if (out / 'settings-page').read_text() != 'Appearance':
+    raise RuntimeError('Appearance page did not open')
 appearance = Path(os.environ['XDG_RUNTIME_DIR']) / 'lumen-appearance'
 with take('07-appearance'):
-    click(900, 325, .75)
-    click(1000, 509)
-    click(645, 598)
+    setting('mode.1', .75)
+    setting('swatch.E11D48')
+    setting('tint')
     if appearance.read_text().strip() != 'dark E11D48 1':
         raise RuntimeError('Dark mode or accent did not apply')
     sleep(.65)
-    click(695, 325, .65)
+    setting('mode.0', .65)
     if not appearance.read_text().startswith('light '):
         raise RuntimeError('Light mode did not apply')
 check_call(['wlrctl', 'toplevel', 'close', 'state:active'])

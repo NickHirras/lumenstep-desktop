@@ -221,7 +221,8 @@ def _items(verb, records):
     for row in records[:512]:
         if verb == 'settings':
             if _safe(row) and row.isidentifier():
-                if row == 'ai' and 'actions' in records:
+                alias = {'ai': 'actions', 'clock': 'region', 'wallpaper': 'appearance'}.get(row)
+                if alias and alias in records:
                     continue
                 title, keywords = search.PAGES.get(row, (row.capitalize(), ''))
                 yield lists.Item(('settings', 'open', row), title, 'System Settings', keywords)

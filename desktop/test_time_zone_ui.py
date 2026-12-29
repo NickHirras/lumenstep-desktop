@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Drive System Settings -> Desktop & Dock -> Time zone through its state socket, the keyboard and AT-SPI."""
+"""Drive System Settings -> Clock & Region -> Time zone through its state socket, the keyboard and AT-SPI."""
 from __future__ import annotations
 
 from datetime import datetime
@@ -19,7 +19,7 @@ testenv.isolate(integration=True)
 
 from settings_ui_driver import OUT, Atspi, Driver, appearance, page
 
-DESKTOP = 7
+REGION = 21
 
 
 def zone_state(zone='America/Chicago', **kw):
@@ -27,9 +27,8 @@ def zone_state(zone='America/Chicago', **kw):
 
 
 def push(d, zone='America/Chicago', wait=0.4, extra=None, **kw):
-    """The Desktop & Dock page as the shell describes it, on a 12-hour clock."""
-    state = dict(wallpaper='Dusk', size=1, clockFormat=1, startups=['Restore my session', 'None'], startup=0,
-                 widgetsEnabled=1, widgetsCount=0, placeLabel='', timeZone=zone_state(zone, **kw))
+    """The Clock & Region page as the shell describes it, on a 12-hour clock."""
+    state = dict(clockFormat=1, placeLabel='', timeZone=zone_state(zone, **kw))
     state.update(extra or {})
     return d.push({}, wait=wait, **state)
 
@@ -81,8 +80,8 @@ def open_sheet(d):
 
 
 def check_page(d):
-    push(d, extra=dict(page=DESKTOP))
-    assert page() == 'Desktop & Dock'
+    push(d, extra=dict(page=REGION))
+    assert page() == 'Clock & Region'
     names = texts(d)
     # The row sits under Clock format and says the zone by its everyday name, never by its identifier.
     assert names.index('Time zone') == names.index('Clock format') + 2, names
@@ -120,10 +119,10 @@ def check_search(d):
     for query in ('time zone', 'timezone', 'clock', 'date', 'travel'):
         d.key('ctrl+f', 'ctrl+a')
         d.type(query)
-        assert 'Time zone, Desktop & Dock' in d.names(), (query, d.names())
+        assert 'Time zone, Clock & Region' in d.names(), (query, d.names())
     d.shot('settings-search')
     d.key('Return')
-    assert page() == 'Desktop & Dock'
+    assert page() == 'Clock & Region'
     d.focused(BUTTON)
     print('found by time zone, timezone, clock, date and travel')
 
@@ -233,7 +232,7 @@ def check_cancel(d):
     # Close cancels the sheet and keeps the window.
     assert d.press('space') == [] and SHEET in d.names()
     assert d.press('ctrl+w') == [] and closed(d)
-    assert page() == 'Desktop & Dock'
+    assert page() == 'Clock & Region'
     d.focused(BUTTON)
     print('Escape and Close cancel')
 
@@ -250,7 +249,7 @@ def check_pointer(d):
 
     # With no window manager, the first clicks only activate the app and its window.
     for _ in range(2):
-        click('Choose a wallpaper and customize your dock')
+        click('Set your time zone, regional formats and place')
     assert click(BUTTON) == [] and SHEET in d.names()
     assert click('Pacific Time, Same time as Los Angeles') == []
     shows(d, lambda: CHOSEN.format(name='Pacific Time', clock=clock('America/Los_Angeles')))
@@ -275,7 +274,7 @@ def check_read_only(d):
     assert BUTTON not in names and 'Use the host computer to change the time zone.' in names, names
     shows(d, lambda: f'Central Time · {clock("America/Chicago")}')
     d.goto('time zone')
-    assert page() == 'Desktop & Dock' and closed(d)
+    assert page() == 'Clock & Region' and closed(d)
     d.shot('read-only')
     push(d)
     print('read-only with the reason')
@@ -361,7 +360,7 @@ if __name__ == '__main__':
     # Reduced motion: the sheet is in place at once, and the app leaves cleanly with it open.
     d = Driver(LUMEN_REDUCED_MOTION='YES')
     try:
-        push(d, extra=dict(page=DESKTOP))
+        push(d, extra=dict(page=REGION))
         d.goto('time zone')
         d.key('space')
         # The caret in the search field blinks. Nothing else may move.

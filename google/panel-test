@@ -253,7 +253,7 @@ def check():
                 subprocess.run(['wtype', '-k', 'Escape'], check=True)
             wait_until(lambda: quick.native_output is None)
             ui_call(lambda: desktop.settings.show(2))
-            wait_page('Lock Screen')
+            wait_page('Sign-In & Lock Screen')
             time.sleep(.35)
             print('Verified Quick Settings from the top bar (output/input/webcam selection, volume, mute/unmute)')
             # The disposable seat has no real lock daemon. Verify both the saved delay

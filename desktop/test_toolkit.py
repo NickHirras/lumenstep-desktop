@@ -49,8 +49,8 @@ class ToolkitTests(unittest.TestCase):
         self.assertEqual([a.get('command') for a in desktop.findall('item/action')],
                          ['/usr/lib/lumenstep/show-notifications widgets',
                           *('/usr/lib/lumenstep/show-apps --settings' + page
-                            for page in (' desktop', ' desktop', ' appearance', ' displays', ''))])
-        # The wallpaper is on that page, and is what people look for on the desktop.
+                            for page in (' wallpaper', ' desktop', ' appearance', ' displays', ''))])
+        # The first two settings shortcuts have different destinations.
         self.assertEqual([item.get('label') for item in desktop.findall('item')][1:3], ['Change Wallpaper…', 'Desktop & Dock…'])
         window = menus.find('menu[@id="client-menu"]')
         actions = [a.get('name') for a in window.findall('item/action')]

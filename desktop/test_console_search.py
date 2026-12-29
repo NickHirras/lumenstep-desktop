@@ -30,7 +30,7 @@ class SearchTests(unittest.TestCase):
         self.chat = dict(id='t-01234567', title='Launch checklist', provider='Local', running=False,
                          messages=[dict(role='user', text='December release private body')])
         self.data = {'windows': dict(windows=[]), 'apps': dict(apps=[]),
-                     'settings': dict(pages=['desktop', 'sound', 'appearance', 'ai', 'actions']),
+                     'settings': dict(pages=['desktop', 'sound', 'appearance', 'wallpaper', 'region', 'clock', 'lock', 'ai', 'actions']),
                      '_find': dict(results=[]), 'status': self.state}
         def rpc(args):
             if args[0] == '_chat':
@@ -175,9 +175,15 @@ class SearchTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'No such'):
             follow.route(self.view, 'Only PDFs')
 
+    def test_settings_aliases_do_not_duplicate_destinations(self):
+        for query, page in (('wallpaper', 'appearance'), ('clock', 'region'), ('session restore', 'lock'), ('dock', 'desktop')):
+            self.assertTrue(find.route(self.view, 'Find settings for ' + query))
+            self.assertEqual([row.id for row in self.view.panel.browser.visible], [('settings', 'open', page)], query)
+            self.view.key('\x1b')
+
     def test_settings_conversation_identity_and_explicit_scope(self):
         self.assertTrue(find.route(self.view, 'Find settings for dark mode'))
-        self.assertIn('Light or dark mode', self.draw())
+        self.assertIn('light or dark mode', self.draw().lower())
         self.assertEqual(self.view.panel.browser.selected, ('settings', 'open', 'appearance'))
         self.view.key('\x1b')
         self.search()

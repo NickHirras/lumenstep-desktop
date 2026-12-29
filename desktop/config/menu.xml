@@ -3,7 +3,7 @@
 <openbox_menu>
   <menu id="root-menu">
     <item label="Browse Widgets…"><action name="Execute" command="/usr/lib/lumenstep/show-notifications widgets"/></item>
-    <item label="Change Wallpaper…"><action name="Execute" command="/usr/lib/lumenstep/show-apps --settings desktop"/></item>
+    <item label="Change Wallpaper…"><action name="Execute" command="/usr/lib/lumenstep/show-apps --settings wallpaper"/></item>
     <separator/>
     <item label="Desktop &amp; Dock…"><action name="Execute" command="/usr/lib/lumenstep/show-apps --settings desktop"/></item>
     <item label="Appearance…"><action name="Execute" command="/usr/lib/lumenstep/show-apps --settings appearance"/></item>

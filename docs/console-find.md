@@ -21,7 +21,7 @@ Type `/find` and start typing, or submit a search such as `/find type:pdf annual
 | `type:calendar studio`, `type:contact studio`, `type:mail studio` | Matching local Calendar, Contacts or Mail records in Recall |
 | `type:document` | Notes, PDFs, office documents, spreadsheets, presentations and EPUBs. Quick Look supports a subset of these formats |
 | `type:conversation release` | Conversation titles and metadata, plus local message matches on submission in a personal session |
-| `type:settings time zone` | Pages and control keywords such as “time zone” in Desktop & Dock |
+| `type:settings time zone` | Pages and control keywords such as “time zone” in Clock & Region |
 | `type:file`, `type:jpg` | All files or a filename extension |
 | `type:window`, `type:app`, `type:settings`, `type:chat`, `type:workflow` | One group of desktop results |
 

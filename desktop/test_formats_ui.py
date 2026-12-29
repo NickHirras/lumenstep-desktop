@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Drive System Settings -> Desktop & Dock -> Formats through its state socket, the keyboard and AT-SPI."""
+"""Drive System Settings -> Clock & Region -> Formats through its state socket, the keyboard and AT-SPI."""
 from __future__ import annotations
 
 from datetime import datetime
@@ -19,7 +19,7 @@ testenv.isolate(integration=True)
 from settings_ui_driver import OUT, Atspi, Driver, appearance, page
 from gi.repository import GLib
 
-DESKTOP = 7
+REGION = 21
 SHEET = 'Change Formats'
 SEARCH = 'Search for a country or region'
 BUTTON = 'Change formats'
@@ -62,10 +62,9 @@ def example(country, hours=0):
 
 
 def push(d, country='US', wait=0.4, extra=None, **kw):
-    """The Desktop & Dock page as the shell describes it, with the clock left to the country."""
+    """The Clock & Region page as the shell describes it, with the clock left to the country."""
     formats = dict(dict(country=country, language='en_US.UTF-8', words=False, busy=False, result=''), **kw)
-    state = dict(wallpaper='Dusk', size=1, clockFormat=0, startups=['Restore my session', 'None'], startup=0,
-                 widgetsEnabled=1, widgetsCount=0, placeLabel='', formats=formats,
+    state = dict(clockFormat=0, placeLabel='', formats=formats,
                  timeZone=dict(zone='America/Chicago', editable=True, reason='', busy=False, result=''))
     state.update(extra or {})
     return d.push({}, wait=wait, **state)
@@ -123,8 +122,8 @@ def no_locale_names(names):
 
 
 def check_page(d):
-    push(d, extra=dict(page=DESKTOP))
-    assert page() == 'Desktop & Dock'
+    push(d, extra=dict(page=REGION))
+    assert page() == 'Clock & Region'
     names = texts(d)
     # The row sits under Time zone: the country by its name, with a date and a time as they are written now.
     assert names.index('Formats') > names.index('Time zone'), names
@@ -159,12 +158,12 @@ def check_search(d):
     for query in ('formats', 'region', 'date', 'decimal', 'monday', 'paper', 'celsius'):
         d.key('ctrl+f', 'ctrl+a')
         d.type(query)
-        assert 'Formats, Desktop & Dock' in d.names(), (query, d.names())
+        assert 'Formats, Clock & Region' in d.names(), (query, d.names())
     d.shot('settings-search')
     d.key('ctrl+a')
     d.type('formats')
     d.key('Return')
-    assert page() == 'Desktop & Dock'
+    assert page() == 'Clock & Region'
     d.focused(BUTTON)
     print('found by formats, region, date, decimal, monday, paper and celsius')
 
@@ -291,7 +290,7 @@ def check_pointer(d):
 
     # With no window manager, the first clicks only activate the app and its window.
     for _ in range(2):
-        click('Choose a wallpaper and customize your dock')
+        click('Set your time zone, regional formats and place')
     assert click(BUTTON) == [] and SHEET in d.names()
     assert click('Albania') == []
     assert click('Cancel') == [] and closed(d)
@@ -382,7 +381,7 @@ if __name__ == '__main__':
     # Reduced motion: the sheet is in place at once, and the app leaves cleanly with it open.
     d = Driver(LUMEN_REDUCED_MOTION='YES')
     try:
-        push(d, extra=dict(page=DESKTOP))
+        push(d, extra=dict(page=REGION))
         d.goto('formats')
         d.key('space')
         d.key('Tab')
