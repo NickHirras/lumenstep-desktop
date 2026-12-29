@@ -87,6 +87,7 @@ static int pictureMark;
 static struct picture picPending, picCached, picShown;
 static struct buffer *picAttached, *picHeld;
 static BOOL picAttach, picWaits, picNew;
+static struct rect picDamage; // in its own pixels
 static int picSurfaces, picUploads, picApplied;
 static struct wl_resource *picFrames[32];
 static int picFrameCount;
@@ -152,7 +153,8 @@ static void surfaceDamage(struct wl_client *c, struct wl_resource *r, int32_t x,
 }
 static void surfaceDamageBuffer(struct wl_client *c, struct wl_resource *r, int32_t x, int32_t y, int32_t w, int32_t h) {
     (void)c;
-    if (!wl_resource_get_user_data(r)) addDamage(x, y, w, h, YES);
+    if (wl_resource_get_user_data(r)) picDamage = (struct rect){x, y, w, h};
+    else addDamage(x, y, w, h, YES);
 }
 static void surfaceFrame(struct wl_client *c, struct wl_resource *r, uint32_t id) {
     struct wl_resource *frame = wl_resource_create(c, &wl_callback_interface, 1, id);
@@ -189,6 +191,11 @@ static void pictureCommit(void) {
         picCached.buffer = picAttached;
         picCached.pixels = NULL;
         if (picAttached) {
+            // A compositor may renew only these pixels of its copy, and one that holds a commit back
+            // for the window's cannot be relied on to work them out from units of the surface.
+            assert(picDamage.x == 0 && picDamage.y == 0 && picDamage.width >= picAttached->width &&
+                   picDamage.height >= picAttached->height);
+            picDamage = (struct rect){0, 0, 0, 0};
             picCached.width = picAttached->width;
             picCached.height = picAttached->height;
             picCached.pixels = malloc((size_t)picAttached->width * picAttached->height * 4);

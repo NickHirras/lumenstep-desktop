@@ -141,6 +141,26 @@ expect player_state error
 shot trouble-not-allowed
 ctrl bracketright
 expect player_state playing
+
+# Theatre, full screen: the controls come with any movement, wait under the pointer and leave when it does.
+ctrl_shift f
+expect theatre True
+point 700 400
+expect theatre_controls_visible True
+for y in 500 620 740 860 940 975; do point 700 "$y"; done
+sleep 3.2
+expect theatre_controls_visible True
+shot theatre-controls
+point 700 400
+expect theatre_controls_visible False
+shot theatre
+# Tab brings them back, and they stay for the keyboard.
+key Tab
+sleep 3.2
+expect theatre_controls_visible True
+# Finding a channel needs the list, so it leaves Theatre.
+ctrl f
+expect theatre False
 ctrl q
 wait "$pid" || true
 

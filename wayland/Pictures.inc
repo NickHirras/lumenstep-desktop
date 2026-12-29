@@ -187,7 +187,14 @@ pictureSend(struct window *window, struct picture_buffer *buf)
   struct picture *picture = window->picture;
   buf->busy = YES;
   wl_surface_attach(picture->surface, buf->buffer, 0, 0);
-  wl_surface_damage(picture->surface, 0, 0, INT32_MAX, INT32_MAX);
+  // In the picture's own pixels. What a surface under another sends waits for
+  // the window's commit, and wlroots 0.18 forgets the viewport of a surface
+  // that waits unless this very commit set it. It would take the picture's
+  // place in the window for pixels of the picture, and renew only that corner.
+  if (wl_surface_get_version(picture->surface) >= 4)
+    wl_surface_damage_buffer(picture->surface, 0, 0, buf->width, buf->height);
+  else
+    wl_surface_damage(picture->surface, 0, 0, INT32_MAX, INT32_MAX);
   if (!picture->frame)
     {
       picture->frame = wl_surface_frame(picture->surface);

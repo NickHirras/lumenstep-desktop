@@ -81,17 +81,7 @@
 
 - (void)updateControlVisibility {
     NSWindow *window = [self window];
-    BOOL keepVisible = ![stage->controller->engine isPlaying];
-    if ([window isKeyWindow] && ![transport isHidden]) {
-        NSPoint point = [self convertPoint:[window mouseLocationOutsideOfEventStream] fromView:nil];
-        NSResponder *focus = [window firstResponder];
-        BOOL focusInControls = [focus isKindOfClass:[NSView class]] &&
-            [(NSView *)focus isDescendantOf:transport];
-        keepVisible = keepVisible || NSPointInRect(point, [transport frame]) ||
-            (keyboardControls && focusInControls) || [transport->timeSlider isTrackingTime] ||
-            [transport->audioBtn isMenuOpen] || [transport->ccBtn isMenuOpen] ||
-            [transport->volSlider isEditingLevel];
-    }
+    BOOL keepVisible = ![stage->controller->engine isPlaying] || [transport isInUseByKeyboard:keyboardControls];
     BOOL hide = !keepVisible && LMMotionNow() - lastInteraction >= LMMediaControlsIdleMs / 1000.0;
     if ([transport isHidden] == hide) return;
     if (hide && [[window firstResponder] isKindOfClass:[NSView class]] &&

@@ -134,7 +134,8 @@ static void LWDrawChannelBadgeArt(NSRect rect, LWChannel *channel, CGFloat radiu
 - (void)selectScopeKey:(NSString *)scopeKey fromSidebar:(BOOL)fromSidebar;
 - (void)selectChannelId:(NSString *)channelId;
 - (void)dismissSourceSheet:(id)sender;
-- (void)setTheatreToolbarHover:(BOOL)hovered;
+- (void)revealTheatreControls;
+- (void)updateTheatreControls;
 - (void)refreshSingleSource:(LWSource *)source;
 - (void)removeSource:(LWSource *)source;
 - (void)startRecordingChannel:(LWChannel *)channel programTitle:(NSString *)progTitle;
@@ -194,8 +195,10 @@ static void LWDrawChannelBadgeArt(NSRect rect, LWChannel *channel, CGFloat radiu
 
     NSRect toolbarRect;
     BOOL toolbarHidden;
-    BOOL theatreHoverVisible;
-    NSTimeInterval lastTheatreHoverTime;
+    // Theatre and full screen: the controls lie over the picture and leave when nothing happens.
+    BOOL theatreControlsVisible;
+    BOOL theatreKeyboardControls;
+    NSTimeInterval lastTheatreInteraction;
     NSMutableDictionary *logoCache;
 }
 @end
@@ -274,6 +277,8 @@ static void LWDrawChannelBadgeArt(NSRect rect, LWChannel *channel, CGFloat radiu
 - (id)initWithFrame:(NSRect)frame controller:(LWWatchController *)ctrl mini:(BOOL)isMini movie:(BOOL)isMovie;
 - (void)refreshState;
 - (void)syncClockAndSliderOnly;
+// Someone points at a control, holds one, has a menu of one open or, coming by keyboard, has one focused.
+- (BOOL)isInUseByKeyboard:(BOOL)keyboard;
 @end
 
 // ---- Picture-in-Picture Icon Button & Floating Window ----
@@ -431,13 +436,10 @@ static void LWDrawChannelBadgeArt(NSRect rect, LWChannel *channel, CGFloat radiu
     BOOL sheetOpen = (root && ((root->sourceSheet && ![root->sourceSheet isHidden]) ||
                                (root->directorySheet && ![root->directorySheet isHidden]))) ||
                      LMWindowHasActiveSheet(self);
-    if ([event type] == NSMouseMoved && c && (c->theatreMode || c->fullScreenMode) && root) {
-        if (sheetOpen) {
-            [c setTheatreToolbarHover:NO];
-        } else {
-            NSPoint pt = [root convertPoint:[event locationInWindow] fromView:nil];
-            [c setTheatreToolbarHover:(pt.y <= LMSizeHeader + 52.0)];
-        }
+    BOOL fullStage = c && root && (c->theatreMode || c->fullScreenMode);
+    if (fullStage && ([event type] == NSMouseMoved || [event type] == NSLeftMouseDown)) {
+        root->theatreKeyboardControls = NO;
+        [c revealTheatreControls];
     }
     if ([event type] == NSKeyDown && ![self attachedSheet] && ![NSApp modalWindow]) {
         NSString *chars = [event charactersIgnoringModifiers];
@@ -538,6 +540,15 @@ static void LWDrawChannelBadgeArt(NSRect rect, LWChannel *channel, CGFloat radiu
             }
         }
         if (k == '\t' || k == NSBackTabCharacter) {
+            if (fullStage && !sheetOpen) {
+                BOOL hidden = !root->theatreControlsVisible;
+                root->theatreKeyboardControls = YES;
+                [c revealTheatreControls];
+                if (hidden) {
+                    [self makeFirstResponder:root->transportBar->playBtn];
+                    return;
+                }
+            }
             if ((mods & NSShiftKeyMask) || k == NSBackTabCharacter) [self selectPreviousKeyView:nil];
             else [self selectNextKeyView:nil];
             return;
@@ -1894,6 +1905,17 @@ static const CGFloat kLWChannelRowHeight = 52.0;
 - (void)resizeSubviewsWithOldSize:(NSSize)oldSize {
     (void)oldSize;
     [self layoutSubviews];
+}
+
+- (BOOL)isInUseByKeyboard:(BOOL)keyboard {
+    NSWindow *window = [self window];
+    if ([self isHidden] || ![window isKeyWindow]) return NO;
+    NSPoint point = [self convertPoint:[window mouseLocationOutsideOfEventStream] fromView:nil];
+    NSResponder *focus = [window firstResponder];
+    return NSPointInRect(point, [self bounds]) ||
+        (keyboard && [focus isKindOfClass:[NSView class]] && [(NSView *)focus isDescendantOf:self]) ||
+        [timeSlider isTrackingTime] || [audioBtn isMenuOpen] || [ccBtn isMenuOpen] || [castBtn isMenuOpen] ||
+        [volSlider isEditingLevel];
 }
 
 - (void)refreshState {
@@ -4223,7 +4245,7 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
     CGFloat w = NSWidth(b);
     CGFloat h = NSHeight(b);
     BOOL fullStage = (theatreMode || fullScreenMode);
-    BOOL hideToolbar = fullStage && !root->theatreHoverVisible;
+    BOOL hideToolbar = fullStage;
     root->toolbarHidden = hideToolbar;
 
     CGFloat headerH = LMHeaderClass() ? LMSizeHeader : 0.0;
@@ -4321,14 +4343,16 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
         [root->recordingsView setHidden:YES];
         [root->miniTransportBar setHidden:YES];
 
-        CGFloat tbH = root->theatreHoverVisible ? 48.0 : 0.0;
+        // The controls come and go over the picture, which keeps its size. Captions make room for them.
+        CGFloat barHeight = 48.0;
         [root->videoStage setHidden:NO];
-        [root->videoStage setFrame:NSMakeRect(0.0, 0.0, NSWidth(workRect), MAX(0.0, NSHeight(workRect) - tbH))];
-        [root->transportBar setHidden:!root->theatreHoverVisible];
-        if (root->theatreHoverVisible) {
-            [root->transportBar setFrame:NSMakeRect(0.0, NSHeight(workRect) - tbH, NSWidth(workRect), tbH)];
-        }
+        [root->videoStage setFrame:workRect];
+        root->videoStage->subtitleInset = root->theatreControlsVisible ? barHeight + LMSpace4 : 0.0;
+        [root->videoStage setNeedsDisplay:YES];
+        [root->transportBar setHidden:!root->theatreControlsVisible];
+        [root->transportBar setFrame:NSMakeRect(0.0, NSHeight(workRect) - barHeight, NSWidth(workRect), barHeight)];
     } else {
+        root->videoStage->subtitleInset = 0.0;
         BOOL hasList = (workingMode == LWModeLive) && !firstRun;
         LMColumnOptions opts = {
             .hasNavigation = !firstRun, .hasList = hasList,
@@ -4996,6 +5020,7 @@ static const NSTimeInterval kLWChannelSwitchSettleSeconds = 0.10;
     }
     LWRootView *root = [self rootView];
     if (!anchor && root && [mainWindow isVisible]) {
+        [self revealTheatreControls];
         anchor = subtitles ? root->transportBar->ccBtn : root->transportBar->audioBtn;
     }
     if (anchor && ![anchor isHidden]) {
@@ -5121,6 +5146,7 @@ static NSString *LMCastContentTypeForPath(NSString *pathOrURL) {
     }
     LWRootView *root = [self rootView];
     if (!anchor && root && [mainWindow isVisible]) {
+        [self revealTheatreControls];
         anchor = root->transportBar->castBtn;
     }
     if (anchor && ![anchor isHidden]) {
@@ -5416,11 +5442,7 @@ static NSString *LMCastContentTypeForPath(NSString *pathOrURL) {
         }
     }
 
-    if (root && (theatreMode || fullScreenMode) && root->theatreHoverVisible) {
-        if (LMMotionNow() - root->lastTheatreHoverTime > 2.5) {
-            [self setTheatreToolbarHover:NO];
-        }
-    }
+    [self updateTheatreControls];
 
     if (castTargetId) {
         NSTimeInterval now = LMMotionNow();
@@ -5697,12 +5719,27 @@ static NSString *LMCastContentTypeForPath(NSString *pathOrURL) {
     [self focusWorkingPane];
 }
 
-- (void)setTheatreToolbarHover:(BOOL)hovered {
+- (void)revealTheatreControls {
     LWRootView *root = [self rootView];
     if (!root) return;
-    if (hovered) root->lastTheatreHoverTime = LMMotionNow();
-    if (root->theatreHoverVisible == hovered) return;
-    root->theatreHoverVisible = hovered;
+    root->lastTheatreInteraction = LMMotionNow();
+    [self updateTheatreControls];
+}
+
+// The controls stay while they are used or nothing plays, and leave after a while of watching.
+- (void)updateTheatreControls {
+    LWRootView *root = [self rootView];
+    if (!root || !(theatreMode || fullScreenMode)) return;
+    BOOL sheetOpen = ![root->sourceSheet isHidden] || ![root->directorySheet isHidden] || LMWindowHasActiveSheet(mainWindow);
+    BOOL visible = !sheetOpen && (![engine isPlaying] ||
+        LMMotionNow() - root->lastTheatreInteraction < LMMediaControlsIdleMs / 1000.0 ||
+        [root->transportBar isInUseByKeyboard:root->theatreKeyboardControls]);
+    if (root->theatreControlsVisible == visible) return;
+    NSResponder *focus = [mainWindow firstResponder];
+    if (!visible && [focus isKindOfClass:[NSView class]] && [(NSView *)focus isDescendantOf:root->transportBar]) {
+        [mainWindow makeFirstResponder:root->videoStage];
+    }
+    root->theatreControlsVisible = visible;
     [self layoutViews];
 }
 
@@ -5710,14 +5747,13 @@ static NSString *LMCastContentTypeForPath(NSString *pathOrURL) {
     (void)sender;
     theatreMode = !theatreMode;
     LWRootView *root = [self rootView];
-    if (root) {
-        root->theatreHoverVisible = NO;
-    }
     if (fullScreenMode && !theatreMode) {
         [self toggleFullScreen:nil];
         return;
     }
     [self syncAppearance];
+    if (root) root->theatreKeyboardControls = NO;
+    [self revealTheatreControls]; // They show the way back, then leave.
     [self layoutViews];
 }
 
@@ -5732,7 +5768,8 @@ static NSString *LMCastContentTypeForPath(NSString *pathOrURL) {
     fullScreenMode = !fullScreenMode;
     theatreMode = fullScreenMode;
     LWRootView *root = [self rootView];
-    if (root) root->theatreHoverVisible = NO;
+    if (root) root->theatreKeyboardControls = NO;
+    [self revealTheatreControls];
     if (LMWindowSupportsFullScreen()) {
         LMWindowSetFullScreen(mainWindow, fullScreenMode);
     } else if ([mainWindow respondsToSelector:@selector(toggleFullScreen:)]) {
@@ -5915,8 +5952,10 @@ static NSString *LMCastContentTypeForPath(NSString *pathOrURL) {
     (void)sender;
     LWRootView *root = [self rootView];
     if (!root) return;
-    if (theatreMode || fullScreenMode) [self setTheatreToolbarHover:YES];
-    else if (workingMode == LWModeLive && [root->channelScroll isHidden]) {
+    // The search field and what it finds are not on a stage that is only the picture.
+    if (fullScreenMode) [self toggleFullScreen:sender];
+    else if (theatreMode) [self toggleTheatreMode:sender];
+    if (workingMode == LWModeLive && [root->channelScroll isHidden]) {
         compactPane = LMList;
         [self layoutViews];
     }
@@ -6928,6 +6967,9 @@ static NSString *LMCastContentTypeForPath(NSString *pathOrURL) {
         [NSNumber numberWithBool:([self isMovieWindowVisible] &&
             ![movieWindow->movieView->transport isHidden])], @"movie_controls_visible",
         [NSNumber numberWithBool:([self isMovieWindowVisible] && LMWindowIsFullScreen(movieWindow))], @"movie_full_screen",
+        [NSNumber numberWithBool:theatreMode || fullScreenMode], @"theatre",
+        [NSNumber numberWithBool:((theatreMode || fullScreenMode) &&
+            ![[self rootView]->transportBar isHidden])], @"theatre_controls_visible",
         (selectedScope ?: @"all"), @"selected_scope",
         (searchQuery ?: @""), @"search_query",
         [self mcpPlayerStateString], @"player_state",
