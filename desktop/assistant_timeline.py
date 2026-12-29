@@ -15,8 +15,9 @@ Safety & privacy invariants:
   `$XDG_STATE_HOME/lumenstep/assistant-steps/<thread>/`, Preview sessions under the runtime
   folder. They never enter `threads.json` or the state sent to the window. No folder on the way
   to one may be a link.
-- `Recorder.observe` looks through every string of an event for a protected file. An action that
-  names one, at any time, keeps nothing but its kind and that file's name, even in Full Access.
+- `Recorder.observe` looks for protected files in every event, even in Full Access. An action that names
+  one keeps nothing but its kind and that file's name. One whose result says that it prints the contents
+  of one keeps its row and no detail. Either holds for good.
 - A label is the name of a tool or a generic word, never something the tool was given.
 """
 from __future__ import annotations
@@ -288,12 +289,13 @@ class Call:
     output: str | None = None
     exit: int | None = None
     quiet: bool = False         # a step only. `tools` never listed this one
-    raw: object = None          # the event itself. It is looked through for protected files and never kept
+    raw: object = None          # what else the event says about what was asked for
+    result: object = None       # all that came back. Both are only looked through for protected files
 
 
 def _news(call: Call) -> dict:
     """What a call says. An exit code of 0 is something it says."""
-    values = ((item.name, getattr(call, item.name)) for item in fields(Call) if item.name != 'raw')
+    values = ((item.name, getattr(call, item.name)) for item in fields(Call) if item.name not in ('raw', 'result'))
     return {name: value for name, value in values if value is not None and value is not False and value not in ('', [])}
 
 
@@ -643,8 +645,6 @@ def _strings(event):
             left += [*item, *item.values()]
         elif isinstance(item, (list, tuple)):
             left += item
-        elif isinstance(item, (Call, Change)):
-            left += vars(item).values()
 
 
 def _words_of(text: str):
@@ -663,26 +663,106 @@ def _words_of(text: str):
             yield word[max(0, at.start() - MAX_PATH):at.end() + MAX_PATH] if at else word
 
 
-def protected_name(event, places: _Places, shielded) -> str | None:
-    """The one check for protected files. The name of the first that anything in `event` names, or None.
+def _is_protected(word: str, places: _Places, shielded, *, follow: bool = True) -> bool:
+    """Whether a word is the path of a protected file, by `assistant_checkpoints.is_shielded`, or a link to one."""
+    path = places.whole(word)
+    if not re.search('[/._]', word) and not os.path.lexists(path):
+        return False   # a word such as “keyrings”, and no file here
+    return (_tells(path) or follow and _tells(os.path.realpath(path))) and shielded(path)
 
-    The file rules of `assistant_checkpoints.is_shielded` decide, for the path as it is written and,
-    within reason, for what a link of that name leads to.
+
+def protected_name(asked, places: _Places, shielded) -> str | None:
+    """The name of the first protected file that anything in `asked` names, or None.
+
+    `asked` is what an action was given, in any shape. Every string of it counts.
     """
     seen: set[str] = set()
-    for text in _strings(event):
+    for text in _strings(asked):
         for word in _words_of(text):
             word = word.rstrip('.!?')
             if not word or word in seen:
                 continue
             seen.add(word)
-            path = places.whole(word)
-            if not re.search('[/._]', word) and not os.path.lexists(path):
-                continue   # a word such as “keyrings”, and no file here
-            if (_tells(path) or len(seen) <= MAX_LINKS and _tells(os.path.realpath(path))) and shielded(path):
-                name = os.path.basename(path)
+            if _is_protected(word, places, shielded, follow=len(seen) <= MAX_LINKS):
+                name = os.path.basename(places.whole(word))
                 return '' if _APART.search(name) else one_line(name, 80)
     return None
+
+
+def _asked(call: Call) -> list:
+    """What a call says about what the action is to do, and to which files."""
+    return [call.name, call.title, call.note, call.args, call.files, call.raw, *(
+        [change.path, change.moved, *_patch_paths(change.patch)] for change in call.changes)]
+
+
+_SEARCHES = re.compile(r'\b(?:[efz]?grep|ugrep|rg|ripgrep|ag|ack|findstr)\b')
+_HIT = re.compile(r'^([^:\n]{1,1024}):(?=[^\s:])', re.M)                             # `file:text` and `file:12:text`
+_NEAR = re.compile(r'^([^:\n]{1,1024}?)-(?=\d+-)', re.M)                            # `file-11-text`, a line near a hit
+_ANY_HIT = re.compile(r'^([^:\n]{1,1024}):(?:([^:\n]{1,1024}):)?(?=[^\n]*\S)', re.M)   # `file:  text`, `commit:file:text`
+_HEADED = re.compile(r'^(?:File: )?([^\n]{1,1024}?):?\n(?=[ \t]*(?:L|Line )?\d+[:-])', re.M)   # the file, and its lines below
+_BANNER = re.compile(r'^==> (.+) <==$', re.M)                                       # `head` and `tail`
+_NUMBERED = re.compile(r'^[ \t]*\d+[\t→]', re.M)                                    # by a tool that reads files
+_FILE_KEYS = (*_PATH_KEYS, 'uri', 'name')
+_CONTENT_KEYS = ('line', 'lines', 'text', 'content', 'contents', 'match', 'matches', 'submatches', 'snippet', 'preview',
+                 'context', 'patch', 'diff', 'structuredPatch', 'hunks', 'oldText', 'newText', 'output')
+
+
+def _printed_files(text: str, places: _Places, searches: bool):
+    """The files whose contents a text says it prints. One that it only mentions or lists is not among them."""
+    text = readable(text)
+    yield from _HIT.findall(text)
+    yield from _NEAR.findall(text)
+    if searches:
+        for name, second in _ANY_HIT.findall(text):
+            yield name
+            if second and _tells(second) and not name.isdigit() and not os.path.lexists(places.whole(name)):
+                yield second   # after a commit. After a file or a number, it would be the text of the line
+    yield from _HEADED.findall(text)
+    plain = _NUMBERED.sub('', text)
+    yield from _BANNER.findall(plain)
+    yield from _patch_paths(plain)
+
+
+def prints_protected(result, places: _Places, shielded, *, searches: bool = False) -> bool:
+    """Whether what came back says that it prints a protected file: a search hit, the header of a patch or a banner.
+
+    `searches` says that the action is a search, which writes `file:text` whatever the text begins with.
+    """
+    seen: set[str] = set()
+
+    def protected(name) -> bool:
+        name = name.get('text') if isinstance(name, dict) else name
+        if not isinstance(name, str) or not (name := name.strip()) or name in seen or len(name) > MAX_PATH:
+            return False
+        seen.add(name)
+        if len(seen) > MAX_LINKS and not _tells(name):
+            return False
+        if re.search(r'\s', name) and not os.path.lexists(places.whole(name)):
+            return False   # a sentence with a colon in it
+        return _is_protected(name, places, shielded)
+
+    left = [result]
+    while left:
+        item = left.pop()
+        if isinstance(item, dict):
+            if any(isinstance(item.get(key), (str, list, dict)) and item[key] for key in _CONTENT_KEYS) and any(protected(item.get(key)) for key in _FILE_KEYS):
+                return True
+            left += item.values()
+        elif isinstance(item, (list, tuple)):
+            left += item
+        elif isinstance(item, str) and item:
+            if any(map(protected, _printed_files(whole(item), places, searches))):
+                return True
+            if item.lstrip()[:1] in ('{', '['):   # JSON, or a line of it for each hit
+                for part in (item, *item.splitlines()) if '\n' in item else (item,):
+                    if part.lstrip()[:1] in ('{', '['):
+                        try:
+                            left.append(json.loads(part))
+                        except (ValueError, RecursionError):
+                            continue
+                        if part is item:
+                            break
+    return False
 
 
 # --- Recording a turn --------------------------------------------------------
@@ -705,6 +785,8 @@ class _Action:
     exit: int | None = None
     kept: bool = False      # it has a detail
     marked: bool = False    # it named a protected file, and stays marked
+    shut: bool = False      # it printed one, and never has a detail again
+    searches: bool = False
     held: int = 0           # characters of `call`
     fixed: bool = False     # `call` is gone, and later news are only about its result
 
@@ -814,8 +896,10 @@ class Recorder:
         news = _news(call)
         if not first and (action.fixed or not news.keys() - {'output', 'exit', 'quiet'}):
             return None
-        action.call = replace(action.call, **({} if first else news) | {'output': None, 'raw': None})
+        action.call = replace(action.call, **({} if first else news) | {'output': None, 'raw': None, 'result': None})
         facts = understand(action.call, self.places)
+        action.searches = action.searches or facts.tool == 'search' or bool(
+            _SEARCHES.search(f'{action.call.name}\n{facts.title}\n{facts.input}'))
         action.facts = replace(facts, input='', diff='')
         self._held -= action.held
         action.held = _weight([action.call.args, action.call.title, action.call.note, action.call.files,
@@ -850,7 +934,7 @@ class Recorder:
         change = dict(action=None, label=label, state=state, dropped=set(), detail=None, todos=todos)
         if action is None and self._count >= MAX_STEPS:
             return change
-        name = None if action and action.marked else protected_name(call, self.places, self.details.shielded)
+        name = None if action and action.marked else protected_name(_asked(call), self.places, self.details.shielded)
         if action is None:
             action = _Action('', call if call.name or call.tool else replace(call, name=label), _Facts())
             facts = self._learn(action, call, first=True)
@@ -867,7 +951,11 @@ class Recorder:
             (self.failed.add if call.exit else self.failed.discard)(agent_id)
         if name is not None and not action.marked:
             self._mark(action, name)
-        if action.marked:
+        if not action.marked and not action.shut and prints_protected(
+                [call.output, call.result], self.places, self.details.shielded, searches=action.searches):
+            action.shut, action.kept = True, False
+            self.details.remove(self.thread_id, self.message_id, action.step_id)
+        if action.marked or action.shut:
             change['detail'] = False
         elif facts is not None or call.output is not None:
             self._keep(action, facts, call.output, change)

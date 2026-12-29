@@ -1801,7 +1801,7 @@ def _claude_result(block: dict, said) -> tuple[str, Call]:
     output = assistant_timeline.text_of(block.get('content'))
     failed = bool(block.get('is_error'))
     said = said if isinstance(said, dict) else {}
-    call = Call(raw=(block, said), output=re.sub(r'^<tool_use_error>(.*)</tool_use_error>$', r'\1', output, flags=re.S))
+    call = Call(result=(block.get('content'), said), output=re.sub(r'^<tool_use_error>(.*)</tool_use_error>$', r'\1', output, flags=re.S))
     if failed:
         code = re.match(r'(?:Error: )?Exit code (\d{1,3})(?:\n|$)', output)
         call.exit = int(code[1]) if code else None
@@ -2083,9 +2083,13 @@ def _acp_output(raw) -> str:
     return '' if isinstance(raw, (int, float)) else assistant_timeline.text_of(raw)
 
 
+_ACP_RESULT = ('content', 'rawOutput', '_meta')
+
+
 def _acp_call(upd: dict) -> Call:
     """What an ACP `tool_call` or `tool_call_update` says. Either may leave out any part."""
-    call = Call(raw=upd, name=str(upd.get('name') or ''), tool=_ACP_KINDS.get(upd.get('kind'), ''),
+    call = Call(raw={key: value for key, value in upd.items() if key not in _ACP_RESULT},
+                result=[upd.get(key) for key in _ACP_RESULT], name=str(upd.get('name') or ''), tool=_ACP_KINDS.get(upd.get('kind'), ''),
                 args=upd.get('rawInput'), title=str(upd.get('title') or ''),
                 files=[str(place['path']) for place in upd.get('locations') or ()
                        if isinstance(place, dict) and place.get('path')])
@@ -2339,6 +2343,8 @@ def _codex_call(item: dict) -> tuple[str, Call] | None:
         if key not in ('id', 'type', 'status') and not (isinstance(value, str) and len(value) > MAX_ODD_TEXT)})
 
 
+# The fields of an item that hold what came back. All others say what was asked for.
+_CODEX_RESULT = ('aggregatedOutput', 'result', 'results', 'error', 'contentItems', 'content', 'output', 'agentsStates')
 MAX_ODD_TEXT = 4096      # characters of one field of an item nobody knows
 MAX_OPEN_ITEMS = 64      # that Codex began and has not ended
 
@@ -2444,7 +2450,8 @@ def run_codex_turn(
             action = _codex_call(item)
             if action is not None:
                 label, call = action
-                call.raw = item
+                call.raw = {key: value for key, value in item.items() if key not in _CODEX_RESULT}
+                call.result = [item.get(key) for key in _CODEX_RESULT]
                 if ended and (pieces := printed.pop(own(item.get('id')), None)) and not call.output:
                     call.output = str(pieces)
                 state = _CODEX_STATES.get(item.get('status'), 'done') if ended else 'running'
@@ -2559,6 +2566,7 @@ def _grok_call(body: dict) -> tuple[str, str, Call]:
     key = next((k for k in body if k.endswith('ToolCall') or k == 'function'), '')
     call = body[key] if isinstance(body.get(key), dict) else {}
     result = call.get('result') if isinstance(call.get('result'), dict) else {}
+    said = dict(raw={**body, key: {k: v for k, v in call.items() if k != 'result'}}, result=call.get('result'))
     ended = next((k for k in ('success', 'failure', 'spawnError', 'error') if k in result), '')
     got = result.get(ended)
     state = 'done' if ended == 'success' else 'error' if ended else 'running'
@@ -2570,10 +2578,10 @@ def _grok_call(body: dict) -> tuple[str, str, Call]:
         output = fields.get('stdout') or fields.get('error') or ''
         if fields.get('aborted') and fields.get('abortReason') == 'SHELL_ABORT_REASON_USER_ABORT':
             state = 'cancelled'
-        return 'Command', state, Call(raw=body, tool='command', args=call.get('args'), exit=known if known != -1 else None,
+        return 'Command', state, Call(**said, tool='command', args=call.get('args'), exit=known if known != -1 else None,
                                       output=str(output) if ended else None)
     if key == 'readToolCall':
-        return 'Read', state, Call(raw=body, tool='read', args=call.get('args'), output=str(
+        return 'Read', state, Call(**said, tool='read', args=call.get('args'), output=str(
             fields.get('content') or fields.get('errorMessage') or '') if ended else None)
     name, args = str(call.get('name') or key.removesuffix('ToolCall') or 'tool'), call.get('arguments', call.get('args'))
     if isinstance(args, str):
@@ -2583,7 +2591,7 @@ def _grok_call(body: dict) -> tuple[str, str, Call]:
             pass
     ours = assistant_timeline.app_tool(name)
     label = assistant_timeline.LUMEN_PREFIX + ours if ours else clean_tool_display_name(name)
-    return label, state, Call(raw=body, name=name, args=args, output=assistant_timeline.text_of(got) if ended else None)
+    return label, state, Call(**said, name=name, args=args, output=assistant_timeline.text_of(got) if ended else None)
 
 
 class _GrokReader:

@@ -1451,10 +1451,6 @@ class Refused(Case):
             ('a location at the end', 'Edit · .env', [call(title='Write', kind='edit'), news(
                 status='completed', content=diff('a.py')), news(locations=[{'path': f'{self.project}/.env'}])]),
             ('a patch in a command', 'Command · .env', [call(title=patch_text, kind='execute', rawInput={'command': patch_text}), end]),
-            ('a result', 'Search · .env', [call(title='KEY', kind='search'), news(status='completed', rawOutput={
-                'hits': [{'file': '.env', 'line': f'KEY={SECRET}'}]})]),
-            ('what a search prints', 'Search · .env', [call(title='KEY', kind='search'), news(
-                status='completed', content=out('x\n' * 40_000 + f'.env:1:KEY={SECRET}\n' + 'x\n' * 40_000))]),
         ):
             with self.subTest(name):
                 sent = []
@@ -1468,6 +1464,105 @@ class Refused(Case):
                 self.assertNotIn(SECRET, json.dumps(sent[-1]))
                 if name == 'a patch in a command':
                     self.assertNotIn(SECRET, json.dumps(sent))
+                broker.shutdown()
+                self.threads_path.unlink()
+
+    # What came back, for an action that was not asked for a protected file.
+
+    def test_a_result_that_prints_a_protected_file(self):
+        """The row stays as it was, and there is no detail from then on."""
+        key, lines = f'KEY={SECRET}', 'x\n' * 40_000
+        (self.project / 'plain').symlink_to(self.home / '.ssh/id_ed25519')
+        header = f'--- a/.env\n+++ b/.env\n@@ -1 +1 @@\n-a\n+{key}\n'
+        for name, command, output in (
+            ('a hit with a number', 'make check', f'src/a.py:3:x\n.env:1:{key}\n'),
+            ('a hit without one', 'make check', f'./.env:{key}\n'),
+            ('a hit with a space', 'grep -r token ..', f'{self.home}/.kube/config:    token: {SECRET}\n'),
+            ('a hit in colors', 'rg KEY', f'\x1b[35m.env\x1b[0m:\x1b[32m1\x1b[0m:{key}\n'),
+            ('a hit in a folder with a number', 'rg KEY', f'/srv/app-2-b/.env:1:{key}\n'),
+            ('a line near a hit', 'rg -C1 KEY', f'.env-2-{key}\n'),
+            ('a hit in a commit', 'git grep KEY HEAD', f'HEAD:.env:{key}\n'),
+            ('a file and its hits', 'rg --heading KEY', f'a.py\n3:x\n\n.env\n1:{key}\n'),
+            ('a file and its hits in words', 'search KEY', f'File: .env\nL1: {key}\n'),
+            ('a hit through a link', 'rg -L KEY', f'plain:1:{SECRET}\n'),
+            ('hits as JSON', 'rg --json KEY', '{"type":"begin","data":{"path":{"text":".env"}}}\n' + json.dumps(
+                {'type': 'match', 'data': {'path': {'text': '.env'}, 'lines': {'text': key}}}) + '\n'),
+            ('a hit in the middle of a lot', 'rg KEY', f'{lines}.env:1:{key}\n{lines}'),
+            ('a diff', 'git show', f'commit 1\n\ndiff --git a/.env b/.env\n{header}'),
+            ('a diff that was read', 'cat -n all.patch', ''.join(f'{n:6}\t{line}\n' for n, line in enumerate(header.splitlines(), 1))),
+            ('a banner', 'tail -n 3 .e*', f'==> .editorconfig <==\nroot\n\n==> .env <==\n{key}\n'),
+        ):
+            with self.subTest(name):
+                broker, _, message = self.act(
+                    ('1', 'Bash', 'running', Call(name='Bash', args={'command': command, 'description': 'Look'})),
+                    ('1', '', '', Call(output=f'so far {SECRET}')), ('1', '', 'done', Call(output=output, exit=0)),
+                    ('1', '', '', Call(output=SECRET)))
+                step, = self.tools(message)
+                self.assertEqual((step['title'], step['note'], step['detail'], step['state']), (command, 'Look', False, 'done'))
+                self.assertEqual(self.files(), [])
+                self.assertNotIn(SECRET, self.threads_path.read_text())
+                broker.shutdown()
+                self.threads_path.unlink()
+        # As an agent's own search tool reports its hits.
+        _, _, message = self.acp(
+            {'sessionUpdate': 'tool_call', 'toolCallId': 'c', 'title': 'KEY', 'kind': 'search', 'status': 'in_progress'},
+            {'sessionUpdate': 'tool_call_update', 'toolCallId': 'c', 'status': 'completed',
+             'rawOutput': {'hits': [{'file': 'a.py', 'line': 'x'}, {'file': '.env', 'line': key}]}})
+        self.assertEqual((self.tools(message)[0]['title'], self.tools(message)[0]['detail'], self.files()), ('KEY', False, []))
+        # Named by the action later, it says the file's name after all.
+        _, _, message = self.act(('1', 'Bash', 'done', Call(name='Bash', args={'command': 'make'}, output=f'.env:{key}')),
+                                 ('1', '', '', Call(files=['.env'])))
+        self.assertEqual(self.tools(message)[0]['title'], 'Command · .env')
+
+    def test_a_result_that_only_mentions_a_protected_file(self):
+        readme = 'Copy `.env.example` to `.env`.\n\n.env: your keys\n- .env:/app/.env\n~/.aws and keyrings: leave them\n1. See .env\n'
+        apt = ('deb [signed-by=/usr/share/keyrings/x.gpg] https://example.org/apt stable main\n'
+               'Signed-By: /usr/share/keyrings/x.gpg\n')
+        (self.project / 'README.md').write_text(readme)
+        for command, output in (
+            ('grep -r keys', 'README.md:.env: your keys\n'), ('cat README.md', readme), ('cat -n README.md', ''.join(f'{n:6}\t{line}\n' for n, line in enumerate(readme.splitlines(), 1))),
+            ('ls -a', '.\n..\n.env\n.git\nREADME.md\n'), ('ls -la', '-rw------- 1 me me 20 Jul  4 12:41 .env\n'),
+            ('ls -aR', '.:\n.aws\n.env\n\n./.aws:\nconfig\n'), ('cat /etc/apt/sources.list.d/x.list', apt),
+            ('git status --short', '?? .env\n M a.py\n'), ('git diff --stat', ' .env | 2 +-\n 1 file changed\n'),
+            ('rg -l KEY', '.env\na.py\n'), ('rg -c KEY README.md', '3\n'), ('grep -n env README.md', '3:.env: your keys\n'),
+            ('grep -rn env docs', 'docs/a.md:3:Put it in .env, see .ssh/config:22\n'),
+            ('git diff', '--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-Use .env\n+Use `.env`\n'),
+            ('files_list', json.dumps({'items': [{'name': '.env', 'path': f'{self.project}/.env', 'size': 20, 'matches': 1}]}))):
+            with self.subTest(command):
+                broker, thread, message = self.act(('1', 'Bash', 'done', Call(name='Bash', args={'command': command}, output=output)))
+                step, = self.tools(message)
+                self.assertEqual((step['title'], step['detail']), (command, True))
+                self.assertEqual(self.detail(broker, thread, message, step)['output'], output)
+                broker.shutdown()
+                self.threads_path.unlink()
+
+    def test_what_agents_send_back_is_a_result(self):
+        """A README that mentions `.env`, through the events of each agent."""
+        text = 'Copy .env.example to .env\n'
+        path = str(self.project / 'README.md')
+        block = lambda role, **b: {'type': role, 'message': {'id': 'm', 'role': role, 'content': [b]}, 'session_id': 's'}
+        turns = {
+            'claude': lambda: self.agent(drivers.run_claude_turn, [
+                block('assistant', type='tool_use', id='1', name='Read', input={'file_path': path}),
+                {**block('user', type='tool_result', tool_use_id='1', content=text), 'tool_use_result': {
+                    'type': 'text', 'file': {'filePath': path, 'content': text}}},
+                {'type': 'result', 'is_error': False, 'result': 'Done.', 'session_id': 's'}]),
+            'acp': lambda: self.acp(
+                {'sessionUpdate': 'tool_call', 'toolCallId': '1', 'title': 'Read', 'kind': 'read', 'rawInput': {'path': path}},
+                {'sessionUpdate': 'tool_call_update', 'toolCallId': '1', 'status': 'completed', 'rawOutput': {'output': text},
+                 '_meta': {'made-up': {'toolResponse': text}}, 'content': [{'type': 'content', 'content': {'type': 'text', 'text': text}}]}),
+            'codex': lambda: self.codex({'id': '1', 'type': 'commandExecution', 'command': 'cat README.md', 'status': 'completed',
+                                         'aggregatedOutput': text, 'exitCode': 0}),
+            'grok': lambda: self.agent(drivers.run_grok_turn, [
+                {'type': 'tool_call', 'subtype': 'completed', 'call_id': '1', 'tool_call': {'readToolCall': {
+                    'args': {'path': path}, 'result': {'success': {'content': text}}}}},
+                {'type': 'result', 'is_error': False, 'result': 'Done.'}])}
+        for name, run in turns.items():
+            with self.subTest(name):
+                broker, thread, message = run()
+                step, = self.tools(message)
+                self.assertIn('README.md', step['title'])
+                self.assertEqual(self.detail(broker, thread, message, step)['output'], text)
                 broker.shutdown()
                 self.threads_path.unlink()
 
@@ -1510,6 +1605,8 @@ class Refused(Case):
         began = time.process_time()
         for text in ('word ' * 400_000, 'x' * 2_000_000, '.config/other ' * 100_000):
             self.assertIsNone(timeline.protected_name({'content': text}, timeline._Places('/srv'), lambda _path: False))
+        for text in ('word ' * 400_000, 'x' * 2_000_000, ''.join(f'key{n}:value\n' for n in range(100_000))):
+            self.assertFalse(timeline.prints_protected(text, timeline._Places('/srv'), lambda _path: False, searches=True))
         self.assertLess(time.process_time() - began, 5)
 
     def test_a_command_is_its_first_line(self):

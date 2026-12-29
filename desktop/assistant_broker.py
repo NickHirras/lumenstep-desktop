@@ -4244,6 +4244,7 @@ class AssistantBroker(CheckpointActions, StepActions):
                 # After a crash the turn may go on by itself only if every action that began can be seen on disk.
                 if t.get('turn_recovery') and (change is None or change['action'] is None or not quiet and not listed):
                     t['turn_recovery']['blocked'] = True
+                # So the start of a quiet action is saved too, the one save that turns did not make before steps.
                 save_progress(t, force=starts or not quiet)
             _maybe_bcast(force=True)
 
