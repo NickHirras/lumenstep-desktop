@@ -71,6 +71,7 @@ static NSArray *ImageTypes(void) {
     VMLandscape *art;
     NSTextField *title, *subtitle, *hint, *group, *guestLabel, *connection;
     LMProgress *progress;
+    NSString *forwardMachineID;
     LMBarButton *add, *trash, *back, *primary, *settings, *more, *disc, *restorePoints;
     LMBarButton *library, *full, *keyboard, *pause, *tools, *retry;
     LMBarButton *downloadButton, *cloneButton, *cloneSidebar, *bootHelp, *guestFinish;
@@ -125,6 +126,8 @@ static NSArray *ImageTypes(void) {
 - (void)sharingHelp:(id)sender;
 - (void)refresh;
 - (void)presentTarget:(NSString *)path;
+- (NSString *)navigationDestination:(NSInteger)direction;
+- (void)navigateLibrary:(NSInteger)direction;
 - (void)showLibrary:(id)sender;
 - (void)toggleTrash:(id)sender;
 - (void)restore:(id)sender;
@@ -159,6 +162,12 @@ static NSArray *ImageTypes(void) {
 @interface VMWindow : LMUtilityWindow { @public VMController *controller; }
 @end
 @implementation VMWindow
+- (NSString *)lumenNavigationTitle:(NSInteger)direction at:(NSPoint)point {
+    return [controller navigationDestination:direction];
+}
+- (void)lumenNavigate:(NSInteger)direction at:(NSPoint)point {
+    [controller navigateLibrary:direction];
+}
 - (NSString *)lumenDocumentTitle { return [self title]; }
 @end
 
@@ -465,6 +474,7 @@ static NSArray *ImageTypes(void) {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     if (window) ((VMWindow *)window)->controller = nil;
     [window release];
+    [forwardMachineID release];
     [keyOrder release]; [selected release]; [reviewed release]; [snapshot release];
     [problem release]; [displayStatus release]; [shutdownID release];
     [source release]; [fingerprint release]; [transferVerb release]; [transferText release];
@@ -518,6 +528,25 @@ static NSArray *ImageTypes(void) {
     if (!viewing && !showingPoints) [hint scrollRectToVisible:[hint bounds]];
     LMAnnounce(surface,message);
 }
+- (NSString *)navigationDestination:(NSInteger)direction {
+    if (viewing || showingPoints || catalogFlow || job || loadingFailed || !selected ||
+        [LMReview activeIn:window]) return nil;
+    if (direction < 0 && detailPage && [sidebar isHidden] && ![back isHidden])
+        return inTrash ? @"Trash" : @"Machines";
+    if (direction > 0 && !detailPage && [detailsScroll isHidden] &&
+        [forwardMachineID isEqual:[selected objectForKey:@"id"]])
+        return @"Machine Details";
+    return nil;
+}
+- (void)navigateLibrary:(NSInteger)direction {
+    if (![self navigationDestination:direction]) return;
+    if (direction < 0) [self showLibrary:back];
+    else {
+        detailPage = YES;
+        [self layout];
+        [window makeFirstResponder:primary];
+    }
+}
 - (void)showLibrary:(id)sender {
     if ([LMReview activeIn:window] || VMCopyTitle([job name])) return;
     if (viewing) {
@@ -534,6 +563,8 @@ static NSArray *ImageTypes(void) {
     if (catalogFlow) { [self closeCatalog]; return; }
     showingPoints = NO;
     if (sender != back && inTrash) { [self toggleTrash:nil]; return; }
+    Replace(&forwardMachineID, [self navigationDestination:-1]
+        ? [selected objectForKey:@"id"] : nil);
     detailPage = NO;
     [self layout];
     [window makeFirstResponder:[listScroll isHidden] ? primary : (NSView *)list];
@@ -541,6 +572,7 @@ static NSArray *ImageTypes(void) {
 - (void)toggleTrash:(id)sender {
     if (job || [LMReview activeIn:window]) return;
     showingPoints = NO;
+    Replace(&forwardMachineID,nil);
     inTrash = !inTrash;
     detailPage = NO;
     Replace(&selected,[[self items] firstObject]);
@@ -551,6 +583,7 @@ static NSArray *ImageTypes(void) {
 - (void)selectMachine:(NSDictionary *)machine open:(BOOL)open {
     if (job || [LMReview activeIn:window]) return;
     if (selected != machine) {
+        Replace(&forwardMachineID,nil);
         showingPoints = NO;
         Replace(&selected,machine);
         Replace(&problem,nil);

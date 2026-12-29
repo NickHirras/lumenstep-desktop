@@ -42,6 +42,7 @@ enum { ColumnCount = 9 };
 @interface LAMonitor : NSView <NSWindowDelegate,NSTextFieldDelegate,LMUtilityPaneOwner> {
     LAProcSampler *sample;
     LAProcessDetail *detail;
+    NSString *forwardProcessKey;
     NSString *detailKey;
     NSOperationQueue *worker;
     NSTimer *timer;
@@ -932,6 +933,7 @@ static const NSTimeInterval kPointerRest = 4;
 }
 - (void)dealloc {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
+    [forwardProcessKey release];
     [sample release]; [detail release]; [detailKey release];
     [recorder release]; [services release]; [model release];
     [worker release]; [review release]; [receipt release]; [message release];
@@ -1676,11 +1678,27 @@ static const NSTimeInterval kPointerRest = 4;
 }
 - (void)resetDetail:(id)sender { [detailPane reset]; }
 - (void)toggleUtilityPane:(id)sender { [self toggleDetail:sender]; }
+- (NSString *)lumenNavigationTitle:(NSInteger)direction at:(NSPoint)point {
+    if (dock || review || popup || mode==Resources || mode==Services || ![list selected]) return nil;
+    if (direction<0 && page) return @"Processes";
+    if (direction>0 && !page && [forwardProcessKey isEqual:[[list selected] identity]])
+        return @"Process Details";
+    return nil;
+}
+- (void)lumenNavigate:(NSInteger)direction at:(NSPoint)point {
+    if ([self lumenNavigationTitle:direction at:point]) [self toggleDetail:inspect];
+}
+- (BOOL)lumenAllowsNavigationSwipeAt:(NSPoint)point {
+    return [scrubber isHidden] ||
+        !NSPointInRect([scrubber convertPoint:point fromView:nil], [scrubber bounds]);
+}
 - (void)toggleDetail:(id)sender {
     if (review || mode==Resources || mode==Services) return;
     if (sender != inspect && ![inspect isHidden]) [inspect acknowledgePress];
     if ([inspectorScroll isHidden]) [self openDetail];
     else {
+        [forwardProcessKey release];
+        forwardProcessKey = dock ? nil : [[[list selected] identity] copy];
         if (dock) [detailPane setOpen:NO];
         page = NO;
         [self layout];

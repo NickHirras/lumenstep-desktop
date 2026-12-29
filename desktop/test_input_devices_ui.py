@@ -389,8 +389,58 @@ def check_compact_and_dark(d: Driver):
     print('verified dark mode, 320px compact icon tabs, and large text scaling')
 
 
+def check_navigation_history(d: Driver):
+    def click_button(name):
+        box = d.node(name).get_extents(Atspi.CoordType.WINDOW)
+        d.xdo('mousemove', '--window', d.window, str(box.x + box.width // 2),
+              str(box.y + box.height // 2), 'click', '1')
+        d.messages()
+
+    d.resize(1140, 820)
+    push(d, extra=dict(page=4, wallpaper='Dusk', gallery=dict(sources=['My Backgrounds'], index=0, total=0)))
+    assert not d.enabled('Back') and not d.enabled('Forward')
+    d.click('browse')
+    assert 'back' in frames()
+    d.shot('settings-navigation-wallpaper')
+    click_button('Back')
+    assert 'browse' in frames() and d.enabled('Forward')
+    d.key('alt+Right')
+    assert 'back' in frames()
+
+    d.resize(420, 760)
+    d.goto('Swipe to go Back and Forward')
+    assert page() == 'Input Devices' and is_selected(d, 'Touchpad')
+    assert 'input.pad.navigation' in frames()
+    d.shot('settings-navigation-touchpad-compact')
+    click_button('Back')
+    assert '‹ Search results' not in d.names()
+    assert 'Swipe to go Back and Forward, Input Devices' in d.names(), d.names()
+    click_button('Forward')
+    assert '‹ Search results' in d.names()
+    assert ['input.pad.navigation', 0] in d.click('input.pad.navigation')
+
+    d.key('alt+Left')
+    assert '‹ Search results' not in d.names()
+    d.key('ctrl+f', 'alt+Left')
+    assert 'Swipe to go Back and Forward, Input Devices' in d.names()
+    d.key('Escape')
+    assert not d.enabled('Forward')
+    print('verified Settings history controls, nested Wallpaper, compact search and forward invalidation')
+
+
 if __name__ == '__main__':
     appearance('light')
+    d = Driver()
+    try:
+        check_navigation_history(d)
+    except AssertionError:
+        d.shot('settings-navigation-failure')
+        raise
+    finally:
+        d.close()
+    if os.getenv('LUMEN_SETTINGS_NAVIGATION_ONLY'):
+        sys.exit(0)
+
     d = Driver()
     try:
         check_tabs_and_keyboard(d)

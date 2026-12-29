@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#import "../kit/LumenNavigation.h"
 #import "LNCanvas.h"
 #import "LNKnowledge.h"
 #import "LNLibrary.h"
@@ -187,6 +188,10 @@ static NSArray *LNTranslate(NSArray *list, NSSet *keys, CGFloat dx, CGFloat dy) 
 - (BOOL)isOpaque { return YES; }
 - (BOOL)acceptsFirstResponder { return YES; }
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
+- (BOOL)navigationInteractionActive {
+    return penDown || fingerGesture || pinching || gesture || writingZoom;
+}
+- (BOOL)lumenAllowsNavigationSwipeAt:(NSPoint)point { return NO; }
 - (void)setDelegate:(id)owner { delegate = owner; }
 - (void)setReadOnly:(BOOL)flag {
     if (flag == readOnly) return;
@@ -1842,6 +1847,7 @@ static NSDictionary *LNCorrectedInk(NSDictionary *raw, NSDictionary *shape) {
 }
 
 - (void)keyDown:(NSEvent *)event {
+    if (LMNavigationKey(event) && ([self navigationInteractionActive] || ![selection count])) return;
     if (newDraft || annotationsHidden) { [super keyDown:event]; return; }
     NSString *chars = [event charactersIgnoringModifiers];
     unichar key = [chars length] ? [chars characterAtIndex:0] : 0;

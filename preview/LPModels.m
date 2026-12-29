@@ -756,6 +756,42 @@ static NSBitmapImageRep *bitmapRepFromCairoARGB32Surface(cairo_surface_t *surfac
     return [NSString stringWithFormat:@"%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0)];
 }
 
+- (NSUInteger)pageForPDFDestination:(PopplerDest *)dest {
+    PopplerDest *resolved = NULL;
+    if (dest && dest->type == POPPLER_DEST_NAMED) {
+        resolved = dest->named_dest
+            ? poppler_document_find_dest((PopplerDocument *)popplerDoc, dest->named_dest) : NULL;
+        dest = resolved;
+    }
+    NSUInteger index = dest && dest->page_num > 0 ? (NSUInteger)(dest->page_num - 1) : NSNotFound;
+    if (resolved) poppler_dest_free(resolved);
+    return index < pageCount ? index : NSNotFound;
+}
+
+- (NSUInteger)internalLinkPageAtDisplayPoint:(NSPoint)point onPage:(NSUInteger)index {
+    if (!popplerDoc || index >= pageCount) return NSNotFound;
+    PopplerPage *source = poppler_document_get_page((PopplerDocument *)popplerDoc, (int)index);
+    if (!source) return NSNotFound;
+    point = [self sourcePointFromDisplayPoint:point onPage:index];
+    double height = 0;
+    poppler_page_get_size(source, NULL, &height);
+    point.y = height - point.y;
+    NSUInteger target = NSNotFound;
+    GList *links = poppler_page_get_link_mapping(source);
+    for (GList *link = links; link; link = link->next) {
+        PopplerLinkMapping *mapping = link->data;
+        PopplerRectangle rect = mapping->area;
+        if (mapping->action && mapping->action->type == POPPLER_ACTION_GOTO_DEST
+            && point.x >= rect.x1 && point.x <= rect.x2 && point.y >= rect.y1 && point.y <= rect.y2) {
+            target = [self pageForPDFDestination:mapping->action->goto_dest.dest];
+            if (target != NSNotFound) break;
+        }
+    }
+    poppler_page_free_link_mapping(links);
+    g_object_unref(source);
+    return target;
+}
+
 - (void)loadOutlineIter:(PopplerIndexIter *)iter depth:(NSUInteger)depth {
     // A damaged PDF can nest its chapters without end.
     if (!iter || depth > 32) return;
@@ -764,22 +800,12 @@ static NSBitmapImageRep *bitmapRepFromCairoARGB32Surface(cairo_surface_t *surfac
         if (action) {
             if (action->type == POPPLER_ACTION_GOTO_DEST) {
                 PopplerActionGotoDest *gd = (PopplerActionGotoDest *)action;
-                NSUInteger pIdx = 0;
-                PopplerDest *dest = gd->dest;
-                PopplerDest *resolved = NULL;
-                if (dest && dest->type == POPPLER_DEST_NAMED && dest->named_dest) {
-                    resolved = poppler_document_find_dest((PopplerDocument *)popplerDoc, dest->named_dest);
-                    if (resolved) dest = resolved;
-                }
-                if (dest && dest->page_num > 0) {
-                    pIdx = (NSUInteger)(dest->page_num - 1);
-                }
-                if (resolved) poppler_dest_free(resolved);
+                NSUInteger pIdx = [self pageForPDFDestination:gd->dest];
 
-                if (gd->title && gd->title[0]) {
+                if (pIdx != NSNotFound && gd->title && gd->title[0]) {
                     LPOutlineItem *item = [[[LPOutlineItem alloc] init] autorelease];
                     item->title = [[NSString stringWithUTF8String:gd->title] copy];
-                    item->pageIndex = (pIdx < pageCount) ? pIdx : 0;
+                    item->pageIndex = pIdx;
                     item->depth = depth;
                     [outlineItems addObject:item];
                 }

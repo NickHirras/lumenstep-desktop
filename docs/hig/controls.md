@@ -328,6 +328,23 @@ Escape first unwinds suggestions or composition, then exits search. Clearing col
 * In embedded content, the host reserves F6 and Shift+F6 to traverse regions, tab switching and window commands. A page cannot trap these shortcuts. Return to the last valid focus inside each region. Ordinary typing stays in the focused editor. Announce the active document when switching tabs.
 * Restore per-tab order, navigation position and viewport anchor. Keep private tabs and sensitive form data out of history and recovery. Restore entries requiring submission, live capture or a fresh grant to an inactive return page with an explicit next action. Never replay the original request on startup.
 
+### Back and Forward
+
+**Back returns to a place.** When a page, pane or popover provides a navigational Back action, give the same destination to the button, shortcut, side button and swipe. Keep visible, named controls available. Forward revisits a place the person left through Back when it still exists. At the root, leave the current view open. Escape can still close a popover. Keep Up for the parent folder.
+
+| Action | Keyboard | Mouse | Touchpad | Touchscreen |
+| --- | --- | --- | --- | --- |
+| Back | Alt+Left | Back button | Two fingers right | Inward from the left edge |
+| Forward | Alt+Right | Forward button | Two fingers left | Inward from the right edge |
+
+Mirror the physical gestures and their cues for a right-to-left surface. Keep keyboard and mouse commands stable. Natural and Traditional scrolling use the same finger movement for navigation. Offer **Swipe to go Back and Forward** in Touchpad settings, on by default. Leave edge scrolling available to people who choose it instead of two-finger scrolling.
+
+The innermost participating surface owns the gesture from its start. Use the edge of the visible card for a popover. Never navigate a window behind it, even when Back is unavailable. Keep editing, selection tools, slider drags, tab strips, columns, horizontally scrollable content, zoomed pictures that can pan, handwriting and guest input in control of their own interactions. A scroll that reaches a boundary stays a scroll. Leave modified scrolling, pinch, momentum, mouse wheels and shell workspace gestures alone.
+
+Use the shared navigation tokens. Begin a touchscreen swipe within 24 logical units of the edge. After 8 units of motion, require horizontal movement at least 1.6 times the vertical movement. Show a chevron and a short destination name. At 96 units change the cue to its active color. Navigate once on release. Pulling back below the threshold, interruption or a changed target cancels. With Reduce Motion, keep the cue stationary. Announce the resulting location through its normal focus and accessible name.
+
+**Acceptance.** Open Quick Settings → Keyboard over Files with history. Swipe back, return to Keyboard and repeat with the keyboard and side buttons. Try the same gesture on Volume, at the root, with a password field active and over a wide document. Check that Files keeps its place. Repeat with a mirrored view and Reduce Motion. [Returning to a place](workflows.md#returning-to-a-place) covers history and focus.
+
 ### Settings for a device that may be absent
 
 Some computers never have a touchpad or a pointing stick. Leave out the tab or section for such a device until the account has a reason to see it.

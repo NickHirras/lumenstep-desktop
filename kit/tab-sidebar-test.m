@@ -314,16 +314,27 @@ static BOOL mirrored;
     assert(![folderTitle isHidden] && [othersTitle isHidden]);
     [folderTitle performClick:nil];
     assert(((FolderHost *)owner)->renamed == -1 && selected == 42);
+    NSPoint keyPoint = NSMakePoint(-1, -1);
+    assert([[self lumenNavigationTitle:-1 at:keyPoint] isEqual:@"All chats"]);
+    [self lumenNavigate:-1 at:keyPoint];
+    assert([[self window] firstResponder] == heading);
+    assert([[self lumenNavigationTitle:1 at:keyPoint] length]);
+    [self lumenNavigate:1 at:keyPoint];
+    assert([openGroup isEqual:@"work"] && [[self window] firstResponder] == back);
     [back performClick:nil];
     assert([folderTitle isHidden]);
     assert(!openGroup && [a isHidden] && selected == 42);
     [self searchTabs:nil];
+    assert(![self lumenNavigationTitle:1 at:keyPoint]);
     [query setStringValue:@"message body"]; [self controlTextDidChange:nil];
     assert([matches count] == 1 && ![a isHidden]);
     [self choose:a];
     assert(((Host *)owner)->chosen == 81 && [openGroup isEqual:@"work"]);
+    [self lumenNavigate:-1 at:keyPoint];
+    assert([[self lumenNavigationTitle:1 at:keyPoint] length]);
     [self setIDs:[ids subarrayWithRange:NSMakeRange(2,1)] titles:[labels subarrayWithRange:NSMakeRange(2,1)] selected:19];
     assert(!openGroup && ![groupHeadings count] && ![shortcuts count]);
+    assert(![self lumenNavigationTitle:1 at:keyPoint]);
 }
 - (void)checkGroups {
     NSArray *ids = [NSArray arrayWithObjects:[NSNumber numberWithInteger:81],[NSNumber numberWithInteger:42],[NSNumber numberWithInteger:19],nil];

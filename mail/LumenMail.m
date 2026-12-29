@@ -488,6 +488,7 @@ static NSString *const LMReadingSample = @"The gallery confirmed our dates for t
     NSRect sidebarRect, listRect, readerRect;
     BOOL showSidebar, showList, showReader;
     int mode;
+    NSArray *navigationListVisit, *navigationDetailVisit;
     LMPane page;
 
     LMPhase phase;
@@ -2809,6 +2810,8 @@ static LMGlyph LMGlyphForKind(NSString *kind) {
 }
 
 @interface LMMailController (Private)
+- (NSArray *)navigationListKey;
+- (NSArray *)navigationDetailKey;
 - (void)requestSources;
 - (NSDictionary *)sourceWithId:(NSString *)sid;
 - (NSDictionary *)listLocation;
@@ -3082,6 +3085,7 @@ static LMGlyph LMGlyphForKind(NSString *kind) {
     [client invalidate]; [client release];
     [localStore release];
     [summaryCard release]; [summaryKey release];
+    [navigationListVisit release]; [navigationDetailVisit release];
     [pulse setWorkingDelayed:NO];
     [listProgress setWorkingDelayed:NO];
     [layouts cancelAllOperations]; [layouts release]; [layoutJob release];
@@ -3673,6 +3677,12 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     showSidebar = !NSIsEmptyRect(sidebarRect);
     showList = !NSIsEmptyRect(listRect);
     showReader = !NSIsEmptyRect(readerRect);
+    if (navigationListVisit && (page != LMNavigation || ![navigationListVisit isEqual:[self navigationListKey]])) {
+        [navigationListVisit release]; navigationListVisit = nil;
+    }
+    if (navigationDetailVisit && (page == LMDetail || ![navigationDetailVisit isEqual:[self navigationDetailKey]])) {
+        [navigationDetailVisit release]; navigationDetailVisit = nil;
+    }
     int newMode = 3 - (showReader + showList + showSidebar);
     if (newMode != mode) LMTrace(@"Mail layout: %@", newMode == 0 ? @"wide" : (newMode == 1 ? @"medium" : @"compact"));
     mode = newMode;
@@ -4363,6 +4373,46 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     [self layoutAll];
     if (local || localStore) [self restoreLocation];
     [window makeFirstResponder:listView];
+}
+
+- (NSArray *)navigationListKey {
+    return [NSArray arrayWithObjects:[self selectedSourceId] ?: @"", query ?: @"", nil];
+}
+
+- (NSArray *)navigationDetailKey {
+    return selectedRow && [selectedId length] ? [[self navigationListKey] arrayByAddingObject:selectedId] : nil;
+}
+
+- (NSString *)lumenNavigationTitle:(NSInteger)direction at:(NSPoint)point {
+    if (phase != LMPhaseReady || ![linkSheet isHidden] || ![readingPanel isHidden] ||
+        LMWindowHasActiveSheet(window)) return nil;
+    if (direction == -1) {
+        if (page == LMDetail && showReader && !showList && selectedRow) return @"Messages";
+        if (page == LMList && showList && !showSidebar) return @"Mailboxes";
+    } else if (direction == 1) {
+        if (page == LMNavigation && [navigationListVisit isEqual:[self navigationListKey]]) return @"Messages";
+        if (page == LMList && [navigationDetailVisit isEqual:[self navigationDetailKey]]) return @"Message";
+    }
+    return nil;
+}
+
+- (void)lumenNavigate:(NSInteger)direction at:(NSPoint)point {
+    if (![self lumenNavigationTitle:direction at:point]) return;
+    if (direction == -1 && page == LMDetail) {
+        [navigationDetailVisit release];
+        navigationDetailVisit = [[self navigationDetailKey] copy];
+        [self showMessages:nil];
+    } else if (direction == -1) {
+        [navigationListVisit release];
+        navigationListVisit = [[self navigationListKey] copy];
+        [self showMailboxes:nil];
+    } else if (page == LMNavigation) {
+        [self showMessages:nil];
+    } else {
+        page = LMDetail;
+        [self layoutAll];
+        [self focusReader:nil];
+    }
 }
 
 - (void)showOutbox:(id)sender { [self selectSourceWithId:LMOutboxSource]; }

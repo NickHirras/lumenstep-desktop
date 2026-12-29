@@ -399,6 +399,8 @@ static void lmClearScrollTarget(void) {
     lmScrollTargetToken = 0;
 }
 
+#import "../kit/LumenNavigation.inc"
+
 static NSView *lmResolveScrollTarget(NSWindow *window) {
     if (!window || LMReducedMotion() || !lmScrollTargetToken ||
         [window windowNumber] != lmScrollWindowNumber ||
@@ -4742,6 +4744,9 @@ static BOOL lmIsInput(NSEvent *event) {
         lmClearScrollTarget();
     }
     if ([event type] == NSKeyDown) {
+        NSInteger direction = LMNavigationKey(event);
+        if (direction && LMRouteNavigation([event window] ?: [NSApp keyWindow], direction,
+                                           NSMakePoint(-1,-1), YES)) return;
         NSString *key = [event charactersIgnoringModifiers];
         unichar c = [key length] ? [key characterAtIndex:0] : 0;
         if ((c == NSMenuFunctionKey || (c == NSF10FunctionKey && ([event modifierFlags] & NSShiftKeyMask))) &&

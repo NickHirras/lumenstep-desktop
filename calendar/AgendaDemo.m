@@ -1059,6 +1059,7 @@ typedef enum { PreviousPeriod, NextPeriod, GoToday, NewEvent } AgendaAction;
 #endif
     NSMenuItem *trashMenu, *inspectorMenuItem;
     CGFloat side, toolbarBottom;
+    BOOL forwardToCalendars;
     LMPane sidebarPage;
     NSRect detailPane, fullDetail, dockedDetail;
     BOOL compact, splitToolbar, twoRowToolbar, agendaFocus;
@@ -3212,7 +3213,19 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
 - (void)sidebarShowPage:(LMPane)pane { sidebarPage=pane; }
 
 - (void)toggleSidebar:(id)sender {
-    if (!LMWindowHasActiveSheet([self window])) LMSidebarToggle(self);
+    if (LMWindowHasActiveSheet([self window])) return;
+    forwardToCalendars=compact && ![sidebarButton isHidden];
+    LMSidebarToggle(self);
+}
+
+- (NSString *)lumenNavigationTitle:(NSInteger)direction at:(NSPoint)point {
+    if ([sidebarButton isHidden] || LMWindowHasActiveSheet([self window])) return nil;
+    if (direction<0 && compact) return @"Calendar";
+    if (direction>0 && !compact && forwardToCalendars) return @"Calendars";
+    return nil;
+}
+- (void)lumenNavigate:(NSInteger)direction at:(NSPoint)point {
+    if ([self lumenNavigationTitle:direction at:point]) [self toggleSidebar:sidebarButton];
 }
 
 - (void)layoutAgendaSidebar {
@@ -3347,7 +3360,10 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
     twoRowToolbar=splitToolbar && width<560;
     toolbarBottom=!splitToolbar?LMSizeHeader:(twoRowToolbar?LMSizeHeader+78:LMSizeHeader+44);
 
-    if (!pageSwitch) [self retireFocusFrom:sidebarButton];
+    if (!pageSwitch) {
+        forwardToCalendars=NO;
+        [self retireFocusFrom:sidebarButton];
+    }
     [sidebarButton setHidden:!pageSwitch];
     if (pageSwitch) {
         [sidebarButton setIcon:compact?LMIconBack:LMIconSidebarTrailing];

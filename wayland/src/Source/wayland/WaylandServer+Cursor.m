@@ -45,6 +45,67 @@
 #define DOUBLECLICK_DELAY 300
 #define DOUBLECLICK_MOVE_THREASHOLD 3
 
+@interface NSObject (LumenNavigationInput)
+- (BOOL)lumenBeginNavigation:(NSInteger)direction at:(NSPoint)point;
+- (void)lumenUpdateNavigation:(CGFloat)progress;
+- (void)lumenEndNavigation:(BOOL)commit;
+- (BOOL)lumenNavigationButton:(NSInteger)direction at:(NSPoint)point;
+@end
+
+BOOL
+WLNavigationModified(WaylandConfig *config)
+{
+  return (config->modifiers &
+      (NSControlKeyMask | NSCommandKeyMask | NSAlternateKeyMask | NSShiftKeyMask)) != 0;
+}
+
+BOOL
+WLNavigationBegin(struct navigation_gesture *gesture, struct window *window,
+                  NSInteger direction, NSPoint point)
+{
+  id target = GSWindowWithNumber(window->window_id);
+  if (![target respondsToSelector:@selector(lumenBeginNavigation:at:)]
+      || ![target respondsToSelector:@selector(lumenUpdateNavigation:)]
+      || ![target respondsToSelector:@selector(lumenEndNavigation:)]
+      || ![target lumenBeginNavigation:direction at:point])
+    return NO;
+  *gesture = (struct navigation_gesture){window->window_id, direction, YES};
+  return YES;
+}
+
+void
+WLNavigationUpdate(struct navigation_gesture *gesture, CGFloat distance)
+{
+  if (!gesture->active) return;
+  [GSWindowWithNumber(gesture->window) lumenUpdateNavigation:
+      MIN(1.0, MAX(0.0, distance / LMNavigationDistance))];
+}
+
+void
+WLNavigationEnd(struct navigation_gesture *gesture, BOOL commit)
+{
+  if (!gesture->active) return;
+  NSInteger window = gesture->window;
+  *gesture = (struct navigation_gesture){0};
+  [GSWindowWithNumber(window) lumenEndNavigation:commit];
+}
+
+static void
+padNavigationCancel(struct pad_navigation *pad)
+{
+  WLNavigationEnd(&pad->gesture, NO);
+  if (pad->axes) pad->rejected = YES;
+}
+
+void
+WLNavigationForgetWindow(WaylandConfig *config, struct window *window)
+{
+  if (config->pointer.navigation.gesture.window == window->window_id)
+    padNavigationCancel(&config->pointer.navigation);
+  if (config->touch_navigation.window == window->window_id)
+    WLNavigationEnd(&config->touch_navigation, NO);
+}
+
 static void
 pointer_handle_enter(void *data, struct wl_pointer *pointer, uint32_t serial,
 		     struct wl_surface *surface, wl_fixed_t sx_w,
@@ -60,6 +121,7 @@ pointer_handle_enter(void *data, struct wl_pointer *pointer, uint32_t serial,
     }
 
   WLScrollCancel(wlconfig);
+  wlconfig->pointer.navigation = (struct pad_navigation){0};
   wlconfig->pointer.focus = window;
   wlconfig->pointer.enter_serial = serial;
 
@@ -283,6 +345,21 @@ pointer_handle_button(void *data, struct wl_pointer *pointer, uint32_t serial,
     }
   if (state == WL_POINTER_BUTTON_STATE_PRESSED)
     WLScrollCancel(wlconfig);
+
+  if (button == BTN_SIDE || button == BTN_BACK ||
+      button == BTN_EXTRA || button == BTN_FORWARD)
+    {
+      id target = GSWindowWithNumber(window->window_id);
+      if (state == WL_POINTER_BUTTON_STATE_PRESSED && !wlconfig->pointer.captured
+          && !wlconfig->pointer.button
+          && [target respondsToSelector:@selector(lumenNavigationButton:at:)])
+        {
+          NSInteger direction = (button == BTN_SIDE || button == BTN_BACK) ? -1 : 1;
+          NSPoint point = NSMakePoint(wlconfig->pointer.x, window->height - wlconfig->pointer.y);
+          [target lumenNavigationButton:direction at:point];
+        }
+      return;
+    }
   [(WaylandServer *)GSCurrentServer() initializeMouseIfRequired];
 
   gcontext = GSCurrentContext();
@@ -368,10 +445,6 @@ pointer_handle_button(void *data, struct wl_pointer *pointer, uint32_t serial,
           case BTN_MIDDLE:
             eventType = NSOtherMouseDown;
             break;
-          // TODO: handle BTN_SIDE, BTN_EXTRA, BTN_FORWARD, BTN_BACK and other
-          // constants in libinput.
-          // We may just want to send NSOtherMouseDown and populate buttonNumber
-          // with the libinput constant?
         }
     }
   else if (state == WL_POINTER_BUTTON_STATE_RELEASED)
@@ -594,6 +667,9 @@ scroll_forget(struct scroll_state *state, int axis)
 void
 WLScrollCancel(WaylandConfig *config)
 {
+  padNavigationCancel(&config->pointer.navigation);
+  WLNavigationEnd(&config->touch_navigation, NO);
+  config->touch_navigation_candidate = NO;
   struct scroll_state *state = &config->pointer.scroll;
   scroll_stop_momentum(state);
   scroll_clear_flywheel(state);
@@ -944,6 +1020,92 @@ WLScrollTouchFrame(WaylandConfig *config, struct window *window,
   scroll_process(config, &frame);
 }
 
+/* Two-finger scrolling reaches Wayland as finger axes. Track their stops
+   even when the compositor sends a stop frame without axis_source. */
+static BOOL
+padNavigationFrame(WaylandConfig *config, const struct scroll_frame *frame)
+{
+  struct pad_navigation *pad = &config->pointer.navigation;
+  struct window *window = config->pointer.focus;
+  const unsigned x = WL_POINTER_AXIS_HORIZONTAL_SCROLL, y = WL_POINTER_AXIS_VERTICAL_SCROLL;
+  if ((frame->has_source && frame->source != WL_POINTER_AXIS_SOURCE_FINGER)
+      || (!frame->has_source && (frame->value[x] || frame->value[y])))
+    {
+      padNavigationCancel(pad);
+      *pad = (struct pad_navigation){0};
+      return NO;
+    }
+
+  if (frame->value[x] || frame->value[y])
+    {
+      uint32_t time = frame->value[x] ? frame->time[x] : frame->time[y];
+      if (pad->axes && !pad->claimed && time - pad->time > SCROLL_GAP)
+        {
+          padNavigationCancel(pad);
+          *pad = (struct pad_navigation){0};
+        }
+      if (!pad->axes)
+        {
+          id target = window ? GSWindowWithNumber(window->window_id) : nil;
+          pad->rejected = ![target respondsToSelector:@selector(lumenBeginNavigation:at:)]
+              || !WLInputSetting(@"swipeNavigation") || !WLInputSetting(@"padTwoFinger");
+          if (!pad->rejected) pad->inverted = WLInputSetting(@"padNatural");
+        }
+      pad->time = time;
+      if (frame->value[x]) pad->axes |= 1u << x;
+      if (frame->value[y]) pad->axes |= 1u << y;
+      if (!window || window->ignoreMouse || config->pointer.captured || config->pointer.button
+          || WLNavigationModified(config) || config->pointer.pinching || config->has_primary_touch)
+        padNavigationCancel(pad);
+
+      if (!pad->rejected)
+        {
+          pad->dx += frame->value[x] * (pad->inverted ? -1 : 1);
+          pad->dy += fabs(frame->value[y]);
+          if (!pad->claimed && MAX(fabs(pad->dx), pad->dy) >= LMNavigationSlop)
+            {
+              NSPoint point = NSMakePoint(config->pointer.x, window->height - config->pointer.y);
+              if (fabs(pad->dx) >= LMNavigationDominance * pad->dy &&
+                  WLNavigationBegin(&pad->gesture, window, pad->dx > 0 ? -1 : 1, point))
+                {
+                  pad->claimed = YES;
+                  struct scroll_state *scroll = &config->pointer.scroll;
+                  scroll_stop_momentum(scroll);
+                  scroll_clear_flywheel(scroll);
+                  scroll_forget(scroll, x);
+                  scroll_forget(scroll, y);
+                }
+              else
+                pad->rejected = YES;
+            }
+          if (pad->gesture.active)
+            {
+              double distance = -pad->gesture.direction * pad->dx;
+              if (distance <= 0 || pad->dy > MAX(LMNavigationSlop, distance / LMNavigationDominance))
+                padNavigationCancel(pad);
+              else
+                WLNavigationUpdate(&pad->gesture, distance);
+            }
+        }
+    }
+
+  BOOL claimed = pad->claimed;
+  if (pad->axes && (frame->stop[x] || frame->stop[y]))
+    {
+      if (frame->stop[x]) pad->axes &= ~(1u << x);
+      if (frame->stop[y]) pad->axes &= ~(1u << y);
+      if (!pad->axes)
+        {
+          BOOL commit = window && !window->ignoreMouse &&
+              window->window_id == pad->gesture.window && !WLNavigationModified(config) &&
+              -pad->gesture.direction * pad->dx >= LMNavigationDistance;
+          WLNavigationEnd(&pad->gesture, commit);
+          *pad = (struct pad_navigation){0};
+        }
+    }
+  return claimed;
+}
+
 /* An optional axis_source belongs to the entire frame. It may arrive
    after the movement, and must never carry over into a later frame. */
 static void
@@ -952,7 +1114,14 @@ pointer_handle_frame(void *data, struct wl_pointer *pointer)
   WaylandConfig *config = data;
   struct scroll_frame frame = config->pointer.scroll.frame;
   config->pointer.scroll.frame = (struct scroll_frame){0};
-  scroll_process(config, &frame);
+  if ((config->touch_navigation_candidate || config->touch_navigation.active)
+      && (frame.value[0] || frame.value[1] || frame.has_value120[0] || frame.has_value120[1]
+          || frame.has_discrete[0] || frame.has_discrete[1]))
+    {
+      config->touch_navigation_candidate = NO;
+      WLNavigationEnd(&config->touch_navigation, NO);
+    }
+  if (!padNavigationFrame(config, &frame)) scroll_process(config, &frame);
 }
 
 // Source information for scroll and other axes.

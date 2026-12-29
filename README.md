@@ -63,6 +63,12 @@ APT normally recommends services for networking, sound, printing, discovery, sto
 
 The [package guide](login/README.md) covers minimal installs, profile migration, removal and APT signing. Run `./lumen session-test` for automated installation and login tests in a disposable QEMU guest.
 
+## Back and Forward
+
+Press **Alt+Left** to go back or **Alt+Right** to go forward. Use your mouse’s side buttons, swipe two fingers right or left on the touchpad, or swipe inward from the corresponding left or right edge on a touchscreen. On a mirrored surface the gestures reverse. Lift to navigate or pull back to stay.
+
+Try **Quick Settings → Keyboard**. Go back to the tiles and forward to Keyboard without leaving the panel. In Files, each tab remembers its own visits. In Mail, a compact message returns to the message list. Horizontal pans and sliders keep working. To turn off touchpad navigation, search System Settings for **Swipe to go Back and Forward**.
+
 ## Zoom in on content
 
 Press **Ctrl++** (or **Ctrl+=**) to zoom in, **Ctrl+−** to zoom out and **Ctrl+0** to reset. Hold **Ctrl** and turn the wheel over the content or pinch on a touchscreen or supported touchpad. In Preview and Notes use **Ctrl+9** to fit the page. A manual zoom starts at the size you see.

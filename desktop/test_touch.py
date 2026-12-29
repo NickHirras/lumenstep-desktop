@@ -99,6 +99,177 @@ def pinches():
                 app.kill()
                 app.wait(timeout=2)
 
+
+def nav_files(desktop, pump, capture):
+    """Exercise Files navigation through touchpad, side buttons and touch edges."""
+    runtime = Path(os.environ['XDG_RUNTIME_DIR'])
+    trace = OUT / 'nav-files.log'
+    root = Path('/tmp/Studio')
+    projects = root / 'Projects'
+    fieldwork = projects / 'Fieldwork'
+    fieldwork.mkdir(parents=True, exist_ok=True)
+    fixture = fieldwork / 'NavGesture.md'
+    if not fixture.exists():
+        fixture.write_text('Navigation fixture.\n')
+    device = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+    device.connect(str(runtime / 'test-touch'))
+
+    def send(line):
+        device.send(line.encode())
+
+    def wait_for(predicate, description):
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            if predicate():
+                return
+            time.sleep(.02)
+        subprocess.run(['grim', str(OUT / 'nav-files-failed.png')], check=False)
+        raise AssertionError(f'Timed out waiting for {description}')
+
+    def at(place):
+        rows = [line.split('Files: ', 1)[1] for line in (trace.read_text(errors='replace').splitlines()
+                                  if trace.exists() else []) if 'Files: ' in line]
+        return bool(rows and rows[-1].startswith(f'{place},'))
+
+    def navigate(path):
+        subprocess.run(['wtype', '-M', 'ctrl', '-k', 'l', '-m', 'ctrl'], check=True)
+        subprocess.run(['wtype', '-s', '100', str(path), '-k', 'Return'], check=True)
+        wait_for(lambda: at(path.name), f'Files to open {path.name}')
+
+    def edge(direction, distance, partial=False):
+        # Begin within 24 px of the Files window edge, then move horizontally.
+        window = next(w for w in json.loads((runtime / 'lumen-windows').read_text())
+                      if w['app_id'] == 'LumenFiles' and w['active'])
+        y = window['y'] + window['height'] / 2
+        start = window['x'] + 8 if direction == 'back' else window['x'] + window['width'] - 8
+        send(f'down 3 {start / WIDTH} {y / HEIGHT}')
+        for i in range(1, 13):
+            x = start + distance * i / 12
+            send(f'move 3 {x / WIDTH} {y / HEIGHT}')
+            time.sleep(.008)
+            if partial and i == 6:
+                capture('files-nav-partial')
+        send('up 3')
+
+    binary = os.environ.get('LUMEN_TEST_FILES', '/opt/LumenFiles.app/LumenFiles')
+    app = subprocess.Popen([
+        binary, '-GSBackend', 'libgnustep-wayland', '-GSTheme', '/work/build/Lumen.theme',
+        '-GSSuppressAppIcon', 'YES',
+    ], stdout=trace.open('w'), stderr=subprocess.STDOUT, env={**os.environ, 'LUMEN_FILES_TEST': '1'})
+    try:
+        wait_for(lambda: at('Studio'), 'the Files fixture root')
+        wait_for(lambda: (next((w for w in json.loads((runtime / 'lumen-windows').read_text())
+                                if w['app_id'] == 'LumenFiles' and w['active']), None) is not None),
+                 'active Files window')
+        window = next(w for w in json.loads((runtime / 'lumen-windows').read_text())
+                      if w['app_id'] == 'LumenFiles' and w['active'])
+        send(f"point 0 {(window['x'] + window['width'] / 2) / WIDTH} "
+             f"{(window['y'] + window['height'] / 2) / HEIGHT}")
+        navigate(projects)
+        navigate(fieldwork)
+
+        subprocess.run(['wtype', '-M', 'alt', '-k', 'Left', '-m', 'alt'], check=True)
+        wait_for(lambda: at('Projects'), 'Alt+Left to go Back')
+        subprocess.run(['wtype', '-M', 'alt', '-k', 'Right', '-m', 'alt'], check=True)
+        wait_for(lambda: at('Fieldwork'), 'Alt+Right to go Forward')
+        time.sleep(.2)
+        capture('files-nav-before')
+
+        # Natural horizontal scrolling: fingers right means Back, left means Forward.
+        # Several updates and one stop must create a single history step.
+        send('axis begin -24')
+        for _ in range(4):
+            send('axis update -24')
+        time.sleep(.12)
+        assert at('Fieldwork'), 'the touchpad navigated before the axis stopped'
+        send('axis stop')
+        wait_for(lambda: at('Projects'), 'touchpad scroll right to go Back')
+        send('axis begin 24')
+        for _ in range(4):
+            send('axis update 24')
+        send('axis stop')
+        wait_for(lambda: at('Fieldwork'), 'touchpad scroll left to go Forward')
+
+        send('button back')
+        wait_for(lambda: at('Projects'), 'mouse side button Back')
+        send('button forward')
+        wait_for(lambda: at('Fieldwork'), 'mouse side button Forward')
+
+        # Edge swipes require 96 px; a short one is canceled without navigation.
+        edge('back', 48)
+        time.sleep(.3)
+        assert at('Fieldwork'), 'a canceled short edge swipe navigated'
+        edge('back', 112, partial=True)
+        wait_for(lambda: at('Projects'), 'left-edge Back swipe')
+        edge('forward', -112)
+        wait_for(lambda: at('Fieldwork'), 'right-edge Forward swipe')
+        capture('files-nav-after')
+        # Leave a real window with usable history behind the shell layer.
+        qs = desktop.settings.quick_settings
+        qs.toggle_native(desktop.layers, next(iter(desktop.layers.sizes)), WIDTH - 135)
+        pump(2, qs.is_open, 'Quick Settings')
+        qs.open_subarea('keyboard')
+        pump(.6)
+        send('point 0 0.86 0.13')
+        pump(.15)
+        capture('keyboard')
+        send('axis begin -54')
+        send('axis update -55')
+        pump(.15)
+        capture('keyboard-back-cue')
+        assert qs.view == 'keyboard'
+        send('axis stop')
+        pump(2, lambda: qs.view == 'main', 'Back to Quick Settings')
+        pump(.4)
+        capture('quick-settings')
+        # The same pointer now rests on the first slider. It keeps that drag.
+        send('axis begin 120')
+        send('axis stop')
+        pump(.25)
+        assert qs.view == 'main'
+        send('point 0 0.86 0.235')
+        pump(.1)
+        send('axis begin 120')
+        pump(.15)
+        capture('keyboard-forward-cue')
+        send('axis stop')
+        pump(2, lambda: qs.view == 'keyboard', 'Forward to Keyboard')
+        pump(.4)
+        send('axis begin -120')
+        send('axis update 80')
+        send('axis stop')
+        pump(.3)
+        assert qs.view == 'keyboard', 'a reversed swipe navigated'
+        # Touch starts at the edge of the 372-unit card, inside a full-screen overlay.
+        for x, step, expected in [(1072, 15, 'main'), (1420, -15, 'keyboard')]:
+            send(f'down 4 {x / WIDTH} 0.235')
+            for i in range(1, 9):
+                pump(.02)
+                send(f'move 4 {(x + step * i) / WIDTH} 0.235')
+            pump(.08)
+            send('up 4')
+            pump(2, lambda: qs.view == expected, f'card edge to {expected}')
+            pump(.4)
+        send('point 0 0.84 0.22')
+        pump(.15)
+        send('button back')
+        pump(2, lambda: qs.view == 'main', 'mouse Back to Quick Settings')
+        send('button back')
+        pump(.25)
+        assert qs.is_open() and qs.view == 'main' and at('Fieldwork')
+        qs.hide()
+        print('Quick Settings: Keyboard, slider, reversal, inset edges and window isolation passed')
+        print('Files navigation: horizontal touchpad, side buttons, 24 px edge starts, threshold and short-swipe cancellation passed')
+    finally:
+        device.close()
+        app.terminate()
+        try:
+            app.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            app.kill()
+            app.wait(timeout=2)
+
+
 def main():
     import gi
     gi.require_version('Gtk', '3.0')
@@ -267,9 +438,14 @@ def main():
         assert note.read_text().strip() == 'Hello hello h', note.read_text()
         print('Touch: keyboard on a tap, long and slow glides, a key and a shortcut passed')
 
-    desktop = shell.Desktop()
+    if sys.argv[2] == 'nav-files':
+        from unittest.mock import patch
+        with patch.object(shell, 'choose_startup_app', return_value=None):
+            desktop = shell.Desktop()
+    else:
+        desktop = shell.Desktop()
     pump(6, lambda: bool(desktop.layers and desktop.layers.sizes), 'the shell')
-    {'drag': drags, 'glide': glides}[sys.argv[2]]()
+    {'drag': drags, 'glide': glides, 'nav-files': lambda: nav_files(desktop, pump, capture)}[sys.argv[2]]()
 
 
 if __name__ == '__main__':

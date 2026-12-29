@@ -929,6 +929,7 @@ static CGFloat lrTextHeight(NSString *text, CGFloat width, NSDictionary *attrs) 
     [player stop];
     [player release];
     [store release];
+    [forwardRecordingId release];
     [selectedRecordingId release];
     [searchQuery release];
     [toastMessage release];
@@ -1622,6 +1623,7 @@ static CGFloat lrTextHeight(NSString *text, CGFloat width, NSDictionary *attrs) 
     BOOL changed = ![selectedRecordingId isEqualToString:[rec recordingId]];
     BOOL endRename = changed && renamingTitle;
     if (changed) {
+        [forwardRecordingId release]; forwardRecordingId = nil;
         renamingTitle = NO;
         [selectedRecordingId release];
         selectedRecordingId = [[rec recordingId] copy];
@@ -1730,10 +1732,6 @@ static CGFloat lrTextHeight(NSString *text, CGFloat width, NSDictionary *attrs) 
     }
     if (ctrlShift && [low isEqualToString:@"n"]) {
         if (![event isARepeat]) [self addToNotes:nil];
-        return YES;
-    }
-    if (flags == NSAlternateKeyMask && key == NSLeftArrowFunctionKey && compactLayout && compactPage == LMDetail) {
-        [self navigateBackToList:nil];
         return YES;
     }
     if (flags == 0 && key == NSF2FunctionKey) {
@@ -1864,8 +1862,34 @@ static CGFloat lrTextHeight(NSString *text, CGFloat width, NSDictionary *attrs) 
     }
 }
 
+- (NSString *)lumenNavigationTitle:(NSInteger)direction at:(NSPoint)point {
+    LRRecording *rec = [self selectedRecording];
+    if ([NSApp keyWindow] != mainWindow || !compactLayout || [capture isActive] ||
+        renamingTitle || !rec) return nil;
+    if (direction < 0 && compactPage == LMDetail) return @"Recordings";
+    if (direction > 0 && compactPage == LMList &&
+        [forwardRecordingId isEqual:[rec recordingId]]) return @"Recording";
+    return nil;
+}
+- (void)lumenNavigate:(NSInteger)direction at:(NSPoint)point {
+    if (![self lumenNavigationTitle:direction at:point]) return;
+    if (direction < 0) [self navigateBackToList:nil];
+    else {
+        compactPage = LMDetail;
+        [self layoutInterface];
+        [mainWindow makeFirstResponder:transcriptListView];
+    }
+}
+
+- (BOOL)lumenAllowsNavigationSwipeAt:(NSPoint)point {
+    return [waveformView isHiddenOrHasHiddenAncestor] ||
+        !NSPointInRect([waveformView convertPoint:point fromView:nil], [waveformView bounds]);
+}
+
 - (void)navigateBackToList:(id)sender {
-    (void)sender;
+    [forwardRecordingId release];
+    forwardRecordingId = ![capture isActive] && !renamingTitle && compactPage == LMDetail
+        ? [[[self selectedRecording] recordingId] copy] : nil;
     compactPage = LMList;
     [self layoutInterface];
     [mainWindow makeFirstResponder:recordingListView];

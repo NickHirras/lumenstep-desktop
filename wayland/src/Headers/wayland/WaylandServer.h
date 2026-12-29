@@ -82,6 +82,22 @@ struct scroll_state
   NSTimer	*timer;
 };
 
+struct navigation_gesture
+{
+  NSInteger window;
+  NSInteger direction;
+  BOOL active;
+};
+
+struct pad_navigation
+{
+  struct navigation_gesture gesture;
+  double dx, dy;
+  uint32_t time;
+  unsigned axes;
+  BOOL rejected, claimed, inverted;
+};
+
 struct pointer
 {
   struct wl_pointer *wlpointer;
@@ -97,6 +113,8 @@ struct pointer
   enum wl_pointer_button_state button_state;
 
   struct scroll_state scroll;
+  struct pad_navigation navigation;
+  BOOL pinching;
 
   uint32_t	 serial;
   uint32_t	 enter_serial;
@@ -210,6 +228,9 @@ typedef struct _WaylandConfig
   BOOL touch_can_scroll_v;
   BOOL touch_can_scroll_h;
   BOOL touch_allow_long_press;
+  NSInteger touch_navigation_candidate;
+  BOOL touch_navigation_claimed;
+  struct navigation_gesture touch_navigation;
   NSTimer *touch_tap_timer;
   NSTimer *touch_hold_timer;
 
@@ -253,6 +274,13 @@ void WLPenDisconnect(WaylandConfig *config);
 void WLPenForgetWindow(WaylandConfig *config, struct window *window);
 /* Stop momentum and forget the finger samples. */
 void WLScrollCancel(WaylandConfig *config);
+BOOL WLInputSetting(NSString *key);
+BOOL WLNavigationModified(WaylandConfig *config);
+BOOL WLNavigationBegin(struct navigation_gesture *gesture, struct window *window,
+                       NSInteger direction, NSPoint point);
+void WLNavigationUpdate(struct navigation_gesture *gesture, CGFloat distance);
+void WLNavigationEnd(struct navigation_gesture *gesture, BOOL commit);
+void WLNavigationForgetWindow(WaylandConfig *config, struct window *window);
 void WLZoomCancel(WaylandConfig *config);
 void WLPinchConnect(WaylandConfig *config);
 void WLPinchDisconnect(WaylandConfig *config);

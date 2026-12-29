@@ -56,6 +56,7 @@ typedef enum {
     LCWebcamController *webcam;
     NSString *cameraProblem;
     NSImage *lastWebcamFrame;
+    NSString *forwardPhotoId;
     LCViewMode viewMode;
     LCFilterMode filterMode;
     BOOL inspectorVisible, locationsPage, infoPage, quitting, recovering;

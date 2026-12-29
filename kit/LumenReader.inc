@@ -192,6 +192,7 @@ static LMScrollView *LMReaderScroll(NSView *owner, NSView *document) {
     LMArticle *item = row < 0 ? nil : [articles objectAtIndex:row];
     BOOL changed = selectedKey != [item key] && ![selectedKey isEqual:[item key]];
     if (changed) {
+        canReturnToDetail = NO;
         [selectedKey release];
         selectedKey = [[item key] copy];
     }
@@ -257,13 +258,25 @@ static LMScrollView *LMReaderScroll(NSView *owner, NSView *document) {
     if ([reader isHidden] && [list clickedRow] >= 0) [self showReader:sender];
 }
 - (NSString *)backTitle { return [back title]; }
+- (id)lumenNavigationIdentity { return selectedKey; }
+- (NSString *)lumenNavigationTitle:(NSInteger)direction at:(NSPoint)point {
+    if (direction < 0 && [collection isHidden]) return [back title];
+    if (direction > 0 && canReturnToDetail && selectedKey && [reader isHidden]) return [title stringValue];
+    return nil;
+}
+- (void)lumenNavigate:(NSInteger)direction at:(NSPoint)point {
+    if (![self lumenNavigationTitle:direction at:point]) return;
+    if (direction < 0) [self showList:self]; else [self showReader:self];
+}
 - (void)showReader:(id)sender {
     if (!selectedKey) return;
+    canReturnToDetail = NO;
     page = LMDetail;
     [self resizeSubviewsWithOldSize:[self bounds].size];
     [[self window] makeFirstResponder:text];
 }
 - (void)showList:(id)sender {
+    if ([collection isHidden] && selectedKey) canReturnToDetail = YES;
     page = LMList;
     [self resizeSubviewsWithOldSize:[self bounds].size];
     [[self window] makeFirstResponder:list];

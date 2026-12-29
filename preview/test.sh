@@ -49,6 +49,8 @@ cr.select_font_face("Inter", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
 cr.set_font_size(24)
 cr.move_to(48, 108)
 cr.show_text("LumenStep Native Document Preview")
+cr.tag_begin(cairo.TAG_LINK, "page=3 rect=[48 120 150 24]")
+cr.tag_end(cairo.TAG_LINK)
 
 cr.select_font_face("Inter", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
 cr.set_font_size(12)

@@ -98,6 +98,7 @@ typedef enum {
 
     LMViewSection activeSection;
     LMPlaylist *activePlaylist;
+    NSString *forwardGroupKey;
     NSString *selectedAlbumFilter;
     NSString *selectedArtistFilter;
     LMSortMode sortMode;

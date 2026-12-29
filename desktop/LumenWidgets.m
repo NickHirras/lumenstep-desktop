@@ -4480,6 +4480,8 @@ static const CGFloat ChatPad = 12.0;
     NSView *browseFilterBar;
     LMBarButton *browseToggle;
     LMPane browsePage;
+    BOOL compactBrowse;
+    NSString *forwardTemplateID;
     LMSegments *browseCategorySegments;
     BrowseSearchPillView *searchPillView;
     NSTextField *searchField;
@@ -4659,6 +4661,7 @@ static NSString *wSizeText(NSString *sz) {
     [placementChoice release];
     [browseFilterBar release];
     [browseToggle release];
+    [forwardTemplateID release];
     [browseCategorySegments release];
     [searchPillView release];
     [searchField release];
@@ -4792,11 +4795,32 @@ static NSString *wSizeText(NSString *sz) {
 }
 
 - (void)toggleCatalog:(id)sender {
+    if (compactBrowse) {
+        [forwardTemplateID release];
+        forwardTemplateID = browsePage == LMDetail ? [selectedTemplateID copy] : nil;
+    }
     LMSidebarToggle(self);
+}
+
+- (NSString *)lumenNavigationTitle:(NSInteger)direction at:(NSPoint)point {
+    if (shownMode != 0 || !compactBrowse || ![browseToggle isEnabled]) return nil;
+    if (direction == -1 && ![browsePreviewStage isHidden] && [leftScroll isHidden])
+        return @"Widgets";
+    if (direction == 1 && ![leftScroll isHidden] && [browsePreviewStage isHidden] &&
+        [forwardTemplateID isEqual:selectedTemplateID])
+        return @"Preview Widget";
+    return nil;
+}
+
+- (void)lumenNavigate:(NSInteger)direction at:(NSPoint)point {
+    if (![self lumenNavigationTitle:direction at:point]) return;
+    [self toggleCatalog:nil];
+    [[self window] makeFirstResponder:browseToggle];
 }
 
 - (void)categorySegmentChanged:(id)sender {
     browsePage = LMList;
+    [forwardTemplateID release]; forwardTemplateID = nil;
     (void)sender;
     static NSString *const catIDs[5] = { @"all", @"time_weather", @"productivity", @"system_media", @"utilities_ai" };
     NSInteger idx = [browseCategorySegments selectedIndex];
@@ -4828,6 +4852,7 @@ static NSString *wSizeText(NSString *sz) {
 
 - (void)controlTextDidChange:(NSNotification *)note {
     if ([note object] == searchField) {
+        [forwardTemplateID release]; forwardTemplateID = nil;
         browsePage = LMList;
         [controller->searchQuery autorelease];
         controller->searchQuery = [[searchField stringValue] copy];
@@ -4874,6 +4899,7 @@ static NSString *wSizeText(NSString *sz) {
 
 - (void)clearSearch:(id)sender {
     (void)sender;
+    [forwardTemplateID release]; forwardTemplateID = nil;
     browsePage = LMList;
     [controller->searchQuery release];
     controller->searchQuery = [@"" copy];
@@ -4899,6 +4925,7 @@ static NSString *wSizeText(NSString *sz) {
         [selectedPreviewSize release];
         selectedPreviewSize = nil;
     }
+    [forwardTemplateID release]; forwardTemplateID = nil;
     // Even the already selected row opens its preview on a single page.
     browsePage = LMDetail;
     [self rebuildWithState:controller->latestState];
@@ -5102,6 +5129,7 @@ static NSInteger wCompareHeaderButtons(id a, id b, void *ctx) {
             .detailMin = LMLayoutDetailMin + LMSizeTouchTarget };
         NSRect body = NSMakeRect(LMSpace6, bodyY, contentW, bodyH);
         BOOL single = LMSinglePage(body, options, NO) || NSHeight(b) > NSWidth(b);
+        compactBrowse = single;
         if (!single && LMSidebarPreferences(self).listHidden) options.page = LMDetail;
         BOOL wideBar = contentW >= 860 && !single;
         CGFloat barH = wideBar ? 38 : 76;

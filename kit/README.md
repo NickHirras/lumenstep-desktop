@@ -221,6 +221,26 @@ LMDrawInkCursor(LMInkCursorFountain, tip, nibWidth * zoom, tilt, inkColor);
 
 Choose `LMInkCursorPen` for both fine and broad round tips. At `LMSizeInkCursorRing` the solid dot becomes an outline. `LMInkCursorPencil` widens with tilt. The crosshair, selection arrow, open hand and text cursor keep their size as the page zooms. Keep all these previews out of stored marks, undo and export.
 
+## Back and Forward
+
+Use [LumenNavigation.h](LumenNavigation.h) for [navigation commands](../docs/hig/controls.md#back-and-forward). The theme asks the nearest participating view under the pointer or along the keyboard focus path, then its window and controller. Implement both methods together. Keep the query cheap and free of side effects. A nil title ends lookup. Recheck availability in the action and share the same code with buttons and menus.
+
+```objc
+- (NSString *)lumenNavigationTitle:(NSInteger)direction at:(NSPoint)point {
+    if (editing) return nil;
+    return direction == LMNavigateBack ? [self previousTitle] : [self nextTitle];
+}
+- (void)lumenNavigate:(NSInteger)direction at:(NSPoint)point {
+    if (![self lumenNavigationTitle:direction at:point]) return;
+    if (direction == LMNavigateBack) [self goBack:self];
+    else [self goForward:self];
+}
+```
+
+Points are in window coordinates. Keyboard commands supply (-1, -1). A custom canvas can veto swipes with `lumenAllowsNavigationSwipeAt:`. A popover on a larger layer reports its visible rectangle with `lumenNavigationBounds`. For a view reused across tabs return a stable `lumenNavigationIdentity` so a pending gesture cannot move to a different tab.
+
+Keep [visit snapshots](../docs/hig/workflows.md#returning-to-a-place) in the app. `LMNavigationPush` and `LMNavigationPop` operate on an app-owned mutable array, retaining up to 64 visits and coalescing adjacent duplicates. Clear Forward on a new visit. LMReader already handles returning to its compact collection and reopening the last valid detail.
+
 ## Content zoom
 
 Import [LumenScroll.h](LumenScroll.h) and implement the two opt-in methods on the view that displays the content. The native theme handles Ctrl+wheel and the Wayland backend delivers pinch. Neither needs a global shortcut or an event monitor in the app. Return zero when the content is unavailable. For a view that also draws its own controls implement `lumenCanZoomAtPoint:` to accept only the content region. The point is local to the receiving view.

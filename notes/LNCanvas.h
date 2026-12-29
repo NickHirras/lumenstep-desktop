@@ -131,6 +131,7 @@ static inline NSArray *LNInkLayers(NSDictionary *stroke, CGFloat width) {
 - (void)setAnnotationsHidden:(BOOL)flag;
 - (NSPoint)paperPoint:(NSPoint)point;
 - (void)setDelegate:(id)owner;
+- (BOOL)navigationInteractionActive;
 - (void)setLayers:(NSArray *)layers active:(NSString *)key;
 - (void)showObjects:(NSArray *)values paper:(NSString *)style;
 - (void)setMinimumPages:(NSUInteger)minimum;

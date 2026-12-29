@@ -201,7 +201,10 @@ int main(void) {
     [hist recordVisit:@"algorithm"];
     [hist recordVisit:@"serendipity"];
     check([hist canGoBack] && ![hist canGoForward], "History at end of 3-item nav stack");
+    check([[hist wordInDirection:-1] isEqual:@"algorithm"] && ![hist wordInDirection:1] &&
+          [[hist currentWord] isEqual:@"serendipity"], "Preview Back without moving the reading position");
     check([[hist goBack] isEqualToString:@"algorithm"], "goBack -> algorithm");
+    check([[hist wordInDirection:1] isEqual:@"serendipity"], "Preview Forward after going back");
     check([hist canGoForward], "canGoForward after goBack");
     check([[hist goBack] isEqualToString:@"luminous"], "goBack -> luminous");
     check(![hist canGoBack], "cannot goBack past start");

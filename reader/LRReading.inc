@@ -263,6 +263,56 @@
     if (![self selectedArticle]) return;
     page = LMDetail; [self layoutAll]; [window makeFirstResponder:articleTextView];
 }
+- (NSArray *)navigationListKey {
+    return [[self visitKey] arrayByAddingObject:searchQuery ?: @""];
+}
+
+- (NSArray *)navigationDetailKey {
+    LRArticle *article = [self selectedArticle];
+    return article ? [[self navigationListKey] arrayByAddingObject:[article rowKey]] : nil;
+}
+
+- (NSString *)lumenNavigationTitle:(NSInteger)direction at:(NSPoint)point {
+    if (form || [formTransition isRunning] || [readingTransition isRunning] ||
+        [self isTypePopoverOpen] || LMWindowHasActiveSheet(window)) return nil;
+    if (direction == -1) {
+        if ((readingMode || (page == LMDetail && NSIsEmptyRect(layout.list))) && [self selectedArticle])
+            return @"Articles";
+        if (page == LMList && !NSIsEmptyRect(layout.list) && NSIsEmptyRect(layout.navigation))
+            return @"Folders";
+    } else if (direction == 1) {
+        if (page == LMNavigation && [navigationListVisit isEqual:[self navigationListKey]]) return @"Articles";
+        if (page == LMList && [navigationDetailVisit isEqual:[self navigationDetailKey]]) return @"Article";
+    }
+    return nil;
+}
+
+- (void)lumenNavigate:(NSInteger)direction at:(NSPoint)point {
+    if (![self lumenNavigationTitle:direction at:point]) return;
+    if (direction == -1 && (readingMode || page == LMDetail)) {
+        [navigationDetailVisit release];
+        navigationDetailVisit = [[self navigationDetailKey] copy];
+        navigationReadingMode = readingMode;
+        LMTextCapture(articleTextView, &anchor);
+        navigationArticleAnchor = anchor;
+        [self setReadingModeEnabled:NO targetPage:LMList animated:NO];
+        [window makeFirstResponder:list];
+    } else if (direction == -1) {
+        [navigationListVisit release];
+        navigationListVisit = [[self navigationListKey] copy];
+        [self setReadingModeEnabled:NO targetPage:LMNavigation animated:NO];
+        [window makeFirstResponder:sidebar];
+    } else if (page == LMNavigation) {
+        [self setReadingModeEnabled:NO targetPage:LMList animated:NO];
+        [window makeFirstResponder:list];
+    } else {
+        [self setReadingModeEnabled:navigationReadingMode targetPage:LMDetail animated:NO];
+        anchor = navigationArticleAnchor;
+        LMTextRestore(articleTextView, &anchor);
+        [window makeFirstResponder:articleTextView];
+    }
+}
+
 - (void)toggleReadingMode:(id)sender {
     [focus acknowledgePress];
     if (readingMode) {

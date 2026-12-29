@@ -8,17 +8,25 @@
 #import <LumenStep/LumenClipboard.h>
 #import <LumenStep/LumenForm.inc>
 #import <LumenStep/LumenReader.inc>
+#import <LumenStep/LumenNavigation.h>
 #import <LumenStep/LumenUtility.inc>
 #import <LumenStep/LumenTransition.inc>
 #import <LumenStep/LumenIcons.h>
 #import <LumenStep/LumenAccessibleCollection.h>
 #include <assert.h>
 
-@interface LMRTLProbeView : NSView
+@interface LMRTLProbeView : NSView { @public BOOL atRoot; }
 @end
 @implementation LMRTLProbeView
 - (NSUserInterfaceLayoutDirection)userInterfaceLayoutDirection {
     return NSUserInterfaceLayoutDirectionRightToLeft;
+}
+- (NSString *)lumenNavigationTitle:(NSInteger)direction at:(NSPoint)point {
+    return direction == LMNavigateBack && !atRoot ? @"Collection" : nil;
+}
+- (void)lumenNavigate:(NSInteger)direction at:(NSPoint)point {
+    assert(direction == LMNavigateBack);
+    atRoot = YES;
 }
 @end
 
@@ -477,6 +485,13 @@ static void forms(void) {
     [contact release];
 }
 
+static NSEvent *navigationKey(NSWindow *window, unichar key, NSUInteger flags) {
+    NSString *chars = [NSString stringWithCharacters:&key length:1];
+    return [NSEvent keyEventWithType:NSKeyDown location:NSZeroPoint modifierFlags:flags
+        timestamp:0 windowNumber:[window windowNumber] context:nil characters:chars
+        charactersIgnoringModifiers:chars isARepeat:NO keyCode:0];
+}
+
 static void readers(void) {
     NSRect bounds = NSMakeRect(0,0,872,380);
     NSWindow *owner = [[NSWindow alloc] initWithContentRect:bounds
@@ -537,6 +552,29 @@ static void readers(void) {
     [view setArticles:[NSArray arrayWithObjects:c,b,a,nil]];
     assert([list selectedRow] == 0 && [[view selectedKey] isEqual:@"c"]);
     assert(NSEqualRanges([text selectedRange], NSMakeRange(523, 7)));
+    NSMutableArray *visits = [NSMutableArray array];
+    for (int i=0; i<70; i++) LMNavigationPush(visits, [NSNumber numberWithInt:i]);
+    LMNavigationPush(visits, [NSNumber numberWithInt:69]);
+    assert([visits count] == 64 && [LMNavigationPop(visits) intValue] == 69);
+    NSPoint center = [view convertPoint:NSMakePoint(152,150) toView:nil];
+    assert(![owner lumenNavigationButton:1 at:center]);
+    assert([owner lumenBeginNavigation:-1 at:center]);
+    [owner lumenUpdateNavigation:1];
+    assert([sidebar isHidden]);
+    [owner lumenEndNavigation:NO];
+    assert([sidebar isHidden]);
+    assert([owner lumenBeginNavigation:-1 at:center]);
+    [owner lumenUpdateNavigation:1];
+    [owner lumenEndNavigation:YES];
+    assert([owner firstResponder] == list && ![sidebar isHidden]);
+    assert(![owner lumenNavigationButton:-1 at:center]);
+    assert([owner lumenNavigationButton:1 at:center]);
+    assert([owner firstResponder] == text && [sidebar isHidden]);
+    assert(!LMNavigationKey(navigationKey(owner,NSLeftArrowFunctionKey,NSAlternateKeyMask|NSShiftKeyMask)));
+    [NSApp sendEvent:navigationKey(owner,NSLeftArrowFunctionKey,NSAlternateKeyMask)];
+    assert([owner firstResponder] == list && ![sidebar isHidden]);
+    [NSApp sendEvent:navigationKey(owner,NSRightArrowFunctionKey,NSAlternateKeyMask)];
+    assert([owner firstResponder] == text && [sidebar isHidden]);
     [view showList:nil];
     assert([owner firstResponder] == list && ![sidebar isHidden]);
     [view showReader:nil];
@@ -547,6 +585,14 @@ static void readers(void) {
     NSRect prose = [[text enclosingScrollView] frame];
     assert(NSWidth(prose) == LMReadingWidth(1200, [text font], @"A quiet morning in the garden."));
     assert(fabs(NSMidX(prose) - (1600 + LMLayoutListInitial)/2) < 1);
+    [owner setContentSize:NSMakeSize(320,380)];
+    // A reused view may still offer the same Back title after switching items.
+    assert([owner lumenBeginNavigation:-1 at:center]);
+    [owner lumenUpdateNavigation:1];
+    assert([view selectKey:@"b"]);
+    [owner lumenEndNavigation:YES];
+    assert([sidebar isHidden] && [[view selectedKey] isEqual:@"b"]);
+    assert([view selectKey:@"c"]);
     [owner setContentSize:bounds.size];
     [view setTextScale:2 rightToLeft:YES];
     assert(NSMinX([sidebar frame]) > NSMinX([[text enclosingScrollView] frame]));
@@ -1188,6 +1234,19 @@ static void testDocumentViews(void) {
     NSView *rtlChild = [[[NSView alloc] initWithFrame:NSMakeRect(0, 0, 40, 40)] autorelease];
     [rtlRoot addSubview:rtlChild];
     assert(LMViewIsRTL(rtlChild));
+    NSWindow *mirrored = [[NSWindow alloc] initWithContentRect:[rtlRoot bounds]
+        styleMask:NSBorderlessWindowMask backing:NSBackingStoreBuffered defer:NO];
+    [mirrored setContentView:rtlRoot];
+    NSPoint right = NSMakePoint(96,50);
+    assert(![mirrored lumenNavigationEdgeAt:NSMakePoint(4,50)]);
+    assert([mirrored lumenNavigationEdgeAt:right] == 1);
+    assert([mirrored lumenBeginNavigation:1 at:right]);
+    [mirrored lumenUpdateNavigation:1];
+    [mirrored lumenEndNavigation:YES];
+    assert(rtlRoot->atRoot && ![mirrored lumenNavigationEdgeAt:right]);
+    rtlRoot->atRoot = NO;
+    assert([mirrored lumenNavigationButton:LMNavigateBack at:right] && rtlRoot->atRoot);
+    [mirrored release];
 
     LMBarField *barField = [[[LMBarField alloc] initWithFrame:NSMakeRect(0, 0, 120, 28)] autorelease];
     [barField setTextColor:LMRawColor(LMPaletteCurrent().ink)];

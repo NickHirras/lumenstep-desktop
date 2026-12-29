@@ -82,6 +82,11 @@ static BOOL zoomEnabled;
 static CGFloat zoomScale = 1;
 static NSPoint zoomPoint, zoomTranslation;
 static NSInteger zoomPhase = -1;
+static BOOL canNavigate;
+static BOOL useInsetEdge;
+static NSInteger edgeDirection;
+static unsigned edgeBegun, edgeCommitted, edgeCancelled;
+static CGFloat edgeProgress;
 
 @interface ZoomTestView : NSView
 @end
@@ -108,6 +113,21 @@ static NSInteger zoomPhase = -1;
 }
 - (id)contentView { return _sv; }
 - (id)attachedSheet { return nil; }
+- (NSInteger)lumenNavigationEdgeAt:(NSPoint)point {
+  if (!canNavigate) return 0;
+  if (useInsetEdge) return point.x == 200 ? -1 : 0;
+  if (point.x <= 24) return -1;
+  return point.x >= 376 ? 1 : 0;
+}
+- (BOOL)lumenBeginNavigation:(NSInteger)direction at:(NSPoint)point {
+  if (!canNavigate) return NO;
+  assert(point.y == 100 && (point.x == 12 || point.x == 388 || point.x == 200));
+  edgeDirection = direction;
+  edgeBegun++;
+  return YES;
+}
+- (void)lumenUpdateNavigation:(CGFloat)progress { edgeProgress = progress; }
+- (void)lumenEndNavigation:(BOOL)commit { if (commit) edgeCommitted++; else edgeCancelled++; }
 @end
 
 @interface TouchTestServer : NSObject
@@ -436,6 +456,52 @@ int main(void) {
   pinch_listener.end(&cfg, NULL, 45, 7280, 0);
   assert(zoomPhase == 2 && zoomScale == 2 && ![mouseEvents count]);
   zoomEnabled = NO;
+
+  // Inward edge swipes navigate on release. A second contact, shorter stroke
+  // or compositor cancellation leaves navigation untouched.
+  canNavigate = YES;
+  touch_listener.down(&cfg, cfg.touch, 46, 8000, surface, 0, wl_fixed_from_int(12), wl_fixed_from_int(200));
+  touch_listener.motion(&cfg, cfg.touch, 8020, 0, wl_fixed_from_int(65), wl_fixed_from_int(200));
+  assert(edgeBegun == 1 && edgeDirection == -1 && edgeProgress > 0 && !edgeCommitted);
+  touch_listener.motion(&cfg, cfg.touch, 8040, 0, wl_fixed_from_int(140), wl_fixed_from_int(200));
+  touch_listener.up(&cfg, cfg.touch, 47, 8050, 0);
+  assert(edgeCommitted == 1 && edgeProgress == 1 && ![mouseEvents count]);
+
+  touch_listener.down(&cfg, cfg.touch, 48, 8500, surface, 0, wl_fixed_from_int(388), wl_fixed_from_int(200));
+  touch_listener.motion(&cfg, cfg.touch, 8520, 0, wl_fixed_from_int(328), wl_fixed_from_int(200));
+  touch_listener.up(&cfg, cfg.touch, 49, 8540, 0);
+  assert(edgeBegun == 2 && edgeDirection == 1 && edgeCancelled == 1 && ![mouseEvents count]);
+
+  touch_listener.down(&cfg, cfg.touch, 50, 9000, surface, 0, wl_fixed_from_int(12), wl_fixed_from_int(200));
+  touch_listener.motion(&cfg, cfg.touch, 9020, 0, wl_fixed_from_int(140), wl_fixed_from_int(200));
+  touch_listener.down(&cfg, cfg.touch, 51, 9025, surface, 1, wl_fixed_from_int(100), wl_fixed_from_int(230));
+  touch_listener.up(&cfg, cfg.touch, 52, 9030, 0);
+  touch_listener.up(&cfg, cfg.touch, 53, 9035, 1);
+  assert(edgeBegun == 3 && edgeCancelled == 2 && edgeCommitted == 1 && ![mouseEvents count]);
+
+  touch_listener.down(&cfg, cfg.touch, 54, 9500, surface, 0, wl_fixed_from_int(12), wl_fixed_from_int(200));
+  touch_listener.motion(&cfg, cfg.touch, 9520, 0, wl_fixed_from_int(140), wl_fixed_from_int(200));
+  touch_listener.cancel(&cfg, cfg.touch);
+  assert(edgeBegun == 4 && edgeCancelled == 3 && edgeCommitted == 1 && ![mouseEvents count]);
+
+  touch_listener.down(&cfg, cfg.touch, 55, 10000, surface, 0, wl_fixed_from_int(12), wl_fixed_from_int(200));
+  touch_listener.motion(&cfg, cfg.touch, 10020, 0, wl_fixed_from_int(12), wl_fixed_from_int(175));
+  touch_listener.up(&cfg, cfg.touch, 56, 10030, 0);
+  assert(edgeBegun == 4 && [[mouseEvents lastObject] isEqual:@"scroll:0,-25"]);
+  WLScrollCancel(&cfg);
+
+  useInsetEdge = YES;
+  [mouseEvents removeAllObjects];
+  touch_listener.down(&cfg, cfg.touch, 57, 10500, surface, 0, wl_fixed_from_int(200), wl_fixed_from_int(200));
+  touch_listener.motion(&cfg, cfg.touch, 10520, 0, wl_fixed_from_int(330), wl_fixed_from_int(200));
+  touch_listener.up(&cfg, cfg.touch, 58, 10530, 0);
+  assert(edgeBegun == 5 && edgeCommitted == 2 && ![mouseEvents count]);
+  touch_listener.down(&cfg, cfg.touch, 59, 11000, surface, 0, wl_fixed_from_int(12), wl_fixed_from_int(200));
+  assert(!cfg.touch_navigation_candidate);
+  touch_listener.up(&cfg, cfg.touch, 60, 11030, 0);
+  assert(edgeBegun == 5 && [mouseEvents count] == 2);
+  [mouseEvents removeAllObjects];
+  canNavigate = NO;
 
   // 5. Multi-touch opt-in view gets every slot independently.
   useScrollWin = NO;

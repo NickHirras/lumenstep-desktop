@@ -44,6 +44,9 @@
     NSPoint savedPosition;
     NSInteger savedFilter;
     NSTimer *searchTimer;
+    NSMutableArray *navigationBack, *navigationForward;
+    NSDictionary *navigationPending;
+    BOOL restoringNavigation;
 
     NSOperationQueue *workers;
     NSMutableDictionary *requests, *inventory, *sourceErrors, *sourceResults;
@@ -139,6 +142,11 @@
 - (void)openPackageDetail:(StorePackage *)pkg;
 - (void)openScreenshotAtIndex:(NSInteger)index;
 - (void)navigateBack:(id)sender;
+- (void)navigateForward:(id)sender;
+- (BOOL)navigationAvailable:(NSInteger)direction;
+- (StorePackage *)navigationPackage:(NSDictionary *)place;
+- (NSString *)lumenNavigationTitle:(NSInteger)direction at:(NSPoint)point;
+- (void)lumenNavigate:(NSInteger)direction at:(NSPoint)point;
 - (void)refreshCatalog:(id)sender;
 - (void)refreshFirmware:(id)sender;
 - (void)installFwupd:(id)sender;

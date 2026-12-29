@@ -36,6 +36,10 @@
 - (void)lumenTouchCancelled;
 @end
 
+@interface NSObject (LumenTouchNavigationInput)
+- (NSInteger)lumenNavigationEdgeAt:(NSPoint)point;
+@end
+
 static BOOL
 touchViewAcceptsMulti(NSView *view)
 {
@@ -54,6 +58,7 @@ touchHitView(NSView *content, NSPoint pt)
 }
 
 #import "wayland/LumenZoom.h"
+#include "wayland/LumenTokens.h"
 
 static NSView *
 zoomTarget(struct window *window, NSPoint point)
@@ -121,6 +126,8 @@ pinchBegin(void *data, struct zwp_pointer_gesture_pinch_v1 *pinch, uint32_t seri
       cfg->pointer.button_state == WL_POINTER_BUTTON_STATE_PRESSED) return;
   struct window *window = wl_surface_get_user_data(surface);
   if (!window || window->ignoreMouse || cfg->pointer.focus != window) return;
+  WLScrollCancel(cfg);
+  cfg->pointer.pinching = YES;
   NSPoint point = NSMakePoint(cfg->pointer.x, window->height - cfg->pointer.y);
   zoomBegin(cfg, window, zoomTarget(window, point), point, NO);
 }
@@ -141,6 +148,7 @@ pinchEnd(void *data, struct zwp_pointer_gesture_pinch_v1 *pinch, uint32_t serial
          uint32_t time, int32_t cancelled)
 {
   WaylandConfig *cfg = data;
+  cfg->pointer.pinching = NO;
   if (!cfg->zoom.touch) zoomFinish(cfg, cancelled);
 }
 
@@ -160,17 +168,18 @@ void
 WLPinchDisconnect(WaylandConfig *cfg)
 {
   if (!cfg->zoom.touch) WLZoomCancel(cfg);
+  cfg->pointer.pinching = NO;
   if (cfg->pointer_pinch) zwp_pointer_gesture_pinch_v1_destroy(cfg->pointer_pinch);
   cfg->pointer_pinch = NULL;
 }
 
 static BOOL penCoversView(WaylandConfig *cfg, NSView *view);
 
-static BOOL
-touchLongPressEnabled(void)
+BOOL
+WLInputSetting(NSString *key)
 {
-  static time_t lastMtime = 0;
-  static BOOL cached = YES;
+  static struct stat previous;
+  static NSDictionary *settings;
   const char *run = getenv("LUMEN_RUN");
   if (!run || !*run) run = getenv("XDG_RUNTIME_DIR");
   if (!run || !*run) return YES;
@@ -180,22 +189,22 @@ touchLongPressEnabled(void)
   struct stat st;
   if (stat(path, &st) != 0)
     {
-      lastMtime = 0;
-      cached = YES;
+      previous = (struct stat){0};
+      [settings release];
+      settings = nil;
       return YES;
     }
-  if (st.st_mtime == lastMtime) return cached;
-  lastMtime = st.st_mtime;
-  NSData *data = [NSData dataWithContentsOfFile:[NSString stringWithUTF8String:path]];
-  if (!data) return cached = YES;
-  id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
-  if ([obj isKindOfClass:[NSDictionary class]])
+  if (st.st_dev != previous.st_dev || st.st_ino != previous.st_ino || st.st_size != previous.st_size
+      || st.st_mtim.tv_sec != previous.st_mtim.tv_sec || st.st_mtim.tv_nsec != previous.st_mtim.tv_nsec)
     {
-      id val = [obj objectForKey:@"longPress"];
-      if (val) cached = [val boolValue];
-      else cached = YES;
+      previous = st;
+      NSData *data = [NSData dataWithContentsOfFile:[NSString stringWithUTF8String:path]];
+      id obj = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL] : nil;
+      [settings release];
+      settings = [obj isKindOfClass:[NSDictionary class]] ? [obj retain] : nil;
     }
-  return cached;
+  id value = [settings objectForKey:key];
+  return [value respondsToSelector:@selector(boolValue)] ? [value boolValue] : YES;
 }
 
 static struct touch_slot *
@@ -215,6 +224,15 @@ touchWindowHasFinger(WaylandConfig *cfg, struct window *win)
   for (i = 0; i < 10; i++)
     if (cfg->touch_slots[i].active && !cfg->touch_slots[i].target && !cfg->touch_slots[i].zoom_claimed
         && cfg->touch_slots[i].window == win) return YES;
+  return NO;
+}
+
+static BOOL
+touchHasOtherContact(WaylandConfig *cfg, struct touch_slot *slot)
+{
+  int i;
+  for (i = 0; i < 10; i++)
+    if (cfg->touch_slots[i].active && &cfg->touch_slots[i] != slot) return YES;
   return NO;
 }
 
@@ -420,6 +438,7 @@ touchSecondaryClick(WaylandConfig *cfg, float sx, float sy, uint32_t time, uint3
 static void
 touchResetPrimaryState(WaylandConfig *cfg)
 {
+  WLNavigationEnd(&cfg->touch_navigation, NO);
   touchCancelTimers(cfg);
   cfg->has_primary_touch = NO;
   cfg->primary_touch_id = -1;
@@ -433,6 +452,8 @@ touchResetPrimaryState(WaylandConfig *cfg)
   cfg->touch_zoom_pending = NO;
   cfg->touch_can_scroll_v = NO;
   cfg->touch_can_scroll_h = NO;
+  cfg->touch_navigation_candidate = NO;
+  cfg->touch_navigation_claimed = NO;
 }
 
 // The press a drag, a window move or a window menu starts from: a mouse button
@@ -566,6 +587,11 @@ touch_handle_down(void *data, struct wl_touch *wl_touch, uint32_t serial,
       *slot = (struct touch_slot){0};
       return;
     }
+  if (cfg->has_primary_touch)
+    {
+      cfg->touch_navigation_candidate = NO;
+      WLNavigationEnd(&cfg->touch_navigation, NO);
+    }
   if (touchViewAcceptsMulti(target))
     {
       slot->target = [target retain];
@@ -615,17 +641,31 @@ touch_handle_down(void *data, struct wl_touch *wl_touch, uint32_t serial,
       cfg->touch_can_scroll_v = canV;
       cfg->touch_can_scroll_h = canH;
       cfg->touch_allow_long_press = allowHold;
+      id appWindow = GSWindowWithNumber(win->window_id);
+      if (allowHold && !canH && cfg->touch_click_count == 1 && !touchHasOtherContact(cfg, slot)
+          && [appWindow respondsToSelector:@selector(lumenBeginNavigation:at:)])
+        {
+          if ([appWindow respondsToSelector:@selector(lumenNavigationEdgeAt:)])
+            cfg->touch_navigation_candidate = [appWindow lumenNavigationEdgeAt:point];
+          else if (sx <= LMNavigationEdge)
+            cfg->touch_navigation_candidate = -1;
+          else if (sx >= win->width - LMNavigationEdge)
+            cfg->touch_navigation_candidate = 1;
+        }
 
-      if (canV || canH)
+      if (canV || canH || cfg->touch_navigation_candidate)
         {
           cfg->touch_pending_down = YES;
           cfg->touch_sent_down = NO;
-          cfg->touch_tap_timer = [NSTimer timerWithTimeInterval:0.12
-              target:[LumenTouchTimerTarget class]
-              selector:@selector(tapDelayFired:)
-              userInfo:[NSValue valueWithPointer:cfg]
-              repeats:NO];
-          touchAddTimer(cfg->touch_tap_timer);
+          if (!cfg->touch_navigation_candidate)
+            {
+              cfg->touch_tap_timer = [NSTimer timerWithTimeInterval:0.12
+                  target:[LumenTouchTimerTarget class]
+                  selector:@selector(tapDelayFired:)
+                  userInfo:[NSValue valueWithPointer:cfg]
+                  repeats:NO];
+              touchAddTimer(cfg->touch_tap_timer);
+            }
         }
       else
         {
@@ -735,11 +775,21 @@ touch_handle_up(void *data, struct wl_touch *wl_touch, uint32_t serial,
 
   if (cfg->has_primary_touch && cfg->primary_touch_id == touchId)
     {
+      if (cfg->touch_navigation_claimed)
+        {
+          struct navigation_gesture gesture = cfg->touch_navigation;
+          cfg->touch_navigation = (struct navigation_gesture){0};
+          BOOL commit = -gesture.direction * (sx - cfg->touch_down_x) >= LMNavigationDistance
+              && !WLNavigationModified(cfg);
+          touchResetPrimaryState(cfg);
+          WLNavigationEnd(&gesture, commit);
+          return;
+        }
       if (cfg->touch_scrolling)
         {
           WLScrollTouchFrame(cfg, win, sx, sy, time, 0, 0, YES);
         }
-      else if (cfg->touch_held && !cfg->touch_moved && touchLongPressEnabled())
+      else if (cfg->touch_held && !cfg->touch_moved && WLInputSetting(@"longPress"))
         {
           touchSecondaryClick(cfg, cfg->touch_down_x, cfg->touch_down_y, time, serial);
         }
@@ -784,6 +834,34 @@ touch_handle_motion(void *data, struct wl_touch *wl_touch, uint32_t time,
     {
       float totalDx = sx - cfg->touch_down_x;
       float totalDy = sy - cfg->touch_down_y;
+      if (cfg->touch_navigation_candidate && MAX(fabsf(totalDx), fabsf(totalDy)) >= LMNavigationSlop)
+        {
+          NSInteger direction = cfg->touch_navigation_candidate;
+          cfg->touch_navigation_candidate = 0;
+          NSPoint point = NSMakePoint(cfg->touch_down_x, win->height - cfg->touch_down_y);
+          if (!cfg->touch_held && !cfg->touch_sent_down && !WLNavigationModified(cfg)
+              && -direction * totalDx >= LMNavigationDominance * fabsf(totalDy)
+              && WLNavigationBegin(&cfg->touch_navigation, win, direction, point))
+            {
+              cfg->touch_navigation_claimed = YES;
+              cfg->touch_moved = YES;
+              cfg->last_touch_tap_time = 0;
+              touchCancelTimers(cfg);
+              touchCancelActiveMouse(cfg);
+            }
+          else if (!cfg->touch_can_scroll_v && !cfg->touch_can_scroll_h)
+            touchFlushPendingDown(cfg);
+        }
+      if (cfg->touch_navigation_claimed)
+        {
+          double distance = -cfg->touch_navigation.direction * totalDx;
+          if (WLNavigationModified(cfg) || distance <= 0 ||
+              fabsf(totalDy) > MAX(LMNavigationSlop, distance / LMNavigationDominance))
+            WLNavigationEnd(&cfg->touch_navigation, NO);
+          else
+            WLNavigationUpdate(&cfg->touch_navigation, distance);
+          return;
+        }
       if (!cfg->touch_moved && hypotf(totalDx, totalDy) > TOUCH_SLOP)
         {
           cfg->touch_moved = YES;

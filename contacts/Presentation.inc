@@ -158,6 +158,44 @@
     [[self window] makeFirstResponder:focus];
 }
 
+- (NSArray *)navigationListKey {
+    NSString *query = [NSString stringWithString:[search currentValue] ?: @""];
+    return [NSArray arrayWithObjects:jsonString(activeOnlineSource, @"source"), [group uniqueId] ?: @"",
+            [NSNumber numberWithBool:favoritesOnly], query, nil];
+}
+
+- (NSArray *)navigationDetailKey {
+    NSString *identifier = activeOnlineSource ? jsonString([self currentOnlineContact], @"id") : [selection uniqueId];
+    return [identifier length] ? [[self navigationListKey] arrayByAddingObject:identifier] : nil;
+}
+
+- (NSString *)lumenNavigationTitle:(NSInteger)direction at:(NSPoint)point {
+    if (![self canBrowse] || creatingGroup) return nil;
+    if (direction == -1) {
+        if (page == LMDetail && !NSIsEmptyRect(panes.detail) && NSIsEmptyRect(panes.list)) return @"Contacts";
+        if (page == LMList && !NSIsEmptyRect(panes.list) && !SidebarWidth) return @"Contact Books";
+    } else if (direction == 1) {
+        if (page == LMNavigation && [navigationListVisit isEqual:[self navigationListKey]]) return @"Contacts";
+        if (page == LMList && [navigationDetailVisit isEqual:[self navigationDetailKey]]) return @"Contact";
+    }
+    return nil;
+}
+
+- (void)lumenNavigate:(NSInteger)direction at:(NSPoint)point {
+    if (![self lumenNavigationTitle:direction at:point]) return;
+    if (direction == -1 && page == LMDetail) {
+        [navigationDetailVisit release];
+        navigationDetailVisit = [[self navigationDetailKey] copy];
+        [self showPage:LMList];
+    } else if (direction == -1) {
+        [navigationListVisit release];
+        navigationListVisit = [[self navigationListKey] copy];
+        [self showPage:LMNavigation];
+    } else {
+        [self showPage:page == LMNavigation ? LMList : LMDetail];
+    }
+}
+
 - (void)goBack:(id)sender {
     if (![self canBrowse]) return;
     [back acknowledgePress];
@@ -650,6 +688,12 @@
         .detailMin = ceil(LMLayoutDetailMin * scale)
     });
     SidebarWidth = NSWidth(panes.navigation);
+    if (navigationListVisit && (page != LMNavigation || ![navigationListVisit isEqual:[self navigationListKey]])) {
+        [navigationListVisit release]; navigationListVisit = nil;
+    }
+    if (navigationDetailVisit && (page == LMDetail || ![navigationDetailVisit isEqual:[self navigationDetailKey]])) {
+        [navigationDetailVisit release]; navigationDetailVisit = nil;
+    }
     BOOL nav = SidebarWidth > 0, rows = NSWidth(panes.list) > 0, detail = NSWidth(panes.detail) > 0;
     BOOL compact = !nav && !rows, single = !detail || compact;
     CGFloat dx = NSMinX(panes.detail), dw = NSWidth(panes.detail);

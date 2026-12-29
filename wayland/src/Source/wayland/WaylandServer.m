@@ -457,6 +457,7 @@ NSToWayland(struct window *window, int ns_y)
 - (void)dealloc
 {
   WLStopKeyRepeat(wlconfig);
+  WLScrollCancel(wlconfig);
   WLPinchDisconnect(wlconfig);
   if (wlconfig->gestures) zwp_pointer_gestures_v1_destroy(wlconfig->gestures);
   WLPenDisconnect(wlconfig);
@@ -1466,6 +1467,7 @@ WaylandServer (SurfaceRoles)
   WLFrameForget(window);
   window->opaque_told = NO;
   [window->wlconfig->drag forgetWindow:window->window_id];
+  WLNavigationForgetWindow(window->wlconfig, window);
   WLTouchForgetWindow(window->wlconfig, window);
   WLPenForgetWindow(window->wlconfig, window);
   if (window->wlconfig->pointer.focus == window)

@@ -88,6 +88,7 @@
     NSDictionary *backend;          // looked up now and then, not on every draw
 
     LRCaptureSource selectedSource;
+    NSString *forwardRecordingId;
     NSString *selectedRecordingId;
     NSString *searchQuery;
     LMPane compactPage;

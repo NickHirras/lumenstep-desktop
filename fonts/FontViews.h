@@ -36,6 +36,8 @@ typedef enum { LFViewSpecimen, LFViewWaterfall, LFViewRepertoire, LFViewMetadata
     LFFontCatalog *catalog;
     LFCollection scope;
     LFPreviewMode mode;
+    NSArray *navigationDetailVisit;
+    NSPoint navigationStageOrigin;
     LMPane page;
     CGFloat scale, target;
     CGFloat specimenZoom, gestureZoom;

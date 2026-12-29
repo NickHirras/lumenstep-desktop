@@ -597,6 +597,14 @@ wtype -k Home -k F10 -s 500
 grim -g '100,100 320x540' compact.png
 wtype -k Return -s 300
 grim -g '100,100 320x540' compact-detail.png
+wtype -M alt -s 80 -k Left -s 80 -m alt -s 250
+probe tree-navigation-back
+grep -q '^list item .*SELECTED FOCUSED' tree-navigation-back
+! grep -q '^button Copy Info' tree-navigation-back || exit 1
+wtype -M alt -s 80 -k Right -s 80 -m alt -s 250
+probe tree-navigation-forward
+grep -q '^button Copy Info' tree-navigation-forward
+! grep -q '^list box Processes' tree-navigation-forward || exit 1
 wtype -k Escape -s 250
 probe tree-back
 grep -q "^list item .*SELECTED FOCUSED" tree-back

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Native integration probe. The caller gives us a disposable state directory.
 #import "LPViews.h"
+#import "../kit/LumenNavigation.h"
 #import "LPTestFiles.h"
 #import "../kit/LumenForm.h"
 #import "../kit/LumenScroll.h"
@@ -409,6 +410,31 @@ int main(void) {
     assert([owner document]==doc && [owner zoomScale]<.25);
     assert([owner openDocumentAtPath:manualPath] && isRecent(manualPath));
     assert([owner document]==manual);
+    NSPoint keyboard = NSMakePoint(-1,-1);
+    [owner scrollToPage:0];
+    [owner nextPage:nil];
+    assert(![owner lumenNavigationTitle:-1 at:keyboard]);
+    NSWindow *jumpWindow = [[owner canvasView] window];
+    [jumpWindow makeFirstResponder:[owner canvasView]];
+    press(jumpWindow, [NSString stringWithFormat:@"%C", (unichar)NSLeftArrowFunctionKey], NSAlternateKeyMask);
+    assert([owner currentPage] == 1);
+    [owner scrollToPage:0];
+    NSUInteger linkedPage = [manual internalLinkPageAtDisplayPoint:NSMakePoint(60,130) onPage:0];
+    assert(linkedPage == 2);
+    [owner jumpToPage:linkedPage];
+    assert([[owner lumenNavigationTitle:-1 at:keyboard] isEqual:@"Page 1"]);
+    [owner cycleTab:NO];
+    assert(![owner lumenNavigationTitle:-1 at:keyboard]);
+    [owner cycleTab:YES];
+    assert([owner document] == manual && [owner currentPage] == linkedPage);
+    [owner lumenNavigate:-1 at:keyboard];
+    assert([owner currentPage] == 0 && [[owner lumenNavigationTitle:1 at:keyboard] isEqual:@"Page 3"]);
+    [owner lumenNavigate:1 at:keyboard];
+    assert([owner currentPage] == linkedPage);
+    [owner lumenNavigate:-1 at:keyboard];
+    [owner jumpToPage:1];
+    assert(![owner lumenNavigationTitle:1 at:keyboard]);
+    [owner scrollToPage:0];
     [owner rotateRight:nil];
     NSString *pdf = [fixtures stringByAppendingPathComponent:@"saved.pdf"];
     assert([owner startExport:pdf format:LPExportFormatPDF save:YES]);
@@ -569,6 +595,12 @@ int main(void) {
     [win setContentSize:NSMakeSize(360, 620)];
     [owner toggleSidebar:nil];
     assert([owner sidebarWidth] == NSWidth([[win contentView] bounds]));
+    [owner lumenNavigate:-1 at:keyboard];
+    assert(![owner sidebarVisible]);
+    [owner toggleInspector:nil];
+    assert([owner inspectorVisible] && [[owner lumenNavigationTitle:-1 at:keyboard] isEqual:@"Back"]);
+    [owner lumenNavigate:-1 at:keyboard];
+    assert(![owner inspectorVisible]);
     [win setContentSize:NSMakeSize(1180, 720)];
     assert(![owner sidebarVisible]);
     [owner resetSidebar:nil];
@@ -593,6 +625,7 @@ int main(void) {
 
     // 5. Incremental multi-page PDF search indexing & LMProgress (zero premature "No matches" flash)
     [owner setSearchPagesPerSlice:1];
+    [owner scrollToPage:0];
     [owner focusSearch:nil];
     NSSearchField *sf = findSearchField([win contentView]);
     assert(sf != nil);
@@ -610,6 +643,12 @@ int main(void) {
     assert(![owner isSearchingPDF]);
     assert([[owner searchMatches] count] >= 1);
     assert([[owner progressIndicator] isHidden]);
+    NSUInteger matchPage = [owner currentPage];
+    assert(matchPage > 0 && [[owner lumenNavigationTitle:-1 at:keyboard] isEqual:@"Page 1"]);
+    [owner lumenNavigate:-1 at:keyboard];
+    assert([owner currentPage] == 0);
+    [owner lumenNavigate:1 at:keyboard];
+    assert([owner currentPage] == matchPage);
 
     // Search for a truly absent term: must only announce "No matches" after all 3 pages finish
     [sf setStringValue:@"AbsentToken98765"];

@@ -36,6 +36,7 @@
 #import "../kit/LumenMenu.h"
 #import "../kit/LumenFormats.h"
 #import "../kit/LumenKit.h"
+#import "../kit/LumenNavigation.h"
 #include <signal.h>
 #include <unistd.h>
 #include <sys/stat.h>
@@ -112,7 +113,7 @@ static BOOL drawingOption(NSString *action) {
     BOOL requiresGrant, indexing;
     NSString *current, *proposalRevision, *draftTitle;
     LNWriter *writer;
-    NSMutableArray *waypoints;
+    NSMutableArray *waypoints, *forwardWaypoints;
     NSMutableDictionary *previews;
     LNConnectionsView *connections;
     LMFormSheet *destinationSheet, *layerSheet;
@@ -258,21 +259,30 @@ static BOOL drawingOption(NSString *action) {
 }
 // Navigation is independent of undo. Each waypoint also remembers the selection
 // so returning from a diagram detail restores the original working context.
+- (NSDictionary *)waypoint {
+    if (!current) return nil;
+    return [NSDictionary dictionaryWithObjectsAndKeys:current,@"id",[canvas tool],@"tool",
+        [canvas selectedIDs],@"ids",[canvas viewport],@"viewport",nil];
+}
 - (void)rememberPage {
-    if (!waypoints) waypoints=[NSMutableArray new];
-    [waypoints addObject:[NSDictionary dictionaryWithObjectsAndKeys:current,@"id",[canvas tool],@"tool",
-        [canvas selectedIDs],@"ids",nil]];
-    if ([waypoints count]>50) [waypoints removeObjectAtIndex:0];
+    LMNavigationPush(waypoints,[self waypoint]);
+    [forwardWaypoints removeAllObjects];
+}
+- (NSDictionary *)usableWaypointIn:(NSMutableArray *)stack {
+    for (NSDictionary *entry in [stack reverseObjectEnumerator]) {
+        NSDictionary *note=LNFind(library,keyOf(entry));
+        if (note && ![note objectForKey:@"trash"] && ![current isEqual:keyOf(note)]) return entry;
+    }
+    return nil;
 }
 - (void)updateReturn {
-    NSDictionary *previous=nil;
-    while ([waypoints count]) {
-        previous=LNFind(library,keyOf([waypoints lastObject]));
-        if (previous && ![previous objectForKey:@"trash"] && ![current isEqual:keyOf(previous)]) break;
-        previous=nil;
-        [waypoints removeLastObject];
-    }
+    NSDictionary *previous=LNFind(library,keyOf([self usableWaypointIn:waypoints]));
     [workspace setReturnTitle:[previous objectForKey:@"title"]];
+}
+- (void)clearWaypoints {
+    [waypoints removeAllObjects];
+    [forwardWaypoints removeAllObjects];
+    [self updateReturn];
 }
 - (void)visit:(NSDictionary *)entry returning:(BOOL)returning {
     NSString *key=keyOf(entry);
@@ -281,9 +291,13 @@ static BOOL drawingOption(NSString *action) {
         [self message:@"That note is unavailable. Check Trash or choose another link."];
         return;
     }
-    if (!returning && ![key isEqual:current]) [self rememberPage];
+    if (!returning && ![key isEqual:current]) {
+        [canvas finishEditing];
+        [self rememberPage];
+    }
     [self open:key];
     [workspace showDetail];
+    if (returning) [canvas restoreViewport:[entry objectForKey:@"viewport"]];
     NSArray *ids=[entry objectForKey:@"ids"];
     NSString *tool=returning ? [entry objectForKey:@"tool"] : ([ids count] ? @"select" : nil);
     if (tool) { [canvas setTool:tool]; [workspace setTool:tool]; }
@@ -298,12 +312,41 @@ static BOOL drawingOption(NSString *action) {
     }
     [window makeFirstResponder:canvas];
 }
+- (BOOL)canNavigateNotes {
+    return !connections && !proposal && !draftTitle && ![canvas navigationInteractionActive]
+        && ![workspace navigationOverlayOpen] && !LMWindowHasActiveSheet(window)
+        && ![LMReview activeIn:window] && ![LNPresentation activeInView:host];
+}
+- (NSString *)lumenNavigationTitle:(NSInteger)direction at:(NSPoint)point {
+    if (![self canNavigateNotes]) return nil;
+    // The canvas already uses Alt+arrows to nudge selected objects.
+    if (point.x == -1 && point.y == -1 && [window firstResponder] == canvas
+        && [[canvas selectedIDs] count]) return nil;
+    if (direction < 0 && [workspace navigationBackTitle]) {
+        if (![workspace showingNoteDetail] || ![self usableWaypointIn:waypoints])
+            return [workspace navigationBackTitle];
+    }
+    if (![workspace showingNoteDetail]) return nil;
+    NSDictionary *entry=[self usableWaypointIn:direction < 0 ? waypoints : forwardWaypoints];
+    return entry ? ([LNFind(library,keyOf(entry)) objectForKey:@"title"] ?: @"Untitled") : nil;
+}
+- (void)lumenNavigate:(NSInteger)direction at:(NSPoint)point {
+    if (![self lumenNavigationTitle:direction at:point]) return;
+    NSMutableArray *stack=direction < 0 ? waypoints : forwardWaypoints;
+    NSDictionary *entry=[workspace showingNoteDetail] ? [self usableWaypointIn:stack] : nil;
+    if (entry) {
+        while ([stack lastObject] != entry) LMNavigationPop(stack);
+        entry=LMNavigationPop(stack);
+        [canvas finishEditing];
+        LMNavigationPush(direction < 0 ? forwardWaypoints : waypoints,[self waypoint]);
+        [self visit:entry returning:YES];
+        [self updateReturn];
+    } else if (direction < 0) {
+        [workspace goBack];
+    }
+}
 - (void)returnToNote {
-    NSDictionary *entry=[[[waypoints lastObject] retain] autorelease];
-    if (!entry) { [workspace goBack]; return; }
-    [waypoints removeLastObject];
-    [self visit:entry returning:YES];
-    [self updateReturn];
+    [self lumenNavigate:-1 at:NSZeroPoint];
 }
 - (void)followConnection:(NSDictionary *)entry {
     entry=[[entry retain] autorelease];
@@ -403,7 +446,7 @@ static BOOL drawingOption(NSString *action) {
     NSDictionary *source=[ids count] ? [self note] : other;
     NSDictionary *card=LNReferenceCard(source,ids,destination);
     if (!card) { [self message:@"Select original objects to place a live excerpt."]; return; }
-    if ([ids count]) [self rememberPage];
+    if ([ids count] && ![current isEqual:keyOf(destination)]) [self rememberPage];
     [self edit:LNEdit(next,keyOf(destination),[contents(destination) arrayByAddingObject:card]) select:keyOf(destination)];
     [workspace showDetail];
     [canvas setTool:@"select"]; [workspace setTool:@"select"];
@@ -551,7 +594,7 @@ static BOOL drawingOption(NSString *action) {
     if (connections || [LMReview activeIn:window] || [LNPresentation activeInView:host]) return;
     // Finishing the field editor can itself commit a revision.
     NSString *arg = [[value copy] autorelease];
-    if ([action isEqual:@"open"]) { [waypoints removeAllObjects]; [self updateReturn]; if (draftTitle) [self clearProposal]; [self open:arg]; return; }
+    if ([action isEqual:@"open"]) { [self clearWaypoints]; if (draftTitle) [self clearProposal]; [self open:arg]; return; }
     if ([action isEqual:@"chooseChanges"]) { [self chooseChanges]; return; }
     if (draftTitle && ![action isEqual:@"accept"] && ![action isEqual:@"dismiss"] &&
         ![action isEqual:@"new"]) {
@@ -589,7 +632,7 @@ static BOOL drawingOption(NSString *action) {
         return;
     }
     if ([action isEqual:@"new"]) {
-        [waypoints removeAllObjects]; [self updateReturn];
+        [self clearWaypoints];
         NSDictionary *blank = LNBlank(@"Untitled", [arg length] ? [NSArray arrayWithObject:arg] : [NSArray array]);
         [self edit:[[NSArray arrayWithObject:blank] arrayByAddingObjectsFromArray:library] select:keyOf(blank)];
         [workspace showDetail]; [window makeFirstResponder:canvas];
@@ -1030,6 +1073,8 @@ static BOOL drawingOption(NSString *action) {
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
     [[LMLifetime shared] handleTerminationOnMainThread];
     viewports=[NSMutableDictionary new];
+    waypoints=[NSMutableArray new];
+    forwardWaypoints=[NSMutableArray new];
     past=[NSMutableArray new]; future=[NSMutableArray new];
     window=[[LNDocumentWindow alloc] initWithContentRect:NSMakeRect(0,0,1260,800)
         styleMask:NSTitledWindowMask|NSClosableWindowMask|NSMiniaturizableWindowMask|NSResizableWindowMask

@@ -285,6 +285,7 @@ class QuickSettingsControls:
         self.native_anchor: int = 0
         self.serial: int = 0
         self.view: str = 'main'
+        self.forward_view: str = ''
         self.selected_edit_tile: str = ''
         self._airplane_on: bool = False
         self._airplane_restore: dict[str, bool] = {}
@@ -1057,6 +1058,7 @@ class QuickSettingsControls:
         return dict(
             present=True,
             view=self.view,
+            forwardView=self.forward_view,
             reducedMotion=_is_reduced(),
             canEditPower=bool(pwr.get('sessionEditable')),
             isDefaultTiles=(tuple(self.active_tiles) == DEFAULT_TILES),
@@ -1123,6 +1125,7 @@ class QuickSettingsControls:
             layers = self._layers()
             self.native_output = None
             self.view = 'main'
+            self.forward_view = ''
             self.selected_edit_tile = ''
             if layers is not None:
                 layers.send('quickSettingsControls', present=False, serial=self.serial)
@@ -1137,6 +1140,7 @@ class QuickSettingsControls:
         self.native_output = output
         self.native_anchor = int(anchor_x)
         self.view = view if view in VALID_VIEWS else 'main'
+        self.forward_view = ''
         self.selected_edit_tile = ''
         self._on_open_view(self.view)
         self._send_native(present=True)
@@ -1374,8 +1378,9 @@ class QuickSettingsControls:
             self._toggle_tile(tile_id)
 
     def open_subarea(self, subarea: str) -> None:
-        if subarea not in VALID_VIEWS:
+        if subarea not in VALID_VIEWS or subarea == self.view:
             return
+        self.forward_view = self.view if subarea == 'main' else ''
         self.view = subarea
         self.selected_edit_tile = ''
         self._on_open_view(subarea)
@@ -1438,17 +1443,17 @@ class QuickSettingsControls:
     # ------------------------------------------------------------------
 
     def dispatch_native(self, message: dict) -> None:
-        if message.get('serial') != self.serial:
+        if not self.is_open() or message.get('serial') != self.serial:
             return
         action = message.get('action')
         if action == 'dismiss':
-            if self.native_output is not None:
-                self.native_output = None
-                self.view = 'main'
-                self.selected_edit_tile = ''
-                layers = self._layers()
-                if layers is not None:
-                    layers.panel.redraw()
+            self.native_output = None
+            self.view = 'main'
+            self.forward_view = ''
+            self.selected_edit_tile = ''
+            layers = self._layers()
+            if layers is not None:
+                layers.panel.redraw()
             return
         if action == 'setView':
             target = str(message.get('view') or 'main')
@@ -1456,6 +1461,10 @@ class QuickSettingsControls:
             return
         if action == 'back':
             self.open_subarea('main')
+            return
+        if action == 'forward':
+            if self.view == 'main' and self.forward_view:
+                self.open_subarea(self.forward_view)
             return
         if action == 'openSettings':
             page = message.get('page')

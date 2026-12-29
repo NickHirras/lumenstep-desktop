@@ -3,6 +3,7 @@
 #import "../kit/LumenValue.inc"
 #import "../kit/LumenUtility.inc"
 #import "../kit/LumenSidebar.inc"
+#import "../kit/LumenNavigation.h"
 #import "../kit/LumenForm.inc"
 #import "../kit/LumenMenu.h"
 #import "../kit/LumenSelection.inc"
@@ -199,6 +200,7 @@ static const Destination destinations[]={
     {10,@"input.pad.speed",@"Touchpad speed",@"trackpad pointer",2},
     {10,@"input.pad.leftHanded",@"Touchpad primary button",@"left right handed",2},
     {10,@"input.pad.naturalScroll",@"Touchpad scroll direction",@"natural traditional",2},
+    {10,@"input.pad.navigation",@"Swipe to go Back and Forward",@"touchpad trackpad gesture two fingers navigation history",2},
     {10,@"input.pad.scrollMethod",@"Touchpad scroll method",@"two fingers edge",2},
     {10,@"input.pad.clickMethod",@"Secondary click",@"touchpad corner two fingers",2},
     {10,@"input.pad.tap",@"Tap to click",@"trackpad touchpad",2},
@@ -1955,7 +1957,11 @@ static NSString *refusalReason(NSString *result, NSString *unavailable) {
     LMPreferences *form;
     SettingsList *list;
     LMPreferenceLabel *status, *caption;
-    NSButton *back;
+    NSButton *back, *historyBackButton, *historyForwardButton;
+    NSMutableArray *historyBack, *historyForward;
+    NSString *renderedQuery;
+    NSDictionary *restoringLocation;
+    BOOL editingNavigationQuery;
     NSMutableDictionary *controls, *nextControls;
     NSMutableArray *order;
     NSString *accountID;
@@ -2048,9 +2054,12 @@ static NSString *refusalReason(NSString *result, NSString *unavailable) {
 - (void)openWindow;
 - (DisplaySheet *)displaySheet;
 - (void)search;
+- (NSString *)historyTitle:(NSInteger)direction;
 - (BOOL)handleSearchKey:(NSEvent *)event;
 - (BOOL)canReverse:(NSString *)key;
 - (void)buildPage;
+- (void)rememberLocation;
+- (void)filterForSearchChange:(BOOL)changed;
 - (NSString *)ruleSourceKey;
 - (void)render;
 - (BOOL)byTouch;
@@ -4036,7 +4045,10 @@ static BOOL wholeState(id message) {
 - (void)layoutPanes {
     if (!sidebar || !content) return;
     NSRect bounds=[self bounds];
-    CGFloat h=NSHeight(bounds), top=0;
+    CGFloat h=NSHeight(bounds);
+    CGFloat line=ceil(LMTypeLabelHeight*scale);
+    CGFloat target=MAX(LMSizeTarget,line+LMSpace3);
+    CGFloat top=target+LMSpace4;
     rtl=[self userInterfaceLayoutDirection]==NSUserInterfaceLayoutDirectionRightToLeft;
     CGFloat widestCat=0;
     for (int i=0;i<PageCount;i++) {
@@ -4044,7 +4056,8 @@ static BOOL wholeState(id message) {
         if (tw>widestCat) widestCat=tw;
     }
     CGFloat nav=MAX(LMLayoutNavigationInitial,ceil(widestCat)+LMSizeIcon+LMSpace2*5+[NSScroller scrollerWidth]+LMSpace2);
-    LMLayout layout=LMSidebarColumns(self,self,@selector(layoutPanes),bounds,(LMColumnOptions){.hasNavigation=YES,.rtl=rtl,
+    LMLayout layout=LMSidebarColumns(self,self,@selector(layoutPanes),
+        NSMakeRect(0,top,NSWidth(bounds),MAX(1,h-top)),(LMColumnOptions){.hasNavigation=YES,.rtl=rtl,
         .navigationMin=nav,.navigationWidth=nav,.detailMin=LMLayoutSettingsWidth-LMLayoutNavigationMin,
         .page=detail ? LMDetail : LMNavigation});
     compact=NSIsEmptyRect(layout.navigation)||NSIsEmptyRect(layout.detail);
@@ -4058,15 +4071,26 @@ static BOOL wholeState(id message) {
     id responder=[[self window] firstResponder];
     if (!decision && !sheet && [responder isKindOfClass:[NSView class]] && [responder isHiddenOrHasHiddenAncestor])
         [[self window] makeFirstResponder:detail ? (NSView *)back : list];
-    CGFloat line=ceil(LMTypeLabelHeight*scale);
-    CGFloat target=MAX(LMSizeTarget,line+LMSpace3);
+    NSString *backTitle=[self historyTitle:LMNavigateBack];
+    NSString *forwardTitle=[self historyTitle:LMNavigateForward];
+    [historyBackButton setEnabled:backTitle!=nil];
+    [historyForwardButton setEnabled:forwardTitle!=nil];
+    [historyBackButton setToolTip:backTitle ? [NSString stringWithFormat:@"Back to %@ (Alt+Left)",backTitle] : @"Back (Alt+Left)"];
+    [historyForwardButton setToolTip:forwardTitle ? [NSString stringWithFormat:@"Forward to %@ (Alt+Right)",forwardTitle] : @"Forward (Alt+Right)"];
+    CGFloat buttonX=LMSpace3;
+    for (NSButton *button in [NSArray arrayWithObjects:historyBackButton,historyForwardButton,nil]) {
+        [button setFont:LMFont(LMTypeLabelSize*scale,NO)];
+        CGFloat width=MIN(lmPrefButtonWidth(button,[button font],scale),NSWidth(bounds)/2-LMSpace4);
+        [button setFrame:LMLogicalRect(bounds,NSMakeRect(buttonX,LMSpace2,width,target),rtl)];
+        buttonX+=width+LMSpace2;
+    }
     if (!hideNav) {
         NSRect n=layout.navigation;
         CGFloat left=NSMinX(n)+LMSpace3, w=NSWidth(n)-LMSpace6;
-        [caption setFrame:NSMakeRect(left,LMSpace2,w,line)];
+        [caption setFrame:NSMakeRect(left,top+LMSpace2,w,line)];
         [caption setFont:LMFont(LMTypeCaptionSize*scale,YES)];
         [caption setTextColor:LMColorInk()];
-        [search setFrame:NSMakeRect(left,LMSpace3+line,w,target)];
+        [search setFrame:NSMakeRect(left,top+LMSpace3+line,w,target)];
         [search setFont:LMFont(LMTypeLabelSize*scale,NO)];
         CGFloat start=NSMaxY([search frame])+LMSpace2;
         [sidebar setFrame:NSMakeRect(NSMinX(n),start,NSWidth(n),MAX(1,h-start))];
@@ -4090,7 +4114,7 @@ static BOOL wholeState(id message) {
         CGFloat x=NSMinX(d), w=NSWidth(d);
         if (![back isHidden]) {
             [back setFont:LMFont(LMTypeLabelSize*scale,NO)];
-            [back setFrame:NSMakeRect(x+LMSpace4,LMSpace2,w-LMSpace7,target)];
+            [back setFrame:NSMakeRect(x+LMSpace4,top+LMSpace2,w-LMSpace7,target)];
             top=NSMaxY([back frame]);
         }
         BOOL pageBusy=(page==0 && number(state,@"networkBusy")) ||
@@ -4289,6 +4313,14 @@ static BOOL wholeState(id message) {
     [self addSubview:busyIndicator];
     back=[[[NSButton alloc] initWithFrame:NSZeroRect] autorelease];
     [back setTitle:@"‹ All Settings"]; [back setTarget:self]; [back setAction:@selector(goBack:)]; [self addSubview:back];
+    historyBack=[NSMutableArray new]; historyForward=[NSMutableArray new];
+    historyBackButton=[[[NSButton alloc] initWithFrame:NSZeroRect] autorelease];
+    historyForwardButton=[[[NSButton alloc] initWithFrame:NSZeroRect] autorelease];
+    [historyBackButton setTitle:@"Back"]; [historyBackButton setTarget:self];
+    [historyBackButton setAction:@selector(historyBack:)];
+    [historyForwardButton setTitle:@"Forward"]; [historyForwardButton setTarget:self];
+    [historyForwardButton setAction:@selector(historyForward:)];
+    [self addSubview:historyBackButton]; [self addSubview:historyForwardButton];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(refreshColors:) name:LMAppearanceDidChangeNotification object:nil];
     [self layoutPanes];
     [search setDelegate:self];
@@ -4306,7 +4338,10 @@ static BOOL wholeState(id message) {
 }
 - (void)search {
     if (sheet || pairingSheet || decision) return;
-    detail=NO; [self layoutPanes];
+    if (compact && detail) [self rememberLocation];
+    detail=NO;
+    editingNavigationQuery=NO;
+    [self layoutPanes];
     [[self window] makeFirstResponder:search]; [search selectText:nil];
 }
 - (void)revealSelection {
@@ -4403,8 +4438,98 @@ static BOOL wholeState(id message) {
 }
 // Input Devices and Actions & AI each remember the tab they were left on.
 - (int *)tabRef { return page==17 ? &actionsTab : &tab; }
+// Store stable result keys and scroll offsets. View objects are rebuilt as services report changes.
+- (NSDictionary *)navigationLocation {
+    const Destination *match=visibleCount ? visible[selected].destination : NULL;
+    return [NSDictionary dictionaryWithObjectsAndKeys:
+        [NSNumber numberWithInt:page],@"page", [NSNumber numberWithInt:tab],@"tab",
+        [NSNumber numberWithInt:actionsTab],@"actionsTab",
+        [NSNumber numberWithBool:detail],@"detail", [NSNumber numberWithBool:browsing],@"browsing",
+        renderedQuery ?: @"",@"query", match ? match->key : @"",@"match",
+        [NSValue valueWithPoint:[form visibleRect].origin],@"scroll",
+        [NSValue valueWithPoint:[list visibleRect].origin],@"list",
+        [NSValue valueWithPoint:[grid visibleRect].origin],@"gallery",
+        [NSNumber numberWithInt:originalPage],@"originalPage",
+        [NSNumber numberWithInt:originalTab],@"originalTab",
+        [NSNumber numberWithInt:originalActionsTab],@"originalActionsTab",
+        [NSNumber numberWithBool:originalBrowsing],@"originalBrowsing",
+        [NSValue valueWithPoint:savedScroll],@"savedScroll", [NSValue valueWithPoint:savedList],@"savedList",nil];
+}
+- (void)rememberLocation {
+    if (!state || restoringLocation) return;
+    LMNavigationPush(historyBack,[self navigationLocation]);
+    [historyForward removeAllObjects];
+}
+- (BOOL)canNavigate {
+    NSWindow *window=[self window];
+    id focus=[window firstResponder];
+    if (sheet || pairingSheet || decision || passwordChange || joining || [accentPanel isVisible] ||
+        [window attachedSheet] || [NSApp modalWindow] || [LMReview activeIn:window] ||
+        waitingForMenu || [focus isKindOfClass:[LMChoiceMenu class]] ||
+        ([focus isKindOfClass:[LMBarButton class]] && [focus isMenuOpen])) return NO;
+    for (id control in [controls objectEnumerator])
+        if ([control isKindOfClass:[LiveSlider class]] && [control isHeld]) return NO;
+    return YES;
+}
+- (NSString *)historyTitle:(NSInteger)direction {
+    if (direction!=LMNavigateBack && direction!=LMNavigateForward) return nil;
+    NSDictionary *location=[(direction==LMNavigateBack ? historyBack : historyForward) lastObject];
+    if (!location) return nil;
+    if ([text(location,@"query") length] && !number(location,@"detail")) return @"Search results";
+    if (compact && !number(location,@"detail")) return @"All Settings";
+    if (number(location,@"browsing")) return @"Wallpaper";
+    for (int i=0;i<PageCount;i++)
+        if (settingsPages[i].page==number(location,@"page")) return settingsPages[i].title;
+    return @"All Settings";
+}
+- (NSString *)lumenNavigationTitle:(NSInteger)direction at:(NSPoint)point {
+    return [self canNavigate] ? [self historyTitle:direction] : nil;
+}
+- (void)lumenNavigate:(NSInteger)direction at:(NSPoint)point {
+    if (![self lumenNavigationTitle:direction at:point]) return;
+    NSMutableArray *source=direction<0 ? historyBack : historyForward;
+    NSMutableArray *target=direction<0 ? historyForward : historyBack;
+    if (page==11) [self flushPendingProfileEdits];
+    if (![[self window] makeFirstResponder:nil]) return;
+    LMNavigationPush(target,[self navigationLocation]);
+    restoringLocation=LMNavigationPop(source);
+    page=number(restoringLocation,@"page");
+    tab=number(restoringLocation,@"tab");
+    actionsTab=number(restoringLocation,@"actionsTab");
+    detail=number(restoringLocation,@"detail");
+    browsing=number(restoringLocation,@"browsing");
+    originalPage=number(restoringLocation,@"originalPage");
+    originalTab=number(restoringLocation,@"originalTab");
+    originalActionsTab=number(restoringLocation,@"originalActionsTab");
+    originalBrowsing=number(restoringLocation,@"originalBrowsing");
+    savedScroll=[field(restoringLocation,@"savedScroll") pointValue];
+    savedList=[field(restoringLocation,@"savedList") pointValue];
+    [search setStringValue:text(restoringLocation,@"query")];
+    filtering=[[search stringValue] length]>0;
+    [self filterForSearchChange:NO];
+    [form scrollPoint:[field(restoringLocation,@"scroll") pointValue]];
+    [list scrollPoint:[field(restoringLocation,@"list") pointValue]];
+    if (browsing && [galleryScroll superview]) [grid scrollPoint:[field(restoringLocation,@"gallery") pointValue]];
+    restoringLocation=nil;
+    // Keep keyboard focus in the visible pane so another history shortcut can follow.
+    NSButton *next=direction<0 ? historyBackButton : historyForwardButton;
+    if ([next isEnabled]) [[self window] makeFirstResponder:next];
+    else if (![sidebar isHidden] && visibleCount) [[self window] makeFirstResponder:list];
+    else [[self window] makeFirstResponder:[back isHidden] ? (NSView *)self : back];
+}
+- (void)historyBack:(id)sender { [self lumenNavigate:-1 at:NSMakePoint(-1,-1)]; }
+- (void)historyForward:(id)sender { [self lumenNavigate:1 at:NSMakePoint(-1,-1)]; }
+- (BOOL)validateMenuItem:(NSMenuItem *)item {
+    SEL action=[item action];
+    if (sel_isEqual(action,@selector(historyBack:))) return [self lumenNavigationTitle:-1 at:NSZeroPoint]!=nil;
+    if (sel_isEqual(action,@selector(historyForward:))) return [self lumenNavigationTitle:1 at:NSZeroPoint]!=nil;
+    return YES;
+}
 - (BOOL)select:(NSUInteger)i open:(BOOL)open {
     if (i>=visibleCount) return NO;
+    if ((open || (!compact && !filtering)) && (i!=selected || browsing || ((compact || filtering) && open!=detail)))
+        [self rememberLocation];
+    if (open) editingNavigationQuery=NO;
     if (page==11 && visible[i].item->page!=11) [self flushPendingProfileEdits];
     selected=i; page=visible[i].item->page; browsing=NO;
     if (visible[i].destination) *[self tabRef]=visible[i].destination->tab;
@@ -4427,6 +4552,7 @@ static BOOL wholeState(id message) {
 }
 - (void)filterForSearchChange:(BOOL)changed {
     NSString *query=[[search stringValue] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    [renderedQuery release]; renderedQuery=[query copy];
     NSArray *terms=[query componentsSeparatedByCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     BOOL restore=filtering && ![query length];
     if (!filtering && [query length]) {
@@ -4455,7 +4581,7 @@ static BOOL wholeState(id message) {
                 // A category match such as “clock” can also name specific controls.
                 NSString *name=title ? d->name : [NSString stringWithFormat:@"%@ %@",d->name,item->title];
                 if (!matchesSearch(terms,name,d->aliases)) continue;
-                if (!changed && prior==d) selected=visibleCount;
+                if (!changed && !restoringLocation && prior==d) selected=visibleCount;
                 visible[visibleCount++]=(SidebarRow){.item=item,.destination=d};
             }
             continue;
@@ -4468,11 +4594,17 @@ static BOOL wholeState(id message) {
             if (found) continue;
         }
         BOOL divider=!filtering && visibleCount && visible[visibleCount-1].item->group!=item->group;
-        if (item->page==page && (!filtering || (!changed && !prior))) selected=visibleCount;
+        if (item->page==page && (!filtering || (!changed && (!prior || restoringLocation)))) selected=visibleCount;
         visible[visibleCount++]=(SidebarRow){.item=item,.divider=divider};
     }
-    if (filtering && changed) for (int i=0;i<visibleCount;i++) {
+    if (filtering && changed && !restoringLocation) for (int i=0;i<visibleCount;i++) {
         if (visible[i].destination && [query caseInsensitiveCompare:visible[i].destination->name]==NSOrderedSame) {
+            selected=i; break;
+        }
+    }
+    if (restoringLocation) for (int i=0;i<visibleCount;i++) {
+        NSString *key=visible[i].destination ? visible[i].destination->key : @"";
+        if (visible[i].item->page==page && [key isEqual:text(restoringLocation,@"match")]) {
             selected=i; break;
         }
     }
@@ -4489,12 +4621,16 @@ static BOOL wholeState(id message) {
     }
 }
 - (void)clearSearch:(id)sender {
+    if (!filtering) return;
+    [self rememberLocation];
     [[self window] makeFirstResponder:nil]; [search setStringValue:@""];
+    detail=NO;
     [self filterForSearchChange:YES]; [self search];
 }
 - (void)goBack:(id)sender {
     if (sheet || pairingSheet || decision) return;
-    if (browsing) { browsing=NO; [self render]; [self focusControl:[controls objectForKey:@"browse"]]; return; }
+    if (browsing) { [self rememberLocation]; browsing=NO; [self render]; [self focusControl:[controls objectForKey:@"browse"]]; return; }
+    if (compact && detail) [self rememberLocation];
     detail=NO; [self layoutPanes]; [self revealSelection];
     if (filtering || !visibleCount) [self search];
     else [[self window] makeFirstResponder:list];
@@ -4518,10 +4654,12 @@ static BOOL wholeState(id message) {
         else [self goBack:nil];
         return YES;
     }
-    if ((key==27 && !inSearch) || (key==NSLeftArrowFunctionKey && ([event modifierFlags]&NSAlternateKeyMask)
-        && ![focus isKindOfClass:[NSText class]])) { [self goBack:nil]; return YES; }
+    if (key==27 && !inSearch) { [self goBack:nil]; return YES; }
+    if (LMNavigationKey(event)) return NO;
     if (key=='\t' || key==25) {
         NSMutableArray *chain=[NSMutableArray array];
+        if ([historyBackButton isEnabled]) [chain addObject:historyBackButton];
+        if ([historyForwardButton isEnabled]) [chain addObject:historyForwardButton];
         if (![search isHidden]) { [chain addObject:search]; if (visibleCount) [chain addObject:list]; }
         if (![back isHidden]) [chain addObject:back];
         // GNUstep reports NO from acceptsFirstResponder while a field is being edited.
@@ -4625,7 +4763,15 @@ static BOOL wholeState(id message) {
         [draft setObject:[[[editor string] copy] autorelease] ?: [edited stringValue] ?: @"" forKey:@"placeName"];
         return;
     }
-    if ([note object]==search) [self filterForSearchChange:YES];
+    if ([note object]==search && !restoringLocation) {
+        NSString *query=[[search stringValue] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (![query isEqual:renderedQuery]) {
+            if (!editingNavigationQuery || (filtering && ![query length])) [self rememberLocation];
+            editingNavigationQuery=YES;
+            detail=NO;
+        }
+        [self filterForSearchChange:YES];
+    }
     else if ([note object]==defaultsFilter) [self render];
     else if (edited==profileName || edited==profileEmail) {
         [edited setTag:1];
@@ -4680,7 +4826,8 @@ static BOOL wholeState(id message) {
 }
 - (void)controlTextDidEndEditing:(NSNotification *)note {
     NSTextField *edited=[note object];
-    if (edited==profileName) [self commitProfileField:@"name" onlyIfValid:NO force:NO];
+    if (edited==search) editingNavigationQuery=NO;
+    else if (edited==profileName) [self commitProfileField:@"name" onlyIfValid:NO force:NO];
     else if (edited==profileEmail) [self commitProfileField:@"email" onlyIfValid:NO force:NO];
 }
 - (void)windowDidResignKey:(NSNotification *)note {
@@ -4788,6 +4935,9 @@ static BOOL wholeState(id message) {
         }
         BOOL select=field(next,@"page")!=nil;
         if (select) {
+            if (state && (filtering || browsing || page!=number(next,@"page") ||
+                (compact && detail!=(number(next,@"page")!=0)) ||
+                (field(next,@"tab") && *[self tabRef]!=number(next,@"tab")))) [self rememberLocation];
             if ([search currentEditor]) [[self window] makeFirstResponder:nil];
             filtering=browsing=NO; page=number(next,@"page"); detail=page!=0;
             if (field(next,@"tab")) *[self tabRef]=number(next,@"tab");
@@ -5293,6 +5443,7 @@ static BOOL wholeState(id message) {
             [(AgentUsageHeader *)[controls objectForKey:@"usage.summary"] personAsked];
             [self send:@"assistant.usage.check" value:nil];
         } else if ([key isEqual:@"usage.accounts"]) {
+            if (actionsTab!=0) [self rememberLocation];
             actionsTab=0;
             [self render];
         } else if ([key hasPrefix:@"usage.more."]) {
@@ -5404,6 +5555,7 @@ static BOOL wholeState(id message) {
     }
     if ([key isEqual:@"back"]) { [self goBack:nil]; return; }
     if ([key isEqual:@"wallpaper.link"]) {
+        if (page!=4 || filtering || (compact && !detail)) [self rememberLocation];
         [search setStringValue:@""];
         filtering=NO; page=4; detail=YES;
         [self filterForSearchChange:YES];
@@ -5411,6 +5563,7 @@ static BOOL wholeState(id message) {
         return;
     }
     if ([key isEqual:@"browse"]) {
+        if (!browsing) [self rememberLocation];
         browsing=detail=YES; [self send:@"gallery.open" value:@""];
         [self render]; [self focusControl:[controls objectForKey:@"back"]];
         return;
@@ -5473,7 +5626,9 @@ static BOOL wholeState(id message) {
         id oldFocus=[[self window] firstResponder];
         LMSegments *segments=[sender isKindOfClass:[LMSegments class]] ? (LMSegments *)sender : nil;
         BOOL wasInTabs=segments && [oldFocus isKindOfClass:[NSView class]] && [(NSView *)oldFocus isDescendantOf:segments];
-        *[self tabRef]=segments ? (int)[segments selectedIndex] : (int)[(NSPopUpButton *)sender indexOfSelectedItem];
+        int nextTab=segments ? (int)[segments selectedIndex] : (int)[(NSPopUpButton *)sender indexOfSelectedItem];
+        if (*[self tabRef]!=nextTab) [self rememberLocation];
+        *[self tabRef]=nextTab;
         [self render];
         if (wasInTabs && [segments selectedButton])
             [[self window] makeFirstResponder:[segments selectedButton]];
@@ -6193,6 +6348,9 @@ static BOOL wholeState(id message) {
     NSString *scroll=[prefix stringByAppendingString:@"naturalScroll"];
     BOOL isPad=(tab==2);
     if (isPad) {
+        [self check:@"Swipe to go Back and Forward"
+             detail:@"Swipe sideways with two fingers on pages that support navigation."
+                key:@"input.pad.navigation" on:field(d,@"pad.navigation") ? number(d,@"pad.navigation") : YES];
         [self visualChoice:@"Secondary click" key:@"input.pad.clickMethod"
                   selected:number(d,@"pad.clickMethod") touchpad:YES
                      kind0:InputVisualClickTwoFinger title0:@"Two-finger push" caption0:@"Press anywhere with two fingers"
@@ -8753,7 +8911,8 @@ static BOOL wholeState(id message) {
     NSMenu *menu=LMUtilityMenu([[NSProcessInfo processInfo] processName],@"Navigate",YES);
     [[[NSApp mainMenu] itemAtIndex:0] setTitle:@"System Settings"];
     [[menu addItemWithTitle:@"Search Settings" action:@selector(search) keyEquivalent:@"f"] setTarget:settings];
-    [[menu addItemWithTitle:@"Back" action:@selector(goBack:) keyEquivalent:@""] setTarget:settings];
+    [[menu addItemWithTitle:@"Back" action:@selector(historyBack:) keyEquivalent:@""] setTarget:settings];
+    [[menu addItemWithTitle:@"Forward" action:@selector(historyForward:) keyEquivalent:@""] setTarget:settings];
     // Asked to stop while it draws, Settings quits after the event, not inside the signal.
     [[LMLifetime shared] handleTerminationOnMainThread];
     [window center];

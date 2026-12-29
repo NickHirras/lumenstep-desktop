@@ -27,7 +27,7 @@
     LMPane page;
     CGFloat scale;
     LMTextAnchor anchor;
-    BOOL rtl, updating;
+    BOOL rtl, updating, canReturnToDetail;
 }
 - (instancetype)initWithFrame:(NSRect)frame title:(NSString *)name readingSample:(NSString *)measure;
 - (void)setArticles:(NSArray *)items;

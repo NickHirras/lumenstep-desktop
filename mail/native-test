@@ -12,6 +12,7 @@ if [[ $0 != /tmp/test/mail/native-test ]]; then
         cp -r /src/{kit,desktop,mail} .
         bash desktop/build-accessibility
         bash mail/build.sh
+        sed -i "/<keyboard>/a <keybind key=\"F10\"><action name=\"ResizeTo\" width=\"420\" height=\"620\"/></keybind>" desktop/config/rc.xml
         mkdir -p /usr/lib/lumenstep
         ln -s /opt /usr/lib/lumenstep/opt
         cp -r build/mail/LumenMail.app /opt/
@@ -129,6 +130,28 @@ sleep .7
 grim "$LUMEN_RUN/composer.png"
 wtype -M ctrl -k w -m ctrl
 sleep 1
+# Use the same message for Back through both panes and Forward to the reader.
+details=$(grep -c '^Mail detail: entered' "$LUMEN_RUN/mail.log")
+wtype -k F10 -s 350 -M ctrl -k f -m ctrl -s 150 -k Escape -s 150 -k F6
+sleep .7
+test "$(grep -c '^Mail detail: entered' "$LUMEN_RUN/mail.log")" -gt "$details"
+grim "$LUMEN_RUN/navigation-detail.png"
+wtype -M alt -k Left -m alt
+sleep .4
+grim "$LUMEN_RUN/navigation-list.png"
+if cmp -s "$LUMEN_RUN/navigation-detail.png" "$LUMEN_RUN/navigation-list.png"; then exit 1; fi
+wtype -M alt -k Left -m alt
+sleep .4
+grim "$LUMEN_RUN/navigation-mailboxes.png"
+if cmp -s "$LUMEN_RUN/navigation-list.png" "$LUMEN_RUN/navigation-mailboxes.png"; then exit 1; fi
+wtype -M alt -k Right -m alt
+sleep .4
+grim "$LUMEN_RUN/navigation-list-return.png"
+cmp "$LUMEN_RUN/navigation-list.png" "$LUMEN_RUN/navigation-list-return.png"
+wtype -M alt -k Right -m alt
+sleep .4
+grim "$LUMEN_RUN/navigation-detail-return.png"
+cmp "$LUMEN_RUN/navigation-detail.png" "$LUMEN_RUN/navigation-detail-return.png"
 wtype -M ctrl -k w -m ctrl
 timeout 5 tail --pid="$pid" -s .1 -f /dev/null
 wait "$pid"

@@ -148,7 +148,7 @@ NSString *LPTroubleHeading(NSString *trouble, CGFloat width, NSDictionary *look,
     LPWindowController *controller; // unretained
     NSMutableArray *pageRects;      // NSValue(NSRect) in canvas coords
     // Interactive drag state
-    BOOL panning;
+    BOOL panning, panMoved;
     NSPoint panStart, panOrigin;
     BOOL dragging;
     NSUInteger dragPage;
@@ -178,6 +178,7 @@ NSString *LPTroubleHeading(NSString *trouble, CGFloat width, NSDictionary *look,
 - (NSUInteger)selectedAnnotationPage;
 - (void)clearSelectedAnnotation;
 - (void)cancelInk;
+- (BOOL)navigationInteractionActive;
 - (BOOL)lumenAcceptsPen;
 - (void)lumenPen:(NSString *)phase point:(NSPoint)windowPoint pressure:(CGFloat)pressure
             tilt:(NSPoint)tilt eraser:(BOOL)eraser time:(NSTimeInterval)time;
@@ -465,6 +466,7 @@ extern NSTimeInterval LPPagePatience;
 - (void)updateToolbarStates;
 - (void)setStatusBanner:(NSString *)text isError:(BOOL)isError;
 - (void)scrollToPage:(NSUInteger)pageIndex;
+- (void)jumpToPage:(NSUInteger)pageIndex;
 - (void)selectPageFromCanvasScroll;
 - (void)setActiveTool:(LPAnnotationTool)tool;
 

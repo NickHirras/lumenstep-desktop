@@ -119,6 +119,29 @@ class InputTests(unittest.TestCase):
         snapshot = later.snapshot()
         self.assertEqual((snapshot['pad.naturalScroll'], snapshot['mouse.naturalScroll']), (1, 0))
 
+    @patch('input_devices.reload_compositor')
+    def test_touchpad_navigation_runtime(self, reload):
+        runtime = self.profile.config.parent / 'lumen-touch-settings.json'
+        def touch():
+            return json.loads(runtime.read_text())
+
+        defaults = {'longPress': True, 'swipeNavigation': True, 'padNatural': True, 'padTwoFinger': True}
+        self.assertEqual(touch(), defaults)
+        self.assertTrue(all(type(value) is bool for value in touch().values()))
+        self.assertEqual(self.profile.snapshot()['pad.navigation'], 1)
+        self.profile.change('pad.navigation', 0)
+        reload.assert_not_called()
+        self.assertEqual(touch(), dict(defaults, swipeNavigation=False))
+        self.profile.change('pad.naturalScroll', 0)
+        self.profile.change('pad.scrollMethod', 1)
+        choices = dict(defaults, swipeNavigation=False, padNatural=False, padTwoFinger=False)
+        self.assertEqual(touch(), choices)
+        later = Profile(self.home/'next', self.home)
+        later.start()
+        self.assertEqual(later.snapshot()['pad.navigation'], 0)
+        self.assertEqual(json.loads((later.config.parent / runtime.name).read_text()), choices)
+        self.assertIsNone(ET.parse(later.config / 'rc.xml').find('.//libinput/device/navigation'))
+
     def test_screens_before_sign_in_share_the_scroll_direction(self):
         for path in ('login/greeter/rc.xml', 'restore/rc.xml'):
             if not (ROOT/path).is_file():  # Some test containers mount only desktop/.

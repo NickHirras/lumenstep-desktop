@@ -222,6 +222,10 @@ key alt+w
 closed
 # Only the separately linked probe can be used below this point.
 unset LUMEN_STORE_PREVIEW
+# Exercise browsing history independently of the later transaction walkthroughs.
+LUMEN_STORE_NAVIGATION_TEST=1 timeout 60 ./StoreProbe -GSTheme "$LUMEN_STORE_THEME" \
+    -GSSuppressAppIcon YES >navigation.log 2>&1
+grep -Fq 'Store navigation regression passed' navigation.log
 probe() { start "$1" ./StoreProbe -GSTheme "$LUMEN_STORE_THEME" -GSSuppressAppIcon YES \
     -NSInterfaceStyleDefault NSWindows95InterfaceStyle -NSMenuInterfaceStyle NSWindows95InterfaceStyle "${@:2}"; }
 review() {

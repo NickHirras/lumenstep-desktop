@@ -23,6 +23,7 @@ if [[ ${1:-} != seat ]]; then
         sed -i "/<keyboard>/a <keybind key=\"F8\"><action name=\"MoveTo\" x=\"580\" y=\"260\"/></keybind>" /tmp/config/rc.xml
         sed -i "/<keyboard>/a <keybind key=\"F9\"><action name=\"MoveTo\" x=\"170\" y=\"100\"/></keybind>" /tmp/config/rc.xml
         sed -i "/<keyboard>/a <keybind key=\"F10\"><action name=\"ResizeTo\" width=\"320\" height=\"540\"/><action name=\"MoveTo\" x=\"100\" y=\"100\"/></keybind>" /tmp/config/rc.xml
+        sed -i "/<keyboard>/a <keybind key=\"F11\"><action name=\"ResizeTo\" width=\"600\" height=\"780\"/><action name=\"MoveTo\" x=\"200\" y=\"100\"/></keybind>" /tmp/config/rc.xml
         runtime=$(mktemp -d)
         chown lumen "$runtime"
         runuser -u lumen -- env HOME=/home/lumen XDG_RUNTIME_DIR="$runtime" WLR_BACKENDS=headless \
@@ -100,6 +101,15 @@ wtype -k 2 -s 400
 grim week.png
 wtype -k 3 -s 450
 grim day.png
+wtype -k F11 -s 500
+click 408 126
+python3 /work/calendar/test-accessibility.py 'Back to calendar'
+wtype -M alt -s 80 -k Left -s 80 -m alt
+python3 /work/calendar/test-accessibility.py 'Show calendars'
+grim calendars-back.png
+wtype -M alt -s 80 -k Right -s 80 -m alt
+python3 /work/calendar/test-accessibility.py 'Back to calendar'
+grim calendars-forward.png
 wtype -k F10 -s 500
 grim compact.png
 wtype -k 1 -s 300

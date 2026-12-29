@@ -52,6 +52,8 @@
 @end
 
 @interface LRReaderController (Private) <LMTransitionLayout>
+- (NSArray *)navigationListKey;
+- (NSArray *)navigationDetailKey;
 - (void)layoutAll;
 - (void)appearanceChanged:(NSNotification *)note;
 - (BOOL)textView:(NSTextView *)text clickedOnLink:(id)link atIndex:(NSUInteger)index;
@@ -1086,6 +1088,7 @@ static NSString *lrFullDateString(NSDate *date) {
     [formTransition stop];
     [formTransition release];
     [departingForm release];
+    [navigationListVisit release]; [navigationDetailVisit release];
     [articleTextView setDelegate:nil];
     [window setDelegate:nil];
     [saveLock release];

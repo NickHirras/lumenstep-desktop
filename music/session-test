@@ -135,6 +135,16 @@ shot albums
 key Right
 key Return
 shot drill
+dump album-drill
+grep '^list box ' "$OUT/album-drill.txt" >"$OUT/album-drill-lists.txt"
+! grep -q '^list box Albums ' "$OUT/album-drill-lists.txt" || exit 1
+wtype -M alt -s 80 -k Left -s 80 -m alt -s 300
+dump album-back
+grep -q '^list box Albums ' "$OUT/album-back.txt"
+wtype -M alt -s 80 -k Right -s 80 -m alt -s 300
+dump album-forward
+grep '^list box ' "$OUT/album-forward.txt" >"$OUT/album-forward-lists.txt"
+cmp "$OUT/album-drill-lists.txt" "$OUT/album-forward-lists.txt"
 key Escape
 ctrl 3
 key Down

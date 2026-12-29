@@ -765,6 +765,7 @@ static LMContactBarButton *contactBarButton(NSView *parent, NSString *name, NSSt
     ContactCollection *sidebarView, *list;
     CGFloat SidebarWidth, workTop, subBarHeight;
     LMLayout panes;
+    NSArray *navigationListVisit, *navigationDetailVisit;
     LMPane page;
     LMContactBarButton *back, *remedy, *trash;
     NSDictionary *trashTarget;
@@ -1152,6 +1153,7 @@ static LMContactBarButton *contactBarButton(NSView *parent, NSString *name, NSSt
 }
 
 - (void)dealloc {
+    [navigationListVisit release]; [navigationDetailVisit release];
     [NSObject cancelPreviousPerformRequestsWithTarget:self];
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     [detailTransition setLayoutDelegate:nil];

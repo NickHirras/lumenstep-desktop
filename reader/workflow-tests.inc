@@ -158,11 +158,20 @@
     [window setContentSize:NSMakeSize(900,940)];
     check(NSIsEmptyRect(layout.navigation) && NSIsEmptyRect(layout.list) && NSWidth(layout.detail)==900 &&
         [window firstResponder]==articleTextView, @"Portrait shows just the focused article");
-    [self showList:nil];
-    check(NSWidth(layout.list)==900 && [window firstResponder]==(id)list, @"Articles returns to the full-width list");
-    [self showFolders:nil];
-    check(NSWidth(layout.navigation)==900 && [window firstResponder]==(id)sidebar, @"Folders remains reachable in portrait");
-    [self showList:nil]; [self showDetail:nil];
+    NSPoint navigationKey = NSMakePoint(-1,-1);
+    check(![self lumenNavigationTitle:1 at:navigationKey], @"A new visit has no Forward destination");
+    check([[self lumenNavigationTitle:-1 at:navigationKey] isEqual:@"Articles"], @"Back names the article list");
+    [self lumenNavigate:-1 at:navigationKey];
+    check(NSWidth(layout.list)==900 && [window firstResponder]==(id)list, @"Back focuses the full-width article list");
+    [self lumenNavigate:-1 at:navigationKey];
+    check(NSWidth(layout.navigation)==900 && [window firstResponder]==(id)sidebar &&
+        ![self lumenNavigationTitle:-1 at:navigationKey], @"Back ends at Folders in portrait");
+    [self lumenNavigate:1 at:navigationKey];
+    check([window firstResponder]==(id)list, @"Forward focuses the previous list");
+    [self lumenNavigate:1 at:navigationKey];
+    check([window firstResponder]==articleTextView && [self selectedArticle]==first &&
+        [articleTextView selectedRange].location==442 && ![self lumenNavigationTitle:1 at:navigationKey],
+        @"Forward restores the same article and its text selection");
     [window setContentSize:NSMakeSize(980,460)];
     check(NSEqualRects(wideList,layout.list), @"Landscape restores the list width");
     [self toggleSidebar:nil];
@@ -198,10 +207,16 @@
     [self toggleReadingMode:nil];
     check(![self isAnimatingLayout] && [self readingTransitionProgress] == 1.0,
         @"Reduce Motion settles Focus transition in 0 ms with zero overshoot");
-    [self toggleReadingMode:nil];
-    check(![self isAnimatingLayout] && [self readingTransitionProgress] == 0.0 &&
-        fabs(NSMinY([articleTextView visibleRect])-y)<2,
-        @"Reduce Motion returns from Focus in 0 ms preserving reading anchor");
+    CGFloat focusedY = NSMinY([articleTextView visibleRect]);
+    [self lumenNavigate:-1 at:navigationKey];
+    check(!readingMode && ![self isAnimatingLayout] && [self readingTransitionProgress] == 0.0 &&
+        [window firstResponder]==(id)list && fabs(NSMinY([articleTextView visibleRect])-y)<2,
+        @"Back returns from Focus preserving the reading anchor");
+    [self lumenNavigate:1 at:navigationKey];
+    check(readingMode && [window firstResponder]==articleTextView &&
+        fabs(NSMinY([articleTextView visibleRect])-focusedY)<2,
+        @"Forward restores Focus and the reading anchor");
+    [self showList:nil];
     [self showSubscribePanel:nil];
     check(form != nil && ![self isAnimatingLayout] && [self formTransitionProgress] == 1.0,
         @"Reduce Motion settles Subscribe form entrance in 0 ms");
@@ -331,8 +346,13 @@
     check([startHere isHidden],@"Subscribing is not offered in a list that has feeds");
     NSSize size = [window frame].size;
     [window setContentSize:NSMakeSize(380,600)];
+    [self showDetail:nil];
+    [self lumenNavigate:-1 at:navigationKey];
+    check([self lumenNavigationTitle:1 at:navigationKey]!=nil, @"Back remembers the current article");
     [(NSMutableArray *)[store feeds] removeAllObjects];
     [self choose:[NSNumber numberWithInt:LRFilterAll]];
+    check(![self lumenNavigationTitle:1 at:navigationKey], @"A removed article cannot be revisited");
+    [self showList:nil];
     check(![startHere isHidden] && [startHere isEnabled] && NSContainsRect([listPane bounds],[startHere frame]) &&
         NSMinY([startHere frame]) >= NSMaxY([searchField frame]),@"An empty library offers Subscribe in a narrow window");
     [(NSMutableArray *)[store feeds] addObjectsFromArray:all];

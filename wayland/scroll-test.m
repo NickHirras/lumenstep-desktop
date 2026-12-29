@@ -5,6 +5,8 @@
 #import "wayland/LumenFling.h"
 #include <assert.h>
 #include <math.h>
+#include <linux/input-event-codes.h>
+#include <unistd.h>
 
 extern const struct wl_pointer_listener pointer_listener;
 
@@ -40,10 +42,30 @@ GSDisplayServer *GSCurrentServer(void) {
 }
 
 // Only windows that ask for momentum receive it.
+static BOOL acceptNavigation;
+static unsigned begun, committed, cancelled, clicks;
+static NSInteger direction;
+static CGFloat progress;
+
 @interface FakeWindow : NSObject
 @end
 @implementation FakeWindow
 - (BOOL)lumenAcceptsScrollMomentum { return YES; }
+- (BOOL)lumenBeginNavigation:(NSInteger)value at:(NSPoint)point {
+    if (!acceptNavigation) return NO;
+    assert(point.x == 100 && point.y == 430);
+    direction = value;
+    begun++;
+    return YES;
+}
+- (void)lumenUpdateNavigation:(CGFloat)value { progress = value; }
+- (void)lumenEndNavigation:(BOOL)commit { if (commit) committed++; else cancelled++; }
+- (BOOL)lumenNavigationButton:(NSInteger)value at:(NSPoint)point {
+    assert(point.x == 100 && point.y == 430);
+    direction = value;
+    clicks++;
+    return YES;
+}
 @end
 @interface PlainWindow : NSObject
 @end
@@ -56,6 +78,10 @@ GSDisplayServer *GSCurrentServer(void) {
     return number == 7 ? [[FakeWindow new] autorelease] : [[PlainWindow new] autorelease];
 }
 @end
+
+NSWindow *GSWindowWithNumber(NSInteger number) {
+    return [NSApp windowWithWindowNumber:number];
+}
 
 #define Y WL_POINTER_AXIS_VERTICAL_SCROLL
 #define X WL_POINTER_AXIS_HORIZONTAL_SCROLL
@@ -117,6 +143,82 @@ static unsigned coast(WaylandConfig *c, double rate) {
     for (unsigned i = begin; i < count; i++)
         assert([events[i] lumenIsMomentum] && [events[i] lumenScrollSource] == 2);
     return begin;
+}
+
+static void testNavigation(struct window *window) {
+    WaylandConfig c = {.mouse_scroll_multiplier = 1, .seat_version = WL_SCROLL_SEAT_VERSION};
+    c.pointer.focus = window;
+    c.pointer.x = 100;
+    c.pointer.y = 50;
+    acceptNavigation = YES;
+    unsigned before = count;
+    finger(&c, 10, X, -50);
+    assert(begun == 1 && direction == -1 && progress > 0 && progress < 1);
+    finger(&c, 20, X, -50);
+    assert(progress == 1 && !committed);
+    pointer_listener.axis_stop(&c, NULL, 30, X);
+    frame(&c);
+    assert(committed == 1 && count == before && !c.pointer.scroll.momentum);
+
+    finger(&c, 100, X, 30);
+    assert(begun == 2 && direction == 1);
+    lift(&c, 120, X);
+    assert(cancelled == 1 && committed == 1);
+
+    finger(&c, 200, X, 120);
+    finger(&c, 210, X, -125);
+    lift(&c, 220, X);
+    assert(begun == 3 && cancelled == 2 && committed == 1 && count == before);
+
+    finger(&c, 300, X, -120);
+    WLScrollCancel(&c);
+    finger(&c, 310, X, -120);
+    lift(&c, 320, X);
+    assert(begun == 4 && cancelled == 3 && committed == 1 && count == before);
+
+    finger(&c, 400, Y, 20);
+    finger(&c, 410, X, -120);
+    lift(&c, 420, X);
+    lift(&c, 420, Y);
+    notch(&c, 430, X, -150, -1200);
+    c.modifiers = NSControlKeyMask;
+    finger(&c, 440, X, -120);
+    lift(&c, 445, X);
+    c.modifiers = 0;
+    WLScrollTouchFrame(&c, window, 100, 50, 450, -120, 0, NO);
+    assert(begun == 4 && count == before + 5);
+    WLScrollCancel(&c);
+
+    char run[] = "/tmp/lumen-navigation.XXXXXX";
+    assert(mkdtemp(run));
+    assert(!setenv("LUMEN_RUN", run, 1));
+    NSString *path = [[NSString stringWithUTF8String:run]
+        stringByAppendingPathComponent:@"lumen-touch-settings.json"];
+    assert([@"{\"padNatural\":false}" writeToFile:path atomically:YES
+        encoding:NSUTF8StringEncoding error:NULL]);
+    finger(&c, 500, X, 120);
+    lift(&c, 510, X);
+    assert(begun == 5 && direction == -1 && committed == 2);
+    assert([@"{\"padTwoFinger\":false}" writeToFile:path atomically:YES
+        encoding:NSUTF8StringEncoding error:NULL]);
+    finger(&c, 520, X, -120);
+    lift(&c, 530, X);
+    assert(begun == 5 && count == before + 6);
+    assert([@"{\"swipeNavigation\":false}" writeToFile:path atomically:YES
+        encoding:NSUTF8StringEncoding error:NULL]);
+    finger(&c, 540, X, -120);
+    lift(&c, 550, X);
+    assert(begun == 5 && count == before + 7);
+    assert(!unlink([path fileSystemRepresentation]) && !rmdir(run));
+    unsetenv("LUMEN_RUN");
+
+    const unsigned buttons[] = {BTN_SIDE, BTN_EXTRA, BTN_BACK, BTN_FORWARD};
+    for (unsigned i = 0; i < sizeof(buttons) / sizeof(buttons[0]); i++) {
+        pointer_listener.button(&c, NULL, 1, 600, buttons[i], WL_POINTER_BUTTON_STATE_PRESSED);
+        pointer_listener.button(&c, NULL, 2, 610, buttons[i], WL_POINTER_BUTTON_STATE_RELEASED);
+        assert(clicks == i + 1 && direction == (i % 2 ? 1 : -1));
+    }
+    WLScrollCancel(&c);
 }
 
 int main(void) {
@@ -510,7 +612,8 @@ int main(void) {
     coast(&config, 60);
     WLScrollCancel(&config);
 
+    testNavigation(&window);
     [pool drain];
-    puts("Verified one-frame wheel, high-resolution, touchpad, flick and cancellation scrolling.");
+    puts("Verified wheel, touchpad, flick and cancellation scrolling, and touchpad and mouse navigation.");
     return 0;
 }

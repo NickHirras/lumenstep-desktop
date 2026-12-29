@@ -95,7 +95,14 @@ python3 -Bu contacts/check-access.py >"$OUT/rows.log"
 grep -q 'list item Daniel Brooks .*True True' "$OUT/rows.log"
 key Return
 shot card
+wtype -M alt -k Left -m alt
+shot navigation-list
+python3 -Bu contacts/check-access.py >"$OUT/navigation-list.log"
+grep -q 'list item Daniel Brooks .*True True' "$OUT/navigation-list.log"
+wtype -M alt -k Right -m alt
+shot navigation-card
 ctrl e
+wtype -M alt -k Left -m alt
 shot edit
 python3 -Bu contacts/check-access.py >"$OUT/fields.log"
 grep -q 'entry First name True' "$OUT/fields.log"

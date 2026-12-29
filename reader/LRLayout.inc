@@ -71,6 +71,12 @@
     if (readingMode || [readingTransition isRunning] || form || [formTransition isRunning] || [self isTypePopoverOpen])
         LMSidebarSuspend(surface);
     layout = openLayout;
+    if (navigationListVisit && (page != LMNavigation || ![navigationListVisit isEqual:[self navigationListKey]])) {
+        [navigationListVisit release]; navigationListVisit = nil;
+    }
+    if (navigationDetailVisit && (page == LMDetail || ![navigationDetailVisit isEqual:[self navigationDetailKey]])) {
+        [navigationDetailVisit release]; navigationDetailVisit = nil;
+    }
     // Focus clips the existing panes without changing their saved widths or folds.
     if ((readingMode || [readingTransition isRunning]) && !NSIsEmptyRect(openLayout.detail)) {
         CGFloat openNavW = NSWidth(openLayout.navigation), openColW = NSWidth(openLayout.list);

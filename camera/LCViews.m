@@ -617,6 +617,7 @@ static const CGFloat LCInspectorTextTop = 652;
     [inspectorTransition stop];
     [inspectorTransition setLayoutDelegate:nil];
     [inspectorTransition release];
+    [forwardPhotoId release];
     [loupeTransition stop];
     [loupeTransition setLayoutDelegate:nil];
     [loupeTransition release];
@@ -1283,6 +1284,7 @@ static const CGFloat LCInspectorTextTop = 652;
 - (BOOL)canChangeSource { return worker==nil && !scanning; }
 - (void)selectSource:(LCPhotoSource *)source {
     if (worker || scanning || !source) return;
+    [forwardPhotoId release]; forwardPhotoId=nil;
     [self leaveWebcam];
     if (source!=activeSource) filterMode=LCFilterAll;
     [source retain]; [activeSource release]; activeSource=source;
@@ -1300,6 +1302,7 @@ static const CGFloat LCInspectorTextTop = 652;
 }
 - (void)selectWebcamView:(id)sender {
     if (worker || scanning) return;
+    [forwardPhotoId release]; forwardPhotoId=nil;
     viewMode=LCModeWebcam; infoPage=NO;
     [loupeTransition setExpanded:NO animated:NO];
     [self setBanner:@"" isError:NO]; [self publish];
@@ -1455,9 +1458,30 @@ static const CGFloat LCInspectorTextTop = 652;
     }
 }
 
+- (NSString *)lumenNavigationTitle:(NSInteger)direction at:(NSPoint)point {
+    LCPhotoItem *photo = [self focusedItem];
+    if ([NSApp keyWindow] != window || locationsPage || infoPage || !photo) return nil;
+    if (direction < 0 && viewMode == LCModeLoupe) return @"Gallery";
+    if (direction > 0 && viewMode == LCModeGrid && [forwardPhotoId isEqual:[photo itemId]])
+        return @"Photo";
+    return nil;
+}
+- (void)lumenNavigate:(NSInteger)direction at:(NSPoint)point {
+    if (![self lumenNavigationTitle:direction at:point]) return;
+    [self setViewMode:direction < 0 ? LCModeGrid : LCModeLoupe];
+}
+- (BOOL)lumenAllowsNavigationSwipeAt:(NSPoint)point {
+    return [loupe isHidden] ||
+        !NSPointInRect([loupe convertPoint:point fromView:nil], [loupe bounds]) ||
+        ![loupe lumenCanScrollMomentumAtPoint:point];
+}
+
 - (void)setViewMode:(LCViewMode)mode {
     if (mode==LCModeLoupe && ![self focusedItem]) return;
     if (viewMode==LCModeWebcam) { [self leaveWebcam]; [self setBanner:@"" isError:NO]; }
+    [forwardPhotoId release];
+    forwardPhotoId = mode == LCModeGrid && viewMode == LCModeLoupe
+        ? [[[self focusedItem] itemId] copy] : nil;
     BOOL modeChanged = (viewMode != mode);
     viewMode=mode;
     [photos resetTileStates];

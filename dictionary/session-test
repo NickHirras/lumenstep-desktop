@@ -77,6 +77,13 @@ if [[ ${SAMPLE:-} == yes ]]; then
     shot sample
     grep -q 'highest or lowest point' /out/sample.txt
     grep -q 'Sample glossary' /out/sample.txt
+    ctrl f
+    wtype -s 60 algorithm -k Return
+    dump_until second 'precise step-by-step'
+    wtype -M alt -k Left -m alt
+    dump_until returned 'highest or lowest point'
+    wtype -M alt -k Right -m alt
+    dump_until revisited 'precise step-by-step'
     ctrl w
     wait "$pid"
     # A file blocking the settings folder simulates a failed atomic write.

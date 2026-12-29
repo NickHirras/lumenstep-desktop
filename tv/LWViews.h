@@ -54,6 +54,7 @@ extern NSString *const LWMoviePresentationDidChangeNotification;
     LMActivity *recordActivity;
     void *mprisSession;
 
+    BOOL forwardToChannels;
     LWWorkingMode workingMode;
     LWAspectMode aspectMode;
     BOOL theatreMode;

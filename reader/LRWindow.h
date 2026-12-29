@@ -57,6 +57,9 @@ typedef enum {
     LMLoadingIndicator *feedLoader;
     LMActivity *activity;
     LMLayout layout;
+    NSArray *navigationListVisit, *navigationDetailVisit;
+    BOOL navigationReadingMode;
+    LMTextAnchor navigationArticleAnchor;
     LMPane page;
     LMTextAnchor anchor;
     NSMutableDictionary *positions, *visits;
@@ -82,6 +85,8 @@ typedef enum {
 - (NSWindow *)window;
 - (LRStore *)store;
 - (LRArticle *)selectedArticle;
+- (NSString *)lumenNavigationTitle:(NSInteger)direction at:(NSPoint)point;
+- (void)lumenNavigate:(NSInteger)direction at:(NSPoint)point;
 - (NSArray *)visibleArticles;
 - (NSString *)searchQuery;
 - (void)selectArticleAtIndex:(NSUInteger)index;

@@ -247,6 +247,7 @@ extern NSString * const LPDocumentDidDrawNotification;
 - (CGFloat)imageDPI;
 - (BOOL)imageHasAlpha;
 - (NSArray *)outlineItems;
+- (NSUInteger)internalLinkPageAtDisplayPoint:(NSPoint)point onPage:(NSUInteger)index;
 - (NSUInteger)totalAnnotationCount;
 
 // Page geometry & transforms

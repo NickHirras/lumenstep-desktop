@@ -410,6 +410,41 @@ class QuickSettingsUnitTests(unittest.TestCase):
             rig.ctrl.dispatch_native({'serial': 42, 'action': 'stylusAction', 'sub': 'newNote'})
             rig.desktop.open.assert_called_once_with('Notes')
 
+    def test_back_and_forward_stay_within_the_open_popover(self):
+        rig = self._make_rig()
+        ctrl = rig.ctrl
+
+        def send(action, **extra):
+            ctrl.dispatch_native(dict(serial=ctrl.serial, action=action, **extra))
+
+        ctrl.toggle_native(rig.layers, 'HEADLESS-1', 1320)
+        for page in sorted(qs_mod.VALID_VIEWS - {'main'}):
+            send('setView', view=page)
+            self.assertEqual(ctrl.view, page)
+            send('back')
+            self.assertEqual(ctrl.view, 'main')
+            self.assertEqual(ctrl.popover_state()['forwardView'], page)
+            updates = len(rig.layers.sent)
+            send('back')
+            self.assertEqual(len(rig.layers.sent), updates)
+            send('forward')
+            self.assertEqual(ctrl.view, page)
+            self.assertFalse(ctrl.popover_state()['forwardView'])
+            send('back')
+
+        send('setView', view='keyboard')
+        send('back')
+        send('setView', view='edit')
+        send('back')
+        self.assertEqual(ctrl.popover_state()['forwardView'], 'edit')
+        send('dismiss')
+        send('forward')
+        self.assertEqual(ctrl.view, 'main')
+        ctrl.toggle_native(rig.layers, 'HEADLESS-1', 1320)
+        send('forward')
+        self.assertEqual(ctrl.view, 'main')
+        self.assertFalse(ctrl.popover_state()['forwardView'])
+
     def test_tile_toggles_subarea_forwards_stale_serial_and_mutual_dismiss(self):
         rig = self._make_rig()
         ctrl = rig.ctrl
@@ -614,6 +649,38 @@ def _run_shell_integration():
         pump(0.45)
         capture('quick-settings-main-light.png')
 
+        def alt_arrow(key):
+            subprocess.run(['wtype', '-M', 'alt', '-k', key, '-m', 'alt'],
+                           check=True, timeout=10)
+
+        # Browse between the root and real pages through the layer-window key path.
+        alt_arrow('Left')
+        pump(0.25)
+        assert qs.is_open() and qs.view == 'main'
+        # The right-hand Keyboard tile opens details, while its left half toggles the OSK.
+        subprocess.run(['wlrctl', 'pointer', 'move', '-9999', '-9999'], check=True)
+        subprocess.run(['wlrctl', 'pointer', 'move', '1340', '450'], check=True)
+        subprocess.run(['wlrctl', 'pointer', 'click', 'left'], check=True)
+        pump(2.0, lambda: qs.view == 'keyboard')
+        alt_arrow('Left')
+        pump(2.0, lambda: qs.view == 'main')
+        subprocess.run(['wtype', '-k', 'Return'], check=True)
+        pump(2.0, lambda: qs.view == 'keyboard')  # Back restored the opener's focus.
+        alt_arrow('Left')
+        pump(2.0, lambda: qs.view == 'main')
+        for page in ('keyboard', 'edit'):
+            qs.open_subarea(page)
+            pump(0.35)
+            alt_arrow('Left')
+            pump(2.0, lambda: qs.view == 'main')
+            alt_arrow('Right')
+            pump(2.0, lambda: qs.view == page)
+            pump(0.25)
+            capture(f'quick-settings-{page}-forward.png')
+            alt_arrow('Left')
+            pump(2.0, lambda: qs.view == 'main')
+        print('Keyboard and Edit tiles follow Alt+Left and Alt+Right inside Quick Settings.')
+
         desktop.toggle_scheme()
         pump(0.6)
         capture('quick-settings-main-dark.png')
@@ -725,6 +792,9 @@ def _run_shell_integration():
             qs.open_subarea('network')
             pump(0.8)
             click(*row)
+            alt_arrow('Left')
+            pump(0.25)
+            assert qs.view == 'network'  # The password editor owns its keys.
             type_keys('open')          # The field has the keyboard as soon as it appears.
             qs.sync()                  # A refresh arrives while typing.
             pump(0.4)

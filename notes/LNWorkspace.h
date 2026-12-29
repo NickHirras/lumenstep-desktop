@@ -78,4 +78,7 @@ static NSString *const optionIDs[] = {@"hold",@"scratch",@"circle",@"snap"};
 - (void)resetSidebar;
 - (void)showDetail;
 - (BOOL)goBack;
+- (BOOL)showingNoteDetail;
+- (BOOL)navigationOverlayOpen;
+- (NSString *)navigationBackTitle;
 @end

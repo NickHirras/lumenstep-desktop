@@ -33,6 +33,16 @@ static NSDictionary *library(NSArray *machines) {
     [self selectMachine:selected open:YES];
     NSCAssert([sidebar isHidden] && ![detailsScroll isHidden] && !job && !viewing,
               @"opening a portrait row shows its details without starting a guest");
+    NSPoint navigationPoint = NSMakePoint(-1,-1);
+    VMWindow *host = (VMWindow *)window;
+    NSCAssert([[host lumenNavigationTitle:-1 at:navigationPoint] isEqual:@"Machines"],@"details can go back to the library");
+    [host lumenNavigate:-1 at:navigationPoint];
+    NSCAssert([detailsScroll isHidden] && ![sidebar isHidden],@"Back shows the library");
+    NSCAssert(![host lumenNavigationTitle:-1 at:navigationPoint],@"the library is the root");
+    NSCAssert([[host lumenNavigationTitle:1 at:navigationPoint] isEqual:@"Machine Details"],@"Forward can return to the same machine");
+    [host lumenNavigate:1 at:navigationPoint];
+    NSCAssert([sidebar isHidden] && ![detailsScroll isHidden] && !job && !viewing,
+              @"Forward shows details without starting a guest");
     [window setContentSize:size];
     [self layout];
     NSCAssert(![sidebar isHidden] && ![detailsScroll isHidden],@"landscape library");

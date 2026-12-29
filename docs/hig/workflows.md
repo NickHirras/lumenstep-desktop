@@ -29,6 +29,16 @@ On panel restart republish the live set by ID without restarting work. On worker
 
 **Rejected** — A single success flag for a batch loses the evidence needed to retry safely.
 
+## Returning to a place
+
+A visit belongs to the current tab or window. Record a deliberate change of place, such as opening a folder, following a document link or choosing a search result. Scrolling, typing a query, passing rows with the arrow keys, turning a page, moving a playhead and changing a setting do not each create a visit.
+
+Restore the visit by identity, including its selection, filter, viewport and zoom where applicable. A compact detail returns to its list with the originating item in sight. Opening a different destination after Back clears the old Forward path. Retire a popover’s visits on dismissal. Keep passwords, grants, commands and private form values out of history. Never replay an install, connection, send or other operation to restore a view.
+
+A transient prompt, review or edit can withhold navigation. Never interpret [Back or Forward](controls.md#back-and-forward) as Undo, Cancel, Submit, a media command or a sidebar toggle. Keep the last usable view during a slow or failed read and revalidate a destination before acting.
+
+**Acceptance.** Open a result, go Back, reorder the results and return by Forward. Remove the destination and check that another item does not inherit the visit. Go Back and open a different result. The old Forward action is unavailable. Repeat in two tabs and after resizing between compact and wide layouts.
+
 ## Follow a link and return
 
 Show the destination and distinguish a live view from an independent copy. Keep a

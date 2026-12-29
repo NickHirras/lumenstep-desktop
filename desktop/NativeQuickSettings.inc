@@ -298,6 +298,23 @@ static void qsDrawWrappedCenterText(NSString *text, NSRect box, NSDictionary *at
 - (void)dealloc { [live stop]; [live release]; [key release]; [device release]; [super dealloc]; }
 @end
 
+static NSString *quickSettingsTitle(NSString *view) {
+    NSString *title = @"Quick Settings";
+    if ([view isEqual:@"edit"]) title = @"Edit tiles";
+    else if ([view isEqual:@"network"]) title = @"Network";
+    else if ([view isEqual:@"bluetooth"]) title = @"Bluetooth";
+    else if ([view isEqual:@"sound"]) title = @"Sound & Media";
+    else if ([view isEqual:@"cast"]) title = @"Cast";
+    else if ([view isEqual:@"power"]) title = @"Power";
+    else if ([view isEqual:@"modes"]) title = @"Modes";
+    else if ([view isEqual:@"continuity"]) title = @"Phone";
+    else if ([view isEqual:@"privacy"]) title = @"Privacy & Camera";
+    else if ([view isEqual:@"keyboard"]) title = @"Keyboard";
+    else if ([view isEqual:@"stylus"]) title = @"Stylus";
+    else if ([view isEqual:@"session"]) title = @"Power & Session";
+    return title;
+}
+
 @interface QuickSettingsCard : NSView <LMAccessibleCollection, NSTextFieldDelegate, QuickLevelOwner> {
     QuickSettingsControls *owner;
     NSDictionary *state;
@@ -305,7 +322,7 @@ static void qsDrawWrappedCenterText(NSString *text, NSRect box, NSDictionary *at
     NSRect card, contentClip, headerRect;
     CGFloat scrollY, maxScrollY;
     NSMutableArray *hits; // array of dicts: id, label, rect, action, kind, payload, disabled, selected, role, section
-    NSString *hoverId, *pressedId, *focusId;
+    NSString *hoverId, *pressedId, *focusId, *rootOpenerId, *pendingOpenerId;
     // Drag reorder in Edit tiles
     NSString *dragTileId, *dragOverId;
     NSPoint dragStart, dragPoint;
@@ -407,6 +424,8 @@ static void qsDrawWrappedCenterText(NSString *text, NSRect box, NSDictionary *at
     [hoverId release];
     [pressedId release];
     [focusId release];
+    [rootOpenerId release];
+    [pendingOpenerId release];
     [currentView release];
     [hits release];
     [state release];
@@ -454,14 +473,18 @@ static void qsDrawWrappedCenterText(NSString *text, NSRect box, NSDictionary *at
     return nil;
 }
 
-- (NSDictionary *)hitAtPoint:(NSPoint)pt {
+- (NSDictionary *)hitAtPoint:(NSPoint)pt includingDisabled:(BOOL)includeDisabled {
     for (NSDictionary *h in [hits reverseObjectEnumerator]) {
-        if (number(h, @"disabled")) continue;
+        if (!includeDisabled && number(h, @"disabled")) continue;
         NSRect r = [[h objectForKey:@"rect"] rectValue];
         if (number(h, @"inScroll") && !NSPointInRect(pt, contentClip)) continue;
         if (NSPointInRect(pt, r)) return h;
     }
     return nil;
+}
+
+- (NSDictionary *)hitAtPoint:(NSPoint)pt {
+    return [self hitAtPoint:pt includingDisabled:NO];
 }
 
 // ------------------------------------------------------------------
@@ -1363,6 +1386,10 @@ static void qsDrawWrappedCenterText(NSString *text, NSRect box, NSDictionary *at
     NSString *nextView = [message objectForKey:@"view"] ?: @"main";
     BOOL viewChanged = ![nextView isEqual:currentView];
     if (viewChanged) {
+        if ([currentView isEqual:@"main"] && pendingOpenerId) {
+            [rootOpenerId release];
+            rootOpenerId = [pendingOpenerId copy];
+        }
         [currentView release];
         currentView = [nextView copy];
         scrollY = 0.0;
@@ -1379,6 +1406,7 @@ static void qsDrawWrappedCenterText(NSString *text, NSRect box, NSDictionary *at
         LMSpringTargetSpatial(&viewSpring, 1.0, LMMotionNow(), LMSpringSpatialFast, 0.004, reduced);
         viewReady = YES;
     }
+    [pendingOpenerId release]; pendingOpenerId = nil;
     [state release];
     state = [message retain];
     [self readLevels];
@@ -1394,7 +1422,16 @@ static void qsDrawWrappedCenterText(NSString *text, NSRect box, NSDictionary *at
         viewReady = YES;
     }
     [self rebuildLayout];
-    if (!focusId || ![self hitForId:focusId]) {
+    if (viewChanged && [nextView isEqual:@"main"] && rootOpenerId) {
+        NSDictionary *opener = [self hitForId:rootOpenerId];
+        if (opener && !number(opener, @"disabled")) {
+            [focusId release];
+            focusId = [rootOpenerId copy];
+            keyboardFocusVisible = YES;
+            [self ensureHitVisible:opener];
+        }
+    }
+    if (!focusId || ![self hitForId:focusId] || number([self hitForId:focusId], @"disabled")) {
         for (NSDictionary *h in hits) {
             if (!number(h, @"disabled")) {
                 [focusId release];
@@ -1414,6 +1451,36 @@ static void qsDrawWrappedCenterText(NSString *text, NSRect box, NSDictionary *at
 // Actions & Events
 // ------------------------------------------------------------------
 
+- (NSRect)lumenNavigationBounds {
+    return [self convertRect:card toView:nil];
+}
+
+- (BOOL)lumenAllowsNavigationSwipeAt:(NSPoint)point {
+    NSPoint local = [self convertPoint:point fromView:nil];
+    if (!NSPointInRect(local, card) || promptingWifi || dragSliderKey || dragTileId) return NO;
+    // A slider keeps its space while its device is missing or reconnecting.
+    NSString *kind = [[self hitAtPoint:local includingDisabled:YES] objectForKey:@"kind"];
+    return ![kind isEqual:@"slider"] && ![kind isEqual:@"editTile"] && ![kind isEqual:@"catalogTile"];
+}
+
+- (id)lumenNavigationIdentity { return currentView; }
+- (NSString *)lumenNavigationTitle:(NSInteger)direction at:(NSPoint)point {
+    if (!currentView || promptingWifi || dragSliderKey || dragTileId) return nil;
+    BOOL keyboard = NSEqualPoints(point, NSMakePoint(-1, -1));
+    if (!keyboard && !NSPointInRect(point, [self lumenNavigationBounds])) return nil;
+    if (direction == -1 && ![currentView isEqual:@"main"]) return @"Quick Settings";
+    NSString *forward = [state objectForKey:@"forwardView"];
+    if (direction == 1 && [currentView isEqual:@"main"] && [forward length])
+        return quickSettingsTitle(forward);
+    return nil;
+}
+
+- (void)lumenNavigate:(NSInteger)direction at:(NSPoint)point {
+    if (![self lumenNavigationTitle:direction at:point]) return;
+    [self sendMsg:[NSDictionary dictionaryWithObject:(direction == -1 ? @"back" : @"forward")
+                                              forKey:@"action"]];
+}
+
 - (void)submitWifiPrompt {
     NSString *pw = [pwField stringValue] ?: @"";
     NSString *ssid = [[promptSsid copy] autorelease];
@@ -1430,6 +1497,11 @@ static void qsDrawWrappedCenterText(NSString *text, NSRect box, NSDictionary *at
     if (!hit || number(hit, @"disabled")) return;
     NSString *act = [hit objectForKey:@"action"];
     NSDictionary *pl = [hit objectForKey:@"payload"];
+    if ([currentView isEqual:@"main"] &&
+        ([act isEqual:@"setView"] || [act isEqual:@"activateTile"] || [act isEqual:@"toggleTile"])) {
+        [pendingOpenerId release];
+        pendingOpenerId = [[hit objectForKey:@"id"] copy];
+    }
 
     if ([act isEqual:@"soundTogglePicker"]) {
         int sec = number(pl, @"section");
@@ -1757,6 +1829,13 @@ static void qsDrawWrappedCenterText(NSString *text, NSRect box, NSDictionary *at
             return NO;
         }
 
+        // The application routes Alt+Arrow before the layer window dispatches.
+        // At an end of history, keep these keys out of the card's arrow controls.
+        NSUInteger mods = [event modifierFlags] & (NSAlternateKeyMask | NSShiftKeyMask |
+                                                   NSControlKeyMask | NSCommandKeyMask);
+        if (mods == NSAlternateKeyMask &&
+            (key == NSLeftArrowFunctionKey || key == NSRightArrowFunctionKey)) return YES;
+
         if (key == 27) {
             if (promptingWifi) { [self clearWifiPrompt]; [self rebuildLayout]; [self setNeedsDisplay:YES]; return YES; }
             if (![currentView isEqual:@"main"]) {
@@ -2068,19 +2147,7 @@ static void qsDrawWrappedCenterText(NSString *text, NSRect box, NSDictionary *at
             LMDrawIcon(LMIconBack, NSMakeRect(NSMidX(r) - 8.5, NSMidY(r) - 8.5, 17.0, 17.0), ink, NO);
             if ([focusId isEqual:@"btn:back"]) [self drawFocusRing:r radius:16 pal:&pal alpha:vAlpha];
         }
-        NSString *title = @"Quick Settings";
-        if ([view isEqual:@"edit"]) title = @"Edit tiles";
-        else if ([view isEqual:@"network"]) title = @"Network";
-        else if ([view isEqual:@"bluetooth"]) title = @"Bluetooth";
-        else if ([view isEqual:@"sound"]) title = @"Sound & Media";
-        else if ([view isEqual:@"cast"]) title = @"Cast";
-        else if ([view isEqual:@"power"]) title = @"Power";
-        else if ([view isEqual:@"modes"]) title = @"Modes";
-        else if ([view isEqual:@"continuity"]) title = @"Phone";
-        else if ([view isEqual:@"privacy"]) title = @"Privacy & Camera";
-        else if ([view isEqual:@"keyboard"]) title = @"Keyboard";
-        else if ([view isEqual:@"stylus"]) title = @"Stylus";
-        else if ([view isEqual:@"session"]) title = @"Power & Session";
+        NSString *title = quickSettingsTitle(view);
         shellText(title, NSMakeRect(NSMinX(headerRect) + 40.0, NSMinY(headerRect) + 4.0,
                                     NSWidth(headerRect) - 160.0, 24.0), shellFont(14, YES, ink));
 

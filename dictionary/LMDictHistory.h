@@ -24,6 +24,7 @@
 - (NSDictionary *)resume;
 - (BOOL)saveFailed;
 
+- (NSString *)wordInDirection:(NSInteger)direction;
 - (BOOL)canGoBack;
 - (BOOL)canGoForward;
 - (NSString *)goBack;

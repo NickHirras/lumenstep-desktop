@@ -679,6 +679,7 @@ static int specimenSize(id value) {
 
 @implementation LFFontsController
 - (void)dealloc {
+    [navigationDetailVisit release];
     [NSObject cancelPreviousPerformRequestsWithTarget:self];
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     [pendingFile release]; [activeTask release];
@@ -1248,6 +1249,37 @@ static int specimenSize(id value) {
         [status setStringValue:[NSString stringWithFormat:@"%lu styles",(unsigned long)[catalog totalFaceCount]]];
     if (family) [rows scrollRectToVisible:[rows rectForRow:[results indexOfObject:family]]];
 }
+- (NSArray *)navigationDetailKey {
+    if (!family || !face) return nil;
+    return [NSArray arrayWithObjects:[NSNumber numberWithInt:scope], [search stringValue], [family name],
+            [face filePath], [NSNumber numberWithInteger:[face faceIndex]], nil];
+}
+
+- (NSString *)lumenNavigationTitle:(NSInteger)direction at:(NSPoint)point {
+    if (job || failed || !compact || LMWindowHasActiveSheet(window)) return nil;
+    if (direction == -1 && page == LMDetail && family) return @"Families";
+    if (direction == 1 && page == LMList && [navigationDetailVisit isEqual:[self navigationDetailKey]])
+        return @"Font Preview";
+    return nil;
+}
+
+- (void)lumenNavigate:(NSInteger)direction at:(NSPoint)point {
+    if (![self lumenNavigationTitle:direction at:point]) return;
+    if (direction == -1) {
+        [navigationDetailVisit release];
+        navigationDetailVisit = [[self navigationDetailKey] copy];
+        navigationStageOrigin = [[stageScroll contentView] bounds].origin;
+        page = LMList;
+        [self layout];
+        [window makeFirstResponder:rows];
+    } else {
+        page = LMDetail;
+        [self layout];
+        [stage scrollPoint:navigationStageOrigin];
+        [window makeFirstResponder:mode == LFViewRepertoire ? (id)grid : (id)style];
+    }
+}
+
 - (void)find:(id)sender { [self showList:nil]; [search selectText:nil]; }
 - (void)switchToMode:(LFPreviewMode)nextMode animated:(BOOL)animated focusSegments:(BOOL)focusSeg {
     if (!face) {
@@ -1467,10 +1499,7 @@ static int specimenSize(id value) {
     unichar c = [key characterAtIndex:0];
     NSUInteger flags = [event modifierFlags];
     NSResponder *focus = [window firstResponder];
-    if (flags & NSAlternateKeyMask) {
-        if (c==NSLeftArrowFunctionKey && compact && page==LMDetail) { [self showList:nil]; return YES; }
-        return NO;
-    }
+    if (flags & NSAlternateKeyMask) return NO;
     if (flags & (NSControlKeyMask|NSCommandKeyMask)) {
         if (c=='r') { if (!job && ![event isARepeat]) [self refresh:nil]; return YES; }
         if (c=='p' && !(flags & NSShiftKeyMask)) { if (![event isARepeat]) [self printSpecimen:nil]; return YES; }
@@ -1563,6 +1592,9 @@ static int specimenSize(id value) {
     root->sidebar = left;
     BOOL list = !NSIsEmptyRect(left), detail = !NSIsEmptyRect(right);
     compact = !list || !detail;
+    if (navigationDetailVisit && (page == LMDetail || ![navigationDetailVisit isEqual:[self navigationDetailKey]])) {
+        [navigationDetailVisit release]; navigationDetailVisit = nil;
+    }
     root->splitVisible = list && detail;
     CGFloat y = header+LMSpace2, x = NSMinX(left)+LMSpace2, w = NSWidth(left)-LMSpace4;
     CGFloat installW = MIN(w*.46,ceil(106*scale));

@@ -39,6 +39,7 @@ PAD = dict(MOUSE, tap=1, disableWhileTyping=1, sendEventsMode=0, clickMethod=0, 
 GROUPS = {'mouse': ('non-touch', MOUSE), 'pad': ('touchpad', PAD), 'stick': ('pointing-stick', POINTER)}
 DEFAULTS = {f'{group}.{k}': v for group, (_, prefs) in GROUPS.items() for k,v in prefs.items()}
 DEFAULTS.update(repeatRate=25, repeatDelay=600, summonHeight=55)
+DEFAULTS['pad.navigation'] = 1
 DEFAULTS['touch.enabled'] = 1
 DEFAULTS['touch.longPress'] = 1
 DEFAULTS['touch.output'] = ''
@@ -245,7 +246,12 @@ class Profile:
     def _write_touch_runtime(self, values):
         runtime = self.config.parent
         try:
-            payload = {'longPress': bool(values.get('touch.longPress', 1))}
+            payload = {
+                'longPress': bool(values.get('touch.longPress', DEFAULTS['touch.longPress'])),
+                'swipeNavigation': bool(values.get('pad.navigation', DEFAULTS['pad.navigation'])),
+                'padNatural': bool(values.get('pad.naturalScroll', DEFAULTS['pad.naturalScroll'])),
+                'padTwoFinger': values.get('pad.scrollMethod', DEFAULTS['pad.scrollMethod']) == 0,
+            }
             write(runtime / 'lumen-touch-settings.json', json.dumps(payload).encode())
         except OSError:
             pass
@@ -357,6 +363,9 @@ class Profile:
         self.values = new
         if key == 'summonHeight':
             return 'Saved for the next time you summon Lumen.'
+        if key == 'pad.navigation':
+            self._write_touch_runtime(new)
+            return 'Touchpad preferences saved.'
         if key == 'touch.longPress':
             self._write_touch_runtime(new)
             return 'Touch preferences saved.'

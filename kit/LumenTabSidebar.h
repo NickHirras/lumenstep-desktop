@@ -61,7 +61,7 @@ typedef NS_ENUM(NSInteger, LMTabActivity) { LMTabIdle, LMTabWorking, LMTabNeedsA
     NSArray *keys, *titles;
     NSMutableDictionary *buttons, *closers;
     NSMutableDictionary *groupHeadings, *collapsedGroups;
-    NSString *openGroup;
+    NSString *openGroup, *forwardGroup;
     NSPoint overviewScroll;
     LMBarButton *back, *folderTitle;
     NSTextField *collectionTitle, *needsTitle, *groupsTitle, *othersTitle;

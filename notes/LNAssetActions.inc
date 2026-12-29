@@ -54,7 +54,7 @@
     } else {
         NSDictionary *book=LNNotebookFromTemplate(asset,name);
         if (!book) { [self message:@"Open the template and add editable artwork to its first page."]; return; }
-        [waypoints removeAllObjects]; [self updateReturn];
+        [self clearWaypoints];
         [self edit:[[NSArray arrayWithObject:book] arrayByAddingObjectsFromArray:library] select:keyOf(book)];
         [workspace showInbox];
         [canvas setTool:@"pen"]; [workspace setTool:@"pen"]; [canvas goToPage:1];

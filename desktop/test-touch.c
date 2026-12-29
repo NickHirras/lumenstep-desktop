@@ -8,6 +8,9 @@
 // With LUMEN_TEST_PINCH=1, "spread ID X Y X2 Y2" moves two contacts in one
 // frame. "point 0 X Y" positions a simulated touchpad cursor and
 // "pinch 0 0", "pinch 1 SCALE", "pinch 2 CANCELLED" drive its gesture.
+// With LUMEN_TEST_NAV=1, "axis begin DELTA" and "axis update DELTA" send
+// horizontal finger-scroll samples; "axis stop" ends the axis. "button
+// back|forward" sends a mouse side button press and release.
 // Never packaged.
 #define _GNU_SOURCE
 #include <dlfcn.h>
@@ -18,6 +21,7 @@
 #include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
+#include <linux/input-event-codes.h>
 #include <wayland-server-core.h>
 #include <wlr/backend.h>
 #include <wlr/interfaces/wlr_touch.h>
@@ -29,6 +33,7 @@ static struct wlr_touch touch;
 static const struct wlr_pointer_impl pointer_impl = { .name = "test-touchpad" };
 static struct wlr_pointer pointer;
 static bool with_pinch;
+static bool with_nav;
 static const struct wlr_tablet_impl tablet_impl = { .name = "test-tablet" };
 static struct wlr_tablet tablet;
 static struct wlr_tablet_tool pen = {
@@ -82,21 +87,60 @@ static void pinch_sample(uint32_t ms, int phase, double value)
 	}
 }
 
+static void nav_axis(uint32_t ms, double delta)
+{
+	struct wlr_pointer_axis_event event = {
+		.pointer = &pointer, .time_msec = ms,
+		.source = WL_POINTER_AXIS_SOURCE_FINGER,
+		.orientation = WL_POINTER_AXIS_HORIZONTAL_SCROLL,
+		.relative_direction = WL_POINTER_AXIS_RELATIVE_DIRECTION_IDENTICAL,
+		.delta = delta, .delta_discrete = 0,
+	};
+	wl_signal_emit_mutable(&pointer.events.axis, &event);
+	wl_signal_emit_mutable(&pointer.events.frame, &pointer);
+}
+
+static void nav_button(uint32_t ms, uint32_t button)
+{
+	struct wlr_pointer_button_event event = {
+		.pointer = &pointer, .time_msec = ms, .button = button,
+		.state = WL_POINTER_BUTTON_STATE_PRESSED,
+	};
+	wl_signal_emit_mutable(&pointer.events.button, &event);
+	event.state = WL_POINTER_BUTTON_STATE_RELEASED;
+	wl_signal_emit_mutable(&pointer.events.button, &event);
+	wl_signal_emit_mutable(&pointer.events.frame, &pointer);
+}
+
 static int receive(int fd, uint32_t mask, void *data)
 {
-	char line[128], kind[8];
+	char line[128], kind[16], action[16];
 	int id;
 	double x = 0, y = 0, x2, y2;
 	(void)mask; (void)data;
 	ssize_t n = recv(fd, line, sizeof(line) - 1, MSG_DONTWAIT);
 	if (n <= 0) return 0;
 	line[n] = 0;
-	int fields = sscanf(line, "%7s %d %lf %lf %lf %lf", kind, &id, &x, &y, &x2, &y2);
-	if (fields < 2) return 0;
 	struct timespec now;
 	clock_gettime(CLOCK_MONOTONIC, &now);
 	uint32_t ms = now.tv_sec * 1000 + now.tv_nsec / 1000000;
-	if (with_pinch && !strcmp(kind, "point")) {
+	if (with_nav) {
+		int parts = sscanf(line, "%15s %15s %lf", kind, action, &x);
+		if (parts >= 2 && !strcmp(kind, "button")) {
+			if (!strcmp(action, "back")) nav_button(ms, BTN_BACK);
+			else if (!strcmp(action, "forward")) nav_button(ms, BTN_FORWARD);
+			return 0;
+		}
+		if (parts >= 2 && !strcmp(kind, "axis")) {
+			if (!strcmp(action, "stop")) nav_axis(ms, 0);
+			else if (parts == 3 && (!strcmp(action, "begin") || !strcmp(action, "update")))
+				nav_axis(ms, x);
+			return 0;
+		}
+	}
+	int fields = sscanf(line, "%15s %d %lf %lf %lf %lf", kind, &id, &x, &y, &x2, &y2);
+	if (fields < 2) return 0;
+	if ((with_pinch || with_nav) && !strcmp(kind, "point")) {
 		struct wlr_pointer_motion_absolute_event event = {
 			.pointer = &pointer, .time_msec = ms, .x = x, .y = y,
 		};
@@ -151,7 +195,9 @@ bool wlr_backend_start(struct wlr_backend *backend)
 	wl_signal_emit_mutable(&backend->events.new_input, &touch.base);
 	const char *pinch_enabled = getenv("LUMEN_TEST_PINCH");
 	with_pinch = pinch_enabled && !strcmp(pinch_enabled, "1");
-	if (with_pinch) {
+	const char *nav_enabled = getenv("LUMEN_TEST_NAV");
+	with_nav = nav_enabled && !strcmp(nav_enabled, "1");
+	if (with_pinch || with_nav) {
 		wlr_pointer_init(&pointer, &pointer_impl, "Test touchpad");
 		wl_signal_emit_mutable(&backend->events.new_input, &pointer.base);
 	}

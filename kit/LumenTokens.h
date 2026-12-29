@@ -328,6 +328,11 @@ static const double LMZoomMin = 0.25;
 static const double LMZoomMax = 8;
 static const double LMZoomTextMin = 0.5;
 static const double LMZoomTextMax = 4;
+static const double LMNavigationEdge = 24;
+static const double LMNavigationSlop = 8;
+static const double LMNavigationDistance = 96;
+static const double LMNavigationDominance = 1.6;
+static const double LMNavigationCueMaxWidth = 260;
 
 typedef struct { double milliseconds, x1, y1, x2, y2; } LMMotionSpec;
 static const LMMotionSpec LMMotionPress = {80, 0.2, 0, 0, 1};

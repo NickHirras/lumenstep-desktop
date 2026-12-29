@@ -529,7 +529,7 @@
     [timedRows release];
     [motion stop]; [motion setLayoutDelegate:nil]; [motion release];
     [matches release];
-    [openGroup release]; [shortcuts release]; [hoverKey release]; [folderNavigation release];
+    [openGroup release]; [forwardGroup release]; [shortcuts release]; [hoverKey release]; [folderNavigation release];
     [keys release]; [titles release]; [buttons release]; [closers release];
     [groupHeadings release]; [collapsedGroups release]; [dropTarget release];
     [super dealloc];
@@ -821,6 +821,7 @@
     while (archiveHeading && openCount && [owner isArchivedTabID:[[keys objectAtIndex:openCount-1] integerValue]])
         --openCount;
     if (openCount == [keys count]) showingArchive = NO;
+    if (forwardGroup && ![self forwardGroupMember]) { [forwardGroup release]; forwardGroup = nil; }
     if ([groupHeadings count]) {
         NSMutableSet *live = [NSMutableSet set];
         for (NSNumber *item in keys) {

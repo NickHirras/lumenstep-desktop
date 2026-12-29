@@ -214,6 +214,75 @@
 - (void)backend:(StoreAPTBackend *)b didLoadCatalog:(NSDictionary *)catalog {
     [super backend:b didLoadCatalog:catalog];
     NSDictionary *packages = [catalog objectForKey:@"byName"];
+    if (getenv("LUMEN_STORE_NAVIGATION_TEST")) {
+        [window makeKeyAndOrderFront:nil];
+        [self selectCategory:StoreCategoryDiscover];
+        [navigationBack removeAllObjects]; [navigationForward removeAllObjects];
+        StorePackage *candidate = nil;
+        for (StorePackage *item in [packages allValues])
+            if (![item edition] && [[item name] length]) { candidate = item; break; }
+        NSCAssert(candidate, @"A package is available for browsing");
+        [self openPackageDetail:candidate];
+        NSCAssert(detailPackage == candidate && [self navigationAvailable:-1], @"Package detail has a Back destination");
+        [self lumenNavigate:-1 at:NSMakePoint(-1,-1)];
+        NSCAssert(!detailPackage && [self navigationAvailable:1], @"Back leaves detail with Forward available");
+        [self lumenNavigate:1 at:NSMakePoint(-1,-1)];
+        NSCAssert(detailPackage == candidate, @"Forward reopens the same package");
+        [self lumenNavigate:-1 at:NSMakePoint(-1,-1)];
+        [navigationBack removeAllObjects]; [navigationForward removeAllObjects];
+        NSCAssert(![self navigationAvailable:-1] && ![self navigationAvailable:1], @"Root has no invented history");
+        NSDictionary *priorInventory = [[[inventory objectForKey:@"flatpak"] retain] autorelease];
+        StorePackage *edition = [StorePackage edition:[NSDictionary dictionaryWithObjectsAndKeys:
+            @"org.example.Nav", @"id", @"org.example.Nav", @"name", @"Navigation fixture", @"title", nil] provider:@"flatpak"];
+        [inventory setObject:[NSDictionary dictionaryWithObject:edition forKey:[edition name]] forKey:@"flatpak"];
+        [self openPackageDetail:edition];
+        [self lumenNavigate:-1 at:NSMakePoint(-1,-1)];
+        NSCAssert([self navigationAvailable:1], @"Provider package has a Forward destination");
+        [self lumenNavigate:1 at:NSMakePoint(-1,-1)];
+        NSCAssert([[detailPackage name] isEqual:[edition name]], @"Forward restores provider package");
+        [self lumenNavigate:-1 at:NSMakePoint(-1,-1)];
+        if (priorInventory) [inventory setObject:priorInventory forKey:@"flatpak"];
+        else [inventory removeObjectForKey:@"flatpak"];
+        [navigationBack removeAllObjects]; [navigationForward removeAllObjects];
+        [self selectCategory:StoreCategoryInstalled];
+        NSCAssert([self navigationAvailable:-1], @"Category has a Back destination");
+        [self lumenNavigate:-1 at:NSMakePoint(-1,-1)];
+        NSCAssert(activeCategory == StoreCategoryDiscover && [self navigationAvailable:1], @"Back preserves Forward");
+        [self lumenNavigate:1 at:NSMakePoint(-1,-1)];
+        NSCAssert(activeCategory == StoreCategoryInstalled, @"Forward restores category");
+        [searchField setStringValue:@"fixture"]; [self applySearchNow];
+        NSCAssert([searchQuery isEqual:@"fixture"], @"Search committed");
+        [self lumenNavigate:-1 at:NSMakePoint(-1,-1)];
+        NSCAssert(![searchQuery length] && [self navigationAvailable:1], @"Back restores the unsearched category");
+        [self lumenNavigate:1 at:NSMakePoint(-1,-1)];
+        NSCAssert([searchQuery isEqual:@"fixture"], @"Forward restores search");
+        [searchField setStringValue:[candidate name]]; [self applySearchNow];
+        NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:10];
+        while ([requests objectForKey:@"matches"] && [deadline timeIntervalSinceNow] > 0)
+            [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.02]];
+        NSCAssert(![requests objectForKey:@"matches"] && results->grid.count, @"Search returns fixture package");
+        NSCAssert([results selectRow:0], @"Search result selected");
+        NSString *priorSelection = [[[results selected] copy] autorelease];
+        [self openPackageDetail:candidate];
+        [self lumenNavigate:-1 at:NSMakePoint(-1,-1)];
+        deadline = [NSDate dateWithTimeIntervalSinceNow:10];
+        while (navigationPending && [deadline timeIntervalSinceNow] > 0)
+            [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.02]];
+        NSCAssert(!navigationPending && [[results selected] isEqual:priorSelection], @"Returning to search restores the selected result after asynchronous loading");
+        [self lumenNavigate:-1 at:NSMakePoint(-1,-1)];
+        [self selectCategory:StoreCategoryUpdates];
+        NSCAssert(![self navigationAvailable:1], @"A new visit drops Forward");
+        editingRepo = YES;
+        NSCAssert(![self navigationAvailable:-1], @"Repository editor cannot be replayed");
+        editingRepo = NO;
+        [LMReview presentIn:window header:0 title:@"Review" explanation:@"A test question" confirm:@"Continue" target:nil action:NULL];
+        NSCAssert(![self navigationAvailable:-1], @"A review blocks navigation");
+        [LMReview cancelActiveIn:window];
+        [self selectCategory:StoreCategoryDiscover];
+        [navigationBack removeAllObjects]; [navigationForward removeAllObjects];
+        NSLog(@"Store navigation regression passed");
+        exit(0);
+    }
     for (NSString *name in [NSArray arrayWithObjects:@"firefox", @"chromium-browser", @"thunderbird", nil]) {
         StorePackage *app = [packages objectForKey:name];
         if (app && [[app version] rangeOfString:@"1snap1"].length)

@@ -29,6 +29,8 @@
 @end
 
 @interface LCCameraController (JobActions)
+- (NSString *)lumenNavigationTitle:(NSInteger)direction at:(NSPoint)point;
+- (void)lumenNavigate:(NSInteger)direction at:(NSPoint)point;
 - (void)startBatch:(NSArray *)items;
 - (void)reopen:(id)sender;
 - (void)toggleInspector:(id)sender;
@@ -77,6 +79,17 @@
     assert(inspectorVisible && ![self isAnimatingLayout] && [self inspectorTransitionProgress] == 1.0);
     [self setViewMode:LCModeLoupe];
     assert([[self modeSegments] selectedIndex] == 1 && ![self isAnimatingLayout] && [self loupeTransitionProgress] == 1.0);
+    NSPoint keyboard = NSMakePoint(-1,-1);
+    NSString *viewedPhoto = [[[self focusedItem] itemId] copy];
+    assert([[self lumenNavigationTitle:-1 at:keyboard] isEqual:@"Gallery"]);
+    [self lumenNavigate:-1 at:keyboard];
+    assert([self viewMode] == LCModeGrid);
+    assert(![self lumenNavigationTitle:-1 at:keyboard]);
+    assert([[self lumenNavigationTitle:1 at:keyboard] isEqual:@"Photo"]);
+    [self lumenNavigate:1 at:keyboard];
+    assert([self viewMode] == LCModeLoupe && [[[self focusedItem] itemId] isEqual:viewedPhoto]);
+    assert(![self lumenNavigationTitle:1 at:keyboard]);
+    [viewedPhoto release];
     [self setViewMode:LCModeGrid];
     assert([[self modeSegments] selectedIndex] == 0 && ![self isAnimatingLayout] && [self loupeTransitionProgress] == 0.0);
     [self filterNewPhotos:nil];

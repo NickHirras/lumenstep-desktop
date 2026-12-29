@@ -104,6 +104,11 @@ static const NSUInteger kMaxRecent = 100;
     return [navStack objectAtIndex:(NSUInteger)navIndex];
 }
 
+- (NSString *)wordInDirection:(NSInteger)direction {
+    if (direction == -1 ? ![self canGoBack] : direction != 1 || ![self canGoForward]) return nil;
+    return [[navStack objectAtIndex:navIndex + direction] objectForKey:@"word"];
+}
+
 - (BOOL)canGoBack {
     return navIndex > 0;
 }

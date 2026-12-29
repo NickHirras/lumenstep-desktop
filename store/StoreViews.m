@@ -3,6 +3,7 @@
 #define _GNU_SOURCE
 #endif
 #import "StoreViews.h"
+#import "../kit/LumenNavigation.h"
 #import "StorePlan.h"
 #import "../kit/LumenChoice.h"
 #include "StoreWorker.inc"
@@ -20,6 +21,10 @@
 #import "../kit/LumenCheckpoint.inc"
 #import "../kit/LumenFormats.h"
 #import <GNUstepGUI/GSTheme.h>
+
+@interface StoreAppController (NavigationSources)
+- (NSDictionary *)availableApps;
+@end
 
 #define F(...) [NSString stringWithFormat:__VA_ARGS__]
 // A count of packages as the account writes numbers: "3,001". A catalog has tens of thousands.
@@ -1770,12 +1775,7 @@ static LMIcon iconForCategory(StoreCategory cat) {
         if (!composing) {
             NSString *chars = [event charactersIgnoringModifiers];
             unichar ch = [chars length] == 1 ? [chars characterAtIndex:0] : 0;
-            NSUInteger flags = [event modifierFlags];
             if (ch == 0x1b) {
-                [(StoreAppController *)[self delegate] navigateBack:self];
-                return;
-            }
-            if ((flags & NSAlternateKeyMask) && ch == NSLeftArrowFunctionKey && ![resp isKindOfClass:[NSText class]]) {
                 [(StoreAppController *)[self delegate] navigateBack:self];
                 return;
             }
@@ -1830,6 +1830,7 @@ static NSString *namesInWords(NSArray *names, NSUInteger limit, NSString *more);
     [allPackages release]; [featuredPackages release]; [repositories release]; [packagesByName release];
     [firmwareDevices release]; [firmwareStatus release]; [firmwareError release];
     [searchQuery release]; [savedSelection release]; [catalogError release];
+    [navigationBack release]; [navigationForward release]; [navigationPending release];
     [detailPackage release]; [detailScreenshots release]; [screenshotStatus release];
     [startupLocalDeb release]; [startupPackage release]; [startupView release];
     [kinds cancel]; [kinds release];
@@ -1986,6 +1987,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     NSMenu *edit = [[[NSApp mainMenu] itemAtIndex:1] submenu];
     [[edit addItemWithTitle:@"Find" action:@selector(focusSearch:) keyEquivalent:@"f"] setTarget:self];
     [[browse addItemWithTitle:@"Back" action:@selector(navigateBack:) keyEquivalent:@"["] setTarget:self];
+    [[browse addItemWithTitle:@"Forward" action:@selector(navigateForward:) keyEquivalent:@"]"] setTarget:self];
     [[browse addItemWithTitle:@"Open a File…" action:@selector(openLocal:) keyEquivalent:@"o"] setTarget:self];
     [[browse addItemWithTitle:@"Reload" action:@selector(refreshCatalog:) keyEquivalent:@"r"] setTarget:self];
     [[browse addItemWithTitle:@"Check for Updates" action:@selector(checkForUpdates:) keyEquivalent:@"R"] setTarget:self];
@@ -2006,6 +2008,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
     if (sel_isEqual([item action], @selector(showActivity:)) || sel_isEqual([item action], @selector(reopen:))) return YES;
     if (![self canNavigate]) return NO;
+    if (sel_isEqual([item action], @selector(navigateForward:))) return [self navigationAvailable:1];
     if (sel_isEqual([item action], @selector(refreshCatalog:))) return !job && !loading && !refreshing;
     if (sel_isEqual([item action], @selector(openLocal:))) return !job;
     if (sel_isEqual([item action], @selector(checkForUpdates:))) return [self canCheckForUpdates];
@@ -2064,6 +2067,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     sourceErrors = [NSMutableDictionary new]; sourceResults = [NSMutableDictionary new];
     preferredSource = [[[NSUserDefaults standardUserDefaults] stringForKey:@"StorePreferredSource"] copy];
     searchQuery = [@"" copy];
+    navigationBack = [NSMutableArray new]; navigationForward = [NSMutableArray new];
     pageProgress = 1.0;
     pageTransition = [[LMTransition alloc] initWithSpring:LMSpringSpatialDefault];
     [pageTransition seek:1.0];
@@ -2331,7 +2335,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         width = MAX(1, detailW - minLead - trailingHeaderReserve);
     }
 
-    BOOL goBack = detailPackage || editingRepo || [searchQuery length];
+    BOOL goBack = detailPackage || editingRepo || [searchQuery length] || [self navigationAvailable:-1];
     BOOL showBack = compact || goBack;
     BOOL narrow = width < LMLayoutInspectorOverlayMin * scale;
     NSString *backLabel = goBack ? @"Back" : @"Browse";
@@ -2862,7 +2866,16 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     }
     [self mergeApps:rows];
     [self putAppsFirst:rows];
+    BOOL restoreVisit = navigationPending && [searchQuery isEqual:[navigationPending objectForKey:@"query"]] &&
+        activeCategory == [[navigationPending objectForKey:@"category"] integerValue] &&
+        ![requests objectForKey:@"matches"] && ![requests objectForKey:@"find.snap"] &&
+        ![requests objectForKey:@"find.flatpak"];
+    if (restoreVisit) selected = [navigationPending objectForKey:@"selection"];
     [results display:rows selected:selected];
+    if (restoreVisit) {
+        [results scrollPoint:[[navigationPending objectForKey:@"listPosition"] pointValue]];
+        [navigationPending release]; navigationPending = nil;
+    }
     [self loadIcons];
     NSMutableArray *titles = [NSMutableArray array];
     for (NSUInteger i = 0; i < categoryCount; i++) [titles addObject:[StoreValidators titleForCategory:categories[i]]];
@@ -2895,8 +2908,74 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     [lightboxWindow close];
 }
 
+// A history entry records only browsing state. It never records a transaction,
+// an authorization, or the repository editor and cannot replay those actions.
+- (NSDictionary *)navigationPlace {
+    return [NSDictionary dictionaryWithObjectsAndKeys:
+        [NSNumber numberWithInteger:activeCategory], @"category",
+        searchQuery ?: @"", @"query",
+        detailPackage ? [detailPackage name] : @"", @"package",
+        [detailPackage provider] ?: @"", @"provider",
+        [results selected] ?: @"", @"selection",
+        [NSNumber numberWithInteger:[filter selectedIndex]], @"filter",
+        [NSValue valueWithPoint:[results visibleRect].origin], @"listPosition",
+        [NSValue valueWithPoint:[page visibleRect].origin], @"pagePosition", nil];
+}
+- (void)rememberNavigation {
+    if (restoringNavigation || editingRepo || !navigationBack) return;
+    [navigationPending release]; navigationPending = nil;
+    LMNavigationPush(navigationBack, [self navigationPlace]);
+    [navigationForward removeAllObjects];
+}
+- (StorePackage *)navigationPackage:(NSDictionary *)place {
+    NSString *name = [place objectForKey:@"package"], *provider = [place objectForKey:@"provider"];
+    if (![provider length] || [provider isEqual:@"apt"]) return [packagesByName objectForKey:name];
+    for (StorePackage *pkg in [[self availableApps] allValues])
+        if ([[pkg name] isEqual:name] && [[pkg provider] isEqual:provider]) return pkg;
+    return nil;
+}
+- (BOOL)navigationAvailable:(NSInteger)direction {
+    if (![window isKeyWindow] || ![self canNavigate] || editingRepo || [lightboxWindow isVisible]) return NO;
+    NSArray *stack = direction == -1 ? navigationBack : direction == 1 ? navigationForward : nil;
+    NSDictionary *place = [stack lastObject];
+    NSString *name = [place objectForKey:@"package"];
+    return place && (![name length] || [self navigationPackage:place]);
+}
+- (NSString *)lumenNavigationTitle:(NSInteger)direction at:(NSPoint)point {
+    (void)point;
+    if (![self navigationAvailable:direction]) return nil;
+    NSDictionary *place = [(direction < 0 ? navigationBack : navigationForward) lastObject];
+    NSString *name = [place objectForKey:@"package"];
+    if ([name length]) return [[self navigationPackage:place] displayName] ?: name;
+    NSString *query = [place objectForKey:@"query"];
+    return [query length] ? query : [StoreValidators nameForCategory:[[place objectForKey:@"category"] integerValue]];
+}
+- (void)lumenNavigate:(NSInteger)direction at:(NSPoint)point {
+    if (![self lumenNavigationTitle:direction at:point]) return;
+    NSMutableArray *from = direction < 0 ? navigationBack : navigationForward;
+    NSMutableArray *to = direction < 0 ? navigationForward : navigationBack;
+    NSDictionary *place = [[LMNavigationPop(from) retain] autorelease];
+    // Resolve before changing the query, which clears transient provider results.
+    StorePackage *target = [[self navigationPackage:place] retain];
+    LMNavigationPush(to, [self navigationPlace]);
+    restoringNavigation = YES;
+    [self selectCategory:[[place objectForKey:@"category"] integerValue]];
+    NSString *query = [place objectForKey:@"query"];
+    [navigationPending release]; navigationPending = [query length] ? [place copy] : nil;
+    if ([query length]) { [searchField setStringValue:query]; [self applySearchNow]; }
+    [filter setSelectedIndex:[[place objectForKey:@"filter"] integerValue]];
+    [self publishResults:[place objectForKey:@"selection"]];
+    [results scrollPoint:[[place objectForKey:@"listPosition"] pointValue]];
+    NSString *name = [place objectForKey:@"package"];
+    if ([name length]) [self openPackageDetail:target];
+    [target release];
+    [page scrollPoint:[[place objectForKey:@"pagePosition"] pointValue]];
+    restoringNavigation = NO;
+}
+
 - (void)selectCategory:(StoreCategory)cat {
     if (![self canNavigate]) return;
+    if (detailPackage || [searchQuery length] || cat != activeCategory) [self rememberNavigation];
     [self reopen:nil];
     [window makeFirstResponder:nil];
     [searchTimer invalidate];
@@ -2921,8 +3000,12 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
 - (void)openPackageDetail:(StorePackage *)pkg fetchMedia:(BOOL)fetch {
     submitAfterSearch = NO;
     if (!pkg || ![self canNavigate]) return;
-    if ([pkg edition]) { [self openEdition:pkg]; return; }
+    if ([pkg edition]) {
+        if (detailPackage != pkg) [self rememberNavigation];
+        [self openEdition:pkg]; return;
+    }
     if ([packagesByName objectForKey:[pkg name]] != pkg) return;
+    if (detailPackage != pkg) [self rememberNavigation];
     [self leaveDetail];
     replace(&detailPackage, pkg);
     replace(&launchCommand, launchArguments(pkg));
@@ -2950,6 +3033,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
 - (void)navigateBack:(id)sender {
     submitAfterSearch = NO;
     if (![self canNavigate]) return;
+    if (!editingRepo && [self navigationAvailable:-1]) { [self lumenNavigate:-1 at:NSMakePoint(-1, -1)]; return; }
     if (detailPackage || editingRepo) {
         BOOL local = [[detailPackage localDebPath] length] > 0;
         [window makeFirstResponder:nil];
@@ -2967,6 +3051,8 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         [window makeFirstResponder:showNavigation ? (NSView *)navigation : [self showPage] ? (NSView *)page : results];
     }
 }
+
+- (void)navigateForward:(id)sender { (void)sender; [self lumenNavigate:1 at:NSMakePoint(-1, -1)]; }
 
 - (void)focusSearch:(id)sender {
     if (![self canNavigate]) return;
@@ -3024,11 +3110,13 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     if (![self canNavigate]) return;
     NSString *q = [[[searchField stringValue] stringByTrimmingCharactersInSet:
         [NSCharacterSet whitespaceAndNewlineCharacterSet]] lowercaseString];
+    if (!restoringNavigation && ![q isEqual:searchQuery]) { [navigationPending release]; navigationPending = nil; }
     if ([q isEqual:searchQuery]) {
         [results setNeedsDisplay:YES];
         [self layoutMainWindow];
         return;
     }
+    if (([q length] == 0) != ([searchQuery length] == 0)) [self rememberNavigation];
     if (![searchQuery length]) {
         savedPosition = [results visibleRect].origin;
         replace(&savedSelection, [results selected]);

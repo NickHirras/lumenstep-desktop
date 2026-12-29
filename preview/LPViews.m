@@ -11,6 +11,7 @@
 #include <sys/file.h>
 #import "../kit/LumenUtility.inc"
 #import "../kit/LumenViewport.h"
+#import "../kit/LumenNavigation.h"
 #import "../kit/LumenForm.inc"
 #import "../kit/LumenProgress.inc"
 #define LUMEN_PRINT_EXTERNAL_PROGRESS 1
@@ -1152,7 +1153,8 @@ static const CGFloat kOutlineRowH = LMSizeRow;
 }
 - (BOOL)previewRow:(NSUInteger)i {
     if (![self lumenAccessibilityFocusAtIndex:i]) return NO;
-    [controller scrollToPage:[self pageAtRow:i]];
+    if (showOutline) [controller jumpToPage:[self pageAtRow:i]];
+    else [controller scrollToPage:[self pageAtRow:i]];
     return YES;
 }
 - (BOOL)lumenAccessibilityActivateAtIndex:(NSUInteger)i {
@@ -1632,6 +1634,12 @@ static const CGFloat kPageGap   = LMLayoutPageInset;
     else if ([phase isEqual:@"up"]) [self finishInk];
 }
 
+- (BOOL)navigationInteractionActive { return panning || dragging || dragInk || hasPendingCrop; }
+- (BOOL)lumenAllowsNavigationSwipeAt:(NSPoint)point {
+    return !penNear && ![self navigationInteractionActive]
+        && [controller activeTool] == LPToolSelect
+        && NSWidth([self bounds]) <= NSWidth([self visibleRect]);
+}
 - (void)mouseDown:(NSEvent *)event {
     if ([controller activeTool] == LPToolFreehand) {
         if (!penNear) [self startInk:[event locationInWindow] pressure:1 erase:NO];
@@ -1657,6 +1665,7 @@ static const CGFloat kPageGap   = LMLayoutPageInset;
 
     if (tool == LPToolSelect) {
         panning = YES;
+        panMoved = NO;
         panStart = [event locationInWindow];
         panOrigin = [self visibleRect].origin;
         NSPoint srcPt = [doc sourcePointFromDisplayPoint:dispPt onPage:page];
@@ -1716,6 +1725,8 @@ static const CGFloat kPageGap   = LMLayoutPageInset;
     }
     if (panning) {
         NSPoint now = [event locationInWindow];
+        if (hypot(now.x-panStart.x,now.y-panStart.y) >= LMDragThreshold) panMoved = YES;
+        if (!panMoved) return;
         [self scrollPoint:NSMakePoint(panOrigin.x+panStart.x-now.x,panOrigin.y+now.y-panStart.y)];
         return;
     }
@@ -1738,7 +1749,23 @@ static const CGFloat kPageGap   = LMLayoutPageInset;
         if (!penNear) [self finishInk];
         return;
     }
-    panning = NO;
+    if (panning) {
+        panning = NO;
+        NSPoint end = [event locationInWindow];
+        if (!panMoved && !penNear && !selectedAnnotUID && [controller activeTool] == LPToolSelect
+            && hypot(end.x-panStart.x,end.y-panStart.y) < LMDragThreshold && !([event modifierFlags] & NSAlternateKeyMask)) {
+            NSPoint cp = [self convertPoint:end fromView:nil];
+            NSInteger page = [self pageIndexContainingCanvasPoint:cp];
+            if (page >= 0) {
+                NSRect rect = [self rectForPage:(NSUInteger)page];
+                CGFloat scale = [controller zoomScale];
+                NSPoint point = NSMakePoint((cp.x-rect.origin.x)/scale,(cp.y-rect.origin.y)/scale);
+                NSUInteger target = [[controller document] internalLinkPageAtDisplayPoint:point onPage:(NSUInteger)page];
+                if (target != NSNotFound) [controller jumpToPage:target];
+            }
+        }
+        return;
+    }
     if (!dragging) return;
     dragging = NO;
     LPDocument *doc = [controller document];
@@ -1804,6 +1831,8 @@ static const CGFloat kPageGap   = LMLayoutPageInset;
 }
 
 - (void)keyDown:(NSEvent *)event {
+    // An unavailable history command leaves the page and pending crop in place.
+    if (LMNavigationKey(event)) return;
     NSString *chars = [event charactersIgnoringModifiers];
     if (![chars length]) { [super keyDown:event]; return; }
     unichar c = [chars characterAtIndex:0];
@@ -2387,6 +2416,7 @@ enum { kTextPaneTop = 86, kTextPaneRow = LMSizeControl + LMSpace2 };
 // --- LPWindowController ---
 
 @interface LPWindowController (Internal)
+- (void)jumpToMatch:(LPSearchMatch *)match;
 - (void)applyAppearance;
 - (void)syncSubbarDisclosuresAnimated:(BOOL)animated;
 - (void)stopDisclosureTimer;
@@ -2411,6 +2441,7 @@ enum { kTextPaneTop = 86, kTextPaneRow = LMSizeControl + LMSpace2 };
     CGFloat zoom, floor;
     BOOL fit, widthOnly, continuous, outline, loaded, textNoticeDismissed;
     LMCheckpoint *writer;
+    NSMutableArray *backJumps, *forwardJumps;
     int lock;
     LPTabItemButton *button;
     LMTabCloseButton *closeButton;
@@ -2420,6 +2451,8 @@ enum { kTextPaneTop = 86, kTextPaneRow = LMSizeControl + LMSpace2 };
 - (instancetype)init {
     if ((self=[super init])) {
         lock = -1;
+        backJumps = [NSMutableArray new];
+        forwardJumps = [NSMutableArray new];
         fit = continuous = YES;
         zoom = 1;
     }
@@ -2428,6 +2461,8 @@ enum { kTextPaneTop = 86, kTextPaneRow = LMSizeControl + LMSpace2 };
 - (void)dealloc {
     [doc release];
     [writer release];
+    [backJumps release];
+    [forwardJumps release];
     if (lock>=0) close(lock);
     [super dealloc];
 }
@@ -4254,6 +4289,61 @@ static void LPReparentPreservingFocus(NSWindow *win, NSView *child, NSView *newP
     [surface setNeedsDisplay:YES];
 }
 
+// Store the offset in document units so a zoom or resize between jumps
+// keeps the same part of the page in view.
+- (NSDictionary *)jumpLocation {
+    if (!activeTab || currentPage >= [document pageCount]) return nil;
+    NSRect page = [canvasView rectForPage:currentPage];
+    NSPoint origin = [[canvasScroll contentView] bounds].origin;
+    NSPoint offset = NSMakePoint((origin.x-page.origin.x)/zoomScale,(origin.y-page.origin.y)/zoomScale);
+    return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithUnsignedInteger:currentPage],@"page",
+        [NSValue valueWithPoint:offset],@"offset",nil];
+}
+- (void)rememberJumpFrom:(NSDictionary *)origin {
+    if (!origin || [origin isEqual:[self jumpLocation]]) return;
+    LMNavigationPush(activeTab->backJumps, origin);
+    [activeTab->forwardJumps removeAllObjects];
+}
+- (void)jumpToPage:(NSUInteger)pageIndex {
+    if (!document || pageIndex >= [document pageCount] || [canvasView navigationInteractionActive]) return;
+    NSDictionary *origin = [self jumpLocation];
+    [self scrollToPage:pageIndex];
+    [self rememberJumpFrom:origin];
+}
+- (id)lumenNavigationIdentity { return activeTab; }
+- (NSString *)lumenNavigationTitle:(NSInteger)direction at:(NSPoint)point {
+    if (!activeTab || operation || LMWindowHasActiveSheet(window) || [canvasView navigationInteractionActive]) return nil;
+    if (![backBtn isHidden] || sidebarTemporary) return direction < 0 ? @"Back" : nil;
+    NSMutableArray *stack = direction < 0 ? activeTab->backJumps : activeTab->forwardJumps;
+    NSDictionary *target = [stack lastObject];
+    NSUInteger page = [[target objectForKey:@"page"] unsignedIntegerValue];
+    if (!target || page >= [document pageCount]) return nil;
+    return [NSString stringWithFormat:@"Page %lu", (unsigned long)(page+1)];
+}
+- (void)lumenNavigate:(NSInteger)direction at:(NSPoint)point {
+    if (![self lumenNavigationTitle:direction at:point]) return;
+    if (![backBtn isHidden] || sidebarTemporary) {
+        if (direction < 0) {
+            if (sidebarTemporary) [self toggleSidebar:nil];
+            else [self toggleInspector:nil];
+        }
+        return;
+    }
+    NSMutableArray *stack = direction < 0 ? activeTab->backJumps : activeTab->forwardJumps;
+    NSDictionary *location = [self jumpLocation];
+    NSDictionary *target = LMNavigationPop(stack);
+    LMNavigationPush(direction < 0 ? activeTab->forwardJumps : activeTab->backJumps, location);
+    NSUInteger page = [[target objectForKey:@"page"] unsignedIntegerValue];
+    [self scrollToPage:page];
+    NSRect rect = [canvasView rectForPage:page];
+    NSPoint offset = [[target objectForKey:@"offset"] pointValue];
+    NSClipView *clip = [canvasScroll contentView];
+    layingOut = YES;
+    [clip scrollToPoint:NSMakePoint(rect.origin.x+offset.x*zoomScale,rect.origin.y+offset.y*zoomScale)];
+    [canvasScroll reflectScrolledClipView:clip];
+    layingOut = NO;
+}
+
 - (void)canvasScrolled:(NSNotification *)note {
     if (!layingOut) [self selectPageFromCanvasScroll];
 }
@@ -4804,7 +4894,7 @@ static void LPReparentPreservingFocus(NSWindow *win, NSView *child, NSView *newP
     }
     if (currentMatchIndex < 0 && [searchMatches count]) {
         currentMatchIndex = 0;
-        if (searchPreferredPage < 0) [self revealMatch:[searchMatches objectAtIndex:0]];
+        if (searchPreferredPage < 0) [self jumpToMatch:[searchMatches objectAtIndex:0]];
     }
     BOOL givenUp = NO;
     if (searchReading && [searchReading timeOnPage] > LPPagePatience && [searchReading pagesTaken] == searchScannedPage) {
@@ -4878,12 +4968,19 @@ static void LPReparentPreservingFocus(NSWindow *win, NSView *child, NSView *newP
         [NSDictionary dictionaryWithObject:status forKey:NSAccessibilityAnnouncementKey]);
 }
 
+- (void)jumpToMatch:(LPSearchMatch *)match {
+    if ([canvasView navigationInteractionActive]) return;
+    NSDictionary *origin = [self jumpLocation];
+    [self revealMatch:match];
+    [self rememberJumpFrom:origin];
+}
+
 - (void)findNextMatch:(id)sender {
     if ([searchMatches count] == 0) return;
     searchPreferredPage = -1;
     currentMatchIndex = (currentMatchIndex + 1) % (NSInteger)[searchMatches count];
     LPSearchMatch *m = [searchMatches objectAtIndex:(NSUInteger)currentMatchIndex];
-    [self revealMatch:m];
+    [self jumpToMatch:m];
     [canvasView setNeedsDisplay:YES];
     [surface setNeedsDisplay:YES];
 }
@@ -4893,7 +4990,7 @@ static void LPReparentPreservingFocus(NSWindow *win, NSView *child, NSView *newP
     searchPreferredPage = -1;
     currentMatchIndex = (currentMatchIndex - 1 + (NSInteger)[searchMatches count]) % (NSInteger)[searchMatches count];
     LPSearchMatch *m = [searchMatches objectAtIndex:(NSUInteger)currentMatchIndex];
-    [self revealMatch:m];
+    [self jumpToMatch:m];
     [canvasView setNeedsDisplay:YES];
     [surface setNeedsDisplay:YES];
 }

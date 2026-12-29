@@ -477,6 +477,7 @@ static void LWDrawChannelBadgeArt(NSRect rect, LWChannel *channel, CGFloat radiu
         }
 
         if (!inText && !sheetOpen && root && ![root->backBtn isHidden] &&
+            [root->channelScroll isHidden] && [root->navScroll isHidden] &&
             k == NSLeftArrowFunctionKey && (mods & NSAlternateKeyMask)) {
             [c compactBackAction:self];
             return;
@@ -4371,6 +4372,8 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
         LMLayout cols = LMSidebarColumns(root,self,@selector(layoutViews),workRect,opts);
         BOOL navVisible = !NSIsEmptyRect(cols.navigation);
         BOOL listVisible = !NSIsEmptyRect(cols.list);
+        if (workingMode != LWModeLive || !navVisible || listVisible)
+            forwardToChannels = NO;
         BOOL detailVisible = !NSIsEmptyRect(cols.detail);
         BOOL showBack = !firstRun && ((hasList && !listVisible) || !navVisible);
         [root->sidebarBtn configure:@"Toggle Sidebar" label:@"" selected:navVisible || listVisible palette:LMPaletteCurrent()];
@@ -5722,8 +5725,34 @@ static NSString *LMCastContentTypeForPath(NSString *pathOrURL) {
 
 - (void)resetSidebar:(id)sender { [LMSidebarFor([self rootView],NO) reset]; }
 
+- (NSString *)lumenNavigationTitle:(NSInteger)direction at:(NSPoint)point {
+    LWRootView *root = [self rootView];
+    if ([NSApp keyWindow] != mainWindow || !root || workingMode != LWModeLive ||
+        [root->sidebarBtn isHidden] || ![root->sourceSheet isHidden] ||
+        ![root->directorySheet isHidden]) return nil;
+    LMColumnOptions pages = {.hasNavigation=YES, .hasList=YES};
+    if (!LMSinglePage([root bounds], pages, YES)) return nil;
+    BOOL categories = ![root->navScroll isHidden];
+    BOOL channels = ![root->channelScroll isHidden];
+    if (direction < 0 && channels && !categories) return @"Categories";
+    if (direction > 0 && categories && !channels && forwardToChannels) return @"Channels";
+    return nil;
+}
+- (void)lumenNavigate:(NSInteger)direction at:(NSPoint)point {
+    if (![self lumenNavigationTitle:direction at:point]) return;
+    if (direction < 0) [self compactBackAction:nil];
+    else {
+        forwardToChannels = NO;
+        compactPane = LMList;
+        [self layoutViews];
+        [self focusWorkingPane];
+    }
+}
+
 - (void)compactBackAction:(id)sender {
     LWRootView *root = [self rootView];
+    forwardToChannels = workingMode == LWModeLive && ![root->channelScroll isHidden] &&
+                        [root->navScroll isHidden];
     compactPane = workingMode == LWModeLive && [root->channelScroll isHidden] ? LMList : LMNavigation;
     [self layoutViews];
     [self focusWorkingPane];

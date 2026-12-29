@@ -83,6 +83,8 @@ static NSString *headword(id item) {
 
 @interface LMDictController (Internal)
 - (void)layout;
+- (void)goBack:(id)sender;
+- (void)goForward:(id)sender;
 - (void)layoutFooter;
 - (void)remember;
 - (void)appearance:(id)note;
@@ -1119,6 +1121,16 @@ static NSString *headword(id item) {
 - (void)selectFilterAll:(id)sender { [self setFilter:@"all"]; }
 - (void)selectFilterMenuItem:(id)sender { [self setFilter:[sender representedObject]]; }
 
+- (NSString *)lumenNavigationTitle:(NSInteger)direction at:(NSPoint)point {
+    (void)point;
+    if ([LMReview activeIn:window] || [LMPrintSheet activeIn:window]) return nil;
+    if ([[window firstResponder] isKindOfClass:[LMChoiceMenu class]]) return nil;
+    return [history wordInDirection:direction];
+}
+- (void)lumenNavigate:(NSInteger)direction at:(NSPoint)point {
+    if (![self lumenNavigationTitle:direction at:point]) return;
+    if (direction < 0) [self goBack:self]; else [self goForward:self];
+}
 - (void)goBack:(id)sender {
     if ([history canGoBack] && sender != back) [back acknowledgePress];
     submitted = NO;
@@ -1288,13 +1300,7 @@ static NSString *headword(id item) {
     NSString *s = [event charactersIgnoringModifiers];
     if (![s length] || ![window firstResponder] || [[window firstResponder] isKindOfClass:[LMChoiceMenu class]]) return NO;
     unichar c = [s characterAtIndex:0];
-    if ([event modifierFlags] & NSAlternateKeyMask) {
-        if (![field currentEditor]) {
-            if (c == NSLeftArrowFunctionKey && [history canGoBack]) { [self goBack:self]; return YES; }
-            if (c == NSRightArrowFunctionKey && [history canGoForward]) { [self goForward:self]; return YES; }
-        }
-        return NO;
-    }
+    if ([event modifierFlags] & NSAlternateKeyMask) return NO;
     if ([event modifierFlags] & (NSCommandKeyMask|NSControlKeyMask)) {
         if ([[s lowercaseString] isEqual:@"p"] && !([event modifierFlags] & NSShiftKeyMask)) {
             [self printDefinition:self];

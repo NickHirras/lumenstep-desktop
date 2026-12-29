@@ -924,6 +924,7 @@ static NSString *fieldName(int i) {
             return;
         }
         if (k==NSLeftArrowFunctionKey && (mods&NSAlternateKeyMask) &&
+            (c->guideOpen || c->openBook || c->listen->show) &&
             ![[self firstResponder] isKindOfClass:[NSText class]]) { [c clearDrilldown]; return; }
         if ((mods&(NSCommandKeyMask|NSControlKeyMask)) && [[chars lowercaseString] isEqual:@"w"]) {
             [self performClose:self]; return;
@@ -1097,6 +1098,7 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
     [library release]; [engine release]; [playbackQueue release]; [queueIDs release];
     [suspendedQueue release]; [addedFiles release]; [awayFavorites release]; [awayPlaylists release];
     [history release]; [future release]; [checkpoint release]; [activePlaylist release];
+    [forwardGroupKey release];
     [selectedAlbumFilter release]; [selectedArtistFilter release]; [searchQuery release];
     [editing release]; [tagRevision release]; [statusToast release]; [sectionName release]; [returnKey release]; [searchKey release]; [error release];
     [transcript release]; [phrases release]; [transcriptNote release]; [stagerReport release]; [drawer release];
@@ -1555,6 +1557,7 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
     [self clearDrilldown];
 }
 - (void)selectSection:(LMViewSection)section {
+    [forwardGroupKey release]; forwardGroupKey=nil;
     if ([fileWindow isKeyWindow]) [self showLibrary:nil];
     navigation=NO;
     if (compact) { inspectorVisible=NO; [self hideTranscript:nil]; }
@@ -1577,6 +1580,7 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
     if ([window firstResponder]!=sidebarView && ![stageScroll isHidden]) [window makeFirstResponder:stageView];
 }
 - (void)selectPlaylist:(LMPlaylist *)playlist {
+    [forwardGroupKey release]; forwardGroupKey=nil;
     [playlist retain]; [activePlaylist release]; activePlaylist=playlist;
     [self closeShow]; [self clearSourceSearch];
     guideOpen=NO;
@@ -1586,6 +1590,7 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
     [self reloadUI];
 }
 - (void)openAlbum:(NSString *)album {
+    [forwardGroupKey release]; forwardGroupKey=nil;
     [returnKey release]; returnKey=[[stageView selected] copy];
     selectedAlbumFilter=[album copy];
     NSUInteger i=[visibleIDs indexOfObject:returnKey];
@@ -1593,6 +1598,7 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
     [self reloadUI];
 }
 - (void)openArtist:(NSString *)artist {
+    [forwardGroupKey release]; forwardGroupKey=nil;
     [returnKey release]; returnKey=[[stageView selected] copy];
     selectedArtistFilter=[artist copy]; [self reloadUI];
 }
@@ -1601,6 +1607,28 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
     if (i==NSNotFound) return;
     [stageView selectRow:i];
     [stageView scrollRectToVisible:[stageView rectForRow:i]];
+}
+- (NSString *)lumenNavigationTitle:(NSInteger)direction at:(NSPoint)point {
+    if ([NSApp keyWindow]!=window || [stageScroll isHidden] ||
+        guideOpen || newPlaylistBarVisible || openBook || listen->show) return nil;
+    if (direction<0)
+        return ![back isHidden] && (selectedAlbumFilter || selectedArtistFilter) ? @"Collection" : nil;
+    if (direction>0 && !selectedAlbumFilter && !selectedArtistFilter && forwardGroupKey &&
+        [visibleIDs containsObject:forwardGroupKey])
+        return activeSection==LMViewAlbums ? @"Album" : @"Artist";
+    return nil;
+}
+- (void)lumenNavigate:(NSInteger)direction at:(NSPoint)point {
+    if (![self lumenNavigationTitle:direction at:point]) return;
+    if (direction<0) [self clearDrilldown];
+    else {
+        NSUInteger index=[visibleIDs indexOfObject:forwardGroupKey];
+        LMTrack *group=[stageView->items objectAtIndex:index];
+        [self revealKey:forwardGroupKey];
+        if (activeSection==LMViewAlbums) [self openAlbum:[group album]];
+        else [self openArtist:[group artist]];
+        [window makeFirstResponder:stageView];
+    }
 }
 - (void)clearDrilldown {
     if (guideOpen) { [self goRadio:nil]; return; }
@@ -1616,6 +1644,10 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
     }
     [selectedAlbumFilter release]; selectedAlbumFilter=nil;
     [selectedArtistFilter release]; selectedArtistFilter=nil;
+    if (returnKey) {
+        [forwardGroupKey release];
+        forwardGroupKey=[returnKey copy];
+    }
     [self reloadUI]; [self revealKey:returnKey];
     [returnKey release]; returnKey=nil;
     [window makeFirstResponder:stageView];

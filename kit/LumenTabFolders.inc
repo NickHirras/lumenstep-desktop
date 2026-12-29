@@ -6,15 +6,47 @@
     if (openGroup == group || [openGroup isEqual:group]) return;
     if (!openGroup) overviewScroll = [pane documentVisibleRect].origin;
     [openGroup release]; openGroup = [group copy];
+    if (openGroup) { [forwardGroup release]; forwardGroup = nil; }
     [hoverKey release]; hoverKey = nil;
     lmTabLastKey = NSNotFound; lmTabLastY = -1;
 }
 - (void)allTabs:(id)sender {
+    if (!openGroup) return;
     LMBarButton *from = [groupHeadings objectForKey:openGroup];
+    BOOL restoreFocus = sender == self || [[self window] firstResponder] == back;
+    [forwardGroup release]; forwardGroup = [openGroup copy];
     [self enterGroup:nil]; [self arrange];
     [list scrollPoint:overviewScroll];
-    if ([[self window] firstResponder] == back) [[self window] makeFirstResponder:from];
+    if (restoreFocus) [[self window] makeFirstResponder:from];
 }
+- (NSNumber *)forwardGroupMember {
+    if (!forwardGroup) return nil;
+    for (NSUInteger i = 0; i < openCount; i++) {
+        NSNumber *key = [keys objectAtIndex:i];
+        if ([[self groupID:key] isEqual:forwardGroup]) return key;
+    }
+    return nil;
+}
+
+- (NSString *)lumenNavigationTitle:(NSInteger)direction at:(NSPoint)point {
+    if (!folderNavigation || searching || [self isHiddenOrHasHiddenAncestor]) return nil;
+    if (direction == -1 && openGroup) return @"All chats";
+    if (direction != 1 || openGroup) return nil;
+    NSNumber *member = [self forwardGroupMember];
+    return member ? [self groupTitle:forwardGroup fallback:member] : nil;
+}
+
+- (void)lumenNavigate:(NSInteger)direction at:(NSPoint)point {
+    if (![self lumenNavigationTitle:direction at:point]) return;
+    if (direction == -1) {
+        [self allTabs:self];
+    } else {
+        LMBarButton *heading = [groupHeadings objectForKey:forwardGroup];
+        [self toggleGroup:heading];
+        [[self window] makeFirstResponder:back];
+    }
+}
+
 - (void)hoverTab:(NSNumber *)key {
     if (hoverKey == key || [hoverKey isEqual:key]) return;
     [hoverKey release]; hoverKey = [key retain];

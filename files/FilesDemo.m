@@ -1188,6 +1188,7 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
 - (void)stopOpening:(id)sender;
 - (void)step:(NSInteger)delta;
 - (void)goBack:(id)sender;
+- (void)goForward:(id)sender;
 - (void)selectNodeAtIndex:(NSUInteger)idx extend:(BOOL)extend toggle:(BOOL)toggle;
 - (void)syncSelection;
 - (void)collectionChanged;
@@ -7137,6 +7138,38 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
     if (failedPath) [self navigate:failedPath record:pendingStep == 0];
     else if (folderPhase == LMWaitFailed) [self waitingTryAgain:self];
 }
+- (id)lumenNavigationIdentity { return [self activeTab]; }
+
+// Window coordinates are supplied by the shared navigation router.
+- (NSString *)lumenNavigationTitle:(NSInteger)direction at:(NSPoint)point
+{
+    (void)point;
+    FilesTab *tab = [self activeTab];
+    if (!tab || (direction != -1 && direction != 1)) return nil;
+    NSInteger next = tab->historyIndex + direction;
+    if (next < 0 || next >= (NSInteger)[tab->history count]) return nil;
+    NSString *path = [tab->history objectAtIndex:(NSUInteger)next];
+    NSString *name = [path lastPathComponent];
+    return [name length] ? name : path;
+}
+- (void)lumenNavigate:(NSInteger)direction at:(NSPoint)point
+{
+    if (![self lumenNavigationTitle:direction at:point]) return;
+    if (direction < 0) [self goBack:self]; else [self goForward:self];
+}
+- (BOOL)lumenAllowsNavigationSwipeAt:(NSPoint)point
+{
+    FilesTab *tab = [self activeTab];
+    if (!tab) return NO;
+    NSPoint p = [self convertPoint:point fromView:nil];
+    if ([self pointInVisibleScroller:p]) return NO;
+    // Columns have their own horizontal viewport, including overscroll.
+    if (tab->viewMode == ViewColumns && p.x >= [self contentStartX] &&
+        p.x < [self contentStartX] + [self bodyWidth] &&
+        p.y >= [self contentTop] && p.y < NSHeight([self bounds]) - Footer) return NO;
+    return YES;
+}
+
 - (void)goBack:(id)sender
 {
     if (sender != backButton) [backButton acknowledgePress];

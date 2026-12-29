@@ -225,6 +225,14 @@ LUMEN_REDUCED_MOTION=YES launch compact -LumenTextScale 2
 shot compact
 wtype -k F6
 shot detail
+wtype -M alt -k Left -m alt
+shot navigation-list
+check 'Font families'
+wtype -M alt -k Right -m alt
+shot navigation-detail
+check 'Back to families'
+if cmp -s /out/fonts-detail.png /out/fonts-navigation-list.png ||
+   cmp -s /out/fonts-navigation-list.png /out/fonts-navigation-detail.png; then exit 1; fi
 wtype -M ctrl -k 3 -m ctrl -s 200 -k End
 shot end
 wtype -k Escape

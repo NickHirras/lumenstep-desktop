@@ -1585,6 +1585,15 @@ static NSString *LNFavoriteTitle(NSDictionary *item) {
     focused = !focused;
     [self showDetail];
 }
+- (BOOL)navigationOverlayOpen { return chooser || penMenu; }
+- (BOOL)showingNoteDetail { return ![self singlePage] || page == LMDetail; }
+- (NSString *)navigationBackTitle {
+    if (focused) return @"Browse Notes";
+    if (![self singlePage]) return nil;
+    if (page == LMDetail) return @"Notes";
+    if (page == LMList) return @"Collections";
+    return nil;
+}
 - (BOOL)goBack {
     if (chooser || penMenu) { [self dismissInk]; return YES; }
     if (focused) { [self toggleFocus]; return YES; }
@@ -1625,7 +1634,7 @@ static NSString *LNFavoriteTitle(NSDictionary *item) {
         [window makeFirstResponder:[views objectAtIndex:(i+n+(([event modifierFlags]&NSShiftKeyMask) ? -1 : 1))%n]];
         return;
     }
-    if ((c == 27 || (c == NSLeftArrowFunctionKey && ([event modifierFlags]&NSAlternateKeyMask))) && [self goBack]) return;
+    if (c == 27 && [self goBack]) return;
     [super keyDown:event];
 }
 - (void)choose:(NSString *)key from:(LNRows *)rows enter:(BOOL)enter {
