@@ -62,7 +62,9 @@ static NSString *usageFit(id value, NSUInteger most) {
     }
     if (![value isKindOfClass:[NSString class]]) return @"";
     NSString *text = [value stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
-    return [text length] <= most && [text rangeOfCharacterFromSet:never].location == NSNotFound ? text : @"";
+    // Counted as characters, as the broker does, and not in units of UTF-16. Half a character counts as none.
+    NSUInteger count = [text lengthOfBytesUsingEncoding:NSUTF32LittleEndianStringEncoding] / 4;
+    return (count || ![text length]) && count <= most && [text rangeOfCharacterFromSet:never].location == NSNotFound ? text : @"";
 }
 // A figure between two ends. One that is there and is anything else sets `bad`. Yes and no are not figures.
 static NSNumber *usageFigure(NSDictionary *d, NSString *key, double low, double high, BOOL *bad) {
@@ -584,6 +586,12 @@ static inline BOOL usageSameOffer(NSDictionary *shown, NSDictionary *current, NS
         [usageText(one, @"kind") isEqual:usageText(other, @"kind")] && fabs(usageNumber(one, @"resets") - usageNumber(other, @"resets")) < 60;
 }
 #define UsageOfferChanged @"The offer changed, so no early reset was used. Check the limits before you try again."
+#define UsageOfferBusy @"The limits are being checked, so no early reset was used. Try again in a moment."
+// Why the offer a person said yes to is not used, or nil when it can be. The broker takes no request while it reads.
+static inline NSString *usageOfferRefused(NSDictionary *shown, NSDictionary *usage, NSTimeInterval now) {
+    if (!usageSameOffer(shown, usageAgentNamed(usage, usageText(shown, @"id")), now)) return UsageOfferChanged;
+    return usageNumber(usage, @"checking") ? UsageOfferBusy : nil;
+}
 static NSString *usageResetResult(NSDictionary *agent) {
     NSString *result = usageText(agent, @"early_reset_result");
     if ([result isEqual:@"reset"]) return @"The early reset was used.";

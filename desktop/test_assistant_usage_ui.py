@@ -347,6 +347,16 @@ def part_still(w: Window) -> None:
         w.show(s['out'], low, s['groups'])
         w.click('OpenAI Codex usage: ')
         w.find('Check Again')
+    # The broker takes no request while it reads an agent.
+    ask()
+    w.show(checking=True)
+    w.click('Use Reset')
+    w.find('The limits are being checked, so no early reset was used.')
+    assert len(w.sent('use_early_reset')) == 1, w.heard[-3:]
+    w.show(checking=False)
+    w.key('-k', 'Escape')
+    w.click('OpenAI Codex usage: ')
+    w.find('Check Again')
     # A button that goes away hands the keyboard on, also where not one word of its card differs.
     for _ in range(3):
         w.key('-k', 'Tab')

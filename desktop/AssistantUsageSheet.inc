@@ -163,6 +163,8 @@
 - (void)checkAgain:(id)sender {
     if (usageNumber(usage, @"checking")) return;       // it is under way
     [head personAsked];
+    [explanation setStringValue:@""];                  // the person does what it said
+    [self setTextScale:textScale touch:touch rightToLeft:rtl];
     [(id<AssistantUsageOwner>)target checkUsageAgain:self];
 }
 - (void)toggleLimits:(NSButton *)sender {

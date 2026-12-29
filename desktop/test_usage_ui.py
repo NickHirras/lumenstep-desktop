@@ -251,6 +251,15 @@ def check_offer(d):
         assert [EARLY, 'codex'] not in sent, (name, sent)
         assert 'The offer changed, so no early reset was used. Check the limits before you try again.' in d.names(), (name, d.names())
         d.shot('offer-' + name)
+    # The broker takes no request while it reads an agent, so the page does not send one that nobody answers.
+    page.show(s['plenty'], low)
+    d.click('usage.reset.codex')
+    page.show(s['plenty'], low, checking=True)
+    d.key('Tab')
+    d.focused('Use Reset')
+    sent = d.press('space')
+    assert [EARLY, 'codex'] not in sent, sent
+    assert 'The limits are being checked, so no early reset was used. Try again in a moment.' in d.names(), d.names()
     print('Usage: an early reset whose offer changed under the question sends nothing and says so')
 
 

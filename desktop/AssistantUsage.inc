@@ -44,17 +44,17 @@
     usageOffer = review ? [agent retain] : nil;
 }
 
-// Only what the question said is used. When the offer changed under it, nothing is sent and the sheet says so.
+// Only what the question said is used. When that cannot be, nothing is sent and the sheet says why.
 - (void)earlyResetAnswered:(LMReview *)review {
     NSDictionary *offer = [usageOffer autorelease];
     usageOffer = nil;
     NSString *aid = dictStr(offer, @"id");
-    BOOL stands = usageSameOffer(offer, usageAgentNamed([self usage], aid), [[NSDate date] timeIntervalSince1970]);
-    if ([review confirmed] && stands) [self sendUsage:@"use_early_reset" with:aid forKey:@"agent"];
+    NSString *refused = usageOfferRefused(offer, [self usage], [[NSDate date] timeIntervalSince1970]);
+    if ([review confirmed] && !refused) [self sendUsage:@"use_early_reset" with:aid forKey:@"agent"];
     // Back to the figures, to say what became of it. With Reduce Motion the question has left the window already.
     if ([review closedWithWindow] || ![window isVisible]) return;
     AssistantUsageSheet *sheet = [self presentUsage];
-    if ([review confirmed] && !stands) [sheet tell:UsageOfferChanged];
+    if ([review confirmed] && refused) [sheet tell:refused];
 }
 
 - (AssistantUsageSheet *)usageSheet {

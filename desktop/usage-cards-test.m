@@ -343,6 +343,12 @@ int main(void) {
 #define OFFER(kind, resets, count, offer) json([NSString stringWithFormat:@"{'id':'codex','state':'low','binding':'%@','limits':[%@],'early_resets':%d,'early_reset_offer':%@}", \
         kind, limit(kind, kind, @"", 4, resets, nil), count, offer])
     NSDictionary *terms = OFFER(@"week", sunday, 2, @"true");
+    NSDictionary *still = [NSDictionary dictionaryWithObject:[NSArray arrayWithObject:terms] forKey:@"agents"];
+    NSMutableDictionary *reads = [[still mutableCopy] autorelease];
+    [reads setObject:[NSNumber numberWithBool:YES] forKey:@"checking"];
+    HOLDS(!usageOfferRefused(terms, still, now));
+    SAYS(usageOfferRefused(terms, reads, now), UsageOfferBusy);
+    SAYS(usageOfferRefused(terms, nil, now), UsageOfferChanged);
     HOLDS(usageSameOffer(terms, terms, now) && usageSameOffer(terms, OFFER(@"week", sunday + 20, 2, @"true"), now));
     HOLDS(!usageSameOffer(terms, nil, now) && !usageSameOffer(terms, OFFER(@"week", sunday, 2, @"false"), now));
     HOLDS(!usageSameOffer(terms, OFFER(@"week", sunday, 1, @"true"), now) && !usageSameOffer(terms, OFFER(@"session", sunday, 2, @"true"), now));

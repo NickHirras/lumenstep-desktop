@@ -4821,7 +4821,7 @@ static BOOL wholeState(id message) {
 - (void)review:(LMReview *)review {
     NSString *key=[decision firstObject];
     id value=[decision lastObject];
-    BOOL changed=NO;
+    NSString *refused=nil;
     if ([review confirmed]) {
         acting=asker;       // the control that opened the sheet asked for what it confirms
         if ([key isEqual:@"accounts.remove"]) {
@@ -4837,14 +4837,14 @@ static BOOL wholeState(id message) {
             [self send:key value:value];
         } else if ([key isEqual:@"assistant.usage.early_reset"]) {
             // Only what the question said is used.
-            if (usageSameOffer(usageOffer,usageAgentNamed(usage,value),[[NSDate date] timeIntervalSince1970])) [self send:key value:value];
-            else changed=YES;
+            refused=usageOfferRefused(usageOffer,usage,[[NSDate date] timeIntervalSince1970]);
+            if (!refused) [self send:key value:value];
         } else [self send:key value:nil];
         acting=nil;
     }
     [decision release]; decision=nil;
     [usageOffer release]; usageOffer=nil;
-    if (changed) [self answer:UsageOfferChanged error:YES];
+    if (refused) [self answer:refused error:YES];
 }
 - (void)review:(NSString *)title reason:(NSString *)reason confirm:(NSString *)label request:(NSArray *)request {
     if (decision || sheet || pairingSheet) return;

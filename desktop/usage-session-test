@@ -1,0 +1,62 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# What is left of each agent's limits, from the broker to the screen: the shell, its Assistant service, the Settings
+# bridge, System Settings and Assistant together in a headless session, with the made-up readings of
+# desktop/assistant_usage.py. No agent is started. desktop/usage-ui-test and desktop/assistant-usage-test hold each
+# window to a stand-in. Pictures go to build/usage-session/. LUMEN_TEST_PARTS="reading watch" runs some parts, three side by
+# side. LUMEN_TEST_APP is a folder with both apps, already built.
+set -euo pipefail
+
+if [[ ${1:-} == session ]]; then
+    trap '/opt/lumen/labwc-native --exit 2>/dev/null || true' EXIT
+    export LUMEN_DESKTOP=1 LUMEN_NATIVE=1 GDK_BACKEND=wayland LUMEN_ASSISTANT_TEST=1
+    export LUMEN_RUN="$XDG_RUNTIME_DIR" PATH="/opt/lumen:$PATH"
+    mkdir -p "$HOME/.local/share/applications" "$HOME/GNUstep/Library"
+    /opt/lumen/gpbs --no-fork >/out/pasteboard.log 2>&1 &
+    wlr-randr --output HEADLESS-1 --custom-mode 1440x900 --pos 0,0
+    timeout 160 python3 -Bu /desktop/test_usage_session.py /out "$LUMEN_TEST_PART" >/out/session.log 2>&1 && touch /out/passed
+    exit
+fi
+
+cd "$(dirname "$0")/.."
+image=${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}
+out=$PWD/build/usage-session
+[[ -d build/Lumen.theme ]] || { echo 'Run ./lumen build first.' >&2; exit 1; }
+rm -rf "$out" && mkdir -p "$out"
+run=(podman run --rm --init --network=none --cpus=4 --userns=keep-id:uid=1000,gid=1000 --user 1000:1000)
+if [[ -n ${LUMEN_TEST_APP:-} ]]; then
+    cp -r "$LUMEN_TEST_APP"/Lumen{Settings.app,Assistant.app,Accessibility.bundle} "$out"
+else
+    "${run[@]}" -e HOME=/tmp -v "$PWD:/source:ro" -v "$out:/out" "$image" bash -ec '
+        cd /tmp
+        cp -r /source/desktop /source/kit .
+        bash desktop/build-settings /out/LumenSettings.app & settings=$!
+        bash desktop/build-assistant /out/LumenAssistant.app & assistant=$!
+        OUT=/out bash desktop/build-accessibility
+        wait $settings; wait $assistant'
+fi
+session() {
+    local folder=$out/$1
+    mkdir -p "$folder"
+    "${run[@]}" --security-opt mask=/usr/bin/Xwayland -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime \
+        -e WLR_RENDERER=pixman -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 -e LUMEN_SESSION=1 -e LUMEN_TEST_PART="$1" \
+        -e NO_AT_BRIDGE=0 -e GTK_A11Y=atspi -v "$PWD/desktop:/desktop:ro" -v "$PWD/docs/hig:/docs/hig:ro" \
+        -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" -v "$out/LumenAccessibility.bundle:/opt/LumenAccessibility.bundle:ro" \
+        -v "$out/LumenSettings.app:/opt/LumenSettings.app:ro" -v "$out/LumenAssistant.app:/opt/LumenAssistant.app:ro" \
+        -v "$folder:/out" "$image" bash -ec '
+            mkdir -p -m 700 "$XDG_RUNTIME_DIR" "$HOME/GNUstep/Library" "$HOME/.config"
+            python3 /desktop/decorations.py
+            cp -r /desktop/config /tmp/config
+            LD_LIBRARY_PATH=/opt/lumen timeout 180 dbus-run-session -- /opt/lumen/labwc-native -C /tmp/config \
+                -S "bash /desktop/usage-session-test session" 2>/out/labwc.log' || true
+    grep '^Usage session' "$folder/session.log" || true
+    test -f "$folder/passed" || { tail -n 30 "$folder/session.log"; echo "usage-session-test $1 FAILED" >&2; return 1; }
+}
+failed=0 pids=()
+for part in ${LUMEN_TEST_PARTS:-reading reset chip expiry watch failure}; do
+    (( $(jobs -rp | wc -l) < 3 )) || wait -n || true
+    session "$part" & pids+=($!)
+done
+for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
+(( ! failed )) || exit 1
+echo 'usage-session-test PASSED'
