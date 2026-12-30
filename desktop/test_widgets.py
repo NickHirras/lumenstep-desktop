@@ -156,24 +156,25 @@ class WidgetArchitectureUnitTests(unittest.TestCase):
         self.assertFalse(res_ssh['valid'])
         self.assertTrue(any('shielded' in e['error'].lower() for e in res_ssh['errors']), res_ssh['errors'])
 
-    def test_04_hermetic_bwrap_sandbox_adversarial_probes(self) -> None:
+    def test_04_hermetic_bwrap_hides_disposable_home(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            secret = Path.home() / '.ssh'
+            marker = root / 'fixture-home' / '.ssh' / 'sample'
+            marker.parent.mkdir(parents=True)
+            marker.write_text('sandbox fixture', encoding='utf-8')
             home_probe = root / 'read_home.py'
             home_probe.write_text(
                 "import os\n"
                 "def load(ctx):\n"
-                f"    p = {str(secret)!r}\n"
-                "    if os.path.exists(p) and os.listdir(p):\n"
-                "        return {'leaked': 'YES'}\n"
-                "    return {'leaked': 'NO', 'home': os.environ.get('HOME', '')}\n",
+                f"    return {{'visible': os.path.exists({str(marker)!r}), 'home': os.environ.get('HOME')}}\n",
                 encoding='utf-8',
             )
             res = widgets.run_python_provider(home_probe, {})
-            self.assertEqual(res['data']['leaked'], 'NO')
-            self.assertNotEqual(res['data']['home'], str(Path.home()))
+            self.assertEqual(res['data'], {'visible': False, 'home': '/home/sandbox'})
 
+    def test_04_hermetic_bwrap_sandbox_adversarial_probes(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
             # Raw outbound socket creation inside bwrap (--unshare-all) must fail!
             net_probe = root / 'net_probe.py'
             net_probe.write_text(
