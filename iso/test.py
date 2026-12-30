@@ -78,6 +78,10 @@ findmnt -n -o OPTIONS / | grep -q 'compress=zstd:1' && findmnt -n -o OPTIONS / |
 swapon --noheadings --show=NAME | grep -q '^/dev/zram'
 swapon --noheadings --show=NAME | grep -vq '^/dev/zram'
 systemctl is-active -q systemd-oomd.service
+systemctl is-enabled --quiet lumenstep-firewall.service
+systemctl is-active -q lumenstep-firewall.service
+runuser -u nobody -- lumen firewall status --json | python3 -c 'import json, sys; s=json.load(sys.stdin); assert s["enabled"] and s["mode"] == "managed" and not s["pending"], s'
+nft list chain inet lumenstep_firewall host_input | grep -q 'policy drop'
 [ -z "$(dpkg -l lumenstep-installer calamares live-boot 2>/dev/null | grep '^ii')" ]
 id -nG maya | tr ' ' '\n' | grep -qx sudo
 [ "$(passwd -S root | cut -d' ' -f2)" = L ]

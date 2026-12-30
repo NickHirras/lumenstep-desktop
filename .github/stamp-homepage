@@ -29,3 +29,16 @@ if [[ -n $platforms ]]; then
     " "$vm_page"
     grep -qF '<code>sudo apt install lumenstep-virtual-machines</code>' "$vm_page"
 fi
+
+# Keep the preview label until both signed shell packages contain app controls.
+firewall_ready=yes
+for arch in amd64 arm64; do
+    package="$suite_dir/lumenstep-shell_${version}_${arch}.deb"
+    if [[ ! -f $package ]] || ! dpkg-deb --fsys-tarfile "$package" | tar -tf - |
+            grep -Fx './usr/lib/lumenstep/firewall/apps.py' >/dev/null; then
+        firewall_ready=no
+    fi
+done
+if [[ $firewall_ready == yes ]]; then
+    sed -i 's|Coming in the next release · Firewall|Built-in Firewall|' index.html
+fi

@@ -1,0 +1,42 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Boot the installed unit with a private system bus, kernel network namespace and rootfs.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+image=${FIREWALL_TEST_IMAGE:-localhost/lumen-firewall-test}
+name=lumen-firewall-boot-$$
+podman run -d --name "$name" --systemd=always --network none --cap-add NET_ADMIN \
+    -v "$PWD:/source:ro" -w /source "$image" bash -ec '
+    bash firewall/install /
+    install -Dm755 desktop/lumen /usr/bin/lumen
+    install -Dm644 /dev/null /etc/lumenstep/firewall-default-on
+    systemctl enable lumenstep-firewall.service
+    exec /usr/lib/systemd/systemd --unit=multi-user.target
+' >/dev/null
+trap 'podman rm -f "$name" >/dev/null' EXIT
+guest() { podman exec "$name" "$@"; }
+for attempt in {1..60}; do
+    if guest systemctl is-active --quiet lumenstep-firewall.service 2>/dev/null; then break; fi
+    sleep 1
+done
+if ! guest systemctl is-active lumenstep-firewall.service; then
+    guest journalctl --no-pager -u lumenstep-firewall.service || podman logs "$name"
+    exit 1
+fi
+guest bash -ec '
+    systemctl is-enabled lumenstep-firewall.service
+    check() {
+        runuser -u nobody -- lumen firewall status --json |
+            python3 -c "import json,sys; s=json.load(sys.stdin); assert s[\"enabled\"] and s[\"mode\"] == \"managed\" and not s[\"pending\"], s"
+        nft list chain inet lumenstep_firewall host_input | grep -F "policy drop"
+    }
+    check
+    lumen firewall block 8080 --all
+    systemctl restart lumenstep-firewall.service
+    check
+    lumen firewall rules --json | python3 -c "import json,sys; assert not json.load(sys.stdin)[\"rules\"]"
+    lumen firewall disable
+    systemctl restart lumenstep-firewall.service
+    lumen firewall status --json | python3 -c "import json,sys; assert json.load(sys.stdin)[\"mode\"] == \"off\""
+    echo "Installed firewall boot, unprivileged status, pending rollback and persistent opt-out passed"
+'

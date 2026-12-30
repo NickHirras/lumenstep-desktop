@@ -30,6 +30,14 @@ static BOOL firewallAddress(NSString *value, BOOL range) {
 
 static NSArray *firewallProfiles(void) { return words(@"public|home|work"); }
 static NSArray *firewallProfileNames(void) { return words(@"Public|Home|Work"); }
+static NSArray *firewallDirections(void) { return words(@"in|out|forward"); }
+static NSArray *firewallDirectionNames(void) { return words(@"Incoming|Outgoing|Forwarded"); }
+
+static NSString *firewallDirectionName(NSString *direction) {
+    NSUInteger index=[firewallDirections() indexOfObject:direction];
+    return [firewallDirectionNames() objectAtIndex:index==NSNotFound ? 0 : index];
+}
+
 static const struct { NSString *name; int port; } firewallServices[]={
     {@"Website Preview",3000}, {@"File Sharing",445}, {@"Remote Login",22}, {@"Web Server",80},
 };
@@ -57,6 +65,16 @@ static BOOL firewallAvailable(NSDictionary *info) {
     return field(info,@"enabled") && ![mode isEqual:@"external"] && ![mode isEqual:@"unavailable"];
 }
 
+static NSDictionary *firewallFindApp(NSDictionary *info, NSString *appID) {
+    for (NSDictionary *app in field(info,@"apps"))
+        if ([text(app,@"id") isEqual:appID]) return app;
+    return nil;
+}
+
+static BOOL firewallAppEditable(NSDictionary *app) {
+    return field(app,@"allowed") && (!field(app,@"editable") || number(app,@"editable"));
+}
+
 - (BOOL)firewallCanChange {
     NSDictionary *info=field(state,@"firewall");
     return firewallAvailable(info) && !number(info,@"busy") && !number(info,@"pending");
@@ -75,12 +93,15 @@ static BOOL firewallAvailable(NSDictionary *info) {
     if (![rid length]) return;
     if (![name length]) name=[NSString stringWithFormat:@"%@ port %d",[text(rule,@"proto") uppercaseString],number(rule,@"port")];
     NSString *access=[text(rule,@"action") isEqual:@"block"] ? @"Block" : @"Allow";
-    NSString *direction=[text(rule,@"direction") isEqual:@"out"] ? @"outgoing" : @"incoming";
+    NSString *direction=[firewallDirectionName(text(rule,@"direction")) lowercaseString];
     NSString *scope=firewallScopeName(text(rule,@"scope"));
     NSDictionary *info=field(state,@"firewall");
     if ([text(rule,@"scope") isEqual:@"network"] && [text(rule,@"uuid") isEqual:text(info,@"uuid")] &&
         [text(info,@"network") length]) scope=text(info,@"network");
-    NSString *address=[peer length] && ![peer isEqual:@"any"] ? peer : @"Any device";
+    BOOL forwarded=[text(rule,@"direction") isEqual:@"forward"];
+    BOOL any=![peer length] || [peer isEqual:@"any"];
+    NSString *address=any ? @"Any device" : peer;
+    if (forwarded) address=[@"To " stringByAppendingString:any ? @"any destination" : peer];
     NSTimeInterval expires=[field(rule,@"expires") doubleValue];
     NSDate *end=expires>0 ? [NSDate dateWithTimeIntervalSince1970:expires] : nil;
     NSString *duration=end ? [NSString stringWithFormat:@"Ends %@",LMFormatDateTime(end,nil,LMDateFigures)] : @"Until removed";
@@ -101,12 +122,47 @@ static BOOL firewallAvailable(NSDictionary *info) {
     [row setDetail:details]; row->hugControls=YES; row->gap=LMSpace4;
 }
 
+- (void)firewallAppRows:(NSDictionary *)info {
+    NSArray *apps=field(info,@"apps");
+    NSString *summary=text(info,@"appsNote");
+    if (![summary length]) summary=!apps ? @"Check which Flatpak apps you can block from the network." :
+        [apps count] ? @"Changes take effect after you quit and reopen the app." : @"No Flatpak apps installed.";
+    [self heading:@"App Network Access"];
+    [self firewallButtonRow:@"Flatpak apps" detail:summary button:apps ? @"Refresh Apps" : @"Check Apps"
+        key:@"firewall.apps" enabled:!number(info,@"busy")];
+
+    NSCountedSet *names=[NSCountedSet set];
+    for (NSDictionary *app in apps)
+        if ([text(app,@"name") length]) [names addObject:text(app,@"name")];
+    for (NSDictionary *app in apps) {
+        NSString *appID=text(app,@"id"), *name=text(app,@"name");
+        if (![appID length]) continue;
+        if (![name length]) name=appID;
+        else if ([names countForObject:name]>1) name=[NSString stringWithFormat:@"%@ (%@)",name,appID];
+        NSString *reason=text(app,@"reason");
+        BOOL allowed=number(app,@"allowed");
+        if (![reason length]) reason=allowed ? @"Using Flatpak permissions." : @"Network access blocked.";
+        if (!firewallAppEditable(app)) {
+            LMPreferenceRow *row=[form addRow:name controls:nil];
+            [row setDetail:reason]; row->gap=LMSpace4;
+        } else {
+            NSSwitch *control=[self check:name detail:reason
+                key:[@"firewall.app." stringByAppendingString:appID] on:allowed];
+            [control setToolTip:[NSString stringWithFormat:@"Network access for %@",name]];
+            [control setEnabled:!number(info,@"busy")];
+        }
+    }
+}
+
 - (void)firewallPage {
     NSDictionary *info=field(state,@"firewall");
     BOOL on=number(info,@"enabled"), busy=number(info,@"busy");
     BOOL external=[text(info,@"mode") isEqual:@"external"], hasError=[text(info,@"error") length]>0;
     BOOL available=firewallAvailable(info), writable=[self firewallCanChange];
     BOOL conflict=[text(info,@"mode") isEqual:@"conflict"];
+    NSString *network=text(info,@"network");
+    BOOL connected=[text(info,@"uuid") length]>0;
+    NSUInteger profileIndex=[firewallProfiles() indexOfObject:text(info,@"profile")];
     NSString *protection=external ? @"Managed by another firewall." : !available ?
         (hasError ? @"Unavailable" : @"Checking protection…") :
         conflict ? @"On · Another firewall is also filtering traffic." :
@@ -136,9 +192,6 @@ static BOOL firewallAvailable(NSDictionary *info) {
     }
 
     if (available) {
-        NSString *network=text(info,@"network");
-        BOOL connected=[text(info,@"uuid") length]>0;
-        NSUInteger profileIndex=[firewallProfiles() indexOfObject:text(info,@"profile")];
         NSString *current=[network length] ? network : connected ? @"Connected" : @"Not connected";
         if (connected && profileIndex!=NSNotFound)
             current=[NSString stringWithFormat:@"%@ · %@",current,[firewallProfileNames() objectAtIndex:profileIndex]];
@@ -155,7 +208,11 @@ static BOOL firewallAvailable(NSDictionary *info) {
                 [text(rule,@"action") isEqual:@"allow"] && [text(rule,@"direction") isEqual:@"in"];
             if (share) [self firewallRuleRow:rule sharing:YES];
         }
+    }
 
+    if ([text(info,@"mode") length] || field(info,@"apps")) [self firewallAppRows:info];
+
+    if (available) {
         [self heading:@"Advanced"];
         [self firewallButtonRow:@"Rules" detail:nil
             button:firewallAdvanced ? @"Hide Rules" : @"Show Rules" key:@"firewall.advanced" enabled:YES];
@@ -196,7 +253,16 @@ static BOOL firewallAvailable(NSDictionary *info) {
         [choice setTarget:self]; [choice setAction:@selector(firewallRecipientChanged:)];
     } else if ([key isEqual:@"service"]) {
         [choice setTarget:self]; [choice setAction:@selector(firewallServiceChanged:)];
+    } else if ([key isEqual:@"direction"]) {
+        [choice setTarget:self]; [choice setAction:@selector(firewallDirectionChanged:)];
     }
+}
+
+- (void)firewallDirectionChanged:(NSControl *)sender {
+    BOOL forwarded=[(NSPopUpButton *)sender indexOfSelectedItem]==2;
+    [firewallForm setHelp:forwarded ?
+        @"Traffic passing through this computer. The rule matches the destination address and port after translation. An allow rule can make an exception to a block." : nil
+        forKey:@"direction"];
 }
 
 - (void)firewallServiceChanged:(NSControl *)sender {
@@ -230,13 +296,13 @@ static BOOL firewallAvailable(NSDictionary *info) {
     [firewallForm setTextScale:scale touch:[self byTouch] rightToLeft:rtl];
     if (advanced) {
         [self firewallChoice:@"action" label:@"Action" items:words(@"Allow|Block") index:0 help:nil];
-        [self firewallChoice:@"direction" label:@"Direction" items:words(@"Incoming|Outgoing") index:0 help:nil];
+        [self firewallChoice:@"direction" label:@"Direction" items:firewallDirectionNames() index:0 help:nil];
         [self firewallChoice:@"proto" label:@"Protocol" items:words(@"TCP|UDP") index:0 help:nil];
         [firewallForm addField:@"port" label:@"Port" required:YES value:@"" help:nil remedy:firewallPortRemedy];
         [self firewallChoice:@"scope" label:@"Applies on" items:words(@"This Network|Home Networks|Work Networks|All Networks")
             index:[uuid length] ? 0 : 1 help:@"For this network only, stay connected until the rule is added."];
         [firewallForm addField:@"peer" label:@"Device address or range" required:NO value:@""
-            help:@"Leave empty to apply the rule to any device." remedy:firewallRangeRemedy];
+            help:@"Leave empty to match any device." remedy:firewallRangeRemedy];
         [firewallForm addField:@"label" label:@"Rule name" required:NO value:@""
             help:nil remedy:@"Enter a name up to 80 characters."];
     } else {
@@ -285,7 +351,7 @@ static BOOL firewallAvailable(NSDictionary *info) {
         int minutes=duration==0 ? 15 : duration==1 ? 60 : 0;
         NSString *label=firewallTrim([formSheet stringForKey:@"label"]), *peer=firewallTrim([formSheet stringForKey:@"peer"]);
         NSString *action=advanced && firewallPick(formSheet,@"action")==1 ? @"block" : @"allow";
-        NSString *direction=advanced && firewallPick(formSheet,@"direction")==1 ? @"out" : @"in";
+        NSString *direction=[firewallDirections() objectAtIndex:firewallPick(formSheet,@"direction")];
         NSString *proto=advanced && firewallPick(formSheet,@"proto")==1 ? @"udp" : @"tcp";
         NSString *scope=advanced ? [firewallScopes() objectAtIndex:firewallPick(formSheet,@"scope")] : @"network";
         int port=[firewallTrim([formSheet stringForKey:@"port"]) intValue];
@@ -301,9 +367,11 @@ static BOOL firewallAvailable(NSDictionary *info) {
         if (!minutes) {
             NSString *reason;
             if (advanced) {
-                reason=[NSString stringWithFormat:@"%@ %@ %@ %d for %@ on %@. This rule stays in effect until you remove it.",
-                    [action capitalizedString],[direction lowercaseString],[proto uppercaseString],port,
-                    [peer length] ? peer : @"any device",firewallScopeName(scope)];
+                BOOL forwarded=[direction isEqual:@"forward"];
+                NSString *address=[peer length] ? peer : forwarded ? @"any destination" : @"any device";
+                reason=[NSString stringWithFormat:@"%@ %@ %@ %d %@ %@ on %@. This rule stays in effect until you remove it.",
+                    [action capitalizedString],[firewallDirectionName(direction) lowercaseString],[proto uppercaseString],port,
+                    forwarded ? @"to" : @"for",address,firewallScopeName(scope)];
             } else {
                 NSString *network=text(field(state,@"firewall"),@"network");
                 reason=[NSString stringWithFormat:@"%@ can connect to %@ (TCP %d) on %@ until you stop sharing.",
@@ -325,7 +393,8 @@ static BOOL firewallAvailable(NSDictionary *info) {
     if (!review) return;
     decision=[[NSArray alloc] initWithObjects:@"firewall",nil];
     firewallReviewRequest=[[NSDictionary alloc] initWithObjectsAndKeys:request,@"request",source,@"source",nil];
-    [review setConstructive:[text(request,@"op") isEqual:@"profile"]];
+    NSString *op=text(request,@"op");
+    [review setConstructive:[op isEqual:@"profile"] || [op isEqual:@"app"]];
     [review setTextScale:scale touch:[self byTouch] rightToLeft:rtl];
 }
 
@@ -334,13 +403,41 @@ static BOOL firewallAvailable(NSDictionary *info) {
     NSDictionary *request=field(firewallReviewRequest,@"request");
     NSString *source=text(firewallReviewRequest,@"source");
     if ([review confirmed]) {
-        if (page!=FirewallPage || ![self firewallCanChange] || ([text(request,@"uuid") length] &&
-            ![text(request,@"uuid") isEqual:text(field(state,@"firewall"),@"uuid")])) {
+        NSDictionary *info=field(state,@"firewall");
+        NSString *problem=nil;
+        if ([text(request,@"op") isEqual:@"app"]) {
+            NSDictionary *app=firewallFindApp(info,text(request,@"id"));
+            if (page!=FirewallPage || number(info,@"busy") || !firewallAppEditable(app) ||
+                number(app,@"allowed")==number(request,@"allowed"))
+                problem=@"The app’s settings changed. Refresh the app list and try again.";
+        } else if (page!=FirewallPage || ![self firewallCanChange] || ([text(request,@"uuid") length] &&
+            ![text(request,@"uuid") isEqual:text(info,@"uuid")])) {
+            problem=@"Firewall settings changed. Check the current network and try again.";
+        }
+        if (problem) {
             [asker autorelease]; asker=[source copy];
-            [self answer:@"Firewall settings changed. Check the current network and try again." error:YES];
+            [self answer:problem error:YES];
         } else [self send:@"firewall" value:request from:source];
     }
     [firewallReviewRequest release]; firewallReviewRequest=nil;
+}
+
+- (void)firewallAppAction:(NSString *)key sender:(NSSwitch *)sender {
+    NSDictionary *info=field(state,@"firewall");
+    NSString *appID=[key substringFromIndex:[@"firewall.app." length]];
+    NSDictionary *app=firewallFindApp(info,appID);
+    BOOL previous=number(app,@"allowed"), allowed=[sender state]==NSOnState;
+    [sender setState:previous ? NSOnState : NSOffState];
+    if (!firewallAppEditable(app) || number(info,@"busy") || allowed==previous) return;
+    NSString *name=text(app,@"name");
+    if (![name length]) name=appID;
+    NSString *reason=[NSString stringWithFormat:allowed ?
+        @"%@ will use its Flatpak network permissions again. Quit and reopen the app to apply the change." :
+        @"%@ will lose access to the network, including devices on your local network. Quit and reopen the app to apply the change.",name];
+    [self firewallReview:allowed ? @"Restore Flatpak Network Permissions?" : @"Block App Network Access?"
+        reason:reason confirm:allowed ? @"Restore Permissions" : @"Block Access"
+        request:[NSDictionary dictionaryWithObjectsAndKeys:@"app",@"op",appID,@"id",
+            [NSNumber numberWithBool:allowed],@"allowed",nil] from:key];
 }
 
 - (void)firewallAction:(NSString *)key sender:(NSControl *)sender {
@@ -352,9 +449,15 @@ static BOOL firewallAvailable(NSDictionary *info) {
         [self focusControl:[controls objectForKey:@"firewall.status"]];
         return;
     }
-    if ([key isEqual:@"firewall.status"] || [key isEqual:@"firewall.connections"]) {
-        if (!number(info,@"busy")) [self send:@"firewall" value:[NSDictionary dictionaryWithObject:
-            [key isEqual:@"firewall.status"] ? @"status" : @"connections" forKey:@"op"]];
+    if ([key isEqual:@"firewall.status"] || [key isEqual:@"firewall.connections"] || [key isEqual:@"firewall.apps"]) {
+        if (!number(info,@"busy")) {
+            NSString *op=[key substringFromIndex:[@"firewall." length]];
+            [self send:@"firewall" value:[NSDictionary dictionaryWithObject:op forKey:@"op"]];
+        }
+        return;
+    }
+    if ([key hasPrefix:@"firewall.app."]) {
+        [self firewallAppAction:key sender:(NSSwitch *)sender];
         return;
     }
     if ([key isEqual:@"firewall.advanced"] || [key isEqual:@"firewall.diagnostics"]) {

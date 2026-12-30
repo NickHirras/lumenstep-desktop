@@ -13,6 +13,10 @@ lumen firewall explain 3000 --peer 192.0.2.18
 lumen firewall block 8080/tcp --out --peer 192.0.2.0/24
 lumen firewall connections
 lumen firewall monitor
+lumen firewall apps
+lumen firewall app org.example.Paint block
+lumen firewall app org.example.Paint allow
+lumen firewall block 8080 --forward --peer 192.0.2.10 --all
 ```
 
 A port defaults to TCP and incoming traffic. Use a port such as `3000/udp`
@@ -37,6 +41,17 @@ awaits confirmation, run `lumen firewall confirm` to keep it or
 automatically if the deadline passes. Use `--pending ID` on either command
 to ensure it applies to the same pending change you reviewed. Administrator
 authorization follows the same rules as in System Settings.
+
+For an app, `block` adds a network restriction to your Flatpak permissions.
+`allow` restores the prior setting. Quit and reopen the app. Other apps and
+accounts keep their own settings. In the terminal interface press **4** for Apps
+and **Return** to review a change. MCP offers `firewall_apps` and
+`firewall_propose_app` for the same choices.
+
+For a routed VM or container use `--forward`. Specify the guest IP and service
+port after address translation. Network scope follows the incoming interface.
+A matching allow exempts that destination from a broader LumenStep block.
+The guest manager and other firewalls can still restrict it.
 
 ## Interactive terminal
 

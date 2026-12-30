@@ -12,6 +12,9 @@ UNAVAILABLE = 'Firewall settings are unavailable. Check that the firewall servic
 
 def request(message):
     op = message.get('op') if isinstance(message, dict) else None
+    if op in ('app', 'apps'):
+        import apps
+        return apps.request(message)
     if op not in ('status', 'connections', 'enable', 'disable', 'add', 'remove',
                   'profile', 'confirm', 'undo'):
         return {'error': 'Unknown firewall action.'}
@@ -37,4 +40,5 @@ def request(message):
 
 
 if __name__ == '__main__':
+    sys.path.insert(0, ROOT + '/firewall')
     print(json.dumps(request(json.load(sys.stdin))))

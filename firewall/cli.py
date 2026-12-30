@@ -149,9 +149,17 @@ def status_lines(status):
     return lines
 
 
+def app_line(item):
+    access = 'Use app default' if item['allowed'] else 'Blocked'
+    if item.get('status') in ('unavailable', 'external'):
+        access = 'Unavailable' if item['status'] == 'unavailable' else 'Managed elsewhere'
+    return f"{item['name']} · {item['id']} · {access}" + (
+        '' if item.get('editable', True) else ' · ' + (item.get('reason') or 'Read only'))
+
+
 def rule_line(rule):
     action = rule['action'].title()
-    direction = 'Incoming' if rule['direction'] == 'in' else 'Outgoing'
+    direction = {'in': 'Incoming', 'out': 'Outgoing', 'forward': 'Forwarded'}[rule['direction']]
     port = f"{rule['port']}/{rule['proto'].upper()}"
     scope = {'network': 'One network', 'home': 'Home networks',
              'work': 'Work networks', 'all': 'All networks'}[rule['scope']]
@@ -175,7 +183,7 @@ def explain(status, port, protocol, direction, peer='any', *, now=None):
         if status.get('mode') == 'external':
             return {'decision': 'unknown', 'message': 'Another firewall controls this traffic.', 'rules': []}
         return {'decision': 'unfiltered', 'message': 'The LumenStep firewall is off.', 'rules': []}
-    if address != 'any' and ipaddress.ip_address(address).is_loopback:
+    if direction != 'forward' and address != 'any' and ipaddress.ip_address(address).is_loopback:
         return {'decision': 'allow', 'message': 'The firewall allows loopback traffic.', 'rules': []}
 
     now = time.time() if now is None else now
@@ -218,6 +226,8 @@ def explain(status, port, protocol, direction, peer='any', *, now=None):
     note = 'The firewall separately allows essential network traffic and loopback.'
     if direction == 'in':
         note += ' Incoming replies to outgoing traffic are allowed unless an incoming block matches.'
+    if direction == 'forward':
+        note = 'Forwarded traffic uses the translated destination and incoming network. Other routing policies still apply.'
     if status.get('mode') == 'conflict':
         note += ' Another firewall is also filtering traffic.'
     return {'decision': decision, 'message': message, 'rules': matches, 'note': note}
@@ -227,8 +237,10 @@ def add_connection_options(parser):
     parser.add_argument('port', help='Port, service name, or port/protocol')
     parser.add_argument('--protocol', '--proto', choices=('tcp', 'udp'))
     direction = parser.add_mutually_exclusive_group()
-    direction.add_argument('--direction', choices=('in', 'out'), default='in')
+    direction.add_argument('--direction', choices=('in', 'out', 'forward'), default='in')
     direction.add_argument('--in', dest='direction', action='store_const', const='in', help='Incoming traffic')
+    direction.add_argument('--forward', dest='direction', action='store_const', const='forward',
+                           help='Routed traffic to a VM or container destination after address translation')
     direction.add_argument('--out', dest='direction', action='store_const', const='out', help='Outgoing traffic')
     parser.add_argument('--peer', default='any', help='Peer IP address or CIDR range')
 
@@ -267,6 +279,10 @@ def parser():
             ('tui', 'Open the interactive firewall.'),
             ('mcp', 'Serve firewall tools over stdio.')):
         command(name, help_text)
+    command('apps', 'Show Flatpak network permissions for this account.')
+    app = command('app', 'Change Flatpak network access on the next launch.')
+    app.add_argument('id')
+    app.add_argument('access', choices=('allow', 'block'))
     for action in ('allow', 'block'):
         add_rule_options(command(action, f'{action.title()} traffic on a port.'))
     add_connection_options(command('explain', 'Explain policy for a new connection on a port.'))
@@ -284,6 +300,15 @@ def parser():
 
 def dispatch(args, send):
     cmd = args.command or 'status'
+    if cmd in ('apps', 'app'):
+        payload = {'op': cmd}
+        if cmd == 'app':
+            payload.update(id=args.id, allowed=args.access == 'allow')
+        state = checked(send, payload)
+        lines = [app_line(item) for item in state['apps']] or ['No Flatpak apps found.']
+        if cmd == 'app':
+            lines.append('Quit and reopen the app to use the new permission.')
+        return state, lines
     if cmd == 'connections':
         state = checked(send, {'op': cmd})
         return state, state.get('connections') or ['No IP sockets.']

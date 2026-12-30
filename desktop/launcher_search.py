@@ -66,7 +66,8 @@ SETTINGS_DESTINATIONS: tuple[dict[str, str], ...] = (
 _SETTING_CONTROLS = {
     'firewall': {
         'firewall.share': 'share sharing service port device website preview',
-        'firewall.advanced': 'advanced rule allow block incoming outgoing profile',
+        'firewall.apps': 'flatpak app network access permissions',
+        'firewall.advanced': 'advanced rule allow block incoming outgoing forwarded routing profile',
         'firewall.diagnostics': 'diagnose diagnostics connection log events',
     },
     'appearance': {

@@ -7,18 +7,18 @@ import sys
 import textwrap
 import unicodedata
 
-from cli import (FirewallError, PROFILES, SCOPES, checked, duration_minutes, firewall_state,
+from cli import (FirewallError, PROFILES, SCOPES, app_line, checked, duration_minutes, firewall_state,
                  on_network, pending_request, rule_line, rule_request, status_lines, terminal_text)
 
 
-TABS = ('Rules', 'Connections', 'Activity')
+TABS = ('Rules', 'Connections', 'Activity', 'Apps')
 ENTER = ('\n', '\r', curses.KEY_ENTER)
 BACK = ('\x1b', curses.KEY_LEFT)
 PASTE_START = '[200~'
 PASTE_END = '\x1b[201~'
 
 HELP = [
-    '1 Rules · 2 Connections · 3 Activity',
+    '1 Rules · 2 Connections · 3 Activity · 4 Apps',
     'Up and Down or the mouse wheel select. Click a row to select it.',
     'Return, Right or double-click opens the selected item.',
     '/ filters the current list. Escape clears it.',
@@ -179,7 +179,7 @@ def edit_fields(screen, title, fields, values):
 FORM = (
     ('Port or service', 'Use a port or a service name like ssh.'),
     ('Protocol', 'Enter tcp or udp. Leave blank for the service default.'),
-    ('Direction', 'Enter in for incoming traffic or out for outgoing traffic.'),
+    ('Direction', 'Enter in, out or forward. Forward matches the translated guest destination.'),
     ('Peer', 'Enter an IP address, CIDR range or any.'),
     ('Scope', 'Enter network, home, work or all.'),
     ('Duration', 'Use a duration like 15m. Leave blank for a permanent rule.'),
@@ -191,6 +191,7 @@ class FirewallScreen:
     def __init__(self, screen, send):
         self.screen = screen
         self.send = send
+        self.apps = []
         self.tab = 0
         self.status = {}
         self.connections = []
@@ -206,6 +207,8 @@ class FirewallScreen:
     def rows(self):
         if self.tab == 0:
             rows = [(rule['id'], rule_line(rule)) for rule in self.status.get('rules', [])]
+        elif self.tab == 3:
+            rows = [(item['id'], app_line(item)) for item in self.apps]
         else:
             values = self.connections if self.tab == 1 else self.status.get('events', [])
             rows = [(str(index), value) for index, value in enumerate(values)]
@@ -217,6 +220,12 @@ class FirewallScreen:
             self.status = checked(self.send, {'op': 'status'})
         except (FirewallError, OSError) as exc:
             self.notice = str(exc)
+        if self.tab == 3:
+            self.apps = []
+            try:
+                self.apps = checked(self.send, {'op': 'apps'})['apps']
+            except (FirewallError, OSError) as exc:
+                self.notice = str(exc)
         if self.tab == 1:
             try:
                 result = checked(self.send, {'op': 'connections'})
@@ -236,7 +245,7 @@ class FirewallScreen:
         state = firewall_state(self.status) if self.status else 'Unavailable'
         line(screen, 0, f'Firewall · {state}', curses.A_BOLD)
         line(screen, 1, status_lines(self.status)[1] if self.status else 'R Refresh')
-        tabs = TABS if width >= 35 else ('Rules', 'IP', 'Log')
+        tabs = TABS if width >= 46 else ('R', 'IP', 'Log', 'App')
         self.tab_positions = {}
         column = 0
         for index, name in enumerate(tabs):
@@ -251,7 +260,7 @@ class FirewallScreen:
         offset = max(0, index - self.page + 1)
         self.visible = {}
         if not rows:
-            empty = ('No firewall rules.', 'No IP sockets.', 'No recent activity.')[self.tab]
+            empty = ('No firewall rules.', 'No IP sockets.', 'No recent activity.', 'No Flatpak apps.')[self.tab]
             line(screen, 3, 'No matching items.' if self.filter else empty)
         for y, (key, text) in enumerate(rows[offset:offset + self.page], start=3):
             self.visible[y] = key
@@ -272,8 +281,12 @@ class FirewallScreen:
         curses.def_prog_mode()
         curses.endwin()
         try:
-            self.status = checked(self.send, payload)
-            self.notice = 'Firewall updated.'
+            result = checked(self.send, payload)
+            if payload['op'] == 'app':
+                self.notice = 'Quit and reopen the app to apply.'
+            else:
+                self.status = result
+                self.notice = 'Firewall updated.'
         except (FirewallError, OSError) as exc:
             self.notice = str(exc)
         finally:
@@ -292,7 +305,7 @@ class FirewallScreen:
                 scope = scope.strip().lower()
                 if protocol and protocol not in ('tcp', 'udp'):
                     raise FirewallError('Choose TCP or UDP.')
-                if direction not in ('in', 'out') or scope not in SCOPES:
+                if direction not in ('in', 'out', 'forward') or scope not in SCOPES:
                     raise FirewallError('Choose a valid direction and network scope.')
                 payload = rule_request(action, port.strip(), protocol=protocol or None,
                                        direction=direction, peer=peer, scope=scope, label=label,
@@ -325,6 +338,17 @@ class FirewallScreen:
     def open_selection(self):
         if self.tab == 0:
             self.rule_details()
+        elif self.tab == 3:
+            item = next((app for app in self.apps if app['id'] == self.selection), None)
+            if not item:
+                return
+            if not item.get('editable', True):
+                read_panel(self.screen, 'App network access', [app_line(item)])
+                return
+            action = 'Block' if item['allowed'] else 'Restore'
+            self.change(action + ' network access?', [item['name'], item['id'],
+                        'Applies to this account after quitting and reopening the app.'],
+                        {'op': 'app', 'id': item['id'], 'allowed': not item['allowed']})
         else:
             item = next((text for key, text in self.rows() if key == self.selection), None)
             if item is not None:
@@ -434,7 +458,7 @@ class FirewallScreen:
                 self.handle_filter(key)
             elif key in ('q', 'Q') or (key == '\x1b' and not self.filter):
                 return 0
-            elif key in ('1', '2', '3'):
+            elif key in ('1', '2', '3', '4'):
                 self.switch_tab(int(key) - 1)
             elif key in ('r', 'R'):
                 self.notice = ''

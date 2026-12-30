@@ -1,0 +1,13 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Run only in a disposable router with no connection to the Podman host.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+image=${FIREWALL_TEST_IMAGE:-localhost/lumen-firewall-test}
+if [[ -z ${FIREWALL_TEST_IMAGE:-} ]]; then
+    printf '%s\n' 'FROM localhost/lumen-desktop' 'RUN apt-get update && apt-get install -y nftables iproute2' |
+        podman build -t "$image" -f - firewall
+fi
+podman run --rm --network none --cap-add NET_ADMIN --cap-add NET_RAW \
+    --sysctl net.ipv4.ip_forward=1 --sysctl net.ipv6.conf.all.forwarding=1 \
+    -v "$PWD:/source:ro" -w /source "$image" python3 -B firewall/forwarding.py

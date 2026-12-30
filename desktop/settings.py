@@ -2397,6 +2397,8 @@ class Settings:
         self.firewall_visible = active
         if not active:
             self.firewall.pop('connections', None)
+            self.firewall.pop('apps', None)
+            self.firewall.pop('appsNote', None)
         if active:
             if installed_login() and not TEST:
                 status = Gio.File.new_for_path('/run/lumenstep-firewall/status.json')
@@ -2437,11 +2439,16 @@ class Settings:
     def _firewall_finished(self, state, op):
         if not getattr(self, 'firewall_visible', True):
             state.pop('connections', None)
+            state.pop('apps', None)
+            state.pop('appsNote', None)
         if op == 'status' or 'enabled' in state:
-            if 'connections' in self.firewall:
-                state['connections'] = self.firewall['connections']
+            for key in ('connections', 'apps', 'appsNote'):
+                if key in self.firewall:
+                    state[key] = self.firewall[key]
             self.firewall = state
         else:
+            if op in ('app', 'apps'):
+                self.firewall.pop('appsNote', None)
             self.firewall.update(state)
         self.firewall['busy'] = False
         self.publish()

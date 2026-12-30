@@ -306,7 +306,8 @@ class Service:
                 message = "Another firewall is also filtering network traffic."
             state["events"].append(message)
         if enabled:
-            for direction, label in (("in", "incoming"), ("out", "outgoing")):
+            for direction, label in (("in", "incoming"), ("out", "outgoing"),
+                                     ("forward", "forwarded")):
                 count = kernel.counters.get("blocked_" + direction, 0)
                 if count:
                     state["events"].append(f"Blocked {count} {label} packets since the rules changed.")

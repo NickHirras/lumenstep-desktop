@@ -1,0 +1,40 @@
+name: Firewall
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'firewall/**'
+      - 'desktop/NativeFirewall.inc'
+      - 'login/shell/**'
+      - '.github/workflows/firewall.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    name: Installed firewall (${{ matrix.arch }})
+    timeout-minutes: 15
+    env:
+      FIREWALL_TEST_IMAGE: localhost/lumen-firewall-test
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: bash .github/prepare-podman
+      - run: podman build -t "$FIREWALL_TEST_IMAGE" -f firewall/Containerfile.test firewall
+      - run: bash firewall/apps-test
+      - run: bash firewall/boot-test
+      - run: bash firewall/forward-test
+      - run: bash firewall/packet-test
+      - run: bash firewall/session-test

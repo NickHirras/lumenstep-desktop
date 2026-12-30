@@ -69,7 +69,7 @@ def integer(data, key, low, high, default=None):
 
 def rule_fields(data):
     action = choice(data, "action", ("allow", "block"))
-    direction = choice(data, "direction", ("in", "out"))
+    direction = choice(data, "direction", ("in", "out", "forward"))
     proto = choice(data, "proto", ("tcp", "udp"))
     port = integer(data, "port", 1, 65535)
     scope = choice(data, "scope", SCOPES, "all")
@@ -233,9 +233,9 @@ def render_scopes(config, links, refresh):
 
 
 def render_rule(rule):
-    inbound = rule["direction"] == "in"
-    interface = "iif" if inbound else "oif"
-    address = "saddr" if inbound else "daddr"
+    direction = rule["direction"]
+    interface = "oif" if direction == "out" else "iif"
+    address = "saddr" if direction == "in" else "daddr"
     matches = []
     if rule["scope"] != "all":
         matches.append(f"meta {interface} . meta {interface}name @{scope_key(rule)}")
@@ -245,7 +245,7 @@ def render_rule(rule):
     port = f"@expires_{rule['id']}" if rule["expires"] else rule["port"]
     matches.append(f"{rule['proto']} dport {port}")
     if rule["action"] == "block":
-        matches.append(f"jump denied_{rule['direction']}")
+        matches.append(f"jump denied_{direction}")
     else:
         matches.append("accept")
     return "    " + " ".join(matches)
@@ -253,13 +253,14 @@ def render_rule(rule):
 
 def render_table(config, links, boot_now, handle=None):
     replace = [] if handle is None else [f"delete table inet handle {handle}"]
+    forwarded = [rule for rule in config["rules"] if rule["direction"] == "forward"]
+    directions = ("in", "out", "forward") if forwarded else ("in", "out")
     lines = replace + [f"create table inet {TABLE} {{",
                        f'  comment "{nft_generation(config)}"',
-                       "  counter blocked_in {}",
-                       "  counter blocked_out {}",
                        "  set discoveries { type iface_index . inet_service; flags dynamic,timeout; size 64; timeout 5s; }"]
-    for direction in ("in", "out"):
+    for direction in directions:
         lines += [
+            f"  counter blocked_{direction} {{}}",
             f"  set recent_{direction} {{ type inet_proto . inet_service; "
             "flags dynamic,timeout; size 32; timeout 60s; }",
             f"  chain denied_{direction} {{",
@@ -314,8 +315,16 @@ def render_table(config, links, boot_now, handle=None):
               if rule["direction"] == "out" and rule["action"] == "allow"]
     lines += [render_rule(rule) for rule in config["rules"]
               if rule["direction"] == "out" and rule["action"] == "block"]
+    lines.append("  }")
+    if forwarded:
+        # The forward hook sees the destination after prerouting DNAT. Other
+        # managers still evaluate packets that this chain accepts.
+        lines += ["  chain forwarded {",
+                  "    type filter hook forward priority filter + 10; policy accept;"]
+        for action in ("allow", "block"):
+            lines += [render_rule(rule) for rule in forwarded if rule["action"] == action]
+        lines.append("  }")
     lines += [
-        "  }",
         "  chain discovery_queries {",
         "    type filter hook output priority filter + 11; policy accept;",
         "    ip daddr 224.0.0.251 udp dport 5353 update @discoveries { meta oif . udp sport }",
@@ -381,12 +390,14 @@ class KernelState:
             counter = item.get("counter", {})
             if counter.get("family") == "inet" and counter.get("table") == TABLE:
                 self.counters[counter["name"]] = counter.get("packets", 0)
+        host_hooks = ("input", "output")
         hooks = {(chain["family"], chain["table"]) for chain in chains
-                 if chain.get("type") == "filter" and chain.get("hook") in ("input", "output")
+                 if chain.get("type") == "filter" and chain.get("hook") in host_hooks
                  and chain.get("table") != TABLE}
         self.foreign = any(
             (chain["family"], chain["table"]) in hooks
-            and (chain.get("policy") == "drop" or chain["table"] == "firewalld"
+            and ((chain.get("policy") == "drop" and chain.get("hook") in host_hooks)
+                 or chain["table"] == "firewalld"
                  or chain["name"] in ("ufw-user-input", "ufw-before-input"))
             for chain in chains
         )

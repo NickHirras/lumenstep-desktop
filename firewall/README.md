@@ -20,6 +20,13 @@ Addresses can be reassigned. Keep authentication on the service itself. Choosing
 any device permits traffic arriving through that connection, including traffic
 routed to it from elsewhere.
 
+## Block a Flatpak app
+
+Choose **Check Apps** under **App Network Access**, turn off access for the app
+and review the change. Quit and reopen the app. Turning the switch back on
+restores its prior Flatpak permissions. This applies to your account independently
+of the host firewall. Other application formats use the host rules below.
+
 ## How rules work
 
 The firewall protects this computer's IPv4 and IPv6 input and output. It allows
@@ -43,10 +50,24 @@ The [terminal guide](clients.md) describes the same controls and the optional
 MCP server. Only connect a trusted client. Network names, rules and connection
 details can reveal private information.
 
-This is a host firewall. It doesn't filter traffic forwarded to a VM or container
-through a bridge or port translation. Check published ports with the VM or
-container manager. A connection's process name is diagnostic information.
-Rules apply to traffic, independent of which program owns the socket.
+A connection's process name is diagnostic information. Rules apply to traffic,
+independent of which program owns the socket.
+
+## Control traffic routed to virtual machines and containers
+
+VM and container managers keep their existing forwarding policy by default. To
+restrict traffic routed through this computer, add a **Forwarded** block for the
+destination and port. For a published port, use the guest's address and its port
+after translation. For example, when the manager publishes host port 8443 to a
+guest on port 443, the firewall rule matches the guest address and port 443.
+Network-scoped rules match the connection the packet arrives on.
+
+Add a specific **Forwarded** allow to exempt a destination from a broader block.
+The VM or container manager still controls its published ports and may still
+block the traffic. Forwarded rules apply to IPv4 and IPv6 packets routed through
+the computer. Use incoming rules for services that listen on the computer itself,
+including a VM or container manager's local port proxy. Traffic switched entirely
+by a bridge follows that bridge's policy.
 
 ## Installation and testing
 
@@ -58,8 +79,12 @@ second firewall manager to change that table.
 Run the following from the project root with the desktop image built.
 
 ```sh
-python3 -B -m unittest discover -s firewall
+export FIREWALL_TEST_IMAGE=localhost/lumen-firewall-test
+podman build -t "$FIREWALL_TEST_IMAGE" -f firewall/Containerfile.test firewall
+bash firewall/apps-test
+bash firewall/boot-test
 bash firewall/packet-test
+bash firewall/forward-test
 bash firewall/session-test
 bash desktop/firewall-ui-test
 ```
@@ -67,4 +92,7 @@ bash desktop/firewall-ui-test
 The packet test uses an offline container with a private virtual cable. It
 checks delivery to a listening socket, an unrelated table, a network change,
 a stopped lease renewal, IPv4 and IPv6, local discovery, timed access, explicit blocks, rollback and removal.
+The forwarding test sends IPv4 and IPv6 packets through a disposable router. It
+checks translated ports, allow exceptions, incoming network scope, rollback and
+coexistence with a VM or container manager's forwarding rules.
 Never run the service or packet fixtures directly on a development computer.

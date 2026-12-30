@@ -155,6 +155,33 @@ class ServiceTests(unittest.TestCase):
         self.service.remove_owned()
         self.assertTrue(self.kernel.foreign)
 
+    def test_forward_block_is_an_opt_in_and_rolls_back(self):
+        self.enable()
+        self.assertNotIn("hook forward", self.kernel.batches[-1])
+        state = self.add(action="block", direction="forward", scope="network", uuid=HOME)
+        self.assertTrue(state["pending"])
+        self.assertTrue(state["rules"][0]["active"])
+        self.assertIn("hook forward", self.kernel.batches[-1])
+        self.assertEqual([], self.service.config()["rules"])
+        self.clock += service.CONFIRM_SECONDS + 1
+        state = self.service.change()
+        self.assertFalse(state["pending"])
+        self.assertEqual([], state["rules"])
+        self.assertNotIn("hook forward", self.kernel.batches[-1])
+
+    def test_forward_exception_removal_requires_confirmation(self):
+        self.enable()
+        state = self.add(action="block", direction="forward")
+        self.change("confirm", id=state["pendingId"])
+        state = self.add(direction="forward", peer="192.0.2.9")
+        self.assertFalse(state["pending"])
+        exception = next(rule for rule in state["rules"] if rule["action"] == "allow")
+        state = self.change("remove", id=exception["id"])
+        self.assertTrue(state["pending"])
+        self.assertEqual(1, len(state["rules"]))
+        state = self.change("undo", id=state["pendingId"])
+        self.assertEqual(exception, state["rules"][-1])
+
     def test_snapshot_is_unchanged_without_visible_activity(self):
         self.service.change()
         path = self.service.runtime / "status.json"
@@ -198,9 +225,24 @@ class EngineTests(unittest.TestCase):
         self.assertEqual((None, []), engine.connected_networks(objects, interface_index=lambda _: 3))
 
     def test_foreign_forward_hook_is_ignored(self):
-        state = engine.KernelState([dict(chain=dict(family="inet", table="libvirt", name="forward",
-                                                    type="filter", hook="forward", policy="drop"))])
+        forward = dict(chain=dict(family="inet", table="libvirt", name="forward",
+                                  type="filter", hook="forward", policy="drop"))
+        host = dict(chain=dict(family="inet", table="libvirt", name="input",
+                               type="filter", hook="input", policy="accept"))
+        state = engine.KernelState([forward, host])
         self.assertFalse(state.foreign)
+
+    def test_forward_chain_matches_translated_destination_and_incoming_network(self):
+        common = dict(direction="forward", proto="tcp", port=8080)
+        block = engine.new_rule(dict(common, action="block"), 0, 0)
+        allow = engine.new_rule(dict(common, action="allow", peer="2001:db8::9",
+                                     scope="network", uuid=HOME), 0, 0)
+        batch = engine.render_table(dict(rules=[block, allow], profiles={}), [], 0)
+        self.assertIn("hook forward priority filter + 10; policy accept", batch)
+        scope = engine.scope_key(allow)
+        allow_rule = f"meta iif . meta iifname @{scope} ip6 daddr 2001:db8::9 tcp dport 8080 accept"
+        block_rule = "tcp dport 8080 jump denied_forward"
+        self.assertLess(batch.index(allow_rule), batch.index(block_rule))
 
 
 if __name__ == "__main__":

@@ -30,13 +30,17 @@ def tool(name, description, fields=None, required=()):
 CONNECTION = {
     'port': string('Port or service, such as 3000, 53/udp or ssh.'),
     'protocol': string('Transport protocol.', ('tcp', 'udp')),
-    'direction': string('Incoming (default) or outgoing traffic.', ('in', 'out')),
+    'direction': string('Incoming (default), outgoing, or forwarded to a guest after translation.', ('in', 'out', 'forward')),
     'peer': string('Remote IP address or any (default).'),
 }
 
 
 TOOLS = {
     entry['name']: entry for entry in (
+        tool('apps', 'Read installed Flatpak network permissions.'),
+        tool('propose_app', 'Prepare an app permission change for the next launch.',
+             {'id': string('Installed Flatpak ID.'), 'access': string('Access.', ('allow', 'block'))},
+             ('id', 'access')),
         tool('status', 'Show the firewall state and current network profile.'),
         tool('rules', 'List firewall rules, including IDs, scope and expiration.'),
         tool('events', 'Read recent LumenStep firewall activity.'),
@@ -126,6 +130,15 @@ def propose_change(data, state):
 
 def call_tool(name, raw, send):
     data = arguments_for(name, raw)
+    if name in ('firewall_apps', 'firewall_propose_app'):
+        apps = checked(send, {'op': 'apps'})['apps']
+        if name == 'firewall_apps':
+            return {'apps': apps}
+        app = next((item for item in apps if item['id'] == data['id']), None)
+        if not app or not app.get('editable', True):
+            raise FirewallError('Choose an installed app with editable network access.')
+        return proposal(['app', '--', app['id'], data['access']],
+                        {'op': 'app', 'id': app['id'], 'allowed': data['access'] == 'allow'})
     if name == 'firewall_connections':
         state = checked(send, {'op': 'connections'})
         return {'connections': state.get('connections', [])}

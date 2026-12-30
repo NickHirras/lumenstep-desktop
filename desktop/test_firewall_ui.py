@@ -190,6 +190,68 @@ def advanced_diagnostics(driver):
     print('custom outbound UDP block, range, profile scope and connection diagnostics')
 
 
+def forwarded_rule(driver):
+    driver.goto('advanced rules')
+    driver.focused('Hide Rules')
+    assert click_name(driver, 'Add Rule…') == []
+    choose(driver, 'Action', 'Block')
+    choose(driver, 'Direction', 'Forwarded')
+    assert any('destination address and port after translation' in name for name in driver.names())
+    click_name(driver, 'Port', editable=True)
+    driver.type('443')
+    click_name(driver, 'Device address or range', editable=True)
+    driver.type('2001:db8::/64')
+    driver.shot('firewall-forwarded-form')
+    assert driver.press('Return') == command('add', action='block', direction='forward', proto='tcp',
+        port=443, peer='2001:db8::/64', scope='network', uuid=UUID, minutes=15, label='')
+    rule = dict(id='test-forward-rule', label='Guest web server', action='block', direction='forward',
+        proto='tcp', port=443, peer='2001:db8::/64', scope='network', uuid=UUID, active=True)
+    push(driver, rules=[rule])
+    assert any(name.startswith('Block forwarded · TCP 443 · To 2001:db8::/64 · Studio Wi-Fi')
+               for name in driver.names())
+    print('forwarded rule, translated destination help, IPv6 range and rule label')
+
+
+def app_network_access(driver):
+    app = dict(id='org.example.Photos', name='Example Photos', allowed=True, editable=True, reason='')
+    toggle = f"Network access for {app['name']}"
+    fixed = dict(id='org.example.Reader', name='Example Reader', allowed=False, editable=False,
+                 reason='Blocked by the app’s Flatpak permissions.')
+    push(driver, enabled=False)
+    driver.goto('app network access')
+    driver.focused('Check Apps')
+    assert driver.press('space') == command('apps')
+    push(driver, enabled=False, apps=[app, fixed])
+    assert fixed['reason'] in driver.names()
+    assert driver.node(toggle).get_state_set().contains(Atspi.StateType.CHECKED)
+    driver.focused('Refresh Apps')
+    driver.key('Tab')
+    driver.focused(toggle)
+    assert driver.press('space') == []
+    driver.focused('Cancel')
+    assert 'Block App Network Access?' in driver.names()
+    assert any('Example Photos will lose access' in name and 'Quit and reopen' in name for name in driver.names())
+    driver.shot('firewall-app-review')
+    assert driver.press('Return') == []
+    driver.focused(toggle)
+    assert driver.node(toggle).get_state_set().contains(Atspi.StateType.CHECKED)
+    assert driver.press('space', 'Tab', 'space') == command('app', id=app['id'], allowed=False)
+    push(driver, enabled=False, apps=[dict(app, allowed=False), fixed])
+    assert not driver.node(toggle).get_state_set().contains(Atspi.StateType.CHECKED)
+    assert 'Network access blocked.' in driver.names()
+    driver.shot('firewall-apps')
+    assert click_name(driver, toggle) == []
+    assert 'Restore Flatpak Network Permissions?' in driver.names()
+    assert click_name(driver, 'Restore Permissions') == command('app', id=app['id'], allowed=True)
+    push(driver, enabled=False, apps=[app, fixed])
+    assert driver.node(toggle).get_state_set().contains(Atspi.StateType.CHECKED)
+    assert driver.press('space') == []
+    push(driver, enabled=False, apps=[])
+    assert click_name(driver, 'Block Access') == []
+    assert 'No Flatpak apps installed.' in driver.names()
+    print('Flatpak access with firewall off, read-only permission, cancel, block, restore and app removal during review')
+
+
 def check_appearance(driver):
     appearance('dark')
     push(driver, route=FIREWALL, extra=dict(font_size=26),
@@ -207,14 +269,28 @@ def check_appearance(driver):
     names = driver.names()
     assert 'Managed by another firewall.' in names
     assert SHARE_BUTTON not in names and 'Turn Off…' not in names
-    print('dark compact 200% text, and read-only external firewall')
+    app = dict(id='org.example.Photos', name='Example Photos', allowed=True, editable=True, reason='')
+    push(driver, route=FIREWALL, mode='external', apps=[app], extra=dict(font_size=26))
+    driver.goto('app network access')
+    driver.focused('Refresh Apps')
+    driver.key('Tab')
+    driver.focused('Network access for Example Photos')
+    assert driver.press('space') == []
+    driver.focused('Cancel')
+    for button in ('Cancel', 'Block Access'):
+        box = driver.node(button).get_extents(Atspi.CoordType.WINDOW)
+        assert box.width > 0 and 0 <= box.x < box.x + box.width <= 320, (button, box)
+    driver.shot('firewall-app-review-dark-compact')
+    assert driver.press('Escape') == []
+    print('dark compact 200% text, app review and read-only external firewall')
 
 
 appearance('light')
 driver = Driver(LUMEN_REDUCED_MOTION='YES')
 try:
     driver.resize(1100, 860)
-    for check in (opens_and_checks_status, share_and_stop, cancel_or_broaden, advanced_diagnostics, check_appearance):
+    for check in (opens_and_checks_status, share_and_stop, cancel_or_broaden, advanced_diagnostics,
+                  forwarded_rule, app_network_access, check_appearance):
         check(driver)
 except AssertionError:
     print('last messages:', driver.last, 'names:', driver.names())
