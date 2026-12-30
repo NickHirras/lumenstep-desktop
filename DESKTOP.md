@@ -96,6 +96,8 @@ The [drag backend](wayland/WaylandDrag.inc) uses [Wayland data devices](https://
 
 ## Repository planning
 
+The [developer platform roadmap](roadmap/README.md) tracks Cocoa ports, Swift support, ProjectCenter and Interface Builder, platform services and release safety. Run `python3 -B roadmap/board.py ready` to see which stories can start independently.
+
 Start with one repository so a shared component and its consumers can change in a single review. Keep generated bundles, downloaded upstream source trees, screenshots from private sessions and user documents out of version control. Before distributing builds, audit third-party code, assets, notices and source distribution obligations against the [licensing inventory](LICENSING.md). Track which app versions each integration supports.
 
 Useful upstream references include the [GNUstep backend](https://github.com/gnustep/libs-back), its [Wayland implementation](https://github.com/gnustep/libs-back/tree/master/Source/wayland) and the [Wayland protocol repository](https://gitlab.freedesktop.org/wayland/wayland-protocols).
