@@ -866,7 +866,7 @@ The focused [compound control](controls.md#forms-and-records) handles compositio
 
 Offer the applicable Cut, Copy, Paste, Select All and document actions near the selection after release. Keep focus in the text. Terminal selects output locally and pastes to the live session through its usual review. Never send a selection drag to a running program. Keep protected fields private. Typing or switching documents dismisses the controls.
 
-**Acceptance.** Select words and emoji in a field and a long document. Drag both handles, scroll, copy, change fields and paste. Repeat in a narrow window, with large text and with a password. Select across wrapped terminal output, copy and cancel a multiline paste. Verify that the pen still writes and a finger pans in Notes.
+**Acceptance.** Select words and emoji in a field and a long document. Drag both handles, scroll, copy, change fields and paste. Repeat in a narrow window, with large text and with a password. Select across wrapped terminal output, copy and cancel a multiline paste. Verify that the pen still writes and a finger pans in Notes. In Preview, select parts of two lines, highlight both and undo once. Omit Highlight when annotations are forbidden.
 
 **A mouse selection is a keyboard selection.** Press at the start, drag to the end, release and press Shift+Left to trim the last character of a forward selection in left-to-right text. Keep holding Shift and move past the starting point to select in reverse. No mode switch or extra click.
 
@@ -971,7 +971,7 @@ Support touchscreen laptops, 2-in-1 convertible laptops and tablets with native 
 
 **Acceptance.** Fold the laptop, write with the pen, reveal the Dock, enter a phone number, switch to letters with the picker and return to a document. Pin a layout, change fields, unpin, rotate and dismiss. Repeat on each Dock edge with a docked keyboard. Verify that unfolding preserves the desktop preferences.
 
-**Acceptance.** Run `./lumen wayland-test` (covering `wayland/touch-test.m` multi-touch, double-tap, hold, two fingers and drag-scroll), `./lumen touch-test` (`desktop/touch-test` with a made-up touchscreen: a window moved by its header, a refused drag, text and a file dropped, a hold for the menu, a resting pair that leaves it closed, scrolling, the keyboard shown by a tap, and long and slow glides that an app must receive), `./lumen osk-test` (`desktop/osk-test` covering when the keyboard comes by itself on a desktop, a touch laptop, a folded convertible and a tablet, typing, modifiers, floating mode and `1440×900` → `900×1440` portrait auto-rotation), and `bash desktop/input-devices-ui-test` (covering the **Touchscreen** tab when absent, searched and connected).
+**Acceptance.** Run `./lumen wayland-test` (covering `wayland/touch-test.m` multi-touch, double-tap, hold, two fingers and drag-scroll), `./lumen touch-test` (`desktop/touch-test` with a made-up touchscreen: a window moved by its header, a refused drag, text and a file dropped, a hold for the menu, a resting pair that leaves it closed, stopping a scrolling menu without choosing a row, the keyboard shown by a tap, glides and copying a selection in Editor), `./lumen osk-test` (`desktop/osk-test` covering when the keyboard comes by itself on a desktop, a touch laptop, a folded convertible and a tablet, typing, modifiers, floating mode and `1440×900` → `900×1440` portrait auto-rotation), and `bash desktop/input-devices-ui-test` (covering the **Touchscreen** tab when absent, searched and connected).
 
 ### Drag and drop
 

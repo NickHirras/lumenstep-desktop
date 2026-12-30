@@ -54,7 +54,7 @@ def select_and_copy(part, window, device):
     if part == 'terminal':
         word, handle, end, copy = (91, 89), (115, 99), (172, 89), (99, 46)
     else:
-        word, handle, end, copy = (698, 298), (727, 312), (821, 298), (773, 257)
+        word, handle, end, copy = (698, 298), (727, 312), (821, 298), (727, 257)
 
     def finger(event, point=(0, 0)):
         x, y = point
@@ -85,6 +85,25 @@ def select_and_copy(part, window, device):
     clipboard = subprocess.check_output(['wl-paste', '--no-newline'],
                                         stdin=subprocess.DEVNULL, timeout=3, text=True)
     assert clipboard == 'fjord meadow', f'{part}: unexpected clipboard text {clipboard!r}'
+    if part == 'preview':
+        from PIL import Image
+        # Use the same finger to select the first word again and tap Highlight.
+        finger('down', word)
+        time.sleep(.7)
+        finger('up')
+        time.sleep(.3)
+        capture('highlight-actions')
+        finger('down', (711, 257))
+        time.sleep(.07)
+        finger('up')
+        time.sleep(.55)
+        capture('highlighted')
+        x, y = window['x'], window['y']
+        with Image.open(OUTPUT / 'highlighted.png') as result:
+            area = result.convert('RGB').crop((x+678, y+290, x+728, y+314))
+            yellow = sum(count for count, (r, g, b) in area.getcolors(area.width * area.height)
+                         if r > b + 25 and g > b + 20)
+            assert yellow > 100, 'missing PDF highlight'
     print(f'{part}: virtual touchscreen hold, handle drag and Copy yielded {clipboard!r}')
 
 
@@ -92,7 +111,8 @@ def main():
     part = os.environ['PART']
     app, args = fixture(part)
     options = ['-GSBackend', 'libgnustep-wayland', '-GSTheme', '/work/build/Lumen.theme',
-               '-GSSuppressAppIcon', 'YES']
+               '-GSSuppressAppIcon', 'YES', '-NSInterfaceStyleDefault', 'NSWindows95InterfaceStyle',
+               '-NSMenuInterfaceStyle', 'NSWindows95InterfaceStyle']
     with (OUTPUT / 'app.log').open('w') as log:
         process = subprocess.Popen([f'/work/build/{part}/{app}.app/{app}', *options, *args],
                                    stdout=log, stderr=log)

@@ -172,14 +172,13 @@ static NSRect LMHandleDot(NSRect caret, CGFloat height) {
 }
 - (BOOL)allows:(SEL)action {
     if (sensitive && !sel_isEqual(action,@selector(paste:)) && !sel_isEqual(action,@selector(selectAll:))) return NO;
-    if (sel_isEqual(action,@selector(lumenTouchHighlight:)))
-        return shown.length && [source respondsToSelector:action];
     if (sel_isEqual(action,@selector(textMenu:))) return editor && !sensitive &&
         (standardEditor(editor) || [editor respondsToSelector:@selector(lumenTextMenuForEvent:)] ||
          [editor respondsToSelector:@selector(lumenContextMenuForEvent:)]);
     if (editor) return canEditText(editor,action);
     if (sel_isEqual(action,@selector(cut:)) || ![source respondsToSelector:action]) return NO;
-    if (sel_isEqual(action,@selector(copy:)) && !shown.length) return NO;
+    if (!shown.length && (sel_isEqual(action,@selector(copy:)) ||
+        sel_isEqual(action,@selector(lumenTouchHighlight:)))) return NO;
     return ![source respondsToSelector:@selector(validateMenuItem:)] ||
         [(id)source validateMenuItem:[[[NSMenuItem alloc] initWithTitle:@"" action:action keyEquivalent:@""] autorelease]];
 }
