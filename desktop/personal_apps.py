@@ -80,7 +80,7 @@ ALLOWED_ICONS: dict[str, tuple[str, str, str]] = {
 
 NODE_TYPES = frozenset({
     'split', 'tabs', 'tab_sidebar', 'stack', 'group', 'scroll', 'toolbar',
-    'form', 'table', 'list', 'reader', 'chart', 'stat', 'editor',
+    'form', 'table', 'list', 'reader', 'chart', 'stat', 'progress', 'editor',
     'markdown', 'html_preview', 'canvas', 'image',
     'button', 'choice', 'segments', 'search', 'text', 'switch', 'field',
 })
@@ -96,6 +96,7 @@ FORBIDDEN_GEOM_KEYS = frozenset({'frame', 'bounds', 'rect', 'top', 'left', 'pixe
 IMPORTED_BANNED_IMPORTS = frozenset({'ctypes', 'cffi', 'pty'})
 
 BUTTON_ROLES = frozenset({'primary', 'tonal', 'outlined', 'subtle'})
+BUTTON_SIZES = frozenset({'normal', 'large'})
 TEXT_ROLES = frozenset({'caption', 'metadata', 'label', 'medium', 'action', 'body', 'heading', 'cardTitle', 'title', 'display'})
 TONES = frozenset({'ink', 'secondary', 'accent', 'success', 'warning', 'danger'})
 
@@ -584,13 +585,23 @@ def validate_personal_app(
             role = node.get('role', 'tonal')
             if role not in BUTTON_ROLES:
                 errors.append({'path': f'{path}.role', 'error': f'Invalid button role "{role}".', 'fix': f'Use one of: {", ".join(sorted(BUTTON_ROLES))}.'})
+            bsize = node.get('size', 'normal')
+            if bsize not in BUTTON_SIZES:
+                errors.append({'path': f'{path}.size', 'error': f'Invalid button size "{bsize}".', 'fix': 'Use "normal" or "large".'})
         elif ntype == 'text':
             role = node.get('role', 'body')
             if role not in TEXT_ROLES:
                 errors.append({'path': f'{path}.role', 'error': f'Invalid text role "{role}".', 'fix': f'Use one of: {", ".join(sorted(TEXT_ROLES))}.'})
             tone = node.get('tone', 'ink')
-            if tone not in TONES:
-                errors.append({'path': f'{path}.tone', 'error': f'Invalid tone "{tone}".', 'fix': f'Use one of: {", ".join(sorted(TONES))}.'})
+            if _binding_key(tone) is None and tone not in TONES:
+                errors.append({'path': f'{path}.tone', 'error': f'Invalid tone "{tone}".', 'fix': f'Use one of: {", ".join(sorted(TONES))} or a $state binding.'})
+        elif ntype in ('group', 'stat', 'progress'):
+            if 'tone' in node and node['tone'] is not None:
+                tone = node['tone']
+                if _binding_key(tone) is None and tone not in TONES:
+                    errors.append({'path': f'{path}.tone', 'error': f'Invalid tone "{tone}".', 'fix': f'Use one of: {", ".join(sorted(TONES))} or a $state binding.'})
+            if ntype == 'progress' and not str(node.get('label') or node.get('accessibility_label') or '').strip():
+                warnings.append({'path': f'{path}.label', 'warning': 'Progress bar has no label for accessibility.'})
         elif ntype in INTERACTIVE_NODE_TYPES:
             has_label = bool(
                 str(node.get('label') or node.get('title') or node.get('placeholder') or node.get('accessibility_label') or '').strip()
@@ -610,7 +621,7 @@ def validate_personal_app(
                 else:
                     action_refs.append((f'{path}.{ak}', aval))
 
-        for bkey in ('value', 'text', 'src', 'path', 'rows', 'items', 'articles', 'columns', 'options', 'selected', 'enabled', 'checked', 'values', 'delta', 'content', 'html', 'markdown', 'preview_url', 'series', 'label', 'title'):
+        for bkey in ('value', 'text', 'src', 'path', 'rows', 'items', 'articles', 'columns', 'options', 'selected', 'enabled', 'visible', 'tone', 'detail', 'max', 'checked', 'values', 'delta', 'content', 'html', 'markdown', 'preview_url', 'series', 'label', 'title'):
             if bkey in node:
                 check_binding(node[bkey], f'{path}.{bkey}')
 
@@ -813,6 +824,9 @@ def capabilities_for_app(manifest: dict[str, Any], source_py: str) -> dict[str, 
         'uses_database': 'ctx.db' in src or 'sqlite3' in src,
         'uses_files': 'open_file(' in src or 'save_file(' in src or 'open_folder(' in src,
         'uses_ai_media': any(tok in src for tok in ('ctx.ocr(', 'ctx.transcribe(', 'ctx.ask_ai(', 'ctx.send_to_notes(')),
+        'uses_timers': 'start_timer(' in src,
+        'uses_audio': 'play_sound(' in src or 'speak(' in src,
+        'uses_clipboard': 'copy_text(' in src,
         'uses_canvas': '"canvas"' in json.dumps(manifest.get('root') or {}),
         'uses_html_preview': '"html_preview"' in json.dumps(manifest.get('root') or {}),
     }

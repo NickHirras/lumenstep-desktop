@@ -201,6 +201,7 @@ class AppContext:
         self._db: SQLiteHelper | None = None
         self._preview = _PreviewServer()
         self._effects: list[dict[str, Any]] = []
+        self._timer_ops: list[dict[str, Any]] = []
         self.focus_id: str | None = None
         self.toast_text: str | None = None
         self.remedies: dict[str, str] = {}
@@ -214,6 +215,7 @@ class AppContext:
     def _begin_request(self, req_id: int) -> None:
         self._req_id = req_id
         self._effects.clear()
+        self._timer_ops.clear()
         self.focus_id = None
         self.toast_text = None
         self.remedies.clear()
@@ -240,6 +242,61 @@ class AppContext:
 
     def remedy(self, field_key: str, message: str) -> None:
         self.remedies[str(field_key)] = str(message)
+
+    def start_timer(self, action: str, interval_ms: int = 1000, repeat: bool = True) -> None:
+        act = str(action or '').strip()
+        if not act:
+            raise ValueError('Timer requires an action name.')
+        ms = max(250, min(3_600_000, int(interval_ms)))
+        self._timer_ops.append({'op': 'start', 'action': act, 'interval_ms': ms, 'repeat': bool(repeat)})
+
+    def stop_timer(self, action: str | None = None) -> None:
+        if action:
+            self._timer_ops.append({'op': 'stop', 'action': str(action).strip()})
+        else:
+            self._timer_ops.append({'op': 'stop_all'})
+
+    def copy_text(self, text: str) -> bool:
+        self._check_cancel()
+        if self._transport is None:
+            return False
+        reply = self._transport.rpc({
+            'op': 'service',
+            'req': self._req_id,
+            'service': 'copy_text',
+            'text': str(text or ''),
+        })
+        return bool(reply and reply.get('ok'))
+
+    def play_sound(self, kind: str = 'chime') -> bool:
+        self._check_cancel()
+        if self._transport is None:
+            return False
+        clean = str(kind or 'chime').strip().lower()
+        if clean not in ('chime', 'bell', 'cheer', 'buzzer', 'tick'):
+            clean = 'chime'
+        reply = self._transport.rpc({
+            'op': 'service',
+            'req': self._req_id,
+            'service': 'play_sound',
+            'kind': clean,
+        })
+        return bool(reply and reply.get('ok'))
+
+    def speak(self, text: str) -> bool:
+        self._check_cancel()
+        if self._transport is None:
+            return False
+        clean = str(text or '').strip()[:400]
+        if not clean:
+            return False
+        reply = self._transport.rpc({
+            'op': 'service',
+            'req': self._req_id,
+            'service': 'speak',
+            'text': clean,
+        })
+        return bool(reply and reply.get('ok'))
 
     def open_file(self, types: list[str] | None = None, title: str = 'Open') -> io.BufferedReader | None:
         self._check_cancel()

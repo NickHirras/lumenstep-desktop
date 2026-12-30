@@ -20,14 +20,17 @@ import personal_apps
 MAX_REPLY_CHARS = 240_000
 
 # Kept compact (<= ~850 tokens) so COMPACT_GUIDE + app.json + app.py + remedies + reply <= 4,096 tokens.
-COMPACT_GUIDE = """Build a LumenStep Personal App. Reply ONLY with these three blocks (no prose outside):
+COMPACT_GUIDE = """Build a LumenStep Personal App. Reply ONLY with:
 SUMMARY: <one plain sentence>
+NOTE: <optional caveat/tip>
 ```app.json
 <valid JSON manifest>
 ```
 ```app.py
 <raw Python 3 code, NOT JSON-escaped>
 ```
+Or if unsupported locally (multi-phone sync, background daemon when closed, live mic recording) or a pure question:
+CANNOT: <plain reason + local alternative> (or ANSWER: <plain answer>)
 
 app.json:
 - "app": 1, "name": <=32 chars, "icon": gauge|table|notes|folder|camera|mic|share|chart|contacts|calendar|globe|code|layers|check|plus|search|trash|edit|play|settings|sparkles|box|mail
@@ -35,31 +38,35 @@ app.json:
 - "menus": [{"title": "File", "items": [{"title": "...", "action": "fn", "key": "e", "enabled": "$flag"}]}]
 - "state": initial dict of every $key bound in root/menus
 - "grants": {} or {"hosts": ["api.example.com"]}
-- "root": node with unique "id" and "type" (NO pixel frame/rect/top/left):
-  Containers: split(sidebar,detail), tabs|tab_sidebar(pages:[{id,title,view}]), stack(axis:vertical|horizontal,gap,children), group(title,children), scroll(child), toolbar(children)
-  Data: form(title,submit_label,action,fields:[{key,label,required,remedy}],pairs:[[a,b]]), table(label,columns:[{key,label}]|$c,rows:$r,selected:$s,select_action), list(label,items:$r,selected:$s,select_action), reader(label,title,articles:$a,selected:$s,select_action), chart(label,unit,style:area|line|bars,values:$v), stat(label,value:$v), image(label,src:$path,height:148,placeholder)
+- "root": node with unique "id" and "type" (NO pixel frame/rect/top/left; optional "visible":"$flag"):
+  Containers: split(sidebar,detail), tabs|tab_sidebar(pages:[{id,title,view}],selected:$tab), stack(axis:vertical|horizontal,gap,children), group(title,tone,children), scroll(child), toolbar(children)
+  Data: form(title,submit_label,action,fields:[{key,label,required,secret,remedy}],pairs:[[a,b]]), table(label,columns:[{key,label}]|$c,rows:$r,selected:$s,select_action), list(label,items:$r,selected:$s,select_action), reader(label,title,articles:$a,selected:$s,select_action), chart(label,unit,style:area|line|bars,values:$v), stat(label,value:$v,tone), progress(label,value:$v,max,detail:$d,tone), image(label,src:$path,height:148,placeholder)
   Creative: editor(label,value:$t,monospace,change_action), markdown(markdown:$m), html_preview(label,html:$h,preview_url:$u), canvas(label,width,height,items:$b,selected:$s,select_action,move_action)
-  Controls: button(label,icon,role:primary|tonal|outlined|subtle,destructive,action,enabled), choice(label,value:$v,options:$o,change_action), segments(label,options:[],value:$v,change_action), search(label,value:$q,placeholder,change_action), field(label,value:$v,change_action), switch(label,checked:$b,change_action), text(text:$t,role,tone:ink|secondary|accent|success|warning|danger)
+  Controls: button(label,icon,role:primary|tonal|outlined|subtle,size:normal|large,destructive,action,enabled), choice(label,value:$v,options:$o,change_action), segments(label,options:[],value:$v,change_action), search(label,value:$q,placeholder,change_action), field(label,value:$v,secret,change_action), switch(label,checked:$b,change_action), text(text:$t,role:caption|label|body|heading|title|display,tone:ink|secondary|accent|success|warning|danger|$tone)
 
-app.py (Python 3 stdlib + built-in lumen SDK, zero pip):
+app.py (Python 3 stdlib + lumen SDK, zero pip):
 from lumen import App
 app = App()
 @app.init
 def init(ctx): ...
 @app.action("name")
 def fn(ctx, args): ...
-ctx API: ctx.state, ctx.storage (Path), ctx.db.query(sql,p)/exec(sql,p), ctx.open_file(types=[...]) (has .name & .read()), ctx.pick_attachment(subdir,types,title) -> {rel_path,name,size}|None, ctx.save_attachment(name,bytes,subdir)->rel_path, ctx.open_attachment(rel_path), ctx.save_file(name,data), ctx.confirm(title,desc,verb), ctx.progress(label,done,total), ctx.toast(msg), ctx.focus(id), ctx.remedy(field,msg), ctx.http_json(url), ctx.ocr(path_or_bytes), ctx.ask_ai(prompt), ctx.transcribe(stream), ctx.send_to_notes(title,body), ctx.notify(title,body), ctx.serve_static_preview({"index.html":html}), ctx.open_url(url), ctx.format_date/time/number.
+ctx API: state, storage (Path), db.query(sql,p)/exec(sql,p), open_file(types=[...]) (.name/.read()), pick_attachment(subdir,types,title)->{rel_path,name,size}|None, save_attachment(name,bytes,subdir)->rel_path, open_attachment(rel_path), save_file(name,data), confirm(title,desc,verb), progress(label,done,total), toast(msg), focus(id), remedy(field,msg), start_timer(action,interval_ms=1000,repeat=True), stop_timer(action=None), copy_text(text), play_sound("chime"|"bell"|"cheer"|"buzzer"|"tick"), speak(text), http_json(url), ocr(path_or_bytes), ask_ai(prompt), transcribe(stream), send_to_notes(title,body), notify(title,body), serve_static_preview({"index.html":html}), open_url(url), format_date/time/number.
 """
 
 FULL_GUIDE = COMPACT_GUIDE + """
 Rules:
 - Keep state keys synchronized: every "$key" used in app.json must exist in "state".
 - Every action referenced in app.json (action, select_action, change_action, move_action, activate_action) MUST have a matching @app.action("...") function in app.py.
+- Every control dispatch includes `args["source_id"]` (the node's `"id"`), so shared handlers can distinguish controls cleanly.
 - Give every interactive control a readable "label" or "title" for AT-SPI accessibility.
 - Use ctx.db (SQLite) for structured data and seed helpful sample rows only when tables are empty. When seeding related tables, capture parent IDs via `pid = ctx.db.exec('INSERT INTO ...', ...).lastrowid` rather than assuming hardcoded IDs, and delete related child rows when deleting a parent. When updating an existing app, ALWAYS preserve existing tables and data using CREATE TABLE IF NOT EXISTS and safe ALTER TABLE migrations (checking PRAGMA table_info first).
+- Use native LumenKit controls first: `progress` for progress/countdown bars, `group` with `tone: "danger"|"warning"|"success"` for prominent banners, `visible: "$flag"` to show/hide sections (e.g. PIN-locked admin panels, hidden trivia answers, one-step kid routines), `button` `size: "large"` for messy-hands/kid/low-vision touch targets, `secret: true` for PIN fields, `list` items with optional `"tone"` for overdue/due highlighting, `ctx.start_timer`/`stop_timer` for real ticking timers/slideshows, `ctx.play_sound`/`ctx.speak` for audio cues, and `ctx.copy_text` for clipboard copy.
+- `html_preview` renders lightweight formatted text/headings (NOT a full CSS/JS/SVG browser). When the user wants rich visual HTML/CSS/SVG (printable 1-page reports, animated spinner/flip cards, photo slideshows), ALSO call `url = ctx.serve_static_preview({"index.html": html})`, bind `preview_url: "$preview_url"`, and provide an "Open in Browser" button calling `ctx.open_url(url)` (plus `ctx.save_file("report.html", html)`).
+- Be honest about platform boundaries: LumenStep Personal Apps run privately & locally on this computer (no live multi-phone sync, no background scheduler when the app is closed, no live microphone recording, and appearance follows LumenStep system Light/Dark mode). If a request is wholly unsupported (like syncing across phones), reply with `CANNOT:` explaining clearly + offering practical local alternatives. If a request is mostly buildable with a small caveat (like system Dark Mode, CSV export from spreadsheets, or attaching an existing audio file instead of live mic recording), build the best local version and add a concise `NOTE:` line explaining the caveat honestly.
 - Use the "image" node bound to a relative attachment path (returned by ctx.pick_attachment()) to display attached photos on screen.
 - For OCR auto-fill from an image receipt: call att = ctx.pick_attachment(types=["png","jpg","jpeg"]), run text = ctx.ocr(att["rel_path"]), parse values (with regex/dates and optionally ctx.ask_ai(...)), populate the form's state keys, and keep att["rel_path"] in state so saving links the receipt.
-- For table rows, include a unique string "key" in every row dict and bind "columns" as [{"key":"col","label":"Label"},...]. For list items, use {"key":"id","title":"...","detail":"...","icon":"..."}.
+- For table rows, include a unique string "key" in every row dict and bind "columns" as [{"key":"col","label":"Label"},...]. For list items, use {"key":"id","title":"...","detail":"...","icon":"...","tone":"..."} (tone optional).
 - For form nodes, declare every field key in top-level "state" and give every field a short helpful "remedy".
 - Wrap long multi-section vertical panels in a "scroll" node (with "child": {"id": ..., "type": "stack", ...}) so tall forms, tables, and image previews remain fully reachable.
 - Never use raw pixel coordinates outside canvas items. Use split, stack, tabs, scroll and toolbar containers so compact 320px windows reflow cleanly.
@@ -221,7 +228,9 @@ def _extract_fenced_blocks(text: str) -> dict[str, Any] | None:
     manifest = _parse_manifest_json(jm.group(1))
     sm = re.search(r'^\s*(?:SUMMARY|Summary)\s*:\s*(.+)$', text, re.M)
     summary = sm.group(1).strip() if sm else f'Updated {manifest.get("name", "your app")}.'
-    return {'manifest': manifest, 'app_py': py_code.rstrip() + '\n', 'summary': summary}
+    nm = re.search(r'^\s*(?:NOTE|Note)\s*:\s*(.+)$', text, re.M)
+    note = nm.group(1).strip() if nm else ''
+    return {'manifest': manifest, 'app_py': py_code.rstrip() + '\n', 'summary': summary, 'note': note}
 
 
 def _extract_json_object(raw: str) -> dict[str, Any]:
@@ -285,9 +294,17 @@ def parse_author_reply(raw: str) -> dict[str, Any]:
     if fenced is not None:
         result = fenced
     else:
+        cm = re.match(r'^\s*(?:CANNOT|Cannot)\s*:\s*(.+)$', text, re.S)
+        if cm and cm.group(1).strip():
+            return {'cannot': cm.group(1).strip(), 'kind': 'cannot'}
+        am = re.match(r'^\s*(?:ANSWER|Answer)\s*:\s*(.+)$', text, re.S)
+        if am and am.group(1).strip():
+            return {'answer': am.group(1).strip(), 'kind': 'answer'}
         data = _extract_json_object(text)
         if 'cannot' in data and isinstance(data['cannot'], str) and data['cannot'].strip():
-            return {'cannot': data['cannot'].strip()}
+            return {'cannot': data['cannot'].strip(), 'kind': 'cannot'}
+        if 'answer' in data and isinstance(data['answer'], str) and data['answer'].strip():
+            return {'answer': data['answer'].strip(), 'kind': 'answer'}
         manifest = data.get('manifest')
         app_py = data.get('app_py')
         if not isinstance(manifest, dict) or not isinstance(app_py, str):
@@ -296,6 +313,7 @@ def parse_author_reply(raw: str) -> dict[str, Any]:
             'manifest': manifest,
             'app_py': app_py,
             'summary': str(data.get('summary') or '').strip() or f'Updated {manifest.get("name", "your app")}.',
+            'note': str(data.get('note') or '').strip(),
         }
     try:
         compile(result['app_py'], 'app.py', 'exec')
@@ -685,7 +703,7 @@ _APP_ICON_RE = re.compile(r'"icon"\s*:\s*"([a-z0-9_-]{1,24})"')
 _SUMMARY_LINE_RE = re.compile(r'^\s*SUMMARY:\s*([^\r\n]{3,220})', re.MULTILINE | re.IGNORECASE)
 _VIEW_TITLE_RE = re.compile(r'"title"\s*:\s*"([^"\\\r\n]{2,32})"')
 _WIDGET_TYPE_RE = re.compile(
-    r'"type"\s*:\s*"(split|tabs|tab_sidebar|table|list|form|chart|image|stat|canvas|editor|markdown|html_preview|reader|search|segments|choice)"'
+    r'"type"\s*:\s*"(split|tabs|tab_sidebar|table|list|form|chart|image|stat|progress|canvas|editor|markdown|html_preview|reader|search|segments|choice)"'
 )
 _SQL_TABLE_RE = re.compile(r'CREATE\s+TABLE(?:\s+IF\s+NOT\s+EXISTS)?\s+["`]?([A-Za-z_][A-Za-z0-9_]*)["`]?', re.IGNORECASE)
 _ACTION_RE = re.compile(r'@app\.action\(\s*["\']([^"\']{1,48})["\']\s*\)')
@@ -799,6 +817,12 @@ class _StreamTelemetry:
             raw_caps.append('AI Helper')
         if 'ctx.notify' in text:
             raw_caps.append('Notifications')
+        if 'ctx.start_timer' in text:
+            raw_caps.append('Live Timers')
+        if 'ctx.play_sound' in text or 'ctx.speak' in text:
+            raw_caps.append('Sound & Speech')
+        if 'ctx.copy_text' in text:
+            raw_caps.append('Clipboard')
         if 'canvas' in widgets:
             raw_caps.append('2D Canvas')
         if 'chart' in widgets:
@@ -1090,7 +1114,25 @@ def generate_app_turn(
             return {'ok': False, 'error': str(exc), 'agent': label, 'attempts': attempt_idx + 1}
 
         if 'cannot' in parsed:
-            return {'ok': False, 'cannot': parsed['cannot'], 'error': parsed['cannot'], 'agent': label, 'attempts': attempt_idx + 1}
+            return {
+                'ok': False,
+                'info': True,
+                'info_title': 'Not supported on this platform yet',
+                'cannot': parsed['cannot'],
+                'error': parsed['cannot'],
+                'agent': label,
+                'attempts': attempt_idx + 1,
+            }
+        if 'answer' in parsed:
+            return {
+                'ok': False,
+                'info': True,
+                'info_title': 'App Builder',
+                'answer': parsed['answer'],
+                'error': parsed['answer'],
+                'agent': label,
+                'attempts': attempt_idx + 1,
+            }
 
         if on_phase:
             on_phase('Verifying Light, Dark & Compact layouts…')
@@ -1107,6 +1149,7 @@ def generate_app_turn(
                     'manifest': parsed['manifest'],
                     'app_py': parsed['app_py'],
                     'summary': parsed['summary'],
+                    'note': str(parsed.get('note') or '').strip(),
                     'validation': report,
                     'agent': label,
                     'effort': effort_id,

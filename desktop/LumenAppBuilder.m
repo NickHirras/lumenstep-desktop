@@ -493,6 +493,8 @@ static NSString *bResolveSettingsBinary(void) {
 @public
     NSString *kind;           // @"user", @"artifact", @"error", @"info"
     NSString *text;
+    NSString *note;
+    NSString *infoTitle;
     NSString *agent;
     NSString *appName;
     NSString *appIcon;
@@ -509,7 +511,7 @@ static NSString *bResolveSettingsBinary(void) {
 @end
 @implementation LMStudioTurn
 - (void)dealloc {
-    [kind release]; [text release]; [agent release]; [appName release]; [appIcon release];
+    [kind release]; [text release]; [note release]; [infoTitle release]; [agent release]; [appName release]; [appIcon release];
     [appPath release]; [detail release]; [elapsed release]; [unifiedDiff release];
     [artifact release];
     [super dealloc];
@@ -973,7 +975,10 @@ static void bUpdateTheatreProgress(LMProgress *bar, NSDictionary *tele) {
         } else if ([t->kind isEqualToString:@"artifact"]) {
             CGFloat cardTop = y;
             CGFloat mdW = MAX(160.0, contentW - 36.0);
-            NSAttributedString *mdAttr = renderMarkdown([t->text length] ? t->text : @"Your personal app is ready.");
+            NSString *fullMd = [t->note length]
+                ? [NSString stringWithFormat:@"%@\n\n**Note:** %@", [t->text length] ? t->text : @"Your personal app is ready.", t->note]
+                : ([t->text length] ? t->text : @"Your personal app is ready.");
+            NSAttributedString *mdAttr = renderMarkdown(fullMd);
             LumenMarkdownFlow *mdFlow = [[[LumenMarkdownFlow alloc] initWithText:mdAttr width:mdW] autorelease];
             CGFloat mdH = MAX(22.0, [mdFlow size].height);
             CGFloat innerY = cardTop + 42.0 + mdH + 14.0;
@@ -1467,9 +1472,12 @@ static void bUpdateTheatreProgress(LMProgress *bar, NSDictionary *tele) {
                 LMDrawTabularString(meta, NSMakePoint(NSMaxX(cardR) - 18.0 - ms.width, NSMinY(cardR) + 15.0), ma);
             }
 
-            // Markdown Summary
+            // Markdown Summary (+ optional honest caveat note)
             CGFloat mdW = MAX(160.0, NSWidth(cardR) - 36.0);
-            NSAttributedString *mdAttr = renderMarkdown([t->text length] ? t->text : @"Your personal app is ready.");
+            NSString *fullMd = [t->note length]
+                ? [NSString stringWithFormat:@"%@\n\n**Note:** %@", [t->text length] ? t->text : @"Your personal app is ready.", t->note]
+                : ([t->text length] ? t->text : @"Your personal app is ready.");
+            NSAttributedString *mdAttr = renderMarkdown(fullMd);
             LumenMarkdownFlow *mdFlow = [[[LumenMarkdownFlow alloc] initWithText:mdAttr width:mdW] autorelease];
             CGFloat mdH = MAX(22.0, [mdFlow size].height);
             [mdFlow drawAtPoint:NSMakePoint(NSMinX(cardR) + 18.0, NSMinY(cardR) + 40.0) links:NO];
@@ -1544,17 +1552,23 @@ static void bUpdateTheatreProgress(LMProgress *bar, NSDictionary *tele) {
             NSBezierPath *ep = [NSBezierPath bezierPathWithRoundedRect:cardR xRadius:12 yRadius:12];
             [LMRawColor(p.controlBg) setFill];
             [ep fill];
-            [LMRawColor(isErr ? p.critical : p.border) setStroke];
+            if (!isErr) {
+                [[LMRawColor(p.accentFill) colorWithAlphaComponent:p.dark ? 0.10 : 0.06] setFill];
+                [ep fill];
+            }
+            [LMRawColor(isErr ? p.critical : p.accentBorder) setStroke];
             [ep setLineWidth:1.0];
             [ep stroke];
+            NSString *hdr = isErr
+                ? @"⚠ Needs another try"
+                : ([t->infoTitle length] ? [NSString stringWithFormat:@"✦ %@", t->infoTitle] : @"✦ App Builder");
             NSDictionary *et = [NSDictionary dictionaryWithObjectsAndKeys:
                 LMFontWeight(12.5, 600), NSFontAttributeName,
                 LMRawColor(isErr ? p.critical : p.accentText), NSForegroundColorAttributeName, nil];
-            [(isErr ? @"⚠ Needs another try" : @"✦ Studio")
-                drawInRect:NSMakeRect(NSMinX(cardR) + 16.0, NSMinY(cardR) + 12.0, NSWidth(cardR) - 32.0, 18.0) withAttributes:et];
+            [hdr drawInRect:NSMakeRect(NSMinX(cardR) + 16.0, NSMinY(cardR) + 12.0, NSWidth(cardR) - 32.0, 18.0) withAttributes:et];
             NSString *full = [t->detail length] ? [NSString stringWithFormat:@"%@\n%@", t->text ?: @"", t->detail] : (t->text ?: @"");
             NSDictionary *eb = [NSDictionary dictionaryWithObjectsAndKeys:
-                LMFontWeight(12.5, 400), NSFontAttributeName,
+                LMFontWeight(13.0, 400), NSFontAttributeName,
                 LMRawColor(p.ink), NSForegroundColorAttributeName, nil];
             [full drawInRect:NSMakeRect(NSMinX(cardR) + 16.0, NSMinY(cardR) + 34.0, NSWidth(cardR) - 32.0, MAX(20.0, NSHeight(cardR) - 44.0))
               withAttributes:eb];
@@ -2599,18 +2613,21 @@ static void bUpdateTheatreProgress(LMProgress *bar, NSDictionary *tele) {
     [self syncActionButtons];
 
     if (!bBool(res, @"ok")) {
+        BOOL isInfo = bBool(res, @"info");
         LMStudioTurn *et = [[LMStudioTurn new] autorelease];
-        et->kind = [@"error" copy];
+        et->kind = [isInfo ? @"info" : @"error" copy];
+        et->infoTitle = [bStr(res, @"info_title") copy];
+        et->agent = [bStr(res, @"agent") copy];
         et->text = [bStr(res, @"error") copy];
         et->detail = [bStr(res, @"detail") copy];
         [feedView->turns addObject:et];
-        if (![[[promptView textStorage] string] length] && [lastSentPrompt length]) {
+        if (!isInfo && ![[[promptView textStorage] string] length] && [lastSentPrompt length]) {
             [promptView setString:lastSentPrompt];
             [promptView setNeedsDisplay:YES];
         }
         [feedView syncAnimationState];
         [self relayoutFeedKeepingBottom:YES];
-        [statusLabel setStringValue:bStr(res, @"error")];
+        [statusLabel setStringValue:isInfo ? @"App unchanged — see note above." : bStr(res, @"error")];
         return;
     }
 
@@ -2647,6 +2664,7 @@ static void bUpdateTheatreProgress(LMProgress *bar, NSDictionary *tele) {
     at->appIcon = [(currentAppIcon ?: @"box") copy];
     at->appPath = [currentAppPath copy];
     at->text = [bStr(res, @"summary") copy];
+    at->note = [bStr(res, @"note") copy];
     at->elapsed = [bFormatClock(took) copy];
     at->repaired = bBool(res, @"repaired");
     at->runningLive = ranLive;

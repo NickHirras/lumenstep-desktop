@@ -364,6 +364,8 @@ def _emit_commit(transport: _SocketTransport, req_id: int, rev: int, ctx: lumen_
         msg['toast'] = ctx.toast_text
     if ctx.remedies:
         msg['remedies'] = dict(ctx.remedies)
+    if ctx._timer_ops:
+        msg['timers'] = list(ctx._timer_ops)
     transport.send_json(msg)
 
 
@@ -566,6 +568,70 @@ def _handle_host_service() -> int:
                 return 0
             opener = shutil.which('xdg-open') or '/usr/lib/lumenstep/bin/xdg-open'
             subprocess.Popen([opener, str(cand)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            print(json.dumps({'ok': True}))
+            return 0
+        if svc == 'play_sound':
+            import math
+            import struct
+            import wave
+            kind = str(req.get('kind') or 'chime').strip().lower()
+            player = next((shutil.which(p) for p in ('pw-play', 'paplay', 'aplay') if shutil.which(p)), '')
+            if not player:
+                print(json.dumps({'ok': False, 'error': 'Audio playback is unavailable on this system.'}))
+                return 0
+            # Pure-stdlib short PCM WAV synthesis (no external audio assets needed).
+            rate = 22050
+            if kind == 'cheer':
+                notes = [(523.25, 0.10), (659.25, 0.10), (783.99, 0.11), (1046.5, 0.24)]
+            elif kind == 'buzzer':
+                notes = [(311.13, 0.18), (233.08, 0.30)]
+            elif kind == 'bell':
+                notes = [(880.0, 0.38)]
+            elif kind == 'tick':
+                notes = [(1100.0, 0.045)]
+            else:  # gentle chime
+                notes = [(523.25, 0.14), (659.25, 0.24)]
+            frames = bytearray()
+            for freq, dur in notes:
+                count = int(rate * dur)
+                for i in range(count):
+                    t = i / rate
+                    env = min(1.0, i / max(1, int(rate * 0.01))) * math.exp(-5.0 * t / max(0.05, dur))
+                    val = math.sin(2.0 * math.pi * freq * t)
+                    if kind == 'buzzer':
+                        val = 0.7 * val + 0.3 * math.sin(4.0 * math.pi * freq * t)
+                    sample = int(max(-1.0, min(1.0, val * env * 0.45)) * 32767)
+                    frames.extend(struct.pack('<h', sample))
+            with tempfile.NamedTemporaryFile(prefix='lumen-sfx-', suffix='.wav', delete=False) as tf:
+                tmp_wav = tf.name
+            with wave.open(tmp_wav, 'wb') as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(rate)
+                wf.writeframes(bytes(frames))
+            subprocess.Popen(
+                ['/bin/sh', '-c', '"$1" "$2" >/dev/null 2>&1; rm -f "$2"', '_', player, tmp_wav],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            print(json.dumps({'ok': True}))
+            return 0
+        if svc == 'speak':
+            phrase = str(req.get('text') or '').strip()[:400]
+            if not phrase:
+                print(json.dumps({'ok': False, 'error': 'Nothing to speak.'}))
+                return 0
+            if shutil.which('spd-say'):
+                cmd = ['spd-say', '--', phrase]
+            elif shutil.which('espeak-ng'):
+                cmd = ['espeak-ng', '--', phrase]
+            elif shutil.which('espeak'):
+                cmd = ['espeak', '--', phrase]
+            else:
+                print(json.dumps({'ok': False, 'error': 'Install espeak-ng or speech-dispatcher for spoken voice audio.'}))
+                return 0
+            subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
             print(json.dumps({'ok': True}))
             return 0
         if svc == 'ask_ai':

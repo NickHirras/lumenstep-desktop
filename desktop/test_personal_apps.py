@@ -984,6 +984,149 @@ def probe(ctx, args):
             outside = Path('/etc/lumen-outside-prog.json')
             self.assertIsNone(app_builder_backend._progress_callback({'progress_file': str(outside)}))
 
+    def test_scenarios_platform_enhancements(self):
+        # 1. Manifest validator accepts progress, visible, dynamic $tone, large button, secret PIN field
+        manifest = {
+            'app': 1,
+            'name': 'Timer & Goal Test',
+            'icon': 'sparkles',
+            'window': {'kind': 'utility', 'width': 560, 'height': 480},
+            'menus': [],
+            'grants': {},
+            'state': {
+                'alert_tone': 'danger',
+                'show_admin': False,
+                'goal_pct': 0.65,
+                'goal_detail': '$78 / $120',
+                'pin': '',
+                'status': 'Ready',
+            },
+            'root': {
+                'id': 'root_stack',
+                'type': 'stack',
+                'axis': 'vertical',
+                'gap': 12,
+                'children': [
+                    {
+                        'id': 'alert_box',
+                        'type': 'group',
+                        'title': 'Allergy Alert',
+                        'tone': '$alert_tone',
+                        'children': [
+                            {'id': 'alert_txt', 'type': 'text', 'text': '$status', 'role': 'heading', 'tone': '$alert_tone'},
+                        ],
+                    },
+                    {
+                        'id': 'goal_bar',
+                        'type': 'progress',
+                        'label': 'Skateboard Goal',
+                        'value': '$goal_pct',
+                        'detail': '$goal_detail',
+                        'tone': 'success',
+                    },
+                    {
+                        'id': 'big_btn',
+                        'type': 'button',
+                        'label': 'Start Timer',
+                        'role': 'primary',
+                        'size': 'large',
+                        'action': 'start_countdown',
+                    },
+                    {
+                        'id': 'admin_panel',
+                        'type': 'group',
+                        'title': 'Parent Controls',
+                        'visible': '$show_admin',
+                        'children': [
+                            {'id': 'pin_fld', 'type': 'field', 'label': 'PIN', 'value': '$pin', 'secret': True, 'change_action': 'pin_changed'},
+                        ],
+                    },
+                ],
+            },
+        }
+        app_py = (
+            'from lumen import App\n'
+            'app = App()\n'
+            '@app.init\n'
+            'def init(ctx):\n'
+            '    ctx.state["status"] = "Peanut Allergy"\n'
+            '@app.action("start_countdown")\n'
+            'def start_countdown(ctx, args):\n'
+            '    ctx.start_timer("tick", interval_ms=1000, repeat=True)\n'
+            '    ctx.play_sound("chime")\n'
+            '    ctx.copy_text("Timer started")\n'
+            '    ctx.speak("Starting timer")\n'
+            '@app.action("tick")\n'
+            'def tick(ctx, args):\n'
+            '    ctx.stop_timer("tick")\n'
+            '@app.action("pin_changed")\n'
+            'def pin_changed(ctx, args):\n'
+            '    ctx.state["show_admin"] = (args.get("value") == "4821")\n'
+        )
+        rep = personal_apps.validate_personal_app(manifest, app_py, origin='local')
+        self.assertTrue(rep['ok'], rep)
+
+        # Invalid button size must fail cleanly
+        bad_m = deepcopy(manifest)
+        bad_m['root']['children'][2]['size'] = 'gigantic'
+        bad_rep = personal_apps.validate_personal_app(bad_m, app_py, origin='local')
+        self.assertFalse(bad_rep['ok'])
+
+        # SDK timer ops & capability detection
+        ctx = lumen_app_worker.lumen_app_sdk.AppContext(state={}, storage=self.root / 'sdk-timers', transport=None, origin='local')
+        ctx.start_timer('tick', interval_ms=100, repeat=True)  # clamped to >= 250ms
+        ctx.stop_timer('tick')
+        self.assertEqual(ctx._timer_ops[0]['interval_ms'], 250)
+        self.assertEqual(ctx._timer_ops[1], {'op': 'stop', 'action': 'tick'})
+        ctx.close()
+        caps = personal_apps.capabilities_for_app(manifest, app_py)
+        self.assertTrue(caps['uses_timers'])
+        self.assertTrue(caps['uses_audio'])
+        self.assertTrue(caps['uses_clipboard'])
+
+        # 2. CANNOT:, ANSWER:, and optional NOTE: parsing & generate_app_turn handling
+        c_out = app_author.generate_app_turn(
+            'Can we all use this from our own phones and see the same thing?',
+            author={'provider_name': 'Claude', 'model_label': 'Sonnet', 'provider_id': 'claude'},
+            ask_fn=lambda _req, _idx: 'CANNOT: Personal Apps run locally on this computer without a cloud server. You can share the .lumenapp file with family.',
+        )
+        self.assertFalse(c_out['ok'])
+        self.assertTrue(c_out['info'])
+        self.assertEqual(c_out['attempts'], 1)
+        self.assertIn('locally', c_out['cannot'])
+
+        a_out = app_author.generate_app_turn(
+            'Where do I change my hourly rate?',
+            author={'provider_name': 'Claude', 'model_label': 'Sonnet', 'provider_id': 'claude'},
+            ask_fn=lambda _req, _idx: 'ANSWER: Open the Rates & Settings tab and update Hourly Rate — saved quotes keep their original rate.',
+        )
+        self.assertFalse(a_out['ok'])
+        self.assertTrue(a_out['info'])
+        self.assertEqual(a_out['attempts'], 1)
+        self.assertIn('Rates & Settings', a_out['answer'])
+
+        note_reply = (
+            'SUMMARY: Built Timer & Goal Test.\n'
+            'NOTE: Follows LumenStep system Light/Dark appearance.\n'
+            f'```app.json\n{json.dumps(manifest, indent=2)}\n```\n'
+            f'```app.py\n{app_py}\n```\n'
+        )
+        n_out = app_author.generate_app_turn(
+            'Build timer app',
+            author={'provider_name': 'Claude', 'model_label': 'Sonnet', 'provider_id': 'claude'},
+            ask_fn=lambda _req, _idx: note_reply,
+        )
+        self.assertTrue(n_out['ok'], n_out)
+        self.assertEqual(n_out['note'], 'Follows LumenStep system Light/Dark appearance.')
+
+        tel = app_author._StreamTelemetry('Claude · Sonnet', None)
+        tel.feed_text(note_reply)
+        snap = tel.snapshot()
+        self.assertIn('progress', snap['widget_kinds'])
+        self.assertIn('Live Timers', snap['capabilities'])
+        self.assertIn('Sound & Speech', snap['capabilities'])
+        self.assertIn('Clipboard', snap['capabilities'])
+
 
 def _wait_for_toplevel(app_id: str, timeout: float = 10.0) -> bool:
     deadline = time.monotonic() + timeout

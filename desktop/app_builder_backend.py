@@ -501,6 +501,7 @@ def handle_rpc(req: dict[str, Any]) -> dict[str, Any]:
             'created': True,
             'path': created['path'],
             'summary': outcome['summary'],
+            'note': outcome.get('note', ''),
             'agent': outcome['agent'],
             'effort': outcome.get('effort', ''),
             'effort_label': outcome.get('effort_label', ''),
@@ -538,6 +539,7 @@ def handle_rpc(req: dict[str, Any]) -> dict[str, Any]:
         return {
             'ok': True,
             'summary': outcome['summary'],
+            'note': outcome.get('note', ''),
             'agent': outcome['agent'],
             'effort': outcome.get('effort', ''),
             'effort_label': outcome.get('effort_label', ''),
