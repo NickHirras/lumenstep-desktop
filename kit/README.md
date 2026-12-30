@@ -242,6 +242,16 @@ Follow [Initial keyboard focus](../docs/hig/controls.md#initial-keyboard-focus).
 
 Keep this choice out of redraws, routine data updates and window activation callbacks. Preserve explicit destinations, such as an open document or a field named by a link. Test the first keystroke before and after asynchronous data arrives.
 
+## Touch and the on-screen keyboard
+
+Follow [touch selection](../docs/hig/README.md#text-selection) and [keyboard adaptation](../docs/hig/README.md#touchscreen-on-screen-keyboard-and-auto-rotation). Ordinary selectable AppKit fields and text views get the theme’s caret, handles, magnifier and editing actions automatically. Leave the app’s shortcuts and edit validation in place.
+
+* Give an `LMInputField` its purpose before focus, for example `[phone setInputPurpose:LMInputPhone hints:LMInputNoHints]`. Use `LMProseView` for a document or message body. An existing text subclass can return `lumenTextInputPurpose` and `lumenTextInputHints` directly. Multiline alone does not request sentence capitals. Use a secure field for passwords and mark other secrets with `LMInputSensitive`. The backend reports the field metadata and caret rectangle to Wayland without sending surrounding text.
+* For custom text drawing, implement the source methods in [LumenTouchText.h](LumenTouchText.h). Keep selection, hit testing, scrolling and commands in the view. Exclude links and controls with `lumenTouchTextAt:`. Return a short fragment for the lens, with a UTF-16 caret offset even if the view indexes cells. Return nil for private content. See [Terminal](../terminal/LTTerminalView.m) and [Preview](../preview/LPSelection.inc).
+* Scroll views participate automatically. A custom scroll surface advertises `lumenTouchScrollAxes` in [LumenScroll.h](LumenScroll.h). Menus with tap-to-choose rows can use `lumenDefersTouchClick` so a scroll or a tap to stop momentum never activates a row.
+
+Run `bash theme/tests/text.sh` for field editing and `./lumen touch-test` for the Wayland path. With Terminal and Preview built and a current desktop image, `bash terminal/tests/touch-selection-test` checks both custom readers through the clipboard.
+
 ## Back and Forward
 
 Use [LumenNavigation.h](LumenNavigation.h) for [navigation commands](../docs/hig/controls.md#back-and-forward). The theme asks the nearest participating view under the pointer or along the keyboard focus path, then its window and controller. Implement both methods together. Keep the query cheap and free of side effects. A nil title ends lookup. Recheck availability in the action and share the same code with buttons and menus.

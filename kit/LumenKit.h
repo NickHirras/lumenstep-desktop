@@ -35,6 +35,7 @@ typedef enum {
 typedef enum {
     LMInputNoHints = 0,
     LMInputAutoCapitalization = 4,
+    LMInputHidden = 64,
     LMInputSensitive = 128,
     LMInputMultiline = 512,
 } LMInputHints;

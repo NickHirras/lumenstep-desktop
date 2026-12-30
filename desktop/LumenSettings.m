@@ -6363,7 +6363,7 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
     if ([outNames count])
         [self choice:@"Touch display" key:@"input.touch.output" items:outNames index:number(d,@"touch.outputIndex")];
     [self check:@"Press and hold for secondary click"
-         detail:@"Hold an item and lift your finger to open its menu. Hold and move to drag it. Scroll with two fingers."
+         detail:@"Hold an item and lift to open its menu. Hold and move to drag it. Swipe to scroll."
             key:@"input.touch.longPress" on:number(d,@"touch.longPress")];
     if ([ar count] && (number(ar,@"available") || number(ar,@"enabled"))) {
         NSSwitch *rot=[self check:@"Automatic screen rotation"

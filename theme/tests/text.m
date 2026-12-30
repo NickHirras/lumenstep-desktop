@@ -160,6 +160,10 @@ int main(void) {
     expect(view,10,2);
     [window lumenTouchTextEnd:handle cancel:YES];
     expect(view,10,11);
+    [view setSelectedRange:NSMakeRange(0,0)];
+    assert([window lumenTouchTextBegin:word count:1]==1);
+    [window lumenTouchTextEnd:word cancel:NO];
+    expect(view,12,0);
     assert([window lumenTouchTextBegin:word count:2]==1);
     [window lumenTouchTextEnd:word cancel:NO];
     expect(view,10,6);
@@ -290,6 +294,19 @@ int main(void) {
         [[window contentView] addSubview:field];
         [field setStringValue:@"Field"];
         [window display];
+        NSPoint contact = NSMakePoint(245,38);
+        assert([window lumenTouchTextBegin:contact count:1]==1);
+        [window lumenTouchTextHold];
+        [window lumenTouchTextEnd:contact cancel:NO];
+        assert([field currentEditor]);
+        overlay = [[[window contentView] subviews] lastObject];
+        BOOL offersCopy = NO, offersPaste = NO;
+        for (NSButton *b in [overlay subviews]) {
+            if ([[b title] isEqual:@"Copy"]) offersCopy = YES;
+            if ([[b title] isEqual:@"Paste"]) offersPaste = YES;
+        }
+        assert(offersCopy == !secure && offersPaste);
+        [window makeFirstResponder:view];
         [NSApp sendEvent:[NSEvent mouseEventWithType:NSRightMouseDown location:NSMakePoint(241,38)
             modifierFlags:0 timestamp:1 windowNumber:[window windowNumber] context:nil
             eventNumber:1 clickCount:1 pressure:1]];

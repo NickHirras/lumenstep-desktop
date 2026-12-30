@@ -440,6 +440,17 @@ def main():
         assert note.read_text().strip() == 'Hello hello h', note.read_text()
         print('Touch: keyboard on a tap, long and slow glides, a key and a shortcut passed')
 
+        # Leave the keyboard up and extend from the first word through the second.
+        w = window('LumenEditor')
+        x, y = w['x'], w['y']
+        drag((x+84, y+74), (x+153, y+74), shot='editor-lens')
+        capture('editor-actions')
+        tap(x+105, y+30)  # Copy, with Cut, Select All and More beside it
+        copied = subprocess.check_output(['wl-paste', '--no-newline'], stdin=subprocess.DEVNULL, text=True, timeout=3)
+        assert copied == 'Hello hello', repr(copied)
+        assert desktop.osk.visible, 'selection dismissed the keyboard'
+        print('Touch: Editor magnifier, selection and Copy with the keyboard open passed')
+
     def tablet_dock():
         import dock_place
 

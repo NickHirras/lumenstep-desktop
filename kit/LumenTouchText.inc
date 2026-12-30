@@ -5,6 +5,7 @@
 
 @interface NSObject (LMTouchPurpose)
 - (int)lumenTextInputPurpose;
+- (int)lumenTextInputHints;
 @end
 
 typedef enum { LMContact, LMInsertion, LMExtent, LMCommand, LMRest } LMTouchPart;
@@ -50,10 +51,11 @@ static LMTouchSelection *LMTouchControls(NSWindow *window) {
     return nil;
 }
 
-static NSRect LMHandleTarget(NSRect caret) {
+static NSRect LMHandleDot(NSRect caret, CGFloat height) {
     if (NSHeight(caret) <= 0) return NSZeroRect;
-    return NSMakeRect(NSMidX(caret)-LMSizeTouchTarget/2, NSMaxY(caret)+LMSizeSelectionHandle/2-LMSizeTouchTarget/2,
-                      LMSizeTouchTarget,LMSizeTouchTarget);
+    CGFloat d = LMSizeSelectionHandle;
+    CGFloat y = NSMaxY(caret)+d > height ? NSMinY(caret)-d : NSMaxY(caret);
+    return NSMakeRect(round(NSMidX(caret)-d/2),y,d,d);
 }
 
 @implementation LMTouchSelection
@@ -132,9 +134,11 @@ static NSRect LMHandleTarget(NSRect caret) {
     NSInteger count = hold ? 2 : taps;
     if (editor) {
         if ([w firstResponder] != editor && ![w makeFirstResponder:editor]) return NO;
-        id field = [editor delegate];
-        int purpose = [field respondsToSelector:@selector(lumenTextInputPurpose)] ? [field lumenTextInputPurpose] : 0;
-        sensitive = protectedEditor(editor) || purpose == 8 || purpose == 9;
+        id field = [editor isFieldEditor] ? [editor delegate] : editor;
+        int purpose = [field respondsToSelector:@selector(lumenTextInputPurpose)] ? [field lumenTextInputPurpose] : LMInputNormal;
+        int hints = [field respondsToSelector:@selector(lumenTextInputHints)] ? [field lumenTextInputHints] : LMInputNoHints;
+        sensitive = protectedEditor(editor) || purpose == LMInputPassword || purpose == LMInputPIN ||
+            (hints & (LMInputSensitive | LMInputHidden));
         if ([editor isFieldEditor] && !sensitive && [editor isEditable]) [editor setAllowsUndo:YES];
         NSUInteger i = textIndexAt(editor,p,NSMakeRange(0,0));
         initial = [editor selectedRange];
@@ -170,7 +174,9 @@ static NSRect LMHandleTarget(NSRect caret) {
     if (sensitive && !sel_isEqual(action,@selector(paste:)) && !sel_isEqual(action,@selector(selectAll:))) return NO;
     if (sel_isEqual(action,@selector(lumenTouchHighlight:)))
         return shown.length && [source respondsToSelector:action];
-    if (sel_isEqual(action,@selector(textMenu:))) return editor && !sensitive && standardEditor(editor);
+    if (sel_isEqual(action,@selector(textMenu:))) return editor && !sensitive &&
+        (standardEditor(editor) || [editor respondsToSelector:@selector(lumenTextMenuForEvent:)] ||
+         [editor respondsToSelector:@selector(lumenContextMenuForEvent:)]);
     if (editor) return canEditText(editor,action);
     if (sel_isEqual(action,@selector(cut:)) || ![source respondsToSelector:action]) return NO;
     if (sel_isEqual(action,@selector(copy:)) && !shown.length) return NO;
@@ -250,7 +256,7 @@ static NSRect LMHandleTarget(NSRect caret) {
     }
     [self setNeedsDisplay:YES];
 }
-- (BOOL)take:(NSPoint)p {
+- (BOOL)take:(NSPoint)p count:(NSInteger)count {
     if (part == LMRest || part == LMContact || ![self valid] || !NSEqualRanges([self range],shown)) return NO;
     initial = shown;
     last = [self convertPoint:p fromView:nil];
@@ -262,11 +268,16 @@ static NSRect LMHandleTarget(NSRect caret) {
         part = LMCommand;
         return YES;
     }
-    BOOL a = NSPointInRect(last,LMHandleTarget(start));
-    BOOL b = NSPointInRect(last,LMHandleTarget(finish));
+    NSRect left = LMHandleDot(start,NSHeight([self bounds]));
+    NSRect right = LMHandleDot(finish,NSHeight([self bounds]));
+    // Slop must not swallow a second tap on the word under a new caret.
+    if (count > 1 && !NSPointInRect(last,left) && !NSPointInRect(last,right)) return NO;
+    CGFloat pad = (LMSizeSelectionHandle-LMSizeTouchTarget)/2;
+    BOOL a = !NSIsEmptyRect(left) && NSPointInRect(last,NSInsetRect(left,pad,pad));
+    BOOL b = !NSIsEmptyRect(right) && NSPointInRect(last,NSInsetRect(right,pad,pad));
     if (!a && !b) return NO;
-    if (a && b) a = hypot(last.x-NSMidX(start),last.y-NSMaxY(start)) <
-        hypot(last.x-NSMidX(finish),last.y-NSMaxY(finish));
+    if (a && b) a = hypot(last.x-NSMidX(left),last.y-NSMidY(left)) <
+        hypot(last.x-NSMidX(right),last.y-NSMidY(right));
     NSRect r = a ? start : finish;
     offset = NSMakePoint(NSMidX(r)-last.x,NSMidY(r)-last.y);
     anchor = a ? NSMaxRange(shown) : shown.location;
@@ -316,8 +327,7 @@ static NSRect LMHandleTarget(NSRect caret) {
 - (void)drawHandle:(NSRect)r {
     if (!NSHeight(r)) return;
     CGFloat d = LMSizeSelectionHandle;
-    NSRect dot = NSMakeRect(round(NSMidX(r)-d/2), NSMaxY(r), d, d);
-    if (NSMaxY(dot) > NSHeight([self bounds])) dot.origin.y = NSMinY(r)-d;
+    NSRect dot = LMHandleDot(r,NSHeight([self bounds]));
     LMPalette p = LMPaletteCurrent();
     [rgb(p.accentFill) setFill];
     NSRectFill(NSMakeRect(round(NSMidX(r))-LMStrokeRule,NSMinY(r),LMStrokeFocus,NSHeight(r)));
@@ -354,8 +364,15 @@ static NSRect LMHandleTarget(NSRect caret) {
     NSRectClip(inside);
     if (shown.length) {
         NSRect selected = inside;
-        selected.size.width /= 2;
-        if (moving == shown.location) selected.origin.x = x;
+        BOOL atStart = moving == shown.location;
+        CGFloat width = NSWidth(inside)/2;
+        if (editor) {
+            NSUInteger length = MIN(shown.length, atStart ? [sample length]-cursor : cursor);
+            NSRange visible = NSMakeRange(atStart ? cursor : cursor-length,length);
+            width = MIN(width,[[sample substringWithRange:visible] sizeWithAttributes:attrs].width);
+        }
+        selected.size.width = width;
+        selected.origin.x = atStart ? x : x-width;
         [rgb(p.accentSoft) setFill];
         NSRectFill(selected);
     }
@@ -400,7 +417,7 @@ static LMTouchSelection *LMTouchCreate(NSWindow *w, NSPoint point) {
 }
 - (NSInteger)lumenTouchTextBegin:(NSPoint)p count:(NSInteger)count {
     LMTouchSelection *old = LMTouchControls(self);
-    if ([old take:p]) return 2;
+    if ([old take:p count:count]) return 2;
     [old dismiss];
     if ([self attachedSheet] || ([NSApp modalWindow] && [NSApp modalWindow]!=self)) return 0;
     NSView *root = [self contentView];

@@ -3619,7 +3619,9 @@ static BOOL standardEditor(NSTextView *editor) {
 }
 
 static BOOL protectedEditor(NSTextView *editor) {
-    if ([[editor delegate] isKindOfClass:[NSSecureTextField class]] ||
+    id field = [editor delegate];
+    if ([field isKindOfClass:[NSSecureTextField class]] ||
+        ([field isKindOfClass:[NSControl class]] && [[field cell] isKindOfClass:[NSSecureTextFieldCell class]]) ||
         [editor isKindOfClass:NSClassFromString(@"NSSecureTextView")]) return YES;
     for (NSView *v = editor; v; v = [v superview])
         if ([v isKindOfClass:[NSSecureTextField class]]) return YES;
