@@ -8,16 +8,16 @@
 <link rel="icon" href="/favicon.svg" type="image/svg+xml" sizes="any">
 <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
 <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
-<meta name="description" content="LumenStep is a free Linux operating system built on Ubuntu 26.04 LTS. Ships with more than 25 native apps, a Terminal that keeps running when you close it, pen and offline voice tools, hourly File History, and an optional AI assistant that works across your apps, files and settings.">
+<meta name="description" content="LumenStep is a free Linux operating system built on Ubuntu 26.04 LTS. Exposes 25+ native apps, files, windows and settings to AI agents through MCP, APIs, the lumen TUI and the command line, with BYO subscriptions, offline models, hourly File History and instant rollback.">
 <link rel="stylesheet" href="site.css">
 </head>
 <body>
 <nav aria-label="Primary">
 <strong><a href="./"><span aria-hidden="true">✦</span>LumenStep</a></strong>
-<a class="hide-mobile" href="#ai">AI &amp; Widgets</a>
-<a class="hide-mobile" href="#developers">Terminal &amp; Tools</a>
-<a class="hide-mobile" href="#hardware">Pen &amp; Voice</a>
-<a class="hide-mobile" href="#themes">Themes</a>
+<a class="hide-mobile" href="#walkthrough">Walkthrough</a>
+<a class="hide-mobile" href="#agents">Agents</a>
+<a class="hide-mobile" href="#continuity">Backups</a>
+<a class="hide-mobile" href="#tools">Dev Tools</a>
 <a href="apps/">Apps</a>
 <a class="hide-mobile" href="https://github.com/NickHirras/lumenstep-desktop">GitHub ↗</a>
 <a class="nav-cta" href="iso/">Download</a>
@@ -29,340 +29,300 @@
 <p>Built on Ubuntu 26.04 LTS, LumenStep opens its native apps, files, windows and settings to AI agents through MCP, APIs, the <code>lumen</code> TUI and the command line, asking for your approval before changing files or settings. Connect Claude Code, Codex, Antigravity, Grok or GitHub Copilot, run an offline model locally, or leave AI off and use a complete OS with more than 25 built-in apps.</p>
 <div class="cta-row">
 <a class="cta" href="iso/">Download LumenStep<!--release-version--></a>
-<a class="cta secondary" href="#film">Watch the film ▶</a>
+<a class="cta secondary" href="#walkthrough">Watch the 5-min walkthrough ▶</a>
 </div>
 <p class="more">Free &amp; open source · Intel, AMD &amp; ARM64 · Try from a USB drive or in a VM · <a href="https://github.com/NickHirras/lumenstep-desktop/releases/latest">Release notes</a></p>
 
-<fieldset class="tour hero-tour">
-<legend>Explore LumenStep</legend>
-<input id="hero-ai" name="hero-view" type="radio" checked aria-describedby="hero-ai-cap">
-<label for="hero-ai">Assistant</label>
-<figure>
-<a class="shot" href="apps/assistant/"><img src="screenshots/tour/assistant-work-log.webp" width="1440" height="900" alt="Assistant during a coding turn with grouped actions, a failed test command, live command output, and a chat list tracking each thread"></a>
-<figcaption id="hero-ai-cap">Watch what Assistant does, step by step. Check each command and file change, and undo file edits you do not want.</figcaption>
-</figure>
-<input id="hero-desktop" name="hero-view" type="radio" aria-describedby="hero-desktop-cap">
-<label for="hero-desktop">Desktop &amp; Apps</label>
-<figure>
-<a class="shot" href="apps/"><img loading="lazy" src="screenshots/desktop.png" width="1600" height="1000" alt="The LumenStep desktop showing Files, the Dock, Dusk wallpaper and the unified top menu bar"></a>
-<figcaption id="hero-desktop-cap">More than 25 built-in apps share one top menu bar, light and dark themes, and hourly File History right inside Files.</figcaption>
-</figure>
-<input id="hero-widgets" name="hero-view" type="radio" aria-describedby="hero-widgets-cap">
-<label for="hero-widgets">Wallpaper Widgets</label>
-<figure>
-<a class="shot" href="apps/widgets/"><img loading="lazy" src="screenshots/tour/widgets-create.webp" width="1440" height="900" alt="Create My Widget building a live weather card inside the desktop wallpaper"></a>
-<figcaption id="hero-widgets-cap">Describe a widget in ordinary words, such as weather or a countdown, and keep it on whichever monitor you pick.</figcaption>
-</figure>
-<input id="hero-tui" name="hero-view" type="radio" aria-describedby="hero-tui-cap">
-<label for="hero-tui">Lumen Console</label>
-<figure>
-<a class="shot" href="apps/lumen/"><img loading="lazy" src="screenshots/tour/lumen.webp" width="1440" height="900" alt="The integrated Lumen console running in Terminal with commands for windows, diagnostics, chat and developer tools"></a>
-<figcaption id="hero-tui-cap">Type <code>lumen</code> in Terminal to check hardware, arrange windows or compare AI models from the keyboard.</figcaption>
-</figure>
-<input id="hero-ink" name="hero-view" type="radio" aria-describedby="hero-ink-cap">
-<label for="hero-ink">Pen &amp; Voice</label>
-<figure>
-<a class="shot" href="apps/notes/"><img loading="lazy" src="screenshots/tour/notes.webp" width="1260" height="800" alt="Notes showing a hand-drawn mountain sketch, a checklist and the library sidebar"></a>
-<figcaption id="hero-ink-cap">Write and sketch with a pen, turn a 2-in-1 to portrait, and dictate text offline.</figcaption>
-</figure>
-</fieldset>
+<!-- WALKTHROUGH_VIDEO_EMBED: replace the .walkthrough-stage block below with <figure><iframe src="https://www.youtube-nocookie.com/embed/VIDEO_ID" title="LumenStep 5-Minute Live Walkthrough" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe></figure> once uploaded -->
+<div class="walkthrough-wrap" id="walkthrough">
+<div class="walkthrough-stage">
+<img src="screenshots/desktop.png" width="1600" height="1000" alt="LumenStep desktop showing Files, the Dusk wallpaper, Dock and unified top menu bar">
+<div class="walkthrough-overlay">
+<span class="walkthrough-badge"><span class="walkthrough-badge-dot" aria-hidden="true"></span>Live Walkthrough · Coming Soon</span>
+<a class="walkthrough-play" href="video/" aria-label="Watch the current LumenStep Tour Film">▶</a>
+<h2>See the whole OS in five minutes.</h2>
+<p>One unscripted session walking through the desktop, an AI agent operating apps via MCP, Create My Widget, File History and Terminal.</p>
+<a class="walkthrough-fallback" href="video/">Watch the current Tour Film in the meantime ↗</a>
+</div>
+</div>
+<ol class="chapter-strip" aria-label="Walkthrough chapters">
+<li><time>0:00</time><span>Desktop &amp; 25+ native apps</span></li>
+<li><time>0:55</time><span>Agent via MCP &amp; Safe Mode</span></li>
+<li><time>2:10</time><span>Create My Widget live</span></li>
+<li><time>3:15</time><span>File History &amp; USB backups</span></li>
+<li><time>4:15</time><span>Terminal &amp; Lumen TUI</span></li>
+</ol>
+</div>
 </header>
 
-<div class="pillars" aria-label="Core highlights">
-<div class="pillar">
-<strong>One look across your apps</strong>
-<span>More than 25 built-in apps share one top menu bar and light or dark theme, alongside Firefox, LibreOffice and other Linux apps.</span>
-</div>
-<div class="pillar">
-<strong>Your AI, or none</strong>
-<span>Sign in to Claude Code, Codex, Grok, GitHub Copilot or another service you already pay for, download an offline model, or leave AI off.</span>
-</div>
-<div class="pillar">
-<strong>Undo bad edits or bad updates</strong>
-<span>Browse hourly File History inside any folder, back up to a password-protected USB drive, or roll back a system update from the boot menu.</span>
-</div>
-<div class="pillar">
-<strong>Try before you install</strong>
-<span>Boot the full operating system from a USB drive or in a virtual machine without changing the files on your computer.</span>
-</div>
+<div class="pov-grid" aria-label="Why LumenStep">
+<article class="pov-card">
+<p class="card-meta">Your AI, not ours</p>
+<h3>No forced cloud account or screen scraping.</h3>
+<p>Use the AI subscriptions you already pay for, download verified local models to run offline on your GPU, or turn AI off completely.</p>
+</article>
+<article class="pov-card">
+<p class="card-meta">Cohesive out of the box</p>
+<h3>One calm OS, not twenty stitched tools.</h3>
+<p>More than 25 built-in apps share one top menu bar and live light or dark themes, with full Ubuntu 26.04 LTS software compatibility alongside them.</p>
+</article>
+<article class="pov-card">
+<p class="card-meta">Built to recover</p>
+<h3>Undo a bad file edit or a bad update.</h3>
+<p>Browse hourly File History inside any folder, back up automatically when you plug in a USB drive, or roll back a system update from the boot menu.</p>
+</article>
 </div>
 
-<div class="chapter" id="ai">
+<div class="chapter" id="agents">
 <div class="chapter-head">
-<p class="eyebrow">Assistant &amp; Widgets</p>
-<h2>An assistant that works in your apps and files.</h2>
-<p>With your permission, an agent can search your files, draft mail, edit code, run commands or build a desktop widget using the same apps you use. Connect a subscription you already pay for, download a model to run offline, or leave AI off.</p>
+<p class="eyebrow">Agents, Assistant &amp; Widgets</p>
+<h2>An OS your AI agents can actually operate.</h2>
+<p>Not a sidebar chatbot. Native apps, files, windows and settings are wired for agents through MCP, APIs and the command line, with folder permissions and one-click undo.</p>
 </div>
+
 <section id="assistant">
 <div>
-<h2>Use your own AI subscription, or run a model offline.</h2>
-<p>Open Assistant with <kbd>Super+A</kbd> (the Windows key, or Command on a Mac keyboard, plus A) and sign in to Claude Code, Codex, Antigravity, Grok, GitHub Copilot or another compatible agent using its normal login, with no API keys to paste. Or download Qwen 3 and Gemma 3 models to work completely offline, faster on a supported graphics card.</p>
-<p>Safe Mode is on by default: Assistant sees only the folders you attach and asks before changing anything. You can inspect every command and diff and undo any file edit, with or without Git. You can also press <kbd>Super</kbd> to search apps, files, math and offline definitions, or <kbd>Ctrl+Shift+S</kbd> in Mail and Reader to summarize a message or article locally.</p>
+<h2>Your subscription, or an offline model on your GPU.</h2>
+<p>Sign in to Claude Code, Codex, Antigravity, Grok or GitHub Copilot through your normal login with no API keys to paste, or download Qwen 3 and Gemma 3 to work completely offline.</p>
+<p>Safe Mode is on by default: agents see only the folders you attach, ask before changing files or settings, and let you inspect every command and diff or revert the whole turn in one click.</p>
 <a class="cta" href="apps/assistant/">Explore Assistant</a>
 <p class="more"><a href="apps/assistant/#on-device">On-device models →</a></p>
 </div>
-<a class="shot" href="apps/assistant/"><img loading="lazy" src="screenshots/tour/assistant-on-device.webp" width="1440" height="900" alt="Assistant answering offline with an on-device Qwen 3 model over Editor"></a>
+<a class="shot" href="apps/assistant/"><img loading="lazy" src="screenshots/tour/assistant-work-log.webp" width="1440" height="900" alt="Assistant during a coding task showing grouped actions, live command output and chat threads"></a>
 </section>
 
 <section class="reverse" id="widgets">
 <div>
-<h2>Describe a widget and put it on your wallpaper.</h2>
-<p>Widgets sit on the wallpaper behind your windows, and come forward when you press <kbd>Super+W</kbd>. Pick from 24 ready-made widgets, pin a live folder or calendar to your desktop, or describe a new one such as local weather or a countdown in <strong>Create My Widget</strong> (<kbd>Super+Shift+W</kbd>).</p>
-<p>Custom widgets run isolated from the rest of your system, get checked for readability in light and dark mode, reload as soon as you edit them, and remember which monitor they belong to when you unplug and reconnect a display.</p>
+<h2>Describe a widget and pin it to your wallpaper.</h2>
+<p>Pick from 24 built-in widgets, pin a live folder or calendar from your apps, or describe something new in <strong>Create My Widget</strong> and watch your agent build it with live data.</p>
+<p>Widgets sit cleanly behind your windows, check readability in light and dark mode automatically, and remember which monitor they belong to when you undock and reconnect.</p>
 <a class="cta" href="apps/widgets/">Explore Desktop Widgets</a>
 </div>
-<a class="shot" href="apps/widgets/"><img loading="lazy" src="screenshots/tour/widgets-browse.webp" width="1440" height="900" alt="Widget Studio browsing curated native widgets alongside wallpaper cards"></a>
-</section>
-</div>
-
-<div class="chapter" id="developers">
-<div class="chapter-head">
-<p class="eyebrow">Terminal, Console &amp; Developer Tools</p>
-<h2>Terminal, command-line dashboard, plus optional VMs and app tools.</h2>
-<p>Close Terminal without stopping your commands, control the system from the command line with <code>lumen</code>, or install optional Virtual Machines and native app tools whenever you need them.</p>
-</div>
-
-<section id="terminal">
-<div>
-<h2>Tabs and split panes that stay put.</h2>
-<p>Open tabs, split panes side by side and close the window without stopping your running commands. There are no <code>tmux</code> prefixes or config files to learn. Restarting the computer stops running programs, and Terminal still reopens the tab and pane layout you left behind.</p>
-<a class="cta" href="apps/terminal/">Explore Terminal</a>
-</div>
-<a class="shot" href="apps/terminal/"><img loading="lazy" src="screenshots/tour/terminal.webp" width="1360" height="920" alt="Terminal split into side-by-side panes with persistent sessions"></a>
+<a class="shot" href="apps/widgets/"><img loading="lazy" src="screenshots/tour/widgets-create.webp" width="1440" height="900" alt="Create My Widget building a live weather widget on the desktop wallpaper"></a>
 </section>
 
-<section class="reverse" id="lumen">
-<div>
-<h2>One terminal dashboard for the whole system.</h2>
-<p>Run <code>lumen</code> in Terminal, or see live system stats automatically when you sign in over SSH. Monitor processor and memory load, run <code>/doctor</code> to diagnose audio or storage issues, arrange windows, manage widgets and virtual machines, or compare answers across AI models.</p>
-<a class="cta" href="apps/lumen/">Explore the Lumen console</a>
+<div class="mini-grid">
+<article class="mini-card">
+<h3>Desktop MCP &amp; Safe Mode</h3>
+<p>Agents can search local records, draft mail, read scanned PDFs, transcribe podcasts and arrange windows behind clear approvals.</p>
+<p class="more"><a href="apps/assistant/#read">See what agents can reach →</a></p>
+</article>
+<article class="mini-card">
+<h3>Private on-device summaries</h3>
+<p>Summarize a message in Mail or an article in Reader offline, search apps and files with <kbd>Super</kbd>, and keep sensitive folders off-limits.</p>
+<p class="more"><a href="apps/assistant/#on-device">How local models stay private →</a></p>
+</article>
+<article class="mini-card">
+<h3>External MCP hub</h3>
+<p>Register custom MCP tool servers once in System Settings and share them across Claude Code, Codex, Antigravity, Copilot and <code>lumen</code>.</p>
+<p class="more"><a href="apps/lumen/#assistant">Compare models in Lumen →</a></p>
+</article>
 </div>
-<a class="shot" href="apps/lumen/"><img loading="lazy" src="screenshots/tour/lumen-status.webp" width="1440" height="900" alt="The Lumen console displaying live system telemetry, CPU, memory and processes"></a>
-</section>
-
-<section id="virtual-machines">
-<div>
-<h2>Try a risky change on a copy in a window.</h2>
-<p>Install the optional <strong>Virtual Machines</strong> app to test a system upgrade, a messy config change or a fresh setup on a separate copy of your computer. With your administrator password, <strong>Clone This Computer</strong> (development preview) builds a copy with its own virtual disk so your real system stays untouched. The clone captures saved files rather than open app windows, so save open work first if you want it in the copy.</p>
-<a class="cta" href="apps/virtual-machines/#clone">Explore Virtual Machines</a>
-</div>
-<a class="shot clone-shots" href="apps/virtual-machines/#clone">
-<img loading="lazy" src="screenshots/tour/virtual-machines-clone-editor.webp" width="1280" height="800" alt="A project from the original computer open in Editor inside the clone">
-<img loading="lazy" src="screenshots/tour/virtual-machines-clone.webp" width="440" height="535" alt="Clone This Computer with personal files and app settings included">
-</a>
-</section>
-
-<section class="reverse" id="studio">
-<div>
-<h2>Build native apps visually, or with an AI assistant.</h2>
-<p>Add the optional developer bundle from Store or Terminal to build native Objective-C apps with <strong>ProjectCenter</strong> and <strong>LumenKit</strong>. Lay out windows visually in <strong>Interface Builder</strong>, connect buttons to actions, and let a connected AI assistant scaffold, compile and check screenshots in light mode, dark mode and compact widths.</p>
-<a class="cta" href="apps/#develop">Explore Developer Tools</a>
-</div>
-<a class="shot" href="apps/#develop"><img loading="lazy" src="screenshots/tour/assistant-studio.webp" width="1440" height="900" alt="A newly built native LumenKit FieldConverter app tiled beside Assistant with ProjectCenter launch chips"></a>
-</section>
 </div>
 
 <div class="chapter" id="continuity">
 <div class="chapter-head">
-<p class="eyebrow">Session restore, File History and backups</p>
-<h2>Pick up where you left off. Undo a bad edit or a bad update.</h2>
-<p>LumenStep reopens your workspace when you sign back in, keeps hourly and daily File History for folders and documents, backs up to a password-protected USB drive, and saves a restore point around every system update.</p>
+<p class="eyebrow">File History, Backups &amp; Restore</p>
+<h2>Pick up where you left off. Turn back any mistake.</h2>
+<p>Hourly version history inside every folder, encrypted plug-in USB backups, workspace restore and boot-menu system rollback all come built in.</p>
 </div>
+
 <section id="backups">
 <div>
-<h2>Browse earlier versions in place, and back up automatically to USB.</h2>
-<p>Press <kbd>Ctrl+Y</kbd> in <strong>Files</strong> to browse hourly and daily <strong>File History</strong> without leaving your folder. Jump to moments when that folder changed, turn on <strong>Show Removed</strong> to bring back files even after emptying Trash, preview an earlier version with <kbd>Space</kbd>, or restore it in one click (and press <kbd>Ctrl+Z</kbd> if you change your mind). In <strong>Editor</strong> and <strong>Preview</strong>, <strong>File → Version History</strong> combines your saves, edits from other apps, and copies saved before Assistant changed a file.</p>
-<p>File History protects against accidental edits and deletions, while a <strong>Backup Drive</strong> protects against a broken or lost computer. Set up a USB drive once in <strong>System Settings → Backups &amp; Restore</strong> and save its password with your login passwords. Whenever you plug it in, LumenStep unlocks the drive, backs up your files and locks it again. If it stays unplugged for 14 days, you get one reminder, and on a new computer you can restore your personal files straight from that drive.</p>
-<a class="cta" href="apps/files/#history">Explore File History and backups</a>
+<h2>Time travel inside any folder, plus automatic USB backups.</h2>
+<p>Press <kbd>Ctrl+Y</kbd> in <strong>Files</strong> to browse hourly File History without leaving your folder, bring back files deleted even after emptying Trash, or check Version History inside Editor and Preview.</p>
+<p>Set up a password-protected USB <strong>Backup Drive</strong> once in Settings. Whenever you plug it in, LumenStep unlocks it, backs up what changed and locks it again automatically.</p>
+<a class="cta" href="apps/files/#history">Explore File History &amp; Backups</a>
 </div>
-<a class="shot" href="apps/files/#history"><img loading="lazy" src="screenshots/tour/files-history.webp" width="1110" height="645" alt="Files browsing yesterday's File History in place with Changed Here, Show Removed revealing a deleted note, and a one-click Restore button"></a>
+<a class="shot" href="apps/files/#history"><img loading="lazy" src="screenshots/tour/files-history.webp" width="1110" height="645" alt="Files browsing yesterday's File History in place with Changed Here, Show Removed revealing a deleted file, and a one-click Restore button"></a>
 </section>
+
 <div class="bento">
 <article class="card">
-<p class="card-meta">Welcome back</p>
+<p class="card-meta">Workspace Memory</p>
 <h3>Sign back in and your apps reopen where you left them.</h3>
-<p>Every 30 seconds, and when you log out, LumenStep saves your open apps, window positions, Files tabs, Mail folders and Terminal layouts. Sign back in to reopen your workspace, alongside a <strong>Welcome back</strong> card showing today’s schedule and unfinished drafts.</p>
-<a class="shot" href="apps/assistant/#recap"><img loading="lazy" src="screenshots/tour/welcome-recap.webp" width="1440" height="900" alt="Welcome back card showing today's schedule, unfinished draft counts, saved scenes and Restore button"></a>
+<p>LumenStep remembers open windows, Files tabs, Mail folders and Terminal layouts automatically, greeting you with a local <strong>Welcome back</strong> card of today’s schedule and unfinished drafts.</p>
+<a class="shot" href="apps/assistant/#recap"><img loading="lazy" src="screenshots/tour/welcome-recap.webp" width="1440" height="900" alt="Welcome back card showing today's schedule, unfinished drafts and Restore button"></a>
 </article>
-
 <article class="card">
-<p class="card-meta">Restore points and updates</p>
-<h3>Roll back a bad update.</h3>
-<p>LumenStep saves a system restore point before and after each update, labeled in plain words such as <em>Before updating Firefox and 4 packages</em>, with a list of what changed. System restore points stay separate from your personal files, so rolling back from the desktop or from <strong>Restore LumenStep</strong> in the boot menu leaves your work untouched. Security updates install daily without forcing a reboot.</p>
-<a class="shot" href="startup/"><img loading="lazy" src="screenshots/tour/boot-start.webp" width="1280" height="800" alt="The LumenStep star and Starting up message over the Dusk landscape"></a>
+<p class="card-meta">System Restore Points</p>
+<h3>Roll back a bad update in seconds.</h3>
+<p>Every update saves a system restore point separate from your personal files, so rolling back from the desktop or <strong>Restore LumenStep</strong> in the boot menu leaves your work untouched.</p>
+<a class="shot" href="startup/"><img loading="lazy" src="screenshots/tour/boot-start.webp" width="1280" height="800" alt="The LumenStep star and Starting up screen over the Dusk landscape"></a>
 </article>
 </div>
 </div>
 
-<div class="chapter" id="hardware">
+<div class="chapter" id="tools">
 <div class="chapter-head">
-<p class="eyebrow">Pen, voice and Focus</p>
-<h2>Write by hand, dictate, and keep notifications out of the way.</h2>
-<p>Use a 2-in-1 as a notepad, dictate into text fields offline, record a walkthrough with captions and a webcam overlay, and silence alerts until you are ready for them.</p>
+<p class="eyebrow">Terminal, Console &amp; Developer Tools</p>
+<h2>Power tools built in. Zero config required.</h2>
+<p>A persistent Terminal and keyboard dashboard out of the box, plus optional Virtual Machines and native Objective-C app tools.</p>
 </div>
-
-<section id="notes">
-<div>
-<h2>Touchscreen, pen and handwriting.</h2>
-<p>Use multi-touch gestures, smooth scrolling, automatic screen rotation, and active pens including Wacom and Bluetooth styluses. Compatible pens support pressure, barrel buttons, battery status and palm rejection.</p>
-<p>In <strong>Notes</strong> (development preview), sketch with ink, mark up PDFs, draw diagrams you can still edit, and turn the screen to portrait for a full-width page. The built-in <strong>On-Screen Keyboard</strong> includes offline swipe typing, word suggestions, shortcut keys and voice dictation.</p>
-<a class="cta" href="apps/notes/">Explore Notes</a>
-</div>
-<a class="shot" href="apps/notes/"><img loading="lazy" src="screenshots/tour/notes-diagrams.webp" width="1440" height="900" alt="Notes showing editable diagrams, ink sketches and checklists on an adaptive canvas"></a>
-</section>
 
 <div class="bento">
-<article class="card">
-<p class="card-meta">Dictation and captions</p>
-<h3>Dictate, caption, and record both sides of a call.</h3>
-<p>Press <kbd>Super+D</kbd> to dictate into text fields offline, with spoken edits like <em>“scratch that”</em> and <em>“new paragraph”</em> as you talk. Press <kbd>Super+Shift+C</kbd> for live captions of system audio, or record both sides of a meeting in <strong>Recorder</strong>. Dictation, captions and Recorder transcripts all run locally, a green indicator lights whenever the microphone is active, and no audio leaves your computer.</p>
-<a class="shot" href="apps/recorder/"><img loading="lazy" src="screenshots/tour/recorder.webp" width="1440" height="900" alt="Recorder showing a dual-channel local meeting transcript on the desktop"></a>
+<article class="card" id="terminal">
+<p class="card-meta">Persistent Terminal</p>
+<h3>Tabs and split panes that survive closing the window.</h3>
+<p>Close Terminal without stopping running commands, with no <code>tmux</code> prefixes to learn. After a restart, your tab and pane layout comes right back.</p>
+<a class="card-link" href="apps/terminal/">Explore Terminal →</a>
+<a class="shot" href="apps/terminal/"><img loading="lazy" src="screenshots/tour/terminal.webp" width="1360" height="920" alt="Terminal split into side-by-side panes with persistent sessions"></a>
 </article>
 
-<article class="card">
-<p class="card-meta">Screenshots, recording and Clip</p>
-<h3>Screenshots, recordings, and text from the screen.</h3>
-<p>Press <kbd>Print Screen</kbd> to capture a region, scroll a tall window, or record a narrated walkthrough with automatic microphone leveling and a movable webcam bubble. Pause and resume into one MP4, trim recordings by selecting spoken phrases in <strong>Clip</strong>, or press <kbd>I</kbd> in the capture overlay to copy text and read QR codes offline.</p>
-<a class="shot" href="apps/capture/"><img loading="lazy" src="screenshots/tour/record.webp" width="1360" height="920" alt="Recording options over Editor with webcam inset and audio controls"></a>
+<article class="card" id="lumen">
+<p class="card-meta">Integrated TUI &amp; CLI</p>
+<h3>One terminal dashboard for the whole OS.</h3>
+<p>Run <code>lumen</code> locally or over SSH to monitor hardware, run <code>/doctor</code>, arrange windows, manage VMs or compare answers across AI models.</p>
+<a class="card-link" href="apps/lumen/">Explore the Lumen console →</a>
+<a class="shot" href="apps/lumen/"><img loading="lazy" src="screenshots/tour/lumen-status.webp" width="1440" height="900" alt="The Lumen console displaying live CPU, memory and process telemetry"></a>
 </article>
 
-<article class="card">
-<p class="card-meta">Notifications · Super+N</p>
-<h3>Grouped alerts and timed Focus sessions.</h3>
-<p>Notifications group by app, long-running tasks like file copies or AI jobs stay in a small panel pill, and you can snooze alerts or start a timed Focus session. When Focus or Do Not Disturb ends, a <strong>While You Were Focused</strong> card lists the notifications you missed, built locally with an optional button to draft a summary in Assistant.</p>
-<a class="shot" href="apps/assistant/#local"><img loading="lazy" src="screenshots/tour/focus-digest.webp" width="1440" height="900" alt="Notifications drawer showing a local While You Were Focused summary card"></a>
+<article class="card" id="virtual-machines">
+<p class="card-meta">Optional · Development Preview</p>
+<h3>Test risky changes on a copy of your OS.</h3>
+<p>Add <strong>Virtual Machines</strong> to spin up an isolated copy of your computer with its own virtual disk while your real system stays untouched.</p>
+<a class="card-link" href="apps/virtual-machines/#clone">Explore Virtual Machines →</a>
+<a class="shot" href="apps/virtual-machines/#clone"><img loading="lazy" src="screenshots/tour/virtual-machines-clone-editor.webp" width="1280" height="800" alt="A project from the original computer open in Editor inside an isolated clone virtual machine"></a>
 </article>
 
-<article class="card">
-<p class="card-meta">Laptops, SSH and long jobs</p>
-<h3>Separate power settings on battery and plugged in.</h3>
-<p>Keep separate battery and plugged-in rules for screen blanking, sleep and closing the lid, and cap charging at 80% on supported laptops. Turn on <strong>Keep Awake</strong> when a long job should keep running (your screen still locks), or <strong>Keep Unlocked</strong> during a presentation. Assistant tasks, coding agents and plugged-in SSH sessions hold off idle sleep automatically.</p>
-<a class="shot" href="apps/power/"><img loading="lazy" src="screenshots/tour/power.webp" width="1440" height="900" alt="System Settings Power page and top-panel Power popover with Stay Awake and 80 percent charge limit"></a>
+<article class="card" id="studio">
+<p class="card-meta">Optional · Objective-C &amp; LumenKit</p>
+<h3>Build native apps visually, or with an agent.</h3>
+<p>Install the developer bundle to design native windows in <strong>Interface Builder</strong> and let a connected assistant scaffold, compile and verify screenshots.</p>
+<a class="card-link" href="apps/#develop">Explore Developer Tools →</a>
+<a class="shot" href="apps/#develop"><img loading="lazy" src="screenshots/tour/assistant-studio.webp" width="1440" height="900" alt="A newly built native LumenKit app running beside Assistant with ProjectCenter launch buttons"></a>
 </article>
 </div>
-</div>
-
-<div class="chapter" id="themes">
-<div class="chapter-head">
-<p class="eyebrow">Themes and appearance</p>
-<h2>Light, dark, and your own accent.</h2>
-<p>Switch between light and dark while you work, tint windows with an accent color, follow sunrise and sunset, and choose from eight built-in wallpapers.</p>
-</div>
-<fieldset class="tour">
-<legend>Explore LumenStep themes and appearance</legend>
-<input id="theme-dark" name="theme-view" type="radio" checked aria-describedby="theme-dark-cap">
-<label for="theme-dark">Dark and coral</label>
-<figure>
-<img loading="lazy" src="screenshots/settings-dark.png" width="1600" height="1000" alt="Dark LumenStep System Settings with a Coral accent and tinted window surfaces">
-<figcaption id="theme-dark-cap">Dark mode with a coral accent and tinted windows. The panel, dock and open apps update without a restart.</figcaption>
-</figure>
-<input id="theme-light" name="theme-view" type="radio" aria-describedby="theme-light-cap">
-<label for="theme-light">Light</label>
-<figure>
-<img loading="lazy" src="screenshots/settings-light.png" width="1600" height="1000" alt="Light LumenStep System Settings showing clean daylight surfaces and accent presets">
-<figcaption id="theme-light-cap">Daylight theme across every window. Built-in apps, other Linux apps and your browser switch together.</figcaption>
-</figure>
-<input id="theme-auto" name="theme-view" type="radio" aria-describedby="theme-auto-cap">
-<label for="theme-auto">Sunrise and sunset</label>
-<figure>
-<img loading="lazy" src="screenshots/settings-auto.png" width="1600" height="1000" alt="System Settings showing Automatic light and dark appearance scheduling">
-<figcaption id="theme-auto-cap">Follow sunrise and sunset, or switch modes from Quick Settings.</figcaption>
-</figure>
-<input id="theme-wallpapers" name="theme-view" type="radio" aria-describedby="theme-wallpapers-cap">
-<label for="theme-wallpapers">Eight wallpapers</label>
-<figure>
-<img loading="lazy" src="screenshots/wallpaper.png" width="1600" height="1000" alt="LumenStep wallpaper gallery with built-in Dusk and seven other backgrounds">
-<figcaption id="theme-wallpapers-cap">Dusk, Dawn, Aurora, Dunes, Fjord, Canopy, Prism and Obsidian are included. Each monitor can have its own wallpaper, or a folder of your photos.</figcaption>
-</figure>
-<input id="theme-type" name="theme-view" type="radio" aria-describedby="theme-type-cap">
-<label for="theme-type">Type and scale</label>
-<figure>
-<img loading="lazy" src="screenshots/settings-typography.png" width="1600" height="1000" alt="Fonts and Text Size preferences with Google Sans Flex, Geist Mono and scaling options">
-<figcaption id="theme-type-cap">Choose your fonts, scale text up to 200%, set scaling per monitor, and turn on Reduce Motion system-wide.</figcaption>
-</figure>
-</fieldset>
 </div>
 
 <div class="chapter" id="apps">
 <div class="chapter-head">
-<p class="eyebrow">Everyday Apps &amp; Optional Accounts</p>
-<h2>Everyday apps included. Google is optional.</h2>
-<p>The apps you need are already installed and work without any account, sharing one top menu bar and light or dark theme. Sign in to Google or another mail and calendar server only if you want them synced.</p>
+<p class="eyebrow">Everyday Apps, Hardware &amp; Themes</p>
+<h2>A complete OS for daily life. Google is optional.</h2>
+<p>Pen and offline voice tools, live TV and podcasts, wireless casting, smart focus and live light or dark themes all come ready on day one.</p>
 </div>
 
-<div class="bento">
-<article class="card">
-<p class="card-meta">Live TV, guide and recording</p>
-<h3>Watch</h3>
-<p>Watch free regional TV lineups or add your own channel list (M3U). Switch audio tracks and captions, keep watching in a small floating window, and record shows to Videos.</p>
-<a class="shot" href="apps/watch/"><img loading="lazy" src="screenshots/tour/watch.webp" width="1360" height="920" alt="Watch playing a live channel with closed captions and a program schedule"></a>
+<fieldset class="tour" id="themes">
+<legend>Explore LumenStep themes and appearance</legend>
+<input id="theme-dark" name="theme-view" type="radio" checked aria-describedby="theme-dark-cap">
+<label for="theme-dark">Dark &amp; Coral</label>
+<figure>
+<img loading="lazy" src="screenshots/settings-dark.png" width="1600" height="1000" alt="Dark LumenStep System Settings with a Coral accent and tinted window surfaces">
+<figcaption id="theme-dark-cap">Live dark mode with an accent tint that updates the panel, dock and open apps without restarting.</figcaption>
+</figure>
+<input id="theme-light" name="theme-view" type="radio" aria-describedby="theme-light-cap">
+<label for="theme-light">Light</label>
+<figure>
+<img loading="lazy" src="screenshots/settings-light.png" width="1600" height="1000" alt="Light LumenStep System Settings showing daylight surfaces and accent presets">
+<figcaption id="theme-light-cap">Crisp daylight mode that switches built-in apps, Linux apps and your browser together.</figcaption>
+</figure>
+<input id="theme-auto" name="theme-view" type="radio" aria-describedby="theme-auto-cap">
+<label for="theme-auto">Sunrise &amp; Sunset</label>
+<figure>
+<img loading="lazy" src="screenshots/settings-auto.png" width="1600" height="1000" alt="System Settings showing automatic light and dark appearance scheduling">
+<figcaption id="theme-auto-cap">Follow sunrise and sunset automatically, or flip modes from Quick Settings.</figcaption>
+</figure>
+<input id="theme-wallpapers" name="theme-view" type="radio" aria-describedby="theme-wallpapers-cap">
+<label for="theme-wallpapers">8 Wallpapers</label>
+<figure>
+<img loading="lazy" src="screenshots/wallpaper.png" width="1600" height="1000" alt="LumenStep wallpaper gallery with Dusk and seven other built-in backgrounds">
+<figcaption id="theme-wallpapers-cap">Eight built-in landscapes, set independently per monitor alongside your own photo folders.</figcaption>
+</figure>
+<input id="theme-type" name="theme-view" type="radio" aria-describedby="theme-type-cap">
+<label for="theme-type">Type &amp; Scale</label>
+<figure>
+<img loading="lazy" src="screenshots/settings-typography.png" width="1600" height="1000" alt="Fonts and Text Size preferences with text scaling and Reduce Motion controls">
+<figcaption id="theme-type-cap">Choose your fonts, scale text up to 200%, set per-monitor scaling and toggle Reduce Motion system-wide.</figcaption>
+</figure>
+</fieldset>
+
+<div class="bento three" id="hardware">
+<article class="card" id="notes">
+<p class="card-meta">Touch, Pen &amp; Notes</p>
+<h3>Write by hand and rotate to portrait.</h3>
+<p>Supports Wacom and Bluetooth pens, automatic 2-in-1 rotation, an offline swipe On-Screen Keyboard and editable diagrams in <strong>Notes</strong> (preview).</p>
+<a class="card-link" href="apps/notes/">Explore Notes →</a>
+<a class="shot" href="apps/notes/"><img loading="lazy" src="screenshots/tour/notes-diagrams.webp" width="1440" height="900" alt="Notes showing editable diagrams, ink sketches and checklists"></a>
 </article>
 
 <article class="card">
-<p class="card-meta">Music, radio and transcripts</p>
-<h3>Listen</h3>
-<p>Play local music, audiobooks, live radio and podcasts. Transcribe downloaded episodes offline and click any spoken phrase to jump straight to that moment.</p>
-<a class="shot" href="apps/listen/"><img loading="lazy" src="screenshots/tour/listen-guide.webp" width="1600" height="1000" alt="Listen showing the live public radio Program Guide"></a>
+<p class="card-meta">Offline Speech &amp; Recorder</p>
+<h3>Dictate, caption and transcribe locally.</h3>
+<p>Dictate into text fields offline, toggle live system captions, or record both sides of a call in <strong>Recorder</strong> with zero audio leaving your computer.</p>
+<a class="card-link" href="apps/recorder/">Explore Recorder →</a>
+<a class="shot" href="apps/recorder/"><img loading="lazy" src="screenshots/tour/recorder.webp" width="1440" height="900" alt="Recorder showing a local two-sided meeting transcript"></a>
 </article>
 
 <article class="card">
-<p class="card-meta">RSS &amp; offline reading</p>
-<h3>Reader</h3>
-<p>Follow your favorite blogs and news feeds in one place. Save articles to read offline, get private local AI summaries with <kbd>Ctrl+Shift+S</kbd>, and print clean copies.</p>
-<a class="shot" href="apps/#organize"><img loading="lazy" src="screenshots/tour/reader.webp" width="1360" height="920" alt="Reader displaying RSS subscriptions and an offline article view"></a>
+<p class="card-meta">Screenshots, Video &amp; OCR</p>
+<h3>Capture, record and copy screen text.</h3>
+<p>Scroll tall windows, record narrated walkthroughs with a movable webcam bubble, trim by spoken phrase in <strong>Clip</strong>, or copy text and QR codes offline.</p>
+<a class="card-link" href="apps/capture/">Explore Capture →</a>
+<a class="shot" href="apps/capture/"><img loading="lazy" src="screenshots/tour/record.webp" width="1360" height="920" alt="Screen recording controls with webcam bubble and automatic microphone leveling"></a>
 </article>
 
 <article class="card">
-<p class="card-meta">AirPlay 2, Google Cast, Miracast</p>
-<h3>Wireless Casting</h3>
-<p>Send your screen, a window, audio or a file from Watch, Listen or Files to a TV or speaker. A green indicator shows while you share. Stop with one click, or just lock your screen.</p>
-<a class="shot" href="apps/casting/"><img loading="lazy" src="screenshots/tour/casting.webp" width="1440" height="900" alt="System Settings Casting page and top-panel Cast popover listing AirPlay 2, Google Cast and Miracast receivers"></a>
+<p class="card-meta">Watch, Listen &amp; Reader</p>
+<h3>Live TV, podcasts and offline reading.</h3>
+<p>Stream regional free TV and M3U playlists in <strong>Watch</strong>, transcribe podcasts offline in <strong>Listen</strong>, and follow RSS feeds cleanly in <strong>Reader</strong>.</p>
+<a class="card-link" href="apps/watch/">Explore Media Apps →</a>
+<a class="shot" href="apps/watch/"><img loading="lazy" src="screenshots/tour/watch.webp" width="1360" height="920" alt="Watch playing a live channel with closed captions and a program guide"></a>
+</article>
+
+<article class="card">
+<p class="card-meta">AirPlay 2 · Google Cast · Miracast</p>
+<h3>One-click wireless casting.</h3>
+<p>Send your screen, audio or media from Watch, Listen or Files to TVs and speakers, with a live indicator that stops the moment you lock.</p>
+<a class="card-link" href="apps/casting/">Explore Casting →</a>
+<a class="shot" href="apps/casting/"><img loading="lazy" src="screenshots/tour/casting.webp" width="1440" height="900" alt="Wireless Casting menu listing AirPlay 2, Google Cast and Miracast devices"></a>
+</article>
+
+<article class="card">
+<p class="card-meta">Focus &amp; Smart Power</p>
+<h3>Calm alerts and laptop battery rules.</h3>
+<p>Silence interruptions with timed Focus recaps, cap charging at 80% on supported laptops, and keep active agents or SSH sessions awake automatically.</p>
+<a class="card-link" href="apps/power/">Explore Power &amp; Focus →</a>
+<a class="shot" href="apps/power/"><img loading="lazy" src="screenshots/tour/power.webp" width="1440" height="900" alt="Power settings with 80 percent charge limit and Keep Awake controls"></a>
 </article>
 </div>
 
 <article class="card" style="margin-top:22px">
-<p class="card-meta">More built-in apps</p>
-<h3>Files, Mail, Calendar, and the rest.</h3>
-<p>Works with Google, standard IMAP/CalDAV/CardDAV servers, or completely offline on your computer. <a href="privacy/">How LumenStep handles your data →</a></p>
+<p class="card-meta">All 25+ Built-In Apps</p>
+<h3>Files, Mail, Calendar, Editor, Store and more.</h3>
+<p>Connect Google or standard IMAP, CalDAV and CardDAV servers only if you want them synced, or keep everything local on your computer.</p>
 <ul class="chip-list">
-<li><a href="apps/files/">Files and archives</a></li>
+<li><a href="apps/files/">Files &amp; Archives</a></li>
 <li><a href="apps/editor/">Editor</a></li>
-<li><a href="apps/#organize">Preview and PDF text</a></li>
+<li><a href="apps/#organize">Preview &amp; PDF OCR</a></li>
 <li><a href="apps/#organize">Mail</a></li>
 <li><a href="apps/#organize">Calendar</a></li>
 <li><a href="apps/#organize">Contacts</a></li>
-<li><a href="apps/#media">Camera and photo text</a></li>
+<li><a href="apps/listen/">Listen</a></li>
+<li><a href="apps/#organize">Reader</a></li>
+<li><a href="apps/#media">Camera &amp; Photo OCR</a></li>
 <li><a href="apps/#media">Fonts</a></li>
 <li><a href="apps/#tools">Activity Monitor</a></li>
-<li><a href="apps/#tools">Store (Ubuntu, Snap and Flatpak)</a></li>
+<li><a href="apps/#tools">Store (APT, Snap &amp; Flatpak)</a></li>
 <li><a href="apps/#tools">Calculator</a></li>
 <li><a href="apps/#tools">Dictionary</a></li>
 <li><a href="apps/#tools">Chess</a></li>
-<li><a href="apps/editor/#print">Print and PDF</a></li>
-<li><a href="apps/#tools">Android phone link</a></li>
+<li><a href="apps/#tools">Android Phone Link</a></li>
 </ul>
+<div class="apps-footer-bar">
+<a class="card-link" href="apps/">Browse all 25+ apps with screenshots →</a>
+<a class="card-link" href="privacy/">How LumenStep handles your data →</a>
+</div>
 </article>
 </div>
 
-<section class="stack" id="film">
-<div class="chapter-head">
-<p class="eyebrow">Tour film</p>
-<h2>Watch LumenStep in use.</h2>
-</div>
-<figure>
-<iframe src="https://www.youtube-nocookie.com/embed/BGZiazhGRCw" title="LumenStep Tour Film" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>
-<figcaption><a href="apps/">Browse all apps</a> · <a href="https://youtu.be/BGZiazhGRCw">Watch on YouTube ↗</a></figcaption>
-</figure>
-</section>
-
 <div class="callout-os">
 <h2>Try LumenStep from a USB drive.</h2>
-<p>Put the Live ISO on a USB drive and try the full operating system without changing your computer. When you want to keep it, install on its own drive or beside Windows and Linux. Secure Boot can stay on.</p>
+<p>Put the Live ISO on a USB stick or open it in a virtual machine without touching your files. Free and open source for Intel, AMD and ARM64, with Secure Boot left on.</p>
 <div class="cta-row">
 <a class="cta" href="iso/">Download Live ISO</a>
-<a class="cta secondary" href="apps/">See every app</a>
+<a class="cta secondary" href="apps/">Browse all apps</a>
 </div>
-<p class="more"><a href="iso/#usb">How to make a bootable USB</a> · <a href="startup/">Startup and rollback</a> · <a href="https://github.com/NickHirras/lumenstep-desktop">Source on GitHub ↗</a></p>
+<p class="more"><a href="iso/#usb">How to make a bootable USB</a> · <a href="startup/">Startup and rollback</a> · <a href="video/">Tour film</a> · <a href="https://github.com/NickHirras/lumenstep-desktop">Source on GitHub ↗</a></p>
 </div>
 </main>
 <footer>
