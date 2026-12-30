@@ -144,7 +144,7 @@ static void syncAppKitTextInput(WaylandConfig *config)
   uint32_t hint = 0, purpose = 0;
   id resp = activeEditableResponder(window, &hint, &purpose);
   id owner = textInputOwner(resp);
-  if (config->textEnabled && config->textInputOwner != owner)
+  if (config->textEnabled && (!resp || config->textInputOwner != owner))
     {
       // Two commits make the focus change visible even if both fields use
       // the same editor, purpose, and hints.

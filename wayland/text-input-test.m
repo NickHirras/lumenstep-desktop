@@ -121,6 +121,13 @@ int main(void)
   assert([testWindow makeFirstResponder:nil]);
   syncAppKitTextInput(&config);
   expectRequests(sockets[1], change, 2, 0, 0);
+  // Closing an active shell search surface clears the surface pointer before
+  // synchronizing. That path has enabled input without a native editor owner.
+  config.textEnabled = YES;
+  config.textSurfaceWindow = NULL;
+  syncAppKitTextInput(&config);
+  expectRequests(sockets[1], change, 2, 0, 0);
+
   zwp_text_input_v3_destroy(config.textInput);
   wl_display_disconnect(config.display);
   close(sockets[1]);
