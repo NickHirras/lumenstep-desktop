@@ -220,7 +220,7 @@ class NativeControls:
         icons = []
         for key, item in d.tray.items.items():
             if item.indicator:
-                icons.append(indicator(key, item.indicator))
+                icons.append(dict(indicator(key, item.indicator), trayMenu=bool(item.menu_path)))
         clipboard = getattr(d, 'clipboard', None)
         if clipboard and clipboard.indicator_visible() and clipboard.image is not None:
             icons.append(dict(key='clipboard', title=clipboard.indicator_label(),

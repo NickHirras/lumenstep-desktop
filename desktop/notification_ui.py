@@ -404,7 +404,7 @@ class Notifications(Store):
         if len(args) > 1 and args[1].get_basename() in ('lock-failed', 'power-failed'):
             self.desktop.settings.refresh(True)     # It says so.
         if len(args) == 1 or args[1].get_basename() in (
-                'locked', 'sharing', 'presenting', 'focus-panel', 'show-notifications'):
+                'locked', 'sharing', 'presenting', 'focus-panel', 'focus-menu', 'focus-app-menu', 'show-notifications'):
             rest.stir()
             self.poll()
 
@@ -431,13 +431,28 @@ class Notifications(Store):
         if self.history and (locked or self.history.monitor not in self.desktop.views
                              or self.hidden('history') != self.history.redacted):
             self.hide()
-        for name in ('show-notifications', 'focus-panel'):
+        for name in ('show-notifications', 'focus-panel', 'focus-menu', 'focus-app-menu'):
+            request = self.out/name
             try:
-                (self.out/name).unlink()
+                if name == 'focus-app-menu':
+                    # Native F10 belongs to the surface that received the key.
+                    fd = os.open(request, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+                    with os.fdopen(fd, 'rb') as stream:
+                        surface = stream.read(128)
+                request.unlink()
             except OSError:
                 continue
-            if not locked:
-                self.toggle() if name == 'show-notifications' else self.focus_panel()
+            if locked:
+                continue
+            if name == 'focus-app-menu':
+                active = self.desktop.global_menu.active()
+                if (not active or active != self.desktop.global_menu.current
+                        or not self.desktop.layers.panel.active.bridged or surface != str(active[0]).encode()):
+                    continue
+            if name == 'show-notifications':
+                self.toggle()
+            else:
+                self.focus_panel(menu=name != 'focus-panel')
         return True
 
     def available(self, monitor):
@@ -576,10 +591,10 @@ class Notifications(Store):
         if act is not None:
             act.sync_appearance()
 
-    def focus_panel(self):
+    def focus_panel(self, menu=False):
         self.hide()
         self.stop_cue()
-        self.desktop.layers.send('panelFocus', output=self.output())
+        self.desktop.layers.send('panelMenu' if menu else 'panelFocus', output=self.output())
 
 
 

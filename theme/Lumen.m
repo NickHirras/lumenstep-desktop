@@ -4034,6 +4034,8 @@ static NSString *paneTitle(id owner, NSInteger index) { return [[(LMTextMenuPane
 @interface NSView (LMMenuOpenState)
 - (void)lumenMenuSetOpen:(BOOL)open;
 - (BOOL)lumenTakesKey:(NSEvent *)event;
+- (BOOL)lumenWantsPhysicalKeys;
+- (BOOL)lumenWantsFunctionKeys;
 @end
 
 // A flipped overlay keeps pointer coordinates independent of the host's
@@ -4543,9 +4545,42 @@ static int lmFontWeightFromFont(NSFont *font) {
     if (occluded) [clip setCopiesOnScroll:YES];
 }
 
+// Let each window handle its own shortcuts first. In particular, Reader uses
+// F10 for More and a terminal or guest needs to pass it to the program inside.
+static BOOL lmFocusAppMenu(NSWindow *window, NSEvent *event) {
+    if ([event modifierFlags] & (NSShiftKeyMask|NSControlKeyMask|NSCommandKeyMask|NSAlternateKeyMask)) return NO;
+    NSString *key = [event charactersIgnoringModifiers];
+    if ([key length] != 1 || [key characterAtIndex:0] != NSF10FunctionKey) return NO;
+    id focus = [window firstResponder];
+    if (![window isKeyWindow] || ![NSApp mainMenu] || !NSClassFromString(@"LumenMenus") ||
+        [NSApp modalWindow] || [window attachedSheet] || [window sheetParent] || LMWindowHasActiveSheet(window) ||
+        ([focus respondsToSelector:@selector(lumenWantsFunctionKeys)] && [focus lumenWantsFunctionKeys]) ||
+        ([focus respondsToSelector:@selector(lumenWantsPhysicalKeys)] && [focus lumenWantsPhysicalKeys]) ||
+        [focus respondsToSelector:@selector(lumenAccessibilityMenuOwner)]) return NO;
+    if ([event isARepeat]) return YES;
+
+    // The compositor publishes the focused surface first in lumen-active.
+    // Bind the request to it so a switch to another window cancels the key.
+    const char *runtime = getenv("XDG_RUNTIME_DIR");
+    if (!runtime) return NO;
+    NSString *snapshot = [[NSString stringWithUTF8String:runtime] stringByAppendingPathComponent:@"lumen-active"];
+    int fd = open([snapshot fileSystemRepresentation], O_RDONLY|O_NONBLOCK|O_NOFOLLOW|O_CLOEXEC);
+    if (fd < 0) return NO;
+    char surface[64], prefix[32];
+    ssize_t n = read(fd, surface, sizeof(surface));
+    close(fd);
+    char *end = n > 0 ? memchr(surface, 0, n) : NULL;
+    snprintf(prefix, sizeof(prefix), "wl-%d-", getpid());
+    if (!end || strncmp(surface, prefix, strlen(prefix))) return NO;
+    NSString *out = [NSString stringWithUTF8String:getenv("LUMEN_OUT") ?: "/out"];
+    return [[NSData dataWithBytes:surface length:end-surface]
+        writeToFile:[out stringByAppendingPathComponent:@"focus-app-menu"] atomically:YES];
+}
+
 - (void)_overrideNSWindowMethod_sendEvent:(NSEvent *)event {
     NSWindow *win = (NSWindow *)self;
     NSEventType t = [event type];
+    if (t == NSKeyDown && lmFocusAppMenu(win, event)) return;
     BOOL filterTracking = (t == NSMouseMoved || t == NSLeftMouseDragged ||
                            t == NSRightMouseDragged || t == NSOtherMouseDragged ||
                            t == NSMouseEntered || t == NSMouseExited);

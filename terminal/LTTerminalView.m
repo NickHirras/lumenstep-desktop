@@ -2020,6 +2020,8 @@ static BOOL persistentSessions;
     return paneAlternate;
 }
 
+- (BOOL)lumenWantsFunctionKeys { return YES; }
+
 - (BOOL)paneUsesMouseReporting {
     if (!session || ![session isRunning] || [session mouseMode] == VTERM_PROP_MOUSE_NONE) return NO;
     if (!sessionID) return YES;

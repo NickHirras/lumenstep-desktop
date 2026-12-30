@@ -191,6 +191,7 @@ static const Destination destinations[]={
     {10,@"input.layout",@"Primary layout",@"keyboard"},
     {10,@"input.second",@"Second layout",@"keyboard switch"},
     {10,@"input.compose",@"Compose key",@"keyboard"},
+    {10,@"input.menus",@"Menu shortcuts",@"keyboard global menu bar panel status controls actions commands Super+M Super+/"},
     {10,@"input.summon",@"Summon Lumen",@"keyboard shortcut console terminal"},
     {10,@"input.summonHeight",@"Lumen height",@"console terminal"},
     {10,@"input.repeatRate",@"Repeat rate",@"keyboard typing"},
@@ -4648,7 +4649,7 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
     if (open) {
         // A row that only says something, such as a report already sent, has nothing to focus.
         // It is shown, and the keyboard stays where it was looked for.
-        BOOL says=v && (v==reportValue || v==computerValue);
+        BOOL says=[v isKindOfClass:[LMPreferenceLabel class]];
         if (!says && (!v || ![v acceptsFirstResponder])) {
             v=nil;
             for (NSView *control in order) if ([control acceptsFirstResponder]) { v=control; break; }
@@ -5938,12 +5939,13 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
     LMPreferenceRow *r=[form addRow:message controls:nil];
     r->muted=YES; r->gap=LMSpace3;
 }
-- (void)row:(NSString *)name detail:(NSString *)info {
+- (LMPreferenceLabel *)row:(NSString *)name detail:(NSString *)info {
     LMPreferenceLabel *value=[[[LMPreferenceLabel alloc] initWithFrame:NSZeroRect] autorelease];
     [value setStringValue:info ?: @""]; [value setTextColor:LMColorInk()];
     [value setToolTip:info];
     LMPreferenceRow *r=[form addRow:name controls:[NSArray arrayWithObject:value]];
     r->minimum=LMLayoutNavigationMin; r->gap=LMSpace4;
+    return value;
 }
 - (NSButton *)button:(NSString *)name key:(NSString *)key {
     NSButton *b=[self control:[NSButton class] key:key]; [b setTitle:name]; return b;
@@ -6428,6 +6430,11 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
         [(LMLabeledField *)testField setLeadingIcon:LMIconKeyboard];
         [[testField cell] setPlaceholderString:@"Hold a key to test repeat speed…"];
         [form addRow:@"Try typing here" controls:[NSArray arrayWithObject:testField]];
+
+        [self heading:@"Menu Shortcuts"];
+        LMPreferenceLabel *menus=[self row:nil detail:@"Press Super+M to focus the menu bar. Use the arrow keys or type a name. "
+            @"Tab moves to the status controls. Press Super+/ to search for a command in Actions."];
+        [nextControls setObject:menus forKey:@"input.menus"];
 
         if ([field(d,@"summonNames") count]) {
             [self heading:@"Drop-Down Console"];

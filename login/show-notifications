@@ -79,7 +79,7 @@ PY
         fi
         name=toggle-captions
         ;;
-    focus-panel) name=focus-panel ;;
+    focus-panel|focus-menu) name=$1 ;;
     force-quit) name=show-force-quit ;;
     *) exit 2 ;;
 esac

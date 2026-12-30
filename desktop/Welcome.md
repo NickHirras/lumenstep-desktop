@@ -6,6 +6,14 @@ This is your own copy of Welcome.md in Documents.
 
 Type a note and press Ctrl+S. Open Files from the dock to find it again.
 
+## Explore the menus
+
+Press Super+M to focus the menu bar. Type `fi` to highlight File, then
+press Down to open it. Use the arrow keys to browse, or press Tab to
+reach the status controls. Press Esc to step back.
+
+Know the command you want? Press Super+/ to search for it in Actions.
+
 ## Bring your files along
 
 In the nested personal desktop, copy files into ~/LumenStep/Documents

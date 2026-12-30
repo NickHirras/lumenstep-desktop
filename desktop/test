@@ -90,6 +90,7 @@ native_launch() {
     done
     return 1
 }
+if [[ -n ${LUMEN_PANEL_KEYS_TEST:-} ]]; then exec python3 -Bu /desktop/test_panel_keys.py </dev/null; fi
 if [[ -n ${LUMEN_NOTE_CAPTURE_TEST:-} ]]; then source /desktop/note-capture-test session; exit 0; fi
 if [[ -n ${LUMEN_ARRANGE_TEST:-} ]]; then source /desktop/arrange-ui-test session; exit 0; fi
 test -z "${DISPLAY:-}"

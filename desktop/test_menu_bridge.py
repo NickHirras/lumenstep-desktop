@@ -168,6 +168,17 @@ class Bridge(unittest.TestCase):
         mark('renamed')
         self.assertTrue(turn(1, lambda: self.top()['title'] == 'Work'))
 
+    def test_only_bare_f10_requests_the_focused_menu(self):
+        request = Path('/out/focus-app-menu')
+        request.unlink(missing_ok=True)
+        self.addCleanup(request.unlink, missing_ok=True)
+        for modifier in ('shift', 'ctrl', 'alt'):
+            subprocess.run(['wtype', '-M', modifier, '-k', 'F10', '-m', modifier], check=True)
+            self.assertFalse(turn(.25, request.exists), modifier)
+        subprocess.run(['wtype', '-k', 'F10'], check=True)
+        self.assertTrue(turn(2, request.exists))
+        self.assertEqual(request.read_text(), self.surface)
+
 
 if __name__ == '__main__':
     if unittest.main(exit=False, verbosity=2).result.wasSuccessful():

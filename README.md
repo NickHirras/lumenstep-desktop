@@ -22,7 +22,7 @@ cd lumenstep-desktop
 
 The personal window has network access. Use your host desktop to manage Wi-Fi, sound and screen locking. **Your work lives in `~/LumenStep/`.** Edit the welcome page in Editor, press **Ctrl+S**, then open Files from the dock. To bring your own files into the session, copy them into `~/LumenStep/Documents/` from Linux. Double-click a plain text or Markdown file to open it in Editor. Files can preview RTF documents. Use an installed rich-text application to edit them. To preview a file, select it and press **Space**. Use **System Settings → Appearance → Browse…** to choose a wallpaper. Save changes before ending the session.
 
-Run `./lumen desktop` for a disposable Wayland demo with local sample data. The [recorded tour](docs/video/README.md) also uses simulated online accounts to demonstrate Mail, Contacts and Calendar. A line below a Dock icon marks an open window. The active app has a longer line. Press **Super** to launch by name—or type math, number-base and unit conversions (`Enter` copies), `define <word>` for an offline dictionary gloss, a search term for on-device **Recall** matches in personal sessions, or **Shift+Enter** to stage a draft in **Assistant**—**Super+F9** to focus the Dock, **Super+F10** for the system menu and **Super+N** for [notifications](docs/notifications.md). Use the window controls to minimize, maximize or close a window.
+Run `./lumen desktop` for a disposable Wayland demo with local sample data. The [recorded tour](docs/video/README.md) also uses simulated online accounts to demonstrate Mail, Contacts and Calendar. A line below a Dock icon marks an open window. The active app has a longer line. Press **Super** to launch by name—or type math, number-base and unit conversions (`Enter` copies), `define <word>` for an offline dictionary gloss, a search term for on-device **Recall** matches in personal sessions, or **Shift+Enter** to stage a draft in **Assistant**—**Super+M** to focus the menu bar, **Super+F9** to focus the Dock, **Super+F10** for the system menu and **Super+N** for [notifications](docs/notifications.md). Use the window controls to minimize, maximize or close a window.
 
 To try the new [Lumen console](#lumen-console) in the demo, open **Terminal** and run `lumen`.
 
@@ -74,6 +74,12 @@ Try **Quick Settings → Keyboard**. Go back to the tiles and forward to Keyboar
 Press **Ctrl++** (or **Ctrl+=**) to zoom in, **Ctrl+−** to zoom out and **Ctrl+0** to reset. Hold **Ctrl** and turn the wheel over the content or pinch on a touchscreen or supported touchpad. In Preview and Notes use **Ctrl+9** to fit the page. A manual zoom starts at the size you see.
 
 Try a PDF in Preview, a paragraph in Editor, a photo in Camera, or thumbnails and Quick Look in Files. In Mail, Reader and Assistant the reading size follows you to the next message, article or chat. Terminal changes the grid in every split of that window. For larger controls throughout the desktop use **Fonts & Text Size**.
+
+## Use the menu bar from the keyboard
+
+Press **Super+M** in Editor. Type `fi` to highlight File, press **Down** to open it, type `save a` to find Save As… and press **Enter** to choose it. Use **Left** and **Right** to browse menus and **Esc** to step back. **Super+M** again returns to the document. To search all available commands, press **Super+/**.
+
+Press **Super+M** then **Tab** to reach the status controls. Use the arrows to choose Notifications, Quick Settings, the clock or a tray item. **Enter** opens it. **Shift+Tab** from the menu bar starts at the clock. Find these shortcuts in **System Settings → Input Devices → Keyboard**.
 
 ## System Settings and panel
 

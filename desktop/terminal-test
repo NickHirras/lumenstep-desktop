@@ -24,22 +24,24 @@ sleep .4
 wtype -s 150 -d 25 'abc' -P BackSpace -s 1050 -p BackSpace -s 150 'ok' -k Return
 sleep .5
 grep -qx ok /out/erased
-# With no selection, Shift+Up reaches the running program as CSI 1;2A.
-cat >/tmp/read-shift-up.py <<'PY'
+# With no selection, Shift+Up reaches the program as CSI 1;2A. The app
+# menu shortcut F10 must likewise reach the terminal as CSI 21~.
+cat >/tmp/read-keys.py <<'PY'
 import os, tty, termios, select
 old = termios.tcgetattr(0)
+expected = b'\x1b[1;2A\x1b[21~'
 tty.setraw(0)
 try:
     buf = b''
-    while len(buf) < 6 and select.select([0], [], [], 2.0)[0]:
-        buf += os.read(0, 6 - len(buf))
+    while len(buf) < len(expected) and select.select([0], [], [], 2.0)[0]:
+        buf += os.read(0, len(expected) - len(buf))
 finally:
     termios.tcsetattr(0, termios.TCSADRAIN, old)
-open('/out/selection', 'wb').write(b'ok\n' if buf == b'\x1b[1;2A' else buf + b'\n')
+open('/out/selection', 'wb').write(b'ok\n' if buf == expected else buf + b'\n')
 PY
-wtype -s 150 -d 15 'python3 /tmp/read-shift-up.py' -k Return
+wtype -s 150 -d 15 'python3 /tmp/read-keys.py' -k Return
 sleep .4
-wtype -s 150 -M shift -k Up -m shift
+wtype -s 150 -M shift -k Up -m shift -k F10
 sleep .5
 grep -qx ok /out/selection
 wtype -d 30 'tty > /tmp/terminal-tty; stty size > /tmp/terminal-size' -k Return

@@ -418,6 +418,14 @@ def check_compact_and_dark(d: Driver):
         assert box.x >= 0 and box.x + box.width <= 320 and box.height >= 44, (label, box.x, box.width, box.height)
     d.shot('touchpad-compact-320')
 
+    d.goto('menu bar')
+    assert is_selected(d, 'Keyboard'), d.names()
+    words = next(name for name in d.names() if 'Super+M' in name)
+    assert 'Tab' in words and 'Super+/' in words, words
+    box = d.node(words).get_extents(Atspi.CoordType.WINDOW)
+    assert 0 <= box.y < box.y + box.height <= 640, (box.y, box.height)
+    d.shot('menu-shortcuts-compact')
+
     appearance('light')
     d.resize(900, 1240)
     push(d, extra=dict(font_size=20, page=INPUT_PAGE, tab=2))

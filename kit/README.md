@@ -180,6 +180,7 @@ For a measured signal send `observePeak:at:` to `LMPeakMeter` with a linear 0–
 | `LMRowList` | Override `findTitleForRow:` with the name of the row, without its state or count. Nil, the default, leaves letters alone. A list with its own `keyDown:` calls `findByTyping:` first and returns when it says YES |
 | A list or menu of your own | Import `LumenTypeToFind.h`. Keep one `LMTypeToFind`, give each key to `LMTypeToFindKey` with the current index, the count and a function that names an item (nil for what can't be chosen), and move to the index it returns. Call `LMTypeToFindReset` when the list opens |
 | A view that must have a plain key before the window's shortcuts | Answer `lumenTakesKey:` with YES for it while it is the first responder |
+| A view that passes function keys to another program | Like Terminal, answer `lumenWantsFunctionKeys` with YES to keep F10. A guest that already requests physical keys keeps it too. Other native windows can leave bare F10 to the theme to focus the app menu |
 
 `LMFindFold` drops case and accents, and `LMFindRankOf` tells how well a folded name answers a folded text, for a filter of your own. In tests, `[menu isSearchable]`, `[menu query]` and `setQuery:` of the open `LMChoiceMenu` stand for the field. See [the test](choice-test.m).
 

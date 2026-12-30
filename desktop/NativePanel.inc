@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // The panel reserves its 36 points on each output. Menus use one temporary
 // transparent input layer so an outside click dismisses the entire cascade.
+#import "../kit/LumenTypeToFind.h"
+
 @class PanelView;
 @interface NativePanel : NSObject {
     NSMutableDictionary *bars;
@@ -11,6 +13,8 @@
 }
 - (void)open:(NSDictionary *)item on:(NSString *)name;
 - (PanelView *)menuView;
+- (PanelView *)barForOutput:(NSString *)name;
+- (void)setSystemOpen:(BOOL)open;
 - (void)close;
 - (void)syncOutputs:(NSDictionary *)walls;
 - (void)receive:(NSDictionary *)message;
@@ -445,6 +449,21 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
 - (void)dismiss;
 @end
 
+// Only the temporary layer owns the keyboard. The permanent bar remains
+// available to assistive technology through its individual buttons.
+@interface PanelMenu : PanelView <LMAccessibleCollection> {
+    LMTypeToFind find;
+    BOOL fromBar, indicators;
+    NSString *heading, *indicator;
+    NSArray *rows;
+}
+- (void)focusBar;
+@end
+
+static NSString *panelKey(NSDictionary *item) {
+    return [item objectForKey:@"id"] ?: [item objectForKey:@"key"];
+}
+
 @implementation PanelView
 - (id)initFor:(NativePanel *)panel menu:(NSDictionary *)item {
     self = [super initWithFrame:NSMakeRect(0, 0, 2, 36)];
@@ -453,8 +472,8 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
     path = [NSMutableArray new];
     offsets = [NSMutableArray new];
     icons = [NSMutableDictionary new];
+    popup = [self isKindOfClass:[PanelMenu class]];
     if (item) {
-        popup = YES;
         [path addObject:item];
         [offsets addObject:[NSNumber numberWithInt:0]];
         panelAction(item, @"opened");
@@ -610,7 +629,7 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
                 if ([[row objectForKey:@"id"] isEqual:[old objectForKey:@"id"]]) { next = row; break; }
             }
         }
-        if (!next) { [self trim:i]; break; }
+        if (!next || number(next, @"disabled") || ![next objectForKey:@"children"]) { [self trim:i]; break; }
         [path replaceObjectAtIndex:i withObject:next];
         rows = [next objectForKey:@"children"];
     }
@@ -634,28 +653,26 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
     return [key isEqual:selection] || (d < [path count] && [[path objectAtIndex:d] isEqual:item]);
 }
 - (CGFloat)drawBar {
-    CGFloat width = [self bounds].size.width, start = 0;
+    CGFloat width = [self bounds].size.width;
     BOOL compact = width <= 1152;
-    if (!popup) {
-        NSTimeInterval now = LMMotionNow();
-        double starDest = (owner && owner->systemOpen) ? 1.0 : 0.0;
-        if (!starReady || starSpring.destination != starDest) {
-            LMSpringTargetSpatial(&starSpring, starDest, now, LMSpringSpatialSlow, 0.003,
-                !starReady || LMReducedMotion());
-            starReady = YES;
-        }
-        // Allocating the full-screen menu overlay on HiDPI outputs can span a
-        // couple of frames; cap the step so the clockwise opening turn is
-        // never skipped straight to its 90-deg resting symmetry.
-        if (starSpring.end && now - starSpring.updated > 1.0 / 30.0)
-            starSpring.updated = now - 1.0 / 60.0;
-        BOOL moving = LMSpringAdvance(&starSpring, now);
-        moving |= LMSpringAdvance(&bellSwing, now);
-        moving |= LMSpringAdvance(&indicatorPulse, now);
-        if (moving) LMRequestFrame(self, &animRequested);
-        [[self color:@"panel"] setFill];
-        NSRectFillUsingOperation(NSMakeRect(0,0,width,36), NSCompositeCopy);
+    NSTimeInterval now = LMMotionNow();
+    double starDest = (owner && owner->systemOpen) ? 1.0 : 0.0;
+    if (!starReady || starSpring.destination != starDest) {
+        LMSpringTargetSpatial(&starSpring, starDest, now, LMSpringSpatialSlow, 0.003,
+            !starReady || LMReducedMotion());
+        starReady = YES;
     }
+    // Allocating the full-screen menu overlay on HiDPI outputs can span a
+    // couple of frames; cap the step so the clockwise opening turn is
+    // never skipped straight to its 90-deg resting symmetry.
+    if (starSpring.end && now - starSpring.updated > 1.0 / 30.0)
+        starSpring.updated = now - 1.0 / 60.0;
+    BOOL moving = LMSpringAdvance(&starSpring, now);
+    moving |= LMSpringAdvance(&bellSwing, now);
+    moving |= LMSpringAdvance(&indicatorPulse, now);
+    if (moving) LMRequestFrame(self, &animRequested);
+    [[self color:@"panel"] setFill];
+    NSRectFillUsingOperation(NSMakeRect(0,0,width,36), NSCompositeCopy);
     NSColor *ink = [self color:@"panel_fg"];
     NSColor *hover = [NSColor colorWithCalibratedWhite:1 alpha:.19];
     NSDictionary *normal = shellFont(13, NO, ink);
@@ -663,21 +680,19 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
     CGFloat clockW = ceil([clock sizeWithAttributes:normal].width);
     CGFloat textX = width - (compact ? 11 : 21) - clockW;
     CGFloat end = textX - 7;
-    if (!popup) {
-        NSRect clockRect = NSMakeRect(textX - 5, 0, clockW + 10, 36);
-        NSDictionary *clockItem = [NSDictionary dictionaryWithObjectsAndKeys:
-            @"clock", @"key", nil];
-        [self addHit:clockItem rect:clockRect depth:0];
-        [clockButton setFrame:clockRect];
-        [clockButton setLabel:@"Date and time, open calendar"];
-        if ([self highlight:clockItem depth:0] || number(state, @"calendarOpen"))
-            shellRound(NSInsetRect(clockRect, 0, 2), hover);
-        shellText(clock, NSMakeRect(textX, 0, width - textX, 36), normal);
-    }
+    NSRect clockRect = NSMakeRect(textX - 5, 0, clockW + 10, 36);
+    NSDictionary *clockItem = [NSDictionary dictionaryWithObjectsAndKeys:
+        @"clock", @"key", nil];
+    [self addHit:clockItem rect:clockRect depth:0];
+    [clockButton setFrame:clockRect];
+    [clockButton setLabel:@"Date and time, open calendar"];
+    if ([self highlight:clockItem depth:0] || number(state, @"calendarOpen"))
+        shellRound(NSInsetRect(clockRect, 0, 2), hover);
+    shellText(clock, NSMakeRect(textX, 0, width - textX, 36), normal);
     CGFloat reserved = LMSizeControl;
     BOOL hasQuick = NO;
     NSDictionary *qs = [state objectForKey:@"quickSettings"];
-    if (!popup && [qs isKindOfClass:[NSDictionary class]] && number(qs, @"visible")) {
+    if ([qs isKindOfClass:[NSDictionary class]] && number(qs, @"visible")) {
         BOOL darkPanel = NO;
         NSArray *pVals = [[state objectForKey:@"colors"] objectForKey:@"panel"];
         if ([pVals count] >= 3) {
@@ -764,7 +779,7 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
     BOOL hasDemo = NO, hasShowPrivate = NO, hasCamera = NO, hasCaptureMic = NO, hasCaptureCam = NO, hasCapturePause = NO, hasClipboard = NO;
     BOOL hasCast = NO, hasBluetooth = NO, hasNetwork = NO, hasSound = NO, hasBell = NO, hasBattery = NO, hasOsk = NO;
     NSDictionary *oskInfo = [state objectForKey:@"oskButton"];
-    if (!popup && oskInfo && number(oskInfo, @"visible")) {
+    if (oskInfo && number(oskInfo, @"visible")) {
         CGFloat ow = 30.0;
         if (end - ow >= reserved) {
             hasOsk = YES;
@@ -784,7 +799,7 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
     for (NSDictionary *item in [[state objectForKey:@"indicators"] reverseObjectEnumerator]) {
         BOOL shown = [[item objectForKey:@"key"] isEqual:@"demoMode"];
         // Tray icons are optional. Leave room for the hardware privacy pill.
-        if ((shown || [[item objectForKey:@"key"] isEqual:@"showPrivate"]) && !popup &&
+        if ((shown || [[item objectForKey:@"key"] isEqual:@"showPrivate"]) &&
             number([state objectForKey:@"privacy"], @"visible"))
             reserved = 60 + (compact ? 68 : 168) + 6;
         if (shown) {
@@ -794,7 +809,6 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
             end -= total;
             NSRect rect = NSMakeRect(end, 0, total, LMSizePanel);
             [self addHit:item rect:rect depth:0];
-            if (popup) continue;
             hasDemo = YES;
             [demoMode setFrame:rect];
             [demoMode setLabel:[item objectForKey:@"title"]];
@@ -817,9 +831,6 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
         end -= total;
         NSRect rect = NSMakeRect(end,0,total,36);
         [self addHit:item rect:rect depth:0];
-        if ([path count] && [[[path objectAtIndex:0] objectForKey:@"tray"] isEqual:[item objectForKey:@"key"]])
-            start = end;
-        if (popup) continue;
         NSString *key = [item objectForKey:@"key"];
         if ([self highlight:item depth:0] || [self indicatorOpen:key]) shellRound(NSInsetRect(rect,0,2),hover);
         NSString *data = [item objectForKey:@"image"];
@@ -895,7 +906,7 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
     }
     BOOL hasPrivacy = NO;
     NSDictionary *priv = [state objectForKey:@"privacy"];
-    if (!popup && priv && number(priv, @"visible")) {
+    if (priv && number(priv, @"visible")) {
         NSArray *caps = [priv objectForKey:@"caps"];
         int capCount = (int)MIN(3, [caps count]);
         NSString *privMode = [priv objectForKey:@"mode"] ?: @"hidden";
@@ -982,7 +993,7 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
     }
     BOOL hasActivity = NO;
     NSDictionary *act = [state objectForKey:@"activity"];
-    if (!popup && act && number(act, @"visible")) {
+    if (act && number(act, @"visible")) {
         NSString *actKind = [act objectForKey:@"kind"] ?: @"job";
         NSString *prefix = compact ? ([act objectForKey:@"compactText"] ?: @"")
                                    : ([act objectForKey:@"text"] ?: @"");
@@ -1079,7 +1090,7 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
     }
     BOOL hasWorkspaces = NO;
     NSDictionary *ws = [state objectForKey:@"workspaces"];
-    if (!popup && ws && number(ws, @"visible") && number(ws, @"count") > 1) {
+    if (ws && number(ws, @"visible") && number(ws, @"count") > 1) {
         int wsCount = number(ws, @"count");
         int wsActive = MAX(0, MIN(wsCount - 1, number(ws, @"active")));
         NSString *wsText = compact
@@ -1198,44 +1209,37 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
         }
         NSRect rect = NSMakeRect(x,0,w,36);
         [self addHit:item rect:rect depth:0];
-        // Disabled and action-only titles must never move another menu.
-        BOOL open = [path count] && [[path objectAtIndex:0] isEqual:item];
-        if (open) start = x;
-        if (open || (!popup && [self highlight:item depth:0]))
+        if ([self highlight:item depth:0])
             shellRound(NSInsetRect(rect,0,2),hover);
-        if (!popup) {
-            if (logo) [star setFrame:rect];
-            if (logo) panelStar(x+pad+8, ink, LMReducedMotion() ? (owner && owner->systemOpen ? 1.0 : 0.0) : starSpring.value);
-            shellText(title, NSMakeRect(x+pad+inset,0,w-2*pad-inset,36),font);
-        }
+        if (logo) [star setFrame:rect];
+        if (logo) panelStar(x+pad+8, ink, LMReducedMotion() ? (owner && owner->systemOpen ? 1.0 : 0.0) : starSpring.value);
+        shellText(title, NSMakeRect(x+pad+inset,0,w-2*pad-inset,36),font);
         if (overflow) break;
         x += w + (logo ? 4 : 0);
     }
-    if (!popup) {
-        NSString *output = [(LayerWindow *)[self window] output];
-        int gap = MAX(0, floor(end-x));
-        if (gap != lastGap && output) {
-            lastGap = gap;
-            sendEvent([NSDictionary dictionaryWithObjectsAndKeys:@"panelGap", @"kind",
-                output, @"output", [NSNumber numberWithInt:gap], @"width", nil]);
-        }
-        int cue = number(state, @"cueWidth");
-        if (cue && gap >= cue+2*LMSizeHeaderInset && [output isEqual:[state objectForKey:@"cueOutput"]]) {
-            NSRect cueRect = NSMakeRect(end-cue-LMSizeHeaderInset, 0, cue, LMSizePanel);
-            [status setFrame:cueRect];
-            [status setText:[state objectForKey:@"cueText"]];
-            [shellImage([state objectForKey:@"cue"]) drawInRect:NSMakeRect(end-cue-LMSizeHeaderInset, (36-LMSizeControl)/2, cue, LMSizeControl)
-                fromRect:NSZeroRect operation:NSCompositeSourceOver
-                fraction:[[state objectForKey:@"cueAlpha"] doubleValue] respectFlipped:YES hints:nil];
-            NSDictionary *cueItem = [NSDictionary dictionaryWithObjectsAndKeys:
-                @"notificationCue", @"key",
-                [state objectForKey:@"cueText"] ?: @"Notifications", @"title", nil];
-            [self addHit:cueItem rect:cueRect depth:0];
-        } else {
-            [status setText:nil];
-        }
+    NSString *output = [(LayerWindow *)[self window] output];
+    int gap = MAX(0, floor(end-x));
+    if (gap != lastGap && output) {
+        lastGap = gap;
+        sendEvent([NSDictionary dictionaryWithObjectsAndKeys:@"panelGap", @"kind",
+            output, @"output", [NSNumber numberWithInt:gap], @"width", nil]);
     }
-    return start;
+    int cue = number(state, @"cueWidth");
+    if (cue && gap >= cue+2*LMSizeHeaderInset && [output isEqual:[state objectForKey:@"cueOutput"]]) {
+        NSRect cueRect = NSMakeRect(end-cue-LMSizeHeaderInset, 0, cue, LMSizePanel);
+        [status setFrame:cueRect];
+        [status setText:[state objectForKey:@"cueText"]];
+        [shellImage([state objectForKey:@"cue"]) drawInRect:NSMakeRect(end-cue-LMSizeHeaderInset, (36-LMSizeControl)/2, cue, LMSizeControl)
+            fromRect:NSZeroRect operation:NSCompositeSourceOver
+            fraction:[[state objectForKey:@"cueAlpha"] doubleValue] respectFlipped:YES hints:nil];
+        NSDictionary *cueItem = [NSDictionary dictionaryWithObjectsAndKeys:
+            @"notificationCue", @"key",
+            [state objectForKey:@"cueText"] ?: @"Notifications", @"title", nil];
+        [self addHit:cueItem rect:cueRect depth:0];
+    } else {
+        [status setText:nil];
+    }
+    return 0;
 }
 - (void)drawRect:(NSRect)rect {
     NSRectFillUsingOperation(rect, NSCompositeClear);
@@ -1243,11 +1247,14 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
     if (!state) return;
     CGFloat x = [self drawBar], y = 36;
     NSSize size = [self bounds].size;
-    if (!popup || size.height < 80) return;
+    if (![path count] || size.height < 80) return;
     NSDictionary *font = shellFont(14, NO, [self color:@"menu_fg"]);
     NSDictionary *small = shellFont(12, NO, [self color:@"menu_accel"]);
-    CGFloat previousX = 0;
-    for (int d=1; d<=[path count]; ++d) {
+    // Size the open columns together so a child under More can fit beside
+    // its parent even if the heading is in the middle of a narrow panel.
+    NSUInteger depth = [path count];
+    NSSize columns[depth];
+    for (int d=1; d<=depth; ++d) {
         NSArray *rows = [[path objectAtIndex:d-1] objectForKey:@"children"];
         CGFloat w = 196, h = 12;
         for (NSDictionary *row in rows) {
@@ -1258,10 +1265,25 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
                 + [shortcut sizeWithAttributes:small].width + 74;
             w = MAX(w,ceil(width));
         }
-        w = MIN(MIN(480,size.width-4), w);
-        if (d > 1 && x+w > size.width && previousX > size.width-x) x = previousX-w;
+        columns[d-1] = NSMakeSize(MIN(MIN(480, size.width-4), w), h);
+    }
+    for (int d=1; d<=depth; ++d) {
+        NSArray *rows = [[path objectAtIndex:d-1] objectForKey:@"children"];
+        CGFloat w = columns[d-1].width, h = columns[d-1].height;
+        BOOL left = LMViewIsRTL(self);
+        if (d < depth) {
+            CGFloat available = size.width - 4;
+            CGFloat child = columns[d].width;
+            if (w + child > available) {
+                w = MAX(available - child, MIN(w, floor(available/2)));
+                columns[d].width = child = available - w;
+            }
+            if (left ? x < child+2 : x+w+child > size.width-2) {
+                if ((left ? size.width-x-w : x) >= child+2) left = !left;
+                else x = left ? child+2 : size.width-2-w-child;
+            }
+        }
         x = MAX(2,MIN(x,size.width-w-2));
-        previousX = x;
         y = MAX(36,MIN(y,size.height-h-3));
         CGFloat height = MIN(h,size.height-y-3);
         NSRect box = NSMakeRect(x,y,w,height);
@@ -1281,7 +1303,7 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
         [NSGraphicsContext saveGraphicsState];
         NSRectClip(NSInsetRect(box,4,4));
         int offset = [[offsets objectAtIndex:d-1] intValue];
-        if (keyboardSelection && d==[path count]) {
+        if (keyboardSelection && d==depth) {
             CGFloat top = 6;
             for (NSDictionary *row in rows) {
                 if ([[row objectForKey:@"id"] isEqual:selection]) {
@@ -1318,7 +1340,7 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
             shellText([row objectForKey:@"title"],NSMakeRect(x+29,r.origin.y,w-58-aw,30),shellFont(14,NO,ink));
             shellText(accel,NSMakeRect(x+w-aw-16,r.origin.y,aw,30),active ? shellFont(12,NO,ink) : small);
             if ([row objectForKey:@"children"])
-                shellText(@"›", NSMakeRect(x+w-23,r.origin.y-1,16,30),shellFont(19, YES, ink));
+                shellText(left ? @"‹" : @"›", NSMakeRect(x+w-23,r.origin.y-1,16,30),shellFont(19, YES, ink));
             int checked = number(row,@"checked");
             if (checked) {
                 // Drawn, because the typeface has no check mark or dot.
@@ -1331,7 +1353,7 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
             }
         }
         [NSGraphicsContext restoreGraphicsState];
-        x += w-1;
+        if (d < depth) x += left ? 1-columns[d].width : w-1;
         y = nextY;
     }
 }
@@ -1342,9 +1364,7 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
     selection = [key copy];
     [self setNeedsDisplay:YES];
 }
-- (void)expand:(NSDictionary *)hit {
-    int depth = number(hit,@"depth");
-    NSDictionary *item = [hit objectForKey:@"item"];
+- (void)expand:(NSDictionary *)item depth:(int)depth {
     if (depth > [path count] || number(item,@"disabled")) return;
     if (depth < [path count] && [[path objectAtIndex:depth] isEqual:item]) return;
     [self trim:depth];
@@ -1364,12 +1384,18 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
         return;
     }
     [self select:[item objectForKey:@"id"] ?: [item objectForKey:@"key"]];
-    if (popup && (number(hit,@"depth") || [item objectForKey:@"children"])) [self expand:hit];
+    if ([path count] && (number(hit,@"depth") || [item objectForKey:@"children"]))
+        [self expand:item depth:number(hit,@"depth")];
 }
-- (void)mouseMoved:(NSEvent *)event { [self hover:[self hit:event]]; }
-- (void)mouseExited:(NSEvent *)event { [self select:nil]; }
+- (void)mouseMoved:(NSEvent *)event {
+    // Mapping the overlay under a stationary pointer is not movement.
+    if (popup && [event type] == NSMouseEntered) return;
+    [self hover:[self hit:event]];
+}
+- (void)mouseExited:(NSEvent *)event { if (!keyboardSelection) [self select:nil]; }
 - (void)pressHit:(NSDictionary *)hit button:(int)button {
     [self hideHint];
+    keyboardSelection = NO;
     NSDictionary *item = [hit objectForKey:@"item"];
     NSString *output = [(LayerWindow *)[self window] output];
     if ([item objectForKey:@"key"]) {
@@ -1387,7 +1413,9 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
         return;
     } else if ([item objectForKey:@"children"]) {
         if (!popup) [owner open:item on:output];
-        else if (number(hit,@"depth")) [self expand:hit];
+        else if (number(hit,@"depth") || ![path count] ||
+                 ![panelKey([path firstObject]) isEqual:panelKey(item)])
+            [self expand:item depth:number(hit,@"depth")];
         else [owner close];
     } else {
         panelAction(item,@"clicked");
@@ -1426,75 +1454,6 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
     [offsets replaceObjectAtIndex:d-1 withObject:[NSNumber numberWithInt:value]];
     [self setNeedsDisplay:YES];
 }
-- (void)moveBar:(int)step {
-    if (![path count] || [[path objectAtIndex:0] objectForKey:@"tray"]) return;
-    NSMutableArray *choices = [NSMutableArray array];
-    int index = -1;
-    for (NSDictionary *hit in hits) {
-        NSDictionary *item = [hit objectForKey:@"item"];
-        if (number(hit,@"depth") || ![item objectForKey:@"children"] || number(item,@"disabled")) continue;
-        if ([[path objectAtIndex:0] isEqual:item]) index = [choices count];
-        [choices addObject:hit];
-    }
-    int count = [choices count];
-    if (index < 0) return;
-    [self expand:[choices objectAtIndex:(index+count+step)%count]];
-    [self select:nil];
-}
-- (void)keyDown:(NSEvent *)event {
-    NSString *text = [event charactersIgnoringModifiers];
-    if (![text length]) return;
-    unichar key = [text characterAtIndex:0];
-    if (key==27) { [owner close]; return; }
-    keyboardSelection = YES;
-    if (key==NSLeftArrowFunctionKey && [path count]>1) {
-        [self select:[[path lastObject] objectForKey:@"id"]];
-        [self trim:[path count]-1];
-        [self setNeedsDisplay:YES];
-        return;
-    }
-    NSMutableArray *choices = [NSMutableArray array];
-    int index = -1;
-    for (NSDictionary *hit in hits) {
-        NSDictionary *item = [hit objectForKey:@"item"];
-        if (number(hit,@"depth") != [path count] || number(item,@"disabled")) continue;
-        if ([[item objectForKey:@"id"] isEqual:selection]) index = [choices count];
-        [choices addObject:hit];
-    }
-    int count = [choices count];
-    if (key==NSLeftArrowFunctionKey) { [self moveBar:-1]; return; }
-    if (key==NSRightArrowFunctionKey && (index<0 ||
-            ![[[choices objectAtIndex:index] objectForKey:@"item"] objectForKey:@"children"])) {
-        [self moveBar:1];
-        return;
-    }
-    if (!count) return;
-    if ((key == 'l' || key == 'L') && [path count] == 1 &&
-        [[[[path objectAtIndex:0] objectForKey:@"id"] lowercaseString] isEqual:@"system"]) {
-        for (NSDictionary *hit in choices) {
-            NSDictionary *item = [hit objectForKey:@"item"];
-            NSString *title = [[item objectForKey:@"title"] lowercaseString];
-            if ([title hasPrefix:@"log out"] || [title hasPrefix:@"end nested session"]) {
-                [self select:[item objectForKey:@"id"]];
-                return;
-            }
-        }
-    }
-    if (key == NSHomeFunctionKey || key == NSEndFunctionKey) {
-        index = key == NSHomeFunctionKey ? 0 : count-1;
-        [self select:[[[choices objectAtIndex:index] objectForKey:@"item"] objectForKey:@"id"]];
-    } else if (key == NSDownArrowFunctionKey || key == NSUpArrowFunctionKey) {
-        index = (key == NSDownArrowFunctionKey ? index+1 : (index<0 ? count-1 : index+count-1))%count;
-        [self select:[[[choices objectAtIndex:index] objectForKey:@"item"] objectForKey:@"id"]];
-    } else if (index>=0 && (key==13 || key==10 || key==NSRightArrowFunctionKey || key==' ')) {
-        NSDictionary *hit = [choices objectAtIndex:index], *item = [hit objectForKey:@"item"];
-        if ([item objectForKey:@"children"]) [self expand:hit];
-        else if (key != NSRightArrowFunctionKey) {
-            panelAction(item,@"clicked");
-            [owner close];
-        }
-    }
-}
 - (void)dealloc {
     [self hideHint];
     [selection release];
@@ -1509,7 +1468,315 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
 }
 @end
 
+static NSString *panelTitle(NSDictionary *item) {
+    NSString *key = panelKey(item);
+    if ([key isEqual:@"system"]) return @"LumenStep system menu";
+    if ([key isEqual:@"overflow"]) return @"More";
+    if ([key isEqual:@"clock"]) return @"Date and time, open calendar";
+    if ([key isEqual:@"quickSettings"]) return @"Quick Settings";
+    return [item objectForKey:@"title"] ?: [item objectForKey:@"hint"];
+}
+
+static NSString *panelFindTitle(id items, NSInteger index) {
+    NSDictionary *item = [items objectAtIndex:index];
+    return number(item, @"disabled") ? nil : panelTitle(item);
+}
+
+static NSInteger panelIndex(NSArray *items, NSString *key) {
+    if (key) for (NSUInteger i = 0; i < [items count]; i++)
+        if ([key isEqual:panelKey([items objectAtIndex:i])]) return i;
+    return -1;
+}
+
+@implementation PanelMenu
+- (BOOL)acceptsFirstResponder { return YES; }
+- (void)dealloc {
+    LMTypeToFindReset(&find);
+    [rows release];
+    [heading release];
+    [indicator release];
+    [super dealloc];
+}
+- (PanelView *)bar {
+    return [owner barForOutput:[(LayerWindow *)[self window] output]];
+}
+// Use the actual bar's geometry, including More and any transient indicators.
+// The bar lays out status controls from the clock back toward the menus.
+- (NSArray *)barItems:(BOOL)statusArea {
+    PanelView *bar = [self bar];
+    NSMutableArray *items = [NSMutableArray array];
+    if (!bar) return items;
+    [bar displayIfNeeded];
+    for (NSDictionary *hit in bar->hits) {
+        NSDictionary *item = [hit objectForKey:@"item"];
+        if (statusArea) {
+            if ([item objectForKey:@"key"] && ![[item objectForKey:@"key"] isEqual:@"notificationCue"])
+                [items insertObject:item atIndex:0];
+        } else if ([item objectForKey:@"id"]) [items addObject:item];
+    }
+    return items;
+}
+- (NSArray *)items {
+    if (![path count]) return [self barItems:indicators];
+    if (!rows) {
+        NSMutableArray *items = [NSMutableArray array];
+        for (NSDictionary *row in [[path lastObject] objectForKey:@"children"])
+            if ([row objectForKey:@"id"]) [items addObject:row];
+        rows = [items copy];
+    }
+    return rows;
+}
+- (void)trim:(int)depth {
+    [rows release];
+    rows = nil;
+    [super trim:depth];
+    if (!depth) [owner setSystemOpen:NO];
+}
+- (void)expand:(NSDictionary *)item depth:(int)depth {
+    [super expand:item depth:depth];
+    if (!depth) [owner setSystemOpen:[panelKey([path firstObject]) isEqual:@"system"]];
+}
+- (void)focusBar {
+    fromBar = keyboardSelection = YES;
+    NSArray *items = [self barItems:NO];
+    for (NSDictionary *item in items) {
+        if (!number(item, @"disabled") && ![panelKey(item) isEqual:@"system"]) {
+            [self select:panelKey(item)];
+            return;
+        }
+    }
+    [self select:@"system"];
+}
+- (CGFloat)drawBar {
+    PanelView *bar = [self bar];
+    if (!bar) return 0;
+    [bar displayIfNeeded];
+    [hits addObjectsFromArray:bar->hits];
+    NSDictionary *root = [path firstObject];
+    NSString *key = root ? ([root objectForKey:@"tray"] ?: panelKey(root)) : selection;
+    for (NSDictionary *hit in hits) {
+        if (![key isEqual:panelKey([hit objectForKey:@"item"])]) continue;
+        NSRect rect = [[hit objectForKey:@"rect"] rectValue];
+        NSColor *ink = [self color:@"panel_fg"];
+        shellRound(NSInsetRect(rect, 0, LMStrokeFocusGap), [ink colorWithAlphaComponent:.19]);
+        if (!root && keyboardSelection) {
+            NSBezierPath *ring = [NSBezierPath bezierPathWithRoundedRect:
+                NSInsetRect(rect, LMStrokeFocus, LMStrokeFocusGap + LMStrokeFocus/2)
+                xRadius:LMRadiusControl yRadius:LMRadiusControl];
+            [ink setStroke];
+            [ring setLineWidth:LMStrokeFocus];
+            [ring stroke];
+        }
+        return NSMinX(rect);
+    }
+    return 0;
+}
+- (void)drawRect:(NSRect)rect {
+    [super drawRect:rect];
+    LMAccessibilityCollectionDidChange(self);
+}
+- (void)hover:(NSDictionary *)hit {
+    if (![hit objectForKey:@"item"] && keyboardSelection && ![path count]) return;
+    LMTypeToFindReset(&find);
+    if (![path count]) indicators = [[hit objectForKey:@"item"] objectForKey:@"key"] != nil;
+    [super hover:hit];
+}
+- (void)update:(NSDictionary *)model {
+    NSUInteger depth = [path count];
+    [rows release];
+    rows = nil;
+    [super update:model];
+    if (depth && ![path count]) { [owner close]; return; }
+    if (!depth && keyboardSelection && selection && panelIndex([self items], selection) < 0) {
+        // Never transfer an imminent Return to a neighbor of a vanished control.
+        [owner close];
+        return;
+    }
+    if ([path count] && selection) {
+        NSArray *items = [self items];
+        NSInteger i = panelIndex(items, selection);
+        if (i < 0 || number([items objectAtIndex:i], @"disabled")) [self select:nil];
+    }
+}
+- (void)moveIn:(NSArray *)items from:(NSInteger)i step:(int)step {
+    NSInteger count = [items count];
+    for (NSInteger n = 0; n < count; n++) {
+        i = (i + step + count) % count;
+        NSDictionary *item = [items objectAtIndex:i];
+        if (!number(item, @"disabled")) { [self select:panelKey(item)]; return; }
+    }
+    [self select:nil];
+}
+- (void)switchRegion:(BOOL)back {
+    NSString *key = [path count] ? panelKey([path firstObject]) : selection;
+    NSString **place = indicators ? &indicator : &heading;
+    [*place release];
+    *place = [key copy];
+    [self trim:0];
+    indicators = !indicators;
+    fromBar = YES;
+    NSArray *items = [self items];
+    NSString *saved = indicators ? indicator : heading;
+    NSInteger i = panelIndex(items, saved);
+    if (i >= 0 && !number([items objectAtIndex:i], @"disabled")) [self select:saved];
+    else [self moveIn:items from:back ? 0 : -1 step:back ? -1 : 1];
+    [self setNeedsDisplay:YES];
+}
+- (void)moveBar:(int)step {
+    NSDictionary *root = [path firstObject];
+    if ([root objectForKey:@"tray"]) return;
+    NSArray *items = [self barItems:NO];
+    NSInteger count = [items count], i = panelIndex(items, panelKey(root));
+    if (i < 0) return;
+    for (NSInteger n = 1; n < count; n++) {
+        i = (i + count + step) % count;
+        NSDictionary *item = [items objectAtIndex:i];
+        if (number(item, @"disabled") || ![item objectForKey:@"children"]) continue;
+        [self expand:item depth:0];
+        [self moveIn:[self items] from:-1 step:1];
+        return;
+    }
+}
+- (void)choose:(NSDictionary *)item last:(BOOL)last {
+    if (!item || number(item, @"disabled")) return;
+    if ([item objectForKey:@"key"]) {
+        PanelView *bar = [self bar];
+        if (bar) for (NSDictionary *hit in bar->hits) {
+            if ([panelKey(item) isEqual:panelKey([hit objectForKey:@"item"])]) {
+                [self pressHit:hit button:number(item, @"trayMenu") ? 3 : 1];
+                return;
+            }
+        }
+    } else if ([item objectForKey:@"children"]) {
+        [self expand:item depth:[path count]];
+        [self moveIn:[self items] from:last ? 0 : -1 step:last ? -1 : 1];
+    } else {
+        panelAction(item, @"clicked");
+        [owner close];
+    }
+}
+- (void)keyDown:(NSEvent *)event {
+    NSString *text = [event charactersIgnoringModifiers];
+    if (![text length]) return;
+    unichar key = [text characterAtIndex:0];
+    keyboardSelection = YES;
+    NSUInteger depth = [path count];
+    NSArray *items = [self items];
+    NSInteger i = panelIndex(items, selection);
+    NSDictionary *item = i < 0 ? nil : [items objectAtIndex:i];
+    // Keep the existing Super+F10, L, Return session shortcut.
+    if (!fromBar && (key == 'l' || key == 'L') && depth == 1 &&
+        [panelKey([path firstObject]) isEqual:@"system"] && !find.typed) {
+        for (NSDictionary *row in items) {
+            NSString *title = [[row objectForKey:@"title"] lowercaseString];
+            if (!number(row, @"disabled") && ([title hasPrefix:@"log out"] ||
+                                             [title hasPrefix:@"end nested session"])) {
+                [self select:panelKey(row)];
+                return;
+            }
+        }
+    }
+    BOOL used;
+    NSInteger match = LMTypeToFindKey(&find, event, i, [items count], panelFindTitle, items, &used);
+    if (used) {
+        if (match >= 0 && match != i) [self select:panelKey([items objectAtIndex:match])];
+        return;
+    }
+    LMTypeToFindReset(&find);
+    BOOL rtl = LMViewIsRTL(self);
+    BOOL forward = key == (rtl ? NSLeftArrowFunctionKey : NSRightArrowFunctionKey);
+    BOOL back = key == (rtl ? NSRightArrowFunctionKey : NSLeftArrowFunctionKey);
+    if (key == 27 || (back && depth > 1)) {
+        if (depth > 1 || (depth && fromBar)) {
+            [self select:panelKey([path lastObject])];
+            [self trim:depth-1];
+            [self setNeedsDisplay:YES];
+        } else [owner close];
+    } else if (key == '\t' || key == NSBackTabCharacter) {
+        if (![[path firstObject] objectForKey:@"tray"])
+            [self switchRegion:key == NSBackTabCharacter || ([event modifierFlags] & NSShiftKeyMask)];
+    } else if (key == NSHomeFunctionKey || key == NSEndFunctionKey) {
+        BOOL first = key == NSHomeFunctionKey;
+        [self moveIn:items from:first ? -1 : 0 step:first ? 1 : -1];
+    } else if (forward || back) {
+        if (!depth) [self moveIn:items from:i < 0 && back ? 0 : i step:back ? -1 : 1];
+        else if (forward && [item objectForKey:@"children"]) [self choose:item last:NO];
+        else [self moveBar:back ? -1 : 1];
+    } else if (key == NSDownArrowFunctionKey || key == NSUpArrowFunctionKey) {
+        BOOL up = key == NSUpArrowFunctionKey;
+        if (!depth && [item objectForKey:@"children"]) [self choose:item last:up];
+        else [self moveIn:items from:i < 0 && up ? 0 : i step:up ? -1 : 1];
+    } else if ((key == 13 || key == 10 || key == ' ') && ![event isARepeat]) {
+        [self choose:item last:NO];
+    }
+}
+
+// The bridge asks about the currently navigable level, including disabled
+// rows. Resolve all requests against live identities, just like Return.
+- (NSString *)accessibilityLabel {
+    return [path count] ? panelTitle([path lastObject]) ?: @"Menu" :
+        indicators ? @"Status controls" : @"Menu bar";
+}
+- (NSArray *)lumenAccessibilityItemIDs {
+    NSMutableArray *ids = [NSMutableArray array];
+    for (NSDictionary *item in [self items]) [ids addObject:panelKey(item)];
+    return ids;
+}
+- (NSDictionary *)itemAt:(NSUInteger)i {
+    NSArray *items = [self items];
+    return i < [items count] ? [items objectAtIndex:i] : nil;
+}
+- (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i {
+    NSDictionary *item = [self itemAt:i];
+    NSString *name = panelTitle(item), *shortcut = [item objectForKey:@"shortcut"];
+    return [shortcut length] ? [NSString stringWithFormat:@"%@, %@", name, shortcut] : name;
+}
+- (NSMenuItem *)lumenAccessibilityMenuItemAtIndex:(NSUInteger)i {
+    NSDictionary *item = [self itemAt:i];
+    if (!item) return nil;
+    NSMenuItem *command = [[[NSMenuItem alloc] initWithTitle:panelTitle(item) ?: @""
+        action:NULL keyEquivalent:@""] autorelease];
+    if ([item objectForKey:@"children"]) [command setSubmenu:[[[NSMenu alloc] initWithTitle:@""] autorelease]];
+    [command setEnabled:!number(item, @"disabled")];
+    [command setState:number(item, @"checked")];
+    return command;
+}
+- (NSRect)lumenAccessibilityFrameAtIndex:(NSUInteger)i {
+    NSString *key = panelKey([self itemAt:i]);
+    for (NSDictionary *hit in hits)
+        if (number(hit, @"depth") == [path count] && [key isEqual:panelKey([hit objectForKey:@"item"])])
+            return [[hit objectForKey:@"rect"] rectValue];
+    return NSZeroRect;
+}
+- (NSUInteger)lumenAccessibilityFocusIndex {
+    NSInteger i = panelIndex([self items], selection);
+    return i < 0 ? NSNotFound : i;
+}
+- (NSIndexSet *)lumenAccessibilitySelection {
+    NSUInteger i = [self lumenAccessibilityFocusIndex];
+    return i == NSNotFound ? [NSIndexSet indexSet] : [NSIndexSet indexSetWithIndex:i];
+}
+- (BOOL)lumenAccessibilityAllowsMultipleSelection { return NO; }
+- (BOOL)lumenAccessibilitySetSelection:(NSIndexSet *)indexes {
+    return [indexes count] == 1 && [self lumenAccessibilityFocusAtIndex:[indexes firstIndex]];
+}
+- (BOOL)lumenAccessibilityFocusAtIndex:(NSUInteger)i {
+    NSDictionary *item = [self itemAt:i];
+    if (!item || number(item, @"disabled")) return NO;
+    keyboardSelection = YES;
+    LMTypeToFindReset(&find);
+    [self select:panelKey(item)];
+    return YES;
+}
+- (BOOL)lumenAccessibilityActivateAtIndex:(NSUInteger)i {
+    if (![self lumenAccessibilityFocusAtIndex:i]) return NO;
+    [self choose:[self itemAt:i] last:NO];
+    return YES;
+}
+@end
+
 @implementation NativePanel
+- (PanelView *)barForOutput:(NSString *)name { return [[bars objectForKey:name] contentView]; }
 - (PanelView *)menuView { return (PanelView *)[popup contentView]; }
 - (id)init {
     self = [super init];
@@ -1519,16 +1786,19 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
 - (void)hideHints {
     for (LayerWindow *bar in [bars allValues]) [(PanelView *)[bar contentView] hideHint];
 }
+- (void)setSystemOpen:(BOOL)open {
+    if (systemOpen == open) return;
+    systemOpen = open;
+    for (LayerWindow *b in [bars allValues]) [(PanelView *)[b contentView] syncPopupState];
+}
 - (void)close {
     [self hideHints];
     if (!popup) return;
-    systemOpen = NO;
     [(PanelView *)[popup contentView] dismiss];
     [popup setKeyboardActive:NO];
     [popup close];
     [popup autorelease];
     popup = nil;
-    for (LayerWindow *b in [bars allValues]) [(PanelView *)[b contentView] syncPopupState];
     sendEvent([NSDictionary dictionaryWithObjectsAndKeys:@"panelPopup",@"kind",
         [NSNumber numberWithBool:NO], @"active", nil]);
 }
@@ -1536,10 +1806,9 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
     [self close];
     LayerWindow *bar = [bars objectForKey:name];
     if (!bar || ![[GSCurrentServer() desktopOutputs] containsObject:name]) return;
-    systemOpen = [[item objectForKey:@"id"] isEqual:@"system"];
+    [self setSystemOpen:[[item objectForKey:@"id"] isEqual:@"system"]];
     [(PanelView *)[bar contentView] select:nil];
-    for (LayerWindow *b in [bars allValues]) [(PanelView *)[b contentView] syncPopupState];
-    PanelView *view = [[PanelView alloc] initFor:self menu:item];
+    PanelMenu *view = [[PanelMenu alloc] initFor:self menu:item];
     [view update:model];
     popup = [[LayerWindow alloc] initOn:name view:view role:@"lumenstep-menu"
         layer:Overlay anchors:AllEdges zone:-1 bottom:0];
@@ -1547,6 +1816,7 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
     if (!popup) return;
     sendEvent([NSDictionary dictionaryWithObjectsAndKeys:@"panelPopup",@"kind",
         [NSNumber numberWithBool:YES], @"active", nil]);
+    if (!item) [(PanelMenu *)[popup contentView] focusBar];
     [popup setAcceptsMouseMovedEvents:YES];
     [popup setKeyboardActive:YES];
 }
@@ -1572,6 +1842,11 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
     }
 }
 - (void)receive:(NSDictionary *)message {
+    if ([[message objectForKey:@"kind"] isEqual:@"panelMenu"]) {
+        if (popup) [self close];
+        else [self open:nil on:[message objectForKey:@"output"]];
+        return;
+    }
     if ([[message objectForKey:@"kind"] isEqual:@"panelFocus"]) {
         NSArray *items = [model objectForKey:@"items"];
         if ([items count]) [self open:[items objectAtIndex:0] on:[message objectForKey:@"output"]];

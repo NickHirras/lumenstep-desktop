@@ -256,6 +256,14 @@ Native order is **App · File · Edit · View · domain menus · Window · Help*
 
 Build one `NSMenu` command tree with target/action, responder-chain routing and validation. Reuse it for the toolbar and shortcuts. The panel renders the focused surface's commands. A single enabled Quit command is enough for a separate app menu. A panel popup borrows focus without changing its command owner. Starting Alt+Tab closes the popup and its submenus. Releasing Alt updates the panel to the chosen window. Escape keeps the original window and leaves the menu closed. On a real focus change, discard the old menu and cancel outstanding actions. Revalidate at dispatch. A disconnected bridge must never send a command to the previous window.
 
+**Keyboard access to the panel.** Press **Super+M** to put a visible focus ring on the app name without opening a menu. Use the first enabled exported heading if there is no separate app menu, then the star if there are no headings. Bare **F10** does the same in participating native apps. Leave it to a terminal, a guest or a window with its own F10 command. Keep **Shift+F10** for context menus. **Super+F10** opens the star directly.
+
+* Left and Right wrap among headings. Down or Return opens at the first available row, Up at the last. Follow [menu navigation](controls.md#standard-controls) inside the menu. At the first level, a horizontal arrow that has no submenu to enter moves to the adjacent menu. Include **More** and keep the focused row in view. Support [typing a name](controls.md#type-to-find) at each level. Typing alone never invokes a command.
+* Tab and Shift+Tab switch between menus and status controls. On first entry start at the near or far end respectively. Remember each region's place until dismissal. Arrows follow the visible controls around the ends. Return opens the focused control or a tray item's menu. Announce the focused name, role, availability, shortcut and check state where applicable.
+* Escape backs out of one submenu at a time. From a menu opened from the keyboard-focused bar, return to its heading, then the original control with its selection and caret intact. Escape from a directly opened menu returns straight to the app. **Super+M** again leaves menu navigation immediately. A stationary pointer cannot take the highlight.
+
+**Acceptance.** In Editor select a phrase. Press Super+M, type `fi`, press Down, type `open w` and press Right. Escape returns to Open with Encoding, then File. Tab to Notifications and move to Quick Settings. Shift+Tab returns to File. Exit and copy the phrase. Repeat on a narrow display with More. Check the spoken focus at every step. In GTK and Qt open File and choose New. In Terminal let F10 reach the program.
+
 **Super+/** opens [LumenStep Actions](actions.md). Use the same validated command tree for searchable commands and shortcut discovery. Offer typed selection services only for an explicit invocation. Keep **Super** ([All Apps](#launcher)) limited to applications and `< 10 ms` local-only answers, definitions, personal Recall and an unsent Assistant draft handoff—never menu commands or network search.
 
 **Rejected** — A fixed LumenStep wordmark beside every app name repeats the desktop identity. A menu row in every native window consumes a line of the document and duplicates the panel. Keep a local version for loss of service.
@@ -816,7 +824,8 @@ The compositor reserves shell accelerators. In AppKit use the backend's Control-
 | --- | --- | --- |
 | Shell | Super, Super+Space, Super+L | All Apps on unchorded release, next input layout, lock |
 | Shell | Alt+Tab / Alt+Shift+Tab | Cycle windows and [tile groups](tiling.md#living-with-a-group) by recency, release Alt to commit, Escape to cancel |
-| Shell | Super+F10, Super+F9 | Focus panel, focus dock. Arrows move, Return opens, Escape returns |
+| Shell | Super+M | Focus the [menu bar](#global-commands). Tab switches to status controls. Press again to return |
+| Shell | Super+F10, Super+F9 | Open the system menu, focus the Dock. Arrows move, Return opens, Escape returns |
 | Shell | Super+/ | Find [Actions](actions.md) for this selection, app and desktop |
 | Shell | Super+N | Toggle Notifications and [Activities](#activities) |
 | Shell | Super+Shift+N, Super+Shift+S, Super+Shift+V | [Quick Note, Screen Area to Notes…, Save Clipboard to Notes](actions.md#capture-in-notes) |
