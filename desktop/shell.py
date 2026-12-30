@@ -776,6 +776,26 @@ class Desktop:
     def resize_dock(self, size):
         self.launcher._sync_windows(rebuild=True)
 
+    def tablet_gesture(self, action: str, output: str) -> None:
+        layers = self.layers
+        if self.lock_path.exists() or layers is None or output not in layers.sizes:
+            return
+        launcher = layers.launcher
+        switcher = self.switcher
+        if (layers.panel.popup or layers.controls.output or layers.dialogs.visible
+                or launcher.search is not None or launcher.context or launcher.stack
+                or switcher.session_active or switcher.overview.is_open
+                or switcher.arrangements.window.get_visible()):
+            return
+        if action in ('previous', 'next'):
+            switcher.tablet_cycle(1 if action == 'previous' else -1, self.workspaces.active)
+        elif action == 'home':
+            if switcher.tablet_home(output, self.workspaces.active):
+                launcher.toggle(output)
+        elif action == 'overview':
+            switcher.reset_tablet_cycle()
+            switcher.overview.send_cmd({'cmd': 'open'})
+
     def focus_window(self, win):
         wid = win.get('id') if isinstance(win, dict) else None
         if wid and self.switcher.focus_view(wid):

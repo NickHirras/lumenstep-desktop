@@ -1120,6 +1120,10 @@ class WindowSwitcher:
 
         self.windows: list[dict] = []
         self.live_windows: list[dict] = []
+        self._windows_ready = False
+        self._tablet_order: list[int] = []
+        self._tablet_focus_requests: list[int] = []
+        self._tablet_minimizing: set[int] = set()
         self._pid_by_id: dict[int, int] = {}
         self._window_listeners: list = []
         self._snapshot_callbacks = []
@@ -1174,6 +1178,9 @@ class WindowSwitcher:
 
     def _disconnect(self, reconnect: bool = True) -> None:
         self.arrangements.hide()
+        self._windows_ready = False
+        self.reset_tablet_cycle()
+        self._tablet_minimizing.clear()
         if self.io_watch is not None:
             GLib.source_remove(self.io_watch)
             self.io_watch = None
@@ -1236,6 +1243,7 @@ class WindowSwitcher:
             return False
 
     def focus_view(self, view_id: int) -> bool:
+        self.reset_tablet_cycle()
         return bool(view_id) and self.send_command(f'focus_view {int(view_id)}')
 
     def minimize_view(self, view_id: int) -> bool:
@@ -1246,6 +1254,74 @@ class WindowSwitcher:
 
     def request_windows(self) -> bool:
         return self.send_command('list_windows')
+
+    def reset_tablet_cycle(self) -> None:
+        self._tablet_order.clear()
+        self._tablet_focus_requests.clear()
+
+    @staticmethod
+    def _focused_id(windows: list[dict]) -> int:
+        return next((w['id'] for w in windows if w.get('focused')), 0)
+
+    def _update_tablet_windows(self, windows: list[dict]) -> None:
+        focused = self._focused_id(windows)
+        if self._tablet_focus_requests and focused == self._tablet_focus_requests[-1]:
+            self._tablet_focus_requests.clear()
+        elif focused != self._focused_id(self.live_windows):
+            if focused in self._tablet_focus_requests:
+                index = self._tablet_focus_requests.index(focused)
+                del self._tablet_focus_requests[:index + 1]
+            else:
+                self.reset_tablet_cycle()
+        self._tablet_minimizing.intersection_update(
+            w['id'] for w in windows if not w.get('minimized')
+        )
+        self._windows_ready = True
+
+    def tablet_cycle(self, step: int, workspace: int) -> None:
+        if not self._windows_ready:
+            return
+        eligible = [
+            w['id'] for w in self.live_windows
+            if w.get('omnipresent') or w.get('workspace', workspace) == workspace
+        ]
+        # Keep the order from the first swipe as raising a window reorders the
+        # compositor's list. Rebuild when the set of available windows changes.
+        if set(self._tablet_order) != set(eligible):
+            self.reset_tablet_cycle()
+            self._tablet_order = eligible
+        if not self._tablet_order:
+            return
+        focused = (self._tablet_focus_requests[-1] if self._tablet_focus_requests
+                   else self._focused_id(self.live_windows))
+        if focused in self._tablet_order:
+            index = (self._tablet_order.index(focused) + step) % len(self._tablet_order)
+        else:
+            index = 0 if step > 0 else -1
+        target = self._tablet_order[index]
+        if target != focused and self.send_command(f'focus_view {target}'):
+            if target in self._tablet_focus_requests:
+                self._tablet_focus_requests.remove(target)
+            self._tablet_focus_requests.append(target)
+
+    def tablet_home(self, output: str, workspace: int) -> bool:
+        """Reveal this desktop, or return True when it is already empty."""
+        self.reset_tablet_cycle()
+        if not self._windows_ready:
+            return False
+        visible = [
+            w['id'] for w in self.live_windows
+            if w.get('output') == output and not w.get('minimized')
+            and (w.get('omnipresent') or w.get('workspace', workspace) == workspace)
+        ]
+        for wid in visible:
+            # minimize_view toggles. Wait for the compositor's updated state
+            # before another Home can send a command for this window.
+            if wid not in self._tablet_minimizing:
+                if not self.minimize_view(wid):
+                    return False
+                self._tablet_minimizing.add(wid)
+        return not visible
 
     def _ssd_icon_dir(self) -> Path | None:
         runtime = os.environ.get('XDG_RUNTIME_DIR')
@@ -1409,6 +1485,7 @@ class WindowSwitcher:
                             w['pid'] = self._pid_by_id[wid]
                         elif wid > 0:
                             need_pid_refresh = True
+                self._update_tablet_windows(windows)
                 self.live_windows = windows
                 if need_pid_refresh and not self._snapshot_callbacks:
                     self.send_command('session_windows')
@@ -1416,6 +1493,7 @@ class WindowSwitcher:
                 for cb in list(self._window_listeners):
                     cb(list(windows))
         elif kind == 'show':
+            self.reset_tablet_cycle()
             windows = msg.get('windows')
             if not isinstance(windows, list) or not windows:
                 self._hide_now()
