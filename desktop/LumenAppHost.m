@@ -12,6 +12,7 @@
 #import "../kit/LumenTableColumns.h"
 #import "../kit/LumenChart.h"
 #import "../kit/LumenChoice.h"
+#import "../kit/LumenDate.inc"
 #import "../kit/LumenMenu.h"
 #import "../kit/LumenIcons.h"
 #import "../kit/LumenProgress.inc"
@@ -393,16 +394,20 @@ static NSAttributedString *renderBasicHTML(NSString *html, NSString *previewURL)
             else if ([name isEqualToString:@"h3"] || [name isEqualToString:@"h4"]) { FLUSH_HTML_BUF(); if ([out length]) [buf appendString:@"\n"]; heading = 3; }
             else if ([name isEqualToString:@"/h1"] || [name isEqualToString:@"/h2"] || [name isEqualToString:@"/h3"] || [name isEqualToString:@"/h4"]) {
                 [buf appendString:@"\n"]; FLUSH_HTML_BUF(); heading = 0;
-            } else if ([name isEqualToString:@"b"] || [name isEqualToString:@"strong"]) { FLUSH_HTML_BUF(); bold = YES; }
+            } else if ([name isEqualToString:@"b"] || [name isEqualToString:@"strong"] || [name isEqualToString:@"th"]) { FLUSH_HTML_BUF(); bold = YES; }
             else if ([name isEqualToString:@"/b"] || [name isEqualToString:@"/strong"]) { FLUSH_HTML_BUF(); bold = NO; }
+            else if ([name isEqualToString:@"/th"]) { [buf appendString:@"   "]; FLUSH_HTML_BUF(); bold = NO; }
             else if ([name isEqualToString:@"i"] || [name isEqualToString:@"em"]) { FLUSH_HTML_BUF(); italic = YES; }
             else if ([name isEqualToString:@"/i"] || [name isEqualToString:@"/em"]) { FLUSH_HTML_BUF(); italic = NO; }
             else if ([name isEqualToString:@"li"]) { FLUSH_HTML_BUF(); [buf appendString:@"• "]; }
             else if ([name isEqualToString:@"/li"] || [name isEqualToString:@"br"] || [name isEqualToString:@"/tr"] || [name isEqualToString:@"/div"]) {
                 [buf appendString:@"\n"];
-            } else if ([name isEqualToString:@"/p"] || [name isEqualToString:@"/section"] || [name isEqualToString:@"hr"]) {
+            } else if ([name isEqualToString:@"hr"]) {
+                FLUSH_HTML_BUF();
+                [buf appendString:@"\n────────────────────────────────────────\n\n"];
+            } else if ([name isEqualToString:@"/p"] || [name isEqualToString:@"/section"] || [name isEqualToString:@"/table"]) {
                 [buf appendString:@"\n\n"];
-            } else if ([name isEqualToString:@"/td"] || [name isEqualToString:@"/th"]) {
+            } else if ([name isEqualToString:@"/td"]) {
                 [buf appendString:@"   "];
             }
             i = gt.location + 1;
@@ -773,6 +778,910 @@ static BOOL nodeIsVisible(NSDictionary *node, NSDictionary *state) {
 }
 @end
 
+static NSString *resolveSafeAppFile(NSString *appDir, NSString *src) {
+    if (![src length] || ![appDir length]) return nil;
+    if ([src hasPrefix:@"/"] || [src rangeOfString:@".."].location != NSNotFound) return nil;
+    char rootReal[PATH_MAX];
+    if (!realpath([appDir UTF8String], rootReal)) return nil;
+    NSString *rootStr = [NSString stringWithUTF8String:rootReal];
+    NSString *rootPrefix = [rootStr hasSuffix:@"/"] ? rootStr : [rootStr stringByAppendingString:@"/"];
+    NSArray *cands = [NSArray arrayWithObjects:
+        [[appDir stringByAppendingPathComponent:@"data"] stringByAppendingPathComponent:src],
+        [appDir stringByAppendingPathComponent:src],
+        nil];
+    for (NSString *cand in cands) {
+        char candReal[PATH_MAX];
+        if (!realpath([cand UTF8String], candReal)) continue;
+        NSString *res = [NSString stringWithUTF8String:candReal];
+        if (![res hasPrefix:rootPrefix]) continue;
+        if (LMPlaceIsPrivate(res)) continue;
+        return res;
+    }
+    return nil;
+}
+
+static BOOL parseWavFileInfo(NSString *path, uint32_t *rateOut, uint16_t *chOut, uint16_t *bitsOut,
+                             uint64_t *dataOffOut, uint64_t *dataLenOut, double *durOut) {
+    if (![path length]) return NO;
+    int fd = open([path UTF8String], O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return NO;
+    uint8_t hdr[12];
+    if (read(fd, hdr, 12) != 12 || memcmp(hdr, "RIFF", 4) != 0 || memcmp(hdr + 8, "WAVE", 4) != 0) {
+        close(fd);
+        return NO;
+    }
+    uint32_t rate = 0;
+    uint16_t channels = 0, bits = 0, audioFmt = 0;
+    uint64_t dataOff = 0, dataLen = 0;
+    off_t pos = 12;
+    for (int guard = 0; guard < 32; guard++) {
+        uint8_t chdr[8];
+        if (pread(fd, chdr, 8, pos) != 8) break;
+        uint32_t csize = (uint32_t)chdr[4] | ((uint32_t)chdr[5] << 8) | ((uint32_t)chdr[6] << 16) | ((uint32_t)chdr[7] << 24);
+        pos += 8;
+        if (memcmp(chdr, "fmt ", 4) == 0 && csize >= 16) {
+            uint8_t fmt[16];
+            if (pread(fd, fmt, 16, pos) == 16) {
+                audioFmt = (uint16_t)(fmt[0] | (fmt[1] << 8));
+                channels = (uint16_t)(fmt[2] | (fmt[3] << 8));
+                rate = (uint32_t)fmt[4] | ((uint32_t)fmt[5] << 8) | ((uint32_t)fmt[6] << 16) | ((uint32_t)fmt[7] << 24);
+                bits = (uint16_t)(fmt[14] | (fmt[15] << 8));
+            }
+        } else if (memcmp(chdr, "data", 4) == 0) {
+            dataOff = (uint64_t)pos;
+            dataLen = (uint64_t)csize;
+            break;
+        }
+        pos += (off_t)csize + (csize & 1);
+    }
+    close(fd);
+    if (audioFmt != 1 || rate == 0 || channels == 0 || bits == 0 || dataLen == 0) return NO;
+    double byteRate = (double)rate * (double)channels * ((double)bits / 8.0);
+    if (byteRate <= 0.0) return NO;
+    if (rateOut) *rateOut = rate;
+    if (chOut) *chOut = channels;
+    if (bitsOut) *bitsOut = bits;
+    if (dataOffOut) *dataOffOut = dataOff;
+    if (dataLenOut) *dataLenOut = dataLen;
+    if (durOut) *durOut = (double)dataLen / byteRate;
+    return YES;
+}
+
+static void writeWavHeader(int fd, uint32_t rate, uint16_t channels, uint16_t bits, uint32_t dataBytes) {
+    uint8_t h[44];
+    uint32_t riffSize = 36 + dataBytes;
+    uint32_t byteRate = rate * (uint32_t)channels * (uint32_t)(bits / 8);
+    uint16_t blockAlign = (uint16_t)(channels * (bits / 8));
+    memcpy(h, "RIFF", 4);
+    h[4] = (uint8_t)(riffSize & 0xFF); h[5] = (uint8_t)((riffSize >> 8) & 0xFF);
+    h[6] = (uint8_t)((riffSize >> 16) & 0xFF); h[7] = (uint8_t)((riffSize >> 24) & 0xFF);
+    memcpy(h + 8, "WAVEfmt ", 8);
+    h[16] = 16; h[17] = 0; h[18] = 0; h[19] = 0;
+    h[20] = 1; h[21] = 0;
+    h[22] = (uint8_t)(channels & 0xFF); h[23] = (uint8_t)((channels >> 8) & 0xFF);
+    h[24] = (uint8_t)(rate & 0xFF); h[25] = (uint8_t)((rate >> 8) & 0xFF);
+    h[26] = (uint8_t)((rate >> 16) & 0xFF); h[27] = (uint8_t)((rate >> 24) & 0xFF);
+    h[28] = (uint8_t)(byteRate & 0xFF); h[29] = (uint8_t)((byteRate >> 8) & 0xFF);
+    h[30] = (uint8_t)((byteRate >> 16) & 0xFF); h[31] = (uint8_t)((byteRate >> 24) & 0xFF);
+    h[32] = (uint8_t)(blockAlign & 0xFF); h[33] = (uint8_t)((blockAlign >> 8) & 0xFF);
+    h[34] = (uint8_t)(bits & 0xFF); h[35] = (uint8_t)((bits >> 8) & 0xFF);
+    memcpy(h + 36, "data", 4);
+    h[40] = (uint8_t)(dataBytes & 0xFF); h[41] = (uint8_t)((dataBytes >> 8) & 0xFF);
+    h[42] = (uint8_t)((dataBytes >> 16) & 0xFF); h[43] = (uint8_t)((dataBytes >> 24) & 0xFF);
+    ssize_t wr = pwrite(fd, h, 44, 0);
+    (void)wr;
+}
+
+static NSString *formatAudioClock(double sec) {
+    if (sec < 0.0 || isnan(sec)) sec = 0.0;
+    int total = (sec > 0.05 && sec < 1.0) ? 1 : (int)floor(sec + 0.05);
+    int mins = total / 60;
+    int secs = total % 60;
+    return [NSString stringWithFormat:@"%d:%02d", mins, secs];
+}
+
+static NSString *findExecutableInPath(NSArray *names) {
+    NSArray *dirs = [NSArray arrayWithObjects:@"/usr/bin", @"/bin", @"/usr/local/bin", nil];
+    for (NSString *n in names) {
+        for (NSString *d in dirs) {
+            NSString *cand = [d stringByAppendingPathComponent:n];
+            if (access([cand UTF8String], X_OK) == 0) return cand;
+        }
+    }
+    return nil;
+}
+
+@class LMAppAudioPlayerView;
+
+@interface LMAppAudioEngine : NSObject {
+    pid_t playPID;
+    NSString *currentPath;
+    double startOffset;
+    double startMono;
+    double duration;
+    BOOL playing;
+    NSTimer *tickTimer;
+    id activeView;
+}
+- (BOOL)playFile:(NSString *)absPath fromSeconds:(double)offset view:(id)view;
+- (void)pause;
+- (void)stop;
+- (BOOL)isPlayingPath:(NSString *)absPath;
+- (double)currentPositionForPath:(NSString *)absPath;
+@end
+
+@implementation LMAppAudioEngine
+- (id)init {
+    if ((self = [super init])) {
+        playPID = -1;
+    }
+    return self;
+}
+- (void)dealloc {
+    [self stop];
+    [currentPath release];
+    [super dealloc];
+}
+- (void)killPlayerProcess {
+    if (playPID > 0) {
+        kill(playPID, SIGTERM);
+        int st = 0;
+        for (int i = 0; i < 10; i++) {
+            if (waitpid(playPID, &st, WNOHANG) != 0) { playPID = -1; break; }
+            usleep(10000);
+        }
+        if (playPID > 0) {
+            kill(playPID, SIGKILL);
+            waitpid(playPID, &st, 0);
+            playPID = -1;
+        }
+    }
+    if (tickTimer) { [tickTimer invalidate]; [tickTimer release]; tickTimer = nil; }
+}
+- (void)pause {
+    if (!playing) return;
+    double elapsed = monotonicNow() - startMono;
+    startOffset = MIN(duration > 0.0 ? duration : (startOffset + elapsed), startOffset + MAX(0.0, elapsed));
+    playing = NO;
+    [self killPlayerProcess];
+    if (activeView && [activeView respondsToSelector:@selector(audioEngineDidUpdate)]) {
+        [activeView performSelector:@selector(audioEngineDidUpdate)];
+    }
+}
+- (void)stop {
+    playing = NO;
+    startOffset = 0.0;
+    [self killPlayerProcess];
+    id prev = activeView;
+    activeView = nil;
+    [currentPath release]; currentPath = nil;
+    if (prev && [prev respondsToSelector:@selector(audioEngineDidUpdate)]) {
+        [prev performSelector:@selector(audioEngineDidUpdate)];
+    }
+}
+- (BOOL)playFile:(NSString *)absPath fromSeconds:(double)offset view:(id)view {
+    if (![absPath length] || access([absPath UTF8String], R_OK) != 0) return NO;
+    id prevView = activeView;
+    [self killPlayerProcess];
+    playing = NO;
+    [currentPath release];
+    currentPath = [absPath copy];
+    activeView = view;
+
+    uint32_t rate = 0; uint16_t ch = 0, bits = 0;
+    uint64_t dataOff = 0, dataLen = 0; double dur = 0.0;
+    BOOL isWav = parseWavFileInfo(absPath, &rate, &ch, &bits, &dataOff, &dataLen, &dur);
+    duration = isWav ? dur : 0.0;
+    if (offset < 0.0) offset = 0.0;
+    if (isWav && dur > 0.0 && offset >= dur - 0.05) offset = 0.0;
+    startOffset = isWav ? offset : 0.0;
+
+    if (prevView && prevView != view && [prevView respondsToSelector:@selector(audioEngineDidUpdate)]) {
+        [prevView performSelector:@selector(audioEngineDidUpdate)];
+    }
+
+    if (isWav && bits == 16) {
+        NSString *pacat = findExecutableInPath([NSArray arrayWithObjects:@"pacat", nil]);
+        NSString *pwplay = findExecutableInPath([NSArray arrayWithObjects:@"pw-play", nil]);
+        if (!pacat && !pwplay) {
+            if (activeView && [activeView respondsToSelector:@selector(audioEngineDidUpdate)])
+                [activeView performSelector:@selector(audioEngineDidUpdate)];
+            return NO;
+        }
+        int fd = open([absPath UTF8String], O_RDONLY | O_CLOEXEC);
+        if (fd < 0) return NO;
+        uint32_t frameBytes = (uint32_t)ch * 2;
+        uint64_t seekBytes = (uint64_t)(startOffset * (double)rate) * (uint64_t)frameBytes;
+        if (seekBytes > dataLen) seekBytes = 0;
+        lseek(fd, (off_t)(dataOff + seekBytes), SEEK_SET);
+        pid_t pid = fork();
+        if (pid == 0) {
+            dup2(fd, STDIN_FILENO);
+            close(fd);
+            int devnull = open("/dev/null", O_WRONLY);
+            if (devnull >= 0) { dup2(devnull, STDOUT_FILENO); dup2(devnull, STDERR_FILENO); close(devnull); }
+            char rbuf[32], cbuf[16];
+            snprintf(rbuf, sizeof(rbuf), "%u", rate);
+            snprintf(cbuf, sizeof(cbuf), "%u", ch);
+            if (pacat) {
+                char rarg[48], carg[32];
+                snprintf(rarg, sizeof(rarg), "--rate=%s", rbuf);
+                snprintf(carg, sizeof(carg), "--channels=%s", cbuf);
+                execl([pacat UTF8String], "pacat", "--playback", "--raw", "--format=s16le", rarg, carg, (char *)NULL);
+            } else {
+                execl([pwplay UTF8String], "pw-play", "--raw", "--format", "s16", "--rate", rbuf, "--channels", cbuf, "-", (char *)NULL);
+            }
+            _exit(127);
+        }
+        close(fd);
+        if (pid < 0) return NO;
+        playPID = pid;
+    } else {
+        NSString *player = findExecutableInPath([NSArray arrayWithObjects:@"pw-play", @"paplay", @"aplay", nil]);
+        if (!player) return NO;
+        pid_t pid = fork();
+        if (pid == 0) {
+            int devnull = open("/dev/null", O_RDWR);
+            if (devnull >= 0) { dup2(devnull, STDIN_FILENO); dup2(devnull, STDOUT_FILENO); dup2(devnull, STDERR_FILENO); close(devnull); }
+            execl([player UTF8String], [[player lastPathComponent] UTF8String], [absPath UTF8String], (char *)NULL);
+            _exit(127);
+        }
+        if (pid < 0) return NO;
+        playPID = pid;
+    }
+    playing = YES;
+    startMono = monotonicNow();
+    tickTimer = [[NSTimer scheduledTimerWithTimeInterval:0.125 target:self selector:@selector(tick:) userInfo:nil repeats:YES] retain];
+    if (activeView && [activeView respondsToSelector:@selector(audioEngineDidUpdate)]) {
+        [activeView performSelector:@selector(audioEngineDidUpdate)];
+    }
+    return YES;
+}
+- (void)tick:(NSTimer *)t {
+    (void)t;
+    if (playPID > 0) {
+        int st = 0;
+        if (waitpid(playPID, &st, WNOHANG) != 0) {
+            playPID = -1;
+            playing = NO;
+            startOffset = 0.0;
+            if (tickTimer) { [tickTimer invalidate]; [tickTimer release]; tickTimer = nil; }
+        }
+    }
+    if (activeView && [activeView respondsToSelector:@selector(audioEngineDidUpdate)]) {
+        [activeView performSelector:@selector(audioEngineDidUpdate)];
+    }
+}
+- (BOOL)isPlayingPath:(NSString *)absPath {
+    return playing && [absPath length] && [currentPath isEqualToString:absPath];
+}
+- (double)currentPositionForPath:(NSString *)absPath {
+    if (![absPath length] || ![currentPath isEqualToString:absPath]) return 0.0;
+    if (!playing) return startOffset;
+    double cur = startOffset + MAX(0.0, monotonicNow() - startMono);
+    return (duration > 0.0) ? MIN(duration, cur) : cur;
+}
+@end
+
+@interface LMAppAudioPlayerView : NSView {
+    NSString *appDir;
+    NSString *audioSrc;
+    NSString *resolvedPath;
+    NSString *label;
+    NSString *placeholder;
+    BOOL largeMode;
+    double durationSec;
+    BOOL wavSeekable;
+    LMBarButton *playBtn;
+    LMAppAudioEngine *engine;
+}
+@property (nonatomic, copy) NSString *appDir;
+@property (nonatomic, copy) NSString *label;
+@property (nonatomic, copy) NSString *placeholder;
+@property (nonatomic, assign) BOOL largeMode;
+@property (nonatomic, assign) LMAppAudioEngine *engine;
+- (void)setAudioSrc:(NSString *)src;
+- (void)syncButtonState;
+- (void)audioEngineDidUpdate;
+@end
+
+@implementation LMAppAudioPlayerView
+@synthesize appDir, label, placeholder, largeMode, engine;
+- (BOOL)isFlipped { return YES; }
+- (BOOL)acceptsFirstResponder { return YES; }
+- (id)initWithFrame:(NSRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        playBtn = [[[LMBarButton alloc] initWithFrame:NSMakeRect(10, 10, 44, 34)] autorelease];
+        [playBtn configure:@"" label:@"Play audio" selected:NO palette:LMPaletteCurrent()];
+        [playBtn setIcon:LMIconPlay];
+        [playBtn setPrimary:YES];
+        [playBtn setTarget:self];
+        [playBtn setAction:@selector(togglePlay:)];
+        [self addSubview:playBtn];
+    }
+    return self;
+}
+- (void)dealloc {
+    [appDir release]; [audioSrc release]; [resolvedPath release];
+    [label release]; [placeholder release];
+    [super dealloc];
+}
+- (NSString *)accessibilityLabel {
+    NSString *base = [label length] ? label : @"Audio";
+    if (![resolvedPath length]) return [NSString stringWithFormat:@"%@, %@", base, [placeholder length] ? placeholder : @"Empty"];
+    BOOL playing = engine && [engine isPlayingPath:resolvedPath];
+    return [NSString stringWithFormat:@"%@, %@, %@", base, playing ? @"Playing" : @"Paused",
+        durationSec > 0.0 ? formatAudioClock(durationSec) : @""];
+}
+- (void)setAudioSrc:(NSString *)src {
+    NSString *clean = src ?: @"";
+    NSString *abs = [clean length] ? resolveSafeAppFile(appDir, clean) : nil;
+    if ([clean isEqualToString:audioSrc ?: @""] && ((abs == nil && resolvedPath == nil) || [abs isEqualToString:resolvedPath])) {
+        return;
+    }
+    if (resolvedPath && engine && [engine isPlayingPath:resolvedPath]) {
+        [engine stop];
+    }
+    [audioSrc release]; audioSrc = [clean copy];
+    [resolvedPath release]; resolvedPath = [abs copy];
+    durationSec = 0.0;
+    wavSeekable = NO;
+    if (resolvedPath) {
+        double dur = 0.0;
+        if (parseWavFileInfo(resolvedPath, NULL, NULL, NULL, NULL, NULL, &dur)) {
+            durationSec = dur;
+            wavSeekable = YES;
+        }
+    }
+    [self syncButtonState];
+    [self setNeedsDisplay:YES];
+}
+- (void)syncButtonState {
+    BOOL hasFile = [resolvedPath length] > 0;
+    BOOL playing = hasFile && engine && [engine isPlayingPath:resolvedPath];
+    [playBtn setEnabled:hasFile];
+    [playBtn setTitle:largeMode ? (playing ? @"Pause" : @"Play") : @""];
+    [playBtn setIcon:playing ? LMIconStop : LMIconPlay];
+    [playBtn setToolTip:playing ? @"Pause" : @"Play"];
+}
+- (void)audioEngineDidUpdate {
+    [self syncButtonState];
+    [self setNeedsDisplay:YES];
+}
+- (void)togglePlay:(id)sender {
+    (void)sender;
+    if (![resolvedPath length] || !engine) return;
+    if ([engine isPlayingPath:resolvedPath]) {
+        [engine pause];
+    } else {
+        double pos = [engine currentPositionForPath:resolvedPath];
+        [engine playFile:resolvedPath fromSeconds:pos view:self];
+    }
+}
+- (NSRect)trackRect {
+    NSRect b = [self bounds];
+    CGFloat btnW = largeMode ? 112.0 : 44.0;
+    CGFloat left = btnW + 24.0;
+    CGFloat right = 92.0;
+    CGFloat ty = largeMode ? 44.0 : 34.0;
+    return NSMakeRect(left, ty, MAX(40.0, NSWidth(b) - left - right), 6.0);
+}
+- (void)layoutControls {
+    NSRect b = [self bounds];
+    CGFloat bh = largeMode ? 48.0 : 34.0;
+    CGFloat bw = largeMode ? 112.0 : 44.0;
+    CGFloat by = floor((NSHeight(b) - bh) * 0.5);
+    [playBtn setFrame:NSMakeRect(12, by, bw, bh)];
+    if (largeMode) [playBtn setFont:LMFontWeight(15, 600)];
+}
+- (void)setFrame:(NSRect)frame {
+    [super setFrame:frame];
+    [self layoutControls];
+}
+- (void)mouseDown:(NSEvent *)event {
+    [[self window] makeFirstResponder:self];
+    if (!wavSeekable || durationSec <= 0.0 || ![resolvedPath length] || !engine) return;
+    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+    NSRect tr = NSInsetRect([self trackRect], -4, -10);
+    if (NSPointInRect(p, tr)) {
+        NSRect realTr = [self trackRect];
+        double frac = MAX(0.0, MIN(1.0, (p.x - NSMinX(realTr)) / MAX(1.0, NSWidth(realTr))));
+        [engine playFile:resolvedPath fromSeconds:frac * durationSec view:self];
+    }
+}
+- (void)keyDown:(NSEvent *)event {
+    NSString *s = [event charactersIgnoringModifiers];
+    if (![s length]) { [super keyDown:event]; return; }
+    unichar c = [s characterAtIndex:0];
+    if (c == ' ' || c == '\r' || c == '\n') { [self togglePlay:nil]; return; }
+    if (wavSeekable && durationSec > 0.0 && engine && (c == NSLeftArrowFunctionKey || c == NSRightArrowFunctionKey)) {
+        double cur = [engine currentPositionForPath:resolvedPath];
+        double nxt = MAX(0.0, MIN(durationSec, cur + (c == NSRightArrowFunctionKey ? 5.0 : -5.0)));
+        [engine playFile:resolvedPath fromSeconds:nxt view:self];
+        return;
+    }
+    [super keyDown:event];
+}
+- (void)drawRect:(NSRect)dirty {
+    (void)dirty;
+    LMPalette p = LMPaletteCurrent();
+    NSRect b = [self bounds];
+    NSBezierPath *card = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(b, 0.5, 0.5) xRadius:LMRadiusPlate yRadius:LMRadiusPlate];
+    [LMRawColor(p.controlBg) setFill]; [card fill];
+    [LMRawColor(p.border) setStroke]; [card setLineWidth:LMStrokeRule]; [card stroke];
+
+    CGFloat btnW = largeMode ? 112.0 : 44.0;
+    CGFloat left = btnW + 24.0;
+    NSString *titleText = [label length] ? label : @"Audio";
+    if (![resolvedPath length]) {
+        NSString *empty = [placeholder length] ? placeholder : @"No audio attached";
+        NSDictionary *ta = [NSDictionary dictionaryWithObjectsAndKeys:
+            LMFontWeight(largeMode ? 15 : 13, 500), NSFontAttributeName,
+            LMRawColor(p.muted), NSForegroundColorAttributeName, nil];
+        [empty drawInRect:NSMakeRect(left, floor((NSHeight(b) - 20) * 0.5), MAX(20, NSWidth(b) - left - 16), 20) withAttributes:ta];
+        return;
+    }
+    NSDictionary *ta = [NSDictionary dictionaryWithObjectsAndKeys:
+        LMFontWeight(largeMode ? 15 : 13, 600), NSFontAttributeName,
+        LMRawColor(p.ink), NSForegroundColorAttributeName, nil];
+    [titleText drawInRect:NSMakeRect(left, largeMode ? 14 : 10, MAX(20, NSWidth(b) - left - 96), 20) withAttributes:ta];
+
+    double pos = engine ? [engine currentPositionForPath:resolvedPath] : 0.0;
+    double frac = (durationSec > 0.0) ? MAX(0.0, MIN(1.0, pos / durationSec)) : 0.0;
+    NSRect tr = [self trackRect];
+    NSBezierPath *bgTrack = [NSBezierPath bezierPathWithRoundedRect:tr xRadius:3 yRadius:3];
+    [[LMRawColor(p.ink) colorWithAlphaComponent:0.12] setFill];
+    [bgTrack fill];
+    if (frac > 0.005) {
+        NSRect fillR = NSMakeRect(NSMinX(tr), NSMinY(tr), MAX(6.0, NSWidth(tr) * frac), NSHeight(tr));
+        NSBezierPath *fgTrack = [NSBezierPath bezierPathWithRoundedRect:fillR xRadius:3 yRadius:3];
+        [LMRawColor(p.accentFill) setFill];
+        [fgTrack fill];
+    }
+    NSString *clock = durationSec > 0.0
+        ? [NSString stringWithFormat:@"%@ / %@", formatAudioClock(pos), formatAudioClock(durationSec)]
+        : formatAudioClock(pos);
+    NSDictionary *ca = [NSDictionary dictionaryWithObjectsAndKeys:
+        LMFontWeight(12, 500), NSFontAttributeName,
+        LMRawColor(p.muted), NSForegroundColorAttributeName, nil];
+    [clock drawInRect:NSMakeRect(NSWidth(b) - 86, largeMode ? 36 : 26, 76, 18) withAttributes:ca];
+}
+@end
+
+@protocol LMAppRecordSheetDelegate <NSObject>
+- (void)recordSheetDidFinishWithRelPath:(NSString *)relPath
+                                   name:(NSString *)name
+                               duration:(double)duration
+                                   size:(uint64_t)size
+                              cancelled:(BOOL)cancelled;
+@end
+
+@interface LMAppRecordSheet : NSView {
+    id<LMAppRecordSheetDelegate> delegate;
+    LMAppAudioEngine *audioEngine;
+    NSString *appDir;
+    NSString *appSlug;
+    NSString *appName;
+    NSString *titleText;
+    NSString *subdir;
+    NSString *subtitleText;
+    NSString *warnText;
+    NSInteger maxSeconds;
+    CGFloat headerInset;
+    NSView *panel;
+    LMBarButton *cancelBtn;
+    LMBarButton *recordBtn;
+    LMBarButton *previewBtn;
+    LMBarButton *useBtn;
+    pid_t recPID;
+    int recPipeFD;
+    int wavFD;
+    NSString *tempWavPath;
+    uint32_t dataBytes;
+    double elapsedSec;
+    double recordedDuration;
+    int recState; // 0 = ready, 1 = recording, 2 = recorded
+    float bars[7];
+    NSTimer *pollTimer;
+    BOOL dismissed;
+}
++ (instancetype)presentIn:(NSWindow *)owner
+                   header:(CGFloat)inset
+                   appDir:(NSString *)dir
+                  appSlug:(NSString *)slug
+                  appName:(NSString *)name
+                    title:(NSString *)title
+                 subtitle:(NSString *)subtitle
+               maxSeconds:(NSInteger)maxSec
+                   subdir:(NSString *)sub
+              audioEngine:(LMAppAudioEngine *)engine
+                 delegate:(id<LMAppRecordSheetDelegate>)del;
+- (void)buildControls;
+- (void)layoutSheet;
+- (void)stopCaptureProcess;
+- (void)cancel:(id)sender;
+@end
+
+@implementation LMAppRecordSheet
+- (BOOL)isFlipped { return YES; }
+- (BOOL)acceptsFirstResponder { return YES; }
+- (BOOL)lumenBlocksScrollMomentum { return YES; }
+
+static BOOL probeMicMuted(void) {
+    NSString *pactl = findExecutableInPath([NSArray arrayWithObjects:@"pactl", nil]);
+    if (!pactl) return NO;
+    NSTask *t = [[[NSTask alloc] init] autorelease];
+    [t setLaunchPath:pactl];
+    [t setArguments:[NSArray arrayWithObjects:@"get-source-mute", @"@DEFAULT_SOURCE@", nil]];
+    NSPipe *p = [NSPipe pipe];
+    [t setStandardOutput:p];
+    [t setStandardError:[NSFileHandle fileHandleWithNullDevice]];
+    @try {
+        [t launch];
+        NSData *d = [[p fileHandleForReading] readDataToEndOfFile];
+        LMTaskEnded(t);
+        NSString *s = [[[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] autorelease];
+        return [[s lowercaseString] rangeOfString:@"yes"].location != NSNotFound;
+    } @catch (NSException *ex) {
+        (void)ex;
+        return NO;
+    }
+}
+
++ (instancetype)presentIn:(NSWindow *)owner
+                   header:(CGFloat)inset
+                   appDir:(NSString *)dir
+                  appSlug:(NSString *)slug
+                  appName:(NSString *)name
+                    title:(NSString *)title
+                 subtitle:(NSString *)subtitle
+               maxSeconds:(NSInteger)maxSec
+                   subdir:(NSString *)sub
+              audioEngine:(LMAppAudioEngine *)engine
+                 delegate:(id<LMAppRecordSheetDelegate>)del {
+    NSView *root = [owner contentView];
+    LMAppRecordSheet *sheet = [[[self alloc] initWithFrame:[root bounds]] autorelease];
+    sheet->headerInset = inset;
+    sheet->appDir = [dir copy];
+    sheet->appSlug = [slug copy];
+    sheet->appName = [name copy];
+    sheet->titleText = [([title length] ? title : @"Record Audio") copy];
+    sheet->subtitleText = [(subtitle ?: @"") copy];
+    sheet->maxSeconds = MAX(5, MIN(300, maxSec));
+    sheet->subdir = [([sub length] ? sub : @"audio") copy];
+    sheet->audioEngine = engine;
+    sheet->delegate = del;
+    sheet->recPID = -1;
+    sheet->recPipeFD = -1;
+    sheet->wavFD = -1;
+    if (probeMicMuted()) {
+        sheet->warnText = [@"Microphone is muted. Unmute it in Quick Settings to capture audio." copy];
+    }
+    [sheet setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
+    [sheet buildControls];
+    [root addSubview:sheet];
+    [sheet layoutSheet];
+    [owner makeFirstResponder:sheet];
+    return sheet;
+}
+
+- (void)dealloc {
+    [self stopCaptureProcess];
+    if (tempWavPath) unlink([tempWavPath UTF8String]);
+    [appDir release]; [appSlug release]; [appName release];
+    [titleText release]; [subdir release]; [subtitleText release]; [warnText release];
+    [tempWavPath release];
+    [super dealloc];
+}
+
+- (void)buildControls {
+    cancelBtn = makeBarButton(@"Cancel", @"Cancel", self, @selector(cancel:), NSZeroRect);
+    [cancelBtn setOutlined:YES];
+    [self addSubview:cancelBtn];
+
+    previewBtn = makeBarButton(@"Preview", @"Play recorded preview", self, @selector(previewPressed:), NSZeroRect);
+    [previewBtn setIcon:LMIconPlay];
+    [previewBtn setTonal:YES];
+    [previewBtn setHidden:YES];
+    [self addSubview:previewBtn];
+
+    recordBtn = makeBarButton(@"Record", @"Start recording", self, @selector(recordTogglePressed:), NSZeroRect);
+    [recordBtn setIcon:LMIconAudio];
+    [recordBtn setPrimary:YES];
+    [self addSubview:recordBtn];
+
+    useBtn = makeBarButton(@"Use Recording", @"Save and use recording", self, @selector(usePressed:), NSZeroRect);
+    [useBtn setIcon:LMIconCheck];
+    [useBtn setPrimary:YES];
+    [useBtn setHidden:YES];
+    [self addSubview:useBtn];
+}
+
+- (NSRect)panelRect {
+    NSRect b = [self bounds];
+    CGFloat pw = MIN(460.0, MAX(288.0, NSWidth(b) - 32.0));
+    CGFloat ph = [warnText length] ? 250.0 : 220.0;
+    return NSMakeRect(floor((NSWidth(b) - pw) * 0.5), headerInset, pw, ph);
+}
+
+- (void)layoutSheet {
+    NSRect pr = [self panelRect];
+    CGFloat y = NSMaxY(pr) - 48.0;
+    CGFloat xRight = NSMaxX(pr) - 16.0;
+    if (recState == 2) {
+        [useBtn setHidden:NO];
+        [previewBtn setHidden:NO];
+        [recordBtn setPrimary:NO];
+        [recordBtn setTonal:YES];
+        [recordBtn setTitle:@"Re-record"];
+        CGFloat uw = 136.0, pw = 96.0, rw = 104.0, cw = 84.0;
+        [useBtn setFrame:NSMakeRect(xRight - uw, y, uw, 34)];
+        [previewBtn setFrame:NSMakeRect(xRight - uw - 8 - pw, y, pw, 34)];
+        [recordBtn setFrame:NSMakeRect(xRight - uw - 8 - pw - 8 - rw, y, rw, 34)];
+        [cancelBtn setFrame:NSMakeRect(NSMinX(pr) + 16, y, cw, 34)];
+    } else if (recState == 1) {
+        [useBtn setHidden:YES];
+        [previewBtn setHidden:YES];
+        [recordBtn setPrimary:NO];
+        [recordBtn setTonal:YES];
+        [recordBtn setIcon:LMIconStop];
+        [recordBtn setTitle:@"Stop"];
+        [recordBtn setFrame:NSMakeRect(xRight - 104, y, 104, 34)];
+        [cancelBtn setFrame:NSMakeRect(xRight - 104 - 8 - 88, y, 88, 34)];
+    } else {
+        [useBtn setHidden:YES];
+        [previewBtn setHidden:YES];
+        [recordBtn setPrimary:YES];
+        [recordBtn setTonal:NO];
+        [recordBtn setIcon:LMIconAudio];
+        [recordBtn setTitle:@"Record"];
+        [recordBtn setFrame:NSMakeRect(xRight - 112, y, 112, 34)];
+        [cancelBtn setFrame:NSMakeRect(xRight - 112 - 8 - 88, y, 88, 34)];
+    }
+    [self setNeedsDisplay:YES];
+}
+
+- (void)resizeSubviewsWithOldSize:(NSSize)old {
+    (void)old;
+    [self layoutSheet];
+}
+
+- (void)stopCaptureProcess {
+    if (pollTimer) { [pollTimer invalidate]; [pollTimer release]; pollTimer = nil; }
+    if (recPID > 0) {
+        kill(recPID, SIGTERM);
+        int st = 0;
+        for (int i = 0; i < 10; i++) {
+            if (waitpid(recPID, &st, WNOHANG) != 0) { recPID = -1; break; }
+            usleep(10000);
+        }
+        if (recPID > 0) {
+            kill(recPID, SIGKILL);
+            waitpid(recPID, &st, 0);
+            recPID = -1;
+        }
+    }
+    if (recPipeFD >= 0) { close(recPipeFD); recPipeFD = -1; }
+    if (wavFD >= 0) {
+        writeWavHeader(wavFD, 16000, 1, 16, dataBytes);
+        close(wavFD);
+        wavFD = -1;
+    }
+}
+
+- (void)startCapture {
+    [audioEngine stop];
+    [self stopCaptureProcess];
+    if (tempWavPath) { unlink([tempWavPath UTF8String]); [tempWavPath release]; tempWavPath = nil; }
+    NSString *parec = findExecutableInPath([NSArray arrayWithObjects:@"parec", nil]);
+    if (!parec) {
+        [warnText release];
+        warnText = [@"Microphone recording (parec) is unavailable on this computer." copy];
+        [self layoutSheet];
+        return;
+    }
+    NSString *tmpl = [NSTemporaryDirectory() stringByAppendingPathComponent:@"lumen-rec-XXXXXX.wav"];
+    char cbuf[PATH_MAX];
+    strncpy(cbuf, [tmpl UTF8String], sizeof(cbuf) - 1);
+    cbuf[sizeof(cbuf) - 1] = '\0';
+    int fd = mkstemps(cbuf, 4);
+    if (fd < 0) return;
+    fchmod(fd, 0600);
+    writeWavHeader(fd, 16000, 1, 16, 0);
+    lseek(fd, 44, SEEK_SET);
+    tempWavPath = [[NSString stringWithUTF8String:cbuf] copy];
+    wavFD = fd;
+    dataBytes = 0;
+    elapsedSec = 0.0;
+    recordedDuration = 0.0;
+    memset(bars, 0, sizeof(bars));
+
+    int pfd[2];
+    if (pipe(pfd) != 0) {
+        close(wavFD); wavFD = -1;
+        return;
+    }
+    fcntl(pfd[0], F_SETFL, O_NONBLOCK);
+    fcntl(pfd[0], F_SETFD, FD_CLOEXEC);
+    NSString *propID = [NSString stringWithFormat:@"--property=application.id=userapp.%@", appSlug ?: @"app"];
+    NSString *propName = [NSString stringWithFormat:@"--property=application.name=%@", appName ?: @"App"];
+    NSString *clientName = [NSString stringWithFormat:@"--client-name=%@", appName ?: @"App"];
+
+    pid_t pid = fork();
+    if (pid == 0) {
+        close(pfd[0]);
+        dup2(pfd[1], STDOUT_FILENO);
+        close(pfd[1]);
+        int devnull = open("/dev/null", O_RDWR);
+        if (devnull >= 0) { dup2(devnull, STDIN_FILENO); dup2(devnull, STDERR_FILENO); close(devnull); }
+        execl([parec UTF8String], "parec",
+              "--format=s16le", "--rate=16000", "--channels=1", "--latency-msec=40",
+              [clientName UTF8String], "--stream-name=Recording",
+              [propID UTF8String], [propName UTF8String], (char *)NULL);
+        _exit(127);
+    }
+    close(pfd[1]);
+    if (pid < 0) {
+        close(pfd[0]);
+        close(wavFD); wavFD = -1;
+        return;
+    }
+    recPID = pid;
+    recPipeFD = pfd[0];
+    recState = 1;
+    [self layoutSheet];
+    pollTimer = [[NSTimer scheduledTimerWithTimeInterval:0.05 target:self selector:@selector(pollCapture:) userInfo:nil repeats:YES] retain];
+}
+
+- (void)finishCaptureToReview {
+    [self stopCaptureProcess];
+    recordedDuration = (double)dataBytes / 32000.0;
+    elapsedSec = recordedDuration;
+    recState = (dataBytes > 0) ? 2 : 0;
+    [self layoutSheet];
+}
+
+- (void)pollCapture:(NSTimer *)t {
+    (void)t;
+    if (recPipeFD < 0 || wavFD < 0) return;
+    uint8_t buf[4096];
+    double sumSq = 0.0;
+    NSUInteger samples = 0;
+    for (;;) {
+        ssize_t n = read(recPipeFD, buf, sizeof(buf));
+        if (n <= 0) break;
+        if (write(wavFD, buf, (size_t)n) == n) {
+            dataBytes += (uint32_t)n;
+        }
+        const int16_t *pcm = (const int16_t *)buf;
+        size_t cnt = (size_t)n / 2;
+        for (size_t i = 0; i < cnt; i++) {
+            double v = (double)pcm[i] / 32768.0;
+            sumSq += v * v;
+            samples++;
+        }
+    }
+    elapsedSec = (double)dataBytes / 32000.0;
+    if (samples > 0 && !LMReducedMotion()) {
+        float rms = (float)MIN(1.0, sqrt(sumSq / (double)samples) * 4.0);
+        for (int i = 0; i < 6; i++) bars[i] = bars[i + 1];
+        bars[6] = MAX(0.12f, rms);
+    }
+    if (elapsedSec >= (double)maxSeconds || (recPID > 0 && waitpid(recPID, NULL, WNOHANG) != 0)) {
+        [self finishCaptureToReview];
+        return;
+    }
+    [self setNeedsDisplay:YES];
+}
+
+- (void)recordTogglePressed:(id)sender {
+    (void)sender;
+    if (recState == 1) [self finishCaptureToReview];
+    else [self startCapture];
+}
+
+- (void)previewPressed:(id)sender {
+    (void)sender;
+    if (![tempWavPath length] || !audioEngine) return;
+    if ([audioEngine isPlayingPath:tempWavPath]) [audioEngine pause];
+    else [audioEngine playFile:tempWavPath fromSeconds:0.0 view:nil];
+}
+
+- (void)usePressed:(id)sender {
+    (void)sender;
+    if (dismissed || ![tempWavPath length]) return;
+    [audioEngine stop];
+    [self stopCaptureProcess];
+    NSString *targetDir = [[appDir stringByAppendingPathComponent:@"data"] stringByAppendingPathComponent:subdir];
+    [[NSFileManager defaultManager] createDirectoryAtPath:targetDir withIntermediateDirectories:YES attributes:nil error:NULL];
+    chmod([targetDir UTF8String], 0700);
+    long long ms = (long long)(time(NULL)) * 1000LL;
+    NSString *fname = [NSString stringWithFormat:@"%lld-recording.wav", ms];
+    NSString *dest = [targetDir stringByAppendingPathComponent:fname];
+    NSString *rel = [NSString stringWithFormat:@"%@/%@", subdir, fname];
+    NSData *raw = [NSData dataWithContentsOfFile:tempWavPath];
+    BOOL ok = raw && [raw writeToFile:dest atomically:YES];
+    if (ok) chmod([dest UTF8String], 0600);
+    unlink([tempWavPath UTF8String]);
+    [tempWavPath release]; tempWavPath = nil;
+    dismissed = YES;
+    id<LMAppRecordSheetDelegate> del = delegate;
+    double dur = recordedDuration;
+    uint64_t sz = ok ? (uint64_t)[raw length] : 0;
+    [self retain];
+    [self removeFromSuperview];
+    [del recordSheetDidFinishWithRelPath:ok ? rel : nil name:fname duration:dur size:sz cancelled:!ok];
+    [self autorelease];
+}
+
+- (void)cancel:(id)sender {
+    (void)sender;
+    if (dismissed) return;
+    dismissed = YES;
+    [audioEngine stop];
+    [self stopCaptureProcess];
+    if (tempWavPath) { unlink([tempWavPath UTF8String]); [tempWavPath release]; tempWavPath = nil; }
+    id<LMAppRecordSheetDelegate> del = delegate;
+    [self retain];
+    [self removeFromSuperview];
+    [del recordSheetDidFinishWithRelPath:nil name:@"" duration:0.0 size:0 cancelled:YES];
+    [self autorelease];
+}
+
+- (void)keyDown:(NSEvent *)event {
+    NSString *s = [event charactersIgnoringModifiers];
+    if ([s length] && [s characterAtIndex:0] == 27) { [self cancel:nil]; return; }
+    [super keyDown:event];
+}
+
+- (void)drawRect:(NSRect)dirty {
+    (void)dirty;
+    LMPalette p = LMPaletteCurrent();
+    [[LMColorInk() colorWithAlphaComponent:p.dark ? LMOpacityScrimDark : LMOpacityScrimLight] setFill];
+    NSRectFillUsingOperation([self bounds], NSCompositeSourceOver);
+
+    NSRect pr = [self panelRect];
+    NSRect box = NSInsetRect(pr, LMStrokeRule / 2.0, LMStrokeRule / 2.0);
+    box.origin.y -= LMRadiusOverlay;
+    box.size.height += LMRadiusOverlay;
+    NSBezierPath *card = [NSBezierPath bezierPathWithRoundedRect:box xRadius:LMRadiusOverlay yRadius:LMRadiusOverlay];
+    [LMRawColor(p.dark ? LMPaletteDarkRaised : LMPaletteLightRaised) setFill]; [card fill];
+    [LMRawColor(p.dark ? LMPaletteDarkRule : LMPaletteLightRule) setStroke]; [card setLineWidth:LMStrokeRule]; [card stroke];
+
+    NSDictionary *ta = [NSDictionary dictionaryWithObjectsAndKeys:
+        LMFontWeight(18, 600), NSFontAttributeName, LMRawColor(p.ink), NSForegroundColorAttributeName, nil];
+    [titleText drawInRect:NSMakeRect(NSMinX(pr) + 20, NSMinY(pr) + 18, NSWidth(pr) - 40, 26) withAttributes:ta];
+
+    NSString *statusLine = (recState == 1) ? @"Recording from microphone…"
+        : (recState == 2 ? @"Recording ready — preview or save."
+           : ([subtitleText length] ? subtitleText : @"Press Record when you are ready."));
+    NSDictionary *sa = [NSDictionary dictionaryWithObjectsAndKeys:
+        LMFontWeight(13, 400), NSFontAttributeName, LMRawColor(p.muted), NSForegroundColorAttributeName, nil];
+    [statusLine drawInRect:NSMakeRect(NSMinX(pr) + 20, NSMinY(pr) + 46, NSWidth(pr) - 40, 20) withAttributes:sa];
+
+    CGFloat meterY = NSMinY(pr) + 84;
+    // 7-bar voice meter + tabular elapsed / max clock
+    CGFloat barStartX = NSMinX(pr) + 20;
+    for (int i = 0; i < 7; i++) {
+        float lvl = (recState == 1) ? (LMReducedMotion() ? 0.45f : MAX(0.15f, bars[i])) : (recState == 2 ? 0.35f : 0.14f);
+        CGFloat h = MAX(6.0, 42.0 * lvl);
+        NSRect br = NSMakeRect(barStartX + i * 14, meterY + (42.0 - h) * 0.5, 8, h);
+        [LMRawColor(recState == 1 ? p.accentFill : p.border) setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:br xRadius:4 yRadius:4] fill];
+    }
+    NSString *clock = [NSString stringWithFormat:@"%@ / %@", formatAudioClock(elapsedSec), formatAudioClock((double)maxSeconds)];
+    NSDictionary *ca = [NSDictionary dictionaryWithObjectsAndKeys:
+        LMFontWeight(22, 600), NSFontAttributeName, LMRawColor(p.ink), NSForegroundColorAttributeName, nil];
+    [clock drawInRect:NSMakeRect(barStartX + 116, meterY + 8, NSWidth(pr) - 156, 30) withAttributes:ca];
+
+    if ([warnText length]) {
+        NSDictionary *wa = [NSDictionary dictionaryWithObjectsAndKeys:
+            LMFontWeight(12, 500), NSFontAttributeName, LMRawColor(p.warning), NSForegroundColorAttributeName, nil];
+        [warnText drawInRect:NSMakeRect(NSMinX(pr) + 20, meterY + 52, NSWidth(pr) - 40, 32) withAttributes:wa];
+    }
+}
+@end
+
 @interface LMAppImageView : NSView {
     NSString *appDir;
     NSString *imageSrc;
@@ -931,6 +1840,294 @@ static BOOL nodeIsVisible(NSDictionary *node, NSDictionary *state) {
 }
 @end
 
+@interface LMAppDateControl : NSControl <NSTextFieldDelegate> {
+    NSTextField *field;
+    LMBarButton *calButton;
+    NSString *fieldLabel;
+    id ctrlTarget;
+    SEL ctrlAction;
+}
+@property (nonatomic, copy) NSString *fieldLabel;
+- (NSTextField *)textField;
+- (NSString *)isoDateString;
+- (void)layoutControls;
+@end
+
+@implementation LMAppDateControl
+@synthesize fieldLabel;
+- (BOOL)isFlipped { return YES; }
+- (id)initWithFrame:(NSRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        field = [[[NSTextField alloc] initWithFrame:NSZeroRect] autorelease];
+        [[field cell] setPlaceholderString:@"YYYY-MM-DD"];
+        [field setDelegate:self];
+        [self addSubview:field];
+        calButton = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+        [calButton configure:@"" label:@"Choose date" selected:NO palette:LMPaletteCurrent()];
+        [calButton setIcon:LMIconCalendar];
+        [calButton setOutlined:YES];
+        [calButton setTarget:self];
+        [calButton setAction:@selector(openPicker:)];
+        [self addSubview:calButton];
+    }
+    return self;
+}
+- (void)dealloc {
+    [field setDelegate:nil];
+    [fieldLabel release];
+    [super dealloc];
+}
+- (NSTextField *)textField { return field; }
+- (void)setTarget:(id)t { ctrlTarget = t; }
+- (id)target { return ctrlTarget; }
+- (void)setAction:(SEL)a { ctrlAction = a; }
+- (SEL)action { return ctrlAction; }
+- (void)setFont:(NSFont *)font { [field setFont:font]; }
+- (void)setEnabled:(BOOL)flag {
+    [super setEnabled:flag];
+    [field setEnabled:flag];
+    [calButton setEnabled:flag];
+}
+- (NSString *)accessibilityLabel {
+    NSString *val = [self isoDateString];
+    if ([fieldLabel length] && [val length]) return [NSString stringWithFormat:@"%@, %@", fieldLabel, val];
+    return [fieldLabel length] ? fieldLabel : @"Date";
+}
+- (BOOL)acceptsFirstResponder { return YES; }
+- (BOOL)becomeFirstResponder {
+    return [[self window] makeFirstResponder:field];
+}
+- (void)setFrame:(NSRect)frame {
+    [super setFrame:frame];
+    [self layoutControls];
+}
+- (void)resizeSubviewsWithOldSize:(NSSize)old {
+    (void)old;
+    [self layoutControls];
+}
+- (void)layoutControls {
+    NSRect b = [self bounds];
+    CGFloat btnW = 34.0;
+    CGFloat gap = 6.0;
+    CGFloat fw = MAX(40.0, NSWidth(b) - btnW - gap);
+    BOOL rtl = LMViewIsRTL(self);
+    [field setFrame:LMLogicalRect(b, NSMakeRect(0, 0, fw, NSHeight(b)), rtl)];
+    [calButton setFrame:LMLogicalRect(b, NSMakeRect(fw + gap, 0, btnW, NSHeight(b)), rtl)];
+}
+static NSString *lmISOStringForDay(NSCalendarDate *day) {
+    if (!day) return @"";
+    return [NSString stringWithFormat:@"%04ld-%02ld-%02ld",
+        (long)[day yearOfCommonEra], (long)[day monthOfYear], (long)[day dayOfMonth]];
+}
+- (NSString *)isoDateString {
+    NSString *raw = [[field stringValue] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] ?: @"";
+    NSCalendarDate *parsed = LMParseCivilDay(raw);
+    return parsed ? lmISOStringForDay(parsed) : raw;
+}
+- (NSString *)stringValue { return [self isoDateString]; }
+- (void)setStringValue:(NSString *)val {
+    NSString *clean = val ?: @"";
+    NSCalendarDate *parsed = LMParseCivilDay(clean);
+    NSString *shown = parsed ? lmISOStringForDay(parsed) : clean;
+    if (![[field stringValue] isEqualToString:shown]) [field setStringValue:shown];
+}
+- (void)openPicker:(id)sender {
+    (void)sender;
+    LMDatePicker *picker = [[LMDatePicker new] autorelease];
+    NSCalendarDate *day = LMParseCivilDay([field stringValue]);
+    [picker openFrom:calButton day:day target:self action:@selector(datePicked:)];
+}
+- (void)datePicked:(LMDatePicker *)picker {
+    NSCalendarDate *day = [picker civilDay];
+    if (!day) return;
+    [field setStringValue:lmISOStringForDay(day)];
+    if (ctrlTarget && ctrlAction) [NSApp sendAction:ctrlAction to:ctrlTarget from:self];
+}
+- (void)controlTextDidEndEditing:(NSNotification *)note {
+    (void)note;
+    NSCalendarDate *parsed = LMParseCivilDay([field stringValue]);
+    if (parsed) [field setStringValue:lmISOStringForDay(parsed)];
+    if (ctrlTarget && ctrlAction) [NSApp sendAction:ctrlAction to:ctrlTarget from:self];
+}
+@end
+
+@interface LMAppChipFlowView : NSView {
+    NSArray *items;
+    NSMutableSet *checkedKeys;
+    NSString *listLabel;
+    NSString *checkedBindKey;
+    NSString *changeAction;
+    NSString *nodeID;
+    NSInteger focusIdx;
+    NSMutableArray *chipRects;
+    id appOwner;
+}
+@property (nonatomic, assign) id appOwner;
+@property (nonatomic, copy) NSString *listLabel;
+@property (nonatomic, copy) NSString *checkedBindKey;
+@property (nonatomic, copy) NSString *changeAction;
+@property (nonatomic, copy) NSString *nodeID;
+- (void)updateItems:(NSArray *)newItems checked:(NSArray *)chk;
+- (CGFloat)recomputeChipRectsForWidth:(CGFloat)availW;
+- (CGFloat)naturalHeightForWidth:(CGFloat)w;
+@end
+
+@implementation LMAppChipFlowView
+@synthesize appOwner, listLabel, checkedBindKey, changeAction, nodeID;
+- (BOOL)isFlipped { return YES; }
+- (BOOL)acceptsFirstResponder { return YES; }
+- (id)initWithFrame:(NSRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        checkedKeys = [NSMutableSet new];
+        chipRects = [NSMutableArray new];
+        focusIdx = 0;
+    }
+    return self;
+}
+- (void)dealloc {
+    [items release]; [checkedKeys release]; [listLabel release];
+    [checkedBindKey release]; [changeAction release]; [nodeID release];
+    [chipRects release];
+    [super dealloc];
+}
+- (NSString *)accessibilityLabel { return listLabel ?: @"Tags"; }
+- (void)updateItems:(NSArray *)newItems checked:(NSArray *)chk {
+    [items release];
+    items = [(newItems ?: [NSArray array]) copy];
+    [checkedKeys removeAllObjects];
+    for (id k in (chk ?: [NSArray array])) {
+        NSString *ks = safeStateString(k);
+        if ([ks length]) [checkedKeys addObject:ks];
+    }
+    if (focusIdx >= (NSInteger)[items count]) focusIdx = MAX(0, (NSInteger)[items count] - 1);
+    [self recomputeChipRectsForWidth:NSWidth([self bounds])];
+    [self setNeedsDisplay:YES];
+}
+- (CGFloat)recomputeChipRectsForWidth:(CGFloat)availW {
+    [chipRects removeAllObjects];
+    CGFloat w = MAX(120.0, availW);
+    CGFloat headerH = [listLabel length] ? 22.0 : 0.0;
+    CGFloat x = 0.0, y = headerH + 2.0;
+    CGFloat chipH = 32.0, gap = 8.0;
+    for (NSUInteger i = 0; i < [items count]; i++) {
+        id entry = [items objectAtIndex:i];
+        NSString *t = [entry isKindOfClass:[NSDictionary class]] ? rowTitleForDict(entry) : [entry description];
+        CGFloat textW = [t length] ? LMStableTextWidth(t, 13.0, LMTypeSemiBoldWeight) : 24.0;
+        CGFloat cw = MIN(w, MAX(60.0, ceil(textW + 40.0)));
+        if (x > 0.0 && x + cw > w) {
+            x = 0.0;
+            y += chipH + gap;
+        }
+        [chipRects addObject:[NSValue valueWithRect:NSMakeRect(x, y, cw, chipH)]];
+        x += cw + gap;
+    }
+    return [items count] ? (y + chipH + 4.0) : (headerH + 36.0);
+}
+- (CGFloat)naturalHeightForWidth:(CGFloat)w {
+    return [self recomputeChipRectsForWidth:w];
+}
+- (void)setFrame:(NSRect)frame {
+    [super setFrame:frame];
+    [self recomputeChipRectsForWidth:NSWidth(frame)];
+}
+- (void)toggleIndex:(NSUInteger)idx {
+    if (idx >= [items count]) return;
+    NSString *k = rowKeyForEntry([items objectAtIndex:idx], idx);
+    BOOL nowChecked = ![checkedKeys containsObject:k];
+    if (nowChecked) [checkedKeys addObject:k];
+    else [checkedKeys removeObject:k];
+    NSMutableArray *ordered = [NSMutableArray array];
+    for (NSUInteger i = 0; i < [items count]; i++) {
+        NSString *rk = rowKeyForEntry([items objectAtIndex:i], i);
+        if ([checkedKeys containsObject:rk]) [ordered addObject:rk];
+    }
+    if (appOwner && [checkedBindKey length]) {
+        [appOwner performSelector:@selector(setStateKey:value:) withObject:checkedBindKey withObject:ordered];
+    }
+    if (appOwner && [changeAction length]) {
+        NSDictionary *args = [NSDictionary dictionaryWithObjectsAndKeys:
+            k, @"key", k, @"id",
+            [NSNumber numberWithBool:nowChecked], @"checked",
+            ordered, @"values",
+            nodeID ?: @"", @"source_id", nil];
+        [appOwner performSelector:@selector(dispatchActionNamed:args:) withObject:changeAction withObject:args];
+    }
+    [self setNeedsDisplay:YES];
+}
+- (void)mouseDown:(NSEvent *)event {
+    [[self window] makeFirstResponder:self];
+    NSPoint pt = [self convertPoint:[event locationInWindow] fromView:nil];
+    for (NSUInteger i = 0; i < [chipRects count]; i++) {
+        if (NSPointInRect(pt, [[chipRects objectAtIndex:i] rectValue])) {
+            focusIdx = (NSInteger)i;
+            [self toggleIndex:i];
+            return;
+        }
+    }
+}
+- (void)keyDown:(NSEvent *)event {
+    if (![items count]) { [super keyDown:event]; return; }
+    NSString *chars = [event charactersIgnoringModifiers];
+    if (![chars length]) { [super keyDown:event]; return; }
+    unichar c = [chars characterAtIndex:0];
+    if (c == ' ' || c == '\r' || c == '\n') {
+        [self toggleIndex:(NSUInteger)MAX(0, MIN(focusIdx, (NSInteger)[items count] - 1))];
+        return;
+    }
+    if (c == NSRightArrowFunctionKey || c == NSDownArrowFunctionKey) {
+        focusIdx = MIN((NSInteger)[items count] - 1, focusIdx + 1);
+        [self setNeedsDisplay:YES];
+        return;
+    }
+    if (c == NSLeftArrowFunctionKey || c == NSUpArrowFunctionKey) {
+        focusIdx = MAX(0, focusIdx - 1);
+        [self setNeedsDisplay:YES];
+        return;
+    }
+    if (c == NSHomeFunctionKey) { focusIdx = 0; [self setNeedsDisplay:YES]; return; }
+    if (c == NSEndFunctionKey) { focusIdx = (NSInteger)[items count] - 1; [self setNeedsDisplay:YES]; return; }
+    [super keyDown:event];
+}
+- (void)drawRect:(NSRect)dirty {
+    (void)dirty;
+    LMPalette p = LMPaletteCurrent();
+    BOOL rtl = LMViewIsRTL(self);
+    BOOL focused = ([[self window] firstResponder] == self && [[self window] isKeyWindow]);
+    if ([listLabel length]) {
+        NSDictionary *ha = [NSDictionary dictionaryWithObjectsAndKeys:
+            LMFontWeight(12, 600), NSFontAttributeName,
+            LMRawColor(p.muted), NSForegroundColorAttributeName, nil];
+        [listLabel drawInRect:NSMakeRect(2, 0, MAX(0, NSWidth([self bounds]) - 4), 18) withAttributes:ha];
+    }
+    if ([chipRects count] != [items count]) [self recomputeChipRectsForWidth:NSWidth([self bounds])];
+    for (NSUInteger i = 0; i < [items count] && i < [chipRects count]; i++) {
+        NSRect r = [[chipRects objectAtIndex:i] rectValue];
+        id entry = [items objectAtIndex:i];
+        NSString *k = rowKeyForEntry(entry, i);
+        NSString *t = [entry isKindOfClass:[NSDictionary class]] ? rowTitleForDict(entry) : [entry description];
+        BOOL on = [checkedKeys containsObject:k];
+        CGFloat rad = on ? (CGFloat)LMRadiusControlSelected : MIN((CGFloat)LMRadiusButton, NSHeight(r) * 0.5);
+        NSBezierPath *pill = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(r, 0.5, 0.5) xRadius:rad yRadius:rad];
+        [LMRawColor(on ? p.accentSoft : p.controlBg) setFill];
+        [pill fill];
+        BOOL isFocus = focused && (NSInteger)i == focusIdx;
+        [LMRawColor(isFocus ? p.accentFocus : (on ? p.accentBorder : p.border)) setStroke];
+        [pill setLineWidth:isFocus ? LMStrokeFocus : LMStrokeRule];
+        [pill stroke];
+        if (on) {
+            NSRect chkR = LMLogicalRect(r, NSMakeRect(NSMinX(r) + 10, NSMinY(r) + 9, 14, 14), rtl);
+            LMDrawIcon(LMIconCheck, chkR, LMRawColor(p.accentText), rtl);
+        }
+        NSDictionary *ta = [NSDictionary dictionaryWithObjectsAndKeys:
+            LMFontWeight(13, on ? 600 : 500), NSFontAttributeName,
+            LMRawColor(on ? p.accentText : p.ink), NSForegroundColorAttributeName, nil];
+        CGFloat tx = on ? (NSMinX(r) + 28) : (NSMinX(r) + 14);
+        CGFloat tw = MAX(0, NSMaxX(r) - tx - 10);
+        [t drawInRect:LMLogicalRect(r, NSMakeRect(tx, NSMinY(r) + 7, tw, 18), rtl) withAttributes:ta];
+    }
+}
+@end
+
 @interface LMAppRowList : LMRowList {
     NSArray *items;
     NSString *selectedKey;
@@ -938,6 +2135,11 @@ static BOOL nodeIsVisible(NSDictionary *node, NSDictionary *state) {
     NSString *selectAction;
     NSString *activateAction;
     NSString *selectedBindKey;
+    BOOL multiSelect;
+    NSMutableSet *checkedKeys;
+    NSString *checkedBindKey;
+    NSString *changeAction;
+    NSString *nodeID;
     id appOwner;
 }
 @property (nonatomic, assign) id appOwner;
@@ -945,12 +2147,22 @@ static BOOL nodeIsVisible(NSDictionary *node, NSDictionary *state) {
 @property (nonatomic, copy) NSString *activateAction;
 @property (nonatomic, copy) NSString *selectedBindKey;
 @property (nonatomic, copy) NSString *listLabel;
-- (void)updateItems:(NSArray *)newItems selected:(NSString *)sel;
+@property (nonatomic, assign) BOOL multiSelect;
+@property (nonatomic, copy) NSString *checkedBindKey;
+@property (nonatomic, copy) NSString *changeAction;
+@property (nonatomic, copy) NSString *nodeID;
+- (void)updateItems:(NSArray *)newItems selected:(NSString *)sel checked:(NSArray *)chk;
 - (NSString *)selectedKey;
 @end
 @implementation LMAppRowList
-@synthesize appOwner, selectAction, activateAction, selectedBindKey, listLabel;
+@synthesize appOwner, selectAction, activateAction, selectedBindKey, listLabel, multiSelect, checkedBindKey, changeAction, nodeID;
 - (BOOL)isFlipped { return YES; }
+- (id)initWithFrame:(NSRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        checkedKeys = [NSMutableSet new];
+    }
+    return self;
+}
 - (void)dealloc {
     [items release];
     [selectedKey release];
@@ -958,13 +2170,22 @@ static BOOL nodeIsVisible(NSDictionary *node, NSDictionary *state) {
     [selectAction release];
     [activateAction release];
     [selectedBindKey release];
+    [checkedKeys release];
+    [checkedBindKey release];
+    [changeAction release];
+    [nodeID release];
     [super dealloc];
 }
-- (void)updateItems:(NSArray *)newItems selected:(NSString *)sel {
+- (void)updateItems:(NSArray *)newItems selected:(NSString *)sel checked:(NSArray *)chk {
     [items release];
     items = [(newItems ?: [NSArray array]) copy];
     [selectedKey release];
     selectedKey = [(sel ?: @"") copy];
+    [checkedKeys removeAllObjects];
+    for (id k in (chk ?: [NSArray array])) {
+        NSString *ks = safeStateString(k);
+        if ([ks length]) [checkedKeys addObject:ks];
+    }
     NSMutableArray *keys = [NSMutableArray array];
     for (NSUInteger i = 0; i < [items count]; i++) {
         [keys addObject:rowKeyForEntry([items objectAtIndex:i], i)];
@@ -974,19 +2195,53 @@ static BOOL nodeIsVisible(NSDictionary *node, NSDictionary *state) {
 }
 - (NSString *)selectedKey { return selectedKey; }
 - (NSString *)accessibilityLabel { return listLabel ?: @"List"; }
+- (BOOL)lumenAccessibilityAllowsMultipleSelection { return multiSelect; }
 - (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i {
     if (i >= [items count]) return @"";
     id entry = [items objectAtIndex:i];
-    if ([entry isKindOfClass:[NSDictionary class]]) {
-        return [NSString stringWithFormat:@"%@ %@", rowTitleForDict(entry), rowDetailForDict(entry)];
+    NSString *base = [entry isKindOfClass:[NSDictionary class]]
+        ? [NSString stringWithFormat:@"%@ %@", rowTitleForDict(entry), rowDetailForDict(entry)]
+        : [entry description];
+    if (multiSelect) {
+        NSString *k = rowKeyForEntry(entry, i);
+        return [base stringByAppendingString:[checkedKeys containsObject:k] ? @", checked" : @", unchecked"];
     }
-    return [entry description];
+    return base;
 }
 - (NSRect)rectForRow:(NSUInteger)i {
     CGFloat headerH = [listLabel length] ? 22.0 : 0.0;
     return NSMakeRect(0, headerH + (CGFloat)i * 48.0, NSWidth([self bounds]), 46.0);
 }
+- (void)toggleRow:(NSUInteger)i {
+    if (i == NSNotFound || i >= [items count]) return;
+    NSString *k = rowKeyForEntry([items objectAtIndex:i], i);
+    BOOL nowChecked = ![checkedKeys containsObject:k];
+    if (nowChecked) [checkedKeys addObject:k];
+    else [checkedKeys removeObject:k];
+    NSMutableArray *ordered = [NSMutableArray array];
+    for (NSUInteger idx = 0; idx < [items count]; idx++) {
+        NSString *rk = rowKeyForEntry([items objectAtIndex:idx], idx);
+        if ([checkedKeys containsObject:rk]) [ordered addObject:rk];
+    }
+    if (appOwner && [checkedBindKey length]) {
+        [appOwner performSelector:@selector(setStateKey:value:) withObject:checkedBindKey withObject:ordered];
+    }
+    NSString *act = [changeAction length] ? changeAction : selectAction;
+    if (appOwner && [act length]) {
+        NSDictionary *args = [NSDictionary dictionaryWithObjectsAndKeys:
+            k, @"key", k, @"id",
+            [NSNumber numberWithBool:nowChecked], @"checked",
+            ordered, @"values",
+            nodeID ?: @"", @"source_id", nil];
+        [appOwner performSelector:@selector(dispatchActionNamed:args:) withObject:act withObject:args];
+    }
+    [self setNeedsDisplay:YES];
+}
 - (BOOL)selectRow:(NSUInteger)i {
+    if (multiSelect) {
+        if (i != NSNotFound && i < [items count]) [self toggleRow:i];
+        return YES;
+    }
     if (i == NSNotFound || i >= [items count]) {
         [selectedKey release]; selectedKey = [@"" copy];
         [self publishRows:[rowSelection keys] selected:nil];
@@ -999,13 +2254,17 @@ static BOOL nodeIsVisible(NSDictionary *node, NSDictionary *state) {
         [appOwner performSelector:@selector(setStateKey:value:) withObject:selectedBindKey withObject:k];
     }
     if (appOwner && [selectAction length]) {
-        NSDictionary *args = [NSDictionary dictionaryWithObjectsAndKeys:k, @"key", k, @"id", listLabel ?: @"", @"source_label", nil];
+        NSDictionary *args = [NSDictionary dictionaryWithObjectsAndKeys:k, @"key", k, @"id", listLabel ?: @"", @"source_label", nodeID ?: @"", @"source_id", nil];
         [appOwner performSelector:@selector(dispatchActionNamed:args:) withObject:selectAction withObject:args];
     }
     [self setNeedsDisplay:YES];
     return YES;
 }
 - (BOOL)activateRow:(NSUInteger)i {
+    if (multiSelect) {
+        if (i != NSNotFound && i < [items count]) [self toggleRow:i];
+        return YES;
+    }
     if (i == NSNotFound || i >= [items count]) return [self selectRow:i];
     if (![activateAction length] || [activateAction isEqualToString:selectAction]) {
         return [self selectRow:i];
@@ -1017,11 +2276,21 @@ static BOOL nodeIsVisible(NSDictionary *node, NSDictionary *state) {
         [appOwner performSelector:@selector(setStateKey:value:) withObject:selectedBindKey withObject:k];
     }
     if (appOwner) {
-        NSDictionary *args = [NSDictionary dictionaryWithObjectsAndKeys:k, @"key", k, @"id", nil];
+        NSDictionary *args = [NSDictionary dictionaryWithObjectsAndKeys:k, @"key", k, @"id", nodeID ?: @"", @"source_id", nil];
         [appOwner performSelector:@selector(dispatchActionNamed:args:) withObject:activateAction withObject:args];
     }
     [self setNeedsDisplay:YES];
     return YES;
+}
+- (void)keyDown:(NSEvent *)event {
+    if (multiSelect && [[event charactersIgnoringModifiers] isEqualToString:@" "]) {
+        NSUInteger f = [self focusedRow];
+        if (f != NSNotFound && f < [items count]) {
+            [self toggleRow:f];
+            return;
+        }
+    }
+    [super keyDown:event];
 }
 - (void)mouseDown:(NSEvent *)event {
     NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
@@ -1029,13 +2298,15 @@ static BOOL nodeIsVisible(NSDictionary *node, NSDictionary *state) {
     for (NSUInteger i = 0; i < [items count]; i++) {
         if (!NSPointInRect(p, [self rectForRow:i])) continue;
         [self lumenAccessibilityFocusAtIndex:i];
-        if ([event clickCount] >= 2) [self activateRow:i];
+        if (multiSelect) [self toggleRow:i];
+        else if ([event clickCount] >= 2) [self activateRow:i];
         else [self selectRow:i];
         return;
     }
 }
 - (void)drawRect:(NSRect)dirty {
     LMPalette p = LMPaletteCurrent();
+    BOOL rtl = LMViewIsRTL(self);
     if ([listLabel length]) {
         NSDictionary *ha = [NSDictionary dictionaryWithObjectsAndKeys:
             LMFontWeight(12, 600), NSFontAttributeName,
@@ -1046,6 +2317,7 @@ static BOOL nodeIsVisible(NSDictionary *node, NSDictionary *state) {
         NSRect r = [self rectForRow:i];
         [self drawSelectionForRow:i inRect:r];
         id entry = [items objectAtIndex:i];
+        NSString *rk = rowKeyForEntry(entry, i);
         NSString *t = [entry isKindOfClass:[NSDictionary class]] ? rowTitleForDict(entry) : [entry description];
         NSString *d = [entry isKindOfClass:[NSDictionary class]] ? rowDetailForDict(entry) : @"";
         NSString *ic = [entry isKindOfClass:[NSDictionary class]] ? jStr(entry, @"icon") : @"";
@@ -1055,12 +2327,29 @@ static BOOL nodeIsVisible(NSDictionary *node, NSDictionary *state) {
         NSColor *toneCol = hasTone ? lmToneColor(itemTone) : nil;
         if (toneCol) {
             [toneCol setFill];
-            [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(2, NSMinY(r) + 6, 3, NSHeight(r) - 12) xRadius:1.5 yRadius:1.5] fill];
+            NSRect barR = LMLogicalRect(r, NSMakeRect(2, NSMinY(r) + 6, 3, NSHeight(r) - 12), rtl);
+            [[NSBezierPath bezierPathWithRoundedRect:barR xRadius:1.5 yRadius:1.5] fill];
         }
         CGFloat x = 12;
+        if (multiSelect) {
+            BOOL isChecked = [checkedKeys containsObject:rk];
+            NSRect boxR = LMLogicalRect(r, NSMakeRect(10, NSMinY(r) + 13, 20, 20), rtl);
+            NSBezierPath *box = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(boxR, 0.5, 0.5)
+                xRadius:LMRadiusCheckbox yRadius:LMRadiusCheckbox];
+            [LMRawColor(isChecked ? p.accentFill : p.controlBg) setFill];
+            [box fill];
+            [LMRawColor(isChecked ? p.accentFill : p.outline) setStroke];
+            [box setLineWidth:1.2];
+            [box stroke];
+            if (isChecked) {
+                LMDrawIcon(LMIconCheck, NSInsetRect(boxR, 3, 3), LMRawColor(p.onAccent), rtl);
+            }
+            x = 38;
+        }
         if ([ic length]) {
-            LMDrawIcon(lmIconEnum(ic), NSMakeRect(10, NSMinY(r) + 13, 18, 18), toneCol ?: LMRawColor(p.muted), NO);
-            x = 36;
+            NSRect icR = LMLogicalRect(r, NSMakeRect(x, NSMinY(r) + 13, 18, 18), rtl);
+            LMDrawIcon(lmIconEnum(ic), icR, toneCol ?: LMRawColor(p.muted), rtl);
+            x += 24;
         }
         NSDictionary *ta = [NSDictionary dictionaryWithObjectsAndKeys:
             LMFontWeight(14, hasTone ? 600 : 500), NSFontAttributeName,
@@ -1068,9 +2357,10 @@ static BOOL nodeIsVisible(NSDictionary *node, NSDictionary *state) {
         NSDictionary *da = [NSDictionary dictionaryWithObjectsAndKeys:
             LMFontWeight(12, 400), NSFontAttributeName,
             LMRawColor(p.muted), NSForegroundColorAttributeName, nil];
-        [t drawInRect:NSMakeRect(x, NSMinY(r) + 6, MAX(0, NSWidth(r) - x - 12), 18) withAttributes:ta];
+        CGFloat textW = MAX(0, NSWidth(r) - x - 12);
+        [t drawInRect:LMLogicalRect(r, NSMakeRect(x, NSMinY(r) + 6, textW, 18), rtl) withAttributes:ta];
         if ([d length]) {
-            [d drawInRect:NSMakeRect(x, NSMinY(r) + 25, MAX(0, NSWidth(r) - x - 12), 16) withAttributes:da];
+            [d drawInRect:LMLogicalRect(r, NSMakeRect(x, NSMinY(r) + 25, textW, 16), rtl) withAttributes:da];
         }
     }
 }
@@ -1845,7 +3135,7 @@ static BOOL nodeIsVisible(NSDictionary *node, NSDictionary *state) {
 // ============================================================================
 
 @interface LMAppHostController : NSObject <NSApplicationDelegate, NSWindowDelegate,
-    LMFormDelegate, LMPrintSheetDelegate, NSTableViewDataSource, NSTableViewDelegate,
+    LMFormDelegate, LMPrintSheetDelegate, LMAppRecordSheetDelegate, NSTableViewDataSource, NSTableViewDelegate,
     NSTextFieldDelegate, NSTextViewDelegate, RunLoopEvents> {
     NSString *appDir;
     NSString *appSlug;
@@ -1867,6 +3157,7 @@ static BOOL nodeIsVisible(NSDictionary *node, NSDictionary *state) {
     NSMenu *actionsMenu;
     NSMutableDictionary *editorLastSent;
     NSMutableDictionary *controlNodeByView;
+    NSMutableDictionary *formFieldByControl;
 
     LMDocumentWindow *window;
     NSView *contentHost;
@@ -1955,7 +3246,13 @@ static BOOL nodeIsVisible(NSDictionary *node, NSDictionary *state) {
     NSString *pickReplyFile;
     BOOL pickLaunchedFromMenu;
     NSArray *pendingContacts;
+    BOOL pendingPrintPanel;
+    LMAppAudioEngine *audioEngine;
+    LMAppRecordSheet *activeRecordSheet;
+    NSDictionary *pendingReminderReq;
+    NSString *launchReminderID;
 }
+- (void)setLaunchReminderID:(NSString *)rid;
 - (void)showSplitDetail:(BOOL)detail button:(LMBarButton *)button;
 - (id)initWithAppDir:(NSString *)dir;
 - (void)beginPickElement:(id)sender;
@@ -1989,6 +3286,13 @@ static BOOL nodeIsVisible(NSDictionary *node, NSDictionary *state) {
 - (void)drainWorkerFrames;
 - (void)handleWorkerMessage:(NSDictionary *)msg;
 - (void)handlePanelRequest:(NSDictionary *)msg;
+- (void)presentPrintWithContent:(NSString *)content
+                          title:(NSString *)ptitle
+                       subtitle:(NSString *)subtitle
+                         format:(NSString *)format
+                      landscape:(BOOL)landscape
+                        pdfOnly:(BOOL)pdfOnly
+                     fromWorker:(BOOL)fromWorker;
 - (void)handleServiceRequest:(NSDictionary *)msg;
 - (void)showErrorBanner:(NSDictionary *)err;
 - (void)drainWorkerErrFD;
@@ -2067,6 +3371,7 @@ static BOOL nodeIsVisible(NSDictionary *node, NSDictionary *state) {
         customMenuItems = [NSMutableArray new];
         editorLastSent = [NSMutableDictionary new];
         controlNodeByView = [NSMutableDictionary new];
+        formFieldByControl = [NSMutableDictionary new];
         workerFD = -1;
         workerErrFD = -1;
         workerPID = -1;
@@ -2085,6 +3390,7 @@ static BOOL nodeIsVisible(NSDictionary *node, NSDictionary *state) {
         ipcClients = [NSMutableArray new];
         queuedPanelPaths = [NSMutableArray new];
         activeTimers = [NSMutableDictionary new];
+        audioEngine = [LMAppAudioEngine new];
         nextReqID = 1;
         rev = 1;
         const char *pv = getenv("LUMEN_APP_PREVIEW_DATA");
@@ -2107,7 +3413,7 @@ static BOOL nodeIsVisible(NSDictionary *node, NSDictionary *state) {
     [viewsByID release]; [nodeSpecsByID release]; [tableDataByID release];
     [tableColsByID release]; [activeTabByID release]; [splitShowDetailByID release];
     [bindingActions release]; [menuItemsByAction release]; [customMenuItems release]; [editorLastSent release];
-    [controlNodeByView release]; [workerBuf release]; [workerErrBuf release]; [lanBuf release];
+    [controlNodeByView release]; [formFieldByControl release]; [workerBuf release]; [workerErrBuf release]; [lanBuf release];
     [pendingEvents release]; [activeRequestOrigin release]; [activeRequestClientID release];
     [pendingLanConfirmID release]; [pendingLanConfirmClient release];
     [lanOrigin release]; [lanMode release]; [lanURL release]; [lanJoinURL release]; [lanPin release]; [lanQRRows release];
@@ -2116,6 +3422,10 @@ static BOOL nodeIsVisible(NSDictionary *node, NSDictionary *state) {
     [activeChrome release]; [activeAppearanceMode release];
     [activeAccentHex release]; [activeTinted release];
     [activePrintSource release]; [lastCelebrateStyle release];
+    [audioEngine stop];
+    [audioEngine release];
+    [pendingReminderReq release];
+    [launchReminderID release];
     [lastError release]; [pendingSavePath release]; [pendingSaveTemp release]; [pendingSaveCallID release];
     [previewDataDir release]; [pickReplyFile release]; [pendingContacts release];
     [super dealloc];
@@ -2400,6 +3710,11 @@ static BOOL nodeIsVisible(NSDictionary *node, NSDictionary *state) {
         [liveActivity setAppIdentifier:appDesktopID];
     }
     [self layoutChrome];
+}
+
+- (void)setLaunchReminderID:(NSString *)rid {
+    [launchReminderID release];
+    launchReminderID = [rid length] ? [rid copy] : nil;
 }
 
 - (void)activateApp:(id)sender {
@@ -3077,6 +4392,14 @@ static BOOL nodeIsVisible(NSDictionary *node, NSDictionary *state) {
                 if ([op isEqualToString:@"activate"]) {
                     [self activateApp:nil];
                     sendJSONOnFD(client, [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:YES] forKey:@"ok"]);
+                } else if ([op isEqualToString:@"reminder"]) {
+                    [self activateApp:nil];
+                    NSString *rid = jStr(msg, @"id");
+                    if ([rid length]) {
+                        [state setObject:rid forKey:@"_opened_reminder"];
+                        [self dispatchActionNamed:@"reminder_opened" args:[NSDictionary dictionaryWithObject:rid forKey:@"id"]];
+                    }
+                    sendJSONOnFD(client, [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:YES] forKey:@"ok"]);
                 } else if ([op isEqualToString:@"reload"]) {
                     [self reloadAppFromDisk:nil];
                     sendJSONOnFD(client, [NSDictionary dictionaryWithObjectsAndKeys:
@@ -3312,6 +4635,12 @@ static BOOL nodeIsVisible(NSDictionary *node, NSDictionary *state) {
         }
         [self writeDumpStateIfRequested];
         [self pumpNextPendingEvent];
+        if ([launchReminderID length]) {
+            NSString *rid = [[launchReminderID retain] autorelease];
+            [launchReminderID release]; launchReminderID = nil;
+            [state setObject:rid forKey:@"_opened_reminder"];
+            [self dispatchActionNamed:@"reminder_opened" args:[NSDictionary dictionaryWithObject:rid forKey:@"id"]];
+        }
     } else if ([op isEqualToString:@"progress"]) {
         NSString *lbl = jStr(msg, @"label");
         if ([lbl length]) [statusLabel setStringValue:lbl];
@@ -3567,6 +4896,79 @@ static BOOL nodeIsVisible(NSDictionary *node, NSDictionary *state) {
         LMChoice *picker = [[[LMChoice alloc] initWithFrame:NSZeroRect] autorelease];
         [picker addItemsWithTitles:labels];
         [sheet addControl:@"contact" label:@"Contact" control:picker help:@"Selected contact details will be returned to the app."];
+    } else if ([kind isEqualToString:@"print"]) {
+        [self clearBusyIndicator];
+        NSString *content = jStr(msg, @"content");
+        NSString *ptitle = jStr(msg, @"title");
+        NSString *subtitle = jStr(msg, @"subtitle");
+        NSString *fmt = jStr(msg, @"format");
+        BOOL landscape = jBool(msg, @"landscape", NO);
+        BOOL pdfOnly = jBool(msg, @"pdf_only", NO);
+        [self presentPrintWithContent:content title:[ptitle length] ? ptitle : appName
+                             subtitle:subtitle format:fmt landscape:landscape pdfOnly:pdfOnly fromWorker:YES];
+    } else if ([kind isEqualToString:@"record_audio"]) {
+        [self clearBusyIndicator];
+        NSString *rtitle = jStr(msg, @"title");
+        NSInteger maxSec = (NSInteger)jDouble(msg, @"max_seconds", 60);
+        NSString *sub = jStr(msg, @"subdir");
+        if (![sub length]) sub = @"audio";
+        NSString *fixturePath = nil;
+        if (getenv("LUMEN_USERAPP_DUMP_STATE") && *getenv("LUMEN_USERAPP_DUMP_STATE") && [queuedPanelPaths count]) {
+            NSString *head = [queuedPanelPaths objectAtIndex:0];
+            if ([head isKindOfClass:[NSString class]] && [head isEqualToString:@"record:cancel"]) {
+                [queuedPanelPaths removeObjectAtIndex:0];
+                sendJSONOnFD(workerFD, [NSDictionary dictionaryWithObjectsAndKeys:
+                    @"panel_reply", @"op", [NSNumber numberWithBool:YES], @"cancelled", nil]);
+                return;
+            }
+            if ([head isKindOfClass:[NSString class]] && [head hasPrefix:@"record:"]) {
+                fixturePath = [head substringFromIndex:7];
+                [queuedPanelPaths removeObjectAtIndex:0];
+            }
+        }
+        if (![fixturePath length]) {
+            const char *envFx = getenv("LUMEN_USERAPP_AUDIO_FIXTURE");
+            if (envFx && *envFx) fixturePath = [NSString stringWithUTF8String:envFx];
+        }
+        if ([fixturePath length]) {
+            NSData *raw = [NSData dataWithContentsOfFile:fixturePath];
+            double dur = 0.0;
+            BOOL validWav = raw && parseWavFileInfo(fixturePath, NULL, NULL, NULL, NULL, NULL, &dur);
+            if (!raw || !validWav) {
+                sendJSONOnFD(workerFD, [NSDictionary dictionaryWithObjectsAndKeys:
+                    @"panel_reply", @"op", [NSNumber numberWithBool:YES], @"cancelled", nil]);
+                return;
+            }
+            NSString *targetDir = [[appDir stringByAppendingPathComponent:@"data"] stringByAppendingPathComponent:sub];
+            [[NSFileManager defaultManager] createDirectoryAtPath:targetDir withIntermediateDirectories:YES attributes:nil error:NULL];
+            chmod([targetDir UTF8String], 0700);
+            long long ms = (long long)(time(NULL)) * 1000LL;
+            NSString *fname = [NSString stringWithFormat:@"%lld-recording.wav", ms];
+            NSString *dest = [targetDir stringByAppendingPathComponent:fname];
+            NSString *rel = [NSString stringWithFormat:@"%@/%@", sub, fname];
+            BOOL ok = [raw writeToFile:dest atomically:YES];
+            if (ok) chmod([dest UTF8String], 0600);
+            sendJSONOnFD(workerFD, [NSDictionary dictionaryWithObjectsAndKeys:
+                @"panel_reply", @"op",
+                [NSNumber numberWithBool:!ok], @"cancelled",
+                ok ? rel : @"", @"rel_path",
+                fname, @"name",
+                [NSNumber numberWithDouble:dur], @"duration",
+                [NSNumber numberWithUnsignedLongLong:(unsigned long long)[raw length]], @"size", nil]);
+            return;
+        }
+        CGFloat headerH = LMHeaderClass() ? (CGFloat)LMSizeHeader : 0.0;
+        activeRecordSheet = [LMAppRecordSheet presentIn:window
+                                                 header:headerH
+                                                 appDir:appDir
+                                                appSlug:appSlug
+                                                appName:appName
+                                                  title:rtitle
+                                               subtitle:@"Saved privately inside this app's folder."
+                                             maxSeconds:maxSec
+                                                 subdir:sub
+                                            audioEngine:audioEngine
+                                               delegate:self];
     }
 }
 
@@ -3721,6 +5123,241 @@ static BOOL nodeIsVisible(NSDictionary *node, NSDictionary *state) {
     [self showToast:@"Reset to fresh data"];
 }
 
+- (void)recordSheetDidFinishWithRelPath:(NSString *)relPath
+                                   name:(NSString *)name
+                               duration:(double)duration
+                                   size:(uint64_t)size
+                              cancelled:(BOOL)cancelled {
+    activeRecordSheet = nil;
+    sendJSONOnFD(workerFD, [NSDictionary dictionaryWithObjectsAndKeys:
+        @"panel_reply", @"op",
+        [NSNumber numberWithBool:(cancelled || ![relPath length])], @"cancelled",
+        relPath ?: @"", @"rel_path",
+        name ?: @"", @"name",
+        [NSNumber numberWithDouble:duration], @"duration",
+        [NSNumber numberWithUnsignedLongLong:size], @"size", nil]);
+}
+
+- (id<LMPrintSource>)buildPrintSourceForContent:(NSString *)content
+                                          title:(NSString *)ptitle
+                                       subtitle:(NSString *)subtitle
+                                         format:(NSString *)format {
+    NSString *fmt = [[format ?: @"auto" lowercaseString] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    NSString *body = content ?: @"";
+    if (![fmt length] || [fmt isEqualToString:@"auto"]) {
+        NSString *low = [body lowercaseString];
+        if (([low hasSuffix:@".png"] || [low hasSuffix:@".jpg"] || [low hasSuffix:@".jpeg"] ||
+             [low hasSuffix:@".webp"] || [low hasSuffix:@".gif"] || [low hasSuffix:@".bmp"]) &&
+            [body rangeOfString:@"\n"].location == NSNotFound && resolveSafeAppFile(appDir, body)) {
+            fmt = @"image";
+        } else if ([low rangeOfString:@"<h1"].location != NSNotFound ||
+                   [low rangeOfString:@"<h2"].location != NSNotFound ||
+                   [low rangeOfString:@"<table"].location != NSNotFound ||
+                   [low rangeOfString:@"<p>"].location != NSNotFound ||
+                   [low rangeOfString:@"<html"].location != NSNotFound) {
+            fmt = @"html";
+        } else if ([body hasPrefix:@"# "] || [body rangeOfString:@"\n# "].location != NSNotFound ||
+                   [body rangeOfString:@"\n## "].location != NSNotFound || [body rangeOfString:@"**"].location != NSNotFound) {
+            fmt = @"markdown";
+        } else {
+            fmt = @"text";
+        }
+    }
+    NSString *jobTitle = [ptitle length] ? ptitle : (appName ?: @"Document");
+    if ([fmt isEqualToString:@"image"]) {
+        NSString *imgPath = resolveSafeAppFile(appDir, body);
+        NSImage *img = imgPath ? [[[NSImage alloc] initWithContentsOfFile:imgPath] autorelease] : nil;
+        if (img) return [LMImagePrintSource sourceWithTitle:jobTitle image:img];
+    }
+    if ([fmt isEqualToString:@"html"]) {
+        LMTextPrintSource *src = [LMTextPrintSource sourceWithTitle:jobTitle
+                                                     attributedText:renderBasicHTML(body, nil)
+                                                           subtitle:[subtitle length] ? subtitle : nil];
+        [src setShowsRunningHeader:YES];
+        return src;
+    }
+    if ([fmt isEqualToString:@"markdown"]) {
+        LMTextPrintSource *src = [LMTextPrintSource sourceWithTitle:jobTitle
+                                                     attributedText:renderMarkdown(body)
+                                                           subtitle:[subtitle length] ? subtitle : nil];
+        [src setShowsRunningHeader:YES];
+        return src;
+    }
+    LMTextPrintSource *src = [LMTextPrintSource sourceWithTitle:jobTitle
+                                                      plainText:body
+                                                           font:LMFontWeight(11, 400)
+                                              lineNumbersOption:NO
+                                             defaultLineNumbers:NO];
+    [src setShowsRunningHeader:YES];
+    return src;
+}
+
+- (void)presentPrintWithContent:(NSString *)content
+                          title:(NSString *)ptitle
+                       subtitle:(NSString *)subtitle
+                         format:(NSString *)format
+                      landscape:(BOOL)landscape
+                        pdfOnly:(BOOL)pdfOnly
+                     fromWorker:(BOOL)fromWorker {
+    if ([LMPrintSheet activeIn:window]) {
+        if (fromWorker) {
+            sendJSONOnFD(workerFD, [NSDictionary dictionaryWithObjectsAndKeys:
+                @"panel_reply", @"op",
+                [NSNumber numberWithBool:NO], @"ok",
+                @"cancelled", @"outcome",
+                @"", @"destination",
+                [NSNumber numberWithInteger:0], @"pages", nil]);
+        }
+        return;
+    }
+    id<LMPrintSource> src = [self buildPrintSourceForContent:content title:ptitle subtitle:subtitle format:format];
+    if (!src) {
+        if (fromWorker) {
+            sendJSONOnFD(workerFD, [NSDictionary dictionaryWithObjectsAndKeys:
+                @"panel_reply", @"op",
+                [NSNumber numberWithBool:NO], @"ok",
+                @"failed", @"outcome",
+                @"", @"destination",
+                [NSNumber numberWithInteger:0], @"pages", nil]);
+        }
+        return;
+    }
+    CGFloat headerH = LMHeaderClass() ? (CGFloat)LMSizeHeader : 0.0;
+    pendingPrintPanel = fromWorker;
+    LMPrintSheet *sheet = [LMPrintSheet presentIn:window header:headerH source:src delegate:self];
+    if (landscape) [[sheet settings] setLandscape:YES];
+    if (pdfOnly) [[sheet settings] setDestinationID:LMPrintDestinationPDF];
+
+    if (getenv("LUMEN_USERAPP_DUMP_STATE") && *getenv("LUMEN_USERAPP_DUMP_STATE") && [queuedPanelPaths count]) {
+        NSString *head = [queuedPanelPaths objectAtIndex:0];
+        if ([head isKindOfClass:[NSString class]] && [head hasPrefix:@"print:pdf:"]) {
+            NSString *destPath = [head substringFromIndex:10];
+            [queuedPanelPaths removeObjectAtIndex:0];
+            NSString *errStr = nil;
+            NSUInteger pageCount = [sheet totalSourcePages];
+            BOOL saved = [sheet savePDFToPath:destPath error:&errStr];
+            BOOL wasWorker = pendingPrintPanel;
+            pendingPrintPanel = NO;
+            [sheet cancel:nil];
+            if (wasWorker) {
+                sendJSONOnFD(workerFD, [NSDictionary dictionaryWithObjectsAndKeys:
+                    @"panel_reply", @"op",
+                    [NSNumber numberWithBool:saved], @"ok",
+                    saved ? @"saved_pdf" : @"failed", @"outcome",
+                    @"Save as PDF", @"destination",
+                    [NSNumber numberWithUnsignedInteger:pageCount], @"pages", nil]);
+            }
+            return;
+        }
+        if ([head isKindOfClass:[NSString class]] && [head isEqualToString:@"print:cancel"]) {
+            [queuedPanelPaths removeObjectAtIndex:0];
+            [sheet cancel:nil];
+            return;
+        }
+    }
+}
+
+- (void)printCurrentView:(id)sender {
+    (void)sender;
+    if ([LMPrintSheet activeIn:window]) return;
+    if ([menuItemsByAction objectForKey:@"print"]) {
+        [self dispatchActionNamed:@"print" args:[NSDictionary dictionaryWithObject:@"menu_print" forKey:@"source_id"]];
+        return;
+    }
+    NSArray *prio = [NSArray arrayWithObjects:@"html_preview", @"markdown", @"reader", @"editor", @"image", nil];
+    for (NSString *want in prio) {
+        for (NSString *nid in nodeSpecsByID) {
+            NSDictionary *spec = [nodeSpecsByID objectForKey:nid];
+            if (![jStr(spec, @"type") isEqualToString:want]) continue;
+            NSView *v = [viewsByID objectForKey:nid];
+            if (!v || [v isHiddenOrHasHiddenAncestor]) continue;
+            NSString *title = [jStr(spec, @"label") length] ? jStr(spec, @"label") : appName;
+            if ([want isEqualToString:@"html_preview"]) {
+                NSString *html = [v isKindOfClass:[LMAppHTMLView class]]
+                    ? [(LMAppHTMLView *)v currentHTML]
+                    : resolveValue([spec objectForKey:@"html"], state);
+                if ([html length]) {
+                    [self presentPrintForHTML:html title:title replyToWorker:NO];
+                    return;
+                }
+            } else if ([want isEqualToString:@"markdown"]) {
+                NSString *md = resolveValue([spec objectForKey:@"markdown"], state);
+                if ([md length]) {
+                    [self presentPrintWithContent:md title:title subtitle:@"" format:@"markdown" landscape:NO pdfOnly:NO fromWorker:NO];
+                    return;
+                }
+            } else if ([want isEqualToString:@"editor"]) {
+                NSString *txt = resolveValue([spec objectForKey:@"value"], state);
+                if ([txt length]) {
+                    [self presentPrintWithContent:txt title:title subtitle:@"" format:@"text" landscape:NO pdfOnly:NO fromWorker:NO];
+                    return;
+                }
+            } else if ([want isEqualToString:@"image"]) {
+                id rawSrc = [spec objectForKey:@"src"] ?: ([spec objectForKey:@"value"] ?: [spec objectForKey:@"path"]);
+                NSString *src = resolveValue(rawSrc, state);
+                if ([src length]) {
+                    [self presentPrintWithContent:src title:title subtitle:@"" format:@"image" landscape:NO pdfOnly:NO fromWorker:NO];
+                    return;
+                }
+            } else if ([want isEqualToString:@"reader"]) {
+                id rawArts = resolveRawValue([spec objectForKey:@"articles"], state);
+                NSString *sel = resolveValue([spec objectForKey:@"selected"], state);
+                if ([rawArts isKindOfClass:[NSArray class]]) {
+                    for (NSDictionary *a in rawArts) {
+                        if (![sel length] || [jStr(a, @"key") isEqualToString:sel]) {
+                            [self presentPrintWithContent:jStr(a, @"body") title:[jStr(a, @"title") length] ? jStr(a, @"title") : title
+                                                 subtitle:@"" format:@"text" landscape:NO pdfOnly:NO fromWorker:NO];
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    [self showToast:@"Nothing printable on screen yet."];
+}
+
+- (NSMutableDictionary *)runHostServicePayload:(NSDictionary *)msg {
+    NSMutableDictionary *req = [[msg mutableCopy] autorelease];
+    [req setObject:appDir forKey:@"app_dir"];
+    NSData *payload = [NSJSONSerialization dataWithJSONObject:req options:0 error:NULL];
+    NSString *workerPy = [resolveDesktopSDKDir() stringByAppendingPathComponent:@"lumen_app_worker.py"];
+    NSTask *task = [[[NSTask alloc] init] autorelease];
+    [task setLaunchPath:@"/usr/bin/python3"];
+    [task setArguments:[NSArray arrayWithObjects:@"-B", workerPy, @"--host-service", nil]];
+    NSPipe *inPipe = [NSPipe pipe];
+    NSPipe *outPipe = [NSPipe pipe];
+    [task setStandardInput:inPipe];
+    [task setStandardOutput:outPipe];
+    [task launch];
+    [[inPipe fileHandleForWriting] writeData:payload];
+    [[inPipe fileHandleForWriting] closeFile];
+    NSData *outData = [[outPipe fileHandleForReading] readDataToEndOfFile];
+    LMTaskEnded(task);
+    id replyObj = [NSJSONSerialization JSONObjectWithData:outData options:0 error:NULL];
+    return [replyObj isKindOfClass:[NSDictionary class]]
+        ? [[replyObj mutableCopy] autorelease]
+        : [NSMutableDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:NO], @"ok", @"Service error", @"error", nil];
+}
+
+- (void)reminderConsentDone:(LMReview *)sheet {
+    NSDictionary *orig = [[pendingReminderReq retain] autorelease];
+    [pendingReminderReq release]; pendingReminderReq = nil;
+    if (!orig) return;
+    if (![sheet confirmed]) {
+        sendJSONOnFD(workerFD, [NSDictionary dictionaryWithObjectsAndKeys:
+            @"service_reply", @"op",
+            [NSNumber numberWithBool:NO], @"ok",
+            [NSNumber numberWithBool:YES], @"denied",
+            @"Background reminders are off for this imported app.", @"error", nil]);
+        return;
+    }
+    [self runHostServicePayload:[NSDictionary dictionaryWithObject:@"grant_reminders" forKey:@"service"]];
+    NSMutableDictionary *reply = [self runHostServicePayload:orig];
+    [reply setObject:@"service_reply" forKey:@"op"];
+    sendJSONOnFD(workerFD, reply);
+}
+
 - (void)handleServiceRequest:(NSDictionary *)msg {
     NSString *svc = jStr(msg, @"service");
     if ([activeRequestOrigin isEqualToString:@"lan"]) {
@@ -3771,26 +5408,52 @@ static BOOL nodeIsVisible(NSDictionary *node, NSDictionary *state) {
         [self presentPrintForHTML:html title:[title length] ? title : appName replyToWorker:YES];
         return;
     }
-    NSMutableDictionary *req = [[msg mutableCopy] autorelease];
-    [req setObject:appDir forKey:@"app_dir"];
-    NSData *payload = [NSJSONSerialization dataWithJSONObject:req options:0 error:NULL];
-    NSString *workerPy = [resolveDesktopSDKDir() stringByAppendingPathComponent:@"lumen_app_worker.py"];
-    NSTask *task = [[[NSTask alloc] init] autorelease];
-    [task setLaunchPath:@"/usr/bin/python3"];
-    [task setArguments:[NSArray arrayWithObjects:@"-B", workerPy, @"--host-service", nil]];
-    NSPipe *inPipe = [NSPipe pipe];
-    NSPipe *outPipe = [NSPipe pipe];
-    [task setStandardInput:inPipe];
-    [task setStandardOutput:outPipe];
-    [task launch];
-    [[inPipe fileHandleForWriting] writeData:payload];
-    [[inPipe fileHandleForWriting] closeFile];
-    NSData *outData = [[outPipe fileHandleForReading] readDataToEndOfFile];
-    LMTaskEnded(task);
-    id replyObj = [NSJSONSerialization JSONObjectWithData:outData options:0 error:NULL];
-    NSMutableDictionary *reply = [replyObj isKindOfClass:[NSDictionary class]]
-        ? [[replyObj mutableCopy] autorelease]
-        : [NSMutableDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:NO], @"ok", @"Service error", @"error", nil];
+    if ([svc isEqualToString:@"play_audio"]) {
+        NSString *rel = jStr(msg, @"rel_path");
+        NSString *abs = resolveSafeAppFile(appDir, rel);
+        BOOL ok = abs && [audioEngine playFile:abs fromSeconds:0.0 view:nil];
+        sendJSONOnFD(workerFD, [NSDictionary dictionaryWithObjectsAndKeys:
+            @"service_reply", @"op",
+            [NSNumber numberWithBool:ok], @"ok", nil]);
+        return;
+    }
+    if ([svc isEqualToString:@"stop_audio"]) {
+        [audioEngine stop];
+        sendJSONOnFD(workerFD, [NSDictionary dictionaryWithObjectsAndKeys:
+            @"service_reply", @"op",
+            [NSNumber numberWithBool:YES], @"ok", nil]);
+        return;
+    }
+    NSMutableDictionary *reply = [self runHostServicePayload:msg];
+    if ([svc isEqualToString:@"schedule_reminder"] && jBool(reply, @"needs_consent", NO)) {
+        [self clearBusyIndicator];
+        if (getenv("LUMEN_USERAPP_DUMP_STATE") && *getenv("LUMEN_USERAPP_DUMP_STATE") && [queuedPanelPaths count]) {
+            NSString *head = [queuedPanelPaths objectAtIndex:0];
+            if ([head isKindOfClass:[NSString class]] && [head hasPrefix:@"reminder_consent:"]) {
+                BOOL allow = [head isEqualToString:@"reminder_consent:yes"];
+                [queuedPanelPaths removeObjectAtIndex:0];
+                if (allow) {
+                    [self runHostServicePayload:[NSDictionary dictionaryWithObject:@"grant_reminders" forKey:@"service"]];
+                    reply = [self runHostServicePayload:msg];
+                }
+                [reply setObject:@"service_reply" forKey:@"op"];
+                sendJSONOnFD(workerFD, reply);
+                return;
+            }
+        }
+        [pendingReminderReq release];
+        pendingReminderReq = [msg copy];
+        CGFloat headerH = LMHeaderClass() ? (CGFloat)LMSizeHeader : 0.0;
+        LMReview *sheet = [LMReview presentIn:window
+                                       header:headerH
+                                        title:[NSString stringWithFormat:@"Allow “%@” to send reminders while closed?", appName]
+                                  explanation:@"Scheduled alerts will appear in Notifications even when this app is not open. No app code runs until you click Open."
+                                      confirm:@"Allow Reminders"
+                                       target:self
+                                       action:@selector(reminderConsentDone:)];
+        [sheet setConstructive:YES];
+        return;
+    }
     [reply setObject:@"service_reply" forKey:@"op"];
     sendJSONOnFD(workerFD, reply);
 }
@@ -3806,6 +5469,32 @@ static BOOL nodeIsVisible(NSDictionary *node, NSDictionary *state) {
     }
 }
 
+- (id)formValueForField:(NSDictionary *)f inForm:(LMForm *)form {
+    NSString *fk = jStr(f, @"key");
+    NSString *kind = jStr(f, @"kind");
+    if ([kind isEqualToString:@"choice"]) {
+        NSControl *ctrl = [form controlForKey:fk];
+        if ([ctrl isKindOfClass:[LMChoice class]]) {
+            id rawOpts = resolveRawValue([f objectForKey:@"options"], state);
+            NSArray *opts = [rawOpts isKindOfClass:[NSArray class]] ? rawOpts : [NSArray array];
+            NSInteger idx = [(LMChoice *)ctrl indexOfSelectedItem];
+            if (idx >= 0 && idx < (NSInteger)[opts count]) return optionValue([opts objectAtIndex:(NSUInteger)idx]);
+            return [(LMChoice *)ctrl titleOfSelectedItem] ?: @"";
+        }
+    } else if ([kind isEqualToString:@"switch"]) {
+        NSControl *ctrl = [form controlForKey:fk];
+        if ([ctrl isKindOfClass:[NSButton class]]) {
+            return [NSNumber numberWithBool:([(NSButton *)ctrl state] == NSOnState)];
+        }
+    } else if ([kind isEqualToString:@"date"]) {
+        NSControl *ctrl = [form controlForKey:fk];
+        if ([ctrl isKindOfClass:[LMAppDateControl class]]) {
+            return [(LMAppDateControl *)ctrl isoDateString] ?: @"";
+        }
+    }
+    return [form stringForKey:fk] ?: @"";
+}
+
 - (void)flushFormFieldsToState {
     for (NSString *nid in viewsByID) {
         id v = [viewsByID objectForKey:nid];
@@ -3813,7 +5502,7 @@ static BOOL nodeIsVisible(NSDictionary *node, NSDictionary *state) {
         NSDictionary *spec = [nodeSpecsByID objectForKey:nid];
         for (NSDictionary *f in jArr(spec, @"fields")) {
             NSString *fk = jStr(f, @"key");
-            if ([fk length]) [state setObject:[(LMForm *)v stringForKey:fk] ?: @"" forKey:fk];
+            if ([fk length]) [state setObject:[self formValueForField:f inForm:(LMForm *)v] forKey:fk];
         }
     }
 }
@@ -3972,8 +5661,8 @@ static BOOL nodeIsVisible(NSDictionary *node, NSDictionary *state) {
         for (NSString *nid in viewsByID) {
             id cand = [viewsByID objectForKey:nid];
             if ([cand isKindOfClass:[LMForm class]]) {
-                NSTextField *tf = [(LMForm *)cand fieldForKey:cid];
-                if (tf) { target = tf; break; }
+                NSControl *ctrl = [(LMForm *)cand controlForKey:cid];
+                if (ctrl) { target = ctrl; break; }
             }
         }
     }
@@ -4040,25 +5729,6 @@ static void collectButtonActionsFromNode(NSDictionary *node, NSMutableArray *out
     }
 }
 
-static BOOL nodeTreeHasType(NSDictionary *node, NSString *wanted) {
-    if (![node isKindOfClass:[NSDictionary class]] || ![node count]) return NO;
-    if ([jStr(node, @"type") isEqualToString:wanted]) return YES;
-    NSDictionary *sb = jDict(node, @"sidebar");
-    if ([sb count] && nodeTreeHasType(sb, wanted)) return YES;
-    NSDictionary *dt = jDict(node, @"detail");
-    if ([dt count] && nodeTreeHasType(dt, wanted)) return YES;
-    NSDictionary *ch = jDict(node, @"child");
-    if ([ch count] && nodeTreeHasType(ch, wanted)) return YES;
-    for (NSDictionary *pg in jArr(node, @"pages")) {
-        NSDictionary *pv = jDict(pg, @"view");
-        if ([pv count] && nodeTreeHasType(pv, wanted)) return YES;
-    }
-    for (NSDictionary *c in jArr(node, @"children")) {
-        if (nodeTreeHasType(c, wanted)) return YES;
-    }
-    return NO;
-}
-
 - (void)buildMenus {
     [menuItemsByAction removeAllObjects];
     NSMenu *mainMenu = [NSApp mainMenu];
@@ -4121,11 +5791,15 @@ static BOOL nodeTreeHasType(NSDictionary *node, NSString *wanted) {
                 [actionsMenu addItem:[NSMenuItem separatorItem]];
             }
         }
-        if (nodeTreeHasType(jDict(manifest, @"root"), @"html_preview")) {
-            NSMenuItem *printItem = [actionsMenu addItemWithTitle:@"Print…" action:@selector(printCurrentHTML:) keyEquivalent:@"p"];
-            [printItem setTarget:self];
-            [actionsMenu addItem:[NSMenuItem separatorItem]];
+        BOOL customHasPrintKey = NO;
+        for (NSDictionary *m in customMenus) {
+            for (NSDictionary *it in jArr(m, @"items")) {
+                if ([[jStr(it, @"key") lowercaseString] isEqualToString:@"p"]) { customHasPrintKey = YES; break; }
+            }
         }
+        NSMenuItem *printItem = [actionsMenu addItemWithTitle:@"Print…" action:@selector(printCurrentView:) keyEquivalent:customHasPrintKey ? @"" : @"p"];
+        [printItem setTarget:self];
+        [actionsMenu addItem:[NSMenuItem separatorItem]];
         NSMenuItem *reloadItem = [actionsMenu addItemWithTitle:@"Reload App" action:@selector(reloadAppFromDisk:) keyEquivalent:@"r"];
         [reloadItem setTarget:self];
         NSMenuItem *pickItem = [actionsMenu addItemWithTitle:@"Pick Element to Edit…" action:@selector(beginPickElement:) keyEquivalent:@"P"];
@@ -4216,22 +5890,58 @@ static BOOL nodeTreeHasType(NSDictionary *node, NSString *wanted) {
                                              delegate:self] autorelease];
         for (NSDictionary *f in jArr(node, @"fields")) {
             NSString *fk = jStr(f, @"key");
-            if (![fk length] || [form fieldForKey:fk]) continue;
+            if (![fk length] || [form controlForKey:fk]) continue;
             NSString *lbl = jStr(f, @"label");
-            NSString *rem = jStr(f, @"remedy");
-            if (![rem length]) {
-                rem = [lbl length] ? [NSString stringWithFormat:@"Enter %@.", [lbl lowercaseString]] : @"Enter a value.";
-            }
-            NSString *val = safeStateString([state objectForKey:fk]);
-            if (jBool(f, @"secret", NO)) {
-                [form addSecureField:fk label:lbl help:jStr(f, @"help") remedy:rem];
+            NSString *kind = jStr(f, @"kind");
+            NSString *help = jStr(f, @"help");
+            if ([kind isEqualToString:@"choice"]) {
+                LMChoice *ch = [[[LMChoice alloc] initWithFrame:NSMakeRect(0, 0, 180, 32)] autorelease];
+                [ch setTarget:self];
+                [ch setAction:@selector(formFieldControlChanged:)];
+                id rawOpts = resolveRawValue([f objectForKey:@"options"], state);
+                NSArray *opts = [rawOpts isKindOfClass:[NSArray class]] ? rawOpts : [NSArray array];
+                [ch addItemsWithTitles:optionLabels(opts)];
+                NSString *val = safeStateString([state objectForKey:fk]);
+                NSInteger idx = optionIndexForValue(opts, val);
+                if (idx != NSNotFound) [ch selectItemAtIndex:idx];
+                [form addControl:fk label:lbl control:ch help:help];
+                [formFieldByControl setObject:[NSDictionary dictionaryWithObjectsAndKeys:nid, @"node_id", f, @"field", nil]
+                                       forKey:[NSValue valueWithNonretainedObject:ch]];
+            } else if ([kind isEqualToString:@"switch"]) {
+                NSButton *sw = [[[NSButton alloc] initWithFrame:NSMakeRect(0, 0, 180, 32)] autorelease];
+                [sw setButtonType:NSSwitchButton];
+                [sw setTitle:lbl];
+                [sw setState:resolveBool([state objectForKey:fk], state, NO) ? NSOnState : NSOffState];
+                [sw setTarget:self];
+                [sw setAction:@selector(formFieldControlChanged:)];
+                [form addControl:fk label:lbl control:sw help:help];
+                [formFieldByControl setObject:[NSDictionary dictionaryWithObjectsAndKeys:nid, @"node_id", f, @"field", nil]
+                                       forKey:[NSValue valueWithNonretainedObject:sw]];
+            } else if ([kind isEqualToString:@"date"]) {
+                LMAppDateControl *dc = [[[LMAppDateControl alloc] initWithFrame:NSMakeRect(0, 0, 180, 32)] autorelease];
+                [dc setFieldLabel:lbl];
+                [dc setStringValue:safeStateString([state objectForKey:fk])];
+                [dc setTarget:self];
+                [dc setAction:@selector(formFieldControlChanged:)];
+                [form addControl:fk label:lbl control:dc help:help];
+                [formFieldByControl setObject:[NSDictionary dictionaryWithObjectsAndKeys:nid, @"node_id", f, @"field", nil]
+                                       forKey:[NSValue valueWithNonretainedObject:dc]];
             } else {
-                [form addField:fk
-                         label:lbl
-                      required:jBool(f, @"required", NO)
-                         value:val
-                          help:jStr(f, @"help")
-                        remedy:rem];
+                NSString *rem = jStr(f, @"remedy");
+                if (![rem length]) {
+                    rem = [lbl length] ? [NSString stringWithFormat:@"Enter %@.", [lbl lowercaseString]] : @"Enter a value.";
+                }
+                NSString *val = safeStateString([state objectForKey:fk]);
+                if (jBool(f, @"secret", NO)) {
+                    [form addSecureField:fk label:lbl help:help remedy:rem];
+                } else {
+                    [form addField:fk
+                             label:lbl
+                          required:jBool(f, @"required", NO)
+                             value:val
+                              help:help
+                            remedy:rem];
+                }
             }
         }
         for (NSArray *pair in jArr(node, @"pairs")) {
@@ -4333,16 +6043,42 @@ static BOOL nodeTreeHasType(NSDictionary *node, NSString *wanted) {
             [sv setDocumentView:cg];
             view = sv;
         }
+    } else if ([ntype isEqualToString:@"audio"]) {
+        BOOL large = [jStr(node, @"size") isEqualToString:@"large"];
+        LMAppAudioPlayerView *av = [[[LMAppAudioPlayerView alloc] initWithFrame:NSMakeRect(0, 0, 280, large ? 72 : 54)] autorelease];
+        [av setAppDir:appDir];
+        [av setLabel:jStr(node, @"label")];
+        [av setPlaceholder:jStr(node, @"placeholder")];
+        [av setLargeMode:large];
+        [av setEngine:audioEngine];
+        view = av;
     } else if ([ntype isEqualToString:@"list"]) {
-        LMAppRowList *rl = [[[LMAppRowList alloc] initWithFrame:NSMakeRect(0, 0, 240, 200)] autorelease];
-        [rl setTracksHoveredRow:YES];
-        [rl setAppOwner:self];
-        [rl setListLabel:jStr(node, @"label")];
-        [rl setSelectAction:jStr(node, @"select_action")];
-        [rl setActivateAction:jStr(node, @"activate_action")];
-        NSString *rawSel = jStr(node, @"selected");
-        if ([rawSel hasPrefix:@"$"] && [rawSel length] > 1) [rl setSelectedBindKey:[rawSel substringFromIndex:1]];
-        view = rl;
+        NSString *lstyle = jStr(node, @"style");
+        NSString *rawChk = jStr(node, @"checked");
+        BOOL isMulti = ([rawChk length] > 0) || [lstyle isEqualToString:@"chips"];
+        if ([lstyle isEqualToString:@"chips"]) {
+            LMAppChipFlowView *cf = [[[LMAppChipFlowView alloc] initWithFrame:NSMakeRect(0, 0, 260, 80)] autorelease];
+            [cf setAppOwner:self];
+            [cf setListLabel:jStr(node, @"label")];
+            [cf setChangeAction:[jStr(node, @"change_action") length] ? jStr(node, @"change_action") : jStr(node, @"select_action")];
+            [cf setNodeID:nid];
+            if ([rawChk hasPrefix:@"$"] && [rawChk length] > 1) [cf setCheckedBindKey:[rawChk substringFromIndex:1]];
+            view = cf;
+        } else {
+            LMAppRowList *rl = [[[LMAppRowList alloc] initWithFrame:NSMakeRect(0, 0, 240, 200)] autorelease];
+            [rl setTracksHoveredRow:YES];
+            [rl setAppOwner:self];
+            [rl setListLabel:jStr(node, @"label")];
+            [rl setSelectAction:jStr(node, @"select_action")];
+            [rl setActivateAction:jStr(node, @"activate_action")];
+            [rl setChangeAction:jStr(node, @"change_action")];
+            [rl setMultiSelect:isMulti];
+            [rl setNodeID:nid];
+            NSString *rawSel = jStr(node, @"selected");
+            if ([rawSel hasPrefix:@"$"] && [rawSel length] > 1) [rl setSelectedBindKey:[rawSel substringFromIndex:1]];
+            if ([rawChk hasPrefix:@"$"] && [rawChk length] > 1) [rl setCheckedBindKey:[rawChk substringFromIndex:1]];
+            view = rl;
+        }
     } else if ([ntype isEqualToString:@"table"]) {
         NSScrollView *sv = [[[NSScrollView alloc] initWithFrame:NSMakeRect(0, 0, 360, 200)] autorelease];
         [sv setHasVerticalScroller:YES];
@@ -4406,6 +6142,7 @@ static BOOL nodeTreeHasType(NSDictionary *node, NSString *wanted) {
     [viewsByID removeAllObjects];
     [nodeSpecsByID removeAllObjects];
     [controlNodeByView removeAllObjects];
+    [formFieldByControl removeAllObjects];
     if (rootContainer) {
         [rootContainer removeFromSuperview];
         rootContainer = nil;
@@ -4486,10 +6223,22 @@ static BOOL nodeTreeHasType(NSDictionary *node, NSString *wanted) {
             id rawItems = resolveRawValue([node objectForKey:@"items"], state);
             NSString *sel = resolveValue([node objectForKey:@"selected"], state);
             [cg updateItems:[rawItems isKindOfClass:[NSArray class]] ? rawItems : [NSArray array] selected:sel];
+        } else if ([ntype isEqualToString:@"audio"]) {
+            id rawSrc = [node objectForKey:@"src"] ?: ([node objectForKey:@"value"] ?: [node objectForKey:@"path"]);
+            NSString *src = resolveValue(rawSrc, state);
+            [(LMAppAudioPlayerView *)view setAudioSrc:src];
         } else if ([ntype isEqualToString:@"list"]) {
             id rawItems = resolveRawValue([node objectForKey:@"items"], state);
-            NSString *sel = resolveValue([node objectForKey:@"selected"], state);
-            [(LMAppRowList *)view updateItems:[rawItems isKindOfClass:[NSArray class]] ? rawItems : [NSArray array] selected:sel];
+            id rawChk = resolveRawValue([node objectForKey:@"checked"], state);
+            NSArray *itemsArr = [rawItems isKindOfClass:[NSArray class]] ? rawItems : [NSArray array];
+            NSArray *chkArr = [rawChk isKindOfClass:[NSArray class]] ? rawChk : [NSArray array];
+            if ([view isKindOfClass:[LMAppChipFlowView class]]) {
+                [(LMAppChipFlowView *)view updateItems:itemsArr checked:chkArr];
+                visibilityChanged = YES;
+            } else {
+                NSString *sel = resolveValue([node objectForKey:@"selected"], state);
+                [(LMAppRowList *)view updateItems:itemsArr selected:sel checked:chkArr];
+            }
         } else if ([ntype isEqualToString:@"table"]) {
             NSTableView *tv = (NSTableView *)[(NSScrollView *)view documentView];
             id rawCols = resolveRawValue([node objectForKey:@"columns"], state);
@@ -4589,12 +6338,39 @@ static BOOL nodeTreeHasType(NSDictionary *node, NSString *wanted) {
             LMForm *form = (LMForm *)view;
             for (NSDictionary *f in jArr(node, @"fields")) {
                 NSString *fk = jStr(f, @"key");
-                NSTextField *tf = [form fieldForKey:fk];
-                if (!tf) continue;
-                BOOL active = (fr == [window fieldEditor:NO forObject:tf] || fr == tf);
-                if (!active) {
-                    NSString *val = safeStateString([state objectForKey:fk]);
-                    if (![[tf stringValue] isEqualToString:val]) [tf setStringValue:val];
+                NSString *kind = jStr(f, @"kind");
+                if ([kind isEqualToString:@"choice"]) {
+                    NSControl *ctrl = [form controlForKey:fk];
+                    if ([ctrl isKindOfClass:[LMChoice class]]) {
+                        LMChoice *ch = (LMChoice *)ctrl;
+                        id rawOpts = resolveRawValue([f objectForKey:@"options"], state);
+                        NSArray *opts = [rawOpts isKindOfClass:[NSArray class]] ? rawOpts : [NSArray array];
+                        [ch removeAllItems];
+                        [ch addItemsWithTitles:optionLabels(opts)];
+                        NSString *val = safeStateString([state objectForKey:fk]);
+                        NSInteger idx = optionIndexForValue(opts, val);
+                        if (idx != NSNotFound) [ch selectItemAtIndex:idx];
+                    }
+                } else if ([kind isEqualToString:@"switch"]) {
+                    NSControl *ctrl = [form controlForKey:fk];
+                    if ([ctrl isKindOfClass:[NSButton class]]) {
+                        [(NSButton *)ctrl setState:resolveBool([state objectForKey:fk], state, NO) ? NSOnState : NSOffState];
+                    }
+                } else if ([kind isEqualToString:@"date"]) {
+                    NSControl *ctrl = [form controlForKey:fk];
+                    if ([ctrl isKindOfClass:[LMAppDateControl class]]) {
+                        NSTextField *tf = [(LMAppDateControl *)ctrl textField];
+                        BOOL active = (fr == [window fieldEditor:NO forObject:tf] || fr == tf);
+                        if (!active) [(LMAppDateControl *)ctrl setStringValue:safeStateString([state objectForKey:fk])];
+                    }
+                } else {
+                    NSTextField *tf = [form fieldForKey:fk];
+                    if (!tf) continue;
+                    BOOL active = (fr == [window fieldEditor:NO forObject:tf] || fr == tf);
+                    if (!active) {
+                        NSString *val = safeStateString([state objectForKey:fk]);
+                        if (![[tf stringValue] isEqualToString:val]) [tf setStringValue:val];
+                    }
                 }
             }
         } else if ([ntype isEqualToString:@"editor"]) {
@@ -4750,7 +6526,13 @@ static CGFloat measureButtonWidth(NSDictionary *node) {
         if ([cg isKindOfClass:[LMAppCardGridView class]]) return MAX(220.0, [cg preferredHeightForWidth:MAX(220.0, w - 18.0)]);
         return 300.0;
     }
+    if ([ntype isEqualToString:@"audio"]) return [jStr(node, @"size") isEqualToString:@"large"] ? 72.0 : 54.0;
     if ([ntype isEqualToString:@"form"]) return [self measuredFormHeightForNode:node width:w];
+    if ([ntype isEqualToString:@"list"] && [jStr(node, @"style") isEqualToString:@"chips"]) {
+        id v = [viewsByID objectForKey:jStr(node, @"id")];
+        if ([v isKindOfClass:[LMAppChipFlowView class]]) return [(LMAppChipFlowView *)v naturalHeightForWidth:w];
+        return 76.0;
+    }
     if ([ntype isEqualToString:@"table"] || [ntype isEqualToString:@"list"]) return 190.0;
     if ([ntype isEqualToString:@"editor"]) return 140.0;
     if ([ntype isEqualToString:@"markdown"] || [ntype isEqualToString:@"html_preview"]) return MAX(360.0, (CGFloat)jDouble(node, @"height", 360.0));
@@ -4860,7 +6642,9 @@ static CGFloat measureButtonWidth(NSDictionary *node) {
                 else if ([ct isEqualToString:@"stack"] && [jStr(c, @"axis") isEqualToString:@"horizontal"]) fixedH += [self naturalHeightForNode:c width:NSWidth(rect)];
                 else if ([ct isEqualToString:@"chart"]) fixedH += 160;
                 else if ([ct isEqualToString:@"image"] && !jBool(c, @"fill", NO)) fixedH += MAX(64.0, MIN(900.0, (CGFloat)jDouble(c, @"height", 148.0)));
+                else if ([ct isEqualToString:@"audio"]) fixedH += ([jStr(c, @"size") isEqualToString:@"large"] ? 72.0 : 54.0);
                 else if ([ct isEqualToString:@"group"]) fixedH += [self naturalHeightForNode:c width:NSWidth(rect)];
+                else if ([ct isEqualToString:@"list"] && [jStr(c, @"style") isEqualToString:@"chips"]) fixedH += [self naturalHeightForNode:c width:NSWidth(rect)];
                 else if ([ct isEqualToString:@"form"] && insideScroll) fixedH += [self measuredFormHeightForNode:c width:NSWidth(rect)];
                 else flexCount++;
             }
@@ -4878,7 +6662,9 @@ static CGFloat measureButtonWidth(NSDictionary *node) {
                 else if ([ct isEqualToString:@"stack"] && [jStr(c, @"axis") isEqualToString:@"horizontal"]) h = [self naturalHeightForNode:c width:NSWidth(rect)];
                 else if ([ct isEqualToString:@"chart"]) h = 160;
                 else if ([ct isEqualToString:@"image"] && !jBool(c, @"fill", NO)) h = MAX(64.0, MIN(900.0, (CGFloat)jDouble(c, @"height", 148.0)));
+                else if ([ct isEqualToString:@"audio"]) h = ([jStr(c, @"size") isEqualToString:@"large"] ? 72.0 : 54.0);
                 else if ([ct isEqualToString:@"group"]) h = [self naturalHeightForNode:c width:NSWidth(rect)];
+                else if ([ct isEqualToString:@"list"] && [jStr(c, @"style") isEqualToString:@"chips"]) h = [self naturalHeightForNode:c width:NSWidth(rect)];
                 else if ([ct isEqualToString:@"form"] && insideScroll) h = [self measuredFormHeightForNode:c width:NSWidth(rect)];
                 [self layoutNode:c inRect:NSMakeRect(0, y, NSWidth(rect), h)];
                 y += h + gap;
@@ -5210,11 +6996,35 @@ static CGFloat measureButtonWidth(NSDictionary *node) {
 
 - (void)printSheetDidFinish:(LMPrintSheet *)sheet outcome:(LMPrintOutcome)outcome
                       jobID:(NSInteger)jobID destination:(NSString *)destinationName pdfPath:(NSString *)savedPath {
-    (void)sheet; (void)jobID;
-    if (outcome == LMPrintOutcomeSavedPDF && [savedPath length]) {
-        [self showToast:[NSString stringWithFormat:@"Saved PDF: %@", [savedPath lastPathComponent]]];
+    (void)jobID;
+    NSString *outStr = @"cancelled";
+    BOOL ok = NO;
+    if (outcome == LMPrintOutcomeSavedPDF) {
+        outStr = @"saved_pdf";
+        ok = YES;
+        NSString *msg = [savedPath length]
+            ? [NSString stringWithFormat:@"Saved PDF: %@", [savedPath lastPathComponent]]
+            : @"Saved PDF";
+        [LMPrintToast showInWindow:window message:msg actionTitle:nil target:nil action:NULL];
     } else if (outcome == LMPrintOutcomeQueued) {
-        [self showToast:[NSString stringWithFormat:@"Sent to %@", [destinationName length] ? destinationName : @"printer"]];
+        outStr = @"printed";
+        ok = YES;
+        [LMPrintToast showInWindow:window
+                           message:[NSString stringWithFormat:@"Sent to %@", [destinationName length] ? destinationName : @"printer"]
+                       actionTitle:nil target:nil action:NULL];
+    } else if (outcome == LMPrintOutcomeFailed || outcome == LMPrintOutcomeUncertain) {
+        outStr = @"failed";
+    }
+    if (pendingPrintPanel) {
+        pendingPrintPanel = NO;
+        NSUInteger pageCount = sheet ? [[sheet resolvedPages] count] : 0;
+        if (!pageCount && sheet) pageCount = [sheet totalSourcePages];
+        sendJSONOnFD(workerFD, [NSDictionary dictionaryWithObjectsAndKeys:
+            @"panel_reply", @"op",
+            [NSNumber numberWithBool:ok], @"ok",
+            outStr, @"outcome",
+            destinationName ?: @"", @"destination",
+            [NSNumber numberWithUnsignedInteger:pageCount], @"pages", nil]);
     }
 }
 
@@ -5350,6 +7160,26 @@ static CGFloat measureButtonWidth(NSDictionary *node) {
     [val release];
 }
 
+- (void)formFieldControlChanged:(id)sender {
+    if (buildingUI) return;
+    NSDictionary *meta = [formFieldByControl objectForKey:[NSValue valueWithNonretainedObject:sender]];
+    if (!meta) return;
+    NSString *nid = jStr(meta, @"node_id");
+    NSDictionary *f = [meta objectForKey:@"field"];
+    NSString *fk = jStr(f, @"key");
+    if (![fk length]) return;
+    id formView = [viewsByID objectForKey:nid];
+    if (![formView isKindOfClass:[LMForm class]]) return;
+    id val = [self formValueForField:f inForm:(LMForm *)formView];
+    [state setObject:val forKey:fk];
+    NSString *act = jStr(f, @"change_action");
+    if ([act length]) {
+        NSDictionary *args = [NSDictionary dictionaryWithObjectsAndKeys:
+            fk, @"key", val, @"value", nid ?: @"", @"source_id", nil];
+        [self dispatchActionNamed:act args:args];
+    }
+}
+
 - (void)submitForm:(LMForm *)form {
     for (NSString *nid in viewsByID) {
         if ([viewsByID objectForKey:nid] == form) {
@@ -5357,7 +7187,7 @@ static CGFloat measureButtonWidth(NSDictionary *node) {
             NSMutableDictionary *formArgs = [NSMutableDictionary dictionary];
             for (NSDictionary *f in jArr(spec, @"fields")) {
                 NSString *fk = jStr(f, @"key");
-                NSString *fv = [form stringForKey:fk] ?: @"";
+                id fv = [self formValueForField:f inForm:form];
                 if ([fk length]) {
                     [state setObject:fv forKey:fk];
                     [formArgs setObject:fv forKey:fk];
@@ -5518,6 +7348,9 @@ static CGFloat measureButtonWidth(NSDictionary *node) {
     [self stopLanSharing:nil];
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     if (celebrateOverlay) [celebrateOverlay stopNow];
+    if (activeRecordSheet) [activeRecordSheet cancel:nil];
+    if ([LMPrintSheet activeIn:window]) [LMPrintSheet cancelActiveIn:window];
+    [audioEngine stop];
     [self stopWorker];
     if (ipcSocketPath) unlink([ipcSocketPath UTF8String]);
     if (previewSandbox && [previewDataDir hasPrefix:@"/tmp/lumen-preview-"]) {
@@ -5548,7 +7381,7 @@ static CGFloat measureButtonWidth(NSDictionary *node) {
 
 @end
 
-static BOOL tryForwardToExistingInstance(NSString *slug) {
+static BOOL tryForwardToExistingInstance(NSString *slug, NSString *reminderID) {
     NSString *sockPath = [resolveRuntimeDir() stringByAppendingPathComponent:
         [NSString stringWithFormat:@"lumen-userapp-%@.sock", slug]];
     int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
@@ -5562,7 +7395,11 @@ static BOOL tryForwardToExistingInstance(NSString *slug) {
         return NO;
     }
     if (!sameUserPeer(fd)) { close(fd); return NO; }
-    sendJSONOnFD(fd, [NSDictionary dictionaryWithObject:@"activate" forKey:@"op"]);
+    if ([reminderID length]) {
+        sendJSONOnFD(fd, [NSDictionary dictionaryWithObjectsAndKeys:@"reminder", @"op", reminderID, @"id", nil]);
+    } else {
+        sendJSONOnFD(fd, [NSDictionary dictionaryWithObject:@"activate" forKey:@"op"]);
+    }
     close(fd);
     return YES;
 }
@@ -5604,16 +7441,20 @@ static NSString *hResolveThemePath(void) {
 int main(int argc, const char *argv[]) {
     NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     NSString *appDir = nil;
+    NSString *reminderID = nil;
     for (int i = 1; i < argc; i++) {
         NSString *arg = [NSString stringWithUTF8String:argv[i]];
+        if ([arg isEqualToString:@"--reminder"] && i + 1 < argc) {
+            reminderID = [NSString stringWithUTF8String:argv[++i]];
+            continue;
+        }
         if ([arg hasPrefix:@"-"]) {
             if (([arg hasPrefix:@"-GS"] || [arg hasPrefix:@"-NS"] || [arg hasPrefix:@"-Lumen"]) && i + 1 < argc) {
                 i++;
             }
             continue;
         }
-        appDir = arg;
-        break;
+        if (![appDir length]) appDir = arg;
     }
     if (![appDir length]) {
         fprintf(stderr, "Usage: LumenAppHost <~/Apps/AppFolder>\n");
@@ -5635,7 +7476,7 @@ int main(int argc, const char *argv[]) {
     setenv("LUMEN_USERAPP_ICON_PATH", svgPathForIconName([iconName length] ? iconName : @"box"), 1);
 
     const char *pv = getenv("LUMEN_APP_PREVIEW_DATA");
-    if (!(pv && *pv) && tryForwardToExistingInstance(slug)) {
+    if (!(pv && *pv) && tryForwardToExistingInstance(slug, reminderID)) {
         [pool drain];
         return 0;
     }
@@ -5690,6 +7531,7 @@ int main(int argc, const char *argv[]) {
 
     NSApplication *app = [NSApplication sharedApplication];
     LMAppHostController *ctrl = [[LMAppHostController alloc] initWithAppDir:appDir];
+    if ([reminderID length]) [ctrl setLaunchReminderID:reminderID];
     if (![ctrl loadManifestFromDisk]) {
         fprintf(stderr, "LumenAppHost: failed to load manifest\n");
         [ctrl release];

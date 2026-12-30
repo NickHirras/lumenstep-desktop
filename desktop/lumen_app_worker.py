@@ -638,6 +638,72 @@ def _handle_host_service() -> int:
             else:
                 print(json.dumps({'ok': False, 'error': 'Notifications unavailable.'}))
             return 0
+        if svc == 'schedule_reminder':
+            import personal_reminders
+            if not app_dir:
+                print(json.dumps({'ok': False, 'error': 'Missing app folder.'}))
+                return 0
+            grants = personal_apps.get_app_grants(app_dir)
+            if grants['origin'] != 'local' and not grants.get('allow_reminders'):
+                print(json.dumps({
+                    'ok': False,
+                    'needs_consent': True,
+                    'denied': True,
+                    'error': 'Background reminders are off for this imported app.',
+                }))
+                return 0
+            app_path = Path(app_dir).resolve()
+            manifest_name = app_path.name
+            try:
+                mf = json.loads((app_path / 'app.json').read_text(encoding='utf-8'))
+                if isinstance(mf, dict) and str(mf.get('name') or '').strip():
+                    manifest_name = str(mf['name']).strip()
+            except (OSError, ValueError):
+                pass
+            rec = personal_reminders.upsert_reminder(
+                app_path,
+                manifest_name,
+                personal_apps.slugify_app_name(manifest_name),
+                reminder_id=str(req.get('id') or ''),
+                title=str(req.get('title') or ''),
+                body=str(req.get('body') or ''),
+                at=str(req.get('at') or ''),
+                repeat=req.get('repeat'),
+            )
+            print(json.dumps({'ok': True, 'reminder': rec}))
+            return 0
+        if svc == 'grant_reminders':
+            if not app_dir:
+                print(json.dumps({'ok': False, 'error': 'Missing app folder.'}))
+                return 0
+            cur = personal_apps.get_app_grants(app_dir)
+            personal_apps.set_app_grants(
+                app_dir,
+                {
+                    'hosts': cur.get('hosts', []),
+                    'allow_network': bool(cur.get('allow_network')),
+                    'allow_reminders': True,
+                },
+                origin=cur.get('origin', 'imported'),
+            )
+            print(json.dumps({'ok': True}))
+            return 0
+        if svc == 'cancel_reminder':
+            import personal_reminders
+            if not app_dir:
+                print(json.dumps({'ok': False, 'removed': 0}))
+                return 0
+            removed = personal_reminders.cancel_reminder(app_dir, req.get('id'))
+            print(json.dumps({'ok': True, 'removed': removed}))
+            return 0
+        if svc == 'list_reminders':
+            import personal_reminders
+            if not app_dir:
+                print(json.dumps({'ok': True, 'reminders': []}))
+                return 0
+            items = personal_reminders.list_reminders(app_dir)
+            print(json.dumps({'ok': True, 'reminders': items}))
+            return 0
         if svc == 'open_url':
             url = str(req.get('url') or '')
             if not url.startswith(('http://', 'https://')):
@@ -910,6 +976,10 @@ def main() -> int:
                         user_app = _load_user_app(app_dir / 'app.py')
                     fn = user_app._actions.get(action_name)
                     if fn is None:
+                        if action_name == 'reminder_opened':
+                            ctx.state['_opened_reminder'] = str((msg.get('args') or {}).get('id') or '')
+                            _emit_commit(transport, req_id, rev, ctx)
+                            continue
                         raise KeyError(f'No @app.action("{action_name}") handler found in app.py.')
                     fn(ctx, dict(msg.get('args') or {}))
                     _emit_commit(transport, req_id, rev, ctx)

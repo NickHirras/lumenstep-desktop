@@ -319,6 +319,61 @@ class AppContext:
         })
         return bool(reply and reply.get('ok'))
 
+    def record_audio(
+        self,
+        title: str = 'Record Audio',
+        *,
+        max_seconds: int = 60,
+        subdir: str = 'audio',
+    ) -> dict[str, Any] | None:
+        self._check_cancel()
+        if self._transport is None:
+            return None
+        safe_sub = ''.join(ch for ch in str(subdir or 'audio') if ch.isalnum() or ch in ('-', '_')) or 'audio'
+        limit = max(5, min(300, int(max_seconds or 60)))
+        reply = self._transport.rpc({
+            'op': 'panel',
+            'req': self._req_id,
+            'kind': 'record_audio',
+            'title': str(title or 'Record Audio')[:80],
+            'max_seconds': limit,
+            'subdir': safe_sub,
+        })
+        if not reply or reply.get('cancelled') or not reply.get('rel_path'):
+            return None
+        rel = str(reply.get('rel_path'))
+        return {
+            'path': rel,
+            'rel_path': rel,
+            'name': os.path.basename(str(reply.get('name') or rel)),
+            'duration': round(float(reply.get('duration') or 0.0), 2),
+            'size': int(reply.get('size') or 0),
+        }
+
+    def play_audio(self, rel_path: str) -> bool:
+        self._check_cancel()
+        if not rel_path or self._transport is None:
+            return False
+        self._safe_storage_file(rel_path)
+        reply = self._transport.rpc({
+            'op': 'service',
+            'req': self._req_id,
+            'service': 'play_audio',
+            'rel_path': str(rel_path),
+        })
+        return bool(reply and reply.get('ok'))
+
+    def stop_audio(self) -> bool:
+        self._check_cancel()
+        if self._transport is None:
+            return False
+        reply = self._transport.rpc({
+            'op': 'service',
+            'req': self._req_id,
+            'service': 'stop_audio',
+        })
+        return bool(reply and reply.get('ok'))
+
     def open_file(self, types: list[str] | None = None, title: str = 'Open') -> io.BufferedReader | None:
         self._check_cancel()
         if self._transport is None:
@@ -471,6 +526,47 @@ class AppContext:
         })
         return bool(reply and reply.get('confirmed'))
 
+    def print(
+        self,
+        content: str,
+        title: str = '',
+        subtitle: str = '',
+        *,
+        format: str = 'auto',
+        landscape: bool = False,
+        pdf_only: bool = False,
+    ) -> dict[str, Any]:
+        self._check_cancel()
+        raw = str(content or '')
+        if len(raw.encode('utf-8')) > 8 * 1024 * 1024:
+            raise ValueError('Printable content exceeds 8 MiB limit.')
+        fmt = str(format or 'auto').strip().lower()
+        if fmt not in ('auto', 'markdown', 'html', 'text', 'image'):
+            fmt = 'auto'
+        if fmt == 'image' and raw:
+            self._safe_storage_file(raw)
+        if self._transport is None:
+            return {'ok': False, 'outcome': 'cancelled', 'destination': '', 'pages': 0}
+        reply = self._transport.rpc({
+            'op': 'panel',
+            'req': self._req_id,
+            'kind': 'print',
+            'content': raw,
+            'title': str(title or '')[:120],
+            'subtitle': str(subtitle or '')[:160],
+            'format': fmt,
+            'landscape': bool(landscape),
+            'pdf_only': bool(pdf_only),
+        })
+        if not reply:
+            return {'ok': False, 'outcome': 'failed', 'destination': '', 'pages': 0}
+        return {
+            'ok': bool(reply.get('ok')),
+            'outcome': str(reply.get('outcome') or 'cancelled'),
+            'destination': str(reply.get('destination') or ''),
+            'pages': int(reply.get('pages') or 0),
+        }
+
     def http_text(self, url: str, *, headers: dict[str, str] | None = None, timeout: float = 15.0) -> str:
         self._check_cancel()
         parsed = urlparse(str(url))
@@ -522,9 +618,17 @@ class AppContext:
             raise RuntimeError(str((reply or {}).get('error') or 'Offline OCR unavailable.'))
         return str(reply.get('text') or '')
 
-    def transcribe(self, audio_stream_or_bytes: bytes | io.IOBase) -> str:
+    def transcribe(self, audio_stream_or_bytes: bytes | bytearray | io.IOBase | str | Path) -> str:
         self._check_cancel()
-        data = audio_stream_or_bytes if isinstance(audio_stream_or_bytes, (bytes, bytearray)) else audio_stream_or_bytes.read()
+        if isinstance(audio_stream_or_bytes, (bytes, bytearray)):
+            data = bytes(audio_stream_or_bytes)
+        elif isinstance(audio_stream_or_bytes, (str, Path)):
+            path = self._safe_storage_file(str(audio_stream_or_bytes))
+            if not path.is_file():
+                raise FileNotFoundError(f'Audio file not found: {audio_stream_or_bytes}')
+            data = path.read_bytes()
+        else:
+            data = audio_stream_or_bytes.read()
         if self._transport is None:
             return ''
         reply = self._transport.rpc({
@@ -632,6 +736,59 @@ class AppContext:
             'body': str(body),
         })
         return bool(reply and reply.get('ok'))
+
+    def schedule_reminder(
+        self,
+        id: str,
+        title: str,
+        body: str = '',
+        at: str = '',
+        repeat: str | dict[str, int] | None = None,
+    ) -> dict[str, Any]:
+        self._check_cancel()
+        if self._transport is None:
+            return {'id': str(id), 'title': str(title), 'body': str(body), 'next_at': str(at), 'repeat': repeat}
+        reply = self._transport.rpc({
+            'op': 'service',
+            'req': self._req_id,
+            'service': 'schedule_reminder',
+            'id': str(id),
+            'title': str(title),
+            'body': str(body),
+            'at': str(at),
+            'repeat': repeat,
+        })
+        if not reply or not reply.get('ok'):
+            err = str((reply or {}).get('error') or 'Could not schedule reminder.')
+            if (reply or {}).get('denied'):
+                raise PermissionError(err)
+            raise ValueError(err)
+        rem = reply.get('reminder')
+        return dict(rem) if isinstance(rem, dict) else {'id': str(id), 'next_at': str(at), 'repeat': repeat}
+
+    def cancel_reminder(self, id: str | None = None) -> int:
+        self._check_cancel()
+        if self._transport is None:
+            return 0
+        reply = self._transport.rpc({
+            'op': 'service',
+            'req': self._req_id,
+            'service': 'cancel_reminder',
+            'id': None if id is None else str(id),
+        })
+        return int((reply or {}).get('removed') or 0)
+
+    def list_reminders(self) -> list[dict[str, Any]]:
+        self._check_cancel()
+        if self._transport is None:
+            return []
+        reply = self._transport.rpc({
+            'op': 'service',
+            'req': self._req_id,
+            'service': 'list_reminders',
+        })
+        items = (reply or {}).get('reminders')
+        return list(items) if isinstance(items, list) else []
 
     def open_url(self, url: str) -> bool:
         parsed = urlparse(str(url))

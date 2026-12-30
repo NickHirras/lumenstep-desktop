@@ -19,7 +19,7 @@ import personal_apps
 
 MAX_REPLY_CHARS = 240_000
 
-# Kept compact (<= ~900 tokens) so COMPACT_GUIDE + app.json + app.py + remedies + reply <= 4,096 tokens.
+# Kept compact (<= ~940 tokens) so COMPACT_GUIDE + app.json + app.py + remedies + reply <= 4,096 tokens.
 COMPACT_GUIDE = """Build a LumenStep Personal App. Reply ONLY with:
 SUMMARY: <1 sentence>
 NOTE: <optional caveat>
@@ -29,28 +29,24 @@ NOTE: <optional caveat>
 ```app.py
 <Python 3>
 ```
-If unsupported locally (cloud sync, background daemon, live mic) or a question: CANNOT: <reason+alternative> or ANSWER: <text>
+Unsupported locally (cloud sync) or Q&A: CANNOT: <reason+alt> or ANSWER: <text>
 
 app.json:
 - "app":1,"name":<=32,"icon":gauge|table|notes|folder|camera|mic|share|chart|contacts|calendar|globe|code|layers|check|plus|search|trash|edit|play|settings|sparkles|box|mail
-- "window":{"kind":"utility"|"document","width":360..1440,"height":280..960} + optional appearance:system|light|dark|$k, accent:cobalt|botanical|rose|violet|amber|ocean|coral|mint|#RRGGBB|$k, tinted:bool, text_scale:1..2, chrome:standard|minimal|kiosk
+- "window":{"kind":"utility"|"document","width":360..1440,"height":280..960} + opt appearance:system|light|dark|$k, accent:cobalt|botanical|rose|violet|amber|ocean|coral|mint|#RRGGBB|$k, tinted:bool, text_scale:1..2, chrome:standard|minimal|kiosk
 - "menus":[{"title":"File","items":[{"title":"...","action":"fn","key":"e","enabled":"$f"}]}]
-- "state": dict of every $key in window/root/menus; "grants":{} or {"hosts":["..."]}
-- "companion":{"default_mode":"interactive"|"read_only"} (Wi-Fi: args["_client"], node "host_only":true)
-- "root": unique "id","type" (no frame/rect/top/left; optional "visible":"$f"):
+- "state":{$keys}; "grants":{}|{"hosts":[],"reminders":bool}; "companion":{"default_mode":"interactive"|"read_only"} (Wi-Fi: args["_client"],"host_only":true)
+- "root": unique "id","type" (no frame/rect/top/left; opt "visible":"$f"):
   Containers: split(sidebar,detail), tabs|tab_sidebar(pages:[{id,title,view}],selected:$t), stack(axis:vertical|horizontal,gap,children), group(title,tone,children), scroll(child), toolbar(children)
-  Data: form(title,submit_label,action,fields:[{key,label,required,secret,remedy}],pairs:[[a,b]]), table(label,columns:[{key,label}]|$c,rows:$r,selected:$s,select_action), list(label,items:$r,selected:$s,select_action), reader(label,title,articles:$a,selected:$s,select_action), chart(label,unit,style:area|line|bars,values:$v), stat(label,value:$v,tone), progress(label,value:$v,max,detail:$d,tone), image(label,src:$p,height,fit:contain|cover,fill,caption:$c,placeholder), card_grid(label,layout:grid|deck,columns:auto|1..4,items:$c,selected:$s,click_action,flip_action)
+  Data: form(title,submit_label,action,fields:[{key,label,kind:text|choice|switch|date,options:$o|[],change_action,required,secret,remedy}],pairs:[[a,b]]), table(label,columns:$c,rows:$r,selected:$s,select_action), list(label,items:$r,selected:$s,select_action,checked:$k,change_action,style:rows|chips), reader(label,title,articles:$a,selected:$s,select_action), chart(label,unit,style:area|line|bars,values:$v), stat(label,value:$v,tone), progress(label,value:$v,max,detail:$d,tone), image(label,src:$p,height,fit:contain|cover,fill,caption:$c,placeholder), audio(label,src:$p,size:normal|large,placeholder), card_grid(label,layout:grid|deck,columns:auto|1..4,items:$c,selected:$s,click_action,flip_action)
   Creative: editor(label,value:$t,monospace,change_action), markdown(markdown:$m), html_preview(label,html:$h,preview_url:$u), canvas(label,width,height,background:dots|clean|dark,draggable,items:$b,selected:$s,select_action,click_action,move_action)
   Controls: button(label,icon,role:primary|tonal|outlined|subtle,size:normal|large,destructive,action,enabled), choice(label,value:$v,options:$o,change_action), segments(label,options:[],value:$v,change_action), search(label,value:$q,placeholder,change_action), field(label,value:$v,secret,change_action), switch(label,checked:$b,change_action), text(text:$t,role:caption|label|body|heading|cardTitle|title|display,tone:ink|secondary|accent|success|warning|danger|$t)
 
 app.py (stdlib + lumen, zero pip):
 from lumen import App
 app = App()
-@app.init
-def init(ctx): ...
-@app.action("name")
-def fn(ctx, args): ...
-ctx: state, storage, db.query/exec(sql,p), open_file(types), pick_attachment(subdir,types,title)->{rel_path,name,size}|None, save_attachment(name,bytes,subdir)->rel_path, open_attachment(p), save_file(name,data), confirm(title,desc,verb), progress(label,done,total), toast(msg), celebrate("confetti"|"stars"|"sparkles"), print_html(html,title), focus(id), remedy(field,msg), start_timer(action,ms,repeat), stop_timer(action=None), copy_text(t), play_sound("chime"|"bell"|"cheer"|"buzzer"|"tick"), speak(t), http_json(url), ocr(x), ask_ai(p), transcribe(s), send_to_notes(t,b), add_calendar_event(t,d,tm,n), pick_contact(q), compose_mail(to,subj,b), notify(t,b), serve_static_preview({"index.html":h}), open_url(u), format_date/time/number.
+@app.init / @app.action("name") -> def fn(ctx, args): ...
+ctx: state, storage, db.query/exec(sql,p), open_file(types), pick_attachment(sub,types,t), save_attachment(n,b,sub), open_attachment(p), save_file(n,d), confirm(t,d,v), print(c,t,sub,fmt,landscape,pdf_only), print_html(h,t), record_audio(t,max_s,sub), play_audio(p), stop_audio(), schedule_reminder(id,t,b,at,rep), cancel_reminder(id), list_reminders(), progress(l,d,tot), toast(m), celebrate("confetti"|"stars"|"sparkles"), focus(id), remedy(f,m), start_timer(a,ms,rep), stop_timer(a), copy_text(t), play_sound("chime"|"bell"|"cheer"|"buzzer"|"tick"), speak(t), http_json(u), ocr(x), ask_ai(p), transcribe(x), send_to_notes(t,b), add_calendar_event(t,d,tm,n), pick_contact(q), compose_mail(to,s,b), notify(t,b), serve_static_preview({"index.html":h}), open_url(u), format_date/time/number.
 """
 
 FULL_GUIDE = COMPACT_GUIDE + """
@@ -68,10 +64,10 @@ Rules:
   * `image`: use `fit: "cover"`, `fill: true`, and `caption: "$caption"` for full-bleed photo frames with high-contrast bottom captions.
   * `canvas`: for custom visual boards & spinning wheels, set `draggable: false`, `background: "clean"|"dark"`, `click_action`, and draw items with `kind: "rect"|"circle"|"wedge"|"pill"|"text"|"emoji"|"image"`, hex `fill`/`stroke`, `rotation` (animated smoothly when updated!), `start_angle`, and `sweep_angle`.
   * `ctx.celebrate("confetti"|"stars"|"sparkles")` for playful completions, trivia wins, and date-night reveals alongside `ctx.play_sound(...)`.
-  * `html_preview` renders real styled HTML/CSS/SVG offline via WeasyPrint (supports Flexbox, Grid, tables, inline SVG, and local `assets/`/`data/` images—NO JS). For printable 1-page reports (doctor summaries, invoices, schedules), render styled HTML in `html_preview` AND add a "Print / Save PDF" button calling `ctx.print_html(html, title="...")` (plus optional `ctx.save_file("report.html", html)`). Use `ctx.serve_static_preview` + `ctx.open_url` only if interactive browser JS is explicitly needed.
-- Also use standard native LumenKit controls where they fit best: `progress` for progress/countdown bars, `group` with `tone: "danger"|"warning"|"success"` for prominent banners, `visible: "$flag"` to show/hide sections, `button` `size: "large"` for messy-hands/kid/low-vision targets, `secret: true` for PIN fields, `list` items with optional `"tone"`, `ctx.start_timer`/`stop_timer`, `ctx.play_sound`/`ctx.speak`, and `ctx.copy_text`.
+  * `html_preview` renders real styled HTML/CSS/SVG offline via WeasyPrint (supports Flexbox, Grid, tables, inline SVG, and local `assets/`/`data/` images—NO JS). For printable 1-page reports (doctor summaries, invoices, schedules), render styled HTML in `html_preview` AND add a "Print / Save PDF" button calling `ctx.print_html(html, title="...")` or `ctx.print(content, title=..., format="markdown"|"html"|"image", pdf_only=...)` (plus optional `ctx.save_file("report.html", html)`). Use `ctx.serve_static_preview` + `ctx.open_url` only if interactive browser JS is explicitly needed.
+- Also use standard native LumenKit controls where they fit best: `progress` for progress/countdown bars, `group` with `tone: "danger"|"warning"|"success"` for prominent banners, `visible: "$flag"` to show/hide sections, `button` `size: "large"` for messy-hands/kid/low-vision targets, `secret: true` for PIN fields, `form` inline field kinds (`kind: "choice"|"switch"|"date"`), `list` multi-select checkboxes (`checked: "$keys"`, `change_action`, `style: "rows"|"chips"`) or optional item `"tone"`, `audio` inline voice players (`size: "large"` for 1-tap playback), `ctx.record_audio()` / `ctx.play_audio()` for voice greetings & memos, `ctx.schedule_reminder()` / `cancel_reminder()` / `list_reminders()` for alerts that fire even while the app is closed (with optional `@app.action("reminder_opened")`), `ctx.start_timer`/`stop_timer`, `ctx.play_sound`/`ctx.speak`, and `ctx.copy_text`.
 - Local-LAN phone/tablet companion: Users can opt in via Actions -> Share on Wi-Fi... in the running app to show a QR code so phones/tablets on the SAME Wi-Fi see a live responsive web view synced with this desktop app. Build same-Wi-Fi shared apps (household care log, babysitter dashboard, family trivia buzzers, on-site customer quote, pantry/store lookup) directly, set `"companion": {"default_mode": "read_only"}` for view-first dashboards or `"interactive"` for multi-phone tapping, mark desktop-only controls (trivia answer keys, PIN admin panels) with `"host_only": true`, read `args.get("_client", {}).get("name")` to attribute entries/buzzers, and add a `NOTE:` telling the user to open Actions -> Share on Wi-Fi... to connect phones on the same Wi-Fi.
-- Be honest about platform boundaries: LumenStep Personal Apps run privately & locally on this computer (no away-from-home cloud sync over cellular/internet, no background scheduler when the app is closed, no live microphone recording). If a request requires true away-from-home internet cloud sync or always-on background daemons, reply with `CANNOT:` explaining clearly + offering the local Wi-Fi companion alternative. If a request is mostly buildable with a small caveat (like same-Wi-Fi sharing, CSV export from spreadsheets, or attaching an existing audio file instead of live mic recording), build the best local version and add a concise `NOTE:` line explaining the caveat honestly.
+- Be honest about platform boundaries: LumenStep Personal Apps run privately & locally on this computer (no away-from-home cloud sync over cellular/internet). If a request requires true away-from-home internet cloud sync, reply with `CANNOT:` explaining clearly + offering the local Wi-Fi companion alternative. If a request is mostly buildable with a small caveat (like same-Wi-Fi sharing or CSV export from spreadsheets), build the best local version and add a concise `NOTE:` line explaining the caveat honestly.
 - Use the "image" node bound to a relative attachment path (returned by ctx.pick_attachment()) to display attached photos on screen.
 - For OCR auto-fill from an image receipt: call att = ctx.pick_attachment(types=["png","jpg","jpeg"]), run text = ctx.ocr(att["rel_path"]), parse values (with regex/dates and optionally ctx.ask_ai(...)), populate the form's state keys, and keep att["rel_path"] in state so saving links the receipt.
 - For table rows, include a unique string "key" in every row dict and bind "columns" as [{"key":"col","label":"Label"},...]. For list items, use {"key":"id","title":"...","detail":"...","icon":"...","tone":"..."} (tone optional).
@@ -382,7 +378,8 @@ def _normalize_manifest(manifest: dict[str, Any]) -> dict[str, Any]:
         if node.get('type') == 'form' and state is not None:
             for fld in node.get('fields') or []:
                 if isinstance(fld, dict) and isinstance(fld.get('key'), str) and fld['key']:
-                    state.setdefault(fld['key'], '')
+                    default_val: Any = False if fld.get('kind') == 'switch' else ''
+                    state.setdefault(fld['key'], default_val)
         if 'sidebar' in node:
             _walk(node['sidebar'])
         if 'detail' in node:

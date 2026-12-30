@@ -93,13 +93,13 @@ ICON_ACCENTS: dict[str, tuple[str, str]] = {
 NODE_TYPES = frozenset({
     'split', 'tabs', 'tab_sidebar', 'stack', 'group', 'scroll', 'toolbar',
     'form', 'table', 'list', 'reader', 'chart', 'stat', 'progress', 'editor',
-    'markdown', 'html_preview', 'canvas', 'image', 'card_grid',
+    'markdown', 'html_preview', 'canvas', 'image', 'card_grid', 'audio',
     'button', 'choice', 'segments', 'search', 'text', 'switch', 'field',
 })
 
 INTERACTIVE_NODE_TYPES = frozenset({
     'button', 'choice', 'segments', 'search', 'switch', 'field',
-    'editor', 'table', 'list', 'reader', 'canvas', 'form', 'card_grid',
+    'editor', 'table', 'list', 'reader', 'canvas', 'form', 'card_grid', 'audio',
 })
 
 CONTAINER_NODE_TYPES = frozenset({'split', 'tabs', 'tab_sidebar', 'stack', 'group', 'scroll', 'toolbar'})
@@ -109,6 +109,8 @@ IMPORTED_BANNED_IMPORTS = frozenset({'ctypes', 'cffi', 'pty'})
 
 BUTTON_ROLES = frozenset({'primary', 'tonal', 'outlined', 'subtle'})
 BUTTON_SIZES = frozenset({'normal', 'large'})
+FORM_FIELD_KINDS = frozenset({'text', 'choice', 'switch', 'date'})
+LIST_STYLES = frozenset({'rows', 'chips'})
 TEXT_ROLES = frozenset({'caption', 'metadata', 'label', 'medium', 'action', 'body', 'heading', 'cardTitle', 'title', 'display'})
 TONES = frozenset({'ink', 'secondary', 'accent', 'success', 'warning', 'danger'})
 WINDOW_APPEARANCES = frozenset({'system', 'light', 'dark'})
@@ -281,8 +283,11 @@ def _trust_key(app_dir: Path, salt: str) -> str:
     return hmac.new(salt.encode('utf-8'), resolved.encode('utf-8'), hashlib.sha256).hexdigest()
 
 
-def _trust_mac(salt: str, resolved: str, origin: str, hosts: list[str]) -> str:
-    body = json.dumps({'path': resolved, 'origin': origin, 'hosts': sorted(hosts)}, sort_keys=True)
+def _trust_mac(salt: str, resolved: str, origin: str, hosts: list[str], allow_reminders: bool | None = None) -> str:
+    payload: dict[str, Any] = {'path': resolved, 'origin': origin, 'hosts': sorted(hosts)}
+    if allow_reminders is not None:
+        payload['allow_reminders'] = bool(allow_reminders)
+    body = json.dumps(payload, sort_keys=True)
     return hmac.new(salt.encode('utf-8'), body.encode('utf-8'), hashlib.sha256).hexdigest()
 
 
@@ -295,7 +300,8 @@ def mark_local_app(app_dir: str | Path, *, grants: dict[str, Any] | None = None)
         'origin': 'local',
         'hosts': hosts,
         'allow_network': True,
-        'mac': _trust_mac(store['salt'], resolved, 'local', hosts),
+        'allow_reminders': True,
+        'mac': _trust_mac(store['salt'], resolved, 'local', hosts, allow_reminders=True),
     }
     store['apps'][_trust_key(Path(resolved), store['salt'])] = entry
     _save_trust_store(store)
@@ -308,12 +314,14 @@ def set_app_grants(app_dir: str | Path, grants: dict[str, Any], *, origin: str =
     store = _load_trust_store()
     hosts = _clean_hosts(grants.get('hosts'))
     allow_net = bool(grants.get('allow_network')) if norm_origin == 'imported' else True
+    allow_rem = bool(grants.get('allow_reminders')) if norm_origin == 'imported' else True
     entry = {
         'path': resolved,
         'origin': norm_origin,
         'hosts': hosts,
         'allow_network': allow_net,
-        'mac': _trust_mac(store['salt'], resolved, norm_origin, hosts),
+        'allow_reminders': allow_rem,
+        'mac': _trust_mac(store['salt'], resolved, norm_origin, hosts, allow_reminders=allow_rem),
     }
     store['apps'][_trust_key(Path(resolved), store['salt'])] = entry
     _save_trust_store(store)
@@ -327,15 +335,20 @@ def get_app_grants(app_dir: str | Path) -> dict[str, Any]:
     if isinstance(entry, dict):
         origin = 'local' if entry.get('origin') == 'local' else 'imported'
         hosts = _clean_hosts(entry.get('hosts'))
-        expected = _trust_mac(store['salt'], resolved, origin, hosts)
-        if hmac.compare_digest(str(entry.get('mac') or ''), expected):
+        has_rem = 'allow_reminders' in entry
+        allow_rem = bool(entry.get('allow_reminders')) if has_rem else (origin == 'local')
+        stored_mac = str(entry.get('mac') or '')
+        expected_new = _trust_mac(store['salt'], resolved, origin, hosts, allow_reminders=allow_rem)
+        expected_legacy = _trust_mac(store['salt'], resolved, origin, hosts, allow_reminders=None)
+        if hmac.compare_digest(stored_mac, expected_new) or (not has_rem and hmac.compare_digest(stored_mac, expected_legacy)):
             return {
                 'origin': origin,
                 'origin_kind': origin,
                 'hosts': hosts,
                 'allow_network': bool(entry.get('allow_network')) if origin == 'imported' else True,
+                'allow_reminders': allow_rem if origin == 'imported' else True,
             }
-    return {'origin': 'imported', 'origin_kind': 'folder', 'hosts': [], 'allow_network': False}
+    return {'origin': 'imported', 'origin_kind': 'folder', 'hosts': [], 'allow_network': False, 'allow_reminders': False}
 
 
 def _dock_config_path() -> Path:
@@ -666,18 +679,21 @@ def validate_personal_app(
     grants = manifest.get('grants', {})
     if grants is not None and not isinstance(grants, dict):
         errors.append({'path': 'grants', 'error': '"grants" must be an object.', 'fix': 'Use {} or {"hosts": ["example.com"]}.'})
-    elif isinstance(grants, dict) and 'hosts' in grants:
-        if not isinstance(grants['hosts'], list):
-            errors.append({'path': 'grants.hosts', 'error': '"grants.hosts" must be a list of hostnames.', 'fix': 'List bare hostnames like "api.open-meteo.com".'})
-        else:
-            for i, h_item in enumerate(grants['hosts']):
-                hs = str(h_item or '').strip().lower()
-                if not HOST_RE.match(hs):
-                    errors.append({
-                        'path': f'grants.hosts[{i}]',
-                        'error': f'Invalid hostname "{h_item}".',
-                        'fix': 'Use a bare hostname without scheme or path.',
-                    })
+    elif isinstance(grants, dict):
+        if 'hosts' in grants:
+            if not isinstance(grants['hosts'], list):
+                errors.append({'path': 'grants.hosts', 'error': '"grants.hosts" must be a list of hostnames.', 'fix': 'List bare hostnames like "api.open-meteo.com".'})
+            else:
+                for i, h_item in enumerate(grants['hosts']):
+                    hs = str(h_item or '').strip().lower()
+                    if not HOST_RE.match(hs):
+                        errors.append({
+                            'path': f'grants.hosts[{i}]',
+                            'error': f'Invalid hostname "{h_item}".',
+                            'fix': 'Use a bare hostname without scheme or path.',
+                        })
+        if 'reminders' in grants and not isinstance(grants['reminders'], bool):
+            errors.append({'path': 'grants.reminders', 'error': '"grants.reminders" must be a boolean.', 'fix': 'Set "reminders": true or false.'})
 
     companion = manifest.get('companion')
     if companion is not None:
@@ -820,10 +836,35 @@ def validate_personal_app(
                         fkeys.add(fk)
                     if not str(fld.get('label') or '').strip():
                         errors.append({'path': f'{fpath}.label', 'error': 'Form field needs a label.', 'fix': 'Add a readable "label".'})
+                    fkind = fld.get('kind', 'text')
+                    if not isinstance(fkind, str) or fkind not in FORM_FIELD_KINDS:
+                        errors.append({
+                            'path': f'{fpath}.kind',
+                            'error': f'Invalid form field kind "{fkind}".',
+                            'fix': f'Use one of: {", ".join(sorted(FORM_FIELD_KINDS))}.',
+                        })
+                    elif fkind == 'choice':
+                        fopts = fld.get('options')
+                        if fopts is None:
+                            errors.append({'path': f'{fpath}.options', 'error': 'Choice form field needs "options".', 'fix': 'Provide a list or "$state_key".'})
+                        elif isinstance(fopts, str):
+                            check_binding(fopts, f'{fpath}.options')
+                        elif not isinstance(fopts, list):
+                            errors.append({'path': f'{fpath}.options', 'error': 'Choice options must be a list or $state binding.', 'fix': 'Provide ["A", "B"] or "$options".'})
+                    if 'change_action' in fld and fld['change_action'] is not None:
+                        fact = fld['change_action']
+                        if not isinstance(fact, str) or not ACTION_RE.match(fact):
+                            errors.append({'path': f'{fpath}.change_action', 'error': f'Invalid action name "{fact}".', 'fix': 'Use snake_case handler names.'})
+                        else:
+                            action_refs.append((f'{fpath}.change_action', fact))
                     if fk and fk not in state:
                         warnings.append({'path': f'{fpath}.key', 'warning': f'Field key "{fk}" not declared in initial state; defaulting to empty string.'})
             if node.get('action') is None and node.get('submit_action') is None:
                 warnings.append({'path': path, 'warning': 'Form has no submit action.'})
+        elif ntype == 'list':
+            lstyle = node.get('style', 'rows')
+            if not isinstance(lstyle, str) or lstyle not in LIST_STYLES:
+                errors.append({'path': f'{path}.style', 'error': f'Invalid list style "{lstyle}".', 'fix': 'Use "rows" or "chips".'})
         elif ntype == 'table':
             cols = node.get('columns')
             if cols is not None and not isinstance(cols, list) and _binding_key(cols) is None:
@@ -861,6 +902,17 @@ def validate_personal_app(
                 errors.append({'path': f'{path}.fit', 'error': f'Invalid image fit "{fit}".', 'fix': 'Use "contain" or "cover".'})
             if not str(node.get('label') or node.get('placeholder') or node.get('accessibility_label') or '').strip():
                 warnings.append({'path': f'{path}.label', 'warning': 'Image has no label or placeholder for accessibility.'})
+        elif ntype == 'audio':
+            src = node.get('src', node.get('value', node.get('path')))
+            if src is not None and not isinstance(src, str):
+                errors.append({'path': f'{path}.src', 'error': 'Audio "src" must be a $state binding or relative path string.', 'fix': 'Bind "src": "$audio_path".'})
+            elif isinstance(src, str) and _binding_key(src) is None and src:
+                rel = Path(src)
+                if rel.is_absolute() or '..' in rel.parts:
+                    errors.append({'path': f'{path}.src', 'error': 'Static audio path must be relative inside assets/ or data/.', 'fix': 'Use "assets/..." or bind to a state key returned by ctx.record_audio().'})
+            asize = node.get('size', 'normal')
+            if asize not in BUTTON_SIZES:
+                errors.append({'path': f'{path}.size', 'error': f'Invalid audio size "{asize}".', 'fix': 'Use "normal" or "large".'})
         elif ntype == 'toolbar':
             toolbar_nodes.append((path, node))
         elif ntype == 'split':
@@ -1018,12 +1070,14 @@ def capabilities_for_app(manifest: dict[str, Any], source_py: str) -> dict[str, 
         'uses_files': 'open_file(' in src or 'save_file(' in src or 'open_folder(' in src,
         'uses_ai_media': any(tok in src for tok in ('ctx.ocr(', 'ctx.transcribe(', 'ctx.ask_ai(', 'ctx.send_to_notes(')),
         'uses_timers': 'start_timer(' in src,
-        'uses_audio': 'play_sound(' in src or 'speak(' in src,
+        'uses_reminders': 'schedule_reminder(' in src or bool((manifest.get('grants') or {}).get('reminders') if isinstance(manifest.get('grants'), dict) else False),
+        'uses_microphone': 'record_audio(' in src,
+        'uses_audio': 'play_sound(' in src or 'speak(' in src or 'play_audio(' in src or '"audio"' in json.dumps(manifest.get('root') or {}),
         'uses_clipboard': 'copy_text(' in src,
         'uses_canvas': '"canvas"' in root_dump,
         'uses_card_grid': '"card_grid"' in root_dump,
         'uses_html_preview': '"html_preview"' in root_dump,
-        'uses_print': 'print_html(' in src,
+        'uses_print': 'print_html(' in src or 'ctx.print(' in src,
         'uses_custom_mood': any(k in win for k in ('appearance', 'accent', 'tinted', 'text_scale', 'chrome')),
         'supports_companion': isinstance(manifest.get('companion'), dict) or '"host_only"' in root_dump or '_client' in src,
     }
@@ -2336,6 +2390,7 @@ def install_lumenapp(
     *,
     target_root: Path | None = None,
     allow_network: bool = False,
+    allow_reminders: bool = False,
 ) -> dict[str, Any]:
     """Unpack a verified `.lumenapp` archive into `~/Apps/<Name>/` as an isolated imported app."""
     info = inspect_lumenapp(bundle_path)
@@ -2376,7 +2431,11 @@ def install_lumenapp(
 
     _atomic_write_text(dest / 'app.json', json.dumps(manifest, indent=2) + '\n', mode=0o644)
     _atomic_write_text(dest / 'app.py', info['app_py'], mode=0o644)
-    set_app_grants(dest, {'hosts': hosts, 'allow_network': bool(allow_network)}, origin='imported')
+    set_app_grants(
+        dest,
+        {'hosts': hosts, 'allow_network': bool(allow_network), 'allow_reminders': bool(allow_reminders)},
+        origin='imported',
+    )
     slug = slugify_app_name(dest.name)
     return {
         'ok': True,
@@ -2387,5 +2446,6 @@ def install_lumenapp(
         'path': str(dest.resolve()),
         'origin': 'imported',
         'allow_network': bool(allow_network),
+        'allow_reminders': bool(allow_reminders),
         'capabilities': info['capabilities'],
     }

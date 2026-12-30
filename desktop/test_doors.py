@@ -239,6 +239,11 @@ class NeedsTest(unittest.TestCase):
             self.assertFalse(desktop_services.has_schedule(folder / 'threads.json'))
             (folder / 'threads.json').write_text(json.dumps({'threads': [{'id': 'a', 'schedule': {}}]}, indent=2))
             self.assertTrue(desktop_services.has_schedule(folder / 'threads.json'))
+            self.assertFalse(desktop_services.has_personal_reminders(folder / 'personal-app-reminders.json'))
+            (folder / 'personal-app-reminders.json').write_text(json.dumps({'reminders': []}), encoding='utf-8')
+            self.assertFalse(desktop_services.has_personal_reminders(folder / 'personal-app-reminders.json'))
+            (folder / 'personal-app-reminders.json').write_text(json.dumps({'reminders': [{'id': 'oil'}]}), encoding='utf-8')
+            self.assertTrue(desktop_services.has_personal_reminders(folder / 'personal-app-reminders.json'))
 
 
 if __name__ == '__main__':

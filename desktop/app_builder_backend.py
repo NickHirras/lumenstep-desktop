@@ -602,6 +602,7 @@ def handle_rpc(req: dict[str, Any]) -> dict[str, Any]:
         return personal_apps.install_lumenapp(
             str(req.get('bundle') or ''),
             allow_network=bool(req.get('allow_network')),
+            allow_reminders=bool(req.get('allow_reminders')),
         )
     if op == 'ai_create':
         akey = str(req.get('author_key') or '').strip()

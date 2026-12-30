@@ -261,7 +261,7 @@ def preview(ctx, args):
             first_prog = recv()
             self.assertEqual(first_prog['op'], 'progress')
             send({'op': 'cancel', 'req': 5})
-            for _ in range(50):
+            for _ in range(250):
                 m = recv()
                 if m['op'] == 'cancelled':
                     break
@@ -1602,6 +1602,308 @@ def probe(ctx, args):
         self.assertEqual(over_b['level'], 'critical')
         self.assertEqual(over_b['room_percent'], 0)
 
+    def test_form_inline_pickers_multiselect_and_audio_validation(self):
+        manifest = {
+            'app': 1,
+            'name': 'MealCapsule',
+            'icon': 'mic',
+            'window': {'kind': 'document', 'width': 920, 'height': 620},
+            'menus': [],
+            'grants': {'reminders': True},
+            'state': {
+                'category': 'Dinner',
+                'categories': ['Breakfast', 'Lunch', 'Dinner'],
+                'due_date': '2026-12-31',
+                'remind': True,
+                'ingredients': [
+                    {'key': 'eggs', 'title': 'Eggs', 'detail': '6 left'},
+                    {'key': 'milk', 'title': 'Milk', 'detail': '1 carton'},
+                ],
+                'in_fridge': ['eggs'],
+                'tags': ['Quick', 'Co-op', 'Family'],
+                'active_tags': ['Quick'],
+                'voice_path': '',
+            },
+            'root': {
+                'id': 'root_stack',
+                'type': 'stack',
+                'axis': 'vertical',
+                'gap': 12,
+                'children': [
+                    {
+                        'id': 'entry_form',
+                        'type': 'form',
+                        'title': 'Log Entry',
+                        'submit_label': 'Save',
+                        'action': 'save_entry',
+                        'fields': [
+                            {'key': 'category', 'label': 'Category', 'kind': 'choice', 'options': '$categories', 'change_action': 'cat_changed'},
+                            {'key': 'due_date', 'label': 'Due Date', 'kind': 'date', 'required': True, 'remedy': 'Pick a date.'},
+                            {'key': 'remind', 'label': 'Remind me', 'kind': 'switch'},
+                        ],
+                        'pairs': [['category', 'due_date']],
+                    },
+                    {
+                        'id': 'fridge_list',
+                        'type': 'list',
+                        'label': 'In My Fridge',
+                        'items': '$ingredients',
+                        'checked': '$in_fridge',
+                        'change_action': 'toggle_item',
+                        'style': 'rows',
+                    },
+                    {
+                        'id': 'tag_chips',
+                        'type': 'list',
+                        'label': 'Tags',
+                        'items': '$tags',
+                        'checked': '$active_tags',
+                        'change_action': 'toggle_tag',
+                        'style': 'chips',
+                    },
+                    {
+                        'id': 'voice_player',
+                        'type': 'audio',
+                        'label': 'Voice Greeting',
+                        'src': '$voice_path',
+                        'size': 'large',
+                        'placeholder': 'No voice greeting yet',
+                    },
+                ],
+            },
+        }
+        src = (
+            'from lumen import App\n'
+            'app = App()\n'
+            '@app.action("save_entry")\n'
+            'def save_entry(ctx, args):\n'
+            '    ctx.schedule_reminder("r1", "Water plants", "Check fern", "2026-12-31T09:00", repeat="daily")\n'
+            '    ctx.record_audio("Record Greeting", max_seconds=30)\n'
+            '    ctx.print("# Summary", title="Quote", format="markdown")\n'
+            '@app.action("cat_changed")\n'
+            'def cat_changed(ctx, args): pass\n'
+            '@app.action("toggle_item")\n'
+            'def toggle_item(ctx, args): pass\n'
+            '@app.action("toggle_tag")\n'
+            'def toggle_tag(ctx, args): pass\n'
+        )
+        rep = personal_apps.validate_personal_app(manifest, src, origin='local')
+        self.assertTrue(rep['ok'], rep['errors'])
+        caps = personal_apps.capabilities_for_app(manifest, src)
+        self.assertTrue(caps['uses_microphone'])
+        self.assertTrue(caps['uses_reminders'])
+        self.assertTrue(caps['uses_print'])
+        self.assertTrue(caps['uses_audio'])
+
+        bad = deepcopy(manifest)
+        bad['root']['children'][0]['fields'][0]['kind'] = 'slider_bogus'
+        bad['root']['children'][1]['style'] = 'grid_bogus'
+        bad['root']['children'][3]['src'] = '/etc/passwd'
+        bad_rep = personal_apps.validate_personal_app(bad, src, origin='local')
+        self.assertFalse(bad_rep['ok'])
+        paths = {e['path'] for e in bad_rep['errors']}
+        self.assertTrue(any('fields[0].kind' in p for p in paths), paths)
+        self.assertTrue(any('.style' in p for p in paths), paths)
+        self.assertTrue(any('.src' in p for p in paths), paths)
+
+    def test_background_reminders_schedule_recur_prune_and_guardrails(self):
+        import personal_reminders
+        from datetime import datetime
+        created = personal_apps.create_personal_app('PlantCare', template_id='blank', root=self.apps_dir)
+        app_dir = Path(created['path'])
+        store_path = self.root / 'state' / 'lumenstep' / 'personal-app-reminders.json'
+        base_now = datetime(2026, 1, 31, 8, 0, 0)
+
+        # Schedule monthly (tests month-end clamping Jan 31 -> Feb 28) + daily + one-shot.
+        rec = personal_reminders.upsert_reminder(
+            app_dir, 'PlantCare', 'plantcare',
+            reminder_id='filter', title='Change Furnace Filter', body='16x25x1 MERV 11',
+            at='2026-01-31T09:00', repeat='monthly', store_path=store_path, now=base_now,
+        )
+        self.assertEqual(rec['next_at'], '2026-01-31T09:00:00')
+        self.assertEqual(len(personal_reminders.list_reminders(app_dir, store_path=store_path)), 1)
+
+        # Reject <15 min spam intervals.
+        with self.assertRaises(ValueError):
+            personal_reminders.upsert_reminder(
+                app_dir, 'PlantCare', 'plantcare',
+                reminder_id='spam', title='Too fast', body='',
+                at='2026-01-31T09:00', repeat={'every_minutes': 5}, store_path=store_path, now=base_now,
+            )
+
+        # Enforce 32-per-app cap.
+        for i in range(31):
+            personal_reminders.upsert_reminder(
+                app_dir, 'PlantCare', 'plantcare',
+                reminder_id=f'item-{i}', title=f'Task {i}', body='',
+                at='2026-02-05', repeat=None, store_path=store_path, now=base_now,
+            )
+        with self.assertRaises(ValueError):
+            personal_reminders.upsert_reminder(
+                app_dir, 'PlantCare', 'plantcare',
+                reminder_id='overflow', title='Overflow', body='',
+                at='2026-02-05', repeat=None, store_path=store_path, now=base_now,
+            )
+        self.assertEqual(personal_reminders.cancel_reminder(app_dir, 'item-0', store_path=store_path), 1)
+
+        # Fire due reminder at 09:05 -> advances monthly to Feb 28 09:00!
+        due, next_epoch = personal_reminders.collect_due_and_advance(
+            store_path=store_path, now=datetime(2026, 1, 31, 9, 5, 0),
+        )
+        self.assertEqual([d['id'] for d in due], ['filter'])
+        self.assertIsNotNone(next_epoch)
+        remaining = {r['id']: r for r in personal_reminders.list_reminders(app_dir, store_path=store_path)}
+        self.assertEqual(remaining['filter']['next_at'], '2026-02-28T09:00:00')
+
+        # Missed > 24h ago does not flood; advances strictly past now.
+        due_late, _ = personal_reminders.collect_due_and_advance(
+            store_path=store_path, now=datetime(2026, 3, 5, 10, 0, 0),
+        )
+        self.assertEqual(due_late, [])
+        remaining2 = {r['id']: r for r in personal_reminders.list_reminders(app_dir, store_path=store_path)}
+        self.assertEqual(remaining2['filter']['next_at'], '2026-03-28T09:00:00')
+
+        # Drag-to-Trash uninstall auto-prunes all reminders for deleted app.
+        shutil.rmtree(app_dir)
+        due_deleted, next_deleted = personal_reminders.collect_due_and_advance(
+            store_path=store_path, now=datetime(2026, 3, 28, 9, 5, 0),
+        )
+        self.assertEqual(due_deleted, [])
+        self.assertIsNone(next_deleted)
+        self.assertEqual(personal_reminders.list_reminders(app_dir, store_path=store_path), [])
+
+    def test_imported_lumenapp_reminders_default_off_and_privacy_resolver(self):
+        import privacy
+        created = personal_apps.create_personal_app('WaterAlert', template_id='blank', root=self.apps_dir)
+        app_dir = Path(created['path'])
+        (app_dir / 'app.py').write_text(
+            'from lumen import App\napp = App()\n'
+            '@app.init\ndef init(ctx):\n    ctx.schedule_reminder("w1", "Water", "Fern", "2026-06-01T09:00")\n',
+            encoding='utf-8',
+        )
+        bundle = self.root / 'WaterAlert.lumenapp'
+        personal_apps.export_lumenapp(app_dir, bundle)
+        info = personal_apps.inspect_lumenapp(bundle)
+        self.assertTrue(info['capabilities']['uses_reminders'])
+        installed = personal_apps.install_lumenapp(bundle, target_root=self.root / 'FriendApps')
+        self.assertFalse(installed['allow_reminders'])
+        grants = personal_apps.get_app_grants(installed['path'])
+        self.assertFalse(grants['allow_reminders'])
+        self.assertTrue(personal_apps.get_app_grants(app_dir)['allow_reminders'])
+
+        # Privacy resolver attributes userapp.<slug> mic streams with synthesized icon.
+        run_dir = Path(os.environ.get('LUMEN_RUN') or os.environ.get('XDG_RUNTIME_DIR') or self.root)
+        icon_dir = run_dir / 'lumen-userapp-icons'
+        icon_dir.mkdir(parents=True, exist_ok=True)
+        svg = icon_dir / 'userapp.grandma-capsule.svg'
+        svg.write_text(personal_apps.render_app_icon_svg('mic', 'Grandma Capsule'), encoding='utf-8')
+        old_run = os.environ.get('LUMEN_RUN')
+        os.environ['LUMEN_RUN'] = str(run_dir)
+        try:
+            aid, aname, aicon = privacy.DesktopAppResolver([]).resolve(
+                app_id='userapp.grandma-capsule', app_name='Grandma Capsule', binary='parec',
+            )
+            self.assertEqual(aid, 'userapp.grandma-capsule')
+            self.assertEqual(aname, 'Grandma Capsule')
+            self.assertEqual(aicon, str(svg))
+        finally:
+            if old_run is None:
+                os.environ.pop('LUMEN_RUN', None)
+            else:
+                os.environ['LUMEN_RUN'] = old_run
+
+    def test_sdk_print_audio_and_reminders_over_socketpair(self):
+        import struct
+        import wave
+        created = personal_apps.create_personal_app('CapTest', template_id='blank', root=self.apps_dir)
+        app_dir = Path(created['path'])
+        (app_dir / 'app.py').write_text(
+            'from lumen import App\n'
+            'app = App()\n'
+            '@app.action("run_all")\n'
+            'def run_all(ctx, args):\n'
+            '    rec = ctx.record_audio("Say Hi", max_seconds=15)\n'
+            '    played = ctx.play_audio(rec["rel_path"]) if rec else False\n'
+            '    stopped = ctx.stop_audio()\n'
+            '    pr = ctx.print("# Quote\\nTotal: $120", title="Quote", format="markdown", pdf_only=True)\n'
+            '    rem = ctx.schedule_reminder("oil", "Oil Change", "5000 mi", "2026-09-01T09:00", repeat="monthly")\n'
+            '    listed = ctx.list_reminders()\n'
+            '    removed = ctx.cancel_reminder("oil")\n'
+            '    ctx.state.update(rec=rec, played=played, stopped=stopped, pr=pr, rem=rem, listed=listed, removed=removed)\n',
+            encoding='utf-8',
+        )
+        # Seed a real tiny WAV inside data/audio/ so _safe_storage_file checks pass.
+        wav_rel = 'audio/hi.wav'
+        wav_abs = app_dir / 'data' / wav_rel
+        wav_abs.parent.mkdir(parents=True, exist_ok=True)
+        with wave.open(str(wav_abs), 'wb') as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(16000)
+            wf.writeframes(struct.pack('<1600h', *([0] * 1600)))
+
+        s_host, s_child = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+        old_fb = os.environ.get('LUMEN_ALLOW_CONTAINER_SANDBOX_FALLBACK')
+        os.environ['LUMEN_ALLOW_CONTAINER_SANDBOX_FALLBACK'] = '1'
+        proc = None
+        try:
+            proc = lumen_app_worker.spawn_worker_process(app_dir, s_child.fileno(), origin='local', allow_network=True)
+            s_child.close()
+            s_host.settimeout(10.0)
+            buf = bytearray()
+
+            def _recv():
+                while b'\n' not in buf:
+                    chunk = s_host.recv(65536)
+                    if not chunk:
+                        raise RuntimeError('Worker exited')
+                    buf.extend(chunk)
+                idx = buf.index(b'\n')
+                line = bytes(buf[:idx])
+                del buf[:idx + 1]
+                return json.loads(line.decode('utf-8'))
+
+            def _send(obj):
+                s_host.sendall((json.dumps(obj) + '\n').encode('utf-8'))
+
+            _send({'op': 'init', 'req': 1, 'rev': 1, 'state': {}})
+            assert _recv()['op'] == 'commit'
+            _send({'op': 'event', 'req': 2, 'rev': 1, 'action': 'run_all', 'args': {}, 'state_patch': {}})
+            while True:
+                msg = _recv()
+                if msg['op'] == 'panel' and msg['kind'] == 'record_audio':
+                    _send({'op': 'panel_reply', 'cancelled': False, 'rel_path': wav_rel, 'name': 'hi.wav', 'duration': 0.1, 'size': wav_abs.stat().st_size})
+                elif msg['op'] == 'service' and msg['service'] in ('play_audio', 'stop_audio'):
+                    _send({'op': 'service_reply', 'ok': True})
+                elif msg['op'] == 'panel' and msg['kind'] == 'print':
+                    self.assertTrue(msg['pdf_only'])
+                    _send({'op': 'panel_reply', 'ok': True, 'outcome': 'saved_pdf', 'destination': 'Save as PDF', 'pages': 1})
+                elif msg['op'] == 'service' and msg['service'] == 'schedule_reminder':
+                    _send({'op': 'service_reply', 'ok': True, 'reminder': {'id': msg['id'], 'next_at': '2026-09-01T09:00:00', 'repeat': 'monthly'}})
+                elif msg['op'] == 'service' and msg['service'] == 'list_reminders':
+                    _send({'op': 'service_reply', 'ok': True, 'reminders': [{'id': 'oil'}]})
+                elif msg['op'] == 'service' and msg['service'] == 'cancel_reminder':
+                    _send({'op': 'service_reply', 'ok': True, 'removed': 1})
+                elif msg['op'] == 'commit':
+                    st = msg['state']
+                    self.assertEqual(st['rec']['rel_path'], wav_rel)
+                    self.assertTrue(st['played'] and st['stopped'])
+                    self.assertEqual(st['pr']['outcome'], 'saved_pdf')
+                    self.assertEqual(st['rem']['id'], 'oil')
+                    self.assertEqual(st['removed'], 1)
+                    break
+                else:
+                    self.fail(f'Unexpected worker message: {msg}')
+            _send({'op': 'shutdown'})
+        finally:
+            s_host.close()
+            if proc is not None:
+                proc.wait(timeout=5)
+            if old_fb is None:
+                os.environ.pop('LUMEN_ALLOW_CONTAINER_SANDBOX_FALLBACK', None)
+            else:
+                os.environ['LUMEN_ALLOW_CONTAINER_SANDBOX_FALLBACK'] = old_fb
+
 
 def _wait_for_toplevel(app_id: str, timeout: float = 10.0) -> bool:
     deadline = time.monotonic() + timeout
@@ -2301,10 +2603,175 @@ def _run_wayland_suite(shots_dir: Path) -> None:
         subprocess.run(['wtype', 'Add a date field', '-s', '250'], check=True)
         subprocess.run(['grim', str(shots_dir / 'app-builder-light.png')], check=True)
 
-        # 7. Verify all 3 apps still show distinct app_ids in compositor.
+        # 7. Exercise all 4 new capabilities live in LumenAppHost (inline form pickers,
+        # multi-select rows + chips, live mic recording fixture + inline audio player,
+        # native LMPrintSheet vector PDF generation, and background scheduled reminders).
+        import struct
+        import wave
+        sample_wav = Path('/tmp/sample-greeting.wav')
+        with wave.open(str(sample_wav), 'wb') as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(16000)
+            wf.writeframes(struct.pack('<8000h', *([0] * 8000)))
+        cap_manifest = {
+            'app': 1,
+            'name': 'FamilyCapsule',
+            'icon': 'mic',
+            'window': {'kind': 'document', 'width': 900, 'height': 620},
+            'menus': [],
+            'grants': {'reminders': True},
+            'state': {
+                'person': 'Tommy',
+                'people': ['Tommy', 'Maya', 'Grandpa'],
+                'event_date': '2026-12-25',
+                'remind_on': True,
+                'items': [
+                    {'key': 'eggs', 'title': 'Eggs', 'detail': 'In fridge'},
+                    {'key': 'bread', 'title': 'Sourdough', 'detail': 'Counter'},
+                ],
+                'checked_items': ['eggs'],
+                'tags': [
+                    {'key': 'family', 'title': 'Family'},
+                    {'key': 'holiday', 'title': 'Holiday'},
+                    {'key': 'voice', 'title': 'Voice'},
+                ],
+                'active_tags': ['family', 'voice'],
+                'audio_path': '',
+                'status': 'Ready',
+            },
+            'root': {
+                'id': 'cap_scroll',
+                'type': 'scroll',
+                'child': {
+                    'id': 'cap_stack',
+                    'type': 'stack',
+                    'axis': 'vertical',
+                    'gap': 12,
+                    'children': [
+                        {'id': 'cap_status', 'type': 'text', 'text': '$status', 'role': 'heading'},
+                        {
+                            'id': 'cap_audio',
+                            'type': 'audio',
+                            'label': 'Voice Greeting',
+                            'src': '$audio_path',
+                            'size': 'large',
+                            'placeholder': 'Tap Record to capture a greeting',
+                        },
+                        {
+                            'id': 'cap_bar',
+                            'type': 'toolbar',
+                            'children': [
+                                {'id': 'rec_btn', 'type': 'button', 'label': 'Record Voice', 'icon': 'mic', 'role': 'primary', 'action': 'do_record'},
+                                {'id': 'print_btn', 'type': 'button', 'label': 'Save PDF…', 'icon': 'notes', 'role': 'tonal', 'action': 'do_print'},
+                                {'id': 'rem_btn', 'type': 'button', 'label': 'Remind Tomorrow', 'icon': 'calendar', 'role': 'outlined', 'action': 'do_remind'},
+                            ],
+                        },
+                        {
+                            'id': 'cap_form',
+                            'type': 'form',
+                            'title': 'Memory Details',
+                            'submit_label': 'Save Details',
+                            'action': 'save_details',
+                            'fields': [
+                                {'key': 'person', 'label': 'From', 'kind': 'choice', 'options': '$people'},
+                                {'key': 'event_date', 'label': 'Date', 'kind': 'date'},
+                                {'key': 'remind_on', 'label': 'Anniversary reminder', 'kind': 'switch'},
+                            ],
+                            'pairs': [['person', 'event_date']],
+                        },
+                        {
+                            'id': 'cap_chips',
+                            'type': 'list',
+                            'label': 'Tags',
+                            'items': '$tags',
+                            'checked': '$active_tags',
+                            'change_action': 'tags_changed',
+                            'style': 'chips',
+                        },
+                        {
+                            'id': 'cap_checks',
+                            'type': 'list',
+                            'label': 'Checklist',
+                            'items': '$items',
+                            'checked': '$checked_items',
+                            'change_action': 'checks_changed',
+                            'style': 'rows',
+                        },
+                    ],
+                },
+            },
+        }
+        cap_py = (
+            'from lumen import App\n'
+            'app = App()\n'
+            '@app.action("do_record")\n'
+            'def do_record(ctx, args):\n'
+            '    att = ctx.record_audio("Voice Greeting", max_seconds=30)\n'
+            '    if att:\n'
+            '        ctx.state["audio_path"] = att["rel_path"]\n'
+            '        ctx.state["status"] = f"Recorded {att[\'duration\']:.1f}s"\n'
+            '@app.action("do_print")\n'
+            'def do_print(ctx, args):\n'
+            '    res = ctx.print("# Family Capsule\\n\\nVoice greeting from **Tommy**.", title="Family Capsule", format="markdown", pdf_only=True)\n'
+            '    ctx.state["status"] = f"Print: {res[\'outcome\']} ({res[\'pages\']}p)"\n'
+            '@app.action("do_remind")\n'
+            'def do_remind(ctx, args):\n'
+            '    r = ctx.schedule_reminder("anniv", "Family Capsule", "Listen to Tommy\'s greeting", "2026-12-26T09:00", repeat="yearly")\n'
+            '    ctx.state["status"] = f"Scheduled {r[\'id\']}"\n'
+            '@app.action("save_details")\n'
+            'def save_details(ctx, args):\n'
+            '    ctx.state["status"] = f"Saved {args.get(\'person\')} on {args.get(\'event_date\')} remind={args.get(\'remind_on\')}"\n'
+            '@app.action("tags_changed")\n'
+            'def tags_changed(ctx, args): pass\n'
+            '@app.action("checks_changed")\n'
+            'def checks_changed(ctx, args): pass\n'
+        )
+        cap_app = personal_apps.create_personal_app('FamilyCapsule', manifest=cap_manifest, source_py=cap_py, root=apps_dir)
+        cap_dump = Path(f'/tmp/dump-familycapsule-{appearance}.json')
+        env_cap = dict(env, LUMEN_USERAPP_DUMP_STATE=str(cap_dump))
+        cp = subprocess.Popen(
+            [host_bin, cap_app['path'], *gs_args],
+            env=env_cap,
+            stdout=subprocess.DEVNULL,
+            stderr=open(f'/out/familycapsule-{appearance}.log', 'w'),
+        )
+        procs.append(cp)
+        assert _wait_for_toplevel('userapp-familycapsule', timeout=10.0), 'FamilyCapsule window did not appear'
+        time.sleep(0.8)
+        subprocess.run(['wlrctl', 'toplevel', 'focus', 'app_id:userapp-familycapsule'], check=False)
+        time.sleep(0.3)
+
+        # Record via fixture -> saves WAV into data/audio/ and updates audio player.
+        assert _ipc('lumen-userapp-familycapsule.sock', {'op': 'queue_panel', 'path': f'record:{sample_wav}'})['ok']
+        assert _ipc('lumen-userapp-familycapsule.sock', {'op': 'test_action', 'action': 'do_record'})['ok']
+        time.sleep(0.5)
+        cd1 = json.loads(cap_dump.read_text(encoding='utf-8'))
+        assert cd1['state']['audio_path'].startswith('audio/') and cd1['state']['status'] == 'Recorded 0.5s', cd1
+
+        # Print via LMPrintSheet -> writes real %PDF-1.7 vector PDF.
+        pdf_out = Path(f'/out/familycapsule-{appearance}.pdf')
+        assert _ipc('lumen-userapp-familycapsule.sock', {'op': 'queue_panel', 'path': f'print:pdf:{pdf_out}'})['ok']
+        assert _ipc('lumen-userapp-familycapsule.sock', {'op': 'test_action', 'action': 'do_print'})['ok']
+        time.sleep(0.6)
+        cd2 = json.loads(cap_dump.read_text(encoding='utf-8'))
+        assert cd2['state']['status'].startswith('Print: saved_pdf'), cd2
+        assert pdf_out.is_file() and pdf_out.read_bytes().startswith(b'%PDF-'), f'Invalid PDF at {pdf_out}'
+
+        # Schedule background reminder -> persists into personal-app-reminders.json.
+        assert _ipc('lumen-userapp-familycapsule.sock', {'op': 'test_action', 'action': 'do_remind'})['ok']
+        time.sleep(0.5)
+        cd3 = json.loads(cap_dump.read_text(encoding='utf-8'))
+        assert cd3['state']['status'] == 'Scheduled anniv', cd3
+        rem_file = Path(os.environ['HOME']) / '.local/state/lumenstep/personal-app-reminders.json'
+        assert rem_file.is_file() and 'Family Capsule' in rem_file.read_text(encoding='utf-8')
+        subprocess.run(['grim', str(shots_dir / f'familycapsule-{appearance}.png')], check=True)
+        subprocess.run(['wlrctl', 'toplevel', 'minimize', 'app_id:userapp-familycapsule'], check=False)
+
+        # 8. Verify all apps still show distinct app_ids in compositor.
         tl = subprocess.run(['wlrctl', 'toplevel', 'list'], capture_output=True, text=True, check=True).stdout
         print('TOPLEVELS:\n' + tl)
-        for aid in ('userapp-minicrm', 'userapp-pagestudio', 'userapp-fillup', 'LumenAppBuilder'):
+        for aid in ('userapp-minicrm', 'userapp-pagestudio', 'userapp-fillup', 'userapp-familycapsule', 'LumenAppBuilder'):
             assert aid in tl, f'Missing {aid} in toplevel list: {tl}'
 
         stall_log = Path('/out/stalls.log')

@@ -521,6 +521,32 @@ int main(int argc, const char **argv) {
     [chWin close];
     [chWin release];
 
+    // LMForm addControl: supports LMChoice + NSSwitchButton, pairing at >=420 and collapsing at 320.
+    {
+        LMForm *inlineForm = [[[LMForm alloc] initWithFrame:NSMakeRect(0, 0, 560, 420)
+            title:@"Entry" action:@"Save" resultExample:@"" delegate:nil] autorelease];
+        NSTextField *titleField = [inlineForm addField:@"title" label:@"Title" required:YES value:@"Oil" help:@"" remedy:@"Enter a title."];
+        LMChoice *catChoice = [[[LMChoice alloc] initWithFrame:NSMakeRect(0, 0, 140, 32)] autorelease];
+        [catChoice addItemsWithTitles:[NSArray arrayWithObjects:@"Car", @"Home", nil]];
+        [inlineForm addControl:@"category" label:@"Category" control:catChoice help:@"Pick a group."];
+        NSButton *remSwitch = [[[NSButton alloc] initWithFrame:NSMakeRect(0, 0, 180, 32)] autorelease];
+        [remSwitch setButtonType:NSSwitchButton];
+        [inlineForm addControl:@"remind" label:@"Remind me" control:remSwitch help:@""];
+        [inlineForm pairField:@"title" withField:@"category"];
+        assert([inlineForm controlForKey:@"title"] == titleField);
+        assert([inlineForm controlForKey:@"category"] == catChoice);
+        assert([inlineForm controlForKey:@"remind"] == remSwitch);
+        assert([[remSwitch title] isEqualToString:@"Remind me"]);
+        assert([inlineForm fieldForKey:@"category"] == nil);
+        [inlineForm contentHeightForWidth:520];
+        assert(fabs(NSMinY([titleField frame]) - NSMinY([catChoice frame])) < 1.0);
+        assert(NSMinX([catChoice frame]) > NSMaxX([titleField frame]));
+        [inlineForm contentHeightForWidth:320];
+        assert(NSMinY([catChoice frame]) > NSMaxY([titleField frame]));
+        assert([titleField nextKeyView] == catChoice);
+        assert([catChoice nextKeyView] == remSwitch);
+    }
+
     [pool drain];
     return 0;
 }

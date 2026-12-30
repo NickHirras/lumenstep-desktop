@@ -325,7 +325,14 @@ class DesktopAppResolver:
                 or (app_id or '').strip().removesuffix('.desktop')
                 or _slug(name_clean)
             )
-            return (canonical_id, name_clean, '')
+            icon_out = ''
+            if canonical_id.startswith('userapp.'):
+                rt = os.environ.get('LUMEN_RUN') or os.environ.get('XDG_RUNTIME_DIR')
+                if rt:
+                    cand_svg = Path(rt) / 'lumen-userapp-icons' / f'{canonical_id}.svg'
+                    if cand_svg.is_file():
+                        icon_out = str(cand_svg)
+            return (canonical_id, name_clean, icon_out)
         # 5. friendly built-in fallback map / title-cased non-generic binary
         for candidate in (portal_app_id, app_id, base_bin):
             if not isinstance(candidate, str) or not candidate.strip():

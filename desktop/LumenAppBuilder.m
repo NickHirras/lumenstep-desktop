@@ -3116,6 +3116,8 @@ static void bUpdateTheatreProgress(LMProgress *bar, NSDictionary *tele) {
     NSMutableArray *notes = [NSMutableArray array];
     if (bBool(caps, @"uses_database")) [notes addObject:@"Local SQLite database inside its own folder"];
     if (bBool(caps, @"uses_files")) [notes addObject:@"Open/Save files you choose"];
+    if (bBool(caps, @"uses_microphone")) [notes addObject:@"Microphone recording (only when you press Record)"];
+    if (bBool(caps, @"uses_reminders")) [notes addObject:@"Background reminders while closed (off unless you allow it)"];
     if (bBool(caps, @"uses_network")) [notes addObject:@"Network access (off unless you allow it)"];
     if (bBool(caps, @"supports_companion")) [notes addObject:@"Wi-Fi Companion layout (off until you choose Share on Wi-Fi…; starts View only)"];
     if (![notes count]) [notes addObject:@"Runs offline in its own folder"];
@@ -3129,12 +3131,18 @@ static void bUpdateTheatreProgress(LMProgress *bar, NSDictionary *tele) {
                                    target:self
                                    action:@selector(bundleReviewDone:)];
     [sheet setConstructive:YES];
+    if (bBool(caps, @"uses_reminders")) {
+        [sheet offerOption:@"Allow background reminders while closed"];
+    }
 }
 
 - (void)bundleReviewDone:(LMReview *)sheet {
     if (![sheet confirmed] || ![pendingBundlePath length]) return;
+    BOOL allowReminders = [sheet optionChecked];
     NSDictionary *res = bCallBackend([NSDictionary dictionaryWithObjectsAndKeys:
-        @"install_bundle", @"op", pendingBundlePath, @"bundle", [NSNumber numberWithBool:NO], @"allow_network", nil]);
+        @"install_bundle", @"op", pendingBundlePath, @"bundle",
+        [NSNumber numberWithBool:NO], @"allow_network",
+        [NSNumber numberWithBool:allowReminders], @"allow_reminders", nil]);
     [pendingBundlePath release]; pendingBundlePath = nil;
     if (!bBool(res, @"ok")) {
         [statusLabel setStringValue:bStr(res, @"error")];

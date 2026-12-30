@@ -560,6 +560,42 @@ class Store:
             self.changed()
         return bool(removed)
 
+    def personal_app_reminder(self, *, slug, app_name, reminder_id, summary, body='', opens=None):
+        """Deliver a scheduled reminder for a Personal App (`userapp.<slug>`) without executing app code."""
+        source = f'userapp.{slug}'
+        mode = self.modes.get(source, 'panel')
+        key = f'personal-reminder:{slug}:{reminder_id}'
+        previous = next((e for e in self.entries.values() if e.notice_key == key), None)
+        if previous:
+            self._remove(previous)
+        if mode == 'off':
+            if previous:
+                self.changed()
+            return None
+        display = clean(app_name, 64) or 'App'
+        self.names[source] = display
+        actions = {'default': clean(f'Open {display}', 80), 'snooze': 'Snooze 15 min'}
+        entry = Entry(
+            previous.id if previous else self.next_id(),
+            None,
+            source,
+            display,
+            clean(summary, 240),
+            clean(body, 512),
+            actions,
+            datetime.now(),
+            (source, 'reminder', str(reminder_id), ''),
+            False,
+            False,
+            False,
+            False,
+            False,
+            notice_key=key,
+            opens=opens,
+        )
+        self.insert(entry, {'category': 'x-lumenstep.reminder', 'x-lumenstep-reminder': key}, -1, mode, True)
+        return entry
+
     def set_sharing_privacy(self, active):
         flag = bool(active)
         if self.sharing_privacy == flag:
@@ -697,7 +733,10 @@ class Store:
             return False
         if entry.notice_key:
             if callable(entry.opens):
-                entry.opens()
+                try:
+                    entry.opens(key)
+                except TypeError:
+                    entry.opens()
             entry.seen = True
             if entry.attention or entry.standing:
                 self.changed()  # stays until its condition clears

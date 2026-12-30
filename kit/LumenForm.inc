@@ -119,6 +119,53 @@
 - (BOOL)accessibilityRequired { return required; }
 @end
 
+@interface LMFormControlEntry : NSObject {
+@public
+    NSString *key, *help, *pairedWithKey;
+    NSTextField *fieldLabel, *hint;
+    NSControl *control;
+    BOOL inlineLabel;
+}
+@end
+
+@implementation LMFormControlEntry
+- (void)dealloc {
+    [key release]; [help release]; [pairedWithKey release];
+    [fieldLabel release]; [hint release]; [control release];
+    [super dealloc];
+}
+@end
+
+static NSString *lmFormEntryKey(id entry) {
+    if ([entry isKindOfClass:[LMFormInput class]]) return ((LMFormInput *)entry)->key;
+    if ([entry isKindOfClass:[LMFormControlEntry class]]) return ((LMFormControlEntry *)entry)->key;
+    return nil;
+}
+
+static NSString *lmFormEntryPair(id entry) {
+    if ([entry isKindOfClass:[LMFormInput class]]) return ((LMFormInput *)entry)->pairedWithKey;
+    if ([entry isKindOfClass:[LMFormControlEntry class]]) return ((LMFormControlEntry *)entry)->pairedWithKey;
+    return nil;
+}
+
+static void lmFormEntrySetPair(id entry, NSString *pairKey) {
+    if ([entry isKindOfClass:[LMFormInput class]]) {
+        LMFormInput *in = (LMFormInput *)entry;
+        [in->pairedWithKey release];
+        in->pairedWithKey = [pairKey copy];
+    } else if ([entry isKindOfClass:[LMFormControlEntry class]]) {
+        LMFormControlEntry *ce = (LMFormControlEntry *)entry;
+        [ce->pairedWithKey release];
+        ce->pairedWithKey = [pairKey copy];
+    }
+}
+
+static NSControl *lmFormEntryControl(id entry) {
+    if ([entry isKindOfClass:[LMFormInput class]]) return (NSControl *)entry;
+    if ([entry isKindOfClass:[LMFormControlEntry class]]) return ((LMFormControlEntry *)entry)->control;
+    return nil;
+}
+
 static NSTextField *LMFormLabel(NSView *page, NSString *text) {
     NSTextField *field = [[[NSTextField alloc] initWithFrame:NSZeroRect] autorelease];
     [field setEditable:NO];
@@ -163,17 +210,25 @@ static void LMAnnounce(NSView *view, NSString *text) {
     [heading setTextColor:ink];
     [accessoryHelp setTextColor:LMRawColor(p.dark ? LMPaletteDarkSecondary : LMPaletteLightSecondary)];
     [result setTextColor:ink];
-    for (LMFormInput *input in inputs) {
-        [input->fieldLabel setTextColor:ink];
-        [input setTextColor:ink];
-        BOOL editing = [input currentEditor] != nil;
-        [input setBackgroundColor:LMRawColor(editing ? p.canvas : p.fieldBg)];
-        [[input currentEditor] setBackgroundColor:[input backgroundColor]];
-        [[input currentEditor] setTextColor:ink];
-        [input setNeedsDisplay:YES];
-        [input->hint setTextColor:LMRawColor(input->invalid ?
-            (p.dark ? LMPaletteDarkDanger : LMPaletteLightDanger) :
-            (p.dark ? LMPaletteDarkSecondary : LMPaletteLightSecondary))];
+    for (id entry in inputs) {
+        if ([entry isKindOfClass:[LMFormInput class]]) {
+            LMFormInput *input = (LMFormInput *)entry;
+            [input->fieldLabel setTextColor:ink];
+            [input setTextColor:ink];
+            BOOL editing = [input currentEditor] != nil;
+            [input setBackgroundColor:LMRawColor(editing ? p.canvas : p.fieldBg)];
+            [[input currentEditor] setBackgroundColor:[input backgroundColor]];
+            [[input currentEditor] setTextColor:ink];
+            [input setNeedsDisplay:YES];
+            [input->hint setTextColor:LMRawColor(input->invalid ?
+                (p.dark ? LMPaletteDarkDanger : LMPaletteLightDanger) :
+                (p.dark ? LMPaletteDarkSecondary : LMPaletteLightSecondary))];
+        } else if ([entry isKindOfClass:[LMFormControlEntry class]]) {
+            LMFormControlEntry *ce = (LMFormControlEntry *)entry;
+            [ce->fieldLabel setTextColor:ink];
+            [ce->hint setTextColor:LMRawColor(p.dark ? LMPaletteDarkSecondary : LMPaletteLightSecondary)];
+            [ce->control setNeedsDisplay:YES];
+        }
     }
     [self setNeedsDisplay:YES];
 }
@@ -209,26 +264,54 @@ static void LMAnnounce(NSView *view, NSString *text) {
 
 - (void)dealloc {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
-    for (LMFormInput *input in inputs) [input setDelegate:nil];
+    for (id entry in inputs) {
+        if ([entry isKindOfClass:[LMFormInput class]]) [(LMFormInput *)entry setDelegate:nil];
+    }
     [buttons release]; [inputs release]; [resultExample release];
     [super dealloc];
 }
 
-- (NSTextField *)fieldForKey:(NSString *)key {
-    for (LMFormInput *input in inputs) if ([input->key isEqual:key]) return input;
+- (id)entryForKey:(NSString *)key {
+    for (id entry in inputs) if ([lmFormEntryKey(entry) isEqual:key]) return entry;
     return nil;
 }
 
+- (NSTextField *)fieldForKey:(NSString *)key {
+    id entry = [self entryForKey:key];
+    return [entry isKindOfClass:[LMFormInput class]] ? (NSTextField *)entry : nil;
+}
+
+- (NSControl *)controlForKey:(NSString *)key {
+    return lmFormEntryControl([self entryForKey:key]);
+}
+
 - (NSString *)stringForKey:(NSString *)key {
-    return [(LMFormInput *)[self fieldForKey:key] currentValue];
+    id entry = [self entryForKey:key];
+    if ([entry isKindOfClass:[LMFormInput class]]) return [(LMFormInput *)entry currentValue];
+    if ([entry isKindOfClass:[LMFormControlEntry class]]) {
+        NSControl *ctrl = ((LMFormControlEntry *)entry)->control;
+        if ([ctrl respondsToSelector:@selector(stringValue)]) return [ctrl stringValue];
+    }
+    return nil;
 }
 
 - (void)linkControls {
     NSView *previous = accessory;
-    for (NSView *field in inputs) { [previous setNextKeyView:field]; previous = field; }
-    for (NSView *button in buttons) { [previous setNextKeyView:button]; previous = button; }
+    NSView *firstView = accessory;
+    for (id entry in inputs) {
+        NSView *ctrl = lmFormEntryControl(entry);
+        if (!ctrl) continue;
+        if (!firstView) firstView = ctrl;
+        [previous setNextKeyView:ctrl];
+        previous = ctrl;
+    }
+    for (NSView *button in buttons) {
+        if (!firstView) firstView = button;
+        [previous setNextKeyView:button];
+        previous = button;
+    }
     // A hosted form is one stretch of its host's loop, not a loop of its own.
-    if (!hosted) [previous setNextKeyView:accessory ?: [inputs firstObject]];
+    if (!hosted && firstView) [previous setNextKeyView:firstView];
 }
 
 - (void)setHosted:(BOOL)flag {
@@ -242,12 +325,22 @@ static void LMAnnounce(NSView *view, NSString *text) {
 }
 
 - (void)setHelp:(NSString *)help forKey:(NSString *)key {
-    LMFormInput *input = (LMFormInput *)[self fieldForKey:key];
-    if (!input || [input->help isEqual:help]) return;
-    [input->help autorelease];
-    input->help = [help copy];
-    if (!input->invalid) [input->hint setStringValue:help ?: @""];
-    [self setTextScale:textScale touch:touch];
+    id entry = [self entryForKey:key];
+    if ([entry isKindOfClass:[LMFormInput class]]) {
+        LMFormInput *input = (LMFormInput *)entry;
+        if ([input->help isEqual:help]) return;
+        [input->help autorelease];
+        input->help = [help copy];
+        if (!input->invalid) [input->hint setStringValue:help ?: @""];
+        [self setTextScale:textScale touch:touch];
+    } else if ([entry isKindOfClass:[LMFormControlEntry class]]) {
+        LMFormControlEntry *ce = (LMFormControlEntry *)entry;
+        if ([ce->help isEqual:help]) return;
+        [ce->help autorelease];
+        ce->help = [help copy];
+        [ce->hint setStringValue:help ?: @""];
+        [self setTextScale:textScale touch:touch];
+    }
 }
 
 - (void)setLeadingControl:(NSControl *)control help:(NSString *)help {
@@ -303,12 +396,34 @@ static void LMAnnounce(NSView *view, NSString *text) {
     return input;
 }
 
+- (void)addControl:(NSString *)key label:(NSString *)label control:(NSControl *)control help:(NSString *)help {
+    NSParameterAssert([key length] && ![self controlForKey:key] && control != nil);
+    NSView *page = [self documentView];
+    LMFormControlEntry *ce = [[[LMFormControlEntry alloc] init] autorelease];
+    ce->key = [key copy];
+    ce->help = [(help ?: @"") copy];
+    ce->control = [control retain];
+    BOOL isSwitch = [control isKindOfClass:[NSButton class]] && ![control isKindOfClass:[NSPopUpButton class]];
+    NSString *curTitle = isSwitch ? [(NSButton *)control title] : nil;
+    if (isSwitch && [label length] && (![curTitle length] || [curTitle isEqualToString:@"Button"])) {
+        [(NSButton *)control setTitle:label];
+    }
+    ce->inlineLabel = isSwitch && [[(NSButton *)control title] length] > 0;
+    ce->fieldLabel = [LMFormLabel(page, ce->inlineLabel ? @"" : (label ?: @"")) retain];
+    [ce->fieldLabel setHidden:ce->inlineLabel];
+    [page addSubview:control];
+    ce->hint = [LMFormLabel(page, help ?: @"") retain];
+    [inputs addObject:ce];
+    [self linkControls];
+    [self refreshColors:nil];
+    [self setTextScale:textScale touch:touch];
+}
+
 - (void)pairField:(NSString *)firstKey withField:(NSString *)secondKey {
-    LMFormInput *first = (LMFormInput *)[self fieldForKey:firstKey];
-    LMFormInput *second = (LMFormInput *)[self fieldForKey:secondKey];
+    id first = [self entryForKey:firstKey];
+    id second = [self entryForKey:secondKey];
     if (!first || !second || first == second) return;
-    [first->pairedWithKey release];
-    first->pairedWithKey = [secondKey copy];
+    lmFormEntrySetPair(first, secondKey);
     [self resizeSubviewsWithOldSize:NSZeroSize];
 }
 
@@ -350,9 +465,10 @@ static void LMAnnounce(NSView *view, NSString *text) {
     }
     BOOL rtl = LMViewIsRTL(self);
     for (NSUInteger i = 0; i < [inputs count]; i++) {
-        LMFormInput *input = [inputs objectAtIndex:i];
-        LMFormInput *partner = (i + 1 < [inputs count] && [input->pairedWithKey length] &&
-            [[((LMFormInput *)[inputs objectAtIndex:i + 1])->key description] isEqualToString:input->pairedWithKey])
+        id entry = [inputs objectAtIndex:i];
+        NSString *pairKey = lmFormEntryPair(entry);
+        id partner = (i + 1 < [inputs count] && [pairKey length] &&
+            [lmFormEntryKey([inputs objectAtIndex:i + 1]) isEqualToString:pairKey])
             ? [inputs objectAtIndex:i + 1] : nil;
         if (partner && width >= 420.0) {
             CGFloat gutter = LMSpace3;
@@ -360,31 +476,67 @@ static void LMAnnounce(NSView *view, NSString *text) {
             CGFloat col2W = width - gutter - colW;
             CGFloat x1 = rtl ? (x + width - colW) : x;
             CGFloat x2 = rtl ? x : (x + colW + gutter);
-            CGFloat y1 = LMPlaceLabel(input->fieldLabel, x1, y, colW, LMTypeLabelHeight * textScale, nil) + LMSpace1;
-            CGFloat y2 = LMPlaceLabel(partner->fieldLabel, x2, y, col2W, LMTypeLabelHeight * textScale, nil) + LMSpace1;
+            NSTextField *lbl1 = [entry isKindOfClass:[LMFormInput class]] ? ((LMFormInput *)entry)->fieldLabel : ((LMFormControlEntry *)entry)->fieldLabel;
+            NSTextField *lbl2 = [partner isKindOfClass:[LMFormInput class]] ? ((LMFormInput *)partner)->fieldLabel : ((LMFormControlEntry *)partner)->fieldLabel;
+            BOOL hide1 = [entry isKindOfClass:[LMFormControlEntry class]] && ((LMFormControlEntry *)entry)->inlineLabel;
+            BOOL hide2 = [partner isKindOfClass:[LMFormControlEntry class]] && ((LMFormControlEntry *)partner)->inlineLabel;
+            CGFloat y1 = hide1 ? y : LMPlaceLabel(lbl1, x1, y, colW, LMTypeLabelHeight * textScale, nil) + LMSpace1;
+            CGFloat y2 = hide2 ? y : LMPlaceLabel(lbl2, x2, y, col2W, LMTypeLabelHeight * textScale, nil) + LMSpace1;
             CGFloat fieldY = MAX(y1, y2);
-            [input setFrame:NSMakeRect(x1, fieldY, colW, control)];
-            [partner setFrame:NSMakeRect(x2, fieldY, col2W, control)];
+            [lmFormEntryControl(entry) setFrame:NSMakeRect(x1, fieldY, colW, control)];
+            [lmFormEntryControl(partner) setFrame:NSMakeRect(x2, fieldY, col2W, control)];
             CGFloat hy = fieldY + control + LMSpace1;
-            CGFloat end1 = LMPlaceLabel(input->hint, x1, hy, colW, LMTypeCaptionHeight * textScale,
-                                        input->invalid ? input->help : input->remedy);
-            CGFloat end2 = LMPlaceLabel(partner->hint, x2, hy, col2W, LMTypeCaptionHeight * textScale,
-                                        partner->invalid ? partner->help : partner->remedy);
+            CGFloat end1 = hy;
+            if ([entry isKindOfClass:[LMFormInput class]]) {
+                LMFormInput *in1 = (LMFormInput *)entry;
+                end1 = LMPlaceLabel(in1->hint, x1, hy, colW, LMTypeCaptionHeight * textScale,
+                                    in1->invalid ? in1->help : in1->remedy);
+            } else {
+                LMFormControlEntry *ce1 = (LMFormControlEntry *)entry;
+                if ([ce1->help length]) end1 = LMPlaceLabel(ce1->hint, x1, hy, colW, LMTypeCaptionHeight * textScale, nil);
+                else [ce1->hint setFrame:NSMakeRect(x1, hy, colW, 0)];
+            }
+            CGFloat end2 = hy;
+            if ([partner isKindOfClass:[LMFormInput class]]) {
+                LMFormInput *in2 = (LMFormInput *)partner;
+                end2 = LMPlaceLabel(in2->hint, x2, hy, col2W, LMTypeCaptionHeight * textScale,
+                                    in2->invalid ? in2->help : in2->remedy);
+            } else {
+                LMFormControlEntry *ce2 = (LMFormControlEntry *)partner;
+                if ([ce2->help length]) end2 = LMPlaceLabel(ce2->hint, x2, hy, col2W, LMTypeCaptionHeight * textScale, nil);
+                else [ce2->hint setFrame:NSMakeRect(x2, hy, col2W, 0)];
+            }
             y = MAX(end1, end2) + LMSpace4;
             i++;
             continue;
         }
-        y = LMPlaceLabel(input->fieldLabel, x, y, width, LMTypeLabelHeight * textScale, nil) + LMSpace1;
-        [input setFrame:NSMakeRect(x, y, width, control)];
-        y += control + LMSpace1;
-        BOOL hasHint = [input->help length] > 0 || input->invalid;
-        if ([input isConnectedBottom] && !hasHint) {
-            [input->hint setFrame:NSMakeRect(x, y, width, 0)];
-            y += LMSpace1;
-        } else {
-            // Reserve the larger of the help and remedy even when the error is hidden.
-            y = LMPlaceLabel(input->hint, x, y, width, LMTypeCaptionHeight * textScale,
-                             input->invalid ? input->help : input->remedy) + LMSpace4;
+        if ([entry isKindOfClass:[LMFormInput class]]) {
+            LMFormInput *input = (LMFormInput *)entry;
+            y = LMPlaceLabel(input->fieldLabel, x, y, width, LMTypeLabelHeight * textScale, nil) + LMSpace1;
+            [input setFrame:NSMakeRect(x, y, width, control)];
+            y += control + LMSpace1;
+            BOOL hasHint = [input->help length] > 0 || input->invalid;
+            if ([input isConnectedBottom] && !hasHint) {
+                [input->hint setFrame:NSMakeRect(x, y, width, 0)];
+                y += LMSpace1;
+            } else {
+                // Reserve the larger of the help and remedy even when the error is hidden.
+                y = LMPlaceLabel(input->hint, x, y, width, LMTypeCaptionHeight * textScale,
+                                 input->invalid ? input->help : input->remedy) + LMSpace4;
+            }
+        } else if ([entry isKindOfClass:[LMFormControlEntry class]]) {
+            LMFormControlEntry *ce = (LMFormControlEntry *)entry;
+            if (!ce->inlineLabel) {
+                y = LMPlaceLabel(ce->fieldLabel, x, y, width, LMTypeLabelHeight * textScale, nil) + LMSpace1;
+            }
+            [ce->control setFrame:NSMakeRect(x, y, width, control)];
+            y += control + LMSpace1;
+            if ([ce->help length]) {
+                y = LMPlaceLabel(ce->hint, x, y, width, LMTypeCaptionHeight * textScale, nil) + LMSpace4;
+            } else {
+                [ce->hint setFrame:NSMakeRect(x, y, width, 0)];
+                y += LMSpace3;
+            }
         }
     }
     CGFloat next = x;
@@ -433,11 +585,19 @@ static void LMAnnounce(NSView *view, NSString *text) {
     [accessoryHelp setFont:LMFont(LMTypeCaptionSize * textScale, NO)];
     for (NSButton *button in buttons)
         [button setFont:LMFont(LMTypeActionSize * textScale, button == submitButton)];
-    for (LMFormInput *input in inputs) {
-        [input setFont:LMFont(LMTypeLabelSize * textScale, NO)];
-        // A secure field reports its own font, which is not the label's.
-        [input->fieldLabel setFont:LMFont(LMTypeLabelSize * textScale, NO)];
-        [input->hint setFont:LMFont(LMTypeCaptionSize * textScale, NO)];
+    for (id entry in inputs) {
+        if ([entry isKindOfClass:[LMFormInput class]]) {
+            LMFormInput *input = (LMFormInput *)entry;
+            [input setFont:LMFont(LMTypeLabelSize * textScale, NO)];
+            // A secure field reports its own font, which is not the label's.
+            [input->fieldLabel setFont:LMFont(LMTypeLabelSize * textScale, NO)];
+            [input->hint setFont:LMFont(LMTypeCaptionSize * textScale, NO)];
+        } else if ([entry isKindOfClass:[LMFormControlEntry class]]) {
+            LMFormControlEntry *ce = (LMFormControlEntry *)entry;
+            [ce->control setFont:LMFont(LMTypeLabelSize * textScale, NO)];
+            [ce->fieldLabel setFont:LMFont(LMTypeLabelSize * textScale, NO)];
+            [ce->hint setFont:LMFont(LMTypeCaptionSize * textScale, NO)];
+        }
     }
     [self resizeSubviewsWithOldSize:NSZeroSize];
 }
@@ -511,8 +671,10 @@ static void LMAnnounce(NSView *view, NSString *text) {
     if ([[NSApp currentEvent] type] == NSKeyDown && [[NSApp currentEvent] isARepeat]) return;
     submitting = YES;
     LMFormInput *first = nil;
-    for (LMFormInput *input in inputs) {
-        if (![self validateInput:input] && !first) first = input;
+    for (id entry in inputs) {
+        if ([entry isKindOfClass:[LMFormInput class]] && ![self validateInput:(LMFormInput *)entry] && !first) {
+            first = (LMFormInput *)entry;
+        }
     }
     if (first) {
         [[self window] makeFirstResponder:first];

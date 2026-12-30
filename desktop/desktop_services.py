@@ -13,6 +13,20 @@ def _data():
     return Path(override) if override else Path.home() / '.local/share'
 
 
+def _state():
+    override = os.environ.get('XDG_STATE_HOME')
+    return Path(override) if override else Path.home() / '.local/state'
+
+
+def has_personal_reminders(path):
+    """Whether any Personal App has an active scheduled reminder waiting while closed."""
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+        return bool(isinstance(data, dict) and data.get('reminders'))
+    except (OSError, ValueError):
+        return False
+
+
 def has_schedule(threads):
     """Whether a conversation sends or drafts something by itself, which needs Assistant from the first minute."""
     try:
@@ -65,8 +79,13 @@ def doors(desktop, root, out, theme, personal):
         return WidgetBroker(desktop, root=root, out_dir=out, theme=theme, personal=personal, server=server,
                             screen_time=alone.hand_over())
 
+    def personal_reminders(server):
+        from personal_reminders import PersonalRemindersService
+        return PersonalRemindersService(desktop, server=server, store_path=reminders_file)
+
     threads = _data() / 'lumenstep/assistant/threads.json'
     placed = Path(os.environ.get('LUMEN_WIDGETS_DIR') or _data() / 'lumenstep/widgets')
+    reminders_file = _state() / 'lumenstep/personal-app-reminders.json'
     asks = ('show-widgets', 'show-widgets-create', 'toggle-widgets-peek', 'import-widget-path', 'drain-widget-requests')
     # A program that finds no widget service leaves its request in the runtime folder of the account.
     queues = {run, Path(os.environ.get('XDG_RUNTIME_DIR') or run)}
@@ -78,4 +97,7 @@ def doors(desktop, root, out, theme, personal):
                               asked_by=[*(out / name for name in asks), run / 'lumen-widget-drag.json',
                                         *(folder / 'lumen-widgets-pending.jsonl' for folder in queues)],
                               needed=personal and has_widgets(placed)),
+        'personal_reminders': Door('personal_reminders', personal_reminders, run / 'lumen-personal-reminders.sock',
+                                   asked_by=[reminders_file],
+                                   needed=personal and has_personal_reminders(reminders_file)),
     }
