@@ -150,7 +150,7 @@ def pages():
         appearance=dict(page=4, wallpaper='Dusk', accent='1766D8', tinted=0, mode='auto', light_time='07:00', dark_time='19:00'),
         typography=dict(page=5, terminalSize=12, terminalIndex=0, fonts=['Google Sans Flex', 'Sample Mono'], terminalFace='SampleMono', font_family='Google Sans Flex', terminalFont=0,
                         terminalFonts=['Sample Mono'], terminal_font='Google Sans Flex', terminal_size=12),
-        desktop=dict(page=7, size=1, position=1, dodge=1, widgetsEnabled=1, widgetsCount=0),
+        desktop=dict(page=7, size=1, position=1, dodge=1, tabletDock=0, widgetsEnabled=1, widgetsCount=0),
         defaults=dict(page=8, defaults=defaults),
         assistant=dict(actions, tab=0), permissions=dict(actions, tab=1), device=dict(actions, tab=2),
         recall=dict(actions, tab=3, ambient=dict(enabled=True, managed=True, notes=True, documents=True)),

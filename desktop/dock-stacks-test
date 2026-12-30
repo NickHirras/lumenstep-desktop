@@ -6,6 +6,7 @@
 #   - Moves the Dock to the left and right of the display (test_dock_side.py)
 #   - Runs unit tests + launcher/panel/restart regressions
 #   - Writes Light & Dark PNG screenshots under build/dock-stacks/
+# Pass tablet to drive the grab handle with a simulated touchscreen on the current labwc build.
 set -euo pipefail
 
 if [[ ${1:-} == session ]]; then
@@ -24,6 +25,7 @@ if [[ ${1:-} == session ]]; then
     case $2 in
         stacks) python3 -Bu /desktop/test_dock_stacks.py shell appkit ;;
         pins) python3 -Bu /desktop/test_dock_pins.py ;;
+        tablet) python3 -Bu /desktop/test_touch.py shell tablet-dock ;;
         *) python3 -Bu /desktop/test_dock_side.py "$2" ;;
     esac 2>&1 | tee "$out/session.log"
     touch "$out/passed"
@@ -33,6 +35,7 @@ fi
 cd "$(dirname "$0")/.."
 image=${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}
 root_out=$PWD/build/dock-stacks
+if [[ ${1:-} == tablet ]]; then root_out=$PWD/build/dock-tablet; fi
 rm -rf "$root_out" && mkdir -p "$root_out"
 
 echo "=== Compiling Lumen.theme, LumenShell.app & LumenAccessibility.bundle ==="
@@ -78,6 +81,13 @@ unit() {
 session() {
     local part=$1 out=$root_out/$1
     mkdir -p "$out"
+    local -a mounts=()
+    if [[ -n ${LUMEN_LABWC_BIN:-} ]]; then
+        mounts+=(-v "$LUMEN_LABWC_BIN:/opt/lumen/labwc-native:ro")
+    fi
+    if [[ $part == tablet ]]; then
+        mounts+=(-v "$root_out/test-touch.so:/test-touch.so:ro")
+    fi
     podman run --rm --init --network=none --cpus=4 \
         --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
         --security-opt mask=/usr/bin/Xwayland \
@@ -94,17 +104,28 @@ session() {
         -v "$root_out/Lumen.theme:/work/build/Lumen.theme:ro" \
         -v "$root_out/LumenShell.app:/opt/LumenShell.app:ro" \
         -v "$root_out/LumenAccessibility.bundle:/opt/LumenAccessibility.bundle:ro" \
-        -v "$out:/out" \
+        "${mounts[@]}" -v "$out:/out" \
         -v "$root_out:/shots" \
         "$image" bash -ec '
             mkdir -p -m 700 "$XDG_RUNTIME_DIR" "$HOME/GNUstep/Library" "$HOME/.config"
             python3 /desktop/decorations.py
             cp -r /desktop/config /tmp/config
-            LD_LIBRARY_PATH=/opt/lumen timeout 260 dbus-run-session -- /opt/lumen/labwc-native -C /tmp/config \
+            args=()
+            if [[ -f /test-touch.so ]]; then args+=(LD_PRELOAD=/test-touch.so); fi
+            LD_LIBRARY_PATH=/opt/lumen timeout 260 dbus-run-session -- env "${args[@]}" /opt/lumen/labwc-native -C /tmp/config \
                 -S "bash /desktop/dock-stacks-test session '"$part"'" 2>/out/labwc.log
         '
     test -f "$out/passed" || { cat "$out/session.log" || true; tail -40 "$out/labwc.log"; return 1; }
 }
+
+if [[ ${1:-} == tablet ]]; then
+    toolchain=${LUMEN_TOOLCHAIN_IMAGE:-localhost/lumen-labwc-toolchain}
+    podman run --rm --network=none -v "$PWD/desktop:/desktop:ro" -v "$root_out:/out" "$toolchain" bash -ec '
+        gcc -shared -fPIC -O2 -Wall -Wextra -DWLR_USE_UNSTABLE -o /out/test-touch.so /desktop/test-touch.c \
+            $(pkg-config --cflags wlroots-0.18 wayland-server) -ldl'
+    session tablet
+    exit
+fi
 
 echo "=== Unit tests & regressions, and headless Wayland shells: stacks, pins, left, right ==="
 declare -A jobs

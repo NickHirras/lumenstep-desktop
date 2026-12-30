@@ -101,6 +101,97 @@ static DockEdge dockEdge(NSDictionary *state) {
     return [position isEqual:@"left"] ? DockLeft : [position isEqual:@"right"] ? DockRight : DockBottom;
 }
 
+static void dockReveal(LayerWindow *window, BOOL reveal) {
+    sendEvent([NSDictionary dictionaryWithObjectsAndKeys:@"tabletDockReveal", @"kind",
+        [window output], @"output", [NSNumber numberWithBool:reveal], @"reveal", nil]);
+}
+
+@interface DockHandle : NSView <LMAccessibleCollection> {
+    DockEdge edge;
+    NSColor *ink;
+    NSColor *fill;
+    NSPoint start;
+    BOOL tracking;
+}
+- (id)initWithState:(NSDictionary *)state;
+- (void)updateAppearance:(NSDictionary *)state;
+- (DockEdge)edge;
+@end
+
+@implementation DockHandle
+- (id)initWithState:(NSDictionary *)state {
+    DockEdge place = dockEdge(state);
+    BOOL bottom = place == DockBottom;
+    self = [super initWithFrame:NSMakeRect(0, 0, bottom ? LMSizeDockSlot : LMSizeDockChevron,
+        bottom ? LMSizeDockChevron : LMSizeDockSlot)];
+    if (self) {
+        edge = place;
+        [self updateAppearance:state];
+    }
+    return self;
+}
+- (void)dealloc {
+    [ink release];
+    [fill release];
+    [super dealloc];
+}
+- (DockEdge)edge { return edge; }
+- (void)updateAppearance:(NSDictionary *)state {
+    [ink release];
+    [fill release];
+    ink = [rgba([state objectForKey:@"ink"]) retain];
+    fill = [rgba([state objectForKey:@"fill"]) retain];
+    [self setNeedsDisplay:YES];
+}
+- (void)drawRect:(NSRect)dirty {
+    NSRect bounds = [self bounds];
+    CGFloat width = edge == DockBottom ? LMSizeDockFade : LMSizeDockInset;
+    CGFloat height = edge == DockBottom ? LMSizeDockInset : LMSizeDockFade;
+    NSRect bar = NSMakeRect(NSMidX(bounds) - width/2, NSMidY(bounds) - height/2, width, height);
+    [fill setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(bar, -1, -1)
+        xRadius:LMSizeDockInset/2.0 + 1 yRadius:LMSizeDockInset/2.0 + 1] fill];
+    [ink setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:bar xRadius:LMSizeDockInset/2.0 yRadius:LMSizeDockInset/2.0] fill];
+}
+- (void)mouseDown:(NSEvent *)event {
+    start = [event locationInWindow];
+    tracking = YES;
+}
+- (void)mouseDragged:(NSEvent *)event {
+    if (!tracking) return;
+    NSPoint point = [event locationInWindow];
+    CGFloat dx = point.x - start.x, dy = point.y - start.y;
+    CGFloat inward = edge == DockBottom ? dy : edge == DockLeft ? dx : -dx;
+    CGFloat along = edge == DockBottom ? dx : dy;
+    if (inward >= LMSizeDockChevron && inward >= fabs(along) * LMNavigationDominance) {
+        tracking = NO;
+        dockReveal((LayerWindow *)[self window], YES);
+    }
+}
+- (void)mouseUp:(NSEvent *)event {
+    if (!tracking) return;
+    tracking = NO;
+    NSPoint point = [event locationInWindow];
+    if (hypot(point.x - start.x, point.y - start.y) <= LMNavigationSlop)
+        dockReveal((LayerWindow *)[self window], YES);
+}
+- (void)lumenAccessibilityPanel {}
+- (NSString *)accessibilityLabel { return @"Dock"; }
+- (NSArray *)lumenAccessibilityItemIDs { return [NSArray arrayWithObject:@"show-dock"]; }
+- (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i { return @"Show Dock"; }
+- (NSRect)lumenAccessibilityFrameAtIndex:(NSUInteger)i { return [self bounds]; }
+- (NSIndexSet *)lumenAccessibilitySelection { return [NSIndexSet indexSet]; }
+- (NSUInteger)lumenAccessibilityFocusIndex { return NSNotFound; }
+- (BOOL)lumenAccessibilitySetSelection:(NSIndexSet *)indexes { return ![indexes count]; }
+- (BOOL)lumenAccessibilityFocusAtIndex:(NSUInteger)i { return NO; }
+- (BOOL)lumenAccessibilityActivateAtIndex:(NSUInteger)i {
+    if (i != 0) return NO;
+    dockReveal((LayerWindow *)[self window], YES);
+    return YES;
+}
+@end
+
 // Where a menu or stack opens, beside its slot and inside the display. The views are flipped.
 // `offset` is the slot's distance from the middle of the display, or from its top for a Dock at a
 // side. `bottom` is the distance from the Dock's own edge. `slide` moves the card toward that edge.
@@ -139,7 +230,7 @@ static NSString *itemName(id items, NSInteger i) { return [[(NSArray *)items obj
     int hoverChevron, pressedChevron;
     NSPoint start, dragPoint;
     CGFloat dragScrollAccum;
-    BOOL dragging, tileDragging;
+    BOOL dragging, tileDragging, tabletSwipeTracking;
     DockMotion *motion;
     NSTimer *timer;
     double lastFrame;
@@ -159,6 +250,7 @@ static NSString *itemName(id items, NSInteger i) { return [[(NSArray *)items obj
 - (void)ensureFrameTimer;
 - (int)targetAtPoint:(NSPoint)p;
 - (void)moveGap:(int)index;
+- (void)finishDrag:(int)target;
 @end
 @implementation Dock
 - (DockEdge)edge { return edge; }
@@ -916,13 +1008,14 @@ static NSString *itemName(id items, NSInteger i) { return [[(NSArray *)items obj
     [self hideTip];
     NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
     pressedChevron = [self hitChevronAtPoint:p];
+    start = [event locationInWindow];
+    tabletSwipeTracking = number(state, @"handle");
     if (pressedChevron != 0) {
         pressed = -1;
         [self setNeedsDisplay:YES];
         return;
     }
     pressed = [self hitAtPoint:p];
-    start = [event locationInWindow];
     dragPoint = start;
     dragScrollAccum = 0.0;
     [self syncSlotSprings:NO];
@@ -947,6 +1040,8 @@ static NSString *itemName(id items, NSInteger i) { return [[(NSArray *)items obj
     // See dockCard. Only a Dock at the bottom has a margin under it.
     CGFloat offset = edge == DockBottom ? NSMidX(slot) - NSMidX([self bounds])
                                         : LMSizePanel + NSHeight([self bounds]) - NSMidY(slot);
+    if (number(state, @"handle") && !context)
+        dockReveal(window, NO);
     sendEvent([NSDictionary dictionaryWithObjectsAndKeys:context && i ? @"launcherContext" : @"activate", @"kind",
         [self keyAt:i], @"key", [window output], @"output",
         [state objectForKey:@"position"] ?: @"bottom", @"position",
@@ -991,9 +1086,21 @@ static NSString *itemName(id items, NSInteger i) { return [[(NSArray *)items obj
     [self animate];
 }
 - (void)mouseDragged:(NSEvent *)event {
-    if (pressedChevron != 0) return;
-    if (pressed < 1 || pressed >= scrollEnd) return;
     NSPoint p = [event locationInWindow];
+    if (tabletSwipeTracking && !tileDragging) {
+        CGFloat outward = [self across:start] - [self across:p];
+        CGFloat along = fabs([self along:p] - [self along:start]);
+        if (outward >= LMSizeDockChevron && outward >= along * LMNavigationDominance) {
+            tabletSwipeTracking = NO;
+            if (dragging) [self finishDrag:-1];
+            pressed = -1;
+            pressedChevron = 0;
+            [self syncSlotSprings:NO];
+            dockReveal((LayerWindow *)[self window], NO);
+            return;
+        }
+    }
+    if (pressedChevron != 0 || pressed < 1 || pressed >= scrollEnd) return;
     dragPoint = p;
     BOOL movable = pressed < pinned || [self isPinnableAt:pressed];
     if (tileDragging) {
@@ -1093,7 +1200,10 @@ static NSString *itemName(id items, NSInteger i) { return [[(NSArray *)items obj
     unichar forward = edge == DockBottom ? NSRightArrowFunctionKey : NSDownArrowFunctionKey;
     unichar inward = edge == DockBottom ? NSUpArrowFunctionKey
         : edge == DockLeft ? NSRightArrowFunctionKey : NSLeftArrowFunctionKey;
-    if (key == 27) [self focusSlot:-1];
+    if (key == 27) {
+        [self focusSlot:-1];
+        if (number(state, @"handle")) dockReveal((LayerWindow *)[self window], NO);
+    }
     else if (key == NSHomeFunctionKey) [self focusSlot:first];
     else if (key == NSEndFunctionKey) [self focusSlot:(first+n-1)%n];
     else if (key == NSPageUpFunctionKey || key == NSPageDownFunctionKey) {
@@ -1120,6 +1230,7 @@ static NSString *itemName(id items, NSInteger i) { return [[(NSArray *)items obj
     }
 }
 - (void)mouseUp:(NSEvent *)event {
+    tabletSwipeTracking = NO;
     if (pressedChevron != 0) {
         int dir = pressedChevron;
         pressedChevron = 0;

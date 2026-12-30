@@ -14,6 +14,7 @@ import cairo
 from gi.repository import Gio, GLib
 
 import backgrounds
+import dock_place
 from native_controls import NativeControls
 from native_panel import NativePanel
 from native_dialogs import NativeDialogs
@@ -280,6 +281,15 @@ class NativeLayers:
             self.desktop.dictation.dispatch_native(message)
         elif kind == 'captionsBar':
             self.desktop.captions.dispatch_native(message)
+        elif kind == 'tabletDockReveal':
+            output = message.get('output')
+            osk = getattr(self.desktop, 'osk', None)
+            if isinstance(output, str) and output in self.sizes and dock_place.visibility(self.desktop)[1]:
+                command = dict(dock_reveal=output, reveal=message.get('reveal') is True)
+                with suppress(OSError), socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
+                    channel.setblocking(False)
+                    channel.connect(str(osk.runtime / 'lumen-tablet.sock'))
+                    channel.sendall(json.dumps(command).encode() + b'\n')
         elif kind.startswith('osk'):
             osk = getattr(self.desktop, 'osk', None)
             if osk is not None:

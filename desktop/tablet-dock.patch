@@ -1,0 +1,129 @@
+--- a/include/layers.h
++++ b/include/layers.h
+@@ -19,6 +19,7 @@
+ 	double dock_progress;
+ 	int64_t dock_tick;
+ 	bool dock_hiding;
++	bool dock_revealed; /* On the handle surface, independent of Dock size changes. */
+ 
+ 	struct wl_listener map;
+ 	struct wl_listener unmap;
+@@ -47,6 +48,8 @@
+ void lumen_switcher_publish_windows(struct server *server);
+ void lumen_windows_publish(struct server *server);
+ void lumen_dock_update(struct output *output);
++void lumen_dock_reveal(struct output *output, bool reveal);
++void lumen_dock_outside_press(struct server *server, struct wlr_surface *surface);
+ void layers_init(struct server *server);
+ 
+ void layers_arrange(struct output *output);
+--- a/src/layers.c
++++ b/src/layers.c
+@@ -55,6 +55,53 @@
+ 		}
+ 	}
+ 	return false;
++}
++
++static struct lab_layer_surface *
++dock_handle(struct output *output, struct wlr_layer_surface_v1 *dock)
++{
++	struct wlr_scene_tree *overlay = output->layer_tree[ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY];
++	struct wlr_scene_node *node;
++	wl_list_for_each(node, &overlay->children, link) {
++		struct lab_layer_surface *layer = node_layer_surface_from_node(node);
++		struct wlr_layer_surface_v1 *surface = layer->scene_layer_surface->layer_surface;
++		if (surface->surface->mapped && !strcmp(surface->namespace, "lumenstep-dock-handle")
++				&& (!dock || wl_resource_get_client(surface->resource)
++					== wl_resource_get_client(dock->resource))) {
++			return layer;
++		}
++	}
++	return NULL;
++}
++
++void
++lumen_dock_reveal(struct output *output, bool reveal)
++{
++	if (!output_is_usable(output) || !output->scene_output) {
++		return;
++	}
++	struct lab_layer_surface *handle = dock_handle(output, NULL);
++	if (handle && handle->dock_revealed != reveal) {
++		handle->dock_revealed = reveal;
++		lumen_dock_update(output);
++		wlr_output_schedule_frame(output->wlr_output);
++	}
++}
++
++void
++lumen_dock_outside_press(struct server *server, struct wlr_surface *surface)
++{
++	struct wlr_layer_surface_v1 *layer = surface
++		? wlr_layer_surface_v1_try_from_wlr_surface(wlr_surface_get_root_surface(surface)) : NULL;
++	bool inside = layer && (!strcmp(layer->namespace, "lumenstep-dock")
++		|| !strcmp(layer->namespace, "lumenstep-dock-handle")
++		|| !strcmp(layer->namespace, "lumenstep-dock-menu"));
++	struct output *output;
++	wl_list_for_each(output, &server->outputs, link) {
++		if (!inside || layer->output != output->wlr_output) {
++			lumen_dock_reveal(output, false);
++		}
++	}
+ }
+ 
+ /* Dodge without unmapping the client or changing the work area. A disabled
+@@ -96,9 +143,10 @@
+ 		double y_in = cursor->y - output->scene_output->y;
+ 		bool at_edge = left ? x_in < 2 : right ? x_in >= width - 2 : y_in >= height - 2;
+ 		bool hover = wlr_box_contains_point(&zone, cursor->x, cursor->y);
++		struct lab_layer_surface *handle = dock_handle(output, dock);
+ 		bool reveal = dock->current.keyboard_interactive == ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_EXCLUSIVE
+ 			|| dock_menu_open(tree, dock)
+-			|| (hover && (!layer->dock_hiding || at_edge));
++			|| (!handle && hover && (!layer->dock_hiding || at_edge));
+ 		bool overlap = false;
+ 		struct view *view;
+ 		wl_list_for_each(view, &server->views, link) {
+@@ -120,6 +168,21 @@
+ 				osk_docked = true;
+ 				break;
+ 			}
++		}
++		if (handle) {
++			/* Zone zero leaves room for a docked keyboard without changing the
++			 * work area. Switch in place so neither surface sweeps over keys. */
++			bool locked = server->session_lock_manager->locked;
++			if (locked) {
++				handle->dock_revealed = false;
++			}
++			bool hidden = locked || ((overlap || osk_docked)
++				&& !reveal && !handle->dock_revealed);
++			wlr_scene_node_set_enabled(&handle->scene_layer_surface->tree->node, hidden && !locked);
++			wlr_scene_node_set_enabled(node, !hidden);
++			wlr_scene_node_set_position(node, layer->dock_x, layer->dock_y);
++			wlr_scene_subsurface_tree_set_clip(node, NULL);
++			continue;
+ 		}
+ 		/* Reverse along the same smoothstep curve. Only the display's edge
+ 		 * can interrupt a retreat, so sliding under the pointer never
+--- a/src/input/touch.c
++++ b/src/input/touch.c
+@@ -199,6 +199,7 @@
+ 	double x_offset = 0.0, y_offset = 0.0;
+ 	touch_point->surface = touch_get_coords(seat, event->touch,
+ 			event->x, event->y, &x_offset, &y_offset);
++	lumen_dock_outside_press(seat->server, touch_point->surface);
+ 	touch_point->touch_id = event->touch_id;
+ 	touch_point->x_offset = x_offset;
+ 	touch_point->y_offset = y_offset;
+--- a/src/input/cursor.c
++++ b/src/input/cursor.c
+@@ -1081,6 +1081,7 @@
+ {
+ 	struct server *server = seat->server;
+ 	struct cursor_context ctx = get_cursor_context(server);
++	lumen_dock_outside_press(server, ctx.surface);
+ 
+ 	lumen_cursor_shake_cancel(seat, true);
+ 	if (lumen_pip_handle_button_press(seat, button)) {

@@ -9,7 +9,7 @@
  *   - Publishes atomic 0600 $XDG_RUNTIME_DIR/lumen-tablet-state.json and
  *     streams newline JSON over $XDG_RUNTIME_DIR/lumen-tablet.sock
  *   - Accepts same-UID requests: status, set_tablet_mode (enabled, has_touch
- *     and keyboard, for tests), touch_ping
+ *     and keyboard, for tests), touch_ping, dock_reveal
  */
 #include <ctype.h>
 #include <errno.h>
@@ -28,6 +28,8 @@
 #include <unistd.h>
 #include <wlr/types/wlr_layer_shell_v1.h>
 #include <wlr/types/wlr_output.h>
+
+#include "layers.h"
 
 #define LUMEN_TABLET_MAX_CLIENTS 8
 #define LUMEN_TABLET_RX_MAX 1024
@@ -392,6 +394,23 @@ lumen_tablet_handle_line(struct lumen_tablet_client *c, const char *line)
 		g_tab.test_tablet_mode = enabled;
 		g_tab.test_has_touch = has_touch;
 		lumen_tablet_publish(g_tab.server);
+		return;
+	}
+	const char *dock_output = lumen_tab_json_value(line, "dock_reveal");
+	if (dock_output && *dock_output == '"') {
+		bool reveal;
+		if (!lumen_tab_json_bool(line, "reveal", &reveal)) {
+			return;
+		}
+		struct output *output;
+		wl_list_for_each(output, &g_tab.server->outputs, link) {
+			const char *name = output->wlr_output->name;
+			size_t len = strlen(name);
+			if (!strncmp(dock_output + 1, name, len) && dock_output[len + 1] == '"') {
+				lumen_dock_reveal(output, reveal);
+				break;
+			}
+		}
 		return;
 	}
 	if (strstr(line, "\"touch_ping\"")) {

@@ -498,12 +498,34 @@ static void drawSearchText(NSString *query, NSString *marked, NSRect box, NSDict
     CaptionsBarController *captions;
     OSKController *osk;
     NativeDialogs *dialogs;
-    NSMutableDictionary *walls, *docks, *badges;
+    NSMutableDictionary *walls, *docks, *dockHandles, *badges;
     NSDictionary *dockState;
     LayerWindow *osd;
 }
 @end
 @implementation Shell
+- (void)showDockHandle:(NSString *)name model:(NSDictionary *)model {
+    LayerWindow *current = [dockHandles objectForKey:name];
+    BOOL visible = number(model, @"handle");
+    DockEdge edge = dockEdge(model);
+    if (visible && current && [(DockHandle *)[current contentView] edge] == edge) {
+        [(DockHandle *)[current contentView] updateAppearance:model];
+        return;
+    }
+    [current close];
+    [dockHandles removeObjectForKey:name];
+    if (!visible) return;
+    DockHandle *view = [[DockHandle alloc] initWithState:model];
+    LayerWindow *handle = [[LayerWindow alloc] initOn:name view:view role:@"lumenstep-dock-handle"
+        layer:Overlay anchors:edge == DockBottom ? BottomEdge : edge == DockLeft ? LeftEdge : RightEdge
+        zone:0 bottom:0];
+    if (handle) {
+        [dockHandles setObject:handle forKey:name];
+        LMAccessibilityCollectionDidChange(view);
+        [handle release];
+    }
+    [view release];
+}
 - (void)showDock:(NSString *)name {
     if (!dockState) return;
     LayerWindow *wall = [walls objectForKey:name];
@@ -516,15 +538,18 @@ static void drawSearchText(NSString *query, NSString *marked, NSRect box, NSDict
     Dock *view = [[Dock alloc] initWithState:model];
     DockEdge edge = [view edge];
     BOOL dodge = number(dockState, @"dodge");
+    BOOL handle = number(dockState, @"handle");
     // labwc adds the bottom margin to the positive exclusive zone. At a side, zero
     // reserves nothing and still leaves the panel its room.
-    int zone = edge == DockBottom ? (dodge ? -1 : NSHeight([view frame])) : (dodge ? 0 : NSWidth([view frame]));
+    int zone = edge == DockBottom ? (dodge ? (handle ? 0 : -1) : NSHeight([view frame])) : (dodge ? 0 : NSWidth([view frame]));
     LayerWindow *current = [docks objectForKey:name];
     // The compositor decides how long a Dock at a side is.
     if (current && edge != DockBottom)
         [view setFrameSize:NSMakeSize(NSWidth([view frame]), NSHeight([current frame]))];
     if (current && NSEqualSizes([current frame].size, [view frame].size) &&
-        [(Dock *)[current contentView] dodge] == dodge && [(Dock *)[current contentView] edge] == edge) {
+        [(Dock *)[current contentView] dodge] == dodge &&
+        (!![dockHandles objectForKey:name] == handle) && [(Dock *)[current contentView] edge] == edge) {
+        [self showDockHandle:name model:model];
         [view continueMotionFrom:(Dock *)[current contentView]];
         [current setContentView:view];
         [current display];
@@ -550,6 +575,7 @@ static void drawSearchText(NSString *query, NSString *marked, NSRect box, NSDict
         LMAccessibilityCollectionDidChange(view);
         [dock release];
     }
+    [self showDockHandle:name model:model];
     [view release];
 }
 - (void)configured:(NSNotification *)note {
@@ -572,7 +598,7 @@ static void drawSearchText(NSString *query, NSString *marked, NSRect box, NSDict
     NSArray *outputs = [GSCurrentServer() desktopOutputs];
     for (NSString *name in [walls allKeys]) {
         if (![outputs containsObject:name]) {
-            for (NSMutableDictionary *table in [NSArray arrayWithObjects:walls, docks, badges, nil]) {
+            for (NSMutableDictionary *table in [NSArray arrayWithObjects:walls, docks, dockHandles, badges, nil]) {
                 [[table objectForKey:name] close];
                 [table removeObjectForKey:name];
             }
@@ -924,6 +950,7 @@ static void drawSearchText(NSString *query, NSString *marked, NSRect box, NSDict
     dialogs = [NativeDialogs new];
     walls = [NSMutableDictionary new];
     docks = [NSMutableDictionary new];
+    dockHandles = [NSMutableDictionary new];
     badges = [NSMutableDictionary new];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(outputsChanged:)
         name:@"GSDesktopOutputsChanged" object:nil];

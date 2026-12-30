@@ -73,6 +73,7 @@ _SETTING_CONTROLS = {
     'desktop': {
         'position': 'position left right side bottom',
         'dodge': 'dodge visibility hide',
+        'tabletDock': 'tablet dock swipe handle',
         'widgets.enabled': 'widgets',
     },
     'lock': {

@@ -139,6 +139,36 @@ class DockPlaceTest(unittest.TestCase):
         self.assertLessEqual(bounds['right'][2] + 168, 1440 - DEPTH - 24)
         self.assertGreater(bounds['left'][3], bounds['bottom'][3])
 
+    def test_tablet_visibility_and_persistence(self):
+        prefs = self.desktop.preferences
+        self.desktop.osk = SimpleNamespace(as_tablet=lambda: True)
+        for dodge, mode, expected in (
+                (False, 'automatic', (False, False)),
+                (True, 'automatic', (True, True)),
+                (True, 'always', (False, False)),
+                (True, 'desktop', (True, False))):
+            with self.subTest(dodge=dodge, mode=mode):
+                prefs.dodge, prefs.tablet_dock = dodge, mode
+                self.assertEqual(dock_place.visibility(self.desktop), expected)
+        self.desktop.osk = SimpleNamespace(as_tablet=lambda: False)
+        prefs.tablet_dock = 'always'
+        self.assertEqual(dock_place.visibility(self.desktop), (True, False))
+
+        with tempfile.TemporaryDirectory() as home, \
+                patch.object(preferences, 'PROFILE', Path(home) / 'lumenstep-desktop.json') as profile:
+            profile.write_text('{"dodge": true, "position": "left"}')
+            prefs = preferences.Preferences(self.desktop, True, ())
+            self.assertEqual(prefs.tablet_dock, 'automatic')
+            prefs.update('tabletDock', 1)
+            restored = preferences.Preferences(self.desktop, True, ())
+            self.assertEqual(restored.tablet_dock, 'always')
+            self.assertTrue(restored.dodge)
+            self.assertEqual(restored.position, 'left')
+            with self.assertRaises(ValueError):
+                prefs.update('tabletDock', 3)
+            profile.write_text('{"tablet_dock": "unknown"}')
+            self.assertEqual(preferences.Preferences(self.desktop, True, ()).tablet_dock, 'automatic')
+
     def test_the_position_is_kept(self):
         with tempfile.TemporaryDirectory() as home, \
                 patch.object(preferences, 'PROFILE', Path(home) / 'lumenstep-desktop.json') as profile:

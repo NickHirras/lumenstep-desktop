@@ -548,6 +548,7 @@ class NativeLauncher:
             return
         appearance = d.settings.appearance
         position = dock_place.position(d)
+        dodge, handle = dock_place.visibility(d)
         pins = self.keys()
         transient = self.apps._transient_order
         pair_keys = self._pair_keys()
@@ -582,7 +583,7 @@ class NativeLauncher:
         trash_count = self._trash_count()
         signature = (tuple(self.layers.sizes.items()), tuple(self.layers.scales.items()), tuple(pins),
                      tuple(transient), pair_sigs, folder_sigs, status, act_sig, trash_count,
-                     d.preferences.size, d.preferences.dodge, position, tuple(self.room.items()),
+                     d.preferences.size, dodge, handle, position, tuple(self.room.items()),
                      appearance.effective_scheme(), appearance.effective_accent(), appearance.state['tinted'], animate)
         if self.signature == signature:
             return
@@ -618,7 +619,7 @@ class NativeLauncher:
             layouts[output] = dict(tiles=tiles, pinned=len(pins), separated=bool(trailing),
                                    barLength=fit.bar_length)
         self.layers.send('dock', layouts=layouts, size=d.preferences.size, animate=animate,
-                         dodge=d.preferences.dodge, position=position, fill=palette['dock_fill'], border=palette['dock_rim'],
+                         dodge=dodge, handle=handle, position=position, fill=palette['dock_fill'], border=palette['dock_rim'],
                          cardBg=(*palette['card_bg'], 1),
                          ink=(*palette['fg_primary'], 1), accent=(*palette['accent_outline'], 1),
                          dark=palette['scheme'] == 'dark')

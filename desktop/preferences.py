@@ -6,7 +6,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from gi.repository import Gio, GLib
 from catalog import STOCK
-from dock_place import POSITIONS
+from dock_place import POSITIONS, TABLET_MODES
 from open_claims import ENTRY as OPENER_ENTRY
 
 PROFILE = Path.home() / '.config/lumenstep-desktop.json'
@@ -231,6 +231,17 @@ def load(personal, programs):
     return 40, 'Automatic', False, 'bottom'
 
 
+def load_tablet_dock(personal):
+    if personal:
+        try:
+            data = json.loads(PROFILE.read_text())
+            if isinstance(data, dict) and data.get('tablet_dock') in TABLET_MODES:
+                return data['tablet_dock']
+        except (ValueError, OSError):
+            pass
+    return TABLET_MODES[0]
+
+
 def load_web_suggestions(personal):
     if personal:
         try:
@@ -259,6 +270,7 @@ class Preferences:
     def __init__(self, desktop, personal, programs):
         self.desktop, self.personal = desktop, personal
         self.size, self.startup, self.dodge, self.position = load(personal, programs)
+        self.tablet_dock = load_tablet_dock(personal)
         self.web_suggestions = load_web_suggestions(personal)
         self.terminal_exit_warning = load_terminal_exit_warning(personal)
         self.startups = [ASK_RESTORE, ALWAYS_RESTORE, 'None', 'Automatic', *programs]
@@ -490,6 +502,9 @@ class Preferences:
         elif key == 'dodge' and value in (0, 1):
             self.dodge = bool(value)
             self.desktop.configure_dock()
+        elif key == 'tabletDock' and value in range(len(TABLET_MODES)):
+            self.tablet_dock = TABLET_MODES[value]
+            self.desktop.configure_dock()
         elif key == 'position' and value in range(len(POSITIONS)):
             self.position = POSITIONS[value]
             self.desktop.move_dock()
@@ -507,6 +522,7 @@ class Preferences:
                 size=self.size,
                 startup=self.startup,
                 dodge=self.dodge,
+                tablet_dock=self.tablet_dock,
                 position=self.position,
                 web_suggestions=self.web_suggestions,
                 terminal_exit_warning=self.terminal_exit_warning,

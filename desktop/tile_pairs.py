@@ -466,7 +466,7 @@ class TilePairsController:
                 ow, oh = int(geo.width), int(geo.height)
         top = PANEL_TOP_DEFAULT
         prefs = getattr(self.desktop, 'preferences', None)
-        dodge = bool(getattr(prefs, 'dodge', False))
+        dodge, _ = dock_place.visibility(self.desktop)
         left, right = dock_place.side_room(self.desktop)
         bottom = 0 if dodge or left or right else min(oh // 4, int(getattr(prefs, 'size', 48)) + 32)
         width = max(1, ow - left - right)

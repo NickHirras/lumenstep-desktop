@@ -440,7 +440,97 @@ def main():
         assert note.read_text().strip() == 'Hello hello h', note.read_text()
         print('Touch: keyboard on a tap, long and slow glides, a key and a shortcut passed')
 
-    if sys.argv[2] == 'nav-files':
+    def tablet_dock():
+        import dock_place
+
+        def tablet_mode(enabled):
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as compositor:
+                compositor.connect(str(runtime / 'lumen-tablet.sock'))
+                compositor.sendall(json.dumps(dict(cmd='set_tablet_mode', enabled=enabled, has_touch=True)).encode() + b'\n')
+            pump(3, lambda: desktop.osk.as_tablet() == enabled, 'tablet state')
+            desktop.layers.dock()
+
+        def region(box):
+            x, y, w, h = box
+            return subprocess.check_output(['grim', '-t', 'ppm', '-g', f'{x},{y} {w}x{h}', '-']).split(b'\n', 3)[-1]
+
+        probe = Gtk.Window(title='Tablet Dock test')
+        probe.set_decorated(False)
+        check = Gtk.EventBox()
+        outside = []
+        check.connect('button-press-event', lambda *_: outside.append(True) or True)
+        probe.add(check)
+        probe.maximize()
+        probe.show_all()
+        desktop.osk.set_preference('osk.activation', 'manual')
+        desktop.preferences.update('dodge', 1)
+        tablet_mode(True)
+        pump(.65)
+        geometry = {
+            'bottom': ((WIDTH // 2, HEIGHT - 12), (0, -55), (320, HEIGHT - 80, 800, 45)),
+            'left': ((12, (36 + HEIGHT) // 2), (55, 0), (0, 40, 64, 350)),
+            'right': ((WIDTH - 12, (36 + HEIGHT) // 2), (-55, 0), (WIDTH - 64, 40, 64, 350)),
+        }
+        for place, ((x, y), (dx, dy), box) in geometry.items():
+            desktop.preferences.update('position', dock_place.POSITIONS.index(place))
+            pump(.65)
+            hidden = region(box)
+            work_area = probe.get_allocated_width(), probe.get_allocated_height()
+            capture(f'tablet-dock-{place}-handle')
+
+            tap(x, y)
+            pump(3, lambda: region(box) != hidden, f'{place} Dock to open by tap')
+            capture(f'tablet-dock-{place}-open')
+            assert (probe.get_allocated_width(), probe.get_allocated_height()) == work_area
+            tap(WIDTH // 2, HEIGHT // 2)
+            pump(3, lambda: region(box) == hidden, f'{place} Dock to dismiss outside')
+
+            drag((x, y), (x + dx, y + dy), held=.05)
+            pump(3, lambda: region(box) != hidden, f'{place} Dock to open by pull')
+            # Start on Dock chrome away from the icons and move toward its edge.
+            close = (x + dx * .8, y + dy * .8)
+            drag(close, (x - dx * .1, y - dy * .1), held=.05)
+            pump(3, lambda: region(box) == hidden, f'{place} Dock to dismiss by swipe')
+
+        assert outside, 'Outside taps must reach the app'
+        desktop.preferences.update('position', 0)
+        pump(.5)
+        box = geometry['bottom'][2]
+        hidden = region(box)
+        tap(WIDTH // 2, HEIGHT - 12)
+        pump(3, lambda: region(box) != hidden, 'Dock before launch')
+        # The keyboard shortcut focuses All Apps, the first Dock item.
+        desktop.launcher.focus_request.touch()
+        pump(.5)
+        subprocess.run(['wtype', '-k', 'Return'], check=True)
+        pump(.7)
+        subprocess.run(['wtype', '-k', 'Escape'], check=True)
+        pump(3, lambda: region(box) == hidden, 'Dock to dismiss when opening All Apps')
+        desktop.preferences.update('tabletDock', 1)
+        pump(.6)
+        fixed = probe.get_allocated_height()
+        assert fixed < work_area[1]
+        desktop.preferences.update('tabletDock', 0)
+        pump(.5)
+        desktop.osk.show(manual=True)
+        pump(4, lambda: desktop.osk.visible and probe.get_allocated_height() < work_area[1], 'docked keyboard')
+        pump(.5)
+        bottom = HEIGHT - (work_area[1] - probe.get_allocated_height())
+        box = 320, bottom - 82, 800, 40
+        hidden = region(box)
+        capture('tablet-dock-keyboard-handle')
+        tap(WIDTH // 2, bottom - 12)
+        pump(3, lambda: region(box) != hidden, 'Dock above the docked keyboard')
+        capture('tablet-dock-keyboard-open')
+        desktop.osk.hide(manual=True)
+        desktop.preferences.update('tabletDock', 1)
+        tablet_mode(False)
+        pump(.65)
+        assert desktop.preferences.dodge and probe.get_allocated_height() == work_area[1]
+        print('Tablet Dock: bottom and sides, tap and pull, outside delivery, swipe dismissal, '
+              'launch, keyboard and unfold passed')
+
+    if sys.argv[2] in ('nav-files', 'tablet-dock'):
         from unittest.mock import patch
         with patch.object(shell, 'choose_startup_app', return_value=None):
             desktop = shell.Desktop()
@@ -452,7 +542,8 @@ def main():
         compositor.connect(str(runtime / 'lumen-tablet.sock'))
         compositor.sendall(b'{"cmd":"set_tablet_mode","enabled":false,"has_touch":true}\n')
     pump(3, lambda: desktop.osk.typing_keyboards == 1, 'a keyboard beside the touchscreen')
-    {'drag': drags, 'glide': glides, 'nav-files': lambda: nav_files(desktop, pump, capture)}[sys.argv[2]]()
+    {'drag': drags, 'glide': glides, 'nav-files': lambda: nav_files(desktop, pump, capture),
+     'tablet-dock': tablet_dock}[sys.argv[2]]()
 
 
 if __name__ == '__main__':

@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 POSITIONS = ('bottom', 'left', 'right')
+TABLET_MODES = ('automatic', 'always', 'desktop')
 PANEL = 36      # LMSizePanel
 INSET = 4       # LMSizeDockInset
 MARGIN = 8      # LMSizeDockMargin, under and beside a Dock at the bottom
@@ -85,11 +86,24 @@ def frame(output: tuple[int, int], place: str, across: float, along: float) -> t
     return (0 if place == 'left' else width - across), PANEL, across, along
 
 
+def visibility(desktop) -> tuple[bool, bool]:
+    """Return whether the Dock dodges and whether it uses the tablet handle."""
+    prefs = getattr(desktop, 'preferences', None)
+    dodge = bool(getattr(prefs, 'dodge', False))
+    osk = getattr(desktop, 'osk', None)
+    if osk is None or osk.as_tablet() is not True:
+        return dodge, False
+    mode = getattr(prefs, 'tablet_dock', 'automatic')
+    if mode == 'always':
+        return False, False
+    return dodge, dodge and mode == 'automatic'
+
+
 def side_room(desktop) -> tuple[int, int]:
     """What windows leave free at the left and the right."""
     place = position(desktop)
     prefs = getattr(desktop, 'preferences', None)
-    if place == 'bottom' or getattr(prefs, 'dodge', False):
+    if place == 'bottom' or visibility(desktop)[0]:
         return 0, 0
     room = depth(int(prefs.size))
     return (room, 0) if place == 'left' else (0, room)

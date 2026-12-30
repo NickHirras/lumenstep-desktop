@@ -259,6 +259,7 @@ static const Destination destinations[]={
     {7,@"widgets.create",@"Create My Widget…",@"make desktop widgets"},
     {7,@"size",@"Dock icons",@"size small medium large"},
     {7,@"position",@"Dock position",@"left right side bottom vertical horizontal edge move"},
+    {7,@"tabletDock",@"Tablet Dock",@"tablet folded swipe handle always visible same as desktop"},
     {7,@"dodge",@"Dock visibility",@"dodge windows always visible hide auto-hide autohide"},
     {21,@"clock.format",@"Clock format",@"time format clock 12-hour 24-hour 12h 24h hour am/pm am pm military locale"},
     {21,@"timeZone.change",@"Time zone",@"timezone time zone clock date travel moving daylight saving region town city"},
@@ -8812,6 +8813,10 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
                 [self choice:@"Dock position" key:@"position" items:words(@"Bottom|Left|Right") index:number(state,@"position")];
             if (field(state,@"dodge"))
                 [self choice:@"Dock visibility" key:@"dodge" items:words(@"Always visible|Dodge windows") index:number(state,@"dodge")];
+            if (field(state,@"tabletDock"))
+                [self choice:@"Tablet Dock" detail:@"In Automatic, tap the handle or pull it inward when the Dock dodges a window."
+                    key:@"tabletDock" items:words(@"Automatic|Always visible|Same as desktop")
+                    index:number(state,@"tabletDock")];
 
             [self heading:@"Desktop Widgets"];
             [self check:@"Show widgets on desktop" key:@"widgets.enabled" on:field(state,@"widgetsEnabled") ? number(state,@"widgetsEnabled") : YES];

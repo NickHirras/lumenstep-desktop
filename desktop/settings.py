@@ -207,7 +207,7 @@ def setting_page(key):
         return PAGES['typography']
     if prefix in ('clock', 'timeZone', 'formats', 'place'):
         return PAGES['region']
-    if prefix in ('size', 'position', 'dodge', 'widgets'):
+    if prefix in ('size', 'position', 'dodge', 'tabletDock', 'widgets'):
         return PAGES['desktop']
     if key in ('brightness', 'kbdBrightness', 'autoKeyboardBrightness', 'powerProfile', 'autoSaver', 'stayAwake',
                'stayAwakeDuration', 'chargeLimit', 'hibernateAfter', *POWER_CHOICES):
@@ -2214,7 +2214,8 @@ class Settings:
                     powerProfileLabel=power.PROFILE_LABELS.get(self.power_profiles_snapshot().get('active'), ''),
                     idle=idle_index(),
                     idleFailed=(RUNTIME / 'idle-failed').exists(), wallpaper=self.desktop.background, gallery=self.gallery,
-                    dodge=int(prefs.dodge), position=dock_place.POSITIONS.index(dock_place.position(self.desktop)),
+                    dodge=int(prefs.dodge), tabletDock=dock_place.TABLET_MODES.index(getattr(prefs, 'tablet_dock', 'automatic')),
+                    position=dock_place.POSITIONS.index(dock_place.position(self.desktop)),
                     webSuggestions=int(bool(getattr(prefs, 'web_suggestions', False))),
                     clockFormat=clock_format.VALID_CLOCK_FORMATS.index(clock_format.read_clock_format_pref()),
                     # What Automatic comes to here, so the page's own clocks read as the panel's does.
@@ -2683,9 +2684,10 @@ class Settings:
             return {key: int(bool(getattr(self.desktop.preferences, 'web_suggestions', False)))}
         if key == 'session.terminalWarning':
             return {key: int(bool(getattr(self.desktop.preferences, 'terminal_exit_warning', True)))}
-        if key in ('size', 'position', 'dodge', 'startup'):
+        if key in ('size', 'position', 'dodge', 'tabletDock', 'startup'):
             prefs = self.desktop.preferences
             return {'size': list(SIZES.values()).index(prefs.size), 'dodge': int(prefs.dodge),
+                    'tabletDock': dock_place.TABLET_MODES.index(getattr(prefs, 'tablet_dock', 'automatic')),
                     'position': dock_place.POSITIONS.index(dock_place.position(self.desktop)),
                     'startup': prefs.startups.index(prefs.startup)}
         if key.startswith('input.') and self.inputs:
