@@ -44,19 +44,29 @@
     return mark?MAX(0,[mark doubleValue]):0;
 }
 - (void)showChapters:(id)sender {
+    if (viewingMarks) { [self clearDrilldown]; return; }
+    if (openBook) return;
     LMTrack *t=[selectedTrack isBook]?selectedTrack:[engine currentTrack];
     if (![t isBook]) return;
     [t retain];
-    if (activeSection!=LMViewBooks) [self goBooks:nil];
-    [openBook release]; openBook=t; viewingMarks=NO;
+    if (activeSection!=LMViewBooks) {
+        [self goBooks:nil];
+        [self revealKey:[t path]];
+    }
+    [self recordDetailVisit];
+    openBook=t;
     [self clearSourceSearch]; [self reloadUI];
+    [stageView scrollPoint:NSZeroPoint];
     [self revealKey:[[t chapterAt:[self bookTime:t]] objectForKey:@"id"]];
     [window makeFirstResponder:stageView];
 }
 - (void)showBookmarks:(id)sender {
-    [self showChapters:sender];
+    if (viewingMarks) return;
+    if (!openBook) [self showChapters:sender];
     if (!openBook) return;
+    [self recordDetailVisit];
     viewingMarks=YES;
+    [self clearSourceSearch];
     [self reloadUI]; [stageView scrollPoint:NSZeroPoint];
 }
 - (NSArray *)bookRows {

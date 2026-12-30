@@ -99,6 +99,8 @@ typedef enum {
     LMViewSection activeSection;
     LMPlaylist *activePlaylist;
     NSString *forwardGroupKey;
+    NSMutableArray *detailBack, *detailForward;
+    BOOL showOpenedFromList;
     NSString *selectedAlbumFilter;
     NSString *selectedArtistFilter;
     LMSortMode sortMode;
@@ -147,6 +149,7 @@ typedef enum {
 - (void)openAlbum:(NSString *)albumName;
 - (void)openArtist:(NSString *)artistName;
 - (void)clearDrilldown;
+- (void)recordDetailVisit;
 - (void)cycleSortMode:(id)sender;
 
 // Playback actions
@@ -284,6 +287,7 @@ typedef enum {
 - (void)pollSource;
 - (void)cancelSource:(id)sender;
 - (void)closeShow;
+- (void)openPodcast:(LMTrack *)show fromList:(BOOL)fromList;
 - (void)openSelection:(id)sender;
 - (void)findSources:(id)sender;
 - (void)toggleSaved:(id)sender;

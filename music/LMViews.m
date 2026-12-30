@@ -15,6 +15,7 @@
 #import "../kit/LumenUtility.inc"
 #import "../kit/LumenCheckpoint.inc"
 #import "../kit/LumenLoad.inc"
+#import "../kit/LumenNavigation.h"
 #import "../kit/LumenSend.inc"
 #import "LMMediaSession.inc"
 
@@ -924,7 +925,7 @@ static NSString *fieldName(int i) {
             return;
         }
         if (k==NSLeftArrowFunctionKey && (mods&NSAlternateKeyMask) &&
-            (c->guideOpen || c->openBook || c->listen->show) &&
+            c->guideOpen &&
             ![[self firstResponder] isKindOfClass:[NSText class]]) { [c clearDrilldown]; return; }
         if ((mods&(NSCommandKeyMask|NSControlKeyMask)) && [[chars lowercaseString] isEqual:@"w"]) {
             [self performClose:self]; return;
@@ -1062,6 +1063,7 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
     queueIndex = -1; requestedSeek = -1; pickedAt = NSNotFound;
     searchQuery = [@"" copy];
     queueIDs=[NSMutableArray new]; history=[NSMutableArray new]; future=[NSMutableArray new];
+    detailBack=[NSMutableArray new]; detailForward=[NSMutableArray new];
     radioBuckets=[NSMutableDictionary new]; showBuckets=[NSMutableDictionary new];
     checkpoint=[[LMCheckpoint alloc] initWithPath:[dataDir stringByAppendingPathComponent:@"player.plist"]
         byteLimit:16*1024*1024];
@@ -1099,6 +1101,7 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
     [suspendedQueue release]; [addedFiles release]; [awayFavorites release]; [awayPlaylists release];
     [history release]; [future release]; [checkpoint release]; [activePlaylist release];
     [forwardGroupKey release];
+    [detailBack release]; [detailForward release];
     [selectedAlbumFilter release]; [selectedArtistFilter release]; [searchQuery release];
     [editing release]; [tagRevision release]; [statusToast release]; [sectionName release]; [returnKey release]; [searchKey release]; [error release];
     [transcript release]; [phrases release]; [transcriptNote release]; [stagerReport release]; [drawer release];
@@ -1557,6 +1560,7 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
     [self clearDrilldown];
 }
 - (void)selectSection:(LMViewSection)section {
+    [detailBack removeAllObjects]; [detailForward removeAllObjects];
     [forwardGroupKey release]; forwardGroupKey=nil;
     if ([fileWindow isKeyWindow]) [self showLibrary:nil];
     navigation=NO;
@@ -1580,6 +1584,7 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
     if ([window firstResponder]!=sidebarView && ![stageScroll isHidden]) [window makeFirstResponder:stageView];
 }
 - (void)selectPlaylist:(LMPlaylist *)playlist {
+    [detailBack removeAllObjects]; [detailForward removeAllObjects];
     [forwardGroupKey release]; forwardGroupKey=nil;
     [playlist retain]; [activePlaylist release]; activePlaylist=playlist;
     [self closeShow]; [self clearSourceSearch];
@@ -1608,9 +1613,90 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
     [stageView selectRow:i];
     [stageView scrollRectToVisible:[stageView rectForRow:i]];
 }
+- (NSDictionary *)detailVisit {
+    return [NSDictionary dictionaryWithObjectsAndKeys:
+        [openBook path]?:@"", @"book", listen->show?:@"", @"show",
+        [NSNumber numberWithBool:viewingMarks], @"marks",
+        [NSNumber numberWithBool:showOpenedFromList], @"listedShow",
+        [stageView selected]?:@"", @"selection",
+        [NSNumber numberWithDouble:NSMinY([stageView visibleRect])], @"offset",
+        searchQuery?:@"", @"query", searchKey?:@"", @"searchKey",
+        [NSNumber numberWithDouble:searchOffset], @"searchOffset",
+        showSearchTerm?:@"", @"showSearch", nil];
+}
+- (void)recordDetailVisit {
+    LMNavigationPush(detailBack,[self detailVisit]);
+    [detailForward removeAllObjects];
+    [searchKey release]; searchKey=nil; searchOffset=0;
+}
+- (BOOL)canRestoreDetail:(NSDictionary *)visit {
+    if (!visit) return NO;
+    NSString *book=[visit objectForKey:@"book"], *show=[visit objectForKey:@"show"];
+    if ([book length])
+        return [listen->books containsObject:book] && [[listen->catalog objectForKey:book] isBook];
+    return [show length] && [[listen->catalog objectForKey:show] isShow];
+}
+- (void)pruneDetailForward {
+    NSDictionary *visit=[detailForward lastObject];
+    if (!visit) return;
+    if ([self canRestoreDetail:visit]) {
+        NSString *show=[visit objectForKey:@"show"];
+        if (![[visit objectForKey:@"listedShow"] boolValue] || [visibleIDs containsObject:show]) return;
+        // A local filter can hide a show that still belongs to this collection.
+        for (LMTrack *track in [self sourceRows])
+            if ([[track path] isEqual:show]) return;
+    }
+    [detailForward removeAllObjects];
+}
+- (void)restoreDetail:(NSDictionary *)visit {
+    [window makeFirstResponder:stageView];
+    NSString *book=[visit objectForKey:@"book"], *show=[visit objectForKey:@"show"];
+    LMTrack *track=[listen->catalog objectForKey:book];
+    if (!track && [book isEqual:[openBook path]]) track=openBook;
+    [track retain];
+    [self closeShow];
+    openBook=track;
+    viewingMarks=[[visit objectForKey:@"marks"] boolValue];
+    if ([show length]) listen->show=[show copy];
+    showOpenedFromList=[[visit objectForKey:@"listedShow"] boolValue];
+    [searchQuery release]; searchQuery=[[visit objectForKey:@"query"] copy];
+    [searchKey release]; searchKey=[[visit objectForKey:@"searchKey"] copy];
+    searchOffset=[[visit objectForKey:@"searchOffset"] doubleValue];
+    [showSearchTerm release]; showSearchTerm=[[visit objectForKey:@"showSearch"] copy];
+    [searchField setStringValue:searchQuery];
+    [self reloadUI];
+    NSUInteger row=[visibleIDs indexOfObject:[visit objectForKey:@"selection"]];
+    if (row!=NSNotFound) [stageView selectRow:row];
+    [stageView scrollPoint:NSMakePoint(0,[[visit objectForKey:@"offset"] doubleValue])];
+    if (!openBook && !listen->show && row!=NSNotFound)
+        [stageView scrollRectToVisible:[stageView rectForRow:row]];
+}
+- (void)moveDetail:(NSInteger)direction {
+    NSMutableArray *source=direction==LMNavigateBack?detailBack:detailForward;
+    NSMutableArray *target=direction==LMNavigateBack?detailForward:detailBack;
+    NSDictionary *visit=LMNavigationPop(source);
+    if (!visit) return;
+    LMNavigationPush(target,[self detailVisit]);
+    [self restoreDetail:visit];
+}
+- (id)lumenNavigationIdentity {
+    return [NSArray arrayWithObjects:[NSNumber numberWithInteger:activeSection],
+        [openBook path]?:listen->show?:selectedAlbumFilter?:selectedArtistFilter?:@"",
+        [NSNumber numberWithBool:viewingMarks],
+        [detailForward lastObject]?:forwardGroupKey?:@"", nil];
+}
 - (NSString *)lumenNavigationTitle:(NSInteger)direction at:(NSPoint)point {
     if ([NSApp keyWindow]!=window || [stageScroll isHidden] ||
-        guideOpen || newPlaylistBarVisible || openBook || listen->show) return nil;
+        guideOpen || newPlaylistBarVisible || dirtyTags || [bar->time isTrackingTime]) return nil;
+    if (direction==LMNavigateBack && (openBook || listen->show) && ![back isHidden] && [detailBack count])
+        return viewingMarks ? @"Chapters" : openBook ? @"Audiobooks" : @"Podcasts";
+    if (direction==LMNavigateForward && [self canRestoreDetail:[detailForward lastObject]]) {
+        NSDictionary *visit=[detailForward lastObject];
+        NSString *show=[visit objectForKey:@"show"];
+        return [show length] ? [[listen->catalog objectForKey:show] title] :
+            [[visit objectForKey:@"marks"] boolValue] ? @"Bookmarks" : @"Chapters";
+    }
+    if (openBook || listen->show) return nil;
     if (direction<0)
         return ![back isHidden] && (selectedAlbumFilter || selectedArtistFilter) ? @"Collection" : nil;
     if (direction>0 && !selectedAlbumFilter && !selectedArtistFilter && forwardGroupKey &&
@@ -1621,6 +1707,7 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
 - (void)lumenNavigate:(NSInteger)direction at:(NSPoint)point {
     if (![self lumenNavigationTitle:direction at:point]) return;
     if (direction<0) [self clearDrilldown];
+    else if ([detailForward count]) [self moveDetail:direction];
     else {
         NSUInteger index=[visibleIDs indexOfObject:forwardGroupKey];
         LMTrack *group=[stageView->items objectAtIndex:index];
@@ -1632,15 +1719,10 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
 }
 - (void)clearDrilldown {
     if (guideOpen) { [self goRadio:nil]; return; }
-    if (viewingMarks) { [self showChapters:nil]; return; }
-    if (openBook) {
-        NSString *key=[[[openBook path] retain] autorelease];
-        [self goBooks:nil]; [self revealKey:key]; return;
-    }
-    if (listen->show) {
-        NSString *key=[[listen->show retain] autorelease];
-        [self closeShow]; [self clearSourceSearch]; [self reloadUI]; [self revealKey:key];
-        [window makeFirstResponder:stageView]; return;
+    if (openBook || listen->show) {
+        if (!newPlaylistBarVisible && !dirtyTags && ![bar->time isTrackingTime])
+            [self moveDetail:LMNavigateBack];
+        return;
     }
     [selectedAlbumFilter release]; selectedAlbumFilter=nil;
     [selectedArtistFilter release]; selectedArtistFilter=nil;
@@ -1767,6 +1849,7 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
         [ids addObject:key];
     }
     [visibleIDs release]; visibleIDs=[ids copy];
+    [self pruneDetailForward];
     NSString *key=prior && [ids containsObject:prior]?prior:[ids firstObject];
     if (key!=prior) pickedAt=NSNotFound;
     [stageView publishRows:ids selected:key];

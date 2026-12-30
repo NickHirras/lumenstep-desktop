@@ -30,6 +30,13 @@ feed = f'''<rss xmlns:itunes="urn:itunes" xmlns:podcast="urn:podcast"><channel>
 <item><title>Mapping the sky</title><guid>second</guid><itunes:duration>42</itunes:duration>
 <enclosure type="audio/wav" url="{base}/audio"/></item></channel></rss>'''.encode()
 
+long_feed = ('<rss><channel><title>Field Recordings</title>' + ''.join(
+    f'<item><title>Recording {i + 1}</title><guid>recording-{i + 1}</guid>'
+    f'<pubDate>{30 - i:02d} Nov 2025 12:00:00 GMT</pubDate>'
+    f'<enclosure type="audio/wav" url="{base}/audio"/></item>'
+    for i in range(30)
+) + '</channel></rss>').encode()
+
 
 class Server(BaseHTTPRequestHandler):
     def do_POST(self):
@@ -118,6 +125,8 @@ class Server(BaseHTTPRequestHandler):
 
     def do_GET(self):
         route = self.path.split('?')[0]
+        if route in ('/feed', '/long-feed'):
+            print(f'GET {route}', flush=True)
         if route.startswith('/api/schedule/'):
             now = schedule_start
             def stamp(offset):
@@ -145,7 +154,7 @@ class Server(BaseHTTPRequestHandler):
                 dict(name='Midnight Jazz', country='France', tags='jazz', codec='WAV', url=base+'/audio'),
                 dict(name='Green Room', country='Ireland', tags='folk', url=base+'/audio2'),
                 dict(name='Out of range', url=base+'/invalid')]).encode(),
-            '/feed': feed, '/chapters': b'{"chapters":[{"startTime":15,"title":"Moonrise"}]}',
+            '/feed': feed, '/long-feed': long_feed, '/chapters': b'{"chapters":[{"startTime":15,"title":"Moonrise"}]}',
             '/text': b'Welcome to Night School.', '/audio': audio, '/audio2': audio,
             '/invalid': b'not audio or xml',
             '/live.pls': f'[playlist]\nFile1={base}/audio'.encode(),

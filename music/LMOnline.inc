@@ -157,7 +157,7 @@ static NSString *showBucketKey(NSInteger scope) {
 - (void)goDownloads:(id)sender { [self selectSection:LMViewDownloads]; }
 - (void)closeShow {
     [openBook release]; openBook=nil; viewingMarks=NO;
-    [listen->show release]; listen->show=nil;
+    [listen->show release]; listen->show=nil; showOpenedFromList=NO;
 }
 - (NSArray *)sourceRows {
     if (activeSection==LMViewServices) return [self serviceRows];
@@ -606,10 +606,11 @@ static NSString *showBucketKey(NSInteger scope) {
         [self showToast:@"Episode saved in Downloads"];
         if (![window isVisible]) [self saveState];
     } else if (newFeed) {
-        [showSearchTerm release]; showSearchTerm=nil;
-        if (activeSection==LMViewShows && current && (!item || [listen->show isEqual:[item path]])) {
-            [self closeShow]; listen->show=[[first path] copy];
-            [self clearSourceSearch];
+        if (activeSection==LMViewShows && current && !item && !listen->show) {
+            [showSearchTerm release]; showSearchTerm=nil;
+            [self clearSourceSearch]; [self reloadUI];
+            [self revealKey:[first path]];
+            [self openPodcast:first fromList:NO];
         }
         LMTrack *latest=[listen->catalog objectForKey:[ids objectAtIndex:1]];
         if ([listen->automatic containsObject:[first path]] && ![latest downloaded] &&
@@ -656,6 +657,20 @@ static NSString *showBucketKey(NSInteger scope) {
     if (!show || [[show source] objectForKey:@"sample"]) return;
     if (getenv("LUMEN_PERSONAL")) [self beginSource:@"feed" title:@"Refreshing episodes…" term:[[show source] objectForKey:@"url"] item:show];
 }
+- (void)openPodcast:(LMTrack *)show fromList:(BOOL)fromList {
+    if (activeSection!=LMViewShows) {
+        [self goShows:nil];
+        [self revealKey:[show path]];
+        fromList=[visibleIDs containsObject:[show path]];
+    }
+    [self recordDetailVisit];
+    listen->show=[[show path] copy];
+    showOpenedFromList=fromList;
+    [showSearchTerm release]; showSearchTerm=nil;
+    [self clearSourceSearch]; [self reloadUI];
+    [stageView scrollPoint:NSZeroPoint];
+    [window makeFirstResponder:stageView];
+}
 - (void)openSelection:(id)sender {
     LMTrack *t=selectedTrack;
     if (!t) return;
@@ -673,10 +688,10 @@ static NSString *showBucketKey(NSInteger scope) {
     if ([t isBook] && activeSection==LMViewBooks) { [self showChapters:sender]; return; }
     if ([t isShow]) {
         if (worker) { [self showToast:@"Finish or cancel the current request first"]; return; }
-        [self closeShow]; listen->show=[[t path] copy];
-        [self clearSourceSearch]; [self reloadUI];
-        [stageView scrollPoint:NSZeroPoint];
-        [window makeFirstResponder:stageView];
+        BOOL fromList=activeSection==LMViewShows;
+        [t retain];
+        [self openPodcast:t fromList:fromList];
+        [t release];
         if (![tracks count] || [listen->subscriptions containsObject:listen->show]) [self refreshShow:nil];
     } else if ([t path] && [[t path] isEqual:[[engine currentTrack] path]]) {
         if (![engine isPlaying]) [self togglePlayPause:nil];

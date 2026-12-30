@@ -6,15 +6,18 @@ gi.require_version('Atspi', '2.0')
 from gi.repository import Atspi
 
 press = sys.argv[2] if len(sys.argv) == 3 and sys.argv[1] == 'press' else None
-pressed = False
 
 
 def visit(item):
-    global pressed
     name, role, states = item.get_name() or '', item.get_role_name(), item.get_state_set()
-    if press and not pressed and name == press and role == 'button':
+    if press and name == press and role == 'button':
         assert Atspi.Action.do_action(item, 0), press
-        pressed = True
+        # The action can replace the accessible tree immediately.
+        raise SystemExit(0)
+    if 'selected-position' in sys.argv and role == 'list item' and states.contains(Atspi.StateType.SELECTED):
+        rect = Atspi.Component.get_extents(item, Atspi.CoordType.WINDOW)
+        if rect.height > 0:
+            print('POSITION', name, rect.y, rect.height)
     if name == 'Playback position' and 'adjust' in sys.argv:
         step, end = Atspi.Value.get_minimum_increment(item), Atspi.Value.get_maximum_value(item)
         print('VALUE', Atspi.Value.get_current_value(item), Atspi.Value.get_minimum_value(item), end, step)
@@ -38,4 +41,4 @@ for i in range(desktop.get_child_count()):
         visit(app)
 
 if press:
-    assert pressed, press
+    raise SystemExit(f"Button not found: {press}")

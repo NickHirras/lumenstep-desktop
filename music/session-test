@@ -70,6 +70,8 @@ click() {
 }
 key() { wtype -s 40 -k "$1"; sleep .22; }
 ctrl() { wtype -s 80 -M ctrl -k "$1" -m ctrl; sleep .26; }
+alt() { wtype -M alt -s 80 -k "$1" -s 80 -m alt -s 300; }
+press() { python3 /work/music/access_tree.py press "$1" >/dev/null; sleep .35; }
 shot() { sleep .28; grim "$OUT/music-$1.png"; }
 dump() { python3 /work/music/access_tree.py >"$OUT/$1.txt"; }
 state() {
@@ -128,8 +130,8 @@ ctrl 1
 ctrl i
 shot inspector
 ctrl i
-click 326 507
-for _ in {1..10}; do dump albums; grep -q 'list box Albums' "$OUT/albums.txt" && break; sleep .2; done
+ctrl 2
+dump albums
 grep -q 'list box Albums' "$OUT/albums.txt"
 shot albums
 key Right
@@ -316,6 +318,19 @@ sleep .7
 dump episodes
 shot episodes
 grep -q 'list item In the observatory' "$OUT/episodes.txt"
+feed_requests=$(grep -c '^GET /feed$' "$OUT/fixture.log")
+key End
+press Back
+dump podcast-back
+grep -q 'list item Night School.*selected' "$OUT/podcast-back.txt"
+alt Right
+dump podcast-forward
+grep -q 'list item Mapping the sky.*selected' "$OUT/podcast-forward.txt"
+grep -q 'button Unsubscribe' "$OUT/podcast-forward.txt"
+! grep -Eq 'list item .*Playing|list item .*Offline' "$OUT/podcast-forward.txt" || exit 1
+[[ $(grep -c '^GET /feed$' "$OUT/fixture.log") == "$feed_requests" ]]
+shot podcast-forward
+key Home
 ctrl y
 sleep .6
 shot notes
@@ -337,6 +352,21 @@ shot podcast
 grep -q 'Offline' "$OUT/downloaded.txt"
 ctrl p
 state Paused
+# A direct feed also has a return path. The final episode is below the fold.
+ctrl 5
+ctrl f
+wtype "$LUMEN_LISTEN_FIXTURES/long-feed"
+key Return
+sleep .6
+key End
+python3 /work/music/access_tree.py selected-position >"$OUT/long-feed-end.txt"
+grep '^POSITION Recording 30,' "$OUT/long-feed-end.txt" >"$OUT/long-feed-position.txt"
+alt Left
+alt Right
+python3 /work/music/access_tree.py selected-position >"$OUT/long-feed-forward.txt"
+grep '^POSITION Recording 30,' "$OUT/long-feed-forward.txt" | cmp "$OUT/long-feed-position.txt" -
+state Paused
+shot podcast-scroll-forward
 ctrl backslash
 sleep 1
 dump guide
@@ -482,6 +512,19 @@ key Home
 key Return
 dump atlas-chapters
 grep -q 'Chapter River 10, 0:09' "$OUT/atlas-chapters.txt"
+key End
+dump atlas-end
+grep -q 'Chapter River .*selected' "$OUT/atlas-end.txt"
+shot chapters-before-back
+alt Left
+dump atlas-shelf
+grep -q 'River Atlas, Nina Hart.*selected' "$OUT/atlas-shelf.txt"
+alt Right
+dump atlas-forward
+grep 'Chapter River .*selected' "$OUT/atlas-end.txt" >"$OUT/atlas-selection.txt"
+grep 'Chapter River .*selected' "$OUT/atlas-forward.txt" | cmp "$OUT/atlas-selection.txt" -
+shot chapters-forward
+key Home
 key Down
 key Return
 sleep 2.8
@@ -508,6 +551,9 @@ sleep .35
 ctrl f
 dump chapter-focus
 grep -q 'entry Search chapters.*focused' "$OUT/chapter-focus.txt"
+alt Left
+dump chapter-editor
+grep -q 'entry Search chapters.*focused' "$OUT/chapter-editor.txt"
 wtype 'cross'
 key Return
 dump filteredbook
@@ -530,6 +576,13 @@ ctrl 9
 dump marks
 grep -q 'Bookmark Harbor bell, 0:1' "$OUT/marks.txt"
 shot marks
+alt Left
+dump marks-back
+grep -q 'Chapter The crossing' "$OUT/marks-back.txt"
+alt Right
+dump marks-forward
+grep -q 'Bookmark Harbor bell.*selected' "$OUT/marks-forward.txt"
+state Playing
 key Delete
 dump deletedmark
 if grep -q 'Bookmark Harbor bell' "$OUT/deletedmark.txt"; then exit 1; fi
@@ -611,6 +664,16 @@ sleep .5
 state Paused
 kill "$monitor"
 python3 -c 'data=open("/tmp/books-speakers","rb").read(); assert len(data)>1024 and not any(data)'
+alt Left
+alt Left
+press Maximize
+dump shelf-before-remove
+grep -q 'list item The Lightkeeper.*selected' "$OUT/shelf-before-remove.txt"
+press 'Remove from Shelf'
+alt Right
+dump removed-book-forward
+grep -q '^list box Audiobooks ' "$OUT/removed-book-forward.txt"
+! grep -Eq 'list item The Lightkeeper|Chapter The crossing|Bookmark Harbor bell' "$OUT/removed-book-forward.txt" || exit 1
 ctrl q
 wait "$pid"
 
