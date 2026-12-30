@@ -3,6 +3,7 @@
 // bash activity/same-test compares them, so a figure is worded in one place.
 #pragma once
 #import "ProcSampler.h"
+#import "Facts.h"
 
 enum { ServiceScopeAll = 0, ServiceScopeRunning, ServiceScopeUser, ServiceScopeFailed, ServiceScopeCount };
 
@@ -27,6 +28,9 @@ NSString *LARowCaption(LAProcessEntry *entry);
 NSString *LARowLabel(LAProcessEntry *entry, LAProcessDisplayMode mode);
 // The details pane: a name and a line under it, then name and value in turn.
 NSArray *LAProcessFields(LAProcessEntry *entry, LAProcessDetail *detail);
+// The same with what was looked up when Details opened: what started it, the ports it waits on and the room
+// that deleted files it still has open take. `facts` may be nil.
+NSArray *LADetailFields(LAProcessEntry *entry, LAProcessDetail *detail, LADetailFacts *facts);
 NSString *LACopyText(LAProcessEntry *entry);
 
 // Services. Values are unit, scope, state, CPU, memory and description.

@@ -194,6 +194,55 @@ NSArray *LAProcessFields(LAProcessEntry *entry, LAProcessDetail *detail) {
     return list;
 }
 
+// Files of less than this are what programs make and delete for themselves all day.
+static const unsigned long long LAHeldWorthSaying = 1024*1024;
+
+static NSString *portText(LAPort *port) {
+    NSString *what = [NSString stringWithFormat:@"%@ %d",[port datagram] ? @"UDP" : @"TCP",[port number]];
+    if ([port reach] == LAReachAny) return [what stringByAppendingString:@" from any network"];
+    if ([port reach] == LAReachHere) return [what stringByAppendingString:@" from this computer only"];
+    return [NSString stringWithFormat:@"%@ at %@",what,[port address]];
+}
+
+NSArray *LADetailFields(LAProcessEntry *entry, LAProcessDetail *detail, LADetailFacts *facts) {
+    NSArray *fields = LAProcessFields(entry,detail);
+    if (!fields || !facts) return fields;
+    NSMutableArray *origin = [NSMutableArray array], *more = [NSMutableArray array];
+    // From the one that began it down to the parent, as a path is read.
+    NSArray *above = [[[facts ancestors] reverseObjectEnumerator] allObjects];
+    [origin addObject:@"Started by"];
+    [origin addObject:[above count] ? [above componentsJoinedByString:@" › "] : @"The system"];
+    if ([facts service]) {
+        [origin addObject:@"Service"];
+        [origin addObject:[facts service]];
+    }
+    NSArray *ports = [facts ports];
+    if ([ports count]) {
+        NSMutableArray *said = [NSMutableArray array];
+        NSUInteger shown = MIN((NSUInteger)6,[ports count]);
+        for (NSUInteger i = 0; i < shown; i++) [said addObject:portText([ports objectAtIndex:i])];
+        if ([ports count] > shown)
+            [said addObject:[NSString stringWithFormat:@"and %lu more",(unsigned long)([ports count]-shown)]];
+        [more addObject:@"Listening on"];
+        [more addObject:[said componentsJoinedByString:@", "]];
+    }
+    if ([facts heldBytes] >= LAHeldWorthSaying) {
+        [more addObject:@"Deleted files held"];
+        [more addObject:[NSString stringWithFormat:@"%@ in %lu %@, freed when it quits",LABytes([facts heldBytes]),
+            (unsigned long)[facts heldFiles],[facts heldFiles] == 1 ? @"file" : @"files"]];
+    }
+    NSMutableArray *all = [NSMutableArray arrayWithArray:fields];
+    // What it waits on and holds stands before where it is on the disk, or before the numbers of an app's
+    // processes. What started it follows its parent's number, which an app's row does not have.
+    NSUInteger at = [all indexOfObject:[entry isGroup] ? @"Lead PID" : @"Executable"];
+    if (at == NSNotFound || at % 2) at = [all count];
+    [all replaceObjectsInRange:NSMakeRange(at,0) withObjectsFromArray:more];
+    NSUInteger parent = [all indexOfObject:@"Parent PID"];
+    at = parent != NSNotFound && !(parent % 2) ? parent+2 : at;
+    [all replaceObjectsInRange:NSMakeRange(at,0) withObjectsFromArray:origin];
+    return all;
+}
+
 NSString *LACopyText(LAProcessEntry *entry) {
     NSMutableString *text = [entry isGroup]
         ? [NSMutableString stringWithFormat:@"%@ (%lu processes, Lead PID %d, User %@, CPU %@ of one core, RSS %@, Threads %ld)",

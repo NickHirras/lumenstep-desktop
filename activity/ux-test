@@ -172,12 +172,35 @@ stop
 
 # 4. What a process is: named under the list as soon as its row is chosen.
 mkdir -p /tmp/apps
-printf '%s\n' '#!/usr/bin/python3 -S' 'import time' 'time.sleep(600)' >/tmp/apps/mystery
+# It waits on a port of this computer and holds a file that was deleted, as a program nobody remembers may.
+cat >/tmp/apps/mystery <<'PY'
+#!/usr/bin/python3 -S
+import os, socket, time
+waits = socket.socket()
+waits.bind(('127.0.0.1', 0))
+waits.listen()
+held = open('/var/tmp/mystery-held', 'wb')
+held.write(b'x' * (2 << 20))
+held.flush()
+os.fsync(held.fileno())
+os.unlink('/var/tmp/mystery-held')
+open('/tmp/apps/mystery-port', 'w').write(str(waits.getsockname()[1]))
+time.sleep(600)
+PY
 chmod +x /tmp/apps/mystery
 /tmp/apps/mystery --sync &
 mystery=$!
+until [[ -s /tmp/apps/mystery-port ]]; do sleep .1; done
 fresh -Search "pid:$mystery"; probe
-says "^panel Selected: mystery, PID $mystery .*lumen.*/tmp/apps/mystery --sync"; stop
+says "^panel Selected: mystery, PID $mystery .*lumen.*/tmp/apps/mystery --sync"
+# Details adds where it came from, what it waits on and what it holds of the disk.
+action='Details'; ctrl i; sleep 1.5; probe
+says 'Started by .*bash'
+says "Listening on TCP $(cat /tmp/apps/mystery-port) from this computer only"
+says 'Deleted files held 2\.0 MiB in 1 file, freed when it quits'
+shot details
+key -k End; sleep .5; shot details-end
+stop
 fresh
 action='Down'; key -k Down; probe
 row=$(sed -n 's/^list item \(.*\), PID \([0-9]*\), .* SELECTED FOCUSED$/\1, PID \2/p' tree)

@@ -878,9 +878,10 @@ static BOOL inspectorWrapsKey(NSString *key) {
 - (NSString *)accessibilityLabel {
     return fields ? [fields componentsJoinedByString:@" "] : @"Select a process to see details";
 }
-- (void)update:(LAProcessEntry *)entry detail:(LAProcessDetail *)detail scale:(CGFloat)textScale {
+- (void)update:(LAProcessEntry *)entry detail:(LAProcessDetail *)detail facts:(LADetailFacts *)facts
+         scale:(CGFloat)textScale {
     scale = textScale > 0 ? textScale : 1;
-    NSArray *next = LAProcessFields(entry,detail);
+    NSArray *next = LADetailFields(entry,detail,facts);
     if ([entry isGroup] && [next count] > 1 && [[next objectAtIndex:[next count]-2] isEqual:@"Note"])
         next = [[next subarrayWithRange:NSMakeRange(0,[next count]-1)] arrayByAddingObject:
             @"Open its row in the list to see each process and act on it."];
@@ -910,7 +911,8 @@ static BOOL inspectorWrapsKey(NSString *key) {
             if (draw) LAText(key,line,LMTypeLabelSize*scale,YES,p.muted,NSLeftTextAlignment);
             y += h;
             NSMutableParagraphStyle *style = [[[NSMutableParagraphStyle alloc] init] autorelease];
-            BOOL wordWrap = [key isEqual:@"Note"] || [key isEqual:@"Member PIDs"] || [key isEqual:@"Power mix"];
+            BOOL wordWrap = [key isEqual:@"Note"] || [key isEqual:@"Member PIDs"] || [key isEqual:@"Power mix"] ||
+                [key isEqual:@"Started by"] || [key isEqual:@"Listening on"] || [key isEqual:@"Deleted files held"];
             [style setLineBreakMode:wordWrap ? NSLineBreakByWordWrapping : NSLineBreakByCharWrapping];
             NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:LMSceneFont(LMTypeLabelSize*scale,NO),
                 NSFontAttributeName,style,NSParagraphStyleAttributeName,nil];

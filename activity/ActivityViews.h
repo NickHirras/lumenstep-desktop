@@ -42,7 +42,8 @@ NSString *LASectionHeadline(LAProcSampler *sample, LASection section, BOOL fahre
 @interface LAInspector : LAReadout {
     NSArray *fields;
 }
-- (void)update:(LAProcessEntry *)entry detail:(LAProcessDetail *)detail scale:(CGFloat)textScale;
+- (void)update:(LAProcessEntry *)entry detail:(LAProcessDetail *)detail facts:(LADetailFacts *)facts
+         scale:(CGFloat)textScale;
 @end
 
 // While a view gathers what a screen reader says of it, texts go here and nothing is drawn.

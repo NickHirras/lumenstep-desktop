@@ -1,0 +1,15 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# What Details looks up of a process (Facts.m): what started it, its ports and the deleted files it holds, with
+# processes of the test's own in a disposable container with no network. The test runs in a network of its own
+# there, so that it can have two made-up addresses. It needs the desktop image.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+image=${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}
+podman run --pull=never --rm --init --network=none --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+    -v "$PWD:/src:ro" "$image" bash -ec '
+    cd /src
+    gcc $(gnustep-config --objc-flags) -std=gnu11 -Wall -Werror=implicit-function-declaration \
+        -Iactivity -Ikit -o /tmp/facts-test activity/{facts-test,Facts,Figures,ProcSampler,SystemSensors}.m \
+        $(gnustep-config --gui-libs) $(pkg-config --cflags --libs gio-2.0) -lm
+    unshare -rn /tmp/facts-test'

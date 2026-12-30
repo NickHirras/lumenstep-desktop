@@ -90,6 +90,8 @@ static double secondsNow(void) {
     LAProcessDetail *detail;
     NSString *forwardProcessKey;
     NSString *detailKey;
+    LADetailFacts *facts;      // What was looked up for the row `detailKey` names, with `detail` or, for an app, alone.
+    NSTimeInterval factsAt;     // An app's are many files to look at, so not at every reading.
     NSOperationQueue *worker;
     NSTimer *timer;
     double interval, sinceServices;
@@ -1428,7 +1430,7 @@ static NSString * const LAServiceHeaders[] = {@"Service",@"Scope",@"State",@"% o
 - (void)dealloc {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     [forwardProcessKey release]; [outline release]; [holds release];
-    [sample release]; [listed release]; [detail release]; [detailKey release];
+    [sample release]; [listed release]; [detail release]; [facts release]; [detailKey release];
     [recorder release]; [services release]; [units release]; [unitsDate release]; [model release];
     [worker release]; [review release]; [receipt release]; [message release];
     [restricted release]; [restriction release]; [placed release]; [opened release];
@@ -1865,7 +1867,8 @@ static NSString * const LAServiceHeaders[] = {@"Service",@"Scope",@"State",@"% o
     [self updateSystem:[system sample]];
     [system refreshAppearance];
     [index setNeedsDisplay:YES];
-    [inspector update:[list selected] detail:[self isViewingHistory] ? nil : detail scale:scale];
+    [inspector update:[list selected] detail:[self isViewingHistory] ? nil : detail
+        facts:[self isViewingHistory] ? nil : facts scale:scale];
     [list setNeedsDisplay:YES];
     [serviceList setNeedsDisplay:YES];
     [serviceHeader setNeedsDisplay:YES];
@@ -2263,7 +2266,8 @@ static NSString * const LAServiceHeaders[] = {@"Service",@"Scope",@"State",@"% o
         [list layout:titles scale:scale target:target sort:sort ascending:ascending appsFirst:[self sortsAppsFirst] rtl:rtl];
     } else for (int i=0;i<ColumnCount;i++) [titles[i] setHidden:YES];
     if (detailVisible && [inspectorScroll isHidden])
-        [inspector update:[list selected] detail:[self isViewingHistory] ? nil : detail scale:scale];
+        [inspector update:[list selected] detail:[self isViewingHistory] ? nil : detail
+        facts:[self isViewingHistory] ? nil : facts scale:scale];
     [inspectorScroll setHidden:!detailVisible];
     [copyInfo setHidden:!detailVisible];
     if (detailVisible) {
@@ -2356,6 +2360,7 @@ static NSString * const LAServiceHeaders[] = {@"Service",@"Scope",@"State",@"% o
     [snap retain]; [sample release]; sample = snap;
     if ([self isViewingHistory]) {
         [detail release]; detail = nil;
+        [facts release]; facts = nil;
     }
     [self showSample];
     LAProcessEntry *entry = [list selected];
@@ -2446,7 +2451,8 @@ static NSString * const LAServiceHeaders[] = {@"Service",@"Scope",@"State",@"% o
     if ([sample sampleCount] > 1) settled = YES;
     [self enableActions];
     [self updateChosen];
-    if (paused || ![inspectorScroll isHidden]) [inspector update:[list selected] detail:[self isViewingHistory] ? nil : detail scale:scale];
+    if (paused || ![inspectorScroll isHidden]) [inspector update:[list selected] detail:[self isViewingHistory] ? nil : detail
+        facts:[self isViewingHistory] ? nil : facts scale:scale];
 }
 - (void)settle { settled = YES; }
 - (void)rebuild:(BOOL)reset {
@@ -2463,11 +2469,13 @@ static NSString * const LAServiceHeaders[] = {@"Service",@"Scope",@"State",@"% o
     if (![self showsSelection]) {
         [detailKey release]; detailKey = [[entry identity] copy];
         [detail release]; detail = nil;
+        [facts release]; facts = nil;
         [inspector scrollPoint:NSZeroPoint];
     }
-    [inspector update:entry detail:[self isViewingHistory] ? nil : detail scale:scale];
+    [inspector update:entry detail:[self isViewingHistory] ? nil : detail
+        facts:[self isViewingHistory] ? nil : facts scale:scale];
     [self layout];
-    if (!detail && entry && ![entry isGroup] && ![self isViewingHistory]) [self requestDetail];
+    if (entry && ([entry isGroup] ? !facts : !detail) && ![self isViewingHistory]) [self requestDetail];
 }
 - (void)stepModeBy:(int)delta {
     if (review) return;
@@ -3225,23 +3233,31 @@ static NSString *askTerminal(NSString *terminal, BOOL *none) {
 - (void)readDetail:(NSArray *)request {
     NSAutoreleasePool *pool = [NSAutoreleasePool new];
     LAProcessEntry *entry = [request objectAtIndex:1];
-    LAProcessDetail *info = [[request objectAtIndex:0] inspectDetailForPID:[entry pid]];
-    if (info && [entry stillMatches])
+    LAProcSampler *reading = [request objectAtIndex:0];
+    LAProcessDetail *info = [entry isGroup] ? nil : [reading inspectDetailForPID:[entry pid]];
+    LADetailFacts *found = LAMadeUpProcesses() ? nil : LAFactsOf(reading,entry);
+    if ([entry isGroup] ? found != nil : info && [entry stillMatches])
         [self performSelectorOnMainThread:@selector(publishDetail:) withObject:
-            [NSArray arrayWithObjects:[entry identity],info,nil] waitUntilDone:NO];
+            [NSArray arrayWithObjects:[entry identity],info ?: (id)[NSNull null],found ?: (id)[NSNull null],nil]
+            waitUntilDone:NO];
     [pool drain];
 }
 - (void)requestDetail {
     LAProcessEntry *entry = [list selected];
-    if (![self inSight] || [inspectorScroll isHidden] || !sample || !entry || [entry isGroup] || [self isViewingHistory]) return;
+    if (![self inSight] || [inspectorScroll isHidden] || !sample || !entry || [self isViewingHistory]) return;
+    NSTimeInterval now = [[NSProcessInfo processInfo] systemUptime];
+    if ([entry isGroup] && facts && now-factsAt < 10) return;
+    factsAt = now;
     NSArray *request = [NSArray arrayWithObjects:sample,entry,nil];
     [worker addOperation:[[[NSInvocationOperation alloc] initWithTarget:self selector:@selector(readDetail:)
         object:request] autorelease]];
 }
 - (void)publishDetail:(NSArray *)result {
     if (![self inSight] || review || popup || [self isViewingHistory] || ![detailKey isEqual:[result objectAtIndex:0]]) return;
-    [detail release]; detail = [[result objectAtIndex:1] retain];
-    [inspector update:[list selected] detail:detail scale:scale];
+    id info = [result objectAtIndex:1], found = [result objectAtIndex:2];
+    [detail release]; detail = info == [NSNull null] ? nil : [info retain];
+    [facts release]; facts = found == [NSNull null] ? nil : [found retain];
+    [inspector update:[list selected] detail:detail facts:facts scale:scale];
     [self fit:inspectorScroll frame:[inspectorScroll frame]];
 }
 - (void)readServices:(NSArray *)request {
