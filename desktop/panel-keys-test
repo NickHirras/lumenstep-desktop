@@ -12,10 +12,12 @@ podman run --rm --network=none --userns=keep-id:uid=1000,gid=1000 --user 1000:10
     -v "$PWD/theme:/work/theme:ro" -v "$PWD/Makefile:/work/Makefile:ro" -v "$out:/out" "$image" bash -ec '
         cd /work
         make -s T=/out/Lumen.theme /out/Lumen.theme/Lumen
-        bash desktop/build-shell /out/LumenShell.app'
+        bash desktop/build-shell /out/LumenShell.app
+        bash desktop/build-actions /out/LumenActions.app'
 podman run --rm --init --network=none --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
     -v "$PWD/desktop:/desktop:ro" -v "$PWD/login/show-notifications:/usr/lib/lumenstep/show-notifications:ro" \
     -v "$out/Lumen.theme:/work/build/Lumen.theme:ro" -v "$out/LumenShell.app:/opt/LumenShell.app:ro" \
+    -v "$out/LumenActions.app:/opt/LumenActions.app:ro" \
     -v "$out:/out" --security-opt mask=/usr/bin/Xwayland -e HOME=/home/lumen -e LUMEN_REDUCED_MOTION=1 \
     -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 -e WLR_RENDERER=pixman -e XDG_RUNTIME_DIR=/tmp/runtime \
     -e LUMEN_NATIVE=1 -e LUMEN_SESSION=1 -e LUMEN_SESSION_TEST=1 -e LUMEN_FAMILY_TEST=1 -e LUMEN_PANEL_KEYS_TEST=1 \

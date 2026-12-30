@@ -458,6 +458,7 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
     NSArray *rows;
 }
 - (void)focusBar;
+- (BOOL)reveal:(NSArray *)keys;
 @end
 
 static NSString *panelKey(NSDictionary *item) {
@@ -1303,10 +1304,11 @@ static NSString *panelKey(NSDictionary *item) {
         [NSGraphicsContext saveGraphicsState];
         NSRectClip(NSInsetRect(box,4,4));
         int offset = [[offsets objectAtIndex:d-1] intValue];
-        if (keyboardSelection && d==depth) {
+        if (keyboardSelection) {
+            NSString *visible = d == depth ? selection : panelKey([path objectAtIndex:d]);
             CGFloat top = 6;
             for (NSDictionary *row in rows) {
-                if ([[row objectForKey:@"id"] isEqual:selection]) {
+                if ([[row objectForKey:@"id"] isEqual:visible]) {
                     if (top < offset + 6) offset = top - 6;
                     if (top + 36 > offset + height) offset = top + 36 - height;
                     break;
@@ -1546,6 +1548,32 @@ static NSInteger panelIndex(NSArray *items, NSString *key) {
         }
     }
     [self select:@"system"];
+}
+- (BOOL)reveal:(NSArray *)keys {
+    if (![keys count]) return NO;
+    // Only the bar knows which headings fit on this output. Resolve every
+    // level before opening anything, including the synthetic More menu.
+    NSArray *items = [self barItems:NO];
+    NSMutableArray *parents = [NSMutableArray array];
+    if (panelIndex(items, [keys firstObject]) < 0) {
+        NSInteger more = panelIndex(items, @"overflow");
+        if (more < 0) return NO;
+        [parents addObject:[items objectAtIndex:more]];
+        items = [[parents lastObject] objectForKey:@"children"];
+    }
+    for (NSString *key in keys) {
+        NSInteger i = panelIndex(items, key);
+        if (i < 0) return NO;
+        NSDictionary *item = [items objectAtIndex:i];
+        if (number(item, @"disabled")) return NO;
+        [parents addObject:item];
+        items = [item objectForKey:@"children"];
+    }
+    if (items) return NO;
+    [parents removeLastObject];
+    for (NSDictionary *parent in parents) [self expand:parent depth:[path count]];
+    [self select:[keys lastObject]];
+    return YES;
 }
 - (CGFloat)drawBar {
     PanelView *bar = [self bar];
@@ -1842,6 +1870,12 @@ static NSInteger panelIndex(NSArray *items, NSString *key) {
     }
 }
 - (void)receive:(NSDictionary *)message {
+    if ([[message objectForKey:@"kind"] isEqual:@"panelReveal"]) {
+        if (popup || number(message, @"epoch") != number(model, @"epoch")) return;
+        [self open:nil on:[message objectForKey:@"output"]];
+        if (![(PanelMenu *)[popup contentView] reveal:[message objectForKey:@"path"]]) [self close];
+        return;
+    }
     if ([[message objectForKey:@"kind"] isEqual:@"panelMenu"]) {
         if (popup) [self close];
         else [self open:nil on:[message objectForKey:@"output"]];

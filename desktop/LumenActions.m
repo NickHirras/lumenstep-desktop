@@ -587,6 +587,7 @@ static BOOL copyTextViaWaylandClipboard(NSString *text) {
     ActionsList *list;
     NSTextField *emptyLabel;
     LMBarButton *clearButton;
+    LMBarButton *revealButton;
     NSTextField *footerLabel;
     NSString *highlightedId;
     int recallSeq;
@@ -637,6 +638,7 @@ static BOOL copyTextViaWaylandClipboard(NSString *text) {
 }
 - (void)buildUI;
 - (void)layoutUI;
+- (void)updateFooter;
 - (void)rebuildListPreservingId:(NSString *)keepId;
 - (void)refreshAppearance:(NSNotification *)note;
 - (void)activateRow:(NSUInteger)idx;
@@ -717,6 +719,7 @@ static BOOL copyTextViaWaylandClipboard(NSString *text) {
     NSString *avail = r->enabled ? @"Available" : @"Unavailable";
     NSMutableString *desc = [NSMutableString stringWithFormat:@"%@, %@, %@, %@", r->group, r->label, avail, r->subtitle];
     if ([r->shortcut length]) [desc appendFormat:@", %@", r->shortcut];
+    if ([[r->item objectForKey:@"menu_id"] length]) [desc appendString:@", Ctrl+Enter to reveal in menu"];
     return desc;
 }
 - (BOOL)selectRow:(NSUInteger)i {
@@ -728,6 +731,7 @@ static BOOL copyTextViaWaylandClipboard(NSString *text) {
     if (av) {
         [av->highlightedId release];
         av->highlightedId = [r->itemId copy];
+        [av updateFooter];
     }
     [self publishRows:keys selected:[keys objectAtIndex:i]];
     [self scrollRectToVisible:[self rectForRow:i]];
@@ -964,7 +968,8 @@ static BOOL copyTextViaWaylandClipboard(NSString *text) {
     }
 
     [search setFrame:NSMakeRect(pad, topY, colW, 34)];
-    CGFloat footerH = 28;
+    CGFloat footerH = LMSizeTarget + LMSpace3;
+    if ([[gSelectionMeta objectForKey:@"protected"] boolValue]) footerH += 24;
     CGFloat listY = topY + 42;
     CGFloat listH = MAX(80.0, h - footerH - listY);
     NSRect sf = NSMakeRect(pad, listY, colW, listH);
@@ -975,6 +980,7 @@ static BOOL copyTextViaWaylandClipboard(NSString *text) {
 
     CGFloat emptyY = listY + floor((listH - 68) * 0.5);
     [emptyLabel setFrame:NSMakeRect(pad + LMSpace2, emptyY, colW - 2 * LMSpace2, 22)];
+    [revealButton setFrame:NSMakeRect(pad, h - footerH + LMSpace1, colW, LMSizeTarget)];
     if ([scroll isHidden]) {
         [clearButton setFrame:NSMakeRect(pad + floor((colW - 120) * 0.5), emptyY + 30, 120, LMSizeTarget)];
         [footerLabel setFrame:NSMakeRect(pad, h - 24, colW, 18)];
@@ -997,6 +1003,7 @@ static BOOL copyTextViaWaylandClipboard(NSString *text) {
     [search setNeedsDisplay:YES];
     [emptyLabel setTextColor:LMRawColor(p.muted)];
     [clearButton configure:@"Clear Search" label:@"Clear Search" selected:NO palette:p];
+    [revealButton configure:@"Reveal in Menu" label:@"Reveal in Menu  ·  Ctrl+Enter" selected:NO palette:p];
     BOOL isProtected = [[gSelectionMeta objectForKey:@"protected"] boolValue];
     [footerLabel setTextColor:LMRawColor(isProtected ? p.warning : p.muted)];
     [list setNeedsDisplay:YES];
@@ -1020,6 +1027,11 @@ static BOOL copyTextViaWaylandClipboard(NSString *text) {
 }
 - (void)updateFooter {
     BOOL isProtected = [[gSelectionMeta objectForKey:@"protected"] boolValue];
+    ActionDisplayRow *row = list->highlighted < [list->rows count]
+        ? [list->rows objectAtIndex:list->highlighted] : nil;
+    BOOL reveal = row && row->enabled && [[row->item objectForKey:@"menu_id"] length];
+    [revealButton setHidden:!reveal || aiPhase != AITransformHidden];
+    [footerLabel setHidden:(reveal && !isProtected) || aiPhase != AITransformHidden];
     NSArray *types = [gSelectionMeta objectForKey:@"types"];
     NSString *msg = @"Escape to cancel";
     if (isProtected) {
@@ -1053,6 +1065,7 @@ static BOOL copyTextViaWaylandClipboard(NSString *text) {
         highlightedId = [r->itemId copy];
     }
     [list reloadRows:rows highlighted:hl];
+    [self updateFooter];
     BOOL empty = ([rows count] == 0);
     [scroll setHidden:empty];
     [emptyLabel setHidden:!empty];
@@ -1192,7 +1205,7 @@ static BOOL copyTextViaWaylandClipboard(NSString *text) {
     [scroll setHidden:inCard || ([list->rows count] == 0)];
     [emptyLabel setHidden:inCard || ([list->rows count] > 0)];
     if (inCard) [clearButton setHidden:YES];
-    [footerLabel setHidden:inCard];
+    [self updateFooter];
 
     [aiTitleLabel setHidden:!inCard];
     [aiProviderLabel setHidden:!inCard];
@@ -1810,6 +1823,25 @@ static BOOL copyTextViaWaylandClipboard(NSString *text) {
         [NSNumber numberWithUnsignedLongLong:rev], @"revision",
         [NSNumber numberWithBool:YES], @"confirmed_transfer", nil]);
 }
+- (void)commitCommand:(ActionDisplayRow *)row reveal:(BOOL)reveal {
+    committing = YES;
+    NSMutableDictionary *request = [NSMutableDictionary dictionaryWithObjectsAndKeys:
+        reveal ? @"reveal_command" : @"invoke_command", @"op",
+        row->itemId, @"id", row->group, @"group",
+        [NSNumber numberWithInt:gGeneration], @"generation", nil];
+    if (reveal) [request setObject:[row->item objectForKey:@"menu_path"] forKey:@"menu_path"];
+    [[self window] orderOut:nil];
+    sendBrokerJSON(request);
+    readBrokerOp(@"done", 1200);
+    [self exitCleanly];
+}
+- (void)revealInMenu:(id)sender {
+    if (committing || waitingForResult || waitingForPreview || showingReview ||
+        aiPhase != AITransformHidden || list->highlighted >= [list->rows count]) return;
+    ActionDisplayRow *row = [list->rows objectAtIndex:list->highlighted];
+    if (row->enabled && [[row->item objectForKey:@"menu_id"] length])
+        [self commitCommand:row reveal:YES];
+}
 - (void)activateRow:(NSUInteger)idx {
     if (committing || waitingForResult || waitingForPreview || showingReview) return;
     if (idx >= [list->rows count]) return;
@@ -1834,15 +1866,7 @@ static BOOL copyTextViaWaylandClipboard(NSString *text) {
     }
 
     if (![group isEqualToString:@"Selection"]) {
-        committing = YES;
-        [[self window] orderOut:nil];
-        sendBrokerJSON([NSDictionary dictionaryWithObjectsAndKeys:
-            @"invoke_command", @"op",
-            cid, @"id",
-            group, @"group",
-            [NSNumber numberWithInt:gGeneration], @"generation", nil]);
-        readBrokerOp(@"done", 1200);
-        [self exitCleanly];
+        [self commitCommand:r reveal:NO];
         return;
     }
 
@@ -2044,6 +2068,15 @@ static BOOL copyTextViaWaylandClipboard(NSString *text) {
     }
     if (c == '\r' || c == 3) {
         if (![event isARepeat]) {
+            NSUInteger mods = [event modifierFlags];
+            if (mods & (NSCommandKeyMask | NSControlKeyMask)) {
+                if (!(mods & (NSShiftKeyMask | NSAlternateKeyMask))) [self revealInMenu:nil];
+                return YES;
+            }
+            if (fr == revealButton && ![revealButton isHidden]) {
+                [self revealInMenu:nil];
+                return YES;
+            }
             if (([event modifierFlags] & NSShiftKeyMask) && gAssistantAvailable) {
                 for (NSUInteger i = 0; i < [list->rows count]; i++) {
                     ActionDisplayRow *r = [list->rows objectAtIndex:i];
@@ -2105,6 +2138,11 @@ static BOOL copyTextViaWaylandClipboard(NSString *text) {
     [clearButton configure:@"Clear Search" label:@"Clear Search" selected:NO palette:p];
     [clearButton setTarget:self]; [clearButton setAction:@selector(clearSearch:)];
     [self addSubview:clearButton];
+
+    revealButton = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+    [revealButton setOutlined:YES];
+    [revealButton setTarget:self]; [revealButton setAction:@selector(revealInMenu:)];
+    [self addSubview:revealButton];
 
     footerLabel = [[[NSTextField alloc] initWithFrame:NSZeroRect] autorelease];
     [footerLabel setEditable:NO]; [footerLabel setSelectable:NO];

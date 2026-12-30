@@ -19,6 +19,12 @@ def label(text):
     return (text or '').replace('__', '\0').replace('_', '').replace('\0', '_')[:256]
 
 
+def gtk_item_id(branch, action, target):
+    # Actions and the panel import separate copies of the same GMenu. A row
+    # can be replaced in place, or several rows can set different radio values.
+    return f'{branch}:{hash((action, str(target)))}'
+
+
 def shortcut(keys):
     names = {
         'Control': 'Ctrl', 'Return': 'Enter', 'space': 'Space',
@@ -171,7 +177,7 @@ class Menu:
 
             action = attr('action')
             target = model.get_item_attribute_value(i, 'target', None)
-            key = f'{self.prefix}{branch}:{hash((action, str(target)))}'
+            key = self.prefix + gtk_item_id(branch, namespace + action, target)
             row = dict(id=key, title=label(attr('label')))
             sub = model.get_item_link(i, 'submenu')
             if sub:
@@ -299,17 +305,22 @@ class NativePanel:
         self.tray.stop()
         if self.pending:
             GLib.source_remove(self.pending)
-        if self.unfocus:
-            GLib.source_remove(self.unfocus)
+        self.cancel_unfocus()
 
     def present(self, active):
         # A layer-shell keyboard grab temporarily clears the focused toplevel.
         # The compositor and helper sockets can become readable in either order.
         if active is None and self.current:
-            if not self.unfocus:
+            if not self.popup and not self.unfocus:
                 self.unfocus = GLib.timeout_add(100, self.check_focus)
             return
+        self.cancel_unfocus()
         self.set_focus(active)
+
+    def cancel_unfocus(self):
+        if self.unfocus:
+            GLib.source_remove(self.unfocus)
+            self.unfocus = 0
 
     def check_focus(self):
         self.unfocus = 0
@@ -461,6 +472,32 @@ class NativePanel:
             self.signature = state
             self.layers.send('panel', **state)
 
+    def reveal(self, entry, item_id, title, output):
+        """Resolve an exported leaf in this owner's live tree. Never dispatch it."""
+        if not entry or self.current != entry or self.popup or not output:
+            return False
+        if self.pending:
+            GLib.source_remove(self.pending)
+            self.refresh()
+        key = self.active.prefix + item_id
+
+        def locate(rows):
+            for row in rows:
+                if row.get('disabled') or 'id' not in row:
+                    continue
+                if 'children' in row:
+                    branch = locate(row['children'])
+                    if branch:
+                        return [row['id'], *branch]
+                elif row['id'] == key and row['title'] == title:
+                    return [key]
+
+        path = locate(self.active.rows())
+        if not path or key not in self.active.actions:
+            return False
+        self.layers.send('panelReveal', output=output, epoch=self.epoch, path=path)
+        return True
+
     def dispatch(self, message):
         kind = message['kind']
         if kind == 'panelGap':
@@ -580,6 +617,12 @@ class NativePanel:
                 self.layers.send('panelTray', output=message['output'], key=self.tray_key)
         elif kind == 'panelPopup':
             self.popup = message['active']
+            # A focus check started before we knew about the grab can expire
+            # just as Escape releases it. Give the window the full handoff
+            # interval from dismissal, even if the menu is reopened at once.
+            self.cancel_unfocus()
+            if not self.popup and self.global_menu.current is None:
+                self.present(None)
             # GTK editors revoke selection/clipboard actions while another
             # surface holds keyboard focus. Keep their pre-grab presentation.
             self.active.grabbed = set(self.active.actions) if self.popup else set()

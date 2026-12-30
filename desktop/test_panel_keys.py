@@ -80,6 +80,39 @@ def returned():
     wait(lambda: active.read_bytes().startswith(owner + b'\0'))
 
 
+def reveal(query, name, *, via='keyboard', second=False, capture=None):
+    def reveal_button():
+        app = next((a for a in children(desktop) if a.get_name() == 'LumenActions'), None)
+        if not app:
+            return
+        app.clear_cache()
+        stack = [app]
+        while stack:
+            node = stack.pop()
+            if node.get_name() == 'Reveal in Menu' and node.get_state_set().contains(Atspi.StateType.SHOWING):
+                return node
+            stack.extend(children(node))
+
+    keys('-M', 'logo', '-k', 'slash', '-m', 'logo')
+    wait(lambda: b'LumenActions\0' in active.read_bytes())
+    keys('-s', '200', query)
+    control = wait(reveal_button)
+    if second:
+        keys('-k', 'Down', '-s', '100')
+    if capture:
+        shot(capture, '590,220 420x560' if not capture.endswith('-dark') else '0,0 430x450')
+    if via == 'accessibility':
+        assert control.get_action_iface().do_action(0)
+    elif via == 'pointer':
+        # Center of the footer button on the 1600 × 1000 test output.
+        os.write(3, b'800 704\n')
+        time.sleep(.12)
+        os.write(3, b'down\nup\n')
+    else:
+        keys('-M', 'ctrl', '-k', 'Return', '-m', 'ctrl')
+    expect(name)
+
+
 shell = wait(lambda: next((app for app in children(desktop) if app.get_name() == 'LumenShell'), None))
 menu()
 expect('LumenStep system menu')
@@ -211,12 +244,56 @@ wait(lambda: invoked)
 returned()
 assert invoked == [True]
 
+# Ctrl+Enter on a desktop result must never fall through to invocation.
+keys('-M', 'logo', '-k', 'slash', '-m', 'logo')
+wait(lambda: b'LumenActions\0' in active.read_bytes())
+keys('-s', '250', 'New Workspace', '-s', '250', '-M', 'ctrl', '-k', 'Return', '-m', 'ctrl', '-s', '300')
+assert b'LumenActions\0' in active.read_bytes()
+keys('-k', 'Escape')
+returned()
+
+# Opening a command's location must leave the selection and clipboard alone.
+subprocess.run(['wl-copy', 'Unchanged'], check=True, stdout=subprocess.DEVNULL)
+reveal('UTF-16 LE', 'UTF-16 LE', capture='reveal-action')
+shot('revealed', '0,0 720x480')
+keys('-k', 'Escape')
+expect('Open with Encoding')
+keys('-k', 'Escape')
+expect('File')
+keys('-k', 'Escape')
+returned()
+# The identical title in View changes the document encoding. Revealing it
+# must keep the check mark on UTF-8.
+reveal('UTF-16 LE', 'UTF-16 LE', second=True, capture='reveal-second')
+assert any(item.get_name() == 'UTF-8' and item.get_state_set().contains(Atspi.StateType.CHECKED)
+           for item in menu_items())
+shot('revealed-second', '0,0 720x650')
+keys('-k', 'Escape')
+expect('Encoding')
+keys('-k', 'Escape')
+expect('View')
+keys('-k', 'Escape')
+returned()
+reveal('copy', 'Copy, Ctrl+C', via='pointer')
+assert subprocess.check_output(['wl-paste', '-n'], timeout=3) == b'Unchanged'
+menu()
+returned()
+reveal('copy', 'Copy, Ctrl+C', via='accessibility')
+assert subprocess.check_output(['wl-paste', '-n'], timeout=3) == b'Unchanged'
+keys('-k', 'Return')
+returned()
+wait(lambda: subprocess.check_output(['wl-paste', '-n'], timeout=3) == b'Selected text')
+
 for program, kind in [('featherpad', b'DBusMenu'), ('mousepad', b'GMenu')]:
     env = dict(os.environ, QT_QPA_PLATFORM='wayland', QT_QPA_PLATFORMTHEME='gtk3', GDK_BACKEND='wayland')
     subprocess.Popen([program, '/tmp/Fieldwork.txt'], env=env)
     wait(lambda: program.encode()+b'\0'+kind in active.read_bytes())
     owner = active.read_bytes().split(b'\0')[0]
     time.sleep(.65)
+    reveal('New', 'New')
+    menu()
+    returned()
+    assert b'Fieldwork.txt' in subprocess.check_output(['wlrctl', 'toplevel', 'list', 'state:active'])
     menu()
     expect('File')
     keys('-k', 'Down')
@@ -245,6 +322,20 @@ keys('-k', 'Return')
 returned()
 subprocess.run(['wlr-randr', '--output', 'HEADLESS-1', '--custom-mode', '860x900', '--scale', '2'], check=True)
 time.sleep(.9)
+reveal('About', 'About', capture='reveal-action-dark')
+shot('reveal-more', '0,0 430x420')
+keys('-k', 'Escape')
+expect('Help')
+keys('-k', 'Escape')
+expect('More')
+keys('-k', 'Escape')
+returned()
+# Reopen immediately while the compositor and shell exchange focus events.
+for _ in range(5):
+    menu()
+    expect('File')
+    keys('-k', 'Escape')
+    returned()
 menu()
 expect('File')
 keys('-k', 'End')

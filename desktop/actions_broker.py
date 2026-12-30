@@ -41,7 +41,7 @@ except (ImportError, ValueError):  # pragma: no cover - headless unit env withou
     Dbusmenu = Gio = GLib = Gtk = LUMEN = look_again = None
 
 try:
-    from native_panel import label as clean_menu_label, shortcut as format_shortcut
+    from native_panel import gtk_item_id, label as clean_menu_label, shortcut as format_shortcut
 except ImportError:  # pragma: no cover
     def clean_menu_label(text):
         return (text or '').replace('__', '\0').replace('_', '').replace('\0', '_')[:256]
@@ -1397,7 +1397,7 @@ class AppMenuSession:
         seen_paths: set[tuple[str, str]] = set()
         budget = [MAX_MENU_ITEMS]
 
-        def add_leaf(key, item_label, path_parts, sc, enabled, checked, target):
+        def add_leaf(key, item_label, path_parts, sc, enabled, checked, target, menu_id):
             if not item_label:
                 return
             if item_label.replace('…', '') == 'Actions' and (
@@ -1414,6 +1414,7 @@ class AppMenuSession:
                 self.actions[cid] = target
             results.append({
                 'id': cid,
+                'menu_id': menu_id if enabled else '',
                 'group': self.app_name,
                 'label': item_label,
                 'menu_path': menu_path,
@@ -1424,7 +1425,7 @@ class AppMenuSession:
                 'destructive': is_destructive_label(item_label),
             })
 
-        def walk_dbus(node, path_parts, depth=0):
+        def walk_dbus(node, path_parts, depth=0, available=True):
             if node is None or depth > 8 or budget[0] <= 0:
                 return
             watched.add(node)
@@ -1438,6 +1439,7 @@ class AppMenuSession:
                 if child.property_get('type') == 'separator':
                     continue
                 title = clean_menu_label(child.property_get('label'))
+                enabled = not (child.property_exist('enabled') and not child.property_get_bool('enabled'))
                 children = child.get_children()
                 is_sub = child.property_get('children-display') == 'submenu' or bool(children)
                 if is_sub:
@@ -1446,15 +1448,15 @@ class AppMenuSession:
                             child.send_about_to_show(None, None)
                         except Exception:
                             pass
-                    walk_dbus(child, [*path_parts, title] if title else path_parts, depth + 1)
+                    walk_dbus(child, [*path_parts, title] if title else path_parts, depth + 1, available and enabled)
                     continue
-                enabled = not (child.property_exist('enabled') and not child.property_get_bool('enabled'))
                 checked = bool(child.property_get('toggle-type') and child.property_get_int('toggle-state'))
                 sc = ''
                 accel = child.property_get_variant('shortcut')
                 if accel is not None and accel.get_type_string() == 'aas' and accel.n_children():
                     sc = format_shortcut(accel.unpack()[0])
-                add_leaf(f'd{child.get_id()}', title, path_parts, sc, enabled, checked, child)
+                add_leaf(f'd{child.get_id()}', title, path_parts, sc, enabled, checked, child,
+                         f':{child.get_id()}' if available else '')
 
         def walk_gmenu(model, path_parts, branch='', depth=0, namespace=''):
             if model is None or depth > 8 or budget[0] <= 0:
@@ -1508,8 +1510,8 @@ class AppMenuSession:
                 accel = attr('accel')
                 if accel and Gtk is not None:
                     sc = Gtk.accelerator_get_label(*Gtk.accelerator_parse(accel))
-                add_leaf(f'g{cur_branch}:{name if action else ""}', title,
-                         path_parts, sc, enabled, checked, callable_target)
+                key = gtk_item_id(cur_branch, namespace + action, target)
+                add_leaf(f'g{key}', title, path_parts, sc, enabled, checked, callable_target, key)
 
         if self.kind == 'DBusMenu' and self.client is not None:
             walk_dbus(self.client.get_root(), [])
@@ -1532,6 +1534,17 @@ class AppMenuSession:
                 except TypeError:
                     pass
         return results
+
+    def reveal(self, action_id, menu_path):
+        gm = self.desktop.global_menu
+        if (self.disconnected or not self.surface_entry or gm.generation != self.generation
+                or gm.current != self.surface_entry or gm.active() != self.surface_entry):
+            return False
+        row = next((row for row in self.commands() if row['id'] == action_id), None)
+        if not row or not row['menu_id'] or row['menu_path'] != menu_path:
+            return False
+        return self.desktop.layers.panel.reveal(
+            self.surface_entry, row['menu_id'], row['label'], self.desktop.notifications.output())
 
     def dispatch(self, action_id: str) -> bool:
         if self.disconnected:
@@ -2562,6 +2575,28 @@ class ActionsBroker:
         if op == 'recall_query':
             query = msg.get('query')
             self._request_recall(query if isinstance(query, str) else '', int(msg.get('seq') or 0))
+            return
+
+        if op == 'reveal_command':
+            # A distinct operation prevents any fallback to invocation, including
+            # when a provider or a desktop command has the same display name.
+            session = self.menu_session
+            if self.committing:
+                return
+            self.committing = True
+
+            def restored(ok):
+                if session is not self.menu_session:
+                    return  # This search was dismissed or replaced while focus moved.
+                shown = ok and session.reveal(msg.get('id'), msg.get('menu_path'))
+                self._send({'op': 'done', 'ok': shown})
+                self.dismiss()
+
+            if (not session or session.disconnected or not self.target or not self.desktop.layers
+                    or msg.get('generation') != self.active_generation):
+                restored(False)
+            else:
+                self._wait_focus_restored(restored)
             return
 
         if op == 'invoke_command':

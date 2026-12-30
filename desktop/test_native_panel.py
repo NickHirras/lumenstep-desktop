@@ -103,14 +103,70 @@ class MenuTest(unittest.TestCase):
                                             controls=SimpleNamespace(output=None)))
         self.addCleanup(panel.stop)
         first = panel.active
-        panel.dispatch(dict(kind='panelPopup', active=True))
         focus.current = None
-        panel.check_focus()
+        panel.present(None)
+        self.assertTrue(panel.unfocus)
+        panel.dispatch(dict(kind='panelPopup', active=True))
+        self.assertFalse(panel.unfocus)
+        panel.present(None)
+        self.assertFalse(panel.unfocus)
+        panel.dispatch(dict(kind='panelPopup', active=False))
+        self.assertTrue(panel.unfocus)
+        panel.dispatch(dict(kind='panelPopup', active=True))
+        self.assertFalse(panel.unfocus)
         self.assertIs(panel.active, first)
         focus.current = ('wl-234-2', 'Files', 'local')
         panel.present(focus.current)
         self.assertNotEqual(panel.active.prefix, first.prefix)
         self.assertEqual(focus.views, [panel])
+
+    def test_reveal_requires_the_same_window_and_live_command(self):
+        from actions_broker import AppMenuSession
+
+        entry = ('wl-123-1', 'Sample', 'GMenu', ':1.25', '/Bar', '', '', '/Window')
+        focus = SimpleNamespace(views=[], current=None, generation=7, active=lambda: entry)
+        desktop = SimpleNamespace(global_menu=focus, notifications=SimpleNamespace(output=lambda: 'Screen'))
+        desktop.layers = layers = MagicMock(desktop=desktop)
+        panel = layers.panel = NativePanel(layers)
+        self.addCleanup(panel.stop)
+        panel.current = focus.current = entry
+        session = AppMenuSession(desktop, entry, focus.generation, lambda: None)
+        self.addCleanup(session.stop)
+        session.model = panel.active.model = Gio.Menu()
+        group = Gio.SimpleActionGroup()
+        action = Gio.SimpleAction.new('choose', GLib.VariantType.new('s'))
+        invoked = []
+        action.connect('activate', lambda *_: invoked.append(True))
+        group.add_action(action)
+        panel.active.groups['win'] = session.groups['win'] = group
+        submenu = Gio.Menu()
+        submenu.append('Choose', 'win.choose::first')
+        session.model.append_submenu('File', submenu)
+        row, = session.commands()
+        parent, = panel.active.rows()
+        path = [parent['id'], parent['children'][0]['id']]
+        self.assertTrue(session.reveal(row['id'], row['menu_path']))
+        layers.send.assert_called_once_with('panelReveal', epoch=panel.epoch, path=path, output='Screen')
+        layers.send.reset_mock()
+        self.assertFalse(session.reveal(row['id'], 'Edit → Choose'))
+        self.assertFalse(session.reveal('desktop:lock', 'File → Choose'))
+        focus.generation += 1
+        self.assertFalse(session.reveal(row['id'], row['menu_path']))
+        focus.generation -= 1
+        focus.active = lambda: ('wl-123-2', *entry[1:])
+        self.assertFalse(session.reveal(row['id'], row['menu_path']))
+        focus.active = lambda: entry
+        action.set_enabled(False)
+        self.assertFalse(session.reveal(row['id'], row['menu_path']))
+        action.set_enabled(True)
+        # Same title at the same index, but a different radio value.
+        submenu.remove_all()
+        submenu.append('Choose', 'win.choose::second')
+        self.assertFalse(session.reveal(row['id'], row['menu_path']))
+        session.disconnected = True
+        self.assertFalse(session.reveal(row['id'], row['menu_path']))
+        layers.send.assert_not_called()
+        self.assertEqual(invoked, [])
 
     def test_clock_follows_the_preference_on_the_next_redraw(self):
         desktop = MagicMock(activities=None, workspaces=None, privacy=None)
