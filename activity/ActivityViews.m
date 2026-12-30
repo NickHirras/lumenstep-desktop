@@ -2,6 +2,8 @@
 #define _GNU_SOURCE
 #import "ActivityViews.h"
 #import "AppControl.h"
+#import "ProcessSource.h"
+#import "Whereabouts.h"
 #import "../kit/LumenUtility.inc"
 #import "../kit/LumenUtilityPane.inc"
 #import "../kit/LumenMenu.h"
@@ -15,8 +17,11 @@
 #import "../kit/LumenScene.inc"
 #import "../kit/LumenDisclosureRow.inc"
 #import <GNUstepGUI/GSTheme.h>
+#include <gio/gio.h>
 #include <poll.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <sys/un.h>
 #include <unistd.h>
 #include <signal.h>
@@ -146,6 +151,10 @@ static double secondsNow(void) {
     NSRect pane, ruled[4];      // What the monitor itself drew at the last layout.
     LAProcessEntry *restricted; // The process `restriction` is about.
     NSString *restriction;
+    NSString *placed;           // The process `inTerminal` is about.
+    BOOL inTerminal, going;     // `going` while Terminal is asked for a tab.
+    NSTask *opened;             // The terminal opened last, and when: one that ends at once never came up.
+    NSTimeInterval openedAt;
     unsigned statusInk;
 }
 - (void)start;
@@ -173,6 +182,7 @@ static double secondsNow(void) {
 - (void)unloadModel:(id)sender;
 - (void)priorities:(NSMenu *)menu;
 - (void)limits:(NSMenu *)menu;
+- (void)places:(NSMenu *)menu;
 - (LAHold)holdOf:(LAProcessEntry *)row;
 - (void)setLimit:(id)sender;
 - (BOOL)sortsAppsFirst;
@@ -205,6 +215,8 @@ static double secondsNow(void) {
 - (void)setNice:(id)sender;
 - (void)temperatureUnit:(id)sender;
 - (void)selectParent:(id)sender;
+- (void)showInTerminal:(id)sender;
+- (void)openInContainer:(id)sender;
 - (void)stepBack:(id)sender;
 - (void)stepForward:(id)sender;
 - (void)jumpToLive:(id)sender;
@@ -1405,6 +1417,23 @@ static NSString * const LAServiceHeaders[] = {@"Service",@"Scope",@"State",@"% o
 - (void)_stopInsertionTimer;
 @end
 
+// The terminal of a process, if it is one of this session's. A container numbers its terminals from 0 again, so
+// "/dev/pts/0" in there is not the tab that has that name out here.
+static NSString *terminalHere(LAProcessEntry *entry) {
+    NSString *terminal = LATerminalOf([entry pid]);
+    struct stat ours, its;
+    if (!terminal || stat("/dev/pts",&ours)) return terminal;
+    int number = [[terminal lastPathComponent] intValue];
+    for (int file = 0; file < 3; file++) {
+        char path[64];
+        snprintf(path,sizeof(path),"/proc/%d/fd/%d",[entry pid],file);
+        if (stat(path,&its) || !S_ISCHR(its.st_mode) || major(its.st_rdev) < 136 || major(its.st_rdev) > 143 ||
+            (int)((major(its.st_rdev)-136)*256 + minor(its.st_rdev)) != number) continue;
+        return its.st_dev == ours.st_dev ? terminal : nil;
+    }
+    return LAContainerOf([entry pid]) ? nil : terminal;
+}
+
 @implementation LAMonitor
 - (BOOL)isFlipped { return YES; }
 - (BOOL)isOpaque { return YES; }
@@ -1419,7 +1448,7 @@ static NSString * const LAServiceHeaders[] = {@"Service",@"Scope",@"State",@"% o
     [sample release]; [listed release]; [detail release]; [detailKey release];
     [recorder release]; [services release]; [units release]; [unitsDate release]; [model release];
     [worker release]; [review release]; [receipt release]; [message release];
-    [restricted release]; [restriction release];
+    [restricted release]; [restriction release]; [placed release]; [opened release];
     [super dealloc];
 }
 - (LABarButton *)button:(NSString *)label action:(SEL)action tag:(NSInteger)tag {
@@ -1489,6 +1518,7 @@ static NSString * const LAServiceHeaders[] = {@"Service",@"Scope",@"State",@"% o
     [self add:@"Details" to:menu action:@selector(toggleDetail:) key:@"" tag:0];
     [self add:@"Copy Info" to:menu action:@selector(copyInfo:) key:@"" tag:0];
     [self add:@"Select Parent Process" to:menu action:@selector(selectParent:) key:@"" tag:0];
+    [self places:menu];
     [menu addItem:[NSMenuItem separatorItem]];
     [self add:@"Pause" to:menu action:@selector(toggleSuspend:) key:@"" tag:0];
     [self limits:LMSubmenu(menu,@"Limit CPU")];
@@ -1508,6 +1538,10 @@ static NSString * const LAServiceHeaders[] = {@"Service",@"Scope",@"State",@"% o
     [self add:@"Normal" to:priority action:@selector(setNice:) key:@"" tag:0];
     [self add:@"Low" to:priority action:@selector(setNice:) key:@"" tag:10];
     [self add:@"Lowest" to:priority action:@selector(setNice:) key:@"" tag:19];
+}
+- (void)places:(NSMenu *)menu {
+    [self add:@"Show in Terminal" to:menu action:@selector(showInTerminal:) key:@"" tag:0];
+    [self add:@"Open Terminal in Container" to:menu action:@selector(openInContainer:) key:@"" tag:0];
 }
 // Of one core, as the CPU column counts.
 - (void)limits:(NSMenu *)limit {
@@ -1567,6 +1601,7 @@ static NSString * const LAServiceHeaders[] = {@"Service",@"Scope",@"State",@"% o
     [[NSApp mainMenu] setSubmenu:process forItem:[[NSApp mainMenu] insertItemWithTitle:@"Process"
         action:NULL keyEquivalent:@"" atIndex:3]];
     [self add:@"Select Parent Process" to:process action:@selector(selectParent:) key:@"u" tag:0];
+    [self places:process];
     [self add:@"Copy Info" to:process action:@selector(copyInfo:) key:@"" tag:0];
     [process addItem:[NSMenuItem separatorItem]];
     [self add:@"Pause" to:process action:@selector(toggleSuspend:) key:@"" tag:0];
@@ -1589,6 +1624,15 @@ static NSString * const LAServiceHeaders[] = {@"Service",@"Scope",@"State",@"% o
             : @"These programs were started separately. Open the row and choose one.") copy];
     }
     return restriction;
+}
+// Whether the process has a tab to go to. The menus ask at every event, so it is read once for each process.
+- (BOOL)hasTerminal {
+    LAProcessEntry *one = [self acted];
+    if (![[one identity] isEqual:placed]) {
+        [placed release]; placed = [[one identity] copy];
+        inTerminal = terminalHere(one) != nil;
+    }
+    return inTerminal;
 }
 // What Quit is about: an app's main process ends the rest of it.
 - (LAProcessEntry *)acted { return [[list selected] mainProcess]; }
@@ -1631,6 +1675,10 @@ static NSString * const LAServiceHeaders[] = {@"Service",@"Scope",@"State",@"% o
         [item setState:liveProcess && [holds holdOf:[list selected]].limit == [item tag]];
         return liveProcess && !holding;
     }
+    if (sel_isEqual(action, @selector(showInTerminal:)))
+        return liveProcess && !going && !LAMadeUpProcesses() && [self hasTerminal];
+    if (sel_isEqual(action, @selector(openInContainer:)))
+        return liveProcess && !going && !LAMadeUpProcesses() && LAContainerOfUnit([[self acted] cgroupUnit]) != nil;
     if (sel_isEqual(action, @selector(setNice:)) && [[list selected] isGroup]) { [item setState:NO]; return NO; }
     if (sel_isEqual(action, @selector(setNice:))) {
         LAProcessEntry *e = [list selected];
@@ -2798,6 +2846,143 @@ static void tellDesktop(NSString *command, NSString *unit, NSArray *pids) {
     } else {
         [self feedback:@"Parent process is not running." error:NO];
     }
+}
+static NSString *const kQuitAlready = @"This process has already quit. Select another.";
+// What starts Terminal with `arguments`, or nil.
+static NSArray *terminalCommand(NSArray *arguments) {
+    NSFileManager *files = [NSFileManager defaultManager];
+    const char *chosen = getenv("LUMEN_ACTIVITY_TERMINAL");
+    NSArray *start = nil;
+    if (chosen && *chosen) start = [NSArray arrayWithObject:[files stringWithFileSystemRepresentation:chosen length:strlen(chosen)]];
+    else if ([files isExecutableFileAtPath:@"/usr/bin/lumen-terminal"]) start = [NSArray arrayWithObject:@"/usr/bin/lumen-terminal"];
+    // The preview has no commands of its own, and its desktop starts Terminal like this.
+    else if ([files fileExistsAtPath:@"/work/terminal/start"])
+        start = [NSArray arrayWithObjects:@"/bin/bash",@"/work/terminal/start",@"-GSBackend",@"libgnustep-wayland",nil];
+    return [start arrayByAddingObjectsFromArray:arguments];
+}
+// The same for a command in the terminal the person chose as their default.
+static NSArray *commandInTerminal(NSArray *command, NSString *title) {
+    const char *chosen = getenv("LUMEN_ACTIVITY_TERMINAL");
+    if (!chosen || !*chosen)
+        for (NSString *folder in [[[[NSProcessInfo processInfo] environment] objectForKey:@"PATH"] componentsSeparatedByString:@":"]) {
+            NSString *path = [folder stringByAppendingPathComponent:@"xdg-terminal-exec"];
+            if ([folder isAbsolutePath] && [[NSFileManager defaultManager] isExecutableFileAtPath:path])
+                return [[NSArray arrayWithObjects:path,[@"--title=" stringByAppendingString:title],@"--",nil]
+                    arrayByAddingObjectsFromArray:command];
+        }
+    return terminalCommand([[NSArray arrayWithObjects:@"-T",title,@"-e",nil] arrayByAddingObjectsFromArray:command]);
+}
+// On the main thread, whose run loop hears when it ends.
+- (BOOL)openTerminal:(NSArray *)command {
+    NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+    if (opened) [center removeObserver:self name:NSTaskDidTerminateNotification object:opened];
+    [opened release]; opened = nil;
+    if (![command count]) return NO;
+    NSTask *task = [[NSTask new] autorelease];
+    [task setLaunchPath:[command objectAtIndex:0]];
+    [task setArguments:[command subarrayWithRange:NSMakeRange(1,[command count]-1)]];
+    [center addObserver:self selector:@selector(terminalEnded:) name:NSTaskDidTerminateNotification object:task];
+    opened = [task retain];
+    openedAt = [[NSProcessInfo processInfo] systemUptime];
+    @try { [task launch]; }
+    @catch (NSException *exception) {
+        NSLog(@"%@ did not start: %@",[command objectAtIndex:0],[exception reason]);
+        [center removeObserver:self name:NSTaskDidTerminateNotification object:task];
+        [opened release]; opened = nil;
+        return NO;
+    }
+    return YES;
+}
+// A terminal that someone used ends as it likes. One that fails at once is worth a word.
+- (void)terminalEnded:(NSNotification *)note {
+    if ([note object] != opened) return;
+    BOOL failed = [opened terminationStatus] != 0 && [[NSProcessInfo processInfo] systemUptime]-openedAt < 5;
+    [[NSNotificationCenter defaultCenter] removeObserver:self name:NSTaskDidTerminateNotification object:opened];
+    [opened autorelease]; opened = nil;
+    if (failed && !closed) [self feedback:@"The terminal closed as soon as it was opened. Try again." error:YES];
+}
+// Both commands ask about the process anew beside the readings, since it may have moved on since the menu opened.
+- (void)go:(SEL)where {
+    if (review || going || mode!=Processes || [self isViewingHistory] || LAMadeUpProcesses()) return;
+    LAProcessEntry *lead = [self acted];
+    if (!lead) return;
+    if ([self restriction]) { [self feedback:[self restriction] error:YES]; return; }
+    going = YES;
+    [worker addOperation:[[[NSInvocationOperation alloc] initWithTarget:self selector:where object:lead] autorelease]];
+}
+- (void)showInTerminal:(id)sender { [self go:@selector(findTab:)]; }
+- (void)openInContainer:(id)sender { [self go:@selector(findContainer:)]; }
+// Terminal's answer: nil when it brought the tab forward, or why not. `none` says that no Terminal is open.
+static NSString *askTerminal(NSString *terminal, BOOL *none) {
+    static NSString *const silent = @"Terminal didn’t answer. Try again.";
+    GError *trouble = NULL;
+    GVariant *answer = NULL;
+    GDBusConnection *bus = g_bus_get_sync(G_BUS_TYPE_SESSION,NULL,&trouble);
+    if (bus) {
+        NSData *arguments = [NSJSONSerialization dataWithJSONObject:[NSDictionary dictionaryWithObject:terminal forKey:@"tty"]
+            options:0 error:NULL];
+        NSString *json = [[[NSString alloc] initWithData:arguments encoding:NSUTF8StringEncoding] autorelease];
+        answer = g_dbus_connection_call_sync(bus,"org.lumenstep.terminal","/org/lumenstep/terminal","org.lumenstep.MCP",
+            "Perform",g_variant_new("(ss)","show_tty",[json UTF8String]),G_VARIANT_TYPE("(s)"),
+            G_DBUS_CALL_FLAGS_NO_AUTO_START,3000,NULL,&trouble);
+        g_object_unref(bus);
+    }
+    if (!answer) {
+        *none = g_error_matches(trouble,G_DBUS_ERROR,G_DBUS_ERROR_SERVICE_UNKNOWN) ||
+            g_error_matches(trouble,G_DBUS_ERROR,G_DBUS_ERROR_NAME_HAS_NO_OWNER);
+        if (!*none) NSLog(@"Terminal: %s",trouble ? trouble->message : "no answer");
+        g_clear_error(&trouble);
+        return silent;
+    }
+    const char *text = NULL;
+    g_variant_get(answer,"(&s)",&text);
+    id reply = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:text length:strlen(text)] options:0 error:NULL];
+    g_variant_unref(answer);
+    if (![reply isKindOfClass:[NSDictionary class]]) return silent;
+    id ok = [reply objectForKey:@"ok"], why = [reply objectForKey:@"error"];
+    if ([ok isKindOfClass:[NSNumber class]] && [ok boolValue]) return nil;
+    return [why isKindOfClass:[NSString class]] && [why length] ? why : silent;
+}
+- (void)findTab:(LAProcessEntry *)lead {
+    NSAutoreleasePool *pool = [NSAutoreleasePool new];
+    NSString *terminal = [lead stillMatches] ? terminalHere(lead) : nil, *failure = nil;
+    BOOL none = NO;
+    if (!terminal) failure = [lead stillMatches]
+        ? [NSString stringWithFormat:@"%@ is no longer in a terminal.",[lead name]] : kQuitAlready;
+    else failure = askTerminal(terminal,&none);
+    NSMutableDictionary *found = [NSMutableDictionary dictionary];
+    if (none) {
+        // It keeps the tabs of a Terminal that was closed, so the one that opens may know this one.
+        [found setObject:terminalCommand([NSArray arrayWithObjects:@"--show-tty",terminal,nil]) ?: [NSArray array] forKey:@"command"];
+        [found setObject:[NSString stringWithFormat:@"Terminal wasn’t open. Opening it to show %@.",[lead name]] forKey:@"said"];
+    } else if (failure) [found setObject:failure forKey:@"failure"];
+    [self performSelectorOnMainThread:@selector(arrive:) withObject:found waitUntilDone:NO];
+    [pool release];
+}
+- (void)findContainer:(LAProcessEntry *)lead {
+    NSAutoreleasePool *pool = [NSAutoreleasePool new];
+    NSMutableDictionary *found = [NSMutableDictionary dictionary];
+    BOOL there = [lead stillMatches];
+    NSArray *command = there ? LAContainerShellCommand(LAContainerOf([lead pid])) : nil;
+    if (!command) [found setObject:there ? [NSString stringWithFormat:@"%@ is no longer in a container.",[lead name]] : kQuitAlready
+        forKey:@"failure"];
+    // One that an administrator started can run this account's processes, but this account's Podman doesn't know it.
+    else if (![LAAppControl heldUnitOf:lead]) [found setObject:
+        @"An administrator started this container, so you can’t open a terminal in it from here." forKey:@"failure"];
+    else [found setObject:commandInTerminal(command,[[lead name] length] ? [lead name] : @"Container") ?: [NSArray array]
+        forKey:@"command"];
+    [self performSelectorOnMainThread:@selector(arrive:) withObject:found waitUntilDone:NO];
+    [pool release];
+}
+// What comes forward is the answer. Only a failure or a wait needs words, and those of an earlier command go.
+- (void)arrive:(NSDictionary *)found {
+    going = NO;
+    if (closed) return;
+    NSArray *command = [found objectForKey:@"command"];
+    NSString *failure = [found objectForKey:@"failure"];
+    if (command && ![self openTerminal:command])
+        failure = @"Terminal couldn’t be opened. Check that it is installed, then try again.";
+    [self feedback:failure ?: [found objectForKey:@"said"] error:failure != nil];
 }
 - (void)find:(id)sender {
     if (review) return;

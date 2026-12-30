@@ -30,12 +30,14 @@
     NSString *cliDirectory;
     NSString *cliTitle;
     BOOL cliHold;
+    NSString *cliTerminal;
 }
 - (void)configureCommand:(NSString *)program
                arguments:(NSArray *)args
                directory:(NSString *)cwd
                    title:(NSString *)title
                     hold:(BOOL)hold;
+- (void)configureTerminalToShow:(NSString *)path;
 - (void)newWindow:(id)sender;
 - (void)rebuildTabsMenu;
 - (void)refreshSessions:(NSTimer *)timer;
@@ -58,6 +60,7 @@
     [cliArguments release];
     [cliDirectory release];
     [cliTitle release];
+    [cliTerminal release];
     [manager release];
     [workspace release];
     [windows release];
@@ -76,6 +79,10 @@
     [cliDirectory release]; cliDirectory = [cwd copy];
     [cliTitle release]; cliTitle = [title copy];
     cliHold = hold;
+}
+
+- (void)configureTerminalToShow:(NSString *)path {
+    [cliTerminal release]; cliTerminal = [path copy];
 }
 
 - (void)loadLumenTheme {
@@ -558,9 +565,69 @@
         states, @"sessions", nil];
 }
 
+// Finds the pane that shows `sid` or, without one, that opened the terminal `path` itself.
+- (LTTerminalView *)paneForSession:(NSString *)sid terminal:(NSString *)path owner:(LTWindowController **)owner {
+    for (LTWindowController *ctrl in windows)
+        for (LTTerminalView *view in [ctrl allTerminalViews]) {
+            if ([view hasExited]) continue;
+            if (sid ? [[view sessionID] isEqual:sid] && ![[view sessionHost] length]
+                    : [[view terminalPath] isEqual:path]) {
+                *owner = ctrl;
+                return view;
+            }
+        }
+    return nil;
+}
+
+// Show in Terminal, from Activity Monitor. It shows the errors to a person as they are.
+- (NSDictionary *)showTerminal:(id)path {
+    static NSString *const folder = @"/dev/pts/";
+    BOOL valid = [path isKindOfClass:[NSString class]] && [path hasPrefix:folder] &&
+        [path length] > [folder length] && [path length] <= [folder length] + 10;
+    for (NSUInteger i = [folder length]; valid && i < [path length]; i++) {
+        unichar c = [path characterAtIndex:i];
+        valid = c >= '0' && c <= '9';
+    }
+    if (!valid) return [LTBridge failure:@"Terminal could not tell which tab this process belongs to."];
+
+    LTWindowController *owner = nil;
+    NSString *shown = @"open";
+    // A command window has no session, and neither has the program that connects a tab to its session.
+    LTTerminalView *view = [self paneForSession:nil terminal:path owner:&owner];
+    if (!view) {
+        NSArray *sessions = [LTSessionStore sessionsForHost:nil error:NULL];
+        if (!sessions) return [LTBridge failure:@"Terminal could not look through its tabs just now. Try again in a moment."];
+        NSDictionary *found = nil;
+        for (NSDictionary *info in sessions)
+            if ([[info objectForKey:@"tty"] isEqual:path]) found = info;
+        if (!found) return [LTBridge failure:@"Terminal has no tab for this process, "
+            "which may have been started in another app or in a window of its own."];
+        NSString *sid = [found objectForKey:@"id"];
+        view = [self paneForSession:sid terminal:nil owner:&owner];
+        if (!view) {
+            // Opening it here would take it away from the window that shows it.
+            if ([[found objectForKey:@"attached"] boolValue])
+                return [LTBridge failure:@"The tab with this process is open in a Terminal window that cannot be brought forward from here."];
+            if ([[self activeController] isReviewing])
+                return [LTBridge failure:@"Terminal is waiting for an answer in an open dialog."];
+            [self openSession:sid host:nil directory:nil];
+            view = [self paneForSession:sid terminal:nil owner:&owner];
+            if (!view) return [LTBridge failure:@"Terminal could not open the tab with this process again."];
+            [view updateSessionInfo:found];
+            shown = @"reopened";
+        }
+    }
+    if (![owner revealPane:view]) return [LTBridge failure:@"Terminal is waiting for an answer in an open dialog."];
+    [NSApp activateIgnoringOtherApps:YES];
+    [LTBridge raiseApplication];
+    return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:YES], @"ok",
+        [view paneIdentifier], @"session_id", shown, @"shown", nil];
+}
+
 - (NSDictionary *)lumenMCPPerform:(NSString *)operation arguments:(NSDictionary *)arguments {
     if ([LTBridge isSessionLocked]) return [LTBridge failure:@"Session is locked."];
     if ([operation isEqualToString:@"list_sessions"]) return [self lumenMCPContext];
+    if ([operation isEqualToString:@"show_tty"]) return [self showTerminal:[arguments objectForKey:@"tty"]];
     BOOL read = [operation isEqualToString:@"read_scrollback"];
     BOOL stage = [operation isEqualToString:@"stage_command"];
     if (!read && !stage && ![operation isEqualToString:@"focus_session"])
@@ -757,9 +824,12 @@
     } else if (![windows count]) {
         [self newWindow:nil];
     }
-    if (workspace) [workspace checkpoint:[self windowLayouts]];
     // A hidden Lumen conversation must not take over Terminal's MCP bridge.
     if (!summoned) [LTBridge startForTarget:self];
+    // A process that ended meanwhile, or runs elsewhere, leaves the windows as they were.
+    if (cliTerminal && !directCommand)
+        [self lumenMCPPerform:@"show_tty" arguments:[NSDictionary dictionaryWithObject:cliTerminal forKey:@"tty"]];
+    if (workspace) [workspace checkpoint:[self windowLayouts]];
     refresh = [NSTimer scheduledTimerWithTimeInterval:1 target:self selector:@selector(refreshSessions:)
                                             userInfo:nil repeats:YES];
 }
@@ -865,6 +935,14 @@ static void ltParseLaunchArguments(int argc, const char *argv[], LTAppDelegate *
         }
         if ([arg isEqualToString:@"--working-directory"] || [arg isEqualToString:@"--dir"]) {
             if (i + 1 < argc) cwd = ltResolveWorkingDirectory([NSString stringWithUTF8String:argv[++i] ?: ""]);
+            continue;
+        }
+        if ([arg isEqualToString:@"--show-tty"]) {
+            if (i + 1 < argc) [delegate configureTerminalToShow:[NSString stringWithUTF8String:argv[++i]]];
+            continue;
+        }
+        if ([arg hasPrefix:@"--show-tty="]) {
+            [delegate configureTerminalToShow:[arg substringFromIndex:[@"--show-tty=" length]]];
             continue;
         }
         if ([arg hasPrefix:@"--working-directory="]) {

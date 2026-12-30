@@ -25,7 +25,7 @@ libs="$(gnustep-config --gui-libs) $(pkg-config --libs gio-2.0)"
 
 # Addresses the loader must adjust take 330 KB of the program, read at each start. This way they take 5.
 gcc $flags -Wl,-z,pack-relative-relocs -o "$app/LumenActivity" \
-    activity/{main,SystemSensors,ProcSampler,AppControl,Figures,ActivityViews,ActivityStats}.m \
+    activity/{main,SystemSensors,ProcSampler,AppControl,Whereabouts,Figures,ActivityViews,ActivityStats}.m \
     $libs
 
 rm -f "$app/LumenActivity.d"

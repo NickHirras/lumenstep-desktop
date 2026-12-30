@@ -1,0 +1,13 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Where a process runs (Whereabouts.m), on terminals the test makes itself and made-up processes, in a
+# disposable container with no network. It needs the desktop image and starts no container of its own.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+image=${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}
+podman run --pull=never --rm --init --network=none -v "$PWD:/src:ro" "$image" bash -ec '
+    cd /src
+    gcc $(gnustep-config --objc-flags) -std=gnu11 -Wall -Werror=implicit-function-declaration \
+        -Iactivity -Ikit -o /tmp/where-test activity/{where-test,Whereabouts}.m \
+        $(gnustep-config --base-libs) -lm
+    /tmp/where-test'

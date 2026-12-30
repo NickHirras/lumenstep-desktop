@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Drive Terminal's assistant bridge in a headless Wayland session on a private
-# bus. Runs twice at once: answered by Terminal itself, as in the nested desktop,
+# Drive Terminal's assistant bridge and Show in Terminal in headless Wayland
+# sessions on private buses. Each runs twice at once: answered by Terminal itself, as in the nested desktop,
 # and by LumenMenus.bundle, as in an installed session.
 # Needs build/terminal/LumenTerminal.app and build/Lumen.theme.
 set -euo pipefail
@@ -10,6 +10,7 @@ image=${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}
 root_out=$PWD/build/terminal-bridge-test
 rm -rf "$root_out"
 
+# run NAME WHO COMMAND: the command leaves /out/passed-WHO.
 run() {
     local out=$root_out/$1
     mkdir -p "$out"
@@ -28,18 +29,23 @@ run() {
             python3 -B /work/desktop/decorations.py
             cp -r /work/desktop/config /tmp/config
             LD_LIBRARY_PATH=/opt/lumen timeout 80 dbus-run-session -- /opt/lumen/labwc-native -C /tmp/config \
-                -S "bash -c \"python3 -Bu /work/desktop/test_terminal_mcp.py wayland '"$1"' >/out/test.log 2>&1\"" \
-                2>/out/labwc.log
+                -S "bash -c \"'"$3"' >/out/test.log 2>&1\"" 2>/out/labwc.log
         ' || true
-    if [[ ! -f $out/passed-$1 ]]; then
+    if [[ ! -f $out/passed-$2 ]]; then
         tail -n 25 "$out/test.log" "$out/labwc.log" >&2 || true
         return 1
     fi
-    echo "Assistant bridge answered by $1: passed"
+    echo "$1 answered by $2: passed"
 }
-run app & app=$!
-run menus & menus=$!
+app="/opt/LumenTerminal.app/LumenTerminal"
+options="-GSBackend libgnustep-wayland -GSTheme /work/build/Lumen.theme -GSSuppressAppIcon YES"
+options+=" -NSInterfaceStyleDefault NSWindows95InterfaceStyle -NSMenuInterfaceStyle NSWindows95InterfaceStyle"
+jobs=()
+for who in app menus; do
+    run "bridge-$who" "$who" "python3 -Bu /work/desktop/test_terminal_mcp.py wayland $who" & jobs+=($!)
+    run "show-$who" "$who" \
+        "SHOW_TTY_LOG=/out/terminal.log python3 -Bu /work/terminal/tests/test_show_tty.py $app $who $options && touch /out/passed-$who" & jobs+=($!)
+done
 result=0
-wait "$app" || result=1
-wait "$menus" || result=1
+for job in "${jobs[@]}"; do wait "$job" || result=1; done
 exit "$result"

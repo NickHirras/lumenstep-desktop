@@ -1,0 +1,233 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Show in Terminal and Open Terminal in Container, chosen in the real window.
+#
+# It runs the real compositor headless in a session of a made-up account under systemd, in a disposable
+# container without a network. go-test.py answers for Terminal, and scripts write down what would be started.
+# No container runs in it: a scope with the name Podman would give one stands for it. It needs the desktop
+# image and the theme (./lumen build). The pictures are in build/activity/go.
+#
+# `go-test real` puts the real Terminal with the real tmux in the stand-in's place, open and closed. It needs
+# build/terminal/LumenTerminal.app too (./lumen terminal-test builds it).
+set -euo pipefail
+cd "$(dirname "$0")/.."
+mine=$(printf 'c0de%.0s' {1..16}) admins=$(printf 'beef%.0s' {1..16})
+
+if [[ ${1:-} == session ]]; then
+    trap 'echo "Go test failed at line $LINENO" >&2' ERR
+    trap 'kill $(jobs -p) 2>/dev/null || true; /opt/lumen/labwc-native --exit' EXIT
+    out=/work/go
+    cd "$out"
+    mkdir bin
+    printf '#!/bin/bash\nprintf "%%s\\n" "$@" >%s/launched\n' "$out" >launcher
+    printf '#!/bin/bash\nprintf "%%s\\n" "$@" >%s/default\n' "$out" >bin/xdg-terminal-exec
+    printf '#!/bin/bash\nexit 3\n' >fails
+    chmod +x launcher fails bin/xdg-terminal-exec
+    export PATH="$out/bin:/opt/lumen:$PATH" LUMEN_ACTIVITY_APP=/work/LumenActivity.app/LumenActivity
+    export LUMEN_ACTIVITY_THEME=/work/Lumen.theme LUMEN_TEST_BUS=1 XDG_CURRENT_DESKTOP=LumenStep
+    gpbs --no-fork >/dev/null 2>&1 &
+    wlr-randr --output HEADLESS-1 --custom-mode 1600x1000
+
+    show='Show in Terminal' inside='Open Terminal in Container'
+    key() { wtype "$@"; sleep .4; }
+    ask() { python3 -B /work/activity/go-test.py "$@"; }
+    fail() { echo "$1" >&2; grim failed.png; exit 1; }
+    says() { python3 /work/activity/probe.py >tree; grep -qF -- "$1" tree || fail "Not on screen after $action: $1"; }
+    silent() { python3 /work/activity/probe.py >tree; ! grep -qF -- "$1" tree || fail "Still on screen after $action: $1"; }
+    same() { [[ $(cat "$1" 2>/dev/null) == "$2" ]] || fail "$action gave in $1: $(cat "$1" 2>/dev/null), not: $2"; }
+    none() { [[ ! -e $1 ]] || fail "$action gave $1: $(cat "$1")"; }
+    # Both menus say the same of a command.
+    state() {
+        ask bar >menu; grep -q "^. $1 $2$" menu || fail "In the Process menu for $action, not $1: $2"
+        key -M shift -k F10 -m shift; ask row >menu; key -k Escape
+        grep -q "^. $1 $2$" menu || fail "In the menu of the row for $action, not $1: $2"
+    }
+    # By keyboard in the menu of the row.
+    choose() {
+        rm -f asked launched default
+        key -M shift -k F10 -m shift
+        for _ in {1..12}; do
+            key -k Down
+            ask row >menu
+            if grep -q "^\* on $1$" menu; then key -k Return; sleep "${2:-1}"; return; fi
+        done
+        fail "The keyboard does not reach $1"
+    }
+    monitor() {
+        rm -f "$XDG_RUNTIME_DIR/lumen-active"
+        bash /work/activity/start -GSBackend libgnustep-wayland -View processes -ProcessList flat -Search "pid:$1" \
+            >>activity.log 2>&1 &
+        monitor=$!
+        for _ in {1..80}; do grep -aq DBusMenu "$XDG_RUNTIME_DIR/lumen-active" 2>/dev/null && break; sleep .1; done
+        sleep 1.6
+        key -k Down
+        action="opening on $1"; says "PID $1"
+    }
+    stop() { key -M ctrl -k q -m ctrl; wait $monitor || fail 'The monitor did not close cleanly'; }
+    pid() { for _ in {1..50}; do pgrep -xf "$1" && return; sleep .1; done; fail "Did not start: $1"; }
+
+    if [[ ${2:-} == real ]]; then
+        export LUMEN_TERMINAL_APP=/work/LumenTerminal.app/LumenTerminal LUMEN_TERMINAL_THEME=/work/Lumen.theme
+        export SHELL=/bin/bash TMUX_TMPDIR=$XDG_RUNTIME_DIR
+        open_terminal() {
+            bash /work/terminal/start -GSBackend libgnustep-wayland "$@" >>terminal.log 2>&1 &
+            for _ in {1..100}; do gdbus introspect -e -d org.lumenstep.terminal -o /org/lumenstep/terminal \
+                >/dev/null 2>&1 && break; sleep .1; done
+            sleep 2
+        }
+        # What the tab with the keyboard is, said by its own shell.
+        here() { rm -f here; wtype -d 30 "tty >$out/here"; key -k Return; sleep 1; cat here 2>/dev/null; }
+        open_terminal
+        # The shell of a new tab is not at once ready for words, and loses those that come early.
+        for _ in 1 2 3 4; do
+            wtype -d 30 'sleep 7001 & sleep 7002 &'; key -k Return; sleep 1
+            pgrep -xf 'sleep 7001' >/dev/null && pgrep -xf 'sleep 7002' >/dev/null && break
+            pkill -x sleep || true
+        done
+        tabbed=$(pid 'sleep 7001') later=$(pid 'sleep 7002')
+        tab=$(readlink "/proc/$tabbed/fd/0")
+        key -M ctrl -M shift -k t -m shift -m ctrl; sleep 2
+        action='a second tab'; other=$(here)
+        [[ $tab == /dev/pts/* && $other == /dev/pts/* && $other != "$tab" ]] || fail "The tabs are $tab and $other"
+
+        # Terminal is open, on another tab.
+        monitor "$tabbed"
+        action="$show with Terminal open"; state on "$show"; choose "$show" 2
+        silent 'Terminal didn’t'; silent 'Terminal has no tab'; silent 'Terminal could not'; grim real-open.png
+        stop
+        [[ $(here) == "$tab" ]] || fail "The keyboard is in $(cat here), not in the tab of the process, $tab"
+
+        # Terminal is closed, and its tabs go on without it.
+        pkill -TERM -x LumenTerminal; for _ in {1..50}; do pgrep -x LumenTerminal >/dev/null || break; sleep .1; done
+        kill -0 "$later"
+        monitor "$later"
+        action="$show with Terminal closed"; choose "$show" 6
+        says 'Terminal wasn’t open. Opening it to show sleep.'
+        pgrep -x LumenTerminal >/dev/null || fail 'Terminal did not open'
+        grim real-closed.png
+        # The Terminal that opened has the keyboard.
+        [[ $(here) == "$tab" ]] || fail "After opening, the keyboard is in $(cat here), not in $tab"
+        kill $monitor; wait $monitor || true
+        pkill -TERM -x LumenTerminal || true
+        tmux -L lumenstep-terminal kill-server 2>/dev/null || true
+        ! grep -iE 'exception|unrecognized selector' activity.log || exit 1
+        echo 'Verified Show in Terminal with the real Terminal, open on another tab and closed' >passed
+        exit
+    fi
+
+    script -qfc 'exec sleep 6001' /dev/null >/dev/null </dev/null &
+    setsid sleep 6002 </dev/null >/dev/null 2>&1 &
+    # With terminals of its own, numbered from 0 again, as a container has.
+    apart() { bwrap --dev-bind / / --dev /dev script -qfc "exec sleep $1" /dev/null >/dev/null </dev/null; }
+    export -f apart
+    systemd-run --user --scope --quiet --unit="libpod-$mine.scope" bash -c 'apart 6003' &
+    apart 6005 &
+    tabbed=$(pid 'sleep 6001') bare=$(pid 'sleep 6002') held=$(pid 'sleep 6003') theirs=$(pid "(/usr/bin/)?sleep 6004")
+    foreign=$(pid 'sleep 6005')
+    tab=$(readlink "/proc/$tabbed/fd/0")
+    [[ $tab == /dev/pts/* ]]
+    [[ $(</proc/$held/cgroup) == *"/libpod-$mine.scope" && $(readlink "/proc/$foreign/fd/0") == /dev/pts/0 ]]
+
+    python3 -B /work/activity/go-test.py terminal "$out" 2>/dev/null & terminal=$!
+    until [[ -e serving ]]; do sleep .1; done
+    export LUMEN_ACTIVITY_TERMINAL=$out/launcher
+
+    # A process on a terminal of this session.
+    monitor "$tabbed"
+    action='a process in a tab'; state on "$show"; state off "$inside"
+    key -M shift -k F10 -m shift; grim menu.png; key -k Escape
+    echo '{"ok": true, "session_id": "made-up", "shown": "open"}' >answer
+    action="$show"; choose "$show"
+    same asked "show_tty {'tty': '$tab'}"; none launched
+    action='a refusal'; echo '{"ok": false, "error": "That made-up tab belongs to another app."}' >answer
+    choose "$show"; says 'That made-up tab belongs to another app.'; none launched
+    grim refused.png
+    action='a yes after a refusal'; echo '{"ok": true}' >answer
+    choose "$show"; silent 'That made-up tab'
+    action='nonsense'; echo '[1]' >answer; choose "$show"; says 'Terminal didn’t answer. Try again.'
+    action='the Process menu'; echo '{"ok": true}' >answer; rm -f asked; ask bar "$show"; sleep 1
+    same asked "show_tty {'tty': '$tab'}"; silent 'didn’t answer'
+    action='an earlier reading'; key -M ctrl -k p -m ctrl; key -M ctrl -k bracketleft -m ctrl; state off "$show"
+    key -M ctrl -k 0 -m ctrl; action='live again'; state on "$show"
+    # Every process has a row until here. In the row of an app it is its main process.
+    action='the list of apps'; key -M ctrl -k g -m ctrl; choose "$show"; same asked "show_tty {'tty': '$tab'}"
+    key -M ctrl -k g -m ctrl
+    # Silence holds up neither the window nor anything after it for longer than three seconds.
+    action='silence'; rm answer; choose "$show" .1; ask bar >menu; grep -q "off $show" menu || fail 'Could be chosen twice'
+    silent 'didn’t answer'; sleep 3.5; says 'Terminal didn’t answer. Try again.'; none launched
+    kill $terminal; wait $terminal || true
+    action='no Terminal'; choose "$show"
+    same launched $'--show-tty\n'"$tab"; says 'Terminal wasn’t open. Opening it to show sleep.'
+    grim opening.png
+    stop
+
+    # A Terminal that isn't there, and one that fails.
+    LUMEN_ACTIVITY_TERMINAL=$out/missing monitor "$tabbed"
+    action='no such program'; choose "$show"; says 'Terminal couldn’t be opened. Check that it is installed, then try again.'
+    stop
+    LUMEN_ACTIVITY_TERMINAL=$out/fails monitor "$tabbed"
+    action='a Terminal that fails'; choose "$show" 2; says 'The terminal closed as soon as it was opened. Try again.'
+    stop
+
+    monitor "$bare"; action='a process with no terminal'; state off "$show"; state off "$inside"; stop
+    monitor "$foreign"; action='a process with terminals of its own'; state off "$show"; stop
+
+    # In a container. Its terminal is one of the container's.
+    command=$(printf '%s\n' /usr/bin/podman exec -it "$mine" sh -c \
+        'command -v bash >/dev/null 2>&1 && exec bash || exec sh')
+    monitor "$held"
+    action='a process in a container'; state on "$inside"; state off "$show"
+    action="$inside"; choose "$inside"; same launched $'-T\nsleep\n-e\n'"$command"; none default; none asked
+    kill -0 $monitor
+    grim container.png
+    stop
+    # Without the test's own launcher it is the person's default terminal, asked in words the real one knows.
+    LUMEN_ACTIVITY_TERMINAL='' monitor "$held"
+    action='the default terminal'; choose "$inside"; same default $'--title=sleep\n--\n'"$command"; none launched
+    mapfile -t words <default
+    /opt/lumen/xdg-terminal-exec --print-cmd "${words[@]}" >resolved || true
+    stop
+    monitor "$theirs"; action='a container of an administrator'
+    choose "$inside"; says 'An administrator started this container, so you can’t open a terminal in it from here.'; none launched
+    stop
+
+    ! grep -iE 'exception|unrecognized selector' activity.log || exit 1
+    echo 'Verified Show in Terminal and Open Terminal in Container in both menus, and every refusal' >passed
+    exit
+fi
+
+[[ ${1:-} != real || -x build/terminal/LumenTerminal.app/LumenTerminal ]] ||
+    { echo "Build Terminal first: ./lumen terminal-test" >&2; exit 1; }
+test -f build/Lumen.theme/Lumen || { echo "Build Lumen.theme first: ./lumen build" >&2; exit 1; }
+name=lumen-go-test-$$
+out=build/activity/go
+rm -rf "$out"; mkdir -p "$out"
+trap 'podman rm -f -t 0 "$name" >/dev/null 2>&1 || true' EXIT
+podman run --pull=never -d --name "$name" --systemd=always --network=none --cpus=4 \
+    -v "$PWD:/src" "${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}" /sbin/init >/dev/null
+podman exec "$name" bash -ec '
+    timeout 60 systemctl is-system-running --wait >/dev/null 2>&1 || true
+    cd /src
+    bash activity/build.sh >/dev/null
+    # The made-up account reads copies: nothing of the checkout is opened to it.
+    mkdir -p /work/go
+    cp -r activity build/Lumen.theme build/activity/LumenActivity.app /work/
+    if [[ $2 == real ]]; then cp -r terminal build/terminal/LumenTerminal.app /work/; fi
+    cp -r desktop /desktop
+    chmod -R a+rX /work /desktop
+    useradd -m sam
+    chown sam /work/go
+    loginctl enable-linger sam
+    run=/run/user/$(id -u sam)
+    until test -S $run/bus; do sleep 0.2; done
+    systemd-run --quiet --scope --uid=sam --unit="libpod-$1.scope" sleep 6004 &
+    systemd-run --quiet --wait --pipe -p PAMName=login -p User=sam -E HOME=/home/sam -E XDG_RUNTIME_DIR=$run \
+        -E DBUS_SESSION_BUS_ADDRESS=unix:path=$run/bus -E LD_LIBRARY_PATH=/opt/lumen -E LUMEN_SESSION=1 \
+        -E LUMEN_NATIVE=1 -E LUMEN_DESKTOP=1 -E WLR_RENDERER=pixman -E WLR_BACKENDS=headless \
+        -E WLR_HEADLESS_OUTPUTS=1 /bin/bash -c "
+            mkdir -p /home/sam/GNUstep/Library; python3 /desktop/decorations.py
+            timeout 240 /opt/lumen/labwc-native -C /desktop/config -S \"bash /work/activity/go-test session $2\" \
+                2>/work/go/labwc.log" || true
+    cp -r /work/go/* /src/build/activity/go/' - "$admins" "${1:-}"
+test -s "$out/passed" || { tail -n 20 "$out"/{labwc,activity}.log 2>/dev/null; exit 1; }
+cat "$out/passed"

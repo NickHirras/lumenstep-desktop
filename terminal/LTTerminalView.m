@@ -597,6 +597,8 @@ static BOOL persistentSessions;
     return initialDirectory ?: NSHomeDirectory();
 }
 
+- (NSString *)terminalPath { return [session terminalPath]; }
+
 - (NSString *)paneIdentifier {
     if (sessionID) return sessionID;
     if (!paneID) paneID = [[[NSUUID UUID] UUIDString] copy];

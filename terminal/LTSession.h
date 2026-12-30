@@ -123,6 +123,8 @@ typedef struct {
 - (void)setPaneShellPid:(pid_t)pid;
 + (pid_t)foregroundGroupForShell:(pid_t)pid;
 - (int)masterFd;
+// Where the child's side of the terminal is, such as /dev/pts/4. Nil when nothing runs.
+- (NSString *)terminalPath;
 - (LTInputState)inputState;
 // Unlike LTInputHidden, NO for a program that draws the text itself, such as an
 // editor, and for what cannot be established.

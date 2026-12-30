@@ -1278,6 +1278,12 @@ static BOOL lt_draws_its_input(const struct termios *tio) {
     return masterFd;
 }
 
+- (NSString *)terminalPath {
+    char path[64];
+    if (!running || masterFd < 0 || ptsname_r(masterFd, path, sizeof(path))) return nil;
+    return [NSString stringWithUTF8String:path];
+}
+
 // --- Geometry & I/O ---
 
 - (int)rows {

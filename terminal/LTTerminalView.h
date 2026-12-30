@@ -101,6 +101,9 @@ extern NSString *const LTConfirmMultilinePasteKey;
 - (NSString *)sessionID;
 - (NSString *)sessionHost;
 - (NSString *)workingDirectory;
+// The terminal the pane itself opened. A shell in a session runs in the session
+// server's terminal instead, which LTSessionStore lists as "tty".
+- (NSString *)terminalPath;
 // The assistant bridge. The identifier is the session ID where there is one,
 // and otherwise lasts as long as the pane.
 - (NSString *)paneIdentifier;
