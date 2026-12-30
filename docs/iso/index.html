@@ -26,14 +26,14 @@
 <header>
 <p class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span>Live USB &amp; Installer · Built on Ubuntu 26.04 LTS</p>
 <h1>Download LumenStep.</h1>
-<p>Free and open source. Try the whole operating system from a USB drive without touching your files, run it at native speed inside a virtual machine on macOS (including Apple Silicon), Windows or Linux, or install it on its own drive or beside your current OS.</p>
+<p>Free and open source. Try the full operating system from a USB drive without touching your files, run it in a virtual machine on macOS, Windows or Linux, or install it on its own drive or alongside your current OS.</p>
 </header>
 
 <div class="download-card" id="download">
 <div class="download-top">
 <div>
 <h2>LumenStep <span data-iso="version">26.04.1</span> · Intel &amp; AMD</h2>
-<p>Free &amp; open source · ~2.1 GB · Most 64-bit Intel and AMD laptops, desktops and VMs</p>
+<p>For most Windows and Linux PCs · Free &amp; open source · ~2.1 GB (64-bit Intel and AMD)</p>
 </div>
 <a class="cta" data-iso-href="iso" href="https://downloads.lumenstep.org/iso/v26.04.1-2/lumenstep-26.04.1-2-amd64.iso">Download for Intel &amp; AMD</a>
 </div>
@@ -78,7 +78,7 @@
 <div class="download-top">
 <div>
 <h2>LumenStep <span data-iso="version-arm64">26.04.1</span> · ARM64</h2>
-<p>Free &amp; open source · ~2.0 GB · Apple Silicon Mac VMs (UTM, Parallels, VMware), ARM64 VMs &amp; UEFI ARM64 PCs</p>
+<p>Apple Silicon Macs (virtual machine only), ARM64 VMs &amp; UEFI ARM64 PCs · ~2.0 GB</p>
 </div>
 <a class="cta" data-iso-ready="arm64" data-iso-href="iso-arm64" href="https://downloads.lumenstep.org/iso/v26.04.1-2/lumenstep-26.04.1-2-arm64.iso" hidden>Download for ARM64</a>
 <span class="pending-pill" data-iso-pending="arm64">ARM64 ISO publishing…</span>
@@ -119,14 +119,14 @@
 </div>
 </details>
 
-<p style="margin:14px 0 0;font-size:0.9rem">Starts at native speed in Apple Silicon Mac VMs, Windows and Linux ARM64 VMs, and standard UEFI ARM64 workstations and boards. It will not boot bare-metal on Apple Silicon Macs, or on Snapdragon laptops that need a device-specific hardware file.</p>
+<p style="margin:14px 0 0;font-size:0.9rem">Runs at near-native speed in Apple Silicon Mac VMs (UTM, Parallels, VMware Fusion), Windows and Linux ARM64 VMs, and standard UEFI ARM64 workstations. Apple Silicon Macs run LumenStep in a virtual machine only, not directly on bare metal.</p>
 </div>
 
 <div class="chapter" id="usb">
 <div class="chapter-head">
 <p class="eyebrow">Get Started</p>
 <h2>Make a startup USB drive, or try in a VM.</h2>
-<p>Use a 4 GB or larger USB flash drive you do not mind wiping. Flashing erases everything already on that drive.</p>
+<p>Boot from a USB stick on a PC, or skip the USB drive and open the ISO directly inside a virtual machine.</p>
 </div>
 
 <fieldset class="tour">
@@ -137,7 +137,7 @@
 <div class="tab-panel">
 <h3>Flash with balenaEtcher or Rufus</h3>
 <ol>
-<li>Back up anything on your USB flash drive first; flashing erases it completely.</li>
+<li>Use a 4 GB or larger USB flash drive you do not mind wiping; flashing erases everything on that drive.</li>
 <li>Download the image matching your target computer (Intel &amp; AMD for most PCs, or ARM64 for UEFI ARM64 PCs and workstations).</li>
 <li>Open <strong>balenaEtcher</strong> (Windows or macOS) or <strong>Rufus</strong> (Windows), choose the <code>.iso</code> file, select your USB drive, and click <strong>Flash!</strong> (if Rufus asks about mode, pick <strong>DD Image mode</strong>).</li>
 <li>If you flashed on a Mac, move the finished USB drive to your PC. Restart that PC, open its boot menu (commonly <kbd>F12</kbd>, <kbd>F2</kbd>, <kbd>Esc</kbd> or <kbd>Del</kbd>) and select the USB drive.</li>
@@ -205,18 +205,18 @@
 <div class="bento three">
 <article class="card">
 <p class="card-meta">Step 1 · Try Live</p>
-<h3>Nothing on your computer changes.</h3>
-<p>The live trial runs in memory and leaves your internal drives alone. Files and settings you make during the trial disappear when you shut down, so save anything you want to keep somewhere else. Secure Boot can stay on (on some Lenovo Secured-Core PCs, enable <em>Allow Microsoft 3rd Party UEFI CA</em> in firmware first).</p>
+<h3>Try without installing.</h3>
+<p>The live trial runs in memory and leaves your existing files alone. Anything you create during the trial disappears when you shut down, so save files you want to keep elsewhere. Secure Boot can stay on (on some Lenovo Secured-Core PCs, enable <em>Allow Microsoft 3rd Party UEFI CA</em> in firmware first).</p>
 </article>
 <article class="card">
 <p class="card-meta">Step 2 · Install</p>
-<h3>One question per page.</h3>
-<p>Launch <strong>Install LumenStep</strong> from the dock. Install on a whole drive or beside Windows or Linux. Nothing is written until the confirmation screen names the drive. When online, the installer offers to update itself before starting.</p>
+<h3>Review before anything is written.</h3>
+<p>Launch <strong>Install LumenStep</strong> from the dock to install on a whole drive or alongside Windows or Linux. Nothing is written until you click Install on the final confirmation screen naming the target drive. When online, the installer offers to update itself first.</p>
 </article>
 <article class="card">
 <p class="card-meta">Step 3 · Keep It Safe</p>
 <h3>File History, backup drives &amp; system restore.</h3>
-<p>Installed systems keep hourly <strong>File History</strong> inside every folder and document, back up automatically whenever you plug in a paired password-protected USB <strong>Backup Drive</strong>, save a copy of the system around every update (<strong>Restore LumenStep</strong> in the startup menu), and apply daily security updates without forcing a reboot.</p>
+<p>Installed systems keep automatic hourly <strong>File History</strong> for recovering edited or deleted files, save a system restore point around every update (<strong>Restore LumenStep</strong> in the boot menu), and install daily security updates without forcing a reboot. Plug in an optional USB drive in Settings for automatic encrypted backups.</p>
 </article>
 </div>
 </div>
@@ -231,7 +231,8 @@
 <p class="card-meta">System Notes</p>
 <h3>Requirements &amp; current limits</h3>
 <p><strong>Minimum:</strong> 64-bit Intel, AMD or UEFI ARM64 system (including Apple Silicon VMs), 4 GB RAM and 32 GB free storage. <strong>Recommended:</strong> 8 GB+ RAM (for VMs or local AI models) and 64 GB+ free storage.</p>
-<p><strong>Current limitation:</strong> graphical disk encryption is not built yet. Use <strong>Set Up for Someone Else</strong> on the Name page when preparing a computer to hand over.</p>
+<p><strong>Disk encryption:</strong> graphical full-disk encryption during install is not built yet.</p>
+<p><strong>Preparing a PC for someone else:</strong> choose <strong>Set Up for Someone Else</strong> on the Name page so the next owner creates their own account at first boot.</p>
 </article>
 <article class="card">
 <p class="card-meta">Optional Add-On Bundles</p>
@@ -243,7 +244,7 @@
 </div>
 </main>
 <footer>
-<span><span aria-hidden="true">✦</span> LumenStep · A Linux desktop for agents</span>
+<span><span aria-hidden="true">✦</span> LumenStep · The Agentic Linux OS</span>
 <div class="footer-links">
 <a href="../">Overview</a>
 <a href="../apps/">Apps</a>

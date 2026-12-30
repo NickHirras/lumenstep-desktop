@@ -15,14 +15,15 @@
 <main class="prose">
 <h1>Privacy</h1>
 <p>December 26, 2026</p>
-<p>LumenStep is software that runs on your computer. The project that makes it has no account for you and runs no service that your computer signs in to. This page says what LumenStep reads when you connect a Google account, where that stays, how to disconnect, and the one thing you can choose to send to the project.</p>
+<p>LumenStep is an operating system that runs on your computer. You do not need a LumenStep account, and the project runs no cloud service that collects your data. This page explains what LumenStep reads if you connect a Google account or use Assistant, where local copies stay, how to disconnect, and the optional hardware report.</p>
 
 <h2>In short</h2>
 <ul>
-<li>Connecting a Google account is your choice. LumenStep works without one.</li>
-<li>Your computer talks to Google directly. Your mail, calendar, contacts and files stay between Google and your own computer.</li>
-<li>Nothing from your Google account goes to the LumenStep project or to advertisers. It goes nowhere else unless you ask Assistant to use it, which is described below.</li>
-<li>The one thing that can go from your computer to the project is a hardware report. You read it first, and it is sent only when you choose to send it.</li>
+<li>Connecting a Google account is optional. LumenStep works without one.</li>
+<li>Your computer talks to Google directly. Your mail, calendar, contacts and files stay between Google and your computer.</li>
+<li>If you connect Assistant to an online AI service, what you ask and any data you allow Assistant to look up go to that AI service under your account with them. If you use an on-device model, nothing leaves your computer.</li>
+<li>Nothing from your Google account or Assistant goes to the LumenStep project or to advertisers.</li>
+<li>The only thing LumenStep can send to the project is an optional hardware report, which you read first and choose to send.</li>
 </ul>
 
 <h2>What LumenStep reads from a Google account</h2>
@@ -33,7 +34,7 @@
 <li><b>Contacts</b> reads the people in your address book: names, email addresses, phone numbers, where they work and your notes. It adds, changes and deletes people when you do.</li>
 <li><b>Drive</b>, where your LumenStep has it, is off until you turn it on, and Google asks you once more in your browser first. Your Drive then appears as a folder in Files. For that, LumenStep asks Google for all the files in your Drive, because a folder has to be able to show any of them, open them, save your changes, and add, rename, move and delete files, as Drive's own website does. A file you open is copied to your computer. A file you save is sent back to Google. LumenStep also asks Google once for the address of the Drive account, to check that it is the account you chose.</li>
 </ul>
-<p>Google's permission page can name more than the apps show. LumenStep uses only what this page describes.</p>
+<p>Google's standard permission scopes for Mail, Calendar, Contacts and Drive are broad enough to cover full access to those services even where LumenStep only exposes a smaller set of actions. LumenStep uses those permissions only as described above.</p>
 
 <h2>Where it stays</h2>
 <p><b>On your computer.</b> So that the apps open quickly and still work offline, LumenStep keeps copies in your home folder: recent mail, your calendars and address books, messages you have not sent yet, and Drive files that are waiting to be sent to Google. These copies are protected the way your other files are, by your account on this computer. They are not locked separately, so anyone who can sign in as you, and any app you run, can read them. Use a password for your account, and consider encrypting the disk of a computer that travels.</p>
@@ -50,7 +51,7 @@
 </ul>
 
 <h2>If you use Assistant</h2>
-<p>Assistant does nothing until you ask it something. From your first request it can look up mail, events and contacts that are kept on this computer, read files in the folders you let it use, and see what is open in your apps, to do what you ask. You can turn that off in <b>System Settings → Actions &amp; AI</b>. A folder you add to a conversation can still be read by the AI service you connected.</p>
+<p>Assistant does not run in the background or scan your mail, calendar or files on its own. When you send a request, it can look up mail, events and contacts kept on this computer, read files in the folders you attach, and see what is open in your apps to carry out your request. You can turn app access off in <b>System Settings → Actions &amp; AI</b>. Any folder you attach to a conversation can still be read by the AI service you connected.</p>
 <p>If you connected Assistant to an AI service with your own subscription, what you ask and what Assistant looks up for it go to that service, under your account with them and their terms, and to anything else you connected Assistant to or allow it to use. If the AI service is a program you run yourself at an address on this computer, it gets only what you type and attach, and Assistant looks nothing up for it. What that program does with it is up to that program. If you chose a model that runs on this computer, nothing leaves the computer. Whichever you use, the LumenStep project receives none of it.</p>
 
 <h2>Google's rules for apps</h2>
@@ -66,7 +67,7 @@
 <h2>The hardware report</h2>
 <p>This is the one thing LumenStep can send to the project, and only when you choose to. It helps the project find out which computers LumenStep runs on and which parts it does not recognize yet.</p>
 <ul>
-<li><b>You decide.</b> LumenStep offers it once after your first sign-in, with <b>Don't send</b> already chosen, and later in <b>System Settings → About</b>.</li>
+<li><b>You decide.</b> LumenStep offers it after your first sign-in (and again only if your computer or LumenStep version changes), with <b>Don't send</b> already chosen, and later in <b>System Settings → About</b>.</li>
 <li><b>You read it first.</b> The whole report is shown to you. What is sent is that text and nothing else.</li>
 <li><b>What is in it.</b> The maker and model of the computer, its processor and memory, its parts and the drivers they use, the sizes of the screens, whether Wi-Fi, Bluetooth, sound, a camera, a touchpad, a fingerprint reader and a battery were found, the sleep modes on offer, whether Secure Boot is on, and the versions of LumenStep and of the Linux kernel.</li>
 <li><b>What is not in it.</b> No serial numbers, no hardware addresses, no computer name, no account name and no network names. Nothing about you, your files or your accounts.</li>
@@ -80,5 +81,5 @@
 <h2>Questions</h2>
 <p>You can <a href="https://github.com/NickHirras/lumenstep-desktop/issues">ask the project</a>. Questions there are public, so leave out personal details, account names, passwords and anything private from your files.</p>
 </main>
-<footer><span><span aria-hidden="true">✦</span> LumenStep · A Linux desktop for agents</span><a href="https://github.com/NickHirras/lumenstep-desktop/issues">Report an issue</a></footer>
+<footer><span><span aria-hidden="true">✦</span> LumenStep · The Agentic Linux OS</span><a href="https://github.com/NickHirras/lumenstep-desktop/issues">Report an issue</a></footer>
 </body></html>
