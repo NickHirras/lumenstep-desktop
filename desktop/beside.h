@@ -91,6 +91,32 @@ beside_destroy(struct wl_client *client, struct wl_resource *resource)
 	wl_resource_destroy(resource);
 }
 
+/* Version two lets a client opt in to physical-edge navigation. Bindings
+ * belong to connections, never to an app id or a guessed process. */
+static struct wl_list navigators = { &navigators, &navigators };
+
+static void
+beside_unbind(struct wl_resource *resource)
+{
+	wl_list_remove(wl_resource_get_link(resource));
+}
+
+bool
+lumen_screen_navigation(struct view *view, int direction, unsigned phase, unsigned distance)
+{
+	struct wl_resource *surface = view->surface->resource;
+	struct wl_resource *resource;
+	wl_resource_for_each(resource, &navigators) {
+		if (wl_resource_get_client(resource) == wl_resource_get_client(surface)) {
+			if (direction) {
+				lumen_beside_v1_send_navigation(resource, surface, direction, phase, distance);
+			}
+			return true;
+		}
+	}
+	return false;
+}
+
 static void
 beside_bind(struct wl_client *client, void *data, uint32_t version, uint32_t id)
 {
@@ -104,5 +130,10 @@ beside_bind(struct wl_client *client, void *data, uint32_t version, uint32_t id)
 		wl_client_post_no_memory(client);
 		return;
 	}
-	wl_resource_set_implementation(resource, &impl, NULL, NULL);
+	if (version >= 2) {
+		wl_list_insert(&navigators, wl_resource_get_link(resource));
+		wl_resource_set_implementation(resource, &impl, NULL, beside_unbind);
+	} else {
+		wl_resource_set_implementation(resource, &impl, NULL, NULL);
+	}
 }

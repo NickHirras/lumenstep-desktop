@@ -866,7 +866,7 @@ tile_touch_down(struct server *s, struct wlr_touch *device, double x, double y, 
 		&& time - divider_tap.time <= (uint32_t)rc.doubleclick_time && dx*dx + dy*dy <= band*band;
 	divider_tap.target.first = 0;
 	if (!target.axes) return false;
-	divider_touch = (typeof(divider_touch)){
+	divider_touch = (__typeof__(divider_touch)){
 		.target = target, .device = device, .owner = owner->lumen_id,
 		.x = x, .y = y, .time = time, .repeat = repeat,
 	};

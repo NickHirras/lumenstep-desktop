@@ -92,6 +92,7 @@ def default_config_path() -> Path:
 DEFAULT_PREFS: dict = {
     'activation': 'auto',
     'panel_button': False,
+    'back_both': False,
     'swipe': True,
     'predictions': True,
     'auto_correct': True,
@@ -121,7 +122,7 @@ def load_prefs(path: Path | None) -> dict:
         prefs['activation'] = activation
     if raw.get('modifier_row') in MODIFIER_ROW_MODES:
         prefs['modifier_row'] = raw['modifier_row']
-    for k in ('panel_button', 'swipe', 'predictions', 'auto_correct',
+    for k in ('back_both', 'panel_button', 'swipe', 'predictions', 'auto_correct',
               'adapt_layout', 'auto_caps', 'double_space', 'floating'):
         if isinstance(raw.get(k), bool):
             prefs[k] = raw[k]
@@ -202,6 +203,7 @@ class OSKService:
         self.typing_keyboards: int | None = None    # None: the compositor does not say
         self.last_input = 'pointer'
         self._last_touch_seq = 0
+        self._last_dismiss_seq = None
         self.ime_active = False
         self.ime_purpose = 0
         self.ime_hint = 0
@@ -248,6 +250,7 @@ class OSKService:
         self._read_tablet_state()
         self._read_active_app()
         self._watch_runtime()
+        self._sync_edges()
         if self._spawn_enabled:
             self._start_helper()
         self._sync_candidates()
@@ -449,6 +452,15 @@ class OSKService:
             if self.visible:
                 self.push_state()
 
+    def _sync_edges(self):
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
+                channel.setblocking(False)
+                channel.connect(str(self.runtime / TABLET_SOCK_FILE))
+                channel.sendall((json.dumps(dict(back_both=self.prefs['back_both'])) + '\n').encode())
+        except OSError:
+            pass
+
     def _read_tablet_state(self) -> None:
         data = None
         path = self.runtime / TABLET_STATE_FILE
@@ -479,6 +491,10 @@ class OSKService:
         touched = touch_seq > self._last_touch_seq
         self._last_touch_seq = touch_seq
 
+        dismiss = int(data.get('dismiss_seq', 0))
+        if self._last_dismiss_seq is not None and dismiss > self._last_dismiss_seq and self.visible:
+            self.hide()
+        self._last_dismiss_seq = dismiss
         as_tablet = self.as_tablet()
         if as_tablet != was_tablet and (layers := getattr(self.desktop, 'layers', None)) is not None:
             layers.dock()
@@ -1239,6 +1255,7 @@ class OSKService:
             'activation': act_idx,
             'activationNames': list(ACTIVATION_LABELS),
             'panelButton': int(bool(self.prefs['panel_button'])),
+            'backBoth': int(self.prefs['back_both']),
             'swipe': int(bool(self.prefs['swipe'])),
             'predictions': int(bool(self.prefs['predictions'])),
             'autoCorrect': int(bool(self.prefs['auto_correct'])),
@@ -1272,6 +1289,9 @@ class OSKService:
                 self.modifiers_override = None
             else:
                 raise ValueError()
+        elif key == 'osk.backBoth':
+            self.prefs['back_both'] = bool(value)
+            self._sync_edges()
         elif key == 'osk.panelButton':
             self.prefs['panel_button'] = bool(value)
         elif key == 'osk.swipe':

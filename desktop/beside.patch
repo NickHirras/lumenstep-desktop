@@ -10,7 +10,7 @@
  {
 +	if (getenv("LUMEN_SESSION")) {
 +		wl_global_create(server->wl_display, &lumen_beside_v1_interface,
-+			1, NULL, beside_bind);
++			2, NULL, beside_bind);
 +	}
  	server->xdg_shell = wlr_xdg_shell_create(server->wl_display,
  		LAB_XDG_SHELL_VERSION);

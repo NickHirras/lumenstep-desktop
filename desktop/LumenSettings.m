@@ -233,6 +233,7 @@ static const Destination destinations[]={
     {10,@"osk.doubleSpace",@"Double-space inserts a period",@"on-screen keyboard punctuation",0},
     {10,@"osk.modifierRow",@"Extra keys",@"linux modifier row super ctrl alt esc arrows terminal on-screen keyboard",0},
     {10,@"input.touch.enabled",@"Touchscreen",@"touch screen enable disable tablet convertible finger",5},
+    {10,@"osk.backBoth",@"Go Back from either screen edge",@"tablet touch swipe gestures navigation forward",5},
     {10,@"input.touch.output",@"Touch display",@"touchscreen monitor mapping calibration rotate",5},
     {10,@"input.touch.longPress",@"Press and hold for secondary click",@"touchscreen context menu right click long press drag drop scroll",5},
     {10,@"input.stylus.output",@"Stylus & pen display",@"stylus pen digitizer tablet monitor mapping battery charge level power usi wacom aes precision pen pencil",6},
@@ -6526,6 +6527,10 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
     [self check:@"Press and hold for secondary click"
          detail:@"Hold an item and lift to open its menu. Hold and move to drag it. Swipe to scroll."
             key:@"input.touch.longPress" on:number(d,@"touch.longPress")];
+    if ([osk count])
+        [self check:@"Go Back from either screen edge"
+             detail:@"In tablet mode, swipe inward from the left to go Back. By default, the right edge goes Forward."
+                key:@"osk.backBoth" on:number(osk,@"backBoth")];
     if ([ar count] && (number(ar,@"available") || number(ar,@"enabled"))) {
         NSSwitch *rot=[self check:@"Automatic screen rotation"
                            detail:@"The picture stays upright as you turn the device."

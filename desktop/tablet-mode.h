@@ -60,6 +60,8 @@ static struct {
 	int physical_keyboards;
 	int typing_keyboards;
 	char last_input[16];
+	bool back_both;
+	uint64_t dismiss_seq;
 	uint64_t touch_seq;
 	uint64_t key_seq;
 } g_tab = {
@@ -166,6 +168,16 @@ lumen_tablet_refresh_counts(struct server *server)
 	g_tab.typing_keyboards = typing_kb;
 }
 
+bool
+lumen_tablet_edges(bool *both)
+{
+	*both = g_tab.back_both;
+	if (g_tab.test_override) {
+		return g_tab.test_tablet_mode || (g_tab.test_has_touch && !g_tab.test_keyboard);
+	}
+	return g_tab.tablet_mode || (g_tab.has_touch && !g_tab.typing_keyboards);
+}
+
 static int
 lumen_tablet_format_json(char *buf, size_t cap)
 {
@@ -176,7 +188,7 @@ lumen_tablet_format_json(char *buf, size_t cap)
 	return snprintf(buf, cap,
 		"{\"type\":\"tablet\",\"has_touch\":%s,\"has_tablet_switch\":%s,"
 		"\"tablet_mode\":%s,\"physical_keyboards\":%d,\"typing_keyboards\":%d,"
-		"\"last_input\":\"%s\","
+		"\"last_input\":\"%s\",\"dismiss_seq\":%llu,"
 		"\"touch_seq\":%llu,\"key_seq\":%llu}\n",
 		has_touch ? "true" : "false",
 		has_switch ? "true" : "false",
@@ -184,6 +196,7 @@ lumen_tablet_format_json(char *buf, size_t cap)
 		g_tab.physical_keyboards,
 		typing,
 		g_tab.last_input[0] ? g_tab.last_input : "pointer",
+		(unsigned long long)g_tab.dismiss_seq,
 		(unsigned long long)g_tab.touch_seq,
 		(unsigned long long)g_tab.key_seq);
 }
@@ -287,6 +300,13 @@ lumen_tablet_publish(struct server *server)
 			lumen_tablet_send_fd(g_tab.clients[i].fd, buf, (size_t)n);
 		}
 	}
+}
+
+void
+lumen_tablet_dismiss_keyboard(struct server *server)
+{
+	g_tab.dismiss_seq++;
+	lumen_tablet_publish(server);
 }
 
 void
@@ -394,6 +414,9 @@ lumen_tablet_handle_line(struct lumen_tablet_client *c, const char *line)
 		g_tab.test_tablet_mode = enabled;
 		g_tab.test_has_touch = has_touch;
 		lumen_tablet_publish(g_tab.server);
+		return;
+	}
+	if (lumen_tab_json_bool(line, "back_both", &g_tab.back_both)) {
 		return;
 	}
 	const char *dock_output = lumen_tab_json_value(line, "dock_reveal");
