@@ -685,7 +685,7 @@ _APP_ICON_RE = re.compile(r'"icon"\s*:\s*"([a-z0-9_-]{1,24})"')
 _SUMMARY_LINE_RE = re.compile(r'^\s*SUMMARY:\s*([^\r\n]{3,220})', re.MULTILINE | re.IGNORECASE)
 _VIEW_TITLE_RE = re.compile(r'"title"\s*:\s*"([^"\\\r\n]{2,32})"')
 _WIDGET_TYPE_RE = re.compile(
-    r'"type"\s*:\s*"(split|tabs|tab_sidebar|table|list|form|chart|image|stat|canvas|editor|markdown|reader|search|segments|choice)"'
+    r'"type"\s*:\s*"(split|tabs|tab_sidebar|table|list|form|chart|image|stat|canvas|editor|markdown|html_preview|reader|search|segments|choice)"'
 )
 _SQL_TABLE_RE = re.compile(r'CREATE\s+TABLE(?:\s+IF\s+NOT\s+EXISTS)?\s+["`]?([A-Za-z_][A-Za-z0-9_]*)["`]?', re.IGNORECASE)
 _ACTION_RE = re.compile(r'@app\.action\(\s*["\']([^"\']{1,48})["\']\s*\)')
@@ -755,7 +755,7 @@ class _StreamTelemetry:
         if '```app.py' in self.raw_text or '```python' in self.raw_text:
             self.stage = 'writing_logic'
             self.stage_index = 2
-            self.headline = 'Writing Python logic & SQLite storage…'
+            self.headline = 'Writing app logic & handlers…'
         elif '```app.json' in self.raw_text or '"root"' in self.raw_text:
             self.stage = 'designing_ui'
             self.stage_index = 1
@@ -780,6 +780,32 @@ class _StreamTelemetry:
         widgets = _unique_keep_order(_WIDGET_TYPE_RE.findall(text), 12)
         tables = _unique_keep_order(_SQL_TABLE_RE.findall(text), 6)
         actions = _unique_keep_order(_ACTION_RE.findall(text), 12)
+        raw_caps: list[str] = []
+        if tables or 'ctx.db.' in text:
+            raw_caps.append('SQLite Database')
+        if 'ctx.open_file' in text or 'ctx.save_file' in text:
+            raw_caps.append('File Open/Save')
+        if 'ctx.pick_attachment' in text or 'ctx.save_attachment' in text:
+            raw_caps.append('Attachments')
+        if 'ctx.ocr' in text:
+            raw_caps.append('Offline OCR')
+        if 'ctx.transcribe' in text:
+            raw_caps.append('Voice Transcription')
+        if 'ctx.serve_static_preview' in text:
+            raw_caps.append('Live Web Preview')
+        if 'ctx.http_' in text:
+            raw_caps.append('Web Requests')
+        if 'ctx.ask_ai' in text:
+            raw_caps.append('AI Helper')
+        if 'ctx.notify' in text:
+            raw_caps.append('Notifications')
+        if 'canvas' in widgets:
+            raw_caps.append('2D Canvas')
+        if 'chart' in widgets:
+            raw_caps.append('Charts')
+        if 'markdown' in widgets or 'html_preview' in widgets:
+            raw_caps.append('Rich Preview')
+        capabilities = _unique_keep_order(raw_caps, 6)
         tail_src = text.splitlines()[-12:] if text else []
         code_tail = [ln.rstrip()[:96] for ln in tail_src if ln.strip() and not ln.strip().startswith('```')][-4:]
         tokens = max(0, (len(text) + len(self.thinking_text)) // 4)
@@ -800,6 +826,7 @@ class _StreamTelemetry:
             'views': views,
             'widget_kinds': widgets,
             'tables': tables,
+            'capabilities': capabilities,
             'actions': actions,
             'code_tail': code_tail,
         }

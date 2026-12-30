@@ -929,6 +929,41 @@ def probe(ctx, args):
         self.assertTrue(art['next_suggestions'])
         self.assertLessEqual(len(art['next_suggestions']), 3)
 
+        # DB-free creative app: capabilities reflect canvas/preview, headline stays DB-neutral,
+        # and suggestions do not push receipt OCR.
+        canvas_m = deepcopy(base['manifest'])
+        canvas_m['name'] = 'Page Studio'
+        canvas_m['icon'] = 'layers'
+        canvas_m['root']['children'] = [
+            {'id': 'cv', 'type': 'canvas', 'label': 'Artboard', 'width': 640, 'height': 400, 'items': []},
+            {'id': 'hp', 'type': 'html_preview', 'label': 'Preview', 'html': '<p>Hi</p>', 'preview_url': ''},
+            {'id': 'export_btn', 'type': 'button', 'label': 'Export HTML', 'action': 'export_html'},
+        ]
+        canvas_py = (
+            'from lumen import App\n'
+            'app = App()\n'
+            '@app.init\n'
+            'def init(ctx):\n'
+            '    ctx.state["preview_url"] = ctx.serve_static_preview({"index.html": "<h1>Hello</h1>"})\n'
+            '@app.action("export_html")\n'
+            'def export_html(ctx, args):\n'
+            '    ctx.save_file("index.html", "<h1>Hello</h1>")\n'
+        )
+        ctel = app_author._StreamTelemetry('Claude · Sonnet', None)
+        ctel.feed_text('SUMMARY: Visual HTML layout builder.\n```app.json\n' + json.dumps(canvas_m, indent=2) + '\n```\n')
+        ctel.feed_text('```app.py\n' + canvas_py + '\n```\n')
+        csnap = ctel.snapshot()
+        self.assertEqual(csnap['tables'], [])
+        self.assertIn('2D Canvas', csnap['capabilities'])
+        self.assertIn('Live Web Preview', csnap['capabilities'])
+        self.assertIn('Rich Preview', csnap['capabilities'])
+        self.assertIn('File Open/Save', csnap['capabilities'])
+        self.assertNotIn('SQLite', csnap['headline'])
+        csum = app_builder_backend._build_artifact_summary(canvas_m, canvas_py)
+        self.assertEqual(csum['tables_count'], 0)
+        self.assertNotIn('Add receipt photo OCR scanning', csum['next_suggestions'])
+        self.assertLessEqual(len(csum['next_suggestions']), 3)
+
     def test_progress_callback_accepts_lumen_run_and_xdg_runtime_dir(self):
         xdg = self.root / 'xdg-run'
         lumen_run = xdg / 'lumenstep.abc123'

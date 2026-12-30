@@ -98,6 +98,7 @@ static NSColor *bIconTint(NSString *name, BOOL dark) {
     if ([n isEqualToString:@"sparkles"]) return dark ? LMRawColor(0x9FA8FF) : LMRawColor(0x4C35DE);
     if ([n isEqualToString:@"notes"]) return dark ? LMRawColor(0x63C5FF) : LMRawColor(0x1672C4);
     if ([n isEqualToString:@"table"]) return dark ? LMRawColor(0x52D1A0) : LMRawColor(0x137F58);
+    if ([n isEqualToString:@"layers"]) return dark ? LMRawColor(0xA99BFF) : LMRawColor(0x5E43E8);
     return dark ? LMRawColor(0x88A8FF) : LMRawColor(0x3B5BDB);
 }
 
@@ -117,16 +118,24 @@ static NSString *bFormatEffortLabel(NSString *eff) {
 
 static NSArray *bExtractPromptKeywords(NSString *prompt) {
     static const char *const pairs[][2] = {
-        {"vehicle", "Vehicles"}, {"car", "Vehicles"}, {"jeep", "Vehicles"}, {"tahoe", "Vehicles"}, {"garage", "Garage"},
-        {"photo", "Photos"}, {"image", "Photos"}, {"picture", "Photos"},
-        {"schedule", "Schedules"}, {"recurring", "Recurring"}, {"remind", "Reminders"}, {"mile", "Mileage Tracking"},
-        {"history", "History"}, {"repair", "Repair Log"}, {"log", "Activity Log"},
-        {"receipt", "Receipts"}, {"ocr", "Offline OCR"}, {"scan", "Scanning"}, {"attach", "Attachments"},
-        {"export", "Export"}, {"csv", "CSV Export"}, {"markdown", "Markdown"}, {"report", "Reports"},
-        {"chart", "Charts"}, {"graph", "Charts"}, {"mpg", "MPG Analytics"}, {"fuel", "Fuel Tracking"},
-        {"crm", "Pipeline"}, {"deal", "Deals"}, {"contact", "Contacts"}, {"client", "Clients"},
-        {"habit", "Streaks"}, {"workout", "Workouts"}, {"search", "Search"}, {"filter", "Filtering"},
-        {"note", "Notes"}, {"calendar", "Calendar"}, {"budget", "Budgets"}, {"expense", "Expenses"},
+        {"canvas", "2D Canvas"}, {"draw", "2D Canvas"}, {"sketch", "2D Canvas"}, {"diagram", "2D Canvas"},
+        {"website", "Web Preview"}, {"html", "Web Preview"}, {"page", "Web Preview"}, {"site", "Web Preview"},
+        {"timer", "Timers"}, {"pomodoro", "Timers"}, {"clock", "Timers"}, {"stopwatch", "Timers"},
+        {"markdown", "Rich Editor"}, {"editor", "Rich Editor"}, {"write", "Rich Editor"}, {"draft", "Rich Editor"},
+        {"csv", "Data Tools"}, {"json", "Data Tools"}, {"convert", "Data Tools"}, {"format", "Data Tools"}, {"clean", "Data Tools"},
+        {"photo", "Images"}, {"image", "Images"}, {"picture", "Images"}, {"gallery", "Images"},
+        {"chart", "Charts"}, {"graph", "Charts"}, {"analytics", "Charts"}, {"dashboard", "Charts"},
+        {"table", "Records"}, {"inventory", "Records"}, {"catalog", "Records"}, {"tracker", "Records"},
+        {"schedule", "Schedules"}, {"recurring", "Schedules"}, {"remind", "Schedules"}, {"calendar", "Schedules"},
+        {"search", "Search"}, {"filter", "Search"}, {"tag", "Search"},
+        {"export", "Export"}, {"report", "Export"}, {"pdf", "Export"},
+        {"ocr", "Offline OCR"}, {"scan", "Offline OCR"}, {"receipt", "Offline OCR"},
+        {"voice", "Voice"}, {"audio", "Voice"}, {"transcribe", "Voice"},
+        {"habit", "Progress"}, {"workout", "Progress"}, {"goal", "Progress"}, {"streak", "Progress"},
+        {"budget", "Finance"}, {"expense", "Finance"}, {"finance", "Finance"}, {"invoice", "Finance"},
+        {"crm", "Contacts"}, {"contact", "Contacts"}, {"client", "Contacts"}, {"deal", "Contacts"},
+        {"vehicle", "Vehicles"}, {"car", "Vehicles"}, {"maintenance", "Vehicles"},
+        {"note", "Notes"}, {"journal", "Notes"}, {"wiki", "Notes"},
         {NULL, NULL}
     };
     NSString *low = [prompt lowercaseString] ?: @"";
@@ -140,7 +149,7 @@ static NSArray *bExtractPromptKeywords(NSString *prompt) {
     }
     if (![found count]) {
         [found addObject:@"Native Wayland UI"];
-        [found addObject:@"Private SQLite DB"];
+        [found addObject:@"Sandboxed Runtime"];
         [found addObject:@"4-Layout Checks"];
     }
     return found;
@@ -543,32 +552,32 @@ static NSArray *bDefaultIdeas(void) {
     NSMutableArray *list = [NSMutableArray array];
     const struct { const char *icon; const char *title; const char *desc; const char *t1; const char *t2; const char *prompt; } specs[] = {
         {
-            "gauge",
-            "Garage & Maintenance",
-            "Track vehicles with photos, mileage or date schedules, repairs & exports.",
-            "Photos", "SQLite",
-            "Build a Garage Maintenance Log app for my 1980 Jeep CJ7 and 2014 Chevy Tahoe SSV. Let me add, edit, and remove vehicles with Year/Make/Model, VIN, odometer, and vehicle photo. Support recurring maintenance schedules by mileage or time, one-off repair logs with date, mileage, cost, and receipt attachments, upcoming due reminders, and CSV/Markdown report export."
+            "layers",
+            "Page & Layout Studio",
+            "Arrange sections on a visual canvas and preview responsive HTML output.",
+            "2D Canvas", "Live Preview",
+            "Build a Page & Layout Studio app with a visual 2D canvas of page blocks (Header, Hero, Feature Grid, Footer) that I can add, select, edit text and colors for, reorder, preview in a live HTML preview pane, open in a browser preview, and export as index.html. No database needed."
         },
         {
-            "contacts",
-            "Personal CRM",
-            "Organize client deals, pipeline stages, call notes, charts & CSV export.",
-            "Chart", "CSV Export",
-            "Build a Personal CRM app to manage clients and deals with a sidebar list, search bar, stage filter (Lead, Active, Won), KPI stat tiles, a pipeline bar chart, deal details form, interaction notes editor, and CSV export."
+            "notes",
+            "Markdown & Note Desk",
+            "Draft documents in a clean editor with live Markdown rendering and export.",
+            "Live Preview", "File Export",
+            "Build a Markdown & Note Desk app with a sidebar list of notes, search bar, Markdown editor, live rendered preview pane, word count stat, and one-click export to Markdown or HTML files."
         },
         {
-            "camera",
-            "Receipt & Expense OCR",
-            "Scan receipt photos with offline Tesseract OCR and track spending totals.",
-            "Offline OCR", "Attachments",
-            "Build an Expense & Receipt Studio app where I can attach receipt images, auto-fill merchant, date, and total using offline OCR, preview the receipt image, categorize expenses, view monthly KPI stats and a spending chart, and export a Markdown report."
+            "table",
+            "CSV & Data Cleaner",
+            "Open CSV or JSON files, filter and normalize columns, chart values & export.",
+            "Open/Save", "Charts",
+            "Build a CSV & Data Cleaner utility where I can open a local CSV or JSON file, preview rows in a table, filter by keyword, trim whitespace or remove duplicate rows, view column summary stats and a bar chart, and save the cleaned result back to a file. No database needed."
         },
         {
             "chart",
-            "Habits & Workouts",
-            "Log daily habits or lifting sets, visualize streaks, and stay on target.",
-            "Streaks", "Analytics",
-            "Build a Habit & Workout Dashboard app with a list of daily habits/routines, one-click completion logging, streak KPI cards, a weekly progress bar chart, notes, and a Markdown summary export."
+            "Habit & Focus Tracker",
+            "Log daily habits or focus sessions, visualize streaks, and stay on target.",
+            "Charts", "SQLite",
+            "Build a Habit & Focus Tracker app with a list of daily habits, one-click completion logging, streak KPI cards, a weekly progress bar chart, optional notes, SQLite persistence, and a Markdown summary export."
         },
     };
     for (int i = 0; i < 4; i++) {
@@ -584,10 +593,10 @@ static NSArray *bDefaultIdeas(void) {
 }
 
 static NSString *const bMicroNarrations[] = {
-    @"Mapping your data model & user journeys…",
+    @"Planning your layout & workflows…",
     @"Shaping native Wayland windows & spacing…",
     @"Balancing Light, Dark & compact layouts…",
-    @"Wiring zero-freeze Python actions & SQLite…",
+    @"Wiring zero-freeze Python handlers…",
     @"Checking accessibility labels & contrast…",
     @"Polishing finishing touches for instant launch…",
 };
@@ -1115,6 +1124,7 @@ static void bUpdateTheatreProgress(LMProgress *bar, NSDictionary *tele) {
 }
 
 - (void)drawWireframeInRect:(NSRect)r palette:(LMPalette)p stage:(NSInteger)stage widgets:(NSArray *)widgets phase:(double)phase {
+    (void)stage;
     BOOL dark = p.dark;
     NSColor *shellBg = dark ? LMRawColor(0x0E1320) : LMRawColor(0xFFFFFF);
     NSBezierPath *wp = [NSBezierPath bezierPathWithRoundedRect:r xRadius:10 yRadius:10];
@@ -1139,110 +1149,174 @@ static void bUpdateTheatreProgress(LMProgress *bar, NSDictionary *tele) {
     LMFill(NSMakeRect(NSMaxX(r) - 16, NSMinY(r) + 6, 8, 8), p.border, 4);
 
     NSSet *wset = [NSSet setWithArray:widgets ?: [NSArray array]];
-    BOOL hasSplit = [wset containsObject:@"split"] || stage >= 1;
-    BOOL hasTabs = [wset containsObject:@"tabs"] || [wset containsObject:@"tab_sidebar"] || stage >= 1;
-    BOOL hasImage = [wset containsObject:@"image"] || stage >= 1;
-    BOOL hasStat = [wset containsObject:@"stat"] || stage >= 1;
-    BOOL hasChart = [wset containsObject:@"chart"];
-    BOOL hasTable = [wset containsObject:@"table"] || [wset containsObject:@"list"] || stage >= 2;
-    BOOL hasForm = [wset containsObject:@"form"] || stage >= 2;
-
     NSColor *blockTint = [LMRawColor(p.accentFill) colorWithAlphaComponent:dark ? 0.22 : 0.14];
     NSColor *blockMuted = [LMRawColor(p.ink) colorWithAlphaComponent:dark ? 0.08 : 0.06];
     NSColor *blockLine = [LMRawColor(p.accentBorder) colorWithAlphaComponent:dark ? 0.50 : 0.35];
 
     CGFloat bx = NSMinX(r) + 8.0, by = NSMaxY(hdr) + 8.0;
     CGFloat bw = NSWidth(r) - 16.0, bh = NSHeight(r) - 36.0;
-    CGFloat sbW = hasSplit ? floor(bw * 0.26) : 0.0;
 
-    if (hasSplit) {
-        NSRect sbr = NSMakeRect(bx, by, sbW, bh);
-        [[blockMuted colorWithAlphaComponent:dark ? 0.10 : 0.08] setFill];
-        [[NSBezierPath bezierPathWithRoundedRect:sbr xRadius:6 yRadius:6] fill];
-        for (int i = 0; i < 4; i++) {
-            NSRect rr = NSMakeRect(NSMinX(sbr) + 6, NSMinY(sbr) + 8 + i * 18, sbW - 12, 12);
-            [(i == 0 ? blockTint : blockMuted) setFill];
-            [[NSBezierPath bezierPathWithRoundedRect:rr xRadius:3 yRadius:3] fill];
-        }
-        bx += sbW + 8.0;
-        bw -= sbW + 8.0;
-    }
+    if ([wset count] == 0) {
+        double pulse = LMReducedMotion() ? 0.65 : (0.50 + 0.30 * sin(phase * 2.2));
+        NSColor *skel = [LMRawColor(p.ink) colorWithAlphaComponent:(CGFloat)((dark ? 0.12 : 0.09) * pulse)];
+        NSColor *skelAccent = [LMRawColor(p.accentFill) colorWithAlphaComponent:(CGFloat)((dark ? 0.26 : 0.18) * pulse)];
+        [skelAccent setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(bx, by + 4.0, floor(bw * 0.42), 10.0) xRadius:4 yRadius:4] fill];
+        [skel setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(bx, by + 22.0, bw, 22.0) xRadius:5 yRadius:5] fill];
+        [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(bx, by + 50.0, floor(bw * 0.72), 12.0) xRadius:4 yRadius:4] fill];
+    } else {
+        BOOL hasSplit = [wset containsObject:@"split"];
+        BOOL hasTabs = [wset containsObject:@"tabs"] || [wset containsObject:@"tab_sidebar"];
+        BOOL hasImage = [wset containsObject:@"image"];
+        BOOL hasStat = [wset containsObject:@"stat"];
+        BOOL hasChart = [wset containsObject:@"chart"];
+        BOOL hasCanvas = [wset containsObject:@"canvas"];
+        BOOL hasDoc = [wset containsObject:@"editor"] || [wset containsObject:@"markdown"] ||
+                      [wset containsObject:@"reader"] || [wset containsObject:@"html_preview"];
+        BOOL hasTable = [wset containsObject:@"table"] || [wset containsObject:@"list"];
+        BOOL hasForm = [wset containsObject:@"form"];
+        BOOL drewAny = (hasSplit || hasTabs || hasImage || hasStat || hasChart || hasCanvas || hasDoc || hasTable || hasForm);
+        CGFloat sbW = hasSplit ? floor(bw * 0.26) : 0.0;
 
-    if (hasTabs) {
-        CGFloat tx = bx;
-        for (int i = 0; i < 4; i++) {
-            CGFloat tw = 32.0 + (i % 2) * 10.0;
-            if (tx + tw > bx + bw) break;
-            NSRect tr = NSMakeRect(tx, by, tw, 12);
-            [(i == 0 ? blockTint : blockMuted) setFill];
-            [[NSBezierPath bezierPathWithRoundedRect:tr xRadius:6 yRadius:6] fill];
-            tx += tw + 5.0;
-        }
-        by += 18.0;
-        bh -= 18.0;
-    }
-
-    if (hasImage || hasStat) {
-        CGFloat topH = 38.0;
-        CGFloat curX = bx;
-        if (hasImage) {
-            NSRect ir = NSMakeRect(curX, by, 52.0, topH);
-            [blockTint setFill];
-            NSBezierPath *ip = [NSBezierPath bezierPathWithRoundedRect:ir xRadius:6 yRadius:6];
-            [ip fill];
-            [blockLine setStroke]; [ip setLineWidth:1.0]; [ip stroke];
-            LMDrawIcon(LMIconImage, NSInsetRect(ir, 16, 10), LMRawColor(p.accentText), NO);
-            curX += 58.0;
-        }
-        if (hasStat) {
-            CGFloat rem = MAX(30.0, (bx + bw) - curX);
-            CGFloat sw = floor((rem - 8.0) / 3.0);
-            for (int i = 0; i < 3; i++) {
-                NSRect sr = NSMakeRect(curX + i * (sw + 4.0), by, sw, topH);
-                [blockMuted setFill];
-                [[NSBezierPath bezierPathWithRoundedRect:sr xRadius:6 yRadius:6] fill];
-                LMFill(NSMakeRect(NSMinX(sr) + 6, NSMinY(sr) + 8, MAX(8, sw * 0.55), 5), p.muted, 2);
-                LMFill(NSMakeRect(NSMinX(sr) + 6, NSMinY(sr) + 20, MAX(12, sw * 0.7), 9), i == 1 ? p.accentFill : p.ink, 3);
+        if (hasSplit) {
+            NSRect sbr = NSMakeRect(bx, by, sbW, bh);
+            [[blockMuted colorWithAlphaComponent:dark ? 0.10 : 0.08] setFill];
+            [[NSBezierPath bezierPathWithRoundedRect:sbr xRadius:6 yRadius:6] fill];
+            for (int i = 0; i < 4; i++) {
+                NSRect rr = NSMakeRect(NSMinX(sbr) + 6, NSMinY(sbr) + 8 + i * 18, sbW - 12, 12);
+                [(i == 0 ? blockTint : blockMuted) setFill];
+                [[NSBezierPath bezierPathWithRoundedRect:rr xRadius:3 yRadius:3] fill];
             }
+            bx += sbW + 8.0;
+            bw -= sbW + 8.0;
         }
-        by += topH + 8.0;
-        bh -= topH + 8.0;
-    }
 
-    if (hasChart && bh > 36.0) {
-        CGFloat chH = floor(bh * 0.48);
-        for (int i = 0; i < 6; i++) {
-            double wave = LMReducedMotion() ? 0.0 : sin(phase * 1.4 + i * 0.9) * 0.12;
-            CGFloat frac = (CGFloat)(0.35 + (i % 3) * 0.22 + wave);
-            CGFloat barH = MAX(8.0, chH * frac);
-            CGFloat slot = bw / 6.0;
-            NSRect br = NSMakeRect(bx + i * slot + 3.0, by + chH - barH, MAX(6.0, slot - 8.0), barH);
-            [(i == 5 ? LMRawColor(p.accentFill) : blockTint) setFill];
-            [[NSBezierPath bezierPathWithRoundedRect:br xRadius:3 yRadius:3] fill];
+        if (hasTabs) {
+            CGFloat tx = bx;
+            for (int i = 0; i < 4; i++) {
+                CGFloat tw = 32.0 + (i % 2) * 10.0;
+                if (tx + tw > bx + bw) break;
+                NSRect tr = NSMakeRect(tx, by, tw, 12);
+                [(i == 0 ? blockTint : blockMuted) setFill];
+                [[NSBezierPath bezierPathWithRoundedRect:tr xRadius:6 yRadius:6] fill];
+                tx += tw + 5.0;
+            }
+            by += 18.0;
+            bh -= 18.0;
         }
-        by += chH + 6.0;
-        bh -= chH + 6.0;
-    }
 
-    if (hasTable && bh > 26.0) {
-        CGFloat rowH = hasForm ? 12.0 : 14.0;
-        int maxRows = MIN(3, (int)((bh - 4.0) / (rowH + 4.0)));
-        for (int i = 0; i < maxRows; i++) {
-            NSRect tr = NSMakeRect(bx, by + i * (rowH + 4.0), bw, rowH);
-            [(i == 0 ? blockTint : blockMuted) setFill];
-            [[NSBezierPath bezierPathWithRoundedRect:tr xRadius:3 yRadius:3] fill];
+        if (hasImage || hasStat) {
+            CGFloat topH = 38.0;
+            CGFloat curX = bx;
+            if (hasImage) {
+                NSRect ir = NSMakeRect(curX, by, 52.0, topH);
+                [blockTint setFill];
+                NSBezierPath *ip = [NSBezierPath bezierPathWithRoundedRect:ir xRadius:6 yRadius:6];
+                [ip fill];
+                [blockLine setStroke]; [ip setLineWidth:1.0]; [ip stroke];
+                LMDrawIcon(LMIconImage, NSInsetRect(ir, 16, 10), LMRawColor(p.accentText), NO);
+                curX += 58.0;
+            }
+            if (hasStat) {
+                CGFloat rem = MAX(30.0, (bx + bw) - curX);
+                CGFloat sw = floor((rem - 8.0) / 3.0);
+                for (int i = 0; i < 3; i++) {
+                    NSRect sr = NSMakeRect(curX + i * (sw + 4.0), by, sw, topH);
+                    [blockMuted setFill];
+                    [[NSBezierPath bezierPathWithRoundedRect:sr xRadius:6 yRadius:6] fill];
+                    LMFill(NSMakeRect(NSMinX(sr) + 6, NSMinY(sr) + 8, MAX(8, sw * 0.55), 5), p.muted, 2);
+                    LMFill(NSMakeRect(NSMinX(sr) + 6, NSMinY(sr) + 20, MAX(12, sw * 0.7), 9), i == 1 ? p.accentFill : p.ink, 3);
+                }
+            }
+            by += topH + 8.0;
+            bh -= topH + 8.0;
         }
-        by += (CGFloat)maxRows * (rowH + 4.0) + 4.0;
-        bh -= (CGFloat)maxRows * (rowH + 4.0) + 4.0;
-    }
 
-    if (hasForm && bh >= 16.0) {
-        NSRect fr = NSMakeRect(bx, by, MAX(36.0, bw - 54.0), 14.0);
-        [blockMuted setFill];
-        [[NSBezierPath bezierPathWithRoundedRect:fr xRadius:4 yRadius:4] fill];
-        NSRect saveBtnR = NSMakeRect(bx + bw - 48.0, by, 48.0, 14.0);
-        [LMRawColor(p.accentFill) setFill];
-        [[NSBezierPath bezierPathWithRoundedRect:saveBtnR xRadius:7 yRadius:7] fill];
+        if (hasCanvas && bh > 28.0) {
+            CGFloat cvH = (hasDoc || hasTable || hasForm) ? floor(bh * (hasDoc ? 0.54 : 0.60)) : bh;
+            NSRect ar = NSMakeRect(bx, by, bw, cvH);
+            [[LMRawColor(p.surfaceAltBg) colorWithAlphaComponent:dark ? 0.85 : 0.90] setFill];
+            NSBezierPath *ap = [NSBezierPath bezierPathWithRoundedRect:ar xRadius:6 yRadius:6];
+            [ap fill];
+            [blockLine setStroke];
+            CGFloat dash[2] = {3.0, 2.5};
+            [ap setLineDash:dash count:2 phase:0.0];
+            [ap setLineWidth:1.0];
+            [ap stroke];
+            CGFloat innerH = MAX(12.0, cvH - 12.0);
+            CGFloat cardW = floor((bw - 18.0) * 0.5);
+            NSRect c1 = NSMakeRect(bx + 6.0, by + 6.0, cardW, innerH);
+            NSRect c2 = NSMakeRect(bx + 12.0 + cardW, by + 6.0, MAX(12.0, bw - cardW - 18.0), innerH);
+            [blockTint setFill];
+            [[NSBezierPath bezierPathWithRoundedRect:c1 xRadius:4 yRadius:4] fill];
+            [blockMuted setFill];
+            [[NSBezierPath bezierPathWithRoundedRect:c2 xRadius:4 yRadius:4] fill];
+            LMFill(NSMakeRect(NSMinX(c1) + 5.0, NSMinY(c1) + 5.0, MAX(8.0, cardW * 0.55), 4.0), p.accentFill, 2);
+            LMFill(NSMakeRect(NSMinX(c2) + 5.0, NSMinY(c2) + 5.0, MAX(8.0, NSWidth(c2) * 0.60), 4.0), p.muted, 2);
+            by += cvH + 6.0;
+            bh -= cvH + 6.0;
+        }
+
+        if (hasDoc && bh > 20.0) {
+            CGFloat docH = (hasTable || hasForm) ? floor(bh * 0.54) : bh;
+            NSRect dr = NSMakeRect(bx, by, bw, docH);
+            [blockMuted setFill];
+            NSBezierPath *dp = [NSBezierPath bezierPathWithRoundedRect:dr xRadius:5 yRadius:5];
+            [dp fill];
+            LMFill(NSMakeRect(bx + 8.0, by + 6.0, MAX(16.0, bw * 0.36), 5.0), p.accentFill, 2);
+            if (docH >= 24.0) {
+                LMFill(NSMakeRect(bx + 8.0, by + 15.0, MAX(20.0, bw - 22.0), 3.0), p.muted, 1.5);
+            }
+            if (docH >= 34.0) {
+                LMFill(NSMakeRect(bx + 8.0, by + 22.0, MAX(18.0, (bw - 22.0) * 0.72), 3.0), p.muted, 1.5);
+            }
+            by += docH + 6.0;
+            bh -= docH + 6.0;
+        }
+
+        if (hasChart && bh > 30.0) {
+            CGFloat chH = (hasTable || hasForm) ? floor(bh * 0.50) : bh;
+            for (int i = 0; i < 6; i++) {
+                double wave = LMReducedMotion() ? 0.0 : sin(phase * 1.4 + i * 0.9) * 0.12;
+                CGFloat frac = (CGFloat)(0.35 + (i % 3) * 0.22 + wave);
+                CGFloat barH = MAX(8.0, chH * frac);
+                CGFloat slot = bw / 6.0;
+                NSRect br = NSMakeRect(bx + i * slot + 3.0, by + chH - barH, MAX(6.0, slot - 8.0), barH);
+                [(i == 5 ? LMRawColor(p.accentFill) : blockTint) setFill];
+                [[NSBezierPath bezierPathWithRoundedRect:br xRadius:3 yRadius:3] fill];
+            }
+            by += chH + 6.0;
+            bh -= chH + 6.0;
+        }
+
+        if (hasTable && bh > 20.0) {
+            CGFloat rowH = hasForm ? 12.0 : 14.0;
+            int maxRows = MIN(3, (int)((bh - 4.0) / (rowH + 4.0)));
+            for (int i = 0; i < maxRows; i++) {
+                NSRect tr = NSMakeRect(bx, by + i * (rowH + 4.0), bw, rowH);
+                [(i == 0 ? blockTint : blockMuted) setFill];
+                [[NSBezierPath bezierPathWithRoundedRect:tr xRadius:3 yRadius:3] fill];
+            }
+            by += (CGFloat)maxRows * (rowH + 4.0) + 4.0;
+            bh -= (CGFloat)maxRows * (rowH + 4.0) + 4.0;
+        }
+
+        if (hasForm && bh >= 14.0) {
+            NSRect fr = NSMakeRect(bx, by, MAX(36.0, bw - 54.0), 14.0);
+            [blockMuted setFill];
+            [[NSBezierPath bezierPathWithRoundedRect:fr xRadius:4 yRadius:4] fill];
+            NSRect saveBtnR = NSMakeRect(bx + bw - 48.0, by, 48.0, 14.0);
+            [LMRawColor(p.accentFill) setFill];
+            [[NSBezierPath bezierPathWithRoundedRect:saveBtnR xRadius:7 yRadius:7] fill];
+        }
+
+        if (!drewAny) {
+            [blockTint setFill];
+            [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(bx, by + 6.0, floor(bw * 0.55), 14.0) xRadius:7 yRadius:7] fill];
+            [blockMuted setFill];
+            [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(bx, by + 28.0, bw, 16.0) xRadius:4 yRadius:4] fill];
+        }
     }
 
     // Subtle shimmer sweep across blueprint while synthesizing
@@ -1293,7 +1367,7 @@ static void bUpdateTheatreProgress(LMProgress *bar, NSDictionary *tele) {
         NSDictionary *hsAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
             LMFontWeight(14, 400), NSFontAttributeName,
             LMRawColor(p.mutedStrong), NSForegroundColorAttributeName, nil];
-        [@"Describe any personal workflow below — App Builder crafts a native Wayland app with private SQLite storage in ~/Apps/."
+        [@"Describe any utility, creative tool, or tracker below — App Builder crafts a native Wayland app in ~/Apps/."
             drawInRect:NSMakeRect(tx, NSMinY(heroR) + 68.0, tw, 44.0) withAttributes:hsAttrs];
 
         bDrawPill(@"✦ Live Hot-Reload", NSMakePoint(tx, NSMinY(heroR) + 110.0),
@@ -1432,15 +1506,24 @@ static void bUpdateTheatreProgress(LMProgress *bar, NSDictionary *tele) {
             NSInteger ctrlC = MAX((NSInteger)1, bInt(t->artifact, @"controls_count"));
             NSInteger tblC = bInt(t->artifact, @"tables_count");
             NSInteger actC = bInt(t->artifact, @"actions_count");
-            NSString *leadStat = tabsC > 0
-                ? [NSString stringWithFormat:@"%ld views", (long)tabsC]
-                : [NSString stringWithFormat:@"%ld controls", (long)ctrlC];
-            NSString *statsLine = [NSString stringWithFormat:@"%@ · %ld tables · %ld actions", leadStat, (long)tblC, (long)actC];
-            if (px + 140.0 < NSMaxX(br) - 12.0) {
+            NSMutableArray *statParts = [NSMutableArray array];
+            if (tabsC > 0) {
+                [statParts addObject:[NSString stringWithFormat:@"%ld %@", (long)tabsC, tabsC == 1 ? @"view" : @"views"]];
+            } else {
+                [statParts addObject:[NSString stringWithFormat:@"%ld %@", (long)ctrlC, ctrlC == 1 ? @"control" : @"controls"]];
+            }
+            if (tblC > 0) {
+                [statParts addObject:[NSString stringWithFormat:@"%ld %@", (long)tblC, tblC == 1 ? @"table" : @"tables"]];
+            }
+            if (actC > 0) {
+                [statParts addObject:[NSString stringWithFormat:@"%ld %@", (long)actC, actC == 1 ? @"action" : @"actions"]];
+            }
+            NSString *statsLine = [statParts componentsJoinedByString:@" · "];
+            if (px + 100.0 < NSMaxX(br) - 12.0) {
                 NSDictionary *sa = [NSDictionary dictionaryWithObjectsAndKeys:
                     LMFontWeight(11, 500), NSFontAttributeName,
                     LMRawColor(p.mutedStrong), NSForegroundColorAttributeName, nil];
-                [statsLine drawAtPoint:NSMakePoint(px + 2.0, NSMinY(br) + 34.0) withAttributes:sa];
+                [statsLine drawInRect:NSMakeRect(px + 2.0, NSMinY(br) + 34.0, MAX(40.0, NSMaxX(br) - 14.0 - px), 16.0) withAttributes:sa];
             }
 
             // Bounded 900ms dopamine starburst on completion
@@ -1564,7 +1647,7 @@ static void bUpdateTheatreProgress(LMProgress *bar, NSDictionary *tele) {
         }
 
         // 5-Stage Pipeline Stepper
-        static NSString *const stageNames[5] = {@"Architecture", @"Interface", @"Logic & DB", @"4-Layout HIG", @"Sandbox Boot"};
+        static NSString *const stageNames[5] = {@"Architecture", @"Interface", @"App Logic", @"4-Layout HIG", @"Sandbox Boot"};
         CGFloat stepY = NSMinY(thR) + 108.0;
         CGFloat stepW = (NSWidth(thR) - 40.0) / 5.0;
         for (int s = 0; s < 5; s++) {
@@ -1611,6 +1694,8 @@ static void bUpdateTheatreProgress(LMProgress *bar, NSDictionary *tele) {
         CGFloat anatW = MAX(100.0, NSMaxX(thR) - 20.0 - anatX);
         NSArray *views = bArr(telemetry, @"views");
         NSArray *tables = bArr(telemetry, @"tables");
+        NSArray *caps = bArr(telemetry, @"capabilities");
+        NSArray *widgets = bArr(telemetry, @"widget_kinds");
         NSArray *actions = bArr(telemetry, @"actions");
         NSDictionary *labA = [NSDictionary dictionaryWithObjectsAndKeys:
             LMFontWeight(10.5, 600), NSFontAttributeName,
@@ -1623,13 +1708,24 @@ static void bUpdateTheatreProgress(LMProgress *bar, NSDictionary *tele) {
         NSString *viewsTxt = [views count] ? [views componentsJoinedByString:@" · "] : @"Drafting screens…";
         [viewsTxt drawInRect:NSMakeRect(anatX, bodyY + 16.0, anatW, 18.0) withAttributes:valA];
 
-        [@"DATABASE" drawAtPoint:NSMakePoint(anatX, bodyY + 40.0) withAttributes:labA];
-        NSString *tblTxt = [tables count] ? [tables componentsJoinedByString:@", "] : @"Planning SQLite schema…";
-        [tblTxt drawInRect:NSMakeRect(anatX, bodyY + 54.0, anatW, 18.0) withAttributes:valA];
+        NSString *midLabel = @"COMPONENTS";
+        NSString *midTxt = @"Choosing native LumenKit controls…";
+        if ([tables count] > 0) {
+            midLabel = @"DATABASE";
+            midTxt = [tables componentsJoinedByString:@", "];
+        } else if ([caps count] > 0) {
+            midLabel = @"CAPABILITIES";
+            midTxt = [caps componentsJoinedByString:@" · "];
+        } else if ([widgets count] > 0) {
+            midLabel = @"COMPONENTS";
+            midTxt = [widgets componentsJoinedByString:@" · "];
+        }
+        [midLabel drawAtPoint:NSMakePoint(anatX, bodyY + 40.0) withAttributes:labA];
+        [midTxt drawInRect:NSMakeRect(anatX, bodyY + 54.0, anatW, 18.0) withAttributes:valA];
 
         [@"ACTIONS" drawAtPoint:NSMakePoint(anatX, bodyY + 78.0) withAttributes:labA];
         NSString *actTxt = [actions count]
-            ? [NSString stringWithFormat:@"%lu handlers (%@…)", (unsigned long)[actions count], [actions objectAtIndex:0]]
+            ? [NSString stringWithFormat:@"%lu %@ (%@…)", (unsigned long)[actions count], [actions count] == 1 ? @"handler" : @"handlers", [actions objectAtIndex:0]]
             : @"Connecting Python handlers…";
         [actTxt drawInRect:NSMakeRect(anatX, bodyY + 92.0, anatW, 18.0) withAttributes:valA];
 
@@ -2271,7 +2367,7 @@ static void bUpdateTheatreProgress(LMProgress *bar, NSDictionary *tele) {
     for (NSDictionary *t in templates) [tplLabels addObject:bStr(t, @"title")];
     LMChoice *picker = [[[LMChoice alloc] initWithFrame:NSZeroRect] autorelease];
     [picker addItemsWithTitles:tplLabels];
-    [sheet addControl:@"template" label:@"Starter Template" control:picker help:@"All starters include SQLite, Dark/Light support, and 320px compact layout."];
+    [sheet addControl:@"template" label:@"Starter Template" control:picker help:@"All starters include Dark/Light support and 320px compact layout."];
 }
 
 - (void)newAppSheetDone:(LMFormSheet *)sheet {
@@ -2869,6 +2965,7 @@ static void bUpdateTheatreProgress(LMProgress *bar, NSDictionary *tele) {
     buildPane = [[[LMBuilderFlipped alloc] initWithFrame:NSZeroRect] autorelease];
     feedScroll = [[[LMScrollView alloc] initWithFrame:NSZeroRect] autorelease];
     [feedScroll setHasVerticalScroller:YES];
+    [feedScroll setHasHorizontalScroller:NO];
     [feedScroll setAutohidesScrollers:YES];
     [feedScroll setBorderType:NSNoBorder];
     [feedScroll setDrawsBackground:NO];

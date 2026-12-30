@@ -203,16 +203,20 @@ def _build_artifact_summary(
     actions = list(dict.fromkeys(re.findall(r'@app\.action\(\s*["\']([^"\']{1,48})["\']\s*\)', app_py)))
 
     suggestions: list[str] = []
-    if 'chart' not in widget_kinds:
-        suggestions.append('Add visual charts & KPI stats')
-    if 'search' not in widget_kinds:
+    if 'search' not in widget_kinds and ('table' in widget_kinds or 'list' in widget_kinds):
         suggestions.append('Add instant search & filtering')
-    if 'ocr' not in app_py:
-        suggestions.append('Add receipt photo OCR scanning')
-    if 'save_file' not in app_py:
-        suggestions.append('Add CSV & Markdown export')
-    if len(suggestions) < 3:
-        suggestions.append('Refine layout & add keyboard shortcuts')
+    if 'chart' not in widget_kinds and ('table' in widget_kinds or 'stat' in widget_kinds):
+        suggestions.append('Add visual charts & summary stats')
+    if 'save_file' not in app_py and 'export' not in app_py.lower():
+        suggestions.append('Add file export (CSV or Markdown)')
+    if 'canvas' in widget_kinds and 'serve_static_preview' not in app_py:
+        suggestions.append('Add live browser preview')
+    if 'editor' in widget_kinds and 'markdown' not in widget_kinds:
+        suggestions.append('Add live Markdown preview')
+    for fallback in ('Add keyboard shortcuts & quick actions', 'Refine layout for compact windows'):
+        if len(suggestions) >= 3:
+            break
+        suggestions.append(fallback)
 
     return {
         'name': str(manifest.get('name') or 'Personal App'),
