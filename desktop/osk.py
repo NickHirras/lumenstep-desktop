@@ -46,7 +46,6 @@ PURPOSE_PASSWORD = 8
 PURPOSE_PIN = 9
 PURPOSE_TERMINAL = 13
 HINT_AUTO_CAPITALIZATION = 4
-HINT_MULTILINE = 512
 FOCUS_SETTLE_MS = 80
 KEYBOARD_MODES = ('automatic', 'standard', 'numbers', 'phone', 'calculator', 'full', 'symbols')
 PURPOSE_LAYOUTS = {
@@ -314,6 +313,8 @@ class OSKService:
 
     def _keyboard_mode(self) -> str:
         if self._is_sensitive_focus():
+            if self.keyboard_override and self.keyboard_override != 'automatic':
+                return self.keyboard_override
             return 'digits' if self.ime_purpose in (PURPOSE_PIN, PURPOSE_DIGITS) else 'standard'
         choice = self.keyboard_override or self.prefs['pinned_layout']
         if choice != 'automatic':
@@ -329,7 +330,7 @@ class OSKService:
     def _is_prose(self) -> bool:
         return (
             self.ime_active and self.ime_purpose in (0, 1)
-            and bool(self.ime_hint & (HINT_AUTO_CAPITALIZATION | HINT_MULTILINE))
+            and bool(self.ime_hint & HINT_AUTO_CAPITALIZATION)
             and not self._is_sensitive_focus() and not self._is_terminal_focus()
             and self._keyboard_mode() == 'standard'
         )
@@ -772,8 +773,8 @@ class OSKService:
             'showModifiers': int(self._show_modifiers()),
             'predictionsEnabled': int(self._predictions_active()),
             'keyboardMode': self._keyboard_mode(),
-            'keyboardChoice': (self.keyboard_override or self.prefs['pinned_layout'])
-                              if not self._is_sensitive_focus() else 'automatic',
+            'keyboardChoice': self.keyboard_override or (
+                'automatic' if self._is_sensitive_focus() else self.prefs['pinned_layout']),
             'keyboardPinned': int(self.prefs['pinned_layout'] != 'automatic'
                                   and not self._is_sensitive_focus()),
             'focusGeneration': self.focus_generation,
@@ -909,14 +910,19 @@ class OSKService:
             self.modifiers_override = not self._show_modifiers()
             self.push_state()
         elif kind in ('oskChooseKeyboard', 'oskPinKeyboard'):
-            if not self.visible or self._is_sensitive_focus() or message.get('focusGeneration') != self.focus_generation:
+            if not self.visible or self.locked or message.get('focusGeneration') != self.focus_generation:
                 return
             if kind == 'oskChooseKeyboard':
                 choice = message.get('choice')
                 if choice not in KEYBOARD_MODES:
                     return
                 self.keyboard_override = choice
+                if choice == 'automatic' and not self._is_sensitive_focus() and self.prefs['pinned_layout'] != choice:
+                    self.prefs['pinned_layout'] = choice
+                    self._persist()
             else:
+                if self._is_sensitive_focus():
+                    return
                 choice = self.keyboard_override or self.prefs['pinned_layout']
                 self.prefs['pinned_layout'] = 'automatic' if self.prefs['pinned_layout'] != 'automatic' else choice
                 self.keyboard_override = choice

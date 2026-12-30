@@ -267,8 +267,12 @@ class OSKUnitTests(unittest.TestCase):
                 svc.dispatch_native(dict(kind='oskPinKeyboard', focusGeneration=svc.focus_generation))
                 self.assertEqual(osk_mod.load_prefs(config)['pinned_layout'], 'numbers')
                 field(osk_mod.PURPOSE_PIN)
-                choose('full')
                 self.assertEqual(svc.payload()['keyboardMode'], 'digits')
+                choose('full')
+                self.assertEqual(svc.payload()['keyboardMode'], 'full')
+                self.assertFalse(svc.payload()['predictionsEnabled'])
+                svc.dispatch_native(dict(kind='oskPinKeyboard', focusGeneration=svc.focus_generation))
+                self.assertEqual(osk_mod.load_prefs(config)['pinned_layout'], 'numbers')
                 self.assertEqual(svc.payload()['keyboardPinned'], 0)
                 svc.hide(manual=True)
                 field(osk_mod.PURPOSE_PIN)
@@ -277,6 +281,7 @@ class OSKUnitTests(unittest.TestCase):
                 self.assertTrue(svc.visible)
                 self.assertEqual(svc.payload()['keyboardMode'], 'numbers')
                 choose('automatic')
+                self.assertEqual(osk_mod.load_prefs(config)['pinned_layout'], 'automatic')
                 svc.set_preference('osk.adaptLayout', False)
                 self.assertEqual(svc.payload()['keyboardMode'], 'standard')
 
@@ -288,13 +293,13 @@ class OSKUnitTests(unittest.TestCase):
             svc._handle_helper_event(dict(type='ime', active=True, purpose=purpose,
                                           hint=hint, activated=True))
 
-        for purpose, hint in ((0, 0), (0, 0x204 | 0x80), (5, 4), (6, 4), (13, 512)):
+        for purpose, hint in ((0, 0), (0, 512), (0, 0x204 | 0x80), (5, 4), (6, 4), (13, 512)):
             field(purpose, hint)
             self.assertEqual(svc.payload()['shift'], 0)
             svc.handle_key('a')
             self.assertEqual(sent[-1]['text'], 'a')
 
-        field(0, 512)
+        field(0, 516)
         self.assertEqual(svc.payload()['shift'], 1)
         svc.handle_modifier('shift')
         svc.handle_key('a')
@@ -662,6 +667,12 @@ def _run_shell_integration():
             click(x, y)
             pump(2.0, lambda: entry.get_text() == text)
             assert entry.has_focus(), mode
+            if mode == 'digits':
+                click(274, 664)
+                click(900, 709)  # Standard, even on a PIN field
+                pump(2.0, lambda: desktop.osk.payload()['keyboardMode'] == 'standard')
+                assert desktop.osk.payload()['sensitive'] and not desktop.osk.payload()['predictionsEnabled']
+                assert entry.has_focus()
         assert states and all(states), 'the on-screen keyboard disappeared during a field switch'
 
         # Settings applies to the current field, with no need to leave or reopen it.

@@ -1037,7 +1037,10 @@ static void LEDrawGlyph(LEButtonIcon kind, NSRect box, NSColor *color, CGFloat s
 @implementation LEText
 - (int)lumenTextInputHints {
     // Plain Text can be a source file of an unrecognized language.
-    BOOL prose = owner && [owner->mode isEqual:@"Markdown"];
+    NSString *path = owner && owner->tab ? owner->tab->doc->path : nil;
+    BOOL prose = owner && ([owner->mode isEqual:@"Markdown"] ||
+        ([owner->mode isEqual:@"Plain Text"] && (!path ||
+            [List(@"txt", @"text") containsObject:[[path pathExtension] lowercaseString]])));
     return LMInputMultiline | (prose ? LMInputAutoCapitalization : LMInputNoHints);
 }
 - (NSTextContainer *)buildUpTextNetwork:(NSSize)size {

@@ -509,12 +509,11 @@ static BOOL oskModeIs(NSDictionary *state, NSString *mode) {
     if (!privateField) {
         [self addToolbarId:@"tb:clipboard" label:@"Clipboard"
                       rect:NSMakeRect(lx, y, btnW, tbH) active:NO];
-        lx += btnW + 4.0;
-        [self addToolbarId:@"tb:keyboard" label:@"Keyboard layout"
-                      rect:NSMakeRect(lx, y, btnW, tbH) active:choosingKeyboard];
-        lx += btnW + 4.0;
     }
-    lx += 4.0;
+    lx += btnW + 4.0;
+    [self addToolbarId:@"tb:keyboard" label:@"Keyboard layout"
+                  rect:NSMakeRect(lx, y, btnW, tbH) active:choosingKeyboard];
+    lx += btnW + 8.0;
 
     CGFloat rx = x0 + maxInner;
     rx -= btnW;
@@ -568,7 +567,7 @@ static BOOL oskModeIs(NSDictionary *state, NSString *mode) {
                                                        y + (i / 2) * (height + gap), width, height)
                                      accent:NO active:[choice isEqual:mode] locked:NO]];
         }
-        if (pinned || (choice && ![choice isEqual:@"automatic"])) {
+        if (!privateField && (pinned || (choice && ![choice isEqual:@"automatic"]))) {
             [keys addObject:[self makeKeyId:@"choice:pin" label:pinned ? @"Unpin layout" : @"Pin layout"
                                         alt:nil emit:@"pin" mod:nil kind:@"choice"
                                        rect:NSMakeRect(x0 + width + gap, y + 3 * (height + gap), width, height)
