@@ -295,65 +295,42 @@ class DictationUnitTests(unittest.TestCase):
         # 3. Final buffer matches complete clean prose seamlessly!
         self.assertEqual(editor_buf, 'I need to pick up some bacon, eggs, and cat food, from the grocery store.')
 
-        # 4. Verify apply_stream_patch emits atomic wtype BackSpace + stdin (never spoken text in argv)
-        wtype_calls = []
+        # 4. A patch is one run of the keyboard helper, and what was said is on its stdin, never in argv.
+        runs = []
 
         def fake_run(cmd, **kwargs):
-            wtype_calls.append((cmd, kwargs))
+            runs.append((cmd, [json.loads(line) for line in kwargs['input'].splitlines()]))
             return MagicMock(returncode=0)
 
-        res = dictation.apply_stream_patch(
-            8,
-            'cat food',
-            which_fn=lambda name: '/usr/bin/wtype' if name == 'wtype' else None,
-            run_fn=fake_run,
-            sleep_fn=lambda _s: None,
-            env={},
-        )
-        self.assertEqual(res, 'typed')
-        self.assertEqual(wtype_calls[0][0], ['/usr/bin/wtype', *(['-k', 'BackSpace'] * 8), '-d', '2', '-'])
-        self.assertEqual(wtype_calls[0][1]['input'], b'cat food')
-        self.assertNotIn('cat', ' '.join(wtype_calls[0][0]))
+        def patch(*args, **kwargs):
+            runs.clear()
+            return dictation.apply_stream_patch(*args, find_fn=lambda: '/opt/lumen/lumen-vkbd', run_fn=fake_run, env={}, **kwargs)
 
-        # 4b. Verify large rewrites run in ONE single wtype invocation (2 FDs total, internal -s 6 pacing, zero FD ring overflow)
-        wtype_calls.clear()
-        long_repl = 'He and I were thinking about moving the launch date to Friday.'
-        res_long = dictation.apply_stream_patch(
-            40,
-            long_repl,
-            which_fn=lambda name: '/usr/bin/wtype' if name == 'wtype' else None,
-            run_fn=fake_run,
-            sleep_fn=lambda _s: None,
-            env={},
-        )
-        self.assertEqual(res_long, 'typed')
-        self.assertEqual(len(wtype_calls), 1, wtype_calls)
-        self.assertEqual(wtype_calls[0][0].count('BackSpace'), 40)
-        self.assertIn('-s', wtype_calls[0][0])
-        self.assertEqual(wtype_calls[0][1]['input'], long_repl.encode('utf-8'))
+        self.assertEqual(patch(8, 'cat food'), 'typed')
+        self.assertEqual(runs, [(['/opt/lumen/lumen-vkbd', '--type'], [
+            {'cmd': 'replace', 'bs': 8}, {'cmd': 'text', 'text': 'cat food'}])])
 
-        # 5. Verify plain Return runs in ONE single wtype invocation vs Shift+Return in chat inputs
-        wtype_calls.clear()
-        dictation.apply_stream_patch(
-            0, 'Line 1\nLine 2', prefer_plain_return=True,
-            which_fn=lambda name: '/usr/bin/wtype' if name == 'wtype' else None,
-            run_fn=fake_run, sleep_fn=lambda _s: None, env={},
-        )
-        self.assertEqual([c[0] for c in wtype_calls], [
-            ['/usr/bin/wtype', '-d', '2', '-'],
-        ])
-        self.assertEqual(wtype_calls[0][1]['input'], b'Line 1\nLine 2')
-        wtype_calls.clear()
-        dictation.apply_stream_patch(
-            0, 'Line 1\nLine 2', prefer_plain_return=False,
-            which_fn=lambda name: '/usr/bin/wtype' if name == 'wtype' else None,
-            run_fn=fake_run, sleep_fn=lambda _s: None, env={},
-        )
-        self.assertEqual([c[0] for c in wtype_calls], [
-            ['/usr/bin/wtype', '-d', '2', '-'],
-            ['/usr/bin/wtype', '-M', 'shift', '-k', 'Return', '-m', 'shift'],
-            ['/usr/bin/wtype', '-d', '2', '-'],
-        ])
+        # 4b. More than the helper takes at once goes in pieces, and none of it is left out.
+        long_repl = 'He and I were thinking about moving the launch date to Friday. ' * 40
+        self.assertEqual(patch(600, long_repl), 'typed')
+        self.assertEqual(len(runs), 1)
+        self.assertEqual([c['bs'] for c in runs[0][1] if c['cmd'] == 'replace'], [256, 256, 88])
+        self.assertEqual(''.join(c['text'] for c in runs[0][1] if c['cmd'] == 'text'), long_repl)
+        self.assertLess(max(len(json.dumps(c)) for c in runs[0][1]), 16000)
+
+        # 5. A new line is plain Return where that is one, and Shift+Return in a chat's field.
+        patch(0, 'Line 1\nLine 2', prefer_plain_return=True)
+        self.assertEqual(runs[0][1][1], {'cmd': 'key', 'key': 'Return', 'mods': 0})
+        patch(0, 'Line 1\n\u201cLine\u201d 2', prefer_plain_return=False)
+        self.assertEqual(runs[0][1], [
+            {'cmd': 'text', 'text': 'Line 1'},
+            {'cmd': 'key', 'key': 'Return', 'mods': 1},
+            {'cmd': 'text', 'text': '\u201cLine\u201d 2'}])
+
+        # 6. No helper, or one that fails, is said, so that the words go another way.
+        self.assertEqual(dictation.apply_stream_patch(0, 'x', find_fn=lambda: None, run_fn=fake_run, env={}), 'unavailable')
+        self.assertEqual(dictation.apply_stream_patch(
+            0, 'x', find_fn=lambda: '/opt/lumen/lumen-vkbd', run_fn=lambda *_a, **_k: MagicMock(returncode=1), env={}), 'unavailable')
 
     def test_private_wav_rms_and_cleanup(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -608,23 +585,16 @@ class DictationUnitTests(unittest.TestCase):
             return MagicMock(returncode=0)
 
         secret = 'Meet on Wednesday.'
-        # Primary: wtype -d 2 - with stdin
-        res = dictation.deliver_text(
-            secret,
-            which_fn=lambda name: '/usr/bin/wtype' if name == 'wtype' else None,
-            run_fn=fake_run,
-            sleep_fn=lambda _s: None,
-            env={},
-        )
+        res = dictation.deliver_text(secret, find_fn=lambda: '/opt/lumen/lumen-vkbd', run_fn=fake_run, env={})
         self.assertEqual(res, 'typed')
-        self.assertEqual(calls[0][0], ['/usr/bin/wtype', '-d', '2', '-'])
-        self.assertNotIn(secret, ' '.join(calls[0][0]))
-        self.assertEqual(calls[0][1]['input'], secret.encode('utf-8'))
+        self.assertEqual(calls[0][0], ['/opt/lumen/lumen-vkbd', '--type'])
+        self.assertEqual(json.loads(calls[0][1]['input']), {'cmd': 'text', 'text': secret})
 
-            # Fallback: wl-copy with stdin when wtype missing
+        # The clipboard, also over stdin, when no key can be pressed.
         calls.clear()
         res = dictation.deliver_text(
             secret,
+            find_fn=lambda: None,
             which_fn=lambda name: '/usr/bin/wl-copy' if name == 'wl-copy' else None,
             run_fn=fake_run,
             env={},
@@ -1544,6 +1514,80 @@ def _run_fields_check():
     print('Verified password fields of another toolkit')
 
 
+_KEYS = r"""
+import json
+import gi
+gi.require_version('Gtk', '3.0')
+from gi.repository import Gdk, Gtk
+
+def say(*what):
+    print(json.dumps(what), flush=True)
+
+window, view = Gtk.Window(), Gtk.TextView()
+window.add(view)
+view.connect('key-press-event', lambda _view, event: say(
+    'key', event.hardware_keycode - 8, bool(event.state & Gdk.ModifierType.SHIFT_MASK)))
+text = view.get_buffer()
+text.connect('changed', lambda _text: say('text', text.get_text(text.get_start_iter(), text.get_end_iter(), False)))
+window.connect('notify::is-active', lambda *_a: window.is_active() and say('ready'))
+window.show_all()
+Gtk.main()
+"""
+
+
+def _run_keys_check():
+    """Which keys dictation presses in an app that is not LumenStep's, as a page in a browser is told them.
+
+    A space on any key but Space is lost in a page that has a use for the key it came on.
+    """
+    import osk
+    import queue
+    import threading
+    first, second = ' So, what if 123456 costs $5 (caf\u00e9)?', 'th\u00e9)?\nA new line'
+    # The shell's keyboard helper gives the seat a keyboard. Without one nothing has the focus.
+    keyboard = subprocess.Popen([osk.find_vkbd_binary()], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
+    app = subprocess.Popen([sys.executable, '-c', _KEYS], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    said: queue.Queue = queue.Queue()
+    threading.Thread(target=lambda: [said.put(json.loads(line)) for line in app.stdout], daemon=True).start()
+    keys, text = [], ''
+
+    def wait(done, what):
+        nonlocal text
+        end = time.monotonic() + 10
+        while not done():
+            try:
+                kind, *rest = said.get(timeout=max(0, end - time.monotonic()))
+            except queue.Empty:
+                raise AssertionError(f'{what}: {text!r}, {keys}') from None
+            if kind == 'key':
+                keys.append(tuple(rest))
+            elif kind == 'text':
+                text = rest[0]
+            else:
+                return
+
+    try:
+        wait(lambda: False, 'the window never had the keyboard')
+        assert dictation.type_keys(0, first)
+        wait(lambda: text == first, 'typed')
+        assert dictation.type_keys(6, second, plain_return=False)
+        want = first[:-6] + second
+        wait(lambda: text == want, 'retyped')
+    finally:
+        for proc in (app, keyboard):
+            proc.kill()
+            proc.wait()
+    space, backspace, enter, ro = 57, 14, 28, 89  # <linux/input-event-codes.h>
+    assert keys.count((space, False)) == (first + second).count(' '), keys
+    assert keys.count((backspace, False)) == 6, keys
+    assert keys.count((enter, True)) == 1 and (enter, False) not in keys, keys  # Shift+Return for a new line
+    assert [key for key in keys if key[0] in range(2, 8)][:6] == [(code, False) for code in range(2, 8)], keys  # 1 to 6
+    assert (5, True) in keys and (10, True) in keys and (11, True) in keys, keys  # $ ( ) on Shift and a digit
+    assert keys.count((ro, False)) == 2, keys  # A letter no key of the layout has, on a key a browser knows
+    assert not [key for key in keys if key[0] in (1, 15) or key[0] > 100], keys  # Escape, Tab, keys with no name
+    print('Verified the keys dictation presses in another toolkit')
+
+
 if __name__ == '__main__':
     mode = sys.argv[1] if len(sys.argv) > 1 else 'unit'
     if mode == 'unit':
@@ -1554,6 +1598,8 @@ if __name__ == '__main__':
         _run_settings_ui(sys.argv[2], sys.argv[3], sys.argv[4])
     elif mode == 'fields':
         _run_fields_check()
+    elif mode == 'keys':
+        _run_keys_check()
     elif mode == 'shell':
         _run_shell_integration(sys.argv[2])
     else:

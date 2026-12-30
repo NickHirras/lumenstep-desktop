@@ -2,6 +2,12 @@
 // Persistent Wayland virtual keyboard & non-grabbing input-method helper for
 // the LumenStep on-screen keyboard. Reads JSON commands on stdin and emits IME
 // focus/content-type events on stdout.
+//
+// `lumen-vkbd --type` is for a program that has text to type, such as Voice
+// Dictation: it leaves the input method alone, types the commands on stdin a
+// key at a time and exits at their end, 0 when the compositor took them all.
+// Every character goes on the key a keyboard of the layout has for it, so an
+// app that looks at which key was pressed sees Space for a space.
 #define _GNU_SOURCE
 #include <ctype.h>
 #include <errno.h>
@@ -28,7 +34,9 @@
 #define MOD_ALT   8u
 #define MOD_SUPER 64u
 
-#define UNICODE_EVDEV_KEY 239u /* XKB keycode 247 (239 + 8) */
+/* The key a character of no key is typed on: KEY_RO, which a browser knows (it drops a key it has
+ * no name for) and which no layout of ours and no page gives a meaning. */
+#define UNICODE_EVDEV_KEY 89u
 #define UNICODE_XKB_KEY   (UNICODE_EVDEV_KEY + 8u)
 #define MAX_CMD_LINE      65536
 #define MAX_TEXT_BUF      16384
@@ -77,7 +85,17 @@ struct state {
 	uint32_t im_serial;
 	bool im_ever_reported;
 	bool running;
+	long pace_ns; /* --type: the wait after each key, for apps that lose keys sent all at once */
 };
+
+static void
+pace(struct state *st)
+{
+	if (st->pace_ns > 0) {
+		wl_display_flush(st->display);
+		nanosleep(&(struct timespec){ .tv_nsec = st->pace_ns }, NULL);
+	}
+}
 
 static uint32_t
 now_ms(void)
@@ -106,10 +124,12 @@ sym_entry_cmp(const void *a, const void *b)
 	const struct sym_entry *eb = b;
 	if (ea->sym < eb->sym) return -1;
 	if (ea->sym > eb->sym) return 1;
-	if (ea->mods < eb->mods) return -1;
-	if (ea->mods > eb->mods) return 1;
+	/* The lowest key first: Shift+4 for a dollar and not the key some keyboards have for it, far
+	 * from the letters, which a browser has no name for and drops. */
 	if (ea->evdev < eb->evdev) return -1;
 	if (ea->evdev > eb->evdev) return 1;
+	if (ea->mods < eb->mods) return -1;
+	if (ea->mods > eb->mods) return 1;
 	return 0;
 }
 
@@ -125,7 +145,7 @@ sym_map_clear(struct state *st)
 static void
 sym_map_add(struct state *st, xkb_keysym_t sym, uint32_t evdev, uint32_t mods)
 {
-	if (sym == XKB_KEY_NoSymbol || evdev < 8) {
+	if (sym == XKB_KEY_NoSymbol) {
 		return;
 	}
 	if (st->sym_count == st->sym_cap) {
@@ -323,6 +343,7 @@ send_unicode_fallback(struct state *st, uint32_t cp)
 	zwp_virtual_keyboard_v1_modifiers(st->vkbd, 0, 0, 0, 0);
 	zwp_virtual_keyboard_v1_key(st->vkbd, t, UNICODE_EVDEV_KEY, WL_KEYBOARD_KEY_STATE_PRESSED);
 	zwp_virtual_keyboard_v1_key(st->vkbd, t + 1, UNICODE_EVDEV_KEY, WL_KEYBOARD_KEY_STATE_RELEASED);
+	pace(st);
 	/* Restore primary XKB keymap so subsequent regular keys work cleanly. */
 	if (st->keymap) {
 		char *str = xkb_keymap_get_as_string(st->keymap, XKB_KEYMAP_FORMAT_TEXT_V1);
@@ -356,6 +377,7 @@ tap_evdev_with_mods(struct state *st, uint32_t evdev, uint32_t mods)
 		zwp_virtual_keyboard_v1_modifiers(st->vkbd,
 			map_mods(st, st->base_depressed), lat, lck, 0);
 	}
+	pace(st);
 }
 
 static void
@@ -779,9 +801,7 @@ handle_command(struct state *st, const char *line)
 		const struct sym_entry *e = sym_map_find(st, XKB_KEY_BackSpace);
 		if (e && bs > 0) {
 			for (uint32_t i = 0; i < bs; i++) {
-				uint32_t t = now_ms();
-				zwp_virtual_keyboard_v1_key(st->vkbd, t, e->evdev, WL_KEYBOARD_KEY_STATE_PRESSED);
-				zwp_virtual_keyboard_v1_key(st->vkbd, t + 1, e->evdev, WL_KEYBOARD_KEY_STATE_RELEASED);
+				tap_evdev_with_mods(st, e->evdev, 0);
 			}
 			wl_display_flush(st->display);
 		}
@@ -800,9 +820,10 @@ handle_command(struct state *st, const char *line)
 }
 
 int
-main(void)
+main(int argc, char **argv)
 {
-	struct state st = { .running = true };
+	bool typing = argc > 1 && !strcmp(argv[1], "--type");
+	struct state st = { .running = true, .pace_ns = typing ? 2000000L : 0 };
 	st.display = wl_display_connect(NULL);
 	if (!st.display) {
 		fprintf(stderr, "lumen-vkbd: cannot connect to Wayland display\n");
@@ -829,16 +850,18 @@ main(void)
 	}
 	load_layout(&st, first_layout, env_variant ? env_variant : "");
 
-	if (st.im_mgr) {
+	if (st.im_mgr && !typing) {
 		st.im = zwp_input_method_manager_v2_get_input_method(st.im_mgr, st.seat);
 		zwp_input_method_v2_add_listener(st.im, &im_listener, &st);
 		st.im_available = true;
 	}
 	wl_display_roundtrip(st.display);
 
-	printf("{\"type\":\"ready\",\"layout\":\"%s\",\"ime\":%s}\n",
-		st.layout, st.im ? "true" : "false");
-	fflush(stdout);
+	if (!typing) {
+		printf("{\"type\":\"ready\",\"layout\":\"%s\",\"ime\":%s}\n",
+			st.layout, st.im ? "true" : "false");
+		fflush(stdout);
+	}
 
 	int wl_fd = wl_display_get_fd(st.display);
 	char *line_buf = malloc(MAX_CMD_LINE);
@@ -897,6 +920,8 @@ main(void)
 		}
 	}
 
+	/* Nothing typed is lost to leaving early, and a compositor that went away is reported. */
+	bool delivered = wl_display_roundtrip(st.display) >= 0;
 	free(line_buf);
 	sym_map_clear(&st);
 	if (st.im) zwp_input_method_v2_destroy(st.im);
@@ -908,5 +933,5 @@ main(void)
 	if (st.seat) wl_seat_destroy(st.seat);
 	if (st.registry) wl_registry_destroy(st.registry);
 	wl_display_disconnect(st.display);
-	return 0;
+	return typing && !delivered ? 1 : 0;
 }

@@ -2249,7 +2249,7 @@ class _NativeDictationTarget:
     ) -> tuple['_NativeDictationTarget | None', bool | str]:
         """Connect safely to the focused native GNUstep app without ever hijacking background windows."""
         # Tier 1: Authoritative compositor PID (`labwc` `session_windows`).
-        # Only connect to `preferred_pid` — if it is a non-GNUstep app (e.g. terminal/browser), fall back to wtype.
+        # Only connect to `preferred_pid` — if it is a non-GNUstep app (e.g. terminal/browser), fall back to typed keys.
         if isinstance(preferred_pid, int) and preferred_pid > 1:
             return cls.connect(preferred_pid)
 
@@ -2388,14 +2388,50 @@ class _NativeDictationTarget:
                 pass
 
 
-def _wtype_build_backspaces(count: int) -> list[str]:
-    """Build paced BackSpace args inside ONE wtype process (avoids spawning multiple virtual-keyboard keymaps)."""
-    ks: list[str] = []
-    for idx in range(max(0, int(count))):
-        if idx > 0 and (idx % 12) == 0:
-            ks.extend(('-s', '6'))
-        ks.extend(('-k', 'BackSpace'))
-    return ks
+def _typing_commands(backspaces: int, text: str, *, plain_return: bool = True) -> bytes:
+    """What `lumen-vkbd --type` is told, in pieces no longer than it reads at once."""
+    cmds: list[dict] = [{'cmd': 'replace', 'bs': min(256, backspaces - done)} for done in range(0, backspaces, 256)]
+    for idx, line in enumerate(text.split('\n')):
+        if idx:
+            # Shift+Return is a new line where plain Return would send the message.
+            cmds.append({'cmd': 'key', 'key': 'Return', 'mods': 0 if plain_return else 1})
+        cmds.extend({'cmd': 'text', 'text': line[at:at + 1000]} for at in range(0, len(line), 1000))
+    return ''.join(json.dumps(cmd) + '\n' for cmd in cmds).encode('ascii')
+
+
+def _typing_helper() -> str | None:
+    from osk import find_vkbd_binary  # The shell has it by now, and a test of the words needs none of it.
+    return find_vkbd_binary()
+
+
+def type_keys(
+    backspaces: int,
+    text: str,
+    *,
+    plain_return: bool = True,
+    find_fn=_typing_helper,
+    run_fn=subprocess.run,
+) -> bool:
+    """Press BackSpace and then the keys of `text` in the focused window. The text goes to stdin, never argv.
+
+    The helper presses each character on the key a real keyboard has for it. A keyboard made up for
+    the text, as wtype makes one, numbers its keys in the order the characters come, and a page that
+    looks at which key was pressed takes a space on the first of them for Escape and loses it.
+    """
+    helper = find_fn()
+    if not helper:
+        return False
+    try:
+        proc = run_fn(
+            [helper, '--type'],
+            input=_typing_commands(backspaces, text, plain_return=plain_return),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=8 + 0.004 * (backspaces + len(text)),
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return getattr(proc, 'returncode', 1) == 0
 
 
 def apply_stream_patch(
@@ -2404,12 +2440,11 @@ def apply_stream_patch(
     *,
     prefer_plain_return: bool = False,
     on_patch=None,
-    which_fn=shutil.which,
+    find_fn=_typing_helper,
     run_fn=subprocess.run,
-    sleep_fn=time.sleep,
     env=None,
 ) -> str:
-    """Apply an incremental (backspaces, insert_text) diff to a non-GNUstep Wayland input via stdin."""
+    """Apply an incremental (backspaces, insert_text) diff to a non-GNUstep Wayland input."""
     environ = os.environ if env is None else env
     bs = max(0, int(backspaces))
     ins = unicodedata.normalize('NFC', insert_text or '')
@@ -2419,93 +2454,20 @@ def apply_stream_patch(
         on_patch(bs, ins)
     if test_mode_enabled(environ):
         return 'test'
-    wtype_bin = which_fn('wtype')
-    if not wtype_bin:
-        return 'unavailable'
-    ks = _wtype_build_backspaces(bs)
-    try:
-        # When plain Return is allowed (or no newline is present), send everything in ONE single wtype
-        # invocation (only 1 virtual keyboard creation = 2 FDs total, never overflowing libwayland's 28-FD ring).
-        if '\n' not in ins or prefer_plain_return:
-            if ins:
-                proc = run_fn(
-                    [wtype_bin, *ks, '-d', '2', '-'],
-                    input=ins.encode('utf-8'),
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    timeout=8,
-                )
-            else:
-                proc = run_fn(
-                    [wtype_bin, *ks],
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    timeout=8,
-                )
-            return 'typed' if getattr(proc, 'returncode', 1) == 0 else 'unavailable'
-
-        lines = ins.split('\n')
-        first_line = lines[0]
-        if first_line:
-            proc = run_fn(
-                [wtype_bin, *ks, '-d', '2', '-'],
-                input=first_line.encode('utf-8'),
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=8,
-            )
-            if getattr(proc, 'returncode', 1) != 0:
-                return 'unavailable'
-        elif ks:
-            proc = run_fn(
-                [wtype_bin, *ks],
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=8,
-            )
-            if getattr(proc, 'returncode', 1) != 0:
-                return 'unavailable'
-        for extra_line in lines[1:]:
-            sleep_fn(0.018)
-            proc_nl = run_fn(
-                [wtype_bin, '-M', 'shift', '-k', 'Return', '-m', 'shift'],
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=5,
-            )
-            if getattr(proc_nl, 'returncode', 1) != 0:
-                return 'unavailable'
-            if extra_line:
-                sleep_fn(0.018)
-                proc_ln = run_fn(
-                    [wtype_bin, '-d', '2', '-'],
-                    input=extra_line.encode('utf-8'),
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    timeout=8,
-                )
-                if getattr(proc_ln, 'returncode', 1) != 0:
-                    return 'unavailable'
-        return 'typed'
-    except (OSError, subprocess.SubprocessError):
-        return 'unavailable'
+    typed = type_keys(bs, ins, plain_return=prefer_plain_return, find_fn=find_fn, run_fn=run_fn)
+    return 'typed' if typed else 'unavailable'
 
 
 def deliver_text(
     text: str,
     *,
     on_commit=None,
+    find_fn=_typing_helper,
     which_fn=shutil.which,
     run_fn=subprocess.run,
-    sleep_fn=time.sleep,
     env=None,
 ) -> str:
-    """Deliver finalized dictated text over stdin via single-process paced wtype or safe wl-copy fallback."""
-    (void_sleep := sleep_fn)  # preserve keyword compatibility
-    del void_sleep
+    """Type finalized dictated text, or put it on the clipboard when no key can be pressed."""
     environ = os.environ if env is None else env
     if not text:
         return 'empty'
@@ -2516,27 +2478,15 @@ def deliver_text(
         if capture_file:
             _atomic_write_private(Path(capture_file), text.encode('utf-8'), 0o600)
             return 'test'
-    payload = unicodedata.normalize('NFC', text).encode('utf-8')
-    wtype_bin = which_fn('wtype')
-    if wtype_bin:
-        try:
-            proc = run_fn(
-                [wtype_bin, '-d', '2', '-'],
-                input=payload,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=8,
-            )
-            if getattr(proc, 'returncode', 1) == 0:
-                return 'typed'
-        except (OSError, subprocess.SubprocessError):
-            pass
+    text = unicodedata.normalize('NFC', text)
+    if type_keys(0, text, find_fn=find_fn, run_fn=run_fn):
+        return 'typed'
     wl_copy_bin = which_fn('wl-copy')
     if wl_copy_bin:
         try:
             proc = run_fn(
                 [wl_copy_bin, '--type', 'text/plain;charset=utf-8'],
-                input=payload,
+                input=text.encode('utf-8'),
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 timeout=5,
@@ -3188,7 +3138,7 @@ class DictationController:
         self._last_decoded_bytes = 0
         self._last_mute_probe_at = 0.0
         self._test_stream_idx = 0
-        self._stream_supported = bool(test_mode_enabled() or shutil.which('wtype'))
+        self._stream_supported = bool(test_mode_enabled() or _typing_helper())
         self.patch_history = []
 
     def _recompute_sep_from_sealed(self) -> None:
