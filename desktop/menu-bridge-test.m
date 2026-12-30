@@ -12,7 +12,46 @@ static BOOL marked(const char *name) {
     return access([[NSString stringWithFormat:@"/tmp/bridge/%s",name] fileSystemRepresentation],F_OK) == 0;
 }
 
+static void record(const char *name) {
+    int fd=open([[NSString stringWithFormat:@"/tmp/bridge/%s",name] fileSystemRepresentation],O_CREAT|O_APPEND|O_WRONLY,0600);
+    if (fd<0 || write(fd,"x",1)!=1) abort();
+    close(fd);
+}
+
+// Like media players with shortcuts handled before AppKit checks the menu.
+@interface BridgeApplication : NSApplication
+@end
+@implementation BridgeApplication
+- (void)sendEvent:(NSEvent *)event {
+    if ([event type]==NSKeyDown && marked("intercept") && ([event modifierFlags] & (NSCommandKeyMask|NSAlternateKeyMask))) {
+        record("fallback");
+        return;
+    }
+    [super sendEvent:event];
+}
+@end
+
+@interface TestSheet : NSView
+@end
+@implementation TestSheet
+- (NSString *)accessibilityRole { return NSAccessibilitySheetRole; }
+@end
+
+@interface SharedTarget : NSObject
+@end
+@implementation SharedTarget
+- (NSString *)lumenShortcutIdentifierForMenuItem:(NSMenuItem *)item {
+    if ([[item title] isEqual:@"Stable"]) return @"jobs.start";
+    if ([[item title] isEqual:@"Invalid"]) return @"name from a document";
+    if ([[item title] hasPrefix:@"Duplicate"]) return @"jobs.duplicate";
+    return nil;
+}
+- (void)shared:(id)sender { record("shared"); }
+@end
+
 @interface BridgeTest : NSObject {
+    TestSheet *sheet;
+    SharedTarget *shared;
     NSMenuItem *top;
 }
 @end
@@ -28,9 +67,11 @@ static BOOL marked(const char *name) {
     return item;
 }
 - (void)other:(id)sender {}
-- (void)pause:(id)sender {}
+- (void)pause:(id)sender { record("toggled"); }
+- (void)tagged:(id)sender { record("tagged"); }
+- (void)represented:(id)sender { record("represented"); }
 - (void)collect:(id)sender {
-    close(open("/tmp/bridge/collected",O_CREAT|O_WRONLY,0600));
+    record("collected");
 }
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
     counts[0]++;
@@ -51,6 +92,7 @@ static BOOL marked(const char *name) {
     filling = NO;
 }
 - (void)retitle:(NSTimer *)timer {
+    [sheet setHidden:!marked("sheet")];
     if (marked("renamed")) [top setTitle:@"Work"];
 }
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
@@ -60,6 +102,11 @@ static BOOL marked(const char *name) {
     top = [[main itemArray] lastObject];
     [self add:@"Collect" to:job action:@selector(collect:) key:@"j"];
     [self add:@"Pause" to:job action:@selector(pause:) key:@""];
+    [[self add:@"Tagged" to:job action:@selector(tagged:) key:@""] setTag:7];
+    [[self add:@"Represented" to:job action:@selector(represented:) key:@""] setRepresentedObject:@"device"];
+    shared=[SharedTarget new];
+    for (NSString *name in [NSArray arrayWithObjects:@"Stable",@"Unavailable",@"Invalid",@"Duplicate A",@"Duplicate B",nil])
+        [[self add:name to:job action:@selector(shared:) key:@""] setTarget:shared];
     for (int m=0;m<4;m++) {
         NSMenu *menu = [self menu:[NSString stringWithFormat:@"Menu %d",m] in:main];
         for (int i=0;i<20;i++)
@@ -72,6 +119,9 @@ static BOOL marked(const char *name) {
         styleMask:NSTitledWindowMask|NSClosableWindowMask|NSMiniaturizableWindowMask
         backing:NSBackingStoreBuffered defer:NO];
     [window setTitle:@"Bridge"];
+    sheet=[[TestSheet alloc] initWithFrame:NSMakeRect(0,0,100,100)];
+    [sheet setHidden:YES];
+    [[window contentView] addSubview:sheet];
     [window makeKeyAndOrderFront:nil];
     [NSTimer scheduledTimerWithTimeInterval:.3 target:self selector:@selector(retitle:) userInfo:nil repeats:YES];
 }
@@ -83,7 +133,7 @@ int main(void) {
     if (file < 0 || ftruncate(file,16)) return 1;
     counts = mmap(NULL,16,PROT_READ|PROT_WRITE,MAP_SHARED,file,0);
     if (counts == MAP_FAILED) return 1;
-    [NSApplication sharedApplication];
+    [BridgeApplication sharedApplication];
     [NSApp setDelegate:(id)[BridgeTest new]];
     [NSApp run];
     [pool drain];

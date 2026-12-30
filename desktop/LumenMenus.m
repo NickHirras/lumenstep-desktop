@@ -7,6 +7,8 @@
 #include <glib-unix.h>
 #import <AppKit/AppKit.h>
 #import <GNUstepGUI/GSDisplayServer.h>
+#import <GNUstepGUI/GSTheme.h>
+#include <linux/input-event-codes.h>
 #include <gio/gio.h>
 #include <libdbusmenu-glib/server.h>
 #include <libdbusmenu-glib/menuitem.h>
@@ -36,17 +38,20 @@
 + (id)activeIn:(NSWindow *)window;
 @end
 
+static BOOL menuBlocked(NSWindow *window) {
+    return [NSApp modalWindow] || [window attachedSheet] || [window sheetParent] || LMWindowHasActiveSheet(window);
+}
+
 // Dispatch the original menu item through AppKit, including responder-chain
 // actions. Don't rely on an old index after a dynamic submenu changes.
 static void activateItem(DbusmenuMenuitem *wire, guint time, gpointer data) {
     NSMenuItem *item=(NSMenuItem *)data;
     NSWindow *kw=[NSApp keyWindow] ?: [NSApp mainWindow];
-    if (kw && LMWindowHasActiveSheet(kw))
-        return;
+    if (menuBlocked(kw)) return;
     NSMenu *menu=[item menu];
     [menu update];
     NSInteger idx=[menu indexOfItem:item];
-    if (menu && idx>=0 && [item isEnabled]) [menu performActionForItemAtIndex:idx];
+    if (menu && idx>=0 && [item isEnabled] && !menuBlocked(kw)) [menu performActionForItemAtIndex:idx];
 }
 static void releaseItem(gpointer data) { [(id)data release]; }
 
@@ -99,15 +104,18 @@ static void shortcut(NSMenuItem *item, DbusmenuMenuitem *wire, NSString *label) 
         return;
     }
     NSString *key=[item keyEquivalent];
-    if ([key length]!=1) return;
-    unichar ch=[key characterAtIndex:0];
+    unichar ch=[key length]==1 ? [key characterAtIndex:0] : 0;
     const char *special=nonprintingShortcutName(ch);
-    if (!special && (ch<33 || ch>126)) return;
+    if (!special && (ch<33 || ch>126)) {
+        if (dbusmenu_menuitem_property_get_variant(wire,"shortcut")) dbusmenu_menuitem_property_remove(wire,"shortcut");
+        return;
+    }
     NSUInteger flags=[item keyEquivalentModifierMask];
     const char *keys[5];
     int n=0;
     if (flags & NSControlKeyMask) keys[n++]="Control";
     if (flags & NSCommandKeyMask) keys[n++]=[GSCurrentServer() respondsToSelector:@selector(publishMenuService:path:forWindow:)] ? "Control" : "Alt";
+    if (flags & NSAlternateKeyMask) keys[n++]="Alt";
     if ((flags & NSShiftKeyMask) || (!special && ![key isEqual:[key lowercaseString]])) keys[n++]="Shift";
     keys[n++]=special ?: [[key lowercaseString] UTF8String];
     GVariant *combo=g_variant_new_strv(keys,n);
@@ -1622,9 +1630,195 @@ static void installQuickInsertContextMenus(void) {
     installed = YES;
 }
 
+// The archive and the running app keep their original key equivalents. Those
+// are the defaults again as soon as an override disappears from the snapshot.
+@interface NSObject (LumenCommandIdentity)
+// Optional on the explicit target. Return a stable, app-wide identifier
+// independent of the displayed title, or nil to leave this item out.
+- (NSString *)lumenShortcutIdentifierForMenuItem:(NSMenuItem *)item;
+- (BOOL)lumenWantsPhysicalKeys;
+- (BOOL)lumenTakesKey:(NSEvent *)event;
+- (void)lumenNoteInputInWindow:(NSWindow *)window;
+@end
+
+static NSString *shortcutApp;
+static NSDictionary *appBindings(void) {
+    id apps=[LMShortcutSnapshot() objectForKey:@"applications"];
+    id bindings=shortcutApp && [apps isKindOfClass:[NSDictionary class]] ? [apps objectForKey:shortcutApp] : nil;
+    return [bindings isKindOfClass:[NSDictionary class]] ? [[bindings retain] autorelease] : nil;
+}
+
+static BOOL validAppKey(NSString *key) {
+    if (![key isKindOfClass:[NSString class]] || [key length]<5 || [key length]>16) return NO;
+    unichar c=[key characterAtIndex:[key length]-1];
+    if (!(c>='A' && c<='Z') && !(c>='0' && c<='9')) return NO;
+    NSString *prefix=[key substringToIndex:[key length]-1];
+    return [prefix isEqual:@"Ctrl+"] || [prefix isEqual:@"Alt+"] || [prefix isEqual:@"Ctrl+Alt+"] ||
+        [prefix isEqual:@"Ctrl+Shift+"] || [prefix isEqual:@"Alt+Shift+"] || [prefix isEqual:@"Ctrl+Alt+Shift+"];
+}
+
+static NSArray *bindingForCommand(NSDictionary *bindings, NSString *command) {
+    id keys=[bindings objectForKey:command];
+    if (![keys isKindOfClass:[NSArray class]] || [keys count]>2) return nil;
+    for (id key in keys) if (!validAppKey(key)) return nil;
+    if ([keys count]==2 && [[keys firstObject] isEqual:[keys lastObject]]) return nil;
+    return keys;
+}
+
+static NSString *commandName(NSMenuItem *item) {
+    if (![item action] || [item isSeparatorItem] || [item submenu] || LMMenuDesktopShortcut([item action])) return nil;
+    id target=[item target];
+    NSString *name=[target respondsToSelector:@selector(lumenShortcutIdentifierForMenuItem:)] ?
+        [target lumenShortcutIdentifierForMenuItem:item] : NSStringFromSelector([item action]);
+    if (![name isKindOfClass:[NSString class]] || ![name length] || [name length]>97) return nil;
+    const char *s=[name UTF8String];
+    if (!s || !g_ascii_isalpha(*s)) return nil;
+    size_t length=1;
+    while (g_ascii_isalnum(s[length]) || s[length]=='_' || s[length]=='.' || s[length]=='-') length++;
+    if (length>96 || length+(s[length]==':')!=[name length]) return nil;
+    return name;
+}
+
+// Index the whole tree, including disabled and parameterized siblings. A
+// selector used twice cannot identify either item, even in different menus.
+static void indexMenu(NSMenu *menu, NSMutableDictionary *commands) {
+    for (NSMenuItem *item in [menu itemArray]) {
+        if ([item submenu]) {
+            indexMenu([item submenu],commands);
+            continue;
+        }
+        NSString *name=commandName(item);
+        if (!name) continue;
+        BOOL distinct=![commands objectForKey:name] && ![item representedObject] && ![item tag] &&
+            ![[menu delegate] respondsToSelector:@selector(menuNeedsUpdate:)] &&
+            ![[item target] isKindOfClass:[NSWindow class]] && menu!=[NSApp servicesMenu] &&
+            (![[item keyEquivalent] length] || validAppKey(shortcutLabelForItem(item)));
+        [commands setObject:distinct ? (id)item : (id)[NSNull null] forKey:name];
+    }
+}
+
+static NSDictionary *menuCommands(void) {
+    if (!shortcutApp) return nil;
+    NSMutableDictionary *commands=[NSMutableDictionary dictionary];
+    indexMenu([NSApp mainMenu],commands);
+    return commands;
+}
+
+static void wireString(DbusmenuMenuitem *wire, const char *property, NSString *value) {
+    if (value) dbusmenu_menuitem_property_set(wire,property,[value UTF8String]);
+    else if (dbusmenu_menuitem_property_get(wire,property)) dbusmenu_menuitem_property_remove(wire,property);
+}
+
+static void exportShortcuts(DbusmenuMenuitem *parent, NSDictionary *commands, NSDictionary *bindings) {
+    for (GList *link=dbusmenu_menuitem_get_children(parent);link;link=link->next) {
+        DbusmenuMenuitem *wire=link->data;
+        NSMenuItem *item=g_object_get_data(G_OBJECT(wire),"appkit-item");
+        if ([item submenu]) {
+            exportShortcuts(wire,commands,bindings);
+            continue;
+        }
+        NSString *name=commands ? commandName(item) : nil;
+        if (name && [commands objectForKey:name]!=item) name=nil;
+        NSArray *keys=name ? bindingForCommand(bindings,name) : nil;
+        wireString(wire,"x-lumen-app",name ? shortcutApp : nil);
+        wireString(wire,"x-lumen-command",name);
+        wireString(wire,"x-lumen-default",name ? shortcutLabelForItem(item) : nil);
+        wireString(wire,"x-lumen-alternate",[keys count]>1 ? [keys lastObject] : nil);
+        shortcut(item,wire,keys ? [keys firstObject] ?: @"" : LMMenuDesktopShortcut([item action]));
+    }
+}
+
+// A submenu may just have rebuilt itself, changing uniqueness elsewhere.
+static void publishShortcuts(DbusmenuMenuitem *wire) {
+    while (dbusmenu_menuitem_get_parent(wire)) wire=dbusmenu_menuitem_get_parent(wire);
+    exportShortcuts(wire,menuCommands(),appBindings());
+}
+
+static NSString *eventShortcut(NSEvent *event) {
+    NSUInteger flags=[event modifierFlags];
+    if (!(flags&(NSCommandKeyMask|NSAlternateKeyMask)) || (flags&NSControlKeyMask)) return nil;
+    NSString *key=[event charactersIgnoringModifiers];
+    if ([key length]!=1) return nil;
+    // The backend delivers XKB keycodes (evdev + 8). For a shifted symbol
+    // on the number row, use its digit without assuming US punctuation.
+    int code=(int)[event keyCode]-8;
+    if ((flags&NSShiftKeyMask) && code>=KEY_1 && code<=KEY_0 &&
+        ![[NSCharacterSet alphanumericCharacterSet] characterIsMember:[key characterAtIndex:0]])
+        key=[NSString stringWithFormat:@"%d",(code-KEY_1+1)%10];
+    return [NSString stringWithFormat:@"%@%@%@%@",flags&NSCommandKeyMask ? @"Ctrl+" : @"",
+        flags&NSAlternateKeyMask ? @"Alt+" : @"",flags&NSShiftKeyMask ? @"Shift+" : @"",[key uppercaseString]];
+}
+
+static BOOL shortcutWindowReady(NSWindow *window) {
+    return window && [window windowNumber]==keyboardFocus && [NSApp keyWindow]==window && !menuBlocked(window);
+}
+
+static BOOL handleAppKey(NSEvent *event) {
+    NSString *key=eventShortcut(event);
+    if (!validAppKey(key)) return NO;
+    NSDictionary *bindings=appBindings();
+    if (![bindings count]) return NO;
+    NSWindow *window=[event window];
+    id focus=[window firstResponder];
+    if (([focus respondsToSelector:@selector(lumenWantsPhysicalKeys)] && [focus lumenWantsPhysicalKeys]) ||
+        ([focus respondsToSelector:@selector(lumenTakesKey:)] && [focus lumenTakesKey:event]) ||
+        ([focus respondsToSelector:@selector(hasMarkedText)] && [focus hasMarkedText])) return NO;
+    Class popup=NSClassFromString(@"LMTextMenu");
+    for (NSView *view in [[window contentView] subviews])
+        if ([view isKindOfClass:popup]) return NO;
+
+    NSDictionary *commands=menuCommands();
+    NSString *match=nil;
+    BOOL removed=NO;
+    for (NSString *name in bindings) {
+        NSArray *keys=bindingForCommand(bindings,name);
+        if (!keys) continue;
+        NSMenuItem *item=[commands objectForKey:name];
+        if ([keys containsObject:key]) {
+            if (match || !item || (id)item==[NSNull null]) return YES;
+            match=name;
+        }
+        if (item && (id)item!=[NSNull null] && [shortcutLabelForItem(item) isEqual:key]) removed=YES;
+    }
+    // A disabled, replaced or removed command must not fall through to a
+    // second implementation of its old accelerator in a window or text view.
+    if (!match) return removed;
+    if ([event isARepeat] || !shortcutWindowReady(window)) return YES;
+    NSMenuItem *item=[commands objectForKey:match];
+    NSMenu *menu=[item menu];
+    [menu update];
+    if ([menuCommands() objectForKey:match]!=item || [item menu]!=menu || ![item isEnabled] ||
+        !shortcutWindowReady(window) || [window firstResponder]!=focus) return YES;
+    NSInteger index=[menu indexOfItem:item];
+    if (index>=0) {
+        id theme=[GSTheme theme];
+        if ([theme respondsToSelector:@selector(lumenNoteInputInWindow:)]) [theme lumenNoteInputInWindow:window];
+        [menu performActionForItemAtIndex:index];
+    }
+    return YES;
+}
+
+// Some apps intercept accelerators in their own NSApplication subclass,
+// before the theme, NSWindow, text editing and NSMenu get a chance.
+static IMP originalSendEvent;
+static void sendAppEvent(id app, SEL cmd, NSEvent *event) {
+    if ([event type]==NSKeyDown && handleAppKey(event)) return;
+    ((void (*)(id,SEL,id))originalSendEvent)(app,cmd,event);
+}
+
+static void installAppShortcuts(void) {
+    const char *name=getenv("LUMEN_APP_ID");
+    if (!name || !g_application_id_is_valid(name) || !getenv("LUMEN_NATIVE")) return;
+    if (!shortcutApp) shortcutApp=[[NSString alloc] initWithUTF8String:name];
+    Method method=class_getInstanceMethod([NSApp class],@selector(sendEvent:));
+    if (method && method_getImplementation(method)!=(IMP)sendAppEvent)
+        originalSendEvent=method_setImplementation(method,(IMP)sendAppEvent);
+}
+
 static void syncMenu(NSMenu *menu, DbusmenuMenuitem *parent);
 static gboolean refreshItem(DbusmenuMenuitem *wire, gpointer data) {
     syncMenu([(NSMenuItem *)data submenu], wire);
+    publishShortcuts(wire);
     return FALSE;
 }
 static void syncMenu(NSMenu *menu, DbusmenuMenuitem *parent) {
@@ -1697,8 +1891,6 @@ static void syncMenu(NSMenu *menu, DbusmenuMenuitem *parent) {
             wire=link->data;
             link=link->next;
         }
-        NSString *desktop=LMMenuDesktopShortcut([item action]);
-        if (replace || desktop) shortcut(item,wire,desktop);
         if ([item isSeparatorItem]) {
             dbusmenu_menuitem_property_set(wire,"type","separator");
         } else {
@@ -2123,8 +2315,12 @@ static void handleApplicationCall(GDBusConnection *bus, const gchar *sender, con
 @implementation LumenMenus
 + (void)start {
     static LumenMenus *bridge;
-    if (bridge) return;
     if ([[[NSProcessInfo processInfo] processName] isEqualToString:@"LumenActions"]) return;
+    if (bridge) {
+        // The theme reinstalls its NSApplication methods on appearance changes.
+        if (bridge->bus) installAppShortcuts();
+        return;
+    }
     bridge=[self new];
     bridge->bus=g_bus_get_sync(G_BUS_TYPE_SESSION,NULL,NULL);
     if (!bridge->bus) return;
@@ -2134,6 +2330,7 @@ static void handleApplicationCall(GDBusConnection *bus, const gchar *sender, con
     registerActions();
     registerDictation();
     installQuickInsertContextMenus();
+    installAppShortcuts();
     [[NSNotificationCenter defaultCenter] addObserver:bridge selector:@selector(willTerminate:)
         name:NSApplicationWillTerminateNotification object:nil];
     if ([NSApp isRunning]) {
@@ -2353,7 +2550,10 @@ static void handleApplicationCall(GDBusConnection *bus, const gchar *sender, con
         GSDisplayServer *display=GSCurrentServer();
         BOOL native=[display respondsToSelector:@selector(publishMenuService:path:forWindow:)];
         unsigned int xid=native ? 0 : (unsigned int)(uintptr_t)[window windowRef];
-        if (native || xid) syncMenu([NSApp mainMenu],root);
+        if (native || xid) {
+            syncMenu([NSApp mainMenu],root);
+            publishShortcuts(root);
+        }
         if (native && window) {
             NSString *service=[NSString stringWithUTF8String:g_dbus_connection_get_unique_name(bus)];
             [display publishMenuService:service path:@MENU_PATH forWindow:(int)[window windowNumber]];

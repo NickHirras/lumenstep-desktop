@@ -22,6 +22,7 @@ import actions_broker
 from native_panel import Menu
 from registrar import LUMEN
 
+APP_ID = 'org.lumenstep.bridge'
 STATE = Path('/tmp/bridge')
 SNAPSHOT = Path(os.environ['XDG_RUNTIME_DIR'], 'lumen-active')
 APP = ['/tmp/menu-bridge-app', '-GSTheme', '/work/build/Lumen.theme', '-GSBackend', 'libgnustep-wayland',
@@ -58,7 +59,7 @@ class Bridge(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         STATE.mkdir()
-        cls.app = subprocess.Popen(APP)
+        cls.app = subprocess.Popen(APP, env=dict(os.environ, LUMEN_APP_ID=APP_ID))
         cls.addClassCleanup(cls.app.kill)
         assert turn(15, active), ('No menu for the panel', cls.app.poll(), active(),
             subprocess.run(['wlrctl', 'toplevel', 'list'], capture_output=True))
@@ -67,7 +68,7 @@ class Bridge(unittest.TestCase):
         cls.bus = Gio.bus_get_sync(Gio.BusType.SESSION)
 
     def setUp(self):
-        for name in ('ended', 'paused', 'collected'):
+        for name in ('ended', 'paused', 'collected', 'toggled', 'shared', 'intercept', 'fallback', 'sheet'):
             (STATE / name).unlink(missing_ok=True)
         self.global_menu = SimpleNamespace(bus=self.bus)
         self.menu = Menu(self, 'app')
@@ -162,6 +163,115 @@ class Bridge(unittest.TestCase):
         for keys, expected in [(['Super+Shift+M'], [['Super', 'Shift', 'm']]), ([], None)]:
             path.write_text(json.dumps({'actions': keys}))
             self.assertEqual(self.layout()['Actions…'].get('shortcut'), expected)
+
+    def bindings(self, changes, app_id=APP_ID):
+        path = SNAPSHOT.parent / 'input-config' / 'shortcuts.json'
+        path.parent.mkdir(exist_ok=True)
+        self.addCleanup(path.unlink, missing_ok=True)
+        temp = path.with_suffix('.tmp')
+        temp.write_text(json.dumps({'applications': {app_id: changes}}))
+        temp.replace(path)
+
+    def press(self, key, *modifiers):
+        args = ['wtype']
+        for mod in modifiers:
+            args.extend(('-M', mod))
+        args.extend(('-k', key))
+        for mod in reversed(modifiers):
+            args.extend(('-m', mod))
+        subprocess.run(args, check=True)
+        turn(.18)
+
+    def test_only_stable_commands_offer_app_shortcuts(self):
+        found = self.layout()
+        for title, command, default in [('Collect', 'collect:', 'Ctrl+J'), ('Pause', 'pause:', ''),
+                                         ('Stable', 'jobs.start', '')]:
+            self.assertEqual(found[title].get('x-lumen-app'), APP_ID, found[title])
+            self.assertEqual(found[title]['x-lumen-command'], command)
+            self.assertEqual(found[title]['x-lumen-default'], default)
+        for title in ('About', 'Command 0', 'Device', 'Tagged', 'Represented', 'Actions…',
+                      'Unavailable', 'Invalid', 'Duplicate A', 'Duplicate B'):
+            self.assertFalse(any(k.startswith('x-lumen-') for k in found[title]), title)
+
+    def test_live_shortcuts_replace_disable_and_restore(self):
+        self.bindings({'collect:': ['Ctrl+Alt+G', 'Alt+Shift+7']})
+        row = self.layout()['Collect']
+        self.assertEqual(row['shortcut'], [['Control', 'Alt', 'g']])
+        self.assertEqual(row['x-lumen-alternate'], 'Alt+Shift+7')
+        self.assertEqual(row['x-lumen-default'], 'Ctrl+J')
+        mark('intercept')
+        self.press('g', 'ctrl', 'alt')
+        mark('ended')
+        self.press('j', 'ctrl')
+        self.assertFalse((STATE / 'collected').exists())
+        self.press('g', 'ctrl', 'alt')
+        self.assertEqual((STATE / 'collected').read_bytes(), b'x')
+        self.press('7', 'alt', 'shift')
+        self.assertEqual((STATE / 'collected').read_bytes(), b'xx')
+        self.bindings({'collect:': []})
+        self.press('j', 'ctrl')
+        row = self.layout()['Collect']
+        self.assertNotIn('shortcut', row)
+        self.assertNotIn('x-lumen-alternate', row)
+        self.assertEqual(row['x-lumen-default'], 'Ctrl+J')
+        self.assertFalse((STATE / 'fallback').exists())
+        self.assertTrue(turn(2, lambda: 'shortcut' not in self.command('Collect') and
+                              not self.command('Collect')['disabled']))
+        self.menu.dispatch(self.command('Collect')['id'], 'clicked')
+        self.assertTrue(turn(2, lambda: (STATE / 'collected').read_bytes() == b'xxx'))
+        mark('intercept', False)
+        self.press('g', 'ctrl', 'alt')
+        self.assertEqual((STATE / 'collected').read_bytes(), b'xxx')
+        self.bindings({'collect:': []}, 'org.lumenstep.other')
+        self.press('j', 'ctrl')
+        self.assertEqual((STATE / 'collected').read_bytes(), b'xxxx')
+        self.assertEqual(self.layout()['Collect']['shortcut'], [['Control', 'j']])
+
+    def test_new_shortcut_follows_identity_and_respects_sheet(self):
+        self.bindings({'pause:': ['Ctrl+Shift+P'], 'jobs.start': ['Alt+G']})
+        self.press('p', 'ctrl', 'shift')
+        self.assertEqual((STATE / 'toggled').read_bytes(), b'x')
+        mark('paused')
+        mark('sheet')
+        turn(.5)
+        self.press('p', 'ctrl', 'shift')
+        self.assertEqual((STATE / 'toggled').read_bytes(), b'x')
+        mark('sheet', False)
+        turn(.5)
+        self.press('p', 'ctrl', 'shift')
+        self.assertEqual((STATE / 'toggled').read_bytes(), b'xx')
+        appearance = SNAPSHOT.parent / 'lumen-appearance'
+        self.addCleanup(appearance.unlink, missing_ok=True)
+        appearance.write_text('dark 4263eb 0\n')
+        turn(.6)
+        self.press('g', 'alt')
+        self.assertEqual((STATE / 'shared').read_bytes(), b'x')
+        row = self.layout()['Resume']
+        self.assertEqual(row['shortcut'], [['Control', 'Shift', 'p']])
+        self.assertEqual(row['x-lumen-default'], '')
+        self.bindings({})
+        self.assertNotIn('shortcut', self.layout()['Resume'])
+        turn(1)
+        self.assertRests(2, 'after rebinding')
+
+    def test_reassignment_and_unusable_bindings_never_invoke_the_wrong_item(self):
+        mark('ended')
+        mark('intercept')
+        self.bindings({'collect:': [], 'pause:': ['Ctrl+J']})
+        self.press('j', 'ctrl')
+        self.assertEqual((STATE / 'toggled').read_bytes(), b'x')
+        self.assertFalse((STATE / 'collected').exists())
+        for invalid in ('other:', 'tagged:', 'represented:', 'jobs.duplicate', 'missing:'):
+            self.bindings({invalid: ['Ctrl+J']})
+            self.press('j', 'ctrl')
+        self.bindings({'collect:': ['Ctrl+K'], 'pause:': ['Ctrl+K']})
+        self.press('k', 'ctrl')
+        for name in ('fallback', 'tagged', 'represented', 'shared', 'collected'):
+            self.assertFalse((STATE / name).exists(), name)
+        self.assertEqual((STATE / 'toggled').read_bytes(), b'x')
+        for bad in (['Super+A'], ['Shift+P'], [42], 'Ctrl+G', ['Alt+M', 'Ctrl+K', 'Ctrl+L']):
+            self.bindings({'collect:': bad})
+            self.assertEqual(self.layout()['Collect']['shortcut'], [['Control', 'j']])
 
     def test_a_shortcut_works_as_soon_as_its_command_does(self):
         subprocess.run(['wtype', '-M', 'ctrl', '-k', 'j', '-m', 'ctrl'], check=True)
