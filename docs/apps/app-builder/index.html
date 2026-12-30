@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>App Builder &amp; Personal Apps — LumenStep</title>
+<meta name="description" content="Describe an app in plain English and run a real native Wayland app in seconds. Saved as plain folders in ~/Apps/ with local SQLite, instant hot-reload, Bubblewrap isolation, expressive UI, OS superpowers and opt-in Wi-Fi sharing for phones.">
+<link rel="icon" href="../../favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../../site.css">
+</head>
+<body>
+<nav aria-label="Primary"><strong><a href="../../"><span aria-hidden="true">✦</span>LumenStep</a></strong><a href="../../apps/">Apps</a><a href="../../video/">Tour</a><a class="nav-cta" href="../../iso/">Download</a></nav>
+<main>
+<header>
+<h1>App Builder</h1>
+<p>Describe an app in plain English and run a real native Wayland app in seconds. Every app lives as a plain folder in <code>~/Apps/</code> with local SQLite, instant hot-reload, Bubblewrap isolation and opt-in Wi-Fi sharing for phones—built with your AI subscription or a model running on this computer.</p>
+<div class="links"><a href="#create">Describe &amp; build</a><a href="#iterate">Point &amp; iterate</a><a href="#wifi">Share on Wi-Fi</a><a href="#expressive">Expressive UI</a><a href="#os">OS superpowers</a><a href="#privacy">Sandbox &amp; sharing</a></div>
+</header>
+
+<fieldset class="tour">
+<legend>Explore App Builder and Personal Apps</legend>
+<input id="tour-hero" name="view" type="radio" checked aria-describedby="tour-hero-tip">
+<label for="tour-hero">Start from an idea</label>
+<figure>
+<a class="shot" href="../../screenshots/tour/app-builder-hero.webp"><img src="../../screenshots/tour/app-builder-hero.webp" width="1440" height="900" alt="App Builder welcome view with starter ideas, three-tier Agent, Model and Thinking selectors, and Build button"></a>
+<figcaption id="tour-hero-tip">Describe any personal tool or pick a starter idea. Choose your AI agent, model and thinking level—or build offline with an on-device model.</figcaption>
+</figure>
+<input id="tour-synthesis" name="view" type="radio" aria-describedby="tour-synthesis-tip">
+<label for="tour-synthesis">Live synthesis</label>
+<figure>
+<a class="shot" href="../../screenshots/tour/app-builder-synthesis.webp"><img loading="lazy" src="../../screenshots/tour/app-builder-synthesis.webp" width="1440" height="900" alt="App Builder live synthesis stage showing five build phases, an assembling mini-window wireframe, live anatomy summary and code ticker"></a>
+<figcaption id="tour-synthesis-tip">Follow the build through architecture, interface, logic, a four-layout readability check and an automated click-through self-test before the app opens.</figcaption>
+</figure>
+<input id="tour-artifact" name="view" type="radio" aria-describedby="tour-artifact-tip">
+<label for="tour-artifact">Ready to run</label>
+<figure>
+<a class="shot" href="../../screenshots/tour/app-builder-artifact.webp"><img loading="lazy" src="../../screenshots/tour/app-builder-artifact.webp" width="1440" height="900" alt="Completed App Builder artifact card showing 4/4 Layouts verified, Open Live Window, Inspect, Code, collapsible changes and tailored suggestion chips"></a>
+<figcaption id="tour-artifact-tip">Every build ends with a verified app card, expandable code changes, one-click undo and follow-up suggestions tailored to the app you just made.</figcaption>
+</figure>
+<input id="tour-wifi" name="view" type="radio" aria-describedby="tour-wifi-tip">
+<label for="tour-wifi">Share on Wi-Fi</label>
+<figure>
+<a class="shot" href="../../screenshots/tour/app-builder-lan-share.webp"><img loading="lazy" src="../../screenshots/tour/app-builder-lan-share.webp" width="900" height="648" alt="Share FillUp on Wi-Fi sheet showing a QR code, six-digit join code, View only and Interactive toggle, Reset Code and Stop Sharing"></a>
+<figcaption id="tour-wifi-tip">Choose <b>Actions → Share on Wi-Fi…</b> in any running app to scan a QR code from a phone or tablet on the same network—no accounts, cloud relay or phone app required.</figcaption>
+</figure>
+<input id="tour-live" name="view" type="radio" aria-describedby="tour-live-tip">
+<label for="tour-live">Built in minutes</label>
+<figure>
+<a class="shot" href="../../screenshots/tour/app-builder-sourdough.webp"><img loading="lazy" src="../../screenshots/tour/app-builder-sourdough.webp" width="1040" height="692" alt="Generated Sourdough Scaler personal app with live ticking countdown timer, progress bar, large buttons and schedule table"></a>
+<figcaption id="tour-live-tip">Generated apps run natively on Wayland with their own Dock icon, top-panel menu, live timers, sound cues, charts, attachments and local SQLite database.</figcaption>
+</figure>
+</fieldset>
+
+<section id="create">
+<div><h2>Describe an app. Watch it take shape live.</h2>
+<p>Open <strong>App Builder</strong>, pick one of five built-in offline starters (<strong>MiniCRM</strong>, <strong>PageStudio</strong>, <strong>FillUp</strong>, <strong>CleanCSV</strong> or <strong>FieldSlips</strong>), or type what you need in plain English—from a sourdough scaler with live fold timers to a household chore board or customer quote calculator.</p>
+<p>Use your own <a href="../assistant/">AI subscription</a> (Claude Code, Codex, Antigravity, Grok or GitHub Copilot) through the three-tier <strong>Agent → Model → Thinking</strong> selector, or build offline with a model running on this computer. When using a local 4K-context model, a live room meter shows how much prompt space remains and offers a one-click switch to a cloud agent if an idea grows ambitious.</p>
+<p>Before declaring victory, App Builder checks the interface across <strong>Light</strong>, <strong>Dark</strong>, <strong>320 px compact</strong> and <strong>200% text</strong> layouts, runs an automated click-through self-test in a disposable sandbox, and repairs problems automatically. If a request is outside what a local personal app can do, it tells you plainly instead of pretending.</p></div>
+<a class="shot" href="../../screenshots/tour/app-builder-synthesis.webp"><img loading="lazy" src="../../screenshots/tour/app-builder-synthesis.webp" width="1440" height="900" alt="App Builder live synthesis stage building Page Studio with an assembling wireframe and live token counter"></a>
+</section>
+
+<section class="reverse" id="iterate">
+<div><h2>Point, click, tweak, and hot-reload in milliseconds.</h2>
+<p>Ask for an upgrade and your running app refreshes live in under a tenth of a second—keeping your window placement, active text field, cursor position and database rows intact. Click <strong>Pick Element</strong> in App Builder and click any button, table or card in the live window to target that exact control without guessing what to call it.</p>
+<p>Switch to <strong>Inspector</strong> to customize your app’s icon and gradient color and <strong>Pin to Dock</strong> in one click, open <strong>Code</strong> to edit <code>app.json</code> or <code>app.py</code> directly, or press <strong>Undo</strong> on any upgrade card. Want to test changes on clean fixtures first? Open <strong>Preview with Fresh Sample Data</strong> in a throwaway copy, or choose <strong>Actions → Reset to Fresh Data…</strong> inside the running app when you are ready for real data.</p></div>
+<a class="shot" href="../../screenshots/tour/app-builder-pick.webp"><img loading="lazy" src="../../screenshots/tour/app-builder-pick.webp" width="1040" height="692" alt="MiniCRM personal app with the Pick Element overlay active so clicking any control targets it in App Builder"></a>
+</section>
+
+<section id="wifi">
+<div><h2>Share any running app on your Wi-Fi.</h2>
+<p>Building a shared grocery list, pet-feeding log, game scorecard or sitter dashboard? Choose <strong>Actions → Share on Wi-Fi…</strong> in any running personal app to display a scannable QR code and a 6-digit join code for phones and tablets on the same local Wi-Fi.</p>
+<p>LumenStep automatically renders a touch-friendly mobile web view matching your app’s controls, charts and light or dark mode, syncing updates live over your LAN with zero cloud servers and zero phone app installs. Switch between <strong>View only</strong> and <strong>Interactive</strong> anytime, see how many devices are connected, keep sensitive host controls hidden with <code>host_only</code>, and stop sharing in one click—or simply close the window to end all sessions immediately.</p></div>
+<a class="shot" href="../../screenshots/tour/app-builder-lan-share.webp"><img loading="lazy" src="../../screenshots/tour/app-builder-lan-share.webp" width="900" height="648" alt="Share FillUp on Wi-Fi dialog with scannable QR code, 6-digit code and View only or Interactive mode selector"></a>
+</section>
+
+<section class="reverse" id="expressive">
+<div><h2>Expressive native UI, media and print—not rigid forms.</h2>
+<p>Personal apps share the full native <strong>LumenKit</strong> vocabulary—adaptive split panes, tabs, sidebars, forms with inline dropdown, toggle, date and masked PIN fields, multi-select checkbox lists, sortable tables, charts, stat cards, progress bars and full-bleed photo frames.</p>
+<p>For creative and playful tools, apps can also build visual <strong>card grids and flip decks</strong>, interactive <strong>2D canvases</strong> with shapes, wedges, spinners and drag-and-drop, per-app mood accents and distraction-free chrome, bounded native confetti and star celebrations (respecting <strong>Reduce Motion</strong>), and sandboxed offline <strong>HTML previews</strong> with universal <strong>Print &amp; Save as PDF</strong> (<kbd>Ctrl+P</kbd>).</p></div>
+<a class="shot" href="../../screenshots/tour/app-builder-pagestudio.webp"><img loading="lazy" src="../../screenshots/tour/app-builder-pagestudio.webp" width="1020" height="728" alt="PageStudio personal app in light mode showing a 2D drag-and-drop layout canvas beside a live section inspector"></a>
+</section>
+
+<section id="os">
+<div><h2>Connected to LumenStep’s OS superpowers.</h2>
+<p>Generated apps are first-class citizens on your desktop—not trapped in a browser tab. They can run live ticking timers (using zero CPU when stopped), play synthesized chimes or offline spoken prompts, and copy results cleanly to the clipboard.</p>
+<p>Through host-owned Powerbox sheets, apps can record voice memos with LumenStep’s microphone privacy indicator showing the app’s own icon, play inline audio, transcribe speech or read receipt text offline, schedule <strong>background reminders</strong> that fire even when the app is closed (with zero background wakeups at rest), and hand off drafts directly to <strong>Calendar</strong>, <strong>Contacts</strong>, <strong>Mail</strong> and <strong>Notes</strong>.</p></div>
+<a class="shot" href="../../screenshots/tour/app-builder-sourdough.webp"><img loading="lazy" src="../../screenshots/tour/app-builder-sourdough.webp" width="1040" height="692" alt="Sourdough Scaler personal app running a live 30-minute stretch-and-fold countdown with progress bar and large touch-friendly buttons"></a>
+</section>
+
+<section class="reverse" id="privacy">
+<div><h2>Plain folders, Bubblewrap sandbox and clean sharing.</h2>
+<p>Every app is a self-contained folder in <code>~/Apps/&lt;Name&gt;/</code> holding <code>app.json</code>, <code>app.py</code>, optional <code>assets/</code> and its private SQLite database in <code>data/</code>. New apps appear immediately in <kbd>Super</kbd> and the Dock, and dragging a folder to Trash uninstalls it completely.</p>
+<p>App code runs out-of-process inside a <strong>Bubblewrap</strong> sandbox where your real home folder, SSH keys, credentials and browser profiles stay unmounted, and an unfreezable host restarts wedged handlers cleanly. Choose <strong>Export App File…</strong> to share a <code>.lumenapp</code> file—your personal data and SQLite databases are stripped automatically, and imported apps open in a capability review sheet with network, reminders and interactive Wi-Fi disabled until you approve them.</p></div>
+<a class="shot" href="../../screenshots/tour/app-builder-pinned.webp"><img loading="lazy" src="../../screenshots/tour/app-builder-pinned.webp" width="1120" height="692" alt="App Builder with MiniCRM pinned to the Dock and a targeted Pick Element prompt pre-filled in the composer"></a>
+</section>
+
+<h2>More you can do</h2>
+<div class="gallery">
+<article><h3>Five instant offline starters</h3>
+<p>Try <strong>MiniCRM</strong> (deals &amp; pipeline chart), <strong>PageStudio</strong> (2D canvas &amp; HTML preview), <strong>FillUp</strong> (fuel &amp; MPG tracker), <strong>CleanCSV</strong> (batch CSV deduplicator) and <strong>FieldSlips</strong> (offline OCR &amp; voice notes) with no AI required.</p></article>
+<article><h3>True per-app desktop identity</h3>
+<p>Every personal app gets its own Wayland app ID, Dock icon, running indicator, top-panel menu bar and <kbd>Super+/</kbd> Actions commands—just like a built-in app.</p></article>
+<article><h3>Zero-wakeup closed-app reminders</h3>
+<p>Scheduled reminders (like oil changes or plant watering) are delivered by LumenStep’s system notification service with <strong>Open</strong> and <strong>Snooze 15 min</strong> actions, without keeping Python running in the background.</p></article>
+<article><h3>Universal Print &amp; Save as PDF</h3>
+<p>Press <kbd>Ctrl+P</kbd> or choose <strong>Actions → Print…</strong> in any personal app to print to CUPS printers or save crisp vector PDFs, including multi-page quotes, reports and printable cards.</p></article>
+<article><h3>Local-only Wi-Fi safety</h3>
+<p>Phone sharing binds only to your local LAN IP with private-network checks, CSRF protection and rate-limited join codes. Phones can never open host file pickers or desktop bridges, and imported apps default to <strong>View only</strong>.</p></article>
+<article><h3>Zero lock-in, full code ownership</h3>
+<p>No proprietary cloud hosting, no build servers and no virtualenvs. Edit <code>app.json</code> and <code>app.py</code> in App Builder or <a href="../editor/">Editor</a>, back up <code>~/Apps/</code> with <a href="../files/#history">File History</a>, or share clean <code>.lumenapp</code> bundles.</p></article>
+</div>
+</main>
+<footer><a href="../../apps/">All apps</a><a href="https://github.com/NickHirras/lumenstep-desktop/blob/main/docs/hig/personal-apps.md">Personal Apps HIG &amp; specification ↗</a></footer>
+</body>
+</html>

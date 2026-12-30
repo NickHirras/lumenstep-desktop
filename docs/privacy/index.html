@@ -14,8 +14,8 @@
 <nav aria-label="Primary"><strong><a href="../"><span aria-hidden="true">✦</span>LumenStep</a></strong><a href="../apps/">Apps</a><a href="../video/">Tour</a><a class="nav-cta" href="../iso/">Download</a></nav>
 <main class="prose">
 <h1>Privacy</h1>
-<p>December 26, 2026</p>
-<p>LumenStep is an operating system that runs on your computer. You do not need a LumenStep account, and the project runs no cloud service that collects your data. This page explains what LumenStep reads if you connect a Google account or use Assistant, where local copies stay, how to disconnect, and the optional hardware report.</p>
+<p>December 30, 2026</p>
+<p>LumenStep is an operating system that runs on your computer. You do not need a LumenStep account, and the project runs no cloud service that collects your data. This page explains what LumenStep reads if you connect a Google account or use Assistant, how App Builder and Personal Apps isolate your data, where local copies stay, how to disconnect, and the optional hardware report.</p>
 
 <h2>In short</h2>
 <ul>
@@ -53,6 +53,15 @@
 <h2>If you use Assistant</h2>
 <p>Assistant does not run in the background or scan your mail, calendar or files on its own. When you send a request, it can look up mail, events and contacts kept on this computer, read files in the folders you attach, and see what is open in your apps to carry out your request. You can turn app access off in <b>System Settings → Actions &amp; AI</b>. Any folder you attach to a conversation can still be read by the AI service you connected.</p>
 <p>If you connected Assistant to an AI service with your own subscription, what you ask and what Assistant looks up for it go to that service, under your account with them and their terms, and to anything else you connected Assistant to or allow it to use. If the AI service is a program you run yourself at an address on this computer, it gets only what you type and attach, and Assistant looks nothing up for it. What that program does with it is up to that program. If you chose a model that runs on this computer, nothing leaves the computer. Whichever you use, the LumenStep project receives none of it.</p>
+
+<h2>Personal Apps and App Builder</h2>
+<p>Personal apps you build in <b>App Builder</b> live as plain folders inside <code>~/Apps/</code> on your computer, with their own local SQLite database in <code>data/</code>. They follow the same AI privacy rules as Assistant: prompts and app code go only to the AI subscription you choose, or stay entirely on your computer when you choose an on-device model. The LumenStep project receives none of it.</p>
+<ul>
+<li><b>Bubblewrap isolation.</b> Every personal app runs in a sandbox that can see only its own <code>data/</code> folder. Your real home folder, SSH keys, saved passwords, browser profiles and Assistant conversations stay unmounted.</li>
+<li><b>Host-owned file, mic and OS pickers.</b> Opening or saving files, recording from the microphone, printing, or handing off drafts to Calendar, Contacts, Mail and Notes happen through LumenStep’s own dialogs—never silently in the background. While an app records audio, LumenStep’s top-panel privacy indicator lights up with that app’s icon.</li>
+<li><b>Clean <code>.lumenapp</code> sharing.</b> Exporting an app file automatically strips its <code>data/</code> folder and SQLite databases. Opening someone else’s <code>.lumenapp</code> shows a review sheet first, and imported apps start with no network access, no background reminders and <b>View only</b> Wi-Fi sharing until you approve them.</li>
+<li><b>Local-only Wi-Fi sharing.</b> <b>Actions → Share on Wi-Fi…</b> is off by default, never persists across restarts, and binds only to your local Wi-Fi network with no internet relay. A visible <b>Shared on Wi-Fi</b> bar stays on screen while active, phones cannot open host file panels or desktop bridges, and closing the app window stops sharing immediately.</li>
+</ul>
 
 <h2>Google's rules for apps</h2>
 <p>The use of information received from Google Workspace scopes will adhere to the <a href="https://developers.google.com/workspace/workspace-api-user-data-developer-policy">Google User Data Policy</a>, including the <a href="https://developers.google.com/workspace/workspace-api-user-data-developer-policy#limited-use">Limited Use requirements</a>. LumenStep's use of information received from Google APIs also follows the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including its Limited Use requirements.</p>

@@ -8,7 +8,7 @@
 <link rel="icon" href="/favicon.svg" type="image/svg+xml" sizes="any">
 <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
 <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
-<meta name="description" content="LumenStep is a free Linux operating system built on Ubuntu 26.04 LTS. Exposes 25+ native apps, files, windows and settings to AI agents through MCP, APIs, the lumen TUI and the command line, with BYO subscriptions, offline models, hourly File History and instant rollback.">
+<meta name="description" content="LumenStep is a free Linux operating system built on Ubuntu 26.04 LTS. Exposes 25+ native apps, files, windows and settings to AI agents through MCP, APIs, the lumen TUI and the command line, plus App Builder for personal native apps, Desktop Widgets, BYO subscriptions, offline models, hourly File History and instant rollback.">
 <link rel="stylesheet" href="site.css">
 </head>
 <body>
@@ -75,9 +75,9 @@
 
 <div class="chapter" id="agents">
 <div class="chapter-head">
-<p class="eyebrow">Agents, Assistant &amp; Widgets</p>
-<h2>An OS your AI agents can actually operate.</h2>
-<p>Not a sidebar chatbot. Native apps, files, windows and settings are wired for agents through MCP, APIs and the command line, with folder permissions and one-click undo.</p>
+<p class="eyebrow">Agents, App Builder &amp; Widgets</p>
+<h2>An OS your AI agents can operate—and build for.</h2>
+<p>Not a sidebar chatbot. Native apps, files, windows and settings are wired for agents through MCP, APIs and the command line—and with App Builder and Desktop Widgets, you can describe your own native tools and run them locally.</p>
 </div>
 
 <section id="assistant">
@@ -91,7 +91,18 @@
 <a class="shot" href="apps/assistant/"><img loading="lazy" src="screenshots/tour/assistant-work-log.webp" width="1440" height="900" alt="Assistant during a coding task showing grouped actions, live command output and chat threads"></a>
 </section>
 
-<section class="reverse" id="widgets">
+<section class="reverse" id="app-builder">
+<div>
+<h2>Describe an app. Run it natively in seconds.</h2>
+<p>Open <strong>App Builder</strong> and describe a personal tool in plain English—from a household tracker to a client quote calculator or visual canvas. It builds a real native Wayland app in <code>~/Apps/</code> with local SQLite, Bubblewrap isolation, instant hot-reload and <strong>Pick Element</strong> editing, verified across light, dark and compact layouts before it opens.</p>
+<p>Tap into LumenStep’s OS superpowers—live timers, microphone recording, background reminders, offline OCR, universal Print/PDF and Calendar/Mail/Notes bridges—or share any running app live with phones on your home Wi-Fi using a QR code, with zero cloud accounts.</p>
+<a class="cta" href="apps/app-builder/">Explore App Builder</a>
+<p class="more"><a href="apps/app-builder/#wifi">Share on Wi-Fi with phones →</a></p>
+</div>
+<a class="shot" href="apps/app-builder/"><img loading="lazy" src="screenshots/tour/app-builder-synthesis.webp" width="1440" height="900" alt="App Builder live synthesis stage building a native personal app with assembling wireframe, layout verification steps and model selectors"></a>
+</section>
+
+<section id="widgets">
 <div>
 <h2>Describe a widget and pin it to your wallpaper.</h2>
 <p>Pick from 24 built-in widgets, pin a live folder or calendar from your apps, or describe something new in <strong>Create My Widget</strong> and watch your agent build it with live data.</p>
@@ -291,6 +302,7 @@
 <h3>Files, Mail, Calendar, Editor, Store and more.</h3>
 <p>Connect Google or standard IMAP, CalDAV and CardDAV servers only if you want them synced, or keep everything local on your computer.</p>
 <ul class="chip-list">
+<li><a href="apps/app-builder/">App Builder</a></li>
 <li><a href="apps/files/">Files &amp; Archives</a></li>
 <li><a href="apps/editor/">Editor</a></li>
 <li><a href="apps/#organize">Preview &amp; PDF OCR</a></li>
