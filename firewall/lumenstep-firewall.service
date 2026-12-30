@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+[Unit]
+Description=LumenStep Firewall
+DefaultDependencies=no
+Wants=network-pre.target
+After=local-fs.target systemd-modules-load.service nftables.service ufw.service firewalld.service
+Before=network-pre.target NetworkManager.service shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=notify
+ExecStart=/usr/bin/python3 -IB /usr/lib/lumenstep/firewall/service.py --daemon
+WatchdogSec=20s
+TimeoutAbortSec=5s
+Restart=on-failure
+RestartSec=1s
+TimeoutStartSec=15s
+RuntimeDirectory=lumenstep-firewall
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+StateDirectory=lumenstep-firewall
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_NET_ADMIN
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

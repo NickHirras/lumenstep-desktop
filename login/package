@@ -255,6 +255,7 @@ cp -r /opt/LumenSettings.app /opt/LumenCapture.app /opt/LumenClip.app /opt/Lumen
 cp /opt/lumen/gtk-shortcuts.so /opt/lumen/lumen-screencopy /opt/lumen/lumen-screencast /opt/lumen/whisper-cli /opt/lumen/lumen-whisper-stream /opt/lumen/lumen-vkbd "$root/opt/lumen/"
 install -Dm755 login/show-apps "$root/show-apps"
 install -Dm755 desktop/copy-capture "$root/copy-capture"
+bash firewall/install "$dest"
 install -Dm755 desktop/lumen "$dest/usr/bin/lumen"
 install -m644 login/local_install.py desktop/console_*.py "$root/desktop/"
 install -Dm644 desktop/lumen.bash "$dest/usr/share/bash-completion/completions/lumen"

@@ -3,6 +3,11 @@
 set -eu
 state=/var/lib/lumenstep-welcome
 case $1 in remove|purge) ;; *) exit 0 ;; esac
+if [ "$1" = purge ]; then
+    deb-systemd-helper purge lumenstep-firewall.service >/dev/null
+    rm -f /var/lib/lumenstep-firewall/config.json
+fi
+if [ -d /run/systemd/system ]; then systemctl daemon-reload; fi
 [ -d "$state" ] || exit 0
 
 # Restore only what postinst changed and nobody has edited since.

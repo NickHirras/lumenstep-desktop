@@ -103,7 +103,7 @@ PAGES = dict(network=0, sound=1, lock=2, displays=3, appearance=4, typography=5,
              desktop=7, widgets=7, defaults=8, accounts=9, input=10, users=11, notifications=12, clipboard=13,
              about=14, bluetooth=15, continuity=16, actions=17, ai=17, printers=18, privacy=19,
              casting=20, cast=20, region=21, clock=21, wallpaper=4,
-             backups=22, backup=22, restore=22, history=22, timemachine=22)
+             backups=22, backup=22, restore=22, history=22, timemachine=22, firewall=23)
 INPUT_TABS = dict(keyboard=0, mouse=1, touchpad=2, trackpad=2,
                   stick=3, trackpoint=3, dictation=4,
                   touch=5, touchscreen=5,
@@ -191,7 +191,7 @@ def setting_page(key):
     if prefix in ('sink', 'source', 'webcam'):
         return PAGES['sound']
     if prefix in ('display', 'input', 'accounts', 'user', 'notifications', 'clipboard', 'about', 'printers',
-                  'computerName'):
+                  'computerName', 'firewall'):
         return PAGES[{'display': 'displays', 'user': 'users', 'computerName': 'about'}.get(prefix, prefix)]
     if prefix in ('dictation', 'osk', 'stylus'):
         return PAGES['input']
@@ -393,6 +393,7 @@ class Settings:
         # A stand-in's zone is this session's from the start, as /etc/localtime is a login's.
         time_zone.apply_to_process(self.time_zone_follower.zone)
         self.computer_name = computer_name.ComputerNameService(enabled=may_change_computer_name())
+        self.firewall = {}
         self.computer_name_busy = False
         self.computer_name_result = ''
         self.formats_busy = False
@@ -1488,6 +1489,7 @@ class Settings:
         channel.close()
         if self.channel is channel:
             self.channel = self.last = None
+            self.firewall_page(False)
             if self.inputs:
                 self.inputs.load_app_shortcuts(self.inputs.values)
             self.revealed_serial = ''
@@ -2236,6 +2238,7 @@ class Settings:
                     casting=self.casting_service.snapshot() if getattr(self, 'casting_service', None) is not None else {},
                     backups=self.backups_service.snapshot() if getattr(self, 'backups_service', None) is not None else {},
                     vpns=list(self.data.get('vpns') or ()),
+                    firewall=getattr(self, "firewall", {}),
                     **self.widget_state(), **self.place_state(), **self.time_zone_state(), **self.computer_name_state(),
                     **self.formats_state(),
                     **self.hardware_report_state())
@@ -2385,6 +2388,63 @@ class Settings:
         if self.channel is not None:
             self.last = None
             self.publish()
+
+    def firewall_page(self, active):
+        monitor = getattr(self, 'firewall_monitor', None)
+        if monitor:
+            monitor.cancel()
+            self.firewall_monitor = None
+        self.firewall_visible = active
+        if not active:
+            self.firewall.pop('connections', None)
+        if active:
+            if installed_login() and not TEST:
+                status = Gio.File.new_for_path('/run/lumenstep-firewall/status.json')
+                try:
+                    self.firewall_monitor = status.monitor_file(Gio.FileMonitorFlags.NONE, None)
+                    self.firewall_monitor.connect('changed', self._firewall_changed)
+                except GLib.Error:
+                    pass  # Refresh remains available.
+            self.firewall_action({'op': 'status'})
+
+    def _firewall_changed(self, monitor, *args):
+        if monitor is self.firewall_monitor and not self.firewall.get('busy'):
+            self.firewall_action({'op': 'status'})
+
+    def firewall_action(self, message):
+        if not isinstance(message, dict) or self.firewall.get('busy'):
+            return
+        if not installed_login() or TEST:
+            self.firewall = {'error': 'Open Firewall in an installed desktop session.'}
+            self.publish()
+            return
+        self.firewall.update(busy=True, error='')
+        self.publish()
+        threading.Thread(target=self._firewall_request, args=(message,), daemon=True).start()
+
+    def _firewall_request(self, message):
+        try:
+            reply = subprocess.run(['/usr/bin/python3', '-IB', '/usr/lib/lumenstep/firewall/client.py'],
+                                   input=json.dumps(message), text=True, stdout=subprocess.PIPE,
+                                   timeout=130, check=True)
+            state = json.loads(reply.stdout)
+            if not isinstance(state, dict):
+                raise ValueError()
+        except (ValueError, OSError, subprocess.SubprocessError):
+            state = {'error': 'Could not reach the firewall. Try again.'}
+        GLib.idle_add(self._firewall_finished, state, message.get('op'))
+
+    def _firewall_finished(self, state, op):
+        if not getattr(self, 'firewall_visible', True):
+            state.pop('connections', None)
+        if op == 'status' or 'enabled' in state:
+            if 'connections' in self.firewall:
+                state['connections'] = self.firewall['connections']
+            self.firewall = state
+        else:
+            self.firewall.update(state)
+        self.firewall['busy'] = False
+        self.publish()
 
     def computer_name_state(self):
         """The computer's name and whether this session may change it."""
@@ -3085,7 +3145,7 @@ class Settings:
         key, value = message
         try:
             # Background refreshes must never clear the result of a user action.
-            if key not in ('gallery.previews', 'accounts.refresh', 'assistant.usage.watch', 'backups.pageActive'):
+            if key not in ('gallery.previews', 'accounts.refresh', 'assistant.usage.watch', 'backups.pageActive', 'firewall.pageActive'):
                 say(self, '', key)
                 self.time_zone_result = ''
                 self.computer_name_result = ''
@@ -3107,6 +3167,10 @@ class Settings:
                 return self.place_action(key[6:], value)
             if key == 'timeZone.set':
                 return self.set_time_zone(value)
+            if key == 'firewall.pageActive':
+                return self.firewall_page(bool(value))
+            if key == 'firewall':
+                return self.firewall_action(value)
             if key == 'computerName.set':
                 return self.set_computer_name(value)
             if key == 'formats.set':

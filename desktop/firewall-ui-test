@@ -1,0 +1,22 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Drive System Settings against hand-written firewall state on a disposable display.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+image=${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}
+out=$PWD/build/firewall-ui
+mkdir -p "$out"
+podman run --rm --init --network=none --cpus=4 \
+    --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+    -e HOME=/tmp/gs-home -e XDG_RUNTIME_DIR=/tmp/runtime -e NO_AT_BRIDGE=0 \
+    -v "$PWD:/source:ro" -v "$out:/out" "$image" bash -ec '
+        mkdir -p "$HOME" /tmp/build && mkdir -m700 "$XDG_RUNTIME_DIR"
+        cd /tmp/build
+        cp -r /source/desktop /source/kit /source/theme /source/Makefile .
+        bash desktop/build-settings /tmp/build/LumenSettings.app
+        make build/Lumen.theme/Lumen
+        defaults write NSGlobalDomain NSInterfaceStyleDefault NSWindows95InterfaceStyle
+        MAGICK_THREAD_LIMIT=2 timeout 240 xvfb-run -a -s "-screen 0 1440x1300x24" dbus-run-session -- \
+            python3 -Bu desktop/test_firewall_ui.py /tmp/build/LumenSettings.app /tmp/build/build/Lumen.theme /out
+    ' 2>&1 | tee "$out/log"
+if grep -Eiq 'NSException|unrecognized selector' "$out/log"; then exit 1; fi

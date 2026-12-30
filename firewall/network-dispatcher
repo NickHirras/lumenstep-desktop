@@ -1,0 +1,9 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# NetworkManager waits for the pre-up/pre-down hooks before completing a change.
+case "$2" in
+    pre-up|pre-down|up|down|vpn-pre-up|vpn-pre-down|vpn-up|vpn-down)
+        [ -n "$1" ] || exit 0
+        exec /usr/lib/lumenstep/firewall/service.py --network-event "$2" "$1"
+        ;;
+esac

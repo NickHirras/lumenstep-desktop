@@ -29,6 +29,7 @@
 #include <sys/socket.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <arpa/inet.h>
 
 static int settingsSocketFd = 0;
 
@@ -86,6 +87,7 @@ static NSString *wallpaperDisplayTitle(NSString *value) {
 
 // Display order is independent of the page IDs used by settings.py and shell shortcuts.
 typedef enum { Hardware, Personalization, System, Accounts } SettingsGroup;
+enum { FirewallPage = 23 };
 typedef struct {
     int page;
     SettingsGroup group;
@@ -95,6 +97,8 @@ typedef struct {
 static const SettingsPage settingsPages[] = {
     {0, Hardware, @"Network", @"Connections and internet access",
      @"wireless wifi wi-fi enable scan for nearby saved networks manage connections join forget ipv4 address gateway internet ethernet vpn wireguard"},
+    {FirewallPage, Hardware, @"Firewall", @"Manage incoming connections and share services on your network",
+     @"internet security network protection inbound outbound port allow block filter packet nftables"},
     {15, Hardware, @"Bluetooth", @"Pair and manage Bluetooth devices",
      @"bluetooth headphones earbuds mouse keyboard pair connect battery speaker wireless audio adapter discoverable"},
     {16, Hardware, @"Continuity", @"Connect your phone and send files to it",
@@ -160,6 +164,10 @@ static const Destination destinations[]={
     {0,@"scan",@"Search for networks",@"scan for wi-fi nearby wifi join password"},
     {0,@"saved",@"Saved networks",@"connect forget"},
     {0,@"editor",@"Manage connections",@"ethernet profiles"},
+    {FirewallPage,@"firewall.status",@"Firewall status",@"firewall protection enabled on off"},
+    {FirewallPage,@"firewall.share",@"Share a service",@"temporary sharing open port file sharing website preview remote login ssh smb local device"},
+    {FirewallPage,@"firewall.advanced",@"Advanced rules",@"port protocol inbound outbound allow block custom permanent rule public home work network profile"},
+    {FirewallPage,@"firewall.diagnostics",@"Firewall diagnostics",@"blocked connections events troubleshoot log"},
     {15,@"bluetooth.power",@"Bluetooth",@"enable bluetooth turn on power radio adapter wireless"},
     {15,@"bluetooth.myDevices",@"Paired devices",@"bluetooth headphones earbuds mouse keyboard speaker connected battery forget disconnect"},
     {15,@"bluetooth.scan",@"Search for Bluetooth devices",@"scan for bluetooth devices pair nearby discover add"},
@@ -538,6 +546,9 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
             [path moveToPoint:NSMakePoint(10,6.2)];
             [path lineToPoint:NSMakePoint(10,10.2)];
             [path lineToPoint:NSMakePoint(13,12)];
+            break;
+        case FirewallPage:
+            LMDrawIcon(LMIconLock,NSMakeRect(0,0,20,20),ink,NO);
             break;
     }
     [path stroke]; [NSGraphicsContext restoreGraphicsState];
@@ -2092,6 +2103,10 @@ static NSString *refusalReason(NSString *result, NSString *unavailable) {
     LMLabeledField *custom;
     NSString *joining;      // the network whose password is being asked for
     BOOL sawNetworks;       // this visit to Network has looked for them
+    BOOL firewallAdvanced, firewallDiagnostics, firewallPageSeen;
+    LMFormSheet *firewallForm;
+    NSDictionary *firewallReviewRequest;
+    NSString *firewallFormNetwork;
     LMScrollView *sidebar, *content, *feedback;
     LMLoadingIndicator *busyIndicator;
     int page, tab, actionsTab, lastPage, lastTab;   // tab is Input Devices' own, actionsTab Actions & AI's
@@ -2200,6 +2215,13 @@ static NSString *refusalReason(NSString *result, NSString *unavailable) {
 - (void)turnMinute;
 - (void)connectionDetails;
 - (void)wifiAction:(NSString *)action;
+- (void)firewallPage;
+- (void)firewallAction:(NSString *)key sender:(NSControl *)sender;
+- (BOOL)firewallAccepts:(NSString *)value key:(NSString *)key;
+- (BOOL)firewallFormMayClose;
+- (void)firewallPlaceNotes:(NSMutableSet *)now;
+- (void)firewallReview:(NSString *)title reason:(NSString *)reason confirm:(NSString *)verb
+               request:(NSDictionary *)request from:(NSString *)source;
 - (void)changeTimeZone;
 - (void)hardwareReportRows;
 - (void)reviewHardwareReport;
@@ -4213,6 +4235,11 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
     [search setHidden:hideNav]; [caption setHidden:hideNav]; [sidebar setHidden:hideNav];
     [back setHidden:!compact || !detail]; [content setHidden:NSIsEmptyRect(layout.detail)];
     [feedback setHidden:[content isHidden] || !visibleCount];
+    BOOL firewallVisible=state && visibleCount && page==FirewallPage && ![content isHidden];
+    if (firewallVisible!=firewallPageSeen) {
+        firewallPageSeen=firewallVisible;
+        [self send:@"firewall.pageActive" value:[NSNumber numberWithBool:firewallVisible] from:nil];
+    }
     [undoLayout setHidden:[feedback isHidden] || page!=3 || !number(state,@"canUndoLayout")];
     [undoLayout setEnabled:!number(field(state,@"screens"),@"busy")];
     [undoLayout setTarget:[self window]];
@@ -4514,8 +4541,8 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
     NSView *control=view;
     while ([view superview] && [view superview]!=form) view=[view superview];
     NSRect row=[form rowForView:view];
-    // A card of several controls can be taller than the window. Then the control itself is what has to be seen.
-    return control!=view && NSHeight(row)>NSHeight([form visibleRect])
+    // A long row or card can be taller than the viewport. Bring the focused control itself into view.
+    return NSHeight(row)>NSHeight([form visibleRect])
         ? NSInsetRect([form convertRect:[control bounds] fromView:control],0,-LMSpace2) : row;
 }
 - (void)focusControl:(NSView *)control {
@@ -5326,6 +5353,7 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
 }
 - (void)act:(NSControl *)sender key:(NSString *)key {
     if (!key || [key isEqual:@"typing"]) return;
+    if ([key hasPrefix:@"firewall."]) { [self firewallAction:key sender:sender]; return; }
     if ([key hasPrefix:@"keys."] || [key isEqual:@"input.shortcuts"]) {
         [self shortcutAction:key]; return;
     }
@@ -6645,6 +6673,9 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
         [internet isEqual:@"None"] || ![through length] ? @"Not connected" :
         [internet isEqual:@"Limited"] ? @"Connected to the network, but the internet can’t be reached" : internet;
     [self row:@"Internet" detail:[through length] ? [NSString stringWithFormat:@"%@ · %@",summary,through] : summary];
+    NSButton *firewall=[self button:@"Open Firewall" key:@"firewall.link"];
+    LMPreferenceRow *protection=[form addRow:@"Firewall" controls:[NSArray arrayWithObject:firewall]];
+    protection->hugControls=YES; protection->gap=LMSpace4;
     if (!number(state,@"manager")) {
         [self help:number(state,@"seat") ? @"Networks can’t be set up here right now. Restart the computer and try again." : @"Use the host computer to manage connections."];
         [self connectionDetails];
@@ -7239,6 +7270,7 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
     [asked focusFieldForKey:@"name" selectingRange:NSMakeRange(0,[name length])];
 }
 - (BOOL)formSheet:(LMFormSheet *)asked acceptsValue:(NSString *)value forKey:(NSString *)key {
+    if (asked==firewallForm) return [self firewallAccepts:value key:key];
     if (asked==backupsSetupForm) {
         if ([key isEqual:@"name"]) {
             return [[(value ?: @"") stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] length]>0;
@@ -7252,6 +7284,7 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
     return ![key isEqual:@"name"] || LMAccountComputerNameIsValid(LMAccountComputerNameFromTyped(value));
 }
 - (BOOL)formSheetMayClose:(LMFormSheet *)asked {
+    if (asked==firewallForm) return [self firewallFormMayClose];
     if (asked==backupsSetupForm) {
         BOOL encrypt=[(NSButton *)[asked controlForKey:@"encrypt"] state]==NSOnState;
         if (encrypt && ![[asked stringForKey:@"password"] length]) {
@@ -8711,6 +8744,12 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
             next=[controls objectForKey:@"place.change"] ?: [controls objectForKey:@"place.name"];
         // An early reset that was used takes its button away.
         if ([lostKey hasPrefix:@"usage."] && !changed) next=[controls objectForKey:@"usage.check"] ?: [controls objectForKey:@"usage.accounts"];
+        if ([lostKey hasPrefix:@"firewall.stop."] || [lostKey hasPrefix:@"firewall.removeShare."]) {
+            NSButton *share=[controls objectForKey:@"firewall.share"];
+            next=[share isEnabled] ? share : [controls objectForKey:@"firewall.status"];
+        }
+        if ([lostKey hasPrefix:@"firewall.remove."]) next=[controls objectForKey:@"firewall.add"] ?: [controls objectForKey:@"firewall.status"];
+        if ([lostKey hasPrefix:@"firewall.keep."] || [lostKey hasPrefix:@"firewall.undo."]) next=[controls objectForKey:@"firewall.status"];
         if (page==19 && !changed && add) [self focusControl:add];
         else if (!changed && next) [self focusControl:next];
         else [[self window] makeFirstResponder:([sidebar isHidden] ? (NSView *)back : list)];
@@ -8982,6 +9021,7 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
         case 19: [self privacyPage]; break;
         case 20: [self castingPage]; break;
         case 22: [self backupsPage]; break;
+        case FirewallPage: [self firewallPage]; break;
         case 12: [self notifications]; break;
         case 11: [self users]; break;
         case 10: [self inputDevices]; break;
@@ -9106,6 +9146,8 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
             under:[askedBy objectForKey:text(profile,@"statusFor")] now:now];
     } else if (page==22) {
         [self backupsPlaceNotes:now];
+    } else if (page==FirewallPage) {
+        [self firewallPlaceNotes:now];
     }
     // A row that has spoken keeps its room while the page is open, so nothing moves when it falls silent.
     for (NSString *key in spoken) {
@@ -9157,12 +9199,14 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
     if (page==11) SAID(text(field(state,@"profile"),@"status"));
     if (page==21) SAID([self timeZoneNote]);
     if (page==14) SAID([self computerNameNote]);
+    if (page==FirewallPage) SAID(text(field(state,@"firewall"),@"error"));
     if (number(state,@"notePage")==page) SAID(text(state,@"note"));
     if (page==7 && number(state,@"dodge")) SAID([self dodgeHint]);
     if (page==3) SAID(text(field(state,@"screens"),@"message"));
 #undef SAID
     return number(state,@"personal") ? @"" : @"Preview changes last for this session.";
 }
+#include "NativeFirewall.inc"
 @end
 
 @interface SettingsApp : NSObject {

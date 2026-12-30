@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
+<policyconfig>
+  <vendor>LumenStep</vendor>
+  <action id="org.lumenstep.firewall.change">
+    <description>Change the firewall for this computer</description>
+    <message>Authenticate to change which connections this computer allows.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/lumenstep/firewall/service.py</annotate>
+  </action>
+</policyconfig>

@@ -1,6 +1,10 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
 set -eu
+if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
+    deb-systemd-invoke stop lumenstep-firewall.service >/dev/null
+    /usr/lib/lumenstep/firewall/service.py --remove-owned
+fi
 # Clean against the old package list before dpkg replaces or removes the sources.
 if command -v py3clean >/dev/null; then
     py3clean -p lumenstep-shell /usr/lib/lumenstep/desktop

@@ -133,6 +133,7 @@ RUN test "$(dpkg-query -W -f '${Version}' calamares)" = "$(cat /usr/lib/lumenste
 # it is configured. Told the date of the archive snapshot, initramfs-tools and
 # fontconfig leave the time of this build out of it.
 ARG SOURCE_DATE_EPOCH
-RUN systemctl enable greetd.service NetworkManager.service && \
+RUN install -Dm644 /dev/null /etc/lumenstep/firewall-default-on && \
+    systemctl enable greetd.service NetworkManager.service lumenstep-firewall.service && \
     systemctl set-default graphical.target && \
     update-initramfs -u -k all

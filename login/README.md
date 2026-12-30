@@ -6,6 +6,10 @@ LumenStep runs on Ubuntu 26.04 LTS (`resolute`, amd64 or arm64) as your normal L
 
 **Lumen Greeter** (`login/greeter/LumenGreeter.m`) and the **Screen Locker** (`login/locker/indicator.c`) align with the Expressive HIG: a 36px frosted top status bar (`✦ LumenStep`, Session and Keyboard menus, Caps Lock warning pill, date & time), `LMBarButton` / `LMBarField` sign-in card with a tonal squircle avatar well, frosted **Restart / Shut Down** pills, contained shape-morphing `LMLoadingIndicator` verification feedback, `LMSpringImpulse` error nudges, and matching locker status pills with a pulsed dot halo.
 
+## Firewall
+
+The shell installs [Firewall](../firewall/README.md), including nftables, iproute2 and the administrator prompt. The ISO enables protection before sign-in. Upgrading an existing installation leaves protection opt-in. Use **System Settings → Firewall** or `lumen firewall status`. Preview and nested sessions cannot manage the host firewall.
+
 ## Startup and shutdown
 
 Installing or upgrading `lumenstep-desktop` automatically installs `lumenstep-boot`, even with `--no-install-recommends`. The theme uses the greeter’s Dusk landscape and four-point star in the GRUB menu and Plymouth. It applies to the whole machine, including other desktops. **Log Out** still returns to the login screen. **Restart** and **Shut Down** show the matching screen once the system starts leaving the session.

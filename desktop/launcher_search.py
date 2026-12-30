@@ -35,6 +35,7 @@ MAX_WALK_ENTRIES = 2000
 # Mirrors every page and key control in desktop/LumenSettings.m. A page goes by the name it has there.
 SETTINGS_DESTINATIONS: tuple[dict[str, str], ...] = (
     {'page': 'network', 'key': 'wireless', 'title': 'Network', 'keywords': 'wi-fi wifi wireless ethernet vpn scan saved networks'},
+    {'page': 'firewall', 'key': 'firewall.status', 'title': 'Firewall', 'keywords': 'internet network protection packet filtering nftables'},
     {'page': 'bluetooth', 'key': 'bluetooth.power', 'title': 'Bluetooth', 'keywords': 'bluetooth pair headphones earbuds mouse keyboard'},
     {'page': 'sound', 'key': 'sink', 'title': 'Sound', 'keywords': 'audio volume speaker microphone input output webcam'},
     {'page': 'displays', 'key': 'display', 'title': 'Displays', 'keywords': 'monitor resolution scale refresh rate night light'},
@@ -63,6 +64,11 @@ SETTINGS_DESTINATIONS: tuple[dict[str, str], ...] = (
 
 # Send a more specific match to its control without listing the same page several times.
 _SETTING_CONTROLS = {
+    'firewall': {
+        'firewall.share': 'share sharing service port device website preview',
+        'firewall.advanced': 'advanced rule allow block incoming outgoing profile',
+        'firewall.diagnostics': 'diagnose diagnostics connection log events',
+    },
     'appearance': {
         'browse': 'wallpapers backgrounds desktop pictures',
         'mode.0': 'light',

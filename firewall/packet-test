@@ -1,0 +1,23 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# All policy changes and test traffic stay inside a new network namespace.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+image=${FIREWALL_TEST_IMAGE:-localhost/lumen-firewall-test}
+if [[ -z ${FIREWALL_TEST_IMAGE:-} ]]; then
+    printf '%s\n' 'FROM localhost/lumen-desktop' 'RUN apt-get update && apt-get install -y nftables iproute2' |
+        podman build -t "$image" -f - firewall
+fi
+podman run --rm --network none --cap-add NET_ADMIN --cap-add NET_RAW -v "$PWD:/source:ro" -w /source "$image" bash -euc '
+    bash firewall/install /
+    install -Dm755 desktop/lumen /usr/bin/lumen
+    install -Dm755 login/as-root /usr/lib/lumenstep/as-root
+    ip link add cable type veth peer name phone
+    ip addr add 192.0.2.1/24 dev cable
+    ip -6 addr add 2001:db8::1/64 dev cable nodad
+    ip link set cable up
+    ip link set phone up
+    nft add table inet independent
+    python3 -IB firewall/packets.py
+    nft list table inet independent
+'

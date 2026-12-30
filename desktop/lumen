@@ -3,6 +3,10 @@
 import sys
 from pathlib import Path
 
+if sys.argv[1:2] == ['firewall']:
+    import os
+    os.execv('/usr/bin/lumen-firewall', ['lumen-firewall', *sys.argv[2:]])
+
 directory = Path(__file__).resolve().parent
 sys.path.insert(0, str(directory if (directory/'console_cli.py').is_file() else '/usr/lib/lumenstep/desktop'))
 from console_cli import main

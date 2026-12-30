@@ -36,6 +36,7 @@ PROJECT_COMMANDS = {
 }
 HELP = {
     'status': COMMAND_HELP['status'],
+    'firewall': ('[status|tui|--help]', 'Inspect or change the firewall on this computer'),
     'remote': ('[list|status NAME|doctor NAME [TOPIC]]', 'Check a saved LumenStep machine over SSH'),
     'schedule': ('[list|show NAME|daily HH:MM NAME|on TOPIC NAME|stop NAME]', 'Inspect schedules or preview changes'),
     'examples': ('[WORDS]', 'Browse example desktop requests'),

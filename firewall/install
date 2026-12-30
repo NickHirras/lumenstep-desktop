@@ -1,0 +1,17 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -eu
+dest=${1:?package root}
+root=$dest/usr/lib/lumenstep/firewall
+install -Dm644 -t "$dest/usr/share/doc/lumenstep-shell/firewall" firewall/{README,clients}.md
+install -Dm644 -t "$root" firewall/{client,cli,tui,mcp,engine}.py
+install -Dm755 firewall/service.py "$root/service.py"
+install -Dm755 firewall/lumen-firewall "$dest/usr/bin/lumen-firewall"
+install -Dm644 -t "$dest/usr/share/polkit-1/actions" firewall/org.lumenstep.firewall.policy
+install -Dm644 -t "$dest/usr/lib/systemd/system" firewall/lumenstep-firewall.service
+dispatcher=$dest/usr/lib/NetworkManager/dispatcher.d
+install -Dm755 firewall/network-dispatcher "$dispatcher/80-lumenstep-firewall"
+for hook in pre-up pre-down; do
+    mkdir -p "$dispatcher/$hook.d"
+    ln -s ../80-lumenstep-firewall "$dispatcher/$hook.d/80-lumenstep-firewall"
+done

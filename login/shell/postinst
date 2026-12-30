@@ -8,6 +8,18 @@ umask 022
 # per install or upgrade, including when the greeting is already configured.
 py3compile -p lumenstep-shell /usr/lib/lumenstep/desktop
 
+# The service reads the ISO default only if the owner has never chosen a policy.
+unit=lumenstep-firewall.service
+if deb-systemd-helper --quiet was-enabled "$unit"; then
+    deb-systemd-helper enable "$unit" >/dev/null
+else
+    deb-systemd-helper update-state "$unit" >/dev/null
+fi
+if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload
+    deb-systemd-invoke restart "$unit" >/dev/null
+fi
+
 # The SSH greeting replaces Debian's stock login message. Change it only once,
 # so an administrator can bring it back, and record each change for removal.
 # Overrides also apply to files from packages that are installed later.

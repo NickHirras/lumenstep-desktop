@@ -1,0 +1,7 @@
+#!/usr/bin/python3 -IB
+# SPDX-License-Identifier: GPL-2.0-or-later
+import runpy
+import sys
+
+sys.path.insert(0, '/usr/lib/lumenstep/firewall')
+runpy.run_module('cli', run_name='__main__')

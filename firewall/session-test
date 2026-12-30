@@ -1,0 +1,37 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Exercise the same files the shell package installs, in a disposable container.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+image=${FIREWALL_TEST_IMAGE:-localhost/lumen-firewall-test}
+podman run --rm --network none --cap-add NET_ADMIN -v "$PWD:/source:ro" -w /source "$image" bash -euc '
+    if [[ -n "$1" ]]; then
+        dpkg-deb -x "$1" /
+    else
+        bash firewall/install /
+        install -Dm755 desktop/lumen /usr/bin/lumen
+    fi
+    install -Dm644 /dev/null /etc/lumenstep/firewall-default-on
+    install -d -m755 /run/lumenstep-firewall
+    helper=/usr/lib/lumenstep/firewall/service.py
+    systemd-analyze verify lumenstep-firewall.service
+    (umask 077; exec "$helper" --daemon) &
+    pid=$!
+    for i in {1..50}; do grep -qs "managed" /run/lumenstep-firewall/status.json && break; sleep .1; done
+    runuser -u nobody -- lumen firewall status --json | python3 -c "import json,sys; s=json.load(sys.stdin); assert s[\"enabled\"] and not s[\"pending\"], s"
+    if runuser -u nobody -- "$helper" "{\"op\":\"disable\"}"; then exit 1; fi
+    lumen firewall allow 3000 --all --for 15m
+    lumen firewall explain 3000 --json | grep -q "\"decision\": \"allow\""
+    lumen firewall block 22 --all
+    lumen firewall status --json | grep -q "\"pending\": true"
+    for i in {1..55}; do
+        if lumen firewall status --json | grep -q "\"pending\": false"; then break; fi
+        sleep 1
+    done
+    lumen firewall status --json | python3 -c "import sys,json; s=json.load(sys.stdin); assert not s[\"pending\"] and [r[\"port\"] for r in s[\"rules\"]] == [3000], s"
+    kill "$pid"
+    wait "$pid"
+    if lumen firewall status; then exit 1; fi
+    "$helper" --remove-owned
+    echo "Default on, non-admin status, denied mutation, timeout rollback and stopped service passed"
+' bash "${1:-}"

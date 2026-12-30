@@ -95,6 +95,11 @@ def pages():
                      ip='192.0.2.10', gateway='192.0.2.1', saved=[], networks=[
                          dict(id='u1', name='Studio Wi-Fi', bars=4, state='connected'), dict(id='u2', name='Cabin', bars=2, state='saved'),
                          dict(id='00:11:22:33:44:55', name='Neighbor Net', bars=3, state='password')]),
+        firewall=dict(page=23, firewall=dict(enabled=True, mode='managed', network='Studio Wi-Fi',
+            uuid='c6a6c070-207f-4806-a172-29aba4e736fc', profile='public', rules=[
+                dict(id='sample-rule', active=True, action='allow', direction='in', proto='tcp', port=3000,
+                     peer='192.0.2.12', scope='network', uuid='c6a6c070-207f-4806-a172-29aba4e736fc',
+                     expires=int(time.time()) + 900, label='Website Preview')])),
         bluetooth=dict(page=15, bluetooth=dict(
             available=True, present=True, powered=True, name='Sample Laptop', discoverable=False, discovering=False, connected=connected,
             paired=known, myDevices=connected + known, nearby=[bluetooth('/d4', 'Desk Speaker', 'speaker', 'Speaker', paired=False)],
