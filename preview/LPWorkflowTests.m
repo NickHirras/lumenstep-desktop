@@ -321,7 +321,8 @@ static void capturePDFSelection(LPDocumentCanvasView *canvas, NSString *name) {
     settle(.15);
     NSTask *capture = [NSTask launchedTaskWithLaunchPath:@"/usr/bin/grim"
         arguments:[NSArray arrayWithObject:[out stringByAppendingPathComponent:name]]];
-    [capture waitUntilExit];
+    for (int i = 0; i < 100 && [capture isRunning]; i++) settle(.05);
+    assert(![capture isRunning]);
     assert([capture terminationStatus] == 0);
 }
 
