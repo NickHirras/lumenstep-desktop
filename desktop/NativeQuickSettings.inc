@@ -1293,7 +1293,7 @@ static NSString *quickSettingsTitle(NSString *view) {
               disabled:NO selected:dicEn && [[sub objectForKey:@"dictationState"] isEqual:@"listening"] inScroll:YES];
         by += 48.0;
         if (number(sub, @"oskAvailable")) {
-            [self addHitId:@"kb:osk" label:@"On-Screen Keyboard"
+            [self addHitId:@"kb:osk" label:@"Show On-Screen Keyboard"
                       rect:NSMakeRect(left, by, inner, 42.0)
                     action:@"keyboardAction" kind:@"switchRow"
                    payload:[NSDictionary dictionaryWithObject:@"toggleOsk" forKey:@"sub"]
@@ -2985,8 +2985,9 @@ static NSString *quickSettingsTitle(NSString *view) {
             by += 48.0;
             if (number(sub, @"oskAvailable")) {
                 BOOL oskOn = number(sub, @"oskVisible") != 0;
-                shellText(@"On-Screen Keyboard", NSMakeRect(left, by + 4.0, inner - 52.0, 18.0), shellFont(12.5, YES, ink));
-                shellText(oskOn ? @"Shown" : (number(sub, @"oskTabletMode") ? @"Ready · Tablet mode" : @"Hidden"),
+                NSString *opens = [sub objectForKey:@"oskOpens"];
+                shellText(@"Show On-Screen Keyboard", NSMakeRect(left, by + 4.0, inner - 52.0, 18.0), shellFont(12.5, YES, ink));
+                shellText(oskOn || ![opens isKindOfClass:[NSString class]] || ![opens length] ? (oskOn ? @"Shown" : @"Hidden") : opens,
                           NSMakeRect(left, by + 22.0, inner - 52.0, 16.0), shellFont(11, NO, muted));
                 connDrawSwitch(NSMakeRect(left + inner - 38.0, by + 11.0, 38.0, 20.0), oskOn ? 1.0 : 0.0, YES, [focusId isEqual:@"kb:osk"], &pal, vAlpha);
                 by += 44.0;

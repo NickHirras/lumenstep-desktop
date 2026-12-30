@@ -408,6 +408,8 @@ def main():
         note.write_text('')
         desktop.open('Editor', args=[str(note)])
         pump(10, lambda: (window('LumenEditor') or {}).get('active'), 'Editor')
+        # The keyboard is asked to come at a touch: beside the keys of a laptop it otherwise waits.
+        desktop.osk.set_preference('osk.activation', 'touch')
         pump(.8)
         assert not desktop.osk.visible, 'the keyboard showed before a finger asked for it'
         w = window('LumenEditor')
@@ -445,6 +447,11 @@ def main():
     else:
         desktop = shell.Desktop()
     pump(6, lambda: bool(desktop.layers and desktop.layers.sizes), 'the shell')
+    # A session without a screen has no keys of its own, which is a tablet. This is a laptop.
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as compositor:
+        compositor.connect(str(runtime / 'lumen-tablet.sock'))
+        compositor.sendall(b'{"cmd":"set_tablet_mode","enabled":false,"has_touch":true}\n')
+    pump(3, lambda: desktop.osk.typing_keyboards == 1, 'a keyboard beside the touchscreen')
     {'drag': drags, 'glide': glides, 'nav-files': lambda: nav_files(desktop, pump, capture)}[sys.argv[2]]()
 
 

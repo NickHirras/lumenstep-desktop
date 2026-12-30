@@ -71,7 +71,10 @@ class OSKUnitTests(unittest.TestCase):
             svc.set_preference('osk.swipe', False)
             self.assertEqual(stat.S_IMODE(cfg.stat().st_mode), 0o600)
             loaded = osk_mod.load_prefs(cfg)
-            self.assertEqual(loaded['activation'], 'always')
+            self.assertEqual(loaded['activation'], 'touch')
+            # A file from before the choices were renamed.
+            cfg.write_text(json.dumps({'activation': 'always'}))
+            self.assertEqual(osk_mod.load_prefs(cfg)['activation'], 'touch')
             self.assertTrue(loaded['panel_button'])
             self.assertFalse(loaded['swipe'])
             self.assertTrue(svc.panel_button_visible())
@@ -81,6 +84,85 @@ class OSKUnitTests(unittest.TestCase):
             msg = svc.set_preference('osk.clearWords', None)
             self.assertEqual(msg, 'Learned words cleared.')
             self.assertEqual(svc.engine.learned_word_count(), 0)
+
+    def test_the_keyboard_comes_by_itself_only_with_nothing_to_type_on(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            svc, _sent, _layers, _dic, _clip, _rt = self._make_rig()
+            svc.runtime = Path(tmp)
+            seq = [0]
+
+            def computer(*, touched=False, **state):
+                seq[0] += touched
+                said = dict(has_touch=True, tablet_mode=False, typing_keyboards=1,
+                            last_input='touch' if touched else 'pointer', touch_seq=seq[0])
+                said.update(state)
+                (svc.runtime / osk_mod.TABLET_STATE_FILE).write_text(json.dumps(said))
+                svc._read_tablet_state()
+
+            def field(active=True):
+                svc._handle_helper_event({'type': 'ime', 'active': active, 'purpose': 0, 'hint': 0})
+
+            # No touchscreen: nothing shows, not the button either.
+            computer(has_touch=False)
+            field()
+            self.assertEqual((svc.visible, svc.panel_button_visible(), svc.when_it_opens()),
+                             (False, False, 'Opens only when you ask'))
+
+            # A touchscreen beside a keyboard: a finger on a field brings nothing, the button does.
+            computer(touched=True)
+            self.assertEqual((svc.visible, svc.panel_button_visible(), svc.snapshot()['tabletMode']), (False, True, 0))
+            svc.toggle()
+            field(False)
+            self.assertTrue(svc.visible, 'a keyboard that was asked for left with the field')
+            svc.toggle()
+            self.assertFalse(svc.visible)
+
+            # Folded into a tablet: it comes with a field and goes with it.
+            computer(tablet_mode=True, last_input='keyboard')
+            self.assertEqual((svc.visible, svc.when_it_opens()), (False, 'Opens at a text field'))
+            field()
+            self.assertTrue(svc.visible)
+            field(False)
+            self.assertFalse(svc.visible)
+            # Sent away, it stays away for this field and comes back at the next.
+            field()
+            svc.toggle()
+            computer(tablet_mode=True, touched=True)
+            self.assertFalse(svc.visible, 'a keyboard that was sent away came back to the same field')
+            field(False)
+            field()
+            self.assertTrue(svc.visible)
+            # Asked for where no field is, it stays until the keys fold back out.
+            field(False)
+            svc.toggle()
+            self.assertTrue(svc.visible)
+            computer()
+            self.assertEqual((svc.visible, svc.manual_open), (False, False))
+
+            # A tablet has no switch and no keys with letters, whatever buttons its case has.
+            computer(typing_keyboards=0)
+            field()
+            self.assertEqual((svc.visible, svc.snapshot()['tabletMode']), (True, 1))
+            # A compositor that does not count them says nothing about a tablet.
+            said = dict(has_touch=True, tablet_mode=False, last_input='pointer', touch_seq=seq[0])
+            (svc.runtime / osk_mod.TABLET_STATE_FILE).write_text(json.dumps(said))
+            svc._read_tablet_state()
+            self.assertFalse(svc.visible)
+
+            # When I touch a text field: a finger brings it beside a keyboard, and a key sends it away.
+            svc.set_preference('osk.activation', 'touch')
+            self.assertEqual((svc.visible, svc.when_it_opens()), (False, 'Opens when you touch a text field'))
+            computer(touched=True)
+            self.assertTrue(svc.visible)
+            computer(last_input='keyboard')
+            self.assertFalse(svc.visible)
+
+            # Only when I ask: not even folded.
+            svc.set_preference('osk.activation', 'manual')
+            computer(tablet_mode=True, touched=True)
+            self.assertEqual((svc.visible, svc.when_it_opens()), (False, 'Opens only when you ask'))
+            svc.toggle()
+            self.assertTrue(svc.visible)
 
     def test_auto_show_password_and_terminal_policies(self):
         svc, sent, layers_sent, _dic, _clip, _rt = self._make_rig()
@@ -461,6 +543,15 @@ def _run_shell_integration():
         (shots / 'osk-rm-2.png').unlink(missing_ok=True)
     finally:
         os.environ.pop('LUMEN_REDUCED_MOTION', None)
+
+    # What the compositor says of the keys: unfolded beside them, then a tablet that has none.
+    tablet_cmd({'cmd': 'set_tablet_mode', 'enabled': False, 'has_touch': True})
+    pump(3.0, lambda: desktop.osk.typing_keyboards == 1 and not desktop.osk.tablet_mode)
+    assert not desktop.osk.as_tablet() and not desktop.osk.manual_open, 'unfolded, it still counts as a tablet'
+    assert not desktop.osk.visible and desktop.osk.panel_button_visible()
+    tablet_cmd({'cmd': 'set_tablet_mode', 'enabled': False, 'has_touch': True, 'keyboard': False})
+    pump(3.0, lambda: desktop.osk.as_tablet())
+    assert desktop.osk.typing_keyboards == 0 and desktop.osk.when_it_opens() == 'Opens at a text field'
 
     desktop.osk.hide(manual=True)
     pump(0.4)

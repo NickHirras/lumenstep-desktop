@@ -217,7 +217,7 @@ def check_touchscreen_tab(d: Driver):
         page=INPUT_PAGE,
         tab=5,
         osk=dict(visible=0, tabletMode=1, hasTouch=1, floating=0, activation=0,
-                 activationNames=['Automatic (tablet mode and touch)', 'Always when typing', 'Manual only'],
+                 activationNames=['Automatically', 'When I touch a text field', 'Only when I ask'],
                  panelButton=0, swipe=1, predictions=1, modifierRow=0,
                  modifierRowNames=['Automatic (Terminal and code)', 'Always shown', 'Hidden until toggled']),
         autorotate=dict(available=1, enabled=1, locked=0, orientation='normal', transform='normal'),
@@ -227,6 +227,7 @@ def check_touchscreen_tab(d: Driver):
     assert 'Touchscreen' in names, names
     assert 'Press and hold for secondary click' in names, names
     assert 'Automatic screen rotation' in names, names
+    assert 'Show on-screen keyboard' in names, names
     d.shot('touchscreen-light')
     appearance('dark')
     push(d, inputs=touch_inputs, extra=extra)

@@ -640,6 +640,7 @@ class QuickSettingsControls:
             'oskFloating': bool(osk_snap.get('floating')),
             'oskModifiers': bool(osk._show_modifiers()) if osk is not None and hasattr(osk, '_show_modifiers') else False,
             'oskTabletMode': bool(osk_snap.get('tabletMode')),
+            'oskOpens': str(osk_snap.get('opens') or ''),
             'canEdit': inputs is not None,
         }
 

@@ -213,7 +213,7 @@ static const Destination destinations[]={
     {10,@"dictation.enabled",@"Voice dictation",@"dictation voice speech whisper microphone rambler typing",4},
     {10,@"dictation.cleanSpeech",@"Clean up speech",@"dictation voice speech rambler filler stutter self correction prose punctuation",4},
     {10,@"dictation.engine",@"Speech engine",@"dictation voice speech whisper vulkan faster-whisper offline model",4},
-    {10,@"osk.activation",@"On-screen keyboard",@"virtual keyboard touch keyboard tablet convertible swipe glide",0},
+    {10,@"osk.activation",@"On-screen keyboard",@"virtual keyboard touch keyboard tablet convertible swipe glide show hide automatically",0},
     {10,@"osk.panelButton",@"Keyboard button in top panel",@"on-screen keyboard toolbar panel touch",0},
     {10,@"osk.swipe",@"Glide typing",@"swipe typing on-screen keyboard gesture",0},
     {10,@"osk.predictions",@"Word suggestions",@"autocorrect prediction on-screen keyboard",0},
@@ -6222,14 +6222,21 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
     if ([modelStatus length] && ![modelStatus isEqualToString:dictErr]) [self help:modelStatus];
     else if (!ready && !canPrepare && ![dictErr length]) [self help:@"Offline and preview sessions cannot download speech models."];
 }
+// When the keyboard comes by itself: the same row on Keyboard and on Touchscreen.
+- (void)oskActivation:(NSDictionary *)osk {
+    NSArray *actNames=field(osk,@"activationNames");
+    if ([actNames count])
+        [self choice:@"Show on-screen keyboard"
+              detail:@"Automatically means at a text field, while the keyboard is folded away or there is none."
+                 key:@"osk.activation" items:actNames index:number(osk,@"activation")];
+}
 - (void)oskSection {
     NSDictionary *osk=field(state,@"osk");
     if (![osk count]) return;
     [self heading:@"On-Screen Keyboard"];
-    NSArray *actNames=field(osk,@"activationNames");
-    if ([actNames count])
-        [self choice:@"Show automatically" key:@"osk.activation" items:actNames index:number(osk,@"activation")];
-    [self check:@"Show keyboard button in top panel" key:@"osk.panelButton" on:number(osk,@"panelButton")];
+    [self oskActivation:osk];
+    [self check:@"Show keyboard button in top panel" detail:@"With a touchscreen, the button is always there."
+            key:@"osk.panelButton" on:number(osk,@"panelButton")];
     [self check:@"Glide typing (swipe across letters)" key:@"osk.swipe" on:number(osk,@"swipe")];
     [self check:@"Word suggestions and auto-correction" key:@"osk.predictions" on:number(osk,@"predictions")];
     NSArray *modNames=field(osk,@"modifierRowNames");
@@ -6261,10 +6268,7 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
     }
     if ([osk count]) {
         [self heading:@"On-Screen Keyboard"];
-        NSArray *actNames=field(osk,@"activationNames");
-        if ([actNames count])
-            [self choice:@"Show on-screen keyboard" key:@"osk.activation" items:actNames index:number(osk,@"activation")];
-        [self check:@"Show keyboard button in top panel" key:@"osk.panelButton" on:number(osk,@"panelButton")];
+        [self oskActivation:osk];
         NSString *toggleTitle=number(osk,@"visible") ? @"Hide On-Screen Keyboard" : @"Show On-Screen Keyboard";
         [self buttons:[NSArray arrayWithObject:[self button:toggleTitle key:@"osk.toggle"]]];
     }

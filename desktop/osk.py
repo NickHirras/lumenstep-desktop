@@ -25,8 +25,11 @@ WORDS_KEPT_SECONDS = 300    # after the keyboard hides
 TABLET_STATE_FILE = 'lumen-tablet-state.json'
 TABLET_SOCK_FILE = 'lumen-tablet.sock'
 ACTIVE_APP_FILE = 'lumen-active'
-ACTIVATION_MODES = ('auto', 'always', 'manual')
-ACTIVATION_LABELS = ('Automatic (tablet mode and touch)', 'Always when typing', 'Manual only')
+# auto: at a text field while there is no keyboard to type on. touch: also after a finger touched
+# the field, with a keyboard there. manual: only when asked.
+ACTIVATION_MODES = ('auto', 'touch', 'manual')
+ACTIVATION_LABELS = ('Automatically', 'When I touch a text field', 'Only when I ask')
+ACTIVATION_BEFORE = {'always': 'touch'}    # what an older file says
 MODIFIER_ROW_MODES = ('auto', 'always', 'manual')
 MODIFIER_ROW_LABELS = ('Automatic (Terminal and code)', 'Always shown', 'Hidden until toggled')
 TERMINAL_APPS = frozenset({
@@ -104,8 +107,9 @@ def load_prefs(path: Path | None) -> dict:
         return prefs
     if not isinstance(raw, dict):
         return prefs
-    if raw.get('activation') in ACTIVATION_MODES:
-        prefs['activation'] = raw['activation']
+    activation = ACTIVATION_BEFORE.get(raw.get('activation'), raw.get('activation'))
+    if activation in ACTIVATION_MODES:
+        prefs['activation'] = activation
     if raw.get('modifier_row') in MODIFIER_ROW_MODES:
         prefs['modifier_row'] = raw['modifier_row']
     for k in ('panel_button', 'swipe', 'predictions', 'auto_correct',
@@ -180,6 +184,7 @@ class OSKService:
         # Compositor / tablet / IME state
         self.tablet_mode = False
         self.has_touch = False
+        self.typing_keyboards: int | None = None    # None: the compositor does not say
         self.last_input = 'pointer'
         self._last_touch_seq = 0
         self.ime_active = False
@@ -391,21 +396,28 @@ class OSKService:
                     data = None
         if not isinstance(data, dict):
             return
-        old_tablet = self.tablet_mode
+        was_tablet = self.as_tablet()
         old_panel = self.panel_button_visible()
         self.tablet_mode = bool(data.get('tablet_mode'))
         self.has_touch = bool(data.get('has_touch'))
+        keyboards = data.get('typing_keyboards')
+        self.typing_keyboards = keyboards if type(keyboards) is int else None
         self.last_input = str(data.get('last_input') or 'pointer')
         touch_seq = int(data.get('touch_seq', 0))
         touched = touch_seq > self._last_touch_seq
         self._last_touch_seq = touch_seq
 
-        if touched and self._is_terminal_focus() and self.tablet_mode and not self.locked:
+        as_tablet = self.as_tablet()
+        if as_tablet != was_tablet:
+            # What was asked for with the keyboard folded away is not asked for with it back.
+            self.manual_open = False
+            self.manual_hidden_for_focus = False
+        if touched and self._is_terminal_focus() and as_tablet and not self.locked:
             self.manual_hidden_for_focus = False
 
-        if self.last_input == 'keyboard' and not self.tablet_mode and not self.manual_open:
+        if self.last_input == 'keyboard' and not as_tablet and not self.manual_open:
             self.hide(manual=False)
-        elif old_tablet != self.tablet_mode or touched:
+        elif as_tablet != was_tablet or touched:
             self._evaluate_visibility()
 
         if old_panel != self.panel_button_visible():
@@ -525,13 +537,9 @@ class OSKService:
         mode = self.prefs.get('activation', 'auto')
         if mode == 'manual':
             want = False
-        elif mode == 'always':
-            want = self.ime_active or (self._is_terminal_focus() and self.last_input == 'touch')
-        else:  # 'auto'
-            want = (
-                (self.ime_active and (self.tablet_mode or self.last_input == 'touch'))
-                or (self._is_terminal_focus() and self.tablet_mode)
-            )
+        else:
+            by_touch = self.as_tablet() or (mode == 'touch' and self.last_input == 'touch')
+            want = (self.ime_active and by_touch) or (self._is_terminal_focus() and self.as_tablet())
         if want and not self.visible:
             self._show()
         elif not want and self.visible:
@@ -598,8 +606,21 @@ class OSKService:
         else:
             self.show(manual=True)
 
+    def as_tablet(self) -> bool:
+        """Is there nothing to type on: a keyboard folded away, or a touchscreen and no keyboard?"""
+        return bool(self.tablet_mode or (self.has_touch and self.typing_keyboards == 0))
+
+    def when_it_opens(self) -> str:
+        """What brings the keyboard up as things stand, for the switch that shows and hides it."""
+        mode = self.prefs.get('activation', 'auto')
+        if mode != 'manual' and self.as_tablet():
+            return 'Opens at a text field'
+        if mode == 'touch':
+            return 'Opens when you touch a text field'
+        return 'Opens only when you ask'
+
     def panel_button_visible(self) -> bool:
-        return bool(self.tablet_mode or self.visible or self.prefs.get('panel_button', False))
+        return bool(self.has_touch or self.tablet_mode or self.visible or self.prefs.get('panel_button', False))
 
     def _notify_shell(self) -> None:
         layers = getattr(self.desktop, 'layers', None)
@@ -1079,9 +1100,10 @@ class OSKService:
         mod_idx = MODIFIER_ROW_MODES.index(self.prefs['modifier_row']) if self.prefs['modifier_row'] in MODIFIER_ROW_MODES else 0
         return {
             'visible': int(self.visible),
-            'tabletMode': int(self.tablet_mode),
+            'tabletMode': int(self.as_tablet()),
+            'opens': self.when_it_opens(),
             'hasTouch': int(self.has_touch),
-            'touch': int(self.tablet_mode or self.last_input == 'touch'),
+            'touch': int(self.as_tablet() or self.last_input == 'touch'),
             'floating': int(bool(self.prefs['floating'])),
             'activation': act_idx,
             'activationNames': list(ACTIVATION_LABELS),
@@ -1105,6 +1127,8 @@ class OSKService:
                 self.prefs['activation'] = value
             else:
                 raise ValueError()
+            self.manual_open = False
+            self.manual_hidden_for_focus = False
         elif key == 'osk.modifierRow':
             if isinstance(value, int) and 0 <= value < len(MODIFIER_ROW_MODES):
                 self.prefs['modifier_row'] = MODIFIER_ROW_MODES[value]

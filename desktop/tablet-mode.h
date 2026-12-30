@@ -3,16 +3,19 @@
  *
  * Convertible tablet-mode & touch activity state for LumenStep:
  *   - Tracks physical WLR_INPUT_DEVICE_SWITCH (TABLET_MODE) switches
- *   - Tracks touch devices and physical (non-virtual) keyboard count
+ *   - Tracks touch devices, the physical (non-virtual) keyboard count and how
+ *     many of those have letters: a power button and a lid are keyboards too
  *   - Tracks last input kind ("touch", "keyboard", "pointer")
  *   - Publishes atomic 0600 $XDG_RUNTIME_DIR/lumen-tablet-state.json and
  *     streams newline JSON over $XDG_RUNTIME_DIR/lumen-tablet.sock
- *   - Accepts same-UID requests: status, set_tablet_mode, touch_ping
+ *   - Accepts same-UID requests: status, set_tablet_mode (enabled, has_touch
+ *     and keyboard, for tests), touch_ping
  */
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <linux/input-event-codes.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -51,7 +54,9 @@ static struct {
 	bool test_override;
 	bool test_has_touch;
 	bool test_tablet_mode;
+	bool test_keyboard;
 	int physical_keyboards;
+	int typing_keyboards;
 	char last_input[16];
 	uint64_t touch_seq;
 	uint64_t key_seq;
@@ -98,6 +103,17 @@ lumen_tablet_default_touch_output(struct server *server)
 	return usable == 1 && single ? single->wlr_output : NULL;
 }
 
+/* A keyboard to type on. The buttons of a tablet's case are keyboards without letters. */
+static bool
+lumen_tablet_types_text(struct wlr_input_device *dev)
+{
+	if (!wlr_input_device_is_libinput(dev)) {
+		return true;
+	}
+	struct libinput_device *ldev = wlr_libinput_get_device_handle(dev);
+	return !ldev || libinput_device_keyboard_has_key(ldev, KEY_Q) > 0;
+}
+
 static void
 lumen_tablet_refresh_counts(struct server *server)
 {
@@ -108,6 +124,7 @@ lumen_tablet_refresh_counts(struct server *server)
 	bool has_switch = false;
 	bool tablet_on = false;
 	int phys_kb = 0;
+	int typing_kb = 0;
 
 	struct input *input;
 	wl_list_for_each(input, &server->seat.inputs, link) {
@@ -122,6 +139,9 @@ lumen_tablet_refresh_counts(struct server *server)
 			struct keyboard *kb = (struct keyboard *)input;
 			if (!kb->is_virtual) {
 				phys_kb++;
+				if (lumen_tablet_types_text(input->wlr_input_device)) {
+					typing_kb++;
+				}
 			}
 			break;
 		}
@@ -141,6 +161,7 @@ lumen_tablet_refresh_counts(struct server *server)
 	g_tab.has_tablet_switch = has_switch;
 	g_tab.tablet_mode = tablet_on;
 	g_tab.physical_keyboards = phys_kb;
+	g_tab.typing_keyboards = typing_kb;
 }
 
 static int
@@ -149,14 +170,17 @@ lumen_tablet_format_json(char *buf, size_t cap)
 	bool has_touch = g_tab.test_override ? g_tab.test_has_touch : g_tab.has_touch;
 	bool tablet_mode = g_tab.test_override ? g_tab.test_tablet_mode : g_tab.tablet_mode;
 	bool has_switch = g_tab.test_override ? true : g_tab.has_tablet_switch;
+	int typing = g_tab.test_override ? g_tab.test_keyboard : g_tab.typing_keyboards;
 	return snprintf(buf, cap,
 		"{\"type\":\"tablet\",\"has_touch\":%s,\"has_tablet_switch\":%s,"
-		"\"tablet_mode\":%s,\"physical_keyboards\":%d,\"last_input\":\"%s\","
+		"\"tablet_mode\":%s,\"physical_keyboards\":%d,\"typing_keyboards\":%d,"
+		"\"last_input\":\"%s\","
 		"\"touch_seq\":%llu,\"key_seq\":%llu}\n",
 		has_touch ? "true" : "false",
 		has_switch ? "true" : "false",
 		tablet_mode ? "true" : "false",
 		g_tab.physical_keyboards,
+		typing,
 		g_tab.last_input[0] ? g_tab.last_input : "pointer",
 		(unsigned long long)g_tab.touch_seq,
 		(unsigned long long)g_tab.key_seq);
@@ -357,11 +381,14 @@ lumen_tablet_handle_line(struct lumen_tablet_client *c, const char *line)
 	if (strstr(line, "\"set_tablet_mode\"")) {
 		bool enabled = g_tab.test_tablet_mode;
 		bool has_touch = g_tab.test_has_touch;
+		bool keyboard = true;
 		lumen_tab_json_bool(line, "enabled", &enabled);
 		if (!lumen_tab_json_bool(line, "has_touch", &has_touch)) {
 			has_touch = enabled || g_tab.has_touch;
 		}
+		lumen_tab_json_bool(line, "keyboard", &keyboard);
 		g_tab.test_override = true;
+		g_tab.test_keyboard = keyboard;
 		g_tab.test_tablet_mode = enabled;
 		g_tab.test_has_touch = has_touch;
 		lumen_tablet_publish(g_tab.server);
@@ -377,7 +404,8 @@ static int
 lumen_tablet_client_readable(int fd, uint32_t mask, void *data)
 {
 	struct lumen_tablet_client *c = data;
-	if (mask & (WL_EVENT_HANGUP | WL_EVENT_ERROR)) {
+	/* One that asks and hangs up at once is still read: the end of it comes as no bytes. */
+	if ((mask & (WL_EVENT_HANGUP | WL_EVENT_ERROR)) && !(mask & WL_EVENT_READABLE)) {
 		lumen_tablet_drop_client(c);
 		return 0;
 	}
