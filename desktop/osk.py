@@ -179,9 +179,10 @@ class OSKService:
         engine: OSKEngine | None = None,
     ) -> None:
         self.desktop = desktop
-        self.runtime = Path(runtime) if runtime is not None else Path(
-            os.getenv('LUMEN_RUN') or os.environ.get('XDG_RUNTIME_DIR', '/tmp')
-        )
+        # labwc publishes tablet state, its socket and focus beside the Wayland
+        # socket. The installed shell keeps its lock marker in a private subdirectory.
+        self.runtime = Path(runtime) if runtime is not None else Path(os.environ['XDG_RUNTIME_DIR'])
+        self.lock_path = getattr(desktop, 'lock_path', self.runtime / 'locked')
         self.personal = bool(personal)
         self.config_path = (
             Path(config_path) if config_path is not None else (default_config_path() if self.personal else None)
@@ -210,7 +211,7 @@ class OSKService:
         self.auto_shift = False
         self.sentence_end = False
         self.active_app = ''
-        self.locked = (self.runtime / 'locked').exists()
+        self.locked = self.lock_path.exists()
 
         # Live OSK UI state
         self.visible = False
@@ -239,7 +240,7 @@ class OSKService:
         self._stdout_watch = 0
         self._words_timer = 0
         self._rx_buf = b''
-        self._runtime_monitor = None
+        self._runtime_monitors = []
         self._last_note = ''
         self._spawn_enabled = bool(spawn_helper)
         self._stopped = False
@@ -412,29 +413,33 @@ class OSKService:
     def _watch_runtime(self) -> None:
         if Gio is None:
             return
-        try:
-            self._runtime_monitor = Gio.File.new_for_path(str(self.runtime)).monitor_directory(
-                Gio.FileMonitorFlags.NONE, None
-            )
-            self._runtime_monitor.connect('changed', self._on_runtime_changed)
-        except Exception:
-            self._runtime_monitor = None
+        for directory in {self.runtime, self.lock_path.parent}:
+            try:
+                monitor = Gio.File.new_for_path(str(directory)).monitor_directory(
+                    Gio.FileMonitorFlags.NONE, None
+                )
+            except GLib.Error:
+                continue
+            monitor.connect('changed', self._on_runtime_changed)
+            self._runtime_monitors.append(monitor)
 
     def _on_runtime_changed(self, _monitor, file_obj, _other, _event) -> None:
         if file_obj is None:
             return
-        name = file_obj.get_basename()
-        if name == TABLET_STATE_FILE:
+        path = Path(file_obj.get_path())
+        if path == self.runtime / TABLET_STATE_FILE:
             self._read_tablet_state()
-        elif name == ACTIVE_APP_FILE:
+        elif path == self.runtime / ACTIVE_APP_FILE:
             self._read_active_app()
-        elif name == 'locked':
-            self._set_locked((self.runtime / 'locked').exists())
+        elif path == self.lock_path:
+            self._set_locked(self.lock_path.exists())
 
     def _read_active_app(self) -> None:
         path = self.runtime / ACTIVE_APP_FILE
         try:
-            app_id = path.read_text(encoding='utf-8', errors='replace').strip()
+            # appmenu.h writes surface ID, app ID and optional menu fields.
+            fields = path.read_text(encoding='utf-8', errors='replace').split('\0', 2)
+            app_id = fields[1] if len(fields) >= 2 and fields[0].startswith('wl-') else ''
         except OSError:
             app_id = ''
         if app_id != self.active_app:
@@ -1323,4 +1328,6 @@ class OSKService:
             except subprocess.TimeoutExpired:
                 self._proc.kill()
             self._proc = None
-        self._runtime_monitor = None
+        for monitor in self._runtime_monitors:
+            monitor.cancel()
+        self._runtime_monitors.clear()

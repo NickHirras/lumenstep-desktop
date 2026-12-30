@@ -362,7 +362,6 @@ class Desktop:
         )
         self.osk = OSKService(
             self,
-            runtime=runtime_dir(),
             personal=PERSONAL,
         )
         self.autorotate = AutoRotateController(

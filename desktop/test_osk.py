@@ -472,8 +472,9 @@ def _run_shell_integration():
     runtime = Path(os.environ['XDG_RUNTIME_DIR'])
     shots = Path('/shots')
     os.environ['LUMEN_AUTOROTATE_TEST'] = '1'
-    os.environ['LUMEN_RUN'] = str(runtime)
-    ar_file = runtime / 'lumen-autorotate-test.json'
+    session = Path(os.environ['LUMEN_RUN'])
+    assert session != runtime
+    ar_file = session / 'lumen-autorotate-test.json'
     ar_file.write_text(json.dumps({'available': True, 'orientation': 'normal', 'immediate': True}), encoding='utf-8')
 
     def pump(seconds: float = 0.0, cond=None):
@@ -511,7 +512,7 @@ def _run_shell_integration():
 
     # 1. Convertible tablet-mode switch & docked OSK in Landscape Light.
     tablet_cmd({'cmd': 'set_tablet_mode', 'enabled': True, 'has_touch': True})
-    pump(0.5)
+    pump(3, lambda: desktop.osk.tablet_mode)
     desktop.osk.show(manual=True)
     pump(0.6)
     assert desktop.osk.visible
@@ -635,6 +636,8 @@ def _run_shell_integration():
         vp_sock.close()
 
     # Verify the compositor's real field metadata and that the key reaches its destination.
+    tablet_cmd({'cmd': 'set_tablet_mode', 'enabled': False, 'has_touch': True})
+    pump(3, lambda: not desktop.osk.as_tablet() and not desktop.osk.visible)
     fixture = Gtk.Window(title='Keyboard fields')
     contents = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
     fixture.add(contents)
@@ -648,6 +651,12 @@ def _run_shell_integration():
         entries.append(entry)
     fixture.show_all()
     fixture.present()
+    entries[0].grab_focus()
+    pump(3, lambda: desktop.osk.ime_active and desktop.osk.ime_purpose == osk_mod.PURPOSE_PIN)
+    assert not desktop.osk.visible
+    tablet_cmd({'cmd': 'set_tablet_mode', 'enabled': True, 'has_touch': True})
+    pump(3, lambda: desktop.osk.visible and not desktop.osk.manual_open)
+    assert desktop.osk.payload()['keyboardMode'] == 'digits'
     vp_sock, vp_move, vp_button = _virtual_pointer(1440, 900)
     layers_send = desktop.layers.send
     states = []
@@ -690,6 +699,12 @@ def _run_shell_integration():
         settings.dispatch(settings.channel, ['osk.activation', 0])
         pump(3.0, lambda: desktop.osk.visible)
         assert entries[2].has_focus()
+        # Lock state belongs to the private session, even with the field still active.
+        marker = session / 'locked'
+        marker.touch()
+        pump(3, lambda: desktop.osk.locked and not desktop.osk.visible)
+        marker.unlink()
+        pump(3, lambda: not desktop.osk.locked)
         desktop.osk.show(manual=True)
     finally:
         desktop.layers.send = layers_send

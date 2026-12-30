@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Source inside the disposable container before starting the compositor.
+# Match login/lumenstep-session without inheriting a real login or its bus.
+if [[ ${WLR_BACKENDS:-} != headless || ${XDG_RUNTIME_DIR:-} != /* ||
+      $XDG_RUNTIME_DIR == /run/user/* || ! -O $XDG_RUNTIME_DIR ]]; then
+    echo 'A headless test needs its own runtime directory.' >&2
+    return 1
+fi
+export LUMEN_SEAT_RUNTIME="$XDG_RUNTIME_DIR"
+LUMEN_RUN=$(mktemp -d "$XDG_RUNTIME_DIR/lumenstep.XXXXXXXX") || return 1
+export LUMEN_RUN

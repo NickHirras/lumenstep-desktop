@@ -408,6 +408,7 @@ def main():
         note.write_text('')
         desktop.open('Editor', args=[str(note)])
         pump(10, lambda: (window('LumenEditor') or {}).get('active'), 'Editor')
+        pump(3, lambda: desktop.osk.active_app == 'LumenEditor', 'the focused Wayland app')
         # The keyboard is asked to come at a touch: beside the keys of a laptop it otherwise waits.
         desktop.osk.set_preference('osk.activation', 'touch')
         pump(.8)
