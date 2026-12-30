@@ -686,6 +686,34 @@ class BackupsTests(unittest.TestCase):
         spin_until(lambda: not svc._drive_present_on_bus)
         self.assertEqual(svc._hourly_source, 0)
 
+    def test_settings_setup_backup_watcher_personal_mode(self):
+        if backups.Gio is None:
+            self.skipTest('requires PyGObject')
+        import settings
+        cfg = self.root / 'history.json'
+        cfg.write_text(json.dumps({
+            'local_enabled': True, 'excluded': [],
+            'backup_drive': {'uuid': 'uuid-personal', 'name': 'Desk SSD', 'encrypted': True},
+        }), encoding='utf-8')
+        env = dict(os.environ)
+        env['LUMEN_HISTORY_CONFIG'] = str(cfg)
+        env['LUMEN_PERSONAL'] = '1'
+        env.pop('LUMEN_SESSION_TEST', None)
+        env.pop('LUMEN_BACKUP_WATCH_TEST', None)
+        s = settings.Settings.__new__(settings.Settings)
+        s._backup_cfg_monitor = None
+        s._backup_watch_timer = 0
+        s._backup_watch_closed = False
+        s.backups_service = None
+        with mock.patch.dict(os.environ, env, clear=True), \
+             mock.patch.object(settings, 'PERSONAL', True), \
+             mock.patch.object(settings, 'TEST', False):
+            s._setup_backup_watcher()
+            try:
+                self.assertNotEqual(s._backup_watch_timer, 0)
+            finally:
+                s.shutdown_backups()
+
 
 if __name__ == '__main__':
     unittest.main()

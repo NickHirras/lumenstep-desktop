@@ -52,6 +52,7 @@ import re
 SEAT = 'LUMEN_LOGIN' in os.environ
 PERSONAL = 'LUMEN_PERSONAL' in os.environ
 INSTALLED = PERSONAL and os.getenv('LUMEN_INSTALLED') == '1'
+TEST = 'LUMEN_SESSION_TEST' in os.environ
 RUNTIME = Path(os.getenv('LUMEN_RUN', os.environ['XDG_RUNTIME_DIR']))
 WIDGETS_STATE = Path.home() / '.config/lumenstep/widgets-state.json'
 
@@ -1635,7 +1636,9 @@ class Settings:
 
     def _setup_backup_watcher(self):
         watch_test = os.getenv('LUMEN_BACKUP_WATCH_TEST') == '1'
-        if not ((PERSONAL and not TEST) or watch_test):
+        personal = PERSONAL or ('LUMEN_PERSONAL' in os.environ)
+        session_test = TEST or ('LUMEN_SESSION_TEST' in os.environ)
+        if not ((personal and not session_test) or watch_test):
             return
         cfg_path = self._history_config_path()
         try:
