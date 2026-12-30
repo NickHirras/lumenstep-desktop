@@ -311,13 +311,7 @@ def parse_author_reply(raw: str) -> dict[str, Any]:
 
 
 def _assistant_config_path() -> Path:
-    filename = 'lumenstep-assistant.json'
-    try:
-        import assistant_broker
-        filename = assistant_broker.CONFIG_FILENAME
-    except ImportError:
-        pass
-    return Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config') / filename
+    return Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config') / 'lumenstep-assistant.json'
 
 
 def _load_assistant_prefs() -> dict[str, Any]:
@@ -331,14 +325,36 @@ def _load_assistant_prefs() -> dict[str, Any]:
     return cfg if isinstance(cfg, dict) else {}
 
 
-def save_preferred_author(author_key: str) -> bool:
-    """Persist the user's selected App Builder model key (`provider:model`) in assistant prefs."""
+def _format_effort_label(effort: str) -> str:
+    clean = str(effort or '').strip().lower()
+    if not clean:
+        return ''
+    labels = {
+        'low': 'Low',
+        'medium': 'Medium',
+        'high': 'High',
+        'xhigh': 'XHigh',
+        'max': 'Max',
+        'ultra': 'Ultra',
+        'persistent': 'Persistent',
+    }
+    return labels.get(clean, clean.capitalize())
+
+
+def save_preferred_author(author_key: str, effort: str | None = None) -> bool:
+    """Persist the user's selected App Builder provider, model, and effort in assistant prefs."""
     cleaned = str(author_key or '').strip()
     if not cleaned:
         return False
+    pid, _, mid = cleaned.partition(':')
     cfg_path = _assistant_config_path()
     cfg = _load_assistant_prefs()
     cfg['appBuilderAuthor'] = cleaned
+    if pid.strip():
+        cfg['appBuilderProvider'] = pid.strip()
+    cfg['appBuilderModel'] = mid.strip()
+    if effort is not None:
+        cfg['appBuilderEffort'] = str(effort).strip().lower()
     payload = (json.dumps(cfg, indent=2) + '\n').encode('utf-8')
     try:
         cfg_path.parent.mkdir(parents=True, exist_ok=True)
@@ -397,12 +413,15 @@ def _expand_provider_models(
             if not mid or mid in seen:
                 continue
             seen.add(mid)
+            efforts = [str(e).strip().lower() for e in (m.get('efforts') or []) if str(e).strip()]
             items.append({
                 'key': f'{pid}:{mid}',
                 'provider_id': pid,
                 'provider_name': pname,
                 'model': mid,
                 'model_label': str(m.get('label') or mid),
+                'group': str(m.get('group') or ''),
+                'efforts': efforts,
                 'effort': str(m.get('defaultEffort') or def_effort or ''),
                 'is_provider_default': (mid == def_model) or (not def_model and not items),
                 'spec': spec,
@@ -414,6 +433,8 @@ def _expand_provider_models(
             'provider_name': pname,
             'model': def_model,
             'model_label': def_label,
+            'group': '',
+            'efforts': [],
             'effort': def_effort,
             'is_provider_default': True,
             'spec': spec,
@@ -425,11 +446,153 @@ def _expand_provider_models(
             'provider_name': pname,
             'model': '',
             'model_label': def_label,
+            'group': '',
+            'efforts': [],
             'effort': def_effort,
             'is_provider_default': True,
             'spec': spec,
         })
     return items
+
+
+def _serialize_provider_models(status: dict[str, Any]) -> list[dict[str, Any]]:
+    raw_models = status.get('models')
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    def_eff = str(status.get('defaultEffort') or '').strip().lower()
+    if isinstance(raw_models, list):
+        for m in raw_models:
+            if not isinstance(m, dict) or m.get('disabled'):
+                continue
+            mid = str(m.get('id') or '').strip()
+            if not mid or mid in seen:
+                continue
+            seen.add(mid)
+            effs = [str(e).strip().lower() for e in (m.get('efforts') or []) if str(e).strip()]
+            meff = str(m.get('defaultEffort') or def_eff or '').strip().lower()
+            if meff and effs and meff not in effs:
+                meff = effs[0]
+            out.append({
+                'id': mid,
+                'label': str(m.get('label') or mid),
+                'group': str(m.get('group') or ''),
+                'efforts': effs,
+                'defaultEffort': meff,
+            })
+    def_model = str(status.get('defaultModel') or '').strip()
+    def_label = str(status.get('defaultModelLabel') or def_model or 'Default')
+    if not out and def_model:
+        out.append({'id': def_model, 'label': def_label, 'group': '', 'efforts': [], 'defaultEffort': def_eff})
+    elif not out:
+        out.append({'id': '', 'label': def_label, 'group': '', 'efforts': [], 'defaultEffort': def_eff})
+    return out
+
+
+def list_author_providers() -> dict[str, Any]:
+    """Return structured 3-tier Agent -> Model (grouped) -> Thinking Level catalog."""
+    fx = _fixture_author()
+    if fx is not None:
+        prov = {
+            'id': fx['provider_id'],
+            'name': fx['provider_name'],
+            'protocol': 'fixture',
+            'defaultModel': fx['model'],
+            'defaultEffort': fx['effort'],
+            'models': [{
+                'id': fx['model'],
+                'label': fx['model_label'],
+                'group': '',
+                'efforts': list(fx.get('efforts') or []),
+                'defaultEffort': fx['effort'],
+            }],
+        }
+        return {
+            'providers': [prov],
+            'selected_provider': prov['id'],
+            'selected_model': fx['model'],
+            'selected_effort': fx['effort'],
+        }
+
+    cfg = _load_assistant_prefs()
+    raw_default = cfg.get('defaultProvider') if isinstance(cfg.get('defaultProvider'), str) else cfg.get('default_provider')
+    default_pid = raw_default.strip() if isinstance(raw_default, str) and raw_default.strip() else 'claude'
+    saved_key = cfg.get('appBuilderAuthor').strip() if isinstance(cfg.get('appBuilderAuthor'), str) else ''
+    saved_pid = cfg.get('appBuilderProvider').strip() if isinstance(cfg.get('appBuilderProvider'), str) else ''
+    saved_mid = cfg.get('appBuilderModel').strip() if isinstance(cfg.get('appBuilderModel'), str) else ''
+    saved_eff = cfg.get('appBuilderEffort').strip().lower() if isinstance(cfg.get('appBuilderEffort'), str) else ''
+    if not saved_pid and ':' in saved_key:
+        sp, _, sm = saved_key.partition(':')
+        saved_pid = sp.strip()
+        if not saved_mid:
+            saved_mid = sm.strip()
+
+    cli_providers: list[dict[str, Any]] = []
+    try:
+        import assistant_drivers
+        for spec in assistant_drivers.BUILTIN_PROVIDERS:
+            try:
+                st = assistant_drivers.probe_provider_status(spec)
+            except Exception:
+                continue
+            if st.get('authState') == 'signed_in':
+                models = _serialize_provider_models(st)
+                cli_providers.append({
+                    'id': str(spec['id']),
+                    'name': str(spec['name']),
+                    'protocol': str(spec.get('protocol') or ''),
+                    'defaultModel': str(st.get('defaultModel') or models[0]['id']),
+                    'defaultEffort': str(st.get('defaultEffort') or models[0]['defaultEffort']),
+                    'models': models,
+                })
+    except ImportError:
+        pass
+
+    local_providers: list[dict[str, Any]] = []
+    try:
+        import local_models
+        for prov in local_models.providers():
+            if prov.get('authState') == 'signed_in' and (prov.get('defaultModel') or prov.get('models')):
+                models = _serialize_provider_models(prov)
+                models.sort(key=lambda m: (str(m.get('group') or '').lower(), str(m.get('label') or '').lower()))
+                local_providers.append({
+                    'id': str(prov['id']),
+                    'name': str(prov['name']),
+                    'protocol': str(prov.get('protocol') or 'inference'),
+                    'defaultModel': str(prov.get('defaultModel') or models[0]['id']),
+                    'defaultEffort': str(prov.get('defaultEffort') or ''),
+                    'models': models,
+                })
+    except Exception:
+        pass
+
+    providers = cli_providers + local_providers
+    if not providers:
+        return {'providers': [], 'selected_provider': '', 'selected_model': '', 'selected_effort': ''}
+
+    def _pick_prov(wanted_pid: str) -> dict[str, Any] | None:
+        if not wanted_pid:
+            return None
+        for p in providers:
+            if p['id'] == wanted_pid:
+                return p
+        return None
+
+    chosen_prov = _pick_prov(saved_pid) or _pick_prov(default_pid) or providers[0]
+    models = chosen_prov['models']
+    chosen_model = next((m for m in models if m['id'] == saved_mid), None)
+    if chosen_model is None:
+        chosen_model = next((m for m in models if m['id'] == chosen_prov['defaultModel']), models[0])
+    effs = chosen_model.get('efforts') or []
+    if saved_eff and saved_eff in effs:
+        chosen_eff = saved_eff
+    else:
+        chosen_eff = str(chosen_model.get('defaultEffort') or '')
+    return {
+        'providers': providers,
+        'selected_provider': chosen_prov['id'],
+        'selected_model': chosen_model['id'],
+        'selected_effort': chosen_eff,
+    }
 
 
 def list_available_authors() -> list[dict[str, Any]]:
@@ -477,20 +640,179 @@ def list_available_authors() -> list[dict[str, Any]]:
     return [item for _, item in indexed]
 
 
-def discover_active_author(author_key: str | None = None) -> dict[str, Any] | None:
-    """Return the selected or default signed-in Assistant provider/model, or None."""
+def discover_active_author(author_key: str | None = None, effort: str | None = None) -> dict[str, Any] | None:
+    """Return the selected or default signed-in Assistant provider/model/effort, or None."""
     authors = list_available_authors()
     if not authors:
         return None
     wanted = str(author_key or '').strip()
+    chosen = None
     if wanted:
         for item in authors:
             if item.get('key') == wanted:
-                return item
-        for item in authors:
-            if item.get('provider_id') == wanted:
-                return item
-    return authors[0]
+                chosen = dict(item)
+                break
+        if chosen is None:
+            for item in authors:
+                if item.get('provider_id') == wanted:
+                    chosen = dict(item)
+                    break
+    if chosen is None:
+        chosen = dict(authors[0])
+    eff_want = str(effort or '').strip().lower()
+    if not eff_want:
+        cfg = _load_assistant_prefs()
+        raw = cfg.get('appBuilderEffort')
+        if isinstance(raw, str):
+            eff_want = raw.strip().lower()
+    allowed_effs = [str(e).lower() for e in (chosen.get('efforts') or [])]
+    if eff_want and (not allowed_effs or eff_want in allowed_effs):
+        chosen['effort'] = eff_want
+    chosen['effort_label'] = _format_effort_label(str(chosen.get('effort') or ''))
+    return chosen
+
+
+def _author_display_label(active: dict[str, Any] | None) -> str:
+    if not active:
+        return 'Assistant'
+    base = f"{active['provider_name']} · {active['model_label']}"
+    eff = str(active.get('effort_label') or _format_effort_label(str(active.get('effort') or ''))).strip()
+    return f'{base} · {eff}' if eff else base
+
+
+_APP_NAME_RE = re.compile(r'"name"\s*:\s*"([^"\\\r\n]{1,40})"')
+_APP_ICON_RE = re.compile(r'"icon"\s*:\s*"([a-z0-9_-]{1,24})"')
+_SUMMARY_LINE_RE = re.compile(r'^\s*SUMMARY:\s*([^\r\n]{3,220})', re.MULTILINE | re.IGNORECASE)
+_VIEW_TITLE_RE = re.compile(r'"title"\s*:\s*"([^"\\\r\n]{2,32})"')
+_WIDGET_TYPE_RE = re.compile(
+    r'"type"\s*:\s*"(split|tabs|tab_sidebar|table|list|form|chart|image|stat|canvas|editor|markdown|reader|search|segments|choice)"'
+)
+_SQL_TABLE_RE = re.compile(r'CREATE\s+TABLE(?:\s+IF\s+NOT\s+EXISTS)?\s+["`]?([A-Za-z_][A-Za-z0-9_]*)["`]?', re.IGNORECASE)
+_ACTION_RE = re.compile(r'@app\.action\(\s*["\']([^"\']{1,48})["\']\s*\)')
+
+
+def _unique_keep_order(items: list[str], limit: int) -> list[str]:
+    out: list[str] = []
+    seen: set[str] = set()
+    for it in items:
+        s = it.strip()
+        if not s or s in seen:
+            continue
+        seen.add(s)
+        out.append(s)
+        if len(out) >= limit:
+            break
+    return out
+
+
+class _StreamTelemetry:
+    """Incrementally extracts live UI/DB/handler landmarks as an AI reply streams in."""
+
+    def __init__(self, agent_label: str, on_event: Callable[[dict[str, Any]], None] | None) -> None:
+        self.agent_label = agent_label
+        self.on_event = on_event
+        self.raw_text = ''
+        self.thinking_text = ''
+        self.thinking_line = ''
+        self.attempt = 1
+        self.max_attempts = 3
+        self.stage = 'thinking'
+        self.stage_index = 0
+        self.headline = f'Designing architecture with {agent_label}…'
+        self._last_emit = 0.0
+
+    def reset_attempt(self, attempt: int, max_attempts: int, headline: str) -> None:
+        self.raw_text = ''
+        self.thinking_text = ''
+        self.attempt = attempt
+        self.max_attempts = max_attempts
+        self.stage = 'repairing' if attempt > 1 else 'thinking'
+        self.stage_index = 0
+        self.headline = headline
+        self.emit(force=True)
+
+    def feed_thinking(self, delta: str) -> None:
+        if not delta:
+            return
+        self.thinking_text += delta
+        cleaned = re.sub(r'</?[a-zA-Z][^>]*>', '', self.thinking_text[-600:])
+        lines = [ln.strip(' *#-`>') for ln in cleaned.splitlines() if ln.strip(' *#-`>')]
+        if lines:
+            self.thinking_line = lines[-1][:140]
+        self.emit(force=False)
+
+    def feed_note(self, text: str) -> None:
+        clean = str(text or '').strip()
+        if clean:
+            self.thinking_line = clean[:140]
+            self.emit(force=True)
+
+    def feed_text(self, delta: str) -> None:
+        if not delta:
+            return
+        prev_stage = self.stage
+        self.raw_text += delta
+        if '```app.py' in self.raw_text or '```python' in self.raw_text:
+            self.stage = 'writing_logic'
+            self.stage_index = 2
+            self.headline = 'Writing Python logic & SQLite storage…'
+        elif '```app.json' in self.raw_text or '"root"' in self.raw_text:
+            self.stage = 'designing_ui'
+            self.stage_index = 1
+            self.headline = 'Designing native Wayland interface…'
+        self.emit(force=(self.stage != prev_stage))
+
+    def set_stage(self, stage: str, stage_index: int, headline: str) -> None:
+        self.stage = stage
+        self.stage_index = stage_index
+        self.headline = headline
+        self.emit(force=True)
+
+    def snapshot(self) -> dict[str, Any]:
+        text = self.raw_text
+        m_name = _APP_NAME_RE.search(text)
+        m_icon = _APP_ICON_RE.search(text)
+        m_sum = _SUMMARY_LINE_RE.search(text)
+        # Skip generic top-level menu labels like "File" when extracting visible view/tab titles.
+        skip_titles = {'File', 'Edit', 'View', 'Window', 'Help', 'Actions'}
+        raw_views = [v for v in _VIEW_TITLE_RE.findall(text) if v not in skip_titles]
+        views = _unique_keep_order(raw_views, 8)
+        widgets = _unique_keep_order(_WIDGET_TYPE_RE.findall(text), 12)
+        tables = _unique_keep_order(_SQL_TABLE_RE.findall(text), 6)
+        actions = _unique_keep_order(_ACTION_RE.findall(text), 12)
+        tail_src = text.splitlines()[-12:] if text else []
+        code_tail = [ln.rstrip()[:96] for ln in tail_src if ln.strip() and not ln.strip().startswith('```')][-4:]
+        tokens = max(0, (len(text) + len(self.thinking_text)) // 4)
+        lines = text.count('\n') + (1 if text else 0)
+        return {
+            'stage': self.stage,
+            'stage_index': self.stage_index,
+            'headline': self.headline,
+            'agent': self.agent_label,
+            'attempt': self.attempt,
+            'max_attempts': self.max_attempts,
+            'tokens': tokens,
+            'lines': lines,
+            'thinking_line': self.thinking_line,
+            'app_name': m_name.group(1) if m_name else '',
+            'app_icon': m_icon.group(1) if m_icon else '',
+            'summary': m_sum.group(1).strip() if m_sum else '',
+            'views': views,
+            'widget_kinds': widgets,
+            'tables': tables,
+            'actions': actions,
+            'code_tail': code_tail,
+        }
+
+    def emit(self, force: bool = False) -> None:
+        if self.on_event is None:
+            return
+        import time
+        now = time.monotonic()
+        if not force and (now - self._last_emit) < 0.12:
+            return
+        self._last_emit = now
+        self.on_event(self.snapshot())
 
 
 def _run_fixture_turn(fixture_path: str, request: str, attempt_index: int) -> str:
@@ -508,10 +830,18 @@ def _run_fixture_turn(fixture_path: str, request: str, attempt_index: int) -> st
 def default_ask_fn(
     author: dict[str, Any],
     on_progress: Callable[[int], None] | None = None,
+    telemetry: _StreamTelemetry | None = None,
 ) -> Callable[[str, int], str]:
     if author.get('fixture_path'):
         fx = author['fixture_path']
-        return lambda req, idx: _run_fixture_turn(fx, req, idx)
+
+        def _ask_fx(req: str, idx: int) -> str:
+            reply = _run_fixture_turn(fx, req, idx)
+            if telemetry is not None:
+                telemetry.feed_text(reply)
+            return reply
+
+        return _ask_fx
     if author.get('spec', {}).get('protocol') == 'inference':
         import local_models
         pid = str(author['provider_id'])
@@ -523,13 +853,16 @@ def default_ask_fn(
 
             def _chunk(delta: str) -> None:
                 nonlocal chars, last_reported
-                if not delta or on_progress is None:
+                if not delta:
                     return
-                chars += len(delta)
-                approx = max(1, chars // 4)
-                if approx - last_reported >= 40:
-                    last_reported = approx
-                    on_progress(approx)
+                if telemetry is not None:
+                    telemetry.feed_text(delta)
+                if on_progress is not None:
+                    chars += len(delta)
+                    approx = max(1, chars // 4)
+                    if approx - last_reported >= 40:
+                        last_reported = approx
+                        on_progress(approx)
 
             return local_models.generate(
                 pid,
@@ -551,13 +884,47 @@ def default_ask_fn(
         pass
 
     def _ask(request: str, _idx: int) -> str:
+        chars = 0
+        last_reported = 0
+
+        def _on_text(delta: str) -> None:
+            nonlocal chars, last_reported
+            if not delta:
+                return
+            if telemetry is not None:
+                telemetry.feed_text(delta)
+            if on_progress is not None:
+                chars += len(delta)
+                approx = max(1, chars // 4)
+                if approx - last_reported >= 40:
+                    last_reported = approx
+                    on_progress(approx)
+
+        def _on_think(delta: str) -> None:
+            if delta and telemetry is not None:
+                telemetry.feed_thinking(delta)
+
+        def _on_note(note: str) -> None:
+            if note and telemetry is not None:
+                telemetry.feed_note(note)
+
+        def _on_step(_cid: str, label: str, _state: str, _detail: str, _call: Any) -> None:
+            if label and telemetry is not None:
+                telemetry.feed_note(str(label))
+
         with tempfile.TemporaryDirectory(prefix='app-', dir=str(scratch)) as cwd:
             handle = assistant_drivers.BaseTurnHandle()
             turn = assistant_drivers.TurnRequest(
                 prompt=request, cwd=cwd, full_access=False, mcp_command='',
                 model=str(author.get('model') or ''), effort=str(author.get('effort') or ''),
             )
-            callbacks = assistant_drivers.TurnCallbacks(on_permission_request=lambda *_: False)
+            callbacks = assistant_drivers.TurnCallbacks(
+                on_text_delta=_on_text,
+                on_thinking_delta=_on_think,
+                on_note=_on_note,
+                on_step=_on_step,
+                on_permission_request=lambda *_: False,
+            )
             return assistant_drivers.execute_provider_turn(author['spec'], turn, callbacks, handle, runtime)
 
     return _ask
@@ -637,6 +1004,7 @@ def generate_app_turn(
     error_context: dict[str, Any] | None = None,
     existing_db_path: Path | str | None = None,
     on_phase: Callable[[str], None] | None = None,
+    on_event: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
     """Generate or update a personal app with up to 2 automatic validation/init-repair turns."""
     active = author if author is not None else discover_active_author()
@@ -646,16 +1014,19 @@ def generate_app_turn(
             'error': 'Connect an AI agent or download an on-device model in System Settings → Actions & AI to generate apps.',
             'needs_agent': True,
         }
-    label = f"{active['provider_name']} · {active['model_label']}" if active else 'Assistant'
+    label = _author_display_label(active)
+    effort_id = str(active.get('effort') or '').strip().lower() if active else ''
+    effort_label = str(active.get('effort_label') or _format_effort_label(effort_id)).strip() if active else ''
     # Only the managed 4K-context CPU/on-device runtime needs the ultra-compact guide.
     compact = bool(active and active.get('provider_id') == 'local')
     phase_prefix = [f"Building with {label}"]
+    telemetry = _StreamTelemetry(label, on_event)
 
     def _on_tokens(tokens: int) -> None:
         if on_phase:
             on_phase(f'{phase_prefix[0]} ({tokens} tokens)…')
 
-    caller = ask_fn if ask_fn is not None else default_ask_fn(active, on_progress=_on_tokens)
+    caller = ask_fn if ask_fn is not None else default_ask_fn(active, on_progress=_on_tokens, telemetry=telemetry)
 
     attempt: dict[str, Any] | None = None
     problems: list[str] = []
@@ -664,9 +1035,11 @@ def generate_app_turn(
         if attempt_idx == 0:
             phase_prefix[0] = f"Building with {label}"
         else:
-            phase_prefix[0] = f'Fixing a problem (attempt {attempt_idx + 1}/{max_attempts})'
+            phase_prefix[0] = f'Polishing details automatically (pass {attempt_idx + 1}/{max_attempts})'
+        headline = f'{phase_prefix[0]}…'
         if on_phase:
-            on_phase(f'{phase_prefix[0]}…')
+            on_phase(headline)
+        telemetry.reset_attempt(attempt_idx + 1, max_attempts, headline)
         req = build_author_request(
             prompt,
             compact=compact,
@@ -679,6 +1052,8 @@ def generate_app_turn(
         raw = ''
         try:
             raw = caller(req, attempt_idx)
+            if ask_fn is not None and raw and not telemetry.raw_text:
+                telemetry.feed_text(raw)
             parsed = parse_author_reply(raw)
         except AuthorError as exc:
             if attempt_idx + 1 < max_attempts:
@@ -691,9 +1066,13 @@ def generate_app_turn(
             return {'ok': False, 'cannot': parsed['cannot'], 'error': parsed['cannot'], 'agent': label, 'attempts': attempt_idx + 1}
 
         if on_phase:
-            on_phase('Checking 4 layouts…')
+            on_phase('Verifying Light, Dark & Compact layouts…')
+        telemetry.set_stage('validating', 3, 'Verifying Light, Dark & Compact layouts…')
         report = personal_apps.validate_personal_app(parsed['manifest'], parsed['app_py'], origin='local')
         if report['ok']:
+            if on_phase:
+                on_phase('Boot-testing app in Bubblewrap sandbox…')
+            telemetry.set_stage('dry_run', 4, 'Boot-testing app in Bubblewrap sandbox…')
             init_err = _dry_run_check_init(parsed['manifest'], parsed['app_py'], existing_db_path=existing_db_path)
             if init_err is None:
                 return {
@@ -703,6 +1082,8 @@ def generate_app_turn(
                     'summary': parsed['summary'],
                     'validation': report,
                     'agent': label,
+                    'effort': effort_id,
+                    'effort_label': effort_label,
                     'attempts': attempt_idx + 1,
                     'repaired': attempt_idx > 0,
                 }

@@ -17,6 +17,7 @@
 #import "../kit/LumenPrivate.h"
 #import "../kit/LumenMarkdown.inc"
 #import "../kit/LumenBeside.inc"
+#import "../kit/LumenTask.h"
 #include "app-icons.h"
 #include <ctype.h>
 #include <errno.h>
@@ -1001,11 +1002,13 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
     NSDictionary *lastError;
 
     int workerFD;
+    int workerErrFD;
     pid_t workerPID;
     int listenFD;
     int inotifyFD;
     int inotifyWD;
     NSMutableData *workerBuf;
+    NSMutableData *workerErrBuf;
     NSMutableArray *ipcClients;
     NSMutableArray *queuedPanelPaths;
     NSInteger nextReqID;
@@ -1044,6 +1047,13 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
 - (void)handleWorkerMessage:(NSDictionary *)msg;
 - (void)handlePanelRequest:(NSDictionary *)msg;
 - (void)handleServiceRequest:(NSDictionary *)msg;
+- (void)showErrorBanner:(NSDictionary *)err;
+- (void)drainWorkerErrFD;
+- (BOOL)revealNode:(NSDictionary *)node targetID:(NSString *)cid changed:(BOOL *)changed;
+- (CGFloat)measuredFormHeightForNode:(NSDictionary *)node width:(CGFloat)w;
+- (CGFloat)toolbarItemWidth:(NSDictionary *)c;
+- (CGFloat)toolbarNaturalHeightForNode:(NSDictionary *)node width:(CGFloat)w;
+- (void)layoutTableColumns:(NSTableView *)tv availableWidth:(CGFloat)avail;
 - (void)focusControlID:(NSString *)cid;
 @end
 
@@ -1065,11 +1075,13 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
         editorLastSent = [NSMutableDictionary new];
         controlNodeByView = [NSMutableDictionary new];
         workerFD = -1;
+        workerErrFD = -1;
         workerPID = -1;
         listenFD = -1;
         inotifyFD = -1;
         inotifyWD = -1;
         workerBuf = [NSMutableData new];
+        workerErrBuf = [NSMutableData new];
         ipcClients = [NSMutableArray new];
         queuedPanelPaths = [NSMutableArray new];
         nextReqID = 1;
@@ -1088,7 +1100,7 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
     [viewsByID release]; [nodeSpecsByID release]; [tableDataByID release];
     [tableColsByID release]; [activeTabByID release]; [splitShowDetailByID release];
     [bindingActions release]; [menuItemsByAction release]; [customMenuItems release]; [editorLastSent release];
-    [controlNodeByView release]; [workerBuf release]; [ipcClients release]; [queuedPanelPaths release];
+    [controlNodeByView release]; [workerBuf release]; [workerErrBuf release]; [ipcClients release]; [queuedPanelPaths release];
     [lastError release]; [pendingSavePath release]; [pendingSaveTemp release]; [pendingSaveCallID release];
     [super dealloc];
 }
@@ -1161,30 +1173,54 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
     if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0) return;
     fcntl(sv[0], F_SETFD, FD_CLOEXEC);
     fcntl(sv[0], F_SETFL, O_NONBLOCK);
+    int errPipe[2] = {-1, -1};
+    if (pipe2(errPipe, O_CLOEXEC) != 0) {
+        errPipe[0] = -1;
+        errPipe[1] = -1;
+    }
     NSString *sdkDir = resolveDesktopSDKDir();
     NSString *workerPy = [sdkDir stringByAppendingPathComponent:@"lumen_app_worker.py"];
+    const char *workerPyPath = [workerPy fileSystemRepresentation];
+    const char *appDirPath = [appDir fileSystemRepresentation];
     pid_t pid = fork();
     if (pid == 0) {
         close(sv[0]);
+        if (errPipe[0] >= 0) close(errPipe[0]);
+        if (errPipe[1] >= 0) {
+            dup2(errPipe[1], STDERR_FILENO);
+            close(errPipe[1]);
+        }
         char fdBuf[16];
         snprintf(fdBuf, sizeof(fdBuf), "%d", sv[1]);
-        char *argv[] = {"/usr/bin/python3", "-B", (char *)[workerPy UTF8String],
-                        "--launch", (char *)[appDir UTF8String], fdBuf, NULL};
+        char *argv[] = {"/usr/bin/python3", "-B", (char *)workerPyPath,
+                        "--launch", (char *)appDirPath, fdBuf, NULL};
         execv("/usr/bin/python3", argv);
         _exit(127);
     }
     close(sv[1]);
+    if (errPipe[1] >= 0) close(errPipe[1]);
     if (pid < 0) {
         close(sv[0]);
+        if (errPipe[0] >= 0) close(errPipe[0]);
         return;
     }
     workerFD = sv[0];
     workerPID = pid;
     [workerBuf setLength:0];
-    [[NSRunLoop currentRunLoop] addEvent:(void *)(intptr_t)workerFD
-                                    type:ET_RDESC
-                                 watcher:self
-                                 forMode:NSDefaultRunLoopMode];
+    [workerErrBuf setLength:0];
+    NSRunLoop *rl = [NSRunLoop currentRunLoop];
+    [rl addEvent:(void *)(intptr_t)workerFD
+            type:ET_RDESC
+         watcher:self
+         forMode:NSDefaultRunLoopMode];
+    if (errPipe[0] >= 0) {
+        fcntl(errPipe[0], F_SETFL, O_NONBLOCK);
+        workerErrFD = errPipe[0];
+        [rl addEvent:(void *)(intptr_t)workerErrFD
+                type:ET_RDESC
+             watcher:self
+             forMode:NSDefaultRunLoopMode];
+    }
 }
 
 - (void)stopWorker {
@@ -1199,6 +1235,11 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
         close(workerFD);
         workerFD = -1;
     }
+    if (workerErrFD >= 0) {
+        [[NSRunLoop currentRunLoop] removeEvent:(void *)(intptr_t)workerErrFD type:ET_RDESC forMode:NSDefaultRunLoopMode all:YES];
+        close(workerErrFD);
+        workerErrFD = -1;
+    }
     if (workerPID > 0) {
         int status = 0;
         if (waitpid(workerPID, &status, WNOHANG) == 0) {
@@ -1206,6 +1247,33 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
             waitpid(workerPID, &status, 0);
         }
         workerPID = -1;
+    }
+}
+
+- (void)drainWorkerErrFD {
+    if (workerErrFD < 0) return;
+    char buf[4096];
+    for (;;) {
+        ssize_t n = read(workerErrFD, buf, sizeof(buf));
+        if (n > 0) {
+            NSUInteger cur = [workerErrBuf length];
+            if (cur < 16384) {
+                NSUInteger take = MIN((NSUInteger)n, (NSUInteger)(16384 - cur));
+                [workerErrBuf appendBytes:buf length:take];
+            }
+        } else if (n == 0) {
+            [[NSRunLoop currentRunLoop] removeEvent:(void *)(intptr_t)workerErrFD type:ET_RDESC forMode:NSDefaultRunLoopMode all:YES];
+            close(workerErrFD);
+            workerErrFD = -1;
+            break;
+        } else {
+            if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+            if (errno == EINTR) continue;
+            [[NSRunLoop currentRunLoop] removeEvent:(void *)(intptr_t)workerErrFD type:ET_RDESC forMode:NSDefaultRunLoopMode all:YES];
+            close(workerErrFD);
+            workerErrFD = -1;
+            break;
+        }
     }
 }
 
@@ -1393,8 +1461,8 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
         [NSString stringWithFormat:@"'%@'", [dest stringByReplacingOccurrencesOfString:@"'" withString:@"\\'"]]];
     NSTask *task = [NSTask launchedTaskWithLaunchPath:@"/usr/bin/python3"
                                             arguments:[NSArray arrayWithObjects:@"-B", @"-c", py, nil]];
-    [task waitUntilExit];
-    if ([task terminationStatus] == 0) {
+    BOOL ended = LMTaskEnded(task);
+    if (ended && [task terminationStatus] == 0) {
         [self showToast:[NSString stringWithFormat:@"Exported %@ (personal data stripped)", [dest lastPathComponent]]];
     } else {
         [self showToast:@"Could not export app bundle."];
@@ -1520,6 +1588,7 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
         [NSNumber numberWithDouble:lastReloadMs], @"last_reload_ms",
         [NSNumber numberWithInteger:rev], @"rev",
         focus ?: [NSDictionary dictionary], @"focus",
+        activeTabByID ?: [NSDictionary dictionary], @"active_tabs",
         state ?: [NSDictionary dictionary], @"state",
         nil];
     NSData *d = [NSJSONSerialization dataWithJSONObject:dump options:0 error:NULL];
@@ -1625,6 +1694,10 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
         if (relevant) [self reloadAppFromDisk:nil];
         return;
     }
+    if (fd == workerErrFD) {
+        [self drainWorkerErrFD];
+        return;
+    }
     if (fd == workerFD) {
         char chunk[65536];
         for (;;) {
@@ -1636,6 +1709,31 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
                 close(workerFD);
                 workerFD = -1;
                 if (requestPending) [self clearBusyIndicator];
+                [self drainWorkerErrFD];
+                int exitCode = -1;
+                if (workerPID > 0) {
+                    int status = 0;
+                    pid_t reaped = waitpid(workerPID, &status, WNOHANG);
+                    if (reaped > 0) {
+                        exitCode = WIFEXITED(status) ? WEXITSTATUS(status) : -WTERMSIG(status);
+                        workerPID = -1;
+                    }
+                }
+                if (!shuttingDown && !stoppingWorker) {
+                    NSString *errText = [workerErrBuf length]
+                        ? [[[NSString alloc] initWithData:workerErrBuf encoding:NSUTF8StringEncoding] autorelease]
+                        : @"";
+                    NSString *trimmed = [(errText ?: @"") stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+                    NSString *firstLine = [[trimmed componentsSeparatedByString:@"\n"] lastObject] ?: @"";
+                    NSString *summary = [firstLine length]
+                        ? [NSString stringWithFormat:@"App worker stopped: %@", firstLine]
+                        : [NSString stringWithFormat:@"App worker stopped unexpectedly (exit %d).", exitCode];
+                    [self showErrorBanner:[NSDictionary dictionaryWithObjectsAndKeys:
+                        summary, @"message",
+                        [trimmed length] ? trimmed : summary, @"traceback",
+                        @"WorkerExit", @"exc_type",
+                        nil]];
+                }
                 break;
             } else {
                 if (errno == EAGAIN || errno == EWOULDBLOCK) break;
@@ -1861,7 +1959,7 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
     [[inPipe fileHandleForWriting] writeData:payload];
     [[inPipe fileHandleForWriting] closeFile];
     NSData *outData = [[outPipe fileHandleForReading] readDataToEndOfFile];
-    [task waitUntilExit];
+    LMTaskEnded(task);
     id replyObj = [NSJSONSerialization JSONObjectWithData:outData options:0 error:NULL];
     NSMutableDictionary *reply = [replyObj isKindOfClass:[NSDictionary class]]
         ? [[replyObj mutableCopy] autorelease]
@@ -1893,7 +1991,12 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
 }
 
 - (void)dispatchActionNamed:(NSString *)action args:(NSDictionary *)args {
-    if (![action length] || workerFD < 0) return;
+    if (![action length] || shuttingDown) return;
+    if (workerFD < 0) {
+        [self spawnWorker];
+        if (workerFD < 0) return;
+        [self sendWorkerInit:YES];
+    }
     [self flushFormFieldsToState];
     NSInteger req = nextReqID++;
     activeReqID = req;
@@ -1911,16 +2014,106 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
     [self armActivityDelay];
 }
 
+- (BOOL)revealNode:(NSDictionary *)node targetID:(NSString *)cid changed:(BOOL *)changed {
+    if (![node isKindOfClass:[NSDictionary class]] || ![cid length]) return NO;
+    NSString *nid = jStr(node, @"id");
+    if ([nid isEqualToString:cid]) return YES;
+    NSString *ntype = jStr(node, @"type");
+    if ([ntype isEqualToString:@"form"]) {
+        for (NSDictionary *f in jArr(node, @"fields")) {
+            if ([jStr(f, @"key") isEqualToString:cid]) return YES;
+        }
+        return NO;
+    }
+    if ([ntype isEqualToString:@"tabs"] || [ntype isEqualToString:@"tab_sidebar"]) {
+        NSArray *pages = jArr(node, @"pages");
+        for (NSUInteger i = 0; i < [pages count]; i++) {
+            NSDictionary *pg = [pages objectAtIndex:i];
+            NSString *pid = jStr(pg, @"id");
+            BOOL match = [pid isEqualToString:cid] ||
+                [self revealNode:jDict(pg, @"view") targetID:cid changed:changed];
+            if (match) {
+                NSInteger cur = [[activeTabByID objectForKey:nid] integerValue];
+                if (cur != (NSInteger)i) {
+                    [activeTabByID setObject:[NSNumber numberWithInteger:(NSInteger)i] forKey:nid];
+                    id tv = [viewsByID objectForKey:nid];
+                    if ([tv isKindOfClass:[NSView class]]) {
+                        for (NSView *sub in [(NSView *)tv subviews]) {
+                            if ([sub isKindOfClass:[LMSegments class]]) {
+                                [(LMSegments *)sub setSelectedIndex:(NSInteger)i];
+                                break;
+                            }
+                        }
+                    }
+                    NSString *rawBind = jStr(node, @"selected");
+                    if (![rawBind length]) rawBind = jStr(node, @"value");
+                    if ([rawBind hasPrefix:@"$"] && [rawBind length] > 1) {
+                        NSString *bval = [pid length] ? pid : jStr(pg, @"title");
+                        [state setObject:bval forKey:[rawBind substringFromIndex:1]];
+                    }
+                    if (changed) *changed = YES;
+                }
+                return YES;
+            }
+        }
+        return NO;
+    }
+    if ([ntype isEqualToString:@"split"]) {
+        if ([self revealNode:jDict(node, @"sidebar") targetID:cid changed:changed]) {
+            if ([[splitShowDetailByID objectForKey:nid] boolValue]) {
+                [splitShowDetailByID setObject:[NSNumber numberWithBool:NO] forKey:nid];
+                if (changed) *changed = YES;
+            }
+            return YES;
+        }
+        if ([self revealNode:jDict(node, @"detail") targetID:cid changed:changed]) {
+            if (![[splitShowDetailByID objectForKey:nid] boolValue]) {
+                [splitShowDetailByID setObject:[NSNumber numberWithBool:YES] forKey:nid];
+                if (changed) *changed = YES;
+            }
+            return YES;
+        }
+        return NO;
+    }
+    if ([ntype isEqualToString:@"scroll"]) {
+        return [self revealNode:jDict(node, @"child") targetID:cid changed:changed];
+    }
+    for (NSDictionary *ch in jArr(node, @"children")) {
+        if ([self revealNode:ch targetID:cid changed:changed]) return YES;
+    }
+    return NO;
+}
+
 - (void)focusControlID:(NSString *)cid {
-    id v = [viewsByID objectForKey:cid];
-    if (v) { [window makeFirstResponder:v]; return; }
-    for (NSString *nid in viewsByID) {
-        id cand = [viewsByID objectForKey:nid];
-        if ([cand isKindOfClass:[LMForm class]]) {
-            NSTextField *tf = [(LMForm *)cand fieldForKey:cid];
-            if (tf) { [window makeFirstResponder:tf]; return; }
+    if (![cid length]) return;
+    BOOL changed = NO;
+    [self revealNode:jDict(manifest, @"root") targetID:cid changed:&changed];
+    if (changed) [self layoutChrome];
+
+    NSView *target = [viewsByID objectForKey:cid];
+    if (!target) {
+        for (NSString *nid in viewsByID) {
+            id cand = [viewsByID objectForKey:nid];
+            if ([cand isKindOfClass:[LMForm class]]) {
+                NSTextField *tf = [(LMForm *)cand fieldForKey:cid];
+                if (tf) { target = tf; break; }
+            }
         }
     }
+    if (!target) return;
+    // Scroll any ancestor scroll views so the revealed field or tab target is visible.
+    NSView *cursor = target;
+    while (cursor) {
+        NSScrollView *sv = [cursor enclosingScrollView];
+        if (!sv) break;
+        NSView *doc = [sv documentView];
+        if (doc && doc != target) {
+            NSRect r = [doc convertRect:[target bounds] fromView:target];
+            [doc scrollRectToVisible:NSInsetRect(r, 0, -16)];
+        }
+        cursor = sv;
+    }
+    [window makeFirstResponder:target];
 }
 
 - (void)performMenuCommand:(NSMenuItem *)item {
@@ -1946,10 +2139,17 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
     [menuItemsByAction removeAllObjects];
     NSMenu *mainMenu = [NSApp mainMenu];
     if (!mainMenu) {
-        NSMenu *taskMenu = LMUtilityMenu(appName, @"Actions", YES);
+        NSString *procName = [[NSProcessInfo processInfo] processName];
+        NSMenu *taskMenu = LMUtilityMenu(procName, @"Actions", YES);
         (void)taskMenu;
         mainMenu = [NSApp mainMenu];
+        [[mainMenu itemAtIndex:0] setTitle:appName];
         NSMenu *appMenu = [[mainMenu itemAtIndex:0] submenu];
+        for (NSMenuItem *mi in [appMenu itemArray]) {
+            if (sel_isEqual([mi action], @selector(terminate:))) {
+                [mi setTitle:[NSString stringWithFormat:@"Quit %@", appName]];
+            }
+        }
         [appMenu insertItem:[NSMenuItem separatorItem] atIndex:0];
         NSMenuItem *shareItem = [appMenu insertItemWithTitle:@"Share App…" action:@selector(shareApp:) keyEquivalent:@"" atIndex:0];
         [shareItem setTarget:self];
@@ -2033,6 +2233,7 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
                                                       labels:labels
                                                       target:self
                                                       action:@selector(tabSegmentChanged:)] autorelease];
+        [seg setEqualWidths:NO];
         [controlNodeByView setObject:nid forKey:[NSValue valueWithNonretainedObject:seg]];
         [tv addSubview:seg];
         NSInteger activeIdx = [[activeTabByID objectForKey:nid] integerValue];
@@ -2096,6 +2297,7 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
                                                       labels:jArr(node, @"options")
                                                       target:self
                                                       action:@selector(segmentsChanged:)] autorelease];
+        [seg setEqualWidths:NO];
         [controlNodeByView setObject:nid forKey:[NSValue valueWithNonretainedObject:seg]];
         view = seg;
     } else if ([ntype isEqualToString:@"search"] || [ntype isEqualToString:@"field"]) {
@@ -2265,6 +2467,8 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
                 }
             }
             [tv reloadData];
+            CGFloat tavail = NSWidth([(NSScrollView *)view frame]) - 18.0;
+            if (tavail > 120.0) [self layoutTableColumns:tv availableWidth:tavail];
             NSString *sel = resolveValue([node objectForKey:@"selected"], state);
             if ([sel length]) {
                 for (NSUInteger r = 0; r < [rows count]; r++) {
@@ -2295,6 +2499,28 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
             NSString *val = resolveValue([node objectForKey:@"value"], state);
             NSInteger idx = [opts indexOfObject:val];
             if (idx != NSNotFound) [ch selectItemAtIndex:idx];
+        } else if ([ntype isEqualToString:@"tabs"] || [ntype isEqualToString:@"tab_sidebar"]) {
+            NSString *rawBind = jStr(node, @"selected");
+            if (![rawBind length]) rawBind = jStr(node, @"value");
+            if ([rawBind hasPrefix:@"$"] && [rawBind length] > 1) {
+                NSString *wanted = resolveValue(rawBind, state);
+                NSArray *pages = jArr(node, @"pages");
+                if ([wanted length]) {
+                    for (NSUInteger pi = 0; pi < [pages count]; pi++) {
+                        NSDictionary *pg = [pages objectAtIndex:pi];
+                        if ([jStr(pg, @"id") isEqualToString:wanted] || [jStr(pg, @"title") isEqualToString:wanted]) {
+                            [activeTabByID setObject:[NSNumber numberWithInteger:(NSInteger)pi] forKey:nid];
+                            for (NSView *sv in [(NSView *)view subviews]) {
+                                if ([sv isKindOfClass:[LMSegments class]]) {
+                                    [(LMSegments *)sv setSelectedIndex:(NSInteger)pi];
+                                    break;
+                                }
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
         } else if ([ntype isEqualToString:@"segments"]) {
             LMSegments *seg = (LMSegments *)view;
             NSArray *opts = jArr(node, @"options");
@@ -2349,17 +2575,112 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
     buildingUI = NO;
 }
 
+static CGFloat measureSegmentsWidth(LMSegments *seg) {
+    if (!seg) return 148.0;
+    CGFloat minW = [seg minimumSingleLineWidth];
+    return MAX(120.0, ceil(minW) + 8.0);
+}
+
+static CGFloat measureChoiceWidth(NSDictionary *node, NSDictionary *state) {
+    id rawOpts = resolveRawValue([node objectForKey:@"options"], state);
+    NSArray *opts = [rawOpts isKindOfClass:[NSArray class]] ? rawOpts : [NSArray array];
+    CGFloat best = 96.0;
+    NSDictionary *attrs = [NSDictionary dictionaryWithObject:LMFontWeight(13, 500) forKey:NSFontAttributeName];
+    for (id opt in opts) {
+        NSString *s = [opt description] ?: @"";
+        best = MAX(best, ceil([s sizeWithAttributes:attrs].width));
+    }
+    return MAX(140.0, MIN(320.0, best + 52.0));
+}
+
+static CGFloat measureButtonWidth(NSDictionary *node) {
+    NSString *lbl = jStr(node, @"label");
+    CGFloat textW = [lbl length] ? LMStableTextWidth(lbl, 14.0, LMTypeSemiBoldWeight) : 0.0;
+    CGFloat pad = [jStr(node, @"icon") length] ? 54.0 : 32.0;
+    return MAX(76.0, ceil(textW + pad));
+}
+
+- (CGFloat)toolbarItemWidth:(NSDictionary *)c {
+    NSString *ct = jStr(c, @"type");
+    if ([ct isEqualToString:@"button"]) return measureButtonWidth(c);
+    if ([ct isEqualToString:@"segments"]) {
+        id v = [viewsByID objectForKey:jStr(c, @"id")];
+        if ([v isKindOfClass:[LMSegments class]]) return measureSegmentsWidth((LMSegments *)v);
+        return 180.0;
+    }
+    if ([ct isEqualToString:@"choice"]) return measureChoiceWidth(c, state);
+    if ([ct isEqualToString:@"search"]) return 200.0;
+    return 148.0;
+}
+
+- (CGFloat)toolbarNaturalHeightForNode:(NSDictionary *)node width:(CGFloat)w {
+    NSArray *ch = jArr(node, @"children");
+    if (![ch count]) return 36.0;
+    CGFloat x = 0, y = 4;
+    for (NSDictionary *c in ch) {
+        CGFloat iw = MIN([self toolbarItemWidth:c], MAX(64.0, w));
+        if (x > 0 && x + iw > w) {
+            x = 0;
+            y += 38.0;
+        }
+        x += iw + 8.0;
+    }
+    return y + 36.0;
+}
+
+- (void)layoutTableColumns:(NSTableView *)tv availableWidth:(CGFloat)avail {
+    NSArray *cols = [tv tableColumns];
+    NSUInteger count = [cols count];
+    if (!count) return;
+    NSDictionary *hdrAttrs = [NSDictionary dictionaryWithObject:LMFontWeight(12, 600) forKey:NSFontAttributeName];
+    CGFloat *mins = calloc(count, sizeof(CGFloat));
+    CGFloat totalMin = 0.0;
+    for (NSUInteger i = 0; i < count; i++) {
+        NSTableColumn *tc = [cols objectAtIndex:i];
+        NSString *title = [[tc headerCell] stringValue] ?: @"";
+        CGFloat w = MAX(88.0, ceil([title sizeWithAttributes:hdrAttrs].width) + 28.0);
+        mins[i] = w;
+        totalMin += w;
+    }
+    if (totalMin <= avail && totalMin > 0.0) {
+        CGFloat extra = avail - totalMin;
+        for (NSUInteger i = 0; i < count; i++) {
+            NSTableColumn *tc = [cols objectAtIndex:i];
+            CGFloat share = floor(extra * (mins[i] / totalMin));
+            [tc setWidth:mins[i] + share];
+        }
+        [tv sizeLastColumnToFit];
+    } else {
+        for (NSUInteger i = 0; i < count; i++) {
+            NSTableColumn *tc = [cols objectAtIndex:i];
+            [tc setWidth:mins[i]];
+        }
+        NSRect tf = [tv frame];
+        [tv setFrame:NSMakeRect(NSMinX(tf), NSMinY(tf), totalMin, NSHeight(tf))];
+    }
+    free(mins);
+}
+
 - (CGFloat)formPreferredHeight:(NSDictionary *)node unbounded:(BOOL)unbounded {
     NSUInteger fields = [jArr(node, @"fields") count];
     NSUInteger pairs = [jArr(node, @"pairs") count];
     NSUInteger rows = fields > pairs ? (fields - pairs) : 1;
-    CGFloat h = MAX(156.0, 96.0 + (CGFloat)rows * 66.0);
-    return unbounded ? h : MIN(420.0, h);
+    CGFloat h = MAX(172.0, 112.0 + (CGFloat)rows * 74.0);
+    return unbounded ? h : MIN(460.0, h);
+}
+
+- (CGFloat)measuredFormHeightForNode:(NSDictionary *)node width:(CGFloat)w {
+    id v = [viewsByID objectForKey:jStr(node, @"id")];
+    if ([v isKindOfClass:[LMForm class]]) {
+        CGFloat ch = [(LMForm *)v contentHeightForWidth:MAX(180.0, w)];
+        if (ch > 0.0) return ceil(ch) + 6.0;
+    }
+    return [self formPreferredHeight:node unbounded:YES];
 }
 
 - (CGFloat)naturalHeightForNode:(NSDictionary *)node width:(CGFloat)w {
     NSString *ntype = jStr(node, @"type");
-    if ([ntype isEqualToString:@"toolbar"]) return 40.0;
+    if ([ntype isEqualToString:@"toolbar"]) return [self toolbarNaturalHeightForNode:node width:w];
     if ([ntype isEqualToString:@"segments"] || [ntype isEqualToString:@"search"] ||
         [ntype isEqualToString:@"field"] || [ntype isEqualToString:@"choice"] ||
         [ntype isEqualToString:@"switch"] || [ntype isEqualToString:@"button"]) return 34.0;
@@ -2367,7 +2688,7 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
     if ([ntype isEqualToString:@"stat"]) return 68.0;
     if ([ntype isEqualToString:@"chart"]) return 160.0;
     if ([ntype isEqualToString:@"image"]) return MAX(64.0, MIN(420.0, (CGFloat)jDouble(node, @"height", 148.0)));
-    if ([ntype isEqualToString:@"form"]) return [self formPreferredHeight:node unbounded:YES];
+    if ([ntype isEqualToString:@"form"]) return [self measuredFormHeightForNode:node width:w];
     if ([ntype isEqualToString:@"table"] || [ntype isEqualToString:@"list"]) return 190.0;
     if ([ntype isEqualToString:@"editor"]) return 140.0;
     if ([ntype isEqualToString:@"markdown"] || [ntype isEqualToString:@"html_preview"]) return MAX(360.0, (CGFloat)jDouble(node, @"height", 360.0));
@@ -2436,13 +2757,13 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
             NSUInteger flexCount = 0;
             for (NSDictionary *c in ch) {
                 NSString *ct = jStr(c, @"type");
-                if ([ct isEqualToString:@"button"]) fixedTotal += MAX(96.0, MIN(160.0, [jStr(c, @"label") length] * 8.5 + 42.0));
+                if ([ct isEqualToString:@"button"]) fixedTotal += measureButtonWidth(c);
                 else flexCount++;
             }
             CGFloat flexW = flexCount ? MAX(60, (avail - fixedTotal) / flexCount) : 0;
             for (NSDictionary *c in ch) {
                 NSString *ct = jStr(c, @"type");
-                CGFloat w = [ct isEqualToString:@"button"] ? MAX(96.0, MIN(160.0, [jStr(c, @"label") length] * 8.5 + 42.0)) : flexW;
+                CGFloat w = [ct isEqualToString:@"button"] ? measureButtonWidth(c) : flexW;
                 if ([ct isEqualToString:@"button"]) {
                     CGFloat bh = MIN(34.0, NSHeight(rect));
                     CGFloat by = floor((NSHeight(rect) - bh) * 0.5);
@@ -2453,19 +2774,20 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
                 x += w + gap;
             }
         } else {
+            BOOL insideScroll = ([view enclosingScrollView] != nil);
             CGFloat y = 0;
             CGFloat fixedH = 0;
             NSUInteger flexCount = 0;
             for (NSDictionary *c in ch) {
                 NSString *ct = jStr(c, @"type");
-                if ([ct isEqualToString:@"toolbar"]) fixedH += 40;
+                if ([ct isEqualToString:@"toolbar"]) fixedH += [self toolbarNaturalHeightForNode:c width:NSWidth(rect)];
                 else if ([ct isEqualToString:@"segments"] || [ct isEqualToString:@"search"] || [ct isEqualToString:@"field"] || [ct isEqualToString:@"choice"] || [ct isEqualToString:@"switch"] || [ct isEqualToString:@"button"]) fixedH += 34;
                 else if ([ct isEqualToString:@"text"]) fixedH += 24;
                 else if ([ct isEqualToString:@"stack"] && [jStr(c, @"axis") isEqualToString:@"horizontal"]) fixedH += [self naturalHeightForNode:c width:NSWidth(rect)];
                 else if ([ct isEqualToString:@"chart"]) fixedH += 160;
                 else if ([ct isEqualToString:@"image"]) fixedH += MAX(64.0, MIN(420.0, (CGFloat)jDouble(c, @"height", 148.0)));
                 else if ([ct isEqualToString:@"group"]) fixedH += [self naturalHeightForNode:c width:NSWidth(rect)];
-                else if ([ct isEqualToString:@"form"]) fixedH += [self formPreferredHeight:c unbounded:(NSHeight(rect) > 700.0)];
+                else if ([ct isEqualToString:@"form"] && insideScroll) fixedH += [self measuredFormHeightForNode:c width:NSWidth(rect)];
                 else flexCount++;
             }
             CGFloat remain = MAX(0, NSHeight(rect) - gap * (n - 1) - fixedH);
@@ -2473,14 +2795,14 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
             for (NSDictionary *c in ch) {
                 NSString *ct = jStr(c, @"type");
                 CGFloat h = flexH;
-                if ([ct isEqualToString:@"toolbar"]) h = 40;
+                if ([ct isEqualToString:@"toolbar"]) h = [self toolbarNaturalHeightForNode:c width:NSWidth(rect)];
                 else if ([ct isEqualToString:@"segments"] || [ct isEqualToString:@"search"] || [ct isEqualToString:@"field"] || [ct isEqualToString:@"choice"] || [ct isEqualToString:@"switch"] || [ct isEqualToString:@"button"]) h = 34;
                 else if ([ct isEqualToString:@"text"]) h = 24;
                 else if ([ct isEqualToString:@"stack"] && [jStr(c, @"axis") isEqualToString:@"horizontal"]) h = [self naturalHeightForNode:c width:NSWidth(rect)];
                 else if ([ct isEqualToString:@"chart"]) h = 160;
                 else if ([ct isEqualToString:@"image"]) h = MAX(64.0, MIN(420.0, (CGFloat)jDouble(c, @"height", 148.0)));
                 else if ([ct isEqualToString:@"group"]) h = [self naturalHeightForNode:c width:NSWidth(rect)];
-                else if ([ct isEqualToString:@"form"]) h = [self formPreferredHeight:c unbounded:(NSHeight(rect) > 700.0)];
+                else if ([ct isEqualToString:@"form"] && insideScroll) h = [self measuredFormHeightForNode:c width:NSWidth(rect)];
                 [self layoutNode:c inRect:NSMakeRect(0, y, NSWidth(rect), h)];
                 y += h + gap;
             }
@@ -2489,26 +2811,22 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
         NSArray *ch = jArr(node, @"children");
         CGFloat x = 0, y = 4;
         for (NSDictionary *c in ch) {
-            NSString *ct = jStr(c, @"type");
-            CGFloat w = [ct isEqualToString:@"button"] ? MAX(104, [jStr(c, @"label") length] * 9 + 52)
-                      : ([ct isEqualToString:@"search"] ? 180 : 148);
+            CGFloat w = MIN([self toolbarItemWidth:c], MAX(64.0, NSWidth(rect)));
             if (x > 0 && x + w > NSWidth(rect)) {
                 x = 0; y += 38;
             }
-            [self layoutNode:c inRect:NSMakeRect(x, y, MIN(w, NSWidth(rect)), 32)];
+            [self layoutNode:c inRect:NSMakeRect(x, y, w, 32)];
             x += w + 8;
         }
     } else if ([ntype isEqualToString:@"table"]) {
         if ([view isKindOfClass:[NSScrollView class]]) {
             NSTableView *tv = (NSTableView *)[(NSScrollView *)view documentView];
-            NSArray *cols = [tv tableColumns];
-            NSUInteger count = [cols count];
-            if (count > 0) {
-                CGFloat avail = MAX(68.0 * count, NSWidth(rect) - 22.0);
-                CGFloat colW = floor(avail / (CGFloat)count);
-                for (NSTableColumn *tc in cols) [tc setWidth:colW];
-                [tv sizeLastColumnToFit];
-            }
+            CGFloat avail = MAX(120.0, NSWidth(rect) - 18.0);
+            [self layoutTableColumns:tv availableWidth:avail];
+        }
+    } else if ([ntype isEqualToString:@"form"]) {
+        if ([view isKindOfClass:[LMForm class]] && [view enclosingScrollView] != nil) {
+            [(LMForm *)view setHasVerticalScroller:NO];
         }
     } else if ([ntype isEqualToString:@"split"]) {
         BOOL compact = NSWidth(rect) < 680.0;
@@ -2547,7 +2865,8 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
         if (activeIdx < 0 || activeIdx >= (NSInteger)[pages count]) activeIdx = 0;
         for (NSView *sv in [view subviews]) {
             if ([sv isKindOfClass:[LMSegments class]]) {
-                [sv setFrame:NSMakeRect(0, 0, MIN(NSWidth(rect), 420), 32)];
+                CGFloat sw = MIN(NSWidth(rect), MAX(180.0, measureSegmentsWidth((LMSegments *)sv)));
+                [sv setFrame:NSMakeRect(0, 0, sw, 32)];
                 break;
             }
         }
@@ -2637,7 +2956,19 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
 
 - (void)tabSegmentChanged:(id)sender {
     NSString *nid = [self nodeIDForObject:sender];
-    [activeTabByID setObject:[NSNumber numberWithInteger:[(LMSegments *)sender selectedIndex]] forKey:nid];
+    NSInteger idx = [(LMSegments *)sender selectedIndex];
+    [activeTabByID setObject:[NSNumber numberWithInteger:idx] forKey:nid];
+    NSDictionary *spec = [nodeSpecsByID objectForKey:nid];
+    NSString *rawBind = jStr(spec, @"selected");
+    if (![rawBind length]) rawBind = jStr(spec, @"value");
+    if ([rawBind hasPrefix:@"$"] && [rawBind length] > 1) {
+        NSArray *pages = jArr(spec, @"pages");
+        if (idx >= 0 && idx < (NSInteger)[pages count]) {
+            NSDictionary *pg = [pages objectAtIndex:(NSUInteger)idx];
+            NSString *val = [jStr(pg, @"id") length] ? jStr(pg, @"id") : jStr(pg, @"title");
+            [state setObject:val forKey:[rawBind substringFromIndex:1]];
+        }
+    }
     [self layoutChrome];
 }
 

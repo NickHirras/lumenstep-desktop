@@ -8,9 +8,11 @@ revision undo/redo, AI turns, `.lumenapp` export/import, and live reload IPC to
 from __future__ import annotations
 
 from copy import deepcopy
+import difflib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import socket
 import subprocess
@@ -91,15 +93,138 @@ def _progress_callback(req: dict[str, Any]):
     if not any(target.is_relative_to(root) for root in allowed_roots):
         return None
 
-    def _write(msg: str) -> None:
+    def _write(payload: Any) -> None:
         try:
             tmp = target.with_suffix(target.suffix + '.tmp')
-            tmp.write_text(str(msg), encoding='utf-8')
+            if target.suffix == '.json':
+                if isinstance(payload, dict):
+                    text = json.dumps(payload)
+                else:
+                    text = json.dumps({'headline': str(payload)})
+            else:
+                text = str(payload.get('headline') if isinstance(payload, dict) else payload)
+            tmp.write_text(text, encoding='utf-8')
             os.replace(tmp, target)
         except OSError:
             pass
 
     return _write
+
+
+def _build_artifact_summary(
+    manifest: dict[str, Any],
+    app_py: str,
+    *,
+    base_manifest: dict[str, Any] | None = None,
+    base_py: str | None = None,
+) -> dict[str, Any]:
+    new_json = json.dumps(manifest, indent=2) + '\n'
+    old_json = (json.dumps(base_manifest, indent=2) + '\n') if base_manifest is not None else ''
+    old_py = base_py or ''
+
+    diff_lines: list[str] = []
+    added = 0
+    removed = 0
+    if base_manifest is not None or base_py is not None:
+        for fname, a_txt, b_txt in (
+            ('app.json', old_json, new_json),
+            ('app.py', old_py, app_py),
+        ):
+            if a_txt == b_txt:
+                continue
+            chunk = list(difflib.unified_diff(
+                a_txt.splitlines(),
+                b_txt.splitlines(),
+                fromfile=f'a/{fname}',
+                tofile=f'b/{fname}',
+                n=2,
+                lineterm='',
+            ))
+            for ln in chunk:
+                if ln.startswith('+') and not ln.startswith('+++'):
+                    added += 1
+                elif ln.startswith('-') and not ln.startswith('---'):
+                    removed += 1
+            diff_lines.extend(chunk)
+    else:
+        added = len(new_json.splitlines()) + len(app_py.splitlines())
+        diff_lines.append('--- /dev/null')
+        diff_lines.append('+++ b/app.json')
+        for ln in new_json.splitlines()[:48]:
+            diff_lines.append('+' + ln)
+        if len(new_json.splitlines()) > 48:
+            diff_lines.append(f'@@ +{len(new_json.splitlines()) - 48} more lines in app.json @@')
+        diff_lines.append('--- /dev/null')
+        diff_lines.append('+++ b/app.py')
+        for ln in app_py.splitlines()[:48]:
+            diff_lines.append('+' + ln)
+        if len(app_py.splitlines()) > 48:
+            diff_lines.append(f'@@ +{len(app_py.splitlines()) - 48} more lines in app.py @@')
+
+    diff_text = '\n'.join(diff_lines)
+    if len(diff_text) > 12000:
+        diff_text = diff_text[:12000] + '\n@@ diff truncated for preview @@'
+
+    outline = flatten_outline(manifest.get('root') or {})
+    widget_kinds: list[str] = []
+    tab_titles: list[str] = []
+
+    def _walk_meta(node: Any) -> None:
+        if not isinstance(node, dict):
+            return
+        nt = str(node.get('type') or '')
+        if nt and nt not in widget_kinds:
+            widget_kinds.append(nt)
+        if nt in ('tabs', 'tab_sidebar'):
+            for pg in (node.get('pages') or []):
+                if isinstance(pg, dict):
+                    t = str(pg.get('title') or '').strip()
+                    if t and t not in tab_titles:
+                        tab_titles.append(t)
+                    _walk_meta(pg.get('view'))
+        elif nt == 'split':
+            _walk_meta(node.get('sidebar'))
+            _walk_meta(node.get('detail'))
+        elif nt == 'scroll':
+            _walk_meta(node.get('child'))
+        else:
+            for ch in (node.get('children') or []):
+                _walk_meta(ch)
+
+    _walk_meta(manifest.get('root') or {})
+    tables = list(dict.fromkeys(
+        re.findall(r'CREATE\s+TABLE(?:\s+IF\s+NOT\s+EXISTS)?\s+["`]?([A-Za-z_][A-Za-z0-9_]*)["`]?', app_py, flags=re.IGNORECASE)
+    ))
+    actions = list(dict.fromkeys(re.findall(r'@app\.action\(\s*["\']([^"\']{1,48})["\']\s*\)', app_py)))
+
+    suggestions: list[str] = []
+    if 'chart' not in widget_kinds:
+        suggestions.append('Add visual charts & KPI stats')
+    if 'search' not in widget_kinds:
+        suggestions.append('Add instant search & filtering')
+    if 'ocr' not in app_py:
+        suggestions.append('Add receipt photo OCR scanning')
+    if 'save_file' not in app_py:
+        suggestions.append('Add CSV & Markdown export')
+    if len(suggestions) < 3:
+        suggestions.append('Refine layout & add keyboard shortcuts')
+
+    return {
+        'name': str(manifest.get('name') or 'Personal App'),
+        'icon': str(manifest.get('icon') or 'box'),
+        'tabs': tab_titles,
+        'tabs_count': len(tab_titles),
+        'controls_count': len(outline),
+        'tables': tables,
+        'tables_count': len(tables),
+        'actions': actions,
+        'actions_count': len(actions),
+        'widget_kinds': widget_kinds,
+        'added_lines': added,
+        'removed_lines': removed,
+        'unified_diff': diff_text,
+        'next_suggestions': suggestions[:3],
+    }
 
 
 def launch_or_reload_app(app_dir_or_name: str | Path) -> dict[str, Any]:
@@ -252,15 +377,18 @@ def handle_rpc(req: dict[str, Any]) -> dict[str, Any]:
             ],
             'author': _serialize_author(author),
             'authors': [_serialize_author(a) for a in authors],
+            'provider_tree': app_author.list_author_providers(),
             'icons': sorted(personal_apps.ALLOWED_ICONS),
         }
     if op == 'select_author':
         akey = str(req.get('author_key') or '').strip()
+        effort = str(req.get('effort')).strip().lower() if 'effort' in req and req.get('effort') is not None else None
         if akey and not akey.startswith('fixture:'):
-            app_author.save_preferred_author(akey)
+            app_author.save_preferred_author(akey, effort=effort)
         return {
             'ok': True,
-            'author': _serialize_author(app_author.discover_active_author(akey or None)),
+            'author_key': akey,
+            'effort': effort or '',
         }
     if op == 'load':
         app_dir = personal_apps.resolve_app_dir(str(req.get('path') or ''))
@@ -276,6 +404,7 @@ def handle_rpc(req: dict[str, Any]) -> dict[str, Any]:
             'outline': flatten_outline(manifest.get('root') or {}),
             'validation': report,
             'capabilities': personal_apps.capabilities_for_app(manifest, app_py),
+            'artifact': _build_artifact_summary(manifest, app_py),
         }
     if op == 'create':
         return personal_apps.create_personal_app(
@@ -329,13 +458,17 @@ def handle_rpc(req: dict[str, Any]) -> dict[str, Any]:
         )
     if op == 'ai_create':
         akey = str(req.get('author_key') or '').strip()
-        chosen = app_author.discover_active_author(akey) if akey else None
+        effort = str(req.get('effort') or '').strip().lower() or None
+        chosen = app_author.discover_active_author(akey, effort=effort) if (akey or effort) else None
         if akey and not akey.startswith('fixture:'):
-            app_author.save_preferred_author(akey)
+            app_author.save_preferred_author(akey, effort=effort)
+        cb = _progress_callback(req)
+        is_json = str(req.get('progress_file') or '').endswith('.json')
         outcome = app_author.generate_app_turn(
             str(req.get('prompt') or ''),
             author=chosen,
-            on_phase=_progress_callback(req),
+            on_phase=None if is_json else cb,
+            on_event=cb if is_json else None,
         )
         if not outcome.get('ok'):
             return outcome
@@ -360,20 +493,26 @@ def handle_rpc(req: dict[str, Any]) -> dict[str, Any]:
             'path': created['path'],
             'summary': outcome['summary'],
             'agent': outcome['agent'],
+            'effort': outcome.get('effort', ''),
+            'effort_label': outcome.get('effort_label', ''),
             'repaired': outcome.get('repaired', False),
             'manifest_text': json.dumps(manifest, indent=2),
             'app_py': outcome['app_py'],
             'outline': flatten_outline(manifest.get('root') or {}),
             'validation': outcome['validation'],
+            'artifact': _build_artifact_summary(manifest, outcome['app_py']),
         }
     if op == 'ai_turn':
         app_dir = personal_apps.resolve_app_dir(str(req.get('path') or ''))
         base_m = json.loads((app_dir / 'app.json').read_text(encoding='utf-8'))
         base_py = (app_dir / 'app.py').read_text(encoding='utf-8')
         akey = str(req.get('author_key') or '').strip()
-        chosen = app_author.discover_active_author(akey) if akey else None
+        effort = str(req.get('effort') or '').strip().lower() or None
+        chosen = app_author.discover_active_author(akey, effort=effort) if (akey or effort) else None
         if akey and not akey.startswith('fixture:'):
-            app_author.save_preferred_author(akey)
+            app_author.save_preferred_author(akey, effort=effort)
+        cb = _progress_callback(req)
+        is_json = str(req.get('progress_file') or '').endswith('.json')
         outcome = app_author.generate_app_turn(
             str(req.get('prompt') or ''),
             author=chosen,
@@ -381,7 +520,8 @@ def handle_rpc(req: dict[str, Any]) -> dict[str, Any]:
             base_source_py=base_py,
             error_context=req.get('error_context') if isinstance(req.get('error_context'), dict) else None,
             existing_db_path=app_dir / 'data' / 'app.sqlite3',
-            on_phase=_progress_callback(req),
+            on_phase=None if is_json else cb,
+            on_event=cb if is_json else None,
         )
         if not outcome.get('ok'):
             return outcome
@@ -390,11 +530,14 @@ def handle_rpc(req: dict[str, Any]) -> dict[str, Any]:
             'ok': True,
             'summary': outcome['summary'],
             'agent': outcome['agent'],
+            'effort': outcome.get('effort', ''),
+            'effort_label': outcome.get('effort_label', ''),
             'repaired': outcome.get('repaired', False),
             'manifest_text': json.dumps(outcome['manifest'], indent=2),
             'app_py': outcome['app_py'],
             'outline': flatten_outline(outcome['manifest'].get('root') or {}),
             'validation': outcome['validation'],
+            'artifact': _build_artifact_summary(outcome['manifest'], outcome['app_py'], base_manifest=base_m, base_py=base_py),
             **reload_info,
         }
     return {'ok': False, 'error': f'Unknown operation: {op}'}

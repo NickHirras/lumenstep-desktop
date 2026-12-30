@@ -39,6 +39,13 @@ import lumen_app_sdk  # noqa: E402
 _MAX_FRAME_BYTES = 16 * 1024 * 1024
 
 
+def _sandbox_python_bin() -> str:
+    for cand in ('/usr/bin/python3', '/bin/python3'):
+        if os.access(cand, os.X_OK):
+            return cand
+    return '/usr/bin/python3'
+
+
 def _bwrap_usable() -> bool:
     bwrap = shutil.which('bwrap')
     if not bwrap:
@@ -70,6 +77,9 @@ def build_bwrap_command(
     data_path = app_path / 'data'
     data_path.mkdir(parents=True, exist_ok=True)
     sdk_path = Path(sdk_dir or _HERE).resolve()
+    sandbox_py = str(python_bin or '')
+    if not sandbox_py.startswith(('/usr/', '/bin/')):
+        sandbox_py = _sandbox_python_bin()
 
     cmd = [
         bwrap,
@@ -116,6 +126,7 @@ def build_bwrap_command(
         '--tmpfs', '/app/data',
         '--ro-bind', str(sdk_path), '/opt/lumen-sdk',
         '--setenv', 'HOME', '/home/app/data',
+        '--setenv', 'PATH', '/usr/bin:/bin',
         '--setenv', 'XDG_DATA_HOME', '/home/app/data',
         '--setenv', 'XDG_CONFIG_HOME', '/home/app/data/.config',
         '--setenv', 'XDG_CACHE_HOME', '/home/app/data/.cache',
@@ -127,7 +138,7 @@ def build_bwrap_command(
         '--setenv', 'LUMEN_APP_SANDBOX', 'bwrap',
         '--setenv', 'PYTHONUNBUFFERED', '1',
         '--chdir', '/app',
-        python_bin, '-I', '-B', '/opt/lumen-sdk/lumen_app_worker.py',
+        sandbox_py, '-I', '-B', '/opt/lumen-sdk/lumen_app_worker.py',
     ])
     return cmd
 
@@ -144,7 +155,6 @@ def spawn_worker_process(
     data_path = app_path / 'data'
     data_path.mkdir(parents=True, exist_ok=True)
     sdk_path = Path(sdk_dir or _HERE).resolve()
-    python_bin = shutil.which('python3') or '/usr/bin/python3'
     os.set_inheritable(sock_fd, True)
 
     if _bwrap_usable():
@@ -154,9 +164,11 @@ def spawn_worker_process(
             origin=origin,
             allow_network=allow_network,
             sdk_dir=sdk_path,
-            python_bin=python_bin,
+            python_bin=_sandbox_python_bin(),
         )
         return subprocess.Popen(cmd, pass_fds=(sock_fd,), stdin=subprocess.DEVNULL)
+
+    python_bin = _sandbox_python_bin()
 
     if os.environ.get('LUMEN_ALLOW_CONTAINER_SANDBOX_FALLBACK') != '1':
         raise RuntimeError('Bubblewrap (bwrap) is required to run personal apps.')
@@ -395,7 +407,6 @@ def _exec_launch(app_dir_str: str, fd_str: str) -> int:
     allow_network = bool(grants.get('allow_network'))
     data_path = app_path / 'data'
     data_path.mkdir(parents=True, exist_ok=True)
-    python_bin = shutil.which('python3') or '/usr/bin/python3'
     os.set_inheritable(sock_fd, True)
     if _bwrap_usable():
         cmd = build_bwrap_command(
@@ -404,9 +415,10 @@ def _exec_launch(app_dir_str: str, fd_str: str) -> int:
             origin=origin,
             allow_network=allow_network,
             sdk_dir=_HERE,
-            python_bin=python_bin,
+            python_bin=_sandbox_python_bin(),
         )
         os.execv(cmd[0], cmd)
+    python_bin = _sandbox_python_bin()
     if os.environ.get('LUMEN_ALLOW_CONTAINER_SANDBOX_FALLBACK') != '1':
         sys.stderr.write('Bubblewrap (bwrap) is required to run personal apps.\n')
         return 1

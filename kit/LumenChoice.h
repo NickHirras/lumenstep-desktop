@@ -13,6 +13,7 @@
     LMChoice *button;
     NSInteger first, highlight, count;
     NSRect box;
+    BOOL cursorPushed;
 }
 - (void)open:(LMChoice *)sender;
 - (void)finish:(BOOL)apply;
@@ -134,13 +135,28 @@ static NSInteger lmChoiceStep(NSPopUpButton *b, NSInteger from, NSInteger dir) {
     CGFloat x=MAX(8,MIN(NSMinX(r),NSWidth([self bounds])-width-8));
     CGFloat y=up?NSMinY(r)-height-1:NSMaxY(r)+1;
     box=NSMakeRect(x,MAX(8,MIN(y,NSHeight([self bounds])-height-8)),width,height);
-    [[self window] makeFirstResponder:self];
+    NSWindow *win=[sender window];
+    [win setAcceptsMouseMovedEvents:YES];
+    if (!cursorPushed) {
+        [[NSCursor arrowCursor] push];
+        cursorPushed=YES;
+    }
+    [win invalidateCursorRectsForView:self];
+    [win makeFirstResponder:self];
+}
+- (void)resetCursorRects {
+    [super resetCursorRects];
+    [self addCursorRect:[self bounds] cursor:[NSCursor arrowCursor]];
 }
 - (void)ownerDidResize:(NSNotification *)note {
     (void)note;
     [self finish:NO];
 }
 - (void)dealloc {
+    if (cursorPushed) {
+        cursorPushed=NO;
+        [NSCursor pop];
+    }
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     [button release];
     [super dealloc];
@@ -212,12 +228,27 @@ static NSInteger lmChoiceStep(NSPopUpButton *b, NSInteger from, NSInteger dir) {
 - (void)finish:(BOOL)apply {
     [self retain];
     [[NSNotificationCenter defaultCenter] removeObserver:self];
-    [[self window] makeFirstResponder:[button choiceFocus]];
-    [self removeFromSuperview];
-    if (apply && lmChoiceEnabled(button, highlight)) {
-        [button selectItemAtIndex:highlight];
-        [button sendAction:[button action] to:[button target]];
+    NSWindow *win=[self window];
+    LMChoice *owner=[button retain];
+    if (cursorPushed) {
+        cursorPushed=NO;
+        [NSCursor pop];
     }
+    [win makeFirstResponder:[owner choiceFocus]];
+    [self removeFromSuperview];
+    if (win && [win contentView]) {
+        [win invalidateCursorRectsForView:[win contentView]];
+    }
+    if (apply && lmChoiceEnabled(owner, highlight)) {
+        [owner selectItemAtIndex:highlight];
+        [owner setNeedsDisplay:YES];
+        [owner displayIfNeeded];
+        [win flushWindow];
+        [owner sendAction:[owner action] to:[owner target]];
+    } else if (win) {
+        [win flushWindow];
+    }
+    [owner release];
     [self autorelease];
 }
 - (void)mouseDown:(NSEvent *)event {
@@ -237,7 +268,19 @@ static NSInteger lmChoiceStep(NSPopUpButton *b, NSInteger from, NSInteger dir) {
     NSPoint p=[self convertPoint:[event locationInWindow] fromView:nil];
     if (!NSPointInRect(p,NSInsetRect(box,0,4))) [self finish:NO];
 }
-- (void)mouseMoved:(NSEvent *)event { (void)event; }
+- (void)updateHoverForEvent:(NSEvent *)event {
+    [[NSCursor arrowCursor] set];
+    if (!event || !button) return;
+    NSPoint p=[self convertPoint:[event locationInWindow] fromView:nil];
+    if (!NSPointInRect(p,NSInsetRect(box,0,4))) return;
+    NSInteger hovered=first+(NSInteger)((p.y-box.origin.y-4)/31);
+    if (hovered>=0 && hovered<[button numberOfItems] && lmChoiceEnabled(button, hovered) && hovered!=highlight) {
+        highlight=hovered;
+        [self changed];
+    }
+}
+- (void)mouseMoved:(NSEvent *)event { [self updateHoverForEvent:event]; }
+- (void)mouseDragged:(NSEvent *)event { [self updateHoverForEvent:event]; }
 - (void)scrollWheel:(NSEvent *)event {
     first=MAX(0,MIN(first+([event deltaY]>0 ? -1 : 1),[button numberOfItems]-count));
     highlight=MAX(first,MIN(first+count-1,highlight));

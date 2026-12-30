@@ -105,7 +105,7 @@ class PersonalAppsUnitTests(unittest.TestCase):
         self.assertTrue(outcome['ok'], outcome)
         self.assertTrue(outcome['repaired'])
         self.assertEqual(outcome['attempts'], 2)
-        self.assertTrue(any(p.startswith('Fixing a problem') for p in phases), phases)
+        self.assertTrue(any(p.startswith('Polishing details automatically') for p in phases), phases)
 
     def test_lumenapp_export_strips_data_and_import_restricts_trust(self):
         created = personal_apps.create_personal_app('SecretCRM', template_id='crm')
@@ -695,10 +695,11 @@ def probe(ctx, args):
             sel = app_builder_backend.handle_rpc({
                 'op': 'select_author',
                 'author_key': 'antigravity:gemini-helium',
+                'effort': 'medium',
             })
             self.assertTrue(sel['ok'], sel)
-            self.assertEqual(sel['author']['key'], 'antigravity:gemini-helium')
-            self.assertEqual(sel['author']['label'], 'Google Antigravity · Gemini Helium')
+            self.assertEqual(sel['author_key'], 'antigravity:gemini-helium')
+            self.assertEqual(sel['effort'], 'medium')
 
             active = app_author.discover_active_author()
             self.assertIsNotNone(active)
@@ -710,6 +711,10 @@ def probe(ctx, args):
             self.assertTrue(listed['ok'], listed)
             self.assertEqual(listed['author']['key'], 'antigravity:gemini-helium')
             self.assertEqual(listed['authors'][0]['key'], 'antigravity:gemini-helium')
+            self.assertIn('provider_tree', listed)
+            self.assertEqual(listed['provider_tree']['selected_provider'], 'antigravity')
+            self.assertEqual(listed['provider_tree']['selected_model'], 'gemini-helium')
+            self.assertEqual(listed['provider_tree']['selected_effort'], 'medium')
 
     def test_installed_wayland_env_and_theme_resolution(self):
         fake_theme = Path('/usr/lib/lumenstep/work/build/Lumen.theme')
@@ -757,6 +762,172 @@ def probe(ctx, args):
         self.assertIn('-GSBackend', captured['cmd'])
         self.assertIn('libgnustep-wayland', captured['cmd'])
         self.assertIn(str(fake_theme), captured['cmd'])
+
+    def test_bwrap_ignores_home_python_shim(self):
+        app_dir = self.apps_dir / 'ShimCheck'
+        app_dir.mkdir(parents=True)
+        (app_dir / 'data').mkdir()
+        shim_dir = self.root / 'home' / '.local' / 'share' / 'mise' / 'shims'
+        shim_dir.mkdir(parents=True)
+        fake_py = shim_dir / 'python3'
+        fake_py.write_text('#!/bin/sh\nexit 1\n', encoding='utf-8')
+        os.chmod(fake_py, 0o755)
+        s_parent, s_child = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            with patch.dict(os.environ, {'PATH': f'{shim_dir}:/usr/bin:/bin'}), \
+                    patch.object(shutil, 'which', side_effect=lambda name: str(fake_py) if name == 'python3' else '/usr/bin/bwrap'):
+                cmd = lumen_app_worker.build_bwrap_command(
+                    app_dir,
+                    child_fd=s_child.fileno(),
+                    origin='local',
+                    allow_network=True,
+                    python_bin=str(fake_py),
+                )
+            self.assertIn('/usr/bin/python3', cmd)
+            self.assertNotIn(str(fake_py), cmd)
+            idx = cmd.index('--setenv')
+            found_path_env = False
+            for i in range(idx, len(cmd) - 2):
+                if cmd[i] == '--setenv' and cmd[i + 1] == 'PATH':
+                    self.assertEqual(cmd[i + 2], '/usr/bin:/bin')
+                    found_path_env = True
+            self.assertTrue(found_path_env, cmd)
+        finally:
+            s_parent.close()
+            s_child.close()
+
+    def test_provider_tree_grouped_and_fast_select_author(self):
+        import assistant_drivers
+        import local_models
+
+        fake_claude_status = {
+            'authState': 'signed_in',
+            'defaultModel': 'claude-opus-5',
+            'defaultModelLabel': 'Opus 5',
+            'defaultEffort': 'high',
+            'models': [
+                {'id': 'claude-opus-5', 'label': 'Opus 5', 'group': 'Opus', 'efforts': ['medium', 'high', 'xhigh'], 'defaultEffort': 'high'},
+                {'id': 'claude-sonnet-5', 'label': 'Sonnet 5', 'group': 'Sonnet', 'efforts': ['low', 'medium', 'high'], 'defaultEffort': 'medium'},
+                {'id': 'claude-haiku-5', 'label': 'Haiku 5', 'group': 'Haiku', 'efforts': [], 'defaultEffort': ''},
+            ],
+        }
+        fake_local = [
+            {
+                'id': 'ollama', 'name': 'Ollama', 'protocol': 'inference',
+                'authState': 'signed_in', 'defaultModel': 'qwen3.5-9b',
+                'defaultModelLabel': 'qwen3.5-9b',
+                'models': [{'id': 'qwen3.5-9b', 'label': 'qwen3.5-9b', 'group': 'Local'}],
+            },
+        ]
+
+        def _probe(spec):
+            if spec.get('id') == 'claude':
+                return fake_claude_status
+            return {'authState': 'not_installed'}
+
+        with patch.object(assistant_drivers, 'probe_provider_status', side_effect=_probe), \
+                patch.object(local_models, 'providers', return_value=fake_local):
+            listed = app_builder_backend.handle_rpc({'op': 'list'})
+        self.assertTrue(listed['ok'], listed)
+        tree = listed['provider_tree']
+        self.assertEqual([p['id'] for p in tree['providers']], ['claude', 'ollama'])
+        claude_models = tree['providers'][0]['models']
+        self.assertEqual([m['group'] for m in claude_models], ['Opus', 'Sonnet', 'Haiku'])
+        self.assertEqual(claude_models[0]['efforts'], ['medium', 'high', 'xhigh'])
+
+        # Fast select_author must NOT re-probe providers or call discover_active_author.
+        t0 = time.monotonic()
+        with patch.object(app_author, 'discover_active_author', side_effect=AssertionError('should not probe!')), \
+                patch.object(assistant_drivers, 'probe_provider_status', side_effect=AssertionError('should not probe!')):
+            res = app_builder_backend.handle_rpc({
+                'op': 'select_author',
+                'author_key': 'claude:claude-sonnet-5',
+                'effort': 'low',
+            })
+        elapsed_ms = (time.monotonic() - t0) * 1000.0
+        self.assertTrue(res['ok'], res)
+        self.assertLess(elapsed_ms, 50.0, f'select_author took {elapsed_ms:.1f}ms')
+        cfg = json.loads((self.root / 'home' / '.config' / 'lumenstep-assistant.json').read_text(encoding='utf-8'))
+        self.assertEqual(cfg['appBuilderProvider'], 'claude')
+        self.assertEqual(cfg['appBuilderModel'], 'claude-sonnet-5')
+        self.assertEqual(cfg['appBuilderEffort'], 'low')
+
+    def test_stream_telemetry_and_artifact_diff(self):
+        base = personal_apps.get_starter_template('blank')
+        updated_m = deepcopy(base['manifest'])
+        updated_m['name'] = 'Garage Log'
+        updated_m['icon'] = 'gauge'
+        updated_m['root']['children'].append({'id': 'tbl', 'type': 'table', 'label': 'Vehicles', 'columns': ['Name'], 'rows': []})
+        updated_m['root']['children'].append({'id': 'btn', 'type': 'button', 'label': 'Add Vehicle', 'action': 'add_vehicle'})
+        updated_py = (
+            'from lumen import App\n'
+            'app = App()\n'
+            '@app.init\n'
+            'def init(ctx):\n'
+            '    ctx.db.exec("CREATE TABLE IF NOT EXISTS vehicles (id INTEGER PRIMARY KEY, name TEXT)")\n'
+            '@app.action("add_vehicle")\n'
+            'def add_vehicle(ctx, args):\n'
+            '    ctx.state["status"] = "Added"\n'
+        )
+        reply = (
+            'SUMMARY: Added vehicle table and Add Vehicle action.\n'
+            f'```app.json\n{json.dumps(updated_m, indent=2)}\n```\n'
+            f'```app.py\n{updated_py}\n```\n'
+        )
+        events: list[dict] = []
+        tel = app_author._StreamTelemetry('Claude · Sonnet', events.append)
+        tel.reset_attempt(1, 3, 'Thinking…')
+        tel.feed_thinking('Planning schema\nCreate vehicles table')
+        # Stream chunks spaced enough or force emit through stage transitions.
+        tel.feed_text('SUMMARY: Added vehicle table.\n```app.json\n' + json.dumps(updated_m, indent=2) + '\n```\n')
+        tel.emit(force=True)
+        tel.feed_text('```app.py\n' + updated_py + '\n```\n')
+        tel.emit(force=True)
+        snap = tel.snapshot()
+        self.assertEqual(snap['app_name'], 'Garage Log')
+        self.assertEqual(snap['app_icon'], 'gauge')
+        self.assertIn('vehicles', snap['tables'])
+        self.assertIn('add_vehicle', snap['actions'])
+        self.assertIn('table', snap['widget_kinds'])
+        self.assertTrue(snap['code_tail'])
+        stages_seen = {ev['stage_index'] for ev in events}
+        self.assertTrue({0, 1, 2}.issubset(stages_seen), stages_seen)
+
+        # Full generate_app_turn emits stages 0 -> 1 -> 2 -> 3 -> 4 across streamed chunks
+        turn_events: list[dict] = []
+        outcome = app_author.generate_app_turn(
+            'Build garage tracker',
+            author={'provider_name': 'Claude', 'model_label': 'Sonnet', 'provider_id': 'claude', 'effort': 'medium'},
+            ask_fn=lambda _req, _idx: reply,
+            on_event=turn_events.append,
+        )
+        self.assertTrue(outcome['ok'], outcome)
+        self.assertEqual(outcome['effort'], 'medium')
+        self.assertEqual(outcome['effort_label'], 'Medium')
+        turn_stages = {ev['stage_index'] for ev in turn_events}
+        # Single-shot reply contains both fences, so it advances 0 -> 2 -> 3 -> 4 immediately without throttling.
+        self.assertTrue({0, 2, 3, 4}.issubset(turn_stages), turn_stages)
+
+        # ai_turn returns artifact summary with unified_diff, added/removed counts, and next_suggestions.
+        created = personal_apps.create_personal_app('Garage Log', template_id='blank')
+        with patch.object(app_author, 'discover_active_author', return_value={
+            'provider_id': 'claude', 'provider_name': 'Claude', 'model': 'sonnet', 'model_label': 'Sonnet',
+            'effort': 'medium', 'effort_label': 'Medium', 'spec': {},
+        }), patch.object(app_author, 'default_ask_fn', return_value=lambda _req, _idx: reply):
+            upd = app_builder_backend.handle_rpc({
+                'op': 'ai_turn',
+                'path': created['path'],
+                'prompt': 'Add vehicles table',
+                'progress_file': str(Path(os.environ.get('XDG_RUNTIME_DIR') or '/tmp') / 'lumen-pa-unit-progress.json'),
+            })
+        self.assertTrue(upd['ok'], upd)
+        art = upd['artifact']
+        self.assertEqual(art['name'], 'Garage Log')
+        self.assertGreater(art['added_lines'], 0)
+        self.assertIn('add_vehicle', art['unified_diff'])
+        self.assertIn('vehicles', art['tables'])
+        self.assertTrue(art['next_suggestions'])
+        self.assertLessEqual(len(art['next_suggestions']), 3)
 
 
 def _wait_for_toplevel(app_id: str, timeout: float = 10.0) -> bool:
@@ -902,6 +1073,100 @@ def _run_wayland_suite(shots_dir: Path) -> None:
         time.sleep(0.5)
         subprocess.run(['grim', str(shots_dir / 'minicrm-compact.png')], check=True)
         subprocess.run(['wlrctl', 'toplevel', 'minimize', 'app_id:userapp-minicrm'], check=False)
+
+        # 5b. Verify hidden-tab ctx.focus() auto-switches tabs AND fake ~/.local/share/mise/shims/python3
+        # ahead of /usr/bin does not crash the worker.
+        garage_dir = apps_dir / 'GarageSmoke'
+        (garage_dir / 'data').mkdir(parents=True, exist_ok=True)
+        garage_manifest = {
+            'app': 1, 'name': 'GarageSmoke', 'icon': 'gauge',
+            'window': {'kind': 'document', 'width': 980, 'height': 640},
+            'menus': [],
+            'state': {'active_tab': 'tab_upcoming', 'veh_name': '', 'status': 'Ready', 'vehicles': []},
+            'root': {
+                'id': 'root', 'type': 'split',
+                'sidebar': {
+                    'id': 'sb', 'type': 'group', 'title': 'My Garage',
+                    'children': [
+                        {'id': 'veh_list', 'type': 'list', 'label': 'Vehicles in Garage', 'items': '$vehicles'},
+                        {'id': 'add_veh_btn', 'type': 'button', 'label': '+ Add Vehicle', 'role': 'primary', 'action': 'start_add'},
+                    ],
+                },
+                'detail': {
+                    'id': 'main_tabs', 'type': 'tabs', 'selected': '$active_tab',
+                    'pages': [
+                        {'id': 'tab_upcoming', 'title': 'Upcoming', 'view': {'id': 'u_sc', 'type': 'scroll', 'child': {'id': 'u_grp', 'type': 'group', 'title': 'Upcoming Maintenance', 'children': [
+                            {'id': 'u_tbl', 'type': 'table', 'label': 'Schedule', 'columns': [
+                                {'key': 'status', 'label': 'Status'},
+                                {'key': 'vehicle', 'label': 'Vehicle'},
+                                {'key': 'item', 'label': 'Maintenance Item'},
+                                {'key': 'sched', 'label': 'Schedule'},
+                                {'key': 'next_mi', 'label': 'Next by Mileage'},
+                                {'key': 'next_dt', 'label': 'Next by Date'},
+                            ], 'rows': []},
+                        ]}}},
+                        {'id': 'tab_log', 'title': 'Log Service', 'view': {'id': 'l_lbl', 'type': 'text', 'value': 'Log Service'}},
+                        {'id': 'tab_sched', 'title': 'Schedules', 'view': {'id': 's_lbl', 'type': 'text', 'value': 'Schedules'}},
+                        {'id': 'tab_hist', 'title': 'History', 'view': {'id': 'h_lbl', 'type': 'text', 'value': 'History'}},
+                        {'id': 'tab_veh', 'title': 'Vehicle Info', 'view': {'id': 'v_sc', 'type': 'scroll', 'child': {'id': 'v_form', 'type': 'form', 'title': 'Vehicle Details', 'action': 'save_vehicle', 'fields': [
+                            {'key': 'veh_name', 'label': 'Year / Make / Model', 'remedy': 'Enter vehicle name.'},
+                            {'key': 'veh_vin', 'label': 'VIN', 'remedy': 'Enter VIN.'},
+                            {'key': 'veh_miles', 'label': 'Odometer', 'remedy': 'Enter odometer.'},
+                        ]}}},
+                    ],
+                },
+            },
+        }
+        garage_py = (
+            'from lumen import App\n'
+            'app = App()\n'
+            '@app.action("start_add")\n'
+            'def start_add(ctx, args):\n'
+            '    ctx.focus("veh_name")\n'
+            '    ctx.state["status"] = "Ready to add"\n'
+            '@app.action("save_vehicle")\n'
+            'def save_vehicle(ctx, args):\n'
+            '    name = (args.get("veh_name") or "").strip() or "1980 Jeep CJ7"\n'
+            '    ctx.state["vehicles"] = [{"key": "1", "title": name, "detail": args.get("veh_vin") or ""}]\n'
+            '    ctx.state["status"] = f"Saved {name}"\n'
+        )
+        (garage_dir / 'app.json').write_text(json.dumps(garage_manifest, indent=2), encoding='utf-8')
+        (garage_dir / 'app.py').write_text(garage_py, encoding='utf-8')
+        personal_apps.mark_local_app(garage_dir)
+        fake_shim = Path(os.environ['HOME']) / '.local' / 'share' / 'mise' / 'shims'
+        fake_shim.mkdir(parents=True, exist_ok=True)
+        bad_py = fake_shim / 'python3'
+        bad_py.write_text('#!/bin/sh\necho BROKEN_SHIM >&2\nexit 1\n', encoding='utf-8')
+        os.chmod(bad_py, 0o755)
+        garage_dump = Path('/tmp/dump-garagesmoke.json')
+        env_garage = dict(env, PATH=f'{fake_shim}:{env.get("PATH", "/usr/bin:/bin")}', LUMEN_USERAPP_DUMP_STATE=str(garage_dump))
+        gp = subprocess.Popen(
+            [host_bin, str(garage_dir), *gs_args],
+            env=env_garage,
+            stdout=subprocess.DEVNULL,
+            stderr=open('/out/garagesmoke.log', 'w'),
+        )
+        procs.append(gp)
+        assert _wait_for_toplevel('userapp-garagesmoke', timeout=12.0), 'GarageSmoke did not appear'
+        time.sleep(0.5)
+        subprocess.run(['wlrctl', 'toplevel', 'focus', 'app_id:userapp-garagesmoke'], check=False)
+        time.sleep(0.4)
+        subprocess.run(['grim', str(shots_dir / 'garagesmoke-upcoming.png')], check=True)
+        act_res = _ipc('lumen-userapp-garagesmoke.sock', {'op': 'test_action', 'action': 'start_add'})
+        assert act_res.get('ok'), act_res
+        time.sleep(0.5)
+        g_dump = json.loads(garage_dump.read_text(encoding='utf-8'))
+        print(f'GARAGE_AFTER_ADD={g_dump}')
+        assert int(g_dump.get('active_tabs', {}).get('main_tabs', -1)) == 4, f'Did not switch to Vehicle Info tab: {g_dump}'
+        assert g_dump.get('state', {}).get('active_tab') == 'tab_veh', f'Did not sync $active_tab state: {g_dump}'
+        assert g_dump.get('focus', {}).get('id') == 'v_form::veh_name', f'Did not focus v_form::veh_name: {g_dump}'
+        subprocess.run(['grim', str(shots_dir / 'garagesmoke-vehicle-info.png')], check=True)
+        save_res = _ipc('lumen-userapp-garagesmoke.sock', {'op': 'test_action', 'action': 'save_vehicle', 'args': {'veh_name': '1980 Jeep CJ7', 'veh_vin': 'J0M83AC123456'}})
+        assert save_res.get('ok'), save_res
+        time.sleep(0.4)
+        g_dump2 = json.loads(garage_dump.read_text(encoding='utf-8'))
+        assert g_dump2.get('state', {}).get('status') == 'Saved 1980 Jeep CJ7', g_dump2
+        subprocess.run(['wlrctl', 'toplevel', 'minimize', 'app_id:userapp-garagesmoke'], check=False)
 
         # 6. Launch App Builder WITHOUT explicit -GSBackend/-GSTheme args and with DISPLAY unset
         # to prove pure-Wayland self-configuration (no X11 fallback).
