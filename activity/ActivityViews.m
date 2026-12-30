@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #define _GNU_SOURCE
 #import "ActivityViews.h"
+#import "AppControl.h"
 #import "../kit/LumenUtility.inc"
 #import "../kit/LumenUtilityPane.inc"
 #import "../kit/LumenMenu.h"
@@ -107,6 +108,9 @@ static double secondsNow(void) {
     int serviceScope;
     LAProcessDisplayMode displayMode;
     LAOutline *outline;
+    LAHolds *holds;                     // What is paused or limited, and whether one is being changed.
+    NSUInteger holdPass;
+    BOOL holding;
     BOOL ascending, appsFirst, useFahrenheit;
     BOOL summaryFolded, summaryOpen;    // What the person chose, and whether there is room for it too.
     BOOL menuDue, sideShown;
@@ -168,6 +172,9 @@ static double secondsNow(void) {
 - (void)requestModel:(NSString *)instance;
 - (void)unloadModel:(id)sender;
 - (void)priorities:(NSMenu *)menu;
+- (void)limits:(NSMenu *)menu;
+- (LAHold)holdOf:(LAProcessEntry *)row;
+- (void)setLimit:(id)sender;
 - (BOOL)sortsAppsFirst;
 - (BOOL)slowed;
 - (void)updateSummary:(LAProcSampler *)shown;
@@ -496,6 +503,9 @@ static void forget(LARowTexts *row) {
     LAProcessEntry *e = [rows objectAtIndex:i];
     NSString *label = LARowLabel(e,displayMode);
     if ([e isNotResponding]) label = [label stringByAppendingString:@", Not Responding"];
+    LAHold hold = [owner holdOf:e];
+    if (hold.paused) label = [label stringByAppendingString:@", Paused"];
+    else if (hold.limit) label = [label stringByAppendingFormat:@", limited to %d%% of one core",hold.limit];
     if ([e rowKind] == LARowApp) label = [label stringByAppendingString:@", app"];
     if ([e mostly]) label = [label stringByAppendingFormat:@", %@",[[e mostly] lowercaseString]];
     if (displayMode == LAProcessListApps && [e isGroup])
@@ -792,7 +802,11 @@ static void forget(LARowTexts *row) {
                 field.size.width = MAX(0, field.size.width - (indent + LMSpace7 + LMSpace2));
             }
             // That an app hangs is said wherever its name still has room beside it.
-            CGFloat state = silent ? ceil(LMSceneTextWidth(@"Not Responding",LMTypeCaptionSize*scale,YES))+LMSpace2 :
+            // So is that it is paused or held to a share of a core.
+            LAHold hold = [owner holdOf:e];
+            NSString *held = silent ? @"Not Responding" : hold.paused ? @"Paused" :
+                hold.limit ? [NSString stringWithFormat:@"Limit %d%%",hold.limit] : nil;
+            CGFloat state = held ? ceil(LMSceneTextWidth(held,LMTypeCaptionSize*scale,YES))+LMSpace2 :
                 LMSpace10*scale+LMSpace6;
             if (twoLines) {
                 NSRect second = field;
@@ -800,13 +814,13 @@ static void forget(LARowTexts *row) {
                 second.size.height = LMTypeLabelHeight*scale;
                 if (!isRTL) second.size.width = MAX(0, NSWidth([self bounds])-second.origin.x-LMSpace2);
                 NSString *caption = LARowCaption(e);
-                if (silent) caption = [@"Not Responding   ·   " stringByAppendingString:caption];
+                if (held) caption = [NSString stringWithFormat:@"%@   ·   %@",held,caption];
                 LAText(caption,second,LMTypeCaptionSize*scale,NO,silent ? p.critical : p.muted,
                     isRTL ? NSRightTextAlignment : NSLeftTextAlignment);
-            } else if (NSWidth(field)>(silent ? state+LMSpace8*scale : LMLayoutNavigationMin*scale)) {
+            } else if (NSWidth(field)>(held ? state+LMSpace8*scale : LMLayoutNavigationMin*scale)) {
                 static NSString *kinds[] = {nil,@"App",@"Background",@"System"};
-                NSString *word = silent ? @"Not Responding" : [e isGroup] || [e rowKind] == LARowApp ? kinds[[e rowKind]] : nil;
-                LAText(word ?: [e stateLabel],field,LMTypeCaptionSize*scale,silent,silent ? p.critical : p.muted,
+                NSString *word = held ? held : [e isGroup] || [e rowKind] == LARowApp ? kinds[[e rowKind]] : nil;
+                LAText(word ?: [e stateLabel],field,LMTypeCaptionSize*scale,held != nil,silent ? p.critical : p.muted,
                     isRTL ? NSLeftTextAlignment : NSRightTextAlignment);
                 if (isRTL) field.origin.x += state;
                 field.size.width -= state;
@@ -1395,7 +1409,7 @@ static NSString * const LAServiceHeaders[] = {@"Service",@"Scope",@"State",@"% o
 }
 - (void)dealloc {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
-    [forwardProcessKey release]; [outline release];
+    [forwardProcessKey release]; [outline release]; [holds release];
     [sample release]; [listed release]; [detail release]; [detailKey release];
     [recorder release]; [services release]; [units release]; [unitsDate release]; [model release];
     [worker release]; [review release]; [receipt release]; [message release];
@@ -1470,7 +1484,8 @@ static NSString * const LAServiceHeaders[] = {@"Service",@"Scope",@"State",@"% o
     [self add:@"Copy Info" to:menu action:@selector(copyInfo:) key:@"" tag:0];
     [self add:@"Select Parent Process" to:menu action:@selector(selectParent:) key:@"" tag:0];
     [menu addItem:[NSMenuItem separatorItem]];
-    [self add:@"Suspend Process" to:menu action:@selector(toggleSuspend:) key:@"" tag:0];
+    [self add:@"Pause" to:menu action:@selector(toggleSuspend:) key:@"" tag:0];
+    [self limits:LMSubmenu(menu,@"Limit CPU")];
     [self priorities:LMSubmenu(menu,@"Priority")];
     [menu addItem:[NSMenuItem separatorItem]];
     [self add:@"Quit…" to:menu action:@selector(signal:) key:@"" tag:SIGTERM];
@@ -1488,6 +1503,16 @@ static NSString * const LAServiceHeaders[] = {@"Service",@"Scope",@"State",@"% o
     [self add:@"Low" to:priority action:@selector(setNice:) key:@"" tag:10];
     [self add:@"Lowest" to:priority action:@selector(setNice:) key:@"" tag:19];
 }
+// Of one core, as the CPU column counts.
+- (void)limits:(NSMenu *)limit {
+    [self add:@"No Limit" to:limit action:@selector(setLimit:) key:@"" tag:0];
+    [limit addItem:[NSMenuItem separatorItem]];
+    [self add:@"One Core (100%)" to:limit action:@selector(setLimit:) key:@"" tag:100];
+    [self add:@"Half a Core (50%)" to:limit action:@selector(setLimit:) key:@"" tag:50];
+    [self add:@"A Quarter of a Core (25%)" to:limit action:@selector(setLimit:) key:@"" tag:25];
+    [self add:@"A Tenth of a Core (10%)" to:limit action:@selector(setLimit:) key:@"" tag:10];
+}
+- (LAHold)holdOf:(LAProcessEntry *)row { return [holds holdOf:row]; }
 - (void)willRemoveSubview:(NSView *)view {
     if (view==popup) {
         popup = nil;
@@ -1538,7 +1563,8 @@ static NSString * const LAServiceHeaders[] = {@"Service",@"Scope",@"State",@"% o
     [self add:@"Select Parent Process" to:process action:@selector(selectParent:) key:@"u" tag:0];
     [self add:@"Copy Info" to:process action:@selector(copyInfo:) key:@"" tag:0];
     [process addItem:[NSMenuItem separatorItem]];
-    [self add:@"Suspend Process" to:process action:@selector(toggleSuspend:) key:@"" tag:0];
+    [self add:@"Pause" to:process action:@selector(toggleSuspend:) key:@"" tag:0];
+    [self limits:LMSubmenu(process,@"Limit CPU")];
     [self priorities:LMSubmenu(process,@"Priority")];
     [process addItem:[NSMenuItem separatorItem]];
     [self add:@"Quit Process…" to:process action:@selector(signal:) key:@"k" tag:SIGTERM];
@@ -1589,8 +1615,15 @@ static NSString * const LAServiceHeaders[] = {@"Service",@"Scope",@"State",@"% o
     if (sel_isEqual(action, @selector(jumpToLive:))) return paused || [self isViewingHistory];
     if (sel_isEqual(action, @selector(copyReport:)) || sel_isEqual(action, @selector(exportSnapshot:))) return sample != nil;
     if (sel_isEqual(action, @selector(toggleSuspend:))) {
-        [item setTitle:[[list selected] stateChar]=='T' ? @"Resume Process" : @"Suspend Process"];
-        return liveProcess && ![[list selected] isGroup];
+        LAProcessEntry *row = [list selected];
+        BOOL app = [row isGroup] || [row rowKind] == LARowApp;
+        BOOL stopped = [holds holdOf:row].paused || (![row isGroup] && [row stateChar]=='T');
+        [item setTitle:stopped ? (app ? @"Resume App" : @"Resume Process") : app ? @"Pause App" : @"Pause Process"];
+        return liveProcess && !holding;
+    }
+    if (sel_isEqual(action, @selector(setLimit:))) {
+        [item setState:liveProcess && [holds holdOf:[list selected]].limit == [item tag]];
+        return liveProcess && !holding;
     }
     if (sel_isEqual(action, @selector(setNice:)) && [[list selected] isGroup]) { [item setState:NO]; return NO; }
     if (sel_isEqual(action, @selector(setNice:))) {
@@ -1632,6 +1665,7 @@ static NSString * const LAServiceHeaders[] = {@"Service",@"Scope",@"State",@"% o
     displayMode = [arranged isEqual:@"flat"] ? LAProcessListFlat : [arranged isEqual:@"tree"] ||
         (![arranged length] && [defaults boolForKey:@"TreeView"]) ? LAProcessListTree : LAProcessListApps;
     outline = [LAOutline new];
+    holds = [LAHolds new];
     appsFirst = YES;
     summaryFolded = [defaults boolForKey:@"SummaryFolded"];
     NSString *tempPref = [defaults stringForKey:@"TemperatureUnit"];
@@ -2102,6 +2136,9 @@ static NSString * const LAServiceHeaders[] = {@"Service",@"Scope",@"State",@"% o
         under = [row commandLine];
     }
     if ([row isNotResponding]) about = [@"Not Responding   ·   " stringByAppendingString:about];
+    LAHold hold = [holds holdOf:row];
+    if (hold.paused) about = [@"Paused   ·   " stringByAppendingString:about];
+    else if (hold.limit) about = [NSString stringWithFormat:@"Limited to %d%% of one core   ·   %@",hold.limit,about];
     if ([self isViewingHistory]) under = @"This is an earlier reading. Choose Live to act on it.";
     else if ([self restriction]) under = [self restriction];
     [chosen showTitle:[row name] about:about under:under scale:scale];
@@ -2540,21 +2577,78 @@ static NSString * const LAServiceHeaders[] = {@"Service",@"Scope",@"State",@"% o
     [self rebuild:NO];
 }
 - (void)toggleChosen:(id)sender { [self toggleGroup:[list selected]]; }
-- (void)toggleSuspend:(id)sender {
-    if (review || mode!=Processes || [self isViewingHistory]) return;
-    LAProcessEntry *entry = [list selected];
-    if (!entry || [entry isGroup]) return;
-    BOOL resume = [entry stateChar] == 'T';
-    NSString *error = nil;
-    LAProcessReview *op = [[LAProcessReview alloc] initWithEntry:entry signal:resume ? SIGCONT : SIGSTOP error:&error];
-    if (!op) { [self feedback:error error:YES]; return; }
-    NSString *failure = [op sendOnce];
-    [op release];
-    if (failure) { [self feedback:failure error:YES]; return; }
-    NSString *msg = resume
-        ? [NSString stringWithFormat:@"%@ is running again.", [entry name]]
-        : [NSString stringWithFormat:@"%@ is suspended and won’t respond. Choose Resume Process to let it continue.", [entry name]];
-    [self feedback:msg error:NO];
+// Pausing stops an app with everything it started, and a limit holds all of that to a share of one core.
+// Both wait for the desktop and for systemd, so they run beside the readings and say how it went after.
+- (void)hold:(NSString *)what limit:(int)percent {
+    if (review || holding || mode!=Processes || [self isViewingHistory]) return;
+    LAProcessEntry *row = [list selected], *lead = [self acted];
+    if (!row || !lead) return;
+    if ([self restriction]) { [self feedback:[self restriction] error:YES]; return; }
+    BOOL stopped = ![row isGroup] && [row stateChar]=='T' && ![holds holdOf:row].paused;
+    if ([what isEqual:@"pause"] && [holds holdOf:row].paused) what = @"resume";
+    else if ([what isEqual:@"pause"] && stopped) what = @"continue";
+    holding = YES;
+    [worker addOperation:[[[NSInvocationOperation alloc] initWithTarget:self selector:@selector(applyHold:)
+        object:[NSDictionary dictionaryWithObjectsAndKeys:what,@"what",lead,@"lead",
+            [row isGroup] ? [row groupMemberPIDs] : [NSArray array],@"members",
+            [NSNumber numberWithInt:percent],@"limit",nil]] autorelease]];
+}
+- (void)toggleSuspend:(id)sender { [self hold:@"pause" limit:0]; }
+- (void)setLimit:(id)sender { [self hold:@"limit" limit:(int)[sender tag]]; }
+static NSDictionary *shellRequest(NSArray *argv, int patience);
+// Tells the desktop which processes rest, so that it puts their windows away and wakes them when one is opened.
+static void tellDesktop(NSString *command, NSString *unit, NSArray *pids) {
+    NSMutableArray *argv = [NSMutableArray arrayWithObjects:command,unit ?: @"-",nil];
+    for (NSNumber *pid in pids) if ([argv count] < 64) [argv addObject:[pid stringValue]];
+    shellRequest(argv,700);
+}
+- (void)applyHold:(NSDictionary *)job {
+    NSAutoreleasePool *pool = [NSAutoreleasePool new];
+    NSString *what = [job objectForKey:@"what"], *failure = nil, *said = nil;
+    LAProcessEntry *lead = [job objectForKey:@"lead"];
+    int percent = [[job objectForKey:@"limit"] intValue];
+    BOOL pausing = [what isEqual:@"pause"], limit = [what isEqual:@"limit"];
+    NSArray *one = [NSArray arrayWithObject:[NSNumber numberWithInt:[lead pid]]];
+    LAAppControl *control = nil;
+    if ([what isEqual:@"resume"] || (limit && !percent)) control = [LAAppControl heldUnitOf:lead];
+    else if (pausing || limit) control = [LAAppControl controlOf:lead members:[job objectForKey:@"members"] make:YES error:&failure];
+    if (control && limit) {
+        failure = [control setLimit:percent];
+        said = !percent ? [NSString stringWithFormat:@"%@ has no limit now.",[lead name]]
+            : [NSString stringWithFormat:[control wider] ? @"%@ and what runs with it can use up to %d%% of one core."
+                : @"%@ can use up to %d%% of one core.",[lead name],percent];
+    } else if (control) {
+        if (pausing) tellDesktop(@"_app_paused",[control unit],[control pids]);
+        failure = [control setPaused:pausing];
+        if (!pausing || failure) tellDesktop(@"_app_resumed",[control unit],nil);
+        said = !pausing ? [NSString stringWithFormat:@"%@ is running again.",[lead name]]
+            : [NSString stringWithFormat:[control wider]
+                ? @"%@ is paused with what runs beside it, %lu processes. Choose Resume to let them continue."
+                : [[control pids] count] > 1 ? @"%@ is paused with all %lu of its processes. Open it or choose Resume to continue."
+                : @"%@ is paused. Open it or choose Resume to continue.",[lead name],(unsigned long)[[control pids] count]];
+    } else if (!failure && limit) {
+        failure = percent ? @"This can’t be limited here. It belongs to the system, or this session has no service manager."
+            : @"Nothing limits this.";
+    } else if (!failure) {
+        // No unit can hold it, so the one process is stopped and continued by itself, as a terminal does.
+        LAProcessReview *op = [[[LAProcessReview alloc] initWithEntry:lead signal:pausing ? SIGSTOP : SIGCONT error:&failure] autorelease];
+        if (op && pausing) tellDesktop(@"_app_paused",nil,one);
+        if (op) failure = [op sendOnce];
+        if (!pausing || failure) tellDesktop(@"_app_resumed",nil,one);
+        said = pausing ? [NSString stringWithFormat:@"%@ is paused. What it started keeps running. Choose Resume to continue.",[lead name]]
+            : [NSString stringWithFormat:@"%@ is running again.",[lead name]];
+    }
+    [self performSelectorOnMainThread:@selector(heldNow:) withObject:[NSArray arrayWithObjects:
+        failure ?: said,[NSNumber numberWithBool:failure != nil],lead,[control unit],nil] waitUntilDone:NO];
+    [pool release];
+}
+- (void)heldNow:(NSArray *)result {
+    holding = NO;
+    if ([result count] > 3) [holds lead:[result objectAtIndex:2] isIn:[result objectAtIndex:3]];
+    [holds read];
+    [self feedback:[result objectAtIndex:0] error:[[result objectAtIndex:1] boolValue]];
+    [self updateChosen];
+    [list setNeedsDisplay:YES];
     if (!paused) [self refresh:nil];
 }
 - (void)setNice:(id)sender {
@@ -3208,6 +3302,8 @@ static NSString *modelNumber(NSDictionary *info, NSString *key, NSString *unit) 
     if ([recorder count] > LA_HISTORY_MAX) [recorder removeObjectAtIndex:0];
     recorderIndex = paused ? [recorder count] - 1 : NSNotFound;
     [sample release]; sample = [next retain];
+    // What is held is looked at with every reading, and for what others hold with every eighth.
+    if (mode==Processes && ([holds any] || holdPass++ % 8 == 0)) [holds read];
     // Reconcile using the current query, never the one from dispatch time.
     // Avoid moving and refocusing controls on every sample.
     [self showSampleKeeping:kept];

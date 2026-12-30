@@ -84,8 +84,19 @@ def window_apps(windows):
     return {'windows': [{'pid': pid, 'responding': answers} for pid, answers in responding.items()]}
 
 
+def paused_unit(name):
+    """The unit Activity Monitor paused, or '' for a process it stopped by itself."""
+    import re
+    if name == '-':
+        return ''
+    if not re.fullmatch(r'[A-Za-z0-9:_.@\\-]{1,240}\.(scope|service)', name):
+        raise ValueError('Invalid command arguments.')
+    return name
+
+
 class ConsoleServer(SeatServer):
     schedule_source = None
+    paused = None       # see paused_apps, made when Activity Monitor first pauses something
 
     def __init__(self, desktop, programs, glib):
         self.desktop = desktop
@@ -145,7 +156,7 @@ class ConsoleServer(SeatServer):
             if not isinstance(argv, list) or not 1 <= len(argv) <= 64 or not all(
                     isinstance(v, str) and '\0' not in v for v in argv):
                 raise ValueError('Invalid command arguments.')
-            if argv != ['_window_apps']:    # Activity Monitor asks at every reading, and never for a schedule.
+            if argv[0] not in ('_window_apps', '_app_paused', '_app_resumed'):  # Activity Monitor never asks for a schedule.
                 self._watch_schedules()
             if self.desktop.capture.locked() or self.desktop.file_manager._session_modal_blocking():
                 raise ValueError('Unlock the desktop or finish the session dialog first.')
@@ -174,6 +185,16 @@ class ConsoleServer(SeatServer):
                 self.waiters.add(peer)
                 self.desktop.switcher.snapshot_session(lambda windows: done(
                     window_apps(windows or []), None if windows is not None else 'The desktop did not answer.'))
+            elif argv[0] in ('_app_paused', '_app_resumed') and len(argv) >= 2:
+                unit, pids = paused_unit(argv[1]), [int(v) for v in argv[2:] if v.isdigit()]
+                if self.paused is None:
+                    import paused_apps
+                    self.paused = paused_apps.PausedApps(self.desktop.switcher)
+                if argv[0] == '_app_resumed':
+                    done(self.paused.resumed(unit, pids) or {})
+                else:
+                    self.waiters.add(peer)
+                    self.paused.pause(unit, pids, lambda: done({}))
             elif argv[0] == '_subscribe' and len(argv) == 2:
                 self.events.add(peer, argv[1])
             elif (argv[0] in ('windows', 'workspace', 'scene', 'undo', '_plan_scene') or

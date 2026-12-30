@@ -1,0 +1,165 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Pause and Limit CPU, with nothing of the host's but its kernel.
+#
+#   engine    a made-up account's real systemd in a disposable container: a made-up app of fourteen
+#             processes that keeps starting more is paused, resumed, limited and split (hold-test.m)
+#   windows   the real compositor in a headless session: a window whose process stands still is dropped
+#             once the pointer has crossed it often enough, and is kept when the desktop put it away first.
+#             Opening it wakes its process (hold-windows.py, with desktop/paused_apps.py)
+#   monitor   the real window of Activity Monitor in a headless session of that account, with the real
+#             compositor and systemd and the shell's own paused_apps: Pause, Resume and Limit CPU from the
+#             menu of a row, what the row says, the pointer over where the window was, and opening it again
+#
+# Name parts to run only those. It needs the desktop image, and `monitor` the theme (./lumen build). The
+# pictures of `monitor` are in build/activity/hold.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+image=${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}
+parts=${*:-engine windows monitor}
+
+if [[ ${1:-} == session ]]; then
+    # Inside the headless session of the made-up account.
+    trap 'kill $(jobs -p) 2>/dev/null || true; /opt/lumen/labwc-native --exit' EXIT
+    out=/work/hold
+    cd "$out"
+    export PATH="/opt/lumen:$PATH" LUMEN_ACTIVITY_APP=/work/LumenActivity.app/LumenActivity
+    export LUMEN_ACTIVITY_THEME=/work/Lumen.theme GDK_BACKEND=wayland
+    gpbs --no-fork >/dev/null 2>&1 &
+    wlr-randr --output HEADLESS-1 --custom-mode 1600x1000
+    exec 3> >(python3 /desktop/pointer.py)
+    until test -e "$XDG_RUNTIME_DIR/pointer-ready"; do sleep 0.1; done
+    python3 -B -u /work/activity/hold-windows.py serve 2>shell.log &
+    # A paused app answers nobody, an assistive program included: the probe reads the monitor alone.
+    NO_AT_BRIDGE=1 python3 -B /work/activity/hold-windows.py window 12 2>/dev/null &
+    app=$!
+    sleep 3
+
+    key() { wtype "$@"; sleep .5; }
+    probe() { python3 /work/activity/probe.py >tree; }
+    fail() { echo "$1" >&2; grim failed.png; cp tree tree-failed 2>/dev/null; exit 1; }
+    says() { grep -q -- "$1" tree || fail "Not on screen after $action: $1"; }
+    silent() { ! grep -q -- "$1" tree || fail "Still on screen after $action: $1"; }
+    group() { sed -n 's/^0:://p' "/proc/$app/cgroup"; }
+    frozen() { grep -q "frozen $1" "/sys/fs/cgroup$(group)/cgroup.events"; }
+    used() { sed -n 's/^usage_usec //p' "/sys/fs/cgroup$(group)/cpu.stat"; }
+    # The menu of the selected row, counted from its end: Force Quit, Quit, Priority, Limit CPU, Pause.
+    menu() { key -M shift -k F10 -m shift; key -k End; for ((i=0; i<$1; i++)); do key -k Up; done; }
+
+    [[ $(group) == */session-*.scope ]] || fail "The made-up app did not start in the login session: $(group)"
+    bash /work/activity/start -GSBackend libgnustep-wayland -View processes -ProcessList flat -Search "pid:$app" \
+        >activity.log 2>&1 &
+    monitor=$!
+    for _ in {1..80}; do grep -aq DBusMenu "$XDG_RUNTIME_DIR/lumen-active" 2>/dev/null && break; sleep .1; done
+    sleep 2
+    key -k Down
+    action=launch; probe; says "^list item .*python3"; silent Paused
+    grim before.png
+
+    action='Pause in the menu of the row'; menu 4; key -k Return; sleep 2; probe
+    [[ $(group) == */app.slice/app-lumen-python3-$app.scope ]] || fail "No scope of its own: $(group)"
+    frozen 1 || fail 'Its scope is not frozen.'
+    [[ $(wc -l <"/sys/fs/cgroup$(group)/cgroup.procs") == 13 ]] || fail 'Not all thirteen processes are in it.'
+    says "^list item .*python3.*Paused"; says 'is paused with all 13 of its processes'
+    grim paused.png
+    before=$(used)
+    # Ten seconds of a fast mouse over where its window was. All at once would also overrun a window that is awake.
+    for ((n=0; n<40; n++)); do for ((i=0; i<500; i++)); do echo "$((300+i)) $((300+i%300))"; done >&3; sleep .25; done
+    [[ $(used) == "$before" ]] || fail 'A paused app used the processor.'
+    kill -0 $app || fail 'The paused app is gone.'
+
+    action='opening its window'; python3 -B /work/activity/hold-windows.py open $app; sleep 3
+    frozen 0 || fail 'Opening the window did not wake the app.'
+    (( $(used) > before )) || fail 'The app did not run again.'
+    grim opened.png
+    # Covered by it, the monitor reads nothing. In front again, it reads at once.
+    python3 -B /work/activity/hold-windows.py open $monitor; sleep 3; probe
+    silent "^list item .*python3.*Paused"
+
+    action='Pause, then Resume in the menu'; menu 4; key -k Return; sleep 2; frozen 1 || fail 'Not paused again.'
+    menu 4; key -k Return; sleep 2; probe
+    frozen 0 || fail 'Resume did not let it run.'
+    says 'is running again'; silent "^list item .*python3.*Paused"
+
+    action='Limit CPU to a quarter of a core'; menu 3; key -k Right; key -k End; key -k Up; key -k Return; sleep 2; probe
+    [[ $(cat "/sys/fs/cgroup$(group)/cpu.max") == '25000 100000' ]] || fail "No limit: $(cat "/sys/fs/cgroup$(group)/cpu.max")"
+    says "^list item .*python3.*limited to 25% of one core"; says 'can use up to 25% of one core'
+    before=$(used); sleep 4; share=$(( ($(used)-before)/40000 ))
+    (( share > 15 && share < 35 )) || fail "Limited to 25%, it used $share% of one core."
+    grim limited.png
+
+    action='No Limit'; menu 3; key -k Right; key -k Home; key -k Return; sleep 2; probe
+    [[ $(cat "/sys/fs/cgroup$(group)/cpu.max") == max* ]] || fail 'The limit stayed.'
+    silent 'limited to'; says 'has no limit now'
+    key -M ctrl -k q -m ctrl
+    echo "Verified Pause, the pointer over a paused app, opening it, Resume, a limit of 25% (measured $share%) and No Limit" >passed
+    exit
+fi
+
+for part in $parts; do case $part in
+engine)
+    name=lumen-hold-test-$$
+    trap 'podman rm -f -t 0 "$name" >/dev/null 2>&1 || true' EXIT
+    podman run --pull=never -d --name "$name" --systemd=always --network=none --cpus=4 \
+        -v "$PWD:/src:ro" "$image" /sbin/init >/dev/null
+    podman exec "$name" bash -ec '
+        timeout 60 systemctl is-system-running --wait >/dev/null 2>&1 || true
+        cd /src
+        gcc $(gnustep-config --objc-flags) -std=gnu11 -Wall -Werror=implicit-function-declaration \
+            $(pkg-config --cflags gio-2.0) -Iactivity -Ikit -o /usr/local/bin/hold-test \
+            activity/{hold-test,AppControl,ProcSampler,SystemSensors}.m \
+            $(gnustep-config --base-libs) $(pkg-config --libs gio-2.0) -lm
+        useradd -m sam
+        loginctl enable-linger sam
+        until test -S /run/user/$(id -u sam)/bus; do sleep 0.2; done
+        # A login session, as the greeter gives: what runs here is in session-N.scope, outside the units of the account.
+        systemd-run --quiet --wait --pipe -p PAMName=login -p User=sam \
+            -E XDG_RUNTIME_DIR=/run/user/$(id -u sam) -E DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u sam)/bus \
+            -E HOME=/home/sam /bin/sh -c "/usr/local/bin/hold-test && :"'
+    podman rm -f -t 0 "$name" >/dev/null
+    trap - EXIT ;;
+windows)
+    podman run --pull=never --rm --init --network=none --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+        -e HOME=/tmp/home -e XDG_RUNTIME_DIR=/tmp/runtime -e LD_LIBRARY_PATH=/opt/lumen -e LUMEN_SESSION=1 \
+        -e WLR_RENDERER=pixman -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 \
+        -v "$PWD/desktop:/desktop:ro" -v "$PWD/activity:/activity:ro" "$image" bash -ec '
+        mkdir -p -m700 "$XDG_RUNTIME_DIR" "$HOME"
+        timeout 170 dbus-run-session -- /opt/lumen/labwc-native -C /desktop/config \
+            -S "python3 -B -u /activity/hold-windows.py" 2>/tmp/labwc.log
+        test -e /tmp/passed || { tail -n 20 /tmp/labwc.log; exit 1; }' ;;
+monitor)
+    test -f build/Lumen.theme/Lumen || { echo "Build Lumen.theme first: ./lumen build" >&2; exit 1; }
+    name=lumen-hold-monitor-$$
+    out=build/activity/hold
+    rm -rf "$out"; mkdir -p "$out"
+    trap 'podman rm -f -t 0 "$name" >/dev/null 2>&1 || true' EXIT
+    podman run --pull=never -d --name "$name" --systemd=always --network=none --cpus=4 \
+        -v "$PWD:/src" "$image" /sbin/init >/dev/null
+    podman exec "$name" bash -ec '
+        timeout 60 systemctl is-system-running --wait >/dev/null 2>&1 || true
+        cd /src
+        bash activity/build.sh >/dev/null
+        # The made-up account reads copies: nothing of the checkout is opened to it.
+        mkdir -p /work/hold
+        cp -r activity build/Lumen.theme build/activity/LumenActivity.app /work/
+        cp -r desktop /desktop
+        chmod -R a+rX /work /desktop
+        useradd -m sam
+        chown sam /work/hold
+        loginctl enable-linger sam
+        run=/run/user/$(id -u sam)
+        until test -S $run/bus; do sleep 0.2; done
+        systemd-run --quiet --wait --pipe -p PAMName=login -p User=sam -E HOME=/home/sam -E XDG_RUNTIME_DIR=$run \
+            -E DBUS_SESSION_BUS_ADDRESS=unix:path=$run/bus -E LD_LIBRARY_PATH=/opt/lumen -E LUMEN_SESSION=1 \
+            -E LUMEN_NATIVE=1 -E LUMEN_DESKTOP=1 -E WLR_RENDERER=pixman -E WLR_BACKENDS=headless \
+            -E WLR_HEADLESS_OUTPUTS=1 /bin/bash -c "
+                mkdir -p /home/sam/GNUstep/Library; python3 /desktop/decorations.py
+                timeout 200 /opt/lumen/labwc-native -C /desktop/config -S \"bash /work/activity/hold-test session\" \
+                    2>/work/hold/labwc.log" || true
+        cp /work/hold/* /src/build/activity/hold/'
+    podman rm -f -t 0 "$name" >/dev/null
+    trap - EXIT
+    test -s "$out/passed" || { tail -n 20 "$out"/{labwc,activity,shell}.log 2>/dev/null; exit 1; }
+    cat "$out/passed" ;;
+*) echo "No part called $part: engine, windows or monitor" >&2; exit 2 ;;
+esac; done

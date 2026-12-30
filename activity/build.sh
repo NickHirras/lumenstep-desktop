@@ -24,7 +24,7 @@ flags="$flags $(pkg-config --cflags gio-2.0)"
 libs="$(gnustep-config --gui-libs) $(pkg-config --libs gio-2.0)"
 
 gcc $flags -o "$app/LumenActivity" \
-    activity/{main,SystemSensors,ProcSampler,Figures,ActivityViews,ActivityStats}.m \
+    activity/{main,SystemSensors,ProcSampler,AppControl,Figures,ActivityViews,ActivityStats}.m \
     $libs
 
 rm -f "$app/LumenActivity.d"

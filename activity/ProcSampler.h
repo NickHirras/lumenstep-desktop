@@ -418,6 +418,10 @@ NSString *LATimestamp(double wallTime);
 - (NSUInteger)matched;
 @end
 
+// The parent of a process, or 0. Whether the desktop itself runs in one: see -holdsSession.
+pid_t LAParentOf(pid_t pid);
+BOOL LAHoldsSession(pid_t pid);
+
 // One Linux process handle per review. No fallback to signaling a numeric PID.
 @interface LAProcessReview : NSObject {
     LAProcessEntry *entry;

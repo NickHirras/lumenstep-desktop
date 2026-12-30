@@ -194,6 +194,20 @@ The window is a [fixed-size dialog](#minimum-bounds-and-small-windows). It shows
 * **Actionable grouping and order.** Group running GUI apps and heavy background user scopes (such as containers or agent tasks) with their summed tabular memory footprint (`GB`/`MB`), sorted with **Not Responding** first, then **Paused**, then descending memory. During an automatic low-memory trigger, pause only the top isolated non-session user scope (`cgroup.freeze`) while the dialog is open and always unfreeze it on cancel, close or shell exit.
 * **Two-step destructive safety.** In the list view, **Close** holds initial focus and **Force Quit…** is a plain secondary button (never red). Choosing **Force Quit…** replaces the body in place with a frozen confirmation naming the app, unsaved-work loss, memory and PID/process count, bound to verified `(pid, starttime)` pairs. **Cancel** holds initial focus and takes both `Return` and `Escape`; the trailing red **Force Quit** button acts only on pointer click or `Space` after `Tab` reaches it. After termination, keep the overlay open on the updated list with a zero-shift status line naming what was freed so additional apps can be stopped if needed.
 
+### Paused apps
+
+**A paused app has no window on the screen, and opening it wakes it.** Pausing stops an app with everything it started and keeps its work in memory. It reads nothing while it rests, so a window left under the pointer would look alive, answer no click, and be dropped by the compositor with all its work once the events sent to it pile up.
+
+* **Put the windows away first.** Whatever pauses an app asks the shell to minimize its windows before the app stops, and pauses the whole app at once through its systemd unit. One process stopped by itself leaves its helpers running and the app half awake.
+* **Opening is resuming.** When a window of a paused app comes back, from the Dock, the switcher, a workspace or session restore, the shell lets the app run before anything is sent to it. Nobody has to find the command that paused it.
+* **Say it where the app is listed.** Mark it **Paused** on its row for as long as it is, in Activity Monitor and in Force Quit Applications, and offer **Resume** in the place of **Pause**. The message that follows a pause names the way back.
+* **Never the desktop.** The compositor, the shell and what started the session are refused with the reason. Pausing and limiting need no password, and never reach another account or the system.
+* **A limit is not a pause.** **Limit CPU** holds an app to a share of one core, on the scale where one core in full use is 100%. The app stays open and responsive, the row says **Limit 25%**, and **No Limit** takes it off.
+
+**Acceptance.** Pause an app that has a window and twelve helpers in Activity Monitor. Its window is minimized, its row says **Paused**, and none of its processes uses processor time. Move a fast mouse over where the window was for ten seconds: the app is still there. Open it from the Dock: it runs again with its window, and the row no longer says **Paused**. Limit it to a quarter of a core while two helpers never rest: together they use about 25% of one core, and **No Limit** lets them go. `bash activity/hold-test` runs this.
+
+**Rejected** — Leaving a stopped app's window on the screen with a badge. It still takes the pointer and the keyboard, and the compositor ends the app when it has sent it more than it can hold.
+
 ### Feedback must never move the work
 
 **Opening, updating, dismissing or expiring a notice must cause zero layout shift.** The control under the pointer stays there. Keep the caret, selection, scroll anchor, pane bounds and window size unchanged. This applies from the first frame, including launch, reconnect and session restore. Never insert a temporary row above the content, even with a smooth transition. What a setting says about itself goes [under its own row](controls.md#what-a-row-says), which holds its label and control still and keeps the room it has opened.

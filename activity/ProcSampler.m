@@ -126,7 +126,7 @@ static pid_t compositorPID(void) {
     close(fd);
     return found;
 }
-static pid_t parentOf(pid_t pid) {
+pid_t LAParentOf(pid_t pid) {
     char path[PATH_MAX], buffer[512];
     snprintf(path,sizeof(path),"%s/%d/stat",LAProcessRoot(),pid);
     FILE *file = fopen(path,"r");
@@ -140,10 +140,15 @@ static pid_t parentOf(pid_t pid) {
 }
 static BOOL isAncestor(pid_t candidate, pid_t pid) {
     for (int depth = 0; pid > 1 && depth < 64; depth++) {
-        pid = parentOf(pid);
+        pid = LAParentOf(pid);
         if (pid == candidate) return YES;
     }
     return NO;
+}
+BOOL LAHoldsSession(pid_t pid) {
+    if (pid <= 1 || pid == getpid()) return NO;
+    pid_t compositor = compositorPID();
+    return pid == compositor || isAncestor(pid,getpid()) || (compositor > 1 && isAncestor(pid,compositor));
 }
 // What went wrong, for a person. The number of a process and the name of an
 // error help nobody decide what to do next.
@@ -330,9 +335,7 @@ static double powerScore(double cpuPct, NSUInteger cores, double gpuPct, double 
 
 @implementation LAProcessEntry
 - (BOOL)holdsSession {
-    if ([self isGroup] || pid <= 1 || pid == getpid()) return NO;
-    pid_t compositor = compositorPID();
-    return pid == compositor || isAncestor(pid,getpid()) || (compositor > 1 && isAncestor(pid,compositor));
+    return ![self isGroup] && LAHoldsSession(pid);
 }
 - (NSString *)identity {
     if (key) return key;
