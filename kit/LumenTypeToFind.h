@@ -104,7 +104,8 @@ static inline NSInteger LMTypeToFindKey(LMTypeToFind *find, NSEvent *event, NSIn
     NSString *one = [folded length] ? [folded substringToIndex:1] : @"";
     BOOL steps = text && ![[folded stringByReplacingOccurrencesOfString:one withString:@""] length];
     if (steps) { folded = one; start = from + 1; }
-    NSInteger found = [folded length] ? lmFindFrom(folded, start, count, title, owner) : NSNotFound;
+    NSInteger found = NSNotFound; // an anonymous enum, which -Wextra does not take in a ?: with a signed number
+    if ([folded length]) found = lmFindFrom(folded, start, count, title, owner);
     // A space that no name goes on with is a command.
     if ([text isEqual:@" "] && found == NSNotFound) return from;
     NSString *kept = [typed copy];
