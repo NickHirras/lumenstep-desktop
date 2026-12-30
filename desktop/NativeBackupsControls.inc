@@ -820,7 +820,7 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window) {
     [lockCheck setTarget:self];
     [lockCheck setAction:@selector(backupsEncryptToggled:)];
     [asked addControl:@"encrypt" label:@"Protection" control:lockCheck
-                 help:@"Recommended. The password is saved in your login keyring for automatic plug-in backups."];
+                 help:@"Recommended. The password is kept with your saved passwords for automatic plug-in backups."];
     [asked addSecureField:@"password" label:@"Password"
                      help:@"Choose a password you can remember if you move this drive to another computer."
                    remedy:@"Enter a password to lock this backup drive."];
@@ -872,7 +872,7 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window) {
     NSArray *vols = [backupsPendingSetup objectForKey:@"volumes"];
     NSString *lost = [vols count] ? [vols componentsJoinedByString:@", "] : @"all files currently on the drive";
     NSString *lockLine = encrypt
-        ? @"The backup drive will be locked with your password, which is saved in your login keyring for automatic plug-in backups."
+        ? @"The backup drive will be locked with your password, which is kept with your saved passwords for automatic plug-in backups."
         : @"The backup drive will not be locked with a password.";
     NSString *explanation = [NSString stringWithFormat:@"This erases “%@” (%@), including: %@. %@ This cannot be undone.",
         text(chosen, @"name"),
@@ -924,7 +924,7 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window) {
                    remedy:@"Enter the backup drive password."];
     NSButton *rememberCheck = [[[NSButton alloc] initWithFrame:NSZeroRect] autorelease];
     [rememberCheck setButtonType:NSSwitchButton];
-    [rememberCheck setTitle:@"Save password in login keyring for automatic plug-in backups"];
+    [rememberCheck setTitle:@"Keep with your saved passwords for automatic plug-in backups"];
     [rememberCheck setState:NSOnState];
     [asked addControl:@"remember" label:@"Automatic backups" control:rememberCheck
                  help:@"Unlocks and backs up automatically whenever this drive is plugged in."];

@@ -415,11 +415,11 @@ def check():
             wait_page('Users')
             for _ in range(12):
                 move('scroll-up')
-            compact_click(90,177)  # The first row, back at the top
+            compact_click(90,225)  # The first row, back at the top
             wait_page('Network')
             activate('tap to click')
             move('900 630')
-            for _ in range(12):
+            for _ in range(24):  # To the bottom, however many settings come before the last
                 move('scroll-down')
             subprocess.run(['grim', str(OUT / 'compact.png')], check=True)
             compact_click(797,305)  # Right, the last choice on the Touchpad page: its primary button
