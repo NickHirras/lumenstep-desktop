@@ -1,0 +1,126 @@
+--- a/include/input/touch.h
++++ b/include/input/touch.h
+@@ -2,7 +2,16 @@
+ #ifndef LABWC_TOUCH_H
+ #define LABWC_TOUCH_H
+ 
++#include <stdbool.h>
++#include <stdint.h>
++
+ struct seat;
++struct server;
++struct wlr_touch;
++
++bool tile_touch_down(struct server *server, struct wlr_touch *device, double x, double y, uint32_t time);
++void tile_touch_motion(struct server *server, double x, double y);
++void tile_touch_end(struct server *server, uint32_t time, bool cancel);
+ 
+ void touch_init(struct seat *seat);
+ void touch_finish(struct seat *seat);
+--- a/include/labwc.h
++++ b/include/labwc.h
+@@ -205,6 +205,7 @@
+ 	struct wl_listener touch_up;
+ 	struct wl_listener touch_motion;
+ 	struct wl_listener touch_frame;
++	struct wl_listener touch_cancel;
+ 
+ 	struct wl_listener tablet_tool_proximity;
+ 	struct wl_listener tablet_tool_axis;
+--- a/src/input/touch.c
++++ b/src/input/touch.c
+@@ -17,6 +17,7 @@
+ 
+ /* Holds layout -> surface offsets to report motion events in relative coords */
+ struct touch_point {
++	bool divider;
+ 	int32_t touch_id;
+ 	uint32_t x_offset;
+ 	uint32_t y_offset;
+@@ -145,6 +146,13 @@
+ 	struct touch_point *touch_point;
+ 	wl_list_for_each(touch_point, &seat->touch_points, link) {
+ 		if (touch_point->touch_id == event->touch_id) {
++			if (touch_point->divider) {
++				double lx, ly;
++				wlr_cursor_absolute_to_layout_coords(seat->cursor,
++					&event->touch->base, event->x, event->y, &lx, &ly);
++				tile_touch_motion(seat->server, lx, ly);
++				return;
++			}
+ 			if (touch_point->surface) {
+ 				/* Convert coordinates: first [0, 1] => layout */
+ 				double lx, ly;
+@@ -217,6 +225,23 @@
+ 		lumen_tablet_note_touch(seat->server, true);
+ 	}
+ 
++	if (touch_point_count == 1) {
++		double lx, ly;
++		wlr_cursor_absolute_to_layout_coords(seat->cursor,
++			&event->touch->base, event->x, event->y, &lx, &ly);
++		touch_point->divider = tile_touch_down(seat->server, event->touch, lx, ly, event->time_msec);
++	} else {
++		struct touch_point *other;
++		wl_list_for_each(other, &seat->touch_points, link) {
++			if (other->divider) {
++				touch_point->divider = true;
++				tile_touch_end(seat->server, event->time_msec, true);
++				break;
++			}
++		}
++	}
++	if (touch_point->divider) return;
++
+ 	if (touch_point->surface) {
+ 		seat_pointer_end_grab(seat, touch_point->surface);
+ 		/* Clear focus to not interfere with touch input */
+@@ -279,7 +304,9 @@
+ 	struct touch_point *touch_point, *tmp;
+ 	wl_list_for_each_safe(touch_point, tmp, &seat->touch_points, link) {
+ 		if (touch_point->touch_id == event->touch_id) {
+-			if (touch_point->surface) {
++			if (touch_point->divider) {
++				tile_touch_end(seat->server, event->time_msec, false);
++			} else if (touch_point->surface) {
+ 				touch_drag_cancel_unwanted(seat, event->touch_id);
+ 				wlr_seat_touch_notify_up(seat->seat, event->time_msec,
+ 					event->touch_id);
+@@ -302,6 +329,22 @@
+ 	}
+ }
+ 
++static void
++handle_touch_cancel(struct wl_listener *listener, void *data)
++{
++	struct seat *seat = wl_container_of(listener, seat, touch_cancel);
++	struct wlr_touch_cancel_event *event = data;
++	struct touch_point *point, *tmp;
++	wl_list_for_each_safe(point, tmp, &seat->touch_points, link) {
++		if (point->touch_id == event->touch_id && point->divider) {
++			tile_touch_end(seat->server, event->time_msec, true);
++			wl_list_remove(&point->link);
++			zfree(point);
++			break;
++		}
++	}
++}
++
+ void
+ touch_init(struct seat *seat)
+ {
+@@ -309,6 +352,7 @@
+ 	CONNECT_SIGNAL(seat->cursor, seat, touch_up);
+ 	CONNECT_SIGNAL(seat->cursor, seat, touch_motion);
+ 	CONNECT_SIGNAL(seat->cursor, seat, touch_frame);
++	CONNECT_SIGNAL(seat->cursor, seat, touch_cancel);
+ }
+ 
+ void
+@@ -318,4 +362,5 @@
+ 	wl_list_remove(&seat->touch_up.link);
+ 	wl_list_remove(&seat->touch_motion.link);
+ 	wl_list_remove(&seat->touch_frame.link);
+-}
++	wl_list_remove(&seat->touch_cancel.link);
++}

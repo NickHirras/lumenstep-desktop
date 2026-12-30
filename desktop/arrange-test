@@ -11,6 +11,11 @@ if [[ ${1:-} == session ]]; then
     exit
 fi
 cd "$(dirname "$0")/.."
+mkdir -p "$PWD/build/arrangements"
+podman run --rm --network=none -v "$PWD/desktop:/desktop:ro" -v "$PWD/build/arrangements:/out" \
+    "${LUMEN_TOOLCHAIN_IMAGE:-localhost/lumen-labwc-toolchain}" bash -ec '
+    gcc -shared -fPIC -O2 -Wall -Wextra -DWLR_USE_UNSTABLE -o /out/test-touch.so /desktop/test-touch.c \
+        $(pkg-config --cflags wlroots-0.18 wayland-server) -ldl'
 for mode in native xwayland; do
     out=$PWD/build/arrangements-$mode
     mkdir -p "$out"
@@ -21,14 +26,14 @@ for mode in native xwayland; do
         ${flags[@]+"${flags[@]}"} -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime \
         -e WLR_RENDERER=pixman -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=2 \
         -e COMPOSITOR=/opt/lumen/labwc-$mode -e LUMEN_SESSION=1 -e NO_AT_BRIDGE=1 \
-        -v "$PWD/desktop:/desktop:ro" -v "$out:/out" "${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}" bash -ec '
+        -v "$PWD/desktop:/desktop:ro" -v "$PWD/build/arrangements/test-touch.so:/test-touch.so:ro" -v "$out:/out" "${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}" bash -ec '
         mkdir -m700 "$XDG_RUNTIME_DIR"
         python3 /desktop/decorations.py
         cp -r /desktop/config /tmp/config
         sed -i "/<keyboard>/a<keybind key=\"F10\"><action name=\"UndoArrangement\"/></keybind>" /tmp/config/rc.xml
         sed -i "/<windowRules>/a<windowRule title=\"Scaled*\"><action name=\"MoveToOutput\" output=\"HEADLESS-2\"/></windowRule>" /tmp/config/rc.xml
         sed -i "/<theme>/i<margin top=\"32\" bottom=\"68\"/>" /tmp/config/rc.xml
-        LD_LIBRARY_PATH=/opt/lumen timeout 80 dbus-run-session -- "$COMPOSITOR" -C /tmp/config \
+        LD_LIBRARY_PATH=/opt/lumen timeout 80 dbus-run-session -- env LD_PRELOAD=/test-touch.so "$COMPOSITOR" -C /tmp/config \
             -S "bash /desktop/arrange-test session" 2>/out/labwc.log'
     test -f "$out/passed" || { tail -30 "$out/labwc.log"; exit 1; }
 done

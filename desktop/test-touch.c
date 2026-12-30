@@ -3,7 +3,7 @@
 // protocol lets a client send touches, so this is preloaded into labwc, where
 // it adds one more input device to the backend. Fingers come as lines on
 // $XDG_RUNTIME_DIR/test-touch: "down|move ID X Y" with X and Y from 0 to 1, or
-// "up ID". With LUMEN_TEST_TABLET=1 the same socket also accepts pen-in,
+// "up ID" or "cancel ID". With LUMEN_TEST_TABLET=1 the same socket also accepts pen-in,
 // pen-out, axis, tip and lift followed by pressure (0..100), X, Y.
 // With LUMEN_TEST_PINCH=1, "spread ID X Y X2 Y2" moves two contacts in one
 // frame. "point 0 X Y" positions a simulated touchpad cursor and
@@ -164,6 +164,9 @@ static int receive(int fd, uint32_t mask, void *data)
 	} else if (!strcmp(kind, "up")) {
 		struct wlr_touch_up_event e = { &touch, ms, id };
 		wl_signal_emit_mutable(&touch.events.up, &e);
+	} else if (!strcmp(kind, "cancel")) {
+		struct wlr_touch_cancel_event e = { &touch, ms, id };
+		wl_signal_emit_mutable(&touch.events.cancel, &e);
 	} else {
 		if (with_tablet) tablet_sample(kind, ms, id, x, y);
 		return 0;

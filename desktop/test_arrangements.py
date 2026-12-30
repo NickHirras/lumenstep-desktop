@@ -223,6 +223,64 @@ def run():
         time.sleep(.1)
         return state()
 
+    touch_socket = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+    touch_socket.connect(os.environ['XDG_RUNTIME_DIR'] + '/test-touch')
+
+    def touch(phase, x=None, y=None, finger=0):
+        coords = f' {x / 2601:.8f} {y / 1000:.8f}' if x is not None else ''
+        touch_socket.send(f'{phase} {finger}{coords}'.encode())
+        time.sleep(.035)
+
+    def tap(x, y):
+        touch('down', x, y)
+        touch('up')
+
+    def assert_cells(placements, a, b):
+        windows = state()
+        assert (windows[a]['tile'], windows[b]['tile']) == placements, windows
+
+    client('TouchLeft')
+    client('TouchRight')
+    restore('TouchLeft', 41, 0, 0, 3600000)
+    pair = restore('TouchRight', 41, 0, 1, 3600000)
+    names = ('TouchLeft', 'TouchRight')
+    before = tuple(pair[name]['tile'] for name in names)
+    assert before[0][0] == before[1][0]
+    subprocess.run(['grim', '/out/touch-divider-before.png'], check=True)
+    tap(948, 250)
+    assert_cells(before, *names)
+    tap(967, 250)
+    assert_cells(before[::-1], *names)
+    subprocess.run(['grim', '/out/touch-divider-swapped.png'], check=True)
+    key('-k', 'F10')
+    assert_cells(before, *names)
+
+    # A finger can take up the divider farther from the seam than a pointer.
+    # Move by 90 logical units with the off-center finger rather than jumping
+    # the seam to the finger. Cancel restores the cut without another tap.
+    touch('down', 948, 250)
+    touch('move', 1038, 250)
+    moved = state()[names[0]]['tile']
+    assert moved[3] == 3937500, moved
+    touch('cancel')
+    assert_cells(before, *names)
+    touch('down', 948, 250)
+    touch('move', 1038, 250)
+    touch('up')
+    assert state()[names[0]]['tile'] == moved
+    key('-k', 'F10')
+    assert_cells(before, *names)
+
+    # The wider cell's client now requires more than the narrow cell has.
+    client(names[0], '800')
+    tap(948, 250)
+    tap(948, 250)
+    assert_cells(before, *names)
+    for name in names:
+        client(name, 'close')
+    touch_socket.close()
+    print('Touch divider single tap, swap, constrained swap, resize, cancel and undo passed')
+
     # A saved slot from another launch must block a stale undo without
     # itself becoming part of the last manual transaction.
     client('First')
