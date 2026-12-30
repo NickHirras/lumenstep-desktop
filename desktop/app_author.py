@@ -51,11 +51,13 @@ app = App()
 def init(ctx): ...
 @app.action("name")
 def fn(ctx, args): ...
-ctx API: state, storage (Path), db.query(sql,p)/exec(sql,p), open_file(types=[...]) (.name/.read()), pick_attachment(subdir,types,title)->{rel_path,name,size}|None, save_attachment(name,bytes,subdir)->rel_path, open_attachment(rel_path), save_file(name,data), confirm(title,desc,verb), progress(label,done,total), toast(msg), focus(id), remedy(field,msg), start_timer(action,interval_ms=1000,repeat=True), stop_timer(action=None), copy_text(text), play_sound("chime"|"bell"|"cheer"|"buzzer"|"tick"), speak(text), http_json(url), ocr(path_or_bytes), ask_ai(prompt), transcribe(stream), send_to_notes(title,body), notify(title,body), serve_static_preview({"index.html":html}), open_url(url), format_date/time/number.
+ctx API: state, storage (Path), db.query(sql,p)/exec(sql,p), open_file(types=[...]) (.name/.read()), pick_attachment(subdir,types,title)->{rel_path,name,size}|None, save_attachment(name,bytes,subdir)->rel_path, open_attachment(rel_path), save_file(name,data), confirm(title,desc,verb), progress(label,done,total), toast(msg), focus(id), remedy(field,msg), start_timer(action,interval_ms=1000,repeat=True), stop_timer(action=None), copy_text(text), play_sound("chime"|"bell"|"cheer"|"buzzer"|"tick"), speak(text), http_json(url), ocr(path_or_bytes), ask_ai(prompt), transcribe(stream), send_to_notes(title,body), add_calendar_event(title,date,time,notes), pick_contact(query)->dict|None, compose_mail(to,subject,body), notify(title,body), serve_static_preview({"index.html":html}), open_url(url), format_date/time/number.
 """
 
 FULL_GUIDE = COMPACT_GUIDE + """
 Rules:
+- Optional `SUGGESTIONS: <idea 1> | <idea 2> | <idea 3>` line right after `SUMMARY:` (or `NOTE:`) with 2–3 short domain-specific follow-up ideas tailored to this app (<=48 chars each).
+- When updating an existing app, preserve every safeguard, validation, and feature from earlier prompts unless the user explicitly asks to remove it.
 - Keep state keys synchronized: every "$key" used in app.json must exist in "state".
 - Every action referenced in app.json (action, select_action, change_action, move_action, activate_action) MUST have a matching @app.action("...") function in app.py.
 - Every control dispatch includes `args["source_id"]` (the node's `"id"`), so shared handlers can distinguish controls cleanly.
@@ -165,6 +167,7 @@ def build_author_request(
     compact: bool = False,
     base_manifest: dict[str, Any] | None = None,
     base_source_py: str | None = None,
+    history: list[dict[str, str]] | None = None,
     attempt: dict[str, Any] | None = None,
     problems: list[str] | None = None,
     error_context: dict[str, Any] | None = None,
@@ -173,6 +176,15 @@ def build_author_request(
     if base_manifest is not None and base_source_py is not None:
         parts.append('\nCurrent app.json:\n' + json.dumps(base_manifest, indent=None if compact else 2))
         parts.append('\nCurrent app.py:\n' + base_source_py)
+    if not compact and history:
+        recent = [h for h in history if isinstance(h, dict) and str(h.get('prompt') or '').strip()][-6:]
+        if recent:
+            lines = ['\nEarlier user requests for this app (preserve existing safeguards and features unless asked to remove):']
+            for idx, item in enumerate(recent, 1):
+                p_txt = ' '.join(str(item.get('prompt') or '').split())[:140]
+                s_txt = ' '.join(str(item.get('summary') or '').split())[:120]
+                lines.append(f'{idx}. User: {p_txt}' + (f' -> Built: {s_txt}' if s_txt else ''))
+            parts.append('\n'.join(lines))
     if error_context:
         parts.append(
             '\nRuntime error to fix:\n'
@@ -230,7 +242,16 @@ def _extract_fenced_blocks(text: str) -> dict[str, Any] | None:
     summary = sm.group(1).strip() if sm else f'Updated {manifest.get("name", "your app")}.'
     nm = re.search(r'^\s*(?:NOTE|Note)\s*:\s*(.+)$', text, re.M)
     note = nm.group(1).strip() if nm else ''
-    return {'manifest': manifest, 'app_py': py_code.rstrip() + '\n', 'summary': summary, 'note': note}
+    sgm = re.search(r'^\s*(?:SUGGESTIONS|Suggestions)\s*:\s*(.+)$', text, re.M)
+    suggestions: list[str] = []
+    if sgm:
+        for chunk in sgm.group(1).split('|'):
+            cleaned = chunk.strip(' -•*\t\r\n')[:52].strip()
+            if cleaned and cleaned not in suggestions:
+                suggestions.append(cleaned)
+            if len(suggestions) >= 3:
+                break
+    return {'manifest': manifest, 'app_py': py_code.rstrip() + '\n', 'summary': summary, 'note': note, 'suggestions': suggestions}
 
 
 def _extract_json_object(raw: str) -> dict[str, Any]:
@@ -823,6 +844,12 @@ class _StreamTelemetry:
             raw_caps.append('Sound & Speech')
         if 'ctx.copy_text' in text:
             raw_caps.append('Clipboard')
+        if 'ctx.add_calendar_event' in text:
+            raw_caps.append('Calendar')
+        if 'ctx.pick_contact' in text:
+            raw_caps.append('Contacts')
+        if 'ctx.compose_mail' in text:
+            raw_caps.append('Mail')
         if 'canvas' in widgets:
             raw_caps.append('2D Canvas')
         if 'chart' in widgets:
@@ -1009,6 +1036,7 @@ def _dry_run_check_init(
                 except sqlite3.Error:
                     dest.write_bytes(db_copy_src.read_bytes())
             run_env = dict(os.environ)
+            run_env['LUMEN_APP_DRYRUN_SMOKE'] = '1'
             if db_copy_src is not None:
                 run_env['LUMEN_APP_DRYRUN_COPY_DB'] = '1'
             try:
@@ -1024,10 +1052,12 @@ def _dry_run_check_init(
                 data = json.loads((proc.stdout or '').strip() or '{}')
                 err = data.get('error') or {}
                 line_no = int(err.get('line') or 0)
+                handler_nm = str(err.get('handler') or 'init')
                 src_lines = source_py.splitlines()
                 offending = f' -> `{src_lines[line_no - 1].strip()}`' if 1 <= line_no <= len(src_lines) else ''
                 label = ' (on existing database copy)' if db_copy_src is not None else ''
-                msg = f"{err.get('exc_type', 'Error')}{label} on line {line_no}: {err.get('message', proc.stderr.strip())}{offending}"
+                where = f' in @app.action("{handler_nm}")' if handler_nm != 'init' else ' in @app.init'
+                msg = f"{err.get('exc_type', 'Error')}{where}{label} on line {line_no}: {err.get('message', proc.stderr.strip())}{offending}"
                 return msg.strip()
             except ValueError:
                 return (proc.stderr or proc.stdout or 'Startup check failed.').strip()[:400]
@@ -1052,6 +1082,7 @@ def generate_app_turn(
     ask_fn: Callable[[str, int], str] | None = None,
     base_manifest: dict[str, Any] | None = None,
     base_source_py: str | None = None,
+    history: list[dict[str, str]] | None = None,
     error_context: dict[str, Any] | None = None,
     existing_db_path: Path | str | None = None,
     on_phase: Callable[[str], None] | None = None,
@@ -1096,6 +1127,7 @@ def generate_app_turn(
             compact=compact,
             base_manifest=base_manifest,
             base_source_py=base_source_py,
+            history=history,
             attempt=attempt,
             problems=problems,
             error_context=error_context,
@@ -1140,8 +1172,8 @@ def generate_app_turn(
         report = personal_apps.validate_personal_app(parsed['manifest'], parsed['app_py'], origin='local')
         if report['ok']:
             if on_phase:
-                on_phase('Boot-testing app in Bubblewrap sandbox…')
-            telemetry.set_stage('dry_run', 4, 'Boot-testing app in Bubblewrap sandbox…')
+                on_phase('Boot & click-testing app in sandbox…')
+            telemetry.set_stage('dry_run', 4, 'Boot & click-testing app in sandbox…')
             init_err = _dry_run_check_init(parsed['manifest'], parsed['app_py'], existing_db_path=existing_db_path)
             if init_err is None:
                 return {
@@ -1150,6 +1182,7 @@ def generate_app_turn(
                     'app_py': parsed['app_py'],
                     'summary': parsed['summary'],
                     'note': str(parsed.get('note') or '').strip(),
+                    'suggestions': list(parsed.get('suggestions') or []),
                     'validation': report,
                     'agent': label,
                     'effort': effort_id,
@@ -1157,7 +1190,7 @@ def generate_app_turn(
                     'attempts': attempt_idx + 1,
                     'repaired': attempt_idx > 0,
                 }
-            problems = [f'app.py @app.init runtime failure: {init_err}']
+            problems = [f'app.py runtime self-test failure: {init_err}']
             attempt = parsed
             continue
         problems = [

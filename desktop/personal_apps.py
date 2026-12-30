@@ -78,6 +78,18 @@ ALLOWED_ICONS: dict[str, tuple[str, str, str]] = {
     'mail': ('52c7ff', '1254db', 'M6 10h20v13H6z M6 10l10 8 10-8'),
 }
 
+# Curated custom gradient accents for App Identity (optional `accent` in app.json).
+ICON_ACCENTS: dict[str, tuple[str, str]] = {
+    'default': ('', ''),
+    'cobalt': ('5a8bff', '2b4acb'),
+    'emerald': ('44c69f', '12656d'),
+    'sunset': ('ff9a5c', 'd9463e'),
+    'violet': ('a77dff', '4c35de'),
+    'rose': ('ff789c', 'c42d6f'),
+    'amber': ('ffbe5c', 'd97706'),
+    'slate': ('7b8fa8', '283449'),
+}
+
 NODE_TYPES = frozenset({
     'split', 'tabs', 'tab_sidebar', 'stack', 'group', 'scroll', 'toolbar',
     'form', 'table', 'list', 'reader', 'chart', 'stat', 'progress', 'editor',
@@ -303,10 +315,99 @@ def get_app_grants(app_dir: str | Path) -> dict[str, Any]:
         if hmac.compare_digest(str(entry.get('mac') or ''), expected):
             return {
                 'origin': origin,
+                'origin_kind': origin,
                 'hosts': hosts,
                 'allow_network': bool(entry.get('allow_network')) if origin == 'imported' else True,
             }
-    return {'origin': 'imported', 'hosts': [], 'allow_network': False}
+    return {'origin': 'imported', 'origin_kind': 'folder', 'hosts': [], 'allow_network': False}
+
+
+def _dock_config_path() -> Path:
+    cfg = os.environ.get('XDG_CONFIG_HOME', '').strip()
+    base = Path(cfg).expanduser() if cfg else (Path.home() / '.config')
+    return base / 'lumenstep' / 'dock.json'
+
+
+def is_app_pinned_to_dock(app_dir: str | Path) -> bool:
+    app_path = resolve_app_dir(app_dir)
+    mpath = app_path / 'app.json'
+    name = app_path.name
+    if mpath.is_file():
+        try:
+            m = json.loads(mpath.read_text(encoding='utf-8'))
+            if isinstance(m, dict) and m.get('name'):
+                name = str(m['name'])
+        except (OSError, ValueError):
+            pass
+    did = desktop_id_for_slug(name)
+    alt = desktop_id_for_slug(app_path.name)
+    dock_path = _dock_config_path()
+    try:
+        data = json.loads(dock_path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return False
+    apps_list = data if isinstance(data, list) else (data.get('apps') if isinstance(data, dict) else None)
+    if not isinstance(apps_list, list):
+        return False
+    return did in apps_list or alt in apps_list
+
+
+def pin_app_to_dock(app_dir: str | Path, pinned: bool = True) -> dict[str, Any]:
+    """Pin or unpin a Personal App (`userapp.<slug>.desktop`) in `lumenstep/dock.json`."""
+    app_path = resolve_app_dir(app_dir)
+    mpath = app_path / 'app.json'
+    name = app_path.name
+    if mpath.is_file():
+        try:
+            m = json.loads(mpath.read_text(encoding='utf-8'))
+            if isinstance(m, dict) and m.get('name'):
+                name = str(m['name'])
+        except (OSError, ValueError):
+            pass
+    did = desktop_id_for_slug(name)
+    dock_path = _dock_config_path()
+    dock_path.parent.mkdir(parents=True, exist_ok=True)
+    raw: Any = None
+    try:
+        raw = json.loads(dock_path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        raw = None
+
+    default_apps = [
+        'org.lumenstep.files.desktop',
+        'org.lumenstep.browser.desktop',
+        'org.lumenstep.editor.desktop',
+        'org.lumenstep.notes.desktop',
+        'org.lumenstep.terminal.desktop',
+    ]
+    if isinstance(raw, list):
+        apps_list = [str(x) for x in raw if isinstance(x, str)]
+        payload: Any = apps_list
+        use_dict = False
+    elif isinstance(raw, dict):
+        payload = dict(raw)
+        raw_apps = payload.get('apps')
+        apps_list = [str(x) for x in raw_apps if isinstance(x, str)] if isinstance(raw_apps, list) else list(default_apps)
+        use_dict = True
+    else:
+        apps_list = list(default_apps)
+        payload = apps_list
+        use_dict = False
+
+    if pinned:
+        if did not in apps_list:
+            apps_list.append(did)
+    else:
+        alt = desktop_id_for_slug(app_path.name)
+        apps_list = [x for x in apps_list if x not in (did, alt)]
+
+    if use_dict:
+        payload['apps'] = apps_list
+        out = payload
+    else:
+        out = apps_list
+    _atomic_write_text(dock_path, json.dumps(out) + '\n', mode=0o644)
+    return {'ok': True, 'pinned': bool(pinned), 'desktop_id': did}
 
 
 def is_local_app(app_dir: str | Path) -> bool:
@@ -342,9 +443,12 @@ def contrast_ratio(fg_hex: str, bg_hex: str) -> float:
     return (hi + 0.05) / (lo + 0.05)
 
 
-def render_app_icon_svg(icon_name: str, app_name: str = '') -> str:
+def render_app_icon_svg(icon_name: str, app_name: str = '', accent: str = '') -> str:
     icon = icon_name if icon_name in ALLOWED_ICONS else 'box'
     start, end, path = ALLOWED_ICONS[icon]
+    acc = str(accent or '').strip().lower()
+    if acc in ICON_ACCENTS and ICON_ACCENTS[acc][0]:
+        start, end = ICON_ACCENTS[acc]
     safe_title = ''.join(ch for ch in str(app_name or icon) if ch not in '<>&"\'')[:32]
     return (
         f'<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 32 32">\n'
@@ -479,6 +583,13 @@ def validate_personal_app(
             'path': 'icon',
             'error': f'Unknown icon "{icon}".',
             'fix': f'Choose one of: {", ".join(sorted(ALLOWED_ICONS))}.',
+        })
+    accent = manifest.get('accent')
+    if accent is not None and (not isinstance(accent, str) or accent not in ICON_ACCENTS):
+        errors.append({
+            'path': 'accent',
+            'error': f'Unknown icon accent "{accent}".',
+            'fix': f'Choose one of: {", ".join(sorted(ICON_ACCENTS))}.',
         })
 
     win = manifest.get('window')
@@ -2028,8 +2139,11 @@ def list_personal_apps(root: Path | None = None) -> list[dict[str, Any]]:
             'desktop_id': desktop_id_for_slug(slug),
             'description': str(manifest.get('description') or ''),
             'icon': str(manifest.get('icon') or 'box'),
+            'accent': str(manifest.get('accent') or 'default'),
             'path': str(entry.resolve()),
             'origin': grants['origin'],
+            'origin_kind': grants.get('origin_kind', grants['origin']),
+            'pinned': is_app_pinned_to_dock(entry),
             'hosts': grants['hosts'],
             'has_data': (entry / 'data' / 'app.sqlite3').is_file(),
         })

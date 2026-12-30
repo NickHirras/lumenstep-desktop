@@ -54,15 +54,18 @@ def resolve_builder_binary() -> str:
     return '/usr/lib/lumenstep/opt/LumenAppBuilder.app/LumenAppBuilder'
 
 
-def ping_or_reload_running_app(slug: str, op: str = 'reload') -> dict[str, Any]:
+def ping_or_reload_running_app(slug: str, op: str = 'reload', extra: dict[str, Any] | None = None) -> dict[str, Any]:
     sock_path = _runtime_dir() / f'lumen-userapp-{personal_apps.slugify_app_name(slug)}.sock'
     if not sock_path.exists():
         return {'running': False}
     try:
+        payload = {'op': op}
+        if extra:
+            payload.update(extra)
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
             s.settimeout(1.5)
             s.connect(str(sock_path))
-            s.sendall((json.dumps({'op': op}) + '\n').encode('utf-8'))
+            s.sendall((json.dumps(payload) + '\n').encode('utf-8'))
             data = s.recv(4096)
             reply = json.loads(data.decode('utf-8')) if data else {}
             reply['running'] = True
@@ -116,12 +119,45 @@ def _progress_callback(req: dict[str, Any]):
     return _write
 
 
+def _history_path(app_dir: Path) -> Path:
+    return app_dir / 'data' / '.builder_history.json'
+
+
+def _load_turn_history(app_dir: Path) -> list[dict[str, str]]:
+    p = _history_path(app_dir)
+    if not p.is_file():
+        return []
+    try:
+        raw = json.loads(p.read_text(encoding='utf-8'))
+        if isinstance(raw, list):
+            return [x for x in raw if isinstance(x, dict)][-12:]
+    except (OSError, ValueError):
+        pass
+    return []
+
+
+def _append_turn_history(app_dir: Path, prompt: str, summary: str) -> None:
+    p = _history_path(app_dir)
+    items = _load_turn_history(app_dir)
+    items.append({
+        'prompt': str(prompt or '').strip()[:400],
+        'summary': str(summary or '').strip()[:240],
+    })
+    items = items[-12:]
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        personal_apps._atomic_write_text(p, json.dumps(items, indent=2) + '\n', mode=0o600)
+    except OSError:
+        pass
+
+
 def _build_artifact_summary(
     manifest: dict[str, Any],
     app_py: str,
     *,
     base_manifest: dict[str, Any] | None = None,
     base_py: str | None = None,
+    ai_suggestions: list[str] | None = None,
 ) -> dict[str, Any]:
     new_json = json.dumps(manifest, indent=2) + '\n'
     old_json = (json.dumps(base_manifest, indent=2) + '\n') if base_manifest is not None else ''
@@ -202,25 +238,27 @@ def _build_artifact_summary(
     ))
     actions = list(dict.fromkeys(re.findall(r'@app\.action\(\s*["\']([^"\']{1,48})["\']\s*\)', app_py)))
 
-    suggestions: list[str] = []
-    if 'search' not in widget_kinds and ('table' in widget_kinds or 'list' in widget_kinds):
+    suggestions: list[str] = [str(s).strip()[:52] for s in (ai_suggestions or []) if str(s).strip()][:3]
+    if len(suggestions) < 3 and 'search' not in widget_kinds and ('table' in widget_kinds or 'list' in widget_kinds):
         suggestions.append('Add instant search & filtering')
-    if 'chart' not in widget_kinds and ('table' in widget_kinds or 'stat' in widget_kinds):
+    if len(suggestions) < 3 and 'chart' not in widget_kinds and ('table' in widget_kinds or 'stat' in widget_kinds):
         suggestions.append('Add visual charts & summary stats')
-    if 'save_file' not in app_py and 'export' not in app_py.lower():
+    if len(suggestions) < 3 and 'save_file' not in app_py and 'export' not in app_py.lower():
         suggestions.append('Add file export (CSV or Markdown)')
-    if 'canvas' in widget_kinds and 'serve_static_preview' not in app_py:
+    if len(suggestions) < 3 and 'canvas' in widget_kinds and 'serve_static_preview' not in app_py:
         suggestions.append('Add live browser preview')
-    if 'editor' in widget_kinds and 'markdown' not in widget_kinds:
+    if len(suggestions) < 3 and 'editor' in widget_kinds and 'markdown' not in widget_kinds:
         suggestions.append('Add live Markdown preview')
     for fallback in ('Add keyboard shortcuts & quick actions', 'Refine layout for compact windows'):
         if len(suggestions) >= 3:
             break
-        suggestions.append(fallback)
+        if fallback not in suggestions:
+            suggestions.append(fallback)
 
     return {
         'name': str(manifest.get('name') or 'Personal App'),
         'icon': str(manifest.get('icon') or 'box'),
+        'accent': str(manifest.get('accent') or 'default'),
         'tabs': tab_titles,
         'tabs_count': len(tab_titles),
         'controls_count': len(outline),
@@ -236,17 +274,23 @@ def _build_artifact_summary(
     }
 
 
-def launch_or_reload_app(app_dir_or_name: str | Path) -> dict[str, Any]:
+def launch_or_reload_app(
+    app_dir_or_name: str | Path,
+    *,
+    preview_sandbox: bool = False,
+) -> dict[str, Any]:
+    import tempfile
     app_dir = personal_apps.resolve_app_dir(app_dir_or_name)
     mpath = app_dir / 'app.json'
     if not mpath.is_file():
         return {'ok': False, 'error': f'No app.json found at {app_dir}'}
     manifest = json.loads(mpath.read_text(encoding='utf-8'))
     slug = personal_apps.slugify_app_name(str(manifest.get('name') or app_dir.name))
-    live = ping_or_reload_running_app(slug, op='reload')
-    if live.get('running'):
-        ping_or_reload_running_app(slug, op='activate')
-        return {'ok': True, 'mode': 'reloaded', 'slug': slug, 'path': str(app_dir), 'reload_ms': live.get('reload_ms', 0)}
+    if not preview_sandbox:
+        live = ping_or_reload_running_app(slug, op='reload')
+        if live.get('running'):
+            ping_or_reload_running_app(slug, op='activate')
+            return {'ok': True, 'mode': 'reloaded', 'slug': slug, 'path': str(app_dir), 'reload_ms': live.get('reload_ms', 0)}
     host_bin = resolve_host_binary()
     if not os.access(host_bin, os.X_OK):
         return {'ok': False, 'error': f'LumenAppHost binary not found at {host_bin}'}
@@ -262,6 +306,9 @@ def launch_or_reload_app(app_dir_or_name: str | Path) -> dict[str, Any]:
         '-NSMenuInterfaceStyle', 'NSWindows95InterfaceStyle',
     ])
     env = dict(os.environ)
+    if preview_sandbox:
+        tmp_data = tempfile.mkdtemp(prefix=f'lumen-preview-{slug}-')
+        env['LUMEN_APP_PREVIEW_DATA'] = tmp_data
     installed_conf = Path('/usr/lib/lumenstep/runtime.conf').is_file()
     if installed_conf:
         env.setdefault('GNUSTEP_CONFIG_FILE', '/usr/lib/lumenstep/runtime.conf')
@@ -282,7 +329,7 @@ def launch_or_reload_app(app_dir_or_name: str | Path) -> dict[str, Any]:
         stderr=subprocess.DEVNULL,
         start_new_session=True,
     )
-    return {'ok': True, 'mode': 'launched', 'slug': slug, 'path': str(app_dir)}
+    return {'ok': True, 'mode': 'preview' if preview_sandbox else 'launched', 'slug': slug, 'path': str(app_dir)}
 
 
 def flatten_outline(node: dict[str, Any], path: str = 'root', depth: int = 0) -> list[dict[str, Any]]:
@@ -388,6 +435,7 @@ def handle_rpc(req: dict[str, Any]) -> dict[str, Any]:
             'authors': [_serialize_author(a) for a in authors],
             'provider_tree': app_author.list_author_providers(),
             'icons': sorted(personal_apps.ALLOWED_ICONS),
+            'accents': list(personal_apps.ICON_ACCENTS.keys()),
         }
     if op == 'select_author':
         akey = str(req.get('author_key') or '').strip()
@@ -413,6 +461,8 @@ def handle_rpc(req: dict[str, Any]) -> dict[str, Any]:
             'outline': flatten_outline(manifest.get('root') or {}),
             'validation': report,
             'capabilities': personal_apps.capabilities_for_app(manifest, app_py),
+            'pinned': personal_apps.is_app_pinned_to_dock(app_dir),
+            'accent': str(manifest.get('accent') or 'default'),
             'artifact': _build_artifact_summary(manifest, app_py),
         }
     if op == 'create':
@@ -456,6 +506,67 @@ def handle_rpc(req: dict[str, Any]) -> dict[str, Any]:
         }
     if op == 'run':
         return launch_or_reload_app(str(req.get('path') or ''))
+    if op == 'preview_fresh':
+        return launch_or_reload_app(str(req.get('path') or ''), preview_sandbox=True)
+    if op == 'pick_element':
+        import time
+        app_dir = personal_apps.resolve_app_dir(str(req.get('path') or ''))
+        mpath = app_dir / 'app.json'
+        if not mpath.is_file():
+            return {'ok': False, 'error': f'No app.json found at {app_dir}'}
+        manifest = json.loads(mpath.read_text(encoding='utf-8'))
+        slug = personal_apps.slugify_app_name(str(manifest.get('name') or app_dir.name))
+        reply_file = str(req.get('reply_file') or (_runtime_dir() / 'lumen-builder-pick.json'))
+        try:
+            Path(reply_file).unlink(missing_ok=True)
+        except OSError:
+            pass
+        live = ping_or_reload_running_app(slug, op='pick_element', extra={'reply_file': reply_file})
+        if not live.get('running'):
+            launched = launch_or_reload_app(app_dir)
+            if not launched.get('ok'):
+                return launched
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                time.sleep(0.15)
+                live = ping_or_reload_running_app(slug, op='pick_element', extra={'reply_file': reply_file})
+                if live.get('running'):
+                    break
+        if live.get('running'):
+            ping_or_reload_running_app(slug, op='activate')
+            return {'ok': True, 'reply_file': reply_file, 'slug': slug}
+        return {'ok': False, 'error': 'Could not connect to the running app window to pick an element.'}
+    if op == 'toggle_pin':
+        app_dir = personal_apps.resolve_app_dir(str(req.get('path') or ''))
+        want = bool(req.get('pinned')) if 'pinned' in req else (not personal_apps.is_app_pinned_to_dock(app_dir))
+        return personal_apps.pin_app_to_dock(app_dir, pinned=want)
+    if op == 'update_identity':
+        app_dir = personal_apps.resolve_app_dir(str(req.get('path') or ''))
+        manifest = json.loads((app_dir / 'app.json').read_text(encoding='utf-8'))
+        app_py = (app_dir / 'app.py').read_text(encoding='utf-8')
+        updated = deepcopy(manifest)
+        icon = str(req.get('icon') or '').strip()
+        accent = str(req.get('accent') or '').strip().lower()
+        if icon in personal_apps.ALLOWED_ICONS:
+            updated['icon'] = icon
+        if accent in personal_apps.ICON_ACCENTS:
+            if accent == 'default':
+                updated.pop('accent', None)
+            else:
+                updated['accent'] = accent
+        origin = personal_apps.get_app_grants(app_dir)['origin']
+        report = personal_apps.validate_personal_app(updated, app_py, origin=origin)
+        if not report['ok']:
+            return {'ok': False, 'validation': report, 'error': report['errors'][0]['error']}
+        reload_info = _save_app_files(app_dir, updated, app_py)
+        return {
+            'ok': True,
+            'icon': str(updated.get('icon') or 'box'),
+            'accent': str(updated.get('accent') or 'default'),
+            'manifest_text': json.dumps(updated, indent=2),
+            'validation': report,
+            **reload_info,
+        }
     if op == 'export':
         return personal_apps.export_lumenapp(str(req.get('path') or ''), str(req.get('dest') or ''))
     if op == 'inspect_bundle':
@@ -495,7 +606,9 @@ def handle_rpc(req: dict[str, Any]) -> dict[str, Any]:
             manifest=outcome['manifest'],
             source_py=outcome['app_py'],
         )
-        manifest = json.loads((Path(created['path']) / 'app.json').read_text(encoding='utf-8'))
+        created_dir = Path(created['path'])
+        _append_turn_history(created_dir, str(req.get('prompt') or ''), outcome['summary'])
+        manifest = json.loads((created_dir / 'app.json').read_text(encoding='utf-8'))
         return {
             'ok': True,
             'created': True,
@@ -506,11 +619,13 @@ def handle_rpc(req: dict[str, Any]) -> dict[str, Any]:
             'effort': outcome.get('effort', ''),
             'effort_label': outcome.get('effort_label', ''),
             'repaired': outcome.get('repaired', False),
+            'pinned': personal_apps.is_app_pinned_to_dock(created_dir),
+            'accent': str(manifest.get('accent') or 'default'),
             'manifest_text': json.dumps(manifest, indent=2),
             'app_py': outcome['app_py'],
             'outline': flatten_outline(manifest.get('root') or {}),
             'validation': outcome['validation'],
-            'artifact': _build_artifact_summary(manifest, outcome['app_py']),
+            'artifact': _build_artifact_summary(manifest, outcome['app_py'], ai_suggestions=outcome.get('suggestions')),
         }
     if op == 'ai_turn':
         app_dir = personal_apps.resolve_app_dir(str(req.get('path') or ''))
@@ -528,6 +643,7 @@ def handle_rpc(req: dict[str, Any]) -> dict[str, Any]:
             author=chosen,
             base_manifest=base_m,
             base_source_py=base_py,
+            history=_load_turn_history(app_dir),
             error_context=req.get('error_context') if isinstance(req.get('error_context'), dict) else None,
             existing_db_path=app_dir / 'data' / 'app.sqlite3',
             on_phase=None if is_json else cb,
@@ -536,6 +652,7 @@ def handle_rpc(req: dict[str, Any]) -> dict[str, Any]:
         if not outcome.get('ok'):
             return outcome
         reload_info = _save_app_files(app_dir, outcome['manifest'], outcome['app_py'])
+        _append_turn_history(app_dir, str(req.get('prompt') or ''), outcome['summary'])
         return {
             'ok': True,
             'summary': outcome['summary'],
@@ -544,11 +661,17 @@ def handle_rpc(req: dict[str, Any]) -> dict[str, Any]:
             'effort': outcome.get('effort', ''),
             'effort_label': outcome.get('effort_label', ''),
             'repaired': outcome.get('repaired', False),
+            'pinned': personal_apps.is_app_pinned_to_dock(app_dir),
+            'accent': str(outcome['manifest'].get('accent') or 'default'),
             'manifest_text': json.dumps(outcome['manifest'], indent=2),
             'app_py': outcome['app_py'],
             'outline': flatten_outline(outcome['manifest'].get('root') or {}),
             'validation': outcome['validation'],
-            'artifact': _build_artifact_summary(outcome['manifest'], outcome['app_py'], base_manifest=base_m, base_py=base_py),
+            'artifact': _build_artifact_summary(
+                outcome['manifest'], outcome['app_py'],
+                base_manifest=base_m, base_py=base_py,
+                ai_suggestions=outcome.get('suggestions'),
+            ),
             **reload_info,
         }
     return {'ok': False, 'error': f'Unknown operation: {op}'}

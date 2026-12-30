@@ -193,7 +193,10 @@ class Catalog:
             if icon_dir is not None:
                 svg_path = icon_dir / f"userapp.{info['slug']}.svg"
                 try:
-                    svg_path.write_text(personal_apps.render_app_icon_svg(info['icon'], info['name']), encoding='utf-8')
+                    svg_path.write_text(
+                        personal_apps.render_app_icon_svg(info['icon'], info['name'], info.get('accent', '')),
+                        encoding='utf-8',
+                    )
                     kf.set_string('Desktop Entry', 'Icon', str(svg_path))
                 except OSError:
                     pass

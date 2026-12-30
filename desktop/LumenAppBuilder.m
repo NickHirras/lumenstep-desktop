@@ -91,6 +91,13 @@ static LMIcon bIconEnum(NSString *name) {
 
 static NSColor *bIconTint(NSString *name, BOOL dark) {
     NSString *n = [name lowercaseString] ?: @"";
+    if ([n isEqualToString:@"cobalt"]) return dark ? LMRawColor(0x6BA6FF) : LMRawColor(0x2B5FD9);
+    if ([n isEqualToString:@"emerald"]) return dark ? LMRawColor(0x4DD9C0) : LMRawColor(0x0E8A78);
+    if ([n isEqualToString:@"sunset"]) return dark ? LMRawColor(0xFF9E66) : LMRawColor(0xD9463E);
+    if ([n isEqualToString:@"violet"]) return dark ? LMRawColor(0xB39DFF) : LMRawColor(0x6246EA);
+    if ([n isEqualToString:@"rose"]) return dark ? LMRawColor(0xFF8AB2) : LMRawColor(0xC42D6F);
+    if ([n isEqualToString:@"amber"]) return dark ? LMRawColor(0xFFC466) : LMRawColor(0xC96408);
+    if ([n isEqualToString:@"slate"]) return dark ? LMRawColor(0x94A6C0) : LMRawColor(0x475569);
     if ([n isEqualToString:@"gauge"]) return dark ? LMRawColor(0x6BA6FF) : LMRawColor(0x2B5FD9);
     if ([n isEqualToString:@"contacts"]) return dark ? LMRawColor(0xB39DFF) : LMRawColor(0x6246EA);
     if ([n isEqualToString:@"camera"]) return dark ? LMRawColor(0x4DD9C0) : LMRawColor(0x0E8A78);
@@ -498,6 +505,7 @@ static NSString *bResolveSettingsBinary(void) {
     NSString *agent;
     NSString *appName;
     NSString *appIcon;
+    NSString *appAccent;
     NSString *appPath;
     NSString *detail;
     NSString *elapsed;
@@ -506,13 +514,14 @@ static NSString *bResolveSettingsBinary(void) {
     BOOL repaired;
     BOOL expanded;            // user full prompt OR artifact diff drawer
     BOOL runningLive;
+    BOOL pinned;
     NSRect hitRect;
 }
 @end
 @implementation LMStudioTurn
 - (void)dealloc {
     [kind release]; [text release]; [note release]; [infoTitle release]; [agent release]; [appName release]; [appIcon release];
-    [appPath release]; [detail release]; [elapsed release]; [unifiedDiff release];
+    [appAccent release]; [appPath release]; [detail release]; [elapsed release]; [unifiedDiff release];
     [artifact release];
     [super dealloc];
 }
@@ -614,6 +623,7 @@ static const int bMicroNarrationCount = 6;
     LMBarButton *runBtn;
     LMBarButton *undoBtn;
     LMBarButton *redoBtn;
+    LMBarButton *pickBtn;
     LMBarButton *shareBtn;
     LMBarButton *filesBtn;
     NSTextField *statusLabel;
@@ -637,6 +647,10 @@ static const int bMicroNarrationCount = 6;
 
     // Inspector mode
     NSView *inspectorPane;
+    NSTextField *identityLabel;
+    LMChoice *appIconChoice;
+    LMChoice *appAccentChoice;
+    LMBarButton *pinDockBtn;
     LMBuilderList *outlineList;
     LMForm *propForm;
     LMChoice *roleChoice;
@@ -666,25 +680,42 @@ static const int bMicroNarrationCount = 6;
     NSMutableArray *redoStack;
     NSString *currentAppPath;
     NSString *currentAppIcon;
+    NSString *currentAppAccent;
+    BOOL currentAppPinned;
     NSString *currentManifestText;
     NSString *currentAppPy;
+    NSString *preTurnManifestText;
+    NSString *preTurnAppPy;
     NSString *selectedNodeID;
     NSString *pendingBundlePath;
     NSDictionary *pendingFixError;
     NSString *initialArgPath;
     NSString *initialErrorPath;
+    NSString *initialPickPath;
     NSString *lastSentPrompt;
     NSString *aiProgressPath;
     NSTimer *aiProgressTimer;
+    NSString *pickReplyPath;
+    NSTimer *pickPollTimer;
+    NSTimeInterval pickDeadline;
     NSInteger activeMode;
     NSInteger activeCodeFile;
     BOOL buildingPrompt;
     BOOL autoRunAfterBuild;
     BOOL syncingPickers;
 }
-- (id)initWithOpenPath:(NSString *)path fixError:(NSString *)errPath;
+- (id)initWithOpenPath:(NSString *)path fixError:(NSString *)errPath pickFile:(NSString *)pickPath;
 - (void)syncActionButtons;
 - (void)pollAIProgress:(NSTimer *)timer;
+- (void)pollPickElement:(NSTimer *)timer;
+- (void)applyPickedElementFile:(NSString *)path;
+- (void)pickElementClicked:(id)sender;
+- (void)previewFreshSampleData:(id)sender;
+- (void)togglePinDock:(id)sender;
+- (void)appIdentityChanged:(id)sender;
+- (void)syncIdentityControls;
+- (BOOL)canUndoUpdate;
+- (void)undoRevision:(id)sender;
 - (void)applyLoadedAppResult:(NSDictionary *)res;
 - (void)finishStartupLoad:(NSDictionary *)bundle;
 - (void)finishAITurn:(NSDictionary *)res;
@@ -903,6 +934,8 @@ static void bUpdateTheatreProgress(LMProgress *bar, NSDictionary *tele) {
 - (void)codeClicked:(id)sender { (void)sender; [controller switchToMode:2]; }
 - (void)templateLinkClicked:(id)sender { [controller showNewAppSheet:sender]; }
 - (void)launchCardClicked:(id)sender { [controller launchAppFromCard:sender]; }
+- (void)pinCardClicked:(id)sender { (void)sender; [controller togglePinDock:sender]; }
+- (void)undoCardClicked:(id)sender { (void)sender; [controller undoRevision:sender]; }
 
 - (CGFloat)diffViewHeight:(NSString *)diffText {
     if (![diffText length]) return 60.0;
@@ -1008,6 +1041,28 @@ static void bUpdateTheatreProgress(LMProgress *bar, NSDictionary *tele) {
             [codeBtn setOutlined:YES];
             [self addSubview:codeBtn];
             [dynamicControls addObject:codeBtn];
+
+            CGFloat nextBtnX = btnX + launchW + 196.0;
+            BOOL isPinned = t->pinned;
+            NSString *pinLbl = isPinned ? @"Pinned ✓" : @"Pin to Dock";
+            CGFloat pinW = isPinned ? 104.0 : 114.0;
+            if (nextBtnX + pinW <= x + contentW - 24.0) {
+                LMBarButton *pinBtn = bMakeButton(pinLbl, @"Pin or unpin this app on your Dock", self, @selector(pinCardClicked:),
+                                                  NSMakeRect(nextBtnX, btnY, pinW, 32.0));
+                [pinBtn setTonal:YES];
+                [pinBtn setIcon:isPinned ? LMIconCheck : LMIconStar];
+                [self addSubview:pinBtn];
+                [dynamicControls addObject:pinBtn];
+                nextBtnX += pinW + 8.0;
+            }
+            if (ti == latestArtifactIdx && [controller canUndoUpdate] && nextBtnX + 86.0 <= x + contentW - 24.0) {
+                LMBarButton *uBtn = bMakeButton(@"Undo", @"Undo this update (keeps your saved data)", self, @selector(undoCardClicked:),
+                                                NSMakeRect(nextBtnX, btnY, 82.0, 32.0));
+                [uBtn setOutlined:YES];
+                [uBtn setIcon:LMIconUndo];
+                [self addSubview:uBtn];
+                [dynamicControls addObject:uBtn];
+            }
 
             innerY += bannerH + 12.0;
 
@@ -1487,7 +1542,7 @@ static void bUpdateTheatreProgress(LMProgress *bar, NSDictionary *tele) {
             NSRect br = NSMakeRect(NSMinX(cardR) + 18.0, bannerY, mdW, 102.0);
             bDrawAuroraRect(br, 12.0, (celebrating && ti == latestArtifactIdx) ? animPhase * 2.0 : 0.25, p.dark, 0.55);
 
-            NSColor *tint = bIconTint(t->appIcon, p.dark);
+            NSColor *tint = bIconTint(([t->appAccent length] && ![t->appAccent isEqualToString:@"default"]) ? t->appAccent : t->appIcon, p.dark);
             NSRect iconR = NSMakeRect(NSMinX(br) + 14.0, NSMinY(br) + 10.0, 34.0, 34.0);
             NSBezierPath *ip = [NSBezierPath bezierPathWithRoundedRect:iconR xRadius:9 yRadius:9];
             [[tint colorWithAlphaComponent:p.dark ? 0.30 : 0.18] setFill];
@@ -1779,7 +1834,7 @@ static void bUpdateTheatreProgress(LMProgress *bar, NSDictionary *tele) {
 
 @implementation LMAppBuilderController
 
-- (id)initWithOpenPath:(NSString *)path fixError:(NSString *)errPath {
+- (id)initWithOpenPath:(NSString *)path fixError:(NSString *)errPath pickFile:(NSString *)pickPath {
     if ((self = [super init])) {
         apps = [NSMutableArray new];
         currentModelIDs = [NSMutableArray new];
@@ -1788,11 +1843,13 @@ static void bUpdateTheatreProgress(LMProgress *bar, NSDictionary *tele) {
         redoStack = [NSMutableArray new];
         initialArgPath = [path copy];
         initialErrorPath = [errPath copy];
+        initialPickPath = [pickPath copy];
         selectedNodeID = [@"" copy];
         selectedProviderID = [@"" copy];
         selectedModelID = [@"" copy];
         selectedEffortID = [@"" copy];
         currentAppIcon = [@"box" copy];
+        currentAppAccent = [@"default" copy];
         autoRunAfterBuild = YES;
     }
     return self;
@@ -1800,16 +1857,21 @@ static void bUpdateTheatreProgress(LMProgress *bar, NSDictionary *tele) {
 
 - (void)dealloc {
     [aiProgressTimer invalidate];
+    [pickPollTimer invalidate];
     [apps release]; [providersCatalog release]; [currentModelIDs release]; [currentEffortIDs release];
     [selectedProviderID release]; [selectedModelID release]; [selectedEffortID release];
     [templates release]; [icons release]; [outlineNodes release];
     [diagnostics release]; [undoStack release]; [redoStack release];
-    [currentAppPath release]; [currentAppIcon release]; [currentManifestText release]; [currentAppPy release];
+    [currentAppPath release]; [currentAppIcon release]; [currentAppAccent release];
+    [currentManifestText release]; [currentAppPy release];
+    [preTurnManifestText release]; [preTurnAppPy release];
     [selectedNodeID release]; [pendingBundlePath release];
-    [pendingFixError release]; [initialArgPath release]; [initialErrorPath release]; [lastSentPrompt release];
-    [aiProgressPath release];
+    [pendingFixError release]; [initialArgPath release]; [initialErrorPath release]; [initialPickPath release]; [lastSentPrompt release];
+    [aiProgressPath release]; [pickReplyPath release];
     [super dealloc];
 }
+
+- (BOOL)canUndoUpdate { return [undoStack count] > 0; }
 
 - (void)relayoutFeedKeepingBottom:(BOOL)scrollBottom {
     NSSize cs = [feedScroll contentSize];
@@ -1879,11 +1941,16 @@ static void bUpdateTheatreProgress(LMProgress *bar, NSDictionary *tele) {
 - (NSArray *)sidebarRows {
     NSMutableArray *listRows = [NSMutableArray array];
     for (NSDictionary *a in apps) {
+        NSString *okind = bStr(a, @"origin_kind");
+        NSString *sub = @"My app";
+        if ([okind isEqualToString:@"imported"]) sub = @"Imported";
+        else if ([okind isEqualToString:@"folder"]) sub = @"Local folder";
+        else if ([bStr(a, @"origin") isEqualToString:@"imported"]) sub = @"Imported";
         [listRows addObject:[NSDictionary dictionaryWithObjectsAndKeys:
             bStr(a, @"path"), @"key",
             bStr(a, @"name"), @"title",
             bStr(a, @"icon"), @"icon",
-            [bStr(a, @"origin") isEqualToString:@"imported"] ? @"Shared app" : @"My app", @"detail", nil]];
+            sub, @"detail", nil]];
     }
     return listRows;
 }
@@ -2187,6 +2254,9 @@ static void bUpdateTheatreProgress(LMProgress *bar, NSDictionary *tele) {
                 [self relayoutFeedKeepingBottom:YES];
             }
         }
+        if (initialPickPath && [[NSFileManager defaultManager] fileExistsAtPath:initialPickPath]) {
+            [self applyPickedElementFile:initialPickPath];
+        }
     }
 }
 
@@ -2199,6 +2269,9 @@ static void bUpdateTheatreProgress(LMProgress *bar, NSDictionary *tele) {
     NSDictionary *manifest = bDict(res, @"manifest");
     [currentAppIcon release];
     currentAppIcon = [([bStr(manifest, @"icon") length] ? bStr(manifest, @"icon") : @"box") copy];
+    [currentAppAccent release];
+    currentAppAccent = [([bStr(res, @"accent") length] ? bStr(res, @"accent") : @"default") copy];
+    currentAppPinned = bBool(res, @"pinned");
     [currentManifestText release]; currentManifestText = [bStr(res, @"manifest_text") copy];
     [currentAppPy release]; currentAppPy = [bStr(res, @"app_py") copy];
     [outlineNodes release]; outlineNodes = [bArr(res, @"outline") retain];
@@ -2207,6 +2280,7 @@ static void bUpdateTheatreProgress(LMProgress *bar, NSDictionary *tele) {
     NSString *name = [currentAppPath lastPathComponent];
     [window setTitle:[NSString stringWithFormat:@"%@ — App Builder", name]];
     [self syncActionButtons];
+    [self syncIdentityControls];
     [self syncInspectorOutline];
     [self syncCodeView];
     [self updateDiagnosticsFromValidation:[res objectForKey:@"validation"]];
@@ -2218,6 +2292,8 @@ static void bUpdateTheatreProgress(LMProgress *bar, NSDictionary *tele) {
         at->agent = [@"Loaded from ~/Apps/" copy];
         at->appName = [name copy];
         at->appIcon = [currentAppIcon copy];
+        at->appAccent = [currentAppAccent copy];
+        at->pinned = currentAppPinned;
         at->appPath = [currentAppPath copy];
         at->text = [[NSString stringWithFormat:@"**%@** is ready with `%lu` controls. Describe any upgrade below, tweak controls in **Inspector**, or edit code directly.",
             name, (unsigned long)[outlineNodes count]] copy];
@@ -2490,11 +2566,152 @@ static void bUpdateTheatreProgress(LMProgress *bar, NSDictionary *tele) {
     [redoBtn setEnabled:[redoStack count] > 0];
 }
 
+- (void)syncIdentityControls {
+    syncingPickers = YES;
+    NSInteger ii = [appIconChoice indexOfItemWithTitle:[currentAppIcon length] ? currentAppIcon : @"box"];
+    if (ii != NSNotFound) [appIconChoice selectItemAtIndex:ii];
+    NSInteger ai = [appAccentChoice indexOfItemWithTitle:[currentAppAccent length] ? currentAppAccent : @"default"];
+    if (ai != NSNotFound) [appAccentChoice selectItemAtIndex:ai];
+    [pinDockBtn setTitle:currentAppPinned ? @"Pinned to Dock ✓" : @"Pin to Dock"];
+    [pinDockBtn setIcon:currentAppPinned ? LMIconCheck : LMIconStar];
+    syncingPickers = NO;
+}
+
+- (void)appIdentityChanged:(id)sender {
+    (void)sender;
+    if (syncingPickers || ![currentAppPath length]) return;
+    NSString *ic = [appIconChoice titleOfSelectedItem] ?: @"box";
+    NSString *ac = [appAccentChoice titleOfSelectedItem] ?: @"default";
+    NSDictionary *res = bCallBackend([NSDictionary dictionaryWithObjectsAndKeys:
+        @"update_identity", @"op", currentAppPath, @"path", ic, @"icon", ac, @"accent", nil]);
+    if (!bBool(res, @"ok")) {
+        [statusLabel setStringValue:bStr(res, @"error")];
+        return;
+    }
+    [currentAppIcon release]; currentAppIcon = [bStr(res, @"icon") copy];
+    [currentAppAccent release]; currentAppAccent = [bStr(res, @"accent") copy];
+    [currentManifestText release]; currentManifestText = [bStr(res, @"manifest_text") copy];
+    for (LMStudioTurn *t in feedView->turns) {
+        if ([t->kind isEqualToString:@"artifact"]) {
+            [t->appIcon release]; t->appIcon = [currentAppIcon copy];
+            [t->appAccent release]; t->appAccent = [currentAppAccent copy];
+        }
+    }
+    [self syncCodeView];
+    [self relayoutFeedKeepingBottom:NO];
+    [statusLabel setStringValue:bBool(res, @"reloaded") ? @"Updated app icon & color (reloaded live)" : @"Updated app icon & color"];
+}
+
+- (void)togglePinDock:(id)sender {
+    (void)sender;
+    if (![currentAppPath length]) return;
+    BOOL want = !currentAppPinned;
+    NSDictionary *res = bCallBackend([NSDictionary dictionaryWithObjectsAndKeys:
+        @"toggle_pin", @"op", currentAppPath, @"path",
+        [NSNumber numberWithBool:want], @"pinned", nil]);
+    if (!bBool(res, @"ok")) {
+        [statusLabel setStringValue:bStr(res, @"error")];
+        return;
+    }
+    currentAppPinned = bBool(res, @"pinned");
+    for (LMStudioTurn *t in feedView->turns) {
+        if ([t->kind isEqualToString:@"artifact"]) t->pinned = currentAppPinned;
+    }
+    [self syncIdentityControls];
+    [self relayoutFeedKeepingBottom:NO];
+    [statusLabel setStringValue:currentAppPinned ? @"Pinned to your Dock!" : @"Removed from Dock pins"];
+}
+
+- (void)previewFreshSampleData:(id)sender {
+    (void)sender;
+    if (![currentAppPath length]) return;
+    NSDictionary *res = bCallBackend([NSDictionary dictionaryWithObjectsAndKeys:
+        @"preview_fresh", @"op", currentAppPath, @"path", nil]);
+    if (bBool(res, @"ok")) {
+        [statusLabel setStringValue:@"Opened clean Sample Preview window (your real data is untouched)."];
+    } else {
+        [statusLabel setStringValue:bStr(res, @"error")];
+    }
+}
+
+- (void)pickElementClicked:(id)sender {
+    (void)sender;
+    if (![currentAppPath length] || buildingPrompt) return;
+    const char *runEnv = getenv("LUMEN_RUN");
+    if (!runEnv || !*runEnv) runEnv = getenv("XDG_RUNTIME_DIR");
+    NSString *baseDir = (runEnv && *runEnv) ? [NSString stringWithUTF8String:runEnv] : @"/tmp";
+    [pickReplyPath release];
+    pickReplyPath = [[baseDir stringByAppendingPathComponent:
+        [NSString stringWithFormat:@"lumen-builder-pick-%d.json", getpid()]] copy];
+    unlink([pickReplyPath UTF8String]);
+    NSDictionary *res = bCallBackend([NSDictionary dictionaryWithObjectsAndKeys:
+        @"pick_element", @"op", currentAppPath, @"path", pickReplyPath, @"reply_file", nil]);
+    if (!bBool(res, @"ok")) {
+        [statusLabel setStringValue:bStr(res, @"error")];
+        return;
+    }
+    [statusLabel setStringValue:@"Click any control or card in your running app to target it here…"];
+    [pickPollTimer invalidate];
+    pickDeadline = LMMotionNow() + 60.0;
+    pickPollTimer = [NSTimer scheduledTimerWithTimeInterval:0.25
+                                                     target:self
+                                                   selector:@selector(pollPickElement:)
+                                                   userInfo:nil
+                                                    repeats:YES];
+}
+
+- (void)pollPickElement:(NSTimer *)timer {
+    (void)timer;
+    if (![pickReplyPath length] || LMMotionNow() > pickDeadline) {
+        [pickPollTimer invalidate]; pickPollTimer = nil;
+        return;
+    }
+    if ([[NSFileManager defaultManager] fileExistsAtPath:pickReplyPath]) {
+        [pickPollTimer invalidate]; pickPollTimer = nil;
+        NSString *p = [[pickReplyPath retain] autorelease];
+        [self applyPickedElementFile:p];
+    }
+}
+
+- (void)applyPickedElementFile:(NSString *)path {
+    NSData *d = [NSData dataWithContentsOfFile:path];
+    unlink([path UTF8String]);
+    if (!d) return;
+    id obj = [NSJSONSerialization JSONObjectWithData:d options:0 error:NULL];
+    if (![obj isKindOfClass:[NSDictionary class]]) return;
+    NSDictionary *info = (NSDictionary *)obj;
+    NSString *appPath = bStr(info, @"app_path");
+    NSString *nid = bStr(info, @"node_id");
+    NSString *ntype = bStr(info, @"type");
+    NSString *lbl = bStr(info, @"label");
+    if ([appPath length] && ![appPath isEqualToString:currentAppPath]) {
+        [self refreshAppsCatalogAndSelect:appPath];
+    }
+    if ([nid length]) {
+        [selectedNodeID release]; selectedNodeID = [nid copy];
+        [self syncInspectorOutline];
+        NSString *draft = [NSString stringWithFormat:@"Change the \"%@\" %@ (id: %@): ",
+            [lbl length] ? lbl : nid, [ntype length] ? ntype : @"control", nid];
+        [self switchToMode:0];
+        [promptView setString:draft];
+        [promptView setSelectedRange:NSMakeRange([draft length], 0)];
+        [promptView setNeedsDisplay:YES];
+        [window makeKeyAndOrderFront:nil];
+        [NSApp activateIgnoringOtherApps:YES];
+        [window makeFirstResponder:promptView];
+        [statusLabel setStringValue:[NSString stringWithFormat:@"Targeted “%@” — describe your change and press Update.", [lbl length] ? lbl : nid]];
+    }
+}
+
 - (void)syncActionButtons {
     BOOL hasApp = ([currentAppPath length] > 0);
     [runBtn setEnabled:hasApp && !buildingPrompt];
+    [pickBtn setEnabled:hasApp && !buildingPrompt];
     [shareBtn setEnabled:hasApp && !buildingPrompt];
     [filesBtn setEnabled:hasApp];
+    [pinDockBtn setEnabled:hasApp && !buildingPrompt];
+    [appIconChoice setEnabled:hasApp && !buildingPrompt];
+    [appAccentChoice setEnabled:hasApp && !buildingPrompt];
     [sendPromptBtn setEnabled:!buildingPrompt];
     [providerChoice setEnabled:!buildingPrompt && [providersCatalog count] > 0];
     [modelChoice setEnabled:!buildingPrompt && [providersCatalog count] > 0];
@@ -2552,6 +2769,10 @@ static void bUpdateTheatreProgress(LMProgress *bar, NSDictionary *tele) {
 
     [lastSentPrompt release];
     lastSentPrompt = [prompt copy];
+    [preTurnManifestText release];
+    preTurnManifestText = [currentManifestText copy];
+    [preTurnAppPy release];
+    preTurnAppPy = [currentAppPy copy];
     [promptView setString:@""];
     [promptView setNeedsDisplay:YES];
 
@@ -2631,6 +2852,15 @@ static void bUpdateTheatreProgress(LMProgress *bar, NSDictionary *tele) {
         return;
     }
 
+    if (!bBool(res, @"created") && [preTurnManifestText length] && [preTurnAppPy length]) {
+        [undoStack addObject:[NSDictionary dictionaryWithObjectsAndKeys:
+            preTurnManifestText, @"manifest_text",
+            preTurnAppPy, @"app_py", nil]];
+        if ([undoStack count] > 20) [undoStack removeObjectAtIndex:0];
+        [redoStack removeAllObjects];
+        [undoBtn setEnabled:YES];
+        [redoBtn setEnabled:NO];
+    }
     NSDictionary *art = bDict(res, @"artifact");
     NSString *newPath = bBool(res, @"created") ? bStr(res, @"path") : currentAppPath;
     if ([newPath length]) {
@@ -2640,12 +2870,18 @@ static void bUpdateTheatreProgress(LMProgress *bar, NSDictionary *tele) {
     if ([iconName length]) {
         [currentAppIcon release]; currentAppIcon = [iconName copy];
     }
+    NSString *accName = bStr(res, @"accent");
+    if ([accName length]) {
+        [currentAppAccent release]; currentAppAccent = [accName copy];
+    }
+    currentAppPinned = bBool(res, @"pinned");
     [currentManifestText release]; currentManifestText = [bStr(res, @"manifest_text") copy];
     [currentAppPy release]; currentAppPy = [bStr(res, @"app_py") copy];
     [outlineNodes release]; outlineNodes = [bArr(res, @"outline") retain];
     if ([currentAppPath length]) {
         [window setTitle:[NSString stringWithFormat:@"%@ — App Builder", [currentAppPath lastPathComponent]]];
     }
+    [self syncIdentityControls];
     [self syncInspectorOutline];
     [self syncCodeView];
     [self updateDiagnosticsFromValidation:[res objectForKey:@"validation"]];
@@ -2662,6 +2898,8 @@ static void bUpdateTheatreProgress(LMProgress *bar, NSDictionary *tele) {
     at->agent = [bStr(res, @"agent") copy];
     at->appName = [([bStr(art, @"name") length] ? bStr(art, @"name") : [currentAppPath lastPathComponent]) copy];
     at->appIcon = [(currentAppIcon ?: @"box") copy];
+    at->appAccent = [(currentAppAccent ?: @"default") copy];
+    at->pinned = currentAppPinned;
     at->appPath = [currentAppPath copy];
     at->text = [bStr(res, @"summary") copy];
     at->note = [bStr(res, @"note") copy];
@@ -2773,10 +3011,11 @@ static void bUpdateTheatreProgress(LMProgress *bar, NSDictionary *tele) {
     [filesBtn setFrame:NSMakeRect(12, H - 44, sbW - 24, 32)];
 
     CGFloat dx = sbW + 16, dw = MAX(320, W - dx - 16);
-    [modeSegments setFrame:NSMakeRect(dx, topH + 12, 260, 32)];
-    [undoBtn setFrame:NSMakeRect(dx + 272, topH + 12, 32, 32)];
-    [redoBtn setFrame:NSMakeRect(dx + 308, topH + 12, 32, 32)];
-    [shareBtn setFrame:NSMakeRect(W - 260, topH + 12, 128, 32)];
+    [modeSegments setFrame:NSMakeRect(dx, topH + 12, 244, 32)];
+    [undoBtn setFrame:NSMakeRect(dx + 254, topH + 12, 32, 32)];
+    [redoBtn setFrame:NSMakeRect(dx + 290, topH + 12, 32, 32)];
+    [pickBtn setFrame:NSMakeRect(W - 392, topH + 12, 128, 32)];
+    [shareBtn setFrame:NSMakeRect(W - 256, topH + 12, 124, 32)];
     [runBtn setFrame:NSMakeRect(W - 124, topH + 12, 108, 32)];
     [statusLabel setFrame:NSMakeRect(dx, H - 26, dw, 18)];
 
@@ -2827,14 +3066,22 @@ static void bUpdateTheatreProgress(LMProgress *bar, NSDictionary *tele) {
         }
     }
 
+    // App Identity strip at top of Inspector
+    [identityLabel setFrame:NSMakeRect(0, 8, 92, 20)];
+    [appIconChoice setFrame:NSMakeRect(96, 2, 130, 30)];
+    [appAccentChoice setFrame:NSMakeRect(236, 2, 120, 30)];
+    [pinDockBtn setFrame:NSMakeRect(368, 2, 148, 30)];
+
+    CGFloat inspTop = 44.0;
+    CGFloat inspH = MAX(160, bh - inspTop);
     CGFloat outW = MIN(260, floor(bw * 0.38));
-    [outlineList setFrame:NSMakeRect(0, 0, outW, bh)];
+    [outlineList setFrame:NSMakeRect(0, inspTop, outW, inspH)];
     CGFloat fx = outW + 16, fw = MAX(200, bw - fx);
-    [propForm setFrame:NSMakeRect(fx, 0, fw, 240)];
-    [roleChoice setFrame:NSMakeRect(fx, 250, 150, 32)];
-    [iconChoice setFrame:NSMakeRect(fx + 162, 250, 150, 32)];
-    [destructiveSwitch setFrame:NSMakeRect(fx, 294, 180, 28)];
-    [applyNodeBtn setFrame:NSMakeRect(fx, 334, 148, 34)];
+    [propForm setFrame:NSMakeRect(fx, inspTop, fw, 240)];
+    [roleChoice setFrame:NSMakeRect(fx, inspTop + 250, 150, 32)];
+    [iconChoice setFrame:NSMakeRect(fx + 162, inspTop + 250, 150, 32)];
+    [destructiveSwitch setFrame:NSMakeRect(fx, inspTop + 294, 180, 28)];
+    [applyNodeBtn setFrame:NSMakeRect(fx, inspTop + 334, 148, 34)];
 
     [fileSegments setFrame:NSMakeRect(0, 0, 200, 32)];
     [saveCodeBtn setFrame:NSMakeRect(bw - 130, 0, 130, 32)];
@@ -2852,6 +3099,8 @@ static void bUpdateTheatreProgress(LMProgress *bar, NSDictionary *tele) {
     (void)note;
     [aiProgressTimer invalidate];
     aiProgressTimer = nil;
+    [pickPollTimer invalidate];
+    pickPollTimer = nil;
     [feedView stopAnimTimer];
 }
 
@@ -2893,10 +3142,17 @@ static void bUpdateTheatreProgress(LMProgress *bar, NSDictionary *tele) {
 
     NSMenu *appsMenu = LMSubmenu(bar, @"Apps");
     [[appsMenu addItemWithTitle:@"Run / Reload" action:@selector(runCurrentApp:) keyEquivalent:@"r"] setTarget:self];
+    NSMenuItem *previewItem = [appsMenu addItemWithTitle:@"Preview with Fresh Sample Data" action:@selector(previewFreshSampleData:) keyEquivalent:@"R"];
+    [previewItem setKeyEquivalentModifierMask:NSCommandKeyMask | NSShiftKeyMask];
+    [previewItem setTarget:self];
+    NSMenuItem *pickMenuItem = [appsMenu addItemWithTitle:@"Pick Element in Running App…" action:@selector(pickElementClicked:) keyEquivalent:@"P"];
+    [pickMenuItem setKeyEquivalentModifierMask:NSCommandKeyMask | NSShiftKeyMask];
+    [pickMenuItem setTarget:self];
     autoRunMenuItem = [appsMenu addItemWithTitle:@"Auto-Open New Apps" action:@selector(toggleAutoRun:) keyEquivalent:@""];
     [autoRunMenuItem setTarget:self];
     [autoRunMenuItem setState:autoRunAfterBuild ? NSOnState : NSOffState];
     [appsMenu addItem:[NSMenuItem separatorItem]];
+    [[appsMenu addItemWithTitle:@"Pin / Unpin on Dock" action:@selector(togglePinDock:) keyEquivalent:@""] setTarget:self];
     [[appsMenu addItemWithTitle:@"Share App…" action:@selector(shareCurrentApp:) keyEquivalent:@"e"] setTarget:self];
     [[appsMenu addItemWithTitle:@"Import App Bundle…" action:@selector(importBundlePrompt:) keyEquivalent:@"i"] setTarget:self];
     [[appsMenu addItemWithTitle:@"Show in Files" action:@selector(showInFiles:) keyEquivalent:@""] setTarget:self];
@@ -2966,6 +3222,9 @@ static void bUpdateTheatreProgress(LMProgress *bar, NSDictionary *tele) {
     redoBtn = bMakeButton(@"", @"Redo revision", self, @selector(redoRevision:), NSZeroRect);
     [redoBtn setIcon:LMIconRedo]; [redoBtn setEnabled:NO];
     [contentHost addSubview:redoBtn];
+    pickBtn = bMakeButton(@"Pick Element", @"Click any control in your running app to target it for an edit", self, @selector(pickElementClicked:), NSZeroRect);
+    [pickBtn setIcon:LMIconSearch]; [pickBtn setOutlined:YES];
+    [contentHost addSubview:pickBtn];
     shareBtn = bMakeButton(@"Share App…", @"Export .lumenapp without personal data", self, @selector(shareCurrentApp:), NSZeroRect);
     [shareBtn setIcon:LMIconSend]; [shareBtn setOutlined:YES];
     [contentHost addSubview:shareBtn];
@@ -3081,6 +3340,27 @@ static void bUpdateTheatreProgress(LMProgress *bar, NSDictionary *tele) {
 
     // Inspector Pane
     inspectorPane = [[[LMBuilderFlipped alloc] initWithFrame:NSZeroRect] autorelease];
+    identityLabel = [[[NSTextField alloc] initWithFrame:NSZeroRect] autorelease];
+    [identityLabel setEditable:NO]; [identityLabel setBezeled:NO]; [identityLabel setDrawsBackground:NO];
+    [identityLabel setFont:LMFontWeight(12.5, 600)];
+    [identityLabel setTextColor:LMRawColor(pal.muted)];
+    [identityLabel setStringValue:@"App Identity:"];
+    [inspectorPane addSubview:identityLabel];
+
+    appIconChoice = [[[LMChoice alloc] initWithFrame:NSZeroRect] autorelease];
+    [appIconChoice addItemsWithTitles:[NSArray arrayWithObjects:@"box", @"gauge", @"table", @"notes", @"folder", @"camera", @"mic", @"share", @"chart", @"contacts", @"calendar", @"globe", @"code", @"layers", @"check", @"plus", @"search", @"trash", @"edit", @"play", @"settings", @"sparkles", @"mail", nil]];
+    [appIconChoice setTarget:self]; [appIconChoice setAction:@selector(appIdentityChanged:)];
+    [inspectorPane addSubview:appIconChoice];
+
+    appAccentChoice = [[[LMChoice alloc] initWithFrame:NSZeroRect] autorelease];
+    [appAccentChoice addItemsWithTitles:[NSArray arrayWithObjects:@"default", @"cobalt", @"emerald", @"sunset", @"violet", @"rose", @"amber", @"slate", nil]];
+    [appAccentChoice setTarget:self]; [appAccentChoice setAction:@selector(appIdentityChanged:)];
+    [inspectorPane addSubview:appAccentChoice];
+
+    pinDockBtn = bMakeButton(@"Pin to Dock", @"Pin or unpin this app on your Dock", self, @selector(togglePinDock:), NSZeroRect);
+    [pinDockBtn setTonal:YES]; [pinDockBtn setIcon:LMIconStar];
+    [inspectorPane addSubview:pinDockBtn];
+
     outlineList = [[[LMBuilderList alloc] initWithFrame:NSZeroRect] autorelease];
     [outlineList setTracksHoveredRow:YES]; [outlineList setOwner:self];
     [outlineList setSelectSel:@selector(selectOutlineRow:)];
@@ -3194,12 +3474,14 @@ static NSString *bResolveThemePath(void) {
 
 int main(int argc, const char *argv[]) {
     NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
-    NSString *openPath = nil, *errPath = nil;
+    NSString *openPath = nil, *errPath = nil, *pickPath = nil;
     for (int i = 1; i < argc; i++) {
         NSString *arg = [NSString stringWithUTF8String:argv[i]];
         if ([arg isEqualToString:@"--fix"] && i + 2 < argc) {
             openPath = [NSString stringWithUTF8String:argv[++i]];
             errPath = [NSString stringWithUTF8String:argv[++i]];
+        } else if ([arg isEqualToString:@"--pick"] && i + 1 < argc) {
+            pickPath = [NSString stringWithUTF8String:argv[++i]];
         } else if ([arg hasPrefix:@"-"]) {
             if (([arg hasPrefix:@"-GS"] || [arg hasPrefix:@"-NS"] || [arg hasPrefix:@"-Lumen"]) && i + 1 < argc) {
                 i++;
@@ -3231,7 +3513,7 @@ int main(int argc, const char *argv[]) {
     }
     [[NSUserDefaults standardUserDefaults] registerDefaults:defs];
     NSApplication *app = [NSApplication sharedApplication];
-    LMAppBuilderController *ctrl = [[LMAppBuilderController alloc] initWithOpenPath:openPath fixError:errPath];
+    LMAppBuilderController *ctrl = [[LMAppBuilderController alloc] initWithOpenPath:openPath fixError:errPath pickFile:pickPath];
     [app setDelegate:ctrl];
     [app run];
     [ctrl release];

@@ -20,12 +20,14 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import select
 import shutil
 import socket
 import subprocess
 import sys
 import tempfile
+import time
 import traceback
 import types
 from typing import Any
@@ -71,10 +73,11 @@ def build_bwrap_command(
     allow_network: bool = False,
     sdk_dir: str | Path | None = None,
     python_bin: str = '/usr/bin/python3',
+    data_dir: str | Path | None = None,
 ) -> list[str]:
     bwrap = shutil.which('bwrap') or 'bwrap'
     app_path = Path(app_dir).resolve()
-    data_path = app_path / 'data'
+    data_path = Path(data_dir).resolve() if data_dir is not None else (app_path / 'data')
     data_path.mkdir(parents=True, exist_ok=True)
     sdk_path = Path(sdk_dir or _HERE).resolve()
     sandbox_py = str(python_bin or '')
@@ -369,10 +372,84 @@ def _emit_commit(transport: _SocketTransport, req_id: int, rev: int, ctx: lumen_
     transport.send_json(msg)
 
 
+_DESTRUCTIVE_ACTION_RE = re.compile(
+    r'(?:^|_)(?:delete|remove|clear|reset|drop|wipe|purge|destroy|trash|erase|export|save_file|open_file|pick_|attach|ocr|http|fetch|weather|sync|send_|mail|calendar)(?:$|_)',
+    re.I,
+)
+
+
+def _collect_safe_smoke_calls(manifest: dict[str, Any], state: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
+    """Collect a bounded list of safe select/change/non-destructive handlers to click-test."""
+    calls: list[tuple[str, dict[str, Any]]] = []
+    seen: set[str] = set()
+
+    def _opt_val(opt: Any) -> str:
+        if isinstance(opt, dict):
+            return str(opt.get('value') or opt.get('key') or opt.get('label') or opt.get('title') or '')
+        return str(opt or '')
+
+    def _resolve_list(raw: Any) -> list[Any]:
+        if isinstance(raw, str) and raw.startswith('$') and len(raw) > 1:
+            v = state.get(raw[1:])
+            return v if isinstance(v, list) else []
+        return raw if isinstance(raw, list) else []
+
+    def _walk(node: Any) -> None:
+        if not isinstance(node, dict) or len(calls) >= 10:
+            return
+        nid = str(node.get('id') or '')
+        ntype = str(node.get('type') or '')
+        if ntype in ('list', 'table'):
+            act = str(node.get('select_action') or '')
+            if act and act not in seen and not _DESTRUCTIVE_ACTION_RE.search(act):
+                rows = _resolve_list(node.get('items' if ntype == 'list' else 'rows'))
+                if rows:
+                    first = rows[0]
+                    k = str(first.get('key') or first.get('id') or '0') if isinstance(first, dict) else '0'
+                    seen.add(act)
+                    calls.append((act, {'key': k, 'id': k, 'source_id': nid}))
+        elif ntype == 'search':
+            act = str(node.get('change_action') or '')
+            if act and act not in seen and not _DESTRUCTIVE_ACTION_RE.search(act):
+                seen.add(act)
+                calls.append((act, {'value': '', 'source_id': nid}))
+        elif ntype in ('segments', 'choice'):
+            act = str(node.get('change_action') or '')
+            if act and act not in seen and not _DESTRUCTIVE_ACTION_RE.search(act):
+                opts = _resolve_list(node.get('options'))
+                if opts:
+                    seen.add(act)
+                    calls.append((act, {'value': _opt_val(opts[0]), 'source_id': nid}))
+        elif ntype == 'switch':
+            act = str(node.get('change_action') or '')
+            if act and act not in seen and not _DESTRUCTIVE_ACTION_RE.search(act):
+                raw_ck = node.get('checked')
+                cur = bool(state.get(raw_ck[1:])) if (isinstance(raw_ck, str) and raw_ck.startswith('$')) else False
+                seen.add(act)
+                calls.append((act, {'value': cur, 'source_id': nid}))
+        elif ntype == 'button' and not node.get('destructive'):
+            act = str(node.get('action') or '')
+            if act and act not in seen and not _DESTRUCTIVE_ACTION_RE.search(act):
+                seen.add(act)
+                calls.append((act, {'source_id': nid}))
+        for sub_key in ('sidebar', 'detail', 'child'):
+            if sub_key in node:
+                _walk(node[sub_key])
+        for ch in node.get('children') or []:
+            _walk(ch)
+        for pg in node.get('pages') or []:
+            if isinstance(pg, dict) and 'view' in pg:
+                _walk(pg['view'])
+
+    _walk(manifest.get('root'))
+    return calls
+
+
 def _dry_run_init(app_dir_str: str) -> int:
     app_dir = Path(app_dir_str).resolve()
     manifest = json.loads((app_dir / 'app.json').read_text(encoding='utf-8'))
     state = dict(manifest.get('state') or {})
+    os.environ['LUMEN_APP_DRYRUN'] = '1'
     with tempfile.TemporaryDirectory(prefix='lumen-app-dryrun-') as tmp:
         tmp_path = Path(tmp)
         seed_db = app_dir / 'data' / 'app.sqlite3'
@@ -385,14 +462,38 @@ def _dry_run_init(app_dir_str: str) -> int:
             except sqlite3.Error:
                 shutil.copy2(seed_db, dest_db)
         ctx = lumen_app_sdk.AppContext(state=state, storage=tmp_path, transport=None, origin='local')
+        current_handler = 'init'
+        tested_actions: list[str] = []
         try:
             user_app = _load_user_app(app_dir / 'app.py')
             if user_app._init_fn is not None:
                 user_app._init_fn(ctx)
-            print(json.dumps({'ok': True, 'state': ctx.state, 'handlers': sorted(user_app._actions)}))
+            if os.environ.get('LUMEN_APP_DRYRUN_SMOKE') == '1':
+                smoke_calls = _collect_safe_smoke_calls(manifest, ctx.state)
+                t_start = time.monotonic()
+                for act_name, act_args in smoke_calls:
+                    if (time.monotonic() - t_start) > 1.5:
+                        break
+                    fn = user_app._actions.get(act_name)
+                    if fn is None:
+                        continue
+                    current_handler = act_name
+                    ctx._begin_request(0)
+                    try:
+                        fn(ctx, dict(act_args))
+                        tested_actions.append(act_name)
+                    except PermissionError:
+                        # Expected if a handler tries live HTTP during offline dry-run.
+                        continue
+            print(json.dumps({
+                'ok': True,
+                'state': ctx.state,
+                'handlers': sorted(user_app._actions),
+                'smoke_tested': tested_actions,
+            }))
             return 0
         except BaseException as exc:
-            err = _format_exception_payload(0, 'init', exc)
+            err = _format_exception_payload(0, current_handler, exc)
             print(json.dumps({'ok': False, 'error': err}))
             return 1
         finally:
@@ -407,7 +508,8 @@ def _exec_launch(app_dir_str: str, fd_str: str) -> int:
     grants = personal_apps.get_app_grants(app_path)
     origin = grants['origin']
     allow_network = bool(grants.get('allow_network'))
-    data_path = app_path / 'data'
+    preview_override = os.environ.get('LUMEN_APP_PREVIEW_DATA', '').strip()
+    data_path = Path(preview_override).resolve() if preview_override else (app_path / 'data')
     data_path.mkdir(parents=True, exist_ok=True)
     os.set_inheritable(sock_fd, True)
     if _bwrap_usable():
@@ -418,6 +520,7 @@ def _exec_launch(app_dir_str: str, fd_str: str) -> int:
             allow_network=allow_network,
             sdk_dir=_HERE,
             python_bin=_sandbox_python_bin(),
+            data_dir=data_path,
         )
         os.execv(cmd[0], cmd)
     python_bin = _sandbox_python_bin()
@@ -633,6 +736,72 @@ def _handle_host_service() -> int:
                 return 0
             subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
             print(json.dumps({'ok': True}))
+            return 0
+        if svc == 'add_calendar_event':
+            title = str(req.get('title') or '').strip()
+            ev_date = str(req.get('date') or '').strip()
+            if not title or not ev_date:
+                print(json.dumps({'ok': False, 'error': 'Calendar event requires a title and date (YYYY-MM-DD).'}))
+                return 0
+            q_parts = [f'date={urllib.parse.quote(ev_date)}', f'title={urllib.parse.quote(title)}']
+            t_raw = str(req.get('time') or '').strip()
+            if t_raw:
+                t_parts = t_raw.split(':')
+                if len(t_parts) >= 2 and t_parts[0].isdigit() and t_parts[1].isdigit():
+                    minute = int(t_parts[0]) * 60 + int(t_parts[1])
+                    if 0 <= minute < 1440:
+                        q_parts.append(f'minute={minute}')
+            if req.get('duration_minutes'):
+                q_parts.append(f'duration={max(5, min(1440, int(req["duration_minutes"])))}')
+            if req.get('location'):
+                q_parts.append(f'location={urllib.parse.quote(str(req["location"]))}')
+            if req.get('notes'):
+                q_parts.append(f'notes={urllib.parse.quote(str(req["notes"]))}')
+            if req.get('all_day'):
+                q_parts.append('all_day=1')
+            uri = 'lumen-calendar-draft:new?' + '&'.join(q_parts)
+            cal_bin = shutil.which('lumen-calendar') or '/usr/bin/lumen-calendar'
+            opener = cal_bin if os.access(cal_bin, os.X_OK) else (shutil.which('xdg-open') or '/usr/lib/lumenstep/bin/xdg-open')
+            if not os.access(opener, os.X_OK):
+                print(json.dumps({'ok': False, 'error': 'Calendar is not installed.'}))
+                return 0
+            subprocess.Popen([opener, uri], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            print(json.dumps({'ok': True, 'draft_uri': uri}))
+            return 0
+        if svc == 'search_contacts':
+            q = str(req.get('query') or '').strip()
+            try:
+                import lumen_mcp
+                hits = lumen_mcp.search_contacts_stores(Path.home(), q, max_results=30)
+            except Exception:
+                hits = []
+            cleaned = []
+            for h in hits:
+                if not isinstance(h, dict):
+                    continue
+                cleaned.append({
+                    'name': str(h.get('name') or h.get('full_name') or '').strip(),
+                    'email': str(h.get('email') or (h.get('emails') or [''])[0] if isinstance(h.get('emails'), list) else h.get('email') or '').strip(),
+                    'phone': str(h.get('phone') or (h.get('phones') or [''])[0] if isinstance(h.get('phones'), list) else h.get('phone') or '').strip(),
+                    'organization': str(h.get('organization') or h.get('org') or '').strip(),
+                })
+            print(json.dumps({'ok': True, 'contacts': [c for c in cleaned if c['name'] or c['email'] or c['phone']]}))
+            return 0
+        if svc == 'compose_mail':
+            to_addr = str(req.get('to') or '').strip()
+            params = []
+            if req.get('subject'):
+                params.append('subject=' + urllib.parse.quote(str(req['subject'])))
+            if req.get('body'):
+                params.append('body=' + urllib.parse.quote(str(req['body'])))
+            uri = f'mailto:{urllib.parse.quote(to_addr)}' + (('?' + '&'.join(params)) if params else '')
+            mail_bin = shutil.which('lumen-mail') or '/usr/bin/lumen-mail'
+            opener = mail_bin if os.access(mail_bin, os.X_OK) else (shutil.which('xdg-open') or '/usr/lib/lumenstep/bin/xdg-open')
+            if not os.access(opener, os.X_OK):
+                print(json.dumps({'ok': False, 'error': 'Mail is not installed.'}))
+                return 0
+            subprocess.Popen([opener, uri], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            print(json.dumps({'ok': True, 'mailto_uri': uri}))
             return 0
         if svc == 'ask_ai':
             import re

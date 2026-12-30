@@ -455,6 +455,8 @@ class AppContext:
         parsed = urlparse(str(url))
         if parsed.scheme not in ('http', 'https') or not parsed.hostname:
             raise ValueError(f'Invalid URL: {url!r}')
+        if os.environ.get('LUMEN_APP_DRYRUN') == '1':
+            raise PermissionError('Network requests are skipped during dry-run verification.')
         allow_direct = self.origin == 'local' and os.environ.get('LUMEN_APP_ALLOW_NETWORK', '1') != '0'
         if allow_direct:
             req = Request(str(url), headers=dict(headers or {'User-Agent': 'LumenStep-App/1.0'}))
@@ -538,6 +540,63 @@ class AppContext:
             'service': 'send_to_notes',
             'title': str(title),
             'body': str(body),
+        })
+        return bool(reply and reply.get('ok'))
+
+    def add_calendar_event(
+        self,
+        title: str,
+        event_date: str,
+        *,
+        time: str = '',
+        duration_minutes: int = 60,
+        location: str = '',
+        notes: str = '',
+        all_day: bool = False,
+    ) -> bool:
+        self._check_cancel()
+        if self._transport is None:
+            return False
+        reply = self._transport.rpc({
+            'op': 'service',
+            'req': self._req_id,
+            'service': 'add_calendar_event',
+            'title': str(title or '').strip()[:160],
+            'date': str(event_date or '').strip()[:32],
+            'time': str(time or '').strip()[:16],
+            'duration_minutes': max(5, min(1440, int(duration_minutes or 60))),
+            'location': str(location or '').strip()[:160],
+            'notes': str(notes or '').strip()[:2000],
+            'all_day': bool(all_day),
+        })
+        return bool(reply and reply.get('ok'))
+
+    def pick_contact(self, query: str = '') -> dict[str, Any] | None:
+        self._check_cancel()
+        if self._transport is None:
+            return None
+        reply = self._transport.rpc({
+            'op': 'panel',
+            'req': self._req_id,
+            'kind': 'pick_contact',
+            'query': str(query or '').strip()[:120],
+        })
+        if not reply or reply.get('cancelled'):
+            return None
+        contact = reply.get('contact')
+        return dict(contact) if isinstance(contact, dict) else None
+
+    def compose_mail(self, to: str = '', subject: str = '', body: str = '') -> bool:
+        self._check_cancel()
+        if self._transport is None:
+            return False
+        reply = self._transport.rpc({
+            'op': 'service',
+            'req': self._req_id,
+            'service': 'compose_mail',
+            'to': str(to or '').strip()[:240],
+            'subject': str(subject or '').strip()[:200],
+            'body': str(body or '')[:8000],
         })
         return bool(reply and reply.get('ok'))
 

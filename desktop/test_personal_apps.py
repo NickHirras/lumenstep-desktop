@@ -1127,6 +1127,130 @@ def probe(ctx, args):
         self.assertIn('Sound & Speech', snap['capabilities'])
         self.assertIn('Clipboard', snap['capabilities'])
 
+    def test_selftest_suggestions_history_identity_pin_and_os_bridges(self):
+        # 1. Click-through self-test catches a broken select_action handler (even though @app.init passes) and auto-repairs it!
+        m = {
+            'app': 1,
+            'name': 'Meal Desk',
+            'icon': 'notes',
+            'accent': 'emerald',
+            'window': {'kind': 'utility', 'width': 640, 'height': 480},
+            'menus': [],
+            'grants': {},
+            'state': {'items': [], 'selected': '', 'detail': ''},
+            'root': {
+                'id': 'root_stack',
+                'type': 'stack',
+                'axis': 'vertical',
+                'gap': 12,
+                'children': [
+                    {'id': 'meal_list', 'type': 'list', 'label': 'Meals', 'items': '$items', 'selected': '$selected', 'select_action': 'pick_meal'},
+                    {'id': 'detail_txt', 'type': 'text', 'text': '$detail'},
+                ],
+            },
+        }
+        broken_py = (
+            'from lumen import App\n'
+            'app = App()\n'
+            '@app.init\n'
+            'def init(ctx):\n'
+            '    ctx.state["items"] = [{"key": "1", "title": "Tacos", "detail": "Beef"}]\n'
+            '@app.action("pick_meal")\n'
+            'def pick_meal(ctx, args):\n'
+            '    ctx.state["detail"] = args["missing_key_boom"]\n'
+        )
+        fixed_py = (
+            'from lumen import App\n'
+            'app = App()\n'
+            '@app.init\n'
+            'def init(ctx):\n'
+            '    ctx.state["items"] = [{"key": "1", "title": "Tacos", "detail": "Beef"}]\n'
+            '@app.action("pick_meal")\n'
+            'def pick_meal(ctx, args):\n'
+            '    ctx.state["detail"] = str(args.get("key") or "")\n'
+            '    ctx.add_calendar_event("Taco Night", "2026-12-31")\n'
+            '    ctx.pick_contact("Mom")\n'
+            '    ctx.compose_mail("mom@example.com", "Dinner", "Tacos!")\n'
+        )
+        replies = [
+            f'SUMMARY: Built Meal Desk.\n```app.json\n{json.dumps(m, indent=2)}\n```\n```app.py\n{broken_py}\n```\n',
+            (
+                'SUMMARY: Fixed meal selection.\n'
+                'SUGGESTIONS: Add weekly meal plan | Track fridge expiry | Share grocery list\n'
+                f'```app.json\n{json.dumps(m, indent=2)}\n```\n'
+                f'```app.py\n{fixed_py}\n```\n'
+            ),
+        ]
+        seen_reqs: list[str] = []
+
+        def fake_ask(req: str, idx: int) -> str:
+            seen_reqs.append(req)
+            return replies[min(idx, len(replies) - 1)]
+
+        out = app_author.generate_app_turn(
+            'Build Meal Desk',
+            author={'provider_name': 'Claude', 'model_label': 'Sonnet', 'provider_id': 'claude'},
+            ask_fn=fake_ask,
+        )
+        self.assertTrue(out['ok'], out)
+        self.assertTrue(out['repaired'])
+        self.assertEqual(out['attempts'], 2)
+        self.assertIn('missing_key_boom', seen_reqs[1])
+        self.assertEqual(out['suggestions'], ['Add weekly meal plan', 'Track fridge expiry', 'Share grocery list'])
+
+        # Telemetry detects Calendar, Contacts, Mail bridges
+        tel = app_author._StreamTelemetry('Claude · Sonnet', None)
+        tel.feed_text(replies[1])
+        caps = tel.snapshot()['capabilities']
+        self.assertIn('Calendar', caps)
+        self.assertIn('Contacts', caps)
+        self.assertIn('Mail', caps)
+
+        # 2. Prompt memory persists across ai_create -> ai_turn & surfaces domain suggestions
+        with patch.object(app_author, 'discover_active_author', return_value={
+            'provider_id': 'claude', 'provider_name': 'Claude', 'model': 'sonnet', 'model_label': 'Sonnet',
+            'effort': 'medium', 'effort_label': 'Medium', 'spec': {},
+        }), patch.object(app_author, 'default_ask_fn', return_value=lambda _r, _i: replies[1]):
+            created = app_builder_backend.handle_rpc({'op': 'ai_create', 'prompt': 'Build Meal Desk with tacos'})
+        self.assertTrue(created['ok'], created)
+        self.assertEqual(created['artifact']['next_suggestions'], ['Add weekly meal plan', 'Track fridge expiry', 'Share grocery list'])
+        self.assertEqual(created['accent'], 'emerald')
+
+        captured_prompt: list[str] = []
+        with patch.object(app_author, 'discover_active_author', return_value={
+            'provider_id': 'claude', 'provider_name': 'Claude', 'model': 'sonnet', 'model_label': 'Sonnet',
+            'effort': 'medium', 'effort_label': 'Medium', 'spec': {},
+        }), patch.object(app_author, 'default_ask_fn', return_value=lambda req, _i: (captured_prompt.append(req) or replies[1])):
+            upd = app_builder_backend.handle_rpc({'op': 'ai_turn', 'path': created['path'], 'prompt': 'Add spice filter'})
+        self.assertTrue(upd['ok'], upd)
+        self.assertTrue(captured_prompt and 'Build Meal Desk with tacos' in captured_prompt[0])
+
+        # 3. Identity update (icon + custom gradient accent) & Dock pinning + origin_kind labels
+        svg_sunset = personal_apps.render_app_icon_svg('notes', 'Meal Desk', accent='sunset')
+        self.assertIn('#ff9a5c', svg_sunset)
+        id_res = app_builder_backend.handle_rpc({
+            'op': 'update_identity', 'path': created['path'], 'icon': 'sparkles', 'accent': 'sunset',
+        })
+        self.assertTrue(id_res['ok'], id_res)
+        self.assertEqual(id_res['icon'], 'sparkles')
+        self.assertEqual(id_res['accent'], 'sunset')
+
+        pin_on = app_builder_backend.handle_rpc({'op': 'toggle_pin', 'path': created['path'], 'pinned': True})
+        self.assertTrue(pin_on['ok'] and pin_on['pinned'])
+        self.assertTrue(personal_apps.is_app_pinned_to_dock(created['path']))
+        pin_off = app_builder_backend.handle_rpc({'op': 'toggle_pin', 'path': created['path'], 'pinned': False})
+        self.assertTrue(pin_off['ok'] and not pin_off['pinned'])
+        self.assertFalse(personal_apps.is_app_pinned_to_dock(created['path']))
+
+        # Unregistered folder shows origin_kind='folder' (distinct from 'local' and 'imported')
+        manual = personal_apps.apps_root() / 'ManualFolder'
+        manual.mkdir(parents=True, exist_ok=True)
+        (manual / 'app.json').write_text(json.dumps(m), encoding='utf-8')
+        (manual / 'app.py').write_text(fixed_py, encoding='utf-8')
+        catalog = {a['folder']: a for a in personal_apps.list_personal_apps()}
+        self.assertEqual(catalog['Meal Desk']['origin_kind'], 'local')
+        self.assertEqual(catalog['ManualFolder']['origin_kind'], 'folder')
+
 
 def _wait_for_toplevel(app_id: str, timeout: float = 10.0) -> bool:
     deadline = time.monotonic() + timeout

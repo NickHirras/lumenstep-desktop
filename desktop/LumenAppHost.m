@@ -1222,6 +1222,112 @@ static BOOL nodeIsVisible(NSDictionary *node, NSDictionary *state) {
 @end
 
 // ============================================================================
+// Element Picker Overlay ("Pick Element to Change" for App Builder)
+// ============================================================================
+
+@interface LMElementPickOverlay : NSView {
+    id pickOwner;
+    NSString *hoveredNodeID;
+    NSString *hoveredLabel;
+    NSString *hoveredType;
+    NSRect hoveredRect;
+}
+@property (nonatomic, assign) id pickOwner;
+- (void)setHoverNodeID:(NSString *)nid label:(NSString *)lbl type:(NSString *)tp rect:(NSRect)r;
+@end
+@implementation LMElementPickOverlay
+@synthesize pickOwner;
+- (BOOL)isFlipped { return YES; }
+- (BOOL)acceptsFirstResponder { return YES; }
+- (void)dealloc {
+    [hoveredNodeID release];
+    [hoveredLabel release];
+    [hoveredType release];
+    [super dealloc];
+}
+- (void)setHoverNodeID:(NSString *)nid label:(NSString *)lbl type:(NSString *)tp rect:(NSRect)r {
+    if ([nid isEqualToString:hoveredNodeID ?: @""] && NSEqualRects(r, hoveredRect)) return;
+    [hoveredNodeID release]; hoveredNodeID = [(nid ?: @"") copy];
+    [hoveredLabel release]; hoveredLabel = [(lbl ?: @"") copy];
+    [hoveredType release]; hoveredType = [(tp ?: @"") copy];
+    hoveredRect = r;
+    [self setNeedsDisplay:YES];
+}
+- (void)resetCursorRects {
+    [self addCursorRect:[self bounds] cursor:[NSCursor crosshairCursor]];
+}
+- (void)mouseMoved:(NSEvent *)event {
+    NSPoint pt = [self convertPoint:[event locationInWindow] fromView:nil];
+    if (pickOwner) {
+        [pickOwner performSelector:@selector(updatePickHoverAtPointValue:)
+                        withObject:[NSValue valueWithPoint:pt]];
+    }
+}
+- (void)mouseDown:(NSEvent *)event {
+    NSPoint pt = [self convertPoint:[event locationInWindow] fromView:nil];
+    if (pickOwner) {
+        [pickOwner performSelector:@selector(updatePickHoverAtPointValue:)
+                        withObject:[NSValue valueWithPoint:pt]];
+        if ([hoveredNodeID length]) {
+            [pickOwner performSelector:@selector(finishPickElementWithNodeID:) withObject:hoveredNodeID];
+        } else {
+            [pickOwner performSelector:@selector(cancelPickElement)];
+        }
+    }
+}
+- (void)keyDown:(NSEvent *)event {
+    NSString *chars = [event charactersIgnoringModifiers];
+    if ([chars length] && [chars characterAtIndex:0] == 27) {
+        if (pickOwner) [pickOwner performSelector:@selector(cancelPickElement)];
+        return;
+    }
+    [super keyDown:event];
+}
+- (void)drawRect:(NSRect)dirty {
+    LMPalette p = LMPaletteCurrent();
+    NSRect b = [self bounds];
+    [[LMRawColor(p.accentFill) colorWithAlphaComponent:0.06] setFill];
+    NSRectFill(b);
+
+    // Top helper banner
+    NSString *hint = @"Click any control, table, or card to edit in App Builder · Esc cancels";
+    NSDictionary *ha = [NSDictionary dictionaryWithObjectsAndKeys:
+        LMFontWeight(12.5, 600), NSFontAttributeName,
+        LMRawColor(p.onAccent), NSForegroundColorAttributeName, nil];
+    NSSize hs = [hint sizeWithAttributes:ha];
+    CGFloat bw = MIN(NSWidth(b) - 24.0, ceil(hs.width) + 28.0);
+    NSRect br = NSMakeRect(floor((NSWidth(b) - bw) * 0.5), 10.0, bw, 28.0);
+    NSBezierPath *bp = [NSBezierPath bezierPathWithRoundedRect:br xRadius:14 yRadius:14];
+    [LMRawColor(p.accentFill) setFill];
+    [bp fill];
+    [hint drawInRect:NSMakeRect(NSMinX(br) + 14.0, NSMinY(br) + 5.0, bw - 28.0, 18.0) withAttributes:ha];
+
+    if ([hoveredNodeID length] && !NSIsEmptyRect(hoveredRect)) {
+        NSRect hr = NSInsetRect(hoveredRect, -2.0, -2.0);
+        NSBezierPath *hp = [NSBezierPath bezierPathWithRoundedRect:hr xRadius:8 yRadius:8];
+        [[LMRawColor(p.accentFill) colorWithAlphaComponent:0.18] setFill];
+        [hp fill];
+        [LMRawColor(p.accentFocus) setStroke];
+        [hp setLineWidth:2.0];
+        [hp stroke];
+
+        NSString *tag = [hoveredLabel length]
+            ? [NSString stringWithFormat:@"%@ · %@ · %@", hoveredLabel, hoveredType ?: @"", hoveredNodeID]
+            : [NSString stringWithFormat:@"%@ · %@", hoveredType ?: @"", hoveredNodeID];
+        NSSize ts = [tag sizeWithAttributes:ha];
+        CGFloat tw = MIN(NSWidth(b) - 20.0, ceil(ts.width) + 20.0);
+        CGFloat tx = MAX(8.0, MIN(NSWidth(b) - tw - 8.0, NSMinX(hr)));
+        CGFloat ty = (NSMinY(hr) >= 44.0) ? (NSMinY(hr) - 26.0) : (NSMaxY(hr) + 6.0);
+        NSRect tr = NSMakeRect(tx, ty, tw, 22.0);
+        NSBezierPath *tp = [NSBezierPath bezierPathWithRoundedRect:tr xRadius:6 yRadius:6];
+        [LMRawColor(p.accentFill) setFill];
+        [tp fill];
+        [tag drawInRect:NSMakeRect(tx + 10.0, ty + 3.0, tw - 20.0, 16.0) withAttributes:ha];
+    }
+}
+@end
+
+// ============================================================================
 // LumenAppHost Controller
 // ============================================================================
 
@@ -1294,9 +1400,23 @@ static BOOL nodeIsVisible(NSDictionary *node, NSDictionary *state) {
     NSString *pendingSaveTemp;
     NSString *pendingSaveCallID;
     NSInteger pendingPanelReq;
+    BOOL previewSandbox;
+    NSString *previewDataDir;
+    LMElementPickOverlay *pickOverlay;
+    NSString *pickReplyFile;
+    BOOL pickLaunchedFromMenu;
+    NSArray *pendingContacts;
 }
 - (void)showSplitDetail:(BOOL)detail button:(LMBarButton *)button;
 - (id)initWithAppDir:(NSString *)dir;
+- (void)beginPickElement:(id)sender;
+- (void)beginPickElementWithReplyFile:(NSString *)replyPath fromMenu:(BOOL)fromMenu;
+- (void)updatePickHoverAtPointValue:(NSValue *)val;
+- (void)finishPickElementWithNodeID:(NSString *)nid;
+- (void)cancelPickElement;
+- (void)resetFreshDataPrompt:(id)sender;
+- (void)resetFreshDataConfirmed:(LMReview *)sheet;
+- (void)contactPickerDone:(LMFormSheet *)sheet;
 - (void)dispatchActionNamed:(NSString *)action args:(NSDictionary *)args;
 - (void)setStateKey:(NSString *)key value:(id)value;
 - (CGFloat)naturalHeightForNode:(NSDictionary *)node width:(CGFloat)w;
@@ -1389,6 +1509,11 @@ static BOOL nodeIsVisible(NSDictionary *node, NSDictionary *state) {
         activeTimers = [NSMutableDictionary new];
         nextReqID = 1;
         rev = 1;
+        const char *pv = getenv("LUMEN_APP_PREVIEW_DATA");
+        if (pv && *pv) {
+            previewSandbox = YES;
+            previewDataDir = [[NSString stringWithUTF8String:pv] copy];
+        }
     }
     return self;
 }
@@ -1406,6 +1531,7 @@ static BOOL nodeIsVisible(NSDictionary *node, NSDictionary *state) {
     [controlNodeByView release]; [workerBuf release]; [workerErrBuf release]; [ipcClients release]; [queuedPanelPaths release];
     [activeTimers release];
     [lastError release]; [pendingSavePath release]; [pendingSaveTemp release]; [pendingSaveCallID release];
+    [previewDataDir release]; [pickReplyFile release]; [pendingContacts release];
     [super dealloc];
 }
 
@@ -1434,8 +1560,10 @@ static BOOL nodeIsVisible(NSDictionary *node, NSDictionary *state) {
 }
 
 - (void)setupIPCSocket {
-    ipcSocketPath = [[resolveRuntimeDir() stringByAppendingPathComponent:
-        [NSString stringWithFormat:@"lumen-userapp-%@.sock", appSlug]] copy];
+    NSString *sockName = previewSandbox
+        ? [NSString stringWithFormat:@"lumen-userapp-%@-preview-%d.sock", appSlug, getpid()]
+        : [NSString stringWithFormat:@"lumen-userapp-%@.sock", appSlug];
+    ipcSocketPath = [[resolveRuntimeDir() stringByAppendingPathComponent:sockName] copy];
     mkdir([resolveRuntimeDir() UTF8String], 0700);
     unlink([ipcSocketPath UTF8String]);
     listenFD = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
@@ -1833,7 +1961,7 @@ static BOOL nodeIsVisible(NSDictionary *node, NSDictionary *state) {
     [self stopAllTimers];
     rev++;
     [errorBar setHidden:YES];
-    [window setTitle:appName];
+    [window setTitle:previewSandbox ? [NSString stringWithFormat:@"%@ (Sample Preview)", appName] : appName];
     [self buildMenus];
     [self reconcileViewTree];
     [self restoreFocusSnapshot:prevFocusInfo];
@@ -2024,6 +2152,17 @@ static BOOL nodeIsVisible(NSDictionary *node, NSDictionary *state) {
                         [self layoutChrome];
                         [self writeDumpStateIfRequested];
                     }
+                    sendJSONOnFD(client, [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:YES] forKey:@"ok"]);
+                } else if ([op isEqualToString:@"pick_element"]) {
+                    NSString *rf = jStr((NSDictionary *)msg, @"reply_file");
+                    [self beginPickElementWithReplyFile:rf fromMenu:NO];
+                    sendJSONOnFD(client, [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:YES] forKey:@"ok"]);
+                } else if ([op isEqualToString:@"test_pick_element"] && getenv("LUMEN_USERAPP_DUMP_STATE") && *getenv("LUMEN_USERAPP_DUMP_STATE")) {
+                    NSString *rf = jStr((NSDictionary *)msg, @"reply_file");
+                    NSString *nid = jStr((NSDictionary *)msg, @"node_id");
+                    [pickReplyFile release]; pickReplyFile = [[rf length] ? rf : [resolveRuntimeDir() stringByAppendingPathComponent:@"lumen-builder-pick.json"] copy];
+                    pickLaunchedFromMenu = NO;
+                    [self finishPickElementWithNodeID:nid];
                     sendJSONOnFD(client, [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:YES] forKey:@"ok"]);
                 } else if ([op isEqualToString:@"quit"]) {
                     sendJSONOnFD(client, [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:YES] forKey:@"ok"]);
@@ -2304,7 +2443,222 @@ static BOOL nodeIsVisible(NSDictionary *node, NSDictionary *state) {
         sendJSONOnFD(workerFD, [NSDictionary dictionaryWithObjectsAndKeys:
             @"panel_reply", @"op",
             [NSNumber numberWithBool:(res == NSAlertSecondButtonReturn)], @"confirmed", nil]);
+    } else if ([kind isEqualToString:@"pick_contact"]) {
+        NSDictionary *svcReq = [NSDictionary dictionaryWithObjectsAndKeys:
+            @"search_contacts", @"service",
+            jStr(msg, @"query"), @"query",
+            appDir, @"app_dir", nil];
+        NSData *payload = [NSJSONSerialization dataWithJSONObject:svcReq options:0 error:NULL];
+        NSString *workerPy = [resolveDesktopSDKDir() stringByAppendingPathComponent:@"lumen_app_worker.py"];
+        NSTask *task = [[[NSTask alloc] init] autorelease];
+        [task setLaunchPath:@"/usr/bin/python3"];
+        [task setArguments:[NSArray arrayWithObjects:@"-B", workerPy, @"--host-service", nil]];
+        NSPipe *inPipe = [NSPipe pipe];
+        NSPipe *outPipe = [NSPipe pipe];
+        [task setStandardInput:inPipe];
+        [task setStandardOutput:outPipe];
+        [task launch];
+        [[inPipe fileHandleForWriting] writeData:payload];
+        [[inPipe fileHandleForWriting] closeFile];
+        NSData *outData = [[outPipe fileHandleForReading] readDataToEndOfFile];
+        LMTaskEnded(task);
+        id replyObj = [NSJSONSerialization JSONObjectWithData:outData options:0 error:NULL];
+        NSArray *contacts = [replyObj isKindOfClass:[NSDictionary class]] ? jArr((NSDictionary *)replyObj, @"contacts") : [NSArray array];
+        if (![contacts count]) {
+            [self showToast:@"No matching contacts found."];
+            sendJSONOnFD(workerFD, [NSDictionary dictionaryWithObjectsAndKeys:
+                @"panel_reply", @"op", [NSNumber numberWithBool:YES], @"cancelled", nil]);
+            return;
+        }
+        if (getenv("LUMEN_USERAPP_DUMP_STATE") && *getenv("LUMEN_USERAPP_DUMP_STATE") && [queuedPanelPaths count]) {
+            NSString *head = [queuedPanelPaths objectAtIndex:0];
+            if ([head isKindOfClass:[NSString class]] && [head hasPrefix:@"contact:"]) {
+                NSInteger idx = [[head substringFromIndex:8] integerValue];
+                [queuedPanelPaths removeObjectAtIndex:0];
+                if (idx >= 0 && idx < (NSInteger)[contacts count]) {
+                    sendJSONOnFD(workerFD, [NSDictionary dictionaryWithObjectsAndKeys:
+                        @"panel_reply", @"op",
+                        [NSNumber numberWithBool:NO], @"cancelled",
+                        [contacts objectAtIndex:(NSUInteger)idx], @"contact", nil]);
+                } else {
+                    sendJSONOnFD(workerFD, [NSDictionary dictionaryWithObjectsAndKeys:
+                        @"panel_reply", @"op", [NSNumber numberWithBool:YES], @"cancelled", nil]);
+                }
+                return;
+            }
+        }
+        [pendingContacts release];
+        pendingContacts = [contacts retain];
+        LMFormSheet *sheet = [LMFormSheet presentFormIn:window
+                                                 header:LMSizeHeader
+                                                  title:@"Choose Contact"
+                                            explanation:@"Only the single contact you pick is shared with this app."
+                                                confirm:@"Share Contact"
+                                                 target:self
+                                                 action:@selector(contactPickerDone:)];
+        NSMutableArray *labels = [NSMutableArray array];
+        for (NSDictionary *c in contacts) {
+            NSString *nm = jStr(c, @"name");
+            NSString *em = jStr(c, @"email");
+            NSString *ph = jStr(c, @"phone");
+            NSString *sub = [em length] ? em : ph;
+            [labels addObject:[sub length] ? [NSString stringWithFormat:@"%@ (%@)", [nm length] ? nm : sub, sub] : nm];
+        }
+        LMChoice *picker = [[[LMChoice alloc] initWithFrame:NSZeroRect] autorelease];
+        [picker addItemsWithTitles:labels];
+        [sheet addControl:@"contact" label:@"Contact" control:picker help:@"Selected contact details will be returned to the app."];
     }
+}
+
+- (void)contactPickerDone:(LMFormSheet *)sheet {
+    NSArray *list = [[pendingContacts retain] autorelease];
+    [pendingContacts release]; pendingContacts = nil;
+    if (![sheet confirmed] || ![list count]) {
+        sendJSONOnFD(workerFD, [NSDictionary dictionaryWithObjectsAndKeys:
+            @"panel_reply", @"op", [NSNumber numberWithBool:YES], @"cancelled", nil]);
+        return;
+    }
+    LMChoice *picker = (LMChoice *)[sheet controlForKey:@"contact"];
+    NSInteger idx = [picker isKindOfClass:[LMChoice class]] ? [picker indexOfSelectedItem] : 0;
+    if (idx < 0 || idx >= (NSInteger)[list count]) idx = 0;
+    sendJSONOnFD(workerFD, [NSDictionary dictionaryWithObjectsAndKeys:
+        @"panel_reply", @"op",
+        [NSNumber numberWithBool:NO], @"cancelled",
+        [list objectAtIndex:(NSUInteger)idx], @"contact", nil]);
+}
+
+- (void)beginPickElement:(id)sender {
+    (void)sender;
+    [self beginPickElementWithReplyFile:nil fromMenu:YES];
+}
+
+- (void)beginPickElementWithReplyFile:(NSString *)replyPath fromMenu:(BOOL)fromMenu {
+    [self cancelPickElement];
+    [pickReplyFile release];
+    pickReplyFile = [[replyPath length] ? replyPath : [resolveRuntimeDir() stringByAppendingPathComponent:@"lumen-builder-pick.json"] copy];
+    pickLaunchedFromMenu = fromMenu;
+    CGFloat headerH = LMHeaderClass() ? (CGFloat)LMSizeHeader : 0.0;
+    NSRect b = [contentHost bounds];
+    NSRect ovR = NSMakeRect(0, headerH, NSWidth(b), MAX(0, NSHeight(b) - headerH));
+    pickOverlay = [[LMElementPickOverlay alloc] initWithFrame:ovR];
+    [pickOverlay setPickOwner:self];
+    [contentHost addSubview:pickOverlay];
+    [self layoutChrome];
+    [contentHost setNeedsDisplay:YES];
+    [window setAcceptsMouseMovedEvents:YES];
+    [window makeKeyAndOrderFront:nil];
+    [window makeFirstResponder:pickOverlay];
+    [window invalidateCursorRectsForView:pickOverlay];
+}
+
+- (void)updatePickHoverAtPointValue:(NSValue *)val {
+    if (!pickOverlay) return;
+    NSPoint pt = [val pointValue];
+    NSString *bestID = nil;
+    NSRect bestRect = NSZeroRect;
+    double bestScore = 1e18;
+    NSSet *containers = [NSSet setWithObjects:@"stack", @"scroll", @"split", @"tabs", @"tab_sidebar", @"toolbar", nil];
+    for (NSString *nid in viewsByID) {
+        NSView *v = [viewsByID objectForKey:nid];
+        if (!v || [v isHiddenOrHasHiddenAncestor]) continue;
+        NSRect r = [pickOverlay convertRect:[v bounds] fromView:v];
+        if (NSIsEmptyRect(r) || !NSPointInRect(pt, r)) continue;
+        NSDictionary *spec = [nodeSpecsByID objectForKey:nid];
+        NSString *ntype = jStr(spec, @"type");
+        double area = (double)(NSWidth(r) * NSHeight(r));
+        double penalty = [containers containsObject:ntype] ? 1e9 : ([ntype isEqualToString:@"group"] ? 1e6 : 0.0);
+        double score = area + penalty;
+        if (score < bestScore) {
+            bestScore = score;
+            bestID = nid;
+            bestRect = r;
+        }
+    }
+    if (bestID) {
+        NSDictionary *spec = [nodeSpecsByID objectForKey:bestID];
+        NSString *lbl = jStr(spec, @"label");
+        if (![lbl length]) lbl = jStr(spec, @"title");
+        if (![lbl length]) lbl = jStr(spec, @"placeholder");
+        [pickOverlay setHoverNodeID:bestID label:lbl type:jStr(spec, @"type") rect:bestRect];
+    } else {
+        [pickOverlay setHoverNodeID:@"" label:@"" type:@"" rect:NSZeroRect];
+    }
+}
+
+- (void)finishPickElementWithNodeID:(NSString *)nid {
+    NSString *cleanID = nid ?: @"";
+    NSDictionary *spec = [nodeSpecsByID objectForKey:cleanID];
+    NSString *ntype = jStr(spec, @"type");
+    NSString *lbl = jStr(spec, @"label");
+    if (![lbl length]) lbl = jStr(spec, @"title");
+    if (![lbl length]) lbl = jStr(spec, @"placeholder");
+    if (![lbl length]) lbl = cleanID;
+    NSString *target = [pickReplyFile length] ? pickReplyFile : [resolveRuntimeDir() stringByAppendingPathComponent:@"lumen-builder-pick.json"];
+    BOOL launchBuilder = pickLaunchedFromMenu;
+    [self cancelPickElement];
+    if (![cleanID length]) return;
+    NSDictionary *payload = [NSDictionary dictionaryWithObjectsAndKeys:
+        appDir ?: @"", @"app_path",
+        cleanID, @"node_id",
+        ntype ?: @"", @"type",
+        lbl ?: @"", @"label", nil];
+    NSData *d = [NSJSONSerialization dataWithJSONObject:payload options:0 error:NULL];
+    if (d) {
+        NSString *tmp = [target stringByAppendingString:@".tmp"];
+        if ([d writeToFile:tmp atomically:YES]) {
+            rename([tmp UTF8String], [target UTF8String]);
+        }
+    }
+    [self showToast:[NSString stringWithFormat:@"Sent “%@” to App Builder", lbl]];
+    if (launchBuilder) {
+        NSString *builder = resolveAppBuilderBinary();
+        if (builder) {
+            [NSTask launchedTaskWithLaunchPath:builder
+                                     arguments:[NSArray arrayWithObjects:@"--pick", target, nil]];
+        }
+    }
+}
+
+- (void)cancelPickElement {
+    if (pickOverlay) {
+        [pickOverlay removeFromSuperview];
+        [pickOverlay release];
+        pickOverlay = nil;
+        [self layoutChrome];
+    }
+}
+
+- (void)resetFreshDataPrompt:(id)sender {
+    (void)sender;
+    if (previewSandbox) {
+        [self showToast:@"Preview already uses a clean temporary database."];
+        return;
+    }
+    LMReview *sheet = [LMReview presentIn:window
+                                   header:LMSizeHeader
+                                    title:[NSString stringWithFormat:@"Reset “%@” to fresh data?", appName]
+                              explanation:@"This clears saved records in this app's local database and re-runs initial setup. Your app code is untouched."
+                                  confirm:@"Reset Data"
+                                   target:self
+                                   action:@selector(resetFreshDataConfirmed:)];
+    (void)sheet;
+}
+
+- (void)resetFreshDataConfirmed:(LMReview *)sheet {
+    if (![sheet confirmed]) return;
+    [self stopWorker];
+    NSString *dataDir = [appDir stringByAppendingPathComponent:@"data"];
+    NSArray *dbFiles = [NSArray arrayWithObjects:@"app.sqlite3", @"app.sqlite3-wal", @"app.sqlite3-shm", nil];
+    for (NSString *fn in dbFiles) {
+        unlink([[dataDir stringByAppendingPathComponent:fn] UTF8String]);
+    }
+    [state removeAllObjects];
+    NSDictionary *initial = jDict(manifest, @"state");
+    if ([initial count]) [state addEntriesFromDictionary:initial];
+    [self reconcileViewTree];
+    [self spawnWorker];
+    [self sendWorkerInit:NO];
+    [self showToast:@"Reset to fresh data"];
 }
 
 - (void)handleServiceRequest:(NSDictionary *)msg {
@@ -2617,9 +2971,16 @@ static void collectButtonActionsFromNode(NSDictionary *node, NSMutableArray *out
         }
         NSMenuItem *reloadItem = [actionsMenu addItemWithTitle:@"Reload App" action:@selector(reloadAppFromDisk:) keyEquivalent:@"r"];
         [reloadItem setTarget:self];
+        NSMenuItem *pickItem = [actionsMenu addItemWithTitle:@"Pick Element to Edit…" action:@selector(beginPickElement:) keyEquivalent:@"P"];
+        [pickItem setKeyEquivalentModifierMask:NSCommandKeyMask | NSShiftKeyMask];
+        [pickItem setTarget:self];
         NSMenuItem *editItem = [actionsMenu addItemWithTitle:@"Edit in App Builder" action:@selector(editInAppBuilder:) keyEquivalent:@"E"];
         [editItem setKeyEquivalentModifierMask:NSCommandKeyMask | NSShiftKeyMask];
         [editItem setTarget:self];
+        if (!previewSandbox) {
+            NSMenuItem *resetItem = [actionsMenu addItemWithTitle:@"Reset to Fresh Data…" action:@selector(resetFreshDataPrompt:) keyEquivalent:@""];
+            [resetItem setTarget:self];
+        }
         NSMenuItem *shareItem = [actionsMenu addItemWithTitle:@"Share App…" action:@selector(shareApp:) keyEquivalent:@""];
         [shareItem setTarget:self];
     }
@@ -3415,8 +3776,13 @@ static CGFloat measureButtonWidth(NSDictionary *node) {
     }
     if (rootContainer) {
         CGFloat headerH = LMHeaderClass() ? (CGFloat)LMSizeHeader : 0.0;
-        NSRect rootR = NSMakeRect(inset, headerH + inset, MAX(0, NSWidth(b) - inset * 2), MAX(0, NSHeight(b) - headerH - inset * 2 - footerH));
+        CGFloat pickTopPad = pickOverlay ? 40.0 : 0.0;
+        NSRect rootR = NSMakeRect(inset, headerH + pickTopPad + inset, MAX(0, NSWidth(b) - inset * 2), MAX(0, NSHeight(b) - headerH - pickTopPad - inset * 2 - footerH));
         [self layoutNode:jDict(manifest, @"root") inRect:rootR];
+        if (pickOverlay) {
+            [pickOverlay setFrame:NSMakeRect(0, headerH, NSWidth(b), MAX(0, NSHeight(b) - headerH))];
+            [contentHost setNeedsDisplay:YES];
+        }
     }
 }
 
@@ -3605,14 +3971,14 @@ static CGFloat measureButtonWidth(NSDictionary *node) {
     NSRect frame = NSMakeRect(0, 0, w, h);
     NSUInteger mask = NSTitledWindowMask | NSClosableWindowMask | NSMiniaturizableWindowMask | NSResizableWindowMask;
     window = [[LMDocumentWindow alloc] initWithContentRect:frame styleMask:mask backing:NSBackingStoreBuffered defer:NO];
-    [window setTitle:appName];
+    [window setTitle:previewSandbox ? [NSString stringWithFormat:@"%@ (Sample Preview)", appName] : appName];
     [window setDelegate:self];
     [window setContentMinSize:NSMakeSize(320, 280 + headerH)];
     [[LMLifetime shared] openWindow:window];
 
     contentHost = [[[LMFlippedView alloc] initWithFrame:frame] autorelease];
     [window setContentView:contentHost];
-    if (LMHeaderClass()) [LMHeaderClass() attachTo:contentHost title:appName];
+    if (LMHeaderClass()) [LMHeaderClass() attachTo:contentHost title:previewSandbox ? [NSString stringWithFormat:@"%@ (Sample Preview)", appName] : appName];
 
     // Non-shifting bottom busy bar (shown only after 300 ms activityDelay).
     statusBar = [[[LMCardView alloc] initWithFrame:NSMakeRect(16, h - 48, w - 32, 40)] autorelease];
@@ -3670,8 +4036,12 @@ static CGFloat measureButtonWidth(NSDictionary *node) {
 
 - (void)windowWillClose:(NSNotification *)note {
     shuttingDown = YES;
+    [self cancelPickElement];
     [self stopWorker];
     if (ipcSocketPath) unlink([ipcSocketPath UTF8String]);
+    if (previewSandbox && [previewDataDir hasPrefix:@"/tmp/lumen-preview-"]) {
+        [[NSFileManager defaultManager] removeItemAtPath:previewDataDir error:NULL];
+    }
 }
 
 // GNUstep delivers argv[1] as an open request before launch completes.
@@ -3783,7 +4153,8 @@ int main(int argc, const char *argv[]) {
     NSString *iconName = jStr(mobj, @"icon");
     setenv("LUMEN_USERAPP_ICON_PATH", svgPathForIconName([iconName length] ? iconName : @"box"), 1);
 
-    if (tryForwardToExistingInstance(slug)) {
+    const char *pv = getenv("LUMEN_APP_PREVIEW_DATA");
+    if (!(pv && *pv) && tryForwardToExistingInstance(slug)) {
         [pool drain];
         return 0;
     }
