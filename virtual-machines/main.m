@@ -134,6 +134,7 @@ static NSArray *ImageTypes(void) {
 - (void)showLibrary:(id)sender;
 - (void)toggleTrash:(id)sender;
 - (void)restore:(id)sender;
+- (void)offerDeletion:(NSString *)question explanation:(NSString *)message;
 - (void)showWindow:(id)sender;
 - (void)activate:(id)sender;
 - (void)choose:(id)sender;

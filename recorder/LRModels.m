@@ -376,7 +376,17 @@ static int lrAppendPCM(int fd, NSData *pcm, NSUInteger dropped, NSUInteger *writ
         at += (NSUInteger)n;
     }
     *written = (at / 2) * 2;
-    if (err) (void)ftruncate(fd, (off_t)(44 + *written));
+    if (at != *written) {
+        int result;
+        do {
+            result = ftruncate(fd, (off_t)(44 + *written));
+        } while (result < 0 && errno == EINTR);
+        if (result < 0) {
+            NSLog(@"Recorder: couldn’t remove an incomplete audio sample: %s", strerror(errno));
+        }
+    }
+    // Keep the original write error and declare only complete samples, even
+    // if the file system refused to remove the trailing byte.
     if (!lrPatchWAVHeader(fd, *written) && !err) err = errno;
     return err;
 }

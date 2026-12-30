@@ -187,9 +187,13 @@ int main(int argc, const char *argv[]) {
         rename([away fileSystemRepresentation], [drive fileSystemRepresentation]);
 
         [fm removeItemAtPath:song error:NULL];
-        for (int i = 0; i < 60; i++)
-            symlink([[harbor path] fileSystemRepresentation],
-                    [[drive stringByAppendingFormat:@"/%d.flac", i] fileSystemRepresentation]);
+        int linksCreated = 0;
+        for (int i = 0; i < 60; i++) {
+            if (symlink([[harbor path] fileSystemRepresentation],
+                        [[drive stringByAppendingFormat:@"/%d.flac", i] fileSystemRepresentation]) == 0)
+                linksCreated++;
+        }
+        EXPECT(linksCreated == 60, "Created 60 song links (got %d)", linksCreated);
         LMLibraryStore *many = [[[LMLibraryStore alloc] initWithDataDirectory:notes] autorelease];
         [many scanAtLaunch:drive];
         EXPECT([[many unreadFiles] count] == 60 && ![[many allTracks] count], "Many new songs are left for a reader thread");

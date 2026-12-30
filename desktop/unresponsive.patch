@@ -896,7 +896,7 @@ index 0000000..501ddc5
 +			if (errno == EINTR) {
 +				continue;
 +			}
-+			if (errno == EAGAIN || errno == EWOULDBLOCK) {
++			if (errno == EAGAIN) {
 +				break;
 +			}
 +			lumen_unresp_drop_client();

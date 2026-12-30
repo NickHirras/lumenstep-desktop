@@ -126,6 +126,8 @@ jobs:
       - run: ./lumen test
 
   build:
+    env:
+      LUMEN_CHECK_WARNINGS: '1'
     needs: prepare
     if: >-
       !cancelled() &&
@@ -193,7 +195,7 @@ jobs:
           path: build/installer-engine
           key: ${{ steps.engine.outputs.key }}
       # Use the cached Wayland backend and build the Gallery fixture on this runner.
-      - run: ./lumen wayland-test
+      - run: bash .github/check-compiler ./lumen wayland-test
       - name: Take Drive's registration for a build that a release publishes
         if: github.event_name == 'push'
         env:

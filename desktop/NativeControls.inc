@@ -696,7 +696,7 @@ enum {
     CGFloat lines[4], baseHeight;
 }
 - (void)update:(NSDictionary *)message;
-- (id)initWithOwner:(NativeControls *)controller;
+- (id)initWithControls:(NativeControls *)controller;
 @end
 
 @implementation NativeControls
@@ -729,7 +729,7 @@ enum {
     serial = next;
     NSString *name = [message objectForKey:@"output"];
     if (![[GSCurrentServer() desktopOutputs] containsObject:name]) return;
-    MediaCard *view = [[MediaCard alloc] initWithOwner:self];
+    MediaCard *view = [[MediaCard alloc] initWithControls:self];
     [view update:message];
     popup = [[LayerWindow alloc] initOn:name view:view role:@"lumenstep-menu"
         layer:Overlay anchors:AllEdges zone:-1 bottom:0];
@@ -743,7 +743,7 @@ enum {
 
 @implementation MediaCard
 - (BOOL)acceptsFirstResponder { return YES; }
-- (id)initWithOwner:(NativeControls *)controller {
+- (id)initWithControls:(NativeControls *)controller {
     self = [super initWithFrame:NSMakeRect(0,0,2,2)];
     owner = controller;
     picker = -1;
@@ -801,7 +801,7 @@ enum {
                 y += LMSizeTarget;
             } else if (i == 1 && ![rows[kMediaRowInputTest] isHidden]) {
                 if (![meter isHidden]) {
-                    NSString *stopTitle = [rows[kMediaRowInputTest] title] ?: @"";
+                    NSString *stopTitle = [(NSButton *)rows[kMediaRowInputTest] title] ?: @"";
                     NSDictionary *stopAttrs = [NSDictionary dictionaryWithObject:LMFont(LMTypeActionSize, YES)
                                                                           forKey:NSFontAttributeName];
                     CGFloat neededWidth = ceil([stopTitle sizeWithAttributes:stopAttrs].width) + 2*LMSpace3 + LMSpace1;

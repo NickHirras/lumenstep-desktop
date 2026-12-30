@@ -37,7 +37,7 @@ if [[ ${1:-} != session ]]; then
         nice -n 15 gcc $(gnustep-config --objc-flags) -std=gnu11 -O2 -Wall -Irecorder \
             -o /tmp/recorder-tests \
             recorder/tests.m recorder/LRModels.m recorder/LRViews.m notes/LN{Recording,Library,Diagram,Capture}.m \
-            $(gnustep-config --gui-libs) $(pkg-config --cflags --libs cairo) -lm
+            -Wl,--wrap=ftruncate $(gnustep-config --gui-libs) $(pkg-config --cflags --libs cairo) -lm
         mkdir -m700 "$LUMEN_RECORDER_NOTE_TEST"
         /tmp/recorder-tests
 

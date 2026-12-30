@@ -329,7 +329,7 @@ static void oskDrawReturnIcon(NSRect r, NSColor *color) {
     NSUInteger a11yFocusIndex;
     CGFloat lastLayoutHeight;
 }
-- (id)initWithOwner:(OSKController *)controller;
+- (id)initWithKeyboardController:(OSKController *)controller;
 - (void)updateState:(NSDictionary *)msg;
 - (void)rebuildKeys;
 - (void)animateKey:(OSKKey *)key pressed:(BOOL)pressed;
@@ -358,7 +358,7 @@ static BOOL oskModeIs(NSDictionary *state, NSString *mode) {
 }
 
 @implementation OSKView
-- (id)initWithOwner:(OSKController *)controller {
+- (id)initWithKeyboardController:(OSKController *)controller {
     if ((self = [super initWithFrame:NSMakeRect(0, 0, 960, 260)])) {
         owner = controller;
         keys = [NSMutableArray new];
@@ -1740,7 +1740,7 @@ static BOOL oskModeIs(NSDictionary *state, NSString *mode) {
         floating = wantFloat;
         floatX = number(message, @"floatX");
         floatY = number(message, @"floatY");
-        view = [[OSKView alloc] initWithOwner:self];
+        view = [[OSKView alloc] initWithKeyboardController:self];
         [view updateState:message];
         CGFloat w = floating ? LMSizeOskFloatWidth : 960.0;
         CGFloat h = [view preferredHeightForWidth:w];

@@ -649,6 +649,7 @@ static BOOL copyTextViaWaylandClipboard(NSString *text) {
 - (void)showReadOnlyPreviewTitle:(NSString *)title body:(NSString *)body exitOnClose:(BOOL)exitAfter;
 - (void)transferReviewed:(LMReview *)sheet;
 - (void)generatedReviewed:(LMReview *)sheet;
+- (void)keepResult:(NSString *)text reason:(NSString *)reason;
 - (void)previewClosed:(LMReview *)sheet;
 - (void)enterAITransformCard:(NSDictionary *)item sourceText:(NSString *)srcText revision:(uint64_t)rev;
 - (void)updateAITransformUI;

@@ -45,6 +45,7 @@
 #include "wayland/wlr-layer-shell-client-protocol.h"
 
 @class NSView;
+@class WaylandCairoShmSurface;
 
 /* One wl_pointer frame. Axis, discrete and value120 describe the same
    motion, so the normalizer reads only one of them per axis. */
@@ -367,7 +368,7 @@ struct window
   struct xdg_positioner	*positioner;
   struct zwlr_layer_surface_v1 *layer_surface;
   struct output		*output;
-  CairoSurface		       *wcs;
+  WaylandCairoShmSurface        *wcs;
   int scale; // buffer pixels to a unit of the surface, never less than 1
   struct output *on[4]; // the screens that show it, as the compositor says
   int on_count;
@@ -413,6 +414,8 @@ BOOL WLPictureHole(struct window *window, int *x, int *y, int *width, int *heigh
 @interface
 WaylandServer (Cursor)
 - (void)initializeMouseIfRequired;
+- (void)initializeMouse;
+- (void)mouseOptionsChanged:(NSNotification *)notification;
 @end
 
 @interface

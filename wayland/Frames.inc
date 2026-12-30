@@ -70,7 +70,7 @@ frameShown(struct window *window)
       if ([views count])
         afterWindowUpdate(window, @selector(lumenPresentQueued:));
       else
-        [(WaylandCairoShmSurface *)window->wcs present];
+        [window->wcs present];
     }
   [views release];
 }
@@ -184,7 +184,7 @@ WLFrameForget(struct window *window)
 {
   struct window *window = get_window_with_id(wlconfig, [number intValue]);
   if (!window || window->terminated || !window->frame_queued || window->frame) return;
-  [(WaylandCairoShmSurface *)window->wcs present];
+  [window->wcs present];
 }
 
 - (void)lumenFramesLate:(NSTimer *)timer

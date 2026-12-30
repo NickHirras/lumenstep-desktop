@@ -33,7 +33,7 @@
          }
 @@ -1513,2 +1514,4 @@
        
-+      cairo_path_t *path = cairo_copy_path(_ct);
++      cairo_path_t *savedPath = cairo_copy_path(_ct);
 +      cairo_new_path(_ct);
        cairo_reset_clip(_ct);
 @@ -1522,3 +1525,2 @@
@@ -47,7 +47,7 @@
          }
 +      if (clip_rects->status == CAIRO_STATUS_SUCCESS)
 +        cairo_clip(_ct);
-+      if (path->status == CAIRO_STATUS_SUCCESS)
-+        cairo_append_path(_ct, path);
-+      cairo_path_destroy(path);
++      if (savedPath->status == CAIRO_STATUS_SUCCESS)
++        cairo_append_path(_ct, savedPath);
++      cairo_path_destroy(savedPath);
        cairo_rectangle_list_destroy(clip_rects);

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "LMSource.h"
 #include <float.h>
+#import "../kit/LumenForm.h"
 #import "../kit/LumenProgress.inc"
 
 @interface LMNotesScrollView : LMScrollView

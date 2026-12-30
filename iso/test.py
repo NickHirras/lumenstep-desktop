@@ -304,7 +304,7 @@ def live(run):
     machine = live_desktop(run)
     run.shot('live-desktop')
     run.guest(KEEP_INSTALLER)
-    state = run.guest('''
+    state = run.guest(r'''
         mokutil --sb-state; grep -ow boot=live /proc/cmdline
         echo "disk swap in use: $(swapon --noheadings --show=NAME | awk '!/^\/dev\/zram/ {n++} END {print n+0}')"
         echo "failed units: $(systemctl --failed --no-legend | wc -l)"

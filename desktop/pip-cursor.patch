@@ -44,10 +44,12 @@
  	struct tile tile, displaced_tile;
  	unsigned restore_group;
  	struct lumen_placement displaced;
-@@ -640,6 +670,29 @@
+@@ -640,6 +670,31 @@
  void lumen_view_anim_cancel(struct view *view);
  void lumen_view_anim_on_moved(struct view *view);
  void lumen_views_anim_tick(struct output *output);
++struct seat;
++
 +bool lumen_cursor_shake_active(void);
 +void lumen_cursor_shake_motion(struct seat *seat, double dx, double dy);
 +void lumen_cursor_shake_cancel(struct seat *seat, bool restore_image);

@@ -492,7 +492,7 @@ index f411791..5f5d948 100644
 +			if (errno == EINTR) {
 +				continue;
 +			}
-+			if (errno == EAGAIN || errno == EWOULDBLOCK) {
++			if (errno == EAGAIN) {
 +				break;
 +			}
 +			lumen_switcher_drop_client();

@@ -1,0 +1,12 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Keep the full build output and the command's exit status. Match compiler
+# locations and driver diagnostics, leaving package manager notices alone.
+set -euo pipefail
+log=$(mktemp)
+trap 'rm -f "$log"' EXIT
+"$@" 2>&1 | tee "$log"
+if grep -Eq '(:[0-9]+(:[0-9]+)?|(^|[/ ])(cc1(obj|plus)?|gcc|g\+\+|clang|ld)): warning:' "$log"; then
+    echo 'Compiler warnings found. See the build output above for context.' >&2
+    exit 1
+fi

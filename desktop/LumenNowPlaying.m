@@ -21,7 +21,7 @@
 }
 - (void)setOwner:(NowPlaying *)next;
 @end
-@interface NowPlaying : NSObject {
+@interface NowPlaying : NSObject <RunLoopEvents> {
     LMUtilityWindow *window;
     NSPopUpButton *players;
     LMBarButton *output;

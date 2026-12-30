@@ -142,7 +142,7 @@ static NSString *displayFolderLabel(NSString *path) {
 // UNIX Socket Client to assistant_broker.py ($XDG_RUNTIME_DIR/lumen-assistant.sock)
 // ============================================================================
 
-@interface AssistantBrokerClient : NSObject {
+@interface AssistantBrokerClient : NSObject <RunLoopEvents> {
 @public
     int sockFD;
     NSMutableData *rxBuf;

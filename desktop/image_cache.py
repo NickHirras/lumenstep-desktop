@@ -254,6 +254,14 @@ def ensure_image(
         return False
 
     cmd = ["podman", "build"]
+    # Quiet Podman builds can discard compiler output. Check the native
+    # builds here, before CI saves their images for reuse.
+    if os.environ.get("LUMEN_CHECK_WARNINGS") == "1" and containerfile in (
+        Path("wayland/Containerfile"), Path("desktop/Containerfile"),
+        Path("desktop/Containerfile.labwc"), Path("desktop/Containerfile.capture"),
+    ):
+        cmd = ["bash", ".github/check-compiler", *cmd]
+        quiet = False
     if quiet:
         cmd.append("-q")
     cmd.extend(["--label", f"lumen.hash={expected}"])

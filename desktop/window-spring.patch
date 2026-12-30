@@ -354,10 +354,10 @@
  
  	struct ssd_part *part;
  	struct ssd_sub_tree *subtree;
-@@ -267,8 +268,7 @@
+@@ -267,8 +268,6 @@
  
  	struct view *view = ssd->view;
- 	bool maximized = view->maximized == VIEW_AXIS_BOTH;
+-	bool maximized = view->maximized == VIEW_AXIS_BOTH;
 -	bool show_shadows =
 -		rc.shadows_enabled && !maximized && !view_is_tiled(ssd->view);
 +	bool show_shadows = rc.shadows_enabled && lumen_view_present_radius(view) > 0;

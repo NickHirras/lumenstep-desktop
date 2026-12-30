@@ -33,6 +33,7 @@
 #include <AppKit/DPSOperators.h>
 #include <AppKit/NSEvent.h>
 #include <AppKit/NSWindow.h>
+#include <AppKit/NSView.h>
 #include <AppKit/NSMenu.h>
 #include <Foundation/NSConnection.h>
 #include <Foundation/NSRunLoop.h>
@@ -289,7 +290,24 @@ NSToWayland(struct window *window, int ns_y)
   return (window->output->height - ns_y - window->height);
 }
 
-@class NSMenuPanel;
+// GNUstep's private NSMenuPanel provides this method.
+@interface NSWindow (WaylandMenuPanel)
+- (NSMenu *)_menu;
+@end
+
+@interface WaylandServer (WindowRoles)
+- (BOOL)windowSurfaceHasRole:(struct window *)window;
+- (void)createSurfaceShell:(struct window *)window;
+- (void)createTopLevel:(struct window *)window;
+- (void)createLayerShell:(struct window *)window
+           withLayerType:(enum zwlr_layer_shell_v1_layer)layerType
+           withNamespace:(NSString *)namespace;
+- (void)createSubMenuShell:(struct window *)window;
+- (void)createPopup:(struct window *)window;
+- (void)createPopupShell:(struct window *)child withParentShell:(struct window *)parent;
+- (void)destroySurfaceRole:(struct window *)window;
+- (void)destroyWindowShell:(struct window *)window;
+@end
 
 @implementation WaylandServer
 
@@ -1320,7 +1338,7 @@ WaylandServer (SurfaceRoles)
 }
 - (struct window *)getSuperMenuWindow:(struct window *)window
 {
-  NSMenuPanel *nswin = (GSWindowWithNumber(window->window_id));
+  NSWindow *nswin = GSWindowWithNumber(window->window_id);
   if (!nswin)
     {
       NSDebugLog(@"makeSubmenu can't find nswin");
@@ -1378,7 +1396,7 @@ WaylandServer (SurfaceRoles)
 
   struct window *rootwindow = window;
   struct window *parentwindow = rootwindow;
-  while (rootwindow = [self getSuperMenuWindow:parentwindow])
+  while ((rootwindow = [self getSuperMenuWindow:parentwindow]))
     {
       parentwindow = rootwindow;
     }
@@ -1423,12 +1441,6 @@ WaylandServer (SurfaceRoles)
   child->surface = wl_compositor_create_surface(wlconfig->compositor);
   child->on_count = 0;
   wl_surface_add_listener(child->surface, &scaleSurfaceListener, child);
-
-  NSWindow *nswin = (GSWindowWithNumber(child->window_id));
-  CGFloat   x = nswin.frame.origin.x;
-  CGFloat   y = nswin.frame.origin.y;
-  CGFloat   width = nswin.frame.size.width;
-  CGFloat   height = nswin.frame.size.height;
 
   child->xdg_surface
     = xdg_wm_base_get_xdg_surface(wlconfig->wm_base, child->surface);

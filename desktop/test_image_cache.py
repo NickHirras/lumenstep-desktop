@@ -4,6 +4,7 @@
 
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest import mock
@@ -149,6 +150,35 @@ class ImageCacheTests(unittest.TestCase):
         for component in ("capture", "whisper", "inference"):
             base.extend(prepared(component))
         self.assertEqual(prepared("desktop"), base)
+
+    def test_compiler_check(self):
+        check = Path(__file__).resolve().parents[1] / ".github/check-compiler"
+        for message, status in [
+            ("WaylandServer.m:1534:7: warning: unknown method", 1),
+            ("foo.inc:31: warning: unused value", 1),
+            ("cc1: warning: Objective-C option passed to C", 1),
+            ("dpkg: warning: directory not empty", 0),
+            ("Built localhost/lumen-desktop", 0),
+        ]:
+            with self.subTest(message=message):
+                result = subprocess.run(["bash", check, "printf", "%s\n", message],
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, status)
+                self.assertIn(message, result.stdout)
+        result = subprocess.run(["bash", check, "bash", "-c", "exit 19"])
+        self.assertEqual(result.returncode, 19)
+
+    def test_ci_checks_native_build_output(self):
+        with mock.patch.dict(os.environ, LUMEN_CHECK_WARNINGS="1"), \
+             mock.patch.object(image_cache, "inspect_image_label", return_value=None), \
+             mock.patch.object(image_cache, "compute_containerfile_hash", return_value="hash"), \
+             mock.patch("subprocess.run") as run:
+            for recipe in ("desktop/Containerfile", "wayland/Containerfile",
+                           "desktop/Containerfile.labwc", "desktop/Containerfile.capture"):
+                image_cache.ensure_image("localhost/test", Path(recipe), Path("."))
+                command = run.call_args.args[0]
+                self.assertEqual(command[:4], ["bash", ".github/check-compiler", "podman", "build"])
+                self.assertNotIn("-q", command)
 
     def test_ensure_skips_podman_build_when_label_matches(self):
         with tempfile.TemporaryDirectory() as tmp:

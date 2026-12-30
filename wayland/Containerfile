@@ -28,10 +28,11 @@ COPY wayland/WaylandSeat.h wayland/WaylandFileList.h wayland/WaylandRead.h wayla
      wayland/Activation.inc wayland/Beside.inc \
      wayland/ShortcutsInhibit.inc wayland/Frames.inc wayland/Scale.inc wayland/Pictures.inc \
      /tmp/gnustep-back-0.32.0/Source/wayland/
-COPY wayland/clip.patch wayland/glyphs.patch /tmp/
+COPY wayland/clip.patch wayland/glyphs.patch wayland/gpbs-log.patch /tmp/
 RUN cd /tmp/gnustep-back-0.32.0 && \
     patch -p1 </tmp/clip.patch && \
     patch -p1 </tmp/glyphs.patch && \
+    patch -p1 </tmp/gpbs-log.patch && \
     wayland-scanner client-header /tmp/appmenu.xml Source/wayland/appmenu-client.h && \
     wayland-scanner private-code /tmp/appmenu.xml Source/wayland/appmenu-code.c && \
     wayland-scanner client-header /tmp/beside.xml Source/wayland/beside-client.h && \

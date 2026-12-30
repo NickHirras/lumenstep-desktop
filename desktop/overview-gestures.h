@@ -1102,7 +1102,7 @@ lumen_ov_client_event(int fd, uint32_t mask, void *data)
 				if (errno == EINTR) {
 					continue;
 				}
-				if (errno == EAGAIN || errno == EWOULDBLOCK) {
+				if (errno == EAGAIN) {
 					break;
 				}
 				lumen_ov_drop_client(c);

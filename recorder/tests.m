@@ -25,6 +25,17 @@
 
 static int gTestsRun = 0;
 static int gTestsFailed = 0;
+static BOOL interruptTruncate;
+
+int __real_ftruncate(int fd, off_t length);
+int __wrap_ftruncate(int fd, off_t length) {
+    if (interruptTruncate && length == 40000) {
+        interruptTruncate = NO;
+        errno = EINTR;
+        return -1;
+    }
+    return __real_ftruncate(fd, length);
+}
 
 #define CHECK(cond, msg) do { \
     gTestsRun++; \
@@ -459,7 +470,7 @@ static void checkInterruptions(NSString *baseDir) {
         CHECK(says([ctrl noticeText], @"Plug in a microphone"), "No microphone says what to do");
     }
 
-    // A full disk (stood in for by a file size limit).
+    // A full disk can leave half a sample. Interrupt its removal once.
     {
         standInMicrophone(bin, stream);
         LRStore *store = [[[LRStore alloc] initWithDataDirectory:[baseDir stringByAppendingPathComponent:@"full"]] autorelease];
@@ -469,8 +480,9 @@ static void checkInterruptions(NSString *baseDir) {
         struct rlimit old, tight;
         getrlimit(RLIMIT_FSIZE, &old);
         tight = old;
-        tight.rlim_cur = 40000;
+        tight.rlim_cur = 40001;
         setrlimit(RLIMIT_FSIZE, &tight);
+        interruptTruncate = YES;
         [ctrl startNewRecording:nil];
         pump(2.0);
         BOOL stopped = ![[ctrl capture] isActive];
@@ -478,7 +490,9 @@ static void checkInterruptions(NSString *baseDir) {
         setrlimit(RLIMIT_FSIZE, &old);
         CHECK(stopped && says([ctrl noticeText], @"disk is full"), "A full disk ends the recording and says so");
         LRRecording *rec = [[store allRecordings] count] ? [[store allRecordings] objectAtIndex:0] : nil;
-        CHECK(rec && wholeWAV([store audioPathForRecording:rec], 30000), "A full disk keeps a playable recording");
+        CHECK(!interruptTruncate && rec && wholeWAV([store audioPathForRecording:rec], 39956),
+              "Recorder retries an interrupted truncate and keeps a whole WAV at the last complete sample");
+        interruptTruncate = NO;
     }
 
     // Killed outright, then opened again.
@@ -867,6 +881,7 @@ int main(int argc, const char *argv[]) {
                 pid_t readerPid = fork();
                 NSString *capturedOut = [runDir stringByAppendingPathComponent:@"assistant-received.json"];
                 if (readerPid == 0) {
+                    BOOL captured = NO;
                     int client = accept(srv, NULL, NULL);
                     if (client >= 0) {
                         char buf[16384];
@@ -874,19 +889,23 @@ int main(int argc, const char *argv[]) {
                         if (n > 0) {
                             int outFD = open([capturedOut fileSystemRepresentation], O_CREAT | O_TRUNC | O_WRONLY, 0600);
                             if (outFD >= 0) {
-                                (void)write(outFD, buf, (size_t)n);
-                                close(outFD);
+                                ssize_t written;
+                                do {
+                                    written = write(outFD, buf, (size_t)n);
+                                } while (written < 0 && errno == EINTR);
+                                captured = close(outFD) == 0 && written == n;
                             }
                         }
                         close(client);
                     }
                     close(srv);
-                    _exit(0);
+                    _exit(captured ? 0 : 1);
                 }
                 usleep(20000);
                 [ctrl summarizeInAssistant:nil];
                 int st = 0;
-                waitpid(readerPid, &st, 0);
+                CHECK(readerPid > 0 && waitpid(readerPid, &st, 0) == readerPid &&
+                      WIFEXITED(st) && WEXITSTATUS(st) == 0, "Assistant fixture saved the received request");
                 NSData *recData = [NSData dataWithContentsOfFile:capturedOut];
                 NSDictionary *msg = [recData length]
                     ? [NSJSONSerialization JSONObjectWithData:recData options:0 error:NULL] : nil;

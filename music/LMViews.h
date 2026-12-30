@@ -262,6 +262,7 @@ typedef enum {
 @end
 
 @interface LMMusicController (Sources)
+- (NSString *)emptyTitle:(NSString **)detail;
 - (void)beginSource:(NSString *)action title:(NSString *)title term:(NSString *)term item:(LMTrack *)item;
 - (void)finishSource;
 - (void)clearSourceSearch;

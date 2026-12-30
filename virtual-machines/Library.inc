@@ -451,7 +451,7 @@ enum { VMHardware, VMCapacity, VMStorage, VMHistoryStorage, VMFreeSpace, VMNetwo
     LMSegments *archSegments;
     LMSetupChooser *chooser;
 }
-- (id)initWithArches:(NSArray *)labels chooser:(LMSetupChooser *)picker target:(id)target action:(SEL)action;
+- (id)initWithArches:(NSArray *)archLabels chooser:(LMSetupChooser *)picker target:(id)target action:(SEL)action;
 - (LMSegments *)archSegments;
 - (LMSetupChooser *)chooser;
 - (BOOL)lumenSetupConsumeReturn;
@@ -460,11 +460,11 @@ enum { VMHardware, VMCapacity, VMStorage, VMHistoryStorage, VMFreeSpace, VMNetwo
 @end
 
 @implementation VMCatalogPane
-- (id)initWithArches:(NSArray *)labels chooser:(LMSetupChooser *)picker target:(id)target action:(SEL)action {
+- (id)initWithArches:(NSArray *)archLabels chooser:(LMSetupChooser *)picker target:(id)target action:(SEL)action {
     if (!(self = [super initWithFrame:NSZeroRect])) return nil;
     archLabel = [self label:@"Made for" font:LMFont(LMTypeLabelSize, YES) role:LMSetupRoleInk];
     [archLabel setAlignment:LMViewIsRTL(self) ? NSRightTextAlignment : NSLeftTextAlignment];
-    archSegments = [[[LMSegments alloc] initWithFrame:NSZeroRect labels:labels target:target action:action] autorelease];
+    archSegments = [[[LMSegments alloc] initWithFrame:NSZeroRect labels:archLabels target:target action:action] autorelease];
     [archSegments setEqualWidths:NO];
     [archSegments setSegmentFont:LMFont(LMTypeActionSize, YES)];
     [self addSubview:archSegments];

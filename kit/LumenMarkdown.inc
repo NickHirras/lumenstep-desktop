@@ -452,8 +452,9 @@ static CGFloat markdownLongestWord(NSAttributedString *text, NSMutableDictionary
             tallest = records ? 0 : 14;
             NSArray *laid = [self flowsOfRow:r];
             for (NSUInteger c = 0; c < [laid count]; c++) {
-                if (!records) tallest = MAX(tallest, [[laid objectAtIndex:c] size].height);
-                else if (r) tallest += [self recordLine:[laid objectAtIndex:c] column:c] + (c ? MDRecordGap : 0);
+                LumenMarkdownFlow *cell = [laid objectAtIndex:c];
+                if (!records) tallest = MAX(tallest, [cell size].height);
+                else if (r) tallest += [self recordLine:cell column:c] + (c ? MDRecordGap : 0);
             }
             top[r + 1] = top[r] + (records && !r ? 0 : tallest + 2 * MDCellY);
             [pool drain];
@@ -539,7 +540,8 @@ static CGFloat markdownLongestWord(NSAttributedString *text, NSMutableDictionary
 // The height of a value in a record, or of its column's name when that is taller.
 - (CGFloat)recordLine:(LumenMarkdownFlow *)value column:(NSUInteger)column
 {
-    return MAX([value size].height, [[[self flowsOfRow:0] objectAtIndex:column] size].height);
+    LumenMarkdownFlow *heading = [[self flowsOfRow:0] objectAtIndex:column];
+    return MAX([value size].height, [heading size].height);
 }
 
 - (NSPoint)cornerOfRow:(NSUInteger)row column:(NSUInteger)column

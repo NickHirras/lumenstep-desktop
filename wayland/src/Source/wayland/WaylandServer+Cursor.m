@@ -32,6 +32,7 @@
 #import <AppKit/NSView.h>
 #import <AppKit/NSWindow.h>
 #import <AppKit/NSCursor.h>
+#import <AppKit/NSImage.h>
 #import <AppKit/NSGraphics.h>
 #import <AppKit/NSBitmapImageRep.h>
 #import <GNUstepGUI/GSWindowDecorationView.h>
@@ -44,6 +45,10 @@
 // XXX should this be configurable by the user?
 #define DOUBLECLICK_DELAY 300
 #define DOUBLECLICK_MOVE_THREASHOLD 3
+
+@interface NSWindow (WaylandDecoration)
+- (GSWindowDecorationView *)_windowView;
+@end
 
 @interface NSObject (LumenNavigationInput)
 - (BOOL)lumenBeginNavigation:(NSInteger)direction at:(NSPoint)point;
@@ -381,7 +386,10 @@ pointer_handle_button(void *data, struct wl_pointer *pointer, uint32_t serial,
           NSWindow *nswindow = GSWindowWithNumber(window->window_id);
           if (nswindow != nil)
             {
-              GSStandardWindowDecorationView * wd = [nswindow _windowView];
+              GSWindowDecorationView *decoration = [nswindow _windowView];
+              GSStandardWindowDecorationView *wd =
+                [decoration isKindOfClass:[GSStandardWindowDecorationView class]]
+                  ? (GSStandardWindowDecorationView *)decoration : nil;
 
               if ([wd pointInTitleBarRect:eventLocation])
                 {

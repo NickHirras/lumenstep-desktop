@@ -101,6 +101,9 @@ for i in "${!pids[@]}"; do
         echo "=== Failed building ${names[$i]} ===" >&2
         cat "$logs/${names[$i]}.log" >&2
         failed=1
+    elif grep -q 'warning:' "$logs/${names[$i]}.log"; then
+        echo "=== Warnings building ${names[$i]} ===" >&2
+        cat "$logs/${names[$i]}.log" >&2
     fi
 done
 (( failed == 0 ))

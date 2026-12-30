@@ -39,8 +39,9 @@ int main(void) {
     NSDictionary *answer = [NSDictionary dictionaryWithObjectsAndKeys:problem, @"problem", plain, @"name", nil];
     NSData *output = [NSJSONSerialization dataWithJSONObject:answer options:0 error:NULL];
     if (!output) return 2;
-    [[NSFileHandle fileHandleWithStandardOutput] writeData:output];
-    [[NSFileHandle fileHandleWithStandardOutput] writeData:[@"\n" dataUsingEncoding:NSUTF8StringEncoding]];
+    NSFileHandle *stream = [NSFileHandle fileHandleWithStandardOutput];
+    [stream writeData:output];
+    [stream writeData:[@"\n" dataUsingEncoding:NSUTF8StringEncoding]];
     [pool release];
     return 0;
 }

@@ -1,0 +1,27 @@
+--- a/Tools/gpbs.m
++++ b/Tools/gpbs.m
+@@ -87,11 +87,11 @@
+   else if (prio == LOG_INFO)
+     {
+-      write (1, ebuf, strlen (ebuf));
+-      write (1, "\n", 1);
++      fprintf (stdout, "%s\n", ebuf);
++      fflush (stdout);
+     }
+   else
+     {
+-      write (2, ebuf, strlen (ebuf));
+-      write (2, "\n", 1);
++      fprintf (stderr, "%s\n", ebuf);
++      fflush (stderr);
+     }
+ 
+@@ -120,6 +120,6 @@
+ gpbs_log (int prio, const char *ebuf)
+ {
+-  write (2, ebuf, strlen (ebuf));
+-  write (2, "\n", 1);
++  fprintf (stderr, "%s\n", ebuf);
++  fflush (stderr);
+   if (prio == LOG_CRIT)
+     {

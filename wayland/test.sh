@@ -25,8 +25,9 @@ mkdir -m700 "$XDG_RUNTIME_DIR"
     /tmp/cursor-test
     xml=/usr/share/wayland-protocols/stable/tablet/tablet-v2.xml
     wayland-scanner server-header "$xml" /tmp/tablet-server.h
+    gcc -std=gnu11 -c Source/wayland/tablet-code.c -o /tmp/tablet-code.o
     gcc $(gnustep-config --objc-flags) -std=gnu11 -UNDEBUG -IHeaders -I. -I/tmp -ISource/wayland $(pkg-config --cflags cairo) \
-        -o /tmp/touch-test /tests/touch-test.m Source/wayland/tablet-code.c Source/libgnustep-wayland-*.bundle/libgnustep-wayland-??? \
+        -o /tmp/touch-test /tests/touch-test.m /tmp/tablet-code.o Source/libgnustep-wayland-*.bundle/libgnustep-wayland-??? \
         $(gnustep-config --gui-libs) -lwayland-client -lwayland-server -lwayland-cursor
     /tmp/touch-test
     gcc $(gnustep-config --objc-flags) -std=gnu11 -UNDEBUG -IHeaders -ISource/wayland $(pkg-config --cflags cairo) \
@@ -35,16 +36,18 @@ mkdir -m700 "$XDG_RUNTIME_DIR"
     xml=/usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml
     wayland-scanner server-header "$xml" /tmp/xdg-shell-server.h
     wayland-scanner private-code "$xml" /tmp/xdg-shell-code.c
+    gcc -std=gnu11 -c /tmp/xdg-shell-code.c -o /tmp/xdg-shell-code.o
     gcc $(gnustep-config --objc-flags) -std=gnu11 -UNDEBUG -IHeaders -I. -I/tmp $(pkg-config --cflags cairo) \
-        -o /tmp/popup-test /tests/popup-test.m /tmp/xdg-shell-code.c Source/libgnustep-wayland-*.bundle/libgnustep-wayland-??? \
+        -o /tmp/popup-test /tests/popup-test.m /tmp/xdg-shell-code.o Source/libgnustep-wayland-*.bundle/libgnustep-wayland-??? \
         $(gnustep-config --gui-libs) -lwayland-client -lwayland-server
     /tmp/popup-test
     xml=/usr/share/wayland-protocols/stable/viewporter/viewporter.xml
     wayland-scanner client-header "$xml" /tmp/viewporter-client.h
     wayland-scanner server-header "$xml" /tmp/viewporter-server.h
     wayland-scanner private-code "$xml" /tmp/viewporter-code.c
+    gcc -std=gnu11 -c /tmp/viewporter-code.c -o /tmp/viewporter-code.o
     gcc $(gnustep-config --objc-flags) -std=gnu11 -UNDEBUG -IHeaders -I. -I/tmp $(pkg-config --cflags cairo) \
-        -o /tmp/frame-test /tests/frame-test.m /tmp/viewporter-code.c Source/libgnustep-wayland-*.bundle/libgnustep-wayland-??? \
+        -o /tmp/frame-test /tests/frame-test.m /tmp/viewporter-code.o Source/libgnustep-wayland-*.bundle/libgnustep-wayland-??? \
         $(gnustep-config --gui-libs) $(pkg-config --libs cairo) -lwayland-client -lwayland-server
     /tmp/frame-test
     gcc $(gnustep-config --objc-flags) -ITools /tests/test-pasteboard.m -o /tmp/test-pasteboard \

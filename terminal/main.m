@@ -43,6 +43,7 @@
 - (void)newWindow:(id)sender;
 - (void)rebuildTabsMenu;
 - (void)refreshSessions:(NSTimer *)timer;
+- (void)lingerDone:(NSNotification *)note;
 - (NSString *)outputOf:(LTTerminalView *)view lines:(NSUInteger)lines truncated:(BOOL *)truncated;
 - (void)assistantUnavailable;
 @end
