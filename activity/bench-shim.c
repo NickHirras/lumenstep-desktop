@@ -12,12 +12,23 @@
 // places to that file, 32 numbers each: the thread, the count of frames and
 // the frames, innermost first. Its memory map goes to the same name with
 // `.maps`, to tell which program or library a frame is in.
+//
+// With LA_BENCH_LIVE it remembers from where each piece of memory was asked
+// for until it is given back. SIGRTMIN+7 writes what is held to that file: per
+// place the bytes, the pieces, how many it ever asked for, the
+// bytes when the program held most and the frames, 28 numbers each. What the C library keeps beyond that goes to `.heap`, and where
+// each Objective-C method is to `.methods`, as the toolkit has no table of its
+// own names. SIGRTMIN+8 hands what is free back to
+// the kernel, to see how much of the memory was that. LA_BENCH_HEAP instead of
+// LA_BENCH_LIVE does the same and remembers nothing, so the memory is laid out
+// as it is without this.
 #define _GNU_SOURCE
 #include <dirent.h>
 #include <dlfcn.h>
 #include <errno.h>
 #include <execinfo.h>
 #include <fcntl.h>
+#include <malloc.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -102,13 +113,142 @@ sys:
 
 extern void *__libc_malloc(size_t), *__libc_calloc(size_t,size_t), *__libc_realloc(void *,size_t);
 extern void __libc_free(void *);
-void *malloc(size_t size) { add(Allocations,1); add(AllocatedBytes,size); return __libc_malloc(size); }
+extern void *__libc_memalign(size_t,size_t);
+
+// Who holds what. Both tables are found by hash and never shrink.
+enum { LiveFrames = 24, Pieces = 1 << 22, Places = 1 << 17 };
+struct piece { void *at; uint32_t size, place; };
+struct holder { uint64_t bytes, count, ever, most; void *frames[LiveFrames]; };
+static struct piece *pieces;
+static struct holder *holders;
+static char live[512];
+static int liveLock;
+static uint64_t heldNow, heldMost;
+static __thread int inside;
+#define GONE ((void *)1)
+
+static uint32_t placeOf(void *const *frames) {
+    uint64_t hash = 14695981039346656037ULL;
+    for (int i=0; i<LiveFrames; i++) hash = (hash ^ (uint64_t)frames[i])*1099511628211ULL;
+    uint32_t at = (uint32_t)(hash >> 40) & (Places-1);
+    for (int i=0; i<Places-1; i++, at = (at+1) & (Places-1)) {
+        if (!holders[at].frames[0]) memcpy(holders[at].frames,frames,sizeof(holders[at].frames));
+        if (!memcmp(holders[at].frames,frames,sizeof(holders[at].frames))) break;
+    }
+    return at;
+}
+static uint32_t slotOf(void *memory) { return (uint32_t)(((uint64_t)memory >> 4)*11400714819323198485ULL >> 42); }
+static void lockLive(void) { while (__atomic_exchange_n(&liveLock,1,__ATOMIC_ACQUIRE)) {} }
+static void unlockLive(void) { __atomic_store_n(&liveLock,0,__ATOMIC_RELEASE); }
+static void *held(void *memory, size_t size) {
+    if (!pieces || !memory || inside) return memory;
+    inside = 1;
+    void *frames[LiveFrames+2] = {0};
+    int count = backtrace(frames,LiveFrames+2);
+    if (count < 3) frames[2] = frames[1];
+    lockLive();
+    uint32_t place = placeOf(frames+2), at = slotOf(memory);
+    while (pieces[at].at && pieces[at].at != GONE) at = (at+1) & (Pieces-1);
+    pieces[at] = (struct piece){ memory, size > UINT32_MAX ? UINT32_MAX : (uint32_t)size, place };
+    holders[place].bytes += pieces[at].size;
+    holders[place].count++;
+    holders[place].ever++;
+    heldNow += pieces[at].size;
+    if (heldNow > heldMost+(64 << 10)) {
+        heldMost = heldNow;
+        for (int i=0; i<Places; i++) holders[i].most = holders[i].bytes;
+    }
+    unlockLive();
+    inside = 0;
+    return memory;
+}
+static void dropped(void *memory) {
+    if (!pieces || !memory || inside) return;
+    lockLive();
+    for (uint32_t at = slotOf(memory); pieces[at].at; at = (at+1) & (Pieces-1)) {
+        if (pieces[at].at != memory) continue;
+        holders[pieces[at].place].bytes -= pieces[at].size;
+        holders[pieces[at].place].count--;
+        heldNow -= pieces[at].size;
+        // The end of a row of slots needs no mark.
+        pieces[at].at = pieces[(at+1) & (Pieces-1)].at ? GONE : NULL;
+        break;
+    }
+    unlockLive();
+}
+// The runtime is asked by name: a program without it can be preloaded into too.
+static void writeMethods(const char *path) {
+    int (*classes)(void **, int) = dlsym(RTLD_DEFAULT,"objc_getClassList");
+    void **(*methods)(void *, unsigned *) = dlsym(RTLD_DEFAULT,"class_copyMethodList");
+    const char *(*className)(void *) = dlsym(RTLD_DEFAULT,"class_getName");
+    void *(*code)(void *) = dlsym(RTLD_DEFAULT,"method_getImplementation");
+    void *(*selector)(void *) = dlsym(RTLD_DEFAULT,"method_getName");
+    const char *(*selectorName)(void *) = dlsym(RTLD_DEFAULT,"sel_getName");
+    FILE *out = classes && methods && className && code && selector && selectorName ? fopen(path,"w") : NULL;
+    if (!out) return;
+    int count = classes(NULL,0);
+    unsigned some;
+    void **all = calloc((size_t)count,sizeof(void *));
+    count = classes(all,count);
+    for (int i=0; i<count*2; i++) {
+        void *one = i%2 ? *(void **)all[i/2] : all[i/2];      // a class begins with its own class
+        void **list = methods(one,&some);
+        for (unsigned m=0; list && m<some; m++)
+            fprintf(out,"%lx %c[%s_%s]\n",(unsigned long)code(list[m]),i%2 ? '+' : '-',className(one),selectorName(selector(list[m])));
+        free(list);
+    }
+    free(all);
+    fclose(out);
+}
+static void writeLive(int number) {
+    (void)number;
+    int saved = errno;
+    inside = 1;
+    char path[520];
+    int out = pieces ? (int)syscall(SYS_openat,AT_FDCWD,live,O_WRONLY|O_CREAT|O_TRUNC,0644) : -1;
+    lockLive();
+    for (int i=0; out >= 0 && i<Places; i++)
+        if (holders[i].ever && write(out,&holders[i],sizeof(holders[i])) < 0) break;
+    unlockLive();
+    if (out >= 0) close(out);
+    snprintf(path,sizeof(path),"%s.maps",live);
+    out = (int)syscall(SYS_openat,AT_FDCWD,path,O_WRONLY|O_CREAT|O_TRUNC,0644);
+    int in = (int)syscall(SYS_openat,AT_FDCWD,"/proc/self/maps",O_RDONLY);
+    char block[4096];
+    for (ssize_t got; in >= 0 && out >= 0 && (got = read(in,block,sizeof(block))) > 0;)
+        if (write(out,block,(size_t)got) != got) break;
+    if (in >= 0) close(in);
+    if (out >= 0) close(out);
+    snprintf(path,sizeof(path),"%s.methods",live);
+    if (pieces) writeMethods(path);
+    // The program is at rest when a test asks, so the C library may be asked too.
+    snprintf(path,sizeof(path),"%s.heap",live);
+    FILE *heap = fopen(path,"w");
+    if (heap) { malloc_info(0,heap); fclose(heap); }
+    inside = 0;
+    errno = saved;
+}
+static void handBack(int number) { (void)number; int saved = errno; malloc_trim(0); errno = saved; }
+
+void *malloc(size_t size) { add(Allocations,1); add(AllocatedBytes,size); return held(__libc_malloc(size),size); }
 void *calloc(size_t count, size_t size) {
     add(Allocations,1); add(AllocatedBytes,count*size);
-    return __libc_calloc(count,size);
+    return held(__libc_calloc(count,size),count*size);
 }
-void *realloc(void *old, size_t size) { add(Allocations,1); add(AllocatedBytes,size); return __libc_realloc(old,size); }
-void free(void *old) { if (old) add(Frees,1); __libc_free(old); }
+void *realloc(void *old, size_t size) {
+    add(Allocations,1); add(AllocatedBytes,size);
+    dropped(old);
+    return held(__libc_realloc(old,size),size);
+}
+void free(void *old) { if (old) add(Frees,1); dropped(old); __libc_free(old); }
+void *memalign(size_t to, size_t size) { return held(__libc_memalign(to,size),size); }
+void *aligned_alloc(size_t to, size_t size) { return held(__libc_memalign(to,size),size); }
+int posix_memalign(void **out, size_t to, size_t size) {
+    void *memory = __libc_memalign(to,size);
+    if (!memory) return ENOMEM;
+    *out = held(memory,size);
+    return 0;
+}
 
 int __open_2(const char *, int), __open64_2(const char *, int);
 int __openat_2(int, const char *, int), __openat64_2(int, const char *, int);
@@ -201,6 +341,24 @@ __attribute__((constructor)) static void start(void) {
         if (shared != MAP_FAILED) counts = shared;
     }
     if (fd >= 0) close(fd);
+    const char *kept = getenv("LA_BENCH_LIVE"), *heap = getenv("LA_BENCH_HEAP");
+    if ((kept || heap) && strlen(kept ?: heap) < 500) {
+        strcpy(live,kept ?: heap);
+        struct sigaction action;
+        memset(&action,0,sizeof(action));
+        action.sa_flags = SA_RESTART;
+        action.sa_handler = writeLive;
+        sigaction(SIGRTMIN+7,&action,NULL);
+        action.sa_handler = handBack;
+        sigaction(SIGRTMIN+8,&action,NULL);
+        if (!kept) return;
+        void *warm[2];
+        backtrace(warm,2);
+        holders = mmap(NULL,Places*sizeof(struct holder),PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_NORESERVE,-1,0);
+        void *room = mmap(NULL,Pieces*sizeof(struct piece),PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_NORESERVE,-1,0);
+        if (holders != MAP_FAILED && room != MAP_FAILED) pieces = room;
+        return;
+    }
     const char *wanted = getenv("LA_BENCH_PROFILE");
     if (!wanted || strlen(wanted) > 500) return;
     strcpy(profile,wanted);

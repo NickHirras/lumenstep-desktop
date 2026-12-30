@@ -629,6 +629,24 @@ static BOOL lmPictureCrashes(NSData *data) {
 }
 @end
 
+// The first time an image is asked for by name, GNUstep looks for its file in every folder of every bundle and
+// leaves thousands of strings to the pool of whoever asked. While an app starts that is one pool for all of them,
+// and the room it grew to is never given back. So each search has a pool of its own.
+@implementation NSImage (LMSearchPool)
+static NSImage *(*lmImageNamed)(id, SEL, NSString *);
++ (NSImage *)lmImageNamed:(NSString *)name {
+    NSAutoreleasePool *pool = [NSAutoreleasePool new];
+    NSImage *image = [lmImageNamed(self, @selector(imageNamed:), name) retain];
+    [pool drain];
+    return [image autorelease];
+}
++ (void)load {
+    Method theirs = class_getClassMethod(self, @selector(imageNamed:));
+    lmImageNamed = (NSImage *(*)(id, SEL, NSString *))method_setImplementation(theirs,
+        method_getImplementation(class_getClassMethod(self, @selector(lmImageNamed:))));
+}
+@end
+
 // GNUstep forgets Shift when it looks a shortcut up, so Ctrl+Shift+P could run
 // what Ctrl+P does. A letter counts with Shift or without it, whatever Caps Lock
 // says. On another key Shift may only be how its character is typed, as with +,
@@ -709,9 +727,35 @@ static void installDynamicGlyph(NSImage *image, SEL sel) {
     [image addRepresentation:rep];
 }
 
+// Images of GNUstep's own that every app with a menu or a scroll bar asks for as it starts. To find one, it tries
+// every kind of file in every folder of every bundle, for up to 25 milliseconds and tens of thousands of strings.
+// So say where the files are.
+static void nameSlowImages(void) {
+    static BOOL done;
+    if (done) return;
+    done = YES;
+    NSString *names[][2] = {
+        { @"GSMenuSelected", @"common_2DCheckMark" }, { @"GSMenuMixed", @"common_2DDash" },
+        { @"GSMenuArrow", @"common_3DArrowRight" },
+        { @"common_ArrowUp", @"common_ArrowUp" }, { @"common_ArrowUpH", @"common_ArrowUpH" },
+        { @"common_ArrowDown", @"common_ArrowDown" }, { @"common_ArrowDownH", @"common_ArrowDownH" },
+        { @"common_ArrowLeft", @"common_ArrowLeft" }, { @"common_ArrowLeftH", @"common_ArrowLeftH" },
+        { @"common_ArrowRight", @"common_ArrowRight" }, { @"common_ArrowRightH", @"common_ArrowRightH" },
+    };
+    NSAutoreleasePool *pool = [NSAutoreleasePool new];
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        NSString *path = [NSBundle pathForLibraryResource:names[i][1] ofType:@"tiff" inDirectory:@"Images"];
+        // Kept for as long as the app runs, as GNUstep keeps what it finds. It refuses a name that is taken.
+        NSImage *image = path ? [[LumenThemeImage alloc] initByReferencingFile:path] : nil;
+        if (![image setName:names[i][0]]) [image release];
+    }
+    [pool drain];
+}
+
 // GNUstep keeps named images across theme changes and refills them from the
 // theme's static files, so put the live glyphs back after each activation.
 + (void)refreshNamedGlyphs {
+    nameSlowImages();
     struct { NSString *name; SEL sel; } glyphs[] = {
         { @"GSSwitch", @selector(drawGlyphCheck:) },
         { @"GSSwitchSelected", @selector(drawGlyphChecked:) },
@@ -4411,6 +4455,8 @@ static int lmFontWeightFromFont(NSFont *font) {
     return LMTypeRegularWeight;
 }
 @implementation LumenTheme
+// This theme draws and has no pictures to put together. GNUstep would look for each in every folder of every bundle.
+- (GSDrawTiles *)tilesNamed:(NSString *)name state:(GSThemeControlState)state { return nil; }
 - (void)lumenOpenMenuFrom:(NSView *)source {
     NSWindow *window = [source window];
     if (!window || ![window makeFirstResponder:source]) return;

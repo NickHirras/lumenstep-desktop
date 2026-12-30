@@ -678,7 +678,13 @@ static void forget(LARowTexts *row) {
     if (atTop || toTop) y = 0;
     toTop = NO;
     y = MAX(0,MIN(y,NSHeight([self frame])-NSHeight(visible)));
-    if (y != NSMinY([[[self enclosingScrollView] contentView] bounds])) [self scrollPoint:NSMakePoint(0,y)];
+    if (y != NSMinY([[[self enclosingScrollView] contentView] bounds])) {
+        // The rows trade places too. Moving the old picture takes one more of the whole list, kept for the next.
+        NSClipView *clip = [[self enclosingScrollView] contentView];
+        [clip setCopiesOnScroll:NO];
+        [self scrollPoint:NSMakePoint(0,y)];
+        [clip setCopiesOnScroll:YES];
+    }
     [scene update];
     LMAccessibilityCollectionDidChange(self);
 }

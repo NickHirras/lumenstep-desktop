@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "ActivityViews.h"
 #import <GNUstepGUI/GSTheme.h>
+#include <malloc.h>
 #include <stdlib.h>
 
 static void loadLumenTheme(void) {
@@ -35,6 +36,12 @@ static void loadLumenTheme(void) {
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
     loadLumenTheme();
     LAStartMonitor();
+    [self performSelector:@selector(giveLaunchMemoryBack) withObject:nil afterDelay:10];
+}
+// What the start needed and nothing uses since lies in pieces between what is still in use, and the C library keeps
+// those. Once is enough: what a reading needs again stays.
+- (void)giveLaunchMemoryBack {
+    malloc_trim(0);
 }
 - (NSDictionary *)lumenMCPContext {
     return LAMonitorContext();
@@ -46,6 +53,9 @@ static void loadLumenTheme(void) {
 @end
 
 int main(int argc, const char *argv[]) {
+    // A picture of the list is some megabytes, for a moment. Left to itself, the C library learns from the first
+    // one to keep the room of the next ones for good.
+    mallopt(M_MMAP_THRESHOLD,1 << 20);
     NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     // The desktop shell runs activity/start directly. LumenMenus needs the ID to export the bridge.
     setenv("LUMEN_APP_ID","org.lumenstep.activity",0);

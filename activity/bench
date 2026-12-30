@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # What Activity Monitor costs, with made-up processes and a made-up computer in a disposable container.
 #   bash activity/bench [PART...]    sampler, app, explain, floor, soak or sanitize. All of them without a name.
+#                                    Only by name: settled, the memory of app alone, and live, who holds it.
 #   bash activity/bench compare      the last run beside activity/bench-baseline.json
 #   bash activity/bench gate N       the last run against the limits of activity/bench-gates.json, stairs 1 to N
 # BENCH_SECONDS is how long each state of the window is measured (30), BENCH_PROCESSES the made-up

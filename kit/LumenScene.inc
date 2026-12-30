@@ -103,12 +103,12 @@ static BOOL lmSceneGlyphs(LMSceneMeasure *m) {
     return YES;
 }
 static LMSceneMeasure *lmSceneMeasure(NSString *text, CGFloat width, CGFloat size, BOOL bold) {
-    static LMSceneMeasure known[LM_SCENE_MEASURES];
+    static LMSceneMeasure *known[LM_SCENE_MEASURES];
     // An endless width is one number here like any other.
     width = MIN(width,1e6);
     NSUInteger slot = ([text hash]*31+(NSUInteger)(NSInteger)(width*8)*131+(NSUInteger)(size*4)*7+bold) % LM_SCENE_MEASURES;
-    LMSceneMeasure *m = &known[slot];
-    if (m->text && m->width == width && m->size == size && m->bold == bold && [m->text isEqualToString:text]) return m;
+    LMSceneMeasure *m = known[slot];
+    if (m && m->width == width && m->size == size && m->bold == bold && [m->text isEqualToString:text]) return m;
     LMSceneMeasure new = {.text = [text copy], .width = width, .size = size, .bold = bold};
     if (width == LMSceneFontWidth) new.dimensions.width = [LMSceneFont(size,bold) widthOfString:text];
     else if (width == LMSceneGlyphs) lmSceneGlyphs(&new);
@@ -124,7 +124,10 @@ static LMSceneMeasure *lmSceneMeasure(NSString *text, CGFloat width, CGFloat siz
         }
         new.fitted = [new.fitted copy];
     }
-    [m->text release]; [m->fitted release]; free(m->advances);
+    // Measuring this text may have put another in its place.
+    m = known[slot];
+    if (!m) m = known[slot] = malloc(sizeof(*m));
+    else { [m->text release]; [m->fitted release]; free(m->advances); }
     *m = new;
     return m;
 }

@@ -262,9 +262,57 @@ def settled(interval=.25):
     app = launch(MONITOR, ['-View', 'processes', '-Interval', str(interval)])
     time.sleep(WARM + 70 * interval)
     try:
+        (OUT / 'smaps-settled').write_text(text(f'/proc/{app.pid}/smaps'))
         return memory(app.pid)
     finally:
         close(app)
+
+
+def holders(path):
+    """Who asked for the program's memory, biggest first: bytes held, pieces held, pieces ever, bytes at the peak, and the frames."""
+    raw, places, named = Path(path).read_bytes(), [], {}
+    symbols = Symbols(Path(f'{path}.maps').read_text(), text(f'{path}.methods'))
+    for at in range(0, len(raw) - 223, 224):
+        size, count, ever, most, *frames = struct.unpack('<28Q', raw[at:at + 224])
+        stack = []
+        for address in frames:
+            if not address:
+                break
+            if address not in named:
+                named[address] = '!'.join(symbols.name(address - 1))
+            stack.append(named[address])
+        places.append((size, count, ever, most, stack))
+    return sorted(places, key=lambda p: -p[0])
+
+
+def live(name, arguments, tag, seconds):
+    """What holds the window's memory after `seconds`: by mapping, who asked for it, and what is free and still kept.
+
+    Twice, as remembering who asked takes memory too and moves the rest about.
+    """
+    found = {}
+    for how in ('LA_BENCH_HEAP', 'LA_BENCH_LIVE'):
+        path = OUT / (f'live-{tag}' if how == 'LA_BENCH_LIVE' else f'heap-{tag}')
+        app = launch(name, arguments, {'LD_PRELOAD': str(SHIM), how: str(path)})
+        time.sleep(seconds)
+        try:
+            if how == 'LA_BENCH_HEAP':
+                (OUT / f'smaps-{tag}').write_text(text(f'/proc/{app.pid}/smaps'))
+                found['memory'] = memory(app.pid)
+            os.kill(app.pid, signal.SIGRTMIN + 7)
+            time.sleep(3)
+            if how == 'LA_BENCH_HEAP':
+                os.kill(app.pid, signal.SIGRTMIN + 8)
+                time.sleep(.5)
+                found['trimmed'] = memory(app.pid)
+        finally:
+            close(app)
+    places = holders(OUT / f'live-{tag}')
+    with open(OUT / f'live-{tag}.txt', 'w') as out:
+        for size, count, ever, most, stack in places:
+            print(f'{size} {count} {ever} {most} ' + ' < '.join(stack), file=out)
+    return dict(held=round(sum(p[0] for p in places) / 2**20, 1),
+                most=round(sum(p[3] for p in places) / 2**20, 1), pieces=sum(p[1] for p in places), **found)
 
 
 def cost(view, state, more, interval, seconds):
@@ -282,8 +330,12 @@ def cost(view, state, more, interval, seconds):
 class Symbols:
     """Names for the places a profile holds, from each program's and library's own table."""
 
-    def __init__(self, maps):
+    def __init__(self, maps, methods=''):
+        """`methods` is where each Objective-C method is, from bench-shim.c: most libraries have no names for them."""
         self.spans, self.tables, bases = [], {}, {}
+        self.methods = sorted((int(line.split(None, 1)[0], 16), line.split(None, 1)[1])
+                              for line in methods.splitlines() if ' ' in line)
+        self.places = [m[0] for m in self.methods]
         for line in maps.splitlines():
             parts = line.split(None, 5)
             if len(parts) < 6 or not parts[5].startswith('/'):
@@ -313,6 +365,10 @@ class Symbols:
         order, found = self.table(path)
         where = bisect.bisect_right(order, address - self.bases[path]) - 1
         module = path.rsplit('/', 1)[1].split('.so')[0]
+        # The nearest name before the address, whichever table has it.
+        near = bisect.bisect_right(self.places, address) - 1
+        if near >= 0 and self.places[near] >= (order[where] + self.bases[path] if where >= 0 else self.bases[path]):
+            return module, self.methods[near][1]
         return module, found[order[where]] if where >= 0 else '?'
 
 
@@ -521,7 +577,7 @@ def session():
                 print(f'  {name}, explained', flush=True)
                 result.setdefault('explain', {}).setdefault(key, {})[name] = explain(view, state, more, interval, seconds)
                 save()
-        if 'app' in parts and not os.environ.get('BENCH_STATES'):
+        if 'settled' in parts or 'app' in parts and not os.environ.get('BENCH_STATES'):
             result.setdefault('settled', {})[key] = settled()
             save()
         if 'explain' in parts and count == populations[-1] and not os.environ.get('BENCH_STATES'):
@@ -531,6 +587,16 @@ def session():
             result['busy_hands'] = dict(processes=count, stalls=found['stalls'])
             save()
         end(made)
+
+    if 'live' in parts:
+        made = population(populations[0])
+        wait = WARM + 70 * .25
+        print('who holds the memory', flush=True)
+        result['live'] = dict(
+            monitor=live(MONITOR, ['-View', 'overview', '-Interval', '.25'], 'monitor', wait),
+            empty=live(FLOOR, [], 'empty', WARM), menu=live(FLOOR, ['-Menu', 'YES'], 'menu', WARM))
+        end(made)
+        save()
 
     if 'floor' in parts:
         print('empty window', flush=True)
