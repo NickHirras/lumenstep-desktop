@@ -9,13 +9,14 @@
 extern NSString *const LTTerminalTitleDidChange;
 extern NSString *const LTTerminalDidExit;
 extern NSString *const LTTerminalElevatedDidChange;
+extern NSString *const LTTerminalContainerDidChange;
 extern NSString *const LTConfirmMultilinePasteKey;
 
 @class LTSession;
 
 @interface LTTerminalView : NSView {
     LTSession *session;
-    NSString *sessionID, *sessionHost, *customName, *defaultTitle, *initialDirectory;
+    NSString *sessionID, *sessionHost, *customName, *defaultTitle, *initialDirectory, *startedContainer;
     pid_t panePid, jobGroup;
     NSTimeInterval jobStart, modeCheckedAt;
     BOOL jobFinished, paneAlternate, paneMouse, autoCloseOnCleanExit;
@@ -96,6 +97,10 @@ extern NSString *const LTConfirmMultilinePasteKey;
 + (void)enablePersistentSessions;
 - (void)startShell;
 - (void)startSession:(NSString *)sid host:(NSString *)host directory:(NSString *)cwd;
+// A shell in a Podman container of this account, in a session like any other local one.
+- (void)startContainer:(NSString *)container name:(NSString *)name directory:(NSString *)cwd;
+// The container it was started in, whatever runs now.
+- (NSString *)startedContainer;
 - (void)startCommand:(NSString *)program arguments:(NSArray *)args directory:(NSString *)cwd title:(NSString *)title hold:(BOOL)hold;
 - (BOOL)shouldAutoCloseOnExit;
 - (NSString *)sessionID;
@@ -124,6 +129,9 @@ extern NSString *const LTConfirmMultilinePasteKey;
 - (NSString *)terminalTitle;
 - (BOOL)hasExited;
 - (BOOL)isElevated;
+// The container the foreground program is in, by its id, and as a person sees it. Nil outside of one.
+- (NSString *)containerID;
+- (NSString *)containerName;
 - (void)copy:(id)sender;
 - (void)paste:(id)sender;
 - (BOOL)hasPendingPaste;

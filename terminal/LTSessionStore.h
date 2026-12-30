@@ -9,6 +9,10 @@
 + (BOOL)isValidHost:(NSString *)host;
 + (NSArray *)launchArgumentsForSession:(NSString *)sid host:(NSString *)host
                              directory:(NSString *)cwd create:(BOOL)create;
+// A new session here that runs `program`, a path and its arguments, in place of the shell, under a name that
+// Rename can change.
++ (NSArray *)launchArgumentsForSession:(NSString *)sid program:(NSArray *)program name:(NSString *)name
+                             directory:(NSString *)cwd;
 + (NSArray *)sessionsForHost:(NSString *)host error:(NSString **)error;
 + (BOOL)endSession:(NSString *)sid host:(NSString *)host;
 + (BOOL)endDetachedSession:(NSString *)sid host:(NSString *)host;

@@ -1,8 +1,9 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Drive Terminal's assistant bridge and Show in Terminal in headless Wayland
+# Drive Terminal's assistant bridge, Show in Terminal and containers in headless Wayland
 # sessions on private buses. Each runs twice at once: answered by Terminal itself, as in the nested desktop,
 # and by LumenMenus.bundle, as in an installed session.
+# LUMEN_TEST_PARTS="containers show_tty" runs only those.
 # Needs build/terminal/LumenTerminal.app and build/Lumen.theme.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -18,8 +19,10 @@ run() {
         --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
         -e HOME=/tmp/home -e XDG_RUNTIME_DIR=/tmp/runtime -e TMUX_TMPDIR=/tmp/runtime \
         -e WLR_RENDERER=pixman -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 \
+        -e NO_AT_BRIDGE=0 -e TERMINAL_LOG=/out/terminal.log \
         -v "$PWD/desktop:/work/desktop:ro" \
         -v "$PWD/terminal:/work/terminal:ro" \
+        -v "$PWD/kit:/work/kit:ro" \
         -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" \
         -v "$PWD/build/terminal/LumenTerminal.app:/opt/LumenTerminal.app:ro" \
         -v "$out:/out" \
@@ -28,7 +31,7 @@ run() {
             export LUMEN_DESKTOP=1 LUMEN_NATIVE=1 LUMEN_RUN="$XDG_RUNTIME_DIR" LUMEN_OUT=/out
             python3 -B /work/desktop/decorations.py
             cp -r /work/desktop/config /tmp/config
-            LD_LIBRARY_PATH=/opt/lumen timeout 80 dbus-run-session -- /opt/lumen/labwc-native -C /tmp/config \
+            LD_LIBRARY_PATH=/opt/lumen timeout 200 dbus-run-session -- /opt/lumen/labwc-native -C /tmp/config \
                 -S "bash -c \"'"$3"' >/out/test.log 2>&1\"" 2>/out/labwc.log
         ' || true
     if [[ ! -f $out/passed-$2 ]]; then
@@ -40,11 +43,15 @@ run() {
 app="/opt/LumenTerminal.app/LumenTerminal"
 options="-GSBackend libgnustep-wayland -GSTheme /work/build/Lumen.theme -GSSuppressAppIcon YES"
 options+=" -NSInterfaceStyleDefault NSWindows95InterfaceStyle -NSMenuInterfaceStyle NSWindows95InterfaceStyle"
+parts=" ${LUMEN_TEST_PARTS:-bridge show_tty containers} "
 jobs=()
 for who in app menus; do
-    run "bridge-$who" "$who" "python3 -Bu /work/desktop/test_terminal_mcp.py wayland $who" & jobs+=($!)
-    run "show-$who" "$who" \
-        "SHOW_TTY_LOG=/out/terminal.log python3 -Bu /work/terminal/tests/test_show_tty.py $app $who $options && touch /out/passed-$who" & jobs+=($!)
+    [[ $parts != *" bridge "* ]] || run "bridge-$who" "$who" "python3 -Bu /work/desktop/test_terminal_mcp.py wayland $who" & jobs+=($!)
+    for name in show_tty containers; do
+        [[ $parts == *" $name "* ]] || continue
+        run "$name-$who" "$who" \
+            "python3 -Bu /work/terminal/tests/test_$name.py $app $who $options && touch /out/passed-$who" & jobs+=($!)
+    done
 done
 result=0
 for job in "${jobs[@]}"; do wait "$job" || result=1; done

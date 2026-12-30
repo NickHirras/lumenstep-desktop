@@ -8,7 +8,7 @@ Terminal features the unified 48-unit header with stationary width-responsive wi
 
 ## Where commands run
 
-**All Apps → Terminal** uses your normal account shell, home directory, devices and permissions in the installed desktop. New tabs and windows use the same environment. Run `pwd`, `id` and `echo "$HOME"` to check the current context. Normal authorization rules apply, including for `sudo` where configured. A green dot marks a running shell. A red square and **Elevated** identify a foreground process with elevated privileges (such as `sudo`, `su`, `doas`, `pkexec`, or `run0`). An open circle and **Exited** mark a finished shell. Save work before logging out.
+**All Apps → Terminal** uses your normal account shell, home directory, devices and permissions in the installed desktop. New tabs and windows use the same environment. Run `pwd`, `id` and `echo "$HOME"` to check the current context. Normal authorization rules apply, including for `sudo` where configured. A green dot marks a running shell. A red square and **Elevated** identify a foreground process with elevated privileges (such as `sudo`, `su`, `doas`, `pkexec`, or `run0`). A box and a name mark a program in a [container](#containers). An open circle and **Exited** mark a finished shell. Save work before logging out.
 
 Nested development sessions and the optional Preview login use isolated homes. The nested personal directory maps to `~/LumenStep/` on the host.
 
@@ -45,6 +45,16 @@ In **Running Sessions**, enter a trusted SSH alias or `user@host` and choose **C
 Terminal uses a dedicated tmux server named `lumenstep-terminal` and skips personal tmux configuration. The tab bar, shortcuts and split panes belong to Terminal. An ordinary `ssh` command inside a local tab still runs on that tab’s host. Use **New SSH Session** to put the persistent shell on the remote machine itself. Terminal never starts an SSH server or opens a listening network port.
 
 Terminal disables timing-based paste detection on its dedicated tmux server when creating or attaching a session. Rapid arrow presses follow the active pane’s cursor mode. Explicit bracketed paste still works.
+
+### Containers
+
+When the program in front in a tab runs in a Podman container, the tab shows a box in place of the green dot and the container’s name after the tab’s number, as in `2 web · bash — ~/project`. A screen reader says “in container web”. It does not matter how you got there: `podman run -it`, `podman exec -it` or a tool that uses them, such as Toolbox. The name goes away when the program ends or you put it in the background. A program with elevated privileges keeps the red square, and the tab names both. Terminal looks when the program in front changes. While a program stays, it looks again at most once a second, and only if it prints something or Podman has yet to connect. It starts nothing for this.
+
+**Terminal → New Tab in Container** lists your running containers. The same list is in the menu of a tab and of the **+** button, by right-click or Shift+F10. Choose one to open a shell in it, in a tab named after it. The container keeps running when that shell ends. The session is a persistent one like any other: closing the tab leaves it in **Running Sessions**, and **Restart Shell** opens the same container again. Once Terminal itself has been restarted, that button and saved workspaces open an ordinary shell instead. If the container has stopped in the meantime, the tab says so.
+
+Terminal asks Podman for the list when you look at the menu, waits a few seconds at most and says when there is no answer. Without Podman the command is not there.
+
+Terminal does not recognize Docker, the containers of another account such as those started with `sudo podman`, or containers on another computer. A container started in the background has no tab until you open one.
 
 ### Logout and restart
 
@@ -126,7 +136,7 @@ Run `./lumen terminal-test` to build the desktop, start the application on isola
 podman run --rm --init --network none -v "$PWD:/src:ro" localhost/lumen-desktop bash /src/terminal/tests/run_tests.sh
 ```
 
-Run `python3 -B -m unittest desktop/test_terminal_mcp.py` for the assistant's redaction, command and folder rules. After building `build/terminal/LumenTerminal.app` and `build/Lumen.theme`, run `bash terminal/tests/run_wayland_test.sh`. It drives the bridge over a private session bus in headless Wayland. It checks that a staged command waits for Return and that a password prompt and a locked session refuse access, then hands output to a mock Assistant socket. `terminal/tests/test_show_tty.py` runs beside it for **Show in Terminal**: open, split and detached panes, other programs' terminals, malformed requests, `--show-tty` at launch, and which pane then has the keyboard. The engine and session tests above run it too, without the keyboard. Captures go to `build/terminal-bridge-test/`.
+Run `python3 -B -m unittest desktop/test_terminal_mcp.py` for the assistant's redaction, command and folder rules. After building `build/terminal/LumenTerminal.app` and `build/Lumen.theme`, run `bash terminal/tests/run_wayland_test.sh`. It drives the bridge over a private session bus in headless Wayland. It checks that a staged command waits for Return and that a password prompt and a locked session refuse access, then hands output to a mock Assistant socket. `terminal/tests/test_show_tty.py` runs beside it for **Show in Terminal**: open, split and detached panes, other programs' terminals, malformed requests, `--show-tty` at launch, and which pane then has the keyboard. `terminal/tests/test_containers.py` covers [containers](#containers) with stand-ins for Podman (`kit/container-link-stand-in.c`, and a script that `LUMEN_TERMINAL_PODMAN` names in place of `/usr/bin/podman`): what a tab says and when it stops, the list with containers, without, with hostile names, late, failing and never answering, that nothing is asked while someone types, and a container that does not open. The engine and session tests above run both too, without the keyboard. `LUMEN_TEST_PARTS=containers` runs one of them. Never point it at the host’s Podman. Captures go to `build/terminal-bridge-test/`.
 
 To include the SSH reconnect check, add `openssh-server` to a disposable test image and pass `-e LUMEN_TEST_STORE_SSH=1` with `--network none`. The test uses loopback, an ephemeral account and throwaway keys.
 

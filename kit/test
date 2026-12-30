@@ -48,6 +48,13 @@ for i in "${!compile_pids[@]}"; do
 done
 rm -rf "$compile_logs"
 (( compile_failed == 0 ))
+# Podman's two ends are plain C programs here, named as the kernel names the real ones.
+links=$(mktemp -d)
+gcc -std=gnu11 -Wall -Werror -o "$links/conmon" kit/container-link-stand-in.c
+cp "$links/conmon" "$links/podman"
+gcc -std=gnu11 -Wall -Werror -I"$stage/LumenStep" -o "$out/container-link-test" kit/container-link-test.c
+timeout -k 5 30 "$out/container-link-test" "$links"
+rm -rf "$links"
 opts=(-GSTheme "$PWD/build/Lumen.theme" -GSSuppressAppIcon YES -NSInterfaceStyleDefault NSWindows95InterfaceStyle)
 for name in "${unit_tests[@]}"; do
     timeout -k 5 30 "$out/$name-test" "${opts[@]}"

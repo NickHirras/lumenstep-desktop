@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "Whereabouts.h"
 #import "ProcessSource.h"
+#import "../kit/LumenContainerLink.h"
 #include <limits.h>
+#include <sys/stat.h>
+#include <sys/sysmacros.h>
 
 // The start of one of a process's files, ended with 0. These are small, and a process that ends between
 // opening and reading simply gives nothing.
@@ -76,5 +79,27 @@ NSString *LAContainerOf(pid_t pid) {
 NSArray *LAContainerShellCommand(NSString *container) {
     if (!isContainerID(container)) return nil;
     return [NSArray arrayWithObjects:@"/usr/bin/podman",@"exec",@"-it",container,@"sh",@"-c",
-            @"command -v bash >/dev/null 2>&1 && exec bash || exec sh",nil];
+            @LMContainerShellScript,nil];
+}
+
+NSString *LATerminalShowing(pid_t pid) {
+    NSString *terminal = LATerminalOf(pid);
+    struct stat ours, its;
+    long inside = -1;
+    BOOL apart = NO;
+    // What the process reads and writes says whose terminals its own is one of.
+    for (int file = 0; terminal && file < 3 && !stat("/dev/pts",&ours); file++) {
+        char path[64];
+        snprintf(path,sizeof(path),"/proc/%d/fd/%d",(int)pid,file);
+        if (stat(path,&its) || !S_ISCHR(its.st_mode) || major(its.st_rdev) < 136 || major(its.st_rdev) > 143 ||
+            (long)((major(its.st_rdev)-136)*256 + minor(its.st_rdev)) != [[terminal lastPathComponent] intValue]) continue;
+        if (its.st_dev == ours.st_dev) return terminal;
+        inside = [[terminal lastPathComponent] intValue];
+        apart = YES;
+        break;
+    }
+    NSString *container = LAContainerOf(pid);
+    if (!container) return apart ? nil : terminal;
+    pid_t shows = LMContainerClient([container UTF8String],inside);
+    return shows ? LATerminalOf(shows) : nil;
 }

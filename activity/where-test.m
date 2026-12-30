@@ -56,6 +56,9 @@ static void onTerminal(const char *slave) {
     close(report[0]);
     NSString *wanted = [NSString stringWithUTF8String:slave];
     same(LATerminalOf(pids[0]),wanted,"a child on a terminal");
+    // On a terminal of this session, the one that shows it is its own.
+    same(LATerminalShowing(pids[0]),wanted,"what shows a child on a terminal");
+    same(LATerminalShowing(0),nil,"what shows no process");
     same(LATerminalOf(pids[1]),wanted,"a grandchild in a pipeline");
     kill(pids[0],SIGKILL); kill(pids[1],SIGKILL);
     waitpid(child,NULL,0);

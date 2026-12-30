@@ -45,6 +45,28 @@ static void waitForOutput(LTSession *client, NSString *text) {
     exit(1);
 }
 
+// A session of a program of its own, called as it was told, that takes its arguments as they are.
+static void ownProgram(NSString *cwd) {
+    NSString *sid = [[NSUUID UUID] UUIDString], *mark = [cwd stringByAppendingPathComponent:@"mark"];
+    NSString *odd = @"$(id); #{session_name} 'x' \"y\"";
+    NSArray *program = [NSArray arrayWithObjects:@"/bin/sh", @"-c", @"printf '%s' \"$1\" >\"$2\"\nexec sleep 900", @"sh", odd, mark, nil];
+    CHECK(![LTSessionStore launchArgumentsForSession:sid program:[NSArray array] name:@"box" directory:cwd]);
+    CHECK(![LTSessionStore launchArgumentsForSession:sid program:[NSArray arrayWithObject:@"x;"] name:@"box" directory:cwd]);
+    NSArray *cmd = [LTSessionStore launchArgumentsForSession:sid program:program name:@"box | one" directory:cwd];
+    LTSession *client = [[[LTSession alloc] initWithRows:12 cols:90 maxScrollback:100] autorelease];
+    CHECK([client startWithShell:[cmd firstObject] arguments:[cmd subarrayWithRange:NSMakeRange(1, [cmd count]-1)]
+        workingDirectory:cwd]);
+    CHECK([[info(sid, nil, YES) objectForKey:@"customName"] isEqual:@"box | one"]);
+    NSString *got = nil;
+    for (int i = 0; i < 100 && ![got length]; i++) {
+        usleep(50000);
+        got = [NSString stringWithContentsOfFile:mark encoding:NSUTF8StringEncoding error:NULL];
+    }
+    CHECK([got isEqual:odd]);
+    [client stop];
+    CHECK([LTSessionStore endSession:sid host:nil]);
+}
+
 int main(int argc, char **argv) {
     NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     CHECK(argc == 2 || argc == 3);
@@ -58,6 +80,8 @@ int main(int argc, char **argv) {
     usleep(500000);
     [a writeString:@"token=WORKING; printf '\\033]0;TestSession\\007%s-123\\n' \"$token\"\r"];
     waitForOutput(a, @"WORKING-123");
+    // Beside another session: the server ends with its last one.
+    if (!host) ownProgram(cwd);
     CHECK(![a isAltScreen]);
     CHECK([[a terminalTitle] isEqual:@"TestSession"]);
     NSDictionary *entry = info(sid, host, YES);

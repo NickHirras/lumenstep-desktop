@@ -282,6 +282,7 @@ static NSView *ltBuildPaneTree(NSArray *panes, NSRange range, NSDictionary *tree
 - (void)dealloc {
     [terminalView release];
     [title release];
+    [containerName release];
     [super dealloc];
 }
 
@@ -293,6 +294,7 @@ static NSView *ltBuildPaneTree(NSArray *panes, NSRange range, NSDictionary *tree
     [self setTitle:[view terminalTitle]];
     exited = [view hasExited];
     elevated = [view isElevated];
+    [self setContainerName:[view containerName]];
 }
 
 - (NSView *)rootView {
@@ -311,6 +313,10 @@ static NSView *ltBuildPaneTree(NSArray *panes, NSRange range, NSDictionary *tree
 - (NSString *)displayTitle {
     NSUInteger panes = [[self allTerminalViews] count];
     NSString *state = exited ? @"Exited · " : elevated ? @"Elevated · " : @"";
+    // A tab that is called like its container already says so. The number and the end of the title, such as the
+    // folder, stay readable when the rest is cut.
+    if (containerName && !exited && ![title isEqual:containerName])
+        state = [state stringByAppendingFormat:@"%@ · ", containerName];
     NSString *suffix = panes > 1 ? [NSString stringWithFormat:@" · %lu panes",(unsigned long)panes] : @"";
     return [NSString stringWithFormat:@"%lu  %@%@%@",(unsigned long)tabNumber,state,title,suffix];
 }
@@ -327,6 +333,12 @@ static NSView *ltBuildPaneTree(NSArray *panes, NSRange range, NSDictionary *tree
 - (void)setExited:(BOOL)flag { exited = flag; }
 - (BOOL)isElevated { return elevated; }
 - (void)setElevated:(BOOL)flag { elevated = flag; }
+- (NSString *)containerName { return containerName; }
+- (void)setContainerName:(NSString *)name {
+    if (name == containerName) return;
+    [containerName release];
+    containerName = [name copy];
+}
 - (NSUInteger)tabNumber { return tabNumber; }
 
 @end
@@ -940,7 +952,7 @@ static NSView *ltFirstOverlayIn(NSView *parent) {
 // Terminal View Lifecycle & Notifications
 // ============================================================================
 
-- (LTTerminalView *)createPane:(NSString *)sessionID host:(NSString *)host directory:(NSString *)cwd {
+- (LTTerminalView *)emptyPane {
     NSRect bounds = [terminalHost bounds];
     if (NSWidth(bounds) < 40 || NSHeight(bounds) < 40) {
         bounds = NSMakeRect(0, 0, 960, 540);
@@ -950,7 +962,18 @@ static NSView *ltFirstOverlayIn(NSView *parent) {
     [view setFontSize:fontSize];
 
     [self observePane:view];
+    return view;
+}
+
+- (LTTerminalView *)createPane:(NSString *)sessionID host:(NSString *)host directory:(NSString *)cwd {
+    LTTerminalView *view = [self emptyPane];
     [view startSession:sessionID host:host directory:cwd];
+    return view;
+}
+
+- (LTTerminalView *)createPaneInContainer:(NSString *)container name:(NSString *)name directory:(NSString *)cwd {
+    LTTerminalView *view = [self emptyPane];
+    [view startContainer:container name:name directory:cwd];
     return view;
 }
 
@@ -959,6 +982,7 @@ static NSView *ltFirstOverlayIn(NSView *parent) {
     [nc addObserver:self selector:@selector(terminalTitleDidChange:) name:LTTerminalTitleDidChange object:view];
     [nc addObserver:self selector:@selector(terminalDidExit:) name:LTTerminalDidExit object:view];
     [nc addObserver:self selector:@selector(terminalElevatedDidChange:) name:LTTerminalElevatedDidChange object:view];
+    [nc addObserver:self selector:@selector(terminalContainerDidChange:) name:LTTerminalContainerDidChange object:view];
 }
 
 - (void)terminalTitleDidChange:(NSNotification *)note {
@@ -996,6 +1020,7 @@ static NSView *ltFirstOverlayIn(NSView *parent) {
         if ([tab terminalView] == view) {
             [tab setExited:YES];
             [tab setElevated:NO];
+            [tab setContainerName:nil];
             if (ltTestLogging()) {
                 NSLog(@"LumenTerminal: exited tab=%lu title=<%@>", (unsigned long)i, [tab title]);
             }
@@ -1026,6 +1051,21 @@ static NSView *ltFirstOverlayIn(NSView *parent) {
             }
             return;
         }
+    }
+}
+
+- (void)terminalContainerDidChange:(NSNotification *)note {
+    LTTerminalView *view = [note object];
+    for (LTTerminalTab *tab in tabs) {
+        if ([tab terminalView] != view) continue;
+        [tab setContainerName:[view containerName]];
+        if (ltTestLogging()) {
+            NSLog(@"LumenTerminal: container tab=%lu container=<%@>",
+                  (unsigned long)[tabs indexOfObjectIdenticalTo:tab], [tab containerName] ?: @"");
+        }
+        // The Tabs menu names it too.
+        [self syncChromeAndTitle];
+        return;
     }
 }
 
@@ -1092,8 +1132,7 @@ static NSView *ltFirstOverlayIn(NSView *parent) {
     [self openSession:nil host:nil directory:[self localDirectory]];
 }
 
-- (void)openSession:(NSString *)sessionID host:(NSString *)host directory:(NSString *)cwd {
-    LTTerminalView *view = [self createPane:sessionID host:host directory:cwd];
+- (void)openTabWithPane:(LTTerminalView *)view {
     [terminalHost addSubview:view];
     LTTerminalTab *tab = [[[LTTerminalTab alloc] initWithView:view tabNumber:nextTabNumber++] autorelease];
     [tabs insertObject:tab atIndex:activeIndex+1];
@@ -1104,19 +1143,20 @@ static NSView *ltFirstOverlayIn(NSView *parent) {
     }
 }
 
+- (void)openSession:(NSString *)sessionID host:(NSString *)host directory:(NSString *)cwd {
+    [self openTabWithPane:[self createPane:sessionID host:host directory:cwd]];
+}
+
+- (void)openContainer:(NSString *)container name:(NSString *)name directory:(NSString *)cwd {
+    [self openTabWithPane:[self createPaneInContainer:container name:name directory:cwd]];
+}
+
 - (void)openCommand:(NSString *)program
           arguments:(NSArray *)args
           directory:(NSString *)cwd
               title:(NSString *)title
                hold:(BOOL)hold {
-    NSRect bounds = [terminalHost bounds];
-    if (NSWidth(bounds) < 40 || NSHeight(bounds) < 40) {
-        bounds = NSMakeRect(0, 0, 960, 540);
-    }
-    LTTerminalView *view = [[[LTTerminalView alloc] initWithFrame:bounds] autorelease];
-    [view setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
-    [view setFontSize:fontSize];
-    [self observePane:view];
+    LTTerminalView *view = [self emptyPane];
     [view startCommand:program arguments:args directory:cwd title:title hold:hold];
     [terminalHost addSubview:view];
     LTTerminalTab *tab = [[[LTTerminalTab alloc] initWithView:view tabNumber:nextTabNumber++] autorelease];
@@ -1427,7 +1467,9 @@ static NSView *ltFirstOverlayIn(NSView *parent) {
     LTTerminalTab *tab = [self activeTab];
     if (![tab hasExited]) return;
     LTTerminalView *oldView = [tab terminalView];
-    LTTerminalView *fresh = [self createPane:nil host:nil directory:[self localDirectory]];
+    LTTerminalView *fresh = [oldView startedContainer]
+        ? [self createPaneInContainer:[oldView startedContainer] name:[tab title] directory:[self localDirectory]]
+        : [self createPane:nil host:nil directory:[self localDirectory]];
     [[NSNotificationCenter defaultCenter] removeObserver:self name:nil object:oldView];
     [oldView stopShell];
     [fresh setFrame:[oldView frame]];

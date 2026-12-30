@@ -27,6 +27,7 @@ typedef enum {
 - (void)terminalSessionDidExit:(LTSession *)session status:(int)status;
 - (void)terminalSession:(LTSession *)session didChangeAltScreen:(BOOL)altScreen;
 - (void)terminalSession:(LTSession *)session didChangeElevated:(BOOL)elevated;
+- (void)terminalSessionDidChangeContainer:(LTSession *)session;
 @end
 
 typedef struct {
@@ -53,6 +54,11 @@ typedef struct {
     BOOL running;
     BOOL exited;
     BOOL elevated;
+    // The container that the foreground program is joined to, and what is known of the last look for one.
+    NSString *containerID, *containerName;
+    pid_t containerClient, containerClientGroup, containerGroup;
+    NSTimeInterval containerLookedAt;
+    BOOL containerExpected;
     int exitStatus;
     BOOL exitStatusKnown;
 
@@ -116,6 +122,10 @@ typedef struct {
 - (BOOL)hasExited;
 - (BOOL)isElevated;
 + (BOOL)isProcStatusElevated:(NSString *)statusText exePath:(NSString *)exePath;
+// The Podman container whose program the person sees and types into: 64 hexadecimal digits, or nil. The name
+// is Podman's own, or nil when it is not known.
+- (NSString *)containerID;
+- (NSString *)containerName;
 - (int)exitStatus;
 // NO when another part of the process reaped the child first.
 - (BOOL)isExitStatusKnown;

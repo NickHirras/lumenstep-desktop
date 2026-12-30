@@ -5,6 +5,7 @@
 #import "LTTerminalView.h"
 #import "LTSession.h"
 #import "LTSessionStore.h"
+#import "LTContainers.h"
 #import "../kit/LumenClipboard.h"
 #import "../kit/LumenForm.h"
 #import "../kit/LumenIcons.h"
@@ -33,6 +34,7 @@
 NSString *const LTTerminalTitleDidChange = @"LTTerminalTitleDidChange";
 NSString *const LTTerminalDidExit = @"LTTerminalDidExit";
 NSString *const LTTerminalElevatedDidChange = @"LTTerminalElevatedDidChange";
+NSString *const LTTerminalContainerDidChange = @"LTTerminalContainerDidChange";
 NSString *const LTConfirmMultilinePasteKey = @"LTConfirmMultilinePaste";
 
 static const NSUInteger LTDefaultMaxScrollback = 10000;
@@ -570,6 +572,7 @@ static BOOL lt_is_word_codepoint(uint32_t cp) {
     [customName release];
     [defaultTitle release];
     [initialDirectory release];
+    [startedContainer release];
     [regularFont release];
     [boldFont release];
     [italicFont release];
@@ -638,7 +641,7 @@ static BOOL persistentSessions;
     BOOL known = !sessionID && [session isExitStatusKnown];
     id code = !known ? (id)[NSNull null] : [NSNumber numberWithInt:
         WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status)];
-    return [NSDictionary dictionaryWithObjectsAndKeys:
+    NSMutableDictionary *state = [NSMutableDictionary dictionaryWithObjectsAndKeys:
         [self paneIdentifier], @"session_id",
         [self terminalTitle] ?: @"Terminal", @"title",
         front ?: shell, @"cwd",
@@ -652,6 +655,11 @@ static BOOL persistentSessions;
         [NSNumber numberWithBool:alive && input == LTInputHidden], @"password_prompt_active",
         [NSNumber numberWithBool:alive && input == LTInputPrompt], @"at_prompt",
         code, @"last_exit_code", nil];
+    if ([self containerID]) {
+        [state setObject:[self containerID] forKey:@"container"];
+        [state setObject:[self containerName] forKey:@"container_name"];
+    }
+    return state;
 }
 
 - (NSString *)recentTextWithLineLimit:(NSUInteger)limit {
@@ -713,8 +721,10 @@ static BOOL persistentSessions;
         sessionID = [(sid ?: [[NSUUID UUID] UUIDString]) copy];
         sessionHost = [host copy];
         initialDirectory = [cwd copy];
-        NSArray *args = [LTSessionStore launchArgumentsForSession:sessionID host:host
-                                                       directory:cwd create:!sid];
+        NSArray *args = startedContainer
+            ? [LTSessionStore launchArgumentsForSession:sessionID program:LTContainerShellCommand(startedContainer)
+                                                   name:customName directory:cwd]
+            : [LTSessionStore launchArgumentsForSession:sessionID host:host directory:cwd create:!sid];
         if ([args count]) {
             if (sid && ![host length]) {
                 // Only restore plain text from history. Never interpret old escape sequences.
@@ -750,6 +760,25 @@ static BOOL persistentSessions;
     [self _updateBlinkTimer];
     [self setNeedsDisplay:YES];
 }
+
+- (void)startContainer:(NSString *)container name:(NSString *)name directory:(NSString *)cwd {
+    NSArray *command = LTContainerShellCommand(container);
+    if (!session || [session isRunning] || !command) return;
+    name = LTContainerDisplayName(name, container);
+    if (!persistentSessions) {
+        [self startCommand:[command firstObject] arguments:[command subarrayWithRange:NSMakeRange(1, [command count] - 1)]
+                 directory:cwd title:name hold:YES];
+        return;
+    }
+    [startedContainer release];
+    startedContainer = [container copy];
+    // The program there rarely says what it is, and the tab's own title would only name Podman.
+    [customName release];
+    customName = [name copy];
+    [self startSession:nil host:nil directory:cwd];
+}
+
+- (NSString *)startedContainer { return startedContainer; }
 
 - (void)startCommand:(NSString *)program
            arguments:(NSArray *)args
@@ -866,6 +895,12 @@ static BOOL persistentSessions;
 
 - (BOOL)isElevated {
     return session ? [session isElevated] : NO;
+}
+
+- (NSString *)containerID { return [session containerID]; }
+- (NSString *)containerName {
+    NSString *container = [session containerID];
+    return container ? LTContainerDisplayName([session containerName], container) : nil;
 }
 
 - (void)showProblem:(NSString *)message title:(NSString *)title {
@@ -1761,6 +1796,12 @@ static BOOL persistentSessions;
     (void)s;
     (void)isElevated;
     [[NSNotificationCenter defaultCenter] postNotificationName:LTTerminalElevatedDidChange
+                                                        object:self];
+}
+
+- (void)terminalSessionDidChangeContainer:(LTSession *)s {
+    (void)s;
+    [[NSNotificationCenter defaultCenter] postNotificationName:LTTerminalContainerDidChange
                                                         object:self];
 }
 

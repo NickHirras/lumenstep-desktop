@@ -75,6 +75,19 @@ static NSString *query(NSArray *args, NSString *host, NSString **error) {
     return nil;
 }
 
+// How a session keeps the name a person sees, or nil for one that is none.
+static NSString *encodedName(NSString *name) {
+    name = [name stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (![name length] || [name length] > 80 ||
+        [name rangeOfCharacterFromSet:[NSCharacterSet controlCharacterSet]].location != NSNotFound) return nil;
+    return [[name dataUsingEncoding:NSUTF8StringEncoding] base64EncodedStringWithOptions:0];
+}
+
+@interface LTSessionStore (Private)
++ (NSArray *)launchArgumentsForSession:(NSString *)sid host:(NSString *)host directory:(NSString *)cwd
+                                create:(BOOL)create program:(NSArray *)program name:(NSString *)name;
+@end
+
 @implementation LTSessionStore
 
 + (BOOL)isValidHost:(NSString *)host {
@@ -93,6 +106,19 @@ static NSString *query(NSArray *args, NSString *host, NSString **error) {
 
 + (NSArray *)launchArgumentsForSession:(NSString *)sid host:(NSString *)host
                              directory:(NSString *)cwd create:(BOOL)create {
+    return [self launchArgumentsForSession:sid host:host directory:cwd create:create program:nil name:nil];
+}
+
++ (NSArray *)launchArgumentsForSession:(NSString *)sid program:(NSArray *)program name:(NSString *)name
+                             directory:(NSString *)cwd {
+    // tmux reads a word that ends in a semicolon as the end of its own command.
+    for (NSString *word in program) if ([word hasSuffix:@";"]) return nil;
+    if (![program count] || !encodedName(name)) return nil;
+    return [self launchArgumentsForSession:sid host:nil directory:cwd create:YES program:program name:name];
+}
+
++ (NSArray *)launchArgumentsForSession:(NSString *)sid host:(NSString *)host directory:(NSString *)cwd
+                                create:(BOOL)create program:(NSArray *)program name:(NSString *)name {
     if (!validID(sid) || ([cwd length] && ![cwd isAbsolutePath])) return nil;
     // tmux's timing heuristic can forward the tail of a key burst as raw
     // paste, bypassing the pane's cursor mode. Real pastes use brackets.
@@ -154,6 +180,12 @@ static NSString *query(NSArray *args, NSString *host, NSString **error) {
             [args addObjectsFromArray:[NSArray arrayWithObjects:@";", @"set", @"-g", @"default-shell", path, nil]];
     }
     [args addObjectsFromArray:[NSArray arrayWithObjects:@";", @"new-session", @"-s", sid, nil]];
+    // Several words run as they are, with no shell of tmux's between.
+    if (program) {
+        [args addObjectsFromArray:program];
+        [args addObjectsFromArray:[NSArray arrayWithObjects:@";", @"set-option", @"-t", sid, @"@lumen-name",
+            encodedName(name), nil]];
+    }
     // LTSession sets the local cwd directly. Never pass a filesystem path
     // through tmux's format expansion (which can run shell commands).
     NSArray *cmd = command(args, host, YES, cwd);
@@ -233,10 +265,8 @@ static NSString *decodedField(NSString *text) {
 }
 
 + (BOOL)renameSession:(NSString *)sid host:(NSString *)host name:(NSString *)name {
-    name = [name stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    if (!validID(sid) || ![name length] || [name length] > 80 ||
-        [name rangeOfCharacterFromSet:[NSCharacterSet controlCharacterSet]].location != NSNotFound) return NO;
-    NSString *encoded = [[name dataUsingEncoding:NSUTF8StringEncoding] base64EncodedStringWithOptions:0];
+    NSString *encoded = encodedName(name);
+    if (!validID(sid) || !encoded) return NO;
     return query([NSArray arrayWithObjects:@"set-option", @"-t", sid, @"@lumen-name", encoded, nil],
                  host, NULL) != nil;
 }

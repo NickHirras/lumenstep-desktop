@@ -4,6 +4,7 @@
 #define _GNU_SOURCE
 
 #import "LTSession.h"
+#import "../kit/LumenContainerLink.h"
 
 #include <ctype.h>
 #include <dirent.h>
@@ -81,7 +82,8 @@ static const uint8_t LTPalette16[16][3] = {
 - (void)_handleEOFOrExit;
 - (void)_flushDirtyNotifications;
 - (void)_setElevated:(BOOL)next notify:(BOOL)notify;
-- (void)_refreshElevatedStateNotify:(BOOL)notify;
+- (void)_setContainer:(const LMContainerHelper *)found notify:(BOOL)notify;
+- (void)_refreshForegroundNotify:(BOOL)notify;
 - (void)_readCapturedExitStatus;
 - (BOOL)_startProcess:(NSString *)shellPath
             arguments:(NSArray *)args
@@ -527,25 +529,18 @@ static int lt_collect_child_pids(pid_t pid, pid_t *outPids, int maxOut) {
     return count;
 }
 
-static BOOL lt_session_has_elevated_foreground(pid_t fgPgrp, pid_t childPid) {
-    if (fgPgrp <= 0) {
-        fgPgrp = childPid;
-    }
-
-    // Fast path: check the foreground process group leader directly.
-    if (lt_pid_is_elevated(fgPgrp, childPid)) {
-        return YES;
-    }
-
-    // Walk the tab's descendant tree (bounded) to catch pipelines
-    // (e.g. `echo hi | sudo tee ...`), dead pipeline leaders, non-job-control
-    // subshells (`sh -c "sudo ..."`), and foreground nested-PTY wrappers.
-    enum { kMaxScan = 128 };
+// The foreground programs of a tab, its group's leader first. The walk of the tab's descendant tree (bounded)
+// catches pipelines (e.g. `echo hi | sudo tee ...`), dead pipeline leaders, non-job-control subshells
+// (`sh -c "sudo ..."`), and foreground nested-PTY wrappers.
+enum { kMaxScan = 128 };
+static int lt_foreground_pids(pid_t fgPgrp, pid_t childPid, pid_t found[kMaxScan]) {
     pid_t queue[kMaxScan];
     BOOL inFg[kMaxScan];
     int qHead = 0;
     int qTail = 0;
+    int count = 0;
 
+    found[count++] = fgPgrp;
     queue[qTail] = childPid;
     inFg[qTail] = (getpgid(childPid) == fgPgrp);
     qTail++;
@@ -560,11 +555,7 @@ static BOOL lt_session_has_elevated_foreground(pid_t fgPgrp, pid_t childPid) {
         BOOL nodeInFg = inFg[qHead];
         qHead++;
 
-        if (nodeInFg && pid != fgPgrp) {
-            if (lt_pid_is_elevated(pid, childPid)) {
-                return YES;
-            }
-        }
+        if (nodeInFg && pid != fgPgrp && count < kMaxScan) found[count++] = pid;
 
         BOOL childInheritsFg = (pid != childPid && nodeInFg);
         pid_t children[64];
@@ -587,8 +578,7 @@ static BOOL lt_session_has_elevated_foreground(pid_t fgPgrp, pid_t childPid) {
             qTail++;
         }
     }
-
-    return NO;
+    return count;
 }
 
 @implementation LTSession
@@ -693,6 +683,8 @@ static BOOL lt_session_has_elevated_foreground(pid_t fgPgrp, pid_t childPid) {
     [terminalTitle release];
     [pendingTitleBytes release];
     [pendingWriteData release];
+    [containerID release];
+    [containerName release];
     [super dealloc];
 }
 
@@ -921,6 +913,7 @@ static BOOL lt_session_has_elevated_foreground(pid_t fgPgrp, pid_t childPid) {
     running = YES;
     exited = NO;
     elevated = NO;
+    containerGroup = 0;
     exitStatus = 0;
     exitStatusKnown = NO;
     [pendingWriteData setLength:0];
@@ -938,7 +931,7 @@ static BOOL lt_session_has_elevated_foreground(pid_t fgPgrp, pid_t childPid) {
     reapTimerTarget = proxy;
     lastActivity = [NSDate timeIntervalSinceReferenceDate];
     [self _paceReapTimer];
-    [self _refreshElevatedStateNotify:YES];
+    [self _refreshForegroundNotify:YES];
 
     return YES;
 }
@@ -1106,6 +1099,7 @@ static void *lt_reap(void *child) {
     }
     [self _readCapturedExitStatus];
     [self _setElevated:NO notify:(notify && wasRunning)];
+    [self _setContainer:NULL notify:(notify && wasRunning)];
 
     if (notify && wasRunning && delegate &&
         [delegate respondsToSelector:@selector(terminalSessionDidExit:status:)]) {
@@ -1140,6 +1134,48 @@ static void *lt_reap(void *child) {
         [delegate respondsToSelector:@selector(terminalSession:didChangeElevated:)]) {
         [delegate terminalSession:self didChangeElevated:elevated];
     }
+}
+
+- (NSString *)containerID { return running ? containerID : nil; }
+- (NSString *)containerName { return running ? containerName : nil; }
+
+- (void)_setContainer:(const LMContainerHelper *)found notify:(BOOL)notify {
+    if (!found) containerClient = 0;
+    NSString *next = found ? [NSString stringWithUTF8String:found->container] : nil;
+    if (next == containerID || [next isEqual:containerID]) return;
+    [containerID release];
+    containerID = [next copy];
+    [containerName release];
+    // A name that is no text, or was cut inside a letter, is not known.
+    containerName = found && found->name[0] ? [[NSString alloc] initWithUTF8String:found->name] : nil;
+    if (notify && [delegate respondsToSelector:@selector(terminalSessionDidChangeContainer:)])
+        [delegate terminalSessionDidChangeContainer:self];
+}
+
+// Whether to look for a container again. A program that is joined to one stays so until it ends or leaves the
+// foreground. `podman` joins some time after it starts, once an image has come for example, and a script can run
+// it at any time, but not without a sign on the screen. A tab at rest is not looked at.
+- (BOOL)_shouldLookForContainerInGroup:(pid_t)group {
+    if (group != containerGroup) return YES;
+    if (containerClient) return getpgid(containerClient) != containerClientGroup;
+    return [NSDate timeIntervalSinceReferenceDate] - containerLookedAt >= 1 &&
+        (containerExpected || lastActivity >= containerLookedAt);
+}
+
+- (void)_lookForContainerIn:(const pid_t *)pids count:(int)count group:(pid_t)group notify:(BOOL)notify {
+    LMContainerHelper helper, *found = NULL;
+    containerGroup = group;
+    containerLookedAt = [NSDate timeIntervalSinceReferenceDate];
+    containerExpected = NO;
+    for (int i = 0; i < count && !found; i++) {
+        if (!LMContainerIsProgram(pids[i], "podman")) continue;
+        containerExpected = YES;
+        if (!LMContainerOfClient(pids[i], &helper)) continue;
+        found = &helper;
+        containerClient = pids[i];
+        containerClientGroup = getpgid(pids[i]);
+    }
+    [self _setContainer:found notify:notify];
 }
 
 // A persistent shell owns a different PTY from the attached display client.
@@ -1254,10 +1290,23 @@ static BOOL lt_draws_its_input(const struct termios *tio) {
     paneShellPid = pid;
 }
 
-- (void)_refreshElevatedStateNotify:(BOOL)notify {
-    BOOL next = NO;
-    if (running && masterFd >= 0 && childPid > 0) {
-        next = lt_session_has_elevated_foreground([self foregroundGroup], paneShellPid ?: childPid);
+- (void)_refreshForegroundNotify:(BOOL)notify {
+    if (!running || masterFd < 0 || childPid <= 0) {
+        [self _setElevated:NO notify:notify];
+        [self _setContainer:NULL notify:notify];
+        return;
+    }
+    pid_t shell = paneShellPid ?: childPid;
+    pid_t group = [self foregroundGroup];
+    if (group <= 0) group = shell;
+    BOOL look = [self _shouldLookForContainerInGroup:group];
+    // Fast path: the leader alone often tells.
+    BOOL next = lt_pid_is_elevated(group, shell);
+    if (!next || look) {
+        pid_t pids[kMaxScan];
+        int count = lt_foreground_pids(group, shell, pids);
+        for (int i = 1; i < count && !next; i++) next = lt_pid_is_elevated(pids[i], shell);
+        if (look) [self _lookForContainerIn:pids count:count group:group notify:notify];
     }
     [self _setElevated:next notify:notify];
 }
@@ -1599,6 +1648,7 @@ static BOOL lt_draws_its_input(const struct termios *tio) {
     exited = YES;
     [self _readCapturedExitStatus];
     [self _setElevated:NO notify:YES];
+    [self _setContainer:NULL notify:YES];
 
     if (delegate && [delegate respondsToSelector:@selector(terminalSessionDidExit:status:)]) {
         [delegate terminalSessionDidExit:self status:exitStatus];
@@ -1625,7 +1675,7 @@ static BOOL lt_draws_its_input(const struct termios *tio) {
             [self _handleEOFOrExit];
         }
     } else {
-        [self _refreshElevatedStateNotify:YES];
+        [self _refreshForegroundNotify:YES];
         [self _paceReapTimer];
     }
 }

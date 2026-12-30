@@ -29,6 +29,7 @@ echo "=== [2/6] Building and running LTTerminalView AppKit tests under Xvfb ==="
 gcc $objc_flags \
     "$repo_dir/terminal/LTSession.m" \
     "$repo_dir/terminal/LTTerminalView.m" \
+    "$repo_dir/terminal/LTContainers.m" \
     "$repo_dir/terminal/LTSessionStore.m" \
     "$repo_dir/terminal/tests/test_view.m" \
     $gui_libs \
@@ -40,6 +41,7 @@ echo "=== [3/6] Building and running LTWindow status indicator tests under Xvfb 
 gcc $objc_flags -Wno-unused-parameter -I"$repo_dir/terminal" \
     "$repo_dir/terminal/LTSession.m" \
     "$repo_dir/terminal/LTTerminalView.m" \
+    "$repo_dir/terminal/LTContainers.m" \
     "$repo_dir/terminal/LTSessionStore.m" \
     "$repo_dir/terminal/LTManager.m" \
     "$repo_dir/terminal/LTWorkspace.m" \
@@ -54,6 +56,7 @@ echo "=== [4/6] Building and running TUI input conformance tests under Xvfb ==="
 gcc $objc_flags \
     "$repo_dir/terminal/LTSession.m" \
     "$repo_dir/terminal/LTTerminalView.m" \
+    "$repo_dir/terminal/LTContainers.m" \
     "$repo_dir/terminal/LTSessionStore.m" \
     "$repo_dir/terminal/tests/test_conformance.m" \
     $gui_libs \
@@ -64,6 +67,7 @@ echo "=== [5/6] Building and running assistant bridge tests ==="
 gcc $objc_flags $(pkg-config --cflags gio-2.0) -Wno-unused-parameter \
     "$repo_dir/terminal/LTSession.m" \
     "$repo_dir/terminal/LTTerminalView.m" \
+    "$repo_dir/terminal/LTContainers.m" \
     "$repo_dir/terminal/LTSessionStore.m" \
     "$repo_dir/terminal/LTBridge.m" \
     "$repo_dir/terminal/tests/test_bridge.m" \
@@ -73,15 +77,18 @@ gcc $objc_flags $(pkg-config --cflags gio-2.0) -Wno-unused-parameter \
 xvfb-run -a "$build_dir/test_bridge" "$repo_dir/terminal/tests/redaction.json"
 bash "$repo_dir/terminal/tests/run_store_tests.sh"
 
-echo "=== [6/6] Building the app and running Show in Terminal tests ==="
+echo "=== [6/6] Building the app and running Show in Terminal and container tests ==="
 ln -s "$repo_dir/terminal" "$repo_dir/kit" "$build_dir"
 (cd "$build_dir" && bash terminal/build.sh)
-mkdir -m 700 "$build_dir/home" "$build_dir/run"
-# A bus, a home and a session server of its own. It leaves nothing of them behind.
-HOME="$build_dir/home" XDG_RUNTIME_DIR="$build_dir/run" LUMEN_RUN="$build_dir/run" TMUX_TMPDIR="$build_dir/run" \
-    SHOW_TTY_LOG="$build_dir/show-tty.log" timeout 240 xvfb-run -a dbus-run-session -- \
-    python3 -B "$repo_dir/terminal/tests/test_show_tty.py" "$build_dir/build/terminal/LumenTerminal.app/LumenTerminal" || {
-        tail -n 40 "$build_dir/show-tty.log" >&2
-        exit 1
-    }
+for name in show_tty containers; do
+    # A bus, a home and a session server of its own. It leaves nothing of them behind.
+    own=$build_dir/$name
+    mkdir -m 700 "$own" "$own/home" "$own/run"
+    HOME="$own/home" XDG_RUNTIME_DIR="$own/run" LUMEN_RUN="$own/run" TMUX_TMPDIR="$own/run" \
+        TERMINAL_LOG="$own/log" timeout 240 xvfb-run -a dbus-run-session -- \
+        python3 -B "$repo_dir/terminal/tests/test_$name.py" "$build_dir/build/terminal/LumenTerminal.app/LumenTerminal" || {
+            tail -n 40 "$own/log" >&2
+            exit 1
+        }
+done
 echo "=== All LumenStep Terminal tests PASSED ==="

@@ -38,6 +38,7 @@ static int gFailed = 0;
 @end
 
 @interface NSObject (LTExpressiveTestProbes)
+- (int)currentStatusKind;
 - (NSView *)surface;
 - (unsigned)resolvedIconHex;
 - (CGFloat)currentIconScale;
@@ -229,6 +230,28 @@ int main(void) {
     [ctrl layoutViews];
     [button display];
     LT_ASSERT([[button accessibilityLabel] containsString:@"Elevated"], "Elevated state is named");
+
+    // In a container the tab has its name after the number. Elevated keeps the mark, and both are said.
+    NSString *plainTitle = [tab0 title];
+    [tab0 setTitle:@"bash — ~/work"];
+    [tab0 setContainerName:@"web"];
+    [ctrl layoutViews];
+    [button display];
+    LT_ASSERT([[tab0 displayTitle] hasSuffix:@"  Elevated · web · bash — ~/work"], "Elevated comes before the container");
+    LT_ASSERT([[button accessibilityLabel] containsString:@", elevated, in container web, tab 1 of 1"], "Both are said");
+    LT_ASSERT([(id)button currentStatusKind] == 1, "Elevated keeps the mark");
+    [tab0 setElevated:NO];
+    [ctrl layoutViews];
+    [button display];
+    LT_ASSERT([[tab0 displayTitle] hasSuffix:@"  web · bash — ~/work"], "The container is named after the number");
+    LT_ASSERT([[button accessibilityLabel] containsString:@", in container web, tab 1 of 1"], "The container is said");
+    LT_ASSERT([(id)button currentStatusKind] == 3, "A container has a mark of its own");
+    [tab0 setTitle:@"web"];
+    LT_ASSERT([[tab0 displayTitle] hasSuffix:@"  web"] && ![[tab0 displayTitle] containsString:@"·"],
+        "A tab called like its container says it once");
+    [tab0 setContainerName:nil];
+    [tab0 setTitle:plainTitle];
+    [tab0 setElevated:YES];
     [tab0 setExited:YES];
     [ctrl layoutViews];
     [button display];

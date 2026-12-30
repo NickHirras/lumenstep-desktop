@@ -9,6 +9,13 @@
 // ended, or when its terminal is not a pseudo-terminal (a console or a serial line shows no tab to go to).
 NSString *LATerminalOf(pid_t pid);
 
+// The terminal of this session that shows a process: its own, or for a process in a container the terminal
+// of the `podman` that shows the container's terminal it is on, or the container itself when it is on none.
+// A container numbers its terminals from 0 again, so the process's own record names no tab out here. Nil when
+// nothing shows it: a container started in the background, and a sandbox with terminals of its own. This one
+// looks through this account's processes, so ask it once for a process and not at every event.
+NSString *LATerminalShowing(pid_t pid);
+
 // The container that a systemd unit stands for, as the 64 hexadecimal digits Podman gives it, from the unit's
 // name alone ("libpod-<id>.scope"). Nil for any other unit, a conmon scope included, and for nil.
 NSString *LAContainerOfUnit(NSString *unit);

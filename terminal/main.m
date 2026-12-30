@@ -8,6 +8,7 @@
 #import "LTSession.h"
 #import "LTWorkspace.h"
 #import "LTSessionStore.h"
+#import "LTContainers.h"
 #import "../kit/LumenForm.h"
 #import "../kit/LumenLifetime.h"
 
@@ -21,6 +22,7 @@
     BOOL awaitingQuitConfirm;
     LTManager *manager;
     LTWorkspace *workspace;
+    LTContainers *containers;
     NSTimer *refresh;
     BOOL askingSessions;
     NSTask *lingerTask;
@@ -61,6 +63,7 @@
     [cliDirectory release];
     [cliTitle release];
     [cliTerminal release];
+    [containers release];
     [manager release];
     [workspace release];
     [windows release];
@@ -133,6 +136,8 @@
     [[mainMenu addItemWithTitle:@"Terminal" action:NULL keyEquivalent:@""] setSubmenu:appMenu];
     [self addItemTo:appMenu title:@"New Tab" action:@selector(newTab:) target:self
       keyEquivalent:@"T" modifierMask:ctrlShift];
+    containers = [[LTContainers alloc] initWithTarget:self action:@selector(newTabInContainer:)];
+    [containers keepItemIn:appMenu atIndex:1];
     [self addItemTo:appMenu title:@"New Window" action:@selector(newWindow:) target:self
       keyEquivalent:@"N" modifierMask:ctrlShift];
     [appMenu addItem:[NSMenuItem separatorItem]];
@@ -411,6 +416,21 @@
     LTWindowController *ctrl = [self activeController];
     if (!ctrl) [self newWindow:sender];
     else [ctrl newTab:sender];
+}
+
+- (void)addContainersToMenu:(NSMenu *)menu { [containers addItemToContextMenu:menu]; }
+
+- (void)newTabInContainer:(NSMenuItem *)sender {
+    NSDictionary *chosen = [sender representedObject];
+    LTWindowController *ctrl = [self activeController];
+    if ([ctrl isReviewing]) return;
+    NSString *cwd = [[ctrl activeTerminalView] workingDirectory];
+    if (!ctrl) {
+        ctrl = [[[LTWindowController alloc] initWithDelegate:self] autorelease];
+        [windows addObject:ctrl];
+    }
+    [ctrl openContainer:[chosen objectForKey:@"id"] name:[chosen objectForKey:@"name"] directory:cwd];
+    [[ctrl window] makeKeyAndOrderFront:nil];
 }
 
 - (void)closeActiveTab:(id)sender {

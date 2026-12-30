@@ -1417,23 +1417,6 @@ static NSString * const LAServiceHeaders[] = {@"Service",@"Scope",@"State",@"% o
 - (void)_stopInsertionTimer;
 @end
 
-// The terminal of a process, if it is one of this session's. A container numbers its terminals from 0 again, so
-// "/dev/pts/0" in there is not the tab that has that name out here.
-static NSString *terminalHere(LAProcessEntry *entry) {
-    NSString *terminal = LATerminalOf([entry pid]);
-    struct stat ours, its;
-    if (!terminal || stat("/dev/pts",&ours)) return terminal;
-    int number = [[terminal lastPathComponent] intValue];
-    for (int file = 0; file < 3; file++) {
-        char path[64];
-        snprintf(path,sizeof(path),"/proc/%d/fd/%d",[entry pid],file);
-        if (stat(path,&its) || !S_ISCHR(its.st_mode) || major(its.st_rdev) < 136 || major(its.st_rdev) > 143 ||
-            (int)((major(its.st_rdev)-136)*256 + minor(its.st_rdev)) != number) continue;
-        return its.st_dev == ours.st_dev ? terminal : nil;
-    }
-    return LAContainerOf([entry pid]) ? nil : terminal;
-}
-
 @implementation LAMonitor
 - (BOOL)isFlipped { return YES; }
 - (BOOL)isOpaque { return YES; }
@@ -1630,7 +1613,7 @@ static NSString *terminalHere(LAProcessEntry *entry) {
     LAProcessEntry *one = [self acted];
     if (![[one identity] isEqual:placed]) {
         [placed release]; placed = [[one identity] copy];
-        inTerminal = terminalHere(one) != nil;
+        inTerminal = LATerminalShowing([one pid]) != nil;
     }
     return inTerminal;
 }
@@ -2945,7 +2928,7 @@ static NSString *askTerminal(NSString *terminal, BOOL *none) {
 }
 - (void)findTab:(LAProcessEntry *)lead {
     NSAutoreleasePool *pool = [NSAutoreleasePool new];
-    NSString *terminal = [lead stillMatches] ? terminalHere(lead) : nil, *failure = nil;
+    NSString *terminal = [lead stillMatches] ? LATerminalShowing([lead pid]) : nil, *failure = nil;
     BOOL none = NO;
     if (!terminal) failure = [lead stillMatches]
         ? [NSString stringWithFormat:@"%@ is no longer in a terminal.",[lead name]] : kQuitAlready;

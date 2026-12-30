@@ -3,6 +3,7 @@
 #import "../kit/LumenTabStrip.h"
 #import "../kit/LumenIcons.h"
 #import "../kit/LumenLayout.h"
+#import "../kit/LumenAccessibleCollection.h"
 
 static CGFloat ltScale(void) {
     return MAX(1, MIN(2, [[NSUserDefaults standardUserDefaults] doubleForKey:@"LumenTextScale"]));
@@ -65,10 +66,29 @@ static LTTool *ltTool(NSView *host, id owner, SEL action, NSString *name, NSStri
     return ltMakeTool([LTTool class], host, owner, action, name, text, icon);
 }
 
+// New Tab, with its other kinds on Shift+F10 and a right click.
+@interface LTNewTabTool : LTTool
+@end
+
+@implementation LTNewTabTool
+- (NSMenu *)menuForEvent:(NSEvent *)event {
+    (void)event;
+    LTWindowController *ctrl = [self target];
+    if ([ctrl isReviewing]) return nil;
+    NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"New Tab"] autorelease];
+    [[menu addItemWithTitle:@"New Tab" action:@selector(newTab:) keyEquivalent:@""] setTarget:ctrl];
+    if ([[ctrl delegate] respondsToSelector:@selector(addContainersToMenu:)])
+        [[ctrl delegate] addContainersToMenu:menu];
+    return menu;
+}
+- (NSMenu *)lumenContextMenuForEvent:(NSEvent *)event { return [self menuForEvent:event]; }
+@end
+
 typedef enum {
     LTTabStatusRunning = 0,
     LTTabStatusElevated = 1,
-    LTTabStatusExited = 2
+    LTTabStatusExited = 2,
+    LTTabStatusContainer = 3
 } LTTabStatusKind;
 
 @class LTTabButton;
@@ -165,7 +185,9 @@ typedef enum {
 }
 - (LTTabStatusKind)currentStatusKind {
     if ([item hasExited]) return LTTabStatusExited;
+    // Elevated matters more. The label still names the container.
     if ([item isElevated]) return LTTabStatusElevated;
+    if ([item containerName]) return LTTabStatusContainer;
     return LTTabStatusRunning;
 }
 - (void)setPointerDown:(BOOL)down dragging:(BOOL)isDragging {
@@ -224,6 +246,8 @@ typedef enum {
                                                keyEquivalent:@""] autorelease];
     [newItem setTarget:ctrl];
     [menu addItem:newItem];
+    if ([[ctrl delegate] respondsToSelector:@selector(addContainersToMenu:)])
+        [[ctrl delegate] addContainersToMenu:menu];
 
     [menu addItem:[NSMenuItem separatorItem]];
 
@@ -356,8 +380,8 @@ typedef enum {
         [facePath stroke];
     }
 
-    // Expressive status indicator: green circle (running), red rounded square
-    // (elevated), open ring (exited), with active tonal halo and press physics.
+    // Expressive status indicator: green circle (running), box (in a container), red
+    // rounded square (elevated), open ring (exited), with active tonal halo and press physics.
     CGFloat leadSlot = 18.0;
     CGFloat trailPad = round((CGFloat)LMSpace3 * ltScale());
     BOOL hasClose = close && ![close isHidden];
@@ -380,7 +404,7 @@ typedef enum {
         ? (marked ? palette.mutedStrong : palette.outline)
         : ((statusKind == LTTabStatusElevated) ? palette.critical : palette.success);
 
-    if (statusKind != LTTabStatusExited && haloProgress > 0.01) {
+    if (statusKind != LTTabStatusExited && statusKind != LTTabStatusContainer && haloProgress > 0.01) {
         CGFloat haloSize = 13.0 * glyphScale;
         NSRect haloRect = NSMakeRect(cx - haloSize * 0.5, cy - haloSize * 0.5, haloSize, haloSize);
         CGFloat haloAlpha = (statusKind == LTTabStatusElevated ? 0.20 : 0.16) * haloProgress;
@@ -399,6 +423,11 @@ typedef enum {
         [ring setLineWidth:1.5];
         [LMRawColor(dotHex) setStroke];
         [ring stroke];
+    } else if (statusKind == LTTabStatusContainer) {
+        // As large as the halo of the other marks.
+        CGFloat side = 13.0 * glyphScale;
+        LMDrawIcon(LMIconPackage, NSMakeRect(cx - side * 0.5, cy - side * 0.5, side, side),
+                   LMRawColor(marked ? palette.accentText : palette.mutedStrong), isRTL);
     } else if (statusKind == LTTabStatusElevated) {
         [LMRawColor(dotHex) setFill];
         [[NSBezierPath bezierPathWithRoundedRect:dot xRadius:2.0 yRadius:2.0] fill];
@@ -439,7 +468,7 @@ typedef enum {
     mark = [[[LMPillMark alloc] initWithFrame:NSZeroRect] autorelease];
     [docView addSubview:mark positioned:NSWindowBelow relativeTo:nil];
 
-    add = ltTool(self, ctrl, @selector(newTab:), @"New Tab", @"", LMIconPlus);
+    add = ltMakeTool([LTNewTabTool class], self, ctrl, @selector(newTab:), @"New Tab", @"", LMIconPlus);
     [add setTonal:YES];
     allTabs = [[[LMTabOverflowButton alloc] initWithFrame:NSZeroRect] autorelease];
     [allTabs setTarget:self];
@@ -899,7 +928,7 @@ typedef enum {
 
     NSRect targetRect = NSZeroRect;
     NSRect activeRect = NSZeroRect;
-    BOOL addedTab = NO;
+    BOOL addedTab = NO, renamed = NO;
     for (NSInteger i = 0; i < count; i++) {
         LTTerminalTab *item = [tabs objectAtIndex:(NSUInteger)i];
         NSNumber *key = [NSNumber numberWithUnsignedInteger:[item tabNumber]];
@@ -930,8 +959,12 @@ typedef enum {
         [button->close setTabActive:(i == active)];
         [button->close setTextScale:scale];
         [button setFont:LMFont(LMTypeLabelSize * scale, NO)];
+        NSString *status = [item hasExited] ? @"exited" : [item isElevated] ? @"elevated" : @"running";
+        if ([item containerName]) status = [NSString stringWithFormat:@"%@in container %@",
+            [item isElevated] ? @"elevated, " : @"", [item containerName]];
         NSString *name = [NSString stringWithFormat:@"%@, %@, tab %ld of %ld", [item displayTitle],
-            [item hasExited] ? @"exited" : [item isElevated] ? @"elevated" : @"running", (long)i + 1, (long)count];
+            status, (long)i + 1, (long)count];
+        renamed = renamed || ![name isEqual:[button command]];
         [button configure:name label:[item displayTitle] selected:(i == active) palette:colors];
         [button->close configure:[@"Close " stringByAppendingString:[item displayTitle]] label:@"" selected:NO palette:colors];
         if (i == active) activeRect = slotRect;
@@ -963,6 +996,9 @@ typedef enum {
     lastFilterState = filterActive;
     if (NSWidth(b) > 0) previousWidth = NSWidth(b);
     [self setNeedsDisplay:YES];
+    // A program changes what a tab is without an event, after which a screen reader looks by itself.
+    if (renamed) [[NSNotificationCenter defaultCenter]
+        postNotificationName:LMAccessibilityCollectionChangedNotification object:self];
 }
 - (void)dragTab:(LTTerminalTab *)item event:(NSEvent *)event {
     NSPoint startWin = [event locationInWindow];

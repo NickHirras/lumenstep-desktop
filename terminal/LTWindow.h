@@ -15,6 +15,7 @@
     NSString *title;
     BOOL exited;
     BOOL elevated;
+    NSString *containerName;
     NSUInteger tabNumber;
 }
 - (id)initWithView:(LTTerminalView *)view tabNumber:(NSUInteger)num;
@@ -29,6 +30,9 @@
 - (void)setExited:(BOOL)flag;
 - (BOOL)isElevated;
 - (void)setElevated:(BOOL)flag;
+// The container its focused pane is in, or nil.
+- (NSString *)containerName;
+- (void)setContainerName:(NSString *)name;
 - (NSUInteger)tabNumber;
 @end
 
@@ -113,6 +117,7 @@
 
 // Panes and workspaces
 - (void)openSession:(NSString *)sessionID host:(NSString *)host directory:(NSString *)cwd;
+- (void)openContainer:(NSString *)container name:(NSString *)name directory:(NSString *)cwd;
 - (void)openCommand:(NSString *)program arguments:(NSArray *)args directory:(NSString *)cwd title:(NSString *)title hold:(BOOL)hold;
 - (void)splitRight:(id)sender;
 - (void)splitBelow:(id)sender;
@@ -152,6 +157,7 @@
 @end
 
 @interface NSObject (LTWindowControllerDelegate)
+- (void)addContainersToMenu:(NSMenu *)menu;
 - (void)terminalWindowDidChangeTabs:(LTWindowController *)controller;
 - (void)terminalWindowWillPark:(LTWindowController *)controller;
 - (void)terminalWindowWillClose:(LTWindowController *)controller;
