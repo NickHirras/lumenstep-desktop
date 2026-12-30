@@ -415,7 +415,13 @@ def check():
             wait_page('Users')
             for _ in range(12):
                 move('scroll-up')
-            compact_click(90,225)  # The first row, back at the top
+            # Navigation arrows now share the search heading. Exercise both
+            # top rows in the installed sidebar after scrolling back up.
+            compact_click(90,177)
+            wait_page('Network')
+            compact_click(90,213)
+            wait_page('Firewall')
+            compact_click(90,177)
             wait_page('Network')
             activate('tap to click')
             move('900 630')
