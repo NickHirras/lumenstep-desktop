@@ -693,7 +693,7 @@ class LayerTest(unittest.TestCase):
             os.kill(layers.process.pid, signal.SIGCONT)
         desktop.tick()
         layers.send('launcherResults', output='VANISHED-1', show=True,
-                    groups=['All Apps'], rows=[], total=0, query='',
+                    groups=['All Apps'], rows=[], keys=[], query='',
                     group=0, start=0, sequence=1)
         pump(.4)
         self.assertIs(desktop.layers, layers)

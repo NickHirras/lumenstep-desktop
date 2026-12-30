@@ -44,6 +44,9 @@ for line in sys.stdin:
             send(5, 7, now, 0, delta, step & 0xffffffff)  # axis_discrete
         else:
             send(5, 3, now, 0, delta)  # axis
+    elif line.strip() == 'finger-stop':
+        send(5, 5, 1)
+        send(5, 6, now, 0)  # axis_stop
     elif line.strip() in ('scroll-down', 'scroll-up'):
         send(5, 3, now, 0, (256 * (15 if line.strip() == 'scroll-down' else -15)) & 0xffffffff)
     elif line.strip() in ('down', 'up'):

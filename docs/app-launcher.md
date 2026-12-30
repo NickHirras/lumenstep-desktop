@@ -5,6 +5,7 @@ The shortcut fires on release, so you can still use Super with another key.
 The grid at the left of the dock opens the same view. In a dock at the side of the screen it is at the lower end.
 
 - Type a name, keyword or description. Use the arrow keys to select an app in the grid, Enter to open it and Esc to close the launcher. With no matching app, choose **Show all apps** to clear the search and category.
+- Scroll through the apps with a mouse wheel, two fingers on a touchpad, one finger on a touchscreen or the scroll bar. Scrolling never changes the selected app. Click or tap an app to open it. The next arrow key goes on from the selected app and brings it back into view.
 - A search can also bring [answers, your own content and Ask Assistant](#answers-and-recall) as full-width rows. Press Down from the last line of apps to reach them and Up to return. Enter opens the selected row.
 - Click the category control or cycle through categories with Ctrl+← and Ctrl+→.
 - Click **Pin to Dock** or press Ctrl+P to toggle the selected app. Right-click a pinned icon to select a window, start another when the app supports it, close windows or choose **Unpin from Dock**. Unpinning leaves the application installed, and a running app stays in the Dock, after the divider.

@@ -348,6 +348,8 @@ Let users keep everyday folders one click away and act directly on apps from the
 
 Tap Super on release without a chord to toggle **All Apps** on the active output. Focus local search. Start with an alphabetical app grid and categories. Use the XDG menu and visible GIO desktop entries. Rank exact name, prefix, word starts, then keyword and description matches, resolving ties by localized name. Keep category filters visible. An empty result with no local answer offers **Show all apps**, clearing both query and category. Arrows navigate, Return launches or activates, Escape closes and returns focus. Ctrl+Left/Right changes category, Ctrl+P toggles a pin on a selected app, Ctrl+Shift+Left/Right moves a pin. Launch through desktop entry activation with the initiating event's activation token where supported.
 
+**Scrolling moves the apps, never the selection.** A wheel, touchpad, finger or the scroll bar follows [Scrolling](#scrolling), from anywhere on the launcher's layer. The highlight stays on its app, also out of sight. Hover follows the pointer. A press selects the app under it and release opens it. Arrows and Page Up/Down continue from the selected app and bring it into view. A new query or category starts at the top. A pin or a late row leaves the scroll position alone. **Acceptance.** Run `bash desktop/launcher-scroll-test`.
+
 For non-empty queries, resolve local non-app rows in `< 10 ms` with zero network traffic:
 
 1. **Direct local answers first.** Place an inline math, number-base or unit-conversion result (`Return` copies the value with tabular numerals and closes) or an offline `define <word>` WordNet/GCIDE gloss (`Return` opens **Dictionary** to the headword) above matching applications so a direct query acts in one keystroke.

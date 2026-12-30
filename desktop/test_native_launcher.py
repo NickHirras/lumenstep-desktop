@@ -50,20 +50,48 @@ class NativeLauncherTest(unittest.TestCase):
         self.launcher.dispatch(dict(kind='activate', key=GRID, output='screen'))
         message = self.layers.send.call_args.kwargs
         self.assertTrue(message['show'])
-        self.assertEqual(message['total'], 25)
-        self.assertEqual(len(message['rows']), 20)
-        self.assertTrue(message['rows'][2]['pinned'])
-        self.assertFalse(message['rows'][3]['pinned'])
+        self.assertEqual(message['keys'], self.keys)
+        self.assertEqual([row['key'] for row in message['rows']], self.keys[:20])
+        self.assertEqual((message['pins'], message['fixed']), (self.keys[:3], SETTINGS))
         with patch('native_launcher.GLib.idle_add') as idle:
             for seq, query in enumerate(('a', 'ab', 'abc'), 1):
-                self.launcher.dispatch(dict(kind='launcherQuery', query=query, sequence=seq, group=1, start=22))
+                self.launcher.dispatch(dict(kind='launcherQuery', query=query, sequence=seq, group=1))
             idle.assert_called_once()
             idle.call_args.args[0]()
         self.apps.catalog.search.assert_called_with('abc', 'Other')
         message = self.layers.send.call_args.kwargs
         self.assertEqual(message['sequence'], 3)
         self.assertFalse(message['show'])
-        self.assertEqual([row['key'] for row in message['rows']], self.keys[22:])
+        self.assertEqual([row['key'] for row in message['rows']], self.keys[:20])
+
+    def test_scrolling_loads_apps_and_searches_nothing(self):
+        self.launcher.toggle()
+        self.apps.catalog.search.reset_mock()
+        self.layers.send.reset_mock()
+        scroll = lambda **change: self.launcher.dispatch(
+            dict(dict(kind='launcherRows', sequence=0, start=15, count=40), **change))
+        scroll()
+        self.apps.catalog.search.assert_not_called()
+        self.assertEqual(self.layers.send.call_args.args, ('launcherRows',))
+        message = self.layers.send.call_args.kwargs
+        self.assertEqual((message['sequence'], message['start']), (0, 15))
+        self.assertEqual([row['key'] for row in message['rows']], self.keys[15:])
+        # A pin changes while the list is scrolled. The apps in sight stay loaded.
+        self.launcher.results()
+        message = self.layers.send.call_args.kwargs
+        self.assertEqual((message['start'], len(message['rows'])), (15, 10))
+        # An answer to a scroll of the last query, or to a wild one, does no harm.
+        self.layers.send.reset_mock()
+        scroll(sequence=7)
+        self.layers.send.assert_not_called()
+        scroll(start=-4, count=10**9)
+        self.assertEqual([row['key'] for row in self.layers.send.call_args.kwargs['rows']], self.keys)
+        # The next query starts at the top.
+        with patch('native_launcher.GLib.idle_add'):
+            self.launcher.dispatch(dict(kind='launcherQuery', query='a', sequence=1, group=0))
+            scroll(sequence=1)
+        self.launcher.results()
+        self.assertEqual(self.layers.send.call_args.kwargs['start'], 0)
 
     def test_stale_catalog_and_fixed_tiles(self):
         self.launcher.toggle()
@@ -266,7 +294,7 @@ class LauncherAnswersTest(RecallFixture):
     def type(self, query):
         """Send one query as LumenShell does. Return its rows and how long the main loop was busy."""
         self.sequence += 1
-        self.launcher.dispatch(dict(kind='launcherQuery', query=query, sequence=self.sequence, group=0, start=0))
+        self.launcher.dispatch(dict(kind='launcherQuery', query=query, sequence=self.sequence, group=0))
         self.launcher.pending = False
         begun = time.perf_counter()
         self.launcher.results()
@@ -311,7 +339,7 @@ class LauncherAnswersTest(RecallFixture):
         self.apps.catalog.search.return_value = ['files.desktop']
         self.assertEqual(self.kinds('files'), ['assistant'])
         sent = self.layers.send.call_args.kwargs
-        self.assertEqual(([row['key'] for row in sent['rows']], sent['total']), (['files.desktop'], 1))
+        self.assertEqual(([row['key'] for row in sent['rows']], sent['keys']), (['files.desktop'],) * 2)
         self.assertEqual(self.kinds(''), [])
         self.assertEqual(self.kinds('   '), [])
 

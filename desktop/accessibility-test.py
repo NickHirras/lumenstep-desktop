@@ -133,7 +133,7 @@ def shell_search():
 
             def results(sequence, names):
                 send('launcherResults', output=output, show=sequence == 0, sequence=sequence,
-                     groups=['Applications'], total=len(names),
+                     groups=['Applications'], keys=names,
                      rows=[dict(key=name, title=name, image=icon) for name in names])
 
             results(0, ['Calendar', 'Café'])

@@ -44,6 +44,10 @@ from opening import Opening
 from tile_pairs import is_pair_key, pair_accessible_label, pair_id_from_key
 
 
+FIRST_ROWS = 20  # Fills the card, five apps wide and four high.
+MAX_ROWS = 100
+
+
 def _browser():
     return Gio.AppInfo.get_default_for_uri_scheme('https')
 
@@ -736,7 +740,7 @@ class NativeLauncher:
             self.search = None
             return
         self.search = dict(output=output or next(iter(self.layers.sizes), None),
-                           query='', group=0, start=0, sequence=0)
+                           query='', group=0, start=0, count=FIRST_ROWS, sequence=0)
         self.recall.forget()
         self.files.forget()
         self.web.forget()
@@ -757,12 +761,13 @@ class NativeLauncher:
         state['group'] %= len(groups)
         group = groups[state['group']] if state['group'] else None
         keys = self.apps.catalog.search(state['query'], group)
-        start = state['start'] = max(0, min(state['start'], len(keys)-1))
-        pins = set(self.keys())
-        rows = [dict(self.tile(k), pinned=k in pins, fixed=k == SETTINGS)
-                for k in keys[start:start+20]]
-        self.layers.send('launcherResults', **state, groups=groups, rows=rows, total=len(keys),
-                         extras=self.extras(state['query'].strip()), show=show)
+        state['keys'] = keys
+        self.layers.send('launcherResults', **state, groups=groups, rows=self.rows(state), pins=self.keys(),
+                         fixed=SETTINGS, extras=self.extras(state['query'].strip()), show=show)
+
+    def rows(self, state):
+        """The apps around the part of the list in sight. LumenShell asks for others as it scrolls."""
+        return [self.tile(key) for key in state['keys'][state['start']:state['start']+state['count']]]
 
     # Rows beside the apps
 
@@ -1007,10 +1012,16 @@ class NativeLauncher:
                     action()
             elif kind == 'launcherQuery':
                 self.search.update(query=message['query'][:256], group=message['group'],
-                                   start=message['start'], sequence=message['sequence'])
+                                   start=0, count=FIRST_ROWS, sequence=message['sequence'])
                 if not self.pending:
                     self.pending = True
                     GLib.idle_add(self.results)
+            elif kind == 'launcherRows':
+                state = self.search
+                if message['sequence'] == state['sequence'] and not self.pending:
+                    state.update(start=max(0, message['start']), count=max(0, min(message['count'], MAX_ROWS)))
+                    self.layers.send('launcherRows', sequence=state['sequence'], start=state['start'],
+                                     rows=self.rows(state))
             elif key in self.apps.catalog.apps:
                 if kind == 'launcherOpen':
                     if self.apps.status(key)[0] > 1:

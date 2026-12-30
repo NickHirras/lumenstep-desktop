@@ -1,0 +1,38 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Scroll All Apps in a headless session with a wheel, a touchpad, a made-up
+# touchscreen and the scroller, and check that the selection stays on its app.
+# Needs ./lumen desktop-native-test or another run that built the image.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+image=${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}
+toolchain=${LUMEN_TOOLCHAIN_IMAGE:-localhost/lumen-labwc-toolchain}
+out=$PWD/build/launcher-scroll
+rm -rf "$out" && mkdir -p "$out"
+podman run --rm --network=none -v "$PWD/desktop:/desktop:ro" -v "$out:/out" "$toolchain" bash -ec '
+    gcc -shared -fPIC -O2 -Wall -Wextra -DWLR_USE_UNSTABLE -o /out/test-touch.so /desktop/test-touch.c \
+        $(pkg-config --cflags wlroots-0.18 wayland-server) -ldl'
+podman run --rm --init --network=none --cpus=4 --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+    -e HOME=/tmp -v "$PWD/desktop:/work/desktop:ro" -v "$PWD/kit:/work/kit:ro" \
+    -v "$PWD/theme:/work/theme:ro" -v "$PWD/Makefile:/work/Makefile:ro" -v "$out:/out" "$image" bash -ec '
+        cd /work
+        make -s T=/out/Lumen.theme /out/Lumen.theme/Lumen
+        bash desktop/build-shell /out/LumenShell.app'
+podman run --rm --init --network=none --cpus=4 --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+    --security-opt mask=/usr/bin/Xwayland \
+    -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime \
+    -e WLR_RENDERER=pixman -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 \
+    -e LUMEN_SESSION=1 -e LUMEN_DESKTOP=1 -e LUMEN_NATIVE=1 -e GDK_BACKEND=wayland \
+    -e LUMEN_RUN=/tmp/runtime -e LUMEN_TEST=1 \
+    -v "$PWD/desktop:/desktop:ro" -v "$PWD/docs/hig/tokens.json:/opt/lumen/tokens.json:ro" \
+    -v "$out/Lumen.theme:/work/build/Lumen.theme:ro" -v "$out/LumenShell.app:/opt/LumenShell.app:ro" \
+    -v "$out/test-touch.so:/test-touch.so:ro" -v "$out:/out" "$image" bash -ec '
+        mkdir -p -m 700 "$XDG_RUNTIME_DIR" "$HOME/GNUstep/Library" "$HOME/.config"
+        python3 /desktop/decorations.py
+        cp -r /desktop/config /tmp/config
+        export PATH="/opt/lumen:$PATH" LD_LIBRARY_PATH=/opt/lumen
+        timeout 180 dbus-run-session -- env LD_PRELOAD=/test-touch.so /opt/lumen/labwc-native -C /tmp/config \
+            -S "bash -c \"wlr-randr --output HEADLESS-1 --custom-mode 1440x900; python3 -Bu /desktop/test_launcher_scroll.py >/out/session.log 2>&1 && touch /out/passed; labwc-native --exit\"" \
+            2>/out/labwc.log || true'
+cat "$out/session.log"
+test -f "$out/passed" || { tail -20 "$out/labwc.log"; exit 1; }
