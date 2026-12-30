@@ -222,9 +222,11 @@ def app_network_access(driver):
     driver.focused('Check Apps')
     assert driver.press('space') == command('apps')
     push(driver, enabled=False, apps=[app, fixed])
-    assert fixed['reason'] in driver.names()
+    assert f"Flatpak · {fixed['reason']}" in driver.names()
     assert driver.node(toggle).get_state_set().contains(Atspi.StateType.CHECKED)
     driver.focused('Refresh Apps')
+    driver.key('Tab')
+    driver.focused('Filter apps')
     driver.key('Tab')
     driver.focused(toggle)
     assert driver.press('space') == []
@@ -238,7 +240,7 @@ def app_network_access(driver):
     assert driver.press('space', 'Tab', 'space') == command('app', id=app['id'], allowed=False)
     push(driver, enabled=False, apps=[dict(app, allowed=False), fixed])
     assert not driver.node(toggle).get_state_set().contains(Atspi.StateType.CHECKED)
-    assert 'Network access blocked.' in driver.names()
+    assert 'Flatpak · Network access blocked.' in driver.names()
     driver.shot('firewall-apps')
     assert click_name(driver, toggle) == []
     assert 'Restore Flatpak Network Permissions?' in driver.names()
@@ -248,8 +250,78 @@ def app_network_access(driver):
     assert driver.press('space') == []
     push(driver, enabled=False, apps=[])
     assert click_name(driver, 'Block Access') == []
-    assert 'No Flatpak apps installed.' in driver.names()
+    assert 'No apps found.' in driver.names()
     print('Flatpak access with firewall off, read-only permission, cancel, block, restore and app removal during review')
+
+
+def mixed_app_network_access(driver):
+    snap = dict(id='snap:opaque-key', identifier='sample-player', name='Sample Player', kind='snap',
+                allowed=True, editable=True)
+    native = dict(id='native:opaque-key', identifier='example-maps.desktop', name='Example Maps',
+                  kind='native', allowed=True, editable=True)
+    classic = dict(id='snap:classic-key', identifier='sample-builder', name='Sample Builder', kind='snap',
+                   allowed=True, editable=False, reason='Classic confinement gives this app network access.')
+    flatpak = dict(id='org.example.Photos', identifier='org.example.Photos', name='Example Photos',
+                   kind='flatpak', allowed=True, editable=True)
+    push(driver, apps=[flatpak, snap, classic, native])
+    driver.goto('app network access')
+    driver.shot('firewall-apps-all')
+    note = 'Couldn’t read Flatpak apps. Refresh to try again.'
+    push(driver, apps=[snap, classic, native], appsNote=note)
+    driver.goto('app network access')
+    assert note in driver.names()
+    assert f"Snap · {classic['reason']}" in driver.names()
+    assert 'Network access for Sample Builder' not in driver.names()
+    snap_toggle = 'Network access for Sample Player'
+    driver.shot('firewall-apps-mixed')
+    assert click_name(driver, snap_toggle) == []
+    assert 'Block Snap Network Access?' in driver.names()
+    assert any('everyone on this computer' in name and 'an administrator' in name
+               and snap['identifier'] in name and 'Restart the app and its services' in name for name in driver.names())
+    driver.shot('firewall-snap-review')
+    assert driver.press('Return') == []
+    driver.focused(snap_toggle)
+    assert driver.press('space', 'Tab', 'space') == command('app', id=snap['id'], allowed=False)
+    push(driver, apps=[dict(snap, allowed=False), classic, native], appsNote=note)
+    assert click_name(driver, snap_toggle) == []
+    assert any('previously connected network permissions' in name for name in driver.names())
+    assert click_name(driver, 'Restore Access') == command('app', id=snap['id'], allowed=True)
+
+    others = [dict(id=f'flatpak:app{i}', name=f'Installed App {i}', kind='flatpak', allowed=True)
+              for i in range(45)]
+    apps = others + [snap, classic, native]
+    push(driver, apps=apps, appsNote=note)
+    assert 'Showing 40 of 48 apps' in driver.names()
+    driver.goto('app network access')
+    driver.key('Tab')
+    driver.focused('Filter apps')
+    driver.type('native maps')
+    assert 'native maps' in driver.typed()
+    assert 'Installed App 0' not in driver.names()
+    push(driver, apps=apps, appsNote=note)
+    assert 'native maps' in driver.typed()
+    native_toggle = 'Run Offline for Example Maps'
+    driver.key('Tab')
+    driver.focused(native_toggle)
+    assert not driver.node(native_toggle).get_state_set().contains(Atspi.StateType.CHECKED)
+    assert driver.press('space') == []
+    assert 'Run App Offline?' in driver.names()
+    assert any('New LumenStep launches' in name and 'Terminal launches' in name and native['identifier'] in name
+               and 'sound' in name and 'desktop services' in name for name in driver.names())
+    driver.shot('firewall-native-review')
+    assert click_name(driver, 'Run Offline') == command('app', id=native['id'], allowed=False)
+    push(driver, apps=others + [snap, classic, dict(native, allowed=False)], appsNote=note)
+    assert driver.node(native_toggle).get_state_set().contains(Atspi.StateType.CHECKED)
+    assert click_name(driver, native_toggle) == []
+    assert click_name(driver, 'Turn Off') == command('app', id=native['id'], allowed=True)
+    push(driver, apps=apps, appsNote=note)
+    driver.key('Shift+Tab')
+    driver.focused('Filter apps')
+    driver.key('Escape')
+    assert 'Showing 40 of 48 apps' in driver.names()
+    assert click_name(driver, 'Show More Apps') == []
+    assert native_toggle in driver.names()
+    print('mixed app sources, partial results, Snap scope, native preference, searching and expanding the app list')
 
 
 def check_appearance(driver):
@@ -274,6 +346,8 @@ def check_appearance(driver):
     driver.goto('app network access')
     driver.focused('Refresh Apps')
     driver.key('Tab')
+    driver.focused('Filter apps')
+    driver.key('Tab')
     driver.focused('Network access for Example Photos')
     assert driver.press('space') == []
     driver.focused('Cancel')
@@ -290,7 +364,7 @@ driver = Driver(LUMEN_REDUCED_MOTION='YES')
 try:
     driver.resize(1100, 860)
     for check in (opens_and_checks_status, share_and_stop, cancel_or_broaden, advanced_diagnostics,
-                  forwarded_rule, app_network_access, check_appearance):
+                  forwarded_rule, app_network_access, mixed_app_network_access, check_appearance):
         check(driver)
 except AssertionError:
     print('last messages:', driver.last, 'names:', driver.names())

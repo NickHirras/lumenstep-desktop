@@ -12,4 +12,14 @@
     </defaults>
     <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/lumenstep/firewall/service.py</annotate>
   </action>
+  <action id="org.lumenstep.firewall.snap">
+    <description>Change Snap network permissions for everyone</description>
+    <message>Authenticate to change Snap network access for all accounts on this computer.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/lumenstep/firewall/snaps.py</annotate>
+  </action>
 </policyconfig>

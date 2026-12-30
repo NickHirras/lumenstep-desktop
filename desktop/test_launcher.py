@@ -332,6 +332,49 @@ assert Pins(['first.desktop']).order == ['first.desktop']
         for text in said + errors:
             self.assertNotRegex(text, r'Errno|/usr|/home')
 
+    def test_recent_documents_respect_offline_launches(self):
+        from unittest.mock import Mock, patch
+        import launcher
+
+        app = launcher.Launcher.__new__(launcher.Launcher)
+        app.launch_offline = Mock(return_value=True)
+        with patch.object(launcher, 'open_item_default') as open_default:
+            app._open_recent('example.desktop', '/home/user/report')
+            app.launch_offline.assert_called_once_with('example.desktop', args=('/home/user/report',))
+            open_default.assert_not_called()
+
+    def test_offline_policy_owns_the_launch_without_falling_back(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        import gi
+        gi.require_version('GtkLayerShell', '0.1')
+        import launcher
+
+        key = 'paper.desktop'
+        info = Mock()
+        app = launcher.Launcher.__new__(launcher.Launcher)
+        app.desktop = SimpleNamespace(settings=Mock())
+        app.programs = None
+        app.catalog = SimpleNamespace(apps={key: info}, native={})
+        app.native = {}
+        native = launcher.offline_control()
+
+        class ImmediateThread:
+            def __init__(self, *, target, **_):
+                self.target = target
+
+            def start(self):
+                self.target()
+
+        with patch.object(native, 'blocked', return_value=True), patch.object(
+                native, 'launch', side_effect=native.AppError(native.NOT_STARTED)) as isolated, patch.object(
+                launcher.threading, 'Thread', ImmediateThread), patch.object(
+                launcher.GLib, 'idle_add', side_effect=lambda call, arg: call(arg)):
+            app.launch(key)
+            isolated.assert_called_once_with(info, action=None, args=(), token='', restore_env=None)
+            app.desktop.settings.error.assert_called_once_with(native.NOT_STARTED)
+            info.launch.assert_not_called()
+
     def test_a_folder_that_answers_late_does_not_hold_up_the_dock(self):
         sys.path.insert(0, str(HERE))
         self.addCleanup(sys.path.remove, str(HERE))

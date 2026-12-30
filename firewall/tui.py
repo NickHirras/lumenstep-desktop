@@ -7,7 +7,7 @@ import sys
 import textwrap
 import unicodedata
 
-from cli import (FirewallError, PROFILES, SCOPES, app_line, checked, duration_minutes, firewall_state,
+from cli import (FirewallError, PROFILES, SCOPES, app_line, app_scope, checked, duration_minutes, firewall_state,
                  on_network, pending_request, rule_line, rule_request, status_lines, terminal_text)
 
 
@@ -223,7 +223,10 @@ class FirewallScreen:
         if self.tab == 3:
             self.apps = []
             try:
-                self.apps = checked(self.send, {'op': 'apps'})['apps']
+                inventory = checked(self.send, {'op': 'apps'})
+                self.apps = inventory['apps']
+                if not self.notice and inventory.get('appsNote'):
+                    self.notice = inventory['appsNote']
             except (FirewallError, OSError) as exc:
                 self.notice = str(exc)
         if self.tab == 1:
@@ -260,7 +263,7 @@ class FirewallScreen:
         offset = max(0, index - self.page + 1)
         self.visible = {}
         if not rows:
-            empty = ('No firewall rules.', 'No IP sockets.', 'No recent activity.', 'No Flatpak apps.')[self.tab]
+            empty = ('No firewall rules.', 'No IP sockets.', 'No recent activity.', 'No apps found.')[self.tab]
             line(screen, 3, 'No matching items.' if self.filter else empty)
         for y, (key, text) in enumerate(rows[offset:offset + self.page], start=3):
             self.visible[y] = key
@@ -283,7 +286,7 @@ class FirewallScreen:
         try:
             result = checked(self.send, payload)
             if payload['op'] == 'app':
-                self.notice = 'Quit and reopen the app to apply.'
+                self.notice = app_scope(payload['id'])
             else:
                 self.status = result
                 self.notice = 'Firewall updated.'
@@ -346,8 +349,10 @@ class FirewallScreen:
                 read_panel(self.screen, 'App network access', [app_line(item)])
                 return
             action = 'Block' if item['allowed'] else 'Restore'
-            self.change(action + ' network access?', [item['name'], item['id'],
-                        'Applies to this account after quitting and reopening the app.'],
+            title = action + ' network access?'
+            if item.get('kind') == 'native':
+                title = 'Run offline by default?' if item['allowed'] else 'Launch normally by default?'
+            self.change(title, [item['name'], item['id'], app_scope(item['id'])],
                         {'op': 'app', 'id': item['id'], 'allowed': not item['allowed']})
         else:
             item = next((text for key, text in self.rows() if key == self.selection), None)

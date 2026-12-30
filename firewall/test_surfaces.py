@@ -42,3 +42,29 @@ class Surfaces(unittest.TestCase):
         status = {'enabled': True, 'rules': [dict(message, id='guest')]}
         self.assertEqual(cli.explain(status, 3000, 'tcp', 'forward', data['peer'])['decision'], 'block')
         self.assertEqual(cli.explain(status, 3000, 'tcp', 'out', data['peer'])['decision'], 'allow')
+
+
+class ScopedApps(unittest.TestCase):
+    def test_machine_wide_review_and_explicit_cli_scope(self):
+        item = dict(id='snap:paint', kind='snap', name='Paint', allowed=True)
+        send = Mock(return_value={'apps': [item]})
+        with self.assertRaises(cli.FirewallError):
+            cli.dispatch(cli.parser().parse_args(['app', item['id'], 'block']), send)
+        send.assert_not_called()
+        result = mcp.call_tool('firewall_propose_app', dict(id=item['id'], access='block'), send)
+        self.assertIn('everyone', result['review'])
+        self.assertIn('--all-users', result['argv'])
+        send.assert_called_once_with({'op': 'apps'})
+        cli.dispatch(cli.parser().parse_args(result['argv'][1:]), send)
+        send.assert_called_with(result['change'])
+
+    def test_native_preference_is_distinct_from_one_launch(self):
+        item = dict(id='native:paint.desktop', kind='native', name='Paint', allowed=True)
+        send = Mock(return_value={'apps': [item]})
+        result = mcp.call_tool('firewall_propose_app', dict(id=item['id'], access='block'), send)
+        self.assertIn('Terminal', result['review'])
+        self.assertNotIn('--all-users', result['argv'])
+        self.assertEqual(result['change']['op'], 'app')
+        cli.dispatch(cli.parser().parse_args(['run-offline', item['id']]), send)
+        send.assert_called_with({'op': 'run-offline', 'id': item['id']})
+        self.assertNotIn('firewall_run_offline', mcp.TOOLS)

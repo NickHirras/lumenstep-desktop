@@ -35,7 +35,7 @@ firewall_ready=yes
 for arch in amd64 arm64; do
     package="$suite_dir/lumenstep-shell_${version}_${arch}.deb"
     if [[ ! -f $package ]] || ! dpkg-deb --fsys-tarfile "$package" | tar -tf - |
-            grep -Fx './usr/lib/lumenstep/firewall/apps.py' >/dev/null; then
+            grep -Fx './usr/lib/lumenstep/firewall/native.py' >/dev/null; then
         firewall_ready=no
     fi
 done

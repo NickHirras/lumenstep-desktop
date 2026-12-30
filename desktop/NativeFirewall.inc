@@ -71,8 +71,21 @@ static NSDictionary *firewallFindApp(NSDictionary *info, NSString *appID) {
     return nil;
 }
 
+static NSString *firewallAppKind(NSDictionary *app) {
+    NSString *kind=text(app,@"kind");
+    return [kind length] ? kind : @"flatpak";
+}
+
+static NSString *firewallAppKindName(NSString *kind) {
+    if ([kind isEqual:@"flatpak"]) return @"Flatpak";
+    if ([kind isEqual:@"snap"]) return @"Snap";
+    if ([kind isEqual:@"native"]) return @"Native app";
+    return @"";
+}
+
 static BOOL firewallAppEditable(NSDictionary *app) {
-    return field(app,@"allowed") && (!field(app,@"editable") || number(app,@"editable"));
+    return [firewallAppKindName(firewallAppKind(app)) length] && field(app,@"allowed") &&
+        (!field(app,@"editable") || number(app,@"editable"));
 }
 
 - (BOOL)firewallCanChange {
@@ -125,30 +138,63 @@ static BOOL firewallAppEditable(NSDictionary *app) {
 - (void)firewallAppRows:(NSDictionary *)info {
     NSArray *apps=field(info,@"apps");
     NSString *summary=text(info,@"appsNote");
-    if (![summary length]) summary=!apps ? @"Check which Flatpak apps you can block from the network." :
-        [apps count] ? @"Changes take effect after you quit and reopen the app." : @"No Flatpak apps installed.";
+    if (![summary length]) summary=!apps ? @"Check network access for installed apps." :
+        [apps count] ? @"" : @"No apps found.";
     [self heading:@"App Network Access"];
-    [self firewallButtonRow:@"Flatpak apps" detail:summary button:apps ? @"Refresh Apps" : @"Check Apps"
+    [self firewallButtonRow:@"Installed apps" detail:summary button:apps ? @"Refresh Apps" : @"Check Apps"
         key:@"firewall.apps" enabled:!number(info,@"busy")];
+    if (![apps count]) return;
 
+    NSString *query=text(draft,@"firewall.appsQuery");
+    NSTextField *filter=[self input:query key:@"firewall.appsFilter"];
+    [(LMLabeledField *)filter setSearchMode:YES];
+    [[filter cell] setPlaceholderString:@"Search by name or app type"];
+    [form addRow:@"Filter apps" controls:[NSArray arrayWithObject:filter]];
+    NSArray *terms=[firewallTrim(query) componentsSeparatedByCharactersInSet:
+        [NSCharacterSet whitespaceAndNewlineCharacterSet]];
     NSCountedSet *names=[NSCountedSet set];
-    for (NSDictionary *app in apps)
-        if ([text(app,@"name") length]) [names addObject:text(app,@"name")];
+    NSMutableArray *matches=[NSMutableArray array];
     for (NSDictionary *app in apps) {
-        NSString *appID=text(app,@"id"), *name=text(app,@"name");
+        NSString *name=text(app,@"name"), *identifier=text(app,@"identifier"), *appID=text(app,@"id");
         if (![appID length]) continue;
-        if (![name length]) name=appID;
-        else if ([names countForObject:name]>1) name=[NSString stringWithFormat:@"%@ (%@)",name,appID];
+        if ([name length]) [names addObject:name];
+        if (![identifier length] && !field(app,@"kind")) identifier=appID;
+        NSString *keywords=[NSString stringWithFormat:@"%@ %@",firewallAppKindName(firewallAppKind(app)),identifier];
+        if (matchesSearch(terms,name,keywords)) [matches addObject:app];
+    }
+    NSUInteger matched=[matches count], shown=MIN(matched,40+firewallAppsExtra);
+    if (!matched) [self help:@"No matching apps."];
+    if (matched>shown) {
+        [self firewallButtonRow:[NSString stringWithFormat:@"Showing %lu of %lu apps",
+            (unsigned long)shown,(unsigned long)matched] detail:nil
+            button:@"Show More Apps" key:@"firewall.appsMore" enabled:YES];
+    }
+    for (NSUInteger index=0; index<shown; index++) {
+        NSDictionary *app=[matches objectAtIndex:index];
+        NSString *appID=text(app,@"id"), *name=text(app,@"name"), *identifier=text(app,@"identifier");
+        NSString *kind=firewallAppKind(app), *kindName=firewallAppKindName(kind);
+        if (![identifier length] && !field(app,@"kind")) identifier=appID;
+        if (![name length]) name=[identifier length] ? identifier : @"Unnamed app";
+        if ([names countForObject:name]>1 && [identifier length] && ![name isEqual:identifier])
+            name=[NSString stringWithFormat:@"%@ (%@)",name,identifier];
+
+        BOOL allowed=number(app,@"allowed"), native=[kind isEqual:@"native"], snap=[kind isEqual:@"snap"];
         NSString *reason=text(app,@"reason");
-        BOOL allowed=number(app,@"allowed");
-        if (![reason length]) reason=allowed ? @"Using Flatpak permissions." : @"Network access blocked.";
+        if (![reason length]) {
+            if (native) reason=allowed ? @"Run Offline is off for new LumenStep launches." :
+                @"Run Offline is on for new LumenStep launches.";
+            else if (snap) reason=allowed ? @"Network access on for everyone." : @"Network access blocked for everyone.";
+            else reason=allowed ? @"Using Flatpak permissions." : @"Network access blocked.";
+        }
+        NSString *label=native ? [name stringByAppendingString:@" · Run Offline"] : name;
+        NSString *details=[kindName length] ? [NSString stringWithFormat:@"%@ · %@",kindName,reason] : reason;
         if (!firewallAppEditable(app)) {
-            LMPreferenceRow *row=[form addRow:name controls:nil];
-            [row setDetail:reason]; row->gap=LMSpace4;
+            LMPreferenceRow *row=[form addRow:label controls:nil];
+            [row setDetail:details]; row->gap=LMSpace4;
         } else {
-            NSSwitch *control=[self check:name detail:reason
-                key:[@"firewall.app." stringByAppendingString:appID] on:allowed];
-            [control setToolTip:[NSString stringWithFormat:@"Network access for %@",name]];
+            NSSwitch *control=[self check:label detail:details
+                key:[@"firewall.app." stringByAppendingString:appID] on:native ? !allowed : allowed];
+            [control setToolTip:[NSString stringWithFormat:native ? @"Run Offline for %@" : @"Network access for %@",name]];
             [control setEnabled:!number(info,@"busy")];
         }
     }
@@ -392,8 +438,9 @@ static BOOL firewallAppEditable(NSDictionary *app) {
         target:self action:@selector(firewallReviewAnswered:)];
     if (!review) return;
     decision=[[NSArray alloc] initWithObjects:@"firewall",nil];
-    firewallReviewRequest=[[NSDictionary alloc] initWithObjectsAndKeys:request,@"request",source,@"source",nil];
     NSString *op=text(request,@"op");
+    NSDictionary *app=[op isEqual:@"app"] ? firewallFindApp(field(state,@"firewall"),text(request,@"id")) : nil;
+    firewallReviewRequest=[[NSDictionary alloc] initWithObjectsAndKeys:request,@"request",source,@"source",app,@"app",nil];
     [review setConstructive:[op isEqual:@"profile"] || [op isEqual:@"app"]];
     [review setTextScale:scale touch:[self byTouch] rightToLeft:rtl];
 }
@@ -407,7 +454,10 @@ static BOOL firewallAppEditable(NSDictionary *app) {
         NSString *problem=nil;
         if ([text(request,@"op") isEqual:@"app"]) {
             NSDictionary *app=firewallFindApp(info,text(request,@"id"));
+            NSDictionary *original=field(firewallReviewRequest,@"app");
             if (page!=FirewallPage || number(info,@"busy") || !firewallAppEditable(app) ||
+                ![firewallAppKind(app) isEqual:firewallAppKind(original)] ||
+                ![text(app,@"identifier") isEqual:text(original,@"identifier")] ||
                 number(app,@"allowed")==number(request,@"allowed"))
                 problem=@"The app’s settings changed. Refresh the app list and try again.";
         } else if (page!=FirewallPage || ![self firewallCanChange] || ([text(request,@"uuid") length] &&
@@ -426,16 +476,36 @@ static BOOL firewallAppEditable(NSDictionary *app) {
     NSDictionary *info=field(state,@"firewall");
     NSString *appID=[key substringFromIndex:[@"firewall.app." length]];
     NSDictionary *app=firewallFindApp(info,appID);
-    BOOL previous=number(app,@"allowed"), allowed=[sender state]==NSOnState;
-    [sender setState:previous ? NSOnState : NSOffState];
+    NSString *kind=firewallAppKind(app);
+    BOOL native=[kind isEqual:@"native"], snap=[kind isEqual:@"snap"];
+    BOOL previous=number(app,@"allowed"), on=[sender state]==NSOnState, allowed=native ? !on : on;
+    [sender setState:(native ? !previous : previous) ? NSOnState : NSOffState];
     if (!firewallAppEditable(app) || number(info,@"busy") || allowed==previous) return;
-    NSString *name=text(app,@"name");
-    if (![name length]) name=appID;
-    NSString *reason=[NSString stringWithFormat:allowed ?
-        @"%@ will use its Flatpak network permissions again. Quit and reopen the app to apply the change." :
-        @"%@ will lose access to the network, including devices on your local network. Quit and reopen the app to apply the change.",name];
-    [self firewallReview:allowed ? @"Restore Flatpak Network Permissions?" : @"Block App Network Access?"
-        reason:reason confirm:allowed ? @"Restore Permissions" : @"Block Access"
+    NSString *name=text(app,@"name"), *identifier=text(app,@"identifier");
+    if (![name length]) name=[identifier length] ? identifier : @"This app";
+    else if ([identifier length] && ![identifier isEqual:name])
+        name=[NSString stringWithFormat:@"%@ (%@)",name,identifier];
+    NSString *title, *verb, *explanation;
+    if (native) {
+        title=allowed ? @"Turn Off Run Offline?" : @"Run App Offline?";
+        verb=allowed ? @"Turn Off" : @"Run Offline";
+        explanation=allowed ?
+            @"New LumenStep launches of %@ will use its usual network access. Running instances, Terminal launches, and services keep their current access." :
+            @"New LumenStep launches of %@ will run without network access, sound, or some desktop services. Running instances, Terminal launches, and services keep their current access.";
+    } else if (snap) {
+        title=allowed ? @"Restore Snap Network Access?" : @"Block Snap Network Access?";
+        verb=allowed ? @"Restore Access" : @"Block Access";
+        explanation=allowed ?
+            @"Restore the previously connected network permissions for %@. This applies to everyone on this computer and requires an administrator." :
+            @"Block %@ from the network, including local devices. Restart the app and its services to apply the change. This affects everyone on this computer and requires an administrator.";
+    } else {
+        title=allowed ? @"Restore Flatpak Network Permissions?" : @"Block App Network Access?";
+        verb=allowed ? @"Restore Permissions" : @"Block Access";
+        explanation=allowed ?
+            @"%@ will use its Flatpak network permissions again. Quit and reopen the app to apply the change." :
+            @"%@ will lose access to the network, including devices on your local network. Quit and reopen the app to apply the change.";
+    }
+    [self firewallReview:title reason:[NSString stringWithFormat:explanation,name] confirm:verb
         request:[NSDictionary dictionaryWithObjectsAndKeys:@"app",@"op",appID,@"id",
             [NSNumber numberWithBool:allowed],@"allowed",nil] from:key];
 }
@@ -454,6 +524,11 @@ static BOOL firewallAppEditable(NSDictionary *app) {
             NSString *op=[key substringFromIndex:[@"firewall." length]];
             [self send:@"firewall" value:[NSDictionary dictionaryWithObject:op forKey:@"op"]];
         }
+        return;
+    }
+    if ([key isEqual:@"firewall.appsMore"]) {
+        firewallAppsExtra+=40;
+        [self render];
         return;
     }
     if ([key hasPrefix:@"firewall.app."]) {

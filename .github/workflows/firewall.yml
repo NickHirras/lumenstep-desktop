@@ -5,6 +5,7 @@ on:
     paths:
       - 'firewall/**'
       - 'desktop/NativeFirewall.inc'
+      - 'desktop/launcher.py'
       - 'login/shell/**'
       - '.github/workflows/firewall.yml'
   workflow_dispatch:
@@ -38,3 +39,13 @@ jobs:
       - run: bash firewall/forward-test
       - run: bash firewall/packet-test
       - run: bash firewall/session-test
+
+  snap:
+    name: Strict Snap permissions
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: bash firewall/snap-test

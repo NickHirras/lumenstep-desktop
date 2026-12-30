@@ -213,6 +213,8 @@ jobs:
       - run: ./lumen packages
         env:
           LUMEN_INSTALLER: '1'
+      - name: Verify a native Wayland app opens offline and restores normal launches
+        run: bash firewall/launch-test
       - name: Check the installer's decisions and its update helper
         run: bash installer/app/unit-test
       - name: Check installed Lumen console and upgrade from baseline packages

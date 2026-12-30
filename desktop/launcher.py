@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """App catalog, Dock model, window choices and launcher commands."""
+from functools import cache
+from importlib.util import module_from_spec, spec_from_file_location
 import math
 import os
 from collections import Counter
@@ -52,6 +54,15 @@ from desktop_trash import (
 GRID = ':apps'
 TRASH = ':trash'
 SETTINGS = 'org.lumenstep.settings.desktop'
+
+
+@cache
+def offline_control():
+    path = Path(__file__).resolve().parent.parent / 'firewall' / 'native.py'
+    spec = spec_from_file_location('lumenstep_firewall_native', path)
+    module = module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def default_pins(dock, package, browser=None):
@@ -712,6 +723,55 @@ class Launcher:
                 Path('/usr/share/applications') / key)):
             return self.native[key]
 
+    def launch_offline(self, key, *, force=False, args=(), action=None, token='', restore_env=None):
+        """Return whether the offline policy took responsibility for this launch."""
+        if self.programs is not None:
+            return False
+        app = self.catalog.apps.get(key)
+        if app is None:
+            return False
+        native = offline_control()
+        try:
+            if not force and not native.blocked(key):
+                return False
+            if force and self._windows_by_key.get(key):
+                raise native.AppError(f'Quit {app.get_display_name()} before opening it offline.')
+        except native.AppError as error:
+            self.desktop.settings.error(str(error))
+            return True
+
+        def start():
+            try:
+                process = native.launch(app, action=action, args=args or (),
+                                        token=token, restore_env=restore_env)
+            except native.AppError as error:
+                GLib.idle_add(self.desktop.settings.error, str(error))
+            else:
+                GLib.idle_add(watch, process)
+
+        def watch(process):
+            def finished(_pid, status):
+                process.returncode = os.waitstatus_to_exitcode(status)
+                if process.returncode:
+                    self.desktop.settings.error(native.NOT_STARTED)
+            if process.returncode is None:
+                GLib.child_watch_add(process.pid, finished)
+            return False
+
+        threading.Thread(target=start, name='lumen-offline-launch', daemon=True).start()
+        return True
+
+    def can_run_offline(self, app):
+        if self.programs is not None:
+            return False
+        native = offline_control()
+        try:
+            native.support(app)
+            native.display_socket()
+        except native.AppError:
+            return False
+        return True
+
     def launch(self, key):
         app = self.catalog.apps.get(key)
         if app is None:
@@ -720,6 +780,8 @@ class Launcher:
         if workspace is not None:
             workspace.skip_prompt()
         try:
+            if self.launch_offline(key):
+                return
             if key in self.catalog.native:
                 return subprocess.Popen(['/usr/bin/lumen-gnustep', self.catalog.native[key]])
             name = self.builtin(key)
@@ -850,7 +912,15 @@ class Launcher:
         key = next((k for k, app in self.native.items() if app == name), None)
         return self.window_items(key) if key else []
 
+    def _open_recent(self, key, path):
+        # A recent document chosen from an offline app's own menu stays in
+        # that app. A default handler could open it in an online process.
+        if not self.launch_offline(key, args=(path,)):
+            open_item_default(self.desktop, path)
+
     def _launch_desktop_action(self, app, action):
+        if self.launch_offline(app.get_id(), action=action.id):
+            return
         try:
             display = Gdk.Display.get_default()
             context = display.get_app_launch_context() if display is not None else None
@@ -927,6 +997,9 @@ class Launcher:
             if not windows:
                 choices.append(('open', 'Open', lambda: self.launch(key)))
                 seen_labels.add('open')
+                if self.can_run_offline(app):
+                    choices.append(('run-offline', 'Run Offline', lambda: self.launch_offline(key, force=True)))
+                    seen_labels.add('run offline')
             if hasattr(self.catalog, 'desktop_actions'):
                 quick_actions = self.catalog.desktop_actions(key)
             else:
@@ -941,7 +1014,7 @@ class Launcher:
             recents = self.recent.recent_for_app(key, app, limit=MAX_RECENT_FILES)
             for rf in recents:
                 choices.append((f'recent:{rf.path}', rf.label,
-                                lambda p=rf.path: open_item_default(self.desktop, p)))
+                                lambda p=rf.path: self._open_recent(key, p)))
             if recents:
                 choices.append(('recent-clear', 'Clear Recent',
                                 lambda k=key, a=app: self._clear_recent(k, a)))

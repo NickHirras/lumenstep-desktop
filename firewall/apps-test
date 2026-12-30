@@ -1,11 +1,11 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
-# The nested Flatpak sandbox needs its own proc mount. Keep the default seccomp
+# Nested app sandboxes need their own proc mounts. Keep the default seccomp
 # policy, run as an unprivileged account and mount only the read-only fixtures.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-podman run --rm --network none --security-opt unmask=ALL --security-opt label=disable \
-    --userns=keep-id:uid=1000,gid=1000 --user=1000:1000 -e LUMEN_FIREWALL_FLATPAK_TEST=1 \
+podman run --rm --network none --tmpfs /fixtures:rw,mode=1777 --security-opt unmask=ALL --security-opt label=disable \
+    --userns=keep-id:uid=1000,gid=1000 --user=1000:1000 -e LUMEN_FIREWALL_NATIVE_TEST=1 -e LUMEN_FIREWALL_FLATPAK_TEST=1 \
     -v "$PWD/firewall:/firewall:ro" "${FIREWALL_TEST_IMAGE:-localhost/lumen-firewall-test}" bash -ec '
     export HOME=$(mktemp -d) XDG_RUNTIME_DIR=$(mktemp -d)
     exec dbus-run-session -- bash -ec "export DBUS_SYSTEM_BUS_ADDRESS=\$DBUS_SESSION_BUS_ADDRESS; exec python3 -B -m unittest discover -s /firewall"

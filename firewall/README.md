@@ -20,12 +20,21 @@ Addresses can be reassigned. Keep authentication on the service itself. Choosing
 any device permits traffic arriving through that connection, including traffic
 routed to it from elsewhere.
 
-## Block a Flatpak app
+## Manage an app’s network access
 
-Choose **Check Apps** under **App Network Access**, turn off access for the app
-and review the change. Quit and reopen the app. Turning the switch back on
-restores its prior Flatpak permissions. This applies to your account independently
-of the host firewall. Other application formats use the host rules below.
+Choose **Check Apps** under **App Network Access**. Search by name or app
+type. Read the scope before confirming, then quit and reopen the app.
+
+- **[Flatpak](apps.md)** changes network permissions for your account.
+- **[Snap](snaps.md)** changes standard network permissions for everyone on
+  this computer. Only supported strictly confined Snaps have a switch.
+- **[Native](native.md)** turns on **Run Offline** for new launches from
+  All Apps and the Dock. To try it just once, use the app’s context menu.
+  Running windows, other launchers, Terminal commands and services keep
+  their own access. Apps needing sound or desktop services may lose features.
+
+These choices work independently of the host firewall. Unsupported apps
+still use the normal host rules. See [the terminal and MCP guide](clients.md).
 
 ## How rules work
 
@@ -87,6 +96,7 @@ bash firewall/packet-test
 bash firewall/forward-test
 bash firewall/session-test
 bash desktop/firewall-ui-test
+bash firewall/launch-test
 ```
 
 The packet test uses an offline container with a private virtual cable. It

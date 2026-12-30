@@ -553,6 +553,37 @@ def first_start(run, disk, model=DRIVE, started=False):
     else:
         run.note('this ISO was built before Welcome existed, so nothing met the first sign-in')
     run.shot('installed-desktop')
+    # Run an isolated desktop entry under the installed kernel and AppArmor
+    # policy. No real app, network destination or account preferences are used.
+    run.guest(r"""
+set -e
+runuser -u maya -- python3 -IB - <<'PY'
+import os, pathlib, socket, subprocess, tempfile, time
+with tempfile.TemporaryDirectory(dir='/home/maya') as home, socket.socket(socket.AF_UNIX) as display:
+    root = pathlib.Path(home)
+    display.bind(home + '/wayland-test')
+    env = dict(os.environ, HOME=home, XDG_RUNTIME_DIR=home, WAYLAND_DISPLAY='wayland-test',
+               XDG_CONFIG_HOME=home, XDG_DATA_HOME=home, XDG_DATA_DIRS=home)
+    (root / 'applications').mkdir()
+    (root / 'applications/fixture.desktop').write_text(
+        '[Desktop Entry]\nType=Application\nName=Offline fixture\nExec=/usr/bin/python3 -IB ' + home + '/probe.py\n')
+    (root / 'probe.py').write_text(
+        'import os, pathlib\npathlib.Path.home().joinpath("net").write_text(os.readlink("/proc/self/ns/net"))')
+    def firewall(*args):
+        subprocess.run(['/usr/bin/lumen', 'firewall', *args], check=True, env=env)
+    key = 'native:fixture.desktop'
+    firewall('app', key, 'block')
+    firewall('run-offline', key)
+    result = root / 'net'
+    for _ in range(100):
+        if result.exists() and result.read_text():
+            break
+        time.sleep(.1)
+    assert result.read_text() != os.readlink('/proc/self/ns/net')
+    firewall('app', key, 'allow')
+PY
+""")
+    run.note('a native app ran in a private network namespace on the installed system')
     # The owner's very first session: their password has opened the Login
     # keyring, and programs can keep a secret in it without being asked.
     found = keyring(run, LOGIN)

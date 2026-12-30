@@ -5,7 +5,7 @@ import json
 import shlex
 import sys
 
-from cli import (FirewallError, PROFILES, SCOPES, checked, explain,
+from cli import (FirewallError, PROFILES, SCOPES, app_scope, checked, explain,
                  on_network, pending_request, port_and_protocol, rule_request)
 
 
@@ -37,9 +37,9 @@ CONNECTION = {
 
 TOOLS = {
     entry['name']: entry for entry in (
-        tool('apps', 'Read installed Flatpak network permissions.'),
+        tool('apps', 'Read Flatpak permissions, system-wide Snap connections and native offline launch preferences.'),
         tool('propose_app', 'Prepare an app permission change for the next launch.',
-             {'id': string('Installed Flatpak ID.'), 'access': string('Access.', ('allow', 'block'))},
+             {'id': string('Exact ID returned by firewall_apps, including any prefix.'), 'access': string('Access.', ('allow', 'block'))},
              ('id', 'access')),
         tool('status', 'Show the firewall state and current network profile.'),
         tool('rules', 'List firewall rules, including IDs, scope and expiration.'),
@@ -131,14 +131,18 @@ def propose_change(data, state):
 def call_tool(name, raw, send):
     data = arguments_for(name, raw)
     if name in ('firewall_apps', 'firewall_propose_app'):
-        apps = checked(send, {'op': 'apps'})['apps']
+        inventory = checked(send, {'op': 'apps'})
+        apps = inventory['apps']
         if name == 'firewall_apps':
-            return {'apps': apps}
+            return inventory
         app = next((item for item in apps if item['id'] == data['id']), None)
         if not app or not app.get('editable', True):
             raise FirewallError('Choose an installed app with editable network access.')
-        return proposal(['app', '--', app['id'], data['access']],
-                        {'op': 'app', 'id': app['id'], 'allowed': data['access'] == 'allow'})
+        scope = ['--all-users'] if app['id'].startswith('snap:') else []
+        result = proposal(['app', *scope, '--', app['id'], data['access']],
+                          {'op': 'app', 'id': app['id'], 'allowed': data['access'] == 'allow'})
+        result['review'] += ' ' + app_scope(app['id'])
+        return result
     if name == 'firewall_connections':
         state = checked(send, {'op': 'connections'})
         return {'connections': state.get('connections', [])}

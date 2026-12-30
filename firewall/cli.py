@@ -149,11 +149,27 @@ def status_lines(status):
     return lines
 
 
+def app_scope(identifier):
+    if identifier.startswith('snap:'):
+        return 'Affects everyone on this computer, including services in this Snap. Restart the app.'
+    if identifier.startswith('native:'):
+        return ('Applies to new launches from LumenStep for this account. Quit the app first. '
+                'Existing processes, services and independent Terminal launches are unaffected.')
+    return 'Applies to this account after quitting and reopening the Flatpak app.'
+
+
 def app_line(item):
     access = 'Use app default' if item['allowed'] else 'Blocked'
+    if item.get('kind') == 'native':
+        access = 'Launch normally' if item['allowed'] else 'Run offline'
+    elif item.get('kind') == 'snap':
+        access = 'Connected' if item['allowed'] else 'Disconnected'
+    if item.get('status') == 'partial':
+        access = 'Partially connected. Retry block or restore with allow.'
     if item.get('status') in ('unavailable', 'external'):
         access = 'Unavailable' if item['status'] == 'unavailable' else 'Managed elsewhere'
-    return f"{item['name']} · {item['id']} · {access}" + (
+    kind = {'snap': 'Snap · all users', 'native': 'Native · launcher'}.get(item.get('kind'), 'Flatpak')
+    return f"{item['name']} · {kind} · {item['id']} · {access}" + (
         '' if item.get('editable', True) else ' · ' + (item.get('reason') or 'Read only'))
 
 
@@ -279,8 +295,11 @@ def parser():
             ('tui', 'Open the interactive firewall.'),
             ('mcp', 'Serve firewall tools over stdio.')):
         command(name, help_text)
-    command('apps', 'Show Flatpak network permissions for this account.')
-    app = command('app', 'Change Flatpak network access on the next launch.')
+    command('apps', 'Show Flatpak, Snap and native app network settings.')
+    once = command('run-offline', 'Launch a native app offline once without changing its default.')
+    once.add_argument('id', help='Native ID from apps, including native:')
+    app = command('app', 'Change an app setting. Use the exact ID shown by apps.')
+    app.add_argument('--all-users', action='store_true', help='Required for system-wide Snap permissions.')
     app.add_argument('id')
     app.add_argument('access', choices=('allow', 'block'))
     for action in ('allow', 'block'):
@@ -300,14 +319,23 @@ def parser():
 
 def dispatch(args, send):
     cmd = args.command or 'status'
+    if cmd == 'run-offline':
+        state = checked(send, {'op': cmd, 'id': args.id})
+        return state, ['Requested one offline launch. The default is unchanged.']
     if cmd in ('apps', 'app'):
         payload = {'op': cmd}
         if cmd == 'app':
+            if args.id.startswith('snap:') != args.all_users:
+                raise FirewallError('Use --all-users only for a Snap. Snap changes affect everyone on this computer.')
             payload.update(id=args.id, allowed=args.access == 'allow')
         state = checked(send, payload)
-        lines = [app_line(item) for item in state['apps']] or ['No Flatpak apps found.']
+        lines = [app_line(item) for item in state['apps'] if cmd == 'apps' or item['id'] == args.id]
         if cmd == 'app':
-            lines.append('Quit and reopen the app to use the new permission.')
+            lines.append(app_scope(args.id))
+        if state.get('appsNote'):
+            lines.append(state['appsNote'])
+        if not lines:
+            lines.append('No apps found.')
         return state, lines
     if cmd == 'connections':
         state = checked(send, {'op': cmd})

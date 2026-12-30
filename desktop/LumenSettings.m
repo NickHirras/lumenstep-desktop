@@ -99,7 +99,7 @@ static const SettingsPage settingsPages[] = {
     {0, Hardware, @"Network", @"Connections and internet access",
      @"wireless wifi wi-fi enable scan for nearby saved networks manage connections join forget ipv4 address gateway internet ethernet vpn wireguard"},
     {FirewallPage, Hardware, @"Firewall", @"Manage incoming connections and share services on your network",
-     @"internet security network protection inbound outbound port allow block filter packet nftables flatpak forwarding"},
+     @"internet security network protection inbound outbound port allow block filter packet nftables flatpak snap forwarding"},
     {15, Hardware, @"Bluetooth", @"Pair and manage Bluetooth devices",
      @"bluetooth headphones earbuds mouse keyboard pair connect battery speaker wireless audio adapter discoverable"},
     {16, Hardware, @"Continuity", @"Connect your phone and send files to it",
@@ -167,7 +167,7 @@ static const Destination destinations[]={
     {0,@"editor",@"Manage connections",@"ethernet profiles"},
     {FirewallPage,@"firewall.status",@"Firewall status",@"firewall protection enabled on off"},
     {FirewallPage,@"firewall.share",@"Share a service",@"temporary sharing open port file sharing website preview remote login ssh smb local device"},
-    {FirewallPage,@"firewall.apps",@"App Network Access",@"flatpak app permissions offline block internet"},
+    {FirewallPage,@"firewall.apps",@"App Network Access",@"flatpak snap native app permissions offline block internet"},
     {FirewallPage,@"firewall.advanced",@"Advanced rules",@"port protocol inbound outbound forwarded forwarding router allow block custom permanent rule public home work network profile"},
     {FirewallPage,@"firewall.diagnostics",@"Firewall diagnostics",@"blocked connections events troubleshoot log"},
     {15,@"bluetooth.power",@"Bluetooth",@"enable bluetooth turn on power radio adapter wireless"},
@@ -2220,6 +2220,7 @@ static NSString *refusalReason(NSString *result, NSString *unavailable) {
     NSString *joining;      // the network whose password is being asked for
     BOOL sawNetworks;       // this visit to Network has looked for them
     BOOL firewallAdvanced, firewallDiagnostics, firewallPageSeen;
+    NSUInteger firewallAppsExtra;
     LMFormSheet *firewallForm;
     NSDictionary *firewallReviewRequest;
     NSString *firewallFormNetwork;
@@ -4954,6 +4955,14 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
     unichar key=[keys characterAtIndex:0];
     id focus=[[self window] firstResponder];
     BOOL inSearch=[search currentEditor] && [search currentEditor]==focus;
+    NSTextField *appFilter=[controls objectForKey:@"firewall.appsFilter"];
+    if (key==27 && appFilter && [appFilter currentEditor]==focus && [text(draft,@"firewall.appsQuery") length]) {
+        [draft removeObjectForKey:@"firewall.appsQuery"];
+        [appFilter setStringValue:@""];
+        firewallAppsExtra=0;
+        [self render];
+        return YES;
+    }
     if ([controls objectForKey:@"keys.filter"] && focus==[[controls objectForKey:@"keys.filter"] currentEditor]) {
         if (key==27 && [text(draft,@"keys.query") length]) {
             [draft removeObjectForKey:@"keys.query"]; [draft removeObjectForKey:@"keys.exact"];
@@ -5066,6 +5075,13 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
     NSTextField *edited=[note object];
     if ([edited isKindOfClass:[NSTextField class]] && [edited tag]>=1000 && [edited tag]<1007) {
         [draft setObject:[edited stringValue] forKey:[[self formKeys] objectAtIndex:[edited tag]-1000]];
+        return;
+    }
+    if (edited==[controls objectForKey:@"firewall.appsFilter"]) {
+        NSText *editor=[[note userInfo] objectForKey:@"NSFieldEditor"];
+        [draft setObject:[[[editor string] copy] autorelease] ?: [edited stringValue] forKey:@"firewall.appsQuery"];
+        firewallAppsExtra=0;
+        [self render];
         return;
     }
     if (edited==[controls objectForKey:@"keys.filter"]) {
@@ -8872,7 +8888,9 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
             next=[share isEnabled] ? share : [controls objectForKey:@"firewall.status"];
         }
         if ([lostKey hasPrefix:@"firewall.remove."]) next=[controls objectForKey:@"firewall.add"] ?: [controls objectForKey:@"firewall.status"];
-        if ([lostKey hasPrefix:@"firewall.app."]) next=[controls objectForKey:@"firewall.apps"] ?: [controls objectForKey:@"firewall.status"];
+        if ([lostKey hasPrefix:@"firewall.app."] || [lostKey isEqual:@"firewall.appsMore"])
+            next=[controls objectForKey:@"firewall.appsFilter"] ?: [controls objectForKey:@"firewall.apps"] ?:
+                [controls objectForKey:@"firewall.status"];
         if ([lostKey hasPrefix:@"firewall.keep."] || [lostKey hasPrefix:@"firewall.undo."]) next=[controls objectForKey:@"firewall.status"];
         if (page==19 && !changed && add) [self focusControl:add];
         else if (!changed && next) [self focusControl:next];

@@ -1,0 +1,84 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Exercise the actual launcher, a Wayland client and the saved setting together.
+set -euo pipefail
+if [[ ${1:-} != seat ]]; then
+    cd "$(dirname "$0")/.."
+    podman run --rm --network none --security-opt unmask=ALL --security-opt label=disable \
+        --userns=keep-id:uid=1000,gid=1000 --user=1000:1000 --tmpfs /fixtures:rw,mode=1777 \
+        -v "$PWD:/source:ro" -w /source -e HOME=/fixtures/home -e XDG_RUNTIME_DIR=/tmp/runtime \
+        -e WLR_BACKENDS=headless -e WLR_RENDERER=pixman -e WLR_HEADLESS_OUTPUTS=1 -e GDK_BACKEND=wayland \
+        "${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}" bash -ec '
+        mkdir -m700 "$HOME" "$XDG_RUNTIME_DIR"
+        timeout 45 dbus-run-session -- labwc -S "bash /source/firewall/launch-test seat"
+        test -e "$HOME/passed"'
+    exit
+fi
+[[ -f /run/.containerenv && $HOME == /fixtures/home ]]
+trap 'pkill -x labwc || true' EXIT
+cd /source
+mkdir -p "$HOME/.local/share/applications"
+cat >"$HOME/.local/share/applications/lumen-offline-test.desktop" <<'ENTRY'
+[Desktop Entry]
+Name=Offline Test
+Type=Application
+Exec=/usr/bin/python3 -B /fixtures/home/probe.py
+ENTRY
+cat >"$HOME/probe.py" <<'PY'
+import gi, os
+from pathlib import Path
+gi.require_version('Gtk', '3.0')
+from gi.repository import Gtk, GLib
+window = Gtk.Window(title='Offline Test Window')
+window.show_all()
+Path.home().joinpath('namespace').write_text(os.readlink('/proc/self/ns/net'))
+GLib.timeout_add(2200, Gtk.main_quit)
+Gtk.main()
+PY
+PYTHONPATH=/source/desktop:/source/firewall python3 -B - <<'PY'
+import os, subprocess, sys, time
+from pathlib import Path
+from types import SimpleNamespace
+import gi
+gi.require_version('Gtk', '3.0')
+from gi.repository import Gio, GLib
+from launcher import Launcher
+key = 'lumen-offline-test.desktop'
+native = 'native:' + key
+app = Gio.DesktopAppInfo.new(key)
+assert app
+launcher = Launcher.__new__(Launcher)
+launcher.programs = None
+launcher.catalog = SimpleNamespace(apps={key: app}, native={})
+launcher.native = {}
+errors = []
+launcher.desktop = SimpleNamespace(settings=SimpleNamespace(error=errors.append))
+report = Path.home() / 'namespace'
+def run(*args):
+    subprocess.run([sys.executable, '-B', '/source/firewall/cli.py', *args], stdout=subprocess.DEVNULL, check=True)
+def check(offline):
+    until = time.monotonic() + 10
+    seen = False
+    while time.monotonic() < until:
+        GLib.MainContext.default().iteration(False)
+        assert not errors, errors
+        windows = subprocess.check_output(['wlrctl', 'toplevel', 'list'], text=True)
+        if 'Offline Test Window' in windows and report.is_file():
+            assert (report.read_text() != os.readlink('/proc/self/ns/net')) == offline
+            seen = True
+        elif seen:
+            report.unlink()
+            return
+        time.sleep(.05)
+    raise AssertionError((seen, windows, errors))
+run('app', native, 'block')
+launcher.launch(key)
+check(True)
+run('app', native, 'allow')
+run('run-offline', native)
+check(True)
+launcher.launch(key)
+check(False)
+Path.home().joinpath('passed').touch()
+print('Wayland app launched offline, ran offline once and reopened normally after restoration')
+PY

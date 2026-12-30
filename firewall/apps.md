@@ -1,4 +1,4 @@
-# App network access
+# Flatpak network access
 
 In **System Settings → Firewall → App Network Access**, choose **Check Apps**
 to see your installed Flatpak apps. Turn off network access for an app, then
@@ -21,8 +21,7 @@ lumen firewall app org.example.Application allow
 
 Here `allow` restores the previous Flatpak permissions. The app can still
 use features mediated by other programs, such as opening a link in a browser.
-Apps installed as native packages, Snaps and AppImages use host firewall
-rules.
+See also [native offline launches](native.md) and [Snap permissions](snaps.md).
 
 ## Implementation and testing
 

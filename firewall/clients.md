@@ -16,6 +16,11 @@ lumen firewall monitor
 lumen firewall apps
 lumen firewall app org.example.Paint block
 lumen firewall app org.example.Paint allow
+lumen firewall app --all-users snap:example block
+lumen firewall app --all-users snap:example allow
+lumen firewall run-offline native:org.lumenstep.editor.desktop
+lumen firewall app native:org.lumenstep.editor.desktop block
+lumen firewall app native:org.lumenstep.editor.desktop allow
 lumen firewall block 8080 --forward --peer 192.0.2.10 --all
 ```
 
@@ -42,11 +47,20 @@ automatically if the deadline passes. Use `--pending ID` on either command
 to ensure it applies to the same pending change you reviewed. Administrator
 authorization follows the same rules as in System Settings.
 
-For an app, `block` adds a network restriction to your Flatpak permissions.
-`allow` restores the prior setting. Quit and reopen the app. Other apps and
-accounts keep their own settings. In the terminal interface press **4** for Apps
-and **Return** to review a change. MCP offers `firewall_apps` and
-`firewall_propose_app` for the same choices.
+Use the exact ID from `apps`. For [Flatpak](apps.md), `block` restricts the
+current account. For [Snap](snaps.md), `--all-users` acknowledges the change
+affects the whole computer. Restore previously connected permissions with
+`allow`. Restart the app and any affected Snap services.
+
+For [native apps](native.md), `block` remembers **Run Offline** for new
+launches from All Apps and the Dock. `allow` restores normal launches.
+Quit existing instances first. `run-offline` requests a single offline
+launch from a Wayland session. Starting the executable directly from a
+terminal is independent of this choice.
+
+In the terminal interface press **4** for Apps, **/** to filter and
+**Return** to review. MCP offers `firewall_apps` and `firewall_propose_app`
+for the saved choices. It cannot launch an app.
 
 For a routed VM or container use `--forward`. Specify the guest IP and service
 port after address translation. Network scope follows the incoming interface.

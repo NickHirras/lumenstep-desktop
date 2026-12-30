@@ -1,0 +1,68 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Installs a local test fixture only on the disposable GitHub-hosted VM.
+set -euo pipefail
+[[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted && $(id -u) != 0 ]] || exit 2
+cd "$(dirname "$0")/.."
+sudo apt-get update -qq
+sudo apt-get install -y --no-install-recommends snapd squashfs-tools python3-gi gcc libc6-dev
+sudo systemctl start snapd.socket
+timeout 120 snap wait system seed.loaded
+test "$(snap debug confinement)" = strict
+snap list bare >/dev/null 2>&1 || sudo snap install bare
+work=$(mktemp -d)
+mkdir -p "$work/fixture/meta"
+cat >"$work/fixture/meta/snap.yaml" <<'YAML'
+name: lumen-firewall-fixture
+version: '1'
+summary: Local firewall permission test
+description: Opens sockets only on the loopback interface.
+base: bare
+confinement: strict
+apps:
+  lumen-firewall-fixture:
+    command: check
+    plugs: [network, network-bind, home]
+YAML
+gcc -static -Os -Wall -Werror -o "$work/fixture/check" -x c - <<'C'
+#include <arpa/inet.h>
+#include <errno.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+static int check(int family) {
+    struct sockaddr_in a = {.sin_family=AF_INET, .sin_addr.s_addr=htonl(INADDR_LOOPBACK)};
+    struct sockaddr_in6 b = {.sin6_family=AF_INET6, .sin6_addr=IN6ADDR_LOOPBACK_INIT};
+    struct sockaddr *addr = family == AF_INET ? (void *)&a : (void *)&b;
+    socklen_t size = family == AF_INET ? sizeof(a) : sizeof(b);
+    int server = socket(family, SOCK_STREAM, 0);
+    if (server < 0) return (errno == EACCES || errno == EPERM) ? 0 : -1;
+    int client = socket(family, SOCK_STREAM, 0);
+    if (client < 0 || bind(server, addr, size) || listen(server, 1) ||
+        getsockname(server, addr, &size) || connect(client, addr, size)) return -1;
+    close(server);
+    close(client);
+    return 1;
+}
+int main(int argc, char **argv) {
+    int v4 = check(AF_INET), v6 = check(AF_INET6);
+    printf("IPv4 %d, IPv6 %d\n", v4, v6);
+    int expected = argc == 2 && !strcmp(argv[1], "connected");
+    return v4 != expected || v6 != expected;
+}
+C
+snap pack "$work/fixture" "$work"
+sudo snap install --dangerous "$work"/lumen-firewall-fixture_*.snap
+sudo bash firewall/install /
+sudo install -Dm755 login/as-root /usr/lib/lumenstep/as-root
+app=lumen-firewall-fixture
+for plug in network network-bind home; do
+    snap connections "$app" | grep -E "^$plug +$app:$plug +:$plug " >/dev/null || sudo snap connect "$app:$plug"
+done
+snap run "$app" connected
+lumen-firewall app --all-users "snap:$app" block
+snap run "$app" blocked
+snap connections "$app" | grep -E "^home +$app:home +:home "
+lumen-firewall app --all-users "snap:$app" allow
+snap run "$app" connected
+sudo snap remove --purge "$app"

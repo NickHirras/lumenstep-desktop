@@ -874,6 +874,11 @@ class Desktop:
                 return False
             if self._focus_existing(ident):
                 return False
+        launcher = getattr(self, 'launcher', None)
+        if INSTALLED and launcher is not None and launcher.launch_offline(
+                f'org.lumenstep.{application_package(name)}.desktop',
+                args=args, token=startup_id, restore_env=restore_env):
+            return False
         proc = spawn_app(name, argv, args, restore_env, startup_id, already_running)
         if name not in self.apps or self.apps[name].poll() is not None:
             self.apps[name] = proc

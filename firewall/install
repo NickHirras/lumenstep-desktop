@@ -3,8 +3,9 @@
 set -eu
 dest=${1:?package root}
 root=$dest/usr/lib/lumenstep/firewall
-install -Dm644 -t "$dest/usr/share/doc/lumenstep-shell/firewall" firewall/{README,clients,apps}.md
-install -Dm644 -t "$root" firewall/{apps,client,cli,tui,mcp,engine}.py
+install -Dm644 -t "$dest/usr/share/doc/lumenstep-shell/firewall" firewall/{README,clients,apps,native,snaps}.md
+install -Dm644 -t "$root" firewall/{apps,native,client,cli,tui,mcp,engine}.py
+install -Dm755 firewall/snaps.py "$root/snaps.py"
 install -Dm755 firewall/service.py "$root/service.py"
 install -Dm755 firewall/lumen-firewall "$dest/usr/bin/lumen-firewall"
 install -Dm644 -t "$dest/usr/share/polkit-1/actions" firewall/org.lumenstep.firewall.policy

@@ -10,11 +10,55 @@ SERVICE = ROOT + '/firewall/service.py'
 UNAVAILABLE = 'Firewall settings are unavailable. Check that the firewall service is running.'
 
 
+def app_request(message):
+    """Keep the original Flatpak IDs. Other inventories have distinct namespaces."""
+    import apps
+    import native
+    import snaps
+
+    op = message['op']
+    identifier = message.get('id', '')
+    if not isinstance(identifier, str) or (op != 'apps' and not identifier):
+        return {'error': 'Choose an installed app.'}
+    kind, sep, key = identifier.partition(':')
+    if not sep:
+        kind, key = 'flatpak', identifier
+    providers = {'flatpak': apps, 'snap': snaps, 'native': native}
+    if op == 'run-offline':
+        if kind != 'native' or not key:
+            return {'error': 'Choose a native app from the app list.'}
+        return native.request(dict(op=op, id=key))
+    if op == 'app' and (not key or kind not in providers or type(message.get('allowed')) is not bool):
+        return {'error': 'Choose an installed app and a network setting.'}
+
+    rows, notes, error = [], [], ''
+    # Change only the reviewed provider. Refresh the other inventories so Settings
+    # can replace its entire list even if one source became unavailable.
+    for source, provider in providers.items():
+        changing = op == 'app' and source == kind
+        query = dict(op='app', id=key, allowed=message['allowed']) if changing else {'op': 'apps'}
+        try:
+            result = provider.request(query)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            result = {'error': f'Could not read {source} app settings. Refresh and try again.'}
+        if changing:
+            error = result.get('error', '')
+        note = result.get('appsNote') or result.get('error')
+        # Optional app formats need no setup prompt in a mixed inventory.
+        if note and note != error and (source != 'flatpak' or result.get('error')):
+            notes.append(note)
+        for row in result.get('apps', []):
+            raw = row['id']
+            public = raw if source == 'flatpak' else source + ':' + raw
+            rows.append(dict(row, id=public, identifier=raw, kind=source))
+    rows.sort(key=lambda item: (item['name'].casefold(), item['id']))
+    return dict(apps=rows, appsNote=' '.join(notes), error=error)
+
+
 def request(message):
     op = message.get('op') if isinstance(message, dict) else None
-    if op in ('app', 'apps'):
-        import apps
-        return apps.request(message)
+    if op in ('app', 'apps', 'run-offline'):
+        return app_request(message)
     if op not in ('status', 'connections', 'enable', 'disable', 'add', 'remove',
                   'profile', 'confirm', 'undo'):
         return {'error': 'Unknown firewall action.'}
