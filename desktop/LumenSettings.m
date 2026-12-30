@@ -9000,8 +9000,8 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
             if (field(state,@"dodge"))
                 [self choice:@"Dock visibility" key:@"dodge" items:words(@"Always visible|Dodge windows") index:number(state,@"dodge")];
             if (field(state,@"tabletDock"))
-                [self choice:@"Tablet Dock" detail:@"In Automatic, tap the handle or pull it inward when the Dock dodges a window."
-                    key:@"tabletDock" items:words(@"Automatic|Always visible|Same as desktop")
+                [self choice:@"Tablet Dock" detail:@"Automatic keeps the Dock at the bottom of the built-in display in tablet mode."
+                    key:@"tabletDock" items:words(@"Automatic|Always visible at preferred edge|Same as desktop")
                     index:number(state,@"tabletDock")];
 
             [self heading:@"Desktop Widgets"];

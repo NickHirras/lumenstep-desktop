@@ -8422,7 +8422,7 @@ class WidgetBroker:
         """First and last grid cells for a card on one display, in that display's own coordinates."""
         out = next((out for out in self._outputs if out['name'] == output), self._outputs[0])
         cw, ch = ITEM_SIZE_DIMENSIONS.get(size_name, SIZE_DIMENSIONS['small'])
-        dock = dock_place.position(self.desktop)
+        dock = dock_place.position(self.desktop, out['name'])
         # The reservation is a multiple of the grid, so the cells are the same ones wherever the Dock is.
         min_x, min_y = GRID_GAP + (dock == 'left') * DOCK_RESERVATION, PANEL_RESERVATION + GRID_GAP
         cols = max(0, out['width'] - (dock == 'right') * DOCK_RESERVATION - cw - GRID_GAP - min_x) // GRID_GAP

@@ -450,6 +450,7 @@ class NativeLauncher:
         self.actions = []
         self.generation = 0
         self.stack_serial = 0
+        self.keyboard_depth = {}  # Docked keyboard reservation by output.
         self.room = {}  # How long the Dock at a side of each display really is, once the compositor says.
         self.pending = False
         self.overflow = {}
@@ -547,8 +548,11 @@ class NativeLauncher:
         if not hasattr(d, 'launcher'):
             return
         appearance = d.settings.appearance
-        position = dock_place.position(d)
-        dodge, handle = dock_place.visibility(d)
+        placement = {
+            output: (dock_place.position(d, output), *dock_place.visibility(d, output),
+                     self.keyboard_depth.get(output, 0))
+            for output in self.layers.sizes
+        }
         pins = self.keys()
         transient = self.apps._transient_order
         pair_keys = self._pair_keys()
@@ -583,7 +587,7 @@ class NativeLauncher:
         trash_count = self._trash_count()
         signature = (tuple(self.layers.sizes.items()), tuple(self.layers.scales.items()), tuple(pins),
                      tuple(transient), pair_sigs, folder_sigs, status, act_sig, trash_count,
-                     d.preferences.size, dodge, handle, position, tuple(self.room.items()),
+                     d.preferences.size, tuple(placement.items()), tuple(self.room.items()),
                      appearance.effective_scheme(), appearance.effective_accent(), appearance.state['tinted'], animate)
         if self.signature == signature:
             return
@@ -594,11 +598,13 @@ class NativeLauncher:
         layouts = {}
         self.overflow.clear()
         trailing = [*transient, *pair_keys, *folder_keys]
-        ordered = [GRID, *pins, *trailing, SETTINGS, TRASH]
-        for output in self.layers.sizes:
+        for output, (position, dodge, handle, keyboard) in placement.items():
+            compact, apps_only = dock_place.keyboard_layout(d, output, self.layers.sizes[output][1], keyboard)
+            ordered = [GRID] if apps_only else [GRID, *pins, *trailing, SETTINGS, TRASH]
+            separated = bool(trailing) and not apps_only
             fit = dock_place.fit(self._dock_length(output), d.preferences.size,
-                                 len(pins) + len(trailing), bool(trailing),
-                                 fixed_slots=3, place=position)
+                                 0 if apps_only else len(pins) + len(trailing), separated,
+                                 fixed_slots=1 if apps_only else 3, place=position, compact=compact)
             self.overflow[output] = fit.overflows
             tiles = []
             for key in ordered:
@@ -616,10 +622,11 @@ class NativeLauncher:
                     if summary['accessible']:
                         tile['activityLabel'] = summary['accessible']
                 tiles.append(tile)
-            layouts[output] = dict(tiles=tiles, pinned=len(pins), separated=bool(trailing),
-                                   barLength=fit.bar_length)
+            layouts[output] = dict(tiles=tiles, pinned=0 if apps_only else len(pins), separated=separated,
+                                   barLength=fit.bar_length, position=position, dodge=dodge, handle=handle,
+                                   compact=compact, appsOnly=apps_only, keyboard=keyboard)
         self.layers.send('dock', layouts=layouts, size=d.preferences.size, animate=animate,
-                         dodge=dodge, handle=handle, position=position, fill=palette['dock_fill'], border=palette['dock_rim'],
+                         fill=palette['dock_fill'], border=palette['dock_rim'],
                          cardBg=(*palette['card_bg'], 1),
                          ink=(*palette['fg_primary'], 1), accent=(*palette['accent_outline'], 1),
                          dark=palette['scheme'] == 'dark')
@@ -932,6 +939,15 @@ class NativeLauncher:
             target = message['target']
             if key in self.keys() and target in self.keys() and key != target:
                 self.change(key, target)
+        elif kind == 'launcherDockKeyboard':
+            output, depth = message.get('output'), message.get('depth')
+            if output in self.layers.sizes and type(depth) is int and 0 <= depth <= 2048:
+                if self.keyboard_depth.get(output, 0) != depth:
+                    if depth:
+                        self.keyboard_depth[output] = depth
+                    else:
+                        self.keyboard_depth.pop(output, None)
+                    self.dock()
         elif kind == 'launcherDockRoom':
             if self.room.get(message['output']) != message['length']:
                 self.room[message['output']] = message['length']
@@ -1056,7 +1072,7 @@ class NativeLauncher:
         return False
 
     def _dock_length(self, output):
-        place, size = dock_place.position(self.desktop), self.layers.sizes[output]
+        place, size = dock_place.position(self.desktop, output), self.layers.sizes[output]
         length = dock_place.length(size, place)
         return length if place == 'bottom' else min(length, self.room.get(output, length))
 
@@ -1065,11 +1081,15 @@ class NativeLauncher:
         if out not in self.layers.sizes:
             return None
         size = int(getattr(self.desktop.preferences, 'size', 40))
-        place, length = dock_place.position(self.desktop), self._dock_length(out)
+        place, length = dock_place.position(self.desktop, out), self._dock_length(out)
+        keyboard = self.keyboard_depth.get(out, 0)
+        compact, apps_only = dock_place.keyboard_layout(self.desktop, out, self.layers.sizes[out][1], keyboard)
+        if apps_only:
+            return None
         pins = self.keys()
         trailing = [*self.apps._transient_order, *self._pair_keys(), *self._folder_keys()]
         fit = dock_place.fit(length, size, len(pins) + len(trailing), bool(trailing),
-                             fixed_slots=3, place=place)
+                             fixed_slots=3, place=place, compact=compact)
         pitch = fit.pitch
         if place == 'bottom':
             bar_length = fit.bar_length
@@ -1081,9 +1101,10 @@ class NativeLauncher:
             else:
                 before_trash = len(pins) + len(trailing) + 1
                 trash = dock_place.INSET + before_trash * pitch + (dock_place.DIVIDER if trailing else 0)
-        left, top, width, height = dock_place.frame(self.layers.sizes[out], place, dock_place.depth(size), bar_length)
+        depth = dock_place.SLOT_MIN + 2 * dock_place.INSET if compact else dock_place.depth(size)
+        left, top, width, height = dock_place.frame(self.layers.sizes[out], place, depth, bar_length, keyboard)
         if place == 'bottom':
-            if top - 12 <= y <= self.layers.sizes[out][1] and left - 8 <= x <= left + width + 8:
+            if top - 12 <= y <= self.layers.sizes[out][1] - keyboard and left - 8 <= x <= left + width + 8:
                 return 'trash' if x >= left + trash else 'pin'
         elif left - 12 <= x <= left + width + 12 and top <= y <= top + height:
             return 'trash' if trash <= y - top < trash + pitch else 'pin'
@@ -1110,11 +1131,11 @@ class NativeLauncher:
         source = message.get('source', 'dock')
         dock_rect = None
         if source == 'dock':
-            place = dock_place.position(self.desktop)
+            place = dock_place.position(self.desktop, out)
             across, along = float(message.get('dockHeight', 0)), float(message.get('dockWidth', 0))
             if place != 'bottom':
                 across, along = along, across
-            dock_rect = dock_place.frame((ow, oh), place, across, along)
+            dock_rect = dock_place.frame((ow, oh), place, across, along, self.keyboard_depth.get(out, 0))
             x = dock_rect[0] + float(message.get('dockX', 0))
             y = dock_rect[1] + dock_rect[3] - float(message.get('dockY', 0))  # AppKit counts from the bottom.
         else:
@@ -1157,7 +1178,7 @@ class NativeLauncher:
         self.layers.send('dockDropHighlight', target='')
 
         # The rest of a Dock at a side is no place to drop an app. The desktop under it is not in sight.
-        if zone == 'pin' and dock_place.position(self.desktop) != 'bottom':
+        if zone == 'pin' and dock_place.position(self.desktop, out) != 'bottom':
             if tp is not None:
                 tp.cancel_drag()
             if widgets_svc is not None and hasattr(widgets_svc, 'cancel_external_app_drag'):

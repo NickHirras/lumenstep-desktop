@@ -288,7 +288,7 @@ class NativeLayers:
         elif kind == 'tabletDockReveal':
             output = message.get('output')
             osk = getattr(self.desktop, 'osk', None)
-            if isinstance(output, str) and output in self.sizes and dock_place.visibility(self.desktop)[1]:
+            if isinstance(output, str) and output in self.sizes and dock_place.visibility(self.desktop, output)[1]:
                 command = dict(dock_reveal=output, reveal=message.get('reveal') is True)
                 with suppress(OSError), socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
                     channel.setblocking(False)
@@ -324,6 +324,7 @@ class NativeLayers:
         elif kind == 'removed':
             self.sizes.pop(message['output'], None)
             self.scales.pop(message['output'], None)
+            self.launcher.keyboard_depth.pop(message['output'], None)
             self._sync_overlays()
             self.dock()
         elif kind in ('activate', 'reorder') or kind.startswith('launcher'):
@@ -443,6 +444,7 @@ class NativeLayers:
         self.dialogs.visible.clear()
         self.dialogs.tiles = None
         self.launcher.signature = None
+        self.launcher.keyboard_depth.clear()
         self.launcher.close_menu()
         self.launcher.close_stack()
         self.launcher.search = None

@@ -559,18 +559,20 @@ static void drawSearchText(NSString *query, NSString *marked, NSRect box, NSDict
     [model addEntriesFromDictionary:layout];
     Dock *view = [[Dock alloc] initWithState:model];
     DockEdge edge = [view edge];
-    BOOL dodge = number(dockState, @"dodge");
-    BOOL handle = number(dockState, @"handle");
+    BOOL dodge = number(model, @"dodge");
+    BOOL handle = number(model, @"handle");
+    BOOL appsOnly = number(model, @"appsOnly");
     // labwc adds the bottom margin to the positive exclusive zone. At a side, zero
     // reserves nothing and still leaves the panel its room.
-    int zone = edge == DockBottom ? (dodge ? (handle ? 0 : -1) : NSHeight([view frame])) : (dodge ? 0 : NSWidth([view frame]));
+    int zone = edge == DockBottom ? (dodge ? (handle ? 0 : -1) : appsOnly ? 0 : NSHeight([view frame]))
+                                 : (dodge ? 0 : NSWidth([view frame]));
     LayerWindow *current = [docks objectForKey:name];
     int bottom = edge == DockBottom ? [self dockBottomMargin:name] : 0;
     // The compositor decides how long a Dock at a side is.
     if (current && edge != DockBottom)
         [view setFrameSize:NSMakeSize(NSWidth([view frame]), NSHeight([current frame]))];
     if (current && NSEqualSizes([current frame].size, [view frame].size) &&
-        [(Dock *)[current contentView] dodge] == dodge &&
+        [(Dock *)[current contentView] dodge] == dodge && [(Dock *)[current contentView] appsOnly] == appsOnly &&
         (!![dockHandles objectForKey:name] == handle) && [(Dock *)[current contentView] edge] == edge) {
         [self showDockHandle:name model:model];
         [view continueMotionFrom:(Dock *)[current contentView]];

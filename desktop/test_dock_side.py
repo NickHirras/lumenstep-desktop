@@ -142,17 +142,24 @@ class DockPlaceTest(unittest.TestCase):
     def test_tablet_visibility_and_persistence(self):
         prefs = self.desktop.preferences
         self.desktop.osk = SimpleNamespace(as_tablet=lambda: True)
-        for dodge, mode, expected in (
-                (False, 'automatic', (False, False)),
-                (True, 'automatic', (True, True)),
-                (True, 'always', (False, False)),
-                (True, 'desktop', (True, False))):
+        prefs.position = 'left'
+        for dodge, mode, position, expected in (
+                (False, 'automatic', 'bottom', (False, False)),
+                (True, 'automatic', 'bottom', (False, False)),
+                (True, 'always', 'left', (False, False)),
+                (True, 'desktop', 'left', (True, True)),
+                (False, 'desktop', 'left', (False, False))):
             with self.subTest(dodge=dodge, mode=mode):
                 prefs.dodge, prefs.tablet_dock = dodge, mode
-                self.assertEqual(dock_place.visibility(self.desktop), expected)
+                self.assertEqual(dock_place.position(self.desktop, 'eDP-1'), position)
+                self.assertEqual(dock_place.visibility(self.desktop, 'eDP-1'), expected)
+                self.assertEqual(dock_place.position(self.desktop, 'HDMI-A-1'), 'left')
+                self.assertEqual(dock_place.visibility(self.desktop, 'HDMI-A-1'), (dodge, False))
         self.desktop.osk = SimpleNamespace(as_tablet=lambda: False)
-        prefs.tablet_dock = 'always'
-        self.assertEqual(dock_place.visibility(self.desktop), (True, False))
+        prefs.tablet_dock = 'automatic'
+        prefs.dodge = True
+        self.assertEqual(dock_place.position(self.desktop, 'eDP-1'), 'left')
+        self.assertEqual(dock_place.visibility(self.desktop, 'eDP-1'), (True, False))
 
         with tempfile.TemporaryDirectory() as home, \
                 patch.object(preferences, 'PROFILE', Path(home) / 'lumenstep-desktop.json') as profile:

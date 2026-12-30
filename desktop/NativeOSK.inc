@@ -1661,9 +1661,15 @@ static const int OSKPointerID = -1; // Wayland touch slots are nonnegative.
     [activeOutput release];
     [super dealloc];
 }
+- (void)reportDockedDepth:(int)depth {
+    if (![activeOutput length]) return;
+    sendEvent([NSDictionary dictionaryWithObjectsAndKeys:@"launcherDockKeyboard", @"kind",
+        activeOutput, @"output", [NSNumber numberWithInt:depth], @"depth", nil]);
+}
 - (void)close {
     [view cancelTouches];
     if (win) {
+        if (!floating) [self reportDockedDepth:0];
         [win close];
         [win release];
         win = nil;
@@ -1708,6 +1714,7 @@ static const int OSKPointerID = -1; // Wayland touch slots are nonnegative.
                                   anchors:anchors
                                      zone:zone
                                    bottom:floating ? 0 : tabletClearance];
+        if (!floating) [self reportDockedDepth:win ? zone : 0];
         if (!win) {
             [retainedView release];
             [view release];
@@ -1771,6 +1778,7 @@ static const int OSKPointerID = -1; // Wayland touch slots are nonnegative.
                                   anchors:anchors
                                      zone:zone
                                    bottom:floating ? 0 : tabletClearance];
+        if (!floating) [self reportDockedDepth:win ? zone : 0];
         if (!win) {
             [view release];
             view = nil;

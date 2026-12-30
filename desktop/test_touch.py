@@ -513,7 +513,8 @@ def main():
         probe.show_all()
         desktop.osk.set_preference('osk.activation', 'manual')
         desktop.preferences.update('dodge', 1)
-        desktop.preferences.update('tabletDock', 1)
+        desktop.preferences.update('position', 1)
+        desktop.preferences.update('tabletDock', 0)
         pump(3, lambda: probe.is_maximized() and probe.get_allocated_height() > HEIGHT - 90,
              'maximized window with the desktop Dock hidden')
         desktop_height = probe.get_allocated_height()
@@ -522,8 +523,8 @@ def main():
         pump(3, lambda: probe.get_allocated_height() < desktop_height, 'fixed Dock after folding')
         fixed_height = probe.get_allocated_height()
         capture('tablet-dock-folded-fixed')
-        desktop.preferences.update('tabletDock', 0)
-        pump(3, lambda: probe.get_allocated_height() == desktop_height, 'dodging tablet Dock')
+        desktop.preferences.update('tabletDock', 2)
+        pump(3, lambda: probe.get_allocated_height() == desktop_height, 'desktop Dock override')
         geometry = {
             'bottom': ((WIDTH // 2, HEIGHT - 12), (0, -55), (320, HEIGHT - 80, 800, 45)),
             'left': ((12, (36 + HEIGHT) // 2), (55, 0), (0, 40, 64, 350)),
@@ -568,7 +569,7 @@ def main():
         pump(.6)
         fixed = probe.get_allocated_height()
         assert fixed < work_area[1]
-        desktop.preferences.update('tabletDock', 0)
+        desktop.preferences.update('tabletDock', 2)
         pump(.5)
         desktop.osk.show(manual=True)
         pump(4, lambda: desktop.osk.visible and probe.get_allocated_height() < work_area[1], 'docked keyboard')
@@ -580,14 +581,22 @@ def main():
         tap(WIDTH // 2, bottom - 12)
         pump(3, lambda: region(box) != hidden, 'Dock above the docked keyboard')
         capture('tablet-dock-keyboard-open')
+        desktop.preferences.update('position', 1)
+        desktop.preferences.update('tabletDock', 0)
+        pump(3, lambda: probe.get_allocated_height() == work_area[1] - (HEIGHT - bottom) - 60,
+             'compact fixed Dock above the docked keyboard')
+        capture('tablet-dock-keyboard-compact')
+        desktop.osk.set_preference('osk.floating', True)
+        pump(3, lambda: desktop.osk.visible and probe.get_allocated_height() == fixed_height,
+             'regular fixed Dock when the keyboard floats')
+        capture('tablet-dock-keyboard-floating')
         desktop.osk.hide(manual=True)
-        desktop.preferences.update('tabletDock', 1)
         pump(3, lambda: probe.get_allocated_height() == fixed_height, 'fixed Dock before unfolding')
         tablet_mode(False)
         pump(3, lambda: probe.get_allocated_height() == desktop_height, 'desktop Dock after unfolding')
-        assert desktop.preferences.dodge
-        print('Tablet Dock: bottom and sides, tap and pull, outside delivery, swipe dismissal, '
-              'launch, keyboard and unfold passed')
+        assert desktop.preferences.dodge and desktop.preferences.position == 'left'
+        print('Tablet Dock: automatic placement, desktop override, handle, compact Dock, '
+              'floating keyboard and unfolding passed')
 
     def menus():
         with (OUT / 'app.log').open('w') as log_file:

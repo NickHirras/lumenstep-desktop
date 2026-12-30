@@ -246,6 +246,7 @@ static NSString *itemName(id items, NSInteger i) { return [[(NSArray *)items obj
 - (void)continueMotionFrom:(Dock *)other;
 - (void)setExternalDropHighlight:(NSString *)target;
 - (DockEdge)edge;
+- (BOOL)appsOnly;
 - (void)hideTip;
 - (void)ensureFrameTimer;
 - (int)targetAtPoint:(NSPoint)p;
@@ -289,8 +290,18 @@ static NSString *itemName(id items, NSInteger i) { return [[(NSArray *)items obj
 }
 - (int)hitChevronAtPoint:(NSPoint)point {
     if (maxScroll <= 0.5) return 0;
-    if ([self canScrollBack] && NSPointInRect(point, [self chevronRectForDirection:-1])) return -1;
-    if ([self canScrollForward] && NSPointInRect(point, [self chevronRectForDirection:1])) return 1;
+    NSRect back = [self chevronRectForDirection:-1];
+    NSRect forward = [self chevronRectForDirection:1];
+    if (number(state, @"compact")) {
+        CGFloat target = MIN((CGFloat)LMSizeDockSlotMin, (viewEnd - viewStart) / 2);
+        if (!NSIsEmptyRect(back)) back.size.width = target;
+        if (!NSIsEmptyRect(forward)) {
+            forward.origin.x = viewEnd - target;
+            forward.size.width = target;
+        }
+    }
+    if (NSPointInRect(point, back)) return -1;
+    if (NSPointInRect(point, forward)) return 1;
     return 0;
 }
 // The square slot that starts at a distance along the edge, centered across the Dock bar.
@@ -398,8 +409,9 @@ static NSString *itemName(id items, NSInteger i) { return [[(NSArray *)items obj
     // The reorderable interval starts after All Apps and ends before transient slots.
     pinned = number(message, @"pinned") + 1;
     separated = number(message, @"separated");
-    prefSize = number(message, @"size");
-    prefPitch = prefSize + LMSizeDockSlot - LMSizeDockIcon;
+    BOOL compact = number(message, @"compact");
+    prefSize = compact ? LMSizeDockIconMin : number(message, @"size");
+    prefPitch = compact ? LMSizeDockSlotMin : prefSize + LMSizeDockSlot - LMSizeDockIcon;
     iconSize = prefSize;
     pitch = prefPitch;
     edge = dockEdge(message);
@@ -427,10 +439,12 @@ static NSString *itemName(id items, NSInteger i) { return [[(NSArray *)items obj
     }
     dropSlot = -1;
     dropPinZone = NO;
-    [self registerForDraggedTypes:[NSArray arrayWithObject:NSFilenamesPboardType]];
+    if (![self appsOnly])
+        [self registerForDraggedTypes:[NSArray arrayWithObject:NSFilenamesPboardType]];
     return self;
 }
 - (BOOL)dodge { return number(state, @"dodge") != 0; }
+- (BOOL)appsOnly { return number(state, @"appsOnly") != 0; }
 - (CGFloat)contentStart:(int)i {
     return (i - 1) * pitch + (separated && i >= pinned ? 12.0 : 0.0);
 }
@@ -581,7 +595,7 @@ static NSString *itemName(id items, NSInteger i) { return [[(NSArray *)items obj
     DockTip *view = [[DockTip alloc] initWithTitle:[tile objectForKey:@"title"]
         center:NSMidX([self slot:hover]) + extra width:tipW dark:number(state, @"dark") != 0];
     tip = [[LayerWindow alloc] initOn:[(LayerWindow *)[self window] output] view:view
-        role:@"lumenstep-tooltip" layer:Overlay anchors:BottomEdge zone:-1 bottom:[self bounds].size.height+10];
+        role:@"lumenstep-tooltip" layer:Overlay anchors:BottomEdge zone:-1 bottom:[self bounds].size.height + 10 + number(state, @"keyboard")];
     [view release];
 }
 - (void)viewWillMoveToWindow:(NSWindow *)window {
@@ -1046,7 +1060,7 @@ static NSString *itemName(id items, NSInteger i) { return [[(NSArray *)items obj
         [self keyAt:i], @"key", [window output], @"output",
         [state objectForKey:@"position"] ?: @"bottom", @"position",
         [NSNumber numberWithDouble:offset], @"offset",
-        [NSNumber numberWithDouble:[self depth] + 8 + (edge == DockBottom ? LMSizeDockMargin : 0)], @"bottom", nil]);
+        [NSNumber numberWithDouble:[self depth] + 8 + (edge == DockBottom ? LMSizeDockMargin + number(state, @"keyboard") : 0)], @"bottom", nil]);
 }
 - (void)rightMouseDown:(NSEvent *)event { [self invoke:[self hit:event] context:YES]; }
 - (int)pinTarget:(NSPoint)p {

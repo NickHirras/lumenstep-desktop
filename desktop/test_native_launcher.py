@@ -167,6 +167,59 @@ class NativeLauncherTest(unittest.TestCase):
         self.assertEqual(key, folder)
         self.assertEqual((anchor['output'], anchor['offset'], anchor['bottom']), ('other', 120, 73))
 
+    def test_automatic_tablet_dock_compacts_only_above_its_keyboard(self):
+        self.desktop.preferences = SimpleNamespace(size=52, dodge=True, position='right')
+        self.desktop.osk = SimpleNamespace(as_tablet=lambda: True)
+        appearance = self.desktop.settings.appearance
+        appearance.state = {'tinted': False}
+        appearance.effective_palette.return_value = dict(
+            dock_fill=[], dock_rim=[], card_bg=[], fg_primary=[], accent_outline=[], scheme='light',
+        )
+        self.desktop.activities = None
+        self.apps._transient_order = []
+        self.launcher._folder_keys = Mock(return_value=[])
+        self.launcher._pair_keys = Mock(return_value=[])
+        self.launcher.dock = lambda: NativeLauncher.dock(self.launcher)
+        self.layers.sizes = {'eDP-1': (800, 600), 'HDMI-A-1': (1280, 720)}
+
+        def layouts():
+            return self.layers.send.call_args.kwargs['layouts']
+
+        def keyboard(output, depth):
+            self.launcher.dispatch(dict(kind='launcherDockKeyboard', output=output, depth=depth))
+
+        self.launcher.dock()
+        normal = layouts()['eDP-1']
+        self.assertEqual((normal['position'], normal['dodge'], normal['handle']), ('bottom', False, False))
+        self.assertFalse(normal['compact'])
+        keyboard('HDMI-A-1', 250)
+        external = layouts()['HDMI-A-1']
+        self.assertEqual((external['position'], external['dodge'], external['handle']), ('right', True, False))
+        self.assertFalse(external['compact'])
+        self.assertEqual(layouts()['eDP-1'], normal)
+
+        keyboard('eDP-1', 300)
+        compact = layouts()['eDP-1']
+        self.assertTrue(compact['compact'])
+        self.assertFalse(compact['appsOnly'])
+        self.assertEqual(compact['barLength'], 8 + len(normal['tiles']) * 44)
+        self.assertEqual(self.launcher.dock_drop_zone('eDP-1', 400, 275), 'pin')
+        self.assertIsNone(self.launcher.dock_drop_zone('eDP-1', 400, 390))
+
+        self.layers.sizes['eDP-1'] = (800, 420)
+        self.launcher.dock()
+        collapsed = layouts()['eDP-1']
+        self.assertTrue(collapsed['appsOnly'])
+        self.assertEqual([tile['key'] for tile in collapsed['tiles']], [GRID])
+        self.assertEqual(collapsed['barLength'], 52)
+        self.assertIsNone(self.launcher.dock_drop_zone('eDP-1', 400, 100))
+
+        keyboard('eDP-1', 0)
+        self.assertEqual(layouts()['eDP-1'], normal)
+        self.assertEqual(layouts()['HDMI-A-1'], external)
+        self.assertEqual(self.desktop.preferences.position, 'right')
+        self.assertTrue(self.desktop.preferences.dodge)
+
     def test_chooser_revalidates_live_rows(self):
         action = Mock()
         self.apps.status.return_value = (2, True)
