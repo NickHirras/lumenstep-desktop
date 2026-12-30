@@ -1,0 +1,40 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Exercise both packaged keyboards on a private seat with a made-up finger.
+set -euo pipefail
+if [[ -z ${1:-} ]]; then
+    cd "$(dirname "$0")/.."
+    out=$PWD/build/sign-in-keys
+    mkdir -p "$out"
+    podman run --rm --network=none -v "$PWD/desktop:/desktop:ro" -v "$out:/out" \
+        "${LUMEN_TOOLCHAIN_IMAGE:-localhost/lumen-labwc-toolchain}" bash -ec '
+        gcc -shared -fPIC -O2 -Wall -Wextra -DWLR_USE_UNSTABLE -o /out/test-touch.so /desktop/test-touch.c \
+            $(pkg-config --cflags wlroots-0.18 wayland-server) -ldl'
+    exec podman run --rm --init --network=none --user 0 -v "$PWD:/src:ro" -v "$out:/out" \
+        "${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}" bash /src/login/keyboard-test container
+fi
+test -f /run/.containerenv
+cd /tmp
+if [[ $1 = container ]]; then
+    for p in compositor session greeter theme; do
+        dpkg-deb -x /src/build/packages/lumenstep-${p}_*.deb /
+    done
+    printf 'auth requisite pam_deny.so\n' >/etc/pam.d/swaylock
+    install -m 700 -d -o lumen /tmp/seat
+    install -m 644 /out/test-touch.so /src/login/{test_keyboard.py,keyboard-test} /tmp/
+    install -m 644 /usr/lib/lumenstep/greeter/rc.xml /tmp/seat/
+    runuser -u lumen -- env HOME=/home/lumen XDG_RUNTIME_DIR=/tmp/seat LUMEN_SEAT_RUNTIME=/tmp/seat \
+        LUMEN_RUN=/tmp/seat WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_HEADLESS_OUTPUTS=1 \
+        LD_LIBRARY_PATH=/usr/lib/lumenstep/opt/lumen timeout 60 dbus-run-session -- env LD_PRELOAD=/tmp/test-touch.so \
+        /usr/lib/lumenstep/opt/lumen/labwc-native -C /tmp/seat -S 'bash /tmp/keyboard-test session'
+    cp /tmp/seat/*.png /out/
+    test -f /tmp/seat/passed
+    exit
+fi
+unset LD_PRELOAD
+trap '/usr/lib/lumenstep/opt/lumen/labwc-native --exit' EXIT
+cd /tmp/seat
+/usr/lib/lumenstep/opt/lumen/gpbs --no-fork >/dev/null 2>&1 &
+wlr-randr --output HEADLESS-1 --custom-mode 1280x800
+python3 -IB /tmp/test_keyboard.py
+touch passed

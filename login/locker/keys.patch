@@ -1,0 +1,82 @@
+--- a/include/swaylock.h
++++ b/include/swaylock.h
+@@ -8,4 +8,5 @@
+ #include "pool-buffer.h"
+ #include "seat.h"
++#include "../SignInKeys.h"
+ 
+ // Indicator state: status of authentication attempt
+@@ -79,4 +80,5 @@
+ 
+ struct swaylock_state {
++	struct sign_in_keys keys;
+ 	struct loop *eventloop;
+ 	struct loop_timer *input_idle_timer; // timer to reset input state to IDLE
+@@ -136,4 +138,5 @@
+ 		xkb_keysym_t keysym, uint32_t codepoint);
+ 
++int sign_in_hit(struct swaylock_surface *surface, bool parent, double x, double y);
+ void render(struct swaylock_surface *surface);
+ void damage_state(struct swaylock_state *state);
+--- a/include/seat.h
++++ b/include/seat.h
+@@ -19,4 +19,8 @@
+ 	struct swaylock_state *state;
+ 	struct wl_pointer *pointer;
++	struct wl_touch *touch;
++	struct wl_surface *pointer_window, *finger_window;
++	int32_t pointer_x, pointer_y, finger;
++	int pointer_key, finger_key;
+ 	struct wl_keyboard *keyboard;
+ 	int32_t repeat_period_ms;
+--- a/seat.c
++++ b/seat.c
+@@ -148,24 +148,5 @@
+ };
+ 
+-static void wl_pointer_enter(void *data, struct wl_pointer *wl_pointer,
+-		uint32_t serial, struct wl_surface *surface,
+-		wl_fixed_t surface_x, wl_fixed_t surface_y) {
+-	wl_pointer_set_cursor(wl_pointer, serial, NULL, 0, 0);
+-}
+-
+-static void wl_pointer_leave(void *data, struct wl_pointer *wl_pointer,
+-		uint32_t serial, struct wl_surface *surface) {
+-	// Who cares
+-}
+-
+-static void wl_pointer_motion(void *data, struct wl_pointer *wl_pointer,
+-		uint32_t time, wl_fixed_t surface_x, wl_fixed_t surface_y) {
+-	// Who cares
+-}
+-
+-static void wl_pointer_button(void *data, struct wl_pointer *wl_pointer,
+-		uint32_t serial, uint32_t time, uint32_t button, uint32_t state) {
+-	// Who cares
+-}
++#include "keys.inc"
+ 
+ static void wl_pointer_axis(void *data, struct wl_pointer *wl_pointer,
+@@ -208,5 +189,15 @@
+ 		enum wl_seat_capability caps) {
+ 	struct swaylock_seat *seat = data;
++	if (seat->touch) {
++		touch_cancel(seat, seat->touch);
++		wl_touch_release(seat->touch);
++		seat->touch = NULL;
++	}
++	if (caps & WL_SEAT_CAPABILITY_TOUCH) {
++		seat->touch = wl_seat_get_touch(wl_seat);
++		wl_touch_add_listener(seat->touch, &touch_listener, seat);
++	}
+ 	if (seat->pointer) {
++		wl_pointer_leave(seat, seat->pointer, 0, NULL);
+ 		wl_pointer_release(seat->pointer);
+ 		seat->pointer = NULL;
+@@ -218,5 +209,5 @@
+ 	if ((caps & WL_SEAT_CAPABILITY_POINTER)) {
+ 		seat->pointer = wl_seat_get_pointer(wl_seat);
+-		wl_pointer_add_listener(seat->pointer, &pointer_listener, NULL);
++		wl_pointer_add_listener(seat->pointer, &pointer_listener, seat);
+ 	}
+ 	if ((caps & WL_SEAT_CAPABILITY_KEYBOARD)) {

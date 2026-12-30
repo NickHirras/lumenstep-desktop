@@ -12,7 +12,7 @@
   <windowRules>
     <windowRule title="LumenStep">
       <action name="SetDecorations" decorations="none"/>
-      <action name="Maximize"/>
+      <action name="ToggleFullscreen"/>
     </windowRule>
   </windowRules>
   <!-- The scroll direction in desktop/input_devices.py. Nobody has signed in to choose otherwise. -->

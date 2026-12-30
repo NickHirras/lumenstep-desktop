@@ -55,6 +55,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     rm -rf /var/lib/apt/lists/*
 WORKDIR /locker
 COPY login/locker/ /locker/
+COPY login/SignInKeys.h /locker/
+COPY kit/LumenTokens.h /kit/
 RUN bash /locker/build
 
 FROM localhost/lumen-dev:latest

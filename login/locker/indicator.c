@@ -146,9 +146,18 @@ static void draw_card(cairo_t *cr, struct swaylock_state *state) {
         label(cr, "Type your password", 216, 190, 15, false, 0x536885ff);
     }
 
+    // Keyboard affordance inside the password field.
+    rounded(cr, 330, 168, 42, 32, 8, state->keys.open ? 0xdceaffff : 0xf0f4fbff);
+    rounded_border(cr, 339, 176, 24, 16, 3, 0x30517aff);
+    for (int row = 0; row < 2; ++row)
+        for (int col = 0; col < 5; ++col)
+            rounded(cr, 342 + col * 4, 179 + row * 4, 2, 2, 1, 0x30517aff);
+    rounded(cr, 345, 187, 12, 2, 1, 0x30517aff);
+
     const char *hint = checking ? "Please wait" :
         rejected && state->refused ? refusal() :
         rejected ? (caps ? "Try again  ·  Caps Lock is on" : "Couldn’t unlock. Try again.") :
+        state->keys.open ? (caps ? "Caps Lock is on" : "Tap Unlock when ready") :
         caps ? "Caps Lock is on  ·  Enter to unlock" :
         cleared ? "Password cleared" :
         typed ? "Enter to unlock  ·  Esc to clear" : "Press Enter to unlock";
@@ -175,12 +184,66 @@ static void draw_card(cairo_t *cr, struct swaylock_state *state) {
     }
 }
 
+struct sign_in_frame {
+    int width, height, x, y;
+    double card_scale, key_height;
+};
+
+static struct sign_in_frame sign_in_frame(struct swaylock_surface *s) {
+    bool open = s->state->keys.open;
+    int width = fmin(s->width, open ? SignInWidth : 432);
+    int height = fmin(s->height, 288 + (open ? SignInHeight : 0));
+    double keys = open ? fmin(SignInHeight, height * 0.48) : 0;
+    return (struct sign_in_frame){width, height, (s->width - width) / 2,
+        (s->height - height) / 2, fmin(width / 432., (height - keys) / 288.), keys};
+}
+
+int sign_in_hit(struct swaylock_surface *s, bool parent, double x, double y) {
+    struct sign_in_frame f = sign_in_frame(s);
+    if (parent) { x -= f.x; y -= f.y; }
+    if (s->state->keys.open && y >= f.height - f.key_height) {
+        y -= f.height - f.key_height;
+        struct sign_in_key keys[SignInCapacity];
+        int count = sign_in_layout(s->state->keys, f.width, f.key_height, "Unlock", keys);
+        for (int i = 0; i < count; i++) {
+            struct sign_in_key k = keys[i];
+            if (x >= k.x && x < k.x + k.w && y >= k.y && y < k.y + k.h) return k.code;
+        }
+    } else if (f.card_scale > 0) {
+        x = (x - f.width / 2.) / f.card_scale + 216;
+        y = (y - (f.height - f.key_height) / 2.) / f.card_scale + 144;
+        if (x >= 54 && x < 378 && y >= 162 && y < 206)
+            return s->state->keys.open && x >= 330 ? SignInHide : SignInShow;
+    }
+    return 0;
+}
+
+static void draw_keys(cairo_t *cr, struct sign_in_keys state, double w, double h) {
+    struct sign_in_key keys[SignInCapacity];
+    int count = sign_in_layout(state, w, h, "Unlock", keys);
+    rounded(cr, 0, 0, w, h, LMRadiusFloatingBar, 0xf7f9ffff);
+    for (int i = 0; i < count; i++) {
+        struct sign_in_key k = keys[i];
+        bool primary = k.code == SignInEnter;
+        bool active = k.code == SignInShift && state.shift;
+        uint32_t fill = primary ? 0x1766d8ff : active ? 0xdceaffff :
+            k.code >= 128 ? 0xe9effaff : 0xffffffff;
+        rounded(cr, k.x, k.y, k.w, k.h, LMRadiusKey, fill);
+        if (!primary) rounded_border(cr, k.x, k.y, k.w, k.h, LMRadiusKey, 0xc5d2e6ff);
+        cairo_text_extents_t ext;
+        prepare_label(cr, k.title, k.title[1] ? 15 : 19, primary, k.w - LMSpace2, &ext);
+        cairo_move_to(cr, round(k.x + (k.w - ext.x_advance) / 2),
+            round(k.y + (k.h - ext.height) / 2 - ext.y_bearing));
+        cairo_set_source_u32(cr, primary ? 0xffffffff : 0x142340ff);
+        cairo_show_text(cr, k.title);
+    }
+}
+
 static bool render_frame(struct swaylock_surface *surface) {
     int scale = surface->scale;
-    int width = surface->width < 432 ? surface->width : 432;
-    int height = surface->height < 288 ? surface->height : 288;
-    int subsurf_xpos = (surface->width-width)/2;
-    int subsurf_ypos = (surface->height-height)/2;
+    struct sign_in_frame f = sign_in_frame(surface);
+    int width = f.width, height = f.height;
+    int subsurf_xpos = f.x, subsurf_ypos = f.y;
     struct pool_buffer *buffer = get_next_buffer(surface->state->shm,
         surface->indicator_buffers, width*scale, height*scale);
     if (!buffer) return false;
@@ -189,9 +252,14 @@ static bool render_frame(struct swaylock_surface *surface) {
     cairo_set_operator(cr, CAIRO_OPERATOR_CLEAR);
     cairo_paint(cr);
     cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
-    double fit = fmin(width/432., height/288.);
     cairo_scale(cr,scale,scale);
-    cairo_translate(cr,(width-432*fit)/2,(height-288*fit)/2);
-    cairo_scale(cr,fit,fit);
+    cairo_save(cr);
+    cairo_translate(cr,(width-432*f.card_scale)/2,(height-f.key_height-288*f.card_scale)/2);
+    cairo_scale(cr,f.card_scale,f.card_scale);
     draw_card(cr,surface->state);
+    cairo_restore(cr);
+    if (f.key_height > 0) {
+        cairo_translate(cr, 0, height - f.key_height);
+        draw_keys(cr, surface->state->keys, width, f.key_height);
+    }
     cairo_restore(cr);

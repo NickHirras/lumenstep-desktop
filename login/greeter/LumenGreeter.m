@@ -3,6 +3,8 @@
 #import "../../kit/LumenBar.inc"
 #import "../../kit/LumenProgress.inc"
 #import "GreetIPC.h"
+#import "../SignInKeys.h"
+#import "../../kit/LumenTouchText.h"
 #include <signal.h>
 
 // Prompts leave room for the Caps Lock badge beside their last line.
@@ -339,15 +341,36 @@ static void drawFieldChrome(NSTextField *field) {
 }
 @end
 
-@interface LoginWindow : NSWindow
+@interface GreeterKey : LMBarButton { BOOL pressed; int finger, original; }
 @end
-@implementation LoginWindow
-- (BOOL)canBecomeKeyWindow { return YES; }
-- (BOOL)canBecomeMainWindow { return YES; }
-- (BOOL)performKeyEquivalent:(NSEvent *)event {
-    // Return must confirm an open account, session or keyboard menu first.
-    if ([[self firstResponder] isKindOfClass:[LMChoiceMenu class]]) return NO;
-    return [super performKeyEquivalent:event];
+@implementation GreeterKey
+- (BOOL)lumenAcceptsMultiTouch { return YES; }
+- (void)lumenTouchDown:(int)slot point:(NSPoint)p time:(NSTimeInterval)when {
+    if (pressed || ![self isEnabled]) return;
+    pressed = YES;
+    finger = slot;
+    original = [self tag];
+}
+- (void)lumenTouchMoved:(int)slot point:(NSPoint)p time:(NSTimeInterval)when {
+    if (finger == slot && !NSPointInRect(p, [self bounds])) pressed = NO;
+}
+- (void)lumenTouchUp:(int)slot point:(NSPoint)p time:(NSTimeInterval)when {
+    if (!pressed || slot != finger) return;
+    pressed = NO;
+    if (original == [self tag] && NSPointInRect(p, [self bounds]) && ![self isHiddenOrHasHiddenAncestor])
+        [self performClick:nil];
+}
+- (void)lumenTouchCancelled { pressed = NO; }
+- (BOOL)acceptsFirstResponder { return NO; }
+@end
+
+@interface GreeterKeys : NSView
+@end
+@implementation GreeterKeys
+- (BOOL)isFlipped { return YES; }
+- (void)drawRect:(NSRect)dirty {
+    [LMRawColor(0xf7f9ff) setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:[self bounds] xRadius:LMRadiusFloatingBar yRadius:LMRadiusFloatingBar] fill];
 }
 @end
 
@@ -362,7 +385,9 @@ static void drawFieldChrome(NSTextField *field) {
     LMBarField *user, *visible;
     NSTextField *entry;
     GreeterSecureField *secret;
-    LMBarButton *submit, *cancel;
+    LMBarButton *submit, *cancel, *keyboard, *keyButtons[SignInCapacity];
+    GreeterKeys *keyPanel;
+    struct sign_in_keys keys;
     GreeterPowerButton *restart, *shutdown;
     LMLoadingIndicator *progressView;
     NSString *status, *prompt, *clockText, *pendingPower;
@@ -384,8 +409,10 @@ static void drawFieldChrome(NSTextField *field) {
 - (void)reply:(NSDictionary *)response;
 - (void)readReply;
 - (void)focusEntry;
+- (void)connectKeyLoop;
 - (void)extendPrompt;
 - (void)begin;
+- (void)next:(id)sender;
 @end
 
 @implementation LoginView
@@ -393,9 +420,14 @@ static void drawFieldChrome(NSTextField *field) {
 - (CGFloat)targetCardHeight {
     return 264.0 + promptHeight;
 }
+#include "Keyboard.inc"
 - (NSRect)cardForHeight:(CGFloat)height {
     NSRect bounds = [self bounds];
     CGFloat top = MAX((CGFloat)LMSizePanel + 12.0, floor(NSMidY(bounds) - height / 2.0));
+    if (keys.open) {
+        CGFloat room = NSMinY([self keyboardFrame]) - LMSizePanel;
+        top = LMSizePanel + MAX(0, floor((room - height - 56) / 2));
+    }
     return NSMakeRect(floor(NSMidX(bounds)) - 216.0, top, 432.0, height);
 }
 - (NSRect)targetCard {
@@ -673,9 +705,9 @@ static void drawFieldChrome(NSTextField *field) {
     NSString *heading = (phase == Choose || ![name length]) ? @"Sign in" : name;
     NSString *subhead = [self previewing] ? @"Preview with temporary sample data" :
         phase == Choose ? @"Type your username or pick an account." : nil;
-    LMDrawLabel(heading, NSMakeRect(x + 70.0, y + (subhead ? 24.0 : 36.0), 306.0, 28.0),
+    LMDrawLabel(heading, NSMakeRect(x + 70.0, y + (subhead ? 24.0 : 36.0), 254.0, 28.0),
                 LMFont(22, YES), LMRawColor(0x142340));
-    if (subhead) LMDrawLabel(subhead, NSMakeRect(x + 70.0, y + 53.0, 306.0, 18.0),
+    if (subhead) LMDrawLabel(subhead, NSMakeRect(x + 70.0, y + 53.0, 254.0, 18.0),
                              LMFont(13, NO), LMRawColor(0x536581));
 
     if (phase == Choose || phase == Prompt) {
@@ -770,6 +802,8 @@ static void drawFieldChrome(NSTextField *field) {
     NSRect target = [self targetCard];
     CGFloat x = NSMinX(card) + 28.0, y = NSMinY(card), bottom = NSMaxY(card) - 68.0;
     [self arrangePills];
+    [keyboard setFrame:NSMakeRect(x + 376 - LMSizeTouchTarget, y + 28, LMSizeTouchTarget, LMSizeTouchTarget)];
+    [self arrangeKeyboard];
     [secret setFrame:NSMakeRect(x, y + 99.0 + promptHeight, 376.0, 40.0)];
     [visible setFrame:[secret frame]];
     [user setFrame:[secret frame]];
@@ -785,9 +819,18 @@ static void drawFieldChrome(NSTextField *field) {
 
     CGFloat powerY = MAX(NSMaxY(target) + 12.0,
                          MIN(NSHeight([self bounds]) - 46.0, NSMaxY(target) + 18.0));
+    BOOL tight = keys.open && powerY + 36 > NSMinY([self keyboardFrame]);
+
     CGFloat centerX = NSMidX(target);
     NSRect restartFace = NSMakeRect(round(centerX - 134.0 - 6.0), powerY, 134.0, 34.0);
     NSRect shutdownFace = NSMakeRect(round(centerX + 6.0), powerY, 134.0, 34.0);
+    if (tight && NSMinX(target) >= 134 + 2 * LMSpace3) {
+        restartFace.origin = NSMakePoint(NSMinX(target) - 134 - LMSpace3, NSMidY(target) - 17);
+        shutdownFace.origin = NSMakePoint(NSMaxX(target) + LMSpace3, NSMidY(target) - 17);
+        tight = NO;
+    }
+    [restart setHidden:tight];
+    [shutdown setHidden:tight];
     [restart setFrame:NSInsetRect(restartFace, -LMStrokeFocus, -LMStrokeFocus)];
     [shutdown setFrame:NSInsetRect(shutdownFace, -LMStrokeFocus, -LMStrokeFocus)];
 }
@@ -876,8 +919,9 @@ static void drawFieldChrome(NSTextField *field) {
 }
 
 - (void)enableForm:(BOOL)enabled {
+    for (int i = 0; i < SignInCapacity; i++) [keyButtons[i] setEnabled:enabled];
     for (NSControl *control in [NSArray arrayWithObjects:accounts, user, secret, visible, session, layout,
-                                cancel, submit, restart, shutdown, nil])
+                                cancel, submit, restart, shutdown, keyboard, nil])
         [control setEnabled:enabled];
 }
 
@@ -1051,8 +1095,19 @@ static NSString *formattedGreeterClock(void) {
     [progressView setActive:NO];
     [self addSubview:progressView];
 
-    NSView *ring[] = {user, secret, visible, cancel, submit, restart, shutdown, session, layout};
-    for (int i = 0; i < 9; i++) [ring[i] setNextKeyView:ring[(i + 1) % 9]];
+    keyboard = [self place:[LMBarButton new] rect:NSZeroRect action:@selector(typeKey:)];
+    [keyboard setIcon:LMIconKeyboard];
+    [keyboard setOutlined:YES];
+    keyPanel = [[[GreeterKeys alloc] initWithFrame:NSZeroRect] autorelease];
+    [self addSubview:keyPanel];
+    for (int i = 0; i < SignInCapacity; i++) {
+        GreeterKey *button = [[[GreeterKey alloc] initWithFrame:NSZeroRect] autorelease];
+        [button setTarget:self];
+        [button setAction:@selector(typeKey:)];
+        [button setOutlined:YES];
+        [keyPanel addSubview:button];
+        keyButtons[i] = button;
+    }
 
     // With one local account there is nothing to choose: go straight to its password.
     direct = [accounts numberOfItems] == 1;
@@ -1082,6 +1137,7 @@ static NSString *formattedGreeterClock(void) {
 
 - (void)reset:(NSString *)message {
     BOOL waited = mustWait;
+    if (waited) keys.open = false;
     phase = Choose; entry = nil; deadline = 0; opening = NO; mustWait = NO; pendingPower = nil; promptHeight = 24.0;
     [prompt release]; prompt = nil;
     [secret setStringValue:@""]; [visible setStringValue:@""];
@@ -1103,6 +1159,13 @@ static NSString *formattedGreeterClock(void) {
     if (waited) [[self window] makeFirstResponder:submit];
 }
 
+// GNUstep creates a spatial loop when the window first appears. Retain
+// the layout and session menus immediately before the active field.
+- (void)connectKeyLoop {
+    NSView *ring[] = {user, secret, visible, cancel, submit, restart, shutdown, keyboard, session, layout};
+    for (int i = 0; i < 10; i++) [ring[i] setNextKeyView:ring[(i + 1) % 10]];
+}
+
 // The field that takes typing now. The pills hand the keyboard back to it.
 - (void)focusEntry {
     session->form = layout->form = entry ?: user;
@@ -1110,6 +1173,7 @@ static NSString *formattedGreeterClock(void) {
 }
 
 - (void)request:(NSDictionary *)request phase:(Phase)next {
+    keys.symbols = keys.shift = false;
     phase = next; pendingPower = nil;
     [self enableForm:NO];
     deadline = [NSDate timeIntervalSinceReferenceDate] + 90.0;
@@ -1270,6 +1334,31 @@ static NSString *formattedGreeterClock(void) {
 }
 @end
 
+@interface LoginWindow : NSWindow { BOOL openingKeys; }
+@end
+@implementation LoginWindow
+// A first finger tap on a field also opens the keys. Keep pointer clicks
+// and the shared text-selection gestures on an open form unchanged.
+- (NSInteger)lumenTouchTextBegin:(NSPoint)p count:(NSInteger)count {
+    openingKeys = [(LoginView *)[self contentView] wantsKeyboardAt:p];
+    if (openingKeys) return 2;
+    return [super lumenTouchTextBegin:p count:count];
+}
+- (void)lumenTouchTextEnd:(NSPoint)p cancel:(BOOL)cancelled {
+    if (!openingKeys) { [super lumenTouchTextEnd:p cancel:cancelled]; return; }
+    openingKeys = NO;
+    LoginView *form = [self contentView];
+    if (!cancelled && [form wantsKeyboardAt:p]) [form openKeyboard];
+}
+- (BOOL)canBecomeKeyWindow { return YES; }
+- (BOOL)canBecomeMainWindow { return YES; }
+- (BOOL)performKeyEquivalent:(NSEvent *)event {
+    // Return must confirm an open account, session or keyboard menu first.
+    if ([[self firstResponder] isKindOfClass:[LMChoiceMenu class]]) return NO;
+    return [super performKeyEquivalent:event];
+}
+@end
+
 @interface Greeter : NSObject
 @end
 @implementation Greeter
@@ -1283,6 +1372,7 @@ static NSString *formattedGreeterClock(void) {
     LoginView *view = [[LoginView alloc] initWithFrame:frame];
     [win setContentView:view];
     [win makeKeyAndOrderFront:nil];
+    [view connectKeyLoop];
     [view focusEntry];
 }
 @end

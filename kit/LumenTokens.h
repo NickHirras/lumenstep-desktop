@@ -103,6 +103,7 @@ enum {
     LMSizeOskKeyCompact = 44,
     LMSizeOskGap = 6,
     LMSizeOskFloatWidth = 468,
+    LMSizeOskSignInWidth = 800,
     LMSizeTextMenu = 184,
     LMSizeSubmenuColumn = 248,
     LMSizeMenuMax = 340,
