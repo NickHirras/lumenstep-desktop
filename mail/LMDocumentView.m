@@ -17,6 +17,7 @@ enum { TileSize = 384 };
 
 @interface LMDocumentView ()
 - (NSRect)linkRect:(NSUInteger)index;
+- (void)moveByX:(CGFloat)x y:(CGFloat)y;
 @end
 
 @implementation LMDocumentView
@@ -37,6 +38,7 @@ enum { TileSize = 384 };
 - (BOOL)acceptsFirstResponder { return YES; }
 
 - (void)resetSelection {
+    touchRange = NSMakeRange(NSNotFound, 0);
     [selection release]; selection = nil;
     if (highlight) cairo_region_destroy(highlight);
     highlight = NULL;
@@ -45,6 +47,10 @@ enum { TileSize = 384 };
 - (void)discardPage {
     [self resetSelection];
     tracking = dragging = NO;
+    g_clear_pointer(&touchRects, g_free);
+    g_clear_pointer(&touchOffsets, g_free);
+    touchCount = 0;
+    touchLayoutRead = NO;
     [text release]; text = nil;
     [pdfData release]; pdfData = nil;
     focusedLink = NSNotFound;
@@ -350,19 +356,23 @@ enum { TileSize = 384 };
     [self selectTo:p style:POPPLER_SELECTION_GLYPH];
 }
 
+- (void)openLinkFrom:(NSPoint)start to:(NSPoint)end {
+    for (NSUInteger i = 0; i < [links count]; i++) {
+        NSRect rect = [self linkRect:i];
+        if (NSPointInRect(start, rect) && NSPointInRect(end, rect)) {
+            focusedLink = i;
+            [controller openDocumentLink:[[links objectAtIndex:i] objectAtIndex:1]];
+            return;
+        }
+    }
+}
+
 - (void)mouseUp:(NSEvent *)event {
     if (!tracking) return;
     tracking = NO;
     if (dragging) return;
-    NSPoint p = [self paperPoint:event];
-    for (NSArray *link in links) {
-        NSRect r = [[link objectAtIndex:0] rectValue];
-        if (NSPointInRect(anchor, r) && NSPointInRect(p, r)) {
-            focusedLink = [links indexOfObjectIdenticalTo:link];
-            [controller openDocumentLink:[link objectAtIndex:1]];
-            return;
-        }
-    }
+    NSPoint start = NSMakePoint(left + anchor.x * zoom, anchor.y * zoom);
+    [self openLinkFrom:start to:[self convertPoint:[event locationInWindow] fromView:nil]];
 }
 
 // Opt in to the Lumen theme's read-only Copy / Select All menu.
@@ -378,6 +388,154 @@ enum { TileSize = 384 };
     }
     return text ?: @"";
 }
+// Poppler supplies one rectangle per Unicode scalar. Keep the corresponding
+// UTF-16 offsets for NSString selection, including the exclusive end.
+- (BOOL)lumenTouchTextEnabled {
+    if (!page) return NO;
+    if (!touchLayoutRead) {
+        touchLayoutRead = YES;
+        guint count = 0;
+        if (!poppler_page_get_text_layout(page, &touchRects, &count) || !count) return NO;
+        const char *utf8 = [[self string] UTF8String];
+        if (!utf8) return NO;
+        touchOffsets = g_new(NSUInteger, (NSUInteger)count + 1);
+        NSUInteger offset = 0, i = 0;
+        for (; i < count && *utf8; i++, utf8 = g_utf8_next_char(utf8)) {
+            touchOffsets[i] = offset;
+            offset += g_utf8_get_char(utf8) > 0xffff ? 2 : 1;
+        }
+        if (i != count || *utf8) return NO;
+        touchOffsets[count] = offset;
+        touchCount = count;
+    }
+    return touchCount > 0;
+}
+
+- (NSRect)touchRect:(NSUInteger)i {
+    PopplerRectangle r = touchRects[i];
+    return NSMakeRect(left + r.x1 * zoom, r.y1 * zoom, (r.x2 - r.x1) * zoom, (r.y2 - r.y1) * zoom);
+}
+
+- (NSUInteger)touchGlyphAt:(NSPoint)p nearest:(BOOL)nearest {
+    if (![self lumenTouchTextEnabled]) return NSNotFound;
+    NSUInteger best = NSNotFound;
+    CGFloat bestY = INFINITY, bestX = INFINITY;
+    for (NSUInteger i = 0; i < touchCount; i++) {
+        NSRect rect = [self touchRect:i];
+        if (NSIsEmptyRect(rect)) continue;
+        if (NSPointInRect(p, rect)) return i;
+        if (!nearest) continue;
+        CGFloat dy = MAX(0, MAX(NSMinY(rect) - p.y, p.y - NSMaxY(rect)));
+        CGFloat dx = MAX(0, MAX(NSMinX(rect) - p.x, p.x - NSMaxX(rect)));
+        if (dy < bestY || (dy == bestY && dx < bestX)) {
+            best = i;
+            bestY = dy;
+            bestX = dx;
+        }
+    }
+    return best;
+}
+
+- (BOOL)lumenTouchTextAt:(NSPoint)p {
+    return [self touchGlyphAt:p nearest:NO] != NSNotFound;
+}
+
+- (NSRange)lumenTouchTextRange {
+    return [selection length] ? touchRange : NSMakeRange(NSNotFound, 0);
+}
+
+- (NSUInteger)lumenTouchTextIndex:(NSPoint)p {
+    NSUInteger i = [self touchGlyphAt:p nearest:YES];
+    if (i == NSNotFound) return NSNotFound;
+    NSUInteger index = touchOffsets[i];
+    NSRange cluster = [[self string] rangeOfComposedCharacterSequenceAtIndex:index];
+    return p.x < NSMidX([self touchRect:i]) ? cluster.location : NSMaxRange(cluster);
+}
+
+- (NSRect)lumenTouchTextCaret:(NSUInteger)index {
+    if (![self lumenTouchTextEnabled] || index > touchOffsets[touchCount]) return NSZeroRect;
+    // Prefer the start of the next glyph, except at a line break or the end.
+    for (NSUInteger i = 0; i < touchCount; i++) {
+        NSRect rect = [self touchRect:i];
+        if (NSIsEmptyRect(rect) || index < touchOffsets[i] || index > touchOffsets[i + 1]) continue;
+        if (index == touchOffsets[i + 1] && i + 1 < touchCount && !NSIsEmptyRect([self touchRect:i + 1]))
+            continue;
+        rect.origin.x = index == touchOffsets[i + 1] ? NSMaxX(rect) : NSMinX(rect);
+        rect.size.width = 1;
+        return rect;
+    }
+    return NSZeroRect;
+}
+
+- (void)lumenTouchTextSelect:(NSRange)range {
+    [self resetSelection];
+    [self setNeedsDisplay:YES];
+    if (![self lumenTouchTextEnabled] || range.location >= touchOffsets[touchCount] || !range.length) return;
+    NSString *string = [self string];
+    range.length = MIN(range.length, [string length] - range.location);
+    touchRange = [string rangeOfComposedCharacterSequencesForRange:range];
+    selection = [[string substringWithRange:touchRange] retain];
+    highlight = cairo_region_create();
+    for (NSUInteger i = 0; i < touchCount && touchOffsets[i] < NSMaxRange(touchRange); i++) {
+        if (touchOffsets[i] < touchRange.location) continue;
+        PopplerRectangle r = touchRects[i];
+        if (r.x2 <= r.x1 || r.y2 <= r.y1) continue;
+        cairo_rectangle_int_t box = {floor(r.x1), floor(r.y1), ceil(r.x2) - floor(r.x1), ceil(r.y2) - floor(r.y1)};
+        cairo_region_union_rectangle(highlight, &box);
+    }
+    focusedLink = NSNotFound;
+    [[self window] makeFirstResponder:self];
+}
+
+- (void)lumenTouchTextTap:(NSPoint)p count:(NSInteger)count {
+    if (!page) return;
+    if (count == 1) {
+        [[self window] makeFirstResponder:self];
+        focusedLink = NSNotFound;
+        [self resetSelection];
+        [self setNeedsDisplay:YES];
+        [self openLinkFrom:p to:p];
+        return;
+    }
+
+    NSUInteger glyph = [self touchGlyphAt:p nearest:NO];
+    if (glyph == NSNotFound) return;
+    NSString *string = [self string];
+    NSUInteger index = touchOffsets[glyph];
+    NSRange range = [string paragraphRangeForRange:NSMakeRange(index, 0)];
+    NSCharacterSet *breaks = [NSCharacterSet whitespaceAndNewlineCharacterSet];
+    if (count == 2) {
+        NSUInteger start = index, end = touchOffsets[glyph + 1];
+        if (![breaks characterIsMember:[string characterAtIndex:index]]) {
+            while (start > range.location && ![breaks characterIsMember:[string characterAtIndex:start - 1]]) start--;
+            while (end < NSMaxRange(range) && ![breaks characterIsMember:[string characterAtIndex:end]]) end++;
+        }
+        range = NSMakeRange(start, end - start);
+    }
+    while (range.length && [[NSCharacterSet newlineCharacterSet]
+                            characterIsMember:[string characterAtIndex:NSMaxRange(range) - 1]])
+        range.length--;
+    [self lumenTouchTextSelect:range];
+}
+
+- (NSString *)lumenTouchTextSample:(NSUInteger)index caret:(NSUInteger *)offset {
+    if (offset) *offset = 0;
+    if (![self lumenTouchTextEnabled] || index > touchOffsets[touchCount]) return @"";
+    NSString *string = [self string];
+    NSRange line = [string lineRangeForRange:NSMakeRange(MIN(index, [string length] - 1), 0)];
+    NSUInteger start = MAX(line.location, index > 8 ? index - 8 : 0);
+    NSUInteger end = MIN(NSMaxRange(line), index + 8);
+    while (end > start && [[NSCharacterSet newlineCharacterSet] characterIsMember:[string characterAtIndex:end - 1]])
+        end--;
+    NSRange sample = [string rangeOfComposedCharacterSequencesForRange:NSMakeRange(start, end - start)];
+    if (offset) *offset = MIN(index - sample.location, sample.length);
+    return [string substringWithRange:sample];
+}
+
+- (void)lumenTouchTextScroll:(NSInteger)direction {
+    [self moveByX:0 y:direction * LMScrollWheelStep];
+}
+
 - (void)copy:(id)sender {
     if (![selection length]) return;
     NSPasteboard *board = [NSPasteboard generalPasteboard];
@@ -390,6 +548,7 @@ enum { TileSize = 384 };
     PopplerRectangle range = {0, 0, paper.width, paper.height};
     highlight = poppler_page_get_selected_region(page, 1, POPPLER_SELECTION_GLYPH, &range);
     selection = [[self string] copy];
+    touchRange = NSMakeRange(0, [selection length]);
     [self setNeedsDisplay:YES];
 }
 

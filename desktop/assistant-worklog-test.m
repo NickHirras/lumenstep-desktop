@@ -195,6 +195,66 @@ static void checkReadingZoom(AssistantWindowController *c) {
     zoomKey(c, @"0");
 }
 
+@interface TouchReadingProbe : AssistantReading {
+@public
+    NSUInteger followed;
+}
+@end
+@implementation TouchReadingProbe
+- (void)follow:(AssistantLinkView *)view { if (view) followed++; }
+@end
+
+static void touchSelection(NSView *parent) {
+    AssistantFeedView *feed = [[[AssistantFeedView alloc] initWithFrame:NSMakeRect(0, 0, 350, 140)] autorelease];
+    [parent addSubview:feed];
+    [feed->reading invalidate];
+    [feed->reading release];
+    TouchReadingProbe *reading = [[TouchReadingProbe alloc] initWithFeed:feed];
+    feed->reading = reading;
+    AssistantFeedCard *card = [[[AssistantFeedCard alloc] init] autorelease];
+    card->selectableBody = YES;
+    NSSize size = [card layoutBody:@"One two three\nOther words." width:300 markdown:NO caption:NO];
+    card->bodyRect = NSMakeRect(10, 10, 300, size.height);
+    [feed->cards addObject:card];
+    [feed rebuildTranscriptAndRestoreThread:@"touch" previousRange:NSMakeRange(0, 0)];
+    NSRect start = [feed lumenTouchTextCaret:4];
+    NSRect end = [feed lumenTouchTextCaret:5];
+    NSPoint word = NSMakePoint((NSMinX(start) + NSMinX(end)) / 2, NSMidY(start));
+    check(NSHeight(start) > 0 && NSMinX(end) > NSMinX(start), @"touch carets follow the text");
+    check([feed lumenTouchTextAt:word] && ![feed lumenTouchTextAt:NSMakePoint(300, word.y)],
+          @"only the line's text receives touch selection");
+    NSButton *button = [[[NSButton alloc] initWithFrame:NSMakeRect(word.x - 5, word.y - 5, 10, 10)] autorelease];
+    [feed addSubview:button];
+    check(![feed lumenTouchTextAt:word], @"a button above the transcript keeps its own hit target");
+    [button removeFromSuperview];
+    [feed lumenTouchTextTap:word count:2];
+    check([feed->selection isEqual:@"two"], @"holding selects the touched word");
+    [feed lumenTouchTextTap:word count:3];
+    check([feed->selection isEqual:@"One two three"], @"three taps select the paragraph");
+    [feed lumenTouchTextSelect:NSMakeRange(4, 3)];
+    check(NSEqualRanges([feed lumenTouchTextRange], NSMakeRange(4, 3)), @"drag endpoints update the transcript selection");
+    NSUInteger caret = NSNotFound;
+    NSString *sample = [feed lumenTouchTextSample:4 caret:&caret];
+    check([sample isEqual:@"One two thre"] && caret == 4, @"the sample stops on the same line and exposes its caret");
+    [feed lumenTouchTextTap:word count:1];
+    check([feed lumenTouchTextRange].location == NSNotFound, @"a plain tap clears the selection");
+    size = [card layoutBody:@"[Linked words](https://example.invalid/)" width:300 markdown:YES caption:NO];
+    card->bodyRect.size.height = size.height;
+    [feed rebuildTranscriptAndRestoreThread:@"touch" previousRange:NSMakeRange(0, 0)];
+    AssistantLinkView *link = [reading->order firstObject];
+    check(link != nil, @"the transcript has a link target");
+    if (link) {
+        NSRect rect = [link firstRect];
+        NSPoint linkedText = NSMakePoint(NSMinX(rect) + 2, NSMidY(rect));
+        [feed lumenTouchTextTap:linkedText count:2];
+        check([feed->selection isEqual:@"Linked"] && reading->followed == 0,
+              @"holding linked text selects its word without following it");
+        [feed lumenTouchTextTap:linkedText count:1];
+        check(reading->followed == 1, @"a plain tap follows the link once");
+    }
+    [feed removeFromSuperview];
+}
+
 int main(int argc, const char **argv) {
     NSAutoreleasePool *pool = [NSAutoreleasePool new];
     [AssistantApplication sharedApplication];
@@ -212,6 +272,7 @@ int main(int argc, const char **argv) {
     NSArray *threads = [NSArray arrayWithObject:thread(@"t-1", talk, @"")];
     AssistantWindowController *c = [app openWindowWithThreadID:@"t-1" beside:nil];
     turn(0.3);
+    touchSelection([c->window contentView]);
     breaks = YES;
     @try { show(threads); } @catch (NSException *wrong) { check(NO, @"an error in one message stops the whole update"); }
     check(headings(c) == 2, @"the messages around a broken one show");

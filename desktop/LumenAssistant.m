@@ -1303,6 +1303,110 @@ static BOOL isWordChar(unichar ch) {
     return NSMakeRange(idx, 0);
 }
 
+- (BOOL)lumenTouchTextEnabled { return [self lumenSelectableDocument]; }
+
+- (AssistantFeedCard *)touchCardAt:(NSPoint)p character:(NSUInteger *)index {
+    if ([self hitTest:[self convertPoint:p toView:[self superview]]] != self) return nil;
+    for (AssistantFeedCard *c in cards) {
+        if (!c->transcriptRange.length || !NSPointInRect(p, c->bodyRect)) continue;
+        NSPoint local = NSMakePoint(p.x - NSMinX(c->bodyRect), p.y - NSMinY(c->bodyRect));
+        NSUInteger glyph = [c->bodyLayout glyphIndexForPoint:local inTextContainer:c->bodyContainer
+                               fractionOfDistanceThroughGlyph:NULL];
+        if (glyph >= [c->bodyLayout numberOfGlyphs] ||
+            !NSPointInRect(local, [c->bodyLayout lineFragmentUsedRectForGlyphAtIndex:glyph effectiveRange:NULL]))
+            return nil;
+        NSUInteger character = [c->bodyLayout characterIndexForGlyphAtIndex:glyph];
+        if (character >= c->transcriptRange.length) return nil;
+        if (index) *index = c->transcriptRange.location + character;
+        return c;
+    }
+    return nil;
+}
+
+- (AssistantFeedCard *)touchCardForIndex:(NSUInteger)index {
+    for (AssistantFeedCard *c in cards) {
+        if (c->transcriptRange.length && index >= c->transcriptRange.location &&
+            index <= NSMaxRange(c->transcriptRange)) return c;
+    }
+    return nil;
+}
+
+- (BOOL)lumenTouchTextAt:(NSPoint)p { return [self touchCardAt:p character:NULL] != nil; }
+- (NSRange)lumenTouchTextRange { return selRange.length ? selRange : NSMakeRange(NSNotFound, 0); }
+- (NSUInteger)lumenTouchTextIndex:(NSPoint)p { return [self transcriptIndexAtPoint:p]; }
+
+- (NSRect)lumenTouchTextCaret:(NSUInteger)index {
+    AssistantFeedCard *c = [self touchCardForIndex:index];
+    if (!c) return NSZeroRect;
+    NSRect caret = [c->bodyLayout insertionPointRectForCharacterIndex:index - c->transcriptRange.location
+                                                       inTextContainer:c->bodyContainer];
+    caret.size.width = MAX(1, NSWidth(caret));
+    return NSOffsetRect(caret, NSMinX(c->bodyRect), NSMinY(c->bodyRect));
+}
+
+- (void)lumenTouchTextSelect:(NSRange)range {
+    NSUInteger length = [fullTranscript length];
+    if (range.location >= length || !range.length) {
+        [self clearSelection];
+        return;
+    }
+    range.length = MIN(range.length, length - range.location);
+    range = [fullTranscript rangeOfComposedCharacterSequencesForRange:range];
+    anchorRange = NSMakeRange(range.location, 0);
+    [[self window] makeFirstResponder:self];
+    [self setSelectionRange:range];
+}
+
+- (void)lumenTouchTextTap:(NSPoint)p count:(NSInteger)count {
+    if (count == 1) {
+        if ([self hitTest:[self convertPoint:p toView:[self superview]]] != self) return;
+        [[self window] makeFirstResponder:self];
+        [reading hideNote];
+        anchorRange = NSMakeRange([self lumenTouchTextIndex:p], 0);
+        [self clearSelection];
+        AssistantLinkView *link = [reading viewAt:p];
+        if (link) [reading follow:link];
+        return;
+    }
+    NSUInteger index;
+    AssistantFeedCard *c = [self touchCardAt:p character:&index];
+    if (!c) return;
+    NSRange range = count == 2 ? [self wordRangeAtTranscriptIndex:index]
+        : [fullTranscript paragraphRangeForRange:NSMakeRange(index, 0)];
+    range = NSIntersectionRange(range, c->transcriptRange);
+    while (range.length && [[NSCharacterSet newlineCharacterSet]
+                            characterIsMember:[fullTranscript characterAtIndex:NSMaxRange(range) - 1]])
+        range.length--;
+    [self lumenTouchTextSelect:range];
+}
+
+- (NSString *)lumenTouchTextSample:(NSUInteger)index caret:(NSUInteger *)offset {
+    if (offset) *offset = 0;
+    AssistantFeedCard *c = [self touchCardForIndex:index];
+    if (!c) return @"";
+    NSUInteger local = index - c->transcriptRange.location;
+    NSUInteger glyph = [c->bodyLayout glyphRangeForCharacterRange:NSMakeRange(MIN(local, c->transcriptRange.length - 1), 1)
+                                             actualCharacterRange:NULL].location;
+    if (glyph >= [c->bodyLayout numberOfGlyphs]) return @"";
+    NSRange lineGlyphs;
+    [c->bodyLayout lineFragmentRectForGlyphAtIndex:glyph effectiveRange:&lineGlyphs];
+    NSRange line = [c->bodyLayout characterRangeForGlyphRange:lineGlyphs actualGlyphRange:NULL];
+    NSString *body = [c->bodyStorage string];
+    NSUInteger start = MAX(line.location, local > 8 ? local - 8 : 0);
+    NSUInteger end = MIN(NSMaxRange(line), local + 8);
+    while (end > local && [[NSCharacterSet newlineCharacterSet] characterIsMember:[body characterAtIndex:end - 1]])
+        end--;
+    NSRange sample = [body rangeOfComposedCharacterSequencesForRange:NSMakeRange(start, end - start)];
+    if (offset) *offset = local - sample.location;
+    return [body substringWithRange:sample];
+}
+
+- (void)lumenTouchTextScroll:(NSInteger)direction {
+    NSRect visible = [self visibleRect];
+    visible.origin.y += direction * LMScrollWheelStep;
+    [self scrollPoint:visible.origin];
+}
+
 - (void)mouseDown:(NSEvent *)event {
     [[self window] makeFirstResponder:self];
     if (![fullTranscript length]) return;

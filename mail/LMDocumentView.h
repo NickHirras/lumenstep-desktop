@@ -23,6 +23,10 @@
     BOOL tracking, dragging;
     NSString *text, *selection;
     NSData *pdfData;
+    struct _PopplerRectangle *touchRects;
+    NSUInteger *touchOffsets, touchCount;
+    BOOL touchLayoutRead;
+    NSRange touchRange;
 }
 - (void)setController:(id)c;
 - (NSString *)string;

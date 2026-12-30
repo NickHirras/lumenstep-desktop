@@ -5,6 +5,18 @@
 #include <cairo-pdf.h>
 #include <stdio.h>
 
+@interface LMDocumentView (TouchTest)
+- (BOOL)lumenTouchTextEnabled;
+- (BOOL)lumenTouchTextAt:(NSPoint)point;
+- (NSRange)lumenTouchTextRange;
+- (NSRect)lumenTouchTextCaret:(NSUInteger)index;
+- (NSUInteger)lumenTouchTextIndex:(NSPoint)point;
+- (void)lumenTouchTextSelect:(NSRange)range;
+- (void)lumenTouchTextTap:(NSPoint)point count:(NSInteger)count;
+- (NSString *)lumenTouchTextSample:(NSUInteger)index caret:(NSUInteger *)offset;
+- (void)lumenTouchTextScroll:(NSInteger)direction;
+@end
+
 static int failures;
 #define CHECK(...) do { if (!(__VA_ARGS__)) { fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #__VA_ARGS__); failures++; } } while (0)
 
@@ -121,6 +133,34 @@ int main(void) {
     [view mouseUp:mouse(view, NSLeftMouseUp, 84, 68)];
     CHECK(probe->hits == 2);
     [view lumenSetZoom:1 at:NSZeroPoint phase:LMZoomStep];
+    CHECK([view lumenTouchTextEnabled]);
+    NSPoint word = NSMakePoint(42, 34);
+    CHECK([view lumenTouchTextAt:word]);
+    CHECK(![view lumenTouchTextAt:NSMakePoint(300, 34)]);
+    [view lumenTouchTextTap:word count:2];
+    CHECK(probe->hits == 2);
+    NSRange selected = [view lumenTouchTextRange];
+    CHECK(NSEqualRanges(selected, NSMakeRange(0, 10)));
+    [view copy:nil];
+    CHECK([[board stringForType:NSStringPboardType] isEqual:@"Newsletter"]);
+    NSRect start = [view lumenTouchTextCaret:0];
+    NSRect end = [view lumenTouchTextCaret:10];
+    CHECK(NSHeight(start) > 10 && NSMinX(end) > NSMinX(start));
+    CHECK([view lumenTouchTextIndex:NSMakePoint(NSMinX(end) + 1, NSMidY(end))] == 10);
+    NSUInteger caret = NSNotFound;
+    CHECK([[view lumenTouchTextSample:5 caret:&caret] isEqual:@"Newsletter"] && caret == 5);
+    [view lumenTouchTextSelect:NSMakeRange(2, 4)];
+    [view copy:nil];
+    CHECK([[board stringForType:NSStringPboardType] isEqual:@"wsle"]);
+    [view lumenTouchTextTap:NSMakePoint(42, 72) count:3];
+    [view copy:nil];
+    CHECK([[board stringForType:NSStringPboardType] isEqual:@"Local file"]);
+    [view lumenTouchTextTap:word count:1];
+    CHECK(probe->hits == 3 && [view lumenTouchTextRange].location == NSNotFound);
+    [view lumenTouchTextScroll:1];
+    CHECK(NSMinY([view visibleRect]) > 0);
+    [view lumenTouchTextScroll:-1];
+    CHECK(NSMinY([view visibleRect]) == 0);
     [view selectAll:nil];
     [view copy:nil];
     CHECK([[board stringForType:NSStringPboardType] rangeOfString:@"Footer"].location != NSNotFound);
@@ -136,6 +176,7 @@ int main(void) {
     [view clearDocument];
     CHECK(NSHeight([view frame]) == 1);
     CHECK([view lumenZoomScale] == 0);
+    CHECK(![view lumenTouchTextEnabled] && [view lumenTouchTextRange].location == NSNotFound);
     CHECK(![view loadPDF:[@"invalid data" dataUsingEncoding:NSUTF8StringEncoding]]);
     [window close];
     [pool drain];
