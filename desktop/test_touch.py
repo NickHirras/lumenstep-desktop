@@ -452,6 +452,44 @@ def main():
         assert desktop.osk.visible, 'selection dismissed the keyboard'
         print('Touch: Editor magnifier, selection and Copy with the keyboard open passed')
 
+        # The compositor keeps a finger's coordinates relative to the surface
+        # at touch-down. Twenty samples must move the keyboard only once.
+        import dock_place
+        desktop.preferences.update('dodge', 0)
+        prefs = desktop.osk.prefs
+
+        def position():
+            return prefs['float_x'], prefs['float_y']
+
+        def floating(x, y):
+            desktop.osk.dispatch_native(dict(kind='oskSetFloat', floating=True, x=x, y=y))
+            pump(.6)
+
+        floating(300, 180)
+        capture('floating-start')
+        # 468 by 278, handle ten points above its lower edge.
+        grab = (300 + 234, dock_place.PANEL + 180 + 268)
+        drag(grab, (grab[0] + 100, grab[1] + 60), held=.05)
+        assert position() == (400, 240), position()
+        capture('floating-moved')
+        drag((grab[0] + 100, grab[1] + 60), (WIDTH - 1, HEIGHT - 1), held=.05)
+        bottom = HEIGHT - dock_place.depth(desktop.preferences.size) - dock_place.MARGIN - 8
+        corner = (WIDTH - 468 - 8, bottom - dock_place.PANEL - 278)
+        assert position() == corner, (position(), corner)
+        capture('floating-corner')
+
+        # Reopen with an actual runaway position, then make the keyboard taller.
+        # Its handle must still be usable above the Dock.
+        desktop.osk.dispatch_native(dict(kind='oskSetFloat', floating=False))
+        pump(.5)
+        floating(10275, 60241)
+        desktop.osk.dispatch_native(dict(kind='oskToggleModifiers'))
+        pump(.6)
+        capture('floating-recovered')
+        drag((corner[0] + 234, bottom - 10), (1, 1), held=.05)
+        assert position() == (8, 8), position()
+        print('Touch: floating keyboard tracks the finger, stays inside the Dock and recovers off-screen positions')
+
     def tablet_dock():
         import dock_place
 

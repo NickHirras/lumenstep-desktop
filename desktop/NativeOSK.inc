@@ -341,21 +341,24 @@ static void oskDrawReturnIcon(NSRect r, NSColor *color) {
 @interface OSKController : NSObject {
     LayerWindow *win;
     OSKView *view;
-    NSDictionary *lastState;
+    NSSize room;
     NSString *activeOutput;
     BOOL floating;
-    int floatX;
-    int floatY;
+    NSPoint position;
 }
-- (void)receive:(NSDictionary *)message;
+- (void)receive:(NSDictionary *)message room:(NSSize)size;
+- (void)updateRoom:(NSSize)size onOutput:(NSString *)name;
 - (void)close;
-- (void)repositionFloatingX:(int)x y:(int)y commit:(BOOL)commit;
+- (NSPoint)floatingOrigin;
+- (void)placeFloatingAt:(NSPoint)origin commit:(BOOL)commit;
 - (void)applyLayoutSize;
 @end
 
 static BOOL oskModeIs(NSDictionary *state, NSString *mode) {
     return [[state objectForKey:@"keyboardMode"] isEqual:mode];
 }
+
+static const int OSKPointerID = -1; // Wayland touch slots are nonnegative.
 
 @implementation OSKView
 - (id)initWithKeyboardController:(OSKController *)controller {
@@ -1128,6 +1131,8 @@ static BOOL oskModeIs(NSDictionary *state, NSString *mode) {
 - (void)lumenTouchDown:(int)touchID point:(NSPoint)pt time:(NSTimeInterval)tsTime {
     // Handle floating drag footer first
     if (floating && !NSIsEmptyRect(dragHandleRect) && NSPointInRect(pt, dragHandleRect)) {
+        if (draggingFloat) return;
+        floatOrigin = [owner floatingOrigin];
         draggingFloat = YES;
         floatDragTouchId = touchID;
         floatDragStart = pt;
@@ -1163,9 +1168,11 @@ static BOOL oskModeIs(NSDictionary *state, NSString *mode) {
 - (void)lumenTouchMoved:(int)touchID point:(NSPoint)pt time:(NSTimeInterval)tsTime {
     (void)tsTime;
     if (draggingFloat && touchID == floatDragTouchId) {
-        int dx = (int)round(pt.x - floatDragStart.x);
-        int dy = (int)round(pt.y - floatDragStart.y);
-        if (dx || dy) [owner repositionFloatingX:dx y:dy commit:NO];
+        // Touch coordinates stay relative to the surface at touch-down. A pointer
+        // reports its location relative to the moving surface instead.
+        NSPoint base = touchID == OSKPointerID ? [owner floatingOrigin] : floatOrigin;
+        [owner placeFloatingAt:NSMakePoint(base.x + pt.x - floatDragStart.x,
+                                           base.y + pt.y - floatDragStart.y) commit:NO];
         return;
     }
     OSKTouchState *ts = [touches objectForKey:[NSNumber numberWithInt:touchID]];
@@ -1247,7 +1254,7 @@ static BOOL oskModeIs(NSDictionary *state, NSString *mode) {
     if (draggingFloat && touchID == floatDragTouchId) {
         draggingFloat = NO;
         floatDragTouchId = -1;
-        [owner repositionFloatingX:0 y:0 commit:YES];
+        [owner placeFloatingAt:[owner floatingOrigin] commit:YES];
         return;
     }
     NSNumber *tkey = [NSNumber numberWithInt:touchID];
@@ -1321,15 +1328,15 @@ static BOOL oskModeIs(NSDictionary *state, NSString *mode) {
 // Allow pointer testing / mouse clicks to drive the same touch path seamlessly.
 - (void)mouseDown:(NSEvent *)event {
     NSPoint pt = [self convertPoint:[event locationInWindow] fromView:nil];
-    [self lumenTouchDown:0 point:pt time:[event timestamp]];
+    [self lumenTouchDown:OSKPointerID point:pt time:[event timestamp]];
 }
 - (void)mouseDragged:(NSEvent *)event {
     NSPoint pt = [self convertPoint:[event locationInWindow] fromView:nil];
-    [self lumenTouchMoved:0 point:pt time:[event timestamp]];
+    [self lumenTouchMoved:OSKPointerID point:pt time:[event timestamp]];
 }
 - (void)mouseUp:(NSEvent *)event {
     NSPoint pt = [self convertPoint:[event locationInWindow] fromView:nil];
-    [self lumenTouchUp:0 point:pt time:[event timestamp]];
+    [self lumenTouchUp:OSKPointerID point:pt time:[event timestamp]];
 }
 
 // LMAccessibleCollection conformance (AT-SPI discovery for every key & button).
@@ -1649,7 +1656,6 @@ static BOOL oskModeIs(NSDictionary *state, NSString *mode) {
 @implementation OSKController
 - (void)dealloc {
     [self close];
-    [lastState release];
     [activeOutput release];
     [super dealloc];
 }
@@ -1663,9 +1669,18 @@ static BOOL oskModeIs(NSDictionary *state, NSString *mode) {
     [view release];
     view = nil;
 }
+- (void)updateRoom:(NSSize)size onOutput:(NSString *)name {
+    if (!win || !floating || ![name isEqual:activeOutput] || NSEqualSizes(size, room)) return;
+    room = size;
+    [self applyLayoutSize];
+}
+- (CGFloat)floatingWidth {
+    return room.width > 2 * LMSpace2 ? MIN(LMSizeOskFloatWidth, room.width - 2 * LMSpace2)
+                                     : LMSizeOskFloatWidth;
+}
 - (void)applyLayoutSize {
     if (!win || !view) return;
-    CGFloat w = floating ? LMSizeOskFloatWidth : NSWidth([win frame]);
+    CGFloat w = floating ? [self floatingWidth] : NSWidth([win frame]);
     CGFloat h = [view preferredHeightForWidth:w];
     if (fabs(NSHeight([win frame]) - h) > 0.5 || (floating && fabs(NSWidth([win frame]) - w) > 0.5)) {
         OSKView *retainedView = [view retain];
@@ -1692,57 +1707,50 @@ static BOOL oskModeIs(NSDictionary *state, NSString *mode) {
         }
         [win setKeyboardActive:NO];
         if (floating) {
-            [self repositionFloatingX:0 y:0 commit:NO];
+            [self placeFloatingAt:position commit:NO];
         }
         [retainedView release];
         return;
     }
-    GSDisplayServer *srv = GSCurrentServer();
-    if ([srv respondsToSelector:@selector(setDesktopMarginTop:right:bottom:left:zone:forWindow:)]) {
-        if (floating) {
-            [srv setDesktopMarginTop:floatY right:0 bottom:0 left:floatX zone:0 forWindow:[win windowNumber]];
-        } else {
-            [srv setDesktopMarginTop:0 right:0 bottom:0 left:0 zone:(int)ceil(h) forWindow:[win windowNumber]];
-        }
-    }
+    if (floating) [self placeFloatingAt:position commit:NO];
 }
-- (void)repositionFloatingX:(int)dx y:(int)dy commit:(BOOL)commit {
+- (NSPoint)floatingOrigin { return position; }
+- (void)placeFloatingAt:(NSPoint)origin commit:(BOOL)commit {
     if (!win || !floating) return;
-    floatX = MAX(8, floatX + dx);
-    floatY = MAX(40, floatY + dy);
-    GSDisplayServer *srv = GSCurrentServer();
-    if ([srv respondsToSelector:@selector(setDesktopMarginTop:right:bottom:left:zone:forWindow:)]) {
-        [srv setDesktopMarginTop:floatY right:0 bottom:0 left:floatX zone:0 forWindow:[win windowNumber]];
-    }
+    // The layer has no exclusive zone. Its margins start inside the panel
+    // and any fixed Dock, in logical points on this output.
+    NSSize size = [win frame].size;
+    CGFloat right = MAX(0, room.width - size.width - LMSpace2);
+    CGFloat bottom = MAX(0, room.height - size.height - LMSpace2);
+    position.x = MIN(right, MAX(LMSpace2, round(origin.x)));
+    position.y = MIN(bottom, MAX(LMSpace2, round(origin.y)));
+    [win setTop:position.y right:0 left:position.x];
     if (commit) {
         sendEvent([NSDictionary dictionaryWithObjectsAndKeys:
             @"oskSetFloat", @"kind",
             [NSNumber numberWithBool:YES], @"floating",
-            [NSNumber numberWithInt:floatX], @"x",
-            [NSNumber numberWithInt:floatY], @"y", nil]);
+            [NSNumber numberWithInt:position.x], @"x",
+            [NSNumber numberWithInt:position.y], @"y", nil]);
     }
 }
-- (void)receive:(NSDictionary *)message {
+- (void)receive:(NSDictionary *)message room:(NSSize)size {
     BOOL present = number(message, @"present") != 0;
     if (!present) {
-        [lastState release]; lastState = nil;
         [self close];
         return;
     }
-    [lastState release];
-    lastState = [message retain];
     NSString *outName = [message objectForKey:@"output"] ?: @"";
     BOOL wantFloat = number(message, @"floating") != 0;
     if (!win || ![outName isEqual:activeOutput] || wantFloat != floating) {
         [self close];
         [activeOutput release];
         activeOutput = [outName copy];
+        room = size;
         floating = wantFloat;
-        floatX = number(message, @"floatX");
-        floatY = number(message, @"floatY");
+        position = NSMakePoint(number(message, @"floatX"), number(message, @"floatY"));
         view = [[OSKView alloc] initWithKeyboardController:self];
         [view updateState:message];
-        CGFloat w = floating ? LMSizeOskFloatWidth : 960.0;
+        CGFloat w = floating ? [self floatingWidth] : 960.0;
         CGFloat h = [view preferredHeightForWidth:w];
         [view setFrame:NSMakeRect(0, 0, w, h)];
         unsigned anchors = floating ? (1 | 4) : (2 | 4 | 8); // Top|Left or Bottom|Left|Right
@@ -1761,10 +1769,11 @@ static BOOL oskModeIs(NSDictionary *state, NSString *mode) {
         }
         [win setKeyboardActive:NO];
         if (floating) {
-            [self repositionFloatingX:0 y:0 commit:NO];
+            [self placeFloatingAt:position commit:NO];
         }
         return;
     }
+    [self updateRoom:size onOutput:outName];
     [view updateState:message];
 }
 @end

@@ -504,6 +504,19 @@ static void drawSearchText(NSString *query, NSString *marked, NSRect box, NSDict
 }
 @end
 @implementation Shell
+- (NSSize)keyboardRoom:(NSString *)name {
+    LayerWindow *wall = [walls objectForKey:name];
+    if (!wall) return NSZeroSize;
+    NSSize size = [wall frame].size;
+    size.height -= LMSizePanel;
+    LayerWindow *dock = [docks objectForKey:name];
+    Dock *bar = (Dock *)[dock contentView];
+    if (bar && ![bar dodge]) {
+        if ([bar edge] == DockBottom) size.height -= NSHeight([dock frame]) + LMSizeDockMargin;
+        else size.width -= NSWidth([dock frame]);
+    }
+    return size;
+}
 - (void)showDockHandle:(NSString *)name model:(NSDictionary *)model {
     LayerWindow *current = [dockHandles objectForKey:name];
     BOOL visible = number(model, @"handle");
@@ -576,6 +589,7 @@ static void drawSearchText(NSString *query, NSString *marked, NSRect box, NSDict
         [dock release];
     }
     [self showDockHandle:name model:model];
+    [osk updateRoom:[self keyboardRoom:name] onOutput:name];
     [view release];
 }
 - (void)configured:(NSNotification *)note {
@@ -589,6 +603,7 @@ static void drawSearchText(NSString *query, NSString *marked, NSRect box, NSDict
     }
     if (![[window contentView] isKindOfClass:[Wallpaper class]]) return;
     NSSize size = [window frame].size;
+    [osk updateRoom:[self keyboardRoom:[window output]] onOutput:[window output]];
     sendEvent([NSDictionary dictionaryWithObjectsAndKeys:@"size", @"kind", [window output], @"output",
         [NSNumber numberWithInt:[window bufferScale]], @"scale",
         [NSNumber numberWithInt:size.width], @"width", [NSNumber numberWithInt:size.height], @"height", nil]);
@@ -864,7 +879,7 @@ static void drawSearchText(NSString *query, NSString *marked, NSRect box, NSDict
         [captions receive:message];
     } else if ([kind isEqual:@"oskState"]) {
         if (!osk) osk = [OSKController new];
-        [osk receive:message];
+        [osk receive:message room:[self keyboardRoom:[message objectForKey:@"output"] ?: @""]];
     } else if ([kind isEqual:@"mediaControls"] || [kind isEqual:@"controlCapture"]) {
         if (![message objectForKey:@"peak"]) {
             [panel hideHints];

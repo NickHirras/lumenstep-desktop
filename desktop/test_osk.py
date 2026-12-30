@@ -749,14 +749,39 @@ def _run_shell_integration():
     desktop.osk.dispatch_native({'kind': 'oskSetFloat', 'floating': True, 'x': 486, 'y': 280})
     pump(0.6)
     capture('osk-floating-light.png')
-    desktop.osk.dispatch_native({'kind': 'oskSetFloat', 'floating': False})
-    pump(0.5)
+
+    def move_handle(width, height, start, end):
+        sock, move, button = _virtual_pointer(width, height)
+        try:
+            move(*start)
+            pump(.1)
+            button(True)
+            pump(.1)
+            for i in range(1, 5):
+                move(*(a + (b - a) * i / 4 for a, b in zip(start, end)))
+                pump(.1)
+            button(False)
+            pump(.4)
+        finally:
+            sock.close()
+        return desktop.osk.prefs['float_x'], desktop.osk.prefs['float_y']
+
+    # Pointer coordinates change with the layer. Move across the future
+    # portrait edge so a missed resize would leave the handle unreachable.
+    moved = move_handle(1440, 900, (720, 584), (1120, 624))
+    assert moved == (886, 320), moved
 
     # 8. Auto-rotation: Landscape 1440x900 -> Portrait 900x1440 (90°).
     ar_file.write_text(json.dumps({'available': True, 'orientation': 'left-up', 'immediate': True}), encoding='utf-8')
     pump(5.0, lambda: desktop.layers.sizes.get(out_name) == (900, 1440))
     desktop.osk.push_state()
     pump(0.7)
+    capture('osk-floating-portrait.png')
+    # The 468-wide keyboard now sits eight points from the right edge.
+    moved = move_handle(900, 1440, (658, 624), (578, 544))
+    assert moved == (344, 240), moved
+    desktop.osk.dispatch_native({'kind': 'oskSetFloat', 'floating': False})
+    pump(0.5)
     capture('osk-portrait-light.png')
 
     # Restore landscape and verify Reduced Motion stillness.
