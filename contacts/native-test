@@ -17,6 +17,7 @@ if [[ $0 != /work/contacts/native-test ]]; then
         runtime=$(mktemp -d)
         chown lumen "$runtime"
         sed -i "/<keyboard>/a <keybind key=\"F10\"><action name=\"ResizeTo\" width=\"360\" height=\"560\"/></keybind>" desktop/config/rc.xml
+        sed -i "/<keyboard>/a <keybind key=\"F9\"><action name=\"ResizeTo\" width=\"780\" height=\"560\"/></keybind>" desktop/config/rc.xml
         runuser -u lumen -- env HOME=/home/lumen XDG_RUNTIME_DIR="$runtime" \
             WLR_BACKENDS=headless WLR_RENDERER=pixman LD_LIBRARY_PATH=/opt/lumen \
             timeout 70 dbus-run-session -- /opt/lumen/labwc-native -C "$PWD/desktop/config" \
@@ -102,6 +103,16 @@ python3 -Bu contacts/check-access.py >"$OUT/navigation-list.log"
 grep -q 'list item Daniel Brooks .*True True' "$OUT/navigation-list.log"
 wtype -M alt -k Right -m alt
 shot navigation-card
+# With the card and list both visible, Back reaches the address books.
+key F9
+wtype -M alt -k Left -m alt -s 400
+python3 -Bu contacts/check-access.py >"$OUT/navigation-books.log"
+grep -q 'list box Address books and lists' "$OUT/navigation-books.log"
+wtype -M alt -k Right -m alt -s 400
+python3 -Bu contacts/check-access.py >"$OUT/navigation-rows.log"
+grep -q 'list item Daniel Brooks .*True True' "$OUT/navigation-rows.log"
+key F10
+key Return
 ctrl e
 wtype -M alt -k Left -m alt
 shot edit

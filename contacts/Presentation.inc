@@ -178,7 +178,7 @@
     if (![self canBrowse] || creatingGroup) return nil;
     if (direction == -1) {
         if (page == LMDetail && !NSIsEmptyRect(panes.detail) && NSIsEmptyRect(panes.list)) return @"Contacts";
-        if (page == LMList && !NSIsEmptyRect(panes.list) && !SidebarWidth) return @"Contact Books";
+        if (page != LMNavigation && !NSIsEmptyRect(panes.list) && !SidebarWidth) return @"Contact Books";
     } else if (direction == 1) {
         if (page == LMNavigation && [navigationListVisit isEqual:[self navigationListKey]]) return @"Contacts";
         if (page == LMList && [navigationDetailVisit isEqual:[self navigationDetailKey]]) return @"Contact";
@@ -188,7 +188,7 @@
 
 - (void)lumenNavigate:(NSInteger)direction at:(NSPoint)point {
     if (![self lumenNavigationTitle:direction at:point]) return;
-    if (direction == -1 && page == LMDetail) {
+    if (direction == -1 && NSIsEmptyRect(panes.list)) {
         [navigationDetailVisit release];
         navigationDetailVisit = [[self navigationDetailKey] copy];
         [self showPage:LMList];
