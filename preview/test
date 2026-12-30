@@ -9,7 +9,7 @@ if [[ -z $image ]]; then
     image=$(podman build --pull=never -q -f preview/Containerfile .)
 fi
 exec podman run --rm --network=none --init --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 --security-opt mask=/usr/bin/Xwayland \
-    -e HOME=/home/lumen \
+    -e HOME=/home/lumen -e LUMEN_PREVIEW_SELECTION_ONLY \
     -v "$PWD/desktop:/desktop:ro" -v "$PWD/kit:/work/kit:ro" -v "$PWD/preview:/work/preview:ro" \
     -v "$PWD/docs/hig/tokens.json:/opt/lumen/tokens.json:ro" \
     -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" \

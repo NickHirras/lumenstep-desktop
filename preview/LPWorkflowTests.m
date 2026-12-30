@@ -378,10 +378,47 @@ static void checkPDFSelection(LPWindowController *owner) {
     [canvas lumenTouchTextTap:turned count:2];
     assert(NSEqualRanges([canvas lumenTouchTextRange], word));
     [owner undoAction:nil];
+
+    NSUInteger before = [doc totalAnnotationCount];
+    [canvas lumenTouchTextSelect:NSMakeRange(NSNotFound, 0)];
+    [canvas lumenTouchHighlight:nil];
+    assert([doc totalAnnotationCount] == before);
+    NSRange second = [map->text rangeOfString:@"Lumen Preview unifies"];
+    assert(second.location != NSNotFound);
+    NSUInteger start = NSMaxRange(phrase) - 7;
+    [canvas lumenTouchTextTap:point count:2];
+    [canvas lumenTouchTextSelect:NSMakeRange(start, NSMaxRange(second) - start)];
+    [canvas lumenTouchHighlight:nil];
+    NSArray *annotations = [doc annotationsForPage:0];
+    assert([doc totalAnnotationCount] == before + 2 && [doc isDirty]);
+    assert([canvas lumenTouchTextRange].location == NSNotFound);
+    LPAnnotation *first = [annotations objectAtIndex:[annotations count]-2];
+    LPAnnotation *last = [annotations lastObject];
+    assert(first->tool == LPToolHighlight && last->tool == LPToolHighlight);
+    assert(NSMinX(first->rect) == NSMinX(boxes[start]) &&
+           NSMaxX(last->rect) == NSMaxX(boxes[NSMaxRange(second)-1]));
+    assert(NSMaxY(first->rect) < NSMinY(last->rect));
+    if (getenv("LUMEN_PREVIEW_SELECTION_ONLY"))
+        capturePDFSelection(canvas, @"native-pdf-highlight.png");
+    [owner undoAction:nil];
+    assert([doc totalAnnotationCount] == before);
+    [owner redoAction:nil];
+    assert([doc totalAnnotationCount] == before + 2);
+    NSString *savedPath = [NSTemporaryDirectory() stringByAppendingPathComponent:
+        [NSString stringWithFormat:@"preview-highlight-%@.pdf", [[NSProcessInfo processInfo] globallyUniqueString]]];
+    assert([doc saveAsPDFToPath:savedPath error:NULL]);
+    LPDocument *saved = [[[LPDocument alloc] initWithFilePath:savedPath password:nil error:NULL] autorelease];
+    assert(saved && [saved totalAnnotationCount] == before + 2);
+    [[NSFileManager defaultManager] removeItemAtPath:savedPath error:NULL];
+    [owner undoAction:nil];
+    assert([doc totalAnnotationCount] == before);
+
     [canvas selectAll:nil];
     assert([canvas lumenTouchTextRange].length == [map->text length]);
     [owner setActiveTool:LPToolHighlight];
     assert(![canvas lumenTouchTextEnabled] && [canvas lumenTouchTextRange].location == NSNotFound);
+    [canvas lumenTouchHighlight:nil];
+    assert([doc totalAnnotationCount] == before);
     [owner setActiveTool:LPToolSelect];
 }
 

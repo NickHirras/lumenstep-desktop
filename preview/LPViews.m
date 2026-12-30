@@ -2466,7 +2466,6 @@ enum { kTextPaneTop = 86, kTextPaneRow = LMSizeControl + LMSpace2 };
 - (NSArray *)previewTabs;
 - (LPPreviewTab *)activePreviewTab;
 - (NSString *)titleForTab:(LPPreviewTab *)item;
-- (BOOL)isBusyForTabs;
 - (void)closePreviewTab:(LPPreviewTab *)target;
 @end
 

@@ -1956,16 +1956,31 @@ static BOOL LPPictureTooLarge(LMPhotoFacts facts, NSError **outError) {
 }
 
 - (LPAnnotation *)addAnnotation:(LPAnnotation *)annot {
-    if (!annot || annot->pageIndex >= pageCount) return nil;
-    [self pushUndoForPage:annot->pageIndex];
-    LPAnnotation *copy = [[annot copy] autorelease];
-    copy->uid = ++nextAnnotationUID;
-    copy->fromSourcePDF = NO;
-    LPPageState *st = [pageStates objectAtIndex:copy->pageIndex];
-    [st->annotations addObject:copy];
+    if (!annot) return nil;
+    return [[self addAnnotations:[NSArray arrayWithObject:annot] onPage:annot->pageIndex] firstObject];
+}
+
+- (BOOL)allowsPDFAnnotations {
+    return kind == LPDocumentKindPDF && popplerDoc && !isLocked &&
+        (poppler_document_get_permissions(popplerDoc) & POPPLER_PERMISSIONS_OK_TO_ADD_NOTES);
+}
+
+- (NSArray *)addAnnotations:(NSArray *)annotations onPage:(NSUInteger)pageIndex {
+    if (![annotations count] || pageIndex >= pageCount) return nil;
+    [self pushUndoForPage:pageIndex];
+    LPPageState *st = [pageStates objectAtIndex:pageIndex];
+    NSMutableArray *added = [NSMutableArray arrayWithCapacity:[annotations count]];
+    for (LPAnnotation *annot in annotations) {
+        LPAnnotation *copy = [[annot copy] autorelease];
+        copy->uid = ++nextAnnotationUID;
+        copy->fromSourcePDF = NO;
+        copy->pageIndex = pageIndex;
+        [added addObject:copy];
+    }
+    [st->annotations addObjectsFromArray:added];
     dirty = YES;
-    [self invalidateCachesForPage:copy->pageIndex];
-    return copy;
+    [self invalidateCachesForPage:pageIndex];
+    return added;
 }
 
 - (BOOL)removeAnnotationWithUID:(NSUInteger)uid onPage:(NSUInteger)pageIndex {

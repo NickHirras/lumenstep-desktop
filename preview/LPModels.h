@@ -300,6 +300,8 @@ extern NSString * const LPDocumentDidDrawNotification;
 // Annotations
 - (NSArray *)annotationsForPage:(NSUInteger)pageIndex;
 - (LPAnnotation *)addAnnotation:(LPAnnotation *)annot;
+- (NSArray *)addAnnotations:(NSArray *)annotations onPage:(NSUInteger)pageIndex;
+- (BOOL)allowsPDFAnnotations;
 - (BOOL)removeAnnotationWithUID:(NSUInteger)uid onPage:(NSUInteger)pageIndex;
 - (void)clearUserAnnotationsOnPage:(NSUInteger)pageIndex;
 

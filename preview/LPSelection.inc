@@ -269,6 +269,47 @@ static NSRange LPTextLine(NSString *text, NSUInteger index) {
         [tint drawInRect:rect fromRect:NSZeroRect operation:NSCompositeSourceOver fraction:0.42];
 }
 
+- (BOOL)canHighlightSelectedText {
+    return [self lumenTouchTextRange].length && ![controller isBusyForTabs] &&
+        [[controller document] allowsPDFAnnotations];
+}
+
+- (BOOL)validateMenuItem:(NSMenuItem *)item {
+    if (sel_isEqual([item action], @selector(lumenTouchHighlight:)))
+        return [self canHighlightSelectedText];
+    return YES;
+}
+
+- (void)lumenTouchHighlight:(id)sender {
+    if (![self canHighlightSelectedText]) return;
+    NSRange range = textRange;
+    LPDocument *doc = [controller document];
+
+    LPPageState *state = [doc stateForPage:textPage];
+    NSSize size = selectedPageText->sourceSize;
+    NSRect visible = state->hasCrop ? state->cropRect : NSMakeRect(0, 0, size.width, size.height);
+    NSString *text = selectedPageText->text;
+    const NSRect *rects = [selectedPageText->bounds bytes];
+    NSMutableArray *highlights = [NSMutableArray array];
+    for (NSUInteger index = range.location; index < NSMaxRange(range);) {
+        NSUInteger nextLine, contentsEnd;
+        [text getLineStart:NULL end:&nextLine contentsEnd:&contentsEnd forRange:NSMakeRange(index, 0)];
+        NSRect line = NSZeroRect;
+        for (NSUInteger i = index; i < MIN(contentsEnd, NSMaxRange(range)); i++) {
+            if (!LPTextWhitespace(text, i))
+                line = NSUnionRect(line, NSIntersectionRect(visible, rects[i]));
+        }
+        index = nextLine;
+        if (NSIsEmptyRect(line)) continue;
+        LPAnnotation *highlight = [LPAnnotation annotationWithTool:LPToolHighlight page:textPage];
+        highlight->rect = line;
+        [highlights addObject:highlight];
+    }
+    if (![[doc addAnnotations:highlights onPage:textPage] count]) return;
+    [self lumenTouchTextSelect:NSMakeRange(NSNotFound, 0)];
+    [controller refreshDocumentViews];
+}
+
 - (void)copy:(id)sender {
     NSRange range = [self lumenTouchTextRange];
     if (!range.length) return;

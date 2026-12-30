@@ -354,6 +354,12 @@ wlr-randr >"$OUT/output.log"
 output=$(awk 'NR==1 {print $1}' "$OUT/output.log")
 wlr-randr --output "$output" --custom-mode 1600x1000 || true
 
+if [[ -n ${LUMEN_PREVIEW_SELECTION_ONLY:-} ]]; then
+    "$OUT/lp-workflows" -GSBackend libgnustep-wayland -GSTheme /work/build/Lumen.theme 2>&1 | tee "$OUT/workflows-selection.log"
+    echo "OK" > "$OUT/wayland-passed"
+    exit 0
+fi
+
 # Start persistent virtual pointer BEFORE launching apps (matches desktop/test)
 if [[ -f /desktop/pointer.py ]]; then
     exec 3> >(python3 /desktop/pointer.py)
@@ -743,9 +749,18 @@ rm -rf "$XDG_RUNTIME_DIR" "$LABWC_CFG" /tmp/preview-wayland-inner.sh "$FIX"
 if [[ ! -s "$OUT/wayland-passed" ]]; then
     echo "FAIL: Native Wayland verification script did not reach completion!" >&2
     cat "$OUT/labwc.log" >&2 || true
+    if [[ -n ${LUMEN_PREVIEW_SELECTION_ONLY:-} ]]; then
+        cat "$OUT/workflows-selection.log" >&2 || true
+        exit 1
+    fi
     cat "$OUT/wayland-pdf.log" >&2 || true
     cat "$OUT/wayland-image.log" "$OUT/workflows.log" >&2 || true
     exit 1
+fi
+
+if [[ -n ${LUMEN_PREVIEW_SELECTION_ONLY:-} ]]; then
+    echo "Verified Preview PDF selection and highlighting in the native Wayland fixture."
+    exit 0
 fi
 
 echo "Verified Lumen Preview: Poppler PDF + Image engine, PRICE adjustments, annotations, crop, atomic export, native Wayland, Lumen.theme, global DBusMenu, and screenshots" > "$OUT/passed"

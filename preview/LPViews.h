@@ -190,6 +190,7 @@ NSString *LPTroubleHeading(NSString *trouble, CGFloat width, NSDictionary *look,
 - (void)lumenTouchTextTap:(NSPoint)local count:(NSInteger)count;
 - (NSString *)lumenTouchTextSample:(NSUInteger)index caret:(NSUInteger *)offset;
 - (void)lumenTouchTextScroll:(NSInteger)direction;
+- (void)lumenTouchHighlight:(id)sender;
 - (void)copy:(id)sender;
 - (void)selectAll:(id)sender;
 - (void)cancelInk;
@@ -449,6 +450,7 @@ extern NSTimeInterval LPPagePatience;
 - (BOOL)markupBarVisible;
 - (BOOL)cropBarVisible;
 - (LPAnnotationTool)activeTool;
+- (BOOL)isBusyForTabs;
 - (int)activeColorHex;
 - (CGFloat)activeStrokeWidth;
 - (NSArray *)searchMatches;
