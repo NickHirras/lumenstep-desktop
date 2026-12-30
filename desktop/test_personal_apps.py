@@ -28,6 +28,7 @@ testenv.isolate(integration=len(sys.argv) >= 2 and sys.argv[1] == 'wayland')
 import app_author
 import app_builder_backend
 import console_apps
+import lumen_app_lan
 import lumen_app_worker
 import personal_apps
 from protected_paths import _PROTECTED_REL_PREFIXES
@@ -1251,6 +1252,207 @@ def probe(ctx, args):
         self.assertEqual(catalog['Meal Desk']['origin_kind'], 'local')
         self.assertEqual(catalog['ManualFolder']['origin_kind'], 'folder')
 
+    def test_lan_companion_server_security_qr_and_live_sync(self):
+        import http.client
+        import re as _re
+        from urllib.parse import urlparse
+
+        # 1. Manifest companion + host_only validation & capabilities
+        app_dir = self.apps_dir / 'CareLog'
+        (app_dir / 'data' / 'photos').mkdir(parents=True, exist_ok=True)
+        (app_dir / 'data' / 'photos' / 'dog.png').write_bytes(b'\x89PNG\r\n\x1a\nFAKEPNG')
+        (app_dir / 'data' / 'app.sqlite3').write_bytes(b'SQLITE_PRIVATE')
+        manifest = {
+            'app': 1, 'name': 'CareLog', 'icon': 'check',
+            'window': {'kind': 'utility', 'width': 640, 'height': 480},
+            'companion': {'default_mode': 'interactive'},
+            'state': {'count': '0', 'last_by': 'None', 'secret_key': 'Answer: 42'},
+            'root': {'id': 'r', 'type': 'stack', 'axis': 'vertical', 'children': [
+                {'id': 's1', 'type': 'stat', 'label': 'Logs', 'value': '$count'},
+                {'id': 'b1', 'type': 'button', 'label': 'Fed Luna', 'size': 'large', 'role': 'primary', 'action': 'log_care'},
+                {'id': 'host_box', 'type': 'group', 'title': 'Host Answer Key', 'host_only': True, 'children': [
+                    {'id': 'sec_txt', 'type': 'text', 'text': '$secret_key'},
+                    {'id': 'host_btn', 'type': 'button', 'label': 'Reset All', 'action': 'host_reset'},
+                ]},
+            ]},
+        }
+        app_py = (
+            'from lumen import App\n'
+            'app = App()\n'
+            '@app.action("log_care")\n'
+            'def log_care(ctx, args):\n'
+            '    who = (args.get("_client") or {}).get("name", "Host")\n'
+            '    ctx.state["count"] = str(int(ctx.state.get("count") or 0) + 1)\n'
+            '    ctx.state["last_by"] = who\n'
+            '@app.action("host_reset")\n'
+            'def host_reset(ctx, args):\n'
+            '    ctx.state["count"] = "0"\n'
+        )
+        (app_dir / 'app.json').write_text(json.dumps(manifest), encoding='utf-8')
+        (app_dir / 'app.py').write_text(app_py, encoding='utf-8')
+        rep = personal_apps.validate_personal_app(manifest, app_py, origin='local')
+        self.assertTrue(rep['ok'], rep)
+        self.assertTrue(personal_apps.capabilities_for_app(manifest, app_py)['supports_companion'])
+        bad_m = deepcopy(manifest)
+        bad_m['companion'] = {'default_mode': 'public'}
+        self.assertFalse(personal_apps.validate_personal_app(bad_m, app_py, origin='local')['ok'])
+
+        # 2. Private IP guard & host_only stripping
+        self.assertTrue(lumen_app_lan.is_private_lan_ip('192.168.1.42'))
+        self.assertTrue(lumen_app_lan.is_private_lan_ip('10.0.0.8'))
+        self.assertFalse(lumen_app_lan.is_private_lan_ip('8.8.8.8'))
+        self.assertFalse(lumen_app_lan.is_private_lan_ip('169.254.1.2'))
+        filtered, allowed = lumen_app_lan.filter_manifest_for_companion(manifest)
+        self.assertIn('log_care', allowed)
+        self.assertNotIn('host_reset', allowed)
+        self.assertNotIn('host_box', json.dumps(filtered))
+
+        # 3. Imported app defaults strictly to read_only until explicitly approved
+        imp_srv = lumen_app_lan.LanCompanionServer(
+            app_dir=app_dir, manifest=manifest, state=manifest['state'],
+            mode='interactive', bind_host='127.0.0.1',
+        )
+        try:
+            imp_info = imp_srv.start()
+            self.assertEqual(imp_info['origin'], 'imported')
+            self.assertEqual(imp_info['mode'], 'read_only')
+            self.assertEqual(imp_srv.set_mode('interactive', approved_imported=False)['mode'], 'read_only')
+            self.assertEqual(imp_srv.set_mode('interactive', approved_imported=True)['mode'], 'interactive')
+        finally:
+            imp_srv.stop()
+
+        # 4. Local app full HTTP/Auth/CSRF/SSE/Media/PIN-lockout lifecycle
+        personal_apps.mark_local_app(app_dir)
+        host_events: list[dict] = []
+        srv = lumen_app_lan.LanCompanionServer(
+            app_dir=app_dir, manifest=manifest, state=manifest['state'],
+            mode='interactive', bind_host='127.0.0.1',
+            on_host_message=host_events.append,
+        )
+        try:
+            info = srv.start()
+            self.assertEqual(info['origin'], 'local')
+            self.assertEqual(info['mode'], 'interactive')
+            self.assertGreaterEqual(info['qr']['size'], 25)
+            self.assertEqual(len(info['qr']['rows']), info['qr']['size'])
+            host_port = f"127.0.0.1:{info['port']}"
+
+            def _req(method, path, body=None, headers=None):
+                conn = http.client.HTTPConnection('127.0.0.1', info['port'], timeout=4)
+                hdrs = dict(headers or {})
+                raw = None
+                if body is not None:
+                    raw = json.dumps(body).encode('utf-8')
+                    hdrs.setdefault('Content-Type', 'application/json')
+                conn.request(method, path, body=raw, headers=hdrs)
+                resp = conn.getresponse()
+                data = resp.read()
+                r_hdrs = dict(resp.getheaders())
+                conn.close()
+                return resp.status, r_hdrs, data
+
+            # Unauthenticated checks
+            st, _, body = _req('GET', '/')
+            self.assertEqual(st, 200)
+            self.assertIn(b'6-Digit Code', body)
+            self.assertEqual(_req('GET', '/api/state')[0], 401)
+            self.assertEqual(_req('GET', '/join?t=invalid-token')[0], 403)
+
+            # Join via QR token -> HttpOnly SameSite=Strict cookie
+            j_path = urlparse(info['join_url']).path + '?' + urlparse(info['join_url']).query
+            st, hdrs, _ = _req('GET', j_path)
+            self.assertEqual(st, 302)
+            set_cookie = hdrs.get('Set-Cookie', '')
+            self.assertIn('HttpOnly', set_cookie)
+            self.assertIn('SameSite=Strict', set_cookie)
+            cookie_val = set_cookie.split(';', 1)[0]
+
+            # Load companion page and extract CSRF token
+            st, _, page = _req('GET', '/', headers={'Cookie': cookie_val})
+            self.assertEqual(st, 200)
+            m = _re.search(rb'const CSRF = "([^"]+)"', page)
+            self.assertIsNotNone(m, 'Missing CSRF token in companion page')
+            csrf = m.group(1).decode('ascii')
+
+            # CSRF & Origin & Host protections
+            self.assertEqual(_req('POST', '/api/action', {'action': 'log_care'}, {'Cookie': cookie_val})[0], 403)
+            self.assertEqual(_req('POST', '/api/action', {'action': 'log_care'}, {
+                'Cookie': cookie_val, 'X-Lumen-CSRF': csrf, 'Origin': 'http://evil.example',
+            })[0], 403)
+            # Hidden host_only action blocked
+            self.assertEqual(_req('POST', '/api/action', {'action': 'host_reset'}, {
+                'Cookie': cookie_val, 'X-Lumen-CSRF': csrf, 'Origin': f'http://{host_port}',
+            })[0], 403)
+
+            # Valid interactive action forwards _client metadata to host
+            st, _, _ = _req('POST', '/api/action', {'action': 'log_care', 'args': {'source_id': 'b1'}}, {
+                'Cookie': cookie_val, 'X-Lumen-CSRF': csrf, 'Origin': f'http://{host_port}',
+            })
+            self.assertEqual(st, 200)
+            lan_ev = next((e for e in host_events if e.get('op') == 'lan_event'), None)
+            self.assertIsNotNone(lan_ev)
+            self.assertEqual(lan_ev['action'], 'log_care')
+            self.assertEqual(lan_ev['args']['_client']['via'], 'lan')
+
+            # View-only mode rejects POST /api/action at HTTP layer
+            srv.set_mode('read_only')
+            self.assertEqual(_req('POST', '/api/action', {'action': 'log_care'}, {
+                'Cookie': cookie_val, 'X-Lumen-CSRF': csrf, 'Origin': f'http://{host_port}',
+            })[0], 403)
+            srv.set_mode('interactive')
+
+            # Media jail: allows photos/dog.png, blocks ../ and .sqlite3
+            st, _, png_bytes = _req('GET', '/media/photos/dog.png', headers={'Cookie': cookie_val})
+            self.assertEqual(st, 200)
+            self.assertTrue(png_bytes.startswith(b'\x89PNG'))
+            self.assertEqual(_req('GET', '/media/app.sqlite3', headers={'Cookie': cookie_val})[0], 404)
+            self.assertEqual(_req('GET', '/media/../app.py', headers={'Cookie': cookie_val})[0], 404)
+
+            # SSE stream receives snapshot, live state push, confirm modal, and ended on reset_code
+            sse_conn = http.client.HTTPConnection('127.0.0.1', info['port'], timeout=4)
+            sse_conn.request('GET', '/api/events', headers={'Cookie': cookie_val})
+            sse_resp = sse_conn.getresponse()
+            self.assertEqual(sse_resp.status, 200)
+            seen_events: list[tuple[str, dict]] = []
+
+            def _read_sse():
+                ev_type = ''
+                while True:
+                    line = sse_resp.fp.readline()
+                    if not line:
+                        break
+                    txt = line.decode('utf-8', errors='replace').strip()
+                    if txt.startswith('event:'):
+                        ev_type = txt[6:].strip()
+                    elif txt.startswith('data:'):
+                        seen_events.append((ev_type, json.loads(txt[5:].strip())))
+                        if ev_type == 'ended':
+                            break
+
+            t_sse = threading.Thread(target=_read_sse, daemon=True)
+            t_sse.start()
+            time.sleep(0.15)
+            srv.push_state({'count': '1', 'last_by': 'Mom'}, rev=2, toast='Logged!')
+            cid = lan_ev['client']['id']
+            self.assertTrue(srv.push_confirm(cid, 'c-1', 'Delete?', 'Cannot undo.', 'Delete', True))
+            time.sleep(0.15)
+            new_info = srv.reset_code()
+            t_sse.join(timeout=3.0)
+            sse_conn.close()
+            ev_names = [e[0] for e in seen_events]
+            self.assertIn('snapshot', ev_names)
+            self.assertIn('state', ev_names)
+            self.assertIn('confirm', ev_names)
+            self.assertIn('ended', ev_names)
+            self.assertNotEqual(new_info['pin'], info['pin'])
+
+            # PIN lockout after 5 wrong guesses
+            for _ in range(5):
+                self.assertEqual(_req('POST', '/api/pin', {'pin': '000000'}, {'Origin': f'http://{host_port}'})[0], 403)
+            self.assertEqual(_req('POST', '/api/pin', {'pin': new_info['pin']}, {'Origin': f'http://{host_port}'})[0], 429)
+        finally:
+            srv.stop()
+
 
 def _wait_for_toplevel(app_id: str, timeout: float = 10.0) -> bool:
     deadline = time.monotonic() + timeout
@@ -1319,6 +1521,25 @@ def _run_wayland_suite(shots_dir: Path) -> None:
             subprocess.run(['wlrctl', 'toplevel', 'focus', f'app_id:{fillup["app_id"]}'], check=False)
             time.sleep(0.4)
             subprocess.run(['grim', str(shots_dir / 'fillup-dark.png')], check=True)
+            # Capture Dark Mode Share on Wi-Fi QR sheet on FillUp.
+            env_lan_dark = dict(env, LUMEN_LAN_BIND_HOST='127.0.0.1', LUMEN_USERAPP_DUMP_STATE='/tmp/dump-fillup-lan-dark.json')
+            p_ld = subprocess.Popen(
+                [host_bin, fillup['path'], *gs_args],
+                env=env_lan_dark,
+                stdout=subprocess.DEVNULL,
+                stderr=open('/out/fillup-lan-dark.log', 'w'),
+            )
+            procs.append(p_ld)
+            p.terminate()
+            p.wait(timeout=3)
+            assert _wait_for_toplevel(fillup['app_id'], timeout=12.0), 'FillUp dark LAN instance did not appear'
+            time.sleep(0.4)
+            assert _ipc('lumen-userapp-fillup.sock', {'op': 'test_lan_start', 'mode': 'interactive', 'show_sheet': True}).get('ok')
+            time.sleep(0.6)
+            subprocess.run(['wlrctl', 'toplevel', 'focus', f'app_id:{fillup["app_id"]}'], check=False)
+            time.sleep(0.3)
+            subprocess.run(['grim', str(shots_dir / 'lan-share-sheet-dark.png')], check=True)
+            assert _ipc('lumen-userapp-fillup.sock', {'op': 'test_lan_stop'}).get('ok')
             subprocess.run(['wlrctl', 'toplevel', 'minimize', f'app_id:{fillup["app_id"]}'], check=False)
             time.sleep(0.2)
 
@@ -1555,6 +1776,197 @@ def _run_wayland_suite(shots_dir: Path) -> None:
         assert _ipc('lumen-userapp-garagesmoke.sock', {'op': 'test_action', 'set_state': {'vehicles': []}})['ok']
         garage_move('Right', False)
         subprocess.run(['wlrctl', 'toplevel', 'minimize', 'app_id:userapp-garagesmoke'], check=False)
+
+        # 5c. Live Local-LAN Companion Web View E2E inside real LumenAppHost (Light Mode):
+        # QR sheet capture, real HTTP/SSE phone join, interactive action -> SQLite + SSE sync,
+        # mobile ctx.confirm(), host-only open_file blocking, and auto-shutdown.
+        import http.client as _hc
+        import re as _re
+        from urllib.parse import urlparse as _up
+        care_dir = apps_dir / 'HouseholdCare'
+        (care_dir / 'data').mkdir(parents=True, exist_ok=True)
+        care_manifest = {
+            'app': 1, 'name': 'HouseholdCare', 'icon': 'check',
+            'window': {'kind': 'utility', 'width': 780, 'height': 560},
+            'companion': {'default_mode': 'interactive'},
+            'state': {'count': '0', 'last_entry': 'Waiting for first check-in', 'entries': [], 'host_secret': 'Admin PIN 9999'},
+            'root': {
+                'id': 'care_root', 'type': 'stack', 'axis': 'vertical', 'gap': 12,
+                'children': [
+                    {'id': 'care_stats', 'type': 'stack', 'axis': 'horizontal', 'gap': 12, 'children': [
+                        {'id': 'st_cnt', 'type': 'stat', 'label': 'Check-Ins Today', 'value': '$count', 'tone': 'success'},
+                        {'id': 'st_last', 'type': 'stat', 'label': 'Latest Update', 'value': '$last_entry'},
+                    ]},
+                    {'id': 'care_bar', 'type': 'stack', 'axis': 'horizontal', 'gap': 10, 'children': [
+                        {'id': 'fed_btn', 'type': 'button', 'label': 'Fed Luna', 'role': 'primary', 'size': 'large', 'action': 'log_fed'},
+                        {'id': 'clear_btn', 'type': 'button', 'label': 'Clear Day…', 'role': 'outlined', 'destructive': True, 'action': 'clear_day'},
+                        {'id': 'import_btn', 'type': 'button', 'label': 'Import File…', 'role': 'outlined', 'action': 'host_open'},
+                    ]},
+                    {'id': 'care_list', 'type': 'list', 'label': 'Care Log', 'items': '$entries'},
+                    {'id': 'host_admin', 'type': 'group', 'title': 'Host Only', 'host_only': True, 'children': [
+                        {'id': 'sec_lbl', 'type': 'text', 'text': '$host_secret'},
+                    ]},
+                ],
+            },
+        }
+        care_py = (
+            'from lumen import App\n'
+            'app = App()\n'
+            '@app.init\n'
+            'def init(ctx):\n'
+            '    ctx.db.exec("CREATE TABLE IF NOT EXISTS logs (id INTEGER PRIMARY KEY AUTOINCREMENT, who TEXT, task TEXT)")\n'
+            '    _refresh(ctx)\n'
+            'def _refresh(ctx):\n'
+            '    rows = ctx.db.query("SELECT id, who, task FROM logs ORDER BY id DESC")\n'
+            '    ctx.state["count"] = str(len(rows))\n'
+            '    ctx.state["entries"] = [{"key": str(r["id"]), "title": r["task"], "detail": "By " + r["who"]} for r in rows]\n'
+            '    ctx.state["last_entry"] = (rows[0]["task"] + " (" + rows[0]["who"] + ")") if rows else "Waiting for first check-in"\n'
+            '@app.action("log_fed")\n'
+            'def log_fed(ctx, args):\n'
+            '    who = (args.get("_client") or {}).get("name", "Desktop")\n'
+            '    ctx.db.exec("INSERT INTO logs (who, task) VALUES (?, ?)", (who, "Fed Luna"))\n'
+            '    _refresh(ctx)\n'
+            '    ctx.toast("Logged by " + who)\n'
+            '@app.action("clear_day")\n'
+            'def clear_day(ctx, args):\n'
+            '    if ctx.confirm("Clear today\\x27s log?", "All check-ins will be removed.", "Clear", destructive=True):\n'
+            '        ctx.db.exec("DELETE FROM logs")\n'
+            '        _refresh(ctx)\n'
+            '        ctx.toast("Cleared")\n'
+            '@app.action("host_open")\n'
+            'def host_open(ctx, args):\n'
+            '    f = ctx.open_file(types=["txt"])\n'
+            '    ctx.state["last_entry"] = "OPENED" if f else "BLOCKED_ON_PHONE"\n'
+        )
+        (care_dir / 'app.json').write_text(json.dumps(care_manifest, indent=2), encoding='utf-8')
+        (care_dir / 'app.py').write_text(care_py, encoding='utf-8')
+        personal_apps.mark_local_app(care_dir)
+        care_dump = Path('/tmp/dump-householdcare.json')
+        env_care = dict(env, LUMEN_LAN_BIND_HOST='127.0.0.1', LUMEN_USERAPP_DUMP_STATE=str(care_dump))
+        cp = subprocess.Popen(
+            [host_bin, str(care_dir), *gs_args],
+            env=env_care,
+            stdout=subprocess.DEVNULL,
+            stderr=open('/out/householdcare.log', 'w'),
+        )
+        procs.append(cp)
+        assert _wait_for_toplevel('userapp-householdcare', timeout=12.0), 'HouseholdCare did not appear'
+        time.sleep(0.5)
+        assert _ipc('lumen-userapp-householdcare.sock', {'op': 'test_lan_start', 'mode': 'interactive', 'show_sheet': True}).get('ok')
+        lan_meta = {}
+        for _ in range(30):
+            if care_dump.exists():
+                d = json.loads(care_dump.read_text(encoding='utf-8'))
+                if d.get('lan', {}).get('active'):
+                    lan_meta = d['lan']
+                    break
+            time.sleep(0.1)
+        assert lan_meta.get('active') and lan_meta.get('join_url'), f'LAN did not start: {lan_meta}'
+        subprocess.run(['wlrctl', 'toplevel', 'focus', 'app_id:userapp-householdcare'], check=False)
+        time.sleep(0.4)
+        subprocess.run(['grim', str(shots_dir / 'lan-share-sheet-light.png')], check=True)
+
+        # Simulated phone joins via QR link, opens SSE, sets name, taps Fed Luna, tests open_file block & mobile confirm
+        parsed_join = _up(lan_meta['join_url'])
+        port = parsed_join.port
+        host_hdr = f'127.0.0.1:{port}'
+        c1 = _hc.HTTPConnection('127.0.0.1', port, timeout=4)
+        c1.request('GET', parsed_join.path + '?' + parsed_join.query)
+        r1 = c1.getresponse()
+        r1.read()
+        assert r1.status == 302
+        phone_cookie = r1.getheader('Set-Cookie', '').split(';', 1)[0]
+        c1.request('GET', '/', headers={'Cookie': phone_cookie})
+        r2 = c1.getresponse()
+        html_body = r2.read()
+        m_csrf = _re.search(rb'const CSRF = "([^"]+)"', html_body)
+        assert m_csrf, 'No CSRF in mobile page'
+        phone_csrf = m_csrf.group(1).decode('ascii')
+        c1.close()
+
+        # Open SSE stream on background thread to capture live updates & mobile confirm
+        sse_conn = _hc.HTTPConnection('127.0.0.1', port, timeout=8)
+        sse_conn.request('GET', '/api/events', headers={'Cookie': phone_cookie})
+        sse_resp = sse_conn.getresponse()
+        assert sse_resp.status == 200
+        phone_events: list[tuple[str, dict]] = []
+
+        def _phone_sse_loop():
+            ev_t = ''
+            while True:
+                ln = sse_resp.fp.readline()
+                if not ln:
+                    break
+                s = ln.decode('utf-8', errors='replace').strip()
+                if s.startswith('event:'):
+                    ev_t = s[6:].strip()
+                elif s.startswith('data:'):
+                    data = json.loads(s[5:].strip())
+                    phone_events.append((ev_t, data))
+                    if ev_t == 'confirm':
+                        # Phone taps Confirm!
+                        cc = _hc.HTTPConnection('127.0.0.1', port, timeout=4)
+                        cc.request(
+                            'POST', '/api/confirm_reply',
+                            body=json.dumps({'call_id': data['call_id'], 'confirmed': True}).encode('utf-8'),
+                            headers={'Content-Type': 'application/json', 'Cookie': phone_cookie,
+                                     'X-Lumen-CSRF': phone_csrf, 'Origin': f'http://{host_hdr}'},
+                        )
+                        cc.getresponse().read()
+                        cc.close()
+                    elif ev_t == 'ended':
+                        break
+
+        t_phone = threading.Thread(target=_phone_sse_loop, daemon=True)
+        t_phone.start()
+        time.sleep(0.3)
+
+        def _phone_post(path, payload):
+            cc = _hc.HTTPConnection('127.0.0.1', port, timeout=4)
+            cc.request(
+                'POST', path,
+                body=json.dumps(payload).encode('utf-8'),
+                headers={'Content-Type': 'application/json', 'Cookie': phone_cookie,
+                         'X-Lumen-CSRF': phone_csrf, 'Origin': f'http://{host_hdr}'},
+            )
+            resp = cc.getresponse()
+            body = resp.read()
+            cc.close()
+            return resp.status, body
+
+        assert _phone_post('/api/client_name', {'name': 'Mom'})[0] == 200
+        assert _phone_post('/api/action', {'action': 'log_fed', 'args': {'source_id': 'fed_btn'}})[0] == 200
+        time.sleep(0.5)
+        care_after_fed = json.loads(care_dump.read_text(encoding='utf-8'))
+        assert care_after_fed['state']['count'] == '1', care_after_fed
+        assert 'Mom' in care_after_fed['state']['last_entry'], care_after_fed
+        assert care_after_fed['lan']['device_count'] >= 1, care_after_fed
+
+        # Dismiss QR sheet via Escape to capture the live Shared on Wi-Fi top bar + updated desktop state!
+        subprocess.run(['wtype', '-k', 'Escape', '-s', '300'], check=True)
+        time.sleep(0.3)
+        subprocess.run(['grim', str(shots_dir / 'lan-sharing-bar-light.png')], check=True)
+
+        # Phone triggers host-only open_file -> must be blocked cleanly without popping host modal!
+        assert _phone_post('/api/action', {'action': 'host_open', 'args': {'source_id': 'import_btn'}})[0] == 200
+        time.sleep(0.5)
+        care_after_open = json.loads(care_dump.read_text(encoding='utf-8'))
+        assert care_after_open['state']['last_entry'] == 'BLOCKED_ON_PHONE', care_after_open
+
+        # Phone triggers ctx.confirm() -> phone SSE loop confirms -> log clears to 0!
+        assert _phone_post('/api/action', {'action': 'clear_day', 'args': {'source_id': 'clear_btn'}})[0] == 200
+        time.sleep(0.6)
+        care_after_clear = json.loads(care_dump.read_text(encoding='utf-8'))
+        assert care_after_clear['state']['count'] == '0', care_after_clear
+        assert any(ev[0] == 'confirm' for ev in phone_events), phone_events
+        assert any(ev[0] == 'toast' and 'host computer only' in ev[1].get('message', '') for ev in phone_events), phone_events
+
+        # Stop LAN sharing -> SSE receives ended and port closes
+        assert _ipc('lumen-userapp-householdcare.sock', {'op': 'test_lan_stop'}).get('ok')
+        t_phone.join(timeout=3.0)
+        sse_conn.close()
+        assert any(ev[0] == 'ended' for ev in phone_events), phone_events
+        subprocess.run(['wlrctl', 'toplevel', 'minimize', 'app_id:userapp-householdcare'], check=False)
 
         # 6. Launch App Builder WITHOUT explicit -GSBackend/-GSTheme args and with DISPLAY unset
         # to prove pure-Wayland self-configuration (no X11 fallback).

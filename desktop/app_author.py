@@ -29,7 +29,7 @@ NOTE: <optional caveat/tip>
 ```app.py
 <raw Python 3 code, NOT JSON-escaped>
 ```
-Or if unsupported locally (multi-phone sync, background daemon when closed, live mic recording) or a pure question:
+Or if unsupported locally (away-from-home cloud sync, background daemon when closed, live mic recording) or a pure question:
 CANNOT: <plain reason + local alternative> (or ANSWER: <plain answer>)
 
 app.json:
@@ -38,6 +38,7 @@ app.json:
 - "menus": [{"title": "File", "items": [{"title": "...", "action": "fn", "key": "e", "enabled": "$flag"}]}]
 - "state": initial dict of every $key bound in root/menus
 - "grants": {} or {"hosts": ["api.example.com"]}
+- "companion": {"default_mode":"interactive"|"read_only"} (Wi-Fi phones: args["_client"], node "host_only":true)
 - "root": node with unique "id" and "type" (NO pixel frame/rect/top/left; optional "visible":"$flag"):
   Containers: split(sidebar,detail), tabs|tab_sidebar(pages:[{id,title,view}],selected:$tab), stack(axis:vertical|horizontal,gap,children), group(title,tone,children), scroll(child), toolbar(children)
   Data: form(title,submit_label,action,fields:[{key,label,required,secret,remedy}],pairs:[[a,b]]), table(label,columns:[{key,label}]|$c,rows:$r,selected:$s,select_action), list(label,items:$r,selected:$s,select_action), reader(label,title,articles:$a,selected:$s,select_action), chart(label,unit,style:area|line|bars,values:$v), stat(label,value:$v,tone), progress(label,value:$v,max,detail:$d,tone), image(label,src:$path,height:148,placeholder)
@@ -65,7 +66,8 @@ Rules:
 - Use ctx.db (SQLite) for structured data and seed helpful sample rows only when tables are empty. When seeding related tables, capture parent IDs via `pid = ctx.db.exec('INSERT INTO ...', ...).lastrowid` rather than assuming hardcoded IDs, and delete related child rows when deleting a parent. When updating an existing app, ALWAYS preserve existing tables and data using CREATE TABLE IF NOT EXISTS and safe ALTER TABLE migrations (checking PRAGMA table_info first).
 - Use native LumenKit controls first: `progress` for progress/countdown bars, `group` with `tone: "danger"|"warning"|"success"` for prominent banners, `visible: "$flag"` to show/hide sections (e.g. PIN-locked admin panels, hidden trivia answers, one-step kid routines), `button` `size: "large"` for messy-hands/kid/low-vision touch targets, `secret: true` for PIN fields, `list` items with optional `"tone"` for overdue/due highlighting, `ctx.start_timer`/`stop_timer` for real ticking timers/slideshows, `ctx.play_sound`/`ctx.speak` for audio cues, and `ctx.copy_text` for clipboard copy.
 - `html_preview` renders lightweight formatted text/headings (NOT a full CSS/JS/SVG browser). When the user wants rich visual HTML/CSS/SVG (printable 1-page reports, animated spinner/flip cards, photo slideshows), ALSO call `url = ctx.serve_static_preview({"index.html": html})`, bind `preview_url: "$preview_url"`, and provide an "Open in Browser" button calling `ctx.open_url(url)` (plus `ctx.save_file("report.html", html)`).
-- Be honest about platform boundaries: LumenStep Personal Apps run privately & locally on this computer (no live multi-phone sync, no background scheduler when the app is closed, no live microphone recording, and appearance follows LumenStep system Light/Dark mode). If a request is wholly unsupported (like syncing across phones), reply with `CANNOT:` explaining clearly + offering practical local alternatives. If a request is mostly buildable with a small caveat (like system Dark Mode, CSV export from spreadsheets, or attaching an existing audio file instead of live mic recording), build the best local version and add a concise `NOTE:` line explaining the caveat honestly.
+- Local-LAN phone/tablet companion: Users can opt in via Actions -> Share on Wi-Fi... in the running app to show a QR code so phones/tablets on the SAME Wi-Fi see a live responsive web view synced with this desktop app. Build same-Wi-Fi shared apps (household care log, babysitter dashboard, family trivia buzzers, on-site customer quote, pantry/store lookup) directly, set `"companion": {"default_mode": "read_only"}` for view-first dashboards or `"interactive"` for multi-phone tapping, mark desktop-only controls (trivia answer keys, PIN admin panels) with `"host_only": true`, read `args.get("_client", {}).get("name")` to attribute entries/buzzers, and add a `NOTE:` telling the user to open Actions -> Share on Wi-Fi... to connect phones on the same Wi-Fi.
+- Be honest about platform boundaries: LumenStep Personal Apps run privately & locally on this computer (no away-from-home cloud sync over cellular/internet, no background scheduler when the app is closed, no live microphone recording, and appearance follows LumenStep system Light/Dark mode). If a request requires true away-from-home internet cloud sync or always-on background daemons, reply with `CANNOT:` explaining clearly + offering the local Wi-Fi companion alternative. If a request is mostly buildable with a small caveat (like same-Wi-Fi sharing, system Dark Mode, CSV export from spreadsheets, or attaching an existing audio file instead of live mic recording), build the best local version and add a concise `NOTE:` line explaining the caveat honestly.
 - Use the "image" node bound to a relative attachment path (returned by ctx.pick_attachment()) to display attached photos on screen.
 - For OCR auto-fill from an image receipt: call att = ctx.pick_attachment(types=["png","jpg","jpeg"]), run text = ctx.ocr(att["rel_path"]), parse values (with regex/dates and optionally ctx.ask_ai(...)), populate the form's state keys, and keep att["rel_path"] in state so saving links the receipt.
 - For table rows, include a unique string "key" in every row dict and bind "columns" as [{"key":"col","label":"Label"},...]. For list items, use {"key":"id","title":"...","detail":"...","icon":"...","tone":"..."} (tone optional).
@@ -850,6 +852,8 @@ class _StreamTelemetry:
             raw_caps.append('Contacts')
         if 'ctx.compose_mail' in text:
             raw_caps.append('Mail')
+        if '"companion"' in text or '"host_only"' in text or '_client' in text:
+            raw_caps.append('Wi-Fi Companion')
         if 'canvas' in widgets:
             raw_caps.append('2D Canvas')
         if 'chart' in widgets:

@@ -2968,6 +2968,7 @@ static void bUpdateTheatreProgress(LMProgress *bar, NSDictionary *tele) {
     if (bBool(caps, @"uses_database")) [notes addObject:@"Local SQLite database inside its own folder"];
     if (bBool(caps, @"uses_files")) [notes addObject:@"Open/Save files you choose"];
     if (bBool(caps, @"uses_network")) [notes addObject:@"Network access (off unless you allow it)"];
+    if (bBool(caps, @"supports_companion")) [notes addObject:@"Wi-Fi Companion layout (off until you choose Share on Wi-Fi…; starts View only)"];
     if (![notes count]) [notes addObject:@"Runs offline in its own folder"];
     NSString *desc = [NSString stringWithFormat:@"%@\n\nCapabilities:\n• %@",
         bStr(info, @"description"), [notes componentsJoinedByString:@"\n• "]];
@@ -3153,7 +3154,7 @@ static void bUpdateTheatreProgress(LMProgress *bar, NSDictionary *tele) {
     [autoRunMenuItem setState:autoRunAfterBuild ? NSOnState : NSOffState];
     [appsMenu addItem:[NSMenuItem separatorItem]];
     [[appsMenu addItemWithTitle:@"Pin / Unpin on Dock" action:@selector(togglePinDock:) keyEquivalent:@""] setTarget:self];
-    [[appsMenu addItemWithTitle:@"Share App…" action:@selector(shareCurrentApp:) keyEquivalent:@"e"] setTarget:self];
+    [[appsMenu addItemWithTitle:@"Export App File…" action:@selector(shareCurrentApp:) keyEquivalent:@"e"] setTarget:self];
     [[appsMenu addItemWithTitle:@"Import App Bundle…" action:@selector(importBundlePrompt:) keyEquivalent:@"i"] setTarget:self];
     [[appsMenu addItemWithTitle:@"Show in Files" action:@selector(showInFiles:) keyEquivalent:@""] setTarget:self];
 
@@ -3225,7 +3226,7 @@ static void bUpdateTheatreProgress(LMProgress *bar, NSDictionary *tele) {
     pickBtn = bMakeButton(@"Pick Element", @"Click any control in your running app to target it for an edit", self, @selector(pickElementClicked:), NSZeroRect);
     [pickBtn setIcon:LMIconSearch]; [pickBtn setOutlined:YES];
     [contentHost addSubview:pickBtn];
-    shareBtn = bMakeButton(@"Share App…", @"Export .lumenapp without personal data", self, @selector(shareCurrentApp:), NSZeroRect);
+    shareBtn = bMakeButton(@"Export App…", @"Export .lumenapp without personal data", self, @selector(shareCurrentApp:), NSZeroRect);
     [shareBtn setIcon:LMIconSend]; [shareBtn setOutlined:YES];
     [contentHost addSubview:shareBtn];
     runBtn = bMakeButton(@"Run", @"Run or hot-reload app", self, @selector(runCurrentApp:), NSZeroRect);

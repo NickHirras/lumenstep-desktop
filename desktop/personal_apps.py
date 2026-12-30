@@ -627,6 +627,15 @@ def validate_personal_app(
                         'fix': 'Use a bare hostname without scheme or path.',
                     })
 
+    companion = manifest.get('companion')
+    if companion is not None:
+        if not isinstance(companion, dict):
+            errors.append({'path': 'companion', 'error': '"companion" must be an object.', 'fix': 'Use {"default_mode": "interactive"|"read_only"}.'})
+        else:
+            dmode = companion.get('default_mode', 'interactive')
+            if dmode not in ('interactive', 'read_only'):
+                errors.append({'path': 'companion.default_mode', 'error': f'Invalid companion default_mode "{dmode}".', 'fix': 'Use "interactive" or "read_only".'})
+
     handlers, _has_init, py_errors, imported_mods = _extract_python_handlers(source_py)
     errors.extend(py_errors)
     if origin != 'local':
@@ -676,6 +685,9 @@ def validate_personal_app(
         if not isinstance(ntype, str) or ntype not in NODE_TYPES:
             errors.append({'path': f'{path}.type', 'error': f'Unknown node type "{ntype}".', 'fix': f'Choose one of: {", ".join(sorted(NODE_TYPES))}.'})
             return
+
+        if 'host_only' in node and not isinstance(node['host_only'], bool):
+            errors.append({'path': f'{path}.host_only', 'error': '"host_only" must be true or false.', 'fix': 'Set "host_only": true to hide a node on Wi-Fi companion phones.'})
 
         bad_geom = sorted(k for k in FORBIDDEN_GEOM_KEYS if k in node)
         if bad_geom:
@@ -940,6 +952,7 @@ def capabilities_for_app(manifest: dict[str, Any], source_py: str) -> dict[str, 
         'uses_clipboard': 'copy_text(' in src,
         'uses_canvas': '"canvas"' in json.dumps(manifest.get('root') or {}),
         'uses_html_preview': '"html_preview"' in json.dumps(manifest.get('root') or {}),
+        'supports_companion': isinstance(manifest.get('companion'), dict) or '"host_only"' in json.dumps(manifest.get('root') or {}) or '_client' in src,
     }
 
 

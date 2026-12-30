@@ -1328,6 +1328,258 @@ static BOOL nodeIsVisible(NSDictionary *node, NSDictionary *state) {
 @end
 
 // ============================================================================
+// QR Code View & Local-LAN Share Sheet
+// ============================================================================
+
+@interface LMQRCodeView : NSView {
+    NSArray *rows;
+    NSInteger qrSize;
+}
+- (void)setQRRows:(NSArray *)r size:(NSInteger)sz;
+@end
+
+@implementation LMQRCodeView
+- (BOOL)isFlipped { return YES; }
+- (void)dealloc {
+    [rows release];
+    [super dealloc];
+}
+- (void)setQRRows:(NSArray *)r size:(NSInteger)sz {
+    [rows release];
+    rows = [(r ?: [NSArray array]) copy];
+    qrSize = sz > 0 ? sz : (NSInteger)[rows count];
+    [self setNeedsDisplay:YES];
+}
+- (NSString *)accessibilityLabel {
+    return @"QR code to open this app on Wi-Fi";
+}
+- (void)drawRect:(NSRect)dirty {
+    LMPalette p = LMPaletteCurrent();
+    NSRect b = NSInsetRect([self bounds], 0.5, 0.5);
+    NSBezierPath *plate = [NSBezierPath bezierPathWithRoundedRect:b xRadius:LMRadiusPlate yRadius:LMRadiusPlate];
+    [[NSColor whiteColor] setFill];
+    [plate fill];
+    [LMRawColor(p.border) setStroke];
+    [plate setLineWidth:LMStrokeRule];
+    [plate stroke];
+
+    if (qrSize <= 0 || [rows count] < (NSUInteger)qrSize) return;
+    NSInteger quiet = 4;
+    NSInteger totalMods = qrSize + quiet * 2;
+    CGFloat side = MIN(NSWidth(b), NSHeight(b)) - 12.0;
+    if (side < (CGFloat)totalMods) return;
+    CGFloat mod = floor(side / (CGFloat)totalMods);
+    if (mod < 1.0) mod = 1.0;
+    CGFloat drawSide = mod * (CGFloat)totalMods;
+    CGFloat ox = floor(NSMinX(b) + (NSWidth(b) - drawSide) * 0.5);
+    CGFloat oy = floor(NSMinY(b) + (NSHeight(b) - drawSide) * 0.5);
+    [[NSColor blackColor] setFill];
+    for (NSInteger r = 0; r < qrSize; r++) {
+        NSString *rowStr = [rows objectAtIndex:(NSUInteger)r];
+        if (![rowStr isKindOfClass:[NSString class]] || [rowStr length] < (NSUInteger)qrSize) continue;
+        for (NSInteger c = 0; c < qrSize; c++) {
+            if ([rowStr characterAtIndex:(NSUInteger)c] == '1') {
+                NSRectFill(NSMakeRect(ox + (CGFloat)(c + quiet) * mod,
+                                      oy + (CGFloat)(r + quiet) * mod,
+                                      mod, mod));
+            }
+        }
+    }
+}
+@end
+
+@interface LMLanShareSheet : LMFlippedView {
+@public
+    id owner;
+    LMCardView *card;
+    NSTextField *titleLbl;
+    NSTextField *subtitleLbl;
+    NSTextField *importedNoteLbl;
+    LMQRCodeView *qrView;
+    NSTextField *urlField;
+    LMBarButton *copyBtn;
+    NSTextField *pinLbl;
+    NSTextField *devicesLbl;
+    LMSegments *modeSeg;
+    LMBarButton *resetBtn;
+    LMBarButton *stopBtn;
+    LMBarButton *doneBtn;
+    LMBarButton *retryBtn;
+    BOOL errorMode;
+    BOOL importedNoteVisible;
+}
+- (id)initWithOwner:(id)target;
+- (void)layoutSheet;
+@end
+
+@implementation LMLanShareSheet
+- (BOOL)acceptsFirstResponder { return YES; }
+- (id)initWithOwner:(id)target {
+    if ((self = [super initWithFrame:NSZeroRect])) {
+        owner = target;
+        card = [[[LMCardView alloc] initWithFrame:NSZeroRect] autorelease];
+        [card setDrawPlate:YES];
+        [self addSubview:card];
+
+        titleLbl = [[[NSTextField alloc] initWithFrame:NSZeroRect] autorelease];
+        [titleLbl setEditable:NO]; [titleLbl setBezeled:NO]; [titleLbl setDrawsBackground:NO];
+        [titleLbl setFont:LMFontWeight(18, 600)];
+        [card addSubview:titleLbl];
+
+        subtitleLbl = [[[NSTextField alloc] initWithFrame:NSZeroRect] autorelease];
+        [subtitleLbl setEditable:NO]; [subtitleLbl setBezeled:NO]; [subtitleLbl setDrawsBackground:NO];
+        [subtitleLbl setFont:LMFontWeight(13, 400)];
+        [card addSubview:subtitleLbl];
+
+        importedNoteLbl = [[[NSTextField alloc] initWithFrame:NSZeroRect] autorelease];
+        [importedNoteLbl setEditable:NO]; [importedNoteLbl setBezeled:NO]; [importedNoteLbl setDrawsBackground:NO];
+        [importedNoteLbl setFont:LMFontWeight(12, 500)];
+        [importedNoteLbl setHidden:YES];
+        [card addSubview:importedNoteLbl];
+
+        qrView = [[[LMQRCodeView alloc] initWithFrame:NSZeroRect] autorelease];
+        [card addSubview:qrView];
+
+        urlField = [[[NSTextField alloc] initWithFrame:NSZeroRect] autorelease];
+        [urlField setEditable:NO]; [urlField setSelectable:YES]; [urlField setBezeled:NO]; [urlField setDrawsBackground:NO];
+        [urlField setFont:[NSFont userFixedPitchFontOfSize:13]];
+        [card addSubview:urlField];
+
+        copyBtn = makeBarButton(@"Copy Link", @"Copy Wi-Fi link to clipboard", owner, @selector(copyLanLink:), NSZeroRect);
+        [copyBtn setIcon:LMIconCopy];
+        [copyBtn setTonal:YES];
+        [card addSubview:copyBtn];
+
+        pinLbl = [[[NSTextField alloc] initWithFrame:NSZeroRect] autorelease];
+        [pinLbl setEditable:NO]; [pinLbl setSelectable:YES]; [pinLbl setBezeled:NO]; [pinLbl setDrawsBackground:NO];
+        [pinLbl setFont:LMFontWeight(20, 600)];
+        [pinLbl setAlignment:NSCenterTextAlignment];
+        [card addSubview:pinLbl];
+
+        devicesLbl = [[[NSTextField alloc] initWithFrame:NSZeroRect] autorelease];
+        [devicesLbl setEditable:NO]; [devicesLbl setBezeled:NO]; [devicesLbl setDrawsBackground:NO];
+        [devicesLbl setFont:LMFontWeight(13, 500)];
+        [devicesLbl setAlignment:NSCenterTextAlignment];
+        [card addSubview:devicesLbl];
+
+        modeSeg = [[[LMSegments alloc] initWithFrame:NSZeroRect
+                                              labels:[NSArray arrayWithObjects:@"View only", @"Interactive", nil]
+                                              target:owner
+                                              action:@selector(lanModeChanged:)] autorelease];
+        [modeSeg setEqualWidths:YES];
+        [card addSubview:modeSeg];
+
+        resetBtn = makeBarButton(@"Reset Code", @"Generate a new QR code and disconnect current devices", owner, @selector(resetLanCode:), NSZeroRect);
+        [resetBtn setOutlined:YES];
+        [card addSubview:resetBtn];
+
+        stopBtn = makeBarButton(@"Stop Sharing", @"Stop sharing on Wi-Fi immediately", owner, @selector(stopLanSharing:), NSZeroRect);
+        [stopBtn setOutlined:YES];
+        [stopBtn setDestructive:YES];
+        [card addSubview:stopBtn];
+
+        retryBtn = makeBarButton(@"Try Again", @"Retry starting Wi-Fi sharing", owner, @selector(shareOnWifi:), NSZeroRect);
+        [retryBtn setPrimary:YES];
+        [retryBtn setHidden:YES];
+        [card addSubview:retryBtn];
+
+        doneBtn = makeBarButton(@"Done", @"Close this sheet while keeping Wi-Fi sharing active", owner, @selector(dismissLanShareSheet:), NSZeroRect);
+        [doneBtn setPrimary:YES];
+        [card addSubview:doneBtn];
+    }
+    return self;
+}
+- (void)drawRect:(NSRect)dirty {
+    LMPalette p = LMPaletteCurrent();
+    [[NSColor colorWithCalibratedWhite:p.dark ? 0.0 : 0.12 alpha:p.dark ? 0.62 : 0.36] setFill];
+    NSRectFill([self bounds]);
+}
+- (void)mouseDown:(NSEvent *)event {
+    NSPoint pt = [self convertPoint:[event locationInWindow] fromView:nil];
+    if (!NSPointInRect(pt, [card frame])) {
+        [owner performSelector:@selector(dismissLanShareSheet:) withObject:self];
+    }
+}
+- (void)keyDown:(NSEvent *)event {
+    NSString *chars = [event charactersIgnoringModifiers];
+    if ([chars length] && [chars characterAtIndex:0] == 27) {
+        [owner performSelector:@selector(dismissLanShareSheet:) withObject:self];
+        return;
+    }
+    [super keyDown:event];
+}
+- (void)cancelOperation:(id)sender {
+    [owner performSelector:@selector(dismissLanShareSheet:) withObject:sender];
+}
+- (void)layoutSheet {
+    LMPalette p = LMPaletteCurrent();
+    [titleLbl setTextColor:LMRawColor(p.ink)];
+    [subtitleLbl setTextColor:LMRawColor(p.muted)];
+    [importedNoteLbl setTextColor:LMRawColor(p.warning)];
+    [urlField setTextColor:LMRawColor(p.accentText)];
+    [pinLbl setTextColor:LMRawColor(p.ink)];
+    [devicesLbl setTextColor:LMRawColor(p.muted)];
+
+    NSRect b = [self bounds];
+    CGFloat cw = MIN(440.0, MAX(288.0, NSWidth(b) - 24.0));
+    CGFloat pad = cw < 350.0 ? 14.0 : 20.0;
+    CGFloat innerW = cw - pad * 2.0;
+
+    [qrView setHidden:errorMode];
+    [urlField setHidden:errorMode];
+    [copyBtn setHidden:errorMode];
+    [pinLbl setHidden:errorMode];
+    [devicesLbl setHidden:errorMode];
+    [modeSeg setHidden:errorMode];
+    [resetBtn setHidden:errorMode];
+    [stopBtn setHidden:errorMode];
+    [retryBtn setHidden:!errorMode];
+    [importedNoteLbl setHidden:(errorMode || !importedNoteVisible)];
+
+    CGFloat y = pad;
+    [titleLbl setFrame:NSMakeRect(pad, y, innerW, 24)]; y += 28;
+    [subtitleLbl setFrame:NSMakeRect(pad, y, innerW, 38)]; y += 42;
+    if (!errorMode) {
+        if (importedNoteVisible) {
+            [importedNoteLbl setFrame:NSMakeRect(pad, y, innerW, 32)]; y += 36;
+        }
+        CGFloat qrSide = (NSHeight(b) < 520.0 || cw < 350.0) ? 132.0 : 156.0;
+        [qrView setFrame:NSMakeRect(floor((cw - qrSide) * 0.5), y, qrSide, qrSide)];
+        y += qrSide + 12;
+
+        CGFloat copyW = 114.0;
+        [urlField setFrame:NSMakeRect(pad, y + 6, MAX(80.0, innerW - copyW - 8.0), 22)];
+        [copyBtn setFrame:NSMakeRect(cw - pad - copyW, y, copyW, 32)];
+        y += 38;
+
+        [pinLbl setFrame:NSMakeRect(pad, y, innerW, 26)]; y += 28;
+        [devicesLbl setFrame:NSMakeRect(pad, y, innerW, 18)]; y += 26;
+
+        CGFloat segW = MIN(innerW, 250.0);
+        [modeSeg setFrame:NSMakeRect(floor((cw - segW) * 0.5), y, segW, 32)];
+        y += 42;
+
+        CGFloat btnGap = 8.0;
+        CGFloat doneW = 78.0;
+        CGFloat stopW = cw < 350.0 ? 84.0 : 112.0;
+        CGFloat resetW = cw < 350.0 ? 88.0 : 102.0;
+        [resetBtn setFrame:NSMakeRect(pad, y, resetW, 32)];
+        [stopBtn setFrame:NSMakeRect(cw - pad - doneW - btnGap - stopW, y, stopW, 32)];
+        [doneBtn setFrame:NSMakeRect(cw - pad - doneW, y, doneW, 32)];
+        y += 36 + pad;
+    } else {
+        CGFloat doneW = 84.0;
+        CGFloat retryW = 104.0;
+        [retryBtn setFrame:NSMakeRect(cw - pad - doneW - 8.0 - retryW, y, retryW, 32)];
+        [doneBtn setFrame:NSMakeRect(cw - pad - doneW, y, doneW, 32)];
+        y += 36 + pad;
+    }
+    CGFloat ch = MIN(NSHeight(b) - 24.0, y);
+    [card setFrame:NSMakeRect(floor((NSWidth(b) - cw) * 0.5), floor((NSHeight(b) - ch) * 0.5), cw, ch)];
+}
+@end
+
+// ============================================================================
 // LumenAppHost Controller
 // ============================================================================
 
@@ -1371,6 +1623,33 @@ static BOOL nodeIsVisible(NSDictionary *node, NSDictionary *state) {
     NSView *toastPill;
     NSTextField *toastLabel;
     NSDictionary *lastError;
+
+    // Local-LAN Companion Web View state
+    LMCardView *lanBar;
+    NSTextField *lanBarLabel;
+    LMBarButton *lanBarQRBtn;
+    LMBarButton *lanBarStopBtn;
+    LMLanShareSheet *lanSheet;
+    LMActivity *lanActivity;
+    int lanFD;
+    pid_t lanPID;
+    NSMutableData *lanBuf;
+    BOOL lanActive;
+    BOOL lanImportedApproved;
+    NSString *lanOrigin;
+    NSString *lanMode;
+    NSString *lanURL;
+    NSString *lanJoinURL;
+    NSString *lanPin;
+    NSInteger lanDeviceCount;
+    NSArray *lanQRRows;
+    NSInteger lanQRSize;
+    NSMutableArray *pendingEvents;
+    NSString *activeRequestOrigin;
+    NSString *activeRequestClientID;
+    NSString *pendingLanConfirmID;
+    NSString *pendingLanConfirmClient;
+    NSTimer *lanConfirmTimer;
 
     int workerFD;
     int workerErrFD;
@@ -1418,6 +1697,8 @@ static BOOL nodeIsVisible(NSDictionary *node, NSDictionary *state) {
 - (void)resetFreshDataConfirmed:(LMReview *)sheet;
 - (void)contactPickerDone:(LMFormSheet *)sheet;
 - (void)dispatchActionNamed:(NSString *)action args:(NSDictionary *)args;
+- (void)dispatchActionNamed:(NSString *)action args:(NSDictionary *)args origin:(NSString *)origin clientID:(NSString *)cid statePatch:(NSDictionary *)patch;
+- (void)pumpNextPendingEvent;
 - (void)setStateKey:(NSString *)key value:(id)value;
 - (CGFloat)naturalHeightForNode:(NSDictionary *)node width:(CGFloat)w;
 - (void)stopWorker;
@@ -1441,6 +1722,21 @@ static BOOL nodeIsVisible(NSDictionary *node, NSDictionary *state) {
 - (void)handleServiceRequest:(NSDictionary *)msg;
 - (void)showErrorBanner:(NSDictionary *)err;
 - (void)drainWorkerErrFD;
+- (void)shareOnWifi:(id)sender;
+- (void)startLanServerWithMode:(NSString *)mode showSheet:(BOOL)showSheet;
+- (void)stopLanSharing:(id)sender;
+- (void)reapStoppedLanPID:(NSTimer *)timer;
+- (void)showLanShareSheet:(id)sender;
+- (void)dismissLanShareSheet:(id)sender;
+- (void)copyLanLink:(id)sender;
+- (void)resetLanCode:(id)sender;
+- (void)lanModeChanged:(id)sender;
+- (void)importedLanInteractiveReviewed:(LMReview *)sheet;
+- (void)updateLanChrome;
+- (void)drainLanFrames;
+- (void)handleLanMessage:(NSDictionary *)msg;
+- (void)lanConfirmTimedOut:(NSTimer *)timer;
+- (void)cancelPendingLanConfirm;
 - (BOOL)revealNode:(NSDictionary *)node targetID:(NSString *)cid changed:(BOOL *)changed;
 - (CGFloat)measuredFormHeightForNode:(NSDictionary *)node width:(CGFloat)w;
 - (CGFloat)toolbarItemWidth:(NSDictionary *)c;
@@ -1499,11 +1795,18 @@ static BOOL nodeIsVisible(NSDictionary *node, NSDictionary *state) {
         workerFD = -1;
         workerErrFD = -1;
         workerPID = -1;
+        lanFD = -1;
+        lanPID = -1;
         listenFD = -1;
         inotifyFD = -1;
         inotifyWD = -1;
         workerBuf = [NSMutableData new];
         workerErrBuf = [NSMutableData new];
+        lanBuf = [NSMutableData new];
+        pendingEvents = [NSMutableArray new];
+        activeRequestOrigin = [@"desktop" copy];
+        lanOrigin = [@"local" copy];
+        lanMode = [@"interactive" copy];
         ipcClients = [NSMutableArray new];
         queuedPanelPaths = [NSMutableArray new];
         activeTimers = [NSMutableDictionary new];
@@ -1519,6 +1822,7 @@ static BOOL nodeIsVisible(NSDictionary *node, NSDictionary *state) {
 }
 
 - (void)dealloc {
+    [self stopLanSharing:nil];
     [self stopWorker];
     if (listenFD >= 0) { close(listenFD); listenFD = -1; }
     if (inotifyFD >= 0) { close(inotifyFD); inotifyFD = -1; }
@@ -1528,7 +1832,11 @@ static BOOL nodeIsVisible(NSDictionary *node, NSDictionary *state) {
     [viewsByID release]; [nodeSpecsByID release]; [tableDataByID release];
     [tableColsByID release]; [activeTabByID release]; [splitShowDetailByID release];
     [bindingActions release]; [menuItemsByAction release]; [customMenuItems release]; [editorLastSent release];
-    [controlNodeByView release]; [workerBuf release]; [workerErrBuf release]; [ipcClients release]; [queuedPanelPaths release];
+    [controlNodeByView release]; [workerBuf release]; [workerErrBuf release]; [lanBuf release];
+    [pendingEvents release]; [activeRequestOrigin release]; [activeRequestClientID release];
+    [pendingLanConfirmID release]; [pendingLanConfirmClient release];
+    [lanOrigin release]; [lanMode release]; [lanURL release]; [lanJoinURL release]; [lanPin release]; [lanQRRows release];
+    [ipcClients release]; [queuedPanelPaths release];
     [activeTimers release];
     [lastError release]; [pendingSavePath release]; [pendingSaveTemp release]; [pendingSaveCallID release];
     [previewDataDir release]; [pickReplyFile release]; [pendingContacts release];
@@ -1954,6 +2262,361 @@ static BOOL nodeIsVisible(NSDictionary *node, NSDictionary *state) {
     }
 }
 
+- (void)shareOnWifi:(id)sender {
+    (void)sender;
+    if (lanActive && lanFD >= 0) {
+        [self showLanShareSheet:nil];
+        return;
+    }
+    NSDictionary *comp = jDict(manifest, @"companion");
+    NSString *defMode = jStr(comp, @"default_mode");
+    if (![defMode isEqualToString:@"read_only"] && ![defMode isEqualToString:@"interactive"]) {
+        defMode = @"interactive";
+    }
+    [self startLanServerWithMode:defMode showSheet:YES];
+}
+
+- (void)startLanServerWithMode:(NSString *)mode showSheet:(BOOL)showSheet {
+    [self stopLanSharing:nil];
+    int sv[2] = {-1, -1};
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0) {
+        [self showToast:@"Could not start Wi-Fi sharing."];
+        return;
+    }
+    fcntl(sv[0], F_SETFD, FD_CLOEXEC);
+    fcntl(sv[0], F_SETFL, O_NONBLOCK);
+    NSString *sdkDir = resolveDesktopSDKDir();
+    NSString *lanPy = [sdkDir stringByAppendingPathComponent:@"lumen_app_lan.py"];
+    const char *lanPyPath = [lanPy fileSystemRepresentation];
+    const char *appDirPath = [appDir fileSystemRepresentation];
+    pid_t pid = fork();
+    if (pid == 0) {
+        close(sv[0]);
+        char fdBuf[16];
+        snprintf(fdBuf, sizeof(fdBuf), "%d", sv[1]);
+        char *argv[] = {"/usr/bin/python3", "-B", (char *)lanPyPath,
+                        "--serve-fd", (char *)appDirPath, fdBuf, NULL};
+        execv("/usr/bin/python3", argv);
+        _exit(127);
+    }
+    close(sv[1]);
+    if (pid < 0) {
+        close(sv[0]);
+        [self showToast:@"Could not start Wi-Fi sharing."];
+        return;
+    }
+    lanFD = sv[0];
+    lanPID = pid;
+    [lanBuf setLength:0];
+    lanImportedApproved = NO;
+    [[NSRunLoop currentRunLoop] addEvent:(void *)(intptr_t)lanFD
+                                    type:ET_RDESC
+                                 watcher:self
+                                 forMode:NSDefaultRunLoopMode];
+    NSDictionary *startMsg = [NSDictionary dictionaryWithObjectsAndKeys:
+        @"start", @"op",
+        manifest ?: [NSDictionary dictionary], @"manifest",
+        state ?: [NSDictionary dictionary], @"state",
+        ([mode isEqualToString:@"read_only"] ? @"read_only" : @"interactive"), @"mode",
+        nil];
+    sendJSONOnFD(lanFD, startMsg);
+    if (showSheet) [self showLanShareSheet:nil];
+}
+
+- (void)cancelPendingLanConfirm {
+    [lanConfirmTimer invalidate];
+    lanConfirmTimer = nil;
+    if (pendingLanConfirmID) {
+        [pendingLanConfirmID release]; pendingLanConfirmID = nil;
+        [pendingLanConfirmClient release]; pendingLanConfirmClient = nil;
+        if (workerFD >= 0) {
+            sendJSONOnFD(workerFD, [NSDictionary dictionaryWithObjectsAndKeys:
+                @"panel_reply", @"op",
+                [NSNumber numberWithBool:NO], @"confirmed", nil]);
+        }
+    }
+}
+
+- (void)lanConfirmTimedOut:(NSTimer *)timer {
+    (void)timer;
+    lanConfirmTimer = nil;
+    if (pendingLanConfirmID) {
+        NSString *cid = [[pendingLanConfirmClient retain] autorelease];
+        [self cancelPendingLanConfirm];
+        if (lanFD >= 0 && [cid length]) {
+            sendJSONOnFD(lanFD, [NSDictionary dictionaryWithObjectsAndKeys:
+                @"client_toast", @"op", cid, @"client_id",
+                @"Confirmation timed out.", @"message", nil]);
+        }
+    }
+}
+
+- (void)reapStoppedLanPID:(NSTimer *)timer {
+    pid_t pid = (pid_t)[[timer userInfo] intValue];
+    if (pid <= 0) return;
+    int st = 0;
+    if (waitpid(pid, &st, WNOHANG) == 0) {
+        kill(pid, SIGKILL);
+        waitpid(pid, &st, WNOHANG);
+    }
+}
+
+- (void)stopLanSharing:(id)sender {
+    (void)sender;
+    [self cancelPendingLanConfirm];
+    BOOL wasActive = lanActive;
+    lanActive = NO;
+    lanDeviceCount = 0;
+    lanImportedApproved = NO;
+    [lanURL release]; lanURL = nil;
+    [lanJoinURL release]; lanJoinURL = nil;
+    [lanPin release]; lanPin = nil;
+    [lanQRRows release]; lanQRRows = nil;
+    lanQRSize = 0;
+    if (lanActivity) {
+        [lanActivity finish];
+        [lanActivity release];
+        lanActivity = nil;
+    }
+    if (lanFD >= 0) {
+        [[NSRunLoop currentRunLoop] removeEvent:(void *)(intptr_t)lanFD type:ET_RDESC forMode:NSDefaultRunLoopMode all:YES];
+        sendJSONOnFD(lanFD, [NSDictionary dictionaryWithObject:@"stop" forKey:@"op"]);
+        close(lanFD);
+        lanFD = -1;
+    }
+    if (lanPID > 0) {
+        pid_t oldPid = lanPID;
+        lanPID = -1;
+        int st = 0;
+        if (waitpid(oldPid, &st, WNOHANG) == 0) {
+            if (shuttingDown) {
+                kill(oldPid, SIGTERM);
+            } else {
+                [NSTimer scheduledTimerWithTimeInterval:0.25
+                                                 target:self
+                                               selector:@selector(reapStoppedLanPID:)
+                                               userInfo:[NSNumber numberWithInt:(int)oldPid]
+                                                repeats:NO];
+            }
+        }
+    }
+    [lanSheet setHidden:YES];
+    [self updateLanChrome];
+    if (wasActive && !shuttingDown) {
+        [self showToast:@"Stopped sharing on Wi-Fi"];
+        [self writeDumpStateIfRequested];
+    }
+}
+
+- (void)showLanShareSheet:(id)sender {
+    (void)sender;
+    if (!lanSheet) return;
+    [self activateApp:nil];
+    CGFloat headerH = LMHeaderClass() ? (CGFloat)LMSizeHeader : 0.0;
+    NSRect b = [contentHost bounds];
+    [lanSheet retain];
+    [lanSheet removeFromSuperview];
+    [lanSheet setFrame:NSMakeRect(0, headerH, NSWidth(b), MAX(0, NSHeight(b) - headerH))];
+    [lanSheet setHidden:NO];
+    [contentHost addSubview:lanSheet];
+    [lanSheet release];
+    [self updateLanChrome];
+    [lanSheet layoutSheet];
+    [window makeFirstResponder:lanSheet];
+}
+
+- (void)dismissLanShareSheet:(id)sender {
+    (void)sender;
+    [lanSheet setHidden:YES];
+    [self updateLanChrome];
+    if (rootContainer) [window makeFirstResponder:rootContainer];
+}
+
+- (void)copyLanLink:(id)sender {
+    (void)sender;
+    NSString *link = [lanJoinURL length] ? lanJoinURL : lanURL;
+    if (![link length]) return;
+    NSPasteboard *pb = [NSPasteboard generalPasteboard];
+    [pb declareTypes:[NSArray arrayWithObject:NSStringPboardType] owner:nil];
+    [pb setString:link forType:NSStringPboardType];
+    if (getenv("WAYLAND_DISPLAY") && access("/usr/bin/wl-copy", X_OK) == 0) {
+        NSTask *cp = [[[NSTask alloc] init] autorelease];
+        [cp setLaunchPath:@"/usr/bin/wl-copy"];
+        NSPipe *inP = [NSPipe pipe];
+        [cp setStandardInput:inP];
+        @try {
+            [cp launch];
+            [[inP fileHandleForWriting] writeData:[link dataUsingEncoding:NSUTF8StringEncoding]];
+            [[inP fileHandleForWriting] closeFile];
+        } @catch (NSException *ex) { (void)ex; }
+    }
+    [self showToast:@"Copied Wi-Fi link"];
+}
+
+- (void)resetLanCode:(id)sender {
+    (void)sender;
+    if (lanFD < 0) return;
+    sendJSONOnFD(lanFD, [NSDictionary dictionaryWithObject:@"reset_code" forKey:@"op"]);
+    [self showToast:@"Generated a new QR code"];
+}
+
+- (void)lanModeChanged:(id)sender {
+    (void)sender;
+    if (!lanSheet || lanFD < 0) return;
+    NSInteger idx = [lanSheet->modeSeg selectedIndex];
+    NSString *want = (idx == 0) ? @"read_only" : @"interactive";
+    if ([want isEqualToString:@"interactive"] && ![lanOrigin isEqualToString:@"local"] && !lanImportedApproved) {
+        [lanSheet->modeSeg setSelectedIndex:0];
+        LMReview *sheet = [LMReview presentIn:window
+                                       header:LMHeaderClass() ? (CGFloat)LMSizeHeader : 0.0
+                                        title:@"Allow Interactive Wi-Fi control for this imported app?"
+                                  explanation:@"This app was imported from another source. Devices on your Wi-Fi will be able to trigger actions inside this app's own data folder, but can never open or save files on your computer or reach other apps."
+                                      confirm:@"Allow Interactive"
+                                       target:self
+                                       action:@selector(importedLanInteractiveReviewed:)];
+        [sheet setConstructive:YES];
+        return;
+    }
+    sendJSONOnFD(lanFD, [NSDictionary dictionaryWithObjectsAndKeys:
+        @"set_mode", @"op",
+        want, @"mode",
+        [NSNumber numberWithBool:lanImportedApproved], @"approved_imported", nil]);
+}
+
+- (void)importedLanInteractiveReviewed:(LMReview *)sheet {
+    if (![sheet confirmed] || lanFD < 0) return;
+    lanImportedApproved = YES;
+    sendJSONOnFD(lanFD, [NSDictionary dictionaryWithObjectsAndKeys:
+        @"set_mode", @"op",
+        @"interactive", @"mode",
+        [NSNumber numberWithBool:YES], @"approved_imported", nil]);
+}
+
+- (void)updateLanChrome {
+    BOOL isRO = [lanMode isEqualToString:@"read_only"];
+    NSString *modeWord = isRO ? @"View only" : @"Interactive";
+    NSString *devWord = (lanDeviceCount == 0)
+        ? @"No devices connected yet"
+        : (lanDeviceCount == 1 ? @"1 device connected" : [NSString stringWithFormat:@"%ld devices connected", (long)lanDeviceCount]);
+
+    if (lanBar) {
+        BOOL sheetOpen = (lanSheet != nil && ![lanSheet isHidden]);
+        [lanBar setHidden:(!lanActive || sheetOpen)];
+        if (lanActive && !sheetOpen) {
+            NSString *barTxt = (lanDeviceCount == 0)
+                ? [NSString stringWithFormat:@"Shared on Wi-Fi · %@ · Waiting for phones", modeWord]
+                : [NSString stringWithFormat:@"Shared on Wi-Fi · %@ · %@", modeWord, devWord];
+            [lanBarLabel setStringValue:barTxt];
+        }
+    }
+    if (lanActive) {
+        if (!lanActivity) {
+            lanActivity = [[LMActivity begin:[NSString stringWithFormat:@"Sharing %@ on Wi-Fi", appName]
+                                       owner:self
+                                        show:@selector(showLanShareSheet:)
+                                        stop:@selector(stopLanSharing:)] retain];
+            [lanActivity setAppIdentifier:appDesktopID];
+        }
+        [lanActivity setStatusText:[NSString stringWithFormat:@"%@ · %@", modeWord, devWord]];
+    } else if (lanActivity) {
+        [lanActivity finish];
+        [lanActivity release];
+        lanActivity = nil;
+    }
+
+    if (lanSheet) {
+        [lanSheet->titleLbl setStringValue:[NSString stringWithFormat:@"Share “%@” on Wi-Fi", appName ?: @"App"]];
+        if (!lanSheet->errorMode) {
+            [lanSheet->subtitleLbl setStringValue:@"Scan with a phone on the same Wi-Fi, or open the address below. Share only on networks you trust."];
+            lanSheet->importedNoteVisible = ![lanOrigin isEqualToString:@"local"];
+            [lanSheet->importedNoteLbl setStringValue:@"Imported app: starts in View only. Connected phones can never reach your files or other apps."];
+            [lanSheet->qrView setQRRows:lanQRRows size:lanQRSize];
+            [lanSheet->urlField setStringValue:lanURL ?: @"Starting…"];
+            NSString *formattedPin = ([lanPin length] == 6)
+                ? [NSString stringWithFormat:@"Code: %@ %@", [lanPin substringToIndex:3], [lanPin substringFromIndex:3]]
+                : @"Code: —";
+            [lanSheet->pinLbl setStringValue:formattedPin];
+            [lanSheet->devicesLbl setStringValue:devWord];
+            [lanSheet->modeSeg setSelectedIndex:isRO ? 0 : 1];
+        }
+        if (![lanSheet isHidden]) [lanSheet layoutSheet];
+    }
+    [self layoutChrome];
+}
+
+- (void)drainLanFrames {
+    for (;;) {
+        const char *bytes = [lanBuf bytes];
+        NSUInteger len = [lanBuf length];
+        const char *nl = len ? memchr(bytes, '\n', len) : NULL;
+        if (!nl) break;
+        NSUInteger lineLen = (NSUInteger)(nl - bytes);
+        NSData *line = [NSData dataWithBytes:bytes length:lineLen];
+        [lanBuf replaceBytesInRange:NSMakeRange(0, lineLen + 1) withBytes:NULL length:0];
+        if (!lineLen) continue;
+        id obj = [NSJSONSerialization JSONObjectWithData:line options:0 error:NULL];
+        if ([obj isKindOfClass:[NSDictionary class]]) {
+            [self handleLanMessage:(NSDictionary *)obj];
+        }
+    }
+}
+
+- (void)handleLanMessage:(NSDictionary *)msg {
+    NSString *op = jStr(msg, @"op");
+    if ([op isEqualToString:@"lan_ready"]) {
+        lanActive = YES;
+        [lanURL release]; lanURL = [jStr(msg, @"url") copy];
+        [lanJoinURL release]; lanJoinURL = [jStr(msg, @"join_url") copy];
+        [lanPin release]; lanPin = [jStr(msg, @"pin") copy];
+        [lanMode release]; lanMode = [jStr(msg, @"mode") copy];
+        [lanOrigin release]; lanOrigin = [[jStr(msg, @"origin") length] ? jStr(msg, @"origin") : @"local" copy];
+        lanDeviceCount = (NSInteger)jDouble(msg, @"device_count", 0);
+        NSDictionary *qr = jDict(msg, @"qr");
+        [lanQRRows release]; lanQRRows = [jArr(qr, @"rows") copy];
+        lanQRSize = (NSInteger)jDouble(qr, @"size", 0);
+        if (lanSheet) lanSheet->errorMode = NO;
+        [self updateLanChrome];
+        [self writeDumpStateIfRequested];
+    } else if ([op isEqualToString:@"lan_error"]) {
+        lanActive = NO;
+        NSString *err = jStr(msg, @"error");
+        if (lanSheet) {
+            lanSheet->errorMode = YES;
+            [lanSheet->subtitleLbl setStringValue:[err length] ? err : @"Connect to Wi-Fi to share this app with nearby devices."];
+            if (![lanSheet isHidden]) [lanSheet layoutSheet];
+        }
+        [self updateLanChrome];
+        [self writeDumpStateIfRequested];
+    } else if ([op isEqualToString:@"lan_clients"]) {
+        lanDeviceCount = (NSInteger)jDouble(msg, @"device_count", 0);
+        [self updateLanChrome];
+        [self writeDumpStateIfRequested];
+    } else if ([op isEqualToString:@"lan_event"]) {
+        if (!lanActive || [lanMode isEqualToString:@"read_only"]) return;
+        NSString *act = jStr(msg, @"action");
+        NSDictionary *args = jDict(msg, @"args");
+        NSDictionary *patch = jDict(msg, @"state_patch");
+        NSDictionary *client = jDict(msg, @"client");
+        NSString *cid = jStr(client, @"id");
+        [self dispatchActionNamed:act args:args origin:@"lan" clientID:cid statePatch:patch];
+    } else if ([op isEqualToString:@"lan_confirm_reply"]) {
+        NSString *cid = jStr(msg, @"call_id");
+        NSString *clientID = jStr(msg, @"client_id");
+        if (pendingLanConfirmID && [cid isEqualToString:pendingLanConfirmID] &&
+            (![pendingLanConfirmClient length] || [clientID isEqualToString:pendingLanConfirmClient])) {
+            BOOL confirmed = jBool(msg, @"confirmed", NO);
+            [lanConfirmTimer invalidate]; lanConfirmTimer = nil;
+            [pendingLanConfirmID release]; pendingLanConfirmID = nil;
+            [pendingLanConfirmClient release]; pendingLanConfirmClient = nil;
+            if (workerFD >= 0) {
+                sendJSONOnFD(workerFD, [NSDictionary dictionaryWithObjectsAndKeys:
+                    @"panel_reply", @"op",
+                    [NSNumber numberWithBool:confirmed], @"confirmed", nil]);
+            }
+        }
+    }
+}
+
 - (void)reloadAppFromDisk:(id)sender {
     double t0 = monotonicNow();
     NSDictionary *prevFocusInfo = [self captureFocusSnapshot];
@@ -1966,6 +2629,13 @@ static BOOL nodeIsVisible(NSDictionary *node, NSDictionary *state) {
     [self reconcileViewTree];
     [self restoreFocusSnapshot:prevFocusInfo];
     [self sendWorkerInit:YES];
+    if (lanActive && lanFD >= 0) {
+        sendJSONOnFD(lanFD, [NSDictionary dictionaryWithObjectsAndKeys:
+            @"manifest", @"op",
+            [NSNumber numberWithInteger:rev], @"rev",
+            manifest ?: [NSDictionary dictionary], @"manifest",
+            state ?: [NSDictionary dictionary], @"state", nil]);
+    }
     lastReloadAt = monotonicNow();
     lastReloadMs = (lastReloadAt - t0) * 1000.0;
     [self showToast:@"Updated live"];
@@ -2071,6 +2741,15 @@ static BOOL nodeIsVisible(NSDictionary *node, NSDictionary *state) {
     const char *dumpPath = getenv("LUMEN_USERAPP_DUMP_STATE");
     if (!dumpPath || !*dumpPath) return;
     NSDictionary *focus = [self captureFocusSnapshot];
+    NSDictionary *lanDump = [NSDictionary dictionaryWithObjectsAndKeys:
+        [NSNumber numberWithBool:lanActive], @"active",
+        lanURL ?: @"", @"url",
+        lanJoinURL ?: @"", @"join_url",
+        lanPin ?: @"", @"pin",
+        lanMode ?: @"", @"mode",
+        lanOrigin ?: @"", @"origin",
+        [NSNumber numberWithInteger:lanDeviceCount], @"device_count",
+        nil];
     NSDictionary *dump = [NSDictionary dictionaryWithObjectsAndKeys:
         appName ?: @"", @"name",
         appSlug ?: @"", @"slug",
@@ -2079,6 +2758,7 @@ static BOOL nodeIsVisible(NSDictionary *node, NSDictionary *state) {
         focus ?: [NSDictionary dictionary], @"focus",
         activeTabByID ?: [NSDictionary dictionary], @"active_tabs",
         splitShowDetailByID, @"split_details",
+        lanDump, @"lan",
         state ?: [NSDictionary dictionary], @"state",
         nil];
     NSData *d = [NSJSONSerialization dataWithJSONObject:dump options:0 error:NULL];
@@ -2164,6 +2844,26 @@ static BOOL nodeIsVisible(NSDictionary *node, NSDictionary *state) {
                     pickLaunchedFromMenu = NO;
                     [self finishPickElementWithNodeID:nid];
                     sendJSONOnFD(client, [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:YES] forKey:@"ok"]);
+                } else if ([op isEqualToString:@"test_lan_start"] && getenv("LUMEN_USERAPP_DUMP_STATE") && *getenv("LUMEN_USERAPP_DUMP_STATE")) {
+                    NSString *m = jStr(msg, @"mode");
+                    if (![m length]) m = @"interactive";
+                    [self startLanServerWithMode:m showSheet:jBool(msg, @"show_sheet", NO)];
+                    sendJSONOnFD(client, [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:YES] forKey:@"ok"]);
+                } else if ([op isEqualToString:@"test_lan_show_sheet"] && getenv("LUMEN_USERAPP_DUMP_STATE") && *getenv("LUMEN_USERAPP_DUMP_STATE")) {
+                    [self showLanShareSheet:nil];
+                    sendJSONOnFD(client, [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:YES] forKey:@"ok"]);
+                } else if ([op isEqualToString:@"test_lan_mode"] && getenv("LUMEN_USERAPP_DUMP_STATE") && *getenv("LUMEN_USERAPP_DUMP_STATE")) {
+                    if (jBool(msg, @"approved_imported", NO)) lanImportedApproved = YES;
+                    if (lanFD >= 0) {
+                        sendJSONOnFD(lanFD, [NSDictionary dictionaryWithObjectsAndKeys:
+                            @"set_mode", @"op",
+                            jStr(msg, @"mode"), @"mode",
+                            [NSNumber numberWithBool:lanImportedApproved], @"approved_imported", nil]);
+                    }
+                    sendJSONOnFD(client, [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:YES] forKey:@"ok"]);
+                } else if ([op isEqualToString:@"test_lan_stop"] && getenv("LUMEN_USERAPP_DUMP_STATE") && *getenv("LUMEN_USERAPP_DUMP_STATE")) {
+                    [self stopLanSharing:nil];
+                    sendJSONOnFD(client, [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:YES] forKey:@"ok"]);
                 } else if ([op isEqualToString:@"quit"]) {
                     sendJSONOnFD(client, [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:YES] forKey:@"ok"]);
                     [NSApp terminate:nil];
@@ -2197,6 +2897,25 @@ static BOOL nodeIsVisible(NSDictionary *node, NSDictionary *state) {
     }
     if (fd == workerErrFD) {
         [self drainWorkerErrFD];
+        return;
+    }
+    if (fd == lanFD) {
+        char chunk[65536];
+        for (;;) {
+            ssize_t n = recv(lanFD, chunk, sizeof(chunk), MSG_DONTWAIT);
+            if (n > 0) {
+                [lanBuf appendBytes:chunk length:(NSUInteger)n];
+            } else if (n == 0) {
+                [self stopLanSharing:nil];
+                break;
+            } else {
+                if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+                if (errno == EINTR) continue;
+                [self stopLanSharing:nil];
+                break;
+            }
+        }
+        [self drainLanFrames];
         return;
     }
     if (fd == workerFD) {
@@ -2283,12 +3002,22 @@ static BOOL nodeIsVisible(NSDictionary *node, NSDictionary *state) {
             }
         }
         NSString *focusID = jStr(msg, @"focus");
-        if ([focusID length]) [self focusControlID:focusID];
+        if ([focusID length] && ![activeRequestOrigin isEqualToString:@"lan"]) [self focusControlID:focusID];
         NSString *toast = jStr(msg, @"toast");
         if ([toast length]) [self showToast:toast];
         NSArray *timerOps = jArr(msg, @"timers");
         if ([timerOps count]) [self applyTimerOps:timerOps];
+        if (lanActive && lanFD >= 0) {
+            NSMutableDictionary *lanOut = [NSMutableDictionary dictionaryWithObjectsAndKeys:
+                @"state", @"op",
+                [NSNumber numberWithInteger:rev], @"rev",
+                state ?: [NSDictionary dictionary], @"state", nil];
+            if ([toast length]) [lanOut setObject:toast forKey:@"toast"];
+            if ([remedies count]) [lanOut setObject:remedies forKey:@"remedies"];
+            sendJSONOnFD(lanFD, lanOut);
+        }
         [self writeDumpStateIfRequested];
+        [self pumpNextPendingEvent];
     } else if ([op isEqualToString:@"progress"]) {
         NSString *lbl = jStr(msg, @"label");
         if ([lbl length]) [statusLabel setStringValue:lbl];
@@ -2307,9 +3036,11 @@ static BOOL nodeIsVisible(NSDictionary *node, NSDictionary *state) {
     } else if ([op isEqualToString:@"cancelled"]) {
         [self clearBusyIndicator];
         [self showToast:@"Stopped"];
+        [self pumpNextPendingEvent];
     } else if ([op isEqualToString:@"error"]) {
         [self clearBusyIndicator];
         [self showErrorBanner:msg];
+        [self pumpNextPendingEvent];
     } else if ([op isEqualToString:@"panel"]) {
         [self handlePanelRequest:msg];
     } else if ([op isEqualToString:@"panel_commit"]) {
@@ -2331,6 +3062,41 @@ static BOOL nodeIsVisible(NSDictionary *node, NSDictionary *state) {
 - (void)handlePanelRequest:(NSDictionary *)msg {
     NSString *kind = jStr(msg, @"kind");
     NSString *title = jStr(msg, @"title");
+    if ([activeRequestOrigin isEqualToString:@"lan"]) {
+        if ([kind isEqualToString:@"confirm"] && lanActive && lanFD >= 0 && [activeRequestClientID length]) {
+            [self cancelPendingLanConfirm];
+            pendingLanConfirmID = [[[NSUUID UUID] UUIDString] copy];
+            pendingLanConfirmClient = [activeRequestClientID copy];
+            NSString *verb = jStr(msg, @"verb");
+            sendJSONOnFD(lanFD, [NSDictionary dictionaryWithObjectsAndKeys:
+                @"confirm", @"op",
+                pendingLanConfirmClient, @"client_id",
+                pendingLanConfirmID, @"call_id",
+                [title length] ? title : @"Are you sure?", @"title",
+                jStr(msg, @"explanation"), @"explanation",
+                [verb length] ? verb : @"Confirm", @"verb",
+                [NSNumber numberWithBool:jBool(msg, @"destructive", YES)], @"destructive",
+                nil]);
+            lanConfirmTimer = [NSTimer scheduledTimerWithTimeInterval:45.0
+                                                               target:self
+                                                             selector:@selector(lanConfirmTimedOut:)
+                                                             userInfo:nil
+                                                              repeats:NO];
+            return;
+        }
+        // Host filesystem panels (open/save/folder) are strictly blocked for LAN-originated events.
+        if (lanActive && lanFD >= 0 && [activeRequestClientID length]) {
+            sendJSONOnFD(lanFD, [NSDictionary dictionaryWithObjectsAndKeys:
+                @"client_toast", @"op",
+                activeRequestClientID, @"client_id",
+                @"Available on the host computer only.", @"message", nil]);
+        }
+        sendJSONOnFD(workerFD, [NSDictionary dictionaryWithObjectsAndKeys:
+            @"panel_reply", @"op",
+            [NSNumber numberWithBool:YES], @"cancelled",
+            [NSNumber numberWithBool:NO], @"confirmed", nil]);
+        return;
+    }
     if ([kind isEqualToString:@"open"]) {
         NSString *path = nil;
         if (getenv("LUMEN_USERAPP_DUMP_STATE") && *getenv("LUMEN_USERAPP_DUMP_STATE") && [queuedPanelPaths count]) {
@@ -2663,6 +3429,24 @@ static BOOL nodeIsVisible(NSDictionary *node, NSDictionary *state) {
 
 - (void)handleServiceRequest:(NSDictionary *)msg {
     NSString *svc = jStr(msg, @"service");
+    if ([activeRequestOrigin isEqualToString:@"lan"]) {
+        if ([svc isEqualToString:@"copy_text"] || [svc isEqualToString:@"open_url"] ||
+            [svc isEqualToString:@"open_attachment"] || [svc isEqualToString:@"send_to_notes"] ||
+            [svc isEqualToString:@"add_calendar_event"] || [svc isEqualToString:@"pick_contact"] ||
+            [svc isEqualToString:@"compose_mail"]) {
+            if (lanActive && lanFD >= 0 && [activeRequestClientID length]) {
+                sendJSONOnFD(lanFD, [NSDictionary dictionaryWithObjectsAndKeys:
+                    @"client_toast", @"op",
+                    activeRequestClientID, @"client_id",
+                    @"Available on the host computer only.", @"message", nil]);
+            }
+            sendJSONOnFD(workerFD, [NSDictionary dictionaryWithObjectsAndKeys:
+                @"service_reply", @"op",
+                [NSNumber numberWithBool:NO], @"ok",
+                @"Available on the host computer only.", @"error", nil]);
+            return;
+        }
+    }
     if ([svc isEqualToString:@"copy_text"]) {
         NSString *text = jStr(msg, @"text");
         NSPasteboard *pb = [NSPasteboard generalPasteboard];
@@ -2735,13 +3519,51 @@ static BOOL nodeIsVisible(NSDictionary *node, NSDictionary *state) {
 }
 
 - (void)dispatchActionNamed:(NSString *)action args:(NSDictionary *)args {
+    [self dispatchActionNamed:action args:args origin:@"desktop" clientID:nil statePatch:nil];
+}
+
+- (void)dispatchActionNamed:(NSString *)action args:(NSDictionary *)args origin:(NSString *)origin clientID:(NSString *)cid statePatch:(NSDictionary *)lanPatch {
     if (![action length] || shuttingDown) return;
+    if (requestPending) {
+        if ([pendingEvents count] < 32) {
+            NSMutableDictionary *ev = [NSMutableDictionary dictionaryWithObjectsAndKeys:
+                action, @"action",
+                args ?: [NSDictionary dictionary], @"args",
+                origin ?: @"desktop", @"origin", nil];
+            if ([cid length]) [ev setObject:cid forKey:@"client_id"];
+            if ([lanPatch count]) [ev setObject:lanPatch forKey:@"state_patch"];
+            [pendingEvents addObject:ev];
+        }
+        return;
+    }
     if (workerFD < 0) {
         [self spawnWorker];
         if (workerFD < 0) return;
         [self sendWorkerInit:YES];
+        if ([pendingEvents count] < 32) {
+            NSMutableDictionary *ev = [NSMutableDictionary dictionaryWithObjectsAndKeys:
+                action, @"action",
+                args ?: [NSDictionary dictionary], @"args",
+                origin ?: @"desktop", @"origin", nil];
+            if ([cid length]) [ev setObject:cid forKey:@"client_id"];
+            if ([lanPatch count]) [ev setObject:lanPatch forKey:@"state_patch"];
+            [pendingEvents addObject:ev];
+        }
+        return;
     }
-    [self flushFormFieldsToState];
+    [activeRequestOrigin release]; activeRequestOrigin = [(origin ?: @"desktop") copy];
+    [activeRequestClientID release]; activeRequestClientID = [cid length] ? [cid copy] : nil;
+    if ([activeRequestOrigin isEqualToString:@"lan"]) {
+        if ([lanPatch count]) {
+            for (NSString *k in lanPatch) {
+                if ([state objectForKey:k] != nil) {
+                    [state setObject:[lanPatch objectForKey:k] forKey:k];
+                }
+            }
+        }
+    } else {
+        [self flushFormFieldsToState];
+    }
     NSInteger req = nextReqID++;
     activeReqID = req;
     requestPending = YES;
@@ -2756,6 +3578,17 @@ static BOOL nodeIsVisible(NSDictionary *node, NSDictionary *state) {
         nil];
     sendJSONOnFD(workerFD, msg);
     [self armActivityDelay];
+}
+
+- (void)pumpNextPendingEvent {
+    if (shuttingDown || requestPending || ![pendingEvents count]) return;
+    NSDictionary *ev = [[[pendingEvents objectAtIndex:0] retain] autorelease];
+    [pendingEvents removeObjectAtIndex:0];
+    [self dispatchActionNamed:jStr(ev, @"action")
+                         args:jDict(ev, @"args")
+                       origin:jStr(ev, @"origin")
+                     clientID:jStr(ev, @"client_id")
+                   statePatch:jDict(ev, @"state_patch")];
 }
 
 - (BOOL)revealNode:(NSDictionary *)node targetID:(NSString *)cid changed:(BOOL *)changed {
@@ -2981,7 +3814,10 @@ static void collectButtonActionsFromNode(NSDictionary *node, NSMutableArray *out
             NSMenuItem *resetItem = [actionsMenu addItemWithTitle:@"Reset to Fresh Data…" action:@selector(resetFreshDataPrompt:) keyEquivalent:@""];
             [resetItem setTarget:self];
         }
-        NSMenuItem *shareItem = [actionsMenu addItemWithTitle:@"Share App…" action:@selector(shareApp:) keyEquivalent:@""];
+        [actionsMenu addItem:[NSMenuItem separatorItem]];
+        NSMenuItem *wifiItem = [actionsMenu addItemWithTitle:@"Share on Wi-Fi…" action:@selector(shareOnWifi:) keyEquivalent:@""];
+        [wifiItem setTarget:self];
+        NSMenuItem *shareItem = [actionsMenu addItemWithTitle:@"Export App File…" action:@selector(shareApp:) keyEquivalent:@""];
         [shareItem setTarget:self];
     }
 }
@@ -3761,6 +4597,18 @@ static CGFloat measureButtonWidth(NSDictionary *node) {
 - (void)layoutChrome {
     NSRect b = [contentHost bounds];
     CGFloat inset = NSWidth(b) < 420 ? 12 : 16;
+    CGFloat headerH = LMHeaderClass() ? (CGFloat)LMSizeHeader : 0.0;
+    CGFloat topExtra = 0;
+    if (lanBar && ![lanBar isHidden]) {
+        CGFloat bw = MAX(0, NSWidth(b) - inset * 2);
+        [lanBar setFrame:NSMakeRect(inset, headerH + 8, bw, 40)];
+        CGFloat stopW = 68.0;
+        CGFloat qrW = NSWidth(b) < 420 ? 96.0 : 118.0;
+        [lanBarStopBtn setFrame:NSMakeRect(bw - stopW - 8, 4, stopW, 32)];
+        [lanBarQRBtn setFrame:NSMakeRect(bw - stopW - qrW - 14, 4, qrW, 32)];
+        [lanBarLabel setFrame:NSMakeRect(12, 10, MAX(40.0, bw - stopW - qrW - 34), 20)];
+        topExtra = 48.0;
+    }
     CGFloat footerH = 0;
     if (![errorBar isHidden]) {
         [errorBar setFrame:NSMakeRect(inset, NSHeight(b) - 52, MAX(0, NSWidth(b) - inset * 2), 44)];
@@ -3775,14 +4623,18 @@ static CGFloat measureButtonWidth(NSDictionary *node) {
         [toastLabel setFrame:NSMakeRect(14, 7, tw - 28, 22)];
     }
     if (rootContainer) {
-        CGFloat headerH = LMHeaderClass() ? (CGFloat)LMSizeHeader : 0.0;
         CGFloat pickTopPad = pickOverlay ? 40.0 : 0.0;
-        NSRect rootR = NSMakeRect(inset, headerH + pickTopPad + inset, MAX(0, NSWidth(b) - inset * 2), MAX(0, NSHeight(b) - headerH - pickTopPad - inset * 2 - footerH));
+        CGFloat rootTop = headerH + MAX(topExtra, pickTopPad) + inset;
+        NSRect rootR = NSMakeRect(inset, rootTop, MAX(0, NSWidth(b) - inset * 2), MAX(0, NSHeight(b) - rootTop - inset - footerH));
         [self layoutNode:jDict(manifest, @"root") inRect:rootR];
         if (pickOverlay) {
             [pickOverlay setFrame:NSMakeRect(0, headerH, NSWidth(b), MAX(0, NSHeight(b) - headerH))];
             [contentHost setNeedsDisplay:YES];
         }
+    }
+    if (lanSheet && ![lanSheet isHidden]) {
+        [lanSheet setFrame:NSMakeRect(0, headerH, NSWidth(b), MAX(0, NSHeight(b) - headerH))];
+        [lanSheet layoutSheet];
     }
 }
 
@@ -4018,6 +4870,30 @@ static CGFloat measureButtonWidth(NSDictionary *node) {
     [errorBar addSubview:errorDismissBtn];
     [contentHost addSubview:errorBar];
 
+    // Persistent Local-LAN Wi-Fi sharing bar (hidden while not sharing).
+    lanBar = [[[LMCardView alloc] initWithFrame:NSMakeRect(16, headerH + 8, w - 32, 40)] autorelease];
+    [lanBar setDrawPlate:YES];
+    [lanBar setTone:@"accent"];
+    [lanBar setHidden:YES];
+    lanBarLabel = [[[NSTextField alloc] initWithFrame:NSMakeRect(12, 10, 260, 20)] autorelease];
+    [lanBarLabel setEditable:NO]; [lanBarLabel setBezeled:NO]; [lanBarLabel setDrawsBackground:NO];
+    [lanBarLabel setFont:LMFontWeight(13, 600)];
+    [lanBarLabel setTextColor:lmToneColor(@"accent")];
+    [lanBar addSubview:lanBarLabel];
+    lanBarQRBtn = makeBarButton(@"Show QR…", @"Show QR code and Wi-Fi sharing controls", self, @selector(showLanShareSheet:), NSMakeRect(w - 200, 4, 94, 32));
+    [lanBarQRBtn setIcon:LMIconWifi];
+    [lanBarQRBtn setTonal:YES];
+    [lanBar addSubview:lanBarQRBtn];
+    lanBarStopBtn = makeBarButton(@"Stop", @"Stop sharing on Wi-Fi", self, @selector(stopLanSharing:), NSMakeRect(w - 100, 4, 68, 32));
+    [lanBarStopBtn setOutlined:YES];
+    [lanBar addSubview:lanBarStopBtn];
+    [contentHost addSubview:lanBar];
+
+    // Owner-bound Share on Wi-Fi sheet overlay (hidden until opened).
+    lanSheet = [[[LMLanShareSheet alloc] initWithOwner:self] autorelease];
+    [lanSheet setHidden:YES];
+    [contentHost addSubview:lanSheet];
+
     // Bottom-center toast overlay.
     toastPill = [[[LMCardView alloc] initWithFrame:NSMakeRect(200, h - 90, 320, 36)] autorelease];
     [(LMCardView *)toastPill setDrawPlate:YES];
@@ -4037,6 +4913,7 @@ static CGFloat measureButtonWidth(NSDictionary *node) {
 - (void)windowWillClose:(NSNotification *)note {
     shuttingDown = YES;
     [self cancelPickElement];
+    [self stopLanSharing:nil];
     [self stopWorker];
     if (ipcSocketPath) unlink([ipcSocketPath UTF8String]);
     if (previewSandbox && [previewDataDir hasPrefix:@"/tmp/lumen-preview-"]) {

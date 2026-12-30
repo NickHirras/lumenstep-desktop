@@ -37,13 +37,27 @@ Each personal app is a self-contained directory inside `~/Apps/`:
 
 * **Split-process supervision.** `LumenAppHost` runs `app.py` out-of-process over an anonymous `AF_UNIX` `socketpair()`. Actions taking longer than `300 ms` (`LMTimeActivityDelay`) reveal `LMLoadingIndicator` + **Stop**; a wedged handler ignoring cancel for `500 ms` is terminated and restarted cleanly with the last committed state. Unhandled Python exceptions show an inline banner with **Details…** and **Fix in App Builder** instead of crashing.
 * **Keyed hot-reload (`< 100 ms`).** Saving `app.json` or `app.py` (including AI **Update** turns) automatically reloads the running window via `inotify` or IPC with a brief non-blocking **Updated live** toast, keeping the active field's text, caret range, selection, and window placement intact.
-* **Actions menu.** `Actions` exposes universal app commands (**Reload App**, **Edit in App Builder**, **Share App…**) and, when an app declares no custom `menus`, automatically surfaces up to 8 distinct labeled button actions from the view tree.
+* **Actions menu.** `Actions` exposes universal app commands (**Reload App**, **Edit in App Builder**, **Share on Wi-Fi…**, **Export App File…**) and, when an app declares no custom `menus`, automatically surfaces up to 8 distinct labeled button actions from the view tree.
 * **Auto-revealed focus & optional tab binding.** Calling `ctx.focus(id)` reveals any enclosing `tabs`, `tab_sidebar`, or compact `split` pane before scrolling and focusing the target control. `tabs` and `tab_sidebar` nodes may also bind `"selected"` or `"value"` to a `$state_key` for two-way synchronization with Python handlers.
 * **Studio model selection & live synthesis stage.** App Builder mirrors Assistant with a three-tier **Agent → Model (family-grouped when multiple families exist) → Thinking** selector bar that updates immediately and saves preferences off the main thread without re-probing CLIs. During builds, the feed replaces static waits with a live synthesis stage (5-stage stepper, wavy `LMProgress`, assembling mini-window wireframe, live anatomy & code ticker, tabular clock/token counter, and bounded completion starburst) honoring `LMReducedMotion()` and stopping all animation timers completely at rest.
 * **Trust & Bubblewrap isolation.** Apps created on this device are recorded in a private HMAC-salted trust store (`~/.local/state/lumenstep/personal-apps-trust.json`, `0600`) and get normal networking while `bwrap` keeps real `$HOME`, `_PROTECTED_REL_PREFIXES` and Assistant records unmounted. External `.lumenapp` bundles default to `origin="imported"` (`bwrap --unshare-net`) until reviewed.
-* **1-click sharing (`.lumenapp`).** **Share App…** exports `app.json`, `app.py`, and `assets/` as `application/x-lumenstep-app` while strictly stripping `data/`, SQLite databases, and local trust metadata. Double-clicking a `.lumenapp` opens a capability review card in **App Builder** before unpacking into `~/Apps/` with an empty `data/` folder.
+* **1-click sharing (`.lumenapp`).** **Export App File…** exports `app.json`, `app.py`, and `assets/` as `application/x-lumenstep-app` while strictly stripping `data/`, SQLite databases, and local trust metadata. Double-clicking a `.lumenapp` opens a capability review card in **App Builder** before unpacking into `~/Apps/` with an empty `data/` folder.
 
-## 4. Verification
+## 4. Local-LAN Companion Web View (`Share on Wi-Fi…`)
+
+Any running Personal App can be shared live with phones and tablets on the **same Wi-Fi network** without accounts, cloud servers, or app installs.
+
+* **Explicit per-session opt-in.** Sharing is always off on launch, never persisted across restarts, and cannot be started programmatically by `app.py`. Only the user choosing **Actions → Share on Wi-Fi…** in `LumenAppHost` starts the host-brokered companion server (`desktop/lumen_app_lan.py`).
+* **Host-brokered outside `bwrap`.** `LumenAppHost` supervises the companion HTTP + SSE server over an anonymous `AF_UNIX` `socketpair()`, serializing desktop and phone events through the single worker while keeping `bwrap` isolation (and `--unshare-net` on imported apps) unchanged.
+* **Auto-generated responsive mobile UI.** The companion server renders every `app.json` view node into a zero-CDN, token-styled mobile web view (Light/Dark via `prefers-color-scheme`, WCAG ≥ 4.5:1 contrast, `44 px` touch targets, tabular stats, inline SVG charts, local per-phone `split`/`tabs` navigation, and live SSE updates including hot-reloads). Nodes marked `"host_only": true` are stripped before leaving the host. Phone actions include `args["_client"] = {"id", "name", "via": "lan"}`.
+* **Privacy & safety boundaries.**
+  * Binds only to the active private LAN IPv4 address on an ephemeral port and rejects non-private peers.
+  * Generates a fresh 128-bit QR join token (upgraded immediately to an `HttpOnly; SameSite=Strict` cookie + `X-Lumen-CSRF` + `Origin`/`Host` verification) and a rate-limited 6-digit manual code.
+  * While active, `LumenAppHost` displays both a persistent **Shared on Wi-Fi** bar and a desktop **`LMActivity`** with one-click **Show QR…** and **Stop**. Closing the app window immediately shuts down the server and ends all phone sessions.
+  * LAN-originated actions can never open host file panels (`open_file`, `save_file`, `open_folder`) or desktop bridges (`open_url`, `open_attachment`, `send_to_notes`, `copy_text`). `ctx.confirm()` is presented cleanly inside the originating phone's browser.
+  * Imported `.lumenapp` bundles always start in **View only** mode and require an explicit `LMReview` confirmation before enabling **Interactive** Wi-Fi control.
+
+## 5. Verification
 
 Run `./lumen personal-apps-test` to check:
 * 4-cell Light/Dark/`320px`/`200%` validation across all five starters (`< 100 ms` each).
@@ -51,3 +65,4 @@ Run `./lumen personal-apps-test` to check:
 * Automatic 1-turn validation repair during AI authoring.
 * `.lumenapp` export stripping personal databases and enforcing imported-app isolation.
 * Bubblewrap isolation (`0` credential bytes readable, `--unshare-net` on imported apps), `SCM_RIGHTS` FD Powerbox, wedged-worker recovery, and live Wayland `userapp-*` identity + hot-reload captures.
+* Local-LAN Companion Web View: pure-Python QR matrix generation, private-IP / CSRF / Origin / PIN-lockout enforcement, `host_only` stripping, View-only `403`, imported-app View-only default, host-only RPC blocking from LAN, mobile `ctx.confirm()`, live SSE state + hot-reload push, auto-shutdown on stop/close, and Light/Dark QR sheet captures.
