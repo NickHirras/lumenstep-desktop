@@ -2,6 +2,7 @@
 // Run with bash theme/tests/text.sh in the project root.
 #import <AppKit/AppKit.h>
 #include <assert.h>
+#import "../../kit/LumenTouchText.h"
 
 static NSWindow *window;
 static void key(unichar c, NSUInteger flags) {
@@ -141,6 +142,36 @@ int main(void) {
     [window makeFirstResponder:view];
     [window display];
     NSPasteboard *board = [NSPasteboard generalPasteboard];
+    [board declareTypes:[NSArray arrayWithObject:NSStringPboardType] owner:nil];
+    [board setString:@"Sample" forType:NSStringPboardType];
+    NSPoint word = [mouse(view,NSLeftMouseDown,12,0) locationInWindow];
+    assert([window lumenTouchTextBegin:word count:1] == 1);
+    [window lumenTouchTextHold];
+    expect(view,10,6);
+    NSPoint end = [mouse(view,NSLeftMouseDown,21,0) locationInWindow];
+    [window lumenTouchTextMove:end];
+    expect(view,10,11);
+    capture(@"finger-lens.png");
+    [window lumenTouchTextEnd:end cancel:NO];
+    capture(@"finger-actions.png");
+    NSPoint handle = NSMakePoint(end.x,end.y-18);
+    assert([window lumenTouchTextBegin:handle count:1] == 2);
+    [window lumenTouchTextMove:NSMakePoint(word.x,handle.y)];
+    expect(view,10,2);
+    [window lumenTouchTextEnd:handle cancel:YES];
+    expect(view,10,11);
+    assert([window lumenTouchTextBegin:word count:2]==1);
+    [window lumenTouchTextEnd:word cancel:NO];
+    expect(view,10,6);
+    NSView *overlay = [[[window contentView] subviews] lastObject];
+    NSButton *copy = nil;
+    for (NSButton *b in [overlay subviews]) if ([[b title] isEqual:@"Copy"]) copy = b;
+    assert(copy);
+    NSPoint tap = [overlay convertPoint:NSMakePoint(NSMidX([copy frame]),NSMidY([copy frame])) toView:nil];
+    assert([window lumenTouchTextBegin:tap count:1]==2);
+    [window lumenTouchTextEnd:tap cancel:NO];
+    assert([[board stringForType:NSStringPboardType] isEqual:@"sample"]);
+    assert([window firstResponder]==view);
     [board declareTypes:[NSArray arrayWithObject:NSStringPboardType] owner:nil];
     [board setString:@"Sample" forType:NSStringPboardType];
     drag(view, 5, 12, 0);

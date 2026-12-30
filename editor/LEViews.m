@@ -1390,10 +1390,10 @@ static void LEDrawGlyph(LEButtonIcon kind, NSRect box, NSColor *color, CGFloat s
     }
 }
 // The character of the checkbox under the pointer, with some room around it.
-- (NSUInteger)checkboxFor:(NSEvent *)event {
+- (NSUInteger)checkboxAtPoint:(NSPoint)p {
     if (!owner || !owner->markdown || ![self isEditable]) return NSNotFound;
     LETableLayout *lm = (LETableLayout *)[self layoutManager];
-    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil], o = [self textContainerOrigin];
+    NSPoint o = [self textContainerOrigin];
     p = NSMakePoint(p.x - o.x, p.y - o.y);
     NSUInteger glyph = [lm glyphIndexForPoint:p inTextContainer:[self textContainer]];
     if (glyph >= [lm numberOfGlyphs]) return NSNotFound;
@@ -1404,9 +1404,10 @@ static void LEDrawGlyph(LEButtonIcon kind, NSRect box, NSColor *color, CGFloat s
     }
     return NSNotFound;
 }
+- (BOOL)lumenTouchTextAt:(NSPoint)point { return [self checkboxAtPoint:point] == NSNotFound; }
 - (void)mouseDown:(NSEvent *)event {
     NSUInteger box = [event modifierFlags] & (NSShiftKeyMask | NSControlKeyMask | NSCommandKeyMask | NSAlternateKeyMask)
-        ? NSNotFound : [self checkboxFor:event];
+        ? NSNotFound : [self checkboxAtPoint:[self convertPoint:[event locationInWindow] fromView:nil]];
     if (box != NSNotFound) {
         // Like any checkbox, it changes on release. The caret stays where it is.
         LETableLayout *lm = (LETableLayout *)[self layoutManager];
@@ -1415,7 +1416,7 @@ static void LEDrawGlyph(LEButtonIcon kind, NSRect box, NSColor *color, CGFloat s
             lm->pressed = inside ? box : NSNotFound;
             [self setNeedsDisplay:YES];
             event = [[self window] nextEventMatchingMask:NSLeftMouseUpMask | NSLeftMouseDraggedMask];
-            inside = [self checkboxFor:event] == box;
+            inside = [self checkboxAtPoint:[self convertPoint:[event locationInWindow] fromView:nil]] == box;
         } while ([event type] != NSLeftMouseUp);
         lm->pressed = NSNotFound;
         [self setNeedsDisplay:YES];

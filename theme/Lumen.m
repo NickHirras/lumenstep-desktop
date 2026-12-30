@@ -3665,8 +3665,7 @@ static NSRange textCluster(NSString *string, NSUInteger index) {
     return NSMakeRange(line.location+start, end-start);
 }
 
-static NSUInteger textHit(NSTextView *editor, NSEvent *event, NSRange selection) {
-    NSPoint p = [editor convertPoint:[event locationInWindow] fromView:nil];
+static NSUInteger textIndexAt(NSTextView *editor, NSPoint p, NSRange selection) {
     NSPoint origin = [editor textContainerOrigin];
     p.x -= origin.x;
     p.y -= origin.y;
@@ -3685,6 +3684,10 @@ static NSUInteger textHit(NSTextView *editor, NSEvent *event, NSRange selection)
     NSRange cluster = textCluster([editor string], i);
     return fraction > .5 && [[editor string] characterAtIndex:i] != '\n'
         ? NSMaxRange(cluster) : cluster.location;
+}
+
+static NSUInteger textHit(NSTextView *editor, NSEvent *event, NSRange selection) {
+    return textIndexAt(editor, [editor convertPoint:[event locationInWindow] fromView:nil], selection);
 }
 
 // GNUstep implements these actions without declaring them in NSResponder.h.
@@ -4456,6 +4459,8 @@ static BOOL textMenu(NSWindow *window, NSEvent *event) {
     return YES;
 }
 
+#import "../kit/LumenTouchText.inc"
+
 // Loading the theme explicitly after GNUstep has already activated it can
 // make overriddenMethod:for: return the override itself. Keep the initial IMP.
 static IMP applicationSendEvent, buttonDrawTitle, buttonDrawImage, buttonCellSize, fieldBackground, fieldSetFont;
@@ -4838,6 +4843,9 @@ static BOOL lmIsInput(NSEvent *event) {
 }
 - (void)_overrideNSApplicationMethod_sendEvent:(NSEvent *)event {
     if (lmIsInput(event)) lmNoteInput([event windowNumber]);
+    if ([event type] == NSKeyDown || [event type] == NSLeftMouseDown ||
+        [event type] == NSRightMouseDown || [event type] == NSScrollWheel)
+        [LMTouchControls([event window] ?: [NSApp keyWindow]) dismiss];
     // AppKit can keep a key window after the Wayland seat has left the process.
     if (getenv("LUMEN_NATIVE") && [event type] == NSAppKitDefined &&
         ([event subtype] == GSAppKitWindowFocusIn || [event subtype] == GSAppKitWindowFocusOut)) {
