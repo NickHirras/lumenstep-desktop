@@ -55,7 +55,7 @@
         [NSCharacterSet whitespaceAndNewlineCharacterSet]] length]);
 }
 // PIN in the text-input protocol. The field editor's own purpose comes from here.
-- (int)lumenTextInputPurpose { return code ? 9 : 0; }
+- (int)lumenTextInputPurpose { return code ? LMInputPIN : [super lumenTextInputPurpose]; }
 // The digits of any script and any spaces between them, as plain digits.
 - (void)keepDigits {
     NSText *editor = [self currentEditor];

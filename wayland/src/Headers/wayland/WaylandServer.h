@@ -243,6 +243,10 @@ typedef struct _WaylandConfig
   struct window *textWindow;
   struct window *textSurfaceWindow;
   BOOL textEnabled;
+  id textInputOwner; // identity only, owned by AppKit
+  NSRect textCursorRect;
+  NSSize textWindowSize;
+  uint32_t textCommitSerial, textFocusSerial;
   uint32_t textContentHint;
   uint32_t textContentPurpose;
   BOOL textObserversAdded;

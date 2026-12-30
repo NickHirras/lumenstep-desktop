@@ -149,6 +149,13 @@ static NSArray *LNTranslate(NSArray *list, NSSet *keys, CGFloat dx, CGFloat dy) 
 - (NSRect)penCursorDrawing:(BOOL)draw;
 @end
 
+@interface LNCanvasTextEditor : NSTextView
+@end
+
+@implementation LNCanvasTextEditor
+- (int)lumenTextInputHints { return LMInputAutoCapitalization | LMInputMultiline; }
+@end
+
 @implementation LNCanvas
 - (id)initWithFrame:(NSRect)frame {
     if ((self = [super initWithFrame:frame])) {
@@ -1137,7 +1144,7 @@ static NSArray *LNTranslate(NSArray *list, NSSet *keys, CGFloat dx, CGFloat dy) 
     frame.size.height = MAX(LMSizeTarget,NSHeight(frame));
     frame.origin.x = MAX(0, MIN(NSMinX(frame),NSWidth([self bounds])-NSWidth(frame)));
     frame.origin.y = MAX(0, MIN(NSMinY(frame),NSHeight([self bounds])-NSHeight(frame)));
-    editor = [[NSTextView alloc] initWithFrame:frame];
+    editor = [[LNCanvasTextEditor alloc] initWithFrame:frame];
     [editor setRichText:NO]; [editor setAllowsUndo:YES];
     [editor setFont:LMFont(MAX(LMTypeBodySize,LMTypeBodySize*zoom),NO)];
     [editor setBackgroundColor:LMColorFieldBg()]; [editor setTextColor:LMColorInk()];

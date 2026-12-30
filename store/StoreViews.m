@@ -2192,8 +2192,9 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     [surface addSubview:form];
     [form addField:@"id" label:@"Short name" required:YES value:@"" help:@"Your own name for it, in lowercase letters, numbers or hyphens."
         remedy:@"Enter a name of 2 to 48 characters."];
-    [form addField:@"uri" label:@"Address" required:YES value:@"" help:@"From the publisher’s instructions, for example https://packages.example.org/debian"
+    LMInputField *address = (LMInputField *)[form addField:@"uri" label:@"Address" required:YES value:@"" help:@"From the publisher’s instructions, for example https://packages.example.org/debian"
         remedy:@"Enter an address that starts with https://."];
+    [address setInputPurpose:LMInputURL hints:LMInputNoHints];
     [form addField:@"suite" label:@"Release" required:YES value:@"" help:@"The word after the address in the instructions, such as stable. Also called the suite."
         remedy:@"Enter the release, such as stable."];
     [form addField:@"components" label:@"Sections" required:YES value:@"main" help:@"Usually main. Separate several with spaces. Also called components."

@@ -204,7 +204,12 @@ static void codes(NSWindow *win) {
     LMFormSheet *sheet = [LMFormSheet presentFormIn:win header:0 title:@"Pair with a TV?" explanation:@"It is showing 4 digits."
         confirm:@"Pair" target:asked action:@selector(done:)];
     NSTextField *code = [sheet addCodeField:@"new" label:@"Code" digits:4 help:nil remedy:@"Type all 4 digits."];
-    assert([code lumenTextInputPurpose] == 9 && ![code isKindOfClass:[NSSecureTextField class]]);
+    LMInputField *address = (LMInputField *)[sheet addField:@"url" label:@"URL" required:NO
+        value:@"" help:nil remedy:@"Enter a URL."];
+    assert([address lumenTextInputPurpose] == LMInputNormal && [address lumenTextInputHints] == LMInputNoHints);
+    [address setInputPurpose:LMInputURL hints:LMInputSensitive];
+    assert([address lumenTextInputPurpose] == LMInputURL && [address lumenTextInputHints] == LMInputSensitive);
+    assert([code lumenTextInputPurpose] == LMInputPIN && ![code isKindOfClass:[NSSecureTextField class]]);
     [sheet focusFieldForKey:@"new" selectingRange:NSMakeRange(0, 0)];
     NSTextView *editor = (NSTextView *)[win firstResponder];
     [editor insertText:@"2a 7"];

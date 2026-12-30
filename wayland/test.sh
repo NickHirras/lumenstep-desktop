@@ -29,6 +29,9 @@ mkdir -m700 "$XDG_RUNTIME_DIR"
         -o /tmp/touch-test /tests/touch-test.m Source/wayland/tablet-code.c Source/libgnustep-wayland-*.bundle/libgnustep-wayland-??? \
         $(gnustep-config --gui-libs) -lwayland-client -lwayland-server -lwayland-cursor
     /tmp/touch-test
+    gcc $(gnustep-config --objc-flags) -std=gnu11 -UNDEBUG -IHeaders -ISource/wayland $(pkg-config --cflags cairo) \
+        -o /tmp/text-input-test /tests/text-input-test.m $(gnustep-config --gui-libs) -lwayland-client -lxkbcommon
+    /tmp/text-input-test
     xml=/usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml
     wayland-scanner server-header "$xml" /tmp/xdg-shell-server.h
     wayland-scanner private-code "$xml" /tmp/xdg-shell-code.c

@@ -3202,6 +3202,10 @@ static LMContactBarButton *contactBarButton(NSView *parent, NSString *name, NSSt
             LMLabeledField *field = [[[LMLabeledField alloc] initWithFrame:NSZeroRect] autorelease];
             [field setDelegate:(id)self];
             [field setFont:LMFont(14, NO)];
+            LMInputPurpose purpose = i < 2 ? LMInputName : LMInputNormal;
+            if (i >= 2 && i < 3 + extraEmailCount) purpose = LMInputEmail;
+            if (i == 3 + extraEmailCount) purpose = LMInputPhone;
+            [field setInputPurpose:purpose hints:LMInputNoHints];
             [field setStringValue:[vals objectAtIndex:i]];
             [card addSubview:field];
             [fields addObject:field];
@@ -3244,6 +3248,9 @@ static LMContactBarButton *contactBarButton(NSView *parent, NSString *name, NSSt
         LMLabeledField *field = [[[LMLabeledField alloc] initWithFrame:NSZeroRect] autorelease];
         [field setDelegate:(id)self];
         [field setFont:LMFont(14,NO)];
+        const LMInputPurpose purposes[] = {LMInputName, LMInputName, LMInputNormal,
+            LMInputNormal, LMInputEmail, LMInputPhone, LMInputNormal};
+        [field setInputPurpose:purposes[i] hints:i == 6 ? LMInputAutoCapitalization : LMInputNoHints];
         [field setStringValue:values[i]];
         [card addSubview:field];
         [fields addObject:field];

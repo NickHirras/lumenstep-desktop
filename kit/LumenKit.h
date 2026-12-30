@@ -19,6 +19,26 @@
 
 #define LMAppearanceDidChangeNotification @"LMAppearanceDidChangeNotification"
 
+// Wire values from zwp_text_input_v3. Opt in to prose explicitly.
+typedef enum {
+    LMInputNormal = 0,
+    LMInputDigits = 2,
+    LMInputNumber = 3,
+    LMInputPhone = 4,
+    LMInputURL = 5,
+    LMInputEmail = 6,
+    LMInputName = 7,
+    LMInputPassword = 8,
+    LMInputPIN = 9,
+} LMInputPurpose;
+
+typedef enum {
+    LMInputNoHints = 0,
+    LMInputAutoCapitalization = 4,
+    LMInputSensitive = 128,
+    LMInputMultiline = 512,
+} LMInputHints;
+
 enum {
     LMDefaultAccentHex = LMAccentSeed
 };

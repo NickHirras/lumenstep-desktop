@@ -24,6 +24,13 @@ static LEPanel *panel(LEEditor *owner, NSView *parent) {
     return v;
 }
 
+@interface LELineNumberField : LMBarField
+@end
+
+@implementation LELineNumberField
+- (int)lumenTextInputPurpose { return LMInputDigits; }
+@end
+
 @interface LEEditor (Matches)
 - (void)checkMatchPage;
 @end
@@ -349,7 +356,7 @@ static NSString *lePathSuffix(NSString *dir, NSUInteger depth) {
     [find addSubview:searchProgress];
     query = [[[LMBarField alloc] initWithFrame:NSZeroRect] autorelease];
     replacement = [[[LMBarField alloc] initWithFrame:NSZeroRect] autorelease];
-    jump = [[[LMBarField alloc] initWithFrame:NSZeroRect] autorelease];
+    jump = [[[LELineNumberField alloc] initWithFrame:NSZeroRect] autorelease];
     [jump setToolTip:@"Go to line"];
     [query setToolTip:@"Find in document"];
     [replacement setToolTip:@"Replace with"];

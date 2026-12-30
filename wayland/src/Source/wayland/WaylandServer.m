@@ -399,7 +399,14 @@ NSToWayland(struct window *window, int ns_y)
 
 - (void)lumenTextInputChanged:(NSNotification *)note
 {
-  (void)note;
+  if ([[note name] isEqualToString:NSWindowDidUpdateNotification])
+    {
+      struct window *window = wlconfig->textSurfaceWindow;
+      if (!window || [note object] != GSWindowWithNumber(window->window_id) || wlconfig->textWindow)
+        return;
+      if (textInputOwner(activeEditableResponder(window, NULL, NULL)) == wlconfig->textInputOwner)
+        return;
+    }
   [NSObject cancelPreviousPerformRequestsWithTarget:self
                                            selector:@selector(lumenSyncTextInput)
                                              object:nil];
@@ -438,6 +445,10 @@ NSToWayland(struct window *window, int ns_y)
       NSArray *names = [NSArray arrayWithObjects:
         NSControlTextDidBeginEditingNotification,
         NSControlTextDidEndEditingNotification,
+        NSTextViewDidChangeSelectionNotification,
+        NSTextDidChangeNotification,
+        NSWindowDidResizeNotification,
+        NSWindowDidUpdateNotification,
         NSWindowDidBecomeKeyNotification,
         NSWindowDidResignKeyNotification,
         nil];
@@ -1477,6 +1488,11 @@ WaylandServer (SurfaceRoles)
     }
   if (window->wlconfig->pointer.captured == window) window->wlconfig->pointer.captured = NULL;
   if (window->wlconfig->textWindow == window) endSearchInput(window->wlconfig);
+  if (window->wlconfig->textSurfaceWindow == window)
+    {
+      window->wlconfig->textSurfaceWindow = NULL;
+      syncAppKitTextInput(window->wlconfig);
+    }
   lm_clear_shortcuts_inhibitor(window);
   if (window->wlconfig->keyboard_focus == window)
     {

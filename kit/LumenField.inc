@@ -5,13 +5,38 @@
 #import "LumenLayout.h"
 #import "LumenTokens.h"
 
+@interface LMProseView : NSTextView
+@end
+
+@implementation LMProseView
+- (int)lumenTextInputHints { return LMInputAutoCapitalization | LMInputMultiline; }
+@end
+
+@interface LMInputField : NSTextField {
+    LMInputPurpose fieldInputPurpose;
+    LMInputHints fieldInputHints;
+}
+- (void)setInputPurpose:(LMInputPurpose)purpose hints:(LMInputHints)hints;
+- (int)lumenTextInputPurpose;
+- (int)lumenTextInputHints;
+@end
+
+@implementation LMInputField
+- (void)setInputPurpose:(LMInputPurpose)purpose hints:(LMInputHints)hints {
+    fieldInputPurpose = purpose;
+    fieldInputHints = hints;
+}
+- (int)lumenTextInputPurpose { return fieldInputPurpose; }
+- (int)lumenTextInputHints { return fieldInputHints; }
+@end
+
 @interface LMLabeledFieldCell : NSTextFieldCell
 @end
 
 // Use the visible label as the single source of the field's accessible name.
 // A Gorm archive can connect fieldLabel just like a programmatic form.
 // Supports optional leading 20x20 symbols and connected vertical field stacks.
-@interface LMLabeledField : NSTextField {
+@interface LMLabeledField : LMInputField {
 @public
     IBOutlet NSTextField *fieldLabel;
     NSInteger fieldLeadingIcon;

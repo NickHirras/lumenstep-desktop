@@ -1,14 +1,12 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Opt-in search layers keep the lumenSearchRect/lumenCommit:preedit: path.
-// Ordinary AppKit windows enable zwp_text_input_v3 whenever an editable
-// NSText responder (or opt-in custom view via lumenTextInputPurpose) holds
-// focus, marking a password field as PASSWORD | SENSITIVE_DATA with zero
-// surrounding text. A field that asks for a code says so to its editor through
-// lumenTextInputPurpose and is SENSITIVE_DATA too.
+// Native editors advertise content type and caret geometry. They never send
+// surrounding text. Password fields and one-time codes are marked sensitive.
 #include <AppKit/NSView.h>
 #include <AppKit/NSWindow.h>
 #include <AppKit/NSText.h>
 #include <AppKit/NSTextView.h>
+#include <AppKit/NSLayoutManager.h>
 #include <AppKit/NSSecureTextField.h>
 #include <Foundation/NSNotification.h>
 #include "text-input-client.h"
@@ -21,6 +19,7 @@
 
 @interface NSResponder (LumenTextInput)
 - (int)lumenTextInputPurpose;
+- (int)lumenTextInputHints;
 - (void)lumenInsertCommittedText:(NSString *)text;
 @end
 
@@ -51,89 +50,132 @@ BOOL LMWaylandSecureResponder(id resp)
   return NO;
 }
 
-// What the text in this editor is for: a password, what its field says, or anything.
-int LMWaylandEditorPurpose(id resp)
+// AppKit can reuse one field editor for multiple controls. Its delegate is
+// the control being edited, whereas a document view owns its own input state.
+static id textInputOwner(id resp)
 {
-  if (LMWaylandSecureResponder(resp)) return ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_PASSWORD;
-  id field = [resp isKindOfClass:[NSText class]] ? [(NSText *)resp delegate] : nil;
-  int purpose = [field respondsToSelector:@selector(lumenTextInputPurpose)] ? [field lumenTextInputPurpose] : 0;
-  return MAX(purpose, ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_NORMAL);
+  if ([resp isKindOfClass:[NSText class]] && [(NSText *)resp isFieldEditor])
+    return [(NSText *)resp delegate] ?: resp;
+  return resp;
+}
+
+static BOOL textInputMetadata(id resp, uint32_t *outHint, uint32_t *outPurpose)
+{
+  BOOL text = [resp isKindOfClass:[NSText class]];
+  id owner = textInputOwner(resp);
+  if ((text && ![(NSText *)resp isEditable])
+      || (!text && ([resp isKindOfClass:[NSTextField class]]
+                    || ![owner respondsToSelector:@selector(lumenTextInputPurpose)])))
+    return NO;
+
+  int purpose = [owner respondsToSelector:@selector(lumenTextInputPurpose)] ? [owner lumenTextInputPurpose] : 0;
+  if (purpose < 0) return NO;
+  if (LMWaylandSecureResponder(resp)) purpose = ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_PASSWORD;
+  if (purpose > ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_TERMINAL) purpose = ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_NORMAL;
+
+  uint32_t hint = [owner respondsToSelector:@selector(lumenTextInputHints)] ? [owner lumenTextInputHints] : 0;
+  if (purpose == ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_PASSWORD || purpose == ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_PIN)
+    hint = ZWP_TEXT_INPUT_V3_CONTENT_HINT_SENSITIVE_DATA | ZWP_TEXT_INPUT_V3_CONTENT_HINT_LATIN;
+  else if (hint & ZWP_TEXT_INPUT_V3_CONTENT_HINT_SENSITIVE_DATA)
+    hint &= ~(ZWP_TEXT_INPUT_V3_CONTENT_HINT_COMPLETION | ZWP_TEXT_INPUT_V3_CONTENT_HINT_SPELLCHECK
+              | ZWP_TEXT_INPUT_V3_CONTENT_HINT_AUTO_CAPITALIZATION);
+  if (outHint) *outHint = hint;
+  if (outPurpose) *outPurpose = purpose;
+  return YES;
 }
 
 static id activeEditableResponder(struct window *window, uint32_t *outHint, uint32_t *outPurpose)
 {
-  if (!window) return nil;
-  NSWindow *nswin = GSWindowWithNumber(window->window_id);
-  if (!nswin) return nil;
-  id resp = [nswin firstResponder];
-  if (!resp) return nil;
-  if ([resp respondsToSelector:@selector(lumenTextInputPurpose)])
+  id resp = window ? [GSWindowWithNumber(window->window_id) firstResponder] : nil;
+  return textInputMetadata(resp, outHint, outPurpose) ? resp : nil;
+}
+
+static void clearTransaction(WaylandConfig *config);
+
+static void commitTextInput(WaylandConfig *config)
+{
+  zwp_text_input_v3_commit(config->textInput);
+  config->textCommitSerial++;
+}
+
+static void disableTextInput(WaylandConfig *config)
+{
+  zwp_text_input_v3_disable(config->textInput);
+  commitTextInput(config);
+  config->textEnabled = NO;
+  config->textInputOwner = nil;
+  clearTransaction(config);
+  if (config->compose) xkb_compose_state_reset(config->compose);
+}
+
+static NSRect textCursorRect(id resp, struct window *window, BOOL reveal)
+{
+  if (![resp isKindOfClass:[NSView class]]) return NSZeroRect;
+  NSView *view = resp;
+  NSRect rect = [view visibleRect];
+  if ([resp isKindOfClass:[NSTextView class]])
     {
-      int p = [resp lumenTextInputPurpose];
-      if (p < 0) return nil;
-      if (outHint) *outHint = ZWP_TEXT_INPUT_V3_CONTENT_HINT_NONE;
-      if (outPurpose) *outPurpose = (uint32_t)p;
-      return resp;
+      NSTextView *editor = resp;
+      NSRange selection = [editor selectedRange];
+      if (selection.location != NSNotFound && [editor textContainer])
+        {
+          if (reveal) [editor scrollRangeToVisible:NSMakeRange(selection.location, 0)];
+          rect = [[editor layoutManager] insertionPointRectForCharacterIndex:selection.location
+                                                           inTextContainer:[editor textContainer]];
+          NSPoint origin = [editor textContainerOrigin];
+          rect.origin.x += origin.x;
+          rect.origin.y += origin.y;
+          rect.size.width = MAX(1, rect.size.width);
+          if (reveal) [editor scrollRectToVisible:rect];
+        }
     }
-  if ([resp isKindOfClass:[NSText class]] && [(NSText *)resp isEditable])
-    {
-      int purpose = LMWaylandEditorPurpose(resp);
-      BOOL kept = purpose != ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_PASSWORD
-        && purpose != ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_PIN;
-      if (outHint)
-        *outHint = kept ? ZWP_TEXT_INPUT_V3_CONTENT_HINT_NONE
-          : (ZWP_TEXT_INPUT_V3_CONTENT_HINT_SENSITIVE_DATA | ZWP_TEXT_INPUT_V3_CONTENT_HINT_LATIN);
-      if (outPurpose) *outPurpose = purpose;
-      return resp;
-    }
-  return nil;
+  rect = [view convertRect:rect toView:nil];
+  return NSMakeRect(floor(NSMinX(rect)), floor(window->height - NSMaxY(rect)),
+                    MAX(1, ceil(NSWidth(rect))), MAX(1, ceil(NSHeight(rect))));
 }
 
 static void syncAppKitTextInput(WaylandConfig *config)
 {
   if (!config || !config->textInput) return;
   struct window *window = config->textSurfaceWindow;
-  if (!window)
-    {
-      if (config->textEnabled)
-        {
-          zwp_text_input_v3_disable(config->textInput);
-          zwp_text_input_v3_commit(config->textInput);
-          config->textEnabled = NO;
-          config->textContentHint = 0;
-          config->textContentPurpose = 0;
-          wl_display_flush(config->display);
-        }
-      return;
-    }
   // Shell search layers keep their existing cursor-rect protocol path.
-  NSView *view = searchView(window);
-  if ([view respondsToSelector:@selector(lumenSearchRect)]) return;
+  if ([searchView(window) respondsToSelector:@selector(lumenSearchRect)]) return;
 
   uint32_t hint = 0, purpose = 0;
   id resp = activeEditableResponder(window, &hint, &purpose);
-  if (resp)
+  id owner = textInputOwner(resp);
+  if (config->textEnabled && config->textInputOwner != owner)
     {
-      if (!config->textEnabled || config->textContentHint != hint || config->textContentPurpose != purpose)
-        {
-          zwp_text_input_v3_enable(config->textInput);
-          zwp_text_input_v3_set_content_type(config->textInput, hint, purpose);
-          zwp_text_input_v3_commit(config->textInput);
-          config->textEnabled = YES;
-          config->textContentHint = hint;
-          config->textContentPurpose = purpose;
-          wl_display_flush(config->display);
-        }
+      // Two commits make the focus change visible even if both fields use
+      // the same editor, purpose, and hints.
+      disableTextInput(config);
+      if (!resp) wl_display_flush(config->display);
     }
-  else if (config->textEnabled)
+  if (!resp) return;
+
+  BOOL enabling = !config->textEnabled;
+  NSSize size = NSMakeSize(window->width, window->height);
+  BOOL shrank = size.width < config->textWindowSize.width || size.height < config->textWindowSize.height;
+  NSRect rect = textCursorRect(resp, window, enabling || shrank);
+  BOOL contentChanged = hint != config->textContentHint || purpose != config->textContentPurpose;
+  BOOL rectChanged = !NSEqualRects(rect, config->textCursorRect);
+  if (enabling || contentChanged || rectChanged)
     {
-      zwp_text_input_v3_disable(config->textInput);
-      zwp_text_input_v3_commit(config->textInput);
-      config->textEnabled = NO;
-      config->textContentHint = 0;
-      config->textContentPurpose = 0;
+      if (enabling) zwp_text_input_v3_enable(config->textInput);
+      if (enabling || contentChanged) zwp_text_input_v3_set_content_type(config->textInput, hint, purpose);
+      if (enabling || rectChanged)
+        zwp_text_input_v3_set_cursor_rectangle(config->textInput, rect.origin.x, rect.origin.y,
+                                               rect.size.width, rect.size.height);
+      commitTextInput(config);
+      if (enabling) config->textFocusSerial = config->textCommitSerial;
+      config->textEnabled = YES;
+      config->textInputOwner = owner;
+      config->textContentHint = hint;
+      config->textContentPurpose = purpose;
+      config->textCursorRect = rect;
       wl_display_flush(config->display);
     }
+  config->textWindowSize = size;
 }
 
 static void clearTransaction(WaylandConfig *config)
@@ -162,8 +204,7 @@ static void textEnter(void *data, struct zwp_text_input_v3 *input, struct wl_sur
   struct window *window = surface ? wl_surface_get_user_data(surface) : NULL;
   config->textSurfaceWindow = window;
   config->textEnabled = NO;
-  config->textContentHint = 0;
-  config->textContentPurpose = 0;
+  config->textInputOwner = nil;
 
   NSView *view = searchView(window);
   if ([view respondsToSelector:@selector(lumenSearchRect)])
@@ -175,7 +216,7 @@ static void textEnter(void *data, struct zwp_text_input_v3 *input, struct wl_sur
       zwp_text_input_v3_enable(input);
       zwp_text_input_v3_set_cursor_rectangle(input, rect.origin.x, rect.origin.y,
                                              rect.size.width, rect.size.height);
-      zwp_text_input_v3_commit(input);
+      commitTextInput(config);
       return;
     }
   syncAppKitTextInput(config);
@@ -188,8 +229,7 @@ static void textLeave(void *data, struct zwp_text_input_v3 *input, struct wl_sur
   endSearchInput(config);
   config->textSurfaceWindow = NULL;
   config->textEnabled = NO;
-  config->textContentHint = 0;
-  config->textContentPurpose = 0;
+  config->textInputOwner = nil;
 }
 
 static void textMark(void *data, struct zwp_text_input_v3 *input, const char *text,
@@ -217,19 +257,21 @@ static void textDelete(void *data, struct zwp_text_input_v3 *input, uint32_t bef
 
 static void textDone(void *data, struct zwp_text_input_v3 *input, uint32_t serial)
 {
-  (void)input; (void)serial;
+  (void)input;
   WaylandConfig *config = data;
-  // Even an older serial carries valid edits. No protocol state is sent
-  // from this callback. Leave clears the old surface and pending batch.
+  // Earlier serials still carry edits for this editor, but a batch from the
+  // previous field must never land in the next one.
   if (config->textWindow)
     {
       if (config->compose) xkb_compose_state_reset(config->compose);
       [searchView(config->textWindow) lumenCommit:config->pendingText preedit:config->pendingMark];
     }
-  else if (config->textSurfaceWindow && [config->pendingText length])
+  else if (config->textEnabled && [config->pendingText length]
+           && (int32_t)(serial - config->textFocusSerial) >= 0)
     {
       if (config->compose) xkb_compose_state_reset(config->compose);
       id resp = activeEditableResponder(config->textSurfaceWindow, NULL, NULL);
+      if (textInputOwner(resp) != config->textInputOwner) resp = nil;
       if ([resp respondsToSelector:@selector(lumenInsertCommittedText:)])
         {
           [resp lumenInsertCommittedText:config->pendingText];

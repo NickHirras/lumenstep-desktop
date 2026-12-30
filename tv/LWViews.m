@@ -3124,6 +3124,7 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
 
         m3uLabel = [self makeCaptionLabel:@"Link or File"];
         m3uField = [self makeInputWithLabel:m3uLabel placeholder:@"Paste the link from your TV provider"];
+        [m3uField setInputPurpose:LMInputURL hints:LMInputSensitive];
         m3uBrowseBtn = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
         [m3uBrowseBtn setOutlined:YES];
         [m3uBrowseBtn setTarget:self];
@@ -3132,6 +3133,7 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
 
         epgLabel = [self makeCaptionLabel:@"TV Guide (Optional)"];
         epgField = [self makeInputWithLabel:epgLabel placeholder:@"Only if you were given a separate link for it"];
+        [epgField setInputPurpose:LMInputURL hints:LMInputSensitive];
         epgBrowseBtn = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
         [epgBrowseBtn setOutlined:YES];
         [epgBrowseBtn setTarget:self];

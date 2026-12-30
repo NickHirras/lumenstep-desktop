@@ -1736,7 +1736,7 @@ static void LMSetDirectLinks(BOOL direct) {
 - (void)setEditable:(BOOL)e;
 - (void)setStatus:(NSString *)text error:(BOOL)error;
 - (void)contentChanged:(NSNotification *)n;
-- (NSTextField *)fieldWithPlaceholder:(NSString *)placeholder bold:(BOOL)bold;
+- (LMInputField *)fieldWithPlaceholder:(NSString *)placeholder bold:(BOOL)bold;
 - (void)updateTitle;
 - (void)restyle;
 - (void)armTimer;
@@ -1940,7 +1940,9 @@ static void LMComposeColumn(CGFloat w, CGFloat *outX, CGFloat *outW) {
         [fromChoice setAction:@selector(fromChanged:)];
         [surface addSubview:fromChoice];
     }
-    toField = [self fieldWithPlaceholder:@"Recipients, separated by commas" bold:NO];
+    LMInputField *recipient = [self fieldWithPlaceholder:@"Recipients, separated by commas" bold:NO];
+    [recipient setInputPurpose:LMInputEmail hints:LMInputNoHints];
+    toField = recipient;
     NSString *ccVal = LMailString([draft objectForKey:@"cc"]);
     NSString *bccVal = LMailString([draft objectForKey:@"bcc"]);
     if ([ccVal length]) ccField = [self copyField:@"Cc" value:ccVal];
@@ -1949,7 +1951,9 @@ static void LMComposeColumn(CGFloat w, CGFloat *outX, CGFloat *outW) {
     copiesBtn = [[[LMPill alloc] initWithTitle:@"Cc/Bcc" style:LMPillGhost glyph:LMGNone target:self action:@selector(showCopies:)] autorelease];
     [copiesBtn setToolTip:@"Add Cc and Bcc"];
     [surface addSubview:copiesBtn];
-    subjectField = [self fieldWithPlaceholder:@"Subject" bold:YES];
+    LMInputField *subject = [self fieldWithPlaceholder:@"Subject" bold:YES];
+    [subject setInputPurpose:LMInputNormal hints:LMInputAutoCapitalization];
+    subjectField = subject;
     [toField setStringValue:LMailString([draft objectForKey:@"to"])];
     [subjectField setStringValue:LMailString([draft objectForKey:@"subject"])];
     [self updateTitle];
@@ -1963,7 +1967,7 @@ static void LMComposeColumn(CGFloat w, CGFloat *outX, CGFloat *outW) {
     [bodyScroll setHasHorizontalScroller:NO];
     [bodyScroll setAutohidesScrollers:YES];
     [bodyScroll setDrawsBackground:YES];
-    bodyView = [[[NSTextView alloc] initWithFrame:NSMakeRect(0, 0, 600, 300)] autorelease];
+    bodyView = [[[LMProseView alloc] initWithFrame:NSMakeRect(0, 0, 600, 300)] autorelease];
     [bodyView setRichText:NO];
     [bodyView setAllowsUndo:YES];
     [bodyView setVerticallyResizable:YES];
@@ -2055,8 +2059,8 @@ static void LMComposeColumn(CGFloat w, CGFloat *outX, CGFloat *outW) {
     [super dealloc];
 }
 
-- (NSTextField *)fieldWithPlaceholder:(NSString *)placeholder bold:(BOOL)bold {
-    NSTextField *f = [[[NSTextField alloc] initWithFrame:NSMakeRect(88, 0, 400, 24)] autorelease];
+- (LMInputField *)fieldWithPlaceholder:(NSString *)placeholder bold:(BOOL)bold {
+    LMInputField *f = [[[LMInputField alloc] initWithFrame:NSMakeRect(88, 0, 400, 24)] autorelease];
     [f setBordered:NO];
     [f setBezeled:NO];
     [f setDrawsBackground:NO];
@@ -2069,7 +2073,8 @@ static void LMComposeColumn(CGFloat w, CGFloat *outX, CGFloat *outW) {
 }
 
 - (NSTextField *)copyField:(NSString *)name value:(NSString *)value {
-    NSTextField *f = [self fieldWithPlaceholder:name bold:NO];
+    LMInputField *f = [self fieldWithPlaceholder:name bold:NO];
+    [f setInputPurpose:LMInputEmail hints:LMInputNoHints];
     [f setStringValue:value];
     [f setToolTip:name];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(contentChanged:)

@@ -728,7 +728,7 @@ static NSString *LNFavoriteTitle(NSDictionary *item) {
         [scroll setHasVerticalScroller:YES];
         [scroll setAutohidesScrollers:YES];
         [scroll setDrawsBackground:NO];
-        body = [[[NSTextView alloc] initWithFrame:NSMakeRect(0,0,180,60)] autorelease];
+        body = [[[LMProseView alloc] initWithFrame:NSMakeRect(0,0,180,60)] autorelease];
         [body setEditable:NO]; [body setSelectable:YES]; [body setDrawsBackground:NO];
         [body setVerticallyResizable:YES]; [body setHorizontallyResizable:NO];
         [[body textContainer] setWidthTracksTextView:YES];

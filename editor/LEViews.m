@@ -1035,6 +1035,11 @@ static void LEDrawGlyph(LEButtonIcon kind, NSRect box, NSColor *color, CGFloat s
 - (NSTextContainer *)buildUpTextNetwork:(NSSize)size;
 @end
 @implementation LEText
+- (int)lumenTextInputHints {
+    // Plain Text can be a source file of an unrecognized language.
+    BOOL prose = owner && [owner->mode isEqual:@"Markdown"];
+    return LMInputMultiline | (prose ? LMInputAutoCapitalization : LMInputNoHints);
+}
 - (NSTextContainer *)buildUpTextNetwork:(NSSize)size {
     NSTextContainer *container = [super buildUpTextNetwork:size];
     [container replaceLayoutManager:[[LETableLayout new] autorelease]];
