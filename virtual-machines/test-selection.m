@@ -6,10 +6,37 @@
 #undef main
 
 static NSDictionary *machine(NSString *identifier, NSString *name) {
-    return [NSDictionary dictionaryWithObjectsAndKeys:identifier,@"id",name,@"name",@"stopped",@"state",@"1",@"revision",nil];
+    NSDictionary *first = [NSDictionary dictionaryWithObjectsAndKeys:@"first",@"id",@"Before update",@"name",
+        [NSNumber numberWithLong:1798540000],@"created",nil];
+    NSDictionary *second = [NSDictionary dictionaryWithObjectsAndKeys:@"second",@"id",@"Clean install",@"name",
+        [NSNumber numberWithLong:1798520000],@"created",nil];
+    return [NSDictionary dictionaryWithObjectsAndKeys:identifier,@"id",name,@"name",@"stopped",@"state",@"1",@"revision",
+        [NSArray arrayWithObjects:first,second,nil],@"points",nil];
 }
 static NSDictionary *library(NSArray *machines) {
-    return [NSDictionary dictionaryWithObjectsAndKeys:machines,@"machines",[NSArray array],@"trash",nil];
+    NSDictionary *trial = [NSDictionary dictionaryWithObjectsAndKeys:@"trial",@"id",@"Trial",@"name",@"amd64",@"arch",
+        @"https://example.invalid/trial.iso",@"url",@"Sample installer",@"description",
+        @"trial",@"os",[NSNumber numberWithInt:1024],@"size",nil];
+    return [NSDictionary dictionaryWithObjectsAndKeys:machines,@"machines",[NSArray array],@"trash",
+        [NSArray arrayWithObject:trial],@"catalog",nil];
+}
+
+static void swipe(NSWindow *window, NSInteger direction, NSPoint point) {
+    NSCAssert([window lumenBeginNavigation:direction at:point],@"window claims the navigation gesture");
+    [window lumenUpdateNavigation:1];
+    [window lumenEndNavigation:YES];
+}
+
+static void capture(NSWindow *window, NSString *name) {
+    const char *directory = getenv("VM_TEST_SCREENSHOTS");
+    if (!directory) return;
+    [window display];
+    [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.1]];
+    NSString *path = [[NSString stringWithUTF8String:directory] stringByAppendingPathComponent:name];
+    NSTask *shot = [NSTask launchedTaskWithLaunchPath:@"/usr/bin/import"
+        arguments:[NSArray arrayWithObjects:@"-window",@"root",path,nil]];
+    [shot waitUntilExit];
+    NSCAssert([shot terminationStatus]==0,@"capture %@",name);
 }
 
 @interface VMController (Checks)
@@ -33,20 +60,40 @@ static NSDictionary *library(NSArray *machines) {
     [self selectMachine:selected open:YES];
     NSCAssert([sidebar isHidden] && ![detailsScroll isHidden] && !job && !viewing,
               @"opening a portrait row shows its details without starting a guest");
-    NSPoint navigationPoint = NSMakePoint(-1,-1);
-    VMWindow *host = (VMWindow *)window;
-    NSCAssert([[host lumenNavigationTitle:-1 at:navigationPoint] isEqual:@"Machines"],@"details can go back to the library");
-    [host lumenNavigate:-1 at:navigationPoint];
+    NSPoint navigationPoint = [surface convertPoint:NSMakePoint(350,[self inset]+25) toView:nil];
+    swipe(window,LMNavigateBack,navigationPoint);
     NSCAssert([detailsScroll isHidden] && ![sidebar isHidden],@"Back shows the library");
-    NSCAssert(![host lumenNavigationTitle:-1 at:navigationPoint],@"the library is the root");
-    NSCAssert([[host lumenNavigationTitle:1 at:navigationPoint] isEqual:@"Machine Details"],@"Forward can return to the same machine");
-    [host lumenNavigate:1 at:navigationPoint];
+    NSCAssert(![window lumenBeginNavigation:LMNavigateBack at:navigationPoint],@"the library is the root");
+    swipe(window,LMNavigateForward,navigationPoint);
     NSCAssert([sidebar isHidden] && ![detailsScroll isHidden] && !job && !viewing,
               @"Forward shows details without starting a guest");
+    [self showRestorePoints:nil];
+    [self selectPoint:@"second" open:NO];
+    capture(window,@"restore-points.png");
+    swipe(window,LMNavigateBack,navigationPoint);
+    NSCAssert(!showingPoints && ![detailsScroll isHidden],@"Back returns from Restore Points to the machine");
+    capture(window,@"machine-details.png");
+    swipe(window,LMNavigateForward,navigationPoint);
+    NSCAssert(showingPoints && [pointID isEqual:@"second"] && !job,@"Forward returns to the same point without starting work");
+    [self openCatalog:nil];
+    swipe(window,LMNavigateBack,navigationPoint);
+    NSCAssert(!catalogFlow && showingPoints,@"Back from the chooser returns to its origin");
+    swipe(window,LMNavigateForward,navigationPoint);
+    NSCAssert(catalogFlow && [[[catalogChoices picker] selectedKey] isEqual:@"trial"] && !job,
+              @"Forward restores the chooser selection without starting a download");
+    [self closeCatalog];
+    [self closePoints:nil];
+    viewing = YES;
+    NSCAssert(![window lumenBeginNavigation:LMNavigateBack at:navigationPoint],@"guest windows cannot navigate the library");
+    viewing = NO;
     [window setContentSize:size];
     [self layout];
     NSCAssert(![sidebar isHidden] && ![detailsScroll isHidden],@"landscape library");
 }
+@end
+
+@interface VMController (NewMachine)
+- (void)checkArchitectures;
 @end
 
 @implementation VMController (NewMachine)
@@ -67,6 +114,12 @@ static NSDictionary *library(NSArray *machines) {
 static int check(void) {
     NSAutoreleasePool *pool = [NSAutoreleasePool new];
     [VMApplication sharedApplication];
+    NSString *themePath = @"/work/build/Lumen.theme";
+    if (![[NSFileManager defaultManager] fileExistsAtPath:themePath])
+        themePath = @"/usr/lib/lumenstep/work/build/Lumen.theme";
+    GSTheme *theme = [GSTheme loadThemeNamed:themePath];
+    NSCAssert(theme && [NSStringFromClass([theme class]) isEqual:@"LumenTheme"],@"load the navigation theme");
+    [GSTheme setTheme:theme];
     [[NSUserDefaults standardUserDefaults] setObject:@"b" forKey:@"Selected"];
     VMController *owner = [VMController new];
     [owner makeWindow];
@@ -86,10 +139,11 @@ static int check(void) {
     NSCAssert(![owner chosen] && [[owner heading] isEqual:@"Create a virtual machine"],@"an empty library says how to begin");
     [owner receivedLibrary:library([NSArray arrayWithObject:a])];
     NSCAssert([[owner chosen] isEqual:@"a"],@"the first machine of an empty library is shown");
+    [[owner theWindow] makeKeyAndOrderFront:nil];
     [owner checkSidebar];
     [owner checkArchitectures];
     [pool drain];
-    puts("Virtual Machines: selection when the library changes and the kinds of processor passed");
+    puts("Virtual Machines: selection, window navigation, guest input boundary and processor options passed");
     return 0;
 }
 

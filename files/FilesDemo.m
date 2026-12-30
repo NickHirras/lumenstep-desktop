@@ -2,6 +2,7 @@
 // Standalone LumenFiles application and filesystem presentation.
 #define _GNU_SOURCE
 #import "../kit/LumenKit.h"
+#import "../kit/LumenNavigation.h"
 #import "../kit/LumenPaneDivider.inc"
 #import "LMFSNode.h"
 #import "LMFSNode.inc"
@@ -4006,10 +4007,9 @@ static BOOL filesIsCastableExtension(NSString *ext, BOOL *outRequireVideo, NSStr
 
 - (void)step:(NSInteger)delta
 {
+    if (![self lumenNavigationTitle:delta at:NSZeroPoint]) return;
     FilesTab *tab = [self activeTab];
-    if (!tab) return;
     NSInteger next = tab->historyIndex + delta;
-    if (next < 0 || next >= (NSInteger)[tab->history count]) return;
     pendingStep = delta;
     [self navigate:[tab->history objectAtIndex:(NSUInteger)next] record:NO];
 }
@@ -7308,11 +7308,13 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
 {
     (void)point;
     FilesTab *tab = [self activeTab];
-    if (!tab || (direction != -1 && direction != 1)) return nil;
+    if (!tab || historyComparison || pathEditing || renamingPath ||
+        (direction != -1 && direction != 1)) return nil;
     NSInteger next = tab->historyIndex + direction;
     if (next < 0 || next >= (NSInteger)[tab->history count]) return nil;
     NSString *path = [tab->history objectAtIndex:(NSUInteger)next];
-    NSString *name = [path lastPathComponent];
+    if ([path isEqual:FilesRecents]) return @"Recents";
+    NSString *name = displayPathName(path);
     return [name length] ? name : path;
 }
 - (void)lumenNavigate:(NSInteger)direction at:(NSPoint)point
@@ -8468,8 +8470,8 @@ static NSAttributedString *filesPaperRecolorAttributed(NSAttributedString *input
         NSUInteger i = [favoritePaths indexOfObject:[self currentPath]];
         return i != NSNotFound && (sel_isEqual(action,@selector(raiseCurrentFavorite:)) ? i > 0 : i+1 < [favoritePaths count]);
     }
-    if (sel_isEqual(action, @selector(goBack:))) return tab && tab->historyIndex > 0;
-    if (sel_isEqual(action, @selector(goForward:))) return tab && tab->historyIndex + 1 < (NSInteger)[tab->history count];
+    if (sel_isEqual(action, @selector(goBack:))) return [self lumenNavigationTitle:-1 at:NSZeroPoint] != nil;
+    if (sel_isEqual(action, @selector(goForward:))) return [self lumenNavigationTitle:1 at:NSZeroPoint] != nil;
     if (sel_isEqual(action, @selector(goUp:))) {
         return ![resolveBrowsePath([self currentPath]) isEqual:(remoteRoot([self currentPath]) ?: continuityMountRoot([self currentPath]) ?: navigationRoot())];
     }

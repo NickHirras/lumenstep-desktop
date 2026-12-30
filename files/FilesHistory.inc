@@ -1369,6 +1369,10 @@ static id lumenHistoryExecuteRestoreWork(NSString *destDir, id context, LMDiskAs
     return self;
 }
 - (BOOL)isFlipped { return YES; }
+- (BOOL)lumenAllowsNavigationSwipeAt:(NSPoint)point
+{
+    return contentWidth <= NSWidth([self bounds]);
+}
 - (void)scrollOffsetTo:(CGFloat)offset
 {
     CGFloat limit = MAX(0.0, contentWidth - NSWidth([self bounds]));

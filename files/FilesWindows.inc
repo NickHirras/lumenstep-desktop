@@ -379,8 +379,8 @@
     BOOL inTrash = isTrashDirectory([self currentPath]);
     BOOL inArchive = [self isBrowsingArchive];
     NSString *curReal = resolveBrowsePath([self currentPath]);
-    BOOL canBack = tab && tab->historyIndex > 0;
-    BOOL canFwd = tab && (tab->historyIndex + 1 < (NSInteger)[tab->history count]);
+    BOOL canBack = [self lumenNavigationTitle:-1 at:NSZeroPoint] != nil;
+    BOOL canFwd = [self lumenNavigationTitle:1 at:NSZeroPoint] != nil;
     BOOL recents = [self inRecents];
     BOOL canUp = recents ? [[collection selectedKeys] count] == 1 : ![curReal isEqual:(remoteRoot([self currentPath]) ?: navigationRoot())];
 

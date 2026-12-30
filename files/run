@@ -36,6 +36,7 @@ if [[ $mode == test ]]; then
     fi
     # Two small disks, to run out of room on and to move folders between.
     podman run --rm --init --network=none --tmpfs /small:size=2m --tmpfs /stick:size=48m \
+        -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" \
         -v "$PWD/files:/work/files:ro" -v "$PWD/kit:/work/kit:ro" -v "$PWD/notes:/work/notes:ro" "$image" bash -ec '
         gcc $(gnustep-config --objc-flags) -MF /dev/null -std=gnu11 -o /tmp/notes-test files/notes-test.m $(gnustep-config --gui-libs)
         HOME=/tmp xvfb-run -a /tmp/notes-test
@@ -67,6 +68,10 @@ if [[ $mode == test ]]; then
             $(pkg-config --cflags --libs gio-2.0 gstreamer-1.0 gstreamer-app-1.0 gstreamer-video-1.0 md4c libarchive) -lpthread -lm
         mkdir -p /tmp/handoff
         HOME=/tmp/handoff LUMEN_INSTALLED=1 xvfb-run -a /tmp/handoff-test
+        gcc $(gnustep-config --objc-flags) -MF /dev/null -std=gnu11 -Ifiles -Ikit \
+            -o /tmp/navigation-test files/navigation-test.m $(gnustep-config --gui-libs) \
+            $(pkg-config --cflags --libs gio-2.0 gstreamer-1.0 gstreamer-app-1.0 gstreamer-video-1.0 md4c libarchive) -lpthread -lm
+        HOME=/tmp XDG_RUNTIME_DIR=$(mktemp -d) xvfb-run -a /tmp/navigation-test
         HOME=/tmp xvfb-run -a /tmp/markdown-test files/markdown-sample.md'
     exec podman run "${opts[@]}" -e LUMEN_FILES_TEST=1 -v "$PWD/build/files:/out" "$image" \
         xvfb-run -a -s '-screen 0 1440x960x24' bash /demo/test.sh

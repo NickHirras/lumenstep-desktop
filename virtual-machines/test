@@ -5,12 +5,17 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 # From the sources, without packages: what the library and the sheet for a new machine show.
 if [[ ${1:-} == selection ]]; then
+    [[ -x build/Lumen.theme/Lumen ]] || ./lumen build
+    mkdir -p build/virtual-machines-selection
     exec podman run --rm --init --network=none --security-opt label=disable -v "$PWD:/work:ro" -w /work \
+        --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+        -v "$PWD/build/virtual-machines-selection:/out" -e VM_TEST_SCREENSHOTS=/out \
         "${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}" bash -euc '
             gcc $(gnustep-config --objc-flags) -std=gnu11 -UNDEBUG -MF /dev/null -o /tmp/test-selection \
                 virtual-machines/{test-selection,VMDisplay}.m $(gnustep-config --gui-libs) -lpulse
             mkdir -m700 /tmp/run
-            HOME=/tmp XDG_RUNTIME_DIR=/tmp/run timeout -k 2 60 dbus-run-session -- xvfb-run -a /tmp/test-selection'
+            HOME=/tmp XDG_RUNTIME_DIR=/tmp/run timeout -k 2 60 dbus-run-session -- \
+                xvfb-run -a -s "-screen 0 1280x1600x24" /tmp/test-selection'
 fi
 source login/suite
 if ! compgen -G "$packages/lumenstep-virtual-machines_*.deb" >/dev/null; then

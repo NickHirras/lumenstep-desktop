@@ -36,6 +36,7 @@ class Restore:
         self.log = open(f'{self.state}/app.log', 'w')
         self.process = subprocess.Popen(
             [f'{APP}/LumenRestore', '-GSTheme', THEME, '-GSSuppressAppIcon', 'YES',
+             '-GSFirstCommandKey', 'Control_L', '-GSFirstControlKey', 'Super_L', '-GSFirstAlternateKey', 'Alt_L',
              '-NSInterfaceStyleDefault', 'NSWindows95InterfaceStyle',
              *(['-LumenRestoreScreen', 'YES'] if screen else [])], env=env, stderr=self.log, stdout=self.log)
         title = '^LumenStep$' if screen else '^Restore LumenStep$'
@@ -127,14 +128,21 @@ def desktop():
     app.shot('03-choose-chosen')
     app.go('ask')
     app.shot('04-ask')
-    # Escape and Back return to the list with the choice kept.
-    app.go('choose', 'Escape')
+    # The navigation command retraces the chooser and returns to the same review.
+    app.go('choose', 'alt+Left')
     app.shot('05-choose-kept')
-    app.go('ask')
+    app.key('alt+Left')
+    assert app.page() == 'choose'
+    app.go('ask', 'alt+Right')
     assert not app.applied(), 'The helper was asked to restore before the question was answered'
+    app.go('choose', 'alt+Left')
+    app.key('Up')
+    app.go('ask', 'alt+Right')
     app.go('working')
     app.shot('06-working', settle=.8)
-    # Closing the window half way through must not end the restore.
+    # Navigation and closing the window must leave the restore running.
+    app.key('alt+Left', 'alt+Right', pause=.05)
+    assert app.page() == 'working'
     app.key('ctrl+w')
     time.sleep(.5)
     assert app.process.poll() is None, 'The app quit while it was restoring'

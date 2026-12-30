@@ -2408,6 +2408,7 @@ static NSString * const LAServiceHeaders[] = {@"Service",@"Scope",@"State",@"% o
 }
 - (void)mode:(id)sender {
     if (review || [sender tag]==mode) return;
+    [forwardProcessKey release]; forwardProcessKey = nil;
     if (message && !problem) { [message release]; message = nil; }
     mode = [sender tag];
     [model release]; model = nil;
@@ -2450,6 +2451,7 @@ static NSString * const LAServiceHeaders[] = {@"Service",@"Scope",@"State",@"% o
 }
 - (void)openDetail {
     if (review || ![list selected]) return;
+    [forwardProcessKey release]; forwardProcessKey = nil;
     if (dock) [detailPane setOpen:YES];
     else page = YES;
     [self layout];
@@ -2468,14 +2470,24 @@ static NSString * const LAServiceHeaders[] = {@"Service",@"Scope",@"State",@"% o
 - (void)resetDetail:(id)sender { [detailPane reset]; }
 - (void)toggleUtilityPane:(id)sender { [self toggleDetail:sender]; }
 - (NSString *)lumenNavigationTitle:(NSInteger)direction at:(NSPoint)point {
-    if (dock || review || popup || mode!=Processes || ![list selected]) return nil;
+    if (dock || review || popup || mode!=Processes) return nil;
     if (direction<0 && page) return @"Processes";
-    if (direction>0 && !page && [forwardProcessKey isEqual:[[list selected] identity]])
+    if (direction>0 && !page && forwardProcessKey &&
+        [[list lumenAccessibilityItemIDs] containsObject:forwardProcessKey])
         return @"Process Details";
     return nil;
 }
+- (id)lumenNavigationIdentity {
+    return [NSArray arrayWithObjects:[NSNumber numberWithInteger:mode],
+        [NSNumber numberWithBool:page], (id)(page ? [[list selected] identity] : forwardProcessKey) ?: [NSNull null], nil];
+}
 - (void)lumenNavigate:(NSInteger)direction at:(NSPoint)point {
-    if ([self lumenNavigationTitle:direction at:point]) [self toggleDetail:inspect];
+    if (![self lumenNavigationTitle:direction at:point]) return;
+    if (direction>0) {
+        NSUInteger row = [[list lumenAccessibilityItemIDs] indexOfObject:forwardProcessKey];
+        if (![list selectRow:row]) return;
+    }
+    [self toggleDetail:inspect];
 }
 - (BOOL)lumenAllowsNavigationSwipeAt:(NSPoint)point {
     return [scrubber isHidden] ||

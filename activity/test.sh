@@ -310,7 +310,30 @@ probe tree-portrait-inspector
 grep -q '^button Copy Info' tree-portrait-inspector
 ! grep -q '^list box Processes' tree-portrait-inspector || exit 1
 grim -g '100,100 800x880' details-portrait.png
-wtype -k Escape -s 250 -k F9 -s 400
+wtype -M alt -k Left -m alt -s 250
+probe tree-portrait-back
+grep -q "^list item .* PID $dummy, .* SELECTED FOCUSED" tree-portrait-back
+! grep -q '^button Copy Info' tree-portrait-back || exit 1
+wtype -M alt -k Right -m alt -s 250
+probe tree-portrait-forward
+grep -q '^button Copy Info' tree-portrait-forward
+! grep -q '^list box Processes' tree-portrait-forward || exit 1
+wtype -M alt -k Left -m alt -s 250
+sleep 30 &
+inspected=$!
+find_pid "$inspected"
+shortcut i
+kill "$inspected"
+wait "$inspected" || test $? = 143
+sleep .65
+wtype -M alt -k Left -m alt -s 250
+probe tree-portrait-exited
+grep -q '^list box Processes' tree-portrait-exited
+wtype -M alt -k Right -m alt -s 250
+probe tree-portrait-exited-forward
+grep -q '^list box Processes' tree-portrait-exited-forward
+find_pid "$dummy"
+wtype -k F9 -s 400
 probe tree-wide
 grep -q 'Resize Process Details' tree-wide
 grep -q "^list item .* PID $dummy, .* SELECTED FOCUSED" tree-wide

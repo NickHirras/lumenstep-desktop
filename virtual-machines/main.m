@@ -5,6 +5,7 @@
 #import "../kit/LumenUtility.inc"
 #import "../kit/LumenSidebar.inc"
 #import "../kit/LumenMenu.h"
+#import "../kit/LumenNavigation.h"
 #import "../kit/LumenFormats.h"
 #import "../kit/LumenHelper.inc"
 #import "../kit/LumenForm.inc"
@@ -71,7 +72,7 @@ static NSArray *ImageTypes(void) {
     VMLandscape *art;
     NSTextField *title, *subtitle, *hint, *group, *guestLabel, *connection;
     LMProgress *progress;
-    NSString *forwardMachineID;
+    NSString *forwardMachineID, *forwardPointsMachineID, *forwardCatalogID;
     LMBarButton *add, *trash, *back, *primary, *settings, *more, *disc, *restorePoints;
     LMBarButton *library, *full, *keyboard, *pause, *tools, *retry;
     LMBarButton *downloadButton, *cloneButton, *cloneSidebar, *bootHelp, *guestFinish;
@@ -128,6 +129,8 @@ static NSArray *ImageTypes(void) {
 - (void)presentTarget:(NSString *)path;
 - (NSString *)navigationDestination:(NSInteger)direction;
 - (void)navigateLibrary:(NSInteger)direction;
+- (id)navigationIdentity;
+- (void)openCatalogAt:(NSString *)identifier;
 - (void)showLibrary:(id)sender;
 - (void)toggleTrash:(id)sender;
 - (void)restore:(id)sender;
@@ -136,6 +139,7 @@ static NSArray *ImageTypes(void) {
 - (void)choose:(id)sender;
 - (void)openCatalog:(id)sender;
 - (void)closeCatalog;
+- (void)leaveCatalog;
 - (void)bootHelp:(id)sender;
 - (void)finishInstall:(id)sender;
 - (void)power:(id)sender;
@@ -168,6 +172,7 @@ static NSArray *ImageTypes(void) {
 - (void)lumenNavigate:(NSInteger)direction at:(NSPoint)point {
     [controller navigateLibrary:direction];
 }
+- (id)lumenNavigationIdentity { return [controller navigationIdentity]; }
 - (NSString *)lumenDocumentTitle { return [self title]; }
 @end
 
@@ -475,6 +480,8 @@ static NSArray *ImageTypes(void) {
     if (window) ((VMWindow *)window)->controller = nil;
     [window release];
     [forwardMachineID release];
+    [forwardPointsMachineID release];
+    [forwardCatalogID release];
     [keyOrder release]; [selected release]; [reviewed release]; [snapshot release];
     [problem release]; [displayStatus release]; [shutdownID release];
     [source release]; [fingerprint release]; [transferVerb release]; [transferText release];
@@ -529,19 +536,45 @@ static NSArray *ImageTypes(void) {
     LMAnnounce(surface,message);
 }
 - (NSString *)navigationDestination:(NSInteger)direction {
-    if (viewing || showingPoints || catalogFlow || job || loadingFailed || !selected ||
+    if (viewing || job || loadingFailed ||
         [LMReview activeIn:window]) return nil;
-    if (direction < 0 && detailPage && [sidebar isHidden] && ![back isHidden])
+    if (catalogFlow) {
+        if (direction != LMNavigateBack) return nil;
+        if (showingPoints) return @"Restore Points";
+        if (detailPage && selected) return @"Machine Details";
         return inTrash ? @"Trash" : @"Machines";
-    if (direction > 0 && !detailPage && [detailsScroll isHidden] &&
-        [forwardMachineID isEqual:[selected objectForKey:@"id"]])
-        return @"Machine Details";
+    }
+    if (direction == LMNavigateForward && forwardCatalogID &&
+        Find([snapshot objectForKey:@"catalog"],forwardCatalogID)) return @"Choose an operating system";
+    if (showingPoints) return direction == LMNavigateBack && selected ? @"Machine Details" : nil;
+    if (direction == LMNavigateBack && selected && detailPage && [sidebar isHidden] && ![back isHidden])
+        return inTrash ? @"Trash" : @"Machines";
+    if (direction == LMNavigateForward) {
+        NSString *identifier = [selected objectForKey:@"id"];
+        if ([detailsScroll isHidden] && [forwardMachineID isEqual:identifier]) return @"Machine Details";
+        if (![detailsScroll isHidden] && [forwardPointsMachineID isEqual:identifier] && [self canChangePoints])
+            return @"Restore Points";
+    }
     return nil;
 }
+- (id)navigationIdentity {
+    return [NSArray arrayWithObjects:[selected objectForKey:@"id"] ?: [NSNull null],
+        [NSNumber numberWithBool:inTrash], [NSNumber numberWithBool:detailPage],
+        [NSNumber numberWithBool:showingPoints], [NSNumber numberWithBool:catalogFlow != nil],
+        (id)(catalogFlow ? [[catalogChoices picker] selectedKey] : forwardCatalogID) ?: [NSNull null], nil];
+}
 - (void)navigateLibrary:(NSInteger)direction {
-    if (![self navigationDestination:direction]) return;
-    if (direction < 0) [self showLibrary:back];
-    else {
+    NSString *destination = [self navigationDestination:direction];
+    if (!destination) return;
+    if (direction == LMNavigateBack) {
+        if (catalogFlow) [self leaveCatalog];
+        else if (showingPoints) [self closePoints:pointBack];
+        else [self showLibrary:back];
+    } else if (Find([snapshot objectForKey:@"catalog"],forwardCatalogID)) {
+        [self openCatalogAt:forwardCatalogID];
+    } else if (![detailsScroll isHidden]) {
+        [self showRestorePoints:restorePoints];
+    } else {
         detailPage = YES;
         [self layout];
         [window makeFirstResponder:primary];
@@ -560,8 +593,9 @@ static NSArray *ImageTypes(void) {
         }
         return;
     }
-    if (catalogFlow) { [self closeCatalog]; return; }
+    if (catalogFlow) { [self leaveCatalog]; return; }
     showingPoints = NO;
+    Replace(&forwardCatalogID,nil);
     if (sender != back && inTrash) { [self toggleTrash:nil]; return; }
     Replace(&forwardMachineID, [self navigationDestination:-1]
         ? [selected objectForKey:@"id"] : nil);
@@ -573,6 +607,8 @@ static NSArray *ImageTypes(void) {
     if (job || [LMReview activeIn:window]) return;
     showingPoints = NO;
     Replace(&forwardMachineID,nil);
+    Replace(&forwardPointsMachineID,nil);
+    Replace(&forwardCatalogID,nil);
     inTrash = !inTrash;
     detailPage = NO;
     Replace(&selected,[[self items] firstObject]);
@@ -584,6 +620,8 @@ static NSArray *ImageTypes(void) {
     if (job || [LMReview activeIn:window]) return;
     if (selected != machine) {
         Replace(&forwardMachineID,nil);
+        Replace(&forwardPointsMachineID,nil);
+        Replace(&forwardCatalogID,nil);
         showingPoints = NO;
         Replace(&selected,machine);
         Replace(&problem,nil);
@@ -591,6 +629,7 @@ static NSArray *ImageTypes(void) {
     }
     BOOL compact = [detailsScroll isHidden] || [sidebar isHidden];
     BOOL showDetails = compact && open && !detailPage;
+    if (open) Replace(&forwardCatalogID,nil);
     if (open) detailPage = YES;
     [self layout];
     if (showDetails) [window makeFirstResponder:primary];
@@ -1220,6 +1259,8 @@ static NSArray *ImageTypes(void) {
             if (showingPoints) Replace(&problem,@"This machine is no longer in the library.");
             detailPage = NO;
             showingPoints = NO;
+            Replace(&forwardMachineID,nil);
+            Replace(&forwardPointsMachineID,nil);
         }
         // A machine that went away by itself leaves nothing selected. The next
         // command must not reach a machine the person did not choose.
@@ -1433,7 +1474,7 @@ static NSArray *ImageTypes(void) {
         VMSize([item objectForKey:@"size"]),host] : @"Choose a system to continue.";
     [catalogChoices setCaption:caption attention:NO];
 }
-- (void)populateCatalogForArch:(NSString *)arch preferOS:(NSString *)osName {
+- (void)populateCatalogForArch:(NSString *)arch preferOS:(NSString *)osName selected:(NSString *)identifier {
     NSMutableArray *choices = [NSMutableArray array];
     NSString *firstKey = nil, *preferredKey = nil;
     for (NSDictionary *item in [snapshot objectForKey:@"catalog"]) {
@@ -1445,7 +1486,8 @@ static NSArray *ImageTypes(void) {
         option->image = [VMSystemImage([item objectForKey:@"os"]) retain];
         [choices addObject:option];
         if (!firstKey) firstKey = key;
-        if (!preferredKey && osName && [[item objectForKey:@"os"] isEqual:osName]) preferredKey = key;
+        if ([key isEqual:identifier] || (!preferredKey && [[item objectForKey:@"os"] isEqual:osName]))
+            preferredKey = key;
     }
     [catalogChoices setOptions:choices selected:preferredKey ?: firstKey];
     [self catalogChanged:[catalogChoices picker]];
@@ -1454,14 +1496,19 @@ static NSArray *ImageTypes(void) {
     NSInteger idx = [sender selectedIndex];
     if (idx < 0 || idx >= (NSInteger)[catalogArches count]) return;
     NSDictionary *current = Find([snapshot objectForKey:@"catalog"],[[catalogChoices picker] selectedKey]);
-    [self populateCatalogForArch:[catalogArches objectAtIndex:idx] preferOS:[current objectForKey:@"os"]];
+    [self populateCatalogForArch:[catalogArches objectAtIndex:idx] preferOS:[current objectForKey:@"os"] selected:nil];
     [self layout];
     if (![LMReview activeIn:window])
         [window makeFirstResponder:[sender selectedButton]];
 }
 - (void)openCatalog:(id)sender {
+    [self openCatalogAt:nil];
+}
+- (void)openCatalogAt:(NSString *)identifier {
     if (![self canOpen] || catalogFlow) return;
     NSArray *catalog = [snapshot objectForKey:@"catalog"];
+    NSDictionary *previous = Find(catalog,identifier);
+    Replace(&forwardCatalogID,nil);
     if (![catalog count]) {
         [self showProblem:@"There is nothing to download right now. Choose a file you already have instead."];
         return;
@@ -1475,7 +1522,7 @@ static NSArray *ImageTypes(void) {
     for (NSDictionary *item in catalog) {
         if ([[item objectForKey:@"arch"] isEqual:host]) { hasHost = YES; break; }
     }
-    if (!hasHost) initialIndex = 1;
+    if (previous ? [[previous objectForKey:@"arch"] isEqual:other] : !hasHost) initialIndex = 1;
     catalogFlow = [[[LMSetupFlow alloc] initWithFrame:[surface bounds] delegate:self] autorelease];
     [surface addSubview:catalogFlow];
     catalogChoices = [[[LMSetupChooser alloc] initWithName:@"Operating systems" searchable:NO compact:NO] autorelease];
@@ -1484,7 +1531,7 @@ static NSArray *ImageTypes(void) {
     catalogArch = [catalogPane archSegments];
     [catalogArch setSelectedIndex:initialIndex];
     [[catalogChoices picker] setTarget:self changed:@selector(catalogChanged:)];
-    [self populateCatalogForArch:[catalogArches objectAtIndex:initialIndex] preferOS:nil];
+    [self populateCatalogForArch:[catalogArches objectAtIndex:initialIndex] preferOS:nil selected:[previous objectForKey:@"id"]];
     LMSetupPage *page = [LMSetupPage pageWithIdentifier:@"catalog" title:@"Choose an operating system"
         message:@"The system is downloaded, checked and started in its own window. Nothing on this computer is replaced."];
     page->icon = LMIconDown;
@@ -1511,9 +1558,14 @@ static NSArray *ImageTypes(void) {
     if (showingPoints) [self focusPoints];
     else [window makeFirstResponder:![sidebar isHidden] ? add : [downloadButton isHidden] ? primary : downloadButton];
 }
+- (void)leaveCatalog {
+    if (!catalogFlow || job || [LMReview activeIn:window]) return;
+    Replace(&forwardCatalogID,[[catalogChoices picker] selectedKey]);
+    [self closeCatalog];
+}
 - (void)setupFlow:(LMSetupFlow *)flow perform:(LMSetupAction)action {
     if (job || flow != catalogFlow || [LMReview activeIn:window]) return;
-    if (action == LMSetupActionLeading) { [self closeCatalog]; return; }
+    if (action == LMSetupActionLeading) { [self leaveCatalog]; return; }
     if (action == LMSetupActionSecondary) { [self choose:nil]; return; }
     NSDictionary *entry = Find([snapshot objectForKey:@"catalog"],[[catalogChoices picker] selectedKey]);
     if (!entry) { [catalogChoices setCaption:@"Choose an available system." attention:YES]; return; }
@@ -1792,14 +1844,19 @@ static NSArray *ImageTypes(void) {
 - (void)showRestorePoints:(id)sender {
     if (![self allows:_cmd]) return;
     if (!showingPoints) {
+        BOOL returning = [forwardPointsMachineID isEqual:[selected objectForKey:@"id"]];
+        Replace(&forwardPointsMachineID,nil);
+        Replace(&forwardCatalogID,nil);
         showingPoints = YES;
         detailPage = YES;
-        Replace(&pointID,[[[self points] firstObject] objectForKey:@"id"]);
+        if (!returning) {
+            Replace(&pointID,[[[self points] firstObject] objectForKey:@"id"]);
+            [pointScroll resetScroll];
+            [[pointScroll contentView] scrollToPoint:NSZeroPoint];
+            [pointScroll reflectScrolledClipView:[pointScroll contentView]];
+        } else if (![self selectedPoint]) Replace(&pointID,nil);
         Replace(&problem,nil);
         Replace(&pointStatus,nil);
-        [pointScroll resetScroll];
-        [[pointScroll contentView] scrollToPoint:NSZeroPoint];
-        [pointScroll reflectScrolledClipView:[pointScroll contentView]];
         [self layout];
         LMAnnounce(pointsPage,[NSString stringWithFormat:@"Restore Points for %@",VMName([self items],selected)]);
     }
@@ -1809,7 +1866,8 @@ static NSArray *ImageTypes(void) {
     if (!showingPoints || job || [LMReview activeIn:window]) return;
     showingPoints = NO;
     detailPage = YES;
-    Replace(&pointID,nil);
+    Replace(&forwardPointsMachineID,[selected objectForKey:@"id"]);
+    Replace(&forwardCatalogID,nil);
     Replace(&pointStatus,nil);
     Replace(&problem,nil);
     [self layout];
@@ -2260,7 +2318,7 @@ static NSArray *ImageTypes(void) {
     if (key == 27) {
         if (transferVerb && job) [self stopTransfer:nil];
         else if (VMCopyTitle([job name])) [self cancelCopy:nil];
-        else if (catalogFlow) [self closeCatalog];
+        else if (catalogFlow) [self leaveCatalog];
         else if (LMWindowIsFullScreen(window)) [self toggleFullScreen:nil];
         else if (showingPoints) [self closePoints:nil];
         else if (viewing || detailPage) [self showLibrary:nil];
@@ -2279,10 +2337,6 @@ static NSArray *ImageTypes(void) {
         return YES;
     }
     if (showingPoints && ![pointsPage isHidden]) {
-        if (key == NSLeftArrowFunctionKey && (flags & NSAlternateKeyMask) && !control) {
-            [self closePoints:nil];
-            return YES;
-        }
         if ((key == NSDeleteCharacter || key == NSDeleteFunctionKey) && !control && [window firstResponder] == pointList) {
             [self deletePoint:nil];
             return YES;

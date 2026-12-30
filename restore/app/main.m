@@ -15,6 +15,7 @@
 #import "../../kit/LumenHelper.inc"
 #import "../../kit/LumenMenu.h"
 #import "../../kit/LumenFormats.h"
+#import "../../kit/LumenNavigation.h"
 
 static NSString *const LRChecking = @"checking", *const LRChoose = @"choose", *const LRAsk = @"ask",
     *const LRWorking = @"working", *const LRDone = @"done";
@@ -283,7 +284,7 @@ static NSArray *LRStringArray(id value) {
 }
 @end
 
-@interface LRController : NSObject <LMSetupFlowDelegate, LMHelperDelegate> {
+@interface LRController : NSObject <LMSetupFlowDelegate, LMHelperDelegate, NSWindowDelegate> {
     GSTheme *theme;
     LMUtilityWindow *window;
     LMSetupFlow *flow;
@@ -293,6 +294,7 @@ static NSArray *LRStringArray(id value) {
     NSMutableArray *copies;      // LRCopy, newest first.
     NSNumber *started;           // The copy this system started from, or nil.
     LRCopy *chosen;
+    NSInteger forwardCopy;
     NSInteger diffLoadedFor;
     NSMutableSet *expandedCopies;
     NSString *listProblem, *applyProblem;
@@ -364,6 +366,7 @@ static NSArray *LRStringArray(id value) {
     // The restore screen's compositor fills the display with the window by this title.
     [window setTitle:screen ? @"LumenStep" : LRText(@"app.name")];
     [window setReleasedWhenClosed:NO];
+    [window setDelegate:self];
     [window setAcceptsMouseMovedEvents:YES];
     LRRoot *root = [[[LRRoot alloc] initWithFrame:content] autorelease];
     [root setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
@@ -577,16 +580,43 @@ static NSArray *LRStringArray(id value) {
 
 // Actions
 
+- (NSString *)lumenNavigationTitle:(NSInteger)direction at:(NSPoint)point {
+    LMSetupPage *page = [flow page];
+    if (started || restoring || restarting || !page || [flow isBusy]) return nil;
+    if (direction == LMNavigateBack && [page->identifier isEqual:LRAsk])
+        return LRText(@"choose.list");
+    if (direction == LMNavigateForward && [page->identifier isEqual:LRChoose] && [self copyNumbered:forwardCopy])
+        return LRText(@"ask.title");
+    return nil;
+}
+- (id)lumenNavigationIdentity {
+    LMSetupPage *page = [flow page];
+    NSInteger number = page && [page->identifier isEqual:LRChoose] ? forwardCopy : chosen ? chosen->number : 0;
+    return number ? [NSNumber numberWithInteger:number] : nil;
+}
+- (void)lumenNavigate:(NSInteger)direction at:(NSPoint)point {
+    if (![self lumenNavigationTitle:direction at:point]) return;
+    if (direction == LMNavigateForward) {
+        [chosen autorelease];
+        chosen = [[self copyNumbered:forwardCopy] retain];
+    }
+    [self setupFlow:flow perform:direction == LMNavigateBack ? LMSetupActionLeading : LMSetupActionPrimary];
+}
+
 - (void)setupFlow:(LMSetupFlow *)sender perform:(LMSetupAction)action {
     NSString *at = [flow page]->identifier;
     BOOL primary = action == LMSetupActionPrimary;
     if ([at isEqual:LRChoose]) {
         if (!chosen) { [chooseBody setCaption:LRText(@"choose.choose") attention:YES]; return; }
+        forwardCopy = 0;
         [self show:LRAsk forward:YES];
     } else if ([at isEqual:LRAsk]) {
         if (primary) [self restore];
         else if (started) [self restart];
-        else [self show:LRChoose forward:NO];
+        else {
+            forwardCopy = chosen ? chosen->number : 0;
+            [self show:LRChoose forward:NO];
+        }
     } else if ([at isEqual:LRDone]) {
         if (primary) [self restart];
         else [window performClose:nil];
@@ -649,6 +679,7 @@ static NSArray *LRStringArray(id value) {
 
 - (void)restore {
     if (restoring || !chosen) return;
+    forwardCopy = 0;
     [diffTask abandon:YES];
     [diffTask release]; diffTask = nil;
     NSString *number = [NSString stringWithFormat:@"%ld", (long)chosen->number];
