@@ -7,8 +7,9 @@ cd "$(dirname "$0")/.."
 sudo apt-get update -qq
 sudo apt-get install -y --no-install-recommends snapd squashfs-tools python3-gi gcc libc6-dev
 sudo systemctl start snapd.socket
-timeout 120 snap wait system seed.loaded
-test "$(snap debug confinement)" = strict
+set -x
+sudo timeout 120 snap wait system seed.loaded
+test "$(sudo snap debug confinement)" = strict
 snap list bare >/dev/null 2>&1 || sudo snap install bare
 work=$(mktemp -d)
 mkdir -p "$work/fixture/meta"
@@ -60,6 +61,8 @@ for plug in network network-bind home; do
     snap connections "$app" | grep -E "^$plug +$app:$plug +:$plug " >/dev/null || sudo snap connect "$app:$plug"
 done
 snap run "$app" connected
+lumen-firewall apps
+snap connections "$app"
 lumen-firewall app --all-users "snap:$app" block
 snap run "$app" blocked
 snap connections "$app" | grep -E "^home +$app:home +:home "
