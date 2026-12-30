@@ -79,6 +79,7 @@ seat_handle_capabilities(void *data, struct wl_seat *seat,
       WLStopKeyRepeat(wlconfig);
       if (wlconfig->compose) xkb_compose_state_reset(wlconfig->compose);
       wlconfig->modifiers = 0;
+      WLNavigationEnd(&wlconfig->screen_navigation, NO);
       wlconfig->keyboard_focus = NULL;
       if (wlconfig->seat_version >= WL_KEYBOARD_RELEASE_SINCE_VERSION)
 	wl_keyboard_release(wlconfig->keyboard);

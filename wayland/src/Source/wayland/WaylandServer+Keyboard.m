@@ -174,14 +174,15 @@ keyboard_handle_enter(void *data, struct wl_keyboard *keyboard, uint32_t serial,
 		      struct wl_surface *surface, struct wl_array *keys)
 {
   struct window *window = surface ? wl_surface_get_user_data(surface) : NULL;
-  WLStopKeyRepeat(data);
-  if (((WaylandConfig *)data)->compose) xkb_compose_state_reset(((WaylandConfig *)data)->compose);
-  ((WaylandConfig *)data)->keyboard_focus = window;
+  WaylandConfig *wlconfig = data;
+  WLStopKeyRepeat(wlconfig);
+  if (wlconfig->keyboard_focus != window) WLNavigationEnd(&wlconfig->screen_navigation, NO);
+  if (wlconfig->compose) xkb_compose_state_reset(wlconfig->compose);
+  wlconfig->keyboard_focus = window;
   if (window)
     [GSCurrentServer() postEvent:[NSEvent otherEventWithType:NSAppKitDefined
       location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:window->window_id
       context:GSCurrentContext() subtype:GSAppKitWindowFocusIn data1:0 data2:0] atStart:NO];
-  WaylandConfig	*wlconfig = data;
   wlconfig->event_serial = serial;
 }
 
@@ -194,6 +195,7 @@ keyboard_handle_leave(void *data, struct wl_keyboard *keyboard, uint32_t serial,
   WLStopKeyRepeat(wlconfig);
   WLScrollCancel(wlconfig);
   WLZoomCancel(wlconfig);
+  WLNavigationEnd(&wlconfig->screen_navigation, NO);
   if (wlconfig->compose) xkb_compose_state_reset(wlconfig->compose);
   if (wlconfig->keyboard_focus)
     [GSCurrentServer() postEvent:[NSEvent otherEventWithType:NSAppKitDefined

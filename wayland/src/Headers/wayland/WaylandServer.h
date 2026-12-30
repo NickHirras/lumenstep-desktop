@@ -173,6 +173,8 @@ typedef struct _WaylandConfig
   struct zxdg_decoration_manager_v1 *decorations;
   struct org_kde_kwin_appmenu_manager *appmenu_manager;
   uint32_t beside_name;
+  struct lumen_beside_v1 *beside_navigation;
+  struct navigation_gesture screen_navigation;
   struct xdg_activation_v1 *activation;
   struct zwp_keyboard_shortcuts_inhibit_manager_v1 *shortcutsInhibitManager;
 

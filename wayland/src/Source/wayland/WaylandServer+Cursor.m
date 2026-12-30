@@ -107,6 +107,8 @@ WLNavigationForgetWindow(WaylandConfig *config, struct window *window)
 {
   if (config->pointer.navigation.gesture.window == window->window_id)
     padNavigationCancel(&config->pointer.navigation);
+  if (config->screen_navigation.window == window->window_id)
+    WLNavigationEnd(&config->screen_navigation, NO);
   if (config->touch_navigation.window == window->window_id)
     WLNavigationEnd(&config->touch_navigation, NO);
 }

@@ -9,6 +9,73 @@ beside_result(void *data, struct lumen_beside_v1 *request, uint32_t accepted)
   *(BOOL *)data = accepted != 0;
 }
 
+static void
+beside_navigation(void *data, struct lumen_beside_v1 *binding,
+                  struct wl_surface *surface, int32_t direction,
+                  uint32_t phase, uint32_t distance)
+{
+  WaylandConfig *config = data;
+  struct navigation_gesture *gesture = &config->screen_navigation;
+  struct window *window = config->keyboard_focus;
+  if (!window || !surface || window->surface != surface || !window->toplevel) return;
+  if (phase == 0) WLNavigationEnd(gesture, NO);
+
+  NSWindow *target = GSWindowWithNumber(window->window_id);
+  if (phase == 3 || WLNavigationModified(config) || ![target isVisible] ||
+      ([NSApp modalWindow] && [NSApp modalWindow] != target))
+    {
+      if (gesture->window == window->window_id) WLNavigationEnd(gesture, NO);
+      return;
+    }
+
+  if (direction != -1 && direction != 1) return;
+  if (phase == 0)
+    {
+      // There is no client contact point for a compositor-owned swipe.
+      // Anchor to focused content, or the center of the content view.
+      NSView *root = [target contentView];
+      NSResponder *focus = [target firstResponder];
+      NSView *anchor = root;
+      if ([focus isKindOfClass:[NSView class]] &&
+          [(NSView *)focus isDescendantOf:root])
+        anchor = (NSView *)focus;
+      NSRect bounds = [anchor visibleRect];
+      if (NSIsEmptyRect(bounds)) return;
+      NSPoint point = [anchor convertPoint:NSMakePoint(NSMidX(bounds), NSMidY(bounds))
+                                  toView:nil];
+      if (!WLNavigationBegin(gesture, window, direction, point)) return;
+    }
+
+  if (!gesture->active || gesture->window != window->window_id ||
+      gesture->direction != direction) return;
+  if (phase <= 2) WLNavigationUpdate(gesture, distance);
+  if (phase == 2) WLNavigationEnd(gesture, distance >= LMNavigationDistance);
+}
+
+static void
+beside_ignore_result(void *data, struct lumen_beside_v1 *binding, uint32_t accepted)
+{
+  // This binding never issues split requests.
+}
+
+const struct lumen_beside_v1_listener WLScreenNavigationListener = {
+  .result = beside_ignore_result,
+  .navigation = beside_navigation
+};
+
+static void
+beside_bind(WaylandConfig *config, struct wl_registry *registry,
+            uint32_t name, uint32_t version)
+{
+  config->beside_name = name;
+  if (version < LUMEN_BESIDE_V1_NAVIGATION_SINCE_VERSION) return;
+  config->beside_navigation = wl_registry_bind(registry, name,
+    &lumen_beside_v1_interface, LUMEN_BESIDE_V1_NAVIGATION_SINCE_VERSION);
+  if (config->beside_navigation)
+    lumen_beside_v1_add_listener(config->beside_navigation,
+                                 &WLScreenNavigationListener, config);
+}
+
 static int
 beside_minimum(CGFloat size)
 {
@@ -20,7 +87,7 @@ beside_minimum(CGFloat size)
            sourceMinimum:(NSSize)sourceMinimum targetMinimum:(NSSize)targetMinimum
              rightToLeft:(BOOL)rtl
 {
-  if (!wlconfig->beside_name) return NO;
+  if (!getenv("LUMEN_DESKTOP") || !wlconfig->beside_name) return NO;
 
   if (target)
     {

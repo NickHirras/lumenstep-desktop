@@ -7,7 +7,7 @@ mkdir -m700 "$XDG_RUNTIME_DIR"
 (
     cd /tmp/gnustep-back-0.32.0
     gcc $(gnustep-config --objc-flags) -std=gnu11 -UNDEBUG -IHeaders -I. $(pkg-config --cflags cairo) \
-        -o /tmp/scroll-test /tests/scroll-test.m Source/libgnustep-wayland-*.bundle/libgnustep-wayland-??? \
+        -ISource/wayland -o /tmp/scroll-test /tests/scroll-test.m Source/libgnustep-wayland-*.bundle/libgnustep-wayland-??? \
         $(gnustep-config --gui-libs)
     /tmp/scroll-test
     LUMEN_REDUCED_MOTION=1 /tmp/scroll-test

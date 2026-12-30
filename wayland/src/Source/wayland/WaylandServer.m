@@ -111,8 +111,8 @@ handle_global(void *data, struct wl_registry *registry, uint32_t name,
       wlconfig->tablet_manager_name = name;
       WLPenConnect(wlconfig);
     }
-  else if (getenv("LUMEN_DESKTOP") && strcmp(interface, lumen_beside_v1_interface.name) == 0)
-    wlconfig->beside_name = name;
+  else if (strcmp(interface, lumen_beside_v1_interface.name) == 0)
+    beside_bind(wlconfig, registry, name, version);
   else if (strcmp(interface, xdg_activation_v1_interface.name) == 0)
     wlconfig->activation = wl_registry_bind(registry, name, &xdg_activation_v1_interface, 1);
   else if (strcmp(interface, zwp_keyboard_shortcuts_inhibit_manager_v1_interface.name) == 0)
@@ -209,7 +209,13 @@ static void handle_global_remove(void *data, struct wl_registry *registry,
       config->gestures = NULL;
       config->gestures_name = 0;
     }
-  if (name == config->beside_name) config->beside_name = 0;
+  if (name == config->beside_name)
+    {
+      WLNavigationEnd(&config->screen_navigation, NO);
+      if (config->beside_navigation) lumen_beside_v1_destroy(config->beside_navigation);
+      config->beside_navigation = NULL;
+      config->beside_name = 0;
+    }
   if (name == config->tablet_manager_name)
     {
       config->tablet_manager_name = 0;

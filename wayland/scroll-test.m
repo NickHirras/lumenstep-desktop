@@ -3,12 +3,15 @@
 #import <AppKit/AppKit.h>
 #import "wayland/WaylandServer.h"
 #import "wayland/LumenFling.h"
+#import "wayland/LumenTokens.h"
+#include "beside-client.h"
 #include <assert.h>
 #include <math.h>
 #include <linux/input-event-codes.h>
 #include <unistd.h>
 
 extern const struct wl_pointer_listener pointer_listener;
+extern const struct lumen_beside_v1_listener WLScreenNavigationListener;
 
 @interface NSEvent (LumenScroll)
 - (BOOL)lumenIsMouseWheel;
@@ -47,9 +50,21 @@ static unsigned begun, committed, cancelled, clicks;
 static NSInteger direction;
 static CGFloat progress;
 
+@interface FakeContent : NSObject
+@end
+@implementation FakeContent
+- (NSRect)visibleRect { return NSMakeRect(0, 0, 200, 860); }
+- (NSPoint)convertPoint:(NSPoint)point toView:(NSView *)view { return point; }
+@end
+
+static BOOL modal;
+
 @interface FakeWindow : NSObject
 @end
 @implementation FakeWindow
+- (BOOL)isVisible { return YES; }
+- (id)contentView { return [[[FakeContent alloc] init] autorelease]; }
+- (NSResponder *)firstResponder { return nil; }
 - (BOOL)lumenAcceptsScrollMomentum { return YES; }
 - (BOOL)lumenBeginNavigation:(NSInteger)value at:(NSPoint)point {
     if (!acceptNavigation) return NO;
@@ -74,6 +89,7 @@ static CGFloat progress;
 @interface FakeApp : NSObject
 @end
 @implementation FakeApp
+- (id)modalWindow { return modal ? [[[PlainWindow alloc] init] autorelease] : nil; }
 - (id)windowWithWindowNumber:(NSInteger)number {
     return number == 7 ? [[FakeWindow new] autorelease] : [[PlainWindow new] autorelease];
 }
@@ -219,6 +235,50 @@ static void testNavigation(struct window *window) {
         assert(clicks == i + 1 && direction == (i % 2 ? 1 : -1));
     }
     WLScrollCancel(&c);
+}
+
+static void testScreenNavigation(struct window *window) {
+    struct wl_surface *surface = (void *)window;
+    window->surface = surface;
+    window->toplevel = (void *)window;
+    WaylandConfig config = { .keyboard_focus = window };
+    void (*send)(void *, struct lumen_beside_v1 *, struct wl_surface *,
+                 int32_t, uint32_t, uint32_t) = WLScreenNavigationListener.navigation;
+    acceptNavigation = YES;
+    begun = committed = cancelled = 0;
+
+    send(&config, NULL, surface, -1, 2, LMNavigationDistance);
+    send(&config, NULL, (void *)&config, -1, 0, 0);
+    assert(!begun && !committed);
+    send(&config, NULL, surface, -1, 0, 8);
+    assert(begun == 1 && direction == -1 && progress > 0 && progress < 1);
+    send(&config, NULL, surface, -1, 1, LMNavigationDistance + 10);
+    assert(progress == 1 && !committed);
+    send(&config, NULL, surface, -1, 1, LMNavigationDistance / 2);
+    assert(progress == .5);
+    send(&config, NULL, surface, -1, 2, LMNavigationDistance / 2);
+    assert(cancelled == 1 && !committed);
+
+    send(&config, NULL, surface, 1, 0, 8);
+    send(&config, NULL, surface, 1, 2, LMNavigationDistance);
+    send(&config, NULL, surface, 1, 2, LMNavigationDistance);
+    assert(direction == 1 && committed == 1);
+
+    send(&config, NULL, surface, -1, 0, 8);
+    modal = YES;
+    send(&config, NULL, surface, -1, 2, LMNavigationDistance);
+    send(&config, NULL, surface, -1, 0, 8);
+    assert(begun == 3 && cancelled == 2 && committed == 1);
+    modal = NO;
+
+    send(&config, NULL, surface, -1, 0, 8);
+    WLNavigationForgetWindow(&config, window);
+    send(&config, NULL, surface, -1, 2, LMNavigationDistance);
+    assert(cancelled == 3 && committed == 1);
+
+    config.keyboard_focus = NULL;
+    send(&config, NULL, surface, -1, 0, 8);
+    assert(begun == 4);
 }
 
 int main(void) {
@@ -613,7 +673,8 @@ int main(void) {
     WLScrollCancel(&config);
 
     testNavigation(&window);
+    testScreenNavigation(&window);
     [pool drain];
-    puts("Verified wheel, touchpad, flick and cancellation scrolling, and touchpad and mouse navigation.");
+    puts("Verified wheel, touchpad, flick and cancellation scrolling, and touchpad, mouse and screen-edge navigation.");
     return 0;
 }

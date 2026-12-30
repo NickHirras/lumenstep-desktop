@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- SPDX-License-Identifier: LGPL-2.1-or-later -->
 <protocol name="lumen_beside_v1">
-  <interface name="lumen_beside_v1" version="1">
+  <interface name="lumen_beside_v1" version="2">
     <description summary="compare two independent windows on the source output">
       Each request receives one result in order. Both wl_surface objects must
       belong to this client. No placement coordinates or window identifiers
@@ -24,6 +24,18 @@
     </request>
     <event name="result">
       <arg name="accepted" type="uint" summary="zero if unavailable or refused"/>
+    </event>
+    <event name="navigation" since="2">
+      <description summary="track a physical screen edge swipe">
+        A sequence begins at a surface and ends with commit or cancel.
+        Distance is cumulative inward travel from the edge and may decrease
+        during progress. The client maps the physical edge to its reading
+        direction and decides whether the focused content can navigate.
+      </description>
+      <arg name="surface" type="object" interface="wl_surface"/>
+      <arg name="direction" type="int" summary="-1 left (Back in LTR), +1 right (Forward in LTR)"/>
+      <arg name="phase" type="uint" summary="0 begin, 1 progress, 2 commit, 3 cancel"/>
+      <arg name="distance" type="uint" summary="inward travel in logical pixels"/>
     </event>
   </interface>
 </protocol>
