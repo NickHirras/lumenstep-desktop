@@ -1082,22 +1082,52 @@ class _AppNames:
                 or self.by_id.get(comm.lower()) or self.by_class.get(comm.lower()) or comm)
 
 
+def _held_answer(alone, shared):
+    """What to say of held room: (bytes, name, rows) from what each app alone holds and what several share.
+
+    The name is the app that alone holds more than half, or '': quitting an app frees only what no other holds
+    too. The rows add up to the whole: the apps that hold a hundredth or more, largest first, then the rest as
+    one row, then what more than one app holds and so no single one frees.
+    """
+    total = sum(alone.values()) + shared
+    most = max(alone, key=alone.get, default='')
+    rows, rest = [], 0
+    for name, room in sorted(alone.items(), key=lambda item: (-item[1], item[0])):
+        if room * 100 >= total and len(rows) < 12:
+            rows.append({'name': name, 'bytes': room})
+        else:
+            rest += room
+    if rest:
+        rows.append({'name': 'Other apps', 'bytes': rest})
+    if shared:
+        rows.append({'name': 'Held by more than one app', 'bytes': shared})
+    for row in rows:
+        row['size'] = _format_history_bytes(row['bytes'])
+    return total, most if most and alone[most] * 2 > total else '', rows
+
+
 def _read_held_space(procfs=PROC_ROOT, budget=0.5, apps=None, worth=HELD_WORTH_SAYING):
     """The room on disks taken by deleted files that this account's programs still have open.
 
-    Returns (bytes, name): each file once however often it is held, and the app whose processes alone hold
-    more than half of it, or '': quitting an app frees only what no other holds too. The name is the app's
-    own where its description is installed (`apps` lists the folders), and the process's otherwise, and is
-    looked for only when there are `worth` bytes to speak of. No folder shows such a file, and the room comes back when its holders quit. Reads what
-    each process has open, never what a file holds, and stops when it has taken `budget` seconds.
+    Returns (bytes, name, rows) as `_held_answer` does, with each file counted once however often it is held.
+    An app's name is its own where its description is installed (`apps` lists the folders), and the
+    process's otherwise, and is looked for only when there are `worth` bytes to speak of. No folder shows
+    such a file, and the room comes back when its holders quit. Reads what each process has open, never what
+    a file holds, and stops when it has taken `budget` seconds.
     """
     override = os.getenv('LUMEN_TEST_HELD_SPACE')
     if override is not None:
-        size, _, name = override.partition(':')
+        # For a test: BYTES:NAME for one app, or NAME=BYTES,NAME=BYTES with * for what several share.
         try:
-            return max(0, int(size.strip() or 0)), name.strip()
+            if '=' in override:
+                given = {name.strip(): max(0, int(size)) for name, _, size in
+                         (part.rpartition('=') for part in override.split(','))}
+                return _held_answer(given, given.pop('*', 0))
+            size, _, name = override.partition(':')
+            return _held_answer({name.strip(): max(0, int(size.strip() or 0))}, 0) if name.strip() else (
+                max(0, int(size.strip() or 0)), '', [])
         except ValueError:
-            return 0, ''
+            return 0, '', []
     import stat as kinds
     import time
     files, holders, names_of = {}, {}, {}
@@ -1105,7 +1135,7 @@ def _read_held_space(procfs=PROC_ROOT, budget=0.5, apps=None, worth=HELD_WORTH_S
     try:
         entries = list(os.scandir(procfs))
     except OSError:
-        return 0, ''
+        return 0, '', []
     for entry in entries:
         if not entry.name.isdigit() or time.monotonic() > end:
             continue
@@ -1125,14 +1155,13 @@ def _read_held_space(procfs=PROC_ROOT, budget=0.5, apps=None, worth=HELD_WORTH_S
             # The name is what was deleted, so the count of names tells.
             if not kinds.S_ISREG(about.st_mode) or about.st_nlink or _in_memory(path):
                 continue
-            room = about.st_blocks * 512
-            files[(about.st_dev, about.st_ino)] = room
+            files[(about.st_dev, about.st_ino)] = about.st_blocks * 512
             holders.setdefault((about.st_dev, about.st_ino), set()).add(entry.name)
     total = sum(files.values())
     if not total or total < worth:
-        return total, ''
+        return total, '', []
     known = _AppNames(apps)
-    alone = {}
+    alone, shared = {}, 0
     for file, pids in holders.items():
         for pid in pids:
             if pid not in names_of:
@@ -1141,15 +1170,21 @@ def _read_held_space(procfs=PROC_ROOT, budget=0.5, apps=None, worth=HELD_WORTH_S
         if len(names) == 1:
             name = next(iter(names))
             alone[name] = alone.get(name, 0) + files[file]
-    most = max(alone, key=alone.get, default='')
-    return total, most if most and alone[most] * 2 > total else ''
+        else:
+            shared += files[file]
+    return _held_answer(alone, shared)
 
 
 def _held_summary(size, name):
     if size < HELD_WORTH_SAYING:
         return ''
-    where = f'when {name} quits' if name else 'when the apps that hold them quit'
+    where = f'when {name} quits' if name else 'when apps quit'
     return f'Deleted files still open · {_format_history_bytes(size)}, freed {where}'
+
+
+def _held_detail(rows):
+    """The rows as lines to read, for the sheet that opens from the storage bar. Nothing for one row or none."""
+    return '\n'.join(f"{row['name']} · {row['size']}" for row in rows) if len(rows) > 1 else ''
 
 
 def read_system_info(*, sysfs=SYS_ROOT, procfs=PROC_ROOT, etc=ETC_ROOT, root_path='/',
@@ -1177,11 +1212,13 @@ def read_system_info(*, sysfs=SYS_ROOT, procfs=PROC_ROOT, etc=ETC_ROOT, root_pat
         storage['root']['historyBytes'] = resolved_history
         storage['root']['historySummary'] = history_summary
 
-    held_bytes, held_name = held if held is not None else _read_held_space(procfs=procfs)
+    held_bytes, held_name, held_rows = held if held is not None else _read_held_space(procfs=procfs)
     held_summary = _held_summary(held_bytes, held_name)
     if storage['root'] and held_summary:
         storage['root']['heldBytes'] = held_bytes
         storage['root']['heldSummary'] = held_summary
+        storage['root']['heldApps'] = held_rows
+        storage['root']['heldDetail'] = _held_detail(held_rows)
 
     os_name = _read_os_release(etc=etc)
     lumen_ver = _read_lumenstep_version()
@@ -1302,6 +1339,8 @@ def format_copy_text(info):
         add('Saved History', f'{_format_history_bytes(info["history_bytes"])} reclaimable')
     if info.get('heldSummary'):
         add('Deleted Files Still Open', info['heldSummary'].split(' · ', 1)[-1])
+        for line in ((info.get('storage') or {}).get('heldDetail') or '').splitlines():
+            lines.append('  ' + line)
     add('BIOS / UEFI', info.get('bios'))
     add('Firmware Mode', info.get('firmwareMode'))
     add('Firmware Date', info.get('firmwareDate'))

@@ -336,26 +336,27 @@ class HeldSpaceTest(unittest.TestCase):
     def test_counts_each_deleted_file_on_a_disk_once(self):
         if system_info._in_memory(self.root):
             self.skipTest('the checkout is kept in memory')
-        self.assertEqual(self.read(), (0, ''))
+        self.assertEqual(self.read(), (0, '', []))
         first = self.hold(3 << 20)
         self.hold(1 << 20, delete=False)
         again = os.dup(first.fileno())
         try:
-            size, name = self.read()
+            size, name, rows = self.read()
         finally:
             os.close(again)
         self.assertGreaterEqual(size, 3 << 20)
         self.assertLess(size, 4 << 20)
         self.assertEqual(name, 'made-up')
+        self.assertEqual(rows, [{'name': 'made-up', 'bytes': size, 'size': system_info._format_history_bytes(size)}])
         first.close()
         self.open.remove(first)
-        self.assertEqual(self.read(), (0, ''))
+        self.assertEqual(self.read(), (0, '', []))
 
     def test_leaves_out_files_in_memory(self):
         if not os.path.isdir('/dev/shm') or not system_info._in_memory('/dev/shm'):
             self.skipTest('no folder in memory')
         self.hold(2 << 20, folder='/dev/shm')
-        self.assertEqual(self.read(), (0, ''))
+        self.assertEqual(self.read(), (0, '', []))
 
     def test_names_a_program_only_when_quitting_it_frees_most(self):
         if system_info._in_memory(self.root):
@@ -364,13 +365,35 @@ class HeldSpaceTest(unittest.TestCase):
         # A second process of the same program holds the same file: one program to quit.
         _write(self.proc, '4243/comm', 'made-up\n')
         os.symlink(f'/proc/{os.getpid()}/fd', self.proc / '4243' / 'fd')
-        size, name = self.read()
+        size, name, rows = self.read()
         self.assertGreaterEqual(size, 1 << 20)
         self.assertLess(size, 2 << 20)
         self.assertEqual(name, 'made-up')
-        # Another program holds it too, so quitting either one frees nothing.
+        self.assertEqual([row['name'] for row in rows], ['made-up'])
+        # Another program holds it too, so quitting either one frees nothing: the room is in the shared row.
         _write(self.proc, '4243/comm', 'other\n')
-        self.assertEqual(self.read()[1], '')
+        total, name, rows = self.read()
+        self.assertEqual(name, '')
+        self.assertEqual([(row['name'], row['bytes']) for row in rows], [('Held by more than one app', total)])
+
+    def test_rows_add_up_to_the_whole(self):
+        gb = 1_000_000_000
+        total, name, rows = system_info._held_answer(
+            {'Google Chrome': 9 * gb, 'Slack': 4 * gb, 'Files': 3 * gb, 'tiny': 5_000_000, 'small': 7_000_000}, 2 * gb)
+        self.assertEqual(total, 18 * gb + 12_000_000)
+        self.assertEqual(name, '')
+        self.assertEqual([(row['name'], row['size']) for row in rows],
+                         [('Google Chrome', '9.0 GB'), ('Slack', '4.0 GB'), ('Files', '3.0 GB'),
+                          ('Other apps', '12.0 MB'), ('Held by more than one app', '2.0 GB')])
+        self.assertEqual(sum(row['bytes'] for row in rows), total)
+        self.assertEqual(system_info._held_detail(rows).splitlines()[0], 'Google Chrome · 9.0 GB')
+        self.assertEqual(system_info._held_detail(rows[:1]), '')
+        # One app that frees more than half is still named, with the others behind the link.
+        self.assertEqual(system_info._held_answer({'Google Chrome': 12 * gb, 'Slack': 4 * gb}, 0)[1], 'Google Chrome')
+        # Many apps make no more rows than a sheet can hold: the smallest go to Other apps.
+        many = system_info._held_answer({f'App {n:02}': gb for n in range(30)}, 0)[2]
+        self.assertEqual(len(many), 13)
+        self.assertEqual(many[-1], {'name': 'Other apps', 'bytes': 18 * gb, 'size': '18.0 GB'})
 
     def test_says_the_name_of_the_app(self):
         if system_info._in_memory(self.root):
@@ -412,9 +435,9 @@ class HeldSpaceTest(unittest.TestCase):
             self.skipTest('the checkout is kept in memory')
         self.hold(1 << 20)
         with patch.object(system_info, '_AppNames', side_effect=AssertionError('read the apps')):
-            size, name = system_info._read_held_space(procfs=self.proc)
+            size, name, rows = system_info._read_held_space(procfs=self.proc)
         self.assertGreaterEqual(size, 1 << 20)
-        self.assertEqual(name, '')
+        self.assertEqual((name, rows), ('', []))
 
     def test_skips_what_cannot_be_read(self):
         _write(self.proc, '77/comm', 'gone\n')
@@ -422,36 +445,47 @@ class HeldSpaceTest(unittest.TestCase):
         os.symlink(self.root / 'nowhere', self.proc / '4242' / 'fd-broken')
         (self.proc / '78' / 'fd').mkdir(parents=True)
         os.symlink(self.root / 'nowhere', self.proc / '78' / 'fd' / '5')
-        self.assertEqual(system_info._read_held_space(procfs=self.root / 'missing'), (0, ''))
-        size, _ = self.read()
-        self.assertEqual(size, 0)
+        self.assertEqual(system_info._read_held_space(procfs=self.root / 'missing'), (0, '', []))
+        self.assertEqual(self.read()[0], 0)
 
     def test_says_it_only_when_it_is_worth_saying(self):
         self.assertEqual(system_info._held_summary(99_000_000, 'chrome'), '')
         self.assertEqual(system_info._held_summary(4_100_000_000, 'chrome'),
                          'Deleted files still open · 4.1 GB, freed when chrome quits')
         self.assertEqual(system_info._held_summary(4_100_000_000, ''),
-                         'Deleted files still open · 4.1 GB, freed when the apps that hold them quit')
+                         'Deleted files still open · 4.1 GB, freed when apps quit')
 
     def test_about_shows_it_in_storage_and_the_copy(self):
         info = system_info.read_system_info(personal=False, root_path='/', history_bytes=0,
-                                            held=(4_100_000_000, 'chrome'))
+                                            held=system_info._held_answer({'chrome': 4_100_000_000}, 0))
         self.assertEqual(info['held_bytes'], 4_100_000_000)
         self.assertEqual(info['storage']['heldBytes'], 4_100_000_000)
         self.assertEqual(info['storage']['heldSummary'], info['heldSummary'])
         self.assertIn('Deleted Files Still Open: 4.1 GB, freed when chrome quits', info['copyText'])
-        quiet = system_info.read_system_info(personal=False, root_path='/', history_bytes=0, held=(5_000_000, 'x'))
+        self.assertEqual(info['storage']['heldDetail'], '')
+        several = system_info.read_system_info(
+            personal=False, root_path='/', history_bytes=0,
+            held=system_info._held_answer({'Painter': 3_000_000_000, 'Sketcher': 3_000_000_000}, 1_000_000_000))
+        self.assertEqual(several['heldSummary'], 'Deleted files still open · 7.0 GB, freed when apps quit')
+        self.assertEqual(several['storage']['heldDetail'],
+                         'Painter · 3.0 GB\nSketcher · 3.0 GB\nHeld by more than one app · 1.0 GB')
+        self.assertIn('Deleted Files Still Open: 7.0 GB, freed when apps quit\n  Painter · 3.0 GB\n', several['copyText'])
+        quiet = system_info.read_system_info(personal=False, root_path='/', history_bytes=0,
+                                             held=system_info._held_answer({'x': 5_000_000}, 0))
         self.assertEqual(quiet['heldSummary'], '')
         self.assertNotIn('heldBytes', quiet['storage'])
         self.assertNotIn('Deleted Files', quiet['copyText'])
 
     def test_a_test_reads_nothing_of_the_computer(self):
         os.environ['LUMEN_TEST_HELD_SPACE'] = ''
-        self.assertEqual(system_info._read_held_space(), (0, ''))
+        self.assertEqual(system_info._read_held_space(), (0, '', []))
         os.environ['LUMEN_TEST_HELD_SPACE'] = '4100000000:chrome'
-        self.assertEqual(system_info._read_held_space(), (4_100_000_000, 'chrome'))
+        self.assertEqual(system_info._read_held_space()[:2], (4_100_000_000, 'chrome'))
+        os.environ['LUMEN_TEST_HELD_SPACE'] = 'Made-Up Painter=3000000000,Sketcher=2000000000,*=1000000000'
+        total, name, rows = system_info._read_held_space()
+        self.assertEqual((total, name, len(rows)), (6_000_000_000, '', 3))
         os.environ['LUMEN_TEST_HELD_SPACE'] = 'nonsense'
-        self.assertEqual(system_info._read_held_space(), (0, ''))
+        self.assertEqual(system_info._read_held_space(), (0, '', []))
         del os.environ['LUMEN_TEST_HELD_SPACE']
 
 

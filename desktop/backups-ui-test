@@ -165,7 +165,7 @@ export LUMEN_HISTORY_HELPER=/tmp/fake-history
 export LUMEN_BACKUP_SECRETS_TEST=/tmp/fake-backup-secrets.json
 export LUMEN_HISTORY_CONFIG=/tmp/fake-history-config.json
 # A made-up browser that holds deleted files open, for the storage bar in About.
-export LUMEN_TEST_HELD_SPACE="4100000000:Google Chrome"
+export LUMEN_TEST_HELD_SPACE="Google Chrome=9200000000,Made-Up Painter=4100000000,Sketcher=2600000000,tiny=40000000,*=2100000000"
 export LUMEN_SESSION_TEST=1
 export LUMEN_OUT=/out
 
@@ -251,6 +251,11 @@ def wheel_down(win, turns):
     # Turns the wheel over the page, to bring what is below into the picture.
     subprocess.check_call(["xdotool", "windowfocus", win, "mousemove", "--window", win, "600", "500",
                            "click", "--repeat", str(turns), "--delay", "30", "5", "sleep", "0.4"])
+
+def say_again():
+    # The notes are written when the page is laid out, and a sheet that only shows something lays out nothing.
+    publish(page=14)
+    time.sleep(0.3)
 
 def type_text(win, text):
     subprocess.check_call(["xdotool", "windowfocus", win, "type", "--delay", "25", "--clearmodifiers", text])
@@ -582,25 +587,64 @@ try:
     refresh_about()
     assert about_cache[0].get("history_bytes", 0) > 0, about_cache[0]
     assert "reclaimable" in about_cache[0].get("historySummary", ""), about_cache[0]
-    assert about_cache[0].get("heldSummary") == "Deleted files still open · 4.1 GB, freed when Google Chrome quits", about_cache[0]
-    assert about_cache[0]["storage"].get("heldBytes") == 4100000000, about_cache[0]
+    assert about_cache[0].get("heldSummary") == "Deleted files still open · 18.0 GB, freed when Google Chrome quits", about_cache[0]
+    assert about_cache[0]["storage"].get("heldBytes") == 18040000000, about_cache[0]
+    assert about_cache[0]["storage"]["heldDetail"].splitlines() == [
+        "Google Chrome · 9.2 GB", "Made-Up Painter · 4.1 GB", "Sketcher · 2.6 GB", "Other apps · 40.0 MB",
+        "Held by more than one app · 2.1 GB"], about_cache[0]
     publish(page=14)
     time.sleep(0.6)
     shot(win, "settings-about-history.png")
     wheel_down(win, 50)
+    publish(page=14)  # says again where each control is, now that the page has moved
+    time.sleep(0.5)
     shot(win, "settings-about-storage.png")
+    # The words about deleted files are a link: the pointer opens the list of apps, and Done closes it.
+    click_key(win, "about.held")
+    say_again()
+    wait_for(lambda: active_sheet() is not None, "list of apps that hold deleted files")
+    held_sheet = active_sheet()
+    assert held_sheet.get("title") == "Deleted files still open", held_sheet
+    shot(win, "settings-about-held.png")
+    press_key(win, "Return")
+    say_again()
+    wait_for(lambda: active_sheet() is None, "list of apps dismissed")
+    # By keyboard: the link has the keyboard again, Space opens the list and Escape closes it.
+    press_key(win, "space")
+    say_again()
+    wait_for(lambda: active_sheet() is not None, "list of apps by keyboard")
+    press_key(win, "Escape")
+    say_again()
+    wait_for(lambda: active_sheet() is None, "list of apps dismissed by Escape")
+    print("Verified the list of apps that hold deleted files, by pointer and keyboard")
     print("Captured settings-about-history.png")
     # Both parts of the bar and their lines, in the dark and at 200% text.
     set_appearance("dark")
     publish(page=14)
     time.sleep(0.6)
     shot(win, "settings-about-storage-dark.png")
+    click_key(win, "about.held")
+    say_again()
+    wait_for(lambda: active_sheet() is not None, "list of apps in the dark")
+    shot(win, "settings-about-held-dark.png")
+    press_key(win, "Escape")
+    say_again()
+    wait_for(lambda: active_sheet() is None, "list of apps dismissed in the dark")
     set_appearance("light")
     ui_font_size[0] = 26
     publish(page=14)
     time.sleep(0.6)
     wheel_down(win, 68)
+    publish(page=14)
+    time.sleep(0.5)
     shot(win, "settings-about-storage-large.png")
+    click_key(win, "about.held")
+    say_again()
+    wait_for(lambda: active_sheet() is not None, "list of apps at 200% text")
+    shot(win, "settings-about-held-large.png")
+    press_key(win, "Escape")
+    say_again()
+    wait_for(lambda: active_sheet() is None, "list of apps dismissed at 200% text")
     ui_font_size[0] = 13
     print("Captured settings-about-storage.png, -dark.png and -large.png")
 
