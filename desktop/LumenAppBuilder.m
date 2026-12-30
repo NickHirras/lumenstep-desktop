@@ -207,6 +207,7 @@ static LMBarButton *bMakeButton(NSString *label, NSString *tip, id target, SEL a
     NSDictionary *pendingFixError;
     NSString *initialArgPath;
     NSString *initialErrorPath;
+    NSString *lastSentPrompt;
     NSString *aiProgressPath;
     NSTimer *aiProgressTimer;
     NSInteger activeMode;
@@ -249,7 +250,7 @@ static LMBarButton *bMakeButton(NSString *label, NSString *tip, id target, SEL a
     [diagnostics release]; [undoStack release]; [redoStack release]; [chatLog release];
     [currentAppPath release]; [currentManifestText release]; [currentAppPy release];
     [selectedNodeID release]; [authorLabel release]; [pendingBundlePath release];
-    [pendingFixError release]; [initialArgPath release]; [initialErrorPath release];
+    [pendingFixError release]; [initialArgPath release]; [initialErrorPath release]; [lastSentPrompt release];
     [super dealloc];
 }
 
@@ -692,6 +693,8 @@ static LMBarButton *bMakeButton(NSString *label, NSString *tip, id target, SEL a
     [aiSpinner setHidden:NO];
     [self syncActionButtons];
     [self appendChat:@"You" text:prompt];
+    [lastSentPrompt release];
+    lastSentPrompt = [prompt copy];
     [promptView setString:@""];
 
     const char *runEnv = getenv("XDG_RUNTIME_DIR");
@@ -756,6 +759,9 @@ static LMBarButton *bMakeButton(NSString *label, NSString *tip, id target, SEL a
             errText = [NSString stringWithFormat:@"%@\n%@", errText, detail];
         }
         [self appendChat:@"App Builder" text:errText];
+        if (![[[promptView textStorage] string] length] && [lastSentPrompt length]) {
+            [promptView setString:lastSentPrompt];
+        }
         [statusLabel setStringValue:bStr(res, @"error")];
         return;
     }

@@ -1821,6 +1821,17 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
             [NSNumber numberWithBool:NO], @"cancelled",
             [[panel URL] path] ?: @"", @"path", nil]);
     } else if ([kind isEqualToString:@"confirm"]) {
+        if (getenv("LUMEN_USERAPP_DUMP_STATE") && *getenv("LUMEN_USERAPP_DUMP_STATE") && [queuedPanelPaths count]) {
+            NSString *head = [queuedPanelPaths objectAtIndex:0];
+            if ([head isKindOfClass:[NSString class]] && [head hasPrefix:@"confirm:"]) {
+                BOOL ok = [head isEqualToString:@"confirm:yes"];
+                [queuedPanelPaths removeObjectAtIndex:0];
+                sendJSONOnFD(workerFD, [NSDictionary dictionaryWithObjectsAndKeys:
+                    @"panel_reply", @"op",
+                    [NSNumber numberWithBool:ok], @"confirmed", nil]);
+                return;
+            }
+        }
         NSAlert *alert = [[[NSAlert alloc] init] autorelease];
         [alert setMessageText:[title length] ? title : @"Are you sure?"];
         [alert setInformativeText:jStr(msg, @"explanation")];
@@ -2359,7 +2370,7 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
     if ([ntype isEqualToString:@"form"]) return [self formPreferredHeight:node unbounded:YES];
     if ([ntype isEqualToString:@"table"] || [ntype isEqualToString:@"list"]) return 190.0;
     if ([ntype isEqualToString:@"editor"]) return 140.0;
-    if ([ntype isEqualToString:@"markdown"] || [ntype isEqualToString:@"html_preview"]) return 200.0;
+    if ([ntype isEqualToString:@"markdown"] || [ntype isEqualToString:@"html_preview"]) return MAX(360.0, (CGFloat)jDouble(node, @"height", 360.0));
     if ([ntype isEqualToString:@"canvas"]) return MAX(240.0, (CGFloat)jDouble(node, @"height", 360.0));
     if ([ntype isEqualToString:@"stack"]) {
         BOOL horiz = [jStr(node, @"axis") isEqualToString:@"horizontal"];
@@ -2450,7 +2461,7 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
                 if ([ct isEqualToString:@"toolbar"]) fixedH += 40;
                 else if ([ct isEqualToString:@"segments"] || [ct isEqualToString:@"search"] || [ct isEqualToString:@"field"] || [ct isEqualToString:@"choice"] || [ct isEqualToString:@"switch"] || [ct isEqualToString:@"button"]) fixedH += 34;
                 else if ([ct isEqualToString:@"text"]) fixedH += 24;
-                else if ([ct isEqualToString:@"stack"] && [jStr(c, @"axis") isEqualToString:@"horizontal"]) fixedH += 68;
+                else if ([ct isEqualToString:@"stack"] && [jStr(c, @"axis") isEqualToString:@"horizontal"]) fixedH += [self naturalHeightForNode:c width:NSWidth(rect)];
                 else if ([ct isEqualToString:@"chart"]) fixedH += 160;
                 else if ([ct isEqualToString:@"image"]) fixedH += MAX(64.0, MIN(420.0, (CGFloat)jDouble(c, @"height", 148.0)));
                 else if ([ct isEqualToString:@"group"]) fixedH += [self naturalHeightForNode:c width:NSWidth(rect)];
@@ -2465,7 +2476,7 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
                 if ([ct isEqualToString:@"toolbar"]) h = 40;
                 else if ([ct isEqualToString:@"segments"] || [ct isEqualToString:@"search"] || [ct isEqualToString:@"field"] || [ct isEqualToString:@"choice"] || [ct isEqualToString:@"switch"] || [ct isEqualToString:@"button"]) h = 34;
                 else if ([ct isEqualToString:@"text"]) h = 24;
-                else if ([ct isEqualToString:@"stack"] && [jStr(c, @"axis") isEqualToString:@"horizontal"]) h = 68;
+                else if ([ct isEqualToString:@"stack"] && [jStr(c, @"axis") isEqualToString:@"horizontal"]) h = [self naturalHeightForNode:c width:NSWidth(rect)];
                 else if ([ct isEqualToString:@"chart"]) h = 160;
                 else if ([ct isEqualToString:@"image"]) h = MAX(64.0, MIN(420.0, (CGFloat)jDouble(c, @"height", 148.0)));
                 else if ([ct isEqualToString:@"group"]) h = [self naturalHeightForNode:c width:NSWidth(rect)];

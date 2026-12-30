@@ -706,7 +706,7 @@ def generate_app_turn(
                     'attempts': attempt_idx + 1,
                     'repaired': attempt_idx > 0,
                 }
-            problems = [f'app.py @app.init runtime failure: {init_err}. Fix the startup error and reply with the corrected SUMMARY, app.json, and app.py blocks.']
+            problems = [f'app.py @app.init runtime failure: {init_err}']
             attempt = parsed
             continue
         problems = [
