@@ -408,7 +408,7 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
     touchActive = YES; touchCancelled = NO; touchMoved = NO; touchID = tid; touchStart = p;
 }
 - (void)lumenTouchMoved:(int)tid point:(NSPoint)p time:(NSTimeInterval)time {
-    if (touchActive && tid == touchID && hypot(p.x - touchStart.x, p.y - touchStart.y) >= 8)
+    if (touchActive && tid == touchID && hypot(p.x - touchStart.x, p.y - touchStart.y) >= LMNavigationSlop)
         touchMoved = YES;
 }
 - (void)lumenTouchUp:(int)tid point:(NSPoint)p time:(NSTimeInterval)time {
@@ -417,9 +417,9 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
     if (touchCancelled) return;
     CGFloat dx = p.x - touchStart.x, dy = p.y - touchStart.y;
     NSPoint start = [self convertPoint:touchStart toView:[self superview]];
-    if (dy >= 48 && dy >= 1.6 * fabs(dx))
+    if (dy >= LMNavigationDistance / 2 && dy >= LMNavigationDominance * fabs(dx))
         [[self superview] performSelector:@selector(pullAt:) withObject:[NSValue valueWithPoint:start]];
-    else if (!touchMoved && hypot(dx, dy) < 8 && NSPointInRect(p, [self bounds]))
+    else if (!touchMoved && hypot(dx, dy) < LMNavigationSlop && NSPointInRect(p, [self bounds]))
         [[self superview] performSelector:@selector(tapAt:) withObject:[NSValue valueWithPoint:start]];
 }
 - (void)lumenTouchCancelled { touchActive = NO; touchCancelled = YES; }

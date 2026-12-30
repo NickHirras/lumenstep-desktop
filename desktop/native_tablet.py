@@ -3,7 +3,6 @@
 import dock_place
 
 ACTIONS = ('previous', 'next', 'home', 'overview')
-INTERNAL_CONNECTORS = ('edp', 'dsi', 'lvds', 'dpi')
 
 
 def output_for(desktop, outputs):
@@ -17,7 +16,7 @@ def output_for(desktop, outputs):
             and getattr(prefs, 'dodge', False) and dock_place.position(desktop) == 'bottom'):
         return ''
     return next((name for name in outputs
-                 if name.lower().partition('-')[0] in INTERNAL_CONNECTORS), '')
+                 if dock_place.tablet_policy(desktop, name) is not None), '')
 
 
 class NativeTablet:

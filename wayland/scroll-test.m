@@ -57,18 +57,17 @@ static CGFloat progress;
 - (NSPoint)convertPoint:(NSPoint)point toView:(NSView *)view { return point; }
 @end
 
-static BOOL modal;
+static BOOL modal, screenSwipe;
 
 @interface FakeWindow : NSObject
 @end
 @implementation FakeWindow
 - (BOOL)isVisible { return YES; }
 - (id)contentView { return [[[FakeContent alloc] init] autorelease]; }
-- (NSResponder *)firstResponder { return nil; }
 - (BOOL)lumenAcceptsScrollMomentum { return YES; }
 - (BOOL)lumenBeginNavigation:(NSInteger)value at:(NSPoint)point {
     if (!acceptNavigation) return NO;
-    assert(point.x == 100 && point.y == 430);
+    assert(point.x == (screenSwipe ? (value < 0 ? 1 : 199) : 100) && point.y == 430);
     direction = value;
     begun++;
     return YES;
@@ -238,6 +237,7 @@ static void testNavigation(struct window *window) {
 }
 
 static void testScreenNavigation(struct window *window) {
+    screenSwipe = YES;
     struct wl_surface *surface = (void *)window;
     window->surface = surface;
     window->toplevel = (void *)window;
@@ -279,6 +279,7 @@ static void testScreenNavigation(struct window *window) {
     config.keyboard_focus = NULL;
     send(&config, NULL, surface, -1, 0, 8);
     assert(begun == 4);
+    screenSwipe = NO;
 }
 
 int main(void) {

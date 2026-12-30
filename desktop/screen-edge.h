@@ -8,14 +8,13 @@
 #include "view.h"
 #include "workspaces.h"
 
-bool lumen_screen_navigation(struct view *, int, unsigned, unsigned);
-bool lumen_tablet_edges(bool *);
-void lumen_tablet_dismiss_keyboard(struct server *);
 static void handle_touch_down(struct wl_listener *, void *);
 
 static struct {
 	struct wlr_touch_down_event down;
 	struct wl_listener destroy;
+	struct seat *seat;
+	struct wlr_scene_node *original;
 	struct wl_event_source *timer;
 	uint64_t view_id;
 	double x, y, distance;
@@ -42,14 +41,13 @@ edge_target(struct seat *seat, bool *both)
 {
 	struct server *s = seat->server;
 	struct view *v = s->active_view;
-	if (!v || !v->mapped || v->minimized || !v->surface ||
+	if (!lumen_tablet_edges(both) || !v || !v->mapped || v->minimized || !v->surface ||
 			!output_is_usable(v->output) || !v->output->scene_output ||
 			v->output->wlr_output != lumen_tablet_default_touch_output(s) ||
 			seat->seat->keyboard_state.focused_surface != v->surface ||
 			s->input_mode != LAB_INPUT_STATE_PASSTHROUGH || s->session_lock_manager->locked ||
 			seat->seat->drag || wlr_seat_pointer_has_grab(seat->seat) ||
-			wlr_seat_keyboard_has_grab(seat->seat) || lumen_overview_is_open() ||
-			!lumen_tablet_edges(both)) return NULL;
+			wlr_seat_keyboard_has_grab(seat->seat) || lumen_overview_is_open()) return NULL;
 	return v;
 }
 
@@ -73,7 +71,7 @@ edge_cancel(struct seat *seat)
 static void
 edge_device_gone(struct wl_listener *listener, void *data)
 {
-	edge_reset();
+	edge_cancel(edge.seat);
 }
 
 /* A tap, vertical scroll, hold or second contact belongs to the client.
@@ -85,7 +83,10 @@ edge_release(void *data)
 	struct wlr_touch_down_event down = edge.down;
 	bool both;
 	struct view *v = edge_target(seat, &both);
-	bool same = v && v->lumen_id == edge.view_id;
+	double x, y, sx, sy;
+	wlr_cursor_absolute_to_layout_coords(seat->cursor, &down.touch->base, down.x, down.y, &x, &y);
+	bool same = v && v->lumen_id == edge.view_id && edge.x == x && edge.y == y &&
+		wlr_scene_node_at(&seat->server->scene->tree.node, x, y, &sx, &sy) == edge.original;
 	edge_reset();
 	if (same) {
 		edge.replaying = true;
@@ -136,6 +137,8 @@ edge_down(struct seat *seat, struct wlr_touch_down_event *event)
 	if (!edge.timer) return false;
 	wl_event_source_timer_update(edge.timer, 160);
 	edge.down = *event;
+	edge.original = node;
+	edge.seat = seat;
 	edge.destroy.notify = edge_device_gone;
 	wl_signal_add(&event->touch->base.events.destroy, &edge.destroy);
 	edge.x = x;

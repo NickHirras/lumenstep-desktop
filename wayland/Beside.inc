@@ -31,18 +31,13 @@ beside_navigation(void *data, struct lumen_beside_v1 *binding,
   if (direction != -1 && direction != 1) return;
   if (phase == 0)
     {
-      // There is no client contact point for a compositor-owned swipe.
-      // Anchor to focused content, or the center of the content view.
+      // Project the physical edge onto the window edge. The focused
+      // control (for example a pop-up) is not underneath this contact.
       NSView *root = [target contentView];
-      NSResponder *focus = [target firstResponder];
-      NSView *anchor = root;
-      if ([focus isKindOfClass:[NSView class]] &&
-          [(NSView *)focus isDescendantOf:root])
-        anchor = (NSView *)focus;
-      NSRect bounds = [anchor visibleRect];
+      NSRect bounds = [root visibleRect];
       if (NSIsEmptyRect(bounds)) return;
-      NSPoint point = [anchor convertPoint:NSMakePoint(NSMidX(bounds), NSMidY(bounds))
-                                  toView:nil];
+      CGFloat x = direction < 0 ? NSMinX(bounds) + 1 : NSMaxX(bounds) - 1;
+      NSPoint point = [root convertPoint:NSMakePoint(x, NSMidY(bounds)) toView:nil];
       if (!WLNavigationBegin(gesture, window, direction, point)) return;
     }
 

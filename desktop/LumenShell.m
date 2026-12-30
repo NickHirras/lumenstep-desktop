@@ -509,6 +509,9 @@ static void drawSearchText(NSString *query, NSString *marked, NSRect box, NSDict
     return name && [name isEqual:[tabletHandle output]] ? TabletHandleHeight : 0;
 }
 - (int)dockBottomMargin:(NSString *)name {
+    // A docked keyboard already reserves the handle below its keys.
+    NSDictionary *layout = [[dockState objectForKey:@"layouts"] objectForKey:name];
+    if (number(layout, @"keyboard")) return LMSizeDockMargin;
     return MAX(LMSizeDockMargin, [self tabletClearance:name]);
 }
 - (NSSize)keyboardRoom:(NSString *)name {
@@ -574,6 +577,9 @@ static void drawSearchText(NSString *query, NSString *marked, NSRect box, NSDict
     if (current && NSEqualSizes([current frame].size, [view frame].size) &&
         [(Dock *)[current contentView] dodge] == dodge && [(Dock *)[current contentView] appsOnly] == appsOnly &&
         (!![dockHandles objectForKey:name] == handle) && [(Dock *)[current contentView] edge] == edge) {
+        if (edge == DockBottom)
+            [GSCurrentServer() setDesktopMarginTop:0 right:0 bottom:bottom left:0 zone:-2
+                forWindow:[current windowNumber]];
         [self showDockHandle:name model:model];
         [view continueMotionFrom:(Dock *)[current contentView]];
         [current setContentView:view];

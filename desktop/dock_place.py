@@ -69,7 +69,7 @@ def tablet_policy(desktop, output: str) -> str | None:
     connector = output.lower() if isinstance(output, str) else ''
     internal = connector == 'headless-1' or connector.split('-', 1)[0] in ('edp', 'dsi', 'lvds', 'dpi')
     if internal and osk is not None and osk.as_tablet() is True:
-        return getattr(desktop.preferences, 'tablet_dock', 'automatic')
+        return getattr(getattr(desktop, 'preferences', None), 'tablet_dock', 'automatic')
     return None
 
 

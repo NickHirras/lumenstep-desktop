@@ -521,8 +521,14 @@ def _run_shell_integration():
     from testpointer import virtual_pointer as _virtual_pointer
 
     # 2. Mid-swipe glide trail across letter grid (pointer drag on OSK surface: h -> e -> l -> o).
-    # Landscape 1440x900 docked OSK height ~258 -> y0=642; alpha grid row1 y~717, row2 y~769, centered 1180px wide.
-    vp_sock, vp_move, vp_button = _virtual_pointer(1440, 900)
+    # The coordinates in this fixture are relative to a keyboard flush with
+    # the bottom of the screen. In tablet mode it clears the navigation handle.
+    import dock_place
+
+    def vp_move(x, y):
+        move(x, y - dock_place.CHEVRON)
+
+    vp_sock, move, vp_button = _virtual_pointer(1440, 900)
     try:
         vp_move(755, 769)
         pump(0.1)
@@ -657,7 +663,7 @@ def _run_shell_integration():
     tablet_cmd({'cmd': 'set_tablet_mode', 'enabled': True, 'has_touch': True})
     pump(3, lambda: desktop.osk.visible and not desktop.osk.manual_open)
     assert desktop.osk.payload()['keyboardMode'] == 'digits'
-    vp_sock, vp_move, vp_button = _virtual_pointer(1440, 900)
+    vp_sock, move, vp_button = _virtual_pointer(1440, 900)
     layers_send = desktop.layers.send
     states = []
 

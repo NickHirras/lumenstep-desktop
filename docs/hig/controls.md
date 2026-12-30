@@ -429,13 +429,17 @@ Use the controls that already explain the destination, such as **All chats** in 
 
 Mirror the physical gestures and their cues for a right-to-left surface. Keep keyboard and mouse commands stable. Natural and Traditional scrolling use the same finger movement for navigation. Offer **Swipe to go Back and Forward** in Touchpad settings, on by default. Leave edge scrolling available to people who choose it instead of two-finger scrolling.
 
+On a touchscreen, begin at the edge of the window or popover. In tablet mode the physical display edge also works across empty desktop space for the focused native window on that display. Back dismisses the on-screen keyboard first. Offer **Go Back from either screen edge** in **Input Devices → Touchscreen**. Keep Forward available through the window controls and shortcut. Leave other apps in control of their touches.
+
 The innermost participating surface owns the gesture from its start. Use the edge of the visible card for a popover. Never navigate a window behind it, even when Back is unavailable. Keep editing, selection tools, slider drags, tab strips, columns, horizontally scrollable content, zoomed pictures that can pan, handwriting and guest input in control of their own interactions. A scroll that reaches a boundary stays a scroll. Leave modified scrolling, pinch, momentum, mouse wheels and shell workspace gestures alone.
 
 Allow a swipe to start on read-only text, including selectable descriptions. A document that fits the viewport can accept a swipe even when the app reserves space for a horizontal scrollbar. Keep the scrollbar itself available for direct manipulation. A focused editor can allow swipes elsewhere if the destination leaves the editor, its draft and its selection intact. Keep swipes over the editor and keyboard movement with the editor.
 
 Use the shared navigation tokens. Begin a touchscreen swipe within 24 logical units of the edge. After 8 units of motion, require horizontal movement at least 1.6 times the vertical movement. Show a chevron and a short destination name. At 96 units change the cue to its active color. Navigate once on release. Pulling back below the threshold, interruption or a changed target cancels. With Reduce Motion, keep the cue stationary. Announce the resulting location through its normal focus and accessible name.
 
-**Acceptance.** In Store, open an app and swipe back over its description, then forward over the catalog. In Assistant, open a group, type a draft, swipe back over the chat list and forward over the conversation. Continue typing at the same caret in the same chat.
+**Acceptance.** In a floating Settings window, change pages and show the keyboard. Swipe in from the screen edge across the wallpaper. The first Back hides the keys, the next returns to the previous page and Forward revisits it. Reverse a swipe before release to stay put. Enable Back on both edges and repeat from the other side.
+
+In Store, open an app and swipe back over its description, then forward over the catalog. In Assistant, open a group, type a draft, swipe back over the chat list and forward over the conversation. Continue typing at the same caret in the same chat.
 
 In Preview, follow a link to another page of a PDF. At Fit, swipe over the page to go back. Zoom in until the page is wider than the window. The same gesture pans the page, even at the edge. Return to Fit and swipe forward to the linked page.
 

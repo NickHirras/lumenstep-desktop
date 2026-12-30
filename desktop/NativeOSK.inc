@@ -1663,6 +1663,7 @@ static const int OSKPointerID = -1; // Wayland touch slots are nonnegative.
 }
 - (void)reportDockedDepth:(int)depth {
     if (![activeOutput length]) return;
+    if (depth) depth += tabletClearance;
     sendEvent([NSDictionary dictionaryWithObjectsAndKeys:@"launcherDockKeyboard", @"kind",
         activeOutput, @"output", [NSNumber numberWithInt:depth], @"depth", nil]);
 }
@@ -1685,9 +1686,12 @@ static const int OSKPointerID = -1; // Wayland touch slots are nonnegative.
 - (void)setTabletClearance:(int)clearance onOutput:(NSString *)name {
     if (tabletClearance == clearance && (!win || [activeOutput isEqual:name])) return;
     tabletClearance = clearance;
-    if (win && !floating)
+    if (win && !floating) {
+        BOOL same = [activeOutput isEqual:name];
         [GSCurrentServer() setDesktopMarginTop:0 right:0
-            bottom:[activeOutput isEqual:name] ? clearance : 0 left:0 zone:-2 forWindow:[win windowNumber]];
+            bottom:same ? clearance : 0 left:0 zone:-2 forWindow:[win windowNumber]];
+        if (same || !clearance) [self reportDockedDepth:(int)ceil(NSHeight([win frame]))];
+    }
 }
 - (CGFloat)floatingWidth {
     return room.width > 2 * LMSpace2 ? MIN(LMSizeOskFloatWidth, room.width - 2 * LMSpace2)

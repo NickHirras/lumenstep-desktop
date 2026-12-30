@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Drive a headless session with a made-up touchscreen and touchpad. Pass
-# drag, glide, pinch, nav-files, menus or panel to run one session.
+# drag, glide, pinch, nav-files, tablet-edges, tablet-dock, menus or panel to run one session.
 # Needs ./lumen desktop-native-test or another run that built the image.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -10,6 +10,8 @@ toolchain=${LUMEN_TOOLCHAIN_IMAGE:-localhost/lumen-labwc-toolchain}
 root_out=$PWD/build/touch
 rm -rf "$root_out" && mkdir -p "$root_out"
 podman run --rm --network=none -v "$PWD/desktop:/desktop:ro" -v "$root_out:/out" "$toolchain" bash -ec '
+    gcc -Wall -Wextra -o /out/tablet-gesture-test /desktop/tablet-gesture-test.c -lm
+    /out/tablet-gesture-test
     gcc -shared -fPIC -O2 -Wall -Wextra -DWLR_USE_UNSTABLE -o /out/test-touch.so /desktop/test-touch.c \
         $(pkg-config --cflags wlroots-0.18 wayland-server) -ldl'
 run() {
@@ -46,7 +48,7 @@ run() {
     test -f "$out/passed" || { tail -20 "$out/labwc.log"; return 1; }
 }
 pids=()
-for part in ${*:-drag glide pinch nav-files menus panel}; do
+for part in ${*:-drag glide pinch nav-files menus panel tablet-edges tablet-dock}; do
     run "$part" &
     pids+=("$!")
 done

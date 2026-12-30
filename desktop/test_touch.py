@@ -490,6 +490,83 @@ def main():
         assert position() == (8, 8), position()
         print('Touch: floating keyboard tracks the finger, stays inside the Dock and recovers off-screen positions')
 
+    def tablet_edges():
+        desktop.osk.set_preference('osk.activation', 'manual')
+        desktop.settings.show()
+        pump(8, lambda: (window('LumenSettings') or {}).get('active'), 'Settings')
+        pump(.8)
+        w = window('LumenSettings')
+        assert w['x'] > 32
+        # Compare the page heading, away from focus and button feedback.
+        def heading(name):
+            pump(.35)
+            page = window('LumenSettings')
+            title = capture(name).crop((page['x'] + 240, page['y'] + 54,
+                                        page['x'] + 510, page['y'] + 108))
+            # The usable area and the heading inset change with the keyboard.
+            ink = title.convert('L').point(lambda v: 255 if v < 126 else 0)
+            assert ink.getbbox(), name
+            return ink.crop(ink.getbbox())
+        network = heading('network')
+        tap(w['x'] + 90, w['y'] + 304)
+        casting = heading('casting')
+        assert ImageChops.difference(network, casting).getbbox()
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
+            channel.connect(str(runtime / 'lumen-tablet.sock'))
+            channel.sendall(b'{"cmd":"set_tablet_mode","enabled":true,"has_touch":true}\n')
+        pump(4, lambda: desktop.layers.tablet.output, 'bottom handle')
+        pump(.6)
+        start = (5, 400)
+        end = (156, 400)
+        right = (WIDTH - 5, 400)
+        left = (WIDTH - 156, 400)
+        def expect(name, image):
+            actual = heading(name)
+            assert actual.size == image.size and not ImageChops.difference(actual, image).getbbox(), name
+        drag(start, end, start, held=.03)
+        expect('cancel', casting)
+        desktop.osk.show()
+        pump(.8)
+        capture('keyboard')
+        drag(start, end, held=.03)
+        assert not desktop.osk.visible
+        expect('dismiss', casting)
+        drag(start, end, held=.03, shot='screen-back-cue')
+        expect('screen-back', network)
+        drag(right, left, held=.03)
+        expect('screen-forward', casting)
+        desktop.osk.set_preference('osk.backBoth', True)
+        pump(.3)
+        drag(right, left, held=.03)
+        expect('either-edge', network)
+        middle = WIDTH // 2, HEIGHT - 10
+        desktop.open('Controls')
+        pump(8, lambda: (window('Gallery') or {}).get('active'), 'Controls')
+        pump(.6)
+        def stroke(dx, dy, pause=0):
+            finger('down', *middle)
+            pump(.04)
+            glide([middle, (middle[0] + dx, middle[1] + dy)])
+            pump(pause)
+            finger('up')
+            pump(.55)
+        stroke(160, 0)
+        pump(4, lambda: (window('LumenSettings') or {}).get('active'), 'previous window')
+        stroke(-160, 0)
+        pump(4, lambda: (window('Gallery') or {}).get('active'), 'next window')
+        stroke(0, -140, .4)
+        pump(4, lambda: desktop.switcher.overview.is_open, 'Overview')
+        capture('tablet-overview')
+        desktop.switcher.overview.send_cmd({'cmd': 'close'})
+        pump(.8)
+        stroke(0, -150)
+        pump(4, lambda: all(w.get('minimized') for w in desktop.switcher.live_windows), 'desktop')
+        capture('tablet-home')
+        stroke(0, -150)
+        pump(4, lambda: desktop.layers.launcher.search is not None, 'All Apps')
+        capture('tablet-all-apps')
+        print('Tablet screen navigation, dismiss, reversal, both edges, window switching, Overview and Home passed')
+
     def tablet_dock():
         import dock_place
 
@@ -583,9 +660,15 @@ def main():
         capture('tablet-dock-keyboard-open')
         desktop.preferences.update('position', 1)
         desktop.preferences.update('tabletDock', 0)
-        pump(3, lambda: probe.get_allocated_height() == work_area[1] - (HEIGHT - bottom) - 60,
+        pump(3, lambda: probe.get_allocated_height() == work_area[1] - (HEIGHT - bottom) - 24 - 60,
              'compact fixed Dock above the docked keyboard')
         capture('tablet-dock-keyboard-compact')
+        # Simulate a keyboard that leaves too little room for a full row.
+        desktop.layers.launcher.dispatch(dict(kind='launcherDockKeyboard',
+                                             output='HEADLESS-1', depth=HEIGHT - 130))
+        pump(3, lambda: probe.get_allocated_height() == work_area[1] - (HEIGHT - bottom) - 24,
+             'All Apps only without reserving another row')
+        capture('tablet-dock-keyboard-apps')
         desktop.osk.set_preference('osk.floating', True)
         pump(3, lambda: desktop.osk.visible and probe.get_allocated_height() == fixed_height,
              'regular fixed Dock when the keyboard floats')
@@ -720,7 +803,7 @@ def main():
         capture('panel-notifications')
         print('Panel: pulls, short and sideways cancellation, and tap', flush=True)
 
-    if sys.argv[2] in ('nav-files', 'tablet-dock', 'menus', 'panel'):
+    if sys.argv[2] in ('nav-files', 'tablet-edges', 'tablet-dock', 'menus', 'panel'):
         from unittest.mock import patch
         with patch.object(shell, 'choose_startup_app', return_value=None):
             desktop = shell.Desktop()
@@ -733,7 +816,7 @@ def main():
         compositor.sendall(b'{"cmd":"set_tablet_mode","enabled":false,"has_touch":true}\n')
     pump(3, lambda: desktop.osk.typing_keyboards == 1, 'a keyboard beside the touchscreen')
     {'drag': drags, 'glide': glides, 'nav-files': lambda: nav_files(desktop, pump, capture),
-     'tablet-dock': tablet_dock, 'menus': menus, 'panel': panel_pull}[sys.argv[2]]()
+     'tablet-edges': tablet_edges, 'tablet-dock': tablet_dock, 'menus': menus, 'panel': panel_pull}[sys.argv[2]]()
 
 
 if __name__ == '__main__':

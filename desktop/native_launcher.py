@@ -1076,6 +1076,14 @@ class NativeLauncher:
         length = dock_place.length(size, place)
         return length if place == 'bottom' else min(length, self.room.get(output, length))
 
+    def _bottom_offset(self, output):
+        # A docked keyboard includes the navigation handle in its depth.
+        if depth := self.keyboard_depth.get(output):
+            return depth
+        if getattr(getattr(self.layers, 'tablet', None), 'output', '') == output:
+            return dock_place.CHEVRON - dock_place.MARGIN
+        return 0
+
     def dock_drop_zone(self, out, x, y):
         """'trash' or 'pin' for a point over the Dock of a display, else None."""
         if out not in self.layers.sizes:
@@ -1102,7 +1110,7 @@ class NativeLauncher:
                 before_trash = len(pins) + len(trailing) + 1
                 trash = dock_place.INSET + before_trash * pitch + (dock_place.DIVIDER if trailing else 0)
         depth = dock_place.SLOT_MIN + 2 * dock_place.INSET if compact else dock_place.depth(size)
-        left, top, width, height = dock_place.frame(self.layers.sizes[out], place, depth, bar_length, keyboard)
+        left, top, width, height = dock_place.frame(self.layers.sizes[out], place, depth, bar_length, self._bottom_offset(out))
         if place == 'bottom':
             if top - 12 <= y <= self.layers.sizes[out][1] - keyboard and left - 8 <= x <= left + width + 8:
                 return 'trash' if x >= left + trash else 'pin'
@@ -1135,7 +1143,7 @@ class NativeLauncher:
             across, along = float(message.get('dockHeight', 0)), float(message.get('dockWidth', 0))
             if place != 'bottom':
                 across, along = along, across
-            dock_rect = dock_place.frame((ow, oh), place, across, along, self.keyboard_depth.get(out, 0))
+            dock_rect = dock_place.frame((ow, oh), place, across, along, self._bottom_offset(out))
             x = dock_rect[0] + float(message.get('dockX', 0))
             y = dock_rect[1] + dock_rect[3] - float(message.get('dockY', 0))  # AppKit counts from the bottom.
         else:
