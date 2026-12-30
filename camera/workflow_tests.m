@@ -4,6 +4,7 @@
 // Activity window LMProgress/LMTransferStatus, and Reduce Motion 0ms settle.
 #import "LCViews.h"
 #import "../kit/LumenScroll.h"
+#import "../kit/LumenNavigation.h"
 #include <assert.h>
 #include <stdlib.h>
 #include <string.h>
@@ -163,6 +164,23 @@ static BOOL childrenLeft(LCCameraController *app) { return [((Workflow *)app)->t
     assert(![[[self perform:@"open_photo" key:@"name" value:@"menu"] objectForKey:@"ok"] boolValue]);
     drain(3,scanningNow,self);
     assert(viewMode==LCModeLoupe && [[[self focusedItem] sourcePath] isEqual:first]);
+    // A swipe begun on one photo must not navigate a different photo if the
+    // selection changes before release, even though both say “Gallery”.
+    NSRect area = [surface bounds];
+    BOOL began = NO;
+    for (CGFloat y = 10; y < NSHeight(area) && !began; y += 20)
+        for (CGFloat x = 10; x < NSWidth(area) && !began; x += 20) {
+            NSPoint p = [surface convertPoint:NSMakePoint(x,y) toView:nil];
+            began = [window lumenBeginNavigation:LMNavigateBack at:p];
+        }
+    assert(began);
+    [window lumenUpdateNavigation:1];
+    NSUInteger originalFocus = [selection focusIndex];
+    [selection focusIndex:originalFocus == 0 ? 1 : 0];
+    assert(![[[self focusedItem] sourcePath] isEqual:first]);
+    [window lumenEndNavigation:YES];
+    assert(viewMode==LCModeLoupe);
+    [selection focusIndex:originalFocus];
     NSDictionary *context = [self lumenMCPContext], *photo = [context objectForKey:@"focused_photo"];
     assert([[context objectForKey:@"view_mode"] isEqual:@"loupe"] && [[context objectForKey:@"photo_count"] intValue]==2 &&
         [[context objectForKey:@"selected_count"] intValue]==1);

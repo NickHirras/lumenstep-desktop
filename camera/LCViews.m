@@ -1458,6 +1458,9 @@ static const CGFloat LCInspectorTextTop = 652;
     }
 }
 
+- (id)lumenNavigationIdentity {
+    return [[self focusedItem] itemId];
+}
 - (NSString *)lumenNavigationTitle:(NSInteger)direction at:(NSPoint)point {
     LCPhotoItem *photo = [self focusedItem];
     if ([NSApp keyWindow] != window || locationsPage || infoPage || !photo) return nil;
