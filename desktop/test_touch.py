@@ -377,7 +377,7 @@ def main():
         pump(4, lambda: not (studio / 'Launch Checklist.txt').exists(), 'the file to leave')
         pump(.8)
 
-        # Held still and lifted, the same item opens its menu. So do two fingers.
+        # Held still and lifted, the same item opens its menu.
         finger('down', *field)
         pump(.65)
         held = capture('held')
@@ -385,7 +385,8 @@ def main():
         pump(.5)
         assert changed(held, capture('menu-hold')), 'no menu after a hold'
         tap(x + 700, y + 600)
-        assert not changed(held, capture('menu-closed')), 'the menu stayed'
+        closed = capture('menu-closed')
+        assert not changed(held, closed), 'the menu stayed'
         finger('down', field[0] - 60, field[1])
         pump(.03)
         finger('down', field[0] + 60, field[1], 1)
@@ -394,8 +395,7 @@ def main():
         pump(.03)
         finger('up', touch_id=1)
         pump(.5)
-        assert changed(held, capture('menu-two-fingers')), 'no menu after a two-finger tap'
-        tap(x + 700, y + 600)
+        assert not changed(closed, capture('two-finger-tap')), 'a two-finger tap opened a menu'
 
         # One finger still scrolls when it does not rest first.
         drag((x + 400, y + 560), (x + 400, y + 330), held=.02)

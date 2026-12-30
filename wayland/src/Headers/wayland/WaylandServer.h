@@ -224,7 +224,11 @@ typedef struct _WaylandConfig
   BOOL touch_zoom_pending;
   int32_t touch_zoom_first, touch_zoom_second;
   CGFloat touch_zoom_span;
-  float touch_tap_x, touch_tap_y;
+  NSInteger touch_text_mode;
+  BOOL touch_defers_click;
+  BOOL touch_stopped_fling;
+  BOOL touch_hold_feedback;
+  NSPoint touch_point;
   BOOL touch_can_scroll_v;
   BOOL touch_can_scroll_h;
   BOOL touch_allow_long_press;

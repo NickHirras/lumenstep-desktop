@@ -2,7 +2,7 @@
 // Multi-touch forwarding for opt-in views (OSKView) and mouse synthesis for
 // every other AppKit view: double/triple-tap, one-finger drag-to-scroll with
 // LumenFling momentum, press and hold (then move to drag, or lift for a
-// secondary click), and two fingers to tap (secondary click) or scroll.
+// secondary click), and two fingers to pan or pinch.
 #import <AppKit/NSView.h>
 #import <AppKit/NSWindow.h>
 #import <AppKit/NSEvent.h>
@@ -25,10 +25,10 @@
 #define TOUCH_SLOP          10.0f  /* units a resting finger may wander */
 #define TOUCH_SCROLL_SLOP   8.0f
 #define TOUCH_HOLD          0.50   /* seconds until a press counts as held */
-#define TOUCH_TOGETHER      150    /* ms in which two fingers land as one tap */
 
 @interface NSView (LumenTouchInput)
 - (BOOL)lumenAcceptsMultiTouch;
+- (BOOL)lumenDefersTouchClick;
 - (BOOL)lumenAllowsTouchScroll;
 - (NSUInteger)lumenTouchScrollAxes;
 - (void)lumenTouchDown:(int)touchID point:(NSPoint)pt time:(NSTimeInterval)ts;
@@ -36,6 +36,17 @@
 - (void)lumenTouchUp:(int)touchID point:(NSPoint)pt time:(NSTimeInterval)ts;
 - (void)lumenTouchCancelled;
 @end
+
+@interface NSWindow (LumenTouchTextInput)
+- (NSInteger)lumenTouchTextBegin:(NSPoint)point count:(NSInteger)count;
+- (void)lumenTouchTextHold;
+- (void)lumenTouchTextMove:(NSPoint)point;
+- (void)lumenTouchTextEnd:(NSPoint)point cancel:(BOOL)cancel;
+- (void)lumenTouchHeldAt:(NSPoint)point active:(BOOL)active;
+@end
+
+// Return values of the theme window’s lumenTouchTextBegin:count: hook.
+enum { TouchTextNone, TouchTextCandidate, TouchTextCaptured };
 
 @interface NSObject (LumenTouchNavigationInput)
 - (NSInteger)lumenNavigationEdgeAt:(NSPoint)point;
@@ -219,16 +230,6 @@ touchFindSlot(WaylandConfig *cfg, int32_t touchId)
 }
 
 static BOOL
-touchWindowHasFinger(WaylandConfig *cfg, struct window *win)
-{
-  int i;
-  for (i = 0; i < 10; i++)
-    if (cfg->touch_slots[i].active && !cfg->touch_slots[i].target && !cfg->touch_slots[i].zoom_claimed
-        && cfg->touch_slots[i].window == win) return YES;
-  return NO;
-}
-
-static BOOL
 touchHasOtherContact(WaylandConfig *cfg, struct touch_slot *slot)
 {
   int i;
@@ -295,37 +296,32 @@ touchAddTimer(NSTimer *timer)
 }
 
 static BOOL
-touchHitDisallowsLongPress(NSView *hit)
+touchViewDisallowsLongPress(NSView *v)
 {
-  NSView *v;
-  for (v = hit; v; v = [v superview])
-    {
-      if ([v isKindOfClass:[NSSlider class]] || [v isKindOfClass:[NSScroller class]])
-        return YES;
-      NSString *cls = NSStringFromClass([v class]);
-      if ([cls isEqual:@"LMValueSlider"] || [cls isEqual:@"LMLevelSlider"]
-          || [cls isEqual:@"LumenHeader"])
-        return YES;
-    }
+  if ([v isKindOfClass:[NSSlider class]] || [v isKindOfClass:[NSScroller class]])
+    return YES;
+  NSString *cls = NSStringFromClass([v class]);
+  if ([cls isEqual:@"LMValueSlider"] || [cls isEqual:@"LMLevelSlider"]
+      || [cls isEqual:@"LumenHeader"])
+    return YES;
+  return NO;
+}
+
+static BOOL
+touchDefersClick(NSView *hit)
+{
+  NSView *view;
+  for (view = hit; view; view = [view superview])
+    if ([view respondsToSelector:@selector(lumenDefersTouchClick)] && [view lumenDefersTouchClick])
+      return YES;
   return NO;
 }
 
 static void
-touchProbeScrollAndHold(NSView *content, struct window *win, float sx, float sy,
-                        BOOL *canScrollV, BOOL *canScrollH, BOOL *allowLongPress)
+touchProbeScroll(NSView *hit, BOOL textCandidate, BOOL *canScrollV, BOOL *canScrollH)
 {
   *canScrollV = NO;
   *canScrollH = NO;
-  *allowLongPress = YES;
-  if (!content || ![content isKindOfClass:[NSView class]]) return;
-
-  NSPoint pt = [content convertPoint:NSMakePoint(sx, win->height - sy) fromView:nil];
-  NSView *hit = [content hitTest:pt];
-  if (!hit) return;
-
-  if (touchHitDisallowsLongPress(hit))
-    *allowLongPress = NO;
-
   BOOL explicitAllow = NO;
   BOOL blocked = NO;
   NSScrollView *scroll = nil;
@@ -339,35 +335,15 @@ touchProbeScrollAndHold(NSView *content, struct window *win, float sx, float sy,
           if (axes & 2) *canScrollH = YES;
           if (axes) return;
         }
-      if ([v respondsToSelector:@selector(lumenAllowsTouchScroll)]
-          && [v lumenAllowsTouchScroll])
-        {
-          explicitAllow = YES;
-        }
-      if (!explicitAllow)
-        {
-          if ([v isKindOfClass:[NSSlider class]] || [v isKindOfClass:[NSScroller class]]
-              || [v isKindOfClass:[NSTextField class]])
-            {
-              blocked = YES;
-            }
-          else if ([v isKindOfClass:[NSTextView class]] && [(NSTextView *)v isEditable])
-            {
-              blocked = YES;
-            }
-          else
-            {
-              NSString *cls = NSStringFromClass([v class]);
-              if ([cls isEqual:@"LMValueSlider"] || [cls isEqual:@"LMLevelSlider"]
-                  || [cls isEqual:@"LumenHeader"])
-                blocked = YES;
-            }
-        }
+      if (scroll) continue;
+      if ([v respondsToSelector:@selector(lumenAllowsTouchScroll)] && [v lumenAllowsTouchScroll])
+        explicitAllow = YES;
+      if (!explicitAllow &&
+          (touchViewDisallowsLongPress(v) || [v isKindOfClass:[NSTextField class]] ||
+           (!textCandidate && [v isKindOfClass:[NSTextView class]] && [(NSTextView *)v isEditable])))
+        blocked = YES;
       if ([v isKindOfClass:[NSScrollView class]])
-        {
-          scroll = (NSScrollView *)v;
-          break;
-        }
+        scroll = (NSScrollView *)v;
     }
   if (!scroll || blocked) return;
 
@@ -378,6 +354,27 @@ touchProbeScrollAndHold(NSView *content, struct window *win, float sx, float sy,
   NSSize clipSz = [clip bounds].size;
   if (docSz.height > clipSz.height + 1.0f) *canScrollV = YES;
   if (docSz.width > clipSz.width + 1.0f) *canScrollH = YES;
+}
+
+static void
+touchEndText(WaylandConfig *cfg, BOOL cancel)
+{
+  if (!cfg->touch_text_mode) return;
+  cfg->touch_text_mode = TouchTextNone;
+  NSWindow *window = GSWindowWithNumber(cfg->touch_primary_win->window_id);
+  [window lumenTouchTextEnd:cfg->touch_point cancel:cancel];
+}
+
+static void
+touchHoldFeedback(WaylandConfig *cfg, BOOL active)
+{
+  if (cfg->touch_hold_feedback == active) return;
+  cfg->touch_hold_feedback = active;
+  struct window *win = cfg->touch_primary_win;
+  NSWindow *window = GSWindowWithNumber(win->window_id);
+  if ([window respondsToSelector:@selector(lumenTouchHeldAt:active:)])
+    [window lumenTouchHeldAt:NSMakePoint(cfg->touch_down_x, win->height - cfg->touch_down_y)
+                     active:active];
 }
 
 static void
@@ -437,9 +434,17 @@ touchSecondaryClick(WaylandConfig *cfg, float sx, float sy, uint32_t time, uint3
   WaylandConfig *cfg = [[timer userInfo] pointerValue];
   cfg->touch_hold_timer = nil;
   if (!cfg->has_primary_touch || cfg->touch_moved) return;
+  cfg->last_touch_tap_time = 0;
+  if (cfg->touch_text_mode == TouchTextCandidate)
+    {
+      cfg->touch_text_mode = TouchTextCaptured;
+      cfg->touch_navigation_candidate = 0;
+      [GSWindowWithNumber(cfg->touch_primary_win->window_id) lumenTouchTextHold];
+      return;
+    }
   touchFlushPendingDown(cfg);
   cfg->touch_held = YES;
-  cfg->last_touch_tap_time = 0;
+  touchHoldFeedback(cfg, YES);
 }
 @end
 
@@ -448,9 +453,13 @@ touchResetPrimaryState(WaylandConfig *cfg)
 {
   WLNavigationEnd(&cfg->touch_navigation, NO);
   touchCancelTimers(cfg);
+  touchHoldFeedback(cfg, NO);
+  touchEndText(cfg, YES);
   cfg->has_primary_touch = NO;
   cfg->primary_touch_id = -1;
   cfg->touch_primary_win = NULL;
+  cfg->touch_defers_click = NO;
+  cfg->touch_stopped_fling = NO;
   cfg->touch_pending_down = NO;
   cfg->touch_sent_down = NO;
   cfg->touch_scrolling = NO;
@@ -532,33 +541,18 @@ WLTouchClear(WaylandConfig *cfg)
 {
   if (cfg->zoom.touch) WLZoomCancel(cfg);
   int i;
-  touchCancelTimers(cfg);
+  if (cfg->has_primary_touch)
+    {
+      cfg->last_touch_tap_time = 0;
+      touchCancelActiveMouse(cfg);
+      if (cfg->touch_scrolling) WLScrollCancel(cfg);
+    }
   for (i = 0; i < 10; i++)
     {
-      if (!cfg->touch_slots[i].active) continue;
-      struct window *win = cfg->touch_slots[i].window;
-      if (win)
-        {
-          if (cfg->touch_slots[i].target)
-            touchCancelTarget(cfg, cfg->touch_slots[i].target);
-          else if (cfg->touch_slots[i].id == cfg->primary_touch_id)
-            {
-              if (cfg->touch_scrolling)
-                {
-                  WLScrollTouchFrame(cfg, win, cfg->touch_slots[i].x,
-                                     cfg->touch_slots[i].y,
-                                     cfg->touch_slots[i].time, 0, 0, YES);
-                }
-              else if (cfg->touch_sent_down)
-                {
-                  touchPostMouse(cfg, win, NSLeftMouseUp,
-                                 cfg->touch_slots[i].x, cfg->touch_slots[i].y,
-                                 cfg->touch_slots[i].time, cfg->event_serial,
-                                 cfg->touch_click_count, BTN_LEFT);
-                }
-            }
-        }
-      cfg->touch_slots[i] = (struct touch_slot){0};
+      if (cfg->touch_slots[i].target)
+        touchCancelTarget(cfg, cfg->touch_slots[i].target);
+      else
+        cfg->touch_slots[i] = (struct touch_slot){0};
     }
   touchResetPrimaryState(cfg);
 }
@@ -599,6 +593,24 @@ touch_handle_down(void *data, struct wl_touch *wl_touch, uint32_t serial,
     {
       cfg->touch_navigation_candidate = NO;
       WLNavigationEnd(&cfg->touch_navigation, NO);
+      if (cfg->touch_text_mode == TouchTextCaptured)
+        {
+          // A handle or toolbar drag has already claimed the gesture.
+          touchResetPrimaryState(cfg);
+          return;
+        }
+      if (cfg->touch_text_mode == TouchTextCandidate)
+        {
+          touchCancelTimers(cfg);
+          touchEndText(cfg, YES);
+          cfg->last_touch_tap_time = 0;
+          if (!cfg->has_primary_touch) return;
+        }
+      if (cfg->touch_defers_click)
+        {
+          cfg->touch_pending_down = NO;
+          cfg->last_touch_tap_time = 0;
+        }
     }
   if (touchViewAcceptsMulti(target))
     {
@@ -616,6 +628,7 @@ touch_handle_down(void *data, struct wl_touch *wl_touch, uint32_t serial,
     }
   if (!cfg->has_primary_touch)
     {
+      BOOL stoppingFling = cfg->pointer.scroll.momentum && cfg->pointer.scroll.window == win;
       WLScrollCancel(cfg);
       cfg->has_primary_touch = YES;
       cfg->primary_touch_id = touchId;
@@ -626,6 +639,7 @@ touch_handle_down(void *data, struct wl_touch *wl_touch, uint32_t serial,
       cfg->touch_down_y = sy;
       cfg->touch_last_x = sx;
       cfg->touch_last_y = sy;
+      cfg->touch_point = point;
 
       // Multi-tap detection with finger-friendly 380 ms / 20 pt window.
       if (cfg->last_touch_tap_time > 0
@@ -644,12 +658,29 @@ touch_handle_down(void *data, struct wl_touch *wl_touch, uint32_t serial,
       cfg->last_touch_tap_x = sx;
       cfg->last_touch_tap_y = sy;
 
-      BOOL canV = NO, canH = NO, allowHold = YES;
-      touchProbeScrollAndHold(content, win, sx, sy, &canV, &canH, &allowHold);
+      NSWindow *appWindow = GSWindowWithNumber(win->window_id);
+      cfg->touch_defers_click = touchDefersClick(target);
+      cfg->touch_stopped_fling = cfg->touch_defers_click && stoppingFling;
+      if ([appWindow respondsToSelector:@selector(lumenTouchTextBegin:count:)])
+        {
+          NSInteger mode = [appWindow lumenTouchTextBegin:point count:cfg->touch_click_count];
+          if (!cfg->has_primary_touch || cfg->touch_primary_win != win) return;
+          cfg->touch_text_mode = mode;
+          if (mode == TouchTextCaptured)
+            {
+              cfg->last_touch_tap_time = 0;
+              return;
+            }
+        }
+      BOOL canV, canH;
+      touchProbeScroll(target, cfg->touch_text_mode == TouchTextCandidate, &canV, &canH);
+      BOOL allowHold = !cfg->touch_defers_click;
+      NSView *view;
+      for (view = target; view && allowHold; view = [view superview])
+        if (touchViewDisallowsLongPress(view)) allowHold = NO;
       cfg->touch_can_scroll_v = canV;
       cfg->touch_can_scroll_h = canH;
       cfg->touch_allow_long_press = allowHold;
-      id appWindow = GSWindowWithNumber(win->window_id);
       if (allowHold && !canH && cfg->touch_click_count == 1 && !touchHasOtherContact(cfg, slot)
           && [appWindow respondsToSelector:@selector(lumenBeginNavigation:at:)])
         {
@@ -661,7 +692,11 @@ touch_handle_down(void *data, struct wl_touch *wl_touch, uint32_t serial,
             cfg->touch_navigation_candidate = 1;
         }
 
-      if (canV || canH || cfg->touch_navigation_candidate)
+      if (cfg->touch_text_mode == TouchTextCandidate)
+        cfg->touch_pending_down = NO;
+      else if (cfg->touch_defers_click)
+        cfg->touch_pending_down = !cfg->touch_stopped_fling;
+      else if (canV || canH || cfg->touch_navigation_candidate)
         {
           cfg->touch_pending_down = YES;
           cfg->touch_sent_down = NO;
@@ -683,7 +718,7 @@ touch_handle_down(void *data, struct wl_touch *wl_touch, uint32_t serial,
                          cfg->touch_click_count, BTN_LEFT);
         }
 
-      if (allowHold && cfg->touch_click_count == 1)
+      if (cfg->touch_text_mode == TouchTextCandidate || (allowHold && cfg->touch_click_count == 1))
         {
           cfg->touch_hold_timer = [NSTimer timerWithTimeInterval:TOUCH_HOLD
               target:[LumenTouchTimerTarget class]
@@ -695,26 +730,17 @@ touch_handle_down(void *data, struct wl_touch *wl_touch, uint32_t serial,
     }
   else if (!cfg->touch_moved && !cfg->touch_two_finger && win == cfg->touch_primary_win)
     {
-      // Two resting fingers act as they do on a touchpad: lifting them is a
-      // secondary click and moving them scrolls. Once the first finger scrolls
-      // or drags, another one is a stray touch.
+      // A second contact can pan or pinch. Lifting both without moving
+      // never clicks.
       touchCancelTimers(cfg);
       touchCancelActiveMouse(cfg);
+      cfg->touch_held = NO;
+      touchHoldFeedback(cfg, NO);
+      if (!cfg->has_primary_touch) return;
       cfg->last_touch_tap_time = 0;
       cfg->touch_two_finger = YES;
-      cfg->touch_can_scroll_v = cfg->touch_can_scroll_h = YES;
-      // Fingers that land together straddle their target. One that joins
-      // later leaves the target under the first.
-      if (time - cfg->touch_down_time <= TOUCH_TOGETHER)
-        {
-          cfg->touch_tap_x = (cfg->touch_down_x + sx) / 2;
-          cfg->touch_tap_y = (cfg->touch_down_y + sy) / 2;
-        }
-      else
-        {
-          cfg->touch_tap_x = cfg->touch_down_x;
-          cfg->touch_tap_y = cfg->touch_down_y;
-        }
+      if (!cfg->touch_defers_click)
+        cfg->touch_can_scroll_v = cfg->touch_can_scroll_h = YES;
       NSPoint midpoint = NSMakePoint((cfg->touch_down_x + sx) / 2,
                                       win->height - (cfg->touch_down_y + sy) / 2);
       // Compare span and midpoint only after all contacts in a frame move.
@@ -734,6 +760,19 @@ touch_handle_down(void *data, struct wl_touch *wl_touch, uint32_t serial,
 }
 
 static void
+touchScrollFrame(WaylandConfig *cfg, struct window *win, float x, float y,
+                 uint32_t time, double dx, double dy, BOOL stop)
+{
+  // Keep wheel delivery on the original menu even if the finger leaves it.
+  if (cfg->touch_defers_click)
+    {
+      x = cfg->touch_down_x;
+      y = cfg->touch_down_y;
+    }
+  WLScrollTouchFrame(cfg, win, x, y, time, dx, dy, stop);
+}
+
+static void
 touch_handle_up(void *data, struct wl_touch *wl_touch, uint32_t serial,
                 uint32_t time, int32_t touchId)
 {
@@ -744,7 +783,6 @@ touch_handle_up(void *data, struct wl_touch *wl_touch, uint32_t serial,
   if (!slot) return;
   struct window *win = slot->window;
   float sx = slot->x, sy = slot->y;
-  BOOL wandered = hypotf(sx - slot->start_x, sy - slot->start_y) > TOUCH_SLOP;
   slot->active = NO;
   slot->window = NULL;
 
@@ -766,21 +804,6 @@ touch_handle_up(void *data, struct wl_touch *wl_touch, uint32_t serial,
       return;
     }
 
-  if (cfg->touch_two_finger && !cfg->touch_moved && win == cfg->touch_primary_win)
-    {
-      // The last finger to lift completes the tap, so that a menu it opens
-      // never sees a release meant for the window below.
-      if (wandered) cfg->touch_moved = YES;
-      if (touchWindowHasFinger(cfg, win) && !cfg->touch_moved) return;
-      if (!cfg->touch_moved)
-        touchSecondaryClick(cfg, cfg->touch_tap_x, cfg->touch_tap_y, time, serial);
-      if (!touchWindowHasFinger(cfg, win))
-        {
-          touchResetPrimaryState(cfg);
-          return;
-        }
-    }
-
   if (cfg->has_primary_touch && cfg->primary_touch_id == touchId)
     {
       if (cfg->touch_navigation_claimed)
@@ -793,15 +816,21 @@ touch_handle_up(void *data, struct wl_touch *wl_touch, uint32_t serial,
           WLNavigationEnd(&gesture, commit);
           return;
         }
-      if (cfg->touch_scrolling)
+      if (cfg->touch_text_mode)
         {
-          WLScrollTouchFrame(cfg, win, sx, sy, time, 0, 0, YES);
+          cfg->touch_point = NSMakePoint(sx, win->height - sy);
+          touchEndText(cfg, cfg->touch_text_mode == TouchTextCandidate && cfg->touch_moved);
+          if (!cfg->has_primary_touch) return;
+        }
+      else if (cfg->touch_scrolling)
+        {
+          touchScrollFrame(cfg, win, sx, sy, time, 0, 0, YES);
         }
       else if (cfg->touch_held && !cfg->touch_moved && WLInputSetting(@"longPress"))
         {
           touchSecondaryClick(cfg, cfg->touch_down_x, cfg->touch_down_y, time, serial);
         }
-      else if (!cfg->touch_two_finger)
+      else if (!cfg->touch_two_finger && (!cfg->touch_defers_click || !cfg->touch_moved))
         {
           if (cfg->touch_pending_down)
             touchFlushPendingDown(cfg);
@@ -809,6 +838,8 @@ touch_handle_up(void *data, struct wl_touch *wl_touch, uint32_t serial,
             touchPostMouse(cfg, win, NSLeftMouseUp, sx, sy, time, serial,
                            cfg->touch_click_count, BTN_LEFT);
         }
+      if (cfg->touch_stopped_fling || (cfg->touch_defers_click && cfg->touch_moved))
+        cfg->last_touch_tap_time = 0;
       touchResetPrimaryState(cfg);
     }
 }
@@ -840,6 +871,12 @@ touch_handle_motion(void *data, struct wl_touch *wl_touch, uint32_t time,
   if (cfg->touch_zoom_pending) return;
   if (cfg->has_primary_touch && cfg->primary_touch_id == touchId)
     {
+      cfg->touch_point = NSMakePoint(sx, win->height - sy);
+      if (cfg->touch_text_mode == TouchTextCaptured)
+        {
+          [GSWindowWithNumber(win->window_id) lumenTouchTextMove:cfg->touch_point];
+          return;
+        }
       float totalDx = sx - cfg->touch_down_x;
       float totalDy = sy - cfg->touch_down_y;
       if (cfg->touch_navigation_candidate && MAX(fabsf(totalDx), fabsf(totalDy)) >= LMNavigationSlop)
@@ -856,6 +893,7 @@ touch_handle_motion(void *data, struct wl_touch *wl_touch, uint32_t time,
               cfg->last_touch_tap_time = 0;
               touchCancelTimers(cfg);
               touchCancelActiveMouse(cfg);
+              touchEndText(cfg, YES);
             }
           else if (!cfg->touch_can_scroll_v && !cfg->touch_can_scroll_h)
             touchFlushPendingDown(cfg);
@@ -876,6 +914,8 @@ touch_handle_motion(void *data, struct wl_touch *wl_touch, uint32_t time,
           cfg->last_touch_tap_time = 0;
           [cfg->touch_hold_timer invalidate];
           cfg->touch_hold_timer = nil;
+          touchHoldFeedback(cfg, NO);
+          if (!cfg->has_primary_touch) return;
         }
 
       if (cfg->touch_scrolling)
@@ -884,7 +924,7 @@ touch_handle_motion(void *data, struct wl_touch *wl_touch, uint32_t time,
           double sdy = cfg->touch_can_scroll_v ? (double)(cfg->touch_last_y - sy) : 0.0;
           cfg->touch_last_x = sx;
           cfg->touch_last_y = sy;
-          WLScrollTouchFrame(cfg, win, sx, sy, time, sdx, sdy, NO);
+          touchScrollFrame(cfg, win, sx, sy, time, sdx, sdy, NO);
           return;
         }
 
@@ -897,11 +937,13 @@ touch_handle_motion(void *data, struct wl_touch *wl_touch, uint32_t time,
           cfg->touch_moved = YES;
           cfg->last_touch_tap_time = 0;
           touchCancelActiveMouse(cfg);
+          touchEndText(cfg, YES);
+          if (!cfg->has_primary_touch) return;
           double sdx = cfg->touch_can_scroll_h ? (double)(cfg->touch_down_x - sx) : 0.0;
           double sdy = cfg->touch_can_scroll_v ? (double)(cfg->touch_down_y - sy) : 0.0;
           cfg->touch_last_x = sx;
           cfg->touch_last_y = sy;
-          WLScrollTouchFrame(cfg, win, sx, sy, time, sdx, sdy, NO);
+          touchScrollFrame(cfg, win, sx, sy, time, sdx, sdy, NO);
           return;
         }
 

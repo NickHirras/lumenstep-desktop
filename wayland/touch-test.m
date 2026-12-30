@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Verify wl_touch mouse synthesis, double-tap, press and hold to drag or open a
-// menu, two-finger tap and scroll, 1-finger drag-scroll, multi-touch slot
+// menu, two-finger tap cancellation and scroll, 1-finger drag-scroll, multi-touch slot
 // delivery, seat capability removal cleanup and what counts as a password field,
 // without physical touch hardware.
 #import <AppKit/AppKit.h>
@@ -52,10 +52,19 @@ static NSMutableArray *multiEvents;
 static BOOL acceptMulti;
 static BOOL useScrollWin;
 static int touches;
+static NSInteger textMode;
+static NSMutableArray *textEvents;
+static BOOL deferMenu;
+static unsigned heldUpdates;
 
 @interface TouchTestView : NSObject
 @end
 @implementation TouchTestView
+- (void)lumenTouchHeldAt:(NSPoint)point active:(BOOL)active {
+  assert(NSEqualPoints(point, NSMakePoint(100, 200)));
+  assert(active == (heldUpdates % 2 == 0));
+  heldUpdates++;
+}
 - (id)contentView { return self; }
 - (NSPoint)convertPoint:(NSPoint)pt fromView:(id)v { (void)v; return pt; }
 - (BOOL)lumenAcceptsMultiTouch { return acceptMulti; }
@@ -91,6 +100,8 @@ static CGFloat edgeProgress;
 @interface ZoomTestView : NSView
 @end
 @implementation ZoomTestView
+- (BOOL)lumenDefersTouchClick { return deferMenu; }
+- (NSUInteger)lumenTouchScrollAxes { return deferMenu ? 1 : 0; }
 - (NSWindow *)window { return zoomEnabled ? (NSWindow *)scrollWin : [super window]; }
 - (CGFloat)lumenZoomScale { return zoomEnabled ? zoomScale : 0; }
 - (void)lumenSetZoom:(CGFloat)scale at:(NSPoint)point phase:(NSInteger)phase {
@@ -112,7 +123,20 @@ static CGFloat edgeProgress;
   return self;
 }
 - (id)contentView { return _sv; }
+- (NSInteger)lumenTouchTextBegin:(NSPoint)point count:(NSInteger)count {
+  if (textMode)
+    [textEvents addObject:[NSString stringWithFormat:@"begin:%ld:%.0f,%.0f", (long)count, point.x, point.y]];
+  return textMode;
+}
+- (void)lumenTouchTextHold { [textEvents addObject:@"hold"]; }
+- (void)lumenTouchTextMove:(NSPoint)point {
+  [textEvents addObject:[NSString stringWithFormat:@"move:%.0f,%.0f", point.x, point.y]];
+}
+- (void)lumenTouchTextEnd:(NSPoint)point cancel:(BOOL)cancel {
+  [textEvents addObject:[NSString stringWithFormat:@"end:%d:%.0f,%.0f", cancel, point.x, point.y]];
+}
 - (id)attachedSheet { return nil; }
+- (BOOL)lumenAcceptsScrollMomentum { return deferMenu; }
 - (NSInteger)lumenNavigationEdgeAt:(NSPoint)point {
   if (!canNavigate) return 0;
   if (useInsetEdge) return point.x == 200 ? -1 : 0;
@@ -153,6 +177,14 @@ NSWindow *GSWindowWithNumber(NSInteger num) {
   if (num != 1) return nil;
   return (NSWindow *)(useScrollWin ? (id)scrollWin : (id)fakeWin);
 }
+
+@interface TouchTestApp : NSObject
+@end
+@implementation TouchTestApp
+- (NSWindow *)windowWithWindowNumber:(NSInteger)number {
+  return GSWindowWithNumber(number);
+}
+@end
 
 static struct wl_resource *serverSeat;
 static void release(struct wl_client *c, struct wl_resource *r) { (void)c; wl_resource_destroy(r); }
@@ -264,6 +296,7 @@ int main(void) {
   NSAutoreleasePool *pool = [NSAutoreleasePool new];
   mouseEvents = [NSMutableArray new];
   multiEvents = [NSMutableArray new];
+  textEvents = [NSMutableArray new];
   fakeWin = [TouchTestView new];
 
   // Build a headless NSScrollView with tall content & child button (no display server needed).
@@ -343,9 +376,9 @@ int main(void) {
   touch_listener.down(&cfg, cfg.touch, 20, 3000, surface, 0, wl_fixed_from_int(100), wl_fixed_from_int(100));
   touch_listener.motion(&cfg, cfg.touch, 3100, 0, wl_fixed_from_int(104), wl_fixed_from_int(97));
   spinRunLoop(0.58);
-  assert([mouseEvents count] == 1);
+  assert([mouseEvents count] == 1 && heldUpdates == 1);
   touch_listener.up(&cfg, cfg.touch, 21, 3580, 0);
-  assert([mouseEvents count] == 4);
+  assert([mouseEvents count] == 4 && heldUpdates == 2);
   assert([[mouseEvents objectAtIndex:0] isEqual:@"1:1:100,200"]);
   assert([[mouseEvents objectAtIndex:1] isEqual:@"2:0:-1000,1300"]);
   assert([[mouseEvents objectAtIndex:2] isEqual:@"3:1:100,200"]);
@@ -364,27 +397,25 @@ int main(void) {
   assert([[mouseEvents objectAtIndex:1] isEqual:@"2:1:100,200"]);
   unlink([settings fileSystemRepresentation]);
 
-  // Two fingers that tap together click between them, once both have lifted.
+  // A two-finger tap cancels the original press.
   [mouseEvents removeAllObjects];
   touch_listener.down(&cfg, cfg.touch, 24, 4400, surface, 0, wl_fixed_from_int(100), wl_fixed_from_int(100));
   touch_listener.down(&cfg, cfg.touch, 25, 4420, surface, 1, wl_fixed_from_int(180), wl_fixed_from_int(120));
   touch_listener.up(&cfg, cfg.touch, 26, 4500, 0);
   assert([mouseEvents count] == 2);
   touch_listener.up(&cfg, cfg.touch, 27, 4520, 1);
-  assert([mouseEvents count] == 4);
+  assert([mouseEvents count] == 2);
   assert([[mouseEvents objectAtIndex:1] isEqual:@"2:0:-1000,1300"]);
-  assert([[mouseEvents objectAtIndex:2] isEqual:@"3:1:140,190"]);
-  assert([[mouseEvents objectAtIndex:3] isEqual:@"4:1:140,190"]);
   assert(!cfg.has_primary_touch);
 
-  // A second finger that joins later leaves the target under the first, and
-  // two fingers scroll where one would drag.
+  // The other release order also cancels the press. Moving two fingers scrolls.
   [mouseEvents removeAllObjects];
   touch_listener.down(&cfg, cfg.touch, 28, 4600, surface, 0, wl_fixed_from_int(100), wl_fixed_from_int(100));
   touch_listener.down(&cfg, cfg.touch, 29, 4900, surface, 1, wl_fixed_from_int(180), wl_fixed_from_int(120));
   touch_listener.up(&cfg, cfg.touch, 30, 4950, 1);
   touch_listener.up(&cfg, cfg.touch, 31, 4960, 0);
-  assert([[mouseEvents objectAtIndex:2] isEqual:@"3:1:100,200"]);
+  assert([mouseEvents count] == 2);
+  assert([[mouseEvents lastObject] isEqual:@"2:0:-1000,1300"]);
   [mouseEvents removeAllObjects];
   touch_listener.down(&cfg, cfg.touch, 32, 4970, surface, 0, wl_fixed_from_int(100), wl_fixed_from_int(200));
   touch_listener.down(&cfg, cfg.touch, 33, 4975, surface, 1, wl_fixed_from_int(180), wl_fixed_from_int(200));
@@ -503,6 +534,70 @@ int main(void) {
   [mouseEvents removeAllObjects];
   canNavigate = NO;
 
+  // Text taps, holds, captures and interruptions use only the window callbacks.
+  textMode = 1;
+  touch_listener.down(&cfg, cfg.touch, 61, 12000, surface, 0, wl_fixed_from_int(100), wl_fixed_from_int(200));
+  spinRunLoop(0.15);
+  assert([textEvents count] == 1 && ![mouseEvents count]);
+  touch_listener.up(&cfg, cfg.touch, 62, 12200, 0);
+  assert([[textEvents lastObject] isEqual:@"end:0:100,100"]);
+  touch_listener.down(&cfg, cfg.touch, 63, 12300, surface, 0, wl_fixed_from_int(100), wl_fixed_from_int(200));
+  assert([[textEvents lastObject] isEqual:@"begin:2:100,100"]);
+  spinRunLoop(0.58);
+  assert([[textEvents lastObject] isEqual:@"hold"]);
+  touch_listener.motion(&cfg, cfg.touch, 12900, 0, wl_fixed_from_int(140), wl_fixed_from_int(160));
+  assert([[textEvents lastObject] isEqual:@"move:140,140"]);
+  touch_listener.up(&cfg, cfg.touch, 64, 12920, 0);
+  assert([[textEvents lastObject] isEqual:@"end:0:140,140"]);
+  assert(![mouseEvents count]);
+
+  touch_listener.down(&cfg, cfg.touch, 65, 13000, surface, 0, wl_fixed_from_int(100), wl_fixed_from_int(200));
+  touch_listener.motion(&cfg, cfg.touch, 13016, 0, wl_fixed_from_int(100), wl_fixed_from_int(170));
+  assert([[textEvents lastObject] isEqual:@"end:1:100,130"]);
+  assert([[mouseEvents lastObject] isEqual:@"scroll:0,-30"]);
+  touch_listener.cancel(&cfg, cfg.touch);
+  [mouseEvents removeAllObjects];
+
+  touch_listener.down(&cfg, cfg.touch, 66, 14000, surface, 0, wl_fixed_from_int(100), wl_fixed_from_int(200));
+  touch_listener.down(&cfg, cfg.touch, 67, 14010, surface, 1, wl_fixed_from_int(160), wl_fixed_from_int(200));
+  assert([[textEvents lastObject] isEqual:@"end:1:100,100"]);
+  touch_listener.up(&cfg, cfg.touch, 68, 14020, 0);
+  touch_listener.up(&cfg, cfg.touch, 69, 14030, 1);
+  assert(![mouseEvents count]);
+
+  textMode = 2;
+  touch_listener.down(&cfg, cfg.touch, 70, 15000, surface, 0, wl_fixed_from_int(100), wl_fixed_from_int(200));
+  touch_listener.motion(&cfg, cfg.touch, 15016, 0, wl_fixed_from_int(100), wl_fixed_from_int(160));
+  assert([[textEvents lastObject] isEqual:@"move:100,140"]);
+  WLTouchForgetWindow(&cfg, &win);
+  assert([[textEvents lastObject] isEqual:@"end:1:100,140"] && ![mouseEvents count]);
+  textMode = 0;
+
+  // An ancestor defers menu clicks through the hold deadline. The scroll
+  // stays over the original column and the first tap only stops its coast.
+  NSApplication *previousApp = NSApp;
+  NSApp = (NSApplication *)[TouchTestApp new];
+  deferMenu = YES;
+  touch_listener.down(&cfg, cfg.touch, 71, 16000, surface, 0, wl_fixed_from_int(80), wl_fixed_from_int(240));
+  spinRunLoop(0.58);
+  assert(![mouseEvents count]);
+  touch_listener.up(&cfg, cfg.touch, 72, 16600, 0);
+  assert([mouseEvents count] == 2);
+  [mouseEvents removeAllObjects];
+  touch_listener.down(&cfg, cfg.touch, 73, 17000, surface, 0, wl_fixed_from_int(80), wl_fixed_from_int(240));
+  touch_listener.motion(&cfg, cfg.touch, 17016, 0, wl_fixed_from_int(350), wl_fixed_from_int(210));
+  touch_listener.motion(&cfg, cfg.touch, 17032, 0, wl_fixed_from_int(410), wl_fixed_from_int(180));
+  assert(cfg.pointer.x == 80 && cfg.pointer.y == 240);
+  touch_listener.up(&cfg, cfg.touch, 74, 17040, 0);
+  assert(cfg.pointer.scroll.momentum && [mouseEvents count] == 2);
+  [mouseEvents removeAllObjects];
+  touch_listener.down(&cfg, cfg.touch, 75, 17050, surface, 0, wl_fixed_from_int(80), wl_fixed_from_int(240));
+  touch_listener.up(&cfg, cfg.touch, 76, 17070, 0);
+  assert(!cfg.pointer.scroll.momentum && ![mouseEvents count]);
+  deferMenu = NO;
+  [NSApp release];
+  NSApp = previousApp;
+
   // 5. Multi-touch opt-in view gets every slot independently.
   useScrollWin = NO;
   acceptMulti = YES;
@@ -548,6 +643,6 @@ int main(void) {
   assert(LMWaylandEditorPurpose(plain) == 9 && !LMWaylandSecureResponder(plain));
 
   [pool release];
-  puts("Wayland multi-touch, double-tap, hold to drag or open a menu, two-finger tap and scroll, capability removal and password fields passed");
+  puts("Wayland multi-touch, double-tap, hold to drag or open a menu, two-finger cancellation and scroll, text and menu arbitration, capability removal and password fields passed");
   return 0;
 }
