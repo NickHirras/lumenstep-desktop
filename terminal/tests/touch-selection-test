@@ -1,0 +1,40 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Run from a checkout that has built the theme, Terminal and Preview.
+# The desktop image must contain the current Wayland backend.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+image=${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}
+toolchain=${LUMEN_TOOLCHAIN_IMAGE:-localhost/lumen-labwc-toolchain}
+output=$PWD/build/touch-selection
+mkdir -p "$output"
+for artifact in Lumen.theme/Lumen terminal/LumenTerminal.app/LumenTerminal preview/LumenPreview.app/LumenPreview; do
+    test -f "build/$artifact" || { echo "Build build/$artifact first" >&2; exit 1; }
+done
+podman run --rm --network=none -v "$PWD/desktop/test-touch.c:/test-touch.c:ro" \
+    -v "$output:/out" "$toolchain" bash -ec '
+        gcc -shared -fPIC -O2 -Wall -Wextra -DWLR_USE_UNSTABLE -o /out/test-touch.so /test-touch.c \
+            $(pkg-config --cflags wlroots-0.18 wayland-server) -ldl
+    '
+for part in terminal preview; do
+    out=$output/$part
+    mkdir -p "$out"
+    rm -f "$out/passed"
+    podman run --rm --init --network=none --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+        --security-opt mask=/usr/bin/Xwayland -e HOME=/tmp/home -e XDG_RUNTIME_DIR=/tmp/runtime \
+        -e WLR_RENDERER=pixman -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 \
+        -e LUMEN_SESSION=1 -e LUMEN_NATIVE=1 -e LUMEN_DESKTOP=1 -e LUMEN_RUN=/tmp/runtime \
+        -e PART="$part" -v "$PWD/desktop/config:/config:ro" \
+        -v "$PWD/terminal/tests/test_touch_selection.py:/test_touch_selection.py:ro" \
+        -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" -v "$PWD/build/$part:/work/build/$part:ro" \
+        -v "$output/test-touch.so:/test-touch.so:ro" -v "$out:/out" "$image" bash -ec '
+            mkdir -m700 -p "$HOME" "$XDG_RUNTIME_DIR"
+            cp -r /config /tmp/config
+            export PATH=/opt/lumen:$PATH LD_LIBRARY_PATH=/opt/lumen
+            timeout 45 dbus-run-session -- env LD_PRELOAD=/test-touch.so labwc-native -C /tmp/config \
+                -S "bash -c \"gpbs --no-fork >/out/pasteboard.log 2>&1 & wlr-randr --output HEADLESS-1 --custom-mode 1440x900 && python3 -Bu /test_touch_selection.py >/out/test.log 2>&1 && touch /out/passed; labwc-native --exit\"" \
+                2>/out/labwc.log
+        ' || true
+    cat "$out/test.log"
+    test -f "$out/passed"
+done
