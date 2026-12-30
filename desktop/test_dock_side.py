@@ -501,12 +501,14 @@ def main(places):
             pump(.5)
             shot('bottom-scaled')
 
-            subprocess.run(['wlr-randr', '--output', output, '--custom-mode', '460x900'], check=True)
-            pump(4, lambda: desktop.layers.sizes.get(output) == (460, 900) and bool(native.overflow.get(output)))
+            # Eight slots can still fit at 460 pixels by reducing their pitch.
+            compact_width = 360
+            subprocess.run(['wlr-randr', '--output', output, '--custom-mode', f'{compact_width}x900'], check=True)
+            pump(4, lambda: desktop.layers.sizes.get(output) == (compact_width, 900) and bool(native.overflow.get(output)))
             pump(.5)
             shot('bottom-scroll-light')
             bot_before = pixels(8 + dock_place.SLOT_MIN + 10, 900 - DEPTH - 8, 280, DEPTH)
-            send(f'{round(200 * 1600 / 460)} {round((900 - 40) * 1000 / 900)}')
+            send(f'{round(200 * 1600 / compact_width)} {round((900 - 40) * 1000 / 900)}')
             pump(.15)
             for _ in range(3):
                 send('wheel-down')
@@ -517,7 +519,7 @@ def main(places):
             shot('bottom-scroll-moved')
             # Click the left back chevron to scroll back.
             chev_x = 8 + dock_place.INSET + dock_place.SLOT_MIN + dock_place.ANCHOR_SEP + 12
-            send(f'{round(chev_x * 1600 / 460)} {round((900 - 40) * 1000 / 900)}')
+            send(f'{round(chev_x * 1600 / compact_width)} {round((900 - 40) * 1000 / 900)}')
             pump(.15)
             send('down')
             pump(.08)
