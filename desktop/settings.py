@@ -1489,7 +1489,8 @@ class Settings:
         channel.close()
         if self.channel is channel:
             self.channel = self.last = None
-            self.firewall_page(False)
+            if getattr(self, 'firewall_visible', False):
+                self.firewall_page(False)
             if self.inputs:
                 self.inputs.load_app_shortcuts(self.inputs.values)
             self.revealed_serial = ''
