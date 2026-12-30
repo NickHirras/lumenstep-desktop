@@ -992,11 +992,103 @@ def _in_memory(path):
     return (ctypes.c_long.from_buffer(buffer).value & 0xffffffff) in _MEMORY_FILESYSTEMS
 
 
-def _read_held_space(procfs=PROC_ROOT, budget=0.5):
+def _app_folders():
+    """The folders where this account's apps are described, the account's own first."""
+    home = os.getenv('XDG_DATA_HOME') or os.path.expanduser('~/.local/share')
+    rest = (os.getenv('XDG_DATA_DIRS') or '/usr/local/share:/usr/share').split(':')
+    return [os.path.join(folder, 'applications') for folder in [home, *rest] if folder]
+
+
+# Folders that hold the programs of many apps, so that two programs there are not thereby one app.
+_SHARED_FOLDERS = ('/usr/bin', '/bin', '/usr/sbin', '/sbin', '/usr/local/bin', '/usr/libexec', '/usr/lib')
+
+
+class _AppNames:
+    """What a person calls the app a process belongs to, from the descriptions of the installed apps."""
+
+    def __init__(self, folders=None):
+        self.by_id, self.by_program, self.by_folder, self.by_class = {}, {}, {}, {}
+        for folder in folders if folders is not None else _app_folders():
+            try:
+                found = sorted(name for name in os.listdir(folder) if name.endswith('.desktop'))
+            except OSError:
+                continue
+            for name in found[:2000]:
+                self._read(os.path.join(folder, name), name[:-8])
+
+    def _read(self, path, app_id):
+        keys, main = {}, False
+        try:
+            with open(path, encoding='utf-8', errors='replace') as file:
+                for line in file.read(65536).splitlines():
+                    if line.startswith('['):
+                        main = line.strip() == '[Desktop Entry]'
+                    elif main and '=' in line:
+                        key, _, value = line.partition('=')
+                        keys.setdefault(key.strip(), value.strip())
+        except OSError:
+            return
+        said = ''.join(ch for ch in keys.get('Name', '') if ch.isprintable()).strip()[:48]
+        if not said or keys.get('Type', 'Application') != 'Application' or app_id.lower() in self.by_id:
+            return
+        self.by_id[app_id.lower()] = said
+        if keys.get('StartupWMClass'):
+            self.by_class.setdefault(keys['StartupWMClass'].lower(), said)
+        words = [word for word in keys.get('Exec', '').split() if '=' not in word and word != 'env']
+        if not words:
+            return
+        program = words[0].strip('"')
+        self.by_program.setdefault(os.path.basename(program), said)
+        whole = shutil.which(program) if '/' not in program else program
+        # A launcher beside the program, as apps in a folder of their own have: both are that one app.
+        folder = os.path.dirname(os.path.realpath(whole)) if whole else ''
+        if folder and folder not in _SHARED_FOLDERS:
+            self.by_folder.setdefault(folder, said)
+
+    def _of_unit(self, unit):
+        """The app of a unit that follows systemd's names for apps: app[-LAUNCHER]-ID-RANDOM.scope, app-ID@N.service."""
+        if unit.startswith('snap.'):
+            parts = unit.split('.')
+            return self.by_id.get('_'.join(parts[1:3]).lower(), '') if len(parts) > 2 else ''
+        if not unit.startswith('app-') or not unit.endswith(('.scope', '.service')):
+            return ''
+        body = unit[4:].rsplit('.', 1)[0]
+        body = body.split('@', 1)[0] if unit.endswith('.service') else re.sub(r'-[0-9a-fA-F]+$', '', body)
+        body = re.sub(r'\\x([0-9a-fA-F]{2})', lambda found: chr(int(found.group(1), 16)), body)
+        pieces = body.split('-')
+        for start in range(len(pieces)):
+            said = self.by_id.get('-'.join(pieces[start:]).lower())
+            if said:
+                return said
+        return ''
+
+    def of(self, procfs, pid):
+        """The app's name, or the name of the process when no app is known for it."""
+        base = Path(procfs) / str(pid)
+        comm = ''.join(ch for ch in (_read_text(base / 'comm') or '') if ch.isprintable()).strip()[:32]
+        for line in (_read_text(base / 'cgroup') or '').splitlines():
+            if line.startswith('0::'):
+                for unit in reversed(line[3:].split('/')):
+                    said = self._of_unit(unit)
+                    if said:
+                        return said
+        try:
+            program = os.readlink(base / 'exe').removesuffix(' (deleted)')
+        except OSError:
+            program = ''
+        name = os.path.basename(program)
+        return (self.by_folder.get(os.path.dirname(program)) or self.by_program.get(name)
+                or self.by_id.get(name.lower()) or self.by_class.get(name.lower())
+                or self.by_id.get(comm.lower()) or self.by_class.get(comm.lower()) or comm)
+
+
+def _read_held_space(procfs=PROC_ROOT, budget=0.5, apps=None, worth=HELD_WORTH_SAYING):
     """The room on disks taken by deleted files that this account's programs still have open.
 
-    Returns (bytes, name): each file once however often it is held, and the program whose processes alone
-    hold more than half of it, or '': quitting a program frees only what no other holds too. No folder shows such a file, and the room comes back when its holders quit. Reads what
+    Returns (bytes, name): each file once however often it is held, and the app whose processes alone hold
+    more than half of it, or '': quitting an app frees only what no other holds too. The name is the app's
+    own where its description is installed (`apps` lists the folders), and the process's otherwise, and is
+    looked for only when there are `worth` bytes to speak of. No folder shows such a file, and the room comes back when its holders quit. Reads what
     each process has open, never what a file holds, and stops when it has taken `budget` seconds.
     """
     override = os.getenv('LUMEN_TEST_HELD_SPACE')
@@ -1034,14 +1126,18 @@ def _read_held_space(procfs=PROC_ROOT, budget=0.5):
             if not kinds.S_ISREG(about.st_mode) or about.st_nlink or _in_memory(path):
                 continue
             room = about.st_blocks * 512
-            if entry.name not in names_of:
-                said = _read_text(Path(procfs) / entry.name / 'comm') or ''
-                names_of[entry.name] = ''.join(ch for ch in said if ch.isprintable()).strip()[:32]
             files[(about.st_dev, about.st_ino)] = room
-            holders.setdefault((about.st_dev, about.st_ino), set()).add(names_of[entry.name])
+            holders.setdefault((about.st_dev, about.st_ino), set()).add(entry.name)
     total = sum(files.values())
+    if not total or total < worth:
+        return total, ''
+    known = _AppNames(apps)
     alone = {}
-    for file, names in holders.items():
+    for file, pids in holders.items():
+        for pid in pids:
+            if pid not in names_of:
+                names_of[pid] = known.of(procfs, pid)
+        names = {names_of[pid] for pid in pids}
         if len(names) == 1:
             name = next(iter(names))
             alone[name] = alone.get(name, 0) + files[file]

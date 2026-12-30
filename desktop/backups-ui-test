@@ -165,7 +165,7 @@ export LUMEN_HISTORY_HELPER=/tmp/fake-history
 export LUMEN_BACKUP_SECRETS_TEST=/tmp/fake-backup-secrets.json
 export LUMEN_HISTORY_CONFIG=/tmp/fake-history-config.json
 # A made-up browser that holds deleted files open, for the storage bar in About.
-export LUMEN_TEST_HELD_SPACE=4100000000:chrome
+export LUMEN_TEST_HELD_SPACE="4100000000:Google Chrome"
 export LUMEN_SESSION_TEST=1
 export LUMEN_OUT=/out
 
@@ -582,7 +582,7 @@ try:
     refresh_about()
     assert about_cache[0].get("history_bytes", 0) > 0, about_cache[0]
     assert "reclaimable" in about_cache[0].get("historySummary", ""), about_cache[0]
-    assert about_cache[0].get("heldSummary") == "Deleted files still open · 4.1 GB, freed when chrome quits", about_cache[0]
+    assert about_cache[0].get("heldSummary") == "Deleted files still open · 4.1 GB, freed when Google Chrome quits", about_cache[0]
     assert about_cache[0]["storage"].get("heldBytes") == 4100000000, about_cache[0]
     publish(page=14)
     time.sleep(0.6)

@@ -314,6 +314,14 @@ class HeldSpaceTest(unittest.TestCase):
         if self.had is not None:
             os.environ['LUMEN_TEST_HELD_SPACE'] = self.had
 
+    def read(self):
+        return system_info._read_held_space(procfs=self.proc, apps=[self.root / 'applications'], worth=0)
+
+    def app(self, app_id, name, program, more=''):
+        _write(self.root, f'applications/{app_id}.desktop',
+               f'[Desktop Entry]\nType=Application\nName={name}\nExec={program} %U\n{more}\n'
+               f'[Desktop Action new]\nName=New Window\nExec={program} --new\n')
+
     def hold(self, size, delete=True, folder=None):
         path = Path(folder or self.root) / f'held-{len(self.open)}'
         file = open(path, 'w+b')
@@ -328,12 +336,12 @@ class HeldSpaceTest(unittest.TestCase):
     def test_counts_each_deleted_file_on_a_disk_once(self):
         if system_info._in_memory(self.root):
             self.skipTest('the checkout is kept in memory')
-        self.assertEqual(system_info._read_held_space(procfs=self.proc), (0, ''))
+        self.assertEqual(self.read(), (0, ''))
         first = self.hold(3 << 20)
         self.hold(1 << 20, delete=False)
         again = os.dup(first.fileno())
         try:
-            size, name = system_info._read_held_space(procfs=self.proc)
+            size, name = self.read()
         finally:
             os.close(again)
         self.assertGreaterEqual(size, 3 << 20)
@@ -341,13 +349,13 @@ class HeldSpaceTest(unittest.TestCase):
         self.assertEqual(name, 'made-up')
         first.close()
         self.open.remove(first)
-        self.assertEqual(system_info._read_held_space(procfs=self.proc), (0, ''))
+        self.assertEqual(self.read(), (0, ''))
 
     def test_leaves_out_files_in_memory(self):
         if not os.path.isdir('/dev/shm') or not system_info._in_memory('/dev/shm'):
             self.skipTest('no folder in memory')
         self.hold(2 << 20, folder='/dev/shm')
-        self.assertEqual(system_info._read_held_space(procfs=self.proc), (0, ''))
+        self.assertEqual(self.read(), (0, ''))
 
     def test_names_a_program_only_when_quitting_it_frees_most(self):
         if system_info._in_memory(self.root):
@@ -356,13 +364,57 @@ class HeldSpaceTest(unittest.TestCase):
         # A second process of the same program holds the same file: one program to quit.
         _write(self.proc, '4243/comm', 'made-up\n')
         os.symlink(f'/proc/{os.getpid()}/fd', self.proc / '4243' / 'fd')
-        size, name = system_info._read_held_space(procfs=self.proc)
+        size, name = self.read()
         self.assertGreaterEqual(size, 1 << 20)
         self.assertLess(size, 2 << 20)
         self.assertEqual(name, 'made-up')
         # Another program holds it too, so quitting either one frees nothing.
         _write(self.proc, '4243/comm', 'other\n')
-        self.assertEqual(system_info._read_held_space(procfs=self.proc)[1], '')
+        self.assertEqual(self.read()[1], '')
+
+    def test_says_the_name_of_the_app(self):
+        if system_info._in_memory(self.root):
+            self.skipTest('the checkout is kept in memory')
+        self.hold(1 << 20)
+        process = self.proc / '4242'
+        # By the unit the app was started in, with and without the name of what started it.
+        self.app('org.example.Painter', 'Painter', 'painter-bin')
+        for unit in ('app-org.example.Painter-91ab.scope', 'app-gnome-org.example.Painter-4242.scope',
+                     'app-org.example.Painter@3f.service'):
+            _write(process, 'cgroup', f'0::/user.slice/user-1000.slice/user@1000.service/app.slice/{unit}\n')
+            self.assertEqual(self.read()[1], 'Painter', unit)
+        self.app('made_up-app', 'Dashed', 'dashed')
+        _write(process, 'cgroup', '0::/user.slice/app.slice/app-made_up\\x2dapp-12.scope\n')
+        self.assertEqual(self.read()[1], 'Dashed')
+        _write(process, 'cgroup', '0::/user.slice/user-1000.slice/session-2.scope\n')
+        self.assertEqual(self.read()[1], 'made-up')
+        # By a launcher beside the program, as a browser in a folder of its own has.
+        suite = self.root / 'opt' / 'browser'
+        launcher = _write(suite, 'browser-launcher', '#!/bin/sh\n')
+        os.symlink(suite / 'browser', process / 'exe')
+        self.app('made-up-browser', 'Made-Up Browser', str(launcher))
+        self.assertEqual(self.read()[1], 'Made-Up Browser')
+        # By the program's own name, and for one that was replaced while it ran.
+        (process / 'exe').unlink()
+        os.symlink('/usr/bin/sketcher (deleted)', process / 'exe')
+        self.app('sketch', 'Sketcher', 'env LANG=C /usr/bin/sketcher')
+        self.assertEqual(self.read()[1], 'Sketcher')
+        # By the class of its windows, or nothing: then the process's name.
+        (process / 'exe').unlink()
+        self.app('viewer', 'Made-Up Viewer', 'viewer-start', 'StartupWMClass=Made-Up')
+        self.assertEqual(self.read()[1], 'Made-Up Viewer')
+        (self.root / 'applications' / 'viewer.desktop').unlink()
+        _write(self.root, 'applications/broken.desktop', b'\xff\xfe[Desktop Entry\nName=\n')
+        self.assertEqual(self.read()[1], 'made-up')
+
+    def test_looks_for_a_name_only_when_there_is_something_to_say(self):
+        if system_info._in_memory(self.root):
+            self.skipTest('the checkout is kept in memory')
+        self.hold(1 << 20)
+        with patch.object(system_info, '_AppNames', side_effect=AssertionError('read the apps')):
+            size, name = system_info._read_held_space(procfs=self.proc)
+        self.assertGreaterEqual(size, 1 << 20)
+        self.assertEqual(name, '')
 
     def test_skips_what_cannot_be_read(self):
         _write(self.proc, '77/comm', 'gone\n')
@@ -371,7 +423,7 @@ class HeldSpaceTest(unittest.TestCase):
         (self.proc / '78' / 'fd').mkdir(parents=True)
         os.symlink(self.root / 'nowhere', self.proc / '78' / 'fd' / '5')
         self.assertEqual(system_info._read_held_space(procfs=self.root / 'missing'), (0, ''))
-        size, _ = system_info._read_held_space(procfs=self.proc)
+        size, _ = self.read()
         self.assertEqual(size, 0)
 
     def test_says_it_only_when_it_is_worth_saying(self):
