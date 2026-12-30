@@ -3389,6 +3389,7 @@ static void lpEnsureSheetsOnTop(NSView *surface) {
     [self syncSubbarDisclosuresAnimated:NO];
     [self layoutMainWindow];
     [self updateToolbarStates];
+    [window setInitialFirstResponder:openBtn];
     [window center];
     [window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];

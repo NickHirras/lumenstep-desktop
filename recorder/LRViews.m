@@ -1197,6 +1197,7 @@ static CGFloat lrTextHeight(NSString *text, CGFloat width, NSDictionary *attrs) 
     [self reloadRecordingsAndPreserveSelection];
     [self layoutInterface];
     [mainWindow recalculateKeyViewLoop];
+    [mainWindow setInitialFirstResponder:[sidebarPane isHidden] ? (NSView *)transcriptListView : recordingListView];
 }
 
 - (void)showWindow {

@@ -2318,6 +2318,9 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     if ([[startupView lowercaseString] isEqual:@"localdeb"]) activeCategory = StoreCategoryLocalDeb;
     if (kinds) activeCategory = StoreCategoryOpens;
     [self selectCategory:activeCategory];
+    if (activeCategory == StoreCategoryDiscover && ![startupLocalDeb length] &&
+        ![searchField isHiddenOrHasHiddenAncestor] && [searchField isEnabled])
+        [window makeFirstResponder:searchField];
     [kinds load];
     [self refreshCatalog:nil];
     [self readSources:NO];

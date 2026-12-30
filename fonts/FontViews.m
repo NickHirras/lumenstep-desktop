@@ -856,6 +856,8 @@ static int specimenSize(id value) {
     NSUInteger flag = [arguments indexOfObject:@"-InstallFont"];
     NSString *rawPath = flag!=NSNotFound && flag+1<[arguments count] ? [arguments objectAtIndex:flag+1] : nil;
     NSString *path = lfDecodeLocalPath(rawPath);
+    if (!path && !pendingFile && page == LMList && ![search isHiddenOrHasHiddenAncestor])
+        [window makeFirstResponder:search];
     [self begin:path ?: pendingFile];
     [pendingFile release]; pendingFile=nil;
 }

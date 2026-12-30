@@ -389,6 +389,36 @@ def check_compact_and_dark(d: Driver):
     print('verified dark mode, 320px compact icon tabs, and large text scaling')
 
 
+def check_opening_focus():
+    # Cover both the usual first state and the fallback window shown before it arrives.
+    initial = dict(page=0, personal=1, inputs=sample_inputs(), font_size=14)
+    for delayed in (False, True):
+        appearance('dark' if delayed else 'light')
+        d = Driver(initial_state=None if delayed else initial)
+        try:
+            d.resize(420 if delayed else 960, 720)
+            if not delayed:
+                d.shot('settings-ready')
+            d.type('Touch')
+            if delayed:
+                push(d, extra=initial)
+            else:
+                push(d)
+            d.type('pad')
+            assert d.typed() == ['Touchpad'], (d.focus(), d.typed())
+            d.shot('settings-first-keys-' + ('compact' if delayed else 'wide'))
+            d.key('Return')
+            assert page() == 'Input Devices' and is_selected(d, 'Touchpad')
+            before = d.focus()
+            assert before and not d.typed(), before
+            push(d)
+            assert d.focus() == before, (before, d.focus())
+        finally:
+            d.close()
+    appearance('light')
+    print('verified immediate search and focus after opening a result, with early and late state')
+
+
 def check_navigation_history(d: Driver):
     def click_button(name):
         box = d.node(name).get_extents(Atspi.CoordType.WINDOW)
@@ -429,7 +459,7 @@ def check_navigation_history(d: Driver):
 
 
 if __name__ == '__main__':
-    appearance('light')
+    check_opening_focus()
     d = Driver()
     try:
         check_navigation_history(d)

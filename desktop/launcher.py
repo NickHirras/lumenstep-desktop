@@ -569,13 +569,13 @@ class Launcher:
 
     def open_settings(self, *_):
         if self.settings_request.exists():
-            # The request may name a page, such as accounts. A plain touch opens the first.
+            # The request may name a page, such as accounts. A plain launch resumes the current window.
             try:
                 page = self.settings_request.read_text()[:32].strip()
             except (OSError, UnicodeDecodeError):
                 page = ''
             self.settings_request.unlink(missing_ok=True)
-            self.desktop.settings.show(page or 0)
+            self.desktop.settings.show(page or None)
 
     def requested(self, *_):
         if self.request.exists():

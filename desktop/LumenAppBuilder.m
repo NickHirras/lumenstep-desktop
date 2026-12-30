@@ -339,8 +339,10 @@ static LMBarButton *bMakeButton(NSString *label, NSString *tip, id target, SEL a
             id err = ed ? [NSJSONSerialization JSONObjectWithData:ed options:0 error:NULL] : nil;
             if ([err isKindOfClass:[NSDictionary class]]) {
                 pendingFixError = [err retain];
-                [promptField setStringValue:[NSString stringWithFormat:@"Fix the %@ error on line %ld: %@",
-                    bStr(err, @"exc_type"), (long)[[err objectForKey:@"line"] integerValue], bStr(err, @"message")]];
+                if (![[promptField stringValue] length]) {
+                    [promptField setStringValue:[NSString stringWithFormat:@"Fix the %@ error on line %ld: %@",
+                        bStr(err, @"exc_type"), (long)[[err objectForKey:@"line"] integerValue], bStr(err, @"message")]];
+                }
                 [self appendChat:@"Runtime Problem" text:bStr(err, @"message")];
             }
         }
@@ -461,6 +463,8 @@ static LMBarButton *bMakeButton(NSString *label, NSString *tip, id target, SEL a
 - (void)modeChanged:(id)sender {
     activeMode = [modeSegments selectedIndex];
     [self layoutAll];
+    NSView *start = activeMode == 2 ? (NSView *)codeView : activeMode == 1 ? (NSView *)outlineList : promptField;
+    [window makeFirstResponder:[currentAppPath length] ? start : newAppBtn];
 }
 
 - (void)codeFileChanged:(id)sender {
@@ -963,6 +967,8 @@ static LMBarButton *bMakeButton(NSString *label, NSString *tip, id target, SEL a
     [statusLabel setStringValue:@"Loading ~/Apps…"];
     [self appendChat:@"App Builder" text:@"Pick an app on the left or click New App… to start from MiniCRM, PageStudio, FillUp, CleanCSV or FieldSlips."];
 
+    BOOL edit = [initialArgPath length] && ![[[initialArgPath pathExtension] lowercaseString] isEqual:@"lumenapp"];
+    [window setInitialFirstResponder:edit ? (NSView *)promptField : newAppBtn];
     [window center];
     [window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];

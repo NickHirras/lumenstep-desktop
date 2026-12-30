@@ -77,6 +77,11 @@ expect() {
 launch fonts
 wtype -k F7 # the same place whether or not the dock was there first
 shot specimen
+# Search is ready without clicking or asking for Find, even after the catalog arrives.
+wtype -d 25 zzzzzzzzzzz
+sleep .35
+check 'No matches'
+wtype -k Escape -s 250
 # The family divider starts at x=230+320. Reverse through a fold before
 # releasing, choosing a width of 380. That width must outlast portrait.
 echo '550 420' >&3; sleep .15

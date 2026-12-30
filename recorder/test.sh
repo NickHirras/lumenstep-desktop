@@ -129,6 +129,22 @@ says() { mcp "search_recordings" '{"query":"Slow Take"}' >/tmp/mcp-again.txt && 
 wtype -k F8 -s 350
 grim -g '320,190 960x620' recorder-light.png
 
+# The first keystroke can browse recordings without playing or recording.
+for key in End Home; do
+    wtype -k "$key" -s 250
+    gdbus call --session --dest org.lumenstep.recorder --object-path /org/lumenstep/recorder \
+        --method org.lumenstep.MCP.GetContext >"/tmp/initial-$key"
+done
+python3 - <<'CHECK'
+import ast, json
+from pathlib import Path
+def selected(key):
+    context = json.loads(ast.literal_eval(Path('/tmp/initial-' + key).read_text())[0])
+    assert not context['is_playing'] and not context['active_recording_id']
+    return context['selected_recording']['recording_id']
+assert selected('End') != selected('Home')
+CHECK
+
 # Seek via live MCP and verify position updates
 gdbus call --session --dest org.lumenstep.recorder --object-path /org/lumenstep/recorder \
     --method org.lumenstep.MCP.Perform "open_recording" '{"query":"Design Review","seek_seconds":19.4}' >/tmp/mcp-open.txt

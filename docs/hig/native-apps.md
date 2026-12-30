@@ -26,6 +26,8 @@ A developer building Mail should declare three related regions, the selection th
 
 **Last window.** Serialize close, activity completion and activation in LumenKit. Recheck both the window set and live operations after asynchronous saves and before exit. A new window cancels pending automatic exit. Once exit is committed, route a new open request exactly once to a fresh instance. Never require each app to implement this race in its window delegate.
 
+**Keyboard entry.** Choose [initial focus](controls.md#initial-keyboard-focus) for each new window and page. Exercise its first meaningful keystroke in the app walkthrough.
+
 **State ownership.** Give every mutable value one owner. A document owns its edits. Each view owns its navigation and transient state. The shell owns placement. Update only affected views. Preserve the first responder, IME composition, accessibility identity, selection direction and scroll anchor through reflow. When a pane disappears, transfer focus to the surviving control for that task. Return it when the user returns to that pane.
 
 **A practical test for a declarative toolkit.** Change the shared breakpoint policy once. Mail, Contacts and a newly generated collection app should all adopt it on rebuild without edits to their controllers. Add a new presentation of an existing command. It must follow the original validation and undo behavior without a second handler. Keep the API small enough that an ordinary reader never needs custom drawing to achieve the standard appearance.

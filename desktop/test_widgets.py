@@ -4818,13 +4818,12 @@ def run_wayland_integration(shell_ui: str, shots_dir: Path) -> None:
         time.sleep(0.7)
         _grim(shots_dir / 'widgets-studio-browse.png')
 
-        # 3b. Exercise upgraded Browse Widgets UI: Ctrl+F search filtering, persistent focus,
+        # 3b. Start typing on entry to Browse Widgets, then check persistent focus,
         #     live size preview switch (Wide 3x1), and live carousel tab click (Alarms).
         studio_b = _wait_until(_find_atspi_widgets_app, timeout=8.0)
         assert studio_b is not None
         subprocess.run(['wlrctl', 'toplevel', 'focus', 'app_id:LumenWidgets'], check=False)
         time.sleep(0.2)
-        subprocess.run(['wtype', '-s', '200', '-M', 'ctrl', '-k', 'f', '-m', 'ctrl', '-s', '200'], check=True)
         focused_after = _wait_until(
             lambda: (lambda f: f if f and f[0] == 'entry' else None)(_atspi_focused(studio_b)),
             timeout=4.0,

@@ -32,7 +32,7 @@ def steady(read):
 
 
 class Driver:
-    def __init__(self, app=APP, **env):
+    def __init__(self, app=APP, *, initial_state=None, **env):
         self.mine, theirs = socket.socketpair()
         self.process = subprocess.Popen(
             [app + '/LumenSettings', '-GSTheme', THEME, '-GSSuppressAppIcon', 'YES'], stdin=theirs,
@@ -40,6 +40,8 @@ class Driver:
         theirs.close()
         self.mine.settimeout(0.1)
         self.buffer, self.last = b'', []
+        if initial_state is not None:
+            self.mine.sendall(json.dumps(initial_state).encode() + b'\n')
         self.window = self.find()
         self.xdo('windowfocus', self.window, 'sleep', '.4')
         self.resize(900, 1240)

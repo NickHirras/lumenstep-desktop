@@ -294,10 +294,19 @@ class SettingsAccountsTest(unittest.TestCase):
         stub.dispatch(stub.channel, ['about.serial', ''])
         stub.reveal_serial.assert_called_once_with()
 
+    def test_plain_launch_preserves_the_open_page_but_network_is_an_explicit_destination(self):
+        stub = self.stub()
+        with patch.object(settings.subprocess, 'Popen') as launch:
+            stub.show()
+            stub.publish.assert_not_called()
+            launch.assert_called_once_with(['wlrctl', 'toplevel', 'focus', 'app_id:LumenSettings'])
+            stub.show('network')
+            stub.publish.assert_called_once_with(0, tab=None)
+
     def test_show_settings_request_names_a_page(self):
         with tempfile.TemporaryDirectory() as folder:
             request = Path(folder) / 'show-settings'
-            for content, page in (('accounts\n', 'accounts'), ('', 0)):
+            for content, page in (('accounts\n', 'accounts'), ('', None)):
                 shell = MagicMock()
                 view = MagicMock(settings_request=request, desktop=shell)
                 request.write_text(content)
@@ -307,7 +316,7 @@ class SettingsAccountsTest(unittest.TestCase):
             request.write_bytes(b'\xff\xfe')
             shell = MagicMock()
             launcher.Launcher.open_settings(MagicMock(settings_request=request, desktop=shell))
-            shell.settings.show.assert_called_once_with(0)
+            shell.settings.show.assert_called_once_with(None)
 
 
 if __name__ == '__main__':

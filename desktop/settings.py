@@ -1320,7 +1320,10 @@ class Settings:
             data['power_profiles'] = dict(
                 profiles, active=self.live.shown('powerProfile', profiles.get('active'), taken=taken))
 
-    def show(self, page=0, *, focus_key=None):
+    def show(self, page=None, *, focus_key=None):
+        resume = page is None and focus_key is None
+        if page is None:
+            page = 0
         tab = None
         if isinstance(page, str):
             norm = page.strip().lower()
@@ -1346,6 +1349,13 @@ class Settings:
         qs = getattr(self, 'quick_settings', None)
         if getattr(qs, '_is_quick_settings', False) is True:
             qs.hide()
+        workspace = getattr(self.desktop, 'workspace', None)
+        if workspace is not None:
+            workspace.skip_prompt()
+        # A plain launch brings the current window back with its draft and caret intact.
+        if resume and self.channel and self.process.poll() is None:
+            subprocess.Popen(['wlrctl', 'toplevel', 'focus', 'app_id:LumenSettings'])
+            return
         if page == PAGES['accounts']:
             self.online.refresh()
         if page == PAGES['about']:
@@ -1374,9 +1384,6 @@ class Settings:
             self._ensure_backups().set_active(True)
         elif getattr(self, 'backups_service', None) is not None:
             self.backups_service.set_active(False)
-        workspace = getattr(self.desktop, 'workspace', None)
-        if workspace is not None:
-            workspace.skip_prompt()
         if self.channel and self.process.poll() is None:
             if focus_key is not None:
                 self.publish(page, tab=tab, focus_key=focus_key)

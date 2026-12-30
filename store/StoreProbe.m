@@ -215,6 +215,8 @@
     [super backend:b didLoadCatalog:catalog];
     NSDictionary *packages = [catalog objectForKey:@"byName"];
     if (getenv("LUMEN_STORE_NAVIGATION_TEST")) {
+        NSCAssert([searchField currentEditor] && [window firstResponder] == [searchField currentEditor],
+                  @"Discover keeps search ready for typing when the catalog arrives");
         [window makeKeyAndOrderFront:nil];
         [self selectCategory:StoreCategoryDiscover];
         [navigationBack removeAllObjects]; [navigationForward removeAllObjects];

@@ -5029,7 +5029,9 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
             [[self window] makeFirstResponder:nil];
             [sheet removeFromSuperview]; sheet=nil;
         }
-        BOOL select=field(next,@"page")!=nil;
+        // The fallback window can already have a query when the service first answers.
+        BOOL earlySearch=!state && [search currentEditor] && [[search stringValue] length];
+        BOOL select=field(next,@"page")!=nil && !earlySearch;
         if (select) {
             if (state && (filtering || browsing || page!=number(next,@"page") ||
                 (compact && detail!=(number(next,@"page")!=0)) ||
@@ -5076,7 +5078,7 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
         if (added!=lastAdded) { lastAdded=added; adding=NO; [draft removeAllObjects]; [formError release]; formError=nil; }
         [self settleAddress];
         if (unchanged) { [self syncPairingSheet:next]; continue; }
-        [self filterForSearchChange:select];
+        [self filterForSearchChange:select || earlySearch];
         if (displayFocus && !number(field(state,@"screens"),@"busy")) {
             if (page==3 && !select) {
                 NSView *control=[controls objectForKey:displayFocus];
@@ -5102,13 +5104,22 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
                 [ed setSelectedRange:NSMakeRange(MIN(emailSel.location,len),MIN(emailSel.length,len-MIN(emailSel.location,len)))];
             }
         }
-        if (select) [[self window] makeKeyAndOrderFront:nil];
+        if (!opened) [self openWindow];
+        else if (select) [[self window] makeKeyAndOrderFront:nil];
         if (select && [text(next,@"focusKey") length]) {
             NSString *key=text(next,@"focusKey");
             if ([key isEqual:@"place.name"] && ![controls objectForKey:key]) key=@"place.change";
             [self focusControl:[controls objectForKey:key]];
         } else if (select && page==19) [self focusControl:[controls objectForKey:@"demo.history"]];
-        [self openWindow];
+        else if (select && detail) {
+            NSView *tabs=[controls objectForKey:@"tab"];
+            if ([tabs isKindOfClass:[LMSegments class]]) tabs=[(LMSegments *)tabs selectedButton];
+            if ([tabs acceptsFirstResponder]) [self focusControl:tabs];
+            else if ([[self window] firstResponder]==[self window])
+                [[self window] makeFirstResponder:compact ? (NSView *)back : list];
+        } else if (select && ![search currentEditor] && ![search isHidden]) {
+            [[self window] makeFirstResponder:search];
+        }
         [self syncPairingSheet:next];
     }
 }
@@ -5117,6 +5128,8 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
     opened=YES;
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(openWindow) object:nil];
     [[self window] makeKeyAndOrderFront:nil];
+    if (!detail && ![search isHidden] && ![text(state,@"focusKey") length])
+        [[self window] makeFirstResponder:search];
 }
 - (void)send:(NSString *)key value:(id)value { [self send:key value:value from:acting]; }
 // The answer to a request goes under the row of the control that sent it. A request nobody on the page

@@ -5092,6 +5092,12 @@ static NSInteger wCompareHeaderButtons(id a, id b, void *ctx) {
         [browsePreviewStage setHidden:YES];
     }
     [rightStage setHidden:(modeIdx != 2)];
+    // Give Tab a visible starting point if a draft replaces a focused setting.
+    if (entered) {
+        NSView *start = modeIdx == 0 ? searchField : modeIdx == 1 ? createPane->promptField
+            : (NSView *)[modeSegments buttonAtIndex:2];
+        [[self window] setInitialFirstResponder:start];
+    }
 
     if (modeIdx == 1) {
         // Create keeps its views between updates. See CreatePaneView.
@@ -5227,9 +5233,9 @@ static NSInteger wCompareHeaderButtons(id a, id b, void *ctx) {
         [searchField setFrame:NSMakeRect(30, 5, MAX(40, searchW - 38), 22)];
         [browseToggle setEnabled:selectedItem != nil];
         NSResponder *focus = [[self window] firstResponder];
-        if ([focus isKindOfClass:[NSView class]] &&
+        if (entered || ([focus isKindOfClass:[NSView class]] &&
             ((!showPreview && [(NSView *)focus isDescendantOf:browsePreviewStage]) ||
-             (!showList && [(NSView *)focus isDescendantOf:leftScroll])))
+             (!showList && [(NSView *)focus isDescendantOf:leftScroll]))))
             [[self window] makeFirstResponder:searchField];
         [leftScroll setHidden:!showList];
         [browsePreviewStage setHidden:!showPreview];

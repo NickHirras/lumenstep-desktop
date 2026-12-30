@@ -560,6 +560,8 @@ def _run_wayland_suite(shots_dir: Path) -> None:
         time.sleep(1.2)
         subprocess.run(['wlrctl', 'toplevel', 'focus', 'app_id:LumenAppBuilder'], check=False)
         time.sleep(0.4)
+        # An explicitly opened project is ready for a draft. Leave it unsent.
+        subprocess.run(['wtype', 'Add a date field', '-s', '250'], check=True)
         subprocess.run(['grim', str(shots_dir / 'app-builder-light.png')], check=True)
 
         # 7. Verify all 3 apps still show distinct app_ids in compositor.

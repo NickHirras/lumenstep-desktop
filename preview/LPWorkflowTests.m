@@ -516,6 +516,8 @@ int main(void) {
     [NSApplication sharedApplication];
     LPWindowController *owner = [LPWindowController new];
     [owner startApplication];
+    NSButton *openButton = [owner valueForKey:@"openBtn"];
+    if (![owner document]) assert([[openButton window] firstResponder] == openButton);
     if (getenv("LUMEN_PREVIEW_ENDLESS")) {
         checkEndlessPages(owner);
         return 0;
@@ -529,6 +531,7 @@ int main(void) {
     LPDocument *doc = [owner document];
     assert([doc imageWidth]==6000 && [doc imageHeight]==4000);
     LPDocumentCanvasView *canvas = [owner canvasView];
+    assert([[canvas window] firstResponder] == canvas);
     CGFloat fit = [owner zoomScale];
     assert(fit<.25);
     [owner zoomIn:nil];

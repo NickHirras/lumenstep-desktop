@@ -221,6 +221,12 @@ LMDrawInkCursor(LMInkCursorFountain, tip, nibWidth * zoom, tilt, inkColor);
 
 Choose `LMInkCursorPen` for both fine and broad round tips. At `LMSizeInkCursorRing` the solid dot becomes an outline. `LMInkCursorPencil` widens with tilt. The crosshair, selection arrow, open hand and text cursor keep their size as the page zooms. Keep all these previews out of stored marks, undo and export.
 
+## Initial keyboard focus
+
+Follow [Initial keyboard focus](../docs/hig/controls.md#initial-keyboard-focus). Choose the target in the app, after layout has determined the visible pane. Set the initial responder in Interface Builder or with `[window setInitialFirstResponder:recordingListView]` before ordering a new window front. For a new page in an existing window, use `[window makeFirstResponder:searchField]` on entry. A text field uses a shared editor, so check `[searchField currentEditor]` when testing focus.
+
+Keep this choice out of redraws, routine data updates and window activation callbacks. Preserve explicit destinations, such as an open document or a field named by a link. Test the first keystroke before and after asynchronous data arrives.
+
 ## Back and Forward
 
 Use [LumenNavigation.h](LumenNavigation.h) for [navigation commands](../docs/hig/controls.md#back-and-forward). The theme asks the nearest participating view under the pointer or along the keyboard focus path, then its window and controller. Implement both methods together. Keep the query cheap and free of side effects. A nil title ends lookup. Recheck availability in the action and share the same code with buttons and menus.
