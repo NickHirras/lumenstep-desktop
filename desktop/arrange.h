@@ -791,6 +791,25 @@ navigate(struct server *s, int dx, int dy, int tab)
 	}
 }
 
+/* A keyboard SnapToEdge uses the same groups, constraints and undo as
+ * the palette, regardless of which key the person chose for it. */
+bool
+tile_snap(struct view *v, enum view_edge edge)
+{
+	struct server *s = v->server;
+	if (!getenv("LUMEN_SESSION") || s->input_mode != LAB_INPUT_STATE_PASSTHROUGH
+			|| !output_is_usable(v->output) || edge == VIEW_EDGE_CENTER) return false;
+	dismiss();
+	ui.owner = v->lumen_id;
+	ui.output = session_output_id(v->output);
+	int layout = edge == VIEW_EDGE_LEFT || edge == VIEW_EDGE_RIGHT ? PAIR : STACK;
+	int cell = edge == VIEW_EDGE_RIGHT || edge == VIEW_EDGE_DOWN;
+	struct choice c = {.tile = target_for(v, v->output, layout, cell)};
+	c.error = check_tile(v, v->output, c.tile, &c.frame);
+	if (!commit(s, c)) dismiss();
+	return true;
+}
+
 bool
 tile_key(struct server *s, uint32_t sym, uint32_t mods)
 {
@@ -808,17 +827,6 @@ tile_key(struct server *s, uint32_t sym, uint32_t mods)
 	int tab = (sym == XKB_KEY_Tab || sym == XKB_KEY_ISO_Left_Tab)
 		? (mods & WLR_MODIFIER_SHIFT ? -1 : 1) : 0;
 	bool enter = sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter;
-	struct view *v = s->active_view;
-	if ((dx || dy) && mods == WLR_MODIFIER_LOGO && v && !seat_keyboard_shortcuts_inhibited(s)
-			&& output_is_usable(v->output)) {
-		dismiss();
-		ui.owner = v->lumen_id;
-		ui.output = session_output_id(v->output);
-		struct choice c = {.tile = target_for(v, v->output, dx ? PAIR : STACK, dx+dy > 0)};
-		c.error = check_tile(v, v->output, c.tile, &c.frame);
-		if (!commit(s,c)) dismiss();
-		return true;
-	}
 	if (ui.mode == POINTER_RESIZE && sym != XKB_KEY_Escape) return false;
 	if (!ui.mode && !hold_id) return false;
 	struct view *owner = tile_view(s, ui.owner);
@@ -843,10 +851,6 @@ tile_key(struct server *s, uint32_t sym, uint32_t mods)
 				+ (axis == 2 ? dy : dx)*(mods & WLR_MODIFIER_SHIFT ? 1 : LMSizeDividerHit));
 		}
 		show_divider(owner);
-		return true;
-	}
-	if (ui.mode == PALETTE && mods == WLR_MODIFIER_LOGO && xkb_keysym_to_lower(sym) == XKB_KEY_z) {
-		dismiss();
 		return true;
 	}
 	if (!(mods & ~WLR_MODIFIER_SHIFT) && (ui.mode == PALETTE || (ui.mode == OFFER && (tab || ui.entered)))) {

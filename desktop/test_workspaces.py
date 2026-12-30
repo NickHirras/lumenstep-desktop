@@ -123,6 +123,7 @@ def _run_integration(mode: str, shell_ui: str) -> None:
 
     sys.path.insert(0, '/desktop')
     import shell
+    from input_devices import DEFAULT_KEYS, Profile
 
     runtime = Path(os.environ['XDG_RUNTIME_DIR'])
     shots_dir = Path('/shots')
@@ -206,9 +207,50 @@ def _run_integration(mode: str, shell_ui: str) -> None:
         wins = snap_windows()
         assert 'Alpha Notes' in wins and wins['Alpha Notes']['workspace'] == 0, wins
 
-        # Verify ✦ system menu includes New Workspace
-        sys_menu = desktop.build_system_menu()
-        assert any(label and label.startswith('New Workspace') for label, _ in sys_menu), sys_menu
+        # Move real inherited and explicit bindings, then restore them. The
+        # compositor must release the old physical keys as well as load the new.
+        profile = desktop.settings.inputs = Profile(runtime, Path.home())
+        custom = dict(DEFAULT_KEYS, arrange=['Ctrl+Shift+Y'], workspace=['Ctrl+Super+Alt+Shift+Right'],
+                      workspaces=['Ctrl+Super+B'], untile=['Super+U'], **{'tile-left': ['Ctrl+Super+J']})
+        profile.change('shortcuts', custom)
+        pump(.4)
+        assert 'New Workspace     Ctrl+Super+Alt+Shift+Right' in dict(desktop.build_system_menu())
+        assert desktop.workspaces.panel_model()['shortcuts'] == ['Ctrl+Super+B']
+        before = snap_windows()['Alpha Notes']
+        keys('-M', 'logo', '-k', 'Left', '-m', 'logo')
+        after = snap_windows()['Alpha Notes']
+        assert not after.get('tile') and after['placement'] == before['placement'], after
+        keys('-M', 'ctrl', '-M', 'logo', '-k', 'j', '-m', 'logo', '-m', 'ctrl')
+        assert snap_windows()['Alpha Notes']['tile'][1:3] == [0, 0]
+        keys('-M', 'logo', '-k', 'u', '-m', 'logo')
+        assert not snap_windows()['Alpha Notes'].get('tile')
+        palette = desktop.switcher.arrangements.window
+        keys('-M', 'logo', '-k', 'z', '-m', 'logo')
+        assert not palette.get_visible()
+        for visible in (True, False):
+            keys('-M', 'ctrl', '-M', 'shift', '-k', 'y', '-m', 'shift', '-m', 'ctrl')
+            pump(1, lambda: palette.get_visible() == visible)
+        keys('-M', 'ctrl', '-M', 'logo', '-k', 'n', '-k', 'w', '-m', 'logo', '-m', 'ctrl')
+        assert desktop.workspaces.count == 1 and not desktop.workspaces.is_open()
+        keys('-M', 'ctrl', '-M', 'logo', '-M', 'alt', '-M', 'shift', '-k', 'Right',
+             '-m', 'shift', '-m', 'alt', '-m', 'logo', '-m', 'ctrl')
+        pump(1.5, lambda: desktop.workspaces.count == 2 and desktop.workspaces.active == 1)
+        keys('-M', 'ctrl', '-M', 'logo', '-k', 'b', '-m', 'logo', '-m', 'ctrl')
+        pump(1, desktop.workspaces.is_open)
+        if mode == 'native':
+            pump(.5)
+            capture('appkit-custom-shortcut.png')
+        keys('-k', 'Escape')
+        desktop.workspaces.remove(1)
+        pump(1, lambda: desktop.workspaces.count == 1)
+        profile.change('shortcuts', dict(custom, workspace=[], workspaces=[]))
+        pump(.4)
+        assert 'New Workspace' in dict(desktop.build_system_menu())
+        assert not desktop.workspaces.panel_model()['shortcuts']
+        profile.change('shortcuts', DEFAULT_KEYS)
+        pump(.4)
+        assert 'New Workspace     Ctrl+Super+N' in dict(desktop.build_system_menu())
+        print(f'[{mode}/{shell_ui}] Rebound tiling, palette toggle and workspace commands verified')
 
         # 2. Create Workspace 2 via Ctrl+Super+N (keybind -> compositor) and verify pill reveals
         keys('-M', 'ctrl', '-M', 'logo', '-k', 'n', '-m', 'logo', '-m', 'ctrl')

@@ -1106,12 +1106,14 @@ static NSString *panelKey(NSDictionary *item) {
             end -= pillW + 4.0;
             NSRect hitRect = NSMakeRect(end, 0, pillW, 36);
             NSRect pillRect = NSMakeRect(end + 0.5, 5.5, pillW - 1.0, 25.0);
+            NSString *shortcut = [[ws objectForKey:@"shortcuts"] firstObject];
+            NSString *hint = shortcut ? [NSString stringWithFormat:@"Workspaces (%@)", shortcut] : @"Workspaces";
             NSDictionary *wsItem = [NSDictionary dictionaryWithObjectsAndKeys:
-                @"workspaces", @"key",
-                @"Workspaces (Ctrl+Super+W)", @"hint", nil];
+                @"workspaces", @"key", hint, @"hint", nil];
             [self addHit:wsItem rect:hitRect depth:0];
             [workspaceButton setFrame:hitRect];
-            [workspaceButton setLabel:[ws objectForKey:@"accessibleLabel"] ?: @"Workspaces"];
+            NSString *spoken = [ws objectForKey:@"accessibleLabel"] ?: @"Workspaces";
+            [workspaceButton setLabel:shortcut ? [NSString stringWithFormat:@"%@, %@", spoken, shortcut] : spoken];
 
             NSTimeInterval now = LMMotionNow();
             BOOL instant = !wsSlideReady || LMReducedMotion() || number(ws, @"reducedMotion");
@@ -2017,8 +2019,12 @@ static NSInteger panelIndex(NSArray *items, NSString *key) {
         top += 38;
     }
     top += 9;
-    addRect = NSMakeRect(x + 12, top, inner, 32);
-    top += 44;
+    NSString *shortcut = [[state objectForKey:@"createShortcuts"] firstObject];
+    CGFloat labelWidth = [@"+ New Workspace" sizeWithAttributes:shellFont(13, YES, LMColorInk())].width;
+    CGFloat hintWidth = [shortcut sizeWithAttributes:shellFont(11, NO, LMColorInk())].width;
+    CGFloat height = shortcut && labelWidth + hintWidth + 32 > inner ? 48 : 32;
+    addRect = NSMakeRect(x + 12, top, inner, height);
+    top += height + 12;
     card = NSMakeRect(x, y, w, top - y);
 }
 
@@ -2343,13 +2349,16 @@ static NSInteger panelIndex(NSArray *items, NSString *key) {
     [ap setLineWidth:(focusedRow == count ? 2.0 : 1.0)];
     [ap stroke];
     NSColor *addInk = [ink colorWithAlphaComponent:canCreate ? alpha : alpha * 0.46];
-    NSString *addHint = @"Ctrl+Super+N";
+    NSString *addHint = [[state objectForKey:@"createShortcuts"] firstObject];
+    BOOL stacked = NSHeight(addRect) > 32;
     NSDictionary *hintFont = shellFont(11, NO, muted);
     CGFloat hintW = ceil([addHint sizeWithAttributes:hintFont].width) + 2;
-    shellText(@"+ New Workspace", NSMakeRect(NSMinX(addRect) + 10, NSMinY(addRect), 160, 32),
+    shellText(@"+ New Workspace", NSMakeRect(NSMinX(addRect) + 10, NSMinY(addRect), inner - 20, stacked ? 26 : 32),
               shellFont(13, YES, addInk));
-    shellText(addHint, NSMakeRect(NSMaxX(addRect) - hintW - 10, NSMinY(addRect), hintW, 32),
-              hintFont);
+    if (stacked)
+        shellText(addHint, NSMakeRect(NSMinX(addRect) + 10, NSMinY(addRect) + 22, inner - 20, 20), hintFont);
+    else
+        shellText(addHint, NSMakeRect(NSMaxX(addRect) - hintW - 10, NSMinY(addRect), hintW, 32), hintFont);
 
     [NSGraphicsContext restoreGraphicsState];
 }

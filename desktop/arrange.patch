@@ -22,7 +22,22 @@
  	"ToggleSnapToEdge",
  	"SnapToEdge",
  	"GrowToEdge",
-@@ -890,6 +898,12 @@
+@@ -529,2 +537,14 @@
+ bool
++actions_contain_arrange(struct wl_list *actions)
++{
++	struct action *action;
++	wl_list_for_each(action, actions, link) {
++		if (action->type == ACTION_TYPE_ARRANGE) {
++			return true;
++		}
++	}
++	return false;
++}
++
++bool
+ actions_contain_toggle_keybinds(struct wl_list *action_list)
+@@ -890,6 +910,12 @@
  		view = view_for_action(activator, server, action, &ctx);
  
  		switch (action->type) {
@@ -35,6 +50,25 @@
  		case ACTION_TYPE_CLOSE:
  			if (view) {
  				view_close(view);
+@@ -940,8 +966,12 @@
+ 		case ACTION_TYPE_SNAP_TO_EDGE:
+ 			if (view) {
+-				view_invalidate_last_layout_geometry(view);
+ 				/* Config parsing makes sure that direction is a valid direction */
+ 				enum view_edge edge = action_get_int(action, "direction", 0);
++				if (!activator && !cursor_ctx && action->type == ACTION_TYPE_SNAP_TO_EDGE
++						&& tile_snap(view, edge)) {
++					break;
++				}
++				view_invalidate_last_layout_geometry(view);
+ 				if (action->type == ACTION_TYPE_TOGGLE_SNAP_TO_EDGE
+ 						&& view->maximized == VIEW_AXIS_NONE
+ 						&& !view->fullscreen
+--- a/include/action.h
++++ b/include/action.h
+@@ -37,1 +37,2 @@
++bool actions_contain_arrange(struct wl_list *actions);
+ bool actions_contain_toggle_keybinds(struct wl_list *action_list);
 --- a/src/input/cursor.c
 +++ b/src/input/cursor.c
 @@ -287,7 +287,7 @@
@@ -93,13 +127,16 @@
  		if (sym == XKB_KEY_Up || sym == XKB_KEY_Left) {
  			/* Up/Left cycles the window backward */
  			osd_cycle(server, LAB_CYCLE_DIR_BACKWARD);
-@@ -561,6 +562,17 @@
+@@ -561,12 +562,25 @@
  				return true;
  			}
  		}
 +	}
 +
-+	if (!locked && !keyinfo.is_modifier && keyinfo.translated.nr_syms) {
++	cur_keybind = match_keybinding(server, &keyinfo, keyboard->is_virtual);
++	/* Let ArrangeWindows see the open palette so the same command toggles it. */
++	if (!locked && !keyinfo.is_modifier && keyinfo.translated.nr_syms
++			&& !(cur_keybind && actions_contain_arrange(&cur_keybind->actions))) {
 +		/* A placement may focus another client synchronously. Exclude
 +		 * Return from wl_keyboard.enter before transferring the seat. */
 +		key_state_store_pressed_key_as_bound(event->keycode);
@@ -111,6 +148,12 @@
  	}
  
  	/*
+ 	 * Handle compositor keybinds
+ 	 */
+-	cur_keybind = match_keybinding(server, &keyinfo, keyboard->is_virtual);
+ 	if (cur_keybind && (!locked || cur_keybind->allow_when_locked)) {
+ 		/*
+ 		 * Update key-state before action_run() because the action
 --- a/src/interactive.c
 +++ b/src/interactive.c
 @@ -41,10 +41,15 @@
@@ -638,7 +681,7 @@
  	struct lumen_placement displaced;
  	bool unresponsive;
  	bool unresponsive_close_requested;
-@@ -565,6 +569,20 @@
+@@ -565,6 +569,21 @@
  void view_constrain_size_to_that_of_usable_area(struct view *view);
  
  void view_restore_to(struct view *view, struct wlr_box geometry);
@@ -646,6 +689,7 @@
 +bool tile_apply(struct view *view);
 +bool tile_beside(struct view *source, struct view *target, int split, bool rtl);
 +void tile_action(struct view *view, int action);
++bool tile_snap(struct view *view, enum view_edge edge);
 +bool tile_key(struct server *server, uint32_t sym, uint32_t mods);
 +void tile_begin_move(struct view *view);
 +bool tile_move(struct view *view);

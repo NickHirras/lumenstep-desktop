@@ -80,8 +80,8 @@ for mode in native xwayland; do
         "$image" bash -ec '
             mkdir -p -m 700 "$XDG_RUNTIME_DIR" "$HOME/GNUstep/Library" "$HOME/.config"
             python3 /desktop/decorations.py
-            cp -r /desktop/config /tmp/config
-            LD_LIBRARY_PATH=/opt/lumen timeout 160 dbus-run-session -- "$COMPOSITOR" -C /tmp/config \
+            cp -r /desktop/config "$XDG_RUNTIME_DIR/input-config"
+            LD_LIBRARY_PATH=/opt/lumen timeout 160 dbus-run-session -- "$COMPOSITOR" -C "$XDG_RUNTIME_DIR/input-config" \
                 -S "bash /desktop/workspaces-test session '"$mode"' '"$shell_ui"'" 2>/out/labwc.log
         '
     test -f "$out/passed" || { tail -40 "$out/labwc.log"; exit 1; }

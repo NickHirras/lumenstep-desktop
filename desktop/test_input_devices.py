@@ -11,7 +11,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import testenv
 testenv.isolate()
 
-from input_devices import DEFAULT_KEYS, SHORTCUT_CHOICES, binding_name, DEFAULTS, Profile, set_dark, system_layout
+from input_devices import (DEFAULT_KEYS, RESERVED, SHORTCUT_CHOICES, WINDOW_ACTIONS, binding_name,
+                           DEFAULTS, Profile, set_dark, system_layout, valid_shortcuts)
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -280,10 +281,60 @@ class InputTests(unittest.TestCase):
         for label in labels:
             node = tree.find(f'keyboard/keybind[@key="{binding_name(label)}"]/action')
             self.assertIsNotNone(node, label)
-            self.assertEqual(node.get('name'), 'Execute', label)
+            self.assertNotIn(node.get('name'), (None, 'None'), label)
+        self.assertTrue(valid_shortcuts(DEFAULT_KEYS))
+        self.assertFalse(RESERVED.keys() & set(SHORTCUT_CHOICES))
+        self.assertEqual(len(set(map(binding_name, SHORTCUT_CHOICES))), len(SHORTCUT_CHOICES))
         bindings = {node.get('key') for node in tree.findall('keyboard/keybind')}
         fixed = bindings - {binding_name(label) for label in labels}
         self.assertFalse(fixed.intersection(map(binding_name, SHORTCUT_CHOICES)))
+
+    def test_shortcut_modifiers_and_conflicts(self):
+        for label, binding in (('Ctrl+Super+B', 'C-W-b'), ('Ctrl+Shift+Left', 'C-S-Left'),
+                               ('Ctrl+Alt+Shift+9', 'C-A-S-9'), ('Super+Alt+Q', 'W-A-q'),
+                               ('Ctrl+Super+Alt+Shift+/', 'C-W-A-S-slash')):
+            self.assertTrue(valid_shortcuts(dict(DEFAULT_KEYS, menu=[label])), label)
+            self.assertEqual(binding_name(label), binding)
+        for label in ('Ctrl+Super+N', 'Super+Z', 'Super+Right', 'Super+Tab', 'Ctrl+Super+8',
+                      'Alt+Left', 'Alt+F4', 'Alt+Tab', 'Alt+Space', 'Super+Alt+Esc', 'Ctrl+Alt+F3',
+                      'Ctrl+Super+Alt+Shift+F1', 'Super+Ctrl+K', 'Ctrl+Q', 'Shift+X'):
+            self.assertFalse(valid_shortcuts(dict(DEFAULT_KEYS, menu=[label])), label)
+
+    @patch('input_devices.reload_compositor', return_value=True)
+    def test_window_and_workspace_actions_move_together(self, reload):
+        keys = self.profile.snapshot()['shortcuts']
+        keys.update(arrange=['Ctrl+Shift+Y'], workspace=['Super+Z'], workspaces=[],
+                    **{'tile-left': ['Ctrl+Super+J', 'Ctrl+Alt+Left'], 'tile-up': [],
+                       'tile-down': ['Super+Right'], 'tile-right': ['Super+Down'],
+                       'workspace-next': ['Super+Y'], 'workspace-8': ['Ctrl+Shift+8'],
+                       'move-next': ['Ctrl+Super+Alt+Shift+Right']})
+        for i, name in enumerate(WINDOW_ACTIONS):
+            keys[name] = [f'Ctrl+Shift+{i}']
+        self.profile.change('shortcuts', keys)
+        later = Profile(self.home/'later', self.home)
+        later.start()
+        self.assertEqual(later.snapshot()['shortcuts'], keys)
+        nodes = ET.parse(later.config/'rc.xml').findall('keyboard/keybind')
+        actions = {node.get('key'): node.find('action').attrib for node in nodes}
+        self.assertEqual(len(actions), len(nodes))
+        for old in ('C-W-n', 'C-W-w', 'C-W-Right', 'C-W-8', 'C-W-S-Right'):
+            self.assertNotIn(old, actions)
+        for old in ('W-Left', 'W-Up'):
+            self.assertEqual(actions[old], {'name': 'None'})
+        for key, direction in (('C-W-j', 'left'), ('C-A-Left', 'left'), ('W-Down', 'right'), ('W-Right', 'down')):
+            self.assertEqual(actions[key], dict(name='SnapToEdge', direction=direction))
+        self.assertEqual(actions['C-S-y'], dict(name='ArrangeWindows'))
+        self.assertEqual(actions['W-z'], dict(name='CreateWorkspace'))
+        self.assertEqual(actions['W-y'], dict(name='GoToWorkspace', to='next', create='yes'))
+        self.assertEqual(actions['C-S-8'], dict(name='GoToWorkspace', to='8'))
+        self.assertEqual(actions['C-W-A-S-Right'], dict(name='SendToWorkspace', to='next', create='yes', follow='yes'))
+        menu = ET.parse(later.config/'menu.xml')
+        for i, (_, action) in enumerate(WINDOW_ACTIONS.values()):
+            self.assertEqual(actions[f'C-S-{i}'], dict(name=action))
+            self.assertIsNotNone(menu.find(f'.//action[@name="{action}"]'))
+        later.change('shortcuts', DEFAULT_KEYS)
+        self.assertEqual(ET.tostring(ET.parse(later.config/'rc.xml').find('keyboard')),
+                         ET.tostring(ET.parse(ROOT/'desktop/config/rc.xml').find('keyboard')))
 
     @patch('input_devices.reload_compositor', return_value=True)
     def test_shortcut_swap_disable_migrate_and_login(self, reload):

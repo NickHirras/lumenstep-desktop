@@ -755,7 +755,7 @@ class Desktop:
             choices.append((menu_label('Activity Monitor', keys['activity']), self.open_activity))
         choices.append(('Force Quit…     Super+Alt+Esc', self.force_quit.show_manual))
         choices.append(('All Apps', self.launcher.toggle))
-        choices.append(('New Workspace     Ctrl+Super+N', self.workspaces.create))
+        choices.append((menu_label('New Workspace', keys['workspace']), self.workspaces.create))
         choices.append((None, None))
         choices.append((None, self.toggle_scheme))
         choices.append((None, None))

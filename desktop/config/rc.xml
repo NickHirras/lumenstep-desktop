@@ -66,6 +66,11 @@
     <keybind key="XF86AudioPrev" allowWhenLocked="yes"><action name="Execute" command="/usr/lib/lumenstep/media-key media-prev"/></keybind>
     <keybind key="XF86Display"><action name="Execute" command="/usr/lib/lumenstep/media-key display-settings"/></keybind>
     <keybind key="XF86PowerOff" allowWhenLocked="yes"><action name="Execute" command="/usr/lib/lumenstep/media-key power-button"/></keybind>
+    <!-- Make inherited SnapToEdge actions explicit so Settings can move them. -->
+    <keybind key="W-Left"><action name="SnapToEdge" direction="left"/></keybind>
+    <keybind key="W-Right"><action name="SnapToEdge" direction="right"/></keybind>
+    <keybind key="W-Up"><action name="SnapToEdge" direction="up"/></keybind>
+    <keybind key="W-Down"><action name="SnapToEdge" direction="down"/></keybind>
     <keybind key="W-z"><action name="ArrangeWindows"/></keybind>
     <keybind key="W-Tab"><action name="ToggleOverview"/></keybind>
     <keybind key="W-S-p"><action name="CyclePipCorner"/></keybind>

@@ -9,6 +9,7 @@ import socket
 
 from gi.repository import GLib
 
+from input_devices import desktop_keys
 from notification_ui import reduced_motion
 from workspace_names import default_name
 
@@ -300,6 +301,7 @@ class WorkspaceController:
             'max': self.max_count,
             'name': name or default_name(self.active),
             'accessibleLabel': self.accessible_label(),
+            'shortcuts': desktop_keys(self.desktop)['workspaces'],
             'reducedMotion': self.is_reduced_motion(),
             'switchSeq': int(self.last_switch.get('seq', 0)),
         }
@@ -409,6 +411,7 @@ class WorkspaceController:
             serial=self.serial,
             output=self.native_output,
             x=self.native_anchor,
+            createShortcuts=desktop_keys(self.desktop)['workspace'],
             **payload,
         )
 

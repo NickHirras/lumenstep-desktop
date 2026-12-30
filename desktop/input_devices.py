@@ -34,7 +34,17 @@ COMPOSE = {'': 'System default', 'compose:menu': 'Menu', 'compose:rctrl': 'Right
 SUMMON = {'': 'Super+F12', 'W-F11': 'Super+F11', 'W-S-F12': 'Super+Shift+F12', 'off': 'Off'}
 CHOICES = {'layout': LAYOUTS, 'second': SECOND, 'compose': COMPOSE, 'summon': SUMMON}
 # The labels are also the canonical form on the private Settings connection.
-# The template owns the actions. A preference can only move a known binding.
+# Unbound commands from the window menu. Preferences can only select a
+# known action here or move an existing binding from the keyboard template.
+WINDOW_ACTIONS = {
+    'maximize': ('Maximize or Restore Window', 'ToggleMaximize'),
+    'minimize': ('Minimize Window', 'Iconify'),
+    'fullscreen': ('Toggle Full Screen', 'ToggleFullscreen'),
+    'always-on-top': ('Always on Top', 'ToggleAlwaysOnTop'),
+    'untile': ('Untile Window', 'Untile'),
+    'resize-divider': ('Resize Divider', 'ResizeDivider'),
+    'undo-arrangement': ('Undo Arrangement', 'UndoArrangement'),
+}
 SHORTCUTS = (
     ('menu', 'Focus Menu Bar', 'Desktop & Navigation', ['Super+M']),
     ('panel', 'Open System Menu', 'Desktop & Navigation', ['Super+F10']),
@@ -54,18 +64,33 @@ SHORTCUTS = (
     ('note-area', 'Screen Area to Notes', 'Capture', ['Super+Shift+S']),
     ('dictation', 'Dictation', 'Accessibility', ['Super+D', 'Alt+D']),
     ('captions', 'Live Captions', 'Accessibility', ['Super+Shift+C']),
+    ('overview', 'Window Overview', 'Windows', ['Super+Tab']),
+    ('arrange', 'Arrange Windows', 'Windows', ['Super+Z']),
+    ('tile-left', 'Tile Window to Left Half', 'Windows', ['Super+Left']),
+    ('tile-right', 'Tile Window to Right Half', 'Windows', ['Super+Right']),
+    ('tile-up', 'Tile Window to Top Half', 'Windows', ['Super+Up']),
+    ('tile-down', 'Tile Window to Bottom Half', 'Windows', ['Super+Down']),
+    *((name, title, 'Windows', []) for name, (title, _) in WINDOW_ACTIONS.items()),
+    ('pip-corner', 'Move Picture in Picture to Next Corner', 'Windows', ['Super+Shift+P']),
+    ('pip-tuck', 'Tuck or Untuck Picture in Picture', 'Windows', ['Super+Shift+T']),
+    ('workspaces', 'Show Workspaces', 'Workspaces', ['Ctrl+Super+W']),
+    ('workspace', 'New Workspace', 'Workspaces', ['Ctrl+Super+N']),
+    ('workspace-prev', 'Previous Workspace', 'Workspaces', ['Ctrl+Super+Left']),
+    ('workspace-next', 'Next Workspace', 'Workspaces', ['Ctrl+Super+Right']),
+    ('move-prev', 'Move Window to Previous Workspace', 'Workspaces', ['Ctrl+Super+Shift+Left']),
+    ('move-next', 'Move Window to Next Workspace', 'Workspaces', ['Ctrl+Super+Shift+Right']),
+    *((f'workspace-{i}', f'Switch to Workspace {i}', 'Workspaces', [f'Ctrl+Super+{i}']) for i in range(1, 9)),
 )
 DEFAULT_KEYS = {name: keys for name, _, _, keys in SHORTCUTS}
 RESERVED = {
     'Super': 'All Apps', 'Super+Space': 'Switch Keyboard Layout', 'Super+L': 'Lock Screen',
-    'Super+Return': 'Terminal', 'Super+Tab': 'Overview', 'Super+Z': 'Arrange Windows',
-    'Super+Shift+P': 'Move Picture in Picture', 'Super+Shift+T': 'Tuck Picture in Picture',
+    'Super+Return': 'Terminal',
     'Super+Alt+Esc': 'Force Quit', 'Alt+Tab': 'Next Window', 'Alt+Shift+Tab': 'Previous Window',
     'Alt+F4': 'Close Window', 'Alt+F3': 'Run Program', 'Alt+Space': 'Window Menu',
-    'F13': 'Window Menu', 'Ctrl+Super+N': 'New Workspace', 'Ctrl+Super+W': 'Workspaces',
-    **{f'Super+{d}': 'Position Window' for d in ('Left', 'Right', 'Up', 'Down')},
-    **{f'Ctrl+Super+{d}': 'Switch Workspace' for d in ('Left', 'Right', *range(1, 9))},
-    **{f'Ctrl+Super+Shift+{d}': 'Move to Workspace' for d in ('Left', 'Right')},
+    'F13': 'Window Menu',
+    **{f'Alt+{d}': 'App Navigation' for d in ('Left', 'Right', 'Up', 'Down')},
+    **{f'Ctrl+{logo}Alt+{shift}F{i}': 'Switch Virtual Terminal'
+       for logo in ('', 'Super+') for shift in ('', 'Shift+') for i in range(1, 13)},
 }
 KEY_NAMES = {'Ctrl': 'C', 'Super': 'W', 'Alt': 'A', 'Shift': 'S', 'Esc': 'Escape',
              '.': 'period', '/': 'slash', ',': 'comma', '-': 'minus', '=': 'equal'}
@@ -78,8 +103,12 @@ def binding_name(label):
 
 
 SHORTCUT_CHOICES = sorted(({
-    prefix + key for prefix in ('Super+', 'Super+Shift+')
-    for key in (*'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789./,=-', *(f'F{i}' for i in range(1, 13)))
+    prefix + key
+    for prefix in ('Super+', 'Super+Shift+', 'Super+Alt+', 'Super+Alt+Shift+',
+                   'Ctrl+Super+', 'Ctrl+Super+Shift+', 'Ctrl+Super+Alt+', 'Ctrl+Super+Alt+Shift+',
+                   'Ctrl+Shift+', 'Ctrl+Alt+', 'Ctrl+Alt+Shift+')
+    for key in (*'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789./,=-', *(f'F{i}' for i in range(1, 13)),
+                'Left', 'Right', 'Up', 'Down')
 } | {key for keys in DEFAULT_KEYS.values() for key in keys}) - RESERVED.keys())
 
 
@@ -129,11 +158,20 @@ def render_shortcuts(keyboard, mapping):
     for keys in DEFAULT_KEYS.values():
         for key in keys:
             keyboard.remove(by_key[binding_name(key)])
-    # W-a shadows an inherited Maximize binding, even when Assistant is off.
-    if not any('Super+A' in keys for keys in mapping.values()):
-        ET.SubElement(ET.SubElement(keyboard, 'keybind', key='W-a'), 'action', name='None')
+    # Otherwise <default/> brings back labwc's Maximize or SnapToEdge
+    # when a shortcut is moved or removed. A replacement already shadows it.
+    used = {key for keys in mapping.values() for key in keys}
+    for label in ('Super+A', 'Super+Left', 'Super+Right', 'Super+Up', 'Super+Down'):
+        if label not in used:
+            ET.SubElement(ET.SubElement(keyboard, 'keybind', key=binding_name(label)), 'action', name='None')
     for name, keys in mapping.items():
-        source = by_key[binding_name(DEFAULT_KEYS[name][0])]
+        if not keys:
+            continue
+        if name in WINDOW_ACTIONS:
+            source = ET.Element('keybind')
+            ET.SubElement(source, 'action', name=WINDOW_ACTIONS[name][1])
+        else:
+            source = by_key[binding_name(DEFAULT_KEYS[name][0])]
         for key in keys:
             node = ET.SubElement(keyboard, 'keybind', dict(source.attrib, key=binding_name(key)))
             node.extend(source)
