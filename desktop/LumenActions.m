@@ -288,6 +288,7 @@ static int matchRankForItem(NSString *query, NSDictionary *item) {
 @interface ActionDisplayRow : NSObject {
 @public
     BOOL isHeader;
+    BOOL isCommand;
     NSString *group;
     NSDictionary *item;
     NSString *itemId;
@@ -301,9 +302,17 @@ static int matchRankForItem(NSString *query, NSDictionary *item) {
     NSInteger rank;
     NSUInteger order;
 }
+- (BOOL)canReveal;
+- (BOOL)canChangeShortcut;
 @end
 
 @implementation ActionDisplayRow
+- (BOOL)canReveal {
+    return isCommand && enabled && [[item objectForKey:@"menu_id"] length];
+}
+- (BOOL)canChangeShortcut {
+    return isCommand && enabled && [[item objectForKey:@"can_change_shortcut"] boolValue];
+}
 - (void)dealloc {
     [group release]; [item release]; [itemId release];
     [label release]; [subtitle release]; [shortcut release]; [location release];
@@ -318,7 +327,7 @@ static NSComparisonResult compareActionRows(id a, id b, void *ctx) {
     return NSOrderedSame;
 }
 
-static NSArray *filterAndGroupActions(NSArray *rawItems, NSString *groupName, NSString *query) {
+static NSArray *filterAndGroupActions(NSArray *rawItems, NSString *groupName, NSString *query, BOOL commands) {
     NSMutableArray *matches = [NSMutableArray array];
     for (NSUInteger i = 0; i < [rawItems count]; i++) {
         NSDictionary *dict = [rawItems objectAtIndex:i];
@@ -327,6 +336,7 @@ static NSArray *filterAndGroupActions(NSArray *rawItems, NSString *groupName, NS
         if (r < 0) continue;
         ActionDisplayRow *row = [ActionDisplayRow new];
         row->isHeader = NO;
+        row->isCommand = commands;
         row->group = [groupName copy];
         row->item = [dict retain];
         row->itemId = [[dict objectForKey:@"id"] copy];
@@ -376,18 +386,9 @@ static NSArray *buildGroupedRows(NSArray *selectionItems, NSArray *appItems, NSS
     NSMutableArray *rows = [NSMutableArray array];
 
     NSString *appTitle = [appName length] ? appName : @"Application";
-    NSArray *groups = [NSArray arrayWithObjects:
-        [NSArray arrayWithObjects:@"Selection", selectionItems ?: [NSArray array], nil],
-        [NSArray arrayWithObjects:appTitle, appItems ?: [NSArray array], nil],
-        [NSArray arrayWithObjects:@"Desktop", desktopItems ?: [NSArray array], nil],
-        nil];
-
-    for (NSArray *pair in groups) {
-        NSString *gName = [pair objectAtIndex:0];
-        NSArray *items = [pair objectAtIndex:1];
-        if (![items count]) continue;
-        appendGroup(rows, gName, filterAndGroupActions(items, gName, query));
-    }
+    appendGroup(rows, @"Selection", filterAndGroupActions(selectionItems, @"Selection", query, NO));
+    appendGroup(rows, appTitle, filterAndGroupActions(appItems, appTitle, query, YES));
+    appendGroup(rows, @"Desktop", filterAndGroupActions(desktopItems, @"Desktop", query, YES));
 
     BOOL hadCommandMatch = ([rows count] > 0);
     if (outHadCommandMatch) *outHadCommandMatch = hadCommandMatch;
@@ -395,7 +396,7 @@ static NSArray *buildGroupedRows(NSArray *selectionItems, NSArray *appItems, NSS
     // The broker already matched and ranked these against document contents.
     // They arrive late, so only a preferred identity ever highlights one.
     NSUInteger commandRows = [rows count];
-    if ([query length]) appendGroup(rows, @"Recall", filterAndGroupActions(recallItems, @"Recall", @""));
+    if ([query length]) appendGroup(rows, @"Recall", filterAndGroupActions(recallItems, @"Recall", @"", NO));
 
     NSUInteger highlight = NSNotFound;
     if ([preferredHighlightId length]) {
@@ -570,6 +571,7 @@ static BOOL copyTextViaWaylandClipboard(NSString *text) {
 @public
     NSArray *rows;
     NSArray *keys;
+    NSUInteger maxFooterButtons;
     NSUInteger highlighted;
     NSUInteger pressedRow;
     id owner;
@@ -588,6 +590,7 @@ static BOOL copyTextViaWaylandClipboard(NSString *text) {
     NSTextField *emptyLabel;
     LMBarButton *clearButton;
     LMBarButton *revealButton;
+    LMBarButton *shortcutButton;
     NSTextField *footerLabel;
     NSString *highlightedId;
     int recallSeq;
@@ -699,9 +702,12 @@ static BOOL copyTextViaWaylandClipboard(NSString *text) {
 - (void)reloadRows:(NSArray *)newRows highlighted:(NSUInteger)hl {
     [rows release];
     rows = [newRows retain];
+    maxFooterButtons = 0;
     NSMutableArray *newKeys = [NSMutableArray arrayWithCapacity:[rows count]];
     for (NSUInteger i = 0; i < [rows count]; i++) {
         ActionDisplayRow *r = [rows objectAtIndex:i];
+        NSUInteger buttons = [r canReveal] + [r canChangeShortcut];
+        maxFooterButtons = MAX(maxFooterButtons, buttons);
         [newKeys addObject:r->isHeader ? [NSString stringWithFormat:@"hdr:%lu:%@", (unsigned long)i, r->group]
                                        : (r->itemId ?: [NSString stringWithFormat:@"row:%lu", (unsigned long)i])];
     }
@@ -719,7 +725,8 @@ static BOOL copyTextViaWaylandClipboard(NSString *text) {
     NSString *avail = r->enabled ? @"Available" : @"Unavailable";
     NSMutableString *desc = [NSMutableString stringWithFormat:@"%@, %@, %@, %@", r->group, r->label, avail, r->subtitle];
     if ([r->shortcut length]) [desc appendFormat:@", %@", r->shortcut];
-    if ([[r->item objectForKey:@"menu_id"] length]) [desc appendString:@", Ctrl+Enter to reveal in menu"];
+    if ([r canReveal]) [desc appendString:@", Ctrl+Enter to reveal in menu"];
+    if ([r canChangeShortcut]) [desc appendString:@", Ctrl+Shift+Enter to change shortcut"];
     return desc;
 }
 - (BOOL)selectRow:(NSUInteger)i {
@@ -875,6 +882,46 @@ static BOOL copyTextViaWaylandClipboard(NSString *text) {
         [path setLineWidth:LMStrokeRule];
         [path stroke];
     }
+    if (revealButton && (![revealButton isHidden] || ![shortcutButton isHidden])) {
+        NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
+            LMFontWeight(LMTypeCaptionSize, LMTypeMediumWeight), NSFontAttributeName,
+            LMRawColor(p.muted), NSForegroundColorAttributeName, nil];
+        for (LMBarButton *button in [NSArray arrayWithObjects:revealButton, shortcutButton, nil]) {
+            if ([button isHidden]) continue;
+            NSString *key = button == revealButton ? @"Ctrl+Enter" : @"Ctrl+Shift+Enter";
+            NSRect frame = [button frame];
+            CGFloat x = round(NSMidX(frame) - [key sizeWithAttributes:attrs].width / 2);
+            [key drawAtPoint:NSMakePoint(x, NSMaxY(frame)) withAttributes:attrs];
+        }
+    }
+}
+- (CGFloat)layoutFooterButtons:(NSRect)area {
+    // Keep the list still while moving through these results. A press on the
+    // last row must not move it out from under the pointer before release.
+    if (!list->maxFooterButtons) return LMSizeTarget;
+    CGFloat revealW = [revealButton fittingSize].width;
+    CGFloat shortcutW = [shortcutButton fittingSize].width;
+    BOOL stack = list->maxFooterButtons == 2 && revealW + LMSpace2 + shortcutW > NSWidth(area);
+    CGFloat rowH = LMSizeTarget + LMTypeCaptionHeight;
+    CGFloat height = stack ? 2 * rowH + LMSpace2 : rowH;
+    NSRect frame = NSMakeRect(NSMinX(area), NSMaxY(area) - height, NSWidth(area), LMSizeTarget);
+    if ([revealButton isHidden] || [shortcutButton isHidden]) {
+        frame.origin.y += (height - rowH) / 2;
+        [revealButton setFrame:frame];
+        [shortcutButton setFrame:frame];
+    } else if (stack) {
+        [revealButton setFrame:frame];
+        [shortcutButton setFrame:NSOffsetRect(frame, 0, rowH + LMSpace2)];
+    } else {
+        CGFloat width = floor((NSWidth(area) - LMSpace2 + revealW - shortcutW) / 2);
+        BOOL rtl = LMViewIsRTL(self);
+        frame.size.width = width;
+        [revealButton setFrame:LMLogicalRect(area, frame, rtl)];
+        frame.origin.x += width + LMSpace2;
+        frame.size.width = NSMaxX(area) - NSMinX(frame);
+        [shortcutButton setFrame:LMLogicalRect(area, frame, rtl)];
+    }
+    return height;
 }
 - (void)layoutUI {
     CGFloat w = NSWidth([self bounds]), h = NSHeight([self bounds]);
@@ -968,8 +1015,8 @@ static BOOL copyTextViaWaylandClipboard(NSString *text) {
     }
 
     [search setFrame:NSMakeRect(pad, topY, colW, 34)];
-    CGFloat footerH = LMSizeTarget + LMSpace3;
-    if ([[gSelectionMeta objectForKey:@"protected"] boolValue]) footerH += 24;
+    CGFloat noticeH = [[gSelectionMeta objectForKey:@"protected"] boolValue] ? 24 : 0;
+    CGFloat footerH = noticeH + LMSpace3 + [self layoutFooterButtons:NSMakeRect(pad, 0, colW, h - noticeH - LMSpace2)];
     CGFloat listY = topY + 42;
     CGFloat listH = MAX(80.0, h - footerH - listY);
     NSRect sf = NSMakeRect(pad, listY, colW, listH);
@@ -980,7 +1027,6 @@ static BOOL copyTextViaWaylandClipboard(NSString *text) {
 
     CGFloat emptyY = listY + floor((listH - 68) * 0.5);
     [emptyLabel setFrame:NSMakeRect(pad + LMSpace2, emptyY, colW - 2 * LMSpace2, 22)];
-    [revealButton setFrame:NSMakeRect(pad, h - footerH + LMSpace1, colW, LMSizeTarget)];
     if ([scroll isHidden]) {
         [clearButton setFrame:NSMakeRect(pad + floor((colW - 120) * 0.5), emptyY + 30, 120, LMSizeTarget)];
         [footerLabel setFrame:NSMakeRect(pad, h - 24, colW, 18)];
@@ -1003,9 +1049,11 @@ static BOOL copyTextViaWaylandClipboard(NSString *text) {
     [search setNeedsDisplay:YES];
     [emptyLabel setTextColor:LMRawColor(p.muted)];
     [clearButton configure:@"Clear Search" label:@"Clear Search" selected:NO palette:p];
-    [revealButton configure:@"Reveal in Menu" label:@"Reveal in Menu  ·  Ctrl+Enter" selected:NO palette:p];
+    [revealButton configure:@"Reveal in Menu" label:@"Reveal in Menu" selected:NO palette:p];
+    [shortcutButton configure:@"Change Shortcut…" label:@"Change Shortcut…" selected:NO palette:p];
     BOOL isProtected = [[gSelectionMeta objectForKey:@"protected"] boolValue];
     [footerLabel setTextColor:LMRawColor(isProtected ? p.warning : p.muted)];
+    if (list && aiPhase == AITransformHidden) [self layoutUI];
     [list setNeedsDisplay:YES];
 
     if (aiTitleLabel) {
@@ -1029,9 +1077,18 @@ static BOOL copyTextViaWaylandClipboard(NSString *text) {
     BOOL isProtected = [[gSelectionMeta objectForKey:@"protected"] boolValue];
     ActionDisplayRow *row = list->highlighted < [list->rows count]
         ? [list->rows objectAtIndex:list->highlighted] : nil;
-    BOOL reveal = row && row->enabled && [[row->item objectForKey:@"menu_id"] length];
-    [revealButton setHidden:!reveal || aiPhase != AITransformHidden];
-    [footerLabel setHidden:(reveal && !isProtected) || aiPhase != AITransformHidden];
+    BOOL reveal = [row canReveal] && aiPhase == AITransformHidden;
+    BOOL change = [row canChangeShortcut] && aiPhase == AITransformHidden;
+    BOOL wasPair = ![revealButton isHidden] && ![shortcutButton isHidden];
+    id focus = [[self window] firstResponder];
+    if (aiPhase == AITransformHidden && ((focus == revealButton && !reveal) ||
+                                          (focus == shortcutButton && !change)))
+        [[self window] makeFirstResponder:search];
+    [revealButton setHidden:!reveal];
+    [shortcutButton setHidden:!change];
+    if (wasPair != (reveal && change)) [self layoutUI];
+    [self setNeedsDisplay:YES];
+    [footerLabel setHidden:((reveal || change) && !isProtected) || aiPhase != AITransformHidden];
     NSArray *types = [gSelectionMeta objectForKey:@"types"];
     NSString *msg = @"Escape to cancel";
     if (isProtected) {
@@ -1823,24 +1880,27 @@ static BOOL copyTextViaWaylandClipboard(NSString *text) {
         [NSNumber numberWithUnsignedLongLong:rev], @"revision",
         [NSNumber numberWithBool:YES], @"confirmed_transfer", nil]);
 }
-- (void)commitCommand:(ActionDisplayRow *)row reveal:(BOOL)reveal {
+- (void)commitCommand:(ActionDisplayRow *)row operation:(NSString *)op {
     committing = YES;
     NSMutableDictionary *request = [NSMutableDictionary dictionaryWithObjectsAndKeys:
-        reveal ? @"reveal_command" : @"invoke_command", @"op",
+        op, @"op",
         row->itemId, @"id", row->group, @"group",
         [NSNumber numberWithInt:gGeneration], @"generation", nil];
-    if (reveal) [request setObject:[row->item objectForKey:@"menu_path"] forKey:@"menu_path"];
+    NSString *path = [row->item objectForKey:@"menu_path"];
+    if (path && ![op isEqualToString:@"invoke_command"]) [request setObject:path forKey:@"menu_path"];
     [[self window] orderOut:nil];
     sendBrokerJSON(request);
     readBrokerOp(@"done", 1200);
     [self exitCleanly];
 }
-- (void)revealInMenu:(id)sender {
+- (void)performFooterAction:(id)sender {
     if (committing || waitingForResult || waitingForPreview || showingReview ||
         aiPhase != AITransformHidden || list->highlighted >= [list->rows count]) return;
     ActionDisplayRow *row = [list->rows objectAtIndex:list->highlighted];
-    if (row->enabled && [[row->item objectForKey:@"menu_id"] length])
-        [self commitCommand:row reveal:YES];
+    if (sender == revealButton && [row canReveal])
+        [self commitCommand:row operation:@"reveal_command"];
+    else if (sender == shortcutButton && [row canChangeShortcut])
+        [self commitCommand:row operation:@"change_shortcut"];
 }
 - (void)activateRow:(NSUInteger)idx {
     if (committing || waitingForResult || waitingForPreview || showingReview) return;
@@ -1866,7 +1926,7 @@ static BOOL copyTextViaWaylandClipboard(NSString *text) {
     }
 
     if (![group isEqualToString:@"Selection"]) {
-        [self commitCommand:r reveal:NO];
+        [self commitCommand:r operation:@"invoke_command"];
         return;
     }
 
@@ -2070,14 +2130,11 @@ static BOOL copyTextViaWaylandClipboard(NSString *text) {
         if (![event isARepeat]) {
             NSUInteger mods = [event modifierFlags];
             if (mods & (NSCommandKeyMask | NSControlKeyMask)) {
-                if (!(mods & (NSShiftKeyMask | NSAlternateKeyMask))) [self revealInMenu:nil];
+                if (!(mods & NSAlternateKeyMask))
+                    [self performFooterAction:(mods & NSShiftKeyMask) ? shortcutButton : revealButton];
                 return YES;
             }
-            if (fr == revealButton && ![revealButton isHidden]) {
-                [self revealInMenu:nil];
-                return YES;
-            }
-            if (([event modifierFlags] & NSShiftKeyMask) && gAssistantAvailable) {
+            if ((mods & NSShiftKeyMask) && gAssistantAvailable) {
                 for (NSUInteger i = 0; i < [list->rows count]; i++) {
                     ActionDisplayRow *r = [list->rows objectAtIndex:i];
                     if (!r->isHeader && [r->itemId isEqualToString:@"assistant:ask_query"]) {
@@ -2086,6 +2143,8 @@ static BOOL copyTextViaWaylandClipboard(NSString *text) {
                     }
                 }
             }
+            if ((fr == revealButton || fr == shortcutButton || fr == clearButton) && ![fr isHidden])
+                return NO; // LMBarButton handles Return on the focused control.
             if (list->highlighted != NSNotFound) {
                 [self activateRow:list->highlighted];
             }
@@ -2141,8 +2200,17 @@ static BOOL copyTextViaWaylandClipboard(NSString *text) {
 
     revealButton = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
     [revealButton setOutlined:YES];
-    [revealButton setTarget:self]; [revealButton setAction:@selector(revealInMenu:)];
+    [revealButton setTarget:self]; [revealButton setAction:@selector(performFooterAction:)];
     [self addSubview:revealButton];
+
+    shortcutButton = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+    [shortcutButton setOutlined:YES];
+    [shortcutButton setTarget:self]; [shortcutButton setAction:@selector(performFooterAction:)];
+    [self addSubview:shortcutButton];
+    [search setNextKeyView:revealButton];
+    [revealButton setNextKeyView:shortcutButton];
+    [shortcutButton setNextKeyView:clearButton];
+    [clearButton setNextKeyView:search];
 
     footerLabel = [[[NSTextField alloc] initWithFrame:NSZeroRect] autorelease];
     [footerLabel setEditable:NO]; [footerLabel setSelectable:NO];
