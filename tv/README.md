@@ -29,6 +29,7 @@ Choose **Watch** in the controls or **View → Show Watch** (**Ctrl+Shift+L**) t
 
 * The picture's place says what happened and what to do, in words for the person watching: the channel is off the air, isn't available here, needs something this computer doesn't have, or the computer is offline. **Try Again** and **Next Channel** are always there. What GStreamer said goes to the session log with addresses redacted. `LWProblem.inc` holds the kinds and their sentences.
 * A live channel that hangs up or falls silent keeps its last picture under **The channel dropped out. Reconnecting…** and is opened again, waiting a little longer each time. After repeated failures the error page appears. Pausing during a drop stays paused.
+* Channels in several qualities play through Watch's own copy of GStreamer's HLS demuxer, which has a fix for a crash when the quality of an encrypted channel changes. See [hls](hls/README.md).
 * A window that shows no picture (hidden, minimized or on Recordings) keeps the sound and decodes no more than it must.
 * The picture goes to the compositor as the decoder made it, through LumenKit's [LumenPicture.h](../kit/LumenPicture.h), and the compositor scales it under the window. The stage is drawn for its captions, controls and state, and no longer for each picture. This holds full screen, maximized and on the main window's stage. Where the picture reaches a rounded corner of its window, as in the movie window and Picture in Picture, Watch draws it, once for each frame the display shows (`LMRedrawAtFrame`). Set `LUMEN_PICTURE_DRAWN=1` to have Watch draw it everywhere. See [Drawing](../wayland/README.md#drawing).
 
@@ -58,6 +59,9 @@ Choose **Watch** in the controls or **View → Show Watch** (**Ctrl+Shift+L**) t
 ```bash
 # Build LumenWatch.app and unit/engine test binary in rootless Podman
 bash tv/run build
+
+# Change the quality of an encrypted channel under Valgrind
+bash tv/run hls
 
 # Run full unit, GStreamer stream engine, DVR recorder, and headless Wayland walkthrough
 ./lumen watch-test

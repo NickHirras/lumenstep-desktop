@@ -3,7 +3,7 @@ FROM localhost/lumen-desktop:latest
 ARG DEBIAN_FRONTEND=noninteractive
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    python3-pyatspi \
+    python3-pyatspi valgrind \
     && rm -rf /var/lib/apt/lists/*
 COPY kit kit
 COPY desktop/LumenHeader.m desktop/app-icons.h desktop/

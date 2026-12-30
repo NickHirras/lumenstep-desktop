@@ -12,6 +12,8 @@ The [Terminal](terminal/README.md) session engine and terminal view use LGPL-2.1
 
 The compositor package includes [swaylock](https://github.com/swaywm/swaylock) 1.8.6 with a LumenStep indicator. Both use the MIT license. The package includes the upstream notice in `swaylock.copyright`.
 
+[Watch](tv/hls/README.md) contains the HLS demuxer of GStreamer's gst-plugins-bad 1.28.2 with one fix, under LGPL-2.0-or-later. Its [notice](tv/UPSTREAM-COPYRIGHT) is installed with the package.
+
 The base and OpenVINO inference packages build [llama.cpp v1.2.0](https://github.com/ggml-org/llama.cpp/tree/v1.2.0) under its MIT license. The optional amd64 OpenVINO package also contains the runtime and Intel NPU plug-in from the [Apache-2.0 OpenVINO 2026.5.1 wheel](https://pypi.org/project/openvino/2026.5.1/). Its license and third-party notices are installed under `/usr/share/doc/lumenstep-inference-openvino/openvino/`. The package uses Debian's TBB and OpenCL loader. Intel's drivers, firmware and compiler are separate.
 
 The [local Snapdragon package builder](desktop/package-snapdragon) accepts only the upstream [b13368 Linux arm64 archive](https://github.com/ggml-org/llama.cpp/releases/tag/b13368), built from the same commit as llama.cpp v1.2.0. It retains the upstream MIT license. We have not established redistribution terms for all SDK-derived HTP objects. Review the [Qualcomm Hexagon SDK terms](https://www.qualcomm.com/developer/software/hexagon-npu-sdk) before use. LumenStep does not mirror the archive, publish this package or supply board firmware, FastRPC or the Adreno driver. See the [firmware provenance and licenses](https://github.com/linux-msm/hexagon-dsp-binaries/blob/trunk/WHENCE).

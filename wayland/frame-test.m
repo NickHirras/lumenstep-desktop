@@ -66,7 +66,7 @@ struct commit {
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static struct wl_display *server;
 static BOOL ended, holdBuffers;
-static struct commit pending, commits[64];
+static struct commit pending, commits[128];
 static int commitCount;
 static struct buffer *attached, *held;
 static struct wl_resource *frames[8];
@@ -461,6 +461,15 @@ static BOOL placed(int x, int y, int width, int height, double fromX, double fro
         && picShown.fromX == fromX && picShown.fromWidth == fromWidth && picShown.fromY == 0 && picShown.fromHeight == 36;
 }
 
+// Timers put in the mode of an open panel. One that fires in another mode
+// stays there until a panel runs, so none may be made for each picture.
+static IMP addTimer;
+static int panelTimers;
+static void countTimer(id loop, SEL call, NSTimer *timer, NSString *mode) {
+    if ([mode isEqual:NSModalPanelRunLoopMode]) panelTimers++;
+    ((void (*)(id, SEL, NSTimer *, NSString *))addTimer)(loop, call, timer, mode);
+}
+
 static void newImage(int scale) {
     [image release];
     window.scale = scale;
@@ -781,6 +790,18 @@ int main(void) {
     assert(picUploads == sent && shows(0x600000));
     wait(0.7);
     assert(picUploads == sent + 1 && shows(0x750000));
+
+    // A film leaves nothing behind in the run loop, however long it plays.
+    Method add = class_getInstanceMethod([NSRunLoop class], @selector(addTimer:forMode:));
+    addTimer = method_setImplementation(add, (IMP)countTimer);
+    sent = picUploads;
+    for (int i = 0; i < 20; i++) {
+        showPicture();
+        assert(play(0x900000 + (i << 16), 30 + i, place, all));
+        wait(0.02);
+    }
+    method_setImplementation(add, addTimer);
+    assert(picUploads >= sent + 20 && shows(0x900000 + (19 << 16)) && panelTimers <= 1);
 
     // With the picture gone the window draws there again and says so.
     [testServer lumenHidePictureOfWindow:1];

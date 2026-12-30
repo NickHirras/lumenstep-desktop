@@ -416,7 +416,14 @@ expect_movie_field() {
 }
 
 expect_movie_position() {
-    movie_field position_seconds | python3 -c 'import sys; assert float(sys.stdin.read()) >= float(sys.argv[1])' "$1"
+    local actual=
+    for _ in $(seq 1 35); do
+        actual=$(movie_field position_seconds) || true
+        python3 -c 'import sys; sys.exit(float(sys.argv[1]) < float(sys.argv[2]))' "${actual:-0}" "$1" && return
+        sleep .1
+    done
+    echo "Expected Watch at $1 seconds or later, got $actual" >&2
+    return 1
 }
 
 wait_for_movie_exit() {
@@ -447,6 +454,8 @@ shot movie-controls
 expect_movie_field movie_controls_visible False
 expect_movie_field pointer_hidden False # only full screen hides it
 shot movie
+# The film lasts eight seconds. From its start, it still plays when Space pauses it below.
+key Left
 # Full screen, the pointer leaves with the controls and returns when full screen ends.
 key f
 expect_movie_field movie_full_screen True

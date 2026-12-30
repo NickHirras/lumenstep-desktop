@@ -2,6 +2,7 @@
 // Lumen Watch (IPTV) — GStreamer Live/VOD Stream Engine & Lossless DVR Stream Recorder.
 
 #import "LWEngine.h"
+#include "hls/gsthlselements.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -249,6 +250,9 @@ static BOOL lwEnsureGStreamer(void)
         if (err) {
             NSLog(@"LWStreamEngine: gst_init_check failed: %s", err->message);
             g_error_free(err);
+        }
+        if (gLWTvGstAvailable && !lw_hls_demux_register()) {
+            NSLog(@"Watch: playing HLS with the installed demuxer");
         }
     }
     BOOL ok = gLWTvGstAvailable;

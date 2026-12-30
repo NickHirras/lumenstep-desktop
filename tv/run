@@ -7,9 +7,9 @@ cd "$(dirname "$0")/.."
 
 mode=${1:-test}
 case "$mode" in
-    build|test) ;;
+    build|test|hls|hls-installed) ;;
     *)
-        echo "Usage: tv/run [build|test]" >&2
+        echo "Usage: tv/run [build|test|hls|hls-installed]" >&2
         exit 2
         ;;
 esac
@@ -32,6 +32,18 @@ podman run --rm --network=none \
 if [[ "$mode" == build ]]; then
     exit 0
 fi
+
+# An encrypted channel whose quality changes, with Watch's demuxer or the installed one.
+hls_test() {
+    podman run --rm --init --network=none \
+        -v "$PWD/tv:/work/tv:ro" -v "$PWD/build/tv:/out" \
+        "$image" bash /work/tv/hls/test.sh "$1"
+}
+case "$mode" in
+    hls) hls_test ours; exit ;;
+    hls-installed) hls_test installed; exit ;;
+esac
+hls_test ours
 
 # Run parser/engine/recorder unit tests + native headless Wayland UI & screenshot verification
 podman run --rm --init --network=none \

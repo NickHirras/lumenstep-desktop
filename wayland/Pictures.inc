@@ -168,10 +168,7 @@ pictureCommitWindow(struct window *window)
   picture->owed = YES;
   if (picture->scheduled) return;
   picture->scheduled = YES;
-  [window->instance performSelector:@selector(lumenCommitPicture:)
-                         withObject:[NSNumber numberWithInt:window->window_id]
-                         afterDelay:0
-                            inModes:frameModes()];
+  afterWindowUpdate(window, @selector(lumenCommitPicture:));
 }
 
 /* The window had nothing new to send after all. */
@@ -251,6 +248,9 @@ WLPictureForget(struct window *window)
   struct picture *picture = window->picture;
   if (!picture) return;
   window->picture = NULL;
+  [[NSRunLoop currentRunLoop] cancelPerformSelector:@selector(lumenCommitPicture:)
+                                             target:window->instance
+                                           argument:[NSNumber numberWithInt:window->window_id]];
   if (picture->frame) wl_callback_destroy(picture->frame);
   if (picture->viewport) wp_viewport_destroy(picture->viewport);
   if (picture->sub) wl_subsurface_destroy(picture->sub);
