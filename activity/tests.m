@@ -879,6 +879,32 @@ static LAProcSampler *take(LAProcSampler *before, LANeeds needs) {
     assert([next available] && [next needs] == needs);
     return next;
 }
+// A list with the same disk or network card many thousand times. It is one device, and soon read.
+static void testNamesThatRepeat(void) {
+    makeDir("/tmp/test-needs/net");
+    makeDir("/tmp/test-needs/block/nvme0n1");
+    setenv("LUMEN_ACTIVITY_SYS_ROOT","/tmp/test-needs",1);
+    setenv("LUMEN_ACTIVITY_PROC_ROOT","/tmp/test-needs",1);
+    NSMutableString *disks = [NSMutableString string];
+    NSMutableString *cards = [NSMutableString stringWithString:@"Inter-| Receive | Transmit\n face |bytes\n"];
+    for (int i=0; i<40000; i++) {
+        [disks appendString:@"259 0 nvme0n1 100 0 2000 50 80 0 1000 40 0 100 90\n"];
+        [cards appendString:@" wlan0: 3000 900 0 0 0 0 0 0 500 450 0 0 0 0 0 0\n"];
+    }
+    writeMetric("/tmp/test-needs/diskstats",[disks UTF8String]);
+    writeMetric("/tmp/test-needs/net/dev",[cards UTF8String]);
+    LAProcSampler *twice = take(nil,LANeedDisk|LANeedNetwork);
+    NSTimeInterval began = [NSDate timeIntervalSinceReferenceDate];
+    twice = take(twice,LANeedDisk|LANeedNetwork);
+    assert([NSDate timeIntervalSinceReferenceDate]-began < 5);
+    LADiskStats *disk = [[twice telemetry] disk];
+    LANetworkStats *net = [[twice telemetry] network];
+    assert([[disk devices] count] == 1 && [disk totalReadBytes] == 2000*512 && [disk totalWriteBytes] == 1000*512);
+    assert([[net interfaces] count] == 1 && [net totalRxBytes] == 3000 && [net totalTxBytes] == 500);
+    unsetenv("LUMEN_ACTIVITY_SYS_ROOT");
+    unsetenv("LUMEN_ACTIVITY_PROC_ROOT");
+}
+
 static void testPartsThatComeBack(void) {
     const LANeeds list = LANeedServices|LANeedActivity;
     makeDir("/tmp/test-needs/net");
@@ -1120,6 +1146,7 @@ int main(int argc, char **argv) {
     testTreeGroupServicesAndControls();
     testProcessPowerScoring();
     testHonestFigures();
+    testNamesThatRepeat();
     testPartsThatComeBack();
     testOutline();
 

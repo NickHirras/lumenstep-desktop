@@ -11,6 +11,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdarg.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
@@ -97,13 +98,25 @@ static LAProcSampler *sample;       // the last of the series
 static double longest;
 static BOOL quiet;                  // the figures are checked, and not the words
 
+// A reading that never ends says nothing by itself. Under the address sanitizer an abort shows where it is.
+enum { NeverEnds = 60 };
+static void neverEnds(int signal) {
+    (void)signal;
+    static char said[700];
+    int length = snprintf(said,sizeof(said),"FAIL %s, %s: a reading goes on for more than %d seconds\n",part,doing,NeverEnds);
+    (void)!write(STDOUT_FILENO,said,(size_t)MAX(0,length));
+    abort();
+}
+
 static LAProcSampler *take(LAProcSampler *previous, LANeeds needs, BOOL gap) {
     double began = seconds();
     reader = pthread_self();
     calls = 0;
+    alarm(NeverEnds);
     counting = YES;
     LAProcSampler *next = [[LAProcSampler alloc] initWithPrevious:previous needs:needs afterGap:gap];
     counting = NO;
+    alarm(0);
     double took = seconds()-began;
     longest = MAX(longest,took);
     if (took > 20) fail("a reading took %.0f seconds",took);
@@ -113,6 +126,7 @@ static LAProcSampler *take(LAProcSampler *previous, LANeeds needs, BOOL gap) {
 static void readWith(LANeeds needs, BOOL gap) {
     NSAutoreleasePool *pool = [NSAutoreleasePool new];
     LAProcSampler *next = take(sample,needs,gap);
+    checkRates(sample,next);
     [sample release];
     sample = next;
     checkNumbers(sample);
@@ -164,8 +178,11 @@ static void readBrokenAndMended(File *file) {
     // A long series is for the other parts. Its charts take most of the time to read.
     broken++;
     if (readSeldom(file->path) || broken%8 == 0) startOver();
-    pass(1,file->path);
-    readOne();
+    // Twice, as what a broken file gave is then compared with the same again.
+    for (int i=0; i<2; i++) {
+        pass(1,file->path);
+        readOne();
+    }
     pass(1,NULL);
     mend(file);
     readOne();
@@ -974,6 +991,8 @@ int main(int argc, char **argv) {
         churn(length);
         return 0;
     }
+    setvbuf(stdout,NULL,_IOLBF,0);
+    signal(SIGALRM,neverEnds);
     printf("Seed %llu%s\n",seed,all ? ", the long run" : "");
     openAtRest = openFiles();
     static const char *const names[] = { "cut", "numbers", "words", "gone", "during", "reused", "clocks", "sizes", "limits",

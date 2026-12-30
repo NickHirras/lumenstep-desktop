@@ -152,6 +152,8 @@ It cannot tell a wrong figure from a right one: `same-test` does that.
 * **random** does anything after anything for `STURDY_SECONDS` (30).
 * **commands** runs real processes of the test's own. It gives the number of one to another between the list and the command, and turns one into another account's process, and checks that Quit, Force Quit, Suspend, Resume and the priority are refused and the process is untouched. `test.sh` runs it too, without a number used again: that needs a container that lets the test choose one.
 
+A reading that goes on for a minute ends the part, and the log says what was done to it and where it was. A rate the sampler cannot know yet, right after a reading that left the part out, must come out as **—** and as a gap in the chart, and only then.
+
 It prints its seed. `STURDY_SEED=N` repeats a run, naming parts runs only those, and `STURDY_LONG=1` tries more of each. The logs go to `build/activity/sturdy/`. The computer it makes up is [World.inc](sturdy/World.inc), and what must hold is [Check.inc](sturdy/Check.inc).
 
 `bash activity/sturdy-test soak` opens the real window for ten minutes (`STURDY_SOAK`) beside made-up processes that come and go and files that break, in a headless session. It changes the view as it goes, and reports memory, open files and what the log says. Then a sensor stops answering: the window must still change its view and close. It needs the theme as well.

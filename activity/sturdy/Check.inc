@@ -41,6 +41,47 @@ static void series(const char *what, const double *values, NSUInteger count, dou
     for (NSUInteger i=0; values && i<count; i++) range(what,values[i],0,most,YES);
 }
 
+// A list with one name many times over is one device.
+static void checkDevices(NSArray *devices, const char *complaint) {
+    NSMutableSet *names = [NSMutableSet set];
+    for (id one in devices) [names addObject:[one name]];
+    if ([names count] != [devices count]) failFor(complaint,"%s",complaint);
+}
+
+// No rate yet is no figure anywhere: not zero in a line of text, and no point in a chart. And it is so only
+// right after a reading that left the part out, or whose own clock said nothing.
+static BOOL rateIsKnown(const char *what, const double *rates, int count, const double *newest) {
+    int known = 0;
+    for (int i=0; i<count; i++) known += isfinite(rates[i]) != 0;
+    if (known && known != count) fail("%s is known in part",what);
+    if (!known && newest && isfinite(*newest)) fail("%s is drawn and not known",what);
+    return known > 0;
+}
+static void checkRates(LAProcSampler *before, LAProcSampler *s) {
+    LADiskStats *disk = [[s telemetry] disk];
+    LANetworkStats *net = [[s telemetry] network];
+    NSUInteger n = [s historyCount];
+    // The time each was read at. The made-up clock can be missing, a computer's own can't.
+    LASystemTelemetry *then = [before telemetry];
+    BOOL hadDisk = !before || [[[then disk] valueForKey:@"sampleTimestamp"] doubleValue] > 0;
+    BOOL hadNetwork = !before || [[[then network] valueForKey:@"sampleTimestamp"] doubleValue] > 0;
+    // A reading in which the processors did not move adds nothing to a chart.
+    BOOL grew = !before || n != [before historyCount] ||
+        [disk historyReadBytesPerSec] != [[then disk] historyReadBytesPerSec];
+    double reads[] = { [disk readBytesPerSec], [disk writeBytesPerSec], [disk busyPercent] };
+    double moves[] = { [net rxBytesPerSec], [net txBytesPerSec] };
+    if (!rateIsKnown("disk I/O",reads,3,n && grew && [disk available] ? [disk historyReadBytesPerSec]+n-1 : NULL)) {
+        if (hadDisk) fail("there is no disk rate after a reading with one");
+        if (![LADiskReading(disk) isEqual:@"R — · W —"] || [LADiskCaption(disk) rangeOfString:@"Busy"].length)
+            fail("no disk rate is shown as %s, %s",[LADiskReading(disk) UTF8String],[LADiskCaption(disk) UTF8String]);
+    }
+    if (!rateIsKnown("the network",moves,2,n && grew && [net available] ? [net historyRxBytesPerSec]+n-1 : NULL)) {
+        if (hadNetwork) fail("there is no network rate after a reading with one");
+        if (![LANetworkReading(net) isEqual:@"↓ — · ↑ —"])
+            fail("no network rate is shown as %s",[LANetworkReading(net) UTF8String]);
+    }
+}
+
 static void checkNumbers(LAProcSampler *s) {
     NSUInteger n = [s historyCount];
     range("cpu",[s cpuTotalPercent],0,100,NO);
@@ -111,12 +152,22 @@ static void checkNumbers(LAProcSampler *s) {
     range("processor watts",[power packagePowerWatts],0,1e6,YES);
     range("processor clock",[power cpuFreqAvgMHz],0,1e5,YES);
     series("power chart",[power historyPowerWatts],n,1e6);
-    // A part that was not read the time before has no rate yet, which the text below must show as none.
-    range("disk reads",[[tel disk] readBytesPerSec],0,1e24,YES);
-    range("disk writes",[[tel disk] writeBytesPerSec],0,1e24,YES);
-    range("disk busy",[[tel disk] busyPercent],0,100,YES);
-    range("network receive",[[tel network] rxBytesPerSec],0,1e24,YES);
-    range("network send",[[tel network] txBytesPerSec],0,1e24,YES);
+    checkDevices([[tel disk] devices],"a disk of the list twice");
+    checkDevices([[tel network] interfaces],"a network card of the list twice");
+    // A part that was not read the time before has no rate yet. checkRates says when that may be.
+    LADiskStats *disk = [tel disk];
+    LANetworkStats *net = [tel network];
+    range("disk reads",[disk readBytesPerSec],0,1e24,YES);
+    range("disk writes",[disk writeBytesPerSec],0,1e24,YES);
+    range("disk busy",[disk busyPercent],0,100,YES);
+    range("network receive",[net rxBytesPerSec],0,1e24,YES);
+    range("network send",[net txBytesPerSec],0,1e24,YES);
+    series("disk reads chart",[disk historyReadBytesPerSec],n,1e24);
+    series("disk writes chart",[disk historyWriteBytesPerSec],n,1e24);
+    series("network receive chart",[net historyRxBytesPerSec],n,1e24);
+    series("network send chart",[net historyTxBytesPerSec],n,1e24);
+    range("the top of the disk chart",LADiskCeiling(s),1,1e25,NO);
+    range("the top of the network chart",LANetworkCeiling(s),1,1e25,NO);
     LAPressureStats *psi = [tel pressure];
     double pressures[] = { [psi cpuSome10], [psi cpuSome60], [psi memSome10], [psi memSome60], [psi memFull10],
         [psi ioSome10], [psi ioSome60], [psi ioFull10] };

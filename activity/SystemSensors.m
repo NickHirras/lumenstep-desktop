@@ -89,6 +89,23 @@ static const char *in(const char *folder, const char *format, ...) {
     return path;
 }
 static LAText *now(const char *path) { return LARead(path,LAEveryReading,0); }
+
+// The next line of `*at`, as much of it as fits. sscanf looks for the end of all it is given each time, so give
+// it a line and not the file.
+static BOOL nextLine(const char **at, char *line, size_t size) {
+    if (!**at) return NO;
+    const char *end = strchrnul(*at,'\n');
+    size_t length = MIN((size_t)(end-*at),size-1);
+    memcpy(line,*at,length);
+    line[length] = 0;
+    *at = *end ? end+1 : end;
+    return YES;
+}
+// The disk or network card of a reading that has this name.
+static id called(NSArray *list, NSString *name) {
+    for (id one in list) if ([[one name] isEqualToString:name]) return one;
+    return nil;
+}
 static LAText *nameOf(const char *path) { return LARead(path,LANameReadings,0); }
 
 // A device that sleeps, or is on its way there or back. Opening its values would wake it.
@@ -873,19 +890,19 @@ typedef struct {
         LAFolder *blocks = LAList(in(root,"block"));
         double dt = !gap && before && before->sampleTimestamp > 0.0 ? clock-before->sampleTimestamp : 0.0;
         NSMutableArray *found = [NSMutableArray array];
-        for (const char *line = file->text; *line; ) {
-            const char *end = strchrnul(line,'\n');
+        const char *text = file->text;
+        for (char line[512]; nextLine(&text,line,sizeof(line)); ) {
             char name[128];
             unsigned long long sectorsRead = 0, sectorsWritten = 0, busy = 0;
             int parsed = sscanf(line," %*u %*u %127s %*u %*u %llu %*u %*u %*u %llu %*u %*u %llu",
                 name,&sectorsRead,&sectorsWritten,&busy);
-            line = *end ? end+1 : end;
             if (parsed < 4 || isExcludedBlockDeviceName(name)) continue;
             if (blocks->count ? !LAHas(blocks,name) : !matchesWholePhysicalDiskPattern(name)) continue;
-            LADiskDevice *old = nil;
-            for (LADiskDevice *one in before ? before->devices : nil) if (!strcmp([[one name] UTF8String],name)) old = one;
-            NSString *title = old ? [old name] : [NSString stringWithUTF8String:name];
-            if (!title) continue;
+            NSString *title = [NSString stringWithUTF8String:name];
+            // The same name again is the same disk, and counts once.
+            if (!title || called(found,title)) continue;
+            LADiskDevice *old = before ? called(before->devices,title) : nil;
+            if (old) title = [old name];
             LADiskDevice *device = [[LADiskDevice alloc] initWithName:title readSectors:sectorsRead
                 writeSectors:sectorsWritten ioTicks:busy previous:old deltaTime:dt];
             ds->readBytesPerSec += [device readBytesPerSec];
@@ -1009,9 +1026,9 @@ static NSComparisonResult compareNetInterfaces(id a, id b, void *ctx) {
         // the network hardware. Count it there and once.
         NSMutableArray *hardware = [NSMutableArray array];
         int number = 0;
-        for (const char *line = file->text; *line; ) {
-            const char *end = strchrnul(line,'\n'), *colon = memchr(line,':',(size_t)(end-line)), *start = line;
-            line = *end ? end+1 : end;
+        const char *text = file->text;
+        for (char line[512]; nextLine(&text,line,sizeof(line)); ) {
+            const char *colon = strchr(line,':'), *start = line;
             if (++number <= 2 || !colon) continue;      // the heading
             while (start < colon && isspace((unsigned char)*start)) start++;
             char name[256];
@@ -1023,16 +1040,15 @@ static NSComparisonResult compareNetInterfaces(id a, id b, void *ctx) {
             unsigned long long received = 0, sent = 0;
             if (sscanf(colon+1," %llu %*u %*u %*u %*u %*u %*u %*u %llu",&received,&sent) != 2) continue;
 
+            NSString *title = [NSString stringWithUTF8String:name];
+            if (!title || called(found,title)) continue;
             BOOL listed = LAHas(cards,name);
             if (!received && !sent) {
                 const char *state = !listed ? NULL : now(in(folder,"%s/operstate",name))->line;
                 if (!state || (strcasecmp(state,"up") && strcasecmp(state,"unknown"))) continue;
             }
-            LANetInterface *old = nil;
-            for (LANetInterface *one in before ? before->interfaces : nil)
-                if (!strcmp([[one name] UTF8String],name)) old = one;
-            NSString *title = old ? [old name] : [NSString stringWithUTF8String:name];
-            if (!title) continue;
+            LANetInterface *old = before ? called(before->interfaces,title) : nil;
+            if (old) title = [old name];
             LANetInterface *interface = [[LANetInterface alloc] initWithName:title totalRxBytes:received
                 totalTxBytes:sent previous:old deltaTime:dt];
             [found addObject:interface];

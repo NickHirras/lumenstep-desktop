@@ -29,7 +29,7 @@ if [[ ${1:-} == inside ]]; then
     echo Discharging >/tmp/sim-sys/class/power_supply/BAT0/status
     export LUMEN_ACTIVITY_SYS_ROOT=/tmp/sim-sys LUMEN_ACTIVITY_PROC_ROOT=/tmp/sim-proc
     export LUMEN_ACTIVITY_SERVICES_FILE=/tmp/sim-services.tsv
-    export ASAN_OPTIONS=detect_leaks=1:leak_check_at_exit=0 UBSAN_OPTIONS=print_stacktrace=1
+    export ASAN_OPTIONS=detect_leaks=1:handle_abort=1:leak_check_at_exit=0 UBSAN_OPTIONS=print_stacktrace=1
     export LSAN_OPTIONS=suppressions=activity/sturdy/library-leaks.txt:print_suppressions=0
     exec out/sturdy "$STURDY_SEED" "$2"
 fi
