@@ -13,6 +13,7 @@
 #import "../kit/LumenProgress.inc"
 #import "../kit/LumenMeter.inc"
 #import "../kit/LumenBar.inc"
+#import "../kit/LumenDisclosureRow.inc"
 #import "../kit/LumenTransport.inc"
 #include "NativeLevel.inc"
 #include "NativeDeviceIcon.inc"
@@ -1137,58 +1138,6 @@ static void drawBrandEmblem(NSString *brandId, NSString *chassisKind, unsigned i
 }
 @end
 
-// Words in a drawn view that open more about what they say: underlined, in the ink of a link, and a control
-// that Tab reaches and Space and Return press. See "Deleted files still open" in docs/hig/backups.md.
-@interface SettingsLink : NSButton {
-@public
-    CGFloat textScale;
-    BOOL rtl;
-}
-+ (NSFont *)fontAt:(CGFloat)scale;
-@end
-@implementation SettingsLink
-+ (NSFont *)fontAt:(CGFloat)scale { return LMFont(LMTypeCaptionSize*MAX(1.0,scale),YES); }
-- (BOOL)isFlipped { return YES; }
-- (BOOL)isOpaque { return NO; }
-- (BOOL)acceptsFirstResponder { return [self isEnabled]; }
-- (BOOL)becomeFirstResponder { [self setNeedsDisplay:YES]; return YES; }
-- (BOOL)resignFirstResponder { [self setNeedsDisplay:YES]; return YES; }
-- (NSString *)accessibilityLabel { return [self title]; }
-- (NSString *)accessibilityHelp { return [self toolTip]; }
-- (void)resetCursorRects { [self addCursorRect:[self bounds] cursor:[NSCursor pointingHandCursor]]; }
-- (void)keyDown:(NSEvent *)event {
-    NSString *keys=[event charactersIgnoringModifiers];
-    unichar key=[keys length] ? [keys characterAtIndex:0] : 0;
-    if (key==' ' || key=='\r' || key==NSEnterCharacter) [self sendAction:[self action] to:[self target]];
-    else [super keyDown:event];
-}
-- (void)mouseDown:(NSEvent *)event {
-    // Followed where the button is let go over the words, as a link in text is.
-    if ([self isEnabled]) [[self window] makeFirstResponder:self];
-    NSEvent *up=[[self window] nextEventMatchingMask:NSLeftMouseUpMask];
-    if (NSPointInRect([self convertPoint:[up locationInWindow] fromView:nil],[self bounds]) && [self isEnabled])
-        [self sendAction:[self action] to:[self target]];
-}
-- (void)drawRect:(NSRect)dirty {
-    LMPalette p=LMPaletteCurrent();
-    NSRect b=[self bounds];
-    NSMutableParagraphStyle *para=[[[NSMutableParagraphStyle alloc] init] autorelease];
-    [para setAlignment:rtl ? NSRightTextAlignment : NSLeftTextAlignment];
-    [para setLineBreakMode:NSLineBreakByWordWrapping];
-    [[self title] drawInRect:NSInsetRect(b,LMStrokeFocus,0) withAttributes:[NSDictionary dictionaryWithObjectsAndKeys:
-        [SettingsLink fontAt:textScale],NSFontAttributeName,
-        LMRawColor(p.accentText),NSForegroundColorAttributeName,
-        [NSNumber numberWithInt:NSUnderlineStyleSingle],NSUnderlineStyleAttributeName,
-        para,NSParagraphStyleAttributeName,nil]];
-    if ([[self window] firstResponder]==self) {
-        [LMRawColor(p.accentFocus) setStroke];
-        NSBezierPath *ring=[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(b,LMStrokeFocus/2.0,LMStrokeFocus/2.0)
-            xRadius:LMRadiusGroupInner yRadius:LMRadiusGroupInner];
-        [ring setLineWidth:LMStrokeFocus]; [ring stroke];
-    }
-}
-@end
-
 @interface SystemStorageBar : NSView {
     NSString *summary;
     NSString *historySummary;
@@ -1198,24 +1147,31 @@ static void drawBrandEmblem(NSString *brandId, NSString *chassisKind, unsigned i
     // Room that deleted files take while a program still has them open. No folder shows it.
     NSString *heldSummary;
     long long heldBytes;
-    SettingsLink *heldLink; // a subview, when there is more to show of what is held
+    // With more than one holder the line about them opens in place: a row of the kit's, and under it each
+    // app with what quitting it alone frees. See "Deleted files still open" in docs/hig/backups.md.
+    LMDisclosureRow *heldRow; // a subview
+    NSArray *heldApps;
+    BOOL heldOpen;
     NSDictionary *brand;
     CGFloat textScale;
     BOOL rtl;
 }
 - (void)configure:(NSDictionary *)storage brand:(NSDictionary *)brandInfo scale:(CGFloat)s rtl:(BOOL)rightToLeft;
-// The words about deleted files become this link. Call after configure, with nil for plain words.
-- (void)setHeldLink:(SettingsLink *)link;
+// The line about deleted files becomes this row, which opens the list of apps. Call after configure, with
+// nil for plain words. The owner turns the row's action into toggleHeld and lays the page out again.
+- (void)setHeldRow:(LMDisclosureRow *)row;
+- (void)toggleHeld;
 - (CGFloat)preferredHeightForWidth:(CGFloat)width scale:(CGFloat)s;
 - (BOOL)showsHistory;
 - (BOOL)showsHeld;
-- (void)placeHeldLink;
+- (void)placeHeldRow;
+- (void)dressHeldRow:(CGFloat)width;
 - (CGFloat)legendHeight:(NSString *)words width:(CGFloat)innerW scale:(CGFloat)sc;
 @end
 
 @implementation SystemStorageBar
 - (BOOL)isFlipped { return YES; }
-- (void)dealloc { [summary release]; [historySummary release]; [heldSummary release]; [brand release]; [super dealloc]; }
+- (void)dealloc { [summary release]; [historySummary release]; [heldSummary release]; [heldApps release]; [brand release]; [super dealloc]; }
 - (void)configure:(NSDictionary *)storage brand:(NSDictionary *)brandInfo scale:(CGFloat)s rtl:(BOOL)rightToLeft {
     [summary release]; summary=[text(storage,@"summary") copy];
     [historySummary release]; historySummary=[text(storage,@"historySummary") copy];
@@ -1226,51 +1182,98 @@ static void drawBrandEmblem(NSString *brandId, NSString *chassisKind, unsigned i
     [heldSummary release]; heldSummary=[text(storage,@"heldSummary") copy];
     id held=field(storage,@"heldBytes");
     heldBytes=[held respondsToSelector:@selector(longLongValue)] ? MAX(0LL,[held longLongValue]) : 0LL;
+    NSArray *apps=field(storage,@"heldApps");
+    [heldApps release]; heldApps=[([apps isKindOfClass:[NSArray class]] && [apps count]>1 ? apps : nil) copy];
     percent=MAX(0,MIN(100,number(storage,@"percent")));
     [brand release]; brand=[brandInfo retain];
     textScale=MAX(1.0,s);
     rtl=rightToLeft;
     [self setNeedsDisplay:YES];
 }
-- (void)setHeldLink:(SettingsLink *)link {
-    if (heldLink!=link) {
-        if ([heldLink superview]==self) [heldLink removeFromSuperview];
-        heldLink=link;
-        if (link) [self addSubview:link];
+- (NSFont *)legendFont:(CGFloat)sc bold:(BOOL)bold { return LMFont(LMTypeCaptionSize*sc,bold); }
+- (void)setHeldRow:(LMDisclosureRow *)row {
+    if (heldRow!=row) {
+        if ([heldRow superview]==self) [heldRow removeFromSuperview];
+        heldRow=row;
+        if (row) [self addSubview:row];
     }
-    if (link) {
-        link->textScale=textScale; link->rtl=rtl;
-        [link setTitle:heldSummary ?: @""];
-        [link setNeedsDisplay:YES];
-    }
-    [self placeHeldLink];
+    if (!row) heldOpen=NO;
+    [self placeHeldRow];
     [self setNeedsDisplay:YES];
 }
-// Where drawRect: leaves room for the words about deleted files, a focus ring's width wider.
-- (void)placeHeldLink {
-    if (!heldLink || ![self showsHeld]) return;
+// The row's own words in `width`: what it is, when it comes back and, at the far edge, how much. When they
+// do not all fit, the words about when give way, and the tooltip keeps the whole sentence.
+- (void)dressHeldRow:(CGFloat)width {
+    LMPalette p=LMPaletteCurrent();
+    NSArray *parts=[heldSummary componentsSeparatedByString:@" · "];
+    NSString *what=[parts objectAtIndex:0], *rest=[parts count]>1 ? [parts objectAtIndex:1] : @"";
+    NSRange comma=[rest rangeOfString:@", "];
+    NSString *amount=comma.length ? [rest substringToIndex:comma.location] : rest;
+    NSString *when=comma.length ? [@"  " stringByAppendingString:[rest substringFromIndex:NSMaxRange(comma)]] : @"";
+    NSDictionary *bold=[NSDictionary dictionaryWithObjectsAndKeys:[self legendFont:textScale bold:YES],NSFontAttributeName,
+        LMRawColor(p.ink),NSForegroundColorAttributeName,nil];
+    NSDictionary *quiet=[NSDictionary dictionaryWithObjectsAndKeys:[self legendFont:textScale bold:NO],NSFontAttributeName,
+        LMRawColor(p.muted),NSForegroundColorAttributeName,nil];
+    [heldRow setTextScale:textScale];
+    [heldRow setSymbol:-1 ink:nil];
+    CGFloat needed=[heldRow labelInset]+ceil([what sizeWithAttributes:bold].width)+ceil([when sizeWithAttributes:quiet].width)
+        +LMSpace3+ceil([amount sizeWithAttributes:bold].width)+LMSpace3;
+    [heldRow setLabel:[[[NSAttributedString alloc] initWithString:what attributes:bold] autorelease]
+        suffix:[when length] && needed<=width ? [[[NSAttributedString alloc] initWithString:when attributes:quiet] autorelease] : nil
+        trailing:[[[NSAttributedString alloc] initWithString:amount attributes:bold] autorelease]];
+    [heldRow setSpoken:[heldSummary stringByReplacingOccurrencesOfString:@" · " withString:@", "] help:heldSummary];
+    [heldRow setExpanded:heldOpen];
+}
+- (void)toggleHeld {
+    heldOpen=!heldOpen && heldRow!=nil;
+    [heldRow setExpanded:heldOpen];
+    [self setNeedsDisplay:YES];
+}
+// Where the line about deleted files starts: under the summary and the line about saved history.
+- (CGFloat)heldTop:(CGFloat)innerW scale:(CGFloat)sc {
+    CGFloat y=LMSpace3+ceil(LMTypeLabelHeight*sc)+LMSpace2+8+LMSpace2
+        +aboutTextHeight(summary,[self legendFont:sc bold:NO],innerW)+LMSpace1;
+    if ([self showsHistory]) y+=[self legendHeight:historySummary width:innerW scale:sc]+LMSpace1;
+    return y;
+}
+// The width of the column of amounts, and the height of the opened list under the row.
+- (CGFloat)amountWidth:(CGFloat)sc {
+    NSDictionary *attrs=[NSDictionary dictionaryWithObject:[self legendFont:sc bold:NO] forKey:NSFontAttributeName];
+    CGFloat w=0;
+    for (NSDictionary *app in heldApps) w=MAX(w,ceil(LMMeasureTabularString(text(app,@"size"),attrs).width));
+    return w;
+}
+- (CGFloat)namesWidth:(CGFloat)innerW scale:(CGFloat)sc {
+    return MAX(40,innerW-8.0-LMSpace2-[heldRow labelInset]-LMSpace3-[self amountWidth:sc]-LMSpace2);
+}
+- (CGFloat)heldListHeight:(CGFloat)innerW scale:(CGFloat)sc {
+    if (!heldOpen || !heldRow) return 0;
+    CGFloat h=0, namesW=[self namesWidth:innerW scale:sc];
+    for (NSDictionary *app in heldApps) h+=aboutTextHeight(text(app,@"name"),[self legendFont:sc bold:NO],namesW)+LMSpace1;
+    return h;
+}
+- (void)placeHeldRow {
+    if (!heldRow || ![self showsHeld]) return;
     NSRect b=[self bounds];
     CGFloat pad=LMSpace3, innerW=MAX(40,NSWidth(b)-pad*2);
-    CGFloat y=pad+ceil(LMTypeLabelHeight*textScale)+LMSpace2+8+LMSpace2
-        +aboutTextHeight(summary,LMFont(LMTypeCaptionSize*textScale,NO),innerW)+LMSpace1;
-    if ([self showsHistory]) y+=[self legendHeight:historySummary width:innerW scale:textScale]+LMSpace1;
-    CGFloat h=[self legendHeight:heldSummary width:innerW scale:textScale];
-    NSRect place=LMLogicalRect(b,NSMakeRect(pad+8.0+LMSpace2,y,MAX(40,innerW-8.0-LMSpace2),h+2),rtl);
-    [heldLink setFrame:NSInsetRect(place,-LMStrokeFocus,0)];
-    [[self window] invalidateCursorRectsForView:heldLink];
+    CGFloat width=MAX(40,innerW-8.0-LMSpace2);
+    [self dressHeldRow:width];
+    [heldRow setFrame:LMLogicalRect(b,NSMakeRect(pad+8.0+LMSpace2,[self heldTop:innerW scale:textScale],
+        width,[heldRow rowHeight]),rtl)];
 }
-- (void)setFrameSize:(NSSize)size { [super setFrameSize:size]; [self placeHeldLink]; }
+- (void)setFrameSize:(NSSize)size { [super setFrameSize:size]; [self placeHeldRow]; }
 - (NSString *)accessibilityLabel {
     NSMutableString *label=[NSMutableString stringWithFormat:@"Root volume storage: %@, %d percent used",summary ?: @"",percent];
     if ([self showsHistory]) [label appendFormat:@". %@",historySummary];
     if ([self showsHeld]) [label appendFormat:@". %@",heldSummary];
+    if (heldOpen) for (NSDictionary *app in heldApps) [label appendFormat:@". %@, %@",text(app,@"name"),text(app,@"size")];
     return label;
 }
 - (BOOL)showsHistory { return historyBytes>0 && [historySummary length]; }
 - (BOOL)showsHeld { return heldBytes>0 && [heldSummary length]; }
 // One line under the bar that says what a part of it is: a dot in the part's colour, then the words.
 - (CGFloat)legendHeight:(NSString *)words width:(CGFloat)innerW scale:(CGFloat)sc {
-    return aboutTextHeight(words,[SettingsLink fontAt:sc],MAX(40,innerW-8.0-LMSpace2));
+    return aboutTextHeight(words,LMFont(LMTypeCaptionSize*sc,YES),MAX(40,innerW-8.0-LMSpace2));
 }
 - (CGFloat)drawLegend:(NSString *)words color:(unsigned int)hex at:(CGFloat)y pad:(CGFloat)pad width:(CGFloat)innerW {
     LMPalette p=LMPaletteCurrent();
@@ -1282,8 +1285,7 @@ static void drawBrandEmblem(NSString *brandId, NSString *chassisKind, unsigned i
     [LMRawColor(hex) setFill];
     [[NSBezierPath bezierPathWithRoundedRect:dot xRadius:2 yRadius:2] fill];
     NSRect place=LMLogicalRect(b,NSMakeRect(pad+dotS+LMSpace2,y,textW,h+2),rtl);
-    if (words==heldSummary && heldLink) return h; // the link draws them, where placeHeldLink put it
-    aboutDrawWrapped(words,place,[SettingsLink fontAt:textScale],LMRawColor(p.ink),
+    aboutDrawWrapped(words,place,LMFont(LMTypeCaptionSize*textScale,YES),LMRawColor(p.ink),
         rtl ? NSRightTextAlignment : NSLeftTextAlignment);
     return h;
 }
@@ -1293,7 +1295,8 @@ static void drawBrandEmblem(NSString *brandId, NSString *chassisKind, unsigned i
     CGFloat innerW=MAX(60,width-LMSpace6);
     CGFloat subH=aboutTextHeight(summary,LMFont(LMTypeCaptionSize*sc,NO),innerW);
     CGFloat histH=[self showsHistory] ? LMSpace1+[self legendHeight:historySummary width:innerW scale:sc] : 0;
-    CGFloat heldH=[self showsHeld] ? LMSpace1+[self legendHeight:heldSummary width:innerW scale:sc] : 0;
+    CGFloat heldH=![self showsHeld] ? 0 : heldRow ? LMSpace1+[heldRow rowHeight]+[self heldListHeight:innerW scale:sc]
+        : LMSpace1+[self legendHeight:heldSummary width:innerW scale:sc];
     return ceil(LMSpace3+headH+LMSpace2+8+LMSpace2+subH+histH+heldH+LMSpace3);
 }
 - (void)drawRect:(NSRect)dirty {
@@ -1358,7 +1361,33 @@ static void drawBrandEmblem(NSString *brandId, NSString *chassisKind, unsigned i
         rtl ? NSRightTextAlignment : NSLeftTextAlignment);
     CGFloat legY=subY+subH+LMSpace1;
     if ([self showsHistory]) legY+=[self drawLegend:historySummary color:histHex at:legY pad:pad width:innerW]+LMSpace1;
-    if ([self showsHeld]) [self drawLegend:heldSummary color:heldHex at:legY pad:pad width:innerW];
+    if ([self showsHeld] && !heldRow) [self drawLegend:heldSummary color:heldHex at:legY pad:pad width:innerW];
+    else if ([self showsHeld]) {
+        // The row draws its own words. Before it the dot of its part of the bar, under it the opened list:
+        // names from where the row's label starts, amounts in a column at the far edge.
+        CGFloat rowH=[heldRow rowHeight], dotS=8.0;
+        [LMRawColor(heldHex) setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:LMLogicalRect(b,NSMakeRect(pad,legY+floor((rowH-dotS)/2.0),dotS,dotS),rtl)
+            xRadius:2 yRadius:2] fill];
+        if (heldOpen) {
+            NSFont *font=[self legendFont:textScale bold:NO];
+            NSDictionary *figures=[NSDictionary dictionaryWithObjectsAndKeys:font,NSFontAttributeName,
+                LMRawColor(p.ink),NSForegroundColorAttributeName,nil];
+            CGFloat x=pad+dotS+LMSpace2+[heldRow labelInset];
+            CGFloat namesW=[self namesWidth:innerW scale:textScale], y=legY+rowH, right=pad+innerW-LMSpace2;
+            for (NSDictionary *app in heldApps) {
+                // What no single app frees is said more quietly than the apps.
+                BOOL quiet=[text(app,@"name") isEqual:@"Held by more than one app"] || [text(app,@"name") isEqual:@"Other apps"];
+                CGFloat h=aboutTextHeight(text(app,@"name"),font,namesW);
+                aboutDrawWrapped(text(app,@"name"),LMLogicalRect(b,NSMakeRect(x,y,namesW,h+2),rtl),font,
+                    LMRawColor(quiet ? p.muted : p.ink),rtl ? NSRightTextAlignment : NSLeftTextAlignment);
+                CGFloat w=ceil(LMMeasureTabularString(text(app,@"size"),figures).width);
+                NSRect at=LMLogicalRect(b,NSMakeRect(right-w,y,w,h),rtl);
+                LMDrawTabularString(text(app,@"size"),at.origin,figures);
+                y+=h+LMSpace1;
+            }
+        }
+    }
 }
 @end
 
@@ -2312,7 +2341,6 @@ static NSString *refusalReason(NSString *result, NSString *unavailable) {
 - (void)changeTimeZone;
 - (void)hardwareReportRows;
 - (void)reviewHardwareReport;
-- (void)showHeldSpace;
 - (NSString *)computerNameNote;
 - (void)computerNameRow;
 - (void)changeComputerName;
@@ -5575,7 +5603,7 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
         return;
     }
     if ([key isEqual:@"about.report"]) { [self reviewHardwareReport]; return; }
-    if ([key isEqual:@"about.held"]) { [self showHeldSpace]; return; }
+    if ([key isEqual:@"about.held"]) { [aboutStorageBar toggleHeld]; [self render]; return; }
     if ([key isEqual:@"about.refresh"] || [key isEqual:@"about.serial"]) { [self send:key value:nil]; return; }
     if ([key isEqual:@"bluetooth.scan"]) {
         BOOL scanning=number(field(state,@"bluetooth"),@"discovering");
@@ -7255,13 +7283,12 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
         [self heading:@"Storage"];
         if ([text(storage,@"summary") length]) {
             [aboutStorageBar configure:storage brand:field(info,@"brand") scale:scale rtl:rtl];
-            // With more than one holder the words open the list of them.
-            SettingsLink *held=nil;
-            if ([text(storage,@"heldDetail") length] && [text(storage,@"heldSummary") length]) {
-                held=[self control:[SettingsLink class] key:@"about.held"];
-                [held setToolTip:@"Show how much each app holds"];
-            }
-            [aboutStorageBar setHeldLink:held];
+            // With more than one holder the line about them opens the list in place.
+            LMDisclosureRow *held=nil;
+            if ([text(storage,@"heldDetail") length] && [text(storage,@"heldSummary") length])
+                held=[self control:[LMDisclosureRow class] key:@"about.held"];
+            [aboutStorageBar setHeldRow:held];
+            [nextControls setObject:aboutStorageBar forKey:@"about.storage"]; // where it is, for a test
             aboutStorageRow=[form addRow:nil controls:[NSArray arrayWithObject:aboutStorageBar]];
             aboutStorageRow->ungrouped=YES;
             aboutStorageRow->gap=LMSpace3;
@@ -7443,18 +7470,6 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
     [asked setDismissTitle:@"Don’t Send"];
     [asked setDocument:words];
     [asked setTextScale:scale touch:[self byTouch] rightToLeft:rtl];
-}
-// Which apps hold deleted files open, and how much each would free: to read, with nothing to answer.
-// The rows are what the storage bar's line added up when it was drawn.
-- (void)showHeldSpace {
-    NSDictionary *storage=field(field(state,@"about"),@"storage");
-    NSString *rows=text(storage,@"heldDetail");
-    if (decision || sheet || pairingSheet || ![rows length] || [LMReview activeIn:[self window]]) return;
-    LMReview *shown=[LMReview presentIn:[self window] header:0 title:@"Deleted files still open"
-        explanation:@"A deleted file keeps its room on the disk while an app still has it open. Quitting an app frees what it alone holds. What more than one app holds is freed when the last of them quits."
-        confirm:nil target:nil action:NULL];
-    [shown setDocument:rows];
-    [shown setTextScale:scale touch:[self byTouch] rightToLeft:rtl];
 }
 - (void)hardwareReportAnswered:(LMReview *)asked {
     // What goes is what the sheet showed, whatever the page has learned since.
