@@ -4,9 +4,13 @@
 open_session_logs() {
     local base=${XDG_STATE_HOME:-$HOME/.local/state}/lumenstep/logs dir old
     local keep=5
-    mkdir -p "$base" 2>/dev/null || return 1
-    dir=$(mktemp -d "$base/$(date +%Y%m%d-%H%M%S).XXXXXX" 2>/dev/null) || return 1
-    : 2>/dev/null >"$dir/session.log" || return 1
+    dir=$(
+        umask 077
+        mkdir -p "$base" 2>/dev/null || exit 1
+        d=$(mktemp -d "$base/$(date +%Y%m%d-%H%M%S).XXXXXX" 2>/dev/null) || exit 1
+        : 2>/dev/null >"$d/session.log" || exit 1
+        printf '%s\n' "$d"
+    ) || return 1
     ln -sfn "${dir##*/}" "$base/latest" 2>/dev/null || :
     # Names sort by start time. Only touch directories this function created.
     old=("$base"/[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9].??????)

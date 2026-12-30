@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Only the optional preview uses a private home and application namespaces.
 set -euo pipefail
+session_umask=$(umask)
 umask 077
 root=/usr/lib/lumenstep
 if (( EUID == 0 )) || [[ -z ${XDG_RUNTIME_DIR:-} || ! -d $XDG_RUNTIME_DIR || ! -O $XDG_RUNTIME_DIR ]]; then
@@ -101,6 +102,9 @@ if [[ -n ${LUMEN_INSTALLED:-} ]]; then
     fi
 fi
 unset LUMEN_PROFILE_PROBLEM
+# Restore the login's umask for the compositor, shell and applications;
+# session runtime directories, preview files and logs above stay owner-only.
+umask "$session_umask"
 # Scope the patched wlroots to this compositor.
 LD_LIBRARY_PATH="$root/opt/lumen" "$compositor" \
     -C "$config" -S "/usr/bin/python3 -B -E -s $root/seat.py" >&3 2>&3 3>&- &

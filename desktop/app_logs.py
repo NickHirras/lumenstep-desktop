@@ -5,6 +5,10 @@ from pathlib import Path
 import time
 
 
+def _open_private(path, flags):
+    return os.open(path, flags, 0o600)
+
+
 def open_log(out, name):
     """Open a log for one launch of an app.
 
@@ -16,7 +20,7 @@ def open_log(out, name):
     logs = os.getenv('LUMEN_LOGS')
     if logs:
         try:
-            log = (Path(logs) / f'{name}-{time.strftime("%H%M%S")}.log').open('a')
+            log = open(Path(logs) / f'{name}-{time.strftime("%H%M%S")}.log', 'a', opener=_open_private)
         except OSError:
             log = None
         # Never truncate an earlier log through the link.
@@ -24,4 +28,4 @@ def open_log(out, name):
         if log:
             current.symlink_to(log.name)
             return log
-    return current.open('w')
+    return open(current, 'w', opener=_open_private)
