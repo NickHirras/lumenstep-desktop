@@ -130,7 +130,15 @@ static void testDrawingLater(NSString *pdfPath, NSString *imagePath) {
         CHECK([[image TIFFRepresentation] isEqual:[[direct renderedPage:page scale:1] TIFFRepresentation]], "A page drawn later is the same page");
         CHECK([later isScannedPage:page] == [direct isScannedPage:page], "and is known to be a scan or not");
     }
+    CHECK(![later pageTextForPage:0 request:NO] && ![later pageTextForPage:0 request:YES],
+          "Text layout is only returned after the render worker answers");
+    LPPageText *map = nil;
+    for (double deadline = seconds()+10; !(map = [later pageTextForPage:0 request:NO]) && seconds() < deadline;)
+        [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.01]];
+    CHECK(map && [map->text rangeOfString:@"LumenStep"].location != NSNotFound &&
+          [map->bounds length] == [map->text length]*sizeof(NSRect), "One text rectangle per UTF-16 offset");
     [later rotatePage:0 byDegrees:90];
+    CHECK([later pageTextForPage:0 request:NO] == map, "Turning a page reuses its source text layout");
     NSImage *turned = [later renderedPage:0 scale:1];
     CHECK(!turned || [turned size].width == [later displaySizeForPage:0].width, "A turned page is never shown as it was");
     [later renderedPage:1 scale:3];

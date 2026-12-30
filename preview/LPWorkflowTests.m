@@ -304,6 +304,86 @@ static void saveViewPNG(NSView *view, NSString *destPath) {
     if ([png length]) [png writeToFile:destPath atomically:YES];
 }
 
+static NSPoint canvasPoint(LPWindowController *owner, NSPoint source, NSUInteger page) {
+    LPDocumentCanvasView *canvas = [owner canvasView];
+    LPDocument *doc = [owner document];
+    NSPoint display = [doc displayPointFromSourcePoint:source onPage:page];
+    NSSize size = [doc displaySizeForPage:page];
+    NSRect rect = [canvas rectForPage:page];
+    return NSMakePoint(NSMinX(rect)+display.x*NSWidth(rect)/size.width,
+                       NSMinY(rect)+display.y*NSHeight(rect)/size.height);
+}
+
+static void capturePDFSelection(LPDocumentCanvasView *canvas, NSString *name) {
+    NSString *out = [[[NSProcessInfo processInfo] environment] objectForKey:@"LUMEN_PREVIEW_OUT"] ?: @"/out";
+    [canvas setNeedsDisplay:YES];
+    [[canvas window] displayIfNeeded];
+    settle(.15);
+    NSTask *capture = [NSTask launchedTaskWithLaunchPath:@"/usr/bin/grim"
+        arguments:[NSArray arrayWithObject:[out stringByAppendingPathComponent:name]]];
+    [capture waitUntilExit];
+    assert([capture terminationStatus] == 0);
+}
+
+static void checkPDFSelection(LPWindowController *owner) {
+    LPDocumentCanvasView *canvas = [owner canvasView];
+    LPDocument *doc = [owner document];
+    LPPageText *map = nil;
+    for (NSDate *limit = [NSDate dateWithTimeIntervalSinceNow:10];
+         !(map = [doc pageTextForPage:0 request:YES]) && [limit timeIntervalSinceNow] > 0;)
+        settle(.01);
+    assert(map && [map->bounds length] == [map->text length]*sizeof(NSRect));
+    NSRange phrase = [map->text rangeOfString:@"LumenStep Native Document Preview"];
+    assert(phrase.location != NSNotFound);
+    const NSRect *boxes = [map->bounds bytes];
+    NSRect glyph = boxes[phrase.location+1];
+    assert(NSMidX(glyph) > 48 && NSMidX(glyph) < 100 && NSMidY(glyph) > 80 && NSMidY(glyph) < 110);
+    NSPoint source = NSMakePoint(NSMidX(glyph), NSMidY(glyph));
+    NSPoint point = canvasPoint(owner, source, 0);
+    assert([canvas lumenTouchTextAt:point]);
+    assert([canvas lumenTouchTextIndex:point] != NSNotFound);
+    assert(![canvas lumenTouchTextAt:canvasPoint(owner, NSMakePoint(8, 8), 0)]);
+    [canvas lumenTouchTextTap:point count:2];
+    NSRange word = [canvas lumenTouchTextRange];
+    assert(word.location == phrase.location && word.length == 9);
+    press([canvas window], @"c", NSControlKeyMask);
+    assert([copied() isEqual:@"LumenStep"]);
+    NSUInteger offset = NSNotFound;
+    NSString *sample = [canvas lumenTouchTextSample:word.location caret:&offset];
+    assert([sample hasPrefix:@"Lumen"] && offset == 0);
+    NSRect caret = [canvas lumenTouchTextCaret:word.location];
+    assert(NSHeight(caret) >= NSHeight(glyph)*[owner zoomScale] - 1);
+    NSUInteger other = [canvas lumenTouchTextIndex:canvasPoint(owner,
+        NSMakePoint(NSMaxX(boxes[phrase.location+11])-.1, NSMidY(glyph)), 0)];
+    assert(other == phrase.location+12);
+    [canvas lumenTouchTextSelect:NSMakeRange(word.location, other-word.location)];
+    [canvas copy:nil];
+    assert([copied() isEqual:@"LumenStep Na"]);
+    if (getenv("LUMEN_PREVIEW_SELECTION_ONLY")) {
+        [canvas lumenTouchTextTap:point count:1];
+        capturePDFSelection(canvas, @"native-pdf-selection-before.png");
+    }
+    [canvas lumenTouchTextTap:point count:3];
+    assert(NSEqualRanges([canvas lumenTouchTextRange], phrase));
+    if (getenv("LUMEN_PREVIEW_SELECTION_ONLY"))
+        capturePDFSelection(canvas, @"native-pdf-selection.png");
+    [owner zoomIn:nil];
+    assert(NSEqualRanges([canvas lumenTouchTextRange], phrase) &&
+           [canvas lumenTouchTextAt:canvasPoint(owner, source, 0)]);
+    [owner zoomOut:nil];
+    [owner rotateRight:nil];
+    NSPoint turned = canvasPoint(owner, source, 0);
+    assert(!NSEqualPoints(turned, point) && [canvas lumenTouchTextAt:turned]);
+    [canvas lumenTouchTextTap:turned count:2];
+    assert(NSEqualRanges([canvas lumenTouchTextRange], word));
+    [owner undoAction:nil];
+    [canvas selectAll:nil];
+    assert([canvas lumenTouchTextRange].length == [map->text length]);
+    [owner setActiveTool:LPToolHighlight];
+    assert(![canvas lumenTouchTextEnabled] && [canvas lumenTouchTextRange].location == NSNotFound);
+    [owner setActiveTool:LPToolSelect];
+}
+
 static void assertNoClippingInBar(NSView *view, CGFloat maxWidth) {
     for (NSView *sub in [view subviews]) {
         if ([sub isHidden]) continue;
@@ -526,6 +606,17 @@ int main(void) {
     NSString *fixtures = [home stringByAppendingPathComponent:@"preview-fixtures"];
     NSString *file = [fixtures stringByAppendingPathComponent:@"Large.png"];
     NSString *manualPath = [fixtures stringByAppendingPathComponent:@"LumenFieldManual.pdf"];
+    if (getenv("LUMEN_PREVIEW_SELECTION_ONLY")) {
+        assert([owner openDocumentAtPath:manualPath]);
+        checkPDFSelection(owner);
+        LPDocumentCanvasView *canvas = [owner canvasView];
+        [canvas lumenTouchTextTap:canvasPoint(owner, NSMakePoint(60, 130), 0) count:1];
+        assert([owner currentPage] == 2 && [canvas lumenTouchTextRange].location == NSNotFound);
+        fprintf(stderr, "Preview PDF selection checks passed\n");
+        [owner release];
+        [pool drain];
+        return 0;
+    }
     assert([owner openDocumentAtPath:file]);
     assert(isRecent(file));
     LPDocument *doc = [owner document];
@@ -641,6 +732,7 @@ int main(void) {
     assert([owner document]==manual);
     NSPoint keyboard = NSMakePoint(-1,-1);
     [owner scrollToPage:0];
+    checkPDFSelection(owner);
     [owner nextPage:nil];
     assert(![owner lumenNavigationTitle:-1 at:keyboard]);
     NSWindow *jumpWindow = [[owner canvasView] window];
@@ -650,7 +742,8 @@ int main(void) {
     [owner scrollToPage:0];
     NSUInteger linkedPage = [manual internalLinkPageAtDisplayPoint:NSMakePoint(60,130) onPage:0];
     assert(linkedPage == 2);
-    [owner jumpToPage:linkedPage];
+    [canvas lumenTouchTextTap:canvasPoint(owner, NSMakePoint(60, 130), 0) count:1];
+    assert([owner currentPage] == linkedPage);
     assert([[owner lumenNavigationTitle:-1 at:keyboard] isEqual:@"Page 1"]);
     [owner cycleTab:NO];
     assert(![owner lumenNavigationTitle:-1 at:keyboard]);

@@ -147,6 +147,9 @@ NSString *LPTroubleHeading(NSString *trouble, CGFloat width, NSDictionary *look,
 
 @interface LPDocumentCanvasView : NSView {
     LPWindowController *controller; // unretained
+    LPPageText *selectedPageText;
+    NSUInteger textPage;
+    NSRange textRange;
     NSMutableArray *pageRects;      // NSValue(NSRect) in canvas coords
     // Interactive drag state
     BOOL panning, panMoved;
@@ -178,6 +181,17 @@ NSString *LPTroubleHeading(NSString *trouble, CGFloat width, NSDictionary *look,
 - (NSUInteger)selectedAnnotationUID;
 - (NSUInteger)selectedAnnotationPage;
 - (void)clearSelectedAnnotation;
+- (BOOL)lumenTouchTextEnabled;
+- (BOOL)lumenTouchTextAt:(NSPoint)local;
+- (NSRange)lumenTouchTextRange;
+- (NSRect)lumenTouchTextCaret:(NSUInteger)index;
+- (NSUInteger)lumenTouchTextIndex:(NSPoint)local;
+- (void)lumenTouchTextSelect:(NSRange)range;
+- (void)lumenTouchTextTap:(NSPoint)local count:(NSInteger)count;
+- (NSString *)lumenTouchTextSample:(NSUInteger)index caret:(NSUInteger *)offset;
+- (void)lumenTouchTextScroll:(NSInteger)direction;
+- (void)copy:(id)sender;
+- (void)selectAll:(id)sender;
 - (void)cancelInk;
 - (BOOL)navigationInteractionActive;
 - (BOOL)lumenAcceptsPen;

@@ -4,9 +4,58 @@
 // answering. Each document has one worker with a PDF of its own, since two
 // threads may not share one. What was asked for last is drawn first.
 
+@implementation LPPageText
+- (void)dealloc { [text release]; [bounds release]; [super dealloc]; }
+@end
+
+// Poppler returns one rectangle per Unicode scalar (including separators),
+// in the same top-left page coordinates used by its Cairo renderer.
+static LPPageText *LPExtractPageText(PopplerPage *page) {
+    // Discard an oversized map before converting it or retaining it in the cache.
+    const NSUInteger limit = 65536;
+    char *utf8 = poppler_page_get_text(page);
+    PopplerRectangle *layout = NULL;
+    guint count = 0;
+    LPPageText *result = nil;
+    if (!utf8 || !*utf8 || strnlen(utf8, limit * 4 + 1) > limit * 4 ||
+        !poppler_page_get_text_layout(page, &layout, &count) || count > limit) goto done;
+    NSString *string = [NSString stringWithUTF8String:utf8];
+    if (![string length] || [string length] > limit || g_utf8_strlen(utf8, -1) != count) goto done;
+
+    NSMutableData *rectangles = [NSMutableData dataWithLength:[string length] * sizeof(NSRect)];
+    NSRect *rects = [rectangles mutableBytes];
+    NSUInteger index = 0;
+    BOOL hasGlyphs = NO;
+    const char *scalar = utf8;
+    for (guint i = 0; i < count; i++, scalar = g_utf8_next_char(scalar)) {
+        PopplerRectangle r = layout[i];
+        gunichar c = g_utf8_get_char(scalar);
+        NSRect rect = NSZeroRect;
+        if (isfinite(r.x1) && isfinite(r.x2) && isfinite(r.y1) && isfinite(r.y2) &&
+            !g_unichar_iscntrl(c)) {
+            rect = NSMakeRect(MIN(r.x1, r.x2), MIN(r.y1, r.y2), fabs(r.x2-r.x1), fabs(r.y2-r.y1));
+            if (!g_unichar_isspace(c) && !NSIsEmptyRect(rect)) hasGlyphs = YES;
+        }
+        rects[index++] = rect;
+        if (c > 0xffff) rects[index++] = rect;
+    }
+    if (hasGlyphs) {
+        result = [[[LPPageText alloc] init] autorelease];
+        result->text = [string copy];
+        result->bounds = [rectangles copy];
+        double width, height;
+        poppler_page_get_size(page, &width, &height);
+        result->sourceSize = NSMakeSize(width, height);
+    }
+done:
+    g_free(utf8);
+    g_free(layout);
+    return result;
+}
+
 @interface LPDrawing : NSObject {
 @public
-    NSString *key;          // nil for a look at whether the page is a scan
+    NSString *key;          // scan detection uses its own key
     NSUInteger page;
     CGFloat scale;
     LPPageState *state;
@@ -14,11 +63,12 @@
     double asked;
     BOOL done;              // under the drawer's lock
     NSImage *image;
-    BOOL hasText, showsInk;
+    BOOL hasText, showsInk, extractsText;
+    LPPageText *pageText;
 }
 @end
 @implementation LPDrawing
-- (void)dealloc { [key release]; [state release]; [image release]; [super dealloc]; }
+- (void)dealloc { [key release]; [state release]; [image release]; [pageText release]; [super dealloc]; }
 @end
 
 // A page that is still being drawn when Preview quits would use what the
@@ -48,6 +98,7 @@ static void LPWatchLeaving(void) {
 - (NSImage *)standInForPage:(NSUInteger)page;
 - (void)forgetDrawingsForPage:(NSUInteger)page;
 - (BOOL)askDrawer:(NSString *)drawingKey page:(NSUInteger)page scale:(CGFloat)scale;
+- (BOOL)askDrawer:(NSString *)drawingKey page:(NSUInteger)page scale:(CGFloat)scale text:(BOOL)extract;
 - (void)stopDrawing;
 - (LPDocument *)drawingCopy;
 - (void)draw:(LPDrawing *)job;
@@ -111,12 +162,14 @@ static void LPWatchLeaving(void) {
 - (BOOL)add:(LPDrawing *)job {
     NSDate *until = [NSDate dateWithTimeIntervalSinceNow:.05];
     [lock lock];
-    [queue addObject:job];
+    // Keep page drawing ahead of selection work. A text request never waits.
+    if (job->extractsText) [queue insertObject:job atIndex:0];
+    else [queue addObject:job];
     if (!working) {
         working = YES;
         [NSThread detachNewThreadSelector:@selector(work:) toTarget:self withObject:nil];
     }
-    while (!behind && !job->done) if (![lock waitUntilDate:until]) behind = YES;
+    while (!job->extractsText && !behind && !job->done) if (![lock waitUntilDate:until]) behind = YES;
     BOOL done = job->done;
     [lock unlock];
     return done;
@@ -135,6 +188,10 @@ NSString * const LPDocumentDidDrawNotification = @"LPDocumentDidDraw";
 - (void)stopDrawing {
     for (LPDrawing *job in [drawings allValues]) [drawer drop:job];
     drawer->document = nil;
+    [pageTextCache release];
+    pageTextCache = nil;
+    [pageTextOrder release];
+    pageTextOrder = nil;
     [drawer release];
     drawer = nil;
     [drawings release];
@@ -152,6 +209,15 @@ NSString * const LPDocumentDidDrawNotification = @"LPDocumentDidDraw";
 // On the worker, in the copy.
 - (void)draw:(LPDrawing *)job {
     [self ensurePopplerLoaded];
+    if (job->extractsText) {
+        if (!popplerDoc || !(poppler_document_get_permissions(popplerDoc) & POPPLER_PERMISSIONS_OK_TO_COPY)) return;
+        PopplerPage *page = poppler_document_get_page(popplerDoc, (int)job->page);
+        if (page) {
+            job->pageText = [LPExtractPageText(page) retain];
+            g_object_unref(page);
+        }
+        return;
+    }
     if (!job->key) {
         job->hasText = [self hasEmbeddedTextOnPage:job->page];
         job->showsInk = !job->hasText && [self isScannedPage:job->page];
@@ -183,6 +249,16 @@ NSString * const LPDocumentDidDrawNotification = @"LPDocumentDidDraw";
     }
     [[job retain] autorelease];
     [drawings removeObjectForKey:key];
+    if (job->extractsText) {
+        NSNumber *page = [NSNumber numberWithUnsignedInteger:job->page];
+        if ([pageTextOrder count] == 8) {
+            [pageTextCache removeObjectForKey:[pageTextOrder objectAtIndex:0]];
+            [pageTextOrder removeObjectAtIndex:0];
+        }
+        [pageTextOrder addObject:page];
+        [pageTextCache setObject:job->pageText ?: (id)[NSNull null] forKey:page];
+        return;
+    }
     if (job->key) [self keep:job->image forKey:key page:job->page scale:job->scale];
     else {
         NSNumber *page = [NSNumber numberWithUnsignedInteger:job->page];
@@ -196,6 +272,10 @@ NSString * const LPDocumentDidDrawNotification = @"LPDocumentDidDraw";
 
 // Whether the answer is there now.
 - (BOOL)askDrawer:(NSString *)drawingKey page:(NSUInteger)page scale:(CGFloat)scale {
+    return [self askDrawer:drawingKey page:page scale:scale text:NO];
+}
+
+- (BOOL)askDrawer:(NSString *)drawingKey page:(NSUInteger)page scale:(CGFloat)scale text:(BOOL)extract {
     NSString *key = drawingKey ?: [self lookKeyForPage:page];
     if ([drawings objectForKey:key]) return NO;
     // Someone who scrolls past a hundred pages waits for none of them.
@@ -207,9 +287,10 @@ NSString * const LPDocumentDidDrawNotification = @"LPDocumentDidDraw";
     }
     LPDrawing *job = [[LPDrawing new] autorelease];
     job->key = [drawingKey copy];
+    job->extractsText = extract;
     job->page = page;
     job->scale = scale;
-    job->state = [[pageStates objectAtIndex:page] copy];
+    if (!extract) job->state = [[pageStates objectAtIndex:page] copy];
     job->adjustments = adjustments;
     job->asked = [NSDate timeIntervalSinceReferenceDate];
     [drawings setObject:job forKey:key];
@@ -221,7 +302,7 @@ NSString * const LPDocumentDidDrawNotification = @"LPDocumentDidDraw";
 - (void)forgetDrawingsForPage:(NSUInteger)page {
     for (NSString *key in [drawings allKeys]) {
         LPDrawing *job = [drawings objectForKey:key];
-        if (!job->key || job->page != page) continue;
+        if (!job->key || job->extractsText || job->page != page) continue;
         [drawer drop:job];
         [drawings removeObjectForKey:key];
     }
@@ -251,7 +332,25 @@ NSString * const LPDocumentDidDrawNotification = @"LPDocumentDidDraw";
     if (later) {
         drawer = [[LPDrawer alloc] initWithDocument:self];
         drawings = [NSMutableDictionary new];
+        pageTextCache = [NSMutableDictionary new];
+        pageTextOrder = [NSMutableArray new];
     } else [self stopDrawing];
+}
+
+- (LPPageText *)pageTextForPage:(NSUInteger)page request:(BOOL)request {
+    if (!drawer || kind != LPDocumentKindPDF || page >= pageCount) return nil;
+    NSNumber *number = [NSNumber numberWithUnsignedInteger:page];
+    id found = [pageTextCache objectForKey:number];
+    if (found) {
+        if (request && ![[pageTextOrder lastObject] isEqual:number]) {
+            [pageTextOrder removeObject:number];
+            [pageTextOrder addObject:number];
+        }
+        return found == [NSNull null] ? nil : found;
+    }
+    if (request)
+        [self askDrawer:[NSString stringWithFormat:@"%lu:text", (unsigned long)page] page:page scale:0 text:YES];
+    return nil;
 }
 
 - (NSTimeInterval)waitForPage:(NSUInteger)page {

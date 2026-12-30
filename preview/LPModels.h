@@ -135,6 +135,15 @@ static inline BOOL LPAdjustmentsAreIdentity(LPImageAdjustments adj) {
 // A page has been drawn (`page`), or looked at for text (`looked`).
 extern NSString * const LPDocumentDidDrawNotification;
 
+// Immutable source-space glyph bounds, indexed by UTF-16 offset in text.
+@interface LPPageText : NSObject {
+@public
+    NSString *text;
+    NSData *bounds;
+    NSSize sourceSize;
+}
+@end
+
 @interface LPDocument : NSObject {
 @private
     void *popplerDoc; // PopplerDocument *
@@ -180,6 +189,8 @@ extern NSString * const LPDocumentDidDrawNotification;
     NSMutableDictionary *pageCache;
     NSMutableArray *pageCacheOrder;
     NSMutableDictionary *thumbCache;
+    NSMutableDictionary *pageTextCache;
+    NSMutableArray *pageTextOrder;
     LPDrawer *drawer;           // when pages are drawn away from the main thread
     NSMutableDictionary *drawings; // what was asked of it
     NSImage *standIn;
@@ -265,6 +276,7 @@ extern NSString * const LPDocumentDidDrawNotification;
 - (NSPoint)sourcePointFromDisplayPoint:(NSPoint)pt onPage:(NSUInteger)pageIndex;
 - (NSPoint)displayPointFromSourcePoint:(NSPoint)pt onPage:(NSUInteger)pageIndex;
 - (NSRect)sourceRectFromDisplayRect:(NSRect)r onPage:(NSUInteger)pageIndex;
+- (NSPoint)displayPointFromSourcePoint:(NSPoint)point onPage:(NSUInteger)pageIndex sourceSize:(NSSize)size;
 - (NSRect)displayRectFromSourceRect:(NSRect)r onPage:(NSUInteger)pageIndex;
 
 // Rendering
@@ -361,6 +373,7 @@ extern NSString * const LPDocumentDidDrawNotification;
 // What is asked for returns what there is to show meanwhile, or nil, and
 // LPDocumentDidDrawNotification says when to ask again.
 - (void)setDrawsLater:(BOOL)later;
+- (LPPageText *)pageTextForPage:(NSUInteger)page request:(BOOL)request;
 - (NSTimeInterval)waitForPage:(NSUInteger)pageIndex;   // How long it has been drawn, or 0
 - (BOOL)pageCannotBeDrawn:(NSUInteger)pageIndex;
 @end

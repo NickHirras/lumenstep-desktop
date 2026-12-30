@@ -1446,7 +1446,10 @@ static BOOL LPPictureTooLarge(LMPhotoFacts facts, NSError **outError) {
 }
 
 - (NSPoint)displayPointFromSourcePoint:(NSPoint)pt onPage:(NSUInteger)pageIndex {
-    NSSize src = [self sourceSizeForPage:pageIndex];
+    return [self displayPointFromSourcePoint:pt onPage:pageIndex sourceSize:[self sourceSizeForPage:pageIndex]];
+}
+
+- (NSPoint)displayPointFromSourcePoint:(NSPoint)pt onPage:(NSUInteger)pageIndex sourceSize:(NSSize)src {
     LPPageState *st = [self stateForPage:pageIndex];
     if (!st) return pt;
     NSRect c = st->hasCrop ? st->cropRect : NSMakeRect(0, 0, src.width, src.height);

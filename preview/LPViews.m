@@ -1226,6 +1226,7 @@ static const CGFloat kPageGap   = LMLayoutPageInset;
 }
 
 - (void)dealloc {
+    [selectedPageText release];
     [pageRects release];
     [dragInk release];
     [super dealloc];
@@ -1243,6 +1244,8 @@ static const CGFloat kPageGap   = LMLayoutPageInset;
 - (void)rebuildLayoutForViewportWidth:(CGFloat)viewportW {
     [pageRects removeAllObjects];
     LPDocument *doc = [controller document];
+    if (selectedPageText && [doc pageTextForPage:textPage request:NO] != selectedPageText)
+        [self lumenTouchTextSelect:NSMakeRange(NSNotFound, 0)];
     if (!doc || [doc pageCount] == 0) {
         [self setFrame:NSMakeRect(0, 0, MAX(200, viewportW), MAX(200, clipHeight(self)))];
         [self setNeedsDisplay:YES];
@@ -1391,6 +1394,8 @@ static const CGFloat kPageGap   = LMLayoutPageInset;
     if (page < [pageRects count]) [self setNeedsDisplayInRect:NSInsetRect([[pageRects objectAtIndex:page] rectValue], -2, -2)];
 }
 
+#import "LPSelection.inc"
+
 // A page that is not there says why, once it has taken long enough to wonder.
 - (void)explainBlankPage:(NSUInteger)page in:(NSRect)rect {
     LPDocument *doc = [controller document];
@@ -1443,6 +1448,9 @@ static const CGFloat kPageGap   = LMLayoutPageInset;
                    fraction:1.0 respectFlipped:YES hints:nil];
         } else [self explainBlankPage:i in:pr];
         drawRoundedStroke(pr, 0, kHair, 1.0);
+        if (img && [self lumenTouchTextEnabled] && NSIntersectsRect(pr, [self visibleRect]))
+            [doc pageTextForPage:i request:YES];
+        if (i == textPage && [self lumenTouchTextRange].length) [self drawTextSelectionIn:dirty];
 
         // Search match overlays
         for (NSUInteger mi = 0; mi < [matches count]; mi++) {
@@ -1653,6 +1661,7 @@ static const CGFloat kPageGap   = LMLayoutPageInset;
     if (!doc) return;
 
     NSPoint cp = [self convertPoint:[event locationInWindow] fromView:nil];
+    [self lumenTouchTextSelect:NSMakeRange(NSNotFound, 0)];
     NSInteger pIdx = [self pageIndexContainingCanvasPoint:cp];
     if (pIdx < 0) {
         selectedAnnotUID = 0;
@@ -1671,19 +1680,7 @@ static const CGFloat kPageGap   = LMLayoutPageInset;
         panMoved = NO;
         panStart = [event locationInWindow];
         panOrigin = [self visibleRect].origin;
-        NSPoint srcPt = [doc sourcePointFromDisplayPoint:dispPt onPage:page];
-        selectedAnnotUID = 0;
-        NSArray *annots = [doc annotationsForPage:page];
-        for (NSInteger i = (NSInteger)[annots count] - 1; i >= 0; i--) {
-            LPAnnotation *a = [annots objectAtIndex:(NSUInteger)i];
-            if (a->fromSourcePDF) continue;
-            if (NSPointInRect(srcPt, NSInsetRect([a boundingRect], -6, -6))) {
-                selectedAnnotUID = a->uid;
-                selectedAnnotPage = page;
-                break;
-            }
-        }
-        [self setNeedsDisplay:YES];
+        [self selectAnnotationAt:dispPt onPage:page];
         return;
     }
 
@@ -1757,15 +1754,7 @@ static const CGFloat kPageGap   = LMLayoutPageInset;
         NSPoint end = [event locationInWindow];
         if (!panMoved && !penNear && !selectedAnnotUID && [controller activeTool] == LPToolSelect
             && hypot(end.x-panStart.x,end.y-panStart.y) < LMDragThreshold && !([event modifierFlags] & NSAlternateKeyMask)) {
-            NSPoint cp = [self convertPoint:end fromView:nil];
-            NSInteger page = [self pageIndexContainingCanvasPoint:cp];
-            if (page >= 0) {
-                NSRect rect = [self rectForPage:(NSUInteger)page];
-                CGFloat scale = [controller zoomScale];
-                NSPoint point = NSMakePoint((cp.x-rect.origin.x)/scale,(cp.y-rect.origin.y)/scale);
-                NSUInteger target = [[controller document] internalLinkPageAtDisplayPoint:point onPage:(NSUInteger)page];
-                if (target != NSNotFound) [controller jumpToPage:target];
-            }
+            [self activateLinkAtCanvasPoint:[self convertPoint:end fromView:nil]];
         }
         return;
     }
@@ -3069,7 +3058,7 @@ static void lpEnsureSheetsOnTop(NSView *surface) {
     [self addMenuItem:editMenu title:@"Undo" action:@selector(undoAction:) key:@"z" target:self];
     [self addMenuItem:editMenu title:@"Redo" action:@selector(redoAction:) key:@"Z" target:self];
     [editMenu addItem:[NSMenuItem separatorItem]];
-    [self addMenuItem:editMenu title:@"Copy" action:@selector(copyPageTextAction:) key:@"c" target:self];
+    [self addMenuItem:editMenu title:@"Copy" action:@selector(copyAction:) key:@"c" target:self];
     [self addMenuItem:editMenu title:@"Delete Selected Annotation" action:@selector(deleteSelectedAnnotationAction:) key:@"" target:self];
     [editMenu addItem:[NSMenuItem separatorItem]];
     [self addMenuItem:editMenu title:@"Find…" action:@selector(focusSearch:) key:@"f" target:self];
@@ -4540,6 +4529,7 @@ static void LPReparentPreservingFocus(NSWindow *win, NSView *child, NSView *newP
 - (void)setActiveTool:(LPAnnotationTool)tool {
     [canvasView cancelInk];
     activeTool = tool;
+    [canvasView lumenTouchTextSelect:NSMakeRange(NSNotFound, 0)];
     if (tool != LPToolCrop) [canvasView clearPendingCrop];
     [window makeFirstResponder:canvasView];
     [self updateToolbarStates];
@@ -4734,6 +4724,17 @@ static void LPReparentPreservingFocus(NSWindow *win, NSView *child, NSView *newP
 }
 - (void)undoAction:(id)sender { [self history:NO]; }
 - (void)redoAction:(id)sender { [self history:YES]; }
+
+- (void)copyAction:(id)sender {
+    NSResponder *focus = [window firstResponder];
+    if ([focus isKindOfClass:[NSTextView class]] && [(NSTextView *)focus selectedRange].length) {
+        [(NSTextView *)focus copy:sender];
+    } else if (focus == canvasView && [canvasView lumenTouchTextRange].length) {
+        [canvasView copy:sender];
+    } else {
+        [self copyPageTextAction:sender];
+    }
+}
 
 - (void)copyPageTextAction:(id)sender {
     if ([document kind] == LPDocumentKindImage && !operation && ![LMReview activeIn:window] && ![LMPrintSheet activeIn:window]) {
@@ -5387,6 +5388,10 @@ static void LPReparentPreservingFocus(NSWindow *win, NSView *child, NSView *newP
         return YES;
     }
     if (c=='\t' || c==NSBackTabCharacter) { [self cycleTab:shift]; return YES; }
+    if (focus == canvasView && c == 'a' && !shift && [canvasView lumenTouchTextEnabled]) {
+        [canvasView selectAll:nil];
+        return YES;
+    }
     if (editing || reading) {
         if (c=='c' && (editing || [focus selectedRange].length)) { [focus copy:nil]; return YES; }
         if (c=='a' && !shift) { [focus selectAll:nil]; return YES; }
@@ -5412,7 +5417,7 @@ static void LPReparentPreservingFocus(NSWindow *win, NSView *child, NSView *newP
         case 'a': if (!shift) return NO; [markupBtn acknowledge]; [self toggleMarkupBar:nil]; break;
         case 'z': if (!shift) [undoBtn acknowledge]; [self history:shift]; break;
         case 't': if (!shift) return NO; if ([self canRecognizeText] && !textTask) [self recognizePageText:nil]; break;
-        case 'c': [copyImageBtn acknowledge]; [self copyPageTextAction:nil]; break;
+        case 'c': [copyImageBtn acknowledge]; [self copyAction:nil]; break;
         case 'k': [cropBtn acknowledge]; [self toggleCropMode:nil]; [window makeFirstResponder:canvasView]; break;
         case 'l': [rotLeftBtn acknowledge]; [self rotateLeft:nil]; break;
         case 'r': [rotRightBtn acknowledge]; [self rotateRight:nil]; break;
