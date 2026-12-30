@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import <AppKit/AppKit.h>
 #import "../kit/LumenKit.h"
+#import "../kit/LumenNavigation.h"
 #import "../kit/LumenViewport.h"
 #import "../kit/LumenUtility.inc"
 #import "../kit/LumenMenu.h"
@@ -631,6 +632,28 @@ static NSScrollView *scroll(NSView *v,NSRect r) {
             [v scrollRectToVisible:[v bounds]];
         }
     }
+    if (getenv("LUMEN_TEST")) NSLog(@"Library from %ld",(long)current);
+}
+- (id)lumenNavigationIdentity { return [names objectAtIndex:current]; }
+- (NSString *)lumenNavigationTitle:(NSInteger)direction at:(NSPoint)point {
+    if (review) return nil;
+    if (direction==LMNavigateBack && ![back isHidden]) return @"All controls";
+    if (direction==LMNavigateForward && showingLibrary && [scrollPage isHidden])
+        return [names objectAtIndex:current];
+    return nil;
+}
+- (void)resumePage {
+    // The samples and their scroll position are still live behind the library.
+    showingLibrary=NO;
+    [self reflow];
+    [self adjustTallPage];
+    [window makeFirstResponder:back];
+    if (getenv("LUMEN_TEST")) NSLog(@"Resumed %ld",(long)current);
+}
+- (void)lumenNavigate:(NSInteger)direction at:(NSPoint)point {
+    if (![self lumenNavigationTitle:direction at:point]) return;
+    if (direction==LMNavigateBack) [self openLibrary:nil];
+    else [self resumePage];
 }
 - (void)appearanceChanged:(NSNotification *)note {
     recolorLabels(root);
@@ -1044,7 +1067,10 @@ static NSScrollView *scroll(NSView *v,NSRect r) {
 }
 - (void)show:(id)sender {
     if (review) return;
-    if ([sender isKindOfClass:[SidebarButton class]] || [sender isKindOfClass:[NSMenuItem class]]) current=[sender tag];
+    if ([sender isKindOfClass:[SidebarButton class]] || [sender isKindOfClass:[NSMenuItem class]]) {
+        if (showingLibrary && current==[sender tag]) { [self resumePage]; return; }
+        current=[sender tag];
+    }
     [window makeFirstResponder:window];
     for (NSView *cardView in [page subviews]) for (NSView *v in [cardView subviews]) {
         if ([v isKindOfClass:[NSProgressIndicator class]]) [(NSProgressIndicator *)v stopAnimation:nil];

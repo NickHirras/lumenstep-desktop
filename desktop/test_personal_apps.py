@@ -1268,6 +1268,25 @@ def _run_wayland_suite(shots_dir: Path) -> None:
         time.sleep(0.4)
         g_dump2 = json.loads(garage_dump.read_text(encoding='utf-8'))
         assert g_dump2.get('state', {}).get('status') == 'Saved 1980 Jeep CJ7', g_dump2
+        # The same split becomes a stack when narrow. Navigation must neither
+        # replay start_add nor replace the selected tab with the first one.
+        subprocess.run(['wtype', '-k', 'F10', '-s', '400'], check=True)
+        def garage_move(key, detail):
+            subprocess.run(['wtype', '-M', 'alt', '-k', key, '-m', 'alt', '-s', '250'], check=True)
+            snapshot = json.loads(garage_dump.read_text(encoding='utf-8'))
+            assert snapshot['split_details']['root'] is detail, snapshot
+            assert snapshot['active_tabs']['main_tabs'] == 4, snapshot
+            assert snapshot['state']['status'] == 'Saved 1980 Jeep CJ7', snapshot
+
+        garage_move('Left', True)  # Still editing the vehicle name.
+        assert _ipc('lumen-userapp-garagesmoke.sock', {'op': 'test_focus', 'id': 'root'})['ok']
+        garage_move('Left', False)
+        subprocess.run(['grim', str(shots_dir / 'garage-list.png')], check=True)
+        garage_move('Right', True)
+        subprocess.run(['grim', str(shots_dir / 'garage-restored.png')], check=True)
+        garage_move('Left', False)
+        assert _ipc('lumen-userapp-garagesmoke.sock', {'op': 'test_action', 'set_state': {'vehicles': []}})['ok']
+        garage_move('Right', False)
         subprocess.run(['wlrctl', 'toplevel', 'minimize', 'app_id:userapp-garagesmoke'], check=False)
 
         # 6. Launch App Builder WITHOUT explicit -GSBackend/-GSTheme args and with DISPLAY unset

@@ -2,6 +2,7 @@
 // LumenAppHost: standalone native Objective-C / LumenKit runtime host for ~/Apps/<Name>/
 #define _GNU_SOURCE
 #import "../kit/LumenUtility.inc"
+#import "../kit/LumenNavigation.h"
 #import "../kit/LumenBar.inc"
 #import "../kit/LumenSegments.inc"
 #import "../kit/LumenForm.inc"
@@ -843,6 +844,7 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
 - (void)updateItems:(NSArray *)newItems selected:(NSString *)sel;
 @end
 @implementation LMUserCanvasView
+- (BOOL)lumenAllowsNavigationSwipeAt:(NSPoint)point { return NO; }
 @synthesize appOwner, canvasLabel, selectAction, moveAction;
 - (BOOL)isFlipped { return YES; }
 - (BOOL)acceptsFirstResponder { return YES; }
@@ -1018,6 +1020,7 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
     NSMutableDictionary *tableColsByID;
     NSMutableDictionary *activeTabByID;
     NSMutableDictionary *splitShowDetailByID;
+    NSUInteger contentRevision;
     NSMutableDictionary *bindingActions;
     NSMutableDictionary *menuItemsByAction;
     NSMutableArray *customMenuItems;
@@ -1070,6 +1073,7 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
     NSString *pendingSaveCallID;
     NSInteger pendingPanelReq;
 }
+- (void)showSplitDetail:(BOOL)detail button:(LMBarButton *)button;
 - (id)initWithAppDir:(NSString *)dir;
 - (void)dispatchActionNamed:(NSString *)action args:(NSDictionary *)args;
 - (void)setStateKey:(NSString *)key value:(id)value;
@@ -1081,6 +1085,7 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
 - (void)armActivityDelay;
 - (void)buildMenus;
 - (void)reconcileViewTree;
+@property (nonatomic, readonly) NSUInteger contentRevision;
 - (void)syncAllViewsFromState;
 - (NSDictionary *)captureFocusSnapshot;
 - (void)restoreFocusSnapshot:(NSDictionary *)snap;
@@ -1099,7 +1104,37 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
 - (void)focusControlID:(NSString *)cid;
 @end
 
+// Only the split under the pointer (or containing keyboard focus) participates.
+// Both panes stay alive. Forward reveals the same detail without running app code.
+@interface LMAppSplit : LMFlippedView {
+@public
+    LMBarButton *back;
+    BOOL compact;
+    NSUInteger returnRevision;
+}
+@end
+
+@implementation LMAppSplit
+- (BOOL)acceptsFirstResponder { return compact; }
+- (BOOL)canBecomeKeyView { return NO; }
+- (id)lumenNavigationIdentity {
+    return [NSNumber numberWithUnsignedInteger:[(LMAppHostController *)[back target] contentRevision]];
+}
+- (NSString *)lumenNavigationTitle:(NSInteger)direction at:(NSPoint)point {
+    if (!compact || [self isHiddenOrHasHiddenAncestor]) return nil;
+    if (direction == LMNavigateBack && ![back isHidden]) return @"List";
+    if (direction == LMNavigateForward && [back isHidden] && returnRevision &&
+        returnRevision == [(LMAppHostController *)[back target] contentRevision]) return @"Details";
+    return nil;
+}
+- (void)lumenNavigate:(NSInteger)direction at:(NSPoint)point {
+    if ([self lumenNavigationTitle:direction at:point])
+        [(LMAppHostController *)[back target] showSplitDetail:direction == LMNavigateForward button:back];
+}
+@end
+
 @implementation LMAppHostController
+@synthesize contentRevision;
 
 - (id)initWithAppDir:(NSString *)dir {
     if ((self = [super init])) {
@@ -1634,6 +1669,7 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
         [NSNumber numberWithInteger:rev], @"rev",
         focus ?: [NSDictionary dictionary], @"focus",
         activeTabByID ?: [NSDictionary dictionary], @"active_tabs",
+        splitShowDetailByID, @"split_details",
         state ?: [NSDictionary dictionary], @"state",
         nil];
     NSData *d = [NSJSONSerialization dataWithJSONObject:dump options:0 error:NULL];
@@ -2019,6 +2055,7 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
 
 - (void)setStateKey:(NSString *)key value:(id)value {
     if ([key length] && value) {
+        if (![[state objectForKey:key] isEqual:value]) contentRevision++;
         [state setObject:value forKey:key];
     }
 }
@@ -2305,7 +2342,7 @@ static void collectButtonActionsFromNode(NSDictionary *node, NSMutableArray *out
         }
         view = sv;
     } else if ([ntype isEqualToString:@"split"]) {
-        LMFlippedView *sp = [[[LMFlippedView alloc] initWithFrame:NSZeroRect] autorelease];
+        LMAppSplit *sp = [[[LMAppSplit alloc] initWithFrame:NSZeroRect] autorelease];
         NSView *sb = [self buildNode:jDict(node, @"sidebar")];
         NSView *dt = [self buildNode:jDict(node, @"detail")];
         if (sb) [sp addSubview:sb];
@@ -2315,6 +2352,7 @@ static void collectButtonActionsFromNode(NSDictionary *node, NSMutableArray *out
         [backBtn setHidden:YES];
         [controlNodeByView setObject:nid forKey:[NSValue valueWithNonretainedObject:backBtn]];
         [sp addSubview:backBtn];
+        sp->back = backBtn;
         view = sp;
     } else if ([ntype isEqualToString:@"tabs"] || [ntype isEqualToString:@"tab_sidebar"]) {
         LMFlippedView *tv = [[[LMFlippedView alloc] initWithFrame:NSZeroRect] autorelease];
@@ -2504,6 +2542,9 @@ static void collectButtonActionsFromNode(NSDictionary *node, NSMutableArray *out
 }
 
 - (void)syncAllViewsFromState {
+    // A worker can replace the record behind the same detail view. Never
+    // put arbitrary app state (including private form values) into history.
+    contentRevision++;
     buildingUI = YES;
     NSResponder *fr = [window firstResponder];
     for (NSString *nid in nodeSpecsByID) {
@@ -2928,10 +2969,10 @@ static CGFloat measureButtonWidth(NSDictionary *node) {
         NSDictionary *dtSpec = jDict(node, @"detail");
         NSView *sb = [viewsByID objectForKey:jStr(sbSpec, @"id")];
         NSView *dt = [viewsByID objectForKey:jStr(dtSpec, @"id")];
-        LMBarButton *backBtn = nil;
-        for (NSView *sv in [view subviews]) {
-            if ([sv isKindOfClass:[LMBarButton class]]) backBtn = (LMBarButton *)sv;
-        }
+        LMAppSplit *split = (LMAppSplit *)view;
+        LMBarButton *backBtn = split->back;
+        split->compact = compact;
+        if (!compact || showDetail) split->returnRevision = 0;
         if (compact) {
             if (backBtn) [backBtn setHidden:!showDetail];
             if (showDetail) {
@@ -3066,9 +3107,24 @@ static CGFloat measureButtonWidth(NSDictionary *node) {
 }
 
 - (void)splitBackPressed:(id)sender {
-    NSString *nid = [self nodeIDForObject:sender];
-    [splitShowDetailByID setObject:[NSNumber numberWithBool:NO] forKey:nid];
+    [self showSplitDetail:NO button:sender];
+}
+
+- (void)showSplitDetail:(BOOL)detail button:(LMBarButton *)button {
+    LMAppSplit *split = (LMAppSplit *)[button superview];
+    if (!split->compact || ![window makeFirstResponder:split]) return;
+    NSString *nid = [self nodeIDForObject:button];
+    split->returnRevision = detail ? 0 : contentRevision;
+    [splitShowDetailByID setObject:[NSNumber numberWithBool:detail] forKey:nid];
     [self layoutChrome];
+    if (detail) [window makeFirstResponder:button];
+    else {
+        for (NSView *v in [viewsByID allValues]) {
+            if ([v isKindOfClass:[LMAppRowList class]] && [v isDescendantOf:split] &&
+                ![v isHiddenOrHasHiddenAncestor] && [window makeFirstResponder:v]) break;
+        }
+    }
+    [self writeDumpStateIfRequested];
 }
 
 - (void)switchChanged:(id)sender {
@@ -3156,7 +3212,7 @@ static CGFloat measureButtonWidth(NSDictionary *node) {
     NSInteger r = [tv selectedRow];
     NSString *key = (r >= 0 && r < (NSInteger)[rows count]) ? rowKeyForEntry([rows objectAtIndex:(NSUInteger)r], (NSUInteger)r) : @"";
     NSString *rawSel = jStr(spec, @"selected");
-    if ([rawSel hasPrefix:@"$"] && [rawSel length] > 1) [state setObject:key forKey:[rawSel substringFromIndex:1]];
+    if ([rawSel hasPrefix:@"$"] && [rawSel length] > 1) [self setStateKey:[rawSel substringFromIndex:1] value:key];
     NSString *act = jStr(spec, @"select_action");
     if ([act length]) [self dispatchActionNamed:act args:[NSDictionary dictionaryWithObjectsAndKeys:key, @"key", key, @"id", nil]];
 }

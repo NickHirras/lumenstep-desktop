@@ -4800,7 +4800,10 @@ static NSString *wSizeText(NSString *sz) {
         forwardTemplateID = browsePage == LMDetail ? [selectedTemplateID copy] : nil;
     }
     LMSidebarToggle(self);
+    if (compactBrowse) [[self window] makeFirstResponder:browseToggle];
 }
+
+- (id)lumenNavigationIdentity { return selectedTemplateID; }
 
 - (NSString *)lumenNavigationTitle:(NSInteger)direction at:(NSPoint)point {
     if (shownMode != 0 || !compactBrowse || ![browseToggle isEnabled]) return nil;
@@ -4815,7 +4818,6 @@ static NSString *wSizeText(NSString *sz) {
 - (void)lumenNavigate:(NSInteger)direction at:(NSPoint)point {
     if (![self lumenNavigationTitle:direction at:point]) return;
     [self toggleCatalog:nil];
-    [[self window] makeFirstResponder:browseToggle];
 }
 
 - (void)categorySegmentChanged:(id)sender {
@@ -4929,6 +4931,8 @@ static NSString *wSizeText(NSString *sz) {
     // Even the already selected row opens its preview on a single page.
     browsePage = LMDetail;
     [self rebuildWithState:controller->latestState];
+    // A pointer click on the row otherwise leaves the search editor active.
+    if (compactBrowse) [[self window] makeFirstResponder:browseToggle];
 }
 
 - (void)browseSizeChanged:(id)sender {

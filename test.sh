@@ -3,7 +3,7 @@
 set -eu
 export XDG_RUNTIME_DIR=$(mktemp -d)
 build/probe -GSTheme "$PWD/build/Lumen.theme" >build/probe.log 2>&1 || { cat build/probe.log; exit 1; }
-LUMEN_TEST=1 build/Gallery.app/Gallery >build/gallery.log 2>&1 &
+LUMEN_TEST=1 build/Gallery.app/Gallery -GSFirstCommandKey Super_L -GSFirstAlternateKey Alt_L >build/gallery.log 2>&1 &
 pid=$!
 trap 'kill "$pid" 2>/dev/null || true; cat build/gallery.log' EXIT
 win=$(timeout 8 xdotool search --sync --onlyvisible --name 'Lumen .*Control Gallery' | head -1)
@@ -109,6 +109,12 @@ seen 'Copied Sidebar · #1D212A'
 for p in {8..12}; do seen "Page $p Lumen"; done
 xdotool windowsize "$win" 320 620
 sleep .4
+xdotool key alt+Left
+seen 'Library from 12'
+import -window "$win" build/gallery-library.png
+xdotool key alt+Right
+seen 'Resumed 12'
+import -window "$win" build/gallery-restored.png
 click 75 20
 click 80 490
 import -window "$win" build/form-narrow.png

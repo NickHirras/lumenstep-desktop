@@ -4864,6 +4864,11 @@ def run_wayland_integration(shell_ui: str, shots_dir: Path) -> None:
         subprocess.run(['wtype', '-M', 'alt', '-k', 'Right', '-m', 'alt'], check=True)
         assert catalog_button('Back to Widgets')
         assert catalog_button('Customize Clock & World Clocks')
+        # Using the visible button after a search must also leave Forward usable.
+        subprocess.run(['wtype', '-M', 'ctrl', '-k', 'f', '-m', 'ctrl'], check=True)
+        assert catalog_button('Back to Widgets').get_action_iface().do_action(0)
+        catalog_button('Preview Widget')
+        subprocess.run(['wtype', '-M', 'alt', '-k', 'Right', '-m', 'alt'], check=True)
         assert catalog_button('Back to Widgets').get_action_iface().do_action(0)
         subprocess.run(['wtype', '-M', 'ctrl', '-k', 'f', '-m', 'ctrl', '-s', '150', '-k', 'Return'], check=True)
         catalog_button('Back to Widgets')
