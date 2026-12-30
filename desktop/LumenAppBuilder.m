@@ -167,9 +167,10 @@ static LMBarButton *bMakeButton(NSString *label, NSString *tip, id target, SEL a
     // Build mode
     NSView *buildPane;
     NSTextView *chatView;
-    NSTextField *promptField;
+    NSTextView *promptView;
     LMBarButton *sendPromptBtn;
     NSTextField *agentStamp;
+    LMChoice *authorChoice;
     LMLoadingIndicator *aiSpinner;
 
     // Inspector mode
@@ -189,6 +190,7 @@ static LMBarButton *bMakeButton(NSString *label, NSString *tip, id target, SEL a
     LMBuilderList *diagList;
 
     NSMutableArray *apps;
+    NSArray *authorsCatalog;
     NSArray *templates;
     NSArray *icons;
     NSArray *outlineNodes;
@@ -205,11 +207,15 @@ static LMBarButton *bMakeButton(NSString *label, NSString *tip, id target, SEL a
     NSDictionary *pendingFixError;
     NSString *initialArgPath;
     NSString *initialErrorPath;
+    NSString *aiProgressPath;
+    NSTimer *aiProgressTimer;
     NSInteger activeMode;
     NSInteger activeCodeFile;
     BOOL buildingPrompt;
 }
 - (id)initWithOpenPath:(NSString *)path fixError:(NSString *)errPath;
+- (void)syncActionButtons;
+- (void)pollAIProgress:(NSTimer *)timer;
 - (void)applyLoadedAppResult:(NSDictionary *)res;
 - (void)finishStartupLoad:(NSDictionary *)bundle;
 - (void)finishAITurn:(NSDictionary *)res;
@@ -239,7 +245,7 @@ static LMBarButton *bMakeButton(NSString *label, NSString *tip, id target, SEL a
 }
 
 - (void)dealloc {
-    [apps release]; [templates release]; [icons release]; [outlineNodes release];
+    [apps release]; [authorsCatalog release]; [templates release]; [icons release]; [outlineNodes release];
     [diagnostics release]; [undoStack release]; [redoStack release]; [chatLog release];
     [currentAppPath release]; [currentManifestText release]; [currentAppPy release];
     [selectedNodeID release]; [authorLabel release]; [pendingBundlePath release];
@@ -271,15 +277,44 @@ static LMBarButton *bMakeButton(NSString *label, NSString *tip, id target, SEL a
     [apps setArray:bArr(res, @"apps")];
     [templates release]; templates = [bArr(res, @"templates") retain];
     [icons release]; icons = [bArr(res, @"icons") retain];
+    [authorsCatalog release];
+    authorsCatalog = [bArr(res, @"authors") retain];
     NSDictionary *author = [res objectForKey:@"author"];
     [authorLabel release];
-    if ([author isKindOfClass:[NSDictionary class]]) {
+    if ([authorsCatalog count] > 0) {
+        [authorChoice removeAllItems];
+        NSString *activeKey = bStr(author, @"key");
+        NSInteger selIdx = 0;
+        for (NSUInteger i = 0; i < [authorsCatalog count]; i++) {
+            NSDictionary *a = [authorsCatalog objectAtIndex:i];
+            NSString *lbl = bStr(a, @"label");
+            if (![lbl length]) {
+                lbl = [NSString stringWithFormat:@"%@ · %@", bStr(a, @"provider_name"), bStr(a, @"model_label")];
+            }
+            [authorChoice addItemWithTitle:lbl];
+            if ([activeKey length] && [bStr(a, @"key") isEqualToString:activeKey]) {
+                selIdx = (NSInteger)i;
+            }
+        }
+        [authorChoice selectItemAtIndex:selIdx];
+        [authorChoice setHidden:NO];
+        NSDictionary *selAuthor = [authorsCatalog objectAtIndex:(NSUInteger)selIdx];
+        authorLabel = [bStr(selAuthor, @"label") copy];
+        if (![authorLabel length]) {
+            [authorLabel release];
+            authorLabel = [[NSString stringWithFormat:@"%@ · %@", bStr(author, @"provider_name"), bStr(author, @"model_label")] copy];
+        }
+        [agentStamp setStringValue:@"Model:"];
+    } else if ([author isKindOfClass:[NSDictionary class]]) {
+        [authorChoice setHidden:YES];
         authorLabel = [[NSString stringWithFormat:@"%@ · %@", bStr(author, @"provider_name"), bStr(author, @"model_label")] copy];
         [agentStamp setStringValue:authorLabel];
     } else {
+        [authorChoice setHidden:YES];
         authorLabel = [@"" copy];
         [agentStamp setStringValue:@"Starters, Inspector and Code work offline. Connect an agent in System Settings → Actions & AI for AI edits."];
     }
+    [self layoutAll];
     NSMutableArray *listRows = [NSMutableArray array];
     NSString *pick = selectPath ?: currentAppPath;
     for (NSDictionary *a in apps) {
@@ -294,7 +329,10 @@ static LMBarButton *bMakeButton(NSString *label, NSString *tip, id target, SEL a
         [self applyLoadedAppResult:loadRes];
     } else if ([pick length] && ![pick isEqualToString:currentAppPath]) {
         [self loadAppAtPath:pick];
+    } else if (![currentAppPath length]) {
+        [statusLabel setStringValue:@"Ready — describe a new app above or click New App…"];
     }
+    [self syncActionButtons];
 }
 
 - (void)refreshAppsCatalogAndSelect:(NSString *)selectPath {
@@ -339,8 +377,8 @@ static LMBarButton *bMakeButton(NSString *label, NSString *tip, id target, SEL a
             id err = ed ? [NSJSONSerialization JSONObjectWithData:ed options:0 error:NULL] : nil;
             if ([err isKindOfClass:[NSDictionary class]]) {
                 pendingFixError = [err retain];
-                if (![[promptField stringValue] length]) {
-                    [promptField setStringValue:[NSString stringWithFormat:@"Fix the %@ error on line %ld: %@",
+                if (![[[promptView textStorage] string] length]) {
+                    [promptView setString:[NSString stringWithFormat:@"Fix the %@ error on line %ld: %@",
                         bStr(err, @"exc_type"), (long)[[err objectForKey:@"line"] integerValue], bStr(err, @"message")]];
                 }
                 [self appendChat:@"Runtime Problem" text:bStr(err, @"message")];
@@ -363,6 +401,7 @@ static LMBarButton *bMakeButton(NSString *label, NSString *tip, id target, SEL a
     [undoBtn setEnabled:NO]; [redoBtn setEnabled:NO];
     NSString *name = [currentAppPath lastPathComponent];
     [window setTitle:[NSString stringWithFormat:@"%@ — App Builder", name]];
+    [self syncActionButtons];
     [self syncInspectorOutline];
     [self syncCodeView];
     [self updateDiagnosticsFromValidation:[res objectForKey:@"validation"]];
@@ -463,7 +502,7 @@ static LMBarButton *bMakeButton(NSString *label, NSString *tip, id target, SEL a
 - (void)modeChanged:(id)sender {
     activeMode = [modeSegments selectedIndex];
     [self layoutAll];
-    NSView *start = activeMode == 2 ? (NSView *)codeView : activeMode == 1 ? (NSView *)outlineList : promptField;
+    NSView *start = activeMode == 2 ? (NSView *)codeView : activeMode == 1 ? (NSView *)outlineList : (NSView *)promptView;
     [window makeFirstResponder:[currentAppPath length] ? start : newAppBtn];
 }
 
@@ -607,23 +646,88 @@ static LMBarButton *bMakeButton(NSString *label, NSString *tip, id target, SEL a
     [redoBtn setEnabled:[redoStack count] > 0];
 }
 
+- (void)syncActionButtons {
+    BOOL hasApp = ([currentAppPath length] > 0);
+    [runBtn setEnabled:hasApp && !buildingPrompt];
+    [shareBtn setEnabled:hasApp && !buildingPrompt];
+    [filesBtn setEnabled:hasApp];
+    [sendPromptBtn setEnabled:!buildingPrompt];
+    [authorChoice setEnabled:!buildingPrompt && [authorsCatalog count] > 0];
+    [sendPromptBtn setTitle:hasApp ? @"Update" : @"Build"];
+}
+
+- (void)authorChoiceChanged:(id)sender {
+    (void)sender;
+    NSInteger idx = [authorChoice indexOfSelectedItem];
+    if (idx < 0 || idx >= (NSInteger)[authorsCatalog count]) return;
+    NSDictionary *item = [authorsCatalog objectAtIndex:(NSUInteger)idx];
+    NSString *akey = bStr(item, @"key");
+    [authorLabel release];
+    authorLabel = [bStr(item, @"label") copy];
+    if (![authorLabel length]) {
+        [authorLabel release];
+        authorLabel = [[NSString stringWithFormat:@"%@ · %@", bStr(item, @"provider_name"), bStr(item, @"model_label")] copy];
+    }
+    if ([akey length]) {
+        bCallBackend([NSDictionary dictionaryWithObjectsAndKeys:
+            @"select_author", @"op", akey, @"author_key", nil]);
+    }
+}
+
+- (void)pollAIProgress:(NSTimer *)timer {
+    (void)timer;
+    if (!buildingPrompt || ![aiProgressPath length]) return;
+    NSString *msg = [NSString stringWithContentsOfFile:aiProgressPath encoding:NSUTF8StringEncoding error:NULL];
+    if ([msg length]) {
+        msg = [msg stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if ([msg length]) [statusLabel setStringValue:msg];
+    }
+}
+
 - (void)sendAIPrompt:(id)sender {
-    NSString *prompt = [[promptField stringValue] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    if (![prompt length] || ![currentAppPath length] || buildingPrompt) return;
+    NSString *prompt = [[[promptView textStorage] string] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (![prompt length] || buildingPrompt) return;
     buildingPrompt = YES;
     [aiSpinner setWorking:YES];
     [aiSpinner setHidden:NO];
-    [sendPromptBtn setEnabled:NO];
+    [self syncActionButtons];
     [self appendChat:@"You" text:prompt];
-    [promptField setStringValue:@""];
-    [statusLabel setStringValue:@"Generating app update…"];
-    [self pushUndoSnapshot];
+    [promptView setString:@""];
 
-    NSMutableDictionary *req = [NSMutableDictionary dictionaryWithObjectsAndKeys:
-        @"ai_turn", @"op", currentAppPath, @"path", prompt, @"prompt", nil];
-    if (pendingFixError) {
-        [req setObject:pendingFixError forKey:@"error_context"];
-        [pendingFixError release]; pendingFixError = nil;
+    const char *runEnv = getenv("XDG_RUNTIME_DIR");
+    NSString *baseDir = (runEnv && *runEnv) ? [NSString stringWithUTF8String:runEnv] : @"/tmp";
+    [aiProgressPath release];
+    aiProgressPath = [[baseDir stringByAppendingPathComponent:
+        [NSString stringWithFormat:@"lumen-builder-progress-%d.txt", getpid()]] copy];
+    unlink([aiProgressPath UTF8String]);
+    [aiProgressTimer invalidate];
+    aiProgressTimer = [NSTimer scheduledTimerWithTimeInterval:0.4
+                                                       target:self
+                                                     selector:@selector(pollAIProgress:)
+                                                     userInfo:nil
+                                                      repeats:YES];
+
+    NSMutableDictionary *req = [NSMutableDictionary dictionary];
+    [req setObject:aiProgressPath forKey:@"progress_file"];
+    NSInteger aidx = [authorChoice isHidden] ? -1 : [authorChoice indexOfSelectedItem];
+    if (aidx >= 0 && aidx < (NSInteger)[authorsCatalog count]) {
+        NSString *akey = bStr([authorsCatalog objectAtIndex:(NSUInteger)aidx], @"key");
+        if ([akey length]) [req setObject:akey forKey:@"author_key"];
+    }
+    if (![currentAppPath length]) {
+        [statusLabel setStringValue:@"Building your new app in ~/Apps…"];
+        [req setObject:@"ai_create" forKey:@"op"];
+        [req setObject:prompt forKey:@"prompt"];
+    } else {
+        [statusLabel setStringValue:@"Generating app update…"];
+        [self pushUndoSnapshot];
+        [req setObject:@"ai_turn" forKey:@"op"];
+        [req setObject:currentAppPath forKey:@"path"];
+        [req setObject:prompt forKey:@"prompt"];
+        if (pendingFixError) {
+            [req setObject:pendingFixError forKey:@"error_context"];
+            [pendingFixError release]; pendingFixError = nil;
+        }
     }
     [NSThread detachNewThreadSelector:@selector(aiTurnThread:) toTarget:self withObject:req];
 }
@@ -637,12 +741,40 @@ static LMBarButton *bMakeButton(NSString *label, NSString *tip, id target, SEL a
 
 - (void)finishAITurn:(NSDictionary *)res {
     buildingPrompt = NO;
+    [aiProgressTimer invalidate]; aiProgressTimer = nil;
+    if ([aiProgressPath length]) {
+        unlink([aiProgressPath UTF8String]);
+        [aiProgressPath release]; aiProgressPath = nil;
+    }
     [aiSpinner setWorking:NO];
     [aiSpinner setHidden:YES];
-    [sendPromptBtn setEnabled:YES];
+    [self syncActionButtons];
     if (!bBool(res, @"ok")) {
-        [self appendChat:@"App Builder" text:bStr(res, @"error")];
+        NSString *errText = bStr(res, @"error");
+        NSString *detail = bStr(res, @"detail");
+        if ([detail length]) {
+            errText = [NSString stringWithFormat:@"%@\n%@", errText, detail];
+        }
+        [self appendChat:@"App Builder" text:errText];
         [statusLabel setStringValue:bStr(res, @"error")];
+        return;
+    }
+    if (bBool(res, @"created") && [bStr(res, @"path") length]) {
+        NSString *newPath = bStr(res, @"path");
+        [currentAppPath release]; currentAppPath = [newPath copy];
+        [currentManifestText release]; currentManifestText = [bStr(res, @"manifest_text") copy];
+        [currentAppPy release]; currentAppPy = [bStr(res, @"app_py") copy];
+        [outlineNodes release]; outlineNodes = [bArr(res, @"outline") retain];
+        [window setTitle:[NSString stringWithFormat:@"%@ — App Builder", [newPath lastPathComponent]]];
+        [self syncInspectorOutline];
+        [self syncCodeView];
+        [self updateDiagnosticsFromValidation:[res objectForKey:@"validation"]];
+        NSString *summary = bStr(res, @"summary");
+        if (bBool(res, @"repaired")) summary = [summary stringByAppendingString:@" (auto-repaired after checks)"];
+        [self appendChat:bStr(res, @"agent") text:summary];
+        [self refreshAppsCatalogAndSelect:newPath];
+        [self syncActionButtons];
+        [statusLabel setStringValue:[NSString stringWithFormat:@"Created %@ in ~/Apps/. Press Run (Ctrl+R) to open it.", [newPath lastPathComponent]]];
         return;
     }
     [currentManifestText release]; currentManifestText = [bStr(res, @"manifest_text") copy];
@@ -652,7 +784,7 @@ static LMBarButton *bMakeButton(NSString *label, NSString *tip, id target, SEL a
     [self syncCodeView];
     [self updateDiagnosticsFromValidation:[res objectForKey:@"validation"]];
     NSString *summary = bStr(res, @"summary");
-    if (bBool(res, @"repaired")) summary = [summary stringByAppendingString:@" (auto-repaired after layout check)"];
+    if (bBool(res, @"repaired")) summary = [summary stringByAppendingString:@" (auto-repaired after checks)"];
     [self appendChat:bStr(res, @"agent") text:summary];
     [statusLabel setStringValue:bBool(res, @"reloaded") ? @"Updated and hot-reloaded live window" : @"Updated"];
 }
@@ -751,14 +883,24 @@ static LMBarButton *bMakeButton(NSString *label, NSString *tip, id target, SEL a
 
     CGFloat bw = NSWidth(body), bh = NSHeight(body);
     NSScrollView *chatScroll = [chatView enclosingScrollView];
-    CGFloat chatH = MAX(120, bh - 78);
+    CGFloat promptH = 76.0;
+    CGFloat chatH = MAX(120, bh - promptH - 46);
     [chatScroll setFrame:NSMakeRect(0, 0, bw, chatH)];
-    [chatView setFrame:NSMakeRect(0, 0, MAX(120, bw - 20), chatH)];
-    [[chatView textContainer] setContainerSize:NSMakeSize(MAX(100, bw - 24), 1e7)];
-    [promptField setFrame:NSMakeRect(0, bh - 68, MAX(120, bw - 128), 34)];
-    [aiSpinner setFrame:NSMakeRect(bw - 120, bh - 61, 20, 20)];
-    [sendPromptBtn setFrame:NSMakeRect(bw - 94, bh - 68, 94, 34)];
-    [agentStamp setFrame:NSMakeRect(0, bh - 26, bw, 20)];
+    [chatView setFrame:NSMakeRect(0, 0, MAX(120, bw - 28), chatH)];
+    [[chatView textContainer] setContainerSize:NSMakeSize(MAX(100, bw - 36), 1e7)];
+    NSScrollView *promptScroll = [promptView enclosingScrollView];
+    CGFloat py = bh - promptH - 36;
+    [promptScroll setFrame:NSMakeRect(0, py, MAX(120, bw - 134), promptH)];
+    [promptView setFrame:NSMakeRect(0, 0, MAX(100, bw - 154), promptH)];
+    [[promptView textContainer] setContainerSize:NSMakeSize(MAX(96, bw - 158), 1e7)];
+    [aiSpinner setFrame:NSMakeRect(bw - 124, py + 28, 20, 20)];
+    [sendPromptBtn setFrame:NSMakeRect(bw - 98, py + 21, 98, 34)];
+    if ([authorsCatalog count] > 0) {
+        [agentStamp setFrame:NSMakeRect(0, bh - 25, 48, 20)];
+        [authorChoice setFrame:NSMakeRect(50, bh - 30, MIN(380, MAX(180, bw - 54)), 28)];
+    } else {
+        [agentStamp setFrame:NSMakeRect(0, bh - 24, bw, 20)];
+    }
 
     CGFloat outW = MIN(260, floor(bw * 0.38));
     [outlineList setFrame:NSMakeRect(0, 0, outW, bh)];
@@ -877,16 +1019,30 @@ static LMBarButton *bMakeButton(NSString *label, NSString *tip, id target, SEL a
     [csv setDocumentView:chatView];
     [buildPane addSubview:csv];
 
-    promptField = [[[NSTextField alloc] initWithFrame:NSZeroRect] autorelease];
-    [[promptField cell] setPlaceholderString:@"Describe a change to this app…"];
-    [promptField setTarget:self]; [promptField setAction:@selector(sendAIPrompt:)];
-    [buildPane addSubview:promptField];
+    NSScrollView *psv = [[[NSScrollView alloc] initWithFrame:NSZeroRect] autorelease];
+    [psv setHasVerticalScroller:YES];
+    [psv setBorderType:NSBezelBorder];
+    promptView = [[[NSTextView alloc] initWithFrame:NSZeroRect] autorelease];
+    [promptView setEditable:YES];
+    [promptView setRichText:NO];
+    [promptView setFont:LMFontWeight(14, 400)];
+    [promptView setDrawsBackground:YES];
+    [promptView setBackgroundColor:LMRawColor(pal.controlBg)];
+    [promptView setTextColor:LMRawColor(pal.ink)];
+    [promptView setVerticallyResizable:YES];
+    [promptView setHorizontallyResizable:NO];
+    [promptView setTextContainerInset:NSMakeSize(8, 8)];
+    [[promptView textContainer] setWidthTracksTextView:YES];
+    [promptView setAutoresizingMask:NSViewWidthSizable];
+    [promptView setToolTip:@"Describe a new app or a change to the current app"];
+    [psv setDocumentView:promptView];
+    [buildPane addSubview:psv];
 
     aiSpinner = [[[LMLoadingIndicator alloc] initWithFrame:NSZeroRect] autorelease];
     [aiSpinner setHidden:YES];
     [buildPane addSubview:aiSpinner];
 
-    sendPromptBtn = bMakeButton(@"Update", @"Apply change with AI", self, @selector(sendAIPrompt:), NSZeroRect);
+    sendPromptBtn = bMakeButton(@"Build", @"Build a new app or apply changes with AI", self, @selector(sendAIPrompt:), NSZeroRect);
     [sendPromptBtn setPrimary:YES];
     [buildPane addSubview:sendPromptBtn];
 
@@ -895,6 +1051,12 @@ static LMBarButton *bMakeButton(NSString *label, NSString *tip, id target, SEL a
     [agentStamp setFont:LMFontWeight(12, 400)];
     [agentStamp setTextColor:LMRawColor(LMPaletteCurrent().muted)];
     [buildPane addSubview:agentStamp];
+    authorChoice = [[[LMChoice alloc] initWithFrame:NSZeroRect] autorelease];
+    [authorChoice setTarget:self];
+    [authorChoice setAction:@selector(authorChoiceChanged:)];
+    [authorChoice setToolTip:@"AI agent and model for building apps"];
+    [authorChoice setHidden:YES];
+    [buildPane addSubview:authorChoice];
     [contentHost addSubview:buildPane];
 
     // Inspector Pane
@@ -964,11 +1126,12 @@ static LMBarButton *bMakeButton(NSString *label, NSString *tip, id target, SEL a
     [contentHost addSubview:codePane];
 
     [self layoutAll];
+    [self syncActionButtons];
     [statusLabel setStringValue:@"Loading ~/Apps…"];
-    [self appendChat:@"App Builder" text:@"Pick an app on the left or click New App… to start from MiniCRM, PageStudio, FillUp, CleanCSV or FieldSlips."];
+    [self appendChat:@"App Builder" text:@"Describe a new app below and click Build, pick an app on the left, or click New App… to start from a template."];
 
     BOOL edit = [initialArgPath length] && ![[[initialArgPath pathExtension] lowercaseString] isEqual:@"lumenapp"];
-    [window setInitialFirstResponder:edit ? (NSView *)promptField : newAppBtn];
+    [window setInitialFirstResponder:edit ? (NSView *)promptView : newAppBtn];
     [window center];
     [window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
@@ -994,11 +1157,11 @@ int main(int argc, const char *argv[]) {
         }
     }
     [[NSProcessInfo processInfo] setProcessName:@"LumenAppBuilder"];
-    NSMutableDictionary *defs = [NSMutableDictionary dictionaryWithObject:@"YES" forKey:@"GSSuppressAppIcon"];
-    if (getenv("LUMEN_DESKTOP")) {
-        [defs setObject:@"NSWindows95InterfaceStyle" forKey:@"NSInterfaceStyleDefault"];
-        [defs setObject:@"NSWindows95InterfaceStyle" forKey:@"NSMenuInterfaceStyle"];
-    }
+    NSMutableDictionary *defs = [NSMutableDictionary dictionaryWithObjectsAndKeys:
+        @"YES", @"GSSuppressAppIcon",
+        @"NSWindows95InterfaceStyle", @"NSInterfaceStyleDefault",
+        @"NSWindows95InterfaceStyle", @"NSMenuInterfaceStyle",
+        nil];
     [[NSUserDefaults standardUserDefaults] registerDefaults:defs];
     NSApplication *app = [NSApplication sharedApplication];
     LMAppBuilderController *ctrl = [[LMAppBuilderController alloc] initWithOpenPath:openPath fixError:errPath];

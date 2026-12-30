@@ -748,10 +748,11 @@ def shutdown():
         _stop.set()
 
 
-def _external(key, model, messages, on_text, cancelled):
+def _external(key, model, messages, on_text, cancelled, limit=1024):
     # No service discovery on send, no environment proxy, redirects or caller-supplied URLs.
     name, port = SERVICES[key]
-    payload = json.dumps(dict(model=model, messages=messages, stream=True, max_tokens=1024)).encode()
+    options = dict(model=model, messages=messages, stream=True, max_tokens=limit)
+    payload = json.dumps(options).encode()
     conn = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
     done = threading.Event()
 
@@ -766,7 +767,7 @@ def _external(key, model, messages, on_text, cancelled):
 
     try:
         conn.connect()
-        conn.sock.settimeout(120)
+        conn.sock.settimeout(max(120, limit // 12))
         threading.Thread(target=interrupt, args=(conn.sock,), daemon=True).start()
         if cancelled():
             return ''
@@ -774,7 +775,7 @@ def _external(key, model, messages, on_text, cancelled):
         with conn.getresponse() as response:
             if response.status != 200:
                 raise ValueError(f'{name} could not answer. Check the selected model and message size.')
-            return local_runtime.read_stream(response, on_text, cancelled)
+            return local_runtime.read_stream(response, on_text, cancelled, limit=limit)
     except (OSError, http.client.HTTPException):
         if cancelled():
             return ''
@@ -784,7 +785,7 @@ def _external(key, model, messages, on_text, cancelled):
         conn.close()
 
 
-def generate(provider_id, model, messages, on_text, cancelled, *, grammar=None):
+def generate(provider_id, model, messages, on_text, cancelled, *, grammar=None, limit=1024):
     if 'LUMEN_PERSONAL' not in os.environ:
         raise ValueError('Models are not available in Preview.')
     if cancelled():
@@ -795,15 +796,18 @@ def generate(provider_id, model, messages, on_text, cancelled, *, grammar=None):
     if provider_id != 'local':
         if model not in _services().get(provider_id, ()):
             raise ValueError('This service is not connected. Connect it in System Settings → Actions & AI, then choose a model.')
-        return _external(provider_id, model, messages, on_text, cancelled)
+        return _external(provider_id, model, messages, on_text, cancelled, limit=limit)
     with _lock:
         if model not in CATALOG or not _installed(model):
             raise ValueError('This model is not on this computer. Download it in System Settings → Actions & AI, or choose another.')
         _in_use[model] = _in_use.get(model, 0) + 1
     try:
         _verify_model(model, cancelled)
+        opts = _runtime_options(model)
+        if limit != 1024:
+            opts['limit'] = limit
         return local_runtime.generate(_file(model), messages, on_text, cancelled, grammar=grammar,
-                                      **_runtime_options(model))
+                                      **opts)
     except _Paused:
         return ''
     except OSError:

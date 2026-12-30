@@ -75,6 +75,40 @@ static NSDictionary *jDict(id d, NSString *key) {
     return [v isKindOfClass:[NSDictionary class]] ? (NSDictionary *)v : [NSDictionary dictionary];
 }
 
+static NSString *safeStateString(id v) {
+    if (!v || v == [NSNull null]) return @"";
+    if ([v isKindOfClass:[NSString class]]) return (NSString *)v;
+    if ([v respondsToSelector:@selector(stringValue)]) return [v stringValue];
+    return @"";
+}
+
+static NSString *rowKeyForEntry(id entry, NSUInteger fallbackIdx) {
+    if ([entry isKindOfClass:[NSDictionary class]]) {
+        NSString *k = jStr(entry, @"key");
+        if (![k length]) k = jStr(entry, @"id");
+        if ([k length]) return k;
+    }
+    return [NSString stringWithFormat:@"%lu", (unsigned long)fallbackIdx];
+}
+
+static NSString *rowTitleForDict(NSDictionary *d) {
+    NSArray *keys = [NSArray arrayWithObjects:@"title", @"name", @"label", @"item", @"description", @"vehicle", nil];
+    for (NSString *k in keys) {
+        NSString *v = jStr(d, k);
+        if ([v length]) return v;
+    }
+    return @"";
+}
+
+static NSString *rowDetailForDict(NSDictionary *d) {
+    NSArray *keys = [NSArray arrayWithObjects:@"detail", @"subtitle", @"summary", @"notes", nil];
+    for (NSString *k in keys) {
+        NSString *v = jStr(d, k);
+        if ([v length]) return v;
+    }
+    return @"";
+}
+
 static NSString *slugify(NSString *name) {
     NSMutableString *out = [NSMutableString string];
     NSString *low = [[name ?: @"app" lowercaseString] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
@@ -376,6 +410,12 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
     [LMRawColor(p.border) setStroke];
     [path setLineWidth:LMStrokeRule];
     [path stroke];
+    if ([title length]) {
+        NSDictionary *ta = [NSDictionary dictionaryWithObjectsAndKeys:
+            LMFontWeight(13, 600), NSFontAttributeName,
+            LMRawColor(p.muted), NSForegroundColorAttributeName, nil];
+        [title drawInRect:NSMakeRect(12, 8, MAX(0, NSWidth(r) - 24), 18) withAttributes:ta];
+    }
 }
 @end
 
@@ -502,27 +542,166 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
 }
 @end
 
+@interface LMAppImageView : NSView {
+    NSString *appDir;
+    NSString *imageSrc;
+    NSString *label;
+    NSString *placeholder;
+    NSString *cachedPath;
+    time_t cachedMtime;
+    NSImage *cachedImage;
+}
+@property (nonatomic, copy) NSString *appDir;
+@property (nonatomic, copy) NSString *label;
+@property (nonatomic, copy) NSString *placeholder;
+- (void)setImageSrc:(NSString *)src;
+@end
+@implementation LMAppImageView
+@synthesize appDir, label, placeholder;
+- (BOOL)isFlipped { return YES; }
+- (void)dealloc {
+    [appDir release];
+    [imageSrc release];
+    [label release];
+    [placeholder release];
+    [cachedPath release];
+    [cachedImage release];
+    [super dealloc];
+}
+- (NSString *)accessibilityLabel {
+    return [label length] ? label : ([placeholder length] ? placeholder : @"Image");
+}
+- (NSString *)resolvedPathForSrc:(NSString *)src {
+    if (![src length] || ![appDir length]) return nil;
+    if ([src hasPrefix:@"/"] || [src rangeOfString:@".."].location != NSNotFound) return nil;
+    char rootReal[PATH_MAX];
+    if (!realpath([appDir UTF8String], rootReal)) return nil;
+    NSString *rootStr = [NSString stringWithUTF8String:rootReal];
+    NSString *rootPrefix = [rootStr hasSuffix:@"/"] ? rootStr : [rootStr stringByAppendingString:@"/"];
+    NSArray *cands = [NSArray arrayWithObjects:
+        [[appDir stringByAppendingPathComponent:@"data"] stringByAppendingPathComponent:src],
+        [appDir stringByAppendingPathComponent:src],
+        nil];
+    for (NSString *cand in cands) {
+        char candReal[PATH_MAX];
+        if (!realpath([cand UTF8String], candReal)) continue;
+        NSString *res = [NSString stringWithUTF8String:candReal];
+        if (![res hasPrefix:rootPrefix]) continue;
+        if (LMPlaceIsPrivate(res)) continue;
+        return res;
+    }
+    return nil;
+}
+- (void)setImageSrc:(NSString *)src {
+    NSString *clean = src ?: @"";
+    if ([clean isEqualToString:imageSrc ?: @""] && ![clean length]) return;
+    [imageSrc release];
+    imageSrc = [clean copy];
+    if ([clean hasPrefix:@"data:image/"]) {
+        NSRange comma = [clean rangeOfString:@","];
+        if (comma.location != NSNotFound) {
+            NSString *b64 = [clean substringFromIndex:comma.location + 1];
+            NSData *raw = [[[NSData alloc] initWithBase64EncodedString:b64 options:NSDataBase64DecodingIgnoreUnknownCharacters] autorelease];
+            NSImage *img = raw ? [[[NSImage alloc] initWithData:raw] autorelease] : nil;
+            [cachedPath release]; cachedPath = [clean copy];
+            cachedMtime = 0;
+            [cachedImage release]; cachedImage = [img retain];
+            [self setNeedsDisplay:YES];
+            return;
+        }
+    }
+    NSString *resolved = [self resolvedPathForSrc:clean];
+    if (!resolved) {
+        [cachedPath release]; cachedPath = nil;
+        cachedMtime = 0;
+        [cachedImage release]; cachedImage = nil;
+        [self setNeedsDisplay:YES];
+        return;
+    }
+    struct stat st;
+    time_t mt = (stat([resolved UTF8String], &st) == 0) ? st.st_mtime : 0;
+    if (![resolved isEqualToString:cachedPath] || mt != cachedMtime) {
+        [cachedPath release]; cachedPath = [resolved copy];
+        cachedMtime = mt;
+        [cachedImage release];
+        cachedImage = [[NSImage alloc] initWithContentsOfFile:resolved];
+    }
+    [self setNeedsDisplay:YES];
+}
+- (void)drawRect:(NSRect)dirty {
+    LMPalette p = LMPaletteCurrent();
+    NSRect b = NSInsetRect([self bounds], 0.5, 0.5);
+    NSBezierPath *card = [NSBezierPath bezierPathWithRoundedRect:b xRadius:LMRadiusPlate yRadius:LMRadiusPlate];
+    [LMRawColor(p.controlBg) setFill];
+    [card fill];
+    [LMRawColor(p.border) setStroke];
+    [card setLineWidth:LMStrokeRule];
+    [card stroke];
+
+    CGFloat captionH = [label length] ? 20.0 : 0.0;
+    NSRect mediaRect = NSMakeRect(8, 8, MAX(0, NSWidth(b) - 16), MAX(0, NSHeight(b) - 16 - captionH));
+    if (cachedImage && [cachedImage size].width > 0 && [cachedImage size].height > 0 && NSWidth(mediaRect) > 4 && NSHeight(mediaRect) > 4) {
+        NSSize isz = [cachedImage size];
+        CGFloat sx = NSWidth(mediaRect) / isz.width;
+        CGFloat sy = NSHeight(mediaRect) / isz.height;
+        CGFloat sc = MIN(sx, sy);
+        CGFloat dw = floor(isz.width * sc);
+        CGFloat dh = floor(isz.height * sc);
+        NSRect dest = NSMakeRect(floor(NSMinX(mediaRect) + (NSWidth(mediaRect) - dw) * 0.5),
+                                 floor(NSMinY(mediaRect) + (NSHeight(mediaRect) - dh) * 0.5),
+                                 dw, dh);
+        [NSGraphicsContext saveGraphicsState];
+        [[NSBezierPath bezierPathWithRoundedRect:dest xRadius:6 yRadius:6] addClip];
+        [cachedImage drawInRect:dest
+                       fromRect:NSZeroRect
+                      operation:NSCompositeSourceOver
+                       fraction:1.0
+                 respectFlipped:YES
+                          hints:nil];
+        [NSGraphicsContext restoreGraphicsState];
+    } else {
+        NSString *msg = [placeholder length] ? placeholder : @"No photo attached";
+        NSDictionary *pa = [NSDictionary dictionaryWithObjectsAndKeys:
+            LMFontWeight(13, 400), NSFontAttributeName,
+            LMRawColor(p.muted), NSForegroundColorAttributeName, nil];
+        NSSize ts = [msg sizeWithAttributes:pa];
+        [msg drawAtPoint:NSMakePoint(floor(NSMinX(mediaRect) + (NSWidth(mediaRect) - ts.width) * 0.5),
+                                     floor(NSMinY(mediaRect) + (NSHeight(mediaRect) - ts.height) * 0.5))
+          withAttributes:pa];
+    }
+    if ([label length]) {
+        NSDictionary *la = [NSDictionary dictionaryWithObjectsAndKeys:
+            LMFontWeight(12, 500), NSFontAttributeName,
+            LMRawColor(p.muted), NSForegroundColorAttributeName, nil];
+        [label drawInRect:NSMakeRect(12, NSMaxY(b) - 22, MAX(0, NSWidth(b) - 24), 16) withAttributes:la];
+    }
+}
+@end
+
 @interface LMAppRowList : LMRowList {
     NSArray *items;
     NSString *selectedKey;
     NSString *listLabel;
     NSString *selectAction;
+    NSString *selectedBindKey;
     id appOwner;
 }
 @property (nonatomic, assign) id appOwner;
 @property (nonatomic, copy) NSString *selectAction;
+@property (nonatomic, copy) NSString *selectedBindKey;
 @property (nonatomic, copy) NSString *listLabel;
 - (void)updateItems:(NSArray *)newItems selected:(NSString *)sel;
 - (NSString *)selectedKey;
 @end
 @implementation LMAppRowList
-@synthesize appOwner, selectAction, listLabel;
+@synthesize appOwner, selectAction, selectedBindKey, listLabel;
 - (BOOL)isFlipped { return YES; }
 - (void)dealloc {
     [items release];
     [selectedKey release];
     [listLabel release];
     [selectAction release];
+    [selectedBindKey release];
     [super dealloc];
 }
 - (void)updateItems:(NSArray *)newItems selected:(NSString *)sel {
@@ -532,10 +711,7 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
     selectedKey = [(sel ?: @"") copy];
     NSMutableArray *keys = [NSMutableArray array];
     for (NSUInteger i = 0; i < [items count]; i++) {
-        id entry = [items objectAtIndex:i];
-        NSString *k = [entry isKindOfClass:[NSDictionary class]] ? jStr(entry, @"key") : [NSString stringWithFormat:@"%lu", (unsigned long)i];
-        if (![k length]) k = [NSString stringWithFormat:@"%lu", (unsigned long)i];
-        [keys addObject:k];
+        [keys addObject:rowKeyForEntry([items objectAtIndex:i], i)];
     }
     [self publishRows:keys selected:[selectedKey length] ? selectedKey : nil];
     [self setNeedsDisplay:YES];
@@ -546,12 +722,13 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
     if (i >= [items count]) return @"";
     id entry = [items objectAtIndex:i];
     if ([entry isKindOfClass:[NSDictionary class]]) {
-        return [NSString stringWithFormat:@"%@ %@", jStr(entry, @"title"), jStr(entry, @"detail")];
+        return [NSString stringWithFormat:@"%@ %@", rowTitleForDict(entry), rowDetailForDict(entry)];
     }
     return [entry description];
 }
 - (NSRect)rectForRow:(NSUInteger)i {
-    return NSMakeRect(0, (CGFloat)i * 48.0, NSWidth([self bounds]), 46.0);
+    CGFloat headerH = [listLabel length] ? 22.0 : 0.0;
+    return NSMakeRect(0, headerH + (CGFloat)i * 48.0, NSWidth([self bounds]), 46.0);
 }
 - (BOOL)selectRow:(NSUInteger)i {
     if (i == NSNotFound || i >= [items count]) {
@@ -559,12 +736,14 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
         [self publishRows:[rowSelection keys] selected:nil];
         return YES;
     }
-    id entry = [items objectAtIndex:i];
-    NSString *k = [entry isKindOfClass:[NSDictionary class]] ? jStr(entry, @"key") : [NSString stringWithFormat:@"%lu", (unsigned long)i];
+    NSString *k = rowKeyForEntry([items objectAtIndex:i], i);
     [selectedKey release]; selectedKey = [k copy];
     [self publishRows:[rowSelection keys] selected:k];
+    if (appOwner && [selectedBindKey length]) {
+        [appOwner performSelector:@selector(setStateKey:value:) withObject:selectedBindKey withObject:k];
+    }
     if (appOwner && [selectAction length]) {
-        NSDictionary *args = [NSDictionary dictionaryWithObject:k forKey:@"key"];
+        NSDictionary *args = [NSDictionary dictionaryWithObjectsAndKeys:k, @"key", k, @"id", nil];
         [appOwner performSelector:@selector(dispatchActionNamed:args:) withObject:selectAction withObject:args];
     }
     [self setNeedsDisplay:YES];
@@ -573,12 +752,18 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
 - (BOOL)activateRow:(NSUInteger)i { return [self selectRow:i]; }
 - (void)drawRect:(NSRect)dirty {
     LMPalette p = LMPaletteCurrent();
+    if ([listLabel length]) {
+        NSDictionary *ha = [NSDictionary dictionaryWithObjectsAndKeys:
+            LMFontWeight(12, 600), NSFontAttributeName,
+            LMRawColor(p.muted), NSForegroundColorAttributeName, nil];
+        [listLabel drawInRect:NSMakeRect(10, 2, MAX(0, NSWidth([self bounds]) - 20), 18) withAttributes:ha];
+    }
     for (NSUInteger i = 0; i < [items count]; i++) {
         NSRect r = [self rectForRow:i];
         [self drawSelectionForRow:i inRect:r];
         id entry = [items objectAtIndex:i];
-        NSString *t = [entry isKindOfClass:[NSDictionary class]] ? jStr(entry, @"title") : [entry description];
-        NSString *d = [entry isKindOfClass:[NSDictionary class]] ? jStr(entry, @"detail") : @"";
+        NSString *t = [entry isKindOfClass:[NSDictionary class]] ? rowTitleForDict(entry) : [entry description];
+        NSString *d = [entry isKindOfClass:[NSDictionary class]] ? rowDetailForDict(entry) : @"";
         NSString *ic = [entry isKindOfClass:[NSDictionary class]] ? jStr(entry, @"icon") : @"";
         CGFloat x = 12;
         if ([ic length]) {
@@ -822,6 +1007,7 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
     int inotifyWD;
     NSMutableData *workerBuf;
     NSMutableArray *ipcClients;
+    NSMutableArray *queuedPanelPaths;
     NSInteger nextReqID;
     NSInteger activeReqID;
     NSInteger rev;
@@ -841,6 +1027,8 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
 }
 - (id)initWithAppDir:(NSString *)dir;
 - (void)dispatchActionNamed:(NSString *)action args:(NSDictionary *)args;
+- (void)setStateKey:(NSString *)key value:(id)value;
+- (CGFloat)naturalHeightForNode:(NSDictionary *)node width:(CGFloat)w;
 - (void)stopWorker;
 - (void)layoutChrome;
 - (void)showToast:(NSString *)msg;
@@ -883,6 +1071,7 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
         inotifyWD = -1;
         workerBuf = [NSMutableData new];
         ipcClients = [NSMutableArray new];
+        queuedPanelPaths = [NSMutableArray new];
         nextReqID = 1;
         rev = 1;
     }
@@ -899,7 +1088,7 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
     [viewsByID release]; [nodeSpecsByID release]; [tableDataByID release];
     [tableColsByID release]; [activeTabByID release]; [splitShowDetailByID release];
     [bindingActions release]; [menuItemsByAction release]; [customMenuItems release]; [editorLastSent release];
-    [controlNodeByView release]; [workerBuf release]; [ipcClients release];
+    [controlNodeByView release]; [workerBuf release]; [ipcClients release]; [queuedPanelPaths release];
     [lastError release]; [pendingSavePath release]; [pendingSaveTemp release]; [pendingSaveCallID release];
     [super dealloc];
 }
@@ -1374,6 +1563,37 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
                     [self restoreFocusSnapshot:(NSDictionary *)msg];
                     [self writeDumpStateIfRequested];
                     sendJSONOnFD(client, [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:YES] forKey:@"ok"]);
+                } else if ([op isEqualToString:@"queue_panel"] && getenv("LUMEN_USERAPP_DUMP_STATE") && *getenv("LUMEN_USERAPP_DUMP_STATE")) {
+                    NSString *qp = jStr(msg, @"path");
+                    if ([qp length]) [queuedPanelPaths addObject:qp];
+                    sendJSONOnFD(client, [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:YES] forKey:@"ok"]);
+                } else if ([op isEqualToString:@"test_action"] && getenv("LUMEN_USERAPP_DUMP_STATE") && *getenv("LUMEN_USERAPP_DUMP_STATE")) {
+                    NSDictionary *ss = jDict(msg, @"set_state");
+                    if ([ss count]) {
+                        [state addEntriesFromDictionary:ss];
+                        [self syncAllViewsFromState];
+                    }
+                    NSString *ta = jStr(msg, @"action");
+                    if ([ta length]) [self dispatchActionNamed:ta args:jDict(msg, @"args")];
+                    sendJSONOnFD(client, [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:YES] forKey:@"ok"]);
+                } else if ([op isEqualToString:@"test_tab"] && getenv("LUMEN_USERAPP_DUMP_STATE") && *getenv("LUMEN_USERAPP_DUMP_STATE")) {
+                    NSString *tid = jStr(msg, @"id");
+                    NSInteger idx = (NSInteger)jDouble(msg, @"index", 0);
+                    if ([tid length]) {
+                        [activeTabByID setObject:[NSNumber numberWithInteger:idx] forKey:tid];
+                        id tv = [viewsByID objectForKey:tid];
+                        if ([tv isKindOfClass:[NSView class]]) {
+                            for (NSView *sub in [(NSView *)tv subviews]) {
+                                if ([sub isKindOfClass:[LMSegments class]]) {
+                                    [(LMSegments *)sub setSelectedIndex:idx];
+                                    break;
+                                }
+                            }
+                        }
+                        [self layoutChrome];
+                        [self writeDumpStateIfRequested];
+                    }
+                    sendJSONOnFD(client, [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:YES] forKey:@"ok"]);
                 } else if ([op isEqualToString:@"quit"]) {
                     sendJSONOnFD(client, [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:YES] forKey:@"ok"]);
                     [NSApp terminate:nil];
@@ -1511,16 +1731,22 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
     NSString *kind = jStr(msg, @"kind");
     NSString *title = jStr(msg, @"title");
     if ([kind isEqualToString:@"open"]) {
-        NSOpenPanel *panel = [NSOpenPanel openPanel];
-        [panel setTitle:[title length] ? title : @"Open"];
-        NSArray *types = jArr(msg, @"types");
-        if ([types count]) [panel setAllowedFileTypes:types];
-        if ([panel runModal] != NSOKButton) {
-            sendJSONOnFD(workerFD, [NSDictionary dictionaryWithObjectsAndKeys:
-                @"panel_reply", @"op", [NSNumber numberWithBool:YES], @"cancelled", nil]);
-            return;
+        NSString *path = nil;
+        if (getenv("LUMEN_USERAPP_DUMP_STATE") && *getenv("LUMEN_USERAPP_DUMP_STATE") && [queuedPanelPaths count]) {
+            path = [[[queuedPanelPaths objectAtIndex:0] retain] autorelease];
+            [queuedPanelPaths removeObjectAtIndex:0];
+        } else {
+            NSOpenPanel *panel = [NSOpenPanel openPanel];
+            [panel setTitle:[title length] ? title : @"Open"];
+            NSArray *types = jArr(msg, @"types");
+            if ([types count]) [panel setAllowedFileTypes:types];
+            if ([panel runModal] != NSOKButton) {
+                sendJSONOnFD(workerFD, [NSDictionary dictionaryWithObjectsAndKeys:
+                    @"panel_reply", @"op", [NSNumber numberWithBool:YES], @"cancelled", nil]);
+                return;
+            }
+            path = [[panel URL] path];
         }
-        NSString *path = [[panel URL] path];
         if (!path || LMPlaceIsPrivate(path)) {
             [self showToast:@"That private file cannot be opened by this app."];
             sendJSONOnFD(workerFD, [NSDictionary dictionaryWithObjectsAndKeys:
@@ -1539,16 +1765,22 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
             [path lastPathComponent] ?: @"", @"name", nil], fd);
         close(fd);
     } else if ([kind isEqualToString:@"save"]) {
-        NSSavePanel *panel = [NSSavePanel savePanel];
-        [panel setTitle:[title length] ? title : @"Save As"];
-        NSString *sug = jStr(msg, @"suggested_name");
-        if ([sug length]) [panel setNameFieldStringValue:sug];
-        if ([panel runModal] != NSOKButton) {
-            sendJSONOnFD(workerFD, [NSDictionary dictionaryWithObjectsAndKeys:
-                @"panel_reply", @"op", [NSNumber numberWithBool:YES], @"cancelled", nil]);
-            return;
+        NSString *dest = nil;
+        if (getenv("LUMEN_USERAPP_DUMP_STATE") && *getenv("LUMEN_USERAPP_DUMP_STATE") && [queuedPanelPaths count]) {
+            dest = [[[queuedPanelPaths objectAtIndex:0] retain] autorelease];
+            [queuedPanelPaths removeObjectAtIndex:0];
+        } else {
+            NSSavePanel *panel = [NSSavePanel savePanel];
+            [panel setTitle:[title length] ? title : @"Save As"];
+            NSString *sug = jStr(msg, @"suggested_name");
+            if ([sug length]) [panel setNameFieldStringValue:sug];
+            if ([panel runModal] != NSOKButton) {
+                sendJSONOnFD(workerFD, [NSDictionary dictionaryWithObjectsAndKeys:
+                    @"panel_reply", @"op", [NSNumber numberWithBool:YES], @"cancelled", nil]);
+                return;
+            }
+            dest = [[panel URL] path];
         }
-        NSString *dest = [[panel URL] path];
         if (![dest length]) {
             sendJSONOnFD(workerFD, [NSDictionary dictionaryWithObjectsAndKeys:
                 @"panel_reply", @"op", [NSNumber numberWithBool:YES], @"cancelled", nil]);
@@ -1631,8 +1863,27 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
 // Actions & Keyed View Tree Building / Reconciliation
 // ============================================================================
 
+- (void)setStateKey:(NSString *)key value:(id)value {
+    if ([key length] && value) {
+        [state setObject:value forKey:key];
+    }
+}
+
+- (void)flushFormFieldsToState {
+    for (NSString *nid in viewsByID) {
+        id v = [viewsByID objectForKey:nid];
+        if (![v isKindOfClass:[LMForm class]]) continue;
+        NSDictionary *spec = [nodeSpecsByID objectForKey:nid];
+        for (NSDictionary *f in jArr(spec, @"fields")) {
+            NSString *fk = jStr(f, @"key");
+            if ([fk length]) [state setObject:[(LMForm *)v stringForKey:fk] ?: @"" forKey:fk];
+        }
+    }
+}
+
 - (void)dispatchActionNamed:(NSString *)action args:(NSDictionary *)args {
     if (![action length] || workerFD < 0) return;
+    [self flushFormFieldsToState];
     NSInteger req = nextReqID++;
     activeReqID = req;
     requestPending = YES;
@@ -1799,7 +2050,7 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
             if (![rem length]) {
                 rem = [lbl length] ? [NSString stringWithFormat:@"Enter %@.", [lbl lowercaseString]] : @"Enter a value.";
             }
-            NSString *val = [NSString stringWithFormat:@"%@", [state objectForKey:fk] ?: @""];
+            NSString *val = safeStateString([state objectForKey:fk]);
             [form addField:fk
                      label:lbl
                   required:jBool(f, @"required", NO)
@@ -1863,12 +2114,20 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
         view = [[[LMAppStatView alloc] initWithFrame:NSMakeRect(0, 0, 140, 68)] autorelease];
     } else if ([ntype isEqualToString:@"chart"]) {
         view = [[[LMAppChartView alloc] initWithFrame:NSMakeRect(0, 0, 300, 160)] autorelease];
+    } else if ([ntype isEqualToString:@"image"]) {
+        LMAppImageView *iv = [[[LMAppImageView alloc] initWithFrame:NSMakeRect(0, 0, 240, (CGFloat)jDouble(node, @"height", 148))] autorelease];
+        [iv setAppDir:appDir];
+        [iv setLabel:jStr(node, @"label")];
+        [iv setPlaceholder:jStr(node, @"placeholder")];
+        view = iv;
     } else if ([ntype isEqualToString:@"list"]) {
         LMAppRowList *rl = [[[LMAppRowList alloc] initWithFrame:NSMakeRect(0, 0, 240, 200)] autorelease];
         [rl setTracksHoveredRow:YES];
         [rl setAppOwner:self];
         [rl setListLabel:jStr(node, @"label")];
         [rl setSelectAction:jStr(node, @"select_action")];
+        NSString *rawSel = jStr(node, @"selected");
+        if ([rawSel hasPrefix:@"$"] && [rawSel length] > 1) [rl setSelectedBindKey:[rawSel substringFromIndex:1]];
         view = rl;
     } else if ([ntype isEqualToString:@"table"]) {
         NSScrollView *sv = [[[NSScrollView alloc] initWithFrame:NSMakeRect(0, 0, 360, 200)] autorelease];
@@ -1962,6 +2221,10 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
                                         unit:jStr(node, @"unit")
                                        style:jStr(node, @"style")
                                       values:[rawVals isKindOfClass:[NSArray class]] ? rawVals : [NSArray array]];
+        } else if ([ntype isEqualToString:@"image"]) {
+            id rawSrc = [node objectForKey:@"src"] ?: ([node objectForKey:@"value"] ?: [node objectForKey:@"path"]);
+            NSString *src = resolveValue(rawSrc, state);
+            [(LMAppImageView *)view setImageSrc:src];
         } else if ([ntype isEqualToString:@"list"]) {
             id rawItems = resolveRawValue([node objectForKey:@"items"], state);
             NSString *sel = resolveValue([node objectForKey:@"selected"], state);
@@ -1994,7 +2257,7 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
             NSString *sel = resolveValue([node objectForKey:@"selected"], state);
             if ([sel length]) {
                 for (NSUInteger r = 0; r < [rows count]; r++) {
-                    if ([jStr([rows objectAtIndex:r], @"key") isEqualToString:sel]) {
+                    if ([rowKeyForEntry([rows objectAtIndex:r], r) isEqualToString:sel]) {
                         [tv selectRowIndexes:[NSIndexSet indexSetWithIndex:r] byExtendingSelection:NO];
                         break;
                     }
@@ -2044,7 +2307,7 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
                 if (!tf) continue;
                 BOOL active = (fr == [window fieldEditor:NO forObject:tf] || fr == tf);
                 if (!active) {
-                    NSString *val = [NSString stringWithFormat:@"%@", [state objectForKey:fk] ?: @""];
+                    NSString *val = safeStateString([state objectForKey:fk]);
                     if (![[tf stringValue] isEqualToString:val]) [tf setStringValue:val];
                 }
             }
@@ -2075,6 +2338,66 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
     buildingUI = NO;
 }
 
+- (CGFloat)formPreferredHeight:(NSDictionary *)node unbounded:(BOOL)unbounded {
+    NSUInteger fields = [jArr(node, @"fields") count];
+    NSUInteger pairs = [jArr(node, @"pairs") count];
+    NSUInteger rows = fields > pairs ? (fields - pairs) : 1;
+    CGFloat h = MAX(156.0, 96.0 + (CGFloat)rows * 66.0);
+    return unbounded ? h : MIN(420.0, h);
+}
+
+- (CGFloat)naturalHeightForNode:(NSDictionary *)node width:(CGFloat)w {
+    NSString *ntype = jStr(node, @"type");
+    if ([ntype isEqualToString:@"toolbar"]) return 40.0;
+    if ([ntype isEqualToString:@"segments"] || [ntype isEqualToString:@"search"] ||
+        [ntype isEqualToString:@"field"] || [ntype isEqualToString:@"choice"] ||
+        [ntype isEqualToString:@"switch"] || [ntype isEqualToString:@"button"]) return 34.0;
+    if ([ntype isEqualToString:@"text"]) return 24.0;
+    if ([ntype isEqualToString:@"stat"]) return 68.0;
+    if ([ntype isEqualToString:@"chart"]) return 160.0;
+    if ([ntype isEqualToString:@"image"]) return MAX(64.0, MIN(420.0, (CGFloat)jDouble(node, @"height", 148.0)));
+    if ([ntype isEqualToString:@"form"]) return [self formPreferredHeight:node unbounded:YES];
+    if ([ntype isEqualToString:@"table"] || [ntype isEqualToString:@"list"]) return 190.0;
+    if ([ntype isEqualToString:@"editor"]) return 140.0;
+    if ([ntype isEqualToString:@"markdown"] || [ntype isEqualToString:@"html_preview"]) return 200.0;
+    if ([ntype isEqualToString:@"canvas"]) return MAX(240.0, (CGFloat)jDouble(node, @"height", 360.0));
+    if ([ntype isEqualToString:@"stack"]) {
+        BOOL horiz = [jStr(node, @"axis") isEqualToString:@"horizontal"];
+        CGFloat gap = (CGFloat)jDouble(node, @"gap", 12);
+        NSArray *ch = jArr(node, @"children");
+        if (![ch count]) return 40.0;
+        if (horiz) {
+            CGFloat mx = 34.0;
+            for (NSDictionary *c in ch) mx = MAX(mx, [self naturalHeightForNode:c width:MAX(80.0, w / MAX((NSUInteger)1, [ch count]))]);
+            return mx;
+        }
+        CGFloat sum = 0;
+        for (NSDictionary *c in ch) sum += [self naturalHeightForNode:c width:w];
+        return sum + gap * (CGFloat)([ch count] - 1);
+    }
+    if ([ntype isEqualToString:@"group"]) {
+        CGFloat topPad = [jStr(node, @"title") length] ? 32.0 : 12.0;
+        CGFloat sum = topPad + 12.0;
+        NSArray *ch = jArr(node, @"children");
+        for (NSUInteger i = 0; i < [ch count]; i++) {
+            sum += [self naturalHeightForNode:[ch objectAtIndex:i] width:MAX(80.0, w - 24.0)];
+            if (i + 1 < [ch count]) sum += 10.0;
+        }
+        return sum;
+    }
+    if ([ntype isEqualToString:@"tabs"] || [ntype isEqualToString:@"tab_sidebar"]) {
+        NSArray *pages = jArr(node, @"pages");
+        NSInteger activeIdx = [[activeTabByID objectForKey:jStr(node, @"id")] integerValue];
+        if (activeIdx < 0 || activeIdx >= (NSInteger)[pages count]) activeIdx = 0;
+        if ([pages count]) {
+            NSDictionary *pSpec = jDict([pages objectAtIndex:(NSUInteger)activeIdx], @"view");
+            return 44.0 + [self naturalHeightForNode:pSpec width:w];
+        }
+        return 120.0;
+    }
+    return 180.0;
+}
+
 - (void)layoutNode:(NSDictionary *)node inRect:(NSRect)rect {
     NSString *nid = jStr(node, @"id");
     NSString *ntype = jStr(node, @"type");
@@ -2082,7 +2405,14 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
     if (!view) return;
     [view setFrame:rect];
 
-    if ([ntype isEqualToString:@"stack"]) {
+    if ([ntype isEqualToString:@"scroll"]) {
+        NSDictionary *ch = jDict(node, @"child");
+        if ([ch count] && [view isKindOfClass:[NSScrollView class]]) {
+            CGFloat docW = MAX(120.0, NSWidth(rect) - 18.0);
+            CGFloat natH = [self naturalHeightForNode:ch width:docW];
+            [self layoutNode:ch inRect:NSMakeRect(0, 0, docW, MAX(NSHeight(rect), natH))];
+        }
+    } else if ([ntype isEqualToString:@"stack"]) {
         BOOL horiz = [jStr(node, @"axis") isEqualToString:@"horizontal"];
         CGFloat gap = (CGFloat)jDouble(node, @"gap", 12);
         NSArray *ch = jArr(node, @"children");
@@ -2095,13 +2425,13 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
             NSUInteger flexCount = 0;
             for (NSDictionary *c in ch) {
                 NSString *ct = jStr(c, @"type");
-                if ([ct isEqualToString:@"button"]) fixedTotal += 116;
+                if ([ct isEqualToString:@"button"]) fixedTotal += MAX(96.0, MIN(160.0, [jStr(c, @"label") length] * 8.5 + 42.0));
                 else flexCount++;
             }
             CGFloat flexW = flexCount ? MAX(60, (avail - fixedTotal) / flexCount) : 0;
             for (NSDictionary *c in ch) {
                 NSString *ct = jStr(c, @"type");
-                CGFloat w = [ct isEqualToString:@"button"] ? 116 : flexW;
+                CGFloat w = [ct isEqualToString:@"button"] ? MAX(96.0, MIN(160.0, [jStr(c, @"label") length] * 8.5 + 42.0)) : flexW;
                 if ([ct isEqualToString:@"button"]) {
                     CGFloat bh = MIN(34.0, NSHeight(rect));
                     CGFloat by = floor((NSHeight(rect) - bh) * 0.5);
@@ -2122,11 +2452,13 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
                 else if ([ct isEqualToString:@"text"]) fixedH += 24;
                 else if ([ct isEqualToString:@"stack"] && [jStr(c, @"axis") isEqualToString:@"horizontal"]) fixedH += 68;
                 else if ([ct isEqualToString:@"chart"]) fixedH += 160;
-                else if ([ct isEqualToString:@"form"]) fixedH += 236;
+                else if ([ct isEqualToString:@"image"]) fixedH += MAX(64.0, MIN(420.0, (CGFloat)jDouble(c, @"height", 148.0)));
+                else if ([ct isEqualToString:@"group"]) fixedH += [self naturalHeightForNode:c width:NSWidth(rect)];
+                else if ([ct isEqualToString:@"form"]) fixedH += [self formPreferredHeight:c unbounded:(NSHeight(rect) > 700.0)];
                 else flexCount++;
             }
             CGFloat remain = MAX(0, NSHeight(rect) - gap * (n - 1) - fixedH);
-            CGFloat flexH = flexCount ? MAX(110, remain / flexCount) : 0;
+            CGFloat flexH = flexCount ? MAX(100, remain / flexCount) : 0;
             for (NSDictionary *c in ch) {
                 NSString *ct = jStr(c, @"type");
                 CGFloat h = flexH;
@@ -2135,7 +2467,9 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
                 else if ([ct isEqualToString:@"text"]) h = 24;
                 else if ([ct isEqualToString:@"stack"] && [jStr(c, @"axis") isEqualToString:@"horizontal"]) h = 68;
                 else if ([ct isEqualToString:@"chart"]) h = 160;
-                else if ([ct isEqualToString:@"form"]) h = 236;
+                else if ([ct isEqualToString:@"image"]) h = MAX(64.0, MIN(420.0, (CGFloat)jDouble(c, @"height", 148.0)));
+                else if ([ct isEqualToString:@"group"]) h = [self naturalHeightForNode:c width:NSWidth(rect)];
+                else if ([ct isEqualToString:@"form"]) h = [self formPreferredHeight:c unbounded:(NSHeight(rect) > 700.0)];
                 [self layoutNode:c inRect:NSMakeRect(0, y, NSWidth(rect), h)];
                 y += h + gap;
             }
@@ -2217,10 +2551,14 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
         }
     } else if ([ntype isEqualToString:@"group"]) {
         NSArray *ch = jArr(node, @"children");
-        CGFloat y = 12;
-        for (NSDictionary *c in ch) {
-            [self layoutNode:c inRect:NSMakeRect(12, y, MAX(0, NSWidth(rect) - 24), MAX(32, (NSHeight(rect) - 24) / MAX((NSUInteger)1, [ch count])))];
-            y += (NSHeight(rect) - 24) / MAX((NSUInteger)1, [ch count]);
+        CGFloat topPad = [jStr(node, @"title") length] ? 32.0 : 12.0;
+        CGFloat y = topPad;
+        CGFloat innerW = MAX(0, NSWidth(rect) - 24.0);
+        for (NSUInteger i = 0; i < [ch count]; i++) {
+            NSDictionary *c = [ch objectAtIndex:i];
+            CGFloat chH = [self naturalHeightForNode:c width:innerW];
+            [self layoutNode:c inRect:NSMakeRect(12, y, innerW, chH)];
+            y += chH + 10.0;
         }
     }
 }
@@ -2238,7 +2576,7 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
     }
     if (![toastPill isHidden]) {
         CGFloat tw = MIN(NSWidth(b) - 32, 340);
-        [toastPill setFrame:NSMakeRect(floor((NSWidth(b) - tw) * 0.5), NSHeight(b) - footerH - 48, tw, 36)];
+        [toastPill setFrame:NSMakeRect(floor((NSWidth(b) - tw) * 0.5), NSHeight(b) - footerH - 56, tw, 36)];
         [toastLabel setFrame:NSMakeRect(14, 7, tw - 28, 22)];
     }
     if (rootContainer) {
@@ -2267,8 +2605,10 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
 - (void)choiceChanged:(id)sender {
     NSString *nid = [self nodeIDForObject:sender];
     NSDictionary *spec = [nodeSpecsByID objectForKey:nid];
-    NSString *act = jStr(spec, @"change_action");
     NSString *val = [(LMChoice *)sender titleOfSelectedItem] ?: @"";
+    NSString *rawBind = jStr(spec, @"value");
+    if ([rawBind hasPrefix:@"$"] && [rawBind length] > 1) [state setObject:val forKey:[rawBind substringFromIndex:1]];
+    NSString *act = jStr(spec, @"change_action");
     if ([act length]) [self dispatchActionNamed:act args:[NSDictionary dictionaryWithObject:val forKey:@"value"]];
 }
 
@@ -2278,6 +2618,8 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
     NSArray *opts = jArr(spec, @"options");
     NSInteger idx = [(LMSegments *)sender selectedIndex];
     NSString *val = (idx >= 0 && idx < (NSInteger)[opts count]) ? [opts objectAtIndex:(NSUInteger)idx] : @"";
+    NSString *rawBind = jStr(spec, @"value");
+    if ([rawBind hasPrefix:@"$"] && [rawBind length] > 1) [state setObject:val forKey:[rawBind substringFromIndex:1]];
     NSString *act = jStr(spec, @"change_action");
     if ([act length]) [self dispatchActionNamed:act args:[NSDictionary dictionaryWithObject:val forKey:@"value"]];
 }
@@ -2298,6 +2640,10 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
     NSString *nid = [self nodeIDForObject:sender];
     NSDictionary *spec = [nodeSpecsByID objectForKey:nid];
     BOOL on = ([(NSButton *)sender state] == NSOnState);
+    NSString *rawBind = jStr(spec, @"checked");
+    if ([rawBind hasPrefix:@"$"] && [rawBind length] > 1) {
+        [state setObject:[NSNumber numberWithBool:on] forKey:[rawBind substringFromIndex:1]];
+    }
     NSString *act = jStr(spec, @"change_action");
     if ([act length]) [self dispatchActionNamed:act args:[NSDictionary dictionaryWithObject:[NSNumber numberWithBool:on] forKey:@"value"]];
 }
@@ -2337,13 +2683,18 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
     for (NSString *nid in viewsByID) {
         if ([viewsByID objectForKey:nid] == form) {
             NSDictionary *spec = [nodeSpecsByID objectForKey:nid];
+            NSMutableDictionary *formArgs = [NSMutableDictionary dictionary];
             for (NSDictionary *f in jArr(spec, @"fields")) {
                 NSString *fk = jStr(f, @"key");
-                [state setObject:[form stringForKey:fk] ?: @"" forKey:fk];
+                NSString *fv = [form stringForKey:fk] ?: @"";
+                if ([fk length]) {
+                    [state setObject:fv forKey:fk];
+                    [formArgs setObject:fv forKey:fk];
+                }
             }
             NSString *act = jStr(spec, @"action");
             if (![act length]) act = jStr(spec, @"submit_action");
-            if ([act length]) [self dispatchActionNamed:act args:[NSDictionary dictionary]];
+            if ([act length]) [self dispatchActionNamed:act args:formArgs];
             break;
         }
     }
@@ -2368,9 +2719,11 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
     NSDictionary *spec = [nodeSpecsByID objectForKey:nid];
     NSArray *rows = [tableDataByID objectForKey:nid];
     NSInteger r = [tv selectedRow];
-    NSString *key = (r >= 0 && r < (NSInteger)[rows count]) ? jStr([rows objectAtIndex:(NSUInteger)r], @"key") : @"";
+    NSString *key = (r >= 0 && r < (NSInteger)[rows count]) ? rowKeyForEntry([rows objectAtIndex:(NSUInteger)r], (NSUInteger)r) : @"";
+    NSString *rawSel = jStr(spec, @"selected");
+    if ([rawSel hasPrefix:@"$"] && [rawSel length] > 1) [state setObject:key forKey:[rawSel substringFromIndex:1]];
     NSString *act = jStr(spec, @"select_action");
-    if ([act length]) [self dispatchActionNamed:act args:[NSDictionary dictionaryWithObject:key forKey:@"key"]];
+    if ([act length]) [self dispatchActionNamed:act args:[NSDictionary dictionaryWithObjectsAndKeys:key, @"key", key, @"id", nil]];
 }
 
 // ============================================================================
@@ -2537,11 +2890,11 @@ int main(int argc, const char *argv[]) {
     // Set Wayland xdg_toplevel app_id BEFORE NSApplication initializes.
     [[NSProcessInfo processInfo] setProcessName:[NSString stringWithFormat:@"userapp-%@", slug]];
 
-    NSMutableDictionary *defs = [NSMutableDictionary dictionaryWithObject:@"YES" forKey:@"GSSuppressAppIcon"];
-    if (getenv("LUMEN_DESKTOP")) {
-        [defs setObject:@"NSWindows95InterfaceStyle" forKey:@"NSInterfaceStyleDefault"];
-        [defs setObject:@"NSWindows95InterfaceStyle" forKey:@"NSMenuInterfaceStyle"];
-    }
+    NSMutableDictionary *defs = [NSMutableDictionary dictionaryWithObjectsAndKeys:
+        @"YES", @"GSSuppressAppIcon",
+        @"NSWindows95InterfaceStyle", @"NSInterfaceStyleDefault",
+        @"NSWindows95InterfaceStyle", @"NSMenuInterfaceStyle",
+        nil];
     [[NSUserDefaults standardUserDefaults] registerDefaults:defs];
 
     NSApplication *app = [NSApplication sharedApplication];

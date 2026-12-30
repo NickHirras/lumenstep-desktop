@@ -360,7 +360,17 @@ def _dry_run_init(app_dir_str: str) -> int:
     manifest = json.loads((app_dir / 'app.json').read_text(encoding='utf-8'))
     state = dict(manifest.get('state') or {})
     with tempfile.TemporaryDirectory(prefix='lumen-app-dryrun-') as tmp:
-        ctx = lumen_app_sdk.AppContext(state=state, storage=Path(tmp), transport=None, origin='local')
+        tmp_path = Path(tmp)
+        seed_db = app_dir / 'data' / 'app.sqlite3'
+        if os.environ.get('LUMEN_APP_DRYRUN_COPY_DB') == '1' and seed_db.is_file():
+            import sqlite3
+            dest_db = tmp_path / 'app.sqlite3'
+            try:
+                with sqlite3.connect(f'file:{seed_db}?mode=ro', uri=True) as src, sqlite3.connect(str(dest_db)) as dst:
+                    src.backup(dst)
+            except sqlite3.Error:
+                shutil.copy2(seed_db, dest_db)
+        ctx = lumen_app_sdk.AppContext(state=state, storage=tmp_path, transport=None, origin='local')
         try:
             user_app = _load_user_app(app_dir / 'app.py')
             if user_app._init_fn is not None:
@@ -518,13 +528,52 @@ def _handle_host_service() -> int:
             subprocess.Popen([opener, url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             print(json.dumps({'ok': True}))
             return 0
+        if svc == 'open_attachment':
+            rel = str(req.get('rel_path') or '').strip()
+            rel_p = Path(rel)
+            if not rel or rel_p.is_absolute() or '..' in rel_p.parts or not app_dir:
+                print(json.dumps({'ok': False, 'error': 'Invalid attachment path.'}))
+                return 0
+            app_root = Path(app_dir).resolve()
+            cand = (app_root / 'data' / rel_p).resolve()
+            try:
+                cand.relative_to(app_root)
+            except ValueError:
+                print(json.dumps({'ok': False, 'error': 'Attachment path escapes app folder.'}))
+                return 0
+            if not cand.is_file():
+                alt = (app_root / rel_p).resolve()
+                try:
+                    alt.relative_to(app_root)
+                    cand = alt
+                except ValueError:
+                    print(json.dumps({'ok': False, 'error': 'Attachment path escapes app folder.'}))
+                    return 0
+            if not cand.is_file():
+                print(json.dumps({'ok': False, 'error': 'Attachment file not found.'}))
+                return 0
+            opener = shutil.which('xdg-open') or '/usr/lib/lumenstep/bin/xdg-open'
+            subprocess.Popen([opener, str(cand)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            print(json.dumps({'ok': True}))
+            return 0
         if svc == 'ask_ai':
+            import re
             import app_author
             author = app_author.discover_active_author()
             if not author:
                 print(json.dumps({'ok': False, 'error': 'Connect an AI agent or local model in System Settings → Actions & AI.'}))
                 return 0
-            text = app_author.default_ask_fn(author)(str(req.get('prompt') or ''), 0)
+            prompt = str(req.get('prompt') or '')
+            if author.get('spec', {}).get('protocol') == 'inference':
+                import local_models
+                text = local_models.generate(
+                    author['provider_id'], author['model'],
+                    [{'role': 'user', 'content': prompt}],
+                    lambda _: None, lambda: False, limit=1024,
+                )
+            else:
+                text = app_author.default_ask_fn(author)(prompt, 0)
+            text = re.sub(r'<think>.*?</think>', '', text or '', flags=re.S).strip()
             print(json.dumps({'ok': True, 'text': text}))
             return 0
         print(json.dumps({'ok': False, 'error': f'Unknown service: {svc}'}))

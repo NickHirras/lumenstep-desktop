@@ -28,6 +28,7 @@ import select
 import socket
 import sqlite3
 import threading
+import time
 from typing import Any, Callable
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
@@ -48,8 +49,35 @@ class ExecResult:
     rowcount: int
 
 
+class UploadedFile(io.BytesIO):
+    """Binary stream returned by `ctx.open_file()` that preserves the chosen filename."""
+
+    def __init__(self, data: bytes, name: str = 'file') -> None:
+        super().__init__(data)
+        self.name = os.path.basename(str(name or 'file')) or 'file'
+
+
+class RowDict(dict):
+    """JSON-serializable dict row that also supports positional indexing like sqlite3.Row."""
+
+    def __getitem__(self, key: Any) -> Any:
+        if isinstance(key, int) and key not in self:
+            return list(self.values())[key]
+        return super().__getitem__(key)
+
+
+def _norm_sql_params(params: Any) -> tuple[Any, ...] | dict[str, Any]:
+    if params is None:
+        return ()
+    if isinstance(params, dict):
+        return params
+    if isinstance(params, (tuple, list)):
+        return tuple(params)
+    return (params,)
+
+
 class SQLiteHelper:
-    """Thin WAL-mode SQLite helper returning plain dicts for every row."""
+    """Thin WAL-mode SQLite helper returning dict rows compatible with positional indexing."""
 
     def __init__(self, db_path: Path) -> None:
         self.path = Path(db_path)
@@ -58,19 +86,25 @@ class SQLiteHelper:
         self._conn.row_factory = sqlite3.Row
         try:
             self._conn.execute('PRAGMA journal_mode=WAL')
-            self._conn.execute('PRAGMA foreign_keys=ON')
         except sqlite3.Error:
             pass
 
-    def query(self, sql: str, params: tuple[Any, ...] | list[Any] = ()) -> list[dict[str, Any]]:
-        cur = self._conn.execute(sql, tuple(params))
+    def query(self, sql: str, params: Any = ()) -> list[RowDict]:
+        cur = self._conn.execute(sql, _norm_sql_params(params))
         rows = cur.fetchall()
-        return [dict(r) for r in rows]
+        return [RowDict(r) for r in rows]
 
-    def exec(self, sql: str, params: tuple[Any, ...] | list[Any] = ()) -> ExecResult:
-        cur = self._conn.execute(sql, tuple(params))
+    def exec(self, sql: str, params: Any = ()) -> ExecResult:
+        bound = _norm_sql_params(params)
+        if not bound and ';' in sql.strip().rstrip(';'):
+            self._conn.executescript(sql)
+            self._conn.commit()
+            return ExecResult(lastrowid=0, rowcount=0)
+        cur = self._conn.execute(sql, bound)
         self._conn.commit()
         return ExecResult(lastrowid=int(cur.lastrowid or 0), rowcount=int(cur.rowcount or 0))
+
+    execute = exec
 
     def script(self, sql: str) -> None:
         self._conn.executescript(sql)
@@ -226,9 +260,77 @@ class AppContext:
             fd = fds[0]
             for extra in fds[1:]:
                 os.close(extra)
-            stream = os.fdopen(fd, 'rb', closefd=True)
-            return stream  # type: ignore[return-value]
+            orig_name = os.path.basename(str(reply.get('name') or 'file')) or 'file'
+            with os.fdopen(fd, 'rb', closefd=True) as stream:
+                data = stream.read(32 * 1024 * 1024)
+            return UploadedFile(data, name=orig_name)
         return None
+
+    def _safe_storage_file(self, rel_path: str) -> Path:
+        raw = str(rel_path or '').strip()
+        rel = Path(raw)
+        if not raw or rel.is_absolute() or '..' in rel.parts:
+            raise ValueError(f'Invalid attachment path: {rel_path!r}')
+        storage_root = self.storage.resolve()
+        cand = (storage_root / rel).resolve()
+        try:
+            cand.relative_to(storage_root)
+            return cand
+        except ValueError:
+            app_root = Path(os.environ.get('LUMEN_APP_DIR') or self.storage.parent).resolve()
+            asset_cand = (app_root / rel).resolve()
+            try:
+                asset_cand.relative_to(app_root)
+                return asset_cand
+            except ValueError as exc:
+                raise ValueError(f'Attachment escapes app folder: {rel_path!r}') from exc
+
+    def save_attachment(self, filename: str, data: bytes | str, subdir: str = 'attachments') -> str:
+        safe_sub = ''.join(ch for ch in str(subdir or 'attachments') if ch.isalnum() or ch in ('-', '_')) or 'attachments'
+        base = os.path.basename(str(filename or 'file.bin')) or 'file.bin'
+        safe_name = ''.join(ch if (ch.isalnum() or ch in ('.', '-', '_')) else '_' for ch in base).strip('._') or 'file.bin'
+        target_dir = (self.storage / safe_sub).resolve()
+        target_dir.relative_to(self.storage.resolve())
+        target_dir.mkdir(parents=True, exist_ok=True)
+        stamp = int(time.time() * 1000)
+        dest = target_dir / f'{stamp}-{safe_name}'
+        raw = data.encode('utf-8') if isinstance(data, str) else bytes(data)
+        if len(raw) > 32 * 1024 * 1024:
+            raise ValueError('Attachment exceeds 32 MiB limit.')
+        dest.write_bytes(raw)
+        return dest.relative_to(self.storage.resolve()).as_posix()
+
+    def pick_attachment(
+        self,
+        subdir: str = 'attachments',
+        types: list[str] | None = None,
+        title: str = 'Attach File',
+    ) -> dict[str, Any] | None:
+        uploaded = self.open_file(types=types, title=title)
+        if uploaded is None:
+            return None
+        raw = uploaded.read()
+        orig_name = getattr(uploaded, 'name', 'file.bin')
+        rel_path = self.save_attachment(orig_name, raw, subdir=subdir)
+        return {
+            'path': rel_path,
+            'rel_path': rel_path,
+            'name': orig_name,
+            'size': len(raw),
+        }
+
+    def open_attachment(self, rel_path: str) -> bool:
+        self._check_cancel()
+        if not rel_path or self._transport is None:
+            return False
+        self._safe_storage_file(rel_path)
+        reply = self._transport.rpc({
+            'op': 'service',
+            'req': self._req_id,
+            'service': 'open_attachment',
+            'rel_path': str(rel_path),
+        })
+        return bool(reply and reply.get('ok'))
 
     def save_file(self, suggested_name: str, content: str | bytes, title: str = 'Save As') -> bool:
         self._check_cancel()
@@ -317,9 +419,17 @@ class AppContext:
     def http_json(self, url: str, *, headers: dict[str, str] | None = None, timeout: float = 15.0) -> Any:
         return json.loads(self.http_text(url, headers=headers, timeout=timeout))
 
-    def ocr(self, image_bytes_or_stream: bytes | io.IOBase) -> str:
+    def ocr(self, image_source: bytes | bytearray | io.IOBase | str | Path) -> str:
         self._check_cancel()
-        data = image_bytes_or_stream if isinstance(image_bytes_or_stream, (bytes, bytearray)) else image_bytes_or_stream.read()
+        if isinstance(image_source, (bytes, bytearray)):
+            data = bytes(image_source)
+        elif isinstance(image_source, (str, Path)):
+            path = self._safe_storage_file(str(image_source))
+            if not path.is_file():
+                raise FileNotFoundError(f'Image not found: {image_source}')
+            data = path.read_bytes()
+        else:
+            data = image_source.read()
         if self._transport is None:
             return ''
         reply = self._transport.rpc({

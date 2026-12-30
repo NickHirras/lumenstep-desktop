@@ -81,7 +81,7 @@ ALLOWED_ICONS: dict[str, tuple[str, str, str]] = {
 NODE_TYPES = frozenset({
     'split', 'tabs', 'tab_sidebar', 'stack', 'group', 'scroll', 'toolbar',
     'form', 'table', 'list', 'reader', 'chart', 'stat', 'editor',
-    'markdown', 'html_preview', 'canvas',
+    'markdown', 'html_preview', 'canvas', 'image',
     'button', 'choice', 'segments', 'search', 'text', 'switch', 'field',
 })
 
@@ -610,7 +610,7 @@ def validate_personal_app(
                 else:
                     action_refs.append((f'{path}.{ak}', aval))
 
-        for bkey in ('value', 'text', 'rows', 'items', 'articles', 'columns', 'options', 'selected', 'enabled', 'checked', 'values', 'delta', 'content', 'html', 'markdown', 'preview_url', 'series', 'label', 'title'):
+        for bkey in ('value', 'text', 'src', 'path', 'rows', 'items', 'articles', 'columns', 'options', 'selected', 'enabled', 'checked', 'values', 'delta', 'content', 'html', 'markdown', 'preview_url', 'series', 'label', 'title'):
             if bkey in node:
                 check_binding(node[bkey], f'{path}.{bkey}')
 
@@ -646,6 +646,19 @@ def validate_personal_app(
             items = node.get('items')
             if items is not None and not isinstance(items, list) and _binding_key(items) is None:
                 errors.append({'path': f'{path}.items', 'error': 'Canvas items must be a list or $state binding.', 'fix': 'Bind "items": "$blocks".'})
+        elif ntype == 'image':
+            src = node.get('src', node.get('value', node.get('path')))
+            if src is not None and not isinstance(src, str):
+                errors.append({'path': f'{path}.src', 'error': 'Image "src" must be a $state binding or relative asset path string.', 'fix': 'Bind "src": "$photo_path" or "assets/photo.png".'})
+            elif isinstance(src, str) and _binding_key(src) is None and src and not src.startswith('data:image/'):
+                rel = Path(src)
+                if rel.is_absolute() or '..' in rel.parts:
+                    errors.append({'path': f'{path}.src', 'error': 'Static image path must be relative inside assets/ or data/.', 'fix': 'Use "assets/..." or bind to a state key returned by ctx.pick_attachment().'})
+            ih = node.get('height')
+            if ih is not None and (not isinstance(ih, (int, float)) or not (48 <= ih <= 420)):
+                errors.append({'path': f'{path}.height', 'error': f'Image height {ih} outside 48..420.', 'fix': 'Set "height" between 48 and 420.'})
+            if not str(node.get('label') or node.get('placeholder') or node.get('accessibility_label') or '').strip():
+                warnings.append({'path': f'{path}.label', 'warning': 'Image has no label or placeholder for accessibility.'})
         elif ntype == 'toolbar':
             toolbar_nodes.append((path, node))
         elif ntype == 'split':
@@ -1864,8 +1877,47 @@ def delete_slip(ctx, args):
     }
 
 
+def _starter_blank() -> dict[str, Any]:
+    manifest = {
+        'app': 1,
+        'name': 'Blank App',
+        'description': 'Empty starting canvas ready for AI prompts, Inspector, or Code.',
+        'icon': 'sparkles',
+        'window': {'kind': 'document', 'width': 820, 'height': 560},
+        'menus': [],
+        'grants': {},
+        'state': {'status': 'Describe what you want to build in App Builder.'},
+        'root': {
+            'id': 'root',
+            'type': 'stack',
+            'axis': 'vertical',
+            'gap': 12,
+            'children': [
+                {'id': 'heading', 'type': 'text', 'text': 'New Personal App', 'role': 'title'},
+                {'id': 'status', 'type': 'text', 'text': '$status', 'tone': 'secondary'},
+            ],
+        },
+    }
+    source_py = '''from lumen import App
+
+app = App()
+
+
+@app.init
+def init(ctx):
+    pass
+'''
+    return {
+        'id': 'blank',
+        'title': 'Blank App',
+        'description': 'Start from an empty canvas and describe your app in plain English.',
+        'manifest': manifest,
+        'app_py': source_py,
+    }
+
+
 def starter_templates() -> list[dict[str, Any]]:
-    return [_starter_crm(), _starter_website_builder(), _starter_tracker(), _starter_csv_tool(), _starter_field_slips()]
+    return [_starter_crm(), _starter_website_builder(), _starter_tracker(), _starter_csv_tool(), _starter_field_slips(), _starter_blank()]
 
 
 def get_starter_template(template_id: str) -> dict[str, Any]:
@@ -1873,7 +1925,8 @@ def get_starter_template(template_id: str) -> dict[str, Any]:
     aliases = {'crm': 'crm', 'minicrm': 'crm', 'website': 'website_builder', 'website_builder': 'website_builder',
                'pagestudio': 'website_builder', 'fillup': 'tracker', 'tracker': 'tracker',
                'csv': 'csv_tool', 'csv_tool': 'csv_tool', 'cleancsv': 'csv_tool',
-               'fieldslips': 'field_slips', 'field_slips': 'field_slips', 'ocr': 'field_slips'}
+               'fieldslips': 'field_slips', 'field_slips': 'field_slips', 'ocr': 'field_slips',
+               'blank': 'blank', 'empty': 'blank'}
     target = aliases.get(key, key)
     for tpl in starter_templates():
         if tpl['id'] == target:

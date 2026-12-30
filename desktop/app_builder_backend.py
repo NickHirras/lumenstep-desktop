@@ -69,6 +69,38 @@ def ping_or_reload_running_app(slug: str, op: str = 'reload') -> dict[str, Any]:
         return {'running': False}
 
 
+def _resolve_theme_dir() -> str | None:
+    for cand in (
+        '/work/build/Lumen.theme',
+        '/theme/Lumen.theme',
+        '/usr/lib/GNUstep/Themes/Lumen.theme',
+        '/usr/local/lib/GNUstep/Themes/Lumen.theme',
+    ):
+        if Path(cand).is_dir():
+            return cand
+    return None
+
+
+def _progress_callback(req: dict[str, Any]):
+    raw = str(req.get('progress_file') or '').strip()
+    if not raw:
+        return None
+    target = Path(raw).resolve()
+    allowed_roots = [Path('/tmp').resolve(), _runtime_dir().resolve()]
+    if not any(target.is_relative_to(root) for root in allowed_roots):
+        return None
+
+    def _write(msg: str) -> None:
+        try:
+            tmp = target.with_suffix(target.suffix + '.tmp')
+            tmp.write_text(str(msg), encoding='utf-8')
+            os.replace(tmp, target)
+        except OSError:
+            pass
+
+    return _write
+
+
 def launch_or_reload_app(app_dir_or_name: str | Path) -> dict[str, Any]:
     app_dir = personal_apps.resolve_app_dir(app_dir_or_name)
     mpath = app_dir / 'app.json'
@@ -83,8 +115,25 @@ def launch_or_reload_app(app_dir_or_name: str | Path) -> dict[str, Any]:
     host_bin = resolve_host_binary()
     if not os.access(host_bin, os.X_OK):
         return {'ok': False, 'error': f'LumenAppHost binary not found at {host_bin}'}
+    cmd = [host_bin, str(app_dir)]
+    if os.environ.get('WAYLAND_DISPLAY') or os.environ.get('LUMEN_NATIVE'):
+        cmd.extend(['-GSBackend', 'libgnustep-wayland'])
+    theme_dir = _resolve_theme_dir()
+    if theme_dir:
+        cmd.extend(['-GSTheme', theme_dir])
+    cmd.extend([
+        '-GSSuppressAppIcon', 'YES',
+        '-NSInterfaceStyleDefault', 'NSWindows95InterfaceStyle',
+        '-NSMenuInterfaceStyle', 'NSWindows95InterfaceStyle',
+    ])
+    env = dict(os.environ)
+    if os.environ.get('WAYLAND_DISPLAY') or os.environ.get('LUMEN_NATIVE'):
+        env.setdefault('LUMEN_DESKTOP', '1')
+    env.setdefault('GNUSTEP_CONFIG_FILE', '/etc/GNUstep/GNUstep.conf')
+    env.setdefault('LD_LIBRARY_PATH', '/opt/lumen')
     subprocess.Popen(
-        [host_bin, str(app_dir)],
+        cmd,
+        env=env,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
@@ -166,10 +215,24 @@ def _save_app_files(app_dir: Path, manifest: dict[str, Any], app_py: str) -> dic
     return {'reloaded': bool(live.get('running')), 'reload_ms': live.get('reload_ms', 0)}
 
 
+def _serialize_author(author: dict[str, Any] | None) -> dict[str, str] | None:
+    if not author:
+        return None
+    return {
+        'key': str(author.get('key') or f"{author['provider_id']}:{author.get('model') or ''}"),
+        'provider_id': str(author['provider_id']),
+        'provider_name': str(author['provider_name']),
+        'model': str(author.get('model') or ''),
+        'model_label': str(author['model_label']),
+        'label': f"{author['provider_name']} · {author['model_label']}",
+    }
+
+
 def handle_rpc(req: dict[str, Any]) -> dict[str, Any]:
     op = str(req.get('op') or '')
     if op == 'list':
-        author = app_author.discover_active_author()
+        authors = app_author.list_available_authors()
+        author = authors[0] if authors else None
         return {
             'ok': True,
             'apps_dir': str(personal_apps.apps_root()),
@@ -178,11 +241,17 @@ def handle_rpc(req: dict[str, Any]) -> dict[str, Any]:
                 {'id': t['id'], 'title': t['title'], 'description': t['description']}
                 for t in personal_apps.starter_templates()
             ],
-            'author': (
-                {'provider_name': author['provider_name'], 'model_label': author['model_label']}
-                if author else None
-            ),
+            'author': _serialize_author(author),
+            'authors': [_serialize_author(a) for a in authors],
             'icons': sorted(personal_apps.ALLOWED_ICONS),
+        }
+    if op == 'select_author':
+        akey = str(req.get('author_key') or '').strip()
+        if akey and not akey.startswith('fixture:'):
+            app_author.save_preferred_author(akey)
+        return {
+            'ok': True,
+            'author': _serialize_author(app_author.discover_active_author(akey or None)),
         }
     if op == 'load':
         app_dir = personal_apps.resolve_app_dir(str(req.get('path') or ''))
@@ -249,15 +318,61 @@ def handle_rpc(req: dict[str, Any]) -> dict[str, Any]:
             str(req.get('bundle') or ''),
             allow_network=bool(req.get('allow_network')),
         )
+    if op == 'ai_create':
+        akey = str(req.get('author_key') or '').strip()
+        chosen = app_author.discover_active_author(akey) if akey else None
+        if akey and not akey.startswith('fixture:'):
+            app_author.save_preferred_author(akey)
+        outcome = app_author.generate_app_turn(
+            str(req.get('prompt') or ''),
+            author=chosen,
+            on_phase=_progress_callback(req),
+        )
+        if not outcome.get('ok'):
+            return outcome
+        raw_name = str(outcome['manifest'].get('name') or 'MyApp')
+        folder = personal_apps.safe_folder_name(raw_name)
+        base = personal_apps.apps_root()
+        base.mkdir(parents=True, exist_ok=True)
+        candidate = folder
+        suffix = 2
+        while (base / candidate).exists():
+            candidate = f'{folder[:max(1, personal_apps.MAX_APP_NAME_LEN - len(str(suffix)) - 1)]} {suffix}'
+            suffix += 1
+        created = personal_apps.create_personal_app(
+            candidate,
+            manifest=outcome['manifest'],
+            source_py=outcome['app_py'],
+        )
+        manifest = json.loads((Path(created['path']) / 'app.json').read_text(encoding='utf-8'))
+        return {
+            'ok': True,
+            'created': True,
+            'path': created['path'],
+            'summary': outcome['summary'],
+            'agent': outcome['agent'],
+            'repaired': outcome.get('repaired', False),
+            'manifest_text': json.dumps(manifest, indent=2),
+            'app_py': outcome['app_py'],
+            'outline': flatten_outline(manifest.get('root') or {}),
+            'validation': outcome['validation'],
+        }
     if op == 'ai_turn':
         app_dir = personal_apps.resolve_app_dir(str(req.get('path') or ''))
         base_m = json.loads((app_dir / 'app.json').read_text(encoding='utf-8'))
         base_py = (app_dir / 'app.py').read_text(encoding='utf-8')
+        akey = str(req.get('author_key') or '').strip()
+        chosen = app_author.discover_active_author(akey) if akey else None
+        if akey and not akey.startswith('fixture:'):
+            app_author.save_preferred_author(akey)
         outcome = app_author.generate_app_turn(
             str(req.get('prompt') or ''),
+            author=chosen,
             base_manifest=base_m,
             base_source_py=base_py,
             error_context=req.get('error_context') if isinstance(req.get('error_context'), dict) else None,
+            existing_db_path=app_dir / 'data' / 'app.sqlite3',
+            on_phase=_progress_callback(req),
         )
         if not outcome.get('ok'):
             return outcome

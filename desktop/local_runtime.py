@@ -447,7 +447,7 @@ class _Worker:
         return answer
 
     def _stream(self, messages, on_text, limit, grammar):
-        conn = _Connection(self.socket, 120)
+        conn = _Connection(self.socket, max(120, limit // 12))
         session = getattr(_tools, 'session', None)
         # llama-server rejects a custom grammar together with tools.
         extra = (dict(grammar=grammar) if grammar else
@@ -642,16 +642,16 @@ def exercise(path, expected, benchmark, cancelled, *, projector=None):
         return f"{_worker.device.label} · {len(answer)} characters in {_worker.stats['total']:.2f} s"
 
 
-def generate(model_path, messages, on_text, cancelled, *, grammar=None, projector=None):
+def generate(model_path, messages, on_text, cancelled, *, grammar=None, projector=None, limit=1024):
     need_llama = bool(grammar or getattr(_tools, 'session', None))
     with _turn(model_path, cancelled, projector=projector):
         _prepare(model_path, cancelled, need_llama, projector=projector)
-        _worker.deadline = time.monotonic() + 300
+        _worker.deadline = time.monotonic() + max(300, limit // 8)
         _worker.cancelled = cancelled
         while True:
             _check(cancelled)
             try:
-                result = _worker.complete(messages, on_text, grammar=grammar)
+                result = _worker.complete(messages, on_text, limit=limit, grammar=grammar)
                 if cancelled():
                     _drop()
                     return ''

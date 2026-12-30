@@ -58,7 +58,7 @@ class PersonalAppsUnitTests(unittest.TestCase):
 
     def test_all_five_starters_validate_fast_and_dry_run_init(self):
         tpls = personal_apps.starter_templates()
-        self.assertEqual([t['id'] for t in tpls], ['crm', 'website_builder', 'tracker', 'csv_tool', 'field_slips'])
+        self.assertEqual([t['id'] for t in tpls], ['crm', 'website_builder', 'tracker', 'csv_tool', 'field_slips', 'blank'])
         for tpl in tpls:
             with self.subTest(tpl=tpl['id']):
                 report = personal_apps.validate_personal_app(tpl['manifest'], tpl['app_py'], origin='local')
@@ -105,7 +105,7 @@ class PersonalAppsUnitTests(unittest.TestCase):
         self.assertTrue(outcome['ok'], outcome)
         self.assertTrue(outcome['repaired'])
         self.assertEqual(outcome['attempts'], 2)
-        self.assertIn('Fixing a problem…', phases)
+        self.assertTrue(any(p.startswith('Fixing a problem') for p in phases), phases)
 
     def test_lumenapp_export_strips_data_and_import_restricts_trust(self):
         created = personal_apps.create_personal_app('SecretCRM', template_id='crm')
@@ -402,6 +402,314 @@ def probe(ctx, args):
                 self.assertTrue(bundle.is_file())
             finally:
                 ctrl.shutdown()
+
+    def test_image_node_validation_rules(self):
+        base = personal_apps.get_starter_template('blank')
+        ok_m = deepcopy(base['manifest'])
+        ok_m['state']['photo'] = ''
+        ok_m['root']['children'].append({'id': 'img_ok', 'type': 'image', 'label': 'Photo', 'src': '$photo', 'height': 180})
+        ok_m['root']['children'].append({'id': 'img_asset', 'type': 'image', 'label': 'Banner', 'src': 'assets/banner.png', 'height': 120})
+        self.assertTrue(personal_apps.validate_personal_app(ok_m, base['app_py'])['ok'])
+
+        bad_abs = deepcopy(base['manifest'])
+        bad_abs['root']['children'].append({'id': 'img_abs', 'type': 'image', 'label': 'Bad', 'src': '/etc/passwd'})
+        self.assertFalse(personal_apps.validate_personal_app(bad_abs, base['app_py'])['ok'])
+
+        bad_trav = deepcopy(base['manifest'])
+        bad_trav['root']['children'].append({'id': 'img_trav', 'type': 'image', 'label': 'Bad', 'src': '../secret.png'})
+        self.assertFalse(personal_apps.validate_personal_app(bad_trav, base['app_py'])['ok'])
+
+        bad_h = deepcopy(base['manifest'])
+        bad_h['root']['children'].append({'id': 'img_h', 'type': 'image', 'label': 'Bad', 'src': 'assets/a.png', 'height': 999})
+        self.assertFalse(personal_apps.validate_personal_app(bad_h, base['app_py'])['ok'])
+
+    def test_sdk_attachments_and_ocr_path_safety(self):
+        import lumen_app_sdk
+        storage = self.root / 'data'
+        storage.mkdir(parents=True)
+        src_img = self.root / 'receipt.png'
+        src_img.write_bytes(b'\x89PNGFAKE')
+
+        seen_rpcs: list[dict] = []
+
+        class _FakeTransport:
+            def poll_cancel(self, _req_id):
+                return False
+
+            def rpc_with_fds(self, msg):
+                seen_rpcs.append(msg)
+                fd = os.open(src_img, os.O_RDONLY)
+                return {'cancelled': False, 'name': 'receipt.png'}, [fd]
+
+            def rpc(self, msg):
+                seen_rpcs.append(msg)
+                if msg.get('service') == 'ocr':
+                    return {'ok': True, 'text': 'Total: $42.50'}
+                return {'ok': True}
+
+        ctx = lumen_app_sdk.AppContext(
+            storage=storage,
+            state={},
+            transport=_FakeTransport(),
+            origin='local',
+            time_format='24h',
+        )
+        att = ctx.pick_attachment(subdir='receipts', types=['png'])
+        self.assertIsNotNone(att)
+        self.assertTrue(att['rel_path'].startswith('receipts/'))
+        self.assertTrue((storage / att['rel_path']).is_file())
+        self.assertEqual(ctx.ocr(att['rel_path']), 'Total: $42.50')
+        with self.assertRaises(ValueError):
+            ctx.ocr('../outside.png')
+        self.assertTrue(ctx.open_attachment(att['rel_path']))
+        self.assertEqual(seen_rpcs[-1]['service'], 'open_attachment')
+
+        # SQLiteHelper ergonomics: RowDict supports key + positional indexing, named/scalar params & multi-stmt exec.
+        ctx.db.exec('CREATE TABLE t1 (id INTEGER PRIMARY KEY, name TEXT); CREATE TABLE t2 (id INTEGER PRIMARY KEY, v INT);')
+        ctx.db.execute('INSERT INTO t1 (name) VALUES (?)', 'Alpha')
+        ctx.db.exec('INSERT INTO t2 (v) VALUES (:v)', {'v': 42})
+        rows = ctx.db.query('SELECT COUNT(*) AS c FROM t1')
+        self.assertIsInstance(rows[0], dict)
+        self.assertEqual(rows[0]['c'], 1)
+        self.assertEqual(rows[0][0], 1)
+        self.assertEqual(json.loads(json.dumps(rows[0])), {'c': 1})
+        self.assertEqual(ctx.db.query('SELECT v FROM t2 WHERE v = ?', 42)[0][0], 42)
+        ctx.close()
+
+    def test_author_think_strip_init_repair_and_local_discovery(self):
+        good = personal_apps.get_starter_template('blank')
+        broken_py = good['app_py'].replace('    pass', '    raise RuntimeError("boom at init")')
+        replies = [
+            '<think>planning carefully</think>\n' + json.dumps({
+                'manifest': good['manifest'],
+                'app_py': broken_py,
+                'summary': 'Initial draft',
+            }),
+            json.dumps({
+                'manifest': good['manifest'],
+                'app_py': good['app_py'],
+                'summary': 'Fixed init crash',
+            }),
+        ]
+        outcome = app_author.generate_app_turn(
+            'Make a blank app',
+            author={'provider_name': 'Ollama', 'model_label': 'qwen3.5-9b', 'provider_id': 'ollama'},
+            ask_fn=lambda _req, idx: replies[idx],
+        )
+        self.assertTrue(outcome['ok'], outcome)
+        self.assertTrue(outcome['repaired'])
+        self.assertEqual(outcome['attempts'], 2)
+
+        with patch.object(app_author, 'discover_active_author', return_value={
+            'provider_id': 'ollama', 'provider_name': 'Ollama', 'model': 'qwen3.5-9b', 'model_label': 'qwen3.5-9b',
+            'spec': {'protocol': 'inference'},
+        }), patch.object(app_author, 'default_ask_fn', return_value=lambda _req, _idx: replies[1]):
+            c1 = app_builder_backend.handle_rpc({'op': 'ai_create', 'prompt': 'Build an app'})
+            c2 = app_builder_backend.handle_rpc({'op': 'ai_create', 'prompt': 'Build another app'})
+        self.assertTrue(c1['ok'] and c1['created'], c1)
+        self.assertTrue(c2['ok'] and c2['created'], c2)
+        self.assertNotEqual(c1['path'], c2['path'])
+
+        fake_cfg = self.root / 'home' / '.config' / 'lumenstep-assistant.json'
+        fake_cfg.parent.mkdir(parents=True, exist_ok=True)
+        fake_cfg.write_text(json.dumps({'default_provider': 'ollama'}), encoding='utf-8')
+        import local_models
+        fake_providers = [
+            {
+                'id': 'ollama', 'name': 'Ollama', 'protocol': 'inference',
+                'authState': 'signed_in', 'defaultModel': 'qwen3.5-9b', 'defaultModelLabel': 'qwen3.5-9b',
+            },
+        ]
+        with patch.object(local_models, 'providers', return_value=fake_providers):
+            found = app_author.discover_active_author()
+        self.assertIsNotNone(found)
+        self.assertEqual(found['provider_id'], 'ollama')
+        self.assertEqual(found['model'], 'qwen3.5-9b')
+
+    def test_author_fenced_blocks_and_repair_context(self):
+        good = personal_apps.get_starter_template('blank')
+        manifest_with_trailing_comma = json.dumps(good['manifest'], indent=2)[:-2] + ',\n}'
+        py_with_quotes_and_regex = (
+            'import re\n'
+            'from lumen import App\n'
+            'app = App()\n'
+            '@app.init\n'
+            'def init(ctx):\n'
+            '    ctx.db.exec("""CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, body TEXT)""")\n'
+            '    _ = re.search(r"total\\s*[:$]\\s*(\\d+\\.\\d{2})", "Total: $12.34")\n'
+            '    ctx.state["status"] = "Ready with \\"quotes\\" and \\\\slashes\\\\"\n'
+        )
+        fenced_reply = (
+            '<think>deciding layout</think>\n'
+            'SUMMARY: Built notes app with regex and SQL.\n'
+            f'```app.json\n{manifest_with_trailing_comma}\n```\n'
+            f'```app.py\n{py_with_quotes_and_regex}\n```\n'
+        )
+        parsed = app_author.parse_author_reply(fenced_reply)
+        self.assertEqual(parsed['summary'], 'Built notes app with regex and SQL.')
+        self.assertIn('CREATE TABLE IF NOT EXISTS notes', parsed['app_py'])
+        self.assertIn(r'r"total\s*[:$]\s*(\d+\.\d{2})"', parsed['app_py'])
+
+        # Repair prompt includes the previous broken draft when SyntaxError happens or validation fails.
+        broken_manifest = deepcopy(good['manifest'])
+        broken_manifest['root']['children'].append({'id': 'bad_btn', 'type': 'button', 'label': 'Go', 'action': 'missing_fn'})
+        seen_reqs: list[str] = []
+        replies = [
+            f'SUMMARY: Draft 1.\n```app.json\n{json.dumps(broken_manifest)}\n```\n```app.py\n{good["app_py"]}\n```',
+            f'SUMMARY: Fixed button.\n```app.json\n{json.dumps(good["manifest"])}\n```\n```app.py\n{good["app_py"]}\n```',
+        ]
+
+        def _fake_ask(req: str, idx: int) -> str:
+            seen_reqs.append(req)
+            return replies[idx]
+
+        out = app_author.generate_app_turn(
+            'Build a blank note app',
+            author={'provider_name': 'Ollama', 'model_label': 'qwen3.5-9b', 'provider_id': 'ollama'},
+            ask_fn=_fake_ask,
+        )
+        self.assertTrue(out['ok'], out)
+        self.assertTrue(out['repaired'])
+        self.assertIn('Previous draft app.json:', seen_reqs[1])
+        self.assertIn('missing_fn', seen_reqs[1])
+
+        # Syntax error inside fenced app.py triggers clear line-numbered AuthorError.
+        bad_syntax = f'SUMMARY: Bad.\n```app.json\n{json.dumps(good["manifest"])}\n```\n```app.py\ndef oops(:\n    pass\n```'
+        with self.assertRaises(app_author.AuthorError) as ctx:
+            app_author.parse_author_reply(bad_syntax)
+        self.assertIn('syntax error on line 1', str(ctx.exception))
+
+        # 2-child split is normalized to sidebar/detail and missing form keys are seeded in state.
+        sloppy_manifest = {
+            'app': 1, 'name': 'Normalized', 'icon': 'notes',
+            'window': {'kind': 'document', 'width': 900, 'height': 600},
+            'menus': [], 'state': {},
+            'root': {
+                'id': 's', 'type': 'split',
+                'children': [
+                    {'id': 'side', 'type': 'list', 'label': 'Items', 'items': []},
+                    {'id': 'det', 'type': 'form', 'title': 'Edit', 'action': 'save',
+                     'fields': [{'key': 'title', 'label': 'Title', 'remedy': 'Enter title.'}]},
+                ],
+            },
+        }
+        norm_py = 'from lumen import App\napp = App()\n@app.action("save")\ndef save(ctx, args): pass\n'
+        norm_parsed = app_author.parse_author_reply(
+            f'SUMMARY: Ok.\n```app.json\n{json.dumps(sloppy_manifest)}\n```\n```app.py\n{norm_py}\n```'
+        )
+        self.assertIn('sidebar', norm_parsed['manifest']['root'])
+        self.assertIn('detail', norm_parsed['manifest']['root'])
+        self.assertNotIn('children', norm_parsed['manifest']['root'])
+        self.assertIn('title', norm_parsed['manifest']['state'])
+
+        # Module-level app.storage access fails early with clear guidance.
+        bad_storage = 'from lumen import App\napp = App()\nP = app.storage / "x.db"\n'
+        with self.assertRaises(app_author.AuthorError) as ctx2:
+            app_author.parse_author_reply(
+                f'SUMMARY: Bad.\n```app.json\n{json.dumps(good["manifest"])}\n```\n```app.py\n{bad_storage}\n```'
+            )
+        self.assertIn('ctx.storage', str(ctx2.exception))
+
+        # existing_db_path dry-run catches broken migrations against populated DB without mutating it.
+        import sqlite3
+        pop_db = self.root / 'existing.sqlite3'
+        with sqlite3.connect(str(pop_db)) as conn:
+            conn.execute('CREATE TABLE items (id INTEGER PRIMARY KEY, title TEXT)')
+            conn.execute('INSERT INTO items (title) VALUES (?)', ('KeepMe',))
+            conn.commit()
+        broken_mig = (
+            'from lumen import App\napp = App()\n'
+            '@app.init\ndef init(ctx):\n'
+            '    ctx.db.exec("CREATE TABLE IF NOT EXISTS items (id INTEGER PRIMARY KEY, title TEXT, extra TEXT)")\n'
+            '    ctx.db.query("SELECT id, extra FROM items")\n'
+        )
+        fixed_mig = (
+            'from lumen import App\napp = App()\n'
+            '@app.init\ndef init(ctx):\n'
+            '    ctx.db.exec("CREATE TABLE IF NOT EXISTS items (id INTEGER PRIMARY KEY, title TEXT)")\n'
+            '    cols = {r["name"] for r in ctx.db.query("PRAGMA table_info(items)")}\n'
+            '    if "extra" not in cols:\n'
+            '        ctx.db.exec("ALTER TABLE items ADD COLUMN extra TEXT DEFAULT \'\'")\n'
+            '    ctx.db.query("SELECT id, extra FROM items")\n'
+        )
+        mig_replies = [
+            f'SUMMARY: Broken.\n```app.json\n{json.dumps(good["manifest"])}\n```\n```app.py\n{broken_mig}\n```',
+            f'SUMMARY: Fixed.\n```app.json\n{json.dumps(good["manifest"])}\n```\n```app.py\n{fixed_mig}\n```',
+        ]
+        mig_seen: list[str] = []
+        mig_out = app_author.generate_app_turn(
+            'Add extra column',
+            author={'provider_name': 'Ollama', 'model_label': 'qwen3.5-9b', 'provider_id': 'ollama'},
+            existing_db_path=pop_db,
+            ask_fn=lambda req, idx: (mig_seen.append(req), mig_replies[idx])[1],
+        )
+        self.assertTrue(mig_out['ok'], mig_out)
+        self.assertTrue(mig_out['repaired'])
+        self.assertIn('existing database copy', mig_seen[1])
+        with sqlite3.connect(str(pop_db)) as conn:
+            cols = [r[1] for r in conn.execute('PRAGMA table_info(items)').fetchall()]
+            self.assertEqual(cols, ['id', 'title'])
+            self.assertEqual(conn.execute('SELECT title FROM items').fetchone()[0], 'KeepMe')
+
+    def test_author_catalog_default_provider_and_helium_selection(self):
+        import assistant_drivers
+        import local_models
+
+        cfg_path = self.root / 'home' / '.config' / 'lumenstep-assistant.json'
+        cfg_path.parent.mkdir(parents=True, exist_ok=True)
+        cfg_path.write_text(json.dumps({'defaultProvider': 'antigravity'}), encoding='utf-8')
+
+        fake_local = [
+            {
+                'id': 'ollama', 'name': 'Ollama', 'protocol': 'inference',
+                'authState': 'signed_in', 'defaultModel': 'qwen3.5-9b',
+                'defaultModelLabel': 'qwen3.5-9b',
+                'models': [{'id': 'qwen3.5-9b', 'label': 'qwen3.5-9b'}],
+            },
+        ]
+        agy_status = {
+            'authState': 'signed_in',
+            'defaultModel': 'gemini-4-neon',
+            'defaultModelLabel': 'Gemini 4 Neon',
+            'defaultEffort': 'high',
+            'models': [
+                {'id': 'gemini-4-neon', 'label': 'Gemini 4 Neon', 'defaultEffort': 'high'},
+                {'id': 'gemini-helium', 'label': 'Gemini Helium', 'defaultEffort': 'medium'},
+            ],
+        }
+
+        def _fake_probe(spec):
+            if spec.get('id') == 'antigravity':
+                return agy_status
+            return {'authState': 'not_installed'}
+
+        with patch.object(local_models, 'providers', return_value=fake_local), \
+                patch.object(assistant_drivers, 'probe_provider_status', side_effect=_fake_probe):
+            authors = app_author.list_available_authors()
+            self.assertEqual(authors[0]['provider_id'], 'antigravity')
+            self.assertEqual(authors[0]['model'], 'gemini-4-neon')
+            keys = [a['key'] for a in authors]
+            self.assertIn('antigravity:gemini-helium', keys)
+            self.assertIn('ollama:qwen3.5-9b', keys)
+
+            sel = app_builder_backend.handle_rpc({
+                'op': 'select_author',
+                'author_key': 'antigravity:gemini-helium',
+            })
+            self.assertTrue(sel['ok'], sel)
+            self.assertEqual(sel['author']['key'], 'antigravity:gemini-helium')
+            self.assertEqual(sel['author']['label'], 'Google Antigravity · Gemini Helium')
+
+            active = app_author.discover_active_author()
+            self.assertIsNotNone(active)
+            self.assertEqual(active['provider_id'], 'antigravity')
+            self.assertEqual(active['model'], 'gemini-helium')
+            self.assertEqual(active['effort'], 'medium')
+
+            listed = app_builder_backend.handle_rpc({'op': 'list'})
+            self.assertTrue(listed['ok'], listed)
+            self.assertEqual(listed['author']['key'], 'antigravity:gemini-helium')
+            self.assertEqual(listed['authors'][0]['key'], 'antigravity:gemini-helium')
 
 
 def _wait_for_toplevel(app_id: str, timeout: float = 10.0) -> bool:
