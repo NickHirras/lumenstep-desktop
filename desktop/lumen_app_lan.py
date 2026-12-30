@@ -24,13 +24,13 @@ import hmac
 import html
 import ipaddress
 import json
-import mimetypes
 import os
 from pathlib import Path
 import queue
 import secrets
 import select
 import socket
+import stat
 import sys
 import threading
 import time
@@ -43,7 +43,11 @@ if str(_HERE) not in sys.path:
 
 import personal_apps  # noqa: E402
 
-_ALLOWED_MEDIA_SUFFIXES = frozenset({'.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.bmp'})
+_MEDIA_TYPES = {
+    '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
+    '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.bmp': 'image/bmp',
+}
+_MAX_MEDIA_BYTES = 16 * 1024 * 1024
 _MAX_BODY_BYTES = 256 * 1024
 _MAX_DEVICES = 32
 _PIN_IP_LIMIT = 5
@@ -1715,6 +1719,7 @@ class LanCompanionServer:
                 content_type: str,
                 *,
                 extra_headers: dict[str, str] | None = None,
+                media: bool = False,
             ) -> None:
                 self.send_response(status)
                 self.send_header('Content-Type', content_type)
@@ -1724,6 +1729,7 @@ class LanCompanionServer:
                 self.send_header('X-Frame-Options', 'DENY')
                 self.send_header(
                     'Content-Security-Policy',
+                    "sandbox; default-src 'none'; style-src 'unsafe-inline'" if media else
                     "default-src 'self'; img-src 'self' data:; style-src 'unsafe-inline'; "
                     "script-src 'unsafe-inline'; frame-src 'self' data: blob:;",
                 )
@@ -1863,17 +1869,12 @@ class LanCompanionServer:
                         self._send_json(401, {'ok': False, 'error': 'Authentication required.'})
                         return
                     rel = unquote(path[len('/media/'):]).lstrip('/')
-                    media_path = parent._resolve_media_path(rel)
-                    if media_path is None:
+                    image = parent._read_media(rel)
+                    if image is None:
                         self._send_json(404, {'ok': False, 'error': 'Image not found.'})
                         return
-                    try:
-                        blob = media_path.read_bytes()
-                    except OSError:
-                        self._send_json(404, {'ok': False, 'error': 'Image unavailable.'})
-                        return
-                    ctype, _ = mimetypes.guess_type(str(media_path))
-                    self._send_bytes(200, blob, ctype or 'application/octet-stream')
+                    blob, ctype = image
+                    self._send_bytes(200, blob, ctype, media=True)
                     return
 
                 self._send_json(404, {'ok': False, 'error': 'Not found.'})
@@ -1993,23 +1994,41 @@ class LanCompanionServer:
         self._thread.start()
         return self.info_payload()
 
-    def _resolve_media_path(self, rel_path: str) -> Path | None:
-        raw = str(rel_path or '').strip()
+    def _read_media(self, rel_path: str) -> tuple[bytes, str] | None:
+        raw = rel_path.strip()
         rel = Path(raw)
-        if not raw or rel.is_absolute() or '..' in rel.parts:
+        if not raw or len(raw) > 4096 or '\0' in raw or rel.is_absolute() or '..' in rel.parts:
             return None
-        if rel.suffix.lower() not in _ALLOWED_MEDIA_SUFFIXES:
+        content_type = _MEDIA_TYPES.get(rel.suffix.lower())
+        if not content_type:
             return None
-        for root in ((self.app_dir / 'data').resolve(), (self.app_dir / 'assets').resolve()):
-            if not root.is_dir():
-                continue
-            cand = (root / rel).resolve()
+        directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        for folder in ('data', 'assets'):
             try:
-                cand.relative_to(root)
-            except ValueError:
+                app = os.open(self.app_dir, directory_flags)
+                try:
+                    directory = os.open(folder, directory_flags, dir_fd=app)
+                finally:
+                    os.close(app)
+            except OSError:
                 continue
-            if cand.is_file():
-                return cand
+            try:
+                for part in rel.parts[:-1]:
+                    child = os.open(part, directory_flags, dir_fd=directory)
+                    os.close(directory)
+                    directory = child
+                fd = os.open(rel.name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=directory)
+                with os.fdopen(fd, 'rb') as image:
+                    info = os.fstat(image.fileno())
+                    if not stat.S_ISREG(info.st_mode) or info.st_size > _MAX_MEDIA_BYTES:
+                        continue
+                    data = image.read(_MAX_MEDIA_BYTES + 1)
+                    if len(data) <= _MAX_MEDIA_BYTES:
+                        return data, content_type
+            except OSError:
+                continue
+            finally:
+                os.close(directory)
         return None
 
     def push_state(

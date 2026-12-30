@@ -1261,6 +1261,10 @@ def probe(ctx, args):
         app_dir = self.apps_dir / 'CareLog'
         (app_dir / 'data' / 'photos').mkdir(parents=True, exist_ok=True)
         (app_dir / 'data' / 'photos' / 'dog.png').write_bytes(b'\x89PNG\r\n\x1a\nFAKEPNG')
+        (app_dir / 'data' / 'photos' / 'shape.svg').write_text(
+            '<svg xmlns="http://www.w3.org/2000/svg"><circle r="5"/></svg>')
+        (app_dir / 'data' / 'photos' / 'alias.png').symlink_to('dog.png')
+        (app_dir / 'data' / 'album').symlink_to('photos', target_is_directory=True)
         (app_dir / 'data' / 'app.sqlite3').write_bytes(b'SQLITE_PRIVATE')
         manifest = {
             'app': 1, 'name': 'CareLog', 'icon': 'check',
@@ -1405,6 +1409,14 @@ def probe(ctx, args):
             st, _, png_bytes = _req('GET', '/media/photos/dog.png', headers={'Cookie': cookie_val})
             self.assertEqual(st, 200)
             self.assertTrue(png_bytes.startswith(b'\x89PNG'))
+            st, headers, svg_bytes = _req('GET', '/media/photos/shape.svg', headers={'Cookie': cookie_val})
+            self.assertEqual(st, 200)
+            self.assertEqual(headers['Content-Type'], 'image/svg+xml')
+            self.assertEqual(headers['Content-Security-Policy'],
+                             "sandbox; default-src 'none'; style-src 'unsafe-inline'")
+            self.assertIn(b'<circle', svg_bytes)
+            for alias in ('photos/alias.png', 'album/dog.png'):
+                self.assertEqual(_req('GET', f'/media/{alias}', headers={'Cookie': cookie_val})[0], 404)
             self.assertEqual(_req('GET', '/media/app.sqlite3', headers={'Cookie': cookie_val})[0], 404)
             self.assertEqual(_req('GET', '/media/../app.py', headers={'Cookie': cookie_val})[0], 404)
 
@@ -1548,6 +1560,14 @@ def probe(ctx, args):
             has_weasy = False
         if has_weasy:
             import lumen_app_html
+            from xml.etree import ElementTree
+
+            svg = lumen_app_html._sanitize_svg_bytes(
+                b'<svg xmlns="http://www.w3.org/2000/svg"><metadata>Example</metadata>'
+                b'<rect width="40" height="20" fill="#123456" data-note="Sample"/></svg>')
+            rect, = ElementTree.fromstring(svg)
+            self.assertTrue(rect.tag.endswith('}rect'))
+            self.assertEqual(rect.attrib, {'width': '40', 'height': '20', 'fill': '#123456'})
             os.environ['LUMEN_ALLOW_CONTAINER_SANDBOX_FALLBACK'] = '1'
             sample_dir = self.root / 'html-sample'
             sample_dir.mkdir(parents=True, exist_ok=True)

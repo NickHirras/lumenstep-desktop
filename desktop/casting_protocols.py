@@ -1003,6 +1003,7 @@ class GoogleCastSession:
 
     def _connect(self, timeout: float, app_id: str) -> None:
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE
         raw = socket.create_connection((self.target.host, self.target.port), timeout=timeout)

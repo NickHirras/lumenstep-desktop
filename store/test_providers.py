@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Store dispatch tests with private state and no host services."""
+from contextlib import redirect_stderr, redirect_stdout
 import fcntl
+from io import StringIO
+import json
 import os
 from pathlib import Path
 import sys
@@ -27,6 +30,14 @@ class StoreDispatch(unittest.TestCase):
 
     def call(self, op, **kwargs):
         return providers.dispatch(dict(provider='snap', op=op, **kwargs), lambda *args: None)
+
+    def test_provider_failure_logs_only_the_exception_type(self):
+        request = StringIO(json.dumps({'provider': 'sample provider', 'op': 'sample operation'}))
+        stderr = StringIO()
+        with patch.object(sys, 'stdin', request), patch.object(providers.signal, 'alarm'), \
+                redirect_stderr(stderr), redirect_stdout(StringIO()):
+            providers.main()
+        self.assertEqual(stderr.getvalue(), 'Store provider failed: ValueError\n')
 
     def test_preview_never_reaches_a_service(self):
         with patch.object(providers, 'PREVIEW', True):

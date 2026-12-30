@@ -245,7 +245,7 @@ def main():
         result = {'error': 'Support for this source isn’t installed. Open App Sources to set it up.',
                   'missing': True}
     except Exception as exc:
-        print(f"Store {req['provider']} {req['op']}: {type(exc).__name__}", file=sys.stderr)
+        print(f'Store provider failed: {type(exc).__name__}', file=sys.stderr)
         result = {'error': 'Couldn’t finish. Reload to check what’s installed, then try again.'}
         if req['op'] == 'apply':
             result['uncertain'] = True

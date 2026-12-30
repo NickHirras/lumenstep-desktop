@@ -66,11 +66,44 @@ def _raster_image_bytes(raw: bytes) -> tuple[bytes, str]:
 
 
 def _sanitize_svg_bytes(raw: bytes) -> bytes:
-    text = raw.decode('utf-8', errors='replace')
-    text = re.sub(r'<\s*script\b[^>]*>.*?<\s*/\s*script\s*>', '', text, flags=re.I | re.S)
-    text = re.sub(r'\bon[a-z]+\s*=\s*(?:"[^"]*"|\'[^\']*\'|[^\s>]+)', '', text, flags=re.I)
-    text = re.sub(r'(?:xlink:)?href\s*=\s*(?:"https?://[^"]*"|\'https?://[^\']*\')', '', text, flags=re.I)
-    return text.encode('utf-8')
+    from defusedxml import ElementTree
+
+    namespace = '{http://www.w3.org/2000/svg}'
+    elements = {
+        'svg', 'g', 'defs', 'symbol', 'use', 'title', 'desc', 'path', 'rect',
+        'circle', 'ellipse', 'line', 'polyline', 'polygon', 'text', 'tspan',
+        'linearGradient', 'radialGradient', 'stop', 'clipPath', 'mask', 'pattern',
+    }
+    attributes = {
+        'id', 'viewBox', 'preserveAspectRatio', 'width', 'height', 'x', 'y',
+        'x1', 'y1', 'x2', 'y2', 'cx', 'cy', 'r', 'rx', 'ry', 'fx', 'fy', 'fr',
+        'd', 'points', 'transform', 'opacity', 'fill', 'fill-rule', 'fill-opacity',
+        'stroke', 'stroke-width', 'stroke-opacity', 'stroke-linecap',
+        'stroke-linejoin', 'stroke-miterlimit', 'stroke-dasharray',
+        'stroke-dashoffset', 'gradientUnits', 'gradientTransform', 'spreadMethod',
+        'offset', 'stop-color', 'stop-opacity', 'clip-path', 'clip-rule',
+        'clipPathUnits', 'mask', 'maskUnits', 'maskContentUnits', 'patternUnits',
+        'patternContentUnits', 'patternTransform', 'font-family', 'font-size',
+        'font-weight', 'font-style', 'text-anchor', 'dominant-baseline', 'dx',
+        'dy', 'href', '{http://www.w3.org/1999/xlink}href',
+    }
+    root = ElementTree.fromstring(raw, forbid_dtd=True)
+    if root.tag not in ('svg', namespace + 'svg'):
+        raise ValueError('Expected an SVG image.')
+    for index, node in enumerate(root.iter()):
+        if index >= 16000:
+            raise ValueError('SVG image is too complex.')
+        for child in list(node):
+            if child.tag.removeprefix(namespace) not in elements:
+                node.remove(child)
+        for name, value in list(node.attrib.items()):
+            if (name not in attributes
+                    or (name.endswith('href') and not re.fullmatch(r'#[\w.-]+', value))
+                    or '\\' in value
+                    or (re.search(r'url\s*\(', value, re.I)
+                        and not re.fullmatch(r'url\(#[\w.-]+\)', value))):
+                del node.attrib[name]
+    return ElementTree.tostring(root, encoding='utf-8')
 
 
 def _safe_app_file(app_root: Path, rel_src: str) -> Path | None:
@@ -204,7 +237,7 @@ def _render_offline(payload: dict[str, Any]) -> bytes:
     markup = html5lib.serialize(tree, omit_optional_tags=False, quote_attr_values='always')
 
     def offline_fetcher(url: str) -> Any:
-        if str(url).startswith('data:'):
+        if str(url).startswith('data:') and not str(url).lower().startswith('data:image/svg+xml'):
             return weasyprint.default_url_fetcher(url)
         loaded = load_image(url)
         if not loaded:
