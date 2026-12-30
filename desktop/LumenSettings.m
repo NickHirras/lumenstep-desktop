@@ -3140,6 +3140,9 @@ static NSArray *bundledProfileAvatars(void) {
 - (BOOL)lumenAccessibilityIsGrid { return YES; }
 - (NSString *)accessibilityLabel { return @"Profile illustrations"; }
 - (NSRect)rectForRow:(NSUInteger)i { return [self tileRect:i]; }
+- (NSString *)findTitleForRow:(NSUInteger)i { return i<[items count] ? text([items objectAtIndex:i],@"name") : nil; }
+// Choosing a picture applies it, so the keyboard only moves to it.
+- (void)goToFoundRow:(NSUInteger)i { [self lumenAccessibilityFocusAtIndex:i]; }
 - (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i {
     if (i>=[items count]) return @"";
     NSDictionary *entry=[items objectAtIndex:i];
@@ -3172,6 +3175,7 @@ static NSArray *bundledProfileAvatars(void) {
 }
 - (void)keyDown:(NSEvent *)event {
     if (!enabled || ![items count]) { [super keyDown:event]; return; }
+    if ([self findByTyping:event]) return;
     NSString *keys=[event charactersIgnoringModifiers];
     if (![keys length]) return;
     unichar key=[keys characterAtIndex:0];
@@ -3888,6 +3892,7 @@ static NSArray *bundledProfileAvatars(void) {
 - (SettingsView *)owner { return (SettingsView *)[[self enclosingScrollView] superview]; }
 - (NSString *)accessibilityLabel { return @"Settings categories and results"; }
 - (NSRect)rectForRow:(NSUInteger)i { return [[self owner] rectForRow:i]; }
+- (NSString *)findTitleForRow:(NSUInteger)i { return [[self owner] rowName:i]; }
 - (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i { return [[self owner] rowName:i]; }
 - (BOOL)selectRow:(NSUInteger)i { return [[self owner] select:i open:NO]; }
 - (BOOL)activateRow:(NSUInteger)i { return [[self owner] select:i open:YES]; }

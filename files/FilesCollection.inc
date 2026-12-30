@@ -238,6 +238,23 @@
     [self collectionChanged];
 }
 
+// Letters go to an item of the open folder by its name, as it is shown.
+static NSString *itemTitle(id shown, NSInteger i) { return displayNodeName([(NSArray *)shown objectAtIndex:i]); }
+- (BOOL)findByTyping:(NSEvent *)event
+{
+    NSUInteger focus = [collection focusIndex];
+    // An item that has the focus and is not selected can still be found.
+    NSInteger from = focus < [items count] && [self isNodeSelected:[items objectAtIndex:focus]] ? (NSInteger)focus : -1;
+    BOOL used;
+    NSInteger to = LMTypeToFindKey(&finding, event, from, [items count], itemTitle, items, &used);
+    if (!used) LMTypeToFindReset(&finding);
+    else if (to != from) {
+        [self selectNodeAtIndex:to extend:NO toggle:NO];
+        [self revealFocus];
+    }
+    return used;
+}
+
 - (BOOL)moveFocusForKey:(unichar)c modifiers:(NSUInteger)mods
 {
     BOOL control = (mods & (NSCommandKeyMask|NSControlKeyMask)) != 0;

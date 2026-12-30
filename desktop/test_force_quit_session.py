@@ -144,7 +144,14 @@ def main() -> int:
         assert 'Force quit' in desktop.force_quit.status_text, desktop.force_quit.status_text
         shot(out, 'force-quit-after-kill-light.png')
 
-        # 4. Dismiss with Escape.
+        # 4. Letters add up to the name of an app.
+        subprocess.run(['wtype', '-d', '60', 'med'], check=True)
+        pump(0.4)
+        selected = desktop.force_quit.entries[desktop.force_quit.selected_index]
+        assert any(p == medium.pid for p, _ in selected.pids), selected
+        shot(out, 'force-quit-typed.png')
+
+        # 5. Dismiss with Escape.
         subprocess.run(['wtype', '-k', 'Escape'], check=True)
         wait_for(lambda: not desktop.force_quit.visible, 5.0, 'Escape dismisses Force Quit')
 

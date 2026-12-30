@@ -258,6 +258,10 @@ static NSView *LMSetupKeyViewBefore(NSView *list, NSView *found) {
 }
 - (NSString *)accessibilityLabel { return listName; }
 - (NSString *)accessibilityRole { return NSAccessibilityRadioGroupRole; }
+- (NSString *)findTitleForRow:(NSUInteger)i {
+    LMOption *option = i < [options count] ? [options objectAtIndex:i] : nil;
+    return option && !option->disabled ? option->title : nil;
+}
 - (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i {
     if (i >= [options count]) return nil;
     LMOption *option = [options objectAtIndex:i];
@@ -525,6 +529,10 @@ static void LMOptionGridMeasure(CGFloat width, NSUInteger *across, CGFloat *side
 }
 - (NSString *)accessibilityLabel { return gridName; }
 - (NSString *)accessibilityRole { return NSAccessibilityRadioGroupRole; }
+- (NSString *)findTitleForRow:(NSUInteger)i {
+    LMOption *option = i < [options count] ? [options objectAtIndex:i] : nil;
+    return option && !option->disabled ? option->title : nil;
+}
 - (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i {
     if (i >= [options count]) return nil;
     LMOption *option = [options objectAtIndex:i];

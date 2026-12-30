@@ -799,7 +799,7 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window) {
     if (!asked) return;
     [asked setConstructive:YES];
     [asked setValidator:self];
-    NSPopUpButton *driveMenu = [[[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO] autorelease];
+    LMChoice *driveMenu = [[[LMChoice alloc] initWithFrame:NSZeroRect pullsDown:NO] autorelease];
     for (NSDictionary *d in drives) {
         NSString *name = text(d, @"name");
         NSString *sizeStr = backupFormatBytes(backupBytes(d, @"size_bytes"));

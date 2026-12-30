@@ -2,6 +2,7 @@
 #import "../kit/LumenPrivate.h"
 #import "LPViews.h"
 #import "../kit/LumenBar.inc"
+#import "../kit/LumenChoice.h"
 #import "../kit/LumenFormats.h"
 #import "../kit/LumenTabStrip.inc"
 #import "../kit/LumenSegments.inc"
@@ -5098,7 +5099,7 @@ static void LPReparentPreservingFocus(NSWindow *win, NSView *child, NSView *newP
     [lbl setBezeled:NO]; [lbl setDrawsBackground:NO]; [lbl setEditable:NO]; [lbl setSelectable:NO];
     [acc addSubview:lbl];
 
-    NSPopUpButton *fmtPopup = [[[NSPopUpButton alloc] initWithFrame:NSMakeRect(76, 4, 224, 26) pullsDown:NO] autorelease];
+    LMChoice *fmtPopup = [[[LMChoice alloc] initWithFrame:NSMakeRect(76, 4, 224, 26) pullsDown:NO] autorelease];
     [fmtPopup addItemsWithTitles:[NSArray arrayWithObjects:
         @"PDF Document (.pdf)", @"PNG Image (.png)", @"JPEG Image (.jpg)", @"TIFF Image (.tiff)", nil]];
     [fmtPopup selectItemAtIndex:(NSInteger)defaultFmt];

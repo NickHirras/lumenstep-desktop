@@ -121,6 +121,7 @@ static CGFloat lrMeasureButtonWidth(NSString *title, CGFloat scale, CGFloat minW
     [self resizeForWidth:cs.width > 0 ? cs.width : NSWidth([self bounds]) scale:scale rtl:rtl target:target];
 }
 
+- (NSString *)findTitleForRow:(NSUInteger)i { return i < [items count] ? [(LRDiscoveredFeed *)[items objectAtIndex:i] title] : nil; }
 - (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i {
     if (i >= [items count]) return nil;
     LRDiscoveredFeed *df = [items objectAtIndex:i];
@@ -147,6 +148,7 @@ static CGFloat lrMeasureButtonWidth(NSString *title, CGFloat scale, CGFloat minW
 }
 
 - (void)keyDown:(NSEvent *)event {
+    if ([self findByTyping:event]) return;
     NSString *s = [event charactersIgnoringModifiers];
     if ([s isEqualToString:@" "] || [s isEqualToString:@"\r"] || [s isEqualToString:@"\n"]) {
         NSUInteger i = [rowSelection focusIndex];

@@ -288,6 +288,7 @@ static BOOL lrSendAssistantStageOverSocket(NSString *socketPath, NSDictionary *p
     return NSMakeRect(LMSpace2, LMSpace2 + (CGFloat)i * LRRecordingRowHeight, w, LRRecordingRowHeight - 2.0);
 }
 
+- (NSString *)findTitleForRow:(NSUInteger)i { return i < [items count] ? [(LRRecording *)[items objectAtIndex:i] title] : nil; }
 - (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i {
     if (i >= [items count]) return @"";
     LRRecording *rec = [items objectAtIndex:i];

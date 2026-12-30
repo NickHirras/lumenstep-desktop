@@ -656,6 +656,16 @@ def _run_shell_integration(shell_ui: str):
         priv_action()
         pump(2.0, lambda: actions_log.exists() and 'new-private-window' in actions_log.read_text())
 
+        # The menu finds a command by its name, letter by letter.
+        actions_log.unlink()
+        desktop.layers.launcher.menu(app_key, {'output': out_name, 'offset': -120, 'bottom': 80}, context=True)
+        pump(0.4)
+        subprocess.run(['wtype', '-d', '60', 'new p'], check=True)
+        pump(0.3)
+        capture(f'{shell_ui}-app-menu-typed.png')
+        subprocess.run(['wtype', '-k', 'Return'], check=True)
+        pump(2.0, lambda: actions_log.exists() and 'new-private-window' in actions_log.read_text())
+
         # Clear Recent & verify clean omission.
         clear_fn = next(fn for ident, _, fn in items if ident == 'recent-clear')
         clear_fn()
@@ -680,6 +690,14 @@ def _run_shell_integration(shell_ui: str):
         desktop.layers.launcher.open_stack(dl_key, {'output': out_name, 'offset': 220, 'bottom': 80})
         pump(0.5)
         capture(f'{shell_ui}-full-stack-light.png')
+        # Letters go to a file by its name. The space goes on with it and opens no Quick Look.
+        subprocess.run(['wtype', '-d', '60', 'receipt 4'], check=True)
+        pump(0.5)
+        stack = desktop.layers.launcher.stack
+        shown = [e.name for e in desktop.layers.launcher._folder_snapshot(dl_key).entries]
+        assert shown[stack['selected']] == 'Receipt 4.txt', (stack, shown)
+        assert not stack.get('quickLook')
+        capture(f'{shell_ui}-stack-typed.png')
         desktop.layers.launcher.close_stack()
         pump(0.3)
 

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#import "../kit/LumenTypeToFind.h"
 // All distances are in logical points. Preserve position and velocity when
 // crossing more than one slot or reversing a drag before a frame finishes.
 static void drawDockPlayGlyph(CGFloat cx, CGFloat cy, NSColor *color) {
@@ -120,12 +121,17 @@ static NSRect dockCard(NSDictionary *state, NSSize room, NSSize card, CGFloat to
 
 // Slots, drags and motion run along the edge the Dock is on. `along` grows from the first pin
 // toward the last, left to right or top to bottom, and `across` grows from the edge inward.
+// The name of an item of a menu or a list, to find it by typing.
+static NSString *itemTitle(id items, NSInteger i) { return [[(NSArray *)items objectAtIndex:i] objectForKey:@"title"]; }
+static NSString *itemName(id items, NSInteger i) { return [[(NSArray *)items objectAtIndex:i] objectForKey:@"name"]; }
+
 @interface Dock : NSView <LMAccessibleCollection> {
     NSDictionary *state;
     DockEdge edge;
     NSMutableArray *images;
     int prefSize, prefPitch;
     int iconSize, pitch, pinned, scrollEnd, hover, pressed, gapIndex, focus;
+    LMTypeToFind finding;
     BOOL overflows;
     CGFloat viewStart, viewEnd, maxScroll, scrollOffset;
     LMSpring scrollSpring;
@@ -1076,6 +1082,11 @@ static NSRect dockCard(NSDictionary *state, NSSize room, NSSize card, CGFloat to
     if (dragging) { if (key == 27) [self finishDrag:-1]; return; }
     if (focus < 0) return;
     int n = [images count];
+    BOOL used;
+    NSArray *tiles = [state objectForKey:@"tiles"];
+    int found = LMTypeToFindKey(&finding, event, focus, MIN(n, (int)[tiles count]), itemTitle, tiles, &used);
+    if (used) { if (found != focus) [self focusSlot:found]; return; }
+    LMTypeToFindReset(&finding);
     // At a side All Apps is the lowest slot, so the first one is the first pin.
     int first = edge == DockBottom ? 0 : 1;
     unichar back = edge == DockBottom ? NSLeftArrowFunctionKey : NSUpArrowFunctionKey;
@@ -1427,6 +1438,7 @@ static NSRect dockCard(NSDictionary *state, NSSize room, NSSize card, CGFloat to
 - (void)dealloc {
     [timer invalidate];
     free(motion);
+    LMTypeToFindReset(&finding);
     [state release];
     [self hideTip];
     [images release];
@@ -1484,6 +1496,7 @@ static LMIcon dockIconForPath(NSString *path) {
     NSDictionary *state;
     NSMutableArray *entries; // dicts: {kind: row|sep|hdr, rowIndex, key, title, y, h}
     int selected, hoverIdx;
+    LMTypeToFind finding;
     CGFloat cardHeight;
 }
 - (id)initWithMenuOwner:(DockContextMenu *)menu;
@@ -1601,6 +1614,13 @@ static LMIcon dockIconForPath(NSString *path) {
     unichar key = [s characterAtIndex:0];
     NSArray *sel = [self selectableEntries];
     int n = (int)[sel count];
+    BOOL used;
+    int found = LMTypeToFindKey(&finding, event, selected, n, itemTitle, sel, &used);
+    if (used) {
+        if (found != selected) { selected = found; [self setNeedsDisplay:YES]; LMAccessibilityCollectionDidChange(self); }
+        return;
+    }
+    LMTypeToFindReset(&finding);
     if (key == 27) [self dismiss];
     else if (key == NSCarriageReturnCharacter || key == NSEnterCharacter || key == ' ') [self activateSelected];
     else if (key == NSDownArrowFunctionKey && n > 0) { selected = (selected + 1) % n; [self setNeedsDisplay:YES]; LMAccessibilityCollectionDidChange(self); }
@@ -1728,6 +1748,7 @@ static LMIcon dockIconForPath(NSString *path) {
     return YES;
 }
 - (void)dealloc {
+    LMTypeToFindReset(&finding);
     [state release];
     [entries release];
     [super dealloc];
@@ -1786,6 +1807,7 @@ static LMIcon dockIconForPath(NSString *path) {
     LMSpring entrance;
     NSTimer *animTimer;
     int selected, hoverRow, pressedRow;
+    LMTypeToFind finding;
     NSPoint dragStart;
     BOOL draggingItem;
 }
@@ -1918,11 +1940,22 @@ static LMIcon dockIconForPath(NSString *path) {
         [owner close:NO];
     }
 }
+- (void)moveTo:(int)i {
+    selected = i;
+    [self sendStackAction:@"select" extra:[NSDictionary dictionaryWithObject:[NSNumber numberWithInt:i] forKey:@"index"]];
+    [self setNeedsDisplay:YES];
+    LMAccessibilityCollectionDidChange(self);
+}
 - (void)keyDown:(NSEvent *)event {
     NSString *s = [event charactersIgnoringModifiers];
     if (![s length]) return;
     unichar key = [s characterAtIndex:0];
-    int n = (int)[[self items] count];
+    NSArray *items = [self items];
+    int n = (int)[items count];
+    BOOL used;
+    int found = LMTypeToFindKey(&finding, event, selected, n, itemName, items, &used);
+    if (used) { if (found != selected) [self moveTo:found]; return; }
+    LMTypeToFindReset(&finding);
     if (key == 27) {
         if ([self quickLook]) {
             [self sendStackAction:@"quickLook" extra:[NSDictionary dictionaryWithObject:[NSNumber numberWithBool:NO] forKey:@"open"]];
@@ -1935,26 +1968,11 @@ static LMIcon dockIconForPath(NSString *path) {
         }
     } else if (key == NSCarriageReturnCharacter || key == NSEnterCharacter) {
         [self openSelected];
-    } else if (key == NSDownArrowFunctionKey && n > 0) {
-        selected = MIN(n - 1, selected + 1);
-        [self sendStackAction:@"select" extra:[NSDictionary dictionaryWithObject:[NSNumber numberWithInt:selected] forKey:@"index"]];
-        [self setNeedsDisplay:YES];
-        LMAccessibilityCollectionDidChange(self);
-    } else if (key == NSUpArrowFunctionKey && n > 0) {
-        selected = MAX(0, selected - 1);
-        [self sendStackAction:@"select" extra:[NSDictionary dictionaryWithObject:[NSNumber numberWithInt:selected] forKey:@"index"]];
-        [self setNeedsDisplay:YES];
-        LMAccessibilityCollectionDidChange(self);
-    } else if (key == NSHomeFunctionKey && n > 0) {
-        selected = 0;
-        [self sendStackAction:@"select" extra:[NSDictionary dictionaryWithObject:[NSNumber numberWithInt:0] forKey:@"index"]];
-        [self setNeedsDisplay:YES];
-        LMAccessibilityCollectionDidChange(self);
-    } else if (key == NSEndFunctionKey && n > 0) {
-        selected = n - 1;
-        [self sendStackAction:@"select" extra:[NSDictionary dictionaryWithObject:[NSNumber numberWithInt:selected] forKey:@"index"]];
-        [self setNeedsDisplay:YES];
-        LMAccessibilityCollectionDidChange(self);
+    } else if (n > 0) {
+        if (key == NSDownArrowFunctionKey) [self moveTo:MIN(n - 1, selected + 1)];
+        else if (key == NSUpArrowFunctionKey) [self moveTo:MAX(0, selected - 1)];
+        else if (key == NSHomeFunctionKey) [self moveTo:0];
+        else if (key == NSEndFunctionKey) [self moveTo:n - 1];
     }
 }
 - (void)mouseMoved:(NSEvent *)event {
@@ -2262,6 +2280,7 @@ static LMIcon dockIconForPath(NSString *path) {
 }
 - (void)dealloc {
     [self stopAnimation];
+    LMTypeToFindReset(&finding);
     [qlImage release];
     [state release];
     [super dealloc];

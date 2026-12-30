@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "../kit/LumenUtility.inc"
 #import "../kit/LumenBar.inc"
+#import "../kit/LumenChoice.h"
 #import "../kit/LumenTransport.inc"
 #import "../kit/LumenIcons.h"
 #import "../kit/LumenMenu.h"
@@ -284,7 +285,7 @@
     NSMenu *menu=LMUtilityMenu(@"Now Playing",@"Playback",NO);
     [[[NSApp mainMenu] itemAtIndex:0] setTitle:@"Now Playing"];
     [[menu addItemWithTitle:@"Play or Pause" action:@selector(toggle:) keyEquivalent:@"p"] setTarget:self];
-    players=[self add:[NSPopUpButton class] rect:NSMakeRect(16,241,246,32) action:@selector(activate:)];
+    players=[self add:[LMChoice class] rect:NSMakeRect(16,241,246,32) action:@selector(activate:)];
     [players setToolTip:@"Control this player with the window and media keys"];
     output=[self add:[LMBarButton class] rect:NSMakeRect(272,241,120,32) action:@selector(activate:)];
     [output setOutlined:YES];

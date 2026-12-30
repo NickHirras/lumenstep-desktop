@@ -177,7 +177,7 @@ For a measured signal send `observePeak:at:` to `LMPeakMeter` with a linear 0–
 | Where | What to do |
 | --- | --- |
 | `LMChoice`, menus of the theme, `LMFloatingMenu` | Nothing. A choice menu with more than `LMLayoutChoiceSearch` items also gets a search field. The app may refill the control while its menu is open: the search stays |
-| `LMRowList` | Override `findTitleForRow:` with the name of the row, without its state or count. Nil, the default, leaves letters alone. A list with its own `keyDown:` calls `findByTyping:` first and returns when it says YES |
+| `LMRowList` | Override `findTitleForRow:` with the name of the row, without its state or count. Nil, the default, leaves letters alone. A list with its own `keyDown:` calls `findByTyping:` first and returns when it says YES. Rows without a name, such as an option that is unavailable, are passed over. Override `goToFoundRow:` where an arrow key only moves the focus |
 | A list or menu of your own | Import `LumenTypeToFind.h`. Keep one `LMTypeToFind`, give each key to `LMTypeToFindKey` with the current index, the count and a function that names an item (nil for what can't be chosen), and move to the index it returns. Call `LMTypeToFindReset` when the list opens |
 | A view that must have a plain key before the window's shortcuts | Answer `lumenTakesKey:` with YES for it while it is the first responder |
 | A view that passes function keys to another program | Like Terminal, answer `lumenWantsFunctionKeys` with YES to keep F10. A guest that already requests physical keys keeps it too. Other native windows can leave bare F10 to the theme to focus the app menu |

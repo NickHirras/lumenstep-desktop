@@ -59,10 +59,12 @@ podman run --rm --init --network=none --cpus=4 \
     '
 
 echo "=== Shell, printer service and Settings together ==="
+# GTK reads an SVG icon in a sandbox of its own, which SELinux, where Podman has it, keeps a container from making.
 rm -f "$out/passed"
 podman run --rm --init --network=none --cpus=4 \
     --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
     --security-opt mask=/usr/bin/Xwayland \
+    --security-opt label=disable \
     -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime \
     -e WLR_RENDERER=pixman -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 -e LUMEN_SESSION=1 \
     -v "$PWD/desktop:/desktop:ro" -v "$PWD/docs/hig:/docs/hig:ro" \

@@ -173,14 +173,20 @@ static NSString *lmRowTitle(id owner, NSInteger index) { return [(LMRowList *)ow
     return [self lumenAccessibilityFocusAtIndex:i] && [self activateRow:i];
 }
 - (NSString *)findTitleForRow:(NSUInteger)i { return nil; }
+- (void)goToFoundRow:(NSUInteger)i {
+    if ([self lumenAccessibilityFocusAtIndex:i]) [self selectRow:i];
+}
 - (BOOL)findByTyping:(NSEvent *)event {
-    NSUInteger count = [[rowSelection keys] count], focus = [rowSelection focusIndex];
+    NSUInteger count = [[rowSelection keys] count], focus = [rowSelection focusIndex], named = 0;
     NSInteger from = focus == NSNotFound ? -1 : (NSInteger)focus;
-    if (!count || ![self findTitleForRow:MAX(0, from)]) return NO;
+    // Some rows can't be chosen. A list where none has a name leaves its letters alone.
+    while (named < count && ![self findTitleForRow:named]) named++;
+    if (named == count) return NO;
     BOOL used;
     NSInteger to = LMTypeToFindKey(&lmFind, event, from, count, lmRowTitle, self, &used);
     if (!used) LMTypeToFindReset(&lmFind);
-    else if (to != from && [self lumenAccessibilityFocusAtIndex:to]) [self selectRow:to];
+    else if (to != from || (from >= 0 && ![[rowSelection indexes] containsIndex:from] &&
+             LMFindRankOf(LMFindFold([self findTitleForRow:from]), LMFindFold(lmFind.typed)) >= LMFindWord)) [self goToFoundRow:to];
     return used;
 }
 - (void)keyDown:(NSEvent *)event {

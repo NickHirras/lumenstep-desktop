@@ -1395,6 +1395,7 @@ enum { FQFocusList = -1, FQFocusActivity = 0, FQFocusClose = 1, FQFocusKill = 2 
     NSRect card, listRect, buttons[3];
     LMControlMotion buttonMotion[3];
     int selected, hoverRow, focusTarget;
+    LMTypeToFind finding;
     CGFloat scrollY;
     BOOL lowMemory, hasActivity, confirming, dark;
     NSString *title, *subtitle, *memorySummary, *statusText;
@@ -1604,6 +1605,13 @@ enum { FQFocusList = -1, FQFocusActivity = 0, FQFocusClose = 1, FQFocusKill = 2 
     }
     focusTarget = order[(pos + (backward ? n - 1 : 1)) % n];
 }
+- (void)moveTo:(int)i {
+    selected = i;
+    focusTarget = FQFocusList;
+    [self ensureSelectedVisible];
+    [self respond:@"select" index:i];
+    [self setNeedsDisplay:YES];
+}
 - (void)keyDown:(NSEvent *)event {
     NSString *chars = [event charactersIgnoringModifiers];
     if (![chars length]) return;
@@ -1630,30 +1638,18 @@ enum { FQFocusList = -1, FQFocusActivity = 0, FQFocusClose = 1, FQFocusKill = 2 
     }
 
     int count = (int)[rows count];
-    if (key == NSUpArrowFunctionKey && count > 0) {
-        selected = MAX(0, selected - 1);
-        focusTarget = FQFocusList;
-        [self ensureSelectedVisible];
-        [self respond:@"select" index:selected];
-        [self setNeedsDisplay:YES];
-    } else if (key == NSDownArrowFunctionKey && count > 0) {
-        selected = MIN(count - 1, selected + 1);
-        focusTarget = FQFocusList;
-        [self ensureSelectedVisible];
-        [self respond:@"select" index:selected];
-        [self setNeedsDisplay:YES];
-    } else if (key == NSHomeFunctionKey && count > 0) {
-        selected = 0;
-        focusTarget = FQFocusList;
-        [self ensureSelectedVisible];
-        [self respond:@"select" index:selected];
-        [self setNeedsDisplay:YES];
-    } else if (key == NSEndFunctionKey && count > 0) {
-        selected = count - 1;
-        focusTarget = FQFocusList;
-        [self ensureSelectedVisible];
-        [self respond:@"select" index:selected];
-        [self setNeedsDisplay:YES];
+    BOOL used;
+    int found = LMTypeToFindKey(&finding, event, selected, count, itemName, rows, &used);
+    if (used) { [self moveTo:found]; return; }
+    LMTypeToFindReset(&finding);
+    if (key == NSUpArrowFunctionKey) {
+        if (count > 0) [self moveTo:MAX(0, selected - 1)];
+    } else if (key == NSDownArrowFunctionKey) {
+        if (count > 0) [self moveTo:MIN(count - 1, selected + 1)];
+    } else if (key == NSHomeFunctionKey) {
+        if (count > 0) [self moveTo:0];
+    } else if (key == NSEndFunctionKey) {
+        if (count > 0) [self moveTo:count - 1];
     } else if (key == NSTabCharacter || key == NSBackTabCharacter) {
         [self cycleFocusBackward:(key == NSBackTabCharacter || shift)];
         [self setNeedsDisplay:YES];
@@ -1668,21 +1664,6 @@ enum { FQFocusList = -1, FQFocusActivity = 0, FQFocusClose = 1, FQFocusKill = 2 
             if (count > 0) [self respond:@"request_kill" index:selected];
         } else {
             [self activateButton:focusTarget];
-        }
-    } else if (count > 0 && key >= 33 && key < 127) {
-        // Prefix jump in list mode.
-        NSString *prefix = [[chars substringToIndex:1] lowercaseString];
-        for (int step = 1; step <= count; step++) {
-            int idx = (selected + step) % count;
-            NSString *nm = [[[rows objectAtIndex:idx] objectForKey:@"name"] lowercaseString];
-            if ([nm hasPrefix:prefix]) {
-                selected = idx;
-                focusTarget = FQFocusList;
-                [self ensureSelectedVisible];
-                [self respond:@"select" index:selected];
-                [self setNeedsDisplay:YES];
-                break;
-            }
         }
     }
 }
@@ -1957,6 +1938,7 @@ enum { FQFocusList = -1, FQFocusActivity = 0, FQFocusClose = 1, FQFocusKill = 2 
     return YES;
 }
 - (void)dealloc {
+    LMTypeToFindReset(&finding);
     [rows release];
     [rowIcons release];
     [confirmInfo release];

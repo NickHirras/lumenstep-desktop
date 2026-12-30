@@ -234,6 +234,7 @@ static LMScrollView *VMScroller(NSView *parent, NSView *page) {
     [self publishRows:[machines valueForKey:@"id"] selected:identifier];
 }
 - (NSString *)accessibilityLabel { return @"Virtual machines"; }
+- (NSString *)findTitleForRow:(NSUInteger)i { return i < [machines count] ? VMName(machines,[machines objectAtIndex:i]) : nil; }
 - (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i {
     NSDictionary *item = [machines objectAtIndex:i];
     return [NSString stringWithFormat:@"%@, %@", VMName(machines,item), VMStateForHost(item,hostArch)];
@@ -303,6 +304,7 @@ static LMScrollView *VMScroller(NSView *parent, NSView *page) {
     [self publishRows:[points valueForKey:@"id"] selected:identifier];
 }
 - (NSString *)accessibilityLabel { return @"Restore points, newest first"; }
+- (NSString *)findTitleForRow:(NSUInteger)i { return i < [points count] ? VMPointName(points,[points objectAtIndex:i]) : nil; }
 - (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i {
     NSDictionary *point = [points objectAtIndex:i];
     return [NSString stringWithFormat:@"%@, %@, %@ on this computer%@",

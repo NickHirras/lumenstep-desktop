@@ -142,8 +142,10 @@ static double animationTime(void) {
 }
 @end
 @implementation FakeKeyEvent
+- (NSString *)characters { return chars; }
 - (NSString *)charactersIgnoringModifiers { return chars; }
 - (NSUInteger)modifierFlags { return 0; }
+- (NSTimeInterval)timestamp { return 100; }
 @end
 
 @interface FakeMouseEvent : NSEvent {
@@ -361,6 +363,13 @@ int main(void) {
     pgUp->chars = [NSString stringWithCharacters:&pu length:1];
     [sideScroll keyDown:pgUp];
     HOLDS([sideScroll testFocus] < 20);
+    // Letters go to an app by its name, and scroll to it. The space goes on with the name and opens nothing.
+    for (NSString *letter in [NSArray arrayWithObjects:@"a", @"p", @"p", @" ", @"1", @"4", nil]) {
+        FakeKeyEvent *typed = [[FakeKeyEvent new] autorelease];
+        typed->chars = letter;
+        [sideScroll keyDown:typed];
+    }
+    HOLDS([[sideScroll lumenAccessibilityLabelAtIndex:[sideScroll testFocus]] hasPrefix:@"App 14"]);
 
     // continueMotionFrom: preserves scroll offset when unfocused and nothing new activates, and auto-scrolls when a new app becomes active!
     [sideScroll releaseFocus];

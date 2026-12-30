@@ -2196,6 +2196,15 @@ static NSString *lmISOStringForDay(NSCalendarDate *day) {
 - (NSString *)selectedKey { return selectedKey; }
 - (NSString *)accessibilityLabel { return listLabel ?: @"List"; }
 - (BOOL)lumenAccessibilityAllowsMultipleSelection { return multiSelect; }
+- (NSString *)findTitleForRow:(NSUInteger)i {
+    id entry = i < [items count] ? [items objectAtIndex:i] : nil;
+    return [entry isKindOfClass:[NSDictionary class]] ? rowTitleForDict(entry) : [entry description];
+}
+// Selecting a row of a list with check boxes changes its check. Typing a name only goes there.
+- (void)goToFoundRow:(NSUInteger)i {
+    if (multiSelect) [self lumenAccessibilityFocusAtIndex:i];
+    else [super goToFoundRow:i];
+}
 - (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i {
     if (i >= [items count]) return @"";
     id entry = [items objectAtIndex:i];
@@ -2283,6 +2292,7 @@ static NSString *lmISOStringForDay(NSCalendarDate *day) {
     return YES;
 }
 - (void)keyDown:(NSEvent *)event {
+    if ([self findByTyping:event]) return;
     if (multiSelect && [[event charactersIgnoringModifiers] isEqualToString:@" "]) {
         NSUInteger f = [self focusedRow];
         if (f != NSNotFound && f < [items count]) {

@@ -4477,6 +4477,10 @@ static int lmFontWeightFromFont(NSFont *font) {
         return LMTypeSemiBoldWeight;
     return LMTypeRegularWeight;
 }
+// The arrows, which the cell keeps as its item’s image.
+@interface NSPopUpButtonCell (LumenArrows)
+- (NSImage *)_currentArrowImage;
+@end
 @implementation LumenTheme
 // This theme draws and has no pictures to put together. GNUstep would look for each in every folder of every bundle.
 - (GSDrawTiles *)tilesNamed:(NSString *)name state:(GSThemeControlState)state { return nil; }
@@ -5579,6 +5583,10 @@ static CGFloat buttonWash(NSCell *cell, NSView *view) {
         choiceMark(mark, radio, [cell state], [cell isEnabled], wash, [view isFlipped]);
         return;
     }
+    // GNUstep draws a pop-up's arrows at the right, also where its badge is at the left.
+    if (view && LMViewIsRTL(view) && [cell isKindOfClass:[NSPopUpButtonCell class]] &&
+        image == [(NSPopUpButtonCell *)cell _currentArrowImage])
+        frame.origin.x = NSMinX([view bounds]) + NSMaxX([view bounds]) - NSMaxX(frame);
     ((void(*)(id, SEL, id, NSRect, id))buttonDrawImage)(cell, @selector(drawImage:withFrame:inView:),
                                                       image, frame, view);
 }

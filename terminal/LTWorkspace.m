@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "LTWorkspace.h"
-#import "../kit/LumenKit.h"
+#import "../kit/LumenChoice.h"
 #include <errno.h>
 #include <signal.h>
 #include <sys/stat.h>
@@ -188,21 +188,23 @@
     [panel release];
     nameField = nil;
     picker = nil;
-    panel = [[NSPanel alloc] initWithContentRect:NSMakeRect(0,0,462,164)
+    // The menu of the picker opens inside the window: leave room for its rows under it.
+    CGFloat room = saving ? 0 : 31 * (MAX(1, MIN(6, (NSInteger)[[self saved] count])) - 1);
+    panel = [[NSPanel alloc] initWithContentRect:NSMakeRect(0,0,462,164+room)
         styleMask:NSTitledWindowMask | NSClosableWindowMask backing:NSBackingStoreBuffered defer:NO];
     [panel setReleasedWhenClosed:NO];
     [panel setTitle:saving ? @"Save Workspace" : @"Open Workspace"];
     LMPalette p = LMPaletteCurrent();
     [panel setBackgroundColor:LMRawColor(p.windowBg)];
     NSView *content = [panel contentView];
-    NSTextField *label = [[[NSTextField alloc] initWithFrame:NSMakeRect(18,104,426,46)] autorelease];
+    NSTextField *label = [[[NSTextField alloc] initWithFrame:NSMakeRect(18,104+room,426,46)] autorelease];
     [label setEditable:NO]; [label setSelectable:NO]; [label setBordered:NO]; [label setDrawsBackground:NO];
     [label setFont:LMFont(LMTypeLabelSize, NO)];
     [label setTextColor:LMRawColor(p.ink)];
     [label setStringValue:saving ? @"Save the current windows, tabs, panes and local folders. Opening a workspace does not start the programs again." :
         @"Open a saved layout in new windows. Its programs are not started again, and panes from another computer open on this one."];
     [content addSubview:label];
-    NSRect field = NSMakeRect(18,65,426,30);
+    NSRect field = NSMakeRect(18,65+room,426,30);
     if (saving) {
         nameField = [[[NSTextField alloc] initWithFrame:field] autorelease];
         [nameField setFont:LMFont(LMTypeLabelSize, NO)];
@@ -212,7 +214,7 @@
         [nameField setTarget:self]; [nameField setAction:@selector(apply:)];
         [content addSubview:nameField];
     } else {
-        picker = [[[NSPopUpButton alloc] initWithFrame:field pullsDown:NO] autorelease];
+        picker = [[[LMChoice alloc] initWithFrame:field pullsDown:NO] autorelease];
         [picker addItemsWithTitles:[[[self saved] allKeys] sortedArrayUsingSelector:@selector(compare:)]];
         if (![picker numberOfItems]) { [picker addItemWithTitle:@"No saved workspaces"]; [picker setEnabled:NO]; }
         [content addSubview:picker];
@@ -230,5 +232,6 @@
     [panel center];
     [panel makeKeyAndOrderFront:nil];
     if (saving) [nameField selectText:nil];
+    else [panel makeFirstResponder:picker];
 }
 @end

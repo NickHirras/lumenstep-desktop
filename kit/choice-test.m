@@ -39,7 +39,7 @@ void NSAccessibilityPostNotificationWithUserInfo(id element, NSString *name, NSD
 @interface Names : LMRowList { @public NSArray *names; BOOL finds; NSUInteger picked; }
 @end
 @implementation Names
-- (NSString *)findTitleForRow:(NSUInteger)i { return finds ? [names objectAtIndex:i] : nil; }
+- (NSString *)findTitleForRow:(NSUInteger)i { return finds && [names objectAtIndex:i] != [NSNull null] ? [names objectAtIndex:i] : nil; }
 - (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i { return [names objectAtIndex:i]; }
 - (NSRect)rectForRow:(NSUInteger)i { return NSMakeRect(0, i * 30, 200, 30); }
 - (BOOL)selectRow:(NSUInteger)i { picked = i; return YES; }
@@ -269,6 +269,32 @@ static void longList(Listener *listener) {
     [choice removeFromSuperview];
 }
 
+// A closed control that is mirrored is the other one's mirror image: its arrows are in their badge and not on the title.
+static NSBitmapImageRep *closed(Class kind, NSString *title) {
+    LMChoice *choice = control(kind, NSMakeRect(20, 20, 120, 32), [NSArray arrayWithObject:title]);
+    [window display];
+    NSBitmapImageRep *rep = [choice bitmapImageRepForCachingDisplayInRect:[choice bounds]];
+    [choice cacheDisplayInRect:[choice bounds] toBitmapImageRep:rep];
+    picture([[kind description] stringByAppendingString:[title isEqual:@" "] ? @"-arrows" : @"-closed"]);
+    [choice removeFromSuperview];
+    return rep;
+}
+static CGFloat gray(NSBitmapImageRep *rep, NSInteger x, NSInteger y) {
+    return [[[rep colorAtX:x y:y] colorUsingColorSpaceName:NSCalibratedWhiteColorSpace] whiteComponent];
+}
+static void mirroredArrows(void) {
+    closed([LMChoice class], @"Greek"); closed([Mirrored class], @"Greek");
+    NSBitmapImageRep *plain = closed([LMChoice class], @" "), *mirrored = closed([Mirrored class], @" ");
+    NSInteger wide = [plain pixelsWide], high = [plain pixelsHigh], ink = 0;
+    CGFloat paper = gray(plain, wide - 9, high / 2);
+    for (NSInteger x = 0; x < wide; x++) for (NSInteger y = 4; y < high - 4; y++) {
+        CGFloat one = gray(plain, x, y), other = gray(mirrored, wide - 1 - x, y);
+        if (x > wide - 24 && x < wide - 6 && fabs(one - paper) > .3) ink++;
+        NSCAssert(fabs(one - other) < .25, @"Mirrored at %ld, %ld: %.2f and %.2f", (long)x, (long)y, one, other);
+    }
+    NSCAssert(ink > 8, @"The arrows are drawn: %ld", (long)ink);
+}
+
 // The list fits in the window from every edge, in both directions of reading and at 200% text.
 static void edges(Listener *listener) {
     NSSize area = [[window contentView] bounds].size;
@@ -328,6 +354,18 @@ static void rowList(void) {
     rest(); type(@"/"); type(@"mor"); NSCAssert(rows->picked == 2 && [rows focusedRow] == 2, @"A name before a later word");
     rest(); type(@"mary a"); NSCAssert(rows->picked == 3, @"With a space");
     rest(); type(@" "); NSCAssert([root->passed isEqual:@"/ "], @"Its commands stay: %@", root->passed);
+    // Rows that can't be chosen, also the first one, are passed over. One that has the focus only is still found.
+    [rows removeFromSuperview];
+    rows = [[[Names alloc] initWithFrame:NSMakeRect(0, 0, 200, 300)] autorelease];
+    rows->names = [NSArray arrayWithObjects:[NSNull null], @"Beta", [NSNull null], @"Alpha", nil];
+    rows->finds = YES;
+    [root addSubview:rows];
+    [rows publishRows:words("a|b|c|d") selected:nil];
+    [rows lumenAccessibilityFocusAtIndex:0];
+    rest(); type(@"alp"); NSCAssert(rows->picked == 3, @"Past a heading");
+    [rows lumenAccessibilityFocusAtIndex:1]; rows->picked = 0;
+    rest(); type(@"z"); NSCAssert(!rows->picked && [rows focusedRow] == 1, @"No match chooses nothing");
+    rest(); type(@"b"); NSCAssert(rows->picked == 1, @"The row with the focus");
     [rows removeFromSuperview];
 }
 
@@ -346,6 +384,7 @@ int main(void) {
     rules();
     shortList(listener);
     threshold();
+    mirroredArrows();
     rowList();
     longList(listener);
     edges(listener);

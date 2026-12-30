@@ -353,6 +353,9 @@ typedef struct {
 @implementation LCLocations
 - (void)dealloc { [rows release]; [super dealloc]; }
 - (NSString *)accessibilityLabel { return @"Sources"; }
+- (NSString *)findTitleForRow:(NSUInteger)i {
+    return i<[rows count] ? [(LCPhotoSource *)[rows objectAtIndex:i] name] : @"Webcam";
+}
 - (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i {
     if (i>=[rows count]) return @"Webcam";
     LCPhotoSource *s = [rows objectAtIndex:i];

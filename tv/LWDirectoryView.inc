@@ -166,6 +166,7 @@ static const CGFloat kLWCatalogRowHeight = 58.0;
     return @"Free channels";
 }
 
+- (NSString *)findTitleForRow:(NSUInteger)i { return i < [entries count] ? [(LWCatalogEntry *)[entries objectAtIndex:i] name] : nil; }
 - (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i {
     if (i >= [entries count]) return nil;
     LWCatalogEntry *entry = [entries objectAtIndex:i];
@@ -318,6 +319,7 @@ static const CGFloat kLWCatalogRowHeight = 58.0;
 }
 
 - (void)keyDown:(NSEvent *)event {
+    if ([self findByTyping:event]) return;
     NSString *chars = [event charactersIgnoringModifiers];
     NSUInteger mods = [event modifierFlags];
     if (!(mods & (NSCommandKeyMask | NSAlternateKeyMask)) && [chars isEqualToString:@" "]) {

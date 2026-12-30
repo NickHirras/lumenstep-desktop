@@ -41,6 +41,10 @@ static const CGFloat RowHeight=26, Footer=38, Filter=56;
 
 - (NSString *)accessibilityLabel { return @"Project Navigator"; }
 
+- (NSString *)findTitleForRow:(NSUInteger)i {
+    NSArray *items=[navigator rows];
+    return i<[items count] ? ((LPCRow *)[items objectAtIndex:i])->title : nil;
+}
 - (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i {
     NSArray *items=[navigator rows];
     if (i>=[items count]) return nil;
@@ -158,6 +162,8 @@ static const CGFloat RowHeight=26, Footer=38, Filter=56;
 }
 
 - (void)keyDown:(NSEvent *)event {
+    // First, so that Backspace takes back a letter of a name and does not remove the file.
+    if ([self findByTyping:event]) return;
     NSArray *rows=[navigator rows];
     NSInteger index=[navigator selected];
     unichar key=[[event charactersIgnoringModifiers] length] ? [[event charactersIgnoringModifiers] characterAtIndex:0] : 0;

@@ -246,6 +246,11 @@ typedef enum {
     }
     return @"";
 }
+- (NSString *)findTitleForRow:(NSUInteger)i
+{
+    FilesActivityRow *row = i < [rows count] ? [rows objectAtIndex:i] : nil;
+    return row && row->item && !row->group ? [row->item displayLabel] : row ? row->title : nil;
+}
 - (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i
 {
     if (i >= [rows count]) return nil;

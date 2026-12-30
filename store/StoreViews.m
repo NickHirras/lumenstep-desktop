@@ -523,6 +523,10 @@ static LMIcon iconForCategory(StoreCategory cat) {
     return r;
 }
 - (NSString *)accessibilityLabel { return sidebar ? @"Store sections" : @"Apps"; }
+- (NSString *)findTitleForRow:(NSUInteger)i {
+    id item = i < [items count] ? [items objectAtIndex:i] : nil;
+    return !item || sidebar ? item : [(StorePackage *)item displayName];
+}
 - (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i {
     if (i >= [items count]) return nil;
     if (sidebar) {

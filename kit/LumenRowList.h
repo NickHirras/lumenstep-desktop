@@ -37,6 +37,9 @@
 - (NSString *)findTitleForRow:(NSUInteger)i;
 // YES when the key was typing. keyDown: asks this. A list that keeps Space for a command asks it first.
 - (BOOL)findByTyping:(NSEvent *)event;
+// Goes to the row that was found: focuses and selects it, as an arrow key does. Override it where an arrow key only
+// moves the focus.
+- (void)goToFoundRow:(NSUInteger)i;
 // Override these five hooks. NSNotFound requests deselection.
 - (NSString *)accessibilityLabel;
 - (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i;

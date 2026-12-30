@@ -163,6 +163,25 @@ within shows 2
 test -e "$projects/b.txt"
 rm "$projects/b.txt"
 within shows 1
+# Letters go to an item by its name, and add up. A space goes on with the name and does not open Quick Look,
+# Backspace takes a letter back and does not leave the folder. After a pause both are commands again.
+touch "$projects"/{"Grape list.txt","Green tea.txt","Green vase.txt"}
+within shows 4
+xdotool type --delay 55 'green v'
+sleep .2
+import -window "$win" typed-name.png
+xdotool sleep .9 key Delete
+within gone "$projects/Green vase.txt"
+xdotool sleep .9 type --delay 55 'grx'
+xdotool key --delay 55 BackSpace e e sleep .9 key Delete
+within gone "$projects/Green tea.txt"
+test -e "$projects/Grape list.txt"
+within shows 2
+test -z "$(xdotool search --onlyvisible --name '^(Green|Grape)')"
+rm "$projects/Grape list.txt"
+within shows 1
+xdotool sleep .9 key BackSpace sleep .3
+grep -F 'items, query <>' run.log | tail -1 | grep -Fq 'Files: Studio,'
 click 67 74
 click 561 46
 click 768 144

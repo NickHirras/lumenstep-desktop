@@ -276,8 +276,11 @@ terminal_command 'cd /tmp/FieldNotes/drafts'
 terminal_shortcut s
 terminal_command 'Field Notes'
 terminal_shortcut o
+# A letter opens the menu of saved workspaces inside the window. The first Return chooses, the second opens.
+wtype fie
+sleep .4
 grim /out/terminal-workspace.png
-wtype -k Return
+wtype -k Return -s 200 -k Return
 check_clients 8
 sleep .5
 terminal_command 'pwd >/tmp/new-folder; echo "${book-unset}" >/tmp/new-book'

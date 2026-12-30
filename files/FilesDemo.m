@@ -983,6 +983,7 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
     BOOL recentEnabled, keepRecentOrder;
     LMBarButton *revealButton;
     NSString *dragFavorite;
+    LMTypeToFind finding;
     BOOL reordering;
     NSUInteger insertion;
     CGFloat sidebarOffset;
@@ -1338,6 +1339,7 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
 
 - (BOOL)hasClipboardFiles;
 - (void)revealFocus;
+- (BOOL)findByTyping:(NSEvent *)event;
 - (BOOL)isPathCut:(NSString *)path;
 - (void)layoutControls;
 - (void)rebuildKeyViewLoop;
@@ -2631,6 +2633,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     [continuityTimer invalidate]; continuityTimer = nil;
     [statusMessage release];
     [tabs release];
+    LMTypeToFindReset(&finding);
     [favoritePaths release]; [dragFavorite release];
     [sidebarRowMotions release];
     [hoveredSidebarKey release];
@@ -8902,6 +8905,8 @@ static NSAttributedString *filesPaperRecolorAttributed(NSAttributedString *input
 {
     NSString *chars = [event charactersIgnoringModifiers];
     if (![chars length]) return;
+    // First, so that Space and Backspace belong to a name while one is being typed.
+    if ([self findByTyping:event]) return;
     unichar c = [chars characterAtIndex:0];
     FilesTab *tab = [self activeTab];
     FilesViewMode vm = tab ? tab->viewMode : ViewList;

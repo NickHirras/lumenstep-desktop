@@ -68,6 +68,7 @@ typedef struct {
         name = [name stringByAppendingFormat:@", unresolved links, %@",[unresolved componentsJoinedByString:@", "]];
     return name;
 }
+- (NSString *)findTitleForRow:(NSUInteger)i { return i < [results count] ? [[results objectAtIndex:i] objectForKey:@"title"] : nil; }
 - (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i {
     if (i >= [results count]) return nil;
     NSDictionary *item = [results objectAtIndex:i];
@@ -90,6 +91,7 @@ typedef struct {
         if (NSPointInRect(p,[self rectForRow:i])) { [self activateRow:i]; return; }
 }
 - (void)keyDown:(NSEvent *)event {
+    if ([self findByTyping:event]) return;
     NSString *key = [event charactersIgnoringModifiers];
     unichar c = [key length] == 1 ? [key characterAtIndex:0] : 0;
     if (c == NSPageUpFunctionKey || c == NSPageDownFunctionKey) {

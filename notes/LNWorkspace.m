@@ -166,6 +166,7 @@ static NSTextField *LNHeading(NSView *host, NSString *text) {
     return i < [labels count] ? [labels objectAtIndex:i] : nil;
 }
 - (NSString *)accessibilityLabel { return navigation ? @"Library" : empty ?: @"Notes"; }
+- (NSString *)findTitleForRow:(NSUInteger)i { return i < [labels count] ? [labels objectAtIndex:i] : nil; }
 - (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i {
     if (i >= [labels count]) return nil;
     return [NSString stringWithFormat:@"%@, %@%@", [labels objectAtIndex:i],

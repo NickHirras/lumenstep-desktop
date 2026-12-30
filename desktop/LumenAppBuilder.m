@@ -416,6 +416,7 @@ static NSString *bResolveSettingsBinary(void) {
     [self setNeedsDisplay:YES];
 }
 - (NSString *)accessibilityLabel { return listTitle ?: @"Items"; }
+- (NSString *)findTitleForRow:(NSUInteger)i { return i < [rows count] ? bStr([rows objectAtIndex:i], @"title") : nil; }
 - (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i {
     if (i >= [rows count]) return @"";
     NSDictionary *r = [rows objectAtIndex:i];

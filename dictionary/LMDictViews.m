@@ -301,6 +301,10 @@ static NSString *headword(id item) {
         [self setNeedsDisplay:YES];
     }
 }
+- (NSString *)findTitleForRow:(NSUInteger)i {
+    id item = i < [items count] ? [items objectAtIndex:i] : nil;
+    return !item || [item isKindOfClass:[NSString class]] ? item : headword(item);
+}
 - (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i {
     id item = [items objectAtIndex:i];
     if ([item isKindOfClass:[NSString class]]) return item;

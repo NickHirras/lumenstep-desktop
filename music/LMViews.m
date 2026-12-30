@@ -379,6 +379,13 @@ static void sleeve(NSRect rect, LMTrack *t, CGFloat radius) {
         return c->queueIndex>=0 && [[c->visibleIDs objectAtIndex:i] isEqual:[c->queueIDs objectAtIndex:c->queueIndex]];
     return [[[items objectAtIndex:i] path] isEqual:[[c->engine currentTrack] path]];
 }
+- (NSString *)findTitleForRow:(NSUInteger)i {
+    if (i>=[items count]) return nil;
+    id item = [items objectAtIndex:i];
+    if (side || welcome) return item;
+    if (c->openBook) return [item objectForKey:@"title"];
+    return albums ? [item album] : artists ? [item artist] : [item title];
+}
 - (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i {
     id item = [items objectAtIndex:i];
     if (side || welcome) return item;
@@ -496,6 +503,7 @@ static void sleeve(NSRect rect, LMTrack *t, CGFloat radius) {
     }
 }
 - (void)keyDown:(NSEvent *)event {
+    if ([self findByTyping:event]) return;
     NSString *chars = [event charactersIgnoringModifiers];
     unichar k = [chars length] ? [chars characterAtIndex:0] : 0;
     if (k==' ' && !side && !albums && !artists) {

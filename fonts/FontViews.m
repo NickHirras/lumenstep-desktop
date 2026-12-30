@@ -227,6 +227,7 @@ static void label(NSString *text, NSFont *font, unsigned color, NSRect box, BOOL
     [super viewWillMoveToWindow:newWindow];
 }
 - (NSString *)accessibilityLabel { return @"Font families"; }
+- (NSString *)findTitleForRow:(NSUInteger)i { return i < [items count] ? [(LFTypefaceFamily *)[items objectAtIndex:i] name] : nil; }
 - (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i {
     if (i >= [items count]) return nil;
     LFTypefaceFamily *item = [items objectAtIndex:i];

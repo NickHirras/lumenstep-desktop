@@ -2768,6 +2768,37 @@ def _run_wayland_suite(shots_dir: Path) -> None:
         subprocess.run(['grim', str(shots_dir / f'familycapsule-{appearance}.png')], check=True)
         subprocess.run(['wlrctl', 'toplevel', 'minimize', 'app_id:userapp-familycapsule'], check=False)
 
+        # Typing a name in a list with check boxes goes to its row and changes no check, also past a space.
+        pack_app = personal_apps.create_personal_app('PackingList', root=apps_dir, source_py='from lumen import App\napp = App()\n', manifest={
+            'app': 1, 'name': 'PackingList', 'icon': 'notes', 'menus': [],
+            'window': {'kind': 'document', 'width': 480, 'height': 360},
+            'state': {'items': [{'key': k, 'title': t} for k, t in
+                                (('eggs', 'Eggs'), ('jam', 'Red Jam'), ('tea', 'Red Tea'))], 'packed': ['eggs']},
+            'root': {'id': 'pack', 'type': 'list', 'label': 'Packing', 'items': '$items', 'checked': '$packed'},
+        })
+        pack_dump = Path(f'/tmp/dump-packinglist-{appearance}.json')
+        procs.append(subprocess.Popen(
+            [host_bin, pack_app['path'], *gs_args], env=dict(env, LUMEN_USERAPP_DUMP_STATE=str(pack_dump)),
+            stdout=subprocess.DEVNULL, stderr=open(f'/out/packinglist-{appearance}.log', 'w')))
+        assert _wait_for_toplevel('userapp-packinglist', timeout=10.0), 'PackingList window did not appear'
+        time.sleep(0.8)
+        subprocess.run(['wlrctl', 'toplevel', 'focus', 'app_id:userapp-packinglist'], check=True)
+
+        def packed():
+            # Giving the list the focus it has also writes its state anew.
+            assert _ipc('lumen-userapp-packinglist.sock', {'op': 'test_focus', 'id': 'pack'})['ok']
+            return json.loads(pack_dump.read_text(encoding='utf-8'))['state']['packed']
+
+        time.sleep(0.3)
+        assert packed() == ['eggs']
+        subprocess.run(['wtype', 'red t', '-s', '400'], check=True)
+        subprocess.run(['grim', str(shots_dir / f'packinglist-{appearance}.png')], check=True)
+        assert packed() == ['eggs'], f'Typing a name changed a check: {packed()}'
+        # After a pause the space is a command again, for the row the name went to.
+        subprocess.run(['wtype', '-s', '1500', '-k', 'space', '-s', '500'], check=True)
+        assert packed() == ['eggs', 'tea'], f'Space did not check the row that was typed: {packed()}'
+        subprocess.run(['wlrctl', 'toplevel', 'minimize', 'app_id:userapp-packinglist'], check=False)
+
         # 8. Verify all apps still show distinct app_ids in compositor.
         tl = subprocess.run(['wlrctl', 'toplevel', 'list'], capture_output=True, text=True, check=True).stdout
         print('TOPLEVELS:\n' + tl)
