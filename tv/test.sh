@@ -46,7 +46,7 @@ cfg=/desktop/config
 rm -f "$OUT/passed"
 LUMEN_SESSION=1 WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 WLR_RENDERER=pixman \
     LD_LIBRARY_PATH=/opt/lumen \
-    timeout 180 dbus-run-session -- /opt/lumen/labwc-native -C "$cfg" -S "bash /work/tv/session-test" \
+    timeout 240 dbus-run-session -- /opt/lumen/labwc-native -C "$cfg" -S "bash /work/tv/session-test" \
     2>"$OUT/labwc.log" || true
 
 test -s "$OUT/passed" || { tail -40 "$OUT/labwc.log"; exit 1; }

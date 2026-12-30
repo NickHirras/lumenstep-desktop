@@ -882,6 +882,7 @@ class LumenMCPUnitTests(unittest.TestCase):
                     'tvgId': 'nasa.us',
                     'channelNumber': '101',
                     'groupTitle': 'Science',
+                    'languages': ['English', 'Spanish'],
                     'streamURI': 'http://alice:topsecretpw@tv.invalid:8080/nasa.m3u8?token=privtok99',
                     'radio': False,
                 },
@@ -929,6 +930,12 @@ class LumenMCPUnitTests(unittest.TestCase):
         )
         self.assertEqual(by_group['total_matches'], 1)
         self.assertEqual(by_group['channels'][0]['channel_id'], 'ch-news')
+
+        for language, expected in (('spanish', ['ch-nasa']), ('Not Listed', ['ch-news']), ('Greek', [])):
+            spoken = self.ctrl.execute_tool(
+                'watch_search_channels', {'language': language}, session_token=tok_allow,
+            )
+            self.assertEqual([c['channel_id'] for c in spoken['channels']], expected)
 
         recs = self.ctrl.execute_tool('watch_list_recordings', {}, session_token=tok_allow)
         self.assertEqual(len(recs['recordings']), 2)

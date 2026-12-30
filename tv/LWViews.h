@@ -76,6 +76,8 @@ extern NSString *const LWMoviePresentationDidChangeNotification;
     double pendingMoviePosition;
     NSTimeInterval lastMovieCheckpoint;
     NSString *searchQuery;
+    NSString *languageFilter;       // a language's name, LWLanguageNotListed or nil for all
+    NSString *languageChoicesFor;   // what the list of languages was last made from
     NSString *preSearchChannelId;
     NSUInteger loadGeneration;
 
@@ -83,6 +85,7 @@ extern NSString *const LWMoviePresentationDidChangeNotification;
     NSUInteger cachedFilterRevision;
     NSString *cachedFilterScope;
     NSString *cachedFilterQuery;
+    NSString *cachedFilterLanguage;
     NSTimeInterval cachedFilterAt;
 
     NSTimer *channelOpenTimer;
@@ -153,6 +156,9 @@ extern NSString *const LWMoviePresentationDidChangeNotification;
 - (void)returnToPlayingChannel:(id)sender;
 - (void)focusSearch:(id)sender;
 - (void)clearSearch:(id)sender;
+- (void)chooseLanguage:(id)sender;
+- (void)setLanguageFilter:(NSString *)language;
+- (NSString *)languageFilter;
 
 - (void)togglePlayPause:(id)sender;
 - (void)stopPlayback:(id)sender;

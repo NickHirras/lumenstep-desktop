@@ -106,6 +106,15 @@ expect channel_count 0
 wtype -s 80 -k Return
 expect source_count 3
 expect channel_count 18
+# The list says nothing of this channel's language. The public list of feeds does.
+found=
+for _ in $(seq 1 40); do
+    found=$(gdbus call --session --dest org.lumenstep.tv --object-path /org/lumenstep/tv \
+        --method org.lumenstep.MCP.Perform search_channels '{"query":"Maritime Weather","language":"Norwegian"}')
+    [[ $found == *'"Maritime Weather"'* ]] && break
+    sleep .1
+done
+[[ $found == *'"Maritime Weather"'* ]]
 shot free-tv
 # Pages that go away hand the keyboard on: Return still plays the chosen channel.
 ctrl 3
@@ -172,6 +181,96 @@ ctrl f
 expect theatre False
 expect pointer_hidden False
 expect channel_badge_visible True
+ctrl q
+wait "$pid" || true
+
+# Channels by language: said by the list, found in the public list of feeds, or announced by the sound of a stream.
+languages_state=/tmp/WatchLanguages
+rm -rf "$languages_state"
+mkdir -p "$languages_state"
+cat > "$languages_state/list.m3u" <<'M3U'
+#EXTM3U
+#EXTINF:-1 tvg-language="Greek" group-title="News",Aegean News
+http://127.0.0.1:18923/chaos/valid/index.m3u8
+#EXTINF:-1 tvg-language="Greek;English" group-title="Culture",Athens Stage
+http://127.0.0.1:18923/chaos/valid/index.m3u8
+#EXTINF:-1 group-title="Spanish",Costa Deportes
+http://127.0.0.1:18923/chaos/valid/index.m3u8
+#EXTINF:-1 tvg-language="fra" group-title="News",Le Port
+http://127.0.0.1:18923/chaos/valid/index.m3u8
+#EXTINF:-1 group-title="Science",Night Observatory
+/tmp/lumen-tv-demo/streams/science.mkv
+M3U
+languages_run() {
+    LUMEN_PERSONAL=1 LUMEN_TV_SEED_M3U="$languages_state/list.m3u" LUMEN_TV_STATE_DIR="$languages_state" \
+        LUMEN_TV_RECORDINGS_DIR=/tmp/WatchEmptyRec launch
+}
+in_language() {
+    gdbus call --session --dest org.lumenstep.tv --object-path /org/lumenstep/tv \
+        --method org.lumenstep.MCP.Perform search_channels "{\"language\":\"$1\"}" \
+        | grep -o '"name":[[:space:]]*"[^"]*"' | sed 's/.*: *"//; s/"$//' | sort | paste -sd, -
+}
+# Opens the choice where it stands and takes what this key goes to: a first letter, or Home for all.
+choose_language() {
+    click "$1" "$2"
+    sleep .4
+    [[ -z ${4:-} ]] || shot "$4"
+    wtype -s 80 -k "$3" -s 200 -k Return
+    sleep .3
+}
+click() { point "$1" "$2"; echo down >&3; sleep .06; echo up >&3; sleep .15; }
+languages_run
+expect channel_count 5
+expect language_filter ""
+expect visible_channel_count 5
+[[ $(in_language Greek) == "Aegean News,Athens Stage" ]]
+[[ $(in_language Spanish) == "Costa Deportes" ]]
+[[ $(in_language "Not Listed") == "Night Observatory" ]]
+shot languages
+choose_language 570 219 g languages-open
+expect language_filter Greek
+expect visible_channel_count 2
+shot languages-greek
+# The guide shows the same ones, and the choice is there too.
+ctrl 2
+sleep .3
+expect visible_channel_count 2
+shot languages-guide
+choose_language 828 551 f languages-guide-open
+expect language_filter French
+expect visible_channel_count 1
+context selected_channel | grep -q 'Le Port'
+ctrl 1
+# A category without the language says so, and the choice stays to take it back.
+click 217 603
+expect visible_channel_count 0
+shot languages-none
+choose_language 570 219 Home
+expect language_filter ""
+click 217 227
+expect visible_channel_count 5
+# This stream announces English and Norwegian once it plays.
+[[ $(in_language Norwegian) == "" ]]
+gdbus call --session --dest org.lumenstep.tv --object-path /org/lumenstep/tv \
+    --method org.lumenstep.MCP.Perform play_channel '{"query":"Night Observatory"}' >/dev/null
+for _ in $(seq 1 50); do [[ $(in_language Norwegian) == "Night Observatory" ]] && break; sleep .1; done
+[[ $(in_language Norwegian) == "Night Observatory" ]]
+[[ $(in_language "Not Listed") == "" ]]
+# A chosen language is there the next time, in a narrow window and in the dark too.
+choose_language 570 219 g
+expect language_filter Greek
+ctrl q
+wait "$pid" || true
+echo 'dark 3467cc 0' > "$XDG_RUNTIME_DIR/lumen-appearance"
+wlr-randr --output "$output" --custom-mode 760x900
+languages_run
+expect language_filter Greek
+expect visible_channel_count 2
+shot languages-narrow-dark
+ctrl 2
+shot languages-guide-narrow-dark
+wlr-randr --output "$output" --custom-mode 1440x900
+rm -f "$XDG_RUNTIME_DIR/lumen-appearance"
 ctrl q
 wait "$pid" || true
 

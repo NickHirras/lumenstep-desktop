@@ -202,6 +202,148 @@ static BOOL predAudioTrack1(LWStreamEngine *eng, void *ctx) {
     return [eng currentAudioTrack] == 1;
 }
 
+@interface LWTestLanguageDelegate : NSObject <LWSourceFetcherDelegate> {
+@public
+    NSDictionary *found;
+}
+@end
+
+@implementation LWTestLanguageDelegate
+- (void)dealloc { [found release]; [super dealloc]; }
+- (void)sourceFetcher:(LWSourceFetcher *)f didFinishSourceId:(NSString *)s playlist:(LWM3UParseResult *)p
+                guide:(LWXMLTVParseResult *)g error:(NSString *)e { (void)f; (void)s; (void)p; (void)g; (void)e; }
+- (void)sourceFetcher:(LWSourceFetcher *)f didFindLanguages:(NSDictionary *)byIdentifier {
+    (void)f;
+    [found release];
+    found = [byIdentifier retain];
+}
+@end
+
+static BOOL lwSame(NSArray *names, NSString *line) {
+    return [[names componentsJoinedByString:@";"] ?: @"" isEqualToString:line];
+}
+
+static NSDictionary *lwLookUp(NSString *identifier, NSString *table, BOOL download) {
+    LWTestLanguageDelegate *del = [[[LWTestLanguageDelegate alloc] init] autorelease];
+    LWSourceFetcher *fetcher = [[[LWSourceFetcher alloc] initWithDelegate:del] autorelease];
+    [fetcher findLanguagesOf:[NSSet setWithObject:identifier] tablePath:table mayDownload:download];
+    NSDate *end = [NSDate dateWithTimeIntervalSinceNow:3.0];
+    while (!del->found && [end timeIntervalSinceNow] > 0) {
+        [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+    }
+    return [[del->found retain] autorelease];
+}
+
+static void testLanguages(NSString *httpBase, NSString *tmpRoot) {
+    // Names
+    EXPECT([LWLanguageName(@"es") isEqualToString:@"Spanish"] && [LWLanguageName(@"SPA") isEqualToString:@"Spanish"]
+           && [LWLanguageName(@"es-MX") isEqualToString:@"Spanish"] && [LWLanguageName(@"pt_BR") isEqualToString:@"Portuguese"],
+           "A language has one name for its codes, with a region or without");
+    EXPECT(!LWLanguageName(@"und") && !LWLanguageName(@"mul") && !LWLanguageName(@"") && !LWLanguageName(nil)
+           && !LWLanguageName(@"english"), "What names no language gives none");
+    for (NSString *code in [NSArray arrayWithObjects:@"mon", @"kaz", @"tam", @"cat", @"kur", @"zul", nil]) {
+        EXPECT([LWLanguageName(code) length] > 3, "%s is %s", [code UTF8String], [LWLanguageName(code) UTF8String] ?: "unknown");
+    }
+    EXPECT(lwSame(LWLanguageNames(@"eng; Greek,ell;undefined"), @"English;Greek"), "A list may mix codes and names");
+    EXPECT(lwSame(LWLanguageNames(nil), @"") && lwSame(LWLanguageNames(@" ; "), @""), "An empty list names none");
+
+    // Reading and writing lists
+    NSString *text = @"#EXTM3U\n"
+        "#EXTINF:-1 tvg-id=\"a.fr\" tvg-language=\"French;English\" group-title=\"Spanish\",A\nhttp://127.0.0.1/a\n"
+        "#EXTINF:-1 tvg-id=\"b.xx\" group-title=\"Arabic | News\",B\nhttp://127.0.0.1/b\n"
+        "#EXTINF:-1 tvg-id=\"c.xx\" group-title=\"AR | News\",C\nhttp://127.0.0.1/c\n"
+        "#EXTINF:-1 tvg-id=\"ERT1.gr\" group-title=\"News\",D\nhttp://127.0.0.1/d\n";
+    NSArray *read = [[LWM3UParser parseData:[text dataUsingEncoding:NSUTF8StringEncoding] sourceId:@"s" basePath:nil baseURL:nil] channels];
+    LWChannel *a = [read objectAtIndex:0], *b = [read objectAtIndex:1], *c = [read objectAtIndex:2], *d = [read objectAtIndex:3];
+    EXPECT(lwSame([a languages], @"French;English") && [a languagesFromList], "tvg-language comes before the group");
+    EXPECT([[a shortLanguage] isEqualToString:@"French +1"] && [[a languageLine] isEqualToString:@"French, English"], "Two languages in short and in full");
+    EXPECT(lwSame([b languages], @"Arabic") && ![b languagesFromList], "A group that spells out a language gives it");
+    EXPECT(![c languages] && ![d languages], "A group's country letters give no language");
+    NSString *written = [LWM3UParser exportM3UForChannels:read];
+    NSArray *again = [[LWM3UParser parseData:[written dataUsingEncoding:NSUTF8StringEncoding] sourceId:@"s" basePath:nil baseURL:nil] channels];
+    EXPECT([again count] == 4 && lwSame([[again objectAtIndex:0] languages], @"French;English") && ![[again objectAtIndex:2] languages],
+           "A written list keeps the languages");
+    LWChannel *kept = [LWChannel fromPropertyList:[a propertyList]];
+    EXPECT([[kept languages] isEqual:[a languages]] && [kept languagesFromList], "Saved channels keep their languages");
+    NSMutableDictionary *broken = [NSMutableDictionary dictionaryWithDictionary:[a propertyList]];
+    [broken setObject:[NSArray arrayWithObject:[NSNumber numberWithInt:3]] forKey:@"languages"];
+    EXPECT(![[LWChannel fromPropertyList:broken] languages], "A damaged file gives no languages");
+
+    // The public list
+    NSString *json = @"[{\"channel\":\"ERT1.gr\",\"id\":\"SD\",\"alt_names\":[\"x \\\"} {\"],\"is_main\":true,\"languages\":[\"ell\"]},"
+        "{\"channel\":\"Euronews.fr\",\"id\":\"English\",\"is_main\":false,\"languages\":[\"eng\"]},"
+        "{\"channel\":\"Euronews.fr\",\"id\":\"French\",\"is_main\":true,\"languages\":[\"fra\",7,\"a b\"]},"
+        "{\"channel\":\"None.xx\",\"id\":\"SD\",\"is_main\":true,\"languages\":[]},{\"channel\":3},{broken}, 5";
+    NSData *table = LWLanguageTable([json dataUsingEncoding:NSUTF8StringEncoding]);
+    NSDictionary *found = LWLanguagesInTable(table, [NSSet setWithObjects:@"ERT1.gr", @"euronews.fr", @"Euronews.fr@English",
+                                                                         @"Euronews.fr@Gone", @"None.xx", @"Other.xx", nil]);
+    EXPECT(lwSame([found objectForKey:@"ert1.gr"], @"Greek") && lwSame([found objectForKey:@"euronews.fr"], @"French")
+           && lwSame([found objectForKey:@"euronews.fr@english"], @"English")
+           && lwSame([found objectForKey:@"euronews.fr@gone"], @"French") && [found count] == 4,
+           "The public list answers for a channel, a feed of it and a feed it does not know");
+    EXPECT(![LWLanguageTable([@"<html>{}</html>" dataUsingEncoding:NSUTF8StringEncoding]) length] && ![LWLanguageTable(nil) length],
+           "A web page in its place gives nothing");
+    EXPECT([LWPublicCatalog publishesList:@"https://iptv-org.github.io/iptv/countries/gr.m3u"]
+           && ![LWPublicCatalog publishesList:@"https://example.com/iptv-org.github.io/list.m3u"]
+           && ![LWPublicCatalog publishesList:@"/home/someone/list.m3u"] && ![LWPublicCatalog publishesList:nil],
+           "Only the public catalogs count as published");
+
+    // The library
+    LWLibrary *lib = [[[LWLibrary alloc] init] autorelease];
+    [lib addOrUpdateSource:[LWSource sourceWithId:@"s" name:@"S" m3uLocation:@"/tmp/s.m3u" epgLocation:nil]];
+    [lib replaceChannels:read forSourceId:@"s"];
+    [lib applyLanguages:[NSDictionary dictionaryWithObjectsAndKeys:[NSArray arrayWithObject:@"German"], @"a.fr",
+                                                                    [NSArray arrayWithObject:@"Greek"], @"ert1.gr", nil]];
+    EXPECT(lwSame([a languages], @"French;English") && lwSame([d languages], @"Greek"), "Found languages never replace the list's own");
+    NSCountedSet *spoken = [lib languagesInScope:@"all"];
+    EXPECT([spoken countForObject:@"English"] == 1 && [spoken countForObject:@"Greek"] == 1
+           && [spoken countForObject:LWLanguageNotListed] == 1, "The languages of a scope are counted");
+    EXPECT([[lib channelsMatchingScope:@"all" query:nil language:@"English"] isEqual:[NSArray arrayWithObject:a]]
+           && [[lib channelsMatchingScope:@"all" query:nil language:LWLanguageNotListed] isEqual:[NSArray arrayWithObject:c]]
+           && [[lib channelsMatchingScope:@"group:News" query:nil language:@"English"] count] == 0
+           && [[lib channelsMatchingScope:@"all" query:@"greek" language:nil] isEqual:[NSArray arrayWithObject:d]]
+           && [[lib channelsMatchingScope:@"all" query:nil language:nil] count] == 4,
+           "Channels are filtered by language, by category too, and found by its name");
+    EXPECT(![lib setLanguages:[NSArray arrayWithObject:@"Welsh"] ofUnlistedChannel:d]
+           && [lib setLanguages:[NSArray arrayWithObject:@"Welsh"] ofUnlistedChannel:c], "A stream only speaks for a channel without a language");
+    [lib replaceChannels:[[LWM3UParser parseData:[text dataUsingEncoding:NSUTF8StringEncoding] sourceId:@"s" basePath:nil baseURL:nil] channels]
+             forSourceId:@"s"];
+    EXPECT([[lib channelsMatchingScope:@"all" query:nil language:@"Greek"] count] == 1
+           && [[lib channelsMatchingScope:@"all" query:nil language:@"Welsh"] count] == 1, "A refresh keeps what was found out");
+
+    // Fetching it
+    if (!httpBase) return;
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *path = [tmpRoot stringByAppendingPathComponent:@"channel-languages.tsv"];
+    setenv("LUMEN_TV_CATALOG_BASE_URL", [httpBase UTF8String], 1);
+    EXPECT(!lwLookUp(@"ERT1.gr", path, NO) && ![fm fileExistsAtPath:path], "Someone's own lists never fetch the public one");
+    EXPECT(lwSame([lwLookUp(@"ERT1.gr", path, YES) objectForKey:@"ert1.gr"], @"Greek") && [fm fileExistsAtPath:path],
+           "The public list is fetched and kept");
+    setenv("LUMEN_TV_CATALOG_BASE_URL", [[httpBase stringByAppendingString:@"/chaos/notfound"] UTF8String], 1);
+    EXPECT(lwSame([lwLookUp(@"ERT1.gr", path, YES) objectForKey:@"ert1.gr"], @"Greek"), "The kept one answers without the network");
+    [fm setAttributes:[NSDictionary dictionaryWithObject:[NSDate dateWithTimeIntervalSinceNow:-30.0 * 86400.0] forKey:NSFileModificationDate]
+         ofItemAtPath:path error:NULL];
+    EXPECT(lwSame([lwLookUp(@"ERT1.gr", path, YES) objectForKey:@"ert1.gr"], @"Greek"), "An old one answers when a new one cannot be had");
+    [fm removeItemAtPath:path error:NULL];
+    EXPECT(!lwLookUp(@"ERT1.gr", path, YES) && ![fm fileExistsAtPath:path], "A failed fetch leaves nothing behind");
+    unsetenv("LUMEN_TV_CATALOG_BASE_URL");
+
+    // The window's filter, kept for the next time
+    NSString *state = [tmpRoot stringByAppendingPathComponent:@"languages"];
+    LWWatchController *ctrl = [[LWWatchController alloc] initWithStateDirectory:state recordingsDirectory:tmpRoot];
+    [[ctrl library] addOrUpdateSource:[LWSource sourceWithId:@"s" name:@"S" m3uLocation:@"/tmp/s.m3u" epgLocation:nil]];
+    [[ctrl library] replaceChannels:read forSourceId:@"s"];
+    [ctrl setLanguageFilter:@"Greek"];
+    EXPECT([[ctrl currentFilteredChannels] isEqual:[NSArray arrayWithObject:d]], "The window shows the channels of the language");
+    [ctrl flushCheckpointSilently];
+    [ctrl release];
+    ctrl = [[LWWatchController alloc] initWithStateDirectory:state recordingsDirectory:tmpRoot];
+    EXPECT([[ctrl languageFilter] isEqualToString:@"Greek"] && [[ctrl currentFilteredChannels] count] == 1, "The filter is kept");
+    [ctrl setLanguageFilter:nil];
+    EXPECT(![ctrl languageFilter] && [[ctrl currentFilteredChannels] count] == 4, "All Languages shows every channel");
+    [ctrl release];
+}
+
 int main(int argc, const char *argv[]) {
     NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     if (argc < 2) {
@@ -519,6 +661,8 @@ int main(int argc, const char *argv[]) {
                (unsigned long)[[fdel->playlist channels] count], (unsigned long)[fdel->guide totalPrograms]);
         unsetenv("LUMEN_TV_CATALOG_BASE_URL");
     }
+
+    testLanguages(httpBase, tmpRoot);
 
     // ------------------------------------------------------------------
     // 4. LWLibrary queries, EPG windows, favorites undo/redo, trash undo, checkpoint

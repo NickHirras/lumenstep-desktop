@@ -16,6 +16,7 @@
 #import "../kit/LumenCheckpoint.inc"
 #import "../kit/LumenField.inc"
 #import "../kit/LumenFormats.h"
+#import "../kit/LumenChoice.h"
 #import "../kit/LumenSend.inc"
 #include <math.h>
 #include <stdlib.h>
@@ -108,6 +109,11 @@ static void LWDrawChannelBadgeArt(NSRect rect, LWChannel *channel, CGFloat radiu
 - (void)reloadAllData;
 - (void)reloadChannelList;
 - (void)updateHeaderTitle;
+- (BOOL)hasLanguages;
+- (void)findLanguages;
+- (void)syncLanguageChoice;
+- (NSString *)noChannelsInLanguage:(NSString *)where;
+- (void)learnLanguageFromStream;
 - (void)updateTransportAndEPG;
 - (void)updateLifetimeActivities;
 - (void)syncAppearance;
@@ -179,6 +185,7 @@ static void LWDrawChannelBadgeArt(NSRect rect, LWChannel *channel, CGFloat radiu
     LWNavListView *navList;
     LMScrollView *channelScroll;
     LWChannelListView *channelList;
+    LMChoice *languageChoice; // over the channels, or in the bar of the guide
 
     LWStarterCatalogView *starterView;
     LWVideoStageView *videoStage;
@@ -226,6 +233,7 @@ static void LWDrawChannelBadgeArt(NSRect rect, LWChannel *channel, CGFloat radiu
     NSArray *channels;
 }
 - (void)reloadChannels:(NSArray *)list selectedId:(NSString *)selId;
+- (void)sizeToRows;
 - (void)updateSelectedChannelId:(NSString *)selId;
 @end
 
@@ -447,6 +455,12 @@ static void LWDrawChannelBadgeArt(NSRect rect, LWChannel *channel, CGFloat radiu
         unichar k = [chars length] ? [chars characterAtIndex:0] : 0;
         NSUInteger mods = [event modifierFlags];
         BOOL inText = [[self firstResponder] isKindOfClass:[NSText class]];
+
+        // An open list of languages takes every key: F goes to French, Escape closes it.
+        if (root && [root->languageChoice accessibilityExpanded]) {
+            [super sendEvent:event];
+            return;
+        }
 
         if (root && root->sourceSheet && ![root->sourceSheet isHidden]) {
             if (k == 27) {
@@ -930,7 +944,7 @@ static const CGFloat kLWChannelRowHeight = 52.0;
     BOOL fav = [controller->library isFavoriteChannelId:[ch channelId]];
     BOOL playing = [[controller playingChannel] isEqual:ch] && [controller->engine isPlaying];
     return [NSString stringWithFormat:@"%@, %@%@%@",
-        [ch name] ?: @"Channel",
+        LWChannelAndLanguage(ch),
         [prog title] ?: ([ch groupTitle] ?: @"Live"),
         fav ? @", Favorite" : @"",
         playing ? @", Playing" : @""];
@@ -943,10 +957,14 @@ static const CGFloat kLWChannelRowHeight = 52.0;
     for (LWChannel *ch in channels) {
         [keys addObject:[ch channelId] ?: @""];
     }
+    [self sizeToRows];
+    [self publishRows:keys selected:selId];
+}
+
+- (void)sizeToRows {
     CGFloat totalH = LMSpace2 + [channels count] * kLWChannelRowHeight + LMSpace2;
     NSSize parentSz = [[self superview] bounds].size;
     [self setFrameSize:NSMakeSize(MAX(120.0, parentSz.width), MAX(parentSz.height, totalH))];
-    [self publishRows:keys selected:selId];
 }
 
 - (void)updateSelectedChannelId:(NSString *)selId {
@@ -1153,8 +1171,18 @@ static const CGFloat kLWChannelRowHeight = 52.0;
         LWProgram *prog = [controller->library currentProgramForChannel:ch at:now];
         NSString *sub = [prog title] ? [prog title] : ([[ch groupTitle] length] ? [ch groupTitle] : @"Live TV");
         CGFloat subRight = showInlineTune ? (NSMinX(tuneRect) - LMSpace1) : (NSMinX(starRect) - LMSpace1);
+        // The language keeps its place at the end of the line, and what is on gives way to it.
+        CGFloat subW = subRight - textX;
+        NSString *language = [ch shortLanguage];
+        if (language) {
+            NSDictionary *face = [NSDictionary dictionaryWithObject:LMFont(LMTypeCaptionSize, NO) forKey:NSFontAttributeName];
+            CGFloat languageW = MIN(floor(subW * 0.5), ceil([language sizeWithAttributes:face].width) + 2.0);
+            LMDrawLabel(language, NSMakeRect(subRight - languageW, NSMinY(r) + 27.0, languageW, 16.0),
+                LMFont(LMTypeCaptionSize, NO), LMRawColor(p.mutedStrong));
+            subW -= languageW + LMSpace2;
+        }
         LMDrawLabel(sub,
-            NSMakeRect(textX, NSMinY(r) + 27.0, MAX(20.0, subRight - textX), 16.0),
+            NSMakeRect(textX, NSMinY(r) + 27.0, MAX(20.0, subW), 16.0),
             LMFont(LMTypeCaptionSize, NO),
             LMRawColor(p.mutedStrong));
 
@@ -2564,7 +2592,7 @@ static void LWHidePointerInFullScreen(NSWindow *window) {
         LMDrawLabel(badge, NSMakeRect(NSMinX(chipR) + 7.0, topOffset + 15.0, badgeW - 10.0, 16.0),
             LMFont(LMTypeCaptionSize, YES), LMRawColor(p.accentText));
 
-        NSString *header = [NSString stringWithFormat:@"%@ · Not playing yet", [sel name] ?: @"Channel"];
+        NSString *header = [NSString stringWithFormat:@"%@ · Not playing yet", LWChannelAndLanguage(sel)];
         LMDrawLabel(header, NSMakeRect(NSMaxX(chipR) + LMSpace2, topOffset + 14.0,
                                        MAX(20.0, titleRight - NSMaxX(chipR) - LMSpace2), 20.0),
             LMFont(LMTypeCaptionSize, YES), LMRawColor(p.mutedStrong));
@@ -2573,8 +2601,8 @@ static void LWHidePointerInFullScreen(NSWindow *window) {
                        [[[controller playingChannel] channelId] isEqualToString:[sel channelId]] &&
                        ([controller->engine state] != LWPlayerStopped || [controller->engine isConnecting]));
         NSString *header = [NSString stringWithFormat:@"%@ · %@",
-            [sel name] ?: @"Channel", active ? @"Now on Air" : @"Ready to Watch"];
-        if (!cur) header = [sel name] ?: @"Channel";
+            LWChannelAndLanguage(sel), active ? @"Now on Air" : @"Ready to Watch"];
+        if (!cur) header = LWChannelAndLanguage(sel);
         LMDrawLabel(header, NSMakeRect(inset, topOffset + 14.0, availW, 20.0),
             LMFont(LMTypeCaptionSize, YES), LMRawColor(p.accentText));
     }
@@ -3733,6 +3761,9 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
     [castTargetName release];
     [moviePositions release];
     [searchQuery release];
+    [languageFilter release];
+    [languageChoicesFor release];
+    [cachedFilterLanguage release];
     [preSearchChannelId release];
     [cachedFilteredChannels release];
     [cachedFilterScope release];
@@ -3802,6 +3833,7 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
     if (libDict) [d setObject:libDict forKey:@"library"];
     if (selectedScope) [d setObject:selectedScope forKey:@"selectedScope"];
     if (selectedChannelId) [d setObject:selectedChannelId forKey:@"selectedChannelId"];
+    if (languageFilter) [d setObject:languageFilter forKey:@"languageFilter"];
     [d setObject:[NSNumber numberWithInt:(int)workingMode] forKey:@"workingMode"];
     [d setObject:[NSNumber numberWithInt:(int)aspectMode] forKey:@"aspectMode"];
     // A movie can open without creating the library. Keep the old settings
@@ -3852,6 +3884,8 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
         [selectedScope release];
         selectedScope = [scope copy];
     }
+    id spoken = [saved objectForKey:@"languageFilter"];
+    if ([spoken isKindOfClass:[NSString class]] && [spoken length]) languageFilter = [spoken copy];
     id selCh = [saved objectForKey:@"selectedChannelId"];
     if ([selCh isKindOfClass:[NSString class]] && [selCh length]) {
         [selectedChannelId release];
@@ -4038,6 +4072,15 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
     [root->miniTransportBar setHidden:YES];
     [root addSubview:root->miniTransportBar];
 
+    root->languageChoice = [[[LMChoice alloc] initWithFrame:NSZeroRect pullsDown:NO] autorelease];
+    [root->languageChoice setFont:LMFont(LMTypeLabelSize, NO)];
+    [root->languageChoice setToolTip:@"Language"];
+    [root->languageChoice setShowsNotes:YES];
+    [root->languageChoice setTarget:self];
+    [root->languageChoice setAction:@selector(chooseLanguage:)];
+    [root->languageChoice setHidden:YES];
+    [root addSubview:root->languageChoice];
+
     // Source Sheet, Directory Sheet & Toast
     root->sourceSheet = [[[LWSourceSheetView alloc] initWithFrame:NSZeroRect controller:self] autorelease];
     [root->sourceSheet setHidden:YES];
@@ -4066,6 +4109,8 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
     [self syncAppearance];
     [self reloadAllData];
     [self seedDefaultSourceIfNeeded];
+    // Channels kept from before Watch knew about languages.
+    if (![fetcher isFetching] && ![self hasLanguages]) [self findLanguages];
 }
 
 // Thirty times a second while there is a picture to keep up with, ten while something plays or records out of sight.
@@ -4224,11 +4269,15 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
 - (void)explainNoChannels:(NSString **)title hint:(NSString **)hint {
     NSArray *sources = [library sources];
     if ([searchQuery length]) {
-        *title = @"No channels found";
-        *hint = @"Try another name, or press Esc to see them all.";
+        *title = languageFilter ? [self noChannelsInLanguage:@"found"] : @"No channels found";
+        *hint = languageFilter ? @"Try another name or language, or press Esc to clear the search."
+                               : @"Try another name, or press Esc to see them all.";
     } else if (![sources count]) {
         *title = @"No channels yet";
         *hint = @"Choose Find Channels to add free TV.";
+    } else if (languageFilter && [[library languagesInScope:selectedScope] count]) {
+        *title = [self noChannelsInLanguage:@"here"];
+        *hint = @"Choose All Languages to see the others.";
     } else if ([[library allChannels] count] && ![selectedScope hasPrefix:@"source:"]) {
         BOOL favorites = [selectedScope isEqualToString:@"favorites"];
         *title = favorites ? @"No favorites yet" : @"Nothing here yet";
@@ -4341,6 +4390,8 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
     CGFloat workTop = fullStage ? 0.0 : (headerH + tbHeight);
     NSRect workRect = NSMakeRect(0.0, workTop, w, MAX(0.0, h - workTop));
 
+    NSRect languageRect = NSZeroRect;
+    BOOL hasLanguages = !fullStage && !firstRun && (languageFilter || [self hasLanguages]);
     if (fullStage) {
         LMSidebarSuspend(root);
         [root->sidebarBtn setHidden:YES];
@@ -4395,9 +4446,16 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
 
         [root->channelScroll setHidden:!listVisible];
         if (listVisible) {
-            [root->channelScroll setFrame:cols.list];
-            NSSize ccs = [root->channelScroll contentSize];
-            [root->channelList setFrameSize:NSMakeSize(ccs.width, MAX(ccs.height, NSHeight([root->channelList frame])))];
+            NSRect listRect = cols.list;
+            if (hasLanguages) {
+                CGFloat strip = kLWLanguageHeight + LMSpace2;
+                languageRect = NSMakeRect(NSMinX(listRect) + LMSpace2, NSMinY(listRect) + LMSpace1,
+                                          MAX(1.0, NSWidth(listRect) - 2.0 * LMSpace2), kLWLanguageHeight);
+                listRect.origin.y += strip;
+                listRect.size.height = MAX(0.0, NSHeight(listRect) - strip);
+            }
+            [root->channelScroll setFrame:listRect];
+            [root->channelList sizeToRows];
         }
 
         BOOL showStarter = firstRun;
@@ -4475,8 +4533,14 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
                 [root->guideSplitter setHidden:NO];
                 [root->guideSplitter setFrame:NSMakeRect(dx, dy + stageH + transH, dw, splitH)];
                 [root->guideView setHidden:NO];
+                root->guideView->hasLanguages = hasLanguages;
                 [root->guideView setFrame:NSMakeRect(dx, dy + stageH + transH + splitH,
                                                      dw, MAX(0.0, dh - stageH - transH - splitH))];
+                [root->guideView layoutSubviews];
+                if (hasLanguages) {
+                    languageRect = NSOffsetRect(root->guideView->languageRect,
+                        NSMinX([root->guideView frame]), NSMinY([root->guideView frame]));
+                }
             }
         } else {
             [root->starterView setHidden:YES];
@@ -4497,6 +4561,10 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
             }
         }
     }
+
+    // Once, at the end: a control that is hidden for a moment loses the keyboard.
+    if (!NSIsEmptyRect(languageRect)) [root->languageChoice setFrame:languageRect];
+    [root->languageChoice setHidden:NSIsEmptyRect(languageRect)];
 
     if (root->sourceSheet && ![root->sourceSheet isHidden]) {
         [root->sourceSheet setFrame:NSMakeRect(0.0, headerH, w, MAX(0.0, h - headerH))];
@@ -4532,11 +4600,14 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
         cachedFilterRevision == libRev &&
         cachedFilterScope && [cachedFilterScope isEqualToString:scope] &&
         cachedFilterQuery && [cachedFilterQuery isEqualToString:query] &&
+        (cachedFilterLanguage == languageFilter || [cachedFilterLanguage isEqualToString:languageFilter]) &&
         (![query length] || (now - cachedFilterAt) < 15.0)) {
         return cachedFilteredChannels;
     }
 
-    NSArray *fresh = [library channelsMatchingScope:scope query:query] ?: [NSArray array];
+    NSArray *fresh = [library channelsMatchingScope:scope query:query language:languageFilter] ?: [NSArray array];
+    [cachedFilterLanguage release];
+    cachedFilterLanguage = [languageFilter copy];
     [cachedFilteredChannels release];
     cachedFilteredChannels = [fresh retain];
     cachedFilterRevision = libRev;
@@ -4572,6 +4643,7 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
 - (void)reloadChannelList {
     LWRootView *root = [self rootView];
     if (!root) return;
+    [self syncLanguageChoice];
     NSArray *visible = [self currentFilteredChannels];
     if (!selectedChannelId && [visible count]) {
         selectedChannelId = [[[visible objectAtIndex:0] channelId] copy];
@@ -4591,6 +4663,124 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
     [root->directorySheet refreshState];
     [self updateHeaderTitle];
     [self layoutViews];
+}
+
+// ---- Languages ----
+
+- (NSString *)languageFilter { return languageFilter; }
+
+- (NSString *)noChannelsInLanguage:(NSString *)where {
+    if ([languageFilter isEqualToString:LWLanguageNotListed]) {
+        return [NSString stringWithFormat:@"No channels without a language %@", where];
+    }
+    return [NSString stringWithFormat:@"No %@ channels %@", languageFilter, where];
+}
+
+- (BOOL)hasLanguages {
+    for (LWChannel *ch in [library allChannels]) if ([[ch languages] count]) return YES;
+    return NO;
+}
+
+- (void)findLanguages {
+    if (![stateDirectory length]) return;
+    NSMutableSet *identifiers = [NSMutableSet set];
+    for (LWChannel *ch in [library allChannels]) {
+        // The public list's identifiers end in a country: "ert1.gr", "euronews.fr@English".
+        if (![ch languagesFromList] && [[ch tvgId] rangeOfString:@"."].location != NSNotFound) [identifiers addObject:[ch tvgId]];
+    }
+    // Someone who only has lists of their own never asked for anything from the public one.
+    BOOL published = NO;
+    for (LWSource *src in [library sources]) published = published || [LWPublicCatalog publishesList:[src m3uLocation]];
+    [fetcher findLanguagesOf:identifiers
+                   tablePath:[stateDirectory stringByAppendingPathComponent:@"channel-languages.tsv"]
+                 mayDownload:published];
+}
+
+- (void)sourceFetcher:(LWSourceFetcher *)f didFindLanguages:(NSDictionary *)byIdentifier {
+    (void)f;
+    if (![library applyLanguages:byIdentifier]) return;
+    [self reloadAllData];
+    [self checkpointSoon];
+}
+
+// A channel nobody gives a language for may name the ones of its sound once it plays.
+- (void)learnLanguageFromStream {
+    LWChannel *ch = [self playingChannel];
+    if (!ch || [[ch languages] count] || ![engine isPlaying]) return;
+    // It would leave the list while someone watches it.
+    if ([languageFilter isEqualToString:LWLanguageNotListed]) return;
+    NSMutableArray *names = [NSMutableArray array];
+    for (LWTrackInfo *track in [engine audioTracks]) {
+        NSString *name = LWLanguageName([track language]);
+        if (name && ![names containsObject:name]) [names addObject:name];
+    }
+    if (![library setLanguages:names ofUnlistedChannel:ch]) return;
+    [self reloadAllData];
+    [self checkpointSoon];
+}
+
+- (void)syncLanguageChoice {
+    LWRootView *root = [self rootView];
+    if (!root) return;
+    NSString *scope = selectedScope ?: @"all";
+    NSString *made = [NSString stringWithFormat:@"%lu/%@/%@", (unsigned long)([scope isEqualToString:@"recent"]
+        ? [library revision] : [library catalogRevision]), scope, languageFilter ?: @""];
+    if ([made isEqualToString:languageChoicesFor]) return;
+    [languageChoicesFor release];
+    languageChoicesFor = [made copy];
+
+    NSCountedSet *spoken = [library languagesInScope:scope];
+    NSMutableSet *names = [NSMutableSet setWithSet:spoken];
+    if (languageFilter) [names addObject:languageFilter];
+    [names removeObject:LWLanguageNotListed];
+    NSMutableArray *order = [NSMutableArray arrayWithArray:[[names allObjects] sortedArrayUsingSelector:@selector(caseInsensitiveCompare:)]];
+    if ([spoken countForObject:LWLanguageNotListed] || [languageFilter isEqualToString:LWLanguageNotListed]) {
+        [order addObject:LWLanguageNotListed];
+    }
+    LMChoice *choice = root->languageChoice;
+    [choice removeAllItems];
+    [choice addItemWithTitle:@"All Languages"];
+    for (NSString *name in order) {
+        [choice addItemWithTitle:name];
+        [[choice lastItem] setRepresentedObject:[NSString stringWithFormat:@"%lu", (unsigned long)[spoken countForObject:name]]];
+    }
+    [choice selectItemAtIndex:languageFilter ? (NSInteger)[order indexOfObject:languageFilter] + 1 : 0];
+    [choice setNeedsDisplay:YES];
+}
+
+- (void)setLanguageFilter:(NSString *)language {
+    if (![language length]) language = nil;
+    if (language == languageFilter || [language isEqualToString:languageFilter]) return;
+    NSString *chosen = [language copy];
+    [languageFilter release];
+    languageFilter = chosen;
+    // What the details and the commands are about must be in the list. The channel that plays keeps playing.
+    NSArray *visible = [self currentFilteredChannels];
+    LWChannel *selected = selectedChannelId ? [library channelForId:selectedChannelId] : nil;
+    if ([visible count] && (!selected || ![visible containsObject:selected])) {
+        [selectedChannelId release];
+        selectedChannelId = [[[visible objectAtIndex:0] channelId] copy];
+    }
+    [self reloadAllData];
+    [self checkpointSoon];
+}
+
+- (void)chooseLanguage:(id)sender {
+    LMChoice *choice = [self rootView]->languageChoice;
+    if (sender == choice) {
+        NSInteger index = [choice indexOfSelectedItem];
+        [self setLanguageFilter:index > 0 ? [choice itemTitleAtIndex:index] : nil];
+        return;
+    }
+    // From the menu bar: the choice opens where it stands.
+    if ([choice isHidden]) {
+        if (fullScreenMode) [self toggleFullScreen:sender];
+        else if (theatreMode) [self toggleTheatreMode:sender];
+        if (workingMode == LWModeRecordings) [self switchToLiveMode:nil];
+        if (workingMode == LWModeLive) compactPane = LMList;
+        [self layoutViews];
+    }
+    if (![choice isHidden]) [choice mouseDown:nil];
 }
 
 - (void)updateHeaderTitle {
@@ -5414,6 +5604,7 @@ static NSString *LMCastContentTypeForPath(NSString *pathOrURL) {
 
     if (ev & LWEnginePollState) {
         if (playingMoviePath && [engine isPaused]) [self checkpointSoon];
+        [self learnLanguageFromStream];
         [self updateHeaderTitle];
         [self updateTransportAndEPG];
         [self updateLifetimeActivities];
@@ -6323,6 +6514,7 @@ static NSString *LMCastContentTypeForPath(NSString *pathOrURL) {
     }
     [self reloadAllData];
     [self checkpointSoon];
+    if (![fetcher isFetching]) [self findLanguages];
 }
 
 // ---- Channels, Favorites, Clipboard, Undo/Redo ----
@@ -6479,6 +6671,11 @@ static NSString *LMCastContentTypeForPath(NSString *pathOrURL) {
     if (sel_isEqual(a, @selector(toggleFullScreen:)) && moviePresentation) {
         [item setTitle:LMWindowIsFullScreen(movieWindow) ? @"Exit Full Screen" : @"Enter Full Screen"];
         return [self isMovieWindowVisible] && LMWindowSupportsFullScreen();
+    }
+    if (sel_isEqual(a, @selector(chooseLanguage:))) {
+        LWRootView *root = [self rootView];
+        return root && ![self isFirstRun] && [root->sourceSheet isHidden] && [root->directorySheet isHidden] &&
+            (languageFilter || [self hasLanguages]);
     }
     if (sel_isEqual(a, @selector(showAudioTrackMenu:))) return [[engine audioTracks] count] > 0;
     if (sel_isEqual(a, @selector(showSubtitleTrackMenu:))) return [[engine subtitleTracks] count] > 0;
@@ -6879,6 +7076,7 @@ static NSString *LMCastContentTypeForPath(NSString *pathOrURL) {
         ([ch name] ?: @""), @"name",
         ([ch channelNumber] ?: @""), @"number",
         ([ch groupTitle] ?: @""), @"group",
+        ([ch languages] ?: [NSArray array]), @"languages",
         ([ch sourceId] ?: @""), @"source_id",
         ([src name] ?: @""), @"source_name",
         ([ch tvgId] ?: @""), @"tvg_id",
@@ -7020,6 +7218,8 @@ static NSString *LMCastContentTypeForPath(NSString *pathOrURL) {
         [NSNumber numberWithBool:[self isChannelBadgeShown]], @"channel_badge_visible",
         (selectedScope ?: @"all"), @"selected_scope",
         (searchQuery ?: @""), @"search_query",
+        (languageFilter ?: @""), @"language_filter",
+        [NSNumber numberWithUnsignedInteger:[[self currentFilteredChannels] count]], @"visible_channel_count",
         [self mcpPlayerStateString], @"player_state",
         [NSNumber numberWithBool:[self hasPendingChannelOpen]], @"pending_switch",
         (LWRedactStreamURL([engine errorMessage]) ?: @""), @"error_message",
@@ -7080,7 +7280,12 @@ static NSString *LMCastContentTypeForPath(NSString *pathOrURL) {
         if (maxRes < 1) maxRes = 1;
         if (maxRes > 100) maxRes = 100;
 
-        NSArray *matched = [library channelsMatchingScope:scope query:query];
+        NSString *spoken = [[safeArgs objectForKey:@"language"] isKindOfClass:[NSString class]]
+            ? [safeArgs objectForKey:@"language"] : nil;
+        NSArray *languages = LWLanguageNames(spoken);
+
+        NSArray *matched = [library channelsMatchingScope:scope query:query language:
+            [languages count] ? [languages objectAtIndex:0] : spoken];
         NSString *grpLow = [groupFilter length] ? [groupFilter lowercaseString] : nil;
         NSMutableArray *items = [NSMutableArray array];
         NSUInteger totalMatched = 0;

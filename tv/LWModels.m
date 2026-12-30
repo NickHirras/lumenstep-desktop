@@ -284,53 +284,9 @@ static NSString *LWLookupCountryName(NSString *code) {
     return nil;
 }
 
-static NSString *LWLookupLanguageName(NSString *code) {
-    NSString *low = [LWTrimString(code) lowercaseString];
-    if ([low length] < 2 || [low length] > 3) return nil;
-    static const struct { const char *lc; const char *name; } kLangs[] = {
-        {"el", "Greek"}, {"ell", "Greek"}, {"gre", "Greek"},
-        {"en", "English"}, {"eng", "English"},
-        {"es", "Spanish"}, {"spa", "Spanish"},
-        {"fr", "French"}, {"fra", "French"}, {"fre", "French"},
-        {"de", "German"}, {"deu", "German"}, {"ger", "German"},
-        {"it", "Italian"}, {"ita", "Italian"},
-        {"pt", "Portuguese"}, {"por", "Portuguese"},
-        {"nl", "Dutch"}, {"nld", "Dutch"}, {"dut", "Dutch"},
-        {"pl", "Polish"}, {"pol", "Polish"},
-        {"ro", "Romanian"}, {"ron", "Romanian"}, {"rum", "Romanian"},
-        {"tr", "Turkish"}, {"tur", "Turkish"},
-        {"ru", "Russian"}, {"rus", "Russian"},
-        {"uk", "Ukrainian"}, {"ukr", "Ukrainian"},
-        {"ar", "Arabic"}, {"ara", "Arabic"},
-        {"he", "Hebrew"}, {"heb", "Hebrew"},
-        {"hi", "Hindi"}, {"hin", "Hindi"},
-        {"ja", "Japanese"}, {"jpn", "Japanese"},
-        {"ko", "Korean"}, {"kor", "Korean"},
-        {"zh", "Chinese"}, {"zho", "Chinese"}, {"chi", "Chinese"},
-        {"sv", "Swedish"}, {"swe", "Swedish"},
-        {"no", "Norwegian"}, {"nor", "Norwegian"},
-        {"da", "Danish"}, {"dan", "Danish"},
-        {"fi", "Finnish"}, {"fin", "Finnish"},
-        {"cs", "Czech"}, {"ces", "Czech"}, {"cze", "Czech"},
-        {"hu", "Hungarian"}, {"hun", "Hungarian"},
-        {"bg", "Bulgarian"}, {"bul", "Bulgarian"},
-        {"sr", "Serbian"}, {"srp", "Serbian"},
-        {"hr", "Croatian"}, {"hrv", "Croatian"},
-        {"sq", "Albanian"}, {"sqi", "Albanian"}, {"alb", "Albanian"}
-    };
-    const char *cstr = [low UTF8String];
-    for (size_t i = 0; i < sizeof(kLangs) / sizeof(kLangs[0]); i++) {
-        if (strcmp(cstr, kLangs[i].lc) == 0) {
-            return [NSString stringWithUTF8String:kLangs[i].name];
-        }
-    }
-    NSLocale *en = [[[NSLocale alloc] initWithLocaleIdentifier:@"en_US"] autorelease];
-    NSString *locName = [en displayNameForKey:NSLocaleLanguageCode value:low];
-    if ([locName length] && ![[locName lowercaseString] isEqualToString:low]) {
-        return [locName capitalizedString];
-    }
-    return nil;
-}
+NSString *const LWLanguageNotListed = @"Not Listed";
+
+#include "LWLanguages.inc"
 
 static BOOL LWIsGenericPlaylistToken(NSString *tok) {
     NSString *low = [LWTrimString(tok) lowercaseString];
@@ -469,7 +425,7 @@ static NSString *LWHumanizePlaylistSlug(NSString *rawSlug) {
     }
     if ([parentSeg isEqualToString:@"languages"] || [parentSeg isEqualToString:@"language"] ||
         [parentSeg isEqualToString:@"lang"]) {
-        NSString *lang = LWLookupLanguageName(stem);
+        NSString *lang = LWLanguageName(stem);
         if (lang) return lang;
     }
     if ([parentSeg isEqualToString:@"subdivisions"] || [parentSeg isEqualToString:@"regions"]) {
@@ -661,6 +617,26 @@ typedef struct {
 
 @implementation LWPublicCatalog
 
+// Where a test keeps its own copy of what the public lists serve.
+static NSString *LWCatalogOverride(void) {
+    const char *base = getenv("LUMEN_TV_CATALOG_BASE_URL");
+    NSString *trimmed = base ? LWTrimString([NSString stringWithUTF8String:base]) : @"";
+    while ([trimmed hasSuffix:@"/"]) trimmed = [trimmed substringToIndex:[trimmed length] - 1];
+    return [trimmed length] ? trimmed : nil;
+}
+
++ (NSString *)languagesURL {
+    return [LWCatalogOverride() stringByAppendingString:@"/feeds.json"] ?: @"https://iptv-org.github.io/api/feeds.json";
+}
+
++ (BOOL)publishesList:(NSString *)location {
+    NSString *address = [LWTrimString(location) lowercaseString], *base = [LWCatalogOverride() lowercaseString];
+    if (base && [address hasPrefix:[base stringByAppendingString:@"/"]]) return YES;
+    return [address hasPrefix:@"https://iptv-org.github.io/"] ||
+        [address hasPrefix:@"https://raw.githubusercontent.com/iptv-org/"] ||
+        [address hasPrefix:@"https://raw.githubusercontent.com/free-tv/"];
+}
+
 + (NSArray *)allEntries {
     static const LWCatalogEntrySpec specs[] = {
         {
@@ -795,18 +771,7 @@ typedef struct {
         }
     };
 
-    NSString *overrideStr = nil;
-    const char *overrideBase = getenv("LUMEN_TV_CATALOG_BASE_URL");
-    if (overrideBase && overrideBase[0] != '\0') {
-        NSString *trimmed = LWTrimString([NSString stringWithUTF8String:overrideBase]);
-        while ([trimmed hasSuffix:@"/"]) {
-            trimmed = [trimmed substringToIndex:[trimmed length] - 1];
-        }
-        if ([trimmed length] > 0) {
-            overrideStr = trimmed;
-        }
-    }
-
+    NSString *overrideStr = LWCatalogOverride();
     NSUInteger count = sizeof(specs) / sizeof(specs[0]);
     NSMutableArray *entries = [NSMutableArray arrayWithCapacity:count];
     for (NSUInteger i = 0; i < count; i++) {
@@ -889,6 +854,7 @@ typedef struct {
     [streamURI release];
     [userAgent release];
     [httpReferrer release];
+    [languages release];
     [searchFold release];
     free(searchFoldUTF8);
     [cachedEPGKey release];
@@ -919,6 +885,12 @@ typedef struct {
     if ([cd respondsToSelector:@selector(integerValue)]) [ch setCatchupDays:[cd integerValue]];
     id rad = [plist objectForKey:@"radio"];
     if ([rad respondsToSelector:@selector(boolValue)]) [ch setRadio:[rad boolValue]];
+    id spoken = [plist objectForKey:@"languages"];
+    if ([spoken isKindOfClass:[NSArray class]]) {
+        for (id language in spoken) if (![language isKindOfClass:[NSString class]]) return ch;
+        id own = [plist objectForKey:@"languagesFromList"];
+        [ch setLanguages:spoken fromList:[own respondsToSelector:@selector(boolValue)] && [own boolValue]];
+    }
     return ch;
 }
 
@@ -937,6 +909,8 @@ typedef struct {
     if ([httpReferrer length]) [d setObject:httpReferrer forKey:@"httpReferrer"];
     [d setObject:[NSNumber numberWithInteger:catchupDays] forKey:@"catchupDays"];
     [d setObject:[NSNumber numberWithBool:radio] forKey:@"radio"];
+    if ([languages count]) [d setObject:languages forKey:@"languages"];
+    if (languagesFromList) [d setObject:[NSNumber numberWithBool:YES] forKey:@"languagesFromList"];
     return d;
 }
 
@@ -979,12 +953,33 @@ typedef struct {
     return @"TV";
 }
 
+- (NSArray *)languages { return languages; }
+- (BOOL)languagesFromList { return languagesFromList; }
+- (void)setLanguages:(NSArray *)value fromList:(BOOL)own {
+    NSArray *c = [value count] ? [value copy] : nil;
+    [languages release];
+    languages = c;
+    languagesFromList = own && c;
+    [searchFold release];
+    searchFold = nil;
+    free(searchFoldUTF8);
+    searchFoldUTF8 = NULL;
+}
+- (NSString *)languageLine {
+    return [languages componentsJoinedByString:@", "];
+}
+- (NSString *)shortLanguage {
+    if ([languages count] < 2) return [languages lastObject];
+    return [NSString stringWithFormat:@"%@ +%lu", [languages objectAtIndex:0], (unsigned long)[languages count] - 1];
+}
+
 - (NSString *)searchFold {
     if (!searchFold) {
-        searchFold = [[NSString stringWithFormat:@"%@\n%@\n%@",
+        searchFold = [[NSString stringWithFormat:@"%@\n%@\n%@\n%@",
             [name ?: @"" lowercaseString],
             [groupTitle ?: @"" lowercaseString],
-            [channelNumber ?: @"" lowercaseString]] retain];
+            [channelNumber ?: @"" lowercaseString],
+            [[self languageLine] ?: @"" lowercaseString]] retain];
     }
     return searchFold;
 }
@@ -1500,6 +1495,7 @@ static LWChannel *LWDirectChannel(NSString *uri, NSString *sourceId) {
     NSString *pendingChno = nil;
     NSString *pendingLogo = nil;
     NSString *pendingGroup = nil;
+    NSArray *pendingLanguages = nil;
     NSString *pendingUA = nil;
     NSString *pendingRef = nil;
     NSInteger pendingCatchup = 0;
@@ -1568,6 +1564,7 @@ static LWChannel *LWDirectChannel(NSString *uri, NSString *sourceId) {
                 NSString *rawLogo = LWTrimString([attrs objectForKey:@"tvg-logo"]);
                 pendingLogo = [rawLogo length] ? LWResolveLocation(rawLogo, basePath, baseURL) : @"";
                 pendingGroup = LWTrimString([attrs objectForKey:@"group-title"]);
+                pendingLanguages = LWLanguageNames([attrs objectForKey:@"tvg-language"]);
 
                 NSString *uaAttr = LWTrimString([attrs objectForKey:@"user-agent"]);
                 if ([uaAttr length]) pendingUA = uaAttr;
@@ -1694,6 +1691,8 @@ static LWChannel *LWDirectChannel(NSString *uri, NSString *sourceId) {
             [ch setHttpReferrer:(pendingRef ?: @"")];
             [ch setCatchupDays:pendingCatchup];
             [ch setRadio:pendingRadio];
+            [ch setLanguages:pendingLanguages fromList:YES];
+            if (![[ch languages] count]) [ch setLanguages:LWLanguagesInGroup(pendingGroup) fromList:NO];
             [channels addObject:ch];
         } else {
             [warnings addObject:@"Skipped empty stream URI entry"];
@@ -1706,6 +1705,7 @@ static LWChannel *LWDirectChannel(NSString *uri, NSString *sourceId) {
         pendingChno = nil;
         pendingLogo = nil;
         pendingGroup = nil;
+        pendingLanguages = nil;
         pendingUA = nil;
         pendingRef = nil;
         pendingCatchup = 0;
@@ -1739,6 +1739,10 @@ static LWChannel *LWDirectChannel(NSString *uri, NSString *sourceId) {
         }
         if ([[ch groupTitle] length]) {
             [out appendFormat:@" group-title=\"%@\"", LWSanitizeM3UAttrValue([ch groupTitle])];
+        }
+        if ([[ch languages] count]) {
+            [out appendFormat:@" tvg-language=\"%@\"",
+                LWSanitizeM3UAttrValue([[ch languages] componentsJoinedByString:@";"])];
         }
         if ([ch catchupDays] > 0) {
             [out appendFormat:@" catchup-days=\"%ld\"", (long)[ch catchupDays]];
@@ -2216,8 +2220,15 @@ static NSComparisonResult LWProgramStartCompare(id a, id b, void *ctx) {
     NSString *autoEPGLocation;
     BOOL ignoreEmbeddedEPG;
     BOOL offlineOnly;
+    BOOL compressed; // ask the website to send it in less
     BOOL canceled;
     NSTask *activeTask;
+
+    // For the languages of channels
+    NSSet *identifiers;
+    NSString *tablePath;
+    BOOL mayDownload;
+    NSDictionary *languages;
 
     LWM3UParseResult *playlist;
     LWXMLTVParseResult *guide;
@@ -2236,6 +2247,9 @@ static NSComparisonResult LWProgramStartCompare(id a, id b, void *ctx) {
     [epgLocation release];
     [autoEPGLocation release];
     [activeTask release];
+    [identifiers release];
+    [tablePath release];
+    [languages release];
     [playlist release];
     [guide release];
     [errorMessage release];
@@ -2310,6 +2324,9 @@ static NSComparisonResult LWProgramStartCompare(id a, id b, void *ctx) {
         [job cancel];
     }
     [activeTasks removeAllObjects];
+    [languageJob cancel];
+    [languageJob release];
+    languageJob = nil;
 }
 
 // What curl's exit status means for the person who gave the link.
@@ -2343,12 +2360,18 @@ static NSString *LWDownloadProblem(int status, NSString *said) {
     [task setLaunchPath:@"/usr/bin/curl"];
     // The address can come from a list on a website: no ranges in it, no other protocols, and nothing from ~/.curlrc.
     // A big guide on a slow line may take minutes, so what ends a download is that nothing arrives.
-    [task setArguments:[NSArray arrayWithObjects:
+    NSArray *arguments = [NSArray arrayWithObjects:
         @"-q", @"-g", @"-fsSL",
         @"--proto", @"=http,https", @"--proto-redir", @"=http,https", @"--max-redirs", @"8",
         @"--connect-timeout", @"15", @"--speed-limit", @"200", @"--speed-time", @"20", @"--max-time", @"600",
         @"--max-filesize", [NSString stringWithFormat:@"%u", LW_MAX_DOWNLOAD],
-        @"--retry", @"1", @"-A", @"LumenWatch/1.0", @"--", address, nil]];
+        @"--retry", @"1", @"-A", @"LumenWatch/1.0", @"--", address, nil];
+    if (job && job->compressed) {
+        arguments = [[arguments subarrayWithRange:NSMakeRange(0, 1)] arrayByAddingObjectsFromArray:
+            [[NSArray arrayWithObject:@"--compressed"] arrayByAddingObjectsFromArray:
+                [arguments subarrayWithRange:NSMakeRange(1, [arguments count] - 1)]]];
+    }
+    [task setArguments:arguments];
     [task setStandardInput:[NSFileHandle fileHandleWithNullDevice]];
     [task setStandardOutput:outPipe];
     [task setStandardError:errPipe];
@@ -2558,6 +2581,59 @@ static NSString *LWNoChannelsReason(NSData *data) {
                       error:job->errorMessage];
 }
 
+// ---- Languages ----
+
+#define LW_LANGUAGES_KEPT (14.0 * 86400.0)
+
+- (void)findLanguagesOf:(NSSet *)identifiers tablePath:(NSString *)path mayDownload:(BOOL)mayDownload {
+    [languageJob cancel];
+    [languageJob release];
+    languageJob = nil;
+    if (![identifiers count] || ![path length]) return;
+    languageJob = [[LWSourceFetchJob alloc] init];
+    languageJob->identifiers = [identifiers copy];
+    languageJob->tablePath = [path copy];
+    languageJob->mayDownload = mayDownload;
+    languageJob->offlineOnly = offlineOnly;
+    languageJob->compressed = YES;
+    [NSThread detachNewThreadSelector:@selector(languageWorker:) toTarget:self withObject:languageJob];
+}
+
+- (void)languageWorker:(LWSourceFetchJob *)job {
+    NSAutoreleasePool *pool = [NSAutoreleasePool new];
+    NSDate *written = [[[NSFileManager defaultManager] attributesOfItemAtPath:job->tablePath error:NULL] fileModificationDate];
+    NSData *table = written ? [NSData dataWithContentsOfFile:job->tablePath] : nil;
+    if (job->mayDownload && (![table length] || fabs([written timeIntervalSinceNow]) > LW_LANGUAGES_KEPT)) {
+        NSString *why = nil;
+        NSData *json = [LWSourceFetcher loadLocationSynchronously:[LWPublicCatalog languagesURL]
+                                                      offlineOnly:job->offlineOnly
+                                                     resolvedPath:NULL
+                                                            error:&why
+                                                          jobHook:job];
+        NSData *fresh = json && ![job isCanceled] ? LWLanguageTable(json) : nil;
+        if ([fresh length]) {
+            table = fresh;
+            if (![fresh writeToFile:job->tablePath atomically:YES]) NSLog(@"Watch: could not keep the languages of channels");
+        } else if (![job isCanceled]) {
+            // Nobody asked for this, so nobody is told. An older table still serves.
+            NSLog(@"Watch: no languages of channels: %@", why ?: @"nothing in it");
+        }
+    }
+    if ([table length] && ![job isCanceled]) job->languages = [LWLanguagesInTable(table, job->identifiers) retain];
+    [self performSelectorOnMainThread:@selector(languagesFound:) withObject:job waitUntilDone:NO];
+    [pool drain];
+}
+
+- (void)languagesFound:(LWSourceFetchJob *)job {
+    if (job != languageJob) return;
+    [[job retain] autorelease];
+    [languageJob release];
+    languageJob = nil;
+    if ([job->languages count] && [delegate respondsToSelector:@selector(sourceFetcher:didFindLanguages:)]) {
+        [delegate sourceFetcher:self didFindLanguages:job->languages];
+    }
+}
+
 @end
 
 // ============================================================================
@@ -2700,8 +2776,10 @@ typedef enum {
     channelsPersistRevision++;
     NSString *sid = sourceId ?: @"";
     NSMutableArray *kept = [NSMutableArray arrayWithCapacity:[channels count]];
+    NSMutableDictionary *spoken = [NSMutableDictionary dictionary];
     for (LWChannel *ch in channels) {
         if ([[ch sourceId] isEqualToString:sid]) {
+            if ([[ch languages] count] && ![ch languagesFromList]) [spoken setObject:[ch languages] forKey:[ch channelId]];
             [channelById removeObjectForKey:[ch channelId]];
         } else {
             [kept addObject:ch];
@@ -2714,6 +2792,8 @@ typedef enum {
         if (![ch isKindOfClass:[LWChannel class]]) continue;
         if (![[ch channelId] length]) continue;
         if (![[ch sourceId] length] && [sid length]) [ch setSourceId:sid];
+        // What was found out about a channel stays with it until it is looked up again.
+        if (![[ch languages] count]) [ch setLanguages:[spoken objectForKey:[ch channelId]] fromList:NO];
         (void)[ch searchFold];
         [channels addObject:ch];
         [channelById setObject:ch forKey:[ch channelId]];
@@ -2724,6 +2804,41 @@ typedef enum {
     if (src) {
         [src setChannelCount:addedCount];
     }
+}
+
+- (BOOL)applyLanguages:(NSDictionary *)byIdentifier {
+    BOOL changed = NO;
+    for (LWChannel *ch in channels) {
+        if ([ch languagesFromList]) continue;
+        NSArray *names = [byIdentifier objectForKey:[[ch tvgId] lowercaseString] ?: @""];
+        if (![names count] || [names isEqualToArray:[ch languages]]) continue;
+        [ch setLanguages:names fromList:NO];
+        changed = YES;
+    }
+    if (changed) {
+        revision++;
+        catalogRevision++;
+        channelsPersistRevision++;
+    }
+    return changed;
+}
+
+- (BOOL)setLanguages:(NSArray *)names ofUnlistedChannel:(LWChannel *)channel {
+    if (![names count] || !channel || [[channel languages] count]) return NO;
+    [channel setLanguages:names fromList:NO];
+    revision++;
+    catalogRevision++;
+    channelsPersistRevision++;
+    return YES;
+}
+
+- (NSCountedSet *)languagesInScope:(NSString *)scopeKey {
+    NSCountedSet *spoken = [NSCountedSet set];
+    for (LWChannel *ch in [self channelsInScope:scopeKey]) {
+        if ([[ch languages] count]) [spoken addObjectsFromArray:[ch languages]];
+        else [spoken addObject:LWLanguageNotListed];
+    }
+    return spoken;
 }
 
 - (void)mergeEPGResult:(LWXMLTVParseResult *)epg forSourceId:(NSString *)sourceId {
@@ -2801,8 +2916,7 @@ typedef enum {
     return [[cachedGroupCounts retain] autorelease];
 }
 
-- (NSArray *)channelsMatchingScope:(NSString *)scopeKey query:(NSString *)query {
-    filterEvaluationCount++;
+- (NSArray *)channelsInScope:(NSString *)scopeKey {
     NSMutableArray *scoped = [NSMutableArray array];
     NSString *scope = LWTrimString(scopeKey);
 
@@ -2830,6 +2944,24 @@ typedef enum {
         }
     } else {
         [scoped addObjectsFromArray:channels];
+    }
+    return scoped;
+}
+
+- (NSArray *)channelsMatchingScope:(NSString *)scopeKey query:(NSString *)query {
+    return [self channelsMatchingScope:scopeKey query:query language:nil];
+}
+
+- (NSArray *)channelsMatchingScope:(NSString *)scopeKey query:(NSString *)query language:(NSString *)language {
+    filterEvaluationCount++;
+    NSArray *scoped = [self channelsInScope:scopeKey];
+    if ([language length]) {
+        BOOL notListed = [language isEqualToString:LWLanguageNotListed];
+        NSMutableArray *spoken = [NSMutableArray array];
+        for (LWChannel *ch in scoped) {
+            if (notListed ? ![[ch languages] count] : [[ch languages] containsObject:language]) [spoken addObject:ch];
+        }
+        scoped = spoken;
     }
 
     NSString *q = LWTrimString(query);

@@ -10,6 +10,18 @@ typedef enum {
     LWRecordingCanceled = 3
 } LWRecordingStatus;
 
+// ---- Languages ----
+
+// A language in English from its code, with or without a region ("es", "spa", "es-MX"). nil for no language or no code.
+NSString *LWLanguageName(NSString *code);
+// The languages in what a list says of a channel: codes or names between semicolons or commas.
+NSArray *LWLanguageNames(NSString *list);
+// What Watch keeps of the public list of feeds, and what that says of these identifiers (tvg-id), in small letters.
+NSData *LWLanguageTable(NSData *feedsJSON);
+NSDictionary *LWLanguagesInTable(NSData *table, NSSet *identifiers);
+// Stands for the channels nobody gives a language for.
+extern NSString *const LWLanguageNotListed;
+
 @interface LWSource : NSObject {
     NSString *sourceId;
     NSString *name;
@@ -93,6 +105,9 @@ typedef enum {
 + (NSArray *)topicEntries;
 + (NSArray *)recommendedStarterEntries;
 + (LWCatalogEntry *)entryForId:(NSString *)entryId;
+// Which languages the channels of these lists have is published apart from the lists.
++ (NSString *)languagesURL;
++ (BOOL)publishesList:(NSString *)location;
 @end
 
 @class LWProgram;
@@ -119,6 +134,8 @@ typedef enum {
     NSTimeInterval cachedProgramValidUntil;
     NSInteger catchupDays;
     BOOL radio;
+    NSArray *languages;
+    BOOL languagesFromList;
 }
 + (LWChannel *)fromPropertyList:(NSDictionary *)plist;
 - (NSDictionary *)propertyList;
@@ -160,6 +177,12 @@ typedef enum {
 - (void)setCatchupDays:(NSInteger)value;
 - (BOOL)isRadio;
 - (void)setRadio:(BOOL)value;
+// Names in English, the first language first. nil when nobody says. What the list itself says is never replaced.
+- (NSArray *)languages;
+- (BOOL)languagesFromList;
+- (void)setLanguages:(NSArray *)value fromList:(BOOL)own;
+- (NSString *)languageLine;  // "French, English"
+- (NSString *)shortLanguage; // "French +1"
 @end
 
 @interface LWProgram : NSObject {
@@ -298,11 +321,17 @@ typedef enum {
               playlist:(LWM3UParseResult *)playlist
                  guide:(LWXMLTVParseResult *)guide
                  error:(NSString *)errorMessage;
+@optional
+// Names of languages by the identifier (tvg-id) in small letters.
+- (void)sourceFetcher:(LWSourceFetcher *)fetcher didFindLanguages:(NSDictionary *)byIdentifier;
 @end
+
+@class LWSourceFetchJob;
 
 @interface LWSourceFetcher : NSObject {
     id<LWSourceFetcherDelegate> delegate; // non-owning
     NSMutableDictionary *activeTasks;
+    LWSourceFetchJob *languageJob;
     BOOL offlineOnly;
 }
 - (id)initWithDelegate:(id<LWSourceFetcherDelegate>)aDelegate;
@@ -313,6 +342,8 @@ typedef enum {
 - (void)cancelSourceId:(NSString *)sourceId;
 - (void)cancelAll;
 - (BOOL)isFetching;
+// Looks channels up in the table kept at path. mayDownload fetches the table when there is none or it is old.
+- (void)findLanguagesOf:(NSSet *)identifiers tablePath:(NSString *)path mayDownload:(BOOL)mayDownload;
 + (NSData *)loadLocationSynchronously:(NSString *)location
                           offlineOnly:(BOOL)offlineOnly
                          resolvedPath:(NSString **)resolvedOut
@@ -357,6 +388,11 @@ typedef enum {
 - (NSArray *)groupTitles;
 - (NSDictionary *)groupCounts;
 - (NSArray *)channelsMatchingScope:(NSString *)scopeKey query:(NSString *)query;
+- (NSArray *)channelsMatchingScope:(NSString *)scopeKey query:(NSString *)query language:(NSString *)language;
+- (NSArray *)channelsInScope:(NSString *)scopeKey;
+- (NSCountedSet *)languagesInScope:(NSString *)scopeKey; // with LWLanguageNotListed for the channels without one
+- (BOOL)applyLanguages:(NSDictionary *)byIdentifier;
+- (BOOL)setLanguages:(NSArray *)names ofUnlistedChannel:(LWChannel *)channel; // only where nobody gives one
 
 - (NSArray *)favoriteIds;
 - (BOOL)isFavoriteChannelId:(NSString *)channelId;

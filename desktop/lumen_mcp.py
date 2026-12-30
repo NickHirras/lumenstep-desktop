@@ -1015,6 +1015,7 @@ TOOL_DEFINITIONS: list[dict] = [
             {
                 'query': {'type': 'string', 'description': 'Case-insensitive channel name, number, group, or airing program keyword.'},
                 'group': {'type': 'string', 'description': 'Optional channel group/category filter (e.g. News, Science, Sports).'},
+                'language': {'type': 'string', 'description': 'Only channels in this language, by its English name (e.g. Spanish). "Not Listed" finds the channels without one.'},
                 'scope': {'type': 'string', 'description': 'Optional Watch scope (all, favorites, recent, or source:<id>; default all).'},
                 'favorites_only': {'type': 'boolean', 'description': 'Only return favorite channels (default false).'},
                 'max_results': {'type': 'integer', 'description': 'Maximum channels to return (1..100, default 30).'},
@@ -2759,6 +2760,8 @@ def _load_offline_watch_state(home: Path) -> dict:
             'name': str(item.get('name') or '').strip(),
             'number': str(item.get('channelNumber') or '').strip(),
             'group': grp,
+            'languages': [x for x in item.get('languages') or () if isinstance(x, str)]
+            if isinstance(item.get('languages'), list) else [],
             'source_id': sid,
             'source_name': source_names.get(sid, ''),
             'tvg_id': str(item.get('tvgId') or '').strip(),
@@ -2860,10 +2863,12 @@ def search_offline_watch_channels(
     query: str = '',
     scope: str = 'all',
     group: str = '',
+    language: str = '',
     favorites_only: bool = False,
     max_results: int = 30,
 ) -> dict:
     st = _load_offline_watch_state(home)
+    lang_low = (language or '').strip().casefold()
     q_low = (query or '').strip().casefold()
     grp_low = (group or '').strip().casefold()
     sc = (scope or 'all').strip()
@@ -2892,8 +2897,11 @@ def search_offline_watch_channels(
             continue
         if grp_low and grp_low not in ch['group'].casefold():
             continue
+        if lang_low and lang_low not in ([x.casefold() for x in ch['languages']] or ['not listed']):
+            continue
         if q_low:
-            hay = ' '.join((ch['name'], ch['number'], ch['group'], ch['tvg_id'], ch['source_name'])).casefold()
+            hay = ' '.join((ch['name'], ch['number'], ch['group'], ch['tvg_id'], ch['source_name'],
+                            *ch['languages'])).casefold()
             if q_low not in hay:
                 continue
         total += 1
@@ -5806,6 +5814,7 @@ class MCPController:
                 query=str(args.get('query') or ''),
                 scope=str(args.get('scope') or 'all'),
                 group=str(args.get('group') or ''),
+                language=str(args.get('language') or ''),
                 favorites_only=bool(args.get('favorites_only', False)),
                 max_results=int(args.get('max_results') or 30),
             )

@@ -11,6 +11,7 @@ while XMLTV guide timestamps are refreshed around the current local time.
 from __future__ import annotations
 
 import gzip
+import json
 import os
 import struct
 import subprocess
@@ -26,6 +27,7 @@ FFMPEG = "/usr/bin/ffmpeg"
 CHANNELS = [
     {
         "id": "ch1",
+        "language": "English",
         "name": "Lumen Public HD",
         "chno": "101",
         "group": "Public Media",
@@ -36,6 +38,7 @@ CHANNELS = [
     },
     {
         "id": "ch2",
+        "language": "eng;nor",
         "name": "North Shore News 24",
         "chno": "102",
         "group": "News",
@@ -46,6 +49,7 @@ CHANNELS = [
     },
     {
         "id": "ch3",
+        "language": "English",
         "name": "Aurora Science",
         "chno": "103",
         "group": "Science & Nature",
@@ -56,6 +60,7 @@ CHANNELS = [
     },
     {
         "id": "ch4",
+        "language": "Norwegian",
         "name": "Fjord Cinema",
         "chno": "104",
         "group": "Cinema",
@@ -66,6 +71,7 @@ CHANNELS = [
     },
     {
         "id": "ch5",
+        "tvg": "HarborWeather.no", # the public list of feeds knows it, the channel list says nothing
         "name": "Maritime Weather",
         "chno": "105",
         "group": "Weather",
@@ -76,6 +82,7 @@ CHANNELS = [
     },
     {
         "id": "ch6",
+        "language": "fra",
         "name": "Studio Classics",
         "chno": "106",
         "group": "Arts & Music",
@@ -314,12 +321,30 @@ def write_m3u(target_dir: Path) -> None:
     lines = ['#EXTM3U url-tvg="guide.xml"']
     for ch in CHANNELS:
         lines.append(
-            f'#EXTINF:-1 tvg-id="{ch["id"]}" tvg-name="{ch["name"]}" '
+            f'#EXTINF:-1 tvg-id="{ch.get("tvg", ch["id"])}" tvg-name="{ch["name"]}" '
             f'tvg-chno="{ch["chno"]}" tvg-logo="{ch["logo"]}" '
-            f'group-title="{ch["group"]}",{ch["name"]}'
+            + (f'tvg-language="{ch["language"]}" ' if "language" in ch else "")
+            + f'group-title="{ch["group"]}",{ch["name"]}'
         )
         lines.append(ch["stream"])
     (target_dir / "channels.m3u").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def write_feeds(target_dir: Path) -> None:
+    """The public list of feeds, as iptv-org publishes it, for the channels of the tests."""
+    def feed(channel, name, main, *languages):
+        return {"channel": channel, "id": name, "name": name, "alt_names": ["a \"} name"], "is_main": main,
+                "broadcast_area": ["c/NO"], "timezones": ["Europe/Oslo"], "languages": list(languages), "format": "576i"}
+
+    feeds = [
+        feed("HarborWeather.no", "SD", True, "nor"),
+        feed("ch1", "SD", True, "deu"),  # the list itself says English
+        feed("ERT1.gr", "SD", True, "ell"),
+        feed("Euronews.fr", "French", True, "fra"),
+        feed("Euronews.fr", "English", False, "eng"),
+        feed("Nobody.xx", "SD", True),
+    ]
+    (target_dir / "feeds.json").write_text(json.dumps(feeds, separators=(",", ":")), encoding="utf-8")
 
 
 def format_xmltv_dt(dt: datetime) -> str:
@@ -345,7 +370,7 @@ def write_xmltv(target_dir: Path) -> None:
     ]
 
     for ch in CHANNELS:
-        parts.append(f'  <channel id="{escape(ch["id"])}">')
+        parts.append(f'  <channel id="{escape(ch.get("tvg", ch["id"]))}">')
         parts.append(f'    <display-name lang="en">{escape(ch["name"])}</display-name>')
         parts.append(f'    <icon src="{escape(ch["logo"])}" />')
         parts.append("  </channel>")
@@ -359,7 +384,7 @@ def write_xmltv(target_dir: Path) -> None:
             end_dt = cursor + timedelta(minutes=mins)
             parts.append(
                 f'  <programme start="{format_xmltv_dt(cursor)}" '
-                f'stop="{format_xmltv_dt(end_dt)}" channel="{escape(ch["id"])}">'
+                f'stop="{format_xmltv_dt(end_dt)}" channel="{escape(ch.get("tvg", ch["id"]))}">'
             )
             parts.append(f'    <title lang="en">{escape(title)}</title>')
             if subtitle:
@@ -394,6 +419,7 @@ def main(argv: list[str]) -> int:
         ready_marker.write_text("ok\n", encoding="utf-8")
 
     write_m3u(target_dir)
+    write_feeds(target_dir)
     write_xmltv(target_dir)
     return 0
 

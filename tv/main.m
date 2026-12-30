@@ -209,6 +209,9 @@
         [self addItemTo:channelsMenu title:@"Remove Channel List" action:@selector(removeSelectedSource:) target:controller
           keyEquivalent:@"" modifierMask:0];
         [channelsMenu addItem:[NSMenuItem separatorItem]];
+        [self addItemTo:channelsMenu title:@"Filter by Language…" action:@selector(chooseLanguage:) target:controller
+          keyEquivalent:@"" modifierMask:0];
+        [channelsMenu addItem:[NSMenuItem separatorItem]];
         [self addItemTo:channelsMenu title:@"Add to Favorites" action:@selector(toggleFavoriteSelected:) target:controller
           keyEquivalent:@"b" modifierMask:NSCommandKeyMask];
         [self addItemTo:channelsMenu title:@"Move Favorite Up" action:@selector(moveFavoriteUp:) target:controller

@@ -50,45 +50,11 @@ static NSString *lwTrimmedString(NSString *s)
 static NSString *lwHumanReadableLanguage(NSString *lang)
 {
     NSString *trimmed = lwTrimmedString(lang);
-    if (!trimmed) return nil;
-
-    NSString *lower = [[trimmed lowercaseString] stringByReplacingOccurrencesOfString:@"_" withString:@"-"];
-    NSRange dash = [lower rangeOfString:@"-"];
-    NSString *primary = (dash.location != NSNotFound) ? [lower substringToIndex:dash.location] : lower;
-
-    if ([primary isEqualToString:@"und"] || [primary isEqualToString:@"unknown"]) {
-        return nil;
-    }
-    if ([primary isEqualToString:@"en"] || [primary isEqualToString:@"eng"]) return @"English";
-    if ([primary isEqualToString:@"es"] || [primary isEqualToString:@"spa"]) return @"Spanish";
-    if ([primary isEqualToString:@"fr"] || [primary isEqualToString:@"fre"] || [primary isEqualToString:@"fra"]) return @"French";
-    if ([primary isEqualToString:@"de"] || [primary isEqualToString:@"ger"] || [primary isEqualToString:@"deu"]) return @"German";
-    if ([primary isEqualToString:@"it"] || [primary isEqualToString:@"ita"]) return @"Italian";
-    if ([primary isEqualToString:@"pt"] || [primary isEqualToString:@"por"]) return @"Portuguese";
-    if ([primary isEqualToString:@"ru"] || [primary isEqualToString:@"rus"]) return @"Russian";
-    if ([primary isEqualToString:@"ja"] || [primary isEqualToString:@"jpn"]) return @"Japanese";
-    if ([primary isEqualToString:@"ko"] || [primary isEqualToString:@"kor"]) return @"Korean";
-    if ([primary isEqualToString:@"zh"] || [primary isEqualToString:@"chi"] || [primary isEqualToString:@"zho"]) return @"Chinese";
-    if ([primary isEqualToString:@"ar"] || [primary isEqualToString:@"ara"]) return @"Arabic";
-    if ([primary isEqualToString:@"hi"] || [primary isEqualToString:@"hin"]) return @"Hindi";
-    if ([primary isEqualToString:@"nl"] || [primary isEqualToString:@"dut"] || [primary isEqualToString:@"nld"]) return @"Dutch";
-    if ([primary isEqualToString:@"sv"] || [primary isEqualToString:@"swe"]) return @"Swedish";
-    if ([primary isEqualToString:@"no"] || [primary isEqualToString:@"nor"] || [primary isEqualToString:@"nob"] || [primary isEqualToString:@"nno"]) return @"Norwegian";
-    if ([primary isEqualToString:@"da"] || [primary isEqualToString:@"dan"]) return @"Danish";
-    if ([primary isEqualToString:@"fi"] || [primary isEqualToString:@"fin"]) return @"Finnish";
-    if ([primary isEqualToString:@"pl"] || [primary isEqualToString:@"pol"]) return @"Polish";
-    if ([primary isEqualToString:@"tr"] || [primary isEqualToString:@"tur"]) return @"Turkish";
-    if ([primary isEqualToString:@"uk"] || [primary isEqualToString:@"ukr"]) return @"Ukrainian";
-    if ([primary isEqualToString:@"el"] || [primary isEqualToString:@"gre"] || [primary isEqualToString:@"ell"]) return @"Greek";
-    if ([primary isEqualToString:@"cs"] || [primary isEqualToString:@"cze"] || [primary isEqualToString:@"ces"]) return @"Czech";
-    if ([primary isEqualToString:@"he"] || [primary isEqualToString:@"heb"]) return @"Hebrew";
-    if ([primary isEqualToString:@"th"] || [primary isEqualToString:@"tha"]) return @"Thai";
-    if ([primary isEqualToString:@"vi"] || [primary isEqualToString:@"vie"]) return @"Vietnamese";
-    if ([primary isEqualToString:@"id"] || [primary isEqualToString:@"ind"]) return @"Indonesian";
-    if ([primary isEqualToString:@"ro"] || [primary isEqualToString:@"rum"] || [primary isEqualToString:@"ron"]) return @"Romanian";
-    if ([primary isEqualToString:@"hu"] || [primary isEqualToString:@"hun"]) return @"Hungarian";
-
-    return [trimmed uppercaseString];
+    NSString *name = LWLanguageName(trimmed);
+    if (name) return name;
+    // A code without a name still tells two tracks apart, unless it says that nobody knows.
+    NSString *lower = [trimmed lowercaseString];
+    return [lower isEqualToString:@"und"] || [lower isEqualToString:@"unknown"] ? nil : [trimmed uppercaseString];
 }
 
 static BOOL lwStringEqualsOrNil(NSString *a, NSString *b)

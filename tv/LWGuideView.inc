@@ -7,12 +7,15 @@
 - (void)guideToggleFavorite:(LWChannel *)channel;
 - (void)guideRecordChannel:(LWChannel *)channel program:(LWProgram *)program;
 - (NSMenu *)contextMenuForChannel:(LWChannel *)channel;
+- (void)explainNoChannels:(NSString **)title hint:(NSString **)hint;
 @end
 
 static const CGFloat kLWGuideTopBarHeight = 40.0;
 static const CGFloat kLWGuideRulerHeight = 32.0;
 static const CGFloat kLWGuideRowHeight = 44.0;
 static const CGFloat kLWGuideDetailHeight = 76.0;
+static const CGFloat kLWLanguageWidth = 168.0;
+static const CGFloat kLWLanguageHeight = 30.0;
 static const NSTimeInterval kLWGuideWindowSpan = 3.0 * 3600.0;
 
 @class LWGuideGridView;
@@ -57,6 +60,8 @@ static const NSTimeInterval kLWGuideWindowSpan = 3.0 * 3600.0;
     LMScrollView *scrollView;
     LWGuideCanvasView *canvasView;
     LWGuideDetailStripView *detailView;
+    BOOL hasLanguages;
+    NSRect languageRect; // room in the bar for the choice of language, which the window owns
 }
 - (id)initWithFrame:(NSRect)frame controller:(LWWatchController *)ctrl;
 - (void)reloadData;
@@ -67,10 +72,17 @@ static const NSTimeInterval kLWGuideWindowSpan = 3.0 * 3600.0;
 - (void)recordSelectedChannel:(id)sender;
 - (void)refreshTheme;
 - (void)focusGrid;
+- (void)layoutSubviews;
 - (CGFloat)channelColumnWidthForWidth:(CGFloat)totalWidth;
 - (LWChannel *)selectedChannel;
 - (LWProgram *)selectedProgram;
 @end
+
+// "ERT News · Greek", or the name alone when nobody gives a language.
+static NSString *LWChannelAndLanguage(LWChannel *ch) {
+    NSString *name = [ch name] ?: @"Channel";
+    return [[ch languages] count] ? [NSString stringWithFormat:@"%@ · %@", name, [ch languageLine]] : name;
+}
 
 static NSTimeInterval LWGuideDefaultNowStart(NSTimeInterval now) {
     return floor(now / 1800.0) * 1800.0 - 1800.0;
@@ -210,10 +222,10 @@ static NSString *LWGuideFormatRangeLabel(NSTimeInterval start, NSTimeInterval en
     if (!ch) return @"Program Guide";
     if (prog) {
         return [NSString stringWithFormat:@"Program Guide, %@, %@, %@",
-            [ch name] ?: @"Channel", [prog title] ?: @"Program", [prog formattedTimeRange] ?: @""];
+            LWChannelAndLanguage(ch), [prog title] ?: @"Program", [prog formattedTimeRange] ?: @""];
     }
     return [NSString stringWithFormat:@"Program Guide, %@, No program information",
-        [ch name] ?: @"Channel"];
+        LWChannelAndLanguage(ch)];
 }
 - (NSString *)accessibilityValue {
     LWChannel *ch = [grid selectedChannel];
@@ -457,9 +469,13 @@ static NSString *LWGuideFormatRangeLabel(NSTimeInterval start, NSTimeInterval en
 
     NSUInteger count = [grid->channels count];
     if (!count) {
-        LMDrawLabel(@"No channels match the current filter.",
-            NSInsetRect([self visibleRect], LMSpace4, LMSpace4),
-            LMFont(LMTypeBodySize, NO), LMRawColor(p.mutedStrong));
+        NSString *title = nil, *hint = nil;
+        [grid->controller explainNoChannels:&title hint:&hint];
+        NSRect r = NSInsetRect([self visibleRect], LMSpace4, LMSpace4);
+        LMDrawLabel(title, NSMakeRect(NSMinX(r), NSMinY(r), NSWidth(r), 22.0),
+            LMFont(LMTypeBodySize, YES), LMRawColor(p.ink));
+        LMDrawLabel(hint, NSMakeRect(NSMinX(r), NSMinY(r) + 26.0, NSWidth(r), 20.0),
+            LMFont(LMTypeLabelSize, NO), LMRawColor(p.mutedStrong));
         return;
     }
 
@@ -510,10 +526,15 @@ static NSString *LWGuideFormatRangeLabel(NSTimeInterval start, NSTimeInterval en
         NSRect tuneRect = [self tuneRectForRow:i colWidth:colW];
         CGFloat trailingEdge = showTune ? NSMinX(tuneRect) : NSMinX(starRect);
         CGFloat nameW = MAX(10.0, trailingEdge - x - LMSpace1);
+        NSString *language = [ch shortLanguage];
         LMDrawLabel([ch name] ?: @"Channel",
-            NSMakeRect(x, NSMinY(rowRect) + 12.0, nameW, 20.0),
+            NSMakeRect(x, NSMinY(rowRect) + (language ? 4.0 : 12.0), nameW, 20.0),
             LMFont(LMTypeLabelSize, rowSelected || isPlaying),
             LMRawColor(rowSelected ? p.accentText : p.ink));
+        if (language) {
+            LMDrawLabel(language, NSMakeRect(x, NSMinY(rowRect) + 23.0, nameW, 16.0),
+                LMFont(LMTypeCaptionSize, NO), LMRawColor(p.mutedStrong));
+        }
 
         if (showTune) {
             NSBezierPath *tp = [NSBezierPath bezierPathWithRoundedRect:tuneRect xRadius:6.0 yRadius:6.0];
@@ -636,7 +657,7 @@ static NSString *LWGuideFormatRangeLabel(NSTimeInterval start, NSTimeInterval en
     CGFloat w = MAX(40.0, NSWidth(b) - 2.0 * LMSpace4);
     BOOL tight = (NSHeight(b) < 62.0);
     if (!prog) {
-        LMDrawLabel([ch name] ?: @"Channel",
+        LMDrawLabel(LWChannelAndLanguage(ch),
             NSMakeRect(x, tight ? 6.0 : 12.0, w, 20.0),
             LMFont(LMTypeBodySize, YES), LMRawColor(p.ink));
         LMDrawLabel(@"No program information available for this time slot.",
@@ -647,7 +668,7 @@ static NSString *LWGuideFormatRangeLabel(NSTimeInterval start, NSTimeInterval en
 
     // Line 1: Title + category chip + channel name + time range
     NSString *title = [prog title] ?: @"Program";
-    NSString *meta = [NSString stringWithFormat:@"%@ · %@", [ch name] ?: @"", [prog formattedTimeRange] ?: @""];
+    NSString *meta = [NSString stringWithFormat:@"%@ · %@", LWChannelAndLanguage(ch), [prog formattedTimeRange] ?: @""];
     NSString *cat = [prog category];
     CGFloat trailingReserve = 0.0;
     NSDictionary *metaAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
@@ -810,7 +831,8 @@ static NSString *LWGuideFormatRangeLabel(NSTimeInterval start, NSTimeInterval en
     NSRect b = [self bounds];
     CGFloat w = NSWidth(b);
     CGFloat h = NSHeight(b);
-    BOOL compact = (w < 640.0);
+    BOOL compact = (w < (hasLanguages ? 840.0 : 640.0));
+    languageRect = NSZeroRect;
     CGFloat topBarH = compact ? 72.0 : kLWGuideTopBarHeight;
 
     [watchBtn setTitle:(w < 420.0) ? @"Watch" : @"Watch Channel"];
@@ -823,7 +845,9 @@ static NSString *LWGuideFormatRangeLabel(NSTimeInterval start, NSTimeInterval en
     [nextHourBtn setIcon:arrows ? LMIconForward : -1];
 
     if (compact) {
-        [rangeLabel setFrame:NSMakeRect(LMSpace3, 6.0, MAX(40.0, w - 2.0 * LMSpace3), 22.0)];
+        CGFloat languageW = hasLanguages ? MIN(kLWLanguageWidth, floor(w * 0.42)) : 0.0;
+        if (hasLanguages) languageRect = NSMakeRect(w - LMSpace2 - languageW, 2.0, languageW, kLWLanguageHeight);
+        [rangeLabel setFrame:NSMakeRect(LMSpace3, 6.0, MAX(40.0, w - 2.0 * LMSpace3 - languageW), 22.0)];
         CGFloat y2 = 34.0;
         CGFloat x = LMSpace2;
         CGFloat earlierW = arrows ? 34.0 : 72.0;
@@ -848,6 +872,10 @@ static NSString *LWGuideFormatRangeLabel(NSTimeInterval start, NSTimeInterval en
         [nowBtn setFrame:NSMakeRect(rx, 4.0, 52.0, 32.0)];
         rx -= (LMSpace1 + 76.0);
         [prevHourBtn setFrame:NSMakeRect(rx, 4.0, 76.0, 32.0)];
+        if (hasLanguages) {
+            rx -= (LMSpace3 + kLWLanguageWidth);
+            languageRect = NSMakeRect(rx, 5.0, kLWLanguageWidth, kLWLanguageHeight);
+        }
         [rangeLabel setFrame:NSMakeRect(LMSpace3, 9.0, MAX(40.0, rx - LMSpace3 - LMSpace2), 22.0)];
     }
 
