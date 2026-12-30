@@ -92,8 +92,8 @@
     CGFloat width = NSWidth(bounds)-2*LMSpace4-(action ? NSWidth(button) : 0);
     CGFloat height = LMTypeCaptionHeight*scale;
     NSUInteger denom = (started <= 1 && completed == 0) ? 0 : started;
-    BOOL singleBusy = busy && !form && denom == 0;
-    BOOL multiBusy = busy && !form && denom > 0;
+    BOOL singleBusy = busy && ![self isOverlayOpen] && denom == 0;
+    BOOL multiBusy = busy && ![self isOverlayOpen] && denom > 0;
     [feedLoader setActive:singleBusy];
     if (singleBusy) {
         [feedLoader setLabel:@"Refreshing feed"];
@@ -116,7 +116,7 @@
         [status setToolTip:message];
         if (error || bannerText) LMAnnounce(status,message);
     }
-    [statusAction setHidden:form || !action];
+    [statusAction setHidden:[self isOverlayOpen] || !action];
     if (action) {
         [statusAction configure:action label:action selected:YES palette:LMPaletteCurrent()];
         [statusAction setAction:selector];
@@ -219,9 +219,10 @@
     LMReview *review = [LMReview activeIn:window];
     if (review) { [review cancel:nil]; return NO; }
     if ([self isTypePopoverOpen]) [self dismissTypePopover:NO];
-    if (form) { [self cancelForm:nil]; return NO; }
+    if ([self isOverlayOpen]) { [self cancelForm:nil]; return NO; }
     if ((saveFailed || saveSoon || saveRunning) && ![self saveLibrary]) return NO;
     [[NSUserDefaults standardUserDefaults] setObject:[window utilityGeometry] forKey:@"ReaderWindow"];
+    [discoveryService cancel];
     [self cancelRefresh:nil];
     [self endSummary];
     return YES;
@@ -233,41 +234,66 @@
     return quitting ? NSTerminateLater : NSTerminateNow;
 }
 
-- (void)presentForm:(LMForm *)nextForm firstResponder:(NSView *)focusView {
+- (void)presentOverlayView:(NSView *)overlay firstResponder:(NSView *)focusView {
     [self dismissTypePopover:NO];
-    [departingForm removeFromSuperview];
-    [departingForm release];
-    departingForm = nil;
-    [form removeFromSuperview];
-    form = nextForm;
-    [formHost addSubview:form];
-    [form setTextScale:scale touch:touch];
+    [departingOverlay removeFromSuperview];
+    [departingOverlay release];
+    departingOverlay = nil;
+    [formHost addSubview:overlay];
     [formHost setHidden:NO];
     [formHost setAcceptingInput:YES];
     [formTransition setExpanded:YES animated:[window isVisible]];
     [self layoutAll];
-    [window makeFirstResponder:focusView];
+    if (focusView) [window makeFirstResponder:focusView];
 }
 
-- (void)showSubscribePanel:(id)sender {
-    if (form || [store libraryUnreadable]) return;
-    [subscribe acknowledgePress];
-    [editingFeedId release];
-    editingFeedId = nil;
+- (LMForm *)makeSubscribeAddressForm {
     LMForm *nextForm = [[[LMForm alloc] initWithFrame:[surface bounds] title:@"Subscribe to a site" action:@"Subscribe"
         resultExample:@"Enter a web address, for example example.org." delegate:self] autorelease];
-    NSTextField *url = [nextForm addField:@"url" label:@"Site or feed address" required:YES value:@""
+    [nextForm addField:@"url" label:@"Site or feed address" required:YES value:@""
         help:@"The address of a site or of its feed, for example example.org" remedy:@"Enter a web address, for example example.org."];
     [nextForm addField:@"title" label:@"Custom title" required:NO value:@"" help:@"Leave blank to use the feed title." remedy:@"Check the value and try again."];
     [nextForm addField:@"folder" label:@"Folder" required:NO value:folder ?: [[store feedWithId:selectedFeedId] folderName] ?: @"Subscriptions"
         help:@"Enter an existing or new folder name." remedy:@"Check the value and try again."];
     [nextForm addAction:@"Cancel" target:self selector:@selector(cancelForm:)];
-    [self presentForm:nextForm firstResponder:url];
+    return nextForm;
+}
+
+- (void)presentAddFeedsOnSegment:(NSInteger)segment {
+    if (opening || [store libraryUnreadable]) return;
+    if (addFeedsView) {
+        [addFeedsView setSelectedSegment:segment focus:YES];
+        return;
+    }
+    if (form) return;
+    [editingFeedId release];
+    editingFeedId = nil;
+    LMForm *addrForm = [self makeSubscribeAddressForm];
+    addFeedsView = [[LRAddFeedsView alloc] initWithOwner:self addressForm:addrForm initialSegment:segment];
+    [addFeedsView setTextScale:scale touch:touch rtl:rtl];
+    form = addrForm;
+    NSView *focusView = (segment == 1)
+        ? (NSView *)[addrForm fieldForKey:@"url"]
+        : (NSView *)[addFeedsView discoverSearchField];
+    [self presentOverlayView:addFeedsView firstResponder:focusView];
+}
+
+- (void)showDiscoverPanel:(id)sender {
+    (void)sender;
+    if ([self isOverlayOpen] && !addFeedsView) return;
+    [subscribe acknowledgePress];
+    [self presentAddFeedsOnSegment:0];
+}
+
+- (void)showSubscribePanel:(id)sender {
+    (void)sender;
+    if ([self isOverlayOpen] && !addFeedsView) return;
+    [self presentAddFeedsOnSegment:1];
 }
 
 - (void)showFeedSettingsPanel:(id)sender {
     LRFeed *feed = [store feedWithId:selectedFeedId];
-    if (!feed || form || [store libraryUnreadable]) return;
+    if (!feed || [self isOverlayOpen] || [store libraryUnreadable]) return;
     [editingFeedId release];
     editingFeedId = [selectedFeedId copy];
     LMForm *nextForm = [[[LMForm alloc] initWithFrame:[surface bounds] title:@"Feed settings" action:@"Save"
@@ -280,32 +306,104 @@
     [nextForm addField:@"folder" label:@"Folder" required:NO value:[feed folderName] ?: @"Subscriptions"
         help:@"Enter an existing or new folder name." remedy:@"Check the value and try again."];
     [nextForm addAction:@"Cancel" target:self selector:@selector(cancelForm:)];
-    [self presentForm:nextForm firstResponder:titleField];
+    form = nextForm;
+    [nextForm setTextScale:scale touch:touch];
+    [self presentOverlayView:nextForm firstResponder:titleField];
 }
 
 - (BOOL)form:(LMForm *)sender acceptsValue:(NSString *)value forKey:(NSString *)key {
     return ![key isEqual:@"url"] || [LRStore webURLFromTyped:value];
 }
 - (void)cancelForm:(id)sender {
+    (void)sender;
+    [discoveryService cancel];
     [window makeFirstResponder:nil];
-    [departingForm removeFromSuperview];
-    [departingForm release];
-    departingForm = nil;
-    LMForm *closing = form;
+    [departingOverlay removeFromSuperview];
+    [departingOverlay release];
+    departingOverlay = nil;
+    NSView *closing = [(NSView *)addFeedsView ?: (NSView *)form retain];
+    [addFeedsView autorelease];
+    addFeedsView = nil;
     form = nil;
     [editingFeedId release];
     editingFeedId = nil;
     [formHost setAcceptingInput:NO];
-    if (!LMReducedMotion() && [window isVisible] && formProgress > 0.001) {
-        departingForm = [closing retain];
+    if (!LMReducedMotion() && [window isVisible] && formProgress > 0.001 && closing) {
+        departingOverlay = closing;
         [formTransition setExpanded:NO animated:YES];
     } else {
         [closing removeFromSuperview];
+        [closing release];
         [formTransition seek:0.0];
         [formHost setHidden:YES];
     }
     [self layoutAll];
-    [window makeFirstResponder:page==LMDetail ? (NSView *)articleTextView : page==LMNavigation ? (NSView *)sidebar : (NSView *)list];
+    if ([self shouldShowEmptyOnboarding]) {
+        [emptyOnboardingView focusPrimaryControl];
+    } else {
+        [window makeFirstResponder:page==LMDetail ? (NSView *)articleTextView : page==LMNavigation ? (NSView *)sidebar : (NSView *)list];
+    }
+}
+
+- (BOOL)addDiscoveredFeed:(LRDiscoveredFeed *)df {
+    if (!df) return NO;
+    return [self subscribeToFeeds:[NSArray arrayWithObject:df]] > 0;
+}
+
+- (NSUInteger)subscribeToFeeds:(NSArray *)discoveredFeeds {
+    if ([store libraryUnreadable] || ![discoveredFeeds count]) return 0;
+    BOOL wasEmpty = ![[store feeds] count];
+    NSMutableArray *added = [NSMutableArray array];
+    for (LRDiscoveredFeed *df in discoveredFeeds) {
+        NSString *url = [df feedURL];
+        if (![LRStore isSafeWebURL:url] || [store feedWithURL:url]) continue;
+        NSString *folderName = [[df categoryName] length] ? [df categoryName] : @"Subscriptions";
+        LRFeed *feed = [store addFeedWithURL:url title:[df title] folder:folderName];
+        if (feed) {
+            if ([[df siteURL] length]) [feed setSiteURL:[df siteURL]];
+            if ([[df subtitle] length]) [feed setSubtitle:[df subtitle]];
+            [added addObject:feed];
+        }
+    }
+    if (![added count]) {
+        [addFeedsView refreshAddedStates];
+        return 0;
+    }
+    [self saveLibrary];
+    if (wasEmpty) {
+        [self choose:[added firstObject]];
+        if (![self isOverlayOpen]) [self showList:nil];
+    } else {
+        [self reload];
+    }
+    [addFeedsView refreshAddedStates];
+    for (LRFeed *feed in added) [self startFetchForFeed:feed];
+    if ([added count] == 1) {
+        [self setBanner:[NSString stringWithFormat:@"Added “%@”", [[added firstObject] title] ?: @"feed"] isError:NO];
+    } else {
+        [self setBanner:[NSString stringWithFormat:@"Added %lu feeds", (unsigned long)[added count]] isError:NO];
+    }
+    return [added count];
+}
+
+- (void)runOnlineDiscoveryForQuery:(NSString *)query {
+    if (!addFeedsView) return;
+    [addFeedsView setSearching:YES];
+    [discoveryService searchOnlineForQuery:query offlineMode:[fetcher isOfflineMode]];
+}
+
+- (void)cancelDiscoverySearch {
+    [discoveryService cancel];
+}
+
+- (void)discoveryService:(LRDiscoveryService *)service
+         didFinishSearch:(NSUInteger)token
+                   query:(NSString *)query
+                 results:(NSArray *)results
+              statusNote:(NSString *)note
+                 isError:(BOOL)isError {
+    (void)service;
+    [addFeedsView applySearchToken:token query:query results:results statusNote:note isError:isError];
 }
 - (void)submitForm:(LMForm *)sender {
     NSString *url = [LRStore webURLFromTyped:[sender stringForKey:@"url"]];

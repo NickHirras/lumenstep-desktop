@@ -26,6 +26,7 @@ cat > "$app/Resources/Info-gnustep.plist" <<'PLIST'
 PLIST
 
 cp reader/Resources/HTML-Entities.plist "$app/Resources/HTML-Entities.plist"
+cp reader/Resources/StarterCatalog.json "$app/Resources/StarterCatalog.json"
 
 flags="$(gnustep-config --objc-flags) -std=gnu11 -Wall -Ireader -Ikit"
 libs="$(gnustep-config --gui-libs)"
@@ -36,6 +37,7 @@ core_sources=(
     reader/LRFeedParser.m
     reader/LROPMLCodec.m
     reader/LRFeedFetcher.m
+    reader/LRDiscovery.m
 )
 
 app_sources=(

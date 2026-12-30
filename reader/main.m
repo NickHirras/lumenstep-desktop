@@ -67,7 +67,9 @@
     [self addItemTo:appMenu title:@"About Lumen Reader" action:@selector(showAboutPanel:) target:controller
       keyEquivalent:@"" modifierMask:0];
     [appMenu addItem:[NSMenuItem separatorItem]];
-    [self addItemTo:appMenu title:@"Subscribe to Feed…" action:@selector(showSubscribePanel:) target:controller
+    [self addItemTo:appMenu title:@"Discover Feeds…" action:@selector(showDiscoverPanel:) target:controller
+      keyEquivalent:@"D" modifierMask:cmdShift];
+    [self addItemTo:appMenu title:@"Subscribe by Address…" action:@selector(showSubscribePanel:) target:controller
       keyEquivalent:@"n" modifierMask:cmd];
     [self addItemTo:appMenu title:@"Refresh All Feeds" action:@selector(refreshAllFeeds:) target:controller
       keyEquivalent:@"r" modifierMask:cmd];

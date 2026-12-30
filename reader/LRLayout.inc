@@ -7,22 +7,35 @@
         readingProgress = p;
     } else if (change == formTransition) {
         formProgress = p;
-        if (!form && ![formTransition isRunning] && p <= 0.001) {
-            [departingForm removeFromSuperview];
-            [departingForm release];
-            departingForm = nil;
+        if (![self isOverlayOpen] && ![formTransition isRunning] && p <= 0.001) {
+            [departingOverlay removeFromSuperview];
+            [departingOverlay release];
+            departingOverlay = nil;
         }
     }
     if (more) [self layoutAll];
+}
+- (BOOL)hasEmptyStatusLine {
+    return saveFailed || bannerIsError || [bannerText length] > 0 || (!opening && [store libraryUnreadable]);
 }
 - (void)drawSurface {
     LMPalette p = LMPaletteCurrent();
     NSRect b = [surface bounds];
     [LMRawColor(p.headerBg) set]; NSRectFill(b);
-    BOOL formOpaque = form != nil && ![formTransition isRunning] && formProgress >= 1.0;
-    if (formOpaque) {
+    BOOL overlayOpaque = [self isOverlayOpen] && ![formTransition isRunning] && formProgress >= 1.0;
+    if (overlayOpaque) {
         [LMRawColor(p.border) set];
         NSRectFill(NSMakeRect(0,LMSizeHeader-1,NSWidth(b),1));
+        return;
+    }
+    if ([self shouldShowEmptyOnboarding]) {
+        BOOL showStatus = [self hasEmptyStatusLine];
+        CGFloat statusReserve = showStatus ? (target + LMSpace1) : 0.0;
+        [LMRawColor(p.windowBg) set];
+        NSRectFill(NSMakeRect(0, LMSizeHeader, NSWidth(b), MAX(0, NSHeight(b) - LMSizeHeader - statusReserve)));
+        [LMRawColor(p.border) set];
+        NSRectFill(NSMakeRect(0, LMSizeHeader - 1, NSWidth(b), 1));
+        if (showStatus) NSRectFill(NSMakeRect(0, NSHeight(b) - statusReserve, NSWidth(b), 1));
         return;
     }
     NSRect detail = layout.detail;
@@ -60,6 +73,11 @@
     CGFloat workH = MAX(1,NSHeight(b)-top-target-LMSpace1);
     NSRect work = NSMakeRect(0,top,w,workH);
 
+    BOOL overlayActive = [self isOverlayOpen];
+    BOOL overlayOpaque = overlayActive && ![formTransition isRunning] && formProgress >= 1.0;
+    BOOL showEmpty = !overlayOpaque && [self shouldShowEmptyOnboarding];
+    BOOL showEmptyStatus = showEmpty && [self hasEmptyStatusLine];
+
     LMColumnOptions openOpts = {
         .hasNavigation=YES, .hasList=YES, .rtl=rtl,
         .page=readingMode ? LMDetail : page,
@@ -68,7 +86,7 @@
         .navigationMin=navMin, .listMin=listMin, .detailMin=detailMin
     };
     LMLayout openLayout = LMSidebarColumns(surface,self,@selector(layoutAll),work,openOpts);
-    if (readingMode || [readingTransition isRunning] || form || [formTransition isRunning] || [self isTypePopoverOpen])
+    if (readingMode || [readingTransition isRunning] || overlayActive || [formTransition isRunning] || [self isTypePopoverOpen] || showEmpty)
         LMSidebarSuspend(surface);
     layout = openLayout;
     if (navigationListVisit && (page != LMNavigation || ![navigationListVisit isEqual:[self navigationListKey]])) {
@@ -100,33 +118,35 @@
 
     NSRect nav = layout.navigation, col = layout.list, detail = layout.detail;
     NSRect openNav = openLayout.navigation, openCol = openLayout.list;
-    BOOL formOpaque = form != nil && ![formTransition isRunning] && formProgress >= 1.0;
     BOOL navEmpty = NSIsEmptyRect(nav), listEmpty = NSIsEmptyRect(col), detailHidden = NSIsEmptyRect(detail);
-    BOOL wantNav = !formOpaque && ((!readingMode && !NSIsEmptyRect(openNav)) || !navEmpty);
-    BOOL wantList = !formOpaque && ((!readingMode && !NSIsEmptyRect(openCol)) || !listEmpty);
+    BOOL wantNav = !overlayOpaque && !showEmpty && ((!readingMode && !NSIsEmptyRect(openNav)) || !navEmpty);
+    BOOL wantList = !overlayOpaque && !showEmpty && ((!readingMode && !NSIsEmptyRect(openCol)) || !listEmpty);
 
     id before = [window firstResponder];
+    BOOL wasInEmpty = [before isKindOfClass:[NSView class]] && [(NSView *)before isDescendantOf:emptyOnboardingView];
     BOOL moveFocus = (!wantNav && before == sidebar) || (!wantList && (before == list || [searchField currentEditor])) ||
-        (detailHidden && (before == articleTextView || [summaryCard hasFocus]));
-    [navPane setAcceptingInput:!readingMode && !form && !NSIsEmptyRect(openNav)];
-    [listPane setAcceptingInput:!readingMode && !form && !NSIsEmptyRect(openCol)];
+        ((detailHidden || showEmpty) && (before == articleTextView || [summaryCard hasFocus])) ||
+        (!showEmpty && wasInEmpty);
+    if (!showEmpty && wasInEmpty) [window makeFirstResponder:nil];
+    [navPane setAcceptingInput:!readingMode && !overlayActive && !showEmpty && !NSIsEmptyRect(openNav)];
+    [listPane setAcceptingInput:!readingMode && !overlayActive && !showEmpty && !NSIsEmptyRect(openCol)];
     [navPane setHidden:!wantNav];
     [listPane setHidden:!wantList];
     [sidebarScroll setHidden:!wantNav];
     [listScroll setHidden:!wantList];
-    [articleScroll setHidden:detailHidden || formOpaque];
+    [articleScroll setHidden:detailHidden || overlayOpaque || showEmpty];
     [searchField setHidden:!wantList];
     [filterMark setHidden:!wantList];
 
-    if (detailHidden || form != nil) [self dismissTypePopover:NO];
+    if (detailHidden || overlayActive || showEmpty) [self dismissTypePopover:NO];
 
     CGFloat headerReserve = LMHeaderClass() ? (LMHeaderControlsInset() + LMSizeDragMin) : gap;
     CGFloat right = w - (stacked ? gap : headerReserve);
     CGFloat y = (stacked ? LMSizeHeader : 0) + gap;
     CGFloat start = stacked ? gap : LMLayoutNavigationMin;
-    BOOL needBack = !formOpaque && (readingMode ? NO : NSIsEmptyRect(openCol));
-    BOOL needFolders = !formOpaque && !readingMode && NSIsEmptyRect(openNav) && !NSIsEmptyRect(openCol);
-    BOOL showToggle = !formOpaque && !readingMode && !NSIsEmptyRect(openLayout.detail) &&
+    BOOL needBack = !overlayOpaque && !showEmpty && (readingMode ? NO : NSIsEmptyRect(openCol));
+    BOOL needFolders = !overlayOpaque && !showEmpty && !readingMode && NSIsEmptyRect(openNav) && !NSIsEmptyRect(openCol);
+    BOOL showToggle = !overlayOpaque && !showEmpty && !readingMode && !NSIsEmptyRect(openLayout.detail) &&
         !LMSinglePage(b,openOpts,YES);
     [self place:toggleSidebar rect:showToggle ? LMLogicalRect(b,NSMakeRect(start,y,target,target),rtl) : NSZeroRect
           title:@"" selected:!NSIsEmptyRect(openCol)];
@@ -137,13 +157,30 @@
     for (int i=0;i<5;i++) {
         LRBarButton *button = tools[i];
         CGFloat width = ceil([LMFont(LMTypeActionSize*scale,YES) widthOfString:[button command]])+2*LMSpace3;
-        BOOL show = !formOpaque && right-width >= reserved && (!readingMode || i < 2);
+        BOOL allowTool = !overlayOpaque && (!showEmpty || button == more) && (!readingMode || i < 2);
+        BOOL show = allowTool && right-width >= reserved;
         [self place:button rect:show ? LMLogicalRect(b,NSMakeRect(right-width,y,width,target),rtl) : NSZeroRect
               title:button == focus && readingMode ? @"Exit" : nil selected:button == focus && readingMode];
         if (show) right -= width+gap;
     }
     [self place:back rect:needBack ? LMLogicalRect(b,NSMakeRect(start,y,side,target),rtl) : NSZeroRect title:nil selected:NO];
     [self place:folders rect:needFolders ? LMLogicalRect(b,NSMakeRect(start,y,side,target),rtl) : NSZeroRect title:nil selected:NO];
+
+    if (showEmpty) {
+        CGFloat statusReserve = showEmptyStatus ? (target + LMSpace1) : 0.0;
+        CGFloat emptyTop = stacked ? (LMSizeHeader + barHeight) : LMSizeHeader;
+        if (stacked && !overlayOpaque) {
+            // Put More on the header row itself when onboarding is showing.
+            CGFloat mw = ceil([LMFont(LMTypeActionSize*scale,YES) widthOfString:[more command]])+2*LMSpace3;
+            [self place:more rect:LMLogicalRect(b, NSMakeRect(w - headerReserve - mw, gap, mw, target), rtl) title:nil selected:NO];
+            emptyTop = LMSizeHeader;
+        }
+        [emptyOnboardingView setFrame:NSMakeRect(0, emptyTop, w, MAX(1, NSHeight(b) - emptyTop - statusReserve))];
+        [emptyOnboardingView setHidden:NO];
+        [emptyOnboardingView refreshAppearanceAndLayout];
+    } else {
+        [emptyOnboardingView setHidden:YES];
+    }
 
     if (wantNav) {
         CGFloat openNavW = MAX(1, NSWidth(openNav));
@@ -191,15 +228,9 @@
                           color:LMPaletteCurrent().accentFocus animated:!snapFilter];
         [listScroll setFrame:NSMakeRect(rtl ? 1 : 0, 2*barHeight - gap, MAX(1, openColW - 1), MAX(1, workH - 2*barHeight + gap))];
         [list resize:scale rtl:rtl target:target];
-        // The first thing to do, in the list itself: a narrow window has no room for it in the bar.
-        NSString *first = [startHere command];
-        CGFloat firstWidth = ceil([LMFont(LMTypeActionSize*scale,YES) widthOfString:first])+2*LMSpace4;
-        NSRect start = NSMakeRect(LMSpace4,NSMinY([listScroll frame])+NSMaxY([list rectForRow:0]),firstWidth,target);
-        [self place:startHere rect:[self hasNothingYet] ? LMLogicalRect(strip,start,rtl) : NSZeroRect title:nil selected:NO];
         [listPane setNeedsDisplay:YES];
     } else {
         for (int i=0;i<3;i++) [self place:filters[i] rect:NSZeroRect title:nil selected:NO];
-        [self place:startHere rect:NSZeroRect title:nil selected:NO];
     }
 
     LRArticle *a = [self selectedArticle];
@@ -218,14 +249,14 @@
     BOOL typeOpen = [self isTypePopoverOpen];
     for (int i=0;i<8;i++) {
         CGFloat size = sizes[i];
-        BOOL show = !detailHidden && !formOpaque && x+size <= NSMaxX(line);
+        BOOL show = !detailHidden && !overlayOpaque && !showEmpty && x+size <= NSMaxX(line);
         BOOL sel = (i == 2 && [a isFavorite]) || (i == 3 && typeOpen);
         [self place:actions[i] rect:show ? LMLogicalRect(line,NSMakeRect(x,top+gap,size,target),rtl) : NSZeroRect
               title:titles[i] selected:sel];
         if (show && i<3) [actions[i] setFont:LMFont(LMTypeHeadingSize*scale,YES)];
         if (show) x += size+gap;
     }
-    if (!detailHidden && !formOpaque) {
+    if (!detailHidden && !overlayOpaque && !showEmpty) {
         CGFloat paperTop = top+barHeight, paperHeight = NSHeight(detail)-barHeight, card = 0;
         if ([summaryCard isShown]) {
             // Beside the article's scroller the card lines up with the text column.
@@ -245,34 +276,46 @@
         LMTextRestore(articleTextView,&anchor);
     }
 
-    [summaryCard setHidden:detailHidden || formOpaque || ![summaryCard isShown]];
+    [summaryCard setHidden:detailHidden || overlayOpaque || showEmpty || ![summaryCard isShown]];
 
     CGFloat fullFormH = MAX(1, NSHeight(b) - LMSizeHeader);
-    LMForm *visibleForm = form ?: departingForm;
-    BOOL showFormHost = visibleForm != nil && (form != nil || [formTransition isRunning] || formProgress > 0.001);
+    NSView *visibleOverlay = overlayActive ? ((NSView *)addFeedsView ?: (NSView *)form) : departingOverlay;
+    BOOL showFormHost = visibleOverlay != nil && (overlayActive || [formTransition isRunning] || formProgress > 0.001);
     [formHost setHidden:!showFormHost];
     if (showFormHost) {
-        double ft = [formTransition isRunning] ? MIN(1.0, MAX(0.0, formProgress)) : (form ? 1.0 : 0.0);
-        CGFloat clipH = form && ft < 0.01 ? 1.0 : round(fullFormH * ft);
+        double ft = [formTransition isRunning] ? MIN(1.0, MAX(0.0, formProgress)) : (overlayActive ? 1.0 : 0.0);
+        CGFloat clipH = overlayActive && ft < 0.01 ? 1.0 : round(fullFormH * ft);
         [formHost setFrame:NSMakeRect(0, LMSizeHeader, w, MAX(0, clipH))];
         CGFloat travelOffset = round((ft - 1.0) * LMSpace5);
-        [visibleForm setFrame:NSMakeRect(0, MIN(0, travelOffset), w, fullFormH)];
+        [visibleOverlay setFrame:NSMakeRect(0, MIN(0, travelOffset), w, fullFormH)];
+        if (visibleOverlay == addFeedsView) [addFeedsView layoutSubviews];
         [formHost setNeedsDisplay:YES];
     }
 
     if (typeOpen) [typePopover layoutPopover];
 
-    [status setHidden:formOpaque];
+    BOOL hideStatus = overlayOpaque || (showEmpty && !showEmptyStatus);
+    [status setHidden:hideStatus];
     CGFloat bottom = NSHeight(b)-target-2;
     CGFloat actionWidth = MIN(100*scale,w/2);
     [statusAction setFrame:LMLogicalRect(b,NSMakeRect(w-actionWidth-gap,bottom,actionWidth,target),rtl)];
     [progress setFrame:NSMakeRect(0,bottom-LMSizeProgressHeight/2,w,LMSizeProgressHeight)];
-    [self updateStatus];
+    if (hideStatus) {
+        [statusAction setHidden:YES];
+        [progress setActive:NO];
+        [feedLoader setActive:NO];
+    } else {
+        [self updateStatus];
+    }
     [surface setNeedsDisplay:YES];
-    if (moveFocus && !form && ![readingTransition isRunning]) {
-        NSView *destination = page == LMNavigation && wantNav ? (NSView *)sidebar :
-            (wantList && (page == LMList || detailHidden)) ? (NSView *)list : (NSView *)articleTextView;
-        [window makeFirstResponder:destination];
+    if (moveFocus && !overlayActive && ![readingTransition isRunning]) {
+        if (showEmpty) {
+            [emptyOnboardingView focusPrimaryControl];
+        } else {
+            NSView *destination = page == LMNavigation && wantNav ? (NSView *)sidebar :
+                (wantList && (page == LMList || detailHidden)) ? (NSView *)list : (NSView *)articleTextView;
+            [window makeFirstResponder:destination];
+        }
     }
     layingOut = NO;
 }

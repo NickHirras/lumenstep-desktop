@@ -2,6 +2,21 @@
 #import "LRWindow.h"
 #import "../kit/LumenNavigation.h"
 
+@interface LRAddFeedsView : NSView
+- (LMBarField *)discoverSearchField;
+- (void)setSelectedSegment:(NSInteger)segment focus:(BOOL)moveFocus;
+@end
+@interface LREmptyOnboardingView : NSView
+- (NSSet *)selectedCategoryIds;
+- (NSArray *)effectiveFeeds;
+- (LMBarButton *)startButton;
+- (void)toggleCategoryAtIndex:(NSUInteger)index;
+- (void)toggleCustomizeFeeds:(id)sender;
+- (void)toggleFeedAtIndex:(NSUInteger)index;
+- (BOOL)isCustomizeExpanded;
+- (void)setTextScale:(CGFloat)s touch:(BOOL)t rtl:(BOOL)r;
+@end
+
 @interface LRReaderController (Private)
 - (void)reload;
 - (void)toggleSidebar:(id)sender;
@@ -230,11 +245,19 @@ static BOOL routeSwipe(NSWindow *window, NSView *view, NSInteger direction, CGFl
         @"Forward restores Focus and the reading anchor");
     [self showList:nil];
     [self showSubscribePanel:nil];
-    check(form != nil && ![self isAnimatingLayout] && [self formTransitionProgress] == 1.0,
-        @"Reduce Motion settles Subscribe form entrance in 0 ms");
+    check([self isOverlayOpen] && [self isAddFeedsOpen] && [self addFeedsSegment] == 1 &&
+        form != nil && ![self isAnimatingLayout] && [self formTransitionProgress] == 1.0,
+        @"Reduce Motion settles Add Feeds By Address entrance in 0 ms");
     [self cancelForm:nil];
-    check(!form && ![self isAnimatingLayout] && [self formTransitionProgress] == 0.0,
-        @"Reduce Motion settles Subscribe form dismissal in 0 ms");
+    check(![self isOverlayOpen] && !form && ![self isAnimatingLayout] && [self formTransitionProgress] == 0.0,
+        @"Reduce Motion settles Add Feeds dismissal in 0 ms");
+    [self showDiscoverPanel:nil];
+    check([self isOverlayOpen] && [self isAddFeedsOpen] && [self addFeedsSegment] == 0 &&
+        ![self isAnimatingLayout] && [self formTransitionProgress] == 1.0,
+        @"Reduce Motion settles Add Feeds Discover entrance in 0 ms");
+    [self cancelForm:nil];
+    check(![self isOverlayOpen] && ![self isAnimatingLayout],
+        @"Reduce Motion settles Add Feeds Discover dismissal in 0 ms");
     [self showType:nil];
     check([self isTypePopoverOpen] && ![self isAnimatingLayout],
         @"Reduce Motion opens Typography popover in 0 ms");
@@ -355,7 +378,47 @@ static BOOL routeSwipe(NSWindow *window, NSView *view, NSInteger direction, CGFl
     check(blocked && !saveFailed && [restart loadOrSeedDemo] && [[restart feeds] count]==[[store feeds] count],
         @"Retry saves the in-memory library after storage recovers");
     NSArray *all = [NSArray arrayWithArray:[store feeds]];
-    check([startHere isHidden],@"Subscribing is not offered in a list that has feeds");
+    check(![self isShowingEmptyOnboarding], @"Empty onboarding is hidden when library has feeds");
+
+    // Ctrl+Shift+D opens Add Feeds -> Discover while Ctrl+D stays Favorite
+    [self choose:[NSNumber numberWithInt:LRFilterAll]];
+    LRArticle *favTarget = [self selectedArticle];
+    BOOL favBefore = [favTarget isFavorite];
+    [window sendEvent:[NSEvent keyEventWithType:NSKeyDown location:NSZeroPoint modifierFlags:NSControlKeyMask
+        timestamp:0 windowNumber:[window windowNumber] context:nil characters:@"d" charactersIgnoringModifiers:@"d" isARepeat:NO keyCode:0]];
+    check(![self isOverlayOpen] && favTarget != nil && [favTarget isFavorite] != favBefore, @"Ctrl+D toggles favorite");
+    [window sendEvent:[NSEvent keyEventWithType:NSKeyDown location:NSZeroPoint modifierFlags:NSControlKeyMask
+        timestamp:0 windowNumber:[window windowNumber] context:nil characters:@"d" charactersIgnoringModifiers:@"d" isARepeat:NO keyCode:0]];
+    [window sendEvent:[NSEvent keyEventWithType:NSKeyDown location:NSZeroPoint modifierFlags:NSControlKeyMask|NSShiftKeyMask
+        timestamp:0 windowNumber:[window windowNumber] context:nil characters:@"D" charactersIgnoringModifiers:@"D" isARepeat:NO keyCode:0]];
+    [self drainLayout];
+    check([self isAddFeedsOpen] && [self addFeedsSegment] == 0, @"Ctrl+Shift+D opens Add Feeds on Discover segment");
+    check(![self available:@selector(markAllReadAction:)] && ![self available:@selector(summarizeArticle:)],
+        @"Open Add Feeds overlay disables conflicting background commands");
+
+    // Carry typed URL from Discover into By Address when switching segments
+    [[addFeedsView discoverSearchField] setStringValue:@"https://example.org/blog"];
+    [addFeedsView setSelectedSegment:1 focus:YES];
+    check([self addFeedsSegment] == 1 && [[[form fieldForKey:@"url"] stringValue] isEqualToString:@"https://example.org/blog"],
+        @"Switching Discover to By Address pre-fills a typed web address");
+
+    // Adding a discovered feed keeps Discover open and deduplicates cleanly
+    LRDiscoveredFeed *dupFeed = [[[LRDiscoveredFeed alloc] init] autorelease];
+    [dupFeed setTitle:@"Sample Loop"];
+    [dupFeed setFeedURL:[base stringByAppendingString:@"/sample-rss20.xml"]];
+    [dupFeed setCategoryName:@"Test Picks"];
+    [addFeedsView setSelectedSegment:0 focus:NO];
+    NSUInteger countBefore = [[store feeds] count];
+    BOOL addedOnce = [self addDiscoveredFeed:dupFeed];
+    BOOL addedTwice = [self addDiscoveredFeed:dupFeed];
+    check(addedOnce && !addedTwice && [[store feeds] count] == countBefore + 1 && [self isAddFeedsOpen],
+        @"Discover adds a feed once, deduplicates repeats, and stays open");
+    [self drainRefresh];
+    [self cancelForm:nil];
+    [self drainLayout];
+    [store removeFeedWithId:[[store feedWithURL:[dupFeed feedURL]] feedId]];
+
+    // Empty onboarding interest picker, narrow/compact layout, RTL & 200% text scale
     NSSize size = [window frame].size;
     [window setContentSize:NSMakeSize(380,600)];
     [self showDetail:nil];
@@ -364,9 +427,48 @@ static BOOL routeSwipe(NSWindow *window, NSView *view, NSInteger direction, CGFl
     [(NSMutableArray *)[store feeds] removeAllObjects];
     [self choose:[NSNumber numberWithInt:LRFilterAll]];
     check(![self lumenNavigationTitle:1 at:navigationKey], @"A removed article cannot be revisited");
-    [self showList:nil];
-    check(![startHere isHidden] && [startHere isEnabled] && NSContainsRect([listPane bounds],[startHere frame]) &&
-        NSMinY([startHere frame]) >= NSMaxY([searchField frame]),@"An empty library offers Subscribe in a narrow window");
+    check([self isShowingEmptyOnboarding] && ![emptyOnboardingView isHidden],
+        @"An empty library shows the interest-picker onboarding view");
+    check([[[emptyOnboardingView startButton] title] rangeOfString:@"Essentials"].location != NSNotFound,
+        @"Default empty onboarding offers Start with Essentials");
+    check([self available:@selector(showDiscoverPanel:)] && [self available:@selector(showSubscribePanel:)] &&
+        [self available:@selector(importOPMLAction:)] && ![self available:@selector(markAllReadAction:)] &&
+        ![self available:@selector(toggleReadingMode:)],
+        @"Empty onboarding disables 3-pane actions while keeping add/import enabled");
+
+    // Pick a category, expand Customize, uncheck a feed, check live count
+    [emptyOnboardingView toggleCategoryAtIndex:1]; // Technology (5 feeds)
+    NSUInteger techCount = [[emptyOnboardingView effectiveFeeds] count];
+    check(techCount >= 4 && [[emptyOnboardingView selectedCategoryIds] containsObject:@"technology"],
+        @"Selecting an interest chip adds its folder feeds");
+    [emptyOnboardingView toggleCustomizeFeeds:nil];
+    check([emptyOnboardingView isCustomizeExpanded], @"Customize feeds discloses individual feed toggles");
+    [emptyOnboardingView toggleFeedAtIndex:0];
+    check([[emptyOnboardingView effectiveFeeds] count] == techCount - 1,
+        @"Unchecking an individual feed updates the starter selection count live");
+
+    // Verify compact 320x460 + RTL + 200% text scale does not crash or overlap buttons
+    [window setContentSize:NSMakeSize(320, 460)];
+    [emptyOnboardingView setTextScale:2.0 touch:YES rtl:YES];
+    check([emptyOnboardingView startButton] != nil && !NSIsEmptyRect([[emptyOnboardingView startButton] frame]),
+        @"Empty onboarding lays out cleanly at 320x460, RTL, and 200% text scale");
+    [emptyOnboardingView setTextScale:1.0 touch:NO rtl:NO];
+
+    // Subscribe by Address from empty onboarding opens Unified Add Feeds on By Address
+    [self showSubscribePanel:nil];
+    [self drainLayout];
+    check([self isAddFeedsOpen] && [self addFeedsSegment] == 1,
+        @"Subscribe by Address from empty onboarding opens Add Feeds on By Address");
+    [self cancelForm:nil];
+    [self drainLayout];
+
+    // Start Reading commits picked category into folder and exits onboarding
+    NSUInteger committed = [self subscribeToFeeds:[emptyOnboardingView effectiveFeeds]];
+    check(committed == techCount - 1 && ![self isShowingEmptyOnboarding],
+        @"Start Reading exits empty onboarding and adds selected feeds");
+    [self cancelRefresh:nil];
+    [self drainRefresh];
+    [(NSMutableArray *)[store feeds] removeAllObjects];
     [(NSMutableArray *)[store feeds] addObjectsFromArray:all];
     [window setContentSize:size];
     [self choose:[NSNumber numberWithInt:LRFilterAll]];

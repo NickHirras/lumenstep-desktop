@@ -6,6 +6,7 @@
 #import "LRHTMLRenderer.h"
 #import "LROPMLCodec.h"
 #import "LRFeedFetcher.h"
+#import "LRDiscovery.h"
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -106,6 +107,180 @@ static void checkBrokenFeeds(void) {
 #import "workflow-tests.inc"
 #import "summary-tests.inc"
 
+@interface LRTestDiscoveryCollector : NSObject <LRDiscoveryServiceDelegate> {
+    NSMutableArray *events;
+}
+- (NSArray *)events;
+@end
+
+@implementation LRTestDiscoveryCollector
+- (id)init {
+    self = [super init];
+    if (self) events = [[NSMutableArray alloc] init];
+    return self;
+}
+- (void)dealloc { [events release]; [super dealloc]; }
+- (NSArray *)events { return events; }
+- (void)discoveryService:(LRDiscoveryService *)service
+         didFinishSearch:(NSUInteger)token
+                   query:(NSString *)query
+                 results:(NSArray *)results
+              statusNote:(NSString *)note
+                 isError:(BOOL)isError {
+    (void)service;
+    [events addObject:[NSDictionary dictionaryWithObjectsAndKeys:
+        [NSNumber numberWithUnsignedInteger:token], @"token",
+        query ?: @"", @"query",
+        results ?: [NSArray array], @"results",
+        note ?: @"", @"note",
+        [NSNumber numberWithBool:isError], @"isError",
+        nil]];
+}
+@end
+
+static void checkDiscoveryAndCatalog(NSString *httpBase) {
+    // 1. Curated catalog integrity & offline search
+    [LRStarterCatalog setCatalogPathOverride:@"reader/Resources/StarterCatalog.json"];
+    LRStarterCatalog *cat = [LRStarterCatalog sharedCatalog];
+    check([[cat categories] count] >= 12, @"StarterCatalog has 12+ curated categories");
+    check([[cat allFeeds] count] >= 40, @"StarterCatalog has 40+ curated feeds");
+    check([[cat essentialFeeds] count] == 8, @"StarterCatalog has 8 essential starter feeds");
+    NSMutableSet *seenIds = [NSMutableSet set];
+    NSMutableSet *seenURLs = [NSMutableSet set];
+    BOOL allSafe = YES, allUnique = YES;
+    for (LRDiscoveredFeed *df in [cat allFeeds]) {
+        if (![LRStore isSafeWebURL:[df feedURL]]) allSafe = NO;
+        if ([df siteURL] && ![LRStore isSafeWebURL:[df siteURL]]) allSafe = NO;
+        if ([seenURLs containsObject:[df feedURL]]) allUnique = NO;
+        [seenURLs addObject:[df feedURL]];
+        if ([df feedId]) {
+            if ([seenIds containsObject:[df feedId]]) allUnique = NO;
+            [seenIds addObject:[df feedId]];
+        }
+    }
+    check(allSafe && allUnique, @"StarterCatalog URLs are all safe HTTPS and unique");
+    NSArray *linuxHits = [cat searchLocalFeeds:@"kernel"];
+    check([linuxHits count] >= 1, @"StarterCatalog local search finds Linux kernel feeds offline");
+
+    // 2. RFC 3986 encoding
+    check([LRPercentEncodeQueryComponent(@"C++ & Wayland #1") isEqualToString:@"C%2B%2B%20%26%20Wayland%20%231"],
+          @"RFC 3986 query encoder escapes reserved characters cleanly");
+
+    // 3. Platform URL candidate resolution
+    NSArray *sub = [LRFeedFetcher platformCandidateURLsForURL:@"https://example.substack.com"];
+    check([sub count] == 1 && [[sub objectAtIndex:0] isEqualToString:@"https://example.substack.com/feed"],
+          @"Substack platform resolver appends /feed");
+    NSArray *yt = [LRFeedFetcher platformCandidateURLsForURL:@"https://www.youtube.com/channel/UC1234567890abcdef"];
+    check([yt count] == 1 && [[yt objectAtIndex:0] isEqualToString:@"https://www.youtube.com/feeds/videos.xml?channel_id=UC1234567890abcdef"],
+          @"YouTube channel resolver builds videos.xml feed URL");
+    NSArray *bsky = [LRFeedFetcher platformCandidateURLsForURL:@"https://bsky.app/profile/lumenstep.org"];
+    check([bsky count] == 1 && [[bsky objectAtIndex:0] isEqualToString:@"https://bsky.app/profile/lumenstep.org/rss"],
+          @"Bluesky profile resolver appends /rss");
+    NSArray *masto = [LRFeedFetcher platformCandidateURLsForURL:@"https://mastodon.social/@gargron"];
+    check([masto count] == 1 && [[masto objectAtIndex:0] isEqualToString:@"https://mastodon.social/@gargron.rss"],
+          @"Mastodon resolver appends .rss");
+    NSArray *gh = [LRFeedFetcher platformCandidateURLsForURL:@"https://github.com/gnustep/libs-gui"];
+    check([gh count] == 2 && [[gh objectAtIndex:0] isEqualToString:@"https://github.com/gnustep/libs-gui/releases.atom"] &&
+          [[gh objectAtIndex:1] isEqualToString:@"https://github.com/gnustep/libs-gui/commits.atom"],
+          @"GitHub repo resolver proposes releases and commits Atom feeds");
+    NSArray *ghReserved = [LRFeedFetcher platformCandidateURLsForURL:@"https://github.com/settings/profile"];
+    check([ghReserved count] == 0, @"GitHub reserved paths do not generate fake repo feeds");
+
+    // 4. Feedly JSON sanitization and sorting
+    NSString *sampleJSON = @"{\"results\":["
+        "{\"feedId\":\"feed/https://dormant.example.org/rss\",\"title\":\"Dormant\",\"subscribers\":90000,\"velocity\":0},"
+        "{\"feedId\":\"feed/https://active.example.org/rss\",\"title\":\"Active\",\"subscribers\":500,\"velocity\":2.5},"
+        "{\"feedId\":\"feed/javascript:alert(1)\",\"title\":\"XSS\",\"subscribers\":999999,\"velocity\":9},"
+        "{\"feedId\":\"feed/file:///etc/passwd\",\"title\":\"File\",\"subscribers\":999999,\"velocity\":9},"
+        "{\"feedId\":\"feed/https://u:p@cred.example.org/rss\",\"title\":\"Creds\",\"subscribers\":999999,\"velocity\":9}"
+        "]}";
+    NSArray *parsed = [LRDiscoveryService parseFeedlyJSONData:[sampleJSON dataUsingEncoding:NSUTF8StringEncoding]];
+    check([parsed count] == 2 && [[[parsed objectAtIndex:0] title] isEqualToString:@"Active"] &&
+          [[[parsed objectAtIndex:1] title] isEqualToString:@"Dormant"],
+          @"Feedly parser strips unsafe URLs and ranks active feeds ahead of dormant ones");
+    check([LRDiscoveryService parseFeedlyJSONData:[@"{broken" dataUsingEncoding:NSUTF8StringEncoding]].count == 0,
+          @"Malformed Feedly JSON fails safely with empty results");
+
+    // 5. YouTube HTML channelId detection
+    NSData *ytHTML = [@"<html><script>{\"channelId\":\"UC_TEST_12345\"}</script></html>" dataUsingEncoding:NSUTF8StringEncoding];
+    NSArray *ytFound = [LRFeedFetcher feedsInHTMLData:ytHTML baseURL:@"https://www.youtube.com/@test"];
+    check([ytFound count] == 1 &&
+          [[[ytFound objectAtIndex:0] feedURL] isEqualToString:@"https://www.youtube.com/feeds/videos.xml?channel_id=UC_TEST_12345"],
+          @"YouTube HTML channelId metadata resolves to channel Atom feed");
+
+    if (![httpBase length]) return;
+
+    // 6. Multi-feed HTML discovery & fallback path probing on loopback
+    NSString *err = nil;
+    NSArray *multi = [LRFeedFetcher discoverFeedsAtURL:[httpBase stringByAppendingString:@"/multi-site"]
+                                           offlineMode:NO cancelRequest:nil error:&err];
+    check([multi count] == 2 &&
+          [[[multi objectAtIndex:0] title] isEqualToString:@"Main Feed"] &&
+          [[[multi objectAtIndex:1] title] isEqualToString:@"Design Dispatch"],
+          @"Multi-feed site exposes both titled feeds deduplicated");
+
+    NSArray *fallback = [LRFeedFetcher discoverFeedsAtURL:[httpBase stringByAppendingString:@"/blog-no-link/"]
+                                              offlineMode:NO cancelRequest:nil error:&err];
+    check([fallback count] == 1 &&
+          [[[fallback objectAtIndex:0] feedURL] isEqualToString:[httpBase stringByAppendingString:@"/blog-no-link/feed"]],
+          @"Fallback path probe discovers /blog-no-link/feed when HTML has no link tag");
+
+    NSArray *ytSite = [LRFeedFetcher discoverFeedsAtURL:[httpBase stringByAppendingString:@"/yt-handle"]
+                                            offlineMode:NO cancelRequest:nil error:&err];
+    check([ytSite count] == 1 &&
+          [[[ytSite objectAtIndex:0] feedURL] isEqualToString:@"https://www.youtube.com/feeds/videos.xml?channel_id=UC_TEST_12345"],
+          @"Loopback YouTube handle HTML discovers channel feed URL");
+
+    // 7. LRDiscoveryService loopback search (Feedly + Feedle + 429 fallback + offline + cancel)
+    setenv("LUMEN_READER_DIRECTORY_URL", [[httpBase stringByAppendingString:@"/api/feedly"] UTF8String], 1);
+    setenv("LUMEN_READER_FEEDLE_URL", [[httpBase stringByAppendingString:@"/feedle"] UTF8String], 1);
+    LRTestDiscoveryCollector *collector = [[[LRTestDiscoveryCollector alloc] init] autorelease];
+    LRDiscoveryService *svc = [[[LRDiscoveryService alloc] initWithDelegate:collector] autorelease];
+
+    [svc searchOnlineForQuery:@"C++ & Wayland" offlineMode:YES];
+    check([[collector events] count] == 1 &&
+          [[[[collector events] lastObject] objectForKey:@"note"] rangeOfString:@"offline"].location != NSNotFound,
+          @"Discovery service respects offline mode without network calls");
+
+    [svc searchOnlineForQuery:@"C++ & Wayland" offlineMode:NO];
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:6];
+    while ([[collector events] count] < 2 && [deadline timeIntervalSinceNow] > 0)
+        [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.03]];
+    check([[collector events] count] == 2, @"Loopback Feedly + Feedle search completed");
+    NSArray *results = [[[collector events] lastObject] objectForKey:@"results"];
+    BOOL sawFeedly = NO, sawFeedle = NO;
+    for (LRDiscoveredFeed *df in results) {
+        if ([[df source] isEqualToString:@"Feedly"] && [[df title] rangeOfString:@"C++ & Wayland"].location != NSNotFound) sawFeedly = YES;
+        if ([[df source] isEqualToString:@"Feedle"] && [[df feedURL] rangeOfString:@"C%2B%2B%20%26%20Wayland"].location != NSNotFound) sawFeedle = YES;
+    }
+    check(sawFeedly && sawFeedle, @"Discovery search merges encoded Feedly matches and Feedle topic feed");
+
+    // 429 fallback
+    setenv("LUMEN_READER_DIRECTORY_URL", [[httpBase stringByAppendingString:@"/api/feedly-fail"] UTF8String], 1);
+    [svc searchOnlineForQuery:@"kernel" offlineMode:NO];
+    deadline = [NSDate dateWithTimeIntervalSinceNow:6];
+    while ([[collector events] count] < 3 && [deadline timeIntervalSinceNow] > 0)
+        [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.03]];
+    NSDictionary *failEvt = [[collector events] lastObject];
+    BOOL hasLocal = NO, hasTopic = NO;
+    for (LRDiscoveredFeed *df in [failEvt objectForKey:@"results"]) {
+        if ([[df source] isEqualToString:@"Curated"]) hasLocal = YES;
+        if ([[df source] isEqualToString:@"Feedle"]) hasTopic = YES;
+    }
+    check([[failEvt objectForKey:@"note"] rangeOfString:@"unavailable"].location != NSNotFound && hasLocal && hasTopic,
+          @"Feedly 429 degrades gracefully to curated matches and Feedle topic feed");
+
+    // Cancellation discards slow response
+    setenv("LUMEN_READER_DIRECTORY_URL", [[httpBase stringByAppendingString:@"/api/feedly-slow"] UTF8String], 1);
+    [svc searchOnlineForQuery:@"slowquery" offlineMode:NO];
+    [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.15]];
+    [svc cancel];
+    [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.35]];
+    check([[collector events] count] == 3, @"Canceling discovery search drops in-flight response");
+
+    setenv("LUMEN_READER_DIRECTORY_URL", [[httpBase stringByAppendingString:@"/api/feedly"] UTF8String], 1);
+}
+
 @implementation LRTestAsyncCollector
 - (id)init {
     self = [super init];
@@ -139,6 +314,7 @@ int main(int argc, const char *argv[]) {
     [LRHTMLRenderer setEntityPlistPath:@"reader/Resources/HTML-Entities.plist"];
 
     checkBrokenFeeds();
+    checkDiscoveryAndCatalog(getenv("LUMEN_READER_TEST_HTTP") ? [NSString stringWithUTF8String:getenv("LUMEN_READER_TEST_HTTP")] : nil);
 
     // 1. RSS 2.0 parsing (content:encoded, dc:creator, relative link, RFC-822 date, categories)
     {

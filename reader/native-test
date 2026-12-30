@@ -109,9 +109,32 @@ shot failed-dark
 echo 'light 4263eb 0' >"$XDG_RUNTIME_DIR/lumen-appearance"
 sleep .25
 close_app
+# Empty personal library onboarding — verify zero HTTP requests before action + light/dark captures
+req_before=$(wc -l </out/http.log 2>/dev/null || echo 0)
+LUMEN_PERSONAL=1 LUMEN_READER_DATA_DIR=/tmp/reader-empty launch reader-empty
+shot empty-light
+echo 'dark 4263eb 0' >"$XDG_RUNTIME_DIR/lumen-appearance"
+sleep .45
+shot empty-dark
+echo 'light 4263eb 0' >"$XDG_RUNTIME_DIR/lumen-appearance"
+sleep .25
+req_after=$(wc -l </out/http.log 2>/dev/null || echo 0)
+test "$req_before" -eq "$req_after"
+close_app
+
 export LUMEN_READER_OFFLINE=1
 launch reader-demo
 shot demo-3pane
+wtype -s 200 -M ctrl -M shift -k d -m shift -m ctrl
+sleep .4
+shot discover-light
+echo 'dark 4263eb 0' >"$XDG_RUNTIME_DIR/lumen-appearance"
+sleep .45
+shot discover-dark
+echo 'light 4263eb 0' >"$XDG_RUNTIME_DIR/lumen-appearance"
+sleep .25
+wtype -k Escape
+sleep .25
 wtype -s 100 -M ctrl -k b -m ctrl
 shot sidebar-folded
 wtype -s 100 -M ctrl -k b -m ctrl

@@ -10,8 +10,17 @@
     for (LRFeed *f in [store feeds]) if ([f isFetching]) return YES;
     return NO;
 }
+- (BOOL)isOverlayOpen { return form != nil || addFeedsView != nil; }
+- (BOOL)isAddFeedsOpen { return addFeedsView != nil; }
+- (NSInteger)addFeedsSegment { return addFeedsView ? [addFeedsView selectedSegment] : -1; }
+- (BOOL)shouldShowEmptyOnboarding {
+    return ![[store feeds] count] && !opening && ![store libraryUnreadable] && ![self isScopeFetching];
+}
+- (BOOL)isShowingEmptyOnboarding {
+    return emptyOnboardingView != nil && ![emptyOnboardingView isHidden];
+}
 - (BOOL)hasNothingYet {
-    return ![[store feeds] count] && ![searchQuery length] && ![store libraryUnreadable] && ![self isScopeFetching];
+    return [self shouldShowEmptyOnboarding] && ![searchQuery length];
 }
 - (NSString *)emptyListMessage {
     if (opening) return @"Opening your feeds…";
@@ -136,6 +145,7 @@
     if (!window) return;
     [self publishNavigation];
     [list publish:arts selected:selectedArticleId];
+    [addFeedsView refreshAddedStates];
     [self render]; [self layoutAll];
 }
 - (NSArray *)visitKey {
@@ -285,7 +295,7 @@
 }
 
 - (NSString *)lumenNavigationTitle:(NSInteger)direction at:(NSPoint)point {
-    if (form || [formTransition isRunning] || [readingTransition isRunning] ||
+    if ([self isOverlayOpen] || [self shouldShowEmptyOnboarding] || [formTransition isRunning] || [readingTransition isRunning] ||
         [self isTypePopoverOpen] || LMWindowHasActiveSheet(window)) return nil;
     if (direction == -1) {
         if ((readingMode || (page == LMDetail && NSIsEmptyRect(layout.list))) && [self selectedArticle])
@@ -443,7 +453,7 @@ static NSAttributedString *lrBuildPrintableArticle(LRArticle *a, LRFeed *feed, B
 - (void)printSelectedArticle:(id)sender {
     (void)sender;
     LRArticle *a = [self selectedArticle];
-    if (!a || form || [LMReview activeIn:window] || [LMPrintSheet activeIn:window]) return;
+    if (!a || [self isOverlayOpen] || [LMReview activeIn:window] || [LMPrintSheet activeIn:window]) return;
     if ([self isTypePopoverOpen]) [self dismissTypePopover:NO];
     LRFeed *feed = [store feedWithId:[a feedId]];
     NSString *headline = [[a title] length] ? [a title] : @"Article";
@@ -504,7 +514,7 @@ static NSAttributedString *lrBuildPrintableArticle(LRArticle *a, LRFeed *feed, B
 }
 - (void)summarizeArticle:(id)sender {
     LRArticle *a = [self selectedArticle];
-    if (!a || form || ![summaryCard isAvailable]) return;
+    if (!a || [self isOverlayOpen] || ![summaryCard isAvailable]) return;
     [summarize acknowledgePress];
     if ([self isTypePopoverOpen]) [self dismissTypePopover:NO];
     NSString *text = [a plainText];
@@ -524,10 +534,15 @@ static NSAttributedString *lrBuildPrintableArticle(LRArticle *a, LRFeed *feed, B
 - (void)summaryCardDidChange:(LMSummaryCard *)card { [self layoutAll]; }
 - (NSView *)summaryCardReturnView:(LMSummaryCard *)card { return articleTextView; }
 - (BOOL)available:(SEL)action {
-    if (form || [LMReview activeIn:window] || [LMPrintSheet activeIn:window]) return NO;
-    if ([store libraryUnreadable] && (sel_isEqual(action,@selector(showSubscribePanel:)) ||
-        sel_isEqual(action,@selector(importOPMLAction:)) || sel_isEqual(action,@selector(importLegacyGrrAction:)) ||
+    if ([self isOverlayOpen] || [LMReview activeIn:window] || [LMPrintSheet activeIn:window]) return NO;
+    if (([store libraryUnreadable] || opening) && (sel_isEqual(action,@selector(showDiscoverPanel:)) ||
+        sel_isEqual(action,@selector(showSubscribePanel:)))) return NO;
+    if ([store libraryUnreadable] && (sel_isEqual(action,@selector(importOPMLAction:)) ||
+        sel_isEqual(action,@selector(importLegacyGrrAction:)) ||
         sel_isEqual(action,@selector(exportOPMLAction:)))) return NO;
+    if ([self shouldShowEmptyOnboarding] && (sel_isEqual(action,@selector(markAllReadAction:)) ||
+        sel_isEqual(action,@selector(toggleReadingMode:)) || sel_isEqual(action,@selector(refreshSelectedFeed:)) ||
+        sel_isEqual(action,@selector(refreshAllFeeds:)) || sel_isEqual(action,@selector(focusSearchField:)))) return NO;
     if (sel_isEqual(action,@selector(retry:))) {
         if (saveFailed) return YES;
         if ([fetcher isOfflineMode] || [fetcher isBusy]) return NO;
@@ -643,8 +658,9 @@ static NSAttributedString *lrBuildPrintableArticle(LRArticle *a, LRFeed *feed, B
             typePopover = nil;
             [pop dismissAnimated:YES restoreFocus:YES];
             [self layoutAll];
-        } else if (form) [self cancelForm:nil];
+        } else if ([self isOverlayOpen]) [self cancelForm:nil];
         else if ([summaryCard isShown] && ![summaryCard isHidden] && ![searchField currentEditor]) [self endSummary];
+        else if ([self shouldShowEmptyOnboarding]) return NO;
         else if (readingMode || responder==articleTextView || [listScroll isHiddenOrHasHiddenAncestor]) [self showList:self];
         else if ([searchField currentEditor] || [searchQuery length]) [self clearSearch:nil];
         else return NO;
@@ -653,13 +669,18 @@ static NSAttributedString *lrBuildPrintableArticle(LRArticle *a, LRFeed *feed, B
     if (flags & NSAlternateKeyMask) return NO;
     if (command && [key isEqual:@"w"]) { [window performClose:self]; return YES; }
     if (command && [key isEqual:@"q"]) { [NSApp terminate:self]; return YES; }
-    if (form) return NO;
+    if ([self isOverlayOpen]) {
+        if (addFeedsView && command && [key isEqual:@"d"] && shift) { [addFeedsView setSelectedSegment:0 focus:YES]; return YES; }
+        if (addFeedsView && command && [key isEqual:@"n"] && !shift) { [addFeedsView setSelectedSegment:1 focus:YES]; return YES; }
+        return NO;
+    }
     if ([self isTypePopoverOpen] && !command && [key length] == 1 && [key characterAtIndex:0] != NSF6FunctionKey)
         return NO;
     if (command && [key isEqual:@"f"]) { [self focusSearchField:nil]; return YES; }
     if ([key length] != 1) return NO;
     unichar c = [key characterAtIndex:0];
     if ([searchField currentEditor] && c != NSF6FunctionKey) return NO;
+    if (!command && [self shouldShowEmptyOnboarding]) return NO;
     if (responder == articleTextView && !command) {
         if ((c == '\t' || c == NSBackTabCharacter) && [self moveToLink:shift || c == NSBackTabCharacter]) return YES;
         if (c == '\r' || c == '\n') {
@@ -683,7 +704,7 @@ static NSAttributedString *lrBuildPrintableArticle(LRArticle *a, LRFeed *feed, B
         case 'r': action = shift ? @selector(toggleReadingMode:) : @selector(refreshAllFeeds:); break;
         case 'n': action = @selector(showSubscribePanel:); break;
         case 'u': action = @selector(toggleSelectedRead:); break;
-        case 'd': action = @selector(toggleSelectedFavorite:); break;
+        case 'd': action = shift ? @selector(showDiscoverPanel:) : @selector(toggleSelectedFavorite:); break;
         case 'o': action = @selector(openSelectedLink:); break;
         case 'p': if (!shift) action = @selector(printSelectedArticle:); break;
         case 't': if (shift) action = @selector(showType:); break;

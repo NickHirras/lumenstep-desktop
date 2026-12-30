@@ -1,0 +1,463 @@
+{
+  "version": 1,
+  "essentials": [
+    "ars-technica",
+    "quanta-magazine",
+    "bbc-world",
+    "lwn",
+    "kottke",
+    "nasa-breaking",
+    "smashing-magazine",
+    "serious-eats"
+  ],
+  "categories": [
+    {
+      "id": "world-news",
+      "name": "World News",
+      "summary": "International headlines and independent reporting",
+      "feeds": [
+        {
+          "id": "bbc-world",
+          "title": "BBC World",
+          "feedURL": "https://feeds.bbci.co.uk/news/world/rss.xml",
+          "siteURL": "https://www.bbc.com/news/world",
+          "description": "Global breaking news and in-depth reporting from the BBC"
+        },
+        {
+          "id": "npr-news",
+          "title": "NPR News",
+          "feedURL": "https://feeds.npr.org/1001/rss.xml",
+          "siteURL": "https://www.npr.org/sections/news/",
+          "description": "National and world news analysis and features"
+        },
+        {
+          "id": "guardian-world",
+          "title": "The Guardian World",
+          "feedURL": "https://www.theguardian.com/world/rss",
+          "siteURL": "https://www.theguardian.com/world",
+          "description": "International news, features, and commentary"
+        },
+        {
+          "id": "dw-world",
+          "title": "DW World",
+          "feedURL": "https://rss.dw.com/rdf/rss-en-world",
+          "siteURL": "https://www.dw.com/en/top-stories/s-9097",
+          "description": "European and global news from Deutsche Welle"
+        }
+      ]
+    },
+    {
+      "id": "technology",
+      "name": "Technology",
+      "summary": "Hardware, software engineering, and tech policy",
+      "feeds": [
+        {
+          "id": "ars-technica",
+          "title": "Ars Technica",
+          "feedURL": "https://feeds.arstechnica.com/arstechnica/index",
+          "siteURL": "https://arstechnica.com",
+          "description": "In-depth technology, hardware, science, and policy reporting"
+        },
+        {
+          "id": "the-verge",
+          "title": "The Verge",
+          "feedURL": "https://www.theverge.com/rss/index.xml",
+          "siteURL": "https://www.theverge.com",
+          "description": "Consumer technology, gadgets, reviews, and internet culture"
+        },
+        {
+          "id": "simon-willison",
+          "title": "Simon Willison's Weblog",
+          "feedURL": "https://simonwillison.net/atom/everything/",
+          "siteURL": "https://simonwillison.net",
+          "description": "Practical notes on software engineering, SQLite, and open tools"
+        },
+        {
+          "id": "hacker-news",
+          "title": "Hacker News Frontpage",
+          "feedURL": "https://hnrss.org/frontpage",
+          "siteURL": "https://news.ycombinator.com",
+          "description": "Top computing, startup, and engineering links from Hacker News"
+        },
+        {
+          "id": "ieee-spectrum",
+          "title": "IEEE Spectrum",
+          "feedURL": "https://spectrum.ieee.org/feeds/feed.rss",
+          "siteURL": "https://spectrum.ieee.org",
+          "description": "Engineering, robotics, semiconductors, and energy journalism"
+        }
+      ]
+    },
+    {
+      "id": "linux-oss",
+      "name": "Linux & Open Source",
+      "summary": "Kernels, desktop apps, and free software",
+      "feeds": [
+        {
+          "id": "lwn",
+          "title": "LWN.net",
+          "feedURL": "https://lwn.net/headlines/rss",
+          "siteURL": "https://lwn.net",
+          "description": "Linux kernel, distributions, and free software journalism"
+        },
+        {
+          "id": "phoronix",
+          "title": "Phoronix",
+          "feedURL": "https://www.phoronix.com/rss.php",
+          "siteURL": "https://www.phoronix.com",
+          "description": "Linux hardware, Mesa graphics, and performance benchmarks"
+        },
+        {
+          "id": "omg-ubuntu",
+          "title": "OMG! Ubuntu",
+          "feedURL": "https://www.omgubuntu.co.uk/feed",
+          "siteURL": "https://www.omgubuntu.co.uk",
+          "description": "Ubuntu news, desktop apps, and open-source releases"
+        },
+        {
+          "id": "debian-news",
+          "title": "Debian News",
+          "feedURL": "https://www.debian.org/News/news",
+          "siteURL": "https://www.debian.org/News/",
+          "description": "Official Debian project announcements and releases"
+        },
+        {
+          "id": "gamingonlinux",
+          "title": "GamingOnLinux",
+          "feedURL": "https://www.gamingonlinux.com/article_rss.php",
+          "siteURL": "https://www.gamingonlinux.com",
+          "description": "Linux gaming, Steam Deck, Proton, and open-source engines"
+        }
+      ]
+    },
+    {
+      "id": "science-space",
+      "name": "Science & Space",
+      "summary": "Research, astronomy, math, and physics",
+      "feeds": [
+        {
+          "id": "quanta-magazine",
+          "title": "Quanta Magazine",
+          "feedURL": "https://www.quantamagazine.org/feed/",
+          "siteURL": "https://www.quantamagazine.org",
+          "description": "Accessible deep dives into math, physics, biology, and CS"
+        },
+        {
+          "id": "nasa-breaking",
+          "title": "NASA Breaking News",
+          "feedURL": "https://www.nasa.gov/news-release/feed/",
+          "siteURL": "https://www.nasa.gov",
+          "description": "Official mission updates, launches, and space discoveries"
+        },
+        {
+          "id": "nature-news",
+          "title": "Nature News",
+          "feedURL": "https://www.nature.com/nature.rss",
+          "siteURL": "https://www.nature.com/news",
+          "description": "Peer-reviewed science news, briefings, and research highlights"
+        },
+        {
+          "id": "phys-org",
+          "title": "Phys.org",
+          "feedURL": "https://phys.org/rss-feed/",
+          "siteURL": "https://phys.org",
+          "description": "Daily science, physics, earth, and technology research news"
+        },
+        {
+          "id": "space-com",
+          "title": "Space.com",
+          "feedURL": "https://www.space.com/feeds/all",
+          "siteURL": "https://www.space.com",
+          "description": "Spaceflight, astronomy, and night-sky observing guides"
+        }
+      ]
+    },
+    {
+      "id": "design",
+      "name": "Design",
+      "summary": "Interfaces, typography, architecture, and craft",
+      "feeds": [
+        {
+          "id": "smashing-magazine",
+          "title": "Smashing Magazine",
+          "feedURL": "https://www.smashingmagazine.com/feed/",
+          "siteURL": "https://www.smashingmagazine.com",
+          "description": "Interface design, typography, accessibility, and web craft"
+        },
+        {
+          "id": "its-nice-that",
+          "title": "It's Nice That",
+          "feedURL": "https://www.itsnicethat.com/rss",
+          "siteURL": "https://www.itsnicethat.com",
+          "description": "Graphic design, illustration, photography, and creative work"
+        },
+        {
+          "id": "dezeen",
+          "title": "Dezeen",
+          "feedURL": "https://www.dezeen.com/feed/",
+          "siteURL": "https://www.dezeen.com",
+          "description": "Architecture, interiors, and industrial design"
+        },
+        {
+          "id": "colossal",
+          "title": "Colossal",
+          "feedURL": "https://www.thisiscolossal.com/feed/",
+          "siteURL": "https://www.thisiscolossal.com",
+          "description": "Visual art, craft, photography, and curious installations"
+        }
+      ]
+    },
+    {
+      "id": "indie-blogs",
+      "name": "Indie Blogs",
+      "summary": "Personal sites, curated links, and independent web writing",
+      "feeds": [
+        {
+          "id": "kottke",
+          "title": "kottke.org",
+          "feedURL": "https://feeds.kottke.org/main",
+          "siteURL": "https://kottke.org",
+          "description": "Long-running curated links on arts, science, film, and the web"
+        },
+        {
+          "id": "daring-fireball",
+          "title": "Daring Fireball",
+          "feedURL": "https://daringfireball.net/feeds/main",
+          "siteURL": "https://daringfireball.net",
+          "description": "Sharp essays and commentary on software and product design"
+        },
+        {
+          "id": "julia-evans",
+          "title": "Julia Evans",
+          "feedURL": "https://jvns.ca/atom.xml",
+          "siteURL": "https://jvns.ca",
+          "description": "Friendly, illustrated guides to Linux, networking, and debugging"
+        },
+        {
+          "id": "the-marginalian",
+          "title": "The Marginalian",
+          "feedURL": "https://www.themarginalian.org/feed/",
+          "siteURL": "https://www.themarginalian.org",
+          "description": "Essays on literature, philosophy, art, and science"
+        },
+        {
+          "id": "dan-luu",
+          "title": "Dan Luu",
+          "feedURL": "https://danluu.com/atom.xml",
+          "siteURL": "https://danluu.com",
+          "description": "Thoughtful deep dives on systems, hardware, and engineering"
+        }
+      ]
+    },
+    {
+      "id": "culture-essays",
+      "name": "Culture & Essays",
+      "summary": "Longform journalism, history, and ideas",
+      "feeds": [
+        {
+          "id": "aeon",
+          "title": "Aeon",
+          "feedURL": "https://aeon.co/feed.rss",
+          "siteURL": "https://aeon.co",
+          "description": "Essays on philosophy, history, psychology, and big ideas"
+        },
+        {
+          "id": "longreads",
+          "title": "Longreads",
+          "feedURL": "https://longreads.com/feed/",
+          "siteURL": "https://longreads.com",
+          "description": "Curated longform storytelling and narrative nonfiction"
+        },
+        {
+          "id": "public-domain-review",
+          "title": "The Public Domain Review",
+          "feedURL": "https://publicdomainreview.org/rss.xml",
+          "siteURL": "https://publicdomainreview.org",
+          "description": "Essays exploring curious works in the history of art and ideas"
+        },
+        {
+          "id": "works-in-progress",
+          "title": "Works in Progress",
+          "feedURL": "https://worksinprogress.co/feed/",
+          "siteURL": "https://worksinprogress.co",
+          "description": "Illustrated magazine about science, technology, and progress"
+        }
+      ]
+    },
+    {
+      "id": "gaming",
+      "name": "Gaming",
+      "summary": "PC, console, indie releases, and game criticism",
+      "feeds": [
+        {
+          "id": "rock-paper-shotgun",
+          "title": "Rock Paper Shotgun",
+          "feedURL": "https://www.rockpapershotgun.com/feed",
+          "siteURL": "https://www.rockpapershotgun.com",
+          "description": "PC gaming news, reviews, indie picks, and features"
+        },
+        {
+          "id": "eurogamer",
+          "title": "Eurogamer",
+          "feedURL": "https://www.eurogamer.net/feed",
+          "siteURL": "https://www.eurogamer.net",
+          "description": "Game reviews, industry reporting, and Digital Foundry analysis"
+        },
+        {
+          "id": "pc-gamer",
+          "title": "PC Gamer",
+          "feedURL": "https://www.pcgamer.com/rss/",
+          "siteURL": "https://www.pcgamer.com",
+          "description": "PC hardware, mod scenes, reviews, and game news"
+        },
+        {
+          "id": "polygon",
+          "title": "Polygon",
+          "feedURL": "https://www.polygon.com/rss/index.xml",
+          "siteURL": "https://www.polygon.com",
+          "description": "Games, tabletop, entertainment news, and critical essays"
+        }
+      ]
+    },
+    {
+      "id": "business-finance",
+      "name": "Business & Finance",
+      "summary": "Markets, economics, and technology strategy",
+      "feeds": [
+        {
+          "id": "npr-business",
+          "title": "NPR Business",
+          "feedURL": "https://feeds.npr.org/1006/rss.xml",
+          "siteURL": "https://www.npr.org/sections/business/",
+          "description": "Economy, work, consumer trends, and corporate news"
+        },
+        {
+          "id": "marketplace",
+          "title": "Marketplace",
+          "feedURL": "https://www.marketplace.org/feed/",
+          "siteURL": "https://www.marketplace.org",
+          "description": "Clear reporting on how the economy affects everyday life"
+        },
+        {
+          "id": "stratechery",
+          "title": "Stratechery",
+          "feedURL": "https://stratechery.com/feed/",
+          "siteURL": "https://stratechery.com",
+          "description": "Business strategy and media impact across the tech industry"
+        },
+        {
+          "id": "marginal-revolution",
+          "title": "Marginal Revolution",
+          "feedURL": "https://marginalrevolution.com/feed",
+          "siteURL": "https://marginalrevolution.com",
+          "description": "Daily economics commentary, papers, and assorted links"
+        }
+      ]
+    },
+    {
+      "id": "food-cooking",
+      "name": "Food & Cooking",
+      "summary": "Tested recipes, baking, and food science",
+      "feeds": [
+        {
+          "id": "serious-eats",
+          "title": "Serious Eats",
+          "feedURL": "https://feeds.feedburner.com/seriouseatsfeaturesvideos",
+          "siteURL": "https://www.seriouseats.com",
+          "description": "Food science, gear testing, and thoroughly tested recipes"
+        },
+        {
+          "id": "smitten-kitchen",
+          "title": "Smitten Kitchen",
+          "feedURL": "https://smittenkitchen.com/feed/",
+          "siteURL": "https://smittenkitchen.com",
+          "description": "Approachable, flavor-first home cooking and baking"
+        },
+        {
+          "id": "david-lebovitz",
+          "title": "David Lebovitz",
+          "feedURL": "https://www.davidlebovitz.com/feed/",
+          "siteURL": "https://www.davidlebovitz.com",
+          "description": "Baking, pastry, and stories from a kitchen in Paris"
+        },
+        {
+          "id": "101-cookbooks",
+          "title": "101 Cookbooks",
+          "feedURL": "https://www.101cookbooks.com/feed",
+          "siteURL": "https://www.101cookbooks.com",
+          "description": "Seasonal vegetarian recipes and pantry inspiration"
+        }
+      ]
+    },
+    {
+      "id": "sports",
+      "name": "Sports",
+      "summary": "Global scores, analysis, and sports writing",
+      "feeds": [
+        {
+          "id": "bbc-sport",
+          "title": "BBC Sport",
+          "feedURL": "https://feeds.bbci.co.uk/sport/rss.xml",
+          "siteURL": "https://www.bbc.com/sport",
+          "description": "International football, tennis, athletics, and motorsport"
+        },
+        {
+          "id": "espn-top",
+          "title": "ESPN Top Headlines",
+          "feedURL": "https://www.espn.com/espn/rss/news",
+          "siteURL": "https://www.espn.com",
+          "description": "Major league news, highlights, and scores"
+        },
+        {
+          "id": "guardian-sport",
+          "title": "The Guardian Sport",
+          "feedURL": "https://www.theguardian.com/sport/rss",
+          "siteURL": "https://www.theguardian.com/sport",
+          "description": "Match reports, columns, and global sports journalism"
+        },
+        {
+          "id": "defector",
+          "title": "Defector",
+          "feedURL": "https://defector.com/feed/",
+          "siteURL": "https://defector.com",
+          "description": "Reader-supported sports, culture, and humor"
+        }
+      ]
+    },
+    {
+      "id": "comics",
+      "name": "Comics",
+      "summary": "Webcomics, science humor, and illustrated strips",
+      "feeds": [
+        {
+          "id": "xkcd",
+          "title": "xkcd",
+          "feedURL": "https://xkcd.com/atom.xml",
+          "siteURL": "https://xkcd.com",
+          "description": "A webcomic of romance, sarcasm, math, and language"
+        },
+        {
+          "id": "smbc",
+          "title": "Saturday Morning Breakfast Cereal",
+          "feedURL": "https://www.smbc-comics.com/comic/rss",
+          "siteURL": "https://www.smbc-comics.com",
+          "description": "Daily comics on science, philosophy, and everyday absurdity"
+        },
+        {
+          "id": "the-oatmeal",
+          "title": "The Oatmeal",
+          "feedURL": "https://theoatmeal.com/feed/rss",
+          "siteURL": "https://theoatmeal.com",
+          "description": "Illustrated comics, essays, and quizzes"
+        },
+        {
+          "id": "poorly-drawn-lines",
+          "title": "Poorly Drawn Lines",
+          "feedURL": "https://poorlydrawnlines.com/feed/",
+          "siteURL": "https://poorlydrawnlines.com",
+          "description": "Deadpan minimalist webcomics and short stories"
+        }
+      ]
+    }
+  ]
+}

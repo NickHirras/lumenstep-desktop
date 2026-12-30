@@ -5,6 +5,7 @@
 #import "../kit/LumenKit.h"
 #import "LRModels.h"
 #import "LRFeedFetcher.h"
+#import "LRDiscovery.h"
 
 #import "../kit/LumenBar.h"
 #import "../kit/LumenForm.h"
@@ -32,10 +33,11 @@ typedef enum {
 - (void)pulseStar;
 @end
 
-@class LRRows, LRTypePopover, LMRevealView, LMTransition;
-@interface LRReaderController : NSObject <LRFeedFetcherDelegate, LMFormDelegate, LMSummaryCardDelegate> {
+@class LRRows, LRTypePopover, LMRevealView, LMTransition, LREmptyOnboardingView, LRAddFeedsView;
+@interface LRReaderController : NSObject <LRFeedFetcherDelegate, LRDiscoveryServiceDelegate, LMFormDelegate, LMSummaryCardDelegate> {
     LRStore *store;
     LRFeedFetcher *fetcher;
+    LRDiscoveryService *discoveryService;
     LMUtilityWindow *window;
     NSView *surface;
     LMRevealView *navPane, *listPane, *formHost;
@@ -45,10 +47,13 @@ typedef enum {
     LMBarField *searchField;
     LRBarButton *subscribe, *refresh, *mark, *focus, *more, *folders, *back, *toggleSidebar;
     LRBarButton *filters[3], *prev, *next, *read, *favorite, *type, *open, *summarize, *copyLink;
-    LRBarButton *importButton, *exportButton, *statusAction, *startHere;
+    LRBarButton *importButton, *exportButton, *statusAction;
     LMBarMark *filterMark;
     NSTextField *status;
-    LMForm *form, *departingForm;
+    LMForm *form;
+    LRAddFeedsView *addFeedsView;
+    LREmptyOnboardingView *emptyOnboardingView;
+    NSView *departingOverlay;
     LRTypePopover *typePopover;
     LMSummaryCard *summaryCard;
     NSArray *summaryKey;  // The article and scope the card belongs to.
@@ -104,6 +109,7 @@ typedef enum {
 // Actions (also wired to global DBusMenu)
 - (void)refreshAllFeeds:(id)sender;
 - (void)refreshSelectedFeed:(id)sender;
+- (void)showDiscoverPanel:(id)sender;
 - (void)showSubscribePanel:(id)sender;
 - (void)showFeedSettingsPanel:(id)sender;
 - (void)unsubscribeSelectedFeed:(id)sender;
@@ -146,11 +152,22 @@ typedef enum {
 - (BOOL)isTypeThemeMarkAnimating;
 - (BOOL)isScopeFetching;
 - (BOOL)isAnimatingLayout;
+- (BOOL)isOverlayOpen;
+- (BOOL)isAddFeedsOpen;
+- (NSInteger)addFeedsSegment;
+- (BOOL)shouldShowEmptyOnboarding;
+- (BOOL)isShowingEmptyOnboarding;
 - (double)readingTransitionProgress;
 - (double)formTransitionProgress;
 - (LRReaderTheme)readerTheme;
 - (CGFloat)readerFontSize;
 - (BOOL)readerUseSerif;
+
+// Discovery callbacks (used by LREmptyOnboardingView & LRAddFeedsView)
+- (BOOL)addDiscoveredFeed:(LRDiscoveredFeed *)feed;
+- (NSUInteger)subscribeToFeeds:(NSArray *)discoveredFeeds;
+- (void)runOnlineDiscoveryForQuery:(NSString *)query;
+- (void)cancelDiscoverySearch;
 
 // Programmatic helpers (used by CLI flags, Desktop MCP & tests)
 - (id)initWithHeadlessStore:(LRStore *)customStore;

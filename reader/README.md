@@ -8,7 +8,7 @@ Reader features the unified 48-unit header, an interruptible Reading Mode spring
 
 ## Read and organize
 
-* A new library starts with **Subscribe…** in the article list. Later press **Ctrl+N** for a feed address, optional custom title and folder. Enter a new folder name to create a group. Select the folder to browse its feeds together. **Reader → Feed Settings…** edits the selected subscription's address, custom title and folder. **Reader → Unsubscribe Selected Feed** keeps a local copy. **Restore Last Subscription** returns it with its articles and markers, even after restart. Subscribing to its address also restores it.
+* A new library opens to **What do you like to read?**, a calm interest picker with 12 curated topics (**World News**, **Technology**, **Linux & Open Source**, **Science & Space**, **Design**, **Indie Blogs**, **Culture & Essays**, **Gaming**, **Business & Finance**, **Food & Cooking**, **Sports**, **Comics**), a live preview with **Customize feeds**, and a 1-click **Start with Essentials** default. Nothing connects to the network until you start. Later, choose **Add Feeds…** (or **Ctrl+Shift+D**) for the unified **Discover | By Address** panel: browse the built-in catalog offline, press **Return** to search **Feedly**'s public feed index alongside a **Feedle** topic feed, or paste a site/platform address (including Substack, YouTube channels, Bluesky, Mastodon, and GitHub repositories). Press **Ctrl+N** to jump directly to **By Address** for a custom title and folder. Enter a new folder name to create a group. Select the folder to browse its feeds together. **Reader → Feed Settings…** edits the selected subscription's address, custom title and folder. **Reader → Unsubscribe Selected Feed** keeps a local copy. **Restore Last Subscription** returns it with its articles and markers, even after restart. Subscribing to its address also restores it.
 * Use the sidebar button or **Ctrl+B** to hide or show the folders and articles. Drag a divider to resize a pane, drag past its minimum to fold it, or click the arrow to fold or reopen it. Narrow and portrait windows show one page at a time. Returning to landscape restores your choices. **View → Reset Sidebar** restores the defaults.
 * **F6** and **Shift+F6** cycle panes. Use arrows to browse, **Ctrl+arrow** to focus a row without selecting it, **Return** to open and **Escape** to return. Narrow windows offer **Folders** and **Articles**. The **More** menu and **F10** provide commands that no longer fit.
 * **Ctrl+F** or **/** searches downloaded titles, authors, feed names and text. **Ctrl+1**, **Ctrl+2** and **Ctrl+3** select All, Unread and Favorites within the current scope. Escape clears search after leaving detail. Clearing returns to the previous article and position.
@@ -79,7 +79,8 @@ bash reader/start -ReadingMode YES -Theme Sepia -Serif YES
 - `LUMEN_READER_THEME`: Override path to `Lumen.theme`.
 - `LUMEN_READER_BACKEND`: Override GNUstep backend (default: `libgnustep-wayland`).
 - `LUMEN_READER_DATA_DIR`: Override offline persistence directory (default: `~/GNUstep/Library/LumenReader`).
-- `LUMEN_READER_OFFLINE=1`: Disable outbound network fetches and serve cached/demo articles.
+- `LUMEN_READER_OFFLINE=1`: Disable outbound network fetches and online directory lookups, serving cached/demo articles and the built-in catalog.
+- `LUMEN_READER_CATALOG_PATH`, `LUMEN_READER_DIRECTORY_URL`, `LUMEN_READER_FEEDLE_URL`: Override starter catalog path or directory/topic search base URLs (used for loopback testing).
 - `-ReadingMode YES`, `-Theme Auto|Light|Sepia|Dark`, `-Serif YES`, `-ImportOPML <path>`, `-SubscribeURL <url>`, `-SelectArticle <id_or_query>`
 
 ## Verification

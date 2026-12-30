@@ -1022,6 +1022,8 @@ static NSString *lrFullDateString(NSDate *date) {
 }
 @end
 
+#import "LRDiscoveryViews.inc"
+
 @implementation LRReaderController
 - (LRStore *)store { return store; }
 - (NSWindow *)window { return window; }
@@ -1081,6 +1083,8 @@ static NSString *lrFullDateString(NSDate *date) {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     [NSObject cancelPreviousPerformRequestsWithTarget:self];
     [self dismissTypePopover:NO];
+    [discoveryService cancel];
+    [discoveryService release];
     [summaryCard release]; [summaryKey release];
     [readingTransition setLayoutDelegate:nil];
     [readingTransition stop];
@@ -1088,7 +1092,9 @@ static NSString *lrFullDateString(NSDate *date) {
     [formTransition setLayoutDelegate:nil];
     [formTransition stop];
     [formTransition release];
-    [departingForm release];
+    [departingOverlay release];
+    [addFeedsView removeFromSuperview];
+    [addFeedsView release];
     [navigationListVisit release]; [navigationDetailVisit release];
     [articleTextView setDelegate:nil];
     [window setDelegate:nil];
@@ -1135,6 +1141,7 @@ static NSString *lrFullDateString(NSDate *date) {
         [self performSelector:@selector(prepareText) withObject:nil afterDelay:1];
     }
     fetcher = [[LRFeedFetcher alloc] initWithDelegate:self];
+    discoveryService = [[LRDiscoveryService alloc] initWithDelegate:self];
     visits = [NSMutableDictionary new]; positions = [NSMutableDictionary new];
     history = [NSUndoManager new];
     [history setLevelsOfUndo:50];
@@ -1179,7 +1186,7 @@ static NSString *lrFullDateString(NSDate *date) {
     summaryCard = [[LMSummaryCard alloc] initWithDelegate:self];
     [surface addSubview:summaryCard];
 
-    subscribe = [self button:@"Subscribe…" action:@selector(showSubscribePanel:)];
+    subscribe = [self button:@"Add Feeds…" action:@selector(showDiscoverPanel:)];
     refresh = [self button:@"Refresh" action:@selector(refreshAllFeeds:)];
     mark = [self button:@"Mark Visible Read" action:@selector(markAllReadAction:)];
     focus = [self button:@"Focus" action:@selector(toggleReadingMode:)];
@@ -1193,8 +1200,6 @@ static NSString *lrFullDateString(NSDate *date) {
     filters[0] = [self buttonIn:listPane title:@"All" action:@selector(filterAllAction:)];
     filters[1] = [self buttonIn:listPane title:@"Unread" action:@selector(filterUnreadAction:)];
     filters[2] = [self buttonIn:listPane title:@"Favorites" action:@selector(filterFavoritesAction:)];
-    startHere = [self buttonIn:listPane title:@"Subscribe…" action:@selector(showSubscribePanel:)];
-    [startHere setPrimary:YES];
     filterMark = [[[LMBarMark alloc] initWithFrame:NSZeroRect] autorelease];
     [listPane addSubview:filterMark];
     searchField = [[[LMBarField alloc] initWithFrame:NSMakeRect(0,0,200,32)] autorelease];
@@ -1224,6 +1229,10 @@ static NSString *lrFullDateString(NSDate *date) {
     feedLoader = [[[LMLoadingIndicator alloc] initWithFrame:NSMakeRect(0,0,18,18)] autorelease];
     [feedLoader setActive:NO];
     [surface addSubview:feedLoader];
+
+    emptyOnboardingView = [[[LREmptyOnboardingView alloc] initWithOwner:self] autorelease];
+    [emptyOnboardingView setHidden:YES];
+    [surface addSubview:emptyOnboardingView];
 
     formHost = [[[LRPaneView alloc] initWithOwner:self kind:2] autorelease];
     [formHost setHidden:YES];
@@ -1303,7 +1312,9 @@ static NSString *lrFullDateString(NSDate *date) {
     touch = [ud boolForKey:@"LumenTouch"];
     target = MAX(touch ? LMSizeTouchTarget : LMSizeTarget,ceil(LMTypeActionHeight*scale)+LMSpace3);
     barHeight = target + 2*LMSpace2;
-    [form setTextScale:scale touch:touch];
+    [emptyOnboardingView setTextScale:scale touch:touch rtl:rtl];
+    [addFeedsView setTextScale:scale touch:touch rtl:rtl];
+    if (!addFeedsView) [form setTextScale:scale touch:touch];
     [searchField setFont:LMFont(LMTypeLabelSize*scale,NO)];
     [searchField setTextColor:LMColorInk()];
     [status setAlignment:rtl ? NSRightTextAlignment : NSLeftTextAlignment];
@@ -1327,7 +1338,7 @@ static NSString *lrFullDateString(NSDate *date) {
     }
     if ([formTransition isRunning]) {
         [formTransition stop];
-        formProgress = form ? 1.0 : 0.0;
+        formProgress = [self isOverlayOpen] ? 1.0 : 0.0;
     }
     if ([window firstResponder] == articleTextView || [summaryCard hasFocus]) page = LMDetail;
     if ([window firstResponder] == list || [searchField currentEditor]) page = LMList;
