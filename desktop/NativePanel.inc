@@ -392,10 +392,37 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
 // current frames to the AppKit accessibility bridge.
 @interface PanelButton : NSView {
     NSString *label;
+    BOOL pullEnabled, touchActive, touchCancelled, touchMoved;
+    int touchID;
+    NSPoint touchStart;
 }
 - (void)setLabel:(NSString *)value;
+- (void)setPullEnabled:(BOOL)value;
 @end
 @implementation PanelButton
+- (BOOL)isFlipped { return YES; }
+- (void)setPullEnabled:(BOOL)value { pullEnabled = value; }
+- (BOOL)lumenAcceptsMultiTouch { return pullEnabled; }
+- (void)lumenTouchDown:(int)tid point:(NSPoint)p time:(NSTimeInterval)time {
+    if (touchActive) { touchCancelled = YES; return; }
+    touchActive = YES; touchCancelled = NO; touchMoved = NO; touchID = tid; touchStart = p;
+}
+- (void)lumenTouchMoved:(int)tid point:(NSPoint)p time:(NSTimeInterval)time {
+    if (touchActive && tid == touchID && hypot(p.x - touchStart.x, p.y - touchStart.y) >= 8)
+        touchMoved = YES;
+}
+- (void)lumenTouchUp:(int)tid point:(NSPoint)p time:(NSTimeInterval)time {
+    if (!touchActive || tid != touchID) return;
+    touchActive = NO;
+    if (touchCancelled) return;
+    CGFloat dx = p.x - touchStart.x, dy = p.y - touchStart.y;
+    NSPoint start = [self convertPoint:touchStart toView:[self superview]];
+    if (dy >= 48 && dy >= 1.6 * fabs(dx))
+        [[self superview] performSelector:@selector(pullAt:) withObject:[NSValue valueWithPoint:start]];
+    else if (!touchMoved && hypot(dx, dy) < 8 && NSPointInRect(p, [self bounds]))
+        [[self superview] performSelector:@selector(tapAt:) withObject:[NSValue valueWithPoint:start]];
+}
+- (void)lumenTouchCancelled { touchActive = NO; touchCancelled = YES; }
 - (void)setLabel:(NSString *)value {
     if ([label isEqual:value] || (!label && !value)) return;
     [label release];
@@ -484,6 +511,7 @@ static NSString *panelKey(NSDictionary *item) {
         star = [[[PanelButton alloc] initWithFrame:NSZeroRect] autorelease];
         [star setLabel:@"LumenStep system menu"];
         bell = [[[PanelButton alloc] initWithFrame:NSZeroRect] autorelease];
+        [bell setPullEnabled:YES];
         [self addSubview:star];
         [self addSubview:bell];
         camera = [[[PanelButton alloc] initWithFrame:NSZeroRect] autorelease];
@@ -506,6 +534,7 @@ static NSString *panelKey(NSDictionary *item) {
         sound = [[[PanelButton alloc] initWithFrame:NSZeroRect] autorelease];
         battery = [[[PanelButton alloc] initWithFrame:NSZeroRect] autorelease];
         quickButton = [[[PanelButton alloc] initWithFrame:NSZeroRect] autorelease];
+        [quickButton setPullEnabled:YES];
         [quickButton setLabel:@"Quick Settings"];
         [quickButton setHidden:YES];
         clockButton = [[[PanelButton alloc] initWithFrame:NSZeroRect] autorelease];
@@ -1433,6 +1462,13 @@ static NSString *panelKey(NSDictionary *item) {
 - (void)activateButton:(PanelButton *)button {
     NSRect frame = [button frame];
     [self pressHit:[self hitAt:NSMakePoint(NSMidX(frame), NSMidY(frame))] button:1];
+}
+- (void)tapAt:(NSValue *)point { [self pressHit:[self hitAt:[point pointValue]] button:1]; }
+- (void)pullAt:(NSValue *)point {
+    NSDictionary *hit = [self hitAt:[point pointValue]];
+    NSString *key = [[hit objectForKey:@"item"] objectForKey:@"key"];
+    if (([key isEqual:@"quickSettings"] || [key isEqual:@"notifications"]) &&
+        ![self indicatorOpen:key]) [self pressHit:hit button:1];
 }
 - (void)mouseDown:(NSEvent *)event { [self pressHit:[self hit:event] button:1]; }
 - (void)rightMouseDown:(NSEvent *)event { [self pressHit:[self hit:event] button:3]; }

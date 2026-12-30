@@ -667,7 +667,51 @@ def main():
                 app.terminate()
                 app.wait(timeout=5)
 
-    if sys.argv[2] in ('nav-files', 'tablet-dock', 'menus'):
+    def panel_pull():
+        qs = desktop.settings.quick_settings
+        alerts = desktop.notifications
+
+        def contact(x, distance, sideways=0):
+            finger('down', x, 18)
+            pump(.1)
+            finger('move', x + sideways, 18 + distance)
+            pump(.1)
+            screen.send(b'up 0')
+            pump(.5)
+
+        capture('panel-before')
+        contact(WIDTH - 232, 70)
+        assert qs.is_open(), 'pull did not open Quick Settings'
+        capture('panel-quick-settings')
+        qs.hide()
+        pump(.5)
+        contact(WIDTH - 232, 20)
+        assert not qs.is_open(), 'short pull opened Quick Settings'
+        contact(WIDTH - 232, 70, 100)
+        assert not qs.is_open(), 'sideways movement opened Quick Settings'
+        finger('down', WIDTH - 232, 18)
+        finger('move', WIDTH - 232, 88)
+        finger('move', WIDTH - 232, 18)
+        screen.send(b'up 0')
+        pump(.5)
+        assert not qs.is_open(), 'pulling back activated a tap'
+        finger('down', WIDTH - 232, 18)
+        finger('down', WIDTH - 230, 18, touch_id=1)
+        finger('move', WIDTH - 232, 88)
+        screen.send(b'up 0')
+        screen.send(b'up 1')
+        pump(.5)
+        assert not qs.is_open(), 'second finger did not cancel the pull'
+        contact(WIDTH - 232, 0)
+        assert qs.is_open(), 'tap did not open Quick Settings'
+        qs.hide()
+        pump(.5)
+        contact(WIDTH - 334, 70)
+        assert alerts.history, 'pull did not open Notifications'
+        capture('panel-notifications')
+        print('Panel: pulls, short and sideways cancellation, and tap', flush=True)
+
+    if sys.argv[2] in ('nav-files', 'tablet-dock', 'menus', 'panel'):
         from unittest.mock import patch
         with patch.object(shell, 'choose_startup_app', return_value=None):
             desktop = shell.Desktop()
@@ -680,7 +724,7 @@ def main():
         compositor.sendall(b'{"cmd":"set_tablet_mode","enabled":false,"has_touch":true}\n')
     pump(3, lambda: desktop.osk.typing_keyboards == 1, 'a keyboard beside the touchscreen')
     {'drag': drags, 'glide': glides, 'nav-files': lambda: nav_files(desktop, pump, capture),
-     'tablet-dock': tablet_dock, 'menus': menus}[sys.argv[2]]()
+     'tablet-dock': tablet_dock, 'menus': menus, 'panel': panel_pull}[sys.argv[2]]()
 
 
 if __name__ == '__main__':
