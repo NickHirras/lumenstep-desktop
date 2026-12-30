@@ -21,27 +21,27 @@
 <figcaption>Browsing inside an archive · <a href="https://github.com/NickHirras/lumenstep-desktop/tree/main/files">Files guide ↗</a></figcaption>
 </figure>
 <section id="history">
-<div><h2>Step back in time right inside your folder.</h2>
-<p>Press <kbd>Ctrl+Y</kbd> (or click <b>History</b> in the toolbar) to open a quiet timeline strip without leaving your current folder, tabs or view. Turn on <b>Changed Here</b> to skip unchanged hours, or toggle <b>Show Removed</b> to spot files deleted past Trash along with when they disappeared.</p>
-<p>Preview earlier copies with <kbd>Space</kbd>, inspect text changes with <b>Compare with Current…</b>, and click <b>Restore</b> for an instant copy back into the folder. If a newer file already uses that name, LumenStep defaults to <b>Keep Both</b> so nothing is overwritten silently, and <kbd>Ctrl+Z</kbd> undoes the restore in one step.</p></div>
+<div><h2>See earlier versions without leaving the folder.</h2>
+<p>Press <kbd>Ctrl+Y</kbd>, or click <b>History</b> in the toolbar, to open File History in the folder you already have open. Turn on <b>Changed Here</b> to skip hours when nothing changed, or <b>Show Removed</b> to see files deleted past Trash and when they disappeared.</p>
+<p>Preview an earlier copy with <kbd>Space</kbd>, compare text with <b>Compare with Current…</b>, and click <b>Restore</b> to put a copy back in the folder. If a newer file already uses that name, LumenStep chooses <b>Keep Both</b>. <kbd>Ctrl+Z</kbd> undoes the restore.</p></div>
 <a class="shot" href="../../screenshots/tour/files-history.webp"><img loading="lazy" src="../../screenshots/tour/files-history.webp" width="1110" height="645" alt="Files browsing yesterday's File History in place with Changed Here, Show Removed revealing Old Sketch.txt, and a one-click Restore button"></a>
 </section>
 <section class="reverse" id="backups">
 <div><h2>Automatic hourly history, plus encrypted Backup Drives.</h2>
 <p>Installed systems keep hourly copies for 24 hours, daily copies for 30 days and any named milestones you save, while automatically skipping caches, Trash, containers, downloaded AI models and virtual machines. Open <b>System Settings → Backups &amp; Restore</b> to check space used, exclude extra folders, thin older snapshots with <b>Free Up Space…</b> (also shown as reclaimable <b>Saved history</b> in <b>About</b>), or run <code>lumen backups</code> from Terminal.</p>
-<p>Local history protects against mistakes, not a broken or lost computer. Pair a removable USB drive once in <b>Backups &amp; Restore</b> and save its password in your login keyring: whenever you plug the drive in, LumenStep unlocks it automatically, streams incremental updates in <b>Activities</b>, syncs hourly while attached and locks it cleanly when finished—staying quiet while unplugged (pausing during Battery Saver, with one gentle reminder after 14 days). On a replacement PC, plug the drive in after signing in to browse and restore your personal files straight from <b>Files</b>.</p></div>
+<p>File History covers mistakes. It does not cover a broken or lost computer. Pair a USB drive once in <b>Backups &amp; Restore</b> and save its password in your login keyring. When you plug the drive in, LumenStep unlocks it, copies what changed, and locks it again. Progress shows in <b>Activities</b>. While the drive is attached it syncs hourly. If it stays unplugged for 14 days, you get one reminder. On a replacement computer, plug the drive in after signing in and restore your personal files from <b>Files</b>.</p></div>
 <a class="shot" href="../../screenshots/tour/backups.webp"><img loading="lazy" src="../../screenshots/tour/backups.webp" width="1440" height="900" alt="System Settings Backups and Restore showing File History, a connected password-protected LumenStep Backup drive, excluded folders and System Restore"></a>
 </section>
 <section id="archives">
 <div><h2>Open an archive like a folder.</h2>
-<p>Double-click or press <kbd>Return</kbd> on a <code>.zip</code>, <code>.tar.gz</code>, <code>.tar.xz</code>, <code>.tar.zst</code>, <code>.7z</code> or <code>.rar</code> file to step right inside it—without unpacking anything to your disk first. Switch between Icons, List and Columns, search subfolders, or copy and drag out just the one file you need.</p>
-<p>Click <b>Extract All</b> in the toolbar (or press <kbd>Ctrl+U</kbd>) when you want everything on disk. Single-folder archives extract directly without creating an extra wrapper folder, while loose files are grouped neatly under the archive’s name so they never clutter your current folder.</p></div>
+<p>Double-click or press <kbd>Return</kbd> on a <code>.zip</code>, <code>.tar.gz</code>, <code>.tar.xz</code>, <code>.tar.zst</code>, <code>.7z</code> or <code>.rar</code> file to open it like a folder. Nothing is unpacked until you ask. Switch between Icons, List and Columns, search subfolders, or drag out the one file you need.</p>
+<p>Click <b>Extract All</b> in the toolbar, or press <kbd>Ctrl+U</kbd>, when you want everything on disk. An archive that holds a single folder extracts that folder. Loose files go into a folder named after the archive, so they do not spill into the folder you are in.</p></div>
 <a class="shot" href="../../screenshots/tour/files-archive-columns.webp"><img loading="lazy" src="../../screenshots/tour/files-archive-columns.webp" width="1360" height="920" alt="Miller Columns view in Files previewing the contents of Fieldwork.tar.gz in the next column alongside archive details in the Inspector"></a>
 </section>
 <section id="compress">
 <div><h2>Compress in one click, or pick a format.</h2>
 <p>Select any combination of files and folders and press <kbd>Ctrl+M</kbd> (or click <b>Compress</b> in the Inspector) to pack a <code>.zip</code> archive that opens anywhere. Your original files stay untouched, and <kbd>Ctrl+Z</kbd> undoes the new archive in one step.</p>
-<p>Need stronger compression or a Linux tarball? Choose <b>File → Create Archive…</b> (<kbd>Ctrl+Shift+M</kbd>) to name the archive, pick between <b>ZIP</b>, <b>TAR.GZ</b>, <b>TAR.XZ</b>, <b>TAR.ZST</b> and <b>7-Zip</b> with plain-language hints, and choose where to save it.</p></div>
+<p>For stronger compression or a Linux tarball, choose <b>File → Create Archive…</b> (<kbd>Ctrl+Shift+M</kbd>). Name the archive, pick <b>ZIP</b>, <b>TAR.GZ</b>, <b>TAR.XZ</b>, <b>TAR.ZST</b> or <b>7-Zip</b>, and choose where to save it. Each format has a short note beside it.</p></div>
 <a class="shot" href="../../screenshots/tour/files-archive-create.webp"><img loading="lazy" src="../../screenshots/tour/files-archive-create.webp" width="1360" height="920" alt="Create Archive sheet over Files with Fieldwork.tar.gz and TAR.GZ selected"></a>
 </section>
 <section id="quick-look">

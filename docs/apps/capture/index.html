@@ -24,7 +24,7 @@
 </section>
 <section id="video">
 <div><h2>Talk through a task.</h2>
-<p>Press <kbd>R</kbd> for Record. Include system audio, narrate with a microphone or frame yourself in a draggable, resizable webcam card on screen. <strong>Auto mic gain (AGC)</strong> is on by default so a quiet voice stays clear and even without clipping or lifting room noise during pauses.</p>
+<p>Press <kbd>R</kbd> for Record. Include system audio, narrate with a microphone or frame yourself in a draggable, resizable webcam card on screen. <strong>Auto mic gain</strong> is on by default, so a quiet voice stays clear without clipping, and room noise is not boosted during pauses.</p>
 <p>Choose a 3, 5 or 10 second delay to get ready. During recording, pause and resume into the same file, mute or unmute the microphone and hide or show the webcam from the top panel, or click the red indicator to stop. The MP4 goes to Videos by default.</p></div>
 <a class="shot" href="../../screenshots/tour/record.webp"><img loading="lazy" src="../../screenshots/tour/record.webp" width="1360" height="920" alt="Record mode with system audio, microphone, Auto mic gain (AGC), live level meter and webcam options"></a>
 </section>
@@ -44,20 +44,20 @@
 </section>
 <section id="inspect">
 <div><h2>Inspect text, tables and charts in place.</h2>
-<p>Press <kbd>I</kbd> for <strong>Inspect</strong>. Select any region or window to extract text offline with Tesseract OCR, decode QR codes with ZBar or sample a pixel’s hex color—without saving unrequested files to disk.</p>
-<p>Dates, addresses, links, delimited tables and stack traces surface instant local smart chips (<strong>New Event…</strong>, <strong>Compose Mail…</strong>, <strong>Open Table in Editor</strong>, <strong>Open Link…</strong>, <strong>Explain Error…</strong>), and <strong>Ask Assistant…</strong> stages the cropped <code>0600</code> PNG—even for zero-text charts and diagrams—unsent in <a href="../assistant/">Assistant</a>.</p></div>
+<p>Press <kbd>I</kbd> for <strong>Inspect</strong>. Select a region or window to copy text offline, read a QR code, or sample a pixel’s color. Inspect does not save a file unless you ask it to.</p>
+<p>A date, address, link, table or stack trace can offer an action: <strong>New Event…</strong>, <strong>Compose Mail…</strong>, <strong>Open Table in Editor</strong>, <strong>Open Link…</strong> or <strong>Explain Error…</strong>. <strong>Ask Assistant…</strong> puts the cropped picture in <a href="../assistant/">Assistant</a> as an unsent draft, including charts and diagrams with no text.</p></div>
 <a class="shot" href="../../screenshots/tour/capture-inspect.webp"><img loading="lazy" src="../../screenshots/tour/capture-inspect.webp" width="1440" height="900" alt="Inspect mode extracting offline OCR text with New Event, Compose Mail, Open Link and Ask Assistant chips"></a>
 </section>
-<h2 id="more">Built for long sessions and clear audio</h2>
+<h2 id="more">Long recordings and the microphone</h2>
 <div class="gallery">
-<article><h3>Hour-long coding sessions &amp; demos</h3>
-<p>Recordings write Hybrid MP4 so finished segments remain playable if a session ends unexpectedly, follow audio output changes mid-recording without dropping sound, check free disk space ahead of time and pause unattended idle screen locking until you stop (while still honoring <kbd>Super+L</kbd> and sleep locks).</p></article>
+<article><h3>If a recording is interrupted</h3>
+<p>Finished parts of the MP4 stay playable if the session ends unexpectedly. Recording follows a change of audio output, checks free disk space first, and holds idle screen lock until you stop. <kbd>Super+L</kbd> and sleep still lock the screen.</p></article>
 <article id="audio"><h3>150% microphone gain &amp; Auto-level</h3>
 <p>Click the speaker in the top panel or open <b>System Settings → Sound</b> to boost a quiet microphone up to 150%, with a 100% unity mark on the slider. Choose <b>Test microphone</b> to check signal peaks without changing your settings, or choose <b>Auto-level</b> and speak normally to calibrate input gain automatically.</p></article>
 <article id="cli"><h3>Script from Terminal</h3>
 <p>Run <code>lumen-capture</code> in a shell script for timed recordings, scrolling window screenshots, offline JSON inspection and exit codes. <a href="https://github.com/NickHirras/lumenstep-desktop/blob/main/docs/capture-cli.md">Command-line guide ↗</a></p></article>
 <article id="clip"><h3>Trim by spoken phrase in Clip</h3>
-<p>Open any screen recording in <b>Clip</b> and press <kbd>Ctrl+T</kbd> to transcribe narration offline with Vulkan Whisper. Click a phrase to scrub, snap trim handles with <kbd>[</kbd> and <kbd>]</kbd>, export shifted <code>.vtt</code> or <code>.srt</code> subtitles, or copy timestamped chapters.</p></article>
+<p>Open a screen recording in <b>Clip</b> and press <kbd>Ctrl+T</kbd> to transcribe the narration offline. Click a phrase to jump there, trim with <kbd>[</kbd> and <kbd>]</kbd>, export <code>.vtt</code> or <code>.srt</code> subtitles, or copy timestamped chapters.</p></article>
 </div>
 </main>
 <footer><a href="../../apps/">All apps</a><a href="../../">Try LumenStep →</a></footer>
