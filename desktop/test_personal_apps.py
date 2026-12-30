@@ -929,6 +929,26 @@ def probe(ctx, args):
         self.assertTrue(art['next_suggestions'])
         self.assertLessEqual(len(art['next_suggestions']), 3)
 
+    def test_progress_callback_accepts_lumen_run_and_xdg_runtime_dir(self):
+        xdg = self.root / 'xdg-run'
+        lumen_run = xdg / 'lumenstep.abc123'
+        lumen_run.mkdir(parents=True, exist_ok=True)
+        with patch.dict(os.environ, {'XDG_RUNTIME_DIR': str(xdg), 'LUMEN_RUN': str(lumen_run)}):
+            p_lumen = lumen_run / 'prog-a.json'
+            cb_lumen = app_builder_backend._progress_callback({'progress_file': str(p_lumen)})
+            self.assertIsNotNone(cb_lumen)
+            cb_lumen({'stage_index': 1, 'tokens': 120, 'headline': 'Designing UI'})
+            self.assertEqual(json.loads(p_lumen.read_text(encoding='utf-8'))['tokens'], 120)
+
+            p_xdg = xdg / 'prog-b.json'
+            cb_xdg = app_builder_backend._progress_callback({'progress_file': str(p_xdg)})
+            self.assertIsNotNone(cb_xdg)
+            cb_xdg({'stage_index': 2, 'tokens': 340, 'headline': 'Writing logic'})
+            self.assertEqual(json.loads(p_xdg.read_text(encoding='utf-8'))['stage_index'], 2)
+
+            outside = Path('/etc/lumen-outside-prog.json')
+            self.assertIsNone(app_builder_backend._progress_callback({'progress_file': str(outside)}))
+
 
 def _wait_for_toplevel(app_id: str, timeout: float = 10.0) -> bool:
     deadline = time.monotonic() + timeout
@@ -1082,13 +1102,23 @@ def _run_wayland_suite(shots_dir: Path) -> None:
             'app': 1, 'name': 'GarageSmoke', 'icon': 'gauge',
             'window': {'kind': 'document', 'width': 980, 'height': 640},
             'menus': [],
-            'state': {'active_tab': 'tab_upcoming', 'veh_name': '', 'status': 'Ready', 'vehicles': []},
+            'state': {
+                'active_tab': 'tab_upcoming',
+                'selected_vehicle': '1',
+                'active_vin': 'J0F83EH0123456789',
+                'veh_name': '',
+                'status': 'Ready',
+                'vehicles': [
+                    {'key': '1', 'title': '1980 Jeep CJ7', 'detail': '38,450 mi'},
+                    {'key': '2', 'title': '2014 Chevy Tahoe SSV', 'detail': '142,300 mi'},
+                ],
+            },
             'root': {
                 'id': 'root', 'type': 'split',
                 'sidebar': {
                     'id': 'sb', 'type': 'group', 'title': 'My Garage',
                     'children': [
-                        {'id': 'veh_list', 'type': 'list', 'label': 'Vehicles in Garage', 'items': '$vehicles'},
+                        {'id': 'veh_list', 'type': 'list', 'label': 'Vehicles in Garage', 'items': '$vehicles', 'selected': '$selected_vehicle', 'select_action': 'select_vehicle', 'activate_action': 'select_vehicle'},
                         {'id': 'add_veh_btn', 'type': 'button', 'label': '+ Add Vehicle', 'role': 'primary', 'action': 'start_add'},
                     ],
                 },
@@ -1096,6 +1126,7 @@ def _run_wayland_suite(shots_dir: Path) -> None:
                     'id': 'main_tabs', 'type': 'tabs', 'selected': '$active_tab',
                     'pages': [
                         {'id': 'tab_upcoming', 'title': 'Upcoming', 'view': {'id': 'u_sc', 'type': 'scroll', 'child': {'id': 'u_grp', 'type': 'group', 'title': 'Upcoming Maintenance', 'children': [
+                            {'id': 'vin_stat', 'type': 'stat', 'label': 'VIN', 'value': '$active_vin'},
                             {'id': 'u_tbl', 'type': 'table', 'label': 'Schedule', 'columns': [
                                 {'key': 'status', 'label': 'Status'},
                                 {'key': 'vehicle', 'label': 'Vehicle'},
@@ -1120,6 +1151,13 @@ def _run_wayland_suite(shots_dir: Path) -> None:
         garage_py = (
             'from lumen import App\n'
             'app = App()\n'
+            'VINS = {"1": "J0F83EH0123456789", "2": "1GNLC2E09ER123456"}\n'
+            '@app.action("select_vehicle")\n'
+            'def select_vehicle(ctx, args):\n'
+            '    vid = str(args.get("key") or args.get("id") or "1")\n'
+            '    ctx.state["selected_vehicle"] = vid\n'
+            '    ctx.state["active_vin"] = VINS.get(vid, "")\n'
+            '    ctx.state["status"] = f"Selected {vid}"\n'
             '@app.action("start_add")\n'
             'def start_add(ctx, args):\n'
             '    ctx.focus("veh_name")\n'
@@ -1152,6 +1190,35 @@ def _run_wayland_suite(shots_dir: Path) -> None:
         subprocess.run(['wlrctl', 'toplevel', 'focus', 'app_id:userapp-garagesmoke'], check=False)
         time.sleep(0.4)
         subprocess.run(['grim', str(shots_dir / 'garagesmoke-upcoming.png')], check=True)
+        # Click the 2nd vehicle row ("2014 Chevy Tahoe SSV") with a real Wayland virtual pointer.
+        ptr_ready = runtime_dir / 'pointer-ready'
+        if ptr_ready.exists():
+            ptr_ready.unlink()
+        pointer = subprocess.Popen([sys.executable, '/desktop/pointer.py'], text=True, stdin=subprocess.PIPE)
+        try:
+            for _ in range(40):
+                if ptr_ready.exists():
+                    break
+                time.sleep(0.05)
+            # 980x688 centered on 1440x900 -> row 1 center (405, 318) scaled to pointer.py's 1600x1000 space.
+            pointer.stdin.write('450 353\n')
+            pointer.stdin.flush()
+            time.sleep(0.15)
+            pointer.stdin.write('down\nup\n')
+            pointer.stdin.flush()
+            time.sleep(0.5)
+        finally:
+            pointer.terminate()
+            pointer.wait(timeout=3)
+        g_click = json.loads(garage_dump.read_text(encoding='utf-8'))
+        print(f'GARAGE_AFTER_CLICK={g_click}')
+        assert g_click.get('state', {}).get('selected_vehicle') == '2', f'Pointer click did not switch vehicle: {g_click}'
+        assert g_click.get('state', {}).get('active_vin') == '1GNLC2E09ER123456', f'VIN stat did not update: {g_click}'
+        # Verify hot-reload clears error state and stays < 100 ms.
+        gr = _ipc('lumen-userapp-garagesmoke.sock', {'op': 'reload'})
+        assert gr.get('ok') and float(gr.get('reload_ms', 999)) < 100.0, f'Garage reload failed/slow: {gr}'
+        time.sleep(0.3)
+        subprocess.run(['grim', str(shots_dir / 'garagesmoke-clicked-and-reloaded.png')], check=True)
         act_res = _ipc('lumen-userapp-garagesmoke.sock', {'op': 'test_action', 'action': 'start_add'})
         assert act_res.get('ok'), act_res
         time.sleep(0.5)

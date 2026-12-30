@@ -90,6 +90,11 @@ def _progress_callback(req: dict[str, Any]):
         return None
     target = Path(raw).resolve()
     allowed_roots = [Path('/tmp').resolve(), _runtime_dir().resolve()]
+    xdg_run = os.environ.get('XDG_RUNTIME_DIR')
+    if xdg_run:
+        xdg_root = Path(xdg_run).resolve()
+        if xdg_root not in allowed_roots:
+            allowed_roots.append(xdg_root)
     if not any(target.is_relative_to(root) for root in allowed_roots):
         return None
 

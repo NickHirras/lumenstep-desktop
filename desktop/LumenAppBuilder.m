@@ -419,6 +419,16 @@ static NSString *bResolveSettingsBinary(void) {
     return YES;
 }
 - (BOOL)activateRow:(NSUInteger)i { return [self selectRow:i]; }
+- (void)mouseDown:(NSEvent *)event {
+    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+    [[self window] makeFirstResponder:self];
+    for (NSUInteger i = 0; i < [rows count]; i++) {
+        if (!NSPointInRect(p, [self rectForRow:i])) continue;
+        [self lumenAccessibilityFocusAtIndex:i];
+        [self selectRow:i];
+        return;
+    }
+}
 - (void)drawRect:(NSRect)dirty {
     (void)dirty;
     LMPalette p = LMPaletteCurrent();
@@ -603,8 +613,8 @@ static const int bMicroNarrationCount = 6;
     LMStudioFeedView *feedView;
     LMBuilderPlate *composerDock;
     LMBuilderPromptView *promptView;
-    LMBarButton *autoRunBtn;
     LMBarButton *sendPromptBtn;
+    NSMenuItem *autoRunMenuItem;
     NSTextField *agentLbl;
     LMChoice *providerChoice;
     NSTextField *modelLbl;
@@ -688,6 +698,24 @@ static const int bMicroNarrationCount = 6;
 - (NSArray *)sidebarRows;
 - (void)relayoutFeedKeepingBottom:(BOOL)scrollBottom;
 @end
+
+static void bUpdateTheatreProgress(LMProgress *bar, NSDictionary *tele) {
+    if (!bar) return;
+    NSInteger stageIdx = bInt(tele, @"stage_index");
+    NSInteger tokens = bInt(tele, @"tokens");
+    NSString *hl = bStr(tele, @"headline");
+    if (stageIdx <= 0 && tokens <= 0) {
+        [bar setCompleted:0 total:0 label:hl];
+        return;
+    }
+    NSInteger pct = 8;
+    if (stageIdx == 0) pct = 8 + MIN((NSInteger)16, tokens / 12);
+    else if (stageIdx == 1) pct = 26 + MIN((NSInteger)30, tokens / 22);
+    else if (stageIdx == 2) pct = 58 + MIN((NSInteger)28, tokens / 28);
+    else if (stageIdx == 3) pct = 91;
+    else pct = 96;
+    [bar setCompleted:(NSUInteger)MAX(1, MIN(99, pct)) total:100 label:hl];
+}
 
 // ============================================================================
 // LMStudioFeedView Implementation
@@ -778,8 +806,7 @@ static const int bMicroNarrationCount = 6;
         [theatreProgress setHidden:!isSynthesizing];
         [theatreProgress setWorking:isSynthesizing];
         if (isSynthesizing) {
-            NSInteger sIdx = bInt(telemetry, @"stage_index");
-            [theatreProgress setCompleted:(NSUInteger)MAX(0, MIN(4, sIdx)) + 1 total:5 label:bStr(telemetry, @"headline")];
+            bUpdateTheatreProgress(theatreProgress, telemetry);
         }
     } else {
         [self stopAnimTimer];
@@ -1715,12 +1742,7 @@ static const int bMicroNarrationCount = 6;
 - (void)toggleAutoRun:(id)sender {
     (void)sender;
     autoRunAfterBuild = !autoRunAfterBuild;
-    [autoRunBtn configure:@"Automatically open or reload app after AI build"
-                    label:autoRunAfterBuild ? @"Auto-Run" : @"Auto-Run Off"
-                 selected:autoRunAfterBuild
-                  palette:LMPaletteCurrent()];
-    [autoRunBtn setTonal:autoRunAfterBuild];
-    [autoRunBtn setOutlined:!autoRunAfterBuild];
+    [autoRunMenuItem setState:autoRunAfterBuild ? NSOnState : NSOffState];
 }
 
 - (void)startNewIdea:(id)sender {
@@ -2382,8 +2404,7 @@ static const int bMicroNarrationCount = 6;
         feedView->telemetry = [dict retain];
         NSString *hl = bStr(dict, @"headline");
         if ([hl length]) [statusLabel setStringValue:hl];
-        NSInteger sIdx = bInt(dict, @"stage_index");
-        [feedView->theatreProgress setCompleted:(NSUInteger)MAX(0, MIN(4, sIdx)) + 1 total:5 label:hl];
+        bUpdateTheatreProgress(feedView->theatreProgress, dict);
         [feedView setNeedsDisplay:YES];
     }
 }
@@ -2424,7 +2445,8 @@ static const int bMicroNarrationCount = 6;
     [promptView setString:@""];
     [promptView setNeedsDisplay:YES];
 
-    const char *runEnv = getenv("XDG_RUNTIME_DIR");
+    const char *runEnv = getenv("LUMEN_RUN");
+    if (!runEnv || !*runEnv) runEnv = getenv("XDG_RUNTIME_DIR");
     NSString *baseDir = (runEnv && *runEnv) ? [NSString stringWithUTF8String:runEnv] : @"/tmp";
     [aiProgressPath release];
     aiProgressPath = [[baseDir stringByAppendingPathComponent:
@@ -2550,8 +2572,8 @@ static const int bMicroNarrationCount = 6;
             : [NSString stringWithFormat:@"Created %@ in ~/Apps/. Press Run (Ctrl+R) to open it.", [currentAppPath lastPathComponent]]];
     } else {
         [statusLabel setStringValue:bBool(res, @"reloaded")
-            ? @"Updated and hot-reloaded live window!"
-            : @"Updated — press Run (Ctrl+R) to launch!"];
+            ? @"Updated and auto-refreshed live window!"
+            : @"Updated in ~/Apps/ — press Run (Ctrl+R) to open it."];
     }
     [self relayoutFeedKeepingBottom:YES];
 }
@@ -2665,9 +2687,8 @@ static const int bMicroNarrationCount = 6;
     [promptScroll setFrame:NSMakeRect(12, 10, promptW, 64.0)];
     [promptView setFrame:NSMakeRect(0, 0, MAX(120.0, promptW - 18.0), 64.0)];
     [[promptView textContainer] setContainerSize:NSMakeSize(MAX(116.0, promptW - 22.0), 1e7)];
-    [sendPromptBtn setFrame:NSMakeRect(bw - sendW - 12.0, 10, sendW, 34.0)];
-    [autoRunBtn setFrame:NSMakeRect(bw - sendW - 12.0, 48, sendW, 26.0)];
-    [aiSpinner setFrame:NSMakeRect(bw - sendW - 38.0, 17, 20, 20)];
+    [sendPromptBtn setFrame:NSMakeRect(bw - sendW - 12.0, 22.0, sendW, 40.0)];
+    [aiSpinner setFrame:NSMakeRect(bw - sendW - 38.0, 32.0, 20.0, 20.0)];
 
     // 3-Tier Agent -> Model -> Thinking selector strip
     CGFloat barY = 84.0;
@@ -2758,7 +2779,9 @@ static const int bMicroNarrationCount = 6;
 
     NSMenu *appsMenu = LMSubmenu(bar, @"Apps");
     [[appsMenu addItemWithTitle:@"Run / Reload" action:@selector(runCurrentApp:) keyEquivalent:@"r"] setTarget:self];
-    [[appsMenu addItemWithTitle:@"Toggle Auto-Run After Build" action:@selector(toggleAutoRun:) keyEquivalent:@""] setTarget:self];
+    autoRunMenuItem = [appsMenu addItemWithTitle:@"Auto-Open New Apps" action:@selector(toggleAutoRun:) keyEquivalent:@""];
+    [autoRunMenuItem setTarget:self];
+    [autoRunMenuItem setState:autoRunAfterBuild ? NSOnState : NSOffState];
     [appsMenu addItem:[NSMenuItem separatorItem]];
     [[appsMenu addItemWithTitle:@"Share App…" action:@selector(shareCurrentApp:) keyEquivalent:@"e"] setTarget:self];
     [[appsMenu addItemWithTitle:@"Import App Bundle…" action:@selector(importBundlePrompt:) keyEquivalent:@"i"] setTarget:self];
@@ -2886,10 +2909,6 @@ static const int bMicroNarrationCount = 6;
     [sendPromptBtn setIcon:LMIconStar];
     [sendPromptBtn setPrimary:YES];
     [composerDock addSubview:sendPromptBtn];
-
-    autoRunBtn = bMakeButton(@"Auto-Run", @"Automatically open app after AI build", self, @selector(toggleAutoRun:), NSZeroRect);
-    [autoRunBtn setTonal:YES];
-    [composerDock addSubview:autoRunBtn];
 
     agentLbl = [[[NSTextField alloc] initWithFrame:NSZeroRect] autorelease];
     [agentLbl setEditable:NO]; [agentLbl setBezeled:NO]; [agentLbl setDrawsBackground:NO];

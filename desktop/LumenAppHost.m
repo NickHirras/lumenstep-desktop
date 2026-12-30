@@ -453,12 +453,21 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
     [(label ?: @"") drawInRect:NSMakeRect(14, 10, MAX(0, NSWidth(b) - 28), 16) withAttributes:la];
 
     NSString *val = [value length] ? value : @"—";
-    CGFloat fsize = NSWidth(b) < 140 ? 20 : 24;
-    NSFont *vf = LMFontWeight(fsize, 600);
-    NSDictionary *va = [NSDictionary dictionaryWithObjectsAndKeys:
-        vf, NSFontAttributeName,
-        LMRawColor(p.ink), NSForegroundColorAttributeName, nil];
-    LMDrawTabularString(val, NSMakePoint(14, 29), va);
+    CGFloat maxW = MAX(20.0, NSWidth(b) - 28.0);
+    const CGFloat sizes[] = {24.0, 20.0, 17.0, 14.5, 13.0};
+    NSUInteger startIdx = (NSWidth(b) < 140.0) ? 1 : 0;
+    CGFloat chosenSize = sizes[4];
+    NSDictionary *va = nil;
+    for (NSUInteger si = startIdx; si < 5; si++) {
+        chosenSize = sizes[si];
+        va = [NSDictionary dictionaryWithObjectsAndKeys:
+            LMFontWeight(chosenSize, 600), NSFontAttributeName,
+            LMRawColor(p.ink), NSForegroundColorAttributeName, nil];
+        if (LMMeasureTabularString(val, va).width <= maxW) break;
+    }
+    NSString *shown = LMFit(val, maxW, va);
+    CGFloat vy = 29.0 + floor((24.0 - chosenSize) * 0.35);
+    LMDrawTabularString(shown, NSMakePoint(14, vy), va);
 }
 @end
 
@@ -684,24 +693,27 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
     NSString *selectedKey;
     NSString *listLabel;
     NSString *selectAction;
+    NSString *activateAction;
     NSString *selectedBindKey;
     id appOwner;
 }
 @property (nonatomic, assign) id appOwner;
 @property (nonatomic, copy) NSString *selectAction;
+@property (nonatomic, copy) NSString *activateAction;
 @property (nonatomic, copy) NSString *selectedBindKey;
 @property (nonatomic, copy) NSString *listLabel;
 - (void)updateItems:(NSArray *)newItems selected:(NSString *)sel;
 - (NSString *)selectedKey;
 @end
 @implementation LMAppRowList
-@synthesize appOwner, selectAction, selectedBindKey, listLabel;
+@synthesize appOwner, selectAction, activateAction, selectedBindKey, listLabel;
 - (BOOL)isFlipped { return YES; }
 - (void)dealloc {
     [items release];
     [selectedKey release];
     [listLabel release];
     [selectAction release];
+    [activateAction release];
     [selectedBindKey release];
     [super dealloc];
 }
@@ -750,7 +762,35 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
     [self setNeedsDisplay:YES];
     return YES;
 }
-- (BOOL)activateRow:(NSUInteger)i { return [self selectRow:i]; }
+- (BOOL)activateRow:(NSUInteger)i {
+    if (i == NSNotFound || i >= [items count]) return [self selectRow:i];
+    if (![activateAction length] || [activateAction isEqualToString:selectAction]) {
+        return [self selectRow:i];
+    }
+    NSString *k = rowKeyForEntry([items objectAtIndex:i], i);
+    [selectedKey release]; selectedKey = [k copy];
+    [self publishRows:[rowSelection keys] selected:k];
+    if (appOwner && [selectedBindKey length]) {
+        [appOwner performSelector:@selector(setStateKey:value:) withObject:selectedBindKey withObject:k];
+    }
+    if (appOwner) {
+        NSDictionary *args = [NSDictionary dictionaryWithObjectsAndKeys:k, @"key", k, @"id", nil];
+        [appOwner performSelector:@selector(dispatchActionNamed:args:) withObject:activateAction withObject:args];
+    }
+    [self setNeedsDisplay:YES];
+    return YES;
+}
+- (void)mouseDown:(NSEvent *)event {
+    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+    [[self window] makeFirstResponder:self];
+    for (NSUInteger i = 0; i < [items count]; i++) {
+        if (!NSPointInRect(p, [self rectForRow:i])) continue;
+        [self lumenAccessibilityFocusAtIndex:i];
+        if ([event clickCount] >= 2) [self activateRow:i];
+        else [self selectRow:i];
+        return;
+    }
+}
 - (void)drawRect:(NSRect)dirty {
     LMPalette p = LMPaletteCurrent();
     if ([listLabel length]) {
@@ -981,6 +1021,7 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
     NSMutableDictionary *bindingActions;
     NSMutableDictionary *menuItemsByAction;
     NSMutableArray *customMenuItems;
+    NSMenu *actionsMenu;
     NSMutableDictionary *editorLastSent;
     NSMutableDictionary *controlNodeByView;
 
@@ -1019,6 +1060,7 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
     BOOL shuttingDown;
     BOOL buildingUI;
     double lastReloadMs;
+    double lastReloadAt;
     NSTimer *delayTimer;
     NSTimer *killTimer;
     NSTimer *toastTimer;
@@ -1474,12 +1516,15 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
     NSDictionary *prevFocusInfo = [self captureFocusSnapshot];
     if (![self loadManifestFromDisk]) return;
     rev++;
+    [errorBar setHidden:YES];
     [window setTitle:appName];
     [self buildMenus];
     [self reconcileViewTree];
     [self restoreFocusSnapshot:prevFocusInfo];
     [self sendWorkerInit:YES];
-    lastReloadMs = (monotonicNow() - t0) * 1000.0;
+    lastReloadAt = monotonicNow();
+    lastReloadMs = (lastReloadAt - t0) * 1000.0;
+    [self showToast:@"Updated live"];
     [self writeDumpStateIfRequested];
 }
 
@@ -1691,7 +1736,7 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
                 off += (ssize_t)sizeof(struct inotify_event) + (ssize_t)ev->len;
             }
         }
-        if (relevant) [self reloadAppFromDisk:nil];
+        if (relevant && (monotonicNow() - lastReloadAt) >= 0.30) [self reloadAppFromDisk:nil];
         return;
     }
     if (fd == workerErrFD) {
@@ -2135,13 +2180,40 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
     return YES;
 }
 
+static void collectButtonActionsFromNode(NSDictionary *node, NSMutableArray *out, NSMutableSet *seen) {
+    if (![node isKindOfClass:[NSDictionary class]] || [out count] >= 8) return;
+    NSString *ntype = jStr(node, @"type");
+    if ([ntype isEqualToString:@"button"]) {
+        NSString *act = jStr(node, @"action");
+        NSString *lbl = jStr(node, @"label");
+        if ([act length] && [lbl length] && ![seen containsObject:act]) {
+            [seen addObject:act];
+            [out addObject:node];
+        }
+        return;
+    }
+    if ([ntype isEqualToString:@"split"]) {
+        collectButtonActionsFromNode(jDict(node, @"sidebar"), out, seen);
+        collectButtonActionsFromNode(jDict(node, @"detail"), out, seen);
+    } else if ([ntype isEqualToString:@"tabs"] || [ntype isEqualToString:@"tab_sidebar"]) {
+        for (NSDictionary *pg in jArr(node, @"pages")) {
+            collectButtonActionsFromNode(jDict(pg, @"view"), out, seen);
+        }
+    } else if ([ntype isEqualToString:@"scroll"]) {
+        collectButtonActionsFromNode(jDict(node, @"child"), out, seen);
+    } else {
+        for (NSDictionary *ch in jArr(node, @"children")) {
+            collectButtonActionsFromNode(ch, out, seen);
+        }
+    }
+}
+
 - (void)buildMenus {
     [menuItemsByAction removeAllObjects];
     NSMenu *mainMenu = [NSApp mainMenu];
     if (!mainMenu) {
         NSString *procName = [[NSProcessInfo processInfo] processName];
-        NSMenu *taskMenu = LMUtilityMenu(procName, @"Actions", YES);
-        (void)taskMenu;
+        actionsMenu = LMUtilityMenu(procName, @"Actions", YES);
         mainMenu = [NSApp mainMenu];
         [[mainMenu itemAtIndex:0] setTitle:appName];
         NSMenu *appMenu = [[mainMenu itemAtIndex:0] submenu];
@@ -2150,14 +2222,6 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
                 [mi setTitle:[NSString stringWithFormat:@"Quit %@", appName]];
             }
         }
-        [appMenu insertItem:[NSMenuItem separatorItem] atIndex:0];
-        NSMenuItem *shareItem = [appMenu insertItemWithTitle:@"Share App…" action:@selector(shareApp:) keyEquivalent:@"" atIndex:0];
-        [shareItem setTarget:self];
-        NSMenuItem *reloadItem = [appMenu insertItemWithTitle:@"Reload App" action:@selector(reloadAppFromDisk:) keyEquivalent:@"r" atIndex:0];
-        [reloadItem setTarget:self];
-        NSMenuItem *editItem = [appMenu insertItemWithTitle:@"Edit in App Builder" action:@selector(editInAppBuilder:) keyEquivalent:@"E" atIndex:0];
-        [editItem setKeyEquivalentModifierMask:NSCommandKeyMask | NSShiftKeyMask];
-        [editItem setTarget:self];
     } else {
         for (NSMenuItem *oldItem in customMenuItems) {
             if ([mainMenu indexOfItem:oldItem] != NSNotFound) {
@@ -2167,8 +2231,9 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
         [customMenuItems removeAllObjects];
     }
 
-    NSInteger insertAt = MIN(1, [mainMenu numberOfItems]);
-    for (NSDictionary *m in jArr(manifest, @"menus")) {
+    NSArray *customMenus = jArr(manifest, @"menus");
+    NSInteger insertAt = MIN(2, [mainMenu numberOfItems]);
+    for (NSDictionary *m in customMenus) {
         NSString *mtitle = jStr(m, @"title");
         if (![mtitle length]) continue;
         NSMenuItem *top = [mainMenu insertItemWithTitle:mtitle action:NULL keyEquivalent:@"" atIndex:insertAt++];
@@ -2185,6 +2250,33 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
         }
         [mainMenu setSubmenu:sub forItem:top];
         [customMenuItems addObject:top];
+    }
+
+    if (actionsMenu) {
+        [actionsMenu removeAllItems];
+        if (![customMenus count]) {
+            NSMutableArray *btnNodes = [NSMutableArray array];
+            NSMutableSet *seen = [NSMutableSet set];
+            collectButtonActionsFromNode(jDict(manifest, @"root"), btnNodes, seen);
+            if ([btnNodes count]) {
+                for (NSDictionary *bn in btnNodes) {
+                    NSString *ititle = jStr(bn, @"label");
+                    NSString *act = jStr(bn, @"action");
+                    NSMenuItem *mi = [actionsMenu addItemWithTitle:ititle action:@selector(performMenuCommand:) keyEquivalent:@""];
+                    [mi setTarget:self];
+                    [mi setRepresentedObject:act];
+                    [menuItemsByAction setObject:bn forKey:act];
+                }
+                [actionsMenu addItem:[NSMenuItem separatorItem]];
+            }
+        }
+        NSMenuItem *reloadItem = [actionsMenu addItemWithTitle:@"Reload App" action:@selector(reloadAppFromDisk:) keyEquivalent:@"r"];
+        [reloadItem setTarget:self];
+        NSMenuItem *editItem = [actionsMenu addItemWithTitle:@"Edit in App Builder" action:@selector(editInAppBuilder:) keyEquivalent:@"E"];
+        [editItem setKeyEquivalentModifierMask:NSCommandKeyMask | NSShiftKeyMask];
+        [editItem setTarget:self];
+        NSMenuItem *shareItem = [actionsMenu addItemWithTitle:@"Share App…" action:@selector(shareApp:) keyEquivalent:@""];
+        [shareItem setTarget:self];
     }
 }
 
@@ -2339,6 +2431,7 @@ static BOOL resolveBool(id raw, NSDictionary *state, BOOL fallback) {
         [rl setAppOwner:self];
         [rl setListLabel:jStr(node, @"label")];
         [rl setSelectAction:jStr(node, @"select_action")];
+        [rl setActivateAction:jStr(node, @"activate_action")];
         NSString *rawSel = jStr(node, @"selected");
         if ([rawSel hasPrefix:@"$"] && [rawSel length] > 1) [rl setSelectedBindKey:[rawSel substringFromIndex:1]];
         view = rl;
