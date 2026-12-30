@@ -70,15 +70,25 @@ class OSKUnitTests(unittest.TestCase):
             svc.set_preference('osk.activation', 1)
             svc.set_preference('osk.panelButton', True)
             svc.set_preference('osk.swipe', False)
+            automatic_options = ('adaptLayout', 'autoCaps', 'doubleSpace')
+            for option in automatic_options:
+                svc.set_preference(f'osk.{option}', 0)
             self.assertEqual(stat.S_IMODE(cfg.stat().st_mode), 0o600)
-            loaded = osk_mod.load_prefs(cfg)
-            self.assertEqual(loaded['activation'], 'touch')
+            restarted, *_ = self._make_rig(personal=True, config_path=cfg, user_words_path=words)
+            self.assertEqual(restarted.prefs['activation'], 'touch')
+            snapshot = restarted.snapshot()
+            self.assertEqual(tuple(snapshot[key] for key in automatic_options), (0, 0, 0))
+            self.assertTrue(snapshot['panelButton'])
+            self.assertFalse(snapshot['swipe'])
+            self.assertTrue(restarted.panel_button_visible())
+            for option in automatic_options:
+                restarted.set_preference(f'osk.{option}', 1)
+            reopened, *_ = self._make_rig(personal=True, config_path=cfg, user_words_path=words)
+            snapshot = reopened.snapshot()
+            self.assertEqual(tuple(snapshot[key] for key in automatic_options), (1, 1, 1))
             # A file from before the choices were renamed.
             cfg.write_text(json.dumps({'activation': 'always'}))
             self.assertEqual(osk_mod.load_prefs(cfg)['activation'], 'touch')
-            self.assertTrue(loaded['panel_button'])
-            self.assertFalse(loaded['swipe'])
-            self.assertTrue(svc.panel_button_visible())
 
             svc.engine.record_user_word('lumenstep')
             self.assertGreaterEqual(svc.engine.learned_word_count(), 1)
@@ -305,6 +315,17 @@ class OSKUnitTests(unittest.TestCase):
         svc.set_preference('osk.autoCaps', False)
         field(0, 4)
         self.assertEqual(svc.payload()['shift'], 0)
+        svc.set_preference('osk.doubleSpace', False)
+        svc.handle_key('d')
+        sent.clear()
+        svc.handle_key('space')
+        svc.handle_key('space')
+        self.assertEqual(sent, [{'cmd': 'text', 'text': ' '}] * 2)
+        svc.set_preference('osk.doubleSpace', True)
+        svc.handle_key('e')
+        svc.handle_key('space')
+        svc.handle_key('space')
+        self.assertEqual(sent[-1], {'cmd': 'text', 'text': '. '})
 
     def test_tap_autocorrect_undo_swipe_and_super_double_tap(self):
         svc, sent, _layers, dic, clip, _rt = self._make_rig()
@@ -642,6 +663,20 @@ def _run_shell_integration():
             pump(2.0, lambda: entry.get_text() == text)
             assert entry.has_focus(), mode
         assert states and all(states), 'the on-screen keyboard disappeared during a field switch'
+
+        # Settings applies to the current field, with no need to leave or reopen it.
+        settings = desktop.settings
+        settings.dispatch(settings.channel, ['osk.adaptLayout', 0])
+        pump(3.0, lambda: desktop.osk.payload()['keyboardMode'] == 'standard')
+        capture('osk-phone-adaptation-off-light.png')
+        settings.dispatch(settings.channel, ['osk.adaptLayout', 1])
+        pump(3.0, lambda: desktop.osk.payload()['keyboardMode'] == 'phone')
+        settings.dispatch(settings.channel, ['osk.activation', 2])
+        pump(3.0, lambda: not desktop.osk.visible)
+        settings.dispatch(settings.channel, ['osk.activation', 0])
+        pump(3.0, lambda: desktop.osk.visible)
+        assert entries[2].has_focus()
+        desktop.osk.show(manual=True)
     finally:
         desktop.layers.send = layers_send
         vp_sock.close()
