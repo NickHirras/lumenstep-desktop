@@ -6,7 +6,7 @@ trap 'echo "Activity test failed at line $LINENO" >&2' ERR
 if [[ ${1:-} != session ]]; then
     cd "$(dirname "$0")/.."
     out=build/activity
-    mkdir -p "$out/LumenMenus.bundle"
+    mkdir -p "$out"/{LumenMenus,LumenAccessibility}.bundle
     rm -f "$out/passed"
     test -f build/Lumen.theme/Lumen || { echo "Build Lumen.theme first" >&2; exit 1; }
     drm=$(mktemp -d)
@@ -20,10 +20,12 @@ if [[ ${1:-} != session ]]; then
         -v "$PWD/desktop:/desktop:ro" -v "$PWD/kit:/work/kit:ro" -v "$PWD/activity:/work/activity:ro" \
         -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" -v "$PWD/$out:/work/build/activity" \
         -v "$PWD/desktop:/work/desktop:ro" -v "$PWD/build/activity/LumenMenus.bundle:/opt/LumenMenus.bundle" \
+        -v "$PWD/build/activity/LumenAccessibility.bundle:/opt/LumenAccessibility.bundle" \
         "${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}" bash -ec '
         cd /work
         bash activity/build.sh
         bash desktop/build-menus
+        bash desktop/build-accessibility
         gcc $(gnustep-config --objc-flags) -std=gnu11 -Wall -Werror=implicit-function-declaration \
             -Iactivity -Ikit -o /tmp/activity-tests activity/{tests,Figures,ProcSampler,SystemSensors}.m \
             $(gnustep-config --gui-libs) \

@@ -23,7 +23,9 @@ HERE = Path(__file__).resolve().parent
 OUT = Path('/work/build/activity/bench')
 SHIM = OUT / 'bench-shim.so'
 MONITOR, FLOOR, COVER = 'LumenActivity', 'bench-floor', 'bench-cover'
-WARM = 8            # seconds a window gets to settle before it is measured
+WARM = 8            # seconds a window gets to settle before anything is done to it
+AGE = 30            # seconds after it showed that a window is measured, the monitor and the empty one alike. By then the
+                    # work of starting is over for both. The bridges of an app are busy for up to 20 seconds.
 # Which feature a moment of processor time belongs to: the first of these found anywhere in the stack.
 FEATURES = [
     ('Power: GPU time of each process', r'findCardFiles|readCardFile|parseCardFile|creditCards'),
@@ -195,8 +197,14 @@ def launch(name, arguments=(), more=None, log='app.log'):
         time.sleep(.1)
     else:
         raise SystemExit(f'{name} showed no window: {text(OUT / log)[-600:]}')
+    app.shown = time.monotonic()
     window(name, 'maximize')
     return app
+
+
+def ripen(app):
+    """Wait until the window is as old as all of them are when they are measured."""
+    time.sleep(max(0, app.shown + AGE - time.monotonic()))
 
 
 def close(app):
@@ -244,12 +252,22 @@ def arrange(state, cover):
     if state == 'minimized':
         window(MONITOR, 'minimize')
     elif state == 'self-minimized':
-        run('wtype', '-M', 'ctrl', '-k', 'm', '-m', 'ctrl')      # Window > Minimize
+        for tries in range(1, 4):
+            run('wtype', '-M', 'ctrl', '-k', 'm', '-m', 'ctrl')      # Window > Minimize
+            time.sleep(1)
+            if subprocess.run(['wlrctl', 'toplevel', 'find', f'app_id:{MONITOR}', 'state:minimized'],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
+                break
+            print(f'  Ctrl+M did not minimize the window, time {tries}', flush=True)
+        else:
+            raise SystemExit('Ctrl+M does not minimize the window')
     elif state == 'covered':
         cover = launch(FLOOR, log='cover.log')
         window(FLOOR, 'focus')
-    elif state == 'paused':
+    elif state in ('paused', 'paused-left'):
         run('wtype', '-M', 'ctrl', '-k', 'p', '-m', 'ctrl')
+        if state == 'paused-left':
+            run('wtype', '-k', 'Tab')           # out of the search field, whose caret blinks
     elif state in ('resting', 'moving'):
         point(700, 300)
         cover = wander() if state == 'moving' else None
@@ -319,6 +337,7 @@ def cost(view, state, more, interval, seconds):
     app = launch(MONITOR, ['-View', view, '-Interval', str(interval), *more])
     time.sleep(WARM)
     cover = arrange(state, None)
+    ripen(app)
     try:
         return measured(app.pid, seconds, interval)
     finally:
@@ -440,6 +459,7 @@ def counted(name, arguments, state, interval, seconds, tag):
     app = launch(name, arguments, shim)
     time.sleep(WARM)
     cover = arrange(state, None)
+    ripen(app)
     try:
         before = counts(shim['LA_BENCH_COUNTS'])
         os.kill(app.pid, signal.SIGRTMIN + 5)
@@ -530,7 +550,7 @@ def session():
     parts = os.environ['BENCH_PARTS'].split()
     seconds, interval = float(os.environ['BENCH_SECONDS']), 2
     populations = [int(n) for n in os.environ['BENCH_PROCESSES'].split()]
-    result = dict(seconds=seconds, interval=interval, window='1920x1200 maximized', cores=os.cpu_count(),
+    result = dict(seconds=seconds, interval=interval, age=AGE, window='1920x1200 maximized', cores=os.cpu_count(),
                   kernel=os.uname().release, machine=text('/proc/cpuinfo').split('model name\t: ')[-1].split('\n')[0],
                   parts=parts)
 
@@ -600,28 +620,26 @@ def session():
 
     if 'floor' in parts:
         print('empty window', flush=True)
-        app = launch(FLOOR, log='floor.log')
-        time.sleep(WARM)
-        result['floor'] = dict(front=measured(app.pid, seconds, interval))
-        window(FLOOR, 'minimize')
-        time.sleep(2)
-        result['floor']['minimized'] = measured(app.pid, min(seconds, 15), interval)
-        close(app)
-        # The same window with a menu as long as the monitor's: what the menu bar costs by itself.
-        app = launch(FLOOR, ['-Menu', 'YES'], log='floor.log')
-        time.sleep(WARM)
-        result['floor']['menu'] = measured(app.pid, seconds, interval)
-        close(app)
-        # Covered whole, as the monitor is: another window of the same kind, under a name of its own, on top.
-        app = launch(FLOOR, log='floor.log')
-        time.sleep(WARM)
+        # One window for each state, so that all of them are as old as the monitor's.
         shutil.copy(OUT / FLOOR, OUT / COVER)
-        cover = launch(COVER, log='cover.log')
-        window(COVER, 'focus')
-        time.sleep(2)
-        result['floor']['covered'] = measured(app.pid, min(seconds, 15), interval)
-        close(cover)
-        close(app)
+        result['floor'] = {}
+        for state, arguments, wanted in (('front', [], seconds), ('minimized', [], min(seconds, 15)),
+                                         ('menu', ['-Menu', 'YES'], seconds), ('covered', [], min(seconds, 15))):
+            app = launch(FLOOR, arguments, log='floor.log')
+            time.sleep(WARM)
+            cover = None
+            if state == 'minimized':
+                window(FLOOR, 'minimize')
+            elif state == 'covered':        # as the monitor is, by another of its kind under a name of its own
+                cover = launch(COVER, log='cover.log')
+                window(COVER, 'focus')
+            ripen(app)
+            result['floor'][state] = measured(app.pid, wanted, interval)
+            if state == 'front':
+                (OUT / 'smaps-floor').write_text(text(f'/proc/{app.pid}/smaps'))
+            if cover:
+                close(cover)
+            close(app)
         if 'explain' in parts:
             result['floor']['why'] = counted(FLOOR, [], 'front', interval, seconds, 'floor')
         save()

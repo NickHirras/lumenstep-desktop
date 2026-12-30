@@ -998,6 +998,7 @@ static const char *version(void) { return G_STRINGIFY(GNUSTEP_GUI_VERSION); }
     BOOL dirty;
 }
 - (void)changed:(NSNotification *)notification;
+- (void)update;
 - (void)refresh;
 - (void)pump:(NSTimer *)sender;
 @end
@@ -1054,7 +1055,12 @@ static void ensureTree(void) {
 - (void)changed:(NSNotification *)notification {
     if (dirty) return;
     dirty = YES;
-    [self performSelector:@selector(refresh) withObject:nil afterDelay:0];
+    [self performSelector:@selector(update) withObject:nil afterDelay:0 inModes:modes];
+}
+// What a refresh tells a reader can leave something to send or to wait for.
+- (void)update {
+    [self refresh];
+    if (treeRequested) [self pump:nil];
 }
 - (void)refresh {
     if (!dirty) return;
@@ -1079,9 +1085,10 @@ static void ensureTree(void) {
 }
 // A reader can open a direct connection after registration. Watch the
 // bridge's own GLib descriptors, including new peers, on the AppKit thread.
-// The timer services timeouts and provides a fallback during a request burst.
-// Every app has this bridge, so while no reader listens it must not wake up:
-// the descriptors say when one arrives.
+// The timer is for GLib's own timeouts, of which it says when the next is due,
+// and for what is left of a burst of requests. Every app has this bridge, so
+// at rest it must not wake up, with a reader or without: the descriptors say
+// when one asks something, and changed: when there is something to tell it.
 - (void)wakeEvery:(NSTimeInterval)seconds {
     if (timer && [timer timeInterval] == seconds) return;
     [timer invalidate];
@@ -1102,9 +1109,9 @@ static void ensureTree(void) {
     g_main_context_release(context);
     NSMutableSet *next = [NSMutableSet set];
     NSRunLoop *loop = [NSRunLoop currentRunLoop];
-    BOOL busy = treeRequested || timeout >= 0;
+    NSTimeInterval wait = timeout < 0 ? 10 : MAX(.01, MIN(10, timeout / 1000.));
     for (int i = 0; i < count; i++) {
-        if (fds[i].events & G_IO_OUT) busy = YES;
+        if (fds[i].events & G_IO_OUT) wait = MIN(wait, .1);
         if (!(fds[i].events & G_IO_IN)) continue;
         NSNumber *fd = [NSNumber numberWithInt:fds[i].fd];
         [next addObject:fd];
@@ -1118,7 +1125,7 @@ static void ensureTree(void) {
         for (NSString *mode in modes)
             [loop removeEvent:(void *)(intptr_t)[fd intValue] type:ET_RDESC forMode:mode all:NO];
     [watched setSet:next];
-    [self wakeEvery:busy ? .1 : 10];
+    [self wakeEvery:wait];
 }
 - (void)receivedEvent:(void *)data type:(RunLoopEventType)type extra:(void *)extra forMode:(NSString *)mode {
     [self pump:nil];
