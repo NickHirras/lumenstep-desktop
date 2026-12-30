@@ -45,6 +45,43 @@ void NSAccessibilityPostNotificationWithUserInfo(id element, NSString *name, NSD
 - (BOOL)selectRow:(NSUInteger)i { picked = i; return YES; }
 @end
 
+@interface MenuScrollEvent : NSEvent {
+@public
+    NSPoint location;
+    double delta;
+    BOOL momentum, wheel;
+}
+@end
+
+@implementation MenuScrollEvent
+- (NSEventType)type { return NSScrollWheel; }
+- (NSUInteger)modifierFlags { return 0; }
+- (NSPoint)locationInWindow { return location; }
+- (NSWindow *)window { return window; }
+- (NSInteger)windowNumber { return [window windowNumber]; }
+- (CGFloat)deltaY { return wheel ? delta : 0; }
+- (BOOL)lumenIsMouseWheel { return wheel; }
+- (BOOL)lumenIsMomentum { return momentum; }
+- (NSUInteger)lumenScrollSource { return wheel ? 1 : 2; }
+- (double)lumenSurfaceDeltaY { return wheel ? 0 : delta; }
+@end
+
+@interface ContextSample : NSView
+@end
+@implementation ContextSample
+- (BOOL)acceptsFirstResponder { return YES; }
+- (void)choose:(id)sender { chosen++; }
+- (NSMenu *)lumenContextMenuForEvent:(NSEvent *)event {
+    NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"Sample commands"] autorelease];
+    [menu setAutoenablesItems:NO];
+    for (NSUInteger i=0; i<40; ++i) {
+        NSString *title = [NSString stringWithFormat:@"Sample command %lu",(unsigned long)i+1];
+        [[menu addItemWithTitle:title action:@selector(choose:) keyEquivalent:@""] setTarget:self];
+    }
+    return menu;
+}
+@end
+
 static NSArray *words(const char *list) { return [[NSString stringWithUTF8String:list] componentsSeparatedByString:@"|"]; }
 static NSEvent *press(unichar c, NSString *text, NSUInteger flags) {
     NSString *bare = text ?: [NSString stringWithCharacters:&c length:1];
@@ -92,6 +129,52 @@ static void picture(NSString *name) {
     [[rep representationUsingType:NSPNGFileType properties:[NSDictionary dictionary]]
         writeToFile:[NSString stringWithFormat:@"build/kit/choice-%@.png", name] atomically:YES];
 }
+static NSEvent *contextMouse(NSEventType kind, NSPoint point) {
+    return [NSEvent mouseEventWithType:kind location:point modifierFlags:0 timestamp:now
+        windowNumber:[window windowNumber] context:nil eventNumber:1 clickCount:1 pressure:1];
+}
+
+static void scrollContext(void) {
+    NSView *root = [window contentView];
+    ContextSample *sample = [[[ContextSample alloc] initWithFrame:[root bounds]] autorelease];
+    [root addSubview:sample];
+    [window makeFirstResponder:sample];
+    chosen = 0;
+    [NSApp sendEvent:contextMouse(NSRightMouseDown,NSMakePoint(40,460))];
+    NSView *overlay = [[root subviews] lastObject];
+    NSView<LMAccessibleCollection> *pane = [[overlay subviews] lastObject];
+    NSCAssert([pane lumenTouchScrollAxes] == 1 && [pane lumenDefersTouchClick], @"An overflowing context pane scrolls");
+    NSRect before = [pane lumenAccessibilityFrameAtIndex:5];
+    NSPoint point = [pane convertPoint:NSMakePoint(NSMidX(before),NSMidY(before)) toView:nil];
+    picture(@"context-before");
+    MenuScrollEvent *event = [[[MenuScrollEvent alloc] init] autorelease];
+    event->location = point;
+    event->delta = -11.5;
+    [NSApp sendEvent:event];
+    NSCAssert(NSMinY([pane lumenAccessibilityFrameAtIndex:5]) == NSMinY(before)-11.5,
+              @"Context rows move with the finger");
+    event->momentum = YES;
+    event->delta = -32;
+    [NSApp sendEvent:event];
+    NSCAssert(NSMinY([pane lumenAccessibilityFrameAtIndex:5]) == NSMinY(before)-43.5,
+              @"The context pane receives coasting events");
+    picture(@"context-after");
+    [NSApp sendEvent:contextMouse(NSLeftMouseUp,point)];
+    NSCAssert(chosen == 0 && [overlay superview] == root, @"A release alone leaves the menu open");
+    [NSApp sendEvent:contextMouse(NSLeftMouseDown,point)];
+    event->momentum = NO;
+    event->wheel = YES;
+    event->delta = 1;
+    [NSApp sendEvent:event];
+    NSCAssert(NSMinY([pane lumenAccessibilityFrameAtIndex:5]) > NSMinY(before)-43.5, @"The context wheel still scrolls");
+    [NSApp sendEvent:contextMouse(NSLeftMouseUp,point)];
+    NSCAssert(chosen == 0 && [overlay superview] == root, @"A scroll cancels a pending command");
+    [NSApp sendEvent:contextMouse(NSLeftMouseDown,point)];
+    [NSApp sendEvent:contextMouse(NSLeftMouseUp,point)];
+    NSCAssert(chosen == 1 && ![overlay superview], @"An ordinary click still chooses");
+    [sample removeFromSuperview];
+}
+
 static void appearance(NSString *mode) {
     NSString *path = [[[[NSProcessInfo processInfo] environment] objectForKey:@"XDG_RUNTIME_DIR"]
         stringByAppendingPathComponent:@"lumen-appearance"];
@@ -171,6 +254,40 @@ static LMChoice *longControl(Class kind, NSRect frame, Listener *listener) {
     [choice selectItemWithTitle:@"Greek"];
     [window makeFirstResponder:choice];
     return choice;
+}
+
+static void scrollList(Listener *listener) {
+    LMChoice *choice = longControl([LMChoice class], NSMakeRect(20, 20, 240, 32), listener);
+    chosen = 0;
+    key(' ');
+    LMChoiceMenu *open = list();
+    NSUInteger selected = [open lumenAccessibilityFocusIndex];
+    NSRect before = [open lumenAccessibilityFrameAtIndex:selected];
+    NSPoint point = NSMakePoint(NSMidX(before),NSMidY(before));
+    MenuScrollEvent *event = [[[MenuScrollEvent alloc] init] autorelease];
+    event->location = [open convertPoint:point toView:nil];
+    NSCAssert([open lumenTouchScrollAxes] == 1 && [open lumenDefersTouchClick], @"The backend defers taps on the scrolling menu");
+    picture(@"scroll-before");
+    event->delta = -3.5;
+    [open scrollWheel:event];
+    NSCAssert(NSMinY([open lumenAccessibilityFrameAtIndex:selected]) == NSMinY(before)-3.5,
+              @"Even a small finger movement scrolls in surface units");
+    NSCAssert(LMValidateScrollMomentumTarget(window,open,event->location), @"The open menu owns momentum");
+    event->momentum = YES;
+    event->delta = -44;
+    [open scrollWheel:event];
+    NSCAssert(NSMinY([open lumenAccessibilityFrameAtIndex:selected]) == NSMinY(before)-47.5 &&
+              chosen == 0 && [choice accessibilityExpanded], @"Momentum moves the menu without choosing");
+    picture(@"scroll-after");
+    event->momentum = NO;
+    event->wheel = YES;
+    event->delta = 1;
+    [open scrollWheel:event];
+    NSCAssert(NSMinY([open lumenAccessibilityFrameAtIndex:selected]) > NSMinY(before)-47.5, @"The wheel still moves one row");
+    key(NSEndFunctionKey);
+    key('\r');
+    NSCAssert(chosen == 1 && [[choice titleOfSelectedItem] isEqual:@"Swedish"], @"End and Return still choose the last row");
+    [choice removeFromSuperview];
 }
 
 static void longList(Listener *listener) {
@@ -386,6 +503,8 @@ int main(void) {
     threshold();
     mirroredArrows();
     rowList();
+    scrollList(listener);
+    scrollContext();
     longList(listener);
     edges(listener);
     // Nothing in the list moves by itself, so Reduce Motion changes nothing. The same in the dark.

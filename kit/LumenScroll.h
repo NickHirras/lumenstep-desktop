@@ -31,6 +31,10 @@
 @interface NSView (LMScrollMomentumTarget)
 - (BOOL)lumenCanScrollMomentumAtPoint:(NSPoint)windowPoint;
 - (BOOL)lumenBlocksScrollMomentum;
+// Custom touch scrolling axes: bit 0 is vertical, bit 1 is horizontal.
+- (NSUInteger)lumenTouchScrollAxes;
+// Deliver a touchscreen tap on release after ruling out a scroll.
+- (BOOL)lumenDefersTouchClick;
 @end
 
 // Any window (via Lumen.theme or LMWindow) tracks the active scrollable view.
@@ -39,6 +43,19 @@
 - (void)lumenTrackScrollView:(NSView *)view at:(NSPoint)point;
 - (void)lumenForgetScroll:(NSView *)pane;
 @end
+
+static inline BOOL LMScrollIsPrecise(NSEvent *event) {
+    return [event respondsToSelector:@selector(lumenScrollSource)] && ![event lumenIsMouseWheel];
+}
+
+static inline void LMTrackFingerScroll(NSView *view, NSEvent *event) {
+    NSWindow *window = [view window];
+    if (LMScrollIsPrecise(event) && ![event lumenIsMomentum] &&
+        [event lumenScrollSource] == 2 /* finger */ &&
+        !([event modifierFlags] & (NSControlKeyMask | NSCommandKeyMask)) &&
+        [window respondsToSelector:@selector(lumenTrackScrollView:at:)])
+        [window lumenTrackScrollView:view at:[event locationInWindow]];
+}
 
 static inline NSPoint LMScrollEventDelta(NSEvent *event, CGFloat textScale, NSSize viewport) {
     CGFloat scale = textScale > 0 ? textScale : 1.0;

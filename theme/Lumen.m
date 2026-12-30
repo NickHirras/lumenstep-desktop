@@ -3923,10 +3923,28 @@ static const NSTimeInterval LMMenuHover = LMTimeSubmenuHover/1000.0,
     CGFloat offset, height;
     BOOL opensLeft;
 }
+- (void)changed;
 @end
 
 @implementation LMTextMenuPane
 - (BOOL)isFlipped { return YES; }
+- (NSUInteger)lumenTouchScrollAxes {
+    return height > NSHeight([self bounds]) ? 1 : 0;
+}
+- (BOOL)lumenDefersTouchClick { return YES; }
+- (BOOL)lumenCanScrollMomentumAtPoint:(NSPoint)point { return [self lumenTouchScrollAxes] != 0; }
+- (void)scrollWheel:(NSEvent *)event {
+    LMTrackFingerScroll(self,event);
+    CGFloat delta = LMScrollIsPrecise(event) ? [event lumenSurfaceDeltaY] : LMMenuRow*[event deltaY];
+    if (!delta) return;
+    offset = MAX(0, MIN(height-NSHeight([self bounds]), offset-delta));
+    hot = -1;
+    [self changed];
+}
+- (void)viewWillMoveToWindow:(NSWindow *)window {
+    if (!window) [[self window] lumenForgetScroll:self];
+    [super viewWillMoveToWindow:window];
+}
 - (NSString *)accessibilityRole { return NSAccessibilityMenuRole; }
 - (NSArray *)accessibilityChildren { return items; }
 - (NSArray *)accessibilitySelectedChildren {
@@ -4071,7 +4089,7 @@ static NSString *paneTitle(id owner, NSInteger index) { return [[(LMTextMenuPane
     NSInteger pendingRow;
     NSPoint lastPoint;
     LMTypeToFind find;
-    BOOL wasTracking;
+    BOOL wasTracking, pressed;
 }
 - (void)open:(NSArray *)commands editor:(NSTextView *)view event:(NSEvent *)event;
 - (void)open:(NSArray *)commands editor:(NSTextView *)view event:(NSEvent *)event documentMenu:(NSMenu *)documentMenu;
@@ -4276,6 +4294,19 @@ static LMTextMenu *activeTextMenu;
     }
     NSEventType type = [event type];
     if (type == NSKeyDown) return [self key:event];
+    if (type == NSLeftMouseUp) {
+        if (!pressed) return YES;
+        pressed = NO;
+    }
+    if (type == NSLeftMouseDown) lmClearScrollTarget();
+    if (type == NSScrollWheel) {
+        if (LMScrollIsPrecise(event) && [event lumenIsMomentum]) {
+            // The regular momentum dispatcher delivers to the original pane.
+            return NO;
+        }
+        pressed = NO;
+        lmClearScrollTarget();
+    }
     if (type == NSRightMouseDown) { [self dismiss:nil]; return NO; }
     if (type == NSRightMouseUp) return YES;
     BOOL move = type == NSMouseMoved || type == NSRightMouseDragged || type == NSLeftMouseDragged;
@@ -4291,12 +4322,11 @@ static LMTextMenu *activeTextMenu;
         }
         [self trimAfter:pane];
         if (type == NSScrollWheel) {
-            pane->offset = MAX(0, MIN(pane->height-NSHeight([pane frame]), pane->offset-LMMenuRow*[event deltaY]));
-            [pane highlight:-1 reveal:NO];
-            [pane changed];
+            if ([pane lumenTouchScrollAxes]) [pane scrollWheel:event];
         } else {
             [pane highlight:row reveal:NO];
-            if (type == NSLeftMouseUp) [self activate:pane keyboard:NO];
+            if (type == NSLeftMouseDown) pressed = YES;
+            else [self activate:pane keyboard:NO];
         }
         return YES;
     }

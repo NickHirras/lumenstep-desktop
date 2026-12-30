@@ -433,7 +433,7 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
     int lastGap;
     NativePanel *owner;
     NSDictionary *state;
-    NSMutableArray *hits, *path, *offsets;
+    NSMutableArray *hits, *path, *offsets, *menuColumns;
     NSString *selection, *pulsedKey, *lastCueText;
     NSMutableDictionary *icons;
     LayerWindow *tip;
@@ -472,6 +472,7 @@ static NSString *panelKey(NSDictionary *item) {
     hits = [NSMutableArray new];
     path = [NSMutableArray new];
     offsets = [NSMutableArray new];
+    menuColumns = [NSMutableArray new];
     icons = [NSMutableDictionary new];
     popup = [self isKindOfClass:[PanelMenu class]];
     if (item) {
@@ -1247,6 +1248,7 @@ static NSString *panelKey(NSDictionary *item) {
 - (void)drawRect:(NSRect)rect {
     NSRectFillUsingOperation(rect, NSCompositeClear);
     [hits removeAllObjects];
+    [menuColumns removeAllObjects];
     if (!state) return;
     CGFloat x = [self drawBar], y = 36;
     NSSize size = [self bounds].size;
@@ -1290,6 +1292,8 @@ static NSString *panelKey(NSDictionary *item) {
         y = MAX(36,MIN(y,size.height-h-3));
         CGFloat height = MIN(h,size.height-y-3);
         NSRect box = NSMakeRect(x,y,w,height);
+        [menuColumns addObject:[NSDictionary dictionaryWithObjectsAndKeys:
+            [NSValue valueWithRect:box], @"rect", [NSNumber numberWithDouble:h-height], @"limit", nil]];
         NSBezierPath *menuPlate = [NSBezierPath bezierPathWithRoundedRect:box xRadius:9 yRadius:9];
         [NSGraphicsContext saveGraphicsState];
         NSShadow *shadow = [[[NSShadow alloc] init] autorelease];
@@ -1305,7 +1309,7 @@ static NSString *panelKey(NSDictionary *item) {
         [menuPlate stroke];
         [NSGraphicsContext saveGraphicsState];
         NSRectClip(NSInsetRect(box,4,4));
-        int offset = [[offsets objectAtIndex:d-1] intValue];
+        CGFloat offset = [[offsets objectAtIndex:d-1] doubleValue];
         if (keyboardSelection) {
             NSString *visible = d == depth ? selection : panelKey([path objectAtIndex:d]);
             CGFloat top = 6;
@@ -1319,7 +1323,7 @@ static NSString *panelKey(NSDictionary *item) {
             }
         }
         offset = MAX(0,MIN(offset, h-height));
-        [offsets replaceObjectAtIndex:d-1 withObject:[NSNumber numberWithInt:offset]];
+        [offsets replaceObjectAtIndex:d-1 withObject:[NSNumber numberWithDouble:offset]];
         CGFloat top = y+6-offset, nextY = y;
         for (NSDictionary *row in rows) {
             if (number(row,@"separator")) {
@@ -1444,6 +1448,24 @@ static NSString *panelKey(NSDictionary *item) {
     NSPoint point = [self convertPoint:[event locationInWindow] fromView:nil];
     if (!popup && point.y > 36) [menu pressHit:[menu hitAt:point] button:1];
 }
+- (NSUInteger)menuColumnAtPoint:(NSPoint)point {
+    [self displayIfNeeded];
+    for (NSUInteger d = MIN([path count], [menuColumns count]); d > 0; --d)
+        if (NSPointInRect(point, [[[menuColumns objectAtIndex:d-1] objectForKey:@"rect"] rectValue])) return d;
+    return 0;
+}
+- (NSUInteger)lumenTouchScrollAxes {
+    if (!popup) return 0;
+    [self displayIfNeeded];
+    for (NSDictionary *column in menuColumns)
+        if ([[column objectForKey:@"limit"] doubleValue] > 0) return 1;
+    return 0;
+}
+- (BOOL)lumenDefersTouchClick { return popup; }
+- (BOOL)lumenCanScrollMomentumAtPoint:(NSPoint)point {
+    NSUInteger d = [self menuColumnAtPoint:[self convertPoint:point fromView:nil]];
+    return d && [[[menuColumns objectAtIndex:d-1] objectForKey:@"limit"] doubleValue] > 0;
+}
 - (void)scrollWheel:(NSEvent *)event {
     keyboardSelection = NO;
     if (!popup) {
@@ -1451,11 +1473,18 @@ static NSString *panelKey(NSDictionary *item) {
             [self pressHit:[self hit:event] button:[event deltaY]>0 ? 4 : 5];
         return;
     }
-    int d = number([self hit:event],@"depth");
-    if (!d || d>[offsets count]) return;
+    NSUInteger d = [self menuColumnAtPoint:[self convertPoint:[event locationInWindow] fromView:nil]];
+    if (!d) return;
+    CGFloat limit = [[[menuColumns objectAtIndex:d-1] objectForKey:@"limit"] doubleValue];
+    if (limit <= 0) return;
+    LMTrackFingerScroll(self,event);
+    CGFloat delta = LMScrollIsPrecise(event) ? [event lumenSurfaceDeltaY] :
+                    ([event deltaY] > 0 ? 60 : [event deltaY] < 0 ? -60 : 0);
+    if (!delta) return;
     [self trim:d];
-    int value = [[offsets objectAtIndex:d-1] intValue]+([event deltaY]>0 ? -60 : 60);
-    [offsets replaceObjectAtIndex:d-1 withObject:[NSNumber numberWithInt:value]];
+    [self select:nil];
+    CGFloat value = [[offsets objectAtIndex:d-1] doubleValue]-delta;
+    [offsets replaceObjectAtIndex:d-1 withObject:[NSNumber numberWithDouble:MAX(0,MIN(limit,value))]];
     [self setNeedsDisplay:YES];
 }
 - (void)dealloc {
@@ -1468,6 +1497,7 @@ static NSString *panelKey(NSDictionary *item) {
     [hits release];
     [icons release];
     [offsets release];
+    [menuColumns release];
     [super dealloc];
 }
 @end

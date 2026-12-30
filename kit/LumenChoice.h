@@ -3,6 +3,7 @@
 #import "LumenKit.h"
 #import "LumenIcons.h"
 #import "LumenLayout.h"
+#import "LumenScroll.h"
 #import "LumenAccessibleCollection.h"
 #import "LumenTypeToFind.h"
 
@@ -18,7 +19,7 @@
     NSMutableArray *rows, *rowIDs; // the numbers of the items to show, and their identities
     NSInteger first, highlight, count; // the first row in view, the highlighted item and how many rows fit
     NSInteger restFirst, restHighlight; // before the search
-    CGFloat scale, rowHeight;
+    CGFloat scale, rowHeight, rowOffset, restRowOffset;
     NSRect box, field;            // no field in a short list
     NSString *query;
     LMTypeToFind find;
@@ -106,7 +107,8 @@
 @implementation LMChoiceMenu
 - (BOOL)isFlipped { return YES; }
 - (BOOL)acceptsFirstResponder { return YES; }
-- (BOOL)lumenBlocksScrollMomentum { return YES; }
+- (NSUInteger)lumenTouchScrollAxes { return (NSInteger)[rows count]>count ? 1 : 0; }
+- (BOOL)lumenDefersTouchClick { return YES; }
 static NSString *lmChoiceTitle(id owner, NSInteger index) {
     NSMenuItem *item=[(NSArray *)owner objectAtIndex:index];
     return [item isEnabled] && ![item isSeparatorItem] ? [item title] : nil;
@@ -133,8 +135,9 @@ static NSString *lmChoiceTitle(id owner, NSInteger index) {
     return from;
 }
 - (void)scrollTo:(NSInteger)row {
-    if (row>=0) first=MAX(row-count+1,MIN(first,row));
+    if (row>=0) { first=MAX(row-count+1,MIN(first,row)); rowOffset=0; }
     first=MAX(0,MIN(first,(NSInteger)[rows count]-count));
+    if (first+count>=(NSInteger)[rows count]) rowOffset=0;
 }
 // The rows that answer the search, in the order of the list. A name that only has the letters inside
 // a word is shown when no word begins with them. The highlight goes to the best one.
@@ -176,7 +179,7 @@ static NSString *lmChoiceTitle(id owner, NSInteger index) {
     [self filter];
     highlight=title ? [button indexOfItemWithTitle:title] : -1;
     if ([self rowOfItem:highlight]<0 || ![self canChoose:highlight]) highlight=[self itemAtRow:[self step:1 from:-1]];
-    restHighlight=highlight; restFirst=0;
+    restHighlight=highlight; restFirst=0; restRowOffset=0;
     [self scrollTo:[self rowOfItem:highlight]];
 }
 - (void)changed {
@@ -197,11 +200,11 @@ static NSString *lmChoiceTitle(id owner, NSInteger index) {
     while ([text hasPrefix:@" "]) text=[text substringFromIndex:1];
     if ([text length]>64) return;
     if ([[self query] isEqual:text ?: @""]) return;
-    if (![query length]) { restFirst=first; restHighlight=highlight; }
+    if (![query length]) { restFirst=first; restRowOffset=rowOffset; restHighlight=highlight; }
     [query release]; query=[text copy];
     [self filter];
     if ([query length]) { first=0; [self scrollTo:[self rowOfItem:highlight]]; }
-    else { first=restFirst; highlight=restHighlight; [self scrollTo:-1]; }
+    else { first=restFirst; rowOffset=restRowOffset; highlight=restHighlight; [self scrollTo:-1]; }
     [self changed];
     [self announce:[query length] ? [self result] : [NSString stringWithFormat:@"All %lu shown",(unsigned long)[rows count]]];
 }
@@ -240,6 +243,13 @@ static NSString *lmChoiceTitle(id owner, NSInteger index) {
     field=search ? NSMakeRect(x+LMSpace1,NSMinY(box)+LMSpace1,width-2*LMSpace1,search-LMSpace1) : NSZeroRect;
 }
 - (CGFloat)rowsTop { return NSMinY(box)+LMSpace1+([self isSearchable] ? NSHeight(field)+LMSpace1 : 0); }
+- (NSRect)rowsRect {
+    return NSMakeRect(NSMinX(box),[self rowsTop],NSWidth(box),count*rowHeight);
+}
+- (BOOL)lumenCanScrollMomentumAtPoint:(NSPoint)point {
+    return [self lumenTouchScrollAxes] &&
+        NSPointInRect([self convertPoint:point fromView:nil], [self rowsRect]);
+}
 - (void)open:(LMChoice *)sender {
     button=[sender retain];
     // Opened with a key, there is something to type on. A finger gets the on-screen keyboard from the field.
@@ -360,8 +370,10 @@ static NSString *lmChoiceTitle(id owner, NSInteger index) {
         NSSize size=[none sizeWithAttributes:face];
         [none drawAtPoint:NSMakePoint(round(NSMidX(box)-size.width/2),round(start+(rowHeight-size.height)/2)) withAttributes:face];
     }
-    for (NSInteger i=0;i<count && first+i<shown;i++) {
-        CGFloat top=start+i*rowHeight;
+    [NSGraphicsContext saveGraphicsState];
+    NSRectClip([self rowsRect]);
+    for (NSInteger i=0;i<count+(rowOffset>0) && first+i<shown;i++) {
+        CGFloat top=start+i*rowHeight-rowOffset;
         NSInteger index=[self itemAtRow:first+i];
         NSMenuItem *item=[items objectAtIndex:index];
         BOOL enabled=[item isEnabled];
@@ -402,9 +414,10 @@ static NSString *lmChoiceTitle(id owner, NSInteger index) {
         LMDrawLabel(words,LMLogicalRect(box,NSMakeRect(box.origin.x+27*s,top+7*s,room,19*s),rtl),face,
             LMRawColor(enabled ? p.ink : p.disabledText));
     }
+    [NSGraphicsContext restoreGraphicsState];
     if (shown>count) {
         CGFloat top=[self isSearchable] ? start : NSMinY(box), tall=NSMaxY(box)-top;
-        LMFill(LMLogicalRect(box,NSMakeRect(NSMaxX(box)-8,top+first*tall/shown,4,tall*count/shown),rtl),p.muted,2);
+        LMFill(LMLogicalRect(box,NSMakeRect(NSMaxX(box)-8,top+(first+rowOffset/rowHeight)*tall/shown,4,tall*count/shown),rtl),p.muted,2);
     }
 }
 - (void)finish:(BOOL)apply {
@@ -419,6 +432,7 @@ static NSString *lmChoiceTitle(id owner, NSInteger index) {
         [NSCursor pop];
     }
     [win makeFirstResponder:[owner choiceFocus]];
+    if ([win respondsToSelector:@selector(lumenForgetScroll:)]) [win lumenForgetScroll:self];
     [self removeFromSuperview];
     if (win && [win contentView]) {
         [win invalidateCursorRectsForView:[win contentView]];
@@ -443,7 +457,7 @@ static NSString *lmChoiceTitle(id owner, NSInteger index) {
     NSPoint p=[self convertPoint:[event locationInWindow] fromView:nil];
     CGFloat y=p.y-[self rowsTop];
     if (!NSPointInRect(p,box) || y<0 || y>=count*rowHeight) return -1;
-    return [self itemAtRow:first+(NSInteger)(y/rowHeight)];
+    return [self itemAtRow:first+(NSInteger)((y+rowOffset)/rowHeight)];
 }
 - (BOOL)isOutside:(NSEvent *)event {
     return !NSPointInRect([self convertPoint:[event locationInWindow] fromView:nil],box);
@@ -477,8 +491,17 @@ static NSString *lmChoiceTitle(id owner, NSInteger index) {
 - (void)mouseMoved:(NSEvent *)event { [self updateHoverForEvent:event]; }
 - (void)mouseDragged:(NSEvent *)event { [self updateHoverForEvent:event]; }
 - (void)scrollWheel:(NSEvent *)event {
-    first+=[event deltaY]>0 ? -1 : 1;
-    [self scrollTo:-1];
+    if (![self lumenTouchScrollAxes]) return;
+    BOOL precise=LMScrollIsPrecise(event);
+    if (precise && ![self lumenCanScrollMomentumAtPoint:[event locationInWindow]]) return;
+    LMTrackFingerScroll(self,event);
+    CGFloat delta=precise ? [event lumenSurfaceDeltaY] :
+        rowHeight*(([event deltaY]>0)-([event deltaY]<0));
+    if (!delta) return;
+    CGFloat offset=MAX(0,MIN(((NSInteger)[rows count]-count)*rowHeight,
+                             first*rowHeight+rowOffset-delta));
+    first=floor(offset/rowHeight);
+    rowOffset=offset-first*rowHeight;
     NSInteger row=MAX(first,MIN(first+count-1,[self rowOfItem:highlight]));
     if (![self canChoose:[self itemAtRow:row]]) {
         NSInteger next=[self step:-1 from:row];
@@ -567,8 +590,9 @@ static NSString *lmChoiceTitle(id owner, NSInteger index) {
 }
 - (NSRect)lumenAccessibilityFrameAtIndex:(NSUInteger)i {
     NSInteger row=(NSInteger)i-first;
-    if (row<0 || row>=count || i>=[rows count]) return NSZeroRect;
-    return NSMakeRect(NSMinX(box)+4,[self rowsTop]+row*rowHeight,NSWidth(box)-8,rowHeight);
+    if (row<0 || row>count || i>=[rows count]) return NSZeroRect;
+    return NSIntersectionRect([self rowsRect],
+        NSMakeRect(NSMinX(box)+4,[self rowsTop]+row*rowHeight-rowOffset,NSWidth(box)-8,rowHeight));
 }
 - (NSUInteger)lumenAccessibilityFocusIndex {
     NSInteger row=[self canChoose:highlight] ? [self rowOfItem:highlight] : -1;
