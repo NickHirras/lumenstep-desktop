@@ -95,6 +95,18 @@ class PackagedModules(unittest.TestCase):
                     lost.append(f'{name} looks for {helper}')
         self.assertEqual(sorted(lost), [])
 
+    def test_personal_apps_wrappers_use_wayland_and_runtime_conf(self):
+        pkg = (ROOT / 'login/package').read_text(encoding='utf-8')
+        for wrapper, binary in (
+            ('lumen-app-builder', '/usr/lib/lumenstep/opt/LumenAppBuilder.app/LumenAppBuilder'),
+            ('lumen-app-host', '/usr/lib/lumenstep/opt/LumenAppHost.app/LumenAppHost'),
+        ):
+            self.assertIn(f'"$dest/usr/bin/{wrapper}"', pkg)
+            self.assertIn(binary, pkg)
+        self.assertEqual(pkg.count('export GNUSTEP_CONFIG_FILE=/usr/lib/lumenstep/runtime.conf'), 2)
+        self.assertEqual(pkg.count('-GSBackend libgnustep-wayland'), 2)
+        self.assertEqual(pkg.count('-GSTheme /usr/lib/lumenstep/work/build/Lumen.theme'), 2)
+
 
 if __name__ == '__main__':
     unittest.main()

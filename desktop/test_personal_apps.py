@@ -711,6 +711,53 @@ def probe(ctx, args):
             self.assertEqual(listed['author']['key'], 'antigravity:gemini-helium')
             self.assertEqual(listed['authors'][0]['key'], 'antigravity:gemini-helium')
 
+    def test_installed_wayland_env_and_theme_resolution(self):
+        fake_theme = Path('/usr/lib/lumenstep/work/build/Lumen.theme')
+        fake_conf = Path('/usr/lib/lumenstep/runtime.conf')
+        real_is_dir = Path.is_dir
+        real_is_file = Path.is_file
+
+        def _is_dir(p):
+            if p == fake_theme:
+                return True
+            return real_is_dir(p)
+
+        def _is_file(p):
+            if p == fake_conf:
+                return True
+            return real_is_file(p)
+
+        with patch.object(Path, 'is_dir', _is_dir):
+            self.assertEqual(app_builder_backend._resolve_theme_dir(), str(fake_theme))
+
+        created = personal_apps.create_personal_app('EnvCheck', template_id='blank')
+        captured: dict = {}
+
+        def _fake_popen(cmd, **kwargs):
+            captured['cmd'] = cmd
+            captured['env'] = kwargs.get('env', {})
+            return None
+
+        clean_env = {'PATH': '/usr/bin:/bin', 'WAYLAND_DISPLAY': 'wayland-0'}
+        with patch.dict(os.environ, clean_env, clear=True), \
+                patch.object(app_builder_backend, 'ping_or_reload_running_app', return_value={'running': False}), \
+                patch.object(app_builder_backend, 'resolve_host_binary', return_value='/usr/lib/lumenstep/opt/LumenAppHost.app/LumenAppHost'), \
+                patch.object(os, 'access', return_value=True), \
+                patch.object(Path, 'is_file', _is_file), \
+                patch.object(Path, 'is_dir', _is_dir), \
+                patch.object(subprocess, 'Popen', side_effect=_fake_popen):
+            res = app_builder_backend.launch_or_reload_app(created['path'])
+        self.assertTrue(res['ok'], res)
+        self.assertEqual(captured['env'].get('GNUSTEP_CONFIG_FILE'), '/usr/lib/lumenstep/runtime.conf')
+        self.assertEqual(captured['env'].get('LUMEN_INSTALLED'), '1')
+        self.assertEqual(captured['env'].get('LUMEN_PERSONAL'), '1')
+        self.assertEqual(captured['env'].get('LUMEN_NATIVE'), '1')
+        self.assertEqual(captured['env'].get('LUMEN_DESKTOP'), '1')
+        self.assertNotIn('LD_LIBRARY_PATH', captured['env'])
+        self.assertIn('-GSBackend', captured['cmd'])
+        self.assertIn('libgnustep-wayland', captured['cmd'])
+        self.assertIn(str(fake_theme), captured['cmd'])
+
 
 def _wait_for_toplevel(app_id: str, timeout: float = 10.0) -> bool:
     deadline = time.monotonic() + timeout
@@ -856,10 +903,25 @@ def _run_wayland_suite(shots_dir: Path) -> None:
         subprocess.run(['grim', str(shots_dir / 'minicrm-compact.png')], check=True)
         subprocess.run(['wlrctl', 'toplevel', 'minimize', 'app_id:userapp-minicrm'], check=False)
 
-        # 6. Launch App Builder and capture screenshot.
+        # 6. Launch App Builder WITHOUT explicit -GSBackend/-GSTheme args and with DISPLAY unset
+        # to prove pure-Wayland self-configuration (no X11 fallback).
+        no_x_env = {k: v for k, v in env.items() if k != 'DISPLAY'}
+        probe_dir = apps_dir / '_no_display_probe'
+        probe_dir.mkdir(exist_ok=True)
+        (probe_dir / 'app.json').write_text(json.dumps({'app': 1, 'name': 'NoDisplayProbe'}), encoding='utf-8')
+        for label, cmd in (
+            ('builder', [builder_bin]),
+            ('host', [host_bin, str(probe_dir)]),
+        ):
+            bare_env = {k: v for k, v in no_x_env.items() if k not in ('WAYLAND_DISPLAY', 'LUMEN_NATIVE')}
+            probe = subprocess.run(cmd, env=bare_env, capture_output=True, text=True, timeout=5, check=False)
+            assert probe.returncode == 1, f'{label} without display exited {probe.returncode}: {probe.stderr}'
+            assert 'No Wayland session found' in probe.stderr, f'{label} bad stderr: {probe.stderr}'
+            assert 'NSWindowServerCommunicationException' not in probe.stderr, f'{label} hit X11: {probe.stderr}'
+
         bp = subprocess.Popen(
-            [builder_bin, crm['path'], *gs_args],
-            env=env,
+            [builder_bin, crm['path']],
+            env=no_x_env,
             stdout=subprocess.DEVNULL,
             stderr=open('/out/app-builder.log', 'w'),
         )

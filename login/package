@@ -295,10 +295,36 @@ cat >"$work/lumen-app-builder" <<'APPB'
 #!/bin/sh
 set -eu
 export GNUSTEP_CONFIG_FILE=/usr/lib/lumenstep/runtime.conf
-export LUMEN_INSTALLED=1
+export LUMEN_INSTALLED=1 LUMEN_PERSONAL=1
+if [ -n "${WAYLAND_DISPLAY:-}" ]; then
+    export LUMEN_NATIVE=1 LUMEN_DESKTOP=1
+    exec /usr/lib/lumenstep/opt/LumenAppBuilder.app/LumenAppBuilder "$@" \
+        -GSBackend libgnustep-wayland \
+        -GSTheme /usr/lib/lumenstep/work/build/Lumen.theme \
+        -GSSuppressAppIcon YES \
+        -NSInterfaceStyleDefault NSWindows95InterfaceStyle \
+        -NSMenuInterfaceStyle NSWindows95InterfaceStyle
+fi
 exec /usr/lib/lumenstep/opt/LumenAppBuilder.app/LumenAppBuilder "$@"
 APPB
 install -Dm755 "$work/lumen-app-builder" "$dest/usr/bin/lumen-app-builder"
+cat >"$work/lumen-app-host" <<'APPH'
+#!/bin/sh
+set -eu
+export GNUSTEP_CONFIG_FILE=/usr/lib/lumenstep/runtime.conf
+export LUMEN_INSTALLED=1 LUMEN_PERSONAL=1
+if [ -n "${WAYLAND_DISPLAY:-}" ]; then
+    export LUMEN_NATIVE=1 LUMEN_DESKTOP=1
+    exec /usr/lib/lumenstep/opt/LumenAppHost.app/LumenAppHost "$@" \
+        -GSBackend libgnustep-wayland \
+        -GSTheme /usr/lib/lumenstep/work/build/Lumen.theme \
+        -GSSuppressAppIcon YES \
+        -NSInterfaceStyleDefault NSWindows95InterfaceStyle \
+        -NSMenuInterfaceStyle NSWindows95InterfaceStyle
+fi
+exec /usr/lib/lumenstep/opt/LumenAppHost.app/LumenAppHost "$@"
+APPH
+install -Dm755 "$work/lumen-app-host" "$dest/usr/bin/lumen-app-host"
 mkdir -p "$dest/usr/share/mime/packages"
 cat >"$dest/usr/share/mime/packages/org.lumenstep.apps.xml" <<'EOF'
 <?xml version="1.0" encoding="UTF-8"?>

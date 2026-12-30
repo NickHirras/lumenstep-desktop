@@ -44,8 +44,8 @@ def resolve_host_binary() -> str:
 def resolve_builder_binary() -> str:
     for cand in (
         '/opt/LumenAppBuilder.app/LumenAppBuilder',
-        '/usr/lib/lumenstep/opt/LumenAppBuilder.app/LumenAppBuilder',
         '/usr/bin/lumen-app-builder',
+        '/usr/lib/lumenstep/opt/LumenAppBuilder.app/LumenAppBuilder',
     ):
         if os.access(cand, os.X_OK):
             return cand
@@ -71,6 +71,7 @@ def ping_or_reload_running_app(slug: str, op: str = 'reload') -> dict[str, Any]:
 
 def _resolve_theme_dir() -> str | None:
     for cand in (
+        '/usr/lib/lumenstep/work/build/Lumen.theme',
         '/work/build/Lumen.theme',
         '/theme/Lumen.theme',
         '/usr/lib/GNUstep/Themes/Lumen.theme',
@@ -127,10 +128,18 @@ def launch_or_reload_app(app_dir_or_name: str | Path) -> dict[str, Any]:
         '-NSMenuInterfaceStyle', 'NSWindows95InterfaceStyle',
     ])
     env = dict(os.environ)
+    installed_conf = Path('/usr/lib/lumenstep/runtime.conf').is_file()
+    if installed_conf:
+        env.setdefault('GNUSTEP_CONFIG_FILE', '/usr/lib/lumenstep/runtime.conf')
+        env.setdefault('LUMEN_INSTALLED', '1')
+        env.setdefault('LUMEN_PERSONAL', '1')
+    else:
+        env.setdefault('GNUSTEP_CONFIG_FILE', '/etc/GNUstep/GNUstep.conf')
     if os.environ.get('WAYLAND_DISPLAY') or os.environ.get('LUMEN_NATIVE'):
         env.setdefault('LUMEN_DESKTOP', '1')
-    env.setdefault('GNUSTEP_CONFIG_FILE', '/etc/GNUstep/GNUstep.conf')
-    env.setdefault('LD_LIBRARY_PATH', '/opt/lumen')
+        env.setdefault('LUMEN_NATIVE', '1')
+    if not installed_conf and Path('/opt/lumen').is_dir():
+        env.setdefault('LD_LIBRARY_PATH', '/opt/lumen')
     subprocess.Popen(
         cmd,
         env=env,

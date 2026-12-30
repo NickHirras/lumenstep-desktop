@@ -239,8 +239,8 @@ static NSString *resolveDesktopSDKDir(void) {
 static NSString *resolveAppBuilderBinary(void) {
     NSArray *cands = [NSArray arrayWithObjects:
         @"/opt/LumenAppBuilder.app/LumenAppBuilder",
-        @"/usr/lib/lumenstep/opt/LumenAppBuilder.app/LumenAppBuilder",
         @"/usr/bin/lumen-app-builder",
+        @"/usr/lib/lumenstep/opt/LumenAppBuilder.app/LumenAppBuilder",
         nil];
     NSFileManager *fm = [NSFileManager defaultManager];
     for (NSString *p in cands) {
@@ -2860,6 +2860,40 @@ static BOOL tryForwardToExistingInstance(NSString *slug) {
     return YES;
 }
 
+static void __attribute__((constructor)) hConfigureInstalledRuntime(void) {
+    const char *cfg = getenv("GNUSTEP_CONFIG_FILE");
+    if ((!cfg || !*cfg) && access("/usr/lib/lumenstep/runtime.conf", R_OK) == 0) {
+        setenv("GNUSTEP_CONFIG_FILE", "/usr/lib/lumenstep/runtime.conf", 1);
+        setenv("LUMEN_INSTALLED", "1", 0);
+    }
+    const char *inst = getenv("LUMEN_INSTALLED");
+    if (inst && *inst) {
+        setenv("LUMEN_PERSONAL", "1", 0);
+    }
+    const char *wl = getenv("WAYLAND_DISPLAY");
+    const char *nat = getenv("LUMEN_NATIVE");
+    if ((wl && *wl) || (nat && *nat)) {
+        setenv("LUMEN_NATIVE", "1", 0);
+        setenv("LUMEN_DESKTOP", "1", 0);
+    }
+}
+
+static NSString *hResolveThemePath(void) {
+    NSArray *cands = [NSArray arrayWithObjects:
+        @"/usr/lib/lumenstep/work/build/Lumen.theme",
+        @"/work/build/Lumen.theme",
+        @"/theme/Lumen.theme",
+        @"/usr/lib/GNUstep/Themes/Lumen.theme",
+        @"/usr/local/lib/GNUstep/Themes/Lumen.theme",
+        nil];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    for (NSString *path in cands) {
+        BOOL isDir = NO;
+        if ([fm fileExistsAtPath:path isDirectory:&isDir] && isDir) return path;
+    }
+    return nil;
+}
+
 int main(int argc, const char *argv[]) {
     NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     NSString *appDir = nil;
@@ -2898,6 +2932,15 @@ int main(int argc, const char *argv[]) {
         return 0;
     }
 
+    const char *wl = getenv("WAYLAND_DISPLAY");
+    const char *disp = getenv("DISPLAY");
+    const char *nat = getenv("LUMEN_NATIVE");
+    if ((!wl || !*wl) && (!disp || !*disp)) {
+        fprintf(stderr, "lumen-app-host: No Wayland session found (WAYLAND_DISPLAY is not set). Run inside a LumenStep Wayland session.\n");
+        [pool drain];
+        return 1;
+    }
+
     // Set Wayland xdg_toplevel app_id BEFORE NSApplication initializes.
     [[NSProcessInfo processInfo] setProcessName:[NSString stringWithFormat:@"userapp-%@", slug]];
 
@@ -2906,6 +2949,13 @@ int main(int argc, const char *argv[]) {
         @"NSWindows95InterfaceStyle", @"NSInterfaceStyleDefault",
         @"NSWindows95InterfaceStyle", @"NSMenuInterfaceStyle",
         nil];
+    if ((wl && *wl) || (nat && *nat) || (!disp || !*disp)) {
+        [defs setObject:@"libgnustep-wayland" forKey:@"GSBackend"];
+    }
+    NSString *themePath = hResolveThemePath();
+    if ([themePath length]) {
+        [defs setObject:themePath forKey:@"GSTheme"];
+    }
     [[NSUserDefaults standardUserDefaults] registerDefaults:defs];
 
     NSApplication *app = [NSApplication sharedApplication];

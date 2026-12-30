@@ -160,12 +160,13 @@ class Catalog:
             return
         host_bin = self._resolve_exec_bin(
             '/opt/LumenAppHost.app/LumenAppHost',
+            '/usr/bin/lumen-app-host',
             '/usr/lib/lumenstep/opt/LumenAppHost.app/LumenAppHost',
         )
         builder_bin = self._resolve_exec_bin(
             '/opt/LumenAppBuilder.app/LumenAppBuilder',
-            '/usr/lib/lumenstep/opt/LumenAppBuilder.app/LumenAppBuilder',
             '/usr/bin/lumen-app-builder',
+            '/usr/lib/lumenstep/opt/LumenAppBuilder.app/LumenAppBuilder',
         )
         run_dir = Path(os.environ.get('LUMEN_RUN') or os.environ.get('XDG_RUNTIME_DIR') or f'/tmp/lumen-runtime-{os.getuid()}')
         icon_dir = run_dir / 'lumen-userapp-icons'
