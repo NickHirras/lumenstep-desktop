@@ -208,6 +208,7 @@ class OSKService:
         self.focus_generation = 0
         self.keyboard_override = None
         self.auto_shift = False
+        self.sentence_end = False
         self.active_app = ''
         self.locked = (self.runtime / 'locked').exists()
 
@@ -357,6 +358,7 @@ class OSKService:
         self.last_word_auto_space = False
         self.last_word_committed = ''
         self.auto_shift = False
+        self.sentence_end = False
 
     def _show_modifiers(self) -> bool:
         if self.modifiers_override is not None:
@@ -832,6 +834,7 @@ class OSKService:
 
     def _consume_one_shot_mods(self) -> None:
         self.auto_shift = False
+        self.sentence_end = False
         if self.shift_state == 1:
             self.shift_state = 0
         if self.ctrl_state == 1:
@@ -995,6 +998,8 @@ class OSKService:
         has_shortcut_mod = bool(eff_mods & (MOD_BITS['ctrl'] | MOD_BITS['alt'] | MOD_BITS['super']))
 
         if key == 'BackSpace' and not has_shortcut_mod:
+            self.sentence_end = False
+            self.auto_shift = False
             self.last_space_at = 0.0
             revert = self.engine.pop_autocorrect_revert()
             if revert is not None:
@@ -1016,6 +1021,9 @@ class OSKService:
 
         if key == 'space' and not has_shortcut_mod:
             now = time.monotonic()
+            if self.sentence_end:
+                self.sentence_end = False
+                self._offer_auto_shift()
             # Auto-correct on space if predictions & auto-correct active.
             if self.current_word and self._predictions_active() and self.prefs.get('auto_correct', True):
                 cands, auto_commit = self.engine.predict_tap(
@@ -1115,16 +1123,14 @@ class OSKService:
 
         # Punctuation / digit / symbol: flush word buffer and apply smart auto-capitalize after sentence end.
         if ch in '.!?,:;':
-            self.engine.last_autocorrect = None
-            if self.last_word_auto_space and ch in '.!?,:;':
-                self.last_word_auto_space = False
+            self.last_word_auto_space = False
+            self.prev_word = ''
             self._reset_word_buffer()
             self._send_vkbd({'cmd': 'text', 'text': ch})
             self.last_space_at = 0.0
-            manual_shift = self.shift_state or self.caps_lock or mods & MOD_BITS['shift']
             self._consume_one_shot_mods()
-            if ch in '.!?' and not manual_shift:
-                self._offer_auto_shift()
+            # Wait for a space so a dot inside a name or address stays literal.
+            self.sentence_end = ch in '.!?' and self._is_prose()
             self._sync_candidates()
             self.push_state()
             return
