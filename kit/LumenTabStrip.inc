@@ -127,6 +127,8 @@
 @end
 
 @implementation LMTabScrollView
+// The strip owns horizontal gestures even when all its tabs currently fit.
+- (BOOL)lumenAllowsNavigationSwipeAt:(NSPoint)point { return NO; }
 - (id)initWithFrame:(NSRect)frame {
     if ((self = [super initWithFrame:frame])) {
         [self setBorderType:NSNoBorder];

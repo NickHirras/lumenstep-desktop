@@ -557,6 +557,18 @@ static void readers(void) {
     LMNavigationPush(visits, [NSNumber numberWithInt:69]);
     assert([visits count] == 64 && [LMNavigationPop(visits) intValue] == 69);
     NSPoint center = [view convertPoint:NSMakePoint(152,150) toView:nil];
+    // A reserved scroll bar (as in Preview) doesn't mean the page can pan.
+    NSScrollView *viewport = [[[NSScrollView alloc] initWithFrame:NSMakeRect(20,30,240,220)] autorelease];
+    [viewport setHasHorizontalScroller:YES];
+    NSView *paper = [[[NSView alloc] initWithFrame:[viewport bounds]] autorelease];
+    [viewport setDocumentView:paper];
+    [view addSubview:viewport];
+    [paper setFrameSize:[viewport contentSize]];
+    assert([owner lumenBeginNavigation:-1 at:center]);
+    [owner lumenEndNavigation:NO];
+    [paper setFrameSize:NSMakeSize(500,200)];
+    assert(![owner lumenBeginNavigation:-1 at:center]);
+    [viewport removeFromSuperview];
     assert(![owner lumenNavigationButton:1 at:center]);
     assert([owner lumenBeginNavigation:-1 at:center]);
     [owner lumenUpdateNavigation:1];

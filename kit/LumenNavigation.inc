@@ -18,8 +18,9 @@ static BOOL LMNavigationKeepsSwipe(NSView *view, NSPoint point) {
         ([view isKindOfClass:[NSText class]] && [(NSText *)view isEditable])) return YES;
     if ([view isKindOfClass:[NSScrollView class]]) {
         NSScrollView *scroll = (NSScrollView *)view;
-        if ([scroll hasHorizontalScroller] ||
-            NSWidth([[scroll documentView] frame]) > [scroll contentSize].width + 1) return YES;
+        // Preview reserves the bar even at Fit. Only a document with real
+        // horizontal travel owns the swipe, including at either end of a pan.
+        if (NSWidth([[scroll documentView] frame]) > NSWidth([[scroll contentView] bounds]) + 1) return YES;
     }
     return [view respondsToSelector:@selector(lumenAllowsNavigationSwipeAt:)] &&
            ![view lumenAllowsNavigationSwipeAt:point];

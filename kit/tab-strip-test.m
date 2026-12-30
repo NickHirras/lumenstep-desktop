@@ -145,6 +145,7 @@ int main(void) {
     [win setReleasedWhenClosed:NO];
     LMTabScrollView *scroll = [[[LMTabScrollView alloc] initWithFrame:NSMakeRect(0, 0, 320, 40)] autorelease];
     [[win contentView] addSubview:scroll];
+    assert(![scroll lumenAllowsNavigationSwipeAt:NSZeroPoint]);
     NSView *doc = [scroll documentView];
     [doc setFrame:NSMakeRect(0, 0, 1200, 40)];
     [scroll refreshFadeOverlay];
