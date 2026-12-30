@@ -115,8 +115,18 @@ def main():
     address = f'https://localhost:{port}/'
     follow(address)
 
+    # A valid signature does not extend the life of expired APT metadata.
+    disposable.archive(REPO, [new], ours, expired=True)
+    status, reports, _ = helper('check')
+    check(status == 1 and reports[-1]['event'] == 'failed', f'an expired archive is refused: {reports}')
+    status, reports, _ = helper('apply', dict(version='1.1-1'))
+    check(status == 1 and reports[-1].get('installer') == 'intact',
+          f'an expired archive installs nothing: {reports}')
+    check(have() == '1.0-1 ii' and marked() == '1.0-1', 'an expired archive changes nothing')
+
     # A newer installer, signed by the archive key: offered, to an account
     # with no privileges, and nothing is changed by asking.
+    archive([new], ours)
     status, reports, seconds = helper('check', user='65534')
     check(status == 0 and reports == [dict(event='available', version='1.1-1', installed='1.0-1')],
           f'a signed newer installer is offered: {status} {reports}')

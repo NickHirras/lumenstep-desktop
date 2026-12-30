@@ -25,11 +25,14 @@ cd "$work/repo"
 dpkg-scanpackages --multiversion . /dev/null >Packages
 architectures=$(awk '/^Architecture:/ && $2 != "all" {print $2}' Packages | sort -u | paste -sd' ')
 gzip -n -9 <Packages >Packages.gz
+published_at=$(date +%s)
+valid_until=$((published_at + 90 * 24 * 60 * 60))
 {
     echo 'Origin: LumenStep'
     echo 'Label: LumenStep'
     echo "Architectures: $architectures all"
-    echo "Date: $(LC_ALL=C date -Ru)"
+    echo "Date: $(LC_ALL=C date -Ru -d "@$published_at")"
+    echo "Valid-Until: $(LC_ALL=C date -Ru -d "@$valid_until")"
     echo 'SHA256:'
     for file in Packages Packages.gz; do
         printf ' %s %s %s\n' "$(sha256sum "$file" | cut -d' ' -f1)" "$(stat -c %s "$file")" "$file"

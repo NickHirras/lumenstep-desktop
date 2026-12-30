@@ -76,7 +76,7 @@ def certificate(work):
     run('update-ca-certificates')
 
 
-def archive(repo, debs, signer=None, tamper=False):
+def archive(repo, debs, signer=None, tamper=False, expired=False):
     """A flat archive of the packages, laid out and signed like LumenStep's
     (login/archive). Without a signer it has no signature at all."""
     fresh = repo + '.new'
@@ -95,8 +95,13 @@ def archive(repo, debs, signer=None, tamper=False):
             with open(f'{fresh}/{name}', 'ab') as file:
                 file.write(b'\0')
     files = {'Packages': index.encode(), 'Packages.gz': gzip.compress(index.encode(), mtime=0)}
-    release = ('Origin: LumenStep test\nLabel: LumenStep test\nArchitectures: amd64 arm64 all\nDate: '
-               + time.strftime('%a, %d %b %Y %H:%M:%S +0000', time.gmtime()) + '\nSHA256:\n')
+    now = time.time()
+    day = 24 * 60 * 60
+    stamp = '%a, %d %b %Y %H:%M:%S +0000'
+    date = time.strftime(stamp, time.gmtime(now - 2 * day))
+    until = time.strftime(stamp, time.gmtime(now + (-day if expired else 88 * day)))
+    release = ('Origin: LumenStep test\nLabel: LumenStep test\nArchitectures: amd64 arm64 all\n'
+               f'Date: {date}\nValid-Until: {until}\nSHA256:\n')
     for name, data in files.items():
         with open(f'{fresh}/{name}', 'wb') as file:
             file.write(data)

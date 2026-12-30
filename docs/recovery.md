@@ -76,6 +76,8 @@ The publish job reuses the verified `ubuntu-amd64` and `ubuntu-arm64` build arti
 
 The [Virtual Machines page](apps/virtual-machines/index.html) shows local build instructions until the signed repository includes the optional package. The same script switches to the APT command and names the available architectures. After editing the `vm-availability` paragraph or install command, run `bash .github/test-stamp-homepage build/packages/lumenstep-desktop_*_all.deb` to check both versions of the page.
 
+The signed APT metadata expires 90 days after signing. Plan a release before that deadline, even when no ISO is due. Check the `Valid-Until` field in the published `InRelease` when scheduling the next release. If the archive expires, publish a newly signed release through the normal procedure. A Pages redeploy serves the existing metadata and keeps its original expiry.
+
 ## Publish an ISO
 
 Most releases need no ISO of their own: an installer on a USB drive updates itself and installed systems update daily. Ask before tagging, and move `iso/snapshot` forward first if it says so:
