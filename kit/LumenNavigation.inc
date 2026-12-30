@@ -163,13 +163,18 @@ static NSRect LMNavigationArea(NSWindow *window, id owner) {
     CGFloat width = MIN(text + LMSizeIcon + LMSpace2 + 2*(LMSpace3+LMStrokeRule), LMNavigationCueMaxWidth);
     width = MIN(width, MAX(0, NSWidth(bounds)-2*inset));
     CGFloat x = cue->fromRight ? NSMaxX(bounds)-width-inset : NSMinX(bounds)+inset;
+    NSRect previous = [cue frame];
     [cue setFrame:NSMakeRect(round(x), round(NSMidY(bounds)-LMSizeControl/2), width, LMSizeControl)];
+    // Moving a transparent view does not repaint the paper it uncovered.
+    if (!NSIsEmptyRect(previous) && !NSEqualRects(previous,[cue frame]))
+        [[cue superview] setNeedsDisplayInRect:previous];
     cue->armed = progress >= 1;
     [cue setNeedsDisplay:YES];
 }
 - (void)lumenEndNavigation:(BOOL)commit {
     LMNavigationCue *cue = [LMCurrentNavigationCue(self) retain];
     if (!cue) return;
+    [[cue superview] setNeedsDisplayInRect:[cue frame]];
     [cue removeFromSuperview];
     if (commit && cue->armed) {
         id owner = LMNavigationOwner(self, cue->point, NO, YES);
