@@ -3,6 +3,7 @@
 // (kit/AccountClient.h) and local mbox mailboxes (LMailMboxStore). Supports
 // paged lists, search, HTML/plain reading, attachments, compose with draft
 // recovery and single-click sending.
+#import "../kit/LumenNavigation.h"
 #import <AppKit/AppKit.h>
 #import <GNUstepGUI/GSTheme.h>
 #import "../kit/LumenKit.h"
@@ -627,6 +628,7 @@ static NSString *const LMReadingSample = @"The gallery confirmed our dates for t
 - (void)runSearchForce:(BOOL)force;
 - (void)showMailboxes:(id)sender;
 - (void)showMessages:(id)sender;
+- (void)navigateBack:(id)sender;
 - (void)focusReader:(id)sender;
 - (void)openLocalMail:(id)sender;
 - (void)openAccountSettings:(id)sender;
@@ -3456,8 +3458,8 @@ static NSString *LMResolveSeedDirectory(void) {
 
     composeBtn = [self pill:@"Compose" style:LMPillPrimary glyph:LMGCompose action:@selector(composeMessage:)];
     refreshBtn = [self pill:@"" style:LMPillSecondary glyph:LMGRefresh action:@selector(refreshMail:)];
-    mailboxesBtn = [self pill:@"Folders" style:LMPillGhost glyph:LMGSidebar action:@selector(showMailboxes:)];
-    backBtn = [self pill:@"Messages" style:LMPillGhost glyph:LMGBack action:@selector(showMessages:)];
+    mailboxesBtn = [self pill:@"Folders" style:LMPillGhost glyph:LMGSidebar action:@selector(navigateBack:)];
+    backBtn = [self pill:@"Messages" style:LMPillGhost glyph:LMGBack action:@selector(navigateBack:)];
     replySplit = [[[LMSplitButton alloc] initWithFrame:NSZeroRect title:@"Reply" target:self action:@selector(replyToMessage:)] autorelease];
     [replySplit setIcon:LMIconUndo];
     [replySplit setOutlined:YES];
@@ -4452,12 +4454,21 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     return selectedRow && [selectedId length] ? [[self navigationListKey] arrayByAddingObject:selectedId] : nil;
 }
 
+- (id)lumenNavigationIdentity {
+    return [NSArray arrayWithObjects:[NSNumber numberWithInteger:page],
+        [self navigationDetailKey] ?: [self navigationListKey], nil];
+}
+
+- (void)navigateBack:(id)sender {
+    [self lumenNavigate:LMNavigateBack at:NSZeroPoint];
+}
+
 - (NSString *)lumenNavigationTitle:(NSInteger)direction at:(NSPoint)point {
-    if (phase != LMPhaseReady || ![linkSheet isHidden] || ![readingPanel isHidden] ||
+    if (![linkSheet isHidden] || ![readingPanel isHidden] || ![searchPopover isHidden] ||
         LMWindowHasActiveSheet(window)) return nil;
     if (direction == -1) {
         if (page == LMDetail && showReader && !showList && selectedRow) return @"Messages";
-        if (page == LMList && showList && !showSidebar) return @"Mailboxes";
+        if (page != LMNavigation && showList && !showSidebar) return @"Mailboxes";
     } else if (direction == 1) {
         if (page == LMNavigation && [navigationListVisit isEqual:[self navigationListKey]]) return @"Messages";
         if (page == LMList && [navigationDetailVisit isEqual:[self navigationDetailKey]]) return @"Message";
@@ -4467,7 +4478,7 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
 
 - (void)lumenNavigate:(NSInteger)direction at:(NSPoint)point {
     if (![self lumenNavigationTitle:direction at:point]) return;
-    if (direction == -1 && page == LMDetail) {
+    if (direction == -1 && page == LMDetail && !showList) {
         [navigationDetailVisit release];
         navigationDetailVisit = [[self navigationDetailKey] copy];
         [self showMessages:nil];

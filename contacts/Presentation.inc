@@ -169,6 +169,11 @@
     return [identifier length] ? [[self navigationListKey] arrayByAddingObject:identifier] : nil;
 }
 
+- (id)lumenNavigationIdentity {
+    return [NSArray arrayWithObjects:[NSNumber numberWithInteger:page],
+        [self navigationDetailKey] ?: [self navigationListKey], nil];
+}
+
 - (NSString *)lumenNavigationTitle:(NSInteger)direction at:(NSPoint)point {
     if (![self canBrowse] || creatingGroup) return nil;
     if (direction == -1) {
@@ -197,9 +202,12 @@
 }
 
 - (void)goBack:(id)sender {
-    if (![self canBrowse]) return;
+    if (![self canBrowse] || creatingGroup) return;
     [back acknowledgePress];
-    [self showPage:!NSIsEmptyRect(panes.list) && !SidebarWidth ? LMNavigation : LMList];
+    if ([self lumenNavigationTitle:LMNavigateBack at:NSZeroPoint])
+        [self lumenNavigate:LMNavigateBack at:NSZeroPoint];
+    else
+        [self showPage:!NSIsEmptyRect(panes.list) && !SidebarWidth ? LMNavigation : LMList];
 }
 
 - (void)focusControl:(NSView *)control {

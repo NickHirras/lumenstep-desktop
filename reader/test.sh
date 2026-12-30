@@ -29,6 +29,7 @@ nice -n 15 podman run "${isolated[@]}" \
 
 echo "==> 2. Running headless unit, security (XXE/HTML), OPML, persistence & async HTTP tests"
 nice -n 15 podman run "${isolated[@]}" -e HOME=/tmp/home \
+    -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" \
     -v "$PWD/reader:/work/reader:ro" \
     -v "$PWD/desktop:/work/desktop:ro" \
     -v "$PWD/build/reader:/work/build/reader" \
@@ -41,7 +42,7 @@ nice -n 15 podman run "${isolated[@]}" -e HOME=/tmp/home \
         mkdir -p -m 700 "$HOME" "$LUMEN_RUN"
         LUMEN_READER_TEST_HTTP="http://127.0.0.1:18765" \
             timeout 45 xvfb-run -a -s "-screen 0 1440x960x24" \
-            stdbuf -oL /work/build/reader/lumen-reader-tests /work/reader/fixtures | tee /work/build/reader/unit-tests.log
+            stdbuf -oL /work/build/reader/lumen-reader-tests /work/reader/fixtures -GSTheme /work/build/Lumen.theme | tee /work/build/reader/unit-tests.log
     '
 
 echo "==> 3. Running native Wayland verification (labwc-native, LumenHeader, DBusMenu, screenshots)"

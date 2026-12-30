@@ -41,6 +41,7 @@ static NSString *const optionIDs[] = {@"hold",@"scratch",@"circle",@"snap"};
     NSArray *notes, *memberships;
     NSString *statusText, *layerName, *currentID, *filter, *tool, *ink, *query;
     NSMutableDictionary *positions;
+    NSArray *navigationListVisit, *navigationDetailVisit;
     BOOL draftPreview, captured, shared, focused, selecting, detailsOpen, selectedObjects, resizing;
     LMPane resizingPane;
     LMPane page;
@@ -80,5 +81,7 @@ static NSString *const optionIDs[] = {@"hold",@"scratch",@"circle",@"snap"};
 - (BOOL)goBack;
 - (BOOL)showingNoteDetail;
 - (BOOL)navigationOverlayOpen;
-- (NSString *)navigationBackTitle;
+- (id)navigationIdentity;
+- (NSString *)paneNavigationTitle:(NSInteger)direction;
+- (void)navigatePane:(NSInteger)direction;
 @end

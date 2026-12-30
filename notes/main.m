@@ -317,21 +317,28 @@ static BOOL drawingOption(NSString *action) {
         && ![workspace navigationOverlayOpen] && !LMWindowHasActiveSheet(window)
         && ![LMReview activeIn:window] && ![LNPresentation activeInView:host];
 }
+- (id)lumenNavigationIdentity {
+    return [workspace navigationIdentity];
+}
 - (NSString *)lumenNavigationTitle:(NSInteger)direction at:(NSPoint)point {
     if (![self canNavigateNotes]) return nil;
     // The canvas already uses Alt+arrows to nudge selected objects.
     if (point.x == -1 && point.y == -1 && [window firstResponder] == canvas
         && [[canvas selectedIDs] count]) return nil;
-    if (direction < 0 && [workspace navigationBackTitle]) {
-        if (![workspace showingNoteDetail] || ![self usableWaypointIn:waypoints])
-            return [workspace navigationBackTitle];
-    }
-    if (![workspace showingNoteDetail]) return nil;
+    NSString *paneTitle = [workspace paneNavigationTitle:direction];
+    if (![workspace showingNoteDetail] || (direction == LMNavigateForward && paneTitle))
+        return paneTitle;
+    if (direction == LMNavigateBack && paneTitle && ![self usableWaypointIn:waypoints])
+        return paneTitle;
     NSDictionary *entry=[self usableWaypointIn:direction < 0 ? waypoints : forwardWaypoints];
     return entry ? ([LNFind(library,keyOf(entry)) objectForKey:@"title"] ?: @"Untitled") : nil;
 }
 - (void)lumenNavigate:(NSInteger)direction at:(NSPoint)point {
     if (![self lumenNavigationTitle:direction at:point]) return;
+    if (direction == LMNavigateForward && [workspace paneNavigationTitle:direction]) {
+        [workspace navigatePane:direction];
+        return;
+    }
     NSMutableArray *stack=direction < 0 ? waypoints : forwardWaypoints;
     NSDictionary *entry=[workspace showingNoteDetail] ? [self usableWaypointIn:stack] : nil;
     if (entry) {
@@ -341,8 +348,8 @@ static BOOL drawingOption(NSString *action) {
         LMNavigationPush(direction < 0 ? forwardWaypoints : waypoints,[self waypoint]);
         [self visit:entry returning:YES];
         [self updateReturn];
-    } else if (direction < 0) {
-        [workspace goBack];
+    } else {
+        [workspace navigatePane:direction];
     }
 }
 - (void)returnToNote {

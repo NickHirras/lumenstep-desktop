@@ -107,6 +107,10 @@ python3 /work/calendar/test-accessibility.py 'Back to calendar'
 wtype -M alt -s 80 -k Left -s 80 -m alt
 python3 /work/calendar/test-accessibility.py 'Show calendars'
 grim calendars-back.png
+selections=$(grep -c 'Calendar month .* selected' Calendar.log)
+wtype -M alt -s 80 -k Left -s 80 -m alt
+test "$(grep -c 'Calendar month .* selected' Calendar.log)" -eq "$selections"
+python3 /work/calendar/test-accessibility.py 'Show calendars'
 wtype -M alt -s 80 -k Right -s 80 -m alt
 python3 /work/calendar/test-accessibility.py 'Back to calendar'
 grim calendars-forward.png

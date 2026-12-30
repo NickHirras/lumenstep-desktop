@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#import "../kit/LumenNavigation.h"
 #import <AppKit/AppKit.h>
 #import <objc/runtime.h>
 #include <errno.h>
@@ -3218,8 +3219,13 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
     LMSidebarToggle(self);
 }
 
+- (id)lumenNavigationIdentity {
+    return [NSArray arrayWithObjects:[NSNumber numberWithInteger:sidebarPage],
+        [NSNumber numberWithInteger:viewMode], selectedDay, nil];
+}
+
 - (NSString *)lumenNavigationTitle:(NSInteger)direction at:(NSPoint)point {
-    if ([sidebarButton isHidden] || LMWindowHasActiveSheet([self window])) return nil;
+    if ([sidebarButton isHidden] || remindersOpen || LMWindowHasActiveSheet([self window])) return nil;
     if (direction<0 && compact) return @"Calendar";
     if (direction>0 && !compact && forwardToCalendars) return @"Calendars";
     return nil;
@@ -4737,6 +4743,8 @@ static NSString *agendaPercentDecode(NSString *raw) {
     NSString *text=[event charactersIgnoringModifiers];
     if (![text length]) return;
     unichar ch=[text characterAtIndex:0];
+    // The window already routes these commands. At a root they leave the day selected.
+    if (LMNavigationKey(event)) return;
     if (([event modifierFlags] & (NSControlKeyMask|NSCommandKeyMask)) && (ch=='z'||ch=='Z')) {
         [self historyBack:!([event modifierFlags]&NSShiftKeyMask)]; return;
     }

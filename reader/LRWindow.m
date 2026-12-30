@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#import "../kit/LumenNavigation.h"
 #import "LRWindow.h"
 #import "LRHTMLRenderer.h"
 #import "LROPMLCodec.h"
@@ -1185,8 +1186,8 @@ static NSString *lrFullDateString(NSDate *date) {
     more = [self button:@"More" action:@selector(showMore:)];
     toggleSidebar = [self button:@"Toggle Sidebar" action:@selector(toggleSidebar:)];
     [toggleSidebar setIcon:LMIconColumns];
-    folders = [self button:@"Folders" action:@selector(showFolders:)];
-    back = [self button:@"Articles" action:@selector(showList:)];
+    folders = [self button:@"Folders" action:@selector(navigateBack:)];
+    back = [self button:@"Articles" action:@selector(navigateBack:)];
     importButton = [self buttonIn:navPane title:@"Import…" action:@selector(importOPMLAction:)];
     exportButton = [self buttonIn:navPane title:@"Export…" action:@selector(exportOPMLAction:)];
     filters[0] = [self buttonIn:listPane title:@"All" action:@selector(filterAllAction:)];

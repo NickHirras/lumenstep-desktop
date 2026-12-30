@@ -272,13 +272,25 @@
     return article ? [[self navigationListKey] arrayByAddingObject:[article rowKey]] : nil;
 }
 
+- (id)lumenNavigationIdentity {
+    return [NSArray arrayWithObjects:[NSNumber numberWithInteger:page], [NSNumber numberWithBool:readingMode],
+        [self navigationDetailKey] ?: [self navigationListKey], nil];
+}
+
+- (void)navigateBack:(id)sender {
+    if ([self lumenNavigationTitle:LMNavigateBack at:NSZeroPoint])
+        [self lumenNavigate:LMNavigateBack at:NSZeroPoint];
+    else if (sender == back)
+        [self showList:sender];
+}
+
 - (NSString *)lumenNavigationTitle:(NSInteger)direction at:(NSPoint)point {
     if (form || [formTransition isRunning] || [readingTransition isRunning] ||
         [self isTypePopoverOpen] || LMWindowHasActiveSheet(window)) return nil;
     if (direction == -1) {
         if ((readingMode || (page == LMDetail && NSIsEmptyRect(layout.list))) && [self selectedArticle])
             return @"Articles";
-        if (page == LMList && !NSIsEmptyRect(layout.list) && NSIsEmptyRect(layout.navigation))
+        if (page != LMNavigation && !NSIsEmptyRect(layout.list) && NSIsEmptyRect(layout.navigation))
             return @"Folders";
     } else if (direction == 1) {
         if (page == LMNavigation && [navigationListVisit isEqual:[self navigationListKey]]) return @"Articles";
@@ -289,22 +301,19 @@
 
 - (void)lumenNavigate:(NSInteger)direction at:(NSPoint)point {
     if (![self lumenNavigationTitle:direction at:point]) return;
-    if (direction == -1 && (readingMode || page == LMDetail)) {
+    if (direction == -1 && (readingMode || NSIsEmptyRect(layout.list))) {
         [navigationDetailVisit release];
         navigationDetailVisit = [[self navigationDetailKey] copy];
         navigationReadingMode = readingMode;
         LMTextCapture(articleTextView, &anchor);
         navigationArticleAnchor = anchor;
-        [self setReadingModeEnabled:NO targetPage:LMList animated:NO];
-        [window makeFirstResponder:list];
+        [self showList:nil];
     } else if (direction == -1) {
         [navigationListVisit release];
         navigationListVisit = [[self navigationListKey] copy];
-        [self setReadingModeEnabled:NO targetPage:LMNavigation animated:NO];
-        [window makeFirstResponder:sidebar];
+        [self showFolders:nil];
     } else if (page == LMNavigation) {
-        [self setReadingModeEnabled:NO targetPage:LMList animated:NO];
-        [window makeFirstResponder:list];
+        [self showList:nil];
     } else {
         [self setReadingModeEnabled:navigationReadingMode targetPage:LMDetail animated:NO];
         anchor = navigationArticleAnchor;

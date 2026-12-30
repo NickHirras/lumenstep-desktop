@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #import "LRWindow.h"
+#import "../kit/LumenNavigation.h"
 
 @interface LRReaderController (Private)
 - (void)reload;
@@ -21,6 +22,15 @@
 - (void)searchFor:(NSString *)words;
 + (void)exerciseLargeLibrary;
 @end
+
+static BOOL routeSwipe(NSWindow *window, NSView *view, NSInteger direction, CGFloat progress) {
+    NSRect visible = [view visibleRect];
+    NSPoint point = [view convertPoint:NSMakePoint(NSMidX(visible),NSMidY(visible)) toView:nil];
+    if (![window lumenBeginNavigation:direction at:point]) return NO;
+    [window lumenUpdateNavigation:progress];
+    [window lumenEndNavigation:YES];
+    return YES;
+}
 
 @implementation LRReaderController (Tests)
 // The window comes at once, says what it waits for, and nothing is written until it is read.
@@ -161,14 +171,16 @@
     NSPoint navigationKey = NSMakePoint(-1,-1);
     check(![self lumenNavigationTitle:1 at:navigationKey], @"A new visit has no Forward destination");
     check([[self lumenNavigationTitle:-1 at:navigationKey] isEqual:@"Articles"], @"Back names the article list");
-    [self lumenNavigate:-1 at:navigationKey];
+    check(routeSwipe(window,articleTextView,LMNavigateBack,.5) && [window firstResponder]==articleTextView,
+        @"Pulling back cancels a swipe over selectable article text");
+    check(routeSwipe(window,articleTextView,LMNavigateBack,1), @"The window routes a swipe from read-only article text");
     check(NSWidth(layout.list)==900 && [window firstResponder]==(id)list, @"Back focuses the full-width article list");
-    [self lumenNavigate:-1 at:navigationKey];
+    [NSApp sendAction:[folders action] to:[folders target] from:folders];
     check(NSWidth(layout.navigation)==900 && [window firstResponder]==(id)sidebar &&
         ![self lumenNavigationTitle:-1 at:navigationKey], @"Back ends at Folders in portrait");
-    [self lumenNavigate:1 at:navigationKey];
-    check([window firstResponder]==(id)list, @"Forward focuses the previous list");
-    [self lumenNavigate:1 at:navigationKey];
+    check(routeSwipe(window,(NSView *)sidebar,LMNavigateForward,1) && [window firstResponder]==(id)list,
+        @"Forward after pressing Folders focuses the previous list");
+    check(routeSwipe(window,(NSView *)list,LMNavigateForward,1), @"The window routes Forward from the list");
     check([window firstResponder]==articleTextView && [self selectedArticle]==first &&
         [articleTextView selectedRange].location==442 && ![self lumenNavigationTitle:1 at:navigationKey],
         @"Forward restores the same article and its text selection");

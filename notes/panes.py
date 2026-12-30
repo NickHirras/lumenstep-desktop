@@ -617,11 +617,26 @@ def exercise():
     tight = layout(False, False, True, 320)
     assert tight['Note canvas'][2] == 320 and 'More tools' in tight
     shot('compact')
-    subprocess.run(['wtype', '-M', 'alt', '-k', 'Left', '-m', 'alt'], check=True)
+
+    def navigate(direction):
+        subprocess.run(['wtype', '-M', 'alt', '-k', direction, '-m', 'alt'], check=True)
+
+    tap(tight, 'Back to notes (Ctrl+B)')
     layout(False, True, False, 320)
-    subprocess.run(['wtype', '-M', 'alt', '-k', 'Left', '-m', 'alt'], check=True)
+    shot('navigation-list')
+    navigate('Left')
+    layout(True, False, False, 320)
+    shot('navigation-collections')
+    navigate('Right')
+    layout(False, True, False, 320)
+    navigate('Right')
+    assert 'North ridge' in layout(False, False, True, 320)
+    shot('navigation-return')
+    navigate('Left')
+    navigate('Left')
     navigation = layout(True, False, False, 320)
     tap(navigation, next(k for k in navigation if k.startswith('Field notes')))
+    navigate('Right')
     compact_list = layout(False, True, False, 320)
     tap(compact_list, next(k for k in compact_list if k.startswith('North ridge,')))
     assert 'North ridge' in layout(False, False, True, 320)

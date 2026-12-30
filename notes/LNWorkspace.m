@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#import "../kit/LumenNavigation.h"
 #import "LNWorkspace.h"
 #import "LNCollections.h"
 #import "LNCanvas.h"
@@ -20,6 +21,8 @@
 @interface LNWorkspace (Navigation)
 - (void)choose:(NSString *)key from:(LNRows *)rows enter:(BOOL)enter;
 - (BOOL)singlePage;
+- (NSArray *)navigationListKey;
+- (NSArray *)navigationDetailKey;
 - (void)appearance:(NSNotification *)note;
 - (void)arrange;
 - (void)refreshList;
@@ -1018,6 +1021,7 @@ static NSString *LNFavoriteTitle(NSDictionary *item) {
     [library release]; [notes release]; [currentID release]; [filter release]; [memberships release];
     [favorites release]; [favoriteButtons release];
     [drawingOptions release]; [tools release]; [tool release]; [ink release]; [positions release]; [query release];
+    [navigationListVisit release]; [navigationDetailVisit release];
     [super dealloc];
 }
 - (BOOL)isFlipped { return YES; }
@@ -1163,6 +1167,13 @@ static NSString *LNFavoriteTitle(NSDictionary *item) {
     }
     NSString *empty = [ids count] ? nil : [query length] ? @"No matching notes" : @"No notes here";
     [list present:ids labels:names previews:lines details:facts selected:currentID empty:empty];
+    if (navigationListVisit && ![navigationListVisit isEqual:[self navigationListKey]]) {
+        [navigationListVisit release]; navigationListVisit = nil;
+    }
+    if (navigationDetailVisit && (![ids containsObject:currentID] ||
+        ![navigationDetailVisit isEqual:[self navigationDetailKey]])) {
+        [navigationDetailVisit release]; navigationDetailVisit = nil;
+    }
     [listHeading setStringValue:[folders nameForKey:filter] ?: @"All Notes"];
     [listHeading setToolTip:[listHeading stringValue]];
     [self arrange];
@@ -1576,6 +1587,7 @@ static NSString *LNFavoriteTitle(NSDictionary *item) {
 }
 - (void)showDetail {
     if (!currentID) return;
+    [navigationDetailVisit release]; navigationDetailVisit = nil;
     page = LMDetail;
     [self arrange];
     [[self window] makeFirstResponder:canvas];
@@ -1587,16 +1599,60 @@ static NSString *LNFavoriteTitle(NSDictionary *item) {
 }
 - (BOOL)navigationOverlayOpen { return chooser || penMenu; }
 - (BOOL)showingNoteDetail { return ![self singlePage] || page == LMDetail; }
-- (NSString *)navigationBackTitle {
-    if (focused) return @"Browse Notes";
-    if (![self singlePage]) return nil;
-    if (page == LMDetail) return @"Notes";
-    if (page == LMList) return @"Collections";
+- (NSArray *)navigationListKey {
+    return [NSArray arrayWithObjects:filter ?: @"", query ?: @"", nil];
+}
+- (NSArray *)navigationDetailKey {
+    return currentID ? [[self navigationListKey] arrayByAddingObject:currentID] : nil;
+}
+- (id)navigationIdentity {
+    return [NSArray arrayWithObjects:[NSNumber numberWithInteger:page], [NSNumber numberWithBool:focused],
+        [self navigationDetailKey] ?: [self navigationListKey], nil];
+}
+- (NSString *)paneNavigationTitle:(NSInteger)direction {
+    if (resizing) return nil;
+    if (focused) return direction == LMNavigateBack ? @"Browse Notes" : nil;
+    if (direction == LMNavigateBack && [self singlePage]) {
+        if (page == LMDetail) return @"Notes";
+        if (page == LMList) return @"Collections";
+    }
+    if (direction == LMNavigateForward) {
+        if (page == LMNavigation && [navigationListVisit isEqual:[self navigationListKey]]) return @"Notes";
+        if (page == LMList && [navigationDetailVisit isEqual:[self navigationDetailKey]])
+            return [list nameForKey:currentID];
+    }
     return nil;
+}
+- (void)navigatePane:(NSInteger)direction {
+    if (![self paneNavigationTitle:direction]) return;
+    if (direction == LMNavigateBack) {
+        if (focused) { [self toggleFocus]; return; }
+        if (page == LMDetail) {
+            [navigationDetailVisit release];
+            navigationDetailVisit = [list nameForKey:currentID] ? [[self navigationDetailKey] copy] : nil;
+            page = LMList;
+        } else {
+            [navigationListVisit release];
+            navigationListVisit = [[self navigationListKey] copy];
+            page = LMNavigation;
+        }
+    } else if (page == LMNavigation) {
+        [navigationListVisit release]; navigationListVisit = nil;
+        page = LMList;
+    } else {
+        [self showDetail];
+        return;
+    }
+    [self arrange];
+    [[self window] makeFirstResponder:page == LMNavigation ? folders : list];
+    if (page == LMNavigation) [folders reveal:filter]; else [list reveal:currentID];
 }
 - (BOOL)goBack {
     if (chooser || penMenu) { [self dismissInk]; return YES; }
-    if (focused) { [self toggleFocus]; return YES; }
+    if ([self paneNavigationTitle:LMNavigateBack] && ![search currentEditor]) {
+        [self navigatePane:LMNavigateBack];
+        return YES;
+    }
     if (![self singlePage] && panes.listHidden) { [self toggleSidebar]; return YES; }
     if ([search currentEditor] && [query length]) {
         [search setStringValue:@""];
@@ -1650,6 +1706,8 @@ static NSString *LNFavoriteTitle(NSDictionary *item) {
             [list scrollPoint:position ? [position pointValue] : NSZeroPoint];
         }
         if (enter) {
+            [navigationListVisit release]; navigationListVisit = nil;
+            [navigationDetailVisit release]; navigationDetailVisit = nil;
             page = LMList;
             [self arrange];
             [[self window] makeFirstResponder:list];
@@ -2025,7 +2083,7 @@ static NSString *LNFavoriteTitle(NSDictionary *item) {
         [delegate workspaceAction:@"new" value:[[name retain] autorelease]];
     }
     else if (sender==browse && [self singlePage]) {
-        page = LMNavigation; [self arrange]; [[self window] makeFirstResponder:folders];
+        [self navigatePane:LMNavigateBack];
     } else if (sender==color || (sender==[tools firstObject] && [sender accessibilitySelected])) {
         [self openInkFrom:sender];
     } else if (sender==more || sender==selection || sender==file || sender==paper || sender==browse ||

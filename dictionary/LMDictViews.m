@@ -1121,6 +1121,11 @@ static NSString *headword(id item) {
 - (void)selectFilterAll:(id)sender { [self setFilter:@"all"]; }
 - (void)selectFilterMenuItem:(id)sender { [self setFilter:[sender representedObject]]; }
 
+- (id)lumenNavigationIdentity {
+    return [NSArray arrayWithObjects:[NSNumber numberWithInteger:page], [NSNumber numberWithInteger:tab],
+        source ?: @"", word ?: @"", nil];
+}
+
 - (NSString *)lumenNavigationTitle:(NSInteger)direction at:(NSPoint)point {
     (void)point;
     if ([LMReview activeIn:window] || [LMPrintSheet activeIn:window]) return nil;

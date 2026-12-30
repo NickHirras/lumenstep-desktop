@@ -10,6 +10,9 @@ Atspi.init()
 
 
 def visit(view):
+    if '--press-back' in sys.argv and view.get_role() == Atspi.Role.PUSH_BUTTON and view.get_name() == 'Back':
+        assert Atspi.Action.do_action(view, 0)
+        print("Pressed Back")
     if '--clear' in sys.argv and view.get_role() == Atspi.Role.LIST_BOX and view.get_name() == 'Contacts':
         assert Atspi.Selection.clear_selection(view)
         assert Atspi.Selection.get_n_selected_children(view) == 0

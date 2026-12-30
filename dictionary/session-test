@@ -160,9 +160,9 @@ shot dark
 python3 /work/dictionary/access_tree.py 'algorithmic rule' >/out/activated.txt
 rule='^algorithmic rule$'
 dump_until followed "$rule"
-ctrl bracketleft
+wtype -M alt -k Left -m alt
 dump_until back '^algorithm$'
-ctrl bracketright
+wtype -M alt -k Right -m alt
 dump_until forward "$rule"
 ctrl bracketleft
 dump_until back '^algorithm$'

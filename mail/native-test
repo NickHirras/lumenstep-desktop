@@ -136,7 +136,20 @@ wtype -k F10 -s 350 -M ctrl -k f -m ctrl -s 150 -k Escape -s 150 -k F6
 sleep .7
 test "$(grep -c '^Mail detail: entered' "$LUMEN_RUN/mail.log")" -gt "$details"
 grim "$LUMEN_RUN/navigation-detail.png"
-wtype -M alt -k Left -m alt
+python3 -IB - <<'PYMAIL'
+import gi
+gi.require_version("Atspi", "2.0")
+from gi.repository import Atspi
+Atspi.init()
+
+def press_back(node):
+    if node.get_role() == Atspi.Role.PUSH_BUTTON and node.get_name() == "Inbox":
+        return Atspi.Action.do_action(node, 0)
+    return any(press_back(child) for index in range(node.get_child_count())
+               if (child := node.get_child_at_index(index)) is not None)
+
+assert press_back(Atspi.get_desktop(0))
+PYMAIL
 sleep .4
 grim "$LUMEN_RUN/navigation-list.png"
 if cmp -s "$LUMEN_RUN/navigation-detail.png" "$LUMEN_RUN/navigation-list.png"; then exit 1; fi

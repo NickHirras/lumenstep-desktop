@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Standalone LumenContacts application.
+#import "../kit/LumenNavigation.h"
 #import <AppKit/AppKit.h>
 #import <GNUstepGUI/GSTheme.h>
 #include <errno.h>
