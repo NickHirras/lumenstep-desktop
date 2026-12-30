@@ -68,7 +68,7 @@ COPY desktop/LumenMenus.m desktop/gtk-shortcuts.c desktop/build-menus desktop/lu
      desktop/clipboard-seat.c desktop/clipboard-preview.c \
      desktop/lumen-media-key.c desktop/mic-peak.c desktop/lumen-processes.c \
      desktop/art.py desktop/decorations.py desktop/desktop_trash.py desktop/doors.py desktop/protected_paths.py desktop/screen_time.py desktop/launcher_search.py desktop/backups.py desktop/backup_secrets.py desktop/file_history.py \
-     desktop/LumenShell.m desktop/Native*.inc desktop/build-shell \
+     desktop/LumenShell.m desktop/Native*.inc desktop/NativeTabletGesture.h desktop/build-shell \
      desktop/osk.py desktop/osk_engine.py desktop/resident.py desktop/osk_lexicon.tsv desktop/autorotate.py desktop/adaptive_brightness.py desktop/peripheral_power.py \
      desktop/LumenNowPlaying.m desktop/build-now-playing \
      desktop/LumenAccessibility.m desktop/build-accessibility \
@@ -104,7 +104,7 @@ COPY --chmod=0755 desktop/lumen /usr/bin/lumen
 COPY --chmod=0755 notes/start /usr/bin/lumen-notes
 COPY login/icons/notes/ /usr/share/icons/hicolor/
 COPY --chmod=0644 desktop/lumen.bash /usr/share/bash-completion/completions/lumen
-COPY --chmod=0644 desktop/input_devices.py desktop/appearance.py desktop/clock_format.py desktop/formats-locales.tsv desktop/clock_calendar.py desktop/session_restore.py desktop/tile_pairs.py desktop/preferences.py desktop/catalog.py desktop/dock_place.py desktop/dock_stacks.py desktop/desktop_trash.py desktop/doors.py desktop/protected_paths.py desktop/screen_time.py desktop/launcher_search.py desktop/backups.py desktop/file_history.py desktop/open_claims.py desktop/recent_history.py desktop/quick_settings.py desktop/osk.py desktop/osk_engine.py desktop/resident.py desktop/osk_lexicon.tsv desktop/autorotate.py desktop/adaptive_brightness.py desktop/peripheral_power.py /usr/lib/lumenstep/desktop/
+COPY --chmod=0644 desktop/input_devices.py desktop/appearance.py desktop/clock_format.py desktop/formats-locales.tsv desktop/clock_calendar.py desktop/session_restore.py desktop/tile_pairs.py desktop/preferences.py desktop/catalog.py desktop/dock_place.py desktop/native_tablet.py desktop/dock_stacks.py desktop/desktop_trash.py desktop/doors.py desktop/protected_paths.py desktop/screen_time.py desktop/launcher_search.py desktop/backups.py desktop/file_history.py desktop/open_claims.py desktop/recent_history.py desktop/quick_settings.py desktop/osk.py desktop/osk_engine.py desktop/resident.py desktop/osk_lexicon.tsv desktop/autorotate.py desktop/adaptive_brightness.py desktop/peripheral_power.py /usr/lib/lumenstep/desktop/
 COPY desktop/widget_bundles desktop/widget_bundles/
 COPY desktop/widget_bundles /usr/lib/lumenstep/desktop/widget_bundles/
 COPY --chmod=0755 desktop/check-widget-bundle /usr/lib/lumenstep/desktop/check-widget-bundle

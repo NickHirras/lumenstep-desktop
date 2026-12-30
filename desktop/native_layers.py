@@ -19,6 +19,7 @@ from native_controls import NativeControls
 from native_panel import NativePanel
 from native_dialogs import NativeDialogs
 from native_launcher import NativeLauncher
+from native_tablet import NativeTablet
 from art import wallpaper
 import rest
 
@@ -54,6 +55,7 @@ class NativeLayers:
         self.controls = NativeControls(self)
         self.dialogs = NativeDialogs(self)
         self.launcher = NativeLauncher(self)
+        self.tablet = NativeTablet(self)
         self.sizes = {}
         self.scales = {}
         self.background = desktop.background
@@ -281,6 +283,8 @@ class NativeLayers:
             self.desktop.dictation.dispatch_native(message)
         elif kind == 'captionsBar':
             self.desktop.captions.dispatch_native(message)
+        elif kind == 'tabletGesture':
+            self.tablet.dispatch(message)
         elif kind == 'tabletDockReveal':
             output = message.get('output')
             osk = getattr(self.desktop, 'osk', None)
@@ -364,6 +368,7 @@ class NativeLayers:
 
     def dock(self):
         self.launcher.dock()
+        self.tablet.sync()
 
     def show_osd(self, state, timeout):
         from media_keys import _load_symbolic_surface, _draw_fallback_icon
@@ -428,6 +433,7 @@ class NativeLayers:
         self._recover_timer = GLib.timeout_add(delay, self._attempt_recover)
 
     def _reset_for_recovery(self):
+        self.tablet.output = ''
         self.sizes.clear()
         self.scales.clear()
         self.controls.sections = None

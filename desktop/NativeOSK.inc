@@ -345,6 +345,7 @@ static void oskDrawReturnIcon(NSRect r, NSColor *color) {
     NSString *activeOutput;
     BOOL floating;
     NSPoint position;
+    int tabletClearance;
 }
 - (void)receive:(NSDictionary *)message room:(NSSize)size;
 - (void)updateRoom:(NSSize)size onOutput:(NSString *)name;
@@ -352,6 +353,7 @@ static void oskDrawReturnIcon(NSRect r, NSColor *color) {
 - (NSPoint)floatingOrigin;
 - (void)placeFloatingAt:(NSPoint)origin commit:(BOOL)commit;
 - (void)applyLayoutSize;
+- (void)setTabletClearance:(int)clearance onOutput:(NSString *)name;
 @end
 
 static BOOL oskModeIs(NSDictionary *state, NSString *mode) {
@@ -1674,6 +1676,13 @@ static const int OSKPointerID = -1; // Wayland touch slots are nonnegative.
     room = size;
     [self applyLayoutSize];
 }
+- (void)setTabletClearance:(int)clearance onOutput:(NSString *)name {
+    if (tabletClearance == clearance && (!win || [activeOutput isEqual:name])) return;
+    tabletClearance = clearance;
+    if (win && !floating)
+        [GSCurrentServer() setDesktopMarginTop:0 right:0
+            bottom:[activeOutput isEqual:name] ? clearance : 0 left:0 zone:-2 forWindow:[win windowNumber]];
+}
 - (CGFloat)floatingWidth {
     return room.width > 2 * LMSpace2 ? MIN(LMSizeOskFloatWidth, room.width - 2 * LMSpace2)
                                      : LMSizeOskFloatWidth;
@@ -1698,7 +1707,7 @@ static const int OSKPointerID = -1; // Wayland touch slots are nonnegative.
                                     layer:Overlay
                                   anchors:anchors
                                      zone:zone
-                                   bottom:0];
+                                   bottom:floating ? 0 : tabletClearance];
         if (!win) {
             [retainedView release];
             [view release];
@@ -1761,7 +1770,7 @@ static const int OSKPointerID = -1; // Wayland touch slots are nonnegative.
                                     layer:Overlay
                                   anchors:anchors
                                      zone:zone
-                                   bottom:0];
+                                   bottom:floating ? 0 : tabletClearance];
         if (!win) {
             [view release];
             view = nil;

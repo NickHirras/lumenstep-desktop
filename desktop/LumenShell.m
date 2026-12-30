@@ -477,6 +477,7 @@ static void drawSearchText(NSString *query, NSString *marked, NSRect box, NSDict
 }
 #include "NativeLauncher.inc"
 #include "NativeDialogs.inc"
+#include "NativeTablet.inc"
 #include "NativeOSK.inc"
 
 @interface Shell : NSObject {
@@ -500,19 +501,26 @@ static void drawSearchText(NSString *query, NSString *marked, NSRect box, NSDict
     NativeDialogs *dialogs;
     NSMutableDictionary *walls, *docks, *dockHandles, *badges;
     NSDictionary *dockState;
-    LayerWindow *osd;
+    LayerWindow *osd, *tabletHandle;
 }
 @end
 @implementation Shell
+- (int)tabletClearance:(NSString *)name {
+    return name && [name isEqual:[tabletHandle output]] ? TabletHandleHeight : 0;
+}
+- (int)dockBottomMargin:(NSString *)name {
+    return MAX(LMSizeDockMargin, [self tabletClearance:name]);
+}
 - (NSSize)keyboardRoom:(NSString *)name {
     LayerWindow *wall = [walls objectForKey:name];
     if (!wall) return NSZeroSize;
     NSSize size = [wall frame].size;
-    size.height -= LMSizePanel;
+    size.height -= LMSizePanel + [self tabletClearance:name];
     LayerWindow *dock = [docks objectForKey:name];
     Dock *bar = (Dock *)[dock contentView];
     if (bar && ![bar dodge]) {
-        if ([bar edge] == DockBottom) size.height -= NSHeight([dock frame]) + LMSizeDockMargin;
+        if ([bar edge] == DockBottom)
+            size.height -= NSHeight([dock frame]) + [self dockBottomMargin:name] - [self tabletClearance:name];
         else size.width -= NSWidth([dock frame]);
     }
     return size;
@@ -521,6 +529,7 @@ static void drawSearchText(NSString *query, NSString *marked, NSRect box, NSDict
     LayerWindow *current = [dockHandles objectForKey:name];
     BOOL visible = number(model, @"handle");
     DockEdge edge = dockEdge(model);
+    int bottom = edge == DockBottom ? [self tabletClearance:name] : 0;
     if (visible && current && [(DockHandle *)[current contentView] edge] == edge) {
         [(DockHandle *)[current contentView] updateAppearance:model];
         return;
@@ -531,7 +540,7 @@ static void drawSearchText(NSString *query, NSString *marked, NSRect box, NSDict
     DockHandle *view = [[DockHandle alloc] initWithState:model];
     LayerWindow *handle = [[LayerWindow alloc] initOn:name view:view role:@"lumenstep-dock-handle"
         layer:Overlay anchors:edge == DockBottom ? BottomEdge : edge == DockLeft ? LeftEdge : RightEdge
-        zone:0 bottom:0];
+        zone:0 bottom:bottom];
     if (handle) {
         [dockHandles setObject:handle forKey:name];
         LMAccessibilityCollectionDidChange(view);
@@ -556,6 +565,7 @@ static void drawSearchText(NSString *query, NSString *marked, NSRect box, NSDict
     // reserves nothing and still leaves the panel its room.
     int zone = edge == DockBottom ? (dodge ? (handle ? 0 : -1) : NSHeight([view frame])) : (dodge ? 0 : NSWidth([view frame]));
     LayerWindow *current = [docks objectForKey:name];
+    int bottom = edge == DockBottom ? [self dockBottomMargin:name] : 0;
     // The compositor decides how long a Dock at a side is.
     if (current && edge != DockBottom)
         [view setFrameSize:NSMakeSize(NSWidth([view frame]), NSHeight([current frame]))];
@@ -581,7 +591,7 @@ static void drawSearchText(NSString *query, NSString *marked, NSRect box, NSDict
     LayerWindow *dock = [[LayerWindow alloc] initOn:name view:view role:@"lumenstep-dock"
         layer:dodge ? Overlay : Top
         anchors:edge == DockBottom ? BottomEdge : TopEdge | BottomEdge | (edge == DockLeft ? LeftEdge : RightEdge)
-        zone:zone bottom:edge == DockBottom ? LMSizeDockMargin : 0];
+        zone:zone bottom:bottom];
     if (dock) {
         [dock setAcceptsMouseMovedEvents:YES];
         [docks setObject:dock forKey:name];
@@ -591,6 +601,34 @@ static void drawSearchText(NSString *query, NSString *marked, NSRect box, NSDict
     [self showDockHandle:name model:model];
     [osk updateRoom:[self keyboardRoom:name] onOutput:name];
     [view release];
+}
+- (void)updateTabletClearance:(NSString *)name {
+    LayerWindow *dock = [docks objectForKey:name];
+    if (dock && [(Dock *)[dock contentView] edge] == DockBottom)
+        [GSCurrentServer() setDesktopMarginTop:0 right:0 bottom:[self dockBottomMargin:name]
+            left:0 zone:-2 forWindow:[dock windowNumber]];
+    LayerWindow *handle = [dockHandles objectForKey:name];
+    if (handle && [(DockHandle *)[handle contentView] edge] == DockBottom)
+        [GSCurrentServer() setDesktopMarginTop:0 right:0 bottom:[self tabletClearance:name]
+            left:0 zone:-2 forWindow:[handle windowNumber]];
+    [osk updateRoom:[self keyboardRoom:name] onOutput:name];
+}
+- (void)showTabletHandle:(NSString *)name {
+    NSString *previous = [[[tabletHandle output] retain] autorelease];
+    if ([previous isEqual:name]) return;
+    [tabletHandle close];
+    [tabletHandle release];
+    tabletHandle = nil;
+    if ([name length] && [walls objectForKey:name]) {
+        TabletHandle *view = [[TabletHandle alloc] init];
+        tabletHandle = [[LayerWindow alloc] initOn:name view:view role:@"lumenstep-tablet-navigation"
+            layer:Overlay anchors:BottomEdge zone:-1 bottom:0];
+        if (tabletHandle) LMAccessibilityCollectionDidChange(view);
+        [view release];
+    }
+    [osk setTabletClearance:tabletHandle ? TabletHandleHeight : 0 onOutput:[tabletHandle output]];
+    if (previous) [self updateTabletClearance:previous];
+    if (tabletHandle) [self updateTabletClearance:name];
 }
 - (void)configured:(NSNotification *)note {
     LayerWindow *window = [note object];
@@ -611,6 +649,7 @@ static void drawSearchText(NSString *query, NSString *marked, NSRect box, NSDict
 }
 - (void)syncOutputs {
     NSArray *outputs = [GSCurrentServer() desktopOutputs];
+    if (tabletHandle && ![outputs containsObject:[tabletHandle output]]) [self showTabletHandle:nil];
     for (NSString *name in [walls allKeys]) {
         if (![outputs containsObject:name]) {
             for (NSMutableDictionary *table in [NSArray arrayWithObjects:walls, docks, dockHandles, badges, nil]) {
@@ -877,9 +916,13 @@ static void drawSearchText(NSString *query, NSString *marked, NSRect box, NSDict
     } else if ([kind isEqual:@"captionsBar"]) {
         if (!captions) captions = [CaptionsBarController new];
         [captions receive:message];
+    } else if ([kind isEqual:@"tabletHandle"]) {
+        [self showTabletHandle:[message objectForKey:@"output"]];
     } else if ([kind isEqual:@"oskState"]) {
         if (!osk) osk = [OSKController new];
-        [osk receive:message room:[self keyboardRoom:[message objectForKey:@"output"] ?: @""]];
+        NSString *output = [message objectForKey:@"output"] ?: @"";
+        [osk setTabletClearance:[self tabletClearance:output] onOutput:output];
+        [osk receive:message room:[self keyboardRoom:output]];
     } else if ([kind isEqual:@"mediaControls"] || [kind isEqual:@"controlCapture"]) {
         if (![message objectForKey:@"peak"]) {
             [panel hideHints];
