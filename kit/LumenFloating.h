@@ -7,6 +7,7 @@
 #import "LumenLayout.h"
 #import "LumenMotion.h"
 #import "LumenAccessibleCollection.h"
+#import "LumenTypeToFind.h"
 
 @class LMFloatingMenuOverlay;
 

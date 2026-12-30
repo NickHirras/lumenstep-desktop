@@ -25,7 +25,7 @@ Center the visual mark inside the larger target. Use 20-unit checkbox (`LMRadius
 | Cluster related actions or independent toggles | [Connected button group](#split-buttons-and-connected-button-groups) (`LMButtonGroup`). 2+ `LMBarButton` items with `LMRadiusGroupInner` seams and `LMSizeGroupGap` gaps, distinct from mutually-exclusive `LMSegments` | Left/Right arrows (mirrored in RTL), Home and End move focus among enabled items; Space or Return activates or toggles the focused item independently |
 | Change a setting immediately | Switch with a persistent label and visible thumb position | Space toggles. Use the [shared spring](README.md#one-action-one-moving-detail) for the thumb and track. Announce pending changes and revert failures with the reason |
 | Select an independent option in a form | Square checkbox. Mixed values use a dash | Space cycles unchecked and checked. First activation from mixed checks the entire selection |
-| Choose exactly one form value | Radio group for two to four short, visible options. Otherwise use a [choice menu](../../kit/LumenChoice.h) showing the current value. End a value too long for the control with an ellipsis before the arrows. An option may carry a short note on its state after its name (`setShowsNotes:`), never an ID | One Tab stop. Arrows select within a radio group. Space opens a choice menu. Arrows highlight, Return commits and Escape preserves the old value |
+| Choose exactly one form value | Radio group for two to four short, visible options. Otherwise use a [choice menu](../../kit/LumenChoice.h) showing the current value. End a value too long for the control with an ellipsis before the arrows. An option may carry a short note on its state after its name (`setShowsNotes:`), never an ID | One Tab stop. Arrows select within a radio group. Space, Return, Up or Down opens a choice menu, and so does a letter, which counts as the first one [typed](#type-to-find). Arrows highlight, Return commits and Escape preserves the old value |
 | Pick a known value or type another | One text field with a trailing chevron that lists the known values under the field. Never pair a menu that offers **Other** with a second field | One Tab stop. Type freely, or press Down to open the list. Arrows highlight, Return fills the field and Escape keeps the typed text. Focus and selected text return to the field |
 | Change the view of the same objects | Joined segments (`LMSegments`, equal or proportional `setEqualWidths:NO` widths) with selected fill and an explicit selected state. Keep all labels on one line, or for icon-bearing sub-page tabs step down from inline icon+label to stacked icon/label and 44-unit icon-only tabs with an active heading below; otherwise collapse the whole set to a choice menu | One Tab stop. Arrow keys switch views. Preserve focus, selection and scroll anchor by identity |
 | Reveal additional detail | Labeled disclosure with a turning chevron and expanded state. In a log or an outline use a [row that opens in place](#logs-that-open-in-place) (`LMDisclosureRow`) | Space toggles. Before collapsing, return any focus inside to the disclosure |
@@ -142,7 +142,7 @@ A **level** is how much of a fixed amount is left: a battery, a plan's allowance
 
 **Continuous edits.** Bind the gesture to its starting document, object, revision and value. Preview live without writing intermediate values to the document. Release or confirm to commit one undo step. Group key repeats until key-up. Escape, loss of the target or canceled capture restores the initial preview. Discard stale preview renders. Expose value, unit, limits and increment actions through AT-SPI.
 
-**Menus.** Publish commands through [Actions](actions.md) with their live availability and shortcuts. Put the frequent command first within each group. Use a rule between groups. Keep temporarily unavailable items in place. Reserve separate columns for checks, labels, shortcuts and submenu arrows. Up and Down move among enabled items, Home and End reach the bounds, typing a prefix finds a label. The arrow toward a submenu opens it. The opposite arrow returns. Return invokes once. Escape closes one level. A shortcut with a letter names Shift or it does not: Ctrl+Shift+P never runs what is on Ctrl+P, whatever Caps Lock says. Mirror horizontal navigation in RTL. Follow the [popover dismissal rules](README.md#3-dialogs-and-feedback) for outside clicks.
+**Menus.** Publish commands through [Actions](actions.md) with their live availability and shortcuts. Put the frequent command first within each group. Use a rule between groups. Keep temporarily unavailable items in place. Reserve separate columns for checks, labels, shortcuts and submenu arrows. Up and Down move among enabled items, Home and End reach the bounds, and [typing](#type-to-find) finds a label. The arrow toward a submenu opens it. The opposite arrow returns. Return invokes once. Escape closes one level. A shortcut with a letter names Shift or it does not: Ctrl+Shift+P never runs what is on Ctrl+P, whatever Caps Lock says. Mirror horizontal navigation in RTL. Follow the [popover dismissal rules](README.md#3-dialogs-and-feedback) for outside clicks.
 
 **Shell search.** Keep provisional input underlined in the field. Filter only on committed text. Keep the insertion point visible as the query grows. Expose the active result and result count to assistive technology. While results are pending, retire the old accessibility targets.
 
@@ -272,6 +272,7 @@ Lists, trees, tables and grids have one Tab stop per collection. Track focused I
 | Ctrl+click or Ctrl+Space | Toggle one item in a multiple selection and make it the new anchor. Ctrl+arrows move focus alone |
 | Ctrl+A | Select all matching items in the named scope. For paged data explicitly offer all matching results after selecting the loaded set. Show the affected count |
 | Secondary click | Preserve a selected group when hit inside it. Outside, target only the hit item. Empty space offers background actions only. Shift+F10 applies the same rule at focus |
+| Letters | [Find an item by its name](#type-to-find), or go to the search of the page, never both |
 | Return | Enter the focused item. Open a document, enter a folder or show the items in a calendar cell. Escape leaves the nested control. Back restores the originating collection |
 | Tree arrows | Toward children expands a branch, then enters its first child. Toward the parent collapses or goes up |
 | Column header | Activate to sort, activate again to reverse. Announce the direction. Preserve equal rows in stable order. Offer resizing from the keyboard |
@@ -333,6 +334,45 @@ When a task needs a source and destination, arrows move focus in the displayed d
 **Acceptance.** Feed an empty series, one zero, a gap and a peak, then fill the history and roll it over. Resize halfway through, pause, change the interval and resume. Check that the newest measurement remains aligned with its label and that the gap never reads as zero. Repeat with reduced motion.
 
 **Rejected** — Stretching two readings across the full chart makes a newly opened monitor look as if it already has a minute of history.
+
+## Type to find
+
+People find an item by typing the start of its name. This works the same in a menu, a choice menu and a list. LumenKit does it once, in [LumenTypeToFind.h](../../kit/LumenTypeToFind.h). Never write another first-letter loop in an app.
+
+**Letters add up.** Those typed within `time.menuPrefix` (750 ms) of each other are one name: **g**, **r**, **e** reaches Greek past Galician and German. After a pause a new name begins.
+
+| Typed | Result |
+| --- | --- |
+| One letter | The next item after the highlight that begins with it, around the end to the start |
+| The same letter again | The next one after that, so repeating a letter visits each |
+| More letters | Stay on this item while it still matches, otherwise go to the next that does |
+| Case and accents | Ignored both ways. `sao` finds São Paulo, `oslo` finds Øslo and `é` finds English |
+| Start or later word | An item whose name begins with the text wins. Only when there is none, one with a later word that does: `sim` finds Chinese (Simplified) |
+| Space | Part of the name when an item goes on with it, as in `new z`. Otherwise the command it always is |
+| Backspace | Takes back the last character |
+| No match | The highlight stays. Nothing is chosen, and nothing beeps |
+| Unavailable items, rules and headings | Never highlighted. The next match is |
+
+Notes after a name, such as a count or **Unplugged**, are not part of it. A name begins with a letter or a digit, so a list keeps punctuation such as **/** for its commands. In a list, finding an item selects it as an arrow key does.
+
+**A long choice menu shows a search field.** With more than `layout.choiceSearch` (20) items the menu opens with a field above the rows that already has the keyboard. Shorter menus have none and look as they always did, and letters still add up there. Leave the field out where fewer than three rows would fit beside it.
+
+- The rows that match stay, in the order of the list. The rule above decides which is highlighted. When no word begins with the text, letters inside a word count too.
+- What was typed stays until it is taken back. A pause ends nothing. Space is always text.
+- The menu keeps its size and place, and the field never moves, whatever is typed. Show the matches from the top and leave the rest empty.
+- An unavailable match is shown, dimmed and never highlighted, so the person learns why it can't be chosen. The check mark stays on the current value.
+- With no match say **No matches**. Return then does nothing.
+- Escape clears the search first and gives back the list as it was, with its scroll and highlight. The next Escape closes and keeps the old value. The clear button does the first of these.
+- Arrows, Page Up, Page Down, Home, End, Return and the pointer act on the rows that are shown.
+- Nothing slides or fades, so Reduce Motion changes nothing. Rows and field grow with the control's text.
+- The menu's spoken name says that it can be searched, then what was typed and how many match. The rows that are left out are not there for a screen reader either.
+- The field takes an input method. Pressing it, or typing, brings the On-Screen Keyboard, and the menu then moves to fit beside it.
+
+**Lists.** A list of names takes letters this way. Where letters already go to a search field on the page, as in Activity Monitor, leave them there and never do both. A single letter must not be a command in a list that finds by typing.
+
+**Acceptance.** In Watch, with channels in more than 20 languages, open the languages and type `gre`: only Greek is left, highlighted, with the field and the menu where they were. Press Return. Open it again, type `zz` and press Return: **No matches**, and the filter is as before. Press Escape twice: the whole list, then closed. In Settings → Input Devices, focus **Primary layout** and type `brazil` without opening it, then Return. In a menu of ten items type `new z` and press Backspace: no field appears and the highlight stays. In Contacts, type a first name, a space and the first letter of the last name. Repeat near the bottom edge of a window, at 200% text, mirrored, in light and dark, and with a screen reader. Run `kit/choice-test.m` in `./lumen kit-test`.
+
+**Rejected** — A filter in every menu makes the short ones slower to read for nothing. Shrinking the menu to the matches moves the rows from under the pointer. Matching anywhere in a name from the first letter lets `s` find almost everything.
 
 ## Search and return
 

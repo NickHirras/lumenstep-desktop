@@ -19,6 +19,7 @@
 #import "../kit/LumenIcons.h"
 #import "../kit/LumenFormats.h"
 #import "../kit/LumenAccessibleCollection.h"
+#import "../kit/LumenTypeToFind.h"
 #import "../kit/LumenStall.h"
 #import "../kit/LumenPhoto.h"
 // The Open and Save panel asks the disk through the kit's broker. An app may
@@ -3846,7 +3847,7 @@ static BOOL textShortcut(NSWindow *window, NSEvent *event) {
 // own scroll position, highlight and original AppKit targets for validation.
 enum { LMMenuCheck = 26, LMMenuRow = LMSizeTarget, LMMenuRule = 2*LMSpace1 + LMStrokeRule, LMMenuPad = LMSpace1 + LMStrokeRule };
 static const NSTimeInterval LMMenuHover = LMTimeSubmenuHover/1000.0,
-    LMMenuGrace = LMTimeSubmenuGrace/1000.0, LMMenuPrefix = LMTimeMenuPrefix/1000.0;
+    LMMenuGrace = LMTimeSubmenuGrace/1000.0;
 
 @interface LMTextMenuPane : NSView {
 @public
@@ -3916,12 +3917,12 @@ static const NSTimeInterval LMMenuHover = LMTimeSubmenuHover/1000.0,
     [super viewDidMoveToWindow];
     [self changed];
 }
-- (void)step:(NSInteger)step from:(NSInteger)start prefix:(NSString *)prefix {
+static NSString *paneTitle(id owner, NSInteger index) { return [[(LMTextMenuPane *)owner enabledItem:index] title]; }
+- (void)step:(NSInteger)step from:(NSInteger)start {
     NSInteger count = [items count];
     for (NSInteger i=0; i<count; ++i) {
         start = (start + step + count) % count;
-        NSMenuItem *item = [self enabledItem:start];
-        if (item && (!prefix || [[[item title] lowercaseString] hasPrefix:prefix])) {
+        if ([self enabledItem:start]) {
             [self highlight:start reveal:YES];
             break;
         }
@@ -3988,6 +3989,7 @@ static const NSTimeInterval LMMenuHover = LMTimeSubmenuHover/1000.0,
 
 @interface NSView (LMMenuOpenState)
 - (void)lumenMenuSetOpen:(BOOL)open;
+- (BOOL)lumenTakesKey:(NSEvent *)event;
 @end
 
 // A flipped overlay keeps pointer coordinates independent of the host's
@@ -3998,8 +4000,7 @@ static const NSTimeInterval LMMenuHover = LMTimeSubmenuHover/1000.0,
     LMTextMenuPane *pending;
     NSInteger pendingRow;
     NSPoint lastPoint;
-    NSString *prefix;
-    NSTimeInterval lastKey;
+    LMTypeToFind find;
     BOOL wasTracking;
 }
 - (void)open:(NSArray *)commands editor:(NSTextView *)view event:(NSEvent *)event;
@@ -4015,7 +4016,7 @@ static LMTextMenu *activeTextMenu;
 - (void)dealloc {
     if (activeTextMenu == self) activeTextMenu = nil;
     [[NSNotificationCenter defaultCenter] removeObserver:self];
-    [prefix release];
+    LMTypeToFindReset(&find);
     [editor release];
     [originalFocus release];
     [super dealloc];
@@ -4105,7 +4106,7 @@ static LMTextMenu *activeTextMenu;
                            fromView:view];
     }
     LMTextMenuPane *pane = [self addMenu:menu commands:commands at:anchor];
-    if ([event type] == NSKeyDown) [pane step:1 from:-1 prefix:nil];
+    if ([event type] == NSKeyDown) [pane step:1 from:-1];
     NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
     for (NSString *name in [NSArray arrayWithObjects:NSWindowDidResignKeyNotification, NSWindowDidResizeNotification,
                              NSWindowWillCloseNotification, nil])
@@ -4120,7 +4121,7 @@ static LMTextMenu *activeTextMenu;
     NSPoint p = NSMakePoint(pane->opensLeft ? NSMinX(frame)-NSWidth(frame) : NSMaxX(frame),
                             NSMinY(frame)+[pane rowY:pane->hot]-LMMenuPad);
     LMTextMenuPane *child = [self addMenu:submenu commands:nil at:p];
-    if (keyboard) [child step:1 from:-1 prefix:nil];
+    if (keyboard) [child step:1 from:-1];
 }
 - (void)revealHover:(id)sender {
     LMTextMenuPane *pane = pending;
@@ -4173,6 +4174,13 @@ static LMTextMenu *activeTextMenu;
     LMTextMenuPane *pane = [[self subviews] lastObject];
     NSString *key = [event charactersIgnoringModifiers];
     unichar c = [key length] ? [key characterAtIndex:0] : 0;
+    BOOL typed;
+    NSInteger found = LMTypeToFindKey(&find, event, pane->hot, [pane->items count], paneTitle, pane, &typed);
+    if (typed) {
+        if (found >= 0) [pane highlight:found reveal:YES];
+        return YES;
+    }
+    LMTypeToFindReset(&find);
     if (c == 27 || c == NSLeftArrowFunctionKey || c == NSRightArrowFunctionKey) {
         NSUInteger count = [[self subviews] count];
         LMTextMenuPane *parent = count > 1 ? [[self subviews] objectAtIndex:count-2] : nil;
@@ -4183,23 +4191,13 @@ static LMTextMenu *activeTextMenu;
     } else if (c == NSDownArrowFunctionKey || c == NSUpArrowFunctionKey || c == NSHomeFunctionKey || c == NSEndFunctionKey) {
         NSInteger step = c == NSUpArrowFunctionKey || c == NSEndFunctionKey ? -1 : 1;
         NSInteger from = c == NSHomeFunctionKey || c == NSEndFunctionKey ? -1 : pane->hot;
-        [pane step:step from:from < 0 && step < 0 ? 0 : from prefix:nil];
+        [pane step:step from:from < 0 && step < 0 ? 0 : from];
     } else if (c == '\r' || c == ' ') {
         [self activate:pane keyboard:YES];
-    } else if (c >= 32 && c < 0xf700 && !([event modifierFlags] & (NSControlKeyMask|NSCommandKeyMask|NSAlternateKeyMask))) {
-        NSString *start = [event timestamp]-lastKey < LMMenuPrefix ? prefix : nil;
-        NSString *next = [(start ?: @"") stringByAppendingString:[key lowercaseString]];
-        [prefix release];
-        prefix = [next copy];
-        lastKey = [event timestamp];
-        [pane step:1 from:-1 prefix:prefix];
-        return YES;
-    } else {
+    } else if (!LMFindText(event) && !LMFindIsBackspace(event)) {
         [self dismiss:nil];
         return NO;
     }
-    [prefix release];
-    prefix = nil;
     return YES;
 }
 - (BOOL)consume:(NSEvent *)event {
@@ -4431,7 +4429,7 @@ static int lmFontWeightFromFont(NSFont *font) {
         timestamp:0 windowNumber:[window windowNumber] context:nil eventNumber:0 clickCount:1 pressure:1.0];
     LMTextMenu *popup = [[[LMTextMenu alloc] initWithFrame:NSZeroRect] autorelease];
     [popup open:nil editor:(id)source event:anchor documentMenu:menu];
-    if (viaKey && [[popup subviews] count]) [(LMTextMenuPane *)[[popup subviews] objectAtIndex:0] step:1 from:-1 prefix:nil];
+    if (viaKey && [[popup subviews] count]) [(LMTextMenuPane *)[[popup subviews] objectAtIndex:0] step:1 from:-1];
 }
 - (void)lumenShowCopyCue:(NSView *)source anchor:(NSRect)anchor {
     [LMCopyCue showIn:source anchor:anchor];
@@ -4722,6 +4720,13 @@ static BOOL lmIsInput(NSEvent *event) {
         BOOL consumed = [popup consume:event];
         [popup release];
         if (consumed) return;
+    }
+    // An open list of choices has the keys (kit/LumenChoice.h). A window with commands on bare keys, such as F or
+    // Space, would act on them in its own sendEvent: before the list sees them.
+    id focus = type == NSKeyDown ? [[event window] firstResponder] : nil;
+    if ([focus respondsToSelector:@selector(lumenTakesKey:)] && [focus lumenTakesKey:event]) {
+        [focus keyDown:event];
+        return;
     }
     if (type == NSScrollWheel) {
         if ([event respondsToSelector:@selector(lumenIsMomentum)] && [event lumenIsMomentum]) {

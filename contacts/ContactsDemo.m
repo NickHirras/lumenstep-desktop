@@ -880,6 +880,7 @@ static LMContactBarButton *contactBarButton(NSView *parent, NSString *name, NSSt
 - (void)triggerDetailTransition;
 - (NSRect)frameAt:(NSUInteger)index books:(BOOL)books;
 - (NSString *)labelAt:(NSUInteger)index books:(BOOL)books;
+- (NSString *)nameAt:(NSUInteger)index;
 - (void)selectIndex:(NSUInteger)i books:(BOOL)books enter:(BOOL)enter;
 - (void)commitEdits:(id)sender;
 - (void)beginEdit:(id)sender;

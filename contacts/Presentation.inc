@@ -79,6 +79,9 @@
     return NSMakeRect(9, [[rowPositions objectAtIndex:i] doubleValue], NSWidth([list bounds]) - 18, 47);
 }
 
+- (NSString *)nameAt:(NSUInteger)i {
+    return [self isOnlineMode] ? onlineRowTitle([onlineRows objectAtIndex:i]) : personName([visible objectAtIndex:i]);
+}
 - (NSString *)labelAt:(NSUInteger)i books:(BOOL)books {
     if (books) {
         NSDictionary *target = [sidebarTargets objectAtIndex:i], *src = [target objectForKey:@"source"];

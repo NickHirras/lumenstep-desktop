@@ -274,6 +274,47 @@ rm -f "$XDG_RUNTIME_DIR/lumen-appearance"
 ctrl q
 wait "$pid" || true
 
+# With more languages the list can be searched: several letters, no match, and back with Escape.
+more_languages=/tmp/WatchMoreLanguages
+rm -rf "$more_languages"
+mkdir -p "$more_languages"
+cp "$languages_state/list.m3u" "$more_languages/"
+for name in Albanian Arabic Armenian Bulgarian Croatian Czech Danish Dutch Estonian Finnish Georgian German \
+    Hebrew Hindi Hungarian Italian Japanese Polish Portuguese Romanian Serbian Slovak Slovenian Swedish Turkish; do
+    printf '#EXTINF:-1 tvg-language="%s" group-title="News",Channel in %s\n%s\n' "$name" "$name" \
+        http://127.0.0.1:18923/chaos/valid/index.m3u8
+done >> "$more_languages/list.m3u"
+languages_state=$more_languages
+# Opens the choice, types this, and takes a picture before Return.
+search_language() {
+    click "$1" "$2"
+    sleep .4
+    wtype -d 60 "$3"
+    shot "$4"
+    wtype -k Return
+    sleep .3
+}
+languages_run
+expect channel_count 30
+click 570 219
+shot languages-many
+wtype -d 60 zz
+shot languages-many-none
+wtype -k Return -s 200 -k Escape -s 200 -k Escape
+sleep .3
+expect language_filter ""
+search_language 570 219 gre languages-many-gre
+expect language_filter Greek
+expect visible_channel_count 2
+echo 'dark 3467cc 0' > "$XDG_RUNTIME_DIR/lumen-appearance"
+ctrl 2
+search_language 828 551 slove languages-many-guide-dark
+expect language_filter Slovenian
+expect visible_channel_count 1
+rm -f "$XDG_RUNTIME_DIR/lumen-appearance"
+ctrl q
+wait "$pid" || true
+
 # Seeded walkthrough into fresh state directory
 export LUMEN_TV_STATE_DIR="$LUMEN_TV_DATA_DIR"
 launch

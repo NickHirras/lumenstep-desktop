@@ -50,7 +50,7 @@ Run commands from the project root as a normal user. First builds need network a
 
 For user-facing changes, run the relevant [HIG acceptance tests](docs/hig/README.md#acceptance-tests) and [app walkthroughs](docs/hig/README.md#app-walkthroughs) with disposable data. Check pointer and keyboard paths, focus and accessibility, compact layouts, scaling, light and dark appearance, reduced motion and failure recovery as applicable. Exercise shared changes in a second consumer where available. Add or update regression coverage for changed behavior. Report the scenarios exercised and any gaps.
 
-- LumenKit and templates — edit docs/hig/tokens.json first and run `python3 kit/tokens.py` to refresh the public header. Keep kit/install-headers in sync. Run `./lumen kit-test` for form, reader, layout, lifetime and token checks and `projectcenter/run test` for the native create, design, save and run cycle.
+- LumenKit and templates — edit docs/hig/tokens.json first and run `python3 kit/tokens.py` to refresh the public header. Keep kit/install-headers in sync. Run `./lumen kit-test` for form, reader, layout, lifetime, typing to find and token checks and `projectcenter/run test` for the native create, design, save and run cycle.
 - Theme and example app — `./lumen build`, `./lumen test`
 - The `./lumen` script — `./lumen help` lists its commands and `./lumen help NAME` explains one. Describe a new or changed command, its parameters and what it needs in `lumen.help`. `python3 -B -m unittest desktop/test_launcher_help.py` fails when a command has no entry, or an entry no command.
 - Notes — run `./lumen notes-test` and then `bash notes/panes-test` and `bash notes/pen-test` for adaptive layout and pen input. See [Notes](notes/README.md).

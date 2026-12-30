@@ -30,6 +30,10 @@
 - (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i {
     return i < [[rowSelection keys] count] ? [surface labelAt:i books:books] : nil;
 }
+// Address books are a handful, and choosing one changes the page.
+- (NSString *)findTitleForRow:(NSUInteger)i {
+    return !books && i < [[rowSelection keys] count] ? [surface nameAt:i] : nil;
+}
 - (NSRect)rectForRow:(NSUInteger)i {
     return i < [[rowSelection keys] count] ? [surface frameAt:i books:books] : NSZeroRect;
 }
@@ -230,6 +234,8 @@
 }
 - (void)keyDown:(NSEvent *)event {
     if (![surface canBrowse]) { [super keyDown:event]; return; }
+    // Space inside a name, before it is the command to open.
+    if ([self findByTyping:event]) return;
     NSString *chars = [event charactersIgnoringModifiers];
     unichar key = [chars length] ? [chars characterAtIndex:0] : 0;
     NSInteger count = [[rowSelection keys] count], i = [rowSelection focusIndex];

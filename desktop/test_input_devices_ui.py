@@ -369,6 +369,41 @@ def check_absent_devices(d: Driver):
     print('verified tabs of absent devices: hidden, passed over, found by search, and back when plugged in')
 
 
+LAYOUTS = ('System default|Albanian|Arabic|Armenian|Belgian|Bulgarian|Croatian|Czech|Danish|Dutch|English (UK)|English (US)|'
+           'Estonian|Finnish|French|French (Canada)|Georgian|German|German (Switzerland)|Greek|Hebrew|Hungarian|Icelandic|Irish|'
+           'Italian|Japanese|Latvian|Lithuanian|Norwegian|Polish|Portuguese|Portuguese (Brazil)|Romanian|Serbian|Slovak|'
+           'Slovenian|Spanish|Spanish (Latin America)|Swedish|Turkish|Ukrainian').split('|')
+
+
+def check_long_layout_list(d: Driver):
+    """The real list of layouts is long. It is searched by typing, with nothing about it in Settings."""
+    d.resize(1040, 720)
+    push(d, inputs=sample_inputs(layoutNames=LAYOUTS, layout=LAYOUTS.index('English (US)')), extra=dict(page=INPUT_PAGE, tab=0))
+    for mode in ('light', 'dark'):
+        appearance(mode)
+        d.click('input.layout')
+        assert len(d.menu()) == len(LAYOUTS), d.menu()
+        d.node('Primary layout, type to search')
+        d.shot(f'layouts-{mode}')
+        d.type('ger')
+        assert d.menu() == ['German', 'German (Switzerland)'], d.menu()
+        d.node('Primary layout, search: ger, 2 matches')
+        d.shot(f'layouts-ger-{mode}')
+        # Escape gives the list back, then closes it. Nothing is chosen and Settings hears neither.
+        d.key('Escape')
+        assert len(d.menu()) == len(LAYOUTS), d.menu()
+        d.key('Escape')
+        assert d.menu() is None, d.menu()
+        assert not [m for m in d.messages(0.2) if 'input.layout' in str(m)]
+    appearance('light')
+    # A later word, by keyboard from the closed control, with Return.
+    d.type('brazil')
+    assert d.menu() == ['Portuguese (Brazil)'], d.menu()
+    sent = d.press('Return')
+    assert [m for m in sent if 'input.layout' in str(m) and str(LAYOUTS.index('Portuguese (Brazil)')) in str(m)], sent
+    print('verified searching a long list of layouts')
+
+
 def check_compact_and_dark(d: Driver):
     appearance('dark')
     push(d, extra=dict(page=INPUT_PAGE, tab=2))
@@ -480,6 +515,7 @@ if __name__ == '__main__':
         check_stylus_and_wireless_batteries(d)
         check_compact_and_dark(d)
         check_absent_devices(d)
+        check_long_layout_list(d)
     except AssertionError:
         d.shot('failure')
         raise

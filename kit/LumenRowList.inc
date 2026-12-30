@@ -6,6 +6,8 @@
 + (id)activeIn:(NSWindow *)window;
 @end
 
+static NSString *lmRowTitle(id owner, NSInteger index) { return [(LMRowList *)owner findTitleForRow:(NSUInteger)index]; }
+
 @implementation LMRowList
 - (NSUInteger)focusedRow { return [rowSelection focusIndex]; }
 - (id)initWithFrame:(NSRect)frame {
@@ -25,6 +27,7 @@
 }
 - (void)dealloc {
     if (lmHoverTracking) [self removeTrackingRect:lmHoverTracking];
+    LMTypeToFindReset(&lmFind);
     [rowSelection release];
     [super dealloc];
 }
@@ -169,7 +172,19 @@
 - (BOOL)lumenAccessibilityActivateAtIndex:(NSUInteger)i {
     return [self lumenAccessibilityFocusAtIndex:i] && [self activateRow:i];
 }
+- (NSString *)findTitleForRow:(NSUInteger)i { return nil; }
+- (BOOL)findByTyping:(NSEvent *)event {
+    NSUInteger count = [[rowSelection keys] count], focus = [rowSelection focusIndex];
+    NSInteger from = focus == NSNotFound ? -1 : (NSInteger)focus;
+    if (!count || ![self findTitleForRow:MAX(0, from)]) return NO;
+    BOOL used;
+    NSInteger to = LMTypeToFindKey(&lmFind, event, from, count, lmRowTitle, self, &used);
+    if (!used) LMTypeToFindReset(&lmFind);
+    else if (to != from && [self lumenAccessibilityFocusAtIndex:to]) [self selectRow:to];
+    return used;
+}
 - (void)keyDown:(NSEvent *)event {
+    if ([self findByTyping:event]) return;
     NSString *chars = [event charactersIgnoringModifiers];
     unichar c = [chars length] == 1 ? [chars characterAtIndex:0] : 0;
     NSUInteger i = [rowSelection focusIndex];

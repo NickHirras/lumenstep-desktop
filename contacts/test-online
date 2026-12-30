@@ -1,6 +1,8 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
 set -euo pipefail
+# uutils tail cannot watch the container device /dev/null on every host.
+empty=$(mktemp)
 
 mkdir -p /work/build/contacts/LumenContacts.app/Resources
 cp -r /source/kit /source/contacts /work/
@@ -30,7 +32,7 @@ wait_log() {
 
 # Contacts has left, and without an error.
 left_contacts() {
-    timeout 5 tail --pid="$app_pid" -f /dev/null
+    timeout 5 tail --pid="$app_pid" -f "$empty"
     wait "$app_pid"
 }
 

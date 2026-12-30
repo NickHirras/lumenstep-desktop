@@ -33,11 +33,16 @@
     NSArray *itemIDs;
     NSMutableArray *itemRects;
     NSInteger highlight;
+    LMTypeToFind find;
 }
 - (void)presentFrom:(LMFloatingAction *)source entries:(NSArray *)items;
 - (void)computeGeometry;
 - (void)dismiss:(BOOL)restoreFocus;
 @end
+
+static NSString *lmFloatingTitle(id owner, NSInteger index) {
+    return ((LMFloatingMenuEntry *)[(NSArray *)owner objectAtIndex:index])->title;
+}
 
 @implementation LMFloatingMenuOverlay
 - (BOOL)isFlipped { return YES; }
@@ -49,6 +54,7 @@
     [entries release];
     [itemIDs release];
     [itemRects release];
+    LMTypeToFindReset(&find);
     [super dealloc];
 }
 - (void)presentFrom:(LMFloatingAction *)source entries:(NSArray *)items {
@@ -172,6 +178,13 @@
     NSInteger n = (NSInteger)[entries count];
     if (!n) { [self dismiss:YES]; return; }
     if (c == 27) { [self dismiss:YES]; return; }
+    BOOL typed;
+    NSInteger found = LMTypeToFindKey(&find, event, highlight, n, lmFloatingTitle, entries, &typed);
+    if (typed) {
+        [self lumenAccessibilityFocusAtIndex:(NSUInteger)found];
+        return;
+    }
+    LMTypeToFindReset(&find);
     if (c == '\r' || c == '\n' || c == ' ') {
         if (![event isARepeat]) [self activateIndex:highlight];
         return;

@@ -128,6 +128,7 @@ enum {
     LMLayoutKeypadMax = 960,
     LMLayoutKeyRowMax = 88,
     LMLayoutReadingColumns = 72,
+    LMLayoutChoiceSearch = 20,
     LMLayoutCompactMin = 320,
     LMLayoutPageInset = 24,
     LMLayoutCompactInset = 16,

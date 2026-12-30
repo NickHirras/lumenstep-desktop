@@ -1,6 +1,8 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
 set -euo pipefail
+# uutils tail cannot watch the container device /dev/null on every host.
+empty=$(mktemp)
 mkdir -p /tmp/Fault.bundle/Resources
 echo '{ NSExecutable = Fault; NSPrincipalClass = ContactSaveFixture; }' >/tmp/Fault.bundle/Resources/Info-gnustep.plist
 gcc $(gnustep-config --objc-flags) -shared -o /tmp/Fault.bundle/Fault /demo/FailSave.m $(gnustep-config --base-libs)
@@ -53,7 +55,7 @@ xdotool key ctrl+shift+z sleep .5
 expect_count 11
 shot redeleted
 xdotool key ctrl+w
-timeout 5 tail --pid="$pid" -f /dev/null
+timeout 5 tail --pid="$pid" -f "$empty"
 wait "$pid"
 path=$(/tmp/recovery age)
 open_contacts
@@ -96,7 +98,7 @@ grep -q 'Contact saved: Recovered Morgan' more.log
 # Frictionless close mid-edit saves draft silently and restores on relaunch.
 xdotool key ctrl+e sleep .4 type --delay 40 MidClose
 xdotool key ctrl+w
-timeout 5 tail --pid="$pid" -f /dev/null
+timeout 5 tail --pid="$pid" -f "$empty"
 wait "$pid"
 if grep -q 'Contacts close deferred' more.log; then exit 1; fi
 open_contacts
@@ -109,7 +111,7 @@ grep -q 'Contact saved: MidClose Morgan' more.log
 xdotool key ctrl+n sleep .4 type --delay 40 NewClose
 sleep .3
 kill -TERM "$pid"
-timeout 5 tail --pid="$pid" -f /dev/null
+timeout 5 tail --pid="$pid" -f "$empty"
 wait "$pid"
 grep -aq NewClose "$path"
 open_contacts
@@ -121,7 +123,7 @@ if grep -aq NewClose "$path"; then exit 1; fi
 click 90 700
 xdotool type --delay 45 'DraftList'
 xdotool sleep .15 key ctrl+q
-timeout 5 tail --pid="$pid" -f /dev/null
+timeout 5 tail --pid="$pid" -f "$empty"
 wait "$pid"
 open_contacts
 shot list-draft-restored
@@ -129,7 +131,7 @@ grep -q 'Recovered list draft: DraftList' more.log
 xdotool key Return sleep .35
 grep -q 'Group created: DraftList' more.log
 xdotool key ctrl+w
-timeout 5 tail --pid="$pid" -f /dev/null
+timeout 5 tail --pid="$pid" -f "$empty"
 wait "$pid"
 open_contacts
 test "$(grep -c 'Recovered list draft: DraftList' more.log)" -eq 1
@@ -143,7 +145,7 @@ shot checkpoint-failure
 xdotool key Escape sleep .35
 kill -0 "$pid"
 xdotool key ctrl+w sleep .4 key Tab sleep .2 key space
-timeout 5 tail --pid="$pid" -f /dev/null
+timeout 5 tail --pid="$pid" -f "$empty"
 wait "$pid"
 rmdir "$path"
 mv "$path.saved" "$path"
@@ -151,7 +153,7 @@ open_contacts
 click 896 114
 expect_count 11
 xdotool key ctrl+w
-timeout 5 tail --pid="$pid" -f /dev/null
+timeout 5 tail --pid="$pid" -f "$empty"
 wait "$pid"
 /tmp/recovery age
 cp "$path" /tmp/pristine
@@ -167,11 +169,11 @@ for kind in "${cases[@]}"; do
     click 310 174
     shot after-loss
     xdotool key ctrl+w
-    timeout 5 tail --pid="$pid" -f /dev/null
+    timeout 5 tail --pid="$pid" -f "$empty"
     wait "$pid"
     open_contacts
     click 677 305
-    timeout 5 tail --pid="$pid" -f /dev/null
+    timeout 5 tail --pid="$pid" -f "$empty"
     wait "$pid"
     cmp "$path" /tmp/expected
 done
@@ -199,7 +201,7 @@ expect_count $((count-1))
 xdotool key ctrl+z sleep .6
 expect_count "$count"
 xdotool key ctrl+w
-timeout 5 tail --pid="$pid" -f /dev/null
+timeout 5 tail --pid="$pid" -f "$empty"
 wait "$pid"
 # Drafts share the store with Trash. A full one never stops a save on this computer.
 cp /tmp/pristine "$path"
@@ -222,7 +224,7 @@ xdotool key Escape sleep .4
 kill -0 "$pid"
 /tmp/recovery untouched
 xdotool key ctrl+w sleep .5 key Tab sleep .2 key space
-timeout 5 tail --pid="$pid" -f /dev/null
+timeout 5 tail --pid="$pid" -f "$empty"
 wait "$pid"
 /tmp/recovery draftKept
 open_contacts
@@ -231,7 +233,7 @@ xdotool key ctrl+s sleep .8
 test "$(saved)" -eq $((before+2))
 grep 'Contact saved:' more.log | tail -1 | grep Rosalind
 xdotool key ctrl+w
-timeout 5 tail --pid="$pid" -f /dev/null
+timeout 5 tail --pid="$pid" -f "$empty"
 wait "$pid"
 cp /tmp/book "$book"
 
@@ -245,7 +247,7 @@ expect_count $((count-1))
 xdotool key ctrl+z sleep .8
 expect_count "$count"
 xdotool key ctrl+w
-timeout 5 tail --pid="$pid" -f /dev/null
+timeout 5 tail --pid="$pid" -f "$empty"
 wait "$pid"
 
 # Photos that would crash GNUstep are left out, and the names stay.
@@ -255,7 +257,7 @@ xdotool key Down sleep .2 key Down sleep .3
 shot damaged-photos
 kill -0 "$pid"
 xdotool key ctrl+w
-timeout 5 tail --pid="$pid" -f /dev/null
+timeout 5 tail --pid="$pid" -f "$empty"
 wait "$pid"
 
 # An address book that cannot be read is said to be, and never written over.
@@ -286,13 +288,13 @@ shot phone-only
 grep -q 'Contact saved: 5550142' more.log
 cmp "$(dirname "$book")"/AddressBook.unreadable-*.plist /tmp/damaged
 xdotool key ctrl+w
-timeout 5 tail --pid="$pid" -f /dev/null
+timeout 5 tail --pid="$pid" -f "$empty"
 wait "$pid"
 open_contacts
 expect_count 1
 if [[ $(grep -c 'Contacts unreadable' more.log) != 1 ]]; then exit 1; fi
 xdotool key ctrl+w
-timeout 5 tail --pid="$pid" -f /dev/null
+timeout 5 tail --pid="$pid" -f "$empty"
 wait "$pid"
 if grep -Ei 'exception|unrecognized selector' more.log; then exit 1; fi
 echo 'Local save rejection, retry, undo, redo, Trash expiry, draft recovery, protected files and a damaged address book passed'

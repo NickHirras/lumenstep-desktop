@@ -58,17 +58,6 @@ static NSString *LMSetupTitle(NSString *title, NSFont *font, CGFloat width) {
     return [title stringByReplacingCharactersInRange:last withString:[NSString stringWithFormat:@"%C", (unichar)0x00a0]];
 }
 
-// Compare without case or accents, so "zurich" finds "Zürich".
-static NSString *LMSetupFold(NSString *text) {
-    NSMutableString *folded = [[[text ?: @"" decomposedStringWithCanonicalMapping] mutableCopy] autorelease];
-    NSCharacterSet *marks = [NSCharacterSet nonBaseCharacterSet];
-    for (NSUInteger i = [folded length]; i-- > 0;) {
-        if ([marks characterIsMember:[folded characterAtIndex:i]])
-            [folded deleteCharactersInRange:NSMakeRange(i, 1)];
-    }
-    return [folded lowercaseString];
-}
-
 static void LMSetupAnnounce(NSView *view, NSString *text) {
     if ([text length]) NSAccessibilityPostNotificationWithUserInfo(view,
         NSAccessibilityAnnouncementRequestedNotification,
@@ -752,7 +741,7 @@ static void LMOptionGridMeasure(CGFloat width, NSUInteger *across, CGFloat *side
 - (void)lmFilter {
     NSString *typed = [[search stringValue] stringByTrimmingCharactersInSet:
         [NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    NSString *query = LMSetupFold(typed);
+    NSString *query = LMFindFold(typed);
     NSArray *words = [query length] ? [query componentsSeparatedByString:@" "] : nil;
     NSMutableArray *found = [NSMutableArray array];
     if (source) {
@@ -762,7 +751,7 @@ static void LMOptionGridMeasure(CGFloat width, NSUInteger *across, CGFloat *side
     for (LMOption *option in source ? nil : all) {
         BOOL match = YES;
         if (words) {
-            NSString *hay = LMSetupFold([NSString stringWithFormat:@"%@ %@ %@ %@", option->title ?: @"",
+            NSString *hay = LMFindFold([NSString stringWithFormat:@"%@ %@ %@ %@", option->title ?: @"",
                 option->detail ?: @"", option->note ?: @"", option->terms ?: @""]);
             for (NSString *word in words) {
                 if ([word length] && [hay rangeOfString:word].location == NSNotFound) { match = NO; break; }

@@ -456,12 +456,6 @@ static void LWDrawChannelBadgeArt(NSRect rect, LWChannel *channel, CGFloat radiu
         NSUInteger mods = [event modifierFlags];
         BOOL inText = [[self firstResponder] isKindOfClass:[NSText class]];
 
-        // An open list of languages takes every key: F goes to French, Escape closes it.
-        if (root && [root->languageChoice accessibilityExpanded]) {
-            [super sendEvent:event];
-            return;
-        }
-
         if (root && root->sourceSheet && ![root->sourceSheet isHidden]) {
             if (k == 27) {
                 [c dismissSourceSheet:self];

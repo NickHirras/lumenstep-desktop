@@ -3,6 +3,7 @@
 #import "LumenAccessibleCollection.h"
 #import "LumenSelection.h"
 #import "LumenMotion.h"
+#import "LumenTypeToFind.h"
 
 // A single-selection, drawn list. Publish the model before notifying clients.
 // Section headings are not rows. The owner decides what activation opens.
@@ -17,6 +18,7 @@
     LMSpring lmHoverWash;
     NSTimeInterval lmHoverRequested;
     NSTrackingRectTag lmHoverTracking;
+    LMTypeToFind lmFind;
 }
 // A selected key that is no longer among the rows selects nothing, and the
 // arrow keys go on from its neighbor. After the person's own delete pass the
@@ -30,6 +32,11 @@
 - (void)requestFrame:(NSTimeInterval *)requested;
 // The row the keyboard is on, or NSNotFound.
 - (NSUInteger)focusedRow;
+// The name that typing goes to a row by. nil for every row, as it is unless overridden, leaves letters to the
+// window: to its commands, or to a search field that takes them.
+- (NSString *)findTitleForRow:(NSUInteger)i;
+// YES when the key was typing. keyDown: asks this. A list that keeps Space for a command asks it first.
+- (BOOL)findByTyping:(NSEvent *)event;
 // Override these five hooks. NSNotFound requests deselection.
 - (NSString *)accessibilityLabel;
 - (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i;

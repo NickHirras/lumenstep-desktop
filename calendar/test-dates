@@ -1,6 +1,8 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
 set -euo pipefail
+# uutils tail cannot watch the container device /dev/null on every host.
+empty=$(mktemp)
 cd /out
 export LUMEN_PERSONAL=1 LUMEN_CALENDAR_TEST_DATE=1 LUMEN_CALENDAR_SERIES=1
 export XDG_RUNTIME_DIR=/tmp/dates
@@ -16,7 +18,7 @@ quit() {
     # Xvfb uses GNUstep's Alt command modifier. Exercise a normal quit
     # and require a clean exit before reading the store on relaunch.
     xdotool windowfocus "$win" key alt+q
-    timeout 5 tail --pid="$pid" -f /dev/null
+    timeout 5 tail --pid="$pid" -f "$empty"
     wait "$pid"
 }
 editor() {
@@ -48,7 +50,7 @@ xdotool key Return
 # Require a clean exit, then verify the exception was committed exactly once.
 timeout 3 bash -c 'until grep -q "Calendar tracking Return" dates.log; do sleep .01; done'
 kill -TERM "$pid"
-timeout 5 tail --pid="$pid" -f /dev/null
+timeout 5 tail --pid="$pid" -f "$empty"
 wait "$pid"
 grep -q 'selected 2026-12-14, Third session' dates.log
 launch series

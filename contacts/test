@@ -80,6 +80,14 @@ click 301 248
 grep -q 'Contact selected: Cameron Blake' run.log
 xdotool key Down sleep .15
 grep -q 'Contact selected: Daniel Brooks' run.log
+# Letters add up to a name in the list. After a pause another begins.
+xdotool type --delay 65 'miles m'
+xdotool sleep 1
+[[ $(grep 'Contact selected' run.log | tail -1) == *'Miles Morgan'* ]]
+import -window "$win" typed.png
+xdotool type --delay 65 'dan'
+xdotool sleep .25
+[[ $(grep 'Contact selected' run.log | tail -1) == *'Daniel Brooks'* ]]
 click 317 50
 xdotool type --delay 65 'maya'
 xdotool sleep .25

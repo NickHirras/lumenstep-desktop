@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Runs inside the test container. HOME, the session bus directory and the hub are all private fixtures.
 set -euo pipefail
+# uutils tail cannot watch the container device /dev/null on every host.
+empty=$(mktemp)
 cd /out
 root=$(mktemp -d /tmp/lumen-cal-online.XXXXXX)
 export XDG_RUNTIME_DIR=$root/runtime LUMEN_RUN=$root/run LUMEN_INSTALLED=1 LUMEN_PERSONAL=1 LUMEN_CALENDAR_TEST_DATE=1
@@ -337,7 +339,7 @@ if xdotool search --onlyvisible --name '^Edit event$' >/dev/null 2>&1; then
 fi
 write_count 5
 xdotool windowfocus "$win" key alt+q
-timeout 5 tail --pid="$app" -f /dev/null
+timeout 5 tail --pid="$app" -f "$empty"
 wait "$app"
 
 launch run-draft.log
@@ -349,7 +351,7 @@ xdotool windowfocus "$ed" key Escape sleep .4
 waitlog run-draft.log 'Calendar draft discarded:'
 write_count 5
 xdotool windowfocus "$win" key alt+q
-timeout 5 tail --pid="$app" -f /dev/null
+timeout 5 tail --pid="$app" -f "$empty"
 wait "$app"
 
 # An edit whose event is gone, then whose calendar is gone, is still shown. Nothing is saved
