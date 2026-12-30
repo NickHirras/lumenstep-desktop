@@ -2715,10 +2715,11 @@ static CGFloat lumenLogicalMaxX(NSRect band, NSRect frame, BOOL rtl)
     if (showHistoryToggle) {
         if (!narrow) {
             CGFloat y = NSMinY(band) + 8.0;
-            BOOL showHistLabel = (w >= 900.0);
-            CGFloat histW = showHistLabel ? 84.0 : 32.0;
+            // The view switcher was just laid out. History keeps its label exactly as long as the switcher keeps its own.
+            BOOL labeledViews = ![viewSegments isHidden] && NSWidth([viewSegments frame]) > 112.0;
+            CGFloat histW = labeledViews ? 84.0 : 32.0;
             [historyButton configure:@"Browse File History (Ctrl+Y)"
-                               label:(showHistLabel ? @"History" : @"")
+                               label:(labeledViews ? @"History" : @"")
                             selected:historyActive
                              palette:p];
 
@@ -2732,7 +2733,7 @@ static CGFloat lumenLogicalMaxX(NSRect band, NSRect frame, BOOL rtl)
                 NSString *restLabel = (restCount > 1) ? @"Restore Selected" : @"Restore";
                 CGFloat restW = (restCount > 1) ? 164.0 : 128.0;
                 // Keep viewSegments compact icon-only while History bar is open to give generous room.
-                if (![viewSegments isHidden] && NSWidth([viewSegments frame]) > 112.0) {
+                if (labeledViews) {
                     CGFloat segEnd = lumenLogicalMaxX(band, [viewSegments frame], rtl);
                     CGFloat segX = segEnd - 108.0;
                     [viewSegments setFrame:LMLogicalRect(band, NSMakeRect(segX, y, 108.0, LMSizeControl), rtl)];
@@ -2903,6 +2904,9 @@ static CGFloat lumenLogicalMaxX(NSRect band, NSRect frame, BOOL rtl)
     if (getenv("LUMEN_FILES_TEST")) {
         if (historyButton && ![historyButton isHiddenOrHasHiddenAncestor])
             filesLogButton(@"HistToggle", historyButton);
+        if (!narrow && historyButton && ![historyButton isHidden])
+            NSLog(@"FilesToolbar: width=%.0f history=%d views=%d on=%d", w, [[historyButton title] length] > 0,
+                  [[[viewSegments buttonAtIndex:0] title] length] > 0, historyActive);
         if (restoreHistoryButton && ![[restoreHistoryButton primaryButton] isHiddenOrHasHiddenAncestor])
             filesLogButton(@"HistRestore", [restoreHistoryButton primaryButton]);
         if (restoreHistoryButton && ![[restoreHistoryButton menuButton] isHiddenOrHasHiddenAncestor])

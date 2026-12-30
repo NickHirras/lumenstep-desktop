@@ -8,6 +8,7 @@
 # - Compare with Current… (LMComparison) on a modified text file
 # - 1-click Restore of a deleted file -> return to Now, selected, toast, Ctrl+Z undo
 # - Collision Restore -> Keep Both default, and Replace + Ctrl+Z undo
+# - History and the view switcher drop their toolbar labels at the same width
 # - Light, Dark, 320px compact width (overlap=0 clipped=0), and Reduce Motion (0 ms)
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -19,7 +20,7 @@ case "$mode" in
     *) echo "LUMEN_TEST_APPEARANCE must be light or dark" >&2; exit 2 ;;
 esac
 rm -rf "$out"
-mkdir -p "$out"
+mkdir -p "$out" build/files
 
 if [[ ! -f build/Lumen.theme/Lumen ]]; then
     ./lumen build
@@ -131,6 +132,8 @@ run_session() {
     <default/>
     <keybind key="F9"><action name="MoveTo" x="40" y="40"/></keybind>
     <keybind key="F10"><action name="ResizeTo" width="320" height="602"/></keybind>
+    <keybind key="F11"><action name="ResizeTo" width="980" height="640"/></keybind>
+    <keybind key="F12"><action name="ResizeTo" width="1280" height="640"/></keybind>
   </keyboard>
   <windowRules>
     <windowRule identifier="LumenFiles" title="*">
@@ -443,10 +446,28 @@ if [[ $LUMEN_TEST_APPEARANCE == light ]]; then
     grim -g "${WIN_X},${CONTENT_Y} 320x580" /out/files-history-compact.png
 fi
 
+# 6. Back in the ordinary toolbar, History loses and regains its label together with the view switcher.
+wtype -M ctrl -k y -m ctrl
+sleep .5
+toolbar_at() {
+    local key=$1 want=$2 picture=$3
+    wkey -k "$key"
+    wkey -k F9
+    sleep .6
+    grep "FilesToolbar:" /out/files.log | tail -1 | tee -a /out/toolbar.log | grep -Fq "$want" || {
+        echo "Toolbar should read: $want" >&2
+        return 1
+    }
+    grim -g "${WIN_X},${CONTENT_Y} $picture" "/out/files-toolbar-$key.png"
+}
+toolbar_at F12 "width=1280 history=1 views=1 on=0" 1280x600
+toolbar_at F11 "width=980 history=0 views=0 on=0" 980x600
+toolbar_at F12 "width=1280 history=1 views=1 on=0" 1280x600
+
 echo "ALL HISTORY UI CHECKS PASSED ($LUMEN_TEST_APPEARANCE)" > /out/passed
 INNER
         chmod +x /tmp/run-inside.sh
-        timeout 120 dbus-run-session -- "$compositor" -C /tmp/labwc-cfg -S "bash /tmp/run-inside.sh" 2>/out/labwc.log || true
+        LD_LIBRARY_PATH=/opt/lumen timeout 120 dbus-run-session -- "$compositor" -C /tmp/labwc-cfg -S "bash /tmp/run-inside.sh" 2>/out/labwc.log || true
         test -s /out/passed && cat /out/passed || {
             echo "history-ui-test ($LUMEN_HISTORY_SUB) FAILED" >&2
             tail -40 /out/inner.log >&2 || true
