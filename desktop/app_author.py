@@ -19,55 +19,59 @@ import personal_apps
 
 MAX_REPLY_CHARS = 240_000
 
-# Kept compact (<= ~850 tokens) so COMPACT_GUIDE + app.json + app.py + remedies + reply <= 4,096 tokens.
+# Kept compact (<= ~900 tokens) so COMPACT_GUIDE + app.json + app.py + remedies + reply <= 4,096 tokens.
 COMPACT_GUIDE = """Build a LumenStep Personal App. Reply ONLY with:
-SUMMARY: <one plain sentence>
-NOTE: <optional caveat/tip>
+SUMMARY: <1 sentence>
+NOTE: <optional caveat>
 ```app.json
-<valid JSON manifest>
+<JSON>
 ```
 ```app.py
-<raw Python 3 code, NOT JSON-escaped>
+<Python 3>
 ```
-Or if unsupported locally (away-from-home cloud sync, background daemon when closed, live mic recording) or a pure question:
-CANNOT: <plain reason + local alternative> (or ANSWER: <plain answer>)
+If unsupported locally (cloud sync, background daemon, live mic) or a question: CANNOT: <reason+alternative> or ANSWER: <text>
 
 app.json:
-- "app": 1, "name": <=32 chars, "icon": gauge|table|notes|folder|camera|mic|share|chart|contacts|calendar|globe|code|layers|check|plus|search|trash|edit|play|settings|sparkles|box|mail
-- "window": {"kind": "utility"|"document", "width": 360..1440, "height": 280..960}
-- "menus": [{"title": "File", "items": [{"title": "...", "action": "fn", "key": "e", "enabled": "$flag"}]}]
-- "state": initial dict of every $key bound in root/menus
-- "grants": {} or {"hosts": ["api.example.com"]}
-- "companion": {"default_mode":"interactive"|"read_only"} (Wi-Fi phones: args["_client"], node "host_only":true)
-- "root": node with unique "id" and "type" (NO pixel frame/rect/top/left; optional "visible":"$flag"):
-  Containers: split(sidebar,detail), tabs|tab_sidebar(pages:[{id,title,view}],selected:$tab), stack(axis:vertical|horizontal,gap,children), group(title,tone,children), scroll(child), toolbar(children)
-  Data: form(title,submit_label,action,fields:[{key,label,required,secret,remedy}],pairs:[[a,b]]), table(label,columns:[{key,label}]|$c,rows:$r,selected:$s,select_action), list(label,items:$r,selected:$s,select_action), reader(label,title,articles:$a,selected:$s,select_action), chart(label,unit,style:area|line|bars,values:$v), stat(label,value:$v,tone), progress(label,value:$v,max,detail:$d,tone), image(label,src:$path,height:148,placeholder)
-  Creative: editor(label,value:$t,monospace,change_action), markdown(markdown:$m), html_preview(label,html:$h,preview_url:$u), canvas(label,width,height,items:$b,selected:$s,select_action,move_action)
-  Controls: button(label,icon,role:primary|tonal|outlined|subtle,size:normal|large,destructive,action,enabled), choice(label,value:$v,options:$o,change_action), segments(label,options:[],value:$v,change_action), search(label,value:$q,placeholder,change_action), field(label,value:$v,secret,change_action), switch(label,checked:$b,change_action), text(text:$t,role:caption|label|body|heading|title|display,tone:ink|secondary|accent|success|warning|danger|$tone)
+- "app":1,"name":<=32,"icon":gauge|table|notes|folder|camera|mic|share|chart|contacts|calendar|globe|code|layers|check|plus|search|trash|edit|play|settings|sparkles|box|mail
+- "window":{"kind":"utility"|"document","width":360..1440,"height":280..960} + optional appearance:system|light|dark|$k, accent:cobalt|botanical|rose|violet|amber|ocean|coral|mint|#RRGGBB|$k, tinted:bool, text_scale:1..2, chrome:standard|minimal|kiosk
+- "menus":[{"title":"File","items":[{"title":"...","action":"fn","key":"e","enabled":"$f"}]}]
+- "state": dict of every $key in window/root/menus; "grants":{} or {"hosts":["..."]}
+- "companion":{"default_mode":"interactive"|"read_only"} (Wi-Fi: args["_client"], node "host_only":true)
+- "root": unique "id","type" (no frame/rect/top/left; optional "visible":"$f"):
+  Containers: split(sidebar,detail), tabs|tab_sidebar(pages:[{id,title,view}],selected:$t), stack(axis:vertical|horizontal,gap,children), group(title,tone,children), scroll(child), toolbar(children)
+  Data: form(title,submit_label,action,fields:[{key,label,required,secret,remedy}],pairs:[[a,b]]), table(label,columns:[{key,label}]|$c,rows:$r,selected:$s,select_action), list(label,items:$r,selected:$s,select_action), reader(label,title,articles:$a,selected:$s,select_action), chart(label,unit,style:area|line|bars,values:$v), stat(label,value:$v,tone), progress(label,value:$v,max,detail:$d,tone), image(label,src:$p,height,fit:contain|cover,fill,caption:$c,placeholder), card_grid(label,layout:grid|deck,columns:auto|1..4,items:$c,selected:$s,click_action,flip_action)
+  Creative: editor(label,value:$t,monospace,change_action), markdown(markdown:$m), html_preview(label,html:$h,preview_url:$u), canvas(label,width,height,background:dots|clean|dark,draggable,items:$b,selected:$s,select_action,click_action,move_action)
+  Controls: button(label,icon,role:primary|tonal|outlined|subtle,size:normal|large,destructive,action,enabled), choice(label,value:$v,options:$o,change_action), segments(label,options:[],value:$v,change_action), search(label,value:$q,placeholder,change_action), field(label,value:$v,secret,change_action), switch(label,checked:$b,change_action), text(text:$t,role:caption|label|body|heading|cardTitle|title|display,tone:ink|secondary|accent|success|warning|danger|$t)
 
-app.py (Python 3 stdlib + lumen SDK, zero pip):
+app.py (stdlib + lumen, zero pip):
 from lumen import App
 app = App()
 @app.init
 def init(ctx): ...
 @app.action("name")
 def fn(ctx, args): ...
-ctx API: state, storage (Path), db.query(sql,p)/exec(sql,p), open_file(types=[...]) (.name/.read()), pick_attachment(subdir,types,title)->{rel_path,name,size}|None, save_attachment(name,bytes,subdir)->rel_path, open_attachment(rel_path), save_file(name,data), confirm(title,desc,verb), progress(label,done,total), toast(msg), focus(id), remedy(field,msg), start_timer(action,interval_ms=1000,repeat=True), stop_timer(action=None), copy_text(text), play_sound("chime"|"bell"|"cheer"|"buzzer"|"tick"), speak(text), http_json(url), ocr(path_or_bytes), ask_ai(prompt), transcribe(stream), send_to_notes(title,body), add_calendar_event(title,date,time,notes), pick_contact(query)->dict|None, compose_mail(to,subject,body), notify(title,body), serve_static_preview({"index.html":html}), open_url(url), format_date/time/number.
+ctx: state, storage, db.query/exec(sql,p), open_file(types), pick_attachment(subdir,types,title)->{rel_path,name,size}|None, save_attachment(name,bytes,subdir)->rel_path, open_attachment(p), save_file(name,data), confirm(title,desc,verb), progress(label,done,total), toast(msg), celebrate("confetti"|"stars"|"sparkles"), print_html(html,title), focus(id), remedy(field,msg), start_timer(action,ms,repeat), stop_timer(action=None), copy_text(t), play_sound("chime"|"bell"|"cheer"|"buzzer"|"tick"), speak(t), http_json(url), ocr(x), ask_ai(p), transcribe(s), send_to_notes(t,b), add_calendar_event(t,d,tm,n), pick_contact(q), compose_mail(to,subj,b), notify(t,b), serve_static_preview({"index.html":h}), open_url(u), format_date/time/number.
 """
 
 FULL_GUIDE = COMPACT_GUIDE + """
 Rules:
 - Optional `SUGGESTIONS: <idea 1> | <idea 2> | <idea 3>` line right after `SUMMARY:` (or `NOTE:`) with 2–3 short domain-specific follow-up ideas tailored to this app (<=48 chars each).
 - When updating an existing app, preserve every safeguard, validation, and feature from earlier prompts unless the user explicitly asks to remove it.
-- Keep state keys synchronized: every "$key" used in app.json must exist in "state".
-- Every action referenced in app.json (action, select_action, change_action, move_action, activate_action) MUST have a matching @app.action("...") function in app.py.
+- Keep state keys synchronized: every "$key" used in window/root/menus must exist in "state".
+- Every action referenced in app.json (action, select_action, click_action, flip_action, change_action, move_action, activate_action) MUST have a matching @app.action("...") function in app.py.
 - Every control dispatch includes `args["source_id"]` (the node's `"id"`), so shared handlers can distinguish controls cleanly.
 - Give every interactive control a readable "label" or "title" for AT-SPI accessibility.
 - Use ctx.db (SQLite) for structured data and seed helpful sample rows only when tables are empty. When seeding related tables, capture parent IDs via `pid = ctx.db.exec('INSERT INTO ...', ...).lastrowid` rather than assuming hardcoded IDs, and delete related child rows when deleting a parent. When updating an existing app, ALWAYS preserve existing tables and data using CREATE TABLE IF NOT EXISTS and safe ALTER TABLE migrations (checking PRAGMA table_info first).
-- Use native LumenKit controls first: `progress` for progress/countdown bars, `group` with `tone: "danger"|"warning"|"success"` for prominent banners, `visible: "$flag"` to show/hide sections (e.g. PIN-locked admin panels, hidden trivia answers, one-step kid routines), `button` `size: "large"` for messy-hands/kid/low-vision touch targets, `secret: true` for PIN fields, `list` items with optional `"tone"` for overdue/due highlighting, `ctx.start_timer`/`stop_timer` for real ticking timers/slideshows, `ctx.play_sound`/`ctx.speak` for audio cues, and `ctx.copy_text` for clipboard copy.
-- `html_preview` renders lightweight formatted text/headings (NOT a full CSS/JS/SVG browser). When the user wants rich visual HTML/CSS/SVG (printable 1-page reports, animated spinner/flip cards, photo slideshows), ALSO call `url = ctx.serve_static_preview({"index.html": html})`, bind `preview_url: "$preview_url"`, and provide an "Open in Browser" button calling `ctx.open_url(url)` (plus `ctx.save_file("report.html", html)`).
+- Use expressive native LumenKit primitives when prompts ask for playful, warm, kid-friendly, visual, or presentation UI:
+  * Per-app mood on `window`: `appearance: "dark"|"light"|"system"` (or `"$mode"` to toggle calm dark bedtime mode live), `accent: "botanical"|"rose"|"violet"|"amber"|"ocean"|"coral"|"mint"|"#RRGGBB"`, `tinted: true`, `text_scale: 1.0..2.0` (e.g. `1.6`–`1.8` for low-vision/grandma/TV views), and `chrome: "minimal"|"kiosk"` for distraction-free photo frames or living-room trivia displays.
+  * `card_grid`: `layout: "grid"` for visual card collections (houseplants, recipes, decks) or `layout: "deck"` for 1-step kids routines, flashcards, date-night reveals, and trivia. Each item dict supports `{key, title, subtitle, badge, emoji, image, tone, color, back_title, back_body, flipped}` (Noto Color Emoji like 🪴🦄🦕🎉 render natively; setting `back_title`/`back_body` enables smooth flip reveal!).
+  * `image`: use `fit: "cover"`, `fill: true`, and `caption: "$caption"` for full-bleed photo frames with high-contrast bottom captions.
+  * `canvas`: for custom visual boards & spinning wheels, set `draggable: false`, `background: "clean"|"dark"`, `click_action`, and draw items with `kind: "rect"|"circle"|"wedge"|"pill"|"text"|"emoji"|"image"`, hex `fill`/`stroke`, `rotation` (animated smoothly when updated!), `start_angle`, and `sweep_angle`.
+  * `ctx.celebrate("confetti"|"stars"|"sparkles")` for playful completions, trivia wins, and date-night reveals alongside `ctx.play_sound(...)`.
+  * `html_preview` renders real styled HTML/CSS/SVG offline via WeasyPrint (supports Flexbox, Grid, tables, inline SVG, and local `assets/`/`data/` images—NO JS). For printable 1-page reports (doctor summaries, invoices, schedules), render styled HTML in `html_preview` AND add a "Print / Save PDF" button calling `ctx.print_html(html, title="...")` (plus optional `ctx.save_file("report.html", html)`). Use `ctx.serve_static_preview` + `ctx.open_url` only if interactive browser JS is explicitly needed.
+- Also use standard native LumenKit controls where they fit best: `progress` for progress/countdown bars, `group` with `tone: "danger"|"warning"|"success"` for prominent banners, `visible: "$flag"` to show/hide sections, `button` `size: "large"` for messy-hands/kid/low-vision targets, `secret: true` for PIN fields, `list` items with optional `"tone"`, `ctx.start_timer`/`stop_timer`, `ctx.play_sound`/`ctx.speak`, and `ctx.copy_text`.
 - Local-LAN phone/tablet companion: Users can opt in via Actions -> Share on Wi-Fi... in the running app to show a QR code so phones/tablets on the SAME Wi-Fi see a live responsive web view synced with this desktop app. Build same-Wi-Fi shared apps (household care log, babysitter dashboard, family trivia buzzers, on-site customer quote, pantry/store lookup) directly, set `"companion": {"default_mode": "read_only"}` for view-first dashboards or `"interactive"` for multi-phone tapping, mark desktop-only controls (trivia answer keys, PIN admin panels) with `"host_only": true`, read `args.get("_client", {}).get("name")` to attribute entries/buzzers, and add a `NOTE:` telling the user to open Actions -> Share on Wi-Fi... to connect phones on the same Wi-Fi.
-- Be honest about platform boundaries: LumenStep Personal Apps run privately & locally on this computer (no away-from-home cloud sync over cellular/internet, no background scheduler when the app is closed, no live microphone recording, and appearance follows LumenStep system Light/Dark mode). If a request requires true away-from-home internet cloud sync or always-on background daemons, reply with `CANNOT:` explaining clearly + offering the local Wi-Fi companion alternative. If a request is mostly buildable with a small caveat (like same-Wi-Fi sharing, system Dark Mode, CSV export from spreadsheets, or attaching an existing audio file instead of live mic recording), build the best local version and add a concise `NOTE:` line explaining the caveat honestly.
+- Be honest about platform boundaries: LumenStep Personal Apps run privately & locally on this computer (no away-from-home cloud sync over cellular/internet, no background scheduler when the app is closed, no live microphone recording). If a request requires true away-from-home internet cloud sync or always-on background daemons, reply with `CANNOT:` explaining clearly + offering the local Wi-Fi companion alternative. If a request is mostly buildable with a small caveat (like same-Wi-Fi sharing, CSV export from spreadsheets, or attaching an existing audio file instead of live mic recording), build the best local version and add a concise `NOTE:` line explaining the caveat honestly.
 - Use the "image" node bound to a relative attachment path (returned by ctx.pick_attachment()) to display attached photos on screen.
 - For OCR auto-fill from an image receipt: call att = ctx.pick_attachment(types=["png","jpg","jpeg"]), run text = ctx.ocr(att["rel_path"]), parse values (with regex/dates and optionally ctx.ask_ai(...)), populate the form's state keys, and keep att["rel_path"] in state so saving links the receipt.
 - For table rows, include a unique string "key" in every row dict and bind "columns" as [{"key":"col","label":"Label"},...]. For list items, use {"key":"id","title":"...","detail":"...","icon":"...","tone":"..."} (tone optional).
@@ -157,6 +161,92 @@ def attach_photo(ctx, args):
 
 class AuthorError(RuntimeError):
     """Raised when an AI authoring reply cannot be parsed or completed."""
+
+
+LOCAL_CONTEXT_LIMIT = 4096
+LOCAL_REPLY_RESERVE = 1150
+_AMBITIOUS_HINTS_RE = re.compile(
+    r'\b(multi[- ]?(?:tab|page|view|screen)|dashboard|crm|erp|inventory|accounting|'
+    r'animated|animation|3d|spinner|wheel|confetti|game|trivia|kanban|calendar|analytics|'
+    r'report|pdf|print|ocr|whisper|transcribe|import|export|database|sqlite|charts?)\b',
+    re.I,
+)
+
+
+def assess_model_budget(
+    provider_id: str,
+    protocol: str,
+    prompt: str = '',
+    *,
+    manifest_text: str = '',
+    app_py: str = '',
+    providers: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Assess prompt/app fit for on-device models; cloud models are unconstrained."""
+    is_local = (provider_id == 'local') or (protocol == 'inference' and provider_id in ('local', 'on-device'))
+    if not is_local:
+        return {
+            'constrained': False,
+            'limit_tokens': 0,
+            'used_tokens': 0,
+            'room_percent': 100,
+            'level': 'unconstrained',
+            'message': '',
+            'cloud_suggestion': None,
+        }
+
+    guide_toks = estimate_tokens(COMPACT_GUIDE)
+    app_toks = estimate_tokens(manifest_text) + estimate_tokens(app_py)
+    prompt_toks = estimate_tokens(prompt)
+    usable = max(512, LOCAL_CONTEXT_LIMIT - LOCAL_REPLY_RESERVE)
+    used = guide_toks + app_toks + prompt_toks
+    ratio = used / float(usable)
+    room_pct = max(0, min(100, int(round((1.0 - ratio) * 100.0))))
+
+    ambitious_hits = len(set(m.lower() for m in _AMBITIOUS_HINTS_RE.findall(prompt or '')))
+    ambitious = ambitious_hits >= 3 or len((prompt or '').split()) >= 55
+
+    cloud_suggestion: dict[str, str] | None = None
+    for pr in (providers or []):
+        if isinstance(pr, dict) and str(pr.get('protocol') or '') != 'inference' and str(pr.get('id') or '') not in ('local', 'fixture'):
+            cloud_suggestion = {
+                'provider_id': str(pr.get('id') or ''),
+                'provider_name': str(pr.get('name') or ''),
+                'model_id': str(pr.get('defaultModel') or ''),
+            }
+            break
+
+    if ratio >= 0.95:
+        level = 'critical'
+        if cloud_suggestion:
+            msg = (f'Over on-device room ({used:,} / {usable:,} tokens) — '
+                   f'switch to {cloud_suggestion["provider_name"]} or trim this edit.')
+        else:
+            msg = (f'Over on-device room ({used:,} / {usable:,} tokens) — '
+                   'trim this request or connect a cloud model for bigger apps.')
+    elif ratio >= 0.72 or ambitious:
+        level = 'tight'
+        if cloud_suggestion:
+            msg = (f'Getting ambitious for on-device ({room_pct}% room left) — '
+                   f'keep it focused or switch to {cloud_suggestion["provider_name"]}.')
+        else:
+            msg = (f'Getting ambitious for on-device ({room_pct}% room left) — '
+                   'keep it focused or connect a cloud model.')
+    else:
+        level = 'good'
+        msg = f'On-device room: {room_pct}% left (~{used:,} / {usable:,} tokens) · Great for focused apps'
+
+    return {
+        'constrained': True,
+        'limit_tokens': usable,
+        'total_context_tokens': LOCAL_CONTEXT_LIMIT,
+        'used_tokens': used,
+        'room_percent': room_pct,
+        'ambitious': ambitious,
+        'level': level,
+        'message': msg,
+        'cloud_suggestion': cloud_suggestion,
+    }
 
 
 def estimate_tokens(text: str) -> int:
@@ -726,7 +816,7 @@ _APP_ICON_RE = re.compile(r'"icon"\s*:\s*"([a-z0-9_-]{1,24})"')
 _SUMMARY_LINE_RE = re.compile(r'^\s*SUMMARY:\s*([^\r\n]{3,220})', re.MULTILINE | re.IGNORECASE)
 _VIEW_TITLE_RE = re.compile(r'"title"\s*:\s*"([^"\\\r\n]{2,32})"')
 _WIDGET_TYPE_RE = re.compile(
-    r'"type"\s*:\s*"(split|tabs|tab_sidebar|table|list|form|chart|image|stat|progress|canvas|editor|markdown|html_preview|reader|search|segments|choice)"'
+    r'"type"\s*:\s*"(split|tabs|tab_sidebar|table|list|form|chart|image|card_grid|stat|progress|canvas|editor|markdown|html_preview|reader|search|segments|choice)"'
 )
 _SQL_TABLE_RE = re.compile(r'CREATE\s+TABLE(?:\s+IF\s+NOT\s+EXISTS)?\s+["`]?([A-Za-z_][A-Za-z0-9_]*)["`]?', re.IGNORECASE)
 _ACTION_RE = re.compile(r'@app\.action\(\s*["\']([^"\']{1,48})["\']\s*\)')
@@ -854,6 +944,12 @@ class _StreamTelemetry:
             raw_caps.append('Mail')
         if '"companion"' in text or '"host_only"' in text or '_client' in text:
             raw_caps.append('Wi-Fi Companion')
+        if 'ctx.celebrate' in text:
+            raw_caps.append('Celebrations')
+        if 'ctx.print_html' in text:
+            raw_caps.append('Print & PDF')
+        if 'card_grid' in widgets:
+            raw_caps.append('Visual Cards')
         if 'canvas' in widgets:
             raw_caps.append('2D Canvas')
         if 'chart' in widgets:

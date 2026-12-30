@@ -1453,6 +1453,155 @@ def probe(ctx, args):
         finally:
             srv.stop()
 
+    def test_expressive_ui_schema_sdk_and_html_renderer(self):
+        """Verify window mood/accent/kiosk, card_grid, enhanced image/canvas, celebrate & WeasyPrint HTML."""
+        manifest = {
+            'app': 1,
+            'name': 'Plant & Date Studio',
+            'icon': 'sparkles',
+            'window': {
+                'kind': 'document',
+                'width': 920,
+                'height': 640,
+                'appearance': '$mood',
+                'accent': 'rose',
+                'tinted': True,
+                'text_scale': 1.25,
+                'chrome': 'minimal',
+            },
+            'menus': [],
+            'state': {
+                'mood': 'dark',
+                'selected_card': 'p1',
+                'cards': [
+                    {'key': 'p1', 'title': 'Monstera', 'subtitle': 'Water in 2 days', 'emoji': '🪴', 'badge': 'Healthy',
+                     'back_title': 'Care Notes', 'back_body': 'Bright indirect light, mist weekly.'},
+                ],
+                'wheel_items': [
+                    {'id': 'w1', 'kind': 'wedge', 'x': 40, 'y': 20, 'w': 240, 'h': 240,
+                     'start_angle': 0, 'sweep_angle': 120, 'fill': '#D63384', 'title': 'Sushi Night', 'rotation': 0},
+                ],
+                'photo': '',
+                'caption': 'Sunday picnic with the grandkids',
+                'report_html': '<html><body><h1>Doctor Summary</h1><p>BP: 118/76</p></body></html>',
+            },
+            'root': {
+                'id': 'root', 'type': 'stack', 'axis': 'vertical', 'gap': 12,
+                'children': [
+                    {'id': 'deck', 'type': 'card_grid', 'label': 'Cards', 'layout': 'deck', 'columns': 'auto',
+                     'items': '$cards', 'selected': '$selected_card', 'click_action': 'pick_card', 'flip_action': 'flip_card'},
+                    {'id': 'wheel', 'type': 'canvas', 'label': 'Spinner', 'width': 320, 'height': 280,
+                     'background': 'clean', 'draggable': False, 'items': '$wheel_items', 'click_action': 'spin'},
+                    {'id': 'frame', 'type': 'image', 'label': 'Photo Frame', 'src': '$photo', 'fit': 'cover', 'fill': True, 'caption': '$caption'},
+                    {'id': 'rep', 'type': 'html_preview', 'label': 'Report', 'html': '$report_html'},
+                ],
+            },
+        }
+        app_py = (
+            'from lumen import App\n'
+            'app = App()\n'
+            '@app.action("pick_card")\n'
+            'def pick_card(ctx, args):\n'
+            '    ctx.state["selected_card"] = str(args.get("key") or "")\n'
+            '@app.action("flip_card")\n'
+            'def flip_card(ctx, args):\n'
+            '    ctx.celebrate("confetti")\n'
+            '@app.action("spin")\n'
+            'def spin(ctx, args):\n'
+            '    ctx.celebrate("stars")\n'
+            '    ctx.print_html(ctx.state["report_html"], title="Doctor Summary")\n'
+        )
+        rep = personal_apps.validate_personal_app(manifest, app_py, origin='local')
+        self.assertTrue(rep['ok'], rep)
+        caps = personal_apps.capabilities_for_app(manifest, app_py)
+        self.assertTrue(caps['uses_card_grid'])
+        self.assertTrue(caps['uses_custom_mood'])
+        self.assertTrue(caps['uses_print'])
+
+        # Reject invalid window accent, appearance, chrome, text_scale, card_grid layout, and image fit.
+        for mutate in (
+            lambda m: m['window'].update({'accent': 'not-a-color'}),
+            lambda m: m['window'].update({'appearance': 'sepia'}),
+            lambda m: m['window'].update({'chrome': 'borderless'}),
+            lambda m: m['window'].update({'text_scale': 3.5}),
+            lambda m: m['root']['children'][0].update({'layout': 'carousel'}),
+            lambda m: m['root']['children'][2].update({'fit': 'stretch'}),
+        ):
+            bad = deepcopy(manifest)
+            mutate(bad)
+            bad_rep = personal_apps.validate_personal_app(bad, app_py, origin='local')
+            self.assertFalse(bad_rep['ok'], bad)
+
+        # Verify SDK celebrate clamping.
+        ctx = lumen_app_worker.lumen_app_sdk.AppContext(state={}, storage=self.root / 'sdk-cel', transport=None, origin='local')
+        ctx.celebrate('stars')
+        self.assertEqual(ctx.celebrate_style, 'stars')
+        ctx.celebrate('unknown')
+        self.assertEqual(ctx.celebrate_style, 'confetti')
+        ctx.close()
+
+        # Verify offline WeasyPrint HTML renderer when weasyprint is installed (in Linux container).
+        try:
+            import weasyprint  # noqa: F401
+            has_weasy = True
+        except ImportError:
+            has_weasy = False
+        if has_weasy:
+            import lumen_app_html
+            os.environ['LUMEN_ALLOW_CONTAINER_SANDBOX_FALLBACK'] = '1'
+            sample_dir = self.root / 'html-sample'
+            sample_dir.mkdir(parents=True, exist_ok=True)
+            html = (
+                '<!doctype html><html><head><style>'
+                'body{font-family:sans-serif;color:#202B43}'
+                '.badge{background:#2F9E44;color:#fff;padding:4px 10px;border-radius:12px}'
+                '</style></head><body>'
+                '<h1>1-Page Doctor Summary</h1><span class="badge">Normal Vitals</span>'
+                '<script>alert("xss")</script>'
+                '<img src="https://evil.example/tracker.png" alt="blocked">'
+                '<img src="../../etc/passwd" alt="traversal">'
+                '<svg width="60" height="20"><rect width="60" height="20" fill="#4263EB"/></svg>'
+                '</body></html>'
+            )
+            pdf_prev = lumen_app_html.render_html_to_pdf(html, app_dir=sample_dir, width=640, mode='preview', dark=False)
+            self.assertTrue(pdf_prev.startswith(b'%PDF-'))
+            pdf_print = lumen_app_html.render_html_to_pdf(html, app_dir=sample_dir, width=612, mode='print', dark=False)
+            self.assertTrue(pdf_print.startswith(b'%PDF-'))
+
+    def test_model_budget_assessment_and_cloud_nudge(self):
+        """Cloud models stay unconstrained; on-device 4K models estimate room and nudge to cloud when ambitious."""
+        providers = [
+            {'id': 'local', 'name': 'On This Device', 'protocol': 'inference', 'defaultModel': 'qwen-local'},
+            {'id': 'claude', 'name': 'Claude', 'protocol': 'claude', 'defaultModel': 'sonnet'},
+        ]
+        # Cloud model: unconstrained, no message.
+        cloud_b = app_author.assess_model_budget('claude', 'claude', 'Build a huge multi-tab CRM dashboard with charts and OCR', providers=providers)
+        self.assertFalse(cloud_b['constrained'])
+        self.assertEqual(cloud_b['level'], 'unconstrained')
+
+        # On-device model + short focused prompt: comfortable room.
+        good_b = app_author.assess_model_budget('local', 'inference', 'Simple daily water counter with two buttons', providers=providers)
+        self.assertTrue(good_b['constrained'])
+        self.assertEqual(good_b['level'], 'good')
+        self.assertGreater(good_b['room_percent'], 50)
+
+        # On-device model + ambitious prompt: nudges to Claude.
+        tight_b = app_author.assess_model_budget(
+            'local', 'inference',
+            'Build a multi-tab dashboard with animated 3D spinner wheel, confetti, SQLite database, charts, OCR receipts, and PDF print reports',
+            providers=providers,
+        )
+        self.assertTrue(tight_b['constrained'])
+        self.assertEqual(tight_b['level'], 'tight')
+        self.assertEqual(tight_b['cloud_suggestion']['provider_id'], 'claude')
+        self.assertIn('Claude', tight_b['message'])
+
+        # On-device model + huge existing app: critical over-budget.
+        big_src = 'x = 1\n' * 2000
+        over_b = app_author.assess_model_budget('local', 'inference', 'Add another tab', app_py=big_src, providers=providers)
+        self.assertEqual(over_b['level'], 'critical')
+        self.assertEqual(over_b['room_percent'], 0)
+
 
 def _wait_for_toplevel(app_id: str, timeout: float = 10.0) -> bool:
     deadline = time.monotonic() + timeout
@@ -1967,6 +2116,159 @@ def _run_wayland_suite(shots_dir: Path) -> None:
         sse_conn.close()
         assert any(ev[0] == 'ended' for ev in phone_events), phone_events
         subprocess.run(['wlrctl', 'toplevel', 'minimize', 'app_id:userapp-householdcare'], check=False)
+
+        # 5d. Verify expressive native primitives live under Wayland:
+        #   - Botanical houseplant card_grid with custom botanical tinted mood
+        #   - Dark pink/purple date-night spinner wheel (canvas wedge + smooth rotation + confetti)
+        #   - Styled 1-page printable doctor report (WeasyPrint + Poppler + ctx.print_html)
+        plant_dir = apps_dir / 'PlantDeck'
+        (plant_dir / 'data').mkdir(parents=True, exist_ok=True)
+        plant_manifest = {
+            'app': 1, 'name': 'PlantDeck', 'icon': 'sparkles',
+            'window': {'kind': 'document', 'width': 880, 'height': 600, 'appearance': 'light', 'accent': 'botanical', 'tinted': True},
+            'menus': [],
+            'state': {
+                'selected': 'p1',
+                'cards': [
+                    {'key': 'p1', 'title': 'Monstera Deliciosa', 'subtitle': 'Water in 2 days · Living Room', 'emoji': '🪴', 'badge': 'Healthy', 'color': '#2F9E44',
+                     'back_title': 'Monstera Care', 'back_body': 'Bright indirect light. Let top 2 inches dry before watering.'},
+                    {'key': 'p2', 'title': 'String of Pearls', 'subtitle': 'Due Today · Sunny Sill', 'emoji': '🌿', 'badge': 'Water Today', 'tone': 'warning',
+                     'back_title': 'Pearls Care', 'back_body': 'Bottom-water sparingly; loves bright southern exposure.'},
+                    {'key': 'p3', 'title': 'Peace Lily', 'subtitle': 'Water in 4 days · Bedroom', 'emoji': '🕊️', 'badge': 'Thriving', 'color': '#12B886',
+                     'back_title': 'Lily Care', 'back_body': 'Low-to-medium light. Mist leaves gently once a week.'},
+                    {'key': 'p4', 'title': 'Fiddle Leaf Fig', 'subtitle': 'Water in 5 days · Studio', 'emoji': '🌱', 'badge': 'Happy', 'color': '#2B8A3E',
+                     'back_title': 'Fig Care', 'back_body': 'Keep away from drafts; rotate pot monthly for even growth.'},
+                ],
+            },
+            'root': {
+                'id': 'p_root', 'type': 'stack', 'axis': 'vertical', 'gap': 12,
+                'children': [
+                    {'id': 'p_hdr', 'type': 'text', 'text': 'My Houseplant Collection', 'role': 'title'},
+                    {'id': 'p_grid', 'type': 'card_grid', 'label': 'Tap any plant to flip care notes', 'layout': 'grid', 'columns': 2,
+                     'items': '$cards', 'selected': '$selected', 'click_action': 'select_plant'},
+                ],
+            },
+        }
+        plant_py = (
+            'from lumen import App\napp = App()\n'
+            '@app.action("select_plant")\n'
+            'def select_plant(ctx, args):\n'
+            '    ctx.state["selected"] = str(args.get("key") or "p1")\n'
+        )
+        (plant_dir / 'app.json').write_text(json.dumps(plant_manifest, indent=2), encoding='utf-8')
+        (plant_dir / 'app.py').write_text(plant_py, encoding='utf-8')
+        personal_apps.mark_local_app(plant_dir)
+        plant_dump = Path('/tmp/dump-plantdeck.json')
+        pp = subprocess.Popen(
+            [host_bin, str(plant_dir), *gs_args],
+            env=dict(env, LUMEN_USERAPP_DUMP_STATE=str(plant_dump)),
+            stdout=subprocess.DEVNULL, stderr=open('/out/plantdeck.log', 'w'),
+        )
+        procs.append(pp)
+        assert _wait_for_toplevel('userapp-plantdeck', timeout=12.0), 'PlantDeck did not appear'
+        time.sleep(0.5)
+        subprocess.run(['wlrctl', 'toplevel', 'focus', 'app_id:userapp-plantdeck'], check=False)
+        time.sleep(0.4)
+        subprocess.run(['grim', str(shots_dir / 'plant-deck-botanical.png')], check=True)
+        pd = json.loads(plant_dump.read_text(encoding='utf-8'))
+        assert pd.get('accent') == '#2F9E44', pd
+        subprocess.run(['wlrctl', 'toplevel', 'minimize', 'app_id:userapp-plantdeck'], check=False)
+
+        date_dir = apps_dir / 'DateNight'
+        (date_dir / 'data').mkdir(parents=True, exist_ok=True)
+        date_manifest = {
+            'app': 1, 'name': 'DateNight', 'icon': 'sparkles',
+            'window': {'kind': 'document', 'width': 880, 'height': 600, 'appearance': 'dark', 'accent': '#D63384', 'tinted': True},
+            'menus': [],
+            'state': {
+                'angle': 0,
+                'pick': 'Tap Spin to pick tonight\'s adventure!',
+                'wheel': [
+                    {'id': 'w1', 'kind': 'wedge', 'x': 30, 'y': 20, 'w': 260, 'h': 260, 'start_angle': 0, 'sweep_angle': 90, 'fill': '#D63384', 'title': 'Sushi', 'rotation': 0},
+                    {'id': 'w2', 'kind': 'wedge', 'x': 30, 'y': 20, 'w': 260, 'h': 260, 'start_angle': 90, 'sweep_angle': 90, 'fill': '#7950F2', 'title': 'Stargaze', 'rotation': 0},
+                    {'id': 'w3', 'kind': 'wedge', 'x': 30, 'y': 20, 'w': 260, 'h': 260, 'start_angle': 180, 'sweep_angle': 90, 'fill': '#AE3EC9', 'title': 'Jazz Bar', 'rotation': 0},
+                    {'id': 'w4', 'kind': 'wedge', 'x': 30, 'y': 20, 'w': 260, 'h': 260, 'start_angle': 270, 'sweep_angle': 90, 'fill': '#F06595', 'title': 'Gelato', 'rotation': 0},
+                    {'id': 'hub', 'kind': 'circle', 'x': 124, 'y': 114, 'w': 72, 'h': 72, 'fill': '#171A21', 'stroke': '#FFFFFF', 'title': 'SPIN'},
+                ],
+                'cards': [
+                    {'key': 'c1', 'title': 'Tonight\'s Mystery Card', 'subtitle': 'Tap to flip and reveal!', 'emoji': '✨', 'badge': 'Date Night', 'color': '#7950F2',
+                     'back_title': 'Stargazing & Hot Cocoa', 'back_body': 'Pack two blankets, drive to the overlook, and pick a playlist.', 'flipped': False},
+                ],
+                'report_html': '<!doctype html><html><head><style>body{font-family:sans-serif;padding:18px;color:#202B43}.hdr{display:flex;justify-content:space-between;border-bottom:2px solid #2847C7;padding-bottom:8px;margin-bottom:14px}.pill{background:#126944;color:#fff;padding:4px 10px;border-radius:12px;font-size:12px}table{width:100%;border-collapse:collapse;margin-top:12px}th,td{border:1px solid #CBD2E0;padding:8px;text-align:left}th{background:#EEF2F7}</style></head><body><div class="hdr"><div><h1 style="margin:0;font-size:20px">1-Page Doctor Visit Summary</h1><div style="color:#45526A;font-size:12px">Patient: Alex Rivera · Dec 30, 2026</div></div><span class="pill">BP Normal</span></div><table><tr><th>Metric</th><th>Latest</th><th>30-Day Avg</th></tr><tr><td>Blood Pressure</td><td>118 / 76 mmHg</td><td>120 / 78 mmHg</td></tr><tr><td>Resting HR</td><td>62 bpm</td><td>64 bpm</td></tr><tr><td>Medications</td><td>Lisinopril 10mg</td><td>100% adherence</td></tr></table></body></html>',
+            },
+            'root': {
+                'id': 'dn_tabs', 'type': 'tabs',
+                'pages': [
+                    {'id': 'spin_pg', 'title': 'Spinner & Reveal', 'view': {
+                        'id': 'dn_row', 'type': 'stack', 'axis': 'horizontal', 'gap': 16,
+                        'children': [
+                            {'id': 'dn_left', 'type': 'stack', 'axis': 'vertical', 'gap': 10, 'children': [
+                                {'id': 'dn_wheel', 'type': 'canvas', 'label': 'Date Night Wheel', 'width': 320, 'height': 300, 'background': 'dark', 'draggable': False, 'items': '$wheel', 'click_action': 'spin_wheel'},
+                                {'id': 'spin_btn', 'type': 'button', 'label': 'Spin the Wheel', 'role': 'primary', 'size': 'large', 'action': 'spin_wheel'},
+                                {'id': 'pick_txt', 'type': 'text', 'text': '$pick', 'role': 'heading'},
+                            ]},
+                            {'id': 'dn_deck', 'type': 'card_grid', 'label': 'Reveal Card', 'layout': 'deck', 'items': '$cards', 'click_action': 'spin_wheel'},
+                        ],
+                    }},
+                    {'id': 'rep_pg', 'title': 'Doctor Report', 'view': {
+                        'id': 'rep_stack', 'type': 'stack', 'axis': 'vertical', 'gap': 10,
+                        'children': [
+                            {'id': 'print_btn', 'type': 'button', 'label': 'Print / Save PDF', 'role': 'primary', 'action': 'print_rep'},
+                            {'id': 'rep_html', 'type': 'html_preview', 'label': 'Doctor Report Preview', 'html': '$report_html'},
+                        ],
+                    }},
+                ],
+            },
+        }
+        date_py = (
+            'from lumen import App\napp = App()\n'
+            '@app.action("spin_wheel")\n'
+            'def spin_wheel(ctx, args):\n'
+            '    ang = int(ctx.state.get("angle") or 0) + 765\n'
+            '    ctx.state["angle"] = ang\n'
+            '    w = [dict(it) for it in ctx.state["wheel"]]\n'
+            '    for it in w:\n'
+            '        if it.get("kind") == "wedge":\n'
+            '            it["rotation"] = ang\n'
+            '    ctx.state["wheel"] = w\n'
+            '    c = [dict(it) for it in ctx.state["cards"]]\n'
+            '    c[0]["flipped"] = True\n'
+            '    ctx.state["cards"] = c\n'
+            '    ctx.state["pick"] = "Winner: Stargazing & Hot Cocoa!"\n'
+            '    ctx.celebrate("confetti")\n'
+            '@app.action("print_rep")\n'
+            'def print_rep(ctx, args):\n'
+            '    ctx.print_html(ctx.state["report_html"], title="Doctor Visit Summary")\n'
+        )
+        (date_dir / 'app.json').write_text(json.dumps(date_manifest, indent=2), encoding='utf-8')
+        (date_dir / 'app.py').write_text(date_py, encoding='utf-8')
+        personal_apps.mark_local_app(date_dir)
+        date_dump = Path('/tmp/dump-datenight.json')
+        dp = subprocess.Popen(
+            [host_bin, str(date_dir), *gs_args],
+            env=dict(env, LUMEN_USERAPP_DUMP_STATE=str(date_dump)),
+            stdout=subprocess.DEVNULL, stderr=open('/out/datenight.log', 'w'),
+        )
+        procs.append(dp)
+        assert _wait_for_toplevel('userapp-datenight', timeout=12.0), 'DateNight did not appear'
+        time.sleep(0.5)
+        subprocess.run(['wlrctl', 'toplevel', 'focus', 'app_id:userapp-datenight'], check=False)
+        time.sleep(0.3)
+        assert _ipc('lumen-userapp-datenight.sock', {'op': 'test_action', 'action': 'spin_wheel'}).get('ok')
+        time.sleep(0.45)
+        subprocess.run(['grim', str(shots_dir / 'datenight-spinner-dark.png')], check=True)
+        dd = json.loads(date_dump.read_text(encoding='utf-8'))
+        assert dd.get('appearance') == 'dark' and dd.get('accent') == '#D63384', dd
+        assert dd.get('last_celebrate') == 'confetti', dd
+        # Switch to Doctor Report tab and verify styled WeasyPrint preview + print_html PDF generation.
+        assert _ipc('lumen-userapp-datenight.sock', {'op': 'test_tab', 'id': 'dn_tabs', 'index': 1}).get('ok')
+        time.sleep(1.4)
+        subprocess.run(['grim', str(shots_dir / 'doctor-report-html.png')], check=True)
+        assert _ipc('lumen-userapp-datenight.sock', {'op': 'test_action', 'action': 'print_rep'}).get('ok')
+        time.sleep(0.8)
+        dd2 = json.loads(date_dump.read_text(encoding='utf-8'))
+        assert int(dd2.get('last_print_pages') or 0) >= 1, dd2
+        subprocess.run(['wlrctl', 'toplevel', 'minimize', 'app_id:userapp-datenight'], check=False)
 
         # 6. Launch App Builder WITHOUT explicit -GSBackend/-GSTheme args and with DISPLAY unset
         # to prove pure-Wayland self-configuration (no X11 fallback).

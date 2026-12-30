@@ -204,6 +204,7 @@ class AppContext:
         self._timer_ops: list[dict[str, Any]] = []
         self.focus_id: str | None = None
         self.toast_text: str | None = None
+        self.celebrate_style: str | None = None
         self.remedies: dict[str, str] = {}
 
     @property
@@ -218,6 +219,7 @@ class AppContext:
         self._timer_ops.clear()
         self.focus_id = None
         self.toast_text = None
+        self.celebrate_style = None
         self.remedies.clear()
 
     def _check_cancel(self) -> None:
@@ -236,6 +238,25 @@ class AppContext:
 
     def toast(self, message: str) -> None:
         self.toast_text = str(message)
+
+    def celebrate(self, style: str = 'confetti') -> None:
+        clean = str(style or 'confetti').strip().lower()
+        if clean not in ('confetti', 'stars', 'sparkles'):
+            clean = 'confetti'
+        self.celebrate_style = clean
+
+    def print_html(self, html: str, title: str = '') -> bool:
+        self._check_cancel()
+        if self._transport is None:
+            return False
+        reply = self._transport.rpc({
+            'op': 'service',
+            'req': self._req_id,
+            'service': 'print_html',
+            'html': str(html or ''),
+            'title': str(title or '')[:120],
+        })
+        return bool(reply and reply.get('ok'))
 
     def focus(self, control_id: str) -> None:
         self.focus_id = str(control_id)

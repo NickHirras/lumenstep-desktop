@@ -15,6 +15,8 @@
 #import "../kit/LumenMenu.h"
 #import "../kit/LumenIcons.h"
 #import "../kit/LumenProgress.inc"
+#define LUMEN_PRINT_EXTERNAL_PROGRESS 1
+#import "../kit/LumenPrint.inc"
 #import "../kit/LumenPrivate.h"
 #import "../kit/LumenMarkdown.inc"
 #import "../kit/LumenBeside.inc"
@@ -203,18 +205,21 @@ static NSColor *lmToneColor(NSString *tone) {
     return LMRawColor(p.ink);
 }
 
+static CGFloat gAppTextScale = 1.0;
+
 static NSFont *lmRoleFont(NSString *role) {
-    if ([role isEqualToString:@"display"]) return LMFontWeight(34, 600);
-    if ([role isEqualToString:@"title"]) return LMFontWeight(26, 600);
-    if ([role isEqualToString:@"heading"]) return LMFontWeight(18, 600);
-    if ([role isEqualToString:@"cardTitle"]) return LMFontWeight(16, 500);
-    if ([role isEqualToString:@"body"]) return LMFontWeight(15, 400);
-    if ([role isEqualToString:@"action"]) return LMFontWeight(14, 600);
-    if ([role isEqualToString:@"medium"]) return LMFontWeight(14, 500);
-    if ([role isEqualToString:@"label"]) return LMFontWeight(14, 400);
-    if ([role isEqualToString:@"metadata"]) return LMFontWeight(13, 400);
-    if ([role isEqualToString:@"caption"]) return LMFontWeight(12, 400);
-    return LMFontWeight(14, 400);
+    CGFloat s = gAppTextScale;
+    if ([role isEqualToString:@"display"]) return LMFontWeight(40.0 * s, 600);
+    if ([role isEqualToString:@"title"]) return LMFontWeight(26.0 * s, 600);
+    if ([role isEqualToString:@"heading"]) return LMFontWeight(18.0 * s, 600);
+    if ([role isEqualToString:@"cardTitle"]) return LMFontWeight(16.0 * s, 500);
+    if ([role isEqualToString:@"body"]) return LMFontWeight(15.0 * s, 400);
+    if ([role isEqualToString:@"action"]) return LMFontWeight(14.0 * s, 600);
+    if ([role isEqualToString:@"medium"]) return LMFontWeight(14.0 * s, 500);
+    if ([role isEqualToString:@"label"]) return LMFontWeight(14.0 * s, 400);
+    if ([role isEqualToString:@"metadata"]) return LMFontWeight(13.0 * s, 400);
+    if ([role isEqualToString:@"caption"]) return LMFontWeight(12.0 * s, 400);
+    return LMFontWeight(14.0 * s, 400);
 }
 
 static NSString *resolveRuntimeDir(void) {
@@ -500,6 +505,8 @@ static BOOL nodeIsVisible(NSDictionary *node, NSDictionary *state) {
     return resolveBool(vis, state, YES);
 }
 
+#import "LumenAppExpressive.inc"
+
 // ============================================================================
 // Specialized LumenKit Views (Flipped Stack, Split, Stat, Chart, List, Canvas)
 // ============================================================================
@@ -771,6 +778,9 @@ static BOOL nodeIsVisible(NSDictionary *node, NSDictionary *state) {
     NSString *imageSrc;
     NSString *label;
     NSString *placeholder;
+    NSString *fitMode;
+    NSString *captionText;
+    BOOL fillMode;
     NSString *cachedPath;
     time_t cachedMtime;
     NSImage *cachedImage;
@@ -778,43 +788,38 @@ static BOOL nodeIsVisible(NSDictionary *node, NSDictionary *state) {
 @property (nonatomic, copy) NSString *appDir;
 @property (nonatomic, copy) NSString *label;
 @property (nonatomic, copy) NSString *placeholder;
+@property (nonatomic, copy) NSString *fitMode;
+@property (nonatomic, copy) NSString *captionText;
+@property (nonatomic, assign) BOOL fillMode;
 - (void)setImageSrc:(NSString *)src;
 @end
 @implementation LMAppImageView
-@synthesize appDir, label, placeholder;
+@synthesize appDir, label, placeholder, fitMode, captionText, fillMode;
 - (BOOL)isFlipped { return YES; }
 - (void)dealloc {
     [appDir release];
     [imageSrc release];
     [label release];
     [placeholder release];
+    [fitMode release];
+    [captionText release];
     [cachedPath release];
     [cachedImage release];
     [super dealloc];
 }
+- (void)setCaptionText:(NSString *)cap {
+    NSString *clean = cap ?: @"";
+    if ([clean isEqualToString:captionText ?: @""]) return;
+    [captionText release];
+    captionText = [clean copy];
+    [self setNeedsDisplay:YES];
+}
 - (NSString *)accessibilityLabel {
+    if ([captionText length]) return captionText;
     return [label length] ? label : ([placeholder length] ? placeholder : @"Image");
 }
 - (NSString *)resolvedPathForSrc:(NSString *)src {
-    if (![src length] || ![appDir length]) return nil;
-    if ([src hasPrefix:@"/"] || [src rangeOfString:@".."].location != NSNotFound) return nil;
-    char rootReal[PATH_MAX];
-    if (!realpath([appDir UTF8String], rootReal)) return nil;
-    NSString *rootStr = [NSString stringWithUTF8String:rootReal];
-    NSString *rootPrefix = [rootStr hasSuffix:@"/"] ? rootStr : [rootStr stringByAppendingString:@"/"];
-    NSArray *cands = [NSArray arrayWithObjects:
-        [[appDir stringByAppendingPathComponent:@"data"] stringByAppendingPathComponent:src],
-        [appDir stringByAppendingPathComponent:src],
-        nil];
-    for (NSString *cand in cands) {
-        char candReal[PATH_MAX];
-        if (!realpath([cand UTF8String], candReal)) continue;
-        NSString *res = [NSString stringWithUTF8String:candReal];
-        if (![res hasPrefix:rootPrefix]) continue;
-        if (LMPlaceIsPrivate(res)) continue;
-        return res;
-    }
-    return nil;
+    return lmResolveAppAssetPath(appDir, src);
 }
 - (void)setImageSrc:(NSString *)src {
     NSString *clean = src ?: @"";
@@ -853,6 +858,7 @@ static BOOL nodeIsVisible(NSDictionary *node, NSDictionary *state) {
     [self setNeedsDisplay:YES];
 }
 - (void)drawRect:(NSRect)dirty {
+    (void)dirty;
     LMPalette p = LMPaletteCurrent();
     NSRect b = NSInsetRect([self bounds], 0.5, 0.5);
     NSBezierPath *card = [NSBezierPath bezierPathWithRoundedRect:b xRadius:LMRadiusPlate yRadius:LMRadiusPlate];
@@ -862,20 +868,22 @@ static BOOL nodeIsVisible(NSDictionary *node, NSDictionary *state) {
     [card setLineWidth:LMStrokeRule];
     [card stroke];
 
-    CGFloat captionH = [label length] ? 20.0 : 0.0;
-    NSRect mediaRect = NSMakeRect(8, 8, MAX(0, NSWidth(b) - 16), MAX(0, NSHeight(b) - 16 - captionH));
+    BOOL cover = [fitMode isEqualToString:@"cover"];
+    CGFloat footerH = (!cover && [label length] && ![captionText length]) ? ceil(20.0 * gAppTextScale) : 0.0;
+    CGFloat inset = cover ? 1.0 : 8.0;
+    NSRect mediaRect = NSMakeRect(inset, inset, MAX(0, NSWidth(b) - inset * 2.0), MAX(0, NSHeight(b) - inset * 2.0 - footerH));
     if (cachedImage && [cachedImage size].width > 0 && [cachedImage size].height > 0 && NSWidth(mediaRect) > 4 && NSHeight(mediaRect) > 4) {
         NSSize isz = [cachedImage size];
         CGFloat sx = NSWidth(mediaRect) / isz.width;
         CGFloat sy = NSHeight(mediaRect) / isz.height;
-        CGFloat sc = MIN(sx, sy);
+        CGFloat sc = cover ? MAX(sx, sy) : MIN(sx, sy);
         CGFloat dw = floor(isz.width * sc);
         CGFloat dh = floor(isz.height * sc);
         NSRect dest = NSMakeRect(floor(NSMinX(mediaRect) + (NSWidth(mediaRect) - dw) * 0.5),
                                  floor(NSMinY(mediaRect) + (NSHeight(mediaRect) - dh) * 0.5),
                                  dw, dh);
         [NSGraphicsContext saveGraphicsState];
-        [[NSBezierPath bezierPathWithRoundedRect:dest xRadius:6 yRadius:6] addClip];
+        [[NSBezierPath bezierPathWithRoundedRect:(cover ? b : dest) xRadius:(cover ? LMRadiusPlate : 6) yRadius:(cover ? LMRadiusPlate : 6)] addClip];
         [cachedImage drawInRect:dest
                        fromRect:NSZeroRect
                       operation:NSCompositeSourceOver
@@ -886,18 +894,39 @@ static BOOL nodeIsVisible(NSDictionary *node, NSDictionary *state) {
     } else {
         NSString *msg = [placeholder length] ? placeholder : @"No photo attached";
         NSDictionary *pa = [NSDictionary dictionaryWithObjectsAndKeys:
-            LMFontWeight(13, 400), NSFontAttributeName,
+            LMFontWeight(14.0 * gAppTextScale, 400), NSFontAttributeName,
             LMRawColor(p.muted), NSForegroundColorAttributeName, nil];
         NSSize ts = [msg sizeWithAttributes:pa];
         [msg drawAtPoint:NSMakePoint(floor(NSMinX(mediaRect) + (NSWidth(mediaRect) - ts.width) * 0.5),
                                      floor(NSMinY(mediaRect) + (NSHeight(mediaRect) - ts.height) * 0.5))
           withAttributes:pa];
     }
-    if ([label length]) {
+    if ([captionText length]) {
+        // High-contrast opaque raised caption plate per HIG over arbitrary imagery.
+        NSFont *cf = LMFontWeight(20.0 * gAppTextScale, 600);
+        NSMutableParagraphStyle *ps = [[[NSMutableParagraphStyle alloc] init] autorelease];
+        [ps setAlignment:NSCenterTextAlignment];
+        [ps setLineBreakMode:NSLineBreakByWordWrapping];
+        NSDictionary *ca = [NSDictionary dictionaryWithObjectsAndKeys:
+            cf, NSFontAttributeName,
+            LMRawColor(p.ink), NSForegroundColorAttributeName,
+            ps, NSParagraphStyleAttributeName, nil];
+        CGFloat maxW = MAX(80.0, NSWidth(b) - 48.0);
+        CGFloat textH = MAX(ceil(28.0 * gAppTextScale), ceil([captionText boundingRectWithSize:NSMakeSize(maxW, 180.0) options:NSStringDrawingUsesLineFragmentOrigin attributes:ca].size.height));
+        CGFloat plateH = MIN(NSHeight(b) * 0.45, textH + 22.0);
+        NSRect plateR = NSMakeRect(NSMinX(b) + 12.0, NSMaxY(b) - plateH - 12.0, MAX(40.0, NSWidth(b) - 24.0), plateH);
+        NSBezierPath *pp = [NSBezierPath bezierPathWithRoundedRect:plateR xRadius:LMRadiusPlate yRadius:LMRadiusPlate];
+        [[LMRawColor(p.controlBg) colorWithAlphaComponent:0.94] setFill];
+        [pp fill];
+        [LMRawColor(p.border) setStroke];
+        [pp setLineWidth:LMStrokeRule];
+        [pp stroke];
+        [captionText drawInRect:NSMakeRect(NSMinX(plateR) + 14.0, NSMinY(plateR) + 11.0, NSWidth(plateR) - 28.0, plateH - 20.0) withAttributes:ca];
+    } else if (!cover && [label length]) {
         NSDictionary *la = [NSDictionary dictionaryWithObjectsAndKeys:
-            LMFontWeight(12, 500), NSFontAttributeName,
+            LMFontWeight(12.0 * gAppTextScale, 500), NSFontAttributeName,
             LMRawColor(p.muted), NSForegroundColorAttributeName, nil];
-        [label drawInRect:NSMakeRect(12, NSMaxY(b) - 22, MAX(0, NSWidth(b) - 24), 16) withAttributes:la];
+        [label drawInRect:NSMakeRect(12, NSMaxY(b) - ceil(20.0 * gAppTextScale) - 2.0, MAX(0, NSWidth(b) - 24), ceil(18.0 * gAppTextScale)) withAttributes:la];
     }
 }
 @end
@@ -1053,42 +1082,146 @@ static BOOL nodeIsVisible(NSDictionary *node, NSDictionary *state) {
     NSString *canvasLabel;
     NSString *selectAction;
     NSString *moveAction;
+    NSString *clickAction;
+    NSString *backgroundStyle;
+    NSString *appDir;
+    NSString *nodeID;
+    BOOL draggableItems;
     NSString *draggingID;
     NSPoint dragStartMouse;
     NSPoint dragStartOrigin;
+    NSMutableDictionary *imageCache;
+    NSMutableDictionary *rotAnimFrom;
+    NSMutableDictionary *rotAnimTo;
+    NSMutableDictionary *rotAnimStart;
+    NSTimer *rotFallbackTimer;
     id appOwner;
 }
 @property (nonatomic, assign) id appOwner;
+@property (nonatomic, copy) NSString *appDir;
+@property (nonatomic, copy) NSString *nodeID;
 @property (nonatomic, copy) NSString *canvasLabel;
 @property (nonatomic, copy) NSString *selectAction;
 @property (nonatomic, copy) NSString *moveAction;
+@property (nonatomic, copy) NSString *clickAction;
+@property (nonatomic, copy) NSString *backgroundStyle;
+@property (nonatomic, assign) BOOL draggableItems;
 - (void)updateItems:(NSArray *)newItems selected:(NSString *)sel;
 @end
 @implementation LMUserCanvasView
-- (BOOL)lumenAllowsNavigationSwipeAt:(NSPoint)point { return NO; }
-@synthesize appOwner, canvasLabel, selectAction, moveAction;
+- (BOOL)lumenAllowsNavigationSwipeAt:(NSPoint)point { (void)point; return NO; }
+@synthesize appOwner, appDir, nodeID, canvasLabel, selectAction, moveAction, clickAction, backgroundStyle, draggableItems;
 - (BOOL)isFlipped { return YES; }
 - (BOOL)acceptsFirstResponder { return YES; }
+- (id)initWithFrame:(NSRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        draggableItems = YES;
+        backgroundStyle = [@"dots" copy];
+        imageCache = [NSMutableDictionary new];
+        rotAnimFrom = [NSMutableDictionary new];
+        rotAnimTo = [NSMutableDictionary new];
+        rotAnimStart = [NSMutableDictionary new];
+    }
+    return self;
+}
 - (void)dealloc {
+    [rotFallbackTimer invalidate]; rotFallbackTimer = nil;
     [items release];
     [selectedID release];
     [canvasLabel release];
     [selectAction release];
     [moveAction release];
+    [clickAction release];
+    [backgroundStyle release];
+    [appDir release];
+    [nodeID release];
     [draggingID release];
+    [imageCache release];
+    [rotAnimFrom release];
+    [rotAnimTo release];
+    [rotAnimStart release];
     [super dealloc];
 }
 - (NSString *)accessibilityLabel { return canvasLabel ?: @"Canvas"; }
+- (void)scheduleRotFrame {
+    if (![rotAnimStart count]) {
+        [rotFallbackTimer invalidate]; rotFallbackTimer = nil;
+        return;
+    }
+    NSWindow *w = [self window];
+    GSDisplayServer *srv = GSCurrentServer();
+    if (w && [w windowNumber] > 0 && [srv respondsToSelector:@selector(lumenRedraw:atFrameOfWindow:)] &&
+        [srv lumenRedraw:self atFrameOfWindow:(int)[w windowNumber]]) {
+        return;
+    }
+    if (!rotFallbackTimer) {
+        rotFallbackTimer = [NSTimer scheduledTimerWithTimeInterval:0.016
+                                                            target:self
+                                                          selector:@selector(rotTimerTick:)
+                                                          userInfo:nil
+                                                           repeats:YES];
+    }
+}
+- (void)rotTimerTick:(NSTimer *)t {
+    (void)t;
+    if (![rotAnimStart count]) {
+        [rotFallbackTimer invalidate]; rotFallbackTimer = nil;
+        return;
+    }
+    [self setNeedsDisplay:YES];
+}
+- (double)currentRotationForID:(NSString *)bid target:(double)target {
+    NSNumber *t0Obj = [rotAnimStart objectForKey:bid];
+    if (!t0Obj) return target;
+    double dt = LMMotionNow() - [t0Obj doubleValue];
+    double dur = 1.35;
+    if (dt >= dur || LMReducedMotion()) {
+        [rotAnimStart removeObjectForKey:bid];
+        [rotAnimFrom removeObjectForKey:bid];
+        [rotAnimTo removeObjectForKey:bid];
+        return target;
+    }
+    double u = dt / dur;
+    double ease = 1.0 - pow(1.0 - u, 3.0);
+    double fromV = [[rotAnimFrom objectForKey:bid] doubleValue];
+    double toV = [[rotAnimTo objectForKey:bid] doubleValue];
+    return fromV + (toV - fromV) * ease;
+}
 - (void)updateItems:(NSArray *)newItems selected:(NSString *)sel {
     if (draggingID) return;
+    NSMutableDictionary *prevRots = [NSMutableDictionary dictionary];
+    for (NSDictionary *old in items) {
+        NSString *oid = jStr(old, @"id");
+        if ([oid length]) {
+            double cur = [self currentRotationForID:oid target:jDouble(old, @"rotation", 0.0)];
+            [prevRots setObject:[NSNumber numberWithDouble:cur] forKey:oid];
+        }
+    }
     [items release];
     items = [NSMutableArray new];
+    NSTimeInterval now = LMMotionNow();
+    BOOL startedAnim = NO;
     for (id it in (newItems ?: [NSArray array])) {
-        if ([it isKindOfClass:[NSDictionary class]]) [items addObject:[[it mutableCopy] autorelease]];
+        if ([it isKindOfClass:[NSDictionary class]]) {
+            NSMutableDictionary *m = [[it mutableCopy] autorelease];
+            [items addObject:m];
+            NSString *bid = jStr(m, @"id");
+            if ([bid length] && !LMReducedMotion()) {
+                NSNumber *prevObj = [prevRots objectForKey:bid];
+                double nextRot = jDouble(m, @"rotation", 0.0);
+                if (prevObj && fabs(nextRot - [prevObj doubleValue]) > 0.5) {
+                    [rotAnimFrom setObject:prevObj forKey:bid];
+                    [rotAnimTo setObject:[NSNumber numberWithDouble:nextRot] forKey:bid];
+                    [rotAnimStart setObject:[NSNumber numberWithDouble:now] forKey:bid];
+                    startedAnim = YES;
+                }
+            }
+        }
     }
     [selectedID release];
     selectedID = [(sel ?: @"") copy];
     [self setNeedsDisplay:YES];
+    if (startedAnim) [self scheduleRotFrame];
 }
 - (NSMutableDictionary *)itemAtPoint:(NSPoint)pt {
     for (NSInteger i = (NSInteger)[items count] - 1; i >= 0; i--) {
@@ -1102,20 +1235,40 @@ static BOOL nodeIsVisible(NSDictionary *node, NSDictionary *state) {
     [[self window] makeFirstResponder:self];
     NSPoint pt = [self convertPoint:[event locationInWindow] fromView:nil];
     NSMutableDictionary *hit = [self itemAtPoint:pt];
-    if (!hit) return;
+    if (!hit) {
+        if (!draggableItems && appOwner && [clickAction length]) {
+            NSDictionary *args = [NSDictionary dictionaryWithObjectsAndKeys:
+                @"", @"id",
+                [NSNumber numberWithDouble:pt.x], @"x",
+                [NSNumber numberWithDouble:pt.y], @"y",
+                nodeID ?: @"", @"source_id", nil];
+            [appOwner performSelector:@selector(dispatchActionNamed:args:) withObject:clickAction withObject:args];
+        }
+        return;
+    }
     NSString *bid = jStr(hit, @"id");
     [selectedID release]; selectedID = [bid copy];
-    [draggingID release]; draggingID = [bid copy];
     dragStartMouse = pt;
     dragStartOrigin = NSMakePoint(jDouble(hit, @"x", 0), jDouble(hit, @"y", 0));
+    if (draggableItems) {
+        [draggingID release]; draggingID = [bid copy];
+    }
     if (appOwner && [selectAction length]) {
         [appOwner performSelector:@selector(dispatchActionNamed:args:) withObject:selectAction
-                       withObject:[NSDictionary dictionaryWithObject:bid forKey:@"id"]];
+                       withObject:[NSDictionary dictionaryWithObjectsAndKeys:bid, @"id", nodeID ?: @"", @"source_id", nil]];
+    }
+    if (!draggableItems && appOwner && [clickAction length]) {
+        NSDictionary *args = [NSDictionary dictionaryWithObjectsAndKeys:
+            bid, @"id",
+            [NSNumber numberWithDouble:pt.x], @"x",
+            [NSNumber numberWithDouble:pt.y], @"y",
+            nodeID ?: @"", @"source_id", nil];
+        [appOwner performSelector:@selector(dispatchActionNamed:args:) withObject:clickAction withObject:args];
     }
     [self setNeedsDisplay:YES];
 }
 - (void)mouseDragged:(NSEvent *)event {
-    if (!draggingID) return;
+    if (!draggingID || !draggableItems) return;
     NSPoint pt = [self convertPoint:[event locationInWindow] fromView:nil];
     CGFloat nx = MAX(4, dragStartOrigin.x + (pt.x - dragStartMouse.x));
     CGFloat ny = MAX(4, dragStartOrigin.y + (pt.y - dragStartMouse.y));
@@ -1130,6 +1283,8 @@ static BOOL nodeIsVisible(NSDictionary *node, NSDictionary *state) {
 }
 - (void)mouseUp:(NSEvent *)event {
     if (!draggingID) return;
+    NSPoint pt = [self convertPoint:[event locationInWindow] fromView:nil];
+    BOOL moved = hypot(pt.x - dragStartMouse.x, pt.y - dragStartMouse.y) > 4.0;
     NSString *bid = [[draggingID retain] autorelease];
     double fx = 0, fy = 0;
     for (NSMutableDictionary *it in items) {
@@ -1140,7 +1295,14 @@ static BOOL nodeIsVisible(NSDictionary *node, NSDictionary *state) {
         }
     }
     [draggingID release]; draggingID = nil;
-    if (appOwner && [moveAction length]) {
+    if (!moved && appOwner && [clickAction length]) {
+        NSDictionary *args = [NSDictionary dictionaryWithObjectsAndKeys:
+            bid, @"id",
+            [NSNumber numberWithDouble:pt.x], @"x",
+            [NSNumber numberWithDouble:pt.y], @"y",
+            nodeID ?: @"", @"source_id", nil];
+        [appOwner performSelector:@selector(dispatchActionNamed:args:) withObject:clickAction withObject:args];
+    } else if (appOwner && [moveAction length]) {
         NSDictionary *args = [NSDictionary dictionaryWithObjectsAndKeys:
             bid, @"id",
             [NSNumber numberWithDouble:fx], @"x",
@@ -1150,7 +1312,7 @@ static BOOL nodeIsVisible(NSDictionary *node, NSDictionary *state) {
     [self setNeedsDisplay:YES];
 }
 - (void)keyDown:(NSEvent *)event {
-    if (![selectedID length]) { [super keyDown:event]; return; }
+    if (![selectedID length] || !draggableItems) { [super keyDown:event]; return; }
     NSString *chars = [event charactersIgnoringModifiers];
     if (![chars length]) return;
     unichar c = [chars characterAtIndex:0];
@@ -1181,43 +1343,142 @@ static BOOL nodeIsVisible(NSDictionary *node, NSDictionary *state) {
     [self setNeedsDisplay:YES];
 }
 - (void)drawRect:(NSRect)dirty {
+    (void)dirty;
     LMPalette p = LMPaletteCurrent();
     NSRect b = [self bounds];
-    [LMRawColor(p.windowBg) setFill];
-    NSRectFill(b);
-
-    // Subtle 24-unit architectural dot grid.
-    [[LMRawColor(p.border) colorWithAlphaComponent:0.45] setFill];
-    for (CGFloat y = 24; y < NSHeight(b); y += 24) {
-        for (CGFloat x = 24; x < NSWidth(b); x += 24) {
-            NSRectFill(NSMakeRect(x, y, 2, 2));
+    if ([backgroundStyle isEqualToString:@"dark"]) {
+        [LMRawColor(0x161925) setFill];
+        NSRectFill(b);
+    } else if ([backgroundStyle isEqualToString:@"clean"]) {
+        [LMRawColor(p.controlBg) setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(b, 0.5, 0.5) xRadius:LMRadiusPlate yRadius:LMRadiusPlate] fill];
+    } else {
+        [LMRawColor(p.windowBg) setFill];
+        NSRectFill(b);
+        [[LMRawColor(p.border) colorWithAlphaComponent:0.45] setFill];
+        for (CGFloat y = 24; y < NSHeight(b); y += 24) {
+            for (CGFloat x = 24; x < NSWidth(b); x += 24) {
+                NSRectFill(NSMakeRect(x, y, 2, 2));
+            }
         }
     }
 
     for (NSDictionary *it in items) {
         NSRect r = NSMakeRect(jDouble(it, @"x", 16), jDouble(it, @"y", 16), jDouble(it, @"w", 160), jDouble(it, @"h", 72));
+        NSString *kind = [jStr(it, @"kind") lowercaseString];
         NSString *tone = jStr(it, @"tone");
         NSString *bid = jStr(it, @"id");
         BOOL isSel = [bid isEqualToString:selectedID];
-        NSColor *bg = [tone isEqualToString:@"accent"] ? LMRawColor(p.accentFill)
-                     : ([tone isEqualToString:@"subtle"] ? LMRawColor(p.sidebarBg) : LMRawColor(p.controlBg));
-        NSColor *fg = [tone isEqualToString:@"accent"] ? LMRawColor(p.onAccent) : LMRawColor(p.ink);
-        NSColor *sub = [tone isEqualToString:@"accent"] ? [LMRawColor(p.onAccent) colorWithAlphaComponent:0.88] : LMRawColor(p.muted);
+        double rotDeg = [self currentRotationForID:bid target:jDouble(it, @"rotation", 0.0)];
 
-        NSBezierPath *card = [NSBezierPath bezierPathWithRoundedRect:r xRadius:LMRadiusPlate yRadius:LMRadiusPlate];
-        [bg setFill];
-        [card fill];
-        [LMRawColor(isSel ? p.accentFocus : p.border) setStroke];
-        [card setLineWidth:isSel ? LMStrokeFocus : LMStrokeRule];
-        [card stroke];
+        unsigned int fillHex = 0, strokeHex = 0, txtHex = 0;
+        BOOL hasFill = lmParseHexColor24(jStr(it, @"fill"), &fillHex) || lmParseHexColor24(jStr(it, @"color"), &fillHex);
+        BOOL hasStroke = lmParseHexColor24(jStr(it, @"stroke"), &strokeHex);
+        BOOL hasTxt = lmParseHexColor24(jStr(it, @"text_color"), &txtHex);
 
-        NSDictionary *ta = [NSDictionary dictionaryWithObjectsAndKeys:
-            LMFontWeight(15, 600), NSFontAttributeName, fg, NSForegroundColorAttributeName, nil];
-        NSDictionary *ba = [NSDictionary dictionaryWithObjectsAndKeys:
-            LMFontWeight(12, 400), NSFontAttributeName, sub, NSForegroundColorAttributeName, nil];
-        [jStr(it, @"title") drawInRect:NSMakeRect(NSMinX(r) + 14, NSMinY(r) + 12, MAX(0, NSWidth(r) - 28), 22) withAttributes:ta];
-        [jStr(it, @"body") drawInRect:NSMakeRect(NSMinX(r) + 14, NSMinY(r) + 36, MAX(0, NSWidth(r) - 28), MAX(0, NSHeight(r) - 46)) withAttributes:ba];
+        unsigned int bgHex = hasFill ? fillHex
+                           : ([tone isEqualToString:@"accent"] ? p.accentFill
+                             : ([tone isEqualToString:@"subtle"] ? p.sidebarBg : p.controlBg));
+        NSColor *bg = LMRawColor(bgHex);
+        unsigned int autoFgHex = hasTxt ? txtHex : (hasFill ? (LMLuminance(bgHex) > 0.36 ? 0x161925 : 0xffffff)
+                                                            : ([tone isEqualToString:@"accent"] ? p.onAccent : p.ink));
+        NSColor *fg = LMRawColor(autoFgHex);
+        NSColor *sub = hasFill ? [fg colorWithAlphaComponent:0.85]
+                               : ([tone isEqualToString:@"accent"] ? [LMRawColor(p.onAccent) colorWithAlphaComponent:0.88] : LMRawColor(p.muted));
+        NSColor *borderCol = isSel ? LMRawColor(p.accentFocus) : (hasStroke ? LMRawColor(strokeHex) : LMRawColor(p.border));
+
+        [NSGraphicsContext saveGraphicsState];
+        if (fabs(rotDeg) > 0.01) {
+            NSAffineTransform *xf = [NSAffineTransform transform];
+            [xf translateXBy:NSMidX(r) yBy:NSMidY(r)];
+            [xf rotateByDegrees:(CGFloat)rotDeg];
+            [xf translateXBy:-NSMidX(r) yBy:-NSMidY(r)];
+            [xf concat];
+        }
+
+        if ([kind isEqualToString:@"wedge"]) {
+            CGFloat cx = NSMidX(r), cy = NSMidY(r);
+            CGFloat rad = MAX(8.0, MIN(NSWidth(r), NSHeight(r)) * 0.5);
+            double startA = jDouble(it, @"start_angle", 0.0);
+            double sweepA = jDouble(it, @"sweep_angle", 60.0);
+            NSBezierPath *wp = [NSBezierPath bezierPath];
+            [wp moveToPoint:NSMakePoint(cx, cy)];
+            [wp appendBezierPathWithArcWithCenter:NSMakePoint(cx, cy) radius:rad startAngle:(CGFloat)startA endAngle:(CGFloat)(startA + sweepA) clockwise:NO];
+            [wp closePath];
+            [bg setFill];
+            [wp fill];
+            [borderCol setStroke];
+            [wp setLineWidth:hasStroke ? 2.0 : 1.5];
+            [wp stroke];
+            NSString *lbl = jStr(it, @"title");
+            if (![lbl length]) lbl = jStr(it, @"text");
+            if ([lbl length]) {
+                double midDeg = startA + sweepA * 0.5;
+                double midRad = midDeg * M_PI / 180.0;
+                CGFloat lx = cx + (CGFloat)(cos(midRad) * rad * 0.62);
+                CGFloat ly = cy + (CGFloat)(sin(midRad) * rad * 0.62);
+                NSDictionary *la = [NSDictionary dictionaryWithObjectsAndKeys:
+                    LMFontWeight((CGFloat)jDouble(it, @"font_size", 13.0) * gAppTextScale, 600), NSFontAttributeName,
+                    fg, NSForegroundColorAttributeName, nil];
+                NSSize ls = [lbl sizeWithAttributes:la];
+                [NSGraphicsContext saveGraphicsState];
+                NSAffineTransform *lxf = [NSAffineTransform transform];
+                [lxf translateXBy:lx yBy:ly];
+                [lxf rotateByDegrees:(CGFloat)midDeg];
+                [lxf concat];
+                [lbl drawAtPoint:NSMakePoint(-ls.width * 0.5, -ls.height * 0.5) withAttributes:la];
+                [NSGraphicsContext restoreGraphicsState];
+            }
+        } else if ([kind isEqualToString:@"circle"] || [kind isEqualToString:@"pill"]) {
+            NSBezierPath *shape = [kind isEqualToString:@"circle"]
+                ? [NSBezierPath bezierPathWithOvalInRect:r]
+                : [NSBezierPath bezierPathWithRoundedRect:r xRadius:NSHeight(r) * 0.5 yRadius:NSHeight(r) * 0.5];
+            [bg setFill];
+            [shape fill];
+            [borderCol setStroke];
+            [shape setLineWidth:isSel ? LMStrokeFocus : (hasStroke ? 2.0 : LMStrokeRule)];
+            [shape stroke];
+            NSString *lbl = jStr(it, @"title");
+            if (![lbl length]) lbl = jStr(it, @"text");
+            if ([lbl length]) {
+                NSDictionary *la = [NSDictionary dictionaryWithObjectsAndKeys:
+                    LMFontWeight((CGFloat)jDouble(it, @"font_size", 15.0) * gAppTextScale, 600), NSFontAttributeName,
+                    fg, NSForegroundColorAttributeName, nil];
+                NSSize ls = [lbl sizeWithAttributes:la];
+                [lbl drawAtPoint:NSMakePoint(floor(NSMidX(r) - ls.width * 0.5), floor(NSMidY(r) - ls.height * 0.5)) withAttributes:la];
+            }
+        } else if ([kind isEqualToString:@"text"] || [kind isEqualToString:@"emoji"]) {
+            NSString *lbl = jStr(it, @"text");
+            if (![lbl length]) lbl = jStr(it, @"title");
+            CGFloat defSz = [kind isEqualToString:@"emoji"] ? 36.0 : 18.0;
+            NSDictionary *la = [NSDictionary dictionaryWithObjectsAndKeys:
+                LMFontWeight((CGFloat)jDouble(it, @"font_size", defSz) * gAppTextScale, [kind isEqualToString:@"emoji"] ? 400 : 600), NSFontAttributeName,
+                hasTxt ? LMRawColor(txtHex) : ([backgroundStyle isEqualToString:@"dark"] ? LMRawColor(0xffffff) : LMRawColor(p.ink)), NSForegroundColorAttributeName, nil];
+            NSSize ls = [lbl sizeWithAttributes:la];
+            [lbl drawAtPoint:NSMakePoint(floor(NSMidX(r) - ls.width * 0.5), floor(NSMidY(r) - ls.height * 0.5)) withAttributes:la];
+        } else if ([kind isEqualToString:@"image"]) {
+            NSImage *img = lmLoadAppImageCached(appDir, jStr(it, @"src"), imageCache);
+            if (img && [img size].width > 0 && [img size].height > 0) {
+                [[NSBezierPath bezierPathWithRoundedRect:r xRadius:LMRadiusPlate yRadius:LMRadiusPlate] addClip];
+                [img drawInRect:r fromRect:NSZeroRect operation:NSCompositeSourceOver fraction:1.0 respectFlipped:YES hints:nil];
+            }
+        } else {
+            NSBezierPath *card = [NSBezierPath bezierPathWithRoundedRect:r xRadius:LMRadiusPlate yRadius:LMRadiusPlate];
+            [bg setFill];
+            [card fill];
+            [borderCol setStroke];
+            [card setLineWidth:isSel ? LMStrokeFocus : LMStrokeRule];
+            [card stroke];
+            NSDictionary *ta = [NSDictionary dictionaryWithObjectsAndKeys:
+                LMFontWeight((CGFloat)jDouble(it, @"font_size", 15.0) * gAppTextScale, 600), NSFontAttributeName, fg, NSForegroundColorAttributeName, nil];
+            NSDictionary *ba = [NSDictionary dictionaryWithObjectsAndKeys:
+                LMFontWeight(12.0 * gAppTextScale, 400), NSFontAttributeName, sub, NSForegroundColorAttributeName, nil];
+            [jStr(it, @"title") drawInRect:NSMakeRect(NSMinX(r) + 14, NSMinY(r) + 12, MAX(0, NSWidth(r) - 28), 22 * gAppTextScale) withAttributes:ta];
+            [jStr(it, @"body") drawInRect:NSMakeRect(NSMinX(r) + 14, NSMinY(r) + 36, MAX(0, NSWidth(r) - 28), MAX(0, NSHeight(r) - 46)) withAttributes:ba];
+        }
+        [NSGraphicsContext restoreGraphicsState];
     }
+    if ([rotAnimStart count]) [self scheduleRotFrame];
 }
 @end
 
@@ -1584,8 +1845,8 @@ static BOOL nodeIsVisible(NSDictionary *node, NSDictionary *state) {
 // ============================================================================
 
 @interface LMAppHostController : NSObject <NSApplicationDelegate, NSWindowDelegate,
-    LMFormDelegate, NSTableViewDataSource, NSTableViewDelegate, NSTextFieldDelegate,
-    NSTextViewDelegate, RunLoopEvents> {
+    LMFormDelegate, LMPrintSheetDelegate, NSTableViewDataSource, NSTableViewDelegate,
+    NSTextFieldDelegate, NSTextViewDelegate, RunLoopEvents> {
     NSString *appDir;
     NSString *appSlug;
     NSString *appName;
@@ -1622,6 +1883,15 @@ static BOOL nodeIsVisible(NSDictionary *node, NSDictionary *state) {
     LMBarButton *errorDismissBtn;
     NSView *toastPill;
     NSTextField *toastLabel;
+    LMAppCelebrateOverlay *celebrateOverlay;
+    LMBarButton *kioskExitBtn;
+    NSString *activeChrome;
+    NSString *activeAppearanceMode;
+    NSString *activeAccentHex;
+    NSNumber *activeTinted;
+    LMAppPDFPrintSource *activePrintSource;
+    NSInteger lastPrintPages;
+    NSString *lastCelebrateStyle;
     NSDictionary *lastError;
 
     // Local-LAN Companion Web View state
@@ -1743,6 +2013,11 @@ static BOOL nodeIsVisible(NSDictionary *node, NSDictionary *state) {
 - (CGFloat)toolbarNaturalHeightForNode:(NSDictionary *)node width:(CGFloat)w;
 - (void)layoutTableColumns:(NSTableView *)tv availableWidth:(CGFloat)avail;
 - (void)focusControlID:(NSString *)cid;
+- (void)applyWindowMood;
+- (void)presentPrintForHTML:(NSString *)html title:(NSString *)title replyToWorker:(BOOL)replyWorker;
+- (void)printCurrentHTML:(id)sender;
+- (void)exitKioskMode:(id)sender;
+- (void)windowDidLeaveScreens:(NSNotification *)note;
 @end
 
 // Only the split under the pointer (or containing keyboard focus) participates.
@@ -1838,6 +2113,9 @@ static BOOL nodeIsVisible(NSDictionary *node, NSDictionary *state) {
     [lanOrigin release]; [lanMode release]; [lanURL release]; [lanJoinURL release]; [lanPin release]; [lanQRRows release];
     [ipcClients release]; [queuedPanelPaths release];
     [activeTimers release];
+    [activeChrome release]; [activeAppearanceMode release];
+    [activeAccentHex release]; [activeTinted release];
+    [activePrintSource release]; [lastCelebrateStyle release];
     [lastError release]; [pendingSavePath release]; [pendingSaveTemp release]; [pendingSaveCallID release];
     [previewDataDir release]; [pickReplyFile release]; [pendingContacts release];
     [super dealloc];
@@ -2759,6 +3037,12 @@ static BOOL nodeIsVisible(NSDictionary *node, NSDictionary *state) {
         activeTabByID ?: [NSDictionary dictionary], @"active_tabs",
         splitShowDetailByID, @"split_details",
         lanDump, @"lan",
+        activeChrome ?: @"standard", @"chrome",
+        activeAppearanceMode ?: @"system", @"appearance",
+        activeAccentHex ?: @"", @"accent",
+        [NSNumber numberWithDouble:gAppTextScale], @"text_scale",
+        [NSNumber numberWithInteger:lastPrintPages], @"last_print_pages",
+        lastCelebrateStyle ?: @"", @"last_celebrate",
         state ?: [NSDictionary dictionary], @"state",
         nil];
     NSData *d = [NSJSONSerialization dataWithJSONObject:dump options:0 error:NULL];
@@ -3005,6 +3289,16 @@ static BOOL nodeIsVisible(NSDictionary *node, NSDictionary *state) {
         if ([focusID length] && ![activeRequestOrigin isEqualToString:@"lan"]) [self focusControlID:focusID];
         NSString *toast = jStr(msg, @"toast");
         if ([toast length]) [self showToast:toast];
+        NSString *cel = jStr(msg, @"celebrate");
+        if ([cel length]) {
+            [lastCelebrateStyle release]; lastCelebrateStyle = [cel copy];
+            if (LMReducedMotion()) {
+                if (![toast length]) [self showToast:@"Celebrated!"];
+            } else if (celebrateOverlay) {
+                [celebrateOverlay setFrame:[contentHost bounds]];
+                [celebrateOverlay triggerStyle:cel];
+            }
+        }
         NSArray *timerOps = jArr(msg, @"timers");
         if ([timerOps count]) [self applyTimerOps:timerOps];
         if (lanActive && lanFD >= 0) {
@@ -3471,6 +3765,12 @@ static BOOL nodeIsVisible(NSDictionary *node, NSDictionary *state) {
             [NSNumber numberWithBool:ok], @"ok", nil]);
         return;
     }
+    if ([svc isEqualToString:@"print_html"]) {
+        NSString *html = jStr(msg, @"html");
+        NSString *title = jStr(msg, @"title");
+        [self presentPrintForHTML:html title:[title length] ? title : appName replyToWorker:YES];
+        return;
+    }
     NSMutableDictionary *req = [[msg mutableCopy] autorelease];
     [req setObject:appDir forKey:@"app_dir"];
     NSData *payload = [NSJSONSerialization dataWithJSONObject:req options:0 error:NULL];
@@ -3740,6 +4040,25 @@ static void collectButtonActionsFromNode(NSDictionary *node, NSMutableArray *out
     }
 }
 
+static BOOL nodeTreeHasType(NSDictionary *node, NSString *wanted) {
+    if (![node isKindOfClass:[NSDictionary class]] || ![node count]) return NO;
+    if ([jStr(node, @"type") isEqualToString:wanted]) return YES;
+    NSDictionary *sb = jDict(node, @"sidebar");
+    if ([sb count] && nodeTreeHasType(sb, wanted)) return YES;
+    NSDictionary *dt = jDict(node, @"detail");
+    if ([dt count] && nodeTreeHasType(dt, wanted)) return YES;
+    NSDictionary *ch = jDict(node, @"child");
+    if ([ch count] && nodeTreeHasType(ch, wanted)) return YES;
+    for (NSDictionary *pg in jArr(node, @"pages")) {
+        NSDictionary *pv = jDict(pg, @"view");
+        if ([pv count] && nodeTreeHasType(pv, wanted)) return YES;
+    }
+    for (NSDictionary *c in jArr(node, @"children")) {
+        if (nodeTreeHasType(c, wanted)) return YES;
+    }
+    return NO;
+}
+
 - (void)buildMenus {
     [menuItemsByAction removeAllObjects];
     NSMenu *mainMenu = [NSApp mainMenu];
@@ -3801,6 +4120,11 @@ static void collectButtonActionsFromNode(NSDictionary *node, NSMutableArray *out
                 }
                 [actionsMenu addItem:[NSMenuItem separatorItem]];
             }
+        }
+        if (nodeTreeHasType(jDict(manifest, @"root"), @"html_preview")) {
+            NSMenuItem *printItem = [actionsMenu addItemWithTitle:@"Print…" action:@selector(printCurrentHTML:) keyEquivalent:@"p"];
+            [printItem setTarget:self];
+            [actionsMenu addItem:[NSMenuItem separatorItem]];
         }
         NSMenuItem *reloadItem = [actionsMenu addItemWithTitle:@"Reload App" action:@selector(reloadAppFromDisk:) keyEquivalent:@"r"];
         [reloadItem setTarget:self];
@@ -3965,6 +4289,8 @@ static void collectButtonActionsFromNode(NSDictionary *node, NSMutableArray *out
         [lbl setSelectable:YES];
         [lbl setBezeled:NO];
         [lbl setDrawsBackground:NO];
+        [[lbl cell] setDrawsBackground:NO];
+        [lbl setBackgroundColor:[NSColor clearColor]];
         [lbl setFont:lmRoleFont(jStr(node, @"role"))];
         [lbl setTextColor:lmToneColor(jStr(node, @"tone"))];
         view = lbl;
@@ -3979,7 +4305,34 @@ static void collectButtonActionsFromNode(NSDictionary *node, NSMutableArray *out
         [iv setAppDir:appDir];
         [iv setLabel:jStr(node, @"label")];
         [iv setPlaceholder:jStr(node, @"placeholder")];
+        [iv setFitMode:[jStr(node, @"fit") length] ? jStr(node, @"fit") : @"contain"];
+        [iv setFillMode:jBool(node, @"fill", NO)];
         view = iv;
+    } else if ([ntype isEqualToString:@"card_grid"]) {
+        NSString *layout = [jStr(node, @"layout") length] ? jStr(node, @"layout") : @"grid";
+        LMAppCardGridView *cg = [[[LMAppCardGridView alloc] initWithFrame:NSMakeRect(0, 0, 360, 280)] autorelease];
+        [cg setAppOwner:self];
+        [cg setAppDir:appDir];
+        [cg setNodeID:nid];
+        [cg setGridLabel:jStr(node, @"label")];
+        [cg setLayoutMode:layout];
+        id colsObj = [node objectForKey:@"columns"];
+        if (colsObj && [colsObj respondsToSelector:@selector(integerValue)] && ![[colsObj description] isEqualToString:@"auto"]) {
+            [cg setExplicitColumns:[colsObj integerValue]];
+        }
+        [cg setClickAction:jStr(node, @"click_action")];
+        [cg setSelectAction:jStr(node, @"select_action")];
+        [cg setFlipAction:jStr(node, @"flip_action")];
+        NSString *rawSel = jStr(node, @"selected");
+        if ([rawSel hasPrefix:@"$"] && [rawSel length] > 1) [cg setSelectedBindKey:[rawSel substringFromIndex:1]];
+        if ([layout isEqualToString:@"deck"]) {
+            view = cg;
+        } else {
+            LMScrollView *sv = [[[LMScrollView alloc] initWithFrame:NSMakeRect(0, 0, 360, 280)] autorelease];
+            [sv setHasVerticalScroller:YES];
+            [sv setDocumentView:cg];
+            view = sv;
+        }
     } else if ([ntype isEqualToString:@"list"]) {
         LMAppRowList *rl = [[[LMAppRowList alloc] initWithFrame:NSMakeRect(0, 0, 240, 200)] autorelease];
         [rl setTracksHoveredRow:YES];
@@ -4018,7 +4371,7 @@ static void collectButtonActionsFromNode(NSDictionary *node, NSMutableArray *out
         [controlNodeByView setObject:nid forKey:[NSValue valueWithNonretainedObject:tv]];
         [sv setDocumentView:tv];
         view = sv;
-    } else if ([ntype isEqualToString:@"markdown"] || [ntype isEqualToString:@"html_preview"]) {
+    } else if ([ntype isEqualToString:@"markdown"]) {
         LMScrollView *sv = [[[LMScrollView alloc] initWithFrame:NSMakeRect(0, 0, 360, 240)] autorelease];
         [sv setHasVerticalScroller:YES];
         NSTextView *tv = [[[NSTextView alloc] initWithFrame:NSMakeRect(0, 0, 360, 240)] autorelease];
@@ -4027,12 +4380,21 @@ static void collectButtonActionsFromNode(NSDictionary *node, NSMutableArray *out
         [tv setAutoresizingMask:NSViewWidthSizable];
         [sv setDocumentView:tv];
         view = sv;
+    } else if ([ntype isEqualToString:@"html_preview"]) {
+        LMAppHTMLView *hv = [[[LMAppHTMLView alloc] initWithFrame:NSMakeRect(0, 0, 360, 280)] autorelease];
+        [hv setAppDir:appDir];
+        view = hv;
     } else if ([ntype isEqualToString:@"canvas"]) {
         LMUserCanvasView *cv = [[[LMUserCanvasView alloc] initWithFrame:NSMakeRect(0, 0, 560, 420)] autorelease];
         [cv setAppOwner:self];
+        [cv setAppDir:appDir];
+        [cv setNodeID:nid];
         [cv setCanvasLabel:jStr(node, @"label")];
         [cv setSelectAction:jStr(node, @"select_action")];
         [cv setMoveAction:jStr(node, @"move_action")];
+        [cv setClickAction:jStr(node, @"click_action")];
+        [cv setDraggableItems:jBool(node, @"draggable", YES)];
+        if ([jStr(node, @"background") length]) [cv setBackgroundStyle:jStr(node, @"background")];
         view = cv;
     }
     if (view && [nid length]) [viewsByID setObject:view forKey:nid];
@@ -4062,6 +4424,7 @@ static void collectButtonActionsFromNode(NSDictionary *node, NSMutableArray *out
     // A worker can replace the record behind the same detail view. Never
     // put arbitrary app state (including private form values) into history.
     contentRevision++;
+    [self applyWindowMood];
     buildingUI = YES;
     NSResponder *fr = [window firstResponder];
     BOOL visibilityChanged = NO;
@@ -4113,6 +4476,16 @@ static void collectButtonActionsFromNode(NSDictionary *node, NSMutableArray *out
             id rawSrc = [node objectForKey:@"src"] ?: ([node objectForKey:@"value"] ?: [node objectForKey:@"path"]);
             NSString *src = resolveValue(rawSrc, state);
             [(LMAppImageView *)view setImageSrc:src];
+            if ([node objectForKey:@"caption"]) {
+                [(LMAppImageView *)view setCaptionText:resolveValue([node objectForKey:@"caption"], state)];
+            }
+        } else if ([ntype isEqualToString:@"card_grid"]) {
+            LMAppCardGridView *cg = [view isKindOfClass:[NSScrollView class]]
+                ? (LMAppCardGridView *)[(NSScrollView *)view documentView]
+                : (LMAppCardGridView *)view;
+            id rawItems = resolveRawValue([node objectForKey:@"items"], state);
+            NSString *sel = resolveValue([node objectForKey:@"selected"], state);
+            [cg updateItems:[rawItems isKindOfClass:[NSArray class]] ? rawItems : [NSArray array] selected:sel];
         } else if ([ntype isEqualToString:@"list"]) {
             id rawItems = resolveRawValue([node objectForKey:@"items"], state);
             NSString *sel = resolveValue([node objectForKey:@"selected"], state);
@@ -4235,10 +4608,9 @@ static void collectButtonActionsFromNode(NSDictionary *node, NSMutableArray *out
             NSString *md = resolveValue([node objectForKey:@"markdown"], state);
             [[tv textStorage] setAttributedString:renderMarkdown(md)];
         } else if ([ntype isEqualToString:@"html_preview"]) {
-            NSTextView *tv = (NSTextView *)[(NSScrollView *)view documentView];
             NSString *html = resolveValue([node objectForKey:@"html"], state);
             NSString *url = resolveValue([node objectForKey:@"preview_url"], state);
-            [[tv textStorage] setAttributedString:renderBasicHTML(html, url)];
+            [(LMAppHTMLView *)view setHTML:html previewURL:url];
         } else if ([ntype isEqualToString:@"canvas"]) {
             id rawItems = resolveRawValue([node objectForKey:@"items"], state);
             NSString *sel = resolveValue([node objectForKey:@"selected"], state);
@@ -4363,15 +4735,21 @@ static CGFloat measureButtonWidth(NSDictionary *node) {
         [ntype isEqualToString:@"switch"]) return 34.0;
     if ([ntype isEqualToString:@"text"]) {
         NSString *role = jStr(node, @"role");
-        if ([role isEqualToString:@"display"]) return 44.0;
-        if ([role isEqualToString:@"title"]) return 36.0;
-        if ([role isEqualToString:@"heading"]) return 28.0;
-        return 24.0;
+        if ([role isEqualToString:@"display"]) return ceil(50.0 * gAppTextScale);
+        if ([role isEqualToString:@"title"]) return ceil(36.0 * gAppTextScale);
+        if ([role isEqualToString:@"heading"]) return ceil(28.0 * gAppTextScale);
+        return ceil(24.0 * gAppTextScale);
     }
     if ([ntype isEqualToString:@"stat"]) return 68.0;
     if ([ntype isEqualToString:@"progress"]) return 54.0;
     if ([ntype isEqualToString:@"chart"]) return 160.0;
-    if ([ntype isEqualToString:@"image"]) return MAX(64.0, MIN(420.0, (CGFloat)jDouble(node, @"height", 148.0)));
+    if ([ntype isEqualToString:@"image"]) return MAX(64.0, MIN(900.0, (CGFloat)jDouble(node, @"height", jBool(node, @"fill", NO) ? 360.0 : 148.0)));
+    if ([ntype isEqualToString:@"card_grid"]) {
+        id v = [viewsByID objectForKey:jStr(node, @"id")];
+        LMAppCardGridView *cg = [v isKindOfClass:[NSScrollView class]] ? (LMAppCardGridView *)[(NSScrollView *)v documentView] : (LMAppCardGridView *)v;
+        if ([cg isKindOfClass:[LMAppCardGridView class]]) return MAX(220.0, [cg preferredHeightForWidth:MAX(220.0, w - 18.0)]);
+        return 300.0;
+    }
     if ([ntype isEqualToString:@"form"]) return [self measuredFormHeightForNode:node width:w];
     if ([ntype isEqualToString:@"table"] || [ntype isEqualToString:@"list"]) return 190.0;
     if ([ntype isEqualToString:@"editor"]) return 140.0;
@@ -4481,7 +4859,7 @@ static CGFloat measureButtonWidth(NSDictionary *node) {
                 else if ([ct isEqualToString:@"stat"]) fixedH += 68;
                 else if ([ct isEqualToString:@"stack"] && [jStr(c, @"axis") isEqualToString:@"horizontal"]) fixedH += [self naturalHeightForNode:c width:NSWidth(rect)];
                 else if ([ct isEqualToString:@"chart"]) fixedH += 160;
-                else if ([ct isEqualToString:@"image"]) fixedH += MAX(64.0, MIN(420.0, (CGFloat)jDouble(c, @"height", 148.0)));
+                else if ([ct isEqualToString:@"image"] && !jBool(c, @"fill", NO)) fixedH += MAX(64.0, MIN(900.0, (CGFloat)jDouble(c, @"height", 148.0)));
                 else if ([ct isEqualToString:@"group"]) fixedH += [self naturalHeightForNode:c width:NSWidth(rect)];
                 else if ([ct isEqualToString:@"form"] && insideScroll) fixedH += [self measuredFormHeightForNode:c width:NSWidth(rect)];
                 else flexCount++;
@@ -4499,7 +4877,7 @@ static CGFloat measureButtonWidth(NSDictionary *node) {
                 else if ([ct isEqualToString:@"stat"]) h = 68;
                 else if ([ct isEqualToString:@"stack"] && [jStr(c, @"axis") isEqualToString:@"horizontal"]) h = [self naturalHeightForNode:c width:NSWidth(rect)];
                 else if ([ct isEqualToString:@"chart"]) h = 160;
-                else if ([ct isEqualToString:@"image"]) h = MAX(64.0, MIN(420.0, (CGFloat)jDouble(c, @"height", 148.0)));
+                else if ([ct isEqualToString:@"image"] && !jBool(c, @"fill", NO)) h = MAX(64.0, MIN(900.0, (CGFloat)jDouble(c, @"height", 148.0)));
                 else if ([ct isEqualToString:@"group"]) h = [self naturalHeightForNode:c width:NSWidth(rect)];
                 else if ([ct isEqualToString:@"form"] && insideScroll) h = [self measuredFormHeightForNode:c width:NSWidth(rect)];
                 [self layoutNode:c inRect:NSMakeRect(0, y, NSWidth(rect), h)];
@@ -4517,6 +4895,16 @@ static CGFloat measureButtonWidth(NSDictionary *node) {
             }
             [self layoutNode:c inRect:NSMakeRect(x, y, w, 32)];
             x += w + 8;
+        }
+    } else if ([ntype isEqualToString:@"card_grid"]) {
+        if ([view isKindOfClass:[NSScrollView class]]) {
+            LMAppCardGridView *cg = (LMAppCardGridView *)[(NSScrollView *)view documentView];
+            CGFloat docW = MAX(140.0, [(NSScrollView *)view contentSize].width);
+            CGFloat natH = MAX(NSHeight(rect), [cg preferredHeightForWidth:docW]);
+            [cg setFrame:NSMakeRect(0, 0, docW, natH)];
+            [cg setNeedsDisplay:YES];
+        } else {
+            [view setNeedsDisplay:YES];
         }
     } else if ([ntype isEqualToString:@"table"]) {
         if ([view isKindOfClass:[NSScrollView class]]) {
@@ -4596,8 +4984,16 @@ static CGFloat measureButtonWidth(NSDictionary *node) {
 
 - (void)layoutChrome {
     NSRect b = [contentHost bounds];
-    CGFloat inset = NSWidth(b) < 420 ? 12 : 16;
-    CGFloat headerH = LMHeaderClass() ? (CGFloat)LMSizeHeader : 0.0;
+    BOOL isKiosk = [activeChrome isEqualToString:@"kiosk"];
+    BOOL isMinimal = [activeChrome isEqualToString:@"minimal"];
+    CGFloat inset = isKiosk ? 8.0 : (isMinimal ? 10.0 : (NSWidth(b) < 420 ? 12.0 : 16.0));
+    // Hide LumenHeader in kiosk mode so photo frames / TV displays go edge-to-edge.
+    CGFloat headerH = (LMHeaderClass() && !isKiosk) ? (CGFloat)LMSizeHeader : 0.0;
+    if (LMHeaderClass()) {
+        for (NSView *sub in [contentHost subviews]) {
+            if ([sub isKindOfClass:LMHeaderClass()]) [sub setHidden:isKiosk];
+        }
+    }
     CGFloat topExtra = 0;
     if (lanBar && ![lanBar isHidden]) {
         CGFloat bw = MAX(0, NSWidth(b) - inset * 2);
@@ -4622,6 +5018,13 @@ static CGFloat measureButtonWidth(NSDictionary *node) {
         [toastPill setFrame:NSMakeRect(floor((NSWidth(b) - tw) * 0.5), NSHeight(b) - footerH - 56, tw, 36)];
         [toastLabel setFrame:NSMakeRect(14, 7, tw - 28, 22)];
     }
+    if (celebrateOverlay) {
+        [celebrateOverlay setFrame:b];
+    }
+    if (kioskExitBtn) {
+        [kioskExitBtn setHidden:!isKiosk];
+        if (isKiosk) [kioskExitBtn setFrame:NSMakeRect(MAX(8.0, NSWidth(b) - 138.0), 10.0, 128.0, 32.0)];
+    }
     if (rootContainer) {
         CGFloat pickTopPad = pickOverlay ? 40.0 : 0.0;
         CGFloat rootTop = headerH + MAX(topExtra, pickTopPad) + inset;
@@ -4635,6 +5038,189 @@ static CGFloat measureButtonWidth(NSDictionary *node) {
     if (lanSheet && ![lanSheet isHidden]) {
         [lanSheet setFrame:NSMakeRect(0, headerH, NSWidth(b), MAX(0, NSHeight(b) - headerH))];
         [lanSheet layoutSheet];
+    }
+}
+
+- (void)applyWindowMood {
+    NSDictionary *winSpec = jDict(manifest, @"window");
+    NSUserDefaults *defs = [NSUserDefaults standardUserDefaults];
+    BOOL themeChanged = NO;
+
+    NSString *appMode = @"system";
+    if ([winSpec objectForKey:@"appearance"]) {
+        NSString *r = [resolveValue([winSpec objectForKey:@"appearance"], state) lowercaseString];
+        if ([r isEqualToString:@"dark"] || [r isEqualToString:@"light"] || [r isEqualToString:@"system"]) appMode = r;
+    }
+    if (![appMode isEqualToString:activeAppearanceMode ?: @""]) {
+        [activeAppearanceMode release]; activeAppearanceMode = [appMode copy];
+        if ([appMode isEqualToString:@"dark"]) [defs setObject:@"Dark" forKey:@"LumenApplicationAppearance"];
+        else if ([appMode isEqualToString:@"light"]) [defs setObject:@"Light" forKey:@"LumenApplicationAppearance"];
+        else [defs removeObjectForKey:@"LumenApplicationAppearance"];
+        themeChanged = YES;
+    }
+
+    NSString *accHex = @"";
+    if ([winSpec objectForKey:@"accent"]) {
+        NSString *norm = lmResolveAccentHex(resolveValue([winSpec objectForKey:@"accent"], state));
+        if (norm) accHex = norm;
+    }
+    if (![accHex isEqualToString:activeAccentHex ?: @""]) {
+        [activeAccentHex release]; activeAccentHex = [accHex copy];
+        if ([accHex length]) [defs setObject:accHex forKey:@"LumenApplicationAccent"];
+        else [defs removeObjectForKey:@"LumenApplicationAccent"];
+        themeChanged = YES;
+    }
+
+    NSNumber *tintVal = nil;
+    if ([winSpec objectForKey:@"tinted"] != nil) {
+        tintVal = [NSNumber numberWithBool:resolveBool([winSpec objectForKey:@"tinted"], state, NO)];
+    }
+    BOOL tintSame = (tintVal == nil && activeTinted == nil) || (tintVal != nil && activeTinted != nil && [tintVal boolValue] == [activeTinted boolValue]);
+    if (!tintSame) {
+        [activeTinted release]; activeTinted = [tintVal retain];
+        if (tintVal != nil) [defs setObject:tintVal forKey:@"LumenApplicationTinted"];
+        else [defs removeObjectForKey:@"LumenApplicationTinted"];
+        themeChanged = YES;
+    }
+
+    if (themeChanged) {
+        LMAppearanceRefresh();
+        if (window) {
+            [window setBackgroundColor:LMRawColor(LMPaletteCurrent().windowBg)];
+            [contentHost setNeedsDisplay:YES];
+        }
+    }
+
+    double reqScale = 1.0;
+    if ([winSpec objectForKey:@"text_scale"] != nil) {
+        id rawScale = resolveRawValue([winSpec objectForKey:@"text_scale"], state);
+        if (rawScale && [rawScale respondsToSelector:@selector(doubleValue)]) reqScale = [rawScale doubleValue];
+    }
+    CGFloat effScale = lmEffectiveTextScale((CGFloat)reqScale);
+    if (fabs(effScale - gAppTextScale) > 0.01) {
+        gAppTextScale = effScale;
+        for (NSString *nid in nodeSpecsByID) {
+            NSDictionary *ns = [nodeSpecsByID objectForKey:nid];
+            if ([jStr(ns, @"type") isEqualToString:@"text"]) {
+                id v = [viewsByID objectForKey:nid];
+                if ([v isKindOfClass:[NSTextField class]]) [(NSTextField *)v setFont:lmRoleFont(jStr(ns, @"role"))];
+            }
+        }
+        [self layoutChrome];
+    }
+
+    NSString *chrome = @"standard";
+    if ([winSpec objectForKey:@"chrome"]) {
+        NSString *r = [resolveValue([winSpec objectForKey:@"chrome"], state) lowercaseString];
+        if ([r isEqualToString:@"kiosk"] || [r isEqualToString:@"minimal"] || [r isEqualToString:@"standard"]) chrome = r;
+    }
+    if (![chrome isEqualToString:activeChrome ?: @""]) {
+        BOOL wasKiosk = [activeChrome isEqualToString:@"kiosk"];
+        [activeChrome release]; activeChrome = [chrome copy];
+        BOOL nowKiosk = [chrome isEqualToString:@"kiosk"];
+        if (window && wasKiosk != nowKiosk) {
+            LMWindowSetFullScreen(window, nowKiosk);
+        }
+        [self layoutChrome];
+    }
+}
+
+- (void)exitKioskMode:(id)sender {
+    (void)sender;
+    if (![activeChrome isEqualToString:@"kiosk"]) return;
+    [activeChrome release]; activeChrome = [@"standard" copy];
+    if (window) LMWindowSetFullScreen(window, NO);
+    [self layoutChrome];
+}
+
+- (void)renderPrintThread:(NSDictionary *)job {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+    NSString *html = [job objectForKey:@"html"];
+    NSString *dir = [job objectForKey:@"app_dir"];
+    NSData *pdf = lmRunWeasyPrintPDF(html, dir, 612, YES, NO);
+    NSMutableDictionary *res = [NSMutableDictionary dictionaryWithObjectsAndKeys:
+        [job objectForKey:@"title"] ?: @"Document", @"title",
+        [job objectForKey:@"reply_worker"] ?: [NSNumber numberWithBool:NO], @"reply_worker",
+        nil];
+    if (pdf) [res setObject:pdf forKey:@"pdf"];
+    [self performSelectorOnMainThread:@selector(finishPrintRender:) withObject:res waitUntilDone:NO];
+    [pool drain];
+}
+
+- (void)finishPrintRender:(NSDictionary *)res {
+    BOOL replyWorker = [[res objectForKey:@"reply_worker"] boolValue];
+    NSData *pdf = [res objectForKey:@"pdf"];
+    NSString *title = [res objectForKey:@"title"];
+    BOOL ok = NO;
+    if (pdf && [pdf length]) {
+        LMAppPDFPrintSource *src = [[[LMAppPDFPrintSource alloc] initWithPDFData:pdf title:title ?: appName] autorelease];
+        NSUInteger pages = [src printPageCountForSettings:nil];
+        lastPrintPages = (NSInteger)pages;
+        if (pages > 0) {
+            [activePrintSource release];
+            activePrintSource = [src retain];
+            ok = YES;
+            if (getenv("LUMEN_USERAPP_DUMP_STATE") && *getenv("LUMEN_USERAPP_DUMP_STATE")) {
+                [self writeDumpStateIfRequested];
+            } else {
+                CGFloat headerH = (LMHeaderClass() && ![activeChrome isEqualToString:@"kiosk"]) ? (CGFloat)LMSizeHeader : 0.0;
+                [LMPrintSheet presentIn:window header:headerH source:activePrintSource delegate:self];
+            }
+        }
+    }
+    if (!ok) [self showToast:@"Could not format document for printing."];
+    if (replyWorker && workerFD >= 0) {
+        sendJSONOnFD(workerFD, [NSDictionary dictionaryWithObjectsAndKeys:
+            @"service_reply", @"op",
+            [NSNumber numberWithBool:ok], @"ok", nil]);
+    }
+}
+
+- (void)presentPrintForHTML:(NSString *)html title:(NSString *)title replyToWorker:(BOOL)replyWorker {
+    if (![html length]) {
+        if (replyWorker && workerFD >= 0) {
+            sendJSONOnFD(workerFD, [NSDictionary dictionaryWithObjectsAndKeys:
+                @"service_reply", @"op", [NSNumber numberWithBool:NO], @"ok", nil]);
+        }
+        return;
+    }
+    NSDictionary *job = [NSDictionary dictionaryWithObjectsAndKeys:
+        html, @"html",
+        title ?: appName ?: @"Document", @"title",
+        appDir ?: @"", @"app_dir",
+        [NSNumber numberWithBool:replyWorker], @"reply_worker",
+        nil];
+    [NSThread detachNewThreadSelector:@selector(renderPrintThread:) toTarget:self withObject:job];
+}
+
+- (void)printCurrentHTML:(id)sender {
+    (void)sender;
+    for (NSString *nid in viewsByID) {
+        id v = [viewsByID objectForKey:nid];
+        if ([v isKindOfClass:[LMAppHTMLView class]]) {
+            NSString *html = [(LMAppHTMLView *)v currentHTML];
+            if ([html length]) {
+                [self presentPrintForHTML:html title:appName replyToWorker:NO];
+                return;
+            }
+        }
+    }
+    [self showToast:@"Nothing to print yet."];
+}
+
+- (void)printSheetDidFinish:(LMPrintSheet *)sheet outcome:(LMPrintOutcome)outcome
+                      jobID:(NSInteger)jobID destination:(NSString *)destinationName pdfPath:(NSString *)savedPath {
+    (void)sheet; (void)jobID;
+    if (outcome == LMPrintOutcomeSavedPDF && [savedPath length]) {
+        [self showToast:[NSString stringWithFormat:@"Saved PDF: %@", [savedPath lastPathComponent]]];
+    } else if (outcome == LMPrintOutcomeQueued) {
+        [self showToast:[NSString stringWithFormat:@"Sent to %@", [destinationName length] ? destinationName : @"printer"]];
+    }
+}
+
+- (void)windowDidLeaveScreens:(NSNotification *)note {
+    if ([note object] == window && celebrateOverlay) {
+        [celebrateOverlay stopNow];
     }
 }
 
@@ -4904,6 +5490,22 @@ static CGFloat measureButtonWidth(NSDictionary *node) {
     [toastLabel setFont:LMFontWeight(13, 500)];
     [toastPill addSubview:toastLabel];
     [contentHost addSubview:toastPill];
+
+    // Quiet exit pill shown only in kiosk fullscreen mode.
+    kioskExitBtn = makeBarButton(@"Exit Full Screen", @"Exit fullscreen mode (Esc)", self, @selector(exitKioskMode:), NSMakeRect(w - 138, 10, 128, 32));
+    [kioskExitBtn setOutlined:YES];
+    [kioskExitBtn setHidden:YES];
+    [contentHost addSubview:kioskExitBtn];
+
+    // Non-hit-testing particle overlay for ctx.celebrate(...).
+    celebrateOverlay = [[[LMAppCelebrateOverlay alloc] initWithFrame:frame] autorelease];
+    [celebrateOverlay setHidden:YES];
+    [contentHost addSubview:celebrateOverlay];
+
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(windowDidLeaveScreens:)
+                                                 name:@"LumenWindowDidLeaveScreens"
+                                               object:window];
 }
 
 - (void)windowDidResize:(NSNotification *)note {
@@ -4914,6 +5516,8 @@ static CGFloat measureButtonWidth(NSDictionary *node) {
     shuttingDown = YES;
     [self cancelPickElement];
     [self stopLanSharing:nil];
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+    if (celebrateOverlay) [celebrateOverlay stopNow];
     [self stopWorker];
     if (ipcSocketPath) unlink([ipcSocketPath UTF8String]);
     if (previewSandbox && [previewDataDir hasPrefix:@"/tmp/lumen-preview-"]) {
@@ -5059,6 +5663,28 @@ int main(int argc, const char *argv[]) {
     NSString *themePath = hResolveThemePath();
     if ([themePath length]) {
         [defs setObject:themePath forKey:@"GSTheme"];
+    }
+    // Pre-seed per-app mood defaults BEFORE NSApplication initializes so the
+    // very first painted frame renders with the app's appearance and accent.
+    NSDictionary *winInit = jDict(mobj, @"window");
+    NSDictionary *stateInit = jDict(mobj, @"state");
+    if ([winInit objectForKey:@"appearance"]) {
+        NSString *am = [resolveValue([winInit objectForKey:@"appearance"], stateInit) lowercaseString];
+        if ([am isEqualToString:@"dark"]) [defs setObject:@"Dark" forKey:@"LumenApplicationAppearance"];
+        else if ([am isEqualToString:@"light"]) [defs setObject:@"Light" forKey:@"LumenApplicationAppearance"];
+    }
+    if ([winInit objectForKey:@"accent"]) {
+        NSString *ah = lmResolveAccentHex(resolveValue([winInit objectForKey:@"accent"], stateInit));
+        if ([ah length]) [defs setObject:ah forKey:@"LumenApplicationAccent"];
+    }
+    if ([winInit objectForKey:@"tinted"] != nil) {
+        [defs setObject:[NSNumber numberWithBool:resolveBool([winInit objectForKey:@"tinted"], stateInit, NO)] forKey:@"LumenApplicationTinted"];
+    }
+    if ([winInit objectForKey:@"text_scale"] != nil) {
+        id rs = resolveRawValue([winInit objectForKey:@"text_scale"], stateInit);
+        if (rs && [rs respondsToSelector:@selector(doubleValue)]) {
+            gAppTextScale = lmEffectiveTextScale((CGFloat)[rs doubleValue]);
+        }
     }
     [[NSUserDefaults standardUserDefaults] registerDefaults:defs];
 

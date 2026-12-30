@@ -11,6 +11,7 @@
 #import "../kit/LumenMenu.h"
 #import "../kit/LumenIcons.h"
 #import "../kit/LumenProgress.inc"
+#import "../kit/LumenMeter.inc"
 #import "../kit/LumenDisclosureRow.inc"
 #import "../kit/LumenMarkdown.inc"
 #import "../kit/LumenTask.h"
@@ -613,7 +614,7 @@ static NSString *const bMicroNarrations[] = {
 };
 static const int bMicroNarrationCount = 6;
 
-@interface LMAppBuilderController : NSObject <NSApplicationDelegate, NSWindowDelegate, LMFormDelegate> {
+@interface LMAppBuilderController : NSObject <NSApplicationDelegate, NSWindowDelegate, LMFormDelegate, NSTextViewDelegate> {
     LMDocumentWindow *window;
     NSView *contentHost;
     LMBuilderList *appsList;
@@ -644,6 +645,11 @@ static const int bMicroNarrationCount = 6;
     LMChoice *effortChoice;
     LMBarButton *connectAIBtn;
     LMLoadingIndicator *aiSpinner;
+    LMMeter *budgetMeter;
+    NSTextField *budgetLabel;
+    LMBarButton *budgetSwitchBtn;
+    NSString *suggestedCloudProviderID;
+    BOOL budgetBarVisible;
 
     // Inspector mode
     NSView *inspectorPane;
@@ -739,6 +745,8 @@ static const int bMicroNarrationCount = 6;
 - (NSString *)activeAuthorKey;
 - (NSArray *)sidebarRows;
 - (void)relayoutFeedKeepingBottom:(BOOL)scrollBottom;
+- (void)updateModelBudgetBar;
+- (void)switchToSuggestedCloud:(id)sender;
 @end
 
 static void bUpdateTheatreProgress(LMProgress *bar, NSDictionary *tele) {
@@ -1859,6 +1867,7 @@ static void bUpdateTheatreProgress(LMProgress *bar, NSDictionary *tele) {
     [aiProgressTimer invalidate];
     [pickPollTimer invalidate];
     [apps release]; [providersCatalog release]; [currentModelIDs release]; [currentEffortIDs release];
+    [suggestedCloudProviderID release];
     [selectedProviderID release]; [selectedModelID release]; [selectedEffortID release];
     [templates release]; [icons release]; [outlineNodes release];
     [diagnostics release]; [undoStack release]; [redoStack release];
@@ -1889,6 +1898,7 @@ static void bUpdateTheatreProgress(LMProgress *bar, NSDictionary *tele) {
     [self switchToMode:0];
     [promptView setString:text ?: @""];
     [promptView setNeedsDisplay:YES];
+    [self updateModelBudgetBar];
     [window makeFirstResponder:promptView];
     [statusLabel setStringValue:@"Prompt ready — tweak anything and press ✦ Build (Ctrl+Enter)."];
 }
@@ -1934,6 +1944,7 @@ static void bUpdateTheatreProgress(LMProgress *bar, NSDictionary *tele) {
     [self relayoutFeedKeepingBottom:NO];
     [promptView setString:@""];
     [promptView setNeedsDisplay:YES];
+    [self updateModelBudgetBar];
     [window makeFirstResponder:promptView];
     [statusLabel setStringValue:@"Pick a starter idea or describe your dream app below."];
 }
@@ -2014,7 +2025,143 @@ static void bUpdateTheatreProgress(LMProgress *bar, NSDictionary *tele) {
     [providerChoice selectItemAtIndex:selP];
     [self rebuildModelPickerForProviderIndex:selP preferredModel:wantModel preferredEffort:wantEffort];
     syncingPickers = NO;
+    [self updateModelBudgetBar];
     [self layoutAll];
+}
+
+- (NSDictionary *)selectedProviderDict {
+    for (NSDictionary *pr in providersCatalog) {
+        if ([bStr(pr, @"id") isEqualToString:selectedProviderID]) return pr;
+    }
+    return nil;
+}
+
+- (NSDictionary *)firstCloudProviderDict {
+    for (NSDictionary *pr in providersCatalog) {
+        NSString *pid = bStr(pr, @"id");
+        NSString *proto = bStr(pr, @"protocol");
+        if (![proto isEqualToString:@"inference"] && ![pid isEqualToString:@"local"] && ![pid isEqualToString:@"fixture"]) {
+            return pr;
+        }
+    }
+    return nil;
+}
+
+- (void)updateModelBudgetBar {
+    if (!budgetMeter || !budgetLabel || !budgetSwitchBtn) return;
+    NSDictionary *prov = [self selectedProviderDict];
+    NSString *pid = bStr(prov, @"id");
+    NSString *proto = bStr(prov, @"protocol");
+    BOOL isLocal = [pid isEqualToString:@"local"] || ([proto isEqualToString:@"inference"] && [pid isEqualToString:@"on-device"]);
+
+    BOOL wasVisible = budgetBarVisible;
+    budgetBarVisible = isLocal;
+    if (!isLocal) {
+        [budgetMeter setHidden:YES];
+        [budgetLabel setHidden:YES];
+        [budgetSwitchBtn setHidden:YES];
+        [suggestedCloudProviderID release]; suggestedCloudProviderID = nil;
+        if (wasVisible) [self layoutAll];
+        return;
+    }
+
+    NSString *promptText = [[[promptView textStorage] string] copy] ?: @"";
+    NSUInteger appChars = [currentManifestText length] + [currentAppPy length];
+    NSUInteger promptChars = [promptText length];
+    // Mirrors app_author.assess_model_budget (4,096 total context - 1,150 reply reserve = 2,946 usable; ~892 guide tokens).
+    double usedToks = 892.0 + ceil((double)(appChars + promptChars) / 3.8);
+    double usableToks = 2946.0;
+    double ratio = usedToks / usableToks;
+    NSInteger roomPct = (NSInteger)MAX(0, MIN(100, llround((1.0 - ratio) * 100.0)));
+
+    NSString *low = [promptText lowercaseString];
+    static const char *ambitiousTerms[] = {
+        "multi-tab", "multi-page", "dashboard", "animated", "animation", "spinner",
+        "wheel", "confetti", "3d", "trivia", "game", "kanban", "calendar", "analytics",
+        "report", "pdf", "print", "ocr", "transcribe", "database", "sqlite", "chart"
+    };
+    int hits = 0;
+    for (size_t i = 0; i < sizeof(ambitiousTerms) / sizeof(ambitiousTerms[0]); i++) {
+        if ([low rangeOfString:[NSString stringWithUTF8String:ambitiousTerms[i]]].location != NSNotFound) hits++;
+    }
+    NSUInteger wordCount = [[promptText componentsSeparatedByCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] count];
+    BOOL ambitious = (hits >= 3) || (wordCount >= 55 && [promptText length] > 260);
+    [promptText release];
+
+    NSDictionary *cloud = [self firstCloudProviderDict];
+    [suggestedCloudProviderID release];
+    suggestedCloudProviderID = cloud ? [bStr(cloud, @"id") copy] : nil;
+    NSString *cloudName = cloud ? bStr(cloud, @"name") : nil;
+
+    LMPalette p = LMPaletteCurrent();
+    NSString *msg = nil;
+    NSColor *txtCol = LMRawColor(p.muted);
+    BOOL showSwitch = NO;
+    NSInteger meterPct = roomPct;
+    if (ratio >= 0.95) {
+        meterPct = MIN(roomPct, (NSInteger)LMPowerCriticalPercent);
+        txtCol = LMRawColor(p.critical);
+        showSwitch = YES;
+        msg = [cloudName length]
+            ? [NSString stringWithFormat:@"Over on-device room (~%d / %d tokens) — switch to %@ or trim this edit", (int)usedToks, (int)usableToks, cloudName]
+            : [NSString stringWithFormat:@"Over on-device room (~%d / %d tokens) — trim this edit or connect a cloud model", (int)usedToks, (int)usableToks];
+    } else if (ratio >= 0.72 || ambitious) {
+        meterPct = MIN(roomPct, (NSInteger)LMPowerLowPercent);
+        txtCol = LMRawColor(p.warning);
+        showSwitch = YES;
+        msg = [cloudName length]
+            ? [NSString stringWithFormat:@"Getting ambitious for on-device (%ld%% room left) — keep it focused or switch to %@", (long)roomPct, cloudName]
+            : [NSString stringWithFormat:@"Getting ambitious for on-device (%ld%% room left) — keep it focused or connect a cloud model", (long)roomPct];
+    } else {
+        msg = [NSString stringWithFormat:@"On-device room: %ld%% left (~%d / %d tokens) · Best for focused apps", (long)roomPct, (int)usedToks, (int)usableToks];
+    }
+
+    [budgetMeter setLeft:meterPct];
+    [budgetMeter setLabel:msg];
+    [budgetMeter setHidden:NO];
+    [budgetLabel setStringValue:msg];
+    [budgetLabel setTextColor:txtCol];
+    [budgetLabel setHidden:NO];
+
+    if (showSwitch) {
+        NSString *btnTitle = [cloudName length]
+            ? [NSString stringWithFormat:@"Switch to %@", cloudName]
+            : @"Connect Cloud…";
+        [budgetSwitchBtn setTitle:btnTitle];
+        [budgetSwitchBtn setHidden:NO];
+    } else {
+        [budgetSwitchBtn setHidden:YES];
+    }
+    [budgetMeter setNeedsDisplay:YES];
+    [self layoutAll];
+}
+
+- (void)switchToSuggestedCloud:(id)sender {
+    (void)sender;
+    if (![suggestedCloudProviderID length]) {
+        [self openAISettings:nil];
+        return;
+    }
+    for (NSUInteger i = 0; i < [providersCatalog count]; i++) {
+        NSDictionary *pr = [providersCatalog objectAtIndex:i];
+        if ([bStr(pr, @"id") isEqualToString:suggestedCloudProviderID]) {
+            syncingPickers = YES;
+            [providerChoice selectItemAtIndex:(NSInteger)i];
+            [self rebuildModelPickerForProviderIndex:(NSInteger)i preferredModel:@"" preferredEffort:@""];
+            syncingPickers = NO;
+            [self updateModelBudgetBar];
+            [self layoutAll];
+            [self persistAuthorSelectionAsync];
+            [statusLabel setStringValue:[NSString stringWithFormat:@"Switched to %@ for larger & richer apps.", bStr(pr, @"name")]];
+            return;
+        }
+    }
+}
+
+- (void)textDidChange:(NSNotification *)note {
+    if ([note object] == promptView) {
+        [self updateModelBudgetBar];
+    }
 }
 
 - (void)rebuildModelPickerForProviderIndex:(NSInteger)pIdx preferredModel:(NSString *)wantModel preferredEffort:(NSString *)wantEffort {
@@ -2128,6 +2275,7 @@ static void bUpdateTheatreProgress(LMProgress *bar, NSDictionary *tele) {
     syncingPickers = YES;
     [self rebuildModelPickerForProviderIndex:pIdx preferredModel:@"" preferredEffort:@""];
     syncingPickers = NO;
+    [self updateModelBudgetBar];
     [self layoutAll];
     [self persistAuthorSelectionAsync];
 }
@@ -2279,6 +2427,7 @@ static void bUpdateTheatreProgress(LMProgress *bar, NSDictionary *tele) {
     [undoBtn setEnabled:NO]; [redoBtn setEnabled:NO];
     NSString *name = [currentAppPath lastPathComponent];
     [window setTitle:[NSString stringWithFormat:@"%@ — App Builder", name]];
+    [self updateModelBudgetBar];
     [self syncActionButtons];
     [self syncIdentityControls];
     [self syncInspectorOutline];
@@ -3029,7 +3178,7 @@ static void bUpdateTheatreProgress(LMProgress *bar, NSDictionary *tele) {
     [codePane setHidden:(activeMode != 2)];
 
     CGFloat bw = NSWidth(body), bh = NSHeight(body);
-    CGFloat dockH = 122.0;
+    CGFloat dockH = budgetBarVisible ? 156.0 : 122.0;
     CGFloat feedH = MAX(120, bh - dockH - 10);
     [feedScroll setFrame:NSMakeRect(0, 0, bw, feedH)];
     [feedView layoutFeedForWidth:MAX(280.0, [feedScroll contentSize].width)];
@@ -3064,6 +3213,19 @@ static void bUpdateTheatreProgress(LMProgress *bar, NSDictionary *tele) {
         if (hasEffort) {
             [effortLbl setFrame:NSMakeRect(cx, barY + 5, 60, 18)]; cx += 60.0;
             [effortChoice setFrame:NSMakeRect(cx, barY, eW, 28)];
+        }
+    }
+
+    if (budgetBarVisible) {
+        CGFloat rowY = 120.0;
+        CGFloat meterW = 72.0;
+        CGFloat btnW = [budgetSwitchBtn isHidden] ? 0.0 : 148.0;
+        [budgetMeter setFrame:NSMakeRect(12.0, rowY + 10.0, meterW, LMSizeMeterTrack)];
+        CGFloat lblX = 12.0 + meterW + 10.0;
+        CGFloat lblW = MAX(80.0, bw - lblX - (btnW > 0 ? btnW + 20.0 : 12.0));
+        [budgetLabel setFrame:NSMakeRect(lblX, rowY + 4.0, lblW, 18.0)];
+        if (btnW > 0) {
+            [budgetSwitchBtn setFrame:NSMakeRect(bw - btnW - 12.0, rowY, btnW, 26.0)];
         }
     }
 
@@ -3259,6 +3421,7 @@ static void bUpdateTheatreProgress(LMProgress *bar, NSDictionary *tele) {
     [psv setAutohidesScrollers:YES];
     [psv setBorderType:NSBezelBorder];
     promptView = [[[LMBuilderPromptView alloc] initWithFrame:NSZeroRect] autorelease];
+    [promptView setDelegate:self];
     [promptView setPromptOwner:self];
     [promptView setSendSel:@selector(sendAIPrompt:)];
     [promptView setPlaceholder:@"Describe an app to build, or ask for an upgrade… (Ctrl+Enter)"];
@@ -3335,6 +3498,24 @@ static void bUpdateTheatreProgress(LMProgress *bar, NSDictionary *tele) {
     [connectAIBtn setIcon:LMIconSliders];
     [connectAIBtn setHidden:YES];
     [composerDock addSubview:connectAIBtn];
+
+    budgetMeter = [[[LMMeter alloc] initWithFrame:NSZeroRect] autorelease];
+    [budgetMeter setLeft:100];
+    [budgetMeter setHidden:YES];
+    [composerDock addSubview:budgetMeter];
+
+    budgetLabel = [[[NSTextField alloc] initWithFrame:NSZeroRect] autorelease];
+    [budgetLabel setEditable:NO]; [budgetLabel setBezeled:NO]; [budgetLabel setDrawsBackground:NO];
+    [budgetLabel setFont:LMFontWeight(11.5, 500)];
+    [budgetLabel setTextColor:LMRawColor(pal.muted)];
+    [budgetLabel setHidden:YES];
+    [composerDock addSubview:budgetLabel];
+
+    budgetSwitchBtn = bMakeButton(@"Switch to Cloud", @"Switch to a connected cloud model for larger apps", self, @selector(switchToSuggestedCloud:), NSZeroRect);
+    [budgetSwitchBtn setTonal:YES];
+    [budgetSwitchBtn setFont:LMFontWeight(11.5, 600)];
+    [budgetSwitchBtn setHidden:YES];
+    [composerDock addSubview:budgetSwitchBtn];
 
     [buildPane addSubview:composerDock];
     [contentHost addSubview:buildPane];

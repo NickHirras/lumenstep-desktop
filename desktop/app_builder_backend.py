@@ -447,6 +447,33 @@ def handle_rpc(req: dict[str, Any]) -> dict[str, Any]:
             'author_key': akey,
             'effort': effort or '',
         }
+    if op == 'budget':
+        tree = app_author.list_author_providers()
+        pid = str(req.get('provider_id') or tree.get('selected_provider') or '')
+        proto = str(req.get('protocol') or '')
+        if not proto:
+            for pr in tree.get('providers') or []:
+                if pr.get('id') == pid:
+                    proto = str(pr.get('protocol') or '')
+                    break
+        m_txt = str(req.get('manifest_text') or '')
+        py_txt = str(req.get('app_py') or '')
+        app_path = str(req.get('path') or '').strip()
+        if app_path and not m_txt and not py_txt:
+            try:
+                adir = personal_apps.resolve_app_dir(app_path)
+                m_txt = (adir / 'app.json').read_text(encoding='utf-8')
+                py_txt = (adir / 'app.py').read_text(encoding='utf-8')
+            except OSError:
+                pass
+        return {
+            'ok': True,
+            'budget': app_author.assess_model_budget(
+                pid, proto, str(req.get('prompt') or ''),
+                manifest_text=m_txt, app_py=py_txt,
+                providers=tree.get('providers') or [],
+            ),
+        }
     if op == 'load':
         app_dir = personal_apps.resolve_app_dir(str(req.get('path') or ''))
         manifest = json.loads((app_dir / 'app.json').read_text(encoding='utf-8'))

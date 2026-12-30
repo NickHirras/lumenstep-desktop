@@ -1,7 +1,7 @@
 # APT Recommends, one group per line. Alternatives allow existing providers.
 session=network-manager, wpasupplicant, polkitd, network-manager-applet, nm-connection-editor
 session=pipewire-pulse | pulseaudio, wireplumber
-shell=mesa-va-drivers, libfdk-aac2, gstreamer1.0-fdkaac
+shell=mesa-va-drivers, libfdk-aac2, gstreamer1.0-fdkaac, weasyprint, python3-html5lib, python3-tinycss2
 shell.amd64=intel-media-va-driver-non-free | intel-media-va-driver, i965-va-driver-shaders | i965-va-driver
 store=snapd, flatpak
 # Firmware updates in Store. Ubuntu sends Secure Boot certificates and revocations this way too

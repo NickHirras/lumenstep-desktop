@@ -3557,13 +3557,34 @@ LM_PANEL_NEVER_WAITS
 - (void)redrawAllWindows;
 @end
 
-// An app may opt into a local appearance while retaining the desktop's
-// accent and tint. The normal watcher updates native controls and headers.
+// An app may opt into a local appearance, accent seed and tint while keeping
+// HIG contrast guarantees through LMPaletteForAppearance. The normal watcher
+// and LMAppearanceRefresh() update native controls and headers live.
 static LMAppearance applicationAppearance(void) {
     LMAppearance appearance = LMAppearanceReadCached(YES);
-    NSString *mode = [[NSUserDefaults standardUserDefaults] stringForKey:@"LumenApplicationAppearance"];
+    NSUserDefaults *defs = [NSUserDefaults standardUserDefaults];
+    NSString *mode = [defs stringForKey:@"LumenApplicationAppearance"];
     if ([mode isEqual:@"Dark"] || [mode isEqual:@"Light"])
         appearance.dark = [mode isEqual:@"Dark"];
+    NSString *accentStr = [defs stringForKey:@"LumenApplicationAccent"];
+    if ([accentStr isKindOfClass:[NSString class]]) {
+        NSString *s = [accentStr stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if ([s hasPrefix:@"#"]) s = [s substringFromIndex:1];
+        if ([s length] == 6) {
+            unsigned int hex = 0;
+            BOOL ok = YES;
+            for (NSUInteger i = 0; i < 6; i++) {
+                unichar ch = [s characterAtIndex:i];
+                int v = ch < 128 ? lmHexVal((unsigned char)ch) : -1;
+                if (v < 0) { ok = NO; break; }
+                hex = (hex << 4) | (unsigned int)v;
+            }
+            if (ok) appearance.accent = hex;
+        }
+    }
+    id tintedObj = [defs objectForKey:@"LumenApplicationTinted"];
+    if (tintedObj && [tintedObj respondsToSelector:@selector(boolValue)])
+        appearance.tinted = [tintedObj boolValue];
     return appearance;
 }
 

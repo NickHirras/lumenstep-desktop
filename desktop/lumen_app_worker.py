@@ -365,6 +365,8 @@ def _emit_commit(transport: _SocketTransport, req_id: int, rev: int, ctx: lumen_
         msg['focus'] = ctx.focus_id
     if ctx.toast_text:
         msg['toast'] = ctx.toast_text
+    if ctx.celebrate_style:
+        msg['celebrate'] = ctx.celebrate_style
     if ctx.remedies:
         msg['remedies'] = dict(ctx.remedies)
     if ctx._timer_ops:

@@ -93,17 +93,17 @@ ICON_ACCENTS: dict[str, tuple[str, str]] = {
 NODE_TYPES = frozenset({
     'split', 'tabs', 'tab_sidebar', 'stack', 'group', 'scroll', 'toolbar',
     'form', 'table', 'list', 'reader', 'chart', 'stat', 'progress', 'editor',
-    'markdown', 'html_preview', 'canvas', 'image',
+    'markdown', 'html_preview', 'canvas', 'image', 'card_grid',
     'button', 'choice', 'segments', 'search', 'text', 'switch', 'field',
 })
 
 INTERACTIVE_NODE_TYPES = frozenset({
     'button', 'choice', 'segments', 'search', 'switch', 'field',
-    'editor', 'table', 'list', 'reader', 'canvas', 'form',
+    'editor', 'table', 'list', 'reader', 'canvas', 'form', 'card_grid',
 })
 
 CONTAINER_NODE_TYPES = frozenset({'split', 'tabs', 'tab_sidebar', 'stack', 'group', 'scroll', 'toolbar'})
-ACTION_KEYS = ('action', 'select_action', 'activate_action', 'change_action', 'move_action', 'click_action', 'submit_action')
+ACTION_KEYS = ('action', 'select_action', 'activate_action', 'change_action', 'move_action', 'click_action', 'flip_action', 'submit_action')
 FORBIDDEN_GEOM_KEYS = frozenset({'frame', 'bounds', 'rect', 'top', 'left', 'pixel_x', 'pixel_y'})
 IMPORTED_BANNED_IMPORTS = frozenset({'ctypes', 'cffi', 'pty'})
 
@@ -111,6 +111,22 @@ BUTTON_ROLES = frozenset({'primary', 'tonal', 'outlined', 'subtle'})
 BUTTON_SIZES = frozenset({'normal', 'large'})
 TEXT_ROLES = frozenset({'caption', 'metadata', 'label', 'medium', 'action', 'body', 'heading', 'cardTitle', 'title', 'display'})
 TONES = frozenset({'ink', 'secondary', 'accent', 'success', 'warning', 'danger'})
+WINDOW_APPEARANCES = frozenset({'system', 'light', 'dark'})
+WINDOW_CHROMES = frozenset({'standard', 'minimal', 'kiosk'})
+CARD_LAYOUTS = frozenset({'grid', 'deck'})
+IMAGE_FITS = frozenset({'contain', 'cover'})
+CANVAS_BACKGROUNDS = frozenset({'dots', 'clean', 'dark'})
+HEX_COLOR_RE = re.compile(r'^#[0-9A-Fa-f]{6}$')
+NAMED_ACCENTS: dict[str, str] = {
+    'cobalt': '#4263EB',
+    'botanical': '#2F9E44',
+    'rose': '#D63384',
+    'violet': '#7950F2',
+    'amber': '#D97706',
+    'ocean': '#0B7285',
+    'coral': '#E8590C',
+    'mint': '#12B886',
+}
 
 DEFAULT_TOKENS: dict[str, Any] = {
     'space': [0, 4, 8, 12, 16, 20, 24, 32, 40, 48, 64],
@@ -593,6 +609,7 @@ def validate_personal_app(
         })
 
     win = manifest.get('window')
+    window_state_refs: list[tuple[str, str]] = []
     if not isinstance(win, dict):
         errors.append({'path': 'window', 'error': 'Missing "window" object.', 'fix': 'Add {"kind": "utility"|"document", "width": 760, "height": 520}.'})
     else:
@@ -605,6 +622,41 @@ def validate_personal_app(
             errors.append({'path': 'window.width', 'error': f'Width {w} outside 360..1440.', 'fix': 'Set width between 360 and 1440.'})
         if not isinstance(h, (int, float)) or not (280 <= h <= 960):
             errors.append({'path': 'window.height', 'error': f'Height {h} outside 280..960.', 'fix': 'Set height between 280 and 960.'})
+        if 'appearance' in win and win['appearance'] is not None:
+            app_val = win['appearance']
+            bk = _binding_key(app_val)
+            if bk is not None:
+                window_state_refs.append(('window.appearance', bk))
+            elif app_val not in WINDOW_APPEARANCES:
+                errors.append({'path': 'window.appearance', 'error': f'Invalid appearance "{app_val}".', 'fix': 'Use "system", "light", "dark", or a $state binding.'})
+        if 'accent' in win and win['accent'] is not None:
+            acc_val = win['accent']
+            bk = _binding_key(acc_val)
+            if bk is not None:
+                window_state_refs.append(('window.accent', bk))
+            elif not isinstance(acc_val, str) or (acc_val.lower() not in NAMED_ACCENTS and not HEX_COLOR_RE.match(acc_val)):
+                errors.append({'path': 'window.accent', 'error': f'Invalid accent "{acc_val}".', 'fix': f'Use a #RRGGBB hex color, one of {", ".join(sorted(NAMED_ACCENTS))}, or a $state binding.'})
+        if 'tinted' in win and win['tinted'] is not None:
+            tv = win['tinted']
+            bk = _binding_key(tv)
+            if bk is not None:
+                window_state_refs.append(('window.tinted', bk))
+            elif not isinstance(tv, bool):
+                errors.append({'path': 'window.tinted', 'error': '"window.tinted" must be true, false, or a $state binding.', 'fix': 'Set "tinted": true or false.'})
+        if 'text_scale' in win and win['text_scale'] is not None:
+            ts = win['text_scale']
+            bk = _binding_key(ts)
+            if bk is not None:
+                window_state_refs.append(('window.text_scale', bk))
+            elif not isinstance(ts, (int, float)) or not (1.0 <= float(ts) <= 2.0):
+                errors.append({'path': 'window.text_scale', 'error': f'text_scale {ts} outside 1.0..2.0.', 'fix': 'Set text_scale between 1.0 and 2.0.'})
+        if 'chrome' in win and win['chrome'] is not None:
+            ch_val = win['chrome']
+            bk = _binding_key(ch_val)
+            if bk is not None:
+                window_state_refs.append(('window.chrome', bk))
+            elif ch_val not in WINDOW_CHROMES:
+                errors.append({'path': 'window.chrome', 'error': f'Invalid window.chrome "{ch_val}".', 'fix': 'Use "standard", "minimal", "kiosk", or a $state binding.'})
 
     state = manifest.get('state', {})
     if not isinstance(state, dict):
@@ -651,7 +703,7 @@ def validate_personal_app(
     seen_ids: set[str] = set()
     node_count = 0
     action_refs: list[tuple[str, str]] = []
-    state_refs: list[tuple[str, str]] = []
+    state_refs: list[tuple[str, str]] = list(window_state_refs)
     toolbar_nodes: list[tuple[str, dict[str, Any]]] = []
     split_nodes: list[tuple[str, dict[str, Any]]] = []
 
@@ -744,7 +796,7 @@ def validate_personal_app(
                 else:
                     action_refs.append((f'{path}.{ak}', aval))
 
-        for bkey in ('value', 'text', 'src', 'path', 'rows', 'items', 'articles', 'columns', 'options', 'selected', 'enabled', 'visible', 'tone', 'detail', 'max', 'checked', 'values', 'delta', 'content', 'html', 'markdown', 'preview_url', 'series', 'label', 'title'):
+        for bkey in ('value', 'text', 'src', 'path', 'rows', 'items', 'articles', 'columns', 'options', 'selected', 'enabled', 'visible', 'tone', 'detail', 'max', 'checked', 'values', 'delta', 'content', 'html', 'markdown', 'preview_url', 'series', 'label', 'title', 'caption'):
             if bkey in node:
                 check_binding(node[bkey], f'{path}.{bkey}')
 
@@ -780,6 +832,19 @@ def validate_personal_app(
             items = node.get('items')
             if items is not None and not isinstance(items, list) and _binding_key(items) is None:
                 errors.append({'path': f'{path}.items', 'error': 'Canvas items must be a list or $state binding.', 'fix': 'Bind "items": "$blocks".'})
+            bg = node.get('background')
+            if bg is not None and bg not in CANVAS_BACKGROUNDS:
+                errors.append({'path': f'{path}.background', 'error': f'Invalid canvas background "{bg}".', 'fix': 'Use "dots", "clean", or "dark".'})
+        elif ntype == 'card_grid':
+            items = node.get('items')
+            if items is not None and not isinstance(items, list) and _binding_key(items) is None:
+                errors.append({'path': f'{path}.items', 'error': 'card_grid items must be a list or $state binding.', 'fix': 'Bind "items": "$cards".'})
+            lay = node.get('layout', 'grid')
+            if lay not in CARD_LAYOUTS:
+                errors.append({'path': f'{path}.layout', 'error': f'Invalid card_grid layout "{lay}".', 'fix': 'Use "grid" or "deck".'})
+            cols = node.get('columns')
+            if cols is not None and cols != 'auto' and (not isinstance(cols, int) or not (1 <= cols <= 4)):
+                errors.append({'path': f'{path}.columns', 'error': f'Invalid card_grid columns "{cols}".', 'fix': 'Use "auto" or an integer from 1 to 4.'})
         elif ntype == 'image':
             src = node.get('src', node.get('value', node.get('path')))
             if src is not None and not isinstance(src, str):
@@ -789,8 +854,11 @@ def validate_personal_app(
                 if rel.is_absolute() or '..' in rel.parts:
                     errors.append({'path': f'{path}.src', 'error': 'Static image path must be relative inside assets/ or data/.', 'fix': 'Use "assets/..." or bind to a state key returned by ctx.pick_attachment().'})
             ih = node.get('height')
-            if ih is not None and (not isinstance(ih, (int, float)) or not (48 <= ih <= 420)):
-                errors.append({'path': f'{path}.height', 'error': f'Image height {ih} outside 48..420.', 'fix': 'Set "height" between 48 and 420.'})
+            if ih is not None and (not isinstance(ih, (int, float)) or not (48 <= ih <= 900)):
+                errors.append({'path': f'{path}.height', 'error': f'Image height {ih} outside 48..900.', 'fix': 'Set "height" between 48 and 900 (or set "fill": true).'})
+            fit = node.get('fit', 'contain')
+            if fit not in IMAGE_FITS:
+                errors.append({'path': f'{path}.fit', 'error': f'Invalid image fit "{fit}".', 'fix': 'Use "contain" or "cover".'})
             if not str(node.get('label') or node.get('placeholder') or node.get('accessibility_label') or '').strip():
                 warnings.append({'path': f'{path}.label', 'warning': 'Image has no label or placeholder for accessibility.'})
         elif ntype == 'toolbar':
@@ -941,6 +1009,8 @@ def validate_personal_app(
 def capabilities_for_app(manifest: dict[str, Any], source_py: str) -> dict[str, Any]:
     hosts = _clean_hosts((manifest.get('grants') or {}).get('hosts') if isinstance(manifest.get('grants'), dict) else [])
     src = source_py or ''
+    root_dump = json.dumps(manifest.get('root') or {})
+    win = manifest.get('window') if isinstance(manifest.get('window'), dict) else {}
     return {
         'network_hosts': hosts,
         'uses_network': bool(hosts) or ('http_json(' in src or 'http_text(' in src or 'urllib' in src or 'serve_static_preview(' in src),
@@ -950,9 +1020,12 @@ def capabilities_for_app(manifest: dict[str, Any], source_py: str) -> dict[str, 
         'uses_timers': 'start_timer(' in src,
         'uses_audio': 'play_sound(' in src or 'speak(' in src,
         'uses_clipboard': 'copy_text(' in src,
-        'uses_canvas': '"canvas"' in json.dumps(manifest.get('root') or {}),
-        'uses_html_preview': '"html_preview"' in json.dumps(manifest.get('root') or {}),
-        'supports_companion': isinstance(manifest.get('companion'), dict) or '"host_only"' in json.dumps(manifest.get('root') or {}) or '_client' in src,
+        'uses_canvas': '"canvas"' in root_dump,
+        'uses_card_grid': '"card_grid"' in root_dump,
+        'uses_html_preview': '"html_preview"' in root_dump,
+        'uses_print': 'print_html(' in src,
+        'uses_custom_mood': any(k in win for k in ('appearance', 'accent', 'tinted', 'text_scale', 'chrome')),
+        'supports_companion': isinstance(manifest.get('companion'), dict) or '"host_only"' in root_dump or '_client' in src,
     }
 
 
