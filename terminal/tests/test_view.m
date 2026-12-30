@@ -123,6 +123,65 @@ static BOOL waitForTitle(LTTerminalView *view, NSString *expected, int timeoutMs
     return [[view terminalTitle] isEqualToString:expected];
 }
 
+static void checkTouchSelection(LTTerminalView *view) {
+    LTSession *session = [view valueForKey:@"session"];
+    const char grid[] = "\033[2J\033[Htouch 界é word\r\nsecond line";
+    [session feedOutputBytes:grid length:sizeof(grid) - 1];
+    [view setScrollbackOffset:0];
+    NSUInteger base = [session scrollbackCount] * [session cols];
+    NSRect start = [view lumenTouchTextCaret:base];
+    CGFloat width = NSMinX([view lumenTouchTextCaret:base + 1]) - NSMinX(start);
+    NSPoint word = NSMakePoint(NSMinX(start) + 1.25 * width, NSMidY(start));
+    LT_ASSERT([view lumenTextInputPurpose] == 13 && [view lumenTouchTextEnabled],
+              "Terminal exposes touch selection and the terminal OSK layout");
+    LT_ASSERT(NSHeight(start) > 0 && [view lumenTouchTextIndex:word] == base + 1,
+              "Touch caret geometry and hit testing agree");
+    [view lumenTouchTextTap:word count:2];
+    LT_ASSERT(NSEqualRanges([view lumenTouchTextRange], NSMakeRange(base, 5)) &&
+              [[view accessibilitySelectedText] isEqual:@"touch"], "Double tap selects the local word");
+
+    [view lumenTouchTextSelect:NSMakeRange(base + 7, 2)];
+    LT_ASSERT(NSEqualRanges([view lumenTouchTextRange], NSMakeRange(base + 6, 3)) &&
+              [[view accessibilitySelectedText] isEqual:@"界é"], "Touch range keeps whole wide and combining glyphs");
+    NSUInteger offset = 0;
+    NSString *sample = [view lumenTouchTextSample:base + 9 caret:&offset];
+    LT_ASSERT([sample hasPrefix:@"ouch 界é word"] && offset == [@"ouch 界é" length],
+              "The lens sample uses a UTF-16 caret within one line");
+    [view copy:nil];
+    LT_ASSERT([[[NSPasteboard generalPasteboard] stringForType:NSStringPboardType] isEqual:@"界é"],
+              "Copy uses the touch selection");
+
+    [view lumenTouchTextTap:word count:3];
+    NSRange line = [view lumenTouchTextRange];
+    LT_ASSERT(NSEqualRanges(line, NSMakeRange(base, [session cols])) &&
+              NSMinY([view lumenTouchTextCaret:NSMaxRange(line)]) == NSMinY(start),
+              "Triple tap keeps the trailing handle on the selected line");
+    [view selectAll:nil];
+    LT_ASSERT([[view accessibilitySelectedText] containsString:@"second line"],
+              "Select All includes multiple rows");
+    [view lumenTouchTextScroll:-1];
+    LT_ASSERT([view scrollbackOffset] == 1, "Handle autoscroll exposes older rows");
+    [view lumenTouchTextScroll:1];
+    LT_ASSERT([view scrollbackOffset] == 0, "Handle autoscroll returns to the live row");
+    [view lumenTouchTextTap:word count:1];
+    LT_ASSERT([view lumenTouchTextRange].location == NSNotFound, "Single tap clears the selection");
+    [view lumenTouchTextTap:NSMakePoint(NSMinX(start) + 20 * width, NSMidY(start)) count:2];
+    LT_ASSERT([view lumenTouchTextRange].location == NSNotFound, "Holding blank space leaves only Paste");
+
+    // This shell owns the test's disposable PTY.
+    sendSyntheticText(view, [view window],
+        @"stty -echo; printf '\\033]0;TouchHidden\\007'; sleep 2; stty echo; printf '\\033]0;TouchReady\\007'\r");
+    LT_ASSERT(waitForTitle(view, @"TouchHidden", 5000), "Started the echo-off fixture");
+    offset = 42;
+    LT_ASSERT(![view lumenTouchTextEnabled] &&
+              [view lumenTouchTextRange].location == NSNotFound &&
+              [view lumenTouchTextIndex:word] == NSNotFound &&
+              ![view lumenTouchTextSample:base caret:&offset] && offset == 0,
+              "Password entry exposes no range, hit index, or lens sample");
+    LT_ASSERT(waitForTitle(view, @"TouchReady", 5000) && [view lumenTouchTextEnabled],
+              "Touch selection returns after echo is restored");
+}
+
 // Check actual ink across row and column boundaries, not just font coverage.
 static void checkBoxRules(LTTerminalView *view) {
     LTSession *session = [view valueForKey:@"session"];
@@ -727,6 +786,8 @@ int main(void) {
     LT_ASSERT(![[view valueForKey:@"hasSelection"] boolValue], "Selection ends when its text is gone");
     LT_ASSERT(![[view valueForKey:@"hasFindMatch"] boolValue], "Find highlight ends when its text is gone");
     [view findText:@"" backwards:NO];
+
+    checkTouchSelection(view);
 
     // 8. Test clearScrollback:
     [view clearScrollback:nil];

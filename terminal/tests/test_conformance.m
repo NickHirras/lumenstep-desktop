@@ -239,6 +239,12 @@ int main(void) {
         timestamp:0 windowNumber:[win windowNumber] context:nil eventNumber:4 clickCount:1 pressure:1.0];
     NSEvent *rmu = [NSEvent mouseEventWithType:NSRightMouseUp location:p1 modifierFlags:0
         timestamp:0 windowNumber:[win windowNumber] context:nil eventNumber:5 clickCount:1 pressure:1.0];
+    [view selectAll:nil];
+    LT_ASSERT([view lumenTouchTextRange].location != NSNotFound,
+              "Local touch Select All is available while the TUI reports the mouse");
+    [view lumenTouchTextTap:NSMakePoint(40, 40) count:1];
+    LT_ASSERT([view lumenTouchTextRange].location == NSNotFound,
+              "Local touch tap clears selection in a mouse-reporting TUI");
     [view mouseDown:md];
     [view mouseDragged:mg];
     [view mouseUp:mu];
@@ -265,6 +271,10 @@ int main(void) {
               "Left press/drag/release reached TUI: %s", hexBytes(mouseData));
     LT_ASSERT([mouseStr containsString:@"\x1b[<2;"],
               "Right click reached TUI: %s", hexBytes(mouseData));
+
+    LT_ASSERT([[mouseStr componentsSeparatedByString:@"\x1b[<0;"] count] == 3,
+              "The physical left press and release are the only left-button reports: %s",
+              hexBytes(mouseData));
 
     // 4. Alternate-screen pager without mouse reporting: Shift+PgUp/PgDn forwarded
     printf("[Conformance] Alternate-screen app without mouse reporting...\n");

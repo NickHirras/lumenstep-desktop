@@ -1525,10 +1525,10 @@ static BOOL persistentSessions;
 }
 
 - (int)lumenTextInputPurpose {
-    // ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_TERMINAL (12) tells the OSK to show
+    // ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_TERMINAL (13) tells the OSK to show
     // the Linux modifier row (Esc, Tab, Ctrl, Alt, Super, arrows) and turn
     // off prose auto-correction.
-    return 12;
+    return 13;
 }
 
 - (void)lumenInsertCommittedText:(NSString *)text {
@@ -1577,6 +1577,9 @@ static BOOL persistentSessions;
     }
     if (sel_isEqual(act, @selector(paste:))) {
         return (session && [session isRunning]);
+    }
+    if (sel_isEqual(act, @selector(selectAll:))) {
+        return [self lumenTouchTextEnabled];
     }
     if (sel_isEqual(act, @selector(clearScrollback:))) {
         return (session && [session scrollbackCount] > 0);
@@ -1983,6 +1986,152 @@ static BOOL persistentSessions;
     return lt_is_word_codepoint(cell.chars[0]);
 }
 
+// Touch positions are virtual cell boundaries. A wide glyph occupies both
+// cells, and a combining sequence belongs to the same cell as its base.
+- (int)_leadingCellAtRow:(NSUInteger)row column:(int)col {
+    if (col <= 0 || col >= [session cols]) return col;
+    VTermScreenCell cell;
+    [session getCellAtVirtualRow:row col:col outCell:&cell];
+    return (cell.width == 0 || cell.chars[0] == 0xFFFFFFFF) ? col - 1 : col;
+}
+
+- (NSRange)_wordRangeAtRow:(NSUInteger)row column:(int)col {
+    NSUInteger cols = [session cols], base = row * cols;
+    BOOL word = [self wordAtOffset:base + col];
+    int first = col, end = col + 1;
+    while (first > 0 && [self wordAtOffset:base + first - 1] == word) first--;
+    while (end < (int)cols && [self wordAtOffset:base + end] == word) end++;
+    return NSMakeRange(base + first, end - first);
+}
+
+- (BOOL)lumenTouchTextEnabled {
+    return [session cols] > 0 && [session totalVirtualRows] > 0 && ![self lumenHidesInput];
+}
+
+- (NSUInteger)lumenTouchScrollAxes {
+    return session ? 1 : 0;
+}
+
+- (NSRange)lumenTouchTextRange {
+    NSUInteger firstRow, lastRow;
+    int firstCol, lastCol;
+    if (![self lumenTouchTextEnabled] ||
+        ![self _normalizedSelectionStartRow:&firstRow startCol:&firstCol endRow:&lastRow endCol:&lastCol])
+        return NSMakeRange(NSNotFound, 0);
+    NSUInteger cols = [session cols], start = firstRow * cols + firstCol;
+    return NSMakeRange(start, lastRow * cols + lastCol + 1 - start);
+}
+
+// The trailing edge of a full selected line belongs on that line, even
+// though its linear index is also the next line's leading edge.
+- (BOOL)_touchTextPosition:(NSUInteger)index row:(NSUInteger *)row column:(int *)col {
+    if (![self lumenTouchTextEnabled]) return NO;
+    NSUInteger cols = [session cols], limit = [session totalVirtualRows] * cols;
+    if (index > limit) return NO;
+    *row = index / cols;
+    *col = index % cols;
+    NSRange range = [self lumenTouchTextRange];
+    if (index && !*col && (index == limit ||
+        (range.location != NSNotFound && index == NSMaxRange(range)))) {
+        (*row)--;
+        *col = cols;
+    }
+    return YES;
+}
+
+- (NSRect)lumenTouchTextCaret:(NSUInteger)index {
+    NSUInteger row;
+    int col;
+    if (![self _touchTextPosition:index row:&row column:&col]) return NSZeroRect;
+    NSInteger visibleRow = (NSInteger)row - (NSInteger)[self _topVisibleVirtualRow];
+    return NSMakeRect(padX + col * cellWidth, padY + visibleRow * cellHeight, 1, cellHeight);
+}
+
+- (NSUInteger)lumenTouchTextIndex:(NSPoint)local {
+    if (![self lumenTouchTextEnabled] || !isfinite(local.x) || !isfinite(local.y)) return NSNotFound;
+    int visibleRow, col;
+    [self _pointToGrid:local outRow:&visibleRow outCol:&col];
+    NSUInteger row = [self _topVisibleVirtualRow] + visibleRow;
+    col = [self _leadingCellAtRow:row column:col];
+    VTermScreenCell cell;
+    [session getCellAtVirtualRow:row col:col outCell:&cell];
+    int end = MIN([session cols], col + MAX(1, cell.width));
+    int edge = local.x < padX + (col + end) * cellWidth / 2 ? col : end;
+    return row * [session cols] + edge;
+}
+
+- (void)_selectCellRange:(NSRange)range {
+    NSUInteger cols = [session cols], limit = [session totalVirtualRows] * cols;
+    selecting = NO;
+    if (!range.length || range.location >= limit) {
+        [self _dismissSelection];
+        return;
+    }
+    NSUInteger last = range.location + MIN(range.length, limit - range.location) - 1;
+    selAnchorRow = range.location / cols;
+    selAnchorCol = [self _leadingCellAtRow:selAnchorRow column:range.location % cols];
+    selEndRow = last / cols;
+    int leading = [self _leadingCellAtRow:selEndRow column:last % cols];
+    VTermScreenCell cell;
+    [session getCellAtVirtualRow:selEndRow col:leading outCell:&cell];
+    selEndCol = MIN((int)cols - 1, leading + MAX(1, cell.width) - 1);
+    keyboardSelection = NO;
+    hasSelection = YES;
+    [self selectionChanged];
+    [self setNeedsDisplay:YES];
+}
+
+- (void)lumenTouchTextSelect:(NSRange)range {
+    if ([self lumenTouchTextEnabled]) [self _selectCellRange:range];
+}
+
+- (void)lumenTouchTextTap:(NSPoint)local count:(NSInteger)count {
+    [LTContextMenuView dismissInWindow:[self window]];
+    [[self window] makeFirstResponder:self];
+    if (![self lumenTouchTextEnabled]) return;
+    if (count < 2 || !isfinite(local.x) || !isfinite(local.y)) {
+        [self _selectCellRange:NSMakeRange(NSNotFound, 0)];
+        return;
+    }
+
+    int visibleRow, col;
+    [self _pointToGrid:local outRow:&visibleRow outCol:&col];
+    NSUInteger row = [self _topVisibleVirtualRow] + visibleRow;
+    int cols = [session cols];
+    col = [self _leadingCellAtRow:row column:col];
+    VTermScreenCell cell;
+    [session getCellAtVirtualRow:row col:col outCell:&cell];
+    if (count == 2 && (!cell.chars[0] || cell.chars[0] == ' ')) {
+        [self _selectCellRange:NSMakeRange(NSNotFound, 0)];
+        return;
+    }
+    [self _selectCellRange:count >= 3 ? NSMakeRange(row * cols, cols)
+                                      : [self _wordRangeAtRow:row column:col]];
+}
+
+- (NSString *)lumenTouchTextSample:(NSUInteger)index caret:(NSUInteger *)offset {
+    if (offset) *offset = 0;
+    NSUInteger row;
+    int col;
+    if (![self _touchTextPosition:index row:&row column:&col]) return nil;
+    col = [self _leadingCellAtRow:row column:col];
+    int first = [self _leadingCellAtRow:row column:MAX(0, col - 8)];
+    if (offset) *offset = [[session textInVirtualRow:row startCol:first endCol:col - 1 trimTrailing:NO] length];
+    return [session textInVirtualRow:row startCol:first endCol:col + 7 trimTrailing:NO];
+}
+
+- (void)lumenTouchTextScroll:(NSInteger)direction {
+    if (!direction || ![self lumenTouchTextEnabled] || [session isAltScreen]) return;
+    NSInteger next = (NSInteger)scrollOffset + (direction < 0 ? 1 : -1);
+    if (next >= 0 && (NSUInteger)next <= [session scrollbackCount])
+        [self setScrollbackOffset:next];
+}
+
+- (void)selectAll:(id)sender {
+    (void)sender;
+    [self lumenTouchTextSelect:NSMakeRange(0, [session totalVirtualRows] * [session cols])];
+}
+
 - (void)_extendSelection:(unichar)arrow byWord:(BOOL)word {
     NSInteger cols = [session cols], rows = [session totalVirtualRows];
     if ((!hasSelection && !keyboardSelection) || cols <= 0 || rows <= 0 || selecting) return;
@@ -2341,7 +2490,7 @@ static BOOL persistentSessions;
 
     mouseDownForwarded = NO;
     [pressedURL release]; pressedURL = nil;
-    [self selectionChanged];
+    if (shift || [event clickCount] < 2) [self selectionChanged];
     NSUInteger vrow = [self _topVisibleVirtualRow] + (NSUInteger)visRow;
     NSUInteger total = [session totalVirtualRows];
     if (total == 0) return;
@@ -2377,59 +2526,10 @@ static BOOL persistentSessions;
 
     keyboardSelection = NO;
     NSInteger clicks = [event clickCount];
-    if (clicks >= 3) {
-        // Triple-click: select full line
-        selecting = NO;
-        hasSelection = YES;
-        selAnchorRow = vrow;
-        selAnchorCol = 0;
-        selEndRow = vrow;
-        selEndCol = [session cols] - 1;
-        [self setNeedsDisplay:YES];
-        return;
-    }
-
-    if (clicks == 2) {
-        // Double-click: select word around clicked cell
-        int maxCols = [session cols];
-        if (col > 0) {
-            VTermScreenCell check;
-            [session getCellAtVirtualRow:vrow col:col outCell:&check];
-            if (check.width == 0 || check.chars[0] == 0xFFFFFFFF) {
-                col--;
-            }
-        }
-        VTermScreenCell cell;
-        [session getCellAtVirtualRow:vrow col:col outCell:&cell];
-        BOOL targetWord = lt_is_word_codepoint(cell.chars[0]);
-        int cStart = col;
-        int cEnd = col;
-        while (cStart > 0) {
-            VTermScreenCell prev;
-            [session getCellAtVirtualRow:vrow col:(cStart - 1) outCell:&prev];
-            if ((prev.width == 0 || prev.chars[0] == 0xFFFFFFFF) && cStart > 1) {
-                [session getCellAtVirtualRow:vrow col:(cStart - 2) outCell:&prev];
-            }
-            if (lt_is_word_codepoint(prev.chars[0]) != targetWord) break;
-            cStart--;
-        }
-        while (cEnd + 1 < maxCols) {
-            VTermScreenCell next;
-            [session getCellAtVirtualRow:vrow col:(cEnd + 1) outCell:&next];
-            if (next.width == 0 || next.chars[0] == 0xFFFFFFFF) {
-                cEnd++;
-                continue;
-            }
-            if (lt_is_word_codepoint(next.chars[0]) != targetWord) break;
-            cEnd++;
-        }
-        selecting = NO;
-        hasSelection = YES;
-        selAnchorRow = vrow;
-        selAnchorCol = cStart;
-        selEndRow = vrow;
-        selEndCol = cEnd;
-        [self setNeedsDisplay:YES];
+    if (clicks >= 2) {
+        int cols = [session cols];
+        [self _selectCellRange:clicks >= 3 ? NSMakeRange(vrow * cols, cols)
+                                           : [self _wordRangeAtRow:vrow column:col]];
         return;
     }
 
