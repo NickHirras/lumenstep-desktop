@@ -200,6 +200,7 @@ static void backupDrawWarningTriangle(NSRect rect, unsigned int hex) {
     BOOL connected;
     BOOL encrypted;
     BOOL locked;
+    BOOL passwordSaved;
     BOOL busy;
     unsigned long long usedBytes;
     unsigned long long totalBytes;
@@ -257,11 +258,16 @@ static void backupDrawWarningTriangle(NSRect rect, unsigned int hex) {
 }
 - (NSString *)statusSubtitle {
     if (busy && [jobStatus length]) return jobStatus;
-    if (!connected) return [lastBackup length] ? [NSString stringWithFormat:@"Not connected · Last backup %@", lastBackup]
-                                               : @"Not connected";
-    if (encrypted && locked) return [lastBackup length] ? [NSString stringWithFormat:@"Locked · Last backup %@", lastBackup]
-                                                       : @"Locked";
-    if ([lastBackup length]) return [NSString stringWithFormat:@"Connected · Last backup %@", lastBackup];
+    if (!connected) return [lastBackup length]
+        ? [NSString stringWithFormat:@"Not connected · Backs up when plugged in · Last backup %@", lastBackup]
+        : @"Not connected · Backs up automatically when plugged in";
+    if (encrypted && locked && passwordSaved) return [lastBackup length]
+        ? [NSString stringWithFormat:@"Connected · Automatic backups on · Last backup %@", lastBackup]
+        : @"Connected · Automatic backups on";
+    if (encrypted && locked) return [lastBackup length]
+        ? [NSString stringWithFormat:@"Locked · Last backup %@", lastBackup]
+        : @"Locked";
+    if ([lastBackup length]) return [NSString stringWithFormat:@"Connected · Automatic backups on · Last backup %@", lastBackup];
     return @"Connected · Ready for first backup";
 }
 - (void)configureDrive:(NSDictionary *)drive
@@ -276,6 +282,7 @@ static void backupDrawWarningTriangle(NSRect rect, unsigned int hex) {
     connected = number(drive, @"connected");
     encrypted = number(drive, @"encrypted");
     locked = number(drive, @"locked");
+    passwordSaved = number(drive, @"password_saved");
     usedBytes = backupBytes(drive, @"used_bytes");
     totalBytes = backupBytes(drive, @"total_bytes");
     busy = [job count] > 0;
@@ -306,7 +313,7 @@ static void backupDrawWarningTriangle(NSRect rect, unsigned int hex) {
     [self setNeedsDisplay:YES];
 }
 - (NSString *)accessibilityLabel {
-    NSString *lock = encrypted ? (locked ? @"Password-protected, locked" : @"Password-protected") : @"Not password-protected";
+    NSString *lock = encrypted ? (locked ? (passwordSaved ? @"Password-protected, saved for automatic backups" : @"Password-protected, locked") : @"Password-protected") : @"Not password-protected";
     return [NSString stringWithFormat:@"%@. %@. %@", driveName ?: @"Backup Drive", lock, [self statusSubtitle]];
 }
 - (CGFloat)preferredHeightForWidth:(CGFloat)width scale:(CGFloat)s {
@@ -418,9 +425,12 @@ static void backupDrawWarningTriangle(NSRect rect, unsigned int hex) {
     curY += titleH;
     if (encrypted) {
         curY += LMSpace1;
-        NSString *badgeLabel = locked ? @"Locked · Password-protected" : @"Password-protected";
+        NSString *badgeLabel = (locked && !passwordSaved) ? @"Locked · Password-protected" : @"Password-protected";
         CGFloat bh = ceil(LMTypeCaptionHeight * textScale) + LMSpace1;
         CGFloat iconS = round(12.0 * MIN(textScale, 1.3));
+        CGFloat maxLabelW = MAX(1, textW - iconS - LMSpace3);
+        if (ceil([capFont widthOfString:badgeLabel]) > maxLabelW) badgeLabel = @"Password-protected";
+        if (ceil([capFont widthOfString:badgeLabel]) > maxLabelW) badgeLabel = @"Protected";
         CGFloat bw = MIN(textW, iconS + LMSpace1 + ceil([capFont widthOfString:badgeLabel]) + LMSpace3);
         NSRect pill = LMLogicalRect(b, NSMakeRect(textX, curY, bw, bh), rtl);
         unsigned int pillBg = LMMixHex(p.controlBg, p.accentFill, p.dark ? 0.2 : 0.1);
@@ -692,7 +702,7 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window) {
     }
     if ([key isEqual:@"backups.runNow"]) {
         NSDictionary *drive = field(field(state, @"backups"), @"backup_drive");
-        if (number(drive, @"encrypted") && number(drive, @"locked")) {
+        if (number(drive, @"encrypted") && number(drive, @"locked") && !number(drive, @"password_saved")) {
             [self backupsOpenUnlockSheet];
         } else {
             [self send:@"backups.runNow" value:[NSDictionary dictionary] from:key];
@@ -912,6 +922,12 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window) {
     [asked addSecureField:@"password" label:@"Password"
                      help:@"Your password is only sent to unlock this drive."
                    remedy:@"Enter the backup drive password."];
+    NSButton *rememberCheck = [[[NSButton alloc] initWithFrame:NSZeroRect] autorelease];
+    [rememberCheck setButtonType:NSSwitchButton];
+    [rememberCheck setTitle:@"Save password in login keyring for automatic plug-in backups"];
+    [rememberCheck setState:NSOnState];
+    [asked addControl:@"remember" label:@"Automatic backups" control:rememberCheck
+                 help:@"Unlocks and backs up automatically whenever this drive is plugged in."];
     [asked offerReveal:@"Show password"];
     [asked setTextScale:scale touch:[self byTouch] rightToLeft:rtl];
     [asked focusFieldForKey:@"password" selectingRange:NSMakeRange(0, 0)];
@@ -924,7 +940,14 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window) {
         return;
     }
     NSString *pw = [asked stringForKey:@"password"] ?: @"";
-    if ([pw length]) [self send:@"backups.runNow" value:[NSDictionary dictionaryWithObject:pw forKey:@"password"] from:@"backups.runNow"];
+    NSButton *rememberCheck = (NSButton *)[asked controlForKey:@"remember"];
+    BOOL remember = rememberCheck ? ([rememberCheck state] == NSOnState) : YES;
+    if ([pw length]) {
+        NSDictionary *payload = [NSDictionary dictionaryWithObjectsAndKeys:
+            pw, @"password",
+            [NSNumber numberWithBool:remember], @"remember", nil];
+        [self send:@"backups.runNow" value:payload from:@"backups.runNow"];
+    }
     [self layoutPanes];
 }
 

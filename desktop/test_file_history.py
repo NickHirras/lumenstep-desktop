@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime
 import errno
+import io
 import json
 import os
 from pathlib import Path
@@ -437,6 +438,179 @@ class ConsoleBackupsCommandTests(unittest.TestCase):
         with mock.patch.object(console_cli, 'rpc', return_value={'lines': ['Opened']}) as fake_rpc:
             console_cli.execute(['backups', 'open'])
             fake_rpc.assert_called_once_with(['settings', 'open', 'backups'])
+
+
+class PlugAndForgetHelperTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.home = self.root / 'home'
+        (self.home / 'Documents').mkdir(parents=True)
+        (self.home / 'Documents' / 'plan.txt').write_text('v1\n', encoding='utf-8')
+        self.config = self.root / 'config' / 'history.json'
+        self.history = self.home / '.history'
+        self.backup = self.root / 'backup'
+        self.env_patch = mock.patch.dict(os.environ, {
+            'HOME': str(self.home),
+            'USER': 'maya',
+            'LUMEN_HISTORY_SOURCE': str(self.home),
+            'LUMEN_HISTORY_DIR': str(self.history),
+            'LUMEN_HISTORY_CONFIG': str(self.config),
+            'LUMEN_BACKUP_HISTORY_DIR': str(self.backup),
+            'LUMEN_HISTORY_REMOVABLE_JSON': json.dumps([
+                {'device': '/dev/sdb', 'name': 'Samsung T7', 'size_bytes': 1_000_000_000, 'volumes': []},
+            ]),
+        })
+        self.env_patch.start()
+        self.addCleanup(self.env_patch.stop)
+
+    def _run_history(self, *args, stdin_payload=None, env_extra=None):
+        env = dict(os.environ)
+        if env_extra:
+            env.update(env_extra)
+        proc = subprocess.run(
+            [sys.executable, '-IB', str(HISTORY_BIN), *args],
+            input=(json.dumps(stdin_payload) + '\n') if stdin_payload is not None else '',
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=20,
+        )
+        events = [json.loads(line) for line in proc.stdout.splitlines() if line.strip()]
+        return proc.returncode, events
+
+    def test_backup_setup_stores_luks_and_fs_uuids_and_if_connected_dedupes(self):
+        rc, setup_evs = self._run_history(
+            'backup-setup',
+            stdin_payload={'device': '/dev/sdb', 'name': 'Pocket SSD', 'encrypt': True, 'password': 'pw'},
+        )
+        self.assertEqual(rc, 0, setup_evs)
+        done = next(ev for ev in setup_evs if ev.get('event') == 'done')
+        self.assertTrue(done.get('luks_uuid'))
+        self.assertTrue(done.get('fs_uuid'))
+        self.assertEqual(done['uuid'], done['luks_uuid'])
+        cfg = json.loads(self.config.read_text(encoding='utf-8'))
+        self.assertEqual(cfg['backup_drive']['luks_uuid'], done['luks_uuid'])
+        self.assertEqual(cfg['backup_drive']['fs_uuid'], done['fs_uuid'])
+
+        # Up-to-date backup-run --if-connected skips without creating a duplicate snapshot.
+        before_count = len([p for p in self.history.iterdir() if p.is_dir()])
+        rc, skip_evs = self._run_history('backup-run', '--if-connected')
+        self.assertEqual(rc, 0, skip_evs)
+        self.assertEqual(skip_evs[-1], {'event': 'skipped', 'reason': 'up-to-date'})
+        self.assertEqual(len([p for p in self.history.iterdir() if p.is_dir()]), before_count)
+
+        # Locked drive without password skips cleanly under --if-connected.
+        rc, locked_evs = self._run_history(
+            'backup-run', '--if-connected',
+            env_extra={'LUMEN_BACKUP_LOCKED': '1'},
+        )
+        self.assertEqual(rc, 0, locked_evs)
+        self.assertEqual(locked_evs[-1], {'event': 'skipped', 'reason': 'locked'})
+
+        # New local snapshot gets synced incrementally on --if-connected.
+        rc, _ = self._run_history('create', '--kind', 'hourly', '--label', 'Saved automatically')
+        self.assertEqual(rc, 0)
+        rc, run_evs = self._run_history('backup-run', '--if-connected', stdin_payload={'password': 'pw'})
+        self.assertEqual(rc, 0, run_evs)
+        self.assertEqual(run_evs[-1]['event'], 'done')
+
+    def test_polkit_policy_and_systemd_unit(self):
+        import xml.etree.ElementTree as ET
+        policy = ET.parse(ROOT / 'restore' / 'org.lumenstep.restore.policy').getroot()
+        actions = {}
+        for act in policy.findall('action'):
+            notes = {el.attrib['key']: el.text for el in act.findall('annotate')}
+            allow_active = act.findtext('defaults/allow_active')
+            actions[act.attrib['id']] = (notes, allow_active)
+            for tag in ('description', 'message'):
+                self.assertEqual(BANNED_TERMS.findall(act.findtext(tag) or ''), [], act.attrib['id'])
+        self.assertIn('org.lumenstep.restore.apply', actions)
+        self.assertEqual(
+            actions['org.lumenstep.restore.backup-setup'],
+            ({
+                'org.freedesktop.policykit.exec.path': '/usr/lib/lumenstep/restore/history',
+                'org.freedesktop.policykit.exec.argv1': 'backup-setup',
+            }, 'auth_admin_keep'),
+        )
+        self.assertEqual(
+            actions['org.lumenstep.restore.backup-run'],
+            ({
+                'org.freedesktop.policykit.exec.path': '/usr/lib/lumenstep/restore/history',
+                'org.freedesktop.policykit.exec.argv1': 'backup-run',
+            }, 'yes'),
+        )
+        unit = (ROOT / 'restore' / 'systemd' / 'lumenstep-history.service').read_text(encoding='utf-8')
+        self.assertIn('ExecStart=/usr/lib/lumenstep/restore/history backup-run --if-connected', unit)
+
+    def test_caller_account_and_find_backup_device_and_auth_error(self):
+        import importlib.util
+        import importlib.machinery
+        loader = importlib.machinery.SourceFileLoader('restore_history_mod', str(HISTORY_BIN))
+        spec = importlib.util.spec_from_loader('restore_history_mod', loader)
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+
+        fake_lsblk = [{
+            'path': '/dev/sdc', 'name': 'sdc', 'type': 'disk', 'rm': True, 'hotplug': True,
+            'tran': 'usb', 'size': 1000000, 'mountpoints': [],
+            'children': [{
+                'path': '/dev/sdc1', 'name': 'sdc1', 'type': 'part', 'uuid': 'outer-luks-uuid',
+                'fstype': 'crypto_luks', 'mountpoints': [],
+                'children': [{
+                    'path': '/dev/mapper/open1', 'name': 'open1', 'type': 'crypt',
+                    'uuid': 'inner-btrfs-uuid', 'fstype': 'btrfs', 'mountpoints': [],
+                }],
+            }],
+        }]
+        with mock.patch.object(mod, '_lsblk_json', return_value=fake_lsblk):
+            self.assertEqual(
+                mod._find_backup_device({'uuid': 'outer-luks-uuid', 'luks_uuid': 'outer-luks-uuid'}),
+                ('/dev/sdc1', '', True),
+            )
+            # Legacy inner-only UUID resolves directly to an already-unlocked mapper child.
+            self.assertEqual(
+                mod._find_backup_device({'uuid': 'inner-btrfs-uuid'}),
+                ('/dev/mapper/open1', '', False),
+            )
+            self.assertTrue(mod._is_removable_block('/dev/mapper/open1'))
+            self.assertTrue(mod._is_removable_block('/dev/sdc1'))
+            self.assertFalse(mod._is_removable_block('/dev/nvme0n1p1'))
+
+        # Root caller resolution honors PKEXEC_UID / SUDO_UID / LUMEN_CALLER_UID.
+        fake_pw = mock.Mock(pw_uid=1000, pw_gid=1000, pw_name='maya', pw_dir=str(self.home))
+        clean_env = {'PATH': os.environ['PATH'], 'PKEXEC_UID': '1000'}
+        with mock.patch.dict(os.environ, clean_env, clear=True), \
+             mock.patch.object(mod.os, 'geteuid', return_value=0), \
+             mock.patch.object(mod.pwd, 'getpwuid', return_value=fake_pw), \
+             mock.patch.object(mod.os, 'lstat', return_value=mock.Mock(st_uid=1000, st_mode=stat.S_IFDIR | 0o700)):
+            self.assertEqual(mod._caller_account().pw_name, 'maya')
+            self.assertEqual(mod._source_root(), Path(os.path.abspath(self.home)))
+            self.assertEqual(mod._config_path(), Path(os.path.abspath(self.home)) / '.config/lumenstep/history.json')
+
+        # Bad LUKS passphrase (exit code 2) emits code == 'auth'.
+        self.config.parent.mkdir(parents=True, exist_ok=True)
+        self.config.write_text(json.dumps({
+            'local_enabled': True, 'excluded': [],
+            'backup_drive': {
+                'uuid': 'outer-luks-uuid', 'luks_uuid': 'outer-luks-uuid',
+                'fs_uuid': 'inner-btrfs-uuid', 'name': 'SSD', 'encrypted': True,
+                'device': '/dev/sdc1', 'last_backup': '',
+            },
+        }))
+        env_no_fake = {k: v for k, v in os.environ.items() if k != 'LUMEN_BACKUP_HISTORY_DIR'}
+        bad_open = subprocess.CompletedProcess(['cryptsetup'], 2, b'', b'No key available with this passphrase.\n')
+        emitted = []
+        with mock.patch.dict(os.environ, env_no_fake, clear=True), \
+             mock.patch.object(mod.os, 'geteuid', return_value=0), \
+             mock.patch.object(mod, '_lsblk_json', return_value=fake_lsblk), \
+             mock.patch.object(mod, '_run', return_value=bad_open), \
+             mock.patch.object(mod, 'emit', side_effect=lambda **kw: emitted.append(kw)), \
+             mock.patch('sys.stdin', io.StringIO('{"password":"wrong"}\n')):
+            with self.assertRaises(mod.HistoryError) as ctx:
+                mod._cmd_backup_run(if_connected=False)
+            self.assertEqual(ctx.exception.code, 'auth')
 
 
 if __name__ == '__main__':

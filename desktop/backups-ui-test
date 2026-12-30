@@ -84,8 +84,10 @@ def load_state():
     return json.loads(json.dumps(DEFAULT))
 
 def save_state(st):
-    with open(STATE, "w", encoding="utf-8") as f:
+    tmp = f"{STATE}.{os.getpid()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
         json.dump(st, f)
+    os.replace(tmp, STATE)
 
 argv = sys.argv[1:]
 cmd = argv[0] if argv else "status"
@@ -129,17 +131,22 @@ elif cmd == "backup-setup":
     print(json.dumps({"event": "progress", "phase": "Copying backup…", "completed": 90, "total": 100}), flush=True)
     st["backup_drive"] = {
         "configured": True, "connected": True, "uuid": "uuid-t7",
+        "luks_uuid": "uuid-t7", "fs_uuid": "uuid-t7-fs",
         "name": payload.get("name") or "LumenStep Backup",
         "encrypted": bool(payload.get("encrypt", True)),
-        "locked": False,
+        "locked": bool(payload.get("encrypt", True)),
         "last_backup": "Dec 29, 2:00 PM",
         "used_bytes": 42000000000,
         "total_bytes": 1000000000000,
-        "mount_path": "/tmp/backups-home/BackupDrive"
+        "mount_path": ""
     }
     save_state(st)
-    print(json.dumps({"event": "done"}), flush=True)
+    print(json.dumps({"event": "done", "uuid": "uuid-t7", "luks_uuid": "uuid-t7", "fs_uuid": "uuid-t7-fs"}), flush=True)
 elif cmd == "backup-run":
+    payload = json.loads(stdin_raw or "{}") if stdin_raw.strip() else {}
+    if st["backup_drive"].get("locked") and payload.get("password") != "TestPass!99":
+        print(json.dumps({"event": "failed", "code": "auth", "message": "That password did not unlock the backup drive."}), flush=True)
+        sys.exit(1)
     print(json.dumps({"event": "progress", "message": "Copying changes…", "completed": 60, "total": 100}), flush=True)
     st["backup_drive"]["last_backup"] = "Just now"
     st["backup_drive"]["used_bytes"] = 43200000000
@@ -155,6 +162,8 @@ else:
 PY
 chmod 755 /tmp/fake-history
 export LUMEN_HISTORY_HELPER=/tmp/fake-history
+export LUMEN_BACKUP_SECRETS_TEST=/tmp/fake-backup-secrets.json
+export LUMEN_HISTORY_CONFIG=/tmp/fake-history-config.json
 export LUMEN_SESSION_TEST=1
 export LUMEN_OUT=/out
 
@@ -366,6 +375,7 @@ def refresh_about():
 svc = backups.BackupsService(
     on_change=lambda: publish(),
     personal=True,
+    hotplug_debounce_ms=0,
 )
 
 def reader():
@@ -395,7 +405,8 @@ def reader():
                     )
                 elif key == "backups.runNow":
                     pw = value.get("password", "") if isinstance(value, dict) else ""
-                    svc.run_backup(password=str(pw or ""), manual=True)
+                    rem = bool(value.get("remember", True)) if isinstance(value, dict) else True
+                    svc.run_backup(password=str(pw or ""), remember=rem, manual=True)
                 elif key == "backups.cancelJob":
                     svc.cancel_job()
                 elif key == "backups.forgetDrive":
@@ -508,9 +519,28 @@ try:
     )
     print("Verified Set Up Backup Drive flow and stdin-only secret")
 
-    # 5. Back Up Now on paired card.
+    # 5. Back Up Now on paired locked card auto-unlocks via keyring (zero Unlock sheet).
+    wait_for(
+        lambda: svc.snapshot().get("backup_drive", {}).get("password_saved") is True,
+        "keyring password saved after setup",
+    )
     click_key(win, "backups.runNow")
     wait_for(lambda: any(c["argv"][0] == "backup-run" for c in helper_calls()), "backup-run call")
+    assert active_sheet() is None, "Unlock sheet should not open when password is saved"
+    wait_for(lambda: not svc._is_in_job(), "manual backup-run complete")
+    # Simulate USB unplug + re-plug triggering automatic background backup.
+    before_auto = len([c for c in helper_calls() if c["argv"][0] == "backup-run"])
+    svc.handle_udisks_removed("/org/freedesktop/UDisks2/block_devices/sdb1", [backups.UDISKS_BLOCK])
+    svc._last_job_end_mono = 0.0
+    svc.handle_udisks_added("/org/freedesktop/UDisks2/block_devices/sdb1", {
+        backups.UDISKS_BLOCK: {"IdUUID": "uuid-t7", "CryptoBackingDevice": "/"},
+    })
+    wait_for(
+        lambda: len([c for c in helper_calls() if c["argv"][0] == "backup-run"]) > before_auto,
+        "hotplug automatic backup-run",
+    )
+    wait_for(lambda: not svc._is_in_job(), "hotplug backup-run complete")
+    print("Verified keyring auto-unlock (no sheet) and USB hotplug backup")
     time.sleep(0.4)
 
     # 6. Dark mode screenshot with paired card.

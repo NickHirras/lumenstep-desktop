@@ -14,4 +14,26 @@
     </defaults>
     <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/lumenstep/restore/restore</annotate>
   </action>
+  <action id="org.lumenstep.restore.backup-setup">
+    <description>Set up a removable backup drive</description>
+    <message>Enter your password to set up this backup drive</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/lumenstep/restore/history</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">backup-setup</annotate>
+  </action>
+  <action id="org.lumenstep.restore.backup-run">
+    <description>Back up personal file history to your paired backup drive</description>
+    <message>Enter your password to back up to your paired backup drive</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/lumenstep/restore/history</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">backup-run</annotate>
+  </action>
 </policyconfig>

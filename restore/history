@@ -94,10 +94,85 @@ def _now() -> datetime.datetime:
     return datetime.datetime.now().astimezone()
 
 
+def _caller_account() -> pwd.struct_passwd | None:
+    if os.geteuid() != 0:
+        return None
+    if (os.environ.get('LUMEN_HISTORY_SOURCE', '').strip()
+            or os.environ.get('LUMEN_HISTORY_DIR', '').strip()
+            or os.environ.get('LUMEN_HISTORY_CONFIG', '').strip()):
+        return None
+    raw_uid = (os.environ.get('LUMEN_CALLER_UID', '').strip()
+               or os.environ.get('PKEXEC_UID', '').strip()
+               or os.environ.get('SUDO_UID', '').strip())
+    if not raw_uid or not raw_uid.isdecimal():
+        return None
+    uid = int(raw_uid)
+    if uid not in PEOPLE:
+        return None
+    try:
+        pw = pwd.getpwuid(uid)
+    except KeyError:
+        return None
+    if not pw.pw_dir or not os.path.isdir(pw.pw_dir) or os.path.islink(pw.pw_dir):
+        return None
+    try:
+        if os.lstat(pw.pw_dir).st_uid != pw.pw_uid:
+            return None
+    except OSError:
+        return None
+    return pw
+
+
+def _is_inside_dir(path: Path, root: Path) -> bool:
+    try:
+        Path(os.path.abspath(path)).relative_to(Path(os.path.abspath(root)))
+        return True
+    except ValueError:
+        return False
+
+
+def _chown_caller(path: Path) -> None:
+    caller = _caller_account()
+    if caller is None or not _is_inside_dir(path, Path(caller.pw_dir)):
+        return
+    try:
+        os.chown(path, caller.pw_uid, caller.pw_gid, follow_symlinks=False)
+    except OSError:
+        pass
+
+
+def _fchown_caller(fd: int, path: Path) -> None:
+    caller = _caller_account()
+    if caller is None or not _is_inside_dir(path, Path(caller.pw_dir)):
+        return
+    try:
+        os.fchown(fd, caller.pw_uid, caller.pw_gid)
+    except OSError:
+        pass
+
+
+def _mkdir_caller(path: Path, mode: int = 0o700) -> None:
+    missing: list[Path] = []
+    cur = Path(os.path.abspath(path))
+    while not cur.exists() and cur != cur.parent:
+        missing.append(cur)
+        cur = cur.parent
+    os.makedirs(path, mode=mode, exist_ok=True)
+    for created in reversed(missing):
+        try:
+            os.chmod(created, mode)
+        except OSError:
+            pass
+        _chown_caller(created)
+
+
 def _source_root() -> Path:
     override = os.environ.get('LUMEN_HISTORY_SOURCE', '').strip()
     if override:
         return Path(os.path.abspath(os.path.expanduser(override)))
+    caller = _caller_account()
+    if caller is not None:
+        return Path(os.path.abspath(caller.pw_dir))
     home = os.environ.get('HOME', '').strip()
     return Path(os.path.abspath(home if home else os.path.expanduser('~')))
 
@@ -113,6 +188,9 @@ def _config_path() -> Path:
     override = os.environ.get('LUMEN_HISTORY_CONFIG', '').strip()
     if override:
         return Path(os.path.abspath(os.path.expanduser(override)))
+    caller = _caller_account()
+    if caller is not None:
+        return Path(os.path.abspath(caller.pw_dir)) / '.config' / 'lumenstep' / 'history.json'
     xdg = os.environ.get('XDG_CONFIG_HOME', '').strip()
     if xdg:
         return Path(os.path.abspath(xdg)) / 'lumenstep' / 'history.json'
@@ -122,6 +200,9 @@ def _config_path() -> Path:
 
 
 def _login_name(source_root: Path) -> str:
+    caller = _caller_account()
+    if caller is not None and ID_RE.match(caller.pw_name):
+        return caller.pw_name
     env_user = os.environ.get('USER', '').strip()
     if env_user and ID_RE.match(env_user):
         return env_user
@@ -184,7 +265,7 @@ def _read_json_nofollow(path: Path, max_bytes: int = 256 * 1024) -> dict | None:
 
 
 def _write_json_atomic(path: Path, payload: dict, mode: int = 0o600) -> None:
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    _mkdir_caller(path.parent, mode=0o700)
     tmp = path.parent / f'.{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp'
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | getattr(os, 'O_CLOEXEC', 0)
     fd = os.open(tmp, flags, mode)
@@ -195,6 +276,7 @@ def _write_json_atomic(path: Path, payload: dict, mode: int = 0o600) -> None:
             handle.write('\n')
             handle.flush()
             os.fchmod(handle.fileno(), mode)
+            _fchown_caller(handle.fileno(), path)
             os.fsync(handle.fileno())
         os.replace(tmp, path)
     except BaseException:
@@ -661,24 +743,52 @@ def _backup_root_override() -> Path | None:
     return None
 
 
-def _find_mounted_backup_mount(target_uuid: str) -> tuple[str, bool]:
-    """Return (mount_path, locked) for a paired backup drive UUID."""
-    if not target_uuid:
-        return '', False
-    for node in _walk_blockdevices(_lsblk_json()):
-        if str(node.get('uuid') or '') == target_uuid:
+def _paired_uuids(paired: dict) -> set[str]:
+    return {
+        str(paired.get(key) or '').strip()
+        for key in ('uuid', 'luks_uuid', 'fs_uuid')
+        if str(paired.get(key) or '').strip()
+    }
+
+
+def _lsblk_node_path(node: dict) -> str:
+    raw_path = str(node.get('path') or '').strip()
+    if raw_path:
+        return raw_path
+    name = str(node.get('name') or '').strip()
+    return f'/dev/{name}' if name else ''
+
+
+def _find_backup_device(paired: dict) -> tuple[str, str, bool]:
+    """Return (device_path, mount_path, locked) for a paired backup drive."""
+    target_uuids = _paired_uuids(paired)
+    if not target_uuids:
+        return '', '', False
+    devices = _lsblk_json()
+    for node in _walk_blockdevices(devices):
+        if str(node.get('uuid') or '').strip() in target_uuids:
+            node_path = _lsblk_node_path(node)
             mounts = _node_mounts(node)
             if mounts:
-                return mounts[0], False
+                return node_path, mounts[0], False
             fstype = str(node.get('fstype') or '').lower()
             if fstype == 'crypto_luks':
-                # Check if a decrypted child is mounted.
                 for child in _walk_blockdevices(node.get('children') or []):
                     child_mounts = _node_mounts(child)
                     if child_mounts:
-                        return child_mounts[0], False
-                return '', True
-    return '', False
+                        return node_path, child_mounts[0], False
+                return node_path, '', True
+            return node_path, '', False
+    # Backward compatibility: config holds only the inner filesystem UUID.
+    for node in _walk_blockdevices(devices):
+        if str(node.get('fstype') or '').lower() != 'crypto_luks':
+            continue
+        parent_path = _lsblk_node_path(node)
+        for child in _walk_blockdevices(node.get('children') or []):
+            if str(child.get('uuid') or '').strip() in target_uuids:
+                child_mounts = _node_mounts(child)
+                return parent_path, (child_mounts[0] if child_mounts else ''), not bool(child_mounts)
+    return '', '', False
 
 
 def _backup_drive_info(cfg: dict) -> tuple[dict, Path | None]:
@@ -687,6 +797,8 @@ def _backup_drive_info(cfg: dict) -> tuple[dict, Path | None]:
         'configured': bool(paired),
         'connected': False,
         'uuid': str(paired.get('uuid') or '') if paired else '',
+        'luks_uuid': str(paired.get('luks_uuid') or '') if paired else '',
+        'fs_uuid': str(paired.get('fs_uuid') or '') if paired else '',
         'name': str(paired.get('name') or '') if paired else '',
         'encrypted': bool(paired.get('encrypted', False)) if paired else False,
         'locked': False,
@@ -701,6 +813,8 @@ def _backup_drive_info(cfg: dict) -> tuple[dict, Path | None]:
             drive_meta = _read_json_nofollow(override / 'drive.json') or {}
             if drive_meta:
                 info['uuid'] = info['uuid'] or str(drive_meta.get('uuid') or '')
+                info['luks_uuid'] = info['luks_uuid'] or str(drive_meta.get('luks_uuid') or '')
+                info['fs_uuid'] = info['fs_uuid'] or str(drive_meta.get('fs_uuid') or '')
                 info['name'] = info['name'] or str(drive_meta.get('name') or '')
                 if not paired:
                     info['encrypted'] = bool(drive_meta.get('encrypted', False))
@@ -716,8 +830,8 @@ def _backup_drive_info(cfg: dict) -> tuple[dict, Path | None]:
             return info, override
         return info, None
 
-    if paired and info['uuid']:
-        mount_path, locked = _find_mounted_backup_mount(info['uuid'])
+    if paired and _paired_uuids(paired):
+        device_path, mount_path, locked = _find_backup_device(paired)
         if locked:
             info['connected'] = True
             info['locked'] = True
@@ -735,6 +849,9 @@ def _backup_drive_info(cfg: dict) -> tuple[dict, Path | None]:
             info['total_bytes'] = total_b
             info['used_bytes'] = max(0, total_b - free_b)
             return info, backup_root if backup_root.is_dir() else None
+        if device_path:
+            info['connected'] = True
+            return info, None
     return info, None
 
 
@@ -999,7 +1116,7 @@ def _create_local_snapshot(kind: str = 'manual', label: str | None = None,
     if not available:
         raise HistoryError('unavailable', 'File History is not available on this folder.')
 
-    os.makedirs(history_root, mode=0o700, exist_ok=True)
+    _mkdir_caller(history_root, mode=0o700)
     try:
         os.chmod(history_root, 0o700)
     except OSError:
@@ -1013,9 +1130,15 @@ def _create_local_snapshot(kind: str = 'manual', label: str | None = None,
     prev_files = prev_snaps[0][0] / 'files' if prev_snaps else None
 
     os.makedirs(snap_dir, mode=0o700, exist_ok=False)
+    _chown_caller(snap_dir)
     try:
         if filesystem == 'btrfs':
-            ensure_excluded_subvolumes(source_root)
+            caller = _caller_account()
+            ensure_excluded_subvolumes(
+                source_root,
+                uid=caller.pw_uid if caller is not None else None,
+                gid=caller.pw_gid if caller is not None else None,
+            )
             _run(['btrfs', 'subvolume', 'snapshot', '-r', str(source_root), str(files_dir)], check=True)
         else:
             excluded_set = set(AUTO_EXCLUDED_REL) | set(cfg['excluded'])
@@ -1230,6 +1353,30 @@ def _read_stdin_json(required: bool = True) -> dict:
     return parsed
 
 
+def _is_removable_block(device: str) -> bool:
+    """Validate that a whole disk or partition belongs to a removable non-system disk."""
+    if not device or not device.startswith('/dev/'):
+        return False
+    low = device.lower()
+    if 'boot' in low or 'live' in low:
+        return False
+    for disk in _lsblk_json():
+        if not isinstance(disk, dict) or disk.get('type') != 'disk':
+            continue
+        if _is_system_node(disk):
+            continue
+        tran = str(disk.get('tran') or '').lower()
+        removable = bool(disk.get('rm')) or bool(disk.get('hotplug')) or tran in ('usb', 'mmc')
+        if not removable:
+            continue
+        if _lsblk_node_path(disk) == device:
+            return True
+        for child in _walk_blockdevices(disk.get('children') or []):
+            if _lsblk_node_path(child) == device:
+                return True
+    return False
+
+
 def _is_forbidden_device(device: str) -> bool:
     if not device or not device.startswith('/'):
         return True
@@ -1340,6 +1487,8 @@ def _cmd_backup_setup() -> int:
     emit(event='progress', stage='prepare', fraction=0.1, message='Preparing backup drive…')
     now_iso = _now().isoformat(timespec='seconds')
     drive_uuid = str(uuid.uuid4())
+    luks_uuid = drive_uuid if encrypt else ''
+    fs_uuid = drive_uuid if not encrypt else str(uuid.uuid4())
 
     if fake_mode:
         backup_root = _backup_root_override() or (history_root.parent / '.lumenstep-fake-backup')
@@ -1359,6 +1508,8 @@ def _cmd_backup_setup() -> int:
                      message='Copying your file history…')
         drive_meta = {
             'uuid': drive_uuid,
+            'luks_uuid': luks_uuid,
+            'fs_uuid': fs_uuid,
             'name': name,
             'encrypted': encrypt,
             'created': now_iso,
@@ -1368,6 +1519,8 @@ def _cmd_backup_setup() -> int:
         _write_json_atomic(backup_root / 'drive.json', drive_meta, mode=0o644)
         cfg['backup_drive'] = {
             'uuid': drive_uuid,
+            'luks_uuid': luks_uuid,
+            'fs_uuid': fs_uuid,
             'name': name,
             'encrypted': encrypt,
             'last_backup': now_iso,
@@ -1375,7 +1528,8 @@ def _cmd_backup_setup() -> int:
         }
         _save_config(cfg)
         emit(event='progress', stage='transfer', fraction=1.0, message='Finishing backup…')
-        emit(event='done', uuid=drive_uuid, name=name, encrypted=encrypt, last_backup=now_iso)
+        emit(event='done', uuid=drive_uuid, luks_uuid=luks_uuid, fs_uuid=fs_uuid,
+             name=name, encrypted=encrypt, last_backup=now_iso)
         return 0
 
     if os.geteuid() != 0:
@@ -1395,20 +1549,25 @@ def _cmd_backup_setup() -> int:
     mount_dir = Path('/run/lumenstep-backup') / mapper_name
     mounted = False
     try:
+        luks_uuid = ''
+        fs_uuid = ''
         if encrypt:
             pw_bytes = password.encode('utf-8')
             _run(['cryptsetup', 'luksFormat', '--batch-mode', '--type', 'luks2',
                   '--label', name, '--subsystem', 'lumenstep-backup', device, '-'],
                  check=True, input_bytes=pw_bytes)
+            luks_res = _run(['blkid', '-s', 'UUID', '-o', 'value', device])
+            if luks_res.returncode == 0:
+                luks_uuid = luks_res.stdout.decode('utf-8', 'replace').strip()
             _run(['cryptsetup', 'open', '--type', 'luks2', device, mapper_name, '-'],
                  check=True, input_bytes=pw_bytes)
             opened_mapper = True
             target_dev = f'/dev/mapper/{mapper_name}'
         _run(['mkfs.btrfs', '-f', '-m', 'dup', '-L', name, target_dev], check=True)
         uuid_res = _run(['blkid', '-s', 'UUID', '-o', 'value', target_dev], check=True)
-        detected_uuid = uuid_res.stdout.decode('utf-8', 'replace').strip()
-        if detected_uuid:
-            drive_uuid = detected_uuid
+        fs_uuid = uuid_res.stdout.decode('utf-8', 'replace').strip()
+        if luks_uuid or fs_uuid:
+            drive_uuid = luks_uuid or fs_uuid
         os.makedirs(mount_dir, mode=0o700, exist_ok=True)
         _run(['mount', '-o', 'noatime,compress=zstd:3', target_dev, str(mount_dir)], check=True)
         mounted = True
@@ -1430,6 +1589,8 @@ def _cmd_backup_setup() -> int:
                 _copy_snapshot_to_backup(snap_dir, meta, dest_dir, name)
         drive_meta = {
             'uuid': drive_uuid,
+            'luks_uuid': luks_uuid,
+            'fs_uuid': fs_uuid,
             'name': name,
             'encrypted': encrypt,
             'created': now_iso,
@@ -1439,13 +1600,16 @@ def _cmd_backup_setup() -> int:
         _write_json_atomic(backup_root / 'drive.json', drive_meta, mode=0o644)
         cfg['backup_drive'] = {
             'uuid': drive_uuid,
+            'luks_uuid': luks_uuid,
+            'fs_uuid': fs_uuid,
             'name': name,
             'encrypted': encrypt,
             'last_backup': now_iso,
             'device': device,
         }
         _save_config(cfg)
-        emit(event='done', uuid=drive_uuid, name=name, encrypted=encrypt, last_backup=now_iso)
+        emit(event='done', uuid=drive_uuid, luks_uuid=luks_uuid, fs_uuid=fs_uuid,
+             name=name, encrypted=encrypt, last_backup=now_iso)
         return 0
     finally:
         if mounted:
@@ -1458,12 +1622,15 @@ def _cmd_backup_setup() -> int:
             _run(['cryptsetup', 'close', mapper_name])
 
 
-def _cmd_backup_run() -> int:
+def _cmd_backup_run(*, if_connected: bool = False) -> int:
     req = _read_stdin_json(required=False)
     password = req.get('password') if isinstance(req.get('password'), str) else ''
     cfg = _load_config()
     paired = cfg.get('backup_drive')
     if not isinstance(paired, dict):
+        if if_connected:
+            emit(event='skipped', reason='not-configured')
+            return 0
         return fail('not-configured', 'No backup drive is set up yet.')
 
     source_root = _source_root()
@@ -1478,34 +1645,63 @@ def _cmd_backup_run() -> int:
     opened_mapper = ''
     mounted_dir: Path | None = None
     try:
-        if backup_root is None and fake_mode:
+        if backup_root is None and fake_mode and not backup_info['locked']:
             backup_root = _backup_root_override() or (history_root.parent / '.lumenstep-fake-backup')
         if backup_root is None:
-            if backup_info['locked'] and password and os.geteuid() == 0:
-                device = str(paired.get('device') or '')
-                if not device:
-                    return fail('disconnected', 'Connect your backup drive and try again.')
-                opened_mapper = f'lumenstep-backup-{uuid.uuid4().hex[:12]}'
-                _run(['cryptsetup', 'open', '--type', 'luks2', device, opened_mapper, '-'],
-                     check=True, input_bytes=password.encode('utf-8'))
-                mounted_dir = Path('/run/lumenstep-backup') / opened_mapper
-                os.makedirs(mounted_dir, mode=0o700, exist_ok=True)
-                _run(['mount', '-o', 'noatime,compress=zstd:3', f'/dev/mapper/{opened_mapper}', str(mounted_dir)],
-                     check=True)
-                backup_root = mounted_dir / '.lumenstep-backup'
-            else:
-                if backup_info['locked']:
-                    return fail('locked', 'Unlock your backup drive before backing up.')
+            if not backup_info['connected']:
+                if if_connected:
+                    emit(event='skipped', reason='unavailable')
+                    return 0
                 return fail('disconnected', 'Connect your backup drive and try again.')
+            if backup_info['locked'] and not password:
+                if if_connected:
+                    emit(event='skipped', reason='locked')
+                    return 0
+                return fail('locked', 'Unlock your backup drive before backing up.')
+            if os.geteuid() != 0:
+                if if_connected:
+                    emit(event='skipped', reason='denied')
+                    return 0
+                return fail('denied', 'Backing up to this drive needs permission.')
+            device, _mount, _is_locked = _find_backup_device(paired)
+            if not device:
+                device = str(paired.get('device') or '')
+            if not device or not _is_removable_block(device):
+                if if_connected:
+                    emit(event='skipped', reason='unavailable')
+                    return 0
+                return fail('disconnected', 'Connect your backup drive and try again.')
+            run_id = uuid.uuid4().hex[:12]
+            mount_target = device
+            if backup_info['locked']:
+                mapper = f'lumenstep-backup-{run_id}'
+                open_res = _run(['cryptsetup', 'open', '--type', 'luks2', device, mapper, '-'],
+                                input_bytes=password.encode('utf-8'))
+                if open_res.returncode != 0:
+                    stderr_low = open_res.stderr.decode('utf-8', 'replace').lower()
+                    if open_res.returncode == 2 or 'no key available' in stderr_low:
+                        raise HistoryError('auth', 'That password did not unlock the backup drive.')
+                    raise HistoryError('tool', 'The backup drive could not be unlocked.')
+                opened_mapper = mapper
+                mount_target = f'/dev/mapper/{mapper}'
+            mounted_dir = Path('/run/lumenstep-backup') / f'lumenstep-backup-{run_id}'
+            os.makedirs(mounted_dir, mode=0o700, exist_ok=True)
+            _run(['mount', '-o', 'noatime,compress=zstd:3', mount_target, str(mounted_dir)], check=True)
+            backup_root = mounted_dir / '.lumenstep-backup'
+
+        os.makedirs(backup_root / login, mode=0o700, exist_ok=True)
+        local_snaps = _local_snapshots(history_root)
+        existing_ids = {meta['id'] for _p, meta in _scan_snapshot_root(backup_root / login, 'drive', drive_name)}
+        if if_connected and local_snaps and all(meta['id'] in existing_ids for _p, meta in local_snaps):
+            emit(event='skipped', reason='up-to-date')
+            return 0
 
         emit(event='progress', stage='prepare', fraction=0.15, message='Preparing backup…')
-        os.makedirs(backup_root / login, mode=0o700, exist_ok=True)
-        latest_dir, latest_meta = _create_local_snapshot('backup', 'Saved to backup drive', allow_when_disabled=True)
-        local_snaps = _local_snapshots(history_root)
-        if latest_dir is not None and latest_meta is not None and all(m['id'] != latest_meta['id'] for _p, m in local_snaps):
-            local_snaps.insert(0, (latest_dir, latest_meta))
+        if not local_snaps or (_now().timestamp() - local_snaps[0][1]['timestamp']) >= 60:
+            latest_dir, latest_meta = _create_local_snapshot('backup', 'Saved to backup drive', allow_when_disabled=True)
+            if latest_dir is not None and latest_meta is not None and all(m['id'] != latest_meta['id'] for _p, m in local_snaps):
+                local_snaps.insert(0, (latest_dir, latest_meta))
 
-        existing_ids = {meta['id'] for _p, meta in _scan_snapshot_root(backup_root / login, 'drive', drive_name)}
         parent_files: Path | None = None
         for snap_dir, meta in reversed(local_snaps):
             if meta['id'] in existing_ids:
@@ -1521,6 +1717,8 @@ def _cmd_backup_run() -> int:
 
         drive_meta = _read_json_nofollow(backup_root / 'drive.json') or {
             'uuid': backup_info['uuid'],
+            'luks_uuid': backup_info['luks_uuid'],
+            'fs_uuid': backup_info['fs_uuid'],
             'name': drive_name,
             'encrypted': backup_info['encrypted'],
             'created': now_iso,
@@ -1547,6 +1745,34 @@ def _cmd_backup_run() -> int:
                 pass
         if opened_mapper:
             _run(['cryptsetup', 'close', opened_mapper])
+
+
+def _dispatch_all_users_backup_run(argv: list[str]) -> int:
+    rc = 0
+    script = os.path.abspath(__file__)
+    try:
+        entries = list(pwd.getpwall())
+    except OSError:
+        return 0
+    for entry in entries:
+        if entry.pw_uid not in PEOPLE:
+            continue
+        home = Path(entry.pw_dir)
+        if not home.is_dir() or home.is_symlink():
+            continue
+        cfg = _read_json_nofollow(home / '.config' / 'lumenstep' / 'history.json') or {}
+        if not isinstance(cfg.get('backup_drive'), dict):
+            continue
+        env = {
+            'HOME': '/root',
+            'LUMEN_CALLER_UID': str(entry.pw_uid),
+            'PATH': os.environ.get('PATH', TOOLS_ENV['PATH']),
+            'LANG': os.environ.get('LANG', 'C.UTF-8'),
+        }
+        res = subprocess.run([sys.executable, '-IB', script, *argv], env=env, stdin=subprocess.DEVNULL, cwd='/')
+        if res.returncode != 0:
+            rc = res.returncode
+    return rc
 
 
 def _dispatch_all_users(argv: list[str]) -> int:
@@ -1594,12 +1820,16 @@ def main(argv: list[str] | None = None) -> int:
     action = args[0] if args else ''
     rest = args[1:]
 
-    if (os.geteuid() == 0 and action in ('create', 'thin')
+    if (os.geteuid() == 0 and action in ('create', 'thin', 'backup-run')
+            and _caller_account() is None
             and not os.environ.get('LUMEN_HISTORY_DIR', '').strip()
             and not os.environ.get('LUMEN_HISTORY_SOURCE', '').strip()
             and not os.environ.get('LUMEN_HISTORY_CONFIG', '').strip()
             and os.environ.get('HOME', '/root').strip() in ('', '/', '/root')):
-        return _dispatch_all_users(args)
+        if action == 'backup-run' and '--if-connected' in rest:
+            return _dispatch_all_users_backup_run(args)
+        if action in ('create', 'thin'):
+            return _dispatch_all_users(args)
 
     try:
         if action == 'status' and not rest:
@@ -1656,8 +1886,8 @@ def main(argv: list[str] | None = None) -> int:
             return _cmd_thin(keep_hours)
         if action == 'backup-setup' and not rest:
             return _cmd_backup_setup()
-        if action == 'backup-run' and not rest:
-            return _cmd_backup_run()
+        if action == 'backup-run' and (not rest or rest == ['--if-connected']):
+            return _cmd_backup_run(if_connected=(rest == ['--if-connected']))
         if action == 'backup-forget' and not rest:
             cfg = _load_config()
             cfg.pop('backup_drive', None)

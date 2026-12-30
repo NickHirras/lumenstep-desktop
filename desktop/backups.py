@@ -19,11 +19,29 @@ import re
 import subprocess
 import sys
 import threading
+import time
+
+try:
+    from gi.repository import Gio, GLib
+except ImportError:
+    Gio = GLib = None
+
+import backup_secrets
 
 DEFAULT_HELPER = '/usr/lib/lumenstep/restore/history'
+DEFAULT_AS_ROOT = '/usr/lib/lumenstep/as-root'
+UDISKS_BUS = 'org.freedesktop.UDisks2'
+UDISKS_ROOT = '/org/freedesktop/UDisks2'
+UDISKS_BLOCK = 'org.freedesktop.UDisks2.Block'
+OBJECT_MANAGER = 'org.freedesktop.DBus.ObjectManager'
+PROPERTIES_IFACE = 'org.freedesktop.DBus.Properties'
 ACTIVITY_ID = 'backups:job'
 REMINDER_KEY = 'backups:drive-overdue'
+UNLOCK_KEY = 'backups:unlock-needed'
 REMINDER_DAYS = 14
+DEFAULT_HOTPLUG_DEBOUNCE_MS = 600
+DEFAULT_HOURLY_SECONDS = 3600
+DEFAULT_AUTO_COOLDOWN_SECONDS = 3300
 DEFAULT_AUTO_EXCLUDED = (
     'Caches',
     'Trash',
@@ -75,6 +93,94 @@ def helper_path() -> str:
     return override if override else DEFAULT_HELPER
 
 
+def _helper_command(args: list[str], *, personal: bool = True) -> list[str]:
+    """Use as-root for privileged backup actions on installed personal sessions."""
+    exe = helper_path()
+    has_override = bool((os.getenv('LUMEN_HISTORY_HELPER') or '').strip())
+    if (args and args[0] in ('backup-setup', 'backup-run')
+            and personal and os.geteuid() != 0 and not has_override):
+        as_root_bin = (os.getenv('LUMEN_AS_ROOT') or '').strip() or DEFAULT_AS_ROOT
+        if os.path.isfile(as_root_bin) and os.access(as_root_bin, os.X_OK):
+            return [as_root_bin, exe, *args]
+    return [exe, *args]
+
+
+def history_config_path(config_path: Path | None = None) -> Path:
+    if config_path is not None:
+        return Path(config_path)
+    override = (os.getenv('LUMEN_HISTORY_CONFIG') or '').strip()
+    if override:
+        return Path(os.path.abspath(os.path.expanduser(override)))
+    xdg = (os.getenv('XDG_CONFIG_HOME') or '').strip()
+    if xdg:
+        return Path(os.path.abspath(xdg)) / 'lumenstep' / 'history.json'
+    return Path.home() / '.config' / 'lumenstep' / 'history.json'
+
+
+def read_paired_config(config_path: Path | None = None) -> dict | None:
+    """Read paired backup drive metadata from history.json without spawning a helper."""
+    path = history_config_path(config_path)
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_CLOEXEC', 0))
+    except OSError:
+        return None
+    try:
+        with os.fdopen(fd, 'rb') as handle:
+            fd = -1
+            raw = json.loads(handle.read(256 * 1024).decode('utf-8'))
+    except (OSError, ValueError, UnicodeDecodeError):
+        return None
+    finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+    if not isinstance(raw, dict):
+        return None
+    drive = raw.get('backup_drive')
+    if not isinstance(drive, dict):
+        return None
+    return {
+        'configured': True,
+        'uuid': _str_value(drive.get('uuid')),
+        'luks_uuid': _str_value(drive.get('luks_uuid')),
+        'fs_uuid': _str_value(drive.get('fs_uuid')),
+        'name': _str_value(drive.get('name')) or 'Backup Drive',
+        'encrypted': bool(drive.get('encrypted', False)),
+        'last_backup': _str_value(drive.get('last_backup')),
+    }
+
+
+def paired_uuids(drive: dict | None) -> set[str]:
+    if not isinstance(drive, dict):
+        return set()
+    return {
+        _str_value(drive.get(key))
+        for key in ('uuid', 'luks_uuid', 'fs_uuid')
+        if _str_value(drive.get(key))
+    }
+
+
+def primary_uuids_for_presence(drive: dict | None) -> set[str]:
+    """Track outer encrypted device UUID alone so mapper open/close never oscillates presence."""
+    if not isinstance(drive, dict):
+        return set()
+    luks_uuid = _str_value(drive.get('luks_uuid'))
+    if drive.get('encrypted') and luks_uuid:
+        return {luks_uuid}
+    return paired_uuids(drive)
+
+
+def _unwrap_variant(value):
+    if hasattr(value, 'unpack') and callable(value.unpack):
+        try:
+            return value.unpack()
+        except Exception:
+            return value
+    return value
+
+
 def sanitize_user_message(raw, fallback: str) -> str:
     """Return calm plain-language copy free of internal tool or package names."""
     if not isinstance(raw, str):
@@ -117,9 +223,12 @@ def _default_backup_drive(raw=None) -> dict:
         'configured': bool(src.get('configured')),
         'connected': bool(src.get('connected')),
         'uuid': _str_value(src.get('uuid')),
+        'luks_uuid': _str_value(src.get('luks_uuid')),
+        'fs_uuid': _str_value(src.get('fs_uuid')),
         'name': _str_value(src.get('name')),
         'encrypted': bool(src.get('encrypted')),
         'locked': bool(src.get('locked')),
+        'password_saved': bool(src.get('password_saved')),
         'last_backup': _str_value(src.get('last_backup')),
         'used_bytes': _int_value(src.get('used_bytes')),
         'total_bytes': _int_value(src.get('total_bytes')),
@@ -412,21 +521,40 @@ class BackupsService:
         is_battery_saver=None,
         personal: bool = True,
         state_home: Path | None = None,
+        config_path: Path | None = None,
+        runtime_dir: Path | None = None,
         sysfs: Path | None = None,
         proc_mounts: Path | None = None,
+        secrets=None,
+        system_bus=None,
+        hotplug_debounce_ms: int = DEFAULT_HOTPLUG_DEBOUNCE_MS,
+        hourly_interval_seconds: int = DEFAULT_HOURLY_SECONDS,
+        auto_cooldown_seconds: int = DEFAULT_AUTO_COOLDOWN_SECONDS,
         now_fn=None,
+        mono_fn=None,
     ):
         self._schedule = schedule or (lambda fn: fn())
         self._on_change = on_change or (lambda: None)
         self._activities = activities
         self._notify = notify
         self._clear_notify = clear_notify
-        self._is_battery_saver = is_battery_saver or read_battery_saver_file
+        self._runtime_dir = Path(runtime_dir) if runtime_dir is not None else None
+        if is_battery_saver is not None:
+            self._is_battery_saver = is_battery_saver
+        else:
+            self._is_battery_saver = lambda: read_battery_saver_file(self._runtime_dir)
         self._personal = bool(personal)
         self._state_home = state_home
+        self._config_path = Path(config_path) if config_path is not None else None
         self._sysfs = sysfs
         self._proc_mounts = proc_mounts
+        self._secrets = secrets if secrets is not None else backup_secrets.open_store(self._personal)
+        self._system_bus = system_bus
+        self._hotplug_debounce_ms = max(0, int(hotplug_debounce_ms))
+        self._hourly_interval_seconds = max(1, int(hourly_interval_seconds))
+        self._auto_cooldown_seconds = max(0, int(auto_cooldown_seconds))
         self._now_fn = now_fn or (lambda: datetime.now(timezone.utc))
+        self._mono_fn = mono_fn or time.monotonic
 
         self._lock = threading.Lock()
         self._active = False
@@ -434,6 +562,384 @@ class BackupsService:
         self._cancel_requested = False
         self._state = unavailable_status(personal=self._personal)
         self._loaded = False
+
+        self._monitoring = False
+        self._monitor_closed = False
+        self._bus = None
+        self._bus_subs: list[int] = []
+        self._drive_object_paths: set[str] = set()
+        self._drive_present_on_bus = False
+        self._debounce_source = 0
+        self._hourly_source = 0
+        self._battery_monitor = None
+        self._pending_battery_resume = False
+        self._unlock_notified_uuid = ''
+        self._last_job_end_mono = 0.0
+
+    def _lookup_saved_password(self, drive_info: dict | None) -> str:
+        if not isinstance(drive_info, dict):
+            return ''
+        seen: set[str] = set()
+        for key in ('uuid', 'luks_uuid', 'fs_uuid'):
+            ident = _str_value(drive_info.get(key))
+            if not ident or ident in seen:
+                continue
+            seen.add(ident)
+            secret = self._secrets.get(ident)
+            if secret:
+                return secret
+        return ''
+
+    def _attach_password_saved(self, raw_status: dict) -> dict:
+        if not isinstance(raw_status, dict):
+            return raw_status
+        drive = raw_status.get('backup_drive')
+        if not isinstance(drive, dict):
+            return raw_status
+        out = dict(raw_status)
+        drive_copy = dict(drive)
+        if drive_copy.get('configured') and drive_copy.get('encrypted'):
+            drive_copy['password_saved'] = bool(self._lookup_saved_password(drive_copy))
+        else:
+            drive_copy['password_saved'] = False
+        out['backup_drive'] = drive_copy
+        return out
+
+    def _drop_saved_passwords(self, drive_info: dict | None) -> None:
+        for ident in paired_uuids(drive_info):
+            self._secrets.drop(ident)
+
+    def _current_paired_info(self) -> dict | None:
+        paired = read_paired_config(self._config_path)
+        if paired is not None:
+            return paired
+        with self._lock:
+            drive = dict(self._state.get('backup_drive') or {})
+        if drive.get('configured'):
+            return drive
+        return None
+
+    def _is_in_job(self) -> bool:
+        with self._lock:
+            return bool(self._state.get('job')) or (self._proc is not None and self._proc.poll() is None)
+
+    def _remove_source(self, source_id: int) -> None:
+        if source_id and GLib is not None:
+            try:
+                GLib.source_remove(source_id)
+            except Exception:
+                pass
+
+    def _arm_hourly_timer(self) -> None:
+        if self._hourly_source or GLib is None:
+            return
+        self._hourly_source = GLib.timeout_add_seconds(self._hourly_interval_seconds, self.handle_hourly_tick)
+
+    def _cancel_hourly_timer(self) -> None:
+        if self._hourly_source:
+            src, self._hourly_source = self._hourly_source, 0
+            self._remove_source(src)
+
+    def _cancel_debounce_timer(self) -> None:
+        if self._debounce_source:
+            src, self._debounce_source = self._debounce_source, 0
+            self._remove_source(src)
+
+    def _battery_file_path(self) -> Path | None:
+        base = self._runtime_dir
+        if base is None:
+            env = (os.getenv('LUMEN_RUN') or os.getenv('XDG_RUNTIME_DIR') or '').strip()
+            if not env:
+                return None
+            base = Path(env)
+        return base / 'battery-saver.json'
+
+    def _arm_battery_watch(self) -> None:
+        if self._battery_monitor is not None or Gio is None:
+            return
+        path = self._battery_file_path()
+        if path is None:
+            return
+        try:
+            monitor = Gio.File.new_for_path(str(path)).monitor_file(Gio.FileMonitorFlags.NONE, None)
+            monitor.connect('changed', lambda *_: self.handle_battery_saver_changed())
+            self._battery_monitor = monitor
+        except (OSError, Exception):
+            self._battery_monitor = None
+
+    def _cancel_battery_watch(self) -> None:
+        if self._battery_monitor is not None:
+            try:
+                self._battery_monitor.cancel()
+            except Exception:
+                pass
+            self._battery_monitor = None
+
+    def _set_drive_present(self, present: bool) -> None:
+        self._drive_present_on_bus = bool(present)
+        if present:
+            self._arm_hourly_timer()
+            if callable(self._clear_notify):
+                self._clear_notify(REMINDER_KEY)
+        else:
+            self._cancel_debounce_timer()
+            self._cancel_hourly_timer()
+            self._pending_battery_resume = False
+            self._cancel_battery_watch()
+            self._unlock_notified_uuid = ''
+            if callable(self._clear_notify):
+                self._clear_notify(UNLOCK_KEY)
+
+    @staticmethod
+    def _is_outer_matching_block(obj_path: str, block_props: dict, paired: dict) -> bool:
+        if not isinstance(block_props, dict):
+            return False
+        wanted = primary_uuids_for_presence(paired)
+        if not wanted:
+            return False
+        backing = str(_unwrap_variant(block_props.get('CryptoBackingDevice')) or '/')
+        if backing != '/' or '/block_devices/dm_' in obj_path or 'lumenstep-backup-' in obj_path:
+            return False
+        id_uuid = _str_value(_unwrap_variant(block_props.get('IdUUID')))
+        return bool(id_uuid and id_uuid in wanted)
+
+    def _schedule_hotplug_backup(self) -> None:
+        self._cancel_debounce_timer()
+        if GLib is None:
+            self._on_hotplug_settled()
+            return
+        if self._hotplug_debounce_ms <= 0:
+            self._on_hotplug_settled()
+            return
+        self._debounce_source = GLib.timeout_add(self._hotplug_debounce_ms, self._on_hotplug_settled)
+
+    def _on_hotplug_settled(self) -> bool:
+        self._debounce_source = 0
+        if not self._drive_present_on_bus or self._is_in_job():
+            return False
+        if self._last_job_end_mono and (self._mono_fn() - self._last_job_end_mono) < 3.0:
+            return False
+        self.run_backup(manual=False)
+        return False
+
+    def handle_managed_objects(self, objects: dict) -> None:
+        paired = self._current_paired_info()
+        if not paired:
+            self._drive_object_paths.clear()
+            self._set_drive_present(False)
+            self.check_reminder({'configured': False})
+            return
+        matches = {
+            str(obj_path)
+            for obj_path, ifaces in (objects or {}).items()
+            if isinstance(ifaces, dict) and self._is_outer_matching_block(
+                str(obj_path), ifaces.get(UDISKS_BLOCK), paired
+            )
+        }
+        self._drive_object_paths = matches
+        if not matches:
+            self._set_drive_present(False)
+            self.check_reminder({**paired, 'configured': True, 'connected': False})
+            return
+        self._set_drive_present(True)
+        self.check_reminder({**paired, 'configured': True, 'connected': True})
+        days = _parse_timestamp_days_ago(paired.get('last_backup', ''), self._now_fn())
+        if days is None or (days * 86400.0) >= self._auto_cooldown_seconds:
+            self._schedule_hotplug_backup()
+
+    def handle_udisks_added(self, obj_path: str, interfaces: dict) -> None:
+        paired = self._current_paired_info()
+        if not paired or not isinstance(interfaces, dict):
+            return
+        if not self._is_outer_matching_block(str(obj_path), interfaces.get(UDISKS_BLOCK), paired):
+            return
+        was_present = self._drive_present_on_bus
+        self._drive_object_paths.add(str(obj_path))
+        self._set_drive_present(True)
+        if not was_present:
+            self._unlock_notified_uuid = ''
+            if self._active:
+                self.refresh(quiet=True)
+            self._schedule_hotplug_backup()
+
+    def handle_udisks_properties_changed(self, obj_path: str, iface_name: str, changed: dict) -> None:
+        if iface_name != UDISKS_BLOCK or not isinstance(changed, dict):
+            return
+        paired = self._current_paired_info()
+        if not paired:
+            return
+        if 'IdUUID' not in changed:
+            return
+        props = {
+            'IdUUID': changed.get('IdUUID'),
+            'CryptoBackingDevice': changed.get('CryptoBackingDevice', '/'),
+        }
+        if not self._is_outer_matching_block(str(obj_path), props, paired):
+            return
+        was_present = self._drive_present_on_bus
+        self._drive_object_paths.add(str(obj_path))
+        self._set_drive_present(True)
+        if not was_present:
+            self._unlock_notified_uuid = ''
+            if self._active:
+                self.refresh(quiet=True)
+            self._schedule_hotplug_backup()
+
+    def handle_udisks_removed(self, obj_path: str, interfaces: list | tuple) -> None:
+        path = str(obj_path)
+        if path not in self._drive_object_paths:
+            return
+        if interfaces and UDISKS_BLOCK not in interfaces:
+            return
+        self._drive_object_paths.discard(path)
+        if not self._drive_object_paths:
+            self._set_drive_present(False)
+            if self._active:
+                self.refresh(quiet=True)
+
+    def handle_hourly_tick(self) -> bool:
+        if not self._drive_present_on_bus:
+            self._hourly_source = 0
+            return False
+        if not self._is_in_job():
+            self.run_backup(manual=False)
+        return True
+
+    def handle_battery_saver_changed(self) -> None:
+        if (self._pending_battery_resume
+                and self._drive_present_on_bus
+                and not self._is_battery_saver()
+                and not self._is_in_job()):
+            self._pending_battery_resume = False
+            self._cancel_battery_watch()
+            self.run_backup(manual=False)
+
+    def _query_managed_objects(self) -> None:
+        bus = self._bus
+        if bus is None:
+            return
+
+        def done(conn, result):
+            if self._monitor_closed or not self._monitoring:
+                return
+            try:
+                variant = conn.call_finish(result)
+                objects = variant.unpack()[0] if variant is not None else {}
+            except Exception:
+                self.handle_managed_objects({})
+                return
+            self.handle_managed_objects(objects if isinstance(objects, dict) else {})
+
+        try:
+            bus.call(
+                UDISKS_BUS,
+                UDISKS_ROOT,
+                OBJECT_MANAGER,
+                'GetManagedObjects',
+                None,
+                GLib.VariantType('(a{oa{sa{sv}}})') if GLib is not None else None,
+                Gio.DBusCallFlags.NONE,
+                5000,
+                None,
+                done,
+            )
+        except Exception:
+            self.handle_managed_objects({})
+
+    def _attach_bus(self, bus) -> None:
+        if self._monitor_closed or not self._monitoring or bus is None:
+            return
+        self._bus = bus
+
+        def on_added(_conn, _sender, _path, _iface, _signal, params):
+            try:
+                obj_path, interfaces = params.unpack()
+            except Exception:
+                return
+            self.handle_udisks_added(obj_path, interfaces)
+
+        def on_removed(_conn, _sender, _path, _iface, _signal, params):
+            try:
+                obj_path, interfaces = params.unpack()
+            except Exception:
+                return
+            self.handle_udisks_removed(obj_path, interfaces)
+
+        def on_props(_conn, _sender, obj_path, _iface, _signal, params):
+            try:
+                iface_name, changed, _invalidated = params.unpack()
+            except Exception:
+                return
+            self.handle_udisks_properties_changed(obj_path, iface_name, changed)
+
+        def on_owner(_conn, _sender, _path, _iface, _signal, params):
+            try:
+                _name, _old_owner, new_owner = params.unpack()
+            except Exception:
+                return
+            if new_owner:
+                self._query_managed_objects()
+
+        self._bus_subs = [
+            bus.signal_subscribe(UDISKS_BUS, OBJECT_MANAGER, 'InterfacesAdded', UDISKS_ROOT, None,
+                                 Gio.DBusSignalFlags.NONE, on_added),
+            bus.signal_subscribe(UDISKS_BUS, OBJECT_MANAGER, 'InterfacesRemoved', UDISKS_ROOT, None,
+                                 Gio.DBusSignalFlags.NONE, on_removed),
+            bus.signal_subscribe(UDISKS_BUS, PROPERTIES_IFACE, 'PropertiesChanged', None, UDISKS_BLOCK,
+                                 Gio.DBusSignalFlags.NONE, on_props),
+            bus.signal_subscribe('org.freedesktop.DBus', 'org.freedesktop.DBus', 'NameOwnerChanged',
+                                 '/org/freedesktop/DBus', UDISKS_BUS, Gio.DBusSignalFlags.NONE, on_owner),
+        ]
+        self._query_managed_objects()
+
+    def start_monitoring(self) -> None:
+        if self._monitoring or self._monitor_closed:
+            return
+        self._monitoring = True
+        if Gio is None:
+            self.handle_managed_objects({})
+            return
+        if self._system_bus is not None:
+            self._attach_bus(self._system_bus)
+            return
+
+        def got_bus(_src, result):
+            if self._monitor_closed or not self._monitoring:
+                return
+            try:
+                bus = Gio.bus_get_finish(result)
+            except Exception:
+                self.handle_managed_objects({})
+                return
+            self._attach_bus(bus)
+
+        try:
+            Gio.bus_get(Gio.BusType.SYSTEM, None, got_bus)
+        except Exception:
+            self.handle_managed_objects({})
+
+    def stop_monitoring(self) -> None:
+        self._monitoring = False
+        self._cancel_debounce_timer()
+        self._cancel_hourly_timer()
+        self._cancel_battery_watch()
+        self._pending_battery_resume = False
+        self._drive_object_paths.clear()
+        self._drive_present_on_bus = False
+        self._unlock_notified_uuid = ''
+        if self._bus is not None:
+            for sub_id in self._bus_subs:
+                try:
+                    self._bus.signal_unsubscribe(sub_id)
+                except Exception:
+                    pass
+        self._bus_subs = []
+        self._bus = None
+
+    def shutdown(self) -> None:
+        self._monitor_closed = True
+        self.stop_monitoring()
+        self.cancel_job()
 
     def snapshot(self) -> dict:
         with self._lock:
@@ -540,7 +1046,8 @@ class BackupsService:
             code, events, stderr = run_helper_json(['status'], timeout=10.0)
             status_ev = next((ev for ev in reversed(events) if ev.get('event') == 'status'), None)
             if code == 0 and status_ev is not None:
-                self._schedule(lambda: (self._apply_status(status_ev), on_done and on_done()))
+                enriched = self._attach_password_saved(status_ev)
+                self._schedule(lambda: (self._apply_status(enriched), on_done and on_done()))
                 return
             if code == 127:
                 def missing():
@@ -575,13 +1082,15 @@ class BackupsService:
             code, events, stderr = run_helper_json(args, timeout=15.0)
             status_ev = next((ev for ev in reversed(events) if ev.get('event') == 'status'), None)
             if code == 0 and status_ev is not None:
-                self._schedule(lambda: (self._apply_status(status_ev, note=success_note), on_done and on_done()))
+                enriched = self._attach_password_saved(status_ev)
+                self._schedule(lambda: (self._apply_status(enriched, note=success_note), on_done and on_done()))
                 return
             if code == 0:
                 code2, events2, _ = run_helper_json(['status'], timeout=10.0)
                 status_ev2 = next((ev for ev in reversed(events2) if ev.get('event') == 'status'), None)
                 if code2 == 0 and status_ev2 is not None:
-                    self._schedule(lambda: (self._apply_status(status_ev2, note=success_note), on_done and on_done()))
+                    enriched2 = self._attach_password_saved(status_ev2)
+                    self._schedule(lambda: (self._apply_status(enriched2, note=success_note), on_done and on_done()))
                     return
             raw_err = next((ev.get('error') or ev.get('message') for ev in reversed(events) if ev.get('event') == 'error'), '')
             if stderr.strip():
@@ -625,7 +1134,8 @@ class BackupsService:
                 status_ev = next((ev for ev in reversed(events2) if ev.get('event') == 'status'), None)
                 note = f'Saved milestone “{clean_label}”.' if clean_label else 'Saved milestone.'
                 if code2 == 0 and status_ev is not None:
-                    self._schedule(lambda: (self._apply_status(status_ev, note=note), on_done and on_done()))
+                    enriched = self._attach_password_saved(status_ev)
+                    self._schedule(lambda: (self._apply_status(enriched, note=note), on_done and on_done()))
                 else:
                     self._schedule(lambda: (self._set_fields(busy=False, note=note), self._emit(), on_done and on_done()))
                 return
@@ -692,7 +1202,8 @@ class BackupsService:
                 code2, events2, _ = run_helper_json(['status'], timeout=10.0)
                 status_ev = next((ev for ev in reversed(events2) if ev.get('event') == 'status'), None)
                 if code2 == 0 and status_ev is not None:
-                    self._schedule(lambda: (self._apply_status(status_ev, note=note), on_done and on_done()))
+                    enriched = self._attach_password_saved(status_ev)
+                    self._schedule(lambda: (self._apply_status(enriched, note=note), on_done and on_done()))
                 else:
                     self._schedule(lambda: (self._set_fields(busy=False, note=note), self._emit(), on_done and on_done()))
                 return
@@ -705,11 +1216,21 @@ class BackupsService:
         self._run_on_thread(worker)
 
     def forget_drive(self, *, on_done=None) -> None:
+        previous = self._current_paired_info() or {}
+
+        def finished():
+            self._drop_saved_passwords(previous)
+            self.stop_monitoring()
+            if callable(self._clear_notify):
+                self._clear_notify(UNLOCK_KEY)
+            if on_done:
+                on_done()
+
         self._run_status_command(
             ['backup-forget'],
             success_note='Backup drive unpaired. Files on the drive were not erased.',
             fail_note="Couldn't forget this backup drive. Try again.",
-            on_done=on_done,
+            on_done=finished,
         )
 
     def cancel_job(self) -> bool:
@@ -747,6 +1268,10 @@ class BackupsService:
         done_note: str,
         fail_note: str,
         revalidate_device: str = '',
+        manual: bool = True,
+        save_password: str = '',
+        save_label: str = '',
+        use_saved_password: bool = False,
         on_done=None,
     ) -> None:
         with self._lock:
@@ -780,10 +1305,20 @@ class BackupsService:
                     self._finish_stream_error('That drive is no longer available as a removable backup drive. Nothing was erased.', on_done)
                     return
 
-            exe = helper_path()
+            effective_payload = dict(stdin_payload) if isinstance(stdin_payload, dict) else None
+            used_saved = False
+            paired_snapshot = self._current_paired_info() or {}
+            if kind == 'backup-run' and use_saved_password and not (effective_payload or {}).get('password'):
+                if paired_snapshot.get('encrypted', True):
+                    saved_pw = self._lookup_saved_password(paired_snapshot)
+                    if saved_pw:
+                        effective_payload = {'password': saved_pw}
+                        used_saved = True
+
+            cmd = _helper_command(args, personal=self._personal)
             try:
                 proc = subprocess.Popen(
-                    [exe, *args],
+                    cmd,
                     stdin=subprocess.PIPE,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
@@ -799,9 +1334,9 @@ class BackupsService:
                 self._proc = proc
                 already_canceled = self._cancel_requested
 
-            if stdin_payload is not None and proc.stdin is not None:
+            if effective_payload is not None and proc.stdin is not None:
                 try:
-                    proc.stdin.write(json.dumps(stdin_payload) + '\n')
+                    proc.stdin.write(json.dumps(effective_payload) + '\n')
                     proc.stdin.flush()
                 except OSError:
                     pass
@@ -852,7 +1387,7 @@ class BackupsService:
                         self._schedule(update_progress)
                     elif kind_ev == 'done':
                         done_ev = ev
-                    elif kind_ev == 'error':
+                    elif kind_ev in ('error', 'failed'):
                         error_ev = ev
 
             stderr_text = ''
@@ -871,6 +1406,7 @@ class BackupsService:
 
             with self._lock:
                 self._proc = None
+                self._last_job_end_mono = self._mono_fn()
                 canceled = self._cancel_requested
 
             if canceled:
@@ -887,16 +1423,37 @@ class BackupsService:
                 note = done_note
                 if kind == 'backup-run' and isinstance(done_ev, dict) and _str_value(done_ev.get('last_backup')):
                     note = f'Backup finished ({_str_value(done_ev.get("last_backup"))}).'
+                save_warning = ''
+                if save_password:
+                    drive_id = _str_value((done_ev or {}).get('uuid')) or _str_value(paired_snapshot.get('uuid'))
+                    if not drive_id:
+                        code_id, events_id, _ = run_helper_json(['status'], timeout=10.0)
+                        st_id = next((ev for ev in reversed(events_id) if ev.get('event') == 'status'), None)
+                        if code_id == 0 and isinstance(st_id, dict):
+                            drive_id = _str_value((st_id.get('backup_drive') or {}).get('uuid'))
+                    if drive_id:
+                        saved_ok = self._secrets.put(drive_id, save_password, label=save_label)
+                        if not saved_ok:
+                            save_warning = ' Automatic plug-in unlock could not be saved.'
+                if save_warning:
+                    note = note + save_warning
                 code_s, events_s, _ = run_helper_json(['status'], timeout=10.0)
                 status_ev = next((ev for ev in reversed(events_s) if ev.get('event') == 'status'), None)
+                enriched = self._attach_password_saved(status_ev) if isinstance(status_ev, dict) else None
 
                 def ok_finish():
                     self._drop_activity()
-                    if code_s == 0 and status_ev is not None:
-                        self._apply_status(status_ev, note=note)
+                    self._unlock_notified_uuid = ''
+                    self._pending_battery_resume = False
+                    if callable(self._clear_notify):
+                        self._clear_notify(UNLOCK_KEY)
+                    if code_s == 0 and enriched is not None:
+                        self._apply_status(enriched, note=note)
                     else:
                         self._set_fields(busy=False, job={}, note=note)
                         self._emit()
+                    if kind == 'backup-setup':
+                        self.start_monitoring()
                     if on_done:
                         on_done()
 
@@ -905,6 +1462,39 @@ class BackupsService:
 
             if stderr_text.strip():
                 print(f'backups: {kind} failed: {stderr_text.strip()}', file=sys.stderr, flush=True)
+            err_code = _str_value((error_ev or {}).get('code')).lower() if isinstance(error_ev, dict) else ''
+            if kind == 'backup-run' and err_code in ('auth', 'locked'):
+                if used_saved:
+                    self._drop_saved_passwords(paired_snapshot)
+                if not manual:
+                    drive_name = _str_value(paired_snapshot.get('name')) or 'your backup drive'
+                    drive_key = _str_value(paired_snapshot.get('uuid')) or drive_name
+                    code_s, events_s, _ = run_helper_json(['status'], timeout=10.0)
+                    status_ev = next((ev for ev in reversed(events_s) if ev.get('event') == 'status'), None)
+                    enriched = self._attach_password_saved(status_ev) if isinstance(status_ev, dict) else None
+
+                    def bg_locked_finish():
+                        self._drop_activity()
+                        if self._unlock_notified_uuid != drive_key:
+                            self._unlock_notified_uuid = drive_key
+                            if callable(self._notify):
+                                self._notify(
+                                    UNLOCK_KEY,
+                                    summary='Unlock backup drive',
+                                    body=f'Open Backups & Restore and enter the password for “{drive_name}” to back up.',
+                                    action='Backups & Restore',
+                                )
+                        if code_s == 0 and enriched is not None:
+                            self._apply_status(enriched)
+                        else:
+                            self._set_fields(busy=False, job={})
+                            self._emit()
+                        if on_done:
+                            on_done()
+
+                    self._schedule(bg_locked_finish)
+                    return
+
             raw_err = (error_ev.get('error') or error_ev.get('message')) if isinstance(error_ev, dict) else ''
             self._finish_stream_error(sanitize_user_message(raw_err, fail_note), on_done)
 
@@ -945,12 +1535,17 @@ class BackupsService:
             done_note=f'Backup drive “{clean_name}” is ready.',
             fail_note="Couldn't set up that backup drive. Nothing more was changed.",
             revalidate_device=clean_dev,
+            manual=True,
+            save_password=password if encrypt else '',
+            save_label=f'LumenStep Backup ({clean_name})',
             on_done=on_done,
         )
         return True
 
-    def run_backup(self, *, password: str = '', manual: bool = True, on_done=None) -> bool:
+    def run_backup(self, *, password: str = '', remember: bool = True, manual: bool = True, on_done=None) -> bool:
         if not manual and self._is_battery_saver():
+            self._pending_battery_resume = True
+            self._arm_battery_watch()
             self._set_fields(
                 paused_battery_saver=True,
                 note='Automatic backup paused while Battery Saver is active.',
@@ -960,6 +1555,8 @@ class BackupsService:
                 self._schedule(on_done)
             return False
         stdin_payload = {'password': password} if password else None
+        paired = self._current_paired_info() or {}
+        drive_name = _str_value(paired.get('name')) or 'Backup Drive'
         self._stream_job(
             kind='backup-run',
             label='Backing up files',
@@ -967,6 +1564,10 @@ class BackupsService:
             stdin_payload=stdin_payload,
             done_note='Backup finished.',
             fail_note="Couldn't finish the backup. Check that the drive is connected and try again.",
+            manual=manual,
+            save_password=password if (password and remember) else '',
+            save_label=f'LumenStep Backup ({drive_name})',
+            use_saved_password=not bool(password),
             on_done=on_done,
         )
         return True

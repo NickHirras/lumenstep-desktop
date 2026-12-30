@@ -37,13 +37,13 @@ The person at the keyboard gets no shell and no password prompt here. They can a
 | Path | Purpose |
 | --- | --- |
 | `restore` | The helper: `list`, `diff NUMBER`, `apply NUMBER`, `menu`, `tidy`, `ready`, `console`, `forget-unowned`. Reports JSON lines. Log in `/var/log/lumenstep-restore.log`. |
-| `history` | Per-account File History and Backup Drive helper: `status`, `list`, `create`, `set-enabled`, `add-excluded`, `remove-excluded`, `thin`, `backup-setup`, `backup-run`, `backup-forget`. |
+| `history` | Per-account File History and Backup Drive helper: `status`, `list`, `create`, `set-enabled`, `add-excluded`, `remove-excluded`, `thin`, `backup-setup`, `backup-run [--if-connected]`, `backup-forget`. Tracks outer encrypted and inner filesystem UUIDs, resolves `PKEXEC_UID`/`SUDO_UID`/`LUMEN_CALLER_UID` when run as root, and preserves caller file ownership. |
 | `81lumenstep-restore-label` | Package hook that writes a plain-language summary and changed app list to `/run/lumenstep-restore/next-apt.json` before an update runs. |
 | `setup` | Turns saved copies on. Safe to run again. |
 | `app/` | The app, built on the LumenKit setup flow. Words in `app/English.lproj`. |
-| `screen`, `rc.xml`, `pam`, `systemd/` | The restore screen, its plain-text fallback, and the units that show it, keep the startup entries current, save hourly File History (`lumenstep-history.{service,timer}`), and hold snapshots back while started from a copy. |
+| `screen`, `rc.xml`, `pam`, `systemd/` | The restore screen, its plain-text fallback, and the units that show it, keep the startup entries current, save hourly File History (`lumenstep-history.{service,timer}`, including opportunistic `backup-run --if-connected`), and hold snapshots back while started from a copy. |
 | `grub-btrfs.config`, `42_lumenstep-restore` | Settings for grub-btrfs, and the step that words its entries. |
-| `org.lumenstep.restore.policy` | Lets an administrator approve `restore apply` from the desktop. |
+| `org.lumenstep.restore.policy` | Lets an administrator approve `restore apply` and `history backup-setup`, and lets the active user run `history backup-run` for their paired drive. |
 
 ## Checks
 

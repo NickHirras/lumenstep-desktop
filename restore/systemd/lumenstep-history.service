@@ -11,3 +11,4 @@ Nice=10
 IOSchedulingClass=idle
 ExecStart=/usr/lib/lumenstep/restore/history create --kind hourly --label "Saved automatically"
 ExecStart=/usr/lib/lumenstep/restore/history thin
+ExecStart=/usr/lib/lumenstep/restore/history backup-run --if-connected

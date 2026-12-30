@@ -706,6 +706,8 @@ class Desktop:
             self.continuity.shutdown()
         if getattr(self, 'casting', None):
             self.casting.shutdown()
+        if hasattr(self.settings, 'shutdown_backups'):
+            self.settings.shutdown_backups()
         if getattr(self, 'focus_session', None):
             self.focus_session.shutdown()
         if getattr(self, 'activities', None):

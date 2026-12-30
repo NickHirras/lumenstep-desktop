@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import socket
 import subprocess
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from gi.repository import Gio, Gtk, GLib, Gdk
 import displays as D
@@ -370,6 +371,10 @@ class Settings:
         self.system_info = {}
         self.system_info_busy = False
         self.backups_service = None
+        self._backup_cfg_monitor = None
+        self._backup_watch_timer = 0
+        self._backup_watch_closed = False
+        self._setup_backup_watcher()
         self.revealed_serial = ''
         self.hardware_report = {}
         self.report_busy = False
@@ -1598,6 +1603,101 @@ class Settings:
         if host is not None and hasattr(host, 'clear_notice'):
             host.clear_notice(key)
 
+    @staticmethod
+    def _history_config_path():
+        override = (os.getenv('LUMEN_HISTORY_CONFIG') or '').strip()
+        if override:
+            return Path(os.path.abspath(os.path.expanduser(override)))
+        xdg = (os.getenv('XDG_CONFIG_HOME') or '').strip()
+        if xdg:
+            return Path(os.path.abspath(xdg)) / 'lumenstep' / 'history.json'
+        return Path.home() / '.config' / 'lumenstep' / 'history.json'
+
+    @staticmethod
+    def _has_paired_backup_drive(cfg_path):
+        try:
+            fd = os.open(cfg_path, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_CLOEXEC', 0))
+        except OSError:
+            return False
+        try:
+            with os.fdopen(fd, 'rb') as handle:
+                fd = -1
+                raw = json.loads(handle.read(256 * 1024).decode('utf-8'))
+        except (OSError, ValueError, UnicodeDecodeError):
+            return False
+        finally:
+            if fd >= 0:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+        return isinstance(raw, dict) and isinstance(raw.get('backup_drive'), dict)
+
+    def _setup_backup_watcher(self):
+        watch_test = os.getenv('LUMEN_BACKUP_WATCH_TEST') == '1'
+        if not ((PERSONAL and not TEST) or watch_test):
+            return
+        cfg_path = self._history_config_path()
+        try:
+            monitor = Gio.File.new_for_path(str(cfg_path)).monitor_file(Gio.FileMonitorFlags.NONE, None)
+            monitor.connect('changed', self._on_backup_config_changed)
+            self._backup_cfg_monitor = monitor
+        except (OSError, GLib.Error):
+            self._backup_cfg_monitor = None
+        if self._has_paired_backup_drive(cfg_path):
+            delay = 150 if watch_test else 2500
+            self._backup_watch_timer = GLib.timeout_add(delay, self._schedule_backup_watcher_import)
+
+    def _on_backup_config_changed(self, *_):
+        if self._backup_watch_closed:
+            return
+        cfg_path = self._history_config_path()
+        if self._has_paired_backup_drive(cfg_path):
+            if self.backups_service is not None:
+                self.backups_service.start_monitoring()
+            elif not self._backup_watch_timer:
+                self._backup_watch_timer = GLib.timeout_add(150, self._schedule_backup_watcher_import)
+        elif self.backups_service is not None:
+            self.backups_service.stop_monitoring()
+
+    def _schedule_backup_watcher_import(self):
+        self._backup_watch_timer = 0
+        if self._backup_watch_closed:
+            return False
+        cfg_path = self._history_config_path()
+        if not self._has_paired_backup_drive(cfg_path):
+            return False
+
+        def read_module():
+            import backups  # noqa: F401
+            GLib.idle_add(self._activate_backup_watcher)
+
+        threading.Thread(target=read_module, name='lumen-backup-watch', daemon=True).start()
+        return False
+
+    def _activate_backup_watcher(self):
+        if self._backup_watch_closed:
+            return False
+        if self._has_paired_backup_drive(self._history_config_path()):
+            self._ensure_backups().start_monitoring()
+        elif self.backups_service is not None:
+            self.backups_service.stop_monitoring()
+        return False
+
+    def shutdown_backups(self):
+        self._backup_watch_closed = True
+        if self._backup_watch_timer:
+            GLib.source_remove(self._backup_watch_timer)
+            self._backup_watch_timer = 0
+        if self._backup_cfg_monitor is not None:
+            try:
+                self._backup_cfg_monitor.cancel()
+            except Exception:
+                pass
+            self._backup_cfg_monitor = None
+        if getattr(self, 'backups_service', None) is not None:
+            self.backups_service.shutdown()
+
     def _ensure_backups(self):
         svc = getattr(self, 'backups_service', None)
         if svc is None:
@@ -1640,7 +1740,8 @@ class Settings:
             )
         elif key == 'backups.runNow':
             password = value.get('password', '') if isinstance(value, dict) else (value if isinstance(value, str) else '')
-            svc.run_backup(password=str(password or ''), manual=True)
+            remember = bool(value.get('remember', True)) if isinstance(value, dict) else True
+            svc.run_backup(password=str(password or ''), remember=remember, manual=True)
         elif key == 'backups.cancelJob':
             svc.cancel_job()
         elif key == 'backups.browseDrive':
@@ -1652,7 +1753,7 @@ class Settings:
             args = ['--history', mount_path] if mount_path else ['--history']
             self.desktop.open('Files', args=args)
         elif key == 'backups.forgetDrive':
-            svc.forget_drive()
+            svc.forget_drive(on_done=lambda: svc.stop_monitoring())
         elif key == 'backups.addExcluded' and isinstance(value, str):
             svc.add_excluded(value)
         elif key == 'backups.removeExcluded' and isinstance(value, str):
