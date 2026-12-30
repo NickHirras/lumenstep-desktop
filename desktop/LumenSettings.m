@@ -218,10 +218,13 @@ static const Destination destinations[]={
     {10,@"osk.panelButton",@"Keyboard button in top panel",@"on-screen keyboard toolbar panel touch",0},
     {10,@"osk.swipe",@"Glide typing",@"swipe typing on-screen keyboard gesture",0},
     {10,@"osk.predictions",@"Word suggestions",@"autocorrect prediction on-screen keyboard",0},
+    {10,@"osk.adaptLayout",@"Adapt keyboard to input field",@"on-screen keyboard layout number email",0},
+    {10,@"osk.autoCaps",@"Capitalize sentences automatically",@"on-screen keyboard capitalization",0},
+    {10,@"osk.doubleSpace",@"Double-space inserts a period",@"on-screen keyboard punctuation",0},
     {10,@"osk.modifierRow",@"Extra keys",@"linux modifier row super ctrl alt esc arrows terminal on-screen keyboard",0},
     {10,@"input.touch.enabled",@"Touchscreen",@"touch screen enable disable tablet convertible finger",5},
     {10,@"input.touch.output",@"Touch display",@"touchscreen monitor mapping calibration rotate",5},
-    {10,@"input.touch.longPress",@"Press and hold for secondary click",@"touchscreen context menu right click long press drag drop two finger tap",5},
+    {10,@"input.touch.longPress",@"Press and hold for secondary click",@"touchscreen context menu right click long press drag drop scroll",5},
     {10,@"input.stylus.output",@"Stylus & pen display",@"stylus pen digitizer tablet monitor mapping battery charge level power usi wacom aes precision pen pencil",6},
     {10,@"input.stylus.pressure",@"Pen tip feel",@"stylus pen pressure sensitivity soft firm tip ink drawing notes",6},
     {10,@"input.stylus.palmRejection",@"Ignore touch while using pen",@"palm rejection hand resting touch stylus pen digitizer",6},
@@ -6337,6 +6340,9 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
             key:@"osk.panelButton" on:number(osk,@"panelButton")];
     [self check:@"Glide typing (swipe across letters)" key:@"osk.swipe" on:number(osk,@"swipe")];
     [self check:@"Word suggestions and auto-correction" key:@"osk.predictions" on:number(osk,@"predictions")];
+    [self check:@"Adapt keyboard to input field" key:@"osk.adaptLayout" on:number(osk,@"adaptLayout")];
+    [self check:@"Capitalize sentences automatically" key:@"osk.autoCaps" on:number(osk,@"autoCaps")];
+    [self check:@"Double-space inserts a period" key:@"osk.doubleSpace" on:number(osk,@"doubleSpace")];
     NSArray *modNames=field(osk,@"modifierRowNames");
     if ([modNames count])
         [self choice:@"Extra keys" detail:@"A row with Super, Ctrl, Alt, Esc and arrows." key:@"osk.modifierRow"
@@ -6356,7 +6362,7 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
     if ([outNames count])
         [self choice:@"Touch display" key:@"input.touch.output" items:outNames index:number(d,@"touch.outputIndex")];
     [self check:@"Press and hold for secondary click"
-         detail:@"Hold an item and lift your finger to open its menu. Hold and move to drag it. A two-finger tap always opens the menu."
+         detail:@"Hold an item and lift your finger to open its menu. Hold and move to drag it. Scroll with two fingers."
             key:@"input.touch.longPress" on:number(d,@"touch.longPress")];
     if ([ar count] && (number(ar,@"available") || number(ar,@"enabled"))) {
         NSSwitch *rot=[self check:@"Automatic screen rotation"

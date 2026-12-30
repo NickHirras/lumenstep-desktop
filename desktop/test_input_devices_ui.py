@@ -201,6 +201,41 @@ def check_visual_cards_and_search(d: Driver):
     print('verified visual choice cards by search, keyboard arrows, and pointer clicks')
 
 
+def check_osk_preferences(d: Driver):
+    osk = dict(visible=0, activation=0,
+               activationNames=['Automatically', 'When I touch a text field', 'Only when I ask'],
+               panelButton=0, swipe=1, predictions=1, adaptLayout=1, autoCaps=1, doubleSpace=1,
+               modifierRow=0, modifierRowNames=['Automatic', 'Always shown', 'Hidden until toggled'])
+    push(d, extra=dict(page=INPUT_PAGE, tab=0, osk=osk))
+    for label, key in (('Adapt keyboard to input field', 'adaptLayout'),
+                       ('Capitalize sentences automatically', 'autoCaps'),
+                       ('Double-space inserts a period', 'doubleSpace')):
+        d.goto(label)
+        d.focused(label)
+        assert d.press('space') == [[f'osk.{key}', 0]], (label, d.last)
+        osk[key] = 0
+        push(d, extra=dict(page=INPUT_PAGE, tab=0, osk=osk))
+        assert not is_selected(d, label), label
+        d.goto(label)
+        box = d.node(label).get_extents(Atspi.CoordType.SCREEN)
+        d.messages(0.1)
+        d.xdo('mousemove', str(box.x + box.width // 2), str(box.y + box.height // 2),
+              'sleep', '.1', 'click', '1')
+        sent = d.messages()
+        assert sent == [[f'osk.{key}', 1]], (label, sent)
+        osk[key] = 1
+        push(d, extra=dict(page=INPUT_PAGE, tab=0, osk=osk))
+        assert is_selected(d, label), label
+    d.goto('Double-space inserts a period')
+    d.shot('keyboard-automatic-light')
+    appearance('dark')
+    push(d, extra=dict(page=INPUT_PAGE, tab=0, osk=osk))
+    d.goto('Double-space inserts a period')
+    d.shot('keyboard-automatic-dark')
+    appearance('light')
+    print('verified automatic keyboard preferences by search, keyboard and pointer')
+
+
 def check_touchscreen_tab(d: Driver):
     # Hidden by default when touch.shown is 0/absent; revealed by search or hardware presence.
     push(d, extra=dict(page=INPUT_PAGE, tab=0))
@@ -544,6 +579,7 @@ if __name__ == '__main__':
     try:
         check_tabs_and_keyboard(d)
         check_visual_cards_and_search(d)
+        check_osk_preferences(d)
         check_touchscreen_tab(d)
         check_stylus_and_wireless_batteries(d)
         check_compact_and_dark(d)
