@@ -45,6 +45,14 @@ PURPOSE_EMAIL = 6
 PURPOSE_PASSWORD = 8
 PURPOSE_PIN = 9
 PURPOSE_TERMINAL = 13
+HINT_AUTO_CAPITALIZATION = 4
+HINT_MULTILINE = 512
+FOCUS_SETTLE_MS = 80
+KEYBOARD_MODES = ('automatic', 'standard', 'numbers', 'phone', 'calculator', 'full', 'symbols')
+PURPOSE_LAYOUTS = {
+    PURPOSE_DIGITS: 'digits', PURPOSE_PIN: 'digits', PURPOSE_NUMBER: 'numbers',
+    PURPOSE_PHONE: 'phone', PURPOSE_EMAIL: 'email', PURPOSE_URL: 'url',
+}
 HINT_HIDDEN_TEXT = 0x40
 HINT_SENSITIVE_DATA = 0x80
 
@@ -88,8 +96,10 @@ DEFAULT_PREFS: dict = {
     'swipe': True,
     'predictions': True,
     'auto_correct': True,
-    'auto_capitalize': True,
-    'double_space_period': True,
+    'adapt_layout': True,
+    'auto_caps': True,
+    'double_space': True,
+    'pinned_layout': 'automatic',
     'modifier_row': 'auto',
     'floating': False,
     'float_x': 40,
@@ -113,9 +123,14 @@ def load_prefs(path: Path | None) -> dict:
     if raw.get('modifier_row') in MODIFIER_ROW_MODES:
         prefs['modifier_row'] = raw['modifier_row']
     for k in ('panel_button', 'swipe', 'predictions', 'auto_correct',
-              'auto_capitalize', 'double_space_period', 'floating'):
+              'adapt_layout', 'auto_caps', 'double_space', 'floating'):
         if isinstance(raw.get(k), bool):
             prefs[k] = raw[k]
+    for key, old in (('auto_caps', 'auto_capitalize'), ('double_space', 'double_space_period')):
+        if key not in raw and isinstance(raw.get(old), bool):
+            prefs[key] = raw[old]
+    if raw.get('pinned_layout') in KEYBOARD_MODES:
+        prefs['pinned_layout'] = raw['pinned_layout']
     for k in ('float_x', 'float_y'):
         if isinstance(raw.get(k), (int, float)):
             prefs[k] = int(raw[k])
@@ -190,6 +205,10 @@ class OSKService:
         self.ime_active = False
         self.ime_purpose = 0
         self.ime_hint = 0
+        self._focus_timer = 0
+        self.focus_generation = 0
+        self.keyboard_override = None
+        self.auto_shift = False
         self.active_app = ''
         self.locked = (self.runtime / 'locked').exists()
 
@@ -293,6 +312,51 @@ class OSKService:
     def _is_sensitive_focus(self) -> bool:
         return self.hides_text() or self.locked
 
+    def _keyboard_mode(self) -> str:
+        if self._is_sensitive_focus():
+            return 'digits' if self.ime_purpose in (PURPOSE_PIN, PURPOSE_DIGITS) else 'standard'
+        choice = self.keyboard_override or self.prefs['pinned_layout']
+        if choice != 'automatic':
+            return choice
+        if not self.prefs['adapt_layout']:
+            return 'standard'
+        if self._is_terminal_focus():
+            return 'full'
+        if self.active_app == 'LumenCalculator':
+            return 'calculator'
+        return PURPOSE_LAYOUTS.get(self.ime_purpose, 'standard')
+
+    def _is_prose(self) -> bool:
+        return (
+            self.ime_active and self.ime_purpose in (0, 1)
+            and bool(self.ime_hint & (HINT_AUTO_CAPITALIZATION | HINT_MULTILINE))
+            and not self._is_sensitive_focus() and not self._is_terminal_focus()
+            and self._keyboard_mode() == 'standard'
+        )
+
+    def _offer_auto_shift(self) -> None:
+        self.auto_shift = bool(
+            self.prefs['auto_caps'] and self._is_prose()
+            and not self.shift_state and not self.caps_lock
+        )
+
+    def _new_focus(self) -> None:
+        self.focus_generation += 1
+        self.keyboard_override = None
+        self.manual_hidden_for_focus = False
+        self._clear_modifiers()
+        self._reset_typing()
+        self._offer_auto_shift()
+
+    def _reset_typing(self) -> None:
+        self._reset_word_buffer()
+        self.prev_word = ''
+        self.last_space_at = 0.0
+        self.after_space = False
+        self.last_word_auto_space = False
+        self.last_word_committed = ''
+        self.auto_shift = False
+
     def _show_modifiers(self) -> bool:
         if self.modifiers_override is not None:
             return self.modifiers_override
@@ -301,13 +365,14 @@ class OSKService:
             return True
         if mode == 'manual':
             return False
-        return self._is_terminal_focus()
+        return self._keyboard_mode() == 'full'
 
     def _predictions_active(self) -> bool:
         return (
             bool(self.prefs.get('predictions', True))
             and not self._is_sensitive_focus()
             and not self._is_terminal_focus()
+            and self._keyboard_mode() == 'standard'
         )
 
     def _dictation_status(self) -> tuple[bool, str]:
@@ -371,8 +436,7 @@ class OSKService:
             app_id = ''
         if app_id != self.active_app:
             self.active_app = app_id
-            self.manual_hidden_for_focus = False
-            self._reset_word_buffer()
+            self._new_focus()
             self._evaluate_visibility()
             if self.visible:
                 self.push_state()
@@ -408,11 +472,11 @@ class OSKService:
         self._last_touch_seq = touch_seq
 
         as_tablet = self.as_tablet()
+        if as_tablet != was_tablet and (layers := getattr(self.desktop, 'layers', None)) is not None:
+            layers.dock()
         if as_tablet != was_tablet:
             # What was asked for with the keyboard folded away is not asked for with it back.
             self.manual_open = False
-            self.manual_hidden_for_focus = False
-        if touched and self._is_terminal_focus() and as_tablet and not self.locked:
             self.manual_hidden_for_focus = False
 
         if self.last_input == 'keyboard' and not as_tablet and not self.manual_open:
@@ -428,8 +492,9 @@ class OSKService:
             return
         self.locked = locked
         if locked:
-            self._reset_word_buffer()
+            self._reset_typing()
             self._clear_modifiers()
+            self.keyboard_override = None
             self.manual_open = False
             self.hide(manual=False)
         self._notify_shell()
@@ -489,13 +554,29 @@ class OSKService:
     def _handle_helper_event(self, msg: dict) -> None:
         if msg.get('type') != 'ime':
             return
-        was_active = self.ime_active
-        self.ime_active = bool(msg.get('active'))
-        self.ime_purpose = int(msg.get('purpose', 0))
-        self.ime_hint = int(msg.get('hint', 0))
-        if self.ime_active != was_active:
-            self.manual_hidden_for_focus = False
-            self._reset_word_buffer()
+        active = bool(msg.get('active'))
+        if not active:
+            if self._focus_timer:
+                return
+            if self.visible and self.ime_active and GLib is not None:
+                # The compositor can deactivate one field just before activating the next.
+                self._focus_timer = GLib.timeout_add(FOCUS_SETTLE_MS, self._finish_focus_loss)
+            else:
+                self._finish_focus_loss()
+            return
+        purpose = int(msg.get('purpose', 0))
+        hint = int(msg.get('hint', 0))
+        changed_type = (purpose, hint) != (self.ime_purpose, self.ime_hint)
+        new_field = bool(self._focus_timer) or not self.ime_active or msg.get('activated', changed_type)
+        if self._focus_timer:
+            GLib.source_remove(self._focus_timer)
+            self._focus_timer = 0
+        self.ime_active, self.ime_purpose, self.ime_hint = active, purpose, hint
+        if new_field:
+            self._new_focus()
+        elif changed_type:
+            self._reset_typing()
+            self._offer_auto_shift()
         if self.hides_text():
             dictation = getattr(self.desktop, 'dictation', None)
             if dictation is not None:
@@ -504,6 +585,17 @@ class OSKService:
         self._evaluate_visibility()
         if self.visible:
             self.push_state()
+
+    def _finish_focus_loss(self) -> bool:
+        self._focus_timer = 0
+        if self.ime_active:
+            self.ime_active, self.ime_purpose, self.ime_hint = False, 0, 0
+            self._new_focus()
+            self._sync_candidates()
+            self._evaluate_visibility()
+            if self.visible:
+                self.push_state()
+        return False
 
     def _send_vkbd(self, payload: dict) -> bool:
         self.after_space = payload.get('text', '').endswith(' ')
@@ -539,7 +631,8 @@ class OSKService:
             want = False
         else:
             by_touch = self.as_tablet() or (mode == 'touch' and self.last_input == 'touch')
-            want = (self.ime_active and by_touch) or (self._is_terminal_focus() and self.as_tablet())
+            active_field = self.ime_active and (not self._focus_timer or self.visible)
+            want = (active_field and by_touch) or (self._is_terminal_focus() and self.as_tablet())
         if want and not self.visible:
             self._show()
         elif not want and self.visible:
@@ -553,10 +646,6 @@ class OSKService:
             return
         self.visible = True
         self._keep_words()
-        if self.hides_text() or self.ime_purpose == PURPOSE_TERMINAL:
-            self.shift_state = 0
-        elif self.prefs.get('auto_capitalize', True) and not self.current_word and not self.prev_word:
-            self.shift_state = 1
         self._sync_candidates()
         self.push_state()
         self._notify_shell()
@@ -578,7 +667,7 @@ class OSKService:
         self.visible = False
         self._keep_words()
         self._clear_modifiers()
-        self._reset_word_buffer()
+        self._reset_typing()
         layers = getattr(self.desktop, 'layers', None)
         if layers is not None:
             layers.send('oskState', present=0)
@@ -682,11 +771,17 @@ class OSKService:
             'layoutCount': len(layouts),
             'showModifiers': int(self._show_modifiers()),
             'predictionsEnabled': int(self._predictions_active()),
+            'keyboardMode': self._keyboard_mode(),
+            'keyboardChoice': (self.keyboard_override or self.prefs['pinned_layout'])
+                              if not self._is_sensitive_focus() else 'automatic',
+            'keyboardPinned': int(self.prefs['pinned_layout'] != 'automatic'
+                                  and not self._is_sensitive_focus()),
+            'focusGeneration': self.focus_generation,
             'sensitive': int(self._is_sensitive_focus()),
             'terminal': int(self._is_terminal_focus()),
             'swipeEnabled': int(bool(self.prefs.get('swipe', True)) and self._predictions_active()),
             'candidates': list(self.candidates) if self._predictions_active() else ['', '', ''],
-            'shift': self.shift_state,
+            'shift': self.shift_state or int(self.auto_shift),
             'caps': int(self.caps_lock),
             'ctrl': self.ctrl_state,
             'alt': self.alt_state,
@@ -717,6 +812,8 @@ class OSKService:
         self.alt_state = 0
         self.super_state = 0
         self.fn_active = False
+        self.shift_state = 0
+        self.caps_lock = False
 
     def _mod_mask(self, *, held_mods: int = 0) -> int:
         mask = held_mods
@@ -733,6 +830,7 @@ class OSKService:
         return mask
 
     def _consume_one_shot_mods(self) -> None:
+        self.auto_shift = False
         if self.shift_state == 1:
             self.shift_state = 0
         if self.ctrl_state == 1:
@@ -750,7 +848,7 @@ class OSKService:
             self.current_word,
             self.touch_points or None,
             prev_word=self.prev_word,
-            shifted=self.shift_state > 0,
+            shifted=bool(self.shift_state or self.auto_shift),
             caps=self.caps_lock,
             sensitive=self._is_sensitive_focus(),
             locked=self.locked,
@@ -765,6 +863,8 @@ class OSKService:
 
     def dispatch_native(self, message: dict) -> None:
         kind = message.get('kind')
+        if self._focus_timer and kind != 'oskHide':
+            return  # no destination during the focus transition
         if kind == 'oskHide':
             self.hide(manual=True)
         elif kind in ('oskKey', 'oskText', 'oskSwipe', 'oskWordDelete') and not self.visible:
@@ -792,21 +892,37 @@ class OSKService:
                 key = 'Right' if delta > 0 else 'Left'
                 for _ in range(min(abs(delta), 30)):
                     self._send_vkbd({'cmd': 'key', 'key': key, 'mods': 0})
-                self._reset_word_buffer()
+                self._reset_typing()
         elif kind == 'oskWordDelete':
-            self._reset_word_buffer()
+            self._reset_typing()
             self._send_vkbd({'cmd': 'key', 'key': 'BackSpace', 'mods': MOD_BITS['ctrl']})
         elif kind == 'oskDictation':
             dic = getattr(self.desktop, 'dictation', None)
-            if dic is not None:
+            if dic is not None and not self._is_sensitive_focus():
                 dic.toggle()
                 self.on_dictation_changed()
         elif kind == 'oskClipboard':
             clip = getattr(self.desktop, 'clipboard', None)
-            if clip is not None and hasattr(clip, 'show'):
+            if clip is not None and not self._is_sensitive_focus() and hasattr(clip, 'show'):
                 clip.show()
         elif kind == 'oskToggleModifiers':
             self.modifiers_override = not self._show_modifiers()
+            self.push_state()
+        elif kind in ('oskChooseKeyboard', 'oskPinKeyboard'):
+            if not self.visible or self._is_sensitive_focus() or message.get('focusGeneration') != self.focus_generation:
+                return
+            if kind == 'oskChooseKeyboard':
+                choice = message.get('choice')
+                if choice not in KEYBOARD_MODES:
+                    return
+                self.keyboard_override = choice
+            else:
+                choice = self.keyboard_override or self.prefs['pinned_layout']
+                self.prefs['pinned_layout'] = 'automatic' if self.prefs['pinned_layout'] != 'automatic' else choice
+                self.keyboard_override = choice
+                self._persist()
+            self._reset_typing()
+            self._sync_candidates()
             self.push_state()
         elif kind == 'oskCycleLayout':
             layouts = self._layouts()
@@ -830,9 +946,11 @@ class OSKService:
         if mod == 'shift':
             if double:
                 self.shift_state = 0 if self.shift_state == 2 else 2
-            else:
+            elif not self.auto_shift:
                 self.shift_state = 1 if self.shift_state == 0 else 0
+            self.auto_shift = False
         elif mod == 'caps':
+            self.auto_shift = False
             self.caps_lock = not self.caps_lock
         elif mod == 'ctrl':
             if double:
@@ -871,6 +989,7 @@ class OSKService:
         has_shortcut_mod = bool(eff_mods & (MOD_BITS['ctrl'] | MOD_BITS['alt'] | MOD_BITS['super']))
 
         if key == 'BackSpace' and not has_shortcut_mod:
+            self.last_space_at = 0.0
             revert = self.engine.pop_autocorrect_revert()
             if revert is not None:
                 literal, corrected = revert
@@ -925,13 +1044,13 @@ class OSKService:
 
             # Double-space inserts ". " after a word (non-terminal, non-sensitive).
             if (
-                self.prefs.get('double_space_period', True)
-                and self._predictions_active()
+                self.prefs['double_space']
+                and (self._predictions_active() or self._is_prose())
                 and self.prev_word
                 and (now - self.last_space_at) <= 0.45
             ):
                 self._replace_suffix(' ', '. ')
-                self.shift_state = 1 if self.prefs.get('auto_capitalize', True) else self.shift_state
+                self._offer_auto_shift()
                 self.last_space_at = 0.0
                 self.prev_word = ''
                 self._sync_candidates()
@@ -949,25 +1068,20 @@ class OSKService:
             self.push_state()
             return
 
-        if key in ('Return', 'Escape', 'Tab', 'Delete', 'Left', 'Right', 'Up', 'Down',
-                   'Home', 'End', 'Page_Up', 'Page_Down', 'Super_L') or key.startswith('F'):
+        if key in KEYSYM_MAP and key not in ('space', 'BackSpace'):
             xkb_key = KEYSYM_MAP.get(key, key)
             self._send_vkbd({'cmd': 'key', 'key': xkb_key, 'mods': eff_mods})
-            if key == 'Return':
-                self.prev_word = ''
-                if self.prefs.get('auto_capitalize', True) and self._predictions_active():
-                    self.shift_state = 1
-            self._reset_word_buffer()
-            self.last_word_committed = ''
-            self.last_word_auto_space = False
+            self._reset_typing()
             self._consume_one_shot_mods()
+            if key == 'Return' and not has_shortcut_mod:
+                self._offer_auto_shift()
             self._sync_candidates()
             self.push_state()
             return
 
         if has_shortcut_mod:
             self._send_vkbd({'cmd': 'key', 'key': key, 'mods': eff_mods & ~MOD_BITS['caps']})
-            self._reset_word_buffer()
+            self._reset_typing()
             self._consume_one_shot_mods()
             self.push_state()
             return
@@ -975,11 +1089,11 @@ class OSKService:
         # Ordinary single printable character.
         ch = key
         if len(ch) == 1 and ch.isalpha():
-            if self.caps_lock ^ (self.shift_state > 0):
+            if self.caps_lock ^ bool(self.shift_state or self.auto_shift or mods & MOD_BITS['shift']):
                 ch = ch.upper()
             else:
                 ch = ch.lower()
-            if self._predictions_active():
+            if self._predictions_active() or self._is_prose():
                 if self.last_word_auto_space:
                     self._send_vkbd({'cmd': 'text', 'text': ' '})
                     self.last_word_auto_space = False
@@ -1000,15 +1114,16 @@ class OSKService:
                 self.last_word_auto_space = False
             self._reset_word_buffer()
             self._send_vkbd({'cmd': 'text', 'text': ch})
-            if ch in '.!?' and self.prefs.get('auto_capitalize', True) and self._predictions_active():
-                self.shift_state = 1
+            self.last_space_at = 0.0
+            manual_shift = self.shift_state or self.caps_lock or mods & MOD_BITS['shift']
             self._consume_one_shot_mods()
+            if ch in '.!?' and not manual_shift:
+                self._offer_auto_shift()
             self._sync_candidates()
             self.push_state()
             return
 
-        self._reset_word_buffer()
-        self.last_word_auto_space = False
+        self._reset_typing()
         self._send_vkbd({'cmd': 'text', 'text': ch})
         self._consume_one_shot_mods()
         self._sync_candidates()
@@ -1017,8 +1132,7 @@ class OSKService:
     def handle_text(self, text: str) -> None:
         if not text:
             return
-        self._reset_word_buffer()
-        self.last_word_auto_space = False
+        self._reset_typing()
         self._send_vkbd({'cmd': 'text', 'text': text})
         self._consume_one_shot_mods()
         self._sync_candidates()
@@ -1036,7 +1150,7 @@ class OSKService:
         words = self.engine.decode_swipe(
             norm_pts,
             prev_word=self.prev_word,
-            shifted=self.shift_state > 0,
+            shifted=bool(self.shift_state or self.auto_shift),
             caps=self.caps_lock,
             sensitive=self._is_sensitive_focus(),
             locked=self.locked,
@@ -1111,8 +1225,11 @@ class OSKService:
             'swipe': int(bool(self.prefs['swipe'])),
             'predictions': int(bool(self.prefs['predictions'])),
             'autoCorrect': int(bool(self.prefs['auto_correct'])),
-            'autoCapitalize': int(bool(self.prefs['auto_capitalize'])),
-            'doubleSpacePeriod': int(bool(self.prefs['double_space_period'])),
+            'adaptLayout': int(self.prefs['adapt_layout']),
+            'autoCaps': int(self.prefs['auto_caps']),
+            'autoCapitalize': int(self.prefs['auto_caps']),
+            'doubleSpace': int(self.prefs['double_space']),
+            'doubleSpacePeriod': int(self.prefs['double_space']),
             'modifierRow': mod_idx,
             'modifierRowNames': list(MODIFIER_ROW_LABELS),
             'learnedWords': int(self.engine.learned_word_count()),
@@ -1146,10 +1263,15 @@ class OSKService:
             self.prefs['predictions'] = bool(value)
         elif key == 'osk.autoCorrect':
             self.prefs['auto_correct'] = bool(value)
-        elif key == 'osk.autoCapitalize':
-            self.prefs['auto_capitalize'] = bool(value)
-        elif key == 'osk.doubleSpacePeriod':
-            self.prefs['double_space_period'] = bool(value)
+        elif key == 'osk.adaptLayout':
+            self.prefs['adapt_layout'] = bool(value)
+            self._reset_typing()
+        elif key in ('osk.autoCaps', 'osk.autoCapitalize'):
+            self.prefs['auto_caps'] = bool(value)
+            if not value:
+                self.auto_shift = False
+        elif key in ('osk.doubleSpace', 'osk.doubleSpacePeriod'):
+            self.prefs['double_space'] = bool(value)
         elif key == 'osk.floating':
             self.prefs['floating'] = bool(value)
         elif key == 'osk.toggle':
@@ -1164,6 +1286,7 @@ class OSKService:
         else:
             raise ValueError()
         self._persist()
+        self._sync_candidates()
         self._evaluate_visibility()
         if self.visible:
             self.push_state()
@@ -1172,6 +1295,9 @@ class OSKService:
 
     def shutdown(self) -> None:
         self._stopped = True
+        if self._focus_timer:
+            GLib.source_remove(self._focus_timer)
+            self._focus_timer = 0
         if self._words_timer:
             GLib.source_remove(self._words_timer)
             self._words_timer = 0

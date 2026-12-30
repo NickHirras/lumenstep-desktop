@@ -42,6 +42,20 @@ podman run --rm --init --network=none --cpus=4 --userns=keep-id:uid=1000,gid=100
         bash desktop/build-shell /out/LumenShell.app
         wait $theme'
 
+# Build the checkout's input helper against the same protocol XML as the compositor.
+podman run --rm --network=none --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+    -v "$PWD/desktop/lumen-vkbd.c:/lumen-vkbd.c:ro" -v "$root_out:/out" \
+    localhost/lumen-labwc:latest bash -ec '
+        cd "$(mktemp -d)"
+        for protocol in virtual-keyboard input-method; do
+            xml=$(find /src /native -name "$protocol-unstable-v*.xml" -print -quit 2>/dev/null)
+            wayland-scanner client-header "$xml" "$protocol-client.h"
+            wayland-scanner private-code "$xml" "$protocol-code.c"
+        done
+        gcc -O2 -Wall -Wextra -std=gnu11 -I. /lumen-vkbd.c ./*-code.c \
+            -lwayland-client -lxkbcommon -o /out/lumen-vkbd
+    '
+
 out=$root_out/native-appkit
 mkdir -p "$out"
 rm -f "$out/passed"
@@ -61,6 +75,7 @@ podman run --rm --init --network=none --cpus=4 \
     -v "$PWD/docs/hig:/docs/hig:ro" \
     -v "$root_out/Lumen.theme:/work/build/Lumen.theme:ro" \
     -v "$root_out/LumenShell.app:/opt/LumenShell.app:ro" \
+    -v "$root_out/lumen-vkbd:/opt/lumen/lumen-vkbd:ro" \
     -v "$out:/out" \
     -v "$root_out:/shots" \
     "$image" bash -ec '

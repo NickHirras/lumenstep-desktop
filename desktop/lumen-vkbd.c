@@ -77,6 +77,7 @@ struct state {
 
 	bool im_available;
 	bool im_pending_active;
+	bool im_pending_activation;
 	uint32_t im_pending_hint;
 	uint32_t im_pending_purpose;
 	bool im_active;
@@ -519,6 +520,7 @@ im_activate(void *data, struct zwp_input_method_v2 *im)
 	(void)im;
 	struct state *st = data;
 	st->im_pending_active = true;
+	st->im_pending_activation = true;
 }
 
 static void
@@ -527,6 +529,7 @@ im_deactivate(void *data, struct zwp_input_method_v2 *im)
 	(void)im;
 	struct state *st = data;
 	st->im_pending_active = false;
+	st->im_pending_activation = false;
 	st->im_pending_hint = 0;
 	st->im_pending_purpose = 0;
 }
@@ -559,7 +562,7 @@ im_done(void *data, struct zwp_input_method_v2 *im)
 	(void)im;
 	struct state *st = data;
 	st->im_serial++;
-	bool changed = !st->im_ever_reported
+	bool changed = !st->im_ever_reported || st->im_pending_activation
 		|| st->im_active != st->im_pending_active
 		|| st->im_hint != st->im_pending_hint
 		|| st->im_purpose != st->im_pending_purpose;
@@ -568,10 +571,12 @@ im_done(void *data, struct zwp_input_method_v2 *im)
 	st->im_purpose = st->im_pending_purpose;
 	st->im_ever_reported = true;
 	if (changed) {
-		printf("{\"type\":\"ime\",\"available\":true,\"active\":%s,\"hint\":%u,\"purpose\":%u,\"serial\":%u}\n",
-			st->im_active ? "true" : "false", st->im_hint, st->im_purpose, st->im_serial);
+		printf("{\"type\":\"ime\",\"available\":true,\"active\":%s,\"hint\":%u,\"purpose\":%u,\"serial\":%u,\"activated\":%s}\n",
+			st->im_active ? "true" : "false", st->im_hint, st->im_purpose, st->im_serial,
+			st->im_pending_activation ? "true" : "false");
 		fflush(stdout);
 	}
+	st->im_pending_activation = false;
 }
 
 static void

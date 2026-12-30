@@ -33,6 +33,7 @@ class OSKUnitTests(unittest.TestCase):
             sizes={'HEADLESS-1': (1440, 900)},
             send=lambda kind, **kw: layers_sent.append((kind, kw)),
             panel=MagicMock(),
+            dock=MagicMock(),
         )
         desktop = SimpleNamespace(
             layers=layers,
@@ -101,6 +102,9 @@ class OSKUnitTests(unittest.TestCase):
 
             def field(active=True):
                 svc._handle_helper_event({'type': 'ime', 'active': active, 'purpose': 0, 'hint': 0})
+                if not active and svc._focus_timer:
+                    osk_mod.GLib.source_remove(svc._focus_timer)
+                    svc._finish_focus_loss()
 
             # No touchscreen: nothing shows, not the button either.
             computer(has_touch=False)
@@ -207,6 +211,100 @@ class OSKUnitTests(unittest.TestCase):
         svc._set_locked(True)
         self.assertFalse(svc.visible)
         self.assertEqual(svc.ctrl_state, 0)
+
+    def test_field_override_pin_privacy_and_focus_transitions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp) / 'osk.json'
+            config.write_text('{"auto_capitalize": false, "double_space_period": false}')
+            svc, sent, layers, _dic, _clip, _rt = self._make_rig(personal=True, config_path=config)
+            self.assertEqual((svc.snapshot()['adaptLayout'], svc.snapshot()['autoCaps'],
+                              svc.snapshot()['doubleSpace']), (1, 0, 0))
+            svc.set_preference('osk.autoCaps', True)
+            svc.set_preference('osk.doubleSpace', True)
+            self.assertTrue(osk_mod.load_prefs(config)['auto_caps'])
+            svc.tablet_mode = True
+
+            def field(purpose, **kwargs):
+                svc._handle_helper_event(dict(type='ime', active=True, purpose=purpose, **kwargs))
+
+            def choose(choice):
+                svc.dispatch_native(dict(kind='oskChooseKeyboard', choice=choice,
+                                         focusGeneration=svc.focus_generation))
+
+            field(osk_mod.PURPOSE_URL)
+            self.assertEqual(svc.payload()['keyboardMode'], 'url')
+            choose('phone')
+            self.assertEqual(svc.payload()['keyboardMode'], 'phone')
+            field(osk_mod.PURPOSE_EMAIL, activated=False)
+            self.assertEqual(svc.payload()['keyboardMode'], 'phone')
+            old_field = svc.focus_generation
+            self.assertEqual(osk_mod.load_prefs(config)['pinned_layout'], 'automatic')
+
+            timers = SimpleNamespace(timeout_add=MagicMock(return_value=10), source_remove=MagicMock())
+            with patch.object(osk_mod, 'GLib', timers), patch.object(svc, '_keep_words'):
+                layers.clear()
+                svc._handle_helper_event(dict(type='ime', active=False))
+                svc.dispatch_native(dict(kind='oskKey', key='1'))
+                self.assertTrue(svc.visible)
+                self.assertFalse(sent)
+                field(osk_mod.PURPOSE_URL)
+                self.assertEqual(svc.payload()['keyboardMode'], 'url')
+                self.assertTrue(all(data['present'] for _, data in layers))
+                svc.dispatch_native(dict(kind='oskChooseKeyboard', choice='full', focusGeneration=old_field))
+                self.assertEqual(svc.payload()['keyboardMode'], 'url')
+
+                choose('numbers')
+                svc.dispatch_native(dict(kind='oskPinKeyboard', focusGeneration=svc.focus_generation))
+                self.assertEqual(osk_mod.load_prefs(config)['pinned_layout'], 'numbers')
+                field(osk_mod.PURPOSE_PIN)
+                choose('full')
+                self.assertEqual(svc.payload()['keyboardMode'], 'digits')
+                self.assertEqual(svc.payload()['keyboardPinned'], 0)
+                svc.hide(manual=True)
+                field(osk_mod.PURPOSE_PIN)
+                self.assertFalse(svc.visible)
+                field(0, activated=True)  # Also covers batched deactivate/activate events.
+                self.assertTrue(svc.visible)
+                self.assertEqual(svc.payload()['keyboardMode'], 'numbers')
+                choose('automatic')
+                svc.set_preference('osk.adaptLayout', False)
+                self.assertEqual(svc.payload()['keyboardMode'], 'standard')
+
+    def test_auto_caps_in_prose_and_double_space_without_predictions(self):
+        svc, sent, _layers, _dic, _clip, _rt = self._make_rig()
+        svc.prefs['predictions'] = False
+
+        def field(purpose, hint):
+            svc._handle_helper_event(dict(type='ime', active=True, purpose=purpose,
+                                          hint=hint, activated=True))
+
+        for purpose, hint in ((0, 0), (0, 0x204 | 0x80), (5, 4), (6, 4), (13, 512)):
+            field(purpose, hint)
+            self.assertEqual(svc.payload()['shift'], 0)
+            svc.handle_key('a')
+            self.assertEqual(sent[-1]['text'], 'a')
+
+        field(0, 512)
+        self.assertEqual(svc.payload()['shift'], 1)
+        svc.handle_modifier('shift')
+        svc.handle_key('a')
+        self.assertEqual(sent[-1]['text'], 'a')
+        svc.handle_key('.')
+        svc.handle_key('space')
+        svc.handle_key('b')
+        self.assertEqual(sent[-1]['text'], 'B')
+        svc.handle_key('space')
+        svc.handle_key('space')
+        self.assertEqual(sent[-1]['text'], '. ')
+        self.assertEqual(svc.payload()['shift'], 1)
+        svc.handle_modifier('shift', double=True)
+        svc.handle_key('Return')
+        self.assertEqual(svc.payload()['shift'], 2)
+        svc.handle_key('c')
+        self.assertEqual(sent[-1]['text'], 'C')
+        svc.set_preference('osk.autoCaps', False)
+        field(0, 4)
+        self.assertEqual(svc.payload()['shift'], 0)
 
     def test_tap_autocorrect_undo_swipe_and_super_double_tap(self):
         svc, sent, _layers, dic, clip, _rt = self._make_rig()
@@ -438,21 +536,54 @@ def _run_shell_integration():
         desktop.osk.show(manual=True)
         pump(0.6)
 
-        # A field for a code opens on its digits, and the next ordinary field on letters. The same key is tapped in each.
-        for purpose, wanted in ((osk_mod.PURPOSE_PIN, str.isdigit), (0, str.isalpha)):
-            desktop.osk._handle_helper_event({'type': 'ime', 'active': True, 'purpose': purpose, 'hint': 0xc0 if purpose else 0})
+        # Keys in each distinct layout produce the visible digit, operator or letter.
+        for purpose, app, mode, x, y, wanted in (
+            (9, '', 'digits', 545, 709, '1'),
+            (3, '', 'numbers', 545, 709, '7'),
+            (4, '', 'phone', 545, 709, '1'),
+            (0, 'LumenCalculator', 'calculator', 798, 709, '/'),
+            (6, '', 'email', 191, 709, 'q'),
+            (5, '', 'url', 191, 709, 'q'),
+            (13, '', 'full', 191, 657, '1'),
+            (0, '', 'standard', 191, 709, 'q'),
+        ):
+            desktop.osk.active_app = app
+            desktop.osk._handle_helper_event({'type': 'ime', 'active': False})
+            desktop.osk._handle_helper_event({'type': 'ime', 'active': True, 'purpose': purpose, 'hint': 0})
             pump(0.5)
-            if purpose:
-                capture('osk-code-light.png')
+            assert desktop.osk.payload()['keyboardMode'] == mode
+            capture(f'osk-{mode}-light.png')
             events.clear()
-            vp_move(191, 709)
+            vp_move(x, y)
             pump(0.1)
             vp_button(True)
             pump(0.05)
             vp_button(False)
             pump(0.3)
             keys = [str(e.get('key') or '') for e in events if e.get('key')]
-            assert keys and wanted(keys[0]) and len(keys[0]) == 1, (purpose, events)
+            assert keys == [wanted], (mode, events)
+        # Open and select a layout from the fixed toolbar button.
+        def click(x, y):
+            vp_move(x, y)
+            pump(0.08)
+            vp_button(True)
+            pump(0.05)
+            vp_button(False)
+            pump(0.2)
+
+        click(274, 664)
+        capture('osk-layout-chooser-light.png')
+        click(900, 761)
+        assert desktop.osk.payload()['keyboardMode'] == 'phone'
+        click(274, 664)
+        click(900, 865)
+        assert desktop.osk.payload()['keyboardPinned']
+        click(274, 664)
+        click(900, 865)
+        assert not desktop.osk.payload()['keyboardPinned']
+        click(274, 664)
+        click(400, 709)
+        assert desktop.osk.payload()['keyboardMode'] == 'standard'
         desktop.osk.dispatch_native = receive
 
         # 3. Emoji & Symbols picker.
@@ -473,6 +604,49 @@ def _run_shell_integration():
         pump(0.4)
     finally:
         vp_sock.close()
+
+    # Verify the compositor's real field metadata and that the key reaches its destination.
+    fixture = Gtk.Window(title='Keyboard fields')
+    contents = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+    fixture.add(contents)
+    entries = []
+    for purpose in (Gtk.InputPurpose.PIN, Gtk.InputPurpose.EMAIL, Gtk.InputPurpose.PHONE):
+        entry = Gtk.Entry()
+        entry.set_input_purpose(purpose)
+        if purpose == Gtk.InputPurpose.PIN:
+            entry.set_visibility(False)
+        contents.pack_start(entry, True, True, 0)
+        entries.append(entry)
+    fixture.show_all()
+    fixture.present()
+    vp_sock, vp_move, vp_button = _virtual_pointer(1440, 900)
+    layers_send = desktop.layers.send
+    states = []
+
+    def track_layers(kind, *args, **fields):
+        if kind == 'oskState':
+            states.append(fields['present'])
+        return layers_send(kind, *args, **fields)
+
+    desktop.layers.send = track_layers
+    try:
+        for entry, mode, x, y, text in (
+            (entries[0], 'digits', 545, 709, '1'),
+            (entries[1], 'email', 191, 709, 'q'),
+            (entries[2], 'phone', 545, 709, '1'),
+        ):
+            entry.grab_focus()
+            pump(3.0, lambda: desktop.osk.payload()['keyboardMode'] == mode)
+            pump(0.25)
+            click(x, y)
+            pump(2.0, lambda: entry.get_text() == text)
+            assert entry.has_focus(), mode
+        assert states and all(states), 'the on-screen keyboard disappeared during a field switch'
+    finally:
+        desktop.layers.send = layers_send
+        vp_sock.close()
+        fixture.destroy()
+        pump(0.3)
 
     # 4. The row of extra keys in Dark appearance.
     desktop.osk.modifiers_override = True

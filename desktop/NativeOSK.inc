@@ -306,6 +306,7 @@ static void oskDrawReturnIcon(NSRect r, NSColor *color) {
     NSString *layerPage; // @"alpha", @"sym1", @"sym2", @"emoji"
     int emojiCategory;
     BOOL floating;
+    BOOL choosingKeyboard;
     BOOL compact;
     BOOL showModRow;
     BOOL fnActive;
@@ -331,6 +332,7 @@ static void oskDrawReturnIcon(NSRect r, NSColor *color) {
 - (id)initWithOwner:(OSKController *)controller;
 - (void)updateState:(NSDictionary *)msg;
 - (void)rebuildKeys;
+- (void)animateKey:(OSKKey *)key pressed:(BOOL)pressed;
 - (void)sendGeometry:(NSString *)layoutCode;
 - (CGFloat)preferredHeightForWidth:(CGFloat)width;
 - (BOOL)isFloating;
@@ -351,8 +353,9 @@ static void oskDrawReturnIcon(NSRect r, NSColor *color) {
 - (void)applyLayoutSize;
 @end
 
-// content_purpose of zwp_text_input_v3: digits, number, phone and pin.
-static BOOL wantsDigits(int purpose) { return (purpose >= 2 && purpose <= 4) || purpose == 9; }
+static BOOL oskModeIs(NSDictionary *state, NSString *mode) {
+    return [[state objectForKey:@"keyboardMode"] isEqual:mode];
+}
 
 @implementation OSKView
 - (id)initWithOwner:(OSKController *)controller {
@@ -406,6 +409,7 @@ static BOOL wantsDigits(int purpose) { return (purpose >= 2 && purpose <= 4) || 
         return h;
     }
     if (showModRow) h += LMSizeOskModRow + gap;
+    if (oskModeIs(state, @"full")) h += keyH + gap;
     h += 4.0 * keyH + 3.0 * gap + 12.0; // bottom breathing room
     if (floating) h += 20.0; // drag handle footer
     return h;
@@ -415,9 +419,15 @@ static BOOL wantsDigits(int purpose) { return (purpose >= 2 && purpose <= 4) || 
     BOOL prevMod = showModRow;
     BOOL prevFloat = floating;
     CGFloat prevH = [self preferredHeightForWidth:NSWidth([self bounds])];
-    // A field for a code, a number or a phone number starts on the digits, any other on letters.
-    BOOL digits = wantsDigits(number(msg, @"purpose"));
-    if (digits != wantsDigits(number(state, @"purpose"))) layerPage = digits ? @"sym1" : @"alpha";
+    if (![[msg objectForKey:@"keyboardMode"] isEqual:[state objectForKey:@"keyboardMode"]] ||
+        number(msg, @"focusGeneration") != number(state, @"focusGeneration") ||
+        number(msg, @"sensitive") != number(state, @"sensitive")) {
+        [self cancelTouches];
+        layerPage = oskModeIs(msg, @"symbols") ? @"sym1" : @"alpha";
+        choosingKeyboard = NO;
+        [lastModTapName release];
+        lastModTapName = nil;
+    }
     [state release];
     state = [msg retain];
     floating = number(msg, @"floating") != 0;
@@ -495,9 +505,16 @@ static BOOL wantsDigits(int purpose) { return (purpose >= 2 && purpose <= 4) || 
     [self addToolbarId:@"tb:emoji" label:[layerPage isEqual:@"emoji"] ? @"Letters" : @"Emoji and symbols"
                   rect:NSMakeRect(lx, y, btnW, tbH) active:[layerPage isEqual:@"emoji"]];
     lx += btnW + 4.0;
-    [self addToolbarId:@"tb:clipboard" label:@"Clipboard"
-                  rect:NSMakeRect(lx, y, btnW, tbH) active:NO];
-    lx += btnW + 8.0;
+    BOOL privateField = number(state, @"sensitive") != 0;
+    if (!privateField) {
+        [self addToolbarId:@"tb:clipboard" label:@"Clipboard"
+                      rect:NSMakeRect(lx, y, btnW, tbH) active:NO];
+        lx += btnW + 4.0;
+        [self addToolbarId:@"tb:keyboard" label:@"Keyboard layout"
+                      rect:NSMakeRect(lx, y, btnW, tbH) active:choosingKeyboard];
+        lx += btnW + 4.0;
+    }
+    lx += 4.0;
 
     CGFloat rx = x0 + maxInner;
     rx -= btnW;
@@ -511,13 +528,15 @@ static BOOL wantsDigits(int purpose) { return (purpose >= 2 && purpose <= 4) || 
         rx -= 4.0;
     }
     rx -= btnW;
-    [self addToolbarId:@"tb:mic" label:@"Voice dictation"
-                  rect:NSMakeRect(rx, y, btnW, tbH) active:(number(state, @"dictationActive") != 0)];
+    if (!privateField) {
+        [self addToolbarId:@"tb:mic" label:@"Voice dictation"
+                      rect:NSMakeRect(rx, y, btnW, tbH) active:(number(state, @"dictationActive") != 0)];
+    }
     rx -= 8.0;
 
     // Center 3-slot candidate bar (or Dictation green privacy pill)
     CGFloat cw = MAX(0.0, rx - lx);
-    if (cw > 90.0 && ![layerPage isEqual:@"emoji"]) {
+    if (cw > 90.0 && !choosingKeyboard && ![layerPage isEqual:@"emoji"]) {
         BOOL dictActive = number(state, @"dictationActive") != 0;
         if (!dictActive && number(state, @"predictionsEnabled")) {
             NSArray *cands = [state objectForKey:@"candidates"];
@@ -533,6 +552,32 @@ static BOOL wantsDigits(int purpose) { return (purpose >= 2 && purpose <= 4) || 
         }
     }
     y += LMSizeOskToolbar + gap;
+
+    if (choosingKeyboard) {
+        NSArray *choices = [NSArray arrayWithObjects:@"automatic", @"standard", @"numbers", @"phone", @"calculator", @"full", @"symbols", nil];
+        NSArray *labels = [NSArray arrayWithObjects:@"Automatic", @"Standard", @"Numbers", @"Phone", @"Calculator", @"Full", @"Symbols", nil];
+        NSString *choice = [state objectForKey:@"keyboardChoice"];
+        BOOL pinned = number(state, @"keyboardPinned") != 0;
+        CGFloat width = (maxInner - gap) / 2.0;
+        CGFloat height = compact ? LMSizeOskKeyCompact : LMSizeOskKeyHeight;
+        for (NSUInteger i = 0; i < [choices count]; i++) {
+            NSString *mode = [choices objectAtIndex:i];
+            [keys addObject:[self makeKeyId:[@"choice:" stringByAppendingString:mode]
+                                      label:[labels objectAtIndex:i] alt:nil emit:mode mod:nil kind:@"choice"
+                                       rect:NSMakeRect(x0 + (i % 2) * (width + gap),
+                                                       y + (i / 2) * (height + gap), width, height)
+                                     accent:NO active:[choice isEqual:mode] locked:NO]];
+        }
+        if (pinned || (choice && ![choice isEqual:@"automatic"])) {
+            [keys addObject:[self makeKeyId:@"choice:pin" label:pinned ? @"Unpin layout" : @"Pin layout"
+                                        alt:nil emit:@"pin" mod:nil kind:@"choice"
+                                       rect:NSMakeRect(x0 + width + gap, y + 3 * (height + gap), width, height)
+                                     accent:NO active:pinned locked:NO]];
+        }
+        gridRect = NSZeroRect;
+        dragHandleRect = floating ? NSMakeRect(x0, NSHeight(b) - 20.0, maxInner, 20.0) : NSZeroRect;
+        return;
+    }
 
     // 2. Emoji & Symbols view
     if ([layerPage isEqual:@"emoji"]) {
@@ -623,6 +668,66 @@ static BOOL wantsDigits(int purpose) { return (purpose >= 2 && purpose <= 4) || 
 
     // 4. Main 4-row grid
     CGFloat keyH = compact ? LMSizeOskKeyCompact : LMSizeOskKeyHeight;
+    BOOL digits = oskModeIs(state, @"digits");
+    BOOL numbers = oskModeIs(state, @"numbers");
+    BOOL phone = oskModeIs(state, @"phone");
+    BOOL calculator = oskModeIs(state, @"calculator");
+    BOOL full = oskModeIs(state, @"full");
+    BOOL email = oskModeIs(state, @"email");
+    BOOL url = oskModeIs(state, @"url");
+    if ([layerPage isEqual:@"alpha"] && (digits || numbers || phone || calculator)) {
+        NSArray *rows;
+        if (phone) {
+            rows = [NSArray arrayWithObjects:@"1 2 3 +", @"4 5 6 BackSpace",
+                     @"7 8 9 Return", @"* 0 # __hide", nil];
+        } else if (calculator) {
+            rows = [NSArray arrayWithObjects:@"7 8 9 / BackSpace", @"4 5 6 * (",
+                     @"1 2 3 - )", @". 0 Return + __hide", nil];
+        } else if (numbers) {
+            rows = [NSArray arrayWithObjects:@"7 8 9 BackSpace", @"4 5 6 -",
+                     @"1 2 3 +", @". 0 Return __hide", nil];
+        } else {
+            rows = [NSArray arrayWithObjects:@"1 2 3 BackSpace", @"4 5 6 ",
+                     @"7 8 9 Return", @" 0  __hide", nil];
+        }
+        const CGFloat width = MIN(maxInner, 8.0 * keyH);
+        const CGFloat left = x0 + (maxInner - width) * 0.5;
+        NSUInteger columns = calculator ? 5 : 4;
+        CGFloat cell = (width - (columns - 1) * gap) / columns;
+        for (NSUInteger row = 0; row < [rows count]; row++) {
+            NSArray *items = [[rows objectAtIndex:row] componentsSeparatedByString:@" "];
+            for (NSUInteger col = 0; col < columns; col++) {
+                NSString *emit = [items objectAtIndex:col];
+                if (![emit length]) continue;
+                BOOL enter = [emit isEqual:@"Return"];
+                BOOL hide = [emit isEqual:@"__hide"];
+                BOOL back = [emit isEqual:@"BackSpace"];
+                NSString *kind = enter ? @"action" : hide ? @"hide" : back ? @"back" : @"literal";
+                NSString *label = enter ? (calculator ? @"=" : [state objectForKey:@"actionLabel"])
+                                        : hide || back ? @"" : emit;
+                [keys addObject:[self makeKeyId:[@"pad:" stringByAppendingString:emit]
+                                          label:label alt:nil emit:emit mod:nil kind:kind
+                                           rect:NSMakeRect(left + col * (cell + gap), y, cell, keyH)
+                                         accent:enter active:NO locked:NO]];
+            }
+            y += keyH + gap;
+        }
+        gridRect = NSZeroRect;
+        dragHandleRect = floating ? NSMakeRect(x0, NSHeight(b) - 20.0, maxInner, 20.0) : NSZeroRect;
+        return;
+    }
+    if (full) {
+        NSString *row = shiftState > 0 ? @"!@#$%^&*()" : @"1234567890";
+        const CGFloat cell = (maxInner - 9.0 * gap) / 10.0;
+        for (NSUInteger i = 0; i < [row length]; i++) {
+            NSString *ch = [row substringWithRange:NSMakeRange(i, 1)];
+            [keys addObject:[self makeKeyId:[NSString stringWithFormat:@"digit:%lu", (unsigned long)i]
+                                      label:ch alt:nil emit:ch mod:nil kind:@"literal"
+                                       rect:NSMakeRect(x0 + i * (cell + gap), y, cell, keyH)
+                                     accent:NO active:NO locked:NO]];
+        }
+        y += keyH + gap;
+    }
     NSString *layoutCode = [state objectForKey:@"layout"] ?: @"us";
     BOOL upper = (shiftState > 0) ^ capsLock;
     NSString *r1, *r2, *r3;
@@ -642,6 +747,9 @@ static BOOL wantsDigits(int purpose) { return (purpose >= 2 && purpose <= 4) || 
         r1 = @"qwertyuiop"; r2 = @"asdfghjkl"; r3 = @"zxcvbnm";
     }
     BOOL isAlpha = [layerPage isEqual:@"alpha"];
+    NSString *leftPunctuation = isAlpha && email ? @"@" : isAlpha && url ? @"/" : @",";
+    NSString *alternate = isAlpha && email ? @"_" : isAlpha && url ? @":" : @"@";
+    NSString *slash = isAlpha && email ? @"-" : @"/";
     CGFloat alphaTop = y;
     CGFloat alphaBottom = y + 3.0 * keyH + 2.0 * gap;
     gridRect = isAlpha ? NSMakeRect(x0, alphaTop, maxInner, alphaBottom - alphaTop) : NSZeroRect;
@@ -720,11 +828,11 @@ static BOOL wantsDigits(int purpose) { return (purpose >= 2 && purpose <= 4) || 
                                    kind:@"layer" rect:NSMakeRect(rx4, y, lyrW, keyH)
                                  accent:NO active:NO locked:NO]];
         rx4 += lyrW + gap;
-        [keys addObject:[self makeKeyId:@"k:at" label:@"@" alt:nil emit:@"@" mod:nil
+        [keys addObject:[self makeKeyId:@"k:at" label:alternate alt:nil emit:alternate mod:nil
                                    kind:@"char" rect:NSMakeRect(rx4, y, kw * 0.88, keyH)
                                  accent:NO active:NO locked:NO]];
         rx4 += kw * 0.88 + gap;
-        [keys addObject:[self makeKeyId:@"k:slash" label:@"/" alt:nil emit:@"/" mod:nil
+        [keys addObject:[self makeKeyId:@"k:slash" label:slash alt:nil emit:slash mod:nil
                                    kind:@"char" rect:NSMakeRect(rx4, y, kw * 0.88, keyH)
                                  accent:NO active:NO locked:NO]];
         rx4 += kw * 0.88 + gap;
@@ -736,7 +844,7 @@ static BOOL wantsDigits(int purpose) { return (purpose >= 2 && purpose <= 4) || 
                                    kind:@"space" rect:NSMakeRect(rx4, y, spW, keyH)
                                  accent:NO active:NO locked:NO]];
         rx4 += spW + gap;
-        [keys addObject:[self makeKeyId:@"k:comma" label:@"," alt:nil emit:@"," mod:nil
+        [keys addObject:[self makeKeyId:@"k:comma" label:leftPunctuation alt:nil emit:leftPunctuation mod:nil
                                    kind:@"char" rect:NSMakeRect(rx4, y, kw * 0.88, keyH)
                                  accent:NO active:NO locked:NO]];
         rx4 += kw * 0.88 + gap;
@@ -809,7 +917,7 @@ static BOOL wantsDigits(int purpose) { return (purpose >= 2 && purpose <= 4) || 
                                    kind:@"layer" rect:NSMakeRect(rx4, y, lyrW, keyH)
                                  accent:NO active:NO locked:NO]];
         rx4 += lyrW + gap;
-        [keys addObject:[self makeKeyId:@"k:comma" label:@"," alt:nil emit:@"," mod:nil
+        [keys addObject:[self makeKeyId:@"k:comma" label:leftPunctuation alt:nil emit:leftPunctuation mod:nil
                                    kind:@"char" rect:NSMakeRect(rx4, y, kw * 0.92, keyH)
                                  accent:NO active:NO locked:NO]];
         rx4 += kw * 0.92 + gap;
@@ -835,7 +943,7 @@ static BOOL wantsDigits(int purpose) { return (purpose >= 2 && purpose <= 4) || 
                                  accent:YES active:NO locked:NO]];
     }
     dragHandleRect = floating ? NSMakeRect(x0, NSHeight(b) - 20.0, maxInner, 20.0) : NSZeroRect;
-    if (isAlpha) [self sendGeometry:layoutCode];
+    if (isAlpha && number(state, @"swipeEnabled")) [self sendGeometry:layoutCode];
 }
 
 - (OSKKey *)keyAtPoint:(NSPoint)pt {
@@ -930,9 +1038,15 @@ static BOOL wantsDigits(int purpose) { return (purpose >= 2 && purpose <= 4) || 
 }
 
 - (void)handleToolbarHit:(NSString *)hid {
-    if ([hid isEqual:@"tb:mods"]) {
+    if ([hid isEqual:@"tb:keyboard"]) {
+        choosingKeyboard = !choosingKeyboard;
+        [self rebuildKeys];
+        [self setNeedsDisplay:YES];
+        LMAccessibilityCollectionDidChange(self);
+    } else if ([hid isEqual:@"tb:mods"]) {
         sendEvent([NSDictionary dictionaryWithObject:@"oskToggleModifiers" forKey:@"kind"]);
     } else if ([hid isEqual:@"tb:emoji"]) {
+        choosingKeyboard = NO;
         layerPage = [layerPage isEqual:@"emoji"] ? @"alpha" : @"emoji";
         [self rebuildKeys];
         [owner applyLayoutSize];
@@ -960,6 +1074,19 @@ static BOOL wantsDigits(int purpose) { return (purpose >= 2 && purpose <= 4) || 
 
 - (void)commitKey:(OSKKey *)k touch:(OSKTouchState *)ts {
     if (!k) return;
+    if ([k->kind isEqual:@"choice"]) {
+        BOOL pin = [k->emitKey isEqual:@"pin"];
+        sendEvent([NSDictionary dictionaryWithObjectsAndKeys:
+            pin ? @"oskPinKeyboard" : @"oskChooseKeyboard", @"kind", k->emitKey, @"choice",
+            [state objectForKey:@"focusGeneration"], @"focusGeneration", nil]);
+        choosingKeyboard = NO;
+        layerPage = [k->emitKey isEqual:@"symbols"] ? @"sym1" : @"alpha";
+        [self rebuildKeys];
+        [owner applyLayoutSize];
+        [self setNeedsDisplay:YES];
+        LMAccessibilityCollectionDidChange(self);
+        return;
+    }
     if ([k->kind isEqual:@"hide"]) {
         sendEvent([NSDictionary dictionaryWithObject:@"oskHide" forKey:@"kind"]);
         return;
@@ -1220,6 +1347,8 @@ static BOOL wantsDigits(int purpose) { return (purpose >= 2 && purpose <= 4) || 
     NSUInteger ki = index - tbCount;
     if (ki >= [keys count]) return @"";
     OSKKey *k = [keys objectAtIndex:ki];
+    if ([k->kind isEqual:@"choice"] && k->active && ![k->emitKey isEqual:@"pin"])
+        return [k->label stringByAppendingString:@", selected"];
     if ([k->label length]) return k->label;
     if ([k->kind isEqual:@"back"]) return @"Backspace";
     if ([k->kind isEqual:@"hide"]) return @"Hide keyboard";
@@ -1347,6 +1476,8 @@ static BOOL wantsDigits(int purpose) { return (purpose >= 2 && purpose <= 4) || 
             oskDrawClipboardIcon(iconR, fg);
         } else if ([tid isEqual:@"tb:mic"]) {
             oskDrawMicIcon(iconR, fg);
+        } else if ([tid isEqual:@"tb:keyboard"]) {
+            LMDrawIcon(LMIconKeyboard, iconR, fg, NO);
         } else if ([tid isEqual:@"tb:layout"]) {
             LMDrawIcon(LMIconGlobe, iconR, fg, NO);
         } else if ([tid isEqual:@"tb:float"]) {
@@ -1396,6 +1527,9 @@ static BOOL wantsDigits(int purpose) { return (purpose >= 2 && purpose <= 4) || 
         [cap setLineWidth:LMStrokeRule];
         [cap stroke];
 
+        if ([k->kind isEqual:@"choice"] && k->active && ![k->emitKey isEqual:@"pin"]) {
+            LMDrawIcon(LMIconCheck, NSMakeRect(NSMinX(r) + 12, NSMidY(r) - 7, 14, 14), fg, NO);
+        }
         if ([k->kind isEqual:@"back"]) {
             oskDrawBackspaceIcon(NSMakeRect(NSMidX(r) - 10, NSMidY(r) - 10, 20, 20), fg);
         } else if ([k->modName isEqual:@"shift"]) {
@@ -1404,7 +1538,7 @@ static BOOL wantsDigits(int purpose) { return (purpose >= 2 && purpose <= 4) || 
             LMDrawIcon(LMIconKeyboard, NSMakeRect(NSMidX(r) - 12, NSMidY(r) - 9, 18, 18), fg, NO);
             LMDrawIcon(LMIconChevronDown, NSMakeRect(NSMidX(r) + 6, NSMidY(r) - 5, 10, 10), fg, NO);
         } else if ([k->kind isEqual:@"action"]) {
-            if ([k->label length] && !compact) {
+            if ([k->label length]) {
                 NSFont *f = LMFontWeight(LMTypeLabelSize, LMTypeActionWeight);
                 NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
                     f, NSFontAttributeName, fg, NSForegroundColorAttributeName, nil];
@@ -1436,7 +1570,7 @@ static BOOL wantsDigits(int purpose) { return (purpose >= 2 && purpose <= 4) || 
             NSSize ts = [k->label sizeWithAttributes:attrs];
             [k->label drawAtPoint:NSMakePoint(NSMidX(r) - ts.width * 0.5, NSMidY(r) - ts.height * 0.5) withAttributes:attrs];
         } else {
-            CGFloat ptSz = ([k->kind isEqual:@"char"] && [k->label length] == 1) ? 18.0 : (isUtility ? 12.0 : 13.0);
+            CGFloat ptSz = (([k->kind isEqual:@"char"] || [k->kind isEqual:@"literal"]) && [k->label length] == 1) ? 18.0 : (isUtility ? 12.0 : 13.0);
             NSFont *f = LMFontWeight(ptSz, ([k->kind isEqual:@"mod"] ? LMTypeActionWeight : LMTypeMediumWeight));
             NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
                 f, NSFontAttributeName, fg, NSForegroundColorAttributeName, nil];
