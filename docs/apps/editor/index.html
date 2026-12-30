@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Editor — LumenStep</title>
-<meta name="description" content="Write plain text and Markdown in tabs. Try the shortcuts below with the field journal in the offline demo.">
+<meta name="description" content="A fast, tabbed plain-text and Markdown editor with regex search, Version History, clean PDF export and optional inline writing tools.">
 <link rel="icon" href="../../favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="../../site.css">
 </head>
@@ -13,36 +13,36 @@
 <main>
 <header>
 <h1>Editor</h1>
-<p>Write plain text and Markdown in tabs. Try the shortcuts below with the field journal in the offline demo.</p>
-<a class="cta" href="https://github.com/NickHirras/lumenstep-desktop/tree/main/editor">Editor guide ↗</a>
+<p>Write plain text, Markdown and code in tabs—with automatic draft naming, built-in Version History, regex search and clean PDF export.</p>
+<a class="cta" href="https://github.com/NickHirras/lumenstep-desktop/tree/main/editor">Editor documentation ↗</a>
 </header>
 <a class="shot" href="../../screenshots/tour/editor.webp"><img src="../../screenshots/tour/editor.webp" width="1360" height="920" alt="Find highlights both occurrences of “shore” in FieldNotes.md beside the unsaved Shoreline notes tab"></a>
 <section>
-<div><h2>Name a draft as you write.</h2>
-<p>Press <kbd>Ctrl+T</kbd> and type <code># Shoreline notes</code>. The tab becomes “Shoreline notes” and a dot marks unsaved changes. Save suggests the same name without the Markdown heading marker.</p>
-<p>Drag tabs to reorder them. Press <kbd>Ctrl+[</kbd> to return to the journal.</p></div>
+<div><h2>Name a draft just by typing.</h2>
+<p>Open a new tab (<kbd>Ctrl+T</kbd>) and start writing. If your first line is a heading like <code># Shoreline notes</code>, the tab takes that title automatically and suggests it as the filename when you save.</p>
+<p>Drag tabs to reorder them, and switch between open documents with <kbd>Ctrl+[</kbd> and <kbd>Ctrl+]</kbd>.</p></div>
 <a class="shot" href="../../screenshots/tour/journal.webp"><img loading="lazy" src="../../screenshots/tour/journal.webp" width="1360" height="920" alt="The original field journal with Markdown headings, line numbers and document settings"></a>
 </section>
 <section id="print">
 <div><h2>Print or save a clean PDF.</h2>
-<p>Press <kbd>Ctrl+P</kbd> to preview your document on physical paper without blocking other tabs or windows. Switch between <b>Formatted Markdown</b> and <b>Markdown Source</b>—or turn on line numbers for code and plain text—under <b>More Options</b>.</p>
-<p>Choose <b>Save as PDF</b> right in Destination whenever you want a vector PDF copy without a printer.</p></div>
+<p>Press <kbd>Ctrl+P</kbd> for a live page preview without blocking other tabs or windows. Switch between <b>Formatted Markdown</b> and <b>Markdown Source</b>, or turn on line numbers for code and plain text, under <b>More Options</b>.</p>
+<p>Pick <b>Save as PDF</b> in Destination whenever you want a crisp vector PDF copy without a printer.</p></div>
 <a class="shot" href="../../screenshots/tour/print.webp"><img loading="lazy" src="../../screenshots/tour/print.webp" width="1440" height="900" alt="Editor’s Print sheet previewing a two-page Markdown field journal beside printer, page range, copies and layout controls"></a>
 </section>
-<h2>Find the right words.</h2>
+<h2>Everyday writing tools</h2>
 <div class="gallery">
-<article><h3>Follow every match</h3>
-<p>Press <kbd>Ctrl+F</kbd> and type “shore”. The counter shows two matches, one in the location and one in the last paragraph. Step between them or turn on Whole Word to narrow a search.</p></article>
-<article><h3>Rearrange a pattern</h3>
-<p>Enable Regex and search for <code>(October) ([0-9]+)</code>. Replace with <code>$2 $1</code> to turn “October 12” into “12 October”. Use <kbd>Ctrl+Z</kbd> to undo the change.</p></article>
-<article><h3>Prepare a plain text copy</h3>
-<p>Use Edit → Markdown to insert formatting. Choose File → Export Plain Text to strip supported markup from a separate copy while keeping the Markdown original.</p></article>
-<article><h3>Return to a draft</h3>
-<p>Editor keeps untitled drafts between launches in a persistent session, even with Auto Save off. Turn on Auto Save for timed saves or when focus changes. A disposable preview clears its data at logout.</p></article>
+<article><h3>Fast find and replace</h3>
+<p>Press <kbd>Ctrl+F</kbd> to highlight every match across the document with a live match counter. Step between results or turn on Whole Word and Match Case to narrow a search.</p></article>
+<article><h3>Regular expressions</h3>
+<p>Enable <b>Regex</b> to restructure text in one pass—for example, matching <code>(October) ([0-9]+)</code> and replacing with <code>$2 $1</code> to turn “October 12” into “12 October”. <kbd>Ctrl+Z</kbd> undoes the whole replace.</p></article>
+<article><h3>Markdown and plain text</h3>
+<p>Use <b>Edit → Markdown</b> to insert headings, lists or code blocks. Choose <b>File → Export Plain Text</b> to strip markup into a separate copy while keeping your Markdown original intact.</p></article>
+<article><h3>Keep untitled drafts</h3>
+<p>Editor preserves unsaved drafts between launches even when Auto Save is off, so a quick note is still waiting next time you open it. Turn on Auto Save for timed saves or when switching windows.</p></article>
 <article><h3>Browse earlier versions</h3>
-<p>Open <b>File → Version History</b> (or right-click the document name in the title bar) to see one timeline combining your saves, outside edits from Terminal or other apps, and <b>Before Assistant edit</b> checkpoints. Compare versions side by side, save a copy or restore in one <kbd>Ctrl+Z</kbd> step.</p></article>
+<p>Open <b>File → Version History</b> (or right-click the document title) for a single timeline combining your saves, edits made by other apps, and automatic copies taken before Assistant edited the file. Compare side by side, save a copy, or restore in one click (<kbd>Ctrl+Z</kbd> undoes the restore).</p></article>
 <article><h3>Format or rewrite inline</h3>
-<p>Select lines and press <kbd>Super+/</kbd> to turn them into bullet lists, numbered lists or Markdown tables offline. A model rewrite is optional: review the <a href="../assistant/#write">proposed text</a>, then accept it. <kbd>Ctrl+Z</kbd> undoes it.</p></article>
+<p>Select lines and press <kbd>Super+/</kbd> to convert them into bullet lists, numbered lists or Markdown tables offline. Optional AI rewrites let you compare the <a href="../assistant/#write">proposed wording</a> before accepting, and <kbd>Ctrl+Z</kbd> undoes them.</p></article>
 </div>
 </main>
 <footer><a href="../../apps/">All apps</a><a href="../../">Try LumenStep →</a></footer>

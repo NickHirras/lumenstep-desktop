@@ -13,7 +13,7 @@
 <main>
 <header>
 <h1>Desktop Widgets</h1>
-<p>Widgets are native cards that sit in the wallpaper, behind your windows.</p>
+<p>Native widgets that stay behind your windows on the wallpaper—pick from 24 built-in cards, pin folders or notes, or describe a custom widget for AI to build.</p>
 <div class="links"><a href="#aperture">On the desktop</a><a href="#create">Create My Widget</a><a href="#pin">Keep on Desktop</a><a href="#displays">Displays</a><a href="#provenance">What a widget reads</a></div>
 </header>
 
@@ -41,7 +41,7 @@
 <label for="tour-media">Media and phone</label>
 <figure>
 <a class="shot" href="../../screenshots/tour/widgets-media-phone.webp"><img loading="lazy" src="../../screenshots/tour/widgets-media-phone.webp" width="1440" height="900" alt="Drop to Keep on Desktop target at the top of the screen beside Now Playing and Paired Phone Pixel 9 continuity widgets"></a>
-<figcaption id="tour-media-tip">Drag items from Files onto <b>Drop to Keep on Desktop</b>, control playback in <b>Now Playing</b>, or turn on Hotspot and drop photos on <b>Paired Phone</b>.</figcaption>
+<figcaption id="tour-media-tip">Drag folders or files from Files to the top-of-screen drop bar to pin them, control playback in <b>Now Playing</b>, or turn on Hotspot and drop photos on <b>Paired Phone</b>.</figcaption>
 </figure>
 <input id="tour-flip" name="view" type="radio" aria-describedby="tour-flip-tip">
 <label for="tour-flip">Flip and dark mode</label>
@@ -54,49 +54,49 @@
 <!-- YOUTUBE_WIDGETS_DEMO_EMBED: insert <figure id="walkthrough-video"><iframe src="https://www.youtube-nocookie.com/embed/VIDEO_ID" title="LumenStep Desktop Widgets & Create My Widget Walkthrough" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe><figcaption>Right-click empty desktop wallpaper → <strong>Browse Widgets…</strong> → <strong>+ Create</strong>, or press <kbd>Super+Shift+W</kbd> · <a href="https://github.com/NickHirras/lumenstep-desktop/blob/main/docs/hig/widgets.md">Widgets HIG &amp; specification ↗</a></figcaption></figure> once published -->
 
 <section id="aperture">
-<div><h2>Widgets sit in the wallpaper.</h2>
-<p>A resting widget sits in the wallpaper instead of floating on top of it like a small window. Empty wallpaper still takes clicks for the desktop menu.</p>
-<p>Drag a card to move it. It snaps to a grid. Press <kbd>Super+W</kbd> to bring every widget forward over maximized apps, with keyboard and screen-reader focus. You can hide widgets in <strong>System Settings → Desktop &amp; Dock → Desktop Widgets</strong> without losing the layout.</p></div>
+<div><h2>Behind your windows, one shortcut away.</h2>
+<p>Widgets stay tucked on your desktop instead of floating over your apps like extra windows, and right-clicking empty wallpaper still opens the desktop menu.</p>
+<p>Drag any widget onto a snap grid to arrange it, press <kbd>Super+W</kbd> to bring widgets forward over maximized windows, or hide them anytime in <strong>System Settings → Desktop &amp; Dock → Desktop Widgets</strong> without losing your layout.</p></div>
 <a class="shot" href="../../screenshots/tour/widgets-desktop.webp"><img loading="lazy" src="../../screenshots/tour/widgets-desktop.webp" width="1440" height="900" alt="Three native widgets sitting in the Dusk wallpaper above the Dock"></a>
 </section>
 
 <section id="create">
-<div><h2>Describe it. Try it before you keep it.</h2>
-<p>Open <strong>Create My Widget</strong> (<kbd>Super+Shift+W</kbd>) and ask for the weather where you live, a countdown, a habit tracker or a folder watcher. Those are ready-made and appear at once. For anything else, such as an exchange rate or tide times, the <a href="../assistant/">assistant</a> you connected writes the widget while a progress line shows each step. The desktop checks it and runs it once against its real source before showing it to you. It does not fill a card with made-up numbers.</p>
-<p>Describe a change to keep refining, switch between <strong>Small</strong>, <strong>Wide</strong> and <strong>Large</strong>, undo and redo whole revisions, and read the code behind the widget with <strong>View Code</strong>. Nothing reaches the desktop until you choose <strong>Add to Desktop</strong>.</p></div>
+<div><h2>Describe it. Try it with real data first.</h2>
+<p>Open <strong>Create My Widget</strong> (<kbd>Super+Shift+W</kbd>) and ask for local weather, a countdown, a habit tracker or a folder watcher—those ready-made widgets appear immediately. For anything custom, such as exchange rates or tide times, your connected <a href="../assistant/">assistant</a> writes the widget while showing each step, checks readability in light and dark mode, and runs it against its live source before previewing it. What you preview is real data, never placeholder numbers.</p>
+<p>Ask for tweaks to refine the layout, switch between <strong>Small</strong>, <strong>Wide</strong> and <strong>Large</strong>, undo and redo revisions, or inspect the source with <strong>View Code</strong>. Nothing reaches your desktop until you click <strong>Add to Desktop</strong>.</p></div>
 <a class="shot" href="../../screenshots/tour/widgets-create.webp"><img loading="lazy" src="../../screenshots/tour/widgets-create.webp" width="1440" height="900" alt="Create My Widget showing a weather conversation beside a live Large weather preview"></a>
 </section>
 
 <section id="pin">
 <div><h2>Pin a folder, a note, or a device.</h2>
-<p>Drag a folder, Markdown note, calendar event, vCard or <code>.lumenwidget</code> file from <strong>Files</strong> onto <strong>Drop to Keep on Desktop</strong>. You can also choose <strong>File → Keep on Desktop</strong> in <strong>Files</strong>, <strong>Calendar</strong>, <strong>Contacts</strong>, <strong>Editor</strong>, <strong>Reader</strong>, <strong>Recorder</strong> and <strong>Mail</strong>. Pin a feed’s headlines, a voice memo or a message. The card keeps updating after the app closes. Drop a file on the card to file it with <strong>Keep Both</strong>, or to start an unsent <strong>Mail</strong> draft.</p>
-<p><strong>Now Playing</strong> shows cover art and playback controls. <strong>Paired Phone</strong> shows battery, can turn Hotspot on, and accepts photos you drop to send.</p></div>
+<p>Drag a folder, note, calendar event or contact from <strong>Files</strong> onto the top-of-screen <strong>Drop to Keep on Desktop</strong> bar—or choose <strong>File → Keep on Desktop</strong> inside Files, Calendar, Contacts, Editor, Reader, Recorder or Mail. Pinned widgets keep updating after the app closes, and dropping a file onto a pinned folder or Mail card files it safely (keeping both on name conflicts) or opens an unsent draft.</p>
+<p>Built-in <strong>Now Playing</strong> and <strong>Paired Phone</strong> widgets let you control media playback, check phone battery, toggle Hotspot, or drop photos to send straight to your phone.</p></div>
 <a class="shot" href="../../screenshots/tour/widgets-media-phone.webp"><img loading="lazy" src="../../screenshots/tour/widgets-media-phone.webp" width="1440" height="900" alt="Drop to Keep on Desktop target beside Now Playing and Paired Phone Pixel 9 continuity widgets"></a>
 </section>
 
 <section id="provenance">
-<div><h2>Flip a card to see what it reads.</h2>
-<p>Right-click a card and choose <strong>Flip for Info &amp; Settings</strong>. The back of the card says what it reads, whether it contacts a network host, and when it last updated. Settings for that widget are on the same side.</p>
-<p>A custom Python widget runs once, in a sandbox with no network of its own. It can use private data or the network, not both at once. Network fetches go through the desktop. A covered or locked widget does not keep waking the computer.</p></div>
+<div><h2>Flip any widget to see what it reads.</h2>
+<p>Right-click a widget and choose <strong>Flip for Info &amp; Settings</strong>. The back shows what data it reads, whether it contacts any website, and when it last updated, alongside its settings.</p>
+<p>Custom widgets run isolated from the rest of the system and can access your private local data or the internet, never both. Covered or locked widgets pause automatically so they do not waste battery.</p></div>
 <a class="shot" href="../../screenshots/tour/widgets-flipped.webp"><img loading="lazy" src="../../screenshots/tour/widgets-flipped.webp" width="1440" height="900" alt="Dark desktop showing a flipped widget card with plain-English provenance and inline form settings"></a>
 </section>
 
-<h2>Monitors, the terminal, and sharing.</h2>
+<h2>More you can do</h2>
 <div class="gallery">
-<article id="displays"><h3>Each monitor keeps its widgets</h3>
-<p>A widget belongs to the monitor you put it on. Undock, and those widgets wait. Reconnect, even on another port, and each returns to its place. While you drag from Files, <strong>Drop to Keep on Desktop</strong> appears on every display.</p></article>
+<article id="displays"><h3>Each monitor remembers its widgets</h3>
+<p>Widgets belong to the monitor where you place them. Unplug a display and its widgets wait quietly; reconnect it—even on another port—and each returns to its exact spot.</p></article>
 <article><h3>Gauges and sparklines</h3>
-<p>Show a reading as a ring or arc, or a trend as an area, line or bars. <strong>System Telemetry</strong> reads CPU, memory and battery without starting a separate process.</p></article>
-<article><h3>Widgets from the terminal</h3>
-<p>Type <code>/widgets</code> in the <a href="../lumen/">Lumen console</a>, or run <code>lumen widgets</code>, to list, hide, peek, draft, check and import widgets, pin one to a scene, or undo a removal.</p></article>
-<article><h3>Work bookmarks and scenes</h3>
-<p>Save a one-line note with the current window arrangement, then restore both later. You can also pin widgets to a named <code>lumen</code> scene, including a layout for an external monitor.</p></article>
-<article><h3>Widgets that finish</h3>
-<p>A trip countdown, sprint tracker or recovery plan can have an end time. When that time comes, the widget moves to the <strong>Completed</strong> drawer.</p></article>
-<article><h3>Start one in ProjectCenter</h3>
-<p>Choose <strong>New project… → Desktop widget</strong> in ProjectCenter to edit <code>widget.json</code> and <code>source.py</code>. <kbd>Ctrl+B</kbd> checks the layout. <kbd>Ctrl+R</kbd> shows a live preview.</p></article>
+<p>Display readings as rings or arcs, or trends as area, line or bar charts. Built-in <strong>System Telemetry</strong> tracks CPU, memory and battery at a glance.</p></article>
+<article><h3>Control from the command line</h3>
+<p>Manage widgets from Terminal with <code>lumen widgets</code> (or <code>/widgets</code> in the <a href="../lumen/">Lumen console</a>) to list, hide, peek, draft, import or undo a removal.</p></article>
+<article><h3>Workspace layouts and bookmarks</h3>
+<p>Save a one-line context note alongside your current window layout to restore both later, or tie specific widgets to saved workspace layouts (<code>lumen</code> scenes) for work, home or an external display.</p></article>
+<article><h3>Countdowns that wrap up cleanly</h3>
+<p>Trip countdowns, sprint trackers and project deadlines can include an end time, moving automatically to the <strong>Completed</strong> drawer once finished.</p></article>
+<article><h3>Build your own (for developers)</h3>
+<p>In ProjectCenter, choose <strong>New project… → Desktop widget</strong> to edit <code>widget.json</code> and <code>source.py</code> with layout checks (<kbd>Ctrl+B</kbd>) and live preview (<kbd>Ctrl+R</kbd>).</p></article>
 <article><h3>Share a <code>.lumenwidget</code> file</h3>
-<p>Export a custom widget to share it. Personal paths, settings and approvals are removed. Opening a <code>.lumenwidget</code> shows a preview first, with no access granted yet.</p></article>
+<p>Export any custom widget to share it. Personal paths, settings and permissions are stripped automatically, and opening a shared <code>.lumenwidget</code> shows a preview first before granting any access.</p></article>
 </div>
 </main>
 <footer><a href="../../apps/">All apps</a><a href="../../">Try LumenStep →</a></footer>

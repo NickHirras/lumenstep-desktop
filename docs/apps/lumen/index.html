@@ -99,7 +99,7 @@
 <p>Choose <b>All Apps → Lumen</b> to open the console in your default terminal. If you already have a terminal open, type <code>lumen</code> and press <kbd>Return</kbd>.</p>
 <a class="cta" href="../../iso/">Download LumenStep</a></div>
 <div><p>Enter <code>/windows</code> or <code>/apps</code> and type part of a name. Use <kbd>↑</kbd> and <kbd>↓</kbd> to select a match. Press <kbd>Return</kbd> to switch windows or launch the app. Press <kbd>→</kbd> for more actions.</p>
-<p>Try “Switch to dark mode and silence notifications for 30 minutes.” Press <kbd>Return</kbd> to see the steps, then again to review them. Press <kbd>Esc</kbd> twice to leave everything as it was.</p>
+<p>Try “Switch to dark mode and silence notifications for 30 minutes.” Press <kbd>Return</kbd> to generate the step-by-step plan, review each step, and press <kbd>y</kbd> to apply it—or press <kbd>Esc</kbd> to cancel without changing anything.</p>
 <p>Press <kbd>Ctrl+D</kbd> at an empty prompt to quit Lumen.</p></div>
 </section>
 
@@ -108,7 +108,7 @@
 <article><h3>Save a window layout or record a routine</h3>
 <p>Arrange your windows and enter <code>/scene save Writing</code>. Next time, use <code>/scene apply Writing</code> to review the layout and restore it. To save a routine, start with <code>/record Morning</code>, enter the steps and finish with <code>/record stop</code>. Review it with <code>/run Morning</code>. Use <code>/edit Focus</code> to make a routine for appearance and Do Not Disturb. Schedule it with <code>/schedule daily 09:00 Focus</code>.</p></article>
 <article id="scripts"><h3>Use the same tools in scripts</h3>
-<p>Run <code>lumen windows --json</code> in a shell to list windows, <code>lumen backups save "Before refactor"</code> to save a File History milestone, <code>lumen power awake 2h</code> over SSH to keep a laptop from sleeping, or <code>lumen events jobs --json</code> to follow background work. From a trusted LumenStep checkout, run <code>./lumen console</code> and type <code>/dev</code> to browse build, test and packaging commands.</p></article>
+<p>Run <code>lumen windows --json</code> in a shell to list open windows, <code>lumen backups save "Before refactor"</code> to save a File History milestone, <code>lumen power awake 2h</code> over SSH to keep a laptop from sleeping, or <code>lumen events jobs --json</code> to monitor background work.</p></article>
 <article><h3>Try another operating system</h3>
 <p>With <a href="../virtual-machines/">Virtual Machines</a> installed, enter <code>/vm</code> to see your machines or <code>/vm catalog</code> to review an installer. Run <code>lumen vm list --json</code> from a shell to check which machines are running.</p></article>
 <article><h3>Check another computer</h3>
@@ -126,8 +126,8 @@
 
 <section id="assistant">
 <div><h2>Compare AI answers</h2>
-<p>Connect a provider in <b>System Settings → Actions &amp; AI</b> on a personal LumenStep desktop. Any custom <code>stdio</code> tools enabled under <b>External MCP Servers</b> attach automatically in <code>/chat</code> alongside Desktop MCP. Open <code>/chat new</code> for one conversation or use <code>/compare</code> to ask two or three models the same question.</p>
-<p>Try <code>/team How should we plan a morning hike?</code> One model suggests a route, another points out problems and a third can check the details. Press <kbd>s</kbd> to save the comparison or <kbd>m</kbd> to review a request to combine the replies.</p>
+<p>Connect an AI provider in <b>System Settings → Actions &amp; AI</b>. Open <code>/chat new</code> for a single conversation, or use <code>/compare</code> to ask two or three models the same question side by side.</p>
+<p>Try <code>/team How should we plan a morning hike?</code> One model suggests a route, another points out problems and a third checks the details. Press <kbd>s</kbd> to save the comparison or <kbd>m</kbd> to review a request to combine the replies. Any custom MCP tool servers you enabled in System Settings are also available inside <code>/chat</code>.</p>
 <p>To reuse the team, start an <a href="https://github.com/NickHirras/lumenstep-desktop/blob/main/docs/console-boards.md">agent board</a>. Save instructions for the trip, assign tasks and come back to the answers later. Press <kbd>v</kbd> to inspect code, tables and any usage figures the provider returned.</p>
 <a href="https://github.com/NickHirras/lumenstep-desktop/blob/main/docs/console.md#connect-a-chat-provider">Connect a chat provider ↗</a></div>
 <figure><a class="shot" href="../../screenshots/tour/lumen-team.webp"><img loading="lazy" src="../../screenshots/tour/lumen-team.webp" width="1440" height="900" alt="Designer, Critic and Verifier replies about a morning hike, side by side in a saved team"></a>

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Listen — LumenStep</title>
-<meta name="description" content="Play music, podcasts, audiobooks and live radio in Listen. Transcribe downloaded episodes and audiobook chapters offline with Whisper to scrub by phrase, or browse the Program Guide for 37 US public radio streams.">
+<meta name="description" content="Play local music, audiobooks, podcasts and live radio in Listen. Transcribe downloaded episodes and audiobook chapters offline to jump straight to any spoken phrase.">
 <link rel="icon" href="../../favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="../../site.css">
 </head>
@@ -13,51 +13,44 @@
 <main>
 <header>
 <h1>Listen</h1>
-<p>Pick up a book where you left off, download a podcast for the train or tune in to a radio station across the country.</p>
-<div class="links"><a href="#guide">Program Guide</a><a href="#radio">Live radio</a><a href="#library">Your library</a><a href="#transcripts">Offline transcripts</a><a href="#services">Services</a></div>
+<p>Play local music, pick up an audiobook where you left off, download podcasts for the train, transcribe episodes offline, or tune in to live radio worldwide.</p>
+<div class="links"><a href="#transcripts">Offline transcripts</a><a href="#guide">Program Guide</a><a href="#radio">Live radio</a><a href="#library">Music &amp; books</a><a href="#services">Self-hosted &amp; casting</a></div>
 </header>
 <figure>
 <a class="shot" href="../../screenshots/tour/listen-guide.webp"><img src="../../screenshots/tour/listen-guide.webp" width="1600" height="1000" alt="Listen’s Program Guide showing the Stations and Program Guide switcher, All / On Now / Following filter, live shows with local end times and inline Listen and star controls"></a>
-<figcaption>Program Guide · Sample listings from 37 US public radio streams with local broadcast times.</figcaption>
+<figcaption>Program Guide, shown with sample listings and local broadcast times.</figcaption>
 </figure>
+<section id="transcripts">
+<div><h2>Search a podcast or chapter by the words spoken.</h2>
+<p>Click <b>Transcript</b> in the player bar (or press <kbd>Ctrl+T</kbd>) on any local track, downloaded podcast episode or DRM-free audiobook chapter. Listen transcribes the audio completely offline on your computer and deletes its temporary audio copy as soon as it finishes.</p>
+<p>Filter phrases as you type and click any timestamped line to jump playback straight there. Choose <b>Save Quote to Editor</b> to write a cited Markdown note, or optionally send the transcript to <a href="../assistant/">Assistant</a> as an unsent draft to summarize (nothing is sent online unless you choose an online model and submit).</p></div>
+<a class="shot" href="../../screenshots/tour/listen-transcript.webp"><img loading="lazy" src="../../screenshots/tour/listen-transcript.webp" width="1600" height="1000" alt="Listen showing the searchable timestamped offline Transcript drawer beside Listen Now with active phrase highlighting, Save Quote to Editor and Summarize in Assistant buttons"></a>
+</section>
 <section id="guide">
 <div><h2>Find a show without knowing the station.</h2>
-<p>Switch to <b>Program Guide</b> in Radio (or press <kbd>Ctrl+\</kbd>) and press <kbd>Ctrl+F</kbd>. Search for a show or a topic mentioned in its description. Try <b>Dillingham</b> to see what’s on KDLG 670 AM in Alaska.</p>
-<p>Switch between <b>All</b>, <b>On Now</b> and <b>Following</b> at the top of the guide. Click <b>▶ Listen</b> on any live broadcast to tune in, open an upcoming show for its details, or star a show (<kbd>Ctrl+B</kbd>) to follow its next airings across stations.</p></div>
-<div><h2>37 streams in 17 states.</h2>
-<p>The guide brings together New York Public Radio and stations that publish schedules through NPR Cadence. Ten streams carry AM broadcasts, including several that also air on FM.</p>
-<p>Listen searches listings on your computer. It reuses schedules for 15 minutes and keeps the last available listings if a station goes offline. Choose <b>Refresh</b> to check for changes. Live audio needs a connection.</p>
+<p>Open <b>Program Guide</b> in Radio and search by show name or topic—such as <b>jazz</b>, <b>science</b> or <b>news</b>. Filter by <b>All</b>, <b>On Now</b> and <b>Following</b>, click <b>▶ Listen</b> on any live broadcast, or star a show to track its upcoming airings across stations.</p></div>
+<div><h2>Built-in US guide, plus worldwide radio.</h2>
+<p>The Program Guide covers schedules for 37 US public radio streams across 17 states (including New York Public Radio and NPR member stations), cached locally for instant search and offline browsing. Live audio streams require an internet connection.</p>
 <a href="https://github.com/NickHirras/lumenstep-desktop/tree/main/music#program-guide">See the station list ↗</a></div>
 </section>
 <section id="radio">
-<div><h2>Go beyond the guide.</h2>
-<p>Press <kbd>Ctrl+6</kbd> and switch between <b>Saved</b>, <b>Popular</b>, <b>AM</b> and <b>FM</b> to explore live radio streams without leaving your place. Search Radio Browser by name, call sign, <code>state:Illinois</code> or <code>tag:jazz</code>, or paste a direct stream or M3U/PLS playlist URL.</p>
-<p>Click <b>▶ Play</b> on any row to start listening immediately, and star your favorites (<kbd>Ctrl+B</kbd>) to keep them in <b>Saved</b>.</p></div>
+<div><h2>Search stations worldwide.</h2>
+<p>Switch between <b>Saved</b>, <b>Popular</b>, <b>AM</b> and <b>FM</b> to browse thousands of live radio stations worldwide via the open Radio Browser directory. Search by name, place or genre, or paste any direct stream or M3U/PLS playlist URL and star favorites to keep them in <b>Saved</b>.</p></div>
 <a class="shot" href="../../screenshots/tour/listen-radio.webp"><img loading="lazy" src="../../screenshots/tour/listen-radio.webp" width="1600" height="1000" alt="Radio playing a live jazz stream with the Stations / Program Guide and Saved / Popular / AM / FM switchers"></a>
 </section>
 <section id="library">
-<div><h2>Return to your place.</h2>
-<p>Listen Now brings recent music, favorite stations and new episodes together. Open a folder of local music, build a playlist or resume a DRM-free audiobook. Add a bookmark with <kbd>Ctrl+'</kbd> and set the sleep timer to stop at the end of the chapter.</p></div>
+<div><h2>Local music, audiobooks and podcasts.</h2>
+<p><b>Listen Now</b> brings recent music, favorite stations and new episodes together. Open a folder of local music, build playlists, or resume a DRM-free audiobook with chapter bookmarks and a sleep timer that stops at the end of the chapter.</p>
+<p>Search Apple Podcasts or paste any RSS feed, download episodes for flights or commutes, and browse saved episodes offline in <b>Downloads</b>.</p></div>
 <a class="shot" href="../../screenshots/tour/listen.webp"><img loading="lazy" src="../../screenshots/tour/listen.webp" width="1360" height="920" alt="Listen Now with a partially played audiobook, podcast episodes, favorite radio stations and local music"></a>
 </section>
-<section>
-<div><h2>Take an episode offline.</h2>
-<p>Press <kbd>Ctrl+5</kbd> to search Apple Podcasts or paste an RSS feed. Select an episode and press <kbd>Ctrl+E</kbd> to download it. Open Downloads with <kbd>Ctrl+7</kbd> when you’re away from Wi-Fi.</p></div>
-<a class="shot" href="../../screenshots/tour/listen-podcast.webp"><img loading="lazy" src="../../screenshots/tour/listen-podcast.webp" width="1600" height="1000" alt="A downloaded Night School episode playing at 1.25× speed with skip and sleep controls"></a>
-</section>
-<section id="transcripts">
-<div><h2>Search a podcast or chapter by the words spoken.</h2>
-<p>Press <kbd>Ctrl+T</kbd>, or click <b>Transcript</b> in the player bar, on a local track, a downloaded podcast episode or a DRM-free audiobook chapter. Listen transcribes it on this computer. The temporary audio copy is deleted when the transcript finishes or you cancel.</p>
-<p>Filter phrases as you type. Click a timestamped line, or press <kbd>Enter</kbd>, to jump playback there. <b>Save Quote to Editor</b> writes a cited Markdown note. <b>Summarize in Assistant…</b> puts the transcript in <a href="../assistant/">Assistant</a> as an unsent draft.</p></div>
-<a class="shot" href="../../screenshots/tour/listen-transcript.webp"><img loading="lazy" src="../../screenshots/tour/listen-transcript.webp" width="1600" height="1000" alt="Listen showing the searchable timestamped offline Transcript drawer beside Listen Now with active phrase highlighting, Save Quote to Editor and Summarize in Assistant buttons"></a>
-</section>
 <section id="services">
-<div><h2>Connect your library.</h2>
-<p>Open <b>Services</b> to stream music directly from your own Navidrome or Jellyfin server, or listen to books by chapter from Audiobookshelf.</p>
-<p>Use <b>Now Playing</b> in the desktop sound menu to control Listen or any other compatible player while you work, or choose the transport bar <b>Cast</b> button (or <b>Playback → Cast Audio to Device</b>) to send songs, downloaded podcasts, audiobook chapters and live radio straight to Google Cast or AirPlay 2 TVs and speakers via <a href="../casting/">Wireless Casting</a>.</p></div>
+<div><h2>Stream from your own servers, or cast to a speaker.</h2>
+<p>Open <b>Services</b> to stream music directly from your own self-hosted Navidrome or Jellyfin server, or listen to audiobooks by chapter from Audiobookshelf.</p>
+<p>Control playback from <b>Now Playing</b> in the top panel sound menu, or click <b>Cast</b> to send songs, podcasts, audiobooks and live radio to Google Cast or AirPlay 2 speakers and TVs via <a href="../casting/">Wireless Casting</a>.</p></div>
 <a class="shot" href="../../screenshots/tour/listen-services.webp"><img loading="lazy" src="../../screenshots/tour/listen-services.webp" width="1600" height="1000" alt="Listen in dark mode showing Navidrome, Jellyfin and Audiobookshelf personal media servers in Services"></a>
 </section>
 </main>
-<footer><a href="../../apps/#media">More media apps</a><a href="https://github.com/NickHirras/lumenstep-desktop/tree/main/music">Listen guide ↗</a></footer>
+<footer><a href="../../apps/#media">More media apps</a><a href="https://github.com/NickHirras/lumenstep-desktop/tree/main/music">Listen documentation ↗</a></footer>
 </body>
 </html>

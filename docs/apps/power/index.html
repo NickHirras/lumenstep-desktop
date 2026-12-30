@@ -14,12 +14,12 @@
 <header>
 <h1>Power &amp; Stay Awake</h1>
 <p>Separate rules for battery and wall power, Keep Awake for agents and remote work, and an 80% charge limit on supported laptops.</p>
-<div class="links"><a href="#awake">Stay awake and agents</a><a href="#rules">Battery and plug</a><a href="#console">Control from Lumen</a><a href="https://github.com/NickHirras/lumenstep-desktop/blob/main/docs/hig/README.md#battery-power-profiles-and-stay-awake-controls">Power HIG ↗</a></div>
+<div class="links"><a href="#awake">Stay awake and agents</a><a href="#rules">Battery and plug</a><a href="#console">Control from Terminal</a><a href="https://github.com/NickHirras/lumenstep-desktop/blob/main/docs/hig/README.md#battery-power-profiles-and-stay-awake-controls">Power specification ↗</a></div>
 </header>
 <section id="awake">
 <div><h2>Keep agents, builds and SSH running.</h2>
-<p>Click the power indicator in the top panel to choose <strong>Normal</strong>, <strong>Awake</strong> or <strong>Unlocked</strong>. Awake stops idle sleep and still blanks and locks the screen. Unlocked also pauses idle locking, for desktop agents, dashboards or presentations. You can set a time: <strong>30m</strong>, <strong>1h</strong>, <strong>2h</strong>, <strong>Agents</strong> or <strong>∞</strong>.</p>
-<p>By default, an Assistant turn, a desktop tool call, Live Activities, a local coding agent such as Claude Code, Codex, Antigravity or GitHub Copilot, and a plugged-in SSH login hold off sleep. <kbd>Super+L</kbd> still locks right away and clears Unlocked. At 10% battery, unattended stay-awake turns off.</p></div>
+<p>Click the power indicator in the top panel to choose <strong>Normal</strong>, <strong>Awake</strong> or <strong>Unlocked</strong>. <strong>Awake</strong> prevents idle sleep while still blanking and locking your screen. <strong>Unlocked</strong> also pauses idle locking for presentations, dashboards or unattended desktop agents. Pick a duration: <strong>30m</strong>, <strong>1h</strong>, <strong>2h</strong>, <strong>Agents</strong> or <strong>∞</strong>.</p>
+<p>By default, active Assistant tasks, background jobs in Live Activities, local coding agents (Claude Code, Codex, Antigravity, GitHub Copilot) and plugged-in SSH logins hold off idle sleep automatically. <kbd>Super+L</kbd> always locks immediately and clears Unlocked, and unattended stay-awake turns off automatically at 10% battery.</p></div>
 <a class="shot" href="../../screenshots/tour/power.webp"><img src="../../screenshots/tour/power.webp" width="1440" height="900" alt="System Settings Power page beside the top-panel Power popover showing Keep Unlocked for 1 hour, 80% charge limit and live Watt draw"></a>
 </section>
 <section id="rules">
@@ -30,14 +30,14 @@
 </section>
 <section id="console">
 <div><h2>Check and change power from Terminal.</h2>
-<p>Open <code>/power</code> in <a href="../lumen/">Lumen</a> for battery charge, watt draw, health, timers and why sleep is being held. Adjust brightness with <kbd>←</kbd> and <kbd>→</kbd>, press <kbd>a</kbd> for Keep Awake, or <kbd>s</kbd> for Battery Saver.</p>
-<p>Over SSH, run <code>lumen power awake 2h</code>, put <code>/power awake 2h</code> in a <code>/plan</code> or <code>/scene</code>, or ask <code>/diagnose</code> why the battery is draining or what is preventing sleep.</p></div>
+<p>Open <code>/power</code> inside LumenStep’s built-in <a href="../lumen/">Lumen terminal dashboard</a> to monitor battery charge, watt draw, battery health, active timers and what is holding off sleep. Adjust brightness with <kbd>←</kbd> and <kbd>→</kbd>, press <kbd>a</kbd> for Keep Awake, or <kbd>s</kbd> for Battery Saver.</p>
+<p>From any shell or SSH session, run <code>lumen power awake 2h</code> to hold sleep for two hours, or run <code>lumen diagnose</code> to see what is draining the battery or keeping the system awake.</p></div>
 <a class="shot" href="../../screenshots/tour/lumen-power.webp"><img loading="lazy" src="../../screenshots/tour/lumen-power.webp" width="1440" height="900" alt="Lumen console in Terminal showing the live /power dashboard with battery health, 80% limit, Keep Awake status and brightness bars"></a>
 </section>
 <h2>Laptops and desktops.</h2>
 <div class="gallery">
 <article><h3>80% charge limit</h3>
-<p>On laptops that support a charge limit, including ThinkPad, Framework and ASUS systems, turn on <strong>Limit charge to 80%</strong> to slow battery wear when the machine is usually plugged in. The setting stays after a reboot. The system asks for an administrator password.</p></article>
+<p>On laptops that support a charge limit, including ThinkPad, Framework and ASUS systems, turn on <strong>Limit charge to 80%</strong> to slow battery wear when the machine is usually plugged in. The setting persists across reboots.</p></article>
 <article><h3>Battery Saver</h3>
 <p>Turn on <strong>Battery Saver</strong>, or have it start at 15%, 20% or 30%. It dims the screen, turns off keyboard light, switches to Power Saver and shortens idle timers. At 5%, LumenStep locks and suspends before the battery dies.</p></article>
 <article><h3>Desktops without a battery</h3>
