@@ -1,0 +1,98 @@
+{
+  "stairs": [
+    {"stair": 1, "what": "Stop working out of sight", "checks": [
+      {"figure": "explain/300/overview minimized/proc_stat", "max": 0},
+      {"figure": "explain/300/overview minimized/proc_status", "max": 0},
+      {"figure": "explain/300/overview minimized/proc_io", "max": 0},
+      {"figure": "explain/300/overview minimized/proc_fd", "max": 0},
+      {"figure": "explain/300/overview minimized/proc_system", "max": 0},
+      {"figure": "explain/300/overview minimized/sys_drm", "max": 0},
+      {"figure": "explain/300/overview minimized/sys_hwmon", "max": 0},
+      {"figure": "explain/300/overview minimized/sys_power", "max": 0},
+      {"figure": "explain/300/overview minimized/files_opened", "max": 3, "above": "floor/why/files_opened"},
+      {"figure": "explain/300/overview minimized/megapixels_redrawn", "max": 0},
+      {"figure": "explain/300/overview minimized/pictures_sent", "max": 0},
+      {"figure": "explain/300/overview covered/proc_stat", "max": 0},
+      {"figure": "explain/300/overview covered/proc_status", "max": 0},
+      {"figure": "explain/300/overview covered/proc_io", "max": 0},
+      {"figure": "explain/300/overview covered/proc_fd", "max": 0},
+      {"figure": "explain/300/overview covered/proc_system", "max": 0},
+      {"figure": "explain/300/overview covered/sys_drm", "max": 0},
+      {"figure": "explain/300/overview covered/sys_hwmon", "max": 0},
+      {"figure": "explain/300/overview covered/sys_power", "max": 0},
+      {"figure": "explain/300/overview covered/files_opened", "max": 3, "above": "floor/why/files_opened"},
+      {"figure": "explain/300/overview covered/megapixels_redrawn", "max": 0},
+      {"figure": "explain/300/overview covered/pictures_sent", "max": 0},
+      {"figure": "app/300/overview minimized/main_ms", "max": 1.0, "above": "floor/minimized/main_ms"},
+      {"figure": "app/300/overview minimized/worker_ms", "max": 0.7},
+      {"figure": "app/300/overview minimized/wakes", "max": 1.0, "above": "floor/minimized/wakes"},
+      {"figure": "app/300/overview covered/main_ms", "max": 1.0, "above": "floor/covered/main_ms"},
+      {"figure": "app/300/overview covered/worker_ms", "max": 0.7},
+      {"figure": "app/300/overview covered/wakes", "max": 1.0, "above": "floor/covered/wakes"},
+      {"figure": "explain/300/overview minimized by app/proc_stat", "max": 0},
+      {"figure": "explain/300/overview minimized by app/proc_status", "max": 0},
+      {"figure": "explain/300/overview minimized by app/proc_io", "max": 0},
+      {"figure": "explain/300/overview minimized by app/proc_fd", "max": 0},
+      {"figure": "explain/300/overview minimized by app/proc_system", "max": 0},
+      {"figure": "explain/300/overview minimized by app/sys_drm", "max": 0},
+      {"figure": "explain/300/overview minimized by app/sys_hwmon", "max": 0},
+      {"figure": "explain/300/overview minimized by app/sys_power", "max": 0},
+      {"figure": "explain/300/overview minimized by app/files_opened", "max": 3, "above": "floor/why/files_opened"},
+      {"figure": "explain/300/overview minimized by app/megapixels_redrawn", "max": 0},
+      {"figure": "explain/300/overview minimized by app/pictures_sent", "max": 0},
+      {"figure": "app/300/overview minimized by app/main_ms", "max": 1.0, "above": "floor/minimized/main_ms"},
+      {"figure": "app/300/overview minimized by app/worker_ms", "max": 0.7},
+      {"figure": "app/300/overview minimized by app/wakes", "max": 1.0, "above": "floor/minimized/wakes"},
+      {"figure": "app/300/overview paused/main_ms", "max": 1.0, "above": "floor/front/main_ms"},
+      {"figure": "app/300/overview paused/worker_ms", "max": 0.7},
+      {"figure": "app/300/overview paused/wakes", "max": 1.0, "above": "floor/front/wakes"}
+    ]},
+    {"stair": 2, "what": "Read only what the view shows", "checks": [
+      {"figure": "explain/300/services/sys_drm", "max": 0},
+      {"figure": "explain/300/services/sys_hwmon", "max": 0},
+      {"figure": "explain/300/services/sys_thermal", "max": 0},
+      {"figure": "explain/300/services/sys_power", "max": 0},
+      {"figure": "explain/300/services/proc_status", "max": 0},
+      {"figure": "explain/300/services/proc_io", "max": 0},
+      {"figure": "explain/300/services/proc_fd", "max": 0},
+      {"figure": "explain/300/resources/proc_status", "max": 0},
+      {"figure": "explain/300/resources/proc_io", "max": 0},
+      {"figure": "explain/300/resources/proc_fd", "max": 0},
+      {"figure": "explain/300/resources/proc_cmdline", "max": 0},
+      {"figure": "explain/300/processes/sys_drm", "max": 0},
+      {"figure": "explain/300/processes/sys_hwmon", "max": 0}
+    ]},
+    {"stair": 3, "what": "A sampler that keeps files open", "checks": [
+      {"figure": "sampler/300/cpu_us", "max": 2000},
+      {"figure": "sampler/300/files_opened", "max": 100},
+      {"figure": "sampler/300/allocations", "max": 100},
+      {"figure": "sampler/300/files_left_open", "report": true},
+      {"figure": "sampler/300/growth_bytes", "max": 65536},
+      {"figure": "sampler/3000/cpu_us", "max": 16000},
+      {"figure": "soak/sampler/failed", "equals": null},
+      {"figure": "sanitize/address", "max": 0},
+      {"figure": "sanitize/undefined", "max": 0}
+    ]},
+    {"stair": 4, "what": "Smaller snapshots", "checks": [
+      {"figure": "sampler/300/kept_60_bytes", "max": 1258291},
+      {"figure": "sampler/3000/kept_60_bytes", "max": 9751756},
+      {"figure": "settled/300/pss", "max": 5.0, "above": "floor/front/memory/pss"}
+    ]},
+    {"stair": 5, "what": "Draw only what changed", "checks": [
+      {"figure": "explain/300/overview/megapixels_redrawn", "max": 0.2},
+      {"figure": "explain/300/overview/pictures_sent", "max": 1},
+      {"figure": "app/300/overview/cpu_ms", "max": 3.8, "above": "floor/front/cpu_ms"}
+    ]},
+    {"stair": 6, "what": "A long list", "checks": [
+      {"figure": "app/3000/processes/main_ms", "max": 8, "above": "floor/front/main_ms"},
+      {"figure": "explain/3000/processes/allocations", "max": 3000}
+    ]},
+    {"stair": 7, "what": "Stays well", "checks": [
+      {"figure": "soak/survived", "equals": true},
+      {"figure": "soak/complaints", "max": 0},
+      {"figure": "soak/private_growth_second_half", "max": 1.0},
+      {"figure": "soak/files_last", "max": 2, "above": "soak/files_first"},
+      {"figure": "busy_hands/stalls/longest_ms", "max": 100}
+    ]}
+  ]
+}

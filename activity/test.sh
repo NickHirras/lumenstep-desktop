@@ -6,7 +6,7 @@ trap 'echo "Activity test failed at line $LINENO" >&2' ERR
 if [[ ${1:-} != session ]]; then
     cd "$(dirname "$0")/.."
     out=build/activity
-    mkdir -p "$out"
+    mkdir -p "$out/LumenMenus.bundle"
     rm -f "$out/passed"
     test -f build/Lumen.theme/Lumen || { echo "Build Lumen.theme first" >&2; exit 1; }
     drm=$(mktemp -d)
@@ -19,12 +19,21 @@ if [[ ${1:-} != session ]]; then
         -e WLR_RENDERER=pixman -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 \
         -v "$PWD/desktop:/desktop:ro" -v "$PWD/kit:/work/kit:ro" -v "$PWD/activity:/work/activity:ro" \
         -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" -v "$PWD/$out:/work/build/activity" \
+        -v "$PWD/desktop:/work/desktop:ro" -v "$PWD/build/activity/LumenMenus.bundle:/opt/LumenMenus.bundle" \
         "${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}" bash -ec '
         cd /work
         bash activity/build.sh
+        bash desktop/build-menus
         gcc $(gnustep-config --objc-flags) -std=gnu11 -Wall -Werror=implicit-function-declaration \
-            -Iactivity -o /tmp/activity-tests activity/{tests,ProcSampler,SystemSensors}.m $(gnustep-config --gui-libs)
+            -Iactivity -Ikit -o /tmp/activity-tests activity/{tests,Figures,ProcSampler,SystemSensors}.m \
+            $(gnustep-config --gui-libs) \
+            $(pkg-config --cflags --libs gio-2.0)
         /tmp/activity-tests
+        LUMEN_TEST_BUS=1 dbus-run-session -- python3 -B activity/systemd-stand-in.py /tmp/activity-tests services
+        # What the bench counts with, and the window it covers with, for the checks of a monitor out of sight.
+        gcc -O2 -Wall -fPIC -shared -o /tmp/bench-shim.so activity/bench-shim.c
+        gcc $(gnustep-config --objc-flags) -std=gnu11 -Wall -Iactivity -o /tmp/bench-floor activity/bench-floor.m \
+            $(gnustep-config --gui-libs)
         python3 -m json.tool /tmp/activity-snapshot-test.json >/dev/null
 
         source activity/fixtures.sh
@@ -42,7 +51,7 @@ if [[ ${1:-} != session ]]; then
             LUMEN_ACTIVITY_PROC_ROOT=/tmp/sim-proc \
             LUMEN_ACTIVITY_SERVICES_FILE=/tmp/sim-services.tsv \
             LUMEN_ACTIVITY_EXPORT_DIR=/tmp/exports \
-            timeout 150 dbus-run-session -- /opt/lumen/labwc-native \
+            timeout 240 dbus-run-session -- /opt/lumen/labwc-native \
             -C /tmp/config -S "bash /work/activity/test.sh session" 2>build/activity/labwc.log'
     if ! test -s "$out/passed"; then
         tail -n 30 "$out"/{labwc,activity}.log
@@ -53,6 +62,7 @@ if [[ ${1:-} != session ]]; then
 fi
 
 trap '/opt/lumen/labwc-native --exit' EXIT
+SECONDS=0
 cd /work/build/activity
 export PATH="/opt/lumen:$PATH"
 export LUMEN_ACTIVITY_APP="$PWD/LumenActivity.app/LumenActivity"
@@ -136,8 +146,15 @@ sleep 2.5
 shot overview
 probe tree
 grep -q 'panel Memory .* CPU, user ' tree
-grep -q 'list box Processes by CPU, descending' tree
-grep -q '^entry Find processes .*FOCUSED' tree
+# Figures are read aloud afresh at every reading, with no hand on the window.
+readings() { grep -o 'Last [0-9]* readings' "$1"; }
+sleep .6
+probe tree-later
+[[ $(readings tree) != "$(readings tree-later)" ]]
+grep -q 'list box Processes, apps first, by CPU' tree
+# The keyboard starts in the list, and letters go on to the search.
+grep -q '^list item .*SELECTED FOCUSED' tree
+! grep -q '^entry .*FOCUSED' tree || exit 1
 wtype "pid:$dummy" -s 250
 probe tree-launch-filter
 grep -q "^list item .* PID $dummy, " tree-launch-filter
@@ -145,9 +162,10 @@ test "$(grep -c '^list item ' tree-launch-filter)" -eq 1
 wtype -k Escape -s 300
 probe tree-after-escape
 grep -q '^list item .*SELECTED FOCUSED' tree-after-escape
-shortcut 2
+shortcut 3
+shortcut 1
 probe tree-processes-focus
-grep -q '^entry Find processes .*FOCUSED' tree-processes-focus
+grep -q '^list item .*SELECTED FOCUSED' tree-processes-focus
 shot processes-focus
 wtype "pid:$dummy" -s 250
 probe tree-processes-filter
@@ -168,11 +186,11 @@ right=$!
 shortcut f
 wtype seesaw -s 500
 order() { probe tree-order; sed -n 's/^list item seesaw-\([a-z]*\),.*/\1/p' tree-order | paste -sd' '; }
-for x in 400 404 408; do echo "$x 350" >&3; sleep .1; done
+for x in 400 404 408; do echo "$x 534" >&3; sleep .1; done
 held=$(order)
 [[ $held == 'left right' || $held == 'right left' ]]
 for i in {1..14}; do
-    echo "$((400 + i % 2 * 6)) 350" >&3
+    echo "$((400 + i % 2 * 6)) 534" >&3
     sleep .2
     now=$(order)
     [[ $now == "$held" ]] || { echo "Rows moved under the pointer: $held, then $now" >&2; exit 1; }
@@ -188,37 +206,38 @@ shortcut f
 wtype -k Escape -s 300
 # Keep a menu open through multiple live updates. No process row may
 # paint over the choices. Exercise both keyboard selection and Clear.
-click 790 274 .4
-grim -g '733,345 200x40' menu-open.png
+click 986 226 .4
+grim -g '930,300 120x30' menu-open.png
 sleep .6
-grim -g '733,345 200x40' menu-still.png
+grim -g '930,300 120x30' menu-still.png
 cmp menu-open.png menu-still.png
 wtype -k Home -k Down -k Return -s 300
 probe tree-scope
 grep -q '^button My processes SELECTED' tree-scope
-click 930 274 .5
+click 1130 226 .5
 shot sort-menu
-wtype -k Home -k Down -k Return -s 300
+wtype -k Home -k Down -k Down -k Return -s 300
 probe tree-memory
 grep -q 'list box Processes by Memory, descending' tree-memory
-click 676 274
-click 360 350
+click 1246 226
+click 360 564
 # Exercise Power column sort and live discharging ~W attribution.
 echo 0 >/tmp/sim-sys/class/power_supply/AC/online
 echo Discharging >/tmp/sim-sys/class/power_supply/BAT0/status
 echo 14500000 >/tmp/sim-sys/class/power_supply/BAT0/power_now
-click 1028 314 .5
+click 1015 494 .5
 probe tree-power
 grep -q 'list box Processes by Power, descending' tree-power
-grep -q 'Power ~\|Power <0.1 W' tree-power
+grep -q 'estimated power ~\|estimated power <0.1 W' tree-power
 wtype -k Home -s 150 -k Return -s 350
 shot power-battery
 wtype -k Escape -s 250
 echo 1 >/tmp/sim-sys/class/power_supply/AC/online
 echo Charging >/tmp/sim-sys/class/power_supply/BAT0/status
 echo 31800000 >/tmp/sim-sys/class/power_supply/BAT0/power_now
-# A PID sort makes insertion and removal above the selection deterministic.
-click 775 314
+# A PID sort of the flat list makes insertion and removal above the selection deterministic.
+shortcut g
+click 720 494
 probe tree-sort
 grep -q 'list box Processes by PID, ascending' tree-sort
 wtype -k Home -s 100
@@ -243,7 +262,7 @@ shot tree-mode
 shortcut g
 sleep .35
 probe tree-grouped
-grep -q 'processes, CPU ' tree-grouped
+grep -q 'processes, CPU .*collapsed' tree-grouped
 shot grouped-mode
 shortcut g
 sleep .3
@@ -263,6 +282,7 @@ grep -q '^list item .*sleep' tree-ended
 ! grep -q '^list item .*SELECTED' tree-ended || exit 1
 shortcut f
 wtype -k Escape -s 300
+shortcut g
 
 find_pid "$dummy"
 shortcut u
@@ -278,7 +298,7 @@ grep -q 'Show Process Details' tree-folded
 ! grep -q '^button Copy Info' tree-folded || exit 1
 grep -q "^list item .* PID $dummy, .* SELECTED FOCUSED" tree-folded
 shot details-folded
-for point in '1384 580' down '1300 580' up '1500 900'; do echo "$point" >&3; sleep .14; done
+for point in '1384 646' down '1300 580' up '1500 900'; do echo "$point" >&3; sleep .14; done
 probe tree-unfolded
 grep -q 'Resize Process Details' tree-unfolded
 grep -q '^button Copy Info' tree-unfolded
@@ -294,14 +314,14 @@ wtype -k Escape -s 250 -k F9 -s 400
 probe tree-wide
 grep -q 'Resize Process Details' tree-wide
 grep -q "^list item .* PID $dummy, .* SELECTED FOCUSED" tree-wide
-click 1145 838
+click 1240 790
 timeout 3 wl-paste -n </dev/null | grep -q "sleep (PID $dummy,"
 sleep .65
 shortcut k
 shot review
 # Quit… and Force Quit… only open a review, and asking a process to quit is not a loss: nothing is red.
-no_red review 60x26+999+671
-no_red review 96x26+1072+671
+no_red review 60x26+968+671
+no_red review 96x26+1062+671
 no_red review 70x24+713+197
 probe tree-review
 grep -q '^dialog Quit sleep?' tree-review
@@ -328,10 +348,10 @@ grep -q '^dialog Force Quit python3?' tree-force
 shot force
 # Force Quit confirms a loss. It is the one red fill, at the trailing edge beside Cancel.
 awk -v share="$(red force 110x24+671+197)" 'BEGIN { exit !(share > 0.6) }'
-no_red force 96x26+1072+671
+no_red force 96x26+1062+671
 wtype -k Escape -s 300
 kill -0 "$stubborn"
-click 1330 838 .4
+click 1320 838 .4
 probe tree-force-pointer
 grep -q '^dialog Force Quit python3?' tree-force-pointer
 confirm
@@ -363,51 +383,30 @@ grep -q 'Select a process first' tree-empty
 wtype -k Escape -s 350
 shortcut r
 
-# A real seat socket with a synthetic model and no inference or model downloads.
-PYTHONPATH=/desktop python3 -B - <<'PYMODEL' &
-import json, socket
-from pathlib import Path
-from capture_cli import endpoint
-listener = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
-listener.bind(str(endpoint('console')))
-listener.listen()
-while True:
-    client, _ = listener.accept()
-    with client:
-        command = json.loads(client.recv(4096))['argv']
-        result = {}
-        if command == ['_model_status']:
-            if not Path('/tmp/model-released').exists():
-                result = dict(name='Qwen 3 · 4B', device='Vulkan · renderD128', remaining=212,
-                              busy=Path('/tmp/model-busy').exists(), instance='test-worker')
-                if not Path('/tmp/model-missing').exists():
-                    result.update(ram_mib=1536.5, vram_mib=768, tokens_per_second=12.5,
-                                  requests=3, last_used=42, fallback='GPU 1 unavailable')
-        elif command == ['_model_unload', 'test-worker']:
-            assert not Path('/tmp/model-busy').exists()
-            Path('/tmp/model-released').touch()
-            result = dict(unloaded=True)
-        client.send(json.dumps(dict(result=result)).encode())
-PYMODEL
+# The shell's end of the socket, with a synthetic model and no inference or model downloads.
+python3 -B /work/activity/shell-fixture.py 2>shell.log &
 model_service=$!
 touch /tmp/model-busy
-# Switch to Resources via tab click and verify GPU, Thermals, Fans, Disk, Network, Power, PSI
-click 500 226 .4
+# Switch to System via tab click and verify GPU, Thermals, Fans, Disk, Network, Power, PSI
+click 390 226 .6
 probe tree-resources
-grep -q 'GPU 0 .*Utilization 61.0%, VRAM 1.00 GiB of 4.00 GiB.*GPU 1 .*Utilization 42.0%' tree-resources
+grep -q 'GPU 0 .*Utilization, 61.0%.*VRAM, .*1.00 GiB of 4.00 GiB.*GPU 1 .*Utilization, 42.0%' tree-resources
 grep -q 'CPU (Tctl)' tree-resources
 grep -q '3,320 RPM\|3320 RPM' tree-resources
 grep -q 'Disk I/O' tree-resources
 grep -q 'Network' tree-resources
-grep -q 'Power: Battery 74%' tree-resources
-grep -q 'Pressure Normal:' tree-resources
+grep -q '^panel Power. Battery 74%' tree-resources
+grep -q 'System pressure, Normal' tree-resources
 grep -q 'Qwen 3 .*4B .*In use' tree-resources
 grep -q 'On-device AI .*Vulkan' tree-resources
 grep -q 'RAM 1536.5 MiB.*VRAM 768.0 MiB' tree-resources
 grep -q 'Speed 12.5 tokens/s' tree-resources
 grep -q '3 completed requests.*Last used 42 s ago' tree-resources
 grep -q 'Fallback: GPU 1 unavailable' tree-resources
-click 1300 285 .4
+sleep .6
+probe tree-resources-later
+[[ $(readings tree-resources) != "$(readings tree-resources-later)" ]]
+click 1316 285 .4
 test ! -e /tmp/model-released
 rm /tmp/model-busy
 sleep .6
@@ -435,7 +434,7 @@ sleep .35
 rm /tmp/exports/activity-snapshot-*.json
 shortcut p
 sleep .6
-click 1300 285 .6
+click 1316 285 .6
 test -e /tmp/model-released
 probe tree-unloaded
 ! grep -q 'button Unload Model' tree-unloaded || exit 1
@@ -463,12 +462,14 @@ timeout 3 wl-paste -n </dev/null | grep -q 'Activity Monitor'
 shortcut 0
 sleep .5
 
-# Exercise Services tab (Ctrl+4)
-shortcut 4
+# Exercise Services tab (Ctrl+3)
+shortcut 3
 sleep .6
 probe tree-services
 grep -q 'pipewire.service' tree-services
 grep -q 'backup-sync.service' tree-services
+        # A list that is not live says when it was read.
+        grep -q 'Read [0-9]*[0-9]:[0-9][0-9]:[0-9][0-9]' tree-services
 shot services
 wtype "pipewire" -s 300
 probe tree-services-filter
@@ -476,8 +477,8 @@ grep -q 'pipewire.service' tree-services-filter
 ! grep -q 'NetworkManager.service' tree-services-filter || exit 1
 wtype -k Escape -s 250
 
-# Back to Resources for Dark mode + Pause/Resume history assertions
-shortcut 3
+# Back to System for Dark mode + Pause/Resume history assertions
+shortcut 2
 sleep .5
 echo "dark 4263eb 1" > "$XDG_RUNTIME_DIR/lumen-appearance"
 sleep .55
@@ -496,10 +497,10 @@ sleep .6
 probe tree-held
 grep '^label Paused .*Last .*samples' tree-paused > paused-label
 grep -Fx -f paused-label tree-held
-grep -q 'GPU 0 .*Utilization 61.0%' tree-held
+grep -q 'GPU 0 .*Utilization, 61.0%' tree-held
 shortcut r
 probe tree-manual
-grep -q 'GPU 0 .*Utilization 0.0%' tree-manual
+grep -q 'GPU 0 .*Utilization, 0.0%' tree-manual
 shortcut p
 probe tree-resumed
 python3 - <<'PYTEST'
@@ -508,16 +509,16 @@ def samples(name):
     return int(re.search(r'Last (\d+) samples? ', open(name).read()).group(1))
 assert samples('tree-resumed') < samples('tree-paused')
 PYTEST
-shortcut 2
+shortcut 1
 shortcut i
 shortcut p
 wtype -k F7 -s 400
 echo "240 431" >&3
 sleep .2
-grim -g '120,285 175x140' first.png
+grim -g '140,315 175x130' first.png
 for i in {1..26}; do echo scroll-down >&3; sleep .03; done
 sleep .3
-grim -g '120,285 175x140' last.png
+grim -g '140,315 175x130' last.png
 ! cmp -s first.png last.png || exit 1
 echo "950 900" >&3
 wtype -k Home -k F10 -s 500
@@ -536,7 +537,7 @@ wtype -k Escape -s 250
 probe tree-back
 grep -q "^list item .*SELECTED FOCUSED" tree-back
 rm /tmp/model-released
-shortcut 3
+shortcut 2
 probe tree-paused-model
 ! grep -q "button Unload Model" tree-paused-model || exit 1
 shortcut p
@@ -549,6 +550,262 @@ grim -g '100,100 320x540' compact-gpu.png
 shortcut w
 wait "$pid"
 
+# Out of sight, nothing is read. On return a reading comes at once and the
+# charts start a new series. The interval is long, so what arrives within a
+# second of a return did not come from the timer.
+reads() {
+    python3 -B -c 'import sys; sys.path.insert(0, "/work/activity"); from bench import counts
+print(sum(n for kind, n in counts("/tmp/counts-sight").items() if kind.startswith(("proc_", "sys_"))))'
+}
+nothing_read() {
+    sleep 1
+    local before
+    before=$(reads)
+    sleep 6
+    [[ $(reads) == "$before" ]] || { echo "Read while $1: $before, then $(reads)" >&2; exit 1; }
+}
+# By title: the app's own Minimize also shows a small window of the toolkit's under the same app.
+window() { wlrctl toplevel "$1" "${2:-title:Activity Monitor}"; }
+series() { probe tree-sight; grep -q "^label .*Last $1 samples\? " tree-sight; }
+# A return: something is read at once, and the series starts over.
+returns() {
+    local before
+    before=$(reads)
+    "$@"
+    sleep 1.5
+    (( $(reads) > before )) || { echo "Nothing read after: $*" >&2; exit 1; }
+}
+two_samples() { for _ in 1 2; do shortcut r; sleep .5; done; }
+LD_PRELOAD=/tmp/bench-shim.so LA_BENCH_COUNTS=/tmp/counts-sight WAYLAND_DEBUG=client launch -Interval 5 -View resources
+sleep 1.5
+# With the search focused, its caret must not go on blinking where nobody can see it.
+drawn() { grep -c -- '-> wl_surface.*\.commit' activity.log; }
+shortcut 1
+shortcut f
+window minimize
+sleep 1
+pictures=$(drawn)
+sleep 2
+[[ $(drawn) == "$pictures" ]] || { echo 'Drew while minimized' >&2; exit 1; }
+window focus
+sleep .5
+shortcut 2
+sleep .5
+two_samples
+series 2
+window minimize
+nothing_read 'minimized by the compositor'
+returns window focus
+series 0
+# The timer runs again.
+sleep 5
+series 1
+
+two_samples
+shortcut m
+nothing_read 'minimized by its own Window menu'
+returns window focus
+series 0
+
+cover() {
+    /tmp/bench-floor -GSTheme /work/build/Lumen.theme -GSBackend libgnustep-wayland -GSSuppressAppIcon YES \
+        -NSInterfaceStyleDefault NSWindows95InterfaceStyle -NSMenuInterfaceStyle NSWindows95InterfaceStyle \
+        >>cover.log 2>&1 &
+    covering=$!
+    for _ in {1..50}; do
+        if window find app_id:bench-floor; then break; fi
+        sleep .1
+    done
+    window maximize app_id:bench-floor
+    window focus app_id:bench-floor
+}
+uncover() { kill "$covering"; wait "$covering" || true; }
+two_samples
+cover
+nothing_read 'covered whole'
+returns uncover
+series 0
+
+# Paused stays paused over a round trip, with the same held reading, and costs no reading.
+two_samples
+shortcut p
+nothing_read 'paused'
+probe tree-sight
+grep '^label Paused .*Last .*samples' tree-sight >sight-paused
+grep '^panel .*GPU 0 ' tree-sight >sight-gpu
+window minimize
+nothing_read 'paused and minimized'
+window focus
+nothing_read 'paused, back in sight'
+probe tree-sight
+grep -Fx -f sight-paused tree-sight
+grep -Fx -f sight-gpu tree-sight
+returns shortcut p
+series 0
+
+# A selection, its details and a review are as they were.
+sleep 300 &
+chosen=$!
+shortcut 1
+shortcut r
+find_pid "$chosen"
+wtype -k Return -s 600
+probe tree-sight
+grep -q '^button Copy Info' tree-sight
+shortcut k
+probe tree-sight
+grep -q '^dialog Quit sleep?' tree-sight
+window minimize
+nothing_read 'minimized with a review open'
+window focus
+sleep .5
+probe tree-sight
+grep -q '^dialog Quit sleep?' tree-sight
+grep -q '^button Cancel .*FOCUSED' tree-sight
+wtype -k Escape -s 500
+probe tree-sight
+grep -q "^list item .* PID $chosen, .* SELECTED" tree-sight
+grep -q '^button Copy Info' tree-sight
+grep -q "^entry Find processes" tree-sight
+kill -0 "$chosen"
+kill "$chosen"
+shortcut w
+wait "$pid"
+
+# The first reading after a return cannot tell who is active. A selected process
+# that was listed as active stays listed and selected until the next one can.
+python3 -c 'import time
+while True:
+    until = time.time() + .005
+    while time.time() < until: pass
+    time.sleep(.095)' &
+ticking=$!
+launch -Interval 5 -View processes
+sleep .5
+click 986 226 .4
+wtype -k Home -k Down -k Down -k Return -s 300
+shortcut r
+find_pid "$ticking"
+window minimize
+sleep 1
+window focus
+sleep 1
+probe tree-sight
+grep -q '^button Active SELECTED' tree-sight
+grep -q "^list item .* PID $ticking, .* SELECTED" tree-sight
+kill "$ticking"
+shortcut w
+wait "$pid"
+
+# A view reads what it shows and no more. The interval is long, so what arrives within a second or two of a
+# change of view did not come from the timer.
+opened() {
+    python3 -B -c 'import sys; sys.path.insert(0, "/work/activity"); from bench import counts
+found = counts("/tmp/counts-sight")
+print(*(found["proc_" + kind if kind in ("status", "io", "fd", "cmdline") else "sys_" + kind] for kind in sys.argv[1:]))' "$@"
+}
+never() { [[ -z $(opened "$@" | tr -d ' 0') ]] || { echo "Read without need: $* $(opened "$@")" >&2; exit 1; }; }
+has() { for kind; do (( $(opened "$kind") > 0 )) || { echo "Not read: $kind" >&2; exit 1; }; done; }
+exported() {
+    rm -f /tmp/exports/activity-snapshot-*.json
+    shortcut e
+    sleep "$1"
+    python3 -B - "${@:2}" <<'PYEXPORT'
+import glob, json, sys
+report, = [json.load(open(path)) for path in glob.glob('/tmp/exports/activity-snapshot-*.json')]
+if sys.argv[1:]:
+    missing = report['notRead']
+    assert set(sys.argv[1:]) <= set(missing), missing
+    for part in {'gpus', 'temperatures', 'power', 'disk', 'network', 'pressure'} & set(missing):
+        assert report[part] is None, (part, report[part])
+else:
+    assert 'notRead' not in report, report['notRead']
+    assert report['gpus'] and report['temperatures'] and report['power']['hasBattery'] and report['pressure'], report
+    assert report['disk'] and report['network'] and 'null' not in json.dumps([report['disk'], report['network']]), report
+    assert any(p['user'] and p['commandLine'] for p in report['processes'])
+PYEXPORT
+}
+context() {
+    python3 -B - "$1" <<'PYBUS'
+import sys
+sys.path.insert(0, '/desktop')
+from types import SimpleNamespace
+from lumen_mcp import MCPController
+found = MCPController._dbus_app_mcp_get_context(SimpleNamespace(), 'org.lumenstep.activity')
+assert found and found['ok'], found
+assert found.get('not_read', []) == sys.argv[1].split(), found
+assert found['top_processes'] and found['process_count'] > 0, found
+PYBUS
+}
+export LD_PRELOAD=/tmp/bench-shim.so LA_BENCH_COUNTS=/tmp/counts-sight LUMEN_APP_ID=org.lumenstep.activity
+rm -f /tmp/counts-sight
+launch -Interval 5 -View services
+sleep 1
+shortcut r
+sleep .5
+never status io fd drm hwmon thermal power
+context processActivity
+# Another view is read for at once, and told its rates by a second reading soon after.
+shortcut 2
+sleep 1.2
+has drm hwmon thermal power
+never status io fd
+probe tree-needs
+grep -q 'GPU 0 .*Utilization, [0-9]' tree-needs
+grep -q '^panel Disk.*R [0-9].*W [0-9]' tree-needs
+grep -q '^panel Network.*↓ [0-9]' tree-needs
+grep -q 'System pressure, Normal' tree-needs
+! grep -q 'not read in this snapshot' tree-needs || exit 1
+context 'processActivity commands'
+shortcut 1
+sleep 1.2
+has status io fd
+context ''
+probe tree-needs
+grep -q '^list item .*lumen.*estimated power' tree-needs
+# The summary takes the sensors and the graphics cards' among them. Folded, it takes none of that.
+click 280 266 .5
+drm=$(opened drm)
+shortcut r
+sleep .5
+[[ $(opened drm) == "$drm" ]] || { echo 'The folded summary read the graphics cards' >&2; exit 1; }
+click 280 266 .8
+(( $(opened drm) > drm )) || { echo 'The summary opened and read nothing' >&2; exit 1; }
+# A report is about the whole computer, whichever view is in front.
+shortcut 3
+sleep .8
+exported 1.6
+# One held in the Flight Recorder says what it left out, here and in the report.
+shortcut r
+sleep .5
+shortcut r
+sleep .5
+shortcut p
+wtype -M ctrl -k bracketleft -m ctrl -s 300
+exported .4 processActivity gpus temperatures power disk network pressure
+shortcut 2
+probe tree-needs
+grep -q '^label Paused .*Not read in this snapshot: temperatures and fans' tree-needs
+grep -q 'not read in this snapshot' tree-needs
+# Back at the latest, the view is read for even while paused.
+wtype -M ctrl -k bracketright -m ctrl -s 1300
+probe tree-needs
+grep -q '^label Paused ' tree-needs
+! grep -qi 'not read in this snapshot' tree-needs || exit 1
+grep -q 'GPU 0 .*Utilization, [0-9]' tree-needs
+grep -q '^panel Disk.*R [0-9].*W [0-9]' tree-needs
+shortcut w
+wait "$pid"
+rm -f /tmp/counts-sight
+launch -Interval 5 -View resources
+sleep 1
+never status io fd
+# Its own, which it reads as it starts.
+(( $(opened cmdline) <= 1 )) || { echo 'System read command lines' >&2; exit 1; }
+shortcut w
+wait "$pid"
+unset LD_PRELOAD LA_BENCH_COUNTS LUMEN_APP_ID
+
 # Test 200% text scale, Reduced Motion, suspended dGPU, and Fahrenheit units
 echo suspended >/tmp/drm/card0/device/power/runtime_status
 LUMEN_REDUCED_MOTION=YES launch -LumenTextScale 2 -LumenTouch YES -View resources -TemperatureUnit F
@@ -556,24 +813,25 @@ sleep 1.25
 wtype -k Page_Down -k Page_Down -s 400
 shot scaled-gpu
 probe tree-scaled
-grep -q 'GPU 0 .*Suspended.*GPU 1 .*VRAM 320.0 MiB of 512.0 MiB.*FOCUSED' tree-scaled
+grep -q 'GPU 0 .*Suspended.*GPU 1 .*VRAM, .*320.0 MiB of 512.0 MiB' tree-scaled
+grep -q '^button Processor .*FOCUSED' tree-scaled
 grep -q '°F' tree-scaled
 # Losing access to all counters must leave the system sample usable.
 mv /tmp/drm/card0 /tmp/drm/removed0
 mv /tmp/drm/card1 /tmp/drm/removed1
 shortcut r
 probe tree-removed
-grep -q 'panel Memory .*GPU metrics unavailable' tree-removed
+grep -q '^panel Graphics.*GPU metrics unavailable' tree-removed
 mv /tmp/drm/removed0 /tmp/drm/card0
 shortcut r
 probe tree-returned
 grep -q 'GPU 0 .*Suspended' tree-returned
 shortcut 1
 probe tree-overview-return
-grep -q '^entry Find processes .*FOCUSED' tree-overview-return
+grep -q '^list item .*SELECTED FOCUSED' tree-overview-return
 shot scaled
 shortcut w
 wait "$pid"
 kill "$model_service"
 ! grep -iE 'exception|unrecognized selector' activity.log || exit 1
-echo 'Verified native Wayland, telemetry, Flight Recorder, Tree, Grouping, Services, exports, accessibility, review and clean exit' >passed
+echo "Verified native Wayland, telemetry, Flight Recorder, Tree, Grouping, Services, exports, accessibility, review and clean exit" "($SECONDS s)" >passed

@@ -92,6 +92,9 @@
     }
     [self setNeedsDisplay:YES];
 }
+// The cell fills its frame, but the corners are round. What is behind them has
+// to be drawn first, or each new border adds to the one before.
+- (BOOL)isOpaque { return NO; }
 - (BOOL)isSearchMode { return barSearchMode; }
 - (BOOL)lmIsSearchField { return barSearchMode; }
 - (void)setLeadingIcon:(NSInteger)symbol {
@@ -198,6 +201,10 @@
     [super viewWillMoveToWindow:newWindow];
 }
 - (void)configure:(NSString *)name label:(NSString *)label selected:(BOOL)selected palette:(LMPalette)colors {
+    // Windows say this again at every layout, mostly with nothing new.
+    BOOL same = [name isEqual:command] && [label isEqual:[self title]] && marked == selected &&
+        !memcmp(&palette,&colors,sizeof(palette));
+    if (same) return;
     if (![name isEqual:command]) { [command release]; command = [name copy]; [self setToolTip:name]; }
     if (![label isEqual:[self title]]) [self setTitle:label];
     marked = selected;

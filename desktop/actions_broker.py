@@ -36,8 +36,9 @@ try:
     gi.require_version('Dbusmenu', '0.4')
     gi.require_version('Gtk', '3.0')
     from gi.repository import Dbusmenu, Gio, GLib, Gtk
+    from registrar import LUMEN, look_again
 except (ImportError, ValueError):  # pragma: no cover - headless unit env without GTK
-    Dbusmenu = Gio = GLib = Gtk = None
+    Dbusmenu = Gio = GLib = Gtk = LUMEN = look_again = None
 
 try:
     from native_panel import label as clean_menu_label, shortcut as format_shortcut
@@ -1302,6 +1303,7 @@ class AppMenuSession:
         self.groups = {}
         self.actions = {}
         self.watch_id = 0
+        self.asking = 0
         self.connections = []
         self.observed = {}
         self.disconnected = False
@@ -1325,6 +1327,8 @@ class AppMenuSession:
             obj_path = str(entry[4])
             self.client = Dbusmenu.Client.new(self.bus_name, obj_path)
             self._listen(self.client, 'root-changed', 'layout-updated')
+            if obj_path == LUMEN:
+                self.asking = GLib.timeout_add_seconds(1, self._ask)
         else:
             _, _, _, bus_name, path, app_menu, app_path, win_path = entry
             self.model = Gio.Menu()
@@ -1343,6 +1347,11 @@ class AppMenuSession:
         for sig in signals:
             self.connections.append((obj, obj.connect(sig, self._changed)))
 
+    def _ask(self):
+        """Have a LumenStep app look at its commands again while they show. It does not on its own."""
+        look_again(self.desktop.global_menu.bus, self.bus_name, 0)
+        return True
+
     def _vanished(self, *_):
         self.disconnected = True
         self.actions.clear()
@@ -1354,6 +1363,9 @@ class AppMenuSession:
             self.on_change()
 
     def stop(self):
+        if self.asking:
+            GLib.source_remove(self.asking)
+            self.asking = 0
         if self.watch_id and Gio is not None:
             Gio.bus_unwatch_name(self.watch_id)
             self.watch_id = 0
@@ -1429,7 +1441,7 @@ class AppMenuSession:
                 children = child.get_children()
                 is_sub = child.property_get('children-display') == 'submenu' or bool(children)
                 if is_sub:
-                    if not children and depth == 0:
+                    if not children and depth == 0 and not self.asking:
                         try:
                             child.send_about_to_show(None, None)
                         except Exception:

@@ -24,8 +24,19 @@ INTERFACE = Gio.DBusNodeInfo.new_for_xml('''
 # whichever of its windows has the focus, not on the one the menu came from.
 ELECTRON = '/com/canonical/menu/'
 QT = '/MenuBar/'
+# Where desktop/LumenMenus.m puts the menu of an app that has it.
+LUMEN = '/org/lumenstep/MenuBar'
 
 OWNER_FLAGS = Gio.BusNameOwnerFlags.ALLOW_REPLACEMENT | Gio.BusNameOwnerFlags.REPLACE
+
+
+def look_again(bus, name, item):
+    """Have a LumenStep app validate one of its menus, 0 for all. What changed comes as the menu's own signals.
+
+    Not through Dbusmenu's client, which still sends it after the client is gone.
+    """
+    bus.call(name, LUMEN, 'com.canonical.dbusmenu', 'AboutToShow', GLib.Variant('(i)', (item,)), None,
+             Gio.DBusCallFlags.NO_AUTO_START, 1000, None, None)
 
 
 def shape(item):

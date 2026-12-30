@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "ProcSampler.h"
+#import "Figures.h"
 #import "../kit/LumenChart.h"
+#include <errno.h>
+#include <linux/sched.h>
 #include <signal.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include <assert.h>
@@ -107,6 +111,143 @@ static void testCommandsThatAreNotUTF8(void) {
         kill(child,SIGKILL);
         waitpid(child,NULL,0);
     }
+}
+
+// The numbers in a made-up list of processes are not real ones. A command on
+// one would reach whatever really has that number, so none runs.
+static void testRecordingsRefuseCommands(void) {
+    pid_t child = fork();
+    if (!child) { pause(); _exit(0); }
+    LAProcSampler *sample = advance([[[LAProcSampler alloc] init] autorelease]);
+    LAProcessEntry *entry = find(sample,child);
+    int before = getpriority(PRIO_PROCESS,child);
+    assert(!setenv("LUMEN_ACTIVITY_PROCESS_ROOT","/tmp/lumen-no-such-processes",1));
+    int signals[] = {SIGTERM, SIGKILL, SIGSTOP, SIGCONT};
+    for (int i=0; i<4; i++) {
+        NSString *error = nil;
+        assert(![[LAProcessReview alloc] initWithEntry:entry signal:signals[i] error:&error]);
+        assert([error isEqual:@"These processes are a recording, so nothing was changed."]);
+    }
+    assert([[LAProcessReview setNice:19 forEntry:entry] hasSuffix:@"nothing was changed."]);
+    assert(!unsetenv("LUMEN_ACTIVITY_PROCESS_ROOT"));
+    assert(getpriority(PRIO_PROCESS,child) == before);
+    assert(!waitpid(child,NULL,WNOHANG) && [entry stillMatches]);
+    kill(child,SIGKILL);
+    waitpid(child,NULL,0);
+}
+
+// A program called sleep, with a number of its own or with this one, which another process had. The second needs a
+// container that lets us choose, and gives 0 where that is not allowed.
+static pid_t sleeper(pid_t number) {
+    struct clone_args how = { .exit_signal = SIGCHLD,
+        .set_tid = number ? (unsigned long)&number : 0, .set_tid_size = number ? 1 : 0 };
+    pid_t child = (pid_t)syscall(SYS_clone3,&how,sizeof(how));
+    if (!child) {
+        execl("/bin/sleep","sleep","300",(char *)NULL);
+        _exit(1);
+    }
+    if (child < 0) { assert(number && errno == EPERM); return 0; }
+    assert(!number || child == number);
+    char path[64], name[32] = "";
+    snprintf(path,sizeof(path),"/proc/%d/comm",child);
+    for (int i=0; i<200 && strcmp(name,"sleep\n"); i++) {
+        usleep(5000);
+        FILE *file = fopen(path,"r");
+        assert(file && fgets(name,sizeof(name),file) && !fclose(file));
+    }
+    assert(!strcmp(name,"sleep\n"));
+    return child;
+}
+static void finish(pid_t child) {
+    kill(child,SIGKILL);
+    assert(waitpid(child,NULL,0) == child);
+    usleep(30000);      // the start time counts hundredths of a second
+}
+static BOOL untouched(pid_t child, int priority) {
+    int status = 0;
+    usleep(20000);
+    return !waitpid(child,&status,WNOHANG|WUNTRACED|WCONTINUED) && getpriority(PRIO_PROCESS,(id_t)child) == priority;
+}
+
+// Whoever has a number when a command is confirmed may not be who had it when the list was read. The other
+// process here has the same number, name and owner. Only its start differs.
+static void testCommandsReachOnlyTheirProcess(BOOL must) {
+    NSString *const quit = @"This process has already quit. Select another.";
+    int signals[] = {SIGTERM, SIGKILL, SIGSTOP, SIGCONT};
+    int usual = getpriority(PRIO_PROCESS,0);
+    for (int i=0; i<5; i++) {
+        // The number changes hands between the reading and the command.
+        pid_t child = sleeper(0);
+        LAProcessEntry *entry = find([[[LAProcSampler alloc] init] autorelease],child);
+        assert([[entry name] isEqual:@"sleep"] && [entry stillMatches] && ![entry signalRestriction]);
+        finish(child);
+        if (!sleeper(child)) {
+            assert(!must);
+            puts("Not tested: a number used again. This container may not give one. bash activity/sturdy-test commands does");
+            return;
+        }
+        NSString *error = nil;
+        if (i == 4) error = [LAProcessReview setNice:19 forEntry:entry];
+        else assert(![[LAProcessReview alloc] initWithEntry:entry signal:signals[i] error:&error]);
+        assert([error isEqual:quit] && untouched(child,usual));
+        // The reading after that has the other one, and a command reaches it.
+        LAProcessEntry *other = find(advance([[[LAProcSampler alloc] init] autorelease]),child);
+        assert(![[other identity] isEqual:[entry identity]] && [other stillMatches] && ![entry stillMatches]);
+
+        // And between the question and the answer.
+        if (i < 4) {
+            LAProcessReview *review = [[[LAProcessReview alloc] initWithEntry:other signal:signals[i] error:&error] autorelease];
+            assert(review);
+            finish(child);
+            assert([[review sendOnce] isEqual:quit]);
+            assert(sleeper(child) == child);
+            review = [[[LAProcessReview alloc] initWithEntry:find([[[LAProcSampler alloc] init] autorelease],child)
+                signal:signals[i] error:&error] autorelease];
+            assert(review);
+            finish(child);
+            assert(sleeper(child) == child);
+            assert([[review sendOnce] isEqual:quit] && untouched(child,usual));
+            assert([[review sendOnce] isEqual:@"Review the process again."] && untouched(child,usual));
+        }
+        finish(child);
+    }
+
+    // One that becomes another person's after the reading, and one that was before it.
+    int go[2], done[2];
+    assert(!pipe(go) && !pipe(done));
+    pid_t child = fork();
+    if (!child) {
+        char byte;
+        close(go[1]);
+        if (read(go[0],&byte,1) != 1 || syscall(SYS_setresuid,getuid()+1,getuid()+1,getuid()+1) || write(done[1],"x",1) != 1) _exit(1);
+        (void)!read(go[0],&byte,1);
+        _exit(0);
+    }
+    close(go[0]);
+    LAProcessEntry *entry = find([[[LAProcSampler alloc] init] autorelease],child);
+    assert([entry stillMatches] && ![entry signalRestriction]);
+    char byte;
+    assert(write(go[1],"x",1) == 1 && read(done[0],&byte,1) == 1);
+    LAProcSampler *now = [[[LAProcSampler alloc] init] autorelease];
+    LAProcessEntry *theirs = nil;
+    for (LAProcessEntry *one in [now processes]) if ([one pid] == child) theirs = one;
+    assert(theirs && [theirs uid] == getuid()+1 && [theirs stillMatches]);
+    for (int i=0; i<5; i++) {
+        NSString *error = nil, *second = nil;
+        if (i == 4) {
+            error = [LAProcessReview setNice:19 forEntry:entry];
+            second = [LAProcessReview setNice:19 forEntry:theirs];
+        } else {
+            assert(![[LAProcessReview alloc] initWithEntry:entry signal:signals[i] error:&error]);
+            assert(![[LAProcessReview alloc] initWithEntry:theirs signal:signals[i] error:&second]);
+        }
+        assert([error isEqual:quit] && [second isEqual:@"Only your own processes can be stopped."]);
+        assert(untouched(child,usual));
+    }
+    close(go[1]); close(done[0]); close(done[1]);
+    int status = 1;
+    assert(waitpid(child,&status,0) == child && WIFEXITED(status) && !WEXITSTATUS(status));
+    puts("Commands reach only the process they were asked for: 25 processes that took a number over, and one of another owner");
 }
 
 // The kernel cuts a name at 15 bytes, and rows keep their places for a person
@@ -722,8 +863,243 @@ static void testProcessPowerScoring(void) {
     [[NSFileManager defaultManager] removeItemAtPath:[NSString stringWithUTF8String:sys] error:NULL];
 }
 
-int main(void) {
+// A view asks only for what it shows. What a reading left out must come back without a figure that was
+// counted from nothing, and what is written out must say what it lacks.
+static void putCounters(unsigned long long sectors, unsigned long long bytes) {
+    char text[512];
+    snprintf(text,sizeof(text),"259 0 nvme0n1 100 0 %llu 50 80 0 %llu 40 0 100 90",sectors,sectors);
+    writeMetric("/tmp/test-needs/diskstats",text);
+    snprintf(text,sizeof(text),"Inter-| Receive | Transmit\n face |bytes\n"
+        " wlan0: %llu 900 0 0 0 0 0 0 %llu 450 0 0 0 0 0 0",bytes,bytes);
+    writeMetric("/tmp/test-needs/net/dev",text);
+}
+static LAProcSampler *take(LAProcSampler *before, LANeeds needs) {
+    usleep(50000);
+    LAProcSampler *next = [[[LAProcSampler alloc] initWithPrevious:before needs:needs afterGap:NO] autorelease];
+    assert([next available] && [next needs] == needs);
+    return next;
+}
+static void testPartsThatComeBack(void) {
+    const LANeeds list = LANeedServices|LANeedActivity;
+    makeDir("/tmp/test-needs/net");
+    makeDir("/tmp/test-needs/block/nvme0n1");
+    setenv("LUMEN_ACTIVITY_SYS_ROOT","/tmp/test-needs",1);
+    setenv("LUMEN_ACTIVITY_PROC_ROOT","/tmp/test-needs",1);
+    putCounters(1000,1000);
+    LAProcSampler *full = take(take(nil,LANeedEverything),LANeedEverything);
+    assert([[[full telemetry] disk] readBytesPerSec] == 0 && [[[full telemetry] network] rxBytesPerSec] == 0);
+    assert([find(full,getpid()) hasPower] && [find(full,getpid()) hasIORate]);
+    assert([[full exportJSONReport] rangeOfString:@"notRead"].location == NSNotFound);
+    assert([[full exportTextReportFahrenheit:NO] rangeOfString:@"Not read"].location == NSNotFound);
+
+    // A list alone. A gigabyte goes by while nobody looks at the disk.
+    LAProcSampler *without = take(full,list);
+    putCounters(2000000,1000000000);
+    without = take(without,list);
+    assert([find(without,getpid()) hasPower] && ![[[without telemetry] disk] available]);
+
+    // Back again. There is no rate, which is neither zero nor a gigabyte in one step.
+    LAProcSampler *first = take(without,LANeedEverything);
+    LADiskStats *disk = [[first telemetry] disk];
+    LANetworkStats *net = [[first telemetry] network];
+    NSUInteger newest = [first historyCount]-1;
+    assert([disk available] && isnan([disk readBytesPerSec]) && isnan([disk busyPercent]));
+    assert(isnan([[[disk devices] objectAtIndex:0] writeBytesPerSec]) && [disk totalReadBytes] == 2000000ULL*512);
+    assert([net available] && isnan([net rxBytesPerSec]) && isnan([[[net interfaces] objectAtIndex:0] txBytesPerSec]));
+    assert(isnan([disk historyReadBytesPerSec][newest]) && isnan([net historyRxBytesPerSec][newest]));
+    assert([[first exportTextReportFahrenheit:NO] rangeOfString:@"nan"].location == NSNotFound);
+    putCounters(2000100,1000000100);
+    LAProcSampler *second = take(first,LANeedEverything);
+    disk = [[second telemetry] disk];
+    net = [[second telemetry] network];
+    // 100 sectors and 100 bytes in a twentieth of a second or somewhat more.
+    assert([disk readBytesPerSec] > 1000 && [disk readBytesPerSec] <= 51200/.05);
+    assert([net rxBytesPerSec] > 1 && [net rxBytesPerSec] <= 100/.05);
+
+    // The same for what a process does. Without its owner and power it can't be stopped.
+    LAProcSampler *bare = take(second,LANeedProcesses|LANeedDisk);
+    LAProcessEntry *me = nil;
+    for (LAProcessEntry *one in [bare processes]) if ([one pid] == getpid()) me = one;
+    assert(me && ![me hasPower] && ![me hasIORate] && ![me hasSwap] && [[me user] isEqual:@"—"]);
+    assert(![[LAProcessReview alloc] initWithEntry:me signal:SIGCONT error:NULL]);
+    LAProcSampler *back = take(bare,list);
+    assert([find(back,getpid()) uid] == getuid() && ![find(back,getpid()) hasPower] && ![find(back,getpid()) hasIORate]);
+    assert([find(take(back,list),getpid()) hasPower]);
+
+    // Reports name what is missing, and give null for it.
+    NSString *text = [bare exportTextReportFahrenheit:NO], *json = [bare exportJSONReport];
+    assert([text rangeOfString:@"Not read in this snapshot: process owners and power, commands, temperatures and fans, "
+        "battery and clocks, network, pressure, GPUs\n"].location != NSNotFound);
+    assert([text rangeOfString:@"Disk I/O: Read"].location != NSNotFound);
+    NSDictionary *report = [NSJSONSerialization JSONObjectWithData:[json dataUsingEncoding:NSUTF8StringEncoding]
+        options:0 error:NULL];
+    NSArray *missing = [report objectForKey:@"notRead"];
+    assert([missing count] == 7 && ![missing containsObject:@"disk"]);
+    for (NSString *key in [NSArray arrayWithObjects:@"temperatures",@"fans",@"power",@"network",@"pressure",@"gpus",nil])
+        assert([report objectForKey:key] == [NSNull null]);
+    assert([[[report objectForKey:@"disk"] objectForKey:@"available"] boolValue]);
+    NSDictionary *one = [[report objectForKey:@"processes"] objectAtIndex:0];
+    for (NSString *key in [NSArray arrayWithObjects:@"uid",@"user",@"swapBytes",@"powerScore",@"commandLine",nil])
+        assert([one objectForKey:key] == [NSNull null]);
+
+    // What a report takes has everything, rates too, whatever was read before.
+    LAProcSampler *whole = [LAProcSampler sampleOfEverythingAfter:bare span:.05 afterGap:YES];
+    assert([whole needs] == LANeedEverything && isfinite([[[whole telemetry] disk] readBytesPerSec]));
+    assert(isfinite([[[whole telemetry] network] rxBytesPerSec]) && [find(whole,getpid()) hasPower]);
+    unsetenv("LUMEN_ACTIVITY_SYS_ROOT");
+    unsetenv("LUMEN_ACTIVITY_PROC_ROOT");
+}
+
+#include "outline-tests.inc"
+// A made-up /proc of four processors for the figures a person reads: what one core is, a status too long for
+// one short read, and what a battery that says nothing of itself is said to do.
+#define HONEST "/tmp/test-honest"
+static void writeText(const char *file, NSString *text) {
+    assert([text writeToFile:[NSString stringWithUTF8String:file] atomically:NO encoding:NSUTF8StringEncoding
+        error:NULL]);
+}
+// `ticks` is what the process has spent in all, `turns` how often it has been switched.
+static void writeHonestProcess(int pid, unsigned ticks, unsigned turns) {
+    NSString *folder = [NSString stringWithFormat:@HONEST "/proc/%d",pid];
+    makeDir([folder UTF8String]);
+    writeText([[folder stringByAppendingString:@"/stat"] UTF8String],[NSString stringWithFormat:
+        @"%d (made-app) S 1 1 1 0 -1 0 0 0 0 0 %u 0 0 0 20 0 4 0 500 40000000 2000 0 0 0 0 0\n",pid,ticks]);
+    NSMutableString *status = [NSMutableString stringWithString:
+        @"Name:\tmade-app\nState:\tS\nUid:\t1000\t1000\t1000\t1000\nGroups:\t"];
+    for (int group=0; group<30000; group++) [status appendFormat:@"%d ",100000+group];
+    [status appendFormat:@"\nVmSwap:\t512 kB\nvoluntary_ctxt_switches:\t%u\nnonvoluntary_ctxt_switches:\t0\n",turns];
+    assert([status length] > 4096);
+    writeText([[folder stringByAppendingString:@"/status"] UTF8String],status);
+    writeText([[folder stringByAppendingString:@"/cmdline"] UTF8String],@"/usr/bin/made-app");
+    writeText([[folder stringByAppendingString:@"/comm"] UTF8String],@"made-app\n");
+}
+static void writeHonestSystem(double clock, unsigned busy, unsigned idle) {
+    writeText(HONEST "/proc/reading",[NSString stringWithFormat:
+        @"clock %g\nwall 1700000000\ntick 100\npage 4096\nuser 1000 lumen\n",clock]);
+    writeText(HONEST "/proc/stat",[NSString stringWithFormat:@"cpu %u 0 0 %u 0 0 0 0 0 0\n"
+        @"cpu0 1 0 0 1\ncpu1 1 0 0 1\ncpu2 1 0 0 1\ncpu3 1 0 0 1\n",busy,idle]);
+    writeText(HONEST "/proc/meminfo",@"MemTotal: 16000000 kB\nMemAvailable: 8000000 kB\n"
+        @"SwapTotal: 8000000 kB\nSwapFree: 7000000 kB\n");
+    writeText(HONEST "/proc/uptime",@"93784.00 1.00\n");
+    writeText(HONEST "/proc/loadavg",@"0 0 0 1/1 1\n");
+    writeText(HONEST "/proc/cpuinfo",@"model name\t: Made-up\n");
+}
+static NSString *powerRow(LAProcSampler *sample, NSString *key) {
+    for (NSDictionary *row in LAPowerRows(sample,NO))
+        if ([[row objectForKey:@"k"] isEqual:key]) return [row objectForKey:@"v"];
+    return nil;
+}
+static NSString *field(NSArray *fields, NSString *key) {
+    NSUInteger at = [fields indexOfObject:key];
+    return at == NSNotFound ? nil : [fields objectAtIndex:at+1];
+}
+static void testHonestFigures(void) {
+    [[NSFileManager defaultManager] removeItemAtPath:@HONEST error:NULL];
+    makeDir(HONEST "/proc");
+    makeDir(HONEST "/sys/class/power_supply/BAT0");
+    writeMetric(HONEST "/sys/class/power_supply/BAT0/type","Battery");
+    writeMetric(HONEST "/sys/class/power_supply/BAT0/capacity","74");
+    writeMetric(HONEST "/sys/class/power_supply/BAT0/power_now","14500000");
+    writeMetric(HONEST "/sys/class/power_supply/BAT0/energy_now","29000000");
+    writeMetric(HONEST "/sys/class/power_supply/BAT0/energy_full","58000000");
+    setenv("LUMEN_ACTIVITY_PROCESS_ROOT",HONEST "/proc",1);
+    setenv("LUMEN_ACTIVITY_SYS_ROOT",HONEST "/sys",1);
+    writeHonestSystem(1000,1000,1000);
+    writeHonestProcess(200001,0,10);
+    writeHonestProcess(200002,0,10);
+    LAProcSampler *first = [[[LAProcSampler alloc] init] autorelease];
+    // Two seconds of four processors at 100 ticks a second: 800. One process used 500, which is two and a
+    // half cores, and the other 100.
+    writeHonestSystem(1002,1600,1200);
+    writeHonestProcess(200001,500,210);
+    writeHonestProcess(200002,100,10);
+    LAProcSampler *sample = [[[LAProcSampler alloc] initWithPrevious:first] autorelease];
+    LAProcessEntry *busy = find(sample,200001);
+
+    // A status of 180,000 bytes is read to its end: the lines after the groups are all there.
+    assert([busy uid] == 1000 && [busy hasSwap] && [busy swapBytes] == 512*1024);
+    assert(fabs([busy wakeupsPerSec]-100.0) < 1e-9);
+
+    // One core in full use is 100. The share of the whole computer stays beside it.
+    assert([busy cpuPercent] == 62.5 && [busy cpuCorePercent] == 250.0);
+    assert([LARowValue(busy,LASortByCPU) isEqual:@"250.0%"]);
+    assert([LARowLabel(busy,LAProcessListFlat) rangeOfString:@"CPU 250.0% of one core"].location != NSNotFound);
+    assert([LACopyText(busy) rangeOfString:@"CPU 250.0% of one core"].location != NSNotFound);
+    NSArray *fields = LAProcessFields(busy,nil);
+    assert([field(fields,@"CPU of one core") isEqual:@"250.0%"]);
+    assert([field(fields,@"CPU of all cores") isEqual:@"62.5%"]);
+    assert(field(fields,@"Estimated power") && !field(fields,@"CPU") && !field(fields,@"Power"));
+    NSArray *grouped = [sample filteredProcessesWithScope:LAFilterAll query:@"" sortBy:LASortByCPU ascending:NO
+        displayMode:LAProcessListGrouped];
+    assert([grouped count] == 1 && [[grouped objectAtIndex:0] isGroup]);
+    assert([[grouped objectAtIndex:0] cpuCorePercent] == 300.0);
+    assert([field(LAProcessFields([grouped objectAtIndex:0],nil),@"CPU of one core") isEqual:@"300.0%"]);
+    NSString *json = [sample exportJSONReport], *text = [sample exportTextReportFahrenheit:NO];
+    assert([json rangeOfString:@"\"cpuPercent\": 62.50, \"cpuCorePercent\": 250.00, "].location != NSNotFound);
+    assert([json rangeOfString:@"\"processUnits\": "].location != NSNotFound);
+    assert([text rangeOfString:@"where 100% is one core"].location != NSNotFound);
+    assert([text rangeOfString:@"  200001  lumen         250.0%"].location != NSNotFound);
+
+    // Watts too small to measure are said to be that.
+    assert([[LAProcessEntry formatPowerScore:1 watts:0.0999 available:YES] isEqual:@"<0.1 W"]);
+    assert([[LAProcessEntry formatPowerScore:1 watts:0.07 available:YES] isEqual:@"<0.1 W"]);
+    assert([[LAProcessEntry formatPowerScore:1 watts:0.1 available:YES] isEqual:@"~0.1 W"]);
+
+    // A battery that says nothing of itself is not said to be charging.
+    assert([powerRow(sample,@"Battery power") isEqual:@"14.5 W"] && !powerRow(sample,@"Charging at"));
+    assert([powerRow(sample,@"Battery") isEqual:@"74% charged"]);
+    assert([json rangeOfString:@"\"timeRemainingUntil\": null"].location != NSNotFound);
+    makeDir(HONEST "/sys/class/power_supply/AC");
+    writeMetric(HONEST "/sys/class/power_supply/AC/type","Mains");
+    writeMetric(HONEST "/sys/class/power_supply/AC/online","1");
+    writeMetric(HONEST "/sys/class/power_supply/BAT0/status","Charging");
+    LAProcSampler *charging = [[[LAProcSampler alloc] initWithPrevious:sample] autorelease];
+    assert([powerRow(charging,@"Charging at") isEqual:@"14.5 W"]);
+    assert([powerRow(charging,@"Battery") isEqual:@"74% charged · Charging · 2h 00m to full"]);
+    assert([[LAOverviewSegments(charging,NO) valueForKey:@"text"] containsObject:@"Charging at 14.5 W"]);
+    assert([[charging exportTextReportFahrenheit:NO] rangeOfString:
+        @"Battery: Charging, 74% charged | Power 14.5 W | Time to full 2h 00m"].location != NSNotFound);
+    writeMetric(HONEST "/sys/class/power_supply/AC/online","0");
+    writeMetric(HONEST "/sys/class/power_supply/BAT0/status","Discharging");
+    LAProcSampler *used = [[[LAProcSampler alloc] initWithPrevious:charging] autorelease];
+    assert([powerRow(used,@"Power draw") isEqual:@"14.5 W"]);
+    assert([powerRow(used,@"Battery") isEqual:@"74% charged · Discharging · 2h 00m left"]);
+    assert([[LAOverviewSegments(used,NO) valueForKey:@"text"] containsObject:@"Battery 74% · 14.5 W"]);
+    assert([[used exportTextReportFahrenheit:NO] rangeOfString:@"| Time left 2h 00m"].location != NSNotFound);
+    assert([[used exportJSONReport] rangeOfString:@"\"timeRemainingUntil\": \"empty\""].location != NSNotFound);
+    assert([LAProcessStatus(used,2,2,NO) rangeOfString:@"Uptime 1d 2h 3m"].location != NSNotFound);
+
+    unsetenv("LUMEN_ACTIVITY_PROCESS_ROOT");
+    unsetenv("LUMEN_ACTIVITY_SYS_ROOT");
+    [LAProcSampler stopReading];
+}
+
+// The services of a systemd, asked over its bus. systemd-stand-in.py is it, and test.sh gives both buses.
+static int testServicesOverBus(void) {
+    NSArray *first = [LASystemTelemetry sampleServicesWithProcesses:[NSArray array]];
+    assert([first count] == 4);
+    for (LAServiceEntry *service in first) assert([[service unit] hasSuffix:@".service"] && ![service isFailed]);
+    assert([[first valueForKey:@"descriptionText"] containsObject:@"Made-up Player"]);
+    // It fails between two readings.
+    NSArray *next = [LASystemTelemetry sampleServicesWithProcesses:[NSArray array]];
+    assert([next count] == 4 && [[next objectAtIndex:0] isFailed]);
+    puts("Verified the services read from systemd over its bus");
+    return 0;
+}
+
+int main(int argc, char **argv) {
     NSAutoreleasePool *pool = [NSAutoreleasePool new];
+    if (argc > 1 && !strcmp(argv[1],"services")) {
+        int result = testServicesOverBus();
+        [pool drain];
+        return result;
+    }
+    if (argc > 1 && !strcmp(argv[1],"commands")) {
+        testRecordingsRefuseCommands();
+        testCommandsReachOnlyTheirProcess(YES);
+        [pool drain];
+        return 0;
+    }
     double readings[] = {NAN, 12, 6, INFINITY, 3};
     assert(!LMChartMeasure(NULL,0).count);
     assert(!LMChartMeasure(readings,1).count);
@@ -734,6 +1110,8 @@ int main(void) {
     assert(NSEqualPoints(LMChartPoint(plot,0,3,-1,100),NSMakePoint(10,80)));
     assert(NSEqualPoints(LMChartPoint(plot,1,3,200,100),NSMakePoint(70,20)));
 
+    testRecordingsRefuseCommands();
+    testCommandsReachOnlyTheirProcess(NO);
     testBecomesAnotherProgram();
     testCommandsThatAreNotUTF8();
     testWholeNamesAndSteadyRows();
@@ -741,6 +1119,9 @@ int main(void) {
     testTelemetryAndSensors();
     testTreeGroupServicesAndControls();
     testProcessPowerScoring();
+    testHonestFigures();
+    testPartsThatComeBack();
+    testOutline();
 
     LAProcSampler *sample = [LAProcSampler new];
     assert([sample available] && ![sample historyCount]);
@@ -783,8 +1164,25 @@ int main(void) {
         [step drain];
     }
     assert([sample historyCount]==LA_HISTORY_MAX);
+
+    // Out of sight nothing is read and no file stays open. The first reading after that has no rate and
+    // breaks the charts, and the one after it goes on as before.
+    [LAProcSampler stopReading];
+    assert([LAProcSampler filesKeptOpen]==0);
+    usleep(50000);
+    LAProcSampler *back = [[[LAProcSampler alloc] initWithPrevious:sample needs:LANeedEverything afterGap:YES] autorelease];
+    NSUInteger newest = [back historyCount]-1;
+    assert([back available] && [LAProcSampler filesKeptOpen]>0);
+    assert(isnan([back historyCpuTotal][newest]) && isnan([back historyMemPercent][newest]));
+    assert(isnan([[[back gpus] objectAtIndex:0] historyUtilization][newest]));
+    assert(isnan([[back telemetry] historyCPUTemp][newest]) && isnan([[[back telemetry] disk] historyReadBytesPerSec][newest]));
+    assert([back historyCpuTotal][newest-1]==[sample cpuTotalPercent]);
+    assert([back memUsedPercent]>0 && [[find(back,getpid()) identity] isEqual:[me identity]]);
+    assert(![find(back,getpid()) hasPower] && ![find(back,getpid()) hasIORate]);
+    LAProcSampler *on = advance(back);
+    assert([find(on,getpid()) hasPower] && [find(on,getpid()) hasIORate] && !isnan([on historyMemPercent][newest]));
     [sample release];
     [pool drain];
-    puts("Verified charts, GPUs, hwmon/thermal/fans/power/disk/net/PSI, tree, groups, SIGSTOP/SIGCONT/nice, services, exports, rollover and signal guards");
+    puts("Verified charts, GPUs, hwmon/thermal/fans/power/disk/net/PSI, tree, groups, the outline of apps, SIGSTOP/SIGCONT/nice, services, exports, rollover and signal guards");
     return 0;
 }

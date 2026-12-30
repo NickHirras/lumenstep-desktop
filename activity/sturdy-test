@@ -1,0 +1,112 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Tries to knock Activity Monitor's sampler over with a made-up computer, in disposable containers, under the
+# address and undefined-behaviour sanitizers. See "Hard to knock over" in activity/README.md.
+#   bash activity/sturdy-test [PART...]     cut numbers words gone during reused clocks sizes limits needs
+#                                           threads slow random, and commands. All of them without a name.
+#   bash activity/sturdy-test soak          the real window in a headless session, for STURDY_SOAK seconds (600),
+#                                           and then with a sensor that does not answer. Build Lumen.theme first.
+# STURDY_SEED repeats a run, STURDY_SECONDS is how long `random` goes on (30), STURDY_LONG=1 tries every case
+# of each part, STURDY_JOBS how many parts run at once, and LUMEN_TEST_IMAGE is another image.
+set -euo pipefail
+if [[ ${1:-} == build ]]; then
+    cd /work
+    flags="$(gnustep-config --objc-flags) -std=gnu11 -Wall -Werror=implicit-function-declaration -Iactivity -Ikit $(pkg-config --cflags gio-2.0)"
+    libs="$(gnustep-config --gui-libs) $(pkg-config --libs gio-2.0)"
+    sanitize="-O1 -U_FORTIFY_SOURCE -fsanitize=address,undefined,float-cast-overflow -fno-omit-frame-pointer"
+    wrap=$(printf -- '-Wl,--wrap=%s ' open pread read access stat readlink lseek fopen syscall)
+    gcc $flags $sanitize $wrap -o /tmp/sturdy activity/{sturdy/sturdy,Figures,ProcSampler,SystemSensors}.m $libs &
+    gcc $flags -o /tmp/activity-tests activity/{tests,Figures,ProcSampler,SystemSensors}.m $libs
+    wait $!
+    mv /tmp/sturdy /tmp/activity-tests out/
+    exit
+fi
+if [[ ${1:-} == inside ]]; then
+    cd /work
+    mkdir -p "$HOME" /tmp/drm/{card0,card1}/device/power
+    if [[ $2 == commands ]]; then exec out/activity-tests commands; fi
+    source activity/fixtures.sh
+    echo Discharging >/tmp/sim-sys/class/power_supply/BAT0/status
+    export LUMEN_ACTIVITY_SYS_ROOT=/tmp/sim-sys LUMEN_ACTIVITY_PROC_ROOT=/tmp/sim-proc
+    export LUMEN_ACTIVITY_SERVICES_FILE=/tmp/sim-services.tsv
+    export ASAN_OPTIONS=detect_leaks=1:leak_check_at_exit=0 UBSAN_OPTIONS=print_stacktrace=1
+    export LSAN_OPTIONS=suppressions=activity/sturdy/library-leaks.txt:print_suppressions=0
+    exec out/sturdy "$STURDY_SEED" "$2"
+fi
+if [[ ${1:-} == session ]]; then
+    trap '/opt/lumen/labwc-native --exit' EXIT
+    cd /work/out
+    export PATH="/opt/lumen:$PATH" LUMEN_ACTIVITY_APP=/work/build/activity/LumenActivity.app/LumenActivity
+    gpbs --no-fork >pasteboard.log 2>&1 &
+    wlr-randr --output HEADLESS-1 --custom-mode 1920x1200
+    python3 -Bu /work/activity/sturdy/soak.py >soak.log 2>&1 && touch soak.log.passed
+    exit
+fi
+
+cd "$(dirname "$0")/.."
+out=build/activity/sturdy
+mkdir -p "$out"
+rm -f "$out"/*.log
+none=$(mktemp -d)
+trap 'rm -rf "$none"' EXIT
+export STURDY_SEED="${STURDY_SEED:-$((RANDOM * 32768 + RANDOM + 1))}" STURDY_SECONDS="${STURDY_SECONDS:-30}"
+export STURDY_LONG="${STURDY_LONG:-0}"
+# An empty folder hides this computer's graphics cards. The two capabilities hold inside the container only:
+# with them a test gives the number of one process to another, and a process to another owner.
+inside() {
+    podman run --pull=never --rm --init --network=none --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+        --pids-limit=-1 --cap-add=CHECKPOINT_RESTORE,SETUID --tmpfs /tmp:rw,size=3g,mode=1777 \
+        -v "$none:/sys/class/drm:ro" -e HOME=/tmp/home -e STURDY_LONG -e STURDY_SECONDS -e STURDY_SEED \
+        -v "$PWD/kit:/work/kit:ro" -v "$PWD/activity:/work/activity:ro" -v "$PWD/$out:/work/out" \
+        "${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}" bash /work/activity/sturdy-test "$@"
+}
+if [[ ${1:-} == soak ]]; then
+    test -f build/Lumen.theme/Lumen || { echo "Build Lumen.theme first" >&2; exit 1; }
+    inside build
+    mkdir -p build/activity/LumenMenus.bundle
+    podman run --pull=never --rm --init --network=none --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+        --pids-limit=-1 -v "$none:/sys/class/drm:ro" --security-opt mask=/usr/bin/Xwayland \
+        -e HOME=/home/lumen -e LUMEN_NATIVE=1 -e LUMEN_DESKTOP=1 -e XDG_RUNTIME_DIR=/tmp/runtime \
+        -e WLR_RENDERER=pixman -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 \
+        -e STURDY_SEED -e STURDY_SOAK="${STURDY_SOAK:-600}" \
+        -v "$PWD/desktop:/desktop:ro" -v "$PWD/kit:/work/kit:ro" -v "$PWD/activity:/work/activity:ro" \
+        -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" -v "$PWD/build/activity:/work/build/activity" \
+        -v "$PWD/desktop:/work/desktop:ro" -v "$PWD/build/activity/LumenMenus.bundle:/opt/LumenMenus.bundle" \
+        -v "$PWD/$out:/work/out" "${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}" bash -ec '
+        cd /work
+        bash activity/build.sh
+        bash desktop/build-menus
+        mkdir -p /tmp/drm/{card0,card1}/device/power "$HOME/GNUstep/Library"
+        source activity/fixtures.sh
+        mkdir -m700 "$XDG_RUNTIME_DIR"
+        python3 /desktop/decorations.py
+        cp -r /desktop/config /tmp/config
+        LD_LIBRARY_PATH=/opt/lumen LUMEN_SESSION=1 LUMEN_ACTIVITY_SYS_ROOT=/tmp/sim-sys \
+            LUMEN_ACTIVITY_PROC_ROOT=/tmp/sim-proc LUMEN_ACTIVITY_SERVICES_FILE=/tmp/sim-services.tsv \
+            dbus-run-session -- /opt/lumen/labwc-native \
+            -C /tmp/config -S "bash /work/activity/sturdy-test session" 2>out/labwc.log'
+    cat "$out/soak.log"
+    [[ -e $out/soak.log.passed ]] || { echo "FAILED: soak. The logs and pictures are in $out" >&2; exit 1; }
+    rm "$out/soak.log.passed"
+    exit
+fi
+inside build
+[[ $# -gt 0 ]] || set -- cut numbers words gone during reused clocks sizes limits needs threads slow random commands
+jobs=${STURDY_JOBS:-$(($(nproc) / 2 + 1))}
+for part; do
+    while (($(jobs -rp | wc -l) >= jobs)); do wait -n || true; done
+    { inside inside "$part" >"$out/$part.log" 2>&1 && touch "$out/$part.log.passed"; } &
+done
+wait
+status=0
+for part; do
+    head -c 20000 "$out/$part.log"
+    if [[ ! -e $out/$part.log.passed ]] || grep -q 'runtime error:\|ERROR: AddressSanitizer' "$out/$part.log"; then
+        echo "FAILED: $part"
+        status=1
+    fi
+    rm -f "$out/$part.log.passed"
+done
+[[ $status == 0 ]] && echo "Nothing knocked it over. Seed $STURDY_SEED" ||
+    echo "Repeat it with STURDY_SEED=$STURDY_SEED. The logs are in $out" >&2
+exit $status

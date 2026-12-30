@@ -25,6 +25,9 @@
 - (void)setTracksHoveredRow:(BOOL)flag;
 - (BOOL)tracksHoveredRow;
 - (void)drawSelectionForRow:(NSUInteger)i inRect:(NSRect)rect;
+// Asks for the next frame of the hover or of the selection's mark, which redraws
+// the list. A list that is a scene passes the scene to LMRequestFrame instead.
+- (void)requestFrame:(NSTimeInterval *)requested;
 // The row the keyboard is on, or NSNotFound.
 - (NSUInteger)focusedRow;
 // Override these five hooks. NSNotFound requests deselection.

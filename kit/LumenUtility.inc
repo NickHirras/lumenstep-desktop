@@ -10,6 +10,14 @@
 @end
 
 @implementation LMWindow
+// AppKit flushes after each opaque view it draws. What changed in one turn of
+// the run loop is one picture.
+- (void)displayIfNeeded {
+    [self disableFlushWindow];
+    [super displayIfNeeded];
+    [self enableFlushWindow];
+    [self flushWindowIfNeeded];
+}
 - (BOOL)windowShouldClose:(id)sender {
     (void)sender;
     Class printCls = NSClassFromString(@"LMPrintSheet");

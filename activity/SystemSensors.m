@@ -1,124 +1,44 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "SystemSensors.h"
 #import "ProcSampler.h"
+#import "ProcessSource.h"
+#import "KeptFiles.h"
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <gio/gio.h>
 #include <math.h>
-#include <poll.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
-#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
-static double monotonicSeconds(void) {
-    struct timespec ts;
-    if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) {
-        return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
-    }
-    return 0.0;
-}
+#include "KeptFiles.inc"
 
-static void initHistoryNAN(double *arr) {
-    for (NSUInteger i = 0; i < LA_HISTORY_MAX; i++) {
-        arr[i] = NAN;
-    }
+static NSArray *partsOf(LANeeds needs, BOOL keys) {
+    static const struct { LANeeds need; NSString *name, *key; } parts[] = {
+        { LANeedProcesses, @"processes", @"processes" },
+        { LANeedActivity, @"process owners and power", @"processActivity" },
+        { LANeedCommands, @"commands", @"commands" },
+        { LANeedTemperatures, @"temperatures and fans", @"temperatures" },
+        { LANeedPower, @"battery and clocks", @"power" },
+        { LANeedDisk, @"disk I/O", @"disk" },
+        { LANeedNetwork, @"network", @"network" },
+        { LANeedPressure, @"pressure", @"pressure" },
+        { LANeedGraphics, @"GPUs", @"gpus" },
+    };
+    NSMutableArray *list = [NSMutableArray array];
+    for (size_t i=0; i<sizeof(parts)/sizeof(*parts); i++)
+        if (needs & parts[i].need) [list addObject:keys ? parts[i].key : parts[i].name];
+    return list;
 }
-
-static void pushHistoryVal(double *arr, NSUInteger count, double val) {
-    if (count < LA_HISTORY_MAX) {
-        arr[count] = val;
-    } else {
-        memmove(arr, arr + 1, sizeof(double) * (LA_HISTORY_MAX - 1));
-        arr[LA_HISTORY_MAX - 1] = val;
-    }
-}
-
-static NSString *readSysLine(NSString *path) {
-    if (![path length]) return nil;
-    FILE *f = fopen([path fileSystemRepresentation], "r");
-    if (!f) return nil;
-    char buf[512];
-    char *got = fgets(buf, sizeof(buf), f);
-    fclose(f);
-    if (!got) return nil;
-    NSString *s = [NSString stringWithUTF8String:buf];
-    if (!s) {
-        s = [[[NSString alloc] initWithBytes:buf
-                                      length:strlen(buf)
-                                    encoding:NSISOLatin1StringEncoding] autorelease];
-    }
-    NSString *trimmed = [s stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    return [trimmed length] ? trimmed : nil;
-}
-
-static BOOL readSysDouble(NSString *path, double *outVal) {
-    NSString *line = readSysLine(path);
-    if (!line) return NO;
-    const char *text = [line UTF8String];
-    if (!text || !*text) return NO;
-    char *end = NULL;
-    errno = 0;
-    double v = strtod(text, &end);
-    if (errno || end == text || *end != '\0' || !isfinite(v)) return NO;
-    if (outVal) *outVal = v;
-    return YES;
-}
-
-static BOOL readSysLL(NSString *path, long long *outVal) {
-    NSString *line = readSysLine(path);
-    if (!line) return NO;
-    const char *text = [line UTF8String];
-    if (!text || !*text) return NO;
-    char *end = NULL;
-    errno = 0;
-    long long v = strtoll(text, &end, 10);
-    if (errno || end == text || *end != '\0') return NO;
-    if (outVal) *outVal = v;
-    return YES;
-}
-
-static BOOL readSysULL(NSString *path, unsigned long long *outVal) {
-    NSString *line = readSysLine(path);
-    if (!line) return NO;
-    const char *text = [line UTF8String];
-    if (!text || !isdigit((unsigned char)*text)) return NO;
-    char *end = NULL;
-    errno = 0;
-    unsigned long long v = strtoull(text, &end, 10);
-    if (errno || end == text || *end != '\0') return NO;
-    if (outVal) *outVal = v;
-    return YES;
-}
-
-static unsigned long long statInode(NSString *path) {
-    if (![path length]) return 0;
-    struct stat st;
-    if (stat([path fileSystemRepresentation], &st) == 0) {
-        return (unsigned long long)st.st_ino;
-    }
-    return 0;
-}
-
-static BOOL isDeviceRuntimeSuspended(NSString *devicePath) {
-    if (![devicePath length]) return NO;
-    NSString *statusPath = [devicePath stringByAppendingPathComponent:@"power/runtime_status"];
-    NSString *status = readSysLine(statusPath);
-    if (!status) return NO;
-    return [status isEqualToString:@"suspended"] ||
-           [status isEqualToString:@"suspending"] ||
-           [status isEqualToString:@"resuming"];
-}
-
-static BOOL isHwmonRuntimeSuspended(NSString *hwmonPath) {
-    return isDeviceRuntimeSuspended([hwmonPath stringByAppendingPathComponent:@"device"]);
-}
+NSString *LANamesOfNeeds(LANeeds needs) { return [partsOf(needs,NO) componentsJoinedByString:@", "]; }
+NSArray *LAKeysOfNeeds(LANeeds needs) { return partsOf(needs,YES); }
 
 // Parse channel index from filename like "<prefix><N><suffix>", returning -1 on mismatch.
 static int parseChannelNumber(const char *name, const char *prefix, const char *suffix) {
@@ -140,59 +60,59 @@ static int parseChannelNumber(const char *name, const char *prefix, const char *
     return v > 0 ? v : -1;
 }
 
-static NSComparisonResult compareIntNumbers(id a, id b, void *ctx) {
-    (void)ctx;
-    int ia = [a intValue], ib = [b intValue];
-    if (ia < ib) return NSOrderedAscending;
-    if (ia > ib) return NSOrderedDescending;
-    return NSOrderedSame;
+// The numbers N of the names "<prefix>N<suffix>" in a folder, or of either suffix, in order.
+enum { MostChannels = 64 };
+static int channels(const LAFolder *folder, const char *prefix, const char *suffix, const char *other, int *out) {
+    int count = 0;
+    for (NSUInteger i=0; i<folder->count && count<MostChannels; i++) {
+        int number = parseChannelNumber(folder->names[i],prefix,suffix), at = 0;
+        if (number < 0 && other) number = parseChannelNumber(folder->names[i],prefix,other);
+        if (number < 0) continue;
+        while (at < count && out[at] < number) at++;
+        if (at < count && out[at] == number) continue;
+        memmove(out+at+1,out+at,(size_t)(count-at)*sizeof(int));
+        out[at] = number;
+        count++;
+    }
+    return count;
 }
 
-static NSArray *sortedChannelNumbers(NSArray *entries, const char *prefix, const char *suffix) {
-    NSMutableSet *seen = [NSMutableSet set];
-    for (NSString *entry in entries) {
-        int n = parseChannelNumber([entry UTF8String], prefix, suffix);
-        if (n > 0) {
-            [seen addObject:[NSNumber numberWithInt:n]];
-        }
-    }
-    return [[seen allObjects] sortedArrayUsingFunction:compareIntNumbers context:NULL];
+// Files are named by their folder and a format for the name.
+static const char *in(const char *folder, const char *format, ...) __attribute__((format(printf,2,3)));
+static const char *in(const char *folder, const char *format, ...) {
+    static char path[PATH_MAX];     // inside a reading, so one thread at a time
+    int length = snprintf(path,sizeof(path),"%s/",folder);
+    va_list more;
+    va_start(more,format);
+    vsnprintf(path+length,sizeof(path)-(size_t)length,format,more);
+    va_end(more);
+    return path;
+}
+static LAText *now(const char *path) { return LARead(path,LAEveryReading,0); }
+static LAText *nameOf(const char *path) { return LARead(path,LANameReadings,0); }
+
+// A device that sleeps, or is on its way there or back. Opening its values would wake it.
+static BOOL asleep(const char *device) {
+    const char *status = now(in(device,"power/runtime_status"))->line;
+    return status && (!strcmp(status,"suspended") || !strcmp(status,"suspending") || !strcmp(status,"resuming"));
 }
 
-// Parse active "*" line from AMD/DRM pp_dpm_sclk or pp_dpm_mclk (e.g. "1: 2100Mhz *").
-static BOOL parseActiveDPMClockMHz(NSString *path, double *outMHz) {
-    FILE *f = fopen([path fileSystemRepresentation], "r");
-    if (!f) return NO;
-    char line[256];
-    BOOL found = NO;
-    double mhz = NAN;
-    while (fgets(line, sizeof(line), f)) {
-        if (!strchr(line, '*')) continue;
-        const char *p = strchr(line, ':');
-        p = p ? (p + 1) : line;
-        while (*p) {
-            while (*p && !isdigit((unsigned char)*p)) p++;
-            if (!*p) break;
-            char *end = NULL;
-            double v = strtod(p, &end);
-            if (end > p) {
-                const char *u = end;
-                while (*u == ' ' || *u == '\t') u++;
-                if (strncasecmp(u, "mhz", 3) == 0 && isfinite(v) && v >= 0.0 && v <= 50000.0) {
-                    mhz = v;
-                    found = YES;
-                    break;
-                }
-                p = end;
-            } else {
-                p++;
-            }
+// The active "*" line of an AMD card's pp_dpm_sclk or pp_dpm_mclk, such as "1: 2100Mhz *".
+static double activeClock(const LAText *text) {
+    for (const char *line = text->length > 0 ? text->text : NULL; line && *line; ) {
+        const char *end = strchrnul(line,'\n');
+        const char *star = memchr(line,'*',(size_t)(end-line)), *at = memchr(line,':',(size_t)(end-line));
+        for (at = at ? at+1 : line; star && at < end; ) {
+            if (!isdigit((unsigned char)*at)) { at++; continue; }
+            char *after = NULL;
+            double value = strtod(at,&after);
+            at = after;
+            while (*after == ' ' || *after == '\t') after++;
+            if (!strncasecmp(after,"mhz",3) && value <= 50000.0) return value;
         }
-        if (found) break;
+        line = *end ? end+1 : end;
     }
-    fclose(f);
-    if (found && outMHz) *outMHz = mhz;
-    return found;
+    return NAN;
 }
 
 static LASensorCategory categorizeTemp(NSString *driver, NSString *rawLabel) {
@@ -349,17 +269,6 @@ static BOOL matchesWholePhysicalDiskPattern(const char *dev) {
     return NO;
 }
 
-static BOOL isWholePhysicalDisk(NSString *devName, NSString *sysBlockDir, BOOL hasSysBlockEntries) {
-    const char *dev = [devName UTF8String];
-    if (isExcludedBlockDeviceName(dev)) return NO;
-    if (hasSysBlockEntries) {
-        NSString *entry = [sysBlockDir stringByAppendingPathComponent:devName];
-        struct stat st;
-        return stat([entry fileSystemRepresentation], &st) == 0;
-    }
-    return matchesWholePhysicalDiskPattern(dev);
-}
-
 static BOOL extractPSIField(const char *line, const char *key, double *outVal) {
     const char *pos = strstr(line, key);
     if (!pos) return NO;
@@ -367,67 +276,104 @@ static BOOL extractPSIField(const char *line, const char *key, double *outVal) {
     char *end = NULL;
     errno = 0;
     double v = strtod(pos, &end);
-    if (errno || end == pos || !isfinite(v)) return NO;
+    if (errno || end == pos || !(v >= 0.0 && v <= 100.0)) return NO;
     if (outVal) *outVal = v;
     return YES;
 }
 
-static BOOL parsePSIFile(NSString *path, double *outSome10, double *outSome60, double *outFull10) {
-    FILE *f = fopen([path fileSystemRepresentation], "r");
-    if (!f) return NO;
-    char line[256];
+
+static BOOL parsePressure(const LAText *text, double *some10, double *some60, double *full10) {
     BOOL any = NO;
-    while (fgets(line, sizeof(line), f)) {
-        if (strncmp(line, "some ", 5) == 0) {
-            if (outSome10 && extractPSIField(line, "avg10=", outSome10)) any = YES;
-            if (outSome60 && extractPSIField(line, "avg60=", outSome60)) any = YES;
-        } else if (strncmp(line, "full ", 5) == 0) {
-            if (outFull10 && extractPSIField(line, "avg10=", outFull10)) any = YES;
-        }
+    for (const char *line = text->length > 0 ? text->text : NULL; line && *line; ) {
+        const char *end = strchrnul(line,'\n');
+        char one[256];
+        snprintf(one,sizeof(one),"%.*s",(int)(end-line),line);
+        if (!strncmp(one,"some ",5)) {
+            any |= extractPSIField(one,"avg10=",some10);
+            any |= extractPSIField(one,"avg60=",some60);
+        } else if (full10 && !strncmp(one,"full ",5)) any |= extractPSIField(one,"avg10=",full10);
+        line = *end ? end+1 : end;
     }
-    fclose(f);
     return any;
 }
 
-static BOOL isBatteryLikeHwmonDriver(NSString *driver) {
-    NSString *d = [driver lowercaseString] ?: @"";
-    if ([d hasPrefix:@"bat"] || [d rangeOfString:@"battery"].location != NSNotFound) return YES;
-    if ([d hasPrefix:@"ucsi"] || [d hasPrefix:@"hid"]) return YES;
-    return NO;
+static BOOL isBatteryLikeHwmonDriver(const char *driver) {
+    return !strncasecmp(driver,"bat",3) || strcasestr(driver,"battery") || !strncasecmp(driver,"ucsi",4) ||
+        !strncasecmp(driver,"hid",3);
 }
+
+// What a sensor is called and belongs to. It is made once, and every reading shares it.
+@interface LASensorName : NSObject {
+@public
+    NSString *sensorID, *label, *driver;
+    LASensorCategory category;
+    unsigned long long deviceInode;
+    BOOL acpi;          // the firmware's own zone
+    BOOL acpiFan;       // and its own fan
+    BOOL unnamedZone;   // a zone the firmware gives no name
+    BOOL processor, package;    // the processor's own sensor, and the one that stands for all of it
+}
+@end
+@implementation LASensorName
+- (void)dealloc {
+    [sensorID release];
+    [label release];
+    [driver release];
+    [super dealloc];
+}
+@end
+
+static LASensorName *sensorName(NSString *sensorID, NSString *driver, NSString *label, LASensorCategory category,
+                                unsigned long long inode) {
+    LASensorName *name = [[[LASensorName alloc] init] autorelease];
+    name->sensorID = [sensorID copy];
+    name->driver = [driver copy];
+    name->label = [label copy];
+    name->category = category;
+    name->deviceInode = inode;
+    const char *who = [driver UTF8String];
+    name->acpi = !strcasecmp(who,"acpitz");
+    name->acpiFan = !strcasecmp(who,"acpi_fan");
+    name->unnamedZone = name->acpi && [label hasPrefix:@"ACPI Zone "];
+    name->processor = category == LASensorCPU && (!strcasecmp(who,"k10temp") || !strcasecmp(who,"coretemp") ||
+        !strcasecmp(who,"zenpower"));
+    NSString *low = [label lowercaseString];
+    name->package = [low rangeOfString:@"tctl"].location != NSNotFound ||
+        [low rangeOfString:@"tdie"].location != NSNotFound || [low rangeOfString:@"package"].location != NSNotFound;
+    return name;
+}
+
+// One sensor's figures in a reading, before the snapshot has an object for it.
+typedef struct {
+    LASensorName *name;
+    double value, high, critical;   // a fan has its power in percent for `high`
+    BOOL suspended;
+} LASensorReading;
 
 // ============================================================================
 // Private internal helpers declared via categories
 // ============================================================================
 @interface LATempSensor (Private)
-- (id)initWithID:(NSString *)aId
-           label:(NSString *)aLabel
-          driver:(NSString *)aDriver
-        category:(LASensorCategory)aCat
-         celsius:(double)aCelsius
-      maxCelsius:(double)aMax
-     critCelsius:(double)aCrit
-       suspended:(BOOL)aSuspended
-     deviceInode:(unsigned long long)aInode;
-- (void)applyHistoryFrom:(LATempSensor *)previous count:(NSUInteger)count append:(BOOL)append;
+- (id)initWithReading:(const LASensorReading *)reading after:(LATempSensor *)old count:(NSUInteger)count
+    append:(BOOL)append gap:(BOOL)gap;
 @end
 
 @interface LAFanSensor (Private)
-- (id)initWithID:(NSString *)aId
-           label:(NSString *)aLabel
-          driver:(NSString *)aDriver
-             rpm:(double)aRpm
-      pwmPercent:(double)aPwm
-       suspended:(BOOL)aSuspended
-     deviceInode:(unsigned long long)aInode;
-- (void)applyHistoryFrom:(LAFanSensor *)previous count:(NSUInteger)count append:(BOOL)append;
+- (id)initWithReading:(const LASensorReading *)reading after:(LAFanSensor *)old count:(NSUInteger)count
+    append:(BOOL)append gap:(BOOL)gap;
+@end
+
+@interface LASystemTelemetry (Private)
+// Also what a reading left out, for the charts.
+- (NSArray *)allTemperatures;
+- (NSArray *)allFans;
 @end
 
 @interface LAPowerStatus (Private)
-+ (LAPowerStatus *)sampleWithSysRoot:(NSString *)sysRoot
-                            previous:(LAPowerStatus *)prevPower
-                        historyCount:(NSUInteger)count
-                              append:(BOOL)append;
++ (LAPowerStatus *)sampleWithSysRoot:(const char *)root needs:(LANeeds)needs previous:(LAPowerStatus *)before
+    historyCount:(NSUInteger)count append:(BOOL)append gap:(BOOL)gap;
+// Knows nothing but the chart, for a reading that left power out.
++ (LAPowerStatus *)unknownAfter:(LAPowerStatus *)battery;
 @end
 
 @interface LADiskDevice (Private)
@@ -440,15 +386,12 @@ static BOOL isBatteryLikeHwmonDriver(NSString *driver) {
 - (unsigned long long)prevReadSectors;
 - (unsigned long long)prevWriteSectors;
 - (unsigned long long)prevIOTicks;
+- (void)forgetRates;
 @end
 
 @interface LADiskStats (Private)
-+ (LADiskStats *)sampleWithSysRoot:(NSString *)sysRoot
-                          procRoot:(NSString *)procRoot
-                          previous:(LADiskStats *)prevDisk
-                      historyCount:(NSUInteger)count
-                            append:(BOOL)append;
-- (double)sampleTimestamp;
++ (LADiskStats *)sampleWithSysRoot:(const char *)root procRoot:(const char *)procRoot wanted:(BOOL)wanted
+    previous:(LADiskStats *)before historyCount:(NSUInteger)count append:(BOOL)append gap:(BOOL)gap;
 @end
 
 @interface LANetInterface (Private)
@@ -457,19 +400,16 @@ static BOOL isBatteryLikeHwmonDriver(NSString *driver) {
       totalTxBytes:(unsigned long long)tx
           previous:(LANetInterface *)oldIface
          deltaTime:(double)dt;
+- (void)forgetRates;
 @end
 
 @interface LANetworkStats (Private)
-+ (LANetworkStats *)sampleWithSysRoot:(NSString *)sysRoot
-                             procRoot:(NSString *)procRoot
-                             previous:(LANetworkStats *)prevNet
-                         historyCount:(NSUInteger)count
-                               append:(BOOL)append;
-- (double)sampleTimestamp;
++ (LANetworkStats *)sampleWithSysRoot:(const char *)root procRoot:(const char *)procRoot wanted:(BOOL)wanted
+    previous:(LANetworkStats *)before historyCount:(NSUInteger)count append:(BOOL)append gap:(BOOL)gap;
 @end
 
 @interface LAPressureStats (Private)
-+ (LAPressureStats *)sampleWithProcRoot:(NSString *)procRoot;
++ (LAPressureStats *)sampleWithProcRoot:(const char *)procRoot wanted:(BOOL)wanted;
 @end
 
 @interface LAServiceEntry (Private)
@@ -481,6 +421,7 @@ static BOOL isBatteryLikeHwmonDriver(NSString *driver) {
    descriptionText:(NSString *)aDesc
       processCount:(NSUInteger)aCount
         cpuPercent:(double)aCpu
+          cpuCores:(double)aCores
           rssBytes:(unsigned long long)aRss;
 @end
 
@@ -513,67 +454,36 @@ static BOOL isBatteryLikeHwmonDriver(NSString *driver) {
     }
 }
 
-- (id)init {
-    self = [super init];
-    if (!self) return nil;
-    celsius = NAN;
-    maxCelsius = NAN;
-    critCelsius = NAN;
-    initHistoryNAN(histCelsius);
+- (id)initWithReading:(const LASensorReading *)reading after:(LATempSensor *)old count:(NSUInteger)count
+    append:(BOOL)append gap:(BOOL)gap {
+    if (!(self = [super init])) return nil;
+    name = [reading->name retain];
+    celsius = reading->value;
+    maxCelsius = reading->high;
+    critCelsius = reading->critical;
+    suspended = reading->suspended;
+    double value = gap ? NAN : celsius;
+    history = LAExtend(old ? old->history : (LATrack){0},1,count,append,&value);
     return self;
-}
-
-- (id)initWithID:(NSString *)aId
-           label:(NSString *)aLabel
-          driver:(NSString *)aDriver
-        category:(LASensorCategory)aCat
-         celsius:(double)aCelsius
-      maxCelsius:(double)aMax
-     critCelsius:(double)aCrit
-       suspended:(BOOL)aSuspended
-     deviceInode:(unsigned long long)aInode {
-    self = [self init];
-    if (!self) return nil;
-    sensorID = [aId copy];
-    label = [aLabel copy];
-    driver = [aDriver copy];
-    category = aCat;
-    celsius = aCelsius;
-    maxCelsius = aMax;
-    critCelsius = aCrit;
-    suspended = aSuspended;
-    deviceInode = aInode;
-    return self;
-}
-
-- (void)applyHistoryFrom:(LATempSensor *)previous count:(NSUInteger)count append:(BOOL)append {
-    NSUInteger copyCount = MIN(count, (NSUInteger)LA_HISTORY_MAX);
-    const double *oldHist = previous ? [previous historyCelsius] : NULL;
-    for (NSUInteger i = 0; i < copyCount; i++) {
-        histCelsius[i] = oldHist ? oldHist[i] : NAN;
-    }
-    if (append) {
-        pushHistoryVal(histCelsius, count, celsius);
-    }
 }
 
 - (void)dealloc {
-    [sensorID release];
-    [label release];
-    [driver release];
+    [name release];
+    [history.held release];
     [super dealloc];
 }
 
-- (NSString *)sensorID { return sensorID; }
-- (NSString *)label { return label; }
-- (NSString *)driver { return driver; }
-- (LASensorCategory)category { return category; }
+- (LASensorName *)known { return name; }
+- (NSString *)sensorID { return name->sensorID; }
+- (NSString *)label { return name->label; }
+- (NSString *)driver { return name->driver; }
+- (LASensorCategory)category { return name->category; }
 - (double)celsius { return celsius; }
 - (double)maxCelsius { return maxCelsius; }
 - (double)critCelsius { return critCelsius; }
 - (BOOL)suspended { return suspended; }
-- (unsigned long long)deviceInode { return deviceInode; }
-- (const double *)historyCelsius { return histCelsius; }
+- (unsigned long long)deviceInode { return name->deviceInode; }
+- (const double *)historyCelsius { return LAColumn(history,0); }
 
 - (LASensorAlert)alertLevel {
     if (!isfinite(celsius)) return LASensorNormal;
@@ -581,7 +491,7 @@ static BOOL isBatteryLikeHwmonDriver(NSString *driver) {
     if (isfinite(maxCelsius) && celsius >= maxCelsius - 5.0) return LASensorWarm;
     if (!isfinite(critCelsius) && !isfinite(maxCelsius)) {
         double crit = 85.0, warm = 72.0;
-        switch (category) {
+        switch (name->category) {
             case LASensorCPU:
             case LASensorGPU:
                 crit = 95.0; warm = 82.0; break;
@@ -606,60 +516,33 @@ static BOOL isBatteryLikeHwmonDriver(NSString *driver) {
 // ============================================================================
 @implementation LAFanSensor
 
-- (id)init {
-    self = [super init];
-    if (!self) return nil;
-    rpm = NAN;
-    pwmPercent = NAN;
-    initHistoryNAN(histRPM);
+- (id)initWithReading:(const LASensorReading *)reading after:(LAFanSensor *)old count:(NSUInteger)count
+    append:(BOOL)append gap:(BOOL)gap {
+    if (!(self = [super init])) return nil;
+    name = [reading->name retain];
+    rpm = reading->value;
+    pwmPercent = reading->high;
+    suspended = reading->suspended;
+    double value = gap ? NAN : rpm;
+    history = LAExtend(old ? old->history : (LATrack){0},1,count,append,&value);
     return self;
-}
-
-- (id)initWithID:(NSString *)aId
-           label:(NSString *)aLabel
-          driver:(NSString *)aDriver
-             rpm:(double)aRpm
-      pwmPercent:(double)aPwm
-       suspended:(BOOL)aSuspended
-     deviceInode:(unsigned long long)aInode {
-    self = [self init];
-    if (!self) return nil;
-    sensorID = [aId copy];
-    label = [aLabel copy];
-    driver = [aDriver copy];
-    rpm = aRpm;
-    pwmPercent = aPwm;
-    suspended = aSuspended;
-    deviceInode = aInode;
-    return self;
-}
-
-- (void)applyHistoryFrom:(LAFanSensor *)previous count:(NSUInteger)count append:(BOOL)append {
-    NSUInteger copyCount = MIN(count, (NSUInteger)LA_HISTORY_MAX);
-    const double *oldHist = previous ? [previous historyRPM] : NULL;
-    for (NSUInteger i = 0; i < copyCount; i++) {
-        histRPM[i] = oldHist ? oldHist[i] : NAN;
-    }
-    if (append) {
-        pushHistoryVal(histRPM, count, rpm);
-    }
 }
 
 - (void)dealloc {
-    [sensorID release];
-    [label release];
-    [driver release];
+    [name release];
+    [history.held release];
     [super dealloc];
 }
 
-- (NSString *)sensorID { return sensorID; }
-- (NSString *)label { return label; }
-- (NSString *)driver { return driver; }
+- (LASensorName *)known { return name; }
+- (NSString *)sensorID { return name->sensorID; }
+- (NSString *)label { return name->label; }
+- (NSString *)driver { return name->driver; }
 - (double)rpm { return rpm; }
 - (double)pwmPercent { return pwmPercent; }
 - (BOOL)suspended { return suspended; }
-- (unsigned long long)deviceInode { return deviceInode; }
-- (const double *)historyRPM { return histRPM; }
+- (unsigned long long)deviceInode { return name->deviceInode; }
+- (const double *)historyRPM { return LAColumn(history,0); }
 
 @end
 
@@ -683,7 +566,7 @@ static BOOL isBatteryLikeHwmonDriver(NSString *driver) {
 }
 
 + (NSString *)formatDuration:(double)seconds {
-    if (!isfinite(seconds) || seconds < 0.0) return @"—";
+    if (!isfinite(seconds) || seconds < 0.0 || seconds > 1e12) return @"—";
     unsigned long long totalMins = (unsigned long long)llround(seconds / 60.0);
     unsigned long long hrs = totalMins / 60ULL;
     unsigned long long mins = totalMins % 60ULL;
@@ -703,226 +586,180 @@ static BOOL isBatteryLikeHwmonDriver(NSString *driver) {
     packagePowerWatts = NAN;
     cpuFreqAvgMHz = NAN;
     cpuFreqMinMHz = NAN;
-    cpuFreqMaxMHz = NAN;
-    initHistoryNAN(histPowerWatts);
-    return self;
+    cpuFreqMaxMHz = NAN;    return self;
 }
 
-+ (LAPowerStatus *)sampleWithSysRoot:(NSString *)sysRoot
-                            previous:(LAPowerStatus *)prevPower
-                        historyCount:(NSUInteger)count
-                              append:(BOOL)append {
-    LAPowerStatus *ps = [[[LAPowerStatus alloc] init] autorelease];
-    NSFileManager *fm = [NSFileManager defaultManager];
-
-    // 1. Power supplies (Mains & Battery)
-    NSString *psDir = [sysRoot stringByAppendingPathComponent:@"class/power_supply"];
-    NSArray *psEntries = [[fm contentsOfDirectoryAtPath:psDir error:NULL]
-        sortedArrayUsingSelector:@selector(compare:)];
-
-    for (NSString *entry in psEntries) {
-        NSString *p = [psDir stringByAppendingPathComponent:entry];
-        NSString *type = readSysLine([p stringByAppendingPathComponent:@"type"]);
+// The first battery of the computer itself, not of a mouse or a keyboard.
+- (void)readSupplies:(const char *)root onlyBattery:(BOOL)onlyBattery {
+    char folder[PATH_MAX/2], path[PATH_MAX-300];
+    snprintf(folder,sizeof(folder),"%s/class/power_supply",root);
+    LAFolder *supplies = LAList(folder);
+    for (NSUInteger i=0; i<supplies->count; i++) {
+        snprintf(path,sizeof(path),"%s/%s",folder,supplies->names[i]);
+        LAFolder *files = LAList(path);
+        const char *type = LAHas(files,"type") ? now(in(path,"type"))->line : NULL;
         if (!type) continue;
-
-        if ([type isEqualToString:@"Mains"]) {
+        if (!strcmp(type,"Mains")) {
             long long online = 0;
-            if (readSysLL([p stringByAppendingPathComponent:@"online"], &online)) {
-                ps->available = YES;
-                if (online == 1) ps->onAC = YES;
+            if (!onlyBattery && LAHas(files,"online") && LAInteger(now(in(path,"online")),&online)) {
+                available = YES;
+                if (online == 1) onAC = YES;
             }
-        } else if ([type isEqualToString:@"Battery"] && !ps->hasBattery) {
-            NSString *scope = readSysLine([p stringByAppendingPathComponent:@"scope"]);
-            if (scope && [scope caseInsensitiveCompare:@"Device"] == NSOrderedSame) {
-                continue;
-            }
-            ps->hasBattery = YES;
-            ps->available = YES;
-            ps->batteryStatus = [readSysLine([p stringByAppendingPathComponent:@"status"]) copy];
+            continue;
+        }
+        if (strcmp(type,"Battery") || hasBattery) continue;
+        const char *scope = LAHas(files,"scope") ? now(in(path,"scope"))->line : NULL;
+        if (scope && !strcasecmp(scope,"Device")) continue;
+        hasBattery = YES;
+        available = YES;
+        if (LAHas(files,"status")) batteryStatus = [LALine(now(in(path,"status"))) retain];
 
-            double cap = NAN;
-            if (readSysDouble([p stringByAppendingPathComponent:@"capacity"], &cap) &&
-                cap >= 0.0 && cap <= 100.0) {
-                ps->batteryPercent = cap;
-            }
+        // Read before anything is worked out, so that they belong together.
+        enum { Capacity, EnergyNow, EnergyFull, ChargeNow, ChargeFull, Volts, Amperes, Watts, Heat, Figures };
+        static const char *names[Figures] = { "capacity", "energy_now", "energy_full", "charge_now", "charge_full",
+            "voltage_now", "current_now", "power_now", "temp" };
+        double value[Figures];
+        BOOL has[Figures];
+        for (int f=0; f<Figures; f++) {
+            value[f] = NAN;
+            has[f] = LAHas(files,names[f]) && LADouble(now(in(path,"%s",names[f])),&value[f]);
+        }
+        if (has[Capacity] && value[Capacity] >= 0.0 && value[Capacity] <= 100.0) batteryPercent = value[Capacity];
+        else if (has[EnergyNow] && has[EnergyFull] && value[EnergyFull] > 0.0)
+            batteryPercent = MIN(100.0, MAX(0.0, (value[EnergyNow] / value[EnergyFull]) * 100.0));
+        else if (has[ChargeNow] && has[ChargeFull] && value[ChargeFull] > 0.0)
+            batteryPercent = MIN(100.0, MAX(0.0, (value[ChargeNow] / value[ChargeFull]) * 100.0));
 
-            double energyNow = NAN, energyFull = NAN;
-            double chargeNow = NAN, chargeFull = NAN;
-            double voltNow = NAN, currNow = NAN, powerNow = NAN;
-            BOOL hasEnergyNow = readSysDouble([p stringByAppendingPathComponent:@"energy_now"], &energyNow);
-            BOOL hasEnergyFull = readSysDouble([p stringByAppendingPathComponent:@"energy_full"], &energyFull);
-            BOOL hasChargeNow = readSysDouble([p stringByAppendingPathComponent:@"charge_now"], &chargeNow);
-            BOOL hasChargeFull = readSysDouble([p stringByAppendingPathComponent:@"charge_full"], &chargeFull);
-            BOOL hasVolt = readSysDouble([p stringByAppendingPathComponent:@"voltage_now"], &voltNow);
-            BOOL hasCurr = readSysDouble([p stringByAppendingPathComponent:@"current_now"], &currNow);
-            BOOL hasPower = readSysDouble([p stringByAppendingPathComponent:@"power_now"], &powerNow);
+        double watts = has[Watts] ? fabs(value[Watts]) / 1e6
+            : has[Amperes] && has[Volts] ? (fabs(value[Amperes]) * fabs(value[Volts])) / 1e12 : NAN;
+        if (isfinite(watts) && watts <= 2000.0) batteryPowerWatts = watts;
+        double heat = value[Heat] / 10.0;
+        if (has[Heat] && heat >= -20.0 && heat <= 100.0) batteryTempCelsius = heat;
 
-            if (!isfinite(ps->batteryPercent)) {
-                if (hasEnergyNow && hasEnergyFull && energyFull > 0.0) {
-                    ps->batteryPercent = MIN(100.0, MAX(0.0, (energyNow / energyFull) * 100.0));
-                } else if (hasChargeNow && hasChargeFull && chargeFull > 0.0) {
-                    ps->batteryPercent = MIN(100.0, MAX(0.0, (chargeNow / chargeFull) * 100.0));
-                }
-            }
+        double left = NAN, full = NAN;
+        if (has[EnergyNow] && value[EnergyNow] >= 0.0) left = value[EnergyNow] / 1e6;
+        else if (has[ChargeNow] && has[Volts] && value[ChargeNow] >= 0.0 && value[Volts] > 0.0)
+            left = (value[ChargeNow] * value[Volts]) / 1e12;
+        if (has[EnergyFull] && value[EnergyFull] > 0.0) full = value[EnergyFull] / 1e6;
+        else if (has[ChargeFull] && has[Volts] && value[ChargeFull] > 0.0 && value[Volts] > 0.0)
+            full = (value[ChargeFull] * value[Volts]) / 1e12;
+        if (!isfinite(batteryPowerWatts) || batteryPowerWatts <= 0.1 || !isfinite(left) || !batteryStatus) continue;
+        if ([batteryStatus caseInsensitiveCompare:@"Discharging"] == NSOrderedSame)
+            timeRemainingSeconds = (left / batteryPowerWatts) * 3600.0;
+        else if ([batteryStatus caseInsensitiveCompare:@"Charging"] == NSOrderedSame && isfinite(full) && full > left)
+            timeRemainingSeconds = ((full - left) / batteryPowerWatts) * 3600.0;
+        if (timeRemainingSeconds > 1e12) timeRemainingSeconds = NAN;
+    }
+}
 
-            if (hasPower) {
-                double w = fabs(powerNow) / 1e6;
-                if (isfinite(w) && w >= 0.0 && w <= 2000.0) ps->batteryPowerWatts = w;
-            } else if (hasCurr && hasVolt) {
-                double w = (fabs(currNow) * fabs(voltNow)) / 1e12;
-                if (isfinite(w) && w >= 0.0 && w <= 2000.0) ps->batteryPowerWatts = w;
-            }
-
-            double rawTemp = NAN;
-            if (readSysDouble([p stringByAppendingPathComponent:@"temp"], &rawTemp)) {
-                double tc = rawTemp / 10.0;
-                if (tc >= -20.0 && tc <= 100.0) ps->batteryTempCelsius = tc;
-            }
-
-            double eNowWh = NAN, eFullWh = NAN;
-            if (hasEnergyNow && energyNow >= 0.0) eNowWh = energyNow / 1e6;
-            else if (hasChargeNow && hasVolt && chargeNow >= 0.0 && voltNow > 0.0) {
-                eNowWh = (chargeNow * voltNow) / 1e12;
-            }
-            if (hasEnergyFull && energyFull > 0.0) eFullWh = energyFull / 1e6;
-            else if (hasChargeFull && hasVolt && chargeFull > 0.0 && voltNow > 0.0) {
-                eFullWh = (chargeFull * voltNow) / 1e12;
-            }
-
-            if (isfinite(ps->batteryPowerWatts) && ps->batteryPowerWatts > 0.1 && isfinite(eNowWh)) {
-                if (ps->batteryStatus && [ps->batteryStatus caseInsensitiveCompare:@"Discharging"] == NSOrderedSame) {
-                    ps->timeRemainingSeconds = (eNowWh / ps->batteryPowerWatts) * 3600.0;
-                } else if (ps->batteryStatus &&
-                           [ps->batteryStatus caseInsensitiveCompare:@"Charging"] == NSOrderedSame &&
-                           isfinite(eFullWh) && eFullWh > eNowWh) {
-                    ps->timeRemainingSeconds = ((eFullWh - eNowWh) / ps->batteryPowerWatts) * 3600.0;
-                }
-            }
+// What the chips measure of their own, except a battery's and what a sleeping device would say.
+- (void)readPackagePower:(const char *)root {
+    char folder[PATH_MAX/2], path[PATH_MAX-600], device[PATH_MAX-300];
+    snprintf(folder,sizeof(folder),"%s/class/hwmon",root);
+    LAFolder *chips = LAList(folder);
+    double sum = 0.0;
+    BOOL any = NO;
+    for (NSUInteger i=0; i<chips->count; i++) {
+        if (strncmp(chips->names[i],"hwmon",5)) continue;
+        snprintf(path,sizeof(path),"%s/%s",folder,chips->names[i]);
+        LAFolder *files = LAList(path);
+        int numbers[MostChannels];
+        int count = channels(files,"power","_average","_input",numbers);
+        if (!count) continue;
+        snprintf(device,sizeof(device),"%s/device",path);
+        if (LAHas(files,"device") && asleep(device)) continue;
+        if (isBatteryLikeHwmonDriver(nameOf(in(path,"name"))->line ?: "")) continue;
+        for (int n=0; n<count; n++) {
+            char average[32], input[32];
+            snprintf(average,sizeof(average),"power%d_average",numbers[n]);
+            snprintf(input,sizeof(input),"power%d_input",numbers[n]);
+            double microwatts = NAN;
+            if (!(LAHas(files,average) && LADouble(now(in(path,"%s",average)),&microwatts)) &&
+                !(LAHas(files,input) && LADouble(now(in(path,"%s",input)),&microwatts))) continue;
+            double watts = microwatts / 1e6;
+            if (watts < 0.0 || watts > 2000.0) continue;
+            sum += watts;
+            any = YES;
         }
     }
+    if (!any) return;
+    packagePowerWatts = sum;
+    available = YES;
+}
 
-    // 2. Package power from non-battery, non-suspended hwmon
-    NSString *hwmonRoot = [sysRoot stringByAppendingPathComponent:@"class/hwmon"];
-    NSArray *hwmons = [[fm contentsOfDirectoryAtPath:hwmonRoot error:NULL]
-        sortedArrayUsingSelector:@selector(compare:)];
-    double pkgPowerSum = 0.0;
-    BOOL hasPkgPower = NO;
-    for (NSString *hdir in hwmons) {
-        if (![hdir hasPrefix:@"hwmon"]) continue;
-        NSString *hpath = [hwmonRoot stringByAppendingPathComponent:hdir];
-        if (isHwmonRuntimeSuspended(hpath)) continue;
-        NSString *driver = readSysLine([hpath stringByAppendingPathComponent:@"name"]) ?: @"";
-        if (isBatteryLikeHwmonDriver(driver)) continue;
-
-        NSArray *files = [fm contentsOfDirectoryAtPath:hpath error:NULL];
-        NSMutableSet *powerChans = [NSMutableSet set];
-        for (NSString *fn in files) {
-            const char *cstr = [fn UTF8String];
-            int n = parseChannelNumber(cstr, "power", "_average");
-            if (n < 0) n = parseChannelNumber(cstr, "power", "_input");
-            if (n > 0) [powerChans addObject:[NSNumber numberWithInt:n]];
+- (void)readClocks:(const char *)root {
+    char folder[PATH_MAX/2], path[PATH_MAX-300];
+    snprintf(folder,sizeof(folder),"%s/devices/system/cpu",root);
+    LAFolder *processors = LAList(folder);
+    // One that is switched off takes files away that would still answer.
+    if (LAHas(processors,"online")) {
+        LAText *online = now(in(folder,"online"));
+        if (online->made && online->madeFrom != online->change) {
+            forgetBelow(folder);
+            online = now(in(folder,"online"));
         }
-        NSArray *sortedP = [[powerChans allObjects] sortedArrayUsingFunction:compareIntNumbers context:NULL];
-        for (NSNumber *num in sortedP) {
-            int n = [num intValue];
-            double uw = NAN;
-            BOOL got = readSysDouble([hpath stringByAppendingPathComponent:
-                [NSString stringWithFormat:@"power%d_average", n]], &uw);
-            if (!got) {
-                got = readSysDouble([hpath stringByAppendingPathComponent:
-                    [NSString stringWithFormat:@"power%d_input", n]], &uw);
-            }
-            if (got) {
-                double w = uw / 1e6;
-                if (isfinite(w) && w >= 0.0 && w <= 2000.0) {
-                    pkgPowerSum += w;
-                    hasPkgPower = YES;
-                }
-            }
-        }
+        LALine(online);
     }
-    if (hasPkgPower) {
-        ps->packagePowerWatts = pkgPowerSum;
-        ps->available = YES;
-    }
-
-    // 3. CPU frequency, governor, and thermal throttle counts
-    NSString *cpuRoot = [sysRoot stringByAppendingPathComponent:@"devices/system/cpu"];
-    NSArray *cpuEntries = [[fm contentsOfDirectoryAtPath:cpuRoot error:NULL]
-        sortedArrayUsingSelector:@selector(compare:)];
-    double freqSum = 0.0, freqMin = INFINITY, freqMax = -INFINITY;
-    NSUInteger freqCount = 0;
-
-    for (NSString *entry in cpuEntries) {
-        const char *cstr = [entry UTF8String];
-        if (strncmp(cstr, "cpu", 3) != 0 || !isdigit((unsigned char)cstr[3])) continue;
-        const char *p = cstr + 3;
-        BOOL allDigits = YES;
-        while (*p) {
-            if (!isdigit((unsigned char)*p)) { allDigits = NO; break; }
-            p++;
-        }
-        if (!allDigits) continue;
-
-        NSString *cpuPath = [cpuRoot stringByAppendingPathComponent:entry];
+    double sum = 0.0, least = INFINITY, most = -INFINITY;
+    NSUInteger count = 0;
+    for (NSUInteger i=0; i<processors->count; i++) {
+        const char *name = processors->names[i];
+        if (strncmp(name,"cpu",3) || !name[3] || strspn(name+3,"0123456789") != strlen(name+3)) continue;
+        snprintf(path,sizeof(path),"%s/%s",folder,name);
         double khz = NAN;
-        if (readSysDouble([cpuPath stringByAppendingPathComponent:@"cpufreq/scaling_cur_freq"], &khz) &&
-            khz > 0.0 && khz < 5e7) {
+        if (LADouble(now(in(path,"cpufreq/scaling_cur_freq")),&khz) && khz > 0.0 && khz < 5e7) {
             double mhz = khz / 1000.0;
-            freqSum += mhz;
-            if (mhz < freqMin) freqMin = mhz;
-            if (mhz > freqMax) freqMax = mhz;
-            freqCount++;
+            sum += mhz;
+            least = MIN(least,mhz);
+            most = MAX(most,mhz);
+            count++;
         }
-        if (!ps->cpuGovernor) {
-            NSString *gov = readSysLine([cpuPath stringByAppendingPathComponent:@"cpufreq/scaling_governor"]);
-            if (gov) {
-                ps->cpuGovernor = [gov copy];
-                ps->available = YES;
-            }
-        }
-
-        unsigned long long throttle = 0;
-        if (readSysULL([cpuPath stringByAppendingPathComponent:@"thermal_throttle/core_throttle_count"], &throttle)) {
-            ps->hasThrottleInfo = YES;
-            ps->available = YES;
-            ps->thermalThrottleCount += throttle;
+        if (!cpuGovernor && (cpuGovernor = [LALine(now(in(path,"cpufreq/scaling_governor"))) retain])) available = YES;
+        unsigned long long throttled = 0;
+        if (LACounter(now(in(path,"thermal_throttle/core_throttle_count")),&throttled)) {
+            hasThrottleInfo = YES;
+            available = YES;
+            thermalThrottleCount += throttled;
         }
     }
-
-    if (freqCount > 0) {
-        ps->cpuFreqAvgMHz = freqSum / (double)freqCount;
-        ps->cpuFreqMinMHz = freqMin;
-        ps->cpuFreqMaxMHz = freqMax;
-        ps->available = YES;
+    if (count) {
+        cpuFreqAvgMHz = sum / (double)count;
+        cpuFreqMinMHz = least;
+        cpuFreqMaxMHz = most;
+        available = YES;
     }
+    if ((powerProfile = [LALine(now(in(root,"firmware/acpi/platform_profile"))) retain])) available = YES;
+}
 
-    // 4. Platform power profile
-    NSString *profile = readSysLine([sysRoot stringByAppendingPathComponent:@"firmware/acpi/platform_profile"]);
-    if (profile) {
-        ps->powerProfile = [profile copy];
-        ps->available = YES;
++ (LAPowerStatus *)sampleWithSysRoot:(const char *)root needs:(LANeeds)needs previous:(LAPowerStatus *)before
+    historyCount:(NSUInteger)count append:(BOOL)append gap:(BOOL)gap {
+    LAPowerStatus *status = [[[LAPowerStatus alloc] init] autorelease];
+    BOOL wanted = (needs & LANeedPower) != 0;
+    // Each process's share needs what the battery gives, whoever looks at the battery.
+    if (wanted || needs & LANeedActivity) [status readSupplies:root onlyBattery:!wanted];
+    if (wanted) {
+        [status readPackagePower:root];
+        [status readClocks:root];
     }
+    double watts = wanted && !gap ? [status headlinePowerWatts] : NAN;
+    status->history = LAExtend(before ? before->history : (LATrack){0},1,count,append,&watts);
+    return status;
+}
 
-    // 5. Power history
-    NSUInteger copyCount = MIN(count, (NSUInteger)LA_HISTORY_MAX);
-    const double *oldHist = prevPower ? [prevPower historyPowerWatts] : NULL;
-    for (NSUInteger i = 0; i < copyCount; i++) {
-        ps->histPowerWatts[i] = oldHist ? oldHist[i] : NAN;
-    }
-    if (append) {
-        pushHistoryVal(ps->histPowerWatts, count, [ps headlinePowerWatts]);
-    }
-
-    return ps;
++ (LAPowerStatus *)unknownAfter:(LAPowerStatus *)battery {
+    LAPowerStatus *status = [[[LAPowerStatus alloc] init] autorelease];
+    status->history = LAExtend(battery->history,1,0,NO,NULL);
+    return status;
 }
 
 - (void)dealloc {
     [batteryStatus release];
     [cpuGovernor release];
     [powerProfile release];
+    [history.held release];
     [super dealloc];
 }
+
 
 - (BOOL)available { return available; }
 - (BOOL)onAC { return onAC; }
@@ -932,6 +769,10 @@ static BOOL isBatteryLikeHwmonDriver(NSString *driver) {
 - (double)batteryPowerWatts { return batteryPowerWatts; }
 - (double)batteryTempCelsius { return batteryTempCelsius; }
 - (double)timeRemainingSeconds { return timeRemainingSeconds; }
+- (NSString *)timeRemainingUntil {
+    if (!isfinite(timeRemainingSeconds)) return nil;
+    return [batteryStatus caseInsensitiveCompare:@"Charging"] == NSOrderedSame ? @"full" : @"empty";
+}
 - (double)packagePowerWatts { return packagePowerWatts; }
 - (double)headlinePowerWatts {
     if (isfinite(batteryPowerWatts) && batteryPowerWatts > 0.0) return batteryPowerWatts;
@@ -944,7 +785,7 @@ static BOOL isBatteryLikeHwmonDriver(NSString *driver) {
 - (NSString *)powerProfile { return powerProfile; }
 - (BOOL)hasThrottleInfo { return hasThrottleInfo; }
 - (unsigned long long)thermalThrottleCount { return thermalThrottleCount; }
-- (const double *)historyPowerWatts { return histPowerWatts; }
+- (const double *)historyPowerWatts { return LAColumn(history,0); }
 
 @end
 
@@ -995,6 +836,7 @@ static BOOL isBatteryLikeHwmonDriver(NSString *driver) {
 - (unsigned long long)prevReadSectors { return prevReadSectors; }
 - (unsigned long long)prevWriteSectors { return prevWriteSectors; }
 - (unsigned long long)prevIOTicks { return prevIOTicks; }
+- (void)forgetRates { readBytesPerSec = writeBytesPerSec = busyPercent = NAN; }
 
 @end
 
@@ -1017,106 +859,64 @@ static BOOL isBatteryLikeHwmonDriver(NSString *driver) {
 - (id)init {
     self = [super init];
     if (!self) return nil;
-    initHistoryNAN(histReadBps);
-    initHistoryNAN(histWriteBps);
     devices = [[NSArray alloc] init];
     return self;
 }
 
-+ (LADiskStats *)sampleWithSysRoot:(NSString *)sysRoot
-                          procRoot:(NSString *)procRoot
-                          previous:(LADiskStats *)prevDisk
-                      historyCount:(NSUInteger)count
-                            append:(BOOL)append {
++ (LADiskStats *)sampleWithSysRoot:(const char *)root procRoot:(const char *)procRoot wanted:(BOOL)wanted
+    previous:(LADiskStats *)before historyCount:(NSUInteger)count append:(BOOL)append gap:(BOOL)gap {
     LADiskStats *ds = [[[LADiskStats alloc] init] autorelease];
-    double now = monotonicSeconds();
-    ds->sampleTimestamp = now;
-
-    NSString *path = [procRoot stringByAppendingPathComponent:@"diskstats"];
-    FILE *f = fopen([path fileSystemRepresentation], "r");
-    NSUInteger copyCount = MIN(count, (NSUInteger)LA_HISTORY_MAX);
-    const double *oldRHist = prevDisk ? [prevDisk historyReadBytesPerSec] : NULL;
-    const double *oldWHist = prevDisk ? [prevDisk historyWriteBytesPerSec] : NULL;
-
-    if (!f) {
-        for (NSUInteger i = 0; i < copyCount; i++) {
-            ds->histReadBps[i] = oldRHist ? oldRHist[i] : NAN;
-            ds->histWriteBps[i] = oldWHist ? oldWHist[i] : NAN;
+    double clock = LAReadingClock();
+    ds->sampleTimestamp = wanted ? clock : 0.0;
+    LAText *file = wanted ? LARead(in(procRoot,"diskstats"),LAEveryReading,LAWhole) : NULL;
+    if (file && file->length >= 0) {
+        LAFolder *blocks = LAList(in(root,"block"));
+        double dt = !gap && before && before->sampleTimestamp > 0.0 ? clock-before->sampleTimestamp : 0.0;
+        NSMutableArray *found = [NSMutableArray array];
+        for (const char *line = file->text; *line; ) {
+            const char *end = strchrnul(line,'\n');
+            char name[128];
+            unsigned long long sectorsRead = 0, sectorsWritten = 0, busy = 0;
+            int parsed = sscanf(line," %*u %*u %127s %*u %*u %llu %*u %*u %*u %llu %*u %*u %llu",
+                name,&sectorsRead,&sectorsWritten,&busy);
+            line = *end ? end+1 : end;
+            if (parsed < 4 || isExcludedBlockDeviceName(name)) continue;
+            if (blocks->count ? !LAHas(blocks,name) : !matchesWholePhysicalDiskPattern(name)) continue;
+            LADiskDevice *old = nil;
+            for (LADiskDevice *one in before ? before->devices : nil) if (!strcmp([[one name] UTF8String],name)) old = one;
+            NSString *title = old ? [old name] : [NSString stringWithUTF8String:name];
+            if (!title) continue;
+            LADiskDevice *device = [[LADiskDevice alloc] initWithName:title readSectors:sectorsRead
+                writeSectors:sectorsWritten ioTicks:busy previous:old deltaTime:dt];
+            ds->readBytesPerSec += [device readBytesPerSec];
+            ds->writeBytesPerSec += [device writeBytesPerSec];
+            ds->totalReadBytes += [device totalReadBytes];
+            ds->totalWriteBytes += [device totalWriteBytes];
+            ds->busyPercent = MAX(ds->busyPercent,[device busyPercent]);
+            [found addObject:device];
+            [device release];
         }
-        if (append) {
-            pushHistoryVal(ds->histReadBps, count, NAN);
-            pushHistoryVal(ds->histWriteBps, count, NAN);
-        }
-        return ds;
+        ds->available = [found count] > 0;
+        [ds->devices release];
+        ds->devices = [found copy];
     }
-
-    NSFileManager *fm = [NSFileManager defaultManager];
-    NSString *sysBlockDir = [sysRoot stringByAppendingPathComponent:@"block"];
-    NSArray *blockEntries = [fm contentsOfDirectoryAtPath:sysBlockDir error:NULL];
-    BOOL hasSysBlockEntries = ([blockEntries count] > 0);
-
-    NSMutableDictionary *prevByName = [NSMutableDictionary dictionary];
-    for (LADiskDevice *d in [prevDisk devices]) {
-        if ([d name]) [prevByName setObject:d forKey:[d name]];
+    // The reading before left the disks out, so there is nothing to count from. That is not a rate of zero.
+    if (before && !gap && before->sampleTimestamp <= 0.0 && ds->available) {
+        ds->readBytesPerSec = ds->writeBytesPerSec = ds->busyPercent = NAN;
+        for (LADiskDevice *one in ds->devices) [one forgetRates];
     }
-
-    double prevTs = prevDisk ? [prevDisk sampleTimestamp] : 0.0;
-    double dt = (prevTs > 0.0) ? (now - prevTs) : 0.0;
-    NSMutableArray *devList = [NSMutableArray array];
-    char line[512];
-    while (fgets(line, sizeof(line), f)) {
-        unsigned int major = 0, minor = 0;
-        char devBuf[128];
-        unsigned long long rComp = 0, rMerg = 0, rSect = 0, rMs = 0;
-        unsigned long long wComp = 0, wMerg = 0, wSect = 0, wMs = 0;
-        unsigned long long inProg = 0, ioMs = 0, weightedMs = 0;
-        int n = sscanf(line, " %u %u %127s %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu",
-                       &major, &minor, devBuf,
-                       &rComp, &rMerg, &rSect, &rMs,
-                       &wComp, &wMerg, &wSect, &wMs,
-                       &inProg, &ioMs, &weightedMs);
-        if (n < 13) continue;
-
-        NSString *devName = [NSString stringWithUTF8String:devBuf];
-        if (!devName || !isWholePhysicalDisk(devName, sysBlockDir, hasSysBlockEntries)) continue;
-
-        LADiskDevice *oldDev = [prevByName objectForKey:devName];
-        LADiskDevice *dev = [[[LADiskDevice alloc] initWithName:devName
-                                                    readSectors:rSect
-                                                   writeSectors:wSect
-                                                        ioTicks:ioMs
-                                                       previous:oldDev
-                                                      deltaTime:dt] autorelease];
-
-        ds->readBytesPerSec += [dev readBytesPerSec];
-        ds->writeBytesPerSec += [dev writeBytesPerSec];
-        ds->totalReadBytes += [dev totalReadBytes];
-        ds->totalWriteBytes += [dev totalWriteBytes];
-        if ([dev busyPercent] > ds->busyPercent) ds->busyPercent = [dev busyPercent];
-        [devList addObject:dev];
-    }
-    fclose(f);
-
-    ds->available = ([devList count] > 0);
-    [ds->devices release];
-    ds->devices = [devList copy];
-
-    for (NSUInteger i = 0; i < copyCount; i++) {
-        ds->histReadBps[i] = oldRHist ? oldRHist[i] : NAN;
-        ds->histWriteBps[i] = oldWHist ? oldWHist[i] : NAN;
-    }
-    if (append) {
-        pushHistoryVal(ds->histReadBps, count, ds->available ? ds->readBytesPerSec : NAN);
-        pushHistoryVal(ds->histWriteBps, count, ds->available ? ds->writeBytesPerSec : NAN);
-    }
-
+    BOOL measured = ds->available && !gap;
+    double values[] = { measured ? ds->readBytesPerSec : NAN, measured ? ds->writeBytesPerSec : NAN };
+    ds->history = LAExtend(before ? before->history : (LATrack){0},2,count,append,values);
     return ds;
 }
 
 - (void)dealloc {
     [devices release];
+    [history.held release];
     [super dealloc];
 }
+
 
 - (BOOL)available { return available; }
 - (double)readBytesPerSec { return readBytesPerSec; }
@@ -1124,10 +924,9 @@ static BOOL isBatteryLikeHwmonDriver(NSString *driver) {
 - (double)busyPercent { return busyPercent; }
 - (unsigned long long)totalReadBytes { return totalReadBytes; }
 - (unsigned long long)totalWriteBytes { return totalWriteBytes; }
-- (double)sampleTimestamp { return sampleTimestamp; }
 - (NSArray *)devices { return devices; }
-- (const double *)historyReadBytesPerSec { return histReadBps; }
-- (const double *)historyWriteBytesPerSec { return histWriteBps; }
+- (const double *)historyReadBytesPerSec { return LAColumn(history,0); }
+- (const double *)historyWriteBytesPerSec { return LAColumn(history,1); }
 
 @end
 
@@ -1167,6 +966,7 @@ static BOOL isBatteryLikeHwmonDriver(NSString *driver) {
 - (double)txBytesPerSec { return txBytesPerSec; }
 - (unsigned long long)totalRxBytes { return totalRxBytes; }
 - (unsigned long long)totalTxBytes { return totalTxBytes; }
+- (void)forgetRates { rxBytesPerSec = txBytesPerSec = NAN; }
 
 @end
 
@@ -1188,131 +988,93 @@ static NSComparisonResult compareNetInterfaces(id a, id b, void *ctx) {
 - (id)init {
     self = [super init];
     if (!self) return nil;
-    initHistoryNAN(histRxBps);
-    initHistoryNAN(histTxBps);
     interfaces = [[NSArray alloc] init];
     return self;
 }
 
-+ (LANetworkStats *)sampleWithSysRoot:(NSString *)sysRoot
-                             procRoot:(NSString *)procRoot
-                             previous:(LANetworkStats *)prevNet
-                         historyCount:(NSUInteger)count
-                               append:(BOOL)append {
++ (LANetworkStats *)sampleWithSysRoot:(const char *)root procRoot:(const char *)procRoot wanted:(BOOL)wanted
+    previous:(LANetworkStats *)before historyCount:(NSUInteger)count append:(BOOL)append gap:(BOOL)gap {
     LANetworkStats *ns = [[[LANetworkStats alloc] init] autorelease];
-    double now = monotonicSeconds();
-    ns->sampleTimestamp = now;
+    double clock = LAReadingClock();
+    ns->sampleTimestamp = wanted ? clock : 0.0;
+    LAText *file = wanted ? LARead(in(procRoot,"net/dev"),LAEveryReading,LAWhole) : NULL;
+    if (file && file->length >= 0) {
+        char folder[PATH_MAX-300];
+        snprintf(folder,sizeof(folder),"%s/class/net",root);
+        // Another network card may take a name over. One that is not listed has nothing to ask for.
+        LAFolder *cards = LAList(folder);
+        double dt = !gap && before && before->sampleTimestamp > 0.0 ? clock-before->sampleTimestamp : 0.0;
+        NSMutableArray *found = [NSMutableArray array];
+        // Everything a VPN, a bridge or a container carries also passes through
+        // the network hardware. Count it there and once.
+        NSMutableArray *hardware = [NSMutableArray array];
+        int number = 0;
+        for (const char *line = file->text; *line; ) {
+            const char *end = strchrnul(line,'\n'), *colon = memchr(line,':',(size_t)(end-line)), *start = line;
+            line = *end ? end+1 : end;
+            if (++number <= 2 || !colon) continue;      // the heading
+            while (start < colon && isspace((unsigned char)*start)) start++;
+            char name[256];
+            size_t length = MIN((size_t)(colon-start),sizeof(name)-1);
+            memcpy(name,start,length);
+            while (length && isspace((unsigned char)name[length-1])) length--;
+            name[length] = 0;
+            if (!length || !strcmp(name,"lo")) continue;
+            unsigned long long received = 0, sent = 0;
+            if (sscanf(colon+1," %llu %*u %*u %*u %*u %*u %*u %*u %llu",&received,&sent) != 2) continue;
 
-    NSString *path = [procRoot stringByAppendingPathComponent:@"net/dev"];
-    FILE *f = fopen([path fileSystemRepresentation], "r");
-    NSUInteger copyCount = MIN(count, (NSUInteger)LA_HISTORY_MAX);
-    const double *oldRxHist = prevNet ? [prevNet historyRxBytesPerSec] : NULL;
-    const double *oldTxHist = prevNet ? [prevNet historyTxBytesPerSec] : NULL;
-
-    if (!f) {
-        for (NSUInteger i = 0; i < copyCount; i++) {
-            ns->histRxBps[i] = oldRxHist ? oldRxHist[i] : NAN;
-            ns->histTxBps[i] = oldTxHist ? oldTxHist[i] : NAN;
+            BOOL listed = LAHas(cards,name);
+            if (!received && !sent) {
+                const char *state = !listed ? NULL : now(in(folder,"%s/operstate",name))->line;
+                if (!state || (strcasecmp(state,"up") && strcasecmp(state,"unknown"))) continue;
+            }
+            LANetInterface *old = nil;
+            for (LANetInterface *one in before ? before->interfaces : nil)
+                if (!strcmp([[one name] UTF8String],name)) old = one;
+            NSString *title = old ? [old name] : [NSString stringWithUTF8String:name];
+            if (!title) continue;
+            LANetInterface *interface = [[LANetInterface alloc] initWithName:title totalRxBytes:received
+                totalTxBytes:sent previous:old deltaTime:dt];
+            [found addObject:interface];
+            if (listed && LAInode(in(folder,"%s/device",name))) [hardware addObject:interface];
+            [interface release];
         }
-        if (append) {
-            pushHistoryVal(ns->histRxBps, count, NAN);
-            pushHistoryVal(ns->histTxBps, count, NAN);
+        for (LANetInterface *one in [hardware count] ? hardware : found) {
+            ns->rxBytesPerSec += [one rxBytesPerSec];
+            ns->txBytesPerSec += [one txBytesPerSec];
+            ns->totalRxBytes += [one totalRxBytes];
+            ns->totalTxBytes += [one totalTxBytes];
         }
-        return ns;
+        [found sortUsingFunction:compareNetInterfaces context:NULL];
+        ns->available = [found count] > 0;
+        [ns->interfaces release];
+        ns->interfaces = [found copy];
     }
-
-    NSMutableDictionary *prevByName = [NSMutableDictionary dictionary];
-    for (LANetInterface *iface in [prevNet interfaces]) {
-        if ([iface name]) [prevByName setObject:iface forKey:[iface name]];
+    if (before && !gap && before->sampleTimestamp <= 0.0 && ns->available) {     // as for the disks
+        ns->rxBytesPerSec = ns->txBytesPerSec = NAN;
+        for (LANetInterface *one in ns->interfaces) [one forgetRates];
     }
-
-    double prevTs = prevNet ? [prevNet sampleTimestamp] : 0.0;
-    double dt = (prevTs > 0.0) ? (now - prevTs) : 0.0;
-    NSMutableArray *ifList = [NSMutableArray array];
-    // Everything a VPN, a bridge or a container carries also passes through
-    // the network hardware. Count it there and once.
-    NSMutableArray *hardware = [NSMutableArray array];
-    char line[512];
-    int lineNo = 0;
-    while (fgets(line, sizeof(line), f)) {
-        lineNo++;
-        if (lineNo <= 2) continue;
-        char *colon = strchr(line, ':');
-        if (!colon) continue;
-        *colon = '\0';
-        char *start = line;
-        while (*start && isspace((unsigned char)*start)) start++;
-        char *end = colon;
-        while (end > start && isspace((unsigned char)end[-1])) *(--end) = '\0';
-        if (!*start || strcmp(start, "lo") == 0) continue;
-
-        unsigned long long rxBytes = 0, txBytes = 0;
-        if (sscanf(colon + 1, " %llu %*u %*u %*u %*u %*u %*u %*u %llu",
-                   &rxBytes, &txBytes) != 2) {
-            continue;
-        }
-
-        NSString *ifName = [NSString stringWithUTF8String:start];
-        if (!ifName) continue;
-
-        NSString *opPath = [[sysRoot stringByAppendingPathComponent:@"class/net"]
-            stringByAppendingPathComponent:[ifName stringByAppendingPathComponent:@"operstate"]];
-        NSString *opState = readSysLine(opPath);
-        BOOL isOperational = (opState && ([opState caseInsensitiveCompare:@"up"] == NSOrderedSame ||
-                                          [opState caseInsensitiveCompare:@"unknown"] == NSOrderedSame));
-
-        if (rxBytes == 0 && txBytes == 0 && !isOperational) continue;
-
-        LANetInterface *oldIface = [prevByName objectForKey:ifName];
-        LANetInterface *iface = [[[LANetInterface alloc] initWithName:ifName
-                                                         totalRxBytes:rxBytes
-                                                         totalTxBytes:txBytes
-                                                             previous:oldIface
-                                                            deltaTime:dt] autorelease];
-
-        [ifList addObject:iface];
-        NSString *device = [[opPath stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"device"];
-        if (access([device fileSystemRepresentation], F_OK) == 0) [hardware addObject:iface];
-    }
-    fclose(f);
-    for (LANetInterface *iface in [hardware count] ? hardware : ifList) {
-        ns->rxBytesPerSec += [iface rxBytesPerSec];
-        ns->txBytesPerSec += [iface txBytesPerSec];
-        ns->totalRxBytes += [iface totalRxBytes];
-        ns->totalTxBytes += [iface totalTxBytes];
-    }
-
-    [ifList sortUsingFunction:compareNetInterfaces context:NULL];
-    ns->available = ([ifList count] > 0);
-    [ns->interfaces release];
-    ns->interfaces = [ifList copy];
-
-    for (NSUInteger i = 0; i < copyCount; i++) {
-        ns->histRxBps[i] = oldRxHist ? oldRxHist[i] : NAN;
-        ns->histTxBps[i] = oldTxHist ? oldTxHist[i] : NAN;
-    }
-    if (append) {
-        pushHistoryVal(ns->histRxBps, count, ns->available ? ns->rxBytesPerSec : NAN);
-        pushHistoryVal(ns->histTxBps, count, ns->available ? ns->txBytesPerSec : NAN);
-    }
-
+    BOOL measured = ns->available && !gap;
+    double values[] = { measured ? ns->rxBytesPerSec : NAN, measured ? ns->txBytesPerSec : NAN };
+    ns->history = LAExtend(before ? before->history : (LATrack){0},2,count,append,values);
     return ns;
 }
 
 - (void)dealloc {
     [interfaces release];
+    [history.held release];
     [super dealloc];
 }
+
 
 - (BOOL)available { return available; }
 - (double)rxBytesPerSec { return rxBytesPerSec; }
 - (double)txBytesPerSec { return txBytesPerSec; }
 - (unsigned long long)totalRxBytes { return totalRxBytes; }
 - (unsigned long long)totalTxBytes { return totalTxBytes; }
-- (double)sampleTimestamp { return sampleTimestamp; }
 - (NSArray *)interfaces { return interfaces; }
-- (const double *)historyRxBytesPerSec { return histRxBps; }
-- (const double *)historyTxBytesPerSec { return histTxBps; }
+- (const double *)historyRxBytesPerSec { return LAColumn(history,0); }
+- (const double *)historyTxBytesPerSec { return LAColumn(history,1); }
 
 @end
 
@@ -1342,18 +1104,16 @@ static NSComparisonResult compareNetInterfaces(id a, id b, void *ctx) {
     return self;
 }
 
-+ (LAPressureStats *)sampleWithProcRoot:(NSString *)procRoot {
++ (LAPressureStats *)sampleWithProcRoot:(const char *)procRoot wanted:(BOOL)wanted {
     LAPressureStats *psi = [[[LAPressureStats alloc] init] autorelease];
-    NSString *pdir = [procRoot stringByAppendingPathComponent:@"pressure"];
-    BOOL gotCPU = parsePSIFile([pdir stringByAppendingPathComponent:@"cpu"],
-                               &psi->cpuSome10, &psi->cpuSome60, NULL);
-    BOOL gotMem = parsePSIFile([pdir stringByAppendingPathComponent:@"memory"],
-                               &psi->memSome10, &psi->memSome60, &psi->memFull10);
-    BOOL gotIO = parsePSIFile([pdir stringByAppendingPathComponent:@"io"],
-                              &psi->ioSome10, &psi->ioSome60, &psi->ioFull10);
-    psi->available = (gotCPU || gotMem || gotIO);
+    if (!wanted) return psi;
+    BOOL processor = parsePressure(now(in(procRoot,"pressure/cpu")),&psi->cpuSome10,&psi->cpuSome60,NULL);
+    BOOL memory = parsePressure(now(in(procRoot,"pressure/memory")),&psi->memSome10,&psi->memSome60,&psi->memFull10);
+    BOOL disk = parsePressure(now(in(procRoot,"pressure/io")),&psi->ioSome10,&psi->ioSome60,&psi->ioFull10);
+    psi->available = processor || memory || disk;
     return psi;
 }
+
 
 - (BOOL)available { return available; }
 - (double)cpuSome10 { return cpuSome10; }
@@ -1396,6 +1156,7 @@ static NSComparisonResult compareNetInterfaces(id a, id b, void *ctx) {
    descriptionText:(NSString *)aDesc
       processCount:(NSUInteger)aCount
         cpuPercent:(double)aCpu
+          cpuCores:(double)aCores
           rssBytes:(unsigned long long)aRss {
     self = [super init];
     if (!self) return nil;
@@ -1407,6 +1168,7 @@ static NSComparisonResult compareNetInterfaces(id a, id b, void *ctx) {
     descriptionText = [aDesc copy];
     processCount = aCount;
     cpuPercent = aCpu;
+    cpuCores = aCores;
     rssBytes = aRss;
     return self;
 }
@@ -1433,6 +1195,7 @@ static NSComparisonResult compareNetInterfaces(id a, id b, void *ctx) {
 - (NSString *)descriptionText { return descriptionText ?: @""; }
 - (NSUInteger)processCount { return processCount; }
 - (double)cpuPercent { return cpuPercent; }
+- (double)cpuCorePercent { return cpuPercent * cpuCores; }
 - (unsigned long long)rssBytes { return rssBytes; }
 
 - (BOOL)isRunning {
@@ -1459,110 +1222,12 @@ static NSComparisonResult compareNetInterfaces(id a, id b, void *ctx) {
 @interface LAServiceRollup : NSObject {
 @public
     NSUInteger count;
-    double cpuPercent;
+    double cpuPercent, cpuCores;
     unsigned long long rssBytes;
 }
 @end
 @implementation LAServiceRollup
 @end
-
-static NSString *runReadOnlyCommand(char *const argv[], int timeoutMs) {
-    int pipefd[2];
-    if (pipe(pipefd) != 0) return nil;
-
-    pid_t pid = fork();
-    if (pid < 0) {
-        close(pipefd[0]);
-        close(pipefd[1]);
-        return nil;
-    }
-    if (pid == 0) {
-        close(pipefd[0]);
-        if (dup2(pipefd[1], STDOUT_FILENO) < 0) _exit(127);
-        close(pipefd[1]);
-
-        int devnullIn = open("/dev/null", O_RDONLY);
-        if (devnullIn >= 0) {
-            dup2(devnullIn, STDIN_FILENO);
-            if (devnullIn > 2) close(devnullIn);
-        }
-        int devnullErr = open("/dev/null", O_WRONLY);
-        if (devnullErr >= 0) {
-            dup2(devnullErr, STDERR_FILENO);
-            if (devnullErr > 2) close(devnullErr);
-        }
-        execvp(argv[0], argv);
-        _exit(127);
-    }
-
-    close(pipefd[1]);
-    int flags = fcntl(pipefd[0], F_GETFL, 0);
-    if (flags >= 0) fcntl(pipefd[0], F_SETFL, flags | O_NONBLOCK);
-
-    NSMutableData *buf = [NSMutableData dataWithCapacity:8192];
-    const size_t maxBytes = 1024 * 1024;
-    double deadline = monotonicSeconds() + (double)timeoutMs / 1000.0;
-    BOOL timedOut = NO;
-    BOOL eof = NO;
-
-    while (!eof && [buf length] < maxBytes) {
-        double remSec = deadline - monotonicSeconds();
-        if (remSec <= 0.0) {
-            timedOut = YES;
-            break;
-        }
-        int waitMs = (int)(remSec * 1000.0);
-        if (waitMs < 1) waitMs = 1;
-        struct pollfd pfd;
-        pfd.fd = pipefd[0];
-        pfd.events = POLLIN;
-        pfd.revents = 0;
-        int rc = poll(&pfd, 1, waitMs);
-        if (rc < 0) {
-            if (errno == EINTR) continue;
-            break;
-        }
-        if (rc == 0) {
-            timedOut = YES;
-            break;
-        }
-        if (pfd.revents & (POLLIN | POLLHUP | POLLERR)) {
-            char chunk[4096];
-            for (;;) {
-                ssize_t n = read(pipefd[0], chunk, sizeof(chunk));
-                if (n > 0) {
-                    size_t take = (size_t)n;
-                    if ([buf length] + take > maxBytes) take = maxBytes - [buf length];
-                    [buf appendBytes:chunk length:take];
-                    if ([buf length] >= maxBytes) break;
-                } else if (n == 0) {
-                    eof = YES;
-                    break;
-                } else {
-                    if (errno == EAGAIN || errno == EWOULDBLOCK) break;
-                    if (errno == EINTR) continue;
-                    eof = YES;
-                    break;
-                }
-            }
-        }
-    }
-
-    close(pipefd[0]);
-    if (timedOut) {
-        kill(pid, SIGKILL);
-    }
-    int status = 0;
-    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
-    }
-
-    if (timedOut || [buf length] == 0) return nil;
-    NSString *out = [[[NSString alloc] initWithData:buf encoding:NSUTF8StringEncoding] autorelease];
-    if (!out) {
-        out = [[[NSString alloc] initWithData:buf encoding:NSISOLatin1StringEncoding] autorelease];
-    }
-    return out;
-}
 
 static NSComparisonResult compareServices(id a, id b, void *ctx) {
     (void)ctx;
@@ -1587,89 +1252,325 @@ static NSComparisonResult compareServices(id a, id b, void *ctx) {
     return [[sa scope] compare:[sb scope]];
 }
 
-static void appendSystemctlOutput(NSString *output,
-                                  NSString *scope,
-                                  NSDictionary *unitStats,
-                                  NSMutableSet *seenIds,
-                                  NSMutableArray *outList) {
-    if (![output length]) return;
-    NSArray *lines = [output componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]];
-    NSCharacterSet *ws = [NSCharacterSet whitespaceCharacterSet];
-    for (NSString *rawLine in lines) {
-        NSString *line = [rawLine stringByTrimmingCharactersInSet:ws];
-        if (![line length]) continue;
-
-        const char *p = [line UTF8String];
-        if (!p || !*p) continue;
-        char tok[4][256];
-        int tokCount = 0;
-        while (tokCount < 4) {
-            while (*p && isspace((unsigned char)*p)) p++;
-            if (!*p) break;
-            const char *start = p;
-            while (*p && !isspace((unsigned char)*p)) p++;
-            size_t len = (size_t)(p - start);
-            if (len >= sizeof(tok[0])) len = sizeof(tok[0]) - 1;
-            memcpy(tok[tokCount], start, len);
-            tok[tokCount][len] = '\0';
-            tokCount++;
-        }
-        if (tokCount < 4) continue;
-        while (*p && isspace((unsigned char)*p)) p++;
-
-        NSString *unit = [NSString stringWithUTF8String:tok[0]];
-        if (![unit hasSuffix:@".service"]) continue;
-        NSString *load = [NSString stringWithUTF8String:tok[1]] ?: @"";
-        NSString *active = [NSString stringWithUTF8String:tok[2]] ?: @"";
-        NSString *sub = [NSString stringWithUTF8String:tok[3]] ?: @"";
-        NSString *desc = *p ? ([NSString stringWithUTF8String:p] ?: @"") : @"";
-
-        NSString *ident = [NSString stringWithFormat:@"%@:%@", scope, unit];
-        if ([seenIds containsObject:ident]) continue;
-        [seenIds addObject:ident];
-
-        LAServiceRollup *rollup = [unitStats objectForKey:unit];
-        LAServiceEntry *entry = [[[LAServiceEntry alloc]
-            initWithUnit:unit
-                   scope:scope
-               loadState:load
-             activeState:active
-                subState:sub
-         descriptionText:desc
-            processCount:rollup ? rollup->count : 0
-              cpuPercent:rollup ? MIN(100.0, rollup->cpuPercent) : 0.0
-                rssBytes:rollup ? rollup->rssBytes : 0ULL] autorelease];
-        [outList addObject:entry];
-    }
+static NSString *busText(const char *text) {
+    return [NSString stringWithUTF8String:text] ?: @"";
 }
 
+// The services one systemd manager has loaded, asked over its bus. None where there is no manager to ask.
+static void appendBusUnits(GBusType type, NSString *scope, NSMutableArray *rows) {
+    GDBusConnection *bus = g_bus_get_sync(type,NULL,NULL);
+    if (!bus) return;
+    // A bus that goes away leaves the list empty. It does not end the app. (The session's is the menus' too.)
+    if (type == G_BUS_TYPE_SYSTEM) g_dbus_connection_set_exit_on_close(bus,FALSE);
+    GVariant *reply = g_dbus_connection_call_sync(bus,"org.freedesktop.systemd1","/org/freedesktop/systemd1",
+        "org.freedesktop.systemd1.Manager","ListUnits",NULL,G_VARIANT_TYPE("(a(ssssssouso))"),
+        G_DBUS_CALL_FLAGS_NO_AUTO_START,1500,NULL,NULL);
+    g_object_unref(bus);
+    if (!reply) return;
+    GVariantIter *units = NULL;
+    g_variant_get(reply,"(a(ssssssouso))",&units);
+    const char *unit, *description, *load, *active, *sub;
+    while (g_variant_iter_next(units,"(&s&s&s&s&s&s&ou&s&o)",&unit,&description,&load,&active,&sub,
+            NULL,NULL,NULL,NULL,NULL))
+        if (g_str_has_suffix(unit,".service"))
+            [rows addObject:[NSArray arrayWithObjects:scope,busText(unit),busText(load),busText(active),
+                busText(sub),busText(description),nil]];
+    g_variant_iter_free(units);
+    g_variant_unref(reply);
+}
 // ============================================================================
 // LASystemTelemetry
 // ============================================================================
-static NSComparisonResult compareTempSensors(id a, id b, void *ctx) {
-    (void)ctx;
-    LATempSensor *sa = (LATempSensor *)a;
-    LATempSensor *sb = (LATempSensor *)b;
-    if ([sa category] != [sb category]) {
-        return ([sa category] < [sb category]) ? NSOrderedAscending : NSOrderedDescending;
+static int compareReadings(const LASensorReading *a, const LASensorReading *b) {
+    if (a->name->category != b->name->category) return a->name->category < b->name->category ? -1 : 1;
+    NSComparisonResult order = [a->name->label caseInsensitiveCompare:b->name->label];
+    return (int)(order ?: [a->name->sensorID compare:b->name->sensorID]);
+}
+// Few, and nearly always in order already.
+static void sortReadings(LASensorReading *readings, NSUInteger count) {
+    for (NSUInteger i=1; i<count; i++) {
+        LASensorReading one = readings[i];
+        NSUInteger at = i;
+        while (at && compareReadings(&one,&readings[at-1]) < 0) { readings[at] = readings[at-1]; at--; }
+        readings[at] = one;
     }
-    NSComparisonResult r = [[sa label] caseInsensitiveCompare:[sb label]];
-    if (r != NSOrderedSame) return r;
-    return [[sa sensorID] compare:[sb sensorID]];
 }
 
-static NSComparisonResult compareFanSensors(id a, id b, void *ctx) {
-    (void)ctx;
-    LAFanSensor *fa = (LAFanSensor *)a;
-    LAFanSensor *fb = (LAFanSensor *)b;
-    NSComparisonResult r = [[fa label] caseInsensitiveCompare:[fb label]];
-    if (r != NSOrderedSame) return r;
-    return [[fa sensorID] compare:[fb sensorID]];
+// The sensor of this name in the snapshot before.
+static id sameSensor(NSArray *before, LASensorName *name) {
+    for (LATempSensor *old in before)
+        if ([old known] == name || [[old known]->sensorID isEqual:name->sensorID]) return old;
+    return nil;
+}
+
+// A temperature as Linux gives it, in thousandths. The range a sensor can mean leaves out one that is not
+// connected.
+static BOOL degrees(const char *path, double *celsius) {
+    long long thousandths = 0;
+    if (!LAInteger(now(path),&thousandths)) return NO;
+    *celsius = (double)thousandths / 1000.0;
+    return *celsius > 2.0 && *celsius <= 150.0;
+}
+static double limitOf(const LAFolder *files, const char *path, int number, const char *which) {
+    char name[32];
+    long long thousandths = 0;
+    snprintf(name,sizeof(name),"temp%d_%s",number,which);
+    if (!LAHas(files,name) || !LAInteger(nameOf(in(path,"%s",name)),&thousandths)) return NAN;
+    double celsius = (double)thousandths / 1000.0;
+    return celsius > 0.0 && celsius <= 200.0 ? celsius : NAN;
+}
+static LAText *labelOf(const LAFolder *files, const char *path, const char *kind, int number) {
+    char name[32];
+    snprintf(name,sizeof(name),"%s%d_label",kind,number);
+    return LAHas(files,name) ? nameOf(in(path,"%s",name)) : NULL;
+}
+
+// The same files are below the card and in the list of all sensors. Take them from the list, so that a
+// reading reads each once.
+static void sensorFolder(const char *device, const char *name, char *path, size_t size) {
+    char listed[PATH_MAX-300], owner[PATH_MAX];
+    snprintf(listed,sizeof(listed),"%s/class/hwmon",[[LASystemTelemetry sysRoot] UTF8String]);
+    if (LAHas(LAList(listed),name)) {
+        snprintf(owner,sizeof(owner),"%s/%s/device",listed,name);
+        struct stat info;
+        unsigned long long inode = LAInode(owner);
+        if (inode && stat(device,&info) == 0 && info.st_ino == inode) {
+            snprintf(path,size,"%s/%s",listed,name);
+            return;
+        }
+    }
+    snprintf(path,size,"%s/hwmon/%s",device,name);
+}
+
+void LAReadCard(const char *device, LACardReadings *out) {
+    *out = (LACardReadings){ NAN, NAN, NAN, NAN, NAN, NAN, NAN };
+    double frequency = NAN;
+    char path[PATH_MAX-100];
+    LAFolder *chips = LAList(in(device,"hwmon"));
+    for (NSUInteger i=0; i<chips->count; i++) {
+        if (strncmp(chips->names[i],"hwmon",5)) continue;
+        sensorFolder(device,chips->names[i],path,sizeof(path));
+        LAFolder *files = LAList(path);
+        int numbers[MostChannels];
+        int count = channels(files,"temp","_input",NULL,numbers);
+        for (int n=0; n<count; n++) {
+            double celsius;
+            if (!degrees(in(path,"temp%d_input",numbers[n]),&celsius)) continue;
+            LAText *label = labelOf(files,path,"temp",numbers[n]);
+            const char *said = label && label->line ? label->line : "edge";
+            double *which = strcasestr(said,"edge") ? &out->edge
+                : strcasestr(said,"junction") || strcasestr(said,"hotspot") ? &out->hotspot
+                : strcasestr(said,"mem") ? &out->memory : NULL;
+            if (which && !isfinite(*which)) *which = celsius;
+        }
+        double value;
+        if (!isfinite(out->fan) && LAHas(files,"fan1_input") && LADouble(now(in(path,"fan1_input")),&value) &&
+            value >= 0.0 && value <= 30000.0) out->fan = value;
+        if (!isfinite(out->watts) &&
+            ((LAHas(files,"power1_average") && LADouble(now(in(path,"power1_average")),&value)) ||
+             (LAHas(files,"power1_input") && LADouble(now(in(path,"power1_input")),&value))) &&
+            value >= 0.0 && value / 1e6 <= 2000.0) out->watts = value / 1e6;
+        if (!isfinite(frequency) && LAHas(files,"freq1_input") && LADouble(now(in(path,"freq1_input")),&value) &&
+            value > 0.0 && value <= 5e10) frequency = value / 1e6;
+    }
+    out->coreClock = activeClock(now(in(device,"pp_dpm_sclk")));
+    if (!isfinite(out->coreClock)) out->coreClock = frequency;
+    out->memoryClock = activeClock(now(in(device,"pp_dpm_mclk")));
+}
+
+enum { MostSensors = 512 };
+typedef struct { LASensorReading readings[MostSensors]; NSUInteger count; } LASensorList;
+
+static void addReading(LASensorList *list, LASensorReading reading) {
+    if (list->count < MostSensors) list->readings[list->count++] = reading;
+}
+
+// The name of a chip's channel, made again only when its files say something else.
+static LASensorName *channelName(LAText *input, const char *kind, int number, LAText *driver, NSString *chip,
+                                 LAText *label, unsigned long long inode) {
+    unsigned long long from = ((unsigned long long)driver->change << 32) | (label ? label->change : 0);
+    if (input->made && input->madeFrom == from) return input->made;
+    NSString *who = LALine(driver) ?: chip, *said = label ? LALine(label) : nil;
+    NSString *sensorID = inode ? [NSString stringWithFormat:@"hwmon:%@:%llu:%s%d",who,inode,kind,number]
+        : [NSString stringWithFormat:@"hwmon:%@:%@:%s%d",who,chip,kind,number];
+    BOOL fan = !strcmp(kind,"fan");
+    LASensorName *name = sensorName(sensorID,who,!fan ? friendlyTempLabel(who,said,number)
+        : said ?: [NSString stringWithFormat:@"Fan %d",number],fan ? LASensorBoard : categorizeTemp(who,said),inode);
+    [input->made release];
+    input->made = [name retain];
+    input->madeFrom = from;
+    return name;
+}
+
+// All temperatures and fans but a graphics card's own, which its card shows. Gives the highest of those.
+static double readChips(const char *root, NSArray *cards, LASystemTelemetry *before, LASensorList *temps,
+                        LASensorList *fans) {
+    double hottestCard = NAN;
+    char folder[PATH_MAX/2], path[PATH_MAX-600], device[PATH_MAX-300];
+    snprintf(folder,sizeof(folder),"%s/class/hwmon",root);
+    LAFolder *chips = LAList(folder);
+    for (NSUInteger i=0; i<chips->count; i++) {
+        if (strncmp(chips->names[i],"hwmon",5)) continue;
+        snprintf(path,sizeof(path),"%s/%s",folder,chips->names[i]);
+        snprintf(device,sizeof(device),"%s/device",path);
+        LAFolder *files = LAList(path);
+        int numbers[MostChannels], fanNumbers[MostChannels];
+        int count = channels(files,"temp","_input",NULL,numbers), fanCount = channels(files,"fan","_input",NULL,fanNumbers);
+        if (!count && !fanCount) continue;
+        unsigned long long inode = LAHas(files,"device") ? LAInode(device) : 0;
+        BOOL ofCard = NO;
+        for (LAGPU *card in cards) ofCard |= inode && [card deviceInode] == inode;
+        BOOL sleeping = inode && asleep(device);
+        if (ofCard) {
+            for (int n=0; n<count && !sleeping; n++) {
+                double celsius;
+                if (degrees(in(path,"temp%d_input",numbers[n]),&celsius) &&
+                    !(celsius <= hottestCard)) hottestCard = celsius;
+            }
+            continue;
+        }
+        LAText *driver = nameOf(in(path,"name"));
+        NSString *chip = [NSString stringWithUTF8String:chips->names[i]];
+        if (sleeping) {
+            // Its sensors are listed without opening them, by the names they had awake.
+            for (int n=0; n<count+fanCount; n++) {
+                BOOL fan = n >= count;
+                const char *kind = fan ? "fan" : "temp";
+                int number = fan ? fanNumbers[n-count] : numbers[n];
+                LAText *input = LATextAt(in(path,"%s%d_input",kind,number));
+                LASensorName *name = input->made ?: channelName(input,kind,number,driver,chip,NULL,inode);
+                LATempSensor *old = sameSensor(fan ? [before allFans] : [before allTemperatures],name);
+                if (old) name = [old known];
+                else {
+                    [input->made release];
+                    input->made = nil;
+                    name = channelName(input,kind,number,driver,chip,NULL,inode);
+                }
+                addReading(fan ? fans : temps,(LASensorReading){ name, NAN, NAN, NAN, YES });
+            }
+            continue;
+        }
+
+        double seen[MostChannels];
+        int seenCount = 0;
+        for (int n=0; n<count; n++) {
+            double celsius;
+            LAText *input = now(in(path,"temp%d_input",numbers[n]));
+            if (!degrees(input->path,&celsius)) continue;
+            // A chip that gives one measure twice names only one of them.
+            LAText *label = labelOf(files,path,"temp",numbers[n]);
+            BOOL twice = NO;
+            for (int s=0; s<seenCount && !(label && label->line); s++) twice |= fabs(seen[s]-celsius) < 0.05;
+            if (twice) continue;
+            seen[seenCount++] = celsius;
+            addReading(temps,(LASensorReading){ channelName(input,"temp",numbers[n],driver,chip,label,inode), celsius,
+                limitOf(files,path,numbers[n],"max"), limitOf(files,path,numbers[n],"crit"), NO });
+        }
+        for (int n=0; n<fanCount; n++) {
+            double turns, power;
+            LAText *input = now(in(path,"fan%d_input",fanNumbers[n]));
+            if (!LADouble(input,&turns) || turns < 0.0 || turns > 30000.0) continue;
+            char name[32];
+            snprintf(name,sizeof(name),"pwm%d",fanNumbers[n]);
+            BOOL measured = LAHas(files,name) && LADouble(now(in(path,"%s",name)),&power) && power >= 0.0 && power <= 255.0;
+            LAText *label = labelOf(files,path,"fan",fanNumbers[n]);
+            addReading(fans,(LASensorReading){ channelName(input,"fan",fanNumbers[n],driver,chip,label,inode), turns,
+                measured ? (power / 255.0) * 100.0 : NAN, NAN, NO });
+        }
+    }
+    return hottestCard;
+}
+
+static void readThermalZones(const char *root, LASensorList *temps) {
+    char folder[PATH_MAX/2], path[PATH_MAX-300];
+    snprintf(folder,sizeof(folder),"%s/class/thermal",root);
+    LAFolder *zones = LAList(folder);
+    for (NSUInteger i=0; i<zones->count; i++) {
+        if (strncmp(zones->names[i],"thermal_zone",12)) continue;
+        snprintf(path,sizeof(path),"%s/%s",folder,zones->names[i]);
+        double celsius;
+        LAText *input = now(in(path,"temp"));
+        if (!degrees(input->path,&celsius)) continue;
+        LAText *type = nameOf(in(path,"type"));
+        if (!input->made || input->madeFrom != type->change) {
+            NSString *zone = [NSString stringWithUTF8String:zones->names[i]], *who = LALine(type) ?: zone;
+            [input->made release];
+            input->made = [sensorName([NSString stringWithFormat:@"thermal:%@",zone],who,friendlyTempLabel(who,nil,1),
+                categorizeTemp(who,who),0) retain];
+            input->madeFrom = type->change;
+        }
+        addReading(temps,(LASensorReading){ input->made, celsius, NAN, NAN, NO });
+    }
+}
+
+// Leaves out what only repeats the rest: the firmware's zones that never change, and its fans that stand
+// still, where the computer has better ones.
+static void dropRepeats(LASensorList *temps, LASensorList *fans) {
+    BOOL better = NO, betterFan = NO;
+    NSUInteger left = 0;
+    for (NSUInteger i=0; i<temps->count; i++) better |= !temps->readings[i].name->acpi && !temps->readings[i].suspended;
+    for (NSUInteger i=0; i<temps->count; i++) {
+        LASensorReading *one = &temps->readings[i];
+        if (!better || !one->name->unnamedZone || !(one->value <= 20.5)) temps->readings[left++] = *one;
+    }
+    temps->count = left;
+    left = 0;
+    for (NSUInteger i=0; i<fans->count; i++) betterFan |= !fans->readings[i].name->acpiFan;
+    for (NSUInteger i=0; i<fans->count; i++) {
+        LASensorReading *one = &fans->readings[i];
+        if (!betterFan || !one->name->acpiFan || !(one->value <= 0.0)) fans->readings[left++] = *one;
+    }
+    fans->count = left;
 }
 
 @implementation LASystemTelemetry
 
-+ (NSArray *)sampleServicesWithProcesses:(NSArray *)processes {
++ (NSArray *)readServiceUnits {
+    NSMutableArray *rows = [NSMutableArray array];
+    const char *fixtureEnv = getenv("LUMEN_ACTIVITY_SERVICES_FILE");
+    if (!fixtureEnv || fixtureEnv[0] == '\0') {
+        appendBusUnits(G_BUS_TYPE_SESSION,@"User",rows);
+        appendBusUnits(G_BUS_TYPE_SYSTEM,@"System",rows);
+        return rows;
+    }
+    FILE *f = fopen(fixtureEnv, "r");
+    if (f) {
+        char line[1024];
+        while (fgets(line, sizeof(line), f)) {
+            size_t len = strlen(line);
+            while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) {
+                line[--len] = '\0';
+            }
+            if (len == 0 || line[0] == '#') continue;
+            NSString *nsLine = [NSString stringWithUTF8String:line];
+            if (!nsLine) continue;
+            NSArray *parts = [nsLine componentsSeparatedByString:@"\t"];
+            if ([parts count] < 5) continue;
+            NSString *scope = [[parts objectAtIndex:0] stringByTrimmingCharactersInSet:
+                [NSCharacterSet whitespaceCharacterSet]];
+            NSString *unit = [[parts objectAtIndex:1] stringByTrimmingCharactersInSet:
+                [NSCharacterSet whitespaceCharacterSet]];
+            NSString *load = [[parts objectAtIndex:2] stringByTrimmingCharactersInSet:
+                [NSCharacterSet whitespaceCharacterSet]];
+            NSString *active = [[parts objectAtIndex:3] stringByTrimmingCharactersInSet:
+                [NSCharacterSet whitespaceCharacterSet]];
+            NSString *sub = [[parts objectAtIndex:4] stringByTrimmingCharactersInSet:
+                [NSCharacterSet whitespaceCharacterSet]];
+            NSString *desc = @"";
+            if ([parts count] > 5) {
+                NSArray *tail = [parts subarrayWithRange:NSMakeRange(5, [parts count] - 5)];
+                desc = [[tail componentsJoinedByString:@" "] stringByTrimmingCharactersInSet:
+                    [NSCharacterSet whitespaceCharacterSet]];
+            }
+            if (![unit length]) continue;
+            [rows addObject:[NSArray arrayWithObjects:scope,unit,load,active,sub,desc,nil]];
+        }
+        fclose(f);
+    }
+    return rows;
+}
+
++ (NSArray *)servicesFromUnits:(NSArray *)units processes:(NSArray *)processes {
     NSMutableDictionary *unitStats = [NSMutableDictionary dictionary];
     for (LAProcessEntry *p in processes) {
         NSString *u = [p cgroupUnit];
@@ -1681,81 +1582,37 @@ static NSComparisonResult compareFanSensors(id a, id b, void *ctx) {
         }
         rollup->count += 1;
         rollup->cpuPercent += [p cpuPercent];
+        rollup->cpuCores = [p cpuCores];
         rollup->rssBytes += [p rssBytes];
     }
 
     NSMutableArray *list = [NSMutableArray array];
     NSMutableSet *seenIds = [NSMutableSet set];
+    for (NSArray *row in units) {
+        NSString *scope = [row objectAtIndex:0], *unit = [row objectAtIndex:1];
+        NSString *ident = [NSString stringWithFormat:@"%@:%@", scope, unit];
+        if ([seenIds containsObject:ident]) continue;
+        [seenIds addObject:ident];
 
-    const char *fixtureEnv = getenv("LUMEN_ACTIVITY_SERVICES_FILE");
-    if (fixtureEnv && fixtureEnv[0] != '\0') {
-        FILE *f = fopen(fixtureEnv, "r");
-        if (f) {
-            char line[1024];
-            while (fgets(line, sizeof(line), f)) {
-                size_t len = strlen(line);
-                while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) {
-                    line[--len] = '\0';
-                }
-                if (len == 0 || line[0] == '#') continue;
-                NSString *nsLine = [NSString stringWithUTF8String:line];
-                if (!nsLine) continue;
-                NSArray *parts = [nsLine componentsSeparatedByString:@"\t"];
-                if ([parts count] < 5) continue;
-                NSString *scope = [[parts objectAtIndex:0] stringByTrimmingCharactersInSet:
-                    [NSCharacterSet whitespaceCharacterSet]];
-                NSString *unit = [[parts objectAtIndex:1] stringByTrimmingCharactersInSet:
-                    [NSCharacterSet whitespaceCharacterSet]];
-                NSString *load = [[parts objectAtIndex:2] stringByTrimmingCharactersInSet:
-                    [NSCharacterSet whitespaceCharacterSet]];
-                NSString *active = [[parts objectAtIndex:3] stringByTrimmingCharactersInSet:
-                    [NSCharacterSet whitespaceCharacterSet]];
-                NSString *sub = [[parts objectAtIndex:4] stringByTrimmingCharactersInSet:
-                    [NSCharacterSet whitespaceCharacterSet]];
-                NSString *desc = @"";
-                if ([parts count] > 5) {
-                    NSArray *tail = [parts subarrayWithRange:NSMakeRange(5, [parts count] - 5)];
-                    desc = [[tail componentsJoinedByString:@" "] stringByTrimmingCharactersInSet:
-                        [NSCharacterSet whitespaceCharacterSet]];
-                }
-                if (![unit length]) continue;
-                NSString *ident = [NSString stringWithFormat:@"%@:%@", scope, unit];
-                if ([seenIds containsObject:ident]) continue;
-                [seenIds addObject:ident];
-
-                LAServiceRollup *rollup = [unitStats objectForKey:unit];
-                LAServiceEntry *entry = [[[LAServiceEntry alloc]
-                    initWithUnit:unit
-                           scope:scope
-                       loadState:load
-                     activeState:active
-                        subState:sub
-                 descriptionText:desc
-                    processCount:rollup ? rollup->count : 0
-                      cpuPercent:rollup ? MIN(100.0, rollup->cpuPercent) : 0.0
-                        rssBytes:rollup ? rollup->rssBytes : 0ULL] autorelease];
-                [list addObject:entry];
-            }
-            fclose(f);
-        }
-    } else {
-        char *userArgv[] = {
-            "systemctl", "--user", "list-units", "--type=service",
-            "--all", "--no-pager", "--no-legend", "--plain", NULL
-        };
-        NSString *userOut = runReadOnlyCommand(userArgv, 1500);
-        appendSystemctlOutput(userOut, @"User", unitStats, seenIds, list);
-
-        char *sysArgv[] = {
-            "systemctl", "list-units", "--type=service",
-            "--all", "--no-pager", "--no-legend", "--plain", NULL
-        };
-        NSString *sysOut = runReadOnlyCommand(sysArgv, 1500);
-        appendSystemctlOutput(sysOut, @"System", unitStats, seenIds, list);
+        LAServiceRollup *rollup = [unitStats objectForKey:unit];
+        [list addObject:[[[LAServiceEntry alloc]
+            initWithUnit:unit
+                   scope:scope
+               loadState:[row objectAtIndex:2]
+             activeState:[row objectAtIndex:3]
+                subState:[row objectAtIndex:4]
+         descriptionText:[row objectAtIndex:5]
+            processCount:rollup ? rollup->count : 0
+              cpuPercent:rollup ? MIN(100.0, rollup->cpuPercent) : 0.0
+                cpuCores:rollup ? rollup->cpuCores : 1.0
+                rssBytes:rollup ? rollup->rssBytes : 0ULL] autorelease]];
     }
-
     [list sortUsingFunction:compareServices context:NULL];
     return list;
+}
+
++ (NSArray *)sampleServicesWithProcesses:(NSArray *)processes {
+    return [self servicesFromUnits:[self readServiceUnits] processes:processes];
 }
 
 + (NSString *)sysRoot {
@@ -1770,515 +1627,121 @@ static NSComparisonResult compareFanSensors(id a, id b, void *ctx) {
     return @"/proc";
 }
 
-+ (void)sampleGPUDevice:(NSString *)devicePath
-              suspended:(BOOL)suspended
-               tempEdge:(double *)outEdge
-            tempHotspot:(double *)outHotspot
-                tempMem:(double *)outMem
-                 fanRPM:(double *)outFanRPM
-             powerWatts:(double *)outPowerWatts
-           coreClockMHz:(double *)outCoreClockMHz
-            memClockMHz:(double *)outMemClockMHz {
-    if (outEdge) *outEdge = NAN;
-    if (outHotspot) *outHotspot = NAN;
-    if (outMem) *outMem = NAN;
-    if (outFanRPM) *outFanRPM = NAN;
-    if (outPowerWatts) *outPowerWatts = NAN;
-    if (outCoreClockMHz) *outCoreClockMHz = NAN;
-    if (outMemClockMHz) *outMemClockMHz = NAN;
-
-    if (suspended || ![devicePath length] || isDeviceRuntimeSuspended(devicePath)) {
-        return;
+// A card that no sensor in the list belongs to still has its own.
+static double hottestCard(const char *root) {
+    double hottest = NAN;
+    char folder[PATH_MAX/2], device[PATH_MAX-600];
+    snprintf(folder,sizeof(folder),"%s/class/drm",root);
+    LAFolder *entries = LAList(folder);
+    for (NSUInteger i=0; i<entries->count; i++) {
+        const char *node = entries->names[i];
+        if (strncmp(node,"card",4) || !node[4] || strspn(node+4,"0123456789") != strlen(node+4)) continue;
+        snprintf(device,sizeof(device),"%s/%s/device",folder,node);
+        if (asleep(device)) continue;
+        LACardReadings card;
+        LAReadCard(device,&card);
+        double celsius = isfinite(card.edge) ? card.edge : isfinite(card.hotspot) ? card.hotspot : card.memory;
+        if (isfinite(celsius) && !(celsius <= hottest)) hottest = celsius;
     }
-
-    double edge = NAN, hotspot = NAN, mem = NAN, fallbackEdge = NAN;
-    double fan = NAN, watts = NAN, coreClock = NAN, memClock = NAN, hwmonFreqMHz = NAN;
-
-    NSFileManager *fm = [NSFileManager defaultManager];
-    NSString *hwmonRoot = [devicePath stringByAppendingPathComponent:@"hwmon"];
-    NSArray *hwmons = [[fm contentsOfDirectoryAtPath:hwmonRoot error:NULL]
-        sortedArrayUsingSelector:@selector(compare:)];
-
-    for (NSString *hdir in hwmons) {
-        if (![hdir hasPrefix:@"hwmon"]) continue;
-        NSString *hpath = [hwmonRoot stringByAppendingPathComponent:hdir];
-        if (isHwmonRuntimeSuspended(hpath)) continue;
-
-        NSArray *files = [fm contentsOfDirectoryAtPath:hpath error:NULL];
-        NSArray *tempChans = sortedChannelNumbers(files, "temp", "_input");
-        for (NSNumber *num in tempChans) {
-            int n = [num intValue];
-            long long milli = 0;
-            NSString *inPath = [hpath stringByAppendingPathComponent:
-                [NSString stringWithFormat:@"temp%d_input", n]];
-            if (!readSysLL(inPath, &milli)) continue;
-            double c = (double)milli / 1000.0;
-            if (c < -40.0 || c > 150.0 || c <= 2.0) continue;
-
-            NSString *lbl = readSysLine([hpath stringByAppendingPathComponent:
-                [NSString stringWithFormat:@"temp%d_label", n]]);
-            NSString *ll = [lbl lowercaseString];
-            if ([ll rangeOfString:@"edge"].location != NSNotFound) {
-                if (!isfinite(edge)) edge = c;
-            } else if ([ll rangeOfString:@"junction"].location != NSNotFound ||
-                       [ll rangeOfString:@"hotspot"].location != NSNotFound) {
-                if (!isfinite(hotspot)) hotspot = c;
-            } else if ([ll rangeOfString:@"mem"].location != NSNotFound) {
-                if (!isfinite(mem)) mem = c;
-            } else if (![lbl length]) {
-                if (n == 1 && !isfinite(edge)) edge = c;
-                else if (!isfinite(fallbackEdge)) fallbackEdge = c;
-            }
-        }
-        if (!isfinite(edge) && isfinite(fallbackEdge)) {
-            edge = fallbackEdge;
-        }
-
-        if (!isfinite(fan)) {
-            double fval = NAN;
-            if (readSysDouble([hpath stringByAppendingPathComponent:@"fan1_input"], &fval) &&
-                fval >= 0.0 && fval <= 30000.0) {
-                fan = fval;
-            }
-        }
-
-        if (!isfinite(watts)) {
-            double uw = NAN;
-            BOOL gotP = readSysDouble([hpath stringByAppendingPathComponent:@"power1_average"], &uw);
-            if (!gotP) gotP = readSysDouble([hpath stringByAppendingPathComponent:@"power1_input"], &uw);
-            if (gotP) {
-                double w = uw / 1e6;
-                if (isfinite(w) && w >= 0.0 && w <= 2000.0) watts = w;
-            }
-        }
-
-        if (!isfinite(hwmonFreqMHz)) {
-            double hz = NAN;
-            if (readSysDouble([hpath stringByAppendingPathComponent:@"freq1_input"], &hz) &&
-                hz > 0.0 && hz <= 5e10) {
-                hwmonFreqMHz = hz / 1e6;
-            }
-        }
-    }
-
-    parseActiveDPMClockMHz([devicePath stringByAppendingPathComponent:@"pp_dpm_sclk"], &coreClock);
-    if (!isfinite(coreClock) && isfinite(hwmonFreqMHz)) {
-        coreClock = hwmonFreqMHz;
-    }
-    parseActiveDPMClockMHz([devicePath stringByAppendingPathComponent:@"pp_dpm_mclk"], &memClock);
-
-    if (outEdge) *outEdge = edge;
-    if (outHotspot) *outHotspot = hotspot;
-    if (outMem) *outMem = mem;
-    if (outFanRPM) *outFanRPM = fan;
-    if (outPowerWatts) *outPowerWatts = watts;
-    if (outCoreClockMHz) *outCoreClockMHz = coreClock;
-    if (outMemClockMHz) *outMemClockMHz = memClock;
+    return hottest;
 }
 
-+ (LASystemTelemetry *)sampleWithPrevious:(LASystemTelemetry *)previous
-                                gpuInodes:(NSSet *)gpuInodes
-                             historyCount:(NSUInteger)count
-                                   append:(BOOL)append {
+- (void)readSensors:(const char *)root cards:(NSArray *)cards after:(LASystemTelemetry *)before
+       historyCount:(NSUInteger)count append:(BOOL)append gap:(BOOL)gap {
+    static LASensorList temps, fanList;
+    temps.count = fanList.count = 0;
+    double card = NAN;
+    if (needs & LANeedTemperatures) {
+        card = readChips(root,cards,before,&temps,&fanList);
+        dropRepeats(&temps,&fanList);
+        if (!temps.count) readThermalZones(root,&temps);
+        sortReadings(temps.readings,temps.count);
+        sortReadings(fanList.readings,fanList.count);
+    } else {
+        // Not shown now, but their charts go on with a gap.
+        for (LATempSensor *old in [before allTemperatures])
+            addReading(&temps,(LASensorReading){ [old known], NAN, NAN, NAN, NO });
+        for (LAFanSensor *old in [before allFans]) addReading(&fanList,(LASensorReading){ [old known], NAN, NAN, NAN, NO });
+    }
+
+    NSMutableArray *list = [NSMutableArray arrayWithCapacity:temps.count];
+    double processor = NAN, hottestProcessor = NAN, hottest = NAN;
+    BOOL package = NO;
+    for (NSUInteger i=0; i<temps.count; i++) {
+        const LASensorReading *one = &temps.readings[i];
+        LATempSensor *sensor = [[LATempSensor alloc] initWithReading:one after:sameSensor([before allTemperatures],one->name)
+            count:count append:append gap:gap];
+        [list addObject:sensor];
+        [sensor release];
+        if (!isfinite(one->value)) continue;
+        if (!(one->value <= hottest)) hottest = one->value;
+        if (one->name->category == LASensorGPU && !(one->value <= card)) card = one->value;
+        if (one->name->category != LASensorCPU) continue;
+        if (!(one->value <= hottestProcessor)) hottestProcessor = one->value;
+        if (one->name->processor && (!isfinite(processor) || (one->name->package && !package))) {
+            processor = one->value;
+            package = one->name->package;
+        }
+    }
+    temperatures = [list copy];
+    list = [NSMutableArray arrayWithCapacity:fanList.count];
+    for (NSUInteger i=0; i<fanList.count; i++) {
+        LAFanSensor *fan = [[LAFanSensor alloc] initWithReading:&fanList.readings[i]
+            after:sameSensor([before allFans],fanList.readings[i].name) count:count append:append gap:gap];
+        [list addObject:fan];
+        [fan release];
+    }
+    fans = [list copy];
+
+    headlineCPUTempCelsius = isfinite(processor) ? processor : isfinite(hottestProcessor) ? hottestProcessor : hottest;
+    headlineGPUTempCelsius = isfinite(card) || !(needs & LANeedTemperatures) ? card : hottestCard(root);
+    double values[] = { gap ? NAN : headlineCPUTempCelsius, gap ? NAN : headlineGPUTempCelsius };
+    history = LAExtend(before ? before->history : (LATrack){0},2,count,append,values);
+}
+
++ (LASystemTelemetry *)sampleWithPrevious:(LASystemTelemetry *)previous cards:(NSArray *)cards needs:(LANeeds)needs
+    historyCount:(NSUInteger)count append:(BOOL)append afterGap:(BOOL)gap {
     LASystemTelemetry *tel = [[[LASystemTelemetry alloc] init] autorelease];
-    NSString *sysRoot = [self sysRoot];
-    NSString *procRoot = [self procRoot];
-    NSFileManager *fm = [NSFileManager defaultManager];
-
-    NSMutableDictionary *prevTemps = [NSMutableDictionary dictionary];
-    for (LATempSensor *t in [previous temperatures]) {
-        if ([t sensorID]) [prevTemps setObject:t forKey:[t sensorID]];
-    }
-    NSMutableDictionary *prevFans = [NSMutableDictionary dictionary];
-    for (LAFanSensor *fn in [previous fans]) {
-        if ([fn sensorID]) [prevFans setObject:fn forKey:[fn sensorID]];
-    }
-
-    NSMutableArray *tempList = [NSMutableArray array];
-    NSMutableArray *fanList = [NSMutableArray array];
-    double gpuHwmonBestTemp = NAN;
-    BOOL hasNonAcpiTemp = NO;
-
-    NSString *hwmonRoot = [sysRoot stringByAppendingPathComponent:@"class/hwmon"];
-    NSArray *hwmons = [[fm contentsOfDirectoryAtPath:hwmonRoot error:NULL]
-        sortedArrayUsingSelector:@selector(compare:)];
-
-    for (NSString *hdir in hwmons) {
-        if (![hdir hasPrefix:@"hwmon"]) continue;
-        NSString *hpath = [hwmonRoot stringByAppendingPathComponent:hdir];
-        NSString *driver = readSysLine([hpath stringByAppendingPathComponent:@"name"]) ?: hdir;
-        unsigned long long devInode = statInode([hpath stringByAppendingPathComponent:@"device"]);
-        BOOL isOwnedGPU = (devInode != 0 && [gpuInodes containsObject:[NSNumber numberWithUnsignedLongLong:devInode]]);
-        BOOL suspended = isHwmonRuntimeSuspended(hpath);
-
-        if (suspended) {
-            // Never open sensor value files on runtime-suspended devices!
-            if (isOwnedGPU) continue;
-            NSArray *files = [fm contentsOfDirectoryAtPath:hpath error:NULL];
-            NSArray *tempChans = sortedChannelNumbers(files, "temp", "_input");
-            for (NSNumber *num in tempChans) {
-                int n = [num intValue];
-                NSString *sid = (devInode != 0)
-                    ? [NSString stringWithFormat:@"hwmon:%@:%llu:temp%d", driver, devInode, n]
-                    : [NSString stringWithFormat:@"hwmon:%@:%@:temp%d", driver, hdir, n];
-                LATempSensor *old = [prevTemps objectForKey:sid];
-                LATempSensor *s = [[[LATempSensor alloc]
-                    initWithID:sid
-                         label:(old ? [old label] : friendlyTempLabel(driver, nil, n))
-                        driver:driver
-                      category:(old ? [old category] : categorizeTemp(driver, nil))
-                       celsius:NAN
-                    maxCelsius:NAN
-                   critCelsius:NAN
-                     suspended:YES
-                   deviceInode:devInode] autorelease];
-                [tempList addObject:s];
-            }
-            NSArray *fanChans = sortedChannelNumbers(files, "fan", "_input");
-            for (NSNumber *num in fanChans) {
-                int n = [num intValue];
-                NSString *sid = (devInode != 0)
-                    ? [NSString stringWithFormat:@"hwmon:%@:%llu:fan%d", driver, devInode, n]
-                    : [NSString stringWithFormat:@"hwmon:%@:%@:fan%d", driver, hdir, n];
-                LAFanSensor *old = [prevFans objectForKey:sid];
-                LAFanSensor *fs = [[[LAFanSensor alloc]
-                    initWithID:sid
-                         label:(old ? [old label] : [NSString stringWithFormat:@"Fan %d", n])
-                        driver:driver
-                           rpm:NAN
-                    pwmPercent:NAN
-                     suspended:YES
-                   deviceInode:devInode] autorelease];
-                [fanList addObject:fs];
-            }
-            continue;
-        }
-
-        NSArray *files = [fm contentsOfDirectoryAtPath:hpath error:NULL];
-        NSArray *tempChans = sortedChannelNumbers(files, "temp", "_input");
-
-        if (isOwnedGPU) {
-            // Owned by LAGPU cards; skip generic temps/fans, only update headlineGPUTempCelsius.
-            for (NSNumber *num in tempChans) {
-                int n = [num intValue];
-                long long milli = 0;
-                NSString *inPath = [hpath stringByAppendingPathComponent:
-                    [NSString stringWithFormat:@"temp%d_input", n]];
-                if (!readSysLL(inPath, &milli)) continue;
-                double c = (double)milli / 1000.0;
-                if (c <= 2.0 || c > 150.0) continue;
-                if (!isfinite(gpuHwmonBestTemp) || c > gpuHwmonBestTemp) {
-                    gpuHwmonBestTemp = c;
-                }
-            }
-            continue;
-        }
-
-        double seenChipVals[64];
-        NSUInteger seenChipCount = 0;
-        BOOL isAcpiTZ = ([[driver lowercaseString] isEqualToString:@"acpitz"]);
-
-        for (NSNumber *num in tempChans) {
-            int n = [num intValue];
-            long long milli = 0;
-            NSString *inPath = [hpath stringByAppendingPathComponent:
-                [NSString stringWithFormat:@"temp%d_input", n]];
-            if (!readSysLL(inPath, &milli)) continue;
-            double c = (double)milli / 1000.0;
-            if (c <= 2.0 || c > 150.0) continue;
-
-            NSString *rawLabel = readSysLine([hpath stringByAppendingPathComponent:
-                [NSString stringWithFormat:@"temp%d_label", n]]);
-            BOOL isUnlabeled = ![rawLabel length];
-
-            if (isUnlabeled) {
-                BOOL dup = NO;
-                for (NSUInteger i = 0; i < seenChipCount; i++) {
-                    if (fabs(seenChipVals[i] - c) < 0.05) {
-                        dup = YES;
-                        break;
-                    }
-                }
-                if (dup) continue;
-            }
-            if (seenChipCount < 64) {
-                seenChipVals[seenChipCount++] = c;
-            }
-
-            NSString *sid = (devInode != 0)
-                ? [NSString stringWithFormat:@"hwmon:%@:%llu:temp%d", driver, devInode, n]
-                : [NSString stringWithFormat:@"hwmon:%@:%@:temp%d", driver, hdir, n];
-            double maxC = NAN, critC = NAN;
-            long long maxM = 0;
-            if (readSysLL([hpath stringByAppendingPathComponent:
-                    [NSString stringWithFormat:@"temp%d_max", n]], &maxM)) {
-                double mc = (double)maxM / 1000.0;
-                if (mc > 0.0 && mc <= 200.0) maxC = mc;
-            }
-            long long critM = 0;
-            if (readSysLL([hpath stringByAppendingPathComponent:
-                    [NSString stringWithFormat:@"temp%d_crit", n]], &critM)) {
-                double cc = (double)critM / 1000.0;
-                if (cc > 0.0 && cc <= 200.0) critC = cc;
-            }
-
-            LATempSensor *s = [[[LATempSensor alloc]
-                initWithID:sid
-                     label:friendlyTempLabel(driver, rawLabel, n)
-                    driver:driver
-                  category:categorizeTemp(driver, rawLabel)
-                   celsius:c
-                maxCelsius:maxC
-               critCelsius:critC
-                 suspended:NO
-               deviceInode:devInode] autorelease];
-
-            if (!isAcpiTZ) hasNonAcpiTemp = YES;
-            [tempList addObject:s];
-        }
-
-        NSArray *fanChans = sortedChannelNumbers(files, "fan", "_input");
-        for (NSNumber *num in fanChans) {
-            int n = [num intValue];
-            double rpmVal = NAN;
-            NSString *inPath = [hpath stringByAppendingPathComponent:
-                [NSString stringWithFormat:@"fan%d_input", n]];
-            if (!readSysDouble(inPath, &rpmVal)) continue;
-            if (rpmVal < 0.0 || rpmVal > 30000.0) continue;
-
-            NSString *sid = (devInode != 0)
-                ? [NSString stringWithFormat:@"hwmon:%@:%llu:fan%d", driver, devInode, n]
-                : [NSString stringWithFormat:@"hwmon:%@:%@:fan%d", driver, hdir, n];
-            NSString *rawLabel = readSysLine([hpath stringByAppendingPathComponent:
-                [NSString stringWithFormat:@"fan%d_label", n]]);
-            NSString *fanLabel = [rawLabel length] ? rawLabel : [NSString stringWithFormat:@"Fan %d", n];
-
-            double pwmPct = NAN;
-            double pwmVal = NAN;
-            if (readSysDouble([hpath stringByAppendingPathComponent:
-                    [NSString stringWithFormat:@"pwm%d", n]], &pwmVal) &&
-                pwmVal >= 0.0 && pwmVal <= 255.0) {
-                pwmPct = MIN(100.0, MAX(0.0, (pwmVal / 255.0) * 100.0));
-            }
-
-            LAFanSensor *fs = [[[LAFanSensor alloc]
-                initWithID:sid
-                     label:fanLabel
-                    driver:driver
-                       rpm:rpmVal
-                pwmPercent:pwmPct
-                 suspended:NO
-               deviceInode:devInode] autorelease];
-            [fanList addObject:fs];
-        }
-    }
-
-    // Filter out static dummy unlabeled acpitz zones (<= 20.5°C) when real hwmon sensors exist
-    if (hasNonAcpiTemp && [tempList count] > 0) {
-        NSMutableArray *filtered = [NSMutableArray arrayWithCapacity:[tempList count]];
-        for (LATempSensor *s in tempList) {
-            BOOL isDummyAcpi = ([[[s driver] lowercaseString] isEqualToString:@"acpitz"] &&
-                                [[s label] hasPrefix:@"ACPI Zone "] &&
-                                isfinite([s celsius]) && [s celsius] <= 20.5);
-            if (!isDummyAcpi) [filtered addObject:s];
-        }
-        tempList = filtered;
-    }
-
-    // Fallback to /sys/class/thermal/thermal_zone* ONLY if hwmon yielded zero temperature sensors
-    if ([tempList count] == 0) {
-        NSString *tzRoot = [sysRoot stringByAppendingPathComponent:@"class/thermal"];
-        NSArray *zones = [[fm contentsOfDirectoryAtPath:tzRoot error:NULL]
-            sortedArrayUsingSelector:@selector(compare:)];
-        for (NSString *zdir in zones) {
-            if (![zdir hasPrefix:@"thermal_zone"]) continue;
-            NSString *zpath = [tzRoot stringByAppendingPathComponent:zdir];
-            long long milli = 0;
-            if (!readSysLL([zpath stringByAppendingPathComponent:@"temp"], &milli)) continue;
-            double c = (double)milli / 1000.0;
-            if (c <= 2.0 || c > 150.0) continue;
-            NSString *type = readSysLine([zpath stringByAppendingPathComponent:@"type"]) ?: zdir;
-
-            LATempSensor *s = [[[LATempSensor alloc]
-                initWithID:[NSString stringWithFormat:@"thermal:%@", zdir]
-                     label:friendlyTempLabel(type, nil, 1)
-                    driver:type
-                  category:categorizeTemp(type, type)
-                   celsius:c
-                maxCelsius:NAN
-               critCelsius:NAN
-                 suspended:NO
-               deviceInode:0] autorelease];
-            [tempList addObject:s];
-        }
-    }
-
-    // Filter out redundant 0 RPM acpi_fan entries when non-acpi_fan sensors exist
-    BOOL hasNonAcpiFan = NO;
-    for (LAFanSensor *fs in fanList) {
-        if (![[[fs driver] lowercaseString] isEqualToString:@"acpi_fan"]) {
-            hasNonAcpiFan = YES;
-            break;
-        }
-    }
-    if (hasNonAcpiFan) {
-        NSMutableArray *filteredFans = [NSMutableArray arrayWithCapacity:[fanList count]];
-        for (LAFanSensor *fs in fanList) {
-            BOOL isRedundant = ([[[fs driver] lowercaseString] isEqualToString:@"acpi_fan"] &&
-                                isfinite([fs rpm]) && [fs rpm] <= 0.0);
-            if (!isRedundant) [filteredFans addObject:fs];
-        }
-        fanList = filteredFans;
-    }
-
-    // Preserve 60-sample histories by sensorID
-    for (LATempSensor *s in tempList) {
-        [s applyHistoryFrom:[prevTemps objectForKey:[s sensorID]] count:count append:append];
-    }
-    for (LAFanSensor *fs in fanList) {
-        [fs applyHistoryFrom:[prevFans objectForKey:[fs sensorID]] count:count append:append];
-    }
-
-    [tempList sortUsingFunction:compareTempSensors context:NULL];
-    [fanList sortUsingFunction:compareFanSensors context:NULL];
-
-    [tel->temperatures release];
-    tel->temperatures = [tempList copy];
-    [tel->fans release];
-    tel->fans = [fanList copy];
-
-    // Compute headline CPU & GPU temperatures
-    double primaryCPUTemp = NAN;
-    BOOL primaryCPUIsPreferred = NO;
-    double highestCPUTemp = NAN;
-    double highestAnyTemp = NAN;
-    double highestGPUTemp = gpuHwmonBestTemp;
-
-    for (LATempSensor *s in tel->temperatures) {
-        double c = [s celsius];
-        if (!isfinite(c)) continue;
-        if (!isfinite(highestAnyTemp) || c > highestAnyTemp) {
-            highestAnyTemp = c;
-        }
-        if ([s category] == LASensorCPU) {
-            if (!isfinite(highestCPUTemp) || c > highestCPUTemp) {
-                highestCPUTemp = c;
-            }
-            NSString *dl = [[s driver] lowercaseString] ?: @"";
-            if ([dl isEqualToString:@"k10temp"] || [dl isEqualToString:@"coretemp"] ||
-                [dl isEqualToString:@"zenpower"]) {
-                NSString *ll = [[s label] lowercaseString] ?: @"";
-                BOOL isPrimaryLabel = ([ll rangeOfString:@"tctl"].location != NSNotFound ||
-                                       [ll rangeOfString:@"tdie"].location != NSNotFound ||
-                                       [ll rangeOfString:@"package"].location != NSNotFound);
-                if (!isfinite(primaryCPUTemp) || (isPrimaryLabel && !primaryCPUIsPreferred)) {
-                    primaryCPUTemp = c;
-                    primaryCPUIsPreferred = isPrimaryLabel;
-                }
-            }
-        } else if ([s category] == LASensorGPU) {
-            if (!isfinite(highestGPUTemp) || c > highestGPUTemp) {
-                highestGPUTemp = c;
-            }
-        }
-    }
-
-    if (isfinite(primaryCPUTemp)) tel->headlineCPUTempCelsius = primaryCPUTemp;
-    else if (isfinite(highestCPUTemp)) tel->headlineCPUTempCelsius = highestCPUTemp;
-    else tel->headlineCPUTempCelsius = highestAnyTemp;
-
-    if (!isfinite(highestGPUTemp)) {
-        NSString *drmRoot = [sysRoot stringByAppendingPathComponent:@"class/drm"];
-        NSArray *drmEntries = [[fm contentsOfDirectoryAtPath:drmRoot error:NULL]
-            sortedArrayUsingSelector:@selector(compare:)];
-        for (NSString *entry in drmEntries) {
-            const char *node = [entry UTF8String];
-            if (strncmp(node, "card", 4) != 0 || !node[4] ||
-                strspn(node + 4, "0123456789") != strlen(node + 4)) continue;
-            NSString *devPath = [[drmRoot stringByAppendingPathComponent:entry]
-                stringByAppendingPathComponent:@"device"];
-            if (isDeviceRuntimeSuspended(devPath)) continue;
-            double edge = NAN, hot = NAN, mem = NAN;
-            [self sampleGPUDevice:devPath
-                        suspended:NO
-                         tempEdge:&edge
-                      tempHotspot:&hot
-                          tempMem:&mem
-                           fanRPM:NULL
-                       powerWatts:NULL
-                     coreClockMHz:NULL
-                      memClockMHz:NULL];
-            double best = isfinite(edge) ? edge : (isfinite(hot) ? hot : mem);
-            if (isfinite(best) && (!isfinite(highestGPUTemp) || best > highestGPUTemp)) {
-                highestGPUTemp = best;
-            }
-        }
-    }
-
-    tel->headlineGPUTempCelsius = highestGPUTemp;
-
-    NSUInteger copyCount = MIN(count, (NSUInteger)LA_HISTORY_MAX);
-    const double *oldCPUHist = previous ? [previous historyCPUTemp] : NULL;
-    const double *oldGPUHist = previous ? [previous historyGPUTemp] : NULL;
-    for (NSUInteger i = 0; i < copyCount; i++) {
-        tel->histCPUTemp[i] = oldCPUHist ? oldCPUHist[i] : NAN;
-        tel->histGPUTemp[i] = oldGPUHist ? oldGPUHist[i] : NAN;
-    }
-    if (append) {
-        pushHistoryVal(tel->histCPUTemp, count, tel->headlineCPUTempCelsius);
-        pushHistoryVal(tel->histGPUTemp, count, tel->headlineGPUTempCelsius);
-    }
-
-    tel->power = [[LAPowerStatus sampleWithSysRoot:sysRoot
-                                          previous:[previous power]
-                                      historyCount:count
-                                            append:append] retain];
-    tel->disk = [[LADiskStats sampleWithSysRoot:sysRoot
-                                       procRoot:procRoot
-                                       previous:[previous disk]
-                                   historyCount:count
-                                         append:append] retain];
-    tel->network = [[LANetworkStats sampleWithSysRoot:sysRoot
-                                             procRoot:procRoot
-                                             previous:[previous network]
-                                         historyCount:count
-                                               append:append] retain];
-    tel->pressure = [[LAPressureStats sampleWithProcRoot:procRoot] retain];
-
+    const char *root = [[self sysRoot] UTF8String], *procRoot = [[self procRoot] UTF8String];
+    LABeginReading();
+    tel->needs = needs;
+    [tel readSensors:root cards:cards after:previous historyCount:count append:append gap:gap];
+    tel->battery = [[LAPowerStatus sampleWithSysRoot:root needs:needs previous:previous ? previous->battery : nil
+        historyCount:count append:append gap:gap] retain];
+    tel->power = needs & LANeedPower ? [tel->battery retain] : [[LAPowerStatus unknownAfter:tel->battery] retain];
+    tel->disk = [[LADiskStats sampleWithSysRoot:root procRoot:procRoot wanted:(needs & LANeedDisk) != 0
+        previous:[previous disk] historyCount:count append:append gap:gap] retain];
+    tel->network = [[LANetworkStats sampleWithSysRoot:root procRoot:procRoot wanted:(needs & LANeedNetwork) != 0
+        previous:[previous network] historyCount:count append:append gap:gap] retain];
+    tel->pressure = [[LAPressureStats sampleWithProcRoot:procRoot wanted:(needs & LANeedPressure) != 0] retain];
+    LAEndReading();
     return tel;
-}
-
-- (id)init {
-    self = [super init];
-    if (!self) return nil;
-    temperatures = [[NSArray alloc] init];
-    fans = [[NSArray alloc] init];
-    headlineCPUTempCelsius = NAN;
-    headlineGPUTempCelsius = NAN;
-    initHistoryNAN(histCPUTemp);
-    initHistoryNAN(histGPUTemp);
-    return self;
 }
 
 - (void)dealloc {
     [temperatures release];
     [fans release];
     [power release];
+    [battery release];
     [disk release];
     [network release];
     [pressure release];
+    [history.held release];
     [super dealloc];
 }
 
-- (NSArray *)temperatures { return temperatures; }
-- (NSArray *)fans { return fans; }
+- (NSArray *)allTemperatures { return temperatures; }
+- (NSArray *)allFans { return fans; }
+- (LAPowerStatus *)battery { return battery; }
+- (NSArray *)temperatures { return needs & LANeedTemperatures ? temperatures : [NSArray array]; }
+- (NSArray *)fans { return needs & LANeedTemperatures ? fans : [NSArray array]; }
 - (LAPowerStatus *)power { return power; }
 - (LADiskStats *)disk { return disk; }
 - (LANetworkStats *)network { return network; }
 - (LAPressureStats *)pressure { return pressure; }
 - (double)headlineCPUTempCelsius { return headlineCPUTempCelsius; }
 - (double)headlineGPUTempCelsius { return headlineGPUTempCelsius; }
-- (const double *)historyCPUTemp { return histCPUTemp; }
-- (const double *)historyGPUTemp { return histGPUTemp; }
+- (const double *)historyCPUTemp { return LAColumn(history,0); }
+- (const double *)historyGPUTemp { return LAColumn(history,1); }
 
 @end

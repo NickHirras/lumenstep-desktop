@@ -1,0 +1,4 @@
+leak:__objc_exec_class
+leak:GSObjCAddMethods
+leak:GSObjCAddClassBehavior
+leak:class_addMethod

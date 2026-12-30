@@ -3,18 +3,26 @@
 # What Activity Monitor costs, with made-up processes and a made-up computer in a disposable container.
 #   bash activity/bench [PART...]    sampler, app, explain, floor, soak or sanitize. All of them without a name.
 #   bash activity/bench compare      the last run beside activity/bench-baseline.json
+#   bash activity/bench gate N       the last run against the limits of activity/bench-gates.json, stairs 1 to N
 # BENCH_SECONDS is how long each state of the window is measured (30), BENCH_PROCESSES the made-up
 # populations ("300 3000"), BENCH_SOAK the seconds of the long run (300) and LUMEN_TEST_IMAGE another image.
+# BENCH_STATES measures only those states of the window, by name and with commas: "processes,pointer moving".
 # Results, logs and profiles go to build/activity/bench/. See "Measure what it costs" in activity/README.md.
 set -euo pipefail
 if [[ ${1:-} == compare ]]; then
     cd "$(dirname "$0")/.."
     exec python3 -B activity/bench.py compare build/activity/bench/result.json activity/bench-baseline.json
 fi
+if [[ ${1:-} == gate ]]; then
+    [[ ${2:-} =~ ^[0-9]+$ ]] || { echo "Usage: bash activity/bench gate N" >&2; exit 2; }
+    cd "$(dirname "$0")/.."
+    test -s build/activity/bench/result.json || { echo "Run bash activity/bench first" >&2; exit 1; }
+    exec python3 -B activity/bench.py gate "$2" build/activity/bench/result.json activity/bench-gates.json
+fi
 if [[ ${1:-} != session ]]; then
     cd "$(dirname "$0")/.."
     out=build/activity/bench
-    mkdir -p "$out"
+    mkdir -p "$out" build/activity/LumenMenus.bundle
     rm -f "$out/result.json"
     test -f build/Lumen.theme/Lumen || { echo "Build Lumen.theme first" >&2; exit 1; }
     drm=$(mktemp -d)
@@ -27,20 +35,24 @@ if [[ ${1:-} != session ]]; then
         -e WLR_RENDERER=pixman -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 \
         -e BENCH_PARTS="${*:-sampler app explain floor soak sanitize}" -e BENCH_SECONDS="${BENCH_SECONDS:-30}" \
         -e BENCH_PROCESSES="${BENCH_PROCESSES:-300 3000}" -e BENCH_SOAK="${BENCH_SOAK:-300}" \
+        -e BENCH_STATES="${BENCH_STATES:-}" \
         -v "$PWD/desktop:/desktop:ro" -v "$PWD/kit:/work/kit:ro" -v "$PWD/activity:/work/activity:ro" \
         -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" -v "$PWD/build/activity:/work/build/activity" \
+        -v "$PWD/desktop:/work/desktop:ro" -v "$PWD/build/activity/LumenMenus.bundle:/opt/LumenMenus.bundle" \
         "${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}" bash -ec '
         cd /work
         bash activity/build.sh
+        bash desktop/build-menus
         out=build/activity/bench
-        flags="$(gnustep-config --objc-flags) -std=gnu11 -Wall -Iactivity"
+        flags="$(gnustep-config --objc-flags) -std=gnu11 -Wall -Iactivity $(pkg-config --cflags gio-2.0)"
+        libs="$(gnustep-config --gui-libs) $(pkg-config --libs gio-2.0)"
         gcc -O2 -g -Wall -o $out/bench-procs activity/bench-procs.c -lpthread
         gcc -O2 -g -Wall -fPIC -shared -o $out/bench-shim.so activity/bench-shim.c
-        gcc $flags -o $out/bench-sampler activity/{bench,ProcSampler,SystemSensors}.m $(gnustep-config --gui-libs)
+        gcc $flags -o $out/bench-sampler activity/{bench,ProcSampler,SystemSensors}.m $libs
         gcc $flags -o $out/bench-floor activity/bench-floor.m $(gnustep-config --gui-libs)
         if [[ " $BENCH_PARTS " == *" sanitize "* ]]; then
             gcc $flags -O1 -fsanitize=address,undefined -fsanitize-recover=all -fno-omit-frame-pointer \
-                -o $out/bench-sanitized activity/{bench,ProcSampler,SystemSensors}.m $(gnustep-config --gui-libs)
+                -o $out/bench-sanitized activity/{bench,ProcSampler,SystemSensors}.m $libs
         fi
         rm -f $out/*.d
         source activity/fixtures.sh

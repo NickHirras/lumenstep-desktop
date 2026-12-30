@@ -1,0 +1,31 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# An app with a large menu, read as the panel and Actions read it: right when it is looked at, and at rest otherwise.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+test -f build/Lumen.theme/Lumen || { echo "Build Lumen.theme first" >&2; exit 1; }
+out=$PWD/build/menu-bridge-test
+mkdir -p "$out/LumenMenus.bundle"
+rm -f "$out/passed"
+podman run --pull=never --rm --init --network=none --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+    --security-opt mask=/usr/bin/Xwayland -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime \
+    -e LUMEN_NATIVE=1 -e LUMEN_DESKTOP=1 -e LUMEN_SESSION=1 -e GDK_BACKEND=wayland \
+    -e WLR_RENDERER=pixman -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 \
+    -v "$PWD/desktop:/desktop:ro" -v "$PWD/desktop:/work/desktop:ro" -v "$PWD/kit:/work/kit:ro" \
+    -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" \
+    -v "$out/LumenMenus.bundle:/opt/LumenMenus.bundle" -v "$out:/out" \
+    "${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}" bash -ec '
+    cd /work
+    bash desktop/build-menus
+    # shellcheck disable=SC2046
+    gcc $(gnustep-config --objc-flags) -std=gnu11 -Wall -o /tmp/menu-bridge-app desktop/menu-bridge-test.m \
+        $(gnustep-config --gui-libs)
+    mkdir -m700 "$XDG_RUNTIME_DIR"
+    mkdir -p "$HOME/GNUstep/Library"
+    python3 /desktop/decorations.py
+    cp -r /desktop/config /tmp/config
+    LD_LIBRARY_PATH=/opt/lumen timeout 150 dbus-run-session -- /opt/lumen/labwc-native -C /tmp/config \
+        -S "bash -c \"python3 -W ignore -Bu /desktop/test_menu_bridge.py >/out/session.log 2>&1; /opt/lumen/labwc-native --exit\"" \
+        2>/out/labwc.log' || true
+cat "$out/session.log"
+test -s "$out/passed" || { tail -n 20 "$out/labwc.log"; exit 1; }

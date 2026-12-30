@@ -70,6 +70,20 @@ def assistant(broker, argv):
     raise ValueError('Use assistant list, then assistant open ID or assistant read ID.')
 
 
+def window_apps(windows):
+    """Which processes have a window, and whether each answered the desktop. No titles.
+
+    The compositor asks a window when it is clicked or told to close, and marks one that stays silent. One
+    window that does not answer is enough for its process.
+    """
+    responding = {}
+    for window in windows:
+        pid = window.get('pid')
+        if isinstance(pid, int) and pid > 1:
+            responding[pid] = responding.get(pid, True) and window.get('unresponsive') is not True
+    return {'windows': [{'pid': pid, 'responding': answers} for pid, answers in responding.items()]}
+
+
 class ConsoleServer(SeatServer):
     schedule_source = None
 
@@ -131,7 +145,8 @@ class ConsoleServer(SeatServer):
             if not isinstance(argv, list) or not 1 <= len(argv) <= 64 or not all(
                     isinstance(v, str) and '\0' not in v for v in argv):
                 raise ValueError('Invalid command arguments.')
-            self._watch_schedules()
+            if argv != ['_window_apps']:    # Activity Monitor asks at every reading, and never for a schedule.
+                self._watch_schedules()
             if self.desktop.capture.locked() or self.desktop.file_manager._session_modal_blocking():
                 raise ValueError('Unlock the desktop or finish the session dialog first.')
             if image is not None:
@@ -155,6 +170,10 @@ class ConsoleServer(SeatServer):
                         self.glib.idle_add(done, None, str(exc))
 
                 threading.Thread(target=draft, daemon=True).start()
+            elif argv == ['_window_apps']:
+                self.waiters.add(peer)
+                self.desktop.switcher.snapshot_session(lambda windows: done(
+                    window_apps(windows or []), None if windows is not None else 'The desktop did not answer.'))
             elif argv[0] == '_subscribe' and len(argv) == 2:
                 self.events.add(peer, argv[1])
             elif (argv[0] in ('windows', 'workspace', 'scene', 'undo', '_plan_scene') or

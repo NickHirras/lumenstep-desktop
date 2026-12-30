@@ -103,6 +103,7 @@
     [self setNeedsDisplay:YES];
     if (changed) LMAccessibilityCollectionDidChange(self);
 }
+- (void)requestFrame:(NSTimeInterval *)requested { LMRequestFrame(self, requested); }
 - (void)drawSelectionForRow:(NSUInteger)i inRect:(NSRect)rect {
     BOOL selected = [[rowSelection indexes] containsIndex:i];
     BOOL keyWin = [[self window] isKeyWindow];
@@ -111,7 +112,7 @@
     LMCollectionDrawSelection(rect, selected, focused && [rowSelection focusIndex] == i, p);
     if (lmTracksHover && !selected && i == lmHoverRow && keyWin) {
         if (!LMWindowHasActiveSheet([self window])) {
-            if (LMSpringAdvance(&lmHoverWash, LMMotionNow())) LMRequestFrame(self, &lmHoverRequested);
+            if (LMSpringAdvance(&lmHoverWash, LMMotionNow())) [self requestFrame:&lmHoverRequested];
             if (lmHoverWash.value > 0.001) {
                 [[LMRawColor(p.ink) colorWithAlphaComponent:lmHoverWash.value] setFill];
                 [[NSBezierPath bezierPathWithRoundedRect:rect xRadius:LMRadiusSelection yRadius:LMRadiusSelection] fill];
@@ -136,7 +137,7 @@
             [LMRawColor(p.accentText) setFill];
             [[NSBezierPath bezierPathWithRoundedRect:bar xRadius:LMStrokeFocus / 2.0 yRadius:LMStrokeFocus / 2.0] fill];
         }
-        if (moving) LMRequestFrame(self, &markRequested);
+        if (moving) [self requestFrame:&markRequested];
     }
 }
 - (NSString *)accessibilityLabel { return [self toolTip]; }

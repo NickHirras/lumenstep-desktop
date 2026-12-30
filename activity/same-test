@@ -1,0 +1,47 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Activity Monitor's figures, today's sampler beside the frozen one in activity/reference/, for the same
+# readings of made-up processes and a made-up computer, in a disposable container. See activity/same/README.md.
+#   bash activity/same-test
+# SAME_READINGS is how many are recorded (60), SAME_PROCESSES how many made-up processes (300),
+# SAME_CHURN how many end and start each second (5) and LUMEN_TEST_IMAGE another image.
+set -euo pipefail
+if [[ ${1:-} != inside ]]; then
+    cd "$(dirname "$0")/.."
+    out=build/activity/same
+    mkdir -p "$out"
+    drm=$(mktemp -d)
+    trap 'rm -rf "$drm"' EXIT
+    mkdir -p "$drm"/{card0,card1,card0-DP-1,renderD128}/device/power
+    podman run --pull=never --rm --init --network=none --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+        --pids-limit=-1 -v "$drm:/sys/class/drm:ro" -v "$drm:/tmp/drm" \
+        -e HOME=/home/lumen -e SAME_READINGS="${SAME_READINGS:-60}" -e SAME_PROCESSES="${SAME_PROCESSES:-300}" \
+        -e SAME_CHURN="${SAME_CHURN:-5}" \
+        -v "$PWD/kit:/work/kit:ro" -v "$PWD/activity:/work/activity:ro" -v "$PWD/$out:/work/out" \
+        "${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}" bash /work/activity/same-test inside
+    exit
+fi
+
+cd /work
+flags="$(gnustep-config --objc-flags) -std=gnu11 -Wall -Werror=implicit-function-declaration"
+libs="$(gnustep-config --gui-libs)"
+# The live Services list is asked over D-Bus. The frozen one started systemctl.
+gio="$(pkg-config --cflags --libs gio-2.0)"
+gcc $flags -Iactivity -Ikit -o /tmp/same-live \
+    activity/{same/SameFigures,Figures,ProcSampler,SystemSensors}.m $libs $gio
+gcc $flags -Iactivity/reference -Ikit -o /tmp/same-reference \
+    activity/reference/{SameFigures,Figures,ProcSampler,SystemSensors}.m activity/same/Exact.m $libs
+gcc -O2 -Wall -fPIC -shared -o /tmp/bench-shim.so activity/bench-shim.c
+gcc -O2 -Wall -o /tmp/bench-procs activity/bench-procs.c -lpthread
+
+/tmp/bench-procs "$SAME_PROCESSES" "$SAME_CHURN" >/tmp/procs.log &
+procs=$!
+for _ in {1..200}; do grep -q ready /tmp/procs.log && break; sleep .1; done
+grep -q ready /tmp/procs.log
+python3 -B activity/same/record.py "$procs" "$SAME_READINGS" .25 out/churn.jsonl
+kill "$procs"
+
+source activity/fixtures.sh
+export LUMEN_ACTIVITY_SYS_ROOT=/tmp/sim-sys LUMEN_ACTIVITY_PROC_ROOT=/tmp/sim-proc
+export LUMEN_ACTIVITY_SERVICES_FILE=/tmp/sim-services.tsv
+python3 -B activity/same/drive.py /tmp/same-live /tmp/same-reference /tmp/bench-shim.so out/churn.jsonl corners

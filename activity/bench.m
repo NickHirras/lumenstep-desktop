@@ -3,8 +3,12 @@
 // It reads the test container's own processes and prints one JSON object.
 //
 //   bench-sampler samples COUNT   COUNT readings in a row, the last 60 kept as the app keeps them
+//   bench-sampler paced COUNT     the same, half a second apart: a program that wakes at all ran in between
 //   bench-sampler floors          what the kernel takes for each file of a process, read with nothing else
 //   bench-sampler parts           each reading and each view's list by itself
+//   bench-sampler kept            the files the sampler keeps open, what the kernel holds for them, and
+//                                 whether it takes them again after it stopped
+//   bench-sampler clock           whether a process whose clock stood still has the files it had
 //   bench-sampler churn COUNT     COUNT readings while processes come and go, for the sanitizers
 #define _GNU_SOURCE
 #import "ProcSampler.h"
@@ -19,14 +23,9 @@
 #include <time.h>
 #include <unistd.h>
 
-@interface LAProcSampler (Bench)
-- (unsigned long long)sampleCPU;
-- (void)sampleMemory;
-- (void)sampleLoadAndUptime;
-- (void)sampleProcesses:(NSDictionary *)before cpuDelta:(unsigned long long)ticks deltaTime:(double)dt;
-@end
 @interface LAGPU (Bench)
-+ (NSArray *)sampleCards:(NSArray *)previous historyCount:(NSUInteger)count append:(BOOL)append;
++ (NSArray *)sampleCards:(NSArray *)previous needs:(LANeeds)needs historyCount:(NSUInteger)count append:(BOOL)append
+    afterGap:(BOOL)gap;
 @end
 
 static double seconds(clockid_t clock) {
@@ -87,7 +86,7 @@ static double rank(double *sorted, int count, double share) {
     return count ? sorted[MIN(count-1,(int)(share*count))] : 0;
 }
 
-static void samples(int count, BOOL churn) {
+static void samples(int count, useconds_t apart) {
     NSMutableArray *recorder = [NSMutableArray array];
     LAProcSampler *last = nil;
     double *each = calloc((size_t)count,sizeof(double));
@@ -116,7 +115,7 @@ static void samples(int count, BOOL churn) {
         if ([recorder count] > LA_HISTORY_MAX) [recorder removeObjectAtIndex:0];
         last = next;
         [pool drain];
-        usleep(churn ? 20000 : 2000);
+        usleep(apart);
     }
     if (getenv("LA_BENCH_PROFILE")) kill(getpid(),SIGRTMIN+6);
     kernel = inKernel()-kernel;
@@ -221,6 +220,142 @@ static void floors(void) {
     printf(", \"stat_kept_open\": %.0f, \"processes\": %d}\n",scanKeptOpen(),found);
 }
 
+// A reading of some of it, as after `previous`.
+static void take(LAProcSampler *previous, LANeeds needs) {
+    [[[LAProcSampler alloc] initWithPrevious:previous needs:needs afterGap:NO] release];
+}
+
+// What the kernel holds for this container, from its own count.
+static long long kernelMemory(void) {
+    char text[8192] = "";
+    int fd = open("/sys/fs/cgroup/memory.stat",O_RDONLY|O_CLOEXEC);
+    if (fd < 0) return -1;
+    ssize_t got = read(fd,text,sizeof(text)-1);
+    close(fd);
+    text[got > 0 ? got : 0] = 0;
+    char *at = strstr(text,"\nkernel ");
+    return at ? atoll(at+8) : -1;
+}
+
+// No program is charged for the memory behind an open file of /proc. The kernel's count moves in steps too
+// coarse for a few hundred files, so thousands are held to learn what one takes, its inode and name included.
+static double heldByOneFile(void) {
+    static const char *names[] = {"stat","status","io","cmdline","cgroup","statm","schedstat","limits","maps","wchan"};
+    enum { Most = 9000 };
+    static int fds[Most];
+    int count = 0;
+    char path[300], text[4096];
+    long long before = kernelMemory();
+    for (int n=0; n<10; n++) {
+        DIR *dir = opendir("/proc");
+        struct dirent *item;
+        while (dir && count < Most && (item = readdir(dir))) {
+            if (!isdigit((unsigned char)item->d_name[0])) continue;
+            snprintf(path,sizeof(path),"/proc/%s/%s",item->d_name,names[n]);
+            int fd = open(path,O_RDONLY|O_CLOEXEC);
+            if (fd < 0) continue;
+            if (read(fd,text,sizeof(text)) < 0) { close(fd); continue; }
+            fds[count++] = fd;
+        }
+        if (dir) closedir(dir);
+    }
+    long long held = kernelMemory()-before;
+    for (int i=0; i<count; i++) close(fds[i]);
+    return before < 0 || count < 1000 ? -1 : (double)held/count;
+}
+
+static void keptFiles(void) {
+    struct rlimit limit, more;
+    getrlimit(RLIMIT_NOFILE,&limit);
+    more = limit;
+    more.rlim_cur = limit.rlim_max;
+    setrlimit(RLIMIT_NOFILE,&more);
+    double each = heldByOneFile();
+    setrlimit(RLIMIT_NOFILE,&limit);
+    int before = openFiles();
+    LAProcSampler *last = nil;
+    for (int i=0; i<5; i++) {
+        LAProcSampler *next = [[LAProcSampler alloc] initWithPrevious:last];
+        [last release];
+        last = next;
+    }
+    NSUInteger held = [LAProcSampler filesKeptOpen];
+    int open = openFiles()-before;
+    [LAProcSampler stopReading];
+    int left = openFiles()-before;
+    LAProcSampler *again = [[LAProcSampler alloc] initWithPrevious:last needs:LANeedEverything afterGap:YES];
+    printf("{\"files\": %lu, \"files_seen\": %d, \"bytes_a_file\": %.0f, \"hidden_bytes\": %.0f, "
+        "\"files_after_stop\": %d, \"files_after_restart\": %lu, \"processes\": %lu}\n",
+        (unsigned long)held,open,each,each < 0 ? -1 : each*held,left,
+        (unsigned long)[LAProcSampler filesKeptOpen],(unsigned long)[again totalProcesses]);
+    [again release];
+    [last release];
+}
+
+// The sampler reads io and the command line again only when a process's clock moved, and status until the
+// clock stood still from one reading to the next. This looks at every process of the container three times.
+// The clock stops a moment before the kernel counts the turn that ended, so the first look may differ from
+// the second with the clock the same. The second and the third may not.
+static unsigned long long clockOf(int pid) {
+    struct timespec t;
+    return clock_gettime((clockid_t)((~(unsigned int)pid << 3) | 2),&t) ? 0 :
+        (unsigned long long)t.tv_sec*1000000000ULL+(unsigned long long)t.tv_nsec+1;
+}
+typedef struct { int pid; unsigned long long clock; char text[1600]; } Look;
+static BOOL look(int pid, Look *into) {
+    char path[300], status[4096] = "";
+    memset(into,0,sizeof(*into));
+    into->pid = pid;
+    into->clock = clockOf(pid);
+    snprintf(path,sizeof(path),"/proc/%d/status",pid);
+    int fd = open(path,O_RDONLY|O_CLOEXEC);
+    if (fd < 0 || read(fd,status,sizeof(status)-1) <= 0) { if (fd >= 0) close(fd); return NO; }
+    close(fd);
+    char *uid = strstr(status,"\nUid:"), *turns = strstr(status,"\nvoluntary_ctxt_switches:");
+    size_t used = (size_t)snprintf(into->text,500,"%.60s%s",uid ?: "",turns ?: "");
+    used = MIN(used,(size_t)499);
+    const char *files[] = {"io","cmdline"};
+    for (int i=0; i<2; i++) {
+        snprintf(path,sizeof(path),"/proc/%d/%s",pid,files[i]);
+        if ((fd = open(path,O_RDONLY|O_CLOEXEC)) < 0) continue;
+        ssize_t got = read(fd,into->text+used,500);
+        close(fd);
+        used += (size_t)MAX(0,got);
+    }
+    return into->clock && clockOf(pid) == into->clock;
+}
+static void clocks(void) {
+    enum { Most = 6000 };
+    Look *seen = calloc(Most,sizeof(Look)), now;
+    BOOL *still = calloc(Most,sizeof(BOOL));
+    long same = 0, early = 0, wrong = 0;
+    for (int turn=0; turn<200; turn++) {
+        int count = 0;
+        DIR *dir = opendir("/proc");
+        struct dirent *item;
+        while (dir && count < Most && (item = readdir(dir)))
+            if (isdigit((unsigned char)item->d_name[0])) {
+                still[count] = look(atoi(item->d_name),&seen[count]);
+                count++;
+            }
+        if (dir) closedir(dir);
+        for (int again=0; again<2; again++) {
+            usleep(10000);
+            for (int i=0; i<count; i++) {
+                if (!still[i]) continue;
+                still[i] = look(seen[i].pid,&now) && now.clock == seen[i].clock;
+                if (!still[i]) continue;
+                BOOL changed = memcmp(now.text,seen[i].text,sizeof(now.text)) != 0;
+                if (again) { same++; wrong += changed; } else early += changed;
+                seen[i] = now;
+            }
+        }
+    }
+    printf("{\"stood_still\": %ld, \"counted_late\": %ld, \"changed_all_the_same\": %ld}\n",same,early,wrong);
+    free(seen);
+    free(still);
+}
+
 #define TIMED(name,turns,work) do { \
     double least = 1e9; \
     for (int turn=0; turn<turns; turn++) { \
@@ -237,24 +372,25 @@ static void parts(void) {
     LAProcSampler *one = [[LAProcSampler alloc] initWithPrevious:nil];
     usleep(200000);
     LAProcSampler *sample = [[LAProcSampler alloc] initWithPrevious:one];
-    LAProcSampler *scratch = [[LAProcSampler alloc] initWithPrevious:sample];
-    NSDictionary *known = [[scratch valueForKey:@"knownProcesses"] retain];
     NSArray *all = [sample processes];
     int app = 0;
     for (LAProcessEntry *entry in all) if ([[entry name] hasPrefix:@"app-"]) { app = [entry pid]; break; }
     BOOL first = YES;
     printf("{");
-    TIMED("whole_sample",12,[[[LAProcSampler alloc] initWithPrevious:sample] release]);
-    TIMED("processes",12,[scratch sampleProcesses:known cpuDelta:1000 deltaTime:1]);
-    TIMED("processes_first_sight",4,[scratch sampleProcesses:nil cpuDelta:1000 deltaTime:1]);
-    TIMED("cpu",40,[scratch sampleCPU]);
-    TIMED("memory",40,[scratch sampleMemory]);
-    TIMED("load",40,[scratch sampleLoadAndUptime]);
-    TIMED("gpus",20,[LAGPU sampleCards:[sample gpus] historyCount:[sample historyCount] append:YES]);
-    TIMED("telemetry",20,[LASystemTelemetry sampleWithPrevious:[sample telemetry] gpuInodes:[NSSet set]
-        historyCount:[sample historyCount] append:YES]);
+    TIMED("whole_sample",12,take(sample,LANeedEverything));
+    // The processors, memory and load alone, and with the processes. Then after LAProcSampler stopped.
+    TIMED("system",40,take(sample,0));
+    TIMED("processes",12,take(sample,LANeedProcesses|LANeedActivity|LANeedCommands));
+    TIMED("processes_basics",12,take(sample,LANeedProcesses));
+    TIMED("first_sight",4,take(nil,LANeedEverything));
+    take(sample,LANeedEverything);
+    TIMED("gpus",20,[LAGPU sampleCards:[sample gpus] needs:LANeedEverything historyCount:[sample historyCount]
+        append:YES afterGap:NO]);
+    TIMED("telemetry",20,[LASystemTelemetry sampleWithPrevious:[sample telemetry] cards:[sample gpus]
+        needs:LANeedEverything historyCount:[sample historyCount] append:YES afterGap:NO]);
     TIMED("services",5,[LASystemTelemetry sampleServicesWithProcesses:all]);
     TIMED("detail_of_one",20,[sample inspectDetailForPID:app]);
+    TIMED("entries",12,[sample processes]);
     TIMED("list_flat",12,[sample filteredProcessesWithScope:LAFilterAll query:@"" sortBy:LASortByCPU
         ascending:NO displayMode:LAProcessListFlat]);
     TIMED("list_power",12,[sample filteredProcessesWithScope:LAFilterAll query:@"" sortBy:LASortByPower
@@ -275,11 +411,14 @@ int main(int argc, char **argv) {
     NSAutoreleasePool *pool = [NSAutoreleasePool new];
     const char *part = argc > 1 ? argv[1] : "";
     int count = argc > 2 ? atoi(argv[2]) : 1000;
-    if (!strcmp(part,"samples")) samples(count,NO);
-    else if (!strcmp(part,"churn")) samples(count,YES);
+    if (!strcmp(part,"samples")) samples(count,2000);
+    else if (!strcmp(part,"paced")) samples(count,500000);
+    else if (!strcmp(part,"churn")) samples(count,20000);
+    else if (!strcmp(part,"kept")) keptFiles();
+    else if (!strcmp(part,"clock")) clocks();
     else if (!strcmp(part,"floors")) floors();
     else if (!strcmp(part,"parts")) parts();
-    else { fprintf(stderr,"bench-sampler samples|churn COUNT, floors or parts\n"); return 2; }
+    else { fprintf(stderr,"bench-sampler samples|paced|churn COUNT, floors, parts, kept or clock\n"); return 2; }
     [pool drain];
     return 0;
 }

@@ -4,12 +4,14 @@
     bench.py session            measure, in the headless session activity/bench started
     bench.py report RESULT      print a result as a table
     bench.py compare RESULT BASELINE
+    bench.py gate STAIR RESULT GATES
 """
 import bisect
 import glob
 import json
 import os
 import re
+import shutil
 import signal
 import struct
 import subprocess
@@ -20,25 +22,25 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 OUT = Path('/work/build/activity/bench')
 SHIM = OUT / 'bench-shim.so'
-MONITOR, FLOOR = 'LumenActivity', 'bench-floor'
+MONITOR, FLOOR, COVER = 'LumenActivity', 'bench-floor', 'bench-cover'
 WARM = 8            # seconds a window gets to settle before it is measured
 # Which feature a moment of processor time belongs to: the first of these found anywhere in the stack.
 FEATURES = [
-    ('Power: GPU time of each process', r'readProcessDRMClients|parseDRMEngineSeconds'),
-    ('Names: service and app group', r'extractCgroupUnit|deriveAppGroup|stripTrailingInstanceToken'),
-    ('Power: battery share', r'attributePowerWatts|powerScoreFor'),
+    ('Power: GPU time of each process', r'findCardFiles|readCardFile|parseCardFile|creditCards'),
+    ('Names: service and app group', r'readNames|unitIn|deriveAppGroup|stripTrailingInstanceToken'),
+    ('Power: battery share', r'shareBattery|powerScore'),
     ('Process list: read every process', r'sampleProcesses'),
     ('Sensors: temperatures, fans, power, disk, network, pressure', r'LASystemTelemetry|LAPowerStatus|LADiskStats|'
      r'LANetworkStats|LAPressureStats|LATempSensor|LAFanSensor'),
     ('GPU cards', r'LAGPU'),
     ('CPU, memory and load', r'sampleCPU|sampleMemory|sampleLoadAndUptime'),
-    ('Snapshot: copy and free', r'LAProcSampler.*(initWithPrevious|dealloc)|LAProcessEntry.*dealloc'),
+    ('Snapshot: copy and free', r'LAProcSampler.*(initWithPrevious|dealloc)|LAPages.*dealloc|LAProcessEntry.*dealloc'),
     ('Services list', r'LAServiceList|sampleServices|rebuildServices'),
-    ('Process list: sort and filter', r'filteredProcesses|LAKeepingOrder|compareProcesses|flattenProcessTree'),
+    ('Process list: sort and filter', r'filteredProcesses|LAOutline|LAKeepingOrder|compareProcesses|flattenProcessTree'),
     ('Process list: draw rows', r'LAProcessList.*drawRect'),
     ('Process list: selection and accessibility', r'LAProcessList.*replace|LMAccessibility|LMSelection|'
      r'lumenAccessibility|LumenAccessibility|atspi|Atspi'),
-    ('Overview and Resources: draw charts', r'LAReadout.*draw|LMChart|drawHistory|drawRing|LAReadout'),
+    ('Summary and System: draw charts', r'LAReadout.*draw|LMChart|drawHistory|drawRing|LAReadout'),
     ('Inspector', r'LAInspector|inspectDetail|publishDetail'),
     ('Window layout and status line', r'LAMonitor.*(layout|status|publish)'),
     ('Menu bar', r'LumenMenus|DBusMenu|dbusmenu|menuNeedsUpdate|LMMenu'),
@@ -47,14 +49,19 @@ FEATURES = [
     ('Wayland: send the picture', r'WaylandCairo|wl_|lumenPresent|WLFrame'),
 ]
 DRAWS = {'libcairo', 'libpixman-1', 'libfreetype', 'libfontconfig', 'libharfbuzz', 'libpango-1.0', 'libpangocairo-1.0'}
+FOLDED, OPEN = ['-SummaryFolded', 'YES'], ['-SummaryFolded', 'NO']
 SCENARIOS = [  # name, view, state, more arguments, processes it runs with ('all' or the first population)
-    ('overview', 'overview', 'front', [], 'all'),
-    ('processes', 'processes', 'front', [], 'all'),
-    ('resources', 'resources', 'front', [], 'first'),
+    # The list alone, and with the summary above it, which reads the sensors too and draws two charts.
+    ('processes', 'processes', 'front', FOLDED, 'all'),
+    ('processes with summary', 'processes', 'front', OPEN, 'all'),
+    ('system', 'system', 'front', [], 'first'),
     ('services', 'services', 'front', [], 'first'),
-    ('overview minimized', 'overview', 'minimized', [], 'first'),
-    ('overview covered', 'overview', 'covered', [], 'first'),
-    ('overview paused', 'overview', 'paused', [], 'first'),
+    ('minimized', 'processes', 'minimized', OPEN, 'first'),         # by the compositor
+    ('minimized by app', 'processes', 'self-minimized', OPEN, 'first'),
+    ('covered', 'processes', 'covered', OPEN, 'first'),
+    ('paused', 'processes', 'paused', OPEN, 'first'),
+    ('pointer resting', 'processes', 'resting', FOLDED, 'first'),
+    ('pointer moving', 'processes', 'moving', FOLDED, 'first'),
 ]
 
 
@@ -180,7 +187,7 @@ def launch(name, arguments=(), more=None, log='app.log'):
     else:
         command = [OUT / name, '-GSTheme', '/work/build/Lumen.theme', '-GSBackend', 'libgnustep-wayland',
                    '-GSSuppressAppIcon', 'YES', '-NSInterfaceStyleDefault', 'NSWindows95InterfaceStyle',
-                   '-NSMenuInterfaceStyle', 'NSWindows95InterfaceStyle']
+                   '-NSMenuInterfaceStyle', 'NSWindows95InterfaceStyle', *arguments]
     app = subprocess.Popen(command, env=env, stdout=out, stderr=out)
     for _ in range(100):
         if window(name):
@@ -193,6 +200,8 @@ def launch(name, arguments=(), more=None, log='app.log'):
 
 
 def close(app):
+    if app.args[0] == 'bash' and app.args[1] == '-c':
+        os.killpg(app.pid, signal.SIGTERM)
     app.terminate()
     try:
         app.wait(5)
@@ -218,22 +227,39 @@ def measured(pid, seconds, interval):
         threads=len(glob.glob(f'/proc/{pid}/task/*')), files=len(os.listdir(f'/proc/{pid}/fd')))
 
 
+def point(x, y):
+    # wlrctl only moves by a distance. Go to the corner first.
+    run('wlrctl', 'pointer', 'move', '-4000', '-4000')
+    run('wlrctl', 'pointer', 'move', str(x), str(y))
+
+
+def wander():
+    """Move the pointer down and up the list, a third of a row at a time, thirty times a second."""
+    return subprocess.Popen(['bash', '-c', 'while :; do for d in 12 -12; do for i in {1..60}; do '
+                             'wlrctl pointer move 0 $d; sleep .03; done; done; done'], start_new_session=True)
+
+
 def arrange(state, cover):
     """Put the monitor's window in `state`. Returns a window that covers it, to close afterwards."""
     if state == 'minimized':
         window(MONITOR, 'minimize')
+    elif state == 'self-minimized':
+        run('wtype', '-M', 'ctrl', '-k', 'm', '-m', 'ctrl')      # Window > Minimize
     elif state == 'covered':
         cover = launch(FLOOR, log='cover.log')
         window(FLOOR, 'focus')
     elif state == 'paused':
         run('wtype', '-M', 'ctrl', '-k', 'p', '-m', 'ctrl')
+    elif state in ('resting', 'moving'):
+        point(700, 300)
+        cover = wander() if state == 'moving' else None
     time.sleep(2)
     return cover
 
 
 def settled(interval=.25):
     """Memory once the Flight Recorder holds its sixty readings, which takes two minutes at the usual pace."""
-    app = launch(MONITOR, ['-View', 'overview', '-Interval', str(interval)])
+    app = launch(MONITOR, ['-View', 'processes', '-Interval', str(interval)])
     time.sleep(WARM + 70 * interval)
     try:
         return memory(app.pid)
@@ -381,16 +407,17 @@ def watched(name, arguments, state, interval, seconds, tag, keys=None):
     """Another look, with the protocol log and the stall watch: both are too slow to have beside the profile."""
     watch = {'WAYLAND_DEBUG': 'client', 'LUMEN_STALL_LOG': str(OUT / f'stalls-{tag}.log'), 'LUMEN_STALL_MS': '50'}
     Path(watch['LUMEN_STALL_LOG']).unlink(missing_ok=True)
-    app = launch(name, arguments, watch, 'wire.log')
+    log = f'wire-{tag}.log'
+    app = launch(name, arguments, watch, log)
     time.sleep(WARM)
     cover = arrange(state, None)
     try:
         Path(watch['LUMEN_STALL_LOG']).write_text('')
-        start = len(text(OUT / 'wire.log'))
+        start = len(text(OUT / log))
         if keys:
             keys()
         time.sleep(seconds)
-        commits, pixels = wire(OUT / 'wire.log', start)
+        commits, pixels = wire(OUT / log, start)
     finally:
         if cover:
             close(cover)
@@ -401,7 +428,7 @@ def watched(name, arguments, state, interval, seconds, tag, keys=None):
 
 
 def explain(view, state, more, interval, seconds):
-    tag = f'{view}-{state}'
+    tag = '-'.join([view, state, *more]).replace('--', '-')
     arguments = ['-View', view, '-Interval', str(interval), *more]
     return {**counted(MONITOR, arguments, state, interval, seconds, tag),
             **watched(MONITOR, arguments, state, interval, min(seconds, 12), tag)}
@@ -419,7 +446,6 @@ def busy_hands():
     press('-M', 'ctrl', '-k', 't', '-m', 'ctrl', wait=1)
     press('-M', 'ctrl', '-k', 'g', '-m', 'ctrl', wait=1)
     press('-M', 'ctrl', '-k', 'g', '-m', 'ctrl', wait=1)
-    press('-k', 'Tab')
     for _ in range(12):
         press('-k', 'Next', wait=.15)
     press('-M', 'ctrl', '-k', 'i', '-m', 'ctrl', wait=1)
@@ -471,6 +497,10 @@ def session():
                 found[name] = tallied.get(name)
             sampler('samples', 300, more={**shim, 'LA_BENCH_PROFILE': str(OUT / f'profile-sampler-{count}')})
             found['profile'] = profile(OUT / f'profile-sampler-{count}', -1).get('others', {})
+            paced, _ = sampler('paced', 40)
+            found['paced'] = {k: paced.get(k) for k in ('samples', 'cpu_us', 'cpu_us_median', 'cpu_us_p95', 'failed', 'said')}
+            found['kept_files'], _ = sampler('kept')
+            found['clock'], _ = sampler('clock') if count <= 500 else ({}, '')
             found['floors'], _ = sampler('floors')
             found['parts'], _ = sampler('parts')
             # The sensors of the computer the test runs on, read-only: a made-up one answers at once.
@@ -479,20 +509,22 @@ def session():
             result.setdefault('sampler', {})[key] = found
             save()
         for name, view, state, more, where in SCENARIOS:
+            if os.environ.get('BENCH_STATES') and name not in os.environ['BENCH_STATES'].split(','):
+                continue
             if where == 'first' and count != populations[0]:
                 continue
             if 'app' in parts:
                 print(f'  {name}', flush=True)
                 result.setdefault('app', {}).setdefault(key, {})[name] = cost(view, state, more, interval, seconds)
                 save()
-            if 'explain' in parts and state in ('front', 'minimized', 'covered'):
+            if 'explain' in parts:
                 print(f'  {name}, explained', flush=True)
                 result.setdefault('explain', {}).setdefault(key, {})[name] = explain(view, state, more, interval, seconds)
                 save()
-        if 'app' in parts:
+        if 'app' in parts and not os.environ.get('BENCH_STATES'):
             result.setdefault('settled', {})[key] = settled()
             save()
-        if 'explain' in parts and count == populations[-1]:
+        if 'explain' in parts and count == populations[-1] and not os.environ.get('BENCH_STATES'):
             print('  busy hands', flush=True)
             found = watched(MONITOR, ['-View', 'processes', '-Interval', str(interval)], 'front', interval, 4,
                             'busy-hands', busy_hands)
@@ -509,6 +541,21 @@ def session():
         time.sleep(2)
         result['floor']['minimized'] = measured(app.pid, min(seconds, 15), interval)
         close(app)
+        # The same window with a menu as long as the monitor's: what the menu bar costs by itself.
+        app = launch(FLOOR, ['-Menu', 'YES'], log='floor.log')
+        time.sleep(WARM)
+        result['floor']['menu'] = measured(app.pid, seconds, interval)
+        close(app)
+        # Covered whole, as the monitor is: another window of the same kind, under a name of its own, on top.
+        app = launch(FLOOR, log='floor.log')
+        time.sleep(WARM)
+        shutil.copy(OUT / FLOOR, OUT / COVER)
+        cover = launch(COVER, log='cover.log')
+        window(COVER, 'focus')
+        time.sleep(2)
+        result['floor']['covered'] = measured(app.pid, min(seconds, 15), interval)
+        close(cover)
+        close(app)
         if 'explain' in parts:
             result['floor']['why'] = counted(FLOOR, [], 'front', interval, seconds, 'floor')
         save()
@@ -517,7 +564,7 @@ def session():
         long, fast = float(os.environ['BENCH_SOAK']), .25
         print(f'{long:.0f} seconds with processes that come and go', flush=True)
         made = population(populations[0], 20)
-        app = launch(MONITOR, ['-View', 'overview', '-Interval', str(fast)], log='soak.log')
+        app = launch(MONITOR, ['-View', 'processes', '-Interval', str(fast)], log='soak.log')
         time.sleep(WARM)
         seen = []
         begun = time.monotonic()
@@ -594,11 +641,11 @@ def report(result):
                   + (('. Empty window: ' + ', '.join(f'{k} {v}' for k, v in result['floor']['front']['memory']['by'].items()))
                      if 'floor' in result else '') + '\n')
     if 'floor' in result:
-        rows = [['Empty window', 'CPU a reading', 'compositor', '% of a core', 'wakeups/s', 'PSS', 'RSS', 'private']]
+        rows = [['Empty window', 'CPU a reading', 'main', 'compositor', '% of a core', 'wakeups/s', 'PSS', 'RSS', 'private']]
         for state, m in result['floor'].items():
             if state == 'why':
                 continue
-            rows.append([state, f"{m['cpu_ms']} ms", m['compositor_ms'], m['core_percent'], m['wakes'],
+            rows.append([state, f"{m['cpu_ms']} ms", m['main_ms'], m['compositor_ms'], m['core_percent'], m['wakes'],
                          f"{m['memory']['pss']} MiB", m['memory']['rss'], m['memory']['private']])
         table(rows)
     for count, views in result.get('explain', {}).items():
@@ -630,6 +677,17 @@ def report(result):
                 ['bytes asked for', m['allocated_bytes']], ['kept per snapshot', f"{m['kept_per_snapshot_bytes'] / 1024:.0f} KiB"],
                 ['kept by 60 snapshots', f"{m['kept_60_bytes'] / 2**20:.1f} MiB"]]
         table(rows)
+        if m.get('paced'):
+            print(f"Half a second apart, when every program that wakes at all has run: {m['paced']['cpu_us'] / 1000:.2f} ms, "
+                  f"95th percentile {m['paced']['cpu_us_p95'] / 1000:.2f} ms.\n")
+        if m.get('kept_files'):
+            k = m['kept_files']
+            print(f"Files kept open: {k['files']}. The kernel holds {k['bytes_a_file']} bytes for each, "
+                  f"{k['hidden_bytes'] / 2**20:.2f} MiB that no program is charged for. After stopping "
+                  f"{k['files_after_stop']} are open.\n")
+        if m.get('clock'):
+            print(f"A process's clock stood still {m['clock']['stood_still']} times, and "
+                  f"{m['clock']['changed_all_the_same']} times its files changed all the same.\n")
         print('Kernel floor, microseconds to read one file of every process: ' + ', '.join(
             f'{k} {v}' for k, v in m['floors'].items() if k != 'processes') + '\n')
         print('Each part by itself, microseconds: ' + ', '.join(
@@ -678,6 +736,47 @@ def compare(result, baseline):
     table(rows)
 
 
+def figure(result, path):
+    """The figure at "a/b/c" of a result. KeyError when the result has none."""
+    for key in path.split('/'):
+        if not isinstance(result, dict):
+            raise KeyError(path)
+        result = result[key]
+    return result
+
+
+def judge(result, check):
+    """One gate's line: the figure, its limit and whether it passes. A figure the result lacks fails."""
+    name = check['figure'] + (f" above {check['above']}" if 'above' in check else '')
+    limit = ('reported only' if check.get('report') else
+             f"= {json.dumps(check['equals'])}" if 'equals' in check else f"<= {check['max']}")
+    try:
+        value = figure(result, check['figure'])
+        if 'above' in check:
+            value = round(value - figure(result, check['above']), 3)
+        passed = (True if check.get('report') else
+                  value == check['equals'] if 'equals' in check else value <= check['max'])
+    except (KeyError, TypeError):
+        return name, 'missing', limit, False
+    return name, json.dumps(value), limit, passed
+
+
+def gate(stair, result, gates):
+    """Every check of this stair and of those before it. Exits 1 if one fails."""
+    stairs = [s for s in gates['stairs'] if s['stair'] <= stair]
+    if stair not in [s['stair'] for s in stairs]:
+        sys.exit(f'There is no gate {stair}.')
+    failed = count = 0
+    for each in stairs:
+        for check in each['checks']:
+            name, value, limit, passed = judge(result, check)
+            print(f"stair {each['stair']}  {'PASS' if passed else 'FAIL'}  {name}: {value}  (limit {limit})")
+            failed += not passed
+            count += 1
+    print(f'{count - failed} of {count} checks pass' + (f', {failed} FAIL' if failed else ''))
+    sys.exit(1 if failed else 0)
+
+
 if __name__ == '__main__':
     if sys.argv[1] == 'session':
         session()
@@ -685,3 +784,5 @@ if __name__ == '__main__':
         report(json.loads(Path(sys.argv[2]).read_text()))
     elif sys.argv[1] == 'compare':
         compare(json.loads(Path(sys.argv[2]).read_text()), json.loads(Path(sys.argv[3]).read_text()))
+    elif sys.argv[1] == 'gate':
+        gate(int(sys.argv[2]), *(json.loads(Path(path).read_text()) for path in sys.argv[3:5]))

@@ -1,0 +1,40 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# What Activity Monitor leaves on the screen by redrawing only what changed, against the whole window
+# drawn afresh, pixel for pixel, in a disposable headless session. See "Drawing" in activity/README.md.
+#   bash activity/picture-test [processes|folded|system ...]
+# LUMEN_TEST_IMAGE is another image, and PICTURE_LOOKS="light dark large" picks how it looks.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+out=build/activity/pictures
+rm -rf "$out"
+mkdir -p "$out"
+test -f build/Lumen.theme/Lumen || { echo 'Build Lumen.theme first' >&2; exit 1; }
+drm=$(mktemp -d)
+trap 'rm -rf "$drm"' EXIT
+mkdir -p "$drm"/{card0,card1,card0-DP-1,renderD128}/device/power
+podman run --pull=never --rm --init --network=none --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+    --pids-limit=-1 -v "$drm:/sys/class/drm:ro" -v "$drm:/tmp/drm" --security-opt mask=/usr/bin/Xwayland \
+    -e HOME=/home/lumen -e LUMEN_NATIVE=1 -e LUMEN_DESKTOP=1 -e XDG_RUNTIME_DIR=/tmp/runtime \
+    -e WLR_RENDERER=pixman -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 \
+    -e PICTURE_VIEWS="${*:-processes folded system}" -e PICTURE_LOOKS="${PICTURE_LOOKS:-light dark large}" \
+    -v "$PWD/desktop:/desktop:ro" -v "$PWD/kit:/work/kit:ro" -v "$PWD/activity:/work/activity:ro" \
+    -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" -v "$PWD/build/activity:/work/build/activity" \
+    "${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}" bash -ec '
+    cd /work
+    bash activity/build.sh
+    gcc $(gnustep-config --objc-flags) -std=gnu11 -Wall -fPIC -shared -o /tmp/picture-shim.so activity/picture-shim.m \
+        $(gnustep-config --gui-libs)
+    source activity/fixtures.sh
+    mkdir -m700 "$XDG_RUNTIME_DIR"
+    mkdir -p "$HOME/GNUstep/Library"
+    python3 /desktop/decorations.py
+    cp -r /desktop/config /tmp/config
+    size() { sed -i "/<keyboard>/a <keybind key=\"$1\"><action name=\"ResizeTo\" width=\"$2\" height=\"$3\"/><action name=\"MoveTo\" x=\"60\" y=\"60\"/></keybind>" /tmp/config/rc.xml; }
+    size F6 320 460; size F7 760 460; size F8 800 880; size F9 1180 740
+    LD_LIBRARY_PATH=/opt/lumen LUMEN_SESSION=1 LUMEN_ACTIVITY_SYS_ROOT=/tmp/sim-sys LUMEN_ACTIVITY_PROC_ROOT=/tmp/sim-proc \
+        LUMEN_ACTIVITY_SERVICES_FILE=/tmp/sim-services.tsv timeout 1500 dbus-run-session -- /opt/lumen/labwc-native \
+        -C /tmp/config -S "sh -c \"PATH=/opt/lumen:\$PATH python3 -Bu activity/picture-test.py >build/activity/pictures/log 2>&1; /opt/lumen/labwc-native --exit\"" \
+        2>build/activity/pictures/labwc.log' || true
+cat "$out/log"
+grep -q '^Every picture' "$out/log"

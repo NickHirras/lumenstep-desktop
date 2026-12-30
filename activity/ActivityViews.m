@@ -11,6 +11,8 @@
 #import "../kit/LumenForm.inc"
 #import "../kit/LumenSelection.inc"
 #import "../kit/LumenRowList.inc"
+#import "../kit/LumenScene.inc"
+#import "../kit/LumenDisclosureRow.inc"
 #import <GNUstepGUI/GSTheme.h>
 #include <poll.h>
 #include <sys/socket.h>
@@ -21,16 +23,53 @@
 #include <time.h>
 #include <math.h>
 
-enum { Overview, Processes, Resources, Services, ModeCount };
-static NSString *modes[] = {@"Overview",@"Processes",@"Resources",@"Services"};
+enum { Processes, System, Services, ModeCount };
+static NSString *modes[] = {@"Processes",@"System",@"Services"};
 static NSString *scopes[] = {@"All processes",@"My processes",@"Active"};
 static NSString *serviceScopes[] = {@"All services",@"Running",@"User",@"Failed"};
-enum { ServiceScopeAll = 0, ServiceScopeRunning, ServiceScopeUser, ServiceScopeFailed, ServiceScopeCount };
 static NSString *columns[] = {@"CPU",@"Memory",@"PID",@"Process",@"User",@"Threads",@"CPU time",@"Disk I/O",@"Power"};
-enum { ColumnCount = 9 };
+enum { ColumnCount = 9, AppsFirst = ColumnCount };
+// What each view puts on the screen, and so what a reading takes while it is in front. The list tells what a
+// process may be asked to do, which takes its owner, and speaks its Power and Disk I/O in rows too narrow to
+// draw them. Services adds the processes up by service. System reads for the sections that are open.
+static const LANeeds listNeeds = LANeedServices|LANeedActivity, serviceNeeds = LANeedServices;
+static const LANeeds sectionNeeds[LASectionCount] = {
+    [LASummary] = LANeedTemperatures|LANeedPower|LANeedDisk|LANeedNetwork,
+    [LAProcessor] = LANeedProcesses|LANeedPressure,
+    [LAMemory] = 0,
+    [LAGraphics] = LANeedGraphics,
+    [LATemperatures] = LANeedTemperatures|LANeedPower,
+    [LADisk] = LANeedDisk,
+    [LANetwork] = LANeedNetwork,
+    [LAPower] = LANeedPower,
+};
+// What heads a column, where the name in the menus would not say what its figures are.
+static NSString *heading(int column) {
+    return column==LASortByCPU ? @"% of core" : column==LASortByPower ? @"Est. power" : columns[column];
+}
+static NSString * const kCoreHint = @"CPU of each process. 100% is one core in full use.";
+// The names the views had before, in saved settings and in what Assistant asks for.
+static int modeNamed(NSString *name) {
+    name = [name lowercaseString];
+    if ([name isEqual:@"overview"]) return Processes;
+    if ([name isEqual:@"resources"]) return System;
+    for (int i=0;i<ModeCount;i++) if ([[modes[i] lowercaseString] isEqual:name]) return i;
+    return -1;
+}
+// Seconds between two readings that are taken to tell a rate.
+static const NSTimeInterval kRateSpan = .5;
+// A reading sooner than this after another counts too few ticks to say much about one process.
+static const NSTimeInterval kShortestStep = .25;
+// A list of services that is in front is never older than this.
+static const NSTimeInterval kUnitsAge = 30;
+static double secondsNow(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC,&now);
+    return now.tv_sec+now.tv_nsec/1e9;
+}
 
 @interface LAWindow : LMUtilityWindow @end
-@class LAMonitor, LAProcessList, LAServiceList, LAServiceHeader, LARecorderScrubber;
+@class LAMonitor, LAProcessList, LAServiceList, LAServiceHeader, LARecorderScrubber, LASystemPage, LASectionIndex, LAChosen;
 
 @interface LABarButton : LMBarButton {
     BOOL tabGroupButton, opensMenu;
@@ -41,16 +80,25 @@ enum { ColumnCount = 9 };
 
 @interface LAMonitor : NSView <NSWindowDelegate,NSTextFieldDelegate,LMUtilityPaneOwner> {
     LAProcSampler *sample;
+    LAProcSampler *listed;      // what the process list shows: `sample`, or what it was when last in front
     LAProcessDetail *detail;
     NSString *forwardProcessKey;
     NSString *detailKey;
     NSOperationQueue *worker;
     NSTimer *timer;
-    double interval, unseen, sinceServices;
+    double interval, sinceServices;
+    // The units the services view lists, when they were read, and whether they are to be read anew.
+    NSArray *units;
+    NSDate *unitsDate;
+    double unitsAt, servicesWall;   // servicesWall: when the reading was taken whose processes were added up.
+    BOOL unitsStale;
     BOOL sampling, paused, closed, unavailable, manualPending, restartSeries;
+    BOOL offScreens, minimized, returned;
+    BOOL hurried, reporting, servicesDue;
+    double readAt;
     LAProcessReview *review;
     NSString *receipt;
-    CGFloat scale, target, header, topRuleY, footerRuleY;
+    CGFloat scale, target, header, topRuleY, footerRuleY, actionRuleY;
     LMUtilityPane *detailPane;
     BOOL touch, rtl, dock, page, animatingMark, resizingMonitor;
     int mode;
@@ -58,20 +106,29 @@ enum { ColumnCount = 9 };
     LAProcessScope scope;
     int serviceScope;
     LAProcessDisplayMode displayMode;
-    BOOL ascending, useFahrenheit;
+    LAOutline *outline;
+    BOOL ascending, appsFirst, useFahrenheit;
+    BOOL summaryFolded, summaryOpen;    // What the person chose, and whether there is room for it too.
+    BOOL menuDue, sideShown;
+    BOOL settled;                       // A row was chosen, or the first rates have put the rows in order.
+    BOOL jumping, reordered;            // The index does not follow a jump. The rows are to be sorted anew.
     NSMutableArray *recorder;
     NSUInteger recorderIndex;
     NSArray *services;
     BOOL servicesLoaded, loadingServices;
-    LABarButton *tabs[ModeCount], *modeMenu, *pause, *refresh, *scopeMenu, *sortMenu, *inspect, *clear;
+    LABarButton *tabs[ModeCount], *modeMenu, *pause, *scopeMenu, *sortMenu, *inspect, *clear;
     LABarButton *titles[ColumnCount], *copyInfo, *quit, *force;
     LABarButton *stepBackBtn, *stepFwdBtn, *liveBtn;
     LARecorderScrubber *scrubber;
     LMPillMark *mark;
     NSView *popup; // Non-owning, cleared on removal.
     LMBarField *search;
-    LMScrollView *listScroll, *resourcesScroll, *inspectorScroll, *serviceScroll;
-    LAStats *overview, *resources;
+    LMScrollView *listScroll, *systemScroll, *indexScroll, *inspectorScroll, *serviceScroll;
+    LMDisclosureRow *summaryRow;
+    LAStats *summary;
+    LASystemPage *system;
+    LASectionIndex *index;
+    LAChosen *chosen;
     LAInspector *inspector;
     LAProcessList *list;
     LAServiceList *serviceList;
@@ -82,7 +139,10 @@ enum { ColumnCount = 9 };
     BOOL readingModel, unloading;
     NSString *message;
     BOOL problem;
-    NSRect pane;
+    NSRect pane, ruled[4];      // What the monitor itself drew at the last layout.
+    LAProcessEntry *restricted; // The process `restriction` is about.
+    NSString *restriction;
+    unsigned statusInk;
 }
 - (void)start;
 - (void)appearance:(NSNotification *)note;
@@ -91,11 +151,29 @@ enum { ColumnCount = 9 };
 - (void)requestSignal:(int)number;
 - (void)layout;
 - (void)replaceRows:(BOOL)reset;
+- (void)replaceRows:(BOOL)reset keeping:(NSString *)kept;
+- (void)schedule;
+- (void)rest;
+- (void)newSeries;
+- (BOOL)covers:(LAProcSampler *)snapshot;
+- (void)readMissing;
+- (void)showSample;
+- (void)showSampleKeeping:(NSString *)kept;
+- (BOOL)showsSelection;
+- (void)settle;
 - (void)selectionChanged;
 - (void)requestDetail;
 - (void)requestServices;
+- (void)updateServices;
 - (void)requestModel:(NSString *)instance;
 - (void)unloadModel:(id)sender;
+- (void)priorities:(NSMenu *)menu;
+- (BOOL)sortsAppsFirst;
+- (BOOL)slowed;
+- (void)updateSummary:(LAProcSampler *)shown;
+- (void)updateSystem:(LAProcSampler *)shown;
+- (void)updateChosen;
+- (NSView *)mainView;
 - (void)openDetail;
 - (void)copyInfo:(id)sender;
 - (void)copyReport:(id)sender;
@@ -104,8 +182,18 @@ enum { ColumnCount = 9 };
 - (void)clear:(id)sender;
 - (void)toggleDetail:(id)sender;
 - (BOOL)cancelPaneDrag;
-- (void)toggleTree:(id)sender;
-- (void)toggleGroup:(id)sender;
+- (void)arrange:(id)sender;
+- (LAProcessEntry *)acted;
+- (void)toggleGroup:(LAProcessEntry *)row;
+- (LAOutline *)outline;
+- (void)toggleSummary:(id)sender;
+- (void)sectionToggled:(LASection)section;
+- (void)showSection:(id)sender;
+- (void)systemScrolled:(NSNotification *)note;
+- (LASystemPage *)system;
+- (BOOL)typeToSearch:(NSString *)text;
+- (NSMenu *)processMenu;
+- (LANeeds)needs;
 - (void)toggleSuspend:(id)sender;
 - (void)setNice:(id)sender;
 - (void)temperatureUnit:(id)sender;
@@ -123,6 +211,19 @@ enum { ColumnCount = 9 };
 - (BOOL)isRightToLeft;
 - (NSDictionary *)bridgeContext;
 - (NSDictionary *)bridgePerform:(NSString *)op arguments:(NSDictionary *)args;
+@end
+
+// The line at the foot of the window. It draws its text itself: with the toolkit's cell it stood empty from
+// the moment another field in the window had drawn several lines.
+@interface LAStatusLine : NSTextField @end
+@implementation LAStatusLine
+- (void)drawRect:(NSRect)dirty {
+    LMPalette p = LMPaletteCurrent();
+    CGFloat size = [[self font] pointSize];
+    BOOL critical = [[self textColor] isEqual:LMRawColor(p.critical)];
+    LAText([self stringValue],NSMakeRect(0,0,NSWidth([self bounds]),ceil(size*LMTypeCaptionHeight/LMTypeCaptionSize)),
+        size,NO,critical ? p.critical : p.muted,LMViewIsRTL(self) ? NSRightTextAlignment : NSLeftTextAlignment);
+}
 @end
 
 @implementation LABarButton
@@ -154,47 +255,42 @@ enum { ColumnCount = 9 };
 }
 @end
 
-// Hold the model and viewport of the unfiltered collection separately from
-// the live result set. An item can move while its inspector or search is open.
-@interface LAProcessList : LMRowList {
+// What the lists of processes and of services share: rows of one height, the
+// pointer's wash, the selection and a scene that redraws only what changed.
+@interface LAList : LMRowList <LMSceneView> {
     LAMonitor *owner;
+    LMScene *scene;
     NSArray *rows;
-    LMSelection *saved;
-    NSString *savedAnchor;
-    CGFloat savedOffset;
     CGFloat rowHeight, scale;
-    NSRect cells[ColumnCount];
-    NSString *sortLabel;
-    BOOL filtered, twoLines;
-    LAProcessDisplayMode displayMode;
+    BOOL twoLines;
     NSUInteger hoveredRow, activeRow;
     NSTimeInterval pointed;   // When the pointer last moved over a row.
     LMControlMotion rowMotion;
+    unsigned markStep;
     NSTrackingRectTag hoverTracking;
 }
 - (id)initWithOwner:(LAMonitor *)monitor;
-- (LAProcessEntry *)selected;
-- (void)setDisplayMode:(LAProcessDisplayMode)mode;
-- (BOOL)selectPID:(int)targetPID;
-- (void)replace:(NSArray *)results filtered:(BOOL)narrowed reset:(BOOL)reset;
-- (void)layout:(LABarButton **)buttons scale:(CGFloat)size target:(CGFloat)target
-          sort:(LASortColumn)column ascending:(BOOL)asc rtl:(BOOL)rtl;
+- (void)fitRows;
+- (void)setRowsForScale:(CGFloat)size target:(CGFloat)target;
+- (void)redrawChanges;
+// Override these two.
+- (NSString *)emptyText;
+- (void)composeRow:(NSUInteger)i inRect:(NSRect)row palette:(LMPalette)p rtl:(BOOL)rtl;
 @end
 
-// Seconds without a movement of the pointer until the list sorts itself again.
-static const NSTimeInterval kPointerRest = 4;
-
-@implementation LAProcessList
+@implementation LAList
+LM_SCENE_VIEW(scene)
 - (id)initWithOwner:(LAMonitor *)monitor {
     if ((self = [super initWithFrame:NSZeroRect])) {
         owner = monitor;
+        scene = [[LMScene alloc] initWithView:self];
         hoveredRow = activeRow = NSNotFound;
     }
     return self;
 }
 - (void)dealloc {
     if (hoverTracking) { [self removeTrackingRect:hoverTracking]; hoverTracking = 0; }
-    [rows release]; [saved release]; [savedAnchor release]; [sortLabel release];
+    [scene forgetView]; [scene release]; [rows release];
     [super dealloc];
 }
 - (void)viewWillMoveToWindow:(NSWindow *)newWindow {
@@ -205,33 +301,9 @@ static const NSTimeInterval kPointerRest = 4;
     }
     [super viewWillMoveToWindow:newWindow];
 }
-- (NSString *)accessibilityLabel { return sortLabel; }
-- (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i {
-    if (i >= [rows count]) return nil;
-    LAProcessEntry *entry = [rows objectAtIndex:i];
-    if ([entry isGroup]) {
-        NSMutableString *label = [NSMutableString stringWithFormat:
-            @"%@, %lu processes, CPU %@, memory %@, %ld threads, CPU time %@",
-            [entry name],(unsigned long)[entry groupMemberCount],LAPercent([entry cpuPercent]),
-            LABytes([entry rssBytes]),(long)[entry threads],[entry formattedCPUTime]];
-        if ([entry hasIORate] && [entry ioTotalBytesPerSec] > 0)
-            [label appendFormat:@", Disk I/O %@",LARate([entry ioTotalBytesPerSec])];
-        if ([entry hasPower] && [entry powerScore] >= 0.05)
-            [label appendFormat:@", Power %@",[entry formattedPower]];
-        return label;
-    }
-    NSMutableString *label = [NSMutableString stringWithFormat:
-        @"%@, PID %d, %@, %@, CPU %@, memory %@, %ld threads, CPU time %@",
-        [entry name],[entry pid],[entry user],[entry stateLabel],LAPercent([entry cpuPercent]),
-        LABytes([entry rssBytes]),(long)[entry threads],[entry formattedCPUTime]];
-    if ([entry hasIORate] && [entry ioTotalBytesPerSec] > 0)
-        [label appendFormat:@", Disk I/O %@",LARate([entry ioTotalBytesPerSec])];
-    if ([entry hasPower] && [entry powerScore] >= 0.05)
-        [label appendFormat:@", Power %@",[entry formattedPower]];
-    if (displayMode == LAProcessListTree && [entry treeDepth] > 0)
-        [label appendFormat:@", level %lu",(unsigned long)[entry treeDepth]];
-    return label;
-}
+- (void)redrawChanges { [scene update]; }
+- (NSString *)emptyText { return nil; }
+- (void)composeRow:(NSUInteger)i inRect:(NSRect)row palette:(LMPalette)p rtl:(BOOL)rtl {}
 - (NSRect)rectForRow:(NSUInteger)i {
     return NSMakeRect(0,rowHeight*i,NSWidth([self bounds]),rowHeight);
 }
@@ -240,36 +312,198 @@ static const NSTimeInterval kPointerRest = 4;
     if (hoverTracking) [self removeTrackingRect:hoverTracking];
     hoverTracking = [self addTrackingRect:[self visibleRect] owner:self userData:NULL assumeInside:NO];
 }
-- (void)updateHoveredRow:(NSEvent *)event {
-    if (!rowHeight || [owner hasActiveOverlay] || LMWindowHasActiveSheet([self window]) ||
-        !LMViewAcceptsPointerAtWindowPoint(self, [event locationInWindow])) {
-        if (hoveredRow != NSNotFound) { hoveredRow = NSNotFound; [self setNeedsDisplay:YES]; }
-        return;
-    }
-    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
-    NSInteger idx = floor(p.y / rowHeight);
-    NSUInteger next = (idx >= 0 && (NSUInteger)idx < [rows count] &&
-        NSPointInRect(p, [self rectForRow:(NSUInteger)idx])) ? (NSUInteger)idx : NSNotFound;
-    if (next != NSNotFound) pointed = [NSDate timeIntervalSinceReferenceDate];
+- (void)hoverRow:(NSUInteger)next {
     if (next == hoveredRow) return;
     hoveredRow = next;
     if (hoveredRow != NSNotFound && hoveredRow != activeRow) {
         activeRow = hoveredRow;
         rowMotion = (LMControlMotion){0};
     }
-    [self setNeedsDisplay:YES];
+    [scene update];
+}
+- (void)updateHoveredRow:(NSEvent *)event {
+    NSUInteger next = NSNotFound;
+    if (rowHeight && ![owner hasActiveOverlay] && !LMWindowHasActiveSheet([self window]) &&
+        LMViewAcceptsPointerAtWindowPoint(self, [event locationInWindow])) {
+        NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+        NSInteger idx = floor(p.y / rowHeight);
+        if (idx >= 0 && (NSUInteger)idx < [rows count] && NSPointInRect(p, [self rectForRow:idx])) next = idx;
+    }
+    if (next != NSNotFound) pointed = [NSDate timeIntervalSinceReferenceDate];
+    [self hoverRow:next];
 }
 - (void)mouseEntered:(NSEvent *)event {
     [[self window] setAcceptsMouseMovedEvents:YES];
     [self updateHoveredRow:event];
 }
 - (void)mouseMoved:(NSEvent *)event { [self updateHoveredRow:event]; }
-- (void)mouseExited:(NSEvent *)event {
-    if (hoveredRow != NSNotFound) {
-        hoveredRow = NSNotFound;
-        [self setNeedsDisplay:YES];
+- (void)mouseExited:(NSEvent *)event { [self hoverRow:NSNotFound]; }
+- (BOOL)selectRow:(NSUInteger)i {
+    if ([LMReview activeIn:[self window]] || (i!=NSNotFound && i>=[rows count])) return NO;
+    [rowSelection setIndexes:i==NSNotFound ? [NSIndexSet indexSet] : [NSIndexSet indexSetWithIndex:i]];
+    [scene update];
+    LMAccessibilityCollectionDidChange(self);
+    if (i!=NSNotFound) [self scrollRectToVisible:[self rectForRow:i]];
+    return YES;
+}
+- (void)mouseDown:(NSEvent *)event {
+    if (!rowHeight || [owner hasActiveOverlay]) return;
+    NSPoint point = [self convertPoint:[event locationInWindow] fromView:nil];
+    NSInteger idx = floor(point.y/rowHeight);
+    if (idx < 0 || (NSUInteger)idx >= [rows count]) return;
+    activeRow = idx;
+    LMControlActivate(&rowMotion, (id)scene);
+    [[self window] makeFirstResponder:self];
+    if ([event clickCount]==2) [self activateRow:idx];
+    else [self selectRow:idx];
+}
+// Letters go to the search, wherever in the list the keyboard is.
+- (void)keyDown:(NSEvent *)event {
+    NSString *text = [event characters];
+    unichar c = [text length] ? [text characterAtIndex:0] : 0;
+    if (c > 32 && c != 127 && (c < 0xF700 || c > 0xF8FF) &&
+        !([event modifierFlags] & (NSControlKeyMask|NSCommandKeyMask|NSAlternateKeyMask)) &&
+        [owner typeToSearch:text]) return;
+    [super keyDown:event];
+}
+- (void)fitRows {
+    NSSize page = [[[self enclosingScrollView] contentView] bounds].size;
+    NSSize size = NSMakeSize(page.width,MAX(page.height,rowHeight*[rows count]));
+    if (!NSEqualSizes(size,[self frame].size)) [self setFrameSize:size];
+}
+- (void)setRowsForScale:(CGFloat)size target:(CGFloat)target {
+    scale = size;
+    twoLines = NSWidth([[[self enclosingScrollView] contentView] bounds]) < LMLayoutListMax*scale;
+    rowHeight = MAX(target,ceil((twoLines ? LMSizeRow+LMTypeCaptionHeight : LMSizeRow)*scale));
+    [self fitRows];
+}
+- (void)requestFrame:(NSTimeInterval *)requested { LMRequestFrame((id)scene, requested); }
+// A chevron is announced under the number of its row after these.
+enum { ChevronItems = 1<<24 };
+- (void)drawSceneItem:(NSInteger)i inRect:(NSRect)rect {
+    if (i >= ChevronItems) {
+        i -= ChevronItems;
+        BOOL shown = i & 1;
+        LMDrawIcon(shown ? LMIconChevronDown : LMIconChevron,rect,LMRawColor(LMPaletteCurrent().mutedStrong),
+            [owner isRightToLeft]);
+        return;
+    }
+    [self drawSelectionForRow:i inRect:NSInsetRect([self rectForRow:i],LMSpace1,0)];
+}
+- (void)composeScene:(LMScene *)into inRect:(NSRect)visible {
+    LMPalette p = LMPaletteCurrent();
+    [into setBackground:p.canvas];
+    if (!rowHeight) return;
+    BOOL quiet = [owner hasActiveOverlay], rtl = [owner isRightToLeft];
+    if (!quiet) LMControlUpdate(&rowMotion, scene, YES, hoveredRow != NSNotFound && hoveredRow == activeRow, NO, NO);
+    if (![rows count]) {
+        LAText([self emptyText],NSMakeRect(0,LMSpace4,NSWidth([self bounds]),rowHeight),
+            LMTypeLabelSize*scale,YES,p.muted,NSCenterTextAlignment);
+        return;
+    }
+    BOOL key = [[self window] isKeyWindow], focused = key && [[self window] firstResponder] == self;
+    NSUInteger focus = [rowSelection focusIndex];
+    NSIndexSet *chosen = [rowSelection indexes];
+    for (NSUInteger i=floor(MAX(0,NSMinY(visible))/rowHeight); i<[rows count] && i*rowHeight<NSMaxY(visible); i++) {
+        NSRect row = [self rectForRow:i], inner = NSInsetRect(row,LMSpace1,0);
+        BOOL selected = [chosen containsIndex:i];
+        if (!selected && i == activeRow && rowMotion.wash.value > 0.001 && !quiet)
+            LARound(inner,LMInterpolateRadius(LMRadiusSelection,LMRadiusControlPressed,MAX(0,rowMotion.press.value)),
+                p.ink,rowMotion.wash.value);
+        if (selected || (focused && i == focus)) {
+            // The mark travels here from the row it was on, and takes a step each time it is drawn.
+            BOOL moving = selected && markReady && markY.end != 0;
+            if (selected && markReady && key)
+                inner = NSUnionRect(inner,NSMakeRect(NSMinX(inner),floor(markY.value),NSWidth(inner),rowHeight+LMStrokeRule));
+            [into addCustom:i rect:inner state:selected | (focused && i == focus) << 1 | key << 2 |
+                (uint64_t)(moving ? ++markStep : 0) << 8];
+        }
+        [self composeRow:i inRect:row palette:p rtl:rtl];
     }
 }
+@end
+
+// Hold the model and viewport of the unfiltered collection separately from
+// the live result set. An item can move while its inspector or search is open.
+typedef struct { LAProcessEntry *entry; NSString *values[ColumnCount]; } LARowTexts;
+
+@interface LAProcessList : LAList {
+    NSArray *keys;            // The identity of each row.
+    LARowTexts *texts, *spare; // Of the rows that were composed last.
+    NSUInteger textCount, lastCount, textRoom;
+    LMSelection *saved;
+    NSString *savedAnchor;
+    CGFloat savedOffset;
+    NSRect cells[ColumnCount];
+    NSString *sortLabel;
+    BOOL filtered, toTop;
+    LAProcessDisplayMode displayMode;
+}
+- (LAProcessEntry *)selected;
+- (void)setDisplayMode:(LAProcessDisplayMode)mode;
+- (NSArray *)rows;
+- (NSArray *)heldRows:(BOOL)narrowed;
+- (void)scrollToTop;                // With the next rows.
+- (void)replace:(NSArray *)results filtered:(BOOL)narrowed reset:(BOOL)reset;
+- (void)layout:(LABarButton **)buttons scale:(CGFloat)size target:(CGFloat)target
+          sort:(LASortColumn)column ascending:(BOOL)asc appsFirst:(BOOL)first rtl:(BOOL)rtl;
+@end
+
+// Seconds without a movement of the pointer until the list sorts itself again.
+static const NSTimeInterval kPointerRest = 4;
+
+static BOOL sameProcess(LAProcessEntry *a, LAProcessEntry *b) {
+    if (a == b) return YES;
+    if ([a isGroup] || [b isGroup]) return [a isGroup] && [b isGroup] && [[a identity] isEqual:[b identity]];
+    return [a pid] == [b pid] && [a startTimeTicks] == [b startTimeTicks];
+}
+// Two rows that stand for the same thing, alone and with its helpers.
+static BOOL sameThing(LAProcessEntry *a, LAProcessEntry *b) {
+    LAProcessEntry *one = [a mainProcess], *two = [b mainProcess];
+    return one && two && sameProcess(one,two);
+}
+// Whether a cell says the same for two readings, without writing it out.
+static BOOL sameValue(LAProcessEntry *a, LAProcessEntry *b, int column) {
+    switch (column) {
+        case LASortByCPU: return [a cpuPercent] == [b cpuPercent];
+        case LASortByMemory: return [a rssBytes] == [b rssBytes];
+        case LASortByPID: return [a pid] == [b pid] && [a isGroup] == [b isGroup];
+        case LASortByThreads: return [a threads] == [b threads];
+        case LASortByCPUTime: return [a cpuTimeSeconds] == [b cpuTimeSeconds];
+        case LASortByIO: return [a hasIORate] == [b hasIORate] && (![a hasIORate] ||
+            [a ioTotalBytesPerSec] == [b ioTotalBytesPerSec]);
+        case LASortByPower: return [a hasPower] == [b hasPower] && [a powerScore] == [b powerScore] &&
+            ([a powerWatts] == [b powerWatts] || (isnan([a powerWatts]) && isnan([b powerWatts])));
+        default: return NO; // Not written out: the reading holds it.
+    }
+}
+static void forget(LARowTexts *row) {
+    [row->entry release];
+    for (int k=0;k<ColumnCount;k++) [row->values[k] release];
+    *row = (LARowTexts){0};
+}
+
+@implementation LAProcessList
+- (void)dealloc {
+    for (NSUInteger i=0;i<textCount;i++) forget(&texts[i]);
+    free(texts); free(spare);
+    [keys release]; [saved release]; [savedAnchor release]; [sortLabel release];
+    [super dealloc];
+}
+- (NSString *)accessibilityLabel { return sortLabel; }
+- (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i {
+    if (i >= [rows count]) return nil;
+    LAProcessEntry *e = [rows objectAtIndex:i];
+    NSString *label = LARowLabel(e,displayMode);
+    if ([e isNotResponding]) label = [label stringByAppendingString:@", Not Responding"];
+    if ([e rowKind] == LARowApp) label = [label stringByAppendingString:@", app"];
+    if ([e mostly]) label = [label stringByAppendingFormat:@", %@",[[e mostly] lowercaseString]];
+    if (displayMode == LAProcessListApps && [e isGroup])
+        label = [label stringByAppendingString:[[owner outline] isOpen:e] ? @", expanded" : @", collapsed"];
+    if (displayMode == LAProcessListApps && [e treeDepth]) label = [label stringByAppendingString:@", level 1"];
+    return label;
+}
+- (NSArray *)rows { return rows; }
 - (LAProcessEntry *)selected {
     NSUInteger index = [[rowSelection indexes] firstIndex];
     return index < [rows count] ? [rows objectAtIndex:index] : nil;
@@ -277,20 +511,11 @@ static const NSTimeInterval kPointerRest = 4;
 - (void)setDisplayMode:(LAProcessDisplayMode)mode {
     if (displayMode == mode) return;
     displayMode = mode;
-    [self setNeedsDisplay:YES];
-}
-- (BOOL)selectPID:(int)targetPID {
-    for (NSUInteger i = 0; i < [rows count]; i++) {
-        if ([[rows objectAtIndex:i] pid] == targetPID) return [self selectRow:i];
-    }
-    return NO;
+    [scene update];
 }
 - (BOOL)selectRow:(NSUInteger)i {
-    if ([LMReview activeIn:[self window]] || (i!=NSNotFound && i>=[rows count])) return NO;
-    [rowSelection setIndexes:i==NSNotFound ? [NSIndexSet indexSet] : [NSIndexSet indexSetWithIndex:i]];
-    [self setNeedsDisplay:YES];
-    LMAccessibilityCollectionDidChange(self);
-    if (i!=NSNotFound) [self scrollRectToVisible:[self rectForRow:i]];
+    if (![super selectRow:i]) return NO;
+    [owner settle];
     [owner selectionChanged];
     return YES;
 }
@@ -299,36 +524,114 @@ static const NSTimeInterval kPointerRest = 4;
     [owner openDetail];
     return YES;
 }
+// The row an opened one belongs to.
+- (NSUInteger)parentOfRow:(NSUInteger)i {
+    while (i < [rows count] && i && [[rows objectAtIndex:i] treeDepth]) i--;
+    return i;
+}
+- (void)keyDown:(NSEvent *)event {
+    NSString *text = [event charactersIgnoringModifiers];
+    unichar c = [text length] ? [text characterAtIndex:0] : 0;
+    NSUInteger i = [rowSelection focusIndex];
+    if (displayMode == LAProcessListApps && i < [rows count] && ![owner hasActiveOverlay] &&
+        (c == NSLeftArrowFunctionKey || c == NSRightArrowFunctionKey) &&
+        !([event modifierFlags] & (NSControlKeyMask|NSCommandKeyMask|NSAlternateKeyMask))) {
+        LAProcessEntry *row = [rows objectAtIndex:i];
+        BOOL into = (c == NSRightArrowFunctionKey) ^ [owner isRightToLeft], shown = [[owner outline] isOpen:row];
+        if (![row isGroup]) { if (!into && [row treeDepth]) [self selectRow:[self parentOfRow:i]]; }
+        else if (into != shown) [owner toggleGroup:row];
+        else if (into) [self selectRow:i+1];
+        return;
+    }
+    [super keyDown:event];
+}
+- (NSRect)chevronForRow:(NSUInteger)i {
+    return LMLogicalRect([self bounds],NSMakeRect(LMSpace3,rowHeight*i+(rowHeight-LMSpace3)/2,LMSpace3,LMSpace3),
+        [owner isRightToLeft]);
+}
 - (void)mouseDown:(NSEvent *)event {
-    if (!rowHeight || [owner hasActiveOverlay]) return;
     NSPoint point = [self convertPoint:[event locationInWindow] fromView:nil];
-    NSInteger idx = floor(point.y/rowHeight);
-    if (idx < 0 || (NSUInteger)idx >= [rows count]) return;
-    NSUInteger i = (NSUInteger)idx;
-    activeRow = i;
-    LMControlActivate(&rowMotion, self);
-    [[self window] makeFirstResponder:self];
-    if ([event clickCount]==2) [self activateRow:i];
-    else [self selectRow:i];
+    NSUInteger i = rowHeight && point.y >= 0 ? floor(point.y/rowHeight) : NSNotFound;
+    if (displayMode == LAProcessListApps && i < [rows count] && [[rows objectAtIndex:i] isGroup] &&
+        ![owner hasActiveOverlay] && ![LMReview activeIn:[self window]]) {
+        CGFloat x = [owner isRightToLeft] ? NSWidth([self bounds])-point.x : point.x;
+        if (x < LMSpace7) {
+            [[self window] makeFirstResponder:self];
+            [owner toggleGroup:[rows objectAtIndex:i]];
+            return;
+        }
+    }
+    [super mouseDown:event];
+}
+// The commands for the row under the pointer, or for the one the keyboard is on.
+- (NSMenu *)lumenContextMenuForEvent:(NSEvent *)event {
+    if ([owner hasActiveOverlay] || [LMReview activeIn:[self window]] || !rowHeight) return nil;
+    NSUInteger i = [rowSelection focusIndex];
+    if ([event type] != NSKeyDown) {
+        NSPoint point = [self convertPoint:[event locationInWindow] fromView:nil];
+        i = point.y >= 0 ? floor(point.y/rowHeight) : NSNotFound;
+    }
+    if (i >= [rows count]) return nil;
+    if (![[rowSelection indexes] containsIndex:i]) [self selectRow:i];
+    return [owner processMenu];
+}
+- (NSMenu *)menuForEvent:(NSEvent *)event { return [self lumenContextMenuForEvent:event]; }
+- (NSRect)lumenContextMenuAnchor {
+    NSUInteger i = [rowSelection focusIndex];
+    return i < [rows count] ? NSIntersectionRect([self visibleRect],[self rectForRow:i]) : [self visibleRect];
 }
 - (void)copy:(id)sender { [owner copyInfo:sender]; }
-- (void)fitRows {
-    NSSize page = [[[self enclosingScrollView] contentView] bounds].size;
-    NSSize size = NSMakeSize(page.width,MAX(page.height,rowHeight*[rows count]));
-    if (!NSEqualSizes(size,[self frame].size)) [self setFrameSize:size];
+- (NSString *)emptyText { return filtered ? @"No matches · Clear filters" : nil; }
+// The identities of new rows, taken from the last ones where the process is the
+// same. The same array comes back when the rows are the same in the same order.
+- (NSArray *)keysForRows:(NSArray *)next {
+    NSUInteger count = [next count], had = [rows count];
+    if (count != had && !count) return [NSArray array];
+    LAProcessEntry **fresh = malloc((count+had+1)*sizeof(id)), **shown = fresh+count;
+    NSString **names = malloc((count+had+1)*sizeof(id)), **known = names+count;
+    [next getObjects:fresh];
+    [rows getObjects:shown];
+    [keys getObjects:known];
+    NSMapTable *places = nil;
+    BOOL same = keys && count == had;
+    for (NSUInteger i=0;i<count;i++) {
+        if (i < had && sameProcess(fresh[i],shown[i])) { names[i] = known[i]; continue; }
+        same = NO;
+        if (!places) {
+            places = NSCreateMapTable(NSIntegerMapKeyCallBacks,NSIntegerMapValueCallBacks,had);
+            for (NSUInteger j=0;j<had;j++)
+                if (![shown[j] isGroup]) NSMapInsert(places,(void *)(intptr_t)[shown[j] pid],(void *)(j+1));
+        }
+        NSUInteger at = (NSUInteger)NSMapGet(places,(void *)(intptr_t)[fresh[i] pid]);
+        names[i] = at && sameProcess(fresh[i],shown[at-1]) ? known[at-1] : [fresh[i] identity];
+    }
+    NSArray *result = same ? keys : [NSArray arrayWithObjects:names count:count];
+    if (places) NSFreeMapTable(places);
+    free(fresh); free(names);
+    return result;
 }
+// While a person reaches for a row the numbers go on, and the rows trade places
+// once the pointer has rested. A tree keeps its own order.
+- (NSArray *)heldRows:(BOOL)narrowed {
+    return narrowed == filtered && hoveredRow != NSNotFound && displayMode != LAProcessListTree &&
+        [NSDate timeIntervalSinceReferenceDate]-pointed < kPointerRest ? rows : nil;
+}
+- (void)scrollToTop { toTop = YES; }
 - (void)replace:(NSArray *)results filtered:(BOOL)narrowed reset:(BOOL)reset {
     NSRect visible = [[[self enclosingScrollView] contentView] bounds];
     CGFloat y = NSMinY(visible);
     NSUInteger focus = [rowSelection focusIndex];
+    // The top stays the top, where the busiest are. Further down the row a person is on stays under their eyes.
+    BOOL atTop = y < 1;
     BOOL follow = focus < [rows count] && NSIntersectsRect(visible,[self rectForRow:focus]);
     NSUInteger first = follow ? focus : (rowHeight ? floor(y/rowHeight) : 0);
-    NSString *anchor = first<[rows count] ? [[rows objectAtIndex:first] identity] : nil;
+    NSString *anchor = first<[keys count] ? [[[keys objectAtIndex:first] retain] autorelease] : nil;
     CGFloat offset = y-first*rowHeight;
-    // A person is reaching for a row. The numbers go on, and the rows trade
-    // places once the pointer has rested. A tree keeps its own order.
-    if (!reset && narrowed == filtered && hoveredRow != NSNotFound && displayMode != LAProcessListTree &&
-        [NSDate timeIntervalSinceReferenceDate]-pointed < kPointerRest) results = LAKeepingOrder(rows,results);
+    if (!reset && displayMode != LAProcessListApps && [self heldRows:narrowed]) results = LAKeepingOrder(rows,results);
+    LAProcessEntry *had = [[[self selected] retain] autorelease];
+    NSArray *next = [self keysForRows:results];
+    // Whether a row was added, was removed or moved, or another is selected.
+    BOOL moved = reset || next != keys || narrowed != filtered;
     if (narrowed && !filtered) {
         saved = [rowSelection copy];
         savedAnchor = [anchor copy];
@@ -337,47 +640,54 @@ static const NSTimeInterval kPointerRest = 4;
         [rowSelection release]; rowSelection = saved; saved = nil;
         anchor = [savedAnchor autorelease]; savedAnchor = nil;
         offset = savedOffset*rowHeight;
-        reset = NO;
+        atTop = reset = NO;
     }
     filtered = narrowed;
     [results retain]; [rows release]; rows = results;
     if (hoveredRow >= [rows count]) hoveredRow = NSNotFound;
-    NSArray *keys = [rows valueForKey:@"identity"];
+    if (next != keys) { [keys release]; keys = [next retain]; }
+    if (!moved && !toTop) { [scene update]; return; }
+    // The mark of the selection travels when a person moves it. It goes with a row that the list moved.
+    markReady = NO;
     if (reset) {
         anchor = nil;
         y = 0;
         [rowSelection setIndexes:[NSIndexSet indexSet]];
     }
     [rowSelection publish:keys];
+    // An app that got its first helper, or lost its last, is still the one that was chosen.
+    if (had && !reset && ![[rowSelection indexes] count] && ![keys containsObject:[had identity]])
+        for (NSUInteger i=0;i<[rows count];i++)
+            if (sameThing(had,[rows objectAtIndex:i])) { [rowSelection setIndexes:[NSIndexSet indexSetWithIndex:i]]; break; }
     if ([keys count] && ![[rowSelection indexes] count] && (reset || ![rowSelection focusedKey]))
         [rowSelection setIndexes:[NSIndexSet indexSetWithIndex:0]];
     [self fitRows];
     NSUInteger index = anchor ? [keys indexOfObject:anchor] : NSNotFound;
     if (index == NSNotFound && follow && !reset) index = [rowSelection focusIndex];
     if (index != NSNotFound) y = index*rowHeight+offset;
+    if (atTop || toTop) y = 0;
+    toTop = NO;
     y = MAX(0,MIN(y,NSHeight([self frame])-NSHeight(visible)));
     if (y != NSMinY([[[self enclosingScrollView] contentView] bounds])) [self scrollPoint:NSMakePoint(0,y)];
-    [self setNeedsDisplay:YES];
+    [scene update];
     LMAccessibilityCollectionDidChange(self);
 }
 - (void)layout:(LABarButton **)buttons scale:(CGFloat)size target:(CGFloat)target
-          sort:(LASortColumn)column ascending:(BOOL)asc rtl:(BOOL)rtl {
-    scale = size;
+          sort:(LASortColumn)column ascending:(BOOL)asc appsFirst:(BOOL)first rtl:(BOOL)rtl {
     CGFloat old = rowHeight;
     CGFloat scroll = NSMinY([[[self enclosingScrollView] contentView] bounds]);
-    twoLines = NSWidth([[[self enclosingScrollView] contentView] bounds]) < LMLayoutListMax*scale;
-    rowHeight = MAX(target,ceil((twoLines ? LMSizeRow+LMTypeCaptionHeight : LMSizeRow)*scale));
-    [self fitRows];
+    [self setRowsForScale:size target:target];
     if (old && old!=rowHeight) [self scrollPoint:NSMakePoint(0,scroll*rowHeight/old)];
     [sortLabel release];
-    sortLabel = [[NSString alloc] initWithFormat:@"Processes by %@, %@",columns[column],asc ? @"ascending" : @"descending"];
+    sortLabel = first ? [@"Processes, apps first, by CPU" retain] : [[NSString alloc]
+        initWithFormat:@"Processes by %@, %@",columns[column],asc ? @"ascending" : @"descending"];
     CGFloat width = NSWidth([self bounds]), free = width;
     // Reserve identity first. Reintroduce measurements in priority order.
     CGFloat widths[ColumnCount] = {0};
     int priority[] = {LASortByCPU,LASortByMemory,LASortByPower,LASortByPID,LASortByUser,LASortByThreads,LASortByCPUTime,LASortByIO};
-    NSString *examples[] = {@"100.0%",@"999.9 MiB",@"4194304",@"Process",@"systemd",@"Threads ↓",@"CPU time ↓",@"999.9 MiB/s",@"~99.9 W"};
+    NSString *examples[] = {@"% of core ↓",@"999.9 MiB",@"4194304",@"Process",@"systemd",@"Threads ↓",@"CPU time ↓",@"999.9 MiB/s",@"Est. power ↓"};
     if (column == LASortByIO || column == LASortByPower) {
-        CGFloat preferred = ceil([LMFont(LMTypeLabelSize*scale,YES) widthOfString:examples[column]])+2*LMSpace3;
+        CGFloat preferred = ceil(LMSceneTextWidth(examples[column],LMTypeLabelSize*scale,YES))+2*LMSpace3;
         if (free >= preferred+(LMLayoutNavigationMin-LMSpace10)*scale) {
             widths[column] = preferred;
             free -= preferred;
@@ -387,10 +697,11 @@ static const NSTimeInterval kPointerRest = 4;
         int k = priority[i];
         if (widths[k] > 0) continue;
         if (k==LASortByIO && width < 1220*scale) continue;
-        CGFloat preferred = ceil([LMFont(LMTypeLabelSize*scale,YES) widthOfString:examples[k]])+2*LMSpace3;
-        if (k==LASortByMemory || k==LASortByUser || k==LASortByPID) preferred += LMSpace3;
+        // The smallest window has room for CPU and memory, with less air around them.
+        CGFloat preferred = ceil(LMSceneTextWidth(examples[k],LMTypeLabelSize*scale,YES))+2*(twoLines ? LMSpace2 : LMSpace3);
+        if (!twoLines && (k==LASortByMemory || k==LASortByUser || k==LASortByPID)) preferred += LMSpace3;
         if (k==LASortByPID && twoLines) continue;
-        if (free < preferred+(LMLayoutNavigationMin-LMSpace10)*scale) break;
+        if (free < preferred+(LMLayoutNavigationMin-LMSpace10-(twoLines ? LMSpace3 : 0))*scale) break;
         widths[k] = preferred;
         free -= preferred;
     }
@@ -403,152 +714,161 @@ static const NSTimeInterval kPointerRest = 4;
         cells[k] = LMLogicalRect([self bounds],NSMakeRect(x,0,widths[k],rowHeight),rtl);
         [buttons[k] setHidden:widths[k]==0 || [self isHiddenOrHasHiddenAncestor]];
         if (widths[k]) {
-            NSString *label = k==column ? [columns[k] stringByAppendingString:asc ? @" ↑" : @" ↓"] : columns[k];
-            [buttons[k] configure:k==column ? sortLabel : [@"Sort by " stringByAppendingString:label]
-                label:label selected:k==column palette:LMPaletteCurrent()];
+            BOOL sorted = k==column && !first;
+            NSString *label = [heading(k) stringByAppendingString:!sorted ? @"" : asc ? @" ↑" : @" ↓"];
+            [buttons[k] configure:sorted ? sortLabel : [NSString stringWithFormat:@"Sort by %@%@",columns[k],
+                    k==LASortByCPU ? @", where 100% is one core" : k==LASortByPower ? @", estimated" : @""]
+                label:label selected:sorted palette:LMPaletteCurrent()];
             CGFloat width = k==LASortByName ? MIN(widths[k],LMLayoutListMin*scale/2) : widths[k];
             [buttons[k] setFrame:NSMakeRect(NSMinX(clip)+NSMinX(cells[k]),NSMinY(clip)-target,width,target)];
         }
         x += widths[k];
     }
-    [self setNeedsDisplay:YES];
+    [scene update];
 }
-- (void)drawRect:(NSRect)dirty {
-    LMPalette p = LMPaletteCurrent();
-    LAFill(dirty,p.canvas);
-    if (!rowHeight) return;
-    if (![owner hasActiveOverlay]) {
-        LMControlUpdate(&rowMotion, self, YES, hoveredRow != NSNotFound && hoveredRow == activeRow, NO, NO);
+- (void)composeScene:(LMScene *)into inRect:(NSRect)visible {
+    LARowTexts *last = texts;
+    NSUInteger count = textCount, room = rowHeight ? ceil(NSHeight(visible)/rowHeight)+2 : 0;
+    if (room > textRoom) {
+        texts = realloc(texts,room*sizeof(*texts)); spare = realloc(spare,room*sizeof(*spare));
+        last = texts;
+        textRoom = room;
     }
-    if (![rows count] && filtered) {
-        LAText(@"No matches · Clear filters",NSMakeRect(0,LMSpace4,NSWidth([self bounds]),rowHeight),
-            LMTypeLabelSize*scale,YES,p.muted,NSCenterTextAlignment);
-    }
-    for (NSUInteger i=floor(MAX(0,NSMinY(dirty))/rowHeight);i<[rows count] && i*rowHeight<NSMaxY(dirty);i++) {
-        LAProcessEntry *e = [rows objectAtIndex:i];
-        NSRect row = [self rectForRow:i];
-        NSRect selRect = NSInsetRect(row,LMSpace1,0);
-        BOOL selected = [[rowSelection indexes] containsIndex:i];
-        if (!selected && i == activeRow && rowMotion.wash.value > 0.001 && ![owner hasActiveOverlay]) {
-            CGFloat rad = LMInterpolateRadius(LMRadiusSelection, LMRadiusControlPressed, MAX(0, rowMotion.press.value));
-            [[LMRawColor(p.ink) colorWithAlphaComponent:rowMotion.wash.value] setFill];
-            [[NSBezierPath bezierPathWithRoundedRect:selRect xRadius:rad yRadius:rad] fill];
-        }
-        [self drawSelectionForRow:i inRect:selRect];
-        NSString *ioText = [e hasIORate] ? LARate([e ioTotalBytesPerSec]) : @"—";
-        NSString *powerText = [e formattedPower];
-        NSString *pidText = [e isGroup] ? @"—" : [NSString stringWithFormat:@"%d",[e pid]];
-        NSString *values[] = {LAPercent([e cpuPercent]),LABytes([e rssBytes]),
-            pidText,[e name],[e user],
-            [NSString stringWithFormat:@"%ld",(long)[e threads]],[e formattedCPUTime],ioText,powerText};
-        BOOL isRTL = [owner isRightToLeft];
-        for (int k=0;k<ColumnCount;k++) {
-            if (!NSWidth(cells[k])) continue;
-            NSRect field = NSOffsetRect(cells[k],0,NSMinY(row));
-            if (k == LASortByName) {
-                NSRect origField = field;
-                NSUInteger depth = (displayMode == LAProcessListTree) ? MIN([e treeDepth], (NSUInteger)8) : 0;
-                CGFloat step = LMSpace4;
-                CGFloat indent = depth ? MIN(depth * step, MAX(0, NSWidth(origField) - LMSpace7 - LMSpace8)) : 0;
-                if (depth && indent >= LMSpace2) {
-                    CGFloat midY = round(NSMidY(row));
-                    CGFloat gx = round(NSMinX(origField) + indent - step + LMSpace4 + LMSpace1);
-                    CGFloat armEnd = NSMinX(origField) + indent + LMSpace4 - 2;
-                    if (gx >= NSMinX(origField) + LMSpace1 && armEnd > gx) {
-                        NSRect vLine = NSMakeRect(gx, NSMinY(row), LMStrokeRule,
-                            [e treeLastChild] ? (midY - NSMinY(row) + LMStrokeRule) : NSHeight(row));
-                        NSRect hLine = NSMakeRect(gx, midY, armEnd - gx, LMStrokeRule);
-                        LAFill(LMLogicalRect(origField, vLine, isRTL), p.border);
-                        LAFill(LMLogicalRect(origField, hLine, isRTL), p.border);
-                    }
+    texts = spare; spare = last; textCount = 0;
+    lastCount = count;
+    [super composeScene:into inRect:visible];
+    for (NSUInteger i=0;i<lastCount;i++) forget(&spare[i]);
+    lastCount = 0;
+}
+// What a row says. A figure that is as it was in the last picture is not written out again.
+- (LARowTexts *)textsFor:(LAProcessEntry *)e {
+    LARowTexts *now = &texts[textCount++], *last = NULL;
+    for (NSUInteger i=0;i<lastCount && !last;i++) if ([spare[i].entry pid] == [e pid]) last = &spare[i];
+    now->entry = [e retain];
+    for (int k=0;k<ColumnCount;k++)
+        now->values[k] = [last && sameValue(e,last->entry,k) ? last->values[k] : LARowValue(e,k) retain];
+    return now;
+}
+- (void)composeRow:(NSUInteger)i inRect:(NSRect)row palette:(LMPalette)p rtl:(BOOL)isRTL {
+    LAProcessEntry *e = [rows objectAtIndex:i];
+    LMScene *into = [LMScene composing];
+    NSString **values = [self textsFor:e]->values;
+    for (int k=0;k<ColumnCount;k++) {
+        if (!NSWidth(cells[k])) continue;
+        NSRect field = NSOffsetRect(cells[k],0,NSMinY(row));
+        if (k == LASortByName) {
+            NSRect origField = field;
+            NSUInteger depth = MIN([e treeDepth], (NSUInteger)8);
+            CGFloat step = LMSpace4;
+            // The outline keeps room for the chevrons before every row.
+            CGFloat lead = displayMode == LAProcessListApps ? step : 0;
+            CGFloat indent = MIN(lead + depth * step, MAX(0, NSWidth(origField) - LMSpace7 - LMSpace8));
+            if (lead && [e isGroup])
+                [into addCustom:ChevronItems+[[owner outline] isOpen:e] rect:[self chevronForRow:i]
+                    state:p.mutedStrong | (uint64_t)isRTL << 32];
+            if (depth && indent >= LMSpace2) {
+                CGFloat midY = round(NSMidY(row));
+                CGFloat gx = round(NSMinX(origField) + indent - step + LMSpace4 + LMSpace1);
+                CGFloat armEnd = NSMinX(origField) + indent + LMSpace4 - 2;
+                if (gx >= NSMinX(origField) + LMSpace1 && armEnd > gx) {
+                    NSRect vLine = NSMakeRect(gx, NSMinY(row), LMStrokeRule,
+                        [e treeLastChild] ? (midY - NSMinY(row) + LMStrokeRule) : NSHeight(row));
+                    NSRect hLine = NSMakeRect(gx, midY, armEnd - gx, LMStrokeRule);
+                    LAFill(LMLogicalRect(origField, vLine, isRTL), p.border);
+                    LAFill(LMLogicalRect(origField, hLine, isRTL), p.border);
                 }
-                unsigned ink = [e stateChar]=='R' ? p.success : [e stateChar]=='D' ? p.warning :
-                    [e stateChar]=='Z' || [e stateChar]=='T' ? p.critical : p.outline;
-                [LMRawColor(ink) set];
-                NSRect dotRect = LMLogicalRect(origField,
-                    NSMakeRect(NSMinX(origField)+indent+LMSpace4,NSMidY(row)-LMSpace1,LMSpace2,LMSpace2), isRTL);
-                NSBezierPath *dot = [NSBezierPath bezierPathWithOvalInRect:dotRect];
-                if ([e stateChar]=='S' || [e stateChar]=='I') [dot stroke]; else [dot fill];
-                if (isRTL) {
-                    field.origin.x += LMSpace2;
-                    field.size.width = MAX(0, field.size.width - (indent + LMSpace7 + LMSpace2));
-                } else {
-                    field.origin.x += indent + LMSpace7;
-                    field.size.width = MAX(0, field.size.width - (indent + LMSpace7 + LMSpace2));
-                }
-                if (twoLines) {
-                    NSRect second = field;
-                    second.origin.y = NSMidY(row);
-                    second.size.height = LMTypeLabelHeight*scale;
-                    if (!isRTL) second.size.width = MAX(0, NSWidth([self bounds])-second.origin.x-LMSpace2);
-                    NSString *caption = [e isGroup]
-                        ? [NSString stringWithFormat:@"%lu processes   ·   PID %d   ·   %@",(unsigned long)[e groupMemberCount],[e pid],[e user]]
-                        : [NSString stringWithFormat:@"PID %d   ·   %@   ·   %@",[e pid],[e stateLabel],[e user]];
-                    LAText(caption,second,LMTypeCaptionSize*scale,NO,p.muted,isRTL ? NSRightTextAlignment : NSLeftTextAlignment);
-                } else if (NSWidth(field)>LMLayoutNavigationMin*scale) {
-                    CGFloat state = LMSpace10*scale+LMSpace6;
-                    LAText([e stateLabel],field,LMTypeCaptionSize*scale,NO,p.muted,isRTL ? NSLeftTextAlignment : NSRightTextAlignment);
-                    if (isRTL) field.origin.x += state;
-                    field.size.width -= state;
-                }
+            }
+            BOOL silent = [e isNotResponding];
+            unsigned ink = silent ? p.critical : [e stateChar]=='R' ? p.success : [e stateChar]=='D' ? p.warning :
+                [e stateChar]=='Z' || [e stateChar]=='T' ? p.critical : p.outline;
+            NSRect dotRect = LMLogicalRect(origField,
+                NSMakeRect(NSMinX(origField)+indent+LMSpace4,NSMidY(row)-LMSpace1,LMSpace2,LMSpace2), isRTL);
+            [into addOval:dotRect color:ink filled:silent || ([e stateChar]!='S' && [e stateChar]!='I')];
+            if (isRTL) {
+                field.origin.x += LMSpace2;
+                field.size.width = MAX(0, field.size.width - (indent + LMSpace7 + LMSpace2));
             } else {
-                if (k==LASortByCPU && [e cpuPercent]>0) {
-                    double frac = MIN(1.0, MAX(0.0, [e cpuPercent] / 100.0));
-                    CGFloat maxW = MAX(0, NSWidth(field) - 2*LMSpace2);
-                    CGFloat barW = MIN(maxW, MAX(LMStrokeFocus, maxW * frac));
-                    NSRect cpuBar = NSMakeRect(NSMinX(field)+LMSpace2, NSMaxY(field)-LMSpace1, barW, LMStrokeFocus);
-                    [LMRawColor(p.accentText) setFill];
-                    [[NSBezierPath bezierPathWithRoundedRect:cpuBar xRadius:LMStrokeFocus*0.5 yRadius:LMStrokeFocus*0.5] fill];
-                } else if (k==LASortByPower && [e hasPower] && [e powerScore] >= 1.0) {
-                    double frac = MIN(1.0, MAX(0.0, [e powerScore] / 100.0));
-                    CGFloat maxW = MAX(0, NSWidth(field) - 2*LMSpace2);
-                    CGFloat barW = MIN(maxW, MAX(LMStrokeFocus, maxW * frac));
-                    NSRect pwrBar = NSMakeRect(NSMinX(field)+LMSpace2, NSMaxY(field)-LMSpace1, barW, LMStrokeFocus);
-                    [LMRawColor(p.accentText) setFill];
-                    [[NSBezierPath bezierPathWithRoundedRect:pwrBar xRadius:LMStrokeFocus*0.5 yRadius:LMStrokeFocus*0.5] fill];
-                }
-                field = NSInsetRect(field,LMSpace2,0);
+                field.origin.x += indent + LMSpace7;
+                field.size.width = MAX(0, field.size.width - (indent + LMSpace7 + LMSpace2));
             }
+            // That an app hangs is said wherever its name still has room beside it.
+            CGFloat state = silent ? ceil(LMSceneTextWidth(@"Not Responding",LMTypeCaptionSize*scale,YES))+LMSpace2 :
+                LMSpace10*scale+LMSpace6;
             if (twoLines) {
-                field.size.height = LMTypeLabelHeight*scale;
-                field.origin.y += LMSpace1;
-            }
-            if (k == LASortByName && [e isGroup] && [e groupMemberCount] > 1) {
-                NSString *badge = [NSString stringWithFormat:@"%lu",(unsigned long)[e groupMemberCount]];
-                CGFloat badgeW = ceil([LMFont(LMTypeCaptionSize*scale,YES) widthOfString:badge]) + LMSpace3;
-                CGFloat badgeH = ceil(LMTypeCaptionHeight*scale) + 2;
-                NSRect nameField = field;
-                BOOL showBadge = NSWidth(field) > badgeW + LMSpace7;
-                if (showBadge) {
-                    nameField.size.width -= badgeW + LMSpace2;
-                    if (isRTL) nameField.origin.x += badgeW + LMSpace2;
-                }
-                NSDictionary *nameAttrs = [NSDictionary dictionaryWithObject:LMFont(LMTypeLabelSize*scale,YES)
-                    forKey:NSFontAttributeName];
-                NSString *fitName = LMFit(values[k], NSWidth(nameField), nameAttrs);
-                CGFloat drawnW = ceil([fitName sizeWithAttributes:nameAttrs].width);
-                LAText(fitName,nameField,LMTypeLabelSize*scale,YES,p.ink,
+                NSRect second = field;
+                second.origin.y = NSMidY(row);
+                second.size.height = LMTypeLabelHeight*scale;
+                if (!isRTL) second.size.width = MAX(0, NSWidth([self bounds])-second.origin.x-LMSpace2);
+                NSString *caption = LARowCaption(e);
+                if (silent) caption = [@"Not Responding   ·   " stringByAppendingString:caption];
+                LAText(caption,second,LMTypeCaptionSize*scale,NO,silent ? p.critical : p.muted,
                     isRTL ? NSRightTextAlignment : NSLeftTextAlignment);
-                if (showBadge) {
-                    CGFloat bx = isRTL ? NSMaxX(nameField) - drawnW - LMSpace2 - badgeW : NSMinX(nameField) + drawnW + LMSpace2;
-                    NSRect pill = NSMakeRect(round(bx), round(NSMidY(nameField) - badgeH/2), badgeW, badgeH);
-                    [LMRawColor(p.segmentedBg) setFill];
-                    [[NSBezierPath bezierPathWithRoundedRect:pill xRadius:LMRadiusSelection yRadius:LMRadiusSelection] fill];
-                    LAText(badge,pill,LMTypeCaptionSize*scale,YES,p.muted,NSCenterTextAlignment);
-                }
-                continue;
+            } else if (NSWidth(field)>(silent ? state+LMSpace8*scale : LMLayoutNavigationMin*scale)) {
+                static NSString *kinds[] = {nil,@"App",@"Background",@"System"};
+                NSString *word = silent ? @"Not Responding" : [e isGroup] || [e rowKind] == LARowApp ? kinds[[e rowKind]] : nil;
+                LAText(word ?: [e stateLabel],field,LMTypeCaptionSize*scale,silent,silent ? p.critical : p.muted,
+                    isRTL ? NSLeftTextAlignment : NSRightTextAlignment);
+                if (isRTL) field.origin.x += state;
+                field.size.width -= state;
             }
-            unsigned textInk = ((k==LASortByCPU && [e cpuPercent]>0) ||
-                (k==LASortByPower && [e hasPower] && [e powerScore] >= 1.0)) ? p.accentText :
-                ((k==LASortByIO && ![e hasIORate]) ||
-                 (k==LASortByPower && (![e hasPower] || [e powerScore] < 0.05)) ||
-                 (k==LASortByPID && [e isGroup])) ? p.muted : p.ink;
-            NSTextAlignment align = k==LASortByName ? (isRTL ? NSRightTextAlignment : NSLeftTextAlignment) : NSCenterTextAlignment;
-            LAText(values[k],field,LMTypeLabelSize*scale,k==LASortByName,textInk,align);
+        } else {
+            double share = k==LASortByCPU ? [e cpuCorePercent] :
+                k==LASortByPower && [e hasPower] && [e powerScore] >= 1.0 ? [e powerScore] : 0;
+            if (share > 0) {
+                CGFloat maxW = MAX(0, NSWidth(field) - 2*LMSpace2);
+                CGFloat barW = MIN(maxW, MAX(LMStrokeFocus, maxW * MIN(1.0, share / 100.0)));
+                // Under the figure, which in two lines is above the caption.
+                CGFloat barY = twoLines ? NSMidY(field)-LMStrokeFocus : NSMaxY(field)-LMSpace1;
+                LARound(NSMakeRect(NSMinX(field)+LMSpace2, barY, barW, LMStrokeFocus),
+                    LMStrokeFocus*0.5,p.accentText,1);
+            }
+            field = NSInsetRect(field,LMSpace2,0);
         }
+        if (twoLines) {
+            field.size.height = LMTypeLabelHeight*scale;
+            field.origin.y += LMSpace1;
+        }
+        if (k == LASortByName && [e isGroup] && [e groupMemberCount] > 1) {
+            NSString *badge = [NSString stringWithFormat:@"%lu",(unsigned long)[e groupMemberCount]];
+            CGFloat badgeW = ceil(LMSceneTextWidth(badge,LMTypeCaptionSize*scale,YES)) + LMSpace3;
+            CGFloat badgeH = ceil(LMTypeCaptionHeight*scale) + 2;
+            NSRect nameField = field;
+            BOOL showBadge = NSWidth(field) > badgeW + LMSpace7;
+            if (showBadge) {
+                nameField.size.width -= badgeW + LMSpace2;
+                if (isRTL) nameField.origin.x += badgeW + LMSpace2;
+            }
+            NSSize drawn;
+            LMSceneFit(values[k],NSWidth(nameField),LMTypeLabelSize*scale,YES,&drawn);
+            CGFloat drawnW = ceil(drawn.width);
+            LAText(values[k],nameField,LMTypeLabelSize*scale,YES,p.ink,
+                isRTL ? NSRightTextAlignment : NSLeftTextAlignment);
+            if (showBadge) {
+                CGFloat bx = isRTL ? NSMaxX(nameField) - drawnW - LMSpace2 - badgeW : NSMinX(nameField) + drawnW + LMSpace2;
+                NSRect pill = NSMakeRect(round(bx), round(NSMidY(nameField) - badgeH/2), badgeW, badgeH);
+                LARound(pill,LMRadiusSelection,p.segmentedBg,1);
+                LAText(badge,pill,LMTypeCaptionSize*scale,YES,p.muted,NSCenterTextAlignment);
+                // Who in the group it is, where the whole of it fits.
+                CGFloat mostW = [e mostly] ? ceil(LMSceneTextWidth([e mostly],LMTypeCaptionSize*scale,NO))+LMSpace1 : 0;
+                CGFloat mostX = isRTL ? NSMinX(pill)-LMSpace2-mostW : NSMaxX(pill)+LMSpace2;
+                if (mostW && (isRTL ? mostX >= NSMinX(field) : mostX+mostW <= NSMaxX(field)))
+                    LAText([e mostly],NSMakeRect(mostX,NSMinY(nameField),mostW,NSHeight(nameField)),
+                        LMTypeCaptionSize*scale,NO,p.muted,isRTL ? NSRightTextAlignment : NSLeftTextAlignment);
+            }
+            continue;
+        }
+        unsigned textInk = ((k==LASortByCPU && [e cpuPercent]>0) ||
+            (k==LASortByPower && [e hasPower] && [e powerScore] >= 1.0)) ? p.accentText :
+            ((k==LASortByIO && ![e hasIORate]) ||
+             (k==LASortByPower && (![e hasPower] || [e powerScore] < 0.05)) ||
+             (k==LASortByPID && [e isGroup])) ? p.muted : p.ink;
+        NSTextAlignment align = k==LASortByName ? (isRTL ? NSRightTextAlignment : NSLeftTextAlignment) : NSCenterTextAlignment;
+        LAText(values[k],field,LMTypeLabelSize*scale,k==LASortByName,textInk,align);
     }
 }
 @end
+
+static NSString * const LAServiceHeaders[] = {@"Service",@"Scope",@"State",@"% of core",@"Memory",@"Description"};
 
 // Sticky column header for the Services tab.
 @interface LAServiceHeader : NSView {
@@ -561,7 +881,9 @@ static const NSTimeInterval kPointerRest = 4;
 
 @implementation LAServiceHeader
 - (BOOL)isFlipped { return YES; }
+- (BOOL)isOpaque { return YES; }
 - (void)updateCells:(const NSRect *)rects scale:(CGFloat)s twoLines:(BOOL)compact rtl:(BOOL)isRTL {
+    if (!memcmp(cells,rects,sizeof(cells)) && scale == s && twoLines == compact && rtl == isRTL) return;
     for (int i=0;i<6;i++) cells[i] = rects[i];
     scale = s; twoLines = compact; rtl = isRTL;
     [self setNeedsDisplay:YES];
@@ -571,7 +893,6 @@ static const NSTimeInterval kPointerRest = 4;
     LAFill(dirty, p.windowBg);
     NSRect b = [self bounds];
     LAFill(NSMakeRect(0, NSHeight(b)-LMStrokeRule, NSWidth(b), LMStrokeRule), p.border);
-    static NSString *headers[] = {@"Service",@"Scope",@"State",@"CPU",@"Memory",@"Description"};
     if (twoLines) {
         NSRect lead = LMLogicalRect(b, NSMakeRect(LMSpace4, 0, NSWidth(b)-2*LMSpace4, NSHeight(b)), rtl);
         LAText(@"Service", lead, LMTypeCaptionSize*scale, YES, p.muted, rtl ? NSRightTextAlignment : NSLeftTextAlignment);
@@ -587,113 +908,28 @@ static const NSTimeInterval kPointerRest = 4;
             f = NSInsetRect(f, LMSpace2, 0);
         }
         NSTextAlignment align = (k==0 || k==5) ? (rtl ? NSRightTextAlignment : NSLeftTextAlignment) : NSCenterTextAlignment;
-        LAText(headers[k], f, LMTypeCaptionSize*scale, YES, p.muted, align);
+        LAText(LAServiceHeaders[k], f, LMTypeCaptionSize*scale, YES, p.muted, align);
     }
 }
 @end
 
 // Read-only systemd services list matching LAProcessList visual language.
-@interface LAServiceList : LMRowList {
-    LAMonitor *owner;
-    NSArray *rows;
+@interface LAServiceList : LAList {
     NSString *emptyMessage;
-    CGFloat rowHeight, scale;
     NSRect cells[6];
-    BOOL twoLines;
-    NSUInteger hoveredRow, activeRow;
-    LMControlMotion rowMotion;
-    NSTrackingRectTag hoverTracking;
 }
-- (id)initWithOwner:(LAMonitor *)monitor;
 - (void)replace:(NSArray *)results emptyMessage:(NSString *)empty reset:(BOOL)reset;
 - (void)layoutForScale:(CGFloat)size target:(CGFloat)target rtl:(BOOL)rtl header:(LAServiceHeader *)hdr;
 @end
 
 @implementation LAServiceList
-- (id)initWithOwner:(LAMonitor *)monitor {
-    if ((self = [super initWithFrame:NSZeroRect])) {
-        owner = monitor;
-        hoveredRow = activeRow = NSNotFound;
-    }
-    return self;
-}
-- (void)dealloc {
-    if (hoverTracking) { [self removeTrackingRect:hoverTracking]; hoverTracking = 0; }
-    [rows release]; [emptyMessage release];
-    [super dealloc];
-}
+- (void)dealloc { [emptyMessage release]; [super dealloc]; }
+- (NSString *)emptyText { return emptyMessage ?: @"No services found"; }
 - (NSString *)accessibilityLabel {
     return [NSString stringWithFormat:@"Systemd services, %lu shown",(unsigned long)[rows count]];
 }
 - (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i {
-    if (i >= [rows count]) return nil;
-    LAServiceEntry *e = [rows objectAtIndex:i];
-    NSMutableString *s = [NSMutableString stringWithFormat:@"%@, %@, %@",[e unit],[e scope],[e stateSummary]];
-    if ([e processCount] > 0)
-        [s appendFormat:@", CPU %@, memory %@",LAPercent([e cpuPercent]),LABytes([e rssBytes])];
-    if ([[e descriptionText] length])
-        [s appendFormat:@", %@",[e descriptionText]];
-    return s;
-}
-- (NSRect)rectForRow:(NSUInteger)i {
-    return NSMakeRect(0,rowHeight*i,NSWidth([self bounds]),rowHeight);
-}
-- (void)resetCursorRects {
-    [super resetCursorRects];
-    if (hoverTracking) [self removeTrackingRect:hoverTracking];
-    hoverTracking = [self addTrackingRect:[self visibleRect] owner:self userData:NULL assumeInside:NO];
-}
-- (void)updateHoveredRow:(NSEvent *)event {
-    if (!rowHeight || [owner hasActiveOverlay] || LMWindowHasActiveSheet([self window]) ||
-        !LMViewAcceptsPointerAtWindowPoint(self, [event locationInWindow])) {
-        if (hoveredRow != NSNotFound) { hoveredRow = NSNotFound; [self setNeedsDisplay:YES]; }
-        return;
-    }
-    NSPoint pt = [self convertPoint:[event locationInWindow] fromView:nil];
-    NSInteger idx = floor(pt.y / rowHeight);
-    NSUInteger next = (idx >= 0 && (NSUInteger)idx < [rows count] &&
-        NSPointInRect(pt, [self rectForRow:(NSUInteger)idx])) ? (NSUInteger)idx : NSNotFound;
-    if (next == hoveredRow) return;
-    hoveredRow = next;
-    if (hoveredRow != NSNotFound && hoveredRow != activeRow) {
-        activeRow = hoveredRow;
-        rowMotion = (LMControlMotion){0};
-    }
-    [self setNeedsDisplay:YES];
-}
-- (void)mouseEntered:(NSEvent *)event {
-    [[self window] setAcceptsMouseMovedEvents:YES];
-    [self updateHoveredRow:event];
-}
-- (void)mouseMoved:(NSEvent *)event { [self updateHoveredRow:event]; }
-- (void)mouseExited:(NSEvent *)event {
-    if (hoveredRow != NSNotFound) {
-        hoveredRow = NSNotFound;
-        [self setNeedsDisplay:YES];
-    }
-}
-- (BOOL)selectRow:(NSUInteger)i {
-    if ([LMReview activeIn:[self window]] || (i!=NSNotFound && i>=[rows count])) return NO;
-    [rowSelection setIndexes:i==NSNotFound ? [NSIndexSet indexSet] : [NSIndexSet indexSetWithIndex:i]];
-    [self setNeedsDisplay:YES];
-    LMAccessibilityCollectionDidChange(self);
-    if (i!=NSNotFound) [self scrollRectToVisible:[self rectForRow:i]];
-    return YES;
-}
-- (void)mouseDown:(NSEvent *)event {
-    if (!rowHeight || [owner hasActiveOverlay]) return;
-    NSPoint point = [self convertPoint:[event locationInWindow] fromView:nil];
-    NSInteger idx = floor(point.y/rowHeight);
-    if (idx < 0 || (NSUInteger)idx >= [rows count]) return;
-    activeRow = (NSUInteger)idx;
-    LMControlActivate(&rowMotion, self);
-    [[self window] makeFirstResponder:self];
-    [self selectRow:(NSUInteger)idx];
-}
-- (void)fitRows {
-    NSSize page = [[[self enclosingScrollView] contentView] bounds].size;
-    NSSize size = NSMakeSize(page.width,MAX(page.height,rowHeight*[rows count]));
-    if (!NSEqualSizes(size,[self frame].size)) [self setFrameSize:size];
+    return i < [rows count] ? LAServiceLabel([rows objectAtIndex:i]) : nil;
 }
 - (void)replace:(NSArray *)results emptyMessage:(NSString *)empty reset:(BOOL)reset {
     [results retain]; [rows release]; rows = results;
@@ -706,24 +942,20 @@ static const NSTimeInterval kPointerRest = 4;
         [rowSelection setIndexes:[NSIndexSet indexSetWithIndex:0]];
     [self fitRows];
     if (reset) [self scrollPoint:NSZeroPoint];
-    [self setNeedsDisplay:YES];
-    LMAccessibilityCollectionDidChange(self);
+    [scene update];
 }
 - (void)layoutForScale:(CGFloat)size target:(CGFloat)target rtl:(BOOL)rtl header:(LAServiceHeader *)hdr {
-    scale = size;
-    twoLines = NSWidth([[[self enclosingScrollView] contentView] bounds]) < LMLayoutListMax*scale;
-    rowHeight = MAX(target,ceil((twoLines ? LMSizeRow+LMTypeCaptionHeight : LMSizeRow)*scale));
-    [self fitRows];
+    [self setRowsForScale:size target:target];
     CGFloat width = NSWidth([self bounds]);
     CGFloat w[6] = {0};
     if (twoLines) {
         w[0] = width;
     } else {
-        NSFont *bold = LMFont(LMTypeLabelSize*scale, YES);
-        CGFloat scopeW = ceil([bold widthOfString:@"System"]) + 2*LMSpace3;
-        CGFloat stateW = ceil([bold widthOfString:@"active · running"]) + 2*LMSpace3;
-        CGFloat cpuW = ceil([bold widthOfString:@"100.0%"]) + 2*LMSpace3;
-        CGFloat memW = ceil([bold widthOfString:@"999.9 MiB"]) + 2*LMSpace3;
+        CGFloat bold = LMTypeLabelSize*scale;
+        CGFloat scopeW = ceil(LMSceneTextWidth(@"System", bold, YES)) + 2*LMSpace3;
+        CGFloat stateW = ceil(LMSceneTextWidth(@"active · running", bold, YES)) + 2*LMSpace3;
+        CGFloat cpuW = ceil(LMSceneTextWidth(LAServiceHeaders[3], LMTypeCaptionSize*scale, YES)) + 2*LMSpace3;
+        CGFloat memW = ceil(LMSceneTextWidth(@"999.9 MiB", bold, YES)) + 2*LMSpace3;
         CGFloat free = width;
         if (free > scopeW + stateW + 180*scale) { w[1] = scopeW; free -= scopeW; w[2] = stateW; free -= stateW; }
         if (free > cpuW + 180*scale) { w[3] = cpuW; free -= cpuW; }
@@ -742,79 +974,46 @@ static const NSTimeInterval kPointerRest = 4;
         x += w[k];
     }
     [hdr updateCells:cells scale:scale twoLines:twoLines rtl:rtl];
-    [self setNeedsDisplay:YES];
+    [scene update];
 }
-- (void)drawRect:(NSRect)dirty {
-    LMPalette p = LMPaletteCurrent();
-    LAFill(dirty, p.canvas);
-    if (!rowHeight) return;
-    if (![owner hasActiveOverlay]) {
-        LMControlUpdate(&rowMotion, self, YES, hoveredRow != NSNotFound && hoveredRow == activeRow, NO, NO);
-    }
-    if (![rows count]) {
-        LAText(emptyMessage ?: @"No services found",
-            NSMakeRect(0, LMSpace4, NSWidth([self bounds]), rowHeight),
-            LMTypeLabelSize*scale, YES, p.muted, NSCenterTextAlignment);
-        return;
-    }
-    BOOL isRTL = [owner isRightToLeft];
-    for (NSUInteger i=floor(MAX(0,NSMinY(dirty))/rowHeight); i<[rows count] && i*rowHeight<NSMaxY(dirty); i++) {
-        LAServiceEntry *e = [rows objectAtIndex:i];
-        NSRect row = [self rectForRow:i];
-        NSRect selRect = NSInsetRect(row, LMSpace1, 0);
-        BOOL selected = [[rowSelection indexes] containsIndex:i];
-        if (!selected && i == activeRow && rowMotion.wash.value > 0.001 && ![owner hasActiveOverlay]) {
-            CGFloat rad = LMInterpolateRadius(LMRadiusSelection, LMRadiusControlPressed, MAX(0, rowMotion.press.value));
-            [[LMRawColor(p.ink) colorWithAlphaComponent:rowMotion.wash.value] setFill];
-            [[NSBezierPath bezierPathWithRoundedRect:selRect xRadius:rad yRadius:rad] fill];
-        }
-        [self drawSelectionForRow:i inRect:selRect];
-        NSString *cpuText = [e processCount] > 0 ? LAPercent([e cpuPercent]) : @"—";
-        NSString *memText = [e rssBytes] > 0 ? LABytes([e rssBytes]) : @"—";
-        NSString *descText = [e descriptionText];
-        NSString *vals[] = {[e unit],[e scope],[e stateSummary],cpuText,memText,descText ? descText : @""};
-        for (int k=0;k<6;k++) {
-            if (!NSWidth(cells[k])) continue;
-            NSRect field = NSOffsetRect(cells[k], 0, NSMinY(row));
-            if (k == 0) {
-                NSRect origField = field;
-                unsigned dotInk = [e isRunning] ? p.success : [e isFailed] ? p.critical : p.outline;
-                [LMRawColor(dotInk) set];
-                NSRect dotRect = LMLogicalRect(origField,
-                    NSMakeRect(NSMinX(origField)+LMSpace4, NSMidY(row)-LMSpace1, LMSpace2, LMSpace2), isRTL);
-                NSBezierPath *dot = [NSBezierPath bezierPathWithOvalInRect:dotRect];
-                if ([e isRunning] || [e isFailed]) [dot fill]; else [dot stroke];
-                if (isRTL) {
-                    field.origin.x += LMSpace2;
-                    field.size.width = MAX(0, field.size.width - (LMSpace7 + LMSpace2));
-                } else {
-                    field.origin.x += LMSpace7;
-                    field.size.width = MAX(0, field.size.width - (LMSpace7 + LMSpace2));
-                }
-                if (twoLines) {
-                    NSRect second = field;
-                    second.origin.y = NSMidY(row);
-                    second.size.height = LMTypeLabelHeight*scale;
-                    NSString *caption = [NSString stringWithFormat:@"%@   ·   %@%@%@",
-                        [e scope], [e stateSummary],
-                        [[e descriptionText] length] ? @"   ·   " : @"",
-                        [[e descriptionText] length] ? [e descriptionText] : @""];
-                    LAText(caption, second, LMTypeCaptionSize*scale, NO, p.muted,
-                        isRTL ? NSRightTextAlignment : NSLeftTextAlignment);
-                    field.size.height = LMTypeLabelHeight*scale;
-                    field.origin.y += LMSpace1;
-                }
+- (void)composeRow:(NSUInteger)i inRect:(NSRect)row palette:(LMPalette)p rtl:(BOOL)isRTL {
+    LAServiceEntry *e = [rows objectAtIndex:i];
+    NSArray *vals = LAServiceValues(e);
+    for (int k=0;k<6;k++) {
+        if (!NSWidth(cells[k])) continue;
+        NSRect field = NSOffsetRect(cells[k], 0, NSMinY(row));
+        if (k == 0) {
+            NSRect origField = field;
+            unsigned dotInk = [e isRunning] ? p.success : [e isFailed] ? p.critical : p.outline;
+            NSRect dotRect = LMLogicalRect(origField,
+                NSMakeRect(NSMinX(origField)+LMSpace4, NSMidY(row)-LMSpace1, LMSpace2, LMSpace2), isRTL);
+            [[LMScene composing] addOval:dotRect color:dotInk filled:[e isRunning] || [e isFailed]];
+            if (isRTL) {
+                field.origin.x += LMSpace2;
+                field.size.width = MAX(0, field.size.width - (LMSpace7 + LMSpace2));
             } else {
-                field = NSInsetRect(field, LMSpace2, 0);
+                field.origin.x += LMSpace7;
+                field.size.width = MAX(0, field.size.width - (LMSpace7 + LMSpace2));
             }
-            unsigned textInk = p.ink;
-            if (k == 2) textInk = [e isFailed] ? p.critical : [e isRunning] ? p.success : p.muted;
-            else if (k == 3) textInk = ([e processCount] > 0 && [e cpuPercent] > 0) ? p.accentText : p.muted;
-            else if (k == 4) textInk = [e rssBytes] > 0 ? p.ink : p.muted;
-            else if (k == 5 || k == 1) textInk = p.muted;
-            NSTextAlignment align = (k==0 || k==5) ? (isRTL ? NSRightTextAlignment : NSLeftTextAlignment) : NSCenterTextAlignment;
-            LAText(vals[k], field, LMTypeLabelSize*scale, k==0, textInk, align);
+            if (twoLines) {
+                NSRect second = field;
+                second.origin.y = NSMidY(row);
+                second.size.height = LMTypeLabelHeight*scale;
+                LAText(LAServiceCaption(e), second, LMTypeCaptionSize*scale, NO, p.muted,
+                    isRTL ? NSRightTextAlignment : NSLeftTextAlignment);
+                field.size.height = LMTypeLabelHeight*scale;
+                field.origin.y += LMSpace1;
+            }
+        } else {
+            field = NSInsetRect(field, LMSpace2, 0);
         }
+        unsigned textInk = p.ink;
+        if (k == 2) textInk = [e isFailed] ? p.critical : [e isRunning] ? p.success : p.muted;
+        else if (k == 3) textInk = ([e processCount] > 0 && [e cpuPercent] > 0) ? p.accentText : p.muted;
+        else if (k == 4) textInk = [e rssBytes] > 0 ? p.ink : p.muted;
+        else if (k == 5 || k == 1) textInk = p.muted;
+        NSTextAlignment align = (k==0 || k==5) ? (isRTL ? NSRightTextAlignment : NSLeftTextAlignment) : NSCenterTextAlignment;
+        LAText([vals objectAtIndex:k], field, LMTypeLabelSize*scale, k==0, textInk, align);
     }
 }
 @end
@@ -844,11 +1043,7 @@ static const NSTimeInterval kPointerRest = 4;
     count = total; index = current; offsetSeconds = offset; scale = s; rtl = isRTL;
     [self setNeedsDisplay:YES];
 }
-- (NSString *)offsetText {
-    if (!count) return @"";
-    if (index + 1 >= count) return [NSString stringWithFormat:@"Latest · %lu/%lu", (unsigned long)count, (unsigned long)count];
-    return [NSString stringWithFormat:@"-%.0fs · %lu/%lu", MAX(0.0, offsetSeconds), (unsigned long)(index + 1), (unsigned long)count];
-}
+- (NSString *)offsetText { return LARecorderText(count,index,offsetSeconds); }
 - (NSString *)accessibilityLabel {
     return [NSString stringWithFormat:@"Flight Recorder, %@", [self offsetText]];
 }
@@ -924,8 +1119,275 @@ static const NSTimeInterval kPointerRest = 4;
 }
 @end
 
+// What is selected, in two lines beside the commands for it.
+@interface LAChosen : LAReadout {
+    NSString *title, *about, *under;
+}
+- (void)showTitle:(NSString *)name about:(NSString *)what under:(NSString *)line scale:(CGFloat)textScale;
+@end
+@implementation LAChosen
+- (BOOL)acceptsFirstResponder { return NO; }
+- (void)dealloc { [title release]; [about release]; [under release]; [super dealloc]; }
+- (unsigned)background { return LMPaletteCurrent().windowBg; }
+- (NSString *)accessibilityLabel {
+    return [title length] ? [NSString stringWithFormat:@"Selected: %@, %@. %@",title,about,under] : about;
+}
+- (void)showTitle:(NSString *)name about:(NSString *)what under:(NSString *)line scale:(CGFloat)textScale {
+    BOOL same = scale == textScale && (title == name || [title isEqual:name]) && (about == what || [about isEqual:what]) &&
+        (under == line || [under isEqual:line]);
+    if (same) return;
+    [title release]; title = [name copy];
+    [about release]; about = [what copy];
+    [under release]; under = [line copy];
+    scale = textScale;
+    laidWidth = -1;
+    [scene update];
+}
+- (CGFloat)layoutWidth:(CGFloat)width draw:(BOOL)draw {
+    LMPalette p = LMPaletteCurrent();
+    BOOL right = LMViewIsRTL(self);
+    CGFloat first = LMTypeLabelHeight*scale, second = LMTypeCaptionHeight*scale;
+    if (!draw) return first+second;
+    NSRect b = [self bounds], line = NSMakeRect(0,floor((NSHeight(b)-first-second)/2),width,first);
+    NSTextAlignment side = right ? NSRightTextAlignment : NSLeftTextAlignment;
+    CGFloat w = [title length] ? MIN(width,ceil(LMSceneTextWidth(title,LMTypeLabelSize*scale,YES))+LMSpace3) : 0;
+    LAText(title,LMLogicalRect(b,NSMakeRect(0,NSMinY(line),w,first),right),LMTypeLabelSize*scale,YES,p.ink,side);
+    LAText(about,LMLogicalRect(b,NSMakeRect(w,NSMinY(line),MAX(0,width-w),first),right),LMTypeCaptionSize*scale,NO,p.muted,side);
+    LAText(under,NSMakeRect(0,NSMaxY(line),width,second),LMTypeCaptionSize*scale,NO,p.muted,side);
+    return first+second;
+}
+@end
+
+// The sections of System under each other. A folded one keeps its heading, and nothing is read for it.
+@interface LASystemPage : NSView {
+    LAMonitor *owner;
+    LMDisclosureRow *heads[LASectionCount];
+    LAStats *parts[LASectionCount];
+    BOOL open[LASectionCount];
+    CGFloat scale;
+}
+- (id)initWithOwner:(LAMonitor *)monitor;
+- (void)update:(LAProcSampler *)sample scale:(CGFloat)size fahrenheit:(BOOL)fahrenheit slowed:(BOOL)slowed;
+- (void)refreshAppearance;
+- (LAProcSampler *)sample;
+- (LANeeds)needs;
+- (BOOL)isOpen:(LASection)section;
+- (void)setOpen:(BOOL)flag section:(LASection)section;
+- (CGFloat)heightForWidth:(CGFloat)width;
+- (void)arrange;
+- (CGFloat)topOf:(LASection)section;
+- (LASection)sectionAt:(CGFloat)y;
+- (NSView *)firstHeading;
+- (void)scrollFor:(unichar)c;
+@end
+@implementation LASystemPage
+- (id)initWithOwner:(LAMonitor *)monitor {
+    if (!(self = [super initWithFrame:NSZeroRect])) return nil;
+    owner = monitor;
+    scale = 1;
+    NSArray *folded = [[NSUserDefaults standardUserDefaults] stringArrayForKey:@"SystemFolded"];
+    for (int i=LAProcessor;i<LASectionCount;i++) {
+        open[i] = ![folded containsObject:LASectionNames[i]];
+        heads[i] = [[[LMDisclosureRow alloc] initWithFrame:NSZeroRect] autorelease];
+        [heads[i] setTag:i];
+        [heads[i] setTarget:self]; [heads[i] setAction:@selector(toggle:)];
+        [heads[i] setExpanded:open[i]];
+        [heads[i] setSpoken:LASectionNames[i] help:nil];
+        [self addSubview:heads[i]];
+        parts[i] = [[[LAStats alloc] initWithSection:i] autorelease];
+        [parts[i] setHidden:!open[i]];
+        [self addSubview:parts[i]];
+    }
+    return self;
+}
+- (BOOL)isFlipped { return YES; }
+- (BOOL)isOpaque { return YES; }
+- (LAProcSampler *)sample { return [parts[LAProcessor] sample]; }
+- (void)refreshAppearance {
+    NSDictionary *look = [NSDictionary dictionaryWithObjectsAndKeys:LMFont(LMTypeHeadingSize*scale,YES),NSFontAttributeName,
+        LMRawColor(LMPaletteCurrent().ink),NSForegroundColorAttributeName,nil];
+    for (int i=LAProcessor;i<LASectionCount;i++) {
+        [heads[i] setTextScale:scale];
+        [heads[i] setLabel:[[[NSAttributedString alloc] initWithString:LASectionNames[i] attributes:look] autorelease]
+            suffix:nil trailing:nil];
+        [heads[i] setNeedsDisplay:YES];
+        [parts[i] setNeedsDisplay:YES];
+    }
+    [self setNeedsDisplay:YES];
+}
+- (void)update:(LAProcSampler *)sample scale:(CGFloat)size fahrenheit:(BOOL)fahrenheit slowed:(BOOL)slowed {
+    if (size != scale) { scale = size; [self refreshAppearance]; }
+    [parts[LATemperatures] setSlowed:slowed];
+    for (int i=LAProcessor;i<LASectionCount;i++)
+        if (open[i] || i == LAProcessor) [parts[i] update:sample scale:scale fahrenheit:fahrenheit];
+}
+- (LANeeds)needs {
+    LANeeds all = 0;
+    for (int i=LAProcessor;i<LASectionCount;i++) if (open[i]) all |= sectionNeeds[i];
+    return all;
+}
+- (BOOL)isOpen:(LASection)section { return open[section]; }
+- (void)setOpen:(BOOL)flag section:(LASection)section {
+    if (open[section] == flag) return;
+    open[section] = flag;
+    [heads[section] setExpanded:flag];
+    [parts[section] setHidden:!flag];
+    NSMutableArray *folded = [NSMutableArray array];
+    for (int i=LAProcessor;i<LASectionCount;i++) if (!open[i]) [folded addObject:LASectionNames[i]];
+    [[NSUserDefaults standardUserDefaults] setObject:folded forKey:@"SystemFolded"];
+    [owner sectionToggled:section];
+}
+- (void)toggle:(id)sender { [self setOpen:!open[[sender tag]] section:[sender tag]]; }
+- (CGFloat)headHeight { return MAX([heads[LAProcessor] rowHeight],(CGFloat)LMSizeRow); }
+- (CGFloat)heightForWidth:(CGFloat)width {
+    CGFloat y = LMSpace2;
+    for (int i=LAProcessor;i<LASectionCount;i++)
+        y += [self headHeight]+LMSpace2+(open[i] ? [parts[i] heightForWidth:width] : 0);
+    return y;
+}
+// Called at every reading. A part that kept its place is not touched.
+- (void)arrange {
+    CGFloat width = NSWidth([self bounds]), y = LMSpace2, inset = LMPageInset(width)-LMSpace2;
+    BOOL moved = NO;
+    for (int i=LAProcessor;i<LASectionCount;i++) {
+        NSRect head = NSMakeRect(inset,y,MAX(0,width-2*inset),[self headHeight]);
+        if (!NSEqualRects([heads[i] frame],head)) { [heads[i] setFrame:head]; moved = YES; }
+        y = NSMaxY(head);
+        CGFloat height = open[i] ? [parts[i] heightForWidth:width] : 0;
+        NSRect part = NSMakeRect(0,y,width,height);
+        if (open[i] && !NSEqualRects([parts[i] frame],part)) { [parts[i] setFrame:part]; moved = YES; }
+        y += height+LMSpace2;
+    }
+    if (moved) [self setNeedsDisplay:YES];
+}
+- (void)setFrameSize:(NSSize)size { [super setFrameSize:size]; [self arrange]; }
+- (CGFloat)topOf:(LASection)section { return section == LAProcessor ? 0 : NSMinY([heads[section] frame])-LMSpace1; }
+- (LASection)sectionAt:(CGFloat)y {
+    LASection found = LAProcessor;
+    for (int i=LAProcessor;i<LASectionCount;i++) if ([self topOf:i] <= y+1) found = i;
+    return found;
+}
+- (NSView *)firstHeading { return heads[LAProcessor]; }
+- (void)drawRect:(NSRect)dirty {
+    LMPalette p = LMPaletteCurrent();
+    LAFill(dirty,p.canvas);
+    CGFloat inset = LMPageInset(NSWidth([self bounds]));
+    for (int i=LAProcessor+1;i<LASectionCount;i++)
+        LAFill(NSMakeRect(inset,round(NSMinY([heads[i] frame]))-LMSpace1,MAX(0,NSWidth([self bounds])-2*inset),LMStrokeRule),p.border);
+}
+- (void)scrollFor:(unichar)c {
+    NSRect visible = [self visibleRect];
+    CGFloat page = LMScrollPageFraction*NSHeight(visible), y = NSMinY(visible);
+    switch (c) {
+        case NSPageDownFunctionKey: y += page; break;
+        case NSPageUpFunctionKey: y -= page; break;
+        case NSDownArrowFunctionKey: y += LMScrollWheelStep; break;
+        case NSUpArrowFunctionKey: y -= LMScrollWheelStep; break;
+        case NSHomeFunctionKey: y = 0; break;
+        case NSEndFunctionKey: y = NSHeight([self bounds]); break;
+    }
+    [self scrollPoint:NSMakePoint(0,MAX(0,MIN(y,NSHeight([self bounds])-NSHeight(visible))))];
+}
+// The headings hand their keys on: Left and Right fold and open the one that has the keyboard.
+- (void)keyDown:(NSEvent *)event {
+    NSString *key = [event charactersIgnoringModifiers];
+    unichar c = [key length] ? [key characterAtIndex:0] : 0;
+    id focus = [[self window] firstResponder];
+    if ((c == NSLeftArrowFunctionKey || c == NSRightArrowFunctionKey) && [focus isKindOfClass:[LMDisclosureRow class]]) {
+        [self setOpen:(c == NSRightArrowFunctionKey) ^ [owner isRightToLeft] section:[focus tag]];
+        return;
+    }
+    if (c == NSUpArrowFunctionKey || c == NSDownArrowFunctionKey || c == NSPageUpFunctionKey || c == NSPageDownFunctionKey ||
+        c == NSHomeFunctionKey || c == NSEndFunctionKey) { [self scrollFor:c]; return; }
+    [super keyDown:event];
+}
+@end
+
+// The index of System: a section and the one figure that stands for it. Choosing one goes there and opens it.
+@interface LASectionIndex : LAList {
+    LAProcSampler *sample;
+    BOOL fahrenheit;
+}
+- (void)update:(LAProcSampler *)reading scale:(CGFloat)size target:(CGFloat)height fahrenheit:(BOOL)unit;
+- (void)follow:(LASection)section;
+@end
+@implementation LASectionIndex
+- (id)initWithOwner:(LAMonitor *)monitor {
+    if ((self = [super initWithOwner:monitor])) {
+        rows = [[NSArray alloc] initWithObjects:LASectionNames+LAProcessor count:LASectionCount-LAProcessor];
+        [rowSelection publish:rows];
+        [rowSelection setIndexes:[NSIndexSet indexSetWithIndex:0]];
+    }
+    return self;
+}
+- (void)dealloc { [sample release]; [super dealloc]; }
+- (NSString *)accessibilityLabel { return @"Sections of System"; }
+- (NSString *)figureAt:(NSUInteger)i {
+    LASection section = i+LAProcessor;
+    BOOL open = [[owner system] isOpen:section];
+    return open || section == LAProcessor || section == LAMemory ? LASectionHeadline(sample,section,fahrenheit) : nil;
+}
+- (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i {
+    if (i >= [rows count]) return nil;
+    NSString *figure = [self figureAt:i];
+    return [NSString stringWithFormat:@"%@, %@%@%@",[rows objectAtIndex:i],figure ?: @"",figure ? @", " : @"",
+        [[owner system] isOpen:i+LAProcessor] ? @"expanded" : @"collapsed"];
+}
+- (void)update:(LAProcSampler *)reading scale:(CGFloat)size target:(CGFloat)height fahrenheit:(BOOL)unit {
+    [reading retain]; [sample release]; sample = reading;
+    fahrenheit = unit;
+    scale = size;
+    rowHeight = MAX(height,ceil(LMSizeRow*scale));
+    [self fitRows];
+    [scene update];
+}
+- (void)follow:(LASection)section {
+    NSIndexSet *now = [NSIndexSet indexSetWithIndex:section-LAProcessor];
+    if ([[rowSelection indexes] isEqual:now]) return;
+    [rowSelection setIndexes:now];
+    [scene update];
+    LMAccessibilityCollectionDidChange(self);
+}
+- (BOOL)selectRow:(NSUInteger)i {
+    if (i == NSNotFound || ![super selectRow:i]) return NO;
+    NSMenuItem *choice = [[[NSMenuItem alloc] initWithTitle:@"" action:NULL keyEquivalent:@""] autorelease];
+    [choice setTag:i+LAProcessor];
+    [owner showSection:choice];
+    return YES;
+}
+- (void)keyDown:(NSEvent *)event {
+    NSString *key = [event charactersIgnoringModifiers];
+    unichar c = [key length] ? [key characterAtIndex:0] : 0;
+    NSUInteger i = [rowSelection focusIndex];
+    if ((c == NSLeftArrowFunctionKey || c == NSRightArrowFunctionKey) && i < [rows count]) {
+        [[owner system] setOpen:(c == NSRightArrowFunctionKey) ^ [owner isRightToLeft] section:i+LAProcessor];
+        return;
+    }
+    if (c == NSPageDownFunctionKey || c == NSPageUpFunctionKey) { [[owner system] scrollFor:c]; return; }
+    [super keyDown:event];
+}
+- (void)composeRow:(NSUInteger)i inRect:(NSRect)row palette:(LMPalette)p rtl:(BOOL)rtl {
+    NSRect line = NSInsetRect(row,LMSpace4,0);
+    NSString *figure = [self figureAt:i];
+    CGFloat w = figure ? ceil(LMSceneTextWidth(figure,LMTypeCaptionSize*scale,NO))+LMSpace2 : 0;
+    NSRect name = line;
+    name.size.width = MAX(0,NSWidth(line)-w);
+    if (rtl) name.origin.x += w;
+    BOOL open = [[owner system] isOpen:i+LAProcessor];
+    LAText([rows objectAtIndex:i],name,LMTypeLabelSize*scale,NO,open ? p.ink : p.muted,
+        rtl ? NSRightTextAlignment : NSLeftTextAlignment);
+    LAText(figure,line,LMTypeCaptionSize*scale,NO,p.muted,rtl ? NSLeftTextAlignment : NSRightTextAlignment);
+}
+@end
+
+// GNUstep's own, which the theme calls too.
+@interface NSTextView (LACaret)
+- (void)_stopInsertionTimer;
+@end
+
 @implementation LAMonitor
 - (BOOL)isFlipped { return YES; }
+- (BOOL)isOpaque { return YES; }
 - (BOOL)hasActiveOverlay { return popup != nil || review != nil; }
 - (BOOL)isRightToLeft { return rtl; }
 - (NSUserInterfaceLayoutDirection)userInterfaceLayoutDirection {
@@ -933,10 +1395,11 @@ static const NSTimeInterval kPointerRest = 4;
 }
 - (void)dealloc {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
-    [forwardProcessKey release];
-    [sample release]; [detail release]; [detailKey release];
-    [recorder release]; [services release]; [model release];
+    [forwardProcessKey release]; [outline release];
+    [sample release]; [listed release]; [detail release]; [detailKey release];
+    [recorder release]; [services release]; [units release]; [unitsDate release]; [model release];
     [worker release]; [review release]; [receipt release]; [message release];
+    [restricted release]; [restriction release];
     [super dealloc];
 }
 - (LABarButton *)button:(NSString *)label action:(SEL)action tag:(NSInteger)tag {
@@ -963,10 +1426,16 @@ static const NSTimeInterval kPointerRest = 4;
 - (void)choices:(NSMenu *)menu action:(SEL)selector {
     BOOL isSort = sel_isEqual(selector, @selector(sort:)), isMode = sel_isEqual(selector, @selector(mode:));
     BOOL isServiceScope = sel_isEqual(selector, @selector(serviceScope:));
-    int count = isSort ? ColumnCount : isMode ? ModeCount : isServiceScope ? ServiceScopeCount : 3;
-    for (int i=0;i<count;i++) {
-        NSString *name = isSort ? columns[i] : isMode ? modes[i] : isServiceScope ? serviceScopes[i] : scopes[i];
-        [self add:name to:menu action:selector key:isMode ? [NSString stringWithFormat:@"%d",i+1] : @"" tag:i];
+    BOOL isSection = sel_isEqual(selector, @selector(showSection:));
+    int count = isSort ? ColumnCount : isMode ? ModeCount : isServiceScope ? ServiceScopeCount :
+        isSection ? LASectionCount : 3;
+    if (isSort) [self add:@"Apps First" to:menu action:selector key:@"A" tag:AppsFirst];
+    for (int i=isSection ? LAProcessor : 0;i<count;i++) {
+        NSString *name = isSort ? columns[i] : isMode ? modes[i] : isServiceScope ? serviceScopes[i] :
+            isSection ? LASectionNames[i] : scopes[i];
+        NSString *key = isMode ? [NSString stringWithFormat:@"%d",i+1] : !isSort ? @"" :
+            i == LASortByCPU ? @"U" : i == LASortByMemory ? @"R" : i == LASortByPower ? @"B" : @"";
+        [self add:name to:menu action:selector key:key tag:i];
     }
 }
 - (void)menu:(LMBarButton *)sender {
@@ -978,18 +1447,53 @@ static const NSTimeInterval kPointerRest = 4;
     }
     NSMenu *menu = [[[NSMenu alloc] initWithTitle:[sender command]] autorelease];
     SEL sel = sender==modeMenu ? @selector(mode:) : sender==sortMenu ? @selector(sort:) :
-        mode==Services ? @selector(serviceScope:) : @selector(scope:);
+        mode==Services ? @selector(serviceScope:) : mode==System ? @selector(showSection:) : @selector(scope:);
     [self choices:menu action:sel];
     [menu update];
-    // A live clip view can repaint over the theme's in-window menu. Leave
-    // the visible snapshot in place until that particular overlay closes.
-    NSView *previous = [[self subviews] lastObject];
+    menuDue = YES;
     [sender showMenu:menu];
-    NSView *top = [[self subviews] lastObject];
-    if (top != previous) popup = top;
+    menuDue = NO;
+}
+// A live clip view can repaint over the theme's in-window menu. Leave the
+// visible snapshot in place until that particular overlay closes.
+- (void)didAddSubview:(NSView *)view {
+    [super didAddSubview:view];
+    if (menuDue) { popup = view; menuDue = NO; }
+}
+// For the row that is selected: in the list, and on Shift+F10.
+- (NSMenu *)processMenu {
+    NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"Process"] autorelease];
+    LAProcessEntry *row = [list selected];
+    if (displayMode == LAProcessListApps && [row isGroup])
+        [self add:[outline isOpen:row] ? @"Hide Its Processes" : @"Show Its Processes" to:menu action:@selector(toggleChosen:) key:@"" tag:0];
+    [self add:@"Details" to:menu action:@selector(toggleDetail:) key:@"" tag:0];
+    [self add:@"Copy Info" to:menu action:@selector(copyInfo:) key:@"" tag:0];
+    [self add:@"Select Parent Process" to:menu action:@selector(selectParent:) key:@"" tag:0];
+    [menu addItem:[NSMenuItem separatorItem]];
+    [self add:@"Suspend Process" to:menu action:@selector(toggleSuspend:) key:@"" tag:0];
+    [self priorities:LMSubmenu(menu,@"Priority")];
+    [menu addItem:[NSMenuItem separatorItem]];
+    [self add:@"Quit…" to:menu action:@selector(signal:) key:@"" tag:SIGTERM];
+    [self add:@"Force Quit…" to:menu action:@selector(signal:) key:@"" tag:SIGKILL];
+    [menu update];
+    menuDue = YES;
+    // Nothing may come of it, as when it was asked for by an assistive program.
+    [self performSelector:@selector(menuPassed) withObject:nil afterDelay:0];
+    return menu;
+}
+- (void)menuPassed { menuDue = NO; }
+- (void)priorities:(NSMenu *)priority {
+    [self add:@"High" to:priority action:@selector(setNice:) key:@"" tag:-5];
+    [self add:@"Normal" to:priority action:@selector(setNice:) key:@"" tag:0];
+    [self add:@"Low" to:priority action:@selector(setNice:) key:@"" tag:10];
+    [self add:@"Lowest" to:priority action:@selector(setNice:) key:@"" tag:19];
 }
 - (void)willRemoveSubview:(NSView *)view {
-    if (view==popup) popup = nil;
+    if (view==popup) {
+        popup = nil;
+        // The view may have been chosen in it, and nothing is read while one is open.
+        [self performSelector:@selector(readMissing) withObject:nil afterDelay:0];
+    }
     [super willRemoveSubview:view];
 }
 - (void)installMenu {
@@ -1002,8 +1506,12 @@ static const NSTimeInterval kPointerRest = 4;
     [view addItem:[NSMenuItem separatorItem]];
     [self add:@"Process Details" to:view action:@selector(toggleDetail:) key:@"i" tag:0];
     [self add:@"Reset Details Pane" to:view action:@selector(resetDetail:) key:@"" tag:0];
-    [self add:@"Process Tree" to:view action:@selector(toggleTree:) key:@"t" tag:0];
-    [self add:@"Group by App" to:view action:@selector(toggleGroup:) key:@"g" tag:0];
+    [self add:@"Show Summary" to:view action:@selector(toggleSummary:) key:@"" tag:0];
+    [self choices:LMSubmenu(view,@"Section") action:@selector(showSection:)];
+    [view addItem:[NSMenuItem separatorItem]];
+    [self add:@"Group by App" to:view action:@selector(arrange:) key:@"g" tag:LAProcessListApps];
+    [self add:@"Flat List" to:view action:@selector(arrange:) key:@"" tag:LAProcessListFlat];
+    [self add:@"Process Tree" to:view action:@selector(arrange:) key:@"t" tag:LAProcessListTree];
     [self choices:LMSubmenu(view,@"Filter") action:@selector(scope:)];
     [self choices:LMSubmenu(view,@"Sort By") action:@selector(sort:)];
     NSMenu *tempUnit = LMSubmenu(view,@"Temperature Unit");
@@ -1031,28 +1539,49 @@ static const NSTimeInterval kPointerRest = 4;
     [self add:@"Copy Info" to:process action:@selector(copyInfo:) key:@"" tag:0];
     [process addItem:[NSMenuItem separatorItem]];
     [self add:@"Suspend Process" to:process action:@selector(toggleSuspend:) key:@"" tag:0];
-    NSMenu *priority = LMSubmenu(process,@"Priority");
-    [self add:@"High" to:priority action:@selector(setNice:) key:@"" tag:-5];
-    [self add:@"Normal" to:priority action:@selector(setNice:) key:@"" tag:0];
-    [self add:@"Low" to:priority action:@selector(setNice:) key:@"" tag:10];
-    [self add:@"Lowest" to:priority action:@selector(setNice:) key:@"" tag:19];
+    [self priorities:LMSubmenu(process,@"Priority")];
     [process addItem:[NSMenuItem separatorItem]];
     [self add:@"Quit Process…" to:process action:@selector(signal:) key:@"k" tag:SIGTERM];
     [self add:@"Force Quit Process…" to:process action:@selector(signal:) key:@"K" tag:SIGKILL];
 }
+// Why the selected process can't be signaled, or nil. Telling asks the system
+// about its parents, and every item of the menus wants to know.
+- (NSString *)restriction {
+    LAProcessEntry *entry = [list selected];
+    if (entry != restricted) {
+        [restricted release]; restricted = [entry retain];
+        [restriction release];
+        LAProcessEntry *one = [self acted];
+        restriction = [(one || !entry ? [one signalRestriction] : [entry rowKind] == LARowKernel
+            ? @"Kernel threads are part of the system and can’t be stopped."
+            : @"These programs were started separately. Open the row and choose one.") copy];
+    }
+    return restriction;
+}
+// What Quit is about: an app's main process ends the rest of it.
+- (LAProcessEntry *)acted { return [[list selected] mainProcess]; }
+- (LAOutline *)outline { return outline; }
+- (LASystemPage *)system { return system; }
 - (BOOL)validateMenuItem:(id)item {
     if (review) return NO;
     SEL action = [item action];
-    BOOL procMode = mode != Resources && mode != Services;
-    BOOL liveProcess = procMode && ![self isViewingHistory] && [list selected] && ![[list selected] signalRestriction];
+    BOOL procMode = mode == Processes;
+    BOOL liveProcess = procMode && ![self isViewingHistory] && [list selected] && ![self restriction];
     if (sel_isEqual(action, @selector(mode:))) [item setState:[item tag]==mode];
-    if (sel_isEqual(action, @selector(scope:))) { [item setState:[item tag]==scope]; return mode!=Services; }
+    if (sel_isEqual(action, @selector(scope:))) { [item setState:[item tag]==scope]; return procMode; }
     if (sel_isEqual(action, @selector(serviceScope:))) [item setState:[item tag]==serviceScope];
-    if (sel_isEqual(action, @selector(sort:))) { [item setState:[item tag]==sort]; return mode!=Services; }
+    if (sel_isEqual(action, @selector(sort:))) {
+        BOOL first = appsFirst && displayMode == LAProcessListApps;
+        [item setState:[item tag] == (first ? AppsFirst : (int)sort)];
+        return procMode && ([item tag] != AppsFirst || displayMode == LAProcessListApps);
+    }
     if (sel_isEqual(action, @selector(interval:))) [item setState:[item tag]==round(interval*1000)];
     if (sel_isEqual(action, @selector(temperatureUnit:))) [item setState:([item tag]==1)==useFahrenheit];
-    if (sel_isEqual(action, @selector(toggleTree:))) { [item setState:displayMode==LAProcessListTree]; return mode!=Services; }
-    if (sel_isEqual(action, @selector(toggleGroup:))) { [item setState:displayMode==LAProcessListGrouped]; return mode!=Services; }
+    if (sel_isEqual(action, @selector(arrange:))) { [item setState:[item tag]==displayMode]; return procMode; }
+    if (sel_isEqual(action, @selector(toggleSummary:))) {
+        [item setState:!summaryFolded];
+        return procMode && ![summaryRow isHidden];
+    }
     if (sel_isEqual(action, @selector(unloadModel:))) return ![unload isHidden] && [unload isEnabled];
     if (sel_isEqual(action, @selector(pause:))) [item setTitle:paused ? @"Resume Updates" : @"Pause Updates"];
     if (sel_isEqual(action, @selector(stepBack:))) return [recorder count] > 1 && (recorderIndex == NSNotFound || recorderIndex > 0);
@@ -1061,8 +1590,9 @@ static const NSTimeInterval kPointerRest = 4;
     if (sel_isEqual(action, @selector(copyReport:)) || sel_isEqual(action, @selector(exportSnapshot:))) return sample != nil;
     if (sel_isEqual(action, @selector(toggleSuspend:))) {
         [item setTitle:[[list selected] stateChar]=='T' ? @"Resume Process" : @"Suspend Process"];
-        return liveProcess;
+        return liveProcess && ![[list selected] isGroup];
     }
+    if (sel_isEqual(action, @selector(setNice:)) && [[list selected] isGroup]) { [item setState:NO]; return NO; }
     if (sel_isEqual(action, @selector(setNice:))) {
         LAProcessEntry *e = [list selected];
         if (e) {
@@ -1097,9 +1627,13 @@ static const NSTimeInterval kPointerRest = 4;
         [super userInterfaceLayoutDirection]==NSUserInterfaceLayoutDirectionRightToLeft;
     interval = [defaults doubleForKey:@"Interval"];
     if (!(interval>=.25 && interval<=10)) interval = 2;
-    if ([defaults boolForKey:@"GroupByApp"]) displayMode = LAProcessListGrouped;
-    else if ([defaults boolForKey:@"TreeView"]) displayMode = LAProcessListTree;
-    else displayMode = LAProcessListFlat;
+    // "TreeView" is from before the list had apps.
+    NSString *arranged = [[defaults stringForKey:@"ProcessList"] lowercaseString];
+    displayMode = [arranged isEqual:@"flat"] ? LAProcessListFlat : [arranged isEqual:@"tree"] ||
+        (![arranged length] && [defaults boolForKey:@"TreeView"]) ? LAProcessListTree : LAProcessListApps;
+    outline = [LAOutline new];
+    appsFirst = YES;
+    summaryFolded = [defaults boolForKey:@"SummaryFolded"];
     NSString *tempPref = [defaults stringForKey:@"TemperatureUnit"];
     // Until someone chooses in the View menu, the unit of the place: Fahrenheit in the United States.
     useFahrenheit = [tempPref length] ? [tempPref isEqualToString:@"F"] || [@"fahrenheit" isEqualToString:[tempPref lowercaseString]]
@@ -1107,9 +1641,7 @@ static const NSTimeInterval kPointerRest = 4;
     recorder = [NSMutableArray new];
     recorderIndex = NSNotFound;
     target = MAX(touch ? LMSizeTouchTarget : LMSizeTarget,ceil(LMTypeLabelHeight*scale)+LMSpace3);
-    NSString *initial = [[defaults stringForKey:@"View"] lowercaseString];
-    mode = [initial isEqual:@"processes"] ? Processes : [initial isEqual:@"resources"] ? Resources :
-        [initial isEqual:@"services"] ? Services : Overview;
+    mode = MAX(0,modeNamed([defaults stringForKey:@"View"]));
     worker = [NSOperationQueue new];
     [worker setMaxConcurrentOperationCount:1];
     [self installMenu];
@@ -1127,18 +1659,22 @@ static const NSTimeInterval kPointerRest = 4;
     }
     modeMenu = [self button:@"View" action:@selector(menu:) tag:0];
     [modeMenu setOutlined:YES];
+    [modeMenu setOpensMenu:YES];
     pause = [self button:@"Pause" action:@selector(pause:) tag:0];
     [pause setOutlined:YES];
-    refresh = [self button:@"Refresh" action:@selector(refresh:) tag:0];
-    [refresh setOutlined:YES];
-    overview = [[[LAStats alloc] initWithFrame:NSZeroRect] autorelease];
-    [self addSubview:overview];
+    summaryRow = [[[LMDisclosureRow alloc] initWithFrame:NSZeroRect] autorelease];
+    [summaryRow setTarget:self]; [summaryRow setAction:@selector(toggleSummary:)];
+    [summaryRow setSpoken:@"Summary" help:nil];
+    [self addSubview:summaryRow];
+    summary = [[[LAStats alloc] initWithSection:LASummary] autorelease];
+    [self addSubview:summary];
     search = [[[LMBarField alloc] initWithFrame:NSMakeRect(0,0,LMLayoutListMin,target)] autorelease];
     [search setToolTip:@"Find processes by name, user, command or PID (Ctrl+F)"];
     [[search cell] setPlaceholderString:@"Find processes"];
     [search setFont:LMFont(LMTypeLabelSize*scale,NO)];
     [search setDelegate:self]; [search setTarget:self]; [search setAction:@selector(submit:)];
     [[search cell] setScrollable:YES];
+    [search setSearchMode:YES]; [search setShowsClearButton:YES];
     [search setStringValue:[defaults stringForKey:@"Search"] ?: @""];
     [self addSubview:search];
     clear = [self button:@"Clear" action:@selector(clear:) tag:0];
@@ -1152,19 +1688,24 @@ static const NSTimeInterval kPointerRest = 4;
     inspect = [self button:@"Details" action:@selector(toggleDetail:) tag:0];
     [inspect setOutlined:YES];
     for (int i=0;i<ColumnCount;i++) titles[i] = [self button:columns[i] action:@selector(sort:) tag:i];
+    [titles[LASortByCPU] setToolTip:kCoreHint];
     list = [[[LAProcessList alloc] initWithOwner:self] autorelease];
     [list setDisplayMode:displayMode];
     listScroll = [self scroll:list];
     serviceHeader = [[[LAServiceHeader alloc] initWithFrame:NSZeroRect] autorelease];
+    [serviceHeader setToolTip:@"CPU of each service’s processes. 100% is one core in full use."];
     [self addSubview:serviceHeader];
     serviceList = [[[LAServiceList alloc] initWithOwner:self] autorelease];
     serviceScroll = [self scroll:serviceList];
     inspector = [[[LAInspector alloc] initWithFrame:NSZeroRect] autorelease];
     inspectorScroll = [self scroll:inspector];
-    resources = [[[LAStats alloc] initWithFrame:NSZeroRect] autorelease];
-    // Resources must accept keyboard focus before the first sample arrives.
-    [resources update:nil scale:scale expanded:YES fahrenheit:useFahrenheit];
-    resourcesScroll = [self scroll:resources];
+    index = [[[LASectionIndex alloc] initWithOwner:self] autorelease];
+    indexScroll = [self scroll:index];
+    system = [[[LASystemPage alloc] initWithOwner:self] autorelease];
+    systemScroll = [self scroll:system];
+    [[systemScroll contentView] setPostsBoundsChangedNotifications:YES];
+    chosen = [[[LAChosen alloc] initWithFrame:NSZeroRect] autorelease];
+    [self addSubview:chosen];
     copyInfo = [self button:@"Copy Info" action:@selector(copyInfo:) tag:0];
     [copyInfo setOutlined:YES];
     quit = [self button:@"Quit…" action:@selector(signal:) tag:SIGTERM];
@@ -1186,7 +1727,7 @@ static const NSTimeInterval kPointerRest = 4;
     [modelLabel setDrawsBackground:NO];
     [[modelLabel cell] setWraps:YES];
     [self addSubview:modelLabel];
-    status = [[[NSTextField alloc] initWithFrame:NSZeroRect] autorelease];
+    status = [[[LAStatusLine alloc] initWithFrame:NSZeroRect] autorelease];
     [status setEditable:NO]; [status setBezeled:NO]; [status setBordered:NO];
     [[status cell] setWraps:NO];
     [status setDrawsBackground:NO]; [status setFont:LMFont(LMTypeCaptionSize*scale,NO)];
@@ -1196,13 +1737,17 @@ static const NSTimeInterval kPointerRest = 4;
     NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
     [nc addObserver:self selector:@selector(appearance:) name:LMAppearanceDidChangeNotification object:nil];
     [nc addObserver:self selector:@selector(appearance:) name:GSThemeDidActivateNotification object:nil];
+    // The Wayland backend's notices. A backend that never posts them leaves the window in sight.
+    [nc addObserver:self selector:@selector(windowLeftScreens:) name:@"LumenWindowDidLeaveScreens" object:window];
+    [nc addObserver:self selector:@selector(windowEnteredScreens:) name:@"LumenWindowDidEnterScreens" object:window];
     [window setAutorecalculatesKeyViewLoop:YES];
-    [window setContentMinSize:NSMakeSize(ceil(LMLayoutCompactMin*scale),header+target*9+LMSpace10)];
+    [nc addObserver:self selector:@selector(systemScrolled:) name:NSViewBoundsDidChangeNotification
+        object:[systemScroll contentView]];
+    [window setContentMinSize:NSMakeSize(ceil(LMLayoutCompactMin*scale),header+target*11+LMSpace10)];
     [self appearance:nil];
     [window recalculateKeyViewLoop];
     [window makeKeyAndOrderFront:nil];
-    if (mode==Resources) [window makeFirstResponder:resources];
-    else [self focusSearch];
+    [window makeFirstResponder:[self mainView]];
     if (mode==Services) [self requestServices];
     [self interval:nil];
     [self refresh:nil];
@@ -1224,7 +1769,7 @@ static const NSTimeInterval kPointerRest = 4;
     [modelLabel setFont:LMFont(LMTypeLabelSize*scale,NO)];
     [modelLabel setTextColor:LMRawColor(p.ink)];
     for (NSView *view in [self subviews]) {
-        if ([view isKindOfClass:[LMBarButton class]]) {
+        if ([view isKindOfClass:[LABarButton class]]) {
             LMBarButton *button = (LMBarButton *)view;
             [button setFont:LMFont(LMTypeLabelSize*scale,NO)];
             [button configure:[button command] label:[button title] selected:[button accessibilitySelected] palette:p];
@@ -1234,50 +1779,82 @@ static const NSTimeInterval kPointerRest = 4;
     [listScroll setScrollTextScale:scale];
     [serviceScroll setScrollTextScale:scale];
     [inspectorScroll setScrollTextScale:scale];
-    [resourcesScroll setScrollTextScale:scale];
+    [systemScroll setScrollTextScale:scale];
+    [indexScroll setScrollTextScale:scale];
     [listScroll setBackgroundColor:LMRawColor(p.canvas)];
     [serviceScroll setBackgroundColor:LMRawColor(p.canvas)];
     [inspectorScroll setBackgroundColor:LMRawColor(p.windowBg)];
-    [resourcesScroll setBackgroundColor:LMRawColor(p.canvas)];
-    [overview update:sample scale:scale expanded:NO fahrenheit:useFahrenheit];
-    [resources update:sample scale:scale expanded:YES fahrenheit:useFahrenheit];
+    [systemScroll setBackgroundColor:LMRawColor(p.canvas)];
+    [indexScroll setBackgroundColor:LMRawColor(p.canvas)];
+    [summaryRow setTextScale:scale];
+    [summaryRow setLabel:[[[NSAttributedString alloc] initWithString:@"Summary" attributes:
+        [NSDictionary dictionaryWithObjectsAndKeys:LMFont(LMTypeLabelSize*scale,YES),NSFontAttributeName,
+            LMRawColor(p.ink),NSForegroundColorAttributeName,nil]] autorelease] suffix:nil trailing:nil];
+    [self updateSummary:[summary sample]];
+    [self updateSystem:[system sample]];
+    [system refreshAppearance];
+    [index setNeedsDisplay:YES];
     [inspector update:[list selected] detail:[self isViewingHistory] ? nil : detail scale:scale];
     [list setNeedsDisplay:YES];
     [serviceList setNeedsDisplay:YES];
     [serviceHeader setNeedsDisplay:YES];
     [scrubber setNeedsDisplay:YES];
+    [self setNeedsDisplay:YES];
     [self layout];
 }
+// What the view in front would show, had the held reading taken it.
+- (NSString *)missingText {
+    LANeeds missing = sample ? [self needs] & ~[sample needs] : 0;
+    return missing ? [@"Not read in this snapshot: " stringByAppendingString:LANamesOfNeeds(missing)] : nil;
+}
+- (LANeeds)needs {
+    return mode==System ? [system needs] : mode==Services ? serviceNeeds : listNeeds | (summaryOpen ? sectionNeeds[LASummary] : 0);
+}
+// Rows are not processes where apps have one row.
+- (NSUInteger)listedProcesses {
+    return displayMode == LAProcessListApps ? [outline matched] : [[list lumenAccessibilityItemIDs] count];
+}
+// When what stands still was true: for services the older of their list and their figures.
+- (NSDate *)heldDate {
+    if (mode==Services && servicesLoaded)
+        return [unitsDate earlierDate:[NSDate dateWithTimeIntervalSince1970:servicesWall]];
+    return [NSDate dateWithTimeIntervalSince1970:[sample sampleWallTime]];
+}
 - (void)status {
-    NSString *text = !sample ? @"Reading processes…" : [NSString stringWithFormat:
-        @"%lu of %lu processes   ·   %lu threads   ·   %@   ·   Every %g s",
-        (unsigned long)[[list lumenAccessibilityItemIDs] count],(unsigned long)[sample totalProcesses],
-        (unsigned long)[sample totalThreads],[LAProcSampler formatUptime:[sample uptimeSeconds]],interval];
-    if (NSWidth([status frame]) < LMLayoutListMax*scale && sample)
-        text = [NSString stringWithFormat:@"%lu of %lu processes   ·   %lu threads",
-            (unsigned long)[[list lumenAccessibilityItemIDs] count],(unsigned long)[sample totalProcesses],
-            (unsigned long)[sample totalThreads]];
-    if (mode==Resources) text = [NSString stringWithFormat:@"Last %lu sample%@   ·   Every %g s",
-        (unsigned long)[sample historyCount],[sample historyCount] == 1 ? @"" : @"s",interval];
+    NSString *text = !sample ? @"Reading processes…" :
+        LAProcessStatus(sample,[self listedProcesses],interval,NSWidth([status frame]) < LMLayoutListMax*scale);
+    if (mode==System) text = LAHistoryStatus(sample,interval);
     else if (mode==Services) {
-        if (!servicesLoaded) text = @"Loading services…";
-        else if (![services count]) text = @"No services found";
-        else {
-            NSUInteger running = 0;
-            for (LAServiceEntry *e in services) if ([e isRunning]) running++;
-            text = [NSString stringWithFormat:@"%lu of %lu services   ·   %lu running",
-                (unsigned long)[[serviceList lumenAccessibilityItemIDs] count],
-                (unsigned long)[services count],(unsigned long)running];
-        }
+        text = LAServiceStatus(services,[[serviceList lumenAccessibilityItemIDs] count],servicesLoaded);
+        NSUInteger failed = 0;
+        for (LAServiceEntry *service in services) if ([service isFailed]) failed++;
+        if (failed) text = [NSString stringWithFormat:@"%lu failed   ·   %@",(unsigned long)failed,text];
+        // The list is older than the figures beside it. Standing still, one time is said for both.
+        if (servicesLoaded && !paused && !returned)
+            text = [text stringByAppendingFormat:@"   ·   %@",LAServiceRead(unitsDate)];
     }
+    NSString *missing = paused ? [self missingText] : nil;
+    if (missing) text = [NSString stringWithFormat:@"%@   ·   %@",missing,text];
+    // Figures that stand still say when they were true.
+    if (sample && (paused || returned)) text = [NSString stringWithFormat:@"Reading from %@   ·   %@",
+        LMFormatTime([self heldDate],nil,YES),text];
     if (paused) text = [@"Paused   ·   " stringByAppendingString:text];
-    if (unavailable) text = @"Processes can’t be read right now. Choose Refresh to try again.";
+    if (unavailable) text = @"Processes can’t be read right now. Choose View > Refresh Now to try again.";
     else if (message) text = message;
-    else if (![inspectorScroll isHidden] && mode!=Resources && mode!=Services && [[list selected] signalRestriction]) text = [[list selected] signalRestriction];
-    [status setTextColor:LMRawColor(unavailable || problem ? LMPaletteCurrent().critical : LMPaletteCurrent().muted)];
+    // Beside the commands there is no room for why they can't be used.
+    else if (mode==Processes && [chosen isHidden] && ![self isViewingHistory] && [self restriction]) text = [self restriction];
+    unsigned ink = unavailable || problem ? LMPaletteCurrent().critical : LMPaletteCurrent().muted;
+    if (ink != statusInk) { statusInk = ink; [status setTextColor:LMRawColor(ink)]; }
     if (![[status toolTip] isEqual:text]) [status setToolTip:text];
-    [status setStringValue:LMFit(text,NSWidth([status frame])-LMSpace2,
-        [NSDictionary dictionaryWithObject:[status font] forKey:NSFontAttributeName])];
+    NSString *shown = LMSceneFit(text,NSWidth([status frame])-LMSpace2,LMTypeCaptionSize*scale,NO,NULL);
+    if (![[status stringValue] isEqual:shown]) {
+        [status setStringValue:shown];
+        // With that other field about, the toolkit also holds this one for marked already and leaves it as it was.
+        [self setNeedsDisplayInRect:[status frame]];
+    }
+    // Every reading ends here. The figures it changed are read aloud from this
+    // one notice, also when no row moved. It costs nothing without a reader.
+    [[NSNotificationCenter defaultCenter] postNotificationName:LMAccessibilityCollectionChangedNotification object:self];
 }
 - (void)feedback:(NSString *)text error:(BOOL)error {
     [message release]; message = [text copy]; problem = error;
@@ -1292,14 +1869,18 @@ static const NSTimeInterval kPointerRest = 4;
     [self layout];
     resizingMonitor = NO;
     if ([focus isKindOfClass:[NSView class]] && [(NSView *)focus isHiddenOrHasHiddenAncestor] && !review)
-        [[self window] makeFirstResponder:mode==Resources ? (NSView *)resources :
-            mode==Services ? (NSView *)serviceList :
-            [listScroll isHidden] ? (NSView *)inspector : (NSView *)list];
+        [[self window] makeFirstResponder:[self mainView]];
+}
+// What the keyboard is on in the view in front, unless it was put elsewhere.
+- (NSView *)mainView {
+    if (mode==System) return [indexScroll isHidden] ? [system firstHeading] : (NSView *)index;
+    if (mode==Services) return serviceList;
+    return [listScroll isHidden] ? (NSView *)inspector : (NSView *)list;
 }
 - (void)drawRect:(NSRect)dirty {
     LMPalette p = LMPaletteCurrent();
     LAFill(dirty,p.windowBg);
-    if (mark && ![mark isHidden]) {
+    if (mark && ![mark isHidden] && [modeMenu isHidden]) {
         NSRect group = [tabs[0] frame];
         for (int i=1;i<ModeCount;i++) group = NSUnionRect(group, [tabs[i] frame]);
         if (!NSIsEmptyRect(group)) {
@@ -1312,6 +1893,12 @@ static const NSTimeInterval kPointerRest = 4;
         LAFill(NSMakeRect(0, topRuleY - LMStrokeRule, NSWidth([self bounds]), LMStrokeRule), p.border);
     if (footerRuleY > 0)
         LAFill(NSMakeRect(0, footerRuleY, NSWidth([self bounds]), LMStrokeRule), p.border);
+    if (actionRuleY > 0)
+        LAFill(NSMakeRect(0, actionRuleY, NSWidth([self bounds]), LMStrokeRule), p.border);
+    if (![indexScroll isHidden]) {
+        NSRect side = [indexScroll frame];
+        LAFill(NSMakeRect(rtl ? NSMinX(side)-LMStrokeRule : NSMaxX(side),NSMinY(side),LMStrokeRule,NSHeight(side)),p.border);
+    }
     if (dock && !NSIsEmptyRect(pane)) {
         CGFloat x = rtl ? NSMaxX(pane)-LMStrokeRule : NSMinX(pane);
         LAFill(NSMakeRect(x,NSMinY(pane),LMStrokeRule,NSHeight(pane)),p.border);
@@ -1327,12 +1914,55 @@ static const NSTimeInterval kPointerRest = 4;
     size.height = MAX(size.height,[doc heightForWidth:size.width]);
     if (!NSEqualSizes(size,[doc frame].size)) [doc setFrameSize:size];
 }
-- (void)layout {
+- (void)layoutRecorder:(CGFloat)bottom {
     LMPalette p = LMPaletteCurrent();
-    CGFloat w = NSWidth([self bounds]), h = NSHeight([self bounds]), gap = LMSpace2;
-    CGFloat inset = LMSpace4, y = header+gap;
-    CGFloat unit = ceil(LMSpace10*scale), tab = unit+LMSpace8*scale;
-    BOOL compact = w < ModeCount*tab+3*unit+2*inset+(ModeCount+1)*gap;
+    CGFloat w = NSWidth([self bounds]), h = NSHeight([self bounds]), gap = LMSpace2, inset = LMSpace4;
+    BOOL showRec = paused && [recorder count] > 1 && w >= 560*scale;
+    [stepBackBtn setHidden:!showRec];
+    [scrubber setHidden:!showRec];
+    [stepFwdBtn setHidden:!showRec];
+    [liveBtn setHidden:!showRec];
+    if (!showRec) {
+        [status setFrame:NSMakeRect(inset,bottom+gap,w-2*inset,h-bottom-gap)];
+        return;
+    }
+    NSUInteger recCount = [recorder count];
+    NSUInteger curIdx = (recorderIndex == NSNotFound || recorderIndex >= recCount) ? recCount - 1 : recorderIndex;
+    double latestTime = [[recorder lastObject] sampleWallTime];
+    double curTime = [[recorder objectAtIndex:curIdx] sampleWallTime];
+    double offset = (latestTime > curTime) ? (latestTime - curTime) : (double)(recCount - 1 - curIdx) * interval;
+    [scrubber updateCount:recCount index:curIdx offsetSeconds:offset scale:scale rtl:rtl];
+    CGFloat footerH = h - bottom;
+    CGFloat ctrlH = MAX(LMTypeBodyHeight*scale, MIN(target - LMSpace1, footerH - LMSpace1));
+    CGFloat ctrlY = bottom + floor((footerH - ctrlH) / 2);
+    CGFloat stepW = MAX(LMSizeTarget, ceil(LMSpace7*scale));
+    CGFloat liveW = MAX(ceil(56*scale), ceil(LMSpace10*scale));
+    CGFloat scrubW = MIN(230*scale, MAX(140*scale, floor(w * 0.22)));
+    CGFloat recW = stepW + LMSpace1 + scrubW + LMSpace1 + stepW + gap + liveW;
+    CGFloat rx = w - inset - recW;
+    [stepBackBtn configure:@"Step back (Ctrl+[)" label:@"<" selected:NO palette:p];
+    [stepFwdBtn configure:@"Step forward (Ctrl+])" label:@">" selected:NO palette:p];
+    [liveBtn configure:@"Jump to live (Ctrl+0)" label:@"Live" selected:![self isViewingHistory] palette:p];
+    [stepBackBtn setFrame:LMLogicalRect([self bounds], NSMakeRect(rx, ctrlY, stepW, ctrlH), rtl)];
+    [scrubber setFrame:LMLogicalRect([self bounds], NSMakeRect(rx + stepW + LMSpace1, ctrlY, scrubW, ctrlH), rtl)];
+    [stepFwdBtn setFrame:LMLogicalRect([self bounds], NSMakeRect(rx + stepW + LMSpace1 + scrubW + LMSpace1, ctrlY, stepW, ctrlH), rtl)];
+    [liveBtn setFrame:LMLogicalRect([self bounds], NSMakeRect(rx + recW - liveW, ctrlY, liveW, ctrlH), rtl)];
+    [stepBackBtn setEnabled:curIdx > 0];
+    [stepFwdBtn setEnabled:curIdx + 1 < recCount];
+    [liveBtn setEnabled:YES];
+    [status setFrame:LMLogicalRect([self bounds],
+        NSMakeRect(inset, bottom+gap, MAX(100*scale, w - 2*inset - recW - gap), h-bottom-gap), rtl)];
+}
+// The views, the search and what belongs to it: in one row, or in as many as the width takes. Returns the end.
+- (CGFloat)layoutBar {
+    LMPalette p = LMPaletteCurrent();
+    CGFloat w = NSWidth([self bounds]), gap = LMSpace2, inset = LMSpace4, y = header+gap;
+    CGFloat unit = ceil(LMSpace10*scale), tab = unit+LMSpace8*scale, action = unit+LMSpace4, filter = 2*unit+gap;
+    CGFloat least = LMLayoutNavigationMin*scale;
+    BOOL lists = mode != System, services_ = mode == Services;
+    BOOL compact = w < ModeCount*(tab+gap)+action+2*inset;
+    BOOL useful = services_ ? serviceScope!=ServiceScopeAll || [[search stringValue] length] :
+        scope || [[search stringValue] length];
     [modeMenu setHidden:!compact];
     [modeMenu configure:[@"View · " stringByAppendingString:modes[mode]] label:modes[mode] selected:YES palette:p];
     [self place:modeMenu x:inset y:y width:tab+gap];
@@ -1351,54 +1981,153 @@ static const NSTimeInterval kPointerRest = 4;
     animatingMark = NO;
     [pause configure:paused ? @"Resume updates (Ctrl+P)" : @"Pause updates (Ctrl+P)"
         label:paused ? @"Resume" : @"Pause" selected:paused palette:p];
-    CGFloat action = unit+LMSpace4;
-    [self place:pause x:w-inset-2*action-gap y:y width:action];
-    [self place:refresh x:w-inset-action y:y width:action];
-    y += target+gap;
-    topRuleY = y;
-    CGFloat bottom = h-MAX(target,LMTypeCaptionHeight*scale+LMSpace3);
-    footerRuleY = bottom;
-    BOOL showRec = paused && [recorder count] > 1 && w >= 560*scale;
-    [stepBackBtn setHidden:!showRec];
-    [scrubber setHidden:!showRec];
-    [stepFwdBtn setHidden:!showRec];
-    [liveBtn setHidden:!showRec];
-    if (showRec) {
-        NSUInteger recCount = [recorder count];
-        NSUInteger curIdx = (recorderIndex == NSNotFound || recorderIndex >= recCount) ? recCount - 1 : recorderIndex;
-        double latestTime = [[recorder lastObject] sampleWallTime];
-        double curTime = [[recorder objectAtIndex:curIdx] sampleWallTime];
-        double offset = (latestTime > curTime) ? (latestTime - curTime) : (double)(recCount - 1 - curIdx) * interval;
-        [scrubber updateCount:recCount index:curIdx offsetSeconds:offset scale:scale rtl:rtl];
-        CGFloat footerH = h - bottom;
-        CGFloat ctrlH = MAX(LMTypeBodyHeight*scale, MIN(target - LMSpace1, footerH - LMSpace1));
-        CGFloat ctrlY = bottom + floor((footerH - ctrlH) / 2);
-        CGFloat stepW = MAX(LMSizeTarget, ceil(LMSpace7*scale));
-        CGFloat liveW = MAX(ceil(56*scale), unit);
-        CGFloat scrubW = MIN(230*scale, MAX(140*scale, floor(w * 0.22)));
-        CGFloat recW = stepW + LMSpace1 + scrubW + LMSpace1 + stepW + gap + liveW;
-        CGFloat rx = w - inset - recW;
-        [stepBackBtn configure:@"Step back (Ctrl+[)" label:@"<" selected:NO palette:p];
-        [stepFwdBtn configure:@"Step forward (Ctrl+])" label:@">" selected:NO palette:p];
-        [liveBtn configure:@"Jump to live (Ctrl+0)" label:@"Live" selected:![self isViewingHistory] palette:p];
-        [stepBackBtn setFrame:LMLogicalRect([self bounds], NSMakeRect(rx, ctrlY, stepW, ctrlH), rtl)];
-        [scrubber setFrame:LMLogicalRect([self bounds], NSMakeRect(rx + stepW + LMSpace1, ctrlY, scrubW, ctrlH), rtl)];
-        [stepFwdBtn setFrame:LMLogicalRect([self bounds], NSMakeRect(rx + stepW + LMSpace1 + scrubW + LMSpace1, ctrlY, stepW, ctrlH), rtl)];
-        [liveBtn setFrame:LMLogicalRect([self bounds], NSMakeRect(rx + recW - liveW, ctrlY, liveW, ctrlH), rtl)];
-        [stepBackBtn setEnabled:curIdx > 0];
-        [stepFwdBtn setEnabled:curIdx + 1 < recCount];
-        [liveBtn setEnabled:YES];
-        CGFloat statusW = MAX(100*scale, w - 2*inset - recW - gap);
-        [status setFrame:LMLogicalRect([self bounds], NSMakeRect(inset, bottom+gap, statusW, h-bottom-gap), rtl)];
-    } else {
-        [status setFrame:NSMakeRect(inset,bottom+gap,w-2*inset,h-bottom-gap)];
+    [self place:pause x:w-inset-action y:y width:action];
+
+    CGFloat start = inset+(compact ? tab+2*gap : ModeCount*(tab+gap)+gap), end = w-inset-action-gap;
+    [search setHidden:!lists]; [sortMenu setHidden:mode != Processes];
+    [clear setHidden:!lists || !useful];
+    BOOL jump = mode == System && w < 800*scale;
+    [scopeMenu setHidden:!lists && !jump];
+    if (!lists) {
+        [scopeMenu configure:@"Go to a section" label:@"Go To" selected:NO palette:p];
+        [self place:scopeMenu x:start y:y width:MAX(1,MIN(filter,end-start))];
+        return y+target+gap;
     }
-    BOOL stats = mode==Resources;
-    BOOL isServices = mode==Services;
-    BOOL procUI = !stats && !isServices;
-    [resourcesScroll setHidden:!stats];
-    [overview setHidden:mode!=Overview];
-    BOOL visible = stats && !paused && model;
+    int menus = services_ ? 1 : 2;
+    CGFloat others = menus*(filter+gap)+action+gap;
+    if (end-start < least+others) {
+        y += target+gap;
+        start = inset; end = w-inset;
+    }
+    BOOL wrap = end-start < least+others;
+    CGFloat query = wrap ? end-start-(useful ? action+gap : 0) : MIN(LMLayoutDetailMin*scale,end-start-others);
+    [self place:search x:start y:y width:query];
+    CGFloat x = start+query+gap;
+    if (wrap) {
+        [self place:clear x:x y:y width:action];
+        y += target+gap;
+        x = inset;
+        filter = floor((w-2*inset-(menus-1)*gap)/menus);
+    } else [self place:clear x:x+menus*(filter+gap) y:y width:action];
+    [self place:scopeMenu x:x y:y width:filter];
+    [self place:sortMenu x:x+filter+gap y:y width:filter];
+    [search setToolTip:services_ ? @"Find services by name, scope, state or description (Ctrl+F)" :
+        @"Find processes by name, user, command or PID (Ctrl+F)"];
+    [[search cell] setPlaceholderString:services_ ? @"Find services" : @"Find processes"];
+    if (services_)
+        [scopeMenu configure:serviceScopes[serviceScope] label:serviceScopes[serviceScope]
+            selected:serviceScope!=ServiceScopeAll palette:p];
+    else [scopeMenu configure:scopes[scope] label:scopes[scope] selected:scope!=0 palette:p];
+    BOOL first = [self sortsAppsFirst];
+    NSString *order = first ? @"Apps first" : [NSString stringWithFormat:@"%@ %@",columns[sort],ascending ? @"↑" : @"↓"];
+    NSString *sortTitle = first ? @"Sorted with apps first" : [@"Sort by " stringByAppendingString:order];
+    CGFloat chevronReserve = LMSpace3 * MAX(1, scale) + 2 * LMSpace3;
+    BOOL shortSort = first || sort==LASortByCPUTime || sort==LASortByIO ||
+        ceil([LMFont(LMTypeLabelSize*scale, NO) widthOfString:sortTitle]) + chevronReserve > filter;
+    [sortMenu configure:sortTitle label:shortSort ? order : sortTitle selected:NO palette:p];
+    return y+target+gap;
+}
+- (BOOL)sortsAppsFirst { return appsFirst && displayMode == LAProcessListApps; }
+// The summary takes room the list can spare: five rows open, three as one line, and none in a window
+// smaller than that. Returns where the list begins.
+- (CGFloat)layoutSummary:(CGFloat)y above:(CGFloat)bottom {
+    CGFloat w = NSWidth([self bounds]), gap = LMSpace2, inset = LMSpace4;
+    BOOL processes = mode == Processes && (dock || !page);
+    CGFloat line = MAX([summaryRow rowHeight],target), room = bottom-y-target;
+    BOOL shown = processes && room-line >= 3*target;
+    CGFloat height = shown && w >= 2*LMLayoutListMin*scale ? [summary openHeightForWidth:w] : 0;
+    BOOL fits = height > 0 && room-line-height >= 5*target;
+    BOOL opens = fits && !summaryFolded, before = summaryOpen;
+    summaryOpen = opens;
+    [summary setOneLine:!opens];
+    [summaryRow setHidden:!shown];
+    [summary setHidden:!shown];
+    if (!shown) return y;
+    [summaryRow setExpanded:opens];
+    [summaryRow setShowsChevron:fits];
+    [summaryRow setEnabled:fits];
+    CGFloat label = ceil([summaryRow labelInset]+LMSceneTextWidth(@"Summary",LMTypeLabelSize*scale,YES))+LMSpace3;
+    NSRect head = NSMakeRect(inset-gap,y,opens ? w-2*(inset-gap) : label,line);
+    [summaryRow setFrame:LMLogicalRect([self bounds],head,rtl)];
+    [summary setFrame:opens ? NSMakeRect(0,y+line,w,height) :
+        LMLogicalRect([self bounds],NSMakeRect(NSMaxX(head)+gap,y,MAX(1,w-inset-NSMaxX(head)-gap),line),rtl)];
+    if (opens && !before) [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(readMissing) object:nil];
+    if (opens && !before) [self performSelector:@selector(readMissing) withObject:nil afterDelay:0];
+    return y+line+(opens ? height : 0);
+}
+// What is selected and what can be done with it, under the list. Returns the top of the bar.
+- (CGFloat)layoutActions:(CGFloat)bottom {
+    LMPalette p = LMPaletteCurrent();
+    BOOL processes = mode == Processes;
+    LABarButton *actions[] = {inspect,quit,force};
+    for (int i=0;i<3;i++) [actions[i] setHidden:!processes];
+    CGFloat w = NSWidth([self bounds]), gap = LMSpace2, inset = LMSpace4, unit = ceil(LMSpace10*scale);
+    BOOL narrow = w < LMLayoutInspectorOverlayMin*scale;
+    [chosen setHidden:!processes || narrow];
+    actionRuleY = 0;
+    if (!processes) return bottom;
+    CGFloat text = ceil((LMTypeLabelHeight+LMTypeCaptionHeight)*scale)+2*LMStrokeRule;
+    CGFloat top = bottom-MAX(target+2*gap,narrow ? 0 : text+gap), each = unit+ceil(LMSpace8*scale), x = w-inset-3*each-2*gap;
+    if (narrow) { each = floor((w-2*inset-2*gap)/3); x = inset; }
+    else [chosen setFrame:LMLogicalRect([self bounds],NSMakeRect(inset,top+LMStrokeRule,MAX(1,x-gap-inset),bottom-top-LMStrokeRule),rtl)];
+    for (int i=0;i<3;i++) [self place:actions[i] x:x+i*(each+gap) y:top+floor((bottom-top-target)/2) width:each];
+    BOOL detailVisible = dock ? [detailPane isOpen] : page;
+    [inspect setIcon:!dock && page ? LMIconBack : -1];
+    [inspect configure:@"Toggle process details (Ctrl+I)" label:!dock && page ? @"Back" : @"Details"
+        selected:detailVisible palette:p];
+    actionRuleY = top;
+    return top;
+}
+- (void)enableActions {
+    BOOL any = [list selected] != nil;
+    BOOL allowed = ![self isViewingHistory] && any && ![self restriction];
+    // At every reading. A button is drawn anew for being told what it is already.
+    LABarButton *buttons[] = {inspect,copyInfo,quit,force};
+    BOOL can[] = {any || ![inspectorScroll isHidden],any,allowed,allowed};
+    for (int i=0;i<4;i++) if ([buttons[i] isEnabled] != can[i]) [buttons[i] setEnabled:can[i]];
+}
+// Two lines: what it is, and why a command can't be used or whom it reaches.
+- (void)updateChosen {
+    LAProcessEntry *row = [list selected], *one = [self acted];
+    if (!row) { [chosen showTitle:nil about:@"Nothing is selected" under:nil scale:scale]; return; }
+    NSString *about, *under;
+    if ([row isGroup]) {
+        about = [NSString stringWithFormat:@"%lu processes",(unsigned long)[row groupMemberCount]];
+        if ([row mostly]) about = [about stringByAppendingFormat:@"   ·   %@",[row mostly]];
+        under = one ? [NSString stringWithFormat:@"Quit reaches its main process, PID %d",[one pid]] : @"";
+    } else {
+        about = [NSString stringWithFormat:@"PID %d   ·   %@",[row pid],[row user]];
+        if ([[row appGroup] caseInsensitiveCompare:[row name]] != NSOrderedSame)
+            about = [about stringByAppendingFormat:@"   ·   Part of %@",[row appGroup]];
+        under = [row commandLine];
+    }
+    if ([row isNotResponding]) about = [@"Not Responding   ·   " stringByAppendingString:about];
+    if ([self isViewingHistory]) under = @"This is an earlier reading. Choose Live to act on it.";
+    else if ([self restriction]) under = [self restriction];
+    [chosen showTitle:[row name] about:about under:under scale:scale];
+}
+- (void)layout {
+    LMPalette p = LMPaletteCurrent();
+    CGFloat w = NSWidth([self bounds]), h = NSHeight([self bounds]), gap = LMSpace2, inset = LMSpace4;
+    CGFloat bottom = h-MAX(target,LMTypeCaptionHeight*scale+LMSpace3);
+    BOOL isSystem = mode==System, isServices = mode==Services, isProcesses = mode==Processes;
+    CGFloat min = LMLayoutDetailMin*scale;
+    BOOL canDock = [detailPane canDockWithMinimum:min scale:scale];
+    if (dock && !canDock) {
+        NSResponder *focus = [[self window] firstResponder];
+        page = focus == inspector || focus == copyInfo;
+    }
+    dock = canDock;
+    CGFloat y = [self layoutBar];
+    topRuleY = y;
+    footerRuleY = bottom;
+    [self layoutRecorder:bottom];
+    bottom = [self layoutActions:bottom];
+
+    [systemScroll setHidden:!isSystem];
+    BOOL side = isSystem && w >= 800*scale;
+    [indexScroll setHidden:!side];
+    BOOL visible = isSystem && !paused && model;
     [modelLabel setHidden:!visible];
     [unload setHidden:!visible];
     if (visible) {
@@ -1416,46 +2145,22 @@ static const NSTimeInterval kPointerRest = 4;
             y:y+gap+(stacked ? textH+gap : floor((textH-target)/2)) width:buttonW];
         y += textH + 2*gap + (stacked ? target+gap : 0);
     }
-    if (stats) [self fit:resourcesScroll frame:NSMakeRect(0,y,w,bottom-y)];
-    if (mode==Overview) {
-        CGFloat height = [overview heightForWidth:w];
-        if (bottom-y-height < 5*target) height = 0;
-        [overview setFrame:NSMakeRect(0,y,w,height)];
-        y += height;
+    if (isSystem) {
+        CGFloat lead = side ? LMLayoutListMin*scale : 0;
+        if (side) {
+            NSRect r = LMLogicalRect([self bounds],NSMakeRect(0,y,lead,bottom-y),rtl);
+            if (!NSEqualRects([indexScroll frame],r)) [indexScroll setFrame:r];
+            [index fitRows];
+        }
+        [self fit:systemScroll frame:LMLogicalRect([self bounds],
+            NSMakeRect(side ? lead+LMStrokeRule : 0,y,w-(side ? lead+LMStrokeRule : 0),bottom-y),rtl)];
+        [system arrange];
+        // Beside a page that was scrolled without it.
+        BOOL appears = side && !sideShown;
+        sideShown = side;
+        if (appears) [self systemScrolled:nil];
     }
-    CGFloat filter = 2*unit+gap;
-    BOOL wrap = w < 2*filter+2*action+LMLayoutNavigationMin*scale+2*inset+4*gap;
-    CGFloat query = wrap ? w-2*inset-action-gap :
-        MIN(LMLayoutDetailMin*scale,w-2*inset-2*filter-2*action-4*gap);
-    [search setHidden:stats]; [clear setHidden:stats];
-    [scopeMenu setHidden:stats]; [sortMenu setHidden:!procUI]; [inspect setHidden:!procUI];
-    [search setToolTip:isServices ? @"Find services by name, scope, state or description (Ctrl+F)" :
-        @"Find processes by name, user, command or PID (Ctrl+F)"];
-    [[search cell] setPlaceholderString:isServices ? @"Find services" : @"Find processes"];
-    y += gap;
-    [self place:search x:inset y:y width:query];
-    [self place:clear x:inset+query+gap y:y width:action];
-    if (wrap) y += target+gap;
-    CGFloat start = wrap ? inset : inset+query+action+2*gap;
-    filter = MIN(filter,floor((w-inset-start-action-2*gap)/2));
-    [self place:scopeMenu x:start y:y width:filter];
-    [self place:sortMenu x:start+filter+gap y:y width:filter];
-    [self place:inspect x:w-inset-action y:y width:action];
-    if (isServices) {
-        NSString *sLabel = filter < 2*unit && serviceScope==ServiceScopeAll ? @"All" : serviceScopes[serviceScope];
-        [scopeMenu configure:serviceScopes[serviceScope]
-            label:sLabel selected:serviceScope!=ServiceScopeAll palette:p];
-    } else {
-        NSString *filterLabel = filter < 2*unit ? (scope==LAFilterAll ? @"All" : scope==LAFilterMine ? @"Mine" : @"Active") : scopes[scope];
-        [scopeMenu configure:scopes[scope] label:filterLabel selected:scope!=0 palette:p];
-    }
-    NSString *order = [NSString stringWithFormat:@"%@ %@",columns[sort],ascending ? @"↑" : @"↓"];
-    NSString *sortTitle = [@"Sort by " stringByAppendingString:order];
-    CGFloat chevronReserve = LMSpace3 * MAX(1, scale) + 2 * LMSpace3;
-    BOOL shortSort = filter < 2*unit || sort==LASortByCPUTime || sort==LASortByIO ||
-        ceil([LMFont(LMTypeLabelSize*scale, NO) widthOfString:sortTitle]) + chevronReserve > filter;
-    [sortMenu configure:sortTitle label:shortSort ? order : sortTitle selected:NO palette:p];
-    y += target+gap;
+    y = [self layoutSummary:y above:bottom];
     NSRect area = NSMakeRect(0,y,w,MAX(1,bottom-y));
     [serviceHeader setHidden:!isServices];
     [serviceScroll setHidden:!isServices];
@@ -1465,21 +2170,11 @@ static const NSTimeInterval kPointerRest = 4;
         if (!NSEqualRects([serviceScroll frame], sr)) [serviceScroll setFrame:sr];
         [serviceList layoutForScale:scale target:target rtl:rtl header:serviceHeader];
     }
-    CGFloat min = LMLayoutDetailMin*scale;
-    BOOL canDock = [detailPane canDockWithMinimum:min scale:scale];
-    if (dock && !canDock) {
-        NSResponder *focus = [[self window] firstResponder];
-        page = focus == inspector || focus == copyInfo || focus == quit || focus == force;
-    }
-    dock = canDock;
-    BOOL detailVisible = procUI && (dock ? [detailPane isOpen] : page);
-    BOOL listVisible = procUI && (dock || !page);
+    BOOL detailVisible = isProcesses && (dock ? [detailPane isOpen] : page);
+    BOOL listVisible = isProcesses && (dock || !page);
     LMUtilityLayout split = [detailPane layoutIn:area minimum:min expanded:min scale:scale rtl:rtl
-        progress:detailVisible active:procUI && (detailVisible || [list selected])];
+        progress:detailVisible active:isProcesses && (detailVisible || [list selected])];
     pane = detailVisible ? (dock ? split.pane : area) : NSZeroRect;
-    [inspect setIcon:(!dock && page && action >= 76*scale) ? LMIconBack : -1];
-    [inspect configure:@"Toggle process details (Ctrl+I)" label:!dock && page ? @"Back" : @"Details"
-        selected:detailVisible palette:p];
     [listScroll setHidden:!listVisible];
     if (listVisible) {
         NSRect r = split.work;
@@ -1491,30 +2186,85 @@ static const NSTimeInterval kPointerRest = 4;
         }
         r.origin.y += target; r.size.height = MAX(1,r.size.height-target);
         if (!NSEqualRects([listScroll frame],r)) [listScroll setFrame:r];
-        [list layout:titles scale:scale target:target sort:sort ascending:ascending rtl:rtl];
+        [list layout:titles scale:scale target:target sort:sort ascending:ascending appsFirst:[self sortsAppsFirst] rtl:rtl];
     } else for (int i=0;i<ColumnCount;i++) [titles[i] setHidden:YES];
+    if (detailVisible && [inspectorScroll isHidden])
+        [inspector update:[list selected] detail:[self isViewingHistory] ? nil : detail scale:scale];
     [inspectorScroll setHidden:!detailVisible];
-    LABarButton *actions[] = {copyInfo,quit,force};
-    for (int i=0;i<3;i++) [actions[i] setHidden:!detailVisible];
+    [copyInfo setHidden:!detailVisible];
     if (detailVisible) {
         NSRect body = NSInsetRect(pane,LMStrokeRule,0);
         body.size.height -= target+2*gap;
         [self fit:inspectorScroll frame:body];
-        CGFloat widths[] = {ceil(NSWidth(pane)*.32),ceil(NSWidth(pane)*.22),0};
-        CGFloat x = NSMinX(pane)+gap;
-        for (int i=0;i<3;i++) {
-            CGFloat size = i==2 ? NSMaxX(pane)-gap-x : widths[i];
-            [actions[i] setFrame:LMLogicalRect(pane,NSMakeRect(x,bottom-target-gap,size,target),rtl)];
-            x += size+gap;
-        }
+        [copyInfo setFrame:NSMakeRect(NSMinX(pane)+gap,NSMaxY(pane)-target-gap,NSWidth(pane)-2*gap,target)];
     }
-    [inspect setEnabled:detailVisible || [list selected]!=nil];
-    [copyInfo setEnabled:[list selected]!=nil];
-    BOOL allowed = ![self isViewingHistory] && [list selected] && ![[list selected] signalRestriction];
-    [quit setEnabled:allowed]; [force setEnabled:allowed];
-    [clear setEnabled:isServices ? (serviceScope!=ServiceScopeAll || [[search stringValue] length]>0) : (scope || [[search stringValue] length])];
+    [self enableActions];
+    if (isProcesses) [self updateChosen];
     [self status];
-    [self setNeedsDisplay:YES];
+    // The rules, the tabs' track and the pane's edge are the monitor's own. The
+    // controls redraw themselves.
+    NSRect rules[4] = {NSMakeRect(topRuleY,footerRuleY,w,h),dock ? pane : NSZeroRect,
+        [modeMenu isHidden] ? NSUnionRect([tabs[0] frame],[tabs[ModeCount-1] frame]) : NSZeroRect,
+        NSMakeRect(actionRuleY,0,side ? NSWidth([indexScroll frame]) : 0,y)};
+    if (memcmp(rules,ruled,sizeof(rules))) {
+        memcpy(ruled,rules,sizeof(rules));
+        [self setNeedsDisplay:YES];
+    }
+}
+
+// The figures that are not in the list. Neither draws while its view is out of sight.
+- (void)updateSummary:(LAProcSampler *)shown {
+    [summary setSlowed:[self slowed]];
+    [summary update:shown scale:scale fahrenheit:useFahrenheit];
+}
+- (void)updateSystem:(LAProcSampler *)shown {
+    [system update:shown scale:scale fahrenheit:useFahrenheit slowed:[self slowed]];
+    [index update:shown scale:scale target:target fahrenheit:useFahrenheit];
+}
+// Whether heat held the processor back in the minute before the reading that is shown. The count itself runs
+// from startup, so it alone says nothing about now.
+- (BOOL)slowed {
+    if (!([sample needs] & LANeedPower) || ![[[sample telemetry] power] hasThrottleInfo]) return NO;
+    unsigned long long now = [[[sample telemetry] power] thermalThrottleCount];
+    for (LAProcSampler *before in recorder) {
+        if (before == sample) return NO;
+        if ([sample sampleWallTime]-[before sampleWallTime] <= 60 && [before needs] & LANeedPower &&
+            [[[before telemetry] power] hasThrottleInfo]) return now > [[[before telemetry] power] thermalThrottleCount];
+    }
+    return NO;
+}
+- (void)toggleSummary:(id)sender {
+    if (review || mode != Processes || [summaryRow isHidden] || ![summaryRow isEnabled]) return;
+    summaryFolded = !summaryFolded;
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    [defaults setBool:summaryFolded forKey:@"SummaryFolded"];
+    [defaults synchronize];
+    [self updateSummary:sample];
+    [self layout];
+}
+- (void)sectionToggled:(LASection)section {
+    [[NSUserDefaults standardUserDefaults] synchronize];
+    [self updateSystem:sample];
+    [self layout];
+    [self readMissing];
+}
+- (void)showSection:(id)sender {
+    if (review) return;
+    LASection section = [sender tag];
+    if (section < LAProcessor || section >= LASectionCount) return;
+    if (mode != System) [self mode:tabs[System]];
+    jumping = YES;
+    [system setOpen:YES section:section];
+    [index follow:section];
+    [system scrollPoint:NSMakePoint(0,MAX(0,MIN([system topOf:section],
+        NSHeight([system frame])-NSHeight([[systemScroll contentView] bounds]))))];
+    jumping = NO;
+}
+- (void)systemScrolled:(NSNotification *)note {
+    if (jumping || mode != System || [indexScroll isHidden]) return;
+    NSRect seen = [[systemScroll contentView] bounds];
+    CGFloat last = NSHeight([system frame])-NSHeight(seen);
+    if (last > 1) [index follow:NSMinY(seen) >= last-1 ? LAPower : [system sectionAt:NSMinY(seen)]];
 }
 
 - (BOOL)isViewingHistory {
@@ -1525,6 +2275,7 @@ static const NSTimeInterval kPointerRest = 4;
     NSUInteger last = [recorder count] - 1;
     if (idx > last) idx = last;
     paused = YES;
+    [self schedule];
     manualPending = NO;
     recorderIndex = idx;
     LAProcSampler *snap = [recorder objectAtIndex:idx];
@@ -1532,11 +2283,8 @@ static const NSTimeInterval kPointerRest = 4;
     if ([self isViewingHistory]) {
         [detail release]; detail = nil;
     }
-    [overview update:sample scale:scale expanded:NO fahrenheit:useFahrenheit];
-    [resources update:sample scale:scale expanded:YES fahrenheit:useFahrenheit];
-    [self replaceRows:NO];
+    [self showSample];
     LAProcessEntry *entry = [list selected];
-    [inspector update:entry detail:[self isViewingHistory] ? nil : detail scale:scale];
     if (![self isViewingHistory] && entry && ![entry isGroup] && !detail) [self requestDetail];
     [self layout];
     double latestTime = [[recorder lastObject] sampleWallTime];
@@ -1545,7 +2293,9 @@ static const NSTimeInterval kPointerRest = 4;
     NSString *pos = [self isViewingHistory]
         ? [NSString stringWithFormat:@"History %lu of %lu (-%.0fs)",(unsigned long)(idx+1),(unsigned long)[recorder count],delta]
         : [NSString stringWithFormat:@"Latest sample %lu of %lu",(unsigned long)(idx+1),(unsigned long)[recorder count]];
-    LMAnnounce(self, pos);
+    NSString *missing = [self missingText];
+    LMAnnounce(self, missing ? [NSString stringWithFormat:@"%@. %@",pos,missing] : pos);
+    [self readMissing];
 }
 - (void)stepBack:(id)sender {
     if (review || [recorder count] < 2) return;
@@ -1562,29 +2312,15 @@ static const NSTimeInterval kPointerRest = 4;
     if (!paused && ![self isViewingHistory]) return;
     paused = NO;
     manualPending = NO;
-    restartSeries = YES;
-    recorderIndex = NSNotFound;
-    [recorder removeAllObjects];
+    [self newSeries];
+    [self schedule];
     [self layout];
     [self refresh:nil];
     LMAnnounce(self, @"Resumed live monitoring");
 }
 - (void)rebuildServices:(BOOL)reset {
     NSString *q = [[search stringValue] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    NSMutableArray *filtered = [NSMutableArray array];
-    for (LAServiceEntry *e in services) {
-        if (serviceScope == ServiceScopeRunning && ![e isRunning]) continue;
-        if (serviceScope == ServiceScopeUser && ![[e scope] isEqualToString:@"User"]) continue;
-        if (serviceScope == ServiceScopeFailed && ![e isFailed]) continue;
-        if ([q length]) {
-            BOOL hit = ([[e unit] rangeOfString:q options:NSCaseInsensitiveSearch].location != NSNotFound) ||
-                ([[e scope] rangeOfString:q options:NSCaseInsensitiveSearch].location != NSNotFound) ||
-                ([[e stateSummary] rangeOfString:q options:NSCaseInsensitiveSearch].location != NSNotFound) ||
-                ([[e descriptionText] rangeOfString:q options:NSCaseInsensitiveSearch].location != NSNotFound);
-            if (!hit) continue;
-        }
-        [filtered addObject:e];
-    }
+    NSArray *filtered = LAServicesShown(services,serviceScope,q);
     NSString *empty = !servicesLoaded ? @"Loading services…" :
         ![services count] ? @"No services found" :
         (serviceScope != ServiceScopeAll || [q length]) ? @"No matching services · Clear filters" : @"No services found";
@@ -1596,18 +2332,61 @@ static const NSTimeInterval kPointerRest = 4;
     [self rebuildServices:YES];
     [self layout];
 }
-- (void)replaceRows:(BOOL)reset {
+- (void)replaceRows:(BOOL)reset { [self replaceRows:reset keeping:nil]; }
+// The first reading after a time away cannot tell who is active yet. `kept`
+// is a selected process that stays listed until the next one can.
+- (void)replaceRows:(BOOL)reset keeping:(NSString *)kept {
     NSString *query = [search stringValue];
-    NSArray *rows = [sample filteredProcessesWithScope:scope query:query sortBy:sort ascending:ascending displayMode:displayMode];
-    [list replace:rows filtered:scope || [query length] reset:reset];
+    BOOL apps = displayMode == LAProcessListApps, narrowed = scope || [query length];
+    NSArray *whole = !kept ? nil : !apps ? [listed processes] : [outline rowsOf:listed scope:LAFilterAll query:query
+        sortBy:sort ascending:ascending appsFirst:appsFirst keeping:nil];
+    NSArray *rows = apps ? [outline rowsOf:listed scope:scope query:query sortBy:sort ascending:ascending
+            appsFirst:appsFirst keeping:reset || reordered ? nil : [list heldRows:narrowed]] :
+        [listed filteredProcessesWithScope:scope query:query sortBy:sort ascending:ascending displayMode:displayMode];
+    reordered = NO;
+    if (kept && ![[rows valueForKey:@"identity"] containsObject:kept])
+        for (LAProcessEntry *entry in whole)
+            if ([[entry identity] isEqual:kept]) { rows = [rows arrayByAddingObject:entry]; break; }
+    [list replace:rows filtered:narrowed reset:reset];
 }
+// Gives the view in front the reading in hand. The others keep what they last showed, which was whole, with
+// their selection and their place, until a reading for them arrives.
+- (void)showSample { [self showSampleKeeping:nil]; }
+- (void)showSampleKeeping:(NSString *)kept {
+    if (mode==System) [self updateSystem:sample];
+    if (mode==Processes && ![summary isHidden]) {
+        [self updateSummary:sample];
+        // The first reading with sensors has a line more to say.
+        if (summaryOpen && [summary openHeightForWidth:NSWidth([summary frame])] != NSHeight([summary frame])) [self layout];
+    }
+    if (mode!=Processes) {
+        // A screen reader is told of new figures through the list, which keeps still here.
+        LMAccessibilityCollectionDidChange(list);
+        return;
+    }
+    if (listed==sample) return;
+    [sample retain]; [listed release]; listed = sample;
+    // The first reading has no rates, so the row at its top is only the first of many. Until someone chooses,
+    // the selection is on what the list is sorted to show.
+    [self replaceRows:!settled keeping:kept];
+    if ([sample sampleCount] > 1) settled = YES;
+    [self enableActions];
+    [self updateChosen];
+    if (paused || ![inspectorScroll isHidden]) [inspector update:[list selected] detail:[self isViewingHistory] ? nil : detail scale:scale];
+}
+- (void)settle { settled = YES; }
 - (void)rebuild:(BOOL)reset {
     [self replaceRows:reset];
     [self selectionChanged];
 }
+// Whether the controls and the details are about the row that is selected.
+- (BOOL)showsSelection {
+    LAProcessEntry *entry = [list selected];
+    return entry ? [[entry identity] isEqual:detailKey] : detailKey == nil;
+}
 - (void)selectionChanged {
     LAProcessEntry *entry = [list selected];
-    if (entry ? ![[entry identity] isEqual:detailKey] : detailKey!=nil) {
+    if (![self showsSelection]) {
         [detailKey release]; detailKey = [[entry identity] copy];
         [detail release]; detail = nil;
         [inspector scrollPoint:NSZeroPoint];
@@ -1632,19 +2411,18 @@ static const NSTimeInterval kPointerRest = 4;
     if (message && !problem) { [message release]; message = nil; }
     mode = [sender tag];
     [model release]; model = nil;
-    if (mode==Resources) [self requestModel:nil];
+    if (mode==System) [self requestModel:nil];
     if (sender != tabs[mode] && ![tabs[mode] isHidden]) [tabs[mode] acknowledgePress];
+    [self layoutBar];
+    if ([self covers:sample] || [self isViewingHistory]) [self showSample];
     animatingMark = YES;
-    [self layout];
+    if (![self showsSelection]) [self selectionChanged];
+    else [self layout];
+    [self readMissing];
     if (mode==Services) {
         [self requestServices];
-        [self focusSearch];
-        return;
-    }
-    if (![inspectorScroll isHidden]) [self requestDetail];
-    if (mode==Resources) [[self window] makeFirstResponder:resources];
-    else if ([listScroll isHidden]) [[self window] makeFirstResponder:inspector];
-    else [self focusSearch];
+    } else if (![inspectorScroll isHidden]) [self requestDetail];
+    [[self window] makeFirstResponder:[self mainView]];
 }
 - (void)scope:(id)sender {
     if (review) return;
@@ -1654,8 +2432,19 @@ static const NSTimeInterval kPointerRest = 4;
 - (void)sort:(id)sender {
     if (review) return;
     LASortColumn field = [sender tag];
-    ascending = sort==field ? !ascending : field==LASortByName || field==LASortByUser || field==LASortByPID;
-    sort = field;
+    if ([sender tag]==AppsFirst) {
+        if (displayMode != LAProcessListApps) return;
+        appsFirst = YES; ascending = NO;
+        sort = LASortByCPU;
+    } else {
+        ascending = sort==field && ![self sortsAppsFirst] ? !ascending :
+            field==LASortByName || field==LASortByUser || field==LASortByPID;
+        appsFirst = NO;
+        sort = field;
+    }
+    // The answer is at the top. What was selected stays selected, wherever it goes.
+    reordered = YES;
+    [list scrollToTop];
     [self rebuild:NO];
     LMAnnounce(self,[list accessibilityLabel]);
 }
@@ -1670,16 +2459,16 @@ static const NSTimeInterval kPointerRest = 4;
 - (BOOL)cancelPaneDrag { return [detailPane cancelDrag]; }
 - (void)utilityPaneResized:(BOOL)finished {
     [self layout];
-    if (!finished || review || mode==Resources || mode==Services) return;
+    if (!finished || review || mode!=Processes) return;
     if (![inspectorScroll isHidden] && !detail) [self requestDetail];
     NSResponder *focus = [[self window] firstResponder];
     if (focus == [self window] || ([focus isKindOfClass:[NSView class]] && [(NSView *)focus isHiddenOrHasHiddenAncestor]))
-        [[self window] makeFirstResponder:[listScroll isHidden] ? (NSView *)inspector : list];
+        [[self window] makeFirstResponder:[self mainView]];
 }
 - (void)resetDetail:(id)sender { [detailPane reset]; }
 - (void)toggleUtilityPane:(id)sender { [self toggleDetail:sender]; }
 - (NSString *)lumenNavigationTitle:(NSInteger)direction at:(NSPoint)point {
-    if (dock || review || popup || mode==Resources || mode==Services || ![list selected]) return nil;
+    if (dock || review || popup || mode!=Processes || ![list selected]) return nil;
     if (direction<0 && page) return @"Processes";
     if (direction>0 && !page && [forwardProcessKey isEqual:[[list selected] identity]])
         return @"Process Details";
@@ -1693,7 +2482,7 @@ static const NSTimeInterval kPointerRest = 4;
         !NSPointInRect([scrubber convertPoint:point fromView:nil], [scrubber bounds]);
 }
 - (void)toggleDetail:(id)sender {
-    if (review || mode==Resources || mode==Services) return;
+    if (review || mode!=Processes) return;
     if (sender != inspect && ![inspect isHidden]) [inspect acknowledgePress];
     if ([inspectorScroll isHidden]) [self openDetail];
     else {
@@ -1705,24 +2494,44 @@ static const NSTimeInterval kPointerRest = 4;
         [[self window] makeFirstResponder:list];
     }
 }
-- (void)toggleTree:(id)sender {
-    if (review || mode==Services) return;
-    displayMode = displayMode == LAProcessListTree ? LAProcessListFlat : LAProcessListTree;
-    [list setDisplayMode:displayMode];
+// Ctrl+G and Ctrl+T turn their own order on and off again.
+- (void)arrange:(id)sender {
+    if (review || mode!=Processes) return;
+    LAProcessDisplayMode next = [sender tag];
+    if (next == displayMode) next = next == LAProcessListApps ? LAProcessListFlat : LAProcessListApps;
+    displayMode = next;
+    [list setDisplayMode:next];
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    [defaults setObject:next == LAProcessListApps ? @"Apps" : next == LAProcessListTree ? @"Tree" : @"Flat" forKey:@"ProcessList"];
+    [defaults synchronize];
+    reordered = YES;
+    LAProcessEntry *had = [[[self acted] retain] autorelease];
     [self rebuild:NO];
-    LMAnnounce(self, displayMode == LAProcessListTree ? @"Process tree enabled" : @"Process tree disabled");
+    // An app is its main process where processes have rows of their own, and that one is in the app's row.
+    if (had && ![list selected]) {
+        NSArray *rows = [list rows];
+        for (NSUInteger i=0;i<[rows count];i++) {
+            LAProcessEntry *row = [rows objectAtIndex:i];
+            if ([row isGroup] ? [row hasMemberPID:[had pid]] : [[row identity] isEqual:[had identity]]) {
+                [list selectRow:i];
+                break;
+            }
+        }
+    }
+    LMAnnounce(self,next == LAProcessListApps ? @"Grouped by app" : next == LAProcessListTree ? @"Process tree" : @"Flat list");
 }
-- (void)toggleGroup:(id)sender {
-    if (review || mode==Services) return;
-    displayMode = displayMode == LAProcessListGrouped ? LAProcessListFlat : LAProcessListGrouped;
-    [list setDisplayMode:displayMode];
+- (void)toggleGroup:(LAProcessEntry *)row {
+    if (review || displayMode != LAProcessListApps || ![row isGroup]) return;
+    [outline setOpen:![outline isOpen:row] row:row];
+    NSUInteger at = [[list rows] indexOfObjectIdenticalTo:row];
+    if (at != NSNotFound) [list selectRow:at];
     [self rebuild:NO];
-    LMAnnounce(self, displayMode == LAProcessListGrouped ? @"Grouped by application" : @"Ungrouped process list");
 }
+- (void)toggleChosen:(id)sender { [self toggleGroup:[list selected]]; }
 - (void)toggleSuspend:(id)sender {
-    if (review || mode==Resources || mode==Services || [self isViewingHistory]) return;
+    if (review || mode!=Processes || [self isViewingHistory]) return;
     LAProcessEntry *entry = [list selected];
-    if (!entry) return;
+    if (!entry || [entry isGroup]) return;
     BOOL resume = [entry stateChar] == 'T';
     NSString *error = nil;
     LAProcessReview *op = [[LAProcessReview alloc] initWithEntry:entry signal:resume ? SIGCONT : SIGSTOP error:&error];
@@ -1737,9 +2546,9 @@ static const NSTimeInterval kPointerRest = 4;
     if (!paused) [self refresh:nil];
 }
 - (void)setNice:(id)sender {
-    if (review || mode==Resources || mode==Services || [self isViewingHistory]) return;
+    if (review || mode!=Processes || [self isViewingHistory]) return;
     LAProcessEntry *entry = [list selected];
-    if (!entry) return;
+    if (!entry || [entry isGroup]) return;
     int niceVal = (int)[sender tag];
     NSString *error = [LAProcessReview setNice:niceVal forEntry:entry];
     if (error) { [self feedback:error error:YES]; return; }
@@ -1750,18 +2559,43 @@ static const NSTimeInterval kPointerRest = 4;
         [entry name], level] error:NO];
     if (!paused) [self refresh:nil];
 }
-- (void)copyReport:(id)sender {
-    if (review || !sample) return;
-    NSString *report = [sample exportTextReportFahrenheit:useFahrenheit];
+// A held snapshot is written out as it is, and says what it left out. A live one lacks what the view in front
+// does not show, so two readings of everything are taken for it, the second to tell the rates. They stay out
+// of the charts and the Flight Recorder.
+- (void)report:(SEL)write {
+    if (review || !sample || reporting) return;
+    if (paused) { [self performSelector:write withObject:sample]; return; }
+    reporting = YES;
+    [self feedback:@"Reading everything for the report…" error:NO];
+    [worker addOperation:[[[NSInvocationOperation alloc] initWithTarget:self selector:@selector(readReport:)
+        object:[NSArray arrayWithObjects:sample,NSStringFromSelector(write),nil]] autorelease]];
+}
+- (void)readReport:(NSArray *)request {
+    NSAutoreleasePool *pool = [NSAutoreleasePool new];
+    LAProcSampler *whole = [LAProcSampler sampleOfEverythingAfter:[request objectAtIndex:0] span:kRateSpan afterGap:YES];
+    [self performSelectorOnMainThread:@selector(publishReport:) withObject:
+        [NSArray arrayWithObjects:whole,[request objectAtIndex:1],nil] waitUntilDone:NO];
+    [pool drain];
+}
+- (void)publishReport:(NSArray *)result {
+    reporting = NO;
+    if (closed) return;
+    LAProcSampler *whole = [result objectAtIndex:0];
+    if (![whole available]) { [self feedback:@"Processes can’t be read right now. Try again." error:YES]; return; }
+    [self performSelector:NSSelectorFromString([result objectAtIndex:1]) withObject:whole];
+}
+- (void)copyReport:(id)sender { [self report:@selector(copyReportOf:)]; }
+- (void)exportSnapshot:(id)sender { [self report:@selector(exportReportOf:)]; }
+- (void)copyReportOf:(LAProcSampler *)snapshot {
+    NSString *report = [snapshot exportTextReportFahrenheit:useFahrenheit];
     if (![report length]) { [self feedback:@"There is nothing to copy yet." error:YES]; return; }
     if (LMCopyPlainText(report, self, [self visibleRect]))
         [self feedback:@"Copied system report to clipboard." error:NO];
     else
         [self feedback:@"Copy failed. Try Copy System Report again." error:YES];
 }
-- (void)exportSnapshot:(id)sender {
-    if (review || !sample) return;
-    NSString *json = [sample exportJSONReport];
+- (void)exportReportOf:(LAProcSampler *)snapshot {
+    NSString *json = [snapshot exportJSONReport];
     if (![json length]) { [self feedback:@"There is nothing to save yet." error:YES]; return; }
     NSFileManager *fm = [NSFileManager defaultManager];
     const char *envDir = getenv("LUMEN_ACTIVITY_EXPORT_DIR");
@@ -1800,13 +2634,29 @@ static const NSTimeInterval kPointerRest = 4;
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
     [defaults setObject:useFahrenheit ? @"F" : @"C" forKey:@"TemperatureUnit"];
     [defaults synchronize];
-    [overview update:sample scale:scale expanded:NO fahrenheit:useFahrenheit];
-    [resources update:sample scale:scale expanded:YES fahrenheit:useFahrenheit];
+    [self updateSummary:[summary sample]];
+    [self updateSystem:[system sample]];
     [self layout];
     LMAnnounce(self, useFahrenheit ? @"Temperatures in Fahrenheit" : @"Temperatures in Celsius");
 }
+// Opens the row it is folded into.
+- (BOOL)selectPID:(int)pid {
+    for (int pass=0;pass<2;pass++) {
+        NSArray *rows = [list rows];
+        LAProcessEntry *folded = nil;
+        for (NSUInteger i=0;i<[rows count];i++) {
+            LAProcessEntry *row = [rows objectAtIndex:i];
+            if ([row isGroup]) { if (!folded && [row hasMemberPID:pid]) folded = row; }
+            else if ([row pid] == pid) return [list selectRow:i];
+        }
+        if (!folded || displayMode != LAProcessListApps || [outline isOpen:folded]) return NO;
+        [outline setOpen:YES row:folded];
+        [self replaceRows:NO];
+    }
+    return NO;
+}
 - (void)selectParent:(id)sender {
-    if (review || mode==Resources || mode==Services) return;
+    if (review || mode!=Processes) return;
     LAProcessEntry *entry = [list selected];
     if (!entry || [entry isGroup]) return;
     int ppid = [entry ppid];
@@ -1814,17 +2664,17 @@ static const NSTimeInterval kPointerRest = 4;
         [self feedback:@"Parent process is not running." error:NO];
         return;
     }
-    BOOL found = [list selectPID:ppid];
+    BOOL found = [self selectPID:ppid];
     if (!found && (scope != LAFilterAll || [[search stringValue] length])) {
         BOOL exists = NO;
-        for (LAProcessEntry *candidate in [sample processes]) {
+        for (LAProcessEntry *candidate in [listed processes]) {
             if ([candidate pid] == ppid) { exists = YES; break; }
         }
         if (exists) {
             [search setStringValue:@""];
             scope = LAFilterAll;
             [self replaceRows:YES];
-            found = [list selectPID:ppid];
+            found = [self selectPID:ppid];
         }
     }
     if (found) {
@@ -1839,11 +2689,20 @@ static const NSTimeInterval kPointerRest = 4;
 }
 - (void)find:(id)sender {
     if (review) return;
-    if (mode==Resources) [self mode:tabs[Processes]];
+    if (mode==System) [self mode:tabs[Processes]];
     page = NO;
     [self layout];
     [[self window] makeFirstResponder:search];
     [search selectText:nil];
+}
+// Typing in a list looks for what is typed.
+- (BOOL)typeToSearch:(NSString *)text {
+    if (review || popup || [search isHiddenOrHasHiddenAncestor]) return NO;
+    [[self window] makeFirstResponder:search];
+    [search selectText:nil];
+    if (![search currentEditor]) return NO;
+    [[search currentEditor] insertText:text];
+    return YES;
 }
 - (void)clear:(id)sender {
     if (review) return;
@@ -1857,7 +2716,7 @@ static const NSTimeInterval kPointerRest = 4;
         [[self window] makeFirstResponder:serviceList];
         return;
     }
-    if (mode==Resources) [self mode:tabs[Processes]];
+    if (mode==System) [self mode:tabs[Processes]];
     [[self window] makeFirstResponder:list];
     [search setStringValue:@""];
     scope = LAFilterAll;
@@ -1894,30 +2753,19 @@ static const NSTimeInterval kPointerRest = 4;
     return NO;
 }
 - (void)cancelOperation:(id)sender {
-    if (mode==Resources) [self mode:tabs[Overview]];
+    if (mode==System) [self mode:tabs[Processes]];
     else if (mode==Services) {
         if (serviceScope!=ServiceScopeAll || [[search stringValue] length]) [self clear:nil];
-        else [self mode:tabs[Overview]];
+        else [self mode:tabs[Processes]];
     }
     else if (![inspectorScroll isHidden]) [self toggleDetail:nil];
     else [self clear:nil];
 }
 - (void)copyInfo:(id)sender {
     LAProcessEntry *entry = [list selected];
-    if (review || !entry || mode==Resources || mode==Services) return;
+    if (review || !entry || mode!=Processes) return;
     if (sender != copyInfo && ![copyInfo isHidden]) [copyInfo acknowledgePress];
-    NSMutableString *text = [entry isGroup]
-        ? [NSMutableString stringWithFormat:@"%@ (%lu processes, Lead PID %d, User %@, CPU %@, RSS %@, Threads %ld)",
-            [entry name],(unsigned long)[entry groupMemberCount],[entry pid],[entry user],
-            LAPercent([entry cpuPercent]),LABytes([entry rssBytes]),(long)[entry threads]]
-        : [NSMutableString stringWithFormat:@"%@ (PID %d, PPID %d, User %@, State %@, CPU %@, RSS %@, Threads %ld)",
-            [entry name],[entry pid],[entry ppid],[entry user],[entry stateLabel],LAPercent([entry cpuPercent]),
-            LABytes([entry rssBytes]),(long)[entry threads]];
-    if ([entry hasIORate] && [entry ioTotalBytesPerSec] > 0)
-        [text appendFormat:@" · Disk I/O %@",LARate([entry ioTotalBytesPerSec])];
-    if ([entry hasPower] && [entry powerScore] >= 0.05)
-        [text appendFormat:@" · Power %@",[entry formattedPowerDetail]];
-    [text appendFormat:@" · %@",[entry commandLine]];
+    NSString *text = LACopyText(entry);
     NSView *source = [copyInfo isHidden] ? (NSView *)list : (NSView *)copyInfo;
     if (!LMCopyPlainText(text,source,[source visibleRect])) [self feedback:@"Copy failed. Try Copy Info again." error:YES];
 }
@@ -1925,16 +2773,19 @@ static const NSTimeInterval kPointerRest = 4;
     [self requestSignal:[sender tag]];
 }
 - (void)requestSignal:(int)number {
-    if (review || mode==Resources || mode==Services || [self isViewingHistory]) return;
+    if (review || mode!=Processes || [self isViewingHistory]) return;
     LABarButton *btn = (number == SIGKILL) ? force : quit;
     if (btn && ![btn isHidden] && [btn isEnabled]) [btn acknowledgePress];
-    LAProcessEntry *entry = [list selected];
+    LAProcessEntry *entry = [self acted];
+    if (!entry && [list selected]) { [self feedback:[self restriction] error:YES]; return; }
+    // The row is what was chosen. Its main process is what is asked.
+    NSString *chosenName = [[list selected] name];
     NSString *error = nil;
     review = [[LAProcessReview alloc] initWithEntry:entry signal:number error:&error];
     if (!review) { [self feedback:error error:YES]; return; }
     BOOL hard = number==SIGKILL;
     NSString *verb = hard ? @"Force Quit" : @"Quit";
-    NSString *title = [NSString stringWithFormat:@"%@ %@?",verb,[entry name]];
+    NSString *title = [NSString stringWithFormat:@"%@ %@?",verb,chosenName];
     struct timespec boot;
     clock_gettime(CLOCK_BOOTTIME,&boot);
     NSDate *start = [NSDate dateWithTimeIntervalSinceNow:
@@ -1945,7 +2796,7 @@ static const NSTimeInterval kPointerRest = 4;
         hard ? @"It stops at once, and unsaved work will be lost." :
         @"Unsaved work may be lost. If it doesn’t quit, use Force Quit.";
     receipt = [[NSString alloc] initWithFormat:hard ? @"%@ was forced to quit." : @"%@ was asked to quit.",
-        [entry name]];
+        chosenName];
     LMReview *sheet = [LMReview presentIn:[self window] header:header title:title explanation:body
         confirm:verb target:self action:@selector(reviewed:)];
     // SIGKILL loses unsaved work for certain. SIGTERM leaves that to the process.
@@ -1972,19 +2823,94 @@ static const NSTimeInterval kPointerRest = 4;
 - (void)windowWillClose:(NSNotification *)note {
     closed = YES;
     [worker cancelAllOperations];
-    [timer invalidate]; timer = nil;
+    [self schedule];
 }
+// The one answer to whether to read now. Nobody sees a window that is closed,
+// minimized, covered whole, on another workspace or on a screen that is off.
+// Then nothing is read, and no reading already under way is shown.
+- (BOOL)inSight { return !closed && !offScreens && !minimized; }
+// The timer runs only while there is something to read for.
+- (void)schedule {
+    [timer invalidate]; timer = nil;
+    if ([self inSight] && !paused)
+        timer = [NSTimer scheduledTimerWithTimeInterval:interval target:self selector:@selector(tick:)
+            userInfo:nil repeats:YES];
+    else [self rest];
+}
+// The sampler keeps files open between readings. With no next reading in
+// view they are closed, after whatever reading is under way.
+- (void)rest {
+    [worker addOperation:[[[NSInvocationOperation alloc] initWithTarget:[LAProcSampler class]
+        selector:@selector(stopReading) object:nil] autorelease]];
+}
+// What was read before cannot be joined to what is read next.
+- (void)newSeries {
+    restartSeries = YES;
+    recorderIndex = NSNotFound;
+    [recorder removeAllObjects];
+}
+- (BOOL)covers:(LAProcSampler *)snapshot { return !([self needs] & ~[snapshot needs]); }
+// Another view shows more than the last reading took. It does not wait for the timer. A held older snapshot
+// can't be read again and says what it lacks.
+- (void)readMissing {
+    if (closed || !sample || [self covers:sample] || [self isViewingHistory]) return;
+    hurried = YES;
+    if (paused) manualPending = YES;
+    [self refresh:nil];
+}
+- (void)sightChangedFrom:(BOOL)before {
+    if ([self inSight] == before) return;
+    [self schedule];
+    // With no other window to take it, the keyboard stays on a minimized one,
+    // and AppKit goes on blinking the caret there.
+    id focus = [[self window] firstResponder];
+    if ([focus isKindOfClass:[NSTextView class]]) {
+        if (before) [focus _stopInsertionTimer];
+        else [focus updateInsertionPointStateAndRestartTimer:YES];
+    }
+    if (before || closed) return;
+    if (paused) {
+        // The held reading stays. A list of services that never arrived still has to.
+        if (mode==Services && !servicesLoaded) [self requestServices];
+        [self readMissing];
+        return;
+    }
+    // As on Resume: a new series, and the old figures stay until the new ones arrive.
+    [self newSeries];
+    returned = YES;
+    [self refresh:nil];
+}
+- (void)windowLeftScreens:(NSNotification *)note {
+    BOOL before = [self inSight];
+    offScreens = YES;
+    [self sightChangedFrom:before];
+}
+- (void)windowEnteredScreens:(NSNotification *)note {
+    BOOL before = [self inSight];
+    offScreens = minimized = NO;
+    [self sightChangedFrom:before];
+}
+// The app's own Minimize. The compositor restores the window without telling
+// AppKit, so its return is the notice above, or the keyboard coming back.
+- (void)windowDidMiniaturize:(NSNotification *)note {
+    BOOL before = [self inSight];
+    minimized = YES;
+    [self sightChangedFrom:before];
+}
+- (void)windowDidDeminiaturize:(NSNotification *)note {
+    BOOL before = [self inSight];
+    minimized = NO;
+    [self sightChangedFrom:before];
+}
+- (void)windowDidBecomeKey:(NSNotification *)note { [self windowDidDeminiaturize:note]; }
 - (void)interval:(id)sender {
     if (review) return;
     if (sender && [sender tag] != round(interval*1000)) {
         interval = [sender tag]/1000.;
-        restartSeries = YES;
-        recorderIndex = NSNotFound;
-        [recorder removeAllObjects];
+        [self newSeries];
         if (!paused) [self refresh:nil];
     }
-    [timer invalidate];
-    timer = [NSTimer scheduledTimerWithTimeInterval:interval target:self selector:@selector(tick:) userInfo:nil repeats:YES];
+    [self schedule];
     [self status];
 }
 - (void)pause:(id)sender {
@@ -1994,29 +2920,24 @@ static const NSTimeInterval kPointerRest = 4;
     paused = !paused;
     [model release]; model = nil;
     manualPending = NO;
-    if (!paused) {
-        restartSeries = YES;
-        recorderIndex = NSNotFound;
-        [recorder removeAllObjects];
-    } else if ([recorder count]) {
-        recorderIndex = [recorder count] - 1;
-    }
+    if (!paused) [self newSeries];
+    else if ([recorder count]) recorderIndex = [recorder count] - 1;
+    [self schedule];
     [self layout];
-    if (!paused) [self refresh:nil];
+    if (!paused) {
+        [self refresh:nil];
+        if (mode==Services) [self requestServices];
+    }
 }
 - (void)tick:(id)sender {
-    if (paused) return;
-    // Reading every process is work, and nobody sees it in a minimized window.
-    // Read often enough for the charts to have the time in between.
-    unseen = [[self window] isMiniaturized] ? unseen+interval : 0;
-    if (unseen && unseen < 10) return;
-    unseen = 0;
     [self refresh:nil];
     sinceServices += interval;
-    if (mode==Services && sinceServices >= 5) {
-        sinceServices = 0;
-        [self requestServices];
-    }
+    if (mode != Services) return;
+    // The list of units is at most kUnitsAge old. What their processes use is added up more often.
+    if (units && secondsNow()-unitsAt+interval > kUnitsAge) unitsStale = YES;
+    else if (sinceServices < 5) return;
+    sinceServices = 0;
+    [self updateServices];
 }
 
 // One sampler at a time. Workers never access views. Detail jobs carry the
@@ -2032,41 +2953,69 @@ static const NSTimeInterval kPointerRest = 4;
 }
 - (void)requestDetail {
     LAProcessEntry *entry = [list selected];
-    if ([inspectorScroll isHidden] || !sample || !entry || [entry isGroup] || [self isViewingHistory]) return;
+    if (![self inSight] || [inspectorScroll isHidden] || !sample || !entry || [entry isGroup] || [self isViewingHistory]) return;
     NSArray *request = [NSArray arrayWithObjects:sample,entry,nil];
     [worker addOperation:[[[NSInvocationOperation alloc] initWithTarget:self selector:@selector(readDetail:)
         object:request] autorelease]];
 }
 - (void)publishDetail:(NSArray *)result {
-    if (closed || review || popup || [self isViewingHistory] || ![detailKey isEqual:[result objectAtIndex:0]]) return;
+    if (![self inSight] || review || popup || [self isViewingHistory] || ![detailKey isEqual:[result objectAtIndex:0]]) return;
     [detail release]; detail = [[result objectAtIndex:1] retain];
     [inspector update:[list selected] detail:detail scale:scale];
     [self fit:inspectorScroll frame:[inspectorScroll frame]];
 }
-- (void)readServices:(NSArray *)procs {
+- (void)readServices:(NSArray *)request {
     NSAutoreleasePool *pool = [NSAutoreleasePool new];
-    NSArray *result = [LASystemTelemetry sampleServicesWithProcesses:procs];
-    [self performSelectorOnMainThread:@selector(publishServices:) withObject:result ?: [NSArray array] waitUntilDone:NO];
+    id held = [request objectAtIndex:1];
+    BOOL anew = held == [NSNull null];
+    NSArray *read = anew ? [LASystemTelemetry readServiceUnits] : held;
+    NSArray *result = [LASystemTelemetry servicesFromUnits:read processes:[request objectAtIndex:0]];
+    [self performSelectorOnMainThread:@selector(publishServices:)
+        withObject:[NSArray arrayWithObjects:result,anew ? (id)read : [NSNull null],[request objectAtIndex:2],nil]
+        waitUntilDone:NO];
     [pool drain];
 }
+// Reads the list of units anew: as the view opens, on Refresh and on the way back into sight.
 - (void)requestServices {
-    if (closed || loadingServices) return;
+    unitsStale = YES;
+    [self updateServices];
+}
+- (void)updateServices {
+    if (![self inSight] || loadingServices) return;
+    // Without its service a process can't be added up. The reading under way has it.
+    servicesDue = sample && ![self covers:sample] && ![self isViewingHistory];
+    if (servicesDue) return;
     loadingServices = YES;
-    NSArray *procs = [sample processes] ?: [NSArray array];
+    NSArray *request = [NSArray arrayWithObjects:[sample processes] ?: [NSArray array],
+        units && !unitsStale ? (id)units : [NSNull null],
+        [NSNumber numberWithDouble:sample ? [sample sampleWallTime] : [[NSDate date] timeIntervalSince1970]],nil];
+    unitsStale = NO;
     [worker addOperation:[[[NSInvocationOperation alloc] initWithTarget:self selector:@selector(readServices:)
-        object:procs] autorelease]];
+        object:request] autorelease]];
 }
 - (void)publishServices:(NSArray *)result {
     loadingServices = NO;
-    if (closed) return;
+    BOOL anew = [result objectAtIndex:1] != [NSNull null];
+    if (![self inSight]) {
+        if (anew) unitsStale = YES;
+        return;
+    }
+    if (anew) {
+        [units release]; units = [[result objectAtIndex:1] retain];
+        [unitsDate release]; unitsDate = [[NSDate date] retain];
+        unitsAt = secondsNow();
+    }
     servicesLoaded = YES;
-    [result retain]; [services release]; services = result;
+    servicesWall = [[result objectAtIndex:2] doubleValue];
+    [services release]; services = [[result objectAtIndex:0] retain];
     [self rebuildServices:NO];
     [self status];
+    // Asked for anew while this one was on its way.
+    if (unitsStale) [self updateServices];
 }
 // The process sampler queue keeps local IPC away from the UI thread. There is
 // no model history in the recorder or reports, and no connection on other tabs.
-static NSDictionary *modelRequest(NSString *instance) {
+static NSDictionary *shellRequest(NSArray *argv, int patience) {
     const char *path = getenv("LUMEN_MONITOR_SOCKET");
     struct sockaddr_un addr = { .sun_family = AF_UNIX };
     if (!path || path[0] != '/' || strlen(path) >= sizeof(addr.sun_path)) return nil;
@@ -2078,14 +3027,12 @@ static NSDictionary *modelRequest(NSString *instance) {
     NSDictionary *result = nil;
     if (connect(fd,(struct sockaddr *)&addr,sizeof(addr)) == 0 &&
         getsockopt(fd,SOL_SOCKET,SO_PEERCRED,&peer,&size) == 0 && peer.uid == getuid()) {
-        NSArray *argv = instance ? [NSArray arrayWithObjects:@"_model_unload",instance,nil] :
-            [NSArray arrayWithObject:@"_model_status"];
         NSData *payload = [NSJSONSerialization dataWithJSONObject:
             [NSDictionary dictionaryWithObject:argv forKey:@"argv"] options:0 error:NULL];
         struct pollfd pollfd = { .fd = fd, .events = POLLIN };
         if (send(fd,[payload bytes],[payload length],MSG_NOSIGNAL) == (ssize_t)[payload length] &&
-            poll(&pollfd,1,instance ? 4000 : 200)>0) {
-            char buf[2048];
+            poll(&pollfd,1,patience)>0) {
+            static char buf[65536];     // One worker asks at a time.
             ssize_t n = recv(fd,buf,sizeof(buf),MSG_TRUNC);
             if (n>0 && n<=(ssize_t)sizeof(buf)) {
                 id reply = [NSJSONSerialization JSONObjectWithData:
@@ -2099,13 +3046,20 @@ static NSDictionary *modelRequest(NSString *instance) {
 }
 - (void)readModel:(NSString *)instance {
     NSAutoreleasePool *pool = [NSAutoreleasePool new];
-    NSDictionary *info = modelRequest(instance);
+    NSDictionary *info = instance ? shellRequest([NSArray arrayWithObjects:@"_model_unload",instance,nil],4000) :
+        shellRequest([NSArray arrayWithObject:@"_model_status"],200);
     [self performSelectorOnMainThread:instance ? @selector(didUnload:) : @selector(publishModel:)
         withObject:info waitUntilDone:NO];
     [pool drain];
 }
+// Which processes have windows, and which of those left the desktop without an answer. Main thread.
+- (void)publishWindows:(id)list_ {
+    LAWindowOwners *owners = [LAWindowOwners ownersFromList:list_];
+    // The desktop could not be asked. Who has a window hardly changes, but nobody is accused on old news.
+    [outline setWindows:owners ?: [[outline windows] answering]];
+}
 - (void)requestModel:(NSString *)instance {
-    if (closed || paused || unloading || !getenv("LUMEN_MONITOR_SOCKET")) return;
+    if (![self inSight] || paused || unloading || !getenv("LUMEN_MONITOR_SOCKET")) return;
     if (instance) unloading = YES;
     else if (readingModel) return;
     else readingModel = YES;
@@ -2121,7 +3075,7 @@ static NSString *modelNumber(NSDictionary *info, NSString *key, NSString *unit) 
 }
 - (void)publishModel:(NSDictionary *)info {
     readingModel = NO;
-    if (closed || paused || mode!=Resources || unloading || review || popup) return;
+    if (![self inSight] || paused || mode!=System || unloading || review || popup) return;
     if (![[info objectForKey:@"name"] isKindOfClass:[NSString class]] ||
         ![[info objectForKey:@"device"] isKindOfClass:[NSString class]] ||
         ![[info objectForKey:@"instance"] isKindOfClass:[NSString class]] ||
@@ -2153,7 +3107,7 @@ static NSString *modelNumber(NSDictionary *info, NSString *key, NSString *unit) 
     }
     [self layout];
     if (([unload isHidden] || ![unload isEnabled]) && [[self window] firstResponder]==unload)
-        [[self window] makeFirstResponder:resources];
+        [[self window] makeFirstResponder:[self mainView]];
 }
 - (void)unloadModel:(id)sender {
     if (review || !model || ![unload isEnabled] || [unload isHidden]) return;
@@ -2166,73 +3120,107 @@ static NSString *modelNumber(NSDictionary *info, NSString *key, NSString *unit) 
     BOOL success = [[info objectForKey:@"unloaded"] isEqual:[NSNumber numberWithBool:YES]];
     [model release]; model = nil;
     [self layout];
-    if (mode==Resources) {
-        if ([[self window] firstResponder]==unload) [[self window] makeFirstResponder:resources];
+    if (mode==System) {
+        if ([[self window] firstResponder]==unload) [[self window] makeFirstResponder:[self mainView]];
         [self feedback:success ? @"Model unloaded." : @"Could not confirm unloading. Check the current model." error:!success];
         [self requestModel:nil];
     }
 }
-- (void)readSample:(LAProcSampler *)previous {
+- (void)readSample:(NSArray *)request {
     NSAutoreleasePool *pool = [NSAutoreleasePool new];
-    LAProcSampler *next = [[LAProcSampler alloc] initWithPrevious:previous];
+    LANeeds needs = [[request objectAtIndex:0] intValue];
+    LAProcSampler *previous = [request count] > 1 ? [request objectAtIndex:1] : nil, *next;
+    if (needs & LANeedActivity && getenv("LUMEN_MONITOR_SOCKET"))
+        [self performSelectorOnMainThread:@selector(publishWindows:) withObject:
+            [shellRequest([NSArray arrayWithObject:@"_window_apps"],200) objectForKey:@"windows"] waitUntilDone:NO];
+    // A held reading has no next one to tell a rate, so it takes two where the one before lacks a part.
+    if (previous && needs == LANeedEverything && LANeedsWithRates & ~[previous needs])
+        next = [LAProcSampler sampleOfEverythingAfter:previous span:kRateSpan afterGap:NO];
+    else next = [[[LAProcSampler alloc] initWithPrevious:previous needs:needs afterGap:NO] autorelease];
     [self performSelectorOnMainThread:@selector(publish:) withObject:next waitUntilDone:NO];
-    [next release];
     [pool drain];
 }
 - (void)refresh:(id)sender {
-    if (closed || review || popup) return;
+    if (![self inSight] || review || popup) return;
     if (sender) {
-        if (sender != refresh && ![refresh isHidden]) [refresh acknowledgePress];
         manualPending = YES;
         [self feedback:nil error:NO];
         if (mode==Services) [self requestServices];
     }
-    if (mode==Resources) [self requestModel:nil];
+    if (mode==System) [self requestModel:nil];
     if (sampling) return;
     sampling = YES;
+    if ([recorder count] && !paused && ![self covers:[recorder lastObject]]) {
+        // A series that has only begun has no figure to keep, so it begins again. Later, a reading just taken
+        // gives way to this one, which then measures the whole step since the one before.
+        if ([recorder count] == 1) [self newSeries];
+        else if (secondsNow()-readAt < kShortestStep) [recorder removeLastObject];
+    }
     // Start with a clean CPU baseline. Keep the old snapshot visible until
     // a new one arrives so selection and the viewport remain anchored.
     LAProcSampler *previous = restartSeries ? nil : ([recorder count] ? [recorder lastObject] : sample);
+    // A held reading that has to be taken again has everything, so the next view does not ask for one more.
+    NSNumber *needs = [NSNumber numberWithInt:paused && hurried ? LANeedEverything : [self needs]];
     [worker addOperation:[[[NSInvocationOperation alloc] initWithTarget:self selector:@selector(readSample:)
-        object:previous] autorelease]];
+        object:[NSArray arrayWithObjects:needs,previous,nil]] autorelease]];
 }
 - (void)publish:(LAProcSampler *)next {
     sampling = NO;
-    if (closed || review || popup || (sample && paused && !manualPending)) return;
-    // A worker from the previous interval may still have been in flight.
+    if (!timer) [self rest];
+    if (![self inSight] || review || popup || (sample && paused && !manualPending)) return;
+    // A worker from the previous interval may still have been in flight, or one for another view.
     if (restartSeries && [next sampleCount] != 1) { [self refresh:nil]; return; }
+    if (![self covers:next]) { hurried = YES; [self refresh:nil]; return; }
     manualPending = NO;
     unavailable = ![next available];
-    if (unavailable) { restartSeries = YES; [self status]; return; }
+    if (unavailable) { hurried = NO; restartSeries = YES; [self status]; return; }
     if (restartSeries || [next sampleCount] == 1) [recorder removeAllObjects];
     restartSeries = NO;
+    BOOL back = returned;
+    returned = NO;
+    // A part that the reading before lacks has no rate yet, so the next reading comes soon. After any other
+    // reading out of turn a whole interval goes by, or the next would measure too short a step. A series that
+    // began again keeps its turn, unless that is too soon.
+    LAProcSampler *before = [recorder lastObject];
+    BOOL fresh = before && [next needs] & ~[before needs] & LANeedsWithRates;
+    NSTimeInterval soon = MIN(interval,kRateSpan), due = [[timer fireDate] timeIntervalSinceNow];
+    if (fresh || hurried)
+        [timer setFireDate:[NSDate dateWithTimeIntervalSinceNow:fresh ? soon : before ? interval : MAX(due,soon)]];
+    else if (!before && !back && !settled && mode==Processes)
+        // Just opened: what is busy is the first thing to know.
+        [timer setFireDate:[NSDate dateWithTimeIntervalSinceNow:soon]];
+    hurried = NO;
+    readAt = secondsNow();
+    NSString *kept = (back || fresh) && scope==LAFilterActive ? [[[[list selected] identity] retain] autorelease] : nil;
     [recorder addObject:next];
     if ([recorder count] > LA_HISTORY_MAX) [recorder removeObjectAtIndex:0];
     recorderIndex = paused ? [recorder count] - 1 : NSNotFound;
     [sample release]; sample = [next retain];
-    [resources update:sample scale:scale expanded:YES fahrenheit:useFahrenheit];
-    [overview update:sample scale:scale expanded:NO fahrenheit:useFahrenheit];
     // Reconcile using the current query, never the one from dispatch time.
     // Avoid moving and refocusing controls on every sample.
-    [self replaceRows:NO];
-    LAProcessEntry *entry = [list selected];
-    if ([next sampleCount]==1 || ![[entry identity] isEqual:detailKey] || paused) {
-        [self selectionChanged];
+    [self showSampleKeeping:kept];
+    BOOL lists = mode==Processes;
+    if ([next sampleCount]==1 || paused || (lists && ![self showsSelection])) {
+        if (lists) [self selectionChanged];
+        else [self layout];
     } else {
-        if (mode==Resources) [self fit:resourcesScroll frame:[resourcesScroll frame]];
-        if (![inspectorScroll isHidden]) {
-            [inspector update:entry detail:detail scale:scale];
-            [self requestDetail];
-        }
+        if (mode==System) { [self fit:systemScroll frame:[systemScroll frame]]; [system arrange]; }
+        if (![inspectorScroll isHidden]) [self requestDetail];
         [self status];
     }
+    // The detail and the services were left at rest too.
+    if (back) [self requestDetail];
+    if (mode==Services && (back || servicesDue)) { sinceServices = 0; [self requestServices]; }
 }
 static NSDictionary *bridgeError(NSString *text) {
     return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:NO],@"ok",text,@"error",nil];
 }
 - (NSDictionary *)bridgeContext {
+    // Only what the view in front shows was read. Without the owners the filter can't tell mine from another's.
+    LANeeds missing = (LANeedProcesses|LANeedActivity|LANeedCommands) & ~[sample needs];
+    LAProcessScope asked = scope==LAFilterMine && missing & LANeedActivity ? LAFilterAll : scope;
     // The search field filters units in Services, so it says nothing about processes there.
-    NSArray *rows = [sample filteredProcessesWithScope:scope query:mode==Services ? @"" : [search stringValue]
+    NSArray *rows = [sample filteredProcessesWithScope:asked query:mode==Services ? @"" : [search stringValue]
         sortBy:LASortByCPU ascending:NO displayMode:LAProcessListFlat];
     NSMutableArray *top = [NSMutableArray array];
     for (LAProcessEntry *entry in rows) {
@@ -2240,16 +3228,20 @@ static NSDictionary *bridgeError(NSString *text) {
         NSMutableDictionary *item = [NSMutableDictionary dictionaryWithObjectsAndKeys:
             [NSNumber numberWithInt:[entry pid]],@"pid",[entry name] ?: @"",@"name",
             [NSNumber numberWithDouble:round([entry cpuPercent]*10)/10],@"cpu_percent",
+            [NSNumber numberWithDouble:round([entry cpuCorePercent]*10)/10],@"cpu_core_percent",
             [NSNumber numberWithUnsignedLongLong:[entry rssBytes]],@"rss_bytes",nil];
         if ([entry hasPower]) {
             [item setObject:[NSNumber numberWithDouble:round([entry powerScore]*10)/10] forKey:@"power_score"];
             if (isfinite([entry powerWatts])) {
-                [item setObject:[NSNumber numberWithDouble:round([entry powerWatts]*100)/100] forKey:@"power_watts"];
+                // Too small to measure is said as that, not as a figure.
+                BOOL below = [entry powerWatts] < LAPowerNoiseWatts;
+                [item setObject:[NSNumber numberWithDouble:below ? LAPowerNoiseWatts : round([entry powerWatts]*100)/100]
+                         forKey:below ? @"power_watts_below" : @"power_watts"];
             }
         }
         [top addObject:item];
     }
-    return [NSDictionary dictionaryWithObjectsAndKeys:
+    NSMutableDictionary *context = [NSMutableDictionary dictionaryWithObjectsAndKeys:
         [NSNumber numberWithBool:YES],@"ok",@"LumenActivity",@"app",
         [modes[mode] lowercaseString],@"active_tab",
         [NSNumber numberWithBool:paused],@"paused",
@@ -2258,7 +3250,18 @@ static NSDictionary *bridgeError(NSString *text) {
         [NSNumber numberWithUnsignedInteger:[sample totalProcesses]],@"process_count",
         [NSNumber numberWithDouble:round([sample cpuTotalPercent]*10)/10],@"cpu_percent",
         [NSNumber numberWithUnsignedLongLong:[sample memUsedBytes]],@"memory_used_bytes",
-        top,@"top_processes",nil];
+        [scopes[asked] lowercaseString],@"process_scope",top,@"top_processes",
+        @"cpu_percent is a share of all cores. In top_processes, cpu_core_percent counts one core in full use as "
+            "100 and can go above 100. power_watts is an estimate.",@"units",nil];
+    if (sample) {
+        // A held reading, or one from before the window was out of sight, is not how things are now.
+        double age = [[NSDate date] timeIntervalSince1970]-[sample sampleWallTime];
+        [context setObject:LATimestamp([sample sampleWallTime]) forKey:@"reading_time"];
+        [context setObject:[NSNumber numberWithDouble:round(MAX(0,age)*10)/10] forKey:@"reading_age_seconds"];
+        [context setObject:[NSNumber numberWithBool:!paused && [self inSight] && !returned] forKey:@"live"];
+    }
+    if (sample && missing) [context setObject:LAKeysOfNeeds(missing) forKey:@"not_read"];
+    return context;
 }
 - (NSDictionary *)bridgePerform:(NSString *)op arguments:(NSDictionary *)args {
     BOOL filter = [op isEqual:@"set_filter"];
@@ -2267,11 +3270,8 @@ static NSDictionary *bridgeError(NSString *text) {
     id value = [args objectForKey:filter ? @"query" : @"tab"];
     if (![value isKindOfClass:[NSString class]] || [value length] > 255)
         return bridgeError(filter ? @"Give a query of at most 255 characters." : @"Give the name of a tab.");
-    int next = filter ? (mode==Overview ? Overview : Processes) : 0;
-    if (!filter) {
-        while (next<ModeCount && [modes[next] caseInsensitiveCompare:value] != NSOrderedSame) next++;
-        if (next==ModeCount) return bridgeError(@"Choose overview, processes, resources or services.");
-    }
+    int next = filter ? Processes : modeNamed(value);
+    if (next < 0) return bridgeError(@"Choose processes, system or services.");
     NSWindow *window = [self window];
     if ([window isMiniaturized]) [window deminiaturize:nil];
     [window makeKeyAndOrderFront:nil];

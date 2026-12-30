@@ -17,7 +17,7 @@ bash desktop/profile-apps idle all 30         # 30 seconds at rest in front, the
 
 - A key window is not the keyboard. Under Wayland AppKit keeps `isKeyWindow` and `isActive` when a person goes to another app or minimizes the window. The theme posts `LumenKeyboardFocus` with the number of the window that has the keyboard, or 0. Stop what blinks or spins then. The kit's progress indicators and every text field do so by themselves.
 - Watch a file descriptor or a notification instead of asking on a timer. Where only asking works, ask often while something happens and seldom otherwise, as Listen and Watch do with their players.
-- The menu bar reads an app's menus once a second in front. A menu that is filled in `menuNeedsUpdate:` keeps its items when nothing changed. A menu that asks a disk about each item uses `rememberFor:` of [LMDisk](../kit/LumenDisk.h).
+- The menu bar does not look at an app's menus on a timer. It validates them a moment after an event, when an item is added, removed or changed, when a menu opens and once a second while it or Actions shows, and when a program reads them. So a command can change with no event, as when a job ends, and is right when someone looks. A title in the menu bar itself needs `setTitle:`, which the menu bar hears. A menu that is filled in `menuNeedsUpdate:` keeps its items when nothing changed. A menu that asks a disk about each item uses `rememberFor:` of [LMDisk](../kit/LumenDisk.h).
 - GLib already runs in every app that has the menu bar. An app does not turn it a second time.
 
 ## Measured on 27 December 2026

@@ -59,11 +59,29 @@ static int after(const char **path, const char *prefix) {
     return 1;
 }
 
+// With LA_BENCH_WATCH_PROC, say each time the real /proc is read for what a recording stands in for: any
+// process but this one, the list of them and the system's figures. activity/same-test fails on any.
+static int watching;
+static void watch(const char *path) {
+    if (!watching || strncmp(path,"/proc",5)) return;
+    const char *rest = path+5;
+    if (rest[0] == '/') rest++;
+    else if (rest[0]) return;
+    int own = rest[0] >= '0' && rest[0] <= '9' && atoi(rest) == getpid();
+    if (!rest[0] || (rest[0] >= '0' && rest[0] <= '9' && !own) || !strcmp(rest,"stat") || !strcmp(rest,"meminfo") ||
+        !strcmp(rest,"loadavg") || !strcmp(rest,"uptime") || !strcmp(rest,"cpuinfo")) {
+        char line[600];
+        int length = snprintf(line,sizeof(line),"real /proc: %s\n",path);
+        if (length > 0 && write(2,line,(size_t)length < sizeof(line) ? (size_t)length : sizeof(line)-1) < 0) return;
+    }
+}
+
 // A test's own folder of made-up readings counts as the place it stands for.
 static void opened(const char *path) {
     if (!path) return;
     if (sysRoot && !strncmp(path,sysRoot,sysLength)) { path += sysLength; goto sys; }
     if (procRoot && !strncmp(path,procRoot,procLength)) { path += procLength; goto proc; }
+    watch(path);
     if (after(&path,"/sys")) goto sys;
     if (!after(&path,"/proc")) { add(Elsewhere,1); return; }
 proc:
@@ -92,6 +110,8 @@ void *calloc(size_t count, size_t size) {
 void *realloc(void *old, size_t size) { add(Allocations,1); add(AllocatedBytes,size); return __libc_realloc(old,size); }
 void free(void *old) { if (old) add(Frees,1); __libc_free(old); }
 
+int __open_2(const char *, int), __open64_2(const char *, int);
+int __openat_2(int, const char *, int), __openat64_2(int, const char *, int);
 #define NEXT(name) static __typeof__(name) *next; if (!next) next = dlsym(RTLD_NEXT,#name)
 #define MODE(flags) mode_t mode = 0; \
     if (flags & (O_CREAT|O_TMPFILE)) { va_list more; va_start(more,flags); mode = va_arg(more,mode_t); va_end(more); }
@@ -103,6 +123,11 @@ int openat(int at, const char *path, int flags, ...) {
 int openat64(int at, const char *path, int flags, ...) {
     NEXT(openat64); MODE(flags) opened(path); return next(at,path,flags,mode);
 }
+// What a fortified build calls when the compiler cannot see the flags.
+int __open_2(const char *path, int flags) { NEXT(__open_2); opened(path); return next(path,flags); }
+int __open64_2(const char *path, int flags) { NEXT(__open64_2); opened(path); return next(path,flags); }
+int __openat_2(int at, const char *path, int flags) { NEXT(__openat_2); opened(path); return next(at,path,flags); }
+int __openat64_2(int at, const char *path, int flags) { NEXT(__openat64_2); opened(path); return next(at,path,flags); }
 FILE *fopen(const char *path, const char *how) { NEXT(fopen); opened(path); return next(path,how); }
 FILE *fopen64(const char *path, const char *how) { NEXT(fopen64); opened(path); return next(path,how); }
 DIR *opendir(const char *path) { NEXT(opendir); opened(path); return next(path); }
@@ -168,6 +193,7 @@ __attribute__((constructor)) static void start(void) {
     procRoot = getenv("LUMEN_ACTIVITY_PROC_ROOT");
     sysLength = sysRoot ? strlen(sysRoot) : 0;
     procLength = procRoot ? strlen(procRoot) : 0;
+    watching = getenv("LA_BENCH_WATCH_PROC") != NULL;
     const char *file = getenv("LA_BENCH_COUNTS");
     int fd = file ? (int)syscall(SYS_openat,AT_FDCWD,file,O_RDWR|O_CREAT,0644) : -1;
     if (fd >= 0 && !ftruncate(fd,sizeof(fallback))) {

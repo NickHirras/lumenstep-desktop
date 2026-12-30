@@ -788,6 +788,11 @@ def _cpu_ticks(proc: Path) -> tuple[int, int]:
     return (sum(fields), sum(fields[3:5])) if len(fields) >= 5 else (0, 0)
 
 
+def _cores(proc: Path) -> int:
+    """The processors whose ticks make up the first line of stat."""
+    return len(re.findall(r'^cpu\d', _read(proc / 'stat'), re.M)) or 1
+
+
 def _process_ticks(proc: Path) -> dict[tuple[int, str], tuple[str, int, int]]:
     """Map (pid, start time) to name, CPU ticks and resident pages. A reused PID gets a new key."""
     out = {}
@@ -852,6 +857,7 @@ def get_activity_snapshot(limit: int = 10, *, query: str = '', proc_root: Path =
             thermal.append({'zone': _read(zone / 'type', 64) or zone.name, 'celsius': round(reading / 1000, 1)})
 
     page = os.sysconf('SC_PAGE_SIZE')
+    cores = _cores(proc)
     rows = []
     for key, (name, ticks, pages) in processes.items():
         spent = max(0, ticks - earlier[key][1]) if key in earlier else 0
@@ -862,7 +868,8 @@ def get_activity_snapshot(limit: int = 10, *, query: str = '', proc_root: Path =
     for cpu, rss, pid, name in rows:
         if len(top) >= limit:
             break
-        row = {'pid': pid, 'name': redact_command(name), 'cpu_percent': round(cpu, 1), 'rss_bytes': rss, 'mine': False}
+        row = {'pid': pid, 'name': redact_command(name), 'cpu_percent': round(cpu, 1),
+               'cpu_core_percent': round(cpu * cores, 1), 'rss_bytes': rss, 'mine': False}
         try:
             row['mine'] = os.stat(proc / str(pid)).st_uid == os.getuid()
         except OSError:
@@ -885,6 +892,8 @@ def get_activity_snapshot(limit: int = 10, *, query: str = '', proc_root: Path =
         'load_average': load,
         'cpu_percent': round(100.0 * (1 - max(0, later_idle - idle) / elapsed), 1) if elapsed else 0.0,
         'cpu_threads': os.cpu_count() or 1,
+        'units': 'cpu_percent is a share of all cores. In top_processes, cpu_core_percent counts one core in '
+                 'full use as 100 and can go above 100.',
         'memory': {
             'total_bytes': mem_total,
             'available_bytes': available,

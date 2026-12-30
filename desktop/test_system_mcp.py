@@ -521,6 +521,18 @@ class ActivityTests(SystemMCPCase):
         top = res['top_processes'][0]
         self.assertEqual((top['pid'], top['name'], top['cpu_percent']), (10, 'my (odd) app', 25.0))
         self.assertEqual(top['rss_bytes'], 20 * os.sysconf('SC_PAGE_SIZE'))
+        self.assertEqual(top['cpu_core_percent'], 25.0)  # One processor is listed, or none.
+        # With four, the same share of the computer is a whole core. The machine's figure does not move.
+        def advance_four(_):
+            (roots['proc_root'] / 'stat').write_text(
+                'cpu  200 0 100 800 100 0 0 0 0 0\n' + ''.join(f'cpu{n} 0 0 0 0 0 0 0 0\n' for n in range(4)))
+            stat_file = roots['proc_root'] / '10/stat'
+            stat_file.write_text(stat_file.read_text().replace(' 70 30 ', ' 90 35 '))
+        with patch.object(system_mcp.time, 'sleep', side_effect=advance_four):
+            four = system_mcp.get_activity_snapshot(5, **roots)
+        self.assertEqual((four['top_processes'][0]['cpu_percent'], four['top_processes'][0]['cpu_core_percent']),
+                         (25.0, 100.0))
+        self.assertIn('one core in full use as 100', four['units'])
         self.assertEqual(top['command'], 'app --token [redacted] --api-key=[redacted] run')
         self.assertEqual(system_mcp.get_activity_snapshot(1, **roots)['top_processes'][0]['pid'], 10)
         # A filter matches what is shown, so it cannot confirm a guessed secret.
@@ -770,11 +782,18 @@ def run_live_bridge_test() -> None:
 
         # --- Activity Monitor ---
         live = wait('activity', lambda c: c.get('process_count'), 'no sample')
-        assert live['ok'] and live['app'] == 'LumenActivity' and live['active_tab'] == 'overview', live
+        assert live['ok'] and live['app'] == 'LumenActivity' and live['active_tab'] == 'processes', live
         assert live['search_filter'] == 'Lumen', live
         assert live['paused'] is False and live['memory_used_bytes'] > 0 and 0 < len(live['top_processes']) <= 10, live
-        assert set(live['top_processes'][0]) == {'pid', 'name', 'cpu_percent', 'rss_bytes'}, live
-        assert perform('activity', 'set_tab', tab='Resources')['active_tab'] == 'resources'
+        assert live['live'] is True and live['reading_age_seconds'] < 60 and live['reading_time'].endswith('Z'), live
+        assert perform('activity', 'set_tab', tab='System')['active_tab'] == 'system'
+        # The names the views had before are still understood.
+        assert perform('activity', 'set_tab', tab='Overview')['active_tab'] == 'processes'
+        assert perform('activity', 'set_tab', tab='Resources')['active_tab'] == 'system'
+        # Power is there only where something could be measured.
+        assert set(live['top_processes'][0]) - {'power_score', 'power_watts', 'power_watts_below'} == {
+            'pid', 'name', 'cpu_percent', 'cpu_core_percent', 'rss_bytes'}, live
+        assert 'cpu_core_percent' in live['units'], live
         filtered = perform('activity', 'set_filter', query='LumenFiles')
         assert filtered['active_tab'] == 'processes' and filtered['search_filter'] == 'LumenFiles', filtered
         assert [p['name'] for p in filtered['top_processes']] == ['LumenFiles'], filtered

@@ -1946,6 +1946,7 @@ static void raiseApplicationWindow(GDBusConnection *bus, const char *appID, NSSt
     unsigned int registered;
     NSMutableSet *watched;
     NSArray *modes;
+    NSArray *pendingModes;      // where the update that waits was asked for
     NSTimer *timer;
     BOOL menuPending;
     NSTimeInterval lastPublished;
@@ -1960,10 +1961,31 @@ static void raiseApplicationWindow(GDBusConnection *bus, const char *appID, NSSt
 - (void)registerApplication;
 - (void)unregisterApplication;
 - (void)pumpSoon:(NSTimeInterval)delay;
+- (NSArray *)modesNow;
 - (void)pump:(NSTimer *)sender;
 - (void)publishMenu;
+- (void)publishForReader;
 - (gint)watch;
 @end
+
+// Items are validated when someone reads them. The panel and Actions ask a menu before they show it and once a second
+// while it shows. A program that reads the tree itself gets it as it is then: this runs before the read is answered.
+static gboolean menuRead(gpointer bridge) {
+    [(LumenMenus *)bridge publishForReader];
+    return G_SOURCE_REMOVE;
+}
+static gboolean menuShows(DbusmenuMenuitem *root, gpointer bridge) {
+    [(LumenMenus *)bridge publishMenu];
+    return FALSE;
+}
+// Runs on GDBus's own thread, before the message is handed to the main one.
+static GDBusMessage *incomingMessage(GDBusConnection *bus, GDBusMessage *message, gboolean incoming, gpointer bridge) {
+    if (incoming && g_dbus_message_get_message_type(message) == G_DBUS_MESSAGE_TYPE_METHOD_CALL &&
+        !g_strcmp0(g_dbus_message_get_path(message), MENU_PATH) &&
+        g_str_has_prefix(g_dbus_message_get_member(message) ?: "", "Get"))
+        g_idle_add_full(G_PRIORITY_HIGH, menuRead, bridge, NULL);
+    return message;
+}
 
 static BOOL mcpSessionLocked(void) {
     const char *runtime = getenv("LUMEN_RUN") ?: getenv("XDG_RUNTIME_DIR");
@@ -2171,11 +2193,14 @@ static void handleApplicationCall(GDBusConnection *bus, const gchar *sender, con
     bridge->server=dbusmenu_server_new(MENU_PATH);
     bridge->root=dbusmenu_menuitem_new();
     dbusmenu_server_set_root(bridge->server,bridge->root);
+    g_signal_connect(bridge->root,"about-to-show",G_CALLBACK(menuShows),bridge);
+    g_dbus_connection_add_filter(bridge->bus,incomingMessage,bridge,NULL);
     bridge->watched=[NSMutableSet new];
     bridge->modes=[[NSArray alloc] initWithObjects:NSDefaultRunLoopMode, NSEventTrackingRunLoopMode,
                                                    NSModalPanelRunLoopMode, nil];
     for (NSString *event in [NSArray arrayWithObjects:NSApplicationDidUpdateNotification,
-                              NSWindowDidUpdateNotification, NSMenuDidChangeItemNotification,
+                              NSWindowDidUpdateNotification, NSWindowDidBecomeKeyNotification,
+                              NSMenuDidChangeItemNotification,
                               NSMenuDidAddItemNotification, NSMenuDidRemoveItemNotification, nil])
         [[NSNotificationCenter defaultCenter] addObserver:bridge selector:@selector(changedMenu:) name:event object:nil];
     // GDBus answers on another thread, which only wakes a context that has an owner.
@@ -2244,12 +2269,25 @@ static void handleApplicationCall(GDBusConnection *bus, const gchar *sender, con
 }
 // Every event ends in an update, and what the person did may have changed the menus.
 - (void)changedMenu:(NSNotification *)notice {
-    if (!menuPending && [NSThread isMainThread]) [self pumpSoon:.2];
+    if (![NSThread isMainThread]) return;
+    // One that waits where the run loop no longer turns, such as under a sheet that just opened, is asked again.
+    if (!menuPending || ![pendingModes isEqual:[self modesNow]]) [self pumpSoon:.2];
+}
+// Where the run loop turns now. GNUstep keeps a spent timer in a mode until that mode runs, so a timer for
+// each event in a mode that is not running would pile up there.
+- (NSArray *)modesNow {
+    NSString *mode = [[NSRunLoop currentRunLoop] currentMode];
+    BOOL modal = [NSApp modalWindow] != nil || [mode isEqual:NSModalPanelRunLoopMode];
+    BOOL tracking = [mode isEqual:NSEventTrackingRunLoopMode];
+    return [NSArray arrayWithObjects:NSDefaultRunLoopMode, modal ? NSModalPanelRunLoopMode
+        : tracking ? NSEventTrackingRunLoopMode : nil, modal && tracking ? NSEventTrackingRunLoopMode : nil, nil];
 }
 - (void)pumpSoon:(NSTimeInterval)delay {
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(pump:) object:nil];
     menuPending = YES;
-    [self performSelector:@selector(pump:) withObject:nil afterDelay:delay inModes:modes];
+    [pendingModes release];
+    pendingModes = [[self modesNow] retain];
+    [self performSelector:@selector(pump:) withObject:nil afterDelay:delay inModes:pendingModes];
 }
 - (void)changedSelection:(NSNotification *)notice {
     textRevision++;
@@ -2310,12 +2348,10 @@ static void handleApplicationCall(GDBusConnection *bus, const gchar *sender, con
     if (tracking) invalidateTrackedSelections(NO, nil);
     // Dispatch GDBus callbacks on the AppKit thread without starving user input.
     for (int n=0;n<32 && g_main_context_iteration(NULL,FALSE);n++) {}
-    NSTimeInterval wait = tracking ? .1 : keyboardFocus ? 1 : 5;
-    // A change that comes with no event, such as a job that ends, reaches the menus with the timer. The timer also
-    // turns for GLib, which sends what this found. Looking again then would never end with a menu that refills itself.
-    if (menuPending || (sender && fabs([NSDate timeIntervalSinceReferenceDate] - lastPublished) > wait * .9))
-        [self publishMenu];
+    if (menuPending) [self publishMenu];
     gint timeout = [self watch];
+    // What another thread adds to GLib wakes this one. What this thread adds outside of here waits for the timer.
+    NSTimeInterval wait = tracking ? .1 : 5;
     [self wakeEvery:timeout < 0 ? wait : MAX(.04, MIN(wait, timeout / 1000.))];
 }
 // Follow what GLib waits for, and return the milliseconds to its next timer, or -1.
@@ -2343,6 +2379,10 @@ static void handleApplicationCall(GDBusConnection *bus, const gchar *sender, con
 }
 - (void)receivedEvent:(void *)data type:(RunLoopEventType)type extra:(void *)extra forMode:(NSString *)mode {
     [self pump:nil];
+}
+// Not again within the second: a menu that refills itself changes with each look, and its reader then reads again.
+- (void)publishForReader {
+    if (fabs([NSDate timeIntervalSinceReferenceDate] - lastPublished) > .9) [self publishMenu];
 }
 - (void)publishMenu {
     NSWindow *window=[NSApp keyWindow];

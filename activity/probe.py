@@ -7,11 +7,16 @@ from gi.repository import Atspi, GLib
 
 Atspi.init()
 
+def answers(app):
+    """A program that a test has stopped never does, and would hold everyone up."""
+    with open(f"/proc/{app.get_process_id()}/stat") as stat:
+        return stat.read().rpartition(")")[2].split()[0] != "T"
+
 def walk(node):
     yield node
     for index in range(node.get_child_count()):
         child = node.get_child_at_index(index)
-        if child:
+        if child and (node.get_role() != Atspi.Role.DESKTOP_FRAME or answers(child)):
             yield from walk(child)
 
 def snapshot():
@@ -25,7 +30,7 @@ def snapshot():
         state = node.get_state_set()
         selected = state.contains(Atspi.StateType.SELECTED)
         focused = state.contains(Atspi.StateType.FOCUSED)
-        lines.append((role, name if role in ("panel", "label") else name[:120], "SELECTED" if selected else "", "FOCUSED" if focused else ""))
+        lines.append((role, name if role in ("panel", "label") else name[:240], "SELECTED" if selected else "", "FOCUSED" if focused else ""))
         if len(sys.argv) > 1 and role == "list item" and selected:
             rect = node.get_component_iface().get_extents(Atspi.CoordType.WINDOW)
             assert focused and rect.height > 0, (name, focused, rect.height)

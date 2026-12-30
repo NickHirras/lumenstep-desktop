@@ -31,7 +31,7 @@ for app in LumenCalendar LumenContacts LumenCamera LumenActivity; do
         LumenCalendar) title=Calendar; x=180; crop=190x310+111+180;;
         LumenContacts) title=Contacts; x=808; crop=360x310+640+180;;
         LumenCamera) title=Camera; x=931; crop=225x260+791+190;;
-        LumenActivity) title='Activity Monitor'; x=240; crop=175x140+120+285;;
+        LumenActivity) title='Activity Monitor'; x=240; crop=175x140+120+345;;
     esac
     echo "$title" >/out/.launch
     mv /out/.launch /out/launch
@@ -45,7 +45,7 @@ for app in LumenCalendar LumenContacts LumenCamera LumenActivity; do
     sleep .55
     if [[ $app == LumenActivity ]]; then
         # Freeze the process list so a sample refresh cannot masquerade as scrolling.
-        wtype -M ctrl -k 2 -m ctrl -s 200 -M ctrl -k p -m ctrl
+        wtype -M ctrl -k 1 -m ctrl -s 200 -M ctrl -k p -m ctrl
         sleep .35
     fi
     echo "$x 431" >&3; sleep .25

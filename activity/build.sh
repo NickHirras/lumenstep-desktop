@@ -18,11 +18,13 @@ cat > "$app/Resources/Info-gnustep.plist" <<'PLIST'
 }
 PLIST
 
-flags="$(gnustep-config --objc-flags) -std=gnu11 -Wall -Iactivity"
-libs="$(gnustep-config --gui-libs)"
+flags="$(gnustep-config --objc-flags) -std=gnu11 -Wall -Iactivity -Ikit"
+# The Services view asks systemd over D-Bus.
+flags="$flags $(pkg-config --cflags gio-2.0)"
+libs="$(gnustep-config --gui-libs) $(pkg-config --libs gio-2.0)"
 
 gcc $flags -o "$app/LumenActivity" \
-    activity/main.m activity/SystemSensors.m activity/ProcSampler.m activity/ActivityViews.m activity/ActivityStats.m \
+    activity/{main,SystemSensors,ProcSampler,Figures,ActivityViews,ActivityStats}.m \
     $libs
 
 rm -f "$app/LumenActivity.d"

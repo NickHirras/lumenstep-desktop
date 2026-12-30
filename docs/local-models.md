@@ -130,7 +130,7 @@ Battery Saver favors CPU in every mode. When available RAM runs low, speed-orien
 
 Opening Assistant loads no weights. The first request starts a private worker and can take several seconds. Requests share one worker in the session and wait their turn. Switching models releases the previous one. Idle models unload after five minutes on AC power or one minute on battery, sooner under memory pressure. Battery Saver releases the worker after the request.
 
-Use **Unload Now** in Settings or **Activity Monitor → Resources → Unload Model** to release an idle model immediately. **Remove** deletes the download. Neither action erases Assistant's conversation history.
+Use **Unload Now** in Settings or **Activity Monitor → System → Unload Model** to release an idle model immediately. **Remove** deletes the download. Neither action erases Assistant's conversation history.
 
 Activity Monitor shows the processor actually in use, recent completed requests on this worker and the time since its last answer. Speed uses reported generation timings or the service's token count divided by elapsed request time. Without token accounting it is unavailable. RAM is sampled resident memory across the isolated worker processes and can count shared pages more than once. VRAM comes from per-client graphics driver accounting where available. Shared graphics memory may overlap with RAM. These samples can miss peaks. Paused samples and exports omit the model.
 

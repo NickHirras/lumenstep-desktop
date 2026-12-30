@@ -3,6 +3,10 @@
 #import <Foundation/Foundation.h>
 #import "SystemSensors.h"
 
+// A process's share of the battery's draw is an estimate to one decimal. Below the smallest step shown it is
+// said to be below it, never written as a figure.
+static const double LAPowerNoiseWatts = 0.1;
+
 typedef enum {
     LASortByCPU = 0,
     LASortByMemory,
@@ -24,51 +28,45 @@ typedef enum {
 typedef enum {
     LAProcessListFlat = 0,
     LAProcessListTree,
-    LAProcessListGrouped
+    LAProcessListGrouped,
+    LAProcessListApps           // see LAOutline
 } LAProcessDisplayMode;
+
+// What a row of the outline stands for, in the order they come in when apps are first.
+typedef enum { LARowProcess = 0, LARowApp, LARowBackground, LARowKernel } LARowKind;
+
+// Figures of one process, or of a group of them, as they are shown.
+typedef struct {
+    int ppid;
+    char state;
+    BOOL hasSwap, hasIORate, hasPower, hasGPUActivity;
+    long nice, threads;
+    unsigned long long rssBytes, vsizeBytes, swapBytes;
+    // cpuPercent is a share of the whole computer. A person is shown it times `cores`, where 100 is one core.
+    double cpuPercent, cpuTimeSeconds, memPercent, cores;
+    double ioReadBytesPerSec, ioWriteBytesPerSec, wakeupsPerSec, gpuPercent;
+    double powerScore, powerWatts, powerCPU, powerGPU, powerWakeup, powerIO;
+} LAProcessFigures;
+
+@class LAProcessFacts, LAPages;
+struct LARecord;
 
 @interface LAProcessEntry : NSObject {
     int pid;
-    int ppid;
     unsigned int uid;
-    NSString *user;
-    NSString *name;
-    NSString *commandLine;
-    NSString *appGroup;
-    NSString *cgroupUnit;
-    char stateChar;
-    NSInteger niceValue;
-    NSInteger threads;
-    double cpuPercent;
-    double cpuTimeSeconds;
-    unsigned long long rssBytes;
-    unsigned long long vsizeBytes;
-    unsigned long long swapBytes;
-    double memPercent;
     unsigned long long startTimeTicks;
-    BOOL hasIORate;
-    double ioReadBytesPerSec;
-    double ioWriteBytesPerSec;
-    BOOL hasPower;
-    double powerScore;
-    double powerWatts;
-    double powerCPU;
-    double powerGPU;
-    double powerWakeup;
-    double powerIO;
-    double wakeupsPerSec;
-    BOOL hasGPUActivity;
-    double gpuPercent;
+    LAProcessFacts *facts;
+    LAProcessFigures figures;
     NSUInteger treeDepth;
     BOOL treeLastChild;
-    NSUInteger groupMemberCount;
     NSArray *groupMemberPIDs;
-@public
-    // What the next sample subtracts to tell what happened in between.
-    unsigned long long cpuTicks, readBytes, writtenBytes, ctxtSwitches;
-    BOOL hasIOBytes, hasCtxtSwitches, hasGPUEngineSeconds;
-    double gpuEngineSeconds;
-    NSArray *drmFDs;
+    // Only in the outline. Its groups count their members in place of listing them.
+    LARowKind kind;
+    BOOL notResponding;
+    int *memberPIDs;
+    NSUInteger memberCount;
+    NSString *key, *mostly;
+    LAProcessEntry *mainProcess;
 }
 
 - (NSString *)identity;
@@ -90,10 +88,15 @@ typedef enum {
 - (NSInteger)niceValue;
 - (NSInteger)threads;
 - (double)cpuPercent;
+// Where one core in full use is 100, so a process with several busy threads goes above it.
+- (double)cpuCorePercent;
+// How many of them there are to share the computer.
+- (double)cpuCores;
 - (double)cpuTimeSeconds;
 - (NSString *)formattedCPUTime;
 - (unsigned long long)rssBytes;
 - (unsigned long long)vsizeBytes;
+- (BOOL)hasSwap;
 - (unsigned long long)swapBytes;
 - (double)memPercent;
 - (unsigned long long)startTimeTicks;
@@ -128,14 +131,20 @@ typedef enum {
                                    driver:(NSString **)outDriver
                                  clientID:(NSString **)outClientID
                                    hasDRM:(BOOL *)outHasDRM;
-+ (void)attributePowerWatts:(double)batteryDrainWatts
-                discharging:(BOOL)discharging
-                toProcesses:(NSArray *)entries;
 - (NSUInteger)treeDepth;
 - (BOOL)treeLastChild;
 - (BOOL)isGroup;
 - (NSUInteger)groupMemberCount;
 - (NSArray *)groupMemberPIDs;
+- (LARowKind)rowKind;
+// The desktop asked one of its windows for a sign of life and got none.
+- (BOOL)isNotResponding;
+// The one member that takes most of what the list is sorted by, or nil.
+- (NSString *)mostly;
+- (BOOL)hasMemberPID:(int)member;
+// What Quit is about: the process itself, or the one of a group that the others came from. Nil when a group
+// has no such process, as with several programs of one name.
+- (LAProcessEntry *)mainProcess;
 - (LAProcessEntry *)copyWithTreeDepth:(NSUInteger)depth lastChild:(BOOL)last;
 @end
 
@@ -180,6 +189,7 @@ typedef struct {
     unsigned long long softirq;
     unsigned long long steal;
 } LACpuTicks;
+typedef struct { LACpuTicks ticks; double percent; } LACore;
 
 // One DRM card. Missing measurements are NAN, including gaps during suspend.
 @interface LAGPU : NSObject {
@@ -190,7 +200,7 @@ typedef struct {
     unsigned long long vramUsed, vramTotal;
     double tempEdgeCelsius, tempHotspotCelsius, tempMemCelsius;
     double fanRPM, powerWatts, coreClockMHz, memClockMHz;
-    double histBusy[LA_HISTORY_MAX], histVRAM[LA_HISTORY_MAX], histTemp[LA_HISTORY_MAX];
+    LATrack history;        // use, memory and temperature
 }
 - (NSString *)name;
 - (NSString *)model;
@@ -217,15 +227,24 @@ typedef struct {
 NSArray *LAKeepingOrder(NSArray *shown, NSArray *fresh);
 
 @interface LAProcSampler : NSObject {
-    BOOL hasPreviousSample, available;
-    LACpuTicks prevTotalTicks;
-    LACpuTicks *prevCoreTicks;
-    NSUInteger coreCapacity;
+    LANeeds needs;
+    BOOL available;
+    NSUInteger sampleCount;
+    double sampleTimestamp, sampleWallTime;
+
+    // Since the reading before: seconds, and ticks of all processors. 0 when not known.
+    double sinceBefore;
+    unsigned long long ticksSpent;
+
+    LACpuTicks totalTicks;
+    LACore *cores;
     NSUInteger coreCount;
-    NSDictionary *knownProcesses; // key "pid:starttime" -> LAProcessEntry, for the next sample to start from
-    double sampleTimestamp;
-    double sampleWallTime;
-    NSMutableDictionary *uidCache;
+
+    // One record to a process, in the order the kernel lists them. See ProcessStore.inc.
+    const struct LARecord **records;
+    LAPages *pages;
+    // What the battery gives, and the power score it is shared out by. 0 when it gives nothing.
+    double batteryWatts, powerShared;
 
     long clockTicksPerSec;
     long pageSizeBytes;
@@ -242,8 +261,6 @@ NSArray *LAKeepingOrder(NSArray *shown, NSArray *fresh);
     double cpuSystemPercent;
     double cpuIOWaitPercent;
     double cpuIdlePercent;
-    double *corePercents;
-    double *coreHistory; // coreCapacity * LA_HISTORY_MAX
 
     // Latest Memory metrics (bytes)
     unsigned long long memTotalBytes;
@@ -266,18 +283,11 @@ NSArray *LAKeepingOrder(NSArray *shown, NSArray *fresh);
     NSUInteger runningProcesses;
     NSUInteger sleepingProcesses;
     NSUInteger totalThreads;
-    NSUInteger sampleCount;
 
-    // Rolling history arrays (chronological oldest..newest)
-    double histCpuUser[LA_HISTORY_MAX];
-    double histCpuSys[LA_HISTORY_MAX];
-    double histCpuIO[LA_HISTORY_MAX];
-    double histCpuTotal[LA_HISTORY_MAX];
-    double histMemPct[LA_HISTORY_MAX];
-    double histSwapPct[LA_HISTORY_MAX];
+    LATrack history;            // see sampleNow:
     NSUInteger historyCount;
 
-    NSArray *processes, *gpus;
+    NSArray *gpus;
     LASystemTelemetry *telemetry;
 }
 
@@ -286,6 +296,16 @@ NSArray *LAKeepingOrder(NSArray *shown, NSArray *fresh);
 
 // Each published sample stays immutable while the worker takes the next.
 - (id)initWithPrevious:(LAProcSampler *)previous;
+// Only a part of the figures. After a gap, in which nothing was read, the charts show one and rates start
+// anew: nothing is measured against `previous`.
+- (id)initWithPrevious:(LAProcSampler *)previous needs:(LANeeds)needs afterGap:(BOOL)gap;
+// Two readings of everything, `span` seconds apart, and the second of them: it has every figure, rates too.
++ (LAProcSampler *)sampleOfEverythingAfter:(LAProcSampler *)previous span:(double)span afterGap:(BOOL)gap;
+// Closes every file kept open between readings and forgets what they said. Call it when readings stop, on
+// the thread that takes them, as it waits for one under way. The next reading opens what it needs again.
++ (void)stopReading;
++ (NSUInteger)filesKeptOpen;
+- (LANeeds)needs;
 - (BOOL)available;
 - (LAProcessDetail *)inspectDetailForPID:(int)pid;
 
@@ -356,6 +376,46 @@ NSArray *LAKeepingOrder(NSArray *shown, NSArray *fresh);
 // Snapshot diagnostic exports (works on both live and Flight Recorder snapshots).
 - (NSString *)exportTextReportFahrenheit:(BOOL)useFahrenheit;
 - (NSString *)exportJSONReport;
+@end
+
+// A moment in seconds since 1970, as reports write it.
+NSString *LATimestamp(double wallTime);
+
+// Which processes have a window, as the desktop tells it, and which of those did not answer.
+@interface LAWindowOwners : NSObject {
+    NSUInteger count;
+    int *pids;
+    BOOL *silent;
+}
+// Each is {"pid": number, "responding": boolean}. Nil for anything else.
++ (LAWindowOwners *)ownersFromList:(id)list;
+- (NSUInteger)count;
+- (BOOL)hasPID:(int)pid;
+- (BOOL)isSilent:(int)pid;
+// The same windows, all of them taken to answer.
+- (LAWindowOwners *)answering;
+@end
+
+// The list of processes as apps: a row to an app with its helpers, then what runs in the background, then the
+// kernel's own threads in one row. A row of several processes opens in place. Main thread only.
+@interface LAOutline : NSObject {
+    NSMutableDictionary *names;     // of the groups in the last list: what each is called and stands for
+    NSMutableSet *open;
+    LAWindowOwners *windows;
+    NSUInteger matched, pass;
+}
+// Without this, an app is what systemd started as one.
+- (void)setWindows:(LAWindowOwners *)owners;
+- (LAWindowOwners *)windows;
+- (BOOL)isOpen:(LAProcessEntry *)row;
+- (void)setOpen:(BOOL)flag row:(LAProcessEntry *)row;
+// With appsFirst the kinds stay together, and an app that does not respond is first of all. `held` are rows
+// whose order to keep, or nil.
+- (NSArray *)rowsOf:(LAProcSampler *)sample scope:(LAProcessScope)scope query:(NSString *)query
+             sortBy:(LASortColumn)column ascending:(BOOL)ascending appsFirst:(BOOL)appsFirst
+            keeping:(NSArray *)held;
+// Processes in the last list, in open rows and closed ones.
+- (NSUInteger)matched;
 @end
 
 // One Linux process handle per review. No fallback to signaling a numeric PID.

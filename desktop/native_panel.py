@@ -11,7 +11,7 @@ gi.require_version('Dbusmenu', '0.4')
 gi.require_version('Gtk', '3.0')
 from gi.repository import Dbusmenu, Gio, GLib, Gtk
 
-from registrar import ELECTRON
+from registrar import ELECTRON, LUMEN, look_again
 
 
 def label(text):
@@ -38,18 +38,46 @@ class Menu:
         self.client = self.model = self.cache = None
         # Whether a command needs its window to have the focus back.
         self.waits = False
+        self.bridged = None        # the bus name of an app that has the menu bridge
         self.groups = {}
         self.connections = []
         self.actions = {}
         self.grabbed = set()
         self.submenus = {}
         self.observed = set()
+        self.showing = set()
+        self.asking = 0
 
     def listen(self, obj, *signals):
         for name in signals:
             self.connections.append((obj, obj.connect(name, self.panel.changed)))
 
+    def ask(self):
+        """Have a LumenStep app look at the menus on screen again. It does not on its own."""
+        self.rows()
+        for key in self.showing:
+            item = self.actions.get(key)
+            if isinstance(item, Dbusmenu.Menuitem):
+                look_again(self.panel.global_menu.bus, self.bridged, item.get_id())
+        return True
+
+    def show(self, key, shown):
+        if shown and self.bridged:
+            self.showing.add(key)
+            self.asking = self.asking or GLib.timeout_add_seconds(1, self.ask)
+        else:
+            self.showing.discard(key)
+            if not self.showing:
+                self.hide()
+
+    def hide(self):
+        self.showing.clear()
+        if self.asking:
+            GLib.source_remove(self.asking)
+            self.asking = 0
+
     def stop(self):
+        self.hide()
         for obj, handler in self.connections:
             obj.disconnect(handler)
         self.connections.clear()
@@ -64,6 +92,7 @@ class Menu:
     def dbus(self, name, path):
         self.client = Dbusmenu.Client.new(name, path)
         self.waits = path.startswith(ELECTRON)
+        self.bridged = name if path == LUMEN else None
         self.listen(self.client, 'root-changed', 'layout-updated')
 
     def gtk(self, name, path, app_menu, app, window):
@@ -186,7 +215,7 @@ class Menu:
         if self.client:
             rows = self.dbus_rows(self.client.get_root())
             current = getattr(self.panel, 'current', None)
-            if (current and current[-1] == '/org/lumenstep/MenuBar' and self is self.panel.active
+            if (current and current[-1] == LUMEN and self is self.panel.active
                     and self.panel.global_menu.window_items):
                 menu = next((r for r in rows if r.get('title') == 'Window'), None)
                 windows = self.panel.global_menu.window_items(current[1])
@@ -218,6 +247,8 @@ class Menu:
         if isinstance(action, Dbusmenu.Menuitem):
             if event == 'opened':
                 action.send_about_to_show(None, None)
+            if event != 'clicked':
+                self.show(key, event == 'opened')
             action.handle_event(event, GLib.Variant('i', 0), 0)
         elif action and event == 'clicked':
             action()
@@ -553,6 +584,7 @@ class NativePanel:
             # surface holds keyboard focus. Keep their pre-grab presentation.
             self.active.grabbed = set(self.active.actions) if self.popup else set()
             if not self.popup:
+                self.active.hide()
                 self.changed()
                 self.tray.stop()
                 self.tray_key = None

@@ -51,6 +51,25 @@ class MenuTest(unittest.TestCase):
         child.property_set_bool('visible', False)
         self.assertEqual(self.tree.rows()[0]['children'], [])
 
+    def test_only_a_lumenstep_app_is_asked_again_while_its_menu_shows(self):
+        root = Dbusmenu.Menuitem.new_with_id(0)
+        menu = Dbusmenu.Menuitem.new_with_id(10)
+        menu.property_set('label', 'Job')
+        root.child_append(menu)
+        self.tree.client = SimpleNamespace(get_root=lambda: root)
+        self.global_menu = SimpleNamespace(bus=MagicMock())
+        key = self.tree.rows()[0]['id']
+        self.tree.dispatch(key, 'opened')
+        self.assertFalse(self.tree.asking)
+        self.tree.bridged = ':1.7'
+        self.tree.dispatch(key, 'opened')
+        self.assertTrue(self.tree.asking)
+        self.assertTrue(self.tree.ask())
+        call = self.global_menu.bus.call.call_args.args
+        self.assertEqual((call[0], call[3], call[4].unpack()), (':1.7', 'AboutToShow', (10,)))
+        self.tree.dispatch(key, 'closed')
+        self.assertFalse(self.tree.asking or self.tree.showing)
+
     def test_gmenu_stateful_targets_and_dynamic_sections(self):
         actions = Gio.SimpleActionGroup()
         selected = Gio.SimpleAction.new_stateful(

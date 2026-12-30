@@ -1480,7 +1480,7 @@ TOOL_DEFINITIONS: list[dict] = [
     {
         'name': 'activity_get_snapshot',
         'tier': TIER_READ,
-        'description': 'Measure CPU load, memory, temperatures, GPU use and the busiest processes, with credentials removed from command lines. Includes the live Activity Monitor view when it is open. Cannot stop processes.',
+        'description': 'Measure CPU load, memory, temperatures, GPU use and the busiest processes, with credentials removed from command lines. Includes the Activity Monitor view when it is open, with the time and age of its reading: it is held while live is false. Cannot stop processes.',
         'inputSchema': _schema(
             {
                 'limit': {'type': 'integer', 'description': 'Number of processes to return, 1 to 25 (default 10).'},

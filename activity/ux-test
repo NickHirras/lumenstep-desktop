@@ -1,0 +1,269 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# The five things people open Activity Monitor for, each from a fresh launch with at most one action, once by
+# keyboard and once by pointer. Then what the window remembers. See README.md. It needs the desktop image and
+# the theme, runs in a disposable container without a network, and signals only programs of its own.
+set -euo pipefail
+trap 'echo "Activity UX test failed at line $LINENO" >&2' ERR
+if [[ ${1:-} != session ]]; then
+    cd "$(dirname "$0")/.."
+    out=build/activity
+    mkdir -p "$out/LumenMenus.bundle" "$out/ux"
+    rm -f "$out"/ux/*
+    test -f build/Lumen.theme/Lumen || { echo "Build Lumen.theme first" >&2; exit 1; }
+    drm=$(mktemp -d)
+    trap 'rm -rf "$drm"' EXIT
+    mkdir -p "$drm"/{card0,card1,card0-DP-1,renderD128}/device/power
+    nice -n 15 podman run --pull=never --rm --init --network=none --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+        -v "$drm:/sys/class/drm:ro" -v "$drm:/tmp/drm" --security-opt mask=/usr/bin/Xwayland \
+        -e HOME=/home/lumen -e LUMEN_NATIVE=1 -e LUMEN_DESKTOP=1 -e XDG_RUNTIME_DIR=/tmp/runtime \
+        -e WLR_RENDERER=pixman -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 -e LUMEN_PING_TIMEOUT_MS=800 \
+        -v "$PWD/desktop:/desktop:ro" -v "$PWD/desktop:/work/desktop:ro" -v "$PWD/kit:/work/kit:ro" \
+        -v "$PWD/activity:/work/activity:ro" -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" \
+        -v "$PWD/$out:/work/build/activity" -v "$PWD/$out/LumenMenus.bundle:/opt/LumenMenus.bundle" \
+        "${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}" bash -ec '
+        cd /work
+        bash activity/build.sh
+        bash desktop/build-menus
+        gcc -O2 -Wall -fPIC -shared -o /tmp/bench-shim.so activity/bench-shim.c
+        gcc $(gnustep-config --objc-flags) -std=gnu11 -Wall -Iactivity -o /tmp/Painter activity/bench-floor.m \
+            $(gnustep-config --gui-libs)
+        source activity/fixtures.sh
+        mkdir -m700 "$XDG_RUNTIME_DIR"
+        mkdir -p "$HOME/GNUstep/Library"
+        python3 /desktop/decorations.py
+        LD_LIBRARY_PATH=/opt/lumen LUMEN_SESSION=1 LUMEN_ACTIVITY_SYS_ROOT=/tmp/sim-sys \
+            LUMEN_ACTIVITY_PROC_ROOT=/tmp/sim-proc LUMEN_ACTIVITY_SERVICES_FILE=/tmp/sim-services.tsv \
+            timeout 240 dbus-run-session -- /opt/lumen/labwc-native -C /desktop/config \
+            -S "bash /work/activity/ux-test session" 2>build/activity/ux/labwc.log' || true
+    if ! test -s "$out/ux/passed"; then
+        tail -n 20 "$out"/ux/{labwc,activity}.log
+        exit 1
+    fi
+    cat "$out/ux/passed"
+    exit
+fi
+
+trap 'kill $(jobs -p) 2>/dev/null || true; /opt/lumen/labwc-native --exit' EXIT
+SECONDS=0
+cd /work/build/activity/ux
+export PATH="/opt/lumen:$PATH" LUMEN_ACTIVITY_APP=/work/build/activity/LumenActivity.app/LumenActivity
+gpbs --no-fork >/dev/null 2>&1 &
+wlr-randr --output HEADLESS-1 --custom-mode 1600x1000
+exec 3> >(python3 /desktop/pointer.py)
+
+click() {
+    echo "$1 $2" >&3; sleep .1
+    echo "${3:-}down" >&3; sleep .08
+    echo "${3:-}up" >&3; sleep .4
+}
+key() { wtype "$@"; sleep .4; }
+ctrl() { key -M ctrl -k "$1" -m ctrl; }
+ctrl_shift() { key -M ctrl -M shift -k "$1" -m shift -m ctrl; }
+probe() { python3 /work/activity/probe.py >tree; }
+shot() { grim -g '210,154 1180x740' "$1.png"; }
+says() { grep -q -- "$1" tree || { echo "Not on screen after $action: $1" >&2; shot failed; cp tree tree-failed; exit 1; }; }
+silent() { ! grep -q -- "$1" tree || { echo "Still on screen after $action: $1" >&2; shot failed; exit 1; }; }
+first() { [[ $(grep -m1 '^list item ' tree) == "list item $1"* ]] || {
+    echo "First after $action: $(grep -m1 '^list item ' tree), not $1" >&2; shot failed; exit 1; }; }
+start() {
+    rm -f "$XDG_RUNTIME_DIR/lumen-active"
+    bash /work/activity/start -GSBackend libgnustep-wayland "$@" >>activity.log 2>&1 &
+    pid=$!
+    for _ in {1..80}; do
+        if grep -aq DBusMenu "$XDG_RUNTIME_DIR/lumen-active" 2>/dev/null; then break; fi
+        sleep .1
+    done
+    grep -aq DBusMenu "$XDG_RUNTIME_DIR/lumen-active"
+    # The first rates are there half a second after the first reading.
+    sleep 1.6
+    action='launch'
+}
+stop() { ctrl w; wait "$pid"; }
+# A launch as if for the first time: nothing is remembered.
+fresh() { rm -f "$HOME"/GNUstep/Defaults/*ctivity*; start "$@"; }
+
+cat >/tmp/burner <<'PY'
+#!/usr/bin/python3 -S
+while True: pass
+PY
+cat >/tmp/hoarder <<'PY'
+#!/usr/bin/python3 -S
+import time
+held = bytearray(b'x') * (600 << 20)
+time.sleep(600)
+PY
+chmod +x /tmp/burner /tmp/hoarder
+/tmp/burner & burner=$!
+/tmp/hoarder &
+sleep 600 &
+
+# 1. What is draining the battery, the processor or the memory: one sort, from anywhere in the window.
+fresh
+probe
+# The keyboard starts in the list, on its first row, and not in the search.
+says '^list item .*SELECTED FOCUSED'
+silent '^entry .*FOCUSED'
+[[ $(grep -m1 '^list item ' tree) == *'SELECTED FOCUSED' ]]
+shot launch
+action='Ctrl+Shift+U'; ctrl_shift u; probe; first burner
+stop
+fresh; action='Ctrl+Shift+R'; ctrl_shift r; probe; first hoarder; stop
+fresh; action='Ctrl+Shift+B'; ctrl_shift b; probe; first burner; stop
+fresh; action='a click on CPU'; click 913 494; probe; first burner; stop
+fresh; action='a click on Memory'; click 1120 494; probe; first hoarder; stop
+fresh; action='a click on Power'; click 1015 494; probe; first burner; stop
+kill "$burner"
+
+# 2. An app that hangs. The real compositor asked it and got no answer, and the shell's own code says so.
+touch /tmp/model-released
+python3 -B /work/activity/shell-fixture.py 2>shell.log &
+painter() {
+    /tmp/Painter -GSTheme /work/build/Lumen.theme -GSBackend libgnustep-wayland -GSSuppressAppIcon YES \
+        -NSInterfaceStyleDefault NSWindows95InterfaceStyle -NSMenuInterfaceStyle NSWindows95InterfaceStyle \
+        >painter.log 2>&1 &
+    painter=$!
+    for _ in {1..50}; do
+        if wlrctl toplevel find app_id:Painter; then break; fi
+        sleep .1
+    done
+    wlrctl toplevel maximize app_id:Painter
+    sleep .5
+    kill -STOP "$painter"
+    click 1500 960; click 1500 960
+    sleep 1.5
+}
+painter
+fresh; probe; first Painter; says '^list item Painter, .*Not Responding.*SELECTED FOCUSED'
+shot hung
+action='Ctrl+K'; ctrl k; probe; says '^dialog Quit Painter?'; key -k Escape; stop
+fresh; action='Ctrl+Shift+K'; ctrl_shift k; probe; says '^dialog Force Quit Painter?'; key -k Escape; stop
+fresh; action='a click on Quit'; click 1208 838; probe; says '^dialog Quit Painter?'; key -k Escape; stop
+fresh; action='a click on Force Quit'; click 1320 838; probe; says '^dialog Force Quit Painter?'
+kill -0 "$painter"
+# The review is the question every loss needs. Its answer ends the app, though it is stopped.
+key -k Tab -s 150 -k space
+sleep .5
+! kill -0 "$painter" 2>/dev/null || { echo 'The hung app is still there' >&2; exit 1; }
+wait "$painter" || test $? = 137
+sleep 2.5
+probe; silent 'Not Responding'
+stop
+# One that comes back is not accused any longer.
+painter
+fresh; probe; first Painter; says 'Not Responding'
+kill -CONT "$painter"
+sleep 4.5
+action='the app came back'; probe; silent 'Not Responding'; says '^list item Painter'
+stop
+kill "$painter"; wait "$painter" || true
+
+# 3. Hot or throttling: in the summary at launch, and all of it one view away.
+fresh; probe; says '^panel .*CPU [0-9.]*°.*Fans 3320'; silent 'Slowed by heat'
+echo 7 >/tmp/sim-sys/devices/system/cpu/cpu0/thermal_throttle/core_throttle_count
+sleep 2.5
+action='the processor was slowed'; probe; says 'Slowed by heat'
+shot slowed
+stop
+fresh; action='Ctrl+2'; ctrl 2; sleep .8; probe; says '^panel Temperatures & Fans.*Tctl.*3,\?320 RPM'; stop
+fresh; action='a click on System'; click 390 226; sleep .8; probe; says '^panel Temperatures & Fans.*Tctl.*3,\?320 RPM'
+shot system
+stop
+
+# 4. What a process is: named under the list as soon as its row is chosen.
+mkdir -p /tmp/apps
+printf '%s\n' '#!/usr/bin/python3 -S' 'import time' 'time.sleep(600)' >/tmp/apps/mystery
+chmod +x /tmp/apps/mystery
+/tmp/apps/mystery --sync &
+mystery=$!
+fresh -Search "pid:$mystery"; probe
+says "^panel Selected: mystery, PID $mystery .*lumen.*/tmp/apps/mystery --sync"; stop
+fresh
+action='Down'; key -k Down; probe
+row=$(sed -n 's/^list item \(.*\), PID \([0-9]*\), .* SELECTED FOCUSED$/\1, PID \2/p' tree)
+[[ -z $row ]] || says "^panel Selected: $row "
+[[ -n $row ]] || says '^panel Selected: .* processes'
+stop
+fresh; action='a click on a row'; click 400 636; probe
+row=$(sed -n 's/^list item \([^,]*\), .* SELECTED FOCUSED$/\1/p' tree)
+says "^panel Selected: $row, "
+[[ $(grep -m1 '^list item ' tree) != *SELECTED* ]]
+shot chosen
+stop
+# The same commands are where the pointer is.
+fresh -Search "pid:$mystery"
+action='Force Quit in the menu of a row'; click 400 528 r
+shot context
+key -k End -s 150 -k Return; probe; says '^dialog Force Quit mystery?'
+key -k Escape; stop
+kill -0 "$mystery"
+
+# 5. Which service failed: first in its view, chosen and counted.
+for how in key pointer; do
+    fresh
+    if [[ $how == key ]]; then action='Ctrl+3'; ctrl 3; else action='a click on Services'; click 502 226; fi
+    sleep .8
+    probe; first backup-sync.service; says '^list item backup-sync.service.*failed.*SELECTED'; says '^label 1 failed'
+    stop
+done
+shot last
+
+# The list of services says when it was read, once. It is read again on the way back into sight, long before its
+# half minute is over, but not while the window is paused.
+window() { wlrctl toplevel "$1" 'title:Activity Monitor'; }
+fail_service() { sed -i "/$1/s/active\trunning/failed\tfailed/" /tmp/sim-services.tsv; }
+away() { window minimize; sleep .5; fail_service "$1"; window focus; sleep 1.2; probe; }
+fresh -View services; probe
+says '^label 1 failed .*Read [0-9]*:[0-9][0-9]:[0-9][0-9]'; silent '^label .*Reading from'
+action='a return into sight'; away pipewire; says '^label 2 failed .*Read '
+action='Pause'; ctrl p; probe; says '^label Paused .*Reading from .*2 failed'; silent '^label .*   Read [0-9]'
+grep '^label Paused' tree >held
+action='a return while paused'; away dbus; grep -qFx -f held tree || { echo 'A paused list changed' >&2; exit 1; }
+action='Resume'; ctrl p; sleep .8; probe; says '^label 3 failed .*Read '; silent '^label .*Reading from'
+stop
+
+# What the person folded stays folded, and is not read.
+export LD_PRELOAD=/tmp/bench-shim.so LA_BENCH_COUNTS=/tmp/counts-ux
+opened() {
+    python3 -B -c 'import sys; sys.path.insert(0, "/work/activity"); from bench import counts
+print(counts("/tmp/counts-ux")["sys_" + sys.argv[1]])' "$1"
+}
+fresh
+click 280 266
+stop
+rm -f /tmp/counts-ux
+start
+probe; silent '^panel .*Fans 3320'
+[[ $(opened drm) == 0 && $(opened hwmon) == 0 ]] || { echo 'A folded summary read the sensors' >&2; exit 1; }
+action='opening the summary'; click 280 266; sleep .8; probe; says '^panel .*Fans 3320'
+# There is room for the line of the sensors, which the reading before did not have.
+grim -g '234,448 400x20' strip.png
+convert strip.png -format '%[fx:standard_deviation > 0.03]' info: | grep -qx 1 || { shot failed; echo 'No line of the sensors' >&2; exit 1; }
+stop
+rm -f /tmp/counts-ux
+fresh -View system -Interval 5 -SystemFolded '("Temperatures & Fans", Graphics, Power)'
+# Power is folded too, as its figures also come from hwmon.
+probe; silent '^panel Temperatures & Fans'; silent '^panel Graphics'
+[[ $(opened hwmon) == 0 && $(opened drm) == 0 ]] || { echo "A folded section was read: hwmon $(opened hwmon), drm $(opened drm)" >&2; exit 1; }
+says '^list item Temperatures & Fans, collapsed'
+# Its line in the index opens it. The interval is long, so the figures did not wait for the timer.
+action='choosing the section'
+key -k Tab
+for _ in {1..12}; do
+    probe
+    if grep -q '^list item Processor.*FOCUSED' tree; then break; fi
+    key -k Tab
+done
+key -k Down -k Down -k Down
+sleep .8
+probe; says '^panel Temperatures & Fans.*Tctl'
+stop
+unset LD_PRELOAD LA_BENCH_COUNTS
+
+# The names from before still open what they opened, and the old choice of a tree is kept.
+fresh -View overview; probe; says '^button Processes SELECTED'; says '^panel .*Fans 3320'; stop
+fresh -View resources; probe; says '^button System SELECTED'; stop
+fresh -TreeView YES; probe; says '^list item .*, level 2'; stop
+
+! grep -iE 'exception|unrecognized selector' activity.log || exit 1
+echo "Verified the five jobs by keyboard and pointer, and what the window remembers ($SECONDS s)" >passed

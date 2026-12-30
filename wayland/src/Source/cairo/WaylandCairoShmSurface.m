@@ -61,11 +61,12 @@
 static const enum wl_shm_format wl_fmt = WL_SHM_FORMAT_ARGB8888;
 static const cairo_format_t	cairo_fmt = CAIRO_FORMAT_ARGB32;
 
-/* Past this many pieces a region costs more to walk than its bounds to copy. */
+/* The most rectangles the compositor is told have changed. wlroots repaints the
+   bounds of everything past twenty, and a second change may still be waiting. */
 #define MAX_PIECES 16
 /* The second buffer is let go after this many commits that did not need it. */
 #define SPARE_COMMITS 120
-/* Changed rows this close together are reported as one rectangle. */
+/* Changed rows this close together are looked at as one. */
 #define ROW_GAP 8
 
 static void
@@ -304,41 +305,255 @@ rowDiffers(const uint32_t *a, const uint32_t *b, int count, int *first, int *end
   return YES;
 }
 
+/* What changed is found in columns of this many pixels. */
+#define COLUMN 16
+/* The most rows of rectangles looked at together. */
+#define MAX_BANDS 64
+
+/* Rows that changed in the same places. */
+struct band {
+  int y, end, count;
+  int left[MAX_PIECES], right[MAX_PIECES];
+  // Joined with the next band: how many more pixels each rectangle saved
+  // costs, and the number of gaps that are closed for it.
+  double join;
+  int closed;
+};
+
+/* Close the narrowest gaps between spans until so many are left. */
+static int
+closeGaps(int *left, int *right, int count, int most)
+{
+  while (count > most)
+    {
+      int i, narrow = 0;
+      for (i = 1; i < count - 1; i++)
+        if (left[i + 1] - right[i] < left[narrow + 1] - right[narrow]) narrow = i;
+      right[narrow] = right[narrow + 1];
+      for (i = narrow + 1; i < count - 1; i++)
+        {
+          left[i] = left[i + 1];
+          right[i] = right[i + 1];
+        }
+      count--;
+    }
+  return count;
+}
+
+static int
+spansWidth(const int *left, const int *right, int count)
+{
+  int i, width = 0;
+  for (i = 0; i < count; i++) width += right[i] - left[i];
+  return width;
+}
+
+/* The spans of two bands together, up to twice MAX_PIECES. */
+static int
+joinSpans(const struct band *a, const struct band *b, int *left, int *right)
+{
+  int i = 0, j = 0, count = 0;
+  while (i < a->count || j < b->count)
+    {
+      BOOL first = j == b->count || (i < a->count && a->left[i] <= b->left[j]);
+      int from = first ? a->left[i] : b->left[j], to = first ? a->right[i++] : b->right[j++];
+      if (count && from <= right[count - 1])
+        right[count - 1] = MAX(right[count - 1], to);
+      else
+        {
+          left[count] = from;
+          right[count++] = to;
+        }
+    }
+  return count;
+}
+
+/* The cheapest way to join a band with the one below it. */
+static void
+measureJoin(struct band *a, const struct band *b)
+{
+  int left[2 * MAX_PIECES], right[2 * MAX_PIECES];
+  int count = joinSpans(a, b, left, right), had = a->count + b->count, closed = 0;
+  double apart = (double)spansWidth(a->left, a->right, a->count) * (a->end - a->y)
+    + (double)spansWidth(b->left, b->right, b->count) * (b->end - b->y);
+  a->join = -1;
+  for (;; closed++)
+    {
+      if (had > count && count <= MAX_PIECES)
+        {
+          double cost = ((double)spansWidth(left, right, count) * (b->end - a->y) - apart) / (had - count);
+          if (a->join < 0 || cost < a->join)
+            {
+              a->join = cost;
+              a->closed = closed;
+            }
+        }
+      if (count == 1) return;
+      count = closeGaps(left, right, count, count - 1);
+    }
+}
+
+/* Describe the bands with no more than MAX_PIECES rectangles that cover as
+   little more than the changes as they can: fewer is what the compositor
+   wants, which repaints the bounds of all past twenty. Rectangles side by side
+   have the same rows, or the compositor would cut them up into more. */
+static int
+fewerSpans(struct band *bands, int count)
+{
+  int i, total = 0;
+  for (i = 0; i < count; i++)
+    {
+      total += bands[i].count;
+      if (i + 1 < count) measureJoin(&bands[i], &bands[i + 1]);
+    }
+  while (total > MAX_PIECES)
+    {
+      double best = -1;
+      int at = 0, k;
+      BOOL join = NO;
+      for (i = 0; i < count; i++)
+        {
+          struct band *b = &bands[i];
+          for (k = 0; k + 1 < b->count; k++)
+            {
+              double cost = (double)(b->left[k + 1] - b->right[k]) * (b->end - b->y);
+              if (best < 0 || cost < best) { best = cost; at = i; join = NO; }
+            }
+          if (i + 1 < count && (best < 0 || b->join < best)) { best = b->join; at = i; join = YES; }
+        }
+      struct band *b = &bands[at];
+      total -= b->count;
+      if (join)
+        {
+          int left[2 * MAX_PIECES], right[2 * MAX_PIECES];
+          int both = joinSpans(b, b + 1, left, right);
+          total -= b[1].count;
+          b->count = closeGaps(left, right, both, both - b->closed);
+          memcpy(b->left, left, b->count * sizeof(int));
+          memcpy(b->right, right, b->count * sizeof(int));
+          b->end = b[1].end;
+          memmove(b + 1, b + 2, (count - at - 2) * sizeof(*b));
+          count--;
+        }
+      else
+        b->count = closeGaps(b->left, b->right, b->count, b->count - 1);
+      total += b->count;
+      if (at + 1 < count) measureJoin(b, b + 1);
+      if (at) measureJoin(b - 1, b);
+    }
+  return count;
+}
+
+/* The spans of the columns that are marked. */
+static int
+columnSpans(const unsigned char *marked, int columns, int width, int *left, int *right)
+{
+  int x, count = 0;
+  for (x = 0; x < columns; x++)
+    {
+      if (!marked[x]) continue;
+      int from = x * COLUMN;
+      while (x < columns && marked[x]) x++;
+      if (count == MAX_PIECES)
+        count = closeGaps(left, right, count, MAX_PIECES - 1);
+      left[count] = from;
+      right[count++] = MIN(width, x * COLUMN);
+    }
+  return count;
+}
+
 /* Add to a region where two images of one size differ, looking only in
    another region. */
 static void
 addDifferences(cairo_region_t *into, cairo_region_t *where,
                const unsigned char *a, const unsigned char *b, int stride)
 {
-  int i, count = cairo_region_num_rectangles(where);
-  for (i = 0; i < count; i++)
+  int width = stride / 4, columns = (width + COLUMN - 1) / COLUMN;
+  struct band bands[MAX_BANDS];
+  unsigned char *marked = calloc(1, columns);
+  int count = 0, i, k, pieces = cairo_region_num_rectangles(where);
+  if (!marked)
     {
-      cairo_rectangle_int_t r, band = {0, 0, 0, 0};
+      cairo_region_union(into, where);
+      return;
+    }
+  // Rectangles side by side are of the same rows, and come one after the other.
+  for (i = 0; i < pieces; i = k)
+    {
+      cairo_rectangle_int_t r, side;
       cairo_region_get_rectangle(where, i, &r);
-      int row, first, end;
+      int row;
+      for (k = i + 1; k < pieces; k++)
+        {
+          cairo_region_get_rectangle(where, k, &side);
+          if (side.y != r.y) break;
+        }
       for (row = r.y; row < r.y + r.height; row++)
         {
-          if (!rowDiffers((const uint32_t *)(a + (size_t)row * stride) + r.x,
-                          (const uint32_t *)(b + (size_t)row * stride) + r.x,
-                          r.width, &first, &end))
-            continue;
-          first += r.x;
-          end += r.x;
-          if (band.height && row - (band.y + band.height) <= ROW_GAP)
+          const uint32_t *one = (const uint32_t *)(a + (size_t)row * stride);
+          const uint32_t *two = (const uint32_t *)(b + (size_t)row * stride);
+          BOOL differs = NO;
+          int n, first, end;
+          for (n = i; n < k; n++)
             {
-              int right = MAX(band.x + band.width, end);
-              band.x = MIN(band.x, first);
-              band.width = right - band.x;
-              band.height = row + 1 - band.y;
+              cairo_region_get_rectangle(where, n, &side);
+              if (!rowDiffers(one + side.x, two + side.x, side.width, &first, &end)) continue;
+              first += side.x;
+              end += side.x;
+              if (!differs && !(count && row - bands[count - 1].end <= ROW_GAP))
+                {
+                  // The band above is complete. Two far down a long window become one.
+                  if (count)
+                    bands[count - 1].count = columnSpans(marked, columns, width,
+                      bands[count - 1].left, bands[count - 1].right);
+                  memset(marked, 0, columns);
+                  if (count == MAX_BANDS)
+                    {
+                      struct band *last = &bands[--count - 1];
+                      int left[2 * MAX_PIECES], right[2 * MAX_PIECES];
+                      last->count = closeGaps(left, right, joinSpans(last, last + 1, left, right), MAX_PIECES);
+                      memcpy(last->left, left, last->count * sizeof(int));
+                      memcpy(last->right, right, last->count * sizeof(int));
+                      last->end = last[1].end;
+                    }
+                  bands[count++].y = row;
+                }
+              differs = YES;
+              int x;
+              for (x = first / COLUMN; x * COLUMN < end; x++)
+                {
+                  int from = MAX(first, x * COLUMN), to = MIN(end, (x + 1) * COLUMN);
+                  if (!marked[x] && memcmp(one + from, two + from, (to - from) * 4)) marked[x] = 1;
+                }
             }
-          else
-            {
-              if (band.height) cairo_region_union_rectangle(into, &band);
-              band = (cairo_rectangle_int_t){first, row, end - first, 1};
-            }
+          if (differs) bands[count - 1].end = row + 1;
         }
-      if (band.height) cairo_region_union_rectangle(into, &band);
     }
+  if (count)
+    bands[count - 1].count = columnSpans(marked, columns, width, bands[count - 1].left, bands[count - 1].right);
+  free(marked);
+  count = fewerSpans(bands, count);
+
+  cairo_rectangle_int_t bounds;
+  cairo_region_get_extents(where, &bounds);
+  for (i = 0; i < count; i++)
+    for (k = 0; k < bands[i].count; k++)
+      {
+        // From the first pixel that differs to the last, within the columns.
+        int from = MAX(bands[i].left[k], bounds.x), to = MIN(bands[i].right[k], bounds.x + bounds.width);
+        int row, first, end, left = to, right = from;
+        for (row = bands[i].y; row < bands[i].end; row++)
+          {
+            const uint32_t *one = (const uint32_t *)(a + (size_t)row * stride);
+            const uint32_t *two = (const uint32_t *)(b + (size_t)row * stride);
+            if (left > from && rowDiffers(one + from, two + from, left - from, &first, &end))
+              left = from + first;
+            if (right < to && rowDiffers(one + right, two + right, to - right, &first, &end))
+              right += end;
+          }
+        cairo_rectangle_int_t piece = {left, bands[i].y, right - left, bands[i].end - bands[i].y};
+        if (right > left) cairo_region_union_rectangle(into, &piece);
+      }
 }
 
 @implementation WaylandCairoShmSurface
@@ -613,12 +828,15 @@ addDifferences(cairo_region_t *into, cairo_region_t *where,
   // Bring the buffer up to date: what it missed while the compositor held
   // another, and what changed since.
   cairo_region_union(buf->stale, changed);
-  int i, row, count = regionPieces(buf->stale, pieces);
+  int i, row, count = cairo_region_num_rectangles(buf->stale);
   for (i = 0; i < count; i++)
-    for (row = pieces[i].y; row < pieces[i].y + pieces[i].height; row++)
-      memcpy(dst + (size_t)row * stride + (size_t)pieces[i].x * 4,
-             src + (size_t)row * stride + (size_t)pieces[i].x * 4,
-             (size_t)pieces[i].width * 4);
+    {
+      cairo_rectangle_int_t r;
+      cairo_region_get_rectangle(buf->stale, i, &r);
+      for (row = r.y; row < r.y + r.height; row++)
+        memcpy(dst + (size_t)row * stride + (size_t)r.x * 4,
+               src + (size_t)row * stride + (size_t)r.x * 4, (size_t)r.width * 4);
+    }
   cairo_region_subtract(buf->stale, buf->stale);
   for (i = 0; i < 2; i++)
     if (buffers[i] && buffers[i] != buf) cairo_region_union(buffers[i]->stale, changed);

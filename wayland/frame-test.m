@@ -66,7 +66,7 @@ struct commit {
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static struct wl_display *server;
 static BOOL ended, holdBuffers;
-static struct commit pending, commits[128];
+static struct commit pending, commits[1024];
 static int commitCount;
 static struct buffer *attached, *held;
 static struct wl_resource *frames[8];
@@ -436,6 +436,22 @@ static BOOL damaged(struct commit *made, int index, int x, int y, int width, int
     struct rect *r = &made->damage[index];
     return made->inBufferPixels && r->x == x && r->y == y && r->width == width && r->height == height;
 }
+// Every pixel that differs between two pictures of the window is in the damage.
+static BOOL covers(struct commit *made, const uint32_t *before) {
+    for (int i = 0; i < made->width * made->height; i++) {
+        if (made->pixels[i] == before[i]) continue;
+        int x = i % made->width, y = i / made->width, k = 0;
+        while (k < made->damages && !(x >= made->damage[k].x && x < made->damage[k].x + made->damage[k].width &&
+            y >= made->damage[k].y && y < made->damage[k].y + made->damage[k].height)) k++;
+        if (k == made->damages) return NO;
+    }
+    return YES;
+}
+static int area(struct commit *made) {
+    int sum = 0;
+    for (int i = 0; i < made->damages; i++) sum += made->damage[i].width * made->damage[i].height;
+    return sum;
+}
 // Whether the window said that a point of it hides what is behind.
 static BOOL hides(struct commit *made, int x, int y) {
     for (int i = 0; made->opaque && i < made->solids; i++) {
@@ -531,6 +547,45 @@ static void partsAndFrames(BOOL hold) {
     paint(NSMakeRect(-20, -20, 40, 40), 0.5, 1);
     settle();
     assert(damaged(last(), 0, 0, 80, 20, 20) && matches(last()));
+    show();
+
+    // Two marks in the same rows, far apart, are two rectangles.
+    paint(all, 0.2, 1);
+    show(); show();
+    paintQuietly(NSMakeRect(10, 50, 6, 4), 0.95);
+    paintQuietly(NSMakeRect(150, 50, 8, 4), 0.95);
+    [image handleExposeRect:all];
+    settle();
+    assert(last()->damages == 2 && damaged(last(), 0, 10, 46, 6, 4) && damaged(last(), 1, 150, 46, 8, 4));
+    assert(matches(last()));
+
+    // Many marks are a few rectangles that hold them all and leave out most of
+    // what is between: the two columns here, and not the window.
+    show();
+    uint32_t *was = malloc(window.width * window.height * 4);
+    memcpy(was, last()->pixels, window.width * window.height * 4);
+    for (int i = 0; i < 9; i++) {
+        paintQuietly(NSMakeRect(3, 1 + 11 * i, 9, 2), 0.7);
+        paintQuietly(NSMakeRect(180, 1 + 11 * i, 9, 2), 0.7);
+    }
+    [image handleExposeRect:all];
+    settle();
+    assert(last()->damages <= 16 && covers(last(), was) && matches(last()) && area(last()) < 2500);
+
+    // Marks anywhere.
+    srand(7);
+    for (int round = 0; round < 200; round++) {
+        show();
+        memcpy(was, last()->pixels, window.width * window.height * 4);
+        int before = commitCount;
+        for (int i = rand() % 40; i >= 0; i--)
+            paintQuietly(NSMakeRect(rand() % 200, rand() % 100, 1 + rand() % 12, 1 + rand() % 6), (rand() % 100) / 100.0);
+        [image handleExposeRect:all];
+        settle();
+        if (commitCount == before) continue;
+        assert(last()->damages <= 16 && covers(last(), was) && matches(last()));
+    }
+    free(was);
     show();
 }
 

@@ -1,60 +1,74 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 #import "../kit/LumenKit.h"
-#import "ProcSampler.h"
+#import "../kit/LumenScene.h"
+#import "Figures.h"
 
 void LAStartMonitor(void);
 // Assistant bridge: readings, the search filter and the visible tab. Signals are never offered.
 NSDictionary *LAMonitorContext(void);
 NSDictionary *LAMonitorPerform(NSString *op, NSDictionary *args);
 
-@interface LAReadout : NSView
-- (void)drawFocus;
+// Readings in one column. A new reading redraws the figures and charts that
+// changed: see LumenScene.h.
+@interface LAReadout : NSView <LMSceneView> {
+    LMScene *scene;
+    CGFloat scale, laidWidth, laidHeight; // What the last layout came to.
+}
+- (CGFloat)heightForWidth:(CGFloat)width;
+- (CGFloat)layoutWidth:(CGFloat)width draw:(BOOL)draw;
 @end
+
+// The summary above the processes, or one section of the System page.
+typedef enum { LASummary = 0, LAProcessor, LAMemory, LAGraphics, LATemperatures, LADisk, LANetwork, LAPower, LASectionCount } LASection;
+extern NSString *const LASectionNames[LASectionCount];
+// The one figure that stands for a section in the index. Nil while nothing was read for it.
+NSString *LASectionHeadline(LAProcSampler *sample, LASection section, BOOL fahrenheit);
 
 @interface LAStats : LAReadout {
     LAProcSampler *sample;
-    CGFloat scale;
-    BOOL expanded;
-    BOOL useFahrenheit;
+    LASection section;
+    BOOL oneLine, useFahrenheit;
+    BOOL slowed;            // Heat slows the processor now, not only since startup.
 }
-- (void)update:(LAProcSampler *)snapshot scale:(CGFloat)textScale expanded:(BOOL)full;
-- (void)update:(LAProcSampler *)snapshot scale:(CGFloat)textScale expanded:(BOOL)full fahrenheit:(BOOL)fahrenheit;
-- (CGFloat)heightForWidth:(CGFloat)width;
+- (id)initWithSection:(LASection)which;
+- (void)update:(LAProcSampler *)snapshot scale:(CGFloat)textScale fahrenheit:(BOOL)fahrenheit;
+- (void)setOneLine:(BOOL)flag;      // The folded summary.
+- (CGFloat)openHeightForWidth:(CGFloat)width;
+- (void)setSlowed:(BOOL)flag;
+- (LAProcSampler *)sample;
 @end
 
 @interface LAInspector : LAReadout {
     NSArray *fields;
-    CGFloat scale;
 }
 - (void)update:(LAProcessEntry *)entry detail:(LAProcessDetail *)detail scale:(CGFloat)textScale;
-- (CGFloat)heightForWidth:(CGFloat)width;
 @end
 
-static inline NSString *LABytes(unsigned long long bytes) {
-    return [LAProcSampler formatBytes:bytes];
-}
-static inline NSString *LARate(double bytesPerSec) {
-    return [LADiskStats formatRate:bytesPerSec];
-}
-static inline NSString *LAPercent(double value) {
-    return [NSString stringWithFormat:@"%.1f%%",value];
-}
-static inline NSString *LATemp(double celsius, BOOL fahrenheit) {
-    return [LATempSensor formatTemp:celsius fahrenheit:fahrenheit];
-}
+// While a view gathers what a screen reader says of it, texts go here and nothing is drawn.
+extern NSMutableArray *LASpoken;
+
+// Into the scene that is being composed, or on the screen while a view draws.
 static inline void LAText(NSString *text, NSRect rect, CGFloat size, BOOL bold, unsigned ink,
                           NSTextAlignment alignment) {
     if (![text length] || NSIsEmptyRect(rect)) return;
-    NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:LMFont(size,bold), NSFontAttributeName,
-        LMRawColor(ink),NSForegroundColorAttributeName,nil];
-    NSString *s = LMFit(text,NSWidth(rect),attrs);
-    NSSize dimensions = [s sizeWithAttributes:attrs];
+    if (LASpoken) { [LASpoken addObject:text]; return; }
+    if ([LMScene composing]) {
+        [[LMScene composing] addText:text rect:rect size:size bold:bold ink:ink alignment:alignment];
+        return;
+    }
+    NSSize dimensions;
+    NSString *s = LMSceneFit(text,NSWidth(rect),size,bold,&dimensions);
     CGFloat x = alignment == NSRightTextAlignment ? NSMaxX(rect)-dimensions.width :
         alignment == NSCenterTextAlignment ? NSMidX(rect)-dimensions.width/2 : NSMinX(rect);
-    [s drawAtPoint:NSMakePoint(round(x),round(NSMidY(rect)-dimensions.height/2)) withAttributes:attrs];
+    LMSceneDrawText(s,NSMakePoint(round(x),round(NSMidY(rect)-dimensions.height/2)),size,bold,ink);
 }
 static inline void LAFill(NSRect box, unsigned color) {
-    [LMRawColor(color) setFill];
+    if (LASpoken) return;
+    if ([LMScene composing]) { [[LMScene composing] addFill:box color:color]; return; }
+    [LMSceneColor(color) setFill];
     NSRectFill(box);
+}
+static inline void LARound(NSRect box, CGFloat radius, unsigned color, CGFloat alpha) {
+    [[LMScene composing] addRound:box radius:radius color:color alpha:alpha];
 }
