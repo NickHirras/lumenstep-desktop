@@ -164,6 +164,8 @@ chmod 755 /tmp/fake-history
 export LUMEN_HISTORY_HELPER=/tmp/fake-history
 export LUMEN_BACKUP_SECRETS_TEST=/tmp/fake-backup-secrets.json
 export LUMEN_HISTORY_CONFIG=/tmp/fake-history-config.json
+# A made-up browser that holds deleted files open, for the storage bar in About.
+export LUMEN_TEST_HELD_SPACE=4100000000:chrome
 export LUMEN_SESSION_TEST=1
 export LUMEN_OUT=/out
 
@@ -244,6 +246,11 @@ def click_xy(win, x, y):
         "mousemove", "--window", win, str(int(x)), str(int(y) + MENU_DY[0]),
         "sleep", "0.08", "mousedown", "1", "sleep", "0.08", "mouseup", "1", "sleep", "0.25",
     ])
+
+def wheel_down(win, turns):
+    # Turns the wheel over the page, to bring what is below into the picture.
+    subprocess.check_call(["xdotool", "windowfocus", win, "mousemove", "--window", win, "600", "500",
+                           "click", "--repeat", str(turns), "--delay", "30", "5", "sleep", "0.4"])
 
 def type_text(win, text):
     subprocess.check_call(["xdotool", "windowfocus", win, "type", "--delay", "25", "--clearmodifiers", text])
@@ -575,10 +582,27 @@ try:
     refresh_about()
     assert about_cache[0].get("history_bytes", 0) > 0, about_cache[0]
     assert "reclaimable" in about_cache[0].get("historySummary", ""), about_cache[0]
+    assert about_cache[0].get("heldSummary") == "Deleted files still open · 4.1 GB, freed when chrome quits", about_cache[0]
+    assert about_cache[0]["storage"].get("heldBytes") == 4100000000, about_cache[0]
     publish(page=14)
     time.sleep(0.6)
     shot(win, "settings-about-history.png")
+    wheel_down(win, 50)
+    shot(win, "settings-about-storage.png")
     print("Captured settings-about-history.png")
+    # Both parts of the bar and their lines, in the dark and at 200% text.
+    set_appearance("dark")
+    publish(page=14)
+    time.sleep(0.6)
+    shot(win, "settings-about-storage-dark.png")
+    set_appearance("light")
+    ui_font_size[0] = 26
+    publish(page=14)
+    time.sleep(0.6)
+    wheel_down(win, 68)
+    shot(win, "settings-about-storage-large.png")
+    ui_font_size[0] = 13
+    print("Captured settings-about-storage.png, -dark.png and -large.png")
 
 finally:
     parent_sock.close()

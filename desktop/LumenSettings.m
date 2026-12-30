@@ -1127,17 +1127,23 @@ static void drawBrandEmblem(NSString *brandId, NSString *chassisKind, unsigned i
     int percent;
     long long totalBytes;
     long long historyBytes;
+    // Room that deleted files take while a program still has them open. No folder shows it.
+    NSString *heldSummary;
+    long long heldBytes;
     NSDictionary *brand;
     CGFloat textScale;
     BOOL rtl;
 }
 - (void)configure:(NSDictionary *)storage brand:(NSDictionary *)brandInfo scale:(CGFloat)s rtl:(BOOL)rightToLeft;
 - (CGFloat)preferredHeightForWidth:(CGFloat)width scale:(CGFloat)s;
+- (BOOL)showsHistory;
+- (BOOL)showsHeld;
+- (CGFloat)legendHeight:(NSString *)words width:(CGFloat)innerW scale:(CGFloat)sc;
 @end
 
 @implementation SystemStorageBar
 - (BOOL)isFlipped { return YES; }
-- (void)dealloc { [summary release]; [historySummary release]; [brand release]; [super dealloc]; }
+- (void)dealloc { [summary release]; [historySummary release]; [heldSummary release]; [brand release]; [super dealloc]; }
 - (void)configure:(NSDictionary *)storage brand:(NSDictionary *)brandInfo scale:(CGFloat)s rtl:(BOOL)rightToLeft {
     [summary release]; summary=[text(storage,@"summary") copy];
     [historySummary release]; historySummary=[text(storage,@"historySummary") copy];
@@ -1145,6 +1151,9 @@ static void drawBrandEmblem(NSString *brandId, NSString *chassisKind, unsigned i
     totalBytes=[tot respondsToSelector:@selector(longLongValue)] ? MAX(0LL,[tot longLongValue]) : 0LL;
     id hist=field(storage,@"historyBytes");
     historyBytes=[hist respondsToSelector:@selector(longLongValue)] ? MAX(0LL,[hist longLongValue]) : 0LL;
+    [heldSummary release]; heldSummary=[text(storage,@"heldSummary") copy];
+    id held=field(storage,@"heldBytes");
+    heldBytes=[held respondsToSelector:@selector(longLongValue)] ? MAX(0LL,[held longLongValue]) : 0LL;
     percent=MAX(0,MIN(100,number(storage,@"percent")));
     [brand release]; brand=[brandInfo retain];
     textScale=MAX(1.0,s);
@@ -1152,19 +1161,38 @@ static void drawBrandEmblem(NSString *brandId, NSString *chassisKind, unsigned i
     [self setNeedsDisplay:YES];
 }
 - (NSString *)accessibilityLabel {
-    if (historyBytes>0 && [historySummary length]) {
-        return [NSString stringWithFormat:@"Root volume storage: %@, %d percent used. %@",summary ?: @"",percent,historySummary];
-    }
-    return [NSString stringWithFormat:@"Root volume storage: %@, %d percent used",summary ?: @"",percent];
+    NSMutableString *label=[NSMutableString stringWithFormat:@"Root volume storage: %@, %d percent used",summary ?: @"",percent];
+    if ([self showsHistory]) [label appendFormat:@". %@",historySummary];
+    if ([self showsHeld]) [label appendFormat:@". %@",heldSummary];
+    return label;
+}
+- (BOOL)showsHistory { return historyBytes>0 && [historySummary length]; }
+- (BOOL)showsHeld { return heldBytes>0 && [heldSummary length]; }
+// One line under the bar that says what a part of it is: a dot in the part's colour, then the words.
+- (CGFloat)legendHeight:(NSString *)words width:(CGFloat)innerW scale:(CGFloat)sc {
+    return aboutTextHeight(words,LMFont(LMTypeCaptionSize*sc,YES),MAX(40,innerW-8.0-LMSpace2));
+}
+- (CGFloat)drawLegend:(NSString *)words color:(unsigned int)hex at:(CGFloat)y pad:(CGFloat)pad width:(CGFloat)innerW {
+    LMPalette p=LMPaletteCurrent();
+    NSRect b=[self bounds];
+    CGFloat dotS=8.0;
+    CGFloat textW=MAX(40,innerW-dotS-LMSpace2);
+    CGFloat h=[self legendHeight:words width:innerW scale:textScale];
+    NSRect dot=LMLogicalRect(b,NSMakeRect(pad,y+floor(MAX(0,MIN(h,ceil(LMTypeCaptionHeight*textScale))-dotS)/2.0),dotS,dotS),rtl);
+    [LMRawColor(hex) setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:dot xRadius:2 yRadius:2] fill];
+    aboutDrawWrapped(words,LMLogicalRect(b,NSMakeRect(pad+dotS+LMSpace2,y,textW,h+2),rtl),
+        LMFont(LMTypeCaptionSize*textScale,YES),LMRawColor(p.ink),rtl ? NSRightTextAlignment : NSLeftTextAlignment);
+    return h;
 }
 - (CGFloat)preferredHeightForWidth:(CGFloat)width scale:(CGFloat)s {
     CGFloat sc=MAX(1.0,s);
     CGFloat headH=ceil(LMTypeLabelHeight*sc);
     CGFloat innerW=MAX(60,width-LMSpace6);
     CGFloat subH=aboutTextHeight(summary,LMFont(LMTypeCaptionSize*sc,NO),innerW);
-    CGFloat histH=(historyBytes>0 && [historySummary length])
-        ? (LMSpace1+aboutTextHeight(historySummary,LMFont(LMTypeCaptionSize*sc,YES),MAX(40,innerW-14))) : 0;
-    return ceil(LMSpace3+headH+LMSpace2+8+LMSpace2+subH+histH+LMSpace3);
+    CGFloat histH=[self showsHistory] ? LMSpace1+[self legendHeight:historySummary width:innerW scale:sc] : 0;
+    CGFloat heldH=[self showsHeld] ? LMSpace1+[self legendHeight:heldSummary width:innerW scale:sc] : 0;
+    return ceil(LMSpace3+headH+LMSpace2+8+LMSpace2+subH+histH+heldH+LMSpace3);
 }
 - (void)drawRect:(NSRect)dirty {
     LMPalette p=LMPaletteCurrent();
@@ -1198,6 +1226,7 @@ static void drawBrandEmblem(NSString *brandId, NSString *chassisKind, unsigned i
 
     unsigned int fillHex=percent>=95 ? p.critical : percent>=85 ? p.warning : p.accentFill;
     unsigned int histHex=fillHex==p.warning ? p.accentFill : p.warning;
+    unsigned int heldHex=p.muted;
     CGFloat fillW=percent>0 ? MAX(8,round(innerW*(percent/100.0))) : 0;
     if (fillW>0) {
         [NSGraphicsContext saveGraphicsState];
@@ -1205,12 +1234,17 @@ static void drawBrandEmblem(NSString *brandId, NSString *chassisKind, unsigned i
         NSRect filled=LMLogicalRect(track,NSMakeRect(NSMinX(track),NSMinY(track),MIN(innerW,fillW),NSHeight(track)),rtl);
         [LMRawColor(fillHex) setFill];
         [[NSBezierPath bezierPathWithRoundedRect:filled xRadius:4 yRadius:4] fill];
-        if (historyBytes>0 && totalBytes>0) {
-            CGFloat histW=MAX(6,round(innerW*((double)historyBytes/(double)totalBytes)));
-            if (histW>fillW) histW=fillW;
-            NSRect seg=LMLogicalRect(track,NSMakeRect(NSMinX(track)+MAX(0,fillW-histW),NSMinY(track),histW,NSHeight(track)),rtl);
-            [LMRawColor(histHex) setFill];
+        // The parts that come back without deleting anything end the fill: saved history last, held room before it.
+        CGFloat end=fillW;
+        long long parts[2]={historyBytes,heldBytes};
+        unsigned int hexes[2]={histHex,heldHex};
+        for (int i=0;i<2 && totalBytes>0;i++) {
+            if (parts[i]<=0 || end<=0) continue;
+            CGFloat w=MIN(end,MAX(6,round(innerW*((double)parts[i]/(double)totalBytes))));
+            NSRect seg=LMLogicalRect(track,NSMakeRect(NSMinX(track)+end-w,NSMinY(track),w,NSHeight(track)),rtl);
+            [LMRawColor(hexes[i]) setFill];
             NSRectFill(seg);
+            end-=w;
         }
         [NSGraphicsContext restoreGraphicsState];
     }
@@ -1220,18 +1254,9 @@ static void drawBrandEmblem(NSString *brandId, NSString *chassisKind, unsigned i
     NSRect subYRect=NSMakeRect(pad,subY,innerW,subH+2);
     aboutDrawWrapped(summary,subYRect,capFont,LMRawColor(p.muted),
         rtl ? NSRightTextAlignment : NSLeftTextAlignment);
-    if (historyBytes>0 && [historySummary length]) {
-        CGFloat legY=subY+subH+LMSpace1;
-        CGFloat dotS=8.0;
-        CGFloat legTextW=MAX(40,innerW-dotS-LMSpace2);
-        CGFloat legH=aboutTextHeight(historySummary,pctFont,legTextW);
-        NSRect dotRect=LMLogicalRect(b,NSMakeRect(pad,legY+floor(MAX(0,legH-dotS)/2.0),dotS,dotS),rtl);
-        [LMRawColor(histHex) setFill];
-        [[NSBezierPath bezierPathWithRoundedRect:dotRect xRadius:2 yRadius:2] fill];
-        NSRect legRect=LMLogicalRect(b,NSMakeRect(pad+dotS+LMSpace2,legY,legTextW,legH+2),rtl);
-        aboutDrawWrapped(historySummary,legRect,pctFont,LMRawColor(p.ink),
-            rtl ? NSRightTextAlignment : NSLeftTextAlignment);
-    }
+    CGFloat legY=subY+subH+LMSpace1;
+    if ([self showsHistory]) legY+=[self drawLegend:historySummary color:histHex at:legY pad:pad width:innerW]+LMSpace1;
+    if ([self showsHeld]) [self drawLegend:heldSummary color:heldHex at:legY pad:pad width:innerW];
 }
 @end
 

@@ -973,10 +973,93 @@ def _read_history_bytes(helper_runner=None):
     return 0
 
 
+# Files in memory take no room on a disk: temporary filesystems, memory files and huge pages.
+_MEMORY_FILESYSTEMS = (0x01021994, 0x858458f6, 0x958458f6)
+# Below this the room is what programs make and delete for themselves all day, and no news in About.
+HELD_WORTH_SAYING = 100_000_000
+
+
+def _in_memory(path):
+    """Whether a file is kept in memory, from the kind of filesystem it is on."""
+    import ctypes
+    buffer = ctypes.create_string_buffer(256)
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        if libc.statfs(os.fsencode(path), buffer) != 0:
+            return True
+    except (OSError, AttributeError):
+        return True
+    return (ctypes.c_long.from_buffer(buffer).value & 0xffffffff) in _MEMORY_FILESYSTEMS
+
+
+def _read_held_space(procfs=PROC_ROOT, budget=0.5):
+    """The room on disks taken by deleted files that this account's programs still have open.
+
+    Returns (bytes, name): each file once however often it is held, and the program whose processes alone
+    hold more than half of it, or '': quitting a program frees only what no other holds too. No folder shows such a file, and the room comes back when its holders quit. Reads what
+    each process has open, never what a file holds, and stops when it has taken `budget` seconds.
+    """
+    override = os.getenv('LUMEN_TEST_HELD_SPACE')
+    if override is not None:
+        size, _, name = override.partition(':')
+        try:
+            return max(0, int(size.strip() or 0)), name.strip()
+        except ValueError:
+            return 0, ''
+    import stat as kinds
+    import time
+    files, holders, names_of = {}, {}, {}
+    end = time.monotonic() + budget
+    try:
+        entries = list(os.scandir(procfs))
+    except OSError:
+        return 0, ''
+    for entry in entries:
+        if not entry.name.isdigit() or time.monotonic() > end:
+            continue
+        folder = os.path.join(procfs, entry.name, 'fd')
+        try:
+            if os.stat(os.path.join(procfs, entry.name)).st_uid != os.getuid():
+                continue
+            names = os.listdir(folder)
+        except OSError:
+            continue
+        for name in names[:8192]:
+            path = os.path.join(folder, name)
+            try:
+                about = os.stat(path)
+            except OSError:
+                continue
+            # The name is what was deleted, so the count of names tells.
+            if not kinds.S_ISREG(about.st_mode) or about.st_nlink or _in_memory(path):
+                continue
+            room = about.st_blocks * 512
+            if entry.name not in names_of:
+                said = _read_text(Path(procfs) / entry.name / 'comm') or ''
+                names_of[entry.name] = ''.join(ch for ch in said if ch.isprintable()).strip()[:32]
+            files[(about.st_dev, about.st_ino)] = room
+            holders.setdefault((about.st_dev, about.st_ino), set()).add(names_of[entry.name])
+    total = sum(files.values())
+    alone = {}
+    for file, names in holders.items():
+        if len(names) == 1:
+            name = next(iter(names))
+            alone[name] = alone.get(name, 0) + files[file]
+    most = max(alone, key=alone.get, default='')
+    return total, most if most and alone[most] * 2 > total else ''
+
+
+def _held_summary(size, name):
+    if size < HELD_WORTH_SAYING:
+        return ''
+    where = f'when {name} quits' if name else 'when the apps that hold them quit'
+    return f'Deleted files still open · {_format_history_bytes(size)}, freed {where}'
+
+
 def read_system_info(*, sysfs=SYS_ROOT, procfs=PROC_ROOT, etc=ETC_ROOT, root_path='/',
                      pci_ids_paths=PCI_IDS_PATHS, udev_runner=None, personal=True,
                      can_reveal_serial=False, revealed_serial='', displays=None,
-                     xwayland=False, history_bytes=None, history_runner=None):
+                     xwayland=False, history_bytes=None, history_runner=None, held=None):
     """Collect a snapshot of hardware, firmware, storage and OS details."""
     udev_props = _udev_dmi_properties(runner=udev_runner)
     dmi = _read_dmi(sysfs=sysfs, udev_props=udev_props)
@@ -997,6 +1080,12 @@ def read_system_info(*, sysfs=SYS_ROOT, procfs=PROC_ROOT, etc=ETC_ROOT, root_pat
     if storage['root'] and resolved_history > 0:
         storage['root']['historyBytes'] = resolved_history
         storage['root']['historySummary'] = history_summary
+
+    held_bytes, held_name = held if held is not None else _read_held_space(procfs=procfs)
+    held_summary = _held_summary(held_bytes, held_name)
+    if storage['root'] and held_summary:
+        storage['root']['heldBytes'] = held_bytes
+        storage['root']['heldSummary'] = held_summary
 
     os_name = _read_os_release(etc=etc)
     lumen_ver = _read_lumenstep_version()
@@ -1064,6 +1153,8 @@ def read_system_info(*, sysfs=SYS_ROOT, procfs=PROC_ROOT, etc=ETC_ROOT, root_pat
         storage=storage['root'],
         history_bytes=resolved_history,
         historySummary=history_summary,
+        held_bytes=held_bytes if held_summary else 0,
+        heldSummary=held_summary,
         desktop=desktop_label,
         os=os_name,
         kernel=kernel,
@@ -1113,6 +1204,8 @@ def format_copy_text(info):
         add('Root Volume', f'{root["summary"]} ({root.get("percent", 0)}%)')
     if info.get('history_bytes') and info.get('historySummary'):
         add('Saved History', f'{_format_history_bytes(info["history_bytes"])} reclaimable')
+    if info.get('heldSummary'):
+        add('Deleted Files Still Open', info['heldSummary'].split(' · ', 1)[-1])
     add('BIOS / UEFI', info.get('bios'))
     add('Firmware Mode', info.get('firmwareMode'))
     add('Firmware Date', info.get('firmwareDate'))

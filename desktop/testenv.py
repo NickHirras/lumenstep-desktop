@@ -65,5 +65,7 @@ def isolate(integration=False):
         os.environ.pop(name, None)
     # No test may change this computer as root. One that needs a stand-in names it.
     os.environ['LUMEN_AS_ROOT'] = '/nonexistent'
+    # About counts the deleted files that this account's programs hold. A test reads none of the host's.
+    os.environ.setdefault('LUMEN_TEST_HELD_SPACE', '')
     # LUMEN_RUN stays unset, so a test that sets only XDG_RUNTIME_DIR is obeyed.
     os.environ['XDG_RUNTIME_DIR'] = root

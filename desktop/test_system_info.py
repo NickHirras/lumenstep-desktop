@@ -292,5 +292,116 @@ class SystemInfoTest(unittest.TestCase):
         self.assertEqual(self.reveal(subprocess.CalledProcessError(1, 'as-root')), (None, False))
 
 
+class HeldSpaceTest(unittest.TestCase):
+    """Deleted files that are still open, read from this test's own process and never from the computer's."""
+
+    def setUp(self):
+        self.had = os.environ.pop('LUMEN_TEST_HELD_SPACE', None)
+        build = Path(__file__).resolve().parent.parent / 'build'
+        build.mkdir(exist_ok=True)
+        self.folder = tempfile.TemporaryDirectory(dir=build)
+        self.root = Path(self.folder.name)
+        # A made-up process whose open files are this test's own.
+        self.proc = self.root / 'proc'
+        _write(self.proc, '4242/comm', 'made-up\n')
+        os.symlink(f'/proc/{os.getpid()}/fd', self.proc / '4242' / 'fd')
+        self.open = []
+
+    def tearDown(self):
+        for file in self.open:
+            file.close()
+        self.folder.cleanup()
+        if self.had is not None:
+            os.environ['LUMEN_TEST_HELD_SPACE'] = self.had
+
+    def hold(self, size, delete=True, folder=None):
+        path = Path(folder or self.root) / f'held-{len(self.open)}'
+        file = open(path, 'w+b')
+        file.write(os.urandom(size))
+        file.flush()
+        os.fsync(file.fileno())
+        if delete:
+            path.unlink()
+        self.open.append(file)
+        return file
+
+    def test_counts_each_deleted_file_on_a_disk_once(self):
+        if system_info._in_memory(self.root):
+            self.skipTest('the checkout is kept in memory')
+        self.assertEqual(system_info._read_held_space(procfs=self.proc), (0, ''))
+        first = self.hold(3 << 20)
+        self.hold(1 << 20, delete=False)
+        again = os.dup(first.fileno())
+        try:
+            size, name = system_info._read_held_space(procfs=self.proc)
+        finally:
+            os.close(again)
+        self.assertGreaterEqual(size, 3 << 20)
+        self.assertLess(size, 4 << 20)
+        self.assertEqual(name, 'made-up')
+        first.close()
+        self.open.remove(first)
+        self.assertEqual(system_info._read_held_space(procfs=self.proc), (0, ''))
+
+    def test_leaves_out_files_in_memory(self):
+        if not os.path.isdir('/dev/shm') or not system_info._in_memory('/dev/shm'):
+            self.skipTest('no folder in memory')
+        self.hold(2 << 20, folder='/dev/shm')
+        self.assertEqual(system_info._read_held_space(procfs=self.proc), (0, ''))
+
+    def test_names_a_program_only_when_quitting_it_frees_most(self):
+        if system_info._in_memory(self.root):
+            self.skipTest('the checkout is kept in memory')
+        self.hold(1 << 20)
+        # A second process of the same program holds the same file: one program to quit.
+        _write(self.proc, '4243/comm', 'made-up\n')
+        os.symlink(f'/proc/{os.getpid()}/fd', self.proc / '4243' / 'fd')
+        size, name = system_info._read_held_space(procfs=self.proc)
+        self.assertGreaterEqual(size, 1 << 20)
+        self.assertLess(size, 2 << 20)
+        self.assertEqual(name, 'made-up')
+        # Another program holds it too, so quitting either one frees nothing.
+        _write(self.proc, '4243/comm', 'other\n')
+        self.assertEqual(system_info._read_held_space(procfs=self.proc)[1], '')
+
+    def test_skips_what_cannot_be_read(self):
+        _write(self.proc, '77/comm', 'gone\n')
+        _write(self.proc, 'not-a-process/fd/1', '')
+        os.symlink(self.root / 'nowhere', self.proc / '4242' / 'fd-broken')
+        (self.proc / '78' / 'fd').mkdir(parents=True)
+        os.symlink(self.root / 'nowhere', self.proc / '78' / 'fd' / '5')
+        self.assertEqual(system_info._read_held_space(procfs=self.root / 'missing'), (0, ''))
+        size, _ = system_info._read_held_space(procfs=self.proc)
+        self.assertEqual(size, 0)
+
+    def test_says_it_only_when_it_is_worth_saying(self):
+        self.assertEqual(system_info._held_summary(99_000_000, 'chrome'), '')
+        self.assertEqual(system_info._held_summary(4_100_000_000, 'chrome'),
+                         'Deleted files still open · 4.1 GB, freed when chrome quits')
+        self.assertEqual(system_info._held_summary(4_100_000_000, ''),
+                         'Deleted files still open · 4.1 GB, freed when the apps that hold them quit')
+
+    def test_about_shows_it_in_storage_and_the_copy(self):
+        info = system_info.read_system_info(personal=False, root_path='/', history_bytes=0,
+                                            held=(4_100_000_000, 'chrome'))
+        self.assertEqual(info['held_bytes'], 4_100_000_000)
+        self.assertEqual(info['storage']['heldBytes'], 4_100_000_000)
+        self.assertEqual(info['storage']['heldSummary'], info['heldSummary'])
+        self.assertIn('Deleted Files Still Open: 4.1 GB, freed when chrome quits', info['copyText'])
+        quiet = system_info.read_system_info(personal=False, root_path='/', history_bytes=0, held=(5_000_000, 'x'))
+        self.assertEqual(quiet['heldSummary'], '')
+        self.assertNotIn('heldBytes', quiet['storage'])
+        self.assertNotIn('Deleted Files', quiet['copyText'])
+
+    def test_a_test_reads_nothing_of_the_computer(self):
+        os.environ['LUMEN_TEST_HELD_SPACE'] = ''
+        self.assertEqual(system_info._read_held_space(), (0, ''))
+        os.environ['LUMEN_TEST_HELD_SPACE'] = '4100000000:chrome'
+        self.assertEqual(system_info._read_held_space(), (4_100_000_000, 'chrome'))
+        os.environ['LUMEN_TEST_HELD_SPACE'] = 'nonsense'
+        self.assertEqual(system_info._read_held_space(), (0, ''))
+        del os.environ['LUMEN_TEST_HELD_SPACE']
+
+
 if __name__ == '__main__':
     unittest.main()
