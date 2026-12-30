@@ -539,7 +539,7 @@ static NSArray *preview(NSString *s) {
     [clear setEnabled:[list->clips count]>0];
     [empty setHidden:any];
     [empty setStringValue:[list->clips count] ? @"No matches. Try another word." :
-        @"Copy something, then press Super+V to find it here."];
+        @"Copy something to see it here."];
 }
 static NSComparisonResult pinnedThenNewest(id a, id b, void *clips) {
     Clip *first=[(NSDictionary *)clips objectForKey:a], *second=[(NSDictionary *)clips objectForKey:b];
@@ -789,7 +789,7 @@ static NSComparisonResult pinnedThenNewest(id a, id b, void *clips) {
     if (mode=='0' || mode=='X') {
         heading=[self label:mode=='0' ? @"Reuse what you copy" : @"History is unavailable"
             frame:NSZeroRect heading:YES];
-        hint=[self label:mode=='0' ? @"Press Super+V to find something you copied earlier and paste it again."
+        hint=[self label:mode=='0' ? @"Find something you copied earlier and paste it again."
             : @"This desktop can’t read the clipboard. You can still use Copy and Paste in your apps."
             frame:NSZeroRect heading:NO];
         if (mode=='0') {

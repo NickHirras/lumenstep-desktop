@@ -27,6 +27,7 @@ import assistant_drivers
 import clock_format
 import doors
 import notes_mcp
+from input_devices import desktop_keys
 from opening import Opening
 import recall
 import reference_mcp
@@ -1401,7 +1402,7 @@ class AppMenuSession:
             if not item_label:
                 return
             if item_label.replace('…', '') == 'Actions' and (
-                path_parts == ['Help'] or sc == 'Super+/'
+                path_parts == ['Help'] or sc in desktop_keys(self.desktop)['actions']
             ):
                 return
             menu_path = ' → '.join([*path_parts, item_label]) if path_parts else item_label
@@ -1739,17 +1740,18 @@ class ActionsBroker:
         has_widgets = doors.there(self.desktop, 'widgets')
         capture = getattr(self.desktop, 'capture', None)
         has_notes = capture is not None and notes_mcp.installed()
+        bindings = desktop_keys(self.desktop)
         specs = [
-            ('desktop:assistant', 'Assistant…', 'Super+A',
+            ('desktop:assistant', 'Assistant…', '',
              self._assistant_available(), '',
              lambda: doors.soon(self.desktop, 'assistant', lambda assistant: assistant.show())),
             ('desktop:widgets', 'Browse Widgets…', '',
              has_widgets, '',
              lambda: doors.soon(self.desktop, 'widgets', lambda widgets: widgets.show_browser())),
-            ('desktop:widgets-create', 'Create My Widget…', 'Super+Shift+W',
+            ('desktop:widgets-create', 'Create My Widget…', '',
              has_widgets, '',
              lambda: doors.soon(self.desktop, 'widgets', lambda widgets: widgets.show_studio(mode='create'))),
-            ('desktop:widgets-peek', 'Quick Peek Widgets', 'Super+W',
+            ('desktop:widgets-peek', 'Quick Peek Widgets', '',
              has_widgets, '',
              lambda: doors.soon(self.desktop, 'widgets', lambda widgets: widgets.toggle_quick_peek())),
             ('desktop:theme', 'Switch to Light Mode' if dark else 'Switch to Dark Mode', '', True, '',
@@ -1759,29 +1761,29 @@ class ActionsBroker:
             ('desktop:workspace', 'New Workspace', 'Ctrl+Super+N',
              getattr(self.desktop, 'workspaces', None) is not None, '',
              lambda: self.desktop.workspaces.create()),
-            ('desktop:capture', 'Screenshots & Recording…', 'Print',
+            ('desktop:capture', 'Screenshots & Recording…', '',
              getattr(self.desktop, 'capture', None) is not None, '',
              lambda: self.desktop.capture.show_dialog()),
-            ('desktop:quick-note', 'Quick Note', 'Super+Shift+N', has_notes, 'Notes is not installed',
+            ('desktop:quick-note', 'Quick Note', '', has_notes, 'Notes is not installed',
              lambda: capture.note('quick')),
-            ('desktop:note-area', 'Screen Area to Notes…', 'Super+Shift+S',
+            ('desktop:note-area', 'Screen Area to Notes…', '',
              has_notes and capture.can_pick_note_area(),
              'Finish the current capture' if has_notes else 'Notes is not installed', lambda: capture.note('area')),
-            ('desktop:note-clipboard', 'Save Clipboard to Notes', 'Super+Shift+V',
+            ('desktop:note-clipboard', 'Save Clipboard to Notes', '',
              has_notes, 'Notes is not installed', lambda: capture.note('clipboard')),
             ('desktop:inspect', 'Inspect Screen Text…', '',
              getattr(self.desktop, 'capture', None) is not None, '',
              trigger_inspect),
-            ('desktop:quick-insert', 'Quick Insert…', 'Super+.',
+            ('desktop:quick-insert', 'Quick Insert…', '',
              getattr(self.desktop, 'clipboard', None) is not None, '',
              lambda: self.desktop.clipboard.show_quick_insert()),
-            ('desktop:clipboard', 'Clipboard History…', 'Super+V',
+            ('desktop:clipboard', 'Clipboard History…', '',
              getattr(self.desktop, 'clipboard', None) is not None, '',
              lambda: self.desktop.clipboard.show()),
-            ('desktop:notifications', 'Notifications & Activities', 'Super+N',
+            ('desktop:notifications', 'Notifications & Activities', '',
              getattr(self.desktop, 'notifications', None) is not None, '',
              lambda: self.desktop.notifications.toggle()),
-            ('desktop:activity', 'Activity Monitor', 'Ctrl+Shift+Esc', has_activity,
+            ('desktop:activity', 'Activity Monitor', '', has_activity,
              '' if has_activity else 'Not installed',
              getattr(self.desktop, 'open_activity', None)),
             ('desktop:settings', 'System Settings…', '',
@@ -1793,6 +1795,9 @@ class ActionsBroker:
         ]
         rows = []
         for cid, title, sc, enabled, reason, fn in specs:
+            keys = bindings.get(cid.partition(':')[2])
+            if keys is not None:
+                sc = keys[0] if keys else ''
             can_run = bool(enabled and fn is not None)
             if can_run:
                 self.desktop_actions[cid] = fn

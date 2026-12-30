@@ -1075,7 +1075,7 @@ class LumenMCPUnitTests(unittest.TestCase):
             {'ok': True, 'widget_id': 'w-123', 'name': 'Desk Clock', 'preview_image': '/tmp/i.png'},
         )
         self.assertEqual([c['action'] for c in inst_chips], ['peek_widgets', 'open_widget_studio'])
-        self.assertEqual(inst_chips[0]['label'], 'Peek Widgets (Super+W)')
+        self.assertEqual(inst_chips[0]['label'], 'Peek Widgets')
         self.assertEqual(inst_chips[0]['preview_image'], '/tmp/i.png')
         self.assertEqual(inst_chips[0]['icon'], 'grid')
         self.assertEqual(inst_chips[1]['label'], 'Edit Desk Clock in Studio')

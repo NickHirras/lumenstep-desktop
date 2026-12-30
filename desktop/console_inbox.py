@@ -223,7 +223,7 @@ class Inbox:
             elif self.rows[b.selected]['section'] != 'Needs attention':
                 self.review = b.selected
             else:
-                self.note = 'Review with Super+N'
+                self.note = 'Review in Notifications'
 
     def draw(self, view, put, h, w, age=None):
         b = self.browser
@@ -271,7 +271,7 @@ class Inbox:
             for i, (line, role) in enumerate(lines[self.offset:self.offset+self.page]):
                 put(4+i, 2, line, role)
             hint = '↑↓ Scroll   Esc Back'
-            footer = 'Review with Super+N' if row['section'] == 'Needs attention' else 'Del Dismiss…'
+            footer = 'Review in Notifications' if row['section'] == 'Needs attention' else 'Del Dismiss…'
             if self.review:
                 hint, footer = 'y Dismiss · Esc Keep', 'History only'
                 if w >= 60:

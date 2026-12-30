@@ -759,7 +759,7 @@ enum {
     [(NSButton *)rows[kMediaRowSettings] setTitle:@"Settings…"];
     [(NSButton *)rows[kMediaRowInputAutoLevel] setTitle:@"Adjust for me"];
     [(NSButton *)rows[kMediaRowCaptions] setTitle:@"Live Captions"];
-    [(NSButton *)rows[kMediaRowCaptions] setAlternateTitle:@"Off · Super+Shift+C"];
+    [(NSButton *)rows[kMediaRowCaptions] setAlternateTitle:@"Off"];
     [rows[kMediaRowOutputTest] setHidden:YES];
     [rows[kMediaRowInputTest] setHidden:YES];
     [rows[kMediaRowInputAutoLevel] setHidden:YES];
@@ -996,7 +996,7 @@ enum {
     BOOL capOn = [capInfo isKindOfClass:[NSDictionary class]] && number(capInfo, @"enabled") != 0;
     NSString *capSub = [capInfo isKindOfClass:[NSDictionary class]]
         ? ([capInfo objectForKey:@"subtitle"] ?: (capOn ? @"On" : @"Off"))
-        : @"Off · Super+Shift+C";
+        : @"Off";
     NSButton *capBtn = (NSButton *)rows[kMediaRowCaptions];
     [capBtn setState:capOn ? NSOnState : NSOffState];
     [capBtn setAlternateTitle:capSub];

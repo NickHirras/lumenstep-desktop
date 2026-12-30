@@ -29,6 +29,7 @@ from ambient import Ambient
 from concurrent.futures import ThreadPoolExecutor
 from menus import GlobalMenu
 from settings import Settings, NM, SEAT
+from input_devices import desktop_keys, menu_label
 from capture import Capture
 from preferences import Preferences, ASK_RESTORE, ALWAYS_RESTORE, RESTORE_MODES
 import first_sign_in
@@ -740,17 +741,18 @@ class Desktop:
 
     def build_system_menu(self):
         self.leaving.refresh()
+        keys = desktop_keys(self)
         choices = [('System Settings…', lambda: self.settings.show()),
-                   ('Assistant…     Super+A', lambda: self.open('Assistant')),
-                   ('Widgets…     Super+W', lambda: self.doors['widgets'].soon(lambda widgets: widgets.show_browser())),
-                   ('Actions…     Super+/', self.clipboard.actions.show),
-                   ('Clipboard History…     Super+V', self.clipboard.show)]
+                   (menu_label('Assistant…', keys['assistant']), lambda: self.open('Assistant')),
+                   (menu_label('Widgets…', keys['widgets-peek']), lambda: self.doors['widgets'].soon(lambda widgets: widgets.show_browser())),
+                   (menu_label('Actions…', keys['actions']), self.clipboard.actions.show),
+                   (menu_label('Clipboard History…', keys['clipboard']), self.clipboard.show)]
         if 'Terminal' in PROGRAMS:
             choices.append((self.summon.menu_label(), self.summon.toggle))
         if INSTALLED and self.accounts_hub.is_file():
             choices.append(('Online Accounts…', self.online_accounts))
         if 'Activity Monitor' in PROGRAMS:
-            choices.append(('Activity Monitor     Ctrl+Shift+Esc', self.open_activity))
+            choices.append((menu_label('Activity Monitor', keys['activity']), self.open_activity))
         choices.append(('Force Quit…     Super+Alt+Esc', self.force_quit.show_manual))
         choices.append(('All Apps', self.launcher.toggle))
         choices.append(('New Workspace     Ctrl+Super+N', self.workspaces.create))

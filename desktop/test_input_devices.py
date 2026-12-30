@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import testenv
 testenv.isolate()
 
-from input_devices import DEFAULTS, Profile, set_dark, system_layout
+from input_devices import DEFAULT_KEYS, SHORTCUT_CHOICES, binding_name, DEFAULTS, Profile, set_dark, system_layout
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -272,6 +272,77 @@ class InputTests(unittest.TestCase):
         self.assertEqual(maps, {'Stylus': 'Right', 'Stylus2': 'None'})
         rt = json.loads((self.home/'s_acc/lumen-stylus-settings.json').read_text())
         self.assertEqual(rt, {'pressure': 0, 'palmRejection': False, 'button1': 'erase', 'button2': 'disabled'})
+
+    def test_shortcut_catalog_matches_template_and_avoids_protected_keys(self):
+        tree = ET.parse(self.profile.config/'rc.xml')
+        labels = [combo for keys in DEFAULT_KEYS.values() for combo in keys]
+        self.assertEqual(len(labels), len(set(labels)))
+        for label in labels:
+            node = tree.find(f'keyboard/keybind[@key="{binding_name(label)}"]/action')
+            self.assertIsNotNone(node, label)
+            self.assertEqual(node.get('name'), 'Execute', label)
+        bindings = {node.get('key') for node in tree.findall('keyboard/keybind')}
+        fixed = bindings - {binding_name(label) for label in labels}
+        self.assertFalse(fixed.intersection(map(binding_name, SHORTCUT_CHOICES)))
+
+    @patch('input_devices.reload_compositor', return_value=True)
+    def test_shortcut_swap_disable_migrate_and_login(self, reload):
+        self.profile.change('summon', 'W-F11')
+        keys = self.profile.snapshot()['shortcuts']
+        self.assertEqual(keys['summon'], ['Super+F11'])
+        keys.update(menu=['Super+N', 'Super+Shift+M'], notifications=['Super+M'], assistant=[],
+                    dictation=['Super+D'], summon=['Super+F11', 'Super+Shift+J'])
+        self.profile.change('shortcuts', keys)
+        self.profile.change('repeatRate', 30)
+        saved = json.loads(self.profile.path.read_text())
+        self.assertNotIn('summon', saved)
+        self.assertNotIn('clipboard', saved['shortcuts'])
+        after = Profile(self.home/'next', self.home)
+        after.start()
+        self.assertEqual(after.snapshot()['shortcuts'], keys)
+        self.assertEqual(json.loads((after.config/'shortcuts.json').read_text()), keys)
+        nodes = ET.parse(after.config/'rc.xml').findall('keyboard/keybind')
+        by_key = {node.get('key'): node for node in nodes}
+        self.assertEqual(len(by_key), len(nodes))
+        self.assertNotIn('A-d', by_key)
+        self.assertEqual(by_key['W-a'].find('action').get('name'), 'None')
+        for key in ('W-n', 'W-S-m'):
+            self.assertTrue(by_key[key].find('action').get('command').endswith(' focus-menu'))
+        for key in ('W-F11', 'W-S-j'):
+            self.assertEqual(by_key[key].get('onRelease'), 'yes')
+        self.assertEqual(by_key['W-l'].find('action').get('command'), '/usr/lib/lumenstep/lock')
+
+    @patch('input_devices.reload_compositor', return_value=True)
+    def test_first_shortcut_edit_preserves_disabled_console(self, reload):
+        p = self.profile
+        p.change('summon', 'off')
+        migrated = Profile(self.home/'migrated', self.home)
+        migrated.start()
+        self.assertEqual(migrated.snapshot()['shortcuts']['summon'], [])
+        migrated.change('shortcuts', dict(migrated.snapshot()['shortcuts'], menu=['Super+B']))
+        self.assertEqual(Profile(self.home/'later', self.home).snapshot()['shortcuts']['summon'], [])
+        self.assertNotIn('summon', json.loads(p.path.read_text()))
+
+    @patch('input_devices.reload_compositor', return_value=False)
+    def test_shortcuts_fail_closed_and_roll_back(self, reload):
+        p = self.profile
+        for bad in (None, {}, dict(DEFAULT_KEYS, extra=[]), *(
+                dict(DEFAULT_KEYS, menu=value) for value in (
+                    'Super+Q', ['Super+Q']*2, ['Super+Q', 'Super+B', 'Super+Y'],
+                    ['Super+L'], ['Super+Space'], ['Super+Shift+P'], ['Super+N'],
+                    ['Super+Return'], ['AltGr+Q'], ['Super+Q"'], [None], [{}], ['F10']))):
+            with self.assertRaises(ValueError):
+                p.change('shortcuts', bad)
+        reload.assert_not_called()
+        with self.assertRaises(OSError):
+            p.change('shortcuts', dict(DEFAULT_KEYS, menu=[]))
+        self.assertEqual(p.snapshot()['shortcuts'], DEFAULT_KEYS)
+        self.assertEqual(json.loads((p.config/'shortcuts.json').read_text()), DEFAULT_KEYS)
+        self.assertIsNotNone(ET.parse(p.config/'rc.xml').find('keyboard/keybind[@key="W-m"]'))
+        p.path.write_text('{"shortcuts":{"menu":["Super+L"]},"repeatRate":35}')
+        after = Profile(self.home/'next', self.home)
+        self.assertEqual(after.snapshot()['shortcuts'], DEFAULT_KEYS)
+        self.assertEqual(after.snapshot()['repeatRate'], 35)
 
     def test_invalid(self):
         for key,value in [('layout', -1), ('layout','us\nBAD=1'), ('mouse.speed',101),

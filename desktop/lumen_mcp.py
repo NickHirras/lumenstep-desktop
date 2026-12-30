@@ -1950,7 +1950,7 @@ def outcomes_for_mcp_tool(name: str, args: dict, result: dict) -> list[dict]:
         png = str(result.get('preview_image') or '').strip()
         return [
             {
-                'label': 'Peek Widgets (Super+W)',
+                'label': 'Peek Widgets',
                 'action': 'peek_widgets',
                 'widget_id': wid,
                 'icon': 'grid',

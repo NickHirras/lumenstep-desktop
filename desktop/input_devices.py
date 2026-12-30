@@ -33,6 +33,112 @@ COMPOSE = {'': 'System default', 'compose:menu': 'Menu', 'compose:rctrl': 'Right
            'compose:ralt': 'Right Alt', 'compose:caps': 'Caps Lock'}
 SUMMON = {'': 'Super+F12', 'W-F11': 'Super+F11', 'W-S-F12': 'Super+Shift+F12', 'off': 'Off'}
 CHOICES = {'layout': LAYOUTS, 'second': SECOND, 'compose': COMPOSE, 'summon': SUMMON}
+# The labels are also the canonical form on the private Settings connection.
+# The template owns the actions. A preference can only move a known binding.
+SHORTCUTS = (
+    ('menu', 'Focus Menu Bar', 'Desktop & Navigation', ['Super+M']),
+    ('panel', 'Open System Menu', 'Desktop & Navigation', ['Super+F10']),
+    ('dock', 'Focus Dock', 'Desktop & Navigation', ['Super+F9']),
+    ('activity', 'Activity Monitor', 'Desktop & Navigation', ['Ctrl+Shift+Esc']),
+    ('actions', 'Actions', 'Actions & Assistant', ['Super+/']),
+    ('assistant', 'Assistant', 'Actions & Assistant', ['Super+A']),
+    ('quick-insert', 'Quick Insert', 'Actions & Assistant', ['Super+.', 'Alt+I']),
+    ('clipboard', 'Clipboard History', 'Productivity', ['Super+V']),
+    ('quick-note', 'Quick Note', 'Productivity', ['Super+Shift+N']),
+    ('note-clipboard', 'Save Clipboard to Notes', 'Productivity', ['Super+Shift+V']),
+    ('summon', 'Summon Lumen', 'Productivity', ['Super+F12']),
+    ('notifications', 'Notifications & Activities', 'Notifications & Widgets', ['Super+N']),
+    ('widgets-peek', 'Quick Peek Widgets', 'Notifications & Widgets', ['Super+W']),
+    ('widgets-create', 'Create My Widget', 'Notifications & Widgets', ['Super+Shift+W']),
+    ('capture', 'Screenshots & Recording', 'Capture', ['Print']),
+    ('note-area', 'Screen Area to Notes', 'Capture', ['Super+Shift+S']),
+    ('dictation', 'Dictation', 'Accessibility', ['Super+D', 'Alt+D']),
+    ('captions', 'Live Captions', 'Accessibility', ['Super+Shift+C']),
+)
+DEFAULT_KEYS = {name: keys for name, _, _, keys in SHORTCUTS}
+RESERVED = {
+    'Super': 'All Apps', 'Super+Space': 'Switch Keyboard Layout', 'Super+L': 'Lock Screen',
+    'Super+Return': 'Terminal', 'Super+Tab': 'Overview', 'Super+Z': 'Arrange Windows',
+    'Super+Shift+P': 'Move Picture in Picture', 'Super+Shift+T': 'Tuck Picture in Picture',
+    'Super+Alt+Esc': 'Force Quit', 'Alt+Tab': 'Next Window', 'Alt+Shift+Tab': 'Previous Window',
+    'Alt+F4': 'Close Window', 'Alt+F3': 'Run Program', 'Alt+Space': 'Window Menu',
+    'F13': 'Window Menu', 'Ctrl+Super+N': 'New Workspace', 'Ctrl+Super+W': 'Workspaces',
+    **{f'Super+{d}': 'Position Window' for d in ('Left', 'Right', 'Up', 'Down')},
+    **{f'Ctrl+Super+{d}': 'Switch Workspace' for d in ('Left', 'Right', *range(1, 9))},
+    **{f'Ctrl+Super+Shift+{d}': 'Move to Workspace' for d in ('Left', 'Right')},
+}
+KEY_NAMES = {'Ctrl': 'C', 'Super': 'W', 'Alt': 'A', 'Shift': 'S', 'Esc': 'Escape',
+             '.': 'period', '/': 'slash', ',': 'comma', '-': 'minus', '=': 'equal'}
+
+
+def binding_name(label):
+    *mods, key = label.split('+')
+    return '-'.join([*(KEY_NAMES[m] for m in mods),
+                     key.lower() if len(key) == 1 and key.isalpha() else KEY_NAMES.get(key, key)])
+
+
+SHORTCUT_CHOICES = sorted(({
+    prefix + key for prefix in ('Super+', 'Super+Shift+')
+    for key in (*'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789./,=-', *(f'F{i}' for i in range(1, 13)))
+} | {key for keys in DEFAULT_KEYS.values() for key in keys}) - RESERVED.keys())
+
+
+def valid_shortcuts(mapping):
+    if not isinstance(mapping, dict) or mapping.keys() != DEFAULT_KEYS.keys():
+        return False
+    used = set(RESERVED)
+    for keys in mapping.values():
+        if not isinstance(keys, list) or len(keys) > 2:
+            return False
+        for key in keys:
+            if not isinstance(key, str) or key in used:
+                return False
+            if key not in SHORTCUT_CHOICES:
+                return False
+            used.add(key)
+    return True
+
+
+def shortcuts(values):
+    keys = {name: list(defaults) for name, defaults in DEFAULT_KEYS.items()}
+    if values.get('summon') in SUMMON and values.get('summon'):
+        keys['summon'] = [] if values['summon'] == 'off' else [SUMMON[values['summon']]]
+    custom = values.get('shortcuts')
+    if isinstance(custom, dict):
+        keys.update({name: list(combos) for name, combos in custom.items()})
+    return keys
+
+
+def desktop_keys(desktop):
+    profile = getattr(getattr(desktop, 'settings', None), 'inputs', None)
+    values = getattr(profile, 'values', None)
+    if isinstance(values, dict) and (values.get('summon') or values.get('shortcuts')):
+        return shortcuts(values)
+    return DEFAULT_KEYS
+
+
+def menu_label(title, keys):
+    return title + ('     ' + keys[0] if keys else '')
+
+
+def render_shortcuts(keyboard, mapping):
+    # Resolve every source before replacing any of them, including swaps.
+    if mapping == DEFAULT_KEYS:
+        return
+    by_key = {node.get('key'): node for node in keyboard.findall('keybind')}
+    for keys in DEFAULT_KEYS.values():
+        for key in keys:
+            keyboard.remove(by_key[binding_name(key)])
+    # W-a shadows an inherited Maximize binding, even when Assistant is off.
+    if not any('Super+A' in keys for keys in mapping.values()):
+        ET.SubElement(ET.SubElement(keyboard, 'keybind', key='W-a'), 'action', name='None')
+    for name, keys in mapping.items():
+        source = by_key[binding_name(DEFAULT_KEYS[name][0])]
+        for key in keys:
+            node = ET.SubElement(keyboard, 'keybind', dict(source.attrib, key=binding_name(key)))
+            node.extend(source)
+
+
 POINTER = {'speed': 50, 'accelProfile': 1}
 MOUSE = dict(POINTER, naturalScroll=1, leftHanded=0)
 PAD = dict(MOUSE, tap=1, disableWhileTyping=1, sendEventsMode=0, clickMethod=0, scrollMethod=0)
@@ -138,7 +244,10 @@ def connected_tablet_name(udev):
 
 
 def reload_compositor():
-    pid = int(os.environ.get('LABWC_PID', '0'))
+    try:
+        pid = int(os.environ.get('LABWC_PID', '0'))
+    except ValueError:
+        return False
     if pid <= 1 or Path(f'/proc/{pid}/exe').readlink().name not in ('labwc-native', 'labwc-xwayland', 'labwc'):
         return False
     os.kill(pid, signal.SIGHUP)
@@ -172,6 +281,11 @@ class Profile:
         except (OSError, ValueError):
             obj = {}
         self.values = {k:v for k,v in obj.items() if valid(k,v)} if isinstance(obj,dict) else {}
+        if isinstance(obj, dict) and isinstance(obj.get('shortcuts'), dict):
+            saved = dict(DEFAULT_KEYS, **obj['shortcuts'])
+            if valid_shortcuts(saved):
+                self.values.pop('summon', None)
+                self.values['shortcuts'] = obj['shortcuts']
         self.udev, self.looked, self.present = udev, None, None
         self.tablet_name = ''
         self.seen_path = home / '.local/state/lumenstep/input-devices.json'
@@ -241,6 +355,8 @@ class Profile:
         for k, options in CHOICES.items():
             result[k] = list(options).index(self.values.get(k,''))
             result[k+'Names'] = list(options.values())
+        result.update(shortcuts=shortcuts(self.values), shortcutCommands=SHORTCUTS, shortcutReserved=RESERVED,
+                      shortcutChoices=SHORTCUT_CHOICES)
         return result
 
     def _write_touch_runtime(self, values):
@@ -298,14 +414,8 @@ class Profile:
         # Pointer and keyboard changes must retain the live decoration theme.
         if (self.config / 'rc.xml').is_file():
             tree.find('theme/name').text = ET.parse(self.config / 'rc.xml').findtext('theme/name')
-        shortcut = values.get('summon')
-        if shortcut:
-            keyboard = tree.find('keyboard')
-            binding = keyboard.find('keybind[@key="W-F12"]')
-            if shortcut == 'off':
-                keyboard.remove(binding)
-            else:
-                binding.set('key', shortcut)
+        mapping = shortcuts(values)
+        render_shortcuts(tree.find('keyboard'), mapping)
         for k in ('repeatRate','repeatDelay'):
             if k in values:
                 ET.SubElement(tree.find('keyboard'), k).text = str(values[k])
@@ -348,8 +458,29 @@ class Profile:
             ET.SubElement(m2, 'to').text = b2_to
         self._write_touch_runtime(values)
         write(self.config / 'rc.xml', ET.tostring(tree.getroot(), encoding='utf-8'))
+        write(self.config / 'shortcuts.json', json.dumps(mapping).encode())
 
     def change(self, key, value):
+        if key == 'shortcuts':
+            if not valid_shortcuts(value):
+                raise ValueError()
+            new = dict(self.values)
+            new.pop('summon', None)
+            new['shortcuts'] = {k: list(v) for k, v in value.items() if v != DEFAULT_KEYS[k]}
+            # Keep the old profile and menu hints if writing or signalling fails.
+            try:
+                self.render(new)
+                write(self.path, json.dumps(new).encode())
+                if not reload_compositor():
+                    raise OSError('Could not reload keyboard shortcuts')
+            except OSError:
+                self.render(self.values)
+                write(self.path, json.dumps(self.values).encode())
+                raise
+            self.values = new
+            return 'Keyboard shortcuts updated.'
+        if key == 'summon' and 'shortcuts' in self.values:
+            raise ValueError()
         if key in CHOICES and type(value) is int and 0 <= value < len(CHOICES[key]):
             value = list(CHOICES[key])[value]
         if not valid(key,value):

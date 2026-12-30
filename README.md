@@ -81,6 +81,8 @@ Press **Super+M** in Editor. Type `fi` to highlight File, press **Down** to open
 
 Press **Super+M** then **Tab** to reach the status controls. Use the arrows to choose Notifications, Quick Settings, the clock or a tray item. **Enter** opens it. **Shift+Tab** from the menu bar starts at the clock. Find these shortcuts in **System Settings → Input Devices → Keyboard**.
 
+In an installed session, open **System Settings → Input Devices → Keyboard → Keyboard Shortcuts…**. Search by command or choose **Find by Shortcut…** and press the keys. If your keyboard uses the top row for media, try **Add Alternate…** beside **Open System Menu**, press **Super+Shift+M** and choose **Save**. Both shortcuts now work. **Super+M** still focuses the menu bar.
+
 To learn where a command lives, press **Super+/** and search for it in Actions. Highlight an app command and press **Ctrl+Enter** or click **Reveal in Menu**. The menu opens with that command highlighted. Press **Enter** to run it, browse with the arrows or use **Esc** to back out.
 
 ## System Settings and panel

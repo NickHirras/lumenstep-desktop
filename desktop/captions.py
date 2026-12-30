@@ -21,6 +21,7 @@ import threading
 import time
 
 import dictation
+from input_devices import desktop_keys
 import media
 
 try:
@@ -83,7 +84,6 @@ TRIGGER_FILENAME = 'toggle-captions'
 TEST_HOOK_FILENAME = 'lumen-captions-test.json'
 PREF_FILENAME = 'lumenstep-captions.json'
 CHUNK_DIR_NAME = 'lumen-captions'
-SHORTCUT_LABEL = 'Super+Shift+C'
 PRIVACY_LEASE_ID = 'live-captions-mic'
 
 _MAX_SOCK_LINE = 8192
@@ -834,17 +834,18 @@ class CaptionsController:
 
     def media_control_state(self) -> dict:
         src_label = SOURCE_LABELS.get(self.config.source, 'System Audio')
+        keys = desktop_keys(self.desktop)['captions']
         if self.enabled:
             subtitle = f'On · {src_label}'
         else:
-            subtitle = f'Off · {SHORTCUT_LABEL}'
+            subtitle = ' · '.join(['Off', *keys[:1]])
         return {
             'enabled': bool(self.enabled),
             'state': self.state,
             'source': self.config.source,
             'sourceLabel': src_label,
             'fontScale': self.config.font_scale,
-            'shortcut': SHORTCUT_LABEL,
+            'shortcut': ' / '.join(keys),
             'subtitle': subtitle,
         }
 
@@ -857,7 +858,7 @@ class CaptionsController:
             'sourceLabel': SOURCE_LABELS.get(self.config.source, 'System Audio'),
             'fontScale': self.config.font_scale,
             'model': self.config.model,
-            'shortcut': SHORTCUT_LABEL,
+            'shortcut': ' / '.join(desktop_keys(self.desktop)['captions']),
             'engineKind': backend['backend'],
             'engineLabel': backend['label'],
             'modelReady': bool(backend['ready']),

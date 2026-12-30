@@ -15,7 +15,7 @@ gi.require_version('Gtk', '3.0')
 from gi.repository import Gio, GLib
 
 from actions_broker import ActionsBroker
-from input_devices import write
+from input_devices import desktop_keys, write
 
 
 def _rounded_rect(ctx, x, y, w, h, r):
@@ -300,7 +300,9 @@ class Clipboard:
         return 'Clipboard History, 1 item' if self.count == 1 else f'Clipboard History, {self.count} items'
 
     def indicator_tooltip(self):
-        return f'{self.indicator_label()} (Super+V · right-click for Settings)'
+        keys = desktop_keys(self.desktop)['clipboard']
+        hint = keys[0] + ' · ' if keys else ''
+        return f'{self.indicator_label()} ({hint}right-click for Settings)'
 
 
     def sync_appearance(self):

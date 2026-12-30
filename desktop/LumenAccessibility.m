@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // AppKit owns the UI. ATK supplies the Linux accessibility interfaces and
 // libatk-bridge handles registration, client caches and AT-SPI wire events.
+#import "../kit/LumenShortcut.h"
 #import "../kit/LumenAccessibleCollection.h"
 #import <GNUstepGUI/GSTheme.h>
 #include <atk/atk.h>
@@ -598,10 +599,8 @@ static NSMenuItem *menuItem(LMNode *item) {
 }
 static NSString *menuItemShortcut(NSMenuItem *item) {
     if (!item || [item isSeparatorItem] || [item submenu]) return nil;
-    SEL act = [item action];
-    if (sel_isEqual(act, NSSelectorFromString(@"lumenPasteFromHistory:"))) return @"Super+V";
-    if (sel_isEqual(act, NSSelectorFromString(@"lumenQuickInsert:"))) return @"Super+.";
-    if (sel_isEqual(act, NSSelectorFromString(@"lumenShowActions:"))) return @"Super+/";
+    NSString *desktop=LMMenuDesktopShortcut([item action]);
+    if (desktop) return desktop;
     NSString *key = [item keyEquivalent];
     if ([key length] != 1) return nil;
     unichar ch = [key characterAtIndex:0];

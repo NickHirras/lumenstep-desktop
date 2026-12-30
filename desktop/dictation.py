@@ -28,6 +28,7 @@ import urllib.request
 import wave
 
 import focused_field
+from input_devices import desktop_keys
 from media_keys import OSD_TIMEOUT_MS, OsdState
 
 try:
@@ -114,7 +115,6 @@ TRIGGER_FILENAME = 'toggle-dictation'
 TEST_HOOK_FILENAME = 'lumen-dictation-test.json'
 PREF_FILENAME = 'lumenstep-dictation.json'
 WAV_DIR_NAME = 'lumen-dictation'
-SHORTCUT_LABEL = 'Alt+D / Super+D'
 
 _MAX_SOCK_LINE = 4096
 _TEST_ENVELOPE = (0.18, 0.42, 0.68, 0.85, 0.62, 0.36, 0.54, 0.78, 0.90, 0.50, 0.28, 0.64)
@@ -2672,7 +2672,7 @@ class DictationController:
             'model': self.config.model,
             'modelIndex': model_index,
             'modelNames': list(MODEL_LABELS),
-            'shortcut': SHORTCUT_LABEL,
+            'shortcut': ' / '.join(desktop_keys(self.desktop)['dictation']),
             'engineLabel': backend['label'],
             'engineKind': backend['backend'],
             'modelReady': bool(backend['ready']),

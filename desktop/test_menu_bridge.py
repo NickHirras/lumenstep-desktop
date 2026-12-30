@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Read an app's menu as the panel and Actions do, while its commands change with no event. Run by desktop/menu-bridge-test."""
+import json
 import os
 from pathlib import Path
 import struct
@@ -153,6 +154,14 @@ class Bridge(unittest.TestCase):
             found = self.layout()
             self.assertEqual(found['Collect'].get('enabled', True), ended)
             self.assertIn('Resume' if ended else 'Pause', found)
+
+    def test_running_app_updates_and_removes_desktop_shortcut(self):
+        path = SNAPSHOT.parent / 'input-config' / 'shortcuts.json'
+        path.parent.mkdir(exist_ok=True)
+        self.addCleanup(path.unlink, missing_ok=True)
+        for keys, expected in [(['Super+Shift+M'], [['Super', 'Shift', 'm']]), ([], None)]:
+            path.write_text(json.dumps({'actions': keys}))
+            self.assertEqual(self.layout()['Actions…'].get('shortcut'), expected)
 
     def test_a_shortcut_works_as_soon_as_its_command_does(self):
         subprocess.run(['wtype', '-M', 'ctrl', '-k', 'j', '-m', 'ctrl'], check=True)

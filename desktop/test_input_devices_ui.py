@@ -17,6 +17,7 @@ import testenv
 testenv.isolate(integration=True)
 
 from settings_ui_driver import Atspi, Driver, OUT
+from input_devices import DEFAULT_KEYS, RESERVED, SHORTCUT_CHOICES, SHORTCUTS
 
 INPUT_PAGE = 10
 
@@ -44,8 +45,10 @@ def sample_inputs(**overrides) -> dict:
         'compose': 1,
         'repeatRate': 25,
         'repeatDelay': 600,
-        'summonNames': ['Super+F12', 'F12', 'Ctrl+`'],
-        'summon': 0,
+        'shortcutCommands': SHORTCUTS,
+        'shortcuts': DEFAULT_KEYS,
+        'shortcutChoices': SHORTCUT_CHOICES,
+        'shortcutReserved': RESERVED,
         'summonHeight': 55,
         'mouse.speed': 50,
         'mouse.accelProfile': 1,
@@ -425,11 +428,33 @@ def check_compact_and_dark(d: Driver):
     box = d.node(words).get_extents(Atspi.CoordType.WINDOW)
     assert 0 <= box.y < box.y + box.height <= 640, (box.y, box.height)
     d.shot('menu-shortcuts-compact')
+    d.goto('keyboard shortcuts')
+    d.key('Return')
+    assert page() == 'Keyboard Shortcuts', page()
+    for label in ('Find by Shortcut…', 'Search commands', 'Focus Menu Bar, primary, Super+M',
+                  'Focus Menu Bar, alternate, Add Alternate…'):
+        box = d.node(label).get_extents(Atspi.CoordType.WINDOW)
+        assert 0 <= box.x < box.x + box.width <= 320 and 0 <= box.y < box.y + box.height <= 640, label
+    d.shot('shortcuts-compact-dark')
+    d.key('Escape')
+    assert page() == 'Input Devices', page()
 
     appearance('light')
     d.resize(900, 1240)
     push(d, extra=dict(font_size=20, page=INPUT_PAGE, tab=2))
     d.shot('touchpad-large-text')
+    push(d, inputs=sample_inputs(shortcuts=dict(DEFAULT_KEYS, panel=['Super+F10', 'Super+Shift+M'])),
+         extra=dict(page=INPUT_PAGE, tab=7, font_size=28))
+    d.click('keys.custom')
+    assert 'Open System Menu, alternate, Super+Shift+M' in d.names(), d.names()
+    assert not any('Focus Menu Bar' in name for name in d.names()), d.names()
+    d.shot('shortcuts-large-text')
+    d.click('keys.set.panel')
+    assert 'Recording is unavailable in this session.' in d.names(), d.names()
+    d.click('keys.remove')
+    sent = d.click('keys.save')
+    assert ['input.shortcuts', dict(DEFAULT_KEYS, panel=['Super+Shift+M'])] in sent, sent
+    print('verified shortcut search, filtering, pointer removal, promotion and unavailable recorder')
     print('verified dark mode, 320px compact icon tabs, and large text scaling')
 
 

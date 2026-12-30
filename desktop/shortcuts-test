@@ -1,0 +1,46 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Exercise real shortcut inhibition and live reload, including labwc's defaults.
+set -euo pipefail
+if [[ $0 == /desktop/shortcuts-test && ${1:-} == session ]]; then
+    trap '/opt/lumen/labwc-native --exit || true' EXIT
+    export LUMEN_DESKTOP=1 LUMEN_NATIVE=1 GDK_BACKEND=wayland PATH="/opt/lumen:$PATH"
+    /opt/lumen/gpbs --no-fork >/out/pasteboard.log 2>&1 &
+    wlr-randr --output HEADLESS-1 --custom-mode 1440x1000 --pos 0,0
+    timeout 120 python3 -Bu /desktop/test_shortcuts_session.py >/out/session.log 2>&1 && touch /out/passed
+    exit
+fi
+cd "$(dirname "$0")/.."
+image=${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}
+backend=${LUMEN_WAYLAND_IMAGE:-localhost/lumen-wayland}
+python3 -B desktop/image_cache.py ensure "$backend" wayland/Containerfile .
+out=$PWD/build/shortcuts
+mkdir -p "$out"
+rm -f "$out/passed"
+bundle=/usr/local/lib/GNUstep/Bundles/libgnustep-wayland-032.bundle
+run=(podman run --rm --init --network=none --cpus=4 --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 -v "$out:/out")
+"${run[@]}" "$backend" cp -r "$bundle" /out/
+if [[ -n ${LUMEN_TEST_APP:-} ]]; then
+    cp -r "$LUMEN_TEST_APP"/Lumen{Settings.app,Accessibility.bundle} "$out/"
+else
+    "${run[@]}" -e HOME=/tmp -v "$PWD:/source:ro" "$image" bash -ec '
+        cd /tmp
+        cp -r /source/desktop /source/kit .
+        bash desktop/build-settings /out/LumenSettings.app & pid=$!
+        OUT=/out bash desktop/build-accessibility
+        wait $pid'
+fi
+"${run[@]}" --security-opt mask=/usr/bin/Xwayland -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime \
+    -e WLR_RENDERER=pixman -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 -e LUMEN_SESSION=1 \
+    -e NO_AT_BRIDGE=0 -e GTK_A11Y=atspi -v "$PWD/desktop:/desktop:ro" -v "$PWD/docs/hig:/docs/hig:ro" \
+    -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" -v "$out/LumenAccessibility.bundle:/opt/LumenAccessibility.bundle:ro" \
+    -v "$out/LumenSettings.app:/opt/LumenSettings.app:ro" -v "$out/${bundle##*/}:$bundle:ro" "$image" bash -ec '
+        mkdir -p -m 700 "$XDG_RUNTIME_DIR" "$HOME/GNUstep/Library" "$HOME/.config"
+        export LUMEN_RUN="$XDG_RUNTIME_DIR"
+        ln -s /out "$LUMEN_RUN/out"
+        python3 /desktop/decorations.py
+        python3 -IB /desktop/input_devices.py
+        LD_LIBRARY_PATH=/opt/lumen timeout 145 dbus-run-session -- /opt/lumen/labwc-native -C "$LUMEN_RUN/input-config" \
+            -S "bash /desktop/shortcuts-test session" 2>/out/labwc.log' || true
+cat "$out/session.log"
+test -f "$out/passed"

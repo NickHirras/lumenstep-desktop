@@ -6,7 +6,7 @@ Hiding keeps the same Terminal window and process alive, including drafts, tabs,
 
 ## Customize the window
 
-* In the installed session, open **System Settings → Input Devices → Keyboard**. **Summon Lumen** offers **Super+F12**, **Super+F11**, **Super+Shift+F12** and **Off**. The system menu shows the current shortcut and remains available when the shortcut is off. **Super+Space** stays available for switching input layouts.
+* In the installed session, open **System Settings → Input Devices → Keyboard → Keyboard Shortcuts…** and search for **Summon Lumen**. Choose its shortcut to replace or remove it, or add an alternate. The system menu shows the current shortcut and remains available when the shortcut is off. **Super+Space** stays available for switching input layouts.
 * **Lumen height** sets the starting height from 30% to 90% of the usable display area, with a default of 55%. Changes apply on the next summon. Drag an edge to resize the window for this session. Terminal's minimum size still applies.
 * To keep Lumen visible while typing in another app, focus Lumen, press **Alt+Space** and choose **Always on Top**. Choose it again to unpin. The shortcut can still hide a pinned window.
 * **Reduce motion** skips the window's slide into place. Hiding is immediate.

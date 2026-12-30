@@ -13,6 +13,7 @@
 #include <sys/inotify.h>
 #include <sys/wait.h>
 #include <signal.h>
+#import "../kit/LumenShortcut.h"
 #import "../kit/LumenMotion.h"
 #import "../kit/LumenScroll.h"
 #import "../kit/LumenKit.h"
@@ -3994,7 +3995,8 @@ static NSString *paneTitle(id owner, NSInteger index) { return [[(LMTextMenuPane
     }
 }
 - (NSString *)shortcutFor:(NSMenuItem *)item {
-    if (sel_isEqual([item action], @selector(lumenPasteFromHistory:))) return @"Super+V";
+    NSString *desktop=LMMenuDesktopShortcut([item action]);
+    if (desktop) return [desktop length] ? desktop : nil;
     NSString *key = [item keyEquivalent];
     if (![key length]) return nil;
     BOOL shift = ![key isEqual:[key lowercaseString]];
@@ -4004,8 +4006,9 @@ static NSString *paneTitle(id owner, NSInteger index) { return [[(LMTextMenuPane
     if ([item submenu]) return 26;
     NSString *shortcut = [self shortcutFor:item];
     if (!shortcut) return 26;
-    if ([shortcut isEqual:@"Super+V"]) return 72;
-    return [shortcut hasPrefix:@"Ctrl+Shift+"] ? 98 : 64;
+    NSDictionary *attrs=[NSDictionary dictionaryWithObject:LMFontWeight(LMTypeCaptionSize,LMTypeRegularWeight)
+                                                    forKey:NSFontAttributeName];
+    return MAX(64,ceil([shortcut sizeWithAttributes:attrs].width)+LMSpace4);
 }
 // The width that shows every title in full, in the heavier weight of a highlighted row.
 - (CGFloat)fittingWidth {

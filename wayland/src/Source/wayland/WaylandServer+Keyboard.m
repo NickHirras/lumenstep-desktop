@@ -238,6 +238,7 @@ keyboard_handle_modifiers(void *data, struct wl_keyboard *keyboard,
 // focused responder may opt in. The compositor still owns global shortcuts.
 @interface NSResponder (LumenPhysicalKeys)
 - (BOOL)lumenWantsPhysicalKeys;
+- (BOOL)lumenRecordsShortcut;
 @end
 
 static BOOL
@@ -341,14 +342,35 @@ post_key(WaylandConfig *wlconfig, uint32_t time, uint32_t key, uint32_t state_w,
       eventType = NSKeyUp;
     }
 
+  // Only a focused recorder needs the base XKB name and Logo modifier.
+  // Keep normal AppKit equivalents, Compose and guest key events unchanged.
+  NSString *base = s;
+  NSUInteger flags = wlconfig->modifiers;
+  if (physical && window->shortcutsInhibited)
+    {
+      id responder = [[NSApp windowWithWindowNumber:window->window_id] firstResponder];
+      if ([responder respondsToSelector:@selector(lumenRecordsShortcut)] &&
+          [responder lumenRecordsShortcut])
+        {
+          const xkb_keysym_t *syms;
+          xkb_layout_index_t layout = xkb_state_key_get_layout(wlconfig->xkb.state, code);
+          char name[96];
+          if (xkb_keymap_key_get_syms_by_level(wlconfig->xkb.keymap, code, layout, 0, &syms) == 1
+              && xkb_keysym_get_name(syms[0], name, sizeof(name)) > 0)
+            base = [NSString stringWithUTF8String:name];
+          if (xkb_state_mod_name_is_active(wlconfig->xkb.state, XKB_MOD_NAME_LOGO,
+                                          XKB_STATE_MODS_EFFECTIVE) > 0)
+            flags |= NSControlKeyMask;
+        }
+    }
   NSEvent *ev = [NSEvent keyEventWithType:eventType
 				 location:NSZeroPoint
-			    modifierFlags:wlconfig->modifiers | (special >= 0xf700 ? NSFunctionKeyMask : 0)
+			    modifierFlags:flags | (special >= 0xf700 ? NSFunctionKeyMask : 0)
 				timestamp:time / 1000.0
 			     windowNumber:window->window_id
 				  context:GSCurrentContext()
 			       characters:s
-	      charactersIgnoringModifiers:s
+	      charactersIgnoringModifiers:base
 				isARepeat:repeat
 				  keyCode:code];
 

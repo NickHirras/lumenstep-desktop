@@ -14,6 +14,7 @@
 #include <unistd.h>
 #include <ctype.h>
 #include <objc/runtime.h>
+#import "../kit/LumenShortcut.h"
 #import "../kit/LumenKit.h"
 
 #define MENU_PATH "/org/lumenstep/MenuBar"
@@ -82,26 +83,19 @@ static const char *nonprintingShortcutName(unichar ch) {
 }
 
 // The Wayland backend maps Control to AppKit Command.
-static void shortcut(NSMenuItem *item, DbusmenuMenuitem *wire) {
-    if (sel_isEqual([item action], @selector(lumenPasteFromHistory:))) {
-        const char *keys[] = {"Super", "v", NULL};
-        GVariant *combo = g_variant_new_strv(keys, 2);
-        dbusmenu_menuitem_property_set_variant(wire, "shortcut",
-            g_variant_new_array(G_VARIANT_TYPE("as"), &combo, 1));
-        return;
-    }
-    if (sel_isEqual([item action], @selector(lumenQuickInsert:))) {
-        const char *keys[] = {"Super", "period", NULL};
-        GVariant *combo = g_variant_new_strv(keys, 2);
-        dbusmenu_menuitem_property_set_variant(wire, "shortcut",
-            g_variant_new_array(G_VARIANT_TYPE("as"), &combo, 1));
-        return;
-    }
-    if (sel_isEqual([item action], @selector(lumenShowActions:))) {
-        const char *keys[] = {"Super", "slash", NULL};
-        GVariant *combo = g_variant_new_strv(keys, 2);
-        dbusmenu_menuitem_property_set_variant(wire, "shortcut",
-            g_variant_new_array(G_VARIANT_TYPE("as"), &combo, 1));
+static void shortcut(NSMenuItem *item, DbusmenuMenuitem *wire, NSString *label) {
+    if (label) {
+        if (![label length]) { dbusmenu_menuitem_property_remove(wire,"shortcut"); return; }
+        GVariantBuilder keys;
+        g_variant_builder_init(&keys,G_VARIANT_TYPE("as"));
+        for (NSString *part in [label componentsSeparatedByString:@"+"]) {
+            NSString *key=[part isEqual:@"Ctrl"] ? @"Control" : [part isEqual:@"Esc"] ? @"Escape" :
+                [part isEqual:@"/"] ? @"slash" : [part isEqual:@"."] ? @"period" :
+                [part length]==1 ? [part lowercaseString] : part;
+            g_variant_builder_add(&keys,"s",[key UTF8String]);
+        }
+        GVariant *combo=g_variant_builder_end(&keys);
+        dbusmenu_menuitem_property_set_variant(wire,"shortcut",g_variant_new_array(G_VARIANT_TYPE("as"),&combo,1));
         return;
     }
     NSString *key=[item keyEquivalent];
@@ -121,9 +115,8 @@ static void shortcut(NSMenuItem *item, DbusmenuMenuitem *wire) {
 }
 
 static NSString *shortcutLabelForItem(NSMenuItem *item) {
-    if (sel_isEqual([item action], @selector(lumenPasteFromHistory:))) return @"Super+V";
-    if (sel_isEqual([item action], @selector(lumenQuickInsert:))) return @"Super+.";
-    if (sel_isEqual([item action], @selector(lumenShowActions:))) return @"Super+/";
+    NSString *desktop=LMMenuDesktopShortcut([item action]);
+    if (desktop) return desktop;
     NSString *key=[item keyEquivalent];
     if ([key length]!=1) return @"";
     unichar ch=[key characterAtIndex:0];
@@ -1500,7 +1493,7 @@ static void registerActions(void) {
     g_unix_fd_add(fd, G_IO_IN, captureActions, NULL);
 }
 
-static IMP origAddMenuIMP, origActivateIMP, origPaneDrawRectIMP;
+static IMP origAddMenuIMP, origActivateIMP;
 
 static id lmTextMenuEditor(id self) {
     Ivar ivar = class_getInstanceVariable([self class], "editor");
@@ -1616,51 +1609,16 @@ static void lmQuickInsertActivate(id self, SEL _cmd, id pane, BOOL keyboard) {
     ((ActivateFn)origActivateIMP)(self, _cmd, pane, keyboard);
 }
 
-static void lmQuickInsertPaneDrawRect(id self, SEL _cmd, NSRect dirty) {
-    typedef void (*DrawFn)(id, SEL, NSRect);
-    ((DrawFn)origPaneDrawRectIMP)(self, _cmd, dirty);
-    if (![self respondsToSelector:@selector(accessibilityChildren)] ||
-        ![self respondsToSelector:@selector(rowY:)]) return;
-    NSArray *items = [self performSelector:@selector(accessibilityChildren)];
-    NSArray *selectedItems = [self respondsToSelector:@selector(accessibilitySelectedChildren)]
-        ? [self performSelector:@selector(accessibilitySelectedChildren)] : nil;
-    id selectedItem = [selectedItems count] ? [selectedItems objectAtIndex:0] : nil;
-    typedef CGFloat (*RowYFn)(id, SEL, NSInteger);
-    RowYFn rowY = (RowYFn)[self methodForSelector:@selector(rowY:)];
-    if (!rowY) return;
-    LMPalette p = LMPaletteCurrent();
-    CGFloat w = NSWidth([(NSView *)self bounds]);
-    [NSGraphicsContext saveGraphicsState];
-    NSRectClip(NSInsetRect([(NSView *)self bounds], 0, 4));
-    for (NSInteger i = 0; i < (NSInteger)[items count]; i++) {
-        NSMenuItem *item = [items objectAtIndex:(NSUInteger)i];
-        if (![item isKindOfClass:[NSMenuItem class]]) continue;
-        NSString *badge = nil;
-        if (sel_isEqual([item action], @selector(lumenQuickInsert:))) badge = @"Super+.";
-        else if (sel_isEqual([item action], @selector(lumenShowActions:))) badge = @"Super+/";
-        if (!badge) continue;
-        CGFloat y = rowY(self, @selector(rowY:), i);
-        BOOL hot = (item == selectedItem) && [item isEnabled];
-        unsigned int scColor = hot ? p.ink : ([item isEnabled] ? p.muted : p.disabledText);
-        LMDrawLabel(badge, NSMakeRect(w - 72, y + 8, 66, LMTypeCaptionSize + 6),
-                    LMFontWeight(LMTypeCaptionSize, LMTypeRegularWeight), LMRawColor(scColor));
-    }
-    [NSGraphicsContext restoreGraphicsState];
-}
-
 static void installQuickInsertContextMenus(void) {
     static BOOL installed = NO;
     if (installed) return;
     Class menuClass = NSClassFromString(@"LMTextMenu");
-    Class paneClass = NSClassFromString(@"LMTextMenuPane");
-    if (!menuClass || !paneClass) return;
+    if (!menuClass) return;
     Method mAdd = class_getInstanceMethod(menuClass, @selector(addMenu:commands:at:));
     Method mAct = class_getInstanceMethod(menuClass, @selector(activate:keyboard:));
-    Method mDraw = class_getInstanceMethod(paneClass, @selector(drawRect:));
-    if (!mAdd || !mAct || !mDraw) return;
+    if (!mAdd || !mAct) return;
     origAddMenuIMP = method_setImplementation(mAdd, (IMP)lmQuickInsertAddMenu);
     origActivateIMP = method_setImplementation(mAct, (IMP)lmQuickInsertActivate);
-    origPaneDrawRectIMP = method_setImplementation(mDraw, (IMP)lmQuickInsertPaneDrawRect);
     installed = YES;
 }
 
@@ -1733,13 +1691,14 @@ static void syncMenu(NSMenu *menu, DbusmenuMenuitem *parent) {
         if (replace) {
             wire=dbusmenu_menuitem_new();
             g_object_set_data_full(G_OBJECT(wire),"appkit-item",[item retain],releaseItem);
-            shortcut(item,wire);
             g_signal_connect(wire,"item-activated",G_CALLBACK(activateItem),item);
             if ([item submenu]) g_signal_connect(wire,"about-to-show",G_CALLBACK(refreshItem),item);
         } else {
             wire=link->data;
             link=link->next;
         }
+        NSString *desktop=LMMenuDesktopShortcut([item action]);
+        if (replace || desktop) shortcut(item,wire,desktop);
         if ([item isSeparatorItem]) {
             dbusmenu_menuitem_property_set(wire,"type","separator");
         } else {
@@ -1950,6 +1909,7 @@ static void raiseApplicationWindow(GDBusConnection *bus, const char *appID, NSSt
     NSTimer *timer;
     BOOL menuPending;
     NSTimeInterval lastPublished;
+    NSDictionary *publishedShortcuts;
     char *appID;
     guint appNameOwner;
     guint appObjectId;
@@ -2382,9 +2342,12 @@ static void handleApplicationCall(GDBusConnection *bus, const gchar *sender, con
 }
 // Not again within the second: a menu that refills itself changes with each look, and its reader then reads again.
 - (void)publishForReader {
-    if (fabs([NSDate timeIntervalSinceReferenceDate] - lastPublished) > .9) [self publishMenu];
+    if (fabs([NSDate timeIntervalSinceReferenceDate] - lastPublished) > .9 ||
+        publishedShortcuts!=LMShortcutSnapshot()) [self publishMenu];
 }
 - (void)publishMenu {
+    NSDictionary *current=[LMShortcutSnapshot() retain];
+    [publishedShortcuts release]; publishedShortcuts=current;
     NSWindow *window=[NSApp keyWindow];
     if ([NSApp mainMenu]) {
         GSDisplayServer *display=GSCurrentServer();

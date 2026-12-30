@@ -632,6 +632,7 @@ class QuickSettingsControls:
         osk_snap = osk.snapshot() if osk is not None and hasattr(osk, 'snapshot') else {}
         return {
             'layouts': layout_label,
+            'dictationShortcut': dic_snap.get('shortcut', ''),
             'dictationEnabled': bool(dic_snap.get('enabled')),
             'dictationState': str(dic_snap.get('state') or 'idle'),
             'dictationModel': str(dic_snap.get('modelLabel') or ''),

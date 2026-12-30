@@ -192,7 +192,7 @@ static const Destination destinations[]={
     {10,@"input.second",@"Second layout",@"keyboard switch"},
     {10,@"input.compose",@"Compose key",@"keyboard"},
     {10,@"input.menus",@"Menu shortcuts",@"keyboard global menu bar panel status controls actions commands Super+M Super+/"},
-    {10,@"input.summon",@"Summon Lumen",@"keyboard shortcut console terminal"},
+    {10,@"input.shortcuts",@"Keyboard Shortcuts",@"customize change keys record shortcuts summon lumen console terminal dock"},
     {10,@"input.summonHeight",@"Lumen height",@"console terminal"},
     {10,@"input.repeatRate",@"Repeat rate",@"keyboard typing"},
     {10,@"input.repeatDelay",@"Repeat delay",@"keyboard typing"},
@@ -304,7 +304,7 @@ static const Destination destinations[]={
     {17,@"assistant.defaultModel",@"Default Local Model",@"on device model offline writing tools console",2},
     {17,@"assistant.services",@"Other Model Services",@"ollama snap gemma qwen local services connect",2},
     {17,@"assistant.defaultProvider",@"Default Assistant",@"assistant ai agent claude codex antigravity grok copilot github copilot acp subscription model effort"},
-    {17,@"assistant.open",@"Open Assistant (Super+A)",@"assistant super a chat threads"},
+    {17,@"assistant.open",@"Open Assistant",@"assistant super a chat threads"},
     {17,@"mcp.enabled",@"Work with open apps & windows",@"mcp lumen-mcp desktop tools server assistant access",1},
     {17,@"mcp.tierRead",@"Read open windows, notes & screen text",@"mcp read inspect ocr windows files calendar mail contacts",1},
     {17,@"mcp.tierDraft",@"Create drafts & arrange windows",@"mcp draft tile arrange workspaces notifications",1},
@@ -2113,9 +2113,20 @@ static NSString *refusalReason(NSString *result, NSString *unavailable) {
     BOOL pairingAnswered;
     int lastPairingId;
     NSString *lastPairingSource;
+    NSMutableDictionary *shortcutEdit;
+    NSString *firstShortcut;
+    BOOL recording;
 
 }
 - (BOOL)usageIsSame:(NSDictionary *)next reading:(NSDictionary *)fresh;
+- (BOOL)captureShortcut:(NSEvent *)event;
+- (void)closeShortcutEdit;
+- (void)returnToShortcuts;
+- (void)shortcutAction:(NSString *)key;
+- (void)shortcutPage;
+- (void)focusControl:(NSView *)control;
+- (NSDictionary *)shortcutMap;
+- (NSButton *)button:(NSString *)name about:(NSString *)whole key:(NSString *)key;
 - (void)watchUsage;
 - (void)answer:(NSString *)words error:(BOOL)error;
 - (void)leaveUsage;
@@ -4047,6 +4058,16 @@ static BOOL wholeState(id message) {
         && ![message objectForKey:@"micPeak"] && !number(field(message,@"screens"),@"seconds");
 }
 
+// Intercept recording before the app's own menu equivalents or text editor.
+@interface SettingsApplication : NSApplication @end
+@implementation SettingsApplication
+- (void)sendEvent:(NSEvent *)event {
+    id view=[[self keyWindow] contentView];
+    if ([view isKindOfClass:[SettingsView class]] && [view captureShortcut:event]) return;
+    [super sendEvent:event];
+}
+@end
+
 @interface SettingsWindow : LMUtilityWindow
 @end
 @implementation SettingsWindow
@@ -4446,6 +4467,9 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
     else if (page==17) [self send:@"assistant.refresh" value:nil];
 }
 - (void)search {
+    if (page==10 && tab==7 && detail && [controls objectForKey:@"keys.filter"]) {
+        [self focusControl:[controls objectForKey:@"keys.filter"]]; return;
+    }
     if (sheet || pairingSheet || decision) return;
     if (compact && detail) [self rememberLocation];
     detail=NO;
@@ -4743,6 +4767,8 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
     [self filterForSearchChange:YES]; [self search];
 }
 - (void)goBack:(id)sender {
+    if (shortcutEdit) { [self returnToShortcuts]; return; }
+    if (page==10 && tab==7) { [self shortcutAction:@"keys.back"]; return; }
     if (sheet || pairingSheet || decision) return;
     if (browsing) { [self rememberLocation]; browsing=NO; [self render]; [self focusControl:[controls objectForKey:@"browse"]]; return; }
     if (compact && detail) [self rememberLocation];
@@ -4756,6 +4782,16 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
     unichar key=[keys characterAtIndex:0];
     id focus=[[self window] firstResponder];
     BOOL inSearch=[search currentEditor] && [search currentEditor]==focus;
+    if ([controls objectForKey:@"keys.filter"] && focus==[[controls objectForKey:@"keys.filter"] currentEditor]) {
+        if (key==27 && [text(draft,@"keys.query") length]) {
+            [draft removeObjectForKey:@"keys.query"]; [draft removeObjectForKey:@"keys.exact"];
+            [[controls objectForKey:@"keys.filter"] setStringValue:@""]; [self render]; return YES;
+        }
+        if (key=='\r' || key==NSDownArrowFunctionKey) {
+            if (firstShortcut) [self focusControl:[controls objectForKey:firstShortcut]];
+            return YES;
+        }
+    }
     BOOL inDefaultsFilter=page==8 && defaultsFilter && [defaultsFilter currentEditor] && [defaultsFilter currentEditor]==focus;
     if (key==27 && inDefaultsFilter && [[defaultsFilter stringValue] length]) {
         [defaultsFilter setStringValue:@""]; [defaultsFilter setTag:0]; [self render]; return YES;
@@ -4763,6 +4799,7 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
     if (key==27 && !inSearch && [controls objectForKey:@"place.cancel"] && !number(state,@"placeBusy")) {
         [[controls objectForKey:@"place.cancel"] performClick:nil]; return YES;
     }
+    if (key==27 && shortcutEdit) { [self returnToShortcuts]; return YES; }
     if (key==27 && inSearch && filtering) { [self clearSearch:nil]; return YES; }
     if (key==NSF6FunctionKey) {
         if (inSearch || focus==list) [self select:selected open:YES];
@@ -4859,6 +4896,12 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
         [draft setObject:[edited stringValue] forKey:[[self formKeys] objectAtIndex:[edited tag]-1000]];
         return;
     }
+    if (edited==[controls objectForKey:@"keys.filter"]) {
+        NSText *editor=[[note userInfo] objectForKey:@"NSFieldEditor"];
+        [draft setObject:[editor string] ?: [edited stringValue] forKey:@"keys.query"];
+        [draft removeObjectForKey:@"keys.exact"];
+        [self render]; return;
+    }
     if (edited==acpNameField) { [draft setObject:[edited stringValue] ?: @"" forKey:@"acpName"]; return; }
     if (edited==acpCmdField) { [draft setObject:[edited stringValue] ?: @"" forKey:@"acpCmd"]; return; }
     if (edited==acpArgsField) { [draft setObject:[edited stringValue] ?: @"" forKey:@"acpArgs"]; return; }
@@ -4947,6 +4990,7 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
 }
 - (void)windowDidResignKey:(NSNotification *)note {
     (void)note;
+    if (recording) [self returnToShortcuts];
     if (page==11) [self flushPendingProfileEdits];
 }
 - (void)readSocket {
@@ -5247,6 +5291,9 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
 }
 - (void)act:(NSControl *)sender key:(NSString *)key {
     if (!key || [key isEqual:@"typing"]) return;
+    if ([key hasPrefix:@"keys."] || [key isEqual:@"input.shortcuts"]) {
+        [self shortcutAction:key]; return;
+    }
     if ([key isEqual:@"password"]) key=@"join";
     if ([key isEqual:@"place.change"] || [key isEqual:@"place.cancel"]) {
         editingPlace=[key isEqual:@"place.change"];
@@ -6215,8 +6262,8 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
     [self check:@"Clean up filler words and corrections"
          detail:@"Leaves out “um” and “uh”, follows “scratch that” and writes spoken punctuation as signs."
             key:@"dictation.cleanSpeech" on:clean];
-    NSString *shortcut=[text(dict,@"shortcut") length] ? text(dict,@"shortcut") : @"Alt+D / Super+D";
-    [self row:@"Shortcut" detail:shortcut];
+    NSString *shortcut=field(dict,@"shortcut") ?: @"Alt+D / Super+D";
+    [self row:@"Shortcut" detail:[shortcut length] ? shortcut : @"Off"];
 
     [self heading:@"Speech Recognition"];
     NSString *engineLabel=text(dict,@"engineLabel");
@@ -6373,6 +6420,7 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
         [self button:@"Open Notes" key:@"stylus.openNotes"],
         [self button:@"Capture Screen" key:@"stylus.captureRegion"],nil]];
 }
+#include "NativeShortcuts.inc"
 - (void)inputDevices {
     NSDictionary *d=field(state,@"inputs");
     BOOL hasInputs=[field(d,@"layoutNames") count]>0;
@@ -6380,6 +6428,7 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
         [self dictationTab];
         return;
     }
+    if (tab==7 && field(d,@"shortcutCommands")) { [self shortcutPage]; return; }
     if (tab<0 || tab>6) tab=0;
     BOOL stylusShown=number(d,@"stylus.shown") || number(field(field(state,@"peripheralBatteries"),@"stylus"),@"present");
     BOOL stylusPresent=number(d,@"stylus.present") || number(field(field(state,@"peripheralBatteries"),@"stylus"),@"present");
@@ -6436,14 +6485,18 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
         [[testField cell] setPlaceholderString:@"Hold a key to test repeat speed…"];
         [form addRow:@"Try typing here" controls:[NSArray arrayWithObject:testField]];
 
-        [self heading:@"Menu Shortcuts"];
-        LMPreferenceLabel *menus=[self row:nil detail:@"Press Super+M to focus the menu bar. Use the arrow keys or type a name. "
-            @"Tab moves to the status controls. Press Super+/ to search for a command in Actions."];
-        [nextControls setObject:menus forKey:@"input.menus"];
-
-        if ([field(d,@"summonNames") count]) {
+        [self heading:@"Keyboard Shortcuts"];
+        NSDictionary *map=[self shortcutMap];
+        NSString *menu=map ? [[map objectForKey:@"menu"] firstObject] : @"Super+M";
+        NSString *actions=map ? [[map objectForKey:@"actions"] firstObject] : @"Super+/";
+        NSMutableString *hint=[NSMutableString string];
+        if (menu) [hint appendFormat:@"Press %@ to focus the menu bar. Tab moves to the status controls. ",menu];
+        if (actions) [hint appendFormat:@"Press %@ to search for a command in Actions.",actions];
+        if (![hint length]) [hint appendString:@"Menu bar and Actions shortcuts are off."];
+        [nextControls setObject:[self row:nil detail:hint] forKey:@"input.menus"];
+        if (map) [self buttons:[NSArray arrayWithObject:[self button:@"Keyboard Shortcuts…" key:@"input.shortcuts"]]];
+        if (field(d,@"summonHeight")) {
             [self heading:@"Drop-Down Console"];
-            [self choice:@"Summon Lumen" key:@"input.summon" items:field(d,@"summonNames") index:number(d,@"summon")];
             [self slider:@"Lumen height" key:@"input.summonHeight" min:30 max:90 value:number(d,@"summonHeight")];
         }
         [self oskSection];
@@ -8199,7 +8252,7 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
         [self heading:@"Recall Sources"];
         [self help:@"Choose what Recall can search locally. Manage excluded folders in Privacy."];
         [self check:@"Shared notes in Notes"
-             detail:@"Actions (Super+/) searches notes you share with agents. Recall keeps no copy."
+             detail:@"Actions searches notes you share with agents. Recall keeps no copy."
                 key:@"ambient.notes" on:number(info,@"notes")];
         NSArray *keys=words(@"documents|recording|article|event|contact|mail");
         NSArray *names=words(@"Notes and PDFs in Documents|Recorder transcripts|Saved Reader articles|Calendar events|Contacts|Mail and drafts");
@@ -8215,11 +8268,11 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
     [self buttons:[NSArray arrayWithObject:[self button:@"Clear Recall Index…" key:@"ambient.clear"]]];
     if (enabled) {
         [self heading:@"Suggestions"];
-        [self check:@"Summarize visible notifications" detail:@"Available in Notifications (Super+N)"
+        [self check:@"Summarize visible notifications" detail:@"Available in Notifications"
                 key:@"ambient.notifications" on:number(info,@"notifications")];
-        [self check:@"Suggest writing improvements" detail:@"Select text and press Super+/ (requires a local model)"
+        [self check:@"Suggest writing improvements" detail:@"Select text and open Actions (requires a local model)"
                 key:@"ambient.writing" on:number(info,@"writing")];
-        [self check:@"Summarize meeting transcripts" detail:@"Select transcript text and press Super+/ (requires a local model)"
+        [self check:@"Summarize meeting transcripts" detail:@"Select transcript text and open Actions (requires a local model)"
                 key:@"ambient.meetings" on:number(info,@"meetings")];
     }
 }
@@ -8227,8 +8280,8 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
 - (void)assistantAccountsTab {
     NSDictionary *asst=field(state,@"assistant");
 
-    NSButton *openBtn=[self button:@"Open Assistant (Super+A)" key:@"assistant.open"];
-    [openBtn setToolTip:@"Launch or focus Assistant (Super+A)"];
+    NSButton *openBtn=[self button:[self shortcutHint:@"Open Assistant" command:@"assistant" fallback:@"Super+A"] key:@"assistant.open"];
+    [openBtn setToolTip:[openBtn title]];
     [self buttons:[NSArray arrayWithObject:openBtn]];
 
     NSArray *provNames=[field(asst,@"providerNames") count]
@@ -8407,8 +8460,8 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
 - (void)selectionServices {
     NSArray *providers=field(state,@"actionsProviders");
     if ([providers count]) {
-        [self heading:@"Selection Services (Super+/)"];
-        [self help:@"Choose which typed selection services appear in Super+/ Actions. Online providers always review exact text and destination before anything leaves this computer."];
+        [self heading:[self shortcutHint:@"Selection Services" command:@"actions" fallback:@"Super+/"]];
+        [self help:@"Choose which typed selection services appear in Actions. Online providers always review exact text and destination before anything leaves this computer."];
         for (NSDictionary *prov in providers) {
             NSString *pid=text(prov,@"id");
             if (![pid length]) continue;
@@ -8528,6 +8581,8 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
 }
 - (void)render {
     if (!state) return;
+    if (shortcutEdit && (page!=10 || tab!=7 || !visibleCount || ![field(shortcutEdit,@"original") isEqual:[self shortcutMap]]))
+        [self closeShortcutEdit];
     scale=MAX(1,number(state,@"font_size")/(CGFloat)LMTypeLabelSize);
     [sidebar setScrollTextScale:scale]; [content setScrollTextScale:scale];
     NSMutableArray *ids=[NSMutableArray array];
@@ -8559,7 +8614,8 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
     [form beginUpdates]; [order removeAllObjects];
     nextControls=[NSMutableDictionary new];
     const SettingsPage *item=visibleCount ? visible[selected].item : NULL;
-    NSString *title=item ? item->title : @"";
+    BOOL showingKeys=item && page==10 && tab==7 && [self shortcutMap];
+    NSString *title=showingKeys ? @"Keyboard Shortcuts" : item ? item->title : @"";
     if (getenv("LUMEN_SESSION_TEST")) {
         NSString *path=[NSString stringWithFormat:@"%s/settings-page",getenv("LUMEN_OUT") ?: "/out"];
         [title writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:NULL];
@@ -8578,7 +8634,14 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
         [clear setAction:@selector(clearSearch:)];
         [self buttons:[NSArray arrayWithObject:clear]];
     } else {
-        [self help:browsing ? wallpaperName([self wallpaper]) : item->hint];
+        if (showingKeys) {
+            if (!shortcutEdit) [self help:@"Choose a shortcut to change or remove it. An alternate works alongside the primary shortcut."];
+        } else if (page==17 && [self shortcutMap]) {
+            NSString *combo=[[[self shortcutMap] objectForKey:@"assistant"] firstObject];
+            NSString *actions=[self shortcutHint:@"Actions" command:@"actions" fallback:@"Super+/"];
+            [self help:[NSString stringWithFormat:@"%@ Assistant in the Dock, or press Shift+Enter in %@",
+                combo ? [NSString stringWithFormat:@"Press %@ anywhere, click",combo] : @"Click",actions]];
+        } else [self help:browsing ? wallpaperName([self wallpaper]) : item->hint];
         [self buildPage];
         [self placeNotes];
     }
@@ -8844,7 +8907,7 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
             BOOL enabled=number(history,@"enabled");
             BOOL persist=[history objectForKey:@"persist"] ? number(history,@"persist") : YES;
             NSSwitch *toggle=[self check:@"Clipboard History"
-                detail:@"Keep up to 20 recent copies for quick recall with Super+V."
+                detail:[self shortcutHint:@"Keep up to 20 recent copies for quick recall" command:@"clipboard" fallback:@"Super+V"]
                    key:@"clipboard" on:enabled];
             [toggle setEnabled:available || enabled];
             NSSwitch *images=[self check:@"Remember Images"
@@ -9108,7 +9171,7 @@ int main(void) {
         fcntl(0,F_SETFD,FD_CLOEXEC);
     }
     NSAutoreleasePool *pool=[NSAutoreleasePool new];
-    [NSApplication sharedApplication];
+    [SettingsApplication sharedApplication];
     SettingsApp *delegate=[SettingsApp new];
     [NSApp setDelegate:delegate]; [NSApp run];
     [delegate release]; [pool drain]; return 0;

@@ -2800,6 +2800,8 @@ class Settings:
                 value = ids[value]
             self.note = self.inputs.change(sub_key, value)
             self.note_error = self.note == input_devices.REFUSED
+            if sub_key == 'shortcuts':
+                self.publish_media()
         elif key == 'dictation.enabled':
             dictation = getattr(self.desktop, 'dictation', None)
             if dictation is None or value not in (0, 1, False, True):
@@ -3400,6 +3402,7 @@ class Settings:
         except (TypeError, ValueError, KeyError, IndexError, OSError, GLib.Error, D.DisplayError):
             self.note_error = True
             self.note = {
+                'input.shortcuts': 'Could not apply these shortcuts. The previous shortcuts are still in use.',
                 'notifications': 'Could not save notification preferences. Check the notification service and try again.',
                 'recent.enabled': 'Could not change whether recent files are remembered. Try again.',
                 'recent.days': 'Could not save the recent file retention period. Try again.',

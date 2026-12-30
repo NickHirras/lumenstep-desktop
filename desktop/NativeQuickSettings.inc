@@ -2979,7 +2979,9 @@ static NSString *quickSettingsTitle(NSString *view) {
             by += 48.0;
             BOOL dicOn = number(sub, @"dictationEnabled") && [[sub objectForKey:@"dictationState"] isEqual:@"listening"];
             shellText(@"Voice Dictation", NSMakeRect(left, by + 4.0, inner - 52.0, 18.0), shellFont(12.5, YES, ink));
-            shellText(number(sub, @"dictationEnabled") ? (dicOn ? @"Listening" : @"Ready · Alt+D") : @"Off · Turn on in Settings",
+            NSString *combos=[sub objectForKey:@"dictationShortcut"];
+            NSString *ready=[combos length] ? [@"Ready · " stringByAppendingString:combos] : @"Ready";
+            shellText(number(sub, @"dictationEnabled") ? (dicOn ? @"Listening" : ready) : @"Off · Turn on in Settings",
                       NSMakeRect(left, by + 22.0, inner - 52.0, 16.0), shellFont(11, NO, muted));
             connDrawSwitch(NSMakeRect(left + inner - 38.0, by + 11.0, 38.0, 20.0), dicOn ? 1.0 : 0.0, YES, [focusId isEqual:@"kb:dictation"], &pal, vAlpha);
             by += 48.0;

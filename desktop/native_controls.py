@@ -131,13 +131,13 @@ def captions_state(desktop):
             'enabled': enabled,
             'source': src,
             'sourceLabel': src_label,
-            'subtitle': str(raw.get('subtitle') or (f'On · {src_label}' if enabled else 'Off · Super+Shift+C')),
+            'subtitle': str(raw.get('subtitle') or (f'On · {src_label}' if enabled else 'Off')),
         }
     return {
         'enabled': False,
         'source': 'system',
         'sourceLabel': 'System Audio',
-        'subtitle': 'Off · Super+Shift+C',
+        'subtitle': 'Off',
     }
 
 

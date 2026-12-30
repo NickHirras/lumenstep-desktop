@@ -102,9 +102,7 @@ class Summon:
     def menu_label(self):
         focused = any(w.get('focused') and _identity(w) == self.view for w in self.switcher.live_windows)
         label = 'Hide Lumen' if focused else 'Summon Lumen'
-        inputs = self.desktop.settings.inputs
-        key = inputs.values.get('summon', '') if inputs else ''
-        return label if key == 'off' else label + '     ' + input_devices.SUMMON[key]
+        return input_devices.menu_label(label, input_devices.desktop_keys(self.desktop)['summon'])
 
     def _prior(self, windows):
         if self.previous and self.connection is self.switcher.sock and self.connection is not None:

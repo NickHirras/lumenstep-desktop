@@ -818,6 +818,12 @@ Resolve missing scripts through fontconfig and emoji through Noto Color Emoji. T
 
 ### Command ownership
 
+**Customizing desktop shortcuts.** The table below lists defaults. Display the active primary shortcut in menus, Actions and accessibility output. Omit the hint when the command has no shortcut. Keep the command itself available. In **System Settings → Input Devices → Keyboard → Keyboard Shortcuts…**, let people search by name or press the keys to identify their owner. Label both bindings with the command and their role. An alternate works independently and becomes primary when the first shortcut is removed.
+
+Capture only during an explicit recording while Settings has focus. Temporarily inhibit desktop bindings, consume the combination before app shortcuts and show the combination delivered by the keyboard layout and any remapper. End capture on focus loss or cancellation. Tab reaches options. Separate recording from saving. Name the affected command before reassignment, including when restoring defaults, and protect essential system bindings. Apply each confirmed change as one undoable edit.
+
+**Acceptance.** With sample preferences, find Dictation by pressing Alt+D. Remove only that alternate. Try Super+L and verify that the recorder identifies Lock Screen. Assign Super+N to Focus Menu Bar, cancel once and then reassign. Verify no notification opens during recording, the new shortcut works immediately, and Undo restores both commands. Add Super+Shift+M to Open System Menu, sign in again and check both bindings. Restore one category, then all. Repeat at compact width and large text.
+
 The compositor reserves shell accelerators. In AppKit use the backend's Control-to-Command mapping once. Display **Ctrl**, never a Command symbol. Respect layout, Compose, AltGr and input-method preedit. Do not dispatch a shortcut twice through both the panel and the focused app. A terminal passes ordinary Ctrl sequences to the PTY and uses Ctrl+Shift for its own editing commands.
 
 | Scope | Binding | Contract |
