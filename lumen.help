@@ -101,7 +101,7 @@ unresponsive-test :: Freeze an app and test Not Responding and Force Quit.
 media-keys-test :: Test the volume, brightness and playback keys.
 osk-test :: Test the On-Screen Keyboard, tablet mode and screen rotation.
     Uses the desktop image as it is. bash desktop/run build builds it.
-touch-test :: Test touch dragging, scrolling and glide typing.
+touch-test :: Test touch dragging, menu scrolling, pinch zoom and glide typing.
     Uses the desktop image as it is. ./lumen desktop-test builds it.
 widgets-test :: Test desktop widgets and the Create My Widget studio.
     Uses the desktop image as it is. bash desktop/run build builds it.

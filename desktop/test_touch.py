@@ -539,7 +539,85 @@ def main():
         print('Tablet Dock: bottom and sides, tap and pull, outside delivery, swipe dismissal, '
               'launch, keyboard and unfold passed')
 
-    if sys.argv[2] in ('nav-files', 'tablet-dock'):
+    def menus():
+        with (OUT / 'app.log').open('w') as log_file:
+            app = subprocess.Popen([
+                '/tmp/TouchMenus', '-GSTheme', '/work/build/Lumen.theme',
+                '-GSBackend', 'libgnustep-wayland', '-GSSuppressAppIcon', 'YES',
+                '-NSInterfaceStyleDefault', 'NSWindows95InterfaceStyle',
+                '-NSMenuInterfaceStyle', 'NSWindows95InterfaceStyle',
+            ], stdout=log_file, stderr=subprocess.STDOUT)
+            try:
+                pump(10, lambda: (window('TouchMenus') or {}).get('active'), 'Touch Menus')
+                pump(1)
+                geometry = window('TouchMenus')
+                x, bottom = geometry['x'], geometry['y'] + geometry['height']
+                selected = OUT / 'selected'
+
+                def exercise(name, opener, start, end, rows, first_hidden):
+                    selected.unlink(missing_ok=True)
+
+                    def snapshot(stage):
+                        return capture(f'{name}-{stage}').crop(rows)
+
+                    def idle():
+                        assert not selected.exists(), f'{name}: scrolling activated an item'
+
+                    closed = snapshot('closed')
+                    tap(*opener)
+                    opened = snapshot('open')
+                    assert opened.tobytes() != closed.tobytes(), f'{name}: menu did not open'
+                    idle()
+
+                    # Move slowly enough to see the list follow the finger before lift.
+                    finger('down', *start)
+                    pump(.08)
+                    for i in range(1, 33):
+                        finger('move', start[0], start[1] + (end[1] - start[1]) * i / 32)
+                        pump(.026)
+                    pump(.25)
+                    held = snapshot('drag')
+                    assert held.tobytes() != opened.tobytes(), f'{name}: no scrolling while held'
+                    idle()
+                    finger('up')
+                    pump(.22)
+                    assert snapshot('released').tobytes() == held.tobytes(), f'{name}: slow release moved the list'
+                    idle()
+
+                    finger('down', *start)
+                    pump(.08)
+                    glide([start, end], steps=7)
+                    finger('up')
+                    pump(.035)
+                    released = snapshot('fling-start')
+                    pump(.10)
+                    assert snapshot('fling-moving').tobytes() != released.tobytes(), f'{name}: no movement after lift'
+                    finger('down', *end)
+                    pump(.12)
+                    stopped = snapshot('fling-stopped')
+                    finger('up')
+                    pump(.35)
+                    assert snapshot('stop-released').tobytes() == stopped.tobytes(), f'{name}: stop changed the menu'
+                    idle()
+
+                    tap(*end)
+                    assert selected.is_file(), f'{name}: subsequent tap did not activate a row'
+                    index = int(selected.read_text())
+                    assert index >= first_hidden, f'{name}: tapped an early item after scrolling ({index})'
+                    capture(f'{name}-selected')
+                    print(f'{name}: dragged, released, flung, stopped and picked item {index}', flush=True)
+
+                # Keep each crop inside its scrolling rows and away from the search field.
+                exercise('global-menu', (199, 18), (213, 769), (213, 650),
+                         (167, 75, 285, 243), first_hidden=29)
+                exercise('dropdown', (x + 120, bottom - 216),
+                         (x + 100, bottom - 52), (x + 100, bottom - 137),
+                         (x + 46, bottom - 150, x + 150, bottom - 34), first_hidden=8)
+            finally:
+                app.terminate()
+                app.wait(timeout=5)
+
+    if sys.argv[2] in ('nav-files', 'tablet-dock', 'menus'):
         from unittest.mock import patch
         with patch.object(shell, 'choose_startup_app', return_value=None):
             desktop = shell.Desktop()
@@ -552,7 +630,7 @@ def main():
         compositor.sendall(b'{"cmd":"set_tablet_mode","enabled":false,"has_touch":true}\n')
     pump(3, lambda: desktop.osk.typing_keyboards == 1, 'a keyboard beside the touchscreen')
     {'drag': drags, 'glide': glides, 'nav-files': lambda: nav_files(desktop, pump, capture),
-     'tablet-dock': tablet_dock}[sys.argv[2]]()
+     'tablet-dock': tablet_dock, 'menus': menus}[sys.argv[2]]()
 
 
 if __name__ == '__main__':
