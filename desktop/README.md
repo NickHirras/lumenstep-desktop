@@ -14,6 +14,12 @@ The `desktop/` directory contains the Wayland shell (the Python service and its 
 
 ![Dark System Settings with coral accent and tinted surfaces](../docs/screenshots/settings-dark.png)
 
+## Editable menu shortcuts
+
+The private input profile stores only explicit overrides. Native apps publish the stable `LUMEN_APP_ID` and a unique selector. A target sharing one action across several commands can implement `-lumenShortcutIdentifierForMenuItem:` as in Editor. Return a permanent identifier for a fixed command and nil for temporary or parameterized entries. Keep the identifier when renaming or translating a command. The bridge publishes `x-lumen-app`, `x-lumen-command`, `x-lumen-default` and, when assigned, `x-lumen-alternate` on eligible DBusMenu leaves. An exporter opting in must apply its own entries from `applications` in the private runtime shortcut snapshot, including empty lists, and restore its defaults when entries disappear.
+
+The GTK 3 module publishes original and effective accelerators through the read-only state of `app.lumen-shortcuts`. Only identified applications with named actions and no target parameter are eligible. Ordinary DBusMenu numbers and GMenu positions are scoped to the live menu. Never persist them.
+
 ## Capture in Notes
 
 Press **Super+Shift+N** for a blank Inbox note, **Super+Shift+S** to select a screen area for annotation, or **Super+Shift+V** to save the current clipboard. For an excerpt, select text in an app such as Editor, press **Super+/** and choose **Save Selection to Notes**. Choose **Add to Notes…** to review a draft first. Search **note** in Actions to see the [commands and their shortcuts](../docs/hig/actions.md#capture-in-notes).

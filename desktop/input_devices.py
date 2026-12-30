@@ -138,6 +138,54 @@ def shortcuts(values):
     return keys
 
 
+# Menu bridges only accept application accelerators. Keep their namespace
+# separate from compositor commands, including when the same selector occurs
+# in two applications. Menu item numbers and translated titles are ephemeral.
+APP_CHOICES = sorted(prefix + key for prefix in (
+    'Ctrl+', 'Alt+', 'Ctrl+Alt+', 'Ctrl+Shift+', 'Alt+Shift+', 'Ctrl+Alt+Shift+')
+    for key in 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789')
+MAX_APP_EDITS = 256
+
+
+def app_command(app, command, group, title, defaults):
+    """A stable Settings control name and the metadata needed after app exit."""
+    if not (isinstance(app, str) and 3 <= len(app) <= 160 and
+            re.fullmatch(r'[A-Za-z_][A-Za-z0-9_-]*(?:\.[A-Za-z_][A-Za-z0-9_-]*)+', app)
+            and isinstance(command, str) and re.fullmatch(r'[A-Za-z][A-Za-z0-9_.-]{0,95}:?', command)
+            and all(isinstance(s, str) and s.strip() and len(s) <= 120 and s.isprintable()
+                    for s in (title, group))
+            and isinstance(defaults, list) and len(defaults) <= 2
+            and all(k in APP_CHOICES for k in defaults) and len(set(defaults)) == len(defaults)):
+        return None
+    # Keep the whole edit below the Settings socket's 64 KiB request bound.
+    from hashlib import blake2s
+    name = 'app-' + blake2s((app + '/' + command).encode('ascii'), digest_size=16).hexdigest()
+    return name, dict(app=app, command=command, group=group, title=title, defaults=defaults)
+
+
+def terminal_keys(app):
+    if app != 'org.lumenstep.terminal':
+        return {}
+    return {f'Ctrl+{key}': 'Terminal input' for key in 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'}
+
+
+def valid_app_keys(keys, used):
+    if not isinstance(keys, list) or len(keys) > 2:
+        return False
+    for key in keys:
+        if key not in APP_CHOICES or key in used:
+            return False
+        used.add(key)
+    return True
+
+
+def runtime_keys(values):
+    mapping = shortcuts(values)
+    for row in values.get('appShortcuts', {}).values():
+        mapping.setdefault('applications', {}).setdefault(row['app'], {})[row['command']] = row['keys']
+    return json.dumps(mapping).encode()
+
+
 def desktop_keys(desktop):
     profile = getattr(getattr(desktop, 'settings', None), 'inputs', None)
     values = getattr(profile, 'values', None)
@@ -324,6 +372,7 @@ class Profile:
             if valid_shortcuts(saved):
                 self.values.pop('summon', None)
                 self.values['shortcuts'] = obj['shortcuts']
+        self.load_app_shortcuts(obj if isinstance(obj, dict) else {})
         self.udev, self.looked, self.present = udev, None, None
         self.tablet_name = ''
         self.seen_path = home / '.local/state/lumenstep/input-devices.json'
@@ -332,6 +381,85 @@ class Profile:
         except (OSError, ValueError):
             seen = []
         self.seen = {group for group in OPTIONAL if isinstance(seen, list) and group in seen}
+
+    def load_app_shortcuts(self, profile):
+        saved = profile.get('appShortcuts')
+        self.app_catalog = {}
+        self.app_reserved = {}
+        if not isinstance(saved, dict) or len(saved) > MAX_APP_EDITS:
+            return
+        used = {}
+        blocked = set(RESERVED).union(*shortcuts(self.values).values())
+        for name, row in saved.items():
+            if not isinstance(row, dict):
+                return
+            entry = app_command(*(row.get(k) for k in ('app', 'command', 'group', 'title', 'defaults')))
+            if not entry or name != entry[0] or not valid_app_keys(
+                    row.get('keys'), used.setdefault(row['app'], blocked.union(terminal_keys(row['app'])))):
+                return
+        # While the app is closed, remember which keys its other commands
+        # occupy, without storing any labels or paths from the rest of the menu.
+        guards = profile.get('appOccupied')
+        if isinstance(guards, dict):
+            occupied = {app: [key for key in guards[app] if key in APP_CHOICES]
+                        for app in used if isinstance(guards.get(app), list)}
+            if occupied:
+                self.values['appOccupied'] = occupied
+        for app in used:
+            self.app_reserved[app] = dict.fromkeys(self.values.get('appOccupied', {}).get(app, ()),
+                                                   'another command in this app')
+            self.app_reserved[app].update(terminal_keys(app))
+        if saved:
+            self.values['appShortcuts'] = saved
+            self.app_catalog = {name: {k: v for k, v in row.items() if k != 'keys'}
+                                for name, row in saved.items()}
+
+    def offer_commands(self, app, commands, reserved):
+        # Keep the live catalog in memory only. On disk retain just the
+        # customized rows, so Settings can restore them after the app exits.
+        self.app_catalog.update(commands)
+        self.app_reserved[app] = {**reserved, **terminal_keys(app)}
+
+    def change_app_shortcuts(self, mapping):
+        if not isinstance(mapping, dict) or len(mapping) > MAX_APP_EDITS:
+            raise ValueError()
+        blocked = set(RESERVED).union(*shortcuts(self.values).values())
+        used = {}
+        saved = {}
+        for name, keys in mapping.items():
+            row = self.app_catalog.get(name)
+            if not row:
+                raise ValueError()
+            if keys == row['defaults']:
+                continue
+            app = row['app']
+            if (not valid_app_keys(keys, used.setdefault(app, set())) or blocked.intersection(keys)
+                    or any(key in self.app_reserved.get(app, {}) for key in keys)):
+                raise ValueError()
+            saved[name] = dict(row, keys=list(keys))
+        for name, row in self.app_catalog.items():
+            if name not in saved and any(key in used.get(row['app'], ()) for key in row['defaults']):
+                raise ValueError()
+        new = dict(self.values)
+        new.pop('appOccupied', None)
+        if saved:
+            new['appShortcuts'] = saved
+            occupied = {app: set(self.app_reserved.get(app, {})).intersection(APP_CHOICES) for app in used}
+            for name, row in self.app_catalog.items():
+                if name not in saved and row['app'] in occupied:
+                    occupied[row['app']].update(row['defaults'])
+            new['appOccupied'] = {app: sorted(keys) for app, keys in occupied.items() if keys}
+        else:
+            new.pop('appShortcuts', None)
+        # The app owns dispatch. Leave the compositor and other windows alone.
+        write(self.config / 'shortcuts.json', runtime_keys(new))
+        try:
+            write(self.path, json.dumps(new).encode())
+        except OSError:
+            write(self.config / 'shortcuts.json', runtime_keys(self.values))
+            raise
+        self.values = new
+        return 'Application shortcuts updated.'
 
     def look(self):
         """Notice the devices connected now, and remember them for this account."""
@@ -393,7 +521,20 @@ class Profile:
         for k, options in CHOICES.items():
             result[k] = list(options).index(self.values.get(k,''))
             result[k+'Names'] = list(options.values())
-        result.update(shortcuts=shortcuts(self.values), shortcutCommands=SHORTCUTS, shortcutReserved=RESERVED,
+        result.pop('appOccupied', None)
+        result.update(appShortcuts={k: v['keys'] for k, v in self.values.get('appShortcuts', {}).items()},
+                      appCommands=self.app_catalog, appReserved=self.app_reserved,
+                      appChoices=APP_CHOICES)
+        groups = {}
+        for row in self.app_catalog.values():
+            groups.setdefault(row['group'], set()).add(row['app'])
+        app_rows = []
+        for name, row in sorted(self.app_catalog.items(), key=lambda p: (p[1]['app'], p[1]['title'])):
+            group = row['group']
+            if len(groups[group]) > 1:
+                group += ' (' + row['app'] + ')'
+            app_rows.append((name, row['title'], 'App · ' + group, row['defaults']))
+        result.update(shortcuts=shortcuts(self.values), shortcutCommands=(*SHORTCUTS, *app_rows), shortcutReserved=RESERVED,
                       shortcutChoices=SHORTCUT_CHOICES)
         return result
 
@@ -496,11 +637,16 @@ class Profile:
             ET.SubElement(m2, 'to').text = b2_to
         self._write_touch_runtime(values)
         write(self.config / 'rc.xml', ET.tostring(tree.getroot(), encoding='utf-8'))
-        write(self.config / 'shortcuts.json', json.dumps(mapping).encode())
+        write(self.config / 'shortcuts.json', runtime_keys(values))
 
     def change(self, key, value):
+        if key == 'appShortcuts':
+            return self.change_app_shortcuts(value)
         if key == 'shortcuts':
             if not valid_shortcuts(value):
+                raise ValueError()
+            used = set().union(*value.values())
+            if any(used.intersection(row['keys']) for row in self.values.get('appShortcuts', {}).values()):
                 raise ValueError()
             new = dict(self.values)
             new.pop('summon', None)

@@ -225,7 +225,7 @@ class WorkspaceController:
         if kind == 'state':
             self._apply_state(msg)
         elif kind == 'popover':
-            self._handle_popover_signal(str(msg.get('output') or ''))
+            self.toggle_popover(str(msg.get('output') or ''))
 
     def _apply_state(self, msg: dict, *, notify: bool = True) -> None:
         items = msg.get('workspaces')
@@ -259,7 +259,7 @@ class WorkspaceController:
         for cb in list(self.listeners):
             cb(self.snapshot_state())
 
-    def _handle_popover_signal(self, output_name: str) -> None:
+    def toggle_popover(self, output_name: str) -> None:
         layers = getattr(self.desktop, 'layers', None)
         if layers is not None:
             target = output_name or next(iter(layers.sizes), '')

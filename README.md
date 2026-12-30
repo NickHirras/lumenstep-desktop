@@ -83,6 +83,8 @@ Press **Super+M** then **Tab** to reach the status controls. Use the arrows to c
 
 In an installed session, open **System Settings → Input Devices → Keyboard → Keyboard Shortcuts…**. Search by command or choose **Find by Shortcut…** and press the keys. If your keyboard uses the top row for media, try **Add Alternate…** beside **Open System Menu**, press **Super+Shift+M** and choose **Save**. Both shortcuts now work. **Super+M** still focuses the menu bar.
 
+To give a command a shortcut, press **Super+/** in the app and search for it. In Editor, try **Line Numbers**. Choose **Change Shortcut…** or press **Ctrl+Shift+Enter**, then press the combination in Settings and choose **Save**. That shortcut applies only in Editor. You can also change desktop commands such as **Arrange Windows** from Actions. Settings lists more window and workspace shortcuts, including commands that start without a binding.
+
 To learn where a command lives, press **Super+/** and search for it in Actions. Highlight an app command and press **Ctrl+Enter** or click **Reveal in Menu**. The menu opens with that command highlighted. Press **Enter** to run it, browse with the arrows or use **Esc** to back out.
 
 ## System Settings and panel

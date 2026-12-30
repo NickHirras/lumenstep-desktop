@@ -1,0 +1,18 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -euo pipefail
+cd "$(dirname "$0")/.."
+image=${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}
+podman run --rm --network=none --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+    -v "$PWD/desktop:/desktop:ro" -e HOME=/home/lumen -e LUMEN_PODMAN_INTEGRATION=1 -e LUMEN_SESSION=1 \
+    -e XDG_RUNTIME_DIR=/tmp/runtime -e LUMEN_RUN=/tmp/runtime -e WLR_BACKENDS=headless \
+    -e WLR_RENDERER=pixman -e GDK_BACKEND=wayland "$image" dbus-run-session -- bash -ec '
+    mkdir -m 700 "$XDG_RUNTIME_DIR"
+    mkdir -p "$HOME/.config/gtk-3.0"
+    printf "[Settings]\ngtk-shell-shows-menubar=1\n" >"$HOME/.config/gtk-3.0/settings.ini"
+    cd /tmp
+    gcc -std=gnu11 -Wall -Werror -fPIC -shared -o gtk-shortcuts.so /desktop/gtk-shortcuts.c $(pkg-config --cflags --libs gtk+-3.0 json-glib-1.0)
+    python3 -IB /desktop/input_devices.py
+    export LD_LIBRARY_PATH=/opt/lumen
+    timeout 30 /opt/lumen/labwc-native -C "$LUMEN_RUN/input-config" -S "python3 -Bu /desktop/test_gtk_shortcuts.py"
+    test -f /tmp/passed'

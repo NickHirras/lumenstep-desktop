@@ -24,6 +24,9 @@ case ":$PATH:" in
     *) PATH+=:/snap/bin ;;
 esac
 source "$root/desktop/toolkit-env"
+if [[ -n ${LUMEN_INSTALLED:-} && -f $LUMEN_RUN/input-config/shortcuts.json ]]; then
+    export GTK3_MODULES="${GTK3_MODULES:+$GTK3_MODULES:}$root/opt/lumen/gtk-shortcuts.so"
+fi
 # Last among the data folders comes lumen-open's hidden entry for the kinds of
 # file no app opens, so every real app is found before it. The shell keeps it
 # in step with the apps on the computer (desktop/open_claims.py), and it goes

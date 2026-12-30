@@ -27,7 +27,7 @@ import assistant_drivers
 import clock_format
 import doors
 import notes_mcp
-from input_devices import desktop_keys
+from input_devices import app_command, desktop_keys
 from opening import Opening
 import recall
 import reference_mcp
@@ -42,7 +42,7 @@ except (ImportError, ValueError):  # pragma: no cover - headless unit env withou
     Dbusmenu = Gio = GLib = Gtk = LUMEN = look_again = None
 
 try:
-    from native_panel import gtk_item_id, label as clean_menu_label, shortcut as format_shortcut
+    from native_panel import gtk_item_id, gtk_shortcuts, label as clean_menu_label, shortcut as format_shortcut
 except ImportError:  # pragma: no cover
     def clean_menu_label(text):
         return (text or '').replace('__', '\0').replace('_', '').replace('\0', '_')[:256]
@@ -1391,14 +1391,19 @@ class AppMenuSession:
 
     def commands(self) -> list[dict]:
         self.actions.clear()
+        self.shortcut_entries = {}
         if self.disconnected or self.kind not in ('DBusMenu', 'GMenu'):
             return []
         watched = set()
         results: list[dict] = []
         seen_paths: set[tuple[str, str]] = set()
+        names, duplicates = set(), set()
         budget = [MAX_MENU_ITEMS]
 
-        def add_leaf(key, item_label, path_parts, sc, enabled, checked, target, menu_id):
+        profile = getattr(getattr(self.desktop, 'settings', None), 'inputs', None)
+        gtk_keys = gtk_shortcuts(self.groups) if self.kind == 'GMenu' else None
+
+        def add_leaf(key, item_label, path_parts, sc, enabled, checked, target, menu_id, entry=None):
             if not item_label:
                 return
             if item_label.replace('…', '') == 'Actions' and (
@@ -1406,14 +1411,23 @@ class AppMenuSession:
             ):
                 return
             menu_path = ' → '.join([*path_parts, item_label]) if path_parts else item_label
+            if entry:
+                if entry[0] in names:
+                    duplicates.add(entry[0])
+                names.add(entry[0])
             dedup = (menu_path, item_label)
             if dedup in seen_paths:
                 return
             seen_paths.add(dedup)
             cid = f'app:{self.surface_id}:{self.generation}:{key}'
+            if entry and profile is not None:
+                # A replaced item can keep its D-Bus id, label and path.
+                cid += ':' + entry[0]
+                self.shortcut_entries[cid] = entry
             if enabled:
                 self.actions[cid] = target
             results.append({
+                'can_change_shortcut': cid in self.shortcut_entries,
                 'id': cid,
                 'menu_id': menu_id if enabled else '',
                 'group': self.app_name,
@@ -1456,8 +1470,15 @@ class AppMenuSession:
                 accel = child.property_get_variant('shortcut')
                 if accel is not None and accel.get_type_string() == 'aas' and accel.n_children():
                     sc = format_shortcut(accel.unpack()[0])
+                entry = None
+                if profile is not None and child.property_exist('x-lumen-command'):
+                    # Never infer a durable identity from a DBusMenu number or
+                    # label. Only an exporter that applies overrides opts in.
+                    original = child.property_get('x-lumen-default') or ''
+                    entry = app_command(child.property_get('x-lumen-app'), child.property_get('x-lumen-command'),
+                                        self.app_name, title, [original] if original else [])
                 add_leaf(f'd{child.get_id()}', title, path_parts, sc, enabled, checked, child,
-                         f':{child.get_id()}' if available else '')
+                         f':{child.get_id()}' if available else '', entry)
 
         def walk_gmenu(model, path_parts, branch='', depth=0, namespace=''):
             if model is None or depth > 8 or budget[0] <= 0:
@@ -1512,7 +1533,16 @@ class AppMenuSession:
                 if accel and Gtk is not None:
                     sc = Gtk.accelerator_get_label(*Gtk.accelerator_parse(accel))
                 key = gtk_item_id(cur_branch, namespace + action, target)
-                add_leaf(f'g{key}', title, path_parts, sc, enabled, checked, callable_target, key)
+                entry = None
+                if gtk_keys and target is None and action and group and group.has_action(name):
+                    app, defaults, current = gtk_keys
+                    command = namespace + action
+                    keys = current.get(command, defaults.get(command, []))
+                    if command in current or command in defaults:
+                        sc = keys[0] if keys else ''
+                    if group.get_action_parameter_type(name) is None and (not sc or command in defaults or command in current):
+                        entry = app_command(app, command, self.app_name, title, defaults.get(command, []))
+                add_leaf(f'g{key}', title, path_parts, sc, enabled, checked, callable_target, key, entry)
 
         if self.kind == 'DBusMenu' and self.client is not None:
             walk_dbus(self.client.get_root(), [])
@@ -1534,7 +1564,38 @@ class AppMenuSession:
                     self.observed[obj] = obj.connect(sig, self._changed)
                 except TypeError:
                     pass
+        # A duplicate identifier is not a stable command.
+        for row in results:
+            if row['can_change_shortcut'] and self.shortcut_entries[row['id']][0] in duplicates:
+                self.shortcut_entries.pop(row['id'])
+                row['can_change_shortcut'] = False
         return results
+
+    def edit_shortcut(self, action_id, menu_path):
+        gm = self.desktop.global_menu
+        if (self.disconnected or not self.surface_entry or gm.generation != self.generation
+                or gm.current != self.surface_entry or gm.active() != self.surface_entry):
+            return None
+        rows = self.commands()
+        entry = self.shortcut_entries.get(action_id)
+        if not entry or not any(r['id'] == action_id and r['menu_path'] == menu_path and r['enabled'] for r in rows):
+            return None
+        name, command = entry
+        app = command['app']
+        catalog = {key: row for key, row in self.shortcut_entries.values() if row['app'] == app}
+        reserved = {r['shortcut']: r['label'] for r in rows if r['shortcut'] and not r['can_change_shortcut']}
+        if self.kind == 'GMenu':
+            # Named GTK accelerators may also belong to commands outside the
+            # exported menu. Keep those keys free for their existing owners.
+            gtk_keys = gtk_shortcuts(self.groups)
+            if not gtk_keys or gtk_keys[0] != app:
+                return None
+            editable = {row['command'] for row in catalog.values()}
+            for action, keys in {**gtk_keys[1], **gtk_keys[2]}.items():
+                if action not in editable:
+                    reserved.update({key: 'another command in this app' for key in keys})
+        self.desktop.settings.inputs.offer_commands(app, catalog, reserved)
+        return name
 
     def reveal(self, action_id, menu_path):
         gm = self.desktop.global_menu
@@ -1741,7 +1802,18 @@ class ActionsBroker:
         capture = getattr(self.desktop, 'capture', None)
         has_notes = capture is not None and notes_mcp.installed()
         bindings = desktop_keys(self.desktop)
+        panel = getattr(self.desktop, 'notifications', None)
+        launcher = getattr(self.desktop, 'launcher', None)
+        spaces = getattr(self.desktop, 'workspaces', None)
         specs = [
+            ('desktop:menu', 'Focus Menu Bar', '', panel is not None, '',
+             lambda: panel.focus_panel(menu=True)),
+            ('desktop:panel', 'Open System Menu', '', panel is not None, '',
+             lambda: panel.focus_panel(menu=False)),
+            ('desktop:dock', 'Focus Dock', '', launcher is not None, '',
+             getattr(launcher, 'focus_dock', None)),
+            ('desktop:workspaces', 'Show Workspaces', '', spaces is not None and panel is not None, '',
+             lambda: spaces.toggle_popover(panel.output())),
             ('desktop:assistant', 'Assistant…', '',
              self._assistant_available(), '',
              lambda: doors.soon(self.desktop, 'assistant', lambda assistant: assistant.show())),
@@ -1756,9 +1828,9 @@ class ActionsBroker:
              lambda: doors.soon(self.desktop, 'widgets', lambda widgets: widgets.toggle_quick_peek())),
             ('desktop:theme', 'Switch to Light Mode' if dark else 'Switch to Dark Mode', '', True, '',
              getattr(self.desktop, 'toggle_scheme', None)),
-            ('desktop:arrange', 'Arrange Windows…', 'Super+Z', has_target,
+            ('desktop:arrange', 'Arrange Windows…', '', has_target,
              '' if has_target else 'No focused window', trigger_arrange),
-            ('desktop:workspace', 'New Workspace', 'Ctrl+Super+N',
+            ('desktop:workspace', 'New Workspace', '',
              getattr(self.desktop, 'workspaces', None) is not None, '',
              lambda: self.desktop.workspaces.create()),
             ('desktop:capture', 'Screenshots & Recording…', '',
@@ -1804,6 +1876,8 @@ class ActionsBroker:
             rows.append({
                 'id': cid,
                 'group': 'Desktop',
+                'can_change_shortcut': keys is not None and can_run and
+                    getattr(getattr(self.desktop, 'settings', None), 'inputs', None) is not None,
                 'label': title,
                 'menu_path': 'Desktop',
                 'shortcut': sc,
@@ -2582,6 +2656,33 @@ class ActionsBroker:
             self._request_recall(query if isinstance(query, str) else '', int(msg.get('seq') or 0))
             return
 
+        if op == 'change_shortcut':
+            if self.committing:
+                return
+            self.committing = True
+            session = self.menu_session
+            cid = str(msg.get('id') or '')
+            def edit(ok):
+                if session is not self.menu_session:
+                    return
+                name = None
+                if ok and not self.lock_path.exists() and msg.get('generation') == self.active_generation:
+                    if cid.startswith('desktop:'):
+                        if any(r['id'] == cid and r['can_change_shortcut']
+                               for r in self._desktop_commands(self.target is not None)):
+                            name = cid.partition(':')[2]
+                    elif session and self.target:
+                        name = session.edit_shortcut(cid, msg.get('menu_path'))
+                self._send({'op': 'done', 'ok': bool(name)})
+                self.dismiss()
+                if name:
+                    self.desktop.settings.show('shortcuts', focus_key='keys.set.' + name)
+            if cid.startswith('app:') and session and self.target and not session.disconnected:
+                self._wait_focus_restored(edit)
+            else:
+                edit(cid.startswith('desktop:'))
+            return
+
         if op == 'reveal_command':
             # A distinct operation prevents any fallback to invocation, including
             # when a provider or a desktop command has the same display name.
@@ -2622,10 +2723,19 @@ class ActionsBroker:
             if group == 'Desktop':
                 fn = self.desktop_actions.get(cid)
                 self.committing = True
-                self._send({'op': 'done'})
-                if fn is not None:
-                    GLib.idle_add(lambda f=fn: (f(), False)[1])
-                self.dismiss()
+                session = self.menu_session
+                def run_desktop(ok):
+                    if session is not self.menu_session:
+                        return
+                    self._send({'op': 'done'})
+                    self.dismiss()
+                    if ok and fn is not None and not self.lock_path.exists():
+                        fn()
+                if self.target and cid in ('desktop:menu', 'desktop:panel', 'desktop:dock',
+                                           'desktop:workspaces', 'desktop:arrange'):
+                    self._wait_focus_restored(run_desktop)
+                else:
+                    GLib.idle_add(run_desktop, True)
                 return
             session = self.menu_session
             if session is None or gen != self.active_generation or session.disconnected:

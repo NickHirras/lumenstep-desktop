@@ -795,6 +795,30 @@ class ReferenceRowTests(unittest.TestCase):
         self.broker._handle_message(invoke)
         capture.assert_called_once_with('text', 'Reader', text=text)
 
+    def test_change_shortcut_can_only_edit_an_offered_command(self):
+        desktop = self.broker.desktop
+        desktop.notifications = Mock()
+        desktop.settings.show = Mock()
+        change = dict(op='change_shortcut', id='desktop:menu', generation=0)
+        self.broker._handle_message(change)
+        desktop.settings.show.assert_not_called()
+        desktop.settings.inputs = SimpleNamespace(values={'shortcuts': {'menu': ['Super+B']}})
+        rows = {row['id']: row for row in self.broker._desktop_commands(False)}
+        self.assertTrue(rows['desktop:menu']['can_change_shortcut'])
+        self.assertEqual(rows['desktop:menu']['shortcut'], 'Super+B')
+        self.assertFalse(rows['desktop:lock']['can_change_shortcut'])
+        self.assertFalse(rows['desktop:arrange']['can_change_shortcut'])
+        for request in (dict(change, generation=44), dict(change, id='desktop:lock'),
+                        dict(change, id='app:old:1:3'), dict(change, id='desktop:unknown')):
+            self.broker._handle_message(request)
+        self.broker.lock_path.touch()
+        self.broker._handle_message(change)
+        self.broker.lock_path.unlink()
+        desktop.settings.show.assert_not_called()
+        self.broker._handle_message(change)
+        desktop.settings.show.assert_called_once_with('shortcuts', focus_key='keys.set.menu')
+        desktop.notifications.focus_panel.assert_not_called()
+
     def test_selected_word_shows_its_definition(self):
         row = self.lookup_row(word='harbors')
         self.assertEqual((row['label'], row['provider'], row['group']),
@@ -1019,6 +1043,69 @@ sys.exit(1)
         if proc.returncode != 0:
             raise AssertionError(f'Could not press AT-SPI node {target_name!r} in {app_substring}')
 
+    def check_shortcuts(self):
+        from input_devices import Profile
+        profile = self.desktop.settings.inputs = Profile(Path(os.environ['XDG_RUNTIME_DIR']), Path.home())
+        profile.start()
+        for query, expected in [('arrange windows', 'Arrange Windows'), ('line numbers', 'Line Numbers')]:
+            self.open_actions()
+            self.keys(query)
+            harness.pump(.25)
+            names = ' | '.join(self.find_atspi_names())
+            self.assertIn('Change Shortcut', names, names)
+            self.shot('change-' + query.split()[0])
+            self.keys('-M', 'ctrl', '-M', 'shift', '-k', 'Return', '-m', 'shift', '-m', 'ctrl')
+            harness.wait(lambda: self.selected('LumenSettings'))
+            harness.pump(.5)
+            labels = self.find_atspi_names('Settings')
+            self.assertIn(expected, labels, labels)
+            self.assertIn('Press a key combination', ' | '.join(labels))
+            if query.startswith('arrange'):
+                self.keys('-k', 'Escape')
+            else:
+                self.keys('-M', 'ctrl', '-M', 'shift', '-k', 'j', '-m', 'shift', '-m', 'ctrl')
+                self.shot('assign-app-shortcut')
+                self.keys('-k', 'Return')
+                harness.wait(lambda: bool(profile.snapshot()['appShortcuts']))
+                self.assertEqual(list(profile.snapshot()['appShortcuts'].values()), [['Ctrl+Shift+J']])
+            self.keys('-M', 'ctrl', '-k', 'q', '-m', 'ctrl')
+            self.wait_editor()
+        # Relaunch to get a different window, service and menu item numbers.
+        self.keys('-M', 'ctrl', '-k', 'q', '-m', 'ctrl')
+        harness.wait(lambda: not self.window_exists('LumenEditor'))
+        self.desktop.open('Editor')
+        self.wait_editor()
+        self.check_help_menu()
+        self.open_actions()
+        self.keys('line numbers')
+        harness.pump(.3)
+        self.shot('assigned-app-shortcut')
+        rows = self.desktop.clipboard.actions.menu_session.commands()
+        row = next(r for r in rows if r['label'] == 'Line Numbers')
+        self.assertEqual(row['shortcut'], 'Ctrl+Shift+J')
+        self.keys('-k', 'Escape')
+        self.wait_editor()
+        self.keys('-M', 'ctrl', '-M', 'shift', '-k', 'j', '-m', 'shift', '-m', 'ctrl')
+        self.open_actions()
+        def toggled():
+            rows = self.desktop.clipboard.actions.menu_session.commands()
+            return any(r['label'] == 'Line Numbers' and r['checked'] != row['checked'] for r in rows)
+        harness.wait(toggled)
+        self.keys('-k', 'Escape')
+        self.wait_editor()
+        # Restore both the editor preference and the profile for the rest of the session.
+        self.keys('-M', 'ctrl', '-M', 'shift', '-k', 'j', '-m', 'shift', '-m', 'ctrl')
+        profile.change('appShortcuts', {})
+        self.open_actions()
+        def restored():
+            rows = self.desktop.clipboard.actions.menu_session.commands()
+            return any(r['label'] == 'Line Numbers' and r['checked'] == row['checked']
+                       and not r['shortcut'] for r in rows)
+        harness.wait(restored)
+        self.keys('-k', 'Escape')
+        self.wait_editor()
+        self.desktop.settings.inputs = None
+
     def test_acceptance_all_rows(self):
         import shell
         with patch.object(shell, 'choose_startup_app', return_value=None):
@@ -1033,6 +1120,7 @@ sys.exit(1)
         harness.wait(lambda: self.selected('LumenEditor'))
         harness.pump(.6)
         self.check_help_menu()
+        self.check_shortcuts()
 
         # ---------------- ACCEPTANCE ROW 1 ----------------
         self.set_clipboard('KEEP_CLIPBOARD_SAFE')

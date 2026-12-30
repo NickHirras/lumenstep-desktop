@@ -119,7 +119,7 @@ def exercise():
     press('Save')
     assert settings.inputs.snapshot()['shortcuts']['panel'] == ['Super+F10']
     assert settings.inputs.snapshot()['shortcuts']['dictation'] == ['Super+D']
-    press('Restore All…')
+    press('Restore All Desktop Shortcuts…')
     press('Save')
     assert settings.inputs.snapshot()['shortcuts'] == input_devices.DEFAULT_KEYS
     press('Find by Shortcut…')
@@ -136,6 +136,37 @@ def exercise():
     assert settings.inputs.snapshot()['shortcuts'] == input_devices.DEFAULT_KEYS
     assert any(label == 'Actions…     Super+/' for label, _ in desktop.build_system_menu())
     print('Found and removed Alt+D, protected Lock, distinguished F10, added an alternate and restored defaults.')
+
+    settings.show('shortcuts', focus_key='keys.set.arrange')
+    pump()
+    key('-M', 'ctrl', '-M', 'logo', '-k', 'b', '-m', 'logo', '-m', 'ctrl')
+    assert 'Save' in look(), look()
+    press('Save')
+    assert settings.inputs.snapshot()['shortcuts']['arrange'] == ['Ctrl+Super+B']
+    key('-M', 'ctrl', '-k', 'z', '-m', 'ctrl')
+    assert settings.inputs.snapshot()['shortcuts'] == input_devices.DEFAULT_KEYS
+    press('Find by Shortcut…')
+    key('-M', 'logo', '-k', 'Right', '-m', 'logo')
+    assert 'Tile Window to Right Half, primary, Super+Right' in look()
+    shot('tile')
+    app = 'org.example.Drawing'
+    crop = input_devices.app_command(app, 'crop:', 'Drawing', 'Crop', [])
+    export = input_devices.app_command(app, 'export:', 'Drawing', 'Export…', ['Ctrl+E'])
+    settings.inputs.offer_commands(app, dict((crop, export)), {})
+    settings.show('shortcuts', focus_key='keys.set.' + crop[0])
+    pump()
+    assert not settings.note
+    shot('app-record')
+    key('-M', 'ctrl', '-k', 'e', '-m', 'ctrl')
+    shot('app-conflict')
+    assert 'Reassign' in look(), look()
+    press('Reassign')
+    assert settings.inputs.snapshot()['appShortcuts'] == {crop[0]: ['Ctrl+E'], export[0]: []}
+    press('Customized only')
+    shot('app-edits')
+    key('-M', 'ctrl', '-k', 'z', '-m', 'ctrl')
+    assert settings.inputs.snapshot()['appShortcuts'] == {}
+    print('Desktop deep link, expanded modifiers, tile lookup, app conflict, reassignment and Undo passed.')
 
 
 subprocess.Popen(['wtype', '-s', '3600000', '-k', 'Shift_L'])

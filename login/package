@@ -252,7 +252,7 @@ begin shell
 mkdir -p "$root/opt/lumen" "$root/desktop"
 python3 -B desktop/backgrounds.py --build-previews "$root/desktop/wallpaper-previews"
 cp -r /opt/LumenSettings.app /opt/LumenCapture.app /opt/LumenClip.app /opt/LumenClipboard.app /opt/LumenShell.app /opt/LumenNowPlaying.app /opt/LumenQuickInsert.app /opt/LumenActions.app /opt/LumenAssistant.app /opt/LumenWidgets.app /opt/LumenAppHost.app /opt/LumenAppBuilder.app "$root/opt/"
-cp /opt/lumen/lumen-screencopy /opt/lumen/lumen-screencast /opt/lumen/whisper-cli /opt/lumen/lumen-whisper-stream /opt/lumen/lumen-vkbd "$root/opt/lumen/"
+cp /opt/lumen/gtk-shortcuts.so /opt/lumen/lumen-screencopy /opt/lumen/lumen-screencast /opt/lumen/whisper-cli /opt/lumen/lumen-whisper-stream /opt/lumen/lumen-vkbd "$root/opt/lumen/"
 install -Dm755 login/show-apps "$root/show-apps"
 install -Dm755 desktop/copy-capture "$root/copy-capture"
 install -Dm755 desktop/lumen "$dest/usr/bin/lumen"

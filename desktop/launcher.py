@@ -691,6 +691,9 @@ class Launcher:
         if not self.focus_request.exists():
             return
         self.focus_request.unlink(missing_ok=True)
+        self.focus_dock()
+
+    def focus_dock(self):
         workspace = getattr(self.desktop, 'workspace', None)
         if workspace is not None:
             workspace.skip_prompt()

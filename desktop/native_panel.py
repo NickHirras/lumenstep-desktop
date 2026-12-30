@@ -25,6 +25,16 @@ def gtk_item_id(branch, action, target):
     return f'{branch}:{hash((action, str(target)))}'
 
 
+def gtk_shortcuts(groups):
+    """Only an application with the GTK accelerator bridge can apply overrides."""
+    group = groups.get('app')
+    if group and group.has_action('lumen-shortcuts'):
+        state = group.get_action_state('lumen-shortcuts')
+        if state is not None and state.get_type_string() == '(sa{sas}a{sas})':
+            return state.unpack()
+    return None
+
+
 def shortcut(keys):
     names = {
         'Control': 'Ctrl', 'Return': 'Enter', 'space': 'Space',
@@ -149,11 +159,13 @@ class Menu:
             rows.pop()
         return rows
 
-    def gtk_rows(self, model, path='', depth=0, namespace=''):
+    def gtk_rows(self, model, path='', depth=0, namespace='', accelerators=None):
         rows = []
         if depth > 10:
             return rows
         self.watched.add(model)
+        if depth == 0:
+            accelerators = gtk_shortcuts(self.groups)
         for i in range(model.get_n_items()):
             if not self.budget:
                 break
@@ -168,7 +180,7 @@ class Menu:
             nested = namespace + (prefix+'.' if prefix else '')
             section = model.get_item_link(i, 'section')
             if section:
-                children = self.gtk_rows(section, branch, depth+1, nested)
+                children = self.gtk_rows(section, branch, depth+1, nested, accelerators)
                 if children:
                     if rows:
                         rows.append(dict(separator=True))
@@ -181,7 +193,7 @@ class Menu:
             row = dict(id=key, title=label(attr('label')))
             sub = model.get_item_link(i, 'submenu')
             if sub:
-                row['children'] = self.gtk_rows(sub, branch, depth+1, nested)
+                row['children'] = self.gtk_rows(sub, branch, depth+1, nested, accelerators)
                 if attr('submenu-action'):
                     scope, _, name = (namespace + attr('submenu-action')).partition('.')
                     group = self.groups.get(scope)
@@ -189,6 +201,11 @@ class Menu:
                         self.submenus[key] = partial(group.change_action_state, name)
             if attr('accel'):
                 row['shortcut'] = Gtk.accelerator_get_label(*Gtk.accelerator_parse(attr('accel')))
+            if action and target is None and accelerators:
+                _, defaults, current = accelerators
+                keys = current.get(namespace + action, defaults.get(namespace + action))
+                if keys is not None:
+                    row['shortcut'] = keys[0] if keys else ''
             if action:
                 scope, _, name = (namespace + action).partition('.')
                 group = self.groups.get(scope)

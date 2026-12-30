@@ -4,6 +4,17 @@
 #import "../kit/LumenRecents.h"
 #import "../kit/LumenSend.inc"
 
+// Only commands declared with a permanent identifier can be rebound.
+// Settings choices, suggestions and recent file names share the action too.
+@interface LECommandItem : NSMenuItem {
+@public
+    NSString *identifier;
+}
+@end
+@implementation LECommandItem
+- (void)dealloc { [identifier release]; [super dealloc]; }
+@end
+
 static NSArray *findOptions(void) {
     return List(@"Match Case", @"Whole Word", @"Regex", @"Wrap Around");
 }
@@ -60,6 +71,17 @@ static NSArray *LERecentPaths(void) {
     [LMSend widget:request target:self then:@selector(keptOnDesktop:)];
 }
 - (void)keptOnDesktop:(LMSend *)sent { [self message:LMWidgetSendMessage([sent widgetResult])]; }
+- (NSString *)lumenShortcutIdentifierForMenuItem:(NSMenuItem *)item {
+    return [item isKindOfClass:[LECommandItem class]] ? ((LECommandItem *)item)->identifier : nil;
+}
+- (id)commandItem:(NSString *)identifier title:(NSString *)title to:(NSMenu *)menu key:(NSString *)key {
+    LECommandItem *item = [[[LECommandItem alloc] initWithTitle:title action:@selector(action:)
+                                             keyEquivalent:key ?: @""] autorelease];
+    item->identifier = [identifier copy];
+    [item setTarget:self];
+    [menu addItem:item];
+    return item;
+}
 - (id)add:(NSString *)title to:(NSMenu *)menu key:(NSString *)key {
     id item = [menu addItemWithTitle:title action:@selector(action:) keyEquivalent:key ?: @""];
     [item setTarget:self];
@@ -178,11 +200,11 @@ static NSArray *LERecentPaths(void) {
     NSMenu *app = [self options:@"Editor"];
     [self submenu:settings in:app];
     [app addItem:[NSMenuItem separatorItem]];
-    [self add:@"Quit Editor" to:app key:@"q"];
+    [self commandItem:@"quit-editor" title:@"Quit Editor" to:app key:@"q"];
     for (NSMenu *m in List(app, file, edit, view))
         [self submenu:m in:main];
-    [self add:@"New Tab" to:file key:@"n"];
-    [self add:@"Open…" to:file key:@"o"];
+    [self commandItem:@"new-tab" title:@"New Tab" to:file key:@"n"];
+    [self commandItem:@"open" title:@"Open…" to:file key:@"o"];
     [self submenu:[self options:@"Open with Encoding"] in:file];
     recent = [self options:@"Recent Files"];
     [self submenu:recent in:file];
@@ -190,38 +212,38 @@ static NSArray *LERecentPaths(void) {
     // Earlier releases kept an undated list that included background saves.
     [Preferences removeObjectForKey:@"Recent"];
     [self reloadRecentMenu];
-    [self add:@"Save" to:file key:@"s"];
-    [self add:@"Save As…" to:file key:@"S"];
-    [self add:@"Save a Copy…" to:file key:nil];
-    [self add:@"Version History" to:file key:@"H"];
-    [self add:@"Keep on Desktop" to:file key:nil];
+    [self commandItem:@"save" title:@"Save" to:file key:@"s"];
+    [self commandItem:@"save-as" title:@"Save As…" to:file key:@"S"];
+    [self commandItem:@"save-a-copy" title:@"Save a Copy…" to:file key:nil];
+    [self commandItem:@"version-history" title:@"Version History" to:file key:@"H"];
+    [self commandItem:@"keep-on-desktop" title:@"Keep on Desktop" to:file key:nil];
     NSMenu *windowsMenu = [self options:@"Window"];
     [self submenu:windowsMenu in:main];
-    [self add:@"New Window" to:windowsMenu key:@"N"];
-    id beside = [self add:@"Open Beside" to:windowsMenu key:@"n"];
+    [self commandItem:@"new-window" title:@"New Window" to:windowsMenu key:@"N"];
+    id beside = [self commandItem:@"open-beside" title:@"Open Beside" to:windowsMenu key:@"n"];
     [beside setKeyEquivalentModifierMask:NSCommandKeyMask|NSAlternateKeyMask];
-    [self add:@"Move Tab to New Window" to:windowsMenu key:nil];
-    [self add:@"Close Window" to:file key:@"W"];
-    [self add:@"Export Plain Text…" to:file key:nil];
-    [self add:@"Print…" to:file key:@"p"];
-    [self add:@"Close Tab" to:file key:@"w"];
-    [self add:@"Undo" to:edit key:@"z"];
-    [self add:@"Redo" to:edit key:@"Z"];
+    [self commandItem:@"move-tab-to-new-window" title:@"Move Tab to New Window" to:windowsMenu key:nil];
+    [self commandItem:@"close-window" title:@"Close Window" to:file key:@"W"];
+    [self commandItem:@"export-plain-text" title:@"Export Plain Text…" to:file key:nil];
+    [self commandItem:@"print" title:@"Print…" to:file key:@"p"];
+    [self commandItem:@"close-tab" title:@"Close Tab" to:file key:@"w"];
+    [self commandItem:@"undo" title:@"Undo" to:edit key:@"z"];
+    [self commandItem:@"redo" title:@"Redo" to:edit key:@"Z"];
     [self editing:edit];
-    [self add:@"Find…" to:edit key:@"f"];
-    [self add:@"Replace…" to:edit key:@"h"];
-    [self add:@"Go to Line…" to:edit key:@"g"];
-    [self add:@"Formatted" to:view key:nil];
-    [self add:@"Source" to:view key:nil];
-    [self add:@"Word Wrap" to:view key:nil];
-    [self add:@"Line Numbers" to:view key:nil];
-    [self add:@"Zoom In" to:view key:@"="];
-    [self add:@"Zoom Out" to:view key:@"-"];
-    [self add:@"Reset Zoom" to:view key:@"0"];
-    [self add:@"Previous Tab" to:view key:@"["];
-    [self add:@"Next Tab" to:view key:@"]"];
-    [self add:@"Move Tab Left" to:view key:nil];
-    [self add:@"Move Tab Right" to:view key:nil];
+    [self commandItem:@"find" title:@"Find…" to:edit key:@"f"];
+    [self commandItem:@"replace" title:@"Replace…" to:edit key:@"h"];
+    [self commandItem:@"go-to-line" title:@"Go to Line…" to:edit key:@"g"];
+    [self commandItem:@"formatted" title:@"Formatted" to:view key:nil];
+    [self commandItem:@"source" title:@"Source" to:view key:nil];
+    [self commandItem:@"word-wrap" title:@"Word Wrap" to:view key:nil];
+    [self commandItem:@"line-numbers" title:@"Line Numbers" to:view key:nil];
+    [self commandItem:@"zoom-in" title:@"Zoom In" to:view key:@"="];
+    [self commandItem:@"zoom-out" title:@"Zoom Out" to:view key:@"-"];
+    [self commandItem:@"reset-zoom" title:@"Reset Zoom" to:view key:@"0"];
+    [self commandItem:@"previous-tab" title:@"Previous Tab" to:view key:@"["];
+    [self commandItem:@"next-tab" title:@"Next Tab" to:view key:@"]"];
+    [self commandItem:@"move-tab-left" title:@"Move Tab Left" to:view key:nil];
+    [self commandItem:@"move-tab-right" title:@"Move Tab Right" to:view key:nil];
     for (NSString *name in List(@"Zoom", @"Encoding", @"Line Endings", @"Language"))
         [self submenu:[self options:name] in:view];
     for (NSString *name in List(@"Appearance", @"Auto Save", @"Default Zoom"))

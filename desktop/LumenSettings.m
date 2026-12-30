@@ -5103,6 +5103,10 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
             filtering=browsing=NO; page=number(next,@"page"); detail=page!=0;
             if (field(next,@"tab")) *[self tabRef]=number(next,@"tab");
             [search setStringValue:@""];
+            if ([text(next,@"focusKey") hasPrefix:@"keys.set."]) {
+                [self closeShortcutEdit];
+                [draft removeObjectsForKeys:[NSArray arrayWithObjects:@"keys.exact",@"keys.query",@"keys.custom",nil]];
+            }
         }
         id assistant=field(next,@"assistant");
         NSDictionary *fresh=[assistant isKindOfClass:[NSDictionary class]] ? usageClean([assistant objectForKey:@"usage"]) : nil;
@@ -5173,6 +5177,8 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
             NSString *key=text(next,@"focusKey");
             if ([key isEqual:@"place.name"] && ![controls objectForKey:key]) key=@"place.change";
             [self focusControl:[controls objectForKey:key]];
+            if (page==10 && tab==7 && [key hasPrefix:@"keys.set."] && [controls objectForKey:key])
+                [self shortcutAction:key];
         } else if (select && page==19) [self focusControl:[controls objectForKey:@"demo.history"]];
         else if (select && detail) {
             NSView *tabs=[controls objectForKey:@"tab"];
@@ -8635,7 +8641,7 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
         [self buttons:[NSArray arrayWithObject:clear]];
     } else {
         if (showingKeys) {
-            if (!shortcutEdit) [self help:@"Choose a shortcut to change or remove it. An alternate works alongside the primary shortcut."];
+            if (!shortcutEdit) [self help:@"Choose a shortcut to change it or add an alternate. To add an app command, choose Change Shortcut in Actions."];
         } else if (page==17 && [self shortcutMap]) {
             NSString *combo=[[[self shortcutMap] objectForKey:@"assistant"] firstObject];
             NSString *actions=[self shortcutHint:@"Actions" command:@"actions" fallback:@"Super+/"];

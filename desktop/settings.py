@@ -107,7 +107,7 @@ PAGES = dict(network=0, sound=1, lock=2, displays=3, appearance=4, typography=5,
 INPUT_TABS = dict(keyboard=0, mouse=1, touchpad=2, trackpad=2,
                   stick=3, trackpoint=3, dictation=4,
                   touch=5, touchscreen=5,
-                  stylus=6, pen=6, tablet=6, digitizer=6,
+                  stylus=6, pen=6, tablet=6, digitizer=6, shortcuts=7,
                   **{'pointing-stick': 3, 'pointing_stick': 3, 'touch-screen': 5})
 # The tabs of Actions & AI, by the names show() accepts. LumenSettings.m keeps the same order.
 ACTIONS_TABS = dict(permissions=1, models=2, recall=3, connections=4, usage=5)
@@ -1391,6 +1391,9 @@ class Settings:
         elif getattr(self, 'backups_service', None) is not None:
             self.backups_service.set_active(False)
         if self.channel and self.process.poll() is None:
+            if page == PAGES['input'] and tab == INPUT_TABS['shortcuts'] and focus_key:
+                # A new recording must not appear to have already been saved.
+                self.note, self.note_for, self.note_error = '', '', False
             if focus_key is not None:
                 self.publish(page, tab=tab, focus_key=focus_key)
             else:
@@ -1485,6 +1488,8 @@ class Settings:
         channel.close()
         if self.channel is channel:
             self.channel = self.last = None
+            if self.inputs:
+                self.inputs.load_app_shortcuts(self.inputs.values)
             self.revealed_serial = ''
             if self.usage_shown:
                 self.usage_shown = False
@@ -2802,6 +2807,8 @@ class Settings:
             self.note_error = self.note == input_devices.REFUSED
             if sub_key == 'shortcuts':
                 self.publish_media()
+                if getattr(self.desktop, 'workspaces', None):
+                    self.desktop.workspaces.sync_appearance()
         elif key == 'dictation.enabled':
             dictation = getattr(self.desktop, 'dictation', None)
             if dictation is None or value not in (0, 1, False, True):
@@ -3403,6 +3410,7 @@ class Settings:
             self.note_error = True
             self.note = {
                 'input.shortcuts': 'Could not apply these shortcuts. The previous shortcuts are still in use.',
+                'input.appShortcuts': 'Could not save these app shortcuts. The previous shortcuts are still in use.',
                 'notifications': 'Could not save notification preferences. Check the notification service and try again.',
                 'recent.enabled': 'Could not change whether recent files are remembered. Try again.',
                 'recent.days': 'Could not save the recent file retention period. Try again.',

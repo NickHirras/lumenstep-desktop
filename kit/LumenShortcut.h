@@ -10,7 +10,7 @@ static inline NSDictionary *LMShortcutSnapshot(void) {
     if (!runtime) return nil;
     NSString *path=[NSString stringWithFormat:@"%s/input-config/shortcuts.json",runtime];
     struct stat info;
-    if (stat([path fileSystemRepresentation],&info) || !S_ISREG(info.st_mode) || info.st_size>16384) return nil;
+    if (stat([path fileSystemRepresentation],&info) || !S_ISREG(info.st_mode) || info.st_size>131072) return nil;
     static NSDictionary *snapshot;
     static struct stat last;
     if (!snapshot || last.st_ino!=info.st_ino || last.st_mtim.tv_sec!=info.st_mtim.tv_sec ||
