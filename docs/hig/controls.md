@@ -355,6 +355,10 @@ People find an item by typing the start of its name. This works the same in a me
 
 Notes after a name, such as a count or **Unplugged**, are not part of it. A name begins with a letter or a digit, so a list keeps punctuation such as **/** for its commands. In a list, finding an item selects it as an arrow key does.
 
+**Touch scrolling.** Drag an overflowing menu, submenu or choice list with one finger. Track the finger and coast on a flick. Keep scrolling the original column. A touch that stops motion and a finger lifted after scrolling never choose an item. Keep search and direct controls available.
+
+**Acceptance.** On a short display, swipe slowly and flick through a long list, catch it, then tap the final row. Only the last tap changes the value. Repeat with a submenu, keyboard and wheel.
+
 **A long choice menu shows a search field.** With more than `layout.choiceSearch` (20) items the menu opens with a field above the rows that already has the keyboard. Shorter menus have none and look as they always did, and letters still add up there. Leave the field out where fewer than three rows would fit beside it.
 
 - The rows that match stay, in the order of the list. The rule above decides which is highlighted. When no word begins with the text, letters inside a word count too.
