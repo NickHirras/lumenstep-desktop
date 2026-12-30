@@ -3,6 +3,7 @@
 #define _GNU_SOURCE
 #import "../kit/LumenUtility.inc"
 #import "../kit/LumenTabSidebar.inc"
+#import "../kit/LumenNavigation.h"
 #import "../kit/LumenDisclosureRow.inc"
 #import "../kit/LumenForm.inc"
 #import "../kit/LumenProgress.inc"
@@ -430,6 +431,8 @@ static NSArray *assistantAttachablePaths(NSPasteboard *board) {
 - (BOOL)pasteAttachment;
 @end
 @implementation AssistantComposerTextView
+// Changing the folder only changes the chat list. Keep typing in this draft.
+- (BOOL)lumenAllowsNavigationOutsideEditor { return YES; }
 - (NSString *)accessibilityLabel { return @"Message composer"; }
 - (void)dealloc {
     [placeholder release];
@@ -2859,6 +2862,16 @@ static NSAttributedString *assistantDiffText(NSString *diff, CGFloat scale) {
 #include "AssistantUsage.inc"
 #include "AssistantReview.inc"
 #include "AssistantWorktrees.inc"
+
+// The visible folder also owns Back and Forward over the conversation.
+- (NSString *)lumenNavigationTitle:(NSInteger)direction at:(NSPoint)point {
+    if (![privacyLabel isHidden] || [LMReview activeIn:window]) return nil;
+    return [sidebar lumenNavigationTitle:direction at:point];
+}
+- (id)lumenNavigationIdentity { return [sidebar lumenNavigationIdentity]; }
+- (void)lumenNavigate:(NSInteger)direction at:(NSPoint)point {
+    if ([self lumenNavigationTitle:direction at:point]) [sidebar lumenNavigate:direction at:point];
+}
 
 // --- LMTabSidebarDelegate ---
 

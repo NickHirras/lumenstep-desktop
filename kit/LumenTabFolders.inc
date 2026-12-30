@@ -28,6 +28,7 @@
     return nil;
 }
 
+- (id)lumenNavigationIdentity { return openGroup ?: forwardGroup; }
 - (NSString *)lumenNavigationTitle:(NSInteger)direction at:(NSPoint)point {
     if (!folderNavigation || searching || [self isHiddenOrHasHiddenAncestor]) return nil;
     if (direction == -1 && openGroup) return @"All chats";
@@ -38,12 +39,14 @@
 
 - (void)lumenNavigate:(NSInteger)direction at:(NSPoint)point {
     if (![self lumenNavigationTitle:direction at:point]) return;
+    NSResponder *focus = [[self window] firstResponder];
+    BOOL moveFocus = point.x < 0 || ([focus isKindOfClass:[NSView class]] && [(NSView *)focus isDescendantOf:self]);
     if (direction == -1) {
-        [self allTabs:self];
+        [self allTabs:moveFocus ? self : nil];
     } else {
         LMBarButton *heading = [groupHeadings objectForKey:forwardGroup];
         [self toggleGroup:heading];
-        [[self window] makeFirstResponder:back];
+        if (moveFocus) [[self window] makeFirstResponder:back];
     }
 }
 

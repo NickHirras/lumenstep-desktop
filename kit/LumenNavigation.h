@@ -11,6 +11,9 @@ enum { LMNavigateBack = -1, LMNavigateForward = 1 };
 - (void)lumenNavigate:(NSInteger)direction at:(NSPoint)point;
 // Optional for views drawing their own pans, sliders or pen surfaces.
 - (BOOL)lumenAllowsNavigationSwipeAt:(NSPoint)point;
+// An editor may allow pointer navigation elsewhere when the visit leaves its
+// document, draft and focus intact. Keyboard movement stays with the editor.
+- (BOOL)lumenAllowsNavigationOutsideEditor;
 // A card on a full-screen layer supplies its actual edges in window coordinates.
 - (NSRect)lumenNavigationBounds;
 // Stable identifier for a visit when a view is reused across tabs or pages.

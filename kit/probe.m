@@ -32,7 +32,7 @@
 
 static void icons(void) {
     NSRect square = NSMakeRect(12, 7, LMSizeIcon, LMSizeIcon);
-    for (LMIcon icon = LMIconBack; icon <= LMIconTerminal; icon++) {
+    for (LMIcon icon = LMIconBack; icon <= LMIconArrowForward; icon++) {
         NSBezierPath *path = LMIconPath(icon, square, NO);
         assert([path elementCount] && NSContainsRect(square, NSInsetRect([path bounds],
             -LMStrokeIcon/2, -LMStrokeIcon/2)));

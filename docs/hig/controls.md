@@ -350,13 +350,19 @@ Escape first unwinds suggestions or composition, then exits search. Clearing col
 | Back | Alt+Left | Back button | Two fingers right | Inward from the left edge |
 | Forward | Alt+Right | Forward button | Two fingers left | Inward from the right edge |
 
+Use the controls that already explain the destination, such as **All chats** in a chat group. Where both directions need buttons, use a pair of arrows with accessible names, destination tooltips and full-sized targets. Put commands in an existing menu that fits the task. A gesture alone is no reason to add a toolbar or a Navigate menu.
+
 Mirror the physical gestures and their cues for a right-to-left surface. Keep keyboard and mouse commands stable. Natural and Traditional scrolling use the same finger movement for navigation. Offer **Swipe to go Back and Forward** in Touchpad settings, on by default. Leave edge scrolling available to people who choose it instead of two-finger scrolling.
 
 The innermost participating surface owns the gesture from its start. Use the edge of the visible card for a popover. Never navigate a window behind it, even when Back is unavailable. Keep editing, selection tools, slider drags, tab strips, columns, horizontally scrollable content, zoomed pictures that can pan, handwriting and guest input in control of their own interactions. A scroll that reaches a boundary stays a scroll. Leave modified scrolling, pinch, momentum, mouse wheels and shell workspace gestures alone.
 
+Allow a swipe to start on read-only text, including selectable descriptions. A focused editor can allow swipes elsewhere if the destination leaves the editor, its draft and its selection intact. Keep swipes over the editor and keyboard movement with the editor.
+
 Use the shared navigation tokens. Begin a touchscreen swipe within 24 logical units of the edge. After 8 units of motion, require horizontal movement at least 1.6 times the vertical movement. Show a chevron and a short destination name. At 96 units change the cue to its active color. Navigate once on release. Pulling back below the threshold, interruption or a changed target cancels. With Reduce Motion, keep the cue stationary. Announce the resulting location through its normal focus and accessible name.
 
-**Acceptance.** Open Quick Settings → Keyboard over Files with history. Swipe back, return to Keyboard and repeat with the keyboard and side buttons. Try the same gesture on Volume, at the root, with a password field active and over a wide document. Check that Files keeps its place. Repeat with a mirrored view and Reduce Motion. [Returning to a place](workflows.md#returning-to-a-place) covers history and focus.
+**Acceptance.** In Store, open an app and swipe back over its description, then forward over the catalog. In Assistant, open a group, type a draft, swipe back over the chat list and forward over the conversation. Continue typing at the same caret in the same chat.
+
+Open Quick Settings → Keyboard over Files with history. Swipe back, return to Keyboard and repeat with the keyboard and side buttons. Try the same gesture on Volume, at the root, with a password field active and over a wide document. Check that Files keeps its place. Repeat with a mirrored view and Reduce Motion. [Returning to a place](workflows.md#returning-to-a-place) covers history and focus.
 
 ### Settings for a device that may be absent
 

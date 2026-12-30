@@ -185,6 +185,37 @@ static void testRequestAge(AssistantWindowController *ctrl) {
     }
 }
 
+static void testGroupSwipes(AssistantWindowController *ctrl) {
+    NSMutableDictionary *t = chat(@"");
+    [t setObject:@"release" forKey:@"group_id"];
+    [t setObject:@"Release work" forKey:@"group_title"];
+    show(ctrl, t);
+    LMTabSidebar *sidebar = ctrl->sidebar;
+    NSWindow *window = ctrl->window;
+    NSButton *folder = [[sidebar valueForKey:@"groupHeadings"] objectForKey:@"release"];
+    CHECK(folder && ![folder isHidden]);
+    [folder performClick:nil];
+    CHECK([[sidebar openGroup] isEqual:@"release"]);
+    [window makeFirstResponder:ctrl->composerText];
+    [ctrl->composerText setString:@"Keep this draft"];
+    [ctrl->composerText setSelectedRange:NSMakeRange(4, 0)];
+    NSPoint editor = [ctrl->composerText convertPoint:NSMakePoint(10,10) toView:nil];
+    CHECK(![window lumenBeginNavigation:-1 at:editor]);
+    for (NSView *view in [NSArray arrayWithObjects:sidebar, ctrl->feedScroll, nil]) {
+        NSRect bounds = [view bounds];
+        NSPoint p = [view convertPoint:NSMakePoint(NSMidX(bounds), NSMidY(bounds)) toView:nil];
+        for (int direction = -1; direction <= 1; direction += 2) {
+            CHECK([window lumenBeginNavigation:direction at:p]);
+            [window lumenUpdateNavigation:1];
+            [window lumenEndNavigation:YES];
+            CHECK(direction < 0 ? ![sidebar openGroup] : [[sidebar openGroup] isEqual:@"release"]);
+            CHECK([window firstResponder] == ctrl->composerText);
+            CHECK([[ctrl->composerText string] isEqual:@"Keep this draft"]);
+            CHECK([ctrl->composerText selectedRange].location == 4);
+        }
+    }
+}
+
 static int check(void) {
     NSAutoreleasePool *pool = [NSAutoreleasePool new];
     [AssistantApplication sharedApplication];
@@ -196,6 +227,7 @@ static int check(void) {
     testSeen(ctrl);
     testNumbers(ctrl);
     testRequestAge(ctrl);
+    testGroupSwipes(ctrl);
     [pool drain];
     if (!failures) printf("Assistant chat list, seen, numbers and request ages: passed\n");
     return failures != 0;

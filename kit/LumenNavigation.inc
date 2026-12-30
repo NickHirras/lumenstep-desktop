@@ -14,7 +14,7 @@ static BOOL LMIsNavigationOwner(id obj) {
 static BOOL LMNavigationKeepsSwipe(NSView *view, NSPoint point) {
     if ([view isKindOfClass:[NSSlider class]] || [view isKindOfClass:[NSScroller class]] ||
         [view isKindOfClass:[NSStepper class]] || [view isKindOfClass:[NSPopUpButton class]] ||
-        [view isKindOfClass:[NSTextField class]] ||
+        ([view isKindOfClass:[NSTextField class]] && [(NSTextField *)view isEditable]) ||
         ([view isKindOfClass:[NSText class]] && [(NSText *)view isEditable])) return YES;
     if ([view isKindOfClass:[NSScrollView class]]) {
         NSScrollView *scroll = (NSScrollView *)view;
@@ -30,7 +30,9 @@ static id LMNavigationOwner(NSWindow *window, NSPoint point, BOOL keyboard, BOOL
     if (!root || [window attachedSheet] || LMWindowHasActiveSheet(window) ||
         ([NSApp modalWindow] && [NSApp modalWindow] != window)) return nil;
     NSResponder *focus = [window firstResponder];
-    if ([focus isKindOfClass:[NSText class]] && [(NSText *)focus isEditable]) return nil;
+    BOOL editing = [focus isKindOfClass:[NSText class]] && [(NSText *)focus isEditable];
+    if (editing && (keyboard || ![focus respondsToSelector:@selector(lumenAllowsNavigationOutsideEditor)] ||
+                    ![focus lumenAllowsNavigationOutsideEditor])) return nil;
     NSView *hit = root;
     if (keyboard) {
         if ([focus isKindOfClass:[NSView class]] && [(NSView *)focus isDescendantOf:root])
@@ -38,7 +40,7 @@ static id LMNavigationOwner(NSWindow *window, NSPoint point, BOOL keyboard, BOOL
     } else {
         NSView *parent = [root superview];
         hit = [root hitTest:parent ? [parent convertPoint:point fromView:nil] : point];
-        if (!hit) return nil;
+        if (!hit || (editing && [hit isDescendantOf:(NSView *)focus])) return nil;
     }
     id owner = nil;
     for (NSView *view = hit; view; view = [view superview]) {

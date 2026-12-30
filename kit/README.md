@@ -245,6 +245,8 @@ Use [LumenNavigation.h](LumenNavigation.h) for [navigation commands](../docs/hig
 
 Points are in window coordinates. Keyboard commands supply (-1, -1). A custom canvas can veto swipes with `lumenAllowsNavigationSwipeAt:`. A popover on a larger layer reports its visible rectangle with `lumenNavigationBounds`. For a view reused across tabs return a stable `lumenNavigationIdentity` so a pending gesture cannot move to a different tab.
 
+Wayland recognizes the touchpad or touchscreen gesture. The theme checks the destination at the start and again on release. Read-only labels can pass swipes through to their containing view. Editable text keeps control by default. An editor can return YES from `lumenAllowsNavigationOutsideEditor` when pointer navigation elsewhere preserves its document, draft, selection and keyboard focus. Assistant uses this for its composer and forwards navigation over the conversation to the same LMTabSidebar that handles **All chats**.
+
 Keep [visit snapshots](../docs/hig/workflows.md#returning-to-a-place) in the app. `LMNavigationPush` and `LMNavigationPop` operate on an app-owned mutable array, retaining up to 64 visits and coalescing adjacent duplicates. Clear Forward on a new visit. LMReader already handles returning to its compact collection and reopening the last valid detail.
 
 ## Content zoom

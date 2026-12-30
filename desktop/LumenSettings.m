@@ -2031,7 +2031,8 @@ static NSString *refusalReason(NSString *result, NSString *unavailable) {
     LMPreferences *form;
     SettingsList *list;
     LMPreferenceLabel *status, *caption;
-    NSButton *back, *historyBackButton, *historyForwardButton;
+    NSButton *back;
+    LMBarButton *historyBackButton, *historyForwardButton;
     NSMutableArray *historyBack, *historyForward;
     NSString *renderedQuery;
     NSDictionary *restoringLocation;
@@ -4109,6 +4110,12 @@ static BOOL wholeState(id message) {
 
 static NSDictionary *backupsSheetTestInfo(NSWindow *window);
 
+// Keep the spoken name stable while the tooltip names the next destination.
+@interface SettingsArrow : LMBarButton @end
+@implementation SettingsArrow
+- (NSString *)accessibilityLabel { return [self command]; }
+@end
+
 @implementation SettingsView
 - (BOOL)canReverse:(NSString *)key { return !sheet && !pairingSheet && !decision && number(state,key); }
 - (DisplaySheet *)displaySheet { return sheet; }
@@ -4134,7 +4141,6 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
     CGFloat h=NSHeight(bounds);
     CGFloat line=ceil(LMTypeLabelHeight*scale);
     CGFloat target=MAX(LMSizeTarget,line+LMSpace3);
-    CGFloat top=target+LMSpace4;
     rtl=[self userInterfaceLayoutDirection]==NSUserInterfaceLayoutDirectionRightToLeft;
     CGFloat widestCat=0;
     for (int i=0;i<PageCount;i++) {
@@ -4143,7 +4149,7 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
     }
     CGFloat nav=MAX(LMLayoutNavigationInitial,ceil(widestCat)+LMSizeIcon+LMSpace2*5+[NSScroller scrollerWidth]+LMSpace2);
     LMLayout layout=LMSidebarColumns(self,self,@selector(layoutPanes),
-        NSMakeRect(0,top,NSWidth(bounds),MAX(1,h-top)),(LMColumnOptions){.hasNavigation=YES,.rtl=rtl,
+        bounds,(LMColumnOptions){.hasNavigation=YES,.rtl=rtl,
         .navigationMin=nav,.navigationWidth=nav,.detailMin=LMLayoutSettingsWidth-LMLayoutNavigationMin,
         .page=detail ? LMDetail : LMNavigation});
     compact=NSIsEmptyRect(layout.navigation)||NSIsEmptyRect(layout.detail);
@@ -4159,24 +4165,36 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
         [[self window] makeFirstResponder:detail ? (NSView *)back : list];
     NSString *backTitle=[self historyTitle:LMNavigateBack];
     NSString *forwardTitle=[self historyTitle:LMNavigateForward];
+    [historyBackButton configure:@"Back" label:@"" selected:NO palette:LMPaletteCurrent()];
+    [historyForwardButton configure:@"Forward" label:@"" selected:NO palette:LMPaletteCurrent()];
     [historyBackButton setEnabled:backTitle!=nil];
     [historyForwardButton setEnabled:forwardTitle!=nil];
     [historyBackButton setToolTip:backTitle ? [NSString stringWithFormat:@"Back to %@ (Alt+Left)",backTitle] : @"Back (Alt+Left)"];
     [historyForwardButton setToolTip:forwardTitle ? [NSString stringWithFormat:@"Forward to %@ (Alt+Right)",forwardTitle] : @"Forward (Alt+Right)"];
-    CGFloat buttonX=LMSpace3;
-    for (NSButton *button in [NSArray arrayWithObjects:historyBackButton,historyForwardButton,nil]) {
-        [button setFont:LMFont(LMTypeLabelSize*scale,NO)];
-        CGFloat width=MIN(lmPrefButtonWidth(button,[button font],scale),NSWidth(bounds)/2-LMSpace4);
-        [button setFrame:LMLogicalRect(bounds,NSMakeRect(buttonX,LMSpace2,width,target),rtl)];
-        buttonX+=width+LMSpace2;
-    }
-    if (!hideNav) {
+    NSRect header=hideNav ? bounds : layout.navigation;
+    CGFloat arrows=2*LMSizeTarget+LMSpace1;
+    CGFloat left=NSMinX(header)+LMSpace3, w=NSWidth(header)-LMSpace6;
+    NSFont *labelFont=LMFont(LMTypeCaptionSize*scale,YES);
+    CGFloat labelWidth=w-arrows-LMSpace2;
+    [back setFont:LMFont(LMTypeLabelSize*scale,NO)];
+    CGFloat needed=hideNav ? lmPrefButtonWidth(back,[back font],scale) : ceil([labelFont widthOfString:[caption stringValue]]);
+    BOOL beside=needed<=labelWidth;
+    CGFloat rowHeight=beside ? MAX(LMSizeTarget,hideNav ? target : line) : LMSizeTarget;
+    CGFloat buttonX=left+w-arrows, buttonY=LMSpace1+floor((rowHeight-LMSizeTarget)/2);
+    [historyBackButton setFrame:LMLogicalRect(header,NSMakeRect(buttonX,buttonY,LMSizeTarget,LMSizeTarget),rtl)];
+    [historyForwardButton setFrame:LMLogicalRect(header,NSMakeRect(buttonX+LMSizeTarget+LMSpace1,buttonY,LMSizeTarget,LMSizeTarget),rtl)];
+    CGFloat labelY=LMSpace1+(beside ? floor((rowHeight-(hideNav ? target : line))/2) : rowHeight+LMSpace1);
+    CGFloat top=0;
+    if (hideNav) {
+        [back setFrame:LMLogicalRect(header,NSMakeRect(left,labelY,MIN(needed,w),target),rtl)];
+        top=NSMaxY([back frame]);
+    } else {
         NSRect n=layout.navigation;
-        CGFloat left=NSMinX(n)+LMSpace3, w=NSWidth(n)-LMSpace6;
-        [caption setFrame:NSMakeRect(left,top+LMSpace2,w,line)];
-        [caption setFont:LMFont(LMTypeCaptionSize*scale,YES)];
+        [caption setFrame:LMLogicalRect(n,NSMakeRect(left,labelY,beside ? labelWidth : w,line),rtl)];
+        [caption setFont:labelFont];
         [caption setTextColor:LMColorInk()];
-        [search setFrame:NSMakeRect(left,top+LMSpace3+line,w,target)];
+        CGFloat searchY=MAX(NSMaxY([caption frame]),NSMaxY([historyBackButton frame]))+LMSpace1;
+        [search setFrame:NSMakeRect(left,searchY,w,target)];
         [search setFont:LMFont(LMTypeLabelSize*scale,NO)];
         CGFloat start=NSMaxY([search frame])+LMSpace2;
         [sidebar setFrame:NSMakeRect(NSMinX(n),start,NSWidth(n),MAX(1,h-start))];
@@ -4198,11 +4216,6 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
     if (![content isHidden]) {
         NSRect d=layout.detail;
         CGFloat x=NSMinX(d), w=NSWidth(d);
-        if (![back isHidden]) {
-            [back setFont:LMFont(LMTypeLabelSize*scale,NO)];
-            [back setFrame:NSMakeRect(x+LMSpace4,top+LMSpace2,w-LMSpace7,target)];
-            top=NSMaxY([back frame]);
-        }
         BOOL pageBusy=(page==0 && number(state,@"networkBusy")) ||
             (page==15 && (number(field(state,@"bluetooth"),@"busy") || number(field(state,@"bluetooth"),@"discovering"))) ||
             (page==16 && (number(field(state,@"continuity"),@"scanning"))) ||
@@ -4404,11 +4417,11 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
     back=[[[NSButton alloc] initWithFrame:NSZeroRect] autorelease];
     [back setTitle:@"‹ All Settings"]; [back setTarget:self]; [back setAction:@selector(goBack:)]; [self addSubview:back];
     historyBack=[NSMutableArray new]; historyForward=[NSMutableArray new];
-    historyBackButton=[[[NSButton alloc] initWithFrame:NSZeroRect] autorelease];
-    historyForwardButton=[[[NSButton alloc] initWithFrame:NSZeroRect] autorelease];
-    [historyBackButton setTitle:@"Back"]; [historyBackButton setTarget:self];
+    historyBackButton=[[[SettingsArrow alloc] initWithFrame:NSZeroRect] autorelease];
+    historyForwardButton=[[[SettingsArrow alloc] initWithFrame:NSZeroRect] autorelease];
+    [historyBackButton setIcon:LMIconArrowBack]; [historyBackButton setTarget:self];
     [historyBackButton setAction:@selector(historyBack:)];
-    [historyForwardButton setTitle:@"Forward"]; [historyForwardButton setTarget:self];
+    [historyForwardButton setIcon:LMIconArrowForward]; [historyForwardButton setTarget:self];
     [historyForwardButton setAction:@selector(historyForward:)];
     [self addSubview:historyBackButton]; [self addSubview:historyForwardButton];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(refreshColors:) name:LMAppearanceDidChangeNotification object:nil];
@@ -9054,7 +9067,7 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
     settings=[[[SettingsView alloc] initWithFrame:r] autorelease];
     [window setContentView:settings]; [window setDelegate:settings];
     // GNUstep inserts a second application menu if the first title differs from the process name.
-    NSMenu *menu=LMUtilityMenu([[NSProcessInfo processInfo] processName],@"Navigate",YES);
+    NSMenu *menu=LMUtilityMenu([[NSProcessInfo processInfo] processName],@"View",YES);
     [[[NSApp mainMenu] itemAtIndex:0] setTitle:@"System Settings"];
     [[menu addItemWithTitle:@"Search Settings" action:@selector(search) keyEquivalent:@"f"] setTarget:settings];
     [[menu addItemWithTitle:@"Back" action:@selector(historyBack:) keyEquivalent:@""] setTarget:settings];

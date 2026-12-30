@@ -19,7 +19,7 @@ typedef enum {
     LMIconGlobe, LMIconArrowUpLeft,
     LMIconMail, LMIconPhone, LMIconBuilding, LMIconEdit,
     LMIconCalendar, LMIconSend, LMIconTag, LMIconUpdates, LMIconChip,
-    LMIconTerminal
+    LMIconTerminal, LMIconArrowBack, LMIconArrowForward
 } LMIcon;
 
 static inline NSBezierPath *LMIconPath(LMIcon icon, NSRect rect, BOOL rtl) {
@@ -34,6 +34,10 @@ static inline NSBezierPath *LMIconPath(LMIcon icon, NSRect rect, BOOL rtl) {
         case LMIconBack: LM_MOVE(13,4); LM_LINE(7,10); LM_LINE(13,16); break;
         case LMIconForward: case LMIconChevron:
             LM_MOVE(7,4); LM_LINE(13,10); LM_LINE(7,16); break;
+        case LMIconArrowBack:
+            LM_MOVE(9,4); LM_LINE(3,10); LM_LINE(9,16); LM_MOVE(3,10); LM_LINE(17,10); break;
+        case LMIconArrowForward:
+            LM_MOVE(11,4); LM_LINE(17,10); LM_LINE(11,16); LM_MOVE(17,10); LM_LINE(3,10); break;
         case LMIconUp:
             LM_MOVE(4,9); LM_LINE(10,3); LM_LINE(16,9); LM_MOVE(10,3); LM_LINE(10,17); break;
         case LMIconHome:
@@ -250,6 +254,7 @@ static inline NSBezierPath *LMIconPath(LMIcon icon, NSRect rect, BOOL rtl) {
 #undef LM_OVAL
 #undef LM_CURVE
     BOOL mirror = rtl && (icon == LMIconBack || icon == LMIconForward ||
+        icon == LMIconArrowBack || icon == LMIconArrowForward ||
         icon == LMIconChevron || icon == LMIconSidebarTrailing || icon == LMIconList ||
         icon == LMIconSliders || icon == LMIconSend);
     CGFloat scale = MIN(NSWidth(rect),NSHeight(rect)) / LMSizeIcon;
@@ -293,6 +298,7 @@ static inline void LMDrawAnimatedIcon(LMIcon icon, NSRect rect, NSColor *ink,
     CGFloat scale = MIN(NSWidth(rect), NSHeight(rect)) / LMSizeIcon;
     CGFloat strokeW = LMStrokeIcon * scale;
     BOOL mirror = rtl && (icon == LMIconBack || icon == LMIconForward ||
+        icon == LMIconArrowBack || icon == LMIconArrowForward ||
         icon == LMIconChevron || icon == LMIconSidebarTrailing || icon == LMIconList ||
         icon == LMIconSliders || icon == LMIconSend);
 
