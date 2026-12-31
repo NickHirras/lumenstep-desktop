@@ -1,0 +1,93 @@
+--- a/include/labwc.h
++++ b/include/labwc.h
+@@ -79,4 +79,6 @@
+ 	bool is_tablet_switch;
+ 	bool tablet_switch_on;
++	bool fold_checked, fold_internal, fold_blocked;
++	uint32_t fold_restore;
+ 	struct wl_list link; /* seat.inputs */
+ };
+@@ -606,4 +608,5 @@
+ void lumen_tablet_init(struct server *server);
+ void lumen_tablet_finish(struct server *server);
++void lumen_fold_cancel_contacts(struct seat *seat);
+ void lumen_tablet_devices_changed(struct server *server);
+ void lumen_tablet_note_touch(struct server *server, bool non_osk);
+--- a/src/seat.c
++++ b/src/seat.c
+@@ -1,3 +1,4 @@
+ // SPDX-License-Identifier: GPL-2.0-only
++#define _GNU_SOURCE
+ #include <assert.h>
+ #include <stdbool.h>
+@@ -263,5 +264,10 @@
+ 	} else {
+ 		wlr_log(WLR_INFO, "send events mode configured");
+-		libinput_device_config_send_events_set_mode(libinput_dev, dc->send_events_mode);
++		if (input->fold_blocked) {
++			/* Apply the latest preference when the deck is usable again. */
++			input->fold_restore = dc->send_events_mode;
++		} else {
++			libinput_device_config_send_events_set_mode(libinput_dev, dc->send_events_mode);
++		}
+ 	}
+ 
+--- a/src/input/touch.c
++++ b/src/input/touch.c
+@@ -18,5 +18,5 @@
+ /* Holds layout -> surface offsets to report motion events in relative coords */
+ struct touch_point {
+-	bool divider;
++	bool divider, fold_internal;
+ 	int32_t touch_id;
+ 	uint32_t x_offset;
+@@ -213,4 +213,6 @@
+ 			event->x, event->y, &x_offset, &y_offset);
+ 	lumen_dock_outside_press(seat->server, touch_point->surface);
++	struct input *input = event->touch->base.data;
++	touch_point->fold_internal = input && input->fold_internal;
+ 	touch_point->touch_id = event->touch_id;
+ 	touch_point->x_offset = x_offset;
+@@ -335,4 +337,42 @@
+ }
+ 
++/* Cancel the contacts already on the screen. Late motion and lift will
++ * find no point. A new touch or pen stroke can start immediately. */
++void
++lumen_fold_cancel_contacts(struct seat *seat)
++{
++	if (edge.down.touch) {
++		struct input *input = edge.down.touch->base.data;
++		if (input && input->fold_internal) edge_cancel();
++	}
++	struct touch_point *point, *tmp;
++	wl_list_for_each_safe(point, tmp, &seat->touch_points, link) {
++		if (!point->fold_internal) continue;
++		if (point->divider) {
++			tile_touch_end(seat->server, 0, true);
++		} else {
++			struct wlr_drag *drag = touch_get_drag(seat, point->touch_id);
++			if (drag && drag->source) wlr_data_source_destroy(drag->source);
++			struct wlr_touch_point *p = wlr_seat_touch_get_point(seat->seat, point->touch_id);
++			if (p) wlr_seat_touch_notify_cancel(seat->seat, p->client);
++			if (!point->surface || point->surface == seat->pressed.surface) {
++				if (seat->server->grabbed_view) interactive_cancel(seat->server->grabbed_view);
++				seat_reset_pressed(seat);
++			}
++			if (!point->surface) {
++				/* Balance pointer emulation without running a click binding. */
++				if (!lab_set_contains(&seat->bound_buttons, BTN_LEFT)) {
++					wlr_seat_pointer_notify_button(seat->seat, 0, BTN_LEFT,
++						WL_POINTER_BUTTON_STATE_RELEASED);
++					wlr_seat_pointer_notify_frame(seat->seat);
++				}
++				cursor_finish_button_release(seat, BTN_LEFT);
++			}
++		}
++		wl_list_remove(&point->link);
++		zfree(point);
++	}
++}
++
+ static void
+ handle_touch_cancel(struct wl_listener *listener, void *data)

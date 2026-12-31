@@ -1,0 +1,40 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+# Run both compositors with stand-in devices. No access to host IIO or input.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+out=$PWD/build/fold-input
+mkdir -p "$out"
+image=${LUMEN_LABWC_IMAGE:-localhost/lumen-labwc}
+podman run --rm --network none --security-opt mask=/sys/bus/iio \
+    -v "$PWD/desktop:/desktop:ro" -v "$out:/results" "$image" bash -ec '
+    bash /desktop/fold-posture-test
+    gcc -shared -fPIC -Wall -Wextra -Werror -DWLR_USE_UNSTABLE \
+        $(pkg-config --cflags wlroots-0.18 wayland-server) -o /tmp/fold.so /desktop/fold-input-test.c -ldl
+    export XDG_RUNTIME_DIR=/tmp/runtime HOME=/tmp WLR_BACKENDS=headless WLR_RENDERER=pixman
+    export WLR_HEADLESS_OUTPUTS=1 LUMEN_SESSION=1
+    mkdir -m700 "$XDG_RUNTIME_DIR" /etc/libinput
+    cp -r /desktop/config /tmp/config
+    file=/etc/libinput/local-overrides.quirks
+    run() {
+        log="/results/$1-$2.log"
+        timeout 8 env LD_PRELOAD=/tmp/fold.so "/out/labwc-$1" -C /tmp/config >"$log" 2>&1 &&
+            grep "^PASS:" "$log" || { tail -30 "$log"; exit 1; }
+    }
+    for type in native xwayland; do
+        rm -f "$file"
+        run "$type" missing
+        cat >"$file" <<END
+[Built-in remapper]
+MatchUdevType=keyboard
+MatchName=keyd virtual keyboard
+MatchVendor=0x0FAC
+MatchProduct=0x0ADE
+AttrKeyboardIntegration=internal
+END
+        EXPECT_INTERNAL=1 run "$type" internal
+        echo -e "[Second]\nMatchName=keyd*\nAttrKeyboardIntegration=external" >>"$file"
+        run "$type" conflicting
+        sed -i "/Second/,$ d; s/0x0ADE/0x0A00/" "$file"
+        run "$type" wrong-id
+    done'

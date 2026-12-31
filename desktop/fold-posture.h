@@ -23,6 +23,7 @@ enum {
 	LUMEN_FOLD_ENTER_DEGREES = 200,
 	LUMEN_FOLD_LEAVE_DEGREES = 160,
 	LUMEN_FOLD_SAMPLE_MS = 50,
+	LUMEN_FOLD_IDLE_MS = 250,
 	LUMEN_FOLD_HEARTBEAT_MS = 100,
 	LUMEN_FOLD_STALE_MS = 200,
 	LUMEN_FOLD_REOPEN_MS = 120,
@@ -41,6 +42,7 @@ struct lumen_fold_posture {
 	struct wl_event_source *reader;
 	int reader_fd;
 	void (*changed)(void *, bool);
+	void (*reopening)(void *);
 	void *data;
 	uint64_t angle_until;
 	uint64_t reopen_at;
@@ -73,6 +75,7 @@ lumen_fold_update(struct lumen_fold_posture *posture, uint64_t now)
 	} else {
 		if (!posture->reopen_at) {
 			posture->reopen_at = now + LUMEN_FOLD_REOPEN_MS;
+			if (posture->reopening) posture->reopening(posture->data);
 		}
 		if (now < posture->reopen_at) {
 			suppress = true;
@@ -98,7 +101,8 @@ lumen_fold_apply_sample(struct lumen_fold_posture *posture, struct lumen_fold_sa
 	if (sample.angle != LUMEN_FOLD_UNKNOWN && sample.at <= now
 			&& now - sample.at < LUMEN_FOLD_STALE_MS) {
 		posture->angle_holds = sample.angle == LUMEN_FOLD_CLOSED
-			|| (posture->angle_holds && now < posture->angle_until);
+			|| (posture->angle_holds && now < posture->angle_until)
+			|| (posture->reopen_at && sample.angle == LUMEN_FOLD_BAND);
 		posture->angle = sample.angle;
 		posture->angle_until = sample.at + LUMEN_FOLD_STALE_MS;
 	}
@@ -119,6 +123,11 @@ lumen_fold_posture_switch(struct lumen_fold_posture *posture, bool available, bo
 	bool switch_on = available && on;
 	if (posture->timer && posture->switch_on != switch_on) {
 		posture->switch_on = switch_on;
+		/* The switch alone holds the deck off. Sleep until it opens,
+		 * then request a fresh angle during the reopening guard. */
+		if (posture->reader) {
+			send(posture->reader_fd, &switch_on, sizeof(switch_on), MSG_NOSIGNAL);
+		}
 		lumen_fold_update(posture, lumen_fold_clock());
 	}
 }
@@ -201,19 +210,26 @@ lumen_fold_read_sensor(void *data)
 {
 	struct lumen_fold_reader reader = *(struct lumen_fold_reader *)data;
 	free(data);
-	struct pollfd peer = { .fd = reader.socket };
+	struct pollfd peer = { .fd = reader.socket, .events = POLLIN };
 	struct lumen_fold_sample sent = { 0 };
 	int device = -1;
 	int delay = 0;
 	/* Give the built-in driver a short window to appear at session startup. */
 	int startup_attempts = 3;
+	int previous = -1;
+	uint64_t moving_until = 0;
 	for (;;) {
 		int result = poll(&peer, 1, delay);
 		if (result < 0 && errno == EINTR) {
 			continue;
 		}
 		if (result != 0) {
-			break;
+			bool paused;
+			if (result < 0 || recv(reader.socket, &paused, sizeof(paused), 0) != sizeof(paused))
+				break;
+			delay = paused ? -1 : 0;
+			sent = (struct lumen_fold_sample){ 0 };
+			continue;
 		}
 		if (device < 0) {
 			device = lumen_fold_find_sensor(reader.root);
@@ -226,7 +242,7 @@ lumen_fold_read_sensor(void *data)
 			}
 			startup_attempts = 0;
 		}
-		delay = LUMEN_FOLD_SAMPLE_MS;
+		delay = LUMEN_FOLD_IDLE_MS;
 		struct lumen_fold_sample sample = { .at = lumen_fold_clock() };
 		char value[32];
 		ssize_t count = lumen_fold_read_at(device, "in_angl_raw", value, sizeof(value));
@@ -243,6 +259,14 @@ lumen_fold_read_sensor(void *data)
 		if (sample.angle == LUMEN_FOLD_UNKNOWN) {
 			continue;
 		}
+		/* A stationary laptop needs no compositor wakeups. Sample faster
+		 * near the threshold or while moving through it. */
+		int degrees = atoi(value);
+		if (previous >= 0 && abs(degrees - previous) >= 3)
+			moving_until = sample.at + 750;
+		previous = degrees;
+		if (sample.angle != LUMEN_FOLD_OPEN || sample.at < moving_until)
+			delay = LUMEN_FOLD_SAMPLE_MS;
 		/* Send changes immediately. At rest only a potentially folded reading needs renewal. */
 		if (sample.angle != sent.angle || (sample.angle != LUMEN_FOLD_OPEN
 				&& sample.at - sent.at >= LUMEN_FOLD_HEARTBEAT_MS)) {
@@ -332,16 +356,9 @@ lumen_fold_posture_init_at(struct lumen_fold_posture *posture, struct wl_event_l
 {
 	*posture = (struct lumen_fold_posture){ .changed = changed, .data = data };
 	posture->timer = wl_event_loop_add_timer(loop, lumen_fold_timeout, posture);
-	if (posture->timer) {
+	if (posture->timer && root) {
 		lumen_fold_start_reader(posture, loop, root);
 	}
-}
-
-static inline void
-lumen_fold_posture_init(struct lumen_fold_posture *posture, struct wl_event_loop *loop,
-	void (*changed)(void *, bool), void *data)
-{
-	lumen_fold_posture_init_at(posture, loop, changed, data, "/sys/bus/iio/devices");
 }
 
 static void

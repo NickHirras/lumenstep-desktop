@@ -30,6 +30,8 @@
 #include <wlr/types/wlr_output.h>
 
 #include "layers.h"
+#include "fold-input.h"
+#include "fold-posture.h"
 
 #define LUMEN_TABLET_MAX_CLIENTS 8
 #define LUMEN_TABLET_RX_MAX 1024
@@ -50,6 +52,8 @@ static struct {
 	char state_path[PATH_MAX];
 	char *last_json;
 
+	struct lumen_fold_posture posture;
+	bool watching, suppress;
 	bool has_touch;
 	bool has_tablet_switch;
 	bool tablet_mode;
@@ -143,7 +147,7 @@ lumen_tablet_refresh_counts(struct server *server)
 			struct keyboard *kb = (struct keyboard *)input;
 			if (!kb->is_virtual) {
 				phys_kb++;
-				if (lumen_tablet_types_text(input->wlr_input_device)) {
+				if (!input->fold_blocked && lumen_tablet_types_text(input->wlr_input_device)) {
 					typing_kb++;
 				}
 			}
@@ -309,9 +313,57 @@ lumen_tablet_dismiss_keyboard(struct server *server)
 	lumen_tablet_publish(server);
 }
 
+/* Folding affects input only. Leave the physical tablet switch, the
+ * shell's policy and the test override independent of the hinge angle. */
+static void
+fold_cancel(void *data)
+{
+	struct server *server = data;
+	lumen_fold_cancel_contacts(&server->seat);
+}
+
+static void
+fold_changed(void *data, bool suppress)
+{
+	struct server *server = data;
+	g_tab.suppress = suppress;
+	struct input *input;
+	wl_list_for_each(input, &server->seat.inputs, link)
+		fold_set_input(input, suppress);
+	if (suppress) fold_cancel(server);
+	lumen_tablet_publish(server);
+}
+
 void
 lumen_tablet_devices_changed(struct server *server)
 {
+	if (!g_tab.server || !getenv("LUMEN_SESSION")) return;
+	bool had_switch = g_tab.has_tablet_switch;
+	lumen_tablet_refresh_counts(server);
+	struct input *input;
+	wl_list_for_each(input, &server->seat.inputs, link) {
+		if (input->fold_checked) continue;
+		input->fold_checked = true;
+		if (!wlr_input_device_is_libinput(input->wlr_input_device)) continue;
+		if (!g_tab.watching) {
+			g_tab.watching = true;
+			lumen_fold_posture_init_at(&g_tab.posture, server->wl_event_loop, fold_changed, server, NULL);
+			g_tab.posture.reopening = fold_cancel;
+		}
+		input->fold_internal = fold_device(input->wlr_input_device);
+		fold_set_input(input, g_tab.suppress);
+	}
+	if (g_tab.watching && g_tab.posture.timer) {
+		if (!had_switch && g_tab.has_tablet_switch && server->session
+				&& getenv("LUMEN_INSTALLED") && !getenv("WLR_BACKENDS")) {
+			lumen_fold_start_reader(&g_tab.posture, server->wl_event_loop, "/sys/bus/iio/devices");
+		} else if (had_switch && !g_tab.has_tablet_switch) {
+			lumen_fold_stop_reader(&g_tab.posture);
+			g_tab.posture.angle_until = 0;
+			lumen_fold_update(&g_tab.posture, lumen_fold_clock());
+		}
+		lumen_fold_posture_switch(&g_tab.posture, g_tab.has_tablet_switch, g_tab.tablet_mode);
+	}
 	lumen_tablet_publish(server);
 }
 
@@ -570,6 +622,8 @@ void
 lumen_tablet_finish(struct server *server)
 {
 	(void)server;
+	g_tab.server = NULL;
+	if (g_tab.watching) lumen_fold_posture_finish(&g_tab.posture);
 	for (int i = 0; i < LUMEN_TABLET_MAX_CLIENTS; i++) {
 		lumen_tablet_drop_client(&g_tab.clients[i]);
 	}

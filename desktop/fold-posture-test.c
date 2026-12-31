@@ -9,6 +9,7 @@
 #include <unistd.h>
 
 static atomic_bool stall_reads, read_stalled;
+static atomic_uint reads;
 
 static ssize_t
 fixture_read(int fd, void *value, size_t size)
@@ -20,6 +21,7 @@ fixture_read(int fd, void *value, size_t size)
 			nanosleep(&pause, NULL);
 		}
 	}
+	atomic_fetch_add(&reads, 1);
 	return read(fd, value, size);
 }
 
@@ -118,6 +120,10 @@ test_angle(struct wl_event_loop *loop, const char *root)
 	assert(posture.reader && fcntl(posture.reader_fd, F_GETFD) == FD_CLOEXEC);
 	await_angle(loop, &posture, LUMEN_FOLD_OPEN, 500);
 	assert(changes.count == 0);
+	unsigned before = atomic_load(&reads);
+	dispatch_for(loop, 1050);
+	unsigned idle = atomic_load(&reads) - before;
+	assert(idle <= 5 && idle >= 2);
 	write_attribute(sensor, "in_angl_raw", "199\n");
 	await_angle(loop, &posture, LUMEN_FOLD_BAND, 500);
 	assert(changes.count == 0);
@@ -144,7 +150,11 @@ test_angle(struct wl_event_loop *loop, const char *root)
 	await_angle(loop, &posture, LUMEN_FOLD_CLOSED, 500);
 	lumen_fold_posture_switch(&posture, true, true);
 	write_attribute(sensor, "in_angl_raw", "500\n");
-	dispatch_for(loop, 350);
+	dispatch_for(loop, 100);
+	before = atomic_load(&reads);
+	dispatch_for(loop, 1050);
+	assert(atomic_load(&reads) == before);
+	printf("Idle angle reads over 1.05 s: laptop %u, folded 0.\n", idle);
 	assert(changes.count == 3 && changes.suppressed);
 	lumen_fold_posture_switch(&posture, false, false);
 	dispatch_for(loop, 145);
@@ -152,7 +162,7 @@ test_angle(struct wl_event_loop *loop, const char *root)
 
 	/* A removed attribute ages out while the sampler looks for its replacement. */
 	write_attribute(sensor, "in_angl_raw", "360\n");
-	dispatch_for(loop, 125);
+	dispatch_for(loop, 325);
 	assert(changes.count == 5 && changes.suppressed);
 	char angle_path[PATH_MAX];
 	assert(snprintf(angle_path, sizeof(angle_path), "%s/in_angl_raw", sensor) < (int)sizeof(angle_path));
