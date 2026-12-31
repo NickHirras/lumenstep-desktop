@@ -16,7 +16,7 @@ lazy.later(
     'personal_apps', 'app_author', 'app_builder_backend',
     'airplay_mirroring', 'airplay_playback', 'cast_streaming', 'casting_crypto', 'casting_protocols', 'casting_media',
     'local_models', 'local_runtime', 'local_backends', 'local_ryzen', 'local_metrics', 'system_info', 'hardware_report',
-    'account_formats', 'region_formats', 'user_profile',
+    'crash_reports', 'account_formats', 'region_formats', 'user_profile',
     'configparser', 'defusedxml.ElementTree', 'http.client', 'http.server', 'ipaddress', 'plistlib', 'sqlite3',
     'urllib.request', 'wave')
 import gi
@@ -297,12 +297,26 @@ class MonitorView:
         self.monitor.disconnect(self.geometry_handler)
 
 
+def _crash_reports_configured():
+    override = os.environ.get('LUMEN_CRASH_REPORTS_CONFIG', '')
+    if override:
+        path = Path(override)
+    else:
+        cfg = os.environ.get('XDG_CONFIG_HOME', '')
+        base = Path(cfg) if cfg and os.path.isabs(cfg) else (Path.home() / '.config')
+        path = base / 'lumenstep-crash-reports.json'
+    return path.is_file() or bool(os.environ.get('LUMEN_SENTRY_SHELL_DSN'))
+
+
 class Desktop:
     mcp, assistant, widgets = Behind(), Behind(), Behind()
     personal = PERSONAL
 
     def __init__(self):
         _install_css()
+        if _crash_reports_configured():
+            import crash_reports
+            crash_reports.configure()
         self.restart = is_restart()
         self.leaving = SessionExit(self, PERSONAL, SEAT, INSTALLED)
         os.environ.pop('LUMEN_SHELL_RESTART', None)
@@ -899,12 +913,29 @@ class Desktop:
                 f'org.lumenstep.{application_package(name)}.desktop',
                 args=args, token=startup_id, restore_env=restore_env):
             return False
-        proc = spawn_app(name, argv, args, restore_env, startup_id, already_running)
+        proc_ctx = nullcontext()
+        if _crash_reports_configured():
+            import crash_reports
+            proc_ctx = crash_reports.trace('desktop.app.launch', name)
+        with proc_ctx:
+            proc = spawn_app(name, argv, args, restore_env, startup_id, already_running)
         if name not in self.apps or self.apps[name].poll() is not None:
             self.apps[name] = proc
-            watch_exit(proc, lambda: self.tick())
+            watch_exit(proc, lambda p=proc, app=name: self._on_app_exit(app, p))
         self.redraw_app(name)
         return False
+
+    def _on_app_exit(self, name, proc):
+        self.report_crash(name, proc.poll(), OUT / f'{name}.log')
+        self.tick()
+
+    def report_crash(self, name, returncode, log_path=None):
+        if returncode is None or returncode == 0 or not _crash_reports_configured():
+            return
+        import crash_reports
+        if not crash_reports.is_enabled():
+            return
+        self.wall_pool.submit(crash_reports.report_native_exit, name, returncode, log_path=log_path)
 
     def exercise(self):
         if 'LUMEN_VIDEO' in os.environ:
@@ -945,6 +976,9 @@ def main():
         if desktop.wallpaper_warmer is not None:
             desktop.wallpaper_warmer.terminate()
         desktop.layers.stop()
+        if _crash_reports_configured() and 'crash_reports' in sys.modules:
+            import crash_reports
+            crash_reports.flush(timeout=0.8)
     if TEST:
         if desktop.layers.had_failure:
             (OUT / 'passed').unlink(missing_ok=True)

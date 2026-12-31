@@ -508,8 +508,11 @@ class NativeLayers:
         self.recovering = True
         if capture := getattr(self.desktop, 'capture', None):
             capture.restore_privacy()
+        rc = self.process.poll() if self.process is not None else None
         self.generation += 1
         self._stop_helper()
+        if rc is not None and rc != 0 and hasattr(self.desktop, 'report_crash'):
+            self.desktop.report_crash('LumenShell', rc)
         self._reset_for_recovery()
         self._schedule_restart('renderer exited or stopped responding')
         return False

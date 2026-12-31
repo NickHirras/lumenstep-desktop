@@ -41,6 +41,7 @@ import local_runtime
 import user_profile
 import system_info
 import hardware_report
+import crash_reports
 from online_accounts import OnlineAccounts
 from preferences import RESTORE_MODES, SIZES, is_default_setting_key
 from session_restore import CHECKPOINT_SECONDS
@@ -2234,6 +2235,7 @@ class Settings:
                     bluetooth=bt_snap,
                     printers=self.printer_service.snapshot() if getattr(self, 'printer_service', None) is not None else {},
                     recent=recent_settings,
+                    crashReports=crash_reports.snapshot(),
                     demo=sorted(self.desktop.capture.demo.selected),
                     continuity=self.continuity_service.snapshot() if getattr(self, 'continuity_service', None) is not None else {},
                     casting=self.casting_service.snapshot() if getattr(self, 'casting_service', None) is not None else {},
@@ -2718,6 +2720,8 @@ class Settings:
             return {key: key[5:] in self.desktop.capture.demo.selected}
         if key in RECENT_SETTINGS:
             return {key: recent_history.recent_preferences()[RECENT_SETTINGS[key]]}
+        if key == 'crashReports.enabled':
+            return {key: int(bool(crash_reports.is_enabled()))}
         if key in ('mode', 'schedule', 'accent', 'tint', 'resetTheme'):
             state = self.appearance.state
             return {'mode': A.VALID_MODES.index(state['mode']),
@@ -2848,6 +2852,11 @@ class Settings:
         a = self.appearance
         if key.startswith('demo.'):
             self.desktop.capture.demo.configure(key[5:], value)
+        elif key == 'crashReports.enabled':
+            if type(value) not in (int, bool) or value not in (0, 1):
+                raise ValueError()
+            if not crash_reports.set_enabled(bool(value)):
+                raise OSError()
         elif key in RECENT_SETTINGS:
             name = RECENT_SETTINGS[key]
             if name == 'enabled':
@@ -3491,6 +3500,7 @@ class Settings:
                 'recent.add': 'Could not exclude that folder. Choose an available folder and try again.',
                 'recent.remove': 'Could not remove that folder from exclusions. Try again.',
                 'recent.clear': 'Could not clear recent file history. Try again.',
+                'crashReports.enabled': 'Could not change automatic crash reports. Try again.',
                 'accent': 'Use six hexadecimal digits, for example #1766D8.',
                 'schedule': 'Use 24-hour times from 00:00 to 23:59.',
             }.get(key, 'Could not apply this setting. Check the value and availability.')

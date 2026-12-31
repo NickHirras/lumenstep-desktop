@@ -8,6 +8,7 @@
 #include <dirent.h>
 #include <dlfcn.h>
 #include <errno.h>
+#include <execinfo.h>
 #include <limits.h>
 #include <spawn.h>
 #include <sys/inotify.h>
@@ -4950,9 +4951,80 @@ static BOOL lmIsInput(NSEvent *event) {
 - (Class)openPanelClass { return [LMOpenPanel class]; }
 - (Class)savePanelClass { return [LMSavePanel class]; }
 
+static NSUncaughtExceptionHandler *lmPreviousExceptionHandler = NULL;
+
+static void lmWriteLiteral(int fd, const char *s) {
+    if (!s) return;
+    size_t len = strlen(s), off = 0;
+    while (off < len) {
+        ssize_t n = write(fd, s + off, len - off);
+        if (n <= 0) break;
+        off += (size_t)n;
+    }
+}
+
+static void lmWriteSignalNumber(int fd, int sig) {
+    char buf[16];
+    int i = (int)sizeof(buf) - 1;
+    buf[i] = '\0';
+    unsigned int v = sig < 0 ? (unsigned int)(-sig) : (unsigned int)sig;
+    do {
+        buf[--i] = (char)('0' + (v % 10u));
+        v /= 10u;
+    } while (v && i > 1);
+    if (sig < 0) buf[--i] = '-';
+    lmWriteLiteral(fd, buf + i);
+}
+
+static void lmCrashSignalHandler(int sig) {
+    void *frames[48];
+    lmWriteLiteral(STDERR_FILENO, "\n=== LUMEN_NATIVE_CRASH signal=");
+    lmWriteSignalNumber(STDERR_FILENO, sig);
+    lmWriteLiteral(STDERR_FILENO, " ===\n");
+    int count = backtrace(frames, 48);
+    if (count > 0) backtrace_symbols_fd(frames, count, STDERR_FILENO);
+    lmWriteLiteral(STDERR_FILENO, "=== END_LUMEN_NATIVE_CRASH ===\n");
+    raise(sig);
+}
+
+static void lmUncaughtExceptionHandler(NSException *exception) {
+    void *frames[48];
+    const char *name = [[exception name] UTF8String];
+    lmWriteLiteral(STDERR_FILENO, "\n=== LUMEN_NATIVE_EXCEPTION name=");
+    lmWriteLiteral(STDERR_FILENO, (name && *name) ? name : "NSException");
+    lmWriteLiteral(STDERR_FILENO, " ===\n");
+    int count = backtrace(frames, 48);
+    if (count > 0) backtrace_symbols_fd(frames, count, STDERR_FILENO);
+    lmWriteLiteral(STDERR_FILENO, "=== END_LUMEN_NATIVE_CRASH ===\n");
+    if (lmPreviousExceptionHandler && lmPreviousExceptionHandler != lmUncaughtExceptionHandler) {
+        lmPreviousExceptionHandler(exception);
+    }
+}
+
+static void lmInstallCrashBacktraceOnce(void) {
+    static int installed = 0;
+    if (installed || geteuid() < 1000) return;
+    installed = 1;
+    static const int signals[] = { SIGSEGV, SIGABRT, SIGILL, SIGFPE, SIGBUS };
+    for (size_t i = 0; i < sizeof(signals) / sizeof(signals[0]); i++) {
+        struct sigaction sa;
+        memset(&sa, 0, sizeof(sa));
+        sa.sa_handler = lmCrashSignalHandler;
+        sigemptyset(&sa.sa_mask);
+        sa.sa_flags = SA_RESETHAND | SA_NODEFER;
+        sigaction(signals[i], &sa, NULL);
+    }
+    NSUncaughtExceptionHandler *prev = NSGetUncaughtExceptionHandler();
+    if (prev != lmUncaughtExceptionHandler) {
+        lmPreviousExceptionHandler = prev;
+        NSSetUncaughtExceptionHandler(lmUncaughtExceptionHandler);
+    }
+}
+
 - (id)initWithBundle:(NSBundle *)bundle {
     self = [super initWithBundle:bundle];
     if (!self) return nil;
+    lmInstallCrashBacktraceOnce();
     appearance = applicationAppearance();
     hasAppearance = YES;
     changes = -1;

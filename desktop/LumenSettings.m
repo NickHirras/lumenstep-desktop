@@ -130,8 +130,8 @@ static const SettingsPage settingsPages[] = {
     {12, System, @"Notifications", @"Choose how apps reach you on the panel and in history", @"alerts do not disturb bell silent"},
     {21, System, @"Clock & Region", @"Set your time zone, regional formats and place",
      @"clock time format 12-hour 24-hour 12h 24h am/pm military time zone timezone date travel location weather"},
-    {19, System, @"Privacy", @"Manage file history and what to show in recordings",
-     @"privacy recent files history remember retention exclude private folders clear forget demo recording"},
+    {19, System, @"Privacy", @"Manage file history, crash reports and what to show in recordings",
+     @"privacy recent files history remember retention exclude private folders clear forget demo recording crash reports diagnostics telemetry sentry stack trace"},
     {6, System, @"Power", @"Battery, brightness, power mode and when to suspend",
      @"battery suspend brightness lid sleep backlight energy saver performance balanced low stay awake caffeine health charge limit keyboard display off timers"},
     {2, System, @"Sign-In & Lock Screen", @"Choose how your session starts, locks and resumes",
@@ -256,6 +256,8 @@ static const Destination destinations[]={
     {19,@"recent.days",@"Keep history for",@"recent files history retention days forever"},
     {19,@"recent.add",@"Add Excluded Folder…",@"recent files history private folders exclusion ignore"},
     {19,@"recent.clear",@"Clear Recent Files…",@"recent files history erase forget delete"},
+    {19,@"crashReports.enabled",@"Automatic crash reports",@"crash reports diagnostics telemetry errors sentry bug stack trace performance tracing"},
+    {19,@"crashReports.review",@"Review What Is Sent…",@"crash reports diagnostics telemetry preview example inspect sentry"},
     {4,@"mode.1",@"Dark mode",@"light automatic appearance"},
     {4,@"light",@"Light and dark start times",@"automatic schedule sunrise sunset night 24-hour"},
     {4,@"custom",@"Accent color",@"custom hex colour wheel picker eyedropper sample"},
@@ -2345,6 +2347,7 @@ static NSString *refusalReason(NSString *result, NSString *unavailable) {
 - (void)changeTimeZone;
 - (void)hardwareReportRows;
 - (void)reviewHardwareReport;
+- (void)reviewCrashReports;
 - (NSString *)computerNameNote;
 - (void)computerNameRow;
 - (void)changeComputerName;
@@ -5514,6 +5517,7 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
     if ([key isEqual:@"timeZone.change"]) { [self changeTimeZone]; return; }
     if ([key isEqual:@"computerName.change"]) { [self changeComputerName]; return; }
     if ([key isEqual:@"formats.change"]) { [self changeFormats]; return; }
+    if ([key isEqual:@"crashReports.review"]) { [self reviewCrashReports]; return; }
     if ([key isEqual:@"user.camera"]) { [self takePhoto]; return; }
     if ([key isEqual:@"user.password"]) { [self changePassword]; return; }
     if ([key isEqual:@"recent.days"]) {
@@ -8122,6 +8126,32 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
             key:@"demo.assistant" on:[demo containsObject:@"assistant"]];
     [self check:@"Personal widgets" detail:@"Notes, calendar events and personal cards on the desktop"
             key:@"demo.widgets" on:[demo containsObject:@"widgets"]];
+
+    NSDictionary *crashes=field(state,@"crashReports");
+    if (crashes) {
+        [self heading:@"Diagnostics & Crash Reports"];
+        [self check:@"Automatic crash reports"
+             detail:@"Sends crash stack traces and a 10% sample of desktop timing to the LumenStep project through Sentry. File paths, document names and account details are removed first."
+                key:@"crashReports.enabled" on:number(crashes,@"enabled")];
+        if ([text(crashes,@"preview") length]) {
+            [self buttons:[NSArray arrayWithObject:[self button:@"Review What Is Sent…" key:@"crashReports.review"]]];
+        }
+    }
+}
+- (void)reviewCrashReports {
+    NSString *words=text(field(state,@"crashReports"),@"preview");
+    if (decision || sheet || pairingSheet || ![words length]) return;
+    LMReview *asked=[LMReview presentIn:[self window] header:0 title:@"What Crash Reports Include"
+        explanation:@"When automatic crash reports are on, LumenStep sends only technical crash traces and occasional timing samples like this one through Sentry. Your files, account name and computer name are never included."
+        confirm:nil target:self action:@selector(crashReportsPreviewClosed:)];
+    if (!asked) return;
+    decision=[[NSArray alloc] initWithObjects:@"crashReports.review",nil];
+    [asked setDocument:words];
+    [asked setTextScale:scale touch:[self byTouch] rightToLeft:rtl];
+}
+- (void)crashReportsPreviewClosed:(LMReview *)asked {
+    (void)asked;
+    [decision release]; decision=nil;
 }
 - (void)castingPage {
     NSDictionary *info=field(state,@"casting");
