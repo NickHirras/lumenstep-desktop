@@ -171,6 +171,7 @@ class NativeLayersSleepResumeUnitTests(unittest.TestCase):
             'NativeLauncher',
             side_effect=lambda layers: types.SimpleNamespace(
                 dock=MagicMock(),
+                keyboard_depth={},
                 close_menu=MagicMock(),
                 close_stack=MagicMock(),
                 dispatch=MagicMock(),
