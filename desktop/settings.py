@@ -2806,6 +2806,7 @@ class Settings:
             result = dict(folioMessage='', folioDraft={}, folioSelected='', folioImport='')
             if action in ('apply', 'restore'):
                 pack = store.get(value)
+                result['fontFolder'] = store.font_folder(pack)
                 for mode in ('light', 'dark'):
                     self.desktop.gallery.validate(pack[mode]['wallpaper'])
                 if action == 'restore' and any(pack[m]['mono'] not in BUNDLED_MONOSPACE.values()
@@ -2813,7 +2814,8 @@ class Settings:
                     result['faces'] = monospace_faces()
                 return result, pack
             if action == 'share':
-                store.export(value['id'], value['path'])
+                store.export(value['id'], value['path'], fonts=value.get('fonts'),
+                             license_path=value.get('license'), confirmed=value.get('confirmed', False))
                 result.update(folioMessage='Folio exported.')
             if action == 'picture':
                 result.update(folioDraft=illustrated(dict(name=Path(value).stem, **store.picture(value))))
@@ -2842,12 +2844,14 @@ class Settings:
                             self.monospace.update(result['faces'])
                         if not hasattr(self, 'fonts'):
                             self.fonts = A.discover_font_families(Gtk.Label())
-                    self.appearance.choose(pack, action == 'restore')
+                    folder = result.pop('fontFolder')
+                    self.appearance.choose(pack, action == 'restore', folder)
                 if action != 'restore':
                     self.folio_state.update(result)
             except Exception as error:
+                from folio import FontError
                 print('Folio', action, type(error).__name__, flush=True)
-                self.folio_state.update(folioDraft={}, folioSelected='', folioMessage={
+                self.folio_state.update(folioDraft={}, folioSelected='', folioMessage=str(error) if isinstance(error, FontError) else {
                     'share': 'Could not export this Folio. Choose another file.',
                     'save': 'Check the name, pictures and colors. Text needs 4.5:1 contrast.',
                     'picture': 'Choose a readable picture.',
@@ -3256,6 +3260,7 @@ class Settings:
             self.terminal = updated
             self.note = 'Restart Terminal to apply its new font.'
         elif key == 'resetTheme':
+            a.switch_fonts(None, None)
             a.pack = a.variant = None
             a._state.pop('folio', None)
             a._state.pop('folioOverrides', None)
@@ -3774,9 +3779,35 @@ class ShellAppearance(A.AppearancePane):
             if self.personal:
                 A.save_config(self.config_path, self._state)
 
-    def choose(self, pack, restore):
+    font_folder = None
+
+    def switch_fonts(self, folder, pack):
+        if folder == self.font_folder:
+            return
+        from folio import activate_fonts
+        activate_fonts(folder)
+        self.font_folder = folder
+        owner = self.owner
+        owner.fonts = A.discover_font_families(Gtk.Label())
+        for face in getattr(self, 'temporary_faces', ()):
+            owner.monospace.pop(face, None)
+        self.temporary_faces = set()
+        if pack:
+            mono = {pack[mode]['mono'] for mode in ('light', 'dark')}
+            for entry in pack.get('fonts', []):
+                if entry['family'] not in owner.fonts:
+                    owner.fonts.append(entry['family'])
+                if entry['family'] in mono and entry['face'] not in owner.monospace:
+                    owner.monospace[entry['face']] = entry['family']
+                    self.temporary_faces.add(entry['face'])
+        if hasattr(owner, 'terminal') and owner.terminal['face'] not in owner.monospace:
+            owner.terminal = dict(owner.terminal, face=next(iter(owner.monospace)))
+            input_devices.write(TERMINAL, json.dumps(owner.terminal).encode())
+
+    def choose(self, pack, restore, folder=None):
         if restore and self._state.get('folio') != pack['id']:
             return
+        self.switch_fonts(folder, pack)
         self.pack = pack
         if not restore:
             self._state.update(folio=pack['id'], folioOverrides=[])
@@ -3812,6 +3843,7 @@ class ShellAppearance(A.AppearancePane):
             path = Path(os.environ['XDG_RUNTIME_DIR']) / 'lumen-folio'
             if self.variant:
                 roles = dict(surface=self.variant['surface'], ink=self.variant['ink'],
+                             fontSet=self.pack['id'] if self.font_folder else '',
                              font=self._state['font_family'], heading=self.variant['heading'])
                 A._atomic_write_bytes(path, json.dumps(roles).encode(), '.folio-')
             else:

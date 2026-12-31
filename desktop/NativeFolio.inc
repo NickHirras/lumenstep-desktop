@@ -8,6 +8,7 @@
     return [packs firstObject];
 }
 - (void)editFolio:(NSDictionary *)pack source:(NSString *)path {
+    folioSharing=folioPermission=NO;
     [folioEdit autorelease]; folioEdit=[pack mutableCopy];
     [folioImport autorelease]; folioImport=[path length] ? [path copy] : nil;
     folioDark=NO;
@@ -100,6 +101,23 @@
         }
     }
     NSDictionary *pack=[self selectedFolio];
+    if (folioSharing) {
+        [self heading:@"Share Folio"];
+        [self row:@"Theme" detail:text(pack,@"name")];
+        NSMutableOrderedSet *families=[NSMutableOrderedSet orderedSet];
+        for (NSString *side in words(@"light|dark"))
+            for (NSString *role in words(@"font|heading|mono"))
+                [families addObject:text(field(pack,side),role)];
+        [self row:@"Fonts" detail:[[families array] componentsJoinedByString:@", "]];
+        [self help:@"Share names only unless the licenses allow others to receive the font files. A license to use a font may not allow sharing it."];
+        [self check:@"I have permission to share these font files" key:@"folio.permission" on:folioPermission];
+        if (folioPermission)
+            [self help:@"Choose up to eight .ttf or .otf files, then one UTF-8 text file with all required copyright and license notices. Folio checks the files. You confirm the rights."];
+        [self buttons:[NSArray arrayWithObjects:[self button:@"Cancel" key:@"folio.cancel"],
+            [self button:folioPermission ? @"Choose Font Files…" : @"Share Names Only…" key:@"folio.export"],nil]];
+        [self help:text(state,@"folioMessage")];
+        return;
+    }
     [self heading:folioImport ? @"Install Folio" : folioEdit ? @"Customize Folio" : @"Folio"];
     if (!folioEdit) {
         NSString *active=@"";
@@ -121,6 +139,10 @@
         [self help:text(pack,@"description")];
         if (folioImport) {
             [self row:@"Creator" detail:text(pack,@"author")];
+            if ([field(pack,@"fonts") count]) {
+                [self row:@"Included fonts" detail:[[field(pack,@"fonts") valueForKey:@"face"] componentsJoinedByString:@", "]];
+                [self help:@"These fonts become available when you apply this Folio. Switching away removes them from the session font list. Reopen apps that still show the old fonts."];
+            }
             for (NSString *side in words(@"light|dark")) {
                 NSDictionary *v=field(pack,side);
                 [self row:[side capitalizedString] detail:[NSString stringWithFormat:@"%@ · %@ · %@",
@@ -153,12 +175,40 @@
         [self send:key value:copy]; return;
     }
     if ([k isEqual:@"share"]) {
+        folioSharing=YES; folioPermission=NO;
+        [self render]; [self focusControl:field(controls,@"folio.permission")]; return;
+    }
+    if ([k isEqual:@"permission"]) {
+        folioPermission=[(NSSwitch *)sender state]!=0;
+        [self render]; return;
+    }
+    if ([k isEqual:@"export"]) {
+        NSMutableDictionary *request=[NSMutableDictionary dictionaryWithObject:text(pack,@"id") forKey:@"id"];
+        if (folioPermission) {
+            NSOpenPanel *picker=[NSOpenPanel openPanel];
+            [picker setTitle:@"Choose Font Files"];
+            [picker setCanChooseFiles:YES]; [picker setCanChooseDirectories:NO];
+            [picker setAllowsMultipleSelection:YES]; [picker setNameFieldStringValue:@""];
+            if ([picker runModalForDirectory:NSHomeDirectory() file:nil types:words(@"ttf|otf")
+                     relativeToWindow:[self window]]!=NSOKButton) return;
+            [request setObject:[NSArray arrayWithArray:[picker filenames]] forKey:@"fonts"];
+            [picker setTitle:@"Choose Font Licenses and Copyright Notices"];
+            [picker setAllowsMultipleSelection:NO]; [picker setNameFieldStringValue:@""];
+            if ([picker runModalForDirectory:NSHomeDirectory() file:nil types:nil
+                     relativeToWindow:[self window]]!=NSOKButton) return;
+            [request setObject:[[picker filenames] firstObject] forKey:@"license"];
+            [request setObject:[NSNumber numberWithBool:YES] forKey:@"confirmed"];
+        }
         NSSavePanel *panel=[NSSavePanel savePanel];
         [panel setTitle:@"Share Folio"]; [panel setRequiredFileType:@"lumenfolio"];
         NSString *name=[text(pack,@"name") stringByReplacingOccurrencesOfString:@"/" withString:@"-"];
         if ([panel runModalForDirectory:NSHomeDirectory() file:[name stringByAppendingPathExtension:@"lumenfolio"]
-                relativeToWindow:[self window]]==NSOKButton)
-            [self send:key value:[NSDictionary dictionaryWithObjectsAndKeys:text(pack,@"id"),@"id",[panel filename],@"path",nil]];
+                relativeToWindow:[self window]]==NSOKButton) {
+            [request setObject:[panel filename] forKey:@"path"];
+            [self send:@"folio.share" value:request];
+            folioSharing=folioPermission=NO;
+            [self render];
+        }
         return;
     }
     if ([words(@"preview|picture|art") containsObject:k]) {

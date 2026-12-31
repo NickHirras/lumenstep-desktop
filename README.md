@@ -136,7 +136,7 @@ Press **Super**, search for **System Settings** or **Preferences**, and press **
 
 In **System Settings → Appearance**, preview **Afterglow**, **Salt Air**, **Letterpress**, **Conservatory** or **Ultraviolet**. Each Folio pairs a light and a dark desktop. **Apply** uses the current mode and keeps your automatic schedule, text size and motion preference. Changes you make afterwards to your wallpaper, accent, tint or fonts take precedence until you apply a Folio again.
 
-Choose **Customize…** to make a copy, or **From Picture…** to start with colors taken from a photo. Edit each appearance, give the pair a name, then choose **Save Folio** and **Apply**. Choose **Share…** to save a [portable .lumenfolio file](docs/folio-format.md). The recipient can open it in Files or choose **Install…** in Appearance to review both versions. Pictures travel with the file. Fonts are matched by name on the receiving computer.
+Choose **Customize…** to make a copy, or **From Picture…** to start with colors taken from a photo. Edit each appearance, give the pair a name, then choose **Save Folio** and **Apply**. Choose **Share…** to save a [portable .lumenfolio file](docs/folio-format.md). The recipient can open it in Files or choose **Install…** in Appearance to review both versions. Pictures travel with the file. **Share Names Only…** lets the receiving computer match fonts by name. If you have permission to redistribute a font, turn on **I have permission to share these font files** and choose the files and their copyright and license notices. Included fonts follow the active Folio in your LumenStep session.
 
 ### Wallpapers
 

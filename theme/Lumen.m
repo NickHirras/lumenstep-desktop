@@ -3,6 +3,7 @@
 #import <AppKit/AppKit.h>
 #import <AppKit/NSSwitch.h>
 #import <GNUstepGUI/GSTheme.h>
+#import <GNUstepGUI/GSFontInfo.h>
 #import <GNUstepGUI/GSTrackingRect.h>
 #include <ctype.h>
 #include <dirent.h>
@@ -5049,6 +5050,13 @@ static void lmInstallCrashBacktraceOnce(void) {
         } else next = nil;
     }
     if (folio == next || [folio isEqual:next]) return NO;
+    NSString *before = [folio objectForKey:@"fontSet"] ?: @"";
+    NSString *after = [next objectForKey:@"fontSet"] ?: @"";
+    if (getenv("LUMEN_FOLIO_CONFIG") && [after isKindOfClass:[NSString class]] &&
+        ![before isEqual:after]) {
+        int (*reload)(void) = dlsym(RTLD_DEFAULT, "FcInitReinitialize");
+        if (reload && reload()) [[GSFontEnumerator sharedEnumerator] enumerateFontsAndFamilies];
+    }
     [folio release];
     folio = [next copy];
     return YES;

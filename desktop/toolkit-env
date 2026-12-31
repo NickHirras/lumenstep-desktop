@@ -12,3 +12,11 @@ printf '[preferred]\ndefault=gtk\n' >"$XDG_RUNTIME_DIR/lumen-config/xdg-desktop-
 export QT_QPA_PLATFORM=wayland QT_QPA_PLATFORMTHEME=gtk3
 # Nested labwc creates the Wayland socket after dbus-run-session starts.
 dbus-update-activation-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP DESKTOP_SESSION XDG_CONFIG_DIRS XDG_DATA_DIRS GSETTINGS_BACKEND
+
+# A private Fontconfig entry point for this login only. Preserve an explicit
+# FONTCONFIG_FILE override and keep the session's usual fonts.conf rules.
+if [[ -z ${FONTCONFIG_FILE:-} ]]; then
+    export LUMEN_FOLIO_CONFIG="${LUMEN_RUN:-$XDG_RUNTIME_DIR}/folio-fonts.conf"
+    printf '%s\n' '<fontconfig><include>fonts.conf</include></fontconfig>' >"$LUMEN_FOLIO_CONFIG"
+    export FONTCONFIG_FILE="$LUMEN_FOLIO_CONFIG"
+fi

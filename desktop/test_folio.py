@@ -113,6 +113,85 @@ class Folios(unittest.TestCase):
         self.assertFalse((self.root / 'outside').exists())
         self.assertFalse(self.two.root.exists())
 
+    def test_font_transfer_and_scope(self):
+        import os
+        import subprocess
+        from unittest.mock import patch
+        from folio import activate_fonts, FontError
+
+        font = Path('/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf')
+        terms = Path('/usr/share/doc/fonts-dejavu-core/copyright')
+        pack = self.one.get('afterglow')
+        pack['light']['heading'] = 'DejaVu Serif'
+        local = self.one.save(pack)
+        options = dict(fonts=[font], license_path=terms)
+        with self.assertRaises(FontError):
+            self.one.export(local['id'], self.path, **options)
+        with self.assertRaises(FontError):
+            self.one.export('afterglow', self.path, confirmed=True, **options)
+        self.assertFalse(self.path.exists())
+        self.one.export(local['id'], self.path, confirmed=True, **options)
+        with zipfile.ZipFile(self.path) as z:
+            self.assertEqual(z.read('licenses/fonts.txt'), terms.read_bytes())
+            self.assertEqual(z.read('fonts/0.ttf'), font.read_bytes())
+        broken = self.root / 'incomplete.lumenfolio'
+        with zipfile.ZipFile(self.path) as z:
+            manifest = z.read('manifest.json')
+        for notices, binary in ((None, font.read_bytes()), (b'   ', font.read_bytes()),
+                                (terms.read_bytes(), b'bad font')):
+            with zipfile.ZipFile(broken, 'w') as z:
+                z.writestr('manifest.json', manifest)
+                z.writestr('fonts/0.ttf', binary)
+                if notices is not None:
+                    z.writestr('licenses/fonts.txt', notices)
+            with self.assertRaises(ValueError):
+                self.two.install(broken)
+        self.assertFalse(self.two.root.exists())
+        config = self.root / 'active.conf'
+        (self.root / 'fonts.conf').write_text('<fontconfig><cachedir>' + str(self.root/'cache') + '</cachedir></fontconfig>')
+        def available():
+            return subprocess.check_output(['fc-list', '--format', '%{family}'], text=True)
+        # Hide the system copy in this private fontconfig configuration.
+        with patch.dict(os.environ, FONTCONFIG_PATH=str(self.root), FONTCONFIG_FILE=str(config),
+                        LUMEN_FOLIO_CONFIG=str(config)):
+            activate_fonts(None)
+            review = self.two.preview(self.path)
+            incoming = self.two.install(self.path, review['id'])
+            self.assertEqual(available(), '')
+            folder = self.two.font_folder(incoming)
+            activate_fonts(folder)
+            self.assertEqual(available(), 'DejaVu Serif')
+            activate_fonts(None)
+            self.assertEqual(available(), '')
+        # No implicit redistribution of received fonts.
+        self.two.export(incoming['id'], self.path)
+        with zipfile.ZipFile(self.path) as z:
+            self.assertEqual(z.namelist(), ['manifest.json'])
+        (folder / '0.ttf').write_bytes(b'bad')
+        with self.assertRaises(FontError):
+            self.two.font_folder(incoming)
+
+    def test_font_restrictions(self):
+        import struct
+        from folio import FontError
+        font = self.root / 'restricted.ttf'
+        data = bytearray(Path('/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf').read_bytes())
+        for i in range(int.from_bytes(data[4:6], 'big')):
+            tag, _, start, _ = struct.unpack_from('>4sIII', data, 12 + i * 16)
+            if tag == b'OS/2':
+                data[start+8:start+10] = b'\0\2'
+                break
+        font.write_bytes(data)
+        terms = self.root / 'license.txt'
+        terms.write_text('Test font notices')
+        self.path.write_bytes(b'keep this file')
+        with self.assertRaisesRegex(FontError, 'restricts'):
+            self.one.export('afterglow', self.path, confirmed=True, fonts=[font], license_path=terms)
+        font.write_bytes(b'broken')
+        with self.assertRaises(FontError):
+            self.one.export('afterglow', self.path, confirmed=True, fonts=[font], license_path=terms)
+        self.assertEqual(self.path.read_bytes(), b'keep this file')
+
     def test_bad_image(self):
         manifest = dict(self.one.get('salt-air'), version=1)
         manifest['light']['wallpaper'] = 'artwork/light.png'

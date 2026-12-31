@@ -2,6 +2,7 @@
 """Exercise Folio in native Settings against a disposable shell."""
 from pathlib import Path
 import sys
+import time
 import unittest
 
 if __name__ != '__main__':
@@ -39,6 +40,29 @@ try:
     d.shot('folio-light')
     assert 'Customize…' in d.names(), d.names()
     assert d.click('folio.apply') == [['folio.apply', packs[0]['id']]], d.last
+    assert not d.click('folio.share')
+    assert 'Share Names Only…' in d.names(), d.names()
+    assert not d.click('folio.permission')
+    assert 'Choose Font Files…' in d.names(), d.names()
+    d.shot('folio-share-fonts')
+    assert not d.click('folio.cancel')
+    assert not d.click('folio.share')
+    assert 'Share Names Only…' in d.names()
+    assert not d.click('folio.permission')
+    assert not d.click('folio.export')
+    font = '/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf'
+    notices = '/usr/share/doc/fonts-dejavu-core/copyright'
+    path = '/tmp/Book.lumenfolio'
+    for title, filename in [('Choose Font Files', font), ('Choose Font Licenses and Copyright Notices', notices),
+                            ('Share Folio', path)]:
+        panel = d.xdo('search', '--onlyvisible', '--name', '^' + title + '$').split()[-1]
+        d.xdo('windowfocus', panel)
+        d.key('ctrl+a')
+        d.type(filename)
+        d.key('Return')
+        time.sleep(1)
+    assert d.messages() == [['folio.share', dict(id=packs[0]['id'], confirmed=True, path=path,
+                                                  fonts=[font], license=notices)]]
     assert not d.click('folio.edit')
     d.key('ctrl+a')
     d.type('Summer light')

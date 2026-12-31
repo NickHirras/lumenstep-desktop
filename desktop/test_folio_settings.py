@@ -90,6 +90,42 @@ class Folios(unittest.TestCase):
         self.assertEqual(a.state['mode'], 'auto')
         self.assertEqual(a.state['accent'], 'FFB29C')
 
+    def test_embedded_fonts_follow_the_selected_pack(self):
+        import subprocess
+        from folio import Store
+        owner = self.owner
+        owner.monospace = dict(settings.BUNDLED_MONOSPACE)
+        original = Store(self.root / 'original')
+        pack = original.get('afterglow')
+        pack['light']['heading'] = 'DejaVu Serif'
+        self.action('save', dict(pack, name='Book Club'))
+        state = owner.folio_state
+        path = str(self.root / 'book.lumenfolio')
+        self.action('share', dict(id=state['folioSelected'], path=path, confirmed=True,
+                                  fonts=['/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf'],
+                                  license='/usr/share/doc/fonts-dejavu-core/copyright'))
+        config = self.root / 'session.conf'
+        config.write_text('<fontconfig><include>fonts.conf</include></fontconfig>')
+
+        def included():
+            listing = subprocess.check_output(['fc-list', '--format', '%{file}\n'], text=True)
+            return '/fonts/0.ttf' in listing
+
+        with patch.dict(os.environ, FONTCONFIG_FILE=str(config), LUMEN_FOLIO_CONFIG=str(config)):
+            self.action('preview', path)
+            self.assertEqual(state['folioDraft']['fonts'][0]['family'], 'DejaVu Serif')
+            self.action('install', path)
+            self.assertFalse(included())
+            installed = state['folioSelected']
+            self.action('apply', installed)
+            self.assertTrue(included())
+            self.action('apply', 'afterglow')
+            self.assertFalse(included())
+            self.action('apply', installed)
+            self.assertTrue(included())
+            owner.apply_preference('resetTheme', True)
+            self.assertFalse(included())
+
     def test_files_review_only(self):
         from widgets import WidgetBroker
         broker = SimpleNamespace(is_locked=lambda: False, desktop=SimpleNamespace(settings=Mock()))

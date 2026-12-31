@@ -2259,7 +2259,7 @@ static NSString *refusalReason(NSString *result, NSString *unavailable) {
     NSString *folioChoice, *folioImport;
     NSMutableDictionary *folioEdit;
     int folioRevision;
-    BOOL folioDark, folioRequested;
+    BOOL folioDark, folioRequested, folioSharing, folioPermission;
     WallpaperHeroRow *wallpaperHero;
     LMPeakMeter *sourceMeter;
     LMPreferenceRow *aboutHeroRow, *aboutStorageRow, *backupsHealthRow;

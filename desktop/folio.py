@@ -18,7 +18,11 @@ SCHEMES = ('light', 'dark')
 WALLPAPERS = ('Dusk', 'Dawn', 'Aurora', 'Dunes', 'Fjord', 'Canopy', 'Prism', 'Obsidian')
 MAX_IMAGE = 32 * 1024 * 1024
 MAX_MANIFEST = 16384
-MAX_ARCHIVE = MAX_IMAGE * 2 + MAX_MANIFEST * 2
+MAX_ARCHIVE = MAX_IMAGE * 3 + 256 * 1024
+MAX_FONT = 12 * 1024 * 1024
+MAX_FONTS = 8
+MAX_TERMS = 128 * 1024
+TERMS = 'licenses/fonts.txt'
 DEFAULT_FONT = 'Google Sans Flex'
 DEFAULT_MONO = 'GeistMono Nerd Font Mono'
 
@@ -131,7 +135,101 @@ def _validate(pack, local=False):
                 Path(art).is_absolute() if local else art == f'artwork/{mode}.png')):
             raise ValueError('Choose a built-in wallpaper or include the picture.')
         result[mode] = style
+    if not local and 'fonts' in pack:
+        faces = pack['fonts']
+        if not isinstance(faces, list) or not 1 <= len(faces) <= MAX_FONTS:
+            raise FontError('Invalid Folio font list.')
+        for face in faces:
+            if (not isinstance(face, dict) or face.get('type') not in ('ttf', 'otf')
+                    or set(face) != {'family', 'type', 'face', 'digest'}
+                    or not all(isinstance(v, str) for v in face.values())):
+                raise FontError('Invalid Folio font description.')
+        result['fonts'] = faces
     return result
+
+
+class FontError(ValueError):
+    """A fixed explanation suitable for the Settings row."""
+
+
+def _font_names(pack):
+    return [f'fonts/{i}.{face["type"]}' for i, face in enumerate(pack.get('fonts', []))]
+
+
+def _font_record(data, pack):
+    import struct
+    import subprocess
+
+    kind = {b'\x00\x01\x00\x00': 'ttf', b'OTTO': 'otf'}.get(data[:4])
+    if not kind or len(data) < 12:
+        raise FontError('Choose individual TrueType or OpenType files.')
+    count = int.from_bytes(data[4:6], 'big')
+    if not 0 < count <= 256 or len(data) < 12 + 16 * count:
+        raise FontError('A font has a damaged table directory.')
+    tables = {}
+    for i in range(count):
+        name, _, start, size = struct.unpack_from('>4sIII', data, 12 + 16*i)
+        if name in tables or start + size > len(data):
+            raise FontError('A font has invalid tables.')
+        tables[name] = memoryview(data)[start:start+size]
+    metrics = tables.get(b'OS/2', b'')
+    # fsType never grants redistribution rights. Conservatively accept only
+    # installable embedding. The no-subsetting bit is fine for whole files.
+    if len(metrics) < 10 or int.from_bytes(metrics[8:10], 'big') not in (0, 0x100):
+        raise FontError('A font restricts installation or lacks embedding information. Share names only.')
+    try:
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / ('face.' + kind)
+            path.write_bytes(data)
+            subprocess.run(['ots-sanitize', str(path)], stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, check=True, timeout=8)
+            result = subprocess.run(['fc-query', '--index', '0', '--format',
+                                     '%{family[0]}|%{postscriptname}|%{spacing}', str(path)],
+                                    capture_output=True, check=True, timeout=5, text=True)
+            family, face, spacing = result.stdout.split('|')
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        raise FontError('A font could not be validated. Share names only or choose another file.') from exc
+    if (not re.fullmatch(r'[A-Za-z0-9_.+-]{1,120}', face)
+            or family not in {pack[m][role] for m in SCHEMES for role in ('font', 'heading', 'mono')}):
+        raise FontError('Choose only font files used by this Folio.')
+    if family in (pack[m]['mono'] for m in SCHEMES) and spacing not in ('100', '110'):
+        raise FontError('Choose a fixed-width font for Terminal.')
+    return dict(type=kind, family=family, face=face, digest=hashlib.sha256(data).hexdigest())
+
+
+def _font_files(pack, binaries, terms):
+    if not 1 <= len(binaries) <= MAX_FONTS or sum(map(len, binaries)) > 32 * 1024 * 1024:
+        raise FontError('Choose up to eight fonts totaling at most 32 MiB.')
+    try:
+        if not terms.decode('utf-8').strip() or b'\0' in terms:
+            raise FontError('Include the copyright and license notices in a text file.')
+    except UnicodeError as exc:
+        raise FontError('Choose a UTF-8 text file for the font licenses.') from exc
+    records = [_font_record(data, pack) for data in binaries]
+    if len({f['face'] for f in records}) != len(records):
+        raise FontError('Choose each font face only once.')
+    if 'fonts' in pack and records != pack['fonts']:
+        raise FontError('The font files do not match this Folio.')
+    pack['fonts'] = records
+    return {TERMS: terms, **dict(zip(_font_names(pack), binaries))}
+
+
+def activate_fonts(folder):
+    """Only this session includes this file. Never change the account's font directories."""
+    from xml.sax.saxutils import escape
+    target = os.getenv('LUMEN_FOLIO_CONFIG')
+    if not target or target != os.getenv('FONTCONFIG_FILE'):
+        if folder:
+            raise FontError('This session uses a different font configuration. Choose a names-only Folio.')
+        return
+    from appearance import _atomic_write_bytes
+    directory = f'<dir>{escape(str(folder))}</dir>' if folder else ''
+    xml = f'<fontconfig><include>fonts.conf</include>{directory}</fontconfig>\n'
+    _atomic_write_bytes(Path(target), xml.encode(), '.folio-fonts-')
+    import ctypes
+    ctypes.CDLL('libfontconfig.so.1').FcInitReinitialize()
+    from gi.repository import PangoCairo
+    PangoCairo.FontMap.get_default().changed()
 
 
 def _manifest(data):
@@ -155,16 +253,25 @@ def _unpack(path):
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
             for info in archive.infolist():
-                limit = MAX_MANIFEST if info.filename == 'manifest.json' else MAX_IMAGE
+                limit = (MAX_MANIFEST if info.filename == 'manifest.json' else MAX_TERMS if info.filename == TERMS
+                         else MAX_FONT if info.filename.startswith('fonts/') else MAX_IMAGE)
                 if (not 0 < info.file_size <= limit or info.orig_filename != info.filename
                         or info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
                         or info.flag_bits & 1 or stat.S_ISLNK(info.external_attr >> 16)):
                     raise ValueError('This Folio contains an unsupported file.')
             pack = _manifest(archive.read('manifest.json'))
             names = _members(pack)
-            if sorted(archive.namelist()) != sorted(['manifest.json', *names]):
+            fonts = _font_names(pack)
+            extras = [TERMS, *fonts] if fonts else []
+            if sorted(archive.namelist()) != sorted(['manifest.json', *names, *extras]):
                 raise ValueError('The files do not match the Folio description.')
-            return pack, {name: _png(archive.read(name)) for name in names}
+            files = {}
+            if fonts:
+                if sum(archive.getinfo(n).file_size for n in fonts) > MAX_IMAGE:
+                    raise FontError('Included fonts exceed 32 MiB.')
+                files.update(_font_files(pack, [archive.read(n) for n in fonts], archive.read(TERMS)))
+            files.update({name: _png(archive.read(name)) for name in names})
+            return pack, files
     except (KeyError, zipfile.BadZipFile, RuntimeError, zlib.error, EOFError) as exc:
         raise ValueError('This Folio could not be opened.') from exc
 
@@ -210,11 +317,11 @@ class Store:
                         continue  # A damaged document cannot hide the rest of the collection.
         return packs
 
-    def _store(self, pack, images, expected_id=None):
+    def _store(self, pack, files, expected_id=None):
         manifest = _encoded(pack)
         digest = hashlib.sha256(manifest)
-        for name in sorted(images):
-            digest.update(hashlib.sha256(images[name]).digest())
+        for name in sorted(files):
+            digest.update(hashlib.sha256(files[name]).digest())
         key = digest.hexdigest()
         if expected_id is not None and key != expected_id:
             raise ValueError('The Folio changed. Open it again before installing.')
@@ -224,10 +331,9 @@ class Store:
             with tempfile.TemporaryDirectory(dir=self.root) as temp:
                 stage = Path(temp)
                 (stage / 'manifest.json').write_bytes(manifest)
-                if images:
-                    (stage / 'artwork').mkdir()
-                    for name, data in images.items():
-                        (stage / name).write_bytes(data)
+                for name, data in files.items():
+                    (stage / name).parent.mkdir(exist_ok=True)
+                    (stage / name).write_bytes(data)
                 stage.rename(folder)
         return _resolve(pack, folder)
 
@@ -248,12 +354,27 @@ class Store:
     def install(self, path, expected_id=None):
         return self._store(*_unpack(path), expected_id=expected_id)
 
-    def export(self, id, path):
+    def font_folder(self, pack):
+        if not pack.get('fonts'):
+            return None
+        folder = self.root / pack['id']
+        names = _font_names(pack)
+        if (folder / 'fonts').is_symlink() or set((folder / 'fonts').iterdir()) != {folder / n for n in names}:
+            raise FontError('The installed fonts changed. Reinstall this Folio.')
+        _font_files(pack, [_read(folder / n, MAX_FONT) for n in names], _read(folder / TERMS, MAX_TERMS))
+        return folder / 'fonts'
+
+    def export(self, id, path, *, fonts=None, license_path=None, confirmed=False):
         pack = self.get(id)
         path = Path(path)
         if path.suffix.lower() != '.lumenfolio':
             raise ValueError('Save the file with the .lumenfolio extension.')
         clean = _validate(pack, local=True)
+        extras = {}
+        if fonts or license_path or confirmed:
+            if confirmed is not True or not isinstance(fonts, list) or not 1 <= len(fonts) <= MAX_FONTS or not license_path:
+                raise FontError('Confirm permission and choose font files and their licenses.')
+            extras = _font_files(clean, [_read(f, MAX_FONT) for f in fonts], _read(license_path, MAX_TERMS))
         with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as target:
             temp = Path(target.name)
         try:
@@ -263,6 +384,8 @@ class Store:
                         name = f'artwork/{mode}.png'
                         clean[mode]['wallpaper'] = name
                         archive.writestr(name, _png(_read(self.root / id / name, MAX_IMAGE)))
+                for name, data in extras.items():
+                    archive.writestr(name, data)
                 archive.writestr('manifest.json', _encoded(clean))
             temp.replace(path)
         finally:

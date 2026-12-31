@@ -18,7 +18,7 @@ different designs the same name without replacing one another's work.
 Use a ZIP archive without an archive comment, encryption or ZIP64. Store
 each member once, uncompressed or with Deflate. Write a UTF-8
 `manifest.json` at the root and no other members except the PNGs named
-below. No directory entries, links, font binaries, scripts or shaders.
+below and the optional font members described at the end. No directory entries, links, scripts or shaders.
 The manifest is at most 16 KiB. Here's a complete example with no pictures
 to include.
 
@@ -70,8 +70,41 @@ to include.
 * Use font family names up to 96 characters. Use letters, numbers, spaces,
   underscores, periods, plus signs, parentheses or hyphens. Match installed
   fonts on both computers to reproduce the same typography. Missing fonts
-  can change how the result looks. The pack cannot install fonts.
+  can change how the result looks. A pack never installs fonts system-wide.
 * Set `tinted` to a JSON boolean. The normalized focal point for a reveal
   runs from 0 to 1, with `x` measured from the left and `y` from the top.
   Motion preferences, text size and the switching schedule belong to the
   recipient and stay outside the document.
+
+## Including fonts
+
+**Share…** starts with font names only, even when you received the design
+with fonts. To include files, check that the licenses let you give the files
+to other people in a theme. If you are unsure, keep **Share Names Only…**.
+When you confirm permission, select the individual font files, then one
+UTF-8 text file containing all required copyright and license notices.
+Include the weights you use. A font's technical settings cannot establish
+your legal rights. Folio checks the files and requires nonempty notices.
+It cannot verify the notices or a private agreement.
+
+A version 1 manifest can additionally contain a nonempty `fonts` array.
+Each entry has four strings. `family` matches an interface, heading or
+monospace family in either appearance. `face` is the unique PostScript
+name. `type` is `ttf` or `otf`. `digest` is the lowercase SHA-256 hex
+digest of the complete unchanged file. Entry zero names `fonts/0.ttf` or
+`fonts/0.otf`, and so on. Include `licenses/fonts.txt` (128 KiB maximum).
+Older readers reject packs with these extra members. Use a names-only
+export for them.
+
+Include up to eight standalone faces, at most 12 MiB each and 32 MiB
+combined. OpenType Sanitizer and Fontconfig check the files and family
+names. Terminal faces must be fixed width. Folio conservatively requires
+installable embedding in the OpenType OS/2 table (fsType 0 or 0x100 for
+a complete font with no subsetting). This is a product safeguard.
+
+Review and installation leave font discovery alone. Applying a Folio
+adds its private directory to the session Fontconfig configuration.
+Switching away or resetting Appearance removes that directory. The
+original pack stays in the collection. Apps that cache fonts may need
+reopening. An explicit FONTCONFIG_FILE override is preserved and prevents
+activation of a pack with fonts. Use a names-only copy in that case.

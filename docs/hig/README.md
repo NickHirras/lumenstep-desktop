@@ -81,6 +81,10 @@ Draw the first response on the next frame. Update hit testing and command state 
 
 #### Changing the desktop
 
+Sharing a Folio defaults to font names on each visit. Offer font files only after the creator confirms permission and supplies the notices. Identify included faces during review. Never activate them during review or installation.
+
+**Acceptance.** Cancel sharing after confirming permission and reopen it. Check that names only is the default. Try a restricted face and a face unrelated to the theme. Neither export may replace an existing file. With a font absent from the receiving session, review, install, apply and switch away. Only the active Folio makes its font available to new lookups. Verify the account’s font folders stay unchanged.
+
 Show the light and dark specimens of a Folio together. Preview, saving a copy and installing a shared design must leave the desktop alone until **Apply**. Keep text size, Reduce Motion and the light/dark schedule local. Preserve a later choice of wallpaper, tint, font or accent across scheduled changes. Validate both variants before using either.
 
 For a manual change of wallpaper, choose one reveal for all displays and avoid repeating the previous effect. Use the artwork's focal point for First Light. Leave windows, controls, keyboard focus and input regions in place. A scheduled change uses a dissolve. Use the wallpaper reveal duration from the motion tokens. A later choice replaces unfinished work. Reduce Motion and changes of display geometry settle immediately. Release the outgoing picture and stop requesting frames at rest.
