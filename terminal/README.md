@@ -80,6 +80,8 @@ Drag across a soft wrap and use Shift+arrows to adjust the moving edge. Shift+cl
 
 **Ctrl+Shift+V** sends pasted text—including tabs and multiple lines—directly to the running program with bracketed paste, never adding Return, while rejecting embedded escape and other unsafe control bytes. Enable **Edit → Confirm Multiline Paste** (also available in the **⋯** actions menu) if you want a review sheet before pasting line breaks. In that sheet, **Paste** (**Return**) sends the frozen text to the original live pane, **Always Paste** turns the prompt back off, and **Cancel** (**Escape**) aborts; split tabs keep the destination pane highlighted while sibling panes dim. Pasted line breaks can run commands immediately in programs that do not enable bracketed paste.
 
+Paste keeps the spaces at the start of the text. Ubuntu’s default Bash settings (`HISTCONTROL=ignoreboth` in `~/.bashrc`) leave a command that starts with a space out of the history, so an indented command copied from a page runs but does not return with **Up**. Remove the spaces before pressing Return, or set `HISTCONTROL=ignoredups` to record such commands too.
+
 To paste a copied image into Claude Code, Antigravity or another program that reads images from the clipboard, use the same **Paste** command. A terminal can only carry text, so Terminal sends the program **Ctrl+V** and the program reads the image itself. Pressing **Ctrl+V** directly does the same. Text takes priority when the clipboard holds both. At a shell prompt, and in a remote session that cannot reach this clipboard, Terminal explains why nothing was pasted.
 
 ## Ask Assistant
@@ -120,7 +122,7 @@ Terminal answers on the session bus as `org.lumenstep.terminal`. In an installed
 | Escape | Dismiss selection |
 | Ctrl+Shift+C / Ctrl+Shift+V | Copy / paste (also Ctrl+Insert / Shift+Insert or the context menu) |
 | Ctrl+C | Interrupt the foreground job |
-| Ctrl+Click | Open a visible HTTP or HTTPS URL in your default browser, including wrapped links in scrollback |
+| Ctrl+Click | Open a visible HTTP or HTTPS URL in your default browser, including links that continue over several full rows, on the screen and in scrollback |
 | Ctrl+Shift+F | Find in scrollback |
 | Ctrl+= / Ctrl+- / Ctrl+0 | Zoom in / out / reset |
 

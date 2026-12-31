@@ -503,6 +503,40 @@ static void testWebURLs(void) {
     [s release];
 }
 
+static NSString *urlAt(const char *output, NSUInteger row, int col) {
+    LTSession *s = [[[LTSession alloc] initWithRows:8 cols:20 maxScrollback:20] autorelease];
+    [s feedOutputBytes:output length:strlen(output)];
+    return [s webURLAtVirtualRow:row col:col];
+}
+
+// Rows a program or tmux breaks itself carry no wrap.
+static void testWebURLsBrokenByPrograms(void) {
+    printf("[Test] URLs broken over rows by the program...\n");
+    NSString *whole = @"https://example.org/auth?type=code&x=1&state=ab-c";
+    const char *moved = "\x1b[2;1H\x1b[4;34mhttps://example.org/\x1b[3;1Hauth?type=code&x=1&s\x1b[4;1Htate=ab-c\x1b[m";
+    const char *newlines = "https://example.org/\r\nauth?type=code&x=1&s\r\ntate=ab-c to sign in\r\n";
+    for (NSUInteger row = 0; row < 3; row++) {
+        LT_ASSERT([urlAt(moved, row + 1, 3) isEqual:whole], "Row %d of a URL placed with cursor moves", (int)row);
+        LT_ASSERT([urlAt(newlines, row, 3) isEqual:whole], "Row %d of a URL broken with newlines", (int)row);
+    }
+    LT_ASSERT(!urlAt(newlines, 2, 12), "Words after the URL are outside it");
+
+    // The same rows, scrolled out of the screen.
+    LTSession *s = [[LTSession alloc] initWithRows:2 cols:20 maxScrollback:20];
+    [s feedOutputBytes:newlines length:strlen(newlines)];
+    [s feedOutputBytes:"a\r\nb\r\nc" length:7];
+    LT_ASSERT([[s webURLAtVirtualRow:1 col:3] isEqual:whole], "Broken URL in scrollback");
+    [s release];
+
+    NSString *full = @"https://example.org/";
+    LT_ASSERT([urlAt("https://example.org/\r\nhttps://example.com/\r\n", 0, 3) isEqual:full], "Another URL below");
+    LT_ASSERT([urlAt("https://example.org/\r\nhttps://example.com/\r\n", 1, 3) isEqual:@"https://example.com/"], "Second of two URLs");
+    LT_ASSERT([urlAt("https://example.org/\r\nThen sign in\r\n", 0, 3) isEqual:full], "A sentence below");
+    LT_ASSERT([urlAt("https://example.org/\r\n  auth?x=1\r\n", 0, 3) isEqual:full], "Indented text below");
+    LT_ASSERT([urlAt("\x1b[4mhttps://example.org/\x1b[m\r\nauth?x=1\r\n", 0, 3) isEqual:full], "Another style below");
+    LT_ASSERT([urlAt("https://example.org\r\nauth?x=1\r\n", 0, 3) isEqual:@"https://example.org"], "A URL that ends before the edge");
+}
+
 static NSString *wholeText(LTSession *s) {
     NSMutableString *text = [NSMutableString string];
     for (NSUInteger row = 0; row < [s totalVirtualRows]; row++) {
@@ -663,6 +697,7 @@ int main(void) {
     testUnicodeAndWideChars();
     testTitleScrollbackAndSearch();
     testRemoteSSHParsingAndOsc7();
+    testWebURLsBrokenByPrograms();
     testResizeKeepsWrappedLines();
     testInteractiveShellResizeCtrlAndExit();
     testStubbornChildCleanup();

@@ -2711,18 +2711,44 @@ static BOOL lt_blank_cell(const VTermScreenCell *cell) {
     return str;
 }
 
+static BOOL lt_is_url_cell(const VTermScreenCell *cell) {
+    uint32_t c = cell->chars[0];
+    return c > ' ' && c < 127 && !cell->chars[1] && !strchr("<>\"'{}`\\", (int)c);
+}
+
+// A program that breaks a long URL itself, and tmux when it redraws one, moves the
+// cursor to the next row, so the terminal never sees a wrap. Only a URL cut at the last
+// column can go on at the first one, in the same style.
+- (BOOL)_urlMayContinueInVirtualRow:(NSUInteger)vrow {
+    if (!vrow || vrow >= [self totalVirtualRows]) return NO;
+    VTermScreenCell last, next;
+    [self getCellAtVirtualRow:vrow - 1 col:[self _lineLengthForVirtualRow:vrow - 1] - 1 outCell:&last];
+    [self getCellAtVirtualRow:vrow col:0 outCell:&next];
+    if (!lt_is_url_cell(&last) || !lt_is_url_cell(&next) ||
+        last.attrs.underline != next.attrs.underline || !vterm_color_is_equal(&last.fg, &next.fg)) return NO;
+
+    NSString *text = [self textInVirtualRow:vrow startCol:0 endCol:INT_MAX trimTrailing:YES];
+    if ([text rangeOfString:@"^https?://" options:NSRegularExpressionSearch | NSCaseInsensitiveSearch].location
+        != NSNotFound) return NO;
+    // The rest of a URL is alone on its row or does not look like a word of a sentence.
+    NSRange space = [text rangeOfString:@" "];
+    if (space.location == NSNotFound) return YES;
+    return [[text substringToIndex:space.location]
+        rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"0123456789%&=/_?#"]].location != NSNotFound;
+}
+
 - (NSString *)webURLAtVirtualRow:(NSUInteger)row col:(int)col {
-    // Join soft wraps only. Bound the work for very long unbroken output.
+    // Bound the work for very long unbroken output.
     NSUInteger first = row, total = [self totalVirtualRows];
     if (row >= total || col < 0 || col >= [self _lineLengthForVirtualRow:row]) return nil;
-    while (first && [self isVirtualRowContinuation:first]) {
+    while (first && ([self isVirtualRowContinuation:first] || [self _urlMayContinueInVirtualRow:first])) {
         if (row - first >= 256) return nil;
         first--;
     }
     NSMutableString *line = [NSMutableString string];
     NSUInteger index = NSNotFound;
     for (NSUInteger r = first; r < total; r++) {
-        if (r != first && ![self isVirtualRowContinuation:r]) break;
+        if (r != first && ![self isVirtualRowContinuation:r] && ![self _urlMayContinueInVirtualRow:r]) break;
         if (r == row) {
             // A wide glyph occupies two cells and combining marks share a cell.
             int *starts, *ends;

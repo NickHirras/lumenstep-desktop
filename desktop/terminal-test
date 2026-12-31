@@ -142,6 +142,28 @@ sleep .3
 wtype -M ctrl -M shift -k v -m shift -m ctrl -s 300 -k Return
 sleep .4
 grep -qx docs /tmp/selected
+# A program that breaks a long URL itself moves the cursor to each row, so no row is a wrap.
+cat >/tmp/cut-link.py <<'PY'
+import os
+width = os.get_terminal_size().columns
+url = 'https://example.org/auth?' + '&'.join(f'part{n}=value{n}' for n in range(width // 5)) + '&state=last'
+open('/tmp/cut-link', 'w').write(url + '\n')
+rows = [url[at:at + width] for at in range(0, len(url), width)]
+assert len(rows) > 2
+print('\033[2J\033[4;34m' + ''.join(f'\033[{n};1H{row}' for n, row in enumerate(rows, 1)) + '\033[m', flush=True)
+PY
+wtype -d 15 'clear; python3 /tmp/cut-link.py' -k Return
+sleep .6
+grim /out/terminal-cut-link.png
+for y in 105 124; do
+    rm /tmp/opened-links
+    wtype -M ctrl -s 1200 -m ctrl &
+    modifier=$!
+    sleep .3
+    click 120 "$y"
+    wait "$modifier"
+    cmp /tmp/opened-links /tmp/cut-link
+done
 # Copy an image the way a browser does, without any text format. The running
 # program must receive Ctrl+V and be able to read the same bytes itself.
 python3 -c 'from PIL import Image; Image.effect_noise((900, 600), 90).save("/tmp/copied.png")'
