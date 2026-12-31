@@ -423,6 +423,12 @@ NSToWayland(struct window *window, int ns_y)
 
 - (void)lumenTextInputChanged:(NSNotification *)note
 {
+  if (wlconfig->textInsertion &&
+      ([[note name] isEqualToString:NSTextViewDidChangeSelectionNotification]
+       || [[note name] isEqualToString:NSTextDidChangeNotification]
+       || [[note name] isEqualToString:NSControlTextDidEndEditingNotification]
+       || [[note name] isEqualToString:NSWindowDidResignKeyNotification]))
+    clearInsertion(wlconfig);
   if ([[note name] isEqualToString:NSWindowDidUpdateNotification])
     {
       struct window *window = wlconfig->textSurfaceWindow;
@@ -502,6 +508,7 @@ NSToWayland(struct window *window, int ns_y)
   [[NSNotificationCenter defaultCenter] removeObserver:self];
   if (wlconfig->touch) wl_touch_destroy(wlconfig->touch);
   clearTransaction(wlconfig);
+  resetTextContext(wlconfig);
   if (wlconfig->textInput) zwp_text_input_v3_destroy(wlconfig->textInput);
   if (wlconfig->textManager) zwp_text_input_manager_v3_destroy(wlconfig->textManager);
   xkb_compose_state_unref(wlconfig->compose);

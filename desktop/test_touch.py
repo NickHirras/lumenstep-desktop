@@ -638,7 +638,7 @@ def main():
         path = [(755, 761), (392, 709), (1073, 761), (1028, 709)]  # h, e, l, o
         # Three hundred points, over 8 KB if all were sent. Then a finger so slow
         # that no single step is worth a point.
-        for speed in (4.2, 2):
+        for speed in (4.2, 2, 5):
             desktop.osk.last_word_committed = ''
             finger('down', *path[0])
             pump(.03)
@@ -649,6 +649,11 @@ def main():
             pump(2, lambda: desktop.osk.last_word_committed or desktop.layers.recovering, 'the word')
             pump(.4)
             assert desktop.layers.generation == generation and not desktop.layers.recovering, 'the shell restarted'
+        # The third swipe and its separator must disappear as one native edit.
+        capture('editor-before-undo')
+        tap(1250, 709)
+        pump(.4)
+        capture('editor-after-undo')
         # A tapped key, then a shortcut, and what the app itself wrote down.
         tap(755, 761)
         capture('glided')

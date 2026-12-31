@@ -1029,7 +1029,8 @@ static const int OSKPointerID = -1; // Wayland touch slots are nonnegative.
     if (!ts->downKey) return;
     if ([ts->downKey->kind isEqual:@"back"]) {
         sendEvent([NSDictionary dictionaryWithObjectsAndKeys:
-            @"oskKey", @"kind", @"BackSpace", @"key", nil]);
+            @"oskKey", @"kind", @"BackSpace", @"key",
+            [state objectForKey:@"focusGeneration"], @"focusGeneration", nil]);
         ts->repeatTimer = [NSTimer scheduledTimerWithTimeInterval:0.045
             target:self selector:@selector(repeatBackFired:) userInfo:ts repeats:YES];
         return;
@@ -1044,7 +1045,8 @@ static const int OSKPointerID = -1; // Wayland touch slots are nonnegative.
 - (void)repeatBackFired:(NSTimer *)timer {
     (void)timer;
     sendEvent([NSDictionary dictionaryWithObjectsAndKeys:
-        @"oskKey", @"kind", @"BackSpace", @"key", nil]);
+        @"oskKey", @"kind", @"BackSpace", @"key",
+        [state objectForKey:@"focusGeneration"], @"focusGeneration", nil]);
 }
 
 - (void)handleToolbarHit:(NSString *)hid {
@@ -1130,6 +1132,7 @@ static const int OSKPointerID = -1; // Wayland touch slots are nonnegative.
     sendEvent([NSDictionary dictionaryWithObjectsAndKeys:
         @"oskKey", @"kind",
         k->emitKey, @"key",
+        [state objectForKey:@"focusGeneration"], @"focusGeneration",
         [NSNumber numberWithInt:[self heldModMaskExcluding:ts]], @"mods",
         [NSNumber numberWithDouble:norm.x], @"nx",
         [NSNumber numberWithDouble:norm.y], @"ny",
@@ -1297,7 +1300,8 @@ static const int OSKPointerID = -1; // Wayland touch slots are nonnegative.
         lastTrailTime = LMMotionNow();
         if (!LMReducedMotion()) LMRequestFrame(self, &animRequested);
         sendEvent([NSDictionary dictionaryWithObjectsAndKeys:
-            @"oskSwipe", @"kind", pts, @"points", nil]);
+            @"oskSwipe", @"kind", pts, @"points",
+            [state objectForKey:@"focusGeneration"], @"focusGeneration", nil]);
         [ts release];
         return;
     }

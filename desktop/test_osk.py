@@ -374,7 +374,7 @@ class OSKUnitTests(unittest.TestCase):
         # Swipe commits top word.
         sent.clear()
         svc.handle_swipe(svc.engine.ideal_swipe_path('hello'))
-        self.assertTrue(any(c.get('cmd') == 'text' and 'hello' in c.get('text', '').lower() for c in sent), sent)
+        self.assertTrue(any(c.get('cmd') == 'swipe' and 'hello' in c.get('text', '').lower() for c in sent), sent)
 
         # Second tap on latched Super sends bare Super_L (All Apps).
         sent.clear()
@@ -389,6 +389,51 @@ class OSKUnitTests(unittest.TestCase):
         dic.toggle.assert_called_once()
         svc.dispatch_native({'kind': 'oskClipboard'})
         clip.show.assert_called_once()
+
+    def test_swipe_undo_is_one_unmodified_backspace_in_the_same_field(self):
+        svc, sent, _layers, _dic, _clip, _rt = self._make_rig()
+        svc.show(manual=True)
+        svc._handle_helper_event({'type': 'ime', 'active': True, 'serial': 42})
+        hello = svc.engine.ideal_swipe_path('hello')
+        svc.handle_swipe(hello)
+        svc.handle_key('BackSpace')
+        svc.handle_key('BackSpace')
+        self.assertEqual(sent[-2:], [
+            {'cmd': 'undoSwipe', 'focus': 42},
+            {'cmd': 'key', 'key': 'BackSpace', 'mods': 0},
+        ])
+
+        svc.handle_swipe(hello)
+        svc.handle_swipe(hello)
+        svc.handle_key('BackSpace')
+        self.assertTrue(svc.last_word_auto_space)
+        svc._handle_helper_event({'type': 'swipeFallback', 'focus': 42})
+        self.assertFalse(svc.last_word_auto_space)
+        self.assertFalse(svc.prev_word)
+
+        for intervening in (
+            lambda: svc.handle_key('x'),
+            lambda: svc.dispatch_native({'kind': 'oskCursorMove', 'delta': -1}),
+            lambda: (svc.hide(), svc.show()),
+            lambda: svc._handle_helper_event(
+                {'type': 'ime', 'active': True, 'activated': True, 'serial': 43}),
+        ):
+            svc.handle_swipe(hello)
+            intervening()
+            svc.handle_key('BackSpace')
+            self.assertEqual(sent[-1], {'cmd': 'key', 'key': 'BackSpace', 'mods': 0})
+
+        svc.handle_swipe(hello)
+        svc.handle_key('BackSpace', mods=osk_mod.MOD_BITS['ctrl'])
+        self.assertEqual(sent[-1], {'cmd': 'key', 'key': 'BackSpace', 'mods': 4})
+        svc.handle_swipe(hello)
+        old_focus = svc.focus_generation
+        svc._handle_helper_event({'type': 'ime', 'active': True, 'purpose': 9, 'serial': 44})
+        sent.clear()
+        svc.dispatch_native({'kind': 'oskSwipe', 'points': hello, 'focusGeneration': old_focus})
+        svc.handle_swipe(hello)
+        svc.handle_key('BackSpace')
+        self.assertEqual(sent, [{'cmd': 'key', 'key': 'BackSpace', 'mods': 0}])
 
     def test_glide_after_a_space_adds_no_second_one(self):
         svc, _sent, _layers, _dic, _clip, _rt = self._make_rig()
@@ -650,7 +695,7 @@ def _run_shell_integration():
     fixture.add(contents)
     entries = []
     for purpose in (Gtk.InputPurpose.PIN, Gtk.InputPurpose.EMAIL, Gtk.InputPurpose.PHONE,
-                    Gtk.InputPurpose.PASSWORD):
+                    Gtk.InputPurpose.PASSWORD, Gtk.InputPurpose.FREE_FORM):
         entry = Gtk.Entry()
         entry.set_input_purpose(purpose)
         if purpose in (Gtk.InputPurpose.PIN, Gtk.InputPurpose.PASSWORD):
@@ -738,6 +783,69 @@ def _run_shell_integration():
         marker.unlink()
         pump(3, lambda: not desktop.osk.locked)
         desktop.osk.show(manual=True)
+
+        entry = entries[4]
+        entry.grab_focus()
+        pump(3, lambda: desktop.osk.ime_purpose == 0 and desktop.osk.visible)
+
+        def swipe_hello():
+            vp_move(755, 769)
+            pump(0.08)
+            vp_button(True)
+            for x, y in ((392, 717), (1073, 769), (1028, 717)):
+                vp_move(x, y)
+                pump(0.05)
+            vp_button(False)
+
+        desktop.osk.handle_text('Café ')
+        pump(2, lambda: entry.get_text() == 'Café ')
+        swipe_hello()
+        pump(2, lambda: entry.get_text().lower() == 'café hello')
+        click(1250, 709)
+        pump(2, lambda: entry.get_text() == 'Café ')
+
+        # Two consecutive swipes share one separator. The second owns it.
+        swipe_hello()
+        pump(2, lambda: entry.get_text().lower() == 'café hello')
+        swipe_hello()
+        pump(2, lambda: entry.get_text().lower() == 'café hello hello')
+        capture('osk-swipe-undo-before.png')
+        click(1250, 709)
+        pump(2, lambda: entry.get_text().lower() == 'café hello')
+        capture('osk-swipe-undo-after.png')
+
+        # Move with actual keys in the focused application, then return to the suffix.
+        swipe_hello()
+        pump(2, lambda: entry.get_text().lower().endswith('hello hello'))
+        end = entry.get_position()
+        for key, position in (('Left', end - 1), ('Right', end)):
+            subprocess.run(['/opt/lumen/lumen-vkbd', '--type'],
+                           input=json.dumps({'cmd': 'key', 'key': key}) + '\n', text=True, check=True)
+            pump(2, lambda: entry.get_position() == position)
+        before = entry.get_text()
+        click(1250, 709)
+        assert entry.get_text() == before[:-1], (before, entry.get_text(), entry.get_position())
+
+        desktop.osk.handle_text(' ')
+        pump(2, lambda: entry.get_text().endswith(' '))
+        swipe_hello()
+        pump(2, lambda: entry.get_text().lower().endswith(' hello'))
+        before = entry.get_text()
+        subprocess.run(['/opt/lumen/lumen-vkbd', '--type'],
+                       input='{"cmd":"text","text":"x"}\n', text=True, check=True)
+        pump(2, lambda: entry.get_text() == before + 'x')
+        click(1250, 709)
+        assert entry.get_text() == before
+
+        # A swipe in this field cannot turn Backspace into a multi-character edit in a PIN.
+        swipe_hello()
+        pump(2, lambda: entry.get_text() != before)
+        entries[0].grab_focus()
+        pump(3, lambda: desktop.osk.payload()['keyboardMode'] == 'digits')
+        assert entries[0].get_text() == '1'
+        desktop.osk.handle_key('BackSpace')
+        pump(2, lambda: entries[0].get_text() == '')
+
     finally:
         desktop.layers.send = layers_send
         vp_sock.close()

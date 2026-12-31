@@ -254,6 +254,10 @@ typedef struct _WaylandConfig
   uint32_t textContentPurpose;
   BOOL textObserversAdded;
   NSString *pendingText, *pendingMark;
+  NSString *textInsertion; // Only the last verified IM commit, never adjacent text
+  NSRange textInsertionRange;
+  BOOL textContextEnabled, textContextDirty;
+  uint32_t pendingDeleteBefore, pendingDeleteAfter;
   struct xkb_context *xkb_context;
   struct xkb_compose_state *compose;
   struct

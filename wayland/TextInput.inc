@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Opt-in search layers keep the lumenSearchRect/lumenCommit:preedit: path.
-// Native editors advertise content type and caret geometry. They never send
-// surrounding text. Password fields and one-time codes are marked sensitive.
+// Ordinary native editors acknowledge only text the IM just inserted.
+// Password fields and one-time codes are marked sensitive.
 #include <AppKit/NSView.h>
 #include <AppKit/NSWindow.h>
 #include <AppKit/NSText.h>
 #include <AppKit/NSTextView.h>
+#include <AppKit/NSTextStorage.h>
 #include <AppKit/NSLayoutManager.h>
 #include <AppKit/NSSecureTextField.h>
 #include <Foundation/NSNotification.h>
@@ -92,6 +93,39 @@ static id activeEditableResponder(struct window *window, uint32_t *outHint, uint
 
 static void clearTransaction(WaylandConfig *config);
 
+static BOOL textInputAllowsSurrounding(id resp, uint32_t hint, uint32_t purpose)
+{
+  return [resp isKindOfClass:[NSTextView class]]
+    && !(hint & (ZWP_TEXT_INPUT_V3_CONTENT_HINT_SENSITIVE_DATA | ZWP_TEXT_INPUT_V3_CONTENT_HINT_HIDDEN_TEXT))
+    && purpose != ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_PASSWORD
+    && purpose != ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_PIN
+    && purpose != ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_TERMINAL;
+}
+
+// A change may be followed by another before the deferred sync (for
+// example, moving away and back). Revoke the insertion immediately.
+static void clearInsertion(WaylandConfig *config)
+{
+  if (!config->textInsertion) return;
+  [config->textInsertion release];
+  config->textInsertion = nil;
+  config->textContextDirty = YES;
+}
+
+static BOOL matchesInsertion(NSTextView *view, NSRange range, NSString *text)
+{
+  return text && ![view hasMarkedText]
+    && NSEqualRanges([view selectedRange], NSMakeRange(NSMaxRange(range), 0))
+    && NSMaxRange(range) <= [[view textStorage] length]
+    && [[[[view textStorage] string] substringWithRange:range] isEqualToString:text];
+}
+
+static void resetTextContext(WaylandConfig *config)
+{
+  clearInsertion(config);
+  config->textContextEnabled = config->textContextDirty = NO;
+}
+
 static void commitTextInput(WaylandConfig *config)
 {
   zwp_text_input_v3_commit(config->textInput);
@@ -105,6 +139,7 @@ static void disableTextInput(WaylandConfig *config)
   config->textEnabled = NO;
   config->textInputOwner = nil;
   clearTransaction(config);
+  resetTextContext(config);
   if (config->compose) xkb_compose_state_reset(config->compose);
 }
 
@@ -134,7 +169,7 @@ static NSRect textCursorRect(id resp, struct window *window, BOOL reveal)
                     MAX(1, ceil(NSWidth(rect))), MAX(1, ceil(NSHeight(rect))));
 }
 
-static void syncAppKitTextInput(WaylandConfig *config)
+static void syncAppKitTextInputWithCause(WaylandConfig *config, uint32_t cause)
 {
   if (!config || !config->textInput) return;
   struct window *window = config->textSurfaceWindow;
@@ -144,7 +179,9 @@ static void syncAppKitTextInput(WaylandConfig *config)
   uint32_t hint = 0, purpose = 0;
   id resp = activeEditableResponder(window, &hint, &purpose);
   id owner = textInputOwner(resp);
-  if (config->textEnabled && (!resp || config->textInputOwner != owner))
+  BOOL allowsSurrounding = textInputAllowsSurrounding(resp, hint, purpose);
+  if (config->textEnabled && (!resp || config->textInputOwner != owner
+                              || (config->textContextEnabled && !allowsSurrounding)))
     {
       // Two commits make the focus change visible even if both fields use
       // the same editor, purpose, and hints.
@@ -159,13 +196,25 @@ static void syncAppKitTextInput(WaylandConfig *config)
   NSRect rect = textCursorRect(resp, window, enabling || shrank);
   BOOL contentChanged = hint != config->textContentHint || purpose != config->textContentPurpose;
   BOOL rectChanged = !NSEqualRects(rect, config->textCursorRect);
-  if (enabling || contentChanged || rectChanged)
+  if (config->textInsertion && (contentChanged ||
+      !matchesInsertion(resp, config->textInsertionRange, config->textInsertion)))
+    clearInsertion(config);
+  if (enabling || contentChanged || rectChanged || config->textContextDirty)
     {
       if (enabling) zwp_text_input_v3_enable(config->textInput);
       if (enabling || contentChanged) zwp_text_input_v3_set_content_type(config->textInput, hint, purpose);
       if (enabling || rectChanged)
         zwp_text_input_v3_set_cursor_rectangle(config->textInput, rect.origin.x, rect.origin.y,
                                                rect.size.width, rect.size.height);
+      if (allowsSurrounding)
+        {
+          NSString *text = config->textInsertion ?: @"";
+          uint32_t end = [text lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
+          zwp_text_input_v3_set_surrounding_text(config->textInput, [text UTF8String], end, end);
+        }
+      config->textContextEnabled = allowsSurrounding;
+      config->textContextDirty = NO;
+      zwp_text_input_v3_set_text_change_cause(config->textInput, cause);
       commitTextInput(config);
       if (enabling) config->textFocusSerial = config->textCommitSerial;
       config->textEnabled = YES;
@@ -178,11 +227,17 @@ static void syncAppKitTextInput(WaylandConfig *config)
   config->textWindowSize = size;
 }
 
+static void syncAppKitTextInput(WaylandConfig *config)
+{
+  syncAppKitTextInputWithCause(config, ZWP_TEXT_INPUT_V3_CHANGE_CAUSE_OTHER);
+}
+
 static void clearTransaction(WaylandConfig *config)
 {
   [config->pendingText release];
   [config->pendingMark release];
   config->pendingText = config->pendingMark = nil;
+  config->pendingDeleteBefore = config->pendingDeleteAfter = 0;
 }
 
 static void endSearchInput(WaylandConfig *config)
@@ -201,6 +256,7 @@ static void textEnter(void *data, struct zwp_text_input_v3 *input, struct wl_sur
 {
   WaylandConfig *config = data;
   endSearchInput(config);
+  resetTextContext(config);
   struct window *window = surface ? wl_surface_get_user_data(surface) : NULL;
   config->textSurfaceWindow = window;
   config->textEnabled = NO;
@@ -227,6 +283,7 @@ static void textLeave(void *data, struct zwp_text_input_v3 *input, struct wl_sur
   (void)input; (void)surface;
   WaylandConfig *config = data;
   endSearchInput(config);
+  resetTextContext(config);
   config->textSurfaceWindow = NULL;
   config->textEnabled = NO;
   config->textInputOwner = nil;
@@ -251,8 +308,27 @@ static void textCommit(void *data, struct zwp_text_input_v3 *input, const char *
 
 static void textDelete(void *data, struct zwp_text_input_v3 *input, uint32_t before, uint32_t after)
 {
-  (void)data; (void)input; (void)before; (void)after;
-  // No surrounding text was advertised.
+  (void)input;
+  WaylandConfig *config = data;
+  config->pendingDeleteBefore = before;
+  config->pendingDeleteAfter = after;
+}
+
+static void deleteSwipe(NSTextView *view, WaylandConfig *config, uint32_t serial)
+{
+  uint32_t hint, purpose;
+  NSRange range = config->textInsertionRange;
+  if (!config->textInsertion || config->pendingDeleteAfter || serial != config->textCommitSerial
+      || !textInputMetadata(view, &hint, &purpose) || !textInputAllowsSurrounding(view, hint, purpose)
+      || config->pendingDeleteBefore != [config->textInsertion lengthOfBytesUsingEncoding:NSUTF8StringEncoding]
+      || !matchesInsertion(view, range, config->textInsertion)) return;
+  clearInsertion(config);
+  if ([view shouldChangeTextInRange:range replacementString:@""])
+    {
+      [[view textStorage] replaceCharactersInRange:range withString:@""];
+      [view setSelectedRange:NSMakeRange(range.location, 0)];
+      [view didChangeText];
+    }
 }
 
 static void textDone(void *data, struct zwp_text_input_v3 *input, uint32_t serial)
@@ -266,19 +342,47 @@ static void textDone(void *data, struct zwp_text_input_v3 *input, uint32_t seria
       if (config->compose) xkb_compose_state_reset(config->compose);
       [searchView(config->textWindow) lumenCommit:config->pendingText preedit:config->pendingMark];
     }
-  else if (config->textEnabled && [config->pendingText length]
+  else if (config->textEnabled && ([config->pendingText length] || config->pendingDeleteBefore)
            && (int32_t)(serial - config->textFocusSerial) >= 0)
     {
       if (config->compose) xkb_compose_state_reset(config->compose);
       id resp = activeEditableResponder(config->textSurfaceWindow, NULL, NULL);
       if (textInputOwner(resp) != config->textInputOwner) resp = nil;
-      if ([resp respondsToSelector:@selector(lumenInsertCommittedText:)])
+      if (config->pendingDeleteBefore)
+        {
+          if (![config->pendingText length]) deleteSwipe(resp, config, serial);
+        }
+      else if ([resp respondsToSelector:@selector(lumenInsertCommittedText:)])
         {
           [resp lumenInsertCommittedText:config->pendingText];
         }
       else if ([resp isKindOfClass:[NSTextView class]])
         {
-          [(NSTextView *)resp insertText:config->pendingText];
+          NSTextView *view = resp;
+          NSString *text = [[config->pendingText retain] autorelease];
+          NSRange selection = [view selectedRange];
+          NSUInteger length = [[view textStorage] length];
+          BOOL verify = config->textContextEnabled && serial == config->textCommitSerial
+            && !selection.length && selection.location <= length && ![view hasMarkedText]
+            && [text lengthOfBytesUsingEncoding:NSUTF8StringEncoding] <= 4000;
+          // Start the next insertion at an empty context. Never concatenate
+          // preceding words, including words supplied by the same IM.
+          if (config->textInsertion)
+            {
+              clearInsertion(config);
+              zwp_text_input_v3_set_surrounding_text(config->textInput, "", 0, 0);
+              zwp_text_input_v3_set_text_change_cause(config->textInput, ZWP_TEXT_INPUT_V3_CHANGE_CAUSE_INPUT_METHOD);
+              commitTextInput(config);
+            }
+          [view insertText:text];
+          NSRange range = NSMakeRange(selection.location, [text length]);
+          if (verify && [[view textStorage] length] == length + range.length
+              && matchesInsertion(view, range, text))
+            {
+              config->textInsertion = [text copy];
+              config->textInsertionRange = range;
+              config->textContextDirty = YES;
+            }
         }
       else if ([resp isKindOfClass:[NSText class]])
         {
@@ -287,6 +391,7 @@ static void textDone(void *data, struct zwp_text_input_v3 *input, uint32_t seria
           if ([tv respondsToSelector:@selector(didChangeText)])
             [(id)tv didChangeText];
         }
+      syncAppKitTextInputWithCause(config, ZWP_TEXT_INPUT_V3_CHANGE_CAUSE_INPUT_METHOD);
     }
   clearTransaction(config);
 }

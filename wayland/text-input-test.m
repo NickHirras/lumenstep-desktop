@@ -28,6 +28,8 @@ static NSText *focus(NSWindow *window, NSTextField *field)
   return editor;
 }
 
+static const char *expectedInsertion = "";
+
 static void expectRequests(int socket, const uint16_t *requests, size_t count,
                            uint32_t hints, uint32_t purpose)
 {
@@ -47,6 +49,17 @@ static void expectRequests(int socket, const uint16_t *requests, size_t count,
         {
           assert(word + 3 < size / 4);
           assert(wire[word + 2] == hints && wire[word + 3] == purpose);
+        }
+      if (requests[i] == ZWP_TEXT_INPUT_V3_SET_SURROUNDING_TEXT)
+        {
+          const char *text = (const char *)&wire[word + 3];
+          // A second consecutive insertion first revokes the previous
+          // context. Only the last context in a batch can contain text.
+          BOOL reset = i + 3 < count && requests[i+3] == ZWP_TEXT_INPUT_V3_SET_CURSOR_RECTANGLE;
+          const char *expected = reset ? "" : expectedInsertion;
+          assert(wire[word + 2] == strlen(expected) + 1);
+          assert(!strcmp(text, expected));
+          if (!reset) expectedInsertion = "";
         }
       word += (wire[word + 1] >> 16) / 4;
     }
@@ -80,20 +93,22 @@ int main(void)
   config.textSurfaceWindow = &window;
 
   const uint16_t start[] = {ZWP_TEXT_INPUT_V3_ENABLE, ZWP_TEXT_INPUT_V3_SET_CONTENT_TYPE,
-                            ZWP_TEXT_INPUT_V3_SET_CURSOR_RECTANGLE, ZWP_TEXT_INPUT_V3_COMMIT};
+                            ZWP_TEXT_INPUT_V3_SET_CURSOR_RECTANGLE, ZWP_TEXT_INPUT_V3_SET_SURROUNDING_TEXT,
+                            ZWP_TEXT_INPUT_V3_SET_TEXT_CHANGE_CAUSE, ZWP_TEXT_INPUT_V3_COMMIT};
   const uint16_t change[] = {ZWP_TEXT_INPUT_V3_DISABLE, ZWP_TEXT_INPUT_V3_COMMIT,
                              ZWP_TEXT_INPUT_V3_ENABLE, ZWP_TEXT_INPUT_V3_SET_CONTENT_TYPE,
-                             ZWP_TEXT_INPUT_V3_SET_CURSOR_RECTANGLE, ZWP_TEXT_INPUT_V3_COMMIT};
+                             ZWP_TEXT_INPUT_V3_SET_CURSOR_RECTANGLE, ZWP_TEXT_INPUT_V3_SET_SURROUNDING_TEXT,
+                             ZWP_TEXT_INPUT_V3_SET_TEXT_CHANGE_CAUSE, ZWP_TEXT_INPUT_V3_COMMIT};
   NSText *editor = focus(testWindow, first);
   syncAppKitTextInput(&config);
-  expectRequests(sockets[1], start, 4, 4, 0);
+  expectRequests(sockets[1], start, 6, 4, 0);
   const uint32_t previous = config.textFocusSerial;
   syncAppKitTextInput(&config);
   expectRequests(sockets[1], NULL, 0, 0, 0);
 
   assert(focus(testWindow, second) == editor);
   syncAppKitTextInput(&config);
-  expectRequests(sockets[1], change, 6, 4, 0);
+  expectRequests(sockets[1], change, 8, 4, 0);
   textCommit(&config, config.textInput, "old");
   textDone(&config, config.textInput, previous);
   assert(![[editor string] length]);
@@ -101,22 +116,70 @@ int main(void)
   textDone(&config, config.textInput, config.textFocusSerial);
   assert([[editor string] isEqual:@"new"]);
 
+  const uint16_t edit[] = {ZWP_TEXT_INPUT_V3_SET_CURSOR_RECTANGLE, ZWP_TEXT_INPUT_V3_SET_SURROUNDING_TEXT,
+                          ZWP_TEXT_INPUT_V3_SET_TEXT_CHANGE_CAUSE, ZWP_TEXT_INPUT_V3_COMMIT};
+  expectedInsertion = "new";
+  expectRequests(sockets[1], edit, 4, 0, 0);
+  uint32_t stale = config.textCommitSerial;
+  textCommit(&config, config.textInput, " café");
+  textDone(&config, config.textInput, stale);
+  assert([[editor string] isEqual:@"new café"]);
+  const uint16_t consecutive[] = {
+    ZWP_TEXT_INPUT_V3_SET_SURROUNDING_TEXT, ZWP_TEXT_INPUT_V3_SET_TEXT_CHANGE_CAUSE,
+    ZWP_TEXT_INPUT_V3_COMMIT, ZWP_TEXT_INPUT_V3_SET_CURSOR_RECTANGLE,
+    ZWP_TEXT_INPUT_V3_SET_SURROUNDING_TEXT, ZWP_TEXT_INPUT_V3_SET_TEXT_CHANGE_CAUSE,
+    ZWP_TEXT_INPUT_V3_COMMIT};
+  expectedInsertion = " café";
+  expectRequests(sockets[1], consecutive, 7, 0, 0);
+
+  textDelete(&config, config.textInput, 6, 0);
+  textDone(&config, config.textInput, stale);
+  assert([[editor string] isEqual:@"new café"]);
+  textDelete(&config, config.textInput, 5, 0); // Partial deletion is refused.
+  textDone(&config, config.textInput, config.textCommitSerial);
+  assert([[editor string] isEqual:@"new café"]);
+  textDelete(&config, config.textInput, 6, 0);
+  textDone(&config, config.textInput, config.textCommitSerial);
+  assert([[editor string] isEqual:@"new"]);
+  expectRequests(sockets[1], edit, 4, 0, 0);
+
+  // Text already in the editor, including typed text, stays off the wire.
+  [(NSTextView *)editor insertText:@" typed"];
+  syncAppKitTextInput(&config);
+  expectRequests(sockets[1], edit, 4, 0, 0);
+  textCommit(&config, config.textInput, " café");
+  textDone(&config, config.textInput, config.textCommitSerial);
+  expectedInsertion = " café";
+  expectRequests(sockets[1], edit, 4, 0, 0);
+  [editor setSelectedRange:NSMakeRange(4, 0)];
+  textDelete(&config, config.textInput, 6, 0);
+  textDone(&config, config.textInput, config.textCommitSerial);
+  expectRequests(sockets[1], edit, 4, 0, 0);
+  [editor setSelectedRange:NSMakeRange(14, 0)];
+  syncAppKitTextInput(&config);
+  expectRequests(sockets[1], edit, 4, 0, 0);
+  textDelete(&config, config.textInput, 6, 0);
+  textDone(&config, config.textInput, config.textCommitSerial);
+  assert([[editor string] isEqual:@"new typed café"]);
+
   uint32_t hint, purpose;
   second->purpose = ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_EMAIL;
   second->hints |= ZWP_TEXT_INPUT_V3_CONTENT_HINT_SENSITIVE_DATA;
   syncAppKitTextInput(&config);
   assert(textInputMetadata(editor, &hint, &purpose));
-  // The cursor moved when the current batch inserted text.
-  const uint16_t updateCaret[] = {ZWP_TEXT_INPUT_V3_SET_CONTENT_TYPE,
-                                  ZWP_TEXT_INPUT_V3_SET_CURSOR_RECTANGLE, ZWP_TEXT_INPUT_V3_COMMIT};
-  expectRequests(sockets[1], updateCaret, 3, 128, 6);
+  const uint16_t privateChange[] = {
+    ZWP_TEXT_INPUT_V3_DISABLE, ZWP_TEXT_INPUT_V3_COMMIT, ZWP_TEXT_INPUT_V3_ENABLE,
+    ZWP_TEXT_INPUT_V3_SET_CONTENT_TYPE, ZWP_TEXT_INPUT_V3_SET_CURSOR_RECTANGLE,
+    ZWP_TEXT_INPUT_V3_SET_TEXT_CHANGE_CAUSE, ZWP_TEXT_INPUT_V3_COMMIT};
+  expectRequests(sockets[1], privateChange, 7, 128, 6);
+  assert(!config.textContextEnabled && !config.textInsertion);
   second->purpose = ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_PIN;
   assert(textInputMetadata(editor, &hint, &purpose));
   assert(purpose == 9 && hint == (128 | 256));
 
   focus(testWindow, password);
   syncAppKitTextInput(&config);
-  expectRequests(sockets[1], change, 6, 128 | 256, 8);
+  expectRequests(sockets[1], privateChange, 7, 128 | 256, 8);
 
   assert([testWindow makeFirstResponder:nil]);
   syncAppKitTextInput(&config);

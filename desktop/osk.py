@@ -207,6 +207,7 @@ class OSKService:
         self.ime_active = False
         self.ime_purpose = 0
         self.ime_hint = 0
+        self.ime_focus_serial = None
         self._focus_timer = 0
         self.focus_generation = 0
         self.keyboard_override = None
@@ -234,6 +235,8 @@ class OSKService:
         self.last_space_at = 0.0
         self.after_space = False  # the last thing typed was a space
         self.last_word_committed = ''
+        self._restored_swipe = False
+        self.swipe_before: tuple[str, bool, bool] | None = None
         self.last_word_auto_space = False
         self.last_dictation_pill = ''
 
@@ -355,12 +358,14 @@ class OSKService:
         self._offer_auto_shift()
 
     def _reset_typing(self) -> None:
+        self._restored_swipe = False
         self._reset_word_buffer()
         self.prev_word = ''
         self.last_space_at = 0.0
         self.after_space = False
         self.last_word_auto_space = False
         self.last_word_committed = ''
+        self.swipe_before = None
         self.auto_shift = False
         self.sentence_end = False
 
@@ -576,10 +581,20 @@ class OSKService:
         return True
 
     def _handle_helper_event(self, msg: dict) -> None:
+        if msg.get('type') == 'swipeFallback':
+            # A cursor move or hardware edit can invalidate the helper’s
+            # confirmation without a focus change. Drop only restored state.
+            if msg.get('focus') == self.ime_focus_serial and self._restored_swipe:
+                self._reset_typing()
+                self._sync_candidates()
+                self.push_state()
+            return
         if msg.get('type') != 'ime':
             return
+        self.ime_focus_serial = msg.get('serial')
         active = bool(msg.get('active'))
         if not active:
+            self.swipe_before = None
             if self._focus_timer:
                 return
             if self.visible and self.ime_active and GLib is not None:
@@ -622,6 +637,7 @@ class OSKService:
         return False
 
     def _send_vkbd(self, payload: dict) -> bool:
+        self._restored_swipe = False
         self.after_space = payload.get('text', '').endswith(' ')
         if self._proc is None or self._proc.stdin is None:
             return False
@@ -760,6 +776,7 @@ class OSKService:
             self.push_state()
 
     def on_native_reset(self) -> None:
+        self.swipe_before = None
         if self.visible:
             self.push_state()
 
@@ -890,6 +907,8 @@ class OSKService:
 
     def dispatch_native(self, message: dict) -> None:
         kind = message.get('kind')
+        if message.get('focusGeneration', self.focus_generation) != self.focus_generation:
+            return
         if self._focus_timer and kind != 'oskHide':
             return  # no destination during the focus transition
         if kind == 'oskHide':
@@ -924,11 +943,13 @@ class OSKService:
             self._reset_typing()
             self._send_vkbd({'cmd': 'key', 'key': 'BackSpace', 'mods': MOD_BITS['ctrl']})
         elif kind == 'oskDictation':
+            self.swipe_before = None
             dic = getattr(self.desktop, 'dictation', None)
             if dic is not None and not self._is_sensitive_focus():
                 dic.toggle()
                 self.on_dictation_changed()
         elif kind == 'oskClipboard':
+            self.swipe_before = None
             clip = getattr(self.desktop, 'clipboard', None)
             if clip is not None and not self._is_sensitive_focus() and hasattr(clip, 'show'):
                 clip.show()
@@ -957,6 +978,7 @@ class OSKService:
             self._sync_candidates()
             self.push_state()
         elif kind == 'oskCycleLayout':
+            self.swipe_before = None
             layouts = self._layouts()
             if len(layouts) > 1:
                 self.layout_index = (self.layout_index + 1) % len(layouts)
@@ -975,6 +997,7 @@ class OSKService:
             self._notify_shell()
 
     def handle_modifier(self, mod: str, *, double: bool = False) -> None:
+        self.swipe_before = None
         if mod == 'shift':
             if double:
                 self.shift_state = 0 if self.shift_state == 2 else 2
@@ -1018,9 +1041,21 @@ class OSKService:
         if not key:
             return
         eff_mods = self._mod_mask(held_mods=mods)
+        swipe_before = None
+        if key == 'BackSpace' and not (eff_mods & ~MOD_BITS['caps']) and self._predictions_active():
+            swipe_before = self.swipe_before
+        self.swipe_before = None
         has_shortcut_mod = bool(eff_mods & (MOD_BITS['ctrl'] | MOD_BITS['alt'] | MOD_BITS['super']))
 
         if key == 'BackSpace' and not has_shortcut_mod:
+            if swipe_before is not None:
+                self._reset_typing()
+                self._send_vkbd({'cmd': 'undoSwipe', 'focus': self.ime_focus_serial})
+                self._restored_swipe = True
+                self.prev_word, self.after_space, self.last_word_auto_space = swipe_before
+                self._sync_candidates()
+                self.push_state()
+                return
             self.sentence_end = False
             self.auto_shift = False
             self.last_space_at = 0.0
@@ -1196,7 +1231,9 @@ class OSKService:
         chosen = words[0]
         follows = self.prev_word or self.current_word or self.last_word_auto_space
         prefix = ' ' if follows and not self.after_space else ''
-        self._send_vkbd({'cmd': 'text', 'text': prefix + chosen})
+        self.swipe_before = (self.current_word or self.prev_word, self.after_space, self.last_word_auto_space)
+        self._send_vkbd({'cmd': 'swipe', 'text': prefix + chosen, 'focus': self.ime_focus_serial})
+        self.last_space_at = 0.0
         self.engine.record_user_word(chosen, sensitive=self._is_sensitive_focus(), locked=self.locked)
         self.prev_word = chosen
         self.last_word_committed = chosen
@@ -1216,6 +1253,7 @@ class OSKService:
     def handle_candidate(self, index: int) -> None:
         if not self._predictions_active() or not (0 <= index < len(self.candidates)):
             return
+        self.swipe_before = None
         chosen = self.candidates[index]
         if not chosen:
             return
@@ -1297,8 +1335,10 @@ class OSKService:
         elif key == 'osk.panelButton':
             self.prefs['panel_button'] = bool(value)
         elif key == 'osk.swipe':
+            self.swipe_before = None
             self.prefs['swipe'] = bool(value)
         elif key == 'osk.predictions':
+            self.swipe_before = None
             self.prefs['predictions'] = bool(value)
         elif key == 'osk.autoCorrect':
             self.prefs['auto_correct'] = bool(value)

@@ -40,6 +40,19 @@
 #define UNICODE_XKB_KEY   (UNICODE_EVDEV_KEY + 8u)
 #define MAX_CMD_LINE      65536
 #define MAX_TEXT_BUF      16384
+#define MAX_SURROUNDING   4000
+/* input-method-v2 uses text-input-v3 content and change-cause values. */
+#define PRIVATE_TEXT_HINTS 0xc0u
+#define PURPOSE_PASSWORD 8u
+#define PURPOSE_PIN      9u
+#define PURPOSE_TERMINAL 13u
+#define CHANGE_CAUSE_OTHER 1u
+
+struct surrounding {
+	char text[MAX_SURROUNDING + 1];
+	uint32_t cursor, anchor;
+	bool valid;
+};
 
 struct sym_entry {
 	xkb_keysym_t sym;
@@ -78,6 +91,7 @@ struct state {
 	bool im_available;
 	bool im_pending_active;
 	bool im_pending_activation;
+	bool im_pending_external_change;
 	uint32_t im_pending_hint;
 	uint32_t im_pending_purpose;
 	bool im_active;
@@ -85,6 +99,11 @@ struct state {
 	uint32_t im_purpose;
 	uint32_t im_serial;
 	bool im_ever_reported;
+	uint32_t im_focus_serial;
+	struct surrounding pending_surrounding, surrounding;
+	struct surrounding swipe_expected;
+	uint32_t swipe_bytes;
+	bool swipe_confirmed;
 	bool running;
 	long pace_ns; /* --type: the wait after each key, for apps that lose keys sent all at once */
 };
@@ -512,6 +531,77 @@ send_text(struct state *st, const char *text, bool prefer_ime)
 	wl_display_flush(st->display);
 }
 
+static void
+forget_swipe(struct state *st)
+{
+	st->swipe_bytes = 0;
+	st->swipe_confirmed = false;
+	memset(&st->swipe_expected, 0, sizeof(st->swipe_expected));
+}
+
+static bool
+im_private(uint32_t hint, uint32_t purpose)
+{
+	return (hint & PRIVATE_TEXT_HINTS) || purpose == PURPOSE_PASSWORD
+		|| purpose == PURPOSE_PIN || purpose == PURPOSE_TERMINAL;
+}
+
+static bool
+same_surrounding(const struct surrounding *a, const struct surrounding *b)
+{
+	return a->valid && b->valid && a->cursor == b->cursor && a->anchor == b->anchor
+		&& !strcmp(a->text, b->text);
+}
+
+static void
+send_swipe(struct state *st, const char *text)
+{
+	forget_swipe(st);
+	if (st->im_active && im_private(st->im_hint, st->im_purpose)) return;
+	struct surrounding *from = &st->surrounding;
+	size_t bytes = strlen(text);
+	if (st->im_active && !st->base_depressed && !st->base_latched
+			&& from->valid && from->cursor == from->anchor && bytes
+			&& bytes + strlen(from->text) <= MAX_SURROUNDING) {
+		struct surrounding *expected = &st->swipe_expected;
+		memcpy(expected->text, from->text, from->cursor);
+		memcpy(expected->text + from->cursor, text, bytes);
+		strcpy(expected->text + from->cursor + bytes, from->text + from->cursor);
+		expected->cursor = expected->anchor = from->cursor + bytes;
+		expected->valid = true;
+		st->swipe_bytes = bytes;
+	}
+	memset(from, 0, sizeof(*from));
+	// Use a single IM commit even for a one-letter swipe. Virtual keystrokes
+	// cannot acknowledge that the whole insertion reached this field.
+	if (st->im_active && !st->base_depressed && !st->base_latched) {
+		zwp_input_method_v2_commit_string(st->im, text);
+		zwp_input_method_v2_commit(st->im, st->im_serial);
+		wl_display_flush(st->display);
+	} else {
+		send_text(st, text, false);
+	}
+}
+
+static void
+undo_swipe(struct state *st)
+{
+	bool confirmed = st->im_active && st->swipe_confirmed
+		&& same_surrounding(&st->surrounding, &st->swipe_expected);
+	uint32_t bytes = st->swipe_bytes;
+	forget_swipe(st);
+	memset(&st->surrounding, 0, sizeof(st->surrounding));
+	if (confirmed) {
+		zwp_input_method_v2_delete_surrounding_text(st->im, bytes, 0);
+		zwp_input_method_v2_commit(st->im, st->im_serial);
+		wl_display_flush(st->display);
+	} else {
+		tap_sym_with_mods(st, "BackSpace", 0);
+		printf("{\"type\":\"swipeFallback\",\"focus\":%u}\n", st->im_focus_serial);
+		fflush(stdout);
+	}
+}
+
 /* ---- Input method v2 callbacks (never grabs physical keyboard!) ---- */
 
 static void
@@ -519,6 +609,11 @@ im_activate(void *data, struct zwp_input_method_v2 *im)
 {
 	(void)im;
 	struct state *st = data;
+	forget_swipe(st);
+	memset(&st->pending_surrounding, 0, sizeof(st->pending_surrounding));
+	memset(&st->surrounding, 0, sizeof(st->surrounding));
+	st->im_pending_hint = 0;
+	st->im_pending_purpose = 0;
 	st->im_pending_active = true;
 	st->im_pending_activation = true;
 }
@@ -528,6 +623,9 @@ im_deactivate(void *data, struct zwp_input_method_v2 *im)
 {
 	(void)im;
 	struct state *st = data;
+	forget_swipe(st);
+	memset(&st->pending_surrounding, 0, sizeof(st->pending_surrounding));
+	memset(&st->surrounding, 0, sizeof(st->surrounding));
 	st->im_pending_active = false;
 	st->im_pending_activation = false;
 	st->im_pending_hint = 0;
@@ -538,13 +636,26 @@ static void
 im_surrounding(void *data, struct zwp_input_method_v2 *im,
 	const char *text, uint32_t cursor, uint32_t anchor)
 {
-	(void)data; (void)im; (void)text; (void)cursor; (void)anchor;
+	(void)im;
+	struct state *st = data;
+	struct surrounding *pending = &st->pending_surrounding;
+	memset(pending, 0, sizeof(*pending));
+	size_t bytes = strlen(text);
+	if (bytes > MAX_SURROUNDING || cursor > bytes || anchor > bytes
+			|| ((unsigned char)text[cursor] & 0xc0) == 0x80
+			|| ((unsigned char)text[anchor] & 0xc0) == 0x80) return;
+	memcpy(pending->text, text, bytes + 1);
+	pending->cursor = cursor;
+	pending->anchor = anchor;
+	pending->valid = true;
 }
 
 static void
 im_cause(void *data, struct zwp_input_method_v2 *im, uint32_t cause)
 {
-	(void)data; (void)im; (void)cause;
+	(void)im;
+	struct state *st = data;
+	st->im_pending_external_change = cause == CHANGE_CAUSE_OTHER;
 }
 
 static void
@@ -566,6 +677,32 @@ im_done(void *data, struct zwp_input_method_v2 *im)
 		|| st->im_active != st->im_pending_active
 		|| st->im_hint != st->im_pending_hint
 		|| st->im_purpose != st->im_pending_purpose;
+	if (changed) {
+		forget_swipe(st);
+		st->im_focus_serial = st->im_serial;
+	}
+	struct surrounding *next = &st->pending_surrounding;
+	if (!st->im_pending_active || im_private(st->im_pending_hint, st->im_pending_purpose))
+		memset(next, 0, sizeof(*next));
+	if (st->swipe_bytes) {
+		struct surrounding *expected = &st->swipe_expected;
+		if (!st->im_pending_external_change && same_surrounding(next, expected))
+			st->swipe_confirmed = true;
+		else if (!st->swipe_confirmed && !st->im_pending_external_change
+				&& next->valid && !*next->text && expected->cursor > st->swipe_bytes
+				&& !expected->text[expected->cursor]) {
+			// A native editor drops its previous IM insertion first. This
+			// empty update cannot authorize deletion. Wait for the exact
+			// new insertion at the end of the new, empty context.
+			memmove(expected->text, expected->text + expected->cursor - st->swipe_bytes,
+				st->swipe_bytes + 1);
+			expected->cursor = expected->anchor = st->swipe_bytes;
+		} else {
+			forget_swipe(st);
+		}
+	}
+	st->surrounding = *next;
+	memset(next, 0, sizeof(*next));
 	st->im_active = st->im_pending_active;
 	st->im_hint = st->im_pending_hint;
 	st->im_purpose = st->im_pending_purpose;
@@ -577,6 +714,7 @@ im_done(void *data, struct zwp_input_method_v2 *im)
 		fflush(stdout);
 	}
 	st->im_pending_activation = false;
+	st->im_pending_external_change = false;
 }
 
 static void
@@ -587,6 +725,9 @@ im_unavailable(void *data, struct zwp_input_method_v2 *im)
 		zwp_input_method_v2_destroy(im);
 		st->im = NULL;
 	}
+	forget_swipe(st);
+	memset(&st->pending_surrounding, 0, sizeof(st->pending_surrounding));
+	memset(&st->surrounding, 0, sizeof(st->surrounding));
 	st->im_available = false;
 	st->im_active = false;
 	printf("{\"type\":\"ime\",\"available\":false,\"active\":false}\n");
@@ -769,6 +910,22 @@ handle_command(struct state *st, const char *line)
 	if (!json_get_str(line, "cmd", op, sizeof(op))) {
 		return;
 	}
+	if (!strcmp(op, "undoSwipe") || !strcmp(op, "swipe")) {
+		uint32_t focus;
+		if (json_get_uint(line, "focus", &focus) && focus != st->im_focus_serial) return;
+	}
+	if (!strcmp(op, "undoSwipe")) {
+		undo_swipe(st);
+		return;
+	}
+	if (!strcmp(op, "swipe")) {
+		char text[MAX_TEXT_BUF] = {0};
+		if (json_get_str(line, "text", text, sizeof(text))) send_swipe(st, text);
+		return;
+	}
+	forget_swipe(st);
+	if (!strcmp(op, "key") || !strcmp(op, "text") || !strcmp(op, "replace"))
+		memset(&st->surrounding, 0, sizeof(st->surrounding));
 	if (!strcmp(op, "key")) {
 		char sym[64] = {0};
 		uint32_t mods = 0;
