@@ -4,9 +4,9 @@ set -eu
 [ "$1" = configure ] || exit 0
 theme=/boot/grub/themes/lumenstep
 fonts=/usr/share/fonts/truetype/dejavu
-for size in 18 36; do
+for size in 20 40; do
     prefix=
-    if [ "$size" = 36 ]; then prefix=2x-; fi
+    if [ "$size" = 40 ]; then prefix=2x-; fi
     grub-mkfont -s "$size" -o "$theme/${prefix}menu.pf2" "$fonts/DejaVuSans.ttf"
     grub-mkfont -s "$size" -o "$theme/${prefix}console.pf2" "$fonts/DejaVuSansMono.ttf"
 done

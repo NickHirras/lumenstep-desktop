@@ -34,6 +34,9 @@ MENUS = {
     # Large by hand on a display that is not dense: the first common mode offered.
     'large-1920x1080': ('large', 'VGA', 1920, 1080, True, (1280, 800)),
     # Without Secure Boot the larger type is read, in the display's own mode.
+    'standard-open-1280x800': ('installed', 'VGA', 1280, 800, False, None),
+    'large-open-800x600': ('large', 'VGA', 800, 600, False, None),
+    'large-open-3840x2160': ('large', 'VGA', 3840, 2160, False, None),
     'large-open-3840x2400': ('large', 'VGA', 3840, 2400, False, None),
 }
 
@@ -144,7 +147,19 @@ def menu(name):
                 ask('screendump', filename=f'{work}/screen.ppm')
                 if os.path.isdir('/shots'):
                     ask('screendump', filename=f'/shots/{name}.png', format='png')
-                return started, picture(f'{work}/screen.ppm')
+                screen = picture(f'{work}/screen.ppm')
+                if name == 'standard-open-1280x800':
+                    # Compare only the menu. The first key cancels the timer.
+                    def rows(frame):
+                        return frame[2][330 * 1280 * 3:540 * 1280 * 3]
+
+                    for key in ('down', 'up'):
+                        ask('send-key', keys=[{'type': 'qcode', 'data': key}])
+                        time.sleep(0.5)
+                        ask('screendump', filename=f'{work}/screen.ppm')
+                        if (rows(picture(f'{work}/screen.ppm')) == rows(screen)) != (key == 'up'):
+                            raise RuntimeError(f'unexpected menu highlight after {key}')
+                return started, screen
             time.sleep(0.5)
         raise RuntimeError(f'no menu within {LIMIT} seconds')
     finally:

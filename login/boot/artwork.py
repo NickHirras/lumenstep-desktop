@@ -46,6 +46,23 @@ def brand():
     return image
 
 
+def key_guide():
+    # GRUB draws PF2 glyphs with one bit per pixel. Smooth the fixed guide
+    # like the wordmark, leaving entries and the countdown to GRUB.
+    image = Image.new("RGBA", (880, 64))
+    font = ImageFont.truetype("/usr/share/fonts/truetype/lumenstep/GoogleSansFlex-Medium.ttf", 38)
+    draw = ImageDraw.Draw(image)
+    # Google Sans Flex lacks arrow glyphs.
+    for x, direction in ((22, 1), (52, -1)):
+        tip = 32 - direction * 13
+        base = tip + direction * 10
+        draw.line((x, tip, x, 64 - tip), fill="white", width=4)
+        draw.line((x - 10, base, x, tip, x + 10, base), fill="white", width=4, joint="curve")
+    draw.text((473, 32), "Choose     Enter  Start     e  Edit     c  Console",
+              font=font, fill="white", anchor="mm")
+    return image
+
+
 def box(name, radius, fill, outline=None):
     # GRUB stretches the middle pixel of each nine-slice box.
     size = radius * 2 + 1
@@ -61,6 +78,7 @@ def box(name, radius, fill, outline=None):
 
 scene = background()
 logo = brand()
+keys = key_guide()
 for directory in (grub, plymouth):
     scene.save(directory / "dusk.png")
 logo.crop((176, 0, 304, 128)).save(plymouth / "star.png")
@@ -71,10 +89,11 @@ logo.crop((0, 128, 480, 248)).save(plymouth / "name.png")
 template = Path("login/boot/theme.txt.in").read_text()
 # Double the type, but grow the surrounding artwork more slowly. Firmware
 # may fall back to 800x600 even when Linux reports a much larger panel.
-for scale, font, prefix in ((1, 18, ""), (1.5, 36, "2x-")):
+for scale, font, prefix in ((1, 20, ""), (1.5, 40, "2x-")):
     theme = re.sub(r"@(\d+)", lambda m: str(round(int(m[1]) * scale)), template)
     (grub / f"{prefix}theme.txt").write_text(theme.replace("@prefix", prefix).replace("@font", str(font)))
     logo.resize((int(240 * scale), int(124 * scale)), Image.Resampling.LANCZOS).save(grub / f"{prefix}brand.png")
+    keys.resize((int(440 * scale), int(32 * scale)), Image.Resampling.LANCZOS).save(grub / f"{prefix}keys.png")
     box(prefix + "panel", int(scale * tokens["radius"]["overlay"]), dark["header"] + "e8", dark["outline"])
     # Both item states need the same insets or the label jumps on selection.
     radius = int(scale * tokens["radius"]["control"])

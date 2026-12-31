@@ -27,13 +27,14 @@ dpkg -i "${package[@]}"
 test "$(readlink -f "$plymouth_default")" = "$plymouth_lumen"
 theme=/boot/grub/themes/lumenstep
 for prefix in '' 2x-; do
-    for asset in menu.pf2 console.pf2 brand.png panel_c.png focus_c.png idle_c.png theme.txt; do
+    for asset in menu.pf2 console.pf2 brand.png keys.png panel_c.png focus_c.png idle_c.png theme.txt; do
         test -s "$theme/$prefix$asset"
     done
     if grep -q '@' "$theme/${prefix}theme.txt"; then exit 1; fi
 done
-grep -q 'item_font = "DejaVu Sans Regular 36"' "$theme/2x-theme.txt"
-grep -q 'terminal-font: "DejaVu Sans Mono Regular 36"' "$theme/2x-theme.txt"
+grep -q 'item_font = "DejaVu Sans Regular 20"' "$theme/theme.txt"
+grep -q 'item_font = "DejaVu Sans Regular 40"' "$theme/2x-theme.txt"
+grep -q 'terminal-font: "DejaVu Sans Mono Regular 40"' "$theme/2x-theme.txt"
 test -s /usr/share/plymouth/themes/lumenstep/lumenstep.script
 for asset in dusk.png name.png star.png; do
     test -s "/usr/share/plymouth/themes/lumenstep/$asset"

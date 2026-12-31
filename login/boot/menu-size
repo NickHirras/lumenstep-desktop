@@ -19,7 +19,7 @@
 # As /etc/grub.d/03_lumenstep-menu-size this writes that for a menu with the
 # LumenStep theme in automatic mode. It comes after 00_header, which starts
 # the graphical terminal, and applies only where Secure Boot is on: without
-# it the theme's own 36-pixel type is read (60_lumenstep.cfg). "always"
+# it the theme's own 40-pixel type is read (60_lumenstep.cfg). "always"
 # writes it for the USB drive, whose menu loads no larger type either way.
 set -e
 display=

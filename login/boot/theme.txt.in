@@ -20,7 +20,7 @@ terminal-border: "@24"
     left = 28%-@148
     top = 46%-@38
     width = 44%+@296
-    height = 2%+@258
+    height = 14%+@126
     item_font = "DejaVu Sans Regular @font"
     item_color = "#E8EDF6"
     selected_item_color = "#171A21"
@@ -35,21 +35,17 @@ terminal-border: "@24"
     selected_item_pixmap_style = "@prefixfocus_*.png"
 }
 
-+ label {
-    left = 0
-    width = 100%
-    top = 56%+@206
-    align = "center"
-    font = "DejaVu Sans Regular @font"
-    color = "#FFFFFF"
-    text = "↑↓ Choose   Enter Start   e Edit   c Console"
++ image {
+    left = 50%-@220
+    top = 64%+@80
+    file = "@prefixkeys.png"
 }
 
 + label {
     id = "__timeout__"
     left = 0
     width = 100%
-    top = 62%+@210
+    top = 72%+@70
     align = "center"
     font = "DejaVu Sans Regular @font"
     color = "#FFFFFF"
