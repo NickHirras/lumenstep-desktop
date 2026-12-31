@@ -4469,6 +4469,12 @@ static BOOL filesIsCastableExtension(NSString *ext, BOOL *outRequireVideo, NSStr
     if ([node isLink] || !isStrictlyInsideRoot(path)) return;
     if (sender != nil && [self opensDiskImage:node]) { [self openDiskImageAtPath:path]; return; }
     NSString *ext = [[path pathExtension] lowercaseString];
+    if (sender != nil && [ext isEqual:@"lumenfolio"]) {
+        NSDictionary *request = [NSDictionary dictionaryWithObjectsAndKeys:
+            @"folio_preview", @"op", path, @"path", nil];
+        [[LMSend widget:request target:self then:@selector(widgetPreviewed:)] setContext:path];
+        return;
+    }
     if (sender != nil && [ext isEqual:@"lumenwidget"]) {
         [[LMSend widget:LMWidgetPreviewRequest(path) target:self then:@selector(widgetPreviewed:)] setContext:path];
         return;
@@ -7952,7 +7958,9 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
 
 - (void)widgetPreviewed:(LMSend *)sent
 {
-    if ([sent widgetResult] == LMWidgetSendFailed) [self showStatus:@"Could not reach Widgets"];
+    if ([sent widgetResult] == LMWidgetSendFailed)
+        [self showStatus:[[[[sent context] pathExtension] lowercaseString] isEqual:@"lumenfolio"]
+            ? @"Could not open Appearance" : @"Could not reach Widgets"];
     if (getenv("LUMEN_FILES_TEST")) NSLog(@"FilesWidgetPreview: result=%d path=%@", [sent widgetResult], [sent context]);
 }
 

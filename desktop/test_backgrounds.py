@@ -78,7 +78,7 @@ class BackgroundTests(unittest.TestCase):
         fallback = bytes(art.wallpaper(320, 200, False).get_data())
         for name in (*files, 'folder.png', 'pipe.png', 'gone.png'):
             with self.subTest(name), ThreadPoolExecutor(1) as pool, redirect_stdout(StringIO()):
-                layers = SimpleNamespace(generation=1, background=str(self.root/name), scales={'A': 1},
+                layers = SimpleNamespace(generation=1, wall_revision=0, background=str(self.root/name), scales={'A': 1},
                                          sizes={'A': (320, 200)}, send=MagicMock(), _on_helper_failed=MagicMock())
                 layers.desktop = SimpleNamespace(layers=layers, wall_pool=pool)
                 with patch('native_layers.GLib.idle_add', side_effect=lambda ready, job: ready(job)):

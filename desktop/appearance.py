@@ -380,6 +380,7 @@ def compute_palette(
     scheme: str,
     accent_hex: str = DEFAULT_ACCENT,
     tinted: bool = DEFAULT_TINTED,
+    variant=None,
 ) -> dict[str, object]:
     """Compute a complete, contrast-verified surface & accent palette.
 
@@ -577,6 +578,13 @@ def compute_palette(
         scrollbar_bg = 'rgba(237, 242, 251, 0.24)'
         scrollbar_hover = 'rgba(237, 242, 251, 0.44)'
 
+    if variant:
+        window_bg = _mix_rgb(window_bg, hex_to_rgb(variant['surface']), .65)
+        fg_primary = ensure_contrast(hex_to_rgb(variant['ink']), window_bg, 7)
+        fg_secondary = ensure_contrast(fg_secondary, window_bg, 4.5)
+        sidebar_bg = _mix_rgb(sidebar_bg, window_bg, .55)
+        dock_rgb = _mix_rgb(dock_rgb, window_bg, .65)
+
     # Ensure accent border stays visible even if user selects near-white on light or near-black on dark.
     if contrast_ratio(accent_rgb, card_bg) < 1.8:
         accent_outline = ensure_contrast(accent_rgb, card_bg, 3.2)
@@ -668,9 +676,10 @@ def build_shell_css(
     tinted: bool = DEFAULT_TINTED,
     font_family: str = DEFAULT_FONT_FAMILY,
     font_size: int = DEFAULT_FONT_SIZE,
+    variant=None,
 ) -> str:
     """Build valid GTK 3.24 CSS for menus, settings and dialogs."""
-    p = compute_palette(scheme, accent_hex, tinted)
+    p = compute_palette(scheme, accent_hex, tinted, variant)
     family = sanitize_font_family(font_family)
     size = sanitize_font_size(font_size)
 
@@ -1432,6 +1441,12 @@ def sanitize_state(raw: dict | None) -> dict[str, object]:
     state['tinted'] = bool(raw.get('tinted', DEFAULT_TINTED))
     state['font_family'] = sanitize_font_family(raw.get('font_family'))
     state['font_size'] = sanitize_font_size(raw.get('font_size'))
+    if isinstance(raw.get('folio'), str) and re.fullmatch(r'[a-zA-Z0-9_-]{1,96}', raw['folio']):
+        state['folio'] = raw['folio']
+        overrides = raw.get('folioOverrides', [])
+        if isinstance(overrides, list):
+            state['folioOverrides'] = [k for k in ('wallpaper', 'accent', 'tinted', 'font_family', 'mono')
+                                       if k in overrides]
     return state
 
 
@@ -1761,6 +1776,7 @@ class AppearancePane:
             self.effective_scheme(),
             self.effective_accent(),
             bool(self._state['tinted']),
+            getattr(self, 'variant', None),
         )
 
     def set_mode(self, mode: str) -> None:
@@ -1861,8 +1877,9 @@ class AppearancePane:
         font_family = sanitize_font_family(str(self._state['font_family']))
         font_size = sanitize_font_size(self._state['font_size'])
 
-        palette = compute_palette(scheme, accent, tinted)
-        css_text = build_shell_css(scheme, accent, tinted, font_family, font_size)
+        variant = getattr(self, 'variant', None)
+        palette = compute_palette(scheme, accent, tinted, variant)
+        css_text = build_shell_css(scheme, accent, tinted, font_family, font_size, variant)
 
         if self._css_provider is not None:
             self._css_errors.clear()

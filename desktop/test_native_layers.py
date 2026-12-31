@@ -222,6 +222,46 @@ class NativeLayersSleepResumeUnitTests(unittest.TestCase):
             time.sleep(0.005)
         self.fail('Timed out waiting for NativeLayers.listen() to record pong')
 
+    def test_reveals_share_one_choice_and_only_the_latest_wallpaper_can_land(self):
+        layers = self._make_layers()
+        layers.send = MagicMock()
+        layers.sizes = {'left': (800, 600), 'right': (640, 480)}
+        layers.scales = {'left': 1, 'right': 2}
+        submitted = self.desktop.wall_pool.submit
+        callbacks = []
+
+        def change(name, **kw):
+            self.desktop.background = name
+            submitted.side_effect = lambda fn: types.SimpleNamespace(add_done_callback=callbacks.append)
+            layers.update_wallpaper(**kw)
+
+        def finish():
+            layers.send.reset_mock()
+            for cb in reversed(callbacks):
+                cb(types.SimpleNamespace(exception=lambda: None, result=lambda: b'png'))
+            callbacks.clear()
+            self._drain_idle()
+            self.assertEqual(layers.send.call_count, 2)
+            left, right = [call.kwargs['reveal'] for call in layers.send.call_args_list]
+            self.assertEqual(left, right)
+            return left
+
+        with patch.object(self.nl.motion, 'reduced', return_value=False) as reduced:
+            change('Dawn')
+            change('Dusk')
+            change('Dawn', x=0, y=.2)
+            reveal = finish()
+            self.assertEqual((reveal['x'], reveal['y']), (0, .2))
+            change('Dusk')
+            self.assertNotEqual(finish()['effect'], reveal['effect'])
+            change('Dawn', automatic=True)
+            self.assertEqual(finish()['effect'], 'dissolve')
+            change('Fjord')
+            reduced.return_value = True  # Changed while the worker was drawing.
+            self.assertEqual(finish(), {})
+            change('Prism')
+            self.assertEqual(finish(), {})
+
     def test_sleep_freeze_monotonic_jump_keeps_helper(self):
         """Reproduces Dec 20 (13.65s s2idle monotonic jump) and Dec 19 (7.7s jump)."""
         layers = self._make_layers()

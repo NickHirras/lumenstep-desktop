@@ -15,9 +15,45 @@ static long pixels(NSImage *image) {
     return most;
 }
 
+static NSImage *solid(NSColor *color) {
+    NSImage *image = [[[NSImage alloc] initWithSize:NSMakeSize(80,60)] autorelease];
+    [image lockFocus];
+    [color set];
+    NSRectFill(NSMakeRect(0,0,80,60));
+    [image unlockFocus];
+    return image;
+}
+
+// Hold the reveal halfway. The aperture and wipes should show both
+// wallpapers. The dissolve and drift should mix the two in every pixel.
+static void checkReveals(void) {
+    NSImage *day = solid([NSColor whiteColor]), *night = solid([NSColor blackColor]);
+    for (NSString *effect in [NSArray arrayWithObjects:@"light", @"iris", @"horizon", @"curtain",
+                                                        @"dissolve", @"drift", nil]) {
+        Wallpaper *wall = [[[Wallpaper alloc] initWithFrame:NSMakeRect(0,0,80,60)] autorelease];
+        NSDictionary *reveal = [NSDictionary dictionaryWithObjectsAndKeys:effect, @"effect",
+            [NSNumber numberWithDouble:.5], @"x", [NSNumber numberWithDouble:.5], @"y", nil];
+        [wall setImage:night reveal:nil];
+        [wall setImage:day reveal:reveal];
+        NSImage *sample = solid([NSColor redColor]);
+        [sample lockFocus];
+        [wall paintReveal:.5];
+        NSBitmapImageRep *frame = [[[NSBitmapImageRep alloc] initWithFocusedViewRect:[wall bounds]] autorelease];
+        [sample unlockFocus];
+        CGFloat sum = 0;
+        for (int y=5; y<60; y+=10)
+            for (int x=5; x<80; x+=10)
+                sum += [[[frame colorAtX:x y:y] colorUsingColorSpaceName:NSCalibratedRGBColorSpace] greenComponent];
+        CHECK(sum > 1 && sum < 47);
+        [wall setImage:night reveal:reveal];
+        CHECK([wall valueForKey:@"outgoing"] == nil);
+    }
+}
+
 static int check(void) {
     NSAutoreleasePool *pool = [NSAutoreleasePool new];
     [NSApplication sharedApplication];
+    checkReveals();
     NSBitmapImageRep *rep = [[[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:3000 pixelsHigh:1500
         bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSCalibratedRGBColorSpace
         bytesPerRow:0 bitsPerPixel:0] autorelease];

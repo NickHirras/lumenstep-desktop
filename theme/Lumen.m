@@ -3546,6 +3546,7 @@ LM_PANEL_NEVER_WAITS
 @interface LumenTheme : GSTheme {
     NSColorList *palette;
     LMAppearance appearance;
+    NSDictionary *folio;
     BOOL hasAppearance;
     BOOL active;
     BOOL refreshing;
@@ -5024,10 +5025,40 @@ static void lmInstallCrashBacktraceOnce(void) {
     }
 }
 
+- (NSDictionary *)lumenFolio { return active ? folio : nil; }
+
+// The shell replaces this small record before signalling the existing
+// appearance watcher. Drawing never reads a document or touches the disk.
+- (BOOL)readFolio {
+    const char *dir = getenv("XDG_RUNTIME_DIR");
+    if (!dir || *dir != '/') return NO;
+    NSString *path = [[NSString stringWithUTF8String:dir] stringByAppendingPathComponent:@"lumen-folio"];
+    NSData *data = [NSData dataWithContentsOfFile:path];
+    id next = [data length] && [data length] <= 2048 ?
+        [NSJSONSerialization JSONObjectWithData:data options:NSJSONReadingMutableContainers error:NULL] : nil;
+    if (![next isKindOfClass:[NSMutableDictionary class]]) next = nil;
+    for (NSString *key in [NSArray arrayWithObjects:@"font", @"heading", @"surface", @"ink", nil]) {
+        if (![[next objectForKey:key] isKindOfClass:[NSString class]]) next = nil;
+    }
+    if (next) {
+        unsigned paper = 0, ink = 0;
+        if (sscanf([[next objectForKey:@"surface"] UTF8String], "#%6x", &paper) == 1 &&
+            sscanf([[next objectForKey:@"ink"] UTF8String], "#%6x", &ink) == 1) {
+            [next setObject:[NSNumber numberWithUnsignedInt:paper] forKey:@"paperRGB"];
+            [next setObject:[NSNumber numberWithUnsignedInt:ink] forKey:@"inkRGB"];
+        } else next = nil;
+    }
+    if (folio == next || [folio isEqual:next]) return NO;
+    [folio release];
+    folio = [next copy];
+    return YES;
+}
+
 - (id)initWithBundle:(NSBundle *)bundle {
     self = [super initWithBundle:bundle];
     if (!self) return nil;
     lmInstallCrashBacktraceOnce();
+    [self readFolio];
     appearance = applicationAppearance();
     hasAppearance = YES;
     changes = -1;
@@ -5036,6 +5067,7 @@ static void lmInstallCrashBacktraceOnce(void) {
 
 - (void)dealloc {
     [self stopWatcher];
+    [folio release];
     [palette release];
     [super dealloc];
 }
@@ -5252,7 +5284,7 @@ static NSArray *lmWatchModes(void) {
     [self checkTimeZone];
     [self checkFormats];
     LMAppearance next = applicationAppearance();
-    if (!hasAppearance || !LMAppearanceEqual(appearance, next)) {
+    if ([self readFolio] || !hasAppearance || !LMAppearanceEqual(appearance, next)) {
         appearance = next;
         hasAppearance = YES;
         refreshing = YES;

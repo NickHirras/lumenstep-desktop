@@ -79,6 +79,14 @@ Drive motion with physics rather than fixed durations. **Separate spatial motion
 
 Draw the first response on the next frame. Update hit testing and command state immediately. Never delay the operation until motion ends. Use monotonic elapsed time. Retain instantaneous position and velocity on interruption instead of snapping or restarting a timer. Drag, scroll, resize, pinch, typing and focus follow input directly. With reduced motion or animations disabled, settle immediately to the destination with zero overshoot and keep the end-state marks.
 
+#### Changing the desktop
+
+Show the light and dark specimens of a Folio together. Preview, saving a copy and installing a shared design must leave the desktop alone until **Apply**. Keep text size, Reduce Motion and the light/dark schedule local. Preserve a later choice of wallpaper, tint, font or accent across scheduled changes. Validate both variants before using either.
+
+For a manual change of wallpaper, choose one reveal for all displays and avoid repeating the previous effect. Use the artwork's focal point for First Light. Leave windows, controls, keyboard focus and input regions in place. A scheduled change uses a dissolve. Use the wallpaper reveal duration from the motion tokens. A later choice replaces unfinished work. Reduce Motion and changes of display geometry settle immediately. Release the outgoing picture and stop requesting frames at rest.
+
+**Acceptance.** Preview and install a Folio, cancel a customization and confirm the running desktop is unchanged. Apply it, switch modes and then override just the wallpaper. The next automatic change keeps that picture. Try an unreadable file and one replaced after review. Neither may replace the active design. Switch pictures rapidly on two outputs, then repeat under Reduce Motion. Verify only the last picture remains and no window moves. Exercise keyboard editing, compact layout and both modes with `bash desktop/folio-ui-test`. Run `desktop/test_folio.py` and `desktop/test_folio_settings.py` in the desktop image.
+
 #### One action, one moving detail
 
 The resting composition must work with all motion turned off. Give the work the largest uninterrupted surface. Group related controls by alignment, whitespace and a short heading. Reserve an enclosing panel for something that can move, overlap, or scroll independently. A grid of identical bordered panels hides which part of the window matters.

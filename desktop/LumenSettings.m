@@ -269,6 +269,7 @@ static const Destination destinations[]={
     {5,@"fontSize",@"Text size",@"font larger smaller bigger system desktop"},
     {5,@"terminalFont",@"Terminal font",@"monospace nerd"},
     {5,@"terminalSize",@"Terminal size",@"font text"},
+    {4,@"folio.choose",@"Folio",@"theme pack themes install share customize create from picture"},
     {4,@"browse",@"Wallpaper",@"desktop picture pictures backgrounds gallery browse dusk dawn aurora dunes fjord canopy prism obsidian"},
     {7,@"widgets.enabled",@"Show widgets on desktop",@"desktop widgets"},
     {7,@"widgets.browse",@"Browse Widgets…",@"gallery add desktop widgets"},
@@ -2255,6 +2256,10 @@ static NSString *refusalReason(NSString *result, NSString *unavailable) {
     PointingStickHeroView *stickHero;
     UserProfileHero *userHero;
     UsersAvatarGallery *userGallery;
+    NSString *folioChoice, *folioImport;
+    NSMutableDictionary *folioEdit;
+    int folioRevision;
+    BOOL folioDark, folioRequested;
     WallpaperHeroRow *wallpaperHero;
     LMPeakMeter *sourceMeter;
     LMPreferenceRow *aboutHeroRow, *aboutStorageRow, *backupsHealthRow;
@@ -2305,6 +2310,8 @@ static NSString *refusalReason(NSString *result, NSString *unavailable) {
 - (void)send:(NSString *)key value:(id)value;
 - (void)send:(NSString *)key value:(id)value from:(NSString *)control;
 - (void)act:(NSControl *)sender key:(NSString *)key;
+- (void)folioAction:(NSString *)key control:(NSControl *)sender;
+- (void)folioUpdate:(NSString *)key value:(id)value;
 - (void)placeNotes;
 - (NSString *)wallpaper;
 - (void)drawPane:(NSView *)pane;
@@ -4325,6 +4332,54 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
 - (NSString *)accessibilityLabel { return [self command]; }
 @end
 
+// Two specimens share the asynchronous thumbnail reader with the wallpaper row.
+@interface FolioSample : WallpaperHeroRow {
+    NSDictionary *style;
+    NSString *label;
+}
+- (void)show:(NSDictionary *)variant label:(NSString *)title scale:(CGFloat)s rtl:(BOOL)mirror;
+@end
+@implementation FolioSample
+- (void)dealloc { [style release]; [label release]; [super dealloc]; }
+- (void)show:(NSDictionary *)variant label:(NSString *)title scale:(CGFloat)s rtl:(BOOL)mirror {
+    [style autorelease]; style=[variant copy];
+    [label autorelease]; label=[title copy];
+    [self configure:field(style,@"preview") ?: text(style,@"wallpaper") button:nil scale:s rtl:mirror];
+    [self setToolTip:[NSString stringWithFormat:@"%@, %@, %@, %@",title,
+        wallpaperDisplayTitle(text(style,@"wallpaper")),text(style,@"font"),text(style,@"accent")]];
+}
+- (NSString *)accessibilityLabel { return [self toolTip]; }
+- (NSString *)accessibilityRole { return NSAccessibilityImageRole; }
+- (void)drawRect:(NSRect)dirty {
+    NSRect b=[self bounds];
+    NSColor *paper=LMColorFromHex(text(style,@"surface")) ?: LMRawColor(LMPaletteCurrent().controlBg);
+    NSColor *ink=LMColorFromHex(text(style,@"ink")) ?: LMColorInk();
+    NSColor *accent=LMColorFromHex(text(style,@"accent")) ?: LMRawColor(LMPaletteCurrent().accentFill);
+    [NSGraphicsContext saveGraphicsState];
+    [[NSBezierPath bezierPathWithRoundedRect:b xRadius:LMRadiusPlate yRadius:LMRadiusPlate] addClip];
+    [accent setFill]; NSRectFill(b);
+    NSSize sz=[previewImage size];
+    if (sz.width>0 && sz.height>0) {
+        CGFloat k=MAX(NSWidth(b)/sz.width,NSHeight(b)/sz.height);
+        NSRect dest=NSMakeRect((NSWidth(b)-sz.width*k)/2,(NSHeight(b)-sz.height*k)/2,sz.width*k,sz.height*k);
+        [previewImage drawInRect:dest fromRect:NSZeroRect operation:NSCompositeSourceOver fraction:1 respectFlipped:YES hints:nil];
+    }
+    NSFont *font=[[NSFontManager sharedFontManager] fontWithFamily:text(style,@"heading") traits:0
+        weight:6 size:LMTypeHeadingSize*textScale] ?: LMFont(LMTypeHeadingSize*textScale,YES);
+    CGFloat h=ceil([font defaultLineHeightForFont]);
+    NSRect card=NSMakeRect(LMSpace3,NSHeight(b)-h-LMSpace6-LMSpace4,
+        MIN(NSWidth(b)-2*LMSpace3,MAX(NSWidth(b)*.55,ceil([font widthOfString:label])+2*LMSpace3)),h+LMSpace6+LMSpace1);
+    card=LMLogicalRect(b,card,rtl);
+    [paper setFill]; [[NSBezierPath bezierPathWithRoundedRect:card xRadius:LMRadiusControl yRadius:LMRadiusControl] fill];
+    NSDictionary *a=[NSDictionary dictionaryWithObjectsAndKeys:font,NSFontAttributeName,ink,NSForegroundColorAttributeName,nil];
+    [LMFit(label,NSWidth(card)-2*LMSpace2,a) drawAtPoint:NSMakePoint(NSMinX(card)+LMSpace2,NSMinY(card)+LMSpace1) withAttributes:a];
+    [accent setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(NSMinX(card)+LMSpace2,NSMaxY(card)-LMSpace4,
+        NSWidth(card)-2*LMSpace2,LMSpace2) xRadius:LMSpace1 yRadius:LMSpace1] fill];
+    [NSGraphicsContext restoreGraphicsState];
+}
+@end
+
 @implementation SettingsView
 - (BOOL)canReverse:(NSString *)key { return !sheet && !pairingSheet && !decision && number(state,key); }
 - (DisplaySheet *)displaySheet { return sheet; }
@@ -5088,6 +5143,14 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
 }
 - (void)controlTextDidChange:(NSNotification *)note {
     NSTextField *edited=[note object];
+    if (folioEdit) {
+        NSString *key=[[controls allKeysForObject:edited] firstObject];
+        if ([key hasPrefix:@"folio.field."]) {
+            NSText *editor=[[note userInfo] objectForKey:@"NSFieldEditor"];
+            [self folioUpdate:[key pathExtension] value:[editor string] ?: [edited stringValue]];
+            return;
+        }
+    }
     if ([edited isKindOfClass:[NSTextField class]] && [edited tag]>=1000 && [edited tag]<1007) {
         [draft setObject:[edited stringValue] forKey:[[self formKeys] objectAtIndex:[edited tag]-1000]];
         return;
@@ -5500,6 +5563,7 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
 }
 - (void)act:(NSControl *)sender key:(NSString *)key {
     if (!key || [key isEqual:@"typing"]) return;
+    if ([key hasPrefix:@"folio."]) { [self folioAction:key control:sender]; return; }
     if ([key hasPrefix:@"firewall."]) { [self firewallAction:key sender:sender]; return; }
     if ([key hasPrefix:@"keys."] || [key isEqual:@"input.shortcuts"]) {
         [self shortcutAction:key]; return;
@@ -7201,6 +7265,7 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
     row->height=height; row->ungrouped=YES; row->gap=LMSpace4;
     return row;
 }
+#include "NativeFolio.inc"
 - (void)appearance {
     NSMutableArray *options=[NSMutableArray array];
     int i=0;
@@ -9107,6 +9172,8 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
         NSString *drive=@"accounts.toggle.files.";
         if ([lostKey hasPrefix:drive])
             next=[controls objectForKey:[@"accounts.remove." stringByAppendingString:[lostKey substringFromIndex:[drive length]]]];
+        if ([lostKey hasPrefix:@"folio."])
+            next=field(controls,@"folio.apply") ?: field(controls,@"folio.field.name") ?: field(controls,@"folio.cancel");
         if ([lostKey hasPrefix:@"place."])
             next=[controls objectForKey:@"place.change"] ?: [controls objectForKey:@"place.name"];
         // An early reset that was used takes its button away.
@@ -9195,11 +9262,20 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
         case 4: {
             if (browsing) { [self backgrounds]; break; }
             NSButton *browseBtn=[self button:@"Browse…" key:@"browse"];
-            [wallpaperHero configure:[self wallpaper] button:browseBtn scale:scale rtl:rtl];
+            NSString *current=[self wallpaper];
+            for (NSDictionary *pack in field(state,@"folios")) {
+                for (NSString *mode in words(@"light|dark")) {
+                    NSDictionary *face=field(pack,mode);
+                    if ([current isEqual:field(face,@"wallpaper")] && field(face,@"preview"))
+                        current=field(face,@"preview");
+                }
+            }
+            [wallpaperHero configure:current button:browseBtn scale:scale rtl:rtl];
             wallpaperHeroRow=[form addRow:nil controls:[NSArray arrayWithObject:wallpaperHero]];
             wallpaperHeroRow->ungrouped=YES;
             wallpaperHeroRow->gap=LMSpace4;
 
+            [self folios];
             [self heading:@"Theme"];
             [self appearance];
             break;

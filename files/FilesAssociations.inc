@@ -95,6 +95,7 @@ static NSString *filesContentTypeForNode(FSNode *node)
     NSString *ext = [[path pathExtension] lowercaseString];
     if ([ext isEqual:@"url"] && driveRoot(path)) return nil;
     // Known by name so it opens in Widgets even before the MIME database learns it.
+    if ([ext isEqual:@"lumenfolio"]) return @"application/x-lumenstep-folio";
     if ([ext isEqual:@"lumenwidget"]) return @"application/x-lumenstep-widget";
 
     // Telling the kind reads the start of the file. While its disk has not

@@ -1,0 +1,308 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Folio documents. Only the local editor may reference a file on disk."""
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import math
+import os
+from pathlib import Path
+import re
+import stat
+import tempfile
+import zipfile
+import zlib
+
+SCHEMES = ('light', 'dark')
+WALLPAPERS = ('Dusk', 'Dawn', 'Aurora', 'Dunes', 'Fjord', 'Canopy', 'Prism', 'Obsidian')
+MAX_IMAGE = 32 * 1024 * 1024
+MAX_MANIFEST = 16384
+MAX_ARCHIVE = MAX_IMAGE * 2 + MAX_MANIFEST * 2
+DEFAULT_FONT = 'Google Sans Flex'
+DEFAULT_MONO = 'GeistMono Nerd Font Mono'
+
+
+def _variant(wallpaper, accent, surface, ink, font=DEFAULT_FONT, heading=None, x=.5, y=.5):
+    return dict(wallpaper=wallpaper, accent=accent, surface=surface, ink=ink, font=font,
+                heading=heading or font, mono=DEFAULT_MONO, tinted=True, x=x, y=y)
+
+
+def _collection():
+    for key, name, description, day, night in (
+        ('afterglow', 'Afterglow', 'Rosewood and plum in the last light over the mountains.',
+         _variant('Dawn', '#9C4059', '#FFF7F1', '#35213D', x=.8125, y=.395),
+         _variant('Dusk', '#FFB29C', '#211F39', '#FFF1EA', x=.8125, y=.395)),
+        ('salt-air', 'Salt Air', 'Sea glass by day and northern lights by night.',
+         _variant('Fjord', '#006963', '#F3FAF9', '#133744', 'Inter'),
+         _variant('Aurora', '#6CE5BD', '#102933', '#E1FFF8', 'Inter')),
+        ('letterpress', 'Letterpress', 'Warm paper, burnt sienna and a touch of gold.',
+         _variant('Dunes', '#913B19', '#FFF7E3', '#402B20', heading='Source Serif 4'),
+         _variant('Obsidian', '#F6B968', '#272321', '#FFF1D4', heading='Source Serif 4')),
+        ('conservatory', 'Conservatory', 'Moss and brass under a forest canopy.',
+         _variant('Canopy', '#566629', '#FAF8E9', '#243727', heading='Noto Serif'),
+         _variant('Canopy', '#DBBC77', '#142921', '#ECF5DC', heading='Noto Serif')),
+        ('ultraviolet', 'Ultraviolet', 'Pearlescent violet and midnight indigo.',
+         _variant('Prism', '#6739BD', '#F8F4FF', '#271839', 'Inter'),
+         _variant('Obsidian', '#CAA3FF', '#211A38', '#F6F2FF', 'Inter')),
+    ):
+        yield dict(id=key, name=name, author='LumenStep', description=description, light=day, dark=night)
+
+
+def _read(path, limit):
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    with os.fdopen(fd, 'rb') as source:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= limit:
+            raise ValueError('Choose a regular file within the size limit.')
+        data = source.read(limit + 1)
+        if len(data) != info.st_size:
+            raise ValueError('The file changed while it was being read.')
+        return data
+
+
+def _decode(data, local=False):
+    from PIL import Image, ImageOps
+    formats = ('PNG', 'JPEG', 'WEBP') if local else ('PNG',)
+    try:
+        with Image.open(io.BytesIO(data), formats=formats) as src:
+            if src.width * src.height > 32_000_000 or max(src.size) > 16384 or getattr(src, 'is_animated', False):
+                raise ValueError('Choose a still picture up to 32 megapixels.')
+            rgb = ImageOps.exif_transpose(src).convert('RGB')
+            rgb.info.clear()  # Never share metadata such as camera location.
+            return rgb
+    except (Image.DecompressionBombError, OSError, SyntaxError, zlib.error) as exc:
+        raise ValueError('This picture could not be read.') from exc
+
+
+def _png(data, local=False):
+    output = io.BytesIO()
+    _decode(data, local).save(output, 'PNG')
+    if output.tell() > MAX_IMAGE:
+        raise ValueError('Choose a smaller picture.')
+    return output.getvalue()
+
+
+def _text(value, limit, required=False):
+    if (not isinstance(value, str) or len(value) > limit or not value.isprintable()
+            or (required and not value.strip())):
+        raise ValueError('Check the text in this Folio.')
+    return value.strip()
+
+
+def _validate(pack, local=False):
+    from appearance import relative_luminance, hex_to_rgb
+    if not isinstance(pack, dict) or (not local and (type(pack.get('version')) is not int or pack['version'] != 1)):
+        raise ValueError('This Folio version is not supported.')
+    result = dict(version=1, name=_text(pack.get('name'), 80, True),
+                  author=_text(pack.get('author', ''), 100),
+                  description=_text(pack.get('description', ''), 400))
+    base = next(_collection())
+    for mode in SCHEMES:
+        item = pack.get(mode)
+        if not isinstance(item, dict):
+            raise ValueError('Include both light and dark appearance.')
+        if not local and not base[mode].keys() <= item.keys():
+            raise ValueError('Include a complete palette, artwork and fonts in each appearance.')
+        style = {k: item.get(k, v) for k, v in base[mode].items()}
+        if 'heading' not in item:
+            style['heading'] = style['font']
+        for key in ('font', 'heading', 'mono'):
+            family = _text(style[key], 96, True)
+            if not re.fullmatch(r'[\w .+()-]+', family):
+                raise ValueError('Choose a valid font family.')
+            style[key] = family
+        for key in ('surface', 'ink', 'accent'):
+            color = style[key]
+            if not isinstance(color, str) or not re.fullmatch('#[a-fA-F0-9]{6}', color):
+                raise ValueError('Use six hex digits for each color.')
+            style[key] = color.upper()
+        surface, ink = (relative_luminance(hex_to_rgb(style[key])) for key in ('surface', 'ink'))
+        light, dark = (surface, ink) if mode == 'light' else (ink, surface)
+        if (light + .05) / (dark + .05) < 4.5:
+            raise ValueError('Use dark text on light surfaces and light text on dark surfaces with 4.5:1 contrast.')
+        for key in ('x', 'y'):
+            if type(style[key]) not in (float, int) or not 0 <= style[key] <= 1:
+                raise ValueError('Choose a focal point inside the picture.')
+        if type(style['tinted']) is not bool:
+            raise ValueError('Choose whether to tint surfaces.')
+        art = style['wallpaper']
+        if not isinstance(art, str) or (art not in WALLPAPERS and not (
+                Path(art).is_absolute() if local else art == f'artwork/{mode}.png')):
+            raise ValueError('Choose a built-in wallpaper or include the picture.')
+        result[mode] = style
+    return result
+
+
+def _manifest(data):
+    try:
+        return _validate(json.loads(data.decode('utf-8')))
+    except (RecursionError, UnicodeError, json.JSONDecodeError) as exc:
+        raise ValueError('The Folio description could not be read.') from exc
+
+
+def _members(pack):
+    return [pack[mode]['wallpaper'] for mode in SCHEMES if pack[mode]['wallpaper'] not in WALLPAPERS]
+
+
+def _unpack(path):
+    data = _read(path, MAX_ARCHIVE)
+    # Bound central directory processing before zipfile allocates one object per entry.
+    end = data[-22:]
+    if (end[:4] != b'PK\x05\x06' or end[-2:] != b'\0\0'
+            or int.from_bytes(end[12:16], 'little') > 4096 or data[-42:-38] == b'PK\x06\x07'):
+        raise ValueError('This file is not a Folio.')
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            for info in archive.infolist():
+                limit = MAX_MANIFEST if info.filename == 'manifest.json' else MAX_IMAGE
+                if (not 0 < info.file_size <= limit or info.orig_filename != info.filename
+                        or info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
+                        or info.flag_bits & 1 or stat.S_ISLNK(info.external_attr >> 16)):
+                    raise ValueError('This Folio contains an unsupported file.')
+            pack = _manifest(archive.read('manifest.json'))
+            names = _members(pack)
+            if sorted(archive.namelist()) != sorted(['manifest.json', *names]):
+                raise ValueError('The files do not match the Folio description.')
+            return pack, {name: _png(archive.read(name)) for name in names}
+    except (KeyError, zipfile.BadZipFile, RuntimeError, zlib.error, EOFError) as exc:
+        raise ValueError('This Folio could not be opened.') from exc
+
+
+def _encoded(pack):
+    return json.dumps(pack, sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode()
+
+
+def _resolve(pack, folder):
+    for mode in SCHEMES:
+        art = pack[mode]['wallpaper']
+        if art not in WALLPAPERS:
+            picture = folder / art
+            if not picture.is_file():
+                raise ValueError('A Folio picture is missing.')
+            pack[mode]['wallpaper'] = str(picture)
+    return dict(pack, id=folder.name)
+
+
+class Store:
+    """Use an XDG data directory for a login, a private runtime directory for a preview."""
+
+    def __init__(self, root: Path):
+        self.root = Path(root).absolute()
+
+    def get(self, id):
+        for pack in _collection():
+            if id == pack['id']:
+                return pack
+        if not isinstance(id, str) or not re.fullmatch('[0-9a-f]{64}', id):
+            raise ValueError('Choose a Folio from the collection.')
+        folder = self.root / id
+        return _resolve(_manifest(_read(folder / 'manifest.json', MAX_MANIFEST)), folder)
+
+    def list(self):
+        packs = list(_collection())
+        if self.root.is_dir():
+            for entry in sorted(self.root.iterdir()):
+                if re.fullmatch('[0-9a-f]{64}', entry.name):
+                    try:
+                        packs.append(self.get(entry.name))
+                    except (ValueError, OSError):
+                        continue  # A damaged document cannot hide the rest of the collection.
+        return packs
+
+    def _store(self, pack, images, expected_id=None):
+        manifest = _encoded(pack)
+        digest = hashlib.sha256(manifest)
+        for name in sorted(images):
+            digest.update(hashlib.sha256(images[name]).digest())
+        key = digest.hexdigest()
+        if expected_id is not None and key != expected_id:
+            raise ValueError('The Folio changed. Open it again before installing.')
+        folder = self.root / key
+        if not folder.exists():
+            self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=self.root) as temp:
+                stage = Path(temp)
+                (stage / 'manifest.json').write_bytes(manifest)
+                if images:
+                    (stage / 'artwork').mkdir()
+                    for name, data in images.items():
+                        (stage / name).write_bytes(data)
+                stage.rename(folder)
+        return _resolve(pack, folder)
+
+    def save(self, pack):
+        clean = _validate(pack, local=True)
+        images = {}
+        for mode in SCHEMES:
+            art = clean[mode]['wallpaper']
+            if art not in WALLPAPERS:
+                name = f'artwork/{mode}.png'
+                images[name] = _png(_read(art, MAX_IMAGE), local=True)
+                clean[mode]['wallpaper'] = name
+        return self._store(clean, images)
+
+    def preview(self, path):
+        return Store(self.root / '.preview')._store(*_unpack(path))
+
+    def install(self, path, expected_id=None):
+        return self._store(*_unpack(path), expected_id=expected_id)
+
+    def export(self, id, path):
+        pack = self.get(id)
+        path = Path(path)
+        if path.suffix.lower() != '.lumenfolio':
+            raise ValueError('Save the file with the .lumenfolio extension.')
+        clean = _validate(pack, local=True)
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as target:
+            temp = Path(target.name)
+        try:
+            with zipfile.ZipFile(temp, 'w') as archive:
+                for mode in SCHEMES:
+                    if clean[mode]['wallpaper'] not in WALLPAPERS:
+                        name = f'artwork/{mode}.png'
+                        clean[mode]['wallpaper'] = name
+                        archive.writestr(name, _png(_read(self.root / id / name, MAX_IMAGE)))
+                archive.writestr('manifest.json', _encoded(clean))
+            temp.replace(path)
+        finally:
+            temp.unlink(missing_ok=True)
+
+    def picture(self, path):
+        from PIL import Image
+        image = _decode(_read(path, MAX_IMAGE), local=True)
+        image.thumbnail((96, 96))
+        swatches = image.quantize(colors=12, dither=Image.Dither.NONE).convert('RGB').getcolors()
+        # Favor large areas of color, discount near-black and near-white pixels.
+        points = [(n, *_oklch(rgb)) for n, rgb in swatches]
+        _, _, chroma, hue = max(points, key=lambda p: math.sqrt(p[0]) * p[2] * p[1] * (1 - p[1]))
+        c = min(.16, chroma)
+        art = str(Path(path).absolute())
+        return dict(light=_variant(art, _hex(.49, c, hue), _hex(.965, c / 8, hue), _hex(.22, c / 4, hue)),
+                    dark=_variant(art, _hex(.81, c, hue), _hex(.225, c / 6, hue), _hex(.965, c / 8, hue)))
+
+
+# Oklab matrices by Björn Ottosson. Keep the sampled hue while changing lightness.
+def _oklch(rgb):
+    r, g, b = (v / 12.92 if v <= .04045 else ((v + .055) / 1.055) ** 2.4
+               for v in (channel / 255 for channel in rgb))
+    l = (.4122214708*r + .5363325363*g + .0514459929*b) ** (1/3)
+    m = (.2119034982*r + .6806995451*g + .1073969566*b) ** (1/3)
+    s = (.0883024619*r + .2817188376*g + .6299787005*b) ** (1/3)
+    a = 1.9779984951*l - 2.428592205*m + .4505937099*s
+    b = .0259040371*l + .7827717662*m - .808675766*s
+    return .2104542553*l + .793617785*m - .0040720468*s, math.hypot(a, b), math.atan2(b, a)
+
+
+def _hex(light, chroma, hue):
+    a, b = chroma * math.cos(hue), chroma * math.sin(hue)
+    l = (light + .3963377774*a + .2158037573*b) ** 3
+    m = (light - .1055613458*a - .0638541728*b) ** 3
+    s = (light - .0894841775*a - 1.291485548*b) ** 3
+    rgb = (4.0767416621*l - 3.3077115913*m + .2309699292*s,
+           -1.2684380046*l + 2.6097574011*m - .3413193965*s,
+           -.0041960863*l - .7034186147*m + 1.707614701*s)
+    if chroma > .001 and (min(rgb) < 0 or max(rgb) > 1):
+        return _hex(light, chroma * .9, hue)
+    encoded = (12.92*v if v <= .0031308 else 1.055*v ** (1/2.4) - .055 for v in rgb)
+    return '#' + ''.join(f'{round(255 * max(0, min(v, 1))):02X}' for v in encoded)

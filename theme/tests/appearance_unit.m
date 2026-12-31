@@ -700,6 +700,18 @@ static void testLiveThemeWatcher(const char *themePath) {
     CHECK(colorToHex([NSColor selectedControlColor]) == LMAccentForWhiteText(0x26a269),
           "light emerald selectedControlColor=0x%06x", colorToHex([NSColor selectedControlColor]));
 
+    // A second Folio may share the accent and still need a new surface.
+    NSString *roles = [[NSString stringWithUTF8String:tmpDir] stringByAppendingPathComponent:@"lumen-folio"];
+    [@"{\"surface\":\"#FFF7E3\",\"ink\":\"#402B20\",\"font\":\"Inter\",\"heading\":\"Inter\"}"
+        writeToFile:roles atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+    writeAtomicFile(tmpDir, "light 26A269 0\n", 15);
+    spinRunLoop(0.55);
+    LMPalette paper = LMPaletteCurrent();
+    CHECK(paper.windowBg != 0xf6f8fc && paper.ink == 0x402b20, "Folio paper and ink");
+    CHECK(LMContrastRatio(paper.ink, paper.windowBg) >= 4.5, "Folio text contrast");
+    CHECK([[[LMFont(13, NO) familyName] lowercaseString] hasPrefix:@"inter"], "Folio font");
+    unlink([roles fileSystemRepresentation]);
+
     // 4. Corrupt file -> safe fallback to default untinted light
     [probe resetCounts];
     writeAtomicFile(tmpDir, "bogus #123456 9\n", 16);

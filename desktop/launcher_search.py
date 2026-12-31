@@ -39,7 +39,7 @@ SETTINGS_DESTINATIONS: tuple[dict[str, str], ...] = (
     {'page': 'bluetooth', 'key': 'bluetooth.power', 'title': 'Bluetooth', 'keywords': 'bluetooth pair headphones earbuds mouse keyboard'},
     {'page': 'sound', 'key': 'sink', 'title': 'Sound', 'keywords': 'audio volume speaker microphone input output webcam'},
     {'page': 'displays', 'key': 'display', 'title': 'Displays', 'keywords': 'monitor resolution scale refresh rate night light'},
-    {'page': 'appearance', 'key': 'mode.1', 'title': 'Appearance', 'keywords': 'dark mode theme'},
+    {'page': 'appearance', 'key': 'mode.1', 'title': 'Appearance', 'keywords': 'dark mode theme folio theme pack'},
     {'page': 'typography', 'key': 'family', 'title': 'Fonts & Text Size', 'keywords': 'typography font text size monospace terminal font'},
     {'page': 'power', 'key': 'batterySaver', 'title': 'Power', 'keywords': 'battery saver charge limit suspend sleep brightness lid'},
     {'page': 'lock', 'key': 'idle', 'title': 'Sign-In & Lock Screen', 'keywords': 'lock idle timeout automatic security password'},

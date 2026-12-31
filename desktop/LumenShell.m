@@ -220,23 +220,87 @@ enum { TopEdge = 1, BottomEdge = 2, LeftEdge = 4, RightEdge = 8, AllEdges = 15 }
 }
 @end
 
+// Compose only the two wallpaper images. Windows and their input regions
+// stay live. Never capture another client's surface, even momentarily.
 @interface Wallpaper : NSView {
-    NSImage *image;
+    NSImage *image, *outgoing;
+    NSString *effect;
+    NSPoint focus;
+    LMMotion transition;
 }
-- (void)setImage:(NSImage *)value;
+- (void)setImage:(NSImage *)value reveal:(NSDictionary *)reveal;
 @end
 @implementation Wallpaper
-- (void)setImage:(NSImage *)value {
-    [image release];
+- (void)finishReveal {
+    [outgoing release];
+    outgoing = nil;
+    [effect release];
+    effect = nil;
+}
+- (void)setImage:(NSImage *)value reveal:(NSDictionary *)reveal {
+    // A rapid second choice lands immediately instead of queuing animation
+    // or keeping a third full-sized bitmap for an intermediate composite.
+    NSString *kind = [reveal objectForKey:@"effect"];
+    BOOL animate = image && !outgoing && [kind length] && !LMReducedMotion();
+    [self finishReveal];
+    if (animate) {
+        outgoing = image;
+        effect = [kind copy];
+        focus = NSMakePoint([[reveal objectForKey:@"x"] doubleValue],
+                            1 - [[reveal objectForKey:@"y"] doubleValue]);
+        transition.value = 0;
+        LMMotionStart(&transition, 1, LMMotionWallpaperReveal, NO);
+    } else {
+        [image release];
+    }
     image = [value retain];
     [self setNeedsDisplay:YES];
 }
+- (void)paintReveal:(CGFloat)t {
+    NSRect area = [self bounds], incoming = area;
+    CGFloat w = NSWidth(area), h = NSHeight(area);
+    [outgoing drawInRect:area fromRect:NSZeroRect operation:NSCompositeCopy fraction:1];
+    if (t <= 0) return;
+    [NSGraphicsContext saveGraphicsState];
+    CGFloat opacity = 1;
+    if ([effect isEqual:@"light"]) {
+        CGFloat x = focus.x*w, y = focus.y*h;
+        CGFloat r = t*hypot(MAX(x,w-x), MAX(y,h-y));
+        [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(x-r,y-r,2*r,2*r)] addClip];
+    } else if ([effect isEqual:@"iris"]) {
+        // An aperture opening from the middle of the display.
+        [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect((1-t)*w/2,(1-t)*h/2,t*w,t*h)
+            xRadius:t*(1-t)*h/2 yRadius:t*(1-t)*h/2] addClip];
+    } else if ([effect isEqual:@"curtain"]) {
+        NSRectClip(NSMakeRect(0,0,t*w,h));
+    } else if ([effect isEqual:@"horizon"]) {
+        NSRectClip(NSMakeRect(0,0,w,t*h));
+    } else {
+        opacity = t;
+        if ([effect isEqual:@"drift"]) {
+            CGFloat travel = w * .035 * (1-t);
+            incoming = NSOffsetRect(NSInsetRect(area,-travel,-travel*h/w),travel,0);
+        }
+    }
+    [image drawInRect:incoming fromRect:NSZeroRect operation:NSCompositeSourceOver fraction:opacity];
+    [NSGraphicsContext restoreGraphicsState];
+}
 - (void)drawRect:(NSRect)rect {
-    [LMRawColor(0x122768) set];
-    NSRectFill(rect);
-    [image drawInRect:[self bounds] fromRect:NSZeroRect operation:NSCompositeCopy fraction:1];
+    if (outgoing && !LMReducedMotion() && LMMotionTick(&transition)) {
+        [self paintReveal:transition.value];
+        NSTimeInterval requested;
+        LMRequestFrame(self, &requested);
+        return;
+    }
+    if (outgoing) [self finishReveal];
+    if (image) [image drawInRect:[self bounds] fromRect:NSZeroRect operation:NSCompositeCopy fraction:1];
+    else {
+        [LMRawColor(0x122768) set];
+        NSRectFill(rect);
+    }
 }
 - (void)dealloc {
+    [self finishReveal];
     [image release];
     [super dealloc];
 }
@@ -957,7 +1021,7 @@ static void drawSearchText(NSString *query, NSString *marked, NSRect box, NSDict
                 NSMakeSize(number(message, @"width"), number(message, @"height")))) return;
         NSImage *image = [[NSImage alloc] initWithData:[message objectForKey:@"data"]];
         if (!image) exit(1);
-        [(Wallpaper *)[wall contentView] setImage:image];
+        [(Wallpaper *)[wall contentView] setImage:image reveal:[message objectForKey:@"reveal"]];
         [image release];
     } else if ([kind isEqual:@"dockFocus"]) {
         for (LayerWindow *other in [docks allValues]) [(Dock *)[other contentView] releaseFocus];

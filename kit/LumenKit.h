@@ -111,6 +111,7 @@ typedef struct {
 + (id)theme;
 - (uint32_t)lumenAppearancePacked;
 - (uint32_t)lumenRefreshAppearance;
+- (NSDictionary *)lumenFolio;
 @end
 
 // What a button in a decision is for. Colour follows the role, never the
@@ -487,7 +488,12 @@ static inline unsigned LMSelectionOnSurface(const LMPalette *p, unsigned surface
                     p->dark ? LMAccentSelectionDark : LMAccentSelectionLight);
 }
 
-static inline LMPalette LMPaletteForAppearance(LMAppearance app) {
+static inline NSDictionary *LMCurrentFolio(void) {
+    id theme = [NSClassFromString(@"GSTheme") theme];
+    return [theme respondsToSelector:@selector(lumenFolio)] ? [theme lumenFolio] : nil;
+}
+
+static inline LMPalette LMResolvePalette(LMAppearance app, NSDictionary *folio) {
     LMPalette p = {0};
     p.dark = app.dark;
     p.tinted = app.tinted;
@@ -502,8 +508,16 @@ static inline LMPalette LMPaletteForAppearance(LMAppearance app) {
     p.controlBg = LM_ROLE(Raised);
     p.canvas = LM_ROLE(Canvas);
     p.border = LM_ROLE(Rule);
+    if (folio) {
+        unsigned paper = [[folio objectForKey:@"paperRGB"] unsignedIntValue];
+        p.windowBg = LMMixHex(p.windowBg, paper, .65);
+        p.sidebarBg = LMMixHex(p.sidebarBg, paper, .55);
+        p.headerBg = LMMixHex(p.headerBg, paper, .55);
+        p.controlBg = LMMixHex(p.controlBg, paper, .35);
+    }
     p.outline = LMEnsureContrast(LM_ROLE(Outline), p.windowBg, p.dark, 3);
-    p.ink = LM_ROLE(Ink);
+    p.ink = folio ? LMEnsureContrast([[folio objectForKey:@"inkRGB"] unsignedIntValue],
+                                    p.windowBg, p.dark, 7) : LM_ROLE(Ink);
     p.muted = p.mutedStrong = LMEnsureContrast(LM_ROLE(Secondary), p.windowBg, p.dark, 4.5);
     p.headerInk = p.headerText = LMEnsureContrast(p.ink, p.headerBg, p.dark, 4.5);
     p.warning = LM_ROLE(Warning);
@@ -544,14 +558,22 @@ static inline LMPalette LMPaletteForAppearance(LMAppearance app) {
     return p;
 }
 
+static inline LMPalette LMPaletteForAppearance(LMAppearance app) {
+    return LMResolvePalette(app, nil);
+}
+
 static inline LMPalette LMPaletteCurrent(void) {
+    static NSDictionary *lastFolio = nil;
+    NSDictionary *folio = LMCurrentFolio();
     static BOOL hasCached = NO;
     static LMAppearance cachedApp = { NO, NO, LMDefaultAccentHex };
     static LMPalette cachedPal;
     LMAppearance now = LMAppearanceCurrent();
-    if (!hasCached || !LMAppearanceEqual(now, cachedApp)) {
+    if (!hasCached || lastFolio != folio || !LMAppearanceEqual(now, cachedApp)) {
+        [lastFolio release];
+        lastFolio = [folio retain];
         cachedApp = now;
-        cachedPal = LMPaletteForAppearance(now);
+        cachedPal = LMResolvePalette(now, folio);
         hasCached = YES;
     }
     return cachedPal;
@@ -827,6 +849,12 @@ static inline NSFont *LMFontWeight(CGFloat size, int weight) {
         @"GoogleSansFlexDisplay-SemiBold", @"GoogleSansFlexDisplay-Bold"};
     static NSString *const fallback[] = {@"Inter-Regular", @"Inter-Medium", @"Inter-SemiBold", @"Inter-Bold"};
     int i = weight >= 650 ? 3 : weight >= 550 ? 2 : weight >= 450 ? 1 : 0;
+    NSString *family = [LMCurrentFolio() objectForKey:display ? @"heading" : @"font"];
+    if ([family length] && ![family isEqual:@"Google Sans Flex"]) {
+        NSFont *chosen = [[NSFontManager sharedFontManager] fontWithFamily:family
+            traits:i >= 2 ? NSBoldFontMask : 0 weight:i >= 2 ? 9 : 5 size:pt];
+        if (chosen) return chosen;
+    }
     NSFont *font = display ? [NSFont fontWithName:titles[i] size:pt] : nil;
     return font ?: [NSFont fontWithName:text[i] size:pt] ?: [NSFont fontWithName:fallback[i] size:pt]
         ?: (i >= 2 ? [NSFont boldSystemFontOfSize:pt] : [NSFont systemFontOfSize:pt]);

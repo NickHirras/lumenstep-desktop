@@ -411,8 +411,14 @@ class Settings:
         # The formats this account chose, for every app the session opens.
         account_formats.enter_session(personal=PERSONAL, installed=INSTALLED, runtime=RUNTIME)
         self.undo, self.redo = [], []
+        self.folio_state = dict(folios=[], folioRevision=0)
+        (Path(os.environ['XDG_RUNTIME_DIR']) / 'lumen-folio').unlink(missing_ok=True)
         self.appearance = ShellAppearance(None, None, PERSONAL)
+        self.appearance.owner = self
         self.monospace, self.faces_known = dict(BUNDLED_MONOSPACE), False
+        if self.appearance.state.get('folio'):
+            self._read_terminal_font()
+            self.folio_action(None, 'restore', self.appearance.state['folio'])
         # The session restored Reduce motion before the compositor started.
         if motion.reduced():
             animate_gtk(False)
@@ -1441,6 +1447,7 @@ class Settings:
                 '-GSTheme', self.theme, '-GSSuppressAppIcon', 'YES',
                 '-NSInterfaceStyleDefault', 'NSWindows95InterfaceStyle'], env=env, stdin=child)
         self.channel = with_child
+        self.folio_state = dict(folios=[], folioRevision=0)
         threading.Thread(target=self.listen, args=(with_child,), daemon=True).start()
         # The window shows what Assistant, desktop tools and widgets are set to. They are made while it starts, and
         # what is to be shown waits for that, so that the first thing it hears is complete.
@@ -2273,7 +2280,8 @@ class Settings:
         if inputs_snap and periph_power.get('stylus', {}).get('present'):
             inputs_snap['stylus.present'] = 1
             inputs_snap['stylus.shown'] = 1
-        data = dict(self.data, **self.appearance.state, fonts=self.fonts, personal=PERSONAL, profile=self.profile,
+        data = dict(self.data, **self.appearance.state, **self.folio_state,
+                    folioActive=self.appearance.state.get('folio', ''), fonts=self.fonts, personal=PERSONAL, profile=self.profile,
                     about=about_data,
                     terminalFonts=list(self.monospace.values()), terminalSize=self.terminal['size'],
                     terminalFace=self.terminal['face'], terminalIndex=list(self.monospace).index(self.terminal['face']),
@@ -2761,6 +2769,94 @@ class Settings:
             say(self, NETWORK_WAITING[key], key)
         self.pool.submit(task).add_done_callback(lambda result: GLib.idle_add(finish, result))
 
+    def open_folio(self, path):
+        self.show('appearance')
+        self.folio_action(self.channel, 'preview', path)
+
+    def folio_action(self, channel, action, value):
+        # Use the wallpaper queue so file reads, thumbnail generation and
+        # imports finish in order, even across Settings window lifetimes.
+        root = (Path(GLib.get_user_data_dir()) if PERSONAL else RUNTIME) / 'lumenstep/folios'
+        reviewed = self.folio_state.get('folioDraft', {}).get('id')
+        source = self.folio_state.get('folioImport')
+
+        def work():
+            from folio import Store
+            import backgrounds
+            store = Store(root)
+
+            def illustrated(pack):
+                for mode in ('light', 'dark'):
+                    face = pack[mode]
+                    name = face['wallpaper']
+                    if name in backgrounds.BUILTINS:
+                        path = backgrounds.BUNDLED / (name + '.jpg')
+                        if not path.exists():
+                            path = RUNTIME / 'folio-previews' / (name + '.png')
+                            path.parent.mkdir(exist_ok=True)
+                            if not path.exists():
+                                backgrounds.render(name, 448, 280).write_to_png(str(path))
+                        face['preview'] = str(path)
+                    else:
+                        face['preview'] = name
+                return pack
+
+            if action == 'list':
+                return dict(folios=[illustrated(pack) for pack in store.list()]), None
+            result = dict(folioMessage='', folioDraft={}, folioSelected='', folioImport='')
+            if action in ('apply', 'restore'):
+                pack = store.get(value)
+                for mode in ('light', 'dark'):
+                    self.desktop.gallery.validate(pack[mode]['wallpaper'])
+                if action == 'restore' and any(pack[m]['mono'] not in BUNDLED_MONOSPACE.values()
+                                               for m in ('light', 'dark')):
+                    result['faces'] = monospace_faces()
+                return result, pack
+            if action == 'share':
+                store.export(value['id'], value['path'])
+                result.update(folioMessage='Folio exported.')
+            if action == 'picture':
+                result.update(folioDraft=illustrated(dict(name=Path(value).stem, **store.picture(value))))
+            if action == 'preview':
+                result.update(folioDraft=illustrated(Store(RUNTIME / 'folio-review').preview(value)), folioImport=value)
+            if action in ('save', 'install'):
+                if action == 'install':
+                    if not reviewed or source != value:
+                        raise ValueError()
+                    pack = store.install(value, expected_id=reviewed)
+                else:
+                    pack = store.save(value)
+                result.update(folioSelected=pack['id'], folioMessage='Folio installed.' if action == 'install'
+                              else 'Folio saved.')
+                result.update(folios=[illustrated(pack) for pack in store.list()])
+            return result, None
+
+        def finish(job):
+            if channel is not None and channel is not self.channel:
+                return
+            try:
+                result, pack = job.result()
+                if pack:
+                    if action == 'restore':
+                        if 'faces' in result:
+                            self.monospace.update(result['faces'])
+                        if not hasattr(self, 'fonts'):
+                            self.fonts = A.discover_font_families(Gtk.Label())
+                    self.appearance.choose(pack, action == 'restore')
+                if action != 'restore':
+                    self.folio_state.update(result)
+            except Exception as error:
+                print('Folio', action, type(error).__name__, flush=True)
+                self.folio_state.update(folioDraft={}, folioSelected='', folioMessage={
+                    'share': 'Could not export this Folio. Choose another file.',
+                    'save': 'Check the name, pictures and colors. Text needs 4.5:1 contrast.',
+                    'picture': 'Choose a readable picture.',
+                }.get(action, 'Could not read this Folio. Check the file and try again.'))
+            self.folio_state['folioRevision'] += 1
+            self.publish()
+
+        self.desktop.wall_pool.submit(work).add_done_callback(lambda job: GLib.idle_add(finish, job))
+
     def gallery_previews(self, channel, value):
         # Send just this batch. The regular settings snapshot stays small and
         # the AppKit view keeps its current editor, scroll position and focus.
@@ -2783,6 +2879,7 @@ class Settings:
             else:
                 result = task.result()
                 if action == 'pick' and self.desktop.background != result['current']:
+                    self.appearance.override('wallpaper')
                     self.desktop.background = result['current']
                     self.desktop.layers.update_wallpaper()
                 if channel is self.channel:
@@ -3129,10 +3226,14 @@ class Settings:
                 raise ValueError()
             a.set_schedule(*value)
         elif key == 'accent':
+            A.normalize_hex(value, fallback=None)
+            a.override('accent')
             a.set_accent(A.normalize_hex(value, fallback=None))
         elif key == 'tint':
+            a.override('tinted')
             a.set_tinted(bool(value))
         elif key == 'family':
+            a.override('font_family')
             a.set_typography(font_family=self.fonts[value])
         elif key == 'fontSize':
             a.set_typography(font_size=value)
@@ -3147,11 +3248,17 @@ class Settings:
             else:
                 raise ValueError()
             input_devices.write(TERMINAL, json.dumps(updated).encode())
+            if key in ('resetFont', 'terminalFont'):
+                a.override('mono')
             if key == 'resetFont':
+                a.override('font_family')
                 a.reset_typography()
             self.terminal = updated
             self.note = 'Restart Terminal to apply its new font.'
         elif key == 'resetTheme':
+            a.pack = a.variant = None
+            a._state.pop('folio', None)
+            a._state.pop('folioOverrides', None)
             a.reset()
         elif key == 'clock.format':
             self.set_clock_format(value)
@@ -3297,6 +3404,8 @@ class Settings:
                 return self.prepare_problem_report(value)
             if key == 'about.problem.send':
                 return self.send_problem_report(value)
+            if key.startswith('folio.') and key[6:] in ('list', 'apply', 'preview', 'install', 'save', 'share', 'picture'):
+                return self.folio_action(channel, key[6:], value)
             if key == 'gallery.previews':
                 return self.gallery_previews(channel, value)
             if key.startswith('gallery.'):
@@ -3657,8 +3766,56 @@ def copy_text(text):
 
 class ShellAppearance(A.AppearancePane):
     """Keep toolkit publishing and the automatic schedule independent of the window."""
+    pack = variant = owner = None
+
+    def override(self, key):
+        if self.pack and key not in self._state['folioOverrides']:
+            self._state['folioOverrides'].append(key)
+            if self.personal:
+                A.save_config(self.config_path, self._state)
+
+    def choose(self, pack, restore):
+        if restore and self._state.get('folio') != pack['id']:
+            return
+        self.pack = pack
+        if not restore:
+            self._state.update(folio=pack['id'], folioOverrides=[])
+        self.apply(persist=not restore)
+
     def apply(self, *, persist=True):
         prior = self._last_applied_scheme
+        if self.pack:
+            owner = self.owner
+            desktop = owner.desktop
+            variant = self.variant = self.pack[self.effective_scheme()]
+            overrides = self._state.get('folioOverrides', [])
+            family = variant['font']
+            if hasattr(owner, 'fonts') and family not in owner.fonts:
+                family = A.DEFAULT_FONT_FAMILY
+            for key, value in dict(accent=A.normalize_hex(variant['accent']), tinted=variant['tinted'],
+                                   font_family=family).items():
+                if key not in overrides:
+                    self._state[key] = value
+            if 'wallpaper' not in overrides and desktop.background != variant['wallpaper']:
+                desktop.background = desktop.gallery.current = variant['wallpaper']
+                owner.gallery['current'] = desktop.background
+                if desktop.layers:
+                    desktop.layers.update_wallpaper(x=variant['x'], y=variant['y'], automatic=not persist)
+            if 'mono' not in overrides and hasattr(owner, 'terminal'):
+                face = next((face for face, label in owner.monospace.items()
+                             if variant['mono'] in (face, label)), None)
+                if face and owner.terminal['face'] != face:
+                    updated = dict(owner.terminal, face=face)
+                    input_devices.write(TERMINAL, json.dumps(updated).encode())
+                    owner.terminal = updated
+        if self.owner:
+            path = Path(os.environ['XDG_RUNTIME_DIR']) / 'lumen-folio'
+            if self.variant:
+                roles = dict(surface=self.variant['surface'], ink=self.variant['ink'],
+                             font=self._state['font_family'], heading=self.variant['heading'])
+                A._atomic_write_bytes(path, json.dumps(roles).encode(), '.folio-')
+            else:
+                path.unlink(missing_ok=True)
         result = super().apply(persist=persist)
         if self._last_applied_scheme != prior:
             dark = self._last_applied_scheme == 'dark'

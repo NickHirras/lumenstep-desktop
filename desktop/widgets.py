@@ -6889,7 +6889,7 @@ class WidgetBroker:
                     msg = json.loads(line)
                 except ValueError:
                     continue
-                if isinstance(msg, dict) and msg.get('op') in ('pin_object', 'drop_bind'):
+                if isinstance(msg, dict) and msg.get('op') in ('pin_object', 'drop_bind', 'folio_preview'):
                     self._handle_client_op(msg)
 
     def _poll_triggers(self) -> bool:
@@ -10983,6 +10983,13 @@ class WidgetBroker:
             self.publish_state()
         elif op == 'widget_export':
             return self.export_widget_bundle(str(msg.get('widget_id') or ''), str(msg.get('dest_path') or ''))
+        elif op == 'folio_preview':
+            path = msg.get('path')
+            if (self.desktop and isinstance(path, str) and os.path.isabs(path)
+                    and path.lower().endswith('.lumenfolio')):
+                self.desktop.settings.open_folio(path)
+                return {'ok': True}
+            return {'ok': False}
         elif op == 'widget_import_preview':
             return self.import_widget_preview(str(msg.get('path') or ''), raise_studio=bool(msg.get('raise_studio', True)))
         elif op == 'pin_object':

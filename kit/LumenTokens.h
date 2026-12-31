@@ -362,6 +362,7 @@ static const LMMotionSpec LMMotionSheet = {220, 0.16, 1, 0.3, 1};
 static const LMMotionSpec LMMotionCopyPulse = {250, 0.2, 0, 0, 1};
 static const LMMotionSpec LMMotionMinimize = {200, 0.4, 0, 0.2, 1};
 static const LMMotionSpec LMMotionDismiss = {120, 0.4, 0, 1, 1};
+static const LMMotionSpec LMMotionWallpaperReveal = {540, 0.4, 0, 0.2, 1};
 
 typedef struct { double omega, damping; } LMSpringSpec;
 static const LMSpringSpec LMSpringSpatialFast = {38.0, 0.72};

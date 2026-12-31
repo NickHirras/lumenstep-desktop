@@ -456,6 +456,9 @@ The debuginfod server supplies symbols for Debian libraries such as GNUstep and 
 
 ## Application appearance
 
+**System Settings → Appearance → Folio** keeps personal designs in the user's XDG data directory under `lumenstep/folios`. The appearance preferences record the selected design and any later overrides. Preview sessions use runtime storage. See [sharing a Folio](../docs/folio-format.md) for the file format, artwork limits and font matching.
+
+
 The installed desktop publishes its light/dark preference, GTK theme, `LumenStep` icon theme (inheriting Adwaita and hicolor) and unified trailing window button layout (`:minimize,maximize,close`) to the account’s shared dconf database, preserving explicit third-party icon theme overrides. Other desktops using the same keys can see these changes. The session restores the prior GTK theme, icon theme and button layout and removes its runtime toolkit overlay on normal logout. GTK 3 and 4 themes and symbolic `window-*-symbolic` icons live under the session runtime directory so standard GTK and Libadwaita header bar buttons use the same symbols as the compositor without rewriting `~/.config`. Qt 6 uses qt6-gtk-platformtheme to read GTK colors.
 
 The default interface family is Google Sans Flex, with a display cut for larger headings. Fonts & Text Size preserves saved families, including Inter. Choose Google Sans Flex there to adopt the new family without changing Terminal. **Restore font defaults** resets both. The session advertises the selected family in GTK CSS and runtime GTK settings for clients such as Qt 6 with qt6-gtk-platformtheme. This leaves the account’s shared font setting alone. Applications with their own styles or custom window frames may ignore them.

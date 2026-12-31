@@ -5,6 +5,7 @@ from io import BytesIO
 import json
 import os
 import queue
+import random
 import socket
 import subprocess
 import threading
@@ -15,6 +16,7 @@ from gi.repository import Gio, GLib
 
 import backgrounds
 import dock_place
+import motion
 from native_controls import NativeControls
 from native_panel import NativePanel
 from native_dialogs import NativeDialogs
@@ -59,6 +61,8 @@ class NativeLayers:
         self.sizes = {}
         self.scales = {}
         self.background = desktop.background
+        self.wall_revision = 0
+        self.last_reveal = None
         self.pending = None
         self.channel = None
         self.process = None
@@ -336,13 +340,16 @@ class NativeLayers:
             if controller is not None:
                 controller.on_outputs_changed()
 
-    def render(self, output, size):
+    def render(self, output, size, reveal=None):
+        revision = self.wall_revision
         generation = self.generation
         name = self.background
         scale = self.scales[output]
         pixels = tuple(n * scale for n in size)
 
         def asset():
+            if revision != self.wall_revision:
+                return None  # Skip superseded work still queued on the shared wallpaper worker.
             try:
                 image = backgrounds.render(name, *pixels)
             except Exception as error:  # Whatever is in the file, the desktop has a wallpaper.
@@ -351,21 +358,43 @@ class NativeLayers:
             return png(image)
 
         def ready(job):
-            if (generation == self.generation and self.desktop.layers is self and self.background == name
+            if (generation == self.generation and self.desktop.layers is self and revision == self.wall_revision
                     and self.sizes.get(output) == size and self.scales.get(output) == scale):
                 if job.exception():
                     self._on_helper_failed()
                 else:
-                    self.send('wallpaper', job.result(), output=output, width=size[0], height=size[1], scale=scale)
+                    self.send('wallpaper', job.result(), output=output, width=size[0], height=size[1],
+                              scale=scale, reveal={} if motion.reduced() else (reveal or {}))
 
         job = self.desktop.wall_pool.submit(asset)
         job.add_done_callback(lambda job: GLib.idle_add(ready, job))
 
-    def update_wallpaper(self):
-        self.background = self.desktop.background
+    def update_wallpaper(self, x=None, y=None, automatic=False):
+        # Choose once for the entire desktop. A modeset or a new output calls
+        # render directly and never replays a reveal. Reject late A → B → A jobs.
+        name = self.desktop.background
+        reveal = None
+        if self.background != name and not motion.reduced():
+            sunrise = name in ('Dawn', 'Dusk')
+            effects = {
+                'Dawn': ('light', 'dissolve', 'horizon'),
+                'Dusk': ('light', 'dissolve', 'horizon'),
+                'Aurora': ('horizon', 'drift', 'dissolve'),
+                'Fjord': ('horizon', 'drift', 'dissolve'),
+                'Canopy': ('light', 'drift', 'dissolve'),
+                'Dunes': ('curtain', 'drift', 'light'),
+                'Prism': ('iris', 'curtain', 'light'),
+                'Obsidian': ('iris', 'curtain', 'dissolve'),
+            }.get(name, ('light', 'dissolve', 'curtain', 'iris', 'horizon', 'drift'))
+            effect = 'dissolve' if automatic else random.choice([k for k in effects if k != self.last_reveal])
+            self.last_reveal = effect
+            reveal = dict(effect=effect, x=(.8125 if sunrise else .5) if x is None else x,
+                          y=(.395 if sunrise else .5) if y is None else y)
+        self.background = name
+        self.wall_revision += 1
         for output, size in self.sizes.items():
-            self.render(output, size)
-            self._sync_overlays()
+            self.render(output, size, reveal)
+        self._sync_overlays()
 
     def dock(self):
         self.launcher.dock()
