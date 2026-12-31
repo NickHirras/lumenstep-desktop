@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "LMDocumentView.h"
+#import "../kit/LumenTask.h"
 #import "../kit/LumenScroll.inc"
 #include <stdlib.h>
 #include <sys/resource.h>
@@ -58,8 +59,7 @@ static void settle(NSWindow *window, LMDocumentView *view, const char *label) {
 static void screenshot(NSString *name) {
     NSTask *capture = [NSTask launchedTaskWithLaunchPath:@"/usr/bin/import"
         arguments:[NSArray arrayWithObjects:@"-window", @"root", name, nil]];
-    [capture waitUntilExit];
-    require([capture terminationStatus] == 0, "cannot capture Xvfb screenshot");
+    require(LMTaskEnded(capture) && [capture terminationStatus] == 0, "cannot capture Xvfb screenshot");
 }
 
 static int compare(const void *left, const void *right) {
