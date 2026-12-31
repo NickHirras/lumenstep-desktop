@@ -92,11 +92,11 @@ def main():
             ac, bc = a['client'], b['client']
             print(label, ac, bc, flush=True)
             assert ac[0] == ac[1] == bc[1] == 0 and ac[2] == bc[0], (label, ac, bc)
-            assert ac[2] >= 320 and bc[2] >= 320 and ac[3] >= 360 and bc[3] >= 440, (label, ac, bc)
+            assert min(ac[2], bc[2]) >= 320 and min(ac[3], bc[3]) >= 360, (label, ac, bc)
             if settled:
                 area = a['placement'][1:3]
                 assert ac[2] + bc[2] == area[0] and ac[2] == min(round(area[0] * .6), area[0] - 320), area
-                assert (ac[3], bc[3]) == (max(area[1], 360), max(area[1], 440)), (ac, bc, area)
+                assert ac[3] == bc[3] == max(area[1], 360), (ac, bc, area)
                 if label != 'before keyboard':
                     assert b['focused'], b
             return a, b

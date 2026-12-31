@@ -794,15 +794,21 @@
     return nil;
 }
 
+// Keep the header, compact search row, list and footer above a docked
+// keyboard in landscape. Open Beside must use the same floor as the window.
+static NSSize filesMinimumWindowSize(void)
+{
+    return NSMakeSize(LMLayoutCompactMin, 360);
+}
+
 + (FilesDemo *)createDocumentWindowWithSize:(NSSize)size template:(FilesDemo *)source
 {
-    NSSize minimum = NSMakeSize(LMLayoutCompactMin, 440);
     NSWindow *window = [[LMDocumentWindow alloc] initWithContentRect:NSMakeRect(0, 0, size.width, size.height)
         styleMask:NSTitledWindowMask|NSClosableWindowMask|NSMiniaturizableWindowMask|NSResizableWindowMask
         backing:NSBackingStoreBuffered defer:NO];
     [window setReleasedWhenClosed:YES];
     [window setTitle:@"Files"];
-    [window setContentMinSize:minimum];
+    [window setContentMinSize:filesMinimumWindowSize()];
     [window setResizeIncrements:NSMakeSize(1, 1)];
     [window setAcceptsMouseMovedEvents:YES];
     NSView *root = [window contentView];
@@ -1333,9 +1339,8 @@ static NSDictionary *filesShownForAssistant;   // what came of the last one
     path = [[path copy] autorelease];
     NSString *folder = dir ? path : (LMArchiveIsVirtualPath(path) ? [[LMFSNode nodeWithPath:path] parentPath] : [path stringByDeletingLastPathComponent]);
     NSWindow *source = [self window];
-    NSSize minimum = NSMakeSize(LMLayoutCompactMin,440);
     FilesDemo *other = nil;
-    if (LMCanOpenBeside(source,minimum)) {
+    if (LMCanOpenBeside(source, filesMinimumWindowSize())) {
         other = [FilesDemo createDocumentWindowWithSize:NSMakeSize(780,645) template:self];
         NSWindow *window = [other window];
         [window makeKeyAndOrderFront:self];
