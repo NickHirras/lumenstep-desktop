@@ -23,7 +23,7 @@
 +	struct wlr_touch_down_event *event = &contact;
  
  	idle_manager_notify_activity(seat->seat);
-+	if (edge_down(seat, event)) return;
++	if (edge_down(seat, event, data)) return;
  
  	/* Compute layout => surface offset and save for this touch point */
  	struct touch_point *touch_point = znew(*touch_point);

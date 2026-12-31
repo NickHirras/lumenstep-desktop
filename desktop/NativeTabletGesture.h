@@ -11,8 +11,9 @@ typedef enum {
 } TabletAction;
 
 typedef struct {
-    double x, y, restX, restY, restTime;
-    bool moved, resting;
+    double x, y, peak, restX, restY, restTime;
+    TabletAction direction;
+    bool moved, resting, cancelled;
 } TabletSwipe;
 
 static inline void tabletSwipeBegin(TabletSwipe *swipe, double x, double y)
@@ -20,21 +21,35 @@ static inline void tabletSwipeBegin(TabletSwipe *swipe, double x, double y)
     *swipe = (TabletSwipe){.x = x, .y = y};
 }
 
-static inline bool tabletSwipeUpward(const TabletSwipe *swipe, double x, double y,
-                                     double distance, double dominance)
+static inline TabletAction tabletSwipeMove(TabletSwipe *swipe, double x, double y, double time,
+                                           double slop, double distance, double dominance)
 {
-    double dy = y - swipe->y;
-    return dy >= distance && dy >= fabs(x - swipe->x) * dominance;
-}
+    if (swipe->cancelled) return TabletNone;
+    double dx = x - swipe->x, dy = y - swipe->y;
+    if (hypot(dx, dy) > slop) swipe->moved = true;
 
-static inline void tabletSwipeMove(TabletSwipe *swipe, double x, double y, double time,
-                                   double slop, double distance, double dominance)
-{
-    if (hypot(x - swipe->x, y - swipe->y) > slop) swipe->moved = true;
+    // Once a direction qualifies, pulling back cancels the whole stroke.
+    // Compare with the furthest point so even a slow reversal counts.
+    TabletAction action = TabletNone;
+    if (dy >= distance && dy >= fabs(dx) * dominance)
+        action = TabletHome;
+    else if (fabs(dx) >= distance && fabs(dx) >= fabs(dy) * dominance)
+        action = dx > 0 ? TabletPrevious : TabletNext;
+    if (!swipe->direction) swipe->direction = action;
+    if (!swipe->direction) return TabletNone;
+    double travel = swipe->direction == TabletHome ? dy :
+                    swipe->direction == TabletPrevious ? dx : -dx;
+    if (travel < swipe->peak - slop) {
+        swipe->cancelled = true;
+        swipe->resting = false;
+        return TabletNone;
+    }
+    swipe->peak = fmax(swipe->peak, travel);
 
     // Only count a pause after qualifying as an upward swipe. Allow the
     // finger to drift within the shared slop, measured from a fixed point.
-    if (!tabletSwipeUpward(swipe, x, y, distance, dominance)) {
+    if (action != swipe->direction) action = TabletNone;
+    if (action != TabletHome) {
         swipe->resting = false;
     } else if (!swipe->resting || hypot(x - swipe->restX, y - swipe->restY) > slop) {
         swipe->resting = true;
@@ -42,18 +57,16 @@ static inline void tabletSwipeMove(TabletSwipe *swipe, double x, double y, doubl
         swipe->restY = y;
         swipe->restTime = time;
     }
+    return action;
 }
 
 static inline TabletAction tabletSwipeUpdate(TabletSwipe *swipe, double x, double y, double time,
                                           double slop, double distance, double dominance)
 {
-    tabletSwipeMove(swipe, x, y, time, slop, distance, dominance);
-    double dx = x - swipe->x, dy = y - swipe->y;
-    if (fabs(dx) >= distance && fabs(dx) >= fabs(dy) * dominance)
-        return dx > 0 ? TabletPrevious : TabletNext;
-    if (swipe->resting)
-        return time - swipe->restTime >= LMNavigationOverviewHoldMs / 1000 ? TabletOverview : TabletHome;
-    return swipe->moved ? TabletNone : TabletOverview;
+    TabletAction action = tabletSwipeMove(swipe, x, y, time, slop, distance, dominance);
+    if (!swipe->moved || (swipe->resting && time - swipe->restTime >= LMNavigationOverviewHoldMs / 1000))
+        return TabletOverview;
+    return action;
 }
 
 #endif

@@ -18,7 +18,7 @@ static struct {
 	struct wlr_scene_node *original;
 	struct wl_event_source *timer;
 	uint64_t view_id;
-	double x, y, distance;
+	double x, y, start_x, distance;
 	int side, direction;
 	bool dismiss, claimed, replaying;
 } edge;
@@ -83,6 +83,22 @@ edge_toplevel(struct wlr_surface *surface)
 	struct wlr_xdg_surface *xdg = wlr_xdg_surface_try_from_wlr_surface(surface);
 	return xdg && xdg->role == WLR_XDG_SURFACE_ROLE_TOPLEVEL
 		&& xdg->toplevel && !xdg->toplevel->parent;
+}
+
+/* The invisible resize margin can reach the display edge even when the
+ * window itself does not. Leave buttons, dividers and other chrome alone. */
+static bool
+edge_resize_margin(struct wlr_scene_node *node)
+{
+	for (struct wlr_scene_tree *tree = node->parent; tree; tree = tree->node.parent) {
+		struct node_descriptor *desc = tree->node.data;
+		if (!desc) continue;
+		if (desc->type != LAB_NODE_DESC_VIEW) return false;
+		struct view *view = desc->data;
+		return view->surface && edge_toplevel(view->surface) &&
+			ssd_resize_edges(ssd_get_part_type(view->ssd, node, NULL));
+	}
+	return false;
 }
 
 static struct view *
@@ -167,7 +183,8 @@ edge_release(void *data)
 }
 
 static bool
-edge_down(struct seat *seat, struct wlr_touch_down_event *event)
+edge_down(struct seat *seat, struct wlr_touch_down_event *event,
+		const struct wlr_touch_down_event *raw)
 {
 	if (edge.replaying) return false;
 	if (edge.down.touch) {
@@ -201,7 +218,7 @@ edge_down(struct seat *seat, struct wlr_touch_down_event *event)
 			return false;
 		}
 	}
-	if (!hit && node) return false; /* decoration, divider or compositor UI */
+	if (!hit && node && (!edge_toplevel(v->surface) || !edge_resize_margin(node))) return false;
 	int direction = both ? -1 : side;
 	struct wlr_surface *keyboard = direction == -1 ? edge_keyboard(v->output) : NULL;
 	if (!keyboard && ((hit == v->surface && direction == side) ||
@@ -217,6 +234,9 @@ edge_down(struct seat *seat, struct wlr_touch_down_event *event)
 	edge.destroy.notify = edge_device_gone;
 	wl_signal_add(&event->touch->base.events.destroy, &edge.destroy);
 	edge.x = x;
+	/* Clamp the hit test only. At a transformed zero, the full 96 units
+	 * from the right edge must count just as they do on the left. */
+	edge.start_x = raw->x == 1 ? out->x + width : x;
 	edge.y = y;
 	edge.view_id = v->lumen_id;
 	edge.side = side;
@@ -240,10 +260,18 @@ edge_motion(struct seat *seat, struct wlr_touch_motion_event *event)
 	double x, y;
 	wlr_cursor_absolute_to_layout_coords(seat->cursor, &event->touch->base,
 		event->x, event->y, &x, &y);
-	double dx = (edge.x - x) * edge.side, dy = fabs(y - edge.y);
+	/* Match wl_touch precision. Rotating 1 - x back to layout coordinates
+	 * can leave an exact threshold a few floating-point bits short. */
+	double dx = wl_fixed_to_double(wl_fixed_from_double((edge.start_x - x) * edge.side));
+	double dy = wl_fixed_to_double(wl_fixed_from_double(fabs(y - edge.y)));
 	if (!edge.claimed) {
 		if (fmax(fabs(dx), dy) < LMNavigationSlop) return true;
 		if (dx < LMNavigationDominance * dy) {
+			/* The first inward sample can cross the slop while the
+			 * sideways drift is still within it. Wait for a clear
+			 * direction before raising the window under the finger.
+			 * The original timer still bounds a resting press. */
+			if (dx >= LMNavigationSlop && dy <= LMNavigationSlop) return true;
 			edge_release(seat);
 			return false;
 		}

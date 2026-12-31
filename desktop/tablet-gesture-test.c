@@ -55,4 +55,21 @@ int main(void)
     tabletSwipeBegin(&swipe, 44, 4);
     tabletSwipeMove(&swipe, 44, 46, 12, 8, 44, 1.6);
     assert(finish(&swipe, 44, 49, 12.4) == TabletHome);
+
+    // A held swipe that retreats slowly cancels, even above the threshold.
+    tabletSwipeBegin(&swipe, 44, 4);
+    tabletSwipeMove(&swipe, 44, 120, 13, 8, 44, 1.6);
+    tabletSwipeMove(&swipe, 44, 114, 13.4, 8, 44, 1.6);
+    tabletSwipeMove(&swipe, 44, 110, 13.5, 8, 44, 1.6);
+    assert(finish(&swipe, 44, 120, 14) == TabletNone);
+
+    // A small drift back still counts as a pause.
+    tabletSwipeBegin(&swipe, 44, 4);
+    tabletSwipeMove(&swipe, 44, 120, 15, 8, 44, 1.6);
+    assert(finish(&swipe, 44, 112, 15.3) == TabletOverview);
+
+    // Reversing through the origin must not switch in the other direction.
+    tabletSwipeBegin(&swipe, 44, 4);
+    tabletSwipeMove(&swipe, -20, 4, 16, 8, 44, 1.6);
+    assert(finish(&swipe, 120, 4, 16.2) == TabletNone);
 }

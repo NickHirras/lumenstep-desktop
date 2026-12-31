@@ -14,7 +14,7 @@
 @@ -206,2 +208,3 @@
  	idle_manager_notify_activity(seat->seat);
 +	pull_end();
- 	if (edge_down(seat, event)) return;
+ 	if (edge_down(seat, event, data)) return;
 @@ -285,4 +288,5 @@
  				event->x, event->y);
  		}

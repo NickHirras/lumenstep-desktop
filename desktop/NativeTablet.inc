@@ -157,7 +157,7 @@ enum { TabletHandleHeight = LMSizeDockChevron };
     CGFloat x = point.x - swipe.x;
     lastY = point.y - swipe.y;
     BOOL ready = action != TabletNone;
-    if (!ready) {
+    if (!ready && !swipe.cancelled) {
         if (fabs(x) > LMNavigationSlop && fabs(x) >= fabs(lastY)*LMNavigationDominance)
             action = x > 0 ? TabletPrevious : TabletNext;
         else if (lastY > LMNavigationSlop && lastY >= fabs(x)*LMNavigationDominance)

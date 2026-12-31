@@ -116,7 +116,7 @@ def pinches():
                 app.wait(timeout=2)
 
 
-def nav_files(desktop, pump, capture):
+def nav_files(desktop, pump, capture, background_probe):
     """Exercise Files navigation through touchpad, side buttons and touch edges."""
     runtime = Path(os.environ['XDG_RUNTIME_DIR'])
     trace = OUT / 'nav-files.log'
@@ -152,10 +152,13 @@ def nav_files(desktop, pump, capture):
         subprocess.run(['wtype', '-s', '100', str(path), '-k', 'Return'], check=True)
         wait_for(lambda: at(path.name), f'Files to open {path.name}')
 
+    def active_files():
+        return next((w for w in json.loads((runtime / 'lumen-windows').read_text())
+                     if w['app_id'] == 'LumenFiles' and w['active']), None)
+
     def edge(direction, distance, partial=False, cancel=False):
         # Begin within 44 px of the Files window edge, then move horizontally.
-        window = next(w for w in json.loads((runtime / 'lumen-windows').read_text())
-                      if w['app_id'] == 'LumenFiles' and w['active'])
+        window = active_files()
         y = window['y'] + window['height'] / 2
         start = window['x'] + 8 if direction == 'back' else window['x'] + window['width'] - 8
         send(f'down 3 {start / WIDTH} {y / HEIGHT}')
@@ -174,11 +177,8 @@ def nav_files(desktop, pump, capture):
     ], stdout=trace.open('w'), stderr=subprocess.STDOUT, env={**os.environ, 'LUMEN_FILES_TEST': '1'})
     try:
         wait_for(lambda: at('Studio'), 'the Files fixture root')
-        wait_for(lambda: (next((w for w in json.loads((runtime / 'lumen-windows').read_text())
-                                if w['app_id'] == 'LumenFiles' and w['active']), None) is not None),
-                 'active Files window')
-        window = next(w for w in json.loads((runtime / 'lumen-windows').read_text())
-                      if w['app_id'] == 'LumenFiles' and w['active'])
+        wait_for(active_files, 'active Files window')
+        window = active_files()
         send(f"point 0 {(window['x'] + window['width'] / 2) / WIDTH} "
              f"{(window['y'] + window['height'] / 2) / HEIGHT}")
         navigate(projects)
@@ -285,11 +285,10 @@ def nav_files(desktop, pump, capture):
 
         # The display rotates the raw touchscreen, including an exact zero
         # that becomes the right edge. Stay over wallpaper even in portrait.
-        for transform in ('normal', '90', '180', '270', 'flipped', 'flipped-90',
-                          'flipped-180', 'flipped-270'):
+        def display(transform, size):
             subprocess.run(['wlr-randr', '--output', 'HEADLESS-1', '--transform', transform], check=True)
             portrait = transform.endswith(('90', '270'))
-            width, height = (HEIGHT, WIDTH) if portrait else (WIDTH, HEIGHT)
+            width, height = size[::-1] if portrait else size
             pump(4, lambda: desktop.layers.sizes.get('HEADLESS-1') == (width, height), transform)
             pump(.4)
             def raw(x, y):
@@ -304,12 +303,17 @@ def nav_files(desktop, pump, capture):
                     u, v = 1 - v, u
                 return f'{u} {v}'
 
+            window = active_files()
+            assert window, transform
+            y = height - 160 if portrait else height // 2
+            if portrait and window['y'] + window['height'] > y:
+                y = 90
+            return width, y, raw, window
+
+        for transform in ('normal', '90', '180', '270', 'flipped', 'flipped-90',
+                          'flipped-180', 'flipped-270'):
+            width, y, raw, window = display(transform, (WIDTH, HEIGHT))
             for side, place in [(-1, 'Projects'), (1, 'Fieldwork')]:
-                window = next(w for w in json.loads((runtime / 'lumen-windows').read_text())
-                              if w['app_id'] == 'LumenFiles' and w['active'])
-                y = height - 160 if portrait else height // 2
-                if portrait and window['y'] + window['height'] > y:
-                    y = 90
                 inset = 36 if (side < 0) == transform.startswith('flipped') else 0
                 x = inset if side < 0 else width - inset
                 assert not (window['x'] <= x < window['x'] + window['width'] and
@@ -325,6 +329,40 @@ def nav_files(desktop, pump, capture):
                 send('up 5')
                 wait_for(lambda: at(place), f'{transform} display edge to {place}')
         print('Files screen navigation over wallpaper retained focus in all eight transforms')
+        # On the scaled convertible, start over a different app. The first
+        # inward sample can be oblique while the finger settles on the glass.
+        subprocess.run(['wlr-randr', '--output', 'HEADLESS-1', '--custom-mode', '1920x1200',
+                        '--scale', '1.5', '--transform', 'normal'], check=True)
+        pump(4, lambda: desktop.layers.sizes.get('HEADLESS-1') == (1280, 800), 'scaled display')
+        probe, presses = background_probe('LumenFiles')
+        for transform in ('normal', '90', '180', '270'):
+            width, y, raw, window = display(transform, (1280, 800))
+            for side, place in [(-1, 'Projects'), (1, 'Fieldwork')]:
+                x = 0 if side < 0 else width
+                assert not (window['x'] <= min(x, width - 1) < window['x'] + window['width'] and
+                            window['y'] <= y < window['y'] + window['height']), (transform, window)
+                send(f'down 5 {raw(x, y)}')
+                pump(.1)
+                send(f'move 5 {raw(x - side * 9, y + 7)}')
+                pump(.05)
+                send(f'move 5 {raw(x - side * 96, y + 12)}')
+                pump(.15)
+                if transform in ('90', 'normal') or probe.is_active():
+                    capture(f'background-{transform}-{place}')
+                assert not probe.is_active() and not presses, (transform, place, presses)
+                front = active_files()
+                assert front and front['width'] == window['width'], (transform, window, front)
+                assert not at(place), 'screen swipe navigated before release'
+                send('up 5')
+                wait_for(lambda: at(place), f'{transform} over background app to {place}')
+                pump(.15)
+        send(f'down 5 {raw(x, y)}')
+        pump(.05)
+        send('up 5')
+        pump(3, lambda: probe.is_active() and presses, 'right edge tap reaches background')
+        assert len(presses) == 1
+        probe.destroy()
+        print('Files kept focus across both edges over a background app at 150% in all rotations')
         print('Quick Settings: Keyboard, slider, reversal, inset edges and window isolation passed')
         print('Files navigation: horizontal touchpad, side buttons, 44 px edge starts, threshold and short-swipe cancellation passed')
     finally:
@@ -780,6 +818,23 @@ def main():
         assert position() == (8, 8), position()
         print('Touch: floating keyboard tracks the finger, stays inside the Dock and recovers off-screen positions')
 
+    def background_probe(app):
+        probe = Gtk.Window(title='Background touch probe')
+        probe.set_decorated(False)
+        check = Gtk.EventBox()
+        presses = []
+        check.connect('button-press-event', lambda *_: presses.append(True) or True)
+        check.add(Gtk.Label(label='Background window'))
+        probe.add(check)
+        probe.maximize()
+        probe.show_all()
+        pump(5, lambda: probe.is_maximized() and probe.is_active(), 'background app')
+        target = next(w for w in desktop.switcher.live_windows if w['app_id'] == app)
+        assert desktop.switcher.focus_view(target['id'])
+        pump(5, lambda: window(app)['active'] and not probe.is_active(), f'{app} above the probe')
+        pump(.5)
+        return probe, presses
+
     def tablet_edges():
         desktop.osk.set_preference('osk.activation', 'manual')
         desktop.settings.show()
@@ -844,20 +899,7 @@ def main():
         desktop.osk.set_preference('osk.backBoth', False)
         # A maximized app behind Settings must see an ordinary tap exactly
         # once, but no touch or focus change during a reserved edge swipe.
-        probe = Gtk.Window(title='Background touch probe')
-        probe.set_decorated(False)
-        check = Gtk.EventBox()
-        presses = []
-        check.connect('button-press-event', lambda *_: presses.append(True) or True)
-        check.add(Gtk.Label(label='Background window'))
-        probe.add(check)
-        probe.maximize()
-        probe.show_all()
-        pump(5, lambda: probe.is_maximized() and probe.is_active(), 'background app')
-        settings = next(w for w in desktop.switcher.live_windows if w['app_id'] == 'LumenSettings')
-        assert desktop.switcher.focus_view(settings['id'])
-        pump(5, lambda: window('LumenSettings')['active'], 'Settings above the probe')
-        pump(.5)
+        probe, presses = background_probe('LumenSettings')
         drag(right, left, right, held=.21)
         expect('background-reversal', network)
         drag(right, left, held=.21, shot='background-forward-cue')
@@ -868,6 +910,16 @@ def main():
         tap(*start)
         pump(4, lambda: probe.is_active() and presses, 'tap reaches background app')
         assert len(presses) == 1
+        settings = next(w for w in desktop.switcher.live_windows if w['app_id'] == 'LumenSettings')
+        assert desktop.switcher.focus_view(settings['id'])
+        pump(4, lambda: window('LumenSettings')['active'] and not probe.is_active(), 'Settings in front')
+        finger('down', *start)
+        finger('move', start[0] + 9, start[1] + 7)
+        pump(.05)
+        assert len(presses) == 1
+        finger('move', start[0] + 9, start[1] + 50)
+        pump(3, lambda: probe.is_active() and len(presses) == 2, 'vertical drag reaches background')
+        finger('up')
         probe.destroy()
         print('Tablet screen navigation, dismiss, reversal, background app, tap and both edges passed')
 
@@ -900,22 +952,23 @@ def main():
 
             middle, bottom = width // 2, height if transform in ('90', '270') else height - 10
 
-            def stroke(dx=0, dy=0, pause=0, reverse=False, second=False, drift=False):
+            def stroke(dx=0, dy=0, pause=0, reverse=None, second=False, drift=False, cancel=False):
                 contact('down', middle, bottom)
                 pump(.04)
                 for i in range(1, 13):
                     contact('move', middle + dx * i / 12, bottom + dy * i / 12)
                     pump(.008)
-                if reverse:
-                    contact('move', middle, bottom)
                 if second:
                     contact('down', middle + 12, bottom, touch_id=1)
                 pump(pause)
+                if reverse is not None:
+                    contact('move', middle + dx * reverse, bottom + dy * reverse)
+                    pump(.03)
                 if drift:
                     contact('move', middle + dx + 6, bottom + dy)
                     pump(.03)
                 assert not desktop.switcher.overview.is_open, f'{transform}: opened before release'
-                contact('up')
+                contact('cancel' if cancel else 'up')
                 if second:
                     contact('up', touch_id=1)
 
@@ -961,7 +1014,10 @@ def main():
             pump(.05)
             contact('up')
             overview('tap-overview')
-            for attempt in ({'dy': -20}, {'dy': -130, 'reverse': True},
+            for attempt in ({'dy': -20}, {'dy': -130, 'reverse': 0},
+                            {'dy': -130, 'pause': .4, 'reverse': .5},
+                            {'dx': 160, 'reverse': .5}, {'dx': -160, 'reverse': -.5},
+                            {'dy': -130, 'pause': .4, 'cancel': True},
                             {'dy': -130, 'second': True, 'pause': .4}):
                 stroke(**attempt)
                 pump(.35)
@@ -1330,7 +1386,7 @@ def main():
     pump(3, lambda: desktop.osk.typing_keyboards == 1, 'a keyboard beside the touchscreen')
     {'drag': drags, 'files-scroll': files_scroll, 'glide': glides,
      'editor-selection': editor_selection, 'editor-numbered': editor_selection,
-     'nav-files': lambda: nav_files(desktop, pump, capture),
+     'nav-files': lambda: nav_files(desktop, pump, capture, background_probe),
      'tablet-edges': tablet_edges, 'tablet-handle': tablet_handle, 'tablet-dock': tablet_dock,
      'menus': menus, 'panel': panel_pull}[sys.argv[2]]()
 
