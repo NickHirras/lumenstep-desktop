@@ -10,6 +10,7 @@
 // With LUMEN_TEST_PINCH=1, "spread ID X Y X2 Y2" moves two contacts in one
 // frame. "point 0 X Y" positions a simulated touchpad cursor and
 // "pinch 0 0", "pinch 1 SCALE", "pinch 2 CANCELLED" drive its gesture.
+// "wheel -1" and "wheel 1" send one vertical mouse wheel detent up or down.
 // With LUMEN_TEST_NAV=1, "axis begin DELTA" and "axis update DELTA" send
 // horizontal finger-scroll samples; "axis stop" ends the axis. "button
 // back|forward" sends a mouse side button press and release.
@@ -101,14 +102,14 @@ static void pinch_sample(uint32_t ms, int phase, double value)
 	}
 }
 
-static void nav_axis(uint32_t ms, double delta)
+static void pointer_axis(uint32_t ms, double delta, bool wheel)
 {
 	struct wlr_pointer_axis_event event = {
 		.pointer = &pointer, .time_msec = ms,
-		.source = WL_POINTER_AXIS_SOURCE_FINGER,
-		.orientation = WL_POINTER_AXIS_HORIZONTAL_SCROLL,
+		.source = wheel ? WL_POINTER_AXIS_SOURCE_WHEEL : WL_POINTER_AXIS_SOURCE_FINGER,
+		.orientation = wheel ? WL_POINTER_AXIS_VERTICAL_SCROLL : WL_POINTER_AXIS_HORIZONTAL_SCROLL,
 		.relative_direction = WL_POINTER_AXIS_RELATIVE_DIRECTION_IDENTICAL,
-		.delta = delta, .delta_discrete = 0,
+		.delta = wheel ? 15 * delta : delta, .delta_discrete = wheel ? 120 * (int)delta : 0,
 	};
 	wl_signal_emit_mutable(&pointer.events.axis, &event);
 	wl_signal_emit_mutable(&pointer.events.frame, &pointer);
@@ -146,9 +147,9 @@ static int receive(int fd, uint32_t mask, void *data)
 			return 0;
 		}
 		if (parts >= 2 && !strcmp(kind, "axis")) {
-			if (!strcmp(action, "stop")) nav_axis(ms, 0);
+			if (!strcmp(action, "stop")) pointer_axis(ms, 0, false);
 			else if (parts == 3 && (!strcmp(action, "begin") || !strcmp(action, "update")))
-				nav_axis(ms, x);
+				pointer_axis(ms, x, false);
 			return 0;
 		}
 	}
@@ -160,6 +161,9 @@ static int receive(int fd, uint32_t mask, void *data)
 		};
 		wl_signal_emit_mutable(&pointer.events.motion_absolute, &event);
 		wl_signal_emit_mutable(&pointer.events.frame, &pointer);
+		return 0;
+	} else if (with_pinch && !strcmp(kind, "wheel") && (id == -1 || id == 1)) {
+		pointer_axis(ms, id, true);
 		return 0;
 	} else if (with_pinch && !strcmp(kind, "pinch")) {
 		pinch_sample(ms, id, x);

@@ -91,6 +91,22 @@ def pinches():
             assert restored == enlarged, (enlarged, restored)
             print(f'Pinch: touchscreen {base:g} to {enlarged:g}, touchpad {enlarged:g} to '
                   f'{smaller:g}, cancellation restored {restored:g}')
+
+            # Ctrl+0 reaching the app confirms the modifier is down before
+            # the wheel turns. A plain wheel must leave the zoom alone.
+            with subprocess.Popen(['wtype', '-M', 'ctrl', '-k', '0', '-s', '1800', '-m', 'ctrl']) as keys:
+                assert wait_for(lambda: zoomed(5), 'Ctrl+0 before wheel zoom') == base
+                send('wheel -1')
+                up = wait_for(lambda: zoomed(6), 'Ctrl+wheel up')
+                assert up > base, font_sizes()
+                send('wheel 1')
+                down = wait_for(lambda: zoomed(7), 'Ctrl+wheel down')
+                assert down == base, font_sizes()
+                assert keys.wait() == 0
+            send('wheel -1')
+            time.sleep(.2)
+            assert len(font_sizes()) == 7, font_sizes()
+            print(f'Ctrl+wheel: {base:g} to {up:g} to {down:g}, plain wheel preserved zoom')
         finally:
             app.terminate()
             try:
