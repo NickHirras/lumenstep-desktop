@@ -3,12 +3,15 @@
 // and unified HIG thumbnail renderer for Lumen Files.
 //
 // Design invariants:
-// - Never blocks the main run loop on disk I/O or decoding.
+// - Never blocks the main run loop on disk I/O, socket I/O, or decoding.
 // - Zero timers / 0 wakeups/sec at rest (all worker lanes sleep on condvars).
-// - Skips remote mounts (Google Drive / SMB / SFTP), symlinks, 0-byte files,
+// - Never touches rclone Google Drive FUSE file contents: Drive previews arrive
+//   via the dedicated bounded remote lane over $LUMEN_RUN/library.sock.
+// - Skips GVfs, SMB/SFTP/FTP/WebDAV mounts, symlinks, 0-byte local files,
 //   virtual archive entries, and sensitive credential directories.
 // - Disk cache ($XDG_CACHE_HOME/lumenstep/files-thumbnails/v1/XX/<sha256>.lth)
-//   is strictly mode 0700/0600, atomic rename, keyed by path + (size, mtimeMs),
+//   is strictly mode 0700/0600, atomic rename, keyed by canonical path (or
+//   stable gdrive://<account>/<relPath> for Drive) + (size, mtimeMs),
 //   with negative caching and bounded self-pruning.
 
 #pragma once
@@ -24,6 +27,7 @@
 #include <jpeglib.h>
 #include <math.h>
 #include <png.h>
+#include <poll.h>
 #include <poppler.h>
 #include <pthread.h>
 #include <setjmp.h>
@@ -31,7 +35,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -50,8 +56,20 @@ enum {
     FilesThumbSVGLimit = 4U << 20,
     FilesThumbOfficeEntryLimit = 8U << 20,
     FilesThumbOfficeMaxEntries = 2000,
-    FilesThumbVideoMaxBytes = 4ULL << 30
+    FilesThumbVideoMaxBytes = 4ULL << 30,
+    FilesThumbRemoteMaxWorkers = 3,
+    FilesThumbRemoteMaxReplyBytes = 4U << 20,
+    FilesThumbRemoteMaxBase64Bytes = 3U << 20,
+    FilesThumbRemoteMaxImageBytes = 2U << 20,
+    FilesThumbRemoteSendTimeoutMs = 4000,
+    FilesThumbRemoteRecvTimeoutMs = 15000
 };
+
+typedef enum {
+    FilesThumbRemoteOK = 0,
+    FilesThumbRemoteNone = 1,
+    FilesThumbRemoteUnavailable = 2
+} FilesThumbRemoteResult;
 
 typedef enum {
     FilesThumbNone = 0,
@@ -148,9 +166,31 @@ static BOOL filesPathIsCredentialDir(NSString *path)
     return NO;
 }
 
+static NSString *filesThumbDriveCacheKey(NSString *account, NSString *relPath)
+{
+    return [NSString stringWithFormat:@"gdrive://%@/%@", [account lowercaseString], relPath];
+}
+
+static NSString *filesThumbCacheKeyForPath(NSString *path)
+{
+    NSString *account = nil, *relPath = nil;
+    if (rcloneDriveInfo(path, NULL, &account, NULL, &relPath) && [relPath length]) {
+        return filesThumbDriveCacheKey(account, relPath);
+    }
+    return path;
+}
+
 static BOOL filesPathSkipsDiskCache(NSString *path)
 {
     if (![path length] || LMArchiveIsVirtualPath(path)) return YES;
+    if ([path hasPrefix:@"gdrive://"]) {
+        if ([path rangeOfString:@"/.ssh/"].location != NSNotFound ||
+            [path rangeOfString:@"/.gnupg/"].location != NSNotFound ||
+            [path rangeOfString:@"/.local/share/keyrings/"].location != NSNotFound) {
+            return YES;
+        }
+        return NO;
+    }
     NSString *std = [path stringByStandardizingPath];
     if (filesPathIsCredentialDir(std)) return YES;
     if (isTrashDirectory(std)) return YES;
@@ -178,15 +218,30 @@ static BOOL filesExtensionSupportsThumbnail(NSString *ext)
            isVideoExtension(ext) || isAudioExtension(ext);
 }
 
+static BOOL filesDriveExtensionSupportsThumbnail(NSString *ext)
+{
+    if (![ext length]) return NO;
+    if (filesExtensionSupportsThumbnail(ext)) return YES;
+    return [[NSArray arrayWithObjects:@"url", @"heic", @"heif", @"doc", @"ppt", @"xls",
+             @"psd", @"ai", @"eps", nil] containsObject:ext];
+}
+
 static BOOL filesNodeSupportsThumbnail(FSNode *node)
 {
     if (!node || [node isDirectory] || [node isLink] || [node isVirtualArchiveEntry] ||
         [node awaitsDetails] ||
         ([node respondsToSelector:@selector(isHistoryEntry)] && [node isHistoryEntry])) return NO;
-    if ([node fileSize] == 0) return NO;
     NSString *path = [node path];
-    if (![path length] || remoteRoot(path) || filesPathIsCredentialDir(path)) return NO;
-    return filesExtensionSupportsThumbnail(extension(node));
+    if (![path length] || filesPathIsCredentialDir(path)) return NO;
+    NSString *ext = extension(node);
+    NSString *driveRel = nil;
+    if (rcloneDriveInfo(path, NULL, NULL, NULL, &driveRel)) {
+        if (![driveRel length]) return NO;
+        if ([node fileSize] == 0 && ![ext isEqual:@"url"]) return NO;
+        return filesDriveExtensionSupportsThumbnail(ext);
+    }
+    if ([node fileSize] == 0 || remoteRoot(path)) return NO;
+    return filesExtensionSupportsThumbnail(ext);
 }
 
 // ---- Bounded no-follow file reading ----
@@ -1754,8 +1809,13 @@ static void filesThumbWriteDiskCache(NSString *canonicalPath, unsigned long long
 @interface FilesThumbRequest : NSObject {
 @public
     NSString *path;
+    NSString *cacheKey;
     NSString *ext;
     NSString *mount;
+    BOOL isDrive;
+    NSString *driveAccount;
+    NSString *driveLabel;
+    NSString *driveRelPath;
     unsigned long long fileSize;
     int64_t mtimeMs;
     int priority; // 2 = viewport, 1 = lookahead
@@ -1767,8 +1827,12 @@ static void filesThumbWriteDiskCache(NSString *canonicalPath, unsigned long long
 - (void)dealloc
 {
     [path release];
+    [cacheKey release];
     [ext release];
     [mount release];
+    [driveAccount release];
+    [driveLabel release];
+    [driveRelPath release];
     [super dealloc];
 }
 @end
@@ -1824,17 +1888,22 @@ static void filesThumbOnExit(int status, void *unused)
     pthread_cond_t cacheCond;
     pthread_cond_t fastCond;
     pthread_cond_t heavyCond;
+    pthread_cond_t remoteCond;
     BOOL workersStarted;
+    BOOL remoteWorkersStarted;
     BOOL deliveryScheduled;
     BOOL updatePostScheduled;
 
-    NSMutableDictionary *ownerDesired; // NSValue(owner) -> NSDictionary(path -> FilesThumbRequest)
-    NSMutableDictionary *inFlight;     // path -> FilesThumbRequest
+    NSMutableDictionary *ownerDesired; // NSValue(owner) -> NSDictionary(cacheKey -> FilesThumbRequest)
+    NSMutableDictionary *inFlight;     // cacheKey -> FilesThumbRequest
     NSMutableArray *cacheQueue;        // FilesThumbRequest
     NSMutableArray *fastQueue;         // FilesThumbRequest
     NSMutableArray *heavyQueue;        // FilesThumbRequest
+    NSMutableArray *remoteQueue;       // FilesThumbRequest (Drive library.sock only)
     NSMutableArray *completedBatch;    // FilesThumbPayload
     NSMutableDictionary *slowMounts;   // mount -> NSNumber(expiry monotonic)
+    NSMutableDictionary *remoteAccountBackoff; // lowercase account -> NSNumber(expiry monotonic)
+    NSMutableDictionary *remoteItemBackoff;    // cacheKey -> NSNumber(expiry monotonic)
 }
 + (FilesThumbnailManager *)shared;
 - (FilesThumbEntry *)cachedEntryForNode:(FSNode *)node;
@@ -1842,6 +1911,7 @@ static void filesThumbOnExit(int status, void *unused)
 - (void)updateRequests:(NSArray *)orderedRequests forOwner:(id)owner;
 - (void)cancelOwner:(id)owner;
 - (void)cancelUnder:(NSString *)rootPath;
+- (void)clearRemoteBackoffForPath:(NSString *)rootPath;
 - (void)invalidatePath:(NSString *)path;
 - (void)shutdown;
 - (BOOL)generateForRequest:(FilesThumbRequest *)req pixels:(FilesThumbPixels *)outPixels;
@@ -1849,6 +1919,7 @@ static void filesThumbOnExit(int status, void *unused)
 - (void)cacheLaneLoop:(id)unused;
 - (void)fastLaneLoop:(id)unused;
 - (void)heavyLaneLoop:(id)unused;
+- (void)remoteLaneLoop:(id)unused;
 + (void)pruneDiskCacheWorker:(id)unused;
 @end
 
@@ -1879,6 +1950,233 @@ static FilesThumbRequest *filesThumbPopHighest(NSMutableArray *queue)
 
 static void filesThumbCacheRun(FilesThumbnailManager *mgr);
 static void filesThumbRunGeneratorLane(FilesThumbnailManager *mgr, NSMutableArray *queue, pthread_cond_t *cond);
+static void filesThumbRunRemoteLane(FilesThumbnailManager *mgr);
+
+static FilesThumbKind filesThumbKindFromDriveHint(NSString *kindHint, NSString *ext)
+{
+    if ([kindHint isEqual:@"video"]) return FilesThumbVideo;
+    if ([kindHint isEqual:@"audio"]) return FilesThumbAudioCover;
+    if ([kindHint isEqual:@"office"]) return FilesThumbOfficeThumb;
+    if ([kindHint isEqual:@"document"]) return FilesThumbDocument;
+    if ([kindHint isEqual:@"image"]) return FilesThumbImage;
+    if (isVideoExtension(ext)) return FilesThumbVideo;
+    if (isAudioExtension(ext)) return FilesThumbAudioCover;
+    if (isOfficeOrEbookExtension(ext)) return FilesThumbOfficeThumb;
+    if (isPDFExtension(ext) || isThumbnailTextExtension(ext) || [ext isEqual:@"url"]) return FilesThumbDocument;
+    return FilesThumbImage;
+}
+
+static BOOL filesThumbIsAccountWideReason(NSString *reason)
+{
+    return [reason isEqual:@"socket_error"] ||
+           [reason isEqual:@"circuit_open"] ||
+           [reason isEqual:@"offline"] ||
+           [reason isEqual:@"auth"] ||
+           [reason isEqual:@"rate_limited"] ||
+           [reason isEqual:@"server_error"] ||
+           [reason isEqual:@"not_mounted"] ||
+           [reason isEqual:@"metered"];
+}
+
+static FilesThumbRemoteResult filesThumbQueryDriveSocket(FilesThumbRequest *req,
+                                                         FilesThumbPixels *outPixels,
+                                                         int *outRetryAfter,
+                                                         BOOL *outAccountWide)
+{
+    memset(outPixels, 0, sizeof(*outPixels));
+    if (outRetryAfter) *outRetryAfter = 15;
+    if (outAccountWide) *outAccountWide = YES;
+
+    const char *run = getenv("LUMEN_RUN");
+    if (!run || run[0] != '/' || req->cancelled || __atomic_load_n(&gThumbShutdown, __ATOMIC_SEQ_CST)) {
+        return FilesThumbRemoteUnavailable;
+    }
+    NSString *sockStr = [[NSString stringWithUTF8String:run] stringByAppendingPathComponent:@"library.sock"];
+    struct sockaddr_un addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    const char *sockPath = [sockStr fileSystemRepresentation];
+    if (!sockPath || strlen(sockPath) >= sizeof(addr.sun_path)) {
+        return FilesThumbRemoteUnavailable;
+    }
+    strcpy(addr.sun_path, sockPath);
+
+    NSDictionary *payload = [NSDictionary dictionaryWithObjectsAndKeys:
+        @"drive", @"service",
+        @"thumbnail", @"op",
+        req->driveAccount ?: @"", @"account",
+        req->driveLabel ?: @"", @"label",
+        req->driveRelPath ?: @"", @"relPath",
+        [NSNumber numberWithUnsignedLongLong:req->fileSize], @"fileSize",
+        [NSNumber numberWithLongLong:req->mtimeMs], @"mtimeMs",
+        [NSNumber numberWithInt:FilesThumbMaxEdge], @"maxEdge",
+        nil];
+    NSData *json = [NSJSONSerialization dataWithJSONObject:payload options:0 error:NULL];
+    if (!json || ![json length]) return FilesThumbRemoteUnavailable;
+    NSMutableData *outgoing = [NSMutableData dataWithData:json];
+    [outgoing appendBytes:"\n" length:1];
+
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+    if (fd < 0) return FilesThumbRemoteUnavailable;
+
+    double sendDeadline = filesThumbMonotonic() + (double)FilesThumbRemoteSendTimeoutMs / 1000.0;
+    BOOL connected = NO;
+    int rc = connect(fd, (struct sockaddr *)&addr, sizeof(addr));
+    if (rc == 0) {
+        connected = YES;
+    } else if (errno == EINPROGRESS) {
+        while (!req->cancelled && !__atomic_load_n(&gThumbShutdown, __ATOMIC_SEQ_CST)) {
+            double rem = sendDeadline - filesThumbMonotonic();
+            if (rem <= 0.0) break;
+            struct pollfd pfd = { fd, POLLOUT, 0 };
+            int waitMs = (int)MIN(200.0, MAX(1.0, rem * 1000.0));
+            int pr = poll(&pfd, 1, waitMs);
+            if (pr > 0) {
+                int soErr = 0;
+                socklen_t len = sizeof(soErr);
+                if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &soErr, &len) == 0 && soErr == 0) {
+                    connected = YES;
+                }
+                break;
+            }
+            if (pr < 0 && errno != EINTR) break;
+        }
+    }
+    if (!connected) {
+        close(fd);
+        return FilesThumbRemoteUnavailable;
+    }
+
+    const unsigned char *sendBuf = (const unsigned char *)[outgoing bytes];
+    size_t sendLen = [outgoing length], sent = 0;
+    BOOL sendOK = YES;
+    while (sent < sendLen) {
+        if (req->cancelled || __atomic_load_n(&gThumbShutdown, __ATOMIC_SEQ_CST)) {
+            sendOK = NO;
+            break;
+        }
+        double rem = sendDeadline - filesThumbMonotonic();
+        if (rem <= 0.0) { sendOK = NO; break; }
+        ssize_t n = send(fd, sendBuf + sent, sendLen - sent, MSG_NOSIGNAL);
+        if (n > 0) {
+            sent += (size_t)n;
+            continue;
+        }
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
+            struct pollfd pfd = { fd, POLLOUT, 0 };
+            poll(&pfd, 1, (int)MIN(200.0, MAX(1.0, rem * 1000.0)));
+            continue;
+        }
+        sendOK = NO;
+        break;
+    }
+    if (!sendOK) {
+        close(fd);
+        return FilesThumbRemoteUnavailable;
+    }
+
+    double recvDeadline = filesThumbMonotonic() + (double)FilesThumbRemoteRecvTimeoutMs / 1000.0;
+    NSMutableData *incoming = [NSMutableData data];
+    BOOL recvOK = NO;
+    char buf[32768];
+    while (!req->cancelled && !__atomic_load_n(&gThumbShutdown, __ATOMIC_SEQ_CST)) {
+        double rem = recvDeadline - filesThumbMonotonic();
+        if (rem <= 0.0) break;
+        struct pollfd pfd = { fd, POLLIN, 0 };
+        int pr = poll(&pfd, 1, (int)MIN(200.0, MAX(1.0, rem * 1000.0)));
+        if (pr == 0) continue;
+        if (pr < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        ssize_t n = recv(fd, buf, sizeof(buf), 0);
+        if (n > 0) {
+            if ([incoming length] + (NSUInteger)n > FilesThumbRemoteMaxReplyBytes) {
+                if (outAccountWide) *outAccountWide = NO;
+                break;
+            }
+            [incoming appendBytes:buf length:(NSUInteger)n];
+            if (memchr(buf, '\n', (size_t)n) != NULL) {
+                recvOK = YES;
+                break;
+            }
+            continue;
+        }
+        if (n == 0) {
+            if ([incoming length] > 0) recvOK = YES;
+            break;
+        }
+        if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) continue;
+        break;
+    }
+    close(fd);
+    if (!recvOK || req->cancelled || __atomic_load_n(&gThumbShutdown, __ATOMIC_SEQ_CST)) {
+        return FilesThumbRemoteUnavailable;
+    }
+
+    const unsigned char *bytes = (const unsigned char *)[incoming bytes];
+    NSUInteger len = [incoming length];
+    const unsigned char *nl = (const unsigned char *)memchr(bytes, '\n', len);
+    NSData *jsonLine = nl ? [NSData dataWithBytes:bytes length:(NSUInteger)(nl - bytes)] : incoming;
+    id parsed = [NSJSONSerialization JSONObjectWithData:jsonLine options:0 error:NULL];
+    if (![parsed isKindOfClass:[NSDictionary class]]) {
+        return FilesThumbRemoteUnavailable;
+    }
+    NSDictionary *reply = (NSDictionary *)parsed;
+    NSString *status = [reply objectForKey:@"status"];
+    if ([status isEqual:@"none"]) {
+        return FilesThumbRemoteNone;
+    }
+    if ([status isEqual:@"ok"]) {
+        NSString *b64 = [reply objectForKey:@"data"];
+        if (![b64 isKindOfClass:[NSString class]] || ![b64 length] ||
+            [b64 length] > FilesThumbRemoteMaxBase64Bytes) {
+            if (outAccountWide) *outAccountWide = NO;
+            if (outRetryAfter) *outRetryAfter = 60;
+            return FilesThumbRemoteUnavailable;
+        }
+        const char *b64Str = [b64 UTF8String];
+        if (!b64Str) {
+            if (outAccountWide) *outAccountWide = NO;
+            return FilesThumbRemoteUnavailable;
+        }
+        gsize decodedLen = 0;
+        guchar *decoded = g_base64_decode(b64Str, &decodedLen);
+        if (!decoded || decodedLen < 16 || decodedLen > FilesThumbRemoteMaxImageBytes) {
+            if (decoded) g_free(decoded);
+            if (outAccountWide) *outAccountWide = NO;
+            if (outRetryAfter) *outRetryAfter = 60;
+            return FilesThumbRemoteUnavailable;
+        }
+        NSData *rawData = [NSData dataWithBytes:decoded length:decodedLen];
+        g_free(decoded);
+        if (!filesThumbDecodeImageBytes(rawData, FilesThumbMaxEdge, outPixels)) {
+            filesThumbPixelsFree(outPixels);
+            if (outAccountWide) *outAccountWide = NO;
+            if (outRetryAfter) *outRetryAfter = 60;
+            return FilesThumbRemoteUnavailable;
+        }
+        NSString *kindHint = [reply objectForKey:@"kind"];
+        outPixels->kind = filesThumbKindFromDriveHint(
+            [kindHint isKindOfClass:[NSString class]] ? kindHint : nil, req->ext);
+        if (outRetryAfter) *outRetryAfter = 0;
+        if (outAccountWide) *outAccountWide = NO;
+        return FilesThumbRemoteOK;
+    }
+
+    NSString *reason = [reply objectForKey:@"reason"];
+    id retryObj = [reply objectForKey:@"retryAfter"];
+    int retrySec = ([retryObj respondsToSelector:@selector(intValue)]) ? [retryObj intValue] : 30;
+    if (retrySec < 1) retrySec = 15;
+    if (retrySec > 300) retrySec = 300;
+    if (outRetryAfter) *outRetryAfter = retrySec;
+    if (outAccountWide) {
+        *outAccountWide = [reason isKindOfClass:[NSString class]]
+            ? filesThumbIsAccountWideReason(reason)
+            : YES;
+    }
+    return FilesThumbRemoteUnavailable;
+}
 
 @implementation FilesThumbnailManager
 
@@ -1903,12 +2201,16 @@ static void filesThumbRunGeneratorLane(FilesThumbnailManager *mgr, NSMutableArra
     cacheQueue = [NSMutableArray new];
     fastQueue = [NSMutableArray new];
     heavyQueue = [NSMutableArray new];
+    remoteQueue = [NSMutableArray new];
     completedBatch = [NSMutableArray new];
     slowMounts = [NSMutableDictionary new];
+    remoteAccountBackoff = [NSMutableDictionary new];
+    remoteItemBackoff = [NSMutableDictionary new];
     pthread_mutex_init(&lock, NULL);
     pthread_cond_init(&cacheCond, NULL);
     pthread_cond_init(&fastCond, NULL);
     pthread_cond_init(&heavyCond, NULL);
+    pthread_cond_init(&remoteCond, NULL);
     return self;
 }
 
@@ -1921,11 +2223,15 @@ static void filesThumbRunGeneratorLane(FilesThumbnailManager *mgr, NSMutableArra
     [cacheQueue release];
     [fastQueue release];
     [heavyQueue release];
+    [remoteQueue release];
     [completedBatch release];
     [slowMounts release];
+    [remoteAccountBackoff release];
+    [remoteItemBackoff release];
     pthread_cond_destroy(&cacheCond);
     pthread_cond_destroy(&fastCond);
     pthread_cond_destroy(&heavyCond);
+    pthread_cond_destroy(&remoteCond);
     pthread_mutex_destroy(&lock);
     [super dealloc];
 }
@@ -1936,6 +2242,15 @@ static void filesThumbRunGeneratorLane(FilesThumbnailManager *mgr, NSMutableArra
     [NSThread detachNewThreadSelector:@selector(fastLaneLoop:) toTarget:self withObject:nil];
     [NSThread detachNewThreadSelector:@selector(fastLaneLoop:) toTarget:self withObject:nil];
     [NSThread detachNewThreadSelector:@selector(heavyLaneLoop:) toTarget:self withObject:nil];
+}
+
+- (void)startRemoteWorkersLocked
+{
+    if (remoteWorkersStarted || __atomic_load_n(&gThumbShutdown, __ATOMIC_SEQ_CST)) return;
+    remoteWorkersStarted = YES;
+    for (int i = 0; i < FilesThumbRemoteMaxWorkers; i++) {
+        [NSThread detachNewThreadSelector:@selector(remoteLaneLoop:) toTarget:self withObject:nil];
+    }
 }
 
 + (void)pruneDiskCacheWorker:(id)unused
@@ -1962,6 +2277,79 @@ static void filesThumbRunGeneratorLane(FilesThumbnailManager *mgr, NSMutableArra
     filesThumbRunGeneratorLane(self, heavyQueue, &heavyCond);
 }
 
+- (void)remoteLaneLoop:(id)unused
+{
+    (void)unused;
+    filesThumbRunRemoteLane(self);
+}
+
+- (double)driveAccountBackoffUntilLocked:(NSString *)account
+{
+    if (![account length]) return 0.0;
+    NSString *key = [account lowercaseString];
+    NSNumber *until = [remoteAccountBackoff objectForKey:key];
+    if (!until) return 0.0;
+    double val = [until doubleValue];
+    if (filesThumbMonotonic() >= val) {
+        [remoteAccountBackoff removeObjectForKey:key];
+        return 0.0;
+    }
+    return val;
+}
+
+- (BOOL)isRemoteItemBackedOffLocked:(NSString *)cacheKey
+{
+    if (![cacheKey length]) return NO;
+    NSNumber *until = [remoteItemBackoff objectForKey:cacheKey];
+    if (!until) return NO;
+    if (filesThumbMonotonic() >= [until doubleValue]) {
+        [remoteItemBackoff removeObjectForKey:cacheKey];
+        return NO;
+    }
+    return YES;
+}
+
+- (void)noteRemoteFailureLocked:(FilesThumbRequest *)req retryAfter:(int)retrySec accountWide:(BOOL)accountWide
+{
+    if (!req) return;
+    if (retrySec < 1) retrySec = 15;
+    if (retrySec > 300) retrySec = 300;
+    double until = filesThumbMonotonic() + (double)retrySec;
+    [remoteItemBackoff setObject:[NSNumber numberWithDouble:until] forKey:req->cacheKey];
+    if (accountWide && [req->driveAccount length]) {
+        [remoteAccountBackoff setObject:[NSNumber numberWithDouble:until]
+                                 forKey:[req->driveAccount lowercaseString]];
+    }
+}
+
+- (void)clearRemoteSuccessLocked:(FilesThumbRequest *)req
+{
+    if (!req) return;
+    [remoteItemBackoff removeObjectForKey:req->cacheKey];
+    if ([req->driveAccount length]) {
+        [remoteAccountBackoff removeObjectForKey:[req->driveAccount lowercaseString]];
+    }
+}
+
+- (void)clearRemoteBackoffForPath:(NSString *)rootPath
+{
+    NSString *account = nil;
+    rcloneDriveInfo(rootPath, NULL, &account, NULL, NULL);
+    pthread_mutex_lock(&lock);
+    if ([account length]) {
+        NSString *acctKey = [account lowercaseString];
+        [remoteAccountBackoff removeObjectForKey:acctKey];
+        NSString *prefix = [NSString stringWithFormat:@"gdrive://%@/", acctKey];
+        for (NSString *k in [remoteItemBackoff allKeys]) {
+            if ([k hasPrefix:prefix]) [remoteItemBackoff removeObjectForKey:k];
+        }
+    } else if (![rootPath length]) {
+        [remoteAccountBackoff removeAllObjects];
+        [remoteItemBackoff removeAllObjects];
+    }
+    pthread_mutex_unlock(&lock);
+}
+
 - (BOOL)isMountSlowLocked:(NSString *)mount
 {
     if (![mount length]) return NO;
@@ -1985,9 +2373,9 @@ static void filesThumbRunGeneratorLane(FilesThumbnailManager *mgr, NSMutableArra
 - (BOOL)isRequestStillWantedLocked:(FilesThumbRequest *)req
 {
     if (!req || req->cancelled || __atomic_load_n(&gThumbShutdown, __ATOMIC_SEQ_CST)) return NO;
-    if ([self isMountSlowLocked:req->mount]) return NO;
+    if (!req->isDrive && [self isMountSlowLocked:req->mount]) return NO;
     for (NSDictionary *map in [ownerDesired allValues]) {
-        FilesThumbRequest *d = [map objectForKey:req->path];
+        FilesThumbRequest *d = [map objectForKey:req->cacheKey];
         if (d && d->fileSize == req->fileSize && d->mtimeMs == req->mtimeMs) return YES;
     }
     return NO;
@@ -1996,7 +2384,7 @@ static void filesThumbRunGeneratorLane(FilesThumbnailManager *mgr, NSMutableArra
 - (void)finishRequest:(FilesThumbRequest *)req withPixels:(const FilesThumbPixels *)px
 {
     FilesThumbPayload *payload = [[FilesThumbPayload new] autorelease];
-    payload->path = [req->path copy];
+    payload->path = [req->cacheKey copy];
     payload->fileSize = req->fileSize;
     payload->mtimeMs = req->mtimeMs;
     if (px && px->kind != FilesThumbNone && px->bytes && px->width > 0 && px->height > 0) {
@@ -2012,7 +2400,9 @@ static void filesThumbRunGeneratorLane(FilesThumbnailManager *mgr, NSMutableArra
 
     BOOL needDispatch = NO;
     pthread_mutex_lock(&lock);
-    [inFlight removeObjectForKey:req->path];
+    if ([inFlight objectForKey:req->cacheKey] == req) {
+        [inFlight removeObjectForKey:req->cacheKey];
+    }
     [completedBatch addObject:payload];
     if (!deliveryScheduled) {
         deliveryScheduled = YES;
@@ -2109,7 +2499,9 @@ static void filesThumbRunGeneratorLane(FilesThumbnailManager *mgr, NSMutableArra
 - (FilesThumbEntry *)cachedEntryForNode:(FSNode *)node
 {
     if (!filesNodeSupportsThumbnail(node)) return nil;
-    return [self cachedEntryForPath:[node path] fileSize:[node fileSize] mtimeMs:filesNodeMtimeMillis(node)];
+    return [self cachedEntryForPath:filesThumbCacheKeyForPath([node path])
+                           fileSize:[node fileSize]
+                            mtimeMs:filesNodeMtimeMillis(node)];
 }
 
 - (void)updateRequests:(NSArray *)orderedRequests forOwner:(id)owner
@@ -2120,15 +2512,15 @@ static void filesThumbRunGeneratorLane(FilesThumbnailManager *mgr, NSMutableArra
     NSMutableArray *fresh = [NSMutableArray array];
 
     for (FilesThumbRequest *req in orderedRequests) {
-        if (!req || ![req->path length]) continue;
-        FilesThumbRequest *existing = [desired objectForKey:req->path];
+        if (!req || ![req->cacheKey length]) continue;
+        FilesThumbRequest *existing = [desired objectForKey:req->cacheKey];
         if (existing) {
             if (req->priority > existing->priority) existing->priority = req->priority;
             continue;
         }
-        FilesThumbEntry *cached = [self cachedEntryForPath:req->path fileSize:req->fileSize mtimeMs:req->mtimeMs];
+        FilesThumbEntry *cached = [self cachedEntryForPath:req->cacheKey fileSize:req->fileSize mtimeMs:req->mtimeMs];
         if (cached) continue;
-        [desired setObject:req forKey:req->path];
+        [desired setObject:req forKey:req->cacheKey];
         [fresh addObject:req];
     }
 
@@ -2137,39 +2529,43 @@ static void filesThumbRunGeneratorLane(FilesThumbnailManager *mgr, NSMutableArra
     else [ownerDesired removeObjectForKey:ownerKey];
 
     // Prune queued requests no longer desired by any window
-    NSMutableArray *queues[3] = { cacheQueue, fastQueue, heavyQueue };
-    for (int qi = 0; qi < 3; qi++) {
+    NSMutableArray *queues[4] = { cacheQueue, fastQueue, heavyQueue, remoteQueue };
+    for (int qi = 0; qi < 4; qi++) {
         NSMutableArray *q = queues[qi];
         for (NSInteger i = (NSInteger)[q count] - 1; i >= 0; i--) {
             FilesThumbRequest *r = [q objectAtIndex:(NSUInteger)i];
             if (![self isRequestStillWantedLocked:r]) {
                 r->cancelled = 1;
-                [inFlight removeObjectForKey:r->path];
+                if ([inFlight objectForKey:r->cacheKey] == r) [inFlight removeObjectForKey:r->cacheKey];
                 [q removeObjectAtIndex:(NSUInteger)i];
             } else {
                 // Keep priority in sync with highest active owner
                 int bestPri = 1;
                 for (NSDictionary *map in [ownerDesired allValues]) {
-                    FilesThumbRequest *d = [map objectForKey:r->path];
+                    FilesThumbRequest *d = [map objectForKey:r->cacheKey];
                     if (d && d->priority > bestPri) bestPri = d->priority;
                 }
                 r->priority = bestPri;
             }
         }
     }
+    for (FilesThumbRequest *r in [inFlight allValues]) {
+        if (r->isDrive && ![self isRequestStillWantedLocked:r]) r->cancelled = 1;
+    }
 
     BOOL added = NO;
     for (FilesThumbRequest *req in fresh) {
-        if ([self isMountSlowLocked:req->mount]) continue;
-        FilesThumbRequest *cur = [inFlight objectForKey:req->path];
+        if (!req->isDrive && [self isMountSlowLocked:req->mount]) continue;
+        if (req->isDrive && [self isRemoteItemBackedOffLocked:req->cacheKey]) continue;
+        FilesThumbRequest *cur = [inFlight objectForKey:req->cacheKey];
         if (cur) {
-            if (cur->fileSize == req->fileSize && cur->mtimeMs == req->mtimeMs) {
+            if (!cur->cancelled && cur->fileSize == req->fileSize && cur->mtimeMs == req->mtimeMs) {
                 if (req->priority > cur->priority) cur->priority = req->priority;
                 continue;
             }
             cur->cancelled = 1;
         }
-        [inFlight setObject:req forKey:req->path];
+        [inFlight setObject:req forKey:req->cacheKey];
         [cacheQueue addObject:req];
         added = YES;
     }
@@ -2193,17 +2589,20 @@ static void filesThumbRunGeneratorLane(FilesThumbnailManager *mgr, NSMutableArra
     NSValue *ownerKey = [NSValue valueWithPointer:owner];
     pthread_mutex_lock(&lock);
     [ownerDesired removeObjectForKey:ownerKey];
-    NSMutableArray *queues[3] = { cacheQueue, fastQueue, heavyQueue };
-    for (int qi = 0; qi < 3; qi++) {
+    NSMutableArray *queues[4] = { cacheQueue, fastQueue, heavyQueue, remoteQueue };
+    for (int qi = 0; qi < 4; qi++) {
         NSMutableArray *q = queues[qi];
         for (NSInteger i = (NSInteger)[q count] - 1; i >= 0; i--) {
             FilesThumbRequest *r = [q objectAtIndex:(NSUInteger)i];
             if (![self isRequestStillWantedLocked:r]) {
                 r->cancelled = 1;
-                [inFlight removeObjectForKey:r->path];
+                if ([inFlight objectForKey:r->cacheKey] == r) [inFlight removeObjectForKey:r->cacheKey];
                 [q removeObjectAtIndex:(NSUInteger)i];
             }
         }
+    }
+    for (FilesThumbRequest *r in [inFlight allValues]) {
+        if (r->isDrive && ![self isRequestStillWantedLocked:r]) r->cancelled = 1;
     }
     pthread_mutex_unlock(&lock);
 }
@@ -2213,17 +2612,24 @@ static void filesThumbRunGeneratorLane(FilesThumbnailManager *mgr, NSMutableArra
     if (![rootPath length]) return;
     NSString *stdRoot = [rootPath stringByStandardizingPath];
     pthread_mutex_lock(&lock);
+    for (NSValue *ownerKey in [ownerDesired allKeys]) {
+        NSMutableDictionary *map = [ownerDesired objectForKey:ownerKey];
+        for (NSString *k in [map allKeys]) {
+            FilesThumbRequest *d = [map objectForKey:k];
+            if (filesPathInDir(d->path, stdRoot)) [map removeObjectForKey:k];
+        }
+    }
     for (FilesThumbRequest *r in [inFlight allValues]) {
         if (filesPathInDir(r->path, stdRoot)) r->cancelled = 1;
     }
-    NSMutableArray *queues[3] = { cacheQueue, fastQueue, heavyQueue };
-    for (int qi = 0; qi < 3; qi++) {
+    NSMutableArray *queues[4] = { cacheQueue, fastQueue, heavyQueue, remoteQueue };
+    for (int qi = 0; qi < 4; qi++) {
         NSMutableArray *q = queues[qi];
         for (NSInteger i = (NSInteger)[q count] - 1; i >= 0; i--) {
             FilesThumbRequest *r = [q objectAtIndex:(NSUInteger)i];
             if (filesPathInDir(r->path, stdRoot)) {
                 r->cancelled = 1;
-                [inFlight removeObjectForKey:r->path];
+                if ([inFlight objectForKey:r->cacheKey] == r) [inFlight removeObjectForKey:r->cacheKey];
                 [q removeObjectAtIndex:(NSUInteger)i];
             }
         }
@@ -2234,7 +2640,7 @@ static void filesThumbRunGeneratorLane(FilesThumbnailManager *mgr, NSMutableArra
 - (void)invalidatePath:(NSString *)path
 {
     if (![path length]) return;
-    [self removeMemPath:path];
+    [self removeMemPath:filesThumbCacheKeyForPath(path)];
 }
 
 - (void)shutdown
@@ -2245,10 +2651,12 @@ static void filesThumbRunGeneratorLane(FilesThumbnailManager *mgr, NSMutableArra
     [cacheQueue removeAllObjects];
     [fastQueue removeAllObjects];
     [heavyQueue removeAllObjects];
+    [remoteQueue removeAllObjects];
     [ownerDesired removeAllObjects];
     pthread_cond_broadcast(&cacheCond);
     pthread_cond_broadcast(&fastCond);
     pthread_cond_broadcast(&heavyCond);
+    pthread_cond_broadcast(&remoteCond);
     pthread_mutex_unlock(&lock);
     for (int i = 0; i < 15 && __atomic_load_n(&gThumbWorkersActive, __ATOMIC_SEQ_CST); i++) {
         usleep(10000);
@@ -2306,11 +2714,12 @@ static void filesThumbRunGeneratorLane(FilesThumbnailManager *mgr, NSMutableArra
     }
     FilesThumbRequest *req = [[FilesThumbRequest new] autorelease];
     req->path = [path copy];
+    req->cacheKey = [filesThumbCacheKeyForPath(path) copy];
     req->ext = [[[path pathExtension] lowercaseString] copy];
     req->fileSize = (unsigned long long)st.st_size;
     req->mtimeMs = filesStatMtimeMillis(&st);
     BOOL hit = NO;
-    if (filesThumbReadDiskCache(req->path, req->fileSize, req->mtimeMs, outPixels, &hit) && hit) {
+    if (filesThumbReadDiskCache(req->cacheKey, req->fileSize, req->mtimeMs, outPixels, &hit) && hit) {
         return outPixels->kind != FilesThumbNone;
     }
     BOOL ok = [self generateForRequest:req pixels:outPixels];
@@ -2318,7 +2727,7 @@ static void filesThumbRunGeneratorLane(FilesThumbnailManager *mgr, NSMutableArra
         filesThumbPixelsFree(outPixels);
         outPixels->kind = FilesThumbNone;
     }
-    filesThumbWriteDiskCache(req->path, req->fileSize, req->mtimeMs, outPixels);
+    filesThumbWriteDiskCache(req->cacheKey, req->fileSize, req->mtimeMs, outPixels);
     return ok;
 }
 
@@ -2341,7 +2750,7 @@ static void filesThumbCacheRun(FilesThumbnailManager *mgr)
         }
         FilesThumbRequest *req = [filesThumbPopHighest(mgr->cacheQueue) retain];
         if (!req || ![mgr isRequestStillWantedLocked:req]) {
-            if (req) [mgr->inFlight removeObjectForKey:req->path];
+            if (req && [mgr->inFlight objectForKey:req->cacheKey] == req) [mgr->inFlight removeObjectForKey:req->cacheKey];
             pthread_mutex_unlock(&mgr->lock);
             [req release];
             [pool drain];
@@ -2352,14 +2761,24 @@ static void filesThumbCacheRun(FilesThumbnailManager *mgr)
         __atomic_add_fetch(&gThumbWorkersActive, 1, __ATOMIC_SEQ_CST);
         FilesThumbPixels px;
         BOOL hit = NO;
-        BOOL readOK = filesThumbReadDiskCache(req->path, req->fileSize, req->mtimeMs, &px, &hit);
+        BOOL readOK = filesThumbReadDiskCache(req->cacheKey, req->fileSize, req->mtimeMs, &px, &hit);
         if (readOK && hit) {
             [mgr finishRequest:req withPixels:&px];
             filesThumbPixelsFree(&px);
         } else {
             pthread_mutex_lock(&mgr->lock);
             if (![mgr isRequestStillWantedLocked:req]) {
-                [mgr->inFlight removeObjectForKey:req->path];
+                if ([mgr->inFlight objectForKey:req->cacheKey] == req) [mgr->inFlight removeObjectForKey:req->cacheKey];
+            } else if (req->isDrive) {
+                double acctUntil = [mgr driveAccountBackoffUntilLocked:req->driveAccount];
+                if (acctUntil > 0.0) {
+                    [mgr->remoteItemBackoff setObject:[NSNumber numberWithDouble:acctUntil] forKey:req->cacheKey];
+                    if ([mgr->inFlight objectForKey:req->cacheKey] == req) [mgr->inFlight removeObjectForKey:req->cacheKey];
+                } else {
+                    [mgr->remoteQueue addObject:req];
+                    [mgr startRemoteWorkersLocked];
+                    pthread_cond_signal(&mgr->remoteCond);
+                }
             } else if (filesExtensionIsHeavy(req->ext)) {
                 [mgr->heavyQueue addObject:req];
                 pthread_cond_signal(&mgr->heavyCond);
@@ -2390,7 +2809,7 @@ static void filesThumbRunGeneratorLane(FilesThumbnailManager *mgr, NSMutableArra
         }
         FilesThumbRequest *req = [filesThumbPopHighest(queue) retain];
         if (!req || ![mgr isRequestStillWantedLocked:req]) {
-            if (req) [mgr->inFlight removeObjectForKey:req->path];
+            if (req && [mgr->inFlight objectForKey:req->cacheKey] == req) [mgr->inFlight removeObjectForKey:req->cacheKey];
             pthread_mutex_unlock(&mgr->lock);
             [req release];
             [pool drain];
@@ -2406,11 +2825,82 @@ static void filesThumbRunGeneratorLane(FilesThumbnailManager *mgr, NSMutableArra
                 filesThumbPixelsFree(&px);
                 px.kind = FilesThumbNone;
             }
-            filesThumbWriteDiskCache(req->path, req->fileSize, req->mtimeMs, &px);
+            filesThumbWriteDiskCache(req->cacheKey, req->fileSize, req->mtimeMs, &px);
             [mgr finishRequest:req withPixels:&px];
         } else {
             pthread_mutex_lock(&mgr->lock);
-            [mgr->inFlight removeObjectForKey:req->path];
+            if ([mgr->inFlight objectForKey:req->cacheKey] == req) [mgr->inFlight removeObjectForKey:req->cacheKey];
+            pthread_mutex_unlock(&mgr->lock);
+        }
+        filesThumbPixelsFree(&px);
+        __atomic_sub_fetch(&gThumbWorkersActive, 1, __ATOMIC_SEQ_CST);
+        [req release];
+        [pool drain];
+    }
+}
+
+static void filesThumbRunRemoteLane(FilesThumbnailManager *mgr)
+{
+    for (;;) {
+        NSAutoreleasePool *pool = [NSAutoreleasePool new];
+        pthread_mutex_lock(&mgr->lock);
+        while (!__atomic_load_n(&gThumbShutdown, __ATOMIC_SEQ_CST) && ![mgr->remoteQueue count]) {
+            pthread_cond_wait(&mgr->remoteCond, &mgr->lock);
+        }
+        if (__atomic_load_n(&gThumbShutdown, __ATOMIC_SEQ_CST)) {
+            pthread_mutex_unlock(&mgr->lock);
+            [pool drain];
+            break;
+        }
+        FilesThumbRequest *req = [filesThumbPopHighest(mgr->remoteQueue) retain];
+        if (!req || ![mgr isRequestStillWantedLocked:req]) {
+            if (req && [mgr->inFlight objectForKey:req->cacheKey] == req) [mgr->inFlight removeObjectForKey:req->cacheKey];
+            pthread_mutex_unlock(&mgr->lock);
+            [req release];
+            [pool drain];
+            continue;
+        }
+        double acctUntil = [mgr driveAccountBackoffUntilLocked:req->driveAccount];
+        if (acctUntil > 0.0) {
+            [mgr->remoteItemBackoff setObject:[NSNumber numberWithDouble:acctUntil] forKey:req->cacheKey];
+            if ([mgr->inFlight objectForKey:req->cacheKey] == req) [mgr->inFlight removeObjectForKey:req->cacheKey];
+            pthread_mutex_unlock(&mgr->lock);
+            [req release];
+            [pool drain];
+            continue;
+        }
+        pthread_mutex_unlock(&mgr->lock);
+
+        __atomic_add_fetch(&gThumbWorkersActive, 1, __ATOMIC_SEQ_CST);
+        FilesThumbPixels px;
+        int retryAfter = 15;
+        BOOL accountWide = NO;
+        FilesThumbRemoteResult outcome = filesThumbQueryDriveSocket(req, &px, &retryAfter, &accountWide);
+        if (!req->cancelled && !__atomic_load_n(&gThumbShutdown, __ATOMIC_SEQ_CST)) {
+            if (outcome == FilesThumbRemoteOK) {
+                pthread_mutex_lock(&mgr->lock);
+                [mgr clearRemoteSuccessLocked:req];
+                pthread_mutex_unlock(&mgr->lock);
+                filesThumbWriteDiskCache(req->cacheKey, req->fileSize, req->mtimeMs, &px);
+                [mgr finishRequest:req withPixels:&px];
+            } else if (outcome == FilesThumbRemoteNone) {
+                pthread_mutex_lock(&mgr->lock);
+                [mgr clearRemoteSuccessLocked:req];
+                pthread_mutex_unlock(&mgr->lock);
+                filesThumbPixelsFree(&px);
+                px.kind = FilesThumbNone;
+                filesThumbWriteDiskCache(req->cacheKey, req->fileSize, req->mtimeMs, &px);
+                [mgr finishRequest:req withPixels:&px];
+            } else {
+                // Transient failure: NEVER poison the disk negative cache or RAM entry.
+                pthread_mutex_lock(&mgr->lock);
+                [mgr noteRemoteFailureLocked:req retryAfter:retryAfter accountWide:accountWide];
+                if ([mgr->inFlight objectForKey:req->cacheKey] == req) [mgr->inFlight removeObjectForKey:req->cacheKey];
+                pthread_mutex_unlock(&mgr->lock);
+            }
+        } else {
+            pthread_mutex_lock(&mgr->lock);
+            if ([mgr->inFlight objectForKey:req->cacheKey] == req) [mgr->inFlight removeObjectForKey:req->cacheKey];
             pthread_mutex_unlock(&mgr->lock);
         }
         filesThumbPixelsFree(&px);
@@ -2427,9 +2917,30 @@ static FilesThumbRequest *filesThumbRequestForNode(FSNode *node, int priority)
     if (!filesNodeSupportsThumbnail(node)) return nil;
     NSString *path = [node path];
     LMDisk *disk = [LMDisk shared];
+    NSString *driveLabel = nil, *driveAccount = nil, *driveRelPath = nil;
+    if (rcloneDriveInfo(path, &driveLabel, &driveAccount, NULL, &driveRelPath)) {
+        const char *run = getenv("LUMEN_RUN");
+        if (!run || run[0] != '/') return nil;
+        if ([disk stateOfPath:path] == LMPlaceSilent) return nil;
+        FilesThumbRequest *req = [[FilesThumbRequest new] autorelease];
+        req->path = [path copy];
+        req->cacheKey = [filesThumbDriveCacheKey(driveAccount, driveRelPath) copy];
+        req->ext = [extension(node) copy];
+        req->mount = [[disk placeOfPath:path] copy];
+        req->isDrive = YES;
+        req->driveAccount = [driveAccount copy];
+        req->driveLabel = [driveLabel copy];
+        req->driveRelPath = [driveRelPath copy];
+        req->fileSize = [node fileSize];
+        req->mtimeMs = filesNodeMtimeMillis(node);
+        req->priority = priority;
+        req->mayBeLate = NO;
+        return req;
+    }
     if ([disk stateOfPath:path] != LMPlacePrompt) return nil;
     FilesThumbRequest *req = [[FilesThumbRequest new] autorelease];
     req->path = [path copy];
+    req->cacheKey = [path copy];
     req->ext = [extension(node) copy];
     req->mount = [[disk placeOfPath:path] copy];
     req->fileSize = [node fileSize];

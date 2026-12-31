@@ -16,6 +16,7 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
+from drive_thumbnails import DriveThumbnails
 from eds import E, Conflict, digest, sources
 from gi.repository import GLib
 from google_card import CardDeletes
@@ -227,6 +228,7 @@ class Library:
         self.busy = set()
         self.generation = {}
         self.discovering = set()
+        self.drive_thumbnails = DriveThumbnails(runtime)
 
     def schedule_folders(self, key, client, path, previous):
         # Called with the mail catalog lock held.
@@ -471,6 +473,8 @@ class Library:
 
     def perform(self, req, *, connection=None):
         service, op = req["service"], req["op"]
+        if service == "drive":
+            return self.drive_thumbnails.request(req, connection=connection)
         if op == "sources":
             return self.list_sources(service)
         source = self.catalog[service].get(req["source"])
@@ -593,6 +597,8 @@ def serve(runtime):
                        for s, when in list(library.updated.items())):
                     next_refresh = 0
                 if stamp != changed or time.monotonic() >= next_refresh:
+                    if stamp != changed and hasattr(library, "drive_thumbnails"):
+                        library.drive_thumbnails.invalidate_accounts()
                     changed = stamp
                     library.updated.clear()
                     next_refresh = time.monotonic() + 120

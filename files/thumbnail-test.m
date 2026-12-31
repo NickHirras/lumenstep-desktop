@@ -17,10 +17,14 @@
 #import "FilesThumbnails.inc"
 #include <assert.h>
 #include <cairo-pdf.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
+#include <unistd.h>
 
 static void runShell(NSString *cmd)
 {
@@ -131,6 +135,305 @@ static void filesThumbExceptionHandler(NSException *ex)
             [[ex name] UTF8String], [[ex reason] UTF8String]);
     fflush(stderr);
     abort();
+}
+
+// ---- Synthetic AF_UNIX library.sock server for Google Drive thumbnail tests ----
+
+typedef struct {
+    int listenFd;
+    volatile int stop;
+    volatile int mode; // 0 = ok, 1 = none, 2 = unavailable, 3 = slow(1s)
+    volatile int calls;
+    NSString *pngB64;
+    pthread_t thread;
+} MockDriveSock;
+
+static void *mockDriveSockLoop(void *arg)
+{
+    MockDriveSock *srv = (MockDriveSock *)arg;
+    while (!__atomic_load_n(&srv->stop, __ATOMIC_SEQ_CST)) {
+        struct pollfd pfd = { srv->listenFd, POLLIN, 0 };
+        if (poll(&pfd, 1, 50) <= 0) continue;
+        int cfd = accept(srv->listenFd, NULL, NULL);
+        if (cfd < 0) continue;
+        NSAutoreleasePool *pool = [NSAutoreleasePool new];
+        char buf[4096];
+        ssize_t n = recv(cfd, buf, sizeof(buf) - 1, 0);
+        if (n > 0) {
+            buf[n] = '\0';
+            __atomic_add_fetch(&srv->calls, 1, __ATOMIC_SEQ_CST);
+            int mode = __atomic_load_n(&srv->mode, __ATOMIC_SEQ_CST);
+            NSString *reply = nil;
+            if (mode == 3) {
+                for (int k = 0; k < 20 && !__atomic_load_n(&srv->stop, __ATOMIC_SEQ_CST); k++) usleep(50000);
+                reply = @"{\"status\":\"unavailable\",\"reason\":\"timeout\",\"retryAfter\":5}\n";
+            } else if (mode == 1) {
+                reply = @"{\"status\":\"none\",\"reason\":\"no_thumbnail\"}\n";
+            } else if (mode == 2) {
+                reply = @"{\"status\":\"unavailable\",\"reason\":\"offline\",\"retryAfter\":3}\n";
+            } else {
+                NSString *kind = strstr(buf, ".url") ? @"document" : (strstr(buf, ".mp4") ? @"video" : @"image");
+                reply = [NSString stringWithFormat:@"{\"status\":\"ok\",\"data\":\"%@\",\"kind\":\"%@\"}\n",
+                         srv->pngB64, kind];
+            }
+            const char *out = [reply UTF8String];
+            size_t len = strlen(out), sent = 0;
+            while (sent < len) {
+                ssize_t w = send(cfd, out + sent, len - sent, MSG_NOSIGNAL);
+                if (w <= 0) break;
+                sent += (size_t)w;
+            }
+        }
+        close(cfd);
+        [pool drain];
+    }
+    return NULL;
+}
+
+static void runDriveThumbTests(NSString *samplePNGPath, NSString *cacheRootDir)
+{
+    NSAutoreleasePool *pool = [NSAutoreleasePool new];
+    char runTmpl[] = "/tmp/lumen-drive-run-XXXXXX";
+    assert(mkdtemp(runTmpl) != NULL);
+    NSString *runDir = [NSString stringWithUTF8String:runTmpl];
+    setenv("LUMEN_RUN", [runDir UTF8String], 1);
+    setenv("LUMEN_INSTALLED", "1", 1);
+
+    // Build mock 128x96 PNG payload encoded as base64
+    NSData *pngData = [NSData dataWithContentsOfFile:samplePNGPath];
+    assert([pngData length] > 32);
+    gchar *b64c = g_base64_encode((const guchar *)[pngData bytes], [pngData length]);
+    NSString *pngB64 = [NSString stringWithUTF8String:b64c];
+    g_free(b64c);
+
+    // Start synthetic library.sock server
+    NSString *sockPath = [runDir stringByAppendingPathComponent:@"library.sock"];
+    struct sockaddr_un addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    assert(strlen([sockPath fileSystemRepresentation]) < sizeof(addr.sun_path));
+    strcpy(addr.sun_path, [sockPath fileSystemRepresentation]);
+    int lfd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    assert(lfd >= 0);
+    assert(bind(lfd, (struct sockaddr *)&addr, sizeof(addr)) == 0);
+    assert(listen(lfd, 8) == 0);
+
+    MockDriveSock srv;
+    memset(&srv, 0, sizeof(srv));
+    srv.listenFd = lfd;
+    srv.pngB64 = [pngB64 retain];
+    assert(pthread_create(&srv.thread, NULL, mockDriveSockLoop, &srv) == 0);
+
+    // Two distinct ephemeral mount paths representing two separate logins for the same account
+    char m1Tmpl[] = "/tmp/lumen-drv-m1-XXXXXX";
+    char m2Tmpl[] = "/tmp/lumen-drv-m2-XXXXXX";
+    char gvfsTmpl[] = "/tmp/lumen-drv-gvfs-XXXXXX";
+    char smbTmpl[] = "/tmp/lumen-drv-smb-XXXXXX";
+    assert(mkdtemp(m1Tmpl) && mkdtemp(m2Tmpl) && mkdtemp(gvfsTmpl) && mkdtemp(smbTmpl));
+    NSString *m1 = [NSString stringWithUTF8String:m1Tmpl];
+    NSString *m2 = [NSString stringWithUTF8String:m2Tmpl];
+    NSString *gvfs = [NSString stringWithUTF8String:gvfsTmpl];
+    NSString *smb = [NSString stringWithUTF8String:smbTmpl];
+
+    // Write unreadable/garbage placeholder files: Drive thumbnails MUST never open/read them!
+    NSString *photo1 = [m1 stringByAppendingPathComponent:@"vacation.jpg"];
+    NSString *photo2 = [m2 stringByAppendingPathComponent:@"vacation.jpg"];
+    NSString *doc1 = [m1 stringByAppendingPathComponent:@"Plan.url"];
+    NSString *absent1 = [m1 stringByAppendingPathComponent:@"no_thumb.pdf"];
+    NSString *trans1 = [m1 stringByAppendingPathComponent:@"flaky.png"];
+    NSString *slow1 = [m1 stringByAppendingPathComponent:@"slow.jpg"];
+    NSString *gvfsPhoto = [gvfs stringByAppendingPathComponent:@"legacy.jpg"];
+    NSString *smbPhoto = [smb stringByAppendingPathComponent:@"share.jpg"];
+
+    assert([@"NOT A JPEG" writeToFile:photo1 atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+    assert(chmod([photo1 fileSystemRepresentation], 0000) == 0);
+    assert([@"NOT A JPEG" writeToFile:photo2 atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+    assert(chmod([photo2 fileSystemRepresentation], 0000) == 0);
+    // Zero-byte Google Doc .url shortcut MUST be eligible!
+    assert([[NSData data] writeToFile:doc1 atomically:YES]);
+    assert([@"placeholder" writeToFile:absent1 atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+    assert([@"placeholder" writeToFile:trans1 atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+    assert([@"placeholder" writeToFile:slow1 atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+    assert([@"placeholder" writeToFile:gvfsPhoto atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+    assert([@"placeholder" writeToFile:smbPhoto atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+
+    // Match mtime between m1 and m2 so remount cache-key check tests cross-session persistence
+    struct stat st1;
+    assert(stat([photo1 fileSystemRepresentation], &st1) == 0);
+    struct timespec ts[2] = { st1.st_atim, st1.st_mtim };
+    assert(utimensat(AT_FDCWD, [photo2 fileSystemRepresentation], ts, 0) == 0);
+
+    // Mount 1: rclone Google Drive + legacy GVfs Drive + SMB network share
+    [driveRoots release];
+    driveRoots = [[NSDictionary alloc] initWithObjectsAndKeys:
+        [NSDictionary dictionaryWithObjectsAndKeys:m1, @"path", @"rclone", @"provider", nil], @"Google Drive · alex@example.invalid",
+        [NSDictionary dictionaryWithObjectsAndKeys:gvfs, @"path", @"gvfs", @"provider", nil], @"Google Drive · old@example.invalid",
+        nil];
+    [volumeRoots release];
+    volumeRoots = [[NSDictionary alloc] initWithObjectsAndKeys:
+        [NSDictionary dictionaryWithObjectsAndKeys:smb, @"path", @"smb", @"network", nil], @"Studio Share",
+        nil];
+
+    // 1. GVfs & SMB mounts MUST remain static with ZERO socket calls
+    assert(isRcloneDrivePath(photo1));
+    assert(!isRcloneDrivePath(gvfsPhoto));
+    assert(!isRcloneDrivePath(smbPhoto));
+    assert(!filesNodeSupportsThumbnail([LMFSNode nodeWithPath:gvfsPhoto]));
+    assert(!filesNodeSupportsThumbnail([LMFSNode nodeWithPath:smbPhoto]));
+    assert(filesThumbRequestForNode([LMFSNode nodeWithPath:gvfsPhoto], 2) == nil);
+    assert(filesThumbRequestForNode([LMFSNode nodeWithPath:smbPhoto], 2) == nil);
+    assert(__atomic_load_n(&srv.calls, __ATOMIC_SEQ_CST) == 0);
+
+    FilesThumbnailManager *mgr = [FilesThumbnailManager shared];
+    id owner = [NSObject new];
+
+    // 2. rclone Drive photo (chmod 0000!) + 0-byte Google Doc .url succeed via library.sock
+    FSNode *p1Node = [LMFSNode nodeWithPath:photo1];
+    FSNode *d1Node = [LMFSNode nodeWithPath:doc1];
+    assert(filesNodeSupportsThumbnail(p1Node));
+    assert(filesNodeSupportsThumbnail(d1Node));
+    NSArray *reqs = [NSArray arrayWithObjects:
+        filesThumbRequestForNode(p1Node, 2),
+        filesThumbRequestForNode(d1Node, 2),
+        nil];
+    assert([reqs count] == 2);
+    [mgr updateRequests:reqs forOwner:owner];
+    double start = filesThumbMonotonic();
+    while ((![mgr cachedEntryForNode:p1Node] || ![mgr cachedEntryForNode:d1Node]) &&
+           filesThumbMonotonic() - start < 5.0) {
+        [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+                                 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    }
+    FilesThumbEntry *p1Entry = [mgr cachedEntryForNode:p1Node];
+    FilesThumbEntry *d1Entry = [mgr cachedEntryForNode:d1Node];
+    assert(p1Entry != nil && p1Entry->image != nil && p1Entry->kind == FilesThumbImage);
+    assert(d1Entry != nil && d1Entry->image != nil && d1Entry->kind == FilesThumbDocument);
+    assert(__atomic_load_n(&srv.calls, __ATOMIC_SEQ_CST) == 2);
+
+    // Check stable gdrive:// cache file mode 0600 exists
+    NSString *stableKey = filesThumbDriveCacheKey(@"alex@example.invalid", @"vacation.jpg");
+    NSString *diskFile = filesThumbDiskPath(stableKey, NULL);
+    struct stat stDisk;
+    assert(stat([diskFile fileSystemRepresentation], &stDisk) == 0 && (stDisk.st_mode & 0777) == 0600);
+
+    // 3. Remount at DIFFERENT ephemeral path m2: MUST hit disk cache with ZERO socket calls!
+    [mgr invalidatePath:photo1];
+    [driveRoots release];
+    driveRoots = [[NSDictionary alloc] initWithObjectsAndKeys:
+        [NSDictionary dictionaryWithObjectsAndKeys:m2, @"path", @"rclone", @"provider", nil], @"Google Drive · alex@example.invalid",
+        nil];
+    FSNode *p2Node = [LMFSNode nodeWithPath:photo2];
+    int callsBeforeRemount = __atomic_load_n(&srv.calls, __ATOMIC_SEQ_CST);
+    double diskStart = filesThumbMonotonic();
+    [mgr updateRequests:[NSArray arrayWithObject:filesThumbRequestForNode(p2Node, 2)] forOwner:owner];
+    while (![mgr cachedEntryForNode:p2Node] && filesThumbMonotonic() - diskStart < 5.0) {
+        [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+                                 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    }
+    double remountMs = (filesThumbMonotonic() - diskStart) * 1000.0;
+    printf("Drive remount stable-key disk-cache hit: %.2f ms\n", remountMs);
+    assert([mgr cachedEntryForNode:p2Node] != nil && [mgr cachedEntryForNode:p2Node]->image != nil);
+    assert(__atomic_load_n(&srv.calls, __ATOMIC_SEQ_CST) == callsBeforeRemount);
+
+    // Switch back to m1 for remaining tests
+    [driveRoots release];
+    driveRoots = [[NSDictionary alloc] initWithObjectsAndKeys:
+        [NSDictionary dictionaryWithObjectsAndKeys:m1, @"path", @"rclone", @"provider", nil], @"Google Drive · alex@example.invalid",
+        nil];
+
+    // 4. Confirmed "none" IS negative-cached to .lth disk cache
+    __atomic_store_n(&srv.mode, 1, __ATOMIC_SEQ_CST);
+    FSNode *absNode = [LMFSNode nodeWithPath:absent1];
+    int callsBeforeNone = __atomic_load_n(&srv.calls, __ATOMIC_SEQ_CST);
+    [mgr updateRequests:[NSArray arrayWithObject:filesThumbRequestForNode(absNode, 2)] forOwner:owner];
+    start = filesThumbMonotonic();
+    while (![mgr cachedEntryForNode:absNode] && filesThumbMonotonic() - start < 5.0) {
+        [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+                                 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    }
+    assert([mgr cachedEntryForNode:absNode] != nil && [mgr cachedEntryForNode:absNode]->kind == FilesThumbNone);
+    assert(__atomic_load_n(&srv.calls, __ATOMIC_SEQ_CST) == callsBeforeNone + 1);
+    FilesThumbPixels negPx;
+    BOOL negHit = NO;
+    NSString *absKey = filesThumbDriveCacheKey(@"alex@example.invalid", @"no_thumb.pdf");
+    assert(filesThumbReadDiskCache(absKey, [absNode fileSize], filesNodeMtimeMillis(absNode), &negPx, &negHit) &&
+           negHit && negPx.kind == FilesThumbNone);
+    [mgr invalidatePath:absent1];
+    [mgr updateRequests:[NSArray arrayWithObject:filesThumbRequestForNode(absNode, 2)] forOwner:owner];
+    start = filesThumbMonotonic();
+    while (![mgr cachedEntryForNode:absNode] && filesThumbMonotonic() - start < 5.0) {
+        [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+                                 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    }
+    assert(__atomic_load_n(&srv.calls, __ATOMIC_SEQ_CST) == callsBeforeNone + 1);
+
+    // 5. Transient "unavailable" MUST NOT poison .lth disk cache and recovers after backoff clear
+    __atomic_store_n(&srv.mode, 2, __ATOMIC_SEQ_CST);
+    FSNode *trNode = [LMFSNode nodeWithPath:trans1];
+    int callsBeforeTrans = __atomic_load_n(&srv.calls, __ATOMIC_SEQ_CST);
+    [mgr updateRequests:[NSArray arrayWithObject:filesThumbRequestForNode(trNode, 2)] forOwner:owner];
+    start = filesThumbMonotonic();
+    while (__atomic_load_n(&srv.calls, __ATOMIC_SEQ_CST) == callsBeforeTrans &&
+           filesThumbMonotonic() - start < 5.0) {
+        usleep(10000);
+    }
+    usleep(80000);
+    assert([mgr cachedEntryForNode:trNode] == nil);
+    NSString *trKey = filesThumbDriveCacheKey(@"alex@example.invalid", @"flaky.png");
+    BOOL trHit = NO;
+    assert(!filesThumbReadDiskCache(trKey, [trNode fileSize], filesNodeMtimeMillis(trNode), &negPx, &trHit));
+    // Re-requesting while backed off makes zero socket calls
+    int callsDuringBackoff = __atomic_load_n(&srv.calls, __ATOMIC_SEQ_CST);
+    [mgr updateRequests:[NSArray arrayWithObject:filesThumbRequestForNode(trNode, 2)] forOwner:owner];
+    usleep(80000);
+    assert(__atomic_load_n(&srv.calls, __ATOMIC_SEQ_CST) == callsDuringBackoff);
+    // Recover once connectivity returns and backoff is cleared (e.g. Refresh)
+    __atomic_store_n(&srv.mode, 0, __ATOMIC_SEQ_CST);
+    [mgr clearRemoteBackoffForPath:m1];
+    [mgr updateRequests:[NSArray arrayWithObject:filesThumbRequestForNode(trNode, 2)] forOwner:owner];
+    start = filesThumbMonotonic();
+    while (![mgr cachedEntryForNode:trNode] && filesThumbMonotonic() - start < 5.0) {
+        [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+                                 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    }
+    assert([mgr cachedEntryForNode:trNode] != nil && [mgr cachedEntryForNode:trNode]->image != nil);
+
+    // 6. Cancellation on navigation (cancelOwner:) and unmount (cancelUnder:)
+    __atomic_store_n(&srv.mode, 3, __ATOMIC_SEQ_CST);
+    FSNode *slowNode = [LMFSNode nodeWithPath:slow1];
+    FilesThumbRequest *slowReq = filesThumbRequestForNode(slowNode, 2);
+    [mgr updateRequests:[NSArray arrayWithObject:slowReq] forOwner:owner];
+    usleep(60000);
+    [mgr cancelOwner:owner];
+    assert(slowReq->cancelled == 1);
+    usleep(60000);
+    assert([mgr cachedEntryForNode:slowNode] == nil);
+
+    FilesThumbRequest *unmountReq = filesThumbRequestForNode(slowNode, 2);
+    [mgr clearRemoteBackoffForPath:m1];
+    [mgr updateRequests:[NSArray arrayWithObject:unmountReq] forOwner:owner];
+    usleep(60000);
+    [mgr cancelUnder:m1];
+    assert(unmountReq->cancelled == 1);
+
+    // Stop server & clean up temp fixtures
+    __atomic_store_n(&srv.stop, 1, __ATOMIC_SEQ_CST);
+    pthread_join(srv.thread, NULL);
+    close(lfd);
+    [srv.pngB64 release];
+    [owner release];
+    [driveRoots release]; driveRoots = nil;
+    [volumeRoots release]; volumeRoots = nil;
+    chmod([photo1 fileSystemRepresentation], 0600);
+    chmod([photo2 fileSystemRepresentation], 0600);
+    NSFileManager *fm = [NSFileManager defaultManager];
+    [fm removeItemAtPath:runDir error:NULL];
+    [fm removeItemAtPath:m1 error:NULL];
+    [fm removeItemAtPath:m2 error:NULL];
+    [fm removeItemAtPath:gvfs error:NULL];
+    [fm removeItemAtPath:smb error:NULL];
+    (void)cacheRootDir;
+    [pool drain];
 }
 
 int main(void)
@@ -329,6 +632,10 @@ int main(void)
     assert(mgr->memBytes <= FilesThumbMemBudgetBytes);
     [mgr cancelOwner:fakeOwner];
     [fakeOwner release];
+
+    // 10. Google Drive remote thumbnail lane tests via synthetic AF_UNIX library.sock
+    runDriveThumbTests(pngOpaque, [NSString stringWithUTF8String:cacheTmpl]);
+
     [mgr shutdown];
 
     // Cleanup temp dirs

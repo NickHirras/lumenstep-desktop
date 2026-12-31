@@ -3058,7 +3058,17 @@ static BOOL filesIsCastableExtension(NSString *ext, BOOL *outRequireVideo, NSStr
     if (!installedSession()) { [timer invalidate]; return; }
     (void)timer;
     BOOL wasDrive=driveRoot([self currentPath]) != nil;
+    NSDictionary *beforeDrives = [[driveRoots retain] autorelease];
     if (updateDriveRoots()) {
+        for (NSString *label in beforeDrives) {
+            NSString *oldRoot = [[beforeDrives objectForKey:label] objectForKey:@"path"];
+            if (![oldRoot length]) continue;
+            BOOL stillMounted = NO;
+            for (NSDictionary *mount in [driveRoots allValues]) {
+                if ([[mount objectForKey:@"path"] isEqual:oldRoot]) { stillMounted = YES; break; }
+            }
+            if (!stillMounted) [[FilesThumbnailManager shared] cancelUnder:oldRoot];
+        }
         if (wasDrive && !driveRoot([self currentPath])) [self navigate:NSHomeDirectory() record:YES];
         [self setNeedsDisplay:YES];
     }
@@ -3470,6 +3480,7 @@ static BOOL filesIsCastableExtension(NSString *ext, BOOL *outRequireVideo, NSStr
                          selection && ![selection isDirectory] && isMediaExtension(extension(selection)));
     forceInspectorReload = !playingMedia;
     [[LMDisk shared] outdate:resolveBrowsePath([self currentPath])];
+    [[FilesThumbnailManager shared] clearRemoteBackoffForPath:resolveBrowsePath([self currentPath])];
     readAgain = YES;
     [self refresh];
     readAgain = NO;
@@ -3558,6 +3569,7 @@ static BOOL filesIsCastableExtension(NSString *ext, BOOL *outRequireVideo, NSStr
     (void)note;
     // Files changed something itself: what the folders in view said before no longer stands.
     [[LMDisk shared] outdate:resolveBrowsePath([self currentPath])];
+    [[FilesThumbnailManager shared] clearRemoteBackoffForPath:resolveBrowsePath([self currentPath])];
     readAgain = YES;
     [self refresh];
     readAgain = NO;
@@ -3728,9 +3740,14 @@ static BOOL filesIsCastableExtension(NSString *ext, BOOL *outRequireVideo, NSStr
         return nil;
     }
     if (isSVGExtension(ext)) {
+        if (remoteRoot([target path])) return nil;
         NSData *data = readBoundedNodeData(target, FilesThumbSVGLimit);
         if (data) return filesRenderSVGPreviewData(data, 1024);
         return nil;
+    }
+    if ([ext isEqual:@"url"] && showIconPreviews && isRcloneDrivePath([target path])) {
+        FilesThumbEntry *entry = [[FilesThumbnailManager shared] cachedEntryForNode:target];
+        if (entry && entry->kind != FilesThumbNone && entry->image) return entry->image;
     }
     return nil;
 }
@@ -3907,6 +3924,7 @@ static BOOL filesIsCastableExtension(NSString *ext, BOOL *outRequireVideo, NSStr
     path = [[path retain] autorelease];
     if (failedPath) [self showStatus:nil];
     [failedPath release]; failedPath = nil;
+    [[FilesThumbnailManager shared] cancelOwner:self];
     [self enterDirectory:path record:record];
 }
 
@@ -5345,7 +5363,8 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
         [LMRawColor(p.border) setStroke];
         [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(card, 0.5, 0.5) xRadius:10 yRadius:10] stroke];
 
-        FilesThumbEntry *officeThumb = (selection && isOfficeOrEbookExtension(extension(selection)))
+        FilesThumbEntry *cachedThumb = (selection && showIconPreviews &&
+            (isOfficeOrEbookExtension(extension(selection)) || isRcloneDrivePath([selection path])))
             ? [[FilesThumbnailManager shared] cachedEntryForNode:selection] : nil;
         if (selection && thumbnail) {
             NSSize imageSize = [thumbnail size];
@@ -5415,19 +5434,32 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
                             NSMakeRect(NSMinX(page) + 10, NSMaxY(page) - 18, NSWidth(page) - 20, 14),
                             LMFont(10.5, NO), LMRawColor(p.mutedStrong));
             }
-        } else if (officeThumb && officeThumb->kind != FilesThumbNone && officeThumb->image != nil) {
-            NSSize imageSize = [officeThumb->image size];
+        } else if (cachedThumb && cachedThumb->kind != FilesThumbNone && cachedThumb->image != nil) {
+            NSSize imageSize = [cachedThumb->image size];
             if (imageSize.width > 0 && imageSize.height > 0) {
                 CGFloat scale = MIN((NSWidth(card) - 24) / imageSize.width, (NSHeight(card) - 24) / imageSize.height);
                 NSRect dest = NSMakeRect(NSMidX(card) - imageSize.width * scale / 2,
                                          NSMidY(card) - imageSize.height * scale / 2,
                                          imageSize.width * scale, imageSize.height * scale);
+                BOOL isDoc = (cachedThumb->kind == FilesThumbDocument || cachedThumb->kind == FilesThumbOfficeThumb);
                 [LMRawColor(p.controlBg) setFill];
                 [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(dest, -3, -3) xRadius:4 yRadius:4] fill];
                 [NSGraphicsContext saveGraphicsState];
+                if (isDoc) {
+                    [[NSColor whiteColor] setFill];
+                    NSRectFill(dest);
+                }
                 [[NSGraphicsContext currentContext] setImageInterpolation:NSImageInterpolationHigh];
-                [officeThumb->image drawInRect:dest fromRect:NSZeroRect operation:NSCompositeSourceOver fraction:1 respectFlipped:YES hints:nil];
+                [cachedThumb->image drawInRect:dest fromRect:NSZeroRect operation:NSCompositeSourceOver fraction:1 respectFlipped:YES hints:nil];
                 [NSGraphicsContext restoreGraphicsState];
+                if (cachedThumb->kind == FilesThumbVideo) {
+                    NSRect badge = NSMakeRect(NSMidX(dest) - 18, NSMidY(dest) - 18, 36, 36);
+                    [[NSColor colorWithCalibratedRed:0.08 green:0.10 blue:0.14 alpha:0.74] setFill];
+                    [[NSBezierPath bezierPathWithOvalInRect:badge] fill];
+                    [[NSColor colorWithCalibratedWhite:1.0 alpha:0.28] setStroke];
+                    [[NSBezierPath bezierPathWithOvalInRect:NSInsetRect(badge, 0.5, 0.5)] stroke];
+                    drawPlayGlyph(NSInsetRect(badge, 3, 3), [NSColor whiteColor]);
+                }
             }
         } else if (inspected) {
             nodeIcon(inspected, NSMidX(card) - 30, NSMidY(card) - 30, 60);

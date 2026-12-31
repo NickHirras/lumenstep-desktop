@@ -82,6 +82,45 @@ static NSString *remoteRoot(NSString *path)
     return driveRoot(path) ?: networkRoot(path);
 }
 
+// Pure in-memory lookup for LumenStep-managed rclone Google Drive mounts.
+// Never touches the filesystem or FUSE mount.
+static BOOL rcloneDriveInfo(NSString *path, NSString **outLabel, NSString **outAccount,
+                            NSString **outRoot, NSString **outRelPath)
+{
+    if (![path length] || LMArchiveIsVirtualPath(path) || !driveRoots) return NO;
+    for (NSString *label in driveRoots) {
+        NSDictionary *mount = [driveRoots objectForKey:label];
+        if (![mount isKindOfClass:[NSDictionary class]]) continue;
+        if (![[mount objectForKey:@"provider"] isEqual:@"rclone"]) continue;
+        NSString *root = [mount objectForKey:@"path"];
+        if (![root isKindOfClass:[NSString class]] || ![root length]) continue;
+        while ([root length] > 1 && [root hasSuffix:@"/"]) {
+            root = [root substringToIndex:[root length] - 1];
+        }
+        BOOL exact = [path isEqual:root];
+        NSString *prefix = [root isEqual:@"/"] ? root : [root stringByAppendingString:@"/"];
+        if (!exact && ![path hasPrefix:prefix]) continue;
+        if (outLabel) *outLabel = label;
+        if (outRoot) *outRoot = root;
+        if (outRelPath) *outRelPath = exact ? @"" : [path substringFromIndex:[prefix length]];
+        if (outAccount) {
+            NSString *account = [mount objectForKey:@"account"];
+            if (![account isKindOfClass:[NSString class]] || ![account length]) {
+                NSString *pfx = @"Google Drive · ";
+                account = [label hasPrefix:pfx] ? [label substringFromIndex:[pfx length]] : label;
+            }
+            *outAccount = account;
+        }
+        return YES;
+    }
+    return NO;
+}
+
+static BOOL isRcloneDrivePath(NSString *path)
+{
+    return rcloneDriveInfo(path, NULL, NULL, NULL, NULL);
+}
+
 // The image file a volume was opened from, or nil for a real drive.
 static NSString *volumeImage(NSString *label)
 {

@@ -489,7 +489,7 @@ if [[ -x /opt/lumen/LumenReview && -f /opt/lumen/LumenReview.sha256 ]] && \
 else
     bash google/build-review "$root/LumenReview"
 fi
-install -m644 google/{sync_service,model,eds,launch,profiles,hub,library_eds,google_card,mailbox_service,drive_mount,sign_in}.py "$root/google/"
+install -m644 google/{sync_service,model,eds,launch,profiles,hub,library_eds,google_card,mailbox_service,drive_mount,drive_thumbnails,sign_in}.py "$root/google/"
 install -m644 google/README.md "$doc/README.md"
 if [[ ${LUMEN_RELEASE_GOOGLE:-} = 1 ]]; then
     # LumenStep's registration with Google, for Drive, beside the sign-in that uses it (drive_mount.py).
