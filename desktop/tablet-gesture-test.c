@@ -10,33 +10,49 @@ static TabletAction finish(TabletSwipe *swipe, double x, double y, double time)
 int main(void)
 {
     TabletSwipe swipe;
-    tabletSwipeBegin(&swipe, 44, 4, 1);
+    tabletSwipeBegin(&swipe, 44, 4);
     assert(finish(&swipe, 100, 9, 1.1) == TabletPrevious);
 
-    tabletSwipeBegin(&swipe, 44, 4, 2);
+    tabletSwipeBegin(&swipe, 44, 4);
     assert(finish(&swipe, -15, 12, 2.1) == TabletNext);
 
-    tabletSwipeBegin(&swipe, 44, 4, 3);
+    tabletSwipeBegin(&swipe, 44, 4);
     assert(finish(&swipe, 47, 60, 3.2) == TabletHome);
 
-    tabletSwipeBegin(&swipe, 44, 4, 4);
-    tabletSwipeMove(&swipe, 44, 60, 4.12, 8);
+    tabletSwipeBegin(&swipe, 44, 4);
+    tabletSwipeMove(&swipe, 44, 60, 4.12, 8, 44, 1.6);
     assert(finish(&swipe, 45, 62, 4.4) == TabletOverview);
 
-    tabletSwipeBegin(&swipe, 44, 4, 5);
+    tabletSwipeBegin(&swipe, 44, 4);
     assert(finish(&swipe, 45, 6, 5.1) == TabletOverview);
 
-    tabletSwipeBegin(&swipe, 44, 4, 6);
+    tabletSwipeBegin(&swipe, 44, 4);
     assert(finish(&swipe, 102, 62, 6.1) == TabletNone);
 
-    tabletSwipeBegin(&swipe, 44, 4, 7);
+    tabletSwipeBegin(&swipe, 44, 4);
     assert(finish(&swipe, 44, -52, 7.1) == TabletNone);
 
-    tabletSwipeBegin(&swipe, 44, 4, 8);
-    tabletSwipeMove(&swipe, 44, 55, 8.12, 8);
+    tabletSwipeBegin(&swipe, 44, 4);
+    tabletSwipeMove(&swipe, 44, 55, 8.12, 8, 44, 1.6);
     assert(finish(&swipe, 44, 5, 8.5) == TabletNone);
 
-    tabletSwipeBegin(&swipe, 44, 4, 9);
-    tabletSwipeMove(&swipe, 44, 55, 9.12, 8);
+    tabletSwipeBegin(&swipe, 44, 4);
+    tabletSwipeMove(&swipe, 44, 55, 9.12, 8, 44, 1.6);
     assert(finish(&swipe, 44, 65, 9.5) == TabletHome);
+
+    // Still after crossing the threshold, even with no final motion.
+    tabletSwipeBegin(&swipe, 44, 4);
+    tabletSwipeMove(&swipe, 44, 60, 10, 8, 44, 1.6);
+    assert(finish(&swipe, 44, 60, 10.25) == TabletOverview);
+
+    // Small unsteady movement just before release is part of the pause.
+    tabletSwipeBegin(&swipe, 44, 4);
+    tabletSwipeMove(&swipe, 44, 60, 11, 8, 44, 1.6);
+    tabletSwipeMove(&swipe, 50, 60, 11.28, 8, 44, 1.6);
+    assert(finish(&swipe, 50, 60, 11.30) == TabletOverview);
+
+    // Pausing below the threshold does not count towards Overview.
+    tabletSwipeBegin(&swipe, 44, 4);
+    tabletSwipeMove(&swipe, 44, 46, 12, 8, 44, 1.6);
+    assert(finish(&swipe, 44, 49, 12.4) == TabletHome);
 }

@@ -42,16 +42,20 @@ enum { TabletHandleHeight = LMSizeDockChevron };
     trackingPointer = NO;
     trackingTouch = [contacts count] == 0;
     [contacts addObject:[NSNumber numberWithInt:touchID]];
-    if (trackingTouch) tabletSwipeBegin(&swipe, point.x, point.y, time);
+    if (trackingTouch) tabletSwipeBegin(&swipe, point.x, point.y);
 }
 - (void)lumenTouchMoved:(int)touchID point:(NSPoint)point time:(NSTimeInterval)time {
-    if (trackingTouch) tabletSwipeMove(&swipe, point.x, point.y, time, LMNavigationSlop);
+    // Measure elapsed time locally so a still finger needs no motion
+    // samples and a device timestamp rollover cannot shorten the pause.
+    if (trackingTouch)
+        tabletSwipeMove(&swipe, point.x, point.y, animationTime(), LMNavigationSlop,
+                        LMSizeTouchTarget, LMNavigationDominance);
 }
 - (void)lumenTouchUp:(int)touchID point:(NSPoint)point time:(NSTimeInterval)time {
     [contacts removeObject:[NSNumber numberWithInt:touchID]];
     if (!trackingTouch) return;
     trackingTouch = NO;
-    [self activate:tabletSwipeEnd(&swipe, point.x, point.y, time, LMNavigationSlop,
+    [self activate:tabletSwipeEnd(&swipe, point.x, point.y, animationTime(), LMNavigationSlop,
                                   LMSizeTouchTarget, LMNavigationDominance)];
 }
 - (void)lumenTouchCancelled {
@@ -62,12 +66,12 @@ enum { TabletHandleHeight = LMSizeDockChevron };
     if ([contacts count]) return;
     NSPoint point = [event locationInWindow];
     trackingPointer = YES;
-    tabletSwipeBegin(&swipe, point.x, point.y, [event timestamp]);
+    tabletSwipeBegin(&swipe, point.x, point.y);
 }
 - (void)mouseDragged:(NSEvent *)event {
     if (!trackingPointer) return;
     NSPoint point = [event locationInWindow];
-    tabletSwipeMove(&swipe, point.x, point.y, [event timestamp], LMNavigationSlop);
+    if (hypot(point.x - swipe.x, point.y - swipe.y) > LMNavigationSlop) swipe.moved = true;
 }
 - (void)mouseUp:(NSEvent *)event {
     if (!trackingPointer) return;

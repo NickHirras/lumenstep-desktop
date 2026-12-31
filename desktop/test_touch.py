@@ -602,33 +602,98 @@ def main():
         pump(.3)
         drag(right, left, held=.03)
         expect('either-edge', network)
-        middle = WIDTH // 2, HEIGHT - 10
+        print('Tablet screen navigation, dismiss, reversal and both edges passed')
+
+    def tablet_handle():
+        desktop.osk.set_preference('osk.activation', 'manual')
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
+            channel.connect(str(runtime / 'lumen-tablet.sock'))
+            channel.sendall(b'{"cmd":"set_tablet_mode","enabled":true,"has_touch":true}\n')
+        pump(4, lambda: desktop.layers.tablet.output == 'HEADLESS-1', 'bottom handle')
+        desktop.settings.show()
+        pump(8, lambda: (window('LumenSettings') or {}).get('active'), 'Settings')
         desktop.open('Controls')
         pump(8, lambda: (window('Gallery') or {}).get('active'), 'Controls')
-        pump(.6)
-        def stroke(dx, dy, pause=0):
-            finger('down', *middle)
-            pump(.04)
-            glide([middle, (middle[0] + dx, middle[1] + dy)])
-            pump(pause)
-            finger('up')
-            pump(.55)
-        stroke(160, 0)
-        pump(4, lambda: (window('LumenSettings') or {}).get('active'), 'previous window')
-        stroke(-160, 0)
-        pump(4, lambda: (window('Gallery') or {}).get('active'), 'next window')
-        stroke(0, -140, .4)
-        pump(4, lambda: desktop.switcher.overview.is_open, 'Overview')
-        capture('tablet-overview')
-        desktop.switcher.overview.send_cmd({'cmd': 'close'})
-        pump(.8)
-        stroke(0, -150)
-        pump(4, lambda: all(w.get('minimized') for w in desktop.switcher.live_windows), 'desktop')
-        capture('tablet-home')
-        stroke(0, -150)
-        pump(4, lambda: desktop.layers.launcher.search is not None, 'All Apps')
-        capture('tablet-all-apps')
-        print('Tablet screen navigation, dismiss, reversal, both edges, window switching, Overview and Home passed')
+
+        for transform in ('normal', '90', '180', '270'):
+            subprocess.run(['wlr-randr', '--output', 'HEADLESS-1', '--transform', transform], check=True)
+            width, height = (HEIGHT, WIDTH) if transform in ('90', '270') else (WIDTH, HEIGHT)
+            pump(4, lambda: desktop.layers.sizes.get('HEADLESS-1') == (width, height),
+                 f'{transform} output size')
+            pump(.6)
+
+            def contact(kind, x=0, y=0, touch_id=0):
+                # The mapped touchscreen supplies unrotated sensor coordinates.
+                u, v = x / width, y / height
+                raw_x, raw_y = {
+                    'normal': (u, v), '90': (v, 1 - u),
+                    '180': (1 - u, 1 - v), '270': (1 - v, u),
+                }[transform]
+                screen.send(f'{kind} {touch_id} {raw_x} {raw_y}'.encode())
+
+            middle, bottom = width // 2, height - 10
+
+            def stroke(dx=0, dy=0, pause=0, reverse=False, second=False, drift=False):
+                contact('down', middle, bottom)
+                pump(.04)
+                for i in range(1, 13):
+                    contact('move', middle + dx * i / 12, bottom + dy * i / 12)
+                    pump(.008)
+                if reverse:
+                    contact('move', middle, bottom)
+                if second:
+                    contact('down', middle + 12, bottom, touch_id=1)
+                pump(pause)
+                if drift:
+                    contact('move', middle + dx + 6, bottom + dy)
+                    pump(.03)
+                assert not desktop.switcher.overview.is_open, f'{transform}: opened before release'
+                contact('up')
+                if second:
+                    contact('up', touch_id=1)
+
+            def overview(name):
+                pump(4, lambda: desktop.switcher.overview.is_open, f'{transform}: {name}')
+                pump(.4)
+                capture(f'tablet-{transform}-{name}')
+                desktop.switcher.overview.send_cmd({'cmd': 'close'})
+                pump(4, lambda: not desktop.switcher.overview.is_open, 'Overview to close')
+                pump(.4)
+
+            stroke(160)
+            pump(4, lambda: (window('LumenSettings') or {}).get('active'), f'{transform}: previous window')
+            stroke(-160)
+            pump(4, lambda: (window('Gallery') or {}).get('active'), f'{transform}: next window')
+            contact('down', middle, bottom)
+            pump(.05)
+            contact('up')
+            overview('tap-overview')
+            for attempt in ({'dy': -20}, {'dy': -130, 'reverse': True},
+                            {'dy': -130, 'second': True, 'pause': .4}):
+                stroke(**attempt)
+                pump(.35)
+                assert (window('Gallery') or {}).get('active'), (transform, attempt)
+                assert not desktop.switcher.overview.is_open, (transform, attempt)
+            stroke(dy=-130, pause=.4)
+            overview('held-overview')
+            stroke(dy=-130, pause=.4, drift=True)
+            overview('drift-overview')
+            stroke(dy=-130)
+            pump(4, lambda: sum(w.get('minimized', False) for w in desktop.switcher.live_windows) == 2,
+                 f'{transform}: desktop')
+            pump(.4)
+            capture(f'tablet-{transform}-home')
+            stroke(dy=-130)
+            pump(4, lambda: desktop.layers.launcher.search is not None, f'{transform}: All Apps')
+            pump(.4)
+            capture(f'tablet-{transform}-all-apps')
+            subprocess.run(['wtype', '-k', 'Escape'], check=True)
+            pump(4, lambda: desktop.layers.launcher.search is None, 'All Apps to close')
+            for app in ('LumenSettings', 'Gallery'):
+                w = next(w for w in desktop.switcher.live_windows if w['app_id'] == app)
+                assert desktop.switcher.focus_view(w['id'])
+                pump(4, lambda: (window(app) or {}).get('active'), f'{app} restored')
+            print(f'Tablet handle {transform}: switch, tap, cancellation, held Overview, Home and All Apps passed')
 
     def tablet_dock():
         import dock_place
@@ -866,7 +931,7 @@ def main():
         capture('panel-notifications')
         print('Panel: pulls, short and sideways cancellation, and tap', flush=True)
 
-    if sys.argv[2] in ('nav-files', 'tablet-edges', 'tablet-dock', 'menus', 'panel'):
+    if sys.argv[2] in ('nav-files', 'tablet-edges', 'tablet-handle', 'tablet-dock', 'menus', 'panel'):
         from unittest.mock import patch
         with patch.object(shell, 'choose_startup_app', return_value=None):
             desktop = shell.Desktop()
@@ -879,7 +944,8 @@ def main():
         compositor.sendall(b'{"cmd":"set_tablet_mode","enabled":false,"has_touch":true}\n')
     pump(3, lambda: desktop.osk.typing_keyboards == 1, 'a keyboard beside the touchscreen')
     {'drag': drags, 'glide': glides, 'nav-files': lambda: nav_files(desktop, pump, capture),
-     'tablet-edges': tablet_edges, 'tablet-dock': tablet_dock, 'menus': menus, 'panel': panel_pull}[sys.argv[2]]()
+     'tablet-edges': tablet_edges, 'tablet-handle': tablet_handle, 'tablet-dock': tablet_dock,
+     'menus': menus, 'panel': panel_pull}[sys.argv[2]]()
 
 
 if __name__ == '__main__':
