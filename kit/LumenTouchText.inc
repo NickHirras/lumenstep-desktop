@@ -208,7 +208,8 @@ static NSRect LMHandleDot(NSRect caret, CGFloat height) {
     CGFloat w = MIN(size.width,NSWidth([self bounds])-2*LMSpace1);
     CGFloat x = MAX(LMSpace1,MIN(NSMidX(target)-w/2,NSWidth([self bounds])-w-LMSpace1));
     CGFloat y = NSMinY(target)-LMSpace3-size.height;
-    if (y < LMSpace1) y = MIN(NSHeight([self bounds])-size.height-LMSpace1,NSMaxY(target)+LMSizeTouchTarget);
+    if (y < LMSpace1) y = NSMaxY(target)+LMSizeTouchTarget;
+    y = MIN(y,NSHeight([self bounds])-size.height-LMSpace1);
     return NSMakeRect(round(x),round(MAX(LMSpace1,y)),w,size.height);
 }
 - (void)present:(BOOL)commands {
@@ -308,6 +309,11 @@ static NSRect LMHandleDot(NSRect caret, CGFloat height) {
         if (!scrollTimer) scrollTimer = [NSTimer scheduledTimerWithTimeInterval:1.0/30
             target:self selector:@selector(scrollTick:) userInfo:nil repeats:YES];
     } else [self stopScrolling];
+    if (editor && !NSIsEmptyRect(viewport)) {
+        // The finger drives edge scrolling even outside the window. Hit-test
+        // the visible text there so the moving caret and lens stay in view.
+        pt.y = MAX(NSMinY(viewport),MIN(pt.y,NSMaxY(viewport)-1));
+    }
     NSPoint local = [source convertPoint:pt fromView:self];
     NSUInteger i = editor ? textIndexAt(editor,local,NSMakeRange(0,0)) : [source lumenTouchTextIndex:local];
     if (i == NSNotFound) return;

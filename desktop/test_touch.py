@@ -549,6 +549,58 @@ def main():
                 pump(.15)
             print(f'Files {mode}: tap, hold menu, one- and two-finger scroll, mouse press', flush=True)
 
+    def editor_selection():
+        note = Path('/tmp/Survey.md')
+        note.write_text(('**Survey** begins beside the old boathouse with a view of the lake and the pines. '
+                        'The crew followed the shore past the breakwater and left a marker by the trail. '
+                        'They returned before sunset and wrote down the water level.\n\n') * 18)
+        desktop.open('Editor', args=[str(note)])
+        pump(10, lambda: (window('LumenEditor') or {}).get('active'), 'Editor')
+        pump(.8)
+        w = window('LumenEditor')
+        x, y = w['x'], w['y']
+        finger('down', x + 310, y + 180)
+        finger('down', x + 510, y + 180, 1)
+        screen.send(f'spread 0 {(x + 275) / WIDTH} {(y + 180) / HEIGHT} '
+                    f'{(x + 545) / WIDTH} {(y + 180) / HEIGHT}'.encode())
+        finger('up')
+        finger('up', touch_id=1)
+        pump(.8)
+        capture('editor-135')
+
+        def overlay_rows(image):
+            # Lens and toolbar each have a wide blue outline. Selection fill and
+            # handles alone cannot satisfy this check.
+            rows = []
+            pixels = image.load()
+            for row in range(y + 95, y + w['height'] - 8):
+                outline = []
+                for col in range(x + 4, x + w['width'] - 4):
+                    r, g, b = pixels[col, row]
+                    if r < 100 and g < 160 and b > 180:
+                        outline.append(col)
+                if len(outline) > 100:
+                    rows.append((row, outline[0]))
+            return rows
+
+        drag((x + 210, y + 127))
+        capture('editor-word')
+        drag((x + 258, y + 157), (x + 460, y + 219), held=.05, shot='editor-multiline-lens')
+        assert overlay_rows(capture('editor-multiline-actions')), 'no actions across wrapped lines'
+
+        # Move well past the text viewport and leave the finger there while
+        # the document scrolls. The moving end must follow the visible text.
+        drag((x + 461, y + 225), (x + 210, y + 720), held=.05, shot='editor-edge-lens')
+        lens = Image.open(OUT / 'editor-edge-lens.png').convert('RGB')
+        assert overlay_rows(lens), 'magnifier disappeared during edge scrolling'
+        rows = overlay_rows(capture('editor-edge-actions'))
+        assert rows and 35 <= rows[-1][0] - rows[0][0] <= 50, 'editing toolbar is missing or clipped'
+        tap(rows[0][1] + 75, (rows[0][0] + rows[-1][0]) / 2)
+        copied = subprocess.check_output(['wl-paste', '--no-newline'], stdin=subprocess.DEVNULL,
+                                         text=True, timeout=3)
+        assert copied.startswith('begins beside the old boathouse') and len(copied) > 250, repr(copied)
+        print('Touch: Formatted Markdown at 135%, wrapped handle drag, edge scrolling, lens and Copy passed')
+
     def glides():
         note = Path('/tmp/Note.txt')
         note.write_text('')
@@ -1026,7 +1078,7 @@ def main():
         capture('panel-notifications')
         print('Panel: pulls, short and sideways cancellation, and tap', flush=True)
 
-    if sys.argv[2] in ('nav-files', 'tablet-edges', 'tablet-handle', 'tablet-dock', 'menus', 'panel'):
+    if sys.argv[2] in ('editor-selection', 'nav-files', 'tablet-edges', 'tablet-handle', 'tablet-dock', 'menus', 'panel'):
         from unittest.mock import patch
         with patch.object(shell, 'choose_startup_app', return_value=None):
             desktop = shell.Desktop()
@@ -1038,7 +1090,8 @@ def main():
         compositor.connect(str(runtime / 'lumen-tablet.sock'))
         compositor.sendall(b'{"cmd":"set_tablet_mode","enabled":false,"has_touch":true}\n')
     pump(3, lambda: desktop.osk.typing_keyboards == 1, 'a keyboard beside the touchscreen')
-    {'drag': drags, 'files-scroll': files_scroll, 'glide': glides, 'nav-files': lambda: nav_files(desktop, pump, capture),
+    {'drag': drags, 'files-scroll': files_scroll, 'glide': glides,
+     'editor-selection': editor_selection, 'nav-files': lambda: nav_files(desktop, pump, capture),
      'tablet-edges': tablet_edges, 'tablet-handle': tablet_handle, 'tablet-dock': tablet_dock,
      'menus': menus, 'panel': panel_pull}[sys.argv[2]]()
 
