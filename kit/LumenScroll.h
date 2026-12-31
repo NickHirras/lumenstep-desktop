@@ -33,6 +33,9 @@
 - (BOOL)lumenBlocksScrollMomentum;
 // Custom touch scrolling axes: bit 0 is vertical, bit 1 is horizontal.
 - (NSUInteger)lumenTouchScrollAxes;
+// Point-aware variant for collections. A nonzero result defers the press
+// until the finger taps or holds, and anchors scrolling at the start point.
+- (NSUInteger)lumenTouchScrollAxesAtPoint:(NSPoint)windowPoint;
 // Deliver a touchscreen tap on release after ruling out a scroll.
 - (BOOL)lumenDefersTouchClick;
 @end

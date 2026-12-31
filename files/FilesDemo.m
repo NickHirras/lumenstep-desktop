@@ -5722,6 +5722,7 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
 
 - (void)mouseDown:(NSEvent *)event
 {
+    if (getenv("LUMEN_FILES_TEST")) NSLog(@"FilesPress: primary");
     pendingCollapse = NO;
     NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
     CGFloat w = NSWidth([self bounds]), h = NSHeight([self bounds]);
@@ -6825,32 +6826,50 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
     return YES;
 }
 
-- (BOOL)lumenCanScrollMomentumAtPoint:(NSPoint)windowPoint
+// The blank canvas after the last column scrolls that column.
+- (NSInteger)scrollColumnAtX:(CGFloat)x count:(NSUInteger)count
 {
-    if (LMWindowHasActiveSheet([self window])) return NO;
+    if (!count) return -1;
+    CGFloat offset = [self activeTab]->columnScrollX;
+    NSInteger index = (NSInteger)floor((x - [self contentStartX] + offset) / [self columnWidth]);
+    return MIN(index, (NSInteger)count - 1);
+}
+
+- (NSUInteger)lumenTouchScrollAxesAtPoint:(NSPoint)windowPoint
+{
+    if (LMWindowHasActiveSheet([self window])) return 0;
     NSPoint location = [self convertPoint:windowPoint fromView:nil];
-    if ([self pointInSidebar:location]) return [self sidebarScrollLimit] > 0;
+    if (NSPointInRect(location, [self overlayInspectorRect])) return 0;
+    if ([self pointInSidebar:location]) return [self sidebarScrollLimit] > 0 ? 1 : 0;
     FilesTab *tab = [self activeTab];
-    if (!tab) return NO;
+    if (!tab) return 0;
     CGFloat top = [self contentTop], startX = [self contentStartX], bw = [self bodyWidth];
-    if (location.y < top || location.x < startX || location.x >= startX + bw) return NO;
+    CGFloat bottom = NSHeight([self bounds]) - Footer;
+    if (location.y < top || location.y >= bottom || location.x < startX || location.x >= startX + bw)
+        return 0;
     if (tab->viewMode == ViewColumns) {
         NSArray *colPaths = [self columnPaths];
         CGFloat colW = [self columnWidth];
-        if ([colPaths count] * colW > bw) return YES;
-        NSInteger colIdx = (NSInteger)floor((location.x - startX + tab->columnScrollX) / colW);
-        if (colIdx >= 0 && colIdx < (NSInteger)[colPaths count]) {
+        NSUInteger axes = [colPaths count] * colW > bw ? 2 : 0;
+        NSInteger colIdx = [self scrollColumnAtX:location.x count:[colPaths count]];
+        if (colIdx >= 0) {
             NSString *colDir = [colPaths objectAtIndex:(NSUInteger)colIdx];
             NSArray *colNodes = [self nodesForColumnPath:colDir atIndex:(NSUInteger)colIdx];
-            return [self columnScrollLimitForNodes:colNodes] > 0.5;
+            if ([self columnScrollLimitForNodes:colNodes] > 0.5) axes |= 1;
         }
-        return NO;
+        return axes;
     }
+    NSUInteger axes = [self scrollLimit] > 0 ? 1 : 0;
     if (tab->viewMode == ViewList) {
         [self layoutList];
-        if ([listColumns limit] > 0) return YES;
+        if ([listColumns limit] > 0) axes |= 2;
     }
-    return [self scrollLimit] > 0;
+    return axes;
+}
+
+- (BOOL)lumenCanScrollMomentumAtPoint:(NSPoint)windowPoint
+{
+    return [self lumenTouchScrollAxesAtPoint:windowPoint] != 0;
 }
 
 static CGFloat LMApplyScrollerAction(NSScroller *sender, CGFloat offset, CGFloat limit, CGFloat viewport, CGFloat lineStep)
@@ -7103,8 +7122,8 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
             tab->columnScrollX = MAX(0, MIN(maxX, tab->columnScrollX - (precise ? delta : (delta / 24.0) * 28.0)));
             scrolled = maxX > 0;
         } else if (location.x >= startX && location.x < startX + bw) {
-            NSInteger colIdx = (NSInteger)floor((location.x - startX + tab->columnScrollX) / colW);
-            if (colIdx >= 0 && colIdx < (NSInteger)[colPaths count]) {
+            NSInteger colIdx = [self scrollColumnAtX:location.x count:[colPaths count]];
+            if (colIdx >= 0) {
                 NSString *colDir = [colPaths objectAtIndex:(NSUInteger)colIdx];
                 NSArray *colNodes = [self nodesForColumnPath:colDir atIndex:(NSUInteger)colIdx];
                 CGFloat limit = [self columnScrollLimitForNodes:colNodes];

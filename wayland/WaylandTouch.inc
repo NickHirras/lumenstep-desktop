@@ -31,6 +31,7 @@
 - (BOOL)lumenDefersTouchClick;
 - (BOOL)lumenAllowsTouchScroll;
 - (NSUInteger)lumenTouchScrollAxes;
+- (NSUInteger)lumenTouchScrollAxesAtPoint:(NSPoint)windowPoint;
 - (void)lumenTouchDown:(int)touchID point:(NSPoint)pt time:(NSTimeInterval)ts;
 - (void)lumenTouchMoved:(int)touchID point:(NSPoint)pt time:(NSTimeInterval)ts;
 - (void)lumenTouchUp:(int)touchID point:(NSPoint)pt time:(NSTimeInterval)ts;
@@ -315,6 +316,23 @@ touchDefersClick(NSView *hit)
     if ([view respondsToSelector:@selector(lumenDefersTouchClick)] && [view lumenDefersTouchClick])
       return YES;
   return NO;
+}
+
+// A custom collection can choose its axes at the contact point and keep
+// the press pending until the finger taps or holds.
+static NSUInteger
+touchCollectionAxes(NSView *hit, NSPoint point)
+{
+  NSView *view;
+  for (view = hit; view; view = [view superview])
+    {
+      if (touchViewDisallowsLongPress(view) || [view isKindOfClass:[NSControl class]] ||
+          [view isKindOfClass:[NSTextView class]] || [view isKindOfClass:[NSScrollView class]])
+        return 0;
+      if ([view respondsToSelector:@selector(lumenTouchScrollAxesAtPoint:)])
+        return [view lumenTouchScrollAxesAtPoint:point];
+    }
+  return 0;
 }
 
 static void
@@ -659,7 +677,8 @@ touch_handle_down(void *data, struct wl_touch *wl_touch, uint32_t serial,
       cfg->last_touch_tap_y = sy;
 
       NSWindow *appWindow = GSWindowWithNumber(win->window_id);
-      cfg->touch_defers_click = touchDefersClick(target);
+      NSUInteger collectionAxes = touchCollectionAxes(target, point);
+      cfg->touch_defers_click = collectionAxes || touchDefersClick(target);
       cfg->touch_stopped_fling = cfg->touch_defers_click && stoppingFling;
       if ([appWindow respondsToSelector:@selector(lumenTouchTextBegin:count:)])
         {
@@ -673,8 +692,14 @@ touch_handle_down(void *data, struct wl_touch *wl_touch, uint32_t serial,
             }
         }
       BOOL canV, canH;
-      touchProbeScroll(target, cfg->touch_text_mode == TouchTextCandidate, &canV, &canH);
-      BOOL allowHold = !cfg->touch_defers_click;
+      if (collectionAxes)
+        {
+          canV = (collectionAxes & 1) != 0;
+          canH = (collectionAxes & 2) != 0;
+        }
+      else
+        touchProbeScroll(target, cfg->touch_text_mode == TouchTextCandidate, &canV, &canH);
+      BOOL allowHold = !cfg->touch_defers_click || (collectionAxes && !cfg->touch_stopped_fling);
       NSView *view;
       for (view = target; view && allowHold; view = [view superview])
         if (touchViewDisallowsLongPress(view)) allowHold = NO;
@@ -763,7 +788,7 @@ static void
 touchScrollFrame(WaylandConfig *cfg, struct window *win, float x, float y,
                  uint32_t time, double dx, double dy, BOOL stop)
 {
-  // Keep wheel delivery on the original menu even if the finger leaves it.
+  // Keep wheel delivery on the original collection or menu even if the finger leaves it.
   if (cfg->touch_defers_click)
     {
       x = cfg->touch_down_x;
@@ -830,7 +855,7 @@ touch_handle_up(void *data, struct wl_touch *wl_touch, uint32_t serial,
         {
           touchSecondaryClick(cfg, cfg->touch_down_x, cfg->touch_down_y, time, serial);
         }
-      else if (!cfg->touch_two_finger && (!cfg->touch_defers_click || !cfg->touch_moved))
+      else if (!cfg->touch_two_finger && (!cfg->touch_defers_click || cfg->touch_held || !cfg->touch_moved))
         {
           if (cfg->touch_pending_down)
             touchFlushPendingDown(cfg);

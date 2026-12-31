@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Drive a headless session with a made-up touchscreen and touchpad. Pass
-# drag, glide, pinch, nav-files, tablet-edges, tablet-handle, tablet-dock, menus or panel to run one session.
+# drag, files-scroll, glide, pinch, nav-files, tablet-edges, tablet-handle, tablet-dock, menus or panel to run one session.
 # Needs ./lumen desktop-native-test or another run that built the image.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -48,7 +48,7 @@ run() {
     test -f "$out/passed" || { tail -20 "$out/labwc.log"; return 1; }
 }
 pids=()
-for part in ${*:-drag glide pinch nav-files menus panel tablet-edges tablet-handle tablet-dock}; do
+for part in ${*:-drag files-scroll glide pinch nav-files menus panel tablet-edges tablet-handle tablet-dock}; do
     run "$part" &
     pids+=("$!")
 done

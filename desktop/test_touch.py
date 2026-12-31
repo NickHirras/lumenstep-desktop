@@ -452,7 +452,102 @@ def main():
         drag((x + 400, y + 560), (x + 400, y + 330), held=.02)
         assert changed(held, capture('scrolled')), 'the list stayed'
         assert log('Files').count('FilesDrop: ') == 1, 'a drag without a hold must scroll'
-        print('Touch: header move, hold to drag, refusal, menus and scrolling passed')
+        # The grid and columns use the same gesture, with their own hit testing.
+        for key, mode, name, source, folder in [
+            ('2', 'grid', 'Afterglow.png', (x + 275, y + 250), (x + 575, y + 150)),
+            ('3', 'columns', 'Project Brief.md', (x + 280, y + 312), (x + 250, y + 210)),
+        ]:
+            subprocess.run(['wtype', '-M', 'ctrl', '-k', key, '-m', 'ctrl'], check=True)
+            pump(5, lambda: f'FilesView: {mode}' in log('Files'), mode)
+            pump(.45)
+            drag(source, folder, shot=f'{mode}-drag-to-folder')
+            pump(4, lambda: (studio / 'Notes' / name).exists(), f'{mode} file to arrive')
+            pump(4, lambda: not (studio / name).exists(), f'{mode} file to leave')
+        print('Touch: header move, refusal, menus, scrolling, and hold-to-drop in all Files views passed')
+
+    def files_scroll():
+        studio = Path('/tmp/Studio')
+        desktop.open('Files')
+        pump(10, lambda: (window('LumenFiles') or {}).get('active'), 'Files')
+        for i in range(80):
+            (studio / f'Sample {i:02}.txt').write_text('sample')
+        pump(5, lambda: 'Studio, 88 items' in log('Files'), 'the added files')
+        w = window('LumenFiles')
+        x, y = w['x'], w['y']
+        box = (x + 240, y + 210, x + 435, y + 510)
+
+        def count(marker):
+            return log('Files').count(marker)
+
+        def swipe(start, label, pair=False):
+            presses = count('FilesPress: primary')
+            before = capture(f'{label}-before')
+            finger('down', *start)
+            if pair:
+                finger('down', start[0] + 35, start[1], touch_id=1)
+            pump(.20)  # Past the usual AppKit click delay, short of a hold.
+            for step in range(1, 16):
+                sy = start[1] - 10 * step
+                finger('move', start[0], sy)
+                if pair:
+                    finger('move', start[0] + 35, sy, touch_id=1)
+                pump(.012)
+            pump(.14)
+            finger('up')
+            if pair:
+                finger('up', touch_id=1)
+            pump(.3)
+            after = capture(f'{label}-after')
+            diff = ImageChops.difference(before.crop(box), after.crop(box)).convert('L')
+            assert sum(diff.histogram()[16:]) > 1000, f'{label} did not scroll'
+            assert count('FilesPress: primary') == presses, f'{label} sent a primary press'
+
+        for key, mode, item, empty in [
+            ('1', 'list', (x + 290, y + 368), (x + 200, y + 415)),
+            ('2', 'grid', (x + 275, y + 250), (x + 200, y + 415)),
+            ('3', 'columns', (x + 280, y + 320), (x + 490, y + 415)),
+        ]:
+            subprocess.run(['wtype', '-M', 'ctrl', '-k', key, '-m', 'ctrl'], check=True)
+            pump(5, lambda: f'FilesView: {mode}' in log('Files'), mode)
+            pump(.4)
+            presses = count('FilesPress: primary')
+            finger('down', *item)
+            pump(.18)
+            assert count('FilesPress: primary') == presses, f'{mode} pressed before tap release'
+            finger('up')
+            pump(2, lambda: count('FilesPress: primary') == presses + 1, f'{mode} tap')
+            pump(.4)
+            menus = count('FilesContextMenu: open')
+            finger('down', *item)
+            pump(.62)
+            assert count('FilesContextMenu: open') == menus, f'{mode} opened the menu before release'
+            finger('up')
+            pump(2, lambda: count('FilesContextMenu: open') == menus + 1, f'{mode} hold menu')
+            subprocess.run(['wtype', '-k', 'Escape'], check=True)
+            pump(.45)
+            swipe(item, mode)
+            swipe(empty, f'{mode}-blank')
+            swipe(item, f'{mode}-pair', pair=True)
+            assert count('FilesContextMenu: open') == menus + 1, f'{mode} swipe opened a menu'
+
+            # A mouse still delivers its press while the button is down.
+            ready = runtime / 'pointer-ready'
+            ready.unlink(missing_ok=True)
+            with subprocess.Popen([sys.executable, '/desktop/pointer.py'],
+                                  stdin=subprocess.PIPE, text=True) as pointer:
+                pump(3, ready.exists, 'the virtual mouse')
+                px, py = item
+                pointer.stdin.write(f'{round(px * 1600 / WIDTH)} {round(py * 1000 / HEIGHT)}\n')
+                pointer.stdin.flush()
+                pump(.12)
+                presses = count('FilesPress: primary')
+                pointer.stdin.write('down\n')
+                pointer.stdin.flush()
+                pump(2, lambda: count('FilesPress: primary') == presses + 1, f'{mode} mouse press')
+                pointer.stdin.write('up\n')
+                pointer.stdin.flush()
+                pump(.15)
+            print(f'Files {mode}: tap, hold menu, one- and two-finger scroll, mouse press', flush=True)
 
     def glides():
         note = Path('/tmp/Note.txt')
@@ -943,7 +1038,7 @@ def main():
         compositor.connect(str(runtime / 'lumen-tablet.sock'))
         compositor.sendall(b'{"cmd":"set_tablet_mode","enabled":false,"has_touch":true}\n')
     pump(3, lambda: desktop.osk.typing_keyboards == 1, 'a keyboard beside the touchscreen')
-    {'drag': drags, 'glide': glides, 'nav-files': lambda: nav_files(desktop, pump, capture),
+    {'drag': drags, 'files-scroll': files_scroll, 'glide': glides, 'nav-files': lambda: nav_files(desktop, pump, capture),
      'tablet-edges': tablet_edges, 'tablet-handle': tablet_handle, 'tablet-dock': tablet_dock,
      'menus': menus, 'panel': panel_pull}[sys.argv[2]]()
 

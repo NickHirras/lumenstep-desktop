@@ -71,6 +71,7 @@ static unsigned heldUpdates;
 static TouchTestView *fakeWin;
 static NSObject *scrollWin;
 static BOOL zoomEnabled;
+static BOOL collectionScroll;
 static CGFloat zoomScale = 1;
 static NSPoint zoomPoint, zoomTranslation;
 static NSInteger zoomPhase = -1;
@@ -84,6 +85,9 @@ static CGFloat edgeProgress;
 @end
 @implementation ZoomTestView
 - (BOOL)lumenDefersTouchClick { return deferMenu; }
+- (NSUInteger)lumenTouchScrollAxesAtPoint:(NSPoint)point {
+  return collectionScroll && point.x < 150 ? 1 : 0;
+}
 - (NSUInteger)lumenTouchScrollAxes { return deferMenu ? 1 : 0; }
 - (NSWindow *)window { return zoomEnabled ? (NSWindow *)scrollWin : [super window]; }
 - (CGFloat)lumenZoomScale { return zoomEnabled ? zoomScale : 0; }
@@ -444,6 +448,31 @@ int main(void) {
   assert(!WLPressSerial(&cfg, &win, &serial));
   touch_listener.up(&cfg, cfg.touch, 41, 7150, 0);
   assert([mouseEvents count] == 2);
+
+  // The collection keeps a press pending past the usual click delay.
+  collectionScroll = YES;
+  [mouseEvents removeAllObjects];
+  touch_listener.down(&cfg, cfg.touch, 40, 7400, surface, 0, wl_fixed_from_int(100), wl_fixed_from_int(200));
+  spinRunLoop(0.20);
+  assert(![mouseEvents count]);
+  touch_listener.motion(&cfg, cfg.touch, 7610, 0, wl_fixed_from_int(180), wl_fixed_from_int(170));
+  touch_listener.up(&cfg, cfg.touch, 41, 7850, 0);
+  assert([mouseEvents count] == 1);
+  assert([[mouseEvents lastObject] isEqual:@"scroll:0,-30"]);
+
+  // Holding the same spot lends the original press serial to a drag.
+  [mouseEvents removeAllObjects];
+  touch_listener.down(&cfg, cfg.touch, 42, 8000, surface, 0, wl_fixed_from_int(100), wl_fixed_from_int(200));
+  spinRunLoop(0.58);
+  assert(WLPressSerial(&cfg, &win, &serial) && serial == 42);
+  touch_listener.motion(&cfg, cfg.touch, 8600, 0, wl_fixed_from_int(180), wl_fixed_from_int(170));
+  touch_listener.up(&cfg, cfg.touch, 43, 8650, 0);
+  assert([mouseEvents count] == 3);
+  assert([[mouseEvents objectAtIndex:0] isEqual:@"1:1:100,100"]);
+  assert([[mouseEvents objectAtIndex:1] isEqual:@"6:1:180,130"]);
+  assert([[mouseEvents objectAtIndex:2] isEqual:@"2:1:180,130"]);
+  collectionScroll = NO;
+  cfg.last_touch_tap_time = 0;
 
   zoomEnabled = YES;
   [mouseEvents removeAllObjects];
