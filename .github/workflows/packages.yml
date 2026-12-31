@@ -117,7 +117,7 @@ jobs:
         with:
           fetch-depth: 1
           persist-credentials: false
-      - run: python3 -B -m unittest desktop/test_image_cache.py desktop/test_launcher_help.py desktop/test_program_names.py desktop/test_selector_compare.py desktop/test_packaged_modules.py desktop/test_service_names.py desktop/test_saved_passwords.py kit/test_task_waits.py installer/test_build_engine.py iso/test_due.py iso/test_upload_r2.py iso/test_stamp_iso_page.py login/test_input_retry.py
+      - run: PYTHONPATH=.github python3 -B -m unittest desktop/test_image_cache.py desktop/test_launcher_help.py desktop/test_program_names.py desktop/test_selector_compare.py desktop/test_packaged_modules.py desktop/test_service_names.py desktop/test_saved_passwords.py kit/test_task_waits.py installer/test_build_engine.py iso/test_due.py iso/test_upload_r2.py iso/test_stamp_iso_page.py login/test_input_retry.py test_sentry_release
       - run: bash .github/prepare-podman
       - name: Prepare test tools
         uses: ./.github/actions/images
@@ -326,3 +326,27 @@ jobs:
           fi
           gh release create "$GITHUB_REF_NAME" --verify-tag "${notes[@]}" \
             --title "LumenStep $GITHUB_REF_NAME" *.tar.gz SHA256SUMS
+
+  sentry-release:
+    needs: [publish]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    continue-on-error: true
+    environment:
+      name: sentry-release
+      deployment: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Register release and commits with Sentry
+        env:
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          SENTRY_ORG: ${{ vars.SENTRY_ORG }}
+          SENTRY_PROJECTS: ${{ vars.SENTRY_PROJECTS }}
+          SENTRY_API_URL: ${{ vars.SENTRY_API_URL }}
+        run: python3 -B .github/sentry_release.py --tag "$GITHUB_REF_NAME"
