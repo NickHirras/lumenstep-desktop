@@ -456,6 +456,9 @@ static NSView *lmResolveScrollTarget(NSWindow *window) {
     if (st && st->scrollToken && st->scrollToken == lmScrollTargetToken) lmClearScrollTarget();
     if (st) { st->scrollToken = 0; st->remainder = NSZeroPoint; }
 }
+- (BOOL)lumenCanContinueScrollAt:(NSPoint)point {
+    return LMValidateScrollMomentumTarget(self, lmResolveScrollTarget(self), point);
+}
 - (BOOL)lumenAcceptsScrollMomentum {
     return lmResolveScrollTarget(self) != nil;
 }

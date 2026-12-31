@@ -571,6 +571,7 @@ enum
    that treats every wheel event as a command never receive it. */
 @interface NSObject (LumenScrollMomentum)
 - (BOOL)lumenAcceptsScrollMomentum;
+- (BOOL)lumenCanContinueScrollAt:(NSPoint)point;
 @end
 
 @implementation LumenScrollEvent
@@ -674,18 +675,24 @@ scroll_forget(struct scroll_state *state, int axis)
 
 /* Anything that makes the destination or intent uncertain ends the coast
    at once: a wheel scroll, press, key, enter, leave, focus loss. */
-void
-WLScrollCancel(WaylandConfig *config)
+static void
+scroll_reset(WaylandConfig *config)
 {
   padNavigationCancel(&config->pointer.navigation);
   WLNavigationEnd(&config->touch_navigation, NO);
   config->touch_navigation_candidate = NO;
   struct scroll_state *state = &config->pointer.scroll;
   scroll_stop_momentum(state);
-  scroll_clear_flywheel(state);
   state->modified_fingers = NO;
   scroll_forget(state, 0);
   scroll_forget(state, 1);
+}
+
+void
+WLScrollCancel(WaylandConfig *config)
+{
+  scroll_clear_flywheel(&config->pointer.scroll);
+  scroll_reset(config);
 }
 
 static void
@@ -1001,6 +1008,22 @@ scroll_process(WaylandConfig *config, const struct scroll_frame *frame)
     return;
   post_scroll(config, window, NSMakePoint(config->pointer.x, window->height - config->pointer.y),
               time / 1000.0, source, surface, detents, stop, NO);
+}
+
+// Catch immediately, but keep the interrupted speed for a second flick
+// only when the new contact lands in the same scrollable pane.
+void
+WLScrollTouchBegin(WaylandConfig *config, struct window *window, NSPoint point, uint32_t time)
+{
+  struct scroll_state *state = &config->pointer.scroll;
+  NSWindow *owner = GSWindowWithNumber(window->window_id);
+  if (state->momentum && state->window == window
+      && [owner respondsToSelector:@selector(lumenCanContinueScrollAt:)]
+      && [owner lumenCanContinueScrollAt:point])
+    scroll_capture_flywheel(state, window, time);
+  else
+    scroll_clear_flywheel(state);
+  scroll_reset(config);
 }
 
 void

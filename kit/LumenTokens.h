@@ -343,6 +343,7 @@ static const double LMZoomTextMin = 0.5;
 static const double LMZoomTextMax = 4;
 static const double LMNavigationEdge = 44;
 static const double LMNavigationStartMs = 400;
+static const double LMNavigationOverviewHoldMs = 250;
 static const double LMNavigationSlop = 8;
 static const double LMNavigationDistance = 96;
 static const double LMNavigationDominance = 1.6;

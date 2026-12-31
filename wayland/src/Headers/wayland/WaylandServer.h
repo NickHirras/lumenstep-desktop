@@ -289,6 +289,7 @@ void WLPenDisconnect(WaylandConfig *config);
 void WLPenForgetWindow(WaylandConfig *config, struct window *window);
 /* Stop momentum and forget the finger samples. */
 void WLScrollCancel(WaylandConfig *config);
+void WLScrollTouchBegin(WaylandConfig *config, struct window *window, NSPoint point, uint32_t time);
 BOOL WLInputSetting(NSString *key);
 BOOL WLNavigationModified(WaylandConfig *config);
 BOOL WLNavigationBegin(struct navigation_gesture *gesture, struct window *window,

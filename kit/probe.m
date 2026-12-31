@@ -152,9 +152,16 @@ static void scrolling(void) {
     assert(d2000 / d1000 > 3.3 && d2000 / d1000 < 3.4);
     assert(LMScrollFlingDistance(50.0) == 0.0 && LMScrollFlingDuration(50.0) == 0.0);
     double prevS = 0.0, s = 0.0, v = 0.0;
+    LMScrollFlingEvaluate(-d2000, t2000, 0, NULL, &v);
+    assert(fabs(v + 2000.0) < 1e-6);
+    LMScrollFlingEvaluate(d2000, t2000, 0, NULL, &v);
+    assert(fabs(v - 2000.0) < 1e-6);
+    double previousSpeed = v;
     for (int i = 1; i <= 20; i++) {
         int running = LMScrollFlingEvaluate(d2000, t2000, t2000 * i / 20.0, &s, &v);
         assert(s > prevS && (i < 20 ? running == 1 && v > 0.0 : running == 0 && v == 0.0));
+        assert(v < previousSpeed);
+        previousSpeed = v;
         prevS = s;
     }
     assert(fabs(prevS - d2000) < 1e-9);

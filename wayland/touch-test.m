@@ -124,6 +124,7 @@ static CGFloat edgeProgress;
 }
 - (id)attachedSheet { return nil; }
 - (BOOL)lumenAcceptsScrollMomentum { return deferMenu; }
+- (BOOL)lumenCanContinueScrollAt:(NSPoint)point { return deferMenu && point.x < 200; }
 - (NSInteger)lumenNavigationEdgeAt:(NSPoint)point {
   if (!canNavigate) return 0;
   if (useInsetEdge) return point.x == 200 ? -1 : 0;
@@ -619,7 +620,15 @@ int main(void) {
   assert(cfg.pointer.scroll.momentum && [mouseEvents count] == 2);
   [mouseEvents removeAllObjects];
   touch_listener.down(&cfg, cfg.touch, 75, 17050, surface, 0, wl_fixed_from_int(80), wl_fixed_from_int(240));
-  touch_listener.up(&cfg, cfg.touch, 76, 17070, 0);
+  assert(!cfg.pointer.scroll.momentum && cfg.pointer.scroll.flywheel_window);
+  touch_listener.motion(&cfg, cfg.touch, 17066, 0, wl_fixed_from_int(80), wl_fixed_from_int(210));
+  touch_listener.motion(&cfg, cfg.touch, 17082, 0, wl_fixed_from_int(80), wl_fixed_from_int(180));
+  touch_listener.up(&cfg, cfg.touch, 76, 17090, 0);
+  assert(cfg.pointer.scroll.momentum && fabs(cfg.pointer.scroll.v0[0]) > 2000);
+  [mouseEvents removeAllObjects];
+  touch_listener.down(&cfg, cfg.touch, 77, 17100, surface, 0, wl_fixed_from_int(230), wl_fixed_from_int(240));
+  assert(!cfg.pointer.scroll.flywheel_window);
+  touch_listener.up(&cfg, cfg.touch, 78, 17120, 0);
   assert(!cfg.pointer.scroll.momentum && ![mouseEvents count]);
   deferMenu = NO;
   [NSApp release];

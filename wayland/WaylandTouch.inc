@@ -470,6 +470,8 @@ touchSecondaryClick(WaylandConfig *cfg, float sx, float sy, uint32_t time, uint3
 static void
 touchResetPrimaryState(WaylandConfig *cfg)
 {
+  if (cfg->pointer.scroll.flywheel_window && !cfg->touch_scrolling)
+    WLScrollCancel(cfg);
   WLNavigationEnd(&cfg->touch_navigation, NO);
   touchCancelTimers(cfg);
   touchHoldFeedback(cfg, NO);
@@ -648,7 +650,7 @@ touch_handle_down(void *data, struct wl_touch *wl_touch, uint32_t serial,
   if (!cfg->has_primary_touch)
     {
       BOOL stoppingFling = cfg->pointer.scroll.momentum && cfg->pointer.scroll.window == win;
-      WLScrollCancel(cfg);
+      WLScrollTouchBegin(cfg, win, point, time);
       cfg->has_primary_touch = YES;
       cfg->primary_touch_id = touchId;
       cfg->touch_primary_win = win;
@@ -786,16 +788,11 @@ touch_handle_down(void *data, struct wl_touch *wl_touch, uint32_t serial,
 }
 
 static void
-touchScrollFrame(WaylandConfig *cfg, struct window *win, float x, float y,
-                 uint32_t time, double dx, double dy, BOOL stop)
+touchScrollFrame(WaylandConfig *cfg, struct window *win, uint32_t time,
+                 double dx, double dy, BOOL stop)
 {
-  // Keep wheel delivery on the original collection or menu even if the finger leaves it.
-  if (cfg->touch_defers_click)
-    {
-      x = cfg->touch_down_x;
-      y = cfg->touch_down_y;
-    }
-  WLScrollTouchFrame(cfg, win, x, y, time, dx, dy, stop);
+  // The initial pane owns both the drag and its coast across window controls.
+  WLScrollTouchFrame(cfg, win, cfg->touch_down_x, cfg->touch_down_y, time, dx, dy, stop);
 }
 
 static void
@@ -850,7 +847,7 @@ touch_handle_up(void *data, struct wl_touch *wl_touch, uint32_t serial,
         }
       else if (cfg->touch_scrolling)
         {
-          touchScrollFrame(cfg, win, sx, sy, time, 0, 0, YES);
+          touchScrollFrame(cfg, win, time, 0, 0, YES);
         }
       else if (cfg->touch_held && !cfg->touch_moved && WLInputSetting(@"longPress"))
         {
@@ -950,7 +947,7 @@ touch_handle_motion(void *data, struct wl_touch *wl_touch, uint32_t time,
           double sdy = cfg->touch_can_scroll_v ? (double)(cfg->touch_last_y - sy) : 0.0;
           cfg->touch_last_x = sx;
           cfg->touch_last_y = sy;
-          touchScrollFrame(cfg, win, sx, sy, time, sdx, sdy, NO);
+          touchScrollFrame(cfg, win, time, sdx, sdy, NO);
           return;
         }
 
@@ -969,7 +966,7 @@ touch_handle_motion(void *data, struct wl_touch *wl_touch, uint32_t time,
           double sdy = cfg->touch_can_scroll_v ? (double)(cfg->touch_down_y - sy) : 0.0;
           cfg->touch_last_x = sx;
           cfg->touch_last_y = sy;
-          touchScrollFrame(cfg, win, sx, sy, time, sdx, sdy, NO);
+          touchScrollFrame(cfg, win, time, sdx, sdy, NO);
           return;
         }
 

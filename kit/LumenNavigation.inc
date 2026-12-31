@@ -169,11 +169,15 @@ static NSRect LMNavigationArea(NSWindow *window, id owner) {
     LMNavigationCue *cue = LMCurrentNavigationCue(self);
     if (!cue) return;
     NSRect bounds = cue->area;
-    CGFloat inset = LMSpace2 + (LMReducedMotion() ? 0 : LMSpace3 * MIN(1, MAX(0, progress)));
+    CGFloat inset = LMSpace2;
     CGFloat text = ceil([cue->destination sizeWithAttributes:
         [NSDictionary dictionaryWithObject:LMFont(LMTypeLabelSize, YES) forKey:NSFontAttributeName]].width);
     CGFloat width = MIN(text + LMSizeIcon + LMSpace2 + 2*(LMSpace3+LMStrokeRule), LMNavigationCueMaxWidth);
     width = MIN(width, MAX(0, NSWidth(bounds)-2*inset));
+    // Keep the full title stable on narrow panes. Each unit dragged moves
+    // the cue one unit, until the commit point or the far margin.
+    CGFloat travel = MAX(0, NSWidth(bounds) - width - 2 * inset);
+    if (!LMReducedMotion()) inset += MIN(travel, LMNavigationDistance * MIN(1, MAX(0, progress)));
     CGFloat x = cue->fromRight ? NSMaxX(bounds)-width-inset : NSMinX(bounds)+inset;
     NSRect previous = [cue frame];
     [cue setFrame:NSMakeRect(round(x), round(NSMidY(bounds)-LMSizeControl/2), width, LMSizeControl)];

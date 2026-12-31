@@ -80,6 +80,9 @@
 - (void)lumenForgetScroll:(NSView *)pane {
     if (scrollPane == pane) scrollPane = nil;
 }
+- (BOOL)lumenCanContinueScrollAt:(NSPoint)point {
+    return [self lumenAcceptsScrollMomentum] && LMValidateScrollMomentumTarget(self, scrollPane, point);
+}
 - (BOOL)lumenAcceptsScrollMomentum {
     if (!scrollPane || LMReducedMotion()) return NO;
     return LMValidateScrollMomentumTarget(self, scrollPane, scrollLocation);

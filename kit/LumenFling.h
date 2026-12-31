@@ -56,7 +56,9 @@ static inline double LMScrollFlingDuration(double v0) {
 static inline void LMScrollSplineSample(double tau, double *outPosFrac, double *outVelCoef) {
     const double p1 = LMScrollStartTension * LMScrollInflexion;
     const double p2 = 1.0 - LMScrollEndTension * (1.0 - LMScrollInflexion);
-    const double q1 = LMScrollInflexion;
+    // D/T = inflexion × launch speed. The initial slope q1/p1 must
+    // undo that factor so the coast starts at exactly the release speed.
+    const double q1 = LMScrollStartTension;
     if (!isfinite(tau) || tau <= 0.0) {
         if (outPosFrac) *outPosFrac = 0.0;
         if (outVelCoef) *outVelCoef = p1 > 0.0 ? (q1 / p1) : 1.0;
