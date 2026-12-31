@@ -1,0 +1,54 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Disposable native Contacts + Files split while the tablet keyboard changes the work area.
+# LUMEN_TEST_IMAGE selects the desktop image; LUMEN_LABWC_BIN can override its compositor.
+# LUMEN_TEST_SIZES selects space-separated output modes (default: 1440x900 1280x720).
+set -euo pipefail
+if [[ ${1:-} == session ]]; then
+    trap '/opt/lumen/labwc-native --exit 2>/dev/null || true' EXIT
+    export LUMEN_DESKTOP=1 LUMEN_NATIVE=1 GDK_BACKEND=wayland
+    export PATH="/opt/lumen:$PATH" LD_LIBRARY_PATH=/opt/lumen NO_AT_BRIDGE=0 GTK_A11Y=atspi
+    /opt/lumen/gpbs --no-fork >/out/pasteboard.log 2>&1 &
+    export FLEX_WIDTH=${FLEX_WIDTH:?width} FLEX_HEIGHT=${FLEX_HEIGHT:?height}
+    wlr-randr --output HEADLESS-1 --custom-mode "${FLEX_WIDTH}x${FLEX_HEIGHT}" --pos 0,0
+    python3 -Bu /desktop/test_tile_keyboard.py | tee /out/test.log
+    touch /out/passed
+    exit
+fi
+cd "$(dirname "$0")/.."
+image=${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}
+toolchain=${LUMEN_TOOLCHAIN_IMAGE:-localhost/lumen-labwc-toolchain}
+out=$PWD/build/tile-keyboard
+rm -rf "$out"
+mkdir -p "$out"
+podman run --rm --network=none --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+    -e HOME=/tmp -e XDG_RUNTIME_DIR=/tmp/runtime \
+    -v "$PWD/desktop:/work/desktop:ro" -v "$PWD/kit:/work/kit:ro" \
+    -v "$PWD/theme:/work/theme:ro" -v "$PWD/Makefile:/work/Makefile:ro" -v "$out:/out" "$image" bash -ec '
+        mkdir -m700 "$XDG_RUNTIME_DIR"; cd /work
+        make -s T=/out/Lumen.theme /out/Lumen.theme/Lumen
+        bash desktop/build-shell /out/LumenShell.app'
+podman run --rm --network=none --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+    -v "$PWD/desktop:/desktop:ro" -v "$out:/out" "$toolchain" bash -ec '
+        gcc -shared -fPIC -O2 -Wall -Wextra -DWLR_USE_UNSTABLE -o /out/test-touch.so /desktop/test-touch.c \
+            $(pkg-config --cflags wlroots-0.18 wayland-server) -ldl'
+mounts=()
+if [[ -n ${LUMEN_LABWC_BIN:-} ]]; then mounts+=(-v "$LUMEN_LABWC_BIN:/opt/lumen/labwc-native:ro"); fi
+for size in ${LUMEN_TEST_SIZES:-1440x900 1280x720}; do
+width=${size%x*} height=${size#*x}
+mkdir -p "$out/$size"
+podman run --rm --init --network=none --cpus=4 --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+    --security-opt mask=/usr/bin/Xwayland -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime \
+    -e WLR_RENDERER=pixman -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 -e LUMEN_SESSION=1 \
+    -e NO_AT_BRIDGE=0 -e GTK_A11Y=atspi -e FLEX_WIDTH="$width" -e FLEX_HEIGHT="$height" -v "$PWD/desktop:/desktop:ro" \
+    -v "$PWD/docs/hig:/docs/hig:ro" -v "$out/Lumen.theme:/work/build/Lumen.theme:ro" \
+    -v "$out/LumenShell.app:/opt/LumenShell.app:ro" -v "$out/test-touch.so:/test-touch.so:ro" \
+    "${mounts[@]}" -v "$out/$size:/out" "$image" bash -ec '
+        mkdir -p -m 700 "$XDG_RUNTIME_DIR" "$HOME/GNUstep/Library" "$HOME/.config"
+        source /desktop/headless-runtime
+        python3 /desktop/decorations.py
+        cp -r /desktop/config /tmp/config
+        LD_LIBRARY_PATH=/opt/lumen timeout 90 dbus-run-session -- env LD_PRELOAD=/test-touch.so \
+            /opt/lumen/labwc-native -C /tmp/config -S "bash /desktop/tile-keyboard-test session" 2>/out/labwc.log'
+test -f "$out/$size/passed"
+done
