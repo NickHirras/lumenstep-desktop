@@ -20,6 +20,14 @@ The private input profile stores only explicit overrides. Native apps publish th
 
 The GTK 3 module publishes original and effective accelerators through the read-only state of `app.lumen-shortcuts`. Only identified applications with named actions and no target parameter are eligible. Ordinary DBusMenu numbers and GMenu positions are scoped to the live menu. Never persist them.
 
+## Touch selection in Wayland Electron clients
+
+The compositor delivers touchscreen contacts to the client. The AppKit backend’s [hold gesture](../wayland/WaylandTouch.inc) applies to GNUstep windows. Chromium owns its selection handles and touch toolbar. An Electron application can also open a separate context menu. The shell’s global menu cannot add commands to either selection surface.
+
+To isolate duplicate menus, use a disposable Electron profile with sample selectable text and an editable field under `--ozone-platform=wayland`. Compare a mouse drag, secondary click and long touch in each. In the application’s `webContents` handler for `context-menu`, inspect `menuSourceType` and whether the selection is empty. Keep selected text out of logs. In Electron 44.13.3, a long touch selected a word, showed Chromium’s toolbar and delivered `longPress`. Calling `Menu.popup()` there added a second menu. Skipping that popup for `longPress` preserved the toolbar and the mouse secondary-click menu in the sample.
+
+If an application’s own selection commands appear only after a mouse drag, check its handling of `selectionchange`, touch release and moving handles. Dismissing a popup does not replay a mouse drag. Use a mouse or trackpad to select for those commands, or copy the selection from the touch toolbar.
+
 ## Capture in Notes
 
 Press **Super+Shift+N** for a blank Inbox note, **Super+Shift+S** to select a screen area for annotation, or **Super+Shift+V** to save the current clipboard. For an excerpt, select text in an app such as Editor, press **Super+/** and choose **Save Selection to Notes**. Choose **Add to Notes…** to review a draft first. Search **note** in Actions to see the [commands and their shortcuts](../docs/hig/actions.md#capture-in-notes).
