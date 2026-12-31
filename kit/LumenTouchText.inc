@@ -81,7 +81,12 @@ static NSRect LMHandleDot(NSRect caret, CGFloat height) {
     [self removeFromSuperview];
 }
 - (void)changed:(NSNotification *)note {
-    if (!internal) [self dismiss];
+    if (internal) return;
+    // GNUstep also announces a selection that is set again unchanged.
+    // Keep the finger's anchor and controls through that notification.
+    if ([[note name] isEqual:NSTextViewDidChangeSelectionNotification] &&
+        NSEqualRanges([editor selectedRange], shown)) return;
+    [self dismiss];
 }
 - (void)bind:(NSView *)view {
     if (ownsSource) [source release];

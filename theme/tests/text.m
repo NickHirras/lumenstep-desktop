@@ -148,11 +148,15 @@ int main(void) {
     assert([window lumenTouchTextBegin:word count:1] == 1);
     [window lumenTouchTextHold];
     expect(view,10,6);
+    // Restating the selected range sends a notification in GNUstep.
+    // It must not interrupt an active finger or clear the released menu.
+    [view setSelectedRange:[view selectedRange]];
     NSPoint end = [mouse(view,NSLeftMouseDown,21,0) locationInWindow];
     [window lumenTouchTextMove:end];
     expect(view,10,11);
     capture(@"finger-lens.png");
     [window lumenTouchTextEnd:end cancel:NO];
+    [view setSelectedRange:[view selectedRange]];
     capture(@"finger-actions.png");
     NSPoint handle = NSMakePoint(end.x,end.y-18);
     assert([window lumenTouchTextBegin:handle count:1] == 2);
@@ -160,7 +164,25 @@ int main(void) {
     expect(view,10,2);
     [window lumenTouchTextEnd:handle cancel:YES];
     expect(view,10,11);
+    [view setString:@"One long first line.\nA second line.\nA third line."];
+    word = [mouse(view,NSLeftMouseDown,5,0) locationInWindow];
+    assert([window lumenTouchTextBegin:word count:1] == 1);
+    [window lumenTouchTextHold];
+    end = [mouse(view,NSLeftMouseDown,25,0) locationInWindow];
+    [window lumenTouchTextMove:end];
+    expect(view,4,21);
+    [view setSelectedRange:[view selectedRange]];
+    end = [mouse(view,NSLeftMouseDown,43,0) locationInWindow];
+    [window lumenTouchTextMove:end];
+    expect(view,4,39);
+    [window lumenTouchTextEnd:end cancel:NO];
+    NSView *controls = [[[[window contentView] subviews] lastObject] retain];
+    assert([controls isKindOfClass:NSClassFromString(@"LMTouchSelection")] && [[controls subviews] count]);
     [view setSelectedRange:NSMakeRange(0,0)];
+    assert(![[[window contentView] subviews] containsObject:controls]);
+    [controls release];
+    [view setString:@"This is a sample text selection."];
+    word = [mouse(view,NSLeftMouseDown,12,0) locationInWindow];
     assert([window lumenTouchTextBegin:word count:1]==1);
     [window lumenTouchTextEnd:word cancel:NO];
     expect(view,12,0);
