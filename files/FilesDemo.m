@@ -6840,7 +6840,9 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
     if (LMWindowHasActiveSheet([self window])) return 0;
     NSPoint location = [self convertPoint:windowPoint fromView:nil];
     if (NSPointInRect(location, [self overlayInspectorRect])) return 0;
-    if ([self pointInSidebar:location]) return [self sidebarScrollLimit] > 0 ? 1 : 0;
+    if (![sidebarDivider isHidden] && NSPointInRect(location, [sidebarDivider frame])) return 0;
+    if ([self pointInSidebar:location])
+        return [self sidebarScrollLimit] > 0.5 ? LMScrollTouchVertical : 0;
     FilesTab *tab = [self activeTab];
     if (!tab) return 0;
     CGFloat top = [self contentTop], startX = [self contentStartX], bw = [self bodyWidth];
@@ -6848,28 +6850,31 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
     if (location.y < top || location.y >= bottom || location.x < startX || location.x >= startX + bw)
         return 0;
     if (tab->viewMode == ViewColumns) {
+        if (location.y < top + 29 || location.y >= top + [self columnBodyHeight]) return 0;
         NSArray *colPaths = [self columnPaths];
         CGFloat colW = [self columnWidth];
-        NSUInteger axes = [colPaths count] * colW > bw ? 2 : 0;
+        NSUInteger axes = [colPaths count] * colW > bw + 0.5 ? LMScrollTouchHorizontal : 0;
         NSInteger colIdx = [self scrollColumnAtX:location.x count:[colPaths count]];
         if (colIdx >= 0) {
             NSString *colDir = [colPaths objectAtIndex:(NSUInteger)colIdx];
             NSArray *colNodes = [self nodesForColumnPath:colDir atIndex:(NSUInteger)colIdx];
-            if ([self columnScrollLimitForNodes:colNodes] > 0.5) axes |= 1;
+            if ([self columnScrollLimitForNodes:colNodes] > 0.5) axes |= LMScrollTouchVertical;
         }
-        return axes;
+        return axes ?: LMScrollTouchHoldOnly;
     }
-    NSUInteger axes = [self scrollLimit] > 0 ? 1 : 0;
+    NSUInteger axes = [self scrollLimit] > 0.5 ? LMScrollTouchVertical : 0;
     if (tab->viewMode == ViewList) {
+        if (location.y < top + 34) return 0;
         [self layoutList];
-        if ([listColumns limit] > 0) axes |= 2;
+        if ([listColumns limit] > 0.5) axes |= LMScrollTouchHorizontal;
     }
-    return axes;
+    return axes ?: LMScrollTouchHoldOnly;
 }
 
 - (BOOL)lumenCanScrollMomentumAtPoint:(NSPoint)windowPoint
 {
-    return [self lumenTouchScrollAxesAtPoint:windowPoint] != 0;
+    NSUInteger axes = [self lumenTouchScrollAxesAtPoint:windowPoint];
+    return (axes & (LMScrollTouchVertical | LMScrollTouchHorizontal)) != 0;
 }
 
 static CGFloat LMApplyScrollerAction(NSScroller *sender, CGFloat offset, CGFloat limit, CGFloat viewport, CGFloat lineStep)

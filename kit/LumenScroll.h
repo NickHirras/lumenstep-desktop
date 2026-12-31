@@ -26,6 +26,12 @@
 - (double)lumenSurfaceDeltaY;
 @end
 
+enum {
+    LMScrollTouchVertical = 1 << 0,
+    LMScrollTouchHorizontal = 1 << 1,
+    LMScrollTouchHoldOnly = 1 << 2,
+};
+
 // Custom non-NSScrollView scrollable surfaces and discrete overlays can
 // participate in or block synthesized coasting at a window coordinate.
 @interface NSView (LMScrollMomentumTarget)
@@ -35,6 +41,7 @@
 - (NSUInteger)lumenTouchScrollAxes;
 // Point-aware variant for collections. A nonzero result defers the press
 // until the finger taps or holds, and anchors scrolling at the start point.
+// Use LMScrollTouchHoldOnly when there is no available scroll axis.
 - (NSUInteger)lumenTouchScrollAxesAtPoint:(NSPoint)windowPoint;
 // Deliver a touchscreen tap on release after ruling out a scroll.
 - (BOOL)lumenDefersTouchClick;

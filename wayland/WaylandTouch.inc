@@ -31,6 +31,7 @@
 - (BOOL)lumenDefersTouchClick;
 - (BOOL)lumenAllowsTouchScroll;
 - (NSUInteger)lumenTouchScrollAxes;
+// An additional bit can opt into holding even with no scrollable axis.
 - (NSUInteger)lumenTouchScrollAxesAtPoint:(NSPoint)windowPoint;
 - (void)lumenTouchDown:(int)touchID point:(NSPoint)pt time:(NSTimeInterval)ts;
 - (void)lumenTouchMoved:(int)touchID point:(NSPoint)pt time:(NSTimeInterval)ts;

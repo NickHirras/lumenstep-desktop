@@ -469,9 +469,7 @@ def main():
         studio = Path('/tmp/Studio')
         desktop.open('Files')
         pump(10, lambda: (window('LumenFiles') or {}).get('active'), 'Files')
-        for i in range(80):
-            (studio / f'Sample {i:02}.txt').write_text('sample')
-        pump(5, lambda: 'Studio, 88 items' in log('Files'), 'the added files')
+        pump(5, lambda: 'Studio, 8 items' in log('Files'), 'the short folder')
         w = window('LumenFiles')
         x, y = w['x'], w['y']
         box = (x + 240, y + 210, x + 435, y + 510)
@@ -502,14 +500,35 @@ def main():
             assert sum(diff.histogram()[16:]) > 1000, f'{label} did not scroll'
             assert count('FilesPress: primary') == presses, f'{label} sent a primary press'
 
-        for key, mode, item, empty in [
+        views = [
             ('1', 'list', (x + 290, y + 368), (x + 200, y + 415)),
             ('2', 'grid', (x + 275, y + 250), (x + 200, y + 415)),
             ('3', 'columns', (x + 280, y + 320), (x + 490, y + 415)),
-        ]:
+        ]
+
+        def switch_view(key, mode):
+            marker = f'FilesView: {mode}'
+            previous = count(marker)
             subprocess.run(['wtype', '-M', 'ctrl', '-k', key, '-m', 'ctrl'], check=True)
-            pump(5, lambda: f'FilesView: {mode}' in log('Files'), mode)
+            pump(5, lambda: count(marker) == previous + 1, mode)
             pump(.4)
+
+        for key, mode, item, _ in views:
+            switch_view(key, mode)
+            presses = count('FilesPress: primary')
+            drops = count('FilesDrop:')
+            drag(item, (item[0], item[1] - 145), held=.20)
+            assert count('FilesPress: primary') == presses, f'{mode} short-folder swipe sent a press'
+            assert count('FilesDrop:') == drops, f'{mode} short-folder swipe moved a file'
+            tap(*item)
+            assert count('FilesPress: primary') == presses + 1, f'{mode} short-folder tap was lost'
+            print(f'Files {mode}: short-folder swipe suppressed and tap delivered', flush=True)
+
+        for i in range(80):
+            (studio / f'Sample {i:02}.txt').write_text('sample')
+        pump(5, lambda: 'Studio, 88 items' in log('Files'), 'the added files')
+        for key, mode, item, empty in views:
+            switch_view(key, mode)
             presses = count('FilesPress: primary')
             finger('down', *item)
             pump(.18)

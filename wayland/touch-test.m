@@ -71,7 +71,7 @@ static unsigned heldUpdates;
 static TouchTestView *fakeWin;
 static NSObject *scrollWin;
 static BOOL zoomEnabled;
-static BOOL collectionScroll;
+static NSUInteger collectionAxes;
 static CGFloat zoomScale = 1;
 static NSPoint zoomPoint, zoomTranslation;
 static NSInteger zoomPhase = -1;
@@ -86,7 +86,7 @@ static CGFloat edgeProgress;
 @implementation ZoomTestView
 - (BOOL)lumenDefersTouchClick { return deferMenu; }
 - (NSUInteger)lumenTouchScrollAxesAtPoint:(NSPoint)point {
-  return collectionScroll && point.x < 150 ? 1 : 0;
+  return point.x < 150 ? collectionAxes : 0;
 }
 - (NSUInteger)lumenTouchScrollAxes { return deferMenu ? 1 : 0; }
 - (NSWindow *)window { return zoomEnabled ? (NSWindow *)scrollWin : [super window]; }
@@ -450,7 +450,7 @@ int main(void) {
   assert([mouseEvents count] == 2);
 
   // The collection keeps a press pending past the usual click delay.
-  collectionScroll = YES;
+  collectionAxes = 1;
   [mouseEvents removeAllObjects];
   touch_listener.down(&cfg, cfg.touch, 40, 7400, surface, 0, wl_fixed_from_int(100), wl_fixed_from_int(200));
   spinRunLoop(0.20);
@@ -471,7 +471,22 @@ int main(void) {
   assert([[mouseEvents objectAtIndex:0] isEqual:@"1:1:100,100"]);
   assert([[mouseEvents objectAtIndex:1] isEqual:@"6:1:180,130"]);
   assert([[mouseEvents objectAtIndex:2] isEqual:@"2:1:180,130"]);
-  collectionScroll = NO;
+  // A collection that fits still reserves dragging for a hold.
+  collectionAxes = 4;
+  [mouseEvents removeAllObjects];
+  touch_listener.down(&cfg, cfg.touch, 44, 9000, surface, 0, wl_fixed_from_int(100), wl_fixed_from_int(200));
+  touch_listener.motion(&cfg, cfg.touch, 9200, 0, wl_fixed_from_int(100), wl_fixed_from_int(170));
+  touch_listener.up(&cfg, cfg.touch, 45, 9300, 0);
+  assert(![mouseEvents count]);
+  touch_listener.down(&cfg, cfg.touch, 46, 9500, surface, 0, wl_fixed_from_int(100), wl_fixed_from_int(200));
+  spinRunLoop(0.58);
+  assert(WLPressSerial(&cfg, &win, &serial) && serial == 46);
+  touch_listener.motion(&cfg, cfg.touch, 10100, 0, wl_fixed_from_int(100), wl_fixed_from_int(170));
+  touch_listener.up(&cfg, cfg.touch, 47, 10150, 0);
+  assert([mouseEvents count] == 3);
+  assert([[mouseEvents objectAtIndex:1] isEqual:@"6:1:100,130"]);
+  assert([[mouseEvents objectAtIndex:2] isEqual:@"2:1:100,130"]);
+  collectionAxes = 0;
   cfg.last_touch_tap_time = 0;
 
   zoomEnabled = YES;
