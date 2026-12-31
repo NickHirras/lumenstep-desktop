@@ -262,6 +262,31 @@ class NativeLayersSleepResumeUnitTests(unittest.TestCase):
             change('Prism')
             self.assertEqual(finish(), {})
 
+    def test_folio_reveals_are_shared_and_fall_back_when_disconnected(self):
+        layers = self._make_layers()
+        layers.sizes = {'left': (600, 400), 'right': (300, 200)}
+        layers.scales = {'left': 1, 'right': 2}
+        layers.send = MagicMock()
+        command = self.desktop.switcher.send_command
+        self.desktop.background = 'Dawn'
+        frame = {(600, 400): b'decoded'}
+        with patch.object(self.nl.motion, 'reduced', return_value=False) as reduced:
+            layers.update_wallpaper(folio=True, origin=(87, 47), prepared=frame, preference='iris')
+            command.assert_called_once_with('folio-reveal iris local 87 47')
+            self.assertEqual(layers.send.call_count, 2)
+            self.assertEqual(layers.send.call_args.kwargs['reveal'], {})
+            self.desktop.wall_crop = (.1, .5, 2)
+            command.return_value = False
+            layers.update_wallpaper(folio=True, prepared=frame, preference='light')
+            self.assertEqual(layers.send.call_args.kwargs['reveal']['effect'], 'light')
+            command.reset_mock()
+            for choice in ('off', 'iris'):
+                reduced.return_value = choice == 'iris'
+                self.desktop.background = choice
+                layers.update_wallpaper(folio=True, prepared=frame, preference=choice)
+                self.assertEqual(layers.send.call_args.kwargs['reveal'], {})
+            command.assert_not_called()
+
     def test_sleep_freeze_monotonic_jump_keeps_helper(self):
         """Reproduces Dec 20 (13.65s s2idle monotonic jump) and Dec 19 (7.7s jump)."""
         layers = self._make_layers()

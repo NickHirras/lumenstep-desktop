@@ -70,6 +70,72 @@ class Folios(unittest.TestCase):
         self.assertNotIn('folio', a.state)
         self.assertFalse((self.root/'lumen-folio').exists())
 
+    def test_studio_copy_edit_active_and_retire(self):
+        from folio import Store
+        owner = self.owner
+        owner.appearance.set_mode('light')
+        state = owner.folio_state
+        base = state['folios'][0]
+        self.assertTrue(base['builtin'])
+        draft = dict(base, name='Apricot', source=base['id'])
+        draft.pop('id')
+        draft['light'] = dict(base['light'], zoom=2, x=.35, y=.75,
+                              treatment='frosted', warmth=.85, translucency=.75)
+        self.action('save', draft)
+        original = state['folioSelected']
+        self.assertNotIn('folio', owner.appearance.state)
+        saved = next(p for p in state['folios'] if p['id'] == original)
+        self.assertFalse(saved['builtin'])
+        self.action('reveal', 'iris')
+        self.action('apply', dict(id=original, x=177, y=205))
+        self.assertEqual(owner.desktop.wall_crop, (.35, .75, 2))
+        args = owner.desktop.layers.update_wallpaper.call_args.kwargs
+        self.assertEqual((args['origin'], args['preference']), ((177, 205), 'iris'))
+        self.assertAlmostEqual(owner.appearance.effective_palette()['dock_fill'][3], .76)
+        self.assertIn('frosted', (self.root/'lumen-folio').read_text())
+        with patch.object(Store, 'delete') as trash:
+            self.action('delete', original)
+            trash.assert_not_called()
+            self.action('save', dict(saved, name='Sunlit'))
+            trash.assert_called_once_with(original)
+        self.assertEqual(owner.appearance.state['folio'], state['folioSelected'])
+        self.assertNotIn(original, [p['id'] for p in state['folios']])
+        self.assertIn('Sunlit', [p['name'] for p in state['folios']])
+
+    def test_rapid_choices_skip_superseded_desktops(self):
+        pending = []
+        owner = self.owner
+        with patch.object(settings.GLib, 'idle_add', lambda fn, *args: pending.append((fn, args))):
+            for name in ('afterglow', 'salt-air', 'letterpress'):
+                self.action('apply', name)
+            self.assertNotIn('folio', owner.appearance.state)
+            while pending:
+                fn, args = pending.pop(0)
+                fn(*args)
+        self.assertEqual(owner.appearance.state['folio'], 'letterpress')
+        owner.desktop.layers.update_wallpaper.assert_called_once()
+
+    def test_shell_materials_keep_panel_legible(self):
+        for mode in ('light', 'dark'):
+            face = self.owner.folio_state['folios'][0][mode]
+            for finish in ('tinted', 'plain', 'frosted'):
+                face.update(treatment=finish, translucency=1, warmth=-1)
+                palette = settings.A.compute_palette(mode, 'FFFFFF', finish == 'tinted', face)
+                alpha = palette['panel_fill'][3]
+                bg = settings.A._mix_rgb((255, 255, 255), palette['panel_rgb'], alpha)
+                self.assertGreaterEqual(settings.A.contrast_ratio(palette['panel_fg'], bg), 4.5)
+                self.assertEqual(palette['dock_fill'][3] == 1, finish == 'plain')
+
+    def test_reveal_preference_is_local(self):
+        self.action('reveal', 'horizon')
+        self.action('reveal', 'bogus')
+        self.action('apply', 'salt-air')
+        config = self.root / 'reveals.json'
+        self.assertTrue(settings.A.save_config(config, self.owner.appearance.state))
+        self.assertEqual(settings.A.load_config(config)['folioReveal'], 'horizon')
+        self.assertEqual(settings.A.sanitize_state({'folioReveal': 1})['folioReveal'], 'surprise')
+        self.assertNotIn('folioReveal', self.owner.appearance.pack)
+
     def test_schedule_and_restore(self):
         a = self.owner.appearance
         a._now_fn = lambda: datetime(2026, 1, 1, 10)

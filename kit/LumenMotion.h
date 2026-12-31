@@ -1,6 +1,27 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 #pragma once
-#import "LumenTokens.h"
+#include "LumenTokens.h"
+
+static inline double LMMotionCubic(double t, double a, double b) {
+    double u = 1 - t;
+    return t * (3 * u * (a * u + b * t) + t * t);
+}
+
+static inline double LMMotionProgress(LMMotionSpec spec, double elapsed) {
+    if (elapsed <= 0) return 0;
+    if (elapsed >= 1) return 1;
+    // Solve x(t) for normalized time, then evaluate y(t). The settle curve
+    // intentionally overshoots, so only clamp the input.
+    double low = 0, high = 1;
+    for (int i = 0; i < 20; i++) {
+        double t = (low + high) / 2;
+        if (LMMotionCubic(t, spec.x1, spec.x2) < elapsed) low = t;
+        else high = t;
+    }
+    return LMMotionCubic((low + high) / 2, spec.y1, spec.y2);
+}
+
+#ifdef __OBJC__
 #import <AppKit/AppKit.h>
 #import <GNUstepGUI/GSDisplayServer.h>
 #include <time.h>
@@ -33,25 +54,6 @@ static inline NSTimeInterval LMMotionNow(void) {
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
     return now.tv_sec + now.tv_nsec / 1e9;
-}
-
-static inline double LMMotionCubic(double t, double a, double b) {
-    double u = 1 - t;
-    return t * (3 * u * (a * u + b * t) + t * t);
-}
-
-static inline double LMMotionProgress(LMMotionSpec spec, double elapsed) {
-    if (elapsed <= 0) return 0;
-    if (elapsed >= 1) return 1;
-    // Solve x(t) for normalized time, then evaluate y(t). The settle curve
-    // intentionally overshoots, so only clamp the input.
-    double low = 0, high = 1;
-    for (int i = 0; i < 20; i++) {
-        double t = (low + high) / 2;
-        if (LMMotionCubic(t, spec.x1, spec.x2) < elapsed) low = t;
-        else high = t;
-    }
-    return LMMotionCubic((low + high) / 2, spec.y1, spec.y2);
 }
 
 static inline void LMMotionStart(LMMotion *motion, double destination,
@@ -426,3 +428,5 @@ static inline void LMDrawLoadingShape(NSRect box, NSColor *fillColor,
     [fillColor setFill];
     [path fill];
 }
+
+#endif /* __OBJC__ */

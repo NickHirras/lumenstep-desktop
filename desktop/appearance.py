@@ -579,7 +579,19 @@ def compute_palette(
         scrollbar_hover = 'rgba(237, 242, 251, 0.44)'
 
     if variant:
-        window_bg = _mix_rgb(window_bg, hex_to_rgb(variant['surface']), .65)
+        warmth = variant.get('warmth', 0)
+        paper = _mix_rgb(hex_to_rgb(variant['surface']), (134, 186, 255) if warmth < 0 else (255, 172, 88),
+                         abs(warmth) * .16)
+        finish = variant.get('treatment', 'tinted')
+        strength = {'plain': .85, 'frosted': .45, 'tinted': .65}[finish]
+        window_bg = _mix_rgb(window_bg, paper, strength)
+        dock_alpha = panel_alpha = 1 if finish == 'plain' else 1 - .32 * variant.get('translucency', .5)
+        panel_rgb = _mix_rgb(panel_rgb, paper, .14)
+        # Test against a white backdrop, the worst case for the light
+        # labels. Keep the requested value in the document.
+        while panel_alpha < 1 and contrast_ratio(
+                panel_fg, _mix_rgb((255, 255, 255), panel_rgb, panel_alpha)) < 4.5:
+            panel_alpha = min(1, panel_alpha + .01)
         fg_primary = ensure_contrast(hex_to_rgb(variant['ink']), window_bg, 7)
         fg_secondary = ensure_contrast(fg_secondary, window_bg, 4.5)
         sidebar_bg = _mix_rgb(sidebar_bg, window_bg, .55)
@@ -1414,11 +1426,15 @@ def default_config_path(config_path: Path | str | None = None) -> Path:
     return root / 'lumenstep-appearance.json'
 
 
+FOLIO_REVEALS = ('surprise', 'light', 'dissolve', 'curtain', 'drift', 'iris', 'horizon', 'off')
+
+
 def default_state() -> dict[str, object]:
     return {
         'mode': DEFAULT_MODE,
         'light_time': DEFAULT_LIGHT_TIME,
         'dark_time': DEFAULT_DARK_TIME,
+        'folioReveal': 'surprise',
         'accent': DEFAULT_ACCENT,
         'tinted': DEFAULT_TINTED,
         'font_family': DEFAULT_FONT_FAMILY,
@@ -1441,6 +1457,8 @@ def sanitize_state(raw: dict | None) -> dict[str, object]:
     state['tinted'] = bool(raw.get('tinted', DEFAULT_TINTED))
     state['font_family'] = sanitize_font_family(raw.get('font_family'))
     state['font_size'] = sanitize_font_size(raw.get('font_size'))
+    if raw.get('folioReveal') in FOLIO_REVEALS:
+        state['folioReveal'] = raw['folioReveal']
     if isinstance(raw.get('folio'), str) and re.fullmatch(r'[a-zA-Z0-9_-]{1,96}', raw['folio']):
         state['folio'] = raw['folio']
         overrides = raw.get('folioOverrides', [])

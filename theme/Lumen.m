@@ -5041,6 +5041,8 @@ static void lmInstallCrashBacktraceOnce(void) {
     for (NSString *key in [NSArray arrayWithObjects:@"font", @"heading", @"surface", @"ink", nil]) {
         if (![[next objectForKey:key] isKindOfClass:[NSString class]]) next = nil;
     }
+    id warmth = [next objectForKey:@"warmth"];
+    if (warmth && (![warmth isKindOfClass:[NSNumber class]] || !(fabs([warmth doubleValue]) <= 1))) next = nil;
     if (next) {
         unsigned paper = 0, ink = 0;
         if (sscanf([[next objectForKey:@"surface"] UTF8String], "#%6x", &paper) == 1 &&

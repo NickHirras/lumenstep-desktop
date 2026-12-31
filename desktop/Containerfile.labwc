@@ -4,17 +4,17 @@
 
 FROM localhost/lumen-labwc-toolchain:latest
 WORKDIR /native
-COPY desktop/tile-geometry.h desktop/app-icons.h kit/LumenTokens.h include/
+COPY desktop/tile-geometry.h desktop/app-icons.h kit/LumenTokens.h kit/LumenMotion.h include/
 COPY desktop/greeter-background.h desktop/arrange.h desktop/session-windows.h desktop/beside.h desktop/window-spring.h \
      desktop/pip-cursor.h desktop/workspaces-ipc.h desktop/overview-gestures.h desktop/tablet-mode.h desktop/screen-edge.h desktop/tablet-pull.h \
-     desktop/fold-input.h desktop/fold-posture.h desktop/protocols/beside.xml src/
+     desktop/fold-input.h desktop/fold-posture.h desktop/folio-reveal.h desktop/protocols/beside.xml src/
 COPY desktop/lumen-vkbd.c /tmp/lumen-vkbd.c
 COPY desktop/greeter-background.patch desktop/arrange.patch desktop/session-windows.patch desktop/beside.patch \
      desktop/window-spring.patch desktop/pip-cursor.patch desktop/workspaces-ipc.patch \
      desktop/overview-gestures.patch desktop/tablet-mode.patch desktop/input.patch desktop/unified.patch \
      desktop/dock.patch desktop/windows.patch desktop/switcher.patch \
      desktop/unresponsive.patch desktop/dock-windows.patch desktop/frames.patch desktop/undock.patch \
-     desktop/shortcuts-inhibit.patch desktop/backend-lost.patch desktop/touch-drag.patch desktop/tablet-dock.patch desktop/touch-divider.patch desktop/screen-edge.patch desktop/tablet-pull.patch desktop/fold-input.patch /tmp/
+     desktop/shortcuts-inhibit.patch desktop/backend-lost.patch desktop/touch-drag.patch desktop/tablet-dock.patch desktop/touch-divider.patch desktop/screen-edge.patch desktop/tablet-pull.patch desktop/fold-input.patch desktop/folio-reveal.patch /tmp/
 RUN tar xzf /labwc-src/labwc.tar.gz --strip-components=1 && \
     patch -p1 < /tmp/input.patch && patch -p1 < /tmp/unified.patch && patch -p1 < /tmp/dock.patch && \
     patch -p1 < /tmp/windows.patch && patch -p1 < /tmp/switcher.patch && patch -p1 < /tmp/unresponsive.patch && \
@@ -30,6 +30,7 @@ RUN tar xzf /labwc-src/labwc.tar.gz --strip-components=1 && \
     patch -p1 < /tmp/touch-drag.patch && patch -p1 < /tmp/tablet-dock.patch && \
     patch -p1 < /tmp/touch-divider.patch && patch -p1 < /tmp/screen-edge.patch && \
     patch -p1 < /tmp/tablet-pull.patch && patch -p1 < /tmp/fold-input.patch && \
+    patch -p1 < /tmp/folio-reveal.patch && \
     meson setup out --prefix=/usr --wrap-mode=nofallback -Dxwayland=disabled -Dicon=disabled -Dsvg=disabled -Dnls=disabled -Dwerror=false && \
     ninja -C out -j 6 && \
     meson setup compat --prefix=/usr --wrap-mode=nofallback -Dxwayland=enabled -Dicon=disabled -Dsvg=disabled -Dnls=disabled -Dwerror=false && \

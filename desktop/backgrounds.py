@@ -28,32 +28,44 @@ EXTENSIONS = {'.jpg', '.jpeg', '.png', '.webp', '.bmp', '.tiff', '.tif', '.svg',
 ERRORS = (GLib.Error, OSError, ValueError, OverflowError, cairo.Error)
 
 
-def render(name, width, height):
+def render(name, width, height, x=.5, y=.5, zoom=1):
+    """Cover each display, keeping the chosen point centered wherever possible."""
     if name in BUILTINS:
-        return wallpaper(width, height, name)
+        image = wallpaper(width, height, name)
+        if zoom == 1:
+            return image
+    else:
+        image = _decode(name, width, height, zoom)
+    surface = cairo.ImageSurface(cairo.FORMAT_RGB24, width, height)
+    ctx = cairo.Context(surface)
+    ctx.set_source_rgb(.07, .14, .32)
+    ctx.paint()
+    w, h = image.get_width(), image.get_height()
+    scale = max(width / w, height / h) * zoom
+    ctx.translate(min(0, max(width - w * scale, width / 2 - x * w * scale)),
+                  min(0, max(height - h * scale, height / 2 - y * h * scale)))
+    ctx.scale(scale, scale)
+    if isinstance(image, cairo.ImageSurface):
+        ctx.set_source_surface(image)
+    else:
+        Gdk.cairo_set_source_pixbuf(ctx, image, 0, 0)
+    ctx.get_source().set_extend(cairo.EXTEND_PAD)
+    ctx.paint()
+    return surface
+
+
+def _decode(name, width, height, zoom):
     if not Path(name).is_file():
         raise ValueError()
     info, w, h = GdkPixbuf.Pixbuf.get_file_info(name)
     if not info or not w or not h or w * h > 100_000_000:
         raise ValueError()
     # Decode so the shorter axis still covers the target crop without upscaling blur.
-    need = max(width / w, height / h)
+    need = max(width / w, height / h) * zoom
     dw = min(w, min(4096, max(width, int(round(w * need)))))
     dh = min(h, min(4096, max(height, int(round(h * need)))))
     image = GdkPixbuf.Pixbuf.new_from_file_at_scale(name, dw, dh, True)
-    image = image.apply_embedded_orientation()
-    surface = cairo.ImageSurface(cairo.FORMAT_RGB24, width, height)
-    ctx = cairo.Context(surface)
-    ctx.set_source_rgb(.07, .14, .32)
-    ctx.paint()
-    w, h = image.get_width(), image.get_height()
-    scale = max(width / w, height / h)
-    ctx.translate((width - w * scale) / 2, (height - h * scale) / 2)
-    ctx.scale(scale, scale)
-    Gdk.cairo_set_source_pixbuf(ctx, image, 0, 0)
-    ctx.get_source().set_extend(cairo.EXTEND_PAD)
-    ctx.paint()
-    return surface
+    return image.apply_embedded_orientation()
 
 
 def thumbnail(name):

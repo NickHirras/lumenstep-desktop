@@ -13,6 +13,18 @@ review and installation, open the new version before trying again. File
 names and display names are independent of identity. Two people can give
 different designs the same name without replacing one another's work.
 
+## Editing in Folio Studio
+
+Duplicate a built-in design to make it your own. Give the copy a name and
+edit each appearance separately. The focal point and zoom determine which
+part of the picture fills each display. The desktop keeps the focal point
+as close to the center as it can without leaving an empty margin.
+
+Local copies retain the included fonts still used by either appearance
+and their notices. Sharing the copy starts with font names only. Moving
+an installed Folio to Trash leaves the original photo and any exported
+files alone.
+
 ## Writing version 1
 
 Use a ZIP archive without an archive comment, encryption or ZIP64. Store
@@ -38,7 +50,11 @@ to include.
     "mono": "GeistMono Nerd Font Mono",
     "tinted": true,
     "x": 0.5,
-    "y": 0.48
+    "y": 0.48,
+    "zoom": 1.25,
+    "warmth": -0.2,
+    "translucency": 0.6,
+    "treatment": "tinted"
   },
   "dark": {
     "wallpaper": "Aurora",
@@ -66,15 +82,24 @@ to include.
 * Use six-digit sRGB colors starting with `#`. The palette supplies seeds
   for desktop colors. Pair darker text with a lighter surface in light mode
   and lighter text with a darker surface in dark mode. The minimum contrast
-  ratio for this pair is 4.5:1. Include every field in each appearance.
+  ratio for this pair is 4.5:1. Include every required field in both appearances.
 * Use font family names up to 96 characters. Use letters, numbers, spaces,
   underscores, periods, plus signs, parentheses or hyphens. Match installed
   fonts on both computers to reproduce the same typography. Missing fonts
   can change how the result looks. A pack never installs fonts system-wide.
-* Set `tinted` to a JSON boolean. The normalized focal point for a reveal
-  runs from 0 to 1, with `x` measured from the left and `y` from the top.
-  Motion preferences, text size and the switching schedule belong to the
-  recipient and stay outside the document.
+* Set `tinted` to a JSON boolean. The focal point runs from 0 to 1,
+  with `x` measured from the left and `y` from the top.
+
+Studio adds four optional fields to each appearance. Older readers ignore
+these fields. Motion preferences, text size and the switching schedule
+belong to the recipient and stay outside the document.
+
+* `zoom` ranges from 1 (fill the display, the default) to 3.
+* `warmth` ranges from −1 (cool) to 1 (warm), with 0 as the neutral default.
+* `translucency` ranges from 0 (opaque) to 1 (most translucent), defaulting to 0.5.
+* `treatment` is `plain`, `frosted` or `tinted`. Plain keeps surfaces opaque.
+  Without this field, `tinted: true` means tinted and `tinted: false` means
+  plain. Set the boolean to false for frosted surfaces.
 
 ## Including fonts
 

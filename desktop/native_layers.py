@@ -61,6 +61,7 @@ class NativeLayers:
         self.sizes = {}
         self.scales = {}
         self.background = desktop.background
+        self.crop = getattr(desktop, 'wall_crop', (.5, .5, 1))
         self.wall_revision = 0
         self.last_reveal = None
         self.pending = None
@@ -343,7 +344,7 @@ class NativeLayers:
     def render(self, output, size, reveal=None):
         revision = self.wall_revision
         generation = self.generation
-        name = self.background
+        name, crop = self.background, self.crop
         scale = self.scales[output]
         pixels = tuple(n * scale for n in size)
 
@@ -351,7 +352,7 @@ class NativeLayers:
             if revision != self.wall_revision:
                 return None  # Skip superseded work still queued on the shared wallpaper worker.
             try:
-                image = backgrounds.render(name, *pixels)
+                image = backgrounds.render(name, *pixels, *crop)
             except Exception as error:  # Whatever is in the file, the desktop has a wallpaper.
                 print('Could not show the wallpaper:', type(error).__name__, error, flush=True)
                 image = wallpaper(*pixels, False)
@@ -369,12 +370,25 @@ class NativeLayers:
         job = self.desktop.wall_pool.submit(asset)
         job.add_done_callback(lambda job: GLib.idle_add(ready, job))
 
-    def update_wallpaper(self, x=None, y=None, automatic=False):
+    def prepare_folio(self):
+        # Snapshot geometry on the main loop. Decode once per distinct pixel
+        # size on the wallpaper worker before asking for the old desktop.
+        sizes = {tuple(n * self.scales[key] for n in size) for key, size in self.sizes.items()}
+
+        def prepare(face):
+            return {pixels: png(backgrounds.render(face['wallpaper'], *pixels,
+                                                   face['x'], face['y'], face.get('zoom', 1)))
+                    for pixels in sizes}
+        return prepare
+
+    def update_wallpaper(self, x=None, y=None, automatic=False, *, folio=False,
+                         origin=None, prepared=None, animate=True, preference='surprise'):
         # Choose once for the entire desktop. A modeset or a new output calls
         # render directly and never replays a reveal. Reject late A → B → A jobs.
         name = self.desktop.background
         reveal = None
-        if self.background != name and not motion.reduced():
+        crop = getattr(self.desktop, 'wall_crop', (.5, .5, 1))
+        if (folio or self.background != name) and animate and preference != 'off' and not motion.reduced():
             sunrise = name in ('Dawn', 'Dusk')
             effects = {
                 'Dawn': ('light', 'dissolve', 'horizon'),
@@ -386,14 +400,32 @@ class NativeLayers:
                 'Prism': ('iris', 'curtain', 'light'),
                 'Obsidian': ('iris', 'curtain', 'dissolve'),
             }.get(name, ('light', 'dissolve', 'curtain', 'iris', 'horizon', 'drift'))
-            effect = 'dissolve' if automatic else random.choice([k for k in effects if k != self.last_reveal])
+            if automatic:
+                effect = 'dissolve'
+            elif preference == 'surprise':
+                effect = random.choice([k for k in effects if k != self.last_reveal])
+            else:
+                effect = preference
             self.last_reveal = effect
             reveal = dict(effect=effect, x=(.8125 if sunrise else .5) if x is None else x,
                           y=(.395 if sunrise else .5) if y is None else y)
-        self.background = name
+            switcher = getattr(self.desktop, 'switcher', None)
+            if folio and switcher:
+                anchor = 'local %d %d' % origin if origin and effect == 'iris' else 'auto'
+                if switcher.send_command(f'folio-reveal {effect} {anchor}'):
+                    reveal = None  # The compositor owns the entire transition.
+        if self.background == name and self.crop == crop:
+            return
+        self.background, self.crop = name, crop
         self.wall_revision += 1
         for output, size in self.sizes.items():
-            self.render(output, size, reveal)
+            scale = self.scales[output]
+            pixels = tuple(n * scale for n in size)
+            if prepared and pixels in prepared:
+                self.send('wallpaper', prepared[pixels], output=output, width=size[0], height=size[1],
+                          scale=scale, reveal=reveal or {})
+            else:
+                self.render(output, size, reveal)
         self._sync_overlays()
 
     def dock(self):

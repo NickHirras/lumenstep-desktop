@@ -269,7 +269,7 @@ static const Destination destinations[]={
     {5,@"fontSize",@"Text size",@"font larger smaller bigger system desktop"},
     {5,@"terminalFont",@"Terminal font",@"monospace nerd"},
     {5,@"terminalSize",@"Terminal size",@"font text"},
-    {4,@"folio.choose",@"Folio",@"theme pack themes install share customize create from picture"},
+    {4,@"folio.choose",@"Folio",@"theme pack themes install share customize create from picture studio palette transitions reveal"},
     {4,@"browse",@"Wallpaper",@"desktop picture pictures backgrounds gallery browse dusk dawn aurora dunes fjord canopy prism obsidian"},
     {7,@"widgets.enabled",@"Show widgets on desktop",@"desktop widgets"},
     {7,@"widgets.browse",@"Browse Widgets…",@"gallery add desktop widgets"},
@@ -2258,7 +2258,10 @@ static NSString *refusalReason(NSString *result, NSString *unavailable) {
     UsersAvatarGallery *userGallery;
     NSString *folioChoice, *folioImport;
     NSMutableDictionary *folioEdit;
-    int folioRevision;
+    int folioRevision, folioPage;
+    LMSegments *folioTabs;
+    BOOL folioMenu;
+    NSString *folioPicker;
     BOOL folioDark, folioRequested, folioSharing, folioPermission;
     WallpaperHeroRow *wallpaperHero;
     LMPeakMeter *sourceMeter;
@@ -2310,7 +2313,9 @@ static NSString *refusalReason(NSString *result, NSString *unavailable) {
 - (void)send:(NSString *)key value:(id)value;
 - (void)send:(NSString *)key value:(id)value from:(NSString *)control;
 - (void)act:(NSControl *)sender key:(NSString *)key;
+- (void)sample:(NSString *)sample face:(NSString *)face size:(int)size;
 - (void)folioAction:(NSString *)key control:(NSControl *)sender;
+- (void)editFolioDark:(BOOL)dark focus:(NSPoint)point;
 - (void)folioUpdate:(NSString *)key value:(id)value;
 - (void)placeNotes;
 - (NSString *)wallpaper;
@@ -4332,53 +4337,7 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
 - (NSString *)accessibilityLabel { return [self command]; }
 @end
 
-// Two specimens share the asynchronous thumbnail reader with the wallpaper row.
-@interface FolioSample : WallpaperHeroRow {
-    NSDictionary *style;
-    NSString *label;
-}
-- (void)show:(NSDictionary *)variant label:(NSString *)title scale:(CGFloat)s rtl:(BOOL)mirror;
-@end
-@implementation FolioSample
-- (void)dealloc { [style release]; [label release]; [super dealloc]; }
-- (void)show:(NSDictionary *)variant label:(NSString *)title scale:(CGFloat)s rtl:(BOOL)mirror {
-    [style autorelease]; style=[variant copy];
-    [label autorelease]; label=[title copy];
-    [self configure:field(style,@"preview") ?: text(style,@"wallpaper") button:nil scale:s rtl:mirror];
-    [self setToolTip:[NSString stringWithFormat:@"%@, %@, %@, %@",title,
-        wallpaperDisplayTitle(text(style,@"wallpaper")),text(style,@"font"),text(style,@"accent")]];
-}
-- (NSString *)accessibilityLabel { return [self toolTip]; }
-- (NSString *)accessibilityRole { return NSAccessibilityImageRole; }
-- (void)drawRect:(NSRect)dirty {
-    NSRect b=[self bounds];
-    NSColor *paper=LMColorFromHex(text(style,@"surface")) ?: LMRawColor(LMPaletteCurrent().controlBg);
-    NSColor *ink=LMColorFromHex(text(style,@"ink")) ?: LMColorInk();
-    NSColor *accent=LMColorFromHex(text(style,@"accent")) ?: LMRawColor(LMPaletteCurrent().accentFill);
-    [NSGraphicsContext saveGraphicsState];
-    [[NSBezierPath bezierPathWithRoundedRect:b xRadius:LMRadiusPlate yRadius:LMRadiusPlate] addClip];
-    [accent setFill]; NSRectFill(b);
-    NSSize sz=[previewImage size];
-    if (sz.width>0 && sz.height>0) {
-        CGFloat k=MAX(NSWidth(b)/sz.width,NSHeight(b)/sz.height);
-        NSRect dest=NSMakeRect((NSWidth(b)-sz.width*k)/2,(NSHeight(b)-sz.height*k)/2,sz.width*k,sz.height*k);
-        [previewImage drawInRect:dest fromRect:NSZeroRect operation:NSCompositeSourceOver fraction:1 respectFlipped:YES hints:nil];
-    }
-    NSFont *font=[[NSFontManager sharedFontManager] fontWithFamily:text(style,@"heading") traits:0
-        weight:6 size:LMTypeHeadingSize*textScale] ?: LMFont(LMTypeHeadingSize*textScale,YES);
-    CGFloat h=ceil([font defaultLineHeightForFont]);
-    NSRect card=NSMakeRect(LMSpace3,NSHeight(b)-h-LMSpace6-LMSpace4,
-        MIN(NSWidth(b)-2*LMSpace3,MAX(NSWidth(b)*.55,ceil([font widthOfString:label])+2*LMSpace3)),h+LMSpace6+LMSpace1);
-    card=LMLogicalRect(b,card,rtl);
-    [paper setFill]; [[NSBezierPath bezierPathWithRoundedRect:card xRadius:LMRadiusControl yRadius:LMRadiusControl] fill];
-    NSDictionary *a=[NSDictionary dictionaryWithObjectsAndKeys:font,NSFontAttributeName,ink,NSForegroundColorAttributeName,nil];
-    [LMFit(label,NSWidth(card)-2*LMSpace2,a) drawAtPoint:NSMakePoint(NSMinX(card)+LMSpace2,NSMinY(card)+LMSpace1) withAttributes:a];
-    [accent setFill];
-    [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(NSMinX(card)+LMSpace2,NSMaxY(card)-LMSpace4,
-        NSWidth(card)-2*LMSpace2,LMSpace2) xRadius:LMSpace1 yRadius:LMSpace1] fill];
-    [NSGraphicsContext restoreGraphicsState];
-}
-@end
+#include "NativeFolioPreview.inc"
 
 @implementation SettingsView
 - (BOOL)canReverse:(NSString *)key { return !sheet && !pairingSheet && !decision && number(state,key); }
@@ -4546,6 +4505,10 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
         // the page scrolled, so that a tab long enough to scroll cannot change the answer.
         CGFloat narrowest=w-[NSScroller scrollerWidth];
         BOOL asMenu=LMFormWidth(narrowest,LMPageInset(narrowest))<[actionsTabs minimumSingleLineWidth];
+        if (page==4 && folioEdit && folioTabs && !folioImport && visibleCount) {
+            BOOL menu=LMFormWidth(narrowest,LMPageInset(narrowest))<[folioTabs minimumSingleLineWidth];
+            if (menu!=folioMenu) { folioMenu=menu; [self performSelector:@selector(render) withObject:nil afterDelay:0]; }
+        }
         if (page==17 && visibleCount && asMenu!=actionsTabsAsMenu) {
             actionsTabsAsMenu=asMenu;
             [self performSelector:@selector(render) withObject:nil afterDelay:0];
@@ -5108,7 +5071,7 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
     [image unlockFocus];
     [button setImage:image]; [button setImagePosition:NSImageLeft];
     [button setToolTip:[NSString stringWithFormat:@"Choose a custom accent color (%@)",LMHexFromColor(color)]];
-    if (accentPanel && ![LMHexFromColor([accentPanel color]) isEqual:LMHexFromColor(color)]) {
+    if (accentPanel && !folioPicker && ![LMHexFromColor([accentPanel color]) isEqual:LMHexFromColor(color)]) {
         syncingAccent=YES;
         [accentPanel setColor:color];
         syncingAccent=NO;
@@ -5119,6 +5082,13 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
     NSColor *color=[accentPanel color];
     NSString *hex=LMHexFromColor(color);
     if (!hex) return;
+    if (folioPicker) {
+        if (folioEdit) {
+            [field(controls,[@"folio.field." stringByAppendingString:folioPicker]) setStringValue:hex];
+            [self folioUpdate:folioPicker value:hex];
+        }
+        return;
+    }
     [custom setStringValue:hex]; [custom setTag:1];
     [self showAccent:color onButton:[controls objectForKey:@"picker"]];
 }
@@ -5126,15 +5096,17 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
     NSNotificationCenter *center=[NSNotificationCenter defaultCenter];
     [center removeObserver:self name:NSColorPanelColorDidChangeNotification object:accentPanel];
     [center removeObserver:self name:NSWindowWillCloseNotification object:accentPanel];
-    accentPanel=nil;
+    accentPanel=nil; [folioPicker release]; folioPicker=nil;
 }
 - (void)chooseAccent {
-    [[self window] makeFirstResponder:[controls objectForKey:@"picker"]];
+    NSString *button=folioPicker ? [@"folio.well." stringByAppendingString:folioPicker] : @"picker";
+    [[self window] makeFirstResponder:[controls objectForKey:button]];
     if (!accentPanel) {
         accentPanel=[NSColorPanel sharedColorPanel];
         [accentPanel setShowsAlpha:NO];
         [accentPanel setMode:NSWheelModeColorPanel];
-        [accentPanel setColor:LMColorFromHex([custom stringValue]) ?: LMColorFromHex(text(state,@"accent"))];
+        NSTextField *source=folioPicker ? field(controls,[@"folio.field." stringByAppendingString:folioPicker]) : custom;
+        [accentPanel setColor:LMColorFromHex([source stringValue]) ?: LMColorFromHex(text(state,@"accent")) ?: LMColorAccent()];
         NSNotificationCenter *center=[NSNotificationCenter defaultCenter];
         [center addObserver:self selector:@selector(accentChanged:) name:NSColorPanelColorDidChangeNotification object:accentPanel];
         [center addObserver:self selector:@selector(accentClosed:) name:NSWindowWillCloseNotification object:accentPanel];
@@ -5681,7 +5653,11 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
             [self answer:[NSString stringWithFormat:@"Enter a whole number from %d to %d.",(int)[slider minValue],(int)[slider maxValue]] error:YES];
             [self focusControl:sender]; return;
         }
-        [sender setTag:0]; [self send:key value:[NSNumber numberWithInt:value]]; return;
+        [sender setTag:0];
+        if ([key hasPrefix:@"folio."]) {
+            [slider setIntValue:value]; [self folioAction:key control:slider]; return;
+        }
+        [self send:key value:[NSNumber numberWithInt:value]]; return;
     }
     if ([key isEqual:@"accountPicker"]) {
         NSArray *accounts=field(field(state,@"online"),@"accounts");
@@ -9261,6 +9237,8 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
             break;
         case 4: {
             if (browsing) { [self backgrounds]; break; }
+            [self syncFolio];
+            if (folioEdit && !folioImport) { [self folios]; break; }
             NSButton *browseBtn=[self button:@"Browse…" key:@"browse"];
             NSString *current=[self wallpaper];
             for (NSDictionary *pack in field(state,@"folios")) {

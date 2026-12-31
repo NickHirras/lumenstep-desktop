@@ -54,6 +54,54 @@ class Folios(unittest.TestCase):
             self.two.install(self.path, reviewed['id'])
         self.assertEqual(len(self.two.list()), 5)
 
+    def test_studio_editions(self):
+        original = self.one.get('afterglow')
+        copy = self.one.save(dict(original, name='Morning'), source='afterglow')
+        copy['light'].update(x=.9, y=.15, zoom=2.75, treatment='frosted', warmth=-.25, translucency=.75)
+        copy['dark'].update(treatment='plain', warmth=1, translucency=0, zoom=3)
+        edited = self.one.save(dict(copy, name='Evening'), source=copy['id'])
+        self.assertNotEqual(copy['id'], edited['id'])
+        self.assertEqual(self.one.get(copy['id'])['name'], 'Morning')
+        self.assertFalse(edited['light']['tinted'])
+        self.one.export(edited['id'], self.path)
+        self.assertEqual(self.two.install(self.path), edited)
+        with self.assertRaises(ValueError):
+            self.one.save(dict(copy, name=''), source=copy['id'])
+        self.assertEqual(self.one.get(copy['id'])['light'], original['light'])
+
+    def test_legacy_defaults_keep_identity(self):
+        import hashlib
+        pack = self.one.get('afterglow')
+        del pack['id']
+        pack['version'] = 1
+        for mode in SCHEMES:
+            for field in ('zoom', 'warmth', 'translucency', 'treatment'):
+                del pack[mode][field]
+        pack['dark']['tinted'] = False
+        manifest = json.dumps(pack, sort_keys=True, separators=(',', ':')).encode()
+        with zipfile.ZipFile(self.path, 'w') as z:
+            z.writestr('manifest.json', manifest)
+        installed = self.one.install(self.path)
+        self.assertEqual(installed['id'], hashlib.sha256(manifest).hexdigest())
+        self.assertEqual(installed['light']['treatment'], 'tinted')
+        self.assertEqual(installed['dark']['treatment'], 'plain')
+        self.assertEqual(installed['dark']['zoom'], 1)
+
+    def test_delete_to_private_trash(self):
+        import os
+        import subprocess
+        for key in ('afterglow', '..', '.preview', [], None):
+            with self.assertRaises(ValueError):
+                self.one.delete(key)
+        copy = self.one.save(self.one.get('afterglow'))
+        # GLib caches XDG directories, so start with a fresh, disposable home.
+        subprocess.run([sys.executable, '-B', '-c',
+                        'import sys, folio; folio.Store(sys.argv[1]).delete(sys.argv[2])',
+                        str(self.one.root), copy['id']], check=True, cwd=Path(__file__).parent,
+                       env=dict(os.environ, HOME=str(self.root), XDG_DATA_HOME=str(self.root/'data')))
+        self.assertEqual(len(self.one.list()), 5)
+        self.assertTrue((self.root/'data/Trash/files'/copy['id']/'manifest.json').is_file())
+
     def test_picture(self):
         from PIL import Image, PngImagePlugin
         path = self.root / 'photograph.png'
@@ -94,7 +142,9 @@ class Folios(unittest.TestCase):
         for change in (dict(wallpaper='/etc/passwd'), dict(wallpaper='../wall.png'),
                        dict(font='x";}'), dict(accent='red'), dict(x=float('nan')),
                        dict(y=-1), dict(ink='#F3FAF9'), dict(surface='#001122', ink='#FFFFFF'),
-                       dict(tinted='false'), dict(wallpaper='artwork/light.png')):
+                       dict(tinted='false'), dict(wallpaper='artwork/light.png'),
+                       dict(zoom=True), dict(zoom=.99), dict(zoom=3.01), dict(warmth=float('nan')),
+                       dict(warmth=-2), dict(translucency=1.1), dict(treatment='unknown')):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 with zipfile.ZipFile(self.path, 'w') as z:
                     pack = dict(manifest, light=dict(manifest['light'], **change))
@@ -164,6 +214,11 @@ class Folios(unittest.TestCase):
             activate_fonts(None)
             self.assertEqual(available(), '')
         # No implicit redistribution of received fonts.
+        renamed = self.two.save(dict(incoming, name='Renamed'), source=incoming['id'])
+        self.assertEqual((self.two.font_folder(renamed) / '0.ttf').read_bytes(), font.read_bytes())
+        self.assertEqual((self.two.root / renamed['id'] / 'licenses/fonts.txt').read_bytes(), terms.read_bytes())
+        renamed['light']['heading'] = 'Inter'
+        self.assertNotIn('fonts', self.two.save(renamed, source=renamed['id']))
         self.two.export(incoming['id'], self.path)
         with zipfile.ZipFile(self.path) as z:
             self.assertEqual(z.namelist(), ['manifest.json'])

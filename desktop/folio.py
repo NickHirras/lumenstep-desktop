@@ -25,11 +25,12 @@ MAX_TERMS = 128 * 1024
 TERMS = 'licenses/fonts.txt'
 DEFAULT_FONT = 'Google Sans Flex'
 DEFAULT_MONO = 'GeistMono Nerd Font Mono'
+STUDIO_DEFAULTS = dict(zoom=1, warmth=0, translucency=.5, treatment='tinted')
 
 
 def _variant(wallpaper, accent, surface, ink, font=DEFAULT_FONT, heading=None, x=.5, y=.5):
     return dict(wallpaper=wallpaper, accent=accent, surface=surface, ink=ink, font=font,
-                heading=heading or font, mono=DEFAULT_MONO, tinted=True, x=x, y=y)
+                heading=heading or font, mono=DEFAULT_MONO, tinted=True, x=x, y=y, **STUDIO_DEFAULTS)
 
 
 def _collection():
@@ -106,7 +107,7 @@ def _validate(pack, local=False):
         item = pack.get(mode)
         if not isinstance(item, dict):
             raise ValueError('Include both light and dark appearance.')
-        if not local and not base[mode].keys() <= item.keys():
+        if not local and base[mode].keys() - STUDIO_DEFAULTS.keys() - item.keys():
             raise ValueError('Include a complete palette, artwork and fonts in each appearance.')
         style = {k: item.get(k, v) for k, v in base[mode].items()}
         if 'heading' not in item:
@@ -125,11 +126,17 @@ def _validate(pack, local=False):
         light, dark = (surface, ink) if mode == 'light' else (ink, surface)
         if (light + .05) / (dark + .05) < 4.5:
             raise ValueError('Use dark text on light surfaces and light text on dark surfaces with 4.5:1 contrast.')
-        for key in ('x', 'y'):
-            if type(style[key]) not in (float, int) or not 0 <= style[key] <= 1:
-                raise ValueError('Choose a focal point inside the picture.')
+        for key, low, high in (('x', 0, 1), ('y', 0, 1), ('zoom', 1, 3),
+                               ('warmth', -1, 1), ('translucency', 0, 1)):
+            if type(style[key]) not in (float, int) or not low <= style[key] <= high:
+                raise ValueError('Check the picture crop and surface settings.')
         if type(style['tinted']) is not bool:
             raise ValueError('Choose whether to tint surfaces.')
+        if 'treatment' not in item:
+            style['treatment'] = 'tinted' if style['tinted'] else 'plain'
+        if style['treatment'] not in ('plain', 'frosted', 'tinted'):
+            raise ValueError('Choose a surface treatment.')
+        style['tinted'] = style['treatment'] == 'tinted'
         art = style['wallpaper']
         if not isinstance(art, str) or (art not in WALLPAPERS and not (
                 Path(art).is_absolute() if local else art == f'artwork/{mode}.png')):
@@ -277,7 +284,15 @@ def _unpack(path):
 
 
 def _encoded(pack):
-    return json.dumps(pack, sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode()
+    # Preserve the content IDs of existing version 1 documents on reimport.
+    manifest = pack.copy()
+    for mode in SCHEMES:
+        style = manifest[mode] = pack[mode].copy()
+        defaults = dict(STUDIO_DEFAULTS, treatment='tinted' if style['tinted'] else 'plain')
+        for key, default in defaults.items():
+            if style[key] == default:
+                del style[key]
+    return json.dumps(manifest, sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode()
 
 
 def _resolve(pack, folder):
@@ -337,16 +352,40 @@ class Store:
                 stage.rename(folder)
         return _resolve(pack, folder)
 
-    def save(self, pack):
+    def save(self, pack, source=None):
+        """Stage a new edition. Keep the original until Settings commits the change."""
         clean = _validate(pack, local=True)
-        images = {}
+        files = {}
+        if source is not None:
+            original = self.get(source)
+            families = {clean[m][role] for m in SCHEMES for role in ('font', 'heading', 'mono')}
+            kept = [(face, name) for face, name in zip(original.get('fonts', []), _font_names(original))
+                    if face['family'] in families]
+            if kept:
+                folder = self.root / source
+                clean['fonts'] = [face for face, _ in kept]
+                files.update(_font_files(clean, [_read(folder / name, MAX_FONT) for _, name in kept],
+                                         _read(folder / TERMS, MAX_TERMS)))
         for mode in SCHEMES:
             art = clean[mode]['wallpaper']
             if art not in WALLPAPERS:
                 name = f'artwork/{mode}.png'
-                images[name] = _png(_read(art, MAX_IMAGE), local=True)
+                files[name] = _png(_read(art, MAX_IMAGE), local=True)
                 clean[mode]['wallpaper'] = name
-        return self._store(clean, images)
+        return self._store(clean, files)
+
+    def delete(self, id):
+        from gi.repository import Gio, GLib
+        if not isinstance(id, str) or not re.fullmatch('[0-9a-f]{64}', id):
+            raise ValueError('Choose an installed Folio.')
+        folder = self.root / id
+        if folder.is_symlink():
+            raise ValueError('The Folio changed. Open it again.')
+        self.get(id)
+        try:
+            Gio.File.new_for_path(str(folder)).trash(None)
+        except GLib.Error as exc:
+            raise OSError('Could not move this Folio to Trash.') from exc
 
     def preview(self, path):
         return Store(self.root / '.preview')._store(*_unpack(path))

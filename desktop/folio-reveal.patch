@@ -1,0 +1,93 @@
+--- a/include/labwc.h
++++ b/include/labwc.h
+@@ -415,7 +415,14 @@
+ 
+ #define LAB_NR_LAYERS (4)
+ 
++void folio_reveal(struct server *server, const char *args);
++void folio_cancel(struct server *server);
++void folio_finish(struct output *output);
++bool folio_build_frame(struct output *output, struct wlr_output_state *state);
++void folio_schedule_frame(struct output *output);
++
+ struct output {
++	struct folio_frame *folio;
+ 	struct wl_list link; /* server.outputs */
+ 	struct server *server;
+ 	struct wlr_output *wlr_output;
+--- a/src/view.c
++++ b/src/view.c
+@@ -2910,4 +2910,5 @@
+ }
+ 
+ #include "window-spring.h"
++#include "folio-reveal.h"
+ #include "pip-cursor.h"
+--- a/src/osd.c
++++ b/src/osd.c
+@@ -650,6 +650,10 @@
+ 	int offset = 0;
+ 	unsigned serial;
+ 	int index;
++	if (!strncmp(line, "folio-reveal ", 13)) {
++		folio_reveal(server, line + 13);
++		return;
++	}
+ 	if (sscanf(line, "tile_rtl %d", &index) == 1) {
+ 		tile_rtl = index != 0;
+ 		return;
+--- a/src/common/scene-helpers.c
++++ b/src/common/scene-helpers.c
+@@ -101,7 +101,7 @@
+ 		return true;
+ 	}
+ 
+-	if (!wlr_scene_output_build_state(scene_output, state, NULL)) {
++	if (!folio_build_frame(output, state)) {
+ 		wlr_log(WLR_ERROR, "Failed to build output state for %s",
+ 			wlr_output->name);
+ 		return false;
+@@ -128,6 +128,7 @@
+ 		committed = wlr_output_commit_state(wlr_output, state);
+ 	}
+ 	if (committed) {
++		folio_schedule_frame(output);
+ 		if (state == &output->pending) {
+ 			wlr_output_state_finish(&output->pending);
+ 			wlr_output_state_init(&output->pending);
+--- a/src/output.c
++++ b/src/output.c
+@@ -171,6 +171,7 @@
+ {
+ 	struct output *output = wl_container_of(listener, output, destroy);
+ 	struct seat *seat = &output->server->seat;
++	folio_finish(output);
+ 	lumen_output_leaving(output);
+ 	regions_evacuate_output(output);
+ 	regions_destroy(seat, &output->regions);
+@@ -676,6 +677,7 @@
+ 					head->state.x, head->state.y);
+ 			}
+ 		} else if (was_in_layout) {
++			folio_finish(output);
+ 			lumen_output_leaving(output);
+ 			regions_evacuate_output(output);
+ 
+@@ -849,6 +851,7 @@
+ static void
+ do_output_layout_change(struct server *server)
+ {
++	folio_cancel(server);
+ 	if (!server->pending_output_layout_change) {
+ 		struct wlr_output_configuration_v1 *config =
+ 			create_output_config(server);
+--- a/src/session-lock.c
++++ b/src/session-lock.c
+@@ -351,6 +351,7 @@
+ 	wl_signal_add(&lock->events.destroy, &manager->lock_destroy);
+ 
+ 	tile_reset();
++	folio_cancel(manager->server);
+ 	lumen_overview_on_lock(manager->server);
+ 	manager->locked = true;
+ 	manager->lock = lock;

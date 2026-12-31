@@ -510,7 +510,11 @@ static inline LMPalette LMResolvePalette(LMAppearance app, NSDictionary *folio) 
     p.border = LM_ROLE(Rule);
     if (folio) {
         unsigned paper = [[folio objectForKey:@"paperRGB"] unsignedIntValue];
-        p.windowBg = LMMixHex(p.windowBg, paper, .65);
+        double warmth = [[folio objectForKey:@"warmth"] doubleValue];
+        paper = LMMixHex(paper, warmth < 0 ? 0x86baff : 0xffac58, fabs(warmth) * .16);
+        NSString *finish = [folio objectForKey:@"treatment"];
+        double strength = [finish isEqual:@"plain"] ? .85 : [finish isEqual:@"frosted"] ? .45 : .65;
+        p.windowBg = LMMixHex(p.windowBg, paper, strength);
         p.sidebarBg = LMMixHex(p.sidebarBg, paper, .55);
         p.headerBg = LMMixHex(p.headerBg, paper, .55);
         p.controlBg = LMMixHex(p.controlBg, paper, .35);

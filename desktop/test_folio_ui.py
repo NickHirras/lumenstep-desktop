@@ -16,6 +16,7 @@ from settings_ui_driver import OUT, Driver, appearance, page
 
 packs = Store(Path('/tmp/folios')).list()
 for pack in packs:
+    pack['builtin'] = True
     for side in ('light', 'dark'):
         variant = pack[side]
         name = variant['wallpaper']
@@ -39,7 +40,10 @@ try:
     d.resize(970, 1000)
     d.shot('folio-light')
     assert 'Customize…' in d.names(), d.names()
-    assert d.click('folio.apply') == [['folio.apply', packs[0]['id']]], d.last
+    x, y, *_ = d.frame('folio.sample.light')
+    assert d.click('folio.apply') == [['folio.apply', dict(id=packs[0]['id'], x=x, y=y)]], d.last
+    assert not d.click('folio.reveal')
+    assert d.press('End', 'Return') == [['folio.reveal', 'off']], d.last
     assert not d.click('folio.share')
     assert 'Share Names Only…' in d.names(), d.names()
     assert not d.click('folio.permission')
@@ -69,6 +73,32 @@ try:
     push()
     d.shot('folio-edit')
     assert 'Summer light' in d.typed(), d.typed()
+    assert not d.click('folio.field.ink')
+    d.key('ctrl+a')
+    d.type('#FFF7F1')
+    assert any('Below 4.5' in label for label in d.names()), d.names()
+    d.key('ctrl+a')
+    d.type('#37224F')
+    assert any('Meets 4.5' in label for label in d.names()), d.names()
+    assert not d.click('folio.well.accent')
+    picker = d.xdo('search', '--onlyvisible', '--name', '^Colors$').split()[-1]
+    d.xdo('windowfocus', picker, 'mousemove', '--window', picker, '115', '166', 'click', '1')
+    d.xdo('windowfocus', d.window)
+    assert not d.click('folio.sample.dark')
+    assert not d.click('folio.sample.light')
+    assert not d.click('folio.section', -d.frame('folio.section')[2] // 5)
+    assert not d.click('folio.sample.light', -50)
+    assert not d.click('exact.folio.zoom')
+    d.key('ctrl+a')
+    d.type('145')
+    assert not d.press('Return')
+    d.shot('folio-crop')
+    assert not d.click('folio.section')
+    assert not d.click('exact.folio.warmth')
+    d.key('ctrl+a')
+    d.key('minus', '3', '5')
+    assert not d.press('Return')
+    d.shot('folio-material')
     for _ in range(22):
         d.key('Tab')
         if 'Save Folio' in d.focus():
@@ -78,16 +108,48 @@ try:
     assert saved[0] == 'folio.save' and saved[1]['name'] == 'Summer light', saved
     assert 'preview' not in saved[1]['light'] and 'id' not in saved[1]
     assert saved[1]['dark']['accent'] == packs[0]['dark']['accent']
+    assert saved[1]['light']['ink'] == '#37224F'
+    assert saved[1]['light']['accent'] != packs[0]['light']['accent']
+    assert saved[1]['light']['warmth'] == -.35
+    assert saved[1]['light']['zoom'] == 1.45
+    assert saved[1]['light']['x'] < .5
     saved_pack = Store(Path('/tmp/folios')).save(saved[1])
     assert saved_pack['name'] == 'Summer light'
-    push(folioRevision=2, folioDraft=packs[1], folioImport='/tmp/salt.lumenfolio')
+    for side in ('light', 'dark'):
+        face = saved_pack[side]
+        face['preview'] = f"/tmp/{face['wallpaper']}.png"
+    packs.append(saved_pack)
+    push(folioRevision=2, folioSelected=saved_pack['id'])
+    assert 'Move to Trash' in d.names()
+    assert not d.click('folio.duplicate')
+    duplicate, = d.click('folio.save')
+    assert duplicate[1]['source'] == saved_pack['id'] and 'id' not in duplicate[1]
+    assert not d.click('folio.cancel')
+    assert not d.click('folio.edit')
+    d.key('ctrl+a')
+    d.type('Rosemary')
+    changed, = d.click('folio.save')
+    assert changed[1]['id'] == saved_pack['id'] and changed[1]['name'] == 'Rosemary'
+    assert not d.click('folio.cancel')
+    push(folioRevision=3, folioSelected=saved_pack['id'], folioActive=saved_pack['id'])
+    assert not d.click('folio.delete')
+    assert not d.click('folio.edit')
+    assert 'Save & Apply' in d.names(), d.names()
+    d.resize(390, 1160)
+    d.shot('folio-studio-compact')
+    d.resize(970, 1000)
+    assert not d.click('folio.cancel')
+    push(folioRevision=4, folioSelected=saved_pack['id'])
+    assert d.click('folio.delete') == [['folio.delete', saved_pack['id']]]
+    push(folioRevision=5, folioDraft=packs[1], folioImport='/tmp/salt.lumenfolio')
     d.goto('folio')
     d.shot('folio-install')
     assert d.click('folio.install') == [['folio.install', '/tmp/salt.lumenfolio']], d.last
     appearance('dark')
-    push(folioRevision=3, folioSelected=packs[1]['id'], mode='dark')
+    push(folioRevision=6, folioSelected=packs[1]['id'], mode='dark', folioScheme='dark')
     d.shot('folio-dark')
-    assert d.click('folio.apply') == [['folio.apply', packs[1]['id']]], d.last
+    x, y, *_ = d.frame('folio.sample.dark')
+    assert d.click('folio.apply') == [['folio.apply', dict(id=packs[1]['id'], x=x, y=y)]], d.last
     d.resize(400, 800)
     d.goto('folio')
     d.shot('folio-compact')

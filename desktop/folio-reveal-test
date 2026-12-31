@@ -1,0 +1,33 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Real compositor with a private seat, scaled second output and live test clients.
+set -euo pipefail
+if [[ ${1:-} == session ]]; then
+    [[ -f /run/.containerenv && ${WLR_BACKENDS:-} == headless && ${XDG_RUNTIME_DIR:-} == /tmp/runtime ]] || exit 2
+    trap '"$COMPOSITOR" --exit' EXIT
+    wlr-randr --output HEADLESS-1 --custom-mode 960x640 --pos 0,0 \
+        --output HEADLESS-2 --custom-mode 1000x750 --scale 1.25 --pos 960,0
+    python3 -Bu /desktop/test_folio_reveal.py
+    touch /out/passed
+    exit
+fi
+cd "$(dirname "$0")/.."
+for mode in native xwayland; do
+    out=$PWD/build/folio-reveal-$mode
+    mkdir -p "$out"
+    rm -f "$out/passed"
+    flags=()
+    if [[ -n ${LUMEN_LABWC_DIR:-} ]]; then
+        flags+=(-v "$LUMEN_LABWC_DIR/labwc-$mode:/opt/lumen/labwc-$mode:ro")
+    fi
+    podman run --rm --init --network=none --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+        "${flags[@]}" -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime \
+        -e WLR_RENDERER=pixman -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=2 \
+        -e COMPOSITOR=/opt/lumen/labwc-$mode -e LUMEN_SESSION=1 -e NO_AT_BRIDGE=1 \
+        -v "$PWD/desktop:/desktop:ro" -v "$out:/out" "${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}" bash -ec '
+        mkdir -m700 "$XDG_RUNTIME_DIR"
+        python3 /desktop/decorations.py
+        LD_LIBRARY_PATH=/opt/lumen timeout 40 dbus-run-session -- "$COMPOSITOR" -C /desktop/config \
+            -S "bash /desktop/folio-reveal-test session" 2>/out/labwc.log'
+    test -f "$out/passed" || { tail -30 "$out/labwc.log"; exit 1; }
+done

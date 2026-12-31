@@ -136,7 +136,13 @@ Press **Super**, search for **System Settings** or **Preferences**, and press **
 
 In **System Settings → Appearance**, preview **Afterglow**, **Salt Air**, **Letterpress**, **Conservatory** or **Ultraviolet**. Each Folio pairs a light and a dark desktop. **Apply** uses the current mode and keeps your automatic schedule, text size and motion preference. Changes you make afterwards to your wallpaper, accent, tint or fonts take precedence until you apply a Folio again.
 
-Choose **Customize…** to make a copy, or **From Picture…** to start with colors taken from a photo. Edit each appearance, give the pair a name, then choose **Save Folio** and **Apply**. Choose **Share…** to save a [portable .lumenfolio file](docs/folio-format.md). The recipient can open it in Files or choose **Install…** in Appearance to review both versions. Pictures travel with the file. **Share Names Only…** lets the receiving computer match fonts by name. If you have permission to redistribute a font, turn on **I have permission to share these font files** and choose the files and their copyright and license notices. Included fonts follow the active Folio in your LumenStep session.
+Choose **Customize…** to make a copy, or **From Picture…** to start with colors taken from a photo. In **Folio Studio**, select the light or dark miniature to edit it. Pick colors or type hex values and check the text contrast as you work. In **Picture**, click the detail to keep in view and adjust Zoom. **Material** changes the warmth of windows and the translucency of the Dock and menu bar. Give the pair a name, then choose **Save Folio** and **Apply**.
+
+**Transition** lets you choose First Light, Dissolve, Curtain, Drift, Iris or Horizon. **Surprise Me** picks a different effect each time. **Off** and Reduce Motion skip reveals. Scheduled switches use a dissolve when motion is enabled.
+
+Use **Edit…** to rename or change an installed Folio. **Save & Apply** updates the one in use. **Duplicate…** makes a separate copy. To remove the active Folio, apply another one first, then select the old one and choose **Move to Trash**.
+
+Choose **Share…** to save a [portable .lumenfolio file](docs/folio-format.md). The recipient can open it in Files or choose **Install…** in Appearance to review both versions. Pictures travel with the file. **Share Names Only…** lets the receiving computer match fonts by name. If you have permission to redistribute a font, turn on **I have permission to share these font files** and choose the files and their copyright and license notices. Included fonts follow the active Folio in your LumenStep session.
 
 ### Wallpapers
 

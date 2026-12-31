@@ -51,6 +51,26 @@ class BackgroundTests(unittest.TestCase):
         self.sample.write_to_png(str(path))
         return str(path)
 
+    def test_folio_crop(self):
+        from PIL import Image
+        path = self.root/'grid.png'
+        grid = Image.new('RGB', (200, 100))
+        grid.putdata([(x, y, 255) for y in range(100) for x in range(200)])
+        grid.save(path)
+        for x, y, zoom, expected in ((.5, .5, 1, (100, 50)), (0, 0, 1, (50, 50)),
+                                     (1, 1, 1, (150, 50)), (0, 0, 2, (25, 25)),
+                                     (1, 1, 2, (175, 75)), (.6, .3, 2, (120, 30))):
+            with self.subTest(x=x, y=y, zoom=zoom):
+                surface = render(str(path), 100, 100, x, y, zoom)
+                pix = backgrounds.Gdk.pixbuf_get_from_surface(surface, 50, 50, 1, 1)
+                r, g, b = pix.get_pixels()[:3]
+                self.assertAlmostEqual(r, expected[0], delta=1)
+                self.assertAlmostEqual(g, expected[1], delta=1)
+                self.assertEqual(b, 255)
+        left = render('Dawn', 250, 100, x=0, zoom=2)
+        right = render('Dawn', 250, 100, x=1, zoom=2)
+        self.assertNotEqual(bytes(left.get_data()), bytes(right.get_data()))
+
     def test_a_damaged_wallpaper_never_keeps_the_desktop_from_starting(self):
         """The desktop draws it at each sign-in, so whatever is in the file has to end in a picture."""
         from native_layers import NativeLayers
@@ -79,7 +99,8 @@ class BackgroundTests(unittest.TestCase):
         for name in (*files, 'folder.png', 'pipe.png', 'gone.png'):
             with self.subTest(name), ThreadPoolExecutor(1) as pool, redirect_stdout(StringIO()):
                 layers = SimpleNamespace(generation=1, wall_revision=0, background=str(self.root/name), scales={'A': 1},
-                                         sizes={'A': (320, 200)}, send=MagicMock(), _on_helper_failed=MagicMock())
+                                         sizes={'A': (320, 200)}, crop=(.5, .5, 1), send=MagicMock(),
+                                         _on_helper_failed=MagicMock())
                 layers.desktop = SimpleNamespace(layers=layers, wall_pool=pool)
                 with patch('native_layers.GLib.idle_add', side_effect=lambda ready, job: ready(job)):
                     NativeLayers.render(layers, 'A', (320, 200))
