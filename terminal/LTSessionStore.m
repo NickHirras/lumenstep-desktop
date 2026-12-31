@@ -152,7 +152,7 @@ static NSString *encodedName(NSString *name) {
         @";", @"set", @"-g", @"history-limit", @"10000",
         @";", @"set", @"-g", @"set-titles", @"on",
         @";", @"set", @"-g", @"set-titles-string",
-            @"#{?#{==:#{pane_title},#{host}},#{pane_current_command} — #{pane_current_path},#{pane_title}}",
+            @"#{?#{!=:#{pane_title},#{host}},#{pane_title},#{?#{&&:#{==:#{pane_current_command},ssh},#{m:file*,#{pane_path}}},#{pane_path},#{pane_current_command} — #{pane_current_path}}}",
         @";", @"set", @"-g", @"update-environment",
             @"DISPLAY WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR SSH_AUTH_SOCK SSH_AGENT_PID "
             "SSH_CONNECTION XAUTHORITY XDG_CURRENT_DESKTOP XDG_CONFIG_HOME XDG_DATA_DIRS XDG_SESSION_TYPE "

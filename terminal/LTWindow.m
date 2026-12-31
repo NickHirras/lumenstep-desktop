@@ -283,6 +283,7 @@ static NSView *ltBuildPaneTree(NSArray *panes, NSRange range, NSDictionary *tree
     [terminalView release];
     [title release];
     [containerName release];
+    [remoteName release];
     [super dealloc];
 }
 
@@ -295,6 +296,7 @@ static NSView *ltBuildPaneTree(NSArray *panes, NSRange range, NSDictionary *tree
     exited = [view hasExited];
     elevated = [view isElevated];
     [self setContainerName:[view containerName]];
+    [self setRemoteName:[view remoteName]];
 }
 
 - (NSView *)rootView {
@@ -310,13 +312,25 @@ static NSView *ltBuildPaneTree(NSArray *panes, NSRange range, NSDictionary *tree
 }
 
 - (NSString *)title { return title; }
+- (NSString *)windowTitle {
+    if (!exited) {
+        NSString *place = remoteName ?: containerName;
+        if (place && ![title isEqual:place] &&
+            ![title isEqual:[@"Finished · " stringByAppendingString:place]]) {
+            return [NSString stringWithFormat:@"%@ · %@", place, title];
+        }
+    }
+    return title;
+}
 - (NSString *)displayTitle {
     NSUInteger panes = [[self allTerminalViews] count];
     NSString *state = exited ? @"Exited · " : elevated ? @"Elevated · " : @"";
-    // A tab that is called like its container already says so. The number and the end of the title, such as the
+    // A tab that is called like its place already says so. The number and the end of the title, such as the
     // folder, stay readable when the rest is cut.
-    if (containerName && !exited && ![title isEqual:containerName])
-        state = [state stringByAppendingFormat:@"%@ · ", containerName];
+    NSString *place = remoteName ?: containerName;
+    if (place && !exited && ![title isEqual:place] &&
+        ![title isEqual:[@"Finished · " stringByAppendingString:place]])
+        state = [state stringByAppendingFormat:@"%@ · ", place];
     NSString *suffix = panes > 1 ? [NSString stringWithFormat:@" · %lu panes",(unsigned long)panes] : @"";
     return [NSString stringWithFormat:@"%lu  %@%@%@",(unsigned long)tabNumber,state,title,suffix];
 }
@@ -338,6 +352,12 @@ static NSView *ltBuildPaneTree(NSArray *panes, NSRange range, NSDictionary *tree
     if (name == containerName) return;
     [containerName release];
     containerName = [name copy];
+}
+- (NSString *)remoteName { return remoteName; }
+- (void)setRemoteName:(NSString *)name {
+    if (name == remoteName) return;
+    [remoteName release];
+    remoteName = [name copy];
 }
 - (NSUInteger)tabNumber { return tabNumber; }
 
@@ -933,7 +953,7 @@ static NSView *ltFirstOverlayIn(NSView *parent) {
 - (void)syncChromeAndTitle {
     LTTerminalTab *active = [self activeTab];
     if (active && [tabs count] > 0) {
-        NSString *t = [active title];
+        NSString *t = [active windowTitle];
         if ([window isVisible] && [t length] > 0 && ![t isEqual:ltWindowTitle()]) {
             [window setTitle:[NSString stringWithFormat:@"%@ — %@", t, ltWindowTitle()]];
         } else {
@@ -983,6 +1003,7 @@ static NSView *ltFirstOverlayIn(NSView *parent) {
     [nc addObserver:self selector:@selector(terminalDidExit:) name:LTTerminalDidExit object:view];
     [nc addObserver:self selector:@selector(terminalElevatedDidChange:) name:LTTerminalElevatedDidChange object:view];
     [nc addObserver:self selector:@selector(terminalContainerDidChange:) name:LTTerminalContainerDidChange object:view];
+    [nc addObserver:self selector:@selector(terminalRemoteDidChange:) name:LTTerminalRemoteDidChange object:view];
 }
 
 - (void)terminalTitleDidChange:(NSNotification *)note {
@@ -1021,6 +1042,8 @@ static NSView *ltFirstOverlayIn(NSView *parent) {
             [tab setExited:YES];
             [tab setElevated:NO];
             [tab setContainerName:nil];
+            [tab setRemoteName:nil];
+            [tab setTitle:[view terminalTitle]];
             if (ltTestLogging()) {
                 NSLog(@"LumenTerminal: exited tab=%lu title=<%@>", (unsigned long)i, [tab title]);
             }
@@ -1064,6 +1087,21 @@ static NSView *ltFirstOverlayIn(NSView *parent) {
                   (unsigned long)[tabs indexOfObjectIdenticalTo:tab], [tab containerName] ?: @"");
         }
         // The Tabs menu names it too.
+        [self syncChromeAndTitle];
+        return;
+    }
+}
+
+- (void)terminalRemoteDidChange:(NSNotification *)note {
+    LTTerminalView *view = [note object];
+    for (LTTerminalTab *tab in tabs) {
+        if ([tab terminalView] != view) continue;
+        [tab setRemoteName:[view remoteName]];
+        [tab setTitle:[view terminalTitle]];
+        if (ltTestLogging()) {
+            NSLog(@"LumenTerminal: remote tab=%lu remote=<%@>",
+                  (unsigned long)[tabs indexOfObjectIdenticalTo:tab], [tab remoteName] ?: @"");
+        }
         [self syncChromeAndTitle];
         return;
     }

@@ -92,6 +92,11 @@ int main(void) {
     assert([fit10 sizeWithAttributes:attrs].width <= 56.5);
     assert([fit11 sizeWithAttributes:attrs].width <= 56.5);
 
+    // Terminal remote/container path titles preserve the full host prefix instead of "2 z16… · project"
+    NSString *fitRemote = LMFitTabLabel(@"2 z16 · /home/nick/project", 145.0, attrs);
+    assert([fitRemote hasPrefix:@"2 z16 · "] && [fitRemote hasSuffix:@"project"]);
+    assert([fitRemote containsString:@"…"] && [fitRemote sizeWithAttributes:attrs].width <= 145.5);
+
     // Pre-truncated scratch prose never double-ellipsizes ("By…o…") and keeps leading words
     NSString *scratch = @"By default Linux doesn't record continuo…";
     NSString *fitScratch = LMFitTabLabel(scratch, 88.0, attrs);

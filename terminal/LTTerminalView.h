@@ -10,6 +10,7 @@ extern NSString *const LTTerminalTitleDidChange;
 extern NSString *const LTTerminalDidExit;
 extern NSString *const LTTerminalElevatedDidChange;
 extern NSString *const LTTerminalContainerDidChange;
+extern NSString *const LTTerminalRemoteDidChange;
 extern NSString *const LTConfirmMultilinePasteKey;
 
 @class LTSession;
@@ -17,6 +18,7 @@ extern NSString *const LTConfirmMultilinePasteKey;
 @interface LTTerminalView : NSView {
     LTSession *session;
     NSString *sessionID, *sessionHost, *customName, *defaultTitle, *initialDirectory, *startedContainer;
+    NSString *lastRemoteOscTitle, *staleRemoteOscTitle;
     pid_t panePid, jobGroup;
     NSTimeInterval jobStart, modeCheckedAt;
     BOOL jobFinished, paneAlternate, paneMouse, autoCloseOnCleanExit;
@@ -132,6 +134,9 @@ extern NSString *const LTConfirmMultilinePasteKey;
 // The container the foreground program is in, by its id, and as a person sees it. Nil outside of one.
 - (NSString *)containerID;
 - (NSString *)containerName;
+// The SSH destination of a managed or foreground SSH session, and its display name (host or user@host).
+- (NSString *)remoteHost;
+- (NSString *)remoteName;
 - (void)copy:(id)sender;
 - (void)paste:(id)sender;
 - (void)selectAll:(id)sender;

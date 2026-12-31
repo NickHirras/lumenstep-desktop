@@ -1031,14 +1031,30 @@ static inline NSString *LMTabLabelFitStructured(NSString *raw, CGFloat width,
     NSUInteger len = [s length];
     if (len < 4) return nil;
 
+    NSUInteger ordEnd = 0;
+    while (ordEnd < len && ordEnd < 4) {
+        unichar ch = [s characterAtIndex:ordEnd];
+        if (ch >= '0' && ch <= '9') ordEnd++;
+        else break;
+    }
+    BOOL hasOrd = (ordEnd > 0 && ordEnd < len && [s characterAtIndex:ordEnd] == ' ');
+
     // 1. Explicit " · <context>" disambiguator (front-heavy stem + preserved suffix).
+    // Skip for Terminal ordinal titles whose context carries a path or " — " separator
+    // so host/container names keep their full prefix in Branch 2 below.
     NSRange midDot = [s rangeOfString:@" · " options:NSBackwardsSearch];
-    if (midDot.location != NSNotFound && midDot.location > 0 && NSMaxRange(midDot) < len) {
+    NSString *midCtx = (midDot.location != NSNotFound && NSMaxRange(midDot) < len)
+        ? [s substringFromIndex:NSMaxRange(midDot)]
+        : nil;
+    BOOL isOrdPathContext = hasOrd && midCtx &&
+        ([midCtx rangeOfString:@"/"].location != NSNotFound ||
+         [midCtx rangeOfString:@" — "].location != NSNotFound);
+    if (!isOrdPathContext && midDot.location != NSNotFound && midDot.location > 0 && NSMaxRange(midDot) < len) {
         NSString *stem = [s substringToIndex:midDot.location];
         NSString *tail = [s substringFromIndex:midDot.location];
         CGFloat avail = width - ellW;
         if ([tail sizeWithAttributes:attrs].width > avail * 0.52) {
-            NSString *ctx = [s substringFromIndex:NSMaxRange(midDot)];
+            NSString *ctx = midCtx;
             NSString *lastComp = [ctx lastPathComponent];
             if ([lastComp length] && ![lastComp isEqual:ctx]) {
                 tail = [@" · " stringByAppendingString:lastComp];
@@ -1059,13 +1075,6 @@ static inline NSString *LMTabLabelFitStructured(NSString *raw, CGFloat width,
     }
 
     // 2. Terminal ordinal/host/path titles ("7  nick@z16: ~/Work/terminal", "a/b/c").
-    NSUInteger ordEnd = 0;
-    while (ordEnd < len && ordEnd < 4) {
-        unichar ch = [s characterAtIndex:ordEnd];
-        if (ch >= '0' && ch <= '9') ordEnd++;
-        else break;
-    }
-    BOOL hasOrd = (ordEnd > 0 && ordEnd < len && [s characterAtIndex:ordEnd] == ' ');
     BOOL hasPath = ([s rangeOfString:@"/"].location != NSNotFound);
     BOOL isTerminalStyle = !strippedProse && (hasPath ||
         (hasOrd && ([s rangeOfString:@" — "].location != NSNotFound ||

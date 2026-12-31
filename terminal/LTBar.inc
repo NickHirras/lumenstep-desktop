@@ -88,7 +88,8 @@ typedef enum {
     LTTabStatusRunning = 0,
     LTTabStatusElevated = 1,
     LTTabStatusExited = 2,
-    LTTabStatusContainer = 3
+    LTTabStatusContainer = 3,
+    LTTabStatusRemote = 4
 } LTTabStatusKind;
 
 @class LTTabButton;
@@ -185,8 +186,9 @@ typedef enum {
 }
 - (LTTabStatusKind)currentStatusKind {
     if ([item hasExited]) return LTTabStatusExited;
-    // Elevated matters more. The label still names the container.
+    // Elevated matters more. The label still names the remote host or container.
     if ([item isElevated]) return LTTabStatusElevated;
+    if ([item remoteName]) return LTTabStatusRemote;
     if ([item containerName]) return LTTabStatusContainer;
     return LTTabStatusRunning;
 }
@@ -380,8 +382,9 @@ typedef enum {
         [facePath stroke];
     }
 
-    // Expressive status indicator: green circle (running), box (in a container), red
-    // rounded square (elevated), open ring (exited), with active tonal halo and press physics.
+    // Expressive status indicator: green circle (running), globe (remote host), box
+    // (in a container), red rounded square (elevated), open ring (exited), with active
+    // tonal halo and press physics.
     CGFloat leadSlot = 18.0;
     CGFloat trailPad = round((CGFloat)LMSpace3 * ltScale());
     BOOL hasClose = close && ![close isHidden];
@@ -404,7 +407,8 @@ typedef enum {
         ? (marked ? palette.mutedStrong : palette.outline)
         : ((statusKind == LTTabStatusElevated) ? palette.critical : palette.success);
 
-    if (statusKind != LTTabStatusExited && statusKind != LTTabStatusContainer && haloProgress > 0.01) {
+    if (statusKind != LTTabStatusExited && statusKind != LTTabStatusContainer &&
+        statusKind != LTTabStatusRemote && haloProgress > 0.01) {
         CGFloat haloSize = 13.0 * glyphScale;
         NSRect haloRect = NSMakeRect(cx - haloSize * 0.5, cy - haloSize * 0.5, haloSize, haloSize);
         CGFloat haloAlpha = (statusKind == LTTabStatusElevated ? 0.20 : 0.16) * haloProgress;
@@ -423,6 +427,10 @@ typedef enum {
         [ring setLineWidth:1.5];
         [LMRawColor(dotHex) setStroke];
         [ring stroke];
+    } else if (statusKind == LTTabStatusRemote) {
+        CGFloat side = 13.0 * glyphScale;
+        LMDrawIcon(LMIconGlobe, NSMakeRect(cx - side * 0.5, cy - side * 0.5, side, side),
+                   LMRawColor(palette.accentText), isRTL);
     } else if (statusKind == LTTabStatusContainer) {
         // As large as the halo of the other marks.
         CGFloat side = 13.0 * glyphScale;
@@ -960,7 +968,9 @@ typedef enum {
         [button->close setTextScale:scale];
         [button setFont:LMFont(LMTypeLabelSize * scale, NO)];
         NSString *status = [item hasExited] ? @"exited" : [item isElevated] ? @"elevated" : @"running";
-        if ([item containerName]) status = [NSString stringWithFormat:@"%@in container %@",
+        if (![item hasExited] && [item remoteName]) status = [NSString stringWithFormat:@"%@on %@",
+            [item isElevated] ? @"elevated, " : @"", [item remoteName]];
+        else if (![item hasExited] && [item containerName]) status = [NSString stringWithFormat:@"%@in container %@",
             [item isElevated] ? @"elevated, " : @"", [item containerName]];
         NSString *name = [NSString stringWithFormat:@"%@, %@, tab %ld of %ld", [item displayTitle],
             status, (long)i + 1, (long)count];

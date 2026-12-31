@@ -25,6 +25,7 @@
 
 #include <ctype.h>
 #include <math.h>
+#include <pwd.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -35,6 +36,7 @@ NSString *const LTTerminalTitleDidChange = @"LTTerminalTitleDidChange";
 NSString *const LTTerminalDidExit = @"LTTerminalDidExit";
 NSString *const LTTerminalElevatedDidChange = @"LTTerminalElevatedDidChange";
 NSString *const LTTerminalContainerDidChange = @"LTTerminalContainerDidChange";
+NSString *const LTTerminalRemoteDidChange = @"LTTerminalRemoteDidChange";
 NSString *const LTConfirmMultilinePasteKey = @"LTConfirmMultilinePaste";
 
 static const NSUInteger LTDefaultMaxScrollback = 10000;
@@ -573,6 +575,8 @@ static BOOL lt_is_word_codepoint(uint32_t cp) {
     [defaultTitle release];
     [initialDirectory release];
     [startedContainer release];
+    [lastRemoteOscTitle release];
+    [staleRemoteOscTitle release];
     [regularFont release];
     [boldFont release];
     [italicFont release];
@@ -658,6 +662,11 @@ static BOOL persistentSessions;
     if ([self containerID]) {
         [state setObject:[self containerID] forKey:@"container"];
         [state setObject:[self containerName] forKey:@"container_name"];
+    }
+    NSString *remoteName = [self remoteName];
+    if ([remoteName length]) {
+        [state setObject:[self remoteHost] forKey:@"remote_host"];
+        [state setObject:remoteName forKey:@"remote_name"];
     }
     return state;
 }
@@ -881,11 +890,117 @@ static BOOL persistentSessions;
     [self setNeedsDisplay:YES];
 }
 
+static NSString *ltLocalUserName(void) {
+    struct passwd *pw = getpwuid(getuid());
+    if (pw && pw->pw_name && pw->pw_name[0] != '\0') {
+        return [NSString stringWithUTF8String:pw->pw_name];
+    }
+    const char *envUser = getenv("USER");
+    if (envUser && envUser[0] != '\0') {
+        return [NSString stringWithUTF8String:envUser];
+    }
+    return nil;
+}
+
+static NSString *ltLocalHostName(void) {
+    char buf[256];
+    if (gethostname(buf, sizeof(buf) - 1) != 0) return nil;
+    buf[sizeof(buf) - 1] = '\0';
+    NSString *host = [NSString stringWithUTF8String:buf];
+    return [host length] ? [host lowercaseString] : nil;
+}
+
+static BOOL ltHostsMatch(NSString *a, NSString *b) {
+    if (![a length] || ![b length]) return NO;
+    NSString *la = [a lowercaseString];
+    NSString *lb = [b lowercaseString];
+    return [la isEqualToString:lb] ||
+           [la hasPrefix:[lb stringByAppendingString:@"."]] ||
+           [lb hasPrefix:[la stringByAppendingString:@"."]];
+}
+
+static BOOL ltIsLocalShellTitle(NSString *raw, NSString *localCwd) {
+    NSRange sep = [raw rangeOfString:@" — "];
+    if (sep.location == NSNotFound || sep.location == 0 || NSMaxRange(sep) >= [raw length]) return NO;
+    NSString *cmd = [raw substringToIndex:sep.location];
+    NSString *path = [raw substringFromIndex:NSMaxRange(sep)];
+    static NSArray *shells = nil;
+    if (!shells) {
+        shells = [[NSArray arrayWithObjects:@"bash", @"zsh", @"fish", @"sh", @"dash", @"ksh", nil] retain];
+    }
+    if (![shells containsObject:cmd]) return NO;
+    return [localCwd length] && [path isEqualToString:localCwd];
+}
+
+static NSString *ltStripRedundantRemotePrefix(NSString *raw, NSString *remote, NSString *localUser) {
+    NSRange sep = [raw rangeOfString:@": "];
+    BOOL requirePath = NO;
+    if (sep.location == NSNotFound) {
+        sep = [raw rangeOfString:@":"];
+        requirePath = YES;
+    }
+    if (sep.location == NSNotFound || sep.location == 0 || NSMaxRange(sep) >= [raw length]) {
+        return raw;
+    }
+    NSCharacterSet *ws = [NSCharacterSet whitespaceAndNewlineCharacterSet];
+    NSString *prefix = [[raw substringToIndex:sep.location] stringByTrimmingCharactersInSet:ws];
+    NSString *rest = [[raw substringFromIndex:NSMaxRange(sep)] stringByTrimmingCharactersInSet:ws];
+    if (![prefix length] || ![rest length]) return raw;
+    if (requirePath) {
+        if ([prefix rangeOfCharacterFromSet:ws].location != NSNotFound) return raw;
+        if (![rest hasPrefix:@"~"] && ![rest hasPrefix:@"/"]) return raw;
+    }
+    NSString *prefixName = [LTSession remoteDisplayNameForTarget:prefix localUser:localUser];
+    if (![prefixName length]) return raw;
+    BOOL same = ([prefixName caseInsensitiveCompare:remote] == NSOrderedSame) ||
+        ([prefixName rangeOfString:@"@"].location == NSNotFound &&
+         [remote rangeOfString:@"@"].location == NSNotFound &&
+         ltHostsMatch(prefixName, remote));
+    return same ? rest : raw;
+}
+
 - (NSString *)terminalTitle {
-    NSString *title = [session terminalTitle] ?: @"Terminal";
-    if ([defaultTitle length] && [title isEqualToString:@"Terminal"]) title = defaultTitle;
-    if ([sessionHost length]) title = sessionHost;
-    if ([customName length]) title = customName;
+    NSString *raw = [session terminalTitle] ?: @"Terminal";
+    NSString *title = raw;
+    NSString *remoteTarget = [sessionHost length] ? sessionHost : [session remoteHost];
+    NSString *localUser = ltLocalUserName();
+    NSString *remote = [remoteTarget length]
+        ? [LTSession remoteDisplayNameForTarget:remoteTarget localUser:localUser]
+        : nil;
+    if ([customName length]) {
+        title = customName;
+    } else if ([remote length]) {
+        NSString *targetHost = [LTSession remoteHostOnlyForTarget:remoteTarget];
+        if ([raw length] >= 7 &&
+            [[raw substringToIndex:7] caseInsensitiveCompare:@"file://"] == NSOrderedSame) {
+            NSString *oscHost = nil;
+            NSString *oscDir = nil;
+            if ([LTSession parseOsc7URL:raw outHost:&oscHost outDirectory:&oscDir]) {
+                BOOL stale = staleRemoteOscTitle &&
+                    [raw isEqualToString:staleRemoteOscTitle] &&
+                    [oscHost length] && [targetHost length] &&
+                    !ltHostsMatch(oscHost, targetHost);
+                title = (!stale && [oscDir length]) ? oscDir : remote;
+            } else {
+                title = remote;
+            }
+        } else if ([raw isEqualToString:@"Terminal"] || [raw isEqualToString:@"ssh"] ||
+                   (![sessionHost length] && ([raw hasPrefix:@"ssh — "] ||
+                                              ltIsLocalShellTitle(raw, [self workingDirectory])))) {
+            NSString *oscHost = [session osc7Host];
+            NSString *oscDir = [session osc7Directory];
+            NSString *localHost = ltLocalHostName();
+            if ([oscDir length] && [oscHost length] && !ltHostsMatch(oscHost, localHost)) {
+                title = oscDir;
+            } else {
+                title = remote;
+            }
+        } else {
+            title = ltStripRedundantRemotePrefix(raw, remote, localUser);
+        }
+    } else if ([defaultTitle length] && [raw isEqualToString:@"Terminal"]) {
+        title = defaultTitle;
+    }
     return jobFinished ? [@"Finished · " stringByAppendingString:title] : title;
 }
 
@@ -901,6 +1016,18 @@ static BOOL persistentSessions;
 - (NSString *)containerName {
     NSString *container = [session containerID];
     return container ? LTContainerDisplayName([session containerName], container) : nil;
+}
+
+- (NSString *)remoteHost {
+    if ([self hasExited]) return nil;
+    if ([sessionHost length]) return sessionHost;
+    return [session remoteHost];
+}
+
+- (NSString *)remoteName {
+    NSString *target = [self remoteHost];
+    if (![target length]) return nil;
+    return [LTSession remoteDisplayNameForTarget:target localUser:ltLocalUserName()];
 }
 
 - (void)showProblem:(NSString *)message title:(NSString *)title {
@@ -1765,8 +1892,17 @@ static BOOL persistentSessions;
 }
 
 - (void)terminalSession:(LTSession *)s didChangeTitle:(NSString *)title {
-    (void)s;
-    (void)title;
+    if (title && [title length] >= 7 &&
+        [[title substringToIndex:7] caseInsensitiveCompare:@"file://"] == NSOrderedSame) {
+        if ([s remoteHost] || [sessionHost length]) {
+            [lastRemoteOscTitle release];
+            lastRemoteOscTitle = [title copy];
+        }
+        if (staleRemoteOscTitle && ![title isEqualToString:staleRemoteOscTitle]) {
+            [staleRemoteOscTitle release];
+            staleRemoteOscTitle = nil;
+        }
+    }
     [[NSNotificationCenter defaultCenter] postNotificationName:LTTerminalTitleDidChange
                                                         object:self];
 }
@@ -1805,6 +1941,21 @@ static BOOL persistentSessions;
 - (void)terminalSessionDidChangeContainer:(LTSession *)s {
     (void)s;
     [[NSNotificationCenter defaultCenter] postNotificationName:LTTerminalContainerDidChange
+                                                        object:self];
+}
+
+- (void)terminalSessionDidChangeRemote:(LTSession *)s {
+    if (![s remoteHost]) {
+        NSString *current = [s terminalTitle];
+        NSString *stale = (current && [current length] >= 7 &&
+            [[current substringToIndex:7] caseInsensitiveCompare:@"file://"] == NSOrderedSame)
+            ? current : lastRemoteOscTitle;
+        if (stale != staleRemoteOscTitle && ![stale isEqual:staleRemoteOscTitle]) {
+            [staleRemoteOscTitle release];
+            staleRemoteOscTitle = [stale copy];
+        }
+    }
+    [[NSNotificationCenter defaultCenter] postNotificationName:LTTerminalRemoteDidChange
                                                         object:self];
 }
 

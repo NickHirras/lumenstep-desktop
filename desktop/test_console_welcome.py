@@ -87,6 +87,43 @@ class WelcomeTests(unittest.TestCase):
                                       env={'PATH': os.defpath, 'HOME': '/nonexistent', **env})
                 self.assertEqual((done.returncode, done.stdout, done.stderr), (0, 'ok\n', ''))
 
+    def test_ssh_bash_osc7_hook_emits_encoded_paths_and_clears_on_exit(self):
+        import pty
+        hook = Path(__file__).with_name('lumenstep-welcome.sh')
+        self.assertEqual(subprocess.run(['sh', '-n', str(hook)], capture_output=True).returncode, 0)
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp, 'my dir', 'café')
+            target.mkdir(parents=True)
+            for initial_pc in ('PROMPT_COMMAND="true"', 'PROMPT_COMMAND=(true)'):
+                with self.subTest(initial_pc=initial_pc):
+                    master, slave = pty.openpty()
+                    env = {'PATH': os.defpath, 'HOME': tmp, 'SSH_TTY': '/dev/pts/0',
+                           'TERM': 'tmux-256color', 'HOSTNAME': 'z16', 'PS1': '$ '}
+                    proc = subprocess.Popen(['bash', '--noprofile', '--norc', '-i'],
+                                            stdin=slave, stdout=slave, stderr=slave,
+                                            env=env, start_new_session=True)
+                    os.close(slave)
+                    script = (f'{initial_pc}\n. "{hook}"\n. "{hook}"\n'
+                              f'cd "{target}"\nfalse\necho status=$?\nexit\n')
+                    os.write(master, script.encode('utf-8'))
+                    chunks = []
+                    while True:
+                        try:
+                            chunk = os.read(master, 4096)
+                            if not chunk:
+                                break
+                            chunks.append(chunk)
+                        except OSError:
+                            break
+                    os.close(master)
+                    self.assertEqual(proc.wait(timeout=5), 0)
+                    raw = b''.join(chunks)
+                    osc7 = [part.split(b'\x07', 1)[0] for part in raw.split(b'\x1b]7;')[1:] if b'\x07' in part]
+                    expected = f'file://z16{tmp}/my%20dir/caf%C3%A9'.encode('ascii')
+                    self.assertIn(expected, osc7)
+                    self.assertEqual(osc7[-1], b'')
+                    self.assertIn(b'status=1', raw)
+
 
 if __name__ == '__main__':
     unittest.main()

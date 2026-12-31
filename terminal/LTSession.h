@@ -28,6 +28,7 @@ typedef enum {
 - (void)terminalSession:(LTSession *)session didChangeAltScreen:(BOOL)altScreen;
 - (void)terminalSession:(LTSession *)session didChangeElevated:(BOOL)elevated;
 - (void)terminalSessionDidChangeContainer:(LTSession *)session;
+- (void)terminalSessionDidChangeRemote:(LTSession *)session;
 @end
 
 typedef struct {
@@ -59,6 +60,14 @@ typedef struct {
     pid_t containerClient, containerClientGroup, containerGroup;
     NSTimeInterval containerLookedAt;
     BOOL containerExpected;
+    // The SSH destination of the foreground program, and what is known of the last look for one.
+    NSString *remoteHost;
+    pid_t remoteClient, remoteClientGroup, remoteGroup;
+    NSTimeInterval remoteLookedAt;
+    // Direct OSC 7 tracking for non-tmux sessions.
+    NSString *osc7Host, *osc7Directory;
+    NSMutableData *pendingOscBytes;
+    BOOL pendingOscOverflow;
     int exitStatus;
     BOOL exitStatusKnown;
 
@@ -126,6 +135,14 @@ typedef struct {
 // is Podman's own, or nil when it is not known.
 - (NSString *)containerID;
 - (NSString *)containerName;
+// The SSH destination (host or user@host) of the foreground program, or nil.
+- (NSString *)remoteHost;
+- (NSString *)osc7Host;
+- (NSString *)osc7Directory;
++ (NSString *)sshDestinationForArguments:(NSArray *)args;
++ (NSString *)remoteDisplayNameForTarget:(NSString *)target localUser:(NSString *)localUser;
++ (NSString *)remoteHostOnlyForTarget:(NSString *)target;
++ (BOOL)parseOsc7URL:(NSString *)url outHost:(NSString **)outHost outDirectory:(NSString **)outDirectory;
 - (int)exitStatus;
 // NO when another part of the process reaped the child first.
 - (BOOL)isExitStatusKnown;

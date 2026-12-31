@@ -27,6 +27,7 @@
 extern char **environ;
 
 static const size_t LTMaxTitleBytes = 4096;
+static const NSUInteger LTMaxRemoteNameLength = 48;
 
 static NSString *const LTEventTrackingMode = @"NSEventTrackingRunLoopMode";
 static NSString *const LTModalPanelMode = @"NSModalPanelRunLoopMode";
@@ -83,6 +84,12 @@ static const uint8_t LTPalette16[16][3] = {
 - (void)_flushDirtyNotifications;
 - (void)_setElevated:(BOOL)next notify:(BOOL)notify;
 - (void)_setContainer:(const LMContainerHelper *)found notify:(BOOL)notify;
+- (void)_setRemoteHost:(NSString *)next notify:(BOOL)notify;
+- (int)_handleOscFallback:(int)command
+                      str:(const char *)str
+                   length:(size_t)len
+                  initial:(BOOL)initial
+                    final:(BOOL)final;
 - (void)_refreshForegroundNotify:(BOOL)notify;
 - (void)_readCapturedExitStatus;
 - (BOOL)_startProcess:(NSString *)shellPath
@@ -155,6 +162,14 @@ static int lt_sb_clear_cb(void *user) {
     return [(LTSession *)user _handleClearScrollback];
 }
 
+static int lt_osc_fallback_cb(int command, VTermStringFragment frag, void *user) {
+    return [(LTSession *)user _handleOscFallback:command
+                                             str:frag.str
+                                          length:frag.len
+                                         initial:(frag.initial != 0)
+                                           final:(frag.final != 0)];
+}
+
 static const VTermScreenCallbacks LTScreenCallbacks = {
     .damage      = lt_damage_cb,
     .moverect    = lt_moverect_cb,
@@ -165,6 +180,10 @@ static const VTermScreenCallbacks LTScreenCallbacks = {
     .sb_pushline = lt_sb_pushline_cb,
     .sb_popline  = lt_sb_popline_cb,
     .sb_clear    = lt_sb_clear_cb,
+};
+
+static const VTermStateFallbacks LTScreenFallbacks = {
+    .osc = lt_osc_fallback_cb,
 };
 
 // --- Helpers ---
@@ -617,6 +636,7 @@ static int lt_foreground_pids(pid_t fgPgrp, pid_t childPid, pid_t found[kMaxScan
     vterm_screen_enable_reflow(vscreen, true);
     vterm_screen_set_damage_merge(vscreen, VTERM_DAMAGE_ROW);
     vterm_screen_set_callbacks(vscreen, &LTScreenCallbacks, self);
+    vterm_screen_set_unrecognised_fallbacks(vscreen, &LTScreenFallbacks, self);
     vterm_screen_set_default_colors(vscreen, &defaultFg, &defaultBg);
     vterm_screen_reset(vscreen, 1);
 
@@ -652,6 +672,8 @@ static int lt_foreground_pids(pid_t fgPgrp, pid_t childPid, pid_t found[kMaxScan
 
         terminalTitle = [@"Terminal" retain];
         pendingTitleBytes = [[NSMutableData alloc] init];
+        pendingOscBytes = [[NSMutableData alloc] init];
+        pendingOscOverflow = NO;
 
         sbCapacity = (maxLines > 0) ? maxLines : 10000;
         sbLines = (LTScrollbackLine *)calloc(sbCapacity, sizeof(LTScrollbackLine));
@@ -682,9 +704,13 @@ static int lt_foreground_pids(pid_t fgPgrp, pid_t childPid, pid_t found[kMaxScan
     }
     [terminalTitle release];
     [pendingTitleBytes release];
+    [pendingOscBytes release];
     [pendingWriteData release];
     [containerID release];
     [containerName release];
+    [remoteHost release];
+    [osc7Host release];
+    [osc7Directory release];
     [super dealloc];
 }
 
@@ -734,6 +760,12 @@ static int lt_foreground_pids(pid_t fgPgrp, pid_t childPid, pid_t found[kMaxScan
         [self _initVTermWithRows:rows cols:cols];
         [terminalTitle release];
         terminalTitle = [@"Terminal" retain];
+        [osc7Host release];
+        osc7Host = nil;
+        [osc7Directory release];
+        osc7Directory = nil;
+        [pendingOscBytes setLength:0];
+        pendingOscOverflow = NO;
     }
 
     NSString *resolvedShell = (shellPath && [shellPath length] > 0)
@@ -914,6 +946,8 @@ static int lt_foreground_pids(pid_t fgPgrp, pid_t childPid, pid_t found[kMaxScan
     exited = NO;
     elevated = NO;
     containerGroup = 0;
+    remoteGroup = 0;
+    remoteClient = 0;
     exitStatus = 0;
     exitStatusKnown = NO;
     [pendingWriteData setLength:0];
@@ -1100,6 +1134,7 @@ static void *lt_reap(void *child) {
     [self _readCapturedExitStatus];
     [self _setElevated:NO notify:(notify && wasRunning)];
     [self _setContainer:NULL notify:(notify && wasRunning)];
+    [self _setRemoteHost:nil notify:(notify && wasRunning)];
 
     if (notify && wasRunning && delegate &&
         [delegate respondsToSelector:@selector(terminalSessionDidExit:status:)]) {
@@ -1138,6 +1173,355 @@ static void *lt_reap(void *child) {
 
 - (NSString *)containerID { return running ? containerID : nil; }
 - (NSString *)containerName { return running ? containerName : nil; }
+- (NSString *)remoteHost { return running ? remoteHost : nil; }
+- (NSString *)osc7Host { return osc7Host; }
+- (NSString *)osc7Directory { return osc7Directory; }
+
+static NSCharacterSet *lt_hidden_format_charset(void) {
+    static NSCharacterSet *hidden = nil;
+    if (!hidden) {
+        NSMutableCharacterSet *set = [[NSCharacterSet controlCharacterSet] mutableCopy];
+        [set formUnionWithCharacterSet:[NSCharacterSet illegalCharacterSet]];
+        [set addCharactersInRange:NSMakeRange(0x200b, 5)];  // ZWSP..RLM
+        [set addCharactersInRange:NSMakeRange(0x2028, 7)];  // line/para sep + bidi overrides
+        [set addCharactersInRange:NSMakeRange(0x2060, 16)]; // word joiner + bidi isolates
+        hidden = set;
+    }
+    return hidden;
+}
+
+static NSString *lt_clean_remote_component(NSString *raw) {
+    if (![raw isKindOfClass:[NSString class]] || ![raw length]) return nil;
+    if ([raw rangeOfCharacterFromSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]].location != NSNotFound) {
+        return nil;
+    }
+    NSCharacterSet *hidden = lt_hidden_format_charset();
+    NSString *cleaned = [[raw componentsSeparatedByCharactersInSet:hidden] componentsJoinedByString:@""];
+    if (![cleaned length]) return nil;
+    if ([cleaned rangeOfCharacterFromSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]].location != NSNotFound) {
+        return nil;
+    }
+    return cleaned;
+}
+
+static BOOL lt_all_ascii_digits(NSString *s) {
+    NSUInteger len = [s length];
+    if (!len) return NO;
+    for (NSUInteger i = 0; i < len; i++) {
+        unichar ch = [s characterAtIndex:i];
+        if (ch < '0' || ch > '9') return NO;
+    }
+    return YES;
+}
+
+static BOOL lt_split_remote_target(NSString *target, NSString **outUser,
+                                   NSString **outHost, BOOL *outBracketed) {
+    if (outUser) *outUser = nil;
+    if (outHost) *outHost = nil;
+    if (outBracketed) *outBracketed = NO;
+    if (![target isKindOfClass:[NSString class]] || ![target length]) return NO;
+
+    NSString *work = target;
+    BOOL isURI = ([work length] >= 6 &&
+        [[work substringToIndex:6] caseInsensitiveCompare:@"ssh://"] == NSOrderedSame);
+    if (isURI) {
+        work = [work substringFromIndex:6];
+        NSRange slash = [work rangeOfString:@"/"];
+        if (slash.location != NSNotFound) {
+            work = [work substringToIndex:slash.location];
+        }
+    }
+    if ([work rangeOfCharacterFromSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]].location != NSNotFound) {
+        return NO;
+    }
+
+    NSString *userPart = nil;
+    NSString *hostPart = work;
+    NSRange at = [work rangeOfString:@"@" options:NSBackwardsSearch];
+    if (at.location != NSNotFound) {
+        userPart = [work substringToIndex:at.location];
+        hostPart = [work substringFromIndex:at.location + 1];
+        userPart = lt_clean_remote_component(userPart);
+        if (!userPart || [userPart hasPrefix:@"-"]) return NO;
+    }
+
+    hostPart = lt_clean_remote_component(hostPart);
+    if (!hostPart || ![hostPart length]) return NO;
+
+    BOOL bracketed = NO;
+    NSString *host = hostPart;
+    if ([hostPart hasPrefix:@"["]) {
+        NSRange close = [hostPart rangeOfString:@"]"];
+        if (close.location == NSNotFound || close.location <= 1) return NO;
+        host = [hostPart substringWithRange:NSMakeRange(1, close.location - 1)];
+        NSString *tail = [hostPart substringFromIndex:close.location + 1];
+        if ([tail length] > 0) {
+            if (![tail hasPrefix:@":"] || !lt_all_ascii_digits([tail substringFromIndex:1])) return NO;
+        }
+        bracketed = YES;
+    } else {
+        NSRange firstColon = [hostPart rangeOfString:@":"];
+        if (firstColon.location != NSNotFound) {
+            NSRange lastColon = [hostPart rangeOfString:@":" options:NSBackwardsSearch];
+            if (firstColon.location == lastColon.location) {
+                NSString *port = [hostPart substringFromIndex:firstColon.location + 1];
+                if (lt_all_ascii_digits(port)) {
+                    host = [hostPart substringToIndex:firstColon.location];
+                }
+            }
+        }
+    }
+
+    if (![host length] || [host hasPrefix:@"-"]) return NO;
+    if (outUser) *outUser = userPart;
+    if (outHost) *outHost = host;
+    if (outBracketed) *outBracketed = bracketed;
+    return YES;
+}
+
+static NSString *lt_truncate_middle(NSString *text, NSUInteger limit) {
+    if ([text length] <= limit) return text;
+    NSUInteger head = [text rangeOfComposedCharacterSequenceAtIndex:limit / 2].location;
+    NSUInteger tail = NSMaxRange([text rangeOfComposedCharacterSequenceAtIndex:[text length] - limit / 2]);
+    return [NSString stringWithFormat:@"%@…%@",
+        [text substringToIndex:MIN(head, limit)],
+        [text substringFromIndex:MAX(tail, [text length] - limit)]];
+}
+
++ (NSString *)remoteHostOnlyForTarget:(NSString *)target {
+    NSString *host = nil;
+    if (!lt_split_remote_target(target, NULL, &host, NULL)) return nil;
+    return [host lowercaseString];
+}
+
++ (NSString *)remoteDisplayNameForTarget:(NSString *)target localUser:(NSString *)localUser {
+    NSString *user = nil;
+    NSString *host = nil;
+    BOOL bracketed = NO;
+    if (!lt_split_remote_target(target, &user, &host, &bracketed)) return nil;
+    NSString *displayHost = bracketed ? [NSString stringWithFormat:@"[%@]", host] : host;
+    NSString *shown = ([user length] && !([localUser length] && [user isEqualToString:localUser]))
+        ? [NSString stringWithFormat:@"%@@%@", user, displayHost]
+        : displayHost;
+    return lt_truncate_middle(shown, LTMaxRemoteNameLength);
+}
+
++ (BOOL)parseOsc7URL:(NSString *)url outHost:(NSString **)outHost outDirectory:(NSString **)outDirectory {
+    if (outHost) *outHost = nil;
+    if (outDirectory) *outDirectory = nil;
+    if (![url isKindOfClass:[NSString class]]) return NO;
+    if (![url length]) return YES;
+    if ([url length] < 8 ||
+        [[url substringToIndex:7] caseInsensitiveCompare:@"file://"] != NSOrderedSame) {
+        return NO;
+    }
+    NSRange slash = [url rangeOfString:@"/" options:0 range:NSMakeRange(7, [url length] - 7)];
+    if (slash.location == NSNotFound) return NO;
+    NSString *host = [url substringWithRange:NSMakeRange(7, slash.location - 7)];
+    if ([host length] > 0) {
+        host = lt_clean_remote_component(host);
+        if (!host) return NO;
+    }
+    NSString *encodedPath = [url substringFromIndex:slash.location];
+    NSString *decoded = [encodedPath stringByRemovingPercentEncoding];
+    if (!decoded || ![decoded hasPrefix:@"/"]) return NO;
+    if ([decoded rangeOfCharacterFromSet:lt_hidden_format_charset()].location != NSNotFound ||
+        [decoded rangeOfCharacterFromSet:[NSCharacterSet newlineCharacterSet]].location != NSNotFound) {
+        return NO;
+    }
+    while ([decoded length] > 1 && [decoded hasSuffix:@"/"]) {
+        decoded = [decoded substringToIndex:[decoded length] - 1];
+    }
+    if (outHost) *outHost = host;
+    if (outDirectory) *outDirectory = decoded;
+    return YES;
+}
+
+static NSString *lt_ssh_option_user(NSString *option) {
+    NSString *trimmed = [option stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+    if ([trimmed length] < 5) return nil;
+    if ([[trimmed substringToIndex:4] caseInsensitiveCompare:@"user"] != NSOrderedSame) return nil;
+    unichar sep = [trimmed characterAtIndex:4];
+    if (sep != '=' && sep != ' ' && sep != '\t') return nil;
+    NSUInteger pos = 5;
+    while (pos < [trimmed length]) {
+        unichar ch = [trimmed characterAtIndex:pos];
+        if (ch == ' ' || ch == '\t' || (sep != '=' && ch == '=')) {
+            if (sep != '=' && ch == '=') sep = '=';
+            pos++;
+        } else {
+            break;
+        }
+    }
+    NSString *val = [[trimmed substringFromIndex:pos]
+        stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+    if ([val length] >= 2 && [val hasPrefix:@"\""] && [val hasSuffix:@"\""]) {
+        val = [val substringWithRange:NSMakeRange(1, [val length] - 2)];
+    }
+    return [val length] ? val : nil;
+}
+
++ (NSString *)sshDestinationForArguments:(NSArray *)args {
+    if (![args isKindOfClass:[NSArray class]] || [args count] < 2) return nil;
+    NSString *prog = [args objectAtIndex:0];
+    if (![prog isKindOfClass:[NSString class]] ||
+        ![[prog lastPathComponent] isEqualToString:@"ssh"]) {
+        return nil;
+    }
+
+    static const char *const kValueFlags = "BbcDEeFIiJLlmOoPpQRSWw";
+    static const char *const kZeroFlags = "46AaCfGgKkMNnqsTtVvXxYy";
+    static const char *const kRejectValueFlags = "OWQ";
+
+    NSString *explicitUser = nil;
+    NSString *destination = nil;
+    BOOL endOfOptions = NO;
+
+    for (NSUInteger i = 1; i < [args count]; i++) {
+        NSString *arg = [args objectAtIndex:i];
+        if (![arg isKindOfClass:[NSString class]]) return nil;
+        if (!endOfOptions && [arg isEqualToString:@"--"]) {
+            endOfOptions = YES;
+            continue;
+        }
+        if (!endOfOptions && [arg length] >= 2 && [arg hasPrefix:@"-"]) {
+            NSUInteger len = [arg length];
+            for (NSUInteger j = 1; j < len; j++) {
+                unichar ch = [arg characterAtIndex:j];
+                if (ch > 127) return nil;
+                char c = (char)ch;
+                // Non-interactive, query, background, or tunnel flags never represent a shell on a remote host.
+                if (c == 'G' || c == 'V' || c == 'N' || c == 'f' || c == 'n' || c == 's' || c == 'T') {
+                    return nil;
+                }
+                if (strchr(kRejectValueFlags, c) != NULL) {
+                    return nil;
+                }
+                if (strchr(kValueFlags, c) != NULL) {
+                    NSString *val = nil;
+                    if (j + 1 < len) {
+                        val = [arg substringFromIndex:j + 1];
+                    } else if (i + 1 < [args count]) {
+                        i++;
+                        val = [args objectAtIndex:i];
+                    } else {
+                        return nil;
+                    }
+                    if (c == 'l' && ![explicitUser length] && [val length]) {
+                        explicitUser = val;
+                    } else if (c == 'o' && ![explicitUser length]) {
+                        NSString *u = lt_ssh_option_user(val);
+                        if ([u length]) explicitUser = u;
+                    }
+                    break; // Remainder of this token was consumed as the option's value.
+                }
+                if (strchr(kZeroFlags, c) == NULL) {
+                    return nil; // Unknown option: fail closed rather than mistaking its argument for a host.
+                }
+            }
+            continue;
+        }
+        destination = arg;
+        break;
+    }
+
+    if (![destination length] || [destination hasPrefix:@"-"]) return nil;
+    if ([explicitUser length]) {
+        NSString *existingUser = nil;
+        NSString *parsedHost = nil;
+        BOOL bracketed = NO;
+        if (!lt_split_remote_target(destination, &existingUser, &parsedHost, &bracketed)) return nil;
+        if (![existingUser length]) {
+            NSString *cleanUser = lt_clean_remote_component(explicitUser);
+            if (!cleanUser || [cleanUser hasPrefix:@"-"]) return nil;
+            if ([destination length] >= 6 &&
+                [[destination substringToIndex:6] caseInsensitiveCompare:@"ssh://"] == NSOrderedSame) {
+                destination = [NSString stringWithFormat:@"ssh://%@@%@",
+                    cleanUser, [destination substringFromIndex:6]];
+            } else {
+                destination = [NSString stringWithFormat:@"%@@%@", cleanUser, destination];
+            }
+        }
+    }
+    return [LTSession remoteHostOnlyForTarget:destination] ? destination : nil;
+}
+
+static BOOL lt_pid_has_tty_stdio(pid_t pid) {
+    for (int fd = 0; fd <= 1; fd++) {
+        char path[64];
+        struct stat st;
+        snprintf(path, sizeof(path), "/proc/%ld/fd/%d", (long)pid, fd);
+        if (stat(path, &st) != 0 || !S_ISCHR(st.st_mode)) return NO;
+    }
+    return YES;
+}
+
+static NSArray *lt_read_cmdline_args(pid_t pid) {
+    char path[64], buf[8192];
+    snprintf(path, sizeof(path), "/proc/%ld/cmdline", (long)pid);
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return nil;
+    size_t total = 0;
+    while (total < sizeof(buf)) {
+        ssize_t n = read(fd, buf + total, sizeof(buf) - total);
+        if (n > 0) total += (size_t)n;
+        else if (n < 0 && errno == EINTR) continue;
+        else break;
+    }
+    close(fd);
+    if (total == 0) return nil;
+    NSMutableArray *args = [NSMutableArray array];
+    size_t pos = 0;
+    while (pos < total) {
+        size_t start = pos;
+        while (pos < total && buf[pos] != '\0') pos++;
+        size_t len = pos - start;
+        if (len > 0) {
+            NSString *arg = [[NSString alloc] initWithBytes:buf + start length:len encoding:NSUTF8StringEncoding];
+            if (!arg) arg = [[NSString alloc] initWithBytes:buf + start length:len encoding:NSISOLatin1StringEncoding];
+            if (arg) {
+                [args addObject:arg];
+                [arg release];
+            }
+        }
+        pos++;
+    }
+    return args;
+}
+
+- (void)_setRemoteHost:(NSString *)next notify:(BOOL)notify {
+    if (!next) remoteClient = 0;
+    if (next == remoteHost || [next isEqual:remoteHost]) return;
+    [remoteHost release];
+    remoteHost = [next copy];
+    if (notify && [delegate respondsToSelector:@selector(terminalSessionDidChangeRemote:)]) {
+        [delegate terminalSessionDidChangeRemote:self];
+    }
+}
+
+- (BOOL)_shouldLookForRemoteInGroup:(pid_t)group {
+    if (group != remoteGroup) return YES;
+    if (remoteClient) return getpgid(remoteClient) != remoteClientGroup;
+    return [NSDate timeIntervalSinceReferenceDate] - remoteLookedAt >= 1 && lastActivity >= remoteLookedAt;
+}
+
+- (void)_lookForRemoteIn:(const pid_t *)pids count:(int)count group:(pid_t)group notify:(BOOL)notify {
+    remoteGroup = group;
+    remoteLookedAt = [NSDate timeIntervalSinceReferenceDate];
+    NSString *found = nil;
+    pid_t foundPid = 0;
+    for (int i = 0; i < count && !found; i++) {
+        if (!LMContainerIsProgram(pids[i], "ssh")) continue;
+        if (!lt_pid_has_tty_stdio(pids[i])) continue;
+        NSString *dest = [LTSession sshDestinationForArguments:lt_read_cmdline_args(pids[i])];
+        if (!dest) continue;
+        found = dest;
+        foundPid = pids[i];
+    }
+    remoteClient = foundPid;
+    remoteClientGroup = foundPid ? getpgid(foundPid) : 0;
+    [self _setRemoteHost:found notify:notify];
+}
 
 - (void)_setContainer:(const LMContainerHelper *)found notify:(BOOL)notify {
     if (!found) containerClient = 0;
@@ -1294,19 +1678,22 @@ static BOOL lt_draws_its_input(const struct termios *tio) {
     if (!running || masterFd < 0 || childPid <= 0) {
         [self _setElevated:NO notify:notify];
         [self _setContainer:NULL notify:notify];
+        [self _setRemoteHost:nil notify:notify];
         return;
     }
     pid_t shell = paneShellPid ?: childPid;
     pid_t group = [self foregroundGroup];
     if (group <= 0) group = shell;
-    BOOL look = [self _shouldLookForContainerInGroup:group];
+    BOOL lookContainer = [self _shouldLookForContainerInGroup:group];
+    BOOL lookRemote = [self _shouldLookForRemoteInGroup:group];
     // Fast path: the leader alone often tells.
     BOOL next = lt_pid_is_elevated(group, shell);
-    if (!next || look) {
+    if (!next || lookContainer || lookRemote) {
         pid_t pids[kMaxScan];
         int count = lt_foreground_pids(group, shell, pids);
         for (int i = 1; i < count && !next; i++) next = lt_pid_is_elevated(pids[i], shell);
-        if (look) [self _lookForContainerIn:pids count:count group:group notify:notify];
+        if (lookContainer) [self _lookForContainerIn:pids count:count group:group notify:notify];
+        if (lookRemote) [self _lookForRemoteIn:pids count:count group:group notify:notify];
     }
     [self _setElevated:next notify:notify];
 }
@@ -1649,6 +2036,7 @@ static BOOL lt_draws_its_input(const struct termios *tio) {
     [self _readCapturedExitStatus];
     [self _setElevated:NO notify:YES];
     [self _setContainer:NULL notify:YES];
+    [self _setRemoteHost:nil notify:YES];
 
     if (delegate && [delegate respondsToSelector:@selector(terminalSessionDidExit:status:)]) {
         [delegate terminalSessionDidExit:self status:exitStatus];
@@ -1820,6 +2208,51 @@ static BOOL lt_draws_its_input(const struct termios *tio) {
         default:
             return 0;
     }
+}
+
+- (int)_handleOscFallback:(int)command
+                      str:(const char *)str
+                   length:(size_t)len
+                  initial:(BOOL)initial
+                    final:(BOOL)final {
+    if (command != 7) return 0;
+    if (initial) {
+        [pendingOscBytes setLength:0];
+        pendingOscOverflow = NO;
+    }
+    if (!pendingOscOverflow && str && len > 0) {
+        if ([pendingOscBytes length] + len > LTMaxTitleBytes) {
+            pendingOscOverflow = YES;
+        } else {
+            [pendingOscBytes appendBytes:str length:len];
+        }
+    }
+    if (final) {
+        if (!pendingOscOverflow) {
+            NSString *url = [pendingOscBytes length] > 0
+                ? [[[NSString alloc] initWithData:pendingOscBytes encoding:NSUTF8StringEncoding] autorelease]
+                : @"";
+            NSString *nextHost = nil;
+            NSString *nextDir = nil;
+            if (url && [LTSession parseOsc7URL:url outHost:&nextHost outDirectory:&nextDir]) {
+                BOOL hostChanged = !(nextHost == osc7Host || [nextHost isEqual:osc7Host]);
+                BOOL dirChanged = !(nextDir == osc7Directory || [nextDir isEqual:osc7Directory]);
+                if (hostChanged || dirChanged) {
+                    [osc7Host release];
+                    osc7Host = [nextHost copy];
+                    [osc7Directory release];
+                    osc7Directory = [nextDir copy];
+                    if (delegate &&
+                        [delegate respondsToSelector:@selector(terminalSession:didChangeTitle:)]) {
+                        [delegate terminalSession:self didChangeTitle:[self terminalTitle]];
+                    }
+                }
+            }
+        }
+        [pendingOscBytes setLength:0];
+        pendingOscOverflow = NO;
+    }
+    return 1;
 }
 
 - (int)_handleBell {

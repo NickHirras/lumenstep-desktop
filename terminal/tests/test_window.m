@@ -48,6 +48,8 @@ static int gFailed = 0;
 - (NSMenu *)buildMoreMenu;
 - (LMBarMark *)selectionMark;
 - (void)previewDropAtIndex:(NSInteger)slot;
+- (void)setFilter:(NSString *)query;
+- (NSArray *)visibleTabs;
 - (BOOL)ltIsAnimating;
 - (NSRect)ltPresentedRect;
 - (NSRect)ltDestinationRect;
@@ -258,6 +260,46 @@ int main(void) {
     LT_ASSERT([[button accessibilityLabel] containsString:@"Exited"], "Exit supersedes elevated state");
     [tab0 setExited:NO];
     [tab0 setElevated:NO];
+
+    // Remote SSH context uses LTTabStatusRemote (4), deduplicates matching titles, updates windowTitle,
+    // yields the mark to Elevated while naming both, and works with Search Tabs filtering.
+    [tab0 setTitle:@"/home/nick/work"];
+    [tab0 setRemoteName:@"z16"];
+    [ctrl layoutViews];
+    [button display];
+    LT_ASSERT([(id)button currentStatusKind] == 4, "Remote host uses status kind 4 (globe)");
+    LT_ASSERT([[tab0 displayTitle] hasSuffix:@"  z16 · /home/nick/work"], "Remote displayTitle prefixes host");
+    LT_ASSERT([[tab0 windowTitle] isEqualToString:@"z16 · /home/nick/work"], "Remote windowTitle prefixes host");
+    LT_ASSERT([[button accessibilityLabel] containsString:@", on z16, tab 1 of 1"], "Remote accessible label says on host");
+    [tab0 setTitle:@"z16"];
+    [ctrl layoutViews];
+    LT_ASSERT([[tab0 displayTitle] hasSuffix:@"  z16"] && ![[tab0 displayTitle] containsString:@"·"],
+              "Remote tab called like its host says it once");
+    LT_ASSERT([[tab0 windowTitle] isEqualToString:@"z16"], "Deduplicated remote windowTitle");
+    [tab0 setTitle:@"Finished · z16"];
+    LT_ASSERT([[tab0 displayTitle] hasSuffix:@"  Finished · z16"] &&
+              [[tab0 windowTitle] isEqualToString:@"Finished · z16"],
+              "Finished remote tab does not repeat host");
+    [tab0 setTitle:@"/etc"];
+    [tab0 setRemoteName:@"root@z16"];
+    [tab0 setElevated:YES];
+    [ctrl layoutViews];
+    [button display];
+    LT_ASSERT([(id)button currentStatusKind] == 1, "Elevated supersedes remote globe mark");
+    LT_ASSERT([[tab0 displayTitle] hasSuffix:@"  Elevated · root@z16 · /etc"],
+              "Elevated comes before remote user@host");
+    LT_ASSERT([[button accessibilityLabel] containsString:@", elevated, on root@z16, tab 1 of 1"],
+              "Accessible label names both elevated and remote user@host");
+    [(id)tabStrip setFilter:@"z16"];
+    LT_ASSERT([[(id)tabStrip visibleTabs] count] == 1, "Search Tabs filter matches remote host");
+    [(id)tabStrip setFilter:@"no-such-host"];
+    LT_ASSERT([[(id)tabStrip visibleTabs] count] == 0, "Search Tabs filter hides non-matching remote host");
+    [(id)tabStrip setFilter:nil];
+    LT_ASSERT([[(id)tabStrip visibleTabs] count] == 1, "Clearing Search Tabs filter restores tab");
+    [tab0 setElevated:NO];
+    [tab0 setRemoteName:nil];
+    [tab0 setTitle:plainTitle];
+    [ctrl layoutViews];
 
     // Expressive LTTool icon tinting & 6% press compression + live theme switch
     LMBarButton *findTool = toolForCommand(tabStrip, surface, @"Find in Pane");

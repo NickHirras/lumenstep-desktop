@@ -77,10 +77,10 @@ gcc $objc_flags $(pkg-config --cflags gio-2.0) -Wno-unused-parameter \
 xvfb-run -a "$build_dir/test_bridge" "$repo_dir/terminal/tests/redaction.json"
 bash "$repo_dir/terminal/tests/run_store_tests.sh"
 
-echo "=== [6/6] Building the app and running Show in Terminal and container tests ==="
+echo "=== [6/6] Building the app and running Show in Terminal, container, and remote SSH tests ==="
 ln -s "$repo_dir/terminal" "$repo_dir/kit" "$build_dir"
 (cd "$build_dir" && bash terminal/build.sh)
-for name in show_tty containers; do
+for name in show_tty containers remote; do
     # A bus, a home and a session server of its own. It leaves nothing of them behind.
     own=$build_dir/$name
     mkdir -m 700 "$own" "$own/home" "$own/run"

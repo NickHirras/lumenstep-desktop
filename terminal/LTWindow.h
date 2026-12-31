@@ -16,6 +16,7 @@
     BOOL exited;
     BOOL elevated;
     NSString *containerName;
+    NSString *remoteName;
     NSUInteger tabNumber;
 }
 - (id)initWithView:(LTTerminalView *)view tabNumber:(NSUInteger)num;
@@ -25,6 +26,7 @@
 - (void)setTerminalView:(LTTerminalView *)view;
 - (NSString *)title;
 - (NSString *)displayTitle;
+- (NSString *)windowTitle;
 - (void)setTitle:(NSString *)newTitle;
 - (BOOL)hasExited;
 - (void)setExited:(BOOL)flag;
@@ -33,6 +35,9 @@
 // The container its focused pane is in, or nil.
 - (NSString *)containerName;
 - (void)setContainerName:(NSString *)name;
+// The remote SSH host display name (host or user@host) of its focused pane, or nil.
+- (NSString *)remoteName;
+- (void)setRemoteName:(NSString *)name;
 - (NSUInteger)tabNumber;
 @end
 

@@ -562,6 +562,94 @@ static void testResizeKeepsWrappedLines(void) {
     LT_ASSERT(!lost, "Text was lost by %d resizes", lost);
 }
 
+static void testRemoteSSHParsingAndOsc7(void) {
+    printf("[Test] SSH destination parsing, display formatting, and direct OSC 7...\n");
+    LT_ASSERT([[LTSession sshDestinationForArguments:([NSArray arrayWithObjects:@"ssh", @"z16", nil])]
+               isEqualToString:@"z16"], "Simple ssh host");
+    LT_ASSERT([[LTSession sshDestinationForArguments:([NSArray arrayWithObjects:@"/usr/bin/ssh", @"nick@z16", nil])]
+               isEqualToString:@"nick@z16"], "Full path ssh user@host");
+    LT_ASSERT([[LTSession sshDestinationForArguments:([NSArray arrayWithObjects:@"ssh", @"-p", @"2222", @"z16", nil])]
+               isEqualToString:@"z16"], "ssh -p port host");
+    LT_ASSERT([[LTSession sshDestinationForArguments:([NSArray arrayWithObjects:@"ssh", @"-vvp2222", @"z16", @"ls", nil])]
+               isEqualToString:@"z16"], "Clustered flags with inline port and remote command");
+    LT_ASSERT([[LTSession sshDestinationForArguments:([NSArray arrayWithObjects:@"ssh", @"-l", @"deploy", @"z16", nil])]
+               isEqualToString:@"deploy@z16"], "ssh -l user host");
+    LT_ASSERT([[LTSession sshDestinationForArguments:([NSArray arrayWithObjects:@"ssh", @"-l", @"first", @"-l", @"second", @"z16", nil])]
+               isEqualToString:@"first@z16"], "First -l wins");
+    LT_ASSERT([[LTSession sshDestinationForArguments:([NSArray arrayWithObjects:@"ssh", @"-o", @"User=deploy", @"z16", nil])]
+               isEqualToString:@"deploy@z16"], "ssh -o User=deploy host");
+    LT_ASSERT([[LTSession sshDestinationForArguments:([NSArray arrayWithObjects:@"ssh", @"-o", @"User \"ops\"", @"z16", nil])]
+               isEqualToString:@"ops@z16"], "ssh -o quoted User");
+    LT_ASSERT([[LTSession sshDestinationForArguments:([NSArray arrayWithObjects:@"ssh", @"-J", @"bastion", @"--", @"z16", nil])]
+               isEqualToString:@"z16"], "ssh -J jump -- host");
+    LT_ASSERT([[LTSession sshDestinationForArguments:([NSArray arrayWithObjects:@"ssh", @"ssh://deploy@z16:2222/ignored", nil])]
+               isEqualToString:@"ssh://deploy@z16:2222/ignored"], "ssh:// URI with user and port");
+    LT_ASSERT([[LTSession sshDestinationForArguments:([NSArray arrayWithObjects:@"ssh", @"-l", @"deploy", @"ssh://[::1]:2222", nil])]
+               isEqualToString:@"ssh://deploy@[::1]:2222"], "IPv6 ssh:// URI with -l user");
+
+    // Non-interactive, query, tunnel, unknown, and malformed invocations must return nil.
+    NSArray *rejects = [NSArray arrayWithObjects:
+        [NSArray arrayWithObjects:@"scp", @"z16", nil],
+        [NSArray arrayWithObjects:@"ssh", nil],
+        [NSArray arrayWithObjects:@"ssh", @"-G", @"z16", nil],
+        [NSArray arrayWithObjects:@"ssh", @"-V", nil],
+        [NSArray arrayWithObjects:@"ssh", @"-Q", @"cipher", nil],
+        [NSArray arrayWithObjects:@"ssh", @"-O", @"check", @"z16", nil],
+        [NSArray arrayWithObjects:@"ssh", @"-W", @"host:22", @"z16", nil],
+        [NSArray arrayWithObjects:@"ssh", @"-N", @"z16", nil],
+        [NSArray arrayWithObjects:@"ssh", @"-f", @"z16", @"sleep", @"5", nil],
+        [NSArray arrayWithObjects:@"ssh", @"-n", @"z16", nil],
+        [NSArray arrayWithObjects:@"ssh", @"-s", @"z16", @"sftp", nil],
+        [NSArray arrayWithObjects:@"ssh", @"-T", @"z16", nil],
+        [NSArray arrayWithObjects:@"ssh", @"-Z", @"arg", @"z16", nil],
+        [NSArray arrayWithObjects:@"ssh", @"-p", nil],
+        [NSArray arrayWithObjects:@"ssh", @"--", @"-badhost", nil],
+        nil];
+    for (NSArray *cmd in rejects) {
+        LT_ASSERT([LTSession sshDestinationForArguments:cmd] == nil,
+                  "Expected rejection for %s", [[cmd componentsJoinedByString:@" "] UTF8String]);
+    }
+
+    LT_ASSERT([[LTSession remoteDisplayNameForTarget:@"z16" localUser:@"nick"] isEqualToString:@"z16"], "Bare host");
+    LT_ASSERT([[LTSession remoteDisplayNameForTarget:@"nick@z16" localUser:@"nick"] isEqualToString:@"z16"], "Matching user omitted");
+    LT_ASSERT([[LTSession remoteDisplayNameForTarget:@"root@z16" localUser:@"nick"] isEqualToString:@"root@z16"], "Different user kept");
+    LT_ASSERT([[LTSession remoteDisplayNameForTarget:@"ssh://deploy@z16:2222/" localUser:@"nick"] isEqualToString:@"deploy@z16"], "URI stripped");
+    LT_ASSERT([[LTSession remoteDisplayNameForTarget:@"ssh://[::1]:2222" localUser:@"nick"] isEqualToString:@"[::1]"], "IPv6 display");
+    LT_ASSERT([[LTSession remoteDisplayNameForTarget:@"root@z\u202e16" localUser:@"nick"] isEqualToString:@"root@z16"], "Bidi override stripped");
+    LT_ASSERT([LTSession remoteDisplayNameForTarget:@"bad host" localUser:@"nick"] == nil, "Whitespace rejected");
+    LT_ASSERT([LTSession remoteDisplayNameForTarget:@"z16\nbad" localUser:@"nick"] == nil, "Newline rejected");
+    NSString *longHost = [@"a" stringByPaddingToLength:80 withString:@"x" startingAtIndex:0];
+    NSString *trunc = [LTSession remoteDisplayNameForTarget:longHost localUser:@"nick"];
+    LT_ASSERT([trunc length] <= 49 && [trunc containsString:@"…"], "Long host middle-truncated");
+
+    LT_ASSERT([[LTSession remoteHostOnlyForTarget:@"ssh://deploy@Z16.Local:2222/"] isEqualToString:@"z16.local"], "Host only lowercase");
+    LT_ASSERT([[LTSession remoteHostOnlyForTarget:@"ssh://[2001:DB8::1]:22"] isEqualToString:@"2001:db8::1"], "IPv6 host only");
+
+    NSString *oscHost = nil, *oscDir = nil;
+    LT_ASSERT([LTSession parseOsc7URL:@"file://z16/home/nick/my%20dir/caf%C3%A9/" outHost:&oscHost outDirectory:&oscDir] &&
+              [oscHost isEqualToString:@"z16"] && [oscDir isEqualToString:@"/home/nick/my dir/café"],
+              "OSC 7 decode and trailing slash trim");
+    LT_ASSERT([LTSession parseOsc7URL:@"" outHost:&oscHost outDirectory:&oscDir] && !oscHost && !oscDir,
+              "Empty OSC 7 clears");
+    LT_ASSERT(![LTSession parseOsc7URL:@"http://z16/tmp" outHost:&oscHost outDirectory:&oscDir], "Non-file scheme rejected");
+    LT_ASSERT(![LTSession parseOsc7URL:@"file://z16/tmp/%0Aevil" outHost:&oscHost outDirectory:&oscDir], "Encoded newline rejected");
+
+    TestDelegate *del = [[TestDelegate alloc] init];
+    LTSession *s = [[LTSession alloc] initWithRows:10 cols:40 maxScrollback:20];
+    [s setDelegate:del];
+    const char *osc7 = "\x1b]7;file://z16/home/nick/work%20dir\x07";
+    [s feedOutputBytes:osc7 length:strlen(osc7)];
+    LT_ASSERT([[s osc7Host] isEqualToString:@"z16"] &&
+              [[s osc7Directory] isEqualToString:@"/home/nick/work dir"],
+              "Live vterm OSC 7 parsed");
+    LT_ASSERT(del->titleChangeCount == 1, "OSC 7 notifies title delegate");
+    const char *osc7Clear = "\x1b]7;\x07";
+    [s feedOutputBytes:osc7Clear length:strlen(osc7Clear)];
+    LT_ASSERT([s osc7Host] == nil && [s osc7Directory] == nil, "Empty OSC 7 clears session state");
+    [s release];
+    [del release];
+}
+
 int main(void) {
     NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
 
@@ -574,6 +662,7 @@ int main(void) {
     testColorsAndAttributes();
     testUnicodeAndWideChars();
     testTitleScrollbackAndSearch();
+    testRemoteSSHParsingAndOsc7();
     testResizeKeepsWrappedLines();
     testInteractiveShellResizeCtrlAndExit();
     testStubbornChildCleanup();
