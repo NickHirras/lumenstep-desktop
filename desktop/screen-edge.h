@@ -12,8 +12,9 @@ static void handle_touch_down(struct wl_listener *, void *);
 
 static struct {
 	struct wlr_touch_down_event down;
-	struct wl_listener destroy;
-	struct seat *seat;
+	struct wl_listener destroy, target_destroy;
+	struct wlr_surface *target;
+	enum wl_output_transform transform;
 	struct wlr_scene_node *original;
 	struct wl_event_source *timer;
 	uint64_t view_id;
@@ -22,7 +23,45 @@ static struct {
 	bool dismiss, claimed, replaying;
 } edge;
 
-static bool
+/* wlroots has already rotated the device coordinates. A zero on the
+ * digitizer can now be exactly 1, just outside a half-open output. Put
+ * the contact in the last pixel, including for the bottom handle. */
+static struct wlr_touch_down_event
+edge_contact(struct seat *seat, struct wlr_touch_down_event *event)
+{
+	struct wlr_touch_down_event down = *event;
+	if (down.x == 1 || down.y == 1) {
+		double left, top, right, bottom;
+		wlr_cursor_absolute_to_layout_coords(seat->cursor, &down.touch->base,
+			0, 0, &left, &top);
+		wlr_cursor_absolute_to_layout_coords(seat->cursor, &down.touch->base,
+			1, 1, &right, &bottom);
+		if (down.x == 1 && right > left) down.x -= 0.5 / (right - left);
+		if (down.y == 1 && bottom > top) down.y -= 0.5 / (bottom - top);
+	}
+	return down;
+}
+
+/* wl_touch.cancel ends all contacts of this client at once. Clear the
+ * matching labwc slots too, or the next edge swipe looks multi-finger. */
+static void
+touch_cancel_client(struct seat *seat, int32_t id)
+{
+	struct wlr_touch_point *contact = wlr_seat_touch_get_point(seat->seat, id);
+	if (!contact || !contact->client || wlr_seat_touch_has_grab(seat->seat)) return;
+	struct wlr_seat_client *client = contact->client;
+	struct touch_point *point, *tmp;
+	wl_list_for_each_safe(point, tmp, &seat->touch_points, link) {
+		contact = wlr_seat_touch_get_point(seat->seat, point->touch_id);
+		if (!contact || contact->client != client) continue;
+		if (seat->pressed.surface == point->surface) seat_reset_pressed(seat);
+		wl_list_remove(&point->link);
+		zfree(point);
+	}
+	wlr_seat_touch_notify_cancel(seat->seat, client);
+}
+
+static struct wlr_surface *
 edge_keyboard(struct output *output)
 {
 	struct wlr_scene_tree *tree = output->layer_tree[ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY];
@@ -31,9 +70,9 @@ edge_keyboard(struct output *output)
 		struct lab_layer_surface *layer = node_layer_surface_from_node(node);
 		if (!layer || !node->enabled) continue;
 		struct wlr_layer_surface_v1 *ls = layer->scene_layer_surface->layer_surface;
-		if (ls->surface->mapped && !strcmp(ls->namespace, "lumenstep-osk")) return true;
+		if (ls->surface->mapped && !strcmp(ls->namespace, "lumenstep-osk")) return ls->surface;
 	}
-	return false;
+	return NULL;
 }
 
 static struct view *
@@ -56,22 +95,44 @@ edge_reset(void)
 {
 	if (edge.timer) wl_event_source_remove(edge.timer);
 	if (edge.down.touch) wl_list_remove(&edge.destroy.link);
+	if (edge.target) wl_list_remove(&edge.target_destroy.link);
 	edge = (__typeof__(edge)){0};
 }
 
 static void
-edge_cancel(struct seat *seat)
+edge_send(unsigned phase, unsigned distance)
 {
-	struct view *v = seat->server->active_view;
-	if (edge.claimed && !edge.dismiss && v && v->surface && v->lumen_id == edge.view_id)
-		lumen_screen_navigation(v, edge.direction, 3, 0);
+	lumen_screen_navigation(edge.target, edge.dismiss ? edge.side : edge.direction, phase, distance);
+}
+
+static void
+edge_cancel(void)
+{
+	if (edge.claimed) edge_send(3, 0);
 	edge_reset();
 }
 
 static void
 edge_device_gone(struct wl_listener *listener, void *data)
 {
-	edge_cancel(edge.seat);
+	edge_cancel();
+}
+
+static void
+edge_target_gone(struct wl_listener *listener, void *data)
+{
+	edge_reset();
+}
+
+static bool
+edge_current(struct seat *seat)
+{
+	bool both;
+	struct view *v = edge_target(seat, &both);
+	if (!v || v->lumen_id != edge.view_id || (both ? -1 : edge.side) != edge.direction ||
+			v->output->wlr_output->transform != edge.transform) return false;
+	struct wlr_surface *keyboard = edge.direction == -1 ? edge_keyboard(v->output) : NULL;
+	return edge.target == (keyboard ? keyboard : v->surface);
 }
 
 /* A tap, vertical scroll, hold or second contact belongs to the client.
@@ -81,11 +142,9 @@ edge_release(void *data)
 {
 	struct seat *seat = data;
 	struct wlr_touch_down_event down = edge.down;
-	bool both;
-	struct view *v = edge_target(seat, &both);
 	double x, y, sx, sy;
 	wlr_cursor_absolute_to_layout_coords(seat->cursor, &down.touch->base, down.x, down.y, &x, &y);
-	bool same = v && v->lumen_id == edge.view_id && edge.x == x && edge.y == y &&
+	bool same = edge_current(seat) && edge.x == x && edge.y == y &&
 		wlr_scene_node_at(&seat->server->scene->tree.node, x, y, &sx, &sy) == edge.original;
 	edge_reset();
 	if (same) {
@@ -102,7 +161,7 @@ edge_down(struct seat *seat, struct wlr_touch_down_event *event)
 {
 	if (edge.replaying) return false;
 	if (edge.down.touch) {
-		if (edge.claimed) edge_cancel(seat);
+		if (edge.claimed) edge_cancel();
 		else edge_release(seat);
 		return false;
 	}
@@ -117,8 +176,8 @@ edge_down(struct seat *seat, struct wlr_touch_down_event *event)
 	int width, height;
 	wlr_output_effective_resolution(out->output, &width, &height);
 	if (x < out->x || x >= out->x + width || y < out->y + LMSizePanel ||
-			y >= out->y + height - LMNavigationEdge) return false;
-	int side = x - out->x < LMNavigationEdge ? -1 :
+			y >= out->y + height - LMSizeDockChevron) return false;
+	int side = x - out->x <= LMNavigationEdge ? -1 :
 		out->x + width - x <= LMNavigationEdge ? 1 : 0;
 	if (!side) return false;
 	struct wlr_scene_node *node = wlr_scene_node_at(&seat->server->scene->tree.node, x, y, &sx, &sy);
@@ -129,16 +188,17 @@ edge_down(struct seat *seat, struct wlr_touch_down_event *event)
 	}
 	if (!hit && node) return false; /* decoration, divider or compositor UI */
 	int direction = both ? -1 : side;
-	bool dismiss = direction == -1 && edge_keyboard(v->output);
-	if (!dismiss && ((hit == v->surface && direction == side) ||
-			!lumen_screen_navigation(v, 0, 0, 0))) return false;
+	struct wlr_surface *keyboard = direction == -1 ? edge_keyboard(v->output) : NULL;
+	if (!keyboard && ((hit == v->surface && direction == side) ||
+			!lumen_screen_navigation(v->surface, 0, 0, 0))) return false;
 	edge.timer = wl_event_loop_add_timer(wl_display_get_event_loop(seat->server->wl_display),
 		edge_release, seat);
 	if (!edge.timer) return false;
-	wl_event_source_timer_update(edge.timer, 160);
+	/* Keep the empty desktop from taking focus while the finger settles.
+	 * Over live controls, forward a resting press promptly for long holds. */
+	wl_event_source_timer_update(edge.timer, hit == v->surface ? 160 : LMNavigationStartMs);
 	edge.down = *event;
 	edge.original = node;
-	edge.seat = seat;
 	edge.destroy.notify = edge_device_gone;
 	wl_signal_add(&event->touch->base.events.destroy, &edge.destroy);
 	edge.x = x;
@@ -146,7 +206,11 @@ edge_down(struct seat *seat, struct wlr_touch_down_event *event)
 	edge.view_id = v->lumen_id;
 	edge.side = side;
 	edge.direction = direction;
-	edge.dismiss = dismiss;
+	edge.dismiss = keyboard != NULL;
+	edge.transform = out->output->transform;
+	edge.target = keyboard ? keyboard : v->surface;
+	edge.target_destroy.notify = edge_target_gone;
+	wl_signal_add(&edge.target->events.destroy, &edge.target_destroy);
 	return true;
 }
 
@@ -154,10 +218,8 @@ static bool
 edge_motion(struct seat *seat, struct wlr_touch_motion_event *event)
 {
 	if (edge.down.touch != event->touch || edge.down.touch_id != event->touch_id) return false;
-	bool both;
-	struct view *v = edge_target(seat, &both);
-	if (!v || v->lumen_id != edge.view_id) {
-		edge_cancel(seat);
+	if (!edge_current(seat)) {
+		edge_cancel();
 		return true;
 	}
 	double x, y;
@@ -174,10 +236,10 @@ edge_motion(struct seat *seat, struct wlr_touch_motion_event *event)
 		edge.timer = NULL;
 		edge.claimed = true;
 		cursor_set_visible(seat, false);
-		if (!edge.dismiss) lumen_screen_navigation(v, edge.direction, 0, 0);
+		edge_send(0, 0);
 	}
 	edge.distance = fmax(0, dx);
-	if (!edge.dismiss) lumen_screen_navigation(v, edge.direction, 1, edge.distance);
+	edge_send(1, edge.distance);
 	return true;
 }
 
@@ -189,15 +251,16 @@ edge_up(struct seat *seat, struct wlr_touch_up_event *event)
 		edge_release(seat);
 		return false;
 	}
-	bool both;
-	struct view *v = edge_target(seat, &both);
-	if (!v || v->lumen_id != edge.view_id || edge.distance < LMNavigationDistance ||
-			edge.dismiss != (edge.direction == -1 && edge_keyboard(v->output))) {
-		edge_cancel(seat);
+	if (!edge_current(seat) || edge.distance < LMNavigationDistance) {
+		edge_cancel();
 		return true;
 	}
-	if (edge.dismiss) lumen_tablet_dismiss_keyboard(seat->server);
-	else lumen_screen_navigation(v, edge.direction, 2, edge.distance);
-	edge_reset();
+	if (edge.dismiss) {
+		edge_cancel();
+		lumen_tablet_dismiss_keyboard(seat->server);
+	} else {
+		edge_send(2, edge.distance);
+		edge_reset();
+	}
 	return true;
 }

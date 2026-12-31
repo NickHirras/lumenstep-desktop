@@ -31,6 +31,9 @@
         Distance is cumulative inward travel from the edge and may decrease
         during progress. The client maps the physical edge to its reading
         direction and decides whether the focused content can navigate.
+        On the keyboard layer this event only previews dismissal, with the
+        physical side as direction. It always ends in cancel. The compositor
+        asks the shell to hide the keyboard separately.
       </description>
       <arg name="surface" type="object" interface="wl_surface"/>
       <arg name="direction" type="int" summary="-1 left (Back in LTR), +1 right (Forward in LTR)"/>

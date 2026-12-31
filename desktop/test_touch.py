@@ -136,8 +136,8 @@ def nav_files(desktop, pump, capture):
         subprocess.run(['wtype', '-s', '100', str(path), '-k', 'Return'], check=True)
         wait_for(lambda: at(path.name), f'Files to open {path.name}')
 
-    def edge(direction, distance, partial=False):
-        # Begin within 24 px of the Files window edge, then move horizontally.
+    def edge(direction, distance, partial=False, cancel=False):
+        # Begin within 44 px of the Files window edge, then move horizontally.
         window = next(w for w in json.loads((runtime / 'lumen-windows').read_text())
                       if w['app_id'] == 'LumenFiles' and w['active'])
         y = window['y'] + window['height'] / 2
@@ -149,7 +149,7 @@ def nav_files(desktop, pump, capture):
             time.sleep(.008)
             if partial and i == 6:
                 capture('files-nav-partial')
-        send('up 3')
+        send('cancel 3' if cancel else 'up 3')
 
     binary = os.environ.get('LUMEN_TEST_FILES', '/opt/LumenFiles.app/LumenFiles')
     app = subprocess.Popen([
@@ -196,6 +196,9 @@ def nav_files(desktop, pump, capture):
         wait_for(lambda: at('Fieldwork'), 'mouse side button Forward')
 
         # Edge swipes require 96 px; a short one is canceled without navigation.
+        edge('back', 112, cancel=True)
+        time.sleep(.3)
+        assert at('Fieldwork'), 'a cancelled contact navigated'
         edge('back', 48)
         time.sleep(.3)
         assert at('Fieldwork'), 'a canceled short edge swipe navigated'
@@ -258,8 +261,56 @@ def nav_files(desktop, pump, capture):
         pump(.25)
         assert qs.is_open() and qs.view == 'main' and at('Fieldwork')
         qs.hide()
+        pump(.4)
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
+            channel.connect(str(runtime / 'lumen-tablet.sock'))
+            channel.sendall(b'{"cmd":"set_tablet_mode","enabled":true,"has_touch":true}\n')
+        pump(4, lambda: desktop.layers.tablet.output, 'tablet mode')
+
+        # The display rotates the raw touchscreen, including an exact zero
+        # that becomes the right edge. Stay over wallpaper even in portrait.
+        for transform in ('normal', '90', '180', '270', 'flipped', 'flipped-90',
+                          'flipped-180', 'flipped-270'):
+            subprocess.run(['wlr-randr', '--output', 'HEADLESS-1', '--transform', transform], check=True)
+            portrait = transform.endswith(('90', '270'))
+            width, height = (HEIGHT, WIDTH) if portrait else (WIDTH, HEIGHT)
+            pump(4, lambda: desktop.layers.sizes.get('HEADLESS-1') == (width, height), transform)
+            pump(.4)
+            def raw(x, y):
+                u, v = x / width, y / height
+                if transform.startswith('flipped'):
+                    u = 1 - u
+                if transform.endswith('90'):
+                    u, v = v, 1 - u
+                elif transform.endswith('180'):
+                    u, v = 1 - u, 1 - v
+                elif transform.endswith('270'):
+                    u, v = 1 - v, u
+                return f'{u} {v}'
+
+            for side, place in [(-1, 'Projects'), (1, 'Fieldwork')]:
+                window = next(w for w in json.loads((runtime / 'lumen-windows').read_text())
+                              if w['app_id'] == 'LumenFiles' and w['active'])
+                y = height - 160 if portrait else height // 2
+                if portrait and window['y'] + window['height'] > y:
+                    y = 90
+                inset = 36 if (side < 0) == transform.startswith('flipped') else 0
+                x = inset if side < 0 else width - inset
+                assert not (window['x'] <= x < window['x'] + window['width'] and
+                            window['y'] <= y < window['y'] + window['height']), (transform, window)
+                send(f'down 5 {raw(x, y)}')
+                pump(.21)
+                for i in range(1, 9):
+                    send(f'move 5 {raw(x - side * 16 * i, y + i * 2)}')
+                    pump(.012)
+                if transform == '90':
+                    pump(.1)
+                    capture(f'portrait-{place}')
+                send('up 5')
+                wait_for(lambda: at(place), f'{transform} display edge to {place}')
+        print('Files screen navigation over wallpaper retained focus in all eight transforms')
         print('Quick Settings: Keyboard, slider, reversal, inset edges and window isolation passed')
-        print('Files navigation: horizontal touchpad, side buttons, 24 px edge starts, threshold and short-swipe cancellation passed')
+        print('Files navigation: horizontal touchpad, side buttons, 44 px edge starts, threshold and short-swipe cancellation passed')
     finally:
         device.close()
         app.terminate()
@@ -525,10 +576,22 @@ def main():
             assert actual.size == image.size and not ImageChops.difference(actual, image).getbbox(), name
         drag(start, end, start, held=.03)
         expect('cancel', casting)
+        finger('down', *start)
+        glide([start, end])
+        finger('cancel')
+        expect('interrupted', casting)
+        assert window('LumenSettings')['active']
         desktop.osk.show()
         pump(.8)
-        capture('keyboard')
-        drag(start, end, held=.03)
+        keyboard = capture('keyboard')
+        drag(start, end, start, held=.03)
+        assert desktop.osk.visible
+        expect('dismiss-reversed', casting)
+        drag(start, end, held=.03, shot='hide-keyboard-cue')
+        cue = Image.open(OUT / 'hide-keyboard-cue.png').convert('RGB')
+        patch = (0, HEIGHT - 280, 240, HEIGHT - 80)
+        diff = ImageChops.difference(cue.crop(patch), keyboard.crop(patch)).convert('L')
+        assert sum(diff.histogram()[32:]) > 500, 'no keyboard dismissal cue'
         assert not desktop.osk.visible
         expect('dismiss', casting)
         drag(start, end, held=.03, shot='screen-back-cue')

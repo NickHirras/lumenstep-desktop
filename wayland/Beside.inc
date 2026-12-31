@@ -9,6 +9,10 @@ beside_result(void *data, struct lumen_beside_v1 *request, uint32_t accepted)
   *(BOOL *)data = accepted != 0;
 }
 
+@interface NSWindow (LMKeyboardDismissal)
+- (BOOL)lumenBeginKeyboardDismissalFromRight:(BOOL)right;
+@end
+
 static void
 beside_navigation(void *data, struct lumen_beside_v1 *binding,
                   struct wl_surface *surface, int32_t direction,
@@ -16,8 +20,10 @@ beside_navigation(void *data, struct lumen_beside_v1 *binding,
 {
   WaylandConfig *config = data;
   struct navigation_gesture *gesture = &config->screen_navigation;
-  struct window *window = config->keyboard_focus;
-  if (!window || !surface || window->surface != surface || !window->toplevel) return;
+  struct window *window = surface ? wl_surface_get_user_data(surface) : NULL;
+  if (!window || window->surface != surface) return;
+  BOOL keyboard = window->layer_surface != NULL;
+  if (!keyboard && (window != config->keyboard_focus || !window->toplevel)) return;
   if (phase == 0) WLNavigationEnd(gesture, NO);
 
   NSWindow *target = GSWindowWithNumber(window->window_id);
@@ -29,7 +35,14 @@ beside_navigation(void *data, struct lumen_beside_v1 *binding,
     }
 
   if (direction != -1 && direction != 1) return;
-  if (phase == 0)
+  if (phase == 0 && keyboard)
+    {
+      // The keyboard never receives focus or a navigation command.
+      if (![target respondsToSelector:@selector(lumenBeginKeyboardDismissalFromRight:)] ||
+          ![target lumenBeginKeyboardDismissalFromRight:direction > 0]) return;
+      *gesture = (struct navigation_gesture){window->window_id, direction, YES};
+    }
+  else if (phase == 0)
     {
       // Project the physical edge onto the window edge. The focused
       // control (for example a pop-up) is not underneath this contact.
@@ -44,7 +57,7 @@ beside_navigation(void *data, struct lumen_beside_v1 *binding,
   if (!gesture->active || gesture->window != window->window_id ||
       gesture->direction != direction) return;
   if (phase <= 2) WLNavigationUpdate(gesture, distance);
-  if (phase == 2) WLNavigationEnd(gesture, distance >= LMNavigationDistance);
+  if (phase == 2) WLNavigationEnd(gesture, !keyboard && distance >= LMNavigationDistance);
 }
 
 static void

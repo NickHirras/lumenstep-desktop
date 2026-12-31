@@ -1252,6 +1252,12 @@ static void testDocumentViews(void) {
     NSPoint right = NSMakePoint(96,50);
     assert(![mirrored lumenNavigationEdgeAt:NSMakePoint(4,50)]);
     assert([mirrored lumenNavigationEdgeAt:right] == 1);
+    assert([mirrored lumenNavigationEdgeAt:NSMakePoint(64,50)] == 1);
+    assert(![mirrored lumenNavigationEdgeAt:NSMakePoint(50,50)]);
+    assert([mirrored lumenBeginKeyboardDismissalFromRight:YES]);
+    [mirrored lumenUpdateNavigation:1];
+    [mirrored lumenEndNavigation:YES];
+    assert(!rtlRoot->atRoot);
     assert([mirrored lumenBeginNavigation:1 at:right]);
     [mirrored lumenUpdateNavigation:1];
     [mirrored lumenEndNavigation:YES];

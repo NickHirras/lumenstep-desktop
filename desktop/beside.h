@@ -102,9 +102,9 @@ beside_unbind(struct wl_resource *resource)
 }
 
 bool
-lumen_screen_navigation(struct view *view, int direction, unsigned phase, unsigned distance)
+lumen_screen_navigation(struct wlr_surface *target, int direction, unsigned phase, unsigned distance)
 {
-	struct wl_resource *surface = view->surface->resource;
+	struct wl_resource *surface = target->resource;
 	struct wl_resource *resource;
 	wl_resource_for_each(resource, &navigators) {
 		if (wl_resource_get_client(resource) == wl_resource_get_client(surface)) {

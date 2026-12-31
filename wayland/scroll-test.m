@@ -72,6 +72,11 @@ static BOOL modal, screenSwipe;
     begun++;
     return YES;
 }
+- (BOOL)lumenBeginKeyboardDismissalFromRight:(BOOL)right {
+    direction = right ? 1 : -1;
+    begun++;
+    return YES;
+}
 - (void)lumenUpdateNavigation:(CGFloat)value { progress = value; }
 - (void)lumenEndNavigation:(BOOL)commit { if (commit) committed++; else cancelled++; }
 - (BOOL)lumenNavigationButton:(NSInteger)value at:(NSPoint)point {
@@ -236,7 +241,14 @@ static void testNavigation(struct window *window) {
     WLScrollCancel(&c);
 }
 
+// Give the fake wl_surface the same user data as a live Wayland window.
+static struct window *screenWindow;
+void *wl_proxy_get_user_data(struct wl_proxy *proxy) {
+    return (void *)proxy == (void *)screenWindow ? screenWindow : NULL;
+}
+
 static void testScreenNavigation(struct window *window) {
+    screenWindow = window;
     screenSwipe = YES;
     struct wl_surface *surface = (void *)window;
     window->surface = surface;
@@ -279,6 +291,16 @@ static void testScreenNavigation(struct window *window) {
     config.keyboard_focus = NULL;
     send(&config, NULL, surface, -1, 0, 8);
     assert(begun == 4);
+    // The keyboard layer is never focused. Even a commit must only clear
+    // its preview and must never send a command to the window underneath.
+    window->toplevel = NULL;
+    window->layer_surface = (void *)window;
+    send(&config, NULL, surface, 1, 0, 0);
+    send(&config, NULL, surface, 1, 1, LMNavigationDistance);
+    assert(begun == 5 && direction == 1 && progress == 1);
+    send(&config, NULL, surface, 1, 2, LMNavigationDistance);
+    assert(cancelled == 4 && committed == 1);
+    screenWindow = NULL;
     screenSwipe = NO;
 }
 

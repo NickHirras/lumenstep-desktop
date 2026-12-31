@@ -15,7 +15,7 @@
  	*constraint);
  
 +struct wlr_output *lumen_tablet_default_touch_output(struct server *server);
-+bool lumen_screen_navigation(struct view *, int, unsigned, unsigned);
++bool lumen_screen_navigation(struct wlr_surface *, int, unsigned, unsigned);
 +bool lumen_tablet_edges(bool *);
 +void lumen_tablet_dismiss_keyboard(struct server *);
 +void lumen_tablet_init(struct server *server);

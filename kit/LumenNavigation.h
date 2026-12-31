@@ -48,6 +48,8 @@ static inline NSInteger LMNavigationKey(NSEvent *event) {
 @interface NSWindow (LMNavigationInput)
 - (NSInteger)lumenNavigationEdgeAt:(NSPoint)point;
 - (BOOL)lumenBeginNavigation:(NSInteger)direction at:(NSPoint)point;
+// Preview only. The keyboard layer has no history action to commit.
+- (BOOL)lumenBeginKeyboardDismissalFromRight:(BOOL)right;
 - (void)lumenUpdateNavigation:(CGFloat)progress;
 - (void)lumenEndNavigation:(BOOL)commit;
 - (BOOL)lumenNavigationButton:(NSInteger)direction at:(NSPoint)point;

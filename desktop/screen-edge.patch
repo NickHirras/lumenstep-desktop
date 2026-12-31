@@ -17,15 +17,17 @@
  
  	if (touch_get_drag(seat, event->touch_id)) {
  		touch_drag_motion(seat, event);
-@@ -201,6 +204,7 @@
- 	struct wlr_touch_down_event *event = data;
+@@ -201,6 +204,8 @@
+-	struct wlr_touch_down_event *event = data;
++	struct wlr_touch_down_event contact = edge_contact(seat, data);
++	struct wlr_touch_down_event *event = &contact;
  
  	idle_manager_notify_activity(seat->seat);
 +	if (edge_down(seat, event)) return;
  
  	/* Compute layout => surface offset and save for this touch point */
  	struct touch_point *touch_point = znew(*touch_point);
-@@ -299,6 +303,7 @@
+@@ -299,6 +304,7 @@
  	struct wlr_touch_up_event *event = data;
  
  	idle_manager_notify_activity(seat->seat);
@@ -33,15 +35,16 @@
  
  	/* Remove the touch point from the seat */
  	struct touch_point *touch_point, *tmp;
-@@ -334,6 +339,7 @@
+@@ -334,6 +340,8 @@
  {
  	struct seat *seat = wl_container_of(listener, seat, touch_cancel);
  	struct wlr_touch_cancel_event *event = data;
-+	if (edge.down.touch == event->touch && edge.down.touch_id == event->touch_id) edge_cancel(seat);
++	if (edge.down.touch == event->touch && edge.down.touch_id == event->touch_id) edge_cancel();
++	else touch_cancel_client(seat, event->touch_id);
  	struct touch_point *point, *tmp;
  	wl_list_for_each_safe(point, tmp, &seat->touch_points, link) {
  		if (point->touch_id == event->touch_id && point->divider) {
-@@ -358,6 +364,7 @@
+@@ -358,6 +366,7 @@
  void
  touch_finish(struct seat *seat)
  {

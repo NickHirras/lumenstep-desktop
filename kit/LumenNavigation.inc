@@ -153,6 +153,18 @@ static NSRect LMNavigationArea(NSWindow *window, id owner) {
     [self lumenUpdateNavigation:0];
     return YES;
 }
+- (BOOL)lumenBeginKeyboardDismissalFromRight:(BOOL)right {
+    if (LMCurrentNavigationCue(self)) return NO;
+    NSView *root = [self contentView];
+    LMNavigationCue *cue = [[LMNavigationCue alloc] initWithFrame:NSZeroRect];
+    cue->area = [root bounds];
+    cue->fromRight = right;
+    cue->destination = @"Hide Keyboard";
+    [root addSubview:cue];
+    [cue release];
+    [self lumenUpdateNavigation:0];
+    return YES;
+}
 - (void)lumenUpdateNavigation:(CGFloat)progress {
     LMNavigationCue *cue = LMCurrentNavigationCue(self);
     if (!cue) return;
@@ -176,7 +188,7 @@ static NSRect LMNavigationArea(NSWindow *window, id owner) {
     if (!cue) return;
     [[cue superview] setNeedsDisplayInRect:[cue frame]];
     [cue removeFromSuperview];
-    if (commit && cue->armed) {
+    if (commit && cue->armed && cue->owner) {
         id owner = LMNavigationOwner(self, cue->point, NO, YES);
         if (owner == cue->owner && NSEqualRects(cue->area, LMNavigationArea(self, owner)) &&
             (!cue->identity || [cue->identity isEqual:[owner lumenNavigationIdentity]]) &&
