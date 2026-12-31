@@ -1,0 +1,137 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Send the session's browser palette over a Firefox native messaging port."""
+
+import ctypes
+import errno
+import json
+import os
+import re
+import select
+import stat
+import struct
+import sys
+
+NAME = "lumen-folio"
+COLORS = (
+    "background", "toolbar", "foreground", "accent", "accentText",
+    "field", "muted", "border", "selection", "selectionText",
+)
+HEX_COLOR = re.compile(r"#[0-9a-fA-F]{6}")
+MAX_BYTES = 64 * 1024
+EVENT = struct.Struct("=iIII")
+IN_CLOSE_WRITE = 0x00000008
+IN_MOVED_FROM = 0x00000040
+IN_MOVED_TO = 0x00000080
+IN_DELETE = 0x00000200
+IN_DELETE_SELF = 0x00000400
+IN_MOVE_SELF = 0x00000800
+IN_UNMOUNT = 0x00002000
+IN_Q_OVERFLOW = 0x00004000
+IN_IGNORED = 0x00008000
+IN_ONLYDIR = 0x01000000
+CHANGED = IN_CLOSE_WRITE | IN_MOVED_FROM | IN_MOVED_TO | IN_DELETE
+WATCH_LOST = IN_DELETE_SELF | IN_MOVE_SELF | IN_UNMOUNT | IN_IGNORED
+
+
+def read_palette(directory):
+    try:
+        fd = os.open(NAME, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                     dir_fd=directory)
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+                return None
+            raw = stream.read(MAX_BYTES + 1)
+        if len(raw) > MAX_BYTES:
+            return None
+        document = json.loads(raw.decode("utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return None
+    palette = document.get("browser") if isinstance(document, dict) else None
+    if not isinstance(palette, dict) or palette.get("scheme") not in ("light", "dark"):
+        return None
+    colors = {name: palette.get(name) for name in COLORS}
+    if not all(isinstance(color, str) and HEX_COLOR.fullmatch(color)
+               for color in colors.values()):
+        return None
+    return {"scheme": palette["scheme"],
+            **{name: color.lower() for name, color in colors.items()}}
+
+
+def send(palette):
+    payload = json.dumps({"browser": palette}, separators=(",", ":")).encode("utf-8")
+    os.write(sys.stdout.fileno(), struct.pack("=I", len(payload)) + payload)
+
+
+def watch(directory):
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.inotify_add_watch.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32)
+    changes = libc.inotify_init1(os.O_CLOEXEC)
+    if changes < 0:
+        raise OSError(ctypes.get_errno(), "inotify_init1")
+    try:
+        path = os.fsencode(f"/proc/self/fd/{directory}")
+        if libc.inotify_add_watch(changes, path, CHANGED | WATCH_LOST | IN_ONLYDIR) < 0:
+            raise OSError(ctypes.get_errno(), "inotify_add_watch")
+        # Register the directory before the first read so a rename cannot fall
+        # between getting the initial value and subscribing to changes.
+        previous = read_palette(directory)
+        send(previous)
+        poll = select.poll()
+        poll.register(changes, select.POLLIN)
+        poll.register(sys.stdin.fileno(), select.POLLIN)
+        while True:
+            ready = dict(poll.poll())
+            # This is a one-way protocol. EOF or unexpected input ends it.
+            if sys.stdin.fileno() in ready:
+                return
+            data = os.read(changes, 65536)
+            offset = 0
+            changed = False
+            while offset < len(data):
+                _, mask, _, length = EVENT.unpack_from(data, offset)
+                offset += EVENT.size
+                name = data[offset:offset + length].split(b"\0", 1)[0]
+                offset += length
+                if mask & WATCH_LOST:
+                    send(None)
+                    return
+                changed |= bool(mask & IN_Q_OVERFLOW
+                                or (mask & CHANGED and name == os.fsencode(NAME)))
+            if changed:
+                palette = read_palette(directory)
+                if palette != previous:
+                    send(palette)
+                    previous = palette
+    finally:
+        os.close(changes)
+
+
+def main():
+    runtime = os.environ.get("XDG_RUNTIME_DIR", "")
+    if not os.path.isabs(runtime):
+        send(None)
+        return
+    directory = os.open(runtime, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(directory)
+        if info.st_uid != os.getuid() or info.st_mode & 0o077:
+            send(None)
+            return
+        watch(directory)
+    finally:
+        os.close(directory)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except BrokenPipeError:
+        pass
+    except OSError as error:
+        # Disconnect also clears the theme. Native messaging reserves stdout
+        # for framed JSON and Firefox captures diagnostics from stderr.
+        if error.errno != errno.ENOENT:
+            print(f"Folio host: {error}", file=sys.stderr)
+        sys.exit(1)

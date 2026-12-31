@@ -39,6 +39,13 @@ try:
     assert page() == 'Appearance'
     d.resize(970, 1000)
     d.shot('folio-light')
+    d.goto('terminal colors')
+    d.shot('folio-terminal')
+    assert not d.press('space')
+    assert d.press('Home', 'Down', 'Return') == [['terminalColors', 1]], d.last
+    assert not d.press('Tab', 'space')
+    assert d.press('End', 'Return') == [['folio.reveal', 'off']], d.last
+    d.goto('folio')
     def menu(pack, index):
         assert not d.click('folio.more.' + pack['id'])
         return d.press('Home', *(['Down'] * index), 'Return')

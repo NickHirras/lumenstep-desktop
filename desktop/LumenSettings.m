@@ -267,6 +267,7 @@ static const Destination destinations[]={
     {4,@"motion",@"Reduce motion",@"reduced animation animations accessibility movement"},
     {5,@"family",@"Font family",@"typeface typography"},
     {5,@"fontSize",@"Text size",@"font larger smaller bigger system desktop"},
+    {4,@"terminalColors",@"Terminal colors",@"folio palette light dark classic follow"},
     {5,@"terminalFont",@"Terminal font",@"monospace nerd"},
     {5,@"terminalSize",@"Terminal size",@"font text"},
     {4,@"folio.create",@"Folio",@"theme pack themes install share customize create from picture studio palette transitions reveal"},
@@ -7294,6 +7295,12 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
     [self check:@"Tint window surfaces" detail:@"Gives windows and panels a hint of the accent color."
             key:@"tint" on:number(state,@"tinted")];
     [self buttons:[NSArray arrayWithObject:[self button:@"Restore theme defaults" key:@"resetTheme"]]];
+
+    [self heading:@"Terminal"];
+    NSInteger terminalChoice=[words(@"follow|dark|light|classic") indexOfObject:text(state,@"terminalColors")];
+    [self choice:@"Terminal colors" detail:@"Without a Folio, Terminal uses its classic colors."
+        key:@"terminalColors" items:words(@"Follow Folio|Always Dark|Always Light|Classic Terminal")
+        index:terminalChoice==NSNotFound ? 0 : terminalChoice];
 
     [self heading:@"Motion"];
     NSInteger reveal=[[self folioReveals] indexOfObject:text(state,@"folioReveal")];

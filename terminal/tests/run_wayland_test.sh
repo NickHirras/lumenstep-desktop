@@ -3,7 +3,7 @@
 # Drive Terminal's assistant bridge, Show in Terminal, containers and the title bar in headless Wayland
 # sessions on private buses. Each runs twice at once: answered by Terminal itself, as in the nested desktop,
 # and by LumenMenus.bundle, as in an installed session.
-# LUMEN_TEST_PARTS="containers show_tty remote titlebar" runs only those.
+# LUMEN_TEST_PARTS="containers show_tty remote titlebar folio" runs only those.
 # Needs build/terminal/LumenTerminal.app and build/Lumen.theme.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -32,7 +32,7 @@ run() {
             python3 -B /work/desktop/decorations.py
             cp -r /work/desktop/config /tmp/config
             LD_LIBRARY_PATH=/opt/lumen timeout 200 dbus-run-session -- /opt/lumen/labwc-native -C /tmp/config \
-                -S "bash -c \"'"$3"' >/out/test.log 2>&1\"" 2>/out/labwc.log
+                -S "bash -c \"( '"$3"' ) >/out/test.log 2>&1\"" 2>/out/labwc.log
         ' || true
     if [[ ! -f $out/passed-$2 ]]; then
         tail -n 25 "$out/test.log" "$out/labwc.log" >&2 || true
@@ -43,8 +43,12 @@ run() {
 app="/opt/LumenTerminal.app/LumenTerminal"
 options="-GSBackend libgnustep-wayland -GSTheme /work/build/Lumen.theme -GSSuppressAppIcon YES"
 options+=" -NSInterfaceStyleDefault NSWindows95InterfaceStyle -NSMenuInterfaceStyle NSWindows95InterfaceStyle"
-parts=" ${LUMEN_TEST_PARTS:-bridge show_tty containers remote titlebar} "
+parts=" ${LUMEN_TEST_PARTS:-bridge show_tty containers remote titlebar folio} "
 jobs=()
+if [[ $parts == *" folio "* ]]; then
+    run folio-app app \
+        "/opt/lumen/gpbs --no-fork >/out/pasteboard.log 2>&1 & python3 -Bu /work/terminal/tests/test_folio.py $app app $options && touch /out/passed-app" & jobs+=($!)
+fi
 for who in app menus; do
     [[ $parts != *" bridge "* ]] || run "bridge-$who" "$who" "python3 -Bu /work/desktop/test_terminal_mcp.py wayland $who" & jobs+=($!)
     for name in show_tty containers remote titlebar; do

@@ -38,6 +38,12 @@ typedef struct {
     VTermScreenCell *cells;
 } LTScrollbackLine;
 
+typedef struct {
+    unsigned foreground, background, cursor, selection, selectionText;
+    unsigned ansi[16];
+    BOOL fromFolio;
+} LTTerminalColors;
+
 @interface LTSession : NSObject <RunLoopEvents> {
     id<LTSessionDelegate> delegate; // weak
 
@@ -91,9 +97,7 @@ typedef struct {
     BOOL screenReversed;
     BOOL focusReporting;
 
-    // Modern dark theme default colors & 16-color ANSI palette
-    VTermColor defaultFg;
-    VTermColor defaultBg;
+    LTTerminalColors colors;
 
     // Scrollback circular ring buffer
     LTScrollbackLine *sbLines;
@@ -203,13 +207,9 @@ typedef struct {
 - (void)clearScrollback;
 - (void)getCellAtVirtualRow:(NSUInteger)vrow col:(int)col outCell:(VTermScreenCell *)cell;
 - (BOOL)isVirtualRowContinuation:(NSUInteger)vrow;
-- (void)resolveColor:(VTermColor)col
-        isForeground:(BOOL)isFg
-              outRed:(uint8_t *)r
-               green:(uint8_t *)g
-                blue:(uint8_t *)b;
-- (void)defaultForegroundRed:(uint8_t *)r green:(uint8_t *)g blue:(uint8_t *)b;
-- (void)defaultBackgroundRed:(uint8_t *)r green:(uint8_t *)g blue:(uint8_t *)b;
+- (void)setFolioColors:(id)record;
+- (LTTerminalColors)terminalColors;
+- (unsigned)resolveColor:(VTermColor)color isForeground:(BOOL)isForeground;
 
 // Text extraction & search
 - (NSString *)webURLAtVirtualRow:(NSUInteger)row col:(int)col;

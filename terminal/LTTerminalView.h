@@ -5,6 +5,7 @@
 
 #import <AppKit/AppKit.h>
 #import "../kit/LumenMotion.h"
+#import "LTSession.h"
 
 extern NSString *const LTTerminalTitleDidChange;
 extern NSString *const LTTerminalDidExit;
@@ -12,8 +13,6 @@ extern NSString *const LTTerminalElevatedDidChange;
 extern NSString *const LTTerminalContainerDidChange;
 extern NSString *const LTTerminalRemoteDidChange;
 extern NSString *const LTConfirmMultilinePasteKey;
-
-@class LTSession;
 
 @interface LTTerminalView : NSView {
     LTSession *session;
@@ -106,6 +105,7 @@ extern NSString *const LTConfirmMultilinePasteKey;
 - (void)startCommand:(NSString *)program arguments:(NSArray *)args directory:(NSString *)cwd title:(NSString *)title hold:(BOOL)hold;
 - (BOOL)shouldAutoCloseOnExit;
 - (NSString *)sessionID;
+- (LTTerminalColors)terminalColors;
 - (NSString *)sessionHost;
 - (NSString *)workingDirectory;
 // The terminal the pane itself opened. A shell in a session runs in the session

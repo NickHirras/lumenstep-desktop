@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+FROM docker.io/library/ubuntu:26.04
+COPY desktop/browser-source /usr/local/sbin/
+RUN browser-source firefox && apt-get install -y --no-install-recommends \
+    python3 xvfb xauth xdotool imagemagick dbus-x11 \
+    && rm -rf /var/lib/apt/lists/*

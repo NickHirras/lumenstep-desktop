@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Exercise the Settings bridge without a running desktop."""
 from datetime import datetime
+import json
 import os
 from pathlib import Path
 import sys
@@ -49,6 +50,64 @@ class Folios(unittest.TestCase):
     def action(self, key, value=None):
         self.owner.folio_action(self.owner.channel, key, value)
         return self.owner.folio_state
+
+    def test_application_palettes(self):
+        a = self.owner.appearance
+        path = self.root / 'lumen-folio'
+
+        def contrast(face, fg, bg):
+            return settings.A.contrast_ratio(*(settings.A.hex_to_rgb(face[k]) for k in (fg, bg)))
+
+        for pack in self.owner.folio_state['folios']:
+            self.action('apply', pack['id'])
+            for mode in ('light', 'dark'):
+                a.set_mode(mode)
+                roles = json.loads(path.read_bytes())
+                self.assertLessEqual(path.stat().st_size, 2048)
+                terminal, browser = roles['terminal'], roles['browser']
+                self.assertEqual(browser['scheme'], mode)
+                self.assertEqual(terminal['background'], browser['toolbar'])
+                self.assertEqual(len(terminal['ansi']), 16)
+                self.assertEqual(len(set(terminal['ansi'])), 16)
+                for index in (*range(1, 7), *range(8, 15)):
+                    self.assertGreaterEqual(contrast(dict(fg=terminal['ansi'][index],
+                                                          bg=terminal['background']), 'fg', 'bg'), 4.5)
+                for face in (browser, terminal):
+                    self.assertGreaterEqual(contrast(face, 'selectionText', 'selection'), 4.5)
+                    self.assertGreaterEqual(contrast(face, 'foreground', 'background'), 4.5)
+                self.assertGreaterEqual(contrast(terminal, 'cursor', 'background'), 3)
+                self.assertGreaterEqual(contrast(browser, 'foreground', 'field'), 4.5)
+
+    def test_terminal_colors_are_independent(self):
+        owner = self.owner
+        a = owner.appearance
+        path = self.root / 'lumen-folio'
+        a.set_mode('dark')
+        self.action('apply', 'salt-air')
+        dark = json.loads(path.read_bytes())
+        a.set_mode('light')
+        light = json.loads(path.read_bytes())
+        owner.dispatch(owner.channel, ['terminalColors', 1])
+        self.assertEqual(json.loads(path.read_bytes()), dict(light, terminal=dark['terminal']))
+        owner.reverse_edit(False)
+        self.assertEqual(json.loads(path.read_bytes()), light)
+        owner.reverse_edit(True)
+        self.action('apply', 'afterglow')
+        self.action('undo')
+        self.assertEqual(json.loads(path.read_bytes()), dict(light, terminal=dark['terminal']))
+        owner.apply_preference('terminalColors', 2)
+        a.set_mode('dark')
+        self.assertEqual(json.loads(path.read_bytes()), dict(dark, terminal=light['terminal']))
+        owner.apply_preference('terminalColors', 3)
+        self.assertNotIn('terminal', json.loads(path.read_bytes()))
+        config = self.root / 'prefs.json'
+        self.assertTrue(settings.A.save_config(config, a.state))
+        self.assertEqual(settings.A.load_config(config)['terminalColors'], 'classic')
+        for bad in (-1, 4, 'dark', True):
+            with self.assertRaises(ValueError):
+                owner.apply_preference('terminalColors', bad)
+        owner.apply_preference('resetTheme', True)
+        self.assertFalse(path.exists())
 
     def test_switch(self):
         a = self.owner.appearance
@@ -211,8 +270,15 @@ class Folios(unittest.TestCase):
         a.set_schedule('07:00', '19:00')
         a.set_mode('auto')
         self.action('apply', 'afterglow')
+        roles = self.root / 'lumen-folio'
+        self.owner.apply_preference('terminalColors', 2)
+        day = json.loads(roles.read_bytes())
         a._now_fn = lambda: datetime(2026, 1, 1, 21)
         self.assertTrue(a.check_schedule())
+        night = json.loads(roles.read_bytes())
+        self.assertEqual(night['terminal'], day['terminal'])
+        self.assertEqual(night['browser']['scheme'], 'dark')
+        self.assertNotEqual(night['browser']['toolbar'], day['browser']['toolbar'])
         self.assertEqual(self.owner.desktop.background, 'Dusk')
         self.assertTrue(self.owner.desktop.layers.update_wallpaper.call_args.kwargs['automatic'])
         a.override('wallpaper')
@@ -222,6 +288,7 @@ class Folios(unittest.TestCase):
         self.owner.desktop.background = 'Prism'
         self.action('restore', a.state['folio'])
         self.assertEqual(self.owner.desktop.background, 'Prism')
+        self.assertEqual(json.loads(roles.read_bytes()), night)
         self.assertEqual(a.state['mode'], 'auto')
         self.assertEqual(a.state['accent'], 'FFB29C')
 

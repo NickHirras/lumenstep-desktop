@@ -1,0 +1,27 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Real Firefox ESR in an offline disposable container. No host profile or display.
+set -euo pipefail
+
+if [[ ${1:-} != container ]]; then
+    cd "$(dirname "$0")/.."
+    mkdir -p build/firefox
+    image=localhost/lumen-firefox-folio-test
+    podman build -q -t "$image" -f firefox/Containerfile .
+    exec podman run --rm --init --network=none \
+        -v "$PWD/firefox:/src:ro" -v "$PWD/build/firefox:/out" \
+        "$image" bash /src/test container
+fi
+
+[[ -e /run/.containerenv && $EUID == 0 ]] || exit 2
+install -Dm755 /src/lumen-folio-host /usr/lib/lumenstep/firefox/lumen-folio-host
+install -Dm644 /src/lumenstep_folio.json /usr/lib/mozilla/native-messaging-hosts/lumenstep_folio.json
+scratch=$(mktemp -d)
+install -d -o nobody -g nogroup -m700 "$scratch/runtime" "$scratch/home" "$scratch/output"
+chown nobody:nogroup "$scratch"
+status=0
+runuser -u nobody -- env HOME="$scratch/home" XDG_RUNTIME_DIR="$scratch/runtime" \
+    dbus-run-session -- xvfb-run -a -s "-screen 0 1280x800x24" \
+    python3 -B /src/test_firefox.py "$scratch/output" || status=$?
+cp "$scratch/output/"* /out/
+exit "$status"

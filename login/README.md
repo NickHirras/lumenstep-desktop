@@ -456,6 +456,8 @@ The debuginfod server supplies symbols for Debian libraries such as GNUstep and 
 
 ## Application appearance
 
+The shell package includes the [Folio Everywhere Firefox host](../firefox/README.md) and the source for the optional extension. Firefox starts the host only when the extension connects. For a temporary test in native Firefox, visit `about:debugging#/runtime/this-firefox`, choose **Load Temporary Add-on…** and select `/usr/share/lumenstep/firefox/extension/manifest.json`. Select the System theme. Firefox removes the temporary add-on on restart. A persistent release installation needs Mozilla signing. No browser policies or profiles are installed.
+
 **System Settings → Appearance → Folio** keeps personal designs in the user's XDG data directory under `lumenstep/folios`. The appearance preferences record the selected design and any later overrides. Preview sessions use runtime storage. The shell uses OpenType Sanitizer and Fontconfig for optional font files. Only the active Folio adds a font directory to the session. Apps with their own font configuration may need a local copy. See [sharing a Folio](../docs/folio-format.md) for artwork limits, font matching and license notices.
 
 

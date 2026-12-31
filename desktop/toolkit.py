@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Publish the Lumen palette to GTK, the settings portal and Qt via its GTK platform theme."""
+from functools import lru_cache
+import json
 import os
 from pathlib import Path
 import shutil
@@ -217,17 +219,59 @@ def window_controls_css(dark, version):
     return '\n'.join(rules) + '\n'
 
 
+@lru_cache(maxsize=1)
+def _design_tokens():
+    here = Path(__file__).resolve().parent
+    for path in (here / 'tokens.json', here.parent / 'docs/hig/tokens.json',
+                 Path('/opt/lumen/tokens.json')):
+        if path.is_file():
+            return json.loads(path.read_text())
+    raise FileNotFoundError('Missing LumenStep design tokens')
+
+
 def gtk_css(palette, family, size, version):
-    dark = palette['scheme'] == 'dark'
+    from appearance import _mix_rgb, ensure_contrast
+
+    scheme = palette['scheme']
+    dark = scheme == 'dark'
     if version == 3:
         base = 'Adwaita/gtk-contained' + ('-dark' if dark else '')
+        popover = 'popover.background'
+        menu = 'menu, menu.menu, menu.context-menu, popover.background.menu'
+        items = ('menu menuitem', 'menu.menu menuitem', 'menu.context-menu menuitem', 'popover.menu modelbutton.flat')
+        text_selection = ('textview text selection:focus, .view text selection:focus, '
+                          'textview text selection:backdrop, .view text selection:backdrop')
+        field_selection = 'entry selection:backdrop'
     else:
         base = 'Default/Default-' + ('dark' if dark else 'light')
-    colors = {k: '#%02x%02x%02x' % v for k, v in palette.items() if isinstance(v, tuple) and len(v)==3}
-    entry_bg = '#12151c' if dark else '#eff3f9'
-    entry_border = '#5c6a86' if dark else '#7a89a3'
-    btn_tonal = '#2a3140' if dark else '#e9eff8'
-    btn_border = '#3e485e' if dark else '#c3cfe2'
+        popover = 'popover.background > contents, popover.background > arrow'
+        menu = 'popover.background.menu > contents, popover.background.menu > arrow'
+        items = ('popover.menu modelbutton',)
+        text_selection = 'textview > text > selection:focus-within, label > selection:focus-within'
+        field_selection = ('entry > text > selection, searchentry > text > selection, '
+                           'entry > text > selection:focus-within, searchentry > text > selection:focus-within')
+    colors = {k: '#%02x%02x%02x' % v for k, v in palette.items() if isinstance(v, tuple) and len(v) == 3}
+    hover_ink = '#%02x%02x%02x' % ensure_contrast(palette['btn_fg'], palette['btn_hover'])
+    entry_edge = '#%02x%02x%02x' % ensure_contrast(palette['input_border'], palette['input_bg'], 3)
+    control_ink = '#%02x%02x%02x' % ensure_contrast(palette['accent_fg'], palette['accent_control'])
+    tokens = _design_tokens()
+    if not palette.get('is_folio'):
+        # Restoring the desktop also restores the stock LumenKit controls.
+        stock = tokens['palette'][scheme]
+        colors.update(btn_bg=stock['button'].lower(), banner_border=stock['buttonEdge'].lower(),
+                      input_bg=stock['field'].lower())
+        entry_edge = stock['fieldEdge'].lower()
+    wash = tokens['accent']['selection'][scheme]
+    menu_hover = _mix_rgb(palette['menu_bg'], palette['accent_outline'], wash)
+    menu_hover_ink = '#%02x%02x%02x' % ensure_contrast(palette['menu_fg'], menu_hover)
+    button = 'button:not(.flat):not(.destructive-action):not(.titlebutton)'
+    field = 'entry' if version == 3 else 'entry, searchentry'
+    field_focus = 'entry:focus'
+    if version == 4:
+        field_focus += ', entry:focus-within, searchentry:focus-within'
+    item_hover = ', '.join(f'{item}:{state}' for item in items for state in ('hover', 'selected', 'focus'))
+    item_disabled = ', '.join(f'{item}:disabled' for item in items)
+    item_accel = ', '.join(f'{item} accelerator' for item in items)
     family = family.replace('\\', '').replace('"', '')
     return f'''@import url("resource:///org/gtk/libgtk/theme/{base}.css");
 @define-color theme_bg_color {colors['window_bg']};
@@ -236,62 +280,134 @@ def gtk_css(palette, family, size, version):
 @define-color theme_unfocused_bg_color @theme_bg_color;
 @define-color theme_fg_color {colors['fg_primary']};
 @define-color theme_base_color {colors['card_bg']};
-@define-color theme_text_color {colors['fg_primary']};
-@define-color theme_selected_bg_color {colors['accent']};
-@define-color theme_selected_fg_color {colors['accent_fg']};
+@define-color theme_text_color @theme_fg_color;
+@define-color accent_bg_color {colors['accent']};
+@define-color accent_fg_color {colors['accent_fg']};
+@define-color accent_color {colors['accent_text_on_card']};
+@define-color theme_selected_bg_color mix(@theme_base_color, {colors['accent_outline']}, {wash});
+@define-color theme_selected_fg_color @theme_text_color;
+@define-color theme_unfocused_selected_bg_color @theme_selected_bg_color;
+@define-color theme_unfocused_selected_fg_color @theme_selected_fg_color;
+@define-color placeholder_text_color {colors['fg_secondary']};
 @define-color borders {colors['card_border']};
 window.background, dialog.background {{
   font-family: "{family}", sans-serif; font-size: {size}px;
   background-color: @theme_bg_color; color: @theme_fg_color;
 }}
+dialog.background {{ background-color: {colors['dialog_bg']}; }}
 headerbar, toolbar, .toolbar, .inline-toolbar, menubar, statusbar, .sidebar {{
   background-image: none; background-color: {colors['sidebar_bg']};
   color: @theme_fg_color; border-color: @borders; box-shadow: none;
 }}
-headerbar {{ background-color: mix({colors["sidebar_bg"]}, @theme_selected_bg_color, 0.07); }}
+headerbar {{ background-color: mix({colors["sidebar_bg"]}, @accent_bg_color, 0.07); }}
 headerbar:backdrop {{ background-color: {colors["sidebar_bg"]}; }}
 scrolledwindow.frame, frame > border, .frame {{ border-color: @borders; border-radius: 8px; }}
-treeview.view, .view, list, textview text {{
+treeview.view, .view, list, textview.view text {{
   background-color: @theme_base_color; color: @theme_text_color; border-color: @borders;
 }}
-entry {{
-  background-color: {entry_bg}; color: @theme_text_color;
-  border: 1px solid {entry_border}; border-radius: 8px;
+{popover} {{
+  background-image: none; background-color: {colors['popover_bg']};
+  color: {colors['menu_fg']}; border-color: {colors['popover_border']};
+}}
+/* Chromium samples the actual menu nodes, including GTK 4 model buttons. */
+{menu} {{
+  background-image: none; background-color: {colors['menu_bg']};
+  color: {colors['menu_fg']}; border-color: {colors['menu_border']};
+}}
+{', '.join(items)} {{ color: {colors['menu_fg']}; }}
+{item_accel} {{ color: {colors['menu_accel']}; }}
+{item_hover} {{
+  background-image: none; background-color: {'#%02x%02x%02x' % menu_hover};
+  color: {menu_hover_ink}; outline-color: {colors['accent_control']};
+}}
+{item_disabled} {{ color: {colors['fg_disabled']}; }}
+popover.menu modelbutton check, popover.menu modelbutton radio {{ color: {colors['menu_fg']}; }}
+separator {{ background-color: @borders; }}
+menu separator, popover.background.menu > contents separator {{ background-color: {colors['menu_border']}; }}
+{field} {{
+  background-image: none; background-color: {colors['input_bg']}; color: @theme_text_color;
+  border: 1px solid {entry_edge}; border-radius: 8px;
 }}
 searchentry, entry.search {{
   border-radius: 999px;
 }}
-button:not(.flat):not(.destructive-action):not(.titlebutton) {{
-  background-image: none; background-color: {btn_tonal}; color: {colors['btn_fg']};
-  border: 1px solid {btn_border}; border-radius: 999px;
+entry placeholder, searchentry placeholder {{ color: @placeholder_text_color; }}
+{field_focus} {{
+  border-color: {colors['accent_control']}; outline-color: {colors['accent_control']};
+  box-shadow: inset 0 0 0 1px {colors['accent_control']};
+}}
+{button} {{
+  background-image: none; background-color: {colors['btn_bg']}; color: {colors['btn_fg']};
+  border: 1px solid {colors['banner_border']}; border-radius: 999px;
   padding-left: 14px; padding-right: 14px;
   text-shadow: none; box-shadow: none;
 }}
 combobox button.combo, dropdown > button {{
-  background-color: @theme_base_color; border-color: {btn_border}; border-radius: 10px;
+  background-color: @theme_base_color; border-color: {colors['input_border']}; border-radius: 10px;
 }}
 .inline-toolbar button:not(.destructive-action), toolbar button.flat {{
-  background-image: none; color: {colors['btn_fg']}; background-color: {btn_tonal};
-  border: 1px solid {btn_border}; border-radius: 999px; box-shadow: none;
+  background-image: none; color: {colors['btn_fg']}; background-color: {colors['btn_bg']};
+  border: 1px solid {colors['banner_border']}; border-radius: 999px; box-shadow: none;
 }}
-.inline-toolbar button:disabled, toolbar button.flat:disabled {{ color: {colors['fg_disabled']}; }}
 treeview header button, treeview header button:not(.flat):not(.destructive-action) {{
   background-image: none; background-color: {colors['sidebar_bg']}; color: {colors['btn_fg']};
   border: 1px solid @borders; border-radius: 0; font-weight: bold; box-shadow: none;
 }}
-button:not(.flat):not(.destructive-action):not(.titlebutton):hover, toolbar button.flat:hover {{ background-color: {colors['btn_hover']}; }}
-entry:focus {{ background-color: @theme_base_color; border-color: {colors['accent_control']}; }}
-button:focus {{ border-color: {colors['accent_control']}; }}
-selection, .view:selected, row:selected, button.suggested-action:not(.flat):not(.destructive-action),
-button:not(.flat):not(.destructive-action):not(.titlebutton):checked, switch:checked, scale highlight {{
+{button}:hover, .inline-toolbar button:not(.destructive-action):hover, toolbar button.flat:hover {{
+  background-color: {colors['btn_hover']}; color: {hover_ink};
+}}
+{button}:focus {{ border-color: {colors['accent_control']}; }}
+button:focus, checkbutton:focus, radiobutton:focus, switch:focus, scale:focus {{
+  outline-color: {colors['accent_control']};
+}}
+selection, textview.view text selection, label selection, {text_selection},
+.view:selected, .view:selected:focus, treeview.view:selected:focus, row:selected {{
   background-image: none; background-color: @theme_selected_bg_color; color: @theme_selected_fg_color;
 }}
-button:not(.flat):not(.destructive-action):not(.titlebutton):checked {{
-  border-radius: 10px;
+entry selection, searchentry selection, {field_selection} {{
+  background-color: mix({colors['input_bg']}, {colors['accent_outline']}, {wash});
+  color: @theme_selected_fg_color;
 }}
-button:not(.flat):not(.destructive-action):not(.titlebutton):disabled, entry:disabled, label:disabled {{
-  color: {colors['fg_disabled']};
+/* Focused tree cells also supply the accent and on-accent pair to Chromium. */
+treeview.view.cell:selected:focus {{
+  background-image: none; background-color: @accent_bg_color; color: @accent_fg_color;
 }}
+{button}:checked, {button}.suggested-action {{
+  background-color: @accent_bg_color; color: @accent_fg_color;
+  border-color: {colors['accent_outline']};
+}}
+{button}:checked {{ border-radius: 10px; }}
+{button}:checked:hover, {button}.suggested-action:hover {{
+  background-color: {colors['accent_hover']}; color: {colors['accent_hover_fg']};
+}}
+{button}:disabled, .inline-toolbar button:not(.destructive-action):disabled, toolbar button.flat:disabled,
+entry:disabled, searchentry:disabled, textview.view:disabled, textview.view:disabled text {{
+  background-image: none; background-color: {colors['disabled_bg']}; color: {colors['disabled_fg']};
+}}
+{button}:disabled label, entry:disabled text, searchentry:disabled text {{ color: {colors['disabled_fg']}; }}
+label:disabled {{ color: {colors['fg_disabled']}; }}
+switch, scale trough {{
+  background-image: none; background-color: {colors['scale_trough']}; border-color: @borders;
+}}
+switch {{ background-color: {colors['switch_trough']}; }}
+switch:checked, scale highlight, checkbutton check:checked, checkbutton radio:checked, radiobutton radio:checked {{
+  background-image: none; background-color: {colors['accent_control']};
+  border-color: {colors['accent_outline']}; color: {control_ink};
+}}
+switch slider, scale slider {{
+  background-image: none; background-color: {colors['knob_bg']}; border-color: @borders;
+}}
+switch:disabled, scale:disabled highlight, scale:disabled trough,
+checkbutton check:checked:disabled, checkbutton radio:checked:disabled, radiobutton radio:checked:disabled {{
+  background-color: {colors['disabled_bg']}; border-color: @borders; color: {colors['disabled_fg']};
+}}
+scrollbar:not(.overlay-indicator) trough, scrollbar.overlay-indicator.hovering trough {{
+  background-image: none; background-color: {colors['sidebar_bg']};
+}}
+scrollbar slider {{
+  background-image: none; background-color: {palette['scrollbar_bg']};
+}}
+scrollbar slider:hover, scrollbar slider:active {{ background-color: {palette['scrollbar_hover']}; }}
 ''' + window_controls_css(dark, version)
 
 
@@ -321,10 +437,12 @@ def nearest_snap_slug(accent_rgb, accent_hex=''):
     return best_slug
 
 
-def nearest_gnome_accent(accent_rgb):
-    best_name = 'blue'
+def nearest_gnome_accent(accent_rgb, supported):
+    best_name = None
     best_dist = float('inf')
     for name, rgb in GNOME_ACCENT_COLORS:
+        if name not in supported:
+            continue
         dist = _rgb_distance(accent_rgb, rgb)
         if dist < best_dist:
             best_dist = dist
@@ -381,8 +499,11 @@ def publish(palette, family, size):
         settings.set_string('gtk-theme', theme)
         has_key = getattr(schema, 'has_key', None)
         if callable(has_key) and has_key('accent-color'):
+            _, supported = schema.get_key('accent-color').get_range().unpack()
             accent_rgb = palette.get('accent', (0x17, 0x66, 0xD8))
-            settings.set_string('accent-color', nearest_gnome_accent(accent_rgb))
+            gnome_accent = nearest_gnome_accent(accent_rgb, supported)
+            if gnome_accent is not None:
+                settings.set_string('accent-color', gnome_accent)
         current_icons = settings.get_string('icon-theme')
         if current_icons in DEFAULT_ICON_THEMES and current_icons != ICON_THEME:
             settings.set_string('icon-theme', ICON_THEME)

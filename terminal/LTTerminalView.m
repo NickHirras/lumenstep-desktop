@@ -76,20 +76,6 @@ static const CGFloat LTMaxFontSize = 72.0;
 }
 @end
 
-static inline NSColor *lt_color_rgb(uint8_t r, uint8_t g, uint8_t b) {
-    return [NSColor colorWithCalibratedRed:(r / 255.0)
-                                     green:(g / 255.0)
-                                      blue:(b / 255.0)
-                                     alpha:1.0];
-}
-
-static inline NSColor *lt_color_rgba(uint8_t r, uint8_t g, uint8_t b, CGFloat a) {
-    return [NSColor colorWithCalibratedRed:(r / 255.0)
-                                     green:(g / 255.0)
-                                      blue:(b / 255.0)
-                                     alpha:a];
-}
-
 static void lt_append_cp(NSMutableString *out, uint32_t cp) {
     if (cp == 0) return;
     if (cp <= 0xFFFF) {
@@ -538,6 +524,7 @@ static BOOL lt_is_word_codepoint(uint32_t cp) {
         session = [[LTSession alloc] initWithRows:initRows
                                              cols:initCols
                                     maxScrollback:LTDefaultMaxScrollback];
+        [session setFolioColors:[LMCurrentFolio() objectForKey:@"terminal"]];
         [session setDelegate:self];
 
         NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
@@ -1325,7 +1312,12 @@ static NSString *ltStripRedundantRemotePrefix(NSString *raw, NSString *remote, N
 - (void)_appearanceDidChange:(NSNotification *)note {
     (void)note;
     LMAppearanceRefresh();
+    [session setFolioColors:[LMCurrentFolio() objectForKey:@"terminal"]];
     [self setNeedsDisplay:YES];
+}
+
+- (LTTerminalColors)terminalColors {
+    return [session terminalColors];
 }
 
 - (void)findText:(NSString *)text backwards:(BOOL)backwards {
@@ -3025,24 +3017,25 @@ static BOOL lt_draw_block(uint32_t cp, NSRect cell, NSColor *ink) {
     [str drawAtPoint:pt withAttributes:attrs];
 }
 
+static unsigned lt_cell_color(LTSession *session, const VTermScreenCell *cell,
+                              BOOL foreground, BOOL globalReverse) {
+    BOOL fg = foreground ^ (cell->attrs.reverse != 0) ^ globalReverse;
+    return [session resolveColor:fg ? cell->fg : cell->bg isForeground:fg];
+}
+
 - (void)drawRect:(NSRect)dirtyRect {
     NSRect bounds = [self bounds];
 
-    uint8_t defFgR = 0xE6, defFgG = 0xE9, defFgB = 0xEF;
-    uint8_t defBgR = 0x14, defBgG = 0x18, defBgB = 0x20;
-    if (session) {
-        [session defaultForegroundRed:&defFgR green:&defFgG blue:&defFgB];
-        [session defaultBackgroundRed:&defBgR green:&defBgG blue:&defBgB];
+    if (!session) {
+        [LMRawColor(LMPaletteDarkCanvas) setFill];
+        NSRectFill(dirtyRect);
+        return;
     }
-
-    BOOL globalReverse = (session && [session isScreenReversed]);
-    NSColor *canvasColor = globalReverse
-        ? lt_color_rgb(defFgR, defFgG, defFgB)
-        : lt_color_rgb(defBgR, defBgG, defBgB);
-    [canvasColor setFill];
+    LTTerminalColors colors = [session terminalColors];
+    BOOL globalReverse = [session isScreenReversed];
+    unsigned canvas = globalReverse ? colors.foreground : colors.background;
+    [LMRawColor(canvas) setFill];
     NSRectFill(dirtyRect);
-
-    if (!session) return;
 
     int visRows = [session rows];
     int visCols = [session cols];
@@ -3057,11 +3050,27 @@ static BOOL lt_draw_block(uint32_t cp, NSRect cell, NSColor *ink) {
     BOOL activeFocus = (viewFocused && windowKey);
     int cshape = [session cursorShape];
 
-    NSColor *selectionColor = lt_color_rgba(0x62, 0x9E, 0xFF, (activeFocus ? 0.34 : LMAccentSelectionDark) + LMClipboardPulseAlphaIncrement * copyFlash);
-    NSColor *matchBgColor = lt_color_rgb(0xE5, 0xA5, 0x0A);
-    NSColor *matchFgColor = lt_color_rgb(0x14, 0x16, 0x1A);
-    NSColor *cursorColor = lt_color_rgb(0x78, 0xAE, 0xFF);
-    NSColor *cursorTextColor = lt_color_rgb(0x14, 0x16, 0x1A);
+    BOOL darkCanvas = !colors.fromFolio || LMLuminance(canvas) < 0.18;
+    BOOL solidSelection = hasSelection && colors.fromFolio;
+    BOOL washedSelection = hasSelection && !colors.fromFolio;
+    CGFloat selectionAlpha = (activeFocus ? 0.34 : LMAccentSelectionDark) +
+                             LMClipboardPulseAlphaIncrement * copyFlash;
+    NSColor *selectionWash = washedSelection
+        ? [LMRawColor(colors.selection) colorWithAlphaComponent:selectionAlpha] : nil;
+    NSColor *selectionText = solidSelection ? LMRawColor(colors.selectionText) : nil;
+    unsigned matchBackground = 0xE5A50A;
+    unsigned matchText = 0x14161A;
+    if (hasFindMatch && colors.fromFolio) {
+        matchBackground = LMEnsureContrast(colors.ansi[3], canvas, darkCanvas, 3.0);
+        matchText = LMEnsureContrast(colors.foreground, matchBackground, LMLuminance(matchBackground) < 0.18, 4.5);
+    }
+    NSColor *matchFgColor = hasFindMatch ? LMRawColor(matchText) : nil;
+    unsigned cursor = colors.fromFolio && globalReverse
+        ? LMEnsureContrast(colors.cursor, canvas, darkCanvas, 3.0) : colors.cursor;
+    NSColor *cursorColor = LMRawColor(cursor);
+    NSColor *cursorTextColor = LMRawColor(colors.fromFolio
+        ? LMEnsureContrast(canvas, cursor, LMLuminance(cursor) < 0.18, 4.5)
+        : 0x14161A);
 
     int firstRow = (int)floor((dirtyRect.origin.y - padY) / cellHeight);
     int lastRow = (int)ceil((NSMaxY(dirtyRect) - padY) / cellHeight);
@@ -3083,104 +3092,50 @@ static BOOL lt_draw_block(uint32_t cp, NSRect cell, NSColor *ink) {
             [session getCellAtVirtualRow:vrow col:c outCell:&rowCells[c]];
         }
 
-        // Pass 1: Coalesced cell backgrounds, selection, and find match highlights
-        c = 0;
-        while (c < visCols) {
+        // Pass 1: Coalesce backgrounds. Folio selection and Find matches
+        // supply their own opaque background and matching text color.
+        int runStart = 0;
+        unsigned runBackground = canvas;
+        for (c = 0; c < visCols; ) {
             VTermScreenCell *cell = &rowCells[c];
-            int w = (cell->width > 0) ? cell->width : 1;
-
-            BOOL isRev = (cell->attrs.reverse != 0) ^ globalReverse;
-            uint8_t bgR, bgG, bgB;
-            if (isRev) {
-                [session resolveColor:cell->fg isForeground:YES outRed:&bgR green:&bgG blue:&bgB];
+            unsigned background;
+            if (hasFindMatch && [self _isCellFindMatchAtVirtualRow:vrow col:c]) {
+                background = matchBackground;
+            } else if (solidSelection && [self _isCellSelectedAtVirtualRow:vrow col:c]) {
+                background = colors.selection;
             } else {
-                [session resolveColor:cell->bg isForeground:NO outRed:&bgR green:&bgG blue:&bgB];
+                background = lt_cell_color(session, cell, NO, globalReverse);
             }
 
-            BOOL isMatch = [self _isCellFindMatchAtVirtualRow:vrow col:c];
-            BOOL isSel = [self _isCellSelectedAtVirtualRow:vrow col:c];
-            BOOL isDefaultBg = (!isRev && !isMatch &&
-                                bgR == defBgR && bgG == defBgG && bgB == defBgB);
-
-            if (isMatch) {
-                int runEnd = c + w;
-                while (runEnd < visCols && [self _isCellFindMatchAtVirtualRow:vrow col:runEnd]) {
-                    int nw = (rowCells[runEnd].width > 0) ? rowCells[runEnd].width : 1;
-                    runEnd += nw;
+            if (background != runBackground) {
+                if (runBackground != canvas) {
+                    [LMRawColor(runBackground) setFill];
+                    NSRectFill(NSMakeRect(padX + runStart * cellWidth, y,
+                                          (c - runStart) * cellWidth, cellHeight));
                 }
-                [matchBgColor setFill];
-                NSRectFill(NSMakeRect(padX + (CGFloat)c * cellWidth,
-                                      y,
-                                      (CGFloat)(runEnd - c) * cellWidth,
-                                      cellHeight));
-                c = runEnd;
-                continue;
+                runStart = c;
+                runBackground = background;
             }
+            c += MAX(1, cell->width);
+        }
+        if (runBackground != canvas) {
+            [LMRawColor(runBackground) setFill];
+            NSRectFill(NSMakeRect(padX + runStart * cellWidth, y,
+                                  (visCols - runStart) * cellWidth, cellHeight));
+        }
 
-            if (!isDefaultBg) {
-                int runEnd = c + w;
-                while (runEnd < visCols) {
-                    if ([self _isCellFindMatchAtVirtualRow:vrow col:runEnd]) break;
-                    VTermScreenCell *nc = &rowCells[runEnd];
-                    BOOL nRev = (nc->attrs.reverse != 0) ^ globalReverse;
-                    uint8_t nbR, nbG, nbB;
-                    if (nRev) {
-                        [session resolveColor:nc->fg isForeground:YES outRed:&nbR green:&nbG blue:&nbB];
-                    } else {
-                        [session resolveColor:nc->bg isForeground:NO outRed:&nbR green:&nbG blue:&nbB];
-                    }
-                    if (nbR != bgR || nbG != bgG || nbB != bgB) break;
-                    int nw = (nc->width > 0) ? nc->width : 1;
-                    runEnd += nw;
+        if (washedSelection) {
+            [selectionWash setFill];
+            for (c = 0; c < visCols; ) {
+                int width = MAX(1, rowCells[c].width);
+                if ([self _isCellSelectedAtVirtualRow:vrow col:c] &&
+                    ![self _isCellFindMatchAtVirtualRow:vrow col:c]) {
+                    NSRectFillUsingOperation(NSMakeRect(padX + c * cellWidth, y,
+                                                       width * cellWidth, cellHeight),
+                                             NSCompositeSourceOver);
                 }
-                [lt_color_rgb(bgR, bgG, bgB) setFill];
-                NSRectFill(NSMakeRect(padX + (CGFloat)c * cellWidth,
-                                      y,
-                                      (CGFloat)(runEnd - c) * cellWidth,
-                                      cellHeight));
-                // Overlay selection on top of colored cells if needed
-                int sc;
-                for (sc = c; sc < runEnd; sc++) {
-                    if ([self _isCellSelectedAtVirtualRow:vrow col:sc]) {
-                        [selectionColor setFill];
-                        NSRectFillUsingOperation(
-                            NSMakeRect(padX + (CGFloat)sc * cellWidth, y, cellWidth, cellHeight),
-                            NSCompositeSourceOver);
-                    }
-                }
-                c = runEnd;
-                continue;
+                c += width;
             }
-
-            if (isSel) {
-                int runEnd = c + w;
-                while (runEnd < visCols &&
-                       [self _isCellSelectedAtVirtualRow:vrow col:runEnd] &&
-                       ![self _isCellFindMatchAtVirtualRow:vrow col:runEnd]) {
-                    VTermScreenCell *nc = &rowCells[runEnd];
-                    BOOL nRev = (nc->attrs.reverse != 0) ^ globalReverse;
-                    uint8_t nbR, nbG, nbB;
-                    if (nRev) {
-                        [session resolveColor:nc->fg isForeground:YES outRed:&nbR green:&nbG blue:&nbB];
-                    } else {
-                        [session resolveColor:nc->bg isForeground:NO outRed:&nbR green:&nbG blue:&nbB];
-                    }
-                    if (nRev || nbR != defBgR || nbG != defBgG || nbB != defBgB) break;
-                    int nw = (nc->width > 0) ? nc->width : 1;
-                    runEnd += nw;
-                }
-                [selectionColor setFill];
-                NSRectFillUsingOperation(
-                    NSMakeRect(padX + (CGFloat)c * cellWidth,
-                               y,
-                               (CGFloat)(runEnd - c) * cellWidth,
-                               cellHeight),
-                    NSCompositeSourceOver);
-                c = runEnd;
-                continue;
-            }
-
-            c += w;
         }
 
         // Draw filled block cursor background before glyph so glyph renders crisply on top
@@ -3204,27 +3159,13 @@ static BOOL lt_draw_block(uint32_t cp, NSRect cell, NSColor *ink) {
             }
             int cw = (cell->width > 0) ? cell->width : 1;
 
-            BOOL isMatch = [self _isCellFindMatchAtVirtualRow:vrow col:c];
-            BOOL isBlockCursorCell = (cursorOnThisRow && activeFocus &&
-                                      cshape == VTERM_PROP_CURSORSHAPE_BLOCK &&
-                                      c == cpos.col);
-            BOOL isRev = (cell->attrs.reverse != 0) ^ globalReverse;
-
-            uint8_t fgR, fgG, fgB;
-            if (isRev) {
-                [session resolveColor:cell->bg isForeground:NO outRed:&fgR green:&fgG blue:&fgB];
-            } else {
-                [session resolveColor:cell->fg isForeground:YES outRed:&fgR green:&fgG blue:&fgB];
-            }
-
-            NSColor *fgColor;
-            if (isBlockCursorCell) {
-                fgColor = cursorTextColor;
-            } else if (isMatch) {
-                fgColor = matchFgColor;
-            } else {
-                fgColor = lt_color_rgb(fgR, fgG, fgB);
-            }
+            BOOL isMatch = hasFindMatch && [self _isCellFindMatchAtVirtualRow:vrow col:c];
+            BOOL isSelected = solidSelection && [self _isCellSelectedAtVirtualRow:vrow col:c];
+            BOOL isBlockCursorCell = cursorOnThisRow && activeFocus &&
+                                     cshape == VTERM_PROP_CURSORSHAPE_BLOCK && c == cpos.col;
+            unsigned foreground = lt_cell_color(session, cell, YES, globalReverse);
+            NSColor *fgColor = isBlockCursorCell ? cursorTextColor : isMatch ? matchFgColor
+                : isSelected ? selectionText : LMRawColor(foreground);
 
             // Draw decorations (underline / strikethrough) even on spaces
             if (cell->attrs.underline != VTERM_UNDERLINE_OFF) {
@@ -3281,16 +3222,11 @@ static BOOL lt_draw_block(uint32_t cp, NSRect cell, NSColor *ink) {
                         nc->attrs.strike != 0) {
                         if (c != runStart) break;
                     }
-                    BOOL nMatch = [self _isCellFindMatchAtVirtualRow:vrow col:c];
-                    if (nMatch != isMatch) break;
-                    BOOL nRev = (nc->attrs.reverse != 0) ^ globalReverse;
-                    uint8_t nFgR, nFgG, nFgB;
-                    if (nRev) {
-                        [session resolveColor:nc->bg isForeground:NO outRed:&nFgR green:&nFgG blue:&nFgB];
-                    } else {
-                        [session resolveColor:nc->fg isForeground:YES outRed:&nFgR green:&nFgG blue:&nFgB];
-                    }
-                    if (!isMatch && (nFgR != fgR || nFgG != fgG || nFgB != fgB)) break;
+                    BOOL nMatch = hasFindMatch && [self _isCellFindMatchAtVirtualRow:vrow col:c];
+                    BOOL nSelected = solidSelection && [self _isCellSelectedAtVirtualRow:vrow col:c];
+                    if (nMatch != isMatch || nSelected != isSelected) break;
+                    if (!isMatch && !isSelected &&
+                        lt_cell_color(session, nc, YES, globalReverse) != foreground) break;
 
                     runBuf[runLen++] = (char)nc->chars[0];
                     c++;
@@ -3365,7 +3301,7 @@ static BOOL lt_draw_block(uint32_t cp, NSRect cell, NSColor *ink) {
     NSRect thumb = [self _scrollbarThumbRect];
     if (!NSIsEmptyRect(thumb)) {
         CGFloat alpha = draggingScrollbar ? 0.50 : 0.26;
-        [lt_color_rgba(0xD8, 0xE2, 0xF4, alpha) setFill];
+        [[LMRawColor(colors.fromFolio ? colors.foreground : 0xD8E2F4) colorWithAlphaComponent:alpha] setFill];
         [[NSBezierPath bezierPathWithRoundedRect:thumb xRadius:2.5 yRadius:2.5] fill];
     }
 
@@ -3380,7 +3316,8 @@ static BOOL lt_draw_block(uint32_t cp, NSRect cell, NSColor *ink) {
         if (alpha > 0.005) {
             LMPalette pal = LMPaletteCurrent();
             unsigned seed = (pal.accent == LMAccentSeed) ? LMPaletteDarkAccentText : pal.accent;
-            unsigned paneAccent = LMEnsureContrast(seed, LMPaletteDarkCanvas, YES, 4.5);
+            unsigned paneAccent = colors.fromFolio ? LMEnsureContrast(colors.cursor, canvas, darkCanvas, 4.5)
+                : LMEnsureContrast(seed, LMPaletteDarkCanvas, YES, 4.5);
             NSColor *accentColor = LMRawColor(paneAccent);
 
             // Subtle top ambient wash inside padY margin (zero cell shift)
@@ -3409,13 +3346,17 @@ static BOOL lt_draw_block(uint32_t cp, NSRect cell, NSColor *ink) {
     if (copyCheck && hasSelection) {
         NSRect anchor = [self lumenContextMenuAnchor];
         CGFloat x = MIN(NSWidth(bounds)-LMSizeIcon, NSMaxX(anchor));
-        [LMRawColor(LMPaletteDarkRaised) set];
-        NSRectFill(NSMakeRect(x, NSMinY(anchor), LMSizeIcon, LMSizeIcon));
-        LMDrawIcon(LMIconCheck, NSMakeRect(x, NSMinY(anchor), LMSizeIcon, LMSizeIcon), LMRawColor(LMPaletteDarkSuccess), NO);
+        NSRect badge = NSMakeRect(x, NSMinY(anchor), LMSizeIcon, LMSizeIcon);
+        unsigned badgeBackground = colors.fromFolio ? canvas : LMPaletteDarkRaised;
+        unsigned badgeInk = colors.fromFolio
+            ? LMEnsureContrast(colors.ansi[2], canvas, darkCanvas, 4.5) : LMPaletteDarkSuccess;
+        [LMRawColor(badgeBackground) setFill];
+        NSRectFill(badge);
+        LMDrawIcon(LMIconCheck, badge, LMRawColor(badgeInk), NO);
     }
     // Subtle visual bell feedback
     if (visualBellActive) {
-        [lt_color_rgba(0x78, 0xAE, 0xFF, 0.10) setFill];
+        [[cursorColor colorWithAlphaComponent:0.10] setFill];
         NSRectFillUsingOperation(bounds, NSCompositeSourceOver);
     }
 }

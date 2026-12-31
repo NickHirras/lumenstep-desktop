@@ -13,6 +13,10 @@ review and installation, open the new version before trying again. File
 names and display names are independent of identity. Two people can give
 different designs the same name without replacing one another's work.
 
+## Application colors
+
+Every version 1 Folio supplies both Terminal and browser colors through its existing light and dark variants. LumenStep derives the 16 ANSI entries, cursor, selection and browser controls when applying the design. The designer does not need to add application sections. Terminal’s appearance choice and browser opt-ins stay on the receiving computer. Sharing a design cannot install an extension or change browser preferences.
+
 ## Editing in Folio Studio
 
 Duplicate a built-in design to make it your own. Give the copy a name and

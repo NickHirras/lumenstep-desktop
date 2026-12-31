@@ -136,6 +136,12 @@ Press **Super**, search for **System Settings** or **Preferences**, and press **
 
 In **System Settings → Appearance**, each Folio cover shows light on the left and dark on the right. Click anywhere on a cover to switch immediately. Use the arrow keys to browse and Enter or Space to switch. The checkmark shows the active Folio. Choose **Undo** beside the gallery heading to go back, or **Edit → Undo** after the shortcut disappears. Switching keeps your current mode, automatic schedule, text size and motion preference. Changes you make afterwards to your wallpaper, accent, tint or fonts take precedence until you apply a Folio again.
 
+**Terminal colors** in Appearance can follow the Folio, stay on its dark or light version, or keep the classic Terminal palette. Existing panes and scrollback update in place. Without an active Folio, Terminal uses Classic. Applications that specify their own RGB colors keep them.
+
+In Chrome or Chromium, open **Settings → Appearance** and choose **GTK** to let supported menus and controls follow Folio. Choosing a personal browser theme leaves those colors in the browser’s hands. Folio never rewrites website styles.
+
+For Firefox, the optional [Folio Everywhere companion](firefox/README.md) also colors tabs, toolbars, address fields and supported pop-ups while the System theme is selected. The current add-on is unsigned and loads temporarily for testing. With Firefox’s own Dark theme, the toolbar stays dark, though native context menus can still follow the desktop’s light or dark mode.
+
 Choose **Create Folio…** to start a new design, **Customize…** from a cover’s **…** menu to make a copy, or **From Picture…** to start with colors taken from a photo. In **Folio Studio**, select the light or dark miniature to edit it. Pick colors or type hex values and check the text contrast as you work. In **Picture**, click the detail to keep in view and adjust Zoom. **Material** changes the warmth of windows and the translucency of the Dock and menu bar. Give the pair a name, then choose **Save Folio**. Click the new cover to use it.
 
 **Transition** lets you choose First Light, Dissolve, Curtain, Drift, Iris or Horizon. **Surprise Me** picks a different effect each time. **Off** and Reduce Motion skip reveals. Scheduled switches use a dissolve when motion is enabled.

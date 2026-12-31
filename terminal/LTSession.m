@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // LTSession implementation: PTY process lifecycle, libvterm emulation,
-// scrollback ring buffer, modern dark palette, and buffer search.
+// scrollback ring buffer, color palette, and buffer search.
 #define _GNU_SOURCE
 
 #import "LTSession.h"
@@ -32,27 +32,52 @@ static const NSUInteger LTMaxRemoteNameLength = 48;
 static NSString *const LTEventTrackingMode = @"NSEventTrackingRunLoopMode";
 static NSString *const LTModalPanelMode = @"NSModalPanelRunLoopMode";
 
-// Modern Ptyxis-inspired dark 16-color ANSI palette on #141820 canvas.
-static const uint8_t LTDefaultFG[3] = { 0xE6, 0xE9, 0xEF };
-static const uint8_t LTDefaultBG[3] = { 0x14, 0x18, 0x20 };
-static const uint8_t LTPalette16[16][3] = {
-    { 0x24, 0x28, 0x32 }, // 0  Black
-    { 0xED, 0x5B, 0x68 }, // 1  Red
-    { 0x57, 0xC8, 0x78 }, // 2  Green
-    { 0xEA, 0xB9, 0x5A }, // 3  Yellow
-    { 0x62, 0x9E, 0xFF }, // 4  Blue
-    { 0xC2, 0x83, 0xF5 }, // 5  Magenta
-    { 0x4A, 0xCB, 0xD9 }, // 6  Cyan
-    { 0xD0, 0xD7, 0xE3 }, // 7  White
-    { 0x5C, 0x64, 0x75 }, // 8  Bright Black
-    { 0xFF, 0x7A, 0x85 }, // 9  Bright Red
-    { 0x7B, 0xE0, 0x98 }, // 10 Bright Green
-    { 0xFF, 0xD6, 0x7A }, // 11 Bright Yellow
-    { 0x85, 0xB8, 0xFF }, // 12 Bright Blue
-    { 0xD7, 0xA3, 0xFF }, // 13 Bright Magenta
-    { 0x72, 0xE1, 0xEC }, // 14 Bright Cyan
-    { 0xF4, 0xF7, 0xFC }, // 15 Bright White
+static const LTTerminalColors LTClassicColors = {
+    .foreground = 0xE6E9EF, .background = 0x141820,
+    .cursor = 0x78AEFF, .selection = 0x629EFF,
+    .ansi = {
+        0x242832, 0xED5B68, 0x57C878, 0xEAB95A, 0x629EFF, 0xC283F5, 0x4ACBD9, 0xD0D7E3,
+        0x5C6475, 0xFF7A85, 0x7BE098, 0xFFD67A, 0x85B8FF, 0xD7A3FF, 0x72E1EC, 0xF4F7FC,
+    },
 };
+
+static BOOL lt_folio_hex(id value, unsigned *rgb) {
+    if (![value isKindOfClass:[NSString class]] || [value length] != 7 ||
+        [value characterAtIndex:0] != '#') return NO;
+    unsigned hex = 0;
+    for (NSUInteger i = 1; i < 7; i++) {
+        unichar digit = [value characterAtIndex:i];
+        if (digit >= '0' && digit <= '9') digit -= '0';
+        else if ((digit | 32) >= 'a' && (digit | 32) <= 'f') digit = (digit | 32) - 'a' + 10;
+        else return NO;
+        hex = (hex << 4) | digit;
+    }
+    *rgb = hex;
+    return YES;
+}
+
+static LTTerminalColors lt_folio_colors(id record) {
+    LTTerminalColors next = {0};
+    if (![record isKindOfClass:[NSDictionary class]] ||
+        !lt_folio_hex([record objectForKey:@"foreground"], &next.foreground) ||
+        !lt_folio_hex([record objectForKey:@"background"], &next.background) ||
+        !lt_folio_hex([record objectForKey:@"cursor"], &next.cursor) ||
+        !lt_folio_hex([record objectForKey:@"selection"], &next.selection) ||
+        !lt_folio_hex([record objectForKey:@"selectionText"], &next.selectionText)) return LTClassicColors;
+    id ansi = [record objectForKey:@"ansi"];
+    if (![ansi isKindOfClass:[NSArray class]] || [ansi count] != 16) return LTClassicColors;
+    for (NSUInteger i = 0; i < 16; i++) {
+        if (!lt_folio_hex([ansi objectAtIndex:i], &next.ansi[i])) return LTClassicColors;
+    }
+    next.fromFolio = YES;
+    return next;
+}
+
+static VTermColor lt_vterm_rgb(unsigned hex) {
+    VTermColor color;
+    vterm_color_rgb(&color, (hex >> 16) & 255, (hex >> 8) & 255, hex & 255);
+    return color;
+}
 
 // Weak timer proxy so NSTimer never creates a retain cycle with LTSession.
 @interface LTWeakTimerTarget : NSObject {
@@ -620,14 +645,8 @@ static int lt_foreground_pids(pid_t fgPgrp, pid_t childPid, pid_t found[kMaxScan
     vstate = vterm_obtain_state(vt);
     vscreen = vterm_obtain_screen(vt);
 
-    vterm_color_rgb(&defaultFg, LTDefaultFG[0], LTDefaultFG[1], LTDefaultFG[2]);
-    vterm_color_rgb(&defaultBg, LTDefaultBG[0], LTDefaultBG[1], LTDefaultBG[2]);
-
-    vterm_state_set_default_colors(vstate, &defaultFg, &defaultBg);
-    int i;
-    for (i = 0; i < 16; i++) {
-        VTermColor pal;
-        vterm_color_rgb(&pal, LTPalette16[i][0], LTPalette16[i][1], LTPalette16[i][2]);
+    for (int i = 0; i < 16; i++) {
+        VTermColor pal = lt_vterm_rgb(colors.ansi[i]);
         vterm_state_set_palette_color(vstate, i, &pal);
     }
     vterm_state_set_bold_highbright(vstate, 0);
@@ -637,7 +656,9 @@ static int lt_foreground_pids(pid_t fgPgrp, pid_t childPid, pid_t found[kMaxScan
     vterm_screen_set_damage_merge(vscreen, VTERM_DAMAGE_ROW);
     vterm_screen_set_callbacks(vscreen, &LTScreenCallbacks, self);
     vterm_screen_set_unrecognised_fallbacks(vscreen, &LTScreenFallbacks, self);
-    vterm_screen_set_default_colors(vscreen, &defaultFg, &defaultBg);
+    VTermColor fg = lt_vterm_rgb(colors.foreground);
+    VTermColor bg = lt_vterm_rgb(colors.background);
+    vterm_screen_set_default_colors(vscreen, &fg, &bg);
     vterm_screen_reset(vscreen, 1);
 
     cursorVisible = YES;
@@ -683,6 +704,7 @@ static int lt_foreground_pids(pid_t fgPgrp, pid_t childPid, pid_t found[kMaxScan
         dirtyPending = NO;
         pushedLinesBatch = 0;
 
+        colors = LTClassicColors;
         [self _initVTermWithRows:initialRows cols:initialCols];
     }
     return self;
@@ -2288,12 +2310,22 @@ static BOOL lt_blank_cell(const VTermScreenCell *cell) {
 
     // Most lines are mostly empty, and a cell takes 40 bytes. Keep what was written.
     int kept = lineCols;
-    while (kept > 0 && lt_blank_cell(&cells[kept - 1])) kept--;
+    while (kept > 0) {
+        VTermScreenCell cell = cells[kept - 1];
+        cell.attrs.reverse ^= screenReversed;
+        if (!lt_blank_cell(&cell)) break;
+        kept--;
+    }
     VTermScreenCell *copy = (VTermScreenCell *)malloc((size_t)MAX(kept, 1) * sizeof(VTermScreenCell));
     if (!copy) {
         return 0;
     }
     memcpy(copy, cells, (size_t)kept * sizeof(VTermScreenCell));
+    // libvterm combines the cell's SGR reverse with the screen mode. Keep
+    // the SGR bit alone so history responds to later changes to that mode.
+    if (screenReversed) {
+        for (int c = 0; c < kept; c++) copy[c].attrs.reverse ^= 1;
+    }
 
     // libvterm has already shifted line info when it pushes the old top
     // row. Row zero tells us whether the *next* row continues this one.
@@ -2348,6 +2380,9 @@ static BOOL lt_blank_cell(const VTermScreenCell *cell) {
         cells[c].width = 1;
         cells[c].fg.type = VTERM_COLOR_DEFAULT_FG;
         cells[c].bg.type = VTERM_COLOR_DEFAULT_BG;
+    }
+    if (screenReversed) {
+        for (int c = 0; c < lineCols; c++) cells[c].attrs.reverse ^= 1;
     }
 
     if (line->cells) {
@@ -2481,6 +2516,7 @@ static BOOL lt_blank_cell(const VTermScreenCell *cell) {
     if (vscreen && (int)screenRow >= 0 && (int)screenRow < rows && col < cols) {
         VTermPos pos = { (int)screenRow, col };
         vterm_screen_get_cell(vscreen, pos, cell);
+        cell->attrs.reverse ^= screenReversed;
     }
 }
 
@@ -2500,53 +2536,35 @@ static BOOL lt_blank_cell(const VTermScreenCell *cell) {
     return NO;
 }
 
-- (void)resolveColor:(VTermColor)col
-        isForeground:(BOOL)isFg
-              outRed:(uint8_t *)r
-               green:(uint8_t *)g
-                blue:(uint8_t *)b {
-    if (VTERM_COLOR_IS_DEFAULT_FG(&col)) {
-        if (r) *r = defaultFg.rgb.red;
-        if (g) *g = defaultFg.rgb.green;
-        if (b) *b = defaultFg.rgb.blue;
-        return;
+- (void)setFolioColors:(id)record {
+    LTTerminalColors next = lt_folio_colors(record);
+    BOOL fgChanged = colors.foreground != next.foreground;
+    BOOL bgChanged = colors.background != next.background;
+    if (fgChanged || bgChanged) {
+        VTermColor fg = lt_vterm_rgb(next.foreground);
+        VTermColor bg = lt_vterm_rgb(next.background);
+        vterm_screen_set_default_colors(vscreen, fgChanged ? &fg : NULL, bgChanged ? &bg : NULL);
     }
-    if (VTERM_COLOR_IS_DEFAULT_BG(&col)) {
-        if (r) *r = defaultBg.rgb.red;
-        if (g) *g = defaultBg.rgb.green;
-        if (b) *b = defaultBg.rgb.blue;
-        return;
+    for (int i = 0; i < 16; i++) {
+        if (colors.ansi[i] == next.ansi[i]) continue;
+        VTermColor pal = lt_vterm_rgb(next.ansi[i]);
+        vterm_state_set_palette_color(vstate, i, &pal);
     }
-    if (VTERM_COLOR_IS_INDEXED(&col) && vscreen) {
-        vterm_screen_convert_color_to_rgb(vscreen, &col);
-    }
-    if (VTERM_COLOR_IS_RGB(&col)) {
-        if (r) *r = col.rgb.red;
-        if (g) *g = col.rgb.green;
-        if (b) *b = col.rgb.blue;
-        return;
-    }
-    if (isFg) {
-        if (r) *r = defaultFg.rgb.red;
-        if (g) *g = defaultFg.rgb.green;
-        if (b) *b = defaultFg.rgb.blue;
-    } else {
-        if (r) *r = defaultBg.rgb.red;
-        if (g) *g = defaultBg.rgb.green;
-        if (b) *b = defaultBg.rgb.blue;
-    }
+    colors = next;
 }
 
-- (void)defaultForegroundRed:(uint8_t *)r green:(uint8_t *)g blue:(uint8_t *)b {
-    if (r) *r = defaultFg.rgb.red;
-    if (g) *g = defaultFg.rgb.green;
-    if (b) *b = defaultFg.rgb.blue;
+- (LTTerminalColors)terminalColors {
+    return colors;
 }
 
-- (void)defaultBackgroundRed:(uint8_t *)r green:(uint8_t *)g blue:(uint8_t *)b {
-    if (r) *r = defaultBg.rgb.red;
-    if (g) *g = defaultBg.rgb.green;
-    if (b) *b = defaultBg.rgb.blue;
+- (unsigned)resolveColor:(VTermColor)color isForeground:(BOOL)isForeground {
+    // Default flags and palette indices survive in scrollback, so older
+    // output follows the new palette while literal RGB cells keep their color.
+    if (VTERM_COLOR_IS_DEFAULT_FG(&color)) return colors.foreground;
+    if (VTERM_COLOR_IS_DEFAULT_BG(&color)) return colors.background;
+    if (VTERM_COLOR_IS_INDEXED(&color) && vscreen) vterm_screen_convert_color_to_rgb(vscreen, &color);
+    if (VTERM_COLOR_IS_RGB(&color)) return (color.rgb.red << 16) | (color.rgb.green << 8) | color.rgb.blue;
+    return isForeground ? colors.foreground : colors.background;
 }
 
 // --- Text extraction & search ---

@@ -41,6 +41,15 @@ static BOOL ltTestLogging(void) {
 - (BOOL)isDividerAnimating;
 @end
 
+static LTTerminalView *ltFirstPane(NSView *root) {
+    if ([root isKindOfClass:[LTTerminalView class]]) return (LTTerminalView *)root;
+    for (NSView *child in [root subviews]) {
+        LTTerminalView *pane = ltFirstPane(child);
+        if (pane) return pane;
+    }
+    return nil;
+}
+
 @implementation LTPaneSplit
 - (BOOL)isFlipped { return YES; }
 - (CGFloat)dividerThickness { return LMSizeDividerHit; }
@@ -183,15 +192,26 @@ static LTTerminalView *ltPendingPasteDescendant(NSView *root) {
 
     LMPalette pal = LMPaletteCurrent();
     unsigned seed = (pal.accent == LMAccentSeed) ? LMPaletteDarkAccentText : pal.accent;
-    unsigned paneAccent = LMEnsureContrast(seed, LMPaletteDarkCanvas, YES, 4.5);
+    LTTerminalView *pane = ltFirstPane(self);
+    LTTerminalColors colors = pane ? [pane terminalColors] : (LTTerminalColors){0};
+    unsigned canvas = LMPaletteDarkCanvas, rule = LMPaletteDarkRule, outline = LMPaletteDarkOutline;
+    BOOL dark = YES;
+    if (colors.fromFolio) {
+        canvas = colors.background;
+        dark = LMLuminance(canvas) < 0.18;
+        rule = LMMixHex(canvas, colors.foreground, 0.16);
+        outline = LMEnsureContrast(colors.foreground, rule, dark, 3.0);
+        seed = colors.cursor;
+    }
+    unsigned paneAccent = LMEnsureContrast(seed, canvas, dark, 4.5);
 
     double washFrac = lmClamp01(dividerMotion.wash.value / LMOpacityPressed);
-    unsigned seamBg = LMMixHex(LMPaletteDarkCanvas, LMPaletteDarkRule, 0.72 + 0.28 * washFrac);
+    unsigned seamBg = LMMixHex(canvas, rule, 0.72 + 0.28 * washFrac);
     [LMRawColor(seamBg) setFill];
     NSRectFill(rect);
 
     // Crisp 1-unit structural seam line down the center of the divider
-    [LMRawColor(LMPaletteDarkRule) setFill];
+    [LMRawColor(rule) setFill];
     if ([self isVertical]) {
         NSRectFill(NSMakeRect(floor(NSMidX(rect)), NSMinY(rect), LMStrokeRule, NSHeight(rect)));
     } else {
@@ -207,7 +227,7 @@ static LTTerminalView *ltPendingPasteDescendant(NSView *root) {
         ? NSMakeRect(NSMidX(rect) - gripThick * 0.5 + shift, NSMidY(rect) - gripLen * 0.5, gripThick, gripLen)
         : NSMakeRect(NSMidX(rect) - gripLen * 0.5, NSMidY(rect) - gripThick * 0.5 + shift, gripLen, gripThick);
     double tintMix = lmClamp01(MAX(focusTint.value * 0.86, dividerDragging ? 1.0 : washFrac * 0.55));
-    unsigned gripHex = LMMixHex(LMPaletteDarkOutline, paneAccent, tintMix);
+    unsigned gripHex = LMMixHex(outline, paneAccent, tintMix);
     [LMRawColor(gripHex) setFill];
     [[NSBezierPath bezierPathWithRoundedRect:grip xRadius:gripThick * 0.5 yRadius:gripThick * 0.5] fill];
 }
@@ -369,7 +389,10 @@ static NSView *ltBuildPaneTree(NSArray *panes, NSRange range, NSDictionary *tree
 @implementation LTTerminalHostView
 - (BOOL)isOpaque { return YES; }
 - (void)drawRect:(NSRect)dirty {
-    [LMRawColor(LMPaletteDarkCanvas) set]; NSRectFill([self bounds]);
+    LTTerminalView *pane = ltFirstPane(self);
+    LTTerminalColors colors = pane ? [pane terminalColors] : (LTTerminalColors){0};
+    [LMRawColor(colors.fromFolio ? colors.background : LMPaletteDarkCanvas) setFill];
+    NSRectFill(dirty);
 }
 @end
 

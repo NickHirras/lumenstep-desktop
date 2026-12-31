@@ -1,0 +1,7 @@
+{
+  "name": "lumenstep_folio",
+  "description": "Read the LumenStep session's Firefox palette",
+  "path": "/usr/lib/lumenstep/firefox/lumen-folio-host",
+  "type": "stdio",
+  "allowed_extensions": ["folio-everywhere@lumenstep.org"]
+}

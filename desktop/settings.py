@@ -209,7 +209,7 @@ def setting_page(key):
         return PAGES['privacy']
     if prefix in ('assistant', 'mcp', 'actions', 'ai', 'ambient', 'launcher') or key == 'localPerformance':
         return PAGES['actions']
-    if prefix in ('gallery', 'folio') or key in ('browse', 'wallpaper', 'mode', 'schedule', 'accent', 'tint', 'resetTheme', 'motion'):
+    if prefix in ('gallery', 'folio') or key in ('browse', 'wallpaper', 'terminalColors', 'mode', 'schedule', 'accent', 'tint', 'resetTheme', 'motion'):
         return PAGES['appearance']
     if key in ('family', 'fontSize', 'terminalSize', 'terminalFont', 'resetFont'):
         return PAGES['typography']
@@ -3074,6 +3074,8 @@ class Settings:
             return {key: int(bool(crash_reports.is_enabled()))}
         if key == 'usagePulse.enabled':
             return {key: int(bool(usage_pulse.is_enabled()))}
+        if key == 'terminalColors':
+            return {key: A.TERMINAL_COLORS.index(self.appearance.state[key])}
         if key in ('mode', 'schedule', 'accent', 'tint', 'resetTheme'):
             state = self.appearance.state
             return {'mode': A.VALID_MODES.index(state['mode']),
@@ -3362,6 +3364,10 @@ class Settings:
                 value = QUALITY_ORDER[value]
             if not self.casting_service.set_preference(sub, value):
                 raise ValueError()
+        elif key == 'terminalColors':
+            if type(value) is not int or not 0 <= value < len(A.TERMINAL_COLORS):
+                raise ValueError()
+            a.terminal_colors(A.TERMINAL_COLORS[value])
         elif key == 'mode':
             a.set_mode(A.VALID_MODES[value])
         elif key == 'schedule':
@@ -4000,6 +4006,41 @@ class ShellAppearance(A.AppearancePane):
             self._state.update(folio=pack['id'], folioOverrides=[])
         self.apply(persist=not restore, selecting=True, restore=restore, origin=origin, prepared=prepared)
 
+    def _publish_roles(self, palette):
+        if not self.owner:
+            return
+        path = Path(os.environ['XDG_RUNTIME_DIR']) / 'lumen-folio'
+        if not self.variant:
+            path.unlink(missing_ok=True)
+            return
+        roles = dict(surface=self.variant['surface'], ink=self.variant['ink'],
+                     warmth=self.variant.get('warmth', 0), treatment=self.variant.get('treatment', 'tinted'),
+                     fontSet=self.pack['id'] if self.font_folder else '',
+                     font=self._state['font_family'], heading=self.variant['heading'],
+                     browser=A.browser_palette(palette))
+        mode = self._state['terminalColors']
+        if mode != 'classic':
+            if mode in ('light', 'dark') and mode != palette['scheme']:
+                face = self.pack[mode]
+                overrides = self._state.get('folioOverrides', [])
+                accent = self.effective_accent() if 'accent' in overrides else face['accent']
+                tinted = self._state['tinted'] if 'tinted' in overrides else face['tinted']
+                palette = A.compute_palette(mode, accent, tinted, face)
+            roles['terminal'] = A.terminal_palette(palette)
+        data = json.dumps(roles, ensure_ascii=False, separators=(',', ':')).encode()
+        A._atomic_write_bytes(path, data, '.folio-')
+
+    def terminal_colors(self, mode):
+        # A Terminal-only change must not cause a GTK theme reload.
+        self._state['terminalColors'] = mode
+        if self.variant:
+            palette = self.effective_palette()
+            self._publish_roles(palette)
+            A.write_runtime_appearance(palette['scheme'], palette['accent_hex'], palette['tinted'],
+                                       runtime_dir=self._runtime_dir)
+        if self.personal:
+            A.save_config(self.config_path, self._state)
+
     def apply(self, *, persist=True, selecting=False, restore=False, origin=None, prepared=None):
         prior = self._last_applied_scheme
         if self.pack:
@@ -4029,16 +4070,6 @@ class ShellAppearance(A.AppearancePane):
                     updated = dict(owner.terminal, face=face)
                     input_devices.write(TERMINAL, json.dumps(updated).encode())
                     owner.terminal = updated
-        if self.owner:
-            path = Path(os.environ['XDG_RUNTIME_DIR']) / 'lumen-folio'
-            if self.variant:
-                roles = dict(surface=self.variant['surface'], ink=self.variant['ink'],
-                             warmth=self.variant.get('warmth', 0), treatment=self.variant.get('treatment', 'tinted'),
-                             fontSet=self.pack['id'] if self.font_folder else '',
-                             font=self._state['font_family'], heading=self.variant['heading'])
-                A._atomic_write_bytes(path, json.dumps(roles).encode(), '.folio-')
-            else:
-                path.unlink(missing_ok=True)
         result = super().apply(persist=persist)
         switcher = getattr(self.owner.desktop, 'switcher', None) if self.owner else None
         if switcher:

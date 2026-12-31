@@ -124,37 +124,105 @@ static void testColorsAndAttributes(void) {
     [s feedOutputBytes:seq length:strlen(seq)];
 
     VTermScreenCell cell;
-    uint8_t r, g, b;
-
     [s getCellAtVirtualRow:0 col:0 outCell:&cell];
     LT_ASSERT(cell.chars[0] == 'R', "Expected 'R' at col 0");
-    [s resolveColor:cell.fg isForeground:YES outRed:&r green:&g blue:&b];
-    LT_ASSERT(r == 0xED && g == 0x5B && b == 0x68,
-              "Expected modern dark ANSI red #ED5B68, got #%02X%02X%02X", r, g, b);
+    LT_ASSERT([s resolveColor:cell.fg isForeground:YES] == 0xED5B68, "Expected Classic ANSI red");
 
     [s getCellAtVirtualRow:0 col:1 outCell:&cell];
     LT_ASSERT(cell.chars[0] == 'G', "Expected 'G' at col 1");
     LT_ASSERT(cell.attrs.bold == 1 && cell.attrs.italic == 1 &&
               cell.attrs.underline == VTERM_UNDERLINE_SINGLE && cell.attrs.reverse == 1,
               "Expected bold/italic/underline/reverse attrs on col 1");
-    [s resolveColor:cell.fg isForeground:YES outRed:&r green:&g blue:&b];
-    LT_ASSERT(r == 0x00 && g == 0xFF && b == 0x00,
-              "Expected 256-color 46 -> #00FF00, got #%02X%02X%02X", r, g, b);
+    LT_ASSERT([s resolveColor:cell.fg isForeground:YES] == 0x00FF00, "Expected 256-color index 46");
 
     [s getCellAtVirtualRow:0 col:2 outCell:&cell];
     LT_ASSERT(cell.chars[0] == 'T', "Expected 'T' at col 2");
-    [s resolveColor:cell.fg isForeground:YES outRed:&r green:&g blue:&b];
-    LT_ASSERT(r == 12 && g == 134 && b == 245,
-              "Expected TrueColor fg (12,134,245), got (%u,%u,%u)", r, g, b);
-    [s resolveColor:cell.bg isForeground:NO outRed:&r green:&g blue:&b];
-    LT_ASSERT(r == 40 && g == 50 && b == 60,
-              "Expected TrueColor bg (40,50,60), got (%u,%u,%u)", r, g, b);
+    LT_ASSERT([s resolveColor:cell.fg isForeground:YES] == 0x0C86F5, "Expected TrueColor foreground");
+    LT_ASSERT([s resolveColor:cell.bg isForeground:NO] == 0x28323C, "Expected TrueColor background");
 
     [s getCellAtVirtualRow:0 col:3 outCell:&cell];
-    [s resolveColor:cell.fg isForeground:YES outRed:&r green:&g blue:&b];
-    LT_ASSERT(r == 0xE6 && g == 0xE9 && b == 0xEF, "Expected default fg #E6E9EF");
-    [s resolveColor:cell.bg isForeground:NO outRed:&r green:&g blue:&b];
-    LT_ASSERT(r == 0x14 && g == 0x18 && b == 0x20, "Expected default bg #141820");
+    LT_ASSERT([s resolveColor:cell.fg isForeground:YES] == 0xE6E9EF, "Expected default fg #E6E9EF");
+    LT_ASSERT([s resolveColor:cell.bg isForeground:NO] == 0x141820, "Expected default bg #141820");
+
+    [s release];
+}
+
+static void testFolioColors(void) {
+    printf("[Test] Folio colors in history and both screens...\n");
+    LTSession *s = [[LTSession alloc] initWithRows:2 cols:10 maxScrollback:10];
+    const char primary[] = "D\033[31mA\033[38;5;46mX\033[38;2;237;91;104;48;2;20;24;32mT"
+                           "\033[0m\r\nprimary\r\n\033[?1049h\033[HD";
+    [s feedOutputBytes:primary length:sizeof(primary) - 1];
+    LT_ASSERT([s isAltScreen] && [s scrollbackCount] == 0, "The alternate screen hides primary history");
+    VTermPos cursor = [s cursorPos];
+
+    NSMutableArray *ansi = [NSMutableArray array];
+    for (unsigned i = 0; i < 16; i++) {
+        [ansi addObject:[NSString stringWithFormat:@"#%06x", 0x465A70 + i]];
+    }
+    NSMutableDictionary *folio = [NSMutableDictionary dictionaryWithObjectsAndKeys:
+        @"#263240", @"foreground", @"#f2e9dc", @"background", @"#123f41", @"cursor",
+        @"#A9E9E2", @"selection", @"#04252B", @"selectionText", ansi, @"ansi", nil];
+    [s setFolioColors:folio];
+    LTTerminalColors colors = [s terminalColors];
+    LT_ASSERT(colors.fromFolio && colors.cursor == 0x123F41 && colors.selection == 0xA9E9E2 &&
+              colors.selectionText == 0x04252B, "Expected the published palette roles");
+    LT_ASSERT([s isAltScreen] && [s cursorPos].row == cursor.row && [s cursorPos].col == cursor.col,
+              "Changing colors keeps the active screen and cursor position");
+
+    VTermScreenCell cell;
+    [s getCellAtVirtualRow:0 col:0 outCell:&cell];
+    LT_ASSERT(cell.chars[0] == 'D' && cell.fg.rgb.red == 0x26 && cell.bg.rgb.red == 0xF2,
+              "The libvterm alternate screen got the new default colors");
+    [folio setObject:@"#253240" forKey:@"foreground"];
+    [s setFolioColors:folio];
+    [s getCellAtVirtualRow:0 col:0 outCell:&cell];
+    LT_ASSERT(cell.fg.rgb.red == 0x25 && cell.bg.rgb.red == 0xF2, "The libvterm foreground can change alone");
+    [folio setObject:@"#f3e9dc" forKey:@"background"];
+    [s setFolioColors:folio];
+    [s getCellAtVirtualRow:0 col:0 outCell:&cell];
+    LT_ASSERT(cell.fg.rgb.red == 0x25 && cell.bg.rgb.red == 0xF3, "The libvterm background can change alone");
+    const char primaryAgain[] = "\033[?1049l";
+    [s feedOutputBytes:primaryAgain length:sizeof(primaryAgain) - 1];
+    LT_ASSERT(![s isAltScreen] && [s scrollbackCount] == 1, "Palette change kept the primary screen and its history");
+    [s getCellAtVirtualRow:1 col:0 outCell:&cell];
+    LT_ASSERT(cell.chars[0] == 'p' && cell.fg.rgb.red == 0x25 && cell.bg.rgb.red == 0xF3,
+              "The libvterm primary screen got the new default colors");
+    [s getCellAtVirtualRow:0 col:0 outCell:&cell];
+    LT_ASSERT(cell.chars[0] == 'D' && [s resolveColor:cell.fg isForeground:YES] == 0x253240 &&
+              [s resolveColor:cell.bg isForeground:NO] == 0xF3E9DC, "Old defaults follow Folio");
+    [s getCellAtVirtualRow:0 col:1 outCell:&cell];
+    LT_ASSERT(cell.chars[0] == 'A' && [s resolveColor:cell.fg isForeground:YES] == 0x465A71,
+              "Old ANSI indices follow Folio");
+    [s getCellAtVirtualRow:0 col:2 outCell:&cell];
+    LT_ASSERT(cell.chars[0] == 'X' && [s resolveColor:cell.fg isForeground:YES] == 0x00FF00,
+              "The extended color table is stable");
+    [s getCellAtVirtualRow:0 col:3 outCell:&cell];
+    LT_ASSERT(cell.chars[0] == 'T' && [s resolveColor:cell.fg isForeground:YES] == 0xED5B68 &&
+              [s resolveColor:cell.bg isForeground:NO] == 0x141820, "Literal RGB matching the old palette is preserved");
+
+    [folio setObject:@"#112233x" forKey:@"selection"];
+    [s setFolioColors:folio];
+    LT_ASSERT(![s terminalColors].fromFolio && [s terminalColors].background == 0x141820,
+              "A malformed record falls back as a whole");
+    [s getCellAtVirtualRow:0 col:1 outCell:&cell];
+    LT_ASSERT([s resolveColor:cell.fg isForeground:YES] == 0xED5B68, "Classic restores the ANSI table");
+    [s setFolioColors:nil];
+    LT_ASSERT(![s terminalColors].fromFolio && [s scrollbackCount] == 1,
+              "A missing Folio keeps Classic and the old output");
+
+    [s clearScrollback];
+    const char reverse[] = "\033[?5h\033[HD\033[7mR\033[m";
+    [s feedOutputBytes:reverse length:sizeof(reverse) - 1];
+    [s getCellAtVirtualRow:0 col:0 outCell:&cell];
+    LT_ASSERT([s isScreenReversed] && !cell.attrs.reverse, "Screen reverse is separate from the cell style");
+    const char scrollReverse[] = "\r\n\r\n\033[?5l";
+    [s feedOutputBytes:scrollReverse length:sizeof(scrollReverse) - 1];
+    [s getCellAtVirtualRow:0 col:0 outCell:&cell];
+    LT_ASSERT(![s isScreenReversed] && cell.chars[0] == 'D' && !cell.attrs.reverse,
+              "History no longer appears reversed when the application resets screen reverse");
+    [s getCellAtVirtualRow:0 col:1 outCell:&cell];
+    LT_ASSERT(cell.chars[0] == 'R' && cell.attrs.reverse, "History keeps explicit SGR reverse");
 
     [s release];
 }
@@ -694,6 +762,7 @@ int main(void) {
 
     testWebURLs();
     testColorsAndAttributes();
+    testFolioColors();
     testUnicodeAndWideChars();
     testTitleScrollbackAndSearch();
     testRemoteSSHParsingAndOsc7();

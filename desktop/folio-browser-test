@@ -1,0 +1,75 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Run real browser windows against the Folio publisher in a private Wayland session.
+# The build downloads browsers. The test container has only loopback networking.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+if [[ ${1:-} == --container ]]; then
+    [[ -e /run/.containerenv && $EUID != 0 ]] || {
+        echo 'Run this test in its disposable Podman container.' >&2
+        exit 2
+    }
+    mkdir -m700 "$HOME" "$XDG_RUNTIME_DIR"
+    mkdir -p "$HOME/.config/labwc"
+    cat >"$HOME/.config/labwc/rc.xml" <<'XML'
+<?xml version="1.0"?>
+<labwc_config>
+  <windowRules>
+    <windowRule title="*"><action name="Maximize"/></windowRule>
+  </windowRules>
+</labwc_config>
+XML
+    shift
+    export LC_ALL=C.UTF-8
+    exec timeout 360 dbus-run-session -- bash -ec '
+        labwc &
+        compositor=$!
+        trap "kill $compositor" EXIT
+        export WAYLAND_DISPLAY=wayland-0
+        for retry in {1..100}; do
+            [[ ! -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]] || break
+            sleep .1
+        done
+        wlr-randr --output HEADLESS-1 --custom-mode 1280x800@60Hz
+        source /desktop/toolkit-env
+        python3 -Bu /desktop/test_folio_browser.py "$@"
+    ' folio-browser-test "$@"
+fi
+
+out=$PWD/build/folio-browser
+image=localhost/lumen-folio-browser-test
+context=$out/image
+mkdir -p "$context"
+cp desktop/browser-source "$context/"
+cat >"$context/Containerfile" <<'IMAGE'
+FROM docker.io/library/debian:trixie-slim
+ARG DEBIAN_FRONTEND=noninteractive
+COPY browser-source /usr/local/sbin/
+RUN apt-get -o APT::Update::Error-Mode=any update && \
+    apt-get install -y --no-install-recommends chromium firefox-esr dbus-daemon dconf-gsettings-backend \
+        fonts-dejavu-core gir1.2-gtk-3.0 gsettings-desktop-schemas grim labwc \
+        python3-cairo python3-gi-cairo python3-pil wlr-randr wlrctl wtype \
+        xdg-desktop-portal xdg-desktop-portal-gtk && \
+    browser-source chrome && \
+    rm -rf /var/lib/apt/lists/*
+# GTK draws the generated window-control SVGs through the GdkPixbuf loader.
+RUN apt-get -o APT::Update::Error-Mode=any update && \
+    apt-get install -y --no-install-recommends librsvg2-common && \
+    rm -rf /var/lib/apt/lists/*
+IMAGE
+echo "Building the browser image (log in $out/image.log)"
+podman build --layers -t "$image" -f "$context/Containerfile" "$context" >"$out/image.log" 2>&1 || {
+    tail -40 "$out/image.log" >&2
+    exit 1
+}
+run=$(mktemp -d "$out/run.XXXXXX")
+echo "Browser screenshots and measurements are in $run"
+podman run --rm --init --network=none --cpus=4 --shm-size=256m \
+    --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+    -e HOME=/tmp/folio-home -e XDG_RUNTIME_DIR=/tmp/folio-runtime \
+    -e XDG_SESSION_TYPE=wayland -e GDK_BACKEND=wayland -e LUMEN_SESSION=1 \
+    -e WLR_BACKENDS=headless -e WLR_RENDERER=pixman -e WLR_LIBINPUT_NO_DEVICES=1 \
+    -v "$PWD/desktop:/desktop:ro" -v "$run:/out" \
+    -v "$PWD/docs/hig/tokens.json:/docs/hig/tokens.json:ro" \
+    "$image" bash /desktop/folio-browser-test --container "$@" 2>&1 | tee "$run/session.log"

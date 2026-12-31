@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import re
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -19,11 +21,12 @@ import gi
 gi.require_version('Gdk', '3.0')
 gi.require_version('GdkPixbuf', '2.0')
 gi.require_version('Gtk', '3.0')
-from gi.repository import Gdk, GdkPixbuf, Gtk
+from gi.repository import Gdk, GdkPixbuf, GLib, GObject, Gtk
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import appearance
 import decorations
+import folio
 import toolkit
 
 
@@ -113,19 +116,168 @@ class ToolkitTests(unittest.TestCase):
             self.assertIn('-gtk-scaled(url("assets/close.svg"), url("assets/close@2.svg"))', css)
 
     def test_gtk_buttons_and_fields_take_the_hig_palette(self):
-        tokens = json.loads((Path(__file__).resolve().parent.parent / 'docs/hig/tokens.json').read_text())['palette']
-        for scheme in ('light', 'dark'):
-            hig = {name: value.lower() for name, value in tokens[scheme].items()}
+        tokens = json.loads((Path(__file__).resolve().parent.parent / 'docs/hig/tokens.json').read_text())
+        for scheme, stock in tokens['palette'].items():
             for version in (3, 4):
                 with self.subTest(scheme=scheme, version=version):
                     css = toolkit.gtk_css(appearance.compute_palette(scheme), 'Inter', 13, version)
-                    rule = 'button:not(.flat):not(.destructive-action):not(.titlebutton) {'
-                    button = css.split(rule, 1)[1].split('}', 1)[0]
-                    self.assertIn(f"background-color: {hig['button']};", button)
-                    self.assertIn(f"border: 1px solid {hig['buttonEdge']};", button)
-                    field = css.split('\nentry {', 1)[1].split('}', 1)[0]
-                    self.assertIn(f"background-color: {hig['field']};", field)
-                    self.assertIn(f"border: 1px solid {hig['fieldEdge']};", field)
+                    button = self.declarations(css, 'button:not(.flat):not(.destructive-action):not(.titlebutton)')
+                    field = self.declarations(css, 'entry')
+                    for control, key in ((button, 'button'), (field, 'field')):
+                        self.assertEqual(control['background-color'], stock[key].lower())
+                        self.assertEqual(control['border'], '1px solid ' + stock[key + 'Edge'].lower())
+
+    def test_gtk_buttons_and_fields_take_the_folio_palette(self):
+        for pack in folio._collection():
+            for scheme in ('light', 'dark'):
+                variant = pack[scheme]
+                palette = appearance.compute_palette(scheme, variant['accent'], variant['tinted'], variant)
+                for version in (3, 4):
+                    with self.subTest(folio=pack['id'], scheme=scheme, version=version):
+                        css = toolkit.gtk_css(palette, variant['font'], 13, version)
+                        button_selector = 'button:not(.flat):not(.destructive-action):not(.titlebutton)'
+                        button = self.declarations(css, button_selector)
+                        self.assertEqual(button['background-color'], self.hex_color(palette['btn_bg']))
+                        self.assertEqual(button['color'], self.hex_color(palette['btn_fg']))
+                        self.assertIn(self.hex_color(palette['banner_border']), button['border'])
+                        hover = self.declarations(css, button_selector + ':hover')
+                        self.assertEqual(hover['background-color'], self.hex_color(palette['btn_hover']))
+                        self.assertGreaterEqual(appearance.contrast_ratio(
+                            appearance.hex_to_rgb(hover['color']), palette['btn_hover']), 4.5)
+                        field = self.declarations(css, 'entry')
+                        self.assertEqual(field['background-color'], self.hex_color(palette['input_bg']))
+                        edge = appearance.hex_to_rgb(field['border'].split()[-1])
+                        self.assertGreaterEqual(appearance.contrast_ratio(edge, palette['input_bg']), 3)
+                        self.assertEqual(self.declarations(css, 'entry:focus')['border-color'],
+                                         self.hex_color(palette['accent_control']))
+
+    def test_gtk_browser_menu_and_selection_roles(self):
+        pack = next(folio._collection())
+        for scheme in ('light', 'dark'):
+            variant = pack[scheme]
+            palette = appearance.compute_palette(scheme, variant['accent'], variant['tinted'], variant)
+            default = appearance.compute_palette(scheme)
+            for version in (3, 4):
+                with self.subTest(scheme=scheme, version=version):
+                    css = toolkit.gtk_css(palette, variant['font'], 13, version)
+                    stock_css = toolkit.gtk_css(default, variant['font'], 13, version)
+                    menu = 'menu' if version == 3 else 'popover.background.menu > contents'
+                    item = 'menu menuitem' if version == 3 else 'popover.menu modelbutton'
+                    popover = 'popover.background' if version == 3 else 'popover.background > contents'
+                    self.assertEqual(self.declarations(css, menu)['background-color'],
+                                     self.hex_color(palette['menu_bg']))
+                    self.assertEqual(self.declarations(css, menu)['border-color'],
+                                     self.hex_color(palette['menu_border']))
+                    self.assertEqual(self.declarations(css, popover)['background-color'],
+                                     self.hex_color(palette['popover_bg']))
+                    hover = self.declarations(css, item + ':hover')
+                    self.assertNotEqual(hover['background-color'], self.hex_color(palette['menu_bg']))
+                    self.assertNotEqual(hover['background-color'],
+                                        self.declarations(stock_css, item + ':hover')['background-color'])
+                    self.assertEqual(hover, self.declarations(css, item + ':focus'))
+                    hover_ink = appearance.hex_to_rgb(hover['color'])
+                    hover_bg = appearance.hex_to_rgb(hover['background-color'])
+                    self.assertGreaterEqual(appearance.contrast_ratio(hover_ink, hover_bg), 4.5)
+                    self.assertEqual(self.declarations(css, item + ' accelerator')['color'],
+                                     self.hex_color(palette['menu_accel']))
+                    self.assertIn('@define-color theme_selected_bg_color mix(', css)
+                    self.assertIn('@define-color theme_selected_fg_color @theme_text_color;', css)
+                    self.assertEqual(self.declarations(css, 'selection')['background-color'],
+                                     '@theme_selected_bg_color')
+                    self.assertEqual(self.declarations(css, 'treeview.view.cell:selected:focus')['background-color'],
+                                     '@accent_bg_color')
+
+    @staticmethod
+    def hex_color(rgb):
+        return '#%02x%02x%02x' % rgb
+
+    @staticmethod
+    def declarations(css, selector):
+        for selectors, body in re.findall(r'([^{}]+)\{([^{}]+)\}', css.split('window.background', 1)[1]):
+            selectors = re.sub(r'/\*.*?\*/', '', selectors, flags=re.S)
+            if selector in [part.strip() for part in selectors.split(',')]:
+                declarations = [declaration.split(':', 1) for declaration in body.split(';')
+                                if declaration.strip()]
+                return {name.strip(): value.strip() for name, value in declarations}
+        raise AssertionError(f'No CSS rule for {selector}')
+
+    def test_gtk3_renders_menu_hover_and_focused_selection(self):
+        if Gdk.Screen.get_default() is None:
+            self.skipTest('GTK style contexts need a display')
+        variant = next(folio._collection())['light']
+        palette = appearance.compute_palette('light', variant['accent'], variant['tinted'], variant)
+        css = toolkit.gtk_css(palette, variant['font'], 13, 3)
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            toolkit.write_window_control_assets(directory, False)
+            file = directory / 'gtk.css'
+            file.write_text(css)
+            provider = Gtk.CssProvider()
+            provider.load_from_path(str(file))
+
+            def render(nodes, state):
+                context = None
+                for name, classes in nodes:
+                    path = context.get_path().copy() if context else Gtk.WidgetPath.new()
+                    index = path.append_type(GObject.TYPE_NONE)
+                    path.iter_set_object_name(index, name)
+                    path.iter_set_state(index, state)
+                    for css_class in classes:
+                        path.iter_add_class(index, css_class)
+                    child = Gtk.StyleContext.new()
+                    child.set_path(path)
+                    child.set_parent(context)
+                    child.set_state(state)
+                    child.add_provider(provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+                    context = child
+                cairo = decorations.cairo
+                surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, 1, 1)
+                Gtk.render_background(context, cairo.Context(surface), 0, 0, 1, 1)
+                surface.flush()
+                return tuple(surface.get_data()[2::-1])
+
+            menu = [('menu', ['context-menu']), ('menuitem', [])]
+            hover = self.declarations(css, 'menu.context-menu menuitem:hover')
+            self.assertEqual(render(menu, Gtk.StateFlags.PRELIGHT), appearance.hex_to_rgb(hover['background-color']))
+            selection = [('textview', ['view']), ('text', []), ('selection', [])]
+            expected = appearance._mix_rgb(palette['card_bg'], palette['accent_outline'],
+                                           toolkit._design_tokens()['accent']['selection']['light'])
+            for observed, channel in zip(render(selection, Gtk.StateFlags.FOCUSED), expected):
+                self.assertAlmostEqual(observed, channel, delta=1)
+
+    def test_gtk4_generated_css_parses_cleanly(self):
+        probe = """
+import sys
+import gi
+try:
+    gi.require_version('Gtk', '4.0')
+except ValueError:
+    sys.exit(77)
+from gi.repository import Gtk
+for path in sys.argv[1:]:
+    provider = Gtk.CssProvider()
+    errors = []
+    provider.connect('parsing-error', lambda _p, _s, error: errors.append(str(error)))
+    provider.load_from_path(path)
+    if errors:
+        sys.exit(f'{path}: {errors}')
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            files = []
+            pack = next(folio._collection())
+            for scheme in ('light', 'dark'):
+                directory = Path(tmp) / scheme
+                variant = pack[scheme]
+                palette = appearance.compute_palette(scheme, variant['accent'], variant['tinted'], variant)
+                toolkit.write_window_control_assets(directory, scheme == 'dark')
+                path = directory / 'gtk.css'
+                path.write_text(toolkit.gtk_css(palette, variant['font'], 13, 4))
+                files.append(path)
+            result = subprocess.run([sys.executable, '-B', '-c', probe, *files],
+                                    capture_output=True, text=True, timeout=15)
+            if result.returncode == 77:
+                self.skipTest('GTK 4 is unavailable')
+            self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_gtk4_css_contains_windowcontrols_split_controls(self):
         for scheme in ('light', 'dark'):
@@ -326,6 +478,13 @@ class ToolkitTests(unittest.TestCase):
             def has_key(self, key):
                 return key in self._keys
 
+            def get_key(self, key):
+                assert key == 'accent-color'
+                return self
+
+            def get_range(self):
+                return GLib.Variant('(sv)', ('enum', GLib.Variant('as', ['blue', 'red', 'orange'])))
+
         schemas = {
             toolkit.INTERFACE: FakeSchema({'gtk-theme', 'color-scheme', 'icon-theme', 'accent-color'}),
             toolkit.WM_PREFERENCES: FakeSchema({'button-layout'}),
@@ -360,6 +519,11 @@ class ToolkitTests(unittest.TestCase):
             self.assertFalse(stale.exists())
             self.assertTrue(previous.exists())
             self.assertTrue((themes_root / 'LumenStep-dark-coral-tinted-B').is_dir())
+
+    def test_gnome_accent_respects_the_installed_enum(self):
+        brown = (0x98, 0x6A, 0x44)
+        self.assertEqual(toolkit.nearest_gnome_accent(brown, {'blue', 'orange', 'brown'}), 'brown')
+        self.assertEqual(toolkit.nearest_gnome_accent(brown, {'blue', 'orange'}), 'orange')
 
     def test_publish_noop_without_session(self):
         palette = appearance.compute_palette('light')

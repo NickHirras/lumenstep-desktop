@@ -34,7 +34,9 @@ __all__ = [
     'FONT_SIZE_PRESETS',
     'MAX_FONT_SIZE',
     'MIN_FONT_SIZE',
+    'TERMINAL_COLORS',
     'AppearancePane',
+    'browser_palette',
     'build_shell_css',
     'compute_palette',
     'contrast_ratio',
@@ -48,6 +50,7 @@ __all__ = [
     'relative_luminance',
     'resolve_scheme',
     'rgb_to_hex',
+    'terminal_palette',
     'write_runtime_appearance',
 ]
 
@@ -596,6 +599,19 @@ def compute_palette(
         fg_secondary = ensure_contrast(fg_secondary, window_bg, 4.5)
         sidebar_bg = _mix_rgb(sidebar_bg, window_bg, .55)
         dock_rgb = _mix_rgb(dock_rgb, window_bg, .65)
+        # Menus and fields inherit the same paper as the frame, even for
+        # two designs that share an accent or turn off accent tinting.
+        menu_bg = _mix_rgb(menu_bg, window_bg, .70)
+        menu_fg = _readable(fg_primary, menu_bg)
+        menu_accel = _readable(fg_secondary, menu_bg)
+        popover_bg = menu_bg
+        dialog_bg = window_bg
+        input_bg = _mix_rgb(input_bg, window_bg, .45)
+        btn_bg = _mix_rgb(window_bg, accent_rgb, .13)
+        btn_hover = _mix_rgb(window_bg, accent_rgb, .21)
+        btn_fg = _readable(btn_fg, btn_bg)
+        accent_fg = _readable(accent_fg, accent_rgb)
+        accent_hover_fg = _readable(accent_hover_fg, accent_hover_rgb)
 
     # Ensure accent border stays visible even if user selects near-white on light or near-black on dark.
     if contrast_ratio(accent_rgb, card_bg) < 1.8:
@@ -618,6 +634,7 @@ def compute_palette(
         'accent_hex': accent_clean,
         'tinted': bool(tinted),
         'is_default_light': is_default_light,
+        'is_folio': bool(variant),
         'accent': accent_rgb,
         'accent_fg': accent_fg,
         'accent_hover': accent_hover_rgb,
@@ -680,6 +697,66 @@ def compute_palette(
         'note_contrast': contrast_ratio(fg_secondary, window_bg),
         'button_contrast': contrast_ratio(btn_fg, btn_bg),
     }
+
+
+def _oklch(lightness, chroma, hue):
+    """OKLCH to 8-bit sRGB. Reduce chroma at the gamut edge to preserve hue."""
+    angle = math.radians(hue)
+    for _ in range(16):
+        a, b = chroma * math.cos(angle), chroma * math.sin(angle)
+        long = (lightness + .3963377774 * a + .2158037573 * b)**3
+        medium = (lightness - .1055613458 * a - .0638541728 * b)**3
+        short = (lightness - .0894841775 * a - 1.291485548 * b)**3
+        linear = (4.0767416621 * long - 3.3077115913 * medium + .2309699292 * short,
+                  -1.2684380046 * long + 2.6097574011 * medium - .3413193965 * short,
+                  -.0041960863 * long - .7034186147 * medium + 1.707614701 * short)
+        if min(linear) >= 0 and max(linear) <= 1:
+            break
+        chroma *= .8
+    return tuple(round(255 * (12.92*c if c <= .0031308 else 1.055*c**(1/2.4) - .055))
+                 for c in linear)
+
+
+def _readable(ink, paper, ratio=4.5):
+    adjusted = ensure_contrast(ink, paper, ratio)
+    # A midtone custom surface can require pure black or white.
+    if contrast_ratio(adjusted, paper) < ratio:
+        return pick_on_color(paper, (0, 0, 0), (255, 255, 255))
+    return adjusted
+
+
+def terminal_palette(palette):
+    """Keep ANSI hue identities while carrying the Folio into each ramp."""
+    paper, ink, accent = (palette[k] for k in ('window_bg', 'fg_primary', 'accent'))
+    dark = relative_luminance(paper) < .179
+    selection = _readable(accent, paper, 3)
+    ansi = []
+    for bright in (False, True):
+        # Black and white remain endpoints for apps that draw colored backgrounds.
+        black = _mix_rgb((0, 0, 0), ink if dark else paper, .26 if bright else .06)
+        white = _mix_rgb((255, 255, 255), paper if dark else ink, .04 if bright else .23)
+        ansi.append(_css_hex(_readable(black, paper) if bright else black))
+        lightness = (.86 if bright else .74) if dark else (.45 if bright else .54)
+        for hue in (26, 145, 86, 258, 320, 200):
+            color = _oklch(lightness, .17 if bright else .14, hue)
+            ansi.append(_css_hex(_readable(_mix_rgb(color, accent, .07), paper)))
+        ansi.append(_css_hex(white))
+    return dict(background=_css_hex(paper), foreground=_css_hex(_readable(ink, paper)),
+                cursor=_css_hex(selection), selection=_css_hex(selection),
+                selectionText=_css_hex(_readable(paper, selection)), ansi=ansi)
+
+
+def browser_palette(palette):
+    """Only UI colors cross the optional Firefox native messaging bridge."""
+    paper, toolbar, ink = (palette[k] for k in ('sidebar_bg', 'window_bg', 'fg_primary'))
+    accent = _readable(palette['accent'], toolbar, 3)
+    on_accent = _readable(palette['accent_fg'], accent)
+    return dict(scheme=palette['scheme'], background=_css_hex(paper), toolbar=_css_hex(toolbar),
+                foreground=_css_hex(_readable(ink, toolbar)), accent=_css_hex(accent),
+                accentText=_css_hex(on_accent), field=_css_hex(palette['input_bg']),
+                muted=_css_hex(_readable(palette['fg_secondary'], toolbar)),
+                border=_css_hex(palette['card_border']), selection=_css_hex(accent),
+                selectionText=_css_hex(on_accent))
 
 
 def build_shell_css(
@@ -1426,6 +1503,7 @@ def default_config_path(config_path: Path | str | None = None) -> Path:
     return root / 'lumenstep-appearance.json'
 
 
+TERMINAL_COLORS = ('follow', 'dark', 'light', 'classic')
 FOLIO_REVEALS = ('surprise', 'light', 'dissolve', 'curtain', 'drift', 'iris', 'horizon', 'off')
 
 
@@ -1435,6 +1513,7 @@ def default_state() -> dict[str, object]:
         'light_time': DEFAULT_LIGHT_TIME,
         'dark_time': DEFAULT_DARK_TIME,
         'folioReveal': 'surprise',
+        'terminalColors': 'follow',
         'accent': DEFAULT_ACCENT,
         'tinted': DEFAULT_TINTED,
         'font_family': DEFAULT_FONT_FAMILY,
@@ -1457,6 +1536,8 @@ def sanitize_state(raw: dict | None) -> dict[str, object]:
     state['tinted'] = bool(raw.get('tinted', DEFAULT_TINTED))
     state['font_family'] = sanitize_font_family(raw.get('font_family'))
     state['font_size'] = sanitize_font_size(raw.get('font_size'))
+    if raw.get('terminalColors') in TERMINAL_COLORS:
+        state['terminalColors'] = raw['terminalColors']
     if raw.get('folioReveal') in FOLIO_REVEALS:
         state['folioReveal'] = raw['folioReveal']
     if isinstance(raw.get('folio'), str) and re.fullmatch(r'[a-zA-Z0-9_-]{1,96}', raw['folio']):
@@ -1887,6 +1968,9 @@ class AppearancePane:
     def _on_css_error(self, _provider, _section, error) -> None:
         self._css_errors.append(str(error))
 
+    def _publish_roles(self, palette):
+        """The shell publishes extra roles before waking appearance observers."""
+
     def apply(self, *, persist: bool = True) -> dict[str, object]:
         """Apply live shell CSS, Gtk.Settings, atomic runtime file, and optional persistence."""
         scheme = self.effective_scheme()
@@ -1917,6 +2001,7 @@ class AppearancePane:
             except (TypeError, ValueError):
                 pass
 
+        self._publish_roles(palette)
         # Share effective colors with GNUstep via atomic runtime file.
         try:
             write_runtime_appearance(scheme, accent, tinted, runtime_dir=self._runtime_dir)
