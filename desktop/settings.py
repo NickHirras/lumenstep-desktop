@@ -209,7 +209,7 @@ def setting_page(key):
         return PAGES['privacy']
     if prefix in ('assistant', 'mcp', 'actions', 'ai', 'ambient', 'launcher') or key == 'localPerformance':
         return PAGES['actions']
-    if prefix == 'gallery' or key in ('browse', 'wallpaper', 'mode', 'schedule', 'accent', 'tint', 'resetTheme', 'motion'):
+    if prefix in ('gallery', 'folio') or key in ('browse', 'wallpaper', 'mode', 'schedule', 'accent', 'tint', 'resetTheme', 'motion'):
         return PAGES['appearance']
     if key in ('family', 'fontSize', 'terminalSize', 'terminalFont', 'resetFont'):
         return PAGES['typography']
@@ -1509,6 +1509,7 @@ class Settings:
         channel.close()
         if self.channel is channel:
             self.channel = self.last = None
+            self._folio_recent = None
             if getattr(self, 'firewall_visible', False):
                 self.firewall_page(False)
             if self.inputs:
@@ -2281,7 +2282,7 @@ class Settings:
             inputs_snap['stylus.present'] = 1
             inputs_snap['stylus.shown'] = 1
         data = dict(self.data, **self.appearance.state, **self.folio_state,
-                    folioScheme=self.appearance.effective_scheme(),
+                    folioScheme=self.appearance.effective_scheme(), folioUndo=self.can_undo_folio(),
                     folioActive=self.appearance.state.get('folio', ''), fonts=self.fonts, personal=PERSONAL, profile=self.profile,
                     about=about_data,
                     terminalFonts=list(self.monospace.values()), terminalSize=self.terminal['size'],
@@ -2774,7 +2775,21 @@ class Settings:
         self.show('appearance')
         self.folio_action(self.channel, 'preview', path)
 
+    _folio_recent = None
+    _folio_deadline = 0
+
+    def can_undo_folio(self):
+        # The regular Settings refresh retires the shortcut. Edit → Undo
+        # remains available for the lifetime of the window.
+        return bool(self.undo and self.undo[-1] is self._folio_recent
+                    and time.monotonic() < self._folio_deadline
+                    and self.appearance.folio_snapshot() == self._folio_recent[1]['folio'])
+
     def folio_action(self, channel, action, value):
+        if action == 'undo':
+            if self.can_undo_folio():
+                self.reverse_edit(False)
+            return
         if action == 'reveal':
             if value in A.FOLIO_REVEALS:
                 self.appearance._state['folioReveal'] = value
@@ -2801,7 +2816,10 @@ class Settings:
         active = self.appearance.state.get('folio')
         scheme = self.appearance.effective_scheme()
         layers = self.desktop.layers
-        prepare = layers.prepare_folio() if layers and action in ('apply', 'save') else None
+        prepare = layers.prepare_folio() if layers and action in ('apply', 'save', 'reverse') else None
+        if action == 'reverse':
+            source_stack, target_stack, entry = value
+            previous = entry[0]['folio']
         origin = None
         if action == 'apply' and isinstance(value, dict):
             if all(type(value.get(k)) in (int, float) and 0 <= value[k] <= 65535 for k in ('x', 'y')):
@@ -2841,8 +2859,15 @@ class Settings:
             result = dict(folioMessage='', folioDraft={}, folioSelected='', folioImport='')
 
             def for_desktop(pack):
+                if action == 'reverse' and 'wallpaper' in previous:
+                    face = previous['wallpaper']
+                    self.desktop.gallery.validate(face['wallpaper'])
+                else:
+                    face = pack[scheme]
                 if prepare:
-                    result['prepared'] = prepare(pack[scheme])
+                    result['prepared'] = prepare(face)
+                if not pack:
+                    return result, None
                 result['fontFolder'] = store.font_folder(pack)
                 for mode in ('light', 'dark'):
                     self.desktop.gallery.validate(pack[mode]['wallpaper'])
@@ -2851,6 +2876,8 @@ class Settings:
                     result['faces'] = monospace_faces()
                 return result, pack
 
+            if action == 'reverse':
+                return for_desktop(store.get(previous['id']) if previous['id'] else None)
             if action in ('apply', 'restore'):
                 return for_desktop(store.get(value))
             if action == 'delete':
@@ -2887,6 +2914,11 @@ class Settings:
 
         def published(result):
             if channel is None or channel is self.channel:
+                if 'folios' in result and action in ('delete', 'save'):
+                    available = {None, *(p['id'] for p in result['folios'])}
+                    for stack in (self.undo, self.redo):
+                        stack[:] = [step for step in stack if all(
+                            'folio' not in side or side['folio']['id'] in available for side in step)]
                 self.folio_state.update(result)
                 self.folio_state['folioRevision'] += 1
                 self.publish()
@@ -2905,17 +2937,39 @@ class Settings:
                 if action == 'apply' and len(queue) > 1 and queue[1][1] == 'apply':
                     advance()
                     return
-                if pack:
+                if action == 'reverse' and (channel is not self.channel or not source_stack
+                                            or source_stack[-1] is not entry):
+                    advance()
+                    return
+                if pack or action == 'reverse':
                     if action == 'restore':
                         if 'faces' in result:
                             self.monospace.update(result['faces'])
                         if not hasattr(self, 'fonts'):
                             self.fonts = A.discover_font_families(Gtk.Label())
-                    folder = result.pop('fontFolder')
+                    folder = result.pop('fontFolder', None)
                     prepared = result.pop('prepared', None)
                     if scheme != self.appearance.effective_scheme():
                         prepared = None
-                    self.appearance.choose(pack, action == 'restore', folder, origin, prepared)
+                    if action in ('apply', 'reverse'):
+                        before = self.appearance.folio_snapshot()
+                    if action == 'reverse':
+                        if before != entry[1]['folio']:
+                            raise ValueError()
+                        self.appearance.undo_choice(previous, pack, folder, prepared)
+                        source_stack.pop()
+                        target_stack.append((entry[1], entry[0]))
+                        self._folio_recent = None
+                    else:
+                        self.appearance.choose(pack, action == 'restore', folder, origin, prepared)
+                        if action == 'apply' and channel is self.channel:
+                            after = self.appearance.folio_snapshot()
+                            if after != before:
+                                self._folio_recent = ({'folio': before}, {'folio': after})
+                                self.undo.append(self._folio_recent)
+                                del self.undo[:-100]
+                                self.redo.clear()
+                                self._folio_deadline = time.monotonic() + 12
                 if editing and editing != result['folioSelected']:
                     # Do not retire an active edition if its successor could
                     # not be persisted. Leave both copies recoverable.
@@ -2931,7 +2985,10 @@ class Settings:
             except Exception as error:
                 from folio import FontError
                 print('Folio', action, type(error).__name__, flush=True)
+                if action == 'reverse' and source_stack and source_stack[-1] is entry:
+                    source_stack.pop()
                 result = dict(folioDraft={}, folioSelected='', folioMessage=str(error) if isinstance(error, FontError) else {
+                    'reverse': 'The previous desktop is unavailable or has changed. Choose another Folio.',
                     'delete': 'Apply another Folio first.' if value == active else 'Could not move this Folio to Trash.',
                     'share': 'Could not export this Folio. Choose another file.',
                     'save': 'Check the name, pictures and colors. Text needs 4.5:1 contrast.',
@@ -3411,6 +3468,8 @@ class Settings:
             return
         new, expected = source[-1]
         self.note_page = setting_page(next(iter(new)))
+        if 'folio' in new:
+            return self.folio_action(self.channel, 'reverse', (source, target, source[-1]))
         if 'display.layout' in new:
             displays = self.displays
             if displays._applying or displays._confirming:
@@ -3491,7 +3550,7 @@ class Settings:
                 return self.prepare_problem_report(value)
             if key == 'about.problem.send':
                 return self.send_problem_report(value)
-            if key.startswith('folio.') and key[6:] in ('list', 'apply', 'preview', 'install', 'save', 'share', 'picture', 'delete', 'reveal'):
+            if key.startswith('folio.') and key[6:] in ('list', 'apply', 'preview', 'install', 'save', 'share', 'picture', 'delete', 'reveal', 'undo'):
                 return self.folio_action(channel, key[6:], value)
             if key == 'gallery.previews':
                 return self.gallery_previews(channel, value)
@@ -3888,6 +3947,50 @@ class ShellAppearance(A.AppearancePane):
             owner.terminal = dict(owner.terminal, face=next(iter(owner.monospace)))
             input_devices.write(TERMINAL, json.dumps(owner.terminal).encode())
 
+    def folio_snapshot(self):
+        # Record choices, not the current scheduled variant, image buffers,
+        # font files, or unrelated settings such as text size.
+        state = self._state
+        overrides = list(state.get('folioOverrides', []))
+        snapshot = dict(id=state.get('folio'), overrides=overrides)
+        for key in ('accent', 'tinted', 'font_family'):
+            if not self.pack or key in overrides:
+                snapshot[key] = state[key]
+        if not self.pack or 'wallpaper' in overrides:
+            desktop = self.owner.desktop
+            x, y, zoom = getattr(desktop, 'wall_crop', (.5, .5, 1))
+            snapshot['wallpaper'] = dict(wallpaper=desktop.background, x=x, y=y, zoom=zoom)
+        if hasattr(self.owner, 'terminal') and (not self.pack or 'mono' in overrides):
+            snapshot['mono'] = self.owner.terminal['face']
+        return snapshot
+
+    def undo_choice(self, previous, pack, folder, prepared):
+        self.switch_fonts(folder, pack)
+        self.pack, self.variant = pack, None
+        if pack:
+            self._state.update(folio=pack['id'], folioOverrides=previous['overrides'].copy())
+        else:
+            self._state.pop('folio', None)
+            self._state.pop('folioOverrides', None)
+        for key in ('accent', 'tinted', 'font_family'):
+            if key in previous:
+                self._state[key] = previous[key]
+        owner = self.owner
+        if ('mono' in previous and previous['mono'] in owner.monospace
+                and previous['mono'] != owner.terminal['face']):
+            updated = dict(owner.terminal, face=previous['mono'])
+            input_devices.write(TERMINAL, json.dumps(updated).encode())
+            owner.terminal = updated
+        if 'wallpaper' in previous:
+            face = previous['wallpaper']
+            desktop = owner.desktop
+            desktop.wall_crop = (face['x'], face['y'], face['zoom'])
+            desktop.background = desktop.gallery.current = owner.gallery['current'] = face['wallpaper']
+            if desktop.layers:
+                desktop.layers.update_wallpaper(x=face['x'], y=face['y'], folio=True, prepared=prepared,
+                                                preference=self._state['folioReveal'])
+        self.apply(selecting=True, prepared=prepared)
+
     def choose(self, pack, restore, folder=None, origin=None, prepared=None):
         if restore and self._state.get('folio') != pack['id']:
             return
@@ -3937,6 +4040,11 @@ class ShellAppearance(A.AppearancePane):
             else:
                 path.unlink(missing_ok=True)
         result = super().apply(persist=persist)
+        switcher = getattr(self.owner.desktop, 'switcher', None) if self.owner else None
+        if switcher:
+            # Server decorations must follow palette edits within a scheme,
+            # even when set_dark below has no configuration change to make.
+            switcher.folio_frame(result if self.variant else None)
         if self.owner and self.owner.desktop.layers:
             # A material-only edit need not change the accent or scheme.
             # Refresh both plates while the compositor still holds the old frame.

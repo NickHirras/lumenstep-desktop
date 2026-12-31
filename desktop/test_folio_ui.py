@@ -39,18 +39,32 @@ try:
     assert page() == 'Appearance'
     d.resize(970, 1000)
     d.shot('folio-light')
-    assert 'Customize…' in d.names(), d.names()
-    x, y, *_ = d.frame('folio.sample.light')
-    assert d.click('folio.apply') == [['folio.apply', dict(id=packs[0]['id'], x=x, y=y)]], d.last
-    assert not d.click('folio.reveal')
-    assert d.press('End', 'Return') == [['folio.reveal', 'off']], d.last
-    assert not d.click('folio.share')
+    def menu(pack, index):
+        assert not d.click('folio.more.' + pack['id'])
+        return d.press('Home', *(['Down'] * index), 'Return')
+
+    def activation(pack):
+        x, y, _, _ = d.frame('folio.tile.' + pack['id'])
+        return [['folio.apply', dict(id=pack['id'], x=x, y=y-16)]]
+
+    assert d.click('folio.tile.afterglow') == activation(packs[0]), d.last
+    assert not d.press('Right')
+    assert d.press('Return') == activation(packs[1]), d.last
+    before = d.frame('folio.tile.salt-air')
+    push(folioUndo=True, folioActive='salt-air')
+    assert d.frame('folio.tile.salt-air') == before
+    d.shot('folio-undo')
+    assert d.click('folio.undo') == [['folio.undo', '']], d.last
+    push()
+    assert not d.click('folio.create')
+    assert not d.click('folio.cancel')
+    assert not menu(packs[0], 1)
     assert 'Share Names Only…' in d.names(), d.names()
     assert not d.click('folio.permission')
     assert 'Choose Font Files…' in d.names(), d.names()
     d.shot('folio-share-fonts')
     assert not d.click('folio.cancel')
-    assert not d.click('folio.share')
+    assert not menu(packs[0], 1)
     assert 'Share Names Only…' in d.names()
     assert not d.click('folio.permission')
     assert not d.click('folio.export')
@@ -67,7 +81,7 @@ try:
         time.sleep(1)
     assert d.messages() == [['folio.share', dict(id=packs[0]['id'], confirmed=True, path=path,
                                                   fonts=[font], license=notices)]]
-    assert not d.click('folio.edit')
+    assert not menu(packs[0], 0)
     d.key('ctrl+a')
     d.type('Summer light')
     push()
@@ -120,27 +134,25 @@ try:
         face['preview'] = f"/tmp/{face['wallpaper']}.png"
     packs.append(saved_pack)
     push(folioRevision=2, folioSelected=saved_pack['id'])
-    assert 'Move to Trash' in d.names()
-    assert not d.click('folio.duplicate')
+    assert not menu(saved_pack, 2)
     duplicate, = d.click('folio.save')
     assert duplicate[1]['source'] == saved_pack['id'] and 'id' not in duplicate[1]
     assert not d.click('folio.cancel')
-    assert not d.click('folio.edit')
+    assert not menu(saved_pack, 0)
     d.key('ctrl+a')
     d.type('Rosemary')
     changed, = d.click('folio.save')
     assert changed[1]['id'] == saved_pack['id'] and changed[1]['name'] == 'Rosemary'
     assert not d.click('folio.cancel')
     push(folioRevision=3, folioSelected=saved_pack['id'], folioActive=saved_pack['id'])
-    assert not d.click('folio.delete')
-    assert not d.click('folio.edit')
+    assert not menu(saved_pack, 0)
     assert 'Save & Apply' in d.names(), d.names()
     d.resize(390, 1160)
     d.shot('folio-studio-compact')
     d.resize(970, 1000)
     assert not d.click('folio.cancel')
     push(folioRevision=4, folioSelected=saved_pack['id'])
-    assert d.click('folio.delete') == [['folio.delete', saved_pack['id']]]
+    assert menu(saved_pack, 4) == [['folio.delete', saved_pack['id']]]
     push(folioRevision=5, folioDraft=packs[1], folioImport='/tmp/salt.lumenfolio')
     d.goto('folio')
     d.shot('folio-install')
@@ -148,8 +160,7 @@ try:
     appearance('dark')
     push(folioRevision=6, folioSelected=packs[1]['id'], mode='dark', folioScheme='dark')
     d.shot('folio-dark')
-    x, y, *_ = d.frame('folio.sample.dark')
-    assert d.click('folio.apply') == [['folio.apply', dict(id=packs[1]['id'], x=x, y=y)]], d.last
+    assert d.click('folio.tile.salt-air') == activation(packs[1]), d.last
     d.resize(400, 800)
     d.goto('folio')
     d.shot('folio-compact')

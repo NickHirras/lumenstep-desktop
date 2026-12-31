@@ -29,10 +29,14 @@ static NSFont *folioFont(NSDictionary *style, NSString *key, CGFloat size, BOOL 
     NSDictionary *style;
     NSString *label;
     SettingsView *owner;
-    BOOL selected, cropping;
+    BOOL selected, cropping, cover;
+    LMSpring split;
+    NSTimeInterval nextFrame;
 }
 - (void)show:(NSDictionary *)variant label:(NSString *)title scale:(CGFloat)s rtl:(BOOL)mirror;
 - (void)editor:(SettingsView *)view selected:(BOOL)active crop:(BOOL)crop;
+- (void)makeCover;
+- (void)setHovered:(BOOL)flag;
 @end
 @implementation FolioSample
 - (void)dealloc { [style release]; [label release]; [super dealloc]; }
@@ -43,6 +47,7 @@ static NSFont *folioFont(NSDictionary *style, NSString *key, CGFloat size, BOOL 
     [style autorelease]; style=[variant copy];
     [label autorelease]; label=[title copy];
     [self configure:field(style,@"preview") ?: text(style,@"wallpaper") button:nil scale:s rtl:mirror];
+    if (cover) return;
     [self setToolTip:[NSString stringWithFormat:@"%@, %@, %@, %@%@",title,
         wallpaperDisplayTitle(text(style,@"wallpaper")),text(style,@"font"),text(style,@"accent"),
         cropping ? @". Click to set the focal point." : owner ? @". Click to edit." : @""]];
@@ -70,6 +75,48 @@ static NSFont *folioFont(NSDictionary *style, NSString *key, CGFloat size, BOOL 
     [owner editFolioDark:[label isEqual:@"Dark"] focus:cropping ?
         NSMakePoint((p.x-NSMinX(art))/NSWidth(art),(p.y-NSMinY(art))/NSHeight(art)) : NSMakePoint(-1,-1)];
 }
+- (void)makeCover { cover=YES; }
+- (void)setHovered:(BOOL)flag {
+    LMSpringTargetSpatial(&split,flag ? 1 : 0,LMMotionNow(),LMSpringSpatialDefault,.005,LMReducedMotion());
+    [self setNeedsDisplay:YES];
+}
+// Both halves share a single window, menu bar and Dock. Keep their geometry
+// fixed as the seam moves, even when the two sides use different fonts.
+- (void)drawCover:(NSRect)b paper:(NSColor *)paper ink:(NSColor *)ink
+           accent:(NSColor *)accent glass:(NSColor *)glass {
+    CGFloat w=NSWidth(b), h=NSHeight(b), unit=MIN(h,w*.62);
+    if (unit<=0) return;
+    CGFloat bar=round(unit*.085);
+    folioPlate(NSMakeRect(0,0,w,bar),glass,0);
+    NSColor *mark=[ink colorWithAlphaComponent:.62];
+    for (int i=0;i<3;i++)
+        folioPlate(NSMakeRect(w*(.06+i*.085),bar*.36,w*.055,bar*.28),mark,bar*.14);
+    for (int i=0;i<3;i++)
+        folioPlate(NSMakeRect(w*(.84+i*.04),bar*.31,bar*.38,bar*.38),mark,bar*.19);
+
+    CGFloat width=MIN(w*.64,unit*1.1), height=unit*.39;
+    NSRect card=NSMakeRect(round((w-width)/2),round(h*.46-height/2),width,height);
+    // NSShadow composites its bounding box outside diagonal clips on GNUstep.
+    // Keep the little window's depth inside the same mask as its wallpaper.
+    folioPlate(NSOffsetRect(card,0,unit*.025),[[NSColor blackColor] colorWithAlphaComponent:LMOpacityPressed],height*.14);
+    folioPlate(card,paper,height*.14);
+    NSFont *font=folioFont(style,@"heading",height*.5,YES);
+    NSDictionary *attrs=[NSDictionary dictionaryWithObjectsAndKeys:font,NSFontAttributeName,ink,NSForegroundColorAttributeName,nil];
+    NSSize type=[@"Aa" sizeWithAttributes:attrs];
+    [@"Aa" drawAtPoint:NSMakePoint(round(NSMinX(card)+width*.25-type.width/2),round(NSMidY(card)-type.height/2)) withAttributes:attrs];
+    CGFloat x=NSMidX(card)+width*.08, y=NSMinY(card);
+    folioPlate(NSMakeRect(x,y+height*.25,width*.34,height*.075),mark,height*.035);
+    folioPlate(NSMakeRect(x,y+height*.41,width*.24,height*.075),mark,height*.035);
+    folioPlate(NSMakeRect(x,y+height*.6,width*.29,height*.16),accent,height*.08);
+
+    CGFloat step=unit*.13, edge=step*.65;
+    NSRect dock=NSMakeRect((w-step*6)/2,h-step*1.44,step*6,step);
+    folioPlate(dock,glass,step*.32);
+    for (int i=0;i<6;i++) {
+        NSColor *tile=(i==1 || i==4) ? accent : [ink colorWithAlphaComponent:i%2 ? .38 : .62];
+        folioPlate(NSMakeRect(NSMinX(dock)+(i+.5)*step-edge/2,NSMidY(dock)-edge/2,edge,edge),tile,edge*.25);
+    }
+}
 - (void)drawRect:(NSRect)dirty {
     NSRect b=[self bounds];
     LMAppearance mode=LMAppearanceDefault();
@@ -87,9 +134,32 @@ static NSFont *folioFont(NSDictionary *style, NSString *key, CGFloat size, BOOL 
     NSColor *glass=[paper colorWithAlphaComponent:[treatment isEqual:@"plain"] ? 1 : 1-.32*strength];
     [NSGraphicsContext saveGraphicsState];
     [[NSBezierPath bezierPathWithRoundedRect:b xRadius:LMRadiusPlate yRadius:LMRadiusPlate] addClip];
+    NSPoint top=NSZeroPoint, bottom=NSZeroPoint;
+    if (cover && mode.dark) {
+        if (split.end && LMReducedMotion()) LMSpringTarget(&split,split.destination,LMMotionNow(),YES);
+        if (LMSpringAdvance(&split,LMMotionNow())) LMRequestFrame(self,&nextFrame);
+        CGFloat middle=NSMidX(b)+split.value*.08*NSWidth(b);
+        top=NSMakePoint(middle+.125*NSHeight(b),0);
+        bottom=NSMakePoint(middle-.125*NSHeight(b),NSHeight(b));
+        NSBezierPath *half=[NSBezierPath bezierPath];
+        [half moveToPoint:top]; [half lineToPoint:bottom];
+        [half lineToPoint:NSMakePoint(NSMaxX(b),NSMaxY(b))];
+        [half lineToPoint:NSMakePoint(NSMaxX(b),0)]; [half closePath];
+        [half addClip];
+    }
     [(cropping ? LMRawColor(palette.windowBg) : accent) setFill]; NSRectFill(b);
     NSRect dest=[self imageRect];
     [previewImage drawInRect:dest fromRect:NSZeroRect operation:NSCompositeSourceOver fraction:1 respectFlipped:YES hints:nil];
+
+    if (cover) {
+        [self drawCover:b paper:paper ink:ink accent:accent glass:glass];
+        if (mode.dark) {
+            [[[NSColor whiteColor] colorWithAlphaComponent:.65] setStroke];
+            [NSBezierPath strokeLineFromPoint:top toPoint:bottom];
+        }
+        [NSGraphicsContext restoreGraphicsState];
+        return;
+    }
 
     // A miniature menu bar, document window and Dock. Keep the background
     // unobstructed while placing the picture's focal point.
@@ -159,4 +229,34 @@ static NSFont *folioFont(NSDictionary *style, NSString *key, CGFloat size, BOOL 
         [LMColorAccent() setStroke]; [ring setLineWidth:LMStrokeFocus]; [ring stroke];
     }
 }
+@end
+
+// Decorative subviews only. The parent button owns activation and speech.
+@interface FolioCover : NSView {
+    FolioSample *day, *night;
+}
+- (void)show:(NSDictionary *)pack scale:(CGFloat)s rtl:(BOOL)mirror;
+- (void)setHovered:(BOOL)flag;
+@end
+@implementation FolioCover
+- (BOOL)isFlipped { return YES; }
+- (NSView *)hitTest:(NSPoint)point { return nil; }
+- (BOOL)isAccessibilityElement { return NO; }
+- (id)initWithFrame:(NSRect)frame {
+    if ((self=[super initWithFrame:frame])) {
+        day=[[[FolioSample alloc] initWithFrame:[self bounds]] autorelease];
+        night=[[[FolioSample alloc] initWithFrame:[self bounds]] autorelease];
+        for (FolioSample *sample in [NSArray arrayWithObjects:day,night,nil]) {
+            [sample makeCover];
+            [sample setAutoresizingMask:NSViewWidthSizable|NSViewHeightSizable];
+            [self addSubview:sample];
+        }
+    }
+    return self;
+}
+- (void)show:(NSDictionary *)pack scale:(CGFloat)s rtl:(BOOL)mirror {
+    [day show:field(pack,@"light") label:@"Light" scale:s rtl:mirror];
+    [night show:field(pack,@"dark") label:@"Dark" scale:s rtl:mirror];
+}
+- (void)setHovered:(BOOL)flag { [night setHovered:flag]; }
 @end

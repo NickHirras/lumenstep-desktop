@@ -17,6 +17,18 @@ import switcher
 
 
 class TestSwitcherHelpers(unittest.TestCase):
+    def test_frame_palette_tracks_folio_and_resets(self):
+        bridge = switcher.WindowSwitcher.__new__(switcher.WindowSwitcher)
+        bridge._frame_colors = 'reset'
+        palette = dict(window_bg=(248, 240, 238), fg_secondary=(83, 85, 107),
+                       sidebar_bg=(235, 226, 229), fg_primary=(53, 33, 61))
+        with patch.object(bridge, 'send_command') as send:
+            bridge.folio_frame(palette)
+            bridge.folio_frame(palette)
+            send.assert_called_once_with('folio-frame F8F0EE53556BEBE2E535213D')
+            bridge.folio_frame(None)
+            send.assert_called_with('folio-frame reset')
+
     def test_clean_window_subtitle_strips_redundant_app_names(self):
         self.assertEqual(switcher.clean_window_subtitle('Files', 'Files', 'GWorkspace'), '')
         self.assertEqual(switcher.clean_window_subtitle('Files', 'GWorkspace', 'GWorkspace'), '')

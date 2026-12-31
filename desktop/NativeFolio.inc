@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// A selection is a preview. Only Apply changes the running desktop.
+// Only an explicit cover activation changes the running desktop.
 - (NSDictionary *)selectedFolio {
     if (folioEdit) return folioEdit;
     NSArray *packs=field(state,@"folios");
@@ -190,13 +190,49 @@
         [self help:text(state,@"folioMessage")];
         return;
     }
-    [self heading:folioImport ? @"Install Folio" : folioEdit ? @"Folio Studio" : @"Folio"];
     if (!folioEdit) {
-        NSString *active=@"";
-        for (NSDictionary *p in packs) if ([text(p,@"id") isEqual:text(state,@"folioActive")]) active=text(p,@"name");
-        [self choice:@"Preview" detail:[active length] ? [@"In use: " stringByAppendingString:active] : nil
-            key:@"folio.choose" items:[packs valueForKey:@"name"] index:[packs indexOfObject:pack]];
-    } else if (folioImport) [self row:@"Name" detail:text(pack,@"name")];
+        // Keep the heading's height stable as Undo appears and expires.
+        NSButton *undo=[self button:@"Undo" key:@"folio.undo"];
+        [undo setHidden:!number(state,@"folioUndo")];
+        LMPreferenceRow *head=[form addRow:@"Folio" controls:[NSArray arrayWithObject:undo]];
+        head->size=LMTypeHeadingSize; head->bold=head->hugControls=head->ungrouped=YES; head->gap=LMSpace1;
+        [self buttons:[NSArray arrayWithObjects:[self button:@"Create Folio…" key:@"folio.create"],
+            [self button:@"From Picture…" key:@"folio.picture"],[self button:@"Install…" key:@"folio.preview"],nil]];
+        FolioGrid *gallery=field(controls,@"folio.grid") ?: [[[FolioGrid alloc] initWithFrame:NSZeroRect] autorelease];
+        [nextControls setObject:gallery forKey:@"folio.grid"];
+        NSMutableArray *tiles=[NSMutableArray array];
+        for (NSDictionary *item in packs) {
+            NSString *uid=text(item,@"id"), *name=text(item,@"name");
+            FolioTile *tile=[self control:[FolioTile class] key:[@"folio.tile." stringByAppendingString:uid]];
+            [tile setTitle:name]; [tile setToolTip:[NSString stringWithFormat:@"Use %@. %@",name,text(item,@"description")]];
+            tile->active=[uid isEqual:text(state,@"folioActive")]; tile->mirror=rtl;
+            [tile->cover show:item scale:scale rtl:rtl];
+            [tile setNeedsDisplay:YES];
+            FolioActions *more=[self control:[FolioActions class] key:[@"folio.more." stringByAppendingString:uid]];
+            [more setToolTip:[@"Actions for " stringByAppendingString:name]];
+            NSArray *items=number(item,@"builtin") ? words(@"Customize…|Share…|Duplicate…") :
+                words(@"Edit…|Share…|Duplicate…|Rename…|Move to Trash");
+            if (![[more itemTitles] isEqual:items]) {
+                [more removeAllItems]; [more addItemsWithTitles:items]; [[more menu] setAutoenablesItems:NO];
+            }
+            if ([items count]>3) [[more itemAtIndex:4] setEnabled:!tile->active];
+            if (![more accessibilityExpanded]) [more selectItemAtIndex:-1];
+            tile->more=more;
+            if ([tile superview]!=gallery) [gallery addSubview:tile];
+            if ([more superview]!=gallery) [gallery addSubview:more];
+            [tiles addObject:tile];
+        }
+        for (FolioTile *old in gallery->tiles) if (![tiles containsObject:old]) {
+            [old->more removeFromSuperview]; [old removeFromSuperview];
+        }
+        [gallery->tiles release]; gallery->tiles=[tiles copy];
+        LMPreferenceRow *row=[self tiles:[NSArray arrayWithObject:gallery] height:LMSizeMessageRow];
+        [cardRows addObject:row];
+        [self help:text(state,@"folioMessage")];
+        return;
+    }
+    [self heading:folioImport ? @"Install Folio" : @"Folio Studio"];
+    if (folioImport) [self row:@"Name" detail:text(pack,@"name")];
     NSMutableArray *samples=[NSMutableArray array];
     for (NSString *side in words(@"light|dark")) {
         NSString *key=[@"folio.sample." stringByAppendingString:side];
@@ -209,39 +245,20 @@
     }
     LMPreferenceRow *r=[self tiles:samples height:LMSizeMessageRow*2+ceil(LMTypeHeadingSize*scale*2)];
     r->minimum=LMLayoutNavigationMin;
-    if (folioImport || !folioEdit) {
+    if (folioImport) {
         [self help:text(pack,@"description")];
-        if (folioImport) {
-            [self row:@"Creator" detail:text(pack,@"author")];
-            if ([field(pack,@"fonts") count]) {
-                [self row:@"Included fonts" detail:[[field(pack,@"fonts") valueForKey:@"face"] componentsJoinedByString:@", "]];
-                [self help:@"These fonts become available when you apply this Folio. Switching away removes them from the session font list. Reopen apps that still show the old fonts."];
-            }
-            for (NSString *side in words(@"light|dark")) {
-                NSDictionary *v=field(pack,side);
-                [self row:[side capitalizedString] detail:[NSString stringWithFormat:@"%@ · %@ · %@",
-                    text(v,@"font"),text(v,@"heading"),text(v,@"mono")]];
-            }
-            [self buttons:[NSArray arrayWithObjects:[self button:@"Cancel" key:@"folio.cancel"],
-                [self button:@"Install" key:@"folio.install"],nil]];
-        } else {
-            BOOL builtIn=number(pack,@"builtin");
-            [self buttons:[NSArray arrayWithObjects:[self button:@"Apply" key:@"folio.apply"],
-                [self button:builtIn ? @"Customize…" : @"Edit…" key:@"folio.edit"],
-                [self button:@"Share…" key:@"folio.share"],[self button:@"Install…" key:@"folio.preview"],
-                [self button:@"From Picture…" key:@"folio.picture"],nil]];
-            if (!builtIn) {
-                BOOL active=[text(pack,@"id") isEqual:text(state,@"folioActive")];
-                NSButton *duplicate=[self button:@"Duplicate…" key:@"folio.duplicate"];
-                NSButton *remove=[self button:@"Move to Trash" key:@"folio.delete"];
-                [remove setEnabled:!active];
-                [self buttons:[NSArray arrayWithObjects:duplicate,remove,nil]];
-                if (active) [self help:@"Apply another Folio before moving this one to the Trash."];
-            }
-            NSInteger reveal=[[self folioReveals] indexOfObject:text(state,@"folioReveal")];
-            [self choice:@"Transition" detail:@"Reduce Motion skips transitions." key:@"folio.reveal"
-                items:words(@"Surprise Me|First Light|Dissolve|Curtain|Drift|Iris|Horizon|Off") index:reveal==NSNotFound ? 0 : reveal];
+        [self row:@"Creator" detail:text(pack,@"author")];
+        if ([field(pack,@"fonts") count]) {
+            [self row:@"Included fonts" detail:[[field(pack,@"fonts") valueForKey:@"face"] componentsJoinedByString:@", "]];
+            [self help:@"These fonts become available when you apply this Folio. Switching away removes them from the session font list. Reopen apps that still show the old fonts."];
         }
+        for (NSString *side in words(@"light|dark")) {
+            NSDictionary *v=field(pack,side);
+            [self row:[side capitalizedString] detail:[NSString stringWithFormat:@"%@ · %@ · %@",
+                text(v,@"font"),text(v,@"heading"),text(v,@"mono")]];
+        }
+        [self buttons:[NSArray arrayWithObjects:[self button:@"Cancel" key:@"folio.cancel"],
+            [self button:@"Install" key:@"folio.install"],nil]];
     } else [self folioEditor];
     [self help:text(state,@"folioMessage")];
 }
@@ -249,11 +266,31 @@
     NSDictionary *pack=[self selectedFolio];
     NSString *k=[key pathExtension];
     if ([key hasPrefix:@"folio.field."]) return;
+    if ([k isEqual:@"undo"]) { [self send:key value:@""]; return; }
+    if ([k isEqual:@"create"]) {
+        [self editFolio:pack source:nil];
+        if (!number(pack,@"builtin")) [folioEdit setObject:text(pack,@"id") forKey:@"source"];
+        [folioEdit removeObjectForKey:@"id"];
+        for (NSString *fieldName in words(@"name|author|description")) [folioEdit setObject:@"" forKey:fieldName];
+        [self render]; [form scrollPoint:NSZeroPoint]; [self focusControl:field(controls,@"folio.field.name")];
+        return;
+    }
+    if ([key hasPrefix:@"folio.more."] || [key hasPrefix:@"folio.tile."]) {
+        [folioChoice autorelease]; folioChoice=[k copy];
+        pack=[self selectedFolio];
+        if ([sender isKindOfClass:[FolioActions class]]) {
+            NSInteger index=[(FolioActions *)sender indexOfSelectedItem];
+            if (index<0) return;
+            k=[words(@"edit|share|duplicate|edit|delete") objectAtIndex:index];
+            key=[@"folio." stringByAppendingString:k];
+            [(FolioActions *)sender selectItemAtIndex:-1];
+        } else k=@"apply";
+    }
     if ([k isEqual:@"apply"]) {
-        NSView *sample=field(controls,[text(state,@"folioScheme") isEqual:@"dark"] ? @"folio.sample.dark" : @"folio.sample.light");
+        NSView *sample=((FolioTile *)sender)->cover;
         NSRect rect=[sample convertRect:[sample bounds] toView:nil];
         CGFloat h=NSHeight([[[self window] contentView] bounds]);
-        [self send:key value:[NSDictionary dictionaryWithObjectsAndKeys:text(pack,@"id"),@"id",
+        [self send:@"folio.apply" value:[NSDictionary dictionaryWithObjectsAndKeys:text(pack,@"id"),@"id",
             [NSNumber numberWithInt:round(NSMidX(rect))],@"x",[NSNumber numberWithInt:round(h-NSMidY(rect))],@"y",nil]];
         return;
     }
@@ -326,9 +363,6 @@
         NSString *path=[[panel filenames] firstObject];
         if (![k isEqual:@"art"]) { [self send:key value:path]; return; }
         [self folioUpdate:@"wallpaper" value:path];
-    } else if ([k isEqual:@"choose"]) {
-        NSDictionary *p=[field(state,@"folios") objectAtIndex:[(NSPopUpButton *)sender indexOfSelectedItem]];
-        [folioChoice autorelease]; folioChoice=[text(p,@"id") copy];
     } else if ([k isEqual:@"edit"] || [k isEqual:@"duplicate"]) {
         [self editFolio:pack source:nil];
         if (number(pack,@"builtin") || [k isEqual:@"duplicate"]) {
@@ -363,5 +397,5 @@
         [form scrollPoint:NSZeroPoint];
         [self focusControl:field(controls,@"folio.field.name")];
     }
-    if ([k isEqual:@"cancel"]) [self focusControl:field(controls,@"folio.choose")];
+    if ([k isEqual:@"cancel"]) [self focusControl:field(controls,[@"folio.tile." stringByAppendingString:text([self selectedFolio],@"id")])];
 }

@@ -1,6 +1,6 @@
 # Sharing a Folio
 
-In **System Settings → Appearance**, select a Folio and choose **Share…**.
+In **System Settings → Appearance**, choose **Share…** from the **…** menu under a Folio cover.
 The exported `.lumenfolio` contains both appearances. Pictures travel with
 the file, including the areas outside the desktop crop. Only share pictures
 you want the recipient to have. Saving a copy encodes each personal picture
@@ -8,7 +8,7 @@ as RGB PNG without the original camera metadata. Once saved, it works even
 if you move the original photo.
 
 Open the file in Settings to review both appearances. **Install** adds it to
-the collection. **Apply** changes the desktop. If the file changes between
+the collection. Click the cover to change the desktop. If the file changes between
 review and installation, open the new version before trying again. File
 names and display names are independent of identity. Two people can give
 different designs the same name without replacing one another's work.

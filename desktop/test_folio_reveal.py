@@ -39,6 +39,47 @@ def run():
                 Gtk.main_iteration_do(False)
             time.sleep(.002)
 
+    # Keep the real Settings window open. Check rendered pixels instead
+    # of just confirming that the compositor accepted the new palette.
+    channel, child = socket.socketpair()
+    with child:
+        settings = subprocess.Popen(['/opt/LumenSettings.app/LumenSettings',
+            '-GSBackend', 'libgnustep-wayland', '-GSSuppressAppIcon', 'YES',
+            '-GSTheme', '/work/build/Lumen.theme', '-NSInterfaceStyleDefault', 'NSWindows95InterfaceStyle'],
+            env=dict(os.environ, LUMEN_NATIVE='1', LUMEN_DESKTOP='1'), stdin=child)
+    try:
+        channel.sendall(b'{"page":4,"mode":"light","accent":"4263EB"}\n')
+        advance(1.5)
+        for name, paper, ink in (('rose', 'EBE2E5', '35213D'), ('sea', 'DCEDEF', '133744'),
+                                 ('dark', '211838', 'F6F2FF'), ('reset', 'E6EEFB', '202B43')):
+            colors = 'reset' if name == 'reset' else 'F8F0EE53556B' + paper + ink
+            sock.sendall(f'folio-frame {colors}\n'.encode())
+            advance(.15)
+            path = f'/out/frame-{name}.png'
+            subprocess.run(['grim', path], check=True)
+            with Image.open(path) as image:
+                rgb = image.convert('RGB')
+                expected = tuple(bytes.fromhex(paper))
+                counts = rgb.getcolors(image.width * image.height)
+                assert any(n > 5000 and color == expected for n, color in counts), name
+                # Both outputs are captured at the higher scale (125%).
+                # Exercise the actual button PNGs, including when the dark
+                # palette arrives before the seat switches its base theme.
+                from PIL import ImageChops
+                delta = ImageChops.difference(rgb, Image.new('RGB', rgb.size, expected))
+                mask = delta.convert('L').point(lambda v: 255 if not v else 0)
+                left, top, right, bottom = mask.getbbox()
+                for offset in (24, 64, 96):
+                    x = right - round(offset * 1.25)
+                    button = rgb.crop((x - 12, top + 18, x + 12, top + 42))
+                    lo, hi = button.convert('L').getextrema()
+                    assert hi - lo > 100, (name, offset, lo, hi, mask.getbbox())
+            assert settings.poll() is None
+    finally:
+        channel.close()
+        settings.wait(timeout=5)
+    print('Live Settings frame palette and reset passed')
+
     for index in range(2):
         window = Gtk.Window()
         window.connect('draw', paint)

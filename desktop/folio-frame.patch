@@ -1,0 +1,171 @@
+--- a/include/theme.h
++++ b/include/theme.h
+@@ -160,6 +160,7 @@
+ #define THEME_ACTIVE 1
+ 
+ struct server;
++void theme_folio_frame(struct server *server, const char *args);
+ 
+ /**
+  * theme_init - read openbox theme and generate button textures
+--- a/src/osd.c
++++ b/src/osd.c
+@@ -650,6 +650,10 @@
+ 	int offset = 0;
+ 	unsigned serial;
+ 	int index;
++	if (!strncmp(line, "folio-frame ", 12)) {
++		theme_folio_frame(server, line + 12);
++		return;
++	}
+ 	if (!strncmp(line, "folio-reveal ", 13)) {
+ 		folio_reveal(server, line + 13);
+ 		return;
+--- a/src/theme.c
++++ b/src/theme.c
+@@ -34,6 +34,7 @@
+ #include "theme.h"
+ #include "buffer.h"
+ #include "ssd.h"
++#include "view.h"
+ 
+ struct button {
+ 	const char *name;
+@@ -133,6 +134,14 @@
+ 	round_left_corner_button(cairo, w, h);
+ }
+ 
++static const char *folio_buttons;
++
++static const char *
++button_theme(void)
++{
++	return folio_buttons ? folio_buttons : rc.theme_name;
++}
++
+ /*
+  * Scan theme directories with button names (name + postfix) and write the full
+  * path of the found button file to @buf. An empty string is set if a button
+@@ -147,7 +156,7 @@
+ 	snprintf(filename, sizeof(filename), "%s%s", name, postfix);
+ 
+ 	struct wl_list paths;
+-	paths_theme_create(&paths, rc.theme_name, filename);
++	paths_theme_create(&paths, button_theme(), filename);
+ 
+ 	/*
+ 	 * You can't really merge buttons, so let's just iterate forwards
+@@ -1486,6 +1495,76 @@
+ 	}
+ }
+ 
++/* Keep the loaded theme's original colors for Reset, and keep the
++ * selected Folio across unrelated configuration reloads. */
++struct frame_colors {
++	float paper[4], ink[4];
++};
++static struct frame_colors original[2], folio[2];
++static bool has_folio;
++static void destroy_buttons(struct theme *theme);
++
++static void
++apply_frame(struct theme *theme)
++{
++	for (int i = THEME_INACTIVE; i <= THEME_ACTIVE; i++) {
++		struct frame_colors *colors = has_folio ? &folio[i] : &original[i];
++		memcpy(theme->window[i].title_bg_color, colors->paper, sizeof(colors->paper));
++		memcpy(theme->window[i].label_text_color, colors->ink, sizeof(colors->ink));
++	}
++	/* Icons are pre-rendered PNGs. Match the contrast direction of the
++	 * validated title ink, even before a scheduled theme reload arrives. */
++	folio_buttons = NULL;
++	if (has_folio) {
++		float *bg = folio[THEME_ACTIVE].paper, *fg = folio[THEME_ACTIVE].ink;
++		bool light_ink = .2126 * (fg[0] - bg[0]) + .7152 * (fg[1] - bg[1])
++			+ .0722 * (fg[2] - bg[2]) > 0;
++		folio_buttons = light_ink ? "LumenStep-Dark" : "LumenStep";
++	}
++}
++
++void
++theme_folio_frame(struct server *server, const char *args)
++{
++	struct theme *theme = server->theme;
++	if (strcmp(args, "reset") == 0) {
++		if (!has_folio) return;
++		has_folio = false;
++	} else {
++		/* Four fixed-width RGB values. No file names or theme directives. */
++		if (strlen(args) != 24 || strspn(args, "0123456789ABCDEF") != 24) return;
++		struct frame_colors next[2] = {0};
++		for (int i = THEME_INACTIVE; i <= THEME_ACTIVE; i++) {
++			char paper[8], ink[8];
++			snprintf(paper, sizeof(paper), "#%.6s", args);
++			snprintf(ink, sizeof(ink), "#%.6s", args + 6);
++			parse_hexstr(paper, next[i].paper);
++			parse_hexstr(ink, next[i].ink);
++			args += 12;
++		}
++		if (has_folio && memcmp(next, folio, sizeof(folio)) == 0) return;
++		memcpy(folio, next, sizeof(folio));
++		has_folio = true;
++	}
++	const char *previous = button_theme();
++	apply_frame(theme);
++	if (g_strcmp0(previous, button_theme()) != 0) {
++		destroy_buttons(theme);
++		load_buttons(theme);
++	}
++	for (int i = THEME_INACTIVE; i <= THEME_ACTIVE; i++) {
++		zdrop(&theme->window[i].corner_top_left_normal);
++		zdrop(&theme->window[i].corner_top_right_normal);
++	}
++	create_corners(theme);
++	struct view *view;
++	wl_list_for_each(view, &server->views, link) {
++		if (view_get_ssd_mode(view) == LAB_SSD_MODE_FULL) {
++			view_reload_ssd(view);
++		}
++	}
++}
++
+ void
+ theme_init(struct theme *theme, struct server *server, const char *theme_name)
+ {
+@@ -1514,6 +1593,11 @@
+ 	paths_destroy(&paths);
+ 
+ 	post_processing(theme);
++	for (int i = THEME_INACTIVE; i <= THEME_ACTIVE; i++) {
++		memcpy(original[i].paper, theme->window[i].title_bg_color, sizeof(original[i].paper));
++		memcpy(original[i].ink, theme->window[i].label_text_color, sizeof(original[i].ink));
++	}
++	apply_frame(theme);
+ 	create_corners(theme);
+ 	load_buttons(theme);
+ 	create_shadows(theme);
+@@ -1525,8 +1609,8 @@
+ 	*img = NULL;
+ }
+ 
+-void
+-theme_finish(struct theme *theme)
++static void
++destroy_buttons(struct theme *theme)
+ {
+ 	for (enum ssd_part_type type = LAB_SSD_BUTTON_FIRST;
+ 			type <= LAB_SSD_BUTTON_LAST; type++) {
+@@ -1538,7 +1622,12 @@
+ 				.button_imgs[type][state_set]);
+ 		}
+ 	}
+-
++}
++
++void
++theme_finish(struct theme *theme)
++{
++	destroy_buttons(theme);
+ 	for (int active = THEME_INACTIVE; active <= THEME_ACTIVE; active++) {
+ 		zdrop(&theme->window[active].corner_top_left_normal);
+ 		zdrop(&theme->window[active].corner_top_right_normal);

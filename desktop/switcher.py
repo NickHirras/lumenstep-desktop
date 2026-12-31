@@ -18,7 +18,7 @@ gi.require_version('Gdk', '3.0')
 gi.require_version('PangoCairo', '1.0')
 from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango, PangoCairo
 
-from appearance import DEFAULT_ACCENT, DEFAULT_FONT_FAMILY, compute_palette, optical_family
+from appearance import DEFAULT_ACCENT, DEFAULT_FONT_FAMILY, compute_palette, ensure_contrast, optical_family, rgb_to_hex
 import art
 from arrangements import Arrangements
 from workspace_names import default_name
@@ -1138,6 +1138,7 @@ class WindowSwitcher:
         self.delay_source: int | None = None
         self.session_active = False
         self._current_monitor = None
+        self._frame_colors = 'reset'
         self._sent_ssd_icons: dict[int, str] = {}
         self._rendered_ssd_stems: set[str] = set()
 
@@ -1166,6 +1167,7 @@ class WindowSwitcher:
             return False
         self.sock = s
         self._sent_ssd_icons.clear()
+        self.send_command(f'folio-frame {self._frame_colors}')
         self.send_command(f'tile_rtl {int(Gtk.Widget.get_default_direction() == Gtk.TextDirection.RTL)}')
         self.request_windows()
         self.rx_buf = b''
@@ -1231,6 +1233,18 @@ class WindowSwitcher:
         for callback in callbacks:
             callback(windows)
         return False
+
+    def folio_frame(self, palette):
+        # Inactive and active decorations share the same readable foreground
+        # pairs as the shell. Replay on reconnect, including after a shell crash.
+        colors = 'reset'
+        if palette:
+            active = palette['sidebar_bg']
+            ink = ensure_contrast(palette['fg_primary'], active, 4.5)
+            colors = ''.join(map(rgb_to_hex, (palette['window_bg'], palette['fg_secondary'], active, ink)))
+        if colors != self._frame_colors:
+            self._frame_colors = colors
+            self.send_command(f'folio-frame {colors}')
 
     def send_command(self, line: str) -> bool:
         if self.sock is None:

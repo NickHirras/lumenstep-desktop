@@ -269,7 +269,7 @@ static const Destination destinations[]={
     {5,@"fontSize",@"Text size",@"font larger smaller bigger system desktop"},
     {5,@"terminalFont",@"Terminal font",@"monospace nerd"},
     {5,@"terminalSize",@"Terminal size",@"font text"},
-    {4,@"folio.choose",@"Folio",@"theme pack themes install share customize create from picture studio palette transitions reveal"},
+    {4,@"folio.create",@"Folio",@"theme pack themes install share customize create from picture studio palette transitions reveal"},
     {4,@"browse",@"Wallpaper",@"desktop picture pictures backgrounds gallery browse dusk dawn aurora dunes fjord canopy prism obsidian"},
     {7,@"widgets.enabled",@"Show widgets on desktop",@"desktop widgets"},
     {7,@"widgets.browse",@"Browse Widgets…",@"gallery add desktop widgets"},
@@ -4338,6 +4338,7 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
 @end
 
 #include "NativeFolioPreview.inc"
+#include "NativeFolioGallery.inc"
 
 @implementation SettingsView
 - (BOOL)canReverse:(NSString *)key { return !sheet && !pairingSheet && !decision && number(state,key); }
@@ -5021,6 +5022,7 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
         return YES;
     }
     if (key==27 && !inSearch) { [self goBack:nil]; return YES; }
+    if ([focus isKindOfClass:[FolioTile class]] && [(FolioGrid *)[focus superview] move:focus key:key]) return YES;
     if (LMNavigationKey(event)) return NO;
     if (key=='\t' || key==25) {
         NSMutableArray *chain=[NSMutableArray array];
@@ -7259,6 +7261,20 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
         [self startTime:@"Dark from" key:@"dark" saved:dark];
         if ([light isEqual:dark]) [self help:@"Both start at the same time, so the screen stays light."];
     }
+    [self heading:@"Wallpaper"];
+    NSButton *browseBtn=[self button:@"Browse…" key:@"browse"];
+    NSString *current=[self wallpaper];
+    for (NSDictionary *pack in field(state,@"folios")) {
+        for (NSString *mode in words(@"light|dark")) {
+            NSDictionary *face=field(pack,mode);
+            if ([current isEqual:field(face,@"wallpaper")] && field(face,@"preview"))
+                current=field(face,@"preview");
+        }
+    }
+    [wallpaperHero configure:current button:browseBtn scale:scale rtl:rtl];
+    wallpaperHeroRow=[form addRow:nil controls:[NSArray arrayWithObject:wallpaperHero]];
+    wallpaperHeroRow->ungrouped=YES;
+    wallpaperHeroRow->gap=LMSpace4;
     [self heading:@"Accent color"];
     [options removeAllObjects]; i=0;
     for (NSString *hex in colors) {
@@ -7280,6 +7296,9 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
     [self buttons:[NSArray arrayWithObject:[self button:@"Restore theme defaults" key:@"resetTheme"]]];
 
     [self heading:@"Motion"];
+    NSInteger reveal=[[self folioReveals] indexOfObject:text(state,@"folioReveal")];
+    [self choice:@"Transition" detail:@"Reduce Motion skips transitions." key:@"folio.reveal"
+        items:words(@"Surprise Me|First Light|Dissolve|Curtain|Drift|Iris|Horizon|Off") index:reveal==NSNotFound ? 0 : reveal];
     BOOL forced=[[[[NSProcessInfo processInfo] environment] objectForKey:@"LUMEN_REDUCED_MOTION"] boolValue];
     NSSwitch *motion=[self check:@"Reduce motion"
         detail:forced ? @"This session requires reduced motion." : @"Windows, menus and pages change without sliding or bouncing."
@@ -9149,7 +9168,7 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
         if ([lostKey hasPrefix:drive])
             next=[controls objectForKey:[@"accounts.remove." stringByAppendingString:[lostKey substringFromIndex:[drive length]]]];
         if ([lostKey hasPrefix:@"folio."])
-            next=field(controls,@"folio.apply") ?: field(controls,@"folio.field.name") ?: field(controls,@"folio.cancel");
+            next=field(controls,[@"folio.tile." stringByAppendingString:text([self selectedFolio],@"id")]) ?: field(controls,@"folio.create") ?: field(controls,@"folio.field.name") ?: field(controls,@"folio.cancel");
         if ([lostKey hasPrefix:@"place."])
             next=[controls objectForKey:@"place.change"] ?: [controls objectForKey:@"place.name"];
         // An early reset that was used takes its button away.
@@ -9238,23 +9257,9 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
         case 4: {
             if (browsing) { [self backgrounds]; break; }
             [self syncFolio];
-            if (folioEdit && !folioImport) { [self folios]; break; }
-            NSButton *browseBtn=[self button:@"Browse…" key:@"browse"];
-            NSString *current=[self wallpaper];
-            for (NSDictionary *pack in field(state,@"folios")) {
-                for (NSString *mode in words(@"light|dark")) {
-                    NSDictionary *face=field(pack,mode);
-                    if ([current isEqual:field(face,@"wallpaper")] && field(face,@"preview"))
-                        current=field(face,@"preview");
-                }
-            }
-            [wallpaperHero configure:current button:browseBtn scale:scale rtl:rtl];
-            wallpaperHeroRow=[form addRow:nil controls:[NSArray arrayWithObject:wallpaperHero]];
-            wallpaperHeroRow->ungrouped=YES;
-            wallpaperHeroRow->gap=LMSpace4;
-
             [self folios];
-            [self heading:@"Theme"];
+            if (folioEdit || folioSharing) break;
+            [self heading:@"Appearance mode"];
             [self appearance];
             break;
         }

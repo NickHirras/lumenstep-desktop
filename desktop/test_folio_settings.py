@@ -33,6 +33,7 @@ class Folios(unittest.TestCase):
         owner.desktop = SimpleNamespace(wall_pool=Queue(), layers=Mock(),
                                         gallery=backgrounds.Gallery(False), background='Dusk')
         owner.gallery = {}
+        owner.undo, owner.redo = [], []
         owner.folio_state = dict(folioRevision=0)
         owner.channel = object()
         owner.publish = Mock()
@@ -101,6 +102,74 @@ class Folios(unittest.TestCase):
         self.assertEqual(owner.appearance.state['folio'], state['folioSelected'])
         self.assertNotIn(original, [p['id'] for p in state['folios']])
         self.assertIn('Sunlit', [p['name'] for p in state['folios']])
+
+    def test_undo_first_switch_restores_plain_desktop_and_redo(self):
+        owner = self.owner
+        owner.desktop.background = 'Prism'
+        owner.desktop.wall_crop = (.3, .8, 1.6)
+        owner.terminal = dict(face='OtherMono', size=17)
+        owner.monospace = dict(settings.BUNDLED_MONOSPACE, OtherMono='Other Mono')
+        self.enterContext(patch.object(settings.input_devices, 'write'))
+        owner.appearance.set_accent('991122')
+        before = owner.appearance.folio_snapshot()
+        self.action('apply', 'afterglow')
+        self.assertTrue(owner.can_undo_folio())
+        self.assertEqual(owner.terminal['face'], 'GeistMonoNFM')
+        self.action('undo')
+        self.assertFalse(owner.can_undo_folio())
+        self.assertEqual(owner.appearance.folio_snapshot(), before)
+        self.assertEqual(owner.terminal, dict(face='OtherMono', size=17))
+        self.assertFalse((self.root/'lumen-folio').exists())
+        self.assertEqual(owner.gallery['current'], 'Prism')
+        owner.reverse_edit(True)
+        self.assertEqual(owner.appearance.state['folio'], 'afterglow')
+        self.assertTrue((self.root/'lumen-folio').exists())
+
+    def test_undo_preserves_overrides_and_current_schedule(self):
+        owner = self.owner
+        a = owner.appearance
+        a.set_mode('light')
+        self.action('apply', 'afterglow')
+        owner.apply_preference('accent', '#882277')
+        a.override('wallpaper')
+        owner.desktop.background = 'Prism'
+        self.action('apply', 'salt-air')
+        self.action('apply', 'missing')
+        a.set_mode('dark')
+        self.action('undo')
+        self.assertEqual(a.state['folio'], 'afterglow')
+        self.assertEqual(a.state['folioOverrides'], ['accent', 'wallpaper'])
+        self.assertEqual(a.state['accent'], '882277')
+        self.assertEqual(owner.desktop.background, 'Prism')
+        self.assertEqual(a.effective_scheme(), 'dark')
+        owner.reverse_edit(True)
+        self.assertEqual(a.state['folio'], 'salt-air')
+        self.assertEqual(owner.desktop.background, 'Aurora')
+
+    def test_undo_rechecks_choice_before_worker_finishes(self):
+        owner = self.owner
+        self.action('apply', 'afterglow')
+        pending = []
+        with patch.object(settings.GLib, 'idle_add', lambda fn, *args: pending.append((fn, args))):
+            self.action('undo')
+            owner.apply_preference('accent', '#882277')
+            while pending:
+                fn, args = pending.pop(0)
+                fn(*args)
+        self.assertEqual(owner.appearance.state['folio'], 'afterglow')
+        self.assertEqual(owner.appearance.state['accent'], '882277')
+        self.assertFalse(owner.can_undo_folio())
+        self.assertIn('unavailable', owner.folio_state['folioMessage'])
+
+    def test_shortcut_expires_without_removing_menu_undo(self):
+        owner = self.owner
+        self.action('apply', 'salt-air')
+        owner._folio_deadline = 0
+        self.assertFalse(owner.can_undo_folio())
+        self.action('undo')
+        self.assertEqual(owner.appearance.state['folio'], 'salt-air')
+        owner.reverse_edit(False)
+        self.assertNotIn('folio', owner.appearance.state)
 
     def test_rapid_choices_skip_superseded_desktops(self):
         pending = []
@@ -187,7 +256,7 @@ class Folios(unittest.TestCase):
             self.assertTrue(included())
             self.action('apply', 'afterglow')
             self.assertFalse(included())
-            self.action('apply', installed)
+            self.action('undo')
             self.assertTrue(included())
             owner.apply_preference('resetTheme', True)
             self.assertFalse(included())
