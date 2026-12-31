@@ -3604,6 +3604,7 @@ static NSString *LMResolveSeedDirectory(void) {
     [pulse setWorkingDelayed:NO];
     [listProgress setWorkingDelayed:NO];
     [layoutJob cancel];
+    [documentView discardRasters];
     [self endSummary];
     for (LMComposer *c in [NSArray arrayWithArray:composers]) [c saveDraftNow];
 }
@@ -4769,6 +4770,14 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     [selectedRow removeObjectForKey:@"layoutFailed"];
 }
 
+- (void)documentRenderFailed {
+    // Keep the ordinary reader available if even the page preview cannot be made.
+    [self clearLayout];
+    [selectedRow setObject:@"yes" forKey:@"layoutFailed"];
+    [self renderBody];
+    [self layoutAll];
+}
+
 - (BOOL)displayLayout:(NSDictionary *)result {
     BOOL replacing = [bodyScroll documentView] == documentView;
     NSPoint pos = replacing ? [[bodyScroll contentView] bounds].origin : NSZeroPoint;
@@ -5750,6 +5759,7 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
 }
 
 - (void)showMail:(id)sender {
+    [documentView setNeedsDisplay:YES];
     [[LMLifetime shared] openWindow:window];
     [window makeKeyAndOrderFront:nil];
 }

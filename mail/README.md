@@ -20,6 +20,12 @@ Choose an attachment to save it to Downloads, or use **Message → Save Attachme
 
 **File → Keep on Desktop** places a [desktop widget](../docs/hig/widgets.md) with the selected message's sender, subject and a plain-text excerpt. It is unavailable for drafts and restricted messages. In Local Mail the widget follows replies in the same mailbox. A message from an online account keeps the text it had when pinned. **Reply Draft** opens an unsent message. Drop files on the widget to copy them into a new entry in **Unsent Drafts**, with the same limits as **Attach**. Nothing is sent from the desktop.
 
+### Drawing a formatted message
+
+Mail’s layout helper produces a static PDF with the pictures allowed by Reading Settings. A later layout can fill in pictures that arrived while the message was open. Scrolling and zooming never request a picture. A worker opens its own copy of the PDF for drawing so the main thread can still use the original for selection, links and accessible text.
+
+The reader keeps a page preview for movement and one sharper area around the viewport. Their budgets are six and ten megapixels respectively, about 48 MiB combined in RGB. Only one render can be in flight per reader. The sharper pass waits for the pinch to end and the viewport to hold still for a scroll sample. Replacing or clearing the layout and closing the window drop the rasters. If Poppler is already drawing, its result is discarded when it returns.
+
 ## Summarize on this device
 
 Press **Ctrl+Shift+S**, choose **Message → Summarize** or use **Summarize** beside Mark Read. A card above the message shows three or four points and names the model that wrote them. **Copy Summary** copies plain text. **Dismiss** or Escape removes the card. In a narrow window that has no room for the button, use the menu or the shortcut.
@@ -76,6 +82,7 @@ Existing private draft JSON files remain readable. New entries store the body ca
 Run these commands from the repository root.
 
 - `bash calendar/test-deep-links` opens exact messages, local and online, on native Wayland.
+- `bash mail/paint-bench` runs a synthetic HTML newsletter with ten large inline pictures through the offline layout helper and the real document view. It uses a local `localhost/lumen-desktop` image and Xvfb, with networking disabled. Set `LUMEN_TEST_IMAGE` to the same image ID for comparisons. It writes timings and screenshots to a new folder in `build/`. Compare the 95th percentile and worst synchronous update for scrolling at 100%, pinching from 50% to 350% and scrolling at 350%. Check that every update follows the gesture, the final text is sharp in the same position and the following scroll reaches another picture. The time to finish the sharp image is reported separately. These timings measure software rendering through the window flush. Actual display presentation depends on the compositor and hardware.
 - `./lumen mail-test` builds and exercises the offline preview, including reading zoom, reflow and reset.
 - `bash mail/summary-test` drives summaries by keyboard and AT-SPI with a stand-in for the model: every state, privacy, locking, cancellation, text size, right to left, narrow windows and dark appearance. It uses `localhost/lumen-desktop`, builds no image and writes screenshots to `build/mail-summary/`. `/usr/bin/python3 -m unittest desktop/test_local_summarize.py` with `PYTHONPATH=desktop` covers the helper.
 - After [building the account test image](../docs/connected-apps.md#repeat-the-isolated-checks), run `bash mail/online-test` for LumenMail with synthetic accounts. Its local PDF fixture covers formatted zoom, pan, gesture cancellation, selection and links. Use `LUMEN_TEST_APPEARANCE=dark bash mail/online-test` for dark mode.

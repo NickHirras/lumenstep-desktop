@@ -8,26 +8,123 @@
 
 @interface NSObject (LMDocumentController)
 - (void)openDocumentLink:(NSString *)url;
+- (void)documentRenderFailed;
 @end
 
-// Bound tile dimensions even when a magnified newsletter pans on both axes.
-// Poppler's link rectangles use PDF bottom-left coordinates; text selections
-// and drawing both use a top-left origin.
-enum { TileSize = 384 };
+// Poppler decodes pictures again on each render, even when Cairo clips the
+// output to a small tile. Make one page preview for motion, then refine a
+// viewport (including a margin for scrolling) in a single pass. Never share
+// the page used for selection, links and accessible text with that worker.
+enum { PreviewPixels = 6 * 1024 * 1024, DetailPixels = 10 * 1024 * 1024 };
+
+// Leave room for outward pixel rounding and stay within Cairo image limits.
+static CGFloat rasterScale(NSSize size, CGFloat requested, int budget) {
+    CGFloat limit = MIN(sqrt(budget / ((size.width + 1) * (size.height + 1))),
+                        30000 / MAX(size.width, size.height));
+    return MIN(requested, limit);
+}
+
+@interface LMMailRaster : NSObject {
+@public
+    LMDocumentView *owner;  // Read and cleared only on the main thread.
+    NSData *source;
+    BOOL preview;
+    NSTimer *delay;  // Owned by the main run loop until it fires or is cancelled.
+    gint cancelled;
+    CGFloat scale;         // Pixels per PDF point.
+    NSRect pixels;         // Integral bounds in the scaled page.
+    unsigned char *rgb;
+}
+- (void)start:(NSTimer *)timer;
+- (void)render;
+- (void)draw:(NSRect)dirty zoom:(CGFloat)zoom left:(CGFloat)left;
+@end
 
 @interface LMDocumentView ()
 - (NSRect)linkRect:(NSUInteger)index;
 - (void)moveByX:(CGFloat)x y:(CGFloat)y;
+- (void)rasterFinished:(LMMailRaster *)raster;
+@end
+
+@implementation LMMailRaster
+- (void)dealloc {
+    [source release];
+    free(rgb);
+    [super dealloc];
+}
+
+- (void)deliver { [owner rasterFinished:self]; }
+
+- (void)start:(NSTimer *)timer {
+    delay = nil;
+    [NSThread detachNewThreadSelector:@selector(render) toTarget:self withObject:nil];
+}
+
+- (void)render {
+    NSAutoreleasePool *pool = [NSAutoreleasePool new];
+    GBytes *bytes = g_bytes_new_static([source bytes], [source length]);
+    PopplerDocument *doc = poppler_document_new_from_bytes(bytes, NULL, NULL);
+    g_bytes_unref(bytes);
+    PopplerPage *page = doc ? poppler_document_get_page(doc, 0) : NULL;
+    int w = NSWidth(pixels), h = NSHeight(pixels);
+    if (page && !g_atomic_int_get(&cancelled)) {
+        cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_RGB24, w, h);
+        cairo_t *cr = cairo_create(surface);
+        cairo_set_source_rgb(cr, 1, 1, 1);
+        cairo_paint(cr);
+        cairo_translate(cr, -NSMinX(pixels), -NSMinY(pixels));
+        cairo_scale(cr, scale, scale);
+        poppler_page_render(page, cr);
+        cairo_surface_flush(surface);
+        if (!g_atomic_int_get(&cancelled) && !cairo_status(cr) && !cairo_surface_status(surface)) {
+            const unsigned char *src = cairo_image_surface_get_data(surface);
+            int stride = cairo_image_surface_get_stride(surface);
+            unsigned char *dst = rgb = malloc((size_t)w * h * 3);
+            for (int y = 0; dst && y < h; y++) {
+                // NSDrawBitmap puts its first scanline at the bottom of this flipped view.
+                const uint32_t *row = (const uint32_t *)(src + (h - y - 1) * stride);
+                for (int x = 0; x < w; x++) {
+                    *dst++ = row[x] >> 16;
+                    *dst++ = row[x] >> 8;
+                    *dst++ = row[x];
+                }
+            }
+        }
+        cairo_destroy(cr);
+        cairo_surface_destroy(surface);
+    }
+    if (page) g_object_unref(page);
+    if (doc) g_object_unref(doc);
+    [source release]; source = nil;
+    [self performSelectorOnMainThread:@selector(deliver) withObject:nil waitUntilDone:NO];
+    [pool drain];
+}
+
+// Give AppKit only the rows and columns being exposed. In particular, a
+// pinch must never convert or scale an entire newsletter on each frame.
+- (void)draw:(NSRect)dirty zoom:(CGFloat)zoom left:(CGFloat)left {
+    CGFloat ratio = scale / zoom;
+    NSRect sample = NSMakeRect((NSMinX(dirty) - left) * ratio, NSMinY(dirty) * ratio,
+                               NSWidth(dirty) * ratio, NSHeight(dirty) * ratio);
+    // Include neighbouring samples for interpolation at a dirty edge.
+    if (ratio != floor(ratio)) sample = NSInsetRect(sample, -1, -1);
+    sample = NSIntersectionRect(NSIntegralRect(sample), pixels);
+    if (NSIsEmptyRect(sample)) return;
+    NSRect dst = NSMakeRect(left + NSMinX(sample) / ratio, NSMinY(sample) / ratio,
+                            NSWidth(sample) / ratio, NSHeight(sample) / ratio);
+    NSInteger stride = 3 * NSWidth(pixels);
+    NSInteger offset = (NSMaxY(pixels) - NSMaxY(sample)) * stride + 3 * (NSMinX(sample) - NSMinX(pixels));
+    const unsigned char *planes[5] = {rgb + offset};
+    NSDrawBitmap(dst, NSWidth(sample), NSHeight(sample), 8, 3, 24, stride, NO, NO,
+                 NSCalibratedRGBColorSpace, planes);
+}
 @end
 
 @implementation LMDocumentView
 - (NSString *)accessibilityLabel { return [self string]; }
 - (id)initWithFrame:(NSRect)frame {
     if (!(self = [super initWithFrame:frame])) return nil;
-    tiles = [[NSCache alloc] init];
     readingScale = 1;
-    [tiles setTotalCostLimit:24 * 1024 * 1024];
-    [tiles setCountLimit:10];
     return self;
 }
 
@@ -55,7 +152,9 @@ enum { TileSize = 384 };
     [pdfData release]; pdfData = nil;
     focusedLink = NSNotFound;
     [links release]; links = nil;
-    [tiles removeAllObjects];
+    [self discardRasters];
+    if (pinchScale) readingScale = pinchScale;
+    pinchScale = 0;
     if (page) g_object_unref(page);
     if (document) g_object_unref(document);
     page = NULL;
@@ -65,7 +164,6 @@ enum { TileSize = 384 };
 
 - (void)clearDocument {
     [self discardPage];
-    pinchScale = 0;
     [self setFrameSize:NSMakeSize(NSWidth([self frame]), 1)];
     [[self window] invalidateCursorRectsForView:self];
     [self setNeedsDisplay:YES];
@@ -73,7 +171,8 @@ enum { TileSize = 384 };
 
 - (void)dealloc {
     [self discardPage];
-    [tiles release];
+    if (pending) pending->owner = nil;
+    [pending release];
     [super dealloc];
 }
 
@@ -132,7 +231,6 @@ enum { TileSize = 384 };
     BOOL pans = w > width;
     if ([scroll hasHorizontalScroller] != pans) [scroll setHasHorizontalScroller:pans];
     if (zoom == scale && left == offset && NSEqualSizes([self frame].size, size)) return;
-    if (zoom != scale) [tiles removeAllObjects];
     zoom = scale;
     left = offset;
     [self setFrameSize:size];
@@ -212,55 +310,102 @@ enum { TileSize = 384 };
     } else if (phase == LMZoomCancel) {
         [self placePaperPoint:paperPoint atOffset:offset];
     }
+    if (phase == LMZoomEnd || phase == LMZoomCancel) [self setNeedsDisplay:YES];
     if ([controller respondsToSelector:@selector(readingZoomChanged:persist:)])
         [(id<LMMailReadingZoom>)controller readingZoomChanged:readingScale
             persist:phase == LMZoomEnd || phase == LMZoomStep];
 }
 
-- (NSImage *)tileAtX:(NSInteger)x y:(NSInteger)y {
-    NSInteger density = [[self window] backingScaleFactor] > 1 ? 2 : 1;
-    NSString *key = [NSString stringWithFormat:@"%ld,%ld,%ld", (long)x, (long)y, (long)density];
-    NSImage *img = [tiles objectForKey:key];
-    if (img) return img;
-    NSSize size = NSMakeSize(MIN(TileSize, round(paper.width * zoom) - x),
-                             MIN(TileSize, NSHeight([self bounds]) - y));
-    int w = size.width * density, h = size.height * density;
-    if (w <= 0 || h <= 0) return nil;
-    cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_RGB24, w, h);
-    cairo_t *cr = cairo_create(surface);
-    cairo_set_source_rgb(cr, 1, 1, 1);
-    cairo_paint(cr);
-    cairo_scale(cr, density, density);
-    cairo_translate(cr, -x, -y);
-    cairo_scale(cr, zoom, zoom);
-    poppler_page_render(page, cr);
-    BOOL ok = cairo_status(cr) == CAIRO_STATUS_SUCCESS;
-    cairo_destroy(cr);
-    cairo_surface_flush(surface);
-    if (ok && cairo_surface_status(surface) == CAIRO_STATUS_SUCCESS) {
-        NSBitmapImageRep *rep = [[[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
-            pixelsWide:w pixelsHigh:h bitsPerSample:8 samplesPerPixel:3 hasAlpha:NO
-            isPlanar:NO colorSpaceName:NSCalibratedRGBColorSpace bytesPerRow:3*w bitsPerPixel:24] autorelease];
-        unsigned char *dst = [rep bitmapData];
-        const unsigned char *src = cairo_image_surface_get_data(surface);
-        int stride = cairo_image_surface_get_stride(surface);
-        if (dst && src) {
-            for (int j=0; j<h; j++) {
-                const uint32_t *row = (const uint32_t *)(src + j*stride);
-                for (int x=0; x<w; x++) {
-                    *dst++ = row[x] >> 16;
-                    *dst++ = row[x] >> 8;
-                    *dst++ = row[x];
-                }
-            }
-            img = [[[NSImage alloc] initWithSize:size] autorelease];
-            [rep setSize:size];
-            [img addRepresentation:rep];
-            [tiles setObject:img forKey:key cost:w*h*4];
+- (void)cancelRaster {
+    if (pending && pending->delay) {
+        [pending->delay invalidate];
+        [pending release]; pending = nil;
+    }
+    // An active Poppler call cannot be interrupted. Keep its slot occupied
+    // until it returns, even across rapid changes of message.
+    if (pending) g_atomic_int_set(&pending->cancelled, 1);
+}
+
+- (void)discardRasters {
+    [self cancelRaster];
+    [overview release]; overview = nil;
+    [detail release]; detail = nil;
+    renderFailed = NO;
+}
+
+- (void)rasterFinished:(LMMailRaster *)raster {
+    // A progressive replacement, another message or a closed reader may
+    // have retired this request while Poppler was inside its one render.
+    if (!g_atomic_int_get(&raster->cancelled)) {
+        if (!raster->rgb) renderFailed = YES;
+        else if (raster->preview) overview = [raster retain];
+        else {
+            [detail release];
+            detail = [raster retain];
         }
     }
-    cairo_surface_destroy(surface);
-    return img;
+    [pending release]; pending = nil;
+    // The next draw consults the *current* viewport. No queue of obsolete
+    // scroll positions, magnifications or messages can accumulate.
+    if (renderFailed && !overview && [controller respondsToSelector:@selector(documentRenderFailed)])
+        [controller documentRenderFailed];
+    else if (page) [self setNeedsDisplay:YES];
+}
+
+- (void)requestRaster:(NSRect)rect scale:(CGFloat)scale preview:(BOOL)preview {
+    if (renderFailed || NSIsEmptyRect(rect)) return;
+    if (pending) {
+        if (!pending->delay || (pending->scale == scale && NSEqualRects(rect, pending->pixels))) return;
+        [self cancelRaster];
+    }
+    pending = [LMMailRaster new];
+    pending->owner = self;
+    pending->source = [pdfData retain];
+    pending->pixels = rect;
+    pending->scale = scale;
+    pending->preview = preview;
+    if (preview) [pending start:nil];
+    else {
+        // Coalesce wheel, pan and resize updates for one scroll sample.
+        // The preview, hit testing and selection still move on every frame.
+        pending->delay = [NSTimer scheduledTimerWithTimeInterval:LMScrollSampleMs / 1000.
+            target:pending selector:@selector(start:) userInfo:nil repeats:NO];
+    }
+}
+
+- (void)drawPage:(NSRect)dirty {
+    CGFloat density = MAX(1, [[self window] backingScaleFactor]);
+    CGFloat scale = zoom * density;
+    if (!overview) {
+        scale = rasterScale(paper, scale, PreviewPixels);
+        [self requestRaster:NSMakeRect(0, 0, ceil(paper.width * scale), ceil(paper.height * scale))
+                      scale:scale preview:YES];
+        return;
+    }
+    NSRect visible = NSIntersectionRect(NSOffsetRect([self visibleRect], -left, 0),
+        NSMakeRect(0, 0, round(paper.width * zoom), NSHeight([self bounds])));
+    if (NSIsEmptyRect(visible)) return;
+    // Cap pathological window/backing sizes before adding overscan.
+    density = rasterScale(visible.size, density, DetailPixels);
+    scale = zoom * density;
+    NSRect viewport = NSIntegralRect(NSMakeRect(NSMinX(visible) * density, NSMinY(visible) * density,
+                                               NSWidth(visible) * density, NSHeight(visible) * density));
+    BOOL covered = detail && detail->scale == scale && NSContainsRect(detail->pixels, viewport);
+    LMMailRaster *best = covered ? detail : overview;
+    [best draw:dirty zoom:zoom left:left];
+    if (covered || overview->scale == scale || pinchScale || renderFailed) {
+        [self cancelRaster];
+        return;
+    }
+    if (pending && !pending->delay) {
+        if (pending->scale != scale || !NSContainsRect(pending->pixels, viewport)) [self cancelRaster];
+        return;
+    }
+    CGFloat margin = MIN(.5, (rasterScale(viewport.size, 2, DetailPixels) - 1) / 2);
+    margin = MAX(0, margin);
+    NSRect area = NSInsetRect(viewport, -floor(margin * NSWidth(viewport)), -floor(margin * NSHeight(viewport)));
+    NSRect bounds = NSMakeRect(0, 0, ceil(round(paper.width * zoom) * density), ceil(NSHeight([self bounds]) * density));
+    [self requestRaster:NSIntersectionRect(area, bounds) scale:scale preview:NO];
 }
 
 - (NSRect)linkRect:(NSUInteger)index {
@@ -277,18 +422,7 @@ enum { TileSize = 384 };
     NSRect visible = NSIntersectionRect([self visibleRect], dirty);
     if (NSIsEmptyRect(visible)) return;
     NSRect onPage = NSIntersectionRect(visible, NSMakeRect(left, 0, round(paper.width * zoom), NSHeight([self bounds])));
-    if (!NSIsEmptyRect(onPage)) {
-        NSInteger firstX = floor((NSMinX(onPage) - left) / TileSize) * TileSize;
-        NSInteger firstY = floor(NSMinY(onPage) / TileSize) * TileSize;
-        for (NSInteger y = firstY; y < NSMaxY(onPage); y += TileSize) {
-            for (NSInteger x = firstX; left + x < NSMaxX(onPage); x += TileSize) {
-                NSImage *image = [self tileAtX:x y:y];
-                NSSize size = [image size];
-                [image drawInRect:NSMakeRect(left + x, y, size.width, size.height) fromRect:NSZeroRect
-                        operation:NSCompositeCopy fraction:1 respectFlipped:YES hints:nil];
-            }
-        }
-    }
+    if (!NSIsEmptyRect(onPage)) [self drawPage:onPage];
     if (focusedLink < [links count] && [[self window] firstResponder] == self) {
         [LMColorAccentText() setStroke];
         NSBezierPath *ring = [NSBezierPath bezierPathWithRect:NSInsetRect([self linkRect:focusedLink],-3,-3)];

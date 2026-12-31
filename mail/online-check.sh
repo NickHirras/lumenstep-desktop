@@ -57,6 +57,9 @@ launch() {
     sleep .6
     WIN=$(timeout 15 xdotool search --sync --onlyvisible --name '^Mail$' | tail -1)
     xdotool windowfocus "$WIN"
+    # Like the offline preview, the X backend can add a menu above Mail's
+    # 820-unit content view. The scripted control positions are content-relative.
+    menu=$(( $(xdotool getwindowgeometry --shell "$WIN" | sed -n 's/^HEIGHT=//p') - 820 ))
     sleep .3
 }
 quit_app() {
@@ -95,7 +98,7 @@ fresh() {
 }
 open_inbox() { launch; expect 'Mail view: Inbox rows=50'; }
 dismiss() { click 1228 802; }
-click() { xdotool mousemove --window "${3:-$WIN}" "$1" "$2" sleep .08 mousedown 1 sleep .08 mouseup 1 sleep .3; }
+click() { xdotool mousemove --window "${3:-$WIN}" "$1" "$(($2 + menu))" sleep .08 mousedown 1 sleep .08 mouseup 1 sleep .3; }
 shot() { sleep .25; import -window "${2:-$WIN}" "$OUT/$1.png"; }
 type_text() { xdotool type --delay 35 -- "$1"; sleep .15; }
 size() { xdotool windowsize "$WIN" "$1" "$2"; sleep .6; }
@@ -542,8 +545,9 @@ if not found:
 print(sum(x for x, _ in found) // len(found), sum(y for _, y in found) // len(found))
 PY
     )
+    # These coordinates already include the menu in the window capture.
     # shellcheck disable=SC2086
-    click $at
+    menu=0 click $at
 }
 link_session() {
     : >/tmp/mail-opened

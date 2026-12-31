@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import <AppKit/AppKit.h>
 
+@class LMMailRaster;
+
 @protocol LMMailReadingZoom <NSObject>
 - (BOOL)canZoomMailReader;
 - (void)readingZoomChanged:(CGFloat)scale persist:(BOOL)persist;
@@ -13,7 +15,8 @@
     struct _PopplerDocument *document;
     struct _PopplerPage *page;
     struct _cairo_region *highlight;
-    NSCache *tiles;
+    LMMailRaster *overview, *detail, *pending;
+    BOOL renderFailed;
     NSArray *links;
     NSUInteger focusedLink;
     NSSize paper;
@@ -36,6 +39,7 @@
 - (NSPoint)keyboardZoomPoint;
 - (void)fitWidth:(CGFloat)width;
 - (void)clearDocument;
+- (void)discardRasters;
 - (void)pageDown:(id)sender;
 - (void)copy:(id)sender;
 - (void)selectAll:(id)sender;
