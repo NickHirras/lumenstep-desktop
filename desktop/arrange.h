@@ -84,7 +84,7 @@ size_error(struct view *v, struct wlr_box box)
 struct tile_snapshot {
 	uint64_t id;
 	unsigned output;
-	struct tile tile;
+	struct tile tile, before_constraint;
 	struct wlr_box box, natural, area;
 	enum view_axis maximized;
 	struct lumen_placement displaced;
@@ -167,6 +167,19 @@ assign(struct view *v, struct output *out, struct tile t, struct wlr_box frame)
 		return;
 	}
 	v->tile = t;
+	struct view *other;
+	wl_list_for_each(other, &v->server->views, link) {
+		struct tile requested = other->tile_before_constraint;
+		if (other->output != out || other->workspace != v->workspace
+				|| requested.group != t.group) continue;
+		if (requested.cell == t.cell) {
+			/* A new placement claims this suspended slot. */
+			other->tile_before_constraint = (struct tile){0};
+		} else {
+			requested.cell = t.cell;
+			v->tile_before_constraint = requested;
+		}
+	}
 	if (v->impl->notify_tiled) v->impl->notify_tiled(v);
 	view_restore_to(v, client_box(v, frame, false));
 }
@@ -201,31 +214,124 @@ restore_tile(struct view *v, const char *args, struct wlr_box natural)
 	return true;
 }
 
-/* Re-apply fractions on restore, reservations and output changes. */
+static struct tile
+requested_tile(struct view *v)
+{
+	return v->tile_before_constraint.group ? v->tile_before_constraint : v->tile;
+}
+
+static struct wlr_box
+reflow_client_box(struct view *v, int layout, struct wlr_box frame)
+{
+	struct wlr_box box = client_box(v, frame, false);
+	if (layout == PAIR || layout == WIDE || layout == NARROW) {
+		int min_height = view_get_size_hints(v).min_height;
+		if (box.height < min_height) {
+			struct wlr_box output;
+			wlr_output_layout_get_box(v->server->output_layout, v->output->wlr_output, &output);
+			/* Keep the shared edge when a bottom reservation is all that
+			 * stands between this tile and its minimum height. */
+			int height = output.y + output.height - frame.y - (frame.height - box.height);
+			if (min_height <= height) box.height = min_height;
+		}
+	}
+	return box;
+}
+
+/* A pair has one shared line. Try the closest legal line to the requested
+ * one, checking both clients including decorations and resize increments. */
+static void
+fit_pair(struct view *v, struct view *peer, struct wlr_box area,
+		struct tile *tile, struct tile other)
+{
+	bool stacked = tile->layout == STACK;
+	int axis = stacked ? 2 : 0;
+	int length = stacked ? area.height : area.width;
+	int preferred = tile_line(length, tile->cut[axis]);
+	int min[2];
+	struct view *members[] = {v, peer};
+	for (int i = 0; i < 2; ++i) {
+		struct wlr_box box = reflow_client_box(members[i], tile->layout, area);
+		int w = stacked ? box.width : 0;
+		int h = stacked ? 0 : box.height;
+		view_adjust_size(members[i], &w, &h);
+		struct view_size_hints hints = view_get_size_hints(members[i]);
+		if (stacked ? (w != box.width || (hints.max_width && w > hints.max_width))
+			    : (h != box.height || (hints.max_height && h > hints.max_height))) return;
+		int cell = i == 0 ? tile->cell : other.cell;
+		min[cell] = stacked ? h + area.height - box.height : w + area.width - box.width;
+	}
+	int lo = MAX(1, min[0]), hi = MIN(length - 1, length - min[1]);
+	struct tile a = *tile;
+	for (int distance = 0, start = MAX(lo, MIN(hi, preferred));
+			lo <= hi && (start - distance >= lo || start + distance <= hi); ++distance) {
+		int positions[] = {start - distance, start + distance};
+		for (int i = 0; i < (distance ? 2 : 1); ++i) {
+			int pos = positions[i];
+			if (pos < lo || pos > hi) continue;
+			a.cut[axis] = other.cut[axis] = pos == preferred ? tile->cut[axis]
+				: (int64_t)pos * TILE_UNIT / length;
+			struct wlr_box first = tile_box(a, area), second = tile_box(other, area);
+			if (size_error(v, reflow_client_box(v, a.layout, first))
+					|| size_error(peer, reflow_client_box(peer, other.layout, second))) continue;
+			struct transaction group = {.n = 2, .before = {{.id = v->lumen_id}, {.id = peer->lumen_id}}};
+			if (!occupied(v, v->output, &first, &group)
+					&& !occupied(peer, peer->output, &second, &group)) *tile = a;
+			return;
+		}
+	}
+}
+
+/* Reapply the requested cuts. A temporary constraint can change the visible
+ * split or float a member without overwriting the user's arrangement. */
 bool
 tile_apply(struct view *v)
 {
-	struct wlr_box frame;
 	struct wlr_box area = output_usable_area_in_layout_coords(v->output);
 	if (wlr_box_empty(&area)) return false;
-	if (check_tile(v, v->output, v->tile, &frame)) {
-		view_set_untiled(v);
-		struct wlr_box box = v->natural_geometry;
+	struct tile requested = requested_tile(v), target = requested;
+	struct transaction group = {0};
+	if (layouts[target.layout].count == 2) {
+		struct view *peer;
+		wl_list_for_each(peer, &v->server->views, link) {
+			if (peer->output != v->output || peer->workspace != v->workspace
+					|| (!peer->mapped && !peer->minimized)) continue;
+			struct tile other = requested_tile(peer);
+			if (other.group != target.group || other.layout != target.layout || other.cell == target.cell) continue;
+			group.before[group.n++].id = peer->lumen_id;
+			fit_pair(v, peer, area, &target, other);
+			break;
+		}
+	}
+	struct wlr_box frame = tile_box(target, area);
+	struct wlr_box box = reflow_client_box(v, target.layout, frame);
+	bool fits = !size_error(v, box) && !occupied(v, v->output, &frame, &group);
+	bool was_tiled = v->tile.group != 0;
+	v->tile = fits ? target : (struct tile){0};
+	v->tile_before_constraint = fits && !memcmp(target.cut, requested.cut, sizeof(target.cut))
+		? (struct tile){0} : requested;
+	if (fits != was_tiled && v->impl->notify_tiled) v->impl->notify_tiled(v);
+	if (!fits) {
+		/* Keep the window at its slot where possible. A height minimum
+		 * alone should never move a side-by-side window over its peer. */
+		struct view_size_hints hints = view_get_size_hints(v);
+		if (hints.max_width > 0) box.width = MIN(box.width, hints.max_width);
+		if (hints.max_height > 0) box.height = MIN(box.height, hints.max_height);
 		box.x -= area.x;
 		box.y -= area.y;
 		struct lumen_placement p = {0, area.width, area.height, box};
-		view_move_resize(v, session_fit(v, area, &p));
-		return false;
+		box = session_fit(v, area, &p);
 	}
-	view_move_resize(v, client_box(v, frame, false));
-	return true;
+	if (!wlr_box_equal(&box, &v->pending)) view_move_resize(v, box);
+	return fits;
 }
 
 static struct tile_snapshot
 snapshot(struct view *v)
 {
 	return (struct tile_snapshot){v->lumen_id, session_output_id(v->output),
-		v->tile, v->pending, v->natural_geometry, output_usable_area_in_layout_coords(v->output),
+		v->tile, v->tile_before_constraint, v->pending, v->natural_geometry,
+		output_usable_area_in_layout_coords(v->output),
 		v->maximized, v->displaced};
 }
 
@@ -240,9 +346,14 @@ restore_snapshot(struct server *s, struct tile_snapshot p)
 	v->natural_geometry = p.natural;
 	v->displaced = p.displaced;
 	v->tile = p.tile;
+	v->tile_before_constraint = p.before_constraint;
 	if (v->impl->notify_tiled) v->impl->notify_tiled(v);
+	struct wlr_box area = output_usable_area_in_layout_coords(out);
 	if (p.maximized) view_maximize(v, p.maximized, false);
-	else view_restore_to(v, p.box);
+	else if (requested_tile(v).group && !wlr_box_equal(&p.area, &area)) {
+		view_restore_to(v, v->pending);
+		tile_apply(v);
+	} else view_restore_to(v, p.box);
 }
 
 static void
@@ -278,6 +389,7 @@ can_undo(struct server *s)
 				|| session_output_id(v->output) != q.output || v->maximized != q.maximized
 				|| !wlr_box_equal(&v->pending, &q.box)
 				|| memcmp(&v->tile, &q.tile, sizeof(q.tile))
+				|| memcmp(&v->tile_before_constraint, &q.before_constraint, sizeof(q.before_constraint))
 				|| size_error(v, p.box)) return false;
 		struct wlr_box area = output_usable_area_in_layout_coords(out);
 		if (!wlr_box_equal(&area, &p.area)) return false;
@@ -742,6 +854,7 @@ adjust(struct view *v, int axis, int pos)
 {
 	struct wlr_box area = output_usable_area_in_layout_coords(v->output);
 	int len = axis == 2 ? area.height : area.width;
+	if (len < 2) return;
 	int old = tile_line(len, v->tile.cut[axis]);
 	pos = MAX(1, MIN(len - 1, pos));
 	/* Search back toward the last valid line for incompatible increments. */
@@ -754,7 +867,8 @@ adjust(struct view *v, int axis, int pos)
 			struct tile t = a->tile;
 			t.cut[axis] = cut;
 			struct wlr_box frame = tile_box(t, area);
-			if (size_error(a, client_box(a, frame, false)) || occupied(a,v->output,&frame,&resize)) {
+			if (size_error(a, reflow_client_box(a, t.layout, frame))
+					|| occupied(a,v->output,&frame,&resize)) {
 				fits = false;
 				break;
 			}
@@ -763,8 +877,9 @@ adjust(struct view *v, int axis, int pos)
 		for (int i = 0; i < resize.n; ++i) {
 			struct view *a = tile_view(v->server, resize.before[i].id);
 			a->tile.cut[axis] = cut;
+			if (a->tile_before_constraint.group) a->tile_before_constraint.cut[axis] = cut;
 			view_invalidate_last_layout_geometry(a);
-			view_move_resize(a, client_box(a, tile_box(a->tile, area), false));
+			view_move_resize(a, reflow_client_box(a, a->tile.layout, tile_box(a->tile, area)));
 		}
 		break;
 	}
@@ -831,8 +946,8 @@ swap_divider_pair(struct server *s, struct divider_target target)
 	struct tile first = a->tile, second = b->tile;
 	first.cell = b->tile.cell;
 	second.cell = a->tile.cell;
-	struct wlr_box first_box = client_box(a, tile_box(first, target.area), false);
-	struct wlr_box second_box = client_box(b, tile_box(second, target.area), false);
+	struct wlr_box first_box = reflow_client_box(a, first.layout, tile_box(first, target.area));
+	struct wlr_box second_box = reflow_client_box(b, second.layout, tile_box(second, target.area));
 	if (size_error(a, first_box) || size_error(b, second_box)) return;
 	struct transaction tx = {0};
 	remember(&tx, a);
@@ -844,6 +959,8 @@ swap_divider_pair(struct server *s, struct divider_target target)
 	lumen_view_anim_cancel(b);
 	a->tile = first;
 	b->tile = second;
+	if (a->tile_before_constraint.group) a->tile_before_constraint.cell = first.cell;
+	if (b->tile_before_constraint.group) b->tile_before_constraint.cell = second.cell;
 	view_invalidate_last_layout_geometry(a);
 	view_invalidate_last_layout_geometry(b);
 	view_move_resize(a, first_box);

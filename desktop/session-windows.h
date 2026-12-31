@@ -145,12 +145,13 @@ lumen_output_leaving(struct output *out)
 			continue;
 		}
 		struct wlr_box box = v->pending;
-		if (!view_is_floating(v) && !wlr_box_empty(&v->natural_geometry)) {
+		if ((!view_is_floating(v) || v->tile_before_constraint.group)
+				&& !wlr_box_empty(&v->natural_geometry)) {
 			box = v->natural_geometry;
 		}
 		box.x -= area.x;
 		box.y -= area.y;
-		v->displaced_tile = v->tile;
+		v->displaced_tile = v->tile_before_constraint.group ? v->tile_before_constraint : v->tile;
 		v->displaced = (struct lumen_placement){
 			session_output_id(out), area.width, area.height, box
 		};

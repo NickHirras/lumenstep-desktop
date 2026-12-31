@@ -31,6 +31,7 @@ for mode in native xwayland; do
         python3 /desktop/decorations.py
         cp -r /desktop/config /tmp/config
         sed -i "/<keyboard>/a<keybind key=\"F10\"><action name=\"UndoArrangement\"/></keybind>" /tmp/config/rc.xml
+        sed -i "/<keyboard>/a<keybind key=\"F11\"><action name=\"MoveTo\" x=\"40\" y=\"90\"/></keybind>" /tmp/config/rc.xml
         sed -i "/<windowRules>/a<windowRule title=\"Scaled*\"><action name=\"MoveToOutput\" output=\"HEADLESS-2\"/></windowRule>" /tmp/config/rc.xml
         sed -i "/<theme>/i<margin top=\"32\" bottom=\"68\"/>" /tmp/config/rc.xml
         LD_LIBRARY_PATH=/opt/lumen timeout 80 dbus-run-session -- env LD_PRELOAD=/test-touch.so "$COMPOSITOR" -C /tmp/config \

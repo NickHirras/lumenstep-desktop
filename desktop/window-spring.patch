@@ -44,7 +44,7 @@
 +		struct wlr_scene_buffer *snapshot;
 +		struct lumen_spring x, y, w, h, radius, fade;
 +	} anim;
- 	struct tile tile, displaced_tile;
+ 	struct tile tile, tile_before_constraint, displaced_tile;
  	unsigned restore_group;
  	struct lumen_placement displaced;
 @@ -591,6 +611,13 @@
@@ -172,7 +172,7 @@
 +	lumen_view_anim_cancel(view);
  	if (view->displaced_tile.group) {
  		view->tile = view->displaced_tile;
- 		view_notify_tiled(view);
+ 		view->tile_before_constraint.group = 0;
 @@ -1890,7 +1909,8 @@
  void
  view_adjust_for_layout_change(struct view *view)
@@ -180,7 +180,7 @@
  	assert(view);
 +	lumen_view_anim_cancel(view);
  
- 	bool is_floating = view_is_floating(view);
+ 	bool is_floating = view_is_floating(view) && !view->tile_before_constraint.group;
  	bool use_natural = false;
 @@ -2600,6 +2620,9 @@
  view_destroy(struct view *view)
@@ -200,7 +200,7 @@
 +#include "window-spring.h"
 --- a/src/arrange.h
 +++ b/src/arrange.h
-@@ -156,15 +156,18 @@
+@@ -156,28 +156,31 @@
  static void
  assign(struct view *v, struct output *out, struct tile t, struct wlr_box frame)
  {
@@ -215,11 +215,24 @@
  		return;
  	}
  	v->tile = t;
+ 	struct view *other;
+ 	wl_list_for_each(other, &v->server->views, link) {
+ 		struct tile requested = other->tile_before_constraint;
+ 		if (other->output != out || other->workspace != v->workspace
+ 				|| requested.group != t.group) continue;
+ 		if (requested.cell == t.cell) {
+ 			/* A new placement claims this suspended slot. */
+ 			other->tile_before_constraint = (struct tile){0};
+ 		} else {
+ 			requested.cell = t.cell;
+ 			v->tile_before_constraint = requested;
+ 		}
+ 	}
  	if (v->impl->notify_tiled) v->impl->notify_tiled(v);
  	view_restore_to(v, client_box(v, frame, false));
 +	lumen_view_anim_start(v);
  }
-@@ -233,12 +234,14 @@
+@@ -310,17 +311,19 @@
  	struct view *v = tile_view(s, p.id);
  	struct output *out = session_find_output(s, p.output);
  	if (!v || !out) return;
@@ -229,9 +242,14 @@
  	v->natural_geometry = p.natural;
  	v->displaced = p.displaced;
  	v->tile = p.tile;
+ 	v->tile_before_constraint = p.before_constraint;
  	if (v->impl->notify_tiled) v->impl->notify_tiled(v);
+ 	struct wlr_box area = output_usable_area_in_layout_coords(out);
  	if (p.maximized) view_maximize(v, p.maximized, false);
- 	else view_restore_to(v, p.box);
+ 	else if (requested_tile(v).group && !wlr_box_equal(&p.area, &area)) {
+ 		view_restore_to(v, v->pending);
+ 		tile_apply(v);
+ 	} else view_restore_to(v, p.box);
 +	lumen_view_anim_start(v);
  }
 @@ -744,6 +746,8 @@

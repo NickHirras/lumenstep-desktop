@@ -651,7 +651,7 @@ lumen_view_move_to_workspace_safe(struct view *view, struct workspace *target,
 		}
 	}
 
-	if (!preserve_tile && (view->tile.group || view_is_tiled(view))) {
+	if (!preserve_tile && (view_is_tiled(view) || view->tile_before_constraint.group)) {
 		/* Automatic split-screen unpairing: untile moved window, keep siblings intact. */
 		tile_reset();
 		tile_clear_undo(src);

@@ -16,7 +16,8 @@ testenv.isolate(integration=__name__ == '__main__')
 def clients():
     import gi
     gi.require_version('Gtk', '3.0')
-    from gi.repository import Gtk, GLib
+    gi.require_version('GtkLayerShell', '0.1')
+    from gi.repository import Gtk, GLib, GtkLayerShell as Layer
     windows = {}
 
     def command(*_):
@@ -24,19 +25,43 @@ def clients():
         if not line:
             Gtk.main_quit()
             return False
-        name, op = line.split()
+        name, op = line.rsplit(' ', 1)
         if op == 'close':
             windows.pop(name).destroy()
         elif op == 'focus':
             windows[name].present()
         elif op.isdecimal():
             windows[name].set_size_request(int(op), 90)
+        elif op in ('keyboard', 'dock'):
+            win = Gtk.Window()
+            Layer.init_for_window(win)
+            display = win.get_display()
+            monitor = next(display.get_monitor(i) for i in range(display.get_n_monitors())
+                           if display.get_monitor(i).get_geometry().x == 0)
+            Layer.set_monitor(win, monitor)
+            Layer.set_namespace(win, 'lumenstep-osk' if op == 'keyboard' else 'lumenstep-dock')
+            Layer.set_layer(win, Layer.Layer.OVERLAY if op == 'keyboard' else Layer.Layer.TOP)
+            Layer.set_anchor(win, Layer.Edge.BOTTOM, True)
+            depth = 210 if op == 'keyboard' else 52
+            win.set_size_request(960 if op == 'keyboard' else 400, depth)
+            Layer.set_exclusive_zone(win, depth)
+            Layer.set_margin(win, Layer.Edge.BOTTOM, 0 if op == 'keyboard' else 8)
+            win.add(Gtk.Label(label='On-Screen Keyboard' if op == 'keyboard' else 'Compact Dock'))
+            windows[name] = win
+            win.show_all()
         else:
             win = Gtk.Window(title=name)
             win.set_default_size(480, 300)
             if op == 'csd':
                 bar = Gtk.HeaderBar(title=name, show_close_button=True)
                 win.set_titlebar(bar)
+            if op in ('contacts', 'files'):
+                win.set_default_size(1, 1)
+                win.set_titlebar(Gtk.Box())
+                contents = Gtk.Label(label=name)
+                contents.set_size_request(320 if op == 'contacts' else 360,
+                                          360 if op == 'contacts' else 440)
+                win.add(contents)
             win.connect('key-press-event', lambda _, e: Path('/tmp/key').write_text(str(e.keyval)) and False)
             windows[name] = win
             win.show_all()
@@ -280,6 +305,96 @@ def run():
         client(name, 'close')
     touch_socket.close()
     print('Touch divider single tap, swap, constrained swap, resize, cancel and undo passed')
+
+    def mode(height, transform='normal'):
+        subprocess.run(['wlr-randr', '--output', 'HEADLESS-1', '--custom-mode',
+                        f'1600x{height}', '--transform', transform], check=True)
+        time.sleep(.2)
+
+    mode(800)
+    names = ('Contacts sample', 'Files sample')
+    minimums = {}
+    for name, role in zip(names, ('contacts', 'files')):
+        minimums[name] = client(name, role)[name]['placement'][5:]
+    restore(names[0], 42, 0, 0, 3600000)
+    pair = restore(names[1], 42, 0, 1, 3600000)
+    before = tuple(pair[name]['tile'] for name in names)
+    assert before[0][0] == before[1][0]
+
+    def check_pair(width, height, cut=None):
+        windows = state()
+        left, right = (windows[name] for name in names)
+        assert left.get('tile', [])[:3] == before[0][:3], left
+        assert right.get('tile', [])[:3] == before[1][:3], right
+        cut = width * 3 // 5 if cut is None else cut
+        assert left['placement'][1:3] == right['placement'][1:3] == [width, height], windows
+        assert left['client'] == [0, 0, cut, max(height, minimums[names[0]][1])], left
+        assert right['client'] == [cut, 0, width - cut, max(height, minimums[names[1]][1])], right
+
+    def drag_divider():
+        point(960, 180)
+        point('down')
+        point(1000, 180)
+        cut = state()[names[0]]['client'][2]
+        # The test pointer quantizes positions across two outputs.
+        assert abs(cut - 1000) <= 2, cut
+        return cut
+
+    check_pair(1600, 700)
+    client('keyboard', 'keyboard')
+    check_pair(1600, 490)
+    subprocess.run(['grim', '-o', 'HEADLESS-1', '/out/split-keyboard.png'], check=True)
+    # The compact Dock arrives later, pushing only Files below its minimum.
+    client('dock', 'dock')
+    subprocess.run(['grim', '-o', 'HEADLESS-1', '/out/split-compact-dock.png'], check=True)
+    assert minimums[names[0]][1] <= 430 < minimums[names[1]][1] <= 490, minimums
+    check_pair(1600, 430)
+    assert state()[names[1]]['focused']
+    cut = drag_divider()
+    check_pair(1600, 430, cut)
+    key('-k', 'Escape')
+    point('up')
+    check_pair(1600, 430)
+    client('dock', 'close')
+    check_pair(1600, 490)
+    client('keyboard', 'close')
+    check_pair(1600, 700)
+    assert_cells(before, *names)
+    subprocess.run(['grim', '-o', 'HEADLESS-1', '/out/split-restored.png'], check=True)
+
+    # Cancel a live resize after the usable height changes.
+    cut = drag_divider()
+    check_pair(1600, 700, cut)
+    client('keyboard', 'keyboard')
+    check_pair(1600, 490, cut)
+    key('-k', 'Escape')
+    point('up')
+    check_pair(1600, 490)
+    client('keyboard', 'close')
+
+    # Portrait still fits if the joint split gives Files its full minimum.
+    mode(800, '90')
+    check_pair(800, 1500, 800 - minimums[names[1]][0])
+    # Narrow it beyond the two clients' joint minimum. The valid tile
+    # stays in place, and its partner comes back when the display fits.
+    mode(650, '90')
+    narrow = state()
+    assert narrow[names[0]].get('tile') == before[0] and 'tile' not in narrow[names[1]], narrow
+    assert narrow[names[1]]['placement'][4] == 0, narrow
+    assert narrow[names[1]]['placement'][5] >= minimums[names[1]][0], narrow
+    mode(800)
+    check_pair(1600, 700)
+    assert_cells(before, *names)
+    mode(650, '90')
+    client(names[1], 'focus')
+    moved = key('-k', 'F11')[names[1]]
+    assert moved['placement'][3] != narrow[names[1]]['placement'][3], moved
+    mode(800)
+    assert 'tile' not in state()[names[1]], state()
+    for name in names:
+        client(name, 'close')
+    mode(1000)
+    print('Separate keyboard and Dock reservations, constrained rotation and split recovery passed')
 
     # A saved slot from another launch must block a stale undo without
     # itself becoming part of the last manual transaction.

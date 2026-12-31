@@ -46,14 +46,15 @@
  		 * Re-set the cursor image so that the cursor
 --- a/src/view.c
 +++ b/src/view.c
-@@ -1977,11 +1977,24 @@ view_adjust_for_layout_change(struct view *view)
+@@ -1977,12 +1977,25 @@ view_adjust_for_layout_change(struct view *view)
  	if (is_floating || last_geometry || !output_is_usable(view->output)) {
  		/* Move the view to an appropriate output, if needed */
 -		bool output_changed;
 +		struct wlr_box *box = last_geometry ? last_geometry : &view->current;
 +		struct output *target = output_nearest_to(view->server,
 +			box->x + box->width / 2, box->y + box->height / 2);
- 		if (view->tile.group && view->displaced.width && !output_is_usable(view->output)
+ 		if ((view->tile.group || view->tile_before_constraint.group)
+ 				&& view->displaced.width && !output_is_usable(view->output)
  				&& output_is_usable(output_nearest_to_cursor(view->server))) {
 -			view_set_output(view, output_nearest_to_cursor(view->server));
 -			output_changed = true;

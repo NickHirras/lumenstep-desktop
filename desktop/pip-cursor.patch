@@ -41,7 +41,7 @@
  		struct lumen_spring x, y, w, h, radius, fade;
  	} anim;
 +	struct lumen_pip pip;
- 	struct tile tile, displaced_tile;
+ 	struct tile tile, tile_before_constraint, displaced_tile;
  	unsigned restore_group;
  	struct lumen_placement displaced;
 @@ -640,6 +670,31 @@
