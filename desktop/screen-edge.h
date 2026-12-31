@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /* Included in input/touch.c. Let the client arbitrate its own window edge.
- * Across the wallpaper a swipe can still reach the focused native window. */
+ * Over an exposed background, first distinguish an inward swipe from a tap. */
 #include <math.h>
 #include "LumenTokens.h"
 #include "node.h"
@@ -73,6 +73,16 @@ edge_keyboard(struct output *output)
 		if (ls->surface->mapped && !strcmp(ls->namespace, "lumenstep-osk")) return ls->surface;
 	}
 	return NULL;
+}
+
+/* Only the main surface of an ordinary window may be behind an edge
+ * swipe. A popup, transient dialog, subsurface or shell layer keeps input. */
+static bool
+edge_toplevel(struct wlr_surface *surface)
+{
+	struct wlr_xdg_surface *xdg = wlr_xdg_surface_try_from_wlr_surface(surface);
+	return xdg && xdg->role == WLR_XDG_SURFACE_ROLE_TOPLEVEL
+		&& xdg->toplevel && !xdg->toplevel->parent;
 }
 
 static struct view *
@@ -184,7 +194,12 @@ edge_down(struct seat *seat, struct wlr_touch_down_event *event)
 	struct wlr_surface *hit = lab_wlr_surface_from_node(node);
 	if (hit && hit != v->surface) {
 		struct wlr_layer_surface_v1 *layer = wlr_layer_surface_v1_try_from_wlr_surface(hit);
-		if (!layer || strcmp(layer->namespace, "lumenstep-background")) return false;
+		if (layer) {
+			if (strcmp(layer->namespace, "lumenstep-background")) return false;
+		} else if (!edge_toplevel(hit) || !edge_toplevel(v->surface) ||
+				!lumen_screen_navigation(v->surface, 0, 0, 0)) {
+			return false;
+		}
 	}
 	if (!hit && node) return false; /* decoration, divider or compositor UI */
 	int direction = both ? -1 : side;
@@ -194,7 +209,7 @@ edge_down(struct seat *seat, struct wlr_touch_down_event *event)
 	edge.timer = wl_event_loop_add_timer(wl_display_get_event_loop(seat->server->wl_display),
 		edge_release, seat);
 	if (!edge.timer) return false;
-	/* Keep the empty desktop from taking focus while the finger settles.
+	/* Keep the background from taking focus while the finger settles.
 	 * Over live controls, forward a resting press promptly for long holds. */
 	wl_event_source_timer_update(edge.timer, hit == v->surface ? 160 : LMNavigationStartMs);
 	edge.down = *event;

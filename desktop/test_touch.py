@@ -768,7 +768,35 @@ def main():
         pump(.3)
         drag(right, left, held=.03)
         expect('either-edge', network)
-        print('Tablet screen navigation, dismiss, reversal and both edges passed')
+        desktop.osk.set_preference('osk.backBoth', False)
+        # A maximized app behind Settings must see an ordinary tap exactly
+        # once, but no touch or focus change during a reserved edge swipe.
+        probe = Gtk.Window(title='Background touch probe')
+        probe.set_decorated(False)
+        check = Gtk.EventBox()
+        presses = []
+        check.connect('button-press-event', lambda *_: presses.append(True) or True)
+        check.add(Gtk.Label(label='Background window'))
+        probe.add(check)
+        probe.maximize()
+        probe.show_all()
+        pump(5, lambda: probe.is_maximized() and probe.is_active(), 'background app')
+        settings = next(w for w in desktop.switcher.live_windows if w['app_id'] == 'LumenSettings')
+        assert desktop.switcher.focus_view(settings['id'])
+        pump(5, lambda: window('LumenSettings')['active'], 'Settings above the probe')
+        pump(.5)
+        drag(right, left, right, held=.21)
+        expect('background-reversal', network)
+        drag(right, left, held=.21, shot='background-forward-cue')
+        expect('background-forward', casting)
+        drag(start, end, held=.21, shot='background-back-cue')
+        expect('background-back', network)
+        assert not presses and window('LumenSettings')['active']
+        tap(*start)
+        pump(4, lambda: probe.is_active() and presses, 'tap reaches background app')
+        assert len(presses) == 1
+        probe.destroy()
+        print('Tablet screen navigation, dismiss, reversal, background app, tap and both edges passed')
 
     def tablet_handle():
         desktop.osk.set_preference('osk.activation', 'manual')
@@ -797,7 +825,7 @@ def main():
                 }[transform]
                 screen.send(f'{kind} {touch_id} {raw_x} {raw_y}'.encode())
 
-            middle, bottom = width // 2, height - 10
+            middle, bottom = width // 2, height if transform in ('90', '270') else height - 10
 
             def stroke(dx=0, dy=0, pause=0, reverse=False, second=False, drift=False):
                 contact('down', middle, bottom)
