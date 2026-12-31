@@ -7621,7 +7621,7 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
     NSString *words=text(report,@"text");
     if (decision || sheet || pairingSheet || ![words length] || [text(report,@"sent") length] || number(report,@"busy")) return;
     LMReview *asked=[LMReview presentIn:[self window] header:0 title:@"Send this hardware report?"
-        explanation:@"This is the whole report. It lists what this computer is made of and which parts LumenStep recognized, with no names or serial numbers. If you choose Send, it goes to the LumenStep project through a Google form."
+        explanation:@"This is the whole report. It lists what this computer is made of and which parts LumenStep recognized, with no names or serial numbers. If you choose Send, it goes directly to the LumenStep project."
         confirm:@"Send" target:self action:@selector(hardwareReportAnswered:)];
     if (!asked) return;
     decision=[[NSArray alloc] initWithObjects:@"about.report.send",nil];

@@ -7,15 +7,14 @@ name = "lumenstep-telemetry"
 main = "worker.js"
 compatibility_date = "2026-04-01"
 workers_dev = false
+routes = [
+  { pattern = "telemetry.lumenstep.org", custom_domain = true }
+]
 
 # Keep request-level Worker observability logs disabled so client IP addresses and
 # User-Agent headers are never retained alongside telemetry requests.
 [observability]
 enabled = false
-
-routes = [
-  { pattern = "telemetry.lumenstep.org", custom_domain = true }
-]
 
 # Create once with:
 #   npx wrangler d1 create lumenstep-telemetry
@@ -23,7 +22,7 @@ routes = [
 [[d1_databases]]
 binding = "DB"
 database_name = "lumenstep-telemetry"
-database_id = "00000000-0000-0000-0000-000000000000"
+database_id = "cd28fece-f213-45c3-b97d-2e22492dce1d"
 
 # Optional daily NDJSON archive in Cloudflare R2 (pulses/YYYY-MM-DD.ndjson).
 # Uncomment after creating the bucket with:

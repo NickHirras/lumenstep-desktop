@@ -191,18 +191,15 @@ class Sender(unittest.TestCase):
     def test_the_form_reports_go_to_is_written_in_one_place(self):
         # Read, never connected to.
         sender = load()
-        url, fields = sender.form(sender.FORM)
+        url, target = sender.form(sender.FORM)
         self.assertEqual(sender.FORM, HERE / 'report-form.json')
-        self.assertRegex(url, r'^https://docs\.google\.com/forms/d/e/[\w-]+/formResponse$')
-        self.assertEqual(sorted(fields), ['computer', 'report', 'version'])
-        for name in fields.values():
-            self.assertRegex(name, r'^entry\.\d+$')
-        self.assertEqual(len(set(fields.values())), 3)
+        self.assertEqual(url, 'https://telemetry.lumenstep.org/v1/hardware')
+        self.assertEqual(target, 'json')
 
         cf_url, cf_target = sender.form(sender.CLOUDFLARE_FORM)
         self.assertEqual(sender.CLOUDFLARE_FORM, HERE / 'report-cloudflare.json')
-        self.assertEqual(cf_url, 'https://telemetry.lumenstep.org/v1/hardware')
-        self.assertEqual(cf_target, 'json')
+        self.assertEqual(cf_url, url)
+        self.assertEqual(cf_target, target)
 
         # Nothing else in Welcome knows where reports go.
         for path in [HERE / 'helper', HERE / 'report.py', SENDER, *(HERE / 'app').glob('*.[mh]')]:

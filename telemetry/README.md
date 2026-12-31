@@ -33,15 +33,9 @@ npx wrangler r2 bucket create lumenstep-telemetry-archive
 npx wrangler deploy --config telemetry/wrangler.toml
 ```
 
-## Cutover for Welcome hardware reports
+## Welcome & About hardware report configuration
 
-Live installations currently read `welcome/report-form.json` (posting form-urlencoded fields to the Google Form), while `welcome/send-report` already supports both `"fields"` form-urlencoded targets and `"format": "json"` Cloudflare targets.
-
-Once `telemetry.lumenstep.org` is live and verified:
-
-1. Test `https://telemetry.lumenstep.org/v1/summary.json` and verify a sample hardware report submission in a disposable VM with `LUMEN_WELCOME_FORM=welcome/report-cloudflare.json`.
-2. Copy `welcome/report-cloudflare.json` over `welcome/report-form.json` (keeping `welcome/report-cloudflare.json` identical or retiring the staging copy in the cutover commit) and update the destination sentence in Welcome's catalog and `docs/welcome.md`.
-3. `POST /v1/hardware` accepts both `application/json` and `application/x-www-form-urlencoded`, so neither transport depends on synchronized client updates.
+`welcome/report-form.json` (and `welcome/report-cloudflare.json`) configure `welcome/send-report` to post `application/json` directly to `https://telemetry.lumenstep.org/v1/hardware`. `POST /v1/hardware` accepts both `application/json` and `application/x-www-form-urlencoded`, and `welcome/send-report` retains support for both formats so stand-in tests cover both transports.
 
 ## Automated tests
 

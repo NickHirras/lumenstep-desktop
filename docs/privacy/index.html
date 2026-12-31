@@ -74,14 +74,21 @@
 <p><b>Copies on your computer stay</b> until you delete them. After signing out of the apps, you can remove the folder <code>.local/share/lumenstep/library</code> in your home folder, and unsent messages in <code>.local/state/lumenstep/mail</code>. None of this deletes anything in your Google account, and a message that was sent stays sent.</p>
 
 <h2>The hardware report</h2>
-<p>This is the one thing LumenStep can send to the project, and only when you choose to. It helps the project find out which computers LumenStep runs on and which parts it does not recognize yet.</p>
+<p>LumenStep offers an optional hardware report when you choose to send it. It helps the project find out which computers LumenStep runs on and which parts it does not recognize yet.</p>
 <ul>
 <li><b>You decide.</b> LumenStep offers it after your first sign-in (and again only if your computer or LumenStep version changes), with <b>Don't send</b> already chosen, and later in <b>System Settings → About</b>.</li>
 <li><b>You read it first.</b> The whole report is shown to you. What is sent is that text and nothing else.</li>
 <li><b>What is in it.</b> The maker and model of the computer, its processor and memory, its parts and the drivers they use, the sizes of the screens, whether Wi-Fi, Bluetooth, sound, a camera, a touchpad, a fingerprint reader and a battery were found, the sleep modes on offer, whether Secure Boot is on, and the versions of LumenStep and of the Linux kernel.</li>
 <li><b>What is not in it.</b> No serial numbers, no hardware addresses, no computer name, no account name and no network names. Nothing about you, your files or your accounts.</li>
-<li><b>Where it goes.</b> To a Google form that the LumenStep project reads. As with any website, Google sees the internet address the report came from and the time. The project sees the report and the time, not the address. No cookie and nothing that tells one computer from another is sent with it.</li>
+<li><b>Where it goes.</b> Directly to <code>telemetry.lumenstep.org</code>, which runs on Cloudflare Workers for the LumenStep project with request observability logs turned off. As with any HTTPS request, Cloudflare handles the network connection, while the Worker never reads or stores the internet address or browser header and saves only the report and the UTC calendar day. No cookie and nothing that tells one computer from another is sent with it.</li>
 <li><b>Afterwards.</b> Your computer notes the day you sent it, so that it does not ask again until the computer or the LumenStep version changes. Because a report has nothing in it that points to you, the project cannot pick yours out later.</li>
+</ul>
+
+<h2>Optional diagnostics and weekly usage summaries</h2>
+<p>Both diagnostics toggles in <b>System Settings → Privacy</b> are <b>off by default</b>, and <b>System Settings → About → Report a Problem…</b> sends nothing until you review the whole scrubbed text and click <b>Send Report</b>.</p>
+<ul>
+<li><b>Automatic crash reports (off by default).</b> When turned on, crash stack traces and a 10% sample of desktop timing spans go to the LumenStep project through Sentry after removing home-folder paths, account names, computer names, variable values, email addresses and secrets on your computer. You can inspect the latest scrubbed report at any time with <b>Review What Is Sent…</b>.</li>
+<li><b>Weekly usage summary (off by default).</b> When turned on, LumenStep sends at most one weekly summary of bundled app launch counts, desktop feature counts, input device categories and display settings to <code>telemetry.lumenstep.org</code>, using a random weekly deduplication token that is discarded every ISO week—never a persistent computer or account identifier. You can inspect it at any time with <b>Review Weekly Summary…</b>.</li>
 </ul>
 
 <h2>Updates and downloads</h2>
