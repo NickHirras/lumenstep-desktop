@@ -1,0 +1,72 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Usage: bash mail/paint-bench [new-output-directory]
+# Uses an existing desktop image. Select the same image for each comparison
+# with LUMEN_TEST_IMAGE. The image must include GNUstep, Poppler, Xvfb, import and Mail’s offline layout dependencies.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+image=${LUMEN_TEST_IMAGE:-localhost/lumen-desktop:latest}
+image_id=$(podman image inspect --format '{{.Id}}' "$image")
+if (($# > 1)); then
+    echo "Usage: bash mail/paint-bench [new-output-directory]" >&2
+    exit 2
+fi
+if (($#)); then
+    mkdir -- "$1"
+    out=$(realpath -- "$1")
+else
+    mkdir -p build
+    out=$(mktemp -d "$PWD/build/mail-paint.XXXXXX")
+fi
+printf 'Output %s\n' "$out"
+{
+    printf 'Commit %s\nImage %s\n' "$(git rev-parse HEAD)" "$image_id"
+    sha256sum mail/LMDocumentView.{h,m} mail/paint-bench{,.m}
+    podman run --pull=never --rm --init --network=none \
+        -v "$PWD/mail:/work/mail:ro" -v "$PWD/kit:/work/kit:ro" -v "$out:/out" \
+        "$image_id" bash -ec '
+            export HOME=$(mktemp -d)
+            export XDG_RUNTIME_DIR=$(mktemp -d)
+            unset DBUS_SESSION_BUS_ADDRESS WAYLAND_DISPLAY
+            cd /work/mail
+            python3 -B - <<"PYTHON"
+import base64
+import io
+from pathlib import Path
+from PIL import Image, ImageDraw
+from mail_layout import supervise
+
+# Use the same offline HTML layout, inline picture policy and single-page PDF
+# as Mail. Distinct large illustrations make each fresh Poppler pass costly.
+parts, inline = [], {}
+for i in range(10):
+    name = f"landscape-{i}"
+    picture = Image.new("RGB", (1600, 1000))
+    draw = ImageDraw.Draw(picture)
+    for y in range(1000):
+        draw.line((0, y, 1599, y), (115 + y // 8, 160 + y // 14, 190 - y // 16))
+    x = 330 + 92 * i
+    draw.ellipse((x - 146, 230, x + 146, 522), fill="#ffecb8")
+    for j, color in enumerate(("#778799", "#506a79", "#254858")):
+        y = 550 + 145 * j
+        x = 820 + 400 * j - 80 * i
+        draw.ellipse((x - 1450, y - 210, x + 1450, y + 1150), fill=color)
+    out = io.BytesIO()
+    picture.save(out, "PNG")
+    inline[name] = base64.b64encode(out.getvalue()).decode()
+    parts.append(f"<h2>Field notes · Dispatch {i+1:02}</h2>"
+                 f"<p>An illustrated letter from the hill country</p>"
+                 f"<img src=cid:{name} width=628 alt=Hills>")
+meta, pdf = supervise(dict(markup="".join(parts), inline=inline))
+assert meta == dict(loaded=0, remote=0)
+Path("/tmp/letter.pdf").write_bytes(pdf)
+print(f"Fixture {len(inline)} inline images 1600x1000, PDF {len(pdf)} bytes")
+PYTHON
+            cd /tmp
+            gcc $(gnustep-config --objc-flags) -std=gnu11 -Wall -Wno-unused-function \
+                /work/mail/paint-bench.m /work/mail/LMDocumentView.m \
+                $(pkg-config --cflags --libs poppler-glib cairo) $(gnustep-config --gui-libs) \
+                -o paint-bench
+            printf "Poppler %s, Cairo %s\n" "$(pkg-config --modversion poppler-glib)" "$(pkg-config --modversion cairo)"
+            timeout 300 xvfb-run -a -s "-screen 0 960x768x24 -nolisten tcp" ./paint-bench'
+} | tee "$out/measurements.txt"
