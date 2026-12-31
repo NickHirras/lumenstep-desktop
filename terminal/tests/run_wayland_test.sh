@@ -1,9 +1,9 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Drive Terminal's assistant bridge, Show in Terminal and containers in headless Wayland
+# Drive Terminal's assistant bridge, Show in Terminal, containers and the title bar in headless Wayland
 # sessions on private buses. Each runs twice at once: answered by Terminal itself, as in the nested desktop,
 # and by LumenMenus.bundle, as in an installed session.
-# LUMEN_TEST_PARTS="containers show_tty remote" runs only those.
+# LUMEN_TEST_PARTS="containers show_tty remote titlebar" runs only those.
 # Needs build/terminal/LumenTerminal.app and build/Lumen.theme.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -43,11 +43,11 @@ run() {
 app="/opt/LumenTerminal.app/LumenTerminal"
 options="-GSBackend libgnustep-wayland -GSTheme /work/build/Lumen.theme -GSSuppressAppIcon YES"
 options+=" -NSInterfaceStyleDefault NSWindows95InterfaceStyle -NSMenuInterfaceStyle NSWindows95InterfaceStyle"
-parts=" ${LUMEN_TEST_PARTS:-bridge show_tty containers remote} "
+parts=" ${LUMEN_TEST_PARTS:-bridge show_tty containers remote titlebar} "
 jobs=()
 for who in app menus; do
     [[ $parts != *" bridge "* ]] || run "bridge-$who" "$who" "python3 -Bu /work/desktop/test_terminal_mcp.py wayland $who" & jobs+=($!)
-    for name in show_tty containers remote; do
+    for name in show_tty containers remote titlebar; do
         [[ $parts == *" $name "* ]] || continue
         run "$name-$who" "$who" \
             "python3 -Bu /work/terminal/tests/test_$name.py $app $who $options && touch /out/passed-$who" & jobs+=($!)

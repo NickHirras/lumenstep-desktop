@@ -182,7 +182,8 @@
     <windowRule identifier="LumenEditor" title="Editor">
       <action name="SetDecorations" decorations="border"/>
     </windowRule>
-    <windowRule identifier="LumenTerminal" title="Lumen Terminal">
+    <!-- A quick shell names its tab, and so the window, before the window appears. -->
+    <windowRule identifier="LumenTerminal" title="*Lumen Terminal">
       <action name="SetDecorations" decorations="border"/>
     </windowRule>
     <windowRule identifier="LumenSummon">
