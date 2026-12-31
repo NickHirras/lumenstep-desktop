@@ -132,7 +132,48 @@ Give the pen a reachable layer switcher and name the active layer when space per
 
 Presentation has its own read-only view. Keep an exit control in reach and return focus to the editing view without moving the page. Preview history in the same visual language as the canvas. Recovery creates an independent private copy. Distinguish a finished export from an editable copy that includes hidden content, and disclose what travels with the latter before saving.
 
+## Try the pen where it is set
+
+Put a test area on the page that sets how a pen feels, between the settings
+it shows and the ones for the barrel buttons. A person changes a setting and
+writes again without leaving the page. Nothing written there is kept.
+
+* Make the paper `LMSizeInkTrial` points high and as wide as the page's
+  cards: room for a signature. Draw with the same ink, tip preview and
+  pressure response as a canvas, at a nominal width of `LMSizeInkTrialNib`.
+  A mouse writes at full pressure.
+* Let each part of a line last `LMTimeInkTrial` and then thin away over
+  `LMTimeInkTrialFade`, so that a line leaves in the direction and at the
+  speed it was drawn. There is no Clear button and no Undo. With Reduce
+  Motion a whole stroke stays until its last part is due and then goes at
+  once.
+* Rest when the paper is empty: ask for frames only while ink is thinning
+  and use one timer for the next part that is due.
+* Under the paper, name each barrel button and what it is set to, and light
+  its row while the button is held. Never show this with color alone: say
+  “pressed” to assistive technology. A button changes the tool on the paper
+  as it does in a canvas. The eraser end and a button set to erase show the
+  ring and take away whole strokes. One set to select shows the arrow and
+  draws a dashed outline that goes when the tip lifts.
+* A compositor reports what a button does, not which one was pressed. Two
+  buttons set to the same click light together. Say so in neither row.
+* Say what the area is for in its empty paper, in the text style for a
+  placeholder, and give the view one spoken name and a value with the
+  buttons' settings and how long ink stays.
+
 ## Acceptance
+
+Open **Input Devices → Stylus** and run `bash desktop/pen-trial-test`, light
+and with `LUMEN_TEST_APPEARANCE=dark`. Write lightly and heavily under each
+**Tip feel**, and expect the heavy line to be wider and the widths to differ
+between Soft and Firm. Draw a slow line and expect it to shorten from its
+start after `LMTimeInkTrial` and the empty paper's words to come back.
+Expect no commits from the window once the paper is empty. Hold each barrel
+button under every setting and read its row, the tip and the spoken value.
+Turn the pen over and erase a line. Repeat the fade with Reduce Motion.
+Check the page at 200% text and in the smallest window. Check how the
+settings feel under a hand on a real digitizer.
+
 
 Run `bash notes/studio-test` with a changed local source. Jump to its ink, change the layer opacity, enter and exit presentation, then recover the earlier version. Check both saved notes. The original keeps its layer edit and the copy has independent object identities, no source grants and the old appearance. Repeat in dark appearance.
 

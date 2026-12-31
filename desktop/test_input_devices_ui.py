@@ -330,7 +330,20 @@ def check_stylus_and_wireless_batteries(d: Driver):
     assert any('Lenovo Precision Pen 2' in n and '78%' in n for n in names), names
     assert 'Ignore touch while using pen' in names, names
     assert 'Lower button' in names and 'Upper button' in names, names
+    # The test area says what the buttons are set to, and a mouse writes on it.
+    area = d.node('Pen test area')
+    assert area.get_description() == ('Lower button: Secondary click. Upper button: Erase. '
+                                      'Ink fades after 10 seconds.'), area.get_description()
+    x, y, width, _ = d.frame('stylus.trial')
     d.shot('stylus-light')
+    d.xdo('mousemove', '--window', d.window, str(x - width // 4), str(y - 30), 'mousedown', '1',
+          *[part for step in range(1, 9) for part in
+            ('mousemove', '--window', d.window, str(x - width // 4 + step * width // 16),
+             str(y - 30 + (20 if step % 2 else -10)), 'sleep', '.03')],
+          'mouseup', '1', 'sleep', '.3')
+    d.shot('stylus-written-light')
+    assert Path(OUT, 'stylus-written-light.png').read_bytes() != Path(OUT, 'stylus-light.png').read_bytes()
+    assert d.messages(0.2) == [], 'writing on the test area changes no setting'
 
     # Dark appearance + low-battery USI stylus warning state (Flex 5i style).
     periph_low = dict(periph_live, byCategory=dict(periph_live['byCategory'], stylus=[{

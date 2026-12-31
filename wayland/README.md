@@ -37,12 +37,21 @@ cursor and button methods are optional.
 - (void)lumenPen:(NSString *)phase point:(NSPoint)windowPoint pressure:(CGFloat)pressure
             tilt:(NSPoint)tilt eraser:(BOOL)eraser time:(NSTimeInterval)time;
 - (void)lumenPenButton:(NSInteger)button pressed:(BOOL)pressed point:(NSPoint)windowPoint;
+- (void)lumenPenSideButton:(NSInteger)button pressed:(BOOL)pressed;
 ```
 
 Use `[self convertPoint:windowPoint fromView:nil]`. Each tablet frame gathers
 the changed axes before dispatch. Pressure is 0–1, or 1 during contact if the
 device lacks pressure. Tilt is in protocol degrees and time in seconds on the
-Wayland event clock. Buttons 1 and 2 are the stylus side buttons. Expect
+Wayland event clock. `lumenPenButton:` names a temporary tool and not a button: 1 selects and 2
+erases. The compositor never says which side button was pressed. It sends the
+click that **Input Devices → Stylus** gave the button, a secondary click as
+`BTN_STYLUS2` and a middle click as `BTN_STYLUS`, and nothing for a disabled
+one. A secondary click selects. A middle click erases, unless no button is
+set to **Erase** and one is set to **Middle click**. `lumenPenSideButton:`
+is for a view that shows the buttons themselves, as the Stylus page does:
+1 is the lower button and 2 the upper, worked out from the settings, so two
+buttons set to the same click arrive together. Expect
 `enter`, `hover`, `down`, `move`, `up` and `leave`. A `cancel` during contact
 ends both the stroke and proximity without committing. Release any temporary
 tool on cancellation or departure.

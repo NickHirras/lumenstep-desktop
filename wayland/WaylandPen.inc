@@ -11,6 +11,7 @@
 - (void)lumenPen:(NSString *)phase point:(NSPoint)windowPoint pressure:(CGFloat)pressure
             tilt:(NSPoint)tilt eraser:(BOOL)eraser time:(NSTimeInterval)time;
 - (void)lumenPenButton:(NSInteger)button pressed:(BOOL)pressed point:(NSPoint)point;
+- (void)lumenPenSideButton:(NSInteger)button pressed:(BOOL)pressed;
 @end
 
 struct pen_tablet {
@@ -33,7 +34,9 @@ struct pen_tool {
   uint32_t proximitySerial, serial, time;
   BOOL eraser, positioned, hasPressure, contact;
   BOOL down, up, out, sample;
-  unsigned buttons, changed;
+  unsigned buttons, changed;   // bit 0 a middle click, bit 1 a secondary click
+  unsigned lit[2];             // the side buttons a view was told are down, for each
+  BOOL tooled[2];              // and whether a canvas was given a tool
 };
 
 struct stylus_runtime_prefs {
@@ -54,10 +57,24 @@ stylusActionFromString(id raw, int fallback)
   return fallback;
 }
 
+// The compositor never says which side button was pressed. It says what the
+// account set that button to: BTN_STYLUS2 for a secondary click and BTN_STYLUS
+// for a middle one, as GTK and XWayland read them, and nothing for one that
+// is off. desktop/input_devices.py makes a button that selects a secondary
+// click and one that erases a middle click. Returns the bit, or -1.
+static int
+stylusClick(int action)
+{
+  return action == 0 ? 1 : action == 1 || action == 2 ? 0 : -1;
+}
+
 static struct stylus_runtime_prefs
 stylusRuntimePrefs(void)
 {
-  static time_t lastMtime = 0;
+  // The file is replaced whole. Two choices inside one second differ in more
+  // than the second: someone trying a setting draws right after choosing it.
+  static struct timespec lastMtime;
+  static ino_t lastFile;
   static struct stylus_runtime_prefs cached = { 1, YES, 0, 1 };
   const char *run = getenv("LUMEN_RUN");
   if (!run || !*run) run = getenv("XDG_RUNTIME_DIR");
@@ -68,12 +85,15 @@ stylusRuntimePrefs(void)
   struct stat st;
   if (stat(path, &st) != 0)
     {
-      lastMtime = 0;
+      lastMtime = (struct timespec){ 0, 0 };
+      lastFile = 0;
       cached = (struct stylus_runtime_prefs){ 1, YES, 0, 1 };
       return cached;
     }
-  if (st.st_mtime == lastMtime) return cached;
-  lastMtime = st.st_mtime;
+  if (st.st_ino == lastFile && st.st_mtim.tv_sec == lastMtime.tv_sec
+      && st.st_mtim.tv_nsec == lastMtime.tv_nsec) return cached;
+  lastMtime = st.st_mtim;
+  lastFile = st.st_ino;
   NSData *data = [NSData dataWithContentsOfFile:[NSString stringWithUTF8String:path]];
   if (!data) return cached = (struct stylus_runtime_prefs){ 1, YES, 0, 1 };
   id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
@@ -210,6 +230,8 @@ penEnd(struct pen_tool *pen)
   pen->down = pen->up = pen->out = pen->sample = NO;
   pen->contact = pen->positioned = NO;
   pen->buttons = pen->changed = 0;
+  pen->lit[0] = pen->lit[1] = 0;
+  pen->tooled[0] = pen->tooled[1] = NO;
   pen->pressure = 0;
   pen->tilt = NSZeroPoint;
   if (last.target)
@@ -283,18 +305,44 @@ penFrame(void *data, struct zwp_tablet_tool_v2 *tool, uint32_t time)
     }
   if (!pen->contact && !pen->out) penTarget(pen, content);
   if (!pen->win) return;
-  if (pen->changed && [pen->target respondsToSelector:@selector(lumenPenButton:pressed:point:)])
+  if (pen->changed)
     {
+      // On paper a secondary click selects and a middle click erases. A view
+      // that shows the side buttons hears which of them are set to the click
+      // that came: both, when both are set to it.
+      BOOL tools = [pen->target respondsToSelector:@selector(lumenPenButton:pressed:point:)];
+      BOOL sides = [pen->target respondsToSelector:@selector(lumenPenSideButton:pressed:)];
       struct stylus_runtime_prefs prefs = stylusRuntimePrefs();
       int actions[2] = { prefs.button1_action, prefs.button2_action };
-      int i;
-      for (i = 0; i < 2; i++)
-        if (pen->changed & (1u << i))
+      int click, n;
+      for (click = 0; click < 2 && pen->win; click++)
+        if (pen->changed & (1u << click))
           {
-            int act = actions[i];
-            if (act == 3) continue; // Disabled
-            NSInteger logicalButton = (act == 1) ? 2 : ((act == 0) ? 1 : (i + 1));
-            [pen->target lumenPenButton:logicalButton pressed:(pen->buttons & (1u << i)) != 0 point:pen->point];
+            BOOL pressed = (pen->buttons & (1u << click)) != 0;
+            unsigned set = 0;
+            BOOL erases = NO;
+            for (n = 0; n < 2; n++)
+              if (stylusClick(actions[n]) == click)
+                {
+                  set |= 1u << n;
+                  erases |= actions[n] == 1;
+                }
+            // A button set to a middle click and no more has no tool. One
+            // that the settings do not know of erases, as it did before them.
+            BOOL tool = click == 1 || erases || !set;
+            // Let go of what was pressed, whatever was chosen in between.
+            if (!pressed)
+              {
+                set = pen->lit[click];
+                tool = pen->tooled[click];
+              }
+            pen->lit[click] = pressed && sides ? set : 0;
+            pen->tooled[click] = pressed && tools && tool;
+            for (n = 0; n < 2 && sides; n++)
+              if (set & (1u << n))
+                [pen->target lumenPenSideButton:n + 1 pressed:pressed];
+            if (tools && tool && pen->win)
+              [pen->target lumenPenButton:click ? 1 : 2 pressed:pressed point:pen->point];
           }
     }
   if (!pen->win) return;

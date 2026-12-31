@@ -1,0 +1,63 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# System Settings -> Input Devices -> Stylus with a made-up pen: the paper under Try Your Pen in
+# the real window, in a headless labwc with the desktop's own input settings behind it. Needs the
+# desktop image and its labwc toolchain. Pictures go to build/pen-trial. LUMEN_TEST_APPEARANCE=dark
+# runs it in the dark and PEN_TRIAL_ONLY="feel buttons" runs some parts.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+image=${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}
+toolchain=${LUMEN_TOOLCHAIN_IMAGE:-localhost/lumen-labwc-toolchain}
+out=$PWD/build/pen-trial
+rm -rf "$out" && mkdir -p "$out"
+[[ -x build/Lumen.theme/Lumen ]] || ./lumen build
+
+podman run --rm --network=none -v "$PWD/desktop:/desktop:ro" -v "$out:/out" "$toolchain" bash -ec '
+    gcc -shared -fPIC -O2 -Wall -Wextra -DWLR_USE_UNSTABLE -o /out/test-touch.so /desktop/test-touch.c \
+        $(pkg-config --cflags wlroots-0.18 wayland-server) -ldl'
+podman run --rm --init --network=none --cpus=4 --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+    -e HOME=/tmp -v "$PWD:/source:ro" -v "$out:/out" "$image" bash -ec '
+        cd /tmp
+        cp -r /source/desktop /source/kit .
+        bash desktop/build-settings /out/LumenSettings.app'
+
+# $1 is where the pictures go, $2 YES for the same with Reduce Motion.
+session() {
+    mkdir -p "$1"
+    podman run --rm --init --network=none --cpus=4 --security-opt mask=/usr/bin/Xwayland \
+        --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+        -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime \
+        -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 -e WLR_RENDERER=pixman \
+        -e LUMEN_SESSION=1 -e LUMEN_DESKTOP=1 -e LUMEN_NATIVE=1 -e LUMEN_TEST_TABLET=1 \
+        -e LUMEN_TEST_APPEARANCE -e PEN_TRIAL_ONLY -e LUMEN_REDUCED_MOTION="$2" \
+        -v "$PWD/desktop:/desktop:ro" -v "$PWD/docs/hig:/docs/hig:ro" \
+        -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" \
+        -v "$out/LumenSettings.app:/out/LumenSettings.app:ro" -v "$out/test-touch.so:/test-touch.so:ro" \
+        -v "$1:/out" "$image" bash -ec '
+            export PATH=/opt/lumen:$PATH LD_LIBRARY_PATH=/opt/lumen
+            mkdir -pm 700 "$XDG_RUNTIME_DIR" "$HOME/GNUstep/Library" "$HOME/.config"
+            source /desktop/headless-runtime
+            echo "${LUMEN_TEST_APPEARANCE:-light} 4263eb 0" > "$XDG_RUNTIME_DIR/lumen-appearance"
+            python3 /desktop/decorations.py
+            # The compositor runs on the settings the test changes, as it does after a sign-in.
+            python3 -B /desktop/input_devices.py
+            timeout 200 dbus-run-session -- env LD_PRELOAD=/test-touch.so labwc-native -C "$LUMEN_RUN/input-config" \
+                -S "bash -c \"gpbs --no-fork >/out/pasteboard.log 2>&1 & wlr-randr --output HEADLESS-1 --custom-mode 1280x1000 &&
+                    python3 -Bu /desktop/test_pen_trial_session.py /out >/out/session.log 2>&1 && touch /out/passed; labwc-native --exit\"" \
+                2>/out/labwc.log || true
+        '
+    tail -4 "$1/session.log"
+    test -f "$1/passed" || { tail -30 "$1/session.log"; tail -20 "$1/labwc.log"; return 1; }
+    if grep -Eiq "exception|unrecognized selector" "$1/settings.log"; then
+        echo "System Settings reported an error" >&2; return 1
+    fi
+}
+session "$out/pen" NO &
+first=$!
+PEN_TRIAL_ONLY=${PEN_TRIAL_ONLY:-fade tip} session "$out/reduced-motion" YES &
+second=$!
+result=0
+wait "$first" || result=1
+wait "$second" || result=1
+[[ $result == 0 ]]
+echo "Pictures are in build/pen-trial."

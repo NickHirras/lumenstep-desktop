@@ -90,7 +90,7 @@ The code-built and visual starters have distinct sources. Interface Builder edit
 | Photo grids and filmstrips | [LMImageCollection](LumenImageCollection.h) | One ordered selection, shared geometry, virtual items and activation. |
 | Transfer feedback | [LMTransferStatus](LumenProgress.h) | Reserve a status line next to progress and recovery controls. |
 | Object alignment and snapping | [LumenCanvas.h](LumenCanvas.h) · `LMCanvasProject`, `LMCanvasArrange`, `LMCanvasSnapDelta` | [Move canvas objects](#canvas-zoom) in document coordinates. |
-| Pressure-sensitive ink | [LumenInk.h](LumenInk.h) · `LMInkSample`, `LMInkStyledOutline`, `LMInkDistanceToSegment` | Keep the original samples and [fill a derived path](#ink-on-a-canvas). |
+| Pressure-sensitive ink | [LumenInk.h](LumenInk.h) · `LMInkSample`, `LMInkStyledOutline`, `LMInkWeightedOutline`, `LMInkDistanceToSegment` | Keep the original samples and [fill a derived path](#ink-on-a-canvas). |
 | Live measurements | [LumenChart.h](LumenChart.h) · `LMChartMeasure`, `LMChartPoint`, `LMChartDraw` | Supply a fixed number of time slots in a flipped view. Send samples oldest first with `NAN` for missing observations. Keep the sampling interval, visible units and accessible summary in the app. See the [Activity Monitor example](../activity/README.md#using-the-chart-in-another-view). |
 | Short unquantified waits (`< 5 s`) | [LMLoadingIndicator](LumenProgress.h) | Expressive 7-shape morphing busy indicator (`setContained:NO` inline or `setContained:YES` tonal circle). Pair with a concise verb label and gate behind `setWorkingDelayed:YES`. |
 | How much is left | [LMMeter](LumenMeter.h) | A level, not progress: a battery or an allowance. `setLeft:` takes whole percent, `setLabel:` the one sentence assistive technology reads, and the tone follows the HIG at 20 and 10. Show no meter for an unknown amount. A view that draws its own card calls `LMDrawMeter`. See [agent usage](../desktop/AssistantUsageCards.inc). |
@@ -220,7 +220,7 @@ LMInkSample stroke[] = {{{12, 18}, .3}, {{24, 19}, .9}, {{36, 26}, .4}};
 [LMInkOutline(stroke, 3, 3.0) fill];
 ```
 
-For stabilization, pass `LMInkRaw`, `LMInkBalanced` or `LMInkSteady` to `LMInkStyledOutline(samples, count, width, tilts, grain, fountain, smoothing)`. The optional tilt array has one pair of degrees per sample. Pass a second path for pencil grain or set `fountain` for a tapered elliptical nib. The original `LMInkOutline` uses Balanced. Keep the choice with each stroke and reuse it in export.
+For stabilization, pass `LMInkRaw`, `LMInkBalanced` or `LMInkSteady` to `LMInkStyledOutline(samples, count, width, tilts, grain, fountain, smoothing)`. The optional tilt array has one pair of degrees per sample. Pass a second path for pencil grain or set `fountain` for a tapered elliptical nib. `LMInkWeightedOutline` takes one more array, a weight from 0 to 1 for each sample that thins the line there: [the test area for a pen](../docs/hig/pen.md#try-the-pen-where-it-is-set) uses it to let ink fade from where it began. The original `LMInkOutline` uses Balanced. Keep the choice with each stroke and reuse it in export.
 
 Fill once so a translucent marker has even opacity. For PDF or SVG export using Cairo, import [LumenInkCairo.h](LumenInkCairo.h), call `LMInkAppendPath(cr, path)` and fill. See [Notes](../notes/LNCanvas.m) for anchored zoom and pen selection and [the test](ink-test.m) for dots, pressure and reversals.
 

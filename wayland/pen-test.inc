@@ -69,6 +69,16 @@ static void bindPenManager(struct wl_client *client, void *data, uint32_t versio
   penResource(client, &zwp_tablet_manager_v2_interface, id, &calls);
 }
 
+static void penSettings(const char *json)
+{
+  // Replaced whole, as the desktop writes it.
+  char path[600], next[600];
+  snprintf(path, sizeof(path), "%s/lumen-stylus-settings.json", getenv("LUMEN_RUN"));
+  snprintf(next, sizeof(next), "%s.new", path);
+  FILE *file = fopen(next, "w");
+  assert(file && fputs(json, file) >= 0 && !fclose(file) && !rename(next, path));
+}
+
 @interface PenCanvas : NSView
 @end
 static BOOL canvasCursor = YES;
@@ -83,6 +93,9 @@ static BOOL canvasCursor = YES;
 }
 - (void)lumenPenButton:(NSInteger)button pressed:(BOOL)pressed point:(NSPoint)pt {
   [multiEvents addObject:[NSString stringWithFormat:@"button:%ld:%d",(long)button,pressed]];
+}
+- (void)lumenPenSideButton:(NSInteger)button pressed:(BOOL)pressed {
+  [multiEvents addObject:[NSString stringWithFormat:@"side:%ld:%d",(long)button,pressed]];
 }
 - (BOOL)lumenAcceptsMultiTouch { return YES; }
 - (void)lumenTouchDown:(int)tid point:(NSPoint)pt time:(NSTimeInterval)t {
@@ -183,11 +196,13 @@ static void testPen(WaylandConfig *cfg, struct window *win, struct wl_surface *s
   serve(cfg);
   assert(mouseRestores == 1);
   touch_listener.up(cfg, NULL, 106, 1017, 3);
-  assert([multiEvents count] == 7 && ![mouseEvents count]);
+  assert([multiEvents count] == 8 && ![mouseEvents count]);
   assert([[multiEvents objectAtIndex:2] isEqual:@"down:0:60.5,190.0:0.500:-15,20:1.004"]);
   assert([[multiEvents objectAtIndex:3] isEqual:@"move:0:340.0,150.0:1.000:-15,20:1.008"]);
-  assert([[multiEvents objectAtIndex:4] isEqual:@"button:1:1"]);
-  assert([[multiEvents objectAtIndex:5] hasPrefix:@"up:0:340.0,150.0:0.000"]);
+  // A middle click, which the upper button is and which erases, as nothing was chosen.
+  assert([[multiEvents objectAtIndex:4] isEqual:@"side:2:1"]);
+  assert([[multiEvents objectAtIndex:5] isEqual:@"button:2:1"]);
+  assert([[multiEvents objectAtIndex:6] hasPrefix:@"up:0:340.0,150.0:0.000"]);
   assert([[multiEvents lastObject] hasPrefix:@"leave:"]);
 
   // An eraser with no pressure axis, pulled out during contact.
@@ -199,7 +214,7 @@ static void testPen(WaylandConfig *cfg, struct window *win, struct wl_surface *s
   receivePen(cfg);
   serve(cfg);
   assert(cursorRequests == 3 && cursorSerial == 4 && !cursorSurface && mouseRestores == 2);
-  assert([[multiEvents objectAtIndex:8] isEqual:@"down:1:80.0,170.0:1.000:0,0:2.000"]);
+  assert([[multiEvents objectAtIndex:9] isEqual:@"down:1:80.0,170.0:1.000:0,0:2.000"]);
   assert([[multiEvents lastObject] hasPrefix:@"cancel:1:"]);
   assert(![mouseEvents count]);
 
@@ -257,6 +272,34 @@ static void testPen(WaylandConfig *cfg, struct window *win, struct wl_surface *s
     assert(cursorRequests == 7 + i && cursorSerial == 9 && !!cursorSurface == (i == 1));
   }
   assert(cursorCommits == 4 && cursorSurfaces == 2 && [mouseEvents count] == 2);
+  // The compositor sends what a side button is set to, never which it was:
+  // BTN_STYLUS2 for a secondary click, which selects, and BTN_STYLUS for a
+  // middle one, which erases. The view hears the tool, and which buttons the
+  // account set to that click. A choice made a moment after another counts
+  // at the next press, and what is let go is what was pressed.
+  [multiEvents removeAllObjects];
+  assert(getenv("LUMEN_RUN"));
+  struct { const char *settings; uint32_t code, state; NSString *heard; } presses[] = {
+    { "{\"button1\": \"disabled\", \"button2\": \"select\"}", BTN_STYLUS2, 1, @"side:2:1 button:1:1" },
+    { NULL, BTN_STYLUS2, 0, @"side:2:0 button:1:0" },
+    { "{\"button1\": \"erase\", \"button2\": \"middle\"}", BTN_STYLUS, 1, @"side:1:1 side:2:1 button:2:1" },
+    { "{\"button1\": \"middle\", \"button2\": \"disabled\"}", BTN_STYLUS, 0, @"side:1:0 side:2:0 button:2:0" },
+    { NULL, BTN_STYLUS, 1, @"side:1:1" },
+    { NULL, BTN_STYLUS, 0, @"side:1:0" },
+    { "{\"button1\": \"select\", \"button2\": \"select\"}", BTN_STYLUS2, 1, @"side:1:1 side:2:1 button:1:1" },
+    { NULL, BTN_STYLUS, 1, @"button:2:1" },
+  };
+  for (unsigned i = 0; i < sizeof(presses) / sizeof(*presses); i++) {
+    if (presses[i].settings) penSettings(presses[i].settings);
+    zwp_tablet_tool_v2_send_button(pen, 20 + i, presses[i].code, presses[i].state);
+    zwp_tablet_tool_v2_send_frame(pen, 3300 + i);
+    receivePen(cfg);
+    assert([[multiEvents componentsJoinedByString:@" "] isEqual:presses[i].heard]);
+    [multiEvents removeAllObjects];
+  }
+  char settings[600];
+  snprintf(settings, sizeof(settings), "%s/lumen-stylus-settings.json", getenv("LUMEN_RUN"));
+  unlink(settings);
   cfg->pointer.focus = NULL; // A departed mouse must not be brought back.
   WLPenDisconnect(cfg);
   wl_surface_destroy(cfg->cursor_surface);
@@ -270,5 +313,5 @@ static void testPen(WaylandConfig *cfg, struct window *win, struct wl_surface *s
   assert(!penResources && !cursorSurfaces && mouseRestores == 3);
   [canvas release];
   [root release];
-  puts("Wayland pen pressure, tilt, eraser, button, hover cursor, mouse restoration, nested touch, cancellation and single-click fallback passed");
+  puts("Wayland pen pressure, tilt, eraser, button, side buttons as set, hover cursor, mouse restoration, nested touch, cancellation and single-click fallback passed");
 }

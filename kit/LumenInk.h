@@ -210,8 +210,12 @@ static inline NSUInteger LMInkTaper(LMInkSample *line, LMInkNib *nibs, NSUIntege
 // Supply one tilt in degrees per sample or NULL for upright. Graphite broadens
 // on its side, a fountain nib turns with the pen. Fill the outline first,
 // then clip any graphite grain to it. Samples always remain untouched.
-static inline NSBezierPath *LMInkStyledOutline(const LMInkSample *samples, NSUInteger count,
-        CGFloat width, const NSPoint *tilts, NSBezierPath *grain, BOOL fountain, LMInkSmoothing smoothing) {
+// The optional weights, one in [0,1] per sample, thin the mark where it is
+// drawn and never reach the samples: ink that goes away by itself narrows to
+// nothing along the stroke.
+static inline NSBezierPath *LMInkWeightedOutline(const LMInkSample *samples, NSUInteger count,
+        CGFloat width, const NSPoint *tilts, NSBezierPath *grain, BOOL fountain, LMInkSmoothing smoothing,
+        const CGFloat *weights) {
     NSBezierPath *path = [NSBezierPath bezierPath];
     if (!samples || !count || !(width > 0) || !isfinite(width) || count > SIZE_MAX-2) return path;
     NSUInteger capacity = count + (fountain ? 2 : 0);
@@ -228,6 +232,7 @@ static inline NSBezierPath *LMInkStyledOutline(const LMInkSample *samples, NSUIn
         CGFloat pressure = MIN(1, MAX(0, samples[i].pressure));
         CGFloat r = width * (fountain ? .09 + .41*pressure : .13 + .37*pressure);
         if (tilts && !fountain) r *= LMInkPencilScale(tilt);
+        if (weights) r *= isfinite(weights[i]) ? MIN(1, MAX(0, weights[i])) : 1;
         if (n && hypot(p.x-line[n-1].point.x, p.y-line[n-1].point.y) < .05) {
             line[n-1].pressure = MAX(line[n-1].pressure, r);
             continue;
@@ -285,6 +290,11 @@ static inline NSBezierPath *LMInkStyledOutline(const LMInkSample *samples, NSUIn
     free(line);
     free(edge);
     return path;
+}
+
+static inline NSBezierPath *LMInkStyledOutline(const LMInkSample *samples, NSUInteger count,
+        CGFloat width, const NSPoint *tilts, NSBezierPath *grain, BOOL fountain, LMInkSmoothing smoothing) {
+    return LMInkWeightedOutline(samples,count,width,tilts,grain,fountain,smoothing,NULL);
 }
 
 static inline NSBezierPath *LMInkBrushOutline(const LMInkSample *samples, NSUInteger count,

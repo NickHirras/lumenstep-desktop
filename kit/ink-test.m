@@ -115,7 +115,18 @@ int main(void) {
     smoothing();
     fountain();
     cursors();
-    puts("LumenKit ink dots, pressure, joins, reversals, hit distances, stabilization, fountain nib and pen cursors passed");
+    // Ink that goes away narrows along the stroke: full where the weight is 1,
+    // nothing where it is 0, and the same mark as ever with no weights.
+    LMInkSample level[] = {{{0,0},1},{{10,0},1},{{20,0},1},{{30,0},1},{{40,0},1}};
+    CGFloat going[] = {0,0,.5,1,1}, whole[] = {1,1,1,1,1}, gone[] = {0,0,0,0,0};
+    NSBezierPath *thinned = LMInkWeightedOutline(level,5,8,NULL,nil,NO,LMInkRaw,going);
+    assert(![thinned containsPoint:NSMakePoint(5,2)] && ![thinned containsPoint:NSMakePoint(20,3)]);
+    assert([thinned containsPoint:NSMakePoint(20,1)] && [thinned containsPoint:NSMakePoint(35,3)]);
+    assert(NSEqualRects([LMInkWeightedOutline(level,5,8,NULL,nil,NO,LMInkBalanced,whole) bounds],
+                        [LMInkOutline(level,5,8) bounds]));
+    assert(NSHeight([LMInkWeightedOutline(level,5,8,NULL,nil,NO,LMInkRaw,gone) bounds]) < .01);
+    assert(level[0].pressure == 1 && going[2] == .5);
+    puts("LumenKit ink dots, pressure, joins, reversals, hit distances, stabilization, fountain nib, thinning and pen cursors passed");
     [pool drain];
     return 0;
 }

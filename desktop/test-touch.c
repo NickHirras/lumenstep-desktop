@@ -4,7 +4,9 @@
 // it adds one more input device to the backend. Fingers come as lines on
 // $XDG_RUNTIME_DIR/test-touch: "down|move ID X Y" with X and Y from 0 to 1, or
 // "up ID" or "cancel ID". With LUMEN_TEST_TABLET=1 the same socket also accepts pen-in,
-// pen-out, axis, tip and lift followed by pressure (0..100), X, Y.
+// pen-out, axis, tip and lift followed by pressure (0..100), X, Y. "eraser-in" and
+// "eraser-out" bring the other end of the pen, which the samples after it belong to, and
+// "side 1|2 1|0" presses and lets go of the lower or the upper button on its side.
 // With LUMEN_TEST_PINCH=1, "spread ID X Y X2 Y2" moves two contacts in one
 // frame. "point 0 X Y" positions a simulated touchpad cursor and
 // "pinch 0 0", "pinch 1 SCALE", "pinch 2 CANCELLED" drive its gesture.
@@ -39,20 +41,32 @@ static struct wlr_tablet tablet;
 static struct wlr_tablet_tool pen = {
 	.type = WLR_TABLET_TOOL_TYPE_PEN, .tilt = true, .pressure = true
 };
+static struct wlr_tablet_tool eraser = {
+	.type = WLR_TABLET_TOOL_TYPE_ERASER, .tilt = true, .pressure = true
+};
+static struct wlr_tablet_tool *tool = &pen;
 static bool with_tablet;
 static struct wl_event_loop *loop;
 static struct wlr_backend *root;
 
 static void tablet_sample(const char *kind, uint32_t ms, int pressure, double x, double y)
 {
-	if (!strcmp(kind, "pen-in") || !strcmp(kind, "pen-out")) {
+	if (!strcmp(kind, "pen-in") || !strcmp(kind, "pen-out")
+			|| !strcmp(kind, "eraser-in") || !strcmp(kind, "eraser-out")) {
+		tool = kind[0] == 'e' ? &eraser : &pen;
 		struct wlr_tablet_tool_proximity_event e = {
-			&tablet, &pen, ms, x, y, !strcmp(kind, "pen-in")
+			&tablet, tool, ms, x, y, !strcmp(strchr(kind, '-'), "-in")
 		};
 		wl_signal_emit_mutable(&tablet.events.proximity, &e);
+	} else if (!strcmp(kind, "side")) {
+		struct wlr_tablet_tool_button_event e = {
+			&tablet, tool, ms, pressure == 2 ? BTN_STYLUS2 : BTN_STYLUS,
+			x ? WLR_BUTTON_PRESSED : WLR_BUTTON_RELEASED
+		};
+		wl_signal_emit_mutable(&tablet.events.button, &e);
 	} else if (!strcmp(kind, "axis")) {
 		struct wlr_tablet_tool_axis_event e = {
-			.tablet = &tablet, .tool = &pen, .time_msec = ms,
+			.tablet = &tablet, .tool = tool, .time_msec = ms,
 			.updated_axes = WLR_TABLET_TOOL_AXIS_X | WLR_TABLET_TOOL_AXIS_Y |
 				WLR_TABLET_TOOL_AXIS_PRESSURE | WLR_TABLET_TOOL_AXIS_TILT_X |
 				WLR_TABLET_TOOL_AXIS_TILT_Y,
@@ -61,7 +75,7 @@ static void tablet_sample(const char *kind, uint32_t ms, int pressure, double x,
 		wl_signal_emit_mutable(&tablet.events.axis, &e);
 	} else if (!strcmp(kind, "tip") || !strcmp(kind, "lift")) {
 		struct wlr_tablet_tool_tip_event e = {
-			&tablet, &pen, ms, x, y, !strcmp(kind, "tip")
+			&tablet, tool, ms, x, y, !strcmp(kind, "tip")
 		};
 		wl_signal_emit_mutable(&tablet.events.tip, &e);
 	}
@@ -209,6 +223,7 @@ bool wlr_backend_start(struct wlr_backend *backend)
 	if (with_tablet) {
 		wlr_tablet_init(&tablet, &tablet_impl, "Test tablet");
 		wl_signal_init(&pen.events.destroy);
+		wl_signal_init(&eraser.events.destroy);
 		tablet.width_mm = 300;
 		tablet.height_mm = 180;
 		wl_signal_emit_mutable(&backend->events.new_input, &tablet.base);

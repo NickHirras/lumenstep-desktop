@@ -241,9 +241,12 @@ DEFAULTS['stylus.palmRejection'] = 1
 DEFAULTS['stylus.button1'] = 0
 DEFAULTS['stylus.button2'] = 0
 STYLUS_PRESSURE_NAMES = ('Soft (Light touch)', 'Normal', 'Firm (Controlled)')
-STYLUS_BUTTON1_NAMES = ('Secondary click (Select in Notes)', 'Erase', 'Middle click', 'Disabled')
-STYLUS_BUTTON2_NAMES = ('Erase (Middle click elsewhere)', 'Secondary click', 'Middle click', 'Disabled')
-STYLUS_BUTTON1_TO_LABWC = ('Right', 'Right', 'Middle', 'None')
+# The compositor tells an app that draws only the click a side button is set to, never which button
+# it was. A button that selects is a secondary click and one that erases a middle click, so that
+# wayland/WaylandPen.inc can tell the two apart.
+STYLUS_BUTTON1_NAMES = ('Secondary click (Select in Notes)', 'Erase (Middle click elsewhere)', 'Middle click', 'Disabled')
+STYLUS_BUTTON2_NAMES = ('Erase (Middle click elsewhere)', 'Secondary click (Select in Notes)', 'Middle click', 'Disabled')
+STYLUS_BUTTON1_TO_LABWC = ('Right', 'Middle', 'Middle', 'None')
 STYLUS_BUTTON2_TO_LABWC = ('Middle', 'Right', 'Middle', 'None')
 STYLUS_BUTTON1_MODES = ('select', 'erase', 'middle', 'disabled')
 STYLUS_BUTTON2_MODES = ('erase', 'select', 'middle', 'disabled')

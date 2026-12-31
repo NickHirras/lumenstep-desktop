@@ -239,6 +239,7 @@ static const Destination destinations[]={
     {10,@"input.stylus.output",@"Stylus & pen display",@"stylus pen digitizer tablet monitor mapping battery charge level power usi wacom aes precision pen pencil",6},
     {10,@"input.stylus.pressure",@"Pen tip feel",@"stylus pen pressure sensitivity soft firm tip ink drawing notes",6},
     {10,@"input.stylus.palmRejection",@"Ignore touch while using pen",@"palm rejection hand resting touch stylus pen digitizer",6},
+    {10,@"stylus.trial",@"Try your pen",@"stylus pen test area try out scribble write draw signature ink pressure feel barrel buttons check",6},
     {10,@"input.stylus.button1",@"Stylus barrel buttons",@"stylus pen side barrel button erase right secondary middle click disable",6},
     {18,@"printers.default",@"Default printer",@"printing choose"},
     {18,@"printers.list",@"Manage printers",@"printing pause resume remove test page ink toner paper supplies status"},
@@ -2173,6 +2174,7 @@ static NSString *refusalReason(NSString *result, NSString *unavailable) {
 }
 
 #include "NativePassword.inc"
+#include "SettingsPenTrial.inc"
 #include "NativePairing.inc"
 
 @class BackupDriveCard;
@@ -4852,7 +4854,8 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
     if (open) {
         // A row that only says something, such as a report already sent, has nothing to focus.
         // It is shown, and the keyboard stays where it was looked for.
-        BOOL says=[v isKindOfClass:[LMPreferenceLabel class]];
+        // Neither has the paper to try a pen on, which no key writes on.
+        BOOL says=[v isKindOfClass:[LMPreferenceLabel class]] || [v isKindOfClass:[PenTrialView class]];
         if (!says && (!v || ![v acceptsFirstResponder])) {
             v=nil;
             for (NSView *control in order) if ([control acceptsFirstResponder]) { v=control; break; }
@@ -6607,17 +6610,31 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
          detail:@"Lets you rest your hand on the screen without stray taps or scrolling while the pen is near."
             key:@"input.stylus.palmRejection" on:palm];
 
-    [self heading:@"Barrel Buttons"];
     NSArray *b1Names=[field(d,@"stylus.button1Names") count] ? field(d,@"stylus.button1Names")
-        : words(@"Secondary click (Select in Notes)|Erase|Middle click|Disabled");
+        : words(@"Secondary click (Select in Notes)|Erase (Middle click elsewhere)|Middle click|Disabled");
     NSArray *b2Names=[field(d,@"stylus.button2Names") count] ? field(d,@"stylus.button2Names")
-        : words(@"Erase (Middle click elsewhere)|Secondary click|Middle click|Disabled");
+        : words(@"Erase (Middle click elsewhere)|Secondary click (Select in Notes)|Middle click|Disabled");
+    int b1=MAX(0,MIN((int)[b1Names count]-1,number(d,@"stylus.button1")));
+    int b2=MAX(0,MIN((int)[b2Names count]-1,number(d,@"stylus.button2")));
+
+    // Between the tip's settings and the buttons', so each is in sight of the paper it is tried on.
+    [self heading:@"Try Your Pen"];
+    PenTrialView *trial=[controls objectForKey:@"stylus.trial"];
+    if (![trial isKindOfClass:[PenTrialView class]]) trial=[[[PenTrialView alloc] initWithFrame:NSZeroRect] autorelease];
+    [nextControls setObject:trial forKey:@"stylus.trial"];
+    [trial configureLower:[b1Names objectAtIndex:b1] upper:[b2Names objectAtIndex:b2] scale:scale rtl:rtl];
+    LMPreferenceRow *trialRow=[form addRow:nil controls:[NSArray arrayWithObject:trial]];
+    trialRow->ungrouped=YES;
+    trialRow->gap=LMSpace3;
+    [cardRows addObject:trialRow];
+
+    [self heading:@"Barrel Buttons"];
     [self choice:@"Lower button"
           detail:@"The side button closest to the pen tip."
-             key:@"input.stylus.button1" items:b1Names index:MAX(0,MIN((int)[b1Names count]-1,number(d,@"stylus.button1")))];
+             key:@"input.stylus.button1" items:b1Names index:b1];
     [self choice:@"Upper button"
           detail:@"The second side button, on pens that have two."
-             key:@"input.stylus.button2" items:b2Names index:MAX(0,MIN((int)[b2Names count]-1,number(d,@"stylus.button2")))];
+             key:@"input.stylus.button2" items:b2Names index:b2];
 
     [self heading:@"Pen Tools"];
     [self buttons:[NSArray arrayWithObjects:
@@ -9403,6 +9420,8 @@ int main(void) {
     } else {
         fcntl(0,F_SETFD,FD_CLOEXEC);
     }
+    // The paper on the Stylus tab hears the pen itself: its pressure and its side buttons.
+    setenv("LUMEN_PEN","1",1);
     NSAutoreleasePool *pool=[NSAutoreleasePool new];
     [SettingsApplication sharedApplication];
     SettingsApp *delegate=[SettingsApp new];

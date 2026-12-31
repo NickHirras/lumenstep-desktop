@@ -270,7 +270,7 @@ class InputTests(unittest.TestCase):
         tree = ET.parse(account.config/'rc.xml')
         self.assertEqual(tree.findtext('tablet/mapToOutput'), 'eDP-1')
         maps = {m.findtext('button'): m.findtext('to') for m in tree.findall('tablet/map')}
-        self.assertEqual(maps, {'Stylus': 'Right', 'Stylus2': 'None'})
+        self.assertEqual(maps, {'Stylus': 'Middle', 'Stylus2': 'None'})
         rt = json.loads((self.home/'s_acc/lumen-stylus-settings.json').read_text())
         self.assertEqual(rt, {'pressure': 0, 'palmRejection': False, 'button1': 'erase', 'button2': 'disabled'})
 
