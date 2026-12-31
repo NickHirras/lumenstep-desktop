@@ -121,7 +121,8 @@ enum { TopEdge = 1, BottomEdge = 2, LeftEdge = 4, RightEdge = 8, AllEdges = 15 }
     if ((anchors & (LeftEdge | RightEdge)) == (LeftEdge | RightEdge)) size.width = 0;
     if ((anchors & (TopEdge | BottomEdge)) == (TopEdge | BottomEdge)) size.height = 0;
     BOOL passive = [role isEqual:@"lumenstep-background"] || [role isEqual:@"lumenstep-identify"] ||
-                   [role isEqual:@"lumenstep-tooltip"] || [role isEqual:@"lumenstep-osd"];
+                   [role isEqual:@"lumenstep-tooltip"] || [role isEqual:@"lumenstep-osd"] ||
+                   [role isEqual:@"lumenstep-panel-pull"];
     if (![server setDesktopLayer:layer forWindow:[self windowNumber] output:name
           namespace:role anchors:anchors size:size zone:zone bottom:margin
           clickThrough:passive]) {

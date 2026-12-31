@@ -380,7 +380,21 @@ class MenuTest(unittest.TestCase):
         self.assertEqual(sent['openOutputs'].get('quickSettings'), 'HEADLESS-1')
 
         panel.dispatch(dict(kind='panelIndicator', key='quickSettings', button=1, output='HEADLESS-1', x=1300))
-        qs.toggle_native.assert_called_once_with(layers, 'HEADLESS-1', 1300)
+        qs.toggle_native.assert_called_once_with(layers, 'HEADLESS-1', 1300, pull_height=0)
+        layers.sizes = {'HEADLESS-1': (1440, 900)}
+        layers.send.reset_mock()
+        request = dict(kind='panelPull', key='quickSettings', output='HEADLESS-1', request=7, x=1300)
+        qs.is_open.return_value = True
+        panel.dispatch(request)
+        qs.is_open.return_value = False
+        panel.dispatch(dict(request, output='gone'))
+        layers.send.assert_not_called()
+        qs.popover_state.return_value = {'view': 'main'}
+        panel.dispatch(request)
+        layers.send.assert_called_once_with('panelPull', output='HEADLESS-1', request=7,
+                                            screenWidth=1440, screenHeight=900, x=1300,
+                                            view='main', reducedMotion=True)
+        qs.toggle_native.assert_called_once()
         panel.dispatch(dict(kind='panelIndicator', key='quickSettings', button=3, output='HEADLESS-1', x=1300))
         qs.hide.assert_called_once_with()
         desktop.settings.show.assert_called_once_with()

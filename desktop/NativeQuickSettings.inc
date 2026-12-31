@@ -315,7 +315,7 @@ static NSString *quickSettingsTitle(NSString *view) {
     return title;
 }
 
-@interface QuickSettingsCard : NSView <LMAccessibleCollection, NSTextFieldDelegate, QuickLevelOwner> {
+@interface QuickSettingsCard : NSView <PanelPullContent, LMAccessibleCollection, NSTextFieldDelegate, QuickLevelOwner> {
     QuickSettingsControls *owner;
     NSDictionary *state;
     NSString *currentView;
@@ -341,6 +341,7 @@ static NSString *quickSettingsTitle(NSString *view) {
     LMSpring revealSpring, viewSpring;
     NSTimeInterval animRequested;
     BOOL revealReady, viewReady;
+    CGFloat pullHeight;
     BOOL keyboardFocusVisible;
 }
 - (id)initWithQuickSettingsOwner:(QuickSettingsControls *)controls;
@@ -501,7 +502,7 @@ static NSString *quickSettingsTitle(NSString *view) {
     CGFloat anchor = [state objectForKey:@"x"] ? number(state, @"x") : (NSWidth([self bounds]) - w * 0.5 - 12.0);
     CGFloat x = MAX(8.0, MIN(NSWidth([self bounds]) - w - 8.0, round(anchor - w * 0.5)));
     BOOL reduced = LMReducedMotion() || number(state, @"reducedMotion");
-    CGFloat slide = reduced ? 0.0 : (CGFloat)((1.0 - revealSpring.value) * -8.0);
+    CGFloat slide = (reduced || pullHeight > 0) ? 0.0 : (CGFloat)((1.0 - revealSpring.value) * -8.0);
     CGFloat y = LMSizePanel + 6.0 + slide;
     CGFloat pad = 14.0;
     CGFloat left = x + pad;
@@ -1412,6 +1413,7 @@ static NSString *quickSettingsTitle(NSString *view) {
     [self readLevels];
     BOOL reduced = LMReducedMotion() || number(state, @"reducedMotion");
     if (!revealReady) {
+        pullHeight = number(state, @"pullHeight");
         keyboardFocusVisible = NO;
         if (!reduced) { revealSpring.value = 0.0; revealSpring.velocity = 0.0; revealSpring.end = 0.0; }
         LMSpringTargetSpatial(&revealSpring, 1.0, LMMotionNow(), LMSpringSpatialDefault, 0.004, reduced);
@@ -2034,8 +2036,12 @@ static NSString *quickSettingsTitle(NSString *view) {
     if (focused) [self drawFocusRing:fullRect radius:rad pal:pal alpha:alpha];
 }
 
+- (NSRect)cardFrame { return card; }
 - (void)drawRect:(NSRect)dirty {
     NSRectFillUsingOperation(dirty, NSCompositeClear);
+    [self drawCard];
+}
+- (void)drawCard {
     if (!state) return;
 
     NSTimeInterval now = LMMotionNow();
@@ -2052,6 +2058,13 @@ static NSString *quickSettingsTitle(NSString *view) {
 
     [self rebuildLayout];
     double alpha = reduced ? 1.0 : lmClamp01(revealSpring.value);
+    if (pullHeight > 0 && alpha < 1.0) {
+        // Continue from the part already revealed, without replaying the
+        // tap entrance or fading the visible controls back to transparent.
+        CGFloat top = NSMinY(card) + pullHeight + (NSHeight(card) - pullHeight) * alpha;
+        NSRectClip(NSMakeRect(0, 0, NSWidth([self bounds]), top));
+        alpha = 1.0;
+    }
     double vAlpha = reduced ? alpha : (alpha * lmClamp01(0.35 + 0.65 * viewSpring.value));
     LMPalette pal = LMPaletteCurrent();
 
@@ -3055,3 +3068,13 @@ static NSString *quickSettingsTitle(NSString *view) {
     }
 }
 @end
+
+// Kept detached, so the preview has no actionable accessibility nodes or
+// responder chain. Its controls are drawn at rest while the finger moves.
+static id<PanelPullContent> quickPullCard(NSDictionary *message, NSRect *frame) {
+    QuickSettingsCard *view = [[[QuickSettingsCard alloc] initWithQuickSettingsOwner:nil] autorelease];
+    [view setFrameSize:NSMakeSize(number(message, @"screenWidth"), number(message, @"screenHeight"))];
+    [view update:message];
+    *frame = [view cardFrame];
+    return view;
+}

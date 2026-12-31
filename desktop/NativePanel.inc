@@ -388,13 +388,77 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
 - (void)dealloc { [label release]; [super dealloc]; }
 @end
 
+// Draw the same controls as the destination, without mapping an interactive
+// menu, changing focus, or exposing notification text before release.
+@protocol PanelPullContent <NSObject>
+- (void)drawCard;
+@end
+static id<PanelPullContent> quickPullCard(NSDictionary *message, NSRect *frame);
+
+@interface PanelPull : NSView {
+    id<PanelPullContent> quick;
+    NSImage *history;
+    NSRect card;
+    CGFloat distance;
+}
+- (id)initWithSnapshot:(NSDictionary *)message;
+- (NSPoint)anchor;
+- (void)track:(CGFloat)value;
+@end
+
+@implementation PanelPull
+- (BOOL)isFlipped { return YES; }
+- (id)initWithSnapshot:(NSDictionary *)message {
+    self = [super initWithFrame:NSZeroRect];
+    if ([message objectForKey:@"data"]) {
+        history = [[NSImage alloc] initWithData:[message objectForKey:@"data"]];
+        CGFloat w = number(message, @"width");
+        card = NSMakeRect(number(message, @"screenWidth") - w - LMSpace2, LMSizePanel + LMSpace2,
+                          w, number(message, @"height"));
+    } else {
+        quick = [quickPullCard(message, &card) retain];
+    }
+    [self setFrameSize:card.size];
+    return self;
+}
+- (NSPoint)anchor { return card.origin; }
+- (void)track:(CGFloat)value {
+    value = MIN(NSHeight(card), floor(value));
+    if (distance == value) return;
+    distance = value;
+    LMRedrawAtFrame(self);
+}
+- (void)drawRect:(NSRect)dirty {
+    NSRectFillUsingOperation(dirty, NSCompositeClear);
+    if (distance <= 0) return;
+    CGFloat w = NSWidth(card), r = MIN(LMRadiusOverlay, distance / 2);
+    [NSGraphicsContext saveGraphicsState];
+    [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(0, 0, w, distance) xRadius:r yRadius:r] addClip];
+    if (quick) {
+        NSAffineTransform *translation = [NSAffineTransform transform];
+        [translation translateXBy:-NSMinX(card) yBy:-NSMinY(card)];
+        [translation concat];
+        [quick drawCard];
+    } else {
+        [history drawInRect:[self bounds] fromRect:NSZeroRect operation:NSCompositeSourceOver
+                   fraction:1 respectFlipped:YES hints:nil];
+    }
+    [NSGraphicsContext restoreGraphicsState];
+    LMPalette pal = LMPaletteCurrent();
+    BOOL ready = distance >= LMSizeDragMin;
+    CGFloat grip = ready ? LMSizeTouchTarget : LMSizeTarget;
+    NSRect bar = NSMakeRect((w - grip) / 2, distance - LMSpace2, grip, LMSpace1);
+    shellRound(NSInsetRect(bar, -1, -1), LMColorSurfaceBg());
+    shellRound(bar, LMRawColor(ready ? pal.accentText : pal.muted));
+}
+- (void)dealloc { [quick release]; [history release]; [super dealloc]; }
+@end
+
 // The layer handles pointer dispatch itself. Expose the same targets and
 // current frames to the AppKit accessibility bridge.
 @interface PanelButton : NSView {
     NSString *label;
-    BOOL pullEnabled, touchActive, touchCancelled, touchMoved;
-    int touchID;
-    NSPoint touchStart;
+    BOOL pullEnabled;
 }
 - (void)setLabel:(NSString *)value;
 - (void)setPullEnabled:(BOOL)value;
@@ -403,26 +467,6 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
 - (BOOL)isFlipped { return YES; }
 - (void)setPullEnabled:(BOOL)value { pullEnabled = value; }
 - (BOOL)lumenAcceptsMultiTouch { return pullEnabled; }
-- (void)lumenTouchDown:(int)tid point:(NSPoint)p time:(NSTimeInterval)time {
-    if (touchActive) { touchCancelled = YES; return; }
-    touchActive = YES; touchCancelled = NO; touchMoved = NO; touchID = tid; touchStart = p;
-}
-- (void)lumenTouchMoved:(int)tid point:(NSPoint)p time:(NSTimeInterval)time {
-    if (touchActive && tid == touchID && hypot(p.x - touchStart.x, p.y - touchStart.y) >= LMNavigationSlop)
-        touchMoved = YES;
-}
-- (void)lumenTouchUp:(int)tid point:(NSPoint)p time:(NSTimeInterval)time {
-    if (!touchActive || tid != touchID) return;
-    touchActive = NO;
-    if (touchCancelled) return;
-    CGFloat dx = p.x - touchStart.x, dy = p.y - touchStart.y;
-    NSPoint start = [self convertPoint:touchStart toView:[self superview]];
-    if (dy >= LMNavigationDistance / 2 && dy >= LMNavigationDominance * fabs(dx))
-        [[self superview] performSelector:@selector(pullAt:) withObject:[NSValue valueWithPoint:start]];
-    else if (!touchMoved && hypot(dx, dy) < LMNavigationSlop && NSPointInRect(p, [self bounds]))
-        [[self superview] performSelector:@selector(tapAt:) withObject:[NSValue valueWithPoint:start]];
-}
-- (void)lumenTouchCancelled { touchActive = NO; touchCancelled = YES; }
 - (void)setLabel:(NSString *)value {
     if ([label isEqual:value] || (!label && !value)) return;
     [label release];
@@ -463,7 +507,13 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
     NSMutableArray *hits, *path, *offsets, *menuColumns;
     NSString *selection, *pulsedKey, *lastCueText;
     NSMutableDictionary *icons;
-    LayerWindow *tip;
+    LayerWindow *tip, *pull;
+    PanelButton *pullButton;
+    NSPoint pullStart;
+    NSUInteger contacts;
+    BOOL pullMoved;
+    CGFloat pullDistance;
+    NSNumber *pullRequest;
     LMSpring starSpring, bellSwing, indicatorPulse, wsSlide, privReveal, activityReveal;
     NSTimeInterval animRequested;
     BOOL popup, keyboardSelection, starReady, wsSlideReady, privRevealReady, activityRevealReady;
@@ -474,6 +524,25 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
 - (void)ringBell;
 - (void)pulseIndicator:(NSString *)key;
 - (void)dismiss;
+- (void)beginPull:(PanelButton *)button at:(NSPoint)point;
+- (void)trackPull:(NSPoint)point release:(BOOL)release;
+- (void)cancelPull;
+@end
+
+@implementation PanelButton (Touch)
+- (void)lumenTouchDown:(int)tid point:(NSPoint)p time:(NSTimeInterval)time {
+    PanelView *bar = (PanelView *)[self superview];
+    [bar beginPull:self at:[self convertPoint:p toView:bar]];
+}
+- (void)lumenTouchMoved:(int)tid point:(NSPoint)p time:(NSTimeInterval)time {
+    PanelView *bar = (PanelView *)[self superview];
+    [bar trackPull:[self convertPoint:p toView:bar] release:NO];
+}
+- (void)lumenTouchUp:(int)tid point:(NSPoint)p time:(NSTimeInterval)time {
+    PanelView *bar = (PanelView *)[self superview];
+    [bar trackPull:[self convertPoint:p toView:bar] release:YES];
+}
+- (void)lumenTouchCancelled { [(PanelView *)[self superview] cancelPull]; }
 @end
 
 // Only the temporary layer owns the keyboard. The permanent bar remains
@@ -1430,7 +1499,7 @@ static NSString *panelKey(NSDictionary *item) {
     [self hover:[self hit:event]];
 }
 - (void)mouseExited:(NSEvent *)event { if (!keyboardSelection) [self select:nil]; }
-- (void)pressHit:(NSDictionary *)hit button:(int)button {
+- (void)pressHit:(NSDictionary *)hit button:(int)button pullHeight:(CGFloat)height {
     [self hideHint];
     keyboardSelection = NO;
     NSDictionary *item = [hit objectForKey:@"item"];
@@ -1445,7 +1514,8 @@ static NSString *panelKey(NSDictionary *item) {
         if (popup) [owner close];
         sendEvent([NSDictionary dictionaryWithObjectsAndKeys:@"panelIndicator", @"kind", output, @"output",
             [item objectForKey:@"key"], @"key", [NSNumber numberWithInt:button], @"button",
-            [NSNumber numberWithInt:NSMidX(r)], @"x", [NSNumber numberWithInt:36], @"y", nil]);
+            [NSNumber numberWithInt:NSMidX(r)], @"x", [NSNumber numberWithInt:36], @"y",
+            [NSNumber numberWithInt:height], @"pullHeight", nil]);
     } else if (number(item,@"disabled")) {
         return;
     } else if ([item objectForKey:@"children"]) {
@@ -1459,16 +1529,82 @@ static NSString *panelKey(NSDictionary *item) {
         if (popup) [owner close];
     }
 }
+- (void)pressHit:(NSDictionary *)hit button:(int)button {
+    [self pressHit:hit button:button pullHeight:0];
+}
 - (void)activateButton:(PanelButton *)button {
     NSRect frame = [button frame];
     [self pressHit:[self hitAt:NSMakePoint(NSMidX(frame), NSMidY(frame))] button:1];
 }
-- (void)tapAt:(NSValue *)point { [self pressHit:[self hitAt:[point pointValue]] button:1]; }
-- (void)pullAt:(NSValue *)point {
-    NSDictionary *hit = [self hitAt:[point pointValue]];
-    NSString *key = [[hit objectForKey:@"item"] objectForKey:@"key"];
-    if (([key isEqual:@"quickSettings"] || [key isEqual:@"notifications"]) &&
-        ![self indicatorOpen:key]) [self pressHit:hit button:1];
+- (void)hidePull {
+    [pullRequest release];
+    pullRequest = nil;
+    [pull close];
+    [pull release];
+    pull = nil;
+}
+- (void)cancelPull {
+    contacts = 0;
+    pullButton = nil;
+    [self hidePull];
+}
+- (void)beginPull:(PanelButton *)button at:(NSPoint)point {
+    [self hideHint];
+    if (++contacts > 1) {
+        pullButton = nil;
+        [self hidePull];
+        return;
+    }
+    pullButton = button;
+    pullStart = point;
+    pullMoved = NO;
+}
+- (void)trackPull:(NSPoint)point release:(BOOL)release {
+    if (release && contacts) --contacts;
+    if (!pullButton) return;
+    CGFloat dx = point.x - pullStart.x, dy = point.y - pullStart.y;
+    if (hypot(dx, dy) >= LMNavigationSlop) pullMoved = YES;
+    NSString *key = pullButton == bell ? @"notifications" : @"quickSettings";
+    NSDictionary *hit = [self hitAt:pullStart];
+    // A clock change or a newly arrived indicator can move the target.
+    if (![[[hit objectForKey:@"item"] objectForKey:@"key"] isEqual:key] ||
+        (pullMoved && (dy < 0 || fabs(dx) * LMNavigationDominance > MAX(dy, LMNavigationSlop)))) {
+        pullButton = nil;
+        [self hidePull];
+        return;
+    }
+    if (release) {
+        BOOL activate = pullMoved ? dy >= LMSizeDragMin && ![self indicatorOpen:key]
+                                  : NSPointInRect(point, [pullButton frame]);
+        CGFloat height = pull ? MIN(dy, NSHeight([[pull contentView] bounds])) : 0;
+        [self cancelPull];
+        if (activate) [self pressHit:hit button:1 pullHeight:height];
+        return;
+    }
+    if (!pullMoved || [self indicatorOpen:key]) return;
+    if (dy < LMNavigationSlop) {
+        [self hidePull];
+        return;
+    }
+    pullDistance = dy;
+    if (!pullRequest) {
+        static NSUInteger serial;
+        pullRequest = [[NSNumber alloc] initWithUnsignedInteger:++serial];
+        sendEvent([NSDictionary dictionaryWithObjectsAndKeys:@"panelPull", @"kind", key, @"key",
+            pullRequest, @"request", [(LayerWindow *)[self window] output], @"output",
+            [NSNumber numberWithInt:NSMidX([pullButton frame])], @"x", nil]);
+    }
+    [(PanelPull *)[pull contentView] track:dy];
+}
+- (void)receivePull:(NSDictionary *)message {
+    if (!pullButton || pull || ![pullRequest isEqual:[message objectForKey:@"request"]]) return;
+    PanelPull *view = [[PanelPull alloc] initWithSnapshot:message];
+    [view track:pullDistance];
+    pull = [[LayerWindow alloc] initOn:[message objectForKey:@"output"] view:view
+        role:@"lumenstep-panel-pull" layer:Overlay anchors:TopEdge|LeftEdge zone:-1 bottom:0];
+    NSPoint anchor = [view anchor];
+    [pull setTop:anchor.y left:anchor.x keyboardOnDemand:NO];
+    [view release];
 }
 - (void)mouseDown:(NSEvent *)event { [self pressHit:[self hit:event] button:1]; }
 - (void)rightMouseDown:(NSEvent *)event { [self pressHit:[self hit:event] button:3]; }
@@ -1524,6 +1660,7 @@ static NSString *panelKey(NSDictionary *item) {
     [self setNeedsDisplay:YES];
 }
 - (void)dealloc {
+    [self hidePull];
     [self hideHint];
     [selection release];
     [pulsedKey release];
@@ -1889,6 +2026,7 @@ static NSInteger panelIndex(NSArray *items, NSString *key) {
 }
 - (void)close {
     [self hideHints];
+    for (LayerWindow *bar in [bars allValues]) [(PanelView *)[bar contentView] cancelPull];
     if (!popup) return;
     [(PanelView *)[popup contentView] dismiss];
     [popup setKeyboardActive:NO];
@@ -1938,6 +2076,10 @@ static NSInteger panelIndex(NSArray *items, NSString *key) {
     }
 }
 - (void)receive:(NSDictionary *)message {
+    if ([[message objectForKey:@"kind"] isEqual:@"panelPull"]) {
+        [[self barForOutput:[message objectForKey:@"output"]] receivePull:message];
+        return;
+    }
     if ([[message objectForKey:@"kind"] isEqual:@"panelReveal"]) {
         if (popup || number(message, @"epoch") != number(model, @"epoch")) return;
         [self open:nil on:[message objectForKey:@"output"]];

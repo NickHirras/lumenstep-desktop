@@ -561,6 +561,22 @@ class Notifications(Store):
             if act is not None:
                 act.sync_appearance()
 
+    def pull_header(self, monitor):
+        # Reuse the actual heading and Do Not Disturb controls. Leave the
+        # message list, focus, cues and backdrop alone until the finger lifts.
+        from native_layers import png
+        preview = History(self, monitor, preview=True)
+        try:
+            w = preview.window
+            width, height = w.get_allocated_width(), w.get_allocated_height()
+            scale = monitor.get_scale_factor()
+            image = cairo.ImageSurface(cairo.FORMAT_ARGB32, width * scale, height * scale)
+            image.set_device_scale(scale, scale)
+            w.draw(cairo.Context(image))
+            return png(image), width, height
+        finally:
+            preview.close()
+
     def open_cue(self, monitor=None):
         entry = self.cue[0] if self.cue else None
         monitor = monitor or (self.cue[1] if self.cue else None)
@@ -571,7 +587,7 @@ class Notifications(Store):
             return
         self.toggle(monitor, focus_entry=entry)
 
-    def toggle(self, monitor=None, *, focus_activities=False, focus_entry=None):
+    def toggle(self, monitor=None, *, focus_activities=False, focus_entry=None, pulled=False):
         if self.history:
             if focus_activities and getattr(self.history, 'activity_rows', None):
                 self.history.set_activities_open(True)
@@ -585,7 +601,7 @@ class Notifications(Store):
         self.stop_cue()
         if self.desktop.layers:
             self.desktop.layers.send('panelDismiss')
-        self.history = History(self, monitor, focus_activities=focus_activities, focus_entry=focus_entry)
+        self.history = History(self, monitor, focus_activities=focus_activities, focus_entry=focus_entry, pulled=pulled)
         self._watch_visibility()
         act = _activities_controller(self.desktop)
         if act is not None:
@@ -1290,7 +1306,8 @@ class ActivityRow:
 
 class History:
     """Snapshot grouping and focus stay put until the reader asks to refresh."""
-    def __init__(self, store, monitor, *, focus_activities=False, focus_entry=None):
+    def __init__(self, store, monitor, *, focus_activities=False, focus_entry=None, preview=False, pulled=False):
+        self.pulled = pulled
         self.store, self.monitor = store, monitor
         self.redacted = store.hidden('history')
         self.rows = []
@@ -1314,46 +1331,18 @@ class History:
         self._open_alpha = Spring(1.0 if reduced_motion() else 0.0, EFFECTS_DEFAULT, quantum=0.008)
         self._closing = False
 
-        # Transparent click-outside backdrop placed immediately behind the card.
-        bd = self.backdrop = Gtk.Window()
-        bd.set_title('Notifications Backdrop')
-        bd.set_name('history-backdrop')
-        if bd_visual := bd.get_screen().get_rgba_visual():
-            bd.set_visual(bd_visual)
-        Layer.init_for_window(bd)
-        Layer.set_namespace(bd, 'lumenstep-notifications-backdrop')
-        Layer.set_monitor(bd, monitor)
-        Layer.set_layer(bd, Layer.Layer.OVERLAY)
-        Layer.set_keyboard_mode(bd, Layer.KeyboardMode.NONE)
-        Layer.set_exclusive_zone(bd, -1)
-        for edge in (Layer.Edge.LEFT, Layer.Edge.RIGHT, Layer.Edge.TOP, Layer.Edge.BOTTOM):
-            Layer.set_anchor(bd, edge, True)
-        bd.set_app_paintable(True)
-        bd.connect('draw', self._draw_backdrop)
-        backdrop_hit = Gtk.EventBox()
-        backdrop_hit.set_visible_window(False)
-        backdrop_hit.connect('button-press-event', lambda *_: store.hide() or True)
-        bd.add(backdrop_hit)
-        bd.show_all()
-
+        self.backdrop = None
         geom = monitor.get_geometry()
         card_width = min(POLICY['listWidth'], max(280, geom.width - 2 * GAP))
-        w = self.window = Gtk.Window()
+        w = self.window = Gtk.OffscreenWindow() if preview else Gtk.Window()
         w.set_title('Notifications')
         w.set_name('history')
         w.set_resizable(False)
         visual = w.get_screen().get_rgba_visual()
         if visual:
             w.set_visual(visual)
-        Layer.init_for_window(w)
-        Layer.set_namespace(w, 'lumenstep-notifications')
-        Layer.set_monitor(w, monitor)
-        Layer.set_layer(w, Layer.Layer.OVERLAY)
-        Layer.set_keyboard_mode(w, Layer.KeyboardMode.EXCLUSIVE)
-        Layer.set_exclusive_zone(w, 0)
-        for edge in (Layer.Edge.RIGHT, Layer.Edge.TOP):
-            Layer.set_anchor(w, edge, True)
-            Layer.set_margin(w, edge, GAP)
+        if not preview:
+            self._map_layers(w, store, monitor)
         w.set_size_request(card_width, -1)
         w.connect('key-press-event', self.key)
         self.root = root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=GAP)
@@ -1405,6 +1394,9 @@ class History:
         tools.pack_start(dnd_label_hit, True, True, 0)
         tools.add(self.dnd)
         root.pack_start(tools, False, False, 0)
+        if preview:
+            w.show_all()
+            return
 
         self.error = label('', 'muted', True)
         self.error.set_no_show_all(True)
@@ -1471,6 +1463,39 @@ class History:
         self._start_entrance()
         self.snapshot()
 
+    def _map_layers(self, w, store, monitor):
+        # Transparent click-outside backdrop placed immediately behind the card.
+        bd = self.backdrop = Gtk.Window()
+        bd.set_title('Notifications Backdrop')
+        bd.set_name('history-backdrop')
+        if bd_visual := bd.get_screen().get_rgba_visual():
+            bd.set_visual(bd_visual)
+        Layer.init_for_window(bd)
+        Layer.set_namespace(bd, 'lumenstep-notifications-backdrop')
+        Layer.set_monitor(bd, monitor)
+        Layer.set_layer(bd, Layer.Layer.OVERLAY)
+        Layer.set_keyboard_mode(bd, Layer.KeyboardMode.NONE)
+        Layer.set_exclusive_zone(bd, -1)
+        for edge in (Layer.Edge.LEFT, Layer.Edge.RIGHT, Layer.Edge.TOP, Layer.Edge.BOTTOM):
+            Layer.set_anchor(bd, edge, True)
+        bd.set_app_paintable(True)
+        bd.connect('draw', self._draw_backdrop)
+        backdrop_hit = Gtk.EventBox()
+        backdrop_hit.set_visible_window(False)
+        backdrop_hit.connect('button-press-event', lambda *_: store.hide() or True)
+        bd.add(backdrop_hit)
+        bd.show_all()
+
+        Layer.init_for_window(w)
+        Layer.set_namespace(w, 'lumenstep-notifications')
+        Layer.set_monitor(w, monitor)
+        Layer.set_layer(w, Layer.Layer.OVERLAY)
+        Layer.set_keyboard_mode(w, Layer.KeyboardMode.EXCLUSIVE)
+        Layer.set_exclusive_zone(w, 0)
+        for edge in (Layer.Edge.RIGHT, Layer.Edge.TOP):
+            Layer.set_anchor(w, edge, True)
+            Layer.set_margin(w, edge, GAP)
+
     @staticmethod
     def _draw_backdrop(_widget, cr):
         cr.set_operator(cairo.OPERATOR_SOURCE)
@@ -1479,7 +1504,7 @@ class History:
         return True
 
     def _start_entrance(self):
-        if reduced_motion():
+        if self.pulled or reduced_motion():
             Gtk.Widget.set_opacity(self.root, 1.0)
             return
         self._open_alpha.value = 0.0

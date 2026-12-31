@@ -517,14 +517,34 @@ class NativePanel:
 
     def dispatch(self, message):
         kind = message['kind']
-        if kind == 'panelGap':
+        if kind == 'panelPull':
+            # One snapshot per gesture. Tracking, cancellation and stale
+            # replies stay in the renderer, off the service's event queue.
+            output = message['output']
+            if output not in self.layers.sizes:
+                return
+            width, height = self.layers.sizes[output]
+            target = dict(output=output, request=message['request'], screenWidth=width)
+            if message['key'] == 'quickSettings':
+                qs = self.desktop.settings.quick_settings
+                if not qs.is_open():
+                    model = qs.popover_state()
+                    model.update(reducedMotion=True, x=message['x'], screenHeight=height)
+                    self.layers.send('panelPull', **target, **model)
+            elif message['key'] == 'notifications':
+                monitor = self.desktop.monitor_for_output(output)
+                if monitor and not self.desktop.notifications.history:
+                    data, w, h = self.desktop.notifications.pull_header(monitor)
+                    self.layers.send('panelPull', data, width=w, height=h, **target)
+        elif kind == 'panelGap':
             monitor = self.desktop.switcher._resolve_monitor(message['output'])[0]
             if monitor:
                 self.desktop.notifications.gaps[monitor] = message['width']
         elif kind == 'panelIndicator' and message['key'] == 'quickSettings':
             qs_ctrl = getattr(getattr(self.desktop, 'settings', None), 'quick_settings', None)
             if message['button'] == 1 and getattr(qs_ctrl, '_is_quick_settings', False) is True:
-                qs_ctrl.toggle_native(self.layers, message['output'], message['x'])
+                qs_ctrl.toggle_native(self.layers, message['output'], message['x'],
+                                      pull_height=message.get('pullHeight', 0))
             elif message['button'] == 3:
                 if getattr(qs_ctrl, '_is_quick_settings', False) is True:
                     qs_ctrl.hide()
@@ -543,7 +563,7 @@ class NativePanel:
                 elif message['key'] == 'notificationCue':
                     self.desktop.notifications.open_cue(monitor)
                 else:
-                    self.desktop.notifications.toggle(monitor)
+                    self.desktop.notifications.toggle(monitor, pulled=bool(message.get('pullHeight')))
         elif kind == 'panelIndicator' and message['key'] == 'osk':
             osk_ctrl = getattr(self.desktop, 'osk', None)
             if osk_ctrl is not None and message['button'] == 1:

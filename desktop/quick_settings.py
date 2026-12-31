@@ -1133,7 +1133,8 @@ class QuickSettingsControls:
                 layers.send('quickSettingsControls', present=False, serial=self.serial)
                 layers.panel.redraw()
 
-    def toggle_native(self, layers, output: str, anchor_x: int, *, view: str = 'main') -> None:
+    def toggle_native(self, layers, output: str, anchor_x: int, *, view: str = 'main',
+                      pull_height: int = 0) -> None:
         if self.native_output == output and (view == 'main' or self.view == view):
             self.hide()
             return
@@ -1145,7 +1146,7 @@ class QuickSettingsControls:
         self.forward_view = ''
         self.selected_edit_tile = ''
         self._on_open_view(self.view)
-        self._send_native(present=True)
+        self._send_native(present=True, pull_height=pull_height)
         layers.panel.redraw()
 
     def _on_open_view(self, view: str) -> None:
@@ -1181,7 +1182,7 @@ class QuickSettingsControls:
         if self.native_output is not None:
             self._send_native(present=True)
 
-    def _send_native(self, present: bool = True) -> None:
+    def _send_native(self, present: bool = True, *, pull_height: int = 0) -> None:
         layers = self._layers()
         if layers is None:
             return
@@ -1194,6 +1195,7 @@ class QuickSettingsControls:
             serial=self.serial,
             output=self.native_output,
             x=self.native_anchor,
+            pullHeight=pull_height,
             **payload,
         )
 

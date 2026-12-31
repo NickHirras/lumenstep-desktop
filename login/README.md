@@ -156,7 +156,7 @@ In the normal installed session, open **System Settings → Input Devices**. A t
 
 * Swipe right or left on the bottom center handle to switch windows. Swipe up to show the desktop and again to open All Apps. Tap the handle or swipe up, pause and lift to open Overview.
 * Swipe inward from the left screen edge for Back or the right for Forward in supported native apps. Back hides the keyboard first. For Back on both sides, turn on **Input Devices → Touchscreen → Go Back from either screen edge**.
-* Pull down from the status icons for Quick Settings or from the bell for Notifications.
+* Pull down from the status icons for Quick Settings or from the bell for Notifications. Lift when the grip widens to open the card, or slide back up to cancel. Tapping still opens either card.
 * Drag the divider between tiled windows to resize them. Double-tap it to swap their places.
 
 **Keyboard Shortcuts…** on the Keyboard tab lets you change the desktop commands listed there. Choose the current shortcut, or **Add Alternate…** to keep it. Press the combination and review it before saving. For window placement, workspaces and other desktop commands, use **Super** with optional **Ctrl**, **Alt** or **Shift**, or use **Ctrl+Shift**, **Ctrl+Alt** or **Ctrl+Alt+Shift**. Add a letter, number, arrow, F1 through F12 or common punctuation. Lock Screen, Alt+Tab, keyboard layout switching and virtual terminal keys remain reserved. Existing desktop keys such as **Print** and **Alt+D** can also be reassigned or removed. The recorder sees the keys after any device remapping. **Esc** cancels. **Tab** moves to options, including **Remove** and **Restore Default**. Removing the primary promotes its alternate.

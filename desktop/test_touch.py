@@ -1133,46 +1133,126 @@ def main():
     def panel_pull():
         qs = desktop.settings.quick_settings
         alerts = desktop.notifications
+        if (os.getenv('LUMEN_TEST_APPEARANCE') == 'dark'
+                and desktop.settings.appearance.effective_scheme() != 'dark'):
+            desktop.toggle_scheme()
+            pump(.6)
 
-        def contact(x, distance, sideways=0):
+        # Clock text, transient indicators and the keyboard move both targets.
+        gi.require_version('Atspi', '2.0')
+        from gi.repository import Atspi
+        Atspi.init()
+        targets = {}
+
+        def children(node):
+            return (node.get_child_at_index(i) for i in range(node.get_child_count()))
+
+        def locate():
+            for app in children(Atspi.get_desktop(0)):
+                if app.get_name() != 'LumenShell':
+                    continue
+                app.clear_cache()
+                stack = [app]
+                while stack:
+                    node = stack.pop()
+                    name = (node.get_name() or '').split(',')[0]
+                    if name in ('Quick Settings', 'Notifications'):
+                        box = node.get_extents(Atspi.CoordType.WINDOW)
+                        if box.width > 0:
+                            targets[name] = box.x + box.width // 2
+                    stack.extend(children(node))
+            return len(targets) == 2
+
+        pump(5, locate, 'the status pill and bell in the accessibility tree')
+        quick, bell = targets['Quick Settings'], targets['Notifications']
+        print('Panel targets', targets, flush=True)
+        # Let the initial wallpaper replace the plain start-up background.
+        pump(1)
+        crop = (WIDTH - 480, 36, WIDTH, 270)
+        before = capture('panel-before').crop(crop)
+
+        def closed():
+            return not qs.is_open() and not alerts.history
+
+        def preview(name, distance):
+            pump(.25)
+            assert closed(), f'{name}: activated before release'
+            image = capture(name).crop(crop)
+            bounds = ImageChops.difference(image, before).getbbox()
+            if distance:
+                assert bounds and abs(bounds[3] - bounds[1] - distance) <= 2, (name, bounds)
+            else:
+                assert not bounds, (name, bounds)
+            return image
+
+        def check(name, x, other, opened, hide):
             finger('down', x, 18)
-            pump(.1)
-            finger('move', x + sideways, 18 + distance)
-            pump(.1)
-            screen.send(b'up 0')
+            finger('move', x, 18 + 32)
+            partial = preview(name + '-short', 32)
+            finger('move', x, 18 + 92)
+            revealed = preview(name + '-tracking', 92)
+            finger('move', x, 18 + 32)
+            back = preview(name + '-reverse', 32)
+            assert back.tobytes() == partial.tobytes(), f'{name}: reversal left old content behind'
+            finger('up')
+            preview(name + '-cancelled', 0)
+
+            # Release back on the original button before the service
+            # necessarily replies. A late snapshot must stay dismissed.
+            finger('down', x, 18)
+            finger('move', x, 18 + 65)
+            finger('move', x, 18)
+            finger('up')
+            preview(name + '-returned', 0)
+
+            finger('down', x, 18)
+            finger('move', x + 80, 18 + 44)
+            finger('move', x, 18 + 80)
+            finger('up')
+            preview(name + '-sideways', 0)
+
+            finger('down', x, 18)
+            finger('move', x, 18 + 80)
+            pump(.2)
+            finger('down', other, 18, touch_id=1)
+            finger('up')
+            finger('up', touch_id=1)
+            preview(name + '-second-finger', 0)
+
+            finger('down', x, 18)
+            finger('move', x, 18 + 80)
+            pump(.2)
+            screen.send(b'cancel 0')
+            preview(name + '-interrupted', 0)
+
+            finger('down', x, 18)
+            finger('move', x, 18 + 92)
+            pump(.2)
+            assert closed()
+            finger('up')
+            pump(3, opened, name + ' on release')
+            pump(.5)
+            result = capture('panel-' + name).crop(crop)
+            # Compare the actual header, away from shadows, corners and the grip.
+            header = (120, 16, 430, 75)
+            diff = ImageChops.difference(revealed.crop(header), result.crop(header)).convert('L')
+            assert sum(diff.histogram()[24:]) < 500, f'{name}: preview does not match open controls'
+            hide()
+            pump(.5)
+            tap(x, 18)
+            assert opened(), f'{name}: a tap did not open the panel'
+            hide()
             pump(.5)
 
-        capture('panel-before')
-        contact(WIDTH - 232, 70)
-        assert qs.is_open(), 'pull did not open Quick Settings'
-        capture('panel-quick-settings')
-        qs.hide()
-        pump(.5)
-        contact(WIDTH - 232, 20)
-        assert not qs.is_open(), 'short pull opened Quick Settings'
-        contact(WIDTH - 232, 70, 100)
-        assert not qs.is_open(), 'sideways movement opened Quick Settings'
-        finger('down', WIDTH - 232, 18)
-        finger('move', WIDTH - 232, 88)
-        finger('move', WIDTH - 232, 18)
-        screen.send(b'up 0')
-        pump(.5)
-        assert not qs.is_open(), 'pulling back activated a tap'
-        finger('down', WIDTH - 232, 18)
-        finger('down', WIDTH - 230, 18, touch_id=1)
-        finger('move', WIDTH - 232, 88)
-        screen.send(b'up 0')
-        screen.send(b'up 1')
-        pump(.5)
-        assert not qs.is_open(), 'second finger did not cancel the pull'
-        contact(WIDTH - 232, 0)
-        assert qs.is_open(), 'tap did not open Quick Settings'
-        qs.hide()
-        pump(.5)
-        contact(WIDTH - 334, 70)
-        assert alerts.history, 'pull did not open Notifications'
-        capture('panel-notifications')
-        print('Panel: pulls, short and sideways cancellation, and tap', flush=True)
+        check('quick-settings', quick, bell, qs.is_open, qs.hide)
+        check('notifications', bell, quick, lambda: alerts.history, alerts.hide)
+        with subprocess.Popen([sys.executable, '/desktop/pointer.py'], stdin=subprocess.PIPE, text=True) as pointer:
+            print(f'{round(quick * 1600 / WIDTH)} 20\ndown\nup', file=pointer.stdin, flush=True)
+            pump(3, qs.is_open, 'Quick Settings by pointer')
+            pump(.4)  # Wait for the new layer to receive keyboard focus.
+            subprocess.run(['wtype', '-k', 'Escape'], check=True)
+            pump(3, closed, 'Escape to dismiss Quick Settings')
+        print('Panel: progressive reveal, reversal, cancellation, tap, pointer and Escape', flush=True)
 
     if sys.argv[2] in ('editor-selection', 'editor-numbered', 'nav-files',
                        'tablet-edges', 'tablet-handle', 'tablet-dock', 'menus', 'panel'):
