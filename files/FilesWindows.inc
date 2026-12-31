@@ -177,6 +177,9 @@
         [self addZoomCommandsToMenu:menu];
         [menu addItem:[NSMenuItem separatorItem]];
     }
+    id previewsItem = [menu addItemWithTitle:@"Show Icon Previews" action:@selector(toggleIconPreviews:) keyEquivalent:@""];
+    [previewsItem setTarget:self];
+    [previewsItem setState:showIconPreviews ? NSOnState : NSOffState];
     [[menu addItemWithTitle:@"Refresh" action:@selector(reloadFolder:) keyEquivalent:@"r"] setTarget:self];
     BOOL inspOpen = [self docksInspector] ? inspectorVisible : compactInspector;
     [[menu addItemWithTitle:inspOpen ? @"Hide Inspector" : @"Show Inspector" action:@selector(toggleInspector:) keyEquivalent:@"i"] setTarget:self];
@@ -818,6 +821,7 @@ static NSSize filesMinimumWindowSize(void)
         [view->favoritePaths release];
         view->favoritePaths = [source->favoritePaths retain];
         view->showHidden = source->showHidden;
+        view->showIconPreviews = source->showIconPreviews;
         view->inspectorVisible = source->inspectorVisible;
         view->sidebarPrefs = source->sidebarPrefs;
         [view refresh];

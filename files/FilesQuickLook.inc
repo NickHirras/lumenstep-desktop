@@ -1022,6 +1022,7 @@ static void lumenCleanupQuickLookTempDir(void)
     BOOL rtfMode;
     BOOL mediaMode;
     BOOL pictureMode, pictureFit, gestureFit, zoomGesture;
+    NSInteger pdfPageCount;
     CGFloat contentZoom, pictureFloor, gestureScale;
     NSPoint gestureOrigin, gesturePointer, gesturePage;
     LMTextAnchor gestureText;
@@ -1408,8 +1409,13 @@ static void lumenCleanupQuickLookTempDir(void)
     } else if (image && [image size].width > 0 && [image size].height > 0) {
         NSSize sz = [image size];
         pictureMode = YES;
-        meta = [NSString stringWithFormat:@"%@  ·  %.0f × %.0f  ·  %@",
-            kind(node), sz.width, sz.height, sizeDesc];
+        if (isPDFExtension(ext) && pdfPageCount > 0) {
+            meta = [NSString stringWithFormat:@"%@  ·  %ld %@  ·  %@",
+                kind(node), (long)pdfPageCount, pdfPageCount == 1 ? @"page" : @"pages", sizeDesc];
+        } else {
+            meta = [NSString stringWithFormat:@"%@  ·  %.0f × %.0f  ·  %@",
+                kind(node), sz.width, sz.height, sizeDesc];
+        }
         [textScroll setHidden:YES];
     } else {
         NSData *data = readBoundedNodeData(node, 1024 * 1024);

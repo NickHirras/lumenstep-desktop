@@ -22,7 +22,7 @@ shell=nftables, iproute2, pkexec, libjson-glib-1.0-0, bubblewrap, python3, pytho
 runtime=desktop-file-utils, shared-mime-info, libglib2.0-0t64, hicolor-icon-theme, gnustep-back0.32-cairo, libharfbuzz0b, libunistring5, fonts-noto-color-emoji, libdbusmenu-glib4, libatk-bridge2.0-0t64, libatk1.0-0t64, at-spi2-core
 theme=fonts-inter, fonts-dejavu-core, fonts-liberation2
 calendar=curl, ca-certificates
-files=gvfs-backends, gvfs-fuse, openssh-client, libarchive13t64, libarchive-tools, libglib2.0-bin, libmd4c0, libgstreamer1.0-0, libgstreamer-plugins-base1.0-0, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-libav
+files=gvfs-backends, gvfs-fuse, openssh-client, libarchive13t64, libarchive-tools, libglib2.0-bin, libmd4c0, libpoppler-glib8t64, libcairo2, libgdk-pixbuf-2.0-0, librsvg2-common, libjpeg-turbo8, libpng16-16t64, libgstreamer1.0-0, libgstreamer-plugins-base1.0-0, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-libav
 mail=libpoppler-glib8t64, libcairo2, bubblewrap, weasyprint, python3-pil, python3-html5lib, python3-tinycss2, ca-certificates, xdg-utils
 # Keep the Flatpak bindings available even on lean installs so installing
 # the flatpak package from Store is enough to turn on that source.

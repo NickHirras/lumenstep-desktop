@@ -147,7 +147,32 @@ static NSString *extension(FSNode *node)
 
 static BOOL isImageExtension(NSString *ext)
 {
-    return [[NSArray arrayWithObjects:@"png", @"jpg", @"jpeg", @"gif", @"tif", @"tiff", @"bmp", @"ico", @"icns", nil]
+    return [[NSArray arrayWithObjects:@"png", @"jpg", @"jpeg", @"gif", @"webp", @"tif", @"tiff", @"bmp", @"ico", @"icns", nil]
+            containsObject:ext];
+}
+
+static BOOL isSVGExtension(NSString *ext)
+{
+    return [ext isEqual:@"svg"] || [ext isEqual:@"svgz"];
+}
+
+static BOOL isPDFExtension(NSString *ext)
+{
+    return [ext isEqual:@"pdf"];
+}
+
+static BOOL isOfficeOrEbookExtension(NSString *ext)
+{
+    return [[NSArray arrayWithObjects:@"docx", @"pptx", @"xlsx", @"odt", @"odp", @"ods", @"epub", nil]
+            containsObject:ext];
+}
+
+static BOOL isThumbnailTextExtension(NSString *ext)
+{
+    return [[NSArray arrayWithObjects:@"txt", @"md", @"markdown", @"mdown", @"mkd", @"rtf",
+             @"m", @"h", @"c", @"cpp", @"cc", @"hpp", @"py", @"sh", @"json", @"plist", @"xml",
+             @"html", @"htm", @"css", @"js", @"ts", @"tsx", @"jsx", @"rs", @"go", @"rb",
+             @"java", @"sql", @"toml", @"csv", @"yml", @"yaml", @"ini", @"cfg", @"conf", @"log", nil]
             containsObject:ext];
 }
 

@@ -562,6 +562,7 @@ static void lumenEndWidgetDrag(void)
 #import "FilesTransfer.inc"
 #import "FilesActivity.inc"
 #import "FilesMedia.inc"
+#import "FilesThumbnails.inc"
 #import "FilesMarkdown.inc"
 #import "FilesQuickLook.inc"
 #include <fcntl.h>
@@ -996,6 +997,7 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
     CGFloat inspectorProgress;
     BOOL showTabBar;
     BOOL showHidden;
+    BOOL showIconPreviews;
     BOOL restoreTabs;
     BOOL restoredInitialTabs;
     CGFloat separateTabHeight;
@@ -1022,6 +1024,7 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
     NSTimer *driveTimer;
     NSTimer *continuityTimer;
     NSImage *thumbnail;
+    NSInteger pdfPageCount;
     NSUInteger pictureIndex;        // where the last selection was, and which way it went
     BOOL picturesBackward;
     NSString *textSnippet;
@@ -1333,6 +1336,7 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
 - (BOOL)presentCollisionFor:(FilesTransfer *)item kind:(FilesDecision)kind;
 - (void)deleteSelectedPermanently:(id)sender;
 - (void)toggleHiddenFiles:(id)sender;
+- (void)toggleIconPreviews:(id)sender;
 - (void)toggleRestoreTabs:(id)sender;
 - (void)persistState;
 - (void)selectAll:(id)sender;
@@ -2051,6 +2055,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     [defaults setBool:inspectorVisible forKey:@"LumenFilesInspectorVisible"];
     [defaults setBool:showTabBar forKey:@"LumenFilesShowTabBar"];
     [defaults setBool:showHidden forKey:@"LumenFilesShowHidden"];
+    [defaults setBool:showIconPreviews forKey:@"LumenFilesShowIconPreviews"];
     [defaults setBool:restoreTabs forKey:@"LumenFilesRestoreTabs"];
     [defaults setInteger:(NSInteger)gFilesDefaultViewMode forKey:@"LumenFilesViewMode"];
     [defaults setInteger:(NSInteger)gFilesDefaultSortKey forKey:@"LumenFilesSortKey"];
@@ -2103,6 +2108,9 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     }
     if ([defaults objectForKey:@"LumenFilesShowHidden"] != nil) {
         showHidden = [defaults boolForKey:@"LumenFilesShowHidden"];
+    }
+    if ([defaults objectForKey:@"LumenFilesShowIconPreviews"] != nil) {
+        showIconPreviews = [defaults boolForKey:@"LumenFilesShowIconPreviews"];
     }
 
     lumenEnsureFolderViewsLoaded(YES);
@@ -2305,6 +2313,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     inspectorVisible = YES;
     showTabBar = NO;
     showHidden = NO;
+    showIconPreviews = YES;
     restoreTabs = NO;
     favoritePaths = [NSMutableArray new];
     sidebarRowMotions = [NSMutableDictionary new];
@@ -2314,6 +2323,10 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         name:@"FilesFavoritesChanged" object:nil];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(volumesChanged:)
         name:@"FilesVolumesChanged" object:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(thumbnailsDidUpdate:)
+        name:FilesThumbnailsDidUpdateNotification object:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(iconPreviewsSettingChanged:)
+        name:@"FilesIconPreviewsChanged" object:nil];
     collection = [LMSelection new];
     [FilesActivity shared];
     tabs = [[NSMutableArray alloc] initWithObjects:
@@ -2615,6 +2628,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 - (void)dealloc
 {
     [self teardownDirectoryWatches];
+    [[FilesThumbnailManager shared] cancelOwner:self];
     [gridGestureTab release];
     [gridGesturePath release];
     [gridGestureKey release];
@@ -2809,6 +2823,19 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     FilesTab *tab = [self activeTab];
     SortContext sc = { tab ? tab->sortKey : SortByName, tab ? tab->sortAscending : YES };
     return [visible sortedArrayUsingFunction:compareNodes context:&sc];
+}
+
+- (NSUInteger)visibleSubnodeCountOfPath:(NSString *)dirPath
+{
+    NSUInteger count = 0;
+    int inside = -1;
+    for (FSNode *node in [self rawSubnodesOfPath:dirPath]) {
+        if ([node isLink] || (!showHidden && [[node name] hasPrefix:@"."])) continue;
+        if (inside < 0) inside = isStrictlyInsideRoot([node path]);
+        if (!inside) break;
+        count++;
+    }
+    return count;
 }
 
 - (void)collectRecursiveMatchesInPath:(NSString *)dirPath query:(NSString *)query into:(NSMutableArray *)results depth:(int)depth
@@ -3070,6 +3097,7 @@ static BOOL filesIsCastableExtension(NSString *ext, BOOL *outRequireVideo, NSStr
     // A read of ours still out on the volume would keep it in use. Give them
     // up, and give a slow drive a few seconds to hand back the ones under way.
     [[LMDisk shared] cancelUnder:root];
+    [[FilesThumbnailManager shared] cancelUnder:root];
     if (!ejecting) ejecting = [NSMutableDictionary new];
     [ejecting setObject:[NSNull null] forKey:name];
     [self showStatus:[NSString stringWithFormat:networkVolume(name) ? @"Disconnecting %@…" : @"Ejecting %@…", name]];
@@ -3681,6 +3709,32 @@ static BOOL filesIsCastableExtension(NSString *ext, BOOL *outRequireVideo, NSStr
     [self setNeedsDisplay:YES];
 }
 
+- (NSImage *)quickLookImageForNode:(FSNode *)target pdfPages:(NSInteger *)outPages
+{
+    if (outPages) *outPages = 0;
+    if (!target || [target isDirectory]) return nil;
+    NSString *ext = extension(target);
+    if (isImageExtension(ext)) {
+        NSImage *img = (selection && [[target path] isEqual:[selection path]]) ? thumbnail : nil;
+        return img ?: readNodePicture(target, FilesPictureLimit);
+    }
+    if (isPDFExtension(ext)) {
+        if (selection && [[target path] isEqual:[selection path]] && thumbnail && pdfPageCount > 0) {
+            if (outPages) *outPages = pdfPageCount;
+            // Re-render at higher Quick Look resolution from cached bounded bytes
+        }
+        NSData *data = readBoundedNodeData(target, FilesPictureLimit);
+        if (data) return filesRenderPDFPreviewData(data, 1024, outPages);
+        return nil;
+    }
+    if (isSVGExtension(ext)) {
+        NSData *data = readBoundedNodeData(target, FilesThumbSVGLimit);
+        if (data) return filesRenderSVGPreviewData(data, 1024);
+        return nil;
+    }
+    return nil;
+}
+
 - (void)updateQuickLookIfVisible
 {
     if (!previewWindow || ![previewWindow isVisible]) return;
@@ -3690,13 +3744,9 @@ static BOOL filesIsCastableExtension(NSString *ext, BOOL *outRequireVideo, NSStr
     NSArray *children = [target isDirectory]
         ? [self sortedSubnodesOfPath:[target path]]
         : ([target isArchive] ? [self sortedSubnodesOfPath:LMArchiveVirtualRootPath([target path])] : nil);
-    NSImage *img = nil;
-    if (![target isDirectory] && isImageExtension(extension(target))) {
-        img = (selection && [target isEqual:selection]) ? thumbnail : nil;
-        if (!img) {
-            img = readNodePicture(target, FilesPictureLimit);
-        }
-    }
+    NSInteger qlPages = 0;
+    NSImage *img = [self quickLookImageForNode:target pdfPages:&qlPages];
+    previewWindow->pdfPageCount = qlPages;
     [previewWindow displayNode:target image:img folderChildren:children];
 }
 
@@ -3749,6 +3799,7 @@ static BOOL filesIsCastableExtension(NSString *ext, BOOL *outRequireVideo, NSStr
         return;
     }
     [thumbnail release]; thumbnail = nil;
+    pdfPageCount = 0;
     [textSnippet release]; textSnippet = nil;
     textLineCount = 0;
     filesPreviewPending = NO;
@@ -3766,6 +3817,12 @@ static BOOL filesIsCastableExtension(NSString *ext, BOOL *outRequireVideo, NSStr
             // Space or Open explicitly requests the file.
         } else if (![node isDirectory] && isImageExtension(ext)) {
             thumbnail = [readNodePicture(node, FilesPictureLimit) retain];
+        } else if (![node isDirectory] && isPDFExtension(ext)) {
+            NSData *pdfData = readBoundedNodeData(node, FilesPictureLimit);
+            if (pdfData) thumbnail = [filesRenderPDFPreviewData(pdfData, 512, &pdfPageCount) retain];
+        } else if (![node isDirectory] && isSVGExtension(ext)) {
+            NSData *svgData = readBoundedNodeData(node, FilesThumbSVGLimit);
+            if (svgData) thumbnail = [filesRenderSVGPreviewData(svgData, 512) retain];
         } else if (![node isDirectory] && isMediaExtension(ext) && ![node isVirtualArchiveEntry]) {
             if (!(previewWindow && [previewWindow isVisible])) {
                 lumenStartMediaProbeAsync([node path], isVideoExtension(ext), mediaProbeGeneration, self);
@@ -4215,21 +4272,18 @@ static BOOL filesIsCastableExtension(NSString *ext, BOOL *outRequireVideo, NSStr
     NSArray *children = [target isDirectory]
         ? [self sortedSubnodesOfPath:[target path]]
         : ([target isArchive] ? [self sortedSubnodesOfPath:LMArchiveVirtualRootPath([target path])] : nil);
-    NSImage *img = nil;
-    if (![target isDirectory] && isImageExtension(extension(target))) {
-        img = (selection && [[target path] isEqual:[selection path]]) ? thumbnail : nil;
-        if (!img) {
-            img = readNodePicture(target, FilesPictureLimit);
-        }
-    }
+    NSInteger qlPages = 0;
+    NSImage *img = [self quickLookImageForNode:target pdfPages:&qlPages];
 
     if (previewWindow && [previewWindow isVisible]) {
+        previewWindow->pdfPageCount = qlPages;
         [previewWindow displayNode:target image:img folderChildren:children];
         [previewWindow makeKeyAndOrderFront:self];
     } else {
         [previewWindow close];
         [previewWindow release];
         previewWindow = [[LumenQuickLookWindow alloc] initWithOwner:self];
+        previewWindow->pdfPageCount = qlPages;
         [previewWindow displayNode:target image:img folderChildren:children];
         [previewWindow center];
         [previewWindow makeKeyAndOrderFront:self];
@@ -4853,6 +4907,8 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
     [NSGraphicsContext saveGraphicsState];
     NSRectClip(NSMakeRect(startX, top, bw, bodyH));
 
+    NSMutableArray *thumbReqs = showIconPreviews ? [NSMutableArray array] : nil;
+
     for (NSUInteger c = 0; c < [colPaths count]; c++) {
         NSString *dirPath = [colPaths objectAtIndex:c];
         CGFloat colX = startX + c * colW - scrollX;
@@ -4910,7 +4966,13 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
         for (NSUInteger i = 0; i < [colNodes count]; i++) {
             FSNode *node = [colNodes objectAtIndex:i];
             NSRect rowR = NSMakeRect(colX + 6, rowYStart + i * 34 - colOff, MAX(32, colW - 13 - colBarW), 31);
-            if (NSMaxY(rowR) <= top + 29 || NSMinY(rowR) >= top + bodyH) continue;
+            if (NSMaxY(rowR) <= top + 29 || NSMinY(rowR) >= top + bodyH) {
+                if (thumbReqs && NSMinY(rowR) >= top + bodyH && NSMinY(rowR) < top + bodyH + 8 * 34) {
+                    FilesThumbRequest *tr = filesThumbRequestForNode(node, 1);
+                    if (tr) [thumbReqs addObject:tr];
+                }
+                continue;
+            }
             NSString *nodeReal = resolveBrowsePath([node path]);
             BOOL isExpandable = [node isDirectory] || [node isArchive];
             BOOL isSelected = [self isNodeSelected:node];
@@ -4921,6 +4983,11 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
             BOOL isHidden = [[node name] hasPrefix:@"."];
             BOOL isRenaming = (renamingPath && [renamingPath isEqual:nodeReal]);
             BOOL isHovered = canHover && hoveredItemKey && [hoveredItemKey isEqual:nodeReal];
+
+            if (thumbReqs) {
+                FilesThumbRequest *tr = filesThumbRequestForNode(node, 2);
+                if (tr) [thumbReqs addObject:tr];
+            }
 
             FilesMotionBox *mBox = [self motionBoxForItemKey:nodeReal create:isHovered];
             CGFloat rowWash = 0.0;
@@ -4945,7 +5012,8 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
                 [self drawDropOutline:rowR radius:6];
             }
 
-            nodeIcon(node, NSMinX(rowR) + 6, NSMinY(rowR) + 5.5, 20);
+            drawNodeVisual(node, NSMinX(rowR) + 6, NSMinY(rowR) + 5.5, 20, showIconPreviews,
+                           !isCurrentHighlight && (isCut || isHidden || [node isRemovedHistoryEntry]));
             if (!isRenaming) {
                 CGFloat textMaxW = NSWidth(rowR) - (isExpandable ? 52 : 36);
                 NSString *remText = [node historyRemovedText];
@@ -4966,6 +5034,10 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
 
         [LMRawColor(p.border) setFill];
         NSRectFill(NSMakeRect(colX + colW - LMStrokeRule, top, LMStrokeRule, bodyH));
+    }
+
+    if (showIconPreviews) {
+        [[FilesThumbnailManager shared] updateRequests:thumbReqs forOwner:self];
     }
 
     [NSGraphicsContext restoreGraphicsState];
@@ -5087,10 +5159,22 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
         }
     }
     end = MIN(end, [items count]);
+    NSMutableArray *thumbReqs = showIconPreviews ? [NSMutableArray array] : nil;
+    if (thumbReqs) {
+        NSUInteger backStart = first > 8 ? (first - 8) : 0;
+        for (NSUInteger i = backStart; i < first; i++) {
+            FilesThumbRequest *tr = filesThumbRequestForNode([items objectAtIndex:i], 1);
+            if (tr) [thumbReqs addObject:tr];
+        }
+    }
     for (NSUInteger i = first; i < end; i++) {
         FSNode *node = [items objectAtIndex:i];
         NSRect r = [self itemRect:i];
         if (NSMaxY(r) <= top || NSMinY(r) >= height - Footer) continue;
+        if (thumbReqs) {
+            FilesThumbRequest *tr = filesThumbRequestForNode(node, 2);
+            if (tr) [thumbReqs addObject:tr];
+        }
         NSString *nodeReal = resolveBrowsePath([node path]);
         BOOL active = [self isNodeSelected:node];
         BOOL isCut = [self isPathCut:nodeReal];
@@ -5132,11 +5216,12 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
         } else if (gridView) {
             CGFloat imageHeight = [self gridIconSize];
             CGFloat icon = MIN(imageHeight, MAX(0, NSWidth(r) - 16));
-            nodeIcon(node, NSMidX(r) - icon / 2, NSMinY(r) + 11 + (imageHeight - icon) / 2, icon);
+            drawNodeVisual(node, NSMidX(r) - icon / 2, NSMinY(r) + 11 + (imageHeight - icon) / 2, icon,
+                           showIconPreviews, isCut || isHidden || isRemoved);
             if (!isRenaming) tileLabel(displayNodeName(node), r, imageHeight + 21, 12, active, LMRawColor(labelHex));
             tileLabel([subText length] ? subText : kind(node), r, imageHeight + 38, 10.5, NO, LMRawColor(subHex));
         } else {
-            nodeIcon(node, startX + 23, NSMinY(r) + 7, 27);
+            drawNodeVisual(node, startX + 23, NSMinY(r) + 7, 27, showIconPreviews, isCut || isHidden || isRemoved);
             if (!isRenaming) {
                 NSString *label = displayNodeName(node);
                 if (showRelFolder) {
@@ -5156,6 +5241,14 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
             }
             [self drawListFields:node at:NSMinY(r) keys:order];
         }
+    }
+    if (thumbReqs) {
+        NSUInteger aheadEnd = MIN([items count], end + 24);
+        for (NSUInteger i = end; i < aheadEnd; i++) {
+            FilesThumbRequest *tr = filesThumbRequestForNode([items objectAtIndex:i], 1);
+            if (tr) [thumbReqs addObject:tr];
+        }
+        [[FilesThumbnailManager shared] updateRequests:thumbReqs forOwner:self];
     }
     [NSGraphicsContext restoreGraphicsState];
 }
@@ -5252,6 +5345,8 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
         [LMRawColor(p.border) setStroke];
         [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(card, 0.5, 0.5) xRadius:10 yRadius:10] stroke];
 
+        FilesThumbEntry *officeThumb = (selection && isOfficeOrEbookExtension(extension(selection)))
+            ? [[FilesThumbnailManager shared] cachedEntryForNode:selection] : nil;
         if (selection && thumbnail) {
             NSSize imageSize = [thumbnail size];
             if (imageSize.width > 0 && imageSize.height > 0) {
@@ -5262,8 +5357,14 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
                 [LMRawColor(p.controlBg) setFill];
                 [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(dest, -3, -3) xRadius:4 yRadius:4] fill];
                 [NSGraphicsContext saveGraphicsState];
-                if (imageSize.width <= 320 && imageSize.height <= 320) {
+                if (imageSize.width <= 320 && imageSize.height <= 320 && isImageExtension(extension(selection))) {
                     [[NSGraphicsContext currentContext] setImageInterpolation:NSImageInterpolationNone];
+                } else {
+                    [[NSGraphicsContext currentContext] setImageInterpolation:NSImageInterpolationHigh];
+                }
+                if (isPDFExtension(extension(selection))) {
+                    [[NSColor whiteColor] setFill];
+                    NSRectFill(dest);
                 }
                 [thumbnail drawInRect:dest fromRect:NSZeroRect operation:NSCompositeSourceOver fraction:1 respectFlipped:YES hints:nil];
                 [NSGraphicsContext restoreGraphicsState];
@@ -5314,6 +5415,20 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
                             NSMakeRect(NSMinX(page) + 10, NSMaxY(page) - 18, NSWidth(page) - 20, 14),
                             LMFont(10.5, NO), LMRawColor(p.mutedStrong));
             }
+        } else if (officeThumb && officeThumb->kind != FilesThumbNone && officeThumb->image != nil) {
+            NSSize imageSize = [officeThumb->image size];
+            if (imageSize.width > 0 && imageSize.height > 0) {
+                CGFloat scale = MIN((NSWidth(card) - 24) / imageSize.width, (NSHeight(card) - 24) / imageSize.height);
+                NSRect dest = NSMakeRect(NSMidX(card) - imageSize.width * scale / 2,
+                                         NSMidY(card) - imageSize.height * scale / 2,
+                                         imageSize.width * scale, imageSize.height * scale);
+                [LMRawColor(p.controlBg) setFill];
+                [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(dest, -3, -3) xRadius:4 yRadius:4] fill];
+                [NSGraphicsContext saveGraphicsState];
+                [[NSGraphicsContext currentContext] setImageInterpolation:NSImageInterpolationHigh];
+                [officeThumb->image drawInRect:dest fromRect:NSZeroRect operation:NSCompositeSourceOver fraction:1 respectFlipped:YES hints:nil];
+                [NSGraphicsContext restoreGraphicsState];
+            }
         } else if (inspected) {
             nodeIcon(inspected, NSMidX(card) - 30, NSMidY(card) - 30, 60);
         } else {
@@ -5344,18 +5459,26 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
     rowY += 23;
 
     LMDrawLabel(@"Size", NSMakeRect(x + inset, rowY, 78, 18), LMFont(12, NO), LMRawColor(p.mutedStrong));
-    NSString *sizeStr = [inspected isDirectory] && remoteRoot([inspected path])
-        ? (selection ? (networkRoot([inspected path]) ? @"On server" : @"On Drive") : [NSString stringWithFormat:@"%lu visible", (unsigned long)[items count]])
-        : (inspectedArcIdx && [inspected isArchive])
-        ? [NSString stringWithFormat:@"%@ (%@ unpacked)",
+    NSString *sizeStr = nil;
+    if ([inspected isDirectory] && remoteRoot([inspected path])) {
+        sizeStr = selection ? (networkRoot([inspected path]) ? @"On server" : @"On Drive")
+            : [NSString stringWithFormat:@"%lu visible", (unsigned long)[items count]];
+    } else if (inspectedArcIdx && [inspected isArchive]) {
+        sizeStr = [NSString stringWithFormat:@"%@ (%@ unpacked)",
             ([[inspected sizeDescription] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]] ?: @"—"),
-            formatByteSize([inspectedArcIdx totalUncompressedBytes])]
-        : (inspectedArcIdx && [inspected isVirtualArchiveEntry] && ![[inspected virtualArchiveInnerPath] length])
-        ? [NSString stringWithFormat:@"%@ unpacked", formatByteSize([inspectedArcIdx totalUncompressedBytes])]
-        : [inspected isDirectory]
-        ? [NSString stringWithFormat:@"%lu %@", (unsigned long)[[self sortedSubnodesOfPath:[inspected path]] count],
-            [[self sortedSubnodesOfPath:[inspected path]] count] == 1 ? @"item" : @"items"]
-        : ([[inspected sizeDescription] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]] ?: @"—");
+            formatByteSize([inspectedArcIdx totalUncompressedBytes])];
+    } else if (inspectedArcIdx && [inspected isVirtualArchiveEntry] && ![[inspected virtualArchiveInnerPath] length]) {
+        sizeStr = [NSString stringWithFormat:@"%@ unpacked", formatByteSize([inspectedArcIdx totalUncompressedBytes])];
+    } else if ([inspected isDirectory]) {
+        FilesTab *tab = [self activeTab];
+        NSUInteger dirCount = (!selection && ![self inRecents] && (!tab || ![tab->searchQuery length])
+            && [[inspected path] isEqualToString:[self currentPath]])
+            ? [items count]
+            : [self visibleSubnodeCountOfPath:[inspected path]];
+        sizeStr = [NSString stringWithFormat:@"%lu %@", (unsigned long)dirCount, dirCount == 1 ? @"item" : @"items"];
+    } else {
+        sizeStr = [[inspected sizeDescription] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]] ?: @"—";
+    }
     LMDrawLabel(sizeStr, NSMakeRect(x + 100, rowY, Preview - 114, 18), LMFont(12, NO), LMRawColor(p.ink));
     rowY += 23;
 
@@ -5395,6 +5518,11 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
     } else if (selection && [mediaArtist length] > 0 && rowY + 18 < buttonTop) {
         LMDrawLabel(@"Artist", NSMakeRect(x + inset, rowY, 78, 18), LMFont(12, NO), LMRawColor(p.mutedStrong));
         LMDrawLabel(mediaArtist, NSMakeRect(x + 100, rowY, Preview - 114, 18), LMFont(12, NO), LMRawColor(p.ink));
+        rowY += 23;
+    } else if (selection && isPDFExtension(extension(selection)) && pdfPageCount > 0 && rowY + 18 < buttonTop) {
+        LMDrawLabel(@"Pages", NSMakeRect(x + inset, rowY, 78, 18), LMFont(12, NO), LMRawColor(p.mutedStrong));
+        LMDrawLabel([NSString stringWithFormat:@"%ld %@", (long)pdfPageCount, pdfPageCount == 1 ? @"page" : @"pages"],
+                    NSMakeRect(x + 100, rowY, Preview - 114, 18), LMFont(12, NO), LMRawColor(p.ink));
         rowY += 23;
     } else if (selection && thumbnail && !mediaThumbnailIsVideo && isImageExtension(extension(selection)) && rowY + 18 < buttonTop) {
         NSSize sz = [thumbnail size];
@@ -6325,6 +6453,7 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
         [self addContextItemTo:entries title:@"Edit Path…" shortcut:@"Ctrl+L" action:@selector(beginPathEdit:) enabled:YES checked:NO destructive:NO];
         [self addContextSeparatorTo:entries];
         [self addContextItemTo:entries title:@"Show Hidden Files" shortcut:@"Ctrl+H" action:@selector(toggleHiddenFiles:) enabled:YES checked:showHidden destructive:NO];
+        [self addContextItemTo:entries title:@"Show Icon Previews" shortcut:@"" action:@selector(toggleIconPreviews:) enabled:YES checked:showIconPreviews destructive:NO];
     }
 
     return entries;
@@ -6979,6 +7108,7 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
     CGFloat bodyH = [self columnBodyHeight];
     CGFloat colViewH = MAX(0, bodyH - 29);
     NSUInteger used = 0;
+
     for (NSUInteger c = 0; c < [colPaths count]; c++) {
         NSString *dirPath = [colPaths objectAtIndex:c];
         NSArray *colNodes = [self nodesForColumnPath:dirPath atIndex:c];
@@ -8247,6 +8377,37 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
     }
 }
 
+- (void)thumbnailsDidUpdate:(NSNotification *)note
+{
+    (void)note;
+    if (!showIconPreviews || ![[self window] isVisible] || [[self window] isMiniaturized]) return;
+    [self setNeedsDisplay:YES];
+}
+
+- (void)iconPreviewsSettingChanged:(NSNotification *)note
+{
+    BOOL next = [[note object] boolValue];
+    if (showIconPreviews == next) return;
+    showIconPreviews = next;
+    if (!showIconPreviews) [[FilesThumbnailManager shared] cancelOwner:self];
+    [self setNeedsDisplay:YES];
+}
+
+- (void)toggleIconPreviews:(id)sender
+{
+    (void)sender;
+    showIconPreviews = !showIconPreviews;
+    [self persistState];
+    if (!showIconPreviews) [[FilesThumbnailManager shared] cancelOwner:self];
+    [[NSNotificationCenter defaultCenter] postNotificationName:@"FilesIconPreviewsChanged"
+                                                        object:[NSNumber numberWithBool:showIconPreviews]];
+    [self setNeedsDisplay:YES];
+    [self showStatus:showIconPreviews ? @"Showing icon previews" : @"Hiding icon previews"];
+    if (getenv("LUMEN_FILES_TEST")) {
+        NSLog(@"FilesIconPreviews: %d", showIconPreviews ? 1 : 0);
+    }
+}
+
 - (void)toggleRestoreTabs:(id)sender
 {
     (void)sender;
@@ -8576,6 +8737,9 @@ static NSAttributedString *filesPaperRecolorAttributed(NSAttributedString *input
     if (sel_isEqual(action, @selector(toggleHiddenFiles:))) {
         [item setState:showHidden ? NSOnState : NSOffState];
     }
+    if (sel_isEqual(action, @selector(toggleIconPreviews:))) {
+        [item setState:showIconPreviews ? NSOnState : NSOffState];
+    }
     if (sel_isEqual(action, @selector(toggleRestoreTabs:))) {
         [item setState:restoreTabs ? NSOnState : NSOffState];
         return [self shouldPersist];
@@ -8675,6 +8839,7 @@ static NSAttributedString *filesPaperRecolorAttributed(NSAttributedString *input
             [menu addItemWithTitle:@"Hide Inspector" action:@selector(toggleInspector:) keyEquivalent:@"i"];
             [menu addItemWithTitle:@"Show Tab Bar" action:@selector(toggleTabBar:) keyEquivalent:@""];
             [menu addItemWithTitle:@"Show Hidden Files" action:@selector(toggleHiddenFiles:) keyEquivalent:@"h"];
+            [menu addItemWithTitle:@"Show Icon Previews" action:@selector(toggleIconPreviews:) keyEquivalent:@""];
             [menu addItemWithTitle:@"Browse File History" action:@selector(toggleHistoryMode:) keyEquivalent:@"y"];
             [[menu addItemWithTitle:@"Sort by Name" action:@selector(setSortMode:) keyEquivalent:@""] setTag:0];
             [[menu addItemWithTitle:@"Sort by Kind" action:@selector(setSortMode:) keyEquivalent:@""] setTag:1];
@@ -9276,6 +9441,12 @@ static void parseLaunchOpenArguments(void)
     }
     [[LMDisk shared] performSelector:@selector(waitAsUsual) withObject:nil afterDelay:0];
     if (getenv("LUMEN_FILES_TEST")) NSLog(@"FilesStart: window shown");
+}
+
+- (void)applicationWillTerminate:(NSNotification *)note
+{
+    (void)note;
+    [[FilesThumbnailManager shared] shutdown];
 }
 
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(id)sender

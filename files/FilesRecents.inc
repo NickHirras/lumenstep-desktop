@@ -173,7 +173,7 @@ static NSString *recentWhere(NSString *path, CGFloat width)
     NSString *parent = node ? recentWhere([node path], compact ? name-54 : where-12) : nil;
     if (node) {
         NSRect icon = LMLogicalRect(row, NSMakeRect(x+12,y+7,27,27),rtl);
-        nodeIcon(node, NSMinX(icon), NSMinY(icon), 27);
+        drawNodeVisual(node, NSMinX(icon), NSMinY(icon), 27, showIconPreviews, NO);
     }
     LMDrawLabel(node ? displayNodeName(node) : @"Name",
         LMLogicalRect(row, NSMakeRect(x+48,y+(node && compact ? 2 : 10),name-54,19),rtl),
