@@ -796,6 +796,8 @@ class OSKService:
             'showModifiers': int(self._show_modifiers()),
             'predictionsEnabled': int(self._predictions_active()),
             'keyboardMode': self._keyboard_mode(),
+            'passwordDigits': int(self.hides_text() and self.ime_purpose not in (
+                PURPOSE_PIN, PURPOSE_DIGITS, PURPOSE_NUMBER, PURPOSE_PHONE)),
             'keyboardChoice': self.keyboard_override or (
                 'automatic' if self._is_sensitive_focus() else self.prefs['pinned_layout']),
             'keyboardPinned': int(self.prefs['pinned_layout'] != 'automatic'

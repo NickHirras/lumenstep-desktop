@@ -1307,6 +1307,7 @@ static NSString *formattedGreeterClock(void) {
     }
     if (![kind isEqual:@"secret"] && ![kind isEqual:@"visible"]) _exit(1);
     phase = Prompt;
+    entry = [kind isEqual:@"secret"] ? (NSTextField *)secret : (NSTextField *)visible;
     [prompt release];
     prompt = [[text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] copy];
     if (![prompt length]) {
@@ -1321,7 +1322,6 @@ static NSString *formattedGreeterClock(void) {
     [self syncProgress];
     [self syncCardHeight:YES];
     [self arrange];
-    entry = [kind isEqual:@"secret"] ? (NSTextField *)secret : (NSTextField *)visible;
     [entry setStringValue:@""]; [entry setHidden:NO];
     [submit setHidden:NO]; [self configureSubmitTitle:@"Sign in"];
     [cancel setHidden:NO];

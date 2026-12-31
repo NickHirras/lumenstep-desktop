@@ -197,6 +197,7 @@ class OSKUnitTests(unittest.TestCase):
         self.assertFalse(svc._predictions_active())
         p = svc.payload()
         self.assertEqual(p['sensitive'], 1)
+        self.assertEqual(p['passwordDigits'], 1)
         self.assertEqual(p['swipeEnabled'], 0)
         self.assertEqual(p['candidates'], ['', '', ''])
         sent.clear()
@@ -207,6 +208,7 @@ class OSKUnitTests(unittest.TestCase):
         for purpose, hint, hides in ((8, 0xc0, True), (0, 0xc0, True), (9, 0, True), (0, 0x207, False)):
             svc._handle_helper_event({'type': 'ime', 'active': True, 'purpose': purpose, 'hint': hint})
             self.assertEqual((svc.hides_text(), svc._predictions_active()), (hides, not hides))
+            self.assertEqual(svc.payload()['passwordDigits'], int(hides and purpose != 9))
         # A code from another device: Return says Done, and sheets know that fingers will answer them.
         svc._handle_helper_event({'type': 'ime', 'active': True, 'purpose': osk_mod.PURPOSE_PIN, 'hint': 0xc0})
         self.assertEqual((svc.payload()['actionLabel'], svc.snapshot()['touch']), ('Done', 1))
@@ -647,10 +649,11 @@ def _run_shell_integration():
     contents = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
     fixture.add(contents)
     entries = []
-    for purpose in (Gtk.InputPurpose.PIN, Gtk.InputPurpose.EMAIL, Gtk.InputPurpose.PHONE):
+    for purpose in (Gtk.InputPurpose.PIN, Gtk.InputPurpose.EMAIL, Gtk.InputPurpose.PHONE,
+                    Gtk.InputPurpose.PASSWORD):
         entry = Gtk.Entry()
         entry.set_input_purpose(purpose)
-        if purpose == Gtk.InputPurpose.PIN:
+        if purpose in (Gtk.InputPurpose.PIN, Gtk.InputPurpose.PASSWORD):
             entry.set_visibility(False)
         contents.pack_start(entry, True, True, 0)
         entries.append(entry)
@@ -704,6 +707,30 @@ def _run_shell_integration():
         settings.dispatch(settings.channel, ['osk.activation', 0])
         pump(3.0, lambda: desktop.osk.visible)
         assert entries[2].has_focus()
+
+        password = entries[3]
+        password.grab_focus()
+        pump(3, lambda: desktop.osk.payload()['passwordDigits'])
+        capture('osk-password-light.png')
+        click(185, 813)  # Shift
+        assert desktop.osk.payload()['shift']
+        click(192, 657)  # 1 stays a digit with Shift on
+        click(1252, 657)  # 0
+        click(191, 709)  # q, from the unchanged letter row
+        pump(2, lambda: password.get_text() == '10q')
+        assert password.has_focus()
+        assert not desktop.osk.payload()['predictionsEnabled']
+        with patch.object(desktop.osk, '_layouts', return_value=[('us', 'English (US)'), ('fr', 'French')]):
+            desktop.osk.dispatch_native({'kind': 'oskCycleLayout'})
+            pump(0.35)
+            click(192, 657)
+            click(191, 709)
+            pump(2, lambda: password.get_text() == '10q1a')
+            desktop.osk.dispatch_native({'kind': 'oskSetFloat', 'floating': True})
+            capture('osk-password-compact-light.png')
+            desktop.osk.dispatch_native({'kind': 'oskCycleLayout'})
+        desktop.osk.dispatch_native({'kind': 'oskSetFloat', 'floating': False})
+        pump(0.35)
         # Lock state belongs to the private session, even with the field still active.
         marker = session / 'locked'
         marker.touch()

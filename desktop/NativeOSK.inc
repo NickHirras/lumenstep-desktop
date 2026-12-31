@@ -403,6 +403,11 @@ static const int OSKPointerID = -1; // Wayland touch slots are nonnegative.
 - (BOOL)lumenAcceptsMultiTouch { return YES; }
 - (BOOL)isFloating { return floating; }
 
+- (BOOL)showsPasswordDigits {
+    return number(state, @"passwordDigits") && [layerPage isEqual:@"alpha"] &&
+        (oskModeIs(state, @"standard") || oskModeIs(state, @"full"));
+}
+
 - (CGFloat)preferredHeightForWidth:(CGFloat)width {
     BOOL isCompact = floating || width < 680.0;
     CGFloat keyH = isCompact ? LMSizeOskKeyCompact : LMSizeOskKeyHeight;
@@ -414,7 +419,7 @@ static const int OSKPointerID = -1; // Wayland touch slots are nonnegative.
         return h;
     }
     if (showModRow) h += LMSizeOskModRow + gap;
-    if (oskModeIs(state, @"full")) h += keyH + gap;
+    if (oskModeIs(state, @"full") || [self showsPasswordDigits]) h += keyH + gap;
     h += 4.0 * keyH + 3.0 * gap + 12.0; // bottom breathing room
     if (floating) h += 20.0; // drag handle footer
     return h;
@@ -720,8 +725,9 @@ static const int OSKPointerID = -1; // Wayland touch slots are nonnegative.
         dragHandleRect = floating ? NSMakeRect(x0, NSHeight(b) - 20.0, maxInner, 20.0) : NSZeroRect;
         return;
     }
-    if (full) {
-        NSString *row = shiftState > 0 ? @"!@#$%^&*()" : @"1234567890";
+    BOOL passwordDigits = [self showsPasswordDigits];
+    if (full || passwordDigits) {
+        NSString *row = shiftState > 0 && !passwordDigits ? @"!@#$%^&*()" : @"1234567890";
         const CGFloat cell = (maxInner - 9.0 * gap) / 10.0;
         for (NSUInteger i = 0; i < [row length]; i++) {
             NSString *ch = [row substringWithRange:NSMakeRange(i, 1)];
@@ -767,7 +773,7 @@ static const int OSKPointerID = -1; // Wayland touch slots are nonnegative.
         for (NSUInteger i = 0; i < [r1 length]; i++) {
             NSString *ch = [r1 substringWithRange:NSMakeRange(i, 1)];
             NSString *disp = (isAlpha && upper) ? [ch uppercaseString] : ch;
-            NSString *hint = isAlpha ? oskTopHintFor(ch) : nil;
+            NSString *hint = isAlpha && !passwordDigits ? oskTopHintFor(ch) : nil;
             [keys addObject:[self makeKeyId:[NSString stringWithFormat:@"c1:%lu", (unsigned long)i]
                                       label:disp alt:hint emit:ch mod:nil kind:@"char"
                                        rect:NSMakeRect(rx1, y, kw, keyH)
@@ -866,7 +872,7 @@ static const int OSKPointerID = -1; // Wayland touch slots are nonnegative.
         for (NSUInteger i = 0; i < [r1 length]; i++) {
             NSString *ch = [r1 substringWithRange:NSMakeRange(i, 1)];
             NSString *disp = (isAlpha && upper) ? [ch uppercaseString] : ch;
-            NSString *hint = isAlpha ? oskTopHintFor(ch) : nil;
+            NSString *hint = isAlpha && !passwordDigits ? oskTopHintFor(ch) : nil;
             [keys addObject:[self makeKeyId:[NSString stringWithFormat:@"c1:%lu", (unsigned long)i]
                                       label:disp alt:hint emit:ch mod:nil kind:@"char"
                                        rect:NSMakeRect(rx1, y, kw, keyH)

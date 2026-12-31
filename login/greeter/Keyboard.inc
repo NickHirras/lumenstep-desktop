@@ -6,7 +6,9 @@
     NSRect bounds = [self bounds];
     CGFloat width = MIN(SignInWidth, NSWidth(bounds) - 2 * LMSpace2);
     CGFloat available = NSHeight(bounds) - LMSizePanel - [self targetCardHeight] - 6 * LMSpace3;
-    CGFloat height = MIN(SignInHeight, MAX(4 * LMSizeTarget + 3 * LMSizeOskGap + 2 * LMSpace3, available));
+    int rows = sign_in_rows(keys, entry == secret);
+    CGFloat height = MIN(sign_in_height(rows, LMSizeOskKeyHeight),
+                         MAX(sign_in_height(rows, LMSizeTarget), available));
     return NSMakeRect(floor((NSWidth(bounds) - width) / 2), NSHeight(bounds) - height - LMSpace2, width, height);
 }
 
@@ -18,7 +20,7 @@
     NSRect frame = [self keyboardFrame];
     [keyPanel setFrame:frame];
     struct sign_in_key layoutKeys[SignInCapacity];
-    int count = sign_in_layout(keys, NSWidth(frame), NSHeight(frame),
+    int count = sign_in_layout(keys, entry == secret, NSWidth(frame), NSHeight(frame),
                                phase == Choose ? "Continue" : "Sign in", layoutKeys);
     for (int i = 0; i < SignInCapacity; i++) {
         LMBarButton *button = keyButtons[i];
@@ -46,7 +48,7 @@
         if (code == SignInDelete) [editor deleteBackward:nil];
         else [editor insertText:[NSString stringWithFormat:@"%c", code]];
     }
-    if (code == SignInShow || code == SignInHide) [self arrange];
+    if (code == SignInShow || code == SignInHide || code == SignInPage) [self arrange];
     else [self arrangeKeyboard];
     [self setNeedsDisplay:YES];
 }

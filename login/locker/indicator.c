@@ -192,8 +192,9 @@ struct sign_in_frame {
 static struct sign_in_frame sign_in_frame(struct swaylock_surface *s) {
     bool open = s->state->keys.open;
     int width = fmin(s->width, open ? SignInWidth : 432);
-    int height = fmin(s->height, 288 + (open ? SignInHeight : 0));
-    double keys = open ? fmin(SignInHeight, height * 0.48) : 0;
+    int preferred = open ? sign_in_height(sign_in_rows(s->state->keys, true), LMSizeOskKeyHeight) : 0;
+    int height = fmin(s->height, 288 + preferred);
+    double keys = fmin(preferred, height * 0.48);
     return (struct sign_in_frame){width, height, (s->width - width) / 2,
         (s->height - height) / 2, fmin(width / 432., (height - keys) / 288.), keys};
 }
@@ -204,7 +205,7 @@ int sign_in_hit(struct swaylock_surface *s, bool parent, double x, double y) {
     if (s->state->keys.open && y >= f.height - f.key_height) {
         y -= f.height - f.key_height;
         struct sign_in_key keys[SignInCapacity];
-        int count = sign_in_layout(s->state->keys, f.width, f.key_height, "Unlock", keys);
+        int count = sign_in_layout(s->state->keys, true, f.width, f.key_height, "Unlock", keys);
         for (int i = 0; i < count; i++) {
             struct sign_in_key k = keys[i];
             if (x >= k.x && x < k.x + k.w && y >= k.y && y < k.y + k.h) return k.code;
@@ -220,7 +221,7 @@ int sign_in_hit(struct swaylock_surface *s, bool parent, double x, double y) {
 
 static void draw_keys(cairo_t *cr, struct sign_in_keys state, double w, double h) {
     struct sign_in_key keys[SignInCapacity];
-    int count = sign_in_layout(state, w, h, "Unlock", keys);
+    int count = sign_in_layout(state, true, w, h, "Unlock", keys);
     rounded(cr, 0, 0, w, h, LMRadiusFloatingBar, 0xf7f9ffff);
     for (int i = 0; i < count; i++) {
         struct sign_in_key k = keys[i];

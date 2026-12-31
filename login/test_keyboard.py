@@ -27,12 +27,14 @@ def snap(name):
     return Image.open(name + '.png').convert('RGB')
 
 
-def type_sample(top):
-    # Cancel one press, enter and remove a letter, Shift Q, symbols 1 !, submit.
-    tap(290, top + 35, slide=True)
-    for x, dy in [(290, 35), (960, 139), (310, 139), (290, 35),
-                  (310, 191), (290, 35), (645, 139), (950, 191)]:
-        tap(x, top + dy)
+def type_sample(password_top, symbols_top):
+    # Cancel a press, correct a mistake, and enter a digit with Shift on.
+    tap(290, password_top + 87, slide=True)
+    for x, dy in [(290, 87), (960, 191), (310, 191), (290, 35), (290, 87),
+                  (310, 243)]:
+        tap(x, password_top + dy)
+    for x, dy in [(645, 139), (950, 191)]:
+        tap(x, symbols_top + dy)
 
 
 def lock():
@@ -41,10 +43,10 @@ def lock():
     tap(640, 440)
     opened = snap('lock-keys')
     assert ImageChops.difference(before, opened).crop((250, 576, 1030, 650)).getbbox()
-    tap(810, 622)  # Hide
+    tap(810, 649)  # Hide
     assert not ImageChops.difference(before, snap('hidden')).getbbox()
     tap(775, 440)  # Keyboard icon
-    type_sample(431)
+    type_sample(411, 431)
     # The test PAM stack denies every attempt. The field should show
     # rejection above the keys and the private seat must still be locked.
     end = time.monotonic() + 10
@@ -88,15 +90,18 @@ def login():
         tap(806, 306)
         again = snap('greeter-reopened')
         assert not ImageChops.difference(opened, again).crop((250, 580, 1030, 780)).getbbox()
-        for mode in ('800x600', '1280x800'):
-            subprocess.run(['wlr-randr', '--output', 'HEADLESS-1', '--custom-mode', mode], check=True)
+        for mode, scale in [('800x600', 1), ('1600x1200', 2), ('1280x800', 1)]:
+            subprocess.run(['wlr-randr', '--output', 'HEADLESS-1', '--custom-mode', mode,
+                            '--scale', str(scale)], check=True)
             time.sleep(.4)
             size = tuple(map(int, mode.split('x')))
-            assert snap('greeter-' + mode).size == size
+            assert snap(f'greeter-{mode}').size == size
             if mode == '800x600':
-                tap(55, 420, size=size)  # A q must survive the resize.
-        type_sample(566)
-        assert receive() == dict(type='post_auth_message_response', response='qQ1!')
+                tap(55, 453, size=size)  # A q must survive the resize.
+            if scale == 2:
+                tap(110, 830, size=size)  # The digit row is still usable at 2×.
+        type_sample(514, 566)
+        assert receive() == dict(type='post_auth_message_response', response='q11Q!')
     finally:
         app.terminate()
         app.wait(timeout=5)

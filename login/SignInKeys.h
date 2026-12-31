@@ -8,9 +8,8 @@
 
 enum {
     SignInWidth = LMSizeOskSignInWidth,
-    SignInHeight = 4 * LMSizeOskKeyHeight + 3 * LMSizeOskGap + 2 * LMSpace3,
     SignInShift = 128, SignInDelete, SignInPage, SignInHide, SignInEnter, SignInShow,
-    SignInCapacity = 36
+    SignInCapacity = 42
 };
 
 struct sign_in_keys {
@@ -23,7 +22,15 @@ struct sign_in_key {
     double x, y, w, h;
 };
 
-static inline int sign_in_layout(struct sign_in_keys keys, double width, double height,
+static inline int sign_in_rows(struct sign_in_keys keys, bool password) {
+    return password && !keys.symbols ? 5 : 4;
+}
+
+static inline int sign_in_height(int rows, int key_height) {
+    return rows * key_height + (rows - 1) * LMSizeOskGap + 2 * LMSpace3;
+}
+
+static inline int sign_in_layout(struct sign_in_keys keys, bool password, double width, double height,
         const char *submit, struct sign_in_key *out) {
     const char *rows[] = {"qwertyuiop", "asdfghjkl", "zxcvbnm"};
     if (keys.symbols) {
@@ -32,10 +39,16 @@ static inline int sign_in_layout(struct sign_in_keys keys, double width, double 
         rows[2] = keys.shift ? ".,?!'_\"" : ".,?!'_#";
     }
     double gap = LMSizeOskGap, step = (width - 2 * LMSpace3 + gap) / 10;
-    double pitch = (height - 2 * LMSpace3 + gap) / 4;
+    int row_count = sign_in_rows(keys, password);
+    double pitch = (height - 2 * LMSpace3 + gap) / row_count;
     int n = 0;
+    if (row_count == 5) {
+        double x = LMSpace3;
+        for (const char *p = "1234567890"; *p; p++, x += step)
+            out[n++] = (struct sign_in_key){*p, {*p, 0}, x, LMSpace3, step - gap, pitch - gap};
+    }
     for (int row = 0; row < 4; row++) {
-        double x = LMSpace3, y = LMSpace3 + row * pitch;
+        double x = LMSpace3, y = LMSpace3 + (row + row_count - 4) * pitch;
         if (row == 1) x += (10 - strlen(rows[1])) * step / 2;
         if (row == 2) {
             out[n++] = (struct sign_in_key){SignInShift, "", x, y, 1.5 * step - gap, pitch - gap};
@@ -70,7 +83,7 @@ static inline bool sign_in_action(struct sign_in_keys *keys, int code) {
     case SignInPage: keys->shift = false; keys->symbols = !keys->symbols; return true;
     case SignInShift: keys->shift = !keys->shift; return true;
     case SignInEnter: keys->shift = keys->symbols = false; break;
-    default: if (code != SignInDelete && !keys->symbols) keys->shift = false;
+    default: if (code != SignInDelete && !(code >= '0' && code <= '9') && !keys->symbols) keys->shift = false;
     }
     return false;
 }
