@@ -105,7 +105,7 @@ def reveal(query, name, *, via='keyboard', second=False, capture=None):
         assert control.get_action_iface().do_action(0)
     elif via == 'pointer':
         # Center of the footer button on the 1600 × 1000 test output.
-        os.write(3, b'800 704\n')
+        os.write(3, b'800 688\n')
         time.sleep(.12)
         os.write(3, b'down\nup\n')
     else:

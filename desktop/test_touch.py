@@ -1221,13 +1221,25 @@ def main():
                     pump(.035)
                     released = snapshot('fling-start')
                     pump(.10)
-                    assert snapshot('fling-moving').tobytes() != released.tobytes(), f'{name}: no movement after lift'
-                    finger('down', *end)
-                    pump(.12)
-                    stopped = snapshot('fling-stopped')
-                    finger('up')
-                    pump(.35)
-                    assert snapshot('stop-released').tobytes() == stopped.tobytes(), f'{name}: stop changed the menu'
+                    moved = snapshot('fling-moving').tobytes() != released.tobytes()
+                    if os.environ.get('LUMEN_REDUCED_MOTION') == '1':
+                        assert not moved, f'{name}: coasted under Reduce Motion'
+                        # Without coasting it takes another drag to reach rows
+                        # that were below the initial viewport.
+                        finger('down', *start)
+                        pump(.08)
+                        glide([start, end], steps=7)
+                        finger('up')
+                        pump(.2)
+                        assert snapshot('drag-again').tobytes() != released.tobytes(), name
+                    else:
+                        assert moved, f'{name}: no movement after lift'
+                        finger('down', *end)
+                        pump(.12)
+                        stopped = snapshot('fling-stopped')
+                        finger('up')
+                        pump(.35)
+                        assert snapshot('stop-released').tobytes() == stopped.tobytes(), f'{name}: stop changed the menu'
                     idle()
 
                     tap(*end)
@@ -1235,7 +1247,7 @@ def main():
                     index = int(selected.read_text())
                     assert index >= first_hidden, f'{name}: tapped an early item after scrolling ({index})'
                     capture(f'{name}-selected')
-                    print(f'{name}: dragged, released, flung, stopped and picked item {index}', flush=True)
+                    print(f'{name}: dragged, flicked and picked item {index}', flush=True)
 
                 # Keep each crop inside its scrolling rows and away from the search field.
                 exercise('global-menu', (199, 18), (213, 769), (213, 650),
