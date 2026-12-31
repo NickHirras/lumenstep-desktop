@@ -570,9 +570,24 @@ def main():
 
     def editor_selection():
         note = Path('/tmp/Survey.md')
-        note.write_text(('**Survey** begins beside the old boathouse with a view of the lake and the pines. '
-                        'The crew followed the shore past the breakwater and left a marker by the trail. '
-                        'They returned before sunset and wrote down the water level.\n\n') * 18)
+        numbered = sys.argv[2] == 'editor-numbered'
+        if numbered:
+            note.write_text("""# Summary
+
+|Team|Where|Keep|
+|---|---|---|
+|1|north|yes|
+|2|south|no|
+
+**To find the sample results:**
+1. Change **All examples** at the top to Alpha.
+2. Scroll past **Options**. I do not see the recent changes in this section of the list, so they may be further down.
+3. If you find entries named Alpha or Beta, select only those two.
+""")
+        else:
+            note.write_text(('**Survey** begins beside the old boathouse with a view of the lake and the pines. '
+                             'The crew followed the shore past the breakwater and left a marker by the trail. '
+                             'They returned before sunset and wrote down the water level.\n\n') * 18)
         desktop.open('Editor', args=[str(note)])
         pump(10, lambda: (window('LumenEditor') or {}).get('active'), 'Editor')
         pump(.8)
@@ -601,6 +616,35 @@ def main():
                 if len(outline) > 100:
                     rows.append((row, outline[0]))
             return rows
+
+        if numbered:
+            for name, word, handle, points in (
+                ('hold', (300, 420), None, ((510, 420), (480, 454), (340, 487))),
+                ('handle', (285, 454), (247, 480), ((480, 480), (510, 446), (145, 446))),
+            ):
+                start = (x + word[0], y + word[1])
+                if handle:
+                    tap(x + 350, y + 521)  # Clear the preceding selection outside its range.
+                    drag(start)
+                    start = (x + handle[0], y + handle[1])
+                finger('down', *start)
+                pump(.05 if handle else .7)
+                for step, (px, py) in enumerate(points, 1):
+                    end = (x + px, y + py)
+                    glide([start, end], steps=30)
+                    pump(.4)
+                    assert overlay_rows(capture(f'numbered-{name}-{step}')), (name, step)
+                    start = end
+                finger('up')
+                pump(.5)
+                rows = overlay_rows(capture(f'numbered-{name}-actions'))
+                assert rows and 35 <= rows[-1][0] - rows[0][0] <= 50, name
+                tap(rows[0][1] + 75, (rows[0][0] + rows[-1][0]) / 2)
+                copied = subprocess.check_output(['wl-paste', '--no-newline'], stdin=subprocess.DEVNULL,
+                                                 text=True, timeout=3)
+                assert 'examples at the top to Alpha.\n2. Scroll past Options' in copied, repr(copied)
+            print('Touch: paused hold and handle drags across numbered Markdown at 135% passed')
+            return
 
         drag((x + 210, y + 127))
         capture('editor-word')
@@ -1130,7 +1174,8 @@ def main():
         capture('panel-notifications')
         print('Panel: pulls, short and sideways cancellation, and tap', flush=True)
 
-    if sys.argv[2] in ('editor-selection', 'nav-files', 'tablet-edges', 'tablet-handle', 'tablet-dock', 'menus', 'panel'):
+    if sys.argv[2] in ('editor-selection', 'editor-numbered', 'nav-files',
+                       'tablet-edges', 'tablet-handle', 'tablet-dock', 'menus', 'panel'):
         from unittest.mock import patch
         with patch.object(shell, 'choose_startup_app', return_value=None):
             desktop = shell.Desktop()
@@ -1143,7 +1188,8 @@ def main():
         compositor.sendall(b'{"cmd":"set_tablet_mode","enabled":false,"has_touch":true}\n')
     pump(3, lambda: desktop.osk.typing_keyboards == 1, 'a keyboard beside the touchscreen')
     {'drag': drags, 'files-scroll': files_scroll, 'glide': glides,
-     'editor-selection': editor_selection, 'nav-files': lambda: nav_files(desktop, pump, capture),
+     'editor-selection': editor_selection, 'editor-numbered': editor_selection,
+     'nav-files': lambda: nav_files(desktop, pump, capture),
      'tablet-edges': tablet_edges, 'tablet-handle': tablet_handle, 'tablet-dock': tablet_dock,
      'menus': menus, 'panel': panel_pull}[sys.argv[2]]()
 
