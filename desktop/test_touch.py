@@ -927,6 +927,32 @@ def main():
                 pump(4, lambda: not desktop.switcher.overview.is_open, 'Overview to close')
                 pump(.4)
 
+            if transform == 'normal':
+                # Inspect the actual scene during one continuous gesture. In
+                # particular, holding still must not open or focus anything.
+                before = capture('handle-rest')
+                contact('down', middle, bottom)
+                pump(.04)
+                contact('move', middle, bottom - 130)
+                pump(.45)
+                held = capture('handle-overview')
+                assert not desktop.switcher.overview.is_open
+                assert window('Gallery')['active']
+                contact('move', middle, bottom - 24)
+                pump(.16)
+                retreat = capture('handle-retreat')
+                contact('move', middle, bottom)
+                pump(.12)
+                contact('up')
+                pump(.35)
+                restored = capture('handle-cancelled')
+                if os.environ.get('LUMEN_REDUCED_MOTION') != '1':
+                    assert changed(before, held) and changed(held, retreat), 'windows did not track drag'
+                else:
+                    assert not changed(before, held), 'windows moved under Reduce Motion'
+                assert not changed(before, restored), 'cancel left the preview on screen'
+                assert window('Gallery')['active'] and not desktop.switcher.overview.is_open
+
             stroke(160)
             pump(4, lambda: (window('LumenSettings') or {}).get('active'), f'{transform}: previous window')
             stroke(-160)
@@ -950,6 +976,17 @@ def main():
                  f'{transform}: desktop')
             pump(.4)
             capture(f'tablet-{transform}-home')
+            if transform == 'normal':
+                contact('down', middle, bottom)
+                pump(.04)
+                contact('move', middle, bottom - 130)
+                pump(.15)
+                capture('handle-apps')
+                assert desktop.layers.launcher.search is None
+                contact('move', middle, bottom)
+                contact('up')
+                pump(.2)
+                assert desktop.layers.launcher.search is None
             stroke(dy=-130)
             pump(4, lambda: desktop.layers.launcher.search is not None, f'{transform}: All Apps')
             pump(.4)

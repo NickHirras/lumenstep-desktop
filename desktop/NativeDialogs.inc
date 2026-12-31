@@ -729,7 +729,7 @@ static void ovFillStrokeRounded(NSRect box, CGFloat r, NSColor *fill, NSColor *s
     icons = [NSMutableArray new];
     hoverCard = hoverClose = hoverPill = hoverPinGroup = dropPill = -1;
     dragIndex = -1;
-    reveal.spec = LMSpringSpatialSlow;
+    reveal.spec = LMSpringEffectsDefault;
     reveal.quantum = 0.004;
     return self;
 }
@@ -780,13 +780,13 @@ static void ovFillStrokeRounded(NSRect box, CGFloat r, NSColor *fill, NSColor *s
         if (number(message, @"animate") && !reduced) {
             reveal.value = 0.0;
             reveal.velocity = 0.0;
-            LMSpringTargetSpatial(&reveal, 1.0, now, LMSpringSpatialSlow, 0.004, NO);
+            LMSpringTargetSpec(&reveal, 1.0, now, LMSpringEffectsDefault, NO);
             LMRequestFrame(self, &frameRequest);
         } else {
-            LMSpringTargetSpatial(&reveal, 1.0, now, LMSpringSpatialSlow, 0.004, YES);
+            LMSpringTargetSpec(&reveal, 1.0, now, LMSpringEffectsDefault, YES);
         }
     } else if (reduced) {
-        LMSpringTargetSpatial(&reveal, 1.0, LMMotionNow(), LMSpringSpatialSlow, 0.004, YES);
+        LMSpringTargetSpec(&reveal, 1.0, LMMotionNow(), LMSpringEffectsDefault, YES);
     }
     LMAccessibilityCollectionDidChange(self);
     [self setNeedsDisplay:YES];

@@ -154,7 +154,7 @@ In the normal installed session, open **System Settings → Input Devices**. A t
 
 **Using tablet mode.** Fold the keyboard back to keep the Dock at the bottom of the built-in display. It shrinks above the on-screen keyboard and returns to its usual size when the keyboard floats or closes. Under **System Settings → Desktop & Dock → Tablet Dock**, choose **Always visible at preferred edge** to keep your usual edge or **Same as desktop** to keep desktop behavior. If the Dock hides, tap its handle or pull inward. A hidden bottom Dock uses the space for its own handle.
 
-* Swipe right or left on the bottom center handle to switch windows. Swipe up to show the desktop and again to open All Apps. Tap the handle or swipe up, pause and lift to open Overview.
+* Swipe right or left on the bottom center handle to switch windows. Swipe up to show the desktop and again to open All Apps. Tap the handle or swipe up, pause and lift to open Overview. The label shows what will happen on release. Pull back to the handle to cancel.
 * Swipe inward from the left screen edge for Back or the right for Forward in supported native apps. Back hides the keyboard first. For Back on both sides, turn on **Input Devices → Touchscreen → Go Back from either screen edge**.
 * Pull down from the status icons for Quick Settings or from the bell for Notifications. Lift when the grip widens to open the card, or slide back up to cancel. Tapping still opens either card.
 * Drag the divider between tiled windows to resize them. Double-tap it to swap their places.

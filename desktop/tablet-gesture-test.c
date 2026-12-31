@@ -4,7 +4,7 @@
 
 static TabletAction finish(TabletSwipe *swipe, double x, double y, double time)
 {
-    return tabletSwipeEnd(swipe, x, y, time, 8, 44, 1.6);
+    return tabletSwipeUpdate(swipe, x, y, time, 8, 44, 1.6);
 }
 
 int main(void)

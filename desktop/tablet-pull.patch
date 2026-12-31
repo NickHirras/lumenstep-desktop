@@ -1,0 +1,41 @@
+--- a/src/input/touch.c
++++ b/src/input/touch.c
+@@ -130,3 +130,4 @@
+ #include "../screen-edge.h"
++#include "../tablet-pull.h"
+ 
+ static void
+@@ -166,4 +167,5 @@
+ 				double sx = lx - touch_point->x_offset;
+ 				double sy = ly - touch_point->y_offset;
++				pull_motion(seat, event->touch_id, sx, sy);
+ 
+ 				if (seat->server->input_mode != LAB_INPUT_STATE_PASSTHROUGH
+@@ -206,2 +208,3 @@
+ 	idle_manager_notify_activity(seat->seat);
++	pull_end();
+ 	if (edge_down(seat, event)) return;
+@@ -285,4 +288,5 @@
+ 				event->x, event->y);
+ 		}
++		pull_begin(seat, ls, event, sx, sy);
+ 		wlr_seat_touch_notify_down(seat->seat, touch_point->surface,
+ 			event->time_msec, event->touch_id, sx, sy);
+@@ -302,4 +306,5 @@
+ 	struct seat *seat = wl_container_of(listener, seat, touch_up);
+ 	struct wlr_touch_up_event *event = data;
++	if (pull.layer && pull.id == event->touch_id) pull_end();
+ 
+ 	idle_manager_notify_activity(seat->seat);
+@@ -340,4 +345,5 @@
+ 	struct seat *seat = wl_container_of(listener, seat, touch_cancel);
+ 	struct wlr_touch_cancel_event *event = data;
++	pull_end();
+ 	if (edge.down.touch == event->touch && edge.down.touch_id == event->touch_id) edge_cancel();
+ 	else touch_cancel_client(seat, event->touch_id);
+@@ -365,4 +371,5 @@
+ touch_finish(struct seat *seat)
+ {
++	pull_end();
+ 	edge_reset();
+ 	wl_list_remove(&seat->touch_down.link);

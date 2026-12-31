@@ -48,7 +48,7 @@
 +	touch_point->fold_internal = input && input->fold_internal;
  	touch_point->touch_id = event->touch_id;
  	touch_point->x_offset = x_offset;
-@@ -335,4 +337,42 @@
+@@ -335,4 +337,43 @@
  }
  
 +/* Cancel the contacts already on the screen. Late motion and lift will
@@ -56,6 +56,7 @@
 +void
 +lumen_fold_cancel_contacts(struct seat *seat)
 +{
++	pull_end();
 +	if (edge.down.touch) {
 +		struct input *input = edge.down.touch->base.data;
 +		if (input && input->fold_internal) edge_cancel();

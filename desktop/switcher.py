@@ -1304,16 +1304,19 @@ class WindowSwitcher:
                 self._tablet_focus_requests.remove(target)
             self._tablet_focus_requests.append(target)
 
+    def tablet_visible(self, output: str, workspace: int) -> list[int]:
+        return [
+            w['id'] for w in self.live_windows
+            if w.get('output') == output and not w.get('minimized')
+            and (w.get('omnipresent') or w.get('workspace', workspace) == workspace)
+        ]
+
     def tablet_home(self, output: str, workspace: int) -> bool:
         """Reveal this desktop, or return True when it is already empty."""
         self.reset_tablet_cycle()
         if not self._windows_ready:
             return False
-        visible = [
-            w['id'] for w in self.live_windows
-            if w.get('output') == output and not w.get('minimized')
-            and (w.get('omnipresent') or w.get('workspace', workspace) == workspace)
-        ]
+        visible = self.tablet_visible(output, workspace)
         for wid in visible:
             # minimize_view toggles. Wait for the compositor's updated state
             # before another Home can send a command for this window.

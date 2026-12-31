@@ -109,6 +109,23 @@ class TabletGestureActions(unittest.TestCase):
         self.switcher.send_command.assert_not_called()
         self.launcher.toggle.assert_not_called()
 
+    def test_pull_preview_never_commits(self):
+        self.desktop.layers.send = Mock()
+        self.launcher.apps = Mock()
+        self.launcher.apps.catalog.search.return_value = ['Files']
+        self.launcher.tile = Mock(return_value={'title': 'Files'})
+        self.publish(window(1, focused=True))
+        self.desktop.tablet_gesture('preview', 'eDP-1', 41)
+        self.desktop.layers.send.assert_called_once_with(
+            'tabletPull', output='eDP-1', serial=41, apps=False, rows=[])
+        self.launcher.tile.assert_not_called()
+        self.publish(window(1, minimized=True))
+        self.desktop.tablet_gesture('preview', 'eDP-1', 42)
+        self.desktop.layers.send.assert_called_with(
+            'tabletPull', output='eDP-1', serial=42, apps=True, rows=[{'title': 'Files'}])
+        self.switcher.send_command.assert_not_called()
+        self.launcher.toggle.assert_not_called()
+
     def test_overview_uses_existing_open_command(self):
         self.gesture('overview')
         self.switcher.overview.send_cmd.assert_called_once_with({'cmd': 'open'})

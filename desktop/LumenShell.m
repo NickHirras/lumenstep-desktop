@@ -122,7 +122,7 @@ enum { TopEdge = 1, BottomEdge = 2, LeftEdge = 4, RightEdge = 8, AllEdges = 15 }
     if ((anchors & (TopEdge | BottomEdge)) == (TopEdge | BottomEdge)) size.height = 0;
     BOOL passive = [role isEqual:@"lumenstep-background"] || [role isEqual:@"lumenstep-identify"] ||
                    [role isEqual:@"lumenstep-tooltip"] || [role isEqual:@"lumenstep-osd"] ||
-                   [role isEqual:@"lumenstep-panel-pull"];
+                   [role isEqual:@"lumenstep-panel-pull"] || [role isEqual:@"lumenstep-tablet-pull"];
     if (![server setDesktopLayer:layer forWindow:[self windowNumber] output:name
           namespace:role anchors:anchors size:size zone:zone bottom:margin
           clickThrough:passive]) {
@@ -625,6 +625,7 @@ static void drawSearchText(NSString *query, NSString *marked, NSRect box, NSDict
 - (void)showTabletHandle:(NSString *)name {
     NSString *previous = [[[tabletHandle output] retain] autorelease];
     if ([previous isEqual:name]) return;
+    [(TabletHandle *)[tabletHandle contentView] endPull];
     [tabletHandle close];
     [tabletHandle release];
     tabletHandle = nil;
@@ -925,6 +926,8 @@ static void drawSearchText(NSString *query, NSString *marked, NSRect box, NSDict
     } else if ([kind isEqual:@"captionsBar"]) {
         if (!captions) captions = [CaptionsBarController new];
         [captions receive:message];
+    } else if ([kind isEqual:@"tabletPull"]) {
+        [(TabletHandle *)[tabletHandle contentView] receivePull:message];
     } else if ([kind isEqual:@"tabletHandle"]) {
         [self showTabletHandle:[message objectForKey:@"output"]];
     } else if ([kind isEqual:@"oskState"]) {

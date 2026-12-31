@@ -790,7 +790,7 @@ class Desktop:
     def resize_dock(self, size):
         self.launcher._sync_windows(rebuild=True)
 
-    def tablet_gesture(self, action: str, output: str) -> None:
+    def tablet_gesture(self, action: str, output: str, serial=None) -> None:
         layers = self.layers
         if self.lock_path.exists() or layers is None or output not in layers.sizes:
             return
@@ -801,7 +801,13 @@ class Desktop:
                 or switcher.session_active or switcher.overview.is_open
                 or switcher.arrangements.window.get_visible()):
             return
-        if action in ('previous', 'next'):
+        if action == 'preview':
+            if not switcher._windows_ready:
+                return
+            apps = not switcher.tablet_visible(output, self.workspaces.active)
+            rows = [launcher.tile(key) for key in launcher.apps.catalog.search('', None)[:5]] if apps else []
+            layers.send('tabletPull', output=output, serial=serial, apps=apps, rows=rows)
+        elif action in ('previous', 'next'):
             switcher.tablet_cycle(1 if action == 'previous' else -1, self.workspaces.active)
         elif action == 'home':
             if switcher.tablet_home(output, self.workspaces.active):

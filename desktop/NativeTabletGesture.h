@@ -4,6 +4,7 @@
 
 #include <math.h>
 #include <stdbool.h>
+#include "../kit/LumenTokens.h"
 
 typedef enum {
     TabletNone, TabletPrevious, TabletNext, TabletHome, TabletOverview
@@ -43,7 +44,7 @@ static inline void tabletSwipeMove(TabletSwipe *swipe, double x, double y, doubl
     }
 }
 
-static inline TabletAction tabletSwipeEnd(TabletSwipe *swipe, double x, double y, double time,
+static inline TabletAction tabletSwipeUpdate(TabletSwipe *swipe, double x, double y, double time,
                                           double slop, double distance, double dominance)
 {
     tabletSwipeMove(swipe, x, y, time, slop, distance, dominance);
@@ -51,7 +52,7 @@ static inline TabletAction tabletSwipeEnd(TabletSwipe *swipe, double x, double y
     if (fabs(dx) >= distance && fabs(dx) >= fabs(dy) * dominance)
         return dx > 0 ? TabletPrevious : TabletNext;
     if (swipe->resting)
-        return time - swipe->restTime >= 0.25 ? TabletOverview : TabletHome;
+        return time - swipe->restTime >= LMNavigationOverviewHoldMs / 1000 ? TabletOverview : TabletHome;
     return swipe->moved ? TabletNone : TabletOverview;
 }
 

@@ -413,6 +413,7 @@ lumen_view_anim_cancel(struct view *view)
 	if (!a->active && !a->snapshot) {
 		return;
 	}
+	a->tablet_pull = false;
 	a->active = false;
 	a->x.active = a->y.active = a->w.active = a->h.active = false;
 	a->radius.active = a->fade.active = false;
@@ -436,6 +437,61 @@ lumen_view_anim_cancel(struct view *view)
 	}
 }
 
+/* Only presentation changes during direct manipulation. The client's frame,
+ * tiling, focus and stack stay intact. A cancelled pull returns from its last
+ * position using the same springs as restore. Minimize/unmap cancels it. */
+void
+lumen_tablet_present(struct server *server, struct wlr_output *output, double dx, double up)
+{
+	bool vertical = up > LMNavigationSlop && up >= fabs(dx) * LMNavigationDominance;
+	bool horizontal = fabs(dx) > LMNavigationSlop && fabs(dx) >= fabs(up) * LMNavigationDominance;
+	bool reduced = lumen_reduced_motion();
+	struct view *view;
+	wl_list_for_each(view, &server->views, link) {
+		struct lumen_view_anim *a = &view->anim;
+		if ((a->active && !a->tablet_pull) || a->armed || a->pending_late_start) continue;
+		bool eligible = output && !reduced && view->mapped && !view->minimized &&
+			view->output && view->output->wlr_output == output &&
+			view->workspace == server->workspaces.current && view->scene_tree &&
+			view->scene_tree->node.enabled && view->content_tree && !wlr_box_empty(&view->current);
+		if (!eligible || (!vertical && !(horizontal && view == server->active_view))) {
+			if (!a->tablet_pull) continue;
+			a->tablet_pull = false;
+			if (output || reduced || !view->mapped || view->minimized) {
+				lumen_view_anim_cancel(view);
+			} else {
+				int64_t now = lumen_now_ns();
+				struct lumen_spring *axes[] = { &a->x, &a->y, &a->w, &a->h, &a->radius };
+				for (size_t i = 0; i < sizeof(axes) / sizeof(axes[0]); ++i) {
+					struct lumen_spring *s = axes[i];
+					lumen_spring_init(s, s->value, s->destination, LMSpringSpatialDefault.omega,
+						LMSpringSpatialDefault.damping, 0.5, now);
+				}
+				if (output_is_usable(view->output)) wlr_output_schedule_frame(view->output->wlr_output);
+			}
+			continue;
+		}
+		struct wlr_box box = view->current;
+		double radius = (view->maximized == VIEW_AXIS_BOTH || view_is_tiled(view)
+			|| view->fullscreen) ? 0 : LMRadiusWindow;
+		/* Lift the bottom of the live window with the finger. Limit the
+		 * shrink on small windows and slide the front window sideways. */
+		double lift = vertical ? up - LMNavigationSlop : 0;
+		double scale = 1 - fmin(0.35, lift / box.height);
+		double slide = horizontal ? copysign(fmin(fabs(dx) - LMNavigationSlop, box.width * 0.35), dx) : 0;
+		a->active = a->tablet_pull = true;
+		a->ends = view_get_ssd_mode(view) == LAB_SSD_MODE_FULL ? 1 : 2;
+		a->clamp_to_usable = false;
+		a->w = (struct lumen_spring){ .value = box.width * scale, .destination = box.width };
+		a->h = (struct lumen_spring){ .value = box.height * scale, .destination = box.height };
+		a->x = (struct lumen_spring){ .value = box.x + (box.width - a->w.value) / 2 + slide, .destination = box.x };
+		a->y = (struct lumen_spring){ .value = box.y, .destination = box.y };
+		a->radius = (struct lumen_spring){ .value = radius + (LMRadiusWindow - radius)
+			* fmin(1, (lift + fabs(slide)) / LMSizeTouchTarget), .destination = radius };
+		lumen_view_anim_apply(view);
+	}
+}
+
 void
 lumen_view_anim_arm(struct view *view)
 {
@@ -443,6 +499,7 @@ lumen_view_anim_arm(struct view *view)
 		return;
 	}
 	struct lumen_view_anim *a = &view->anim;
+	if (a->tablet_pull) lumen_view_anim_cancel(view);
 	if (a->armed) {
 		++a->arm_depth;
 		return;
@@ -617,6 +674,7 @@ lumen_view_anim_on_moved(struct view *view)
 		return;
 	}
 	struct lumen_view_anim *a = &view->anim;
+	if (a->tablet_pull) lumen_view_anim_cancel(view);
 	if (a->pending_late_start && !wlr_box_empty(&view->current)) {
 		a->pending_late_start = false;
 		double target_r = (view->maximized == VIEW_AXIS_BOTH || view_is_tiled(view)
@@ -668,6 +726,12 @@ lumen_views_anim_tick(struct output *output)
 		}
 		if (reduced) {
 			lumen_view_anim_cancel(view);
+			continue;
+		}
+		if (a->tablet_pull) {
+			/* A surface commit can replace the destination size. Restore
+			 * presentation on that frame, without requesting another. */
+			if (view->output == output) lumen_view_anim_apply(view);
 			continue;
 		}
 		if (a->waiting_commit && view->pending_configure_serial == 0) {

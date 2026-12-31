@@ -9,7 +9,7 @@ image=${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}
 toolchain=${LUMEN_TOOLCHAIN_IMAGE:-localhost/lumen-labwc-toolchain}
 root_out=$PWD/build/touch
 rm -rf "$root_out" && mkdir -p "$root_out"
-podman run --rm --network=none -v "$PWD/desktop:/desktop:ro" -v "$root_out:/out" "$toolchain" bash -ec '
+podman run --rm --network=none -v "$PWD/desktop:/desktop:ro" -v "$PWD/kit:/kit:ro" -v "$root_out:/out" "$toolchain" bash -ec '
     gcc -Wall -Wextra -o /out/tablet-gesture-test /desktop/tablet-gesture-test.c -lm
     /out/tablet-gesture-test
     gcc -shared -fPIC -O2 -Wall -Wextra -DWLR_USE_UNSTABLE -o /out/test-touch.so /desktop/test-touch.c \

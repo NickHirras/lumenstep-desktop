@@ -23,13 +23,14 @@
 +};
  
  struct view {
-@@ -216,6 +223,23 @@
+@@ -216,6 +223,24 @@
  	xkb_layout_index_t keyboard_layout;
  
  	uint64_t lumen_id;
 +	char *lumen_icon_stem;
 +	struct lumen_view_anim {
 +		bool active;
++		bool tablet_pull;
 +		bool waiting_commit;
 +		bool pending_late_start;
 +		bool clamp_to_usable;
@@ -47,13 +48,15 @@
  	struct tile tile, tile_before_constraint, displaced_tile;
  	unsigned restore_group;
  	struct lumen_placement displaced;
-@@ -591,6 +611,13 @@
+@@ -591,6 +612,15 @@
  void view_toggle_fullscreen(struct view *view);
  void lumen_output_leaving(struct output *output);
  void lumen_schedule_return(struct server *server);
  void lumen_return_view(struct view *view, struct output *output, struct wlr_box box);
 +struct wlr_box lumen_view_present_box(const struct view *view);
 +int lumen_view_present_radius(const struct view *view);
++struct wlr_output;
++void lumen_tablet_present(struct server *, struct wlr_output *, double, double);
 +void lumen_view_anim_arm(struct view *view);
 +void lumen_view_anim_start(struct view *view);
 +void lumen_view_anim_cancel(struct view *view);

@@ -35,5 +35,8 @@ class NativeTablet:
         output = message.get('output')
         action = message.get('action')
         if (output and output == self.output == output_for(self.desktop, self.layers.sizes)
-                and action in ACTIONS and not getattr(getattr(self.desktop, 'tile_pairs', None), '_drag', None)):
-            self.desktop.tablet_gesture(action, output)
+                and action in (*ACTIONS, 'preview') and not getattr(getattr(self.desktop, 'tile_pairs', None), '_drag', None)):
+            if action == 'preview':
+                self.desktop.tablet_gesture(action, output, message.get('serial'))
+            else:
+                self.desktop.tablet_gesture(action, output)
