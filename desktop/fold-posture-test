@@ -1,0 +1,11 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+# No compositor, input devices or system sysfs. The real event loop reads a fixture bus.
+set -euo pipefail
+cd "$(dirname "$0")"
+fixture=$(mktemp -d)
+trap 'rm -rf "$fixture"' EXIT
+mkdir "$fixture/iio"
+cc -std=gnu11 -Wall -Wextra -Werror -pthread $(pkg-config --cflags wayland-server) \
+    fold-posture-test.c -o "$fixture/test" $(pkg-config --libs wayland-server)
+"$fixture/test" "$fixture/iio"
