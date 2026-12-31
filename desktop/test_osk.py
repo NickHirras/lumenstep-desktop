@@ -471,7 +471,6 @@ def _run_shell_integration():
 
     runtime = Path(os.environ['XDG_RUNTIME_DIR'])
     shots = Path('/shots')
-    os.environ['LUMEN_AUTOROTATE_TEST'] = '1'
     session = Path(os.environ['LUMEN_RUN'])
     assert session != runtime
     ar_file = session / 'lumen-autorotate-test.json'

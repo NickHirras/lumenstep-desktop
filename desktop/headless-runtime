@@ -9,3 +9,6 @@ fi
 export LUMEN_SEAT_RUNTIME="$XDG_RUNTIME_DIR"
 LUMEN_RUN=$(mktemp -d "$XDG_RUNTIME_DIR/lumenstep.XXXXXXXX") || return 1
 export LUMEN_RUN
+# A container can still see the host accelerometer in sysfs. Keep the
+# synthetic display upright unless the fixture supplies an orientation.
+export LUMEN_AUTOROTATE_TEST=1

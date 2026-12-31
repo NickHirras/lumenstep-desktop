@@ -146,6 +146,22 @@ finally:
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('Refusing', result.stderr)
 
+    def test_headless_touch_uses_only_the_fixture_orientation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = dict(os.environ, XDG_RUNTIME_DIR=tmp, WLR_BACKENDS='headless')
+            env.pop('LUMEN_AUTOROTATE_TEST', None)
+            script = 'source "$1" && exec "$2" -B -c "$3"'
+            code = """
+from unittest.mock import patch
+import autorotate as ar
+with patch.object(ar, 'find_iio_accelerometer', side_effect=AssertionError('host sensor')):
+    ctrl = ar.AutoRotateController(None)
+    assert not ctrl.available and ctrl.transform == 'normal'
+    ctrl.shutdown()
+"""
+            subprocess.run(['bash', '-c', script, 'test', str(DESKTOP / 'headless-runtime'),
+                            sys.executable, code], cwd=DESKTOP, env=env, check=True, timeout=10)
+
     def test_nested_session_harness_keeps_its_runtime(self):
         with tempfile.TemporaryDirectory() as tmp:
             env = dict(os.environ, XDG_RUNTIME_DIR=tmp, LUMEN_RUN=tmp, LUMEN_PODMAN_INTEGRATION='1')
