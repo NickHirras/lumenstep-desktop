@@ -924,6 +924,7 @@ static BOOL drawingOption(NSString *action) {
     [self add:note title:@"New Note" key:@"n" action:@"new"];
     [self add:note title:@"New Notebook" key:@"" action:@"newBook"];
     [self add:note title:@"Import Notebook…" key:@"" action:@"bundle.import"];
+    [self sampleCommands:LMSubmenu(note,@"Sample Notebooks")];
     [self projectCommands:LMSubmenu(note,@"Project")];
     NSMenu *versions=LMSubmenu(note,@"Versions");
     [self add:versions title:@"Name Version…" key:@"" action:@"nameVersion"];

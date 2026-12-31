@@ -170,6 +170,7 @@
     [self add:menu title:@"Version History…" key:@"" action:@"versionHistory"];
     [menu addItem:[NSMenuItem separatorItem]];
     [self add:menu title:@"Import Notebook…" key:@"" action:@"bundle.import"];
+    [self sampleCommands:LMSubmenu(menu,@"Sample Notebooks")];
     [self add:menu title:@"Export Notebook…" key:@"" action:@"bundle.export"];
     return menu;
 }

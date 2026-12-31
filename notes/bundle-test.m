@@ -124,6 +124,19 @@ int main(void) {
     CHECK(!LNBundleCopies([data subdataWithRange:NSMakeRange(0,[data length]/2)]));
     CHECK(!LNBundleCopies([@"{\"x\":[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]}" dataUsingEncoding:NSUTF8StringEncoding]));
     CHECK(!LNBundleCopies([NSMutableData dataWithLength:LNBundleBytes+1]));
-    puts("Editable notebooks: private round trips, identity, links, artwork and malformed input OK");
+
+    for (NSString *file in [NSArray arrayWithObjects:
+            @"notes/samples/cedar-street-kitchen.lumenbook",
+            @"notes/samples/trailmap-app-studio.lumenbook",nil]) {
+        NSData *raw=[NSData dataWithContentsOfFile:file];
+        CHECK([raw length]>0);
+        NSArray *sample=LNBundleCopies(raw);
+        CHECK([sample count]==3);
+        for (NSDictionary *page in sample) {
+            CHECK(![[page objectForKey:@"shared"] boolValue]);
+            CHECK([LNExport(page,@"png",NULL) length]>0);
+        }
+    }
+    puts("Editable notebooks: private round trips, identity, links, artwork, samples and malformed input OK");
     [pool drain]; return 0;
 }

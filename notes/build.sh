@@ -3,7 +3,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 app=build/notes/LumenNotes.app
-mkdir -p "$app/Resources"
+mkdir -p "$app/Resources/samples"
+if compgen -G "notes/samples/*.lumenbook" >/dev/null; then
+    cp notes/samples/*.lumenbook "$app/Resources/samples/"
+fi
 cat > "$app/Resources/Info-gnustep.plist" <<'PLIST'
 {
     NSExecutable = LumenNotes;

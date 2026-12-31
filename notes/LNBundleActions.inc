@@ -49,8 +49,39 @@ static id readNotebook(NSString *path, id context, LMDiskAsk *ask) {
     [window displayIfNeeded];
     LNExportNote(snapshot,LNBundleExtension,window,self);
 }
+static NSString *sampleDirectory(void) {
+    NSString *bundled=[[[NSBundle mainBundle] resourcePath] stringByAppendingPathComponent:@"samples"];
+    if ([[NSFileManager defaultManager] fileExistsAtPath:bundled]) return bundled;
+    return nil;
+}
+static NSString *sampleTitle(NSString *stem) {
+    if ([stem isEqual:@"cedar-street-kitchen"]) return @"Cedar Street Kitchen Remodel";
+    if ([stem isEqual:@"trailmap-app-studio"]) return @"TrailMap App Studio";
+    return [[stem stringByReplacingOccurrencesOfString:@"-" withString:@" "] capitalizedString];
+}
+- (void)sampleCommands:(NSMenu *)menu {
+    NSString *dir=sampleDirectory();
+    if (!dir) return;
+    NSArray *files=[[[NSFileManager defaultManager] contentsOfDirectoryAtPath:dir error:NULL]
+        sortedArrayUsingSelector:@selector(compare:)];
+    for (NSString *file in files) {
+        if (![[file pathExtension] isEqual:LNBundleExtension]) continue;
+        NSString *stem=[file stringByDeletingPathExtension];
+        [self add:menu title:sampleTitle(stem) key:@"" action:[@"bundle.sample." stringByAppendingString:stem]];
+    }
+}
 - (void)bundleAction:(NSString *)action {
     if (LNLocked() || [[LMLoad loadsIn:window] count]) return;
+    if ([action hasPrefix:@"bundle.sample."]) {
+        NSString *dir=sampleDirectory();
+        NSString *stem=[action substringFromIndex:[@"bundle.sample." length]];
+        if (!dir || ![stem length] || [stem containsString:@"/"] || [stem containsString:@".."]) return;
+        NSString *path=[dir stringByAppendingPathComponent:[stem stringByAppendingPathExtension:LNBundleExtension]];
+        if ([[NSFileManager defaultManager] isReadableFileAtPath:path])
+            [LMLoad open:path work:readNotebook context:nil in:window
+                target:self action:@selector(reviewNotebook:)];
+        return;
+    }
     if ([action isEqual:@"bundle.import"]) {
         NSOpenPanel *panel=[NSOpenPanel openPanel];
         [panel setTitle:@"Import Editable Notebook"]; [panel setPrompt:@"Review"];
