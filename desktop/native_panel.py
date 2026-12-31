@@ -531,6 +531,11 @@ class NativePanel:
                     model = qs.popover_state()
                     model.update(reducedMotion=True, x=message['x'], screenHeight=height)
                     self.layers.send('panelPull', **target, **model)
+            elif message['key'] == 'clock':
+                popover = self.desktop.clock_popover
+                if not popover.is_open():
+                    self.layers.send('panelPull', key='clock', screenHeight=height,
+                                     **target, **popover.pull_state())
             elif message['key'] == 'notifications':
                 monitor = self.desktop.monitor_for_output(output)
                 if monitor and not self.desktop.notifications.history:

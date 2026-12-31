@@ -1267,7 +1267,8 @@ def main():
             desktop.toggle_scheme()
             pump(.6)
 
-        # Clock text, transient indicators and the keyboard move both targets.
+        calendar = desktop.clock_popover
+        # Clock text, transient indicators and the keyboard move the targets.
         gi.require_version('Atspi', '2.0')
         from gi.repository import Atspi
         Atspi.init()
@@ -1285,23 +1286,23 @@ def main():
                 while stack:
                     node = stack.pop()
                     name = (node.get_name() or '').split(',')[0]
-                    if name in ('Quick Settings', 'Notifications'):
+                    if name in ('Quick Settings', 'Notifications', 'Date and time'):
                         box = node.get_extents(Atspi.CoordType.WINDOW)
                         if box.width > 0:
                             targets[name] = box.x + box.width // 2
                     stack.extend(children(node))
-            return len(targets) == 2
+            return len(targets) == 3
 
-        pump(5, locate, 'the status pill and bell in the accessibility tree')
+        pump(5, locate, 'the status pill, bell and clock in the accessibility tree')
         quick, bell = targets['Quick Settings'], targets['Notifications']
         print('Panel targets', targets, flush=True)
         # Let the initial wallpaper replace the plain start-up background.
         pump(1)
-        crop = (WIDTH - 480, 36, WIDTH, 270)
+        crop = (WIDTH - 480, 36, WIDTH, 410)
         before = capture('panel-before').crop(crop)
 
         def closed():
-            return not qs.is_open() and not alerts.history
+            return not qs.is_open() and not alerts.history and not calendar.is_open()
 
         def preview(name, distance):
             pump(.25)
@@ -1320,6 +1321,9 @@ def main():
             partial = preview(name + '-short', 32)
             finger('move', x, 18 + 92)
             revealed = preview(name + '-tracking', 92)
+            if name == 'calendar':
+                finger('move', x, 18 + 334)
+                grid = preview(name + '-month', 334)
             finger('move', x, 18 + 32)
             back = preview(name + '-reverse', 32)
             assert back.tobytes() == partial.tobytes(), f'{name}: reversal left old content behind'
@@ -1366,6 +1370,10 @@ def main():
             header = (120, 16, 430, 75)
             diff = ImageChops.difference(revealed.crop(header), result.crop(header)).convert('L')
             assert sum(diff.histogram()[24:]) < 500, f'{name}: preview does not match open controls'
+            if name == 'calendar':
+                month = (136, 76, 458, 327)
+                diff = ImageChops.difference(grid.crop(month), result.crop(month)).convert('L')
+                assert sum(diff.histogram()[24:]) < 100, 'month controls or days differ after release'
             hide()
             pump(.5)
             tap(x, 18)
@@ -1375,12 +1383,15 @@ def main():
 
         check('quick-settings', quick, bell, qs.is_open, qs.hide)
         check('notifications', bell, quick, lambda: alerts.history, alerts.hide)
+        check('calendar', targets['Date and time'], quick, calendar.is_open, calendar.hide)
         with subprocess.Popen([sys.executable, '/desktop/pointer.py'], stdin=subprocess.PIPE, text=True) as pointer:
-            print(f'{round(quick * 1600 / WIDTH)} 20\ndown\nup', file=pointer.stdin, flush=True)
-            pump(3, qs.is_open, 'Quick Settings by pointer')
-            pump(.4)  # Wait for the new layer to receive keyboard focus.
-            subprocess.run(['wtype', '-k', 'Escape'], check=True)
-            pump(3, closed, 'Escape to dismiss Quick Settings')
+            for x, opened, name in ((quick, qs.is_open, 'Quick Settings'),
+                                    (targets['Date and time'], calendar.is_open, 'Calendar')):
+                print(f'{round(x * 1600 / WIDTH)} 20\ndown\nup', file=pointer.stdin, flush=True)
+                pump(3, opened, name + ' by pointer')
+                pump(.4)  # Wait for the new layer to receive keyboard focus.
+                subprocess.run(['wtype', '-k', 'Escape'], check=True)
+                pump(3, closed, 'Escape to dismiss ' + name)
         print('Panel: progressive reveal, reversal, cancellation, tap, pointer and Escape', flush=True)
 
     if sys.argv[2] in ('editor-selection', 'editor-numbered', 'nav-files',

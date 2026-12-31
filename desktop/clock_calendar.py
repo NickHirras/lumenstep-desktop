@@ -881,6 +881,14 @@ class CalendarPopover:
         self._reset_to_today()
         self.refresh_open()
 
+    def pull_state(self) -> dict:
+        """Preview today without changing the selection or reading event stores."""
+        now = self._now_fn()
+        today = now.date()
+        full_date, tz_label = format_header(now)
+        return dict(fullDate=full_date, tzLabel=tz_label,
+                    **build_month_grid(today.year, today.month, today, today))
+
     def state(self) -> dict:
         now = self._now_fn()
         events = self._events_for_month(self.year, self.month)

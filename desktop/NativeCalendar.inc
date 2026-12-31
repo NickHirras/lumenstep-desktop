@@ -18,7 +18,7 @@ static unsigned calendarHexColor(NSString *hex, unsigned fallback) {
     return [scanner scanHexInt:&value] ? value : fallback;
 }
 
-@interface CalendarCard : NSView {
+@interface CalendarCard : NSView <PanelPullContent> {
     CalendarControls *owner;
     NSDictionary *state;
     LMBarButton *prevBtn, *todayBtn, *nextBtn, *focusPrimaryBtn, *focusSecondaryBtn, *openBtn;
@@ -29,6 +29,7 @@ static unsigned calendarHexColor(NSString *hex, unsigned fallback) {
 }
 - (id)initWithCalendarOwner:(CalendarControls *)controls;
 - (void)update:(NSDictionary *)message;
+- (NSRect)pullFrame;
 @end
 
 @implementation CalendarControls
@@ -390,6 +391,14 @@ static unsigned calendarHexColor(NSString *hex, unsigned fallback) {
 
 - (void)drawRect:(NSRect)dirty {
     NSRectFillUsingOperation(dirty, NSCompositeClear);
+    [self drawCard];
+}
+
+- (NSRect)pullFrame {
+    return NSMakeRect(NSMinX(card), NSMinY(card), NSWidth(card), NSMinY(dividerRect) - NSMinY(card));
+}
+
+- (void)drawCard {
     if (NSIsEmptyRect(card)) return;
     LMPalette pal = LMPaletteCurrent();
 
@@ -501,6 +510,20 @@ static unsigned calendarHexColor(NSString *hex, unsigned fallback) {
         }
     }
 
+    if (!owner) {
+        // A detached preview has no window to draw its subviews. Paint the
+        // month controls at rest and stop before the private agenda.
+        for (LMBarButton *button in [NSArray arrayWithObjects:prevBtn, todayBtn, nextBtn, nil]) {
+            [NSGraphicsContext saveGraphicsState];
+            NSAffineTransform *offset = [NSAffineTransform transform];
+            [offset translateXBy:NSMinX([button frame]) yBy:NSMinY([button frame])];
+            [offset concat];
+            [button drawRect:[button bounds]];
+            [NSGraphicsContext restoreGraphicsState];
+        }
+        return;
+    }
+
     // Divider
     [LMRawColor(pal.border) setFill];
     NSRectFill(dividerRect);
@@ -572,3 +595,11 @@ static unsigned calendarHexColor(NSString *hex, unsigned fallback) {
     [super dealloc];
 }
 @end
+
+static id<PanelPullContent> calendarPullCard(NSDictionary *message, NSRect *frame) {
+    CalendarCard *view = [[[CalendarCard alloc] initWithCalendarOwner:nil] autorelease];
+    [view setFrameSize:NSMakeSize(number(message, @"screenWidth"), number(message, @"screenHeight"))];
+    [view update:message];
+    *frame = [view pullFrame];
+    return view;
+}

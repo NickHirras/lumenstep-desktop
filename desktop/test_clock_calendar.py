@@ -55,6 +55,19 @@ class ClockCalendarTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.object(clock_calendar.clock_format, '_session_mode', '12h'))
 
+    def test_pull_previews_today_without_reading_events_or_changing_selection(self):
+        now = datetime(2026, 12, 31, 15, tzinfo=timezone.utc)
+        popover = clock_calendar.CalendarPopover(None, now_fn=lambda: now)
+        popover._apply_action('selectDay', '2027-01-14')
+        previous = (popover.year, popover.month, popover.selected_day)
+        with patch.object(popover, '_events_for_month', side_effect=AssertionError):
+            model = popover.pull_state()
+        self.assertEqual((popover.year, popover.month, popover.selected_day), previous)
+        self.assertFalse(popover.is_open())
+        self.assertEqual([c['date'] for c in model['cells'] if c['isSelected']], ['2026-12-31'])
+        self.assertFalse(any(c['hasEvents'] for c in model['cells']))
+        self.assertNotIn('events', model)
+
     def test_agenda_times_follow_the_clock_format(self):
         day = date(2026, 12, 23)
 

@@ -393,10 +393,11 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
 @protocol PanelPullContent <NSObject>
 - (void)drawCard;
 @end
+static id<PanelPullContent> calendarPullCard(NSDictionary *message, NSRect *frame);
 static id<PanelPullContent> quickPullCard(NSDictionary *message, NSRect *frame);
 
 @interface PanelPull : NSView {
-    id<PanelPullContent> quick;
+    id<PanelPullContent> content;
     NSImage *history;
     NSRect card;
     CGFloat distance;
@@ -415,8 +416,10 @@ static id<PanelPullContent> quickPullCard(NSDictionary *message, NSRect *frame);
         CGFloat w = number(message, @"width");
         card = NSMakeRect(number(message, @"screenWidth") - w - LMSpace2, LMSizePanel + LMSpace2,
                           w, number(message, @"height"));
+    } else if ([[message objectForKey:@"key"] isEqual:@"clock"]) {
+        content = [calendarPullCard(message, &card) retain];
     } else {
-        quick = [quickPullCard(message, &card) retain];
+        content = [quickPullCard(message, &card) retain];
     }
     [self setFrameSize:card.size];
     return self;
@@ -434,11 +437,11 @@ static id<PanelPullContent> quickPullCard(NSDictionary *message, NSRect *frame);
     CGFloat w = NSWidth(card), r = MIN(LMRadiusOverlay, distance / 2);
     [NSGraphicsContext saveGraphicsState];
     [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(0, 0, w, distance) xRadius:r yRadius:r] addClip];
-    if (quick) {
+    if (content) {
         NSAffineTransform *translation = [NSAffineTransform transform];
         [translation translateXBy:-NSMinX(card) yBy:-NSMinY(card)];
         [translation concat];
-        [quick drawCard];
+        [content drawCard];
     } else {
         [history drawInRect:[self bounds] fromRect:NSZeroRect operation:NSCompositeSourceOver
                    fraction:1 respectFlipped:YES hints:nil];
@@ -451,7 +454,7 @@ static id<PanelPullContent> quickPullCard(NSDictionary *message, NSRect *frame);
     shellRound(NSInsetRect(bar, -1, -1), LMColorSurfaceBg());
     shellRound(bar, LMRawColor(ready ? pal.accentText : pal.muted));
 }
-- (void)dealloc { [quick release]; [history release]; [super dealloc]; }
+- (void)dealloc { [content release]; [history release]; [super dealloc]; }
 @end
 
 // The layer handles pointer dispatch itself. Expose the same targets and
@@ -607,6 +610,7 @@ static NSString *panelKey(NSDictionary *item) {
         [quickButton setLabel:@"Quick Settings"];
         [quickButton setHidden:YES];
         clockButton = [[[PanelButton alloc] initWithFrame:NSZeroRect] autorelease];
+        [clockButton setPullEnabled:YES];
         [clockButton setLabel:@"Date and time, open calendar"];
         workspaceButton = [[[PanelButton alloc] initWithFrame:NSZeroRect] autorelease];
         [workspaceButton setHidden:YES];
@@ -652,6 +656,7 @@ static NSString *panelKey(NSDictionary *item) {
 - (BOOL)indicatorOpen:(NSString *)key {
     if ([key isEqual:@"notifications"] || [key isEqual:@"activity"])
         return number(state, @"activityOpen");
+    if ([key isEqual:@"clock"]) return number(state, @"calendarOpen");
     if ([key isEqual:@"quickSettings"])
         return number(state, @"quickSettingsOpen");
     NSString *output = [(LayerWindow *)[self window] output];
@@ -1564,7 +1569,8 @@ static NSString *panelKey(NSDictionary *item) {
     if (!pullButton) return;
     CGFloat dx = point.x - pullStart.x, dy = point.y - pullStart.y;
     if (hypot(dx, dy) >= LMNavigationSlop) pullMoved = YES;
-    NSString *key = pullButton == bell ? @"notifications" : @"quickSettings";
+    NSString *key = pullButton == bell ? @"notifications" :
+                    pullButton == clockButton ? @"clock" : @"quickSettings";
     NSDictionary *hit = [self hitAt:pullStart];
     // A clock change or a newly arrived indicator can move the target.
     if (![[[hit objectForKey:@"item"] objectForKey:@"key"] isEqual:key] ||

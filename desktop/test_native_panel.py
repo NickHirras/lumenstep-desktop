@@ -349,6 +349,26 @@ class MenuTest(unittest.TestCase):
             else:
                 os.environ['LUMEN_REDUCED_MOTION'] = old
 
+    def test_clock_pull_only_previews_a_closed_calendar_on_a_live_output(self):
+        desktop = MagicMock(global_menu=SimpleNamespace(views=[], current=None))
+        layers = MagicMock(desktop=desktop, sizes={'HEADLESS-1': (1440, 900)})
+        panel = NativePanel(layers)
+        self.addCleanup(panel.stop)
+        request = dict(kind='panelPull', key='clock', output='HEADLESS-1', request=5, x=1370)
+        clock = desktop.clock_popover
+        clock.is_open.return_value = True
+        panel.dispatch(request)
+        clock.is_open.return_value = False
+        panel.dispatch(dict(request, output='gone'))
+        clock.pull_state.assert_not_called()
+        layers.send.assert_not_called()
+        clock.pull_state.return_value = {'monthTitle': 'December 2026'}
+        panel.dispatch(request)
+        layers.send.assert_called_once_with('panelPull', key='clock', output='HEADLESS-1',
+                                            request=5, screenWidth=1440, screenHeight=900,
+                                            monthTitle='December 2026')
+        clock.toggle_native.assert_not_called()
+
     def test_quick_settings_panel_model_dispatch_and_mock_safety(self):
         desktop = MagicMock(activities=None, workspaces=None, privacy=None)
         desktop.build_system_menu.return_value = []

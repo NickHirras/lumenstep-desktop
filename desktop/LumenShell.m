@@ -492,9 +492,9 @@ static double animationTime(void) {
 #include "NativeDock.inc"
 #include "NativeControls.inc"
 #include "NativePowerControls.inc"
-#include "NativeCalendar.inc"
 #include "NativeConnectivity.inc"
 #include "NativePanel.inc"
+#include "NativeCalendar.inc"
 #include "NativeQuickSettings.inc"
 // IME preedit belongs to the view. Only complete commits reach search.
 static BOOL appendSearchText(NSMutableString *query, NSString *text, NSUInteger limit) {
