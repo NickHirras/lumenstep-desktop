@@ -335,7 +335,7 @@ class OSKUnitTests(unittest.TestCase):
         svc.handle_key('e')
         svc.handle_key('space')
         svc.handle_key('space')
-        self.assertEqual(sent[-1], {'cmd': 'text', 'text': '. '})
+        self.assertEqual(sent[-1], {'cmd': 'replace', 'bs': 1, 'text': '. '})
 
     def test_tap_autocorrect_undo_swipe_and_super_double_tap(self):
         svc, sent, _layers, dic, clip, _rt = self._make_rig()
@@ -645,13 +645,13 @@ def _run_shell_integration():
             keys = [str(e.get('key') or '') for e in events if e.get('key')]
             assert keys == [wanted], (mode, events)
         # Open and select a layout from the fixed toolbar button.
-        def click(x, y):
+        def click(x, y, *, settle=0.2):
             vp_move(x, y)
             pump(0.08)
             vp_button(True)
             pump(0.05)
             vp_button(False)
-            pump(0.2)
+            pump(settle)
 
         click(274, 664)
         capture('osk-layout-chooser-light.png')
@@ -814,9 +814,18 @@ def _run_shell_integration():
         pump(2, lambda: entry.get_text().lower() == 'café hello')
         capture('osk-swipe-undo-after.png')
 
+        # Only the two explicit Space taps count, and the next glide uses
+        # the space after the period as its separator.
+        swipe_hello()
+        pump(2, lambda: entry.get_text().lower() == 'café hello hello')
+        click(720, 865, settle=0.05)
+        click(720, 865)
+        capture('osk-glide-period.png')
+        assert entry.get_text().lower() == 'café hello hello. ', repr(entry.get_text())
+
         # Move with actual keys in the focused application, then return to the suffix.
         swipe_hello()
-        pump(2, lambda: entry.get_text().lower().endswith('hello hello'))
+        pump(2, lambda: entry.get_text().lower().endswith('hello. hello'))
         end = entry.get_position()
         for key, position in (('Left', end - 1), ('Right', end)):
             subprocess.run(['/opt/lumen/lumen-vkbd', '--type'],

@@ -1121,7 +1121,9 @@ class OSKService:
                 and self.prev_word
                 and (now - self.last_space_at) <= 0.45
             ):
-                self._replace_suffix(' ', '. ')
+                # Keep Backspace, period and Space on the same key queue.
+                # An input-method commit can overtake the queued Backspace.
+                self._send_vkbd({'cmd': 'replace', 'bs': 1, 'text': '. '})
                 self._offer_auto_shift()
                 self.last_space_at = 0.0
                 self.prev_word = ''

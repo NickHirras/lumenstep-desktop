@@ -388,11 +388,11 @@ def main():
         rows = json.loads((runtime / 'lumen-windows').read_text())
         return next((w for w in rows if w['app_id'] == app), None)
 
-    def tap(x, y):
+    def tap(x, y, *, settle=.4):
         finger('down', x, y)
         pump(.05)
         finger('up')
-        pump(.4)
+        pump(settle)
 
     def drag(start, *stops, held=.62, shot=None):
         """Rest a finger at start, carry it over the stops and lift it."""
@@ -714,14 +714,22 @@ def main():
         tap(1250, 709)
         pump(.4)
         capture('editor-after-undo')
+        # End a glided word with two quick Space taps, then start a sentence.
+        finger('down', *path[0])
+        glide(path)
+        finger('up')
+        pump(.4)
+        tap(720, 865, settle=.1)
+        tap(720, 865)
+        capture('editor-glide-period')
         # A tapped key, then a shortcut, and what the app itself wrote down.
         tap(755, 761)
         capture('glided')
         desktop.osk.handle_modifier('ctrl')
         desktop.osk.handle_key('s')
         pump(4, lambda: note.read_text().strip(), 'Editor to save')
-        assert note.read_text().strip() == 'Hello hello h', note.read_text()
-        print('Touch: keyboard on a tap, long and slow glides, a key and a shortcut passed')
+        assert note.read_text().strip() == 'Hello hello hello. H', repr(note.read_text())
+        print('Touch: keyboard on a tap, long and slow glides, undo, double-space period and shortcut passed')
 
         # Leave the keyboard up and extend from the first word through the second.
         w = window('LumenEditor')
