@@ -22,7 +22,7 @@ HARNESS = ('LUMEN_PODMAN_INTEGRATION', 'LUMEN_ACTIONS_TEST', 'LUMEN_CLIPBOARD_TE
 SESSION = ('LUMEN_RUN', 'LUMEN_CONFIG_ROOT', 'LUMEN_SEAT_RUNTIME', 'LUMEN_SESSION', 'LUMEN_LOGIN',
            'LUMEN_INSTALLED', 'LUMEN_PERSONAL', 'LUMEN_LOGS', 'LABWC_PID',
            'LUMEN_SENTRY_SHELL_DSN', 'LUMEN_SENTRY_NATIVE_DSN', 'LUMEN_CRASH_REPORTS_CONFIG',
-           'LUMEN_CRASH_REPORTS_ALLOW', 'LUMEN_SENTRY_TRACES_SAMPLE_RATE', 'SENTRY_DSN')
+           'LUMEN_CRASH_REPORTS_ALLOW', 'LUMEN_PROBLEM_REPORT_ALLOW', 'LUMEN_SENTRY_TRACES_SAMPLE_RATE', 'SENTRY_DSN')
 
 _done = False
 
@@ -71,6 +71,7 @@ def isolate(integration=False):
     os.environ.setdefault('LUMEN_TEST_HELD_SPACE', '')
     # Tests never inherit the host account's crash-reporting preference or send events online.
     os.environ.setdefault('LUMEN_CRASH_REPORTS_DISABLED', '1')
+    os.environ.setdefault('LUMEN_PROBLEM_REPORT_DISABLED', '1')
     os.environ['LUMEN_CRASH_REPORTS_CONFIG'] = os.path.join(root, 'crash-reports.json')
     os.environ['LUMEN_CRASH_REPORTS_STATE_DIR'] = os.path.join(root, 'crash-reports')
     # LUMEN_RUN stays unset, so a test that sets only XDG_RUNTIME_DIR is obeyed.

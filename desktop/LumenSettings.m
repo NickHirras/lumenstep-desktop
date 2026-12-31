@@ -356,6 +356,7 @@ static const Destination destinations[]={
     {14,@"about.serial",@"Serial Number",@"serial dmi hardware identifier"},
     {14,@"computerName.change",@"Computer name",@"hostname host name rename device network identity"},
     {14,@"about.report",@"Hardware Report",@"send share report compatibility recognized parts help improve lumenstep project"},
+    {14,@"about.problem",@"Report a Problem…",@"bug report feedback issue broken help lumenstep problem"},
     {22,@"backups.enabled",@"Keep file history on this computer",@"backup history time machine snapshots earlier versions hourly daily milestone"},
     {22,@"backups.drive",@"Backup drive",@"backup external removable drive encrypted password off computer forget"},
     {22,@"backups.excluded",@"Excluded folders",@"backup exclude ignore caches trash models virtual machines"},
@@ -2272,6 +2273,8 @@ static NSString *refusalReason(NSString *result, NSString *unavailable) {
     LMPreferenceLabel *formatsValue;    // The formats row's value, while the page shows it
     NSArray *formatOptions;         // What the formats sheet lists while nothing is typed
     LMPreferenceLabel *reportValue; // The hardware report row's value, while the page shows one
+    LMFormSheet *problemForm;       // The problem report form sheet while it is open
+    BOOL waitingForProblemDraft;    // Waiting for the scrubbed problem report draft to review
     LMPreferenceLabel *computerValue;   // The computer name row's value, while the page shows it
     NSTimer *minute;                // Turns that row's clock, and the sheet's
     DisplaySheet *sheet;
@@ -2347,6 +2350,8 @@ static NSString *refusalReason(NSString *result, NSString *unavailable) {
 - (void)changeTimeZone;
 - (void)hardwareReportRows;
 - (void)reviewHardwareReport;
+- (void)reportProblem:(id)sender;
+- (void)presentProblemDraft;
 - (void)reviewCrashReports;
 - (NSString *)computerNameNote;
 - (void)computerNameRow;
@@ -7436,6 +7441,14 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
 }
 - (BOOL)formSheet:(LMFormSheet *)asked acceptsValue:(NSString *)value forKey:(NSString *)key {
     if (asked==firewallForm) return [self firewallAccepts:value key:key];
+    if (asked==problemForm) {
+        if ([key isEqual:@"summary"]) {
+            NSString *trimmed=[(value ?: @"") stringByTrimmingCharactersInSet:
+                [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+            return [trimmed length]>0 && [trimmed length]<=200;
+        }
+        return YES;
+    }
     if (asked==backupsSetupForm) {
         if ([key isEqual:@"name"]) {
             return [[(value ?: @"") stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] length]>0;
@@ -7447,6 +7460,14 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
         return YES;
     }
     return ![key isEqual:@"name"] || LMAccountComputerNameIsValid(LMAccountComputerNameFromTyped(value));
+}
+- (NSString *)formSheet:(LMFormSheet *)asked remedyForKey:(NSString *)key value:(NSString *)value {
+    if (asked==problemForm && [key isEqual:@"summary"]) {
+        NSString *trimmed=[(value ?: @"") stringByTrimmingCharactersInSet:
+            [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if ([trimmed length]>200) return @"Keep the summary to 200 characters or fewer.";
+    }
+    return nil;
 }
 - (BOOL)formSheetMayClose:(LMFormSheet *)asked {
     if (asked==firewallForm) return [self firewallFormMayClose];
@@ -7473,29 +7494,55 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
 // the two apart.
 - (void)hardwareReportRows {
     NSDictionary *report=field(state,@"hardwareReport");
-    if (![text(report,@"text") length]) return;
-    NSString *sent=text(report,@"sent");
-    BOOL busy=number(report,@"busy");
+    NSDictionary *problem=field(state,@"problemReport");
+    BOOL hasHardware=[text(report,@"text") length]>0;
+    BOOL hasProblem=number(problem,@"available")!=0;
+    if (!hasHardware && !hasProblem) return;
     [self heading:@"Help LumenStep"];
-    // The words come first, so they are on show when search lands on the row under them.
-    [self help:[sent length]
-        ? @"Thank you. The report can be sent again after this computer or its LumenStep version changes."
-        : @"A short list of this computer’s parts and which ones LumenStep recognized, for the LumenStep project. It has no names or serial numbers, and you read all of it before choosing whether to send it. Copy System Info is separate and sends nothing."];
-    NSMutableArray *views=[NSMutableArray array];
-    if ([sent length] || busy) {
-        NSString *words=busy ? @"Sending…" : [NSString stringWithFormat:@"Sent on %@",sent];
-        reportValue=[[[LMPreferenceLabel alloc] initWithFrame:NSZeroRect] autorelease];
-        [reportValue setStringValue:words]; [reportValue setToolTip:words];
-        [views addObject:reportValue];
+    if (hasHardware) {
+        NSString *sent=text(report,@"sent");
+        BOOL busy=number(report,@"busy");
+        // The words come first, so they are on show when search lands on the row under them.
+        [self help:[sent length]
+            ? @"Thank you. The report can be sent again after this computer or its LumenStep version changes."
+            : @"A short list of this computer’s parts and which ones LumenStep recognized, for the LumenStep project. It has no names or serial numbers, and you read all of it before choosing whether to send it. Copy System Info is separate and sends nothing."];
+        NSMutableArray *views=[NSMutableArray array];
+        if ([sent length] || busy) {
+            NSString *words=busy ? @"Sending…" : [NSString stringWithFormat:@"Sent on %@",sent];
+            reportValue=[[[LMPreferenceLabel alloc] initWithFrame:NSZeroRect] autorelease];
+            [reportValue setStringValue:words]; [reportValue setToolTip:words];
+            [views addObject:reportValue];
+        }
+        if (![sent length]) {
+            NSButton *review=[self control:[SettingsObjectButton class] key:@"about.report"];
+            [review setTitle:@"Review…"]; [review setToolTip:@"Review hardware report"];
+            [review setEnabled:!busy];
+            [views addObject:review];
+        }
+        LMPreferenceRow *row=[form addRow:@"Hardware report" controls:views];
+        row->minimum=LMLayoutNavigationMin; row->gap=LMSpace4;
     }
-    if (![sent length]) {
-        NSButton *review=[self control:[SettingsObjectButton class] key:@"about.report"];
-        [review setTitle:@"Review…"]; [review setToolTip:@"Review hardware report"];
-        [review setEnabled:!busy];
-        [views addObject:review];
+    if (hasProblem) {
+        BOOL problemBusy=number(problem,@"busy")!=0;
+        NSButton *problemBtn=[self button:@"Report a Problem…" key:@"about.problem"];
+        [problemBtn setAction:@selector(reportProblem:)];
+        [problemBtn setEnabled:!problemBusy];
+        [askedBy setObject:@"about.problem" forKey:@"about.problem"];
+        [askedBy setObject:@"about.problem" forKey:@"about.problem.prepare"];
+        [askedBy setObject:@"about.problem" forKey:@"about.problem.send"];
+        LMPreferenceRow *prow=[form addRow:@"Report a problem" controls:[NSArray arrayWithObject:problemBtn]];
+        [prow setDetail:@"Describe something that didn’t work and review the whole report before sending it."];
+        prow->hugControls=YES; prow->gap=LMSpace4;
+        NSString *draftWords=text(state,@"problemDraft");
+        if (waitingForProblemDraft) {
+            if ([draftWords length]) {
+                [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(presentProblemDraft) object:nil];
+                [self performSelector:@selector(presentProblemDraft) withObject:nil afterDelay:0];
+            } else if (!problemBusy) {
+                waitingForProblemDraft=NO;
+            }
+        }
     }
-    LMPreferenceRow *row=[form addRow:@"Hardware report" controls:views];
-    row->minimum=LMLayoutNavigationMin; row->gap=LMSpace4;
 }
 // The same question Welcome asks, with the same safe answer: the whole report
 // to read, and Don’t Send where Return and Escape land.
@@ -7518,6 +7565,105 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
     NSString *words=[asked confirmed] ? [asked document] : nil;
     [decision release]; decision=nil;
     if ([words length]) [self send:@"about.report.send" value:words from:asker];
+}
+// Two steps so nothing leaves the computer unseen: collect the description in
+// a form sheet, then show the scrubbed report in full before sending anything.
+- (void)reportProblem:(id)sender {
+    (void)sender;
+    NSDictionary *problem=field(state,@"problemReport");
+    if (decision || sheet || pairingSheet || [LMReview activeIn:[self window]] ||
+        !number(problem,@"available") || number(problem,@"busy")) return;
+    [asker autorelease]; asker=[@"about.problem" copy];
+    [answered release]; answered=nil;
+    LMFormSheet *asked=[LMFormSheet presentFormIn:[self window] header:0 title:@"Report a Problem"
+        explanation:@"Nothing is sent yet. Next, you’ll read the whole report before choosing whether to send it."
+        confirm:@"Review Report…" target:self action:@selector(problemFormAnswered:)];
+    if (!asked) return;
+    problemForm=asked;
+    decision=[[NSArray alloc] initWithObjects:@"about.problem.prepare",nil];
+    [asked setValidator:self];
+    NSArray *areas=field(problem,@"categories");
+    if (![areas count]) areas=[NSArray arrayWithObjects:
+        @"Apps",@"Desktop & Windows",@"Hardware, Display or Wi-Fi",@"Updates & Store",@"Other",nil];
+    LMChoice *area=[[[LMPreferenceChoice alloc] initWithFrame:NSZeroRect pullsDown:NO] autorelease];
+    [area setToolTip:@"Area"];
+    [area addItemsWithTitles:areas];
+    [area selectItemAtIndex:0];
+    [asked addControl:@"area" label:@"Area" control:area help:nil];
+    [asked addField:@"summary" label:@"What went wrong" required:YES value:@""
+        help:@"File paths and personal names are removed before you review the report."
+        remedy:@"Describe what went wrong in a few words."];
+    [asked addField:@"details" label:@"Steps or details (optional)" required:NO value:@""
+        help:@"What you were doing when it happened, if that helps reproduce it."
+        remedy:@"Enter any optional details."];
+    NSTextField *contactField=[asked addField:@"contact" label:@"Email for follow-up (optional)" required:NO value:@""
+        help:@"Leave blank to send anonymously."
+        remedy:@"Enter an email address or leave this blank."];
+    if ([contactField isKindOfClass:[LMLabeledField class]])
+        [(LMLabeledField *)contactField setLeadingIcon:LMIconMail];
+    BOOL canIncludeHardware=[text(field(state,@"hardwareReport"),@"text") length]>0 || number(problem,@"hasHardware");
+    if (canIncludeHardware) {
+        NSButton *hwCheck=[[[NSButton alloc] initWithFrame:NSZeroRect] autorelease];
+        [hwCheck setButtonType:NSSwitchButton];
+        [hwCheck setTitle:@"Include hardware summary"];
+        [hwCheck setState:NSOffState];
+        [asked addControl:@"includeHardware" label:@"Hardware" control:hwCheck help:nil];
+    }
+    NSButton *logsCheck=[[[NSButton alloc] initWithFrame:NSZeroRect] autorelease];
+    [logsCheck setButtonType:NSSwitchButton];
+    [logsCheck setTitle:@"Include scrubbed recent error lines"];
+    [logsCheck setState:NSOffState];
+    [asked addControl:@"includeLogs" label:@"Session logs" control:logsCheck help:nil];
+    [asked setTextScale:scale touch:[self byTouch] rightToLeft:rtl];
+    [asked focusFieldForKey:@"summary" selectingRange:NSMakeRange(0,0)];
+}
+- (void)problemFormAnswered:(LMFormSheet *)asked {
+    BOOL confirmed=[asked confirmed];
+    NSPopUpButton *areaMenu=(NSPopUpButton *)[asked controlForKey:@"area"];
+    NSString *area=[areaMenu titleOfSelectedItem] ?: @"Apps";
+    NSString *summary=[[asked stringForKey:@"summary"] stringByTrimmingCharactersInSet:
+        [NSCharacterSet whitespaceAndNewlineCharacterSet]] ?: @"";
+    NSString *details=[[asked stringForKey:@"details"] stringByTrimmingCharactersInSet:
+        [NSCharacterSet whitespaceAndNewlineCharacterSet]] ?: @"";
+    NSString *contact=[[asked stringForKey:@"contact"] stringByTrimmingCharactersInSet:
+        [NSCharacterSet whitespaceAndNewlineCharacterSet]] ?: @"";
+    NSButton *hwCheck=(NSButton *)[asked controlForKey:@"includeHardware"];
+    NSButton *logsCheck=(NSButton *)[asked controlForKey:@"includeLogs"];
+    BOOL includeHw=hwCheck && [hwCheck state]==NSOnState;
+    BOOL includeLogs=logsCheck && [logsCheck state]==NSOnState;
+    problemForm=nil;
+    [decision release]; decision=nil;
+    if (!confirmed || ![summary length]) return;
+    waitingForProblemDraft=YES;
+    NSDictionary *payload=[NSDictionary dictionaryWithObjectsAndKeys:
+        area,@"category",
+        summary,@"summary",
+        details,@"details",
+        contact,@"contact",
+        [NSNumber numberWithBool:includeHw],@"includeHardware",
+        [NSNumber numberWithBool:includeLogs],@"includeLogs",nil];
+    [self send:@"about.problem.prepare" value:payload from:@"about.problem"];
+}
+- (void)presentProblemDraft {
+    if (!waitingForProblemDraft || page!=14) { waitingForProblemDraft=NO; return; }
+    if (decision || sheet || pairingSheet || [LMReview activeIn:[self window]]) return;
+    NSString *words=text(state,@"problemDraft");
+    if (![words length]) return;
+    waitingForProblemDraft=NO;
+    LMReview *asked=[LMReview presentIn:[self window] header:0 title:@"Send this problem report?"
+        explanation:@"This is the whole report. You can also select and copy it. If you choose Send Report, it goes to the LumenStep project through Sentry."
+        confirm:@"Send Report" target:self action:@selector(problemReportAnswered:)];
+    if (!asked) return;
+    decision=[[NSArray alloc] initWithObjects:@"about.problem.send",nil];
+    [asked setConstructive:YES];
+    [asked setDismissTitle:@"Don’t Send"];
+    [asked setDocument:words];
+    [asked setTextScale:scale touch:[self byTouch] rightToLeft:rtl];
+}
+- (void)problemReportAnswered:(LMReview *)asked {
+    NSString *words=[asked confirmed] ? [asked document] : nil;
+    [decision release]; decision=nil;
+    if ([words length]) [self send:@"about.problem.send" value:words from:@"about.problem"];
 }
 - (void)bluetoothPage {
     NSDictionary *bt=field(state,@"bluetooth");

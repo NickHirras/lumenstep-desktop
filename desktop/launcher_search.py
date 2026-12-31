@@ -98,6 +98,9 @@ _SETTING_CONTROLS = {
         'formats.change': 'date formats country',
         'place.name': 'my place town city location weather',
     },
+    'about': {
+        'about.problem': 'report problem bug feedback issue broken help lumenstep',
+    },
 }
 
 

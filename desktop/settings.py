@@ -41,6 +41,7 @@ import local_runtime
 import user_profile
 import system_info
 import hardware_report
+import problem_report
 import crash_reports
 from online_accounts import OnlineAccounts
 from preferences import RESTORE_MODES, SIZES, is_default_setting_key
@@ -102,7 +103,7 @@ POWER_CHOICES = ('autoSaverLevel', 'batterySaver', 'criticalAction', 'agentKeepA
 BUNDLED_MONOSPACE = {'GeistMonoNFM': 'GeistMono Nerd Font Mono'}
 PAGES = dict(network=0, sound=1, lock=2, displays=3, appearance=4, typography=5, power=6,
              desktop=7, widgets=7, defaults=8, accounts=9, input=10, users=11, notifications=12, clipboard=13,
-             about=14, bluetooth=15, continuity=16, actions=17, ai=17, printers=18, privacy=19,
+             about=14, problem=14, bluetooth=15, continuity=16, actions=17, ai=17, printers=18, privacy=19,
              casting=20, cast=20, region=21, clock=21, wallpaper=4,
              backups=22, backup=22, restore=22, history=22, timemachine=22, firewall=23)
 INPUT_TABS = dict(keyboard=0, mouse=1, touchpad=2, trackpad=2,
@@ -163,6 +164,11 @@ def may_change_computer_name():
 def may_send_hardware_report():
     """Only an installed login offers the hardware report. A test's stand-in helper is not the installed one."""
     return bool(hardware_report.stand_in() or (PERSONAL and SEAT and os.getenv('LUMEN_INSTALLED') == '1'))
+
+
+def may_send_problem_report():
+    """Personal sessions and loopback stand-in tests offer interactive problem reporting."""
+    return problem_report.may_send()
 
 
 ADAPTIVE_SETTINGS = {'autoDisplayBrightness': 'brightness', 'autoKeyboardBrightness': 'kbdBrightness'}
@@ -380,6 +386,8 @@ class Settings:
         self.revealed_serial = ''
         self.hardware_report = {}
         self.report_busy = False
+        self.problem_draft = ''
+        self.problem_busy = False
         self.gallery = {}
         self.networks = self.saved = []
         self.network_busy = False
@@ -1337,6 +1345,8 @@ class Settings:
             norm = page.strip().lower()
             if norm == 'wallpaper':
                 focus_key = 'browse'
+            elif norm == 'problem':
+                focus_key = 'about.problem'
             if norm in INPUT_TABS:
                 page, tab = PAGES['input'], INPUT_TABS[norm]
             elif norm in ACTIONS_TABS:
@@ -1409,6 +1419,7 @@ class Settings:
         self.last = None
         self.gallery = {}
         self.revealed_serial = ''
+        self.problem_draft = ''
         self.networks = self.saved = []
         self.pool.submit(self.desktop.preferences.defaults).add_done_callback(
             lambda task: GLib.idle_add(self._defaults_found, task))
@@ -1495,6 +1506,7 @@ class Settings:
             if self.inputs:
                 self.inputs.load_app_shortcuts(self.inputs.values)
             self.revealed_serial = ''
+            self.problem_draft = ''
             if self.usage_shown:
                 self.usage_shown = False
                 doors.tell(self.desktop, 'assistant', 'show_usage', False)
@@ -1585,6 +1597,101 @@ class Settings:
         self.publish()
         # The helper says afterwards whether a report like this one is now on record.
         self.read_hardware_report(send=text)
+
+    def problem_report_state(self):
+        """Interactive problem reporting on About, offered in personal sessions and stand-in tests."""
+        if not may_send_problem_report():
+            return {}
+        hw = getattr(self, 'hardware_report', None) or {}
+        info = {
+            'problemReport': {
+                'available': True,
+                'busy': bool(getattr(self, 'problem_busy', False)),
+                'hasHardware': bool(hw.get('text')),
+                'categories': list(problem_report.CATEGORIES),
+            },
+        }
+        draft = getattr(self, 'problem_draft', '')
+        if draft:
+            info['problemDraft'] = draft
+        return info
+
+    def prepare_problem_report(self, payload):
+        """Build a scrubbed problem report off the main loop and publish problemDraft for inspection."""
+        if getattr(self, 'problem_busy', False) or not may_send_problem_report() or not isinstance(payload, dict):
+            return
+        category = str(payload.get('category') or 'Apps')
+        summary = str(payload.get('summary') or '')
+        details = str(payload.get('details') or '')
+        contact = str(payload.get('contact') or '')
+        include_hardware = bool(payload.get('includeHardware', False))
+        include_logs = bool(payload.get('includeLogs', False))
+        hw_text = str((getattr(self, 'hardware_report', None) or {}).get('text') or '')
+        self.problem_busy = True
+        self.problem_draft = ''
+        self.last = None
+        self.publish()
+
+        def run():
+            try:
+                draft = problem_report.prepare_report(
+                    category,
+                    summary,
+                    details=details,
+                    contact=contact,
+                    include_hardware=include_hardware,
+                    include_logs=include_logs,
+                    hardware_text=hw_text,
+                )
+                err = ''
+            except ValueError as exc:
+                draft, err = '', str(exc)
+            except Exception:
+                draft, err = '', 'Couldn’t prepare the problem report. Try again.'
+            GLib.idle_add(self._problem_report_prepared, draft, err)
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def _problem_report_prepared(self, draft, error):
+        self.problem_busy = False
+        self.problem_draft = draft
+        if error:
+            say(self, error, 'about.problem.prepare', error=True)
+        self.last = None
+        if self.channel:
+            self.publish()
+        return False
+
+    def send_problem_report(self, text):
+        """Send the exact report text the person reviewed in the sheet."""
+        if getattr(self, 'problem_busy', False) or not may_send_problem_report():
+            return
+        if not isinstance(text, str) or not text.startswith(problem_report.REPORT_PREFIX):
+            return
+        category, contact = problem_report.parse_report_metadata(text)
+        self.problem_busy = True
+        self.problem_draft = ''
+        say(self, 'Sending problem report…', 'about.problem.send')
+        self.last = None
+        self.publish()
+
+        def run():
+            ok = problem_report.send_report(text, contact=contact, category=category)
+            GLib.idle_add(self._problem_report_sent, ok)
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def _problem_report_sent(self, ok):
+        self.problem_busy = False
+        if ok:
+            say(self, 'Problem report sent. Thank you.', 'about.problem.send')
+        else:
+            say(self, 'Couldn’t send the problem report. You can still copy the text or try again.',
+                'about.problem.send', error=True)
+        self.last = None
+        if self.channel:
+            self.publish()
+        return False
 
     def _backups_battery_saver(self):
         saver = getattr(self, 'battery_saver', None)
@@ -2244,7 +2351,8 @@ class Settings:
                     firewall=getattr(self, "firewall", {}),
                     **self.widget_state(), **self.place_state(), **self.time_zone_state(), **self.computer_name_state(),
                     **self.formats_state(),
-                    **self.hardware_report_state())
+                    **self.hardware_report_state(),
+                    **self.problem_report_state())
         if page is not None:
             data['page'] = page
         if tab is not None:
@@ -3176,6 +3284,10 @@ class Settings:
                 return self.reveal_serial()
             if key == 'about.report.send':
                 return self.send_hardware_report(value)
+            if key == 'about.problem.prepare':
+                return self.prepare_problem_report(value)
+            if key == 'about.problem.send':
+                return self.send_problem_report(value)
             if key == 'gallery.previews':
                 return self.gallery_previews(channel, value)
             if key.startswith('gallery.'):

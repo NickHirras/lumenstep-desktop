@@ -16,7 +16,7 @@ lazy.later(
     'personal_apps', 'app_author', 'app_builder_backend',
     'airplay_mirroring', 'airplay_playback', 'cast_streaming', 'casting_crypto', 'casting_protocols', 'casting_media',
     'local_models', 'local_runtime', 'local_backends', 'local_ryzen', 'local_metrics', 'system_info', 'hardware_report',
-    'crash_reports', 'account_formats', 'region_formats', 'user_profile',
+    'problem_report', 'crash_reports', 'account_formats', 'region_formats', 'user_profile',
     'configparser', 'defusedxml.ElementTree', 'http.client', 'http.server', 'ipaddress', 'plistlib', 'sqlite3',
     'urllib.request', 'wave')
 import gi
