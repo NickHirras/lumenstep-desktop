@@ -3,7 +3,7 @@
 @@ -79,4 +79,6 @@
  	bool is_tablet_switch;
  	bool tablet_switch_on;
-+	bool fold_checked, fold_internal, fold_blocked;
++	bool fold_checked, fold_internal, fold_blocked, fold_padlock;
 +	uint32_t fold_restore;
  	struct wl_list link; /* seat.inputs */
  };
@@ -92,3 +92,25 @@
 +
  static void
  handle_touch_cancel(struct wl_listener *listener, void *data)
+--- a/src/input/keyboard.c
++++ b/src/input/keyboard.c
+@@ -2,4 +2,5 @@
+ #define _POSIX_C_SOURCE 200809L
+ #include <assert.h>
++#include <linux/input-event-codes.h>
+ #include <stdlib.h>
+ #include <wlr/backend/multi.h>
+@@ -570,3 +571,13 @@
+ 	cur_keybind = match_keybinding(server, &keyinfo, keyboard->is_virtual);
++	/* Case-insensitive parsing can bind XF86ScreenSaver (KEY_SCREENLOCK)
++	 * to XF86Screensaver (KEY_SCREENSAVER). Retry with the parser's symbol
++	 * only for the identified padlock. Respect other bindings and inhibitors. */
++	if (!cur_keybind && keyboard->base.fold_padlock && !keyboard->base.fold_blocked
++			&& event->keycode == KEY_SCREENLOCK && keyinfo.translated.nr_syms == 1
++			&& keyinfo.translated.syms[0] == XKB_KEY_XF86ScreenSaver) {
++		cur_keybind = match_keybinding_for_sym(server, keyinfo.modifiers,
++			xkb_keysym_from_name("XF86ScreenSaver", XKB_KEYSYM_CASE_INSENSITIVE),
++			keyinfo.xkb_keycode);
++	}
+ 	/* Let ArrangeWindows see the open palette so the same command toggles it. */
+ 	if (!locked && !keyinfo.is_modifier && keyinfo.translated.nr_syms

@@ -350,7 +350,7 @@ lumen_tablet_devices_changed(struct server *server)
 			lumen_fold_posture_init_at(&g_tab.posture, server->wl_event_loop, fold_changed, server, NULL);
 			g_tab.posture.reopening = fold_cancel;
 		}
-		input->fold_internal = fold_device(input->wlr_input_device);
+		input->fold_internal = fold_device(input);
 		fold_set_input(input, g_tab.suppress);
 	}
 	if (g_tab.watching && g_tab.posture.timer) {

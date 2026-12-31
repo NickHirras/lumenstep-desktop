@@ -15,11 +15,19 @@ podman run --rm --network none --security-opt mask=/sys/bus/iio \
     export WLR_HEADLESS_OUTPUTS=1 LUMEN_SESSION=1
     mkdir -m700 "$XDG_RUNTIME_DIR" /etc/libinput
     cp -r /desktop/config /tmp/config
+    mkdir -p /usr/lib/lumenstep
+    printf "#!/bin/sh\necho lock >>/tmp/locks\n" >/usr/lib/lumenstep/lock
+    chmod +x /usr/lib/lumenstep/lock
     file=/etc/libinput/local-overrides.quirks
     run() {
         log="/results/$1-$2.log"
-        timeout 8 env LD_PRELOAD=/tmp/fold.so "/out/labwc-$1" -C /tmp/config >"$log" 2>&1 &&
-            grep "^PASS:" "$log" || { tail -30 "$log"; exit 1; }
+        : >/tmp/locks
+        timeout 8 env LD_PRELOAD=/tmp/fold.so "/out/labwc-$1" -C /tmp/config >"$log" 2>&1 ||
+            { tail -30 "$log"; exit 1; }
+        # One hold before folding and one tap after the keyboard returns.
+        [[ $(wc -l </tmp/locks) = 2 ]] ||
+            { echo "$1 $2: expected two lock requests, got $(wc -l </tmp/locks)"; exit 1; }
+        grep "^PASS:" "$log" || { tail -30 "$log"; exit 1; }
     }
     for type in native xwayland; do
         rm -f "$file"

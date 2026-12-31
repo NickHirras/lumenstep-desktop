@@ -51,8 +51,9 @@ fold_builtin(const char *integration, const char *bus, const char *path)
 }
 
 static bool
-fold_device(struct wlr_input_device *dev)
+fold_device(struct input *input)
 {
+	struct wlr_input_device *dev = input->wlr_input_device;
 	if (!wlr_input_device_is_libinput(dev)) return false;
 	struct libinput_device *ld = wlr_libinput_get_device_handle(dev);
 	const char *prop;
@@ -84,6 +85,8 @@ fold_device(struct wlr_input_device *dev)
 			&& !strcmp(dev->name, "keyd virtual keyboard")) {
 		internal = fold_internal_remapper(ld);
 	}
+	input->fold_padlock = internal && dev->type == WLR_INPUT_DEVICE_KEYBOARD
+		&& !g_strcmp0(udev_device_get_property_value(u, "LUMENSTEP_PADLOCK"), "1");
 	udev_device_unref(u);
 	return internal;
 }

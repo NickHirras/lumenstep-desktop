@@ -404,6 +404,7 @@ install -Dm644 login/systemd/60-lumenstep-oom.conf "$dest/usr/lib/systemd/user/s
 install -Dm644 login/systemd/60-lumenstep-user-slice-memory.conf "$dest/usr/lib/systemd/system/user.slice.d/60-lumenstep-memory.conf"
 install -Dm644 login/systemd/60-lumenstep-user-slice-memory.conf "$dest/usr/lib/systemd/system/user-.slice.d/60-lumenstep-memory.conf"
 install -Dm644 login/systemd/60-lumenstep-session-memory.conf "$dest/usr/lib/systemd/system/session-.scope.d/60-lumenstep-memory.conf"
+install -Dm644 -t "$dest/usr/lib/udev/hwdb.d" login/systemd/60-lumenstep-taeko.hwdb
 install -Dm644 login/input_retry.py "$root/input_retry.py"
 mkdir -p "$dest/usr/lib/systemd/system/multi-user.target.wants"
 ln -s ../lumenstep-input-retry.service "$dest/usr/lib/systemd/system/multi-user.target.wants/"

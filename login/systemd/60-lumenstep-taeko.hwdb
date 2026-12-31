@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Lenovo Flex 5i Chromebook. The padlock above Backspace sends extended
+# Set 2 3f (translated E0 5f, atkbd df). Correct KEY_SLEEP at the source,
+# before keyd can forward it or logind can start a long-press timer.
+evdev:name:AT Translated Set 2 keyboard:phys:isa0060/serio0/input0:ev:*:dmi:*:svnGoogle:pnTaeko:*:rnTaeko:*
+ KEYBOARD_KEY_df=screenlock
+ LUMENSTEP_PADLOCK=1
+
+# keyd already receives KEY_SCREENLOCK. Let labwc recognize that key on
+# its output only when the remapper is explicitly declared internal.
+evdev:name:keyd virtual keyboard:dmi:*:svnGoogle:pnTaeko:*:rnTaeko:*
+ LUMENSTEP_PADLOCK=1

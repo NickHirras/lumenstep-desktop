@@ -90,6 +90,8 @@ const char *udev_device_get_syspath(struct udev_device *u)
 }
 const char *udev_device_get_property_value(struct udev_device *u, const char *name)
 {
+	struct wlr_input_device *dev = ((struct fixture *)u)->dev;
+	if (!strcmp(name, "LUMENSTEP_PADLOCK") && (dev == &builtin.base || dev == &keyd.base)) return "1";
 	return !strcmp(name, "ID_BUS") ? ((struct fixture *)u)->bus : NULL;
 }
 uint32_t libinput_device_config_send_events_get_mode(struct libinput_device *ld)
@@ -121,14 +123,37 @@ static void add_key(struct wlr_keyboard *kb, const char *name)
 	wl_signal_emit_mutable(&root->events.new_input, &kb->base);
 }
 
+static void tap_lock(struct wlr_keyboard *kb)
+{
+	struct wlr_keyboard_key_event e = {
+		.keycode = KEY_SCREENLOCK, .state = WL_KEYBOARD_KEY_STATE_PRESSED, .update_state = true,
+	};
+	wlr_keyboard_notify_key(kb, &e);
+	e.state = WL_KEYBOARD_KEY_STATE_RELEASED;
+	wlr_keyboard_notify_key(kb, &e);
+}
+
 static int verify(void *unused)
 {
 	(void)unused;
 	static int step;
+	struct wlr_keyboard *typing = internal_keyd ? &keyd : &builtin;
 	if (step++ == 0) {
+		/* On XKB with the name collision, the workaround must not
+		 * change what a USB keyboard or a mixed remapper does. */
+		if (xkb_keysym_from_name("XF86ScreenSaver", XKB_KEYSYM_CASE_INSENSITIVE)
+				!= XKB_KEY_XF86ScreenSaver) {
+			tap_lock(&usb);
+			if (!internal_keyd) tap_lock(&keyd);
+		}
+		/* Taeko's padlock after the udev mapping, held across the fold.
+		 * Exercise both direct delivery and the internal remapper. */
 		struct wlr_keyboard_key_event e = {
-			.keycode = KEY_LEFTSHIFT, .state = WL_KEYBOARD_KEY_STATE_PRESSED, .update_state = true,
+			.keycode = KEY_SCREENLOCK, .state = WL_KEYBOARD_KEY_STATE_PRESSED, .update_state = true,
 		};
+		wlr_keyboard_notify_key(typing, &e);
+		assert(typing->num_keycodes == 1);
+		e.keycode = KEY_LEFTSHIFT;
 		wlr_keyboard_notify_key(&builtin, &e);
 		e.keycode = KEY_B;
 		wlr_keyboard_notify_key(&usb, &e);
@@ -139,7 +164,7 @@ static int verify(void *unused)
 		double start = pointer->x;
 		assert(start > 0);
 		toggle(true);
-		assert(!builtin.num_keycodes && usb.num_keycodes);
+		assert(!builtin.num_keycodes && !typing->num_keycodes && usb.num_keycodes);
 		assert(device(&builtin.base)->mode == 1 && device(&pad.base)->mode == 1);
 		assert(device(&keyd.base)->mode == (unsigned)internal_keyd);
 		struct wlr_touch_motion_event motion = { &screen, 1008, 0, .7, .5 };
@@ -162,11 +187,14 @@ static int verify(void *unused)
 		toggle(true);
 		wlr_switch_finish(&hinge);
 		wl_event_source_timer_update(timer, 300);
-	} else {
+	} else if (step == 2) {
 		assert(device(&builtin.base)->mode == 0 && device(&added.base)->mode == 0);
 		assert(device(&keyd.base)->mode == 0);
 		assert(device(&pad.base)->mode == LIBINPUT_CONFIG_SEND_EVENTS_DISABLED_ON_EXTERNAL_MOUSE);
-		puts("PASS: held keys, active touch, hotplug, remapper, external devices and switch removal");
+		tap_lock(typing);
+		wl_event_source_timer_update(timer, 300);
+	} else {
+		puts("PASS: held keys including Lock, active touch, hotplug, remapper, external devices and switch removal");
 		exit(0);
 	}
 	return 0;
