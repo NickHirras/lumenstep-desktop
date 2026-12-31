@@ -1,0 +1,34 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Cloudflare Worker configuration for LumenStep first-party opt-in telemetry.
+# Deploy from the repository root with:
+#   npx wrangler deploy --config telemetry/wrangler.toml
+
+name = "lumenstep-telemetry"
+main = "worker.js"
+compatibility_date = "2026-04-01"
+workers_dev = false
+
+# Keep request-level Worker observability logs disabled so client IP addresses and
+# User-Agent headers are never retained alongside telemetry requests.
+[observability]
+enabled = false
+
+routes = [
+  { pattern = "telemetry.lumenstep.org", custom_domain = true }
+]
+
+# Create once with:
+#   npx wrangler d1 create lumenstep-telemetry
+# and paste the returned database_id below before deploying.
+[[d1_databases]]
+binding = "DB"
+database_name = "lumenstep-telemetry"
+database_id = "00000000-0000-0000-0000-000000000000"
+
+# Optional daily NDJSON archive in Cloudflare R2 (pulses/YYYY-MM-DD.ndjson).
+# Uncomment after creating the bucket with:
+#   npx wrangler r2 bucket create lumenstep-telemetry-archive
+#
+# [[r2_buckets]]
+# binding = "ARCHIVE_BUCKET"
+# bucket_name = "lumenstep-telemetry-archive"

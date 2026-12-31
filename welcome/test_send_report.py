@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""The report sender, against a stand-in for the form on this computer.
+"""The report sender, against a stand-in for the endpoint on this computer.
 
-No test here can reach the real form: every run names the stand-in, and the
-one check of the real form's address reads the file and connects to nothing.
+No test here can reach a live endpoint: every run names the stand-in, and the
+checks of report-form.json and report-cloudflare.json read the files and
+connect to nothing.
 """
 import importlib.machinery
 import importlib.util
@@ -46,6 +47,8 @@ class Sender(unittest.TestCase):
         self.assertEqual(self.form.stdout.readline().strip(), 'ready')
         # Nothing of the session that runs the test comes along, a proxy least of all.
         self.env = dict(PATH='/usr/bin:/bin', LANG='C.UTF-8', LUMEN_WELCOME_FORM=str(self.work / 'form.json'))
+        self.json_env = dict(PATH='/usr/bin:/bin', LANG='C.UTF-8',
+                             LUMEN_WELCOME_FORM=str(self.work / 'cloudflare.json'))
 
     def stop(self):
         self.form.terminate()
@@ -68,8 +71,8 @@ class Sender(unittest.TestCase):
     def answer(self, text):
         (self.work / 'answer').write_text(text)
 
-    def configure(self, **changes):
-        known = json.loads((self.work / 'form.json').read_text())
+    def configure(self, base='form.json', **changes):
+        known = json.loads((self.work / base).read_text())
         known.update(changes)
         path = self.work / 'other.json'
         path.write_text(json.dumps(known))
@@ -88,6 +91,33 @@ class Sender(unittest.TestCase):
         # Nothing rides along that could tell one computer or person from another.
         self.assertEqual(sorted(headers), ['accept-encoding', 'connection', 'content-length', 'content-type', 'host',
                                            'user-agent'])
+
+    def test_cloudflare_json_mode_posts_the_three_answers_as_json(self):
+        self.assertEqual(self.send(env=self.json_env), 0)
+        (post,) = self.posts()
+        self.assertEqual(post['path'], '/v1/hardware')
+        self.assertEqual(post['answers'], {
+            'computer': 'Northwind Aurora 14',
+            'version': '0.11.0',
+            'report': REPORT,
+        })
+        headers = {name.lower(): value for name, value in post['headers'].items()}
+        self.assertEqual(headers['content-type'], 'application/json')
+        self.assertEqual(headers['user-agent'], 'LumenStep-hardware-report/1')
+        self.assertEqual(sorted(headers), ['accept-encoding', 'connection', 'content-length', 'content-type', 'host',
+                                           'user-agent'])
+
+    def test_cloudflare_json_mode_blocks_redirects_and_handles_missing_lines_or_refusal(self):
+        short = 'LumenStep hardware report 2\n\nMemory: 16 GB usable\n'
+        self.assertEqual(self.send(short, env=self.json_env), 0)
+        self.assertEqual(self.posts()[0]['answers'], {'computer': '', 'version': '', 'report': short})
+
+        self.answer('elsewhere')
+        self.assertEqual(self.send(env=self.json_env), 1)
+        self.assertEqual([p['path'] for p in self.posts()], ['/v1/hardware', '/v1/hardware'])
+
+        self.answer('refuse')
+        self.assertEqual(self.send(env=self.json_env), 1)
 
     def test_a_report_without_those_lines_still_goes_whole(self):
         text = 'LumenStep hardware report 2\n\nMemory: 16 GB usable\n'
@@ -134,8 +164,24 @@ class Sender(unittest.TestCase):
             with self.assertRaises(ValueError, msg=url):
                 sender.form(self.configure(url=url)['LUMEN_WELCOME_FORM'])
             self.assertEqual(self.send(env=self.configure(url=url)), 1, url)
+            with self.assertRaises(ValueError, msg=url):
+                sender.form(self.configure(base='cloudflare.json', url=url)['LUMEN_WELCOME_FORM'])
         self.assertEqual(sender.form(self.configure(url='https://forms.example/formResponse')['LUMEN_WELCOME_FORM'])[0],
                          'https://forms.example/formResponse')
+        self.assertEqual(
+            sender.form(self.configure(base='cloudflare.json', url='https://telemetry.lumenstep.org/v1/hardware')['LUMEN_WELCOME_FORM']),
+            ('https://telemetry.lumenstep.org/v1/hardware', 'json'),
+        )
+        # Invalid formats or mixed fields + format are rejected.
+        for bad_cfg in (
+            dict(url='https://telemetry.lumenstep.org/v1/hardware', format='xml'),
+            dict(url='https://telemetry.lumenstep.org/v1/hardware', format='json', fields=dict(computer='c', version='v', report='r')),
+            dict(url='https://telemetry.lumenstep.org/v1/hardware'),
+        ):
+            bad_path = self.work / 'bad.json'
+            bad_path.write_text(json.dumps(bad_cfg))
+            with self.assertRaises(ValueError, msg=str(bad_cfg)):
+                sender.form(bad_path)
         # A form that has no name for one of the answers is not guessed at.
         for fields in (dict(report='entry.303'), dict(computer='entry.101', version='entry.202', report=''),
                        dict(computer='entry.101', version='entry.202', report='entry.303', name='entry.404')):
@@ -152,10 +198,17 @@ class Sender(unittest.TestCase):
         for name in fields.values():
             self.assertRegex(name, r'^entry\.\d+$')
         self.assertEqual(len(set(fields.values())), 3)
+
+        cf_url, cf_target = sender.form(sender.CLOUDFLARE_FORM)
+        self.assertEqual(sender.CLOUDFLARE_FORM, HERE / 'report-cloudflare.json')
+        self.assertEqual(cf_url, 'https://telemetry.lumenstep.org/v1/hardware')
+        self.assertEqual(cf_target, 'json')
+
         # Nothing else in Welcome knows where reports go.
         for path in [HERE / 'helper', HERE / 'report.py', SENDER, *(HERE / 'app').glob('*.[mh]')]:
             text = path.read_text(encoding='utf-8')
             self.assertNotIn('docs.google.com', text, path)
+            self.assertNotIn('telemetry.lumenstep.org', text, path)
             self.assertNotRegex(text, r'entry\.\d', path)
 
 

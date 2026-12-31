@@ -22,7 +22,9 @@ HARNESS = ('LUMEN_PODMAN_INTEGRATION', 'LUMEN_ACTIONS_TEST', 'LUMEN_CLIPBOARD_TE
 SESSION = ('LUMEN_RUN', 'LUMEN_CONFIG_ROOT', 'LUMEN_SEAT_RUNTIME', 'LUMEN_SESSION', 'LUMEN_LOGIN',
            'LUMEN_INSTALLED', 'LUMEN_PERSONAL', 'LUMEN_LOGS', 'LABWC_PID',
            'LUMEN_SENTRY_SHELL_DSN', 'LUMEN_SENTRY_NATIVE_DSN', 'LUMEN_CRASH_REPORTS_CONFIG',
-           'LUMEN_CRASH_REPORTS_ALLOW', 'LUMEN_PROBLEM_REPORT_ALLOW', 'LUMEN_SENTRY_TRACES_SAMPLE_RATE', 'SENTRY_DSN')
+           'LUMEN_CRASH_REPORTS_ALLOW', 'LUMEN_PROBLEM_REPORT_ALLOW', 'LUMEN_SENTRY_TRACES_SAMPLE_RATE', 'SENTRY_DSN',
+           'LUMEN_USAGE_PULSE_CONFIG', 'LUMEN_USAGE_PULSE_STATE_DIR', 'LUMEN_USAGE_PULSE_URL',
+           'LUMEN_USAGE_PULSE_ALLOW')
 
 _done = False
 
@@ -69,10 +71,14 @@ def isolate(integration=False):
     os.environ['LUMEN_AS_ROOT'] = '/nonexistent'
     # About counts the deleted files that this account's programs hold. A test reads none of the host's.
     os.environ.setdefault('LUMEN_TEST_HELD_SPACE', '')
-    # Tests never inherit the host account's crash-reporting preference or send events online.
+    # Tests never inherit the host account's crash-reporting or weekly-usage preference or send events online.
     os.environ.setdefault('LUMEN_CRASH_REPORTS_DISABLED', '1')
     os.environ.setdefault('LUMEN_PROBLEM_REPORT_DISABLED', '1')
     os.environ['LUMEN_CRASH_REPORTS_CONFIG'] = os.path.join(root, 'crash-reports.json')
     os.environ['LUMEN_CRASH_REPORTS_STATE_DIR'] = os.path.join(root, 'crash-reports')
+    os.environ.setdefault('LUMEN_USAGE_PULSE_DISABLED', '1')
+    os.environ['LUMEN_USAGE_PULSE_CONFIG'] = os.path.join(root, 'usage-pulse.json')
+    os.environ['LUMEN_USAGE_PULSE_STATE_DIR'] = os.path.join(root, 'usage-pulse')
+    os.environ.pop('LUMEN_USAGE_PULSE_URL', None)
     # LUMEN_RUN stays unset, so a test that sets only XDG_RUNTIME_DIR is obeyed.
     os.environ['XDG_RUNTIME_DIR'] = root

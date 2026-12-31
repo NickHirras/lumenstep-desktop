@@ -51,7 +51,7 @@ SETTINGS_DESTINATIONS: tuple[dict[str, str], ...] = (
     {'page': 'users', 'key': 'users', 'title': 'Users', 'keywords': 'profile account avatar photo password user name'},
     {'page': 'notifications', 'key': 'notifications', 'title': 'Notifications', 'keywords': 'alerts do not disturb silent bell history'},
     {'page': 'clipboard', 'key': 'clipboard', 'title': 'Clipboard', 'keywords': 'copy paste history images super v'},
-    {'page': 'privacy', 'key': 'recent.enabled', 'title': 'Privacy', 'keywords': 'recent files excluded folders demo recording crash reports diagnostics telemetry'},
+    {'page': 'privacy', 'key': 'recent.enabled', 'title': 'Privacy', 'keywords': 'recent files excluded folders demo recording diagnostics telemetry'},
     {'page': 'continuity', 'key': 'continuity', 'title': 'Continuity', 'keywords': 'phone tablet pair android kde connect send files battery'},
     {'page': 'printers', 'key': 'printers', 'title': 'Printers', 'keywords': 'print queue cups ipp scanner'},
     {'page': 'casting', 'key': 'casting', 'title': 'Casting', 'keywords': 'wireless cast screen mirror tv miracast chromecast'},
@@ -100,6 +100,10 @@ _SETTING_CONTROLS = {
     },
     'about': {
         'about.problem': 'report problem bug feedback issue broken help lumenstep',
+    },
+    'privacy': {
+        'crashReports.enabled': 'crash reports errors stack trace sentry',
+        'usagePulse.enabled': 'weekly usage summary summaries pulse app counts',
     },
 }
 

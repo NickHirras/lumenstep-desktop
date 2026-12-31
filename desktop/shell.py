@@ -16,7 +16,7 @@ lazy.later(
     'personal_apps', 'app_author', 'app_builder_backend',
     'airplay_mirroring', 'airplay_playback', 'cast_streaming', 'casting_crypto', 'casting_protocols', 'casting_media',
     'local_models', 'local_runtime', 'local_backends', 'local_ryzen', 'local_metrics', 'system_info', 'hardware_report',
-    'problem_report', 'crash_reports', 'account_formats', 'region_formats', 'user_profile',
+    'problem_report', 'crash_reports', 'usage_pulse', 'account_formats', 'region_formats', 'user_profile',
     'configparser', 'defusedxml.ElementTree', 'http.client', 'http.server', 'ipaddress', 'plistlib', 'sqlite3',
     'urllib.request', 'wave')
 import gi
@@ -308,6 +308,17 @@ def _crash_reports_configured():
     return path.is_file() or bool(os.environ.get('LUMEN_SENTRY_SHELL_DSN'))
 
 
+def _usage_pulse_configured():
+    override = os.environ.get('LUMEN_USAGE_PULSE_CONFIG', '')
+    if override:
+        path = Path(override)
+    else:
+        cfg = os.environ.get('XDG_CONFIG_HOME', '')
+        base = Path(cfg) if cfg and os.path.isabs(cfg) else (Path.home() / '.config')
+        path = base / 'lumenstep-usage-pulse.json'
+    return path.is_file()
+
+
 class Desktop:
     mcp, assistant, widgets = Behind(), Behind(), Behind()
     personal = PERSONAL
@@ -463,6 +474,8 @@ class Desktop:
                 live = first_sign_in.is_live()
                 if INSTALLED and not live:
                     GLib.timeout_add_seconds(15, self.warm_wallpapers)
+                if not live and _usage_pulse_configured():
+                    GLib.timeout_add_seconds(12, self._send_weekly_usage_pulse)
                 if os.getenv('LUMEN_OPEN') not in PROGRAMS:
                     if first_sign_in.due(
                             Path.home(), available='Welcome' in PROGRAMS, installed=INSTALLED, personal=PERSONAL,
@@ -685,6 +698,38 @@ class Desktop:
             return False
         self.wallpaper_warmer = proc
         GLib.child_watch_add(proc.pid, lambda pid, status: setattr(proc, 'returncode', os.waitstatus_to_exitcode(status)))
+        return False
+
+    def _usage_pulse_context(self):
+        import motion
+        outputs = [o for o in getattr(self.settings.displays, 'live_outputs', ()) if getattr(o, 'enabled', False)]
+        scale_pct = f'{round(outputs[0].scale * 100)}%' if outputs else '100%'
+        kinds = ['keyboard']
+        inputs = getattr(self.settings, 'inputs', None)
+        if inputs is not None:
+            try:
+                snap = inputs.snapshot()
+                for flag, kind in (('hasMouse', 'mouse'), ('hasTouchpad', 'touchpad'),
+                                   ('hasStick', 'pointing_stick'), ('hasTouch', 'touchscreen'),
+                                   ('hasStylus', 'stylus')):
+                    if snap.get(flag):
+                        kinds.append(kind)
+            except Exception:
+                pass
+        return {
+            'display_scale': scale_pct,
+            'display_count': len(outputs) or 1,
+            'dark_mode': self.settings.appearance.effective_scheme() == 'dark',
+            'reduce_motion': motion.reduced(),
+            'xwayland_installed': bool(os.environ.get('DISPLAY') or os.access('/usr/bin/Xwayland', os.X_OK)),
+            'input_kinds': kinds,
+        }
+
+    def _send_weekly_usage_pulse(self):
+        if _usage_pulse_configured():
+            import usage_pulse
+            if usage_pulse.is_enabled() and usage_pulse.may_send():
+                self.wall_pool.submit(usage_pulse.maybe_send_weekly, self._usage_pulse_context())
         return False
 
     def end_session(self):
@@ -915,6 +960,9 @@ class Desktop:
             if self._focus_existing(ident):
                 return False
         launcher = getattr(self, 'launcher', None)
+        if _usage_pulse_configured():
+            import usage_pulse
+            usage_pulse.record_app_launch(name)
         if INSTALLED and launcher is not None and launcher.launch_offline(
                 f'org.lumenstep.{application_package(name)}.desktop',
                 args=args, token=startup_id, restore_env=restore_env):

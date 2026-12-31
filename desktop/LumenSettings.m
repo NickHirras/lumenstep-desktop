@@ -131,7 +131,7 @@ static const SettingsPage settingsPages[] = {
     {21, System, @"Clock & Region", @"Set your time zone, regional formats and place",
      @"clock time format 12-hour 24-hour 12h 24h am/pm military time zone timezone date travel location weather"},
     {19, System, @"Privacy", @"Manage file history, crash reports and what to show in recordings",
-     @"privacy recent files history remember retention exclude private folders clear forget demo recording crash reports diagnostics telemetry sentry stack trace"},
+     @"privacy recent files history remember retention exclude private folders clear forget demo recording crash reports diagnostics telemetry sentry stack trace weekly usage summary"},
     {6, System, @"Power", @"Battery, brightness, power mode and when to suspend",
      @"battery suspend brightness lid sleep backlight energy saver performance balanced low stay awake caffeine health charge limit keyboard display off timers"},
     {2, System, @"Sign-In & Lock Screen", @"Choose how your session starts, locks and resumes",
@@ -258,6 +258,8 @@ static const Destination destinations[]={
     {19,@"recent.clear",@"Clear Recent Files…",@"recent files history erase forget delete"},
     {19,@"crashReports.enabled",@"Automatic crash reports",@"crash reports diagnostics telemetry errors sentry bug stack trace performance tracing"},
     {19,@"crashReports.review",@"Review What Is Sent…",@"crash reports diagnostics telemetry preview example inspect sentry"},
+    {19,@"usagePulse.enabled",@"Weekly usage summary",@"weekly usage summary diagnostics telemetry app counts display settings privacy"},
+    {19,@"usagePulse.review",@"Review Weekly Summary…",@"weekly usage summary diagnostics telemetry what weekly summaries include preview inspect"},
     {4,@"mode.1",@"Dark mode",@"light automatic appearance"},
     {4,@"light",@"Light and dark start times",@"automatic schedule sunrise sunset night 24-hour"},
     {4,@"custom",@"Accent color",@"custom hex colour wheel picker eyedropper sample"},
@@ -2353,6 +2355,7 @@ static NSString *refusalReason(NSString *result, NSString *unavailable) {
 - (void)reportProblem:(id)sender;
 - (void)presentProblemDraft;
 - (void)reviewCrashReports;
+- (void)reviewUsagePulse:(id)sender;
 - (NSString *)computerNameNote;
 - (void)computerNameRow;
 - (void)changeComputerName;
@@ -8274,13 +8277,26 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
             key:@"demo.widgets" on:[demo containsObject:@"widgets"]];
 
     NSDictionary *crashes=field(state,@"crashReports");
-    if (crashes) {
+    NSDictionary *pulse=field(state,@"usagePulse");
+    if (crashes || pulse) {
         [self heading:@"Diagnostics & Crash Reports"];
-        [self check:@"Automatic crash reports"
-             detail:@"Sends crash stack traces and a 10% sample of desktop timing to the LumenStep project through Sentry. File paths, document names and account details are removed first."
-                key:@"crashReports.enabled" on:number(crashes,@"enabled")];
-        if ([text(crashes,@"preview") length]) {
-            [self buttons:[NSArray arrayWithObject:[self button:@"Review What Is Sent…" key:@"crashReports.review"]]];
+        if (crashes) {
+            [self check:@"Automatic crash reports"
+                 detail:@"Sends crash stack traces and a 10% sample of desktop timing to the LumenStep project through Sentry. File paths, document names and account details are removed first."
+                    key:@"crashReports.enabled" on:number(crashes,@"enabled")];
+            if ([text(crashes,@"preview") length]) {
+                [self buttons:[NSArray arrayWithObject:[self button:@"Review What Is Sent…" key:@"crashReports.review"]]];
+            }
+        }
+        if (pulse) {
+            [self check:@"Weekly usage summary"
+                 detail:@"Sends weekly bundled app counts and display settings to the LumenStep project. Includes no persistent ID, filenames or personal data."
+                    key:@"usagePulse.enabled" on:number(pulse,@"enabled")];
+            if ([text(pulse,@"preview") length]) {
+                NSButton *reviewBtn=[self button:@"Review Weekly Summary…" key:@"usagePulse.review"];
+                [reviewBtn setAction:@selector(reviewUsagePulse:)];
+                [self buttons:[NSArray arrayWithObject:reviewBtn]];
+            }
         }
     }
 }
@@ -8292,6 +8308,20 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
         confirm:nil target:self action:@selector(crashReportsPreviewClosed:)];
     if (!asked) return;
     decision=[[NSArray alloc] initWithObjects:@"crashReports.review",nil];
+    [asked setDocument:words];
+    [asked setTextScale:scale touch:[self byTouch] rightToLeft:rtl];
+}
+- (void)reviewUsagePulse:(id)sender {
+    (void)sender;
+    [asker autorelease]; asker=[@"usagePulse.review" copy];
+    [answered release]; answered=nil;
+    NSString *words=text(field(state,@"usagePulse"),@"preview");
+    if (decision || sheet || pairingSheet || ![words length]) return;
+    LMReview *asked=[LMReview presentIn:[self window] header:0 title:@"What Weekly Summaries Include"
+        explanation:@"When weekly usage summaries are on, LumenStep sends one weekly summary like this to the LumenStep project. No persistent ID, filenames, account name or computer name are ever included."
+        confirm:nil target:self action:@selector(crashReportsPreviewClosed:)];
+    if (!asked) return;
+    decision=[[NSArray alloc] initWithObjects:@"usagePulse.review",nil];
     [asked setDocument:words];
     [asked setTextScale:scale touch:[self byTouch] rightToLeft:rtl];
 }

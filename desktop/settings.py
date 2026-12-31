@@ -43,6 +43,7 @@ import system_info
 import hardware_report
 import problem_report
 import crash_reports
+import usage_pulse
 from online_accounts import OnlineAccounts
 from preferences import RESTORE_MODES, SIZES, is_default_setting_key
 from session_restore import CHECKPOINT_SECONDS
@@ -204,7 +205,7 @@ def setting_page(key):
         return PAGES['input']
     if prefix in ('autorotate', 'autoDisplayBrightness'):
         return PAGES['displays']
-    if prefix in ('recent', 'demo'):
+    if prefix in ('recent', 'demo', 'crashReports', 'usagePulse'):
         return PAGES['privacy']
     if prefix in ('assistant', 'mcp', 'actions', 'ai', 'ambient', 'launcher') or key == 'localPerformance':
         return PAGES['actions']
@@ -2343,6 +2344,7 @@ class Settings:
                     printers=self.printer_service.snapshot() if getattr(self, 'printer_service', None) is not None else {},
                     recent=recent_settings,
                     crashReports=crash_reports.snapshot(),
+                    usagePulse=usage_pulse.snapshot(),
                     demo=sorted(self.desktop.capture.demo.selected),
                     continuity=self.continuity_service.snapshot() if getattr(self, 'continuity_service', None) is not None else {},
                     casting=self.casting_service.snapshot() if getattr(self, 'casting_service', None) is not None else {},
@@ -2830,6 +2832,8 @@ class Settings:
             return {key: recent_history.recent_preferences()[RECENT_SETTINGS[key]]}
         if key == 'crashReports.enabled':
             return {key: int(bool(crash_reports.is_enabled()))}
+        if key == 'usagePulse.enabled':
+            return {key: int(bool(usage_pulse.is_enabled()))}
         if key in ('mode', 'schedule', 'accent', 'tint', 'resetTheme'):
             state = self.appearance.state
             return {'mode': A.VALID_MODES.index(state['mode']),
@@ -2964,6 +2968,11 @@ class Settings:
             if type(value) not in (int, bool) or value not in (0, 1):
                 raise ValueError()
             if not crash_reports.set_enabled(bool(value)):
+                raise OSError()
+        elif key == 'usagePulse.enabled':
+            if type(value) not in (int, bool) or value not in (0, 1):
+                raise ValueError()
+            if not usage_pulse.set_enabled(bool(value)):
                 raise OSError()
         elif key in RECENT_SETTINGS:
             name = RECENT_SETTINGS[key]
@@ -3613,6 +3622,7 @@ class Settings:
                 'recent.remove': 'Could not remove that folder from exclusions. Try again.',
                 'recent.clear': 'Could not clear recent file history. Try again.',
                 'crashReports.enabled': 'Could not change automatic crash reports. Try again.',
+                'usagePulse.enabled': 'Could not change weekly usage summaries. Try again.',
                 'accent': 'Use six hexadecimal digits, for example #1766D8.',
                 'schedule': 'Use 24-hour times from 00:00 to 23:59.',
             }.get(key, 'Could not apply this setting. Check the value and availability.')
