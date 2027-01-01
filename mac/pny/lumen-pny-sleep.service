@@ -1,0 +1,15 @@
+[Unit]
+Description=Allow suspend on the verified Mac USB root
+ConditionKernelCommandLine=lumenstep.pny=1
+After=local-fs.target
+Before=systemd-logind.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecCondition=/bin/sh /usr/local/lib/lumen-pny/check-pny
+ExecStart=/usr/bin/install -D -m 0644 /usr/local/lib/lumen-pny/suspend.conf /run/systemd/sleep.conf.d/zz-lumen-pny.conf
+ExecStop=/usr/bin/rm -f /run/systemd/sleep.conf.d/zz-lumen-pny.conf
+
+[Install]
+WantedBy=multi-user.target

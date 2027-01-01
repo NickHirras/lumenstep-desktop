@@ -1,0 +1,16 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -euo pipefail
+K=/work/headers/usr/src/linux-headers-7.3.0-1002-asahi-arm
+cd "$K"
+if [[ $(uname -m) != aarch64 ]]; then
+    # The header packages carry ARM64 host tools. Rebuild just those used here.
+    gcc -O2 -Iscripts/include scripts/basic/fixdep.c -o scripts/basic/fixdep
+    gcc -O2 -Iscripts/include -Iscripts/mod scripts/mod/{modpost,file2alias,sumversion,symsearch}.c -o scripts/mod/modpost
+fi
+for d in candidate retry; do
+    make -s -j4 ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- M=/work/$d modules
+    aarch64-linux-gnu-strip -g /work/$d/*.ko
+done
+gcc -O2 -I/work/retry /src/fixture.c -o /work/fixture
+/work/fixture

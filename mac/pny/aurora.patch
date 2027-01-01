@@ -1,0 +1,41 @@
+From f0c4a4d16382d50367b002d2388138d43d18a726 Mon Sep 17 00:00:00 2001
+From: DjDeveloperr <hey@djdev.me>
+Date: Fri, 28 Aug 2026 23:22:16 -0400
+Subject: [PATCH] usb: dwc3-apple: preserve live ports across system sleep
+
+Signed-off-by: DjDeveloperr <hey@djdev.me>
+---
+ drivers/usb/dwc3/dwc3-apple.c | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/drivers/usb/dwc3/dwc3-apple.c b/drivers/usb/dwc3/dwc3-apple.c
+index 40c3ccfddb670..33d3b467f5380 100644
+--- a/drivers/usb/dwc3/dwc3-apple.c
++++ b/drivers/usb/dwc3/dwc3-apple.c
+@@ -301,6 +301,14 @@ static int dwc3_apple_init(struct dwc3_apple *appledwc, enum dwc3_apple_state st
+ 	}
+ 
+ 	appledwc->state = state;
++	/*
++	 * A connected cable leaves the Apple DWC3 core and its PHY as one live,
++	 * stateful unit.  The glue driver tears that unit down explicitly on a
++	 * role change or disconnect.  Do not let generic system PM independently
++	 * power-gate the DWC3 device in between: xHCI then observes a dead core on
++	 * resume and cannot restore the root hubs without a full cable teardown.
++	 */
++	dev_pm_syscore_device(appledwc->dev, true);
+ 	return 0;
+ 
+ core_exit:
+@@ -325,9 +333,11 @@ static int dwc3_apple_exit(struct dwc3_apple *appledwc)
+ 		/* Nothing to do if we're already off */
+ 		return 0;
+ 	case DWC3_APPLE_DEVICE:
++		dev_pm_syscore_device(appledwc->dev, false);
+ 		dwc3_gadget_exit(&appledwc->dwc);
+ 		break;
+ 	case DWC3_APPLE_HOST:
++		dev_pm_syscore_device(appledwc->dev, false);
+ 		dwc3_host_exit(&appledwc->dwc);
+ 		break;
+ 	}

@@ -1,0 +1,24 @@
+#!/bin/sh
+# Only enable s2idle for the tested kernel, Mac, USB link and root filesystem.
+set -eu
+[ "$(uname -r)" = 7.3.0-1002-asahi-arm ]
+tr '\000' '\n' </sys/firmware/devicetree/base/compatible | grep -qx apple,j316s
+grep -qx B30A61164F3DC73F389A641 /sys/module/dwc3_apple/srcversion
+grep -qx 1B74FABD4DF16190CAAFA5D /sys/module/xhci_plat_hcd/srcversion
+grep -qx 154b:f017:b /sys/module/usbcore/parameters/quirks
+grep -Fq '[s2idle]' /sys/power/mem_sleep
+root=$(findmnt -n -t ext4 -O rw -o SOURCE /)
+[ "$root" = "$(readlink -f /dev/disk/by-uuid/@ROOT_UUID@)" ]
+node=$(readlink -f "/sys/class/block/${root##*/}")
+[ -f "$node/partition" ]
+node=${node%/*}
+[ "$(cat "$node/size")" = 4000797360 ]
+while [ -n "$node" ] && [ ! -f "$node/bInterfaceNumber" ]; do node=${node%/*}; done
+[ -n "$node" ]
+[ "$(basename "$(readlink -f "$node/driver")")" = uas ]
+usb=${node%/*}
+grep -qx 154b "$usb/idVendor"
+grep -qx f017 "$usb/idProduct"
+grep -qx 10000 "$usb/speed"
+grep -qx 1 "$usb/power/persist"
+grep -qx 1 "$usb/devpath"

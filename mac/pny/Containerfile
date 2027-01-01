@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+FROM docker.io/library/ubuntu:26.04
+ARG DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    gcc-15 gcc make binutils-aarch64-linux-gnu libc6-dev flex bison \
+    libelf-dev libssl-dev bc kmod zstd python3 pahole && \
+    if [ "$(dpkg --print-architecture)" = amd64 ]; then \
+        apt-get install -y --no-install-recommends gcc-15-aarch64-linux-gnu; \
+    fi

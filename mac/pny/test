@@ -1,0 +1,48 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Run the installed guard against a private block tree and stub commands.
+set -euo pipefail
+cd "$(dirname "$0")"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+sed -e 's/@ROOT_UUID@/example/g' -e "s|/sys/|$tmp/sys/|g" \
+    -e "s|/dev/|$tmp/dev/|g" check-pny >"$tmp/check"
+cd "$tmp"
+mkdir -p bin dev/disk/by-uuid sys/{firmware/devicetree/base,module/{dwc3_apple,xhci_plat_hcd,usbcore/parameters},power,class/block}
+ln -s "$tmp/dev/sdb2" dev/disk/by-uuid/example
+touch dev/sdb2
+usb=$tmp/sys/port
+disk=$usb/interface/host/target/block/sdb
+mkdir -p "$disk/sdb2" sys/uas
+ln -s "$disk/sdb2" sys/class/block/sdb2
+touch "$disk/sdb2/partition" "$usb/interface/bInterfaceNumber"
+ln -s "$tmp/sys/uas" "$usb/interface/driver"
+echo 4000797360 >"$disk/size"
+echo 154b >"$usb/idVendor"
+echo f017 >"$usb/idProduct"
+echo 10000 >"$usb/speed"
+echo 1 >"$usb/devpath"
+mkdir "$usb/power"
+echo 1 >"$usb/power/persist"
+printf 'apple,j316s\0apple,t6000\0' >sys/firmware/devicetree/base/compatible
+echo B30A61164F3DC73F389A641 >sys/module/dwc3_apple/srcversion
+echo 1B74FABD4DF16190CAAFA5D >sys/module/xhci_plat_hcd/srcversion
+echo 154b:f017:b >sys/module/usbcore/parameters/quirks
+echo '[s2idle]' >sys/power/mem_sleep
+printf '#!/bin/sh\necho 7.3.0-1002-asahi-arm\n' >bin/uname
+printf '#!/bin/sh\necho "%s/dev/sdb2"\n' "$tmp" >bin/findmnt
+chmod +x bin/*
+export PATH=$tmp/bin:$PATH
+sh check
+for file in sys/module/*/srcversion sys/module/usbcore/parameters/quirks \
+    sys/firmware/devicetree/base/compatible sys/power/mem_sleep "$disk/size" \
+    "$usb"/{idVendor,idProduct,speed,devpath,power/persist,interface/driver} \
+    dev/disk/by-uuid/example; do
+    mv "$file" saved
+    echo wrong >"$file"
+    if sh check; then echo "Unexpected suspend permission: $file" >&2; exit 1; fi
+    rm "$file"
+    mv saved "$file"
+done
+sh check
+echo 'PNY sleep policy tests passed'

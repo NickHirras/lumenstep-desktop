@@ -92,6 +92,63 @@ A larger target needs its backup GPT relocated and the partition and
 filesystem expanded. Do not copy the staged `/boot/lumenstep/boot.bin`
 onto the Mac's internal EFI partition.
 
+## External USB sleep and wake
+
+Plain `bash mac/image` uses the original drivers. New external images disable
+system sleep by default because losing a mounted USB root during resume can
+freeze the desktop and lose data. **Shut down before packing the laptop.**
+Closing the lid can leave it running. Hibernation stays disabled.
+
+For a **16-inch M1 Pro (j316s) and a directly attached 2 TB PNY RP60**,
+use the matching checkout and verified mac-rootfs artifact as above. Install
+`initramfs-tools-core` on the assembly machine for `unmkinitramfs`, then run
+`bash mac/image --pny`. This writes a fresh image file and leaves connected
+disks alone. It does not change an existing install.
+
+The default entry in that image appends two experimental, unsigned USB
+modules from the EFI executable to the normal initramfs. The original
+drivers remain on disk. Choose **original USB drivers (sleep disabled)**
+during the five-second GRUB countdown to boot without either patch or the
+RP60 reset quirk. No change to Apple's internal startup environment is needed.
+
+The workflow includes the checksummed `pny.cpio` only for Ubuntu Asahi
+7.3.0-1002.2~26.04.1. The build checks that both drivers load early.
+On each boot, `lumen-pny-sleep.service` checks the board, kernel, loaded
+driver versions, quirk, sleep mode, writable ext4 root UUID and the USB
+path, capacity, speed, UAS driver and persistence setting. Only a match
+enables suspend for that boot. Recheck after kernel updates. A different
+kernel needs new modules and real hardware testing.
+
+Check `systemctl status lumen-pny-sleep` and `journalctl -b -u lumen-pny-sleep`
+before trying suspend. Keep the SSD connected. On the tested setup the
+keyboard and trackpad reconnect after wake. A Mac can stay awake with the
+lid closed on AC when an external display is active and **Stay awake with
+an external display** is selected in Power settings. That is a separate
+test from suspend. Speaker protection stays enabled. The ALSA latency
+warning on wake and the reported volume spike remain under investigation.
+
+### Rebuild and check the USB modules
+
+The [Aurora Silicon DWC3 patch](https://github.com/aurora-silicon/linux/commit/f0c4a4d16382d50367b002d2388138d43d18a726)
+keeps live ports powered. For the RP60 the xHCI patch requests a warm reset
+when the link remains stuck in U3. USB core then handles reset-resume.
+The source and header checksums come from the Ubuntu Asahi archive.
+
+On ARM64 or amd64 Linux with Podman, dpkg, curl, patch, kmod, cpio and zstd:
+
+```sh
+bash mac/pny/test
+podman build -t localhost/lumen-pny-cross -f mac/pny/Containerfile mac/pny
+bash mac/pny/build
+```
+
+The last command verifies the inputs, compiles in an offline container,
+tests the patched code against a simulated hub and creates
+`build/mac/pny/pny.cpio`. An optional argument names a download cache.
+The VM checks driver selection and fallback. It cannot verify the Mac's
+physical USB link. Test a new kernel or controller with an unmounted SSD
+from RAM before attempting sleep with a writable USB root.
+
 ## Bluetooth across sleep
 
 On the 16-inch M1 Pro (j316s), the Broadcom Bluetooth controller can stop

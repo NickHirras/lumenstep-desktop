@@ -1,0 +1,51 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Build only in a disposable directory, never against the host kernel.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+src=$PWD/mac/pny
+mkdir -p build/mac/pny
+out=$PWD/build/mac/pny
+work=$(mktemp -d "$out/work.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+cache=$(realpath "${1:-$out}")
+base=https://ppa.launchpadcontent.net/ubuntu-asahi/ubuntu-asahi/ubuntu/pool/main/l/linux-asahi-arm-7.3
+while read -r digest file; do
+    if [[ ! -f $cache/$file ]]; then
+        curl -fsSL --retry 3 "$base/$file" -o "$work/download"
+        echo "$digest  $work/download" | sha256sum -c -
+        mv "$work/download" "$cache/$file"
+    fi
+done <"$src/SHA256SUMS"
+(cd "$cache" && sha256sum -c "$src/SHA256SUMS")
+cd "$work"
+while read -r digest file; do
+    case $file in
+        *.deb) dpkg-deb -x "$cache/$file" headers ;;
+        *.orig.tar.gz) tar -xzf "$cache/$file" --strip-components=1 linux-7.3/drivers/usb/{dwc3,host} ;;
+        *.diff.gz) gzip -dc "$cache/$file" | awk '/^--- / {keep=($2 ~ /\/drivers\/usb\/host\/xhci.h$/)} keep' | patch -s -p1 ;;
+    esac
+done <"$src/SHA256SUMS"
+patch -s -p1 <"$src/aurora.patch"
+patch -s -p1 <"$src/rp60.patch"
+mkdir candidate retry
+cp drivers/usb/dwc3/{*.h,dwc3-apple.c} candidate/
+cp drivers/usb/host/{*.h,xhci-plat.c,xhci-mvebu.c,port.inc} retry/
+echo 'obj-m := dwc3-apple.o' >candidate/Makefile
+printf '%s\n' 'obj-m := xhci-plat-hcd.o' 'xhci-plat-hcd-y := xhci-plat.o xhci-mvebu.o' >retry/Makefile
+podman run --rm --network=none -v "$work:/work" -v "$src:/src:ro" \
+    "${PNY_BUILD_IMAGE:-localhost/lumen-pny-cross}" bash /src/compile
+kernel=7.3.0-1002-asahi-arm
+dest=usr/lib/modules/$kernel/kernel/drivers/usb
+mkdir -p "$dest"/{dwc3,host}
+pack() {
+    [[ $(modinfo -F vermagic "$1") == "$kernel "* ]]
+    [[ $(modinfo -F srcversion "$1") == "$2" ]]
+    sha256sum "$1"
+    zstd -q -19 "$1" -o "$dest/$3/${1##*/}.zst"
+}
+pack candidate/dwc3-apple.ko B30A61164F3DC73F389A641 dwc3
+pack retry/xhci-plat-hcd.ko 1B74FABD4DF16190CAAFA5D host
+find usr -type f -exec touch -d @0 {} +
+find usr -type f | LC_ALL=C sort | cpio --reproducible -o -H newc --owner=0:0 >pny.cpio
+mv pny.cpio "$out/"

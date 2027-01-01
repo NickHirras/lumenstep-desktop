@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 set -euo pipefail
 [[ $(id -u) == 0 && $(awk 'NR==1 {print $2}' /proc/self/uid_map) != 0 ]]
+pny=$PWD/mac/pny
 archive=$1
 cd "$2"
 mkdir root
@@ -21,17 +22,52 @@ ln -sfn ../run/systemd/resolve/stub-resolv.conf root/etc/resolv.conf
 # Leave both EFI partitions unmounted. GRUB reads the updated kernel and
 # initramfs directly from this root after package upgrades.
 echo "UUID=$uuid / ext4 defaults,noatime 0 1" >root/etc/fstab
-cat >grub.cfg <<GRUB
+# Never suspend an unverified external root. Only the PNY service may
+# override this for the current boot after checking the actual USB link.
+install -Dm644 "$pny/no-sleep.conf" root/etc/systemd/sleep.conf.d/90-lumen-external.conf
+extra=()
+cmdline="root=UUID=$uuid ro roottimeout=120 noresume systemd.gpt_auto=0"
+if [[ $3 == pny ]]; then
+    kernel=7.3.0-1002-asahi-arm
+    [[ $(readlink root/boot/vmlinuz) == "vmlinuz-$kernel" ]]
+    [[ $(readlink root/boot/initrd.img) == "initrd.img-$kernel" ]]
+    grep -Fxq "linux-image-$kernel"$'\t''7.3.0-1002.2~26.04.1' "${archive%/*}/packages.txt"
+    bash "$pny/check-initrd" root/boot/initrd.img
+    install -Dm644 "$pny/suspend.conf" root/usr/local/lib/lumen-pny/suspend.conf
+    sed "s/@ROOT_UUID@/$uuid/g" "$pny/check-pny" >root/usr/local/lib/lumen-pny/check-pny
+    install -Dm644 "$pny/lumen-pny-sleep.service" root/etc/systemd/system/lumen-pny-sleep.service
+    ln -s ../lumen-pny-sleep.service root/etc/systemd/system/multi-user.target.wants/
+    extra+=("pny.cpio=${archive%/*}/pny.cpio")
+    cat >grub.cfg <<GRUB
+set default=0
+set timeout=5
+set gfxpayload=keep
+menuentry 'LumenStep - PNY USB sleep recovery' {
+    search --no-floppy --fs-uuid --set=root $uuid
+    linux /boot/vmlinuz $cmdline usbcore.quirks=154b:f017:b lumenstep.pny=1 console=ttyAMA0 console=tty0
+    initrd /boot/initrd.img (memdisk)/pny.cpio
+}
+menuentry 'LumenStep - original USB drivers (sleep disabled)' {
+    search --no-floppy --fs-uuid --set=root $uuid
+    linux /boot/vmlinuz $cmdline console=ttyAMA0 console=tty0
+    initrd /boot/initrd.img
+}
+GRUB
+else
+    cat >grub.cfg <<GRUB
 set gfxpayload=keep
 echo 'Starting LumenStep from the external drive...'
 search --no-floppy --fs-uuid --set=root $uuid
-linux /boot/vmlinuz root=UUID=$uuid ro roottimeout=90 noresume systemd.gpt_auto=0 console=ttyAMA0 console=tty0
+linux /boot/vmlinuz $cmdline console=ttyAMA0 console=tty0
 initrd /boot/initrd.img
 boot
 GRUB
+fi
+grub-script-check grub.cfg
 grub-mkstandalone -O arm64-efi -d root/usr/lib/grub/arm64-efi --locales='' --fonts='' \
     --modules='part_gpt ext2 search search_fs_uuid linux normal echo boot' \
-    -o BOOTAA64.EFI boot/grub/grub.cfg=grub.cfg
+    -o BOOTAA64.EFI boot/grub/grub.cfg=grub.cfg "${extra[@]}"
+grub-file --is-arm64-efi BOOTAA64.EFI
 # 1 MiB alignment, 511 MiB ESP, 16 GiB root, 1 MiB for backup GPT.
 truncate -s 16897M lumenstep.img
 sfdisk lumenstep.img <<'GPT'

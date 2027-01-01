@@ -4,9 +4,21 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 [[ $(id -u) != 0 ]] || { echo 'Run as a normal user.' >&2; exit 1; }
+profile=stock
+if [[ ${1:-} == --pny ]]; then
+    profile=pny
+    shift
+fi
+(( $# <= 1 )) || { echo 'Usage: bash mac/image [--pny] [artifact-directory]' >&2; exit 2; }
 src=$(realpath "${1:-build/mac/rootfs}")
 (cd "$src" && sha256sum -c SHA256SUMS)
+if [[ $profile == pny ]]; then
+    grep -Eq '^[0-9a-f]{64}  pny.cpio$' "$src/SHA256SUMS" || {
+        echo 'This artifact has no verified PNY overlay.' >&2
+        exit 1
+    }
+fi
 mkdir -p build/mac
 out=$(mktemp -d "$PWD/build/mac/disk.XXXXXXXX")
 echo "Image directory $out"
-podman unshare bash mac/assemble-disk "$src/rootfs.tar.zst" "$out"
+podman unshare bash mac/assemble-disk "$src/rootfs.tar.zst" "$out" "$profile"

@@ -1,0 +1,16 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Presence in the archive is insufficient. A module loaded after switch_root
+# comes from the stock filesystem, outside the reach of the GRUB overlay.
+set -euo pipefail
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+unmkinitramfs "$1" "$tmp"
+if [[ -d $tmp/main ]]; then root=$tmp/main; else root=$tmp; fi
+for driver in dwc3/dwc3-apple host/xhci-plat-hcd; do
+    test -s "$root/usr/lib/modules/7.3.0-1002-asahi-arm/kernel/drivers/usb/$driver.ko.zst"
+    grep -Eq "^${driver##*/}([[:space:]]|$)" "$root/conf/modules" || {
+        echo "Missing early USB driver load: ${driver##*/}" >&2
+        exit 1
+    }
+done

@@ -1,0 +1,69 @@
+--- a/drivers/usb/host/xhci-plat.c
++++ b/drivers/usb/host/xhci-plat.c
+@@ -26,6 +26,7 @@
+ #include "xhci-plat.h"
+ #include "xhci-mvebu.h"
+ 
++#include "port.inc"
+ static struct hc_driver __read_mostly xhci_plat_hc_driver;
+ 
+ static int xhci_plat_setup(struct usb_hcd *hcd);
+@@ -644,6 +645,7 @@
+ static int __init xhci_plat_init(void)
+ {
+ 	xhci_init_driver(&xhci_plat_hc_driver, &xhci_plat_overrides);
++	xhci_plat_hc_driver.hub_control = rp60_hub_control;
+ 	return platform_driver_register(&usb_generic_xhci_driver);
+ }
+ module_init(xhci_plat_init);
+--- /dev/null
++++ b/drivers/usb/host/port.inc
+@@ -0,0 +1,48 @@
++/* RAM diagnostic only. Let usbcore handle identity and interface recovery. */
++static int rp60_hub_control(struct usb_hcd *hcd, u16 req, u16 val, u16 idx,
++                           char *buf, u16 len)
++{
++    struct usb_device *child;
++    struct usb_port_status status = {};
++    int ret, n;
++    u16 st;
++
++    ret = xhci_hub_control(hcd, req, val, idx, buf, len);
++    if (ret || req != SetPortFeature || val != USB_PORT_FEAT_LINK_STATE ||
++        idx != 1 || hcd->speed < HCD_USB3 || !of_machine_is_compatible("apple,j316s"))
++        return ret;
++    /* Called by usb_port_resume with the port locked. Only a reset-resume
++     * of the directly attached RP60 may need this recovery. */
++    child = usb_hub_find_child(hcd->self.root_hub, idx);
++    if (!child || !child->reset_resume || !child->persist_enabled ||
++        le16_to_cpu(child->descriptor.idVendor) != 0x154b ||
++        le16_to_cpu(child->descriptor.idProduct) != 0xf017)
++        return ret;
++    ret = xhci_hub_control(hcd, GetPortStatus, 0, idx, (char *)&status, 4);
++    if (ret)
++        return ret;
++    st = le16_to_cpu(status.wPortStatus);
++    if (!(st & USB_PORT_STAT_CONNECTION) ||
++        (st & USB_PORT_STAT_LINK_STATE) != USB_SS_PORT_LS_U3)
++        return 0;
++    dev_info(hcd->self.controller, "RP60 stuck in U3 (%04x), requesting warm reset\n", st);
++    ret = xhci_hub_control(hcd, SetPortFeature, USB_PORT_FEAT_BH_PORT_RESET, idx, NULL, 0);
++    if (ret)
++        return ret;
++    for (n = 0; n < 50; n++) {
++        msleep(20);
++        ret = xhci_hub_control(hcd, GetPortStatus, 0, idx, (char *)&status, 4);
++        if (ret)
++            return ret;
++        st = le16_to_cpu(status.wPortStatus);
++        if (!(st & USB_PORT_STAT_CONNECTION))
++            return -ENODEV;
++        if ((st & (USB_PORT_STAT_LINK_STATE | USB_PORT_STAT_RESET | USB_PORT_STAT_ENABLE))
++            == USB_PORT_STAT_ENABLE) {
++            dev_info(hcd->self.controller, "RP60 U0 after %d ms, handing back to usbcore\n", (n + 1)*20);
++            return xhci_hub_control(hcd, ClearPortFeature, USB_PORT_FEAT_C_BH_PORT_RESET, idx, NULL, 0);
++        }
++    }
++    dev_warn(hcd->self.controller, "RP60 warm reset timeout %04x\n", st);
++    return -ETIMEDOUT;
++}
