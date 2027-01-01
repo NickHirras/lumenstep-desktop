@@ -66,7 +66,12 @@ initramfs follows the same order and disables the events before handoff.
 Dispatch **Mac developer images** on main after **Ubuntu packages** passes
 for that commit. The build checks the ARM64 bundle with `iso/packages-from`
 and uses it as the only LumenStep package source during desktop installation.
-The installed system uses the signed release archive for future updates.
+Before indexing it, `mac/dev_packages.py` gives the packages, their exact
+dependencies and the session version marker the same local suffix with a
+UTC timestamp and the short commit ID. This keeps APT from replacing a
+development build with older files carrying the same release number.
+The next higher release revision upgrades it through the signed archive.
+The original CI bundle stays unchanged.
 Check `source-commit` in the artifact and `/usr/share/lumenstep/mac-source-commit`
 in the image. Select `probe_only` for independent diagnostic builds.
 

@@ -3,6 +3,13 @@
 # Run only at image build time, before exporting a root filesystem.
 set -euo pipefail
 [[ $(dpkg --print-architecture) == arm64 ]]
+# Never let a release with the same base version replace part of this build.
+commit=$(cat /usr/share/lumenstep/mac-source-commit)
+desktop=$(cat /usr/lib/lumenstep/version)
+[[ $desktop == *+local.*.g"${commit:0:12}" ]]
+dpkg-query -W -f='${db:Status-Status} ${Package} ${Version}\n' 'lumenstep-*' |
+    awk -v expected="$desktop" '$1 == "installed" && $3 != expected { print; bad=1 } END { exit bad }'
+
 kernels=(/boot/vmlinuz-*)
 [[ ${#kernels[@]} == 1 && ${kernels[0]} == *-asahi-arm ]]
 version=${kernels[0]#/boot/vmlinuz-}
