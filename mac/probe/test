@@ -29,6 +29,19 @@ disk() (
 )
 report() { probe_report "$sys" "$tmp"; }
 expect() { report | grep -Fq "$1" || { report; exit 1; }; }
+expect 'No USB peripherals enumerated'
+mkdir -p "$sys/bus/usb/devices"
+usb=$sys/bus/usb/devices/3-1
+mkdir -p "$usb" "$usb:1.0"
+echo 154b >"$usb/idVendor"
+echo f017 >"$usb/idProduct"
+echo 10000 >"$usb/speed"
+echo 08 >"$usb:1.0/bInterfaceClass"
+echo PRIVATE >"$usb/serial"
+expect 'USB 3-1  154b:f017  10000 Mb/s  storage=unbound'
+ln -s ../../drivers/uas "$usb:1.0/driver"
+expect 'storage=uas'
+expect 'No PNY'
 disk a 154b f016 uas
 disk b 0123 f017 uas
 disk c 154b f017 unrelated
@@ -40,6 +53,8 @@ expect 'M1 Pro'
 expect 'firmware manifest found'
 disk d 154b f017 uas
 expect 'UAS  2000 GB'
+expect 'sdd  3906250000 sectors'
+if report | grep -Eq 'PRIVATE|sdd1 '; then exit 1; fi
 expect 'Linux detected'
 disk e 154b f017 usb-storage
 expect 'USB mass storage  2000 GB'

@@ -36,7 +36,10 @@ preparing removable media. Do not manually delete or resize Apple partitions.
 In a qualified UEFI environment the EFI directory belongs on a separate FAT
 USB stick, never on the PNY or the macOS ESP. The check reads vendor firmware
 from the system ESP, waits for USB and displays model, firmware and disk status.
-It never starts the desktop or installer. Record the screen and power off.
+It lists USB IDs, link speeds, storage drivers and whole disk sizes. The
+report refreshes every five seconds on changes. If the PNY is missing,
+try another direct port and photograph both reports. Leave the startup
+stick in place. The check never starts the desktop or installer.
 Require the expected board, firmware manifest and one matching UAS drive at
 the expected capacity before proceeding. A successful probe still leaves
 root mounting, updates, suspend and recovery unverified.

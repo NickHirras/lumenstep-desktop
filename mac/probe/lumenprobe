@@ -33,6 +33,30 @@ probe_disk() (
     exit 1
 )
 
+# Report enumeration separately from disk matching. Do not print serial
+# numbers, volume labels, or arbitrary strings from USB descriptors.
+probe_usb() (
+    count=0
+    for dev in "$1"/bus/usb/devices/[0-9]*-*; do
+        [ -r "$dev/idVendor" ] || continue
+        count=$((count + 1))
+        printf 'USB %s  %s:%s  %s Mb/s' "${dev##*/}" "$(cat "$dev/idVendor")" \
+            "$(cat "$dev/idProduct")" "$(cat "$dev/speed")"
+        for iface in "$dev":*; do
+            [ -r "$iface/bInterfaceClass" ] || continue
+            [ "$(cat "$iface/bInterfaceClass")" = 08 ] || continue
+            driver=$(readlink "$iface/driver") || driver=unbound
+            printf '  storage=%s' "${driver##*/}"
+        done
+        echo
+    done
+    [ "$count" -gt 0 ] || echo 'No USB peripherals enumerated.'
+    for disk in "$1"/class/block/sd*; do
+        [ -r "$disk/size" ] && [ ! -e "$disk/partition" ] || continue
+        printf '%s  %s sectors (512 bytes)\n' "${disk##*/}" "$(cat "$disk/size")"
+    done
+)
+
 probe_report() {
     printf '\nLumenStep Mac startup check\n\n'
     if [ -r "$1/firmware/devicetree/base/compatible" ] &&
@@ -46,6 +70,7 @@ probe_report() {
     else
         echo 'Vendor firmware manifest missing.'
     fi
+    probe_usb "$1"
     found=0
     for disk in "$1"/class/block/sd*; do
         [ -e "$disk" ] || continue
@@ -54,7 +79,7 @@ probe_report() {
         fi
     done
     case $found in
-        0) echo 'No PNY RP60 disk detected. Check the USB connection.' ;;
+        0) echo 'No PNY RP60 disk matched (154b:f017 with UAS or USB storage).' ;;
         1) echo 'Linux detected the external disk.' ;;
         *) echo 'Multiple matching disks. Disconnect the extras and try again.' ;;
     esac
@@ -66,9 +91,22 @@ mountroot() {
         modprobe "$module" || echo "Could not load $module."
     done
     sleep 20
-    probe_report /sys ''
-    echo
-    echo 'Take a photo of this screen. It is safe to power off.'
-    echo 'Hold the power button until the Mac shuts down.'
-    while :; do sleep 3600; done
+    previous=
+    while :; do
+        report=$(
+            probe_report /sys ''
+            echo
+            echo 'Recent USB and storage events'
+            dmesg | grep -Ei 'usb [0-9]+-|xhci|dwc3|tps659|apple-atc|uas |sd .*\[sd' |
+                grep -Eiv 'serial|manufacturer|product:' | tail -8
+        )
+        if [ "$report" != "$previous" ]; then
+            previous=$report
+            printf '\033[2J\033[H%s\n' "$report"
+            echo
+            echo 'Reconnect the PNY or try another port. Changes appear automatically.'
+            echo 'Take a photo. Hold the power button to shut down when finished.'
+        fi
+        sleep 5
+    done
 }
