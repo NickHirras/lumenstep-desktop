@@ -36,5 +36,6 @@ RUN export DEBIAN_FRONTEND=noninteractive && \
 COPY stop-trace /etc/initramfs-tools/scripts/init-bottom/lumen-stop-trace
 COPY bluetooth_sleep.py /usr/local/lib/lumen-mac/bluetooth_sleep.py
 COPY lumen-mac-bluetooth.service /usr/lib/systemd/system/lumen-mac-bluetooth.service
+COPY lumen-mac-inputs.service /usr/lib/systemd/system/lumen-mac-inputs.service
 COPY prepare /tmp/prepare
 RUN bash /tmp/prepare && rm /tmp/prepare

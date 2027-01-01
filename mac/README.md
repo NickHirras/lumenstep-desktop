@@ -106,3 +106,18 @@ explicit reconnect. BlueZ retains the bonds. Check `journalctl -b -u
 lumen-mac-bluetooth` and `bluetoothctl devices Connected` after wake.
 To disable the workaround while awake, run
 `sudo systemctl disable lumen-mac-bluetooth.service`.
+
+## Bluetooth at sign-in
+
+On j316s, `lumen-mac-inputs.service` runs when BlueZ starts, independently
+of the greeter. It waits briefly for the built-in adapter and its saved
+devices, then requests connections for bonded, paired, trusted keyboards,
+mice and touch surfaces advertising a Bluetooth HID service. It leaves
+blocked devices and powered-off Bluetooth alone. No user session is needed.
+To opt out, run `sudo systemctl disable lumen-mac-inputs.service`.
+
+For a cold-boot check, pair both inputs first, then reboot with the lid open.
+Wait at the greeter and try both before signing in. Compare the kernel input
+registration times with the login time in `journalctl -b -o short-monotonic`.
+Test a closed-lid restart separately with AC and HDMI attached. Bluetooth
+starts in Linux and cannot control the earlier Apple or U-Boot menus.

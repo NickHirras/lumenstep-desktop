@@ -66,3 +66,37 @@ class BluetoothSleep(unittest.TestCase):
         bt.restore(call, self.driver, self.state)
         self.assertEqual((self.driver / 'bind').read_text(), bt.PCI)
         self.assertEqual(attempts, [('/kbd', 'Connect')] * 2)
+
+    @patch.object(bt.time, 'sleep')
+    def test_boot_waits_for_bluez_and_only_connects_bonded_inputs(self, sleep):
+        self.keyboard.update(Bonded=True, Icon='input-keyboard', Connected=False)
+        for key, change in [('pad', dict(Icon='input-tablet')), ('mouse', dict(Icon='input-mouse')),
+                            ('audio', dict(UUIDs=[])), ('other', dict(Adapter='/hci1')),
+                            ('active', dict(Connected=True)), ('untrusted', dict(Trusted=False)),
+                            ('gamepad', dict(Icon='input-gaming')), ('blocked', dict(Blocked=True)),
+                            ('unbonded', dict(Bonded=False)), ('unpaired', dict(Paired=False))]:
+            self.objects[key] = {bt.DEVICE: dict(self.keyboard, Address=key, **change)}
+        attempts = []
+
+        def call(path, interface, method):
+            if method == 'GetManagedObjects':
+                return (self.objects if sleep.called else {},)
+            attempts.append((path, method))
+            self.objects[path][bt.DEVICE]['Connected'] = True
+
+        bt.boot(call, self.driver, self.driver)
+        self.assertEqual(attempts, [('/kbd', 'Connect'), ('pad', 'Connect'), ('mouse', 'Connect')])
+        self.assertFalse((self.driver / 'unbind').exists())
+        self.assertFalse(self.state.exists())
+
+    @patch.object(bt.time, 'sleep')
+    def test_boot_respects_bluetooth_off(self, sleep):
+        self.adapter['Powered'] = False
+        self.keyboard.update(Bonded=True, Icon='input-keyboard', Connected=False)
+
+        def call(path, interface, method):
+            self.assertEqual(method, 'GetManagedObjects')
+            return (self.objects,)
+
+        bt.boot(call, self.driver, self.driver)
+        self.assertEqual(sleep.call_count, 40)

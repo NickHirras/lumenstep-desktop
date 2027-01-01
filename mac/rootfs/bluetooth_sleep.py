@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Restart the j316s Bluetooth PCI function across sleep, before HCI wedges."""
+"""Connect trusted j316s inputs at boot and restart Bluetooth across sleep."""
 import json
 from pathlib import Path
 import sys
@@ -21,7 +21,7 @@ def inputs(objects, adapter):
             yield path, d
 
 
-def prepare(objects, driver=DRIVER, state=STATE, hci=Path('/sys/class/bluetooth')):
+def powered_adapter(objects, driver, hci):
     pci = driver / PCI
     if not pci.exists() or (pci / 'vendor').read_text().strip() != '0x14e4' or (
             pci / 'device').read_text().strip() != '0x5f71':
@@ -29,11 +29,32 @@ def prepare(objects, driver=DRIVER, state=STATE, hci=Path('/sys/class/bluetooth'
     for path, props in objects.items():
         a = props.get(ADAPTER, {})
         if a.get('Powered') and (hci / Path(path).name / 'device').resolve() == pci.resolve():
-            devices = [d['Address'] for _, d in inputs(objects, path) if d.get('Connected')]
-            state.write_text(json.dumps([a['Address'], devices]))
-            (driver / 'unbind').write_text(PCI)
-            print('Detached Mac Bluetooth for sleep', flush=True)
+            return path
+
+
+def prepare(objects, driver=DRIVER, state=STATE, hci=Path('/sys/class/bluetooth')):
+    path = powered_adapter(objects, driver, hci)
+    if path:
+        devices = [d['Address'] for _, d in inputs(objects, path) if d.get('Connected')]
+        state.write_text(json.dumps([objects[path][ADAPTER]['Address'], devices]))
+        (driver / 'unbind').write_text(PCI)
+        print('Detached Mac Bluetooth for sleep', flush=True)
+
+
+def boot_input(d):
+    return d.get('Bonded') and d.get('Icon') in {
+        'input-keyboard', 'input-mouse', 'input-touchpad', 'input-tablet'}
+
+
+def boot(call, driver=DRIVER, hci=Path('/sys/class/bluetooth')):
+    # The driver and BlueZ's saved devices may arrive after bluetooth.service.
+    for _ in range(40):
+        objects = call('/', 'org.freedesktop.DBus.ObjectManager', 'GetManagedObjects')[0]
+        adapter = powered_adapter(objects, driver, hci)
+        if adapter and any(boot_input(d) for _, d in inputs(objects, adapter)):
+            reconnect(call, adapter, boot_input)
             return
+        time.sleep(0.25)
 
 
 def restore(call, driver=DRIVER, state=STATE):
@@ -54,6 +75,10 @@ def restore(call, driver=DRIVER, state=STATE):
     else:
         raise RuntimeError('Bluetooth did not power back on')
     print('Mac Bluetooth ready', flush=True)
+    reconnect(call, adapter, lambda d: d['Address'] in devices)
+
+
+def reconnect(call, adapter, eligible):
     # Peripherals can initiate a connection at the same time as BlueZ.
     # Recheck actual state before retrying a rejected Connect request.
     deadline = time.monotonic() + 24
@@ -61,7 +86,7 @@ def restore(call, driver=DRIVER, state=STATE):
         time.sleep(delay)
         objects = call('/', 'org.freedesktop.DBus.ObjectManager', 'GetManagedObjects')[0]
         pending = [path for path, d in inputs(objects, adapter)
-                   if d['Address'] in devices and not d.get('Connected')]
+                   if eligible(d) and not d.get('Connected')]
         if not pending:
             return
         if time.monotonic() >= deadline:
@@ -88,8 +113,12 @@ def main():
         return bus.call_sync('org.bluez', path, interface, method, None, None,
                              Gio.DBusCallFlags.NO_AUTO_START, 8000, None).unpack()
 
-    if sys.argv[1] == 'sleep':
-        if b'apple,j316s' in Path('/proc/device-tree/compatible').read_bytes().split(b'\0'):
+    if sys.argv[1] in ('sleep', 'boot'):
+        if b'apple,j316s' not in Path('/proc/device-tree/compatible').read_bytes().split(b'\0'):
+            return
+        if sys.argv[1] == 'boot':
+            boot(call)
+        else:
             prepare(call('/', 'org.freedesktop.DBus.ObjectManager', 'GetManagedObjects')[0])
     elif sys.argv[1] == 'resume':
         restore(call)

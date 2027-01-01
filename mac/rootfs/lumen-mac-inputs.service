@@ -1,0 +1,17 @@
+[Unit]
+Description=Connect trusted Mac Bluetooth inputs for sign-in
+After=bluetooth.service
+ConditionPathExists=/proc/device-tree/compatible
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/python3 -IB /usr/local/lib/lumen-mac/bluetooth_sleep.py boot
+RuntimeMaxSec=50
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+RestrictAddressFamilies=AF_UNIX
+
+[Install]
+WantedBy=bluetooth.service
