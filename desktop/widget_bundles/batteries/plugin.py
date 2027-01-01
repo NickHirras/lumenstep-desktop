@@ -77,12 +77,6 @@ MOCK_DEVICES: tuple[dict[str, Any], ...] = (
     },
 )
 
-_PERIPHERAL_TOKENS = (
-    'hid', 'bluetooth', 'bt', 'mouse', 'keyboard', 'kbd', 'head', 'buds',
-    'airpod', 'trackpad', 'touchpad', 'controller', 'wacom', 'sony', 'xbox',
-    'dualshock', 'dualsense', 'gamepad', 'magic', 'logi', 'stylus', 'pen',
-)
-_HEX_MAC_RE = re.compile(r'^[0-9a-f]{2}(?:[:-][0-9a-f]{2}){5}$', re.IGNORECASE)
 
 
 def _is_preview(broker: Any, state: dict[str, Any]) -> bool:
@@ -138,63 +132,8 @@ def _read_sysfs_int(path: Path) -> int | None:
         return None
 
 
-def _is_stylus_supply(entry: Path, model_name: str | None, scope: str) -> bool:
-    low = entry.name.lower()
-    if low.startswith(('wacom_battery', 'usi')) or any(tok in low for tok in ('stylus', 'wacom', 'pen')):
-        return True
-    if model_name and any(tok in model_name.lower() for tok in ('stylus', 'wacom', 'pen', 'usi')):
-        return True
-    if low.startswith('hid-0018:') and scope == 'device':
-        return True
-    dev_dir = entry / 'device'
-    for pattern in ('input/input*/name', '*/input/input*/name'):
-        try:
-            for nm_path in dev_dir.glob(pattern):
-                nm = (_read_sysfs_text(nm_path) or '').lower()
-                if any(tok in nm for tok in ('stylus', 'pen', 'wacom', 'usi')):
-                    return True
-        except OSError:
-            pass
-    return False
-
-
-def _humanize_device_name(entry_name: str, model_name: str | None, is_host: bool, host_index: int, *, force_stylus: bool = False) -> str:
-    if force_stylus:
-        if model_name and not _HEX_MAC_RE.match(model_name):
-            cleaned = re.sub(r'\b(?:[0-9a-f]{4}:)?[0-9a-f]{4}:[0-9a-f]{4}(?:\.[0-9a-f]+)?\b', '', model_name, flags=re.IGNORECASE)
-            cleaned = re.sub(r'^(?:i2c-)?(?:elan|wacf|wcom|gdix|rayd|atml|nvtk|g2tp|goog)[0-9a-f]{3,4}(?::\d{2})?\b', '', cleaned, flags=re.IGNORECASE)
-            cleaned = re.sub(r'\s+', ' ', cleaned).strip(' -:_')
-            if cleaned and not cleaned.lower().startswith(('0000:', 'acpi', 'hid')):
-                return cleaned[:20]
-        return 'Stylus'
-    if model_name and not _HEX_MAC_RE.match(model_name):
-        cleaned = re.sub(r'\s+', ' ', model_name).strip()
-        if cleaned and not cleaned.lower().startswith(('0000:', 'acpi')) and not re.match(r'^(?:elan|wacf|wcom|gdix)[0-9a-f]{3,4}:', cleaned, re.IGNORECASE):
-            return cleaned[:20]
-
-    low = entry_name.lower()
-    if is_host:
-        return 'Laptop' if host_index == 0 else f'Battery {host_index + 1}'
-    if any(tok in low for tok in ('headphone', 'headset', 'buds', 'airpod')):
-        return 'Headphones'
-    if 'trackpad' in low or 'touchpad' in low:
-        return 'Trackpad'
-    if 'mouse' in low or 'mx_' in low:
-        return 'Mouse'
-    if 'keyboard' in low or 'kbd' in low:
-        return 'Keyboard'
-    if any(tok in low for tok in ('controller', 'dualshock', 'dualsense', 'xbox', 'gamepad')):
-        return 'Controller'
-    if any(tok in low for tok in ('stylus', 'wacom', 'pen')):
-        return 'Stylus'
-
-    pretty = re.sub(r'[_-]+', ' ', entry_name).strip()
-    pretty = re.sub(r'\b[0-9a-f]{2}(?::[0-9a-f]{2}){2,}\b', '', pretty, flags=re.IGNORECASE).strip()
-    if pretty.lower().startswith('hidpp battery'):
-        return 'Wireless Device'
-    if pretty.lower().startswith('hid '):
-        return 'Peripheral'
-    return (pretty.title() if pretty else 'Device')[:20]
+def _host_name(host_index: int) -> str:
+    return 'Laptop' if host_index == 0 else f'Battery {host_index + 1}'
 
 
 def _read_capacity(entry: Path) -> int | None:
@@ -209,16 +148,35 @@ def _read_capacity(entry: Path) -> int | None:
     return None
 
 
-def read_power_supply_devices(root: Path | None = None) -> list[dict[str, Any]]:
-    """Parse Linux /sys/class/power_supply entries into normalized battery dicts."""
+def _peripheral_rows(base: Path, snapshot: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """Wireless devices that measure a level, from the model every surface shares."""
+    if snapshot is None:
+        import peripheral_power
+        snapshot = peripheral_power.read_peripheral_batteries(base)
+    return [{
+        'id': dev['id'][:32],
+        'name': dev['name'][:20],
+        'kind': 'peripheral',
+        'capacity': dev['capacity'],
+        'status': dev['words'],
+        'charging': dev['charging'] is True,
+        'full': dev['full'],
+    } for dev in snapshot['devices'] if dev['capacity'] is not None]
+
+
+def read_power_supply_devices(root: Path | None = None,
+                              snapshot: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    """This computer's batteries, then each wireless device's, the lowest first.
+
+    `snapshot` is the shell's reading of the devices, so they are not asked again.
+    """
     base = root if root is not None else POWER_SUPPLY_DIR
     try:
         entries = sorted(base.iterdir(), key=lambda p: p.name.lower())
     except OSError:
-        return []
+        entries = []
 
     hosts: list[dict[str, Any]] = []
-    peripherals: list[dict[str, Any]] = []
 
     for entry in entries:
         try:
@@ -227,29 +185,18 @@ def read_power_supply_devices(root: Path | None = None) -> list[dict[str, Any]]:
         except OSError:
             continue
 
-        present = _read_sysfs_text(entry / 'present')
-        if present == '0':
+        name_low = entry.name.lower()
+        scope = (_read_sysfs_text(entry / 'scope') or '').lower()
+        if scope == 'device' or (scope != 'system' and not name_low.startswith(('bat', 'cmb'))):
             continue
-
+        if _read_sysfs_text(entry / 'present') == '0':
+            continue
         supply_type = (_read_sysfs_text(entry / 'type') or '').lower()
         if supply_type and supply_type != 'battery':
             continue
-
         cap = _read_capacity(entry)
         if cap is None:
             continue
-
-        name_low = entry.name.lower()
-        scope = (_read_sysfs_text(entry / 'scope') or '').lower()
-        if not supply_type and not name_low.startswith(('bat', 'cmb')) and not any(tok in name_low for tok in _PERIPHERAL_TOKENS):
-            continue
-
-        is_peripheral = scope == 'device' or (
-            scope != 'system' and any(tok in name_low for tok in _PERIPHERAL_TOKENS)
-        )
-        is_host = (scope == 'system') or (not is_peripheral and name_low.startswith(('bat', 'cmb')))
-        if not is_host:
-            is_peripheral = True
 
         raw_status = _read_sysfs_text(entry / 'status') or 'Unknown'
         status_low = raw_status.lower()
@@ -257,31 +204,26 @@ def read_power_supply_devices(root: Path | None = None) -> list[dict[str, Any]]:
         full = (status_low == 'full') or (cap >= 100 and not charging)
         status = 'Charging' if charging else ('Full' if full else ('Discharging' if status_low == 'discharging' else raw_status[:14]))
 
-        model_name = _read_sysfs_text(entry / 'model_name')
-        is_stylus = (not is_host) and _is_stylus_supply(entry, model_name, scope)
-        friendly = _humanize_device_name(entry.name, model_name, is_host, len(hosts), force_stylus=is_stylus)
-        dev = {
+        hosts.append({
             'id': entry.name[:32],
-            'name': friendly,
-            'kind': 'host' if is_host else 'peripheral',
+            'name': _host_name(len(hosts)),
+            'kind': 'host',
             'capacity': cap,
             'status': status,
             'charging': charging,
             'full': full,
-        }
-        if is_host:
-            hosts.append(dev)
-        else:
-            peripherals.append(dev)
+        })
 
-    peripherals.sort(key=lambda d: (d['capacity'], d['name'].lower()))
+    peripherals = sorted(_peripheral_rows(base, snapshot), key=lambda d: (d['capacity'], d['name'].lower()))
     return (hosts + peripherals)[:MAX_SLOTS]
 
 
 def _load_devices(broker: Any, state: dict[str, Any]) -> tuple[list[dict[str, Any]], bool]:
     """Return (devices, is_live). Preview never touches disk."""
     if not _is_preview(broker, state):
-        live = read_power_supply_devices()
+        stored = getattr(getattr(getattr(broker, 'desktop', None), 'settings', None), 'peripheral_snapshot', None)
+        snapshot = stored() if callable(stored) else None
+        live = read_power_supply_devices(snapshot=snapshot if isinstance(snapshot, dict) else None)
         if live:
             return (live, True)
     return ([dict(d) for d in MOCK_DEVICES], False)
@@ -346,6 +288,8 @@ def _slot_fields(prefix: str, dev: dict[str, Any] | None, threshold: int, alerts
         sublabel = 'Low battery'
     elif charging:
         sublabel = 'Charging'
+    elif dev['kind'] == 'peripheral':
+        sublabel = str(dev['status'])[:24]      # The device model's words, or nothing at rest.
     elif full:
         sublabel = 'Full'
     else:
@@ -422,7 +366,8 @@ def resolve(broker: Any, settings: dict[str, Any], state: dict[str, Any]) -> dic
     device_rows: list[dict[str, str]] = []
     for dev in visible[:MAX_SLOTS]:
         is_low = alerts_on and not dev['charging'] and dev['capacity'] <= threshold
-        suffix = 'Low' if is_low else ('Chg' if dev['charging'] else ('Full' if dev['full'] else ''))
+        full_word = 'Charged' if dev['kind'] == 'peripheral' else 'Full'
+        suffix = 'Low' if is_low else ('Chg' if dev['charging'] else (full_word if dev['full'] else ''))
         detail = f"{dev['capacity']}% {suffix}" if suffix else f"{dev['capacity']}%"
         icon = 'bolt' if (dev['charging'] or is_low) else 'check'
         device_rows.append({'title': str(dev['name']), 'detail': detail, 'icon': icon})

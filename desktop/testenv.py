@@ -80,5 +80,7 @@ def isolate(integration=False):
     os.environ['LUMEN_USAGE_PULSE_CONFIG'] = os.path.join(root, 'usage-pulse.json')
     os.environ['LUMEN_USAGE_PULSE_STATE_DIR'] = os.path.join(root, 'usage-pulse')
     os.environ.pop('LUMEN_USAGE_PULSE_URL', None)
+    # Device batteries are remembered for the account, and no test writes the host's.
+    os.environ['LUMEN_DEVICE_BATTERY_STATE'] = os.path.join(root, 'device-batteries.json')
     # LUMEN_RUN stays unset, so a test that sets only XDG_RUNTIME_DIR is obeyed.
     os.environ['XDG_RUNTIME_DIR'] = root

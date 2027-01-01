@@ -8347,11 +8347,11 @@ class WidgetBroker:
         peer = self._resolve_continuity_peer()
         if isinstance(peer, dict) and peer.get('device'):
             devices.append({'title': str(peer['device']), 'detail': f"{int(round(float(peer.get('battery', 0))))}%"})
-        bt = getattr(getattr(self.desktop, 'settings', None), 'bluetooth_controls', None) if self.desktop is not None else None
-        if bt is not None and isinstance(getattr(bt, 'state', None), dict):
-            for dev in bt.state.get('connected') or ():
-                if isinstance(dev, dict) and dev.get('battery') is not None:
-                    devices.append({'title': str(dev.get('name') or 'Device'), 'detail': f"{int(dev['battery'])}%"})
+        snapshot = getattr(getattr(self.desktop, 'settings', None), 'peripheral_snapshot', None)
+        snapshot = snapshot() if callable(snapshot) else None
+        if isinstance(snapshot, dict):
+            for dev in snapshot['devices']:
+                devices.append({'title': dev['name'], 'detail': dev['figure'] or dev['words']})
         if not devices:
             return None
         return {'headline': f"{len(devices)} {'device' if len(devices) == 1 else 'devices'}", 'devices': devices[:4]}

@@ -248,7 +248,7 @@ audio_devices = media.audio_devices
 audio_request = media.audio_request
 
 
-def status(selected_webcam=None, audio_query=command, answers=None):
+def status(selected_webcam=None, audio_query=command, answers=None, batteries=None):
     """Read what the panel and System Settings show. `answers` is a Held, which keeps those of services that say when they change."""
     keep = answers.read if answers else lambda _source, _key, ask: ask()
     taken = time.monotonic()
@@ -309,6 +309,9 @@ def status(selected_webcam=None, audio_query=command, answers=None):
     data['hibernation'] = keep('sign-ins', 'hibernation', lambda: power.read_hibernation(enabled=seated))
     data['agents'] = power.scan_agent_processes() if seated else []
     data['ssh_sessions'] = keep('sign-ins', 'ssh', lambda: power.detect_active_ssh_sessions(enabled=seated))
+    if batteries:
+        # Asking a device for its battery can wait on it, so it is done here and kept for every surface.
+        batteries()
     return data
 
 
@@ -438,6 +441,9 @@ class Settings:
         self.live = live_values.LiveValues(self._look_again)
         # UPower's estimate from the last status. The main loop never waits for UPower.
         self.upower = False
+        # Every device's battery, read with the status and shown from there.
+        self.batteries = peripheral_power.Batteries(persist=PERSONAL)
+        self._batteries_shown, self._batteries_heard = [], []
         self.can_control_power = lambda: bool(
             PERSONAL and SEAT and os.getenv('LUMEN_INSTALLED') == '1' and (RUNTIME / 'seat-control').is_socket()
         )
@@ -534,7 +540,53 @@ class Settings:
             symbol = bluetooth.panel_icon_name(bt_state) or 'bluetooth-disabled'
             self.bluetooth = Indicator(bluetooth.format_tooltip(bt_state), symbol + '-symbolic')
 
+    def _battery_reading(self):
+        """The next reading of the devices' batteries, with what only the main loop may ask."""
+        reader = getattr(self, 'batteries', None)
+        if reader is None:
+            return None
+        bt = self.bluetooth_service.snapshot() if getattr(self, 'bluetooth_service', None) is not None else {}
+        inputs = self.inputs.snapshot() if self.inputs else {}
+        sysfs = getattr(self, 'peripheral_power_sysfs', None)
+        if sysfs is None and not PERSONAL and not self.inputs:
+            sysfs = Path('/nonexistent-lumen-preview-power-supply')
+        return lambda: reader.read(sysfs, bluetooth_state=bt,
+                                   digitizer_present=bool(inputs.get('stylus.present')),
+                                   digitizer_name=str(inputs.get('stylus.deviceName') or ''))
+
+    def peripheral_snapshot(self, inputs=None):
+        """What the last status pass read of each device's battery. No surface asks a device itself."""
+        if os.environ.get('LUMEN_TEST_PERIPHERAL_POWER'):
+            # Made-up devices cost nothing to read, and a test changes them between two looks.
+            inputs = inputs if inputs is not None else self.inputs.snapshot() if self.inputs else {}
+            return peripheral_power.read_peripheral_batteries(
+                digitizer_present=bool(inputs.get('stylus.present')),
+                digitizer_name=str(inputs.get('stylus.deviceName') or ''))
+        reader = getattr(self, 'batteries', None)
+        return reader.snapshot if reader is not None else peripheral_power.empty_snapshot()
+
+    def _show_batteries(self):
+        """Redraw the panel's surfaces once a reading says something else."""
+        reader = getattr(self, 'batteries', None)
+        if reader is None:
+            return
+        shown = [(d['id'], d['name'], d['figure'], d['words'], d['tone']) for d in reader.snapshot['devices']]
+        if shown == self._batteries_shown:
+            return
+        self._batteries_shown = shown
+        qs = getattr(self, 'quick_settings', None)
+        if getattr(qs, '_is_quick_settings', False) is True:
+            qs.on_external_change()
+        layers = getattr(self.desktop, 'layers', None)
+        if layers is not None:
+            layers.panel.redraw()
+
     def _on_bluetooth_changed(self, bt_state):
+        # A device that came, left or reported a new level is read again. Signal strength is not one of them.
+        heard = [(d.get('path'), d.get('battery')) for d in (bt_state or {}).get('connected') or ()]
+        if heard != getattr(self, '_batteries_heard', heard) and getattr(self, 'held', None) is not None:
+            self.held.soon()
+        self._batteries_heard = heard
         self._sync_bluetooth_indicator(self.bluetooth_service.snapshot())
         self.bluetooth_controls.on_state_changed(bt_state)
         qs = getattr(self, 'quick_settings', None)
@@ -1210,7 +1262,8 @@ class Settings:
             self.looked = time.monotonic()
             revision = self.revision
             chosen_webcam = self.selected_webcam
-            self.pool.submit(status, chosen_webcam, self.pulse.read, self.held).add_done_callback(
+            self.pool.submit(status, chosen_webcam, self.pulse.read, self.held,
+                             self._battery_reading()).add_done_callback(
                 lambda task: GLib.idle_add(self._status_read, task, revision))
         return True
 
@@ -1284,6 +1337,7 @@ class Settings:
         self.network_controls.on_status_updated()
         self._sync_bluetooth_indicator(self.bluetooth_service.snapshot())
         self.publish_media()
+        self._show_batteries()
         if isinstance(data.get('power_profiles'), dict):
             self.power_profiles = data['power_profiles']
         state = power.shown_power_state(self.live, upower=self.upower)
@@ -2314,12 +2368,7 @@ class Settings:
         ar_ctrl = getattr(self.desktop, 'autorotate', None)
         bt_snap = self.bluetooth_service.snapshot() if getattr(self, 'bluetooth_service', None) is not None else {}
         inputs_snap = self.inputs.snapshot(outputs=live_output_names) if self.inputs else {}
-        periph_power = peripheral_power.read_peripheral_batteries(
-            bluetooth_state=bt_snap,
-            digitizer_present=bool(inputs_snap.get('stylus.present')),
-            digitizer_name=str(inputs_snap.get('stylus.deviceName') or ''),
-            persist_cache=PERSONAL,
-        )
+        periph_power = self.peripheral_snapshot(inputs_snap)
         if inputs_snap and periph_power.get('stylus', {}).get('present'):
             inputs_snap['stylus.present'] = 1
             inputs_snap['stylus.shown'] = 1

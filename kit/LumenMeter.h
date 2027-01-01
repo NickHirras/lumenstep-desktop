@@ -18,11 +18,24 @@ typedef NS_ENUM(NSInteger, LMMeterTone) {
     LMMeterPlenty,
     LMMeterLow,        // LMPowerLowPercent or less
     LMMeterCritical,   // LMPowerCriticalPercent or less, and empty
-    LMMeterFilling     // it is being filled, such as a battery that charges
+    LMMeterFilling,    // it is being filled, such as a battery that charges
+    LMMeterToneHeld    // a reading that is only old: the secondary label color, whatever the amount
 };
 
 static inline LMMeterTone LMMeterToneFor(NSInteger left) {
     return left <= LMPowerCriticalPercent ? LMMeterCritical : left <= LMPowerLowPercent ? LMMeterLow : LMMeterPlenty;
+}
+// The tone of every battery row. An old reading says nothing about now, so it comes before the rest.
+static inline LMMeterTone LMMeterToneForBattery(NSInteger left, BOOL charging, BOOL held) {
+    return held ? LMMeterToneHeld : charging ? LMMeterFilling : LMMeterToneFor(left);
+}
+// The tone a service names: "plenty", "low", "critical", "filling" or "held".
+// NO for "none" or anything else, which leaves *tone alone: draw no meter.
+static inline BOOL LMMeterToneNamed(NSString *name, LMMeterTone *tone) {
+    NSString *const names[] = { @"plenty", @"low", @"critical", @"filling", @"held" };
+    for (NSInteger i = 0; i <= LMMeterToneHeld; i++)
+        if ([names[i] isEqual:name]) { *tone = (LMMeterTone)i; return YES; }
+    return NO;
 }
 // How far the fill of a track this long reaches. Something left is always seen, and so is something gone.
 CGFloat LMMeterReach(NSInteger left, NSSize track);
@@ -33,11 +46,13 @@ void LMDrawMeter(NSRect track, NSInteger left, LMMeterTone tone, BOOL rtl);
 @interface LMMeter : NSView {
     NSInteger left;
     NSString *label;
-    BOOL rtl;
+    BOOL rtl, charging, held;
 }
 - (void)setLeft:(NSInteger)percent;   // 0 to 100
 - (NSInteger)left;
 - (LMMeterTone)tone;
+// For a battery: the tone is then LMMeterToneForBattery's.
+- (void)setCharging:(BOOL)filling held:(BOOL)old;
 - (void)setRightToLeft:(BOOL)flag;
 // The one sentence assistive technology reads: what it measures, how much is left, and what follows.
 - (void)setLabel:(NSString *)sentence;

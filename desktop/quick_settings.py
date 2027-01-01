@@ -394,6 +394,12 @@ class QuickSettingsControls:
         return {}
 
     def _peripheral_batteries(self) -> dict:
+        # The shell's settings read the devices with the status, off the main loop.
+        stored = getattr(self.settings, 'peripheral_snapshot', None)
+        snapshot = stored() if callable(stored) else None
+        if isinstance(snapshot, dict):
+            return snapshot
+        # Stand-in settings with no status pass, in tests.
         bt = self._bluetooth_state()
         inp = self._inputs_snapshot()
         # Use custom sysfs only when unit tests inject power_supply_dir; avoid touching host /sys in mocked unit rigs
@@ -404,14 +410,12 @@ class QuickSettingsControls:
                 Path('/nonexistent-lumen-preview-power-supply'),
                 bluetooth_state=bt,
                 digitizer_present=False,
-                persist_cache=False,
             )
         return peripheral_power.read_peripheral_batteries(
             custom_sysfs,
             bluetooth_state=bt,
             digitizer_present=bool(inp.get('stylus.present') or inp.get('stylus.shown')),
             digitizer_name=str(inp.get('stylus.deviceName') or ''),
-            persist_cache=self._personal,
         )
 
     def _stylus_state(self, periph: dict | None = None) -> dict:
@@ -419,6 +423,8 @@ class QuickSettingsControls:
         st = dict(pb.get('stylus') or {})
         inp = self._inputs_snapshot()
         dig_shown = bool(inp.get('stylus.shown') or inp.get('stylus.present') or st.get('present'))
+        if not st.get('present'):
+            st = {}     # A digitizer that is only expected gets the words below.
         pressure_idx = inp.get('stylus.pressure', 1)
         if not isinstance(pressure_idx, int) or not (0 <= pressure_idx <= 2):
             pressure_idx = 1
@@ -445,12 +451,6 @@ class QuickSettingsControls:
 
     def _power_peripherals(self, periph: dict | None = None) -> list[dict]:
         pb = periph if isinstance(periph, dict) else self._peripheral_batteries()
-        page_for = {
-            'stylus': 'stylus',
-            'keyboard': 'keyboard',
-            'mouse': 'mouse',
-            'touchpad': 'touchpad',
-        }
         rows: list[dict] = []
         for dev in (pb.get('devices') or ())[:6]:
             if not isinstance(dev, dict):
@@ -460,14 +460,18 @@ class QuickSettingsControls:
                 'id': str(dev.get('id') or ''),
                 'name': str(dev.get('name') or 'Device'),
                 'category': cat,
+                # The drawing reads a number. `figure` and `tone` say whether there is one.
                 'capacity': int(dev.get('capacity') or 0),
                 'charging': bool(dev.get('charging')),
                 'full': bool(dev.get('full')),
                 'low': bool(dev.get('low')),
                 'critical': bool(dev.get('critical')),
                 'cached': bool(dev.get('cached')),
-                'status': str(dev.get('status') or 'Connected'),
-                'settingsPage': page_for.get(cat, 'bluetooth'),
+                'status': str(dev.get('words') or ''),
+                'settingsPage': str(dev.get('opens') or 'bluetooth'),
+                **{key: str(dev.get(key) or '') for key in ('words', 'figure', 'tone', 'spoken', 'note', 'estimate')},
+                'opens': str(dev.get('opens') or 'bluetooth'),
+                **{key: bool(dev.get(key)) for key in ('steps', 'held', 'unread')},
             })
         return rows
 
@@ -725,7 +729,7 @@ class QuickSettingsControls:
             hint_lines.append(f"Stylus: {stylus_st['status']}")
         for pdev in (periph.get('devices') or ()):
             if pdev.get('low') and pdev.get('category') != 'stylus':
-                hint_lines.append(f"{pdev['name']}: {pdev['capacity']}% (Low battery)")
+                hint_lines.append(f"{pdev['name']}: {pdev['figure']} ({pdev['words']})")
 
         return dict(
             visible=True,

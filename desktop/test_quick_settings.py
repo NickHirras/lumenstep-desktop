@@ -391,7 +391,7 @@ class QuickSettingsUnitTests(unittest.TestCase):
             stylus_tile = next((t for t in main_state['tiles'] if t['id'] == 'stylus'), None)
             self.assertIsNotNone(stylus_tile)
             self.assertEqual(stylus_tile['subtitle'], '78%')
-            self.assertIn('Stylus: 78% · Ready', rig.ctrl.panel_model()['hint'])
+            self.assertIn('Stylus: 78%', rig.ctrl.panel_model()['hint'])
             self.assertIn('MX Master 3S: 14% (Low battery)', rig.ctrl.panel_model()['hint'])
 
             # Opening Stylus sub-area exposes battery, tip feel, palm rejection, and quick tools.

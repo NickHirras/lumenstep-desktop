@@ -315,10 +315,10 @@ def check_stylus_and_wireless_batteries(d: Driver):
         'devices': [
             {'id': 'pen0', 'name': 'Lenovo Precision Pen 2', 'category': 'stylus',
              'capacity': 78, 'charging': False, 'full': False, 'low': False, 'critical': False,
-             'cached': False, 'hasBattery': True, 'status': '78% · Ready'},
+             'cached': False, 'hasBattery': True, 'status': '78%'},
             {'id': 'kb0', 'name': 'Keychron K3 Wireless', 'category': 'keyboard',
              'capacity': 84, 'charging': False, 'full': False, 'low': False, 'critical': False,
-             'cached': False, 'hasBattery': True, 'status': 'Connected'},
+             'cached': False, 'hasBattery': True, 'status': ''},
             {'id': 'ms0', 'name': 'MX Master 3S', 'category': 'mouse',
              'capacity': 16, 'charging': False, 'full': False, 'low': True, 'critical': False,
              'cached': False, 'hasBattery': True, 'status': 'Low battery'},
@@ -326,10 +326,10 @@ def check_stylus_and_wireless_batteries(d: Driver):
         'byCategory': {
             'stylus': [{'id': 'pen0', 'name': 'Lenovo Precision Pen 2', 'category': 'stylus',
                         'capacity': 78, 'charging': False, 'full': False, 'low': False, 'critical': False,
-                        'cached': False, 'hasBattery': True, 'status': '78% · Ready'}],
+                        'cached': False, 'hasBattery': True, 'status': '78%'}],
             'keyboard': [{'id': 'kb0', 'name': 'Keychron K3 Wireless', 'category': 'keyboard',
                           'capacity': 84, 'charging': False, 'full': False, 'low': False, 'critical': False,
-                          'cached': False, 'hasBattery': True, 'status': 'Connected'}],
+                          'cached': False, 'hasBattery': True, 'status': ''}],
             'mouse': [{'id': 'ms0', 'name': 'MX Master 3S', 'category': 'mouse',
                        'capacity': 16, 'charging': False, 'full': False, 'low': True, 'critical': False,
                        'cached': False, 'hasBattery': True, 'status': 'Low battery'}],
@@ -339,7 +339,7 @@ def check_stylus_and_wireless_batteries(d: Driver):
             'present': True, 'name': 'Lenovo Precision Pen 2', 'hasBattery': True,
             'batterySupported': True, 'awaitingProximity': False, 'capacity': 78,
             'charging': False, 'full': False, 'low': False, 'critical': False,
-            'cached': False, 'status': '78% · Ready', 'shortStatus': '78%',
+            'cached': False, 'status': '78%', 'shortStatus': '78%',
         },
     }
     push(d, inputs=stylus_inputs, extra=dict(page=INPUT_PAGE, tab=6, peripheralBatteries=periph_live))
@@ -367,7 +367,7 @@ def check_stylus_and_wireless_batteries(d: Driver):
     periph_low = dict(periph_live, byCategory=dict(periph_live['byCategory'], stylus=[{
         'id': 'usi0', 'name': 'USI Stylus', 'category': 'stylus',
         'capacity': 14, 'charging': False, 'full': False, 'low': True, 'critical': False,
-        'cached': True, 'hasBattery': True, 'status': '14% · Low battery (last read on screen)',
+        'cached': True, 'hasBattery': True, 'status': '14% · Read 12 min ago',
     }]))
     appearance('dark')
     push(d, inputs=stylus_inputs, extra=dict(page=INPUT_PAGE, tab=6, peripheralBatteries=periph_low))

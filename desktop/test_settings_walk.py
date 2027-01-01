@@ -135,16 +135,16 @@ def pages():
             peripheralBatteries=dict(
                 devices=[dict(id='p1', name='Lenovo Precision Pen 2', category='stylus', capacity=78,
                               charging=False, full=False, low=False, critical=False, cached=False,
-                              hasBattery=True, status='78% · Ready')],
+                              hasBattery=True, status='78%')],
                 byCategory=dict(
                     stylus=[dict(id='p1', name='Lenovo Precision Pen 2', category='stylus', capacity=78,
                                  charging=False, full=False, low=False, critical=False, cached=False,
-                                 hasBattery=True, status='78% · Ready')],
+                                 hasBattery=True, status='78%')],
                     keyboard=[], mouse=[], touchpad=[],
                 ),
                 stylus=dict(present=True, name='Lenovo Precision Pen 2', hasBattery=True, capacity=78,
                             charging=False, full=False, low=False, critical=False, cached=False,
-                            status='78% · Ready', shortStatus='78%'),
+                            status='78%', shortStatus='78%'),
             ),
         ),
         printers=dict(page=18, printers=dict(

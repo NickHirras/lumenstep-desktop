@@ -30,6 +30,19 @@ int main(void) {
     assert(LMMeterToneFor(100) == LMMeterPlenty && LMMeterToneFor(21) == LMMeterPlenty);
     assert(LMMeterToneFor(20) == LMMeterLow && LMMeterToneFor(11) == LMMeterLow);
     assert(LMMeterToneFor(10) == LMMeterCritical && LMMeterToneFor(0) == LMMeterCritical);
+    // A battery's tone, and the names the services send.
+    assert(LMMeterToneForBattery(60, NO, NO) == LMMeterPlenty && LMMeterToneForBattery(20, NO, NO) == LMMeterLow);
+    assert(LMMeterToneForBattery(10, NO, NO) == LMMeterCritical && LMMeterToneForBattery(10, YES, NO) == LMMeterFilling);
+    assert(LMMeterToneForBattery(10, NO, YES) == LMMeterToneHeld && LMMeterToneForBattery(60, YES, YES) == LMMeterToneHeld);
+    NSString *names[] = { @"plenty", @"low", @"critical", @"filling", @"held" };
+    LMMeterTone tones[] = { LMMeterPlenty, LMMeterLow, LMMeterCritical, LMMeterFilling, LMMeterToneHeld };
+    for (int i = 0; i < 5; i++) {
+        LMMeterTone tone = LMMeterPlenty;
+        assert(LMMeterToneNamed([NSString stringWithString:names[i]], &tone) && tone == tones[i]);
+    }
+    LMMeterTone untouched = LMMeterLow;
+    assert(!LMMeterToneNamed(@"none", &untouched) && !LMMeterToneNamed(@"", &untouched));
+    assert(!LMMeterToneNamed(nil, &untouched) && untouched == LMMeterLow);
     // One percent is seen and so is one percent gone, in a long track and in one that is hardly there.
     NSSize wide = NSMakeSize(200, 6), narrow = NSMakeSize(8, 6);
     assert(LMMeterReach(0, wide) == 0 && LMMeterReach(-4, wide) == 0);
@@ -67,6 +80,28 @@ int main(void) {
             rep = drawn(meter);
             assert(shows(rep, 190, 3, ink) && shows(rep, 8, 3, p.track));
         }
+        // Filling and held, on the view. An old reading is gray at every amount, with the same ends.
+        unsigned filling = LMEnsureContrast(p.success, p.track, p.dark, 3);
+        unsigned gray = LMEnsureContrast(p.muted, p.track, p.dark, 3);
+        assert(LMContrastRatio(filling, p.track) >= 3 && LMContrastRatio(gray, p.track) >= 3);
+        [meter setRightToLeft:NO];
+        [meter setLeft:10];
+        [meter setCharging:YES held:NO];
+        assert([meter tone] == LMMeterFilling && shows(drawn(meter), 8, 3, filling));
+        [meter setCharging:NO held:YES];
+        NSInteger old[] = { 60, 10, 1, 99 };
+        for (int k = 0; k < 4; k++) {
+            [meter setLeft:old[k]];
+            NSBitmapImageRep *held = drawn(meter);
+            assert([meter tone] == LMMeterToneHeld && shows(held, 3, 3, gray));
+            assert(shows(held, 199, 3, p.track));
+        }
+        // Held and empty is a bare track.
+        [meter setLeft:0];
+        NSBitmapImageRep *bare = drawn(meter);
+        assert(shows(bare, 100, 3, p.track) && shows(bare, 100, 0, p.track));
+        [meter setCharging:NO held:NO];
+
         // Empty is an outline in the color of danger, not a bare track.
         [meter setLeft:0];
         NSBitmapImageRep *rep = drawn(meter);

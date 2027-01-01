@@ -286,6 +286,10 @@ enum {
     LMPowerSaverBrightnessPercent = 60,
     LMPowerSaverBrightnessFloor = 15,
     LMPowerCriticalBrightnessCap = 15,
+    LMPowerDeviceHeldSeconds = 600,
+    LMPowerDeviceEstimateFallPercent = 10,
+    LMPowerDeviceEstimateDays = 3,
+    LMPowerDeviceEstimateRisePercent = 5,
     LMAccentSeed = 0x4263eb,
 };
 

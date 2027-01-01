@@ -15,12 +15,14 @@ void LMDrawMeter(NSRect track, NSInteger left, LMMeterTone tone, BOOL rtl) {
     LMPalette p = LMPaletteCurrent();
     CGFloat cap = NSHeight(track) / 2;
     unsigned hex = tone == LMMeterCritical ? p.critical : tone == LMMeterLow ? p.warning :
-        tone == LMMeterFilling ? p.success : p.accentFill;
+        tone == LMMeterFilling ? p.success : tone == LMMeterToneHeld ? p.muted : p.accentFill;
     hex = LMEnsureContrast(hex, p.track, p.dark, 3);
     [LMRawColor(p.track) setFill];
     [[NSBezierPath bezierPathWithRoundedRect:track xRadius:cap yRadius:cap] fill];
     CGFloat reach = LMMeterReach(left, track.size);
     if (!reach) {
+        // An old reading takes no tone, so not the outline of danger either.
+        if (tone == LMMeterToneHeld) return;
         // Nothing is left. A bare track would look like one that is still being read.
         NSBezierPath *edge = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(track, .5, .5) xRadius:cap yRadius:cap];
         [edge setLineWidth:LMStrokeRule];
@@ -53,7 +55,13 @@ void LMDrawMeter(NSRect track, NSInteger left, LMMeterTone tone, BOOL rtl) {
     [self setNeedsDisplay:YES];
 }
 - (NSInteger)left { return left; }
-- (LMMeterTone)tone { return LMMeterToneFor(left); }
+- (LMMeterTone)tone { return LMMeterToneForBattery(left, charging, held); }
+- (void)setCharging:(BOOL)filling held:(BOOL)old {
+    if (filling == charging && old == held) return;
+    charging = filling;
+    held = old;
+    [self setNeedsDisplay:YES];
+}
 - (void)setRightToLeft:(BOOL)flag {
     if (flag == rtl) return;
     rtl = flag;
