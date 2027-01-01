@@ -230,7 +230,7 @@ class ShellRestartIntegrationComponentTests(unittest.TestCase):
                 with patch.dict(os.environ, env, clear=True), \
                      patch.object(settings, 'SEAT', True), \
                      patch.object(settings, 'PERSONAL', True), \
-                     patch.object(settings, 'ShellAppearance', return_value=MagicMock()), \
+                     patch.object(settings, 'ShellAppearance', return_value=MagicMock(state={})), \
                      patch.object(settings, 'Outputs', return_value=outputs_mock), \
                      patch.object(settings, 'Gtk', MagicMock()), \
                      patch.object(settings, 'Gdk', MagicMock()), \
