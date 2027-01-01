@@ -19,7 +19,19 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import testenv
 testenv.isolate(integration=__name__ == '__main__' and sys.argv[1:2] not in ([], ['unit']))
 
+import bluetooth
+import peripheral_power
 import quick_settings as qs_mod
+
+
+DEVICE_FIXTURE = json.dumps({'devices': [
+    {'name': 'MX Master 3S', 'category': 'mouse', 'capacity': 14},
+    {'name': 'Magic Keyboard', 'category': 'keyboard', 'capacity': 64, 'charging': True},
+    {'name': 'M720 Triathlon', 'category': 'mouse', 'level': 'good'},
+    {'name': 'Lumen Pen', 'category': 'stylus', 'capacity': 78, 'readAgo': 720},
+    {'name': 'K380', 'category': 'keyboard', 'unread': True},
+    {'name': 'Magic Trackpad', 'category': 'touchpad', 'capacity': 82, 'estimate': 'About 3 weeks left'},
+]})
 
 
 class _FakeLayers:
@@ -339,7 +351,9 @@ class QuickSettingsUnitTests(unittest.TestCase):
         # AC-only desktop hides battery gauge
         desktop_rig = self._make_rig(has_battery=False)
         self.assertFalse(desktop_rig.ctrl.panel_model()['hasBattery'])
-        self.assertFalse(desktop_rig.ctrl.popover_state()['batteryChip']['visible'])
+        # A connected device reports a battery, so the chip is its.
+        chip = desktop_rig.ctrl.popover_state()['batteryChip']
+        self.assertEqual((chip['category'], chip['text']), ('bluetooth', '85%'))
 
     def test_auto_rotate_and_dictation_tiles_do_only_their_own_work(self):
         rig = self._make_rig()
@@ -391,8 +405,12 @@ class QuickSettingsUnitTests(unittest.TestCase):
             stylus_tile = next((t for t in main_state['tiles'] if t['id'] == 'stylus'), None)
             self.assertIsNotNone(stylus_tile)
             self.assertEqual(stylus_tile['subtitle'], '78%')
-            self.assertIn('Stylus: 78%', rig.ctrl.panel_model()['hint'])
-            self.assertIn('MX Master 3S: 14% (Low battery)', rig.ctrl.panel_model()['hint'])
+            model = rig.ctrl.panel_model()
+            self.assertIn('Lenovo Precision Pen 2: 78%', model['hint'])
+            self.assertIn('MX Master 3S: 14% · Low battery', model['hint'])
+            self.assertNotIn('Keychron', model['hint'])
+            self.assertIn('MX Master 3S, battery 14 percent, low', model['accessibleLabel'])
+            self.assertNotIn('Precision Pen', model['accessibleLabel'])
 
             # Opening Stylus sub-area exposes battery, tip feel, palm rejection, and quick tools.
             rig.ctrl.open_subarea('stylus')
@@ -409,6 +427,66 @@ class QuickSettingsUnitTests(unittest.TestCase):
             fake_inputs.change.assert_called_with('stylus.palmRejection', 0)
             rig.ctrl.dispatch_native({'serial': 42, 'action': 'stylusAction', 'sub': 'newNote'})
             rig.desktop.open.assert_called_once_with('Notes')
+
+    def test_device_battery_rows_say_the_models_words_figures_and_tones(self):
+        rig = self._make_rig(has_battery=False)
+        with patch.dict(os.environ, {'LUMEN_TEST_PERIPHERAL_POWER': DEVICE_FIXTURE}):
+            rig.ctrl.open_subarea('power')
+            rows = rig.ctrl.popover_state()['subarea']['peripherals']
+            said = {r['name']: (r['words'], r['figure'], r['tone']) for r in rows}
+            self.assertEqual(said, {
+                'MX Master 3S': ('Low battery', '14%', 'low'),
+                'Magic Keyboard': ('Charging', '64%', 'filling'),
+                'M720 Triathlon': ('', 'Good', 'none'),
+                'Lumen Pen': ('Read 12 min ago', '78%', 'held'),
+                'K380': ('Battery level not read yet', '', 'none'),
+                'Magic Trackpad': ('About 3 weeks left', '82%', 'plenty'),
+            })
+            # Every device is listed, the one that needs attention first.
+            self.assertEqual(len(rows), 6)
+            self.assertEqual(rows[0]['name'], 'MX Master 3S')
+            self.assertEqual(rows[0]['spoken'], 'MX Master 3S, battery 14 percent, low')
+            self.assertEqual(rows[0]['opens'], 'mouse')
+            self.assertNotIn('Connected', ''.join(r['words'] + r['spoken'] for r in rows))
+        many = [{'name': f'Mouse {i}', 'category': 'mouse', 'capacity': 40 + i} for i in range(9)]
+        with patch.dict(os.environ, {'LUMEN_TEST_PERIPHERAL_POWER': json.dumps({'devices': many})}):
+            self.assertEqual(len(rig.ctrl.popover_state()['subarea']['peripherals']), 9)
+
+    def test_chip_shows_the_lowest_device_only_without_a_computer_battery(self):
+        desk = self._make_rig(has_battery=False)
+        with patch.dict(os.environ, {'LUMEN_TEST_PERIPHERAL_POWER': DEVICE_FIXTURE}):
+            chip = desk.ctrl.popover_state()['batteryChip']
+            self.assertEqual(chip, dict(visible=True, category='mouse', tone='low', text='14%',
+                                        label='MX Master 3S, battery 14 percent, low'))
+            laptop = self._make_rig(has_battery=True).ctrl.popover_state()['batteryChip']
+            self.assertEqual((laptop['text'], laptop['percent'], laptop['label']), ('78%', 78, 'Battery 78%'))
+            self.assertNotIn('category', laptop)
+        # No device, or only one that has not been read: no chip.
+        for devices in ([], [{'name': 'K380', 'category': 'keyboard', 'unread': True}]):
+            with patch.dict(os.environ, {'LUMEN_TEST_PERIPHERAL_POWER': json.dumps({'devices': devices})}):
+                self.assertFalse(desk.ctrl.popover_state()['batteryChip']['visible'])
+
+    def test_bluetooth_shows_what_power_shows_of_a_battery(self):
+        self.assertEqual(bluetooth.classify_device('input-mouse', 'Magic Trackpad'), 'touchpad')
+        self.assertEqual(bluetooth.classify_device('', 'Logitech Touchpad T650'), 'touchpad')
+        self.assertEqual(bluetooth.classify_device('input-mouse', 'MX Master 3S'), 'mouse')
+        self.assertEqual(bluetooth.classify_device('input-keyboard', 'Keyboard with Touchpad'), 'keyboard')
+        self.assertEqual(bluetooth.classify_device('input-gaming', 'Wireless Controller'), 'controller')
+        with patch.dict(os.environ, {'LUMEN_TEST_PERIPHERAL_POWER': json.dumps({'devices': [
+                {'id': 'dev:aa:bb:cc:dd:ee:ff', 'name': 'Renamed', 'capacity': 64, 'charging': True},
+                {'name': 'MX Master 3S', 'category': 'mouse', 'capacity': 14}]})}):
+            snapshot = peripheral_power.read_peripheral_batteries()
+        state = bluetooth.with_batteries({'connected': [
+            {'name': 'Magic Keyboard', 'address': 'AA:BB:CC:DD:EE:FF', 'battery': 60},
+            {'name': 'MX Master 3S', 'address': '11:22:33:44:55:66', 'battery': None},
+            {'name': 'Studio Headphones', 'address': '', 'battery': 85},
+        ]}, snapshot)
+        by_name = {d['name']: d for d in state['connected']}
+        self.assertEqual((by_name['Magic Keyboard']['batteryFigure'], by_name['Magic Keyboard']['batteryCharging']),
+                         ('64%', True))
+        self.assertEqual((by_name['MX Master 3S']['batteryFigure'], by_name['MX Master 3S']['batteryTone']),
+                         ('14%', 'low'))
+        self.assertNotIn('batteryFigure', by_name['Studio Headphones'])
 
     def test_back_and_forward_stay_within_the_open_popover(self):
         rig = self._make_rig()
@@ -751,6 +829,29 @@ def _run_shell_integration():
             desktop.toggle_scheme()
             pump(0.55)
             capture('quick-settings-subarea-power-devices-light.png')
+
+            # Every kind of row: low, charging, steps, held, unread and an estimate.
+            os.environ['LUMEN_TEST_PERIPHERAL_POWER'] = DEVICE_FIXTURE
+            for name in ('light', 'dark'):
+                qs.open_subarea('power')
+                qs.sync()
+                pump(0.55)
+                capture(f'quick-settings-device-batteries-{name}.png')
+                qs.open_subarea('stylus')
+                qs.sync()
+                pump(0.55)
+                capture(f'quick-settings-stylus-held-{name}.png')
+                desktop.toggle_scheme()
+
+            # A computer with no battery of its own: the chip is the lowest device.
+            pc = desktop.settings.power_controls
+            with patch.dict(pc.state, hasBattery=False, capacity=None, summary='AC power', source='Power Adapter'):
+                for name in ('light', 'dark'):
+                    qs.open_subarea('main')
+                    qs.sync()
+                    pump(0.55)
+                    capture(f'quick-settings-device-chip-{name}.png')
+                    desktop.toggle_scheme()
         finally:
             os.environ.pop('LUMEN_TEST_PERIPHERAL_POWER', None)
 

@@ -411,6 +411,8 @@ class BluetoothControls(_ConnectivityPopoverBase):
     def popover_state(self):
         svc = self._service()
         bt = svc.snapshot() if svc is not None else bluetooth.parse_managed_objects({})
+        batteries = getattr(self.settings, 'peripheral_snapshot', None)
+        bt = bluetooth.with_batteries(bt, batteries() if callable(batteries) else None)
         return dict(
             present=bool(bt.get('present')),
             powered=bool(bt.get('powered')),

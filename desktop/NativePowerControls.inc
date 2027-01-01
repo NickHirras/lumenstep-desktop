@@ -264,7 +264,7 @@ static BOOL parseBatteryGauge(NSDictionary *state, int *outPercent, BOOL *outCha
     [summary setFrame:NSMakeRect(left,top,inner,LMTypeHeadingHeight)];
     if (hasBatteryPercent) {
         top += LMTypeHeadingHeight+LMSpace2;
-        batteryBar = NSMakeRect(left, top, inner, LMSpace2);
+        batteryBar = NSMakeRect(left, top + (LMSpace2 - LMSizeMeterTrack) / 2, inner, LMSizeMeterTrack);
         top += LMSpace2+LMSpace3;
     } else {
         batteryBar = NSZeroRect;
@@ -462,21 +462,9 @@ static BOOL parseBatteryGauge(NSDictionary *state, int *outPercent, BOOL *outCha
     [NSGraphicsContext restoreGraphicsState];
     [LMColorBorder() setStroke];
     [body stroke];
-    if (hasBatteryPercent && !NSIsEmptyRect(batteryBar)) {
-        CGFloat r = NSHeight(batteryBar) * 0.5;
-        [LMRawColor(pal.track) setFill];
-        [[NSBezierPath bezierPathWithRoundedRect:batteryBar xRadius:r yRadius:r] fill];
-        if (batteryPercent > 0) {
-            CGFloat fillW = MIN(NSWidth(batteryBar),
-                                MAX(NSHeight(batteryBar), round(NSWidth(batteryBar) * (batteryPercent / 100.0))));
-            unsigned fillHex = batteryCharging ? pal.success :
-                (batteryPercent <= LMPowerCriticalPercent ? pal.critical :
-                 (batteryPercent <= LMPowerLowPercent ? pal.warning : pal.accentFill));
-            NSRect fillRect = NSMakeRect(NSMinX(batteryBar), NSMinY(batteryBar), fillW, NSHeight(batteryBar));
-            [LMRawColor(fillHex) setFill];
-            [[NSBezierPath bezierPathWithRoundedRect:fillRect xRadius:r yRadius:r] fill];
-        }
-    }
+    if (hasBatteryPercent && !NSIsEmptyRect(batteryBar))
+        LMDrawMeter(batteryBar, batteryPercent, LMMeterToneForBattery(batteryPercent, batteryCharging, NO),
+                    [self userInterfaceLayoutDirection] == NSUserInterfaceLayoutDirectionRightToLeft);
     [LMColorBorder() setFill];
     NSRectFill(NSMakeRect(NSMinX([settings frame])+LMStrokeFocus,ruleY,NSWidth([settings frame])-2*LMStrokeFocus,LMStrokeRule));
 }

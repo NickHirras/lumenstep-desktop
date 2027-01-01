@@ -488,6 +488,7 @@ static double animationTime(void) {
 }
 
 #import "../kit/LumenAccessibleCollection.h"
+#import "../kit/LumenMeter.inc"
 #include "NativeLevel.inc"
 #include "NativeDock.inc"
 #include "NativeControls.inc"

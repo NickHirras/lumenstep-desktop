@@ -17,7 +17,8 @@ run=(podman run --rm --init --network=none --cpus=4 --userns=keep-id:uid=1000,gi
         OUT=/out bash desktop/build-accessibility
         bash desktop/build-settings /out/LumenSettings.app
         python3 -B /desktop/test_notification_store.py -v
-        python3 -B /desktop/test_notifications.py -v'
+        python3 -B /desktop/test_notifications.py -v
+        python3 -B /desktop/test_device_battery_wiring.py -v'
 "${run[@]}" -e LUMEN_SESSION=1 -e LUMEN_DESKTOP=1 \
     -v "$out/LumenSettings.app:/opt/LumenSettings.app:ro" \
     -v "$out/LumenAccessibility.bundle:/opt/LumenAccessibility.bundle:ro" \

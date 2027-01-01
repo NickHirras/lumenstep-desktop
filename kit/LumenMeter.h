@@ -41,6 +41,8 @@ static inline BOOL LMMeterToneNamed(NSString *name, LMMeterTone *tone) {
 CGFloat LMMeterReach(NSInteger left, NSSize track);
 // For a view that draws a whole card by itself and has words of its own for assistive technology.
 void LMDrawMeter(NSRect track, NSInteger left, LMMeterTone tone, BOOL rtl);
+// The same, for a card that fades in or out as a whole.
+void LMDrawFadedMeter(NSRect track, NSInteger left, LMMeterTone tone, BOOL rtl, CGFloat alpha);
 
 // The track fills the view. Give it LMSizeMeterTrack as height, times the text scale.
 @interface LMMeter : NSView {

@@ -1142,11 +1142,9 @@ static NSString *quickSettingsTitle(NSString *view) {
             by += 10.0 + 20.0;
             for (int i = 0; i < (int)[periphs count]; ++i) {
                 NSDictionary *pd = [periphs objectAtIndex:i];
-                NSString *pName = [pd objectForKey:@"name"] ?: @"Device";
-                int pCap = number(pd, @"capacity");
-                NSString *pPage = [pd objectForKey:@"settingsPage"] ?: @"bluetooth";
+                NSString *pPage = [pd objectForKey:@"opens"] ?: @"bluetooth";
                 [self addHitId:[NSString stringWithFormat:@"pwrDev:%d", i]
-                         label:[NSString stringWithFormat:@"%@, %d%%", pName, pCap]
+                         label:[pd objectForKey:@"spoken"] ?: [pd objectForKey:@"name"] ?: @"Device"
                           rect:NSMakeRect(left, by, inner, 40.0)
                         action:@"openSettings" kind:@"row"
                        payload:[NSDictionary dictionaryWithObject:pPage forKey:@"page"]
@@ -2067,6 +2065,7 @@ static NSString *quickSettingsTitle(NSString *view) {
     }
     double vAlpha = reduced ? alpha : (alpha * lmClamp01(0.35 + 0.65 * viewSpring.value));
     LMPalette pal = LMPaletteCurrent();
+    BOOL rtl = [self userInterfaceLayoutDirection] == NSUserInterfaceLayoutDirectionRightToLeft;
 
     // Card surface on Temporary elevation plane
     NSBezierPath *body = [NSBezierPath bezierPathWithRoundedRect:card xRadius:LMRadiusOverlay yRadius:LMRadiusOverlay];
@@ -2128,11 +2127,21 @@ static NSString *quickSettingsTitle(NSString *view) {
             [btnBg setFill]; [p fill];
             if ([hoverId isEqual:@"btn:battery"]) { [hoverWash setFill]; [p fill]; }
             [btnRim setStroke]; [p setLineWidth:1.0]; [p stroke];
-            drawStatusBatteryGlyph(NSMakeRect(NSMinX(r) + 9.0, NSMidY(r) - 5.0, 18.0, 10.0),
-                                   number(bat, @"percent"), number(bat, @"charging"),
-                                   number(bat, @"saver"), NO, NO, ink, pal.dark);
+            NSColor *chipInk = ink;
+            NSString *category = [bat objectForKey:@"category"];
+            if (category) {     // The lowest device, on a computer with no battery of its own.
+                NSString *tone = [bat objectForKey:@"tone"];
+                if ([tone isEqual:@"low"] || [tone isEqual:@"critical"])
+                    chipInk = [LMRawColor([tone isEqual:@"critical"] ? pal.critical : pal.warning)
+                               colorWithAlphaComponent:vAlpha];
+                drawDeviceIcon(category, NSMinX(r) + 18.0, NSMidY(r), 15.0, chipInk);
+            } else {
+                drawStatusBatteryGlyph(NSMakeRect(NSMinX(r) + 9.0, NSMidY(r) - 5.0, 18.0, 10.0),
+                                       number(bat, @"percent"), number(bat, @"charging"),
+                                       number(bat, @"saver"), NO, NO, ink, pal.dark);
+            }
             NSString *bt = [bat objectForKey:@"text"] ?: @"";
-            NSDictionary *bf = shellFont(11.5, YES, ink);
+            NSDictionary *bf = shellFont(11.5, YES, chipInk);
             NSSize bs = LMMeasureTabularString(bt, bf);
             LMDrawTabularString(bt, NSMakePoint(NSMinX(r) + 30.0, round(NSMidY(r) - bs.height * 0.5)), bf);
             if ([focusId isEqual:@"btn:battery"]) [self drawFocusRing:r radius:16 pal:&pal alpha:vAlpha];
@@ -2518,7 +2527,10 @@ static NSString *quickSettingsTitle(NSString *view) {
                         drawDeviceIcon([d objectForKey:@"category"] ?: @"bluetooth", NSMinX(rr) + 15.0, NSMidY(rr), 16.0, isConn ? accentText : muted);
                         id bat = [d objectForKey:@"battery"];
                         NSString *subLbl = isConn ? @"Connected" : @"Not connected";
-                        if (bat && bat != [NSNull null]) subLbl = [NSString stringWithFormat:@"%@ · %d%%", subLbl, [bat intValue]];
+                        NSString *figure = [d objectForKey:@"batteryFigure"];
+                        if (!figure && bat && bat != [NSNull null]) figure = [NSString stringWithFormat:@"%d%%", [bat intValue]];
+                        if (figure) subLbl = [NSString stringWithFormat:@"%@ · %@", subLbl, figure];
+                        if (number(d, @"batteryCharging")) subLbl = [subLbl stringByAppendingString:@" · Charging"];
                         shellText([d objectForKey:@"name"] ?: @"Device", NSMakeRect(NSMinX(rr) + 34.0, NSMinY(rr) + 4.0, inner - 116.0, 17.0), shellFont(12.5, YES, ink));
                         shellText(subLbl, NSMakeRect(NSMinX(rr) + 34.0, NSMinY(rr) + 21.0, inner - 116.0, 15.0), shellFont(10.5, NO, isConn ? accentText : muted));
                         NSString *verb = isConn ? @"Disconnect" : @"Connect";
@@ -2658,15 +2670,9 @@ static NSString *quickSettingsTitle(NSString *view) {
             shellText([sub objectForKey:@"source"] ?: @"Power", NSMakeRect(left, by, inner, 18.0), shellFont(12, NO, muted));
             shellText([sub objectForKey:@"summary"] ?: @"", NSMakeRect(left, by + 18.0, inner, 24.0), shellFont(16, YES, ink));
             if (number(sub, @"hasBattery")) {
-                NSRect bar = NSMakeRect(left, by + 46.0, inner, 7.0);
-                [[LMRawColor(pal.track) colorWithAlphaComponent:vAlpha] setFill];
-                [[NSBezierPath bezierPathWithRoundedRect:bar xRadius:3.5 yRadius:3.5] fill];
                 int pct = MAX(0, MIN(100, number(sub, @"capacity")));
-                if (pct > 0) {
-                    NSRect f = NSMakeRect(left, by + 46.0, MAX(7.0, round(inner * pct / 100.0)), 7.0);
-                    [accentFill setFill];
-                    [[NSBezierPath bezierPathWithRoundedRect:f xRadius:3.5 yRadius:3.5] fill];
-                }
+                LMDrawFadedMeter(NSMakeRect(left, by + 46.0, inner, LMSizeMeterTrack), pct,
+                                 LMMeterToneForBattery(pct, number(sub, @"charging"), NO), rtl, vAlpha);
             }
             by += 58.0;
             shellText(@"STAY AWAKE", NSMakeRect(left, by, inner, 16.0), shellFont(10.5, YES, muted));
@@ -2743,6 +2749,11 @@ static NSString *quickSettingsTitle(NSString *view) {
                 by += 10.0;
                 shellText(@"DEVICE BATTERIES", NSMakeRect(left, by, inner, 16.0), shellFont(10.5, YES, muted));
                 by += 20.0;
+                // One column of figures, so that the meters and figures of the list line up.
+                CGFloat figureW = ceil(LMMeasureTabularString(@"100%", shellFont(11.5, YES, ink)).width);
+                for (NSDictionary *pd in periphs)
+                    figureW = MAX(figureW, ceil(LMMeasureTabularString([pd objectForKey:@"figure"] ?: @"",
+                                                                       shellFont(11.5, YES, ink)).width));
                 for (int i = 0; i < (int)[periphs count]; ++i) {
                     NSDictionary *pd = [periphs objectAtIndex:i];
                     NSString *hid = [NSString stringWithFormat:@"pwrDev:%d", i];
@@ -2750,58 +2761,49 @@ static NSString *quickSettingsTitle(NSString *view) {
                     NSBezierPath *rp = [NSBezierPath bezierPathWithRoundedRect:rr xRadius:10 yRadius:10];
                     [btnBg setFill]; [rp fill];
                     if ([hoverId isEqual:hid]) { [hoverWash setFill]; [rp fill]; }
-                    BOOL pLow = number(pd, @"low");
-                    BOOL pCrit = number(pd, @"critical");
-                    BOOL pChg = number(pd, @"charging");
-                    int pCap = MAX(0, MIN(100, number(pd, @"capacity")));
-                    NSColor *warnInk = [LMRawColor(pCrit ? pal.critical : pal.warning) colorWithAlphaComponent:vAlpha];
+                    NSColor *figureInk = ink;
+                    if (number(pd, @"low") && !number(pd, @"held"))
+                        figureInk = [LMRawColor(number(pd, @"critical") ? pal.critical : pal.warning)
+                                     colorWithAlphaComponent:vAlpha];
                     drawDeviceIcon([pd objectForKey:@"category"] ?: @"bluetooth",
-                                   NSMinX(rr) + 15.0, NSMidY(rr), 16.0,
-                                   pLow ? warnInk : accentText);
+                                   NSMinX(rr) + 15.0, NSMidY(rr), 16.0, accentText);
+                    CGFloat figureX = NSMaxX(rr) - 10.0 - figureW;
+                    CGFloat meterX = figureX - 8.0 - 64.0;
+                    CGFloat textW = meterX - 8.0 - (NSMinX(rr) + 34.0);
+                    NSString *words = [pd objectForKey:@"words"];
                     shellText([pd objectForKey:@"name"] ?: @"Device",
-                              NSMakeRect(NSMinX(rr) + 34.0, NSMinY(rr) + 4.0, inner - 110.0, 16.0),
+                              NSMakeRect(NSMinX(rr) + 34.0, NSMinY(rr) + ([words length] ? 4.0 : 12.0), textW, 16.0),
                               shellFont(12.5, YES, ink));
-                    shellText([pd objectForKey:@"status"] ?: @"Connected",
-                              NSMakeRect(NSMinX(rr) + 34.0, NSMinY(rr) + 20.0, inner - 110.0, 15.0),
-                              shellFont(10.5, NO, pLow ? warnInk : muted));
-                    NSString *pctTxt = [NSString stringWithFormat:@"%d%%", pCap];
-                    NSDictionary *pf = shellFont(11.5, YES, pLow ? warnInk : ink);
-                    NSSize ps = LMMeasureTabularString(pctTxt, pf);
-                    CGFloat pctX = NSMaxX(rr) - ps.width - 10.0;
-                    LMDrawTabularString(pctTxt, NSMakePoint(round(pctX), round(NSMidY(rr) - ps.height * 0.5)), pf);
-                    drawStatusBatteryGlyph(NSMakeRect(round(pctX - 23.0), round(NSMidY(rr) - 5.0), 18.0, 10.0),
-                                           pCap, pChg, NO, NO, NO, pLow ? warnInk : ink, pal.dark);
+                    shellText(words, NSMakeRect(NSMinX(rr) + 34.0, NSMinY(rr) + 20.0, textW, 15.0),
+                              shellFont(10.5, NO, muted));
+                    LMMeterTone tone;
+                    if (LMMeterToneNamed([pd objectForKey:@"tone"], &tone))
+                        LMDrawFadedMeter(NSMakeRect(meterX, round(NSMidY(rr) - LMSizeMeterTrack * 0.5), 64.0, LMSizeMeterTrack),
+                                         number(pd, @"capacity"), tone, rtl, vAlpha);
+                    NSString *figure = [pd objectForKey:@"figure"] ?: @"";
+                    NSDictionary *pf = shellFont(11.5, YES, figureInk);
+                    NSSize ps = LMMeasureTabularString(figure, pf);
+                    LMDrawTabularString(figure, NSMakePoint(round(NSMaxX(rr) - 10.0 - ps.width),
+                                                            round(NSMidY(rr) - ps.height * 0.5)), pf);
                     if ([focusId isEqual:hid]) [self drawFocusRing:rr radius:10 pal:&pal alpha:vAlpha];
                     by += 44.0;
                 }
             }
         } else if ([view isEqual:@"stylus"]) {
             BOOL hasBat = number(sub, @"hasBattery");
-            BOOL sLow = number(sub, @"low");
-            BOOL sCrit = number(sub, @"critical");
-            BOOL sChg = number(sub, @"charging");
-            int sCap = MAX(0, MIN(100, number(sub, @"capacity")));
-            NSColor *warnInk = [LMRawColor(sCrit ? pal.critical : pal.warning) colorWithAlphaComponent:vAlpha];
+            BOOL sLow = number(sub, @"low") && !number(sub, @"held");
+            NSColor *warnInk = [LMRawColor(number(sub, @"critical") ? pal.critical : pal.warning) colorWithAlphaComponent:vAlpha];
             drawDeviceIcon(@"stylus", left + 10.0, by + 18.0, 18.0, sLow ? warnInk : accentText);
             shellText([sub objectForKey:@"name"] ?: @"Stylus",
                       NSMakeRect(left + 28.0, by, inner - 32.0, 18.0), shellFont(13, YES, ink));
             shellText([sub objectForKey:@"status"] ?: @"Ready",
                       NSMakeRect(left + 28.0, by + 18.0, inner - 32.0, 18.0),
                       shellFont(11.5, hasBat, sLow ? warnInk : (hasBat ? ink : muted)));
-            if (hasBat) {
-                NSRect bar = NSMakeRect(left, by + 44.0, inner, 7.0);
-                [[LMRawColor(pal.track) colorWithAlphaComponent:vAlpha] setFill];
-                [[NSBezierPath bezierPathWithRoundedRect:bar xRadius:3.5 yRadius:3.5] fill];
-                if (sCap > 0) {
-                    NSRect f = NSMakeRect(left, by + 44.0, MAX(7.0, round(inner * sCap / 100.0)), 7.0);
-                    NSColor *barColor = sLow ? warnInk : (sChg ? [LMRawColor(pal.success) colorWithAlphaComponent:vAlpha] : accentFill);
-                    [barColor setFill];
-                    [[NSBezierPath bezierPathWithRoundedRect:f xRadius:3.5 yRadius:3.5] fill];
-                }
-                by += 58.0;
-            } else {
-                by += 44.0;
-            }
+            LMMeterTone tone;
+            if (hasBat && LMMeterToneNamed([sub objectForKey:@"tone"], &tone))
+                LMDrawFadedMeter(NSMakeRect(left, by + 44.0, inner, LMSizeMeterTrack),
+                                 number(sub, @"capacity"), tone, rtl, vAlpha);
+            by += hasBat ? 58.0 : 44.0;
             shellText(@"PEN TOOLS", NSMakeRect(left, by, inner, 16.0), shellFont(10.5, YES, muted));
             by += 22.0;
             NSString *toolIds[2] = { @"stylus:newNote", @"stylus:capture" };

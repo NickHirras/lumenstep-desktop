@@ -393,18 +393,26 @@ static void connDrawTabular(NSString *str, NSRect box, NSFont *font, NSColor *co
         drawDeviceIcon([dev objectForKey:@"category"] ?: @"bluetooth",
                            NSMinX(rr) + 14, NSMidY(rr), 16.0, conn ? accentText : muted);
         CGFloat rightLimit = NSMinX(br) - 6;
+        // The figure Power shows, beside the device or in the line that says it is charging.
         id batObj = [dev objectForKey:@"battery"];
-        if (batObj && batObj != [NSNull null]) {
-            int bat = MAX(0, MIN(100, [batObj intValue]));
-            NSString *batStr = [NSString stringWithFormat:@"%d%%", bat];
+        NSString *figure = [dev objectForKey:@"batteryFigure"];
+        if (!figure && batObj && batObj != [NSNull null])
+            figure = [NSString stringWithFormat:@"%d%%", MAX(0, MIN(100, [batObj intValue]))];
+        BOOL charging = conn && number(dev, @"batteryCharging");
+        if (figure && !charging) {
+            LMMeterTone tone = batObj && batObj != [NSNull null] ? LMMeterToneFor([batObj intValue]) : LMMeterPlenty;
+            LMMeterToneNamed([dev objectForKey:@"batteryTone"], &tone);
+            NSColor *figureInk = tone == LMMeterCritical ? [LMRawColor(pal->critical) colorWithAlphaComponent:alpha] :
+                tone == LMMeterLow ? warn : muted;
             NSFont *bf = LMFont(11, YES);
             NSDictionary *ba = [NSDictionary dictionaryWithObjectsAndKeys:bf, NSFontAttributeName, nil];
-            CGFloat bw = ceil(LMMeasureTabularString(batStr, ba).width) + 12;
+            CGFloat bw = ceil(LMMeasureTabularString(figure, ba).width) + 12;
             NSRect pr = NSMakeRect(rightLimit - bw, NSMidY(rr) - 9, bw, 18);
-            NSColor *pillBg = bat <= 20 ? [warn colorWithAlphaComponent:0.16 * alpha] : [ink colorWithAlphaComponent:(pal->dark ? 0.12 : 0.07) * alpha];
+            NSColor *pillBg = figureInk != muted ? [figureInk colorWithAlphaComponent:0.16 * alpha] :
+                [ink colorWithAlphaComponent:(pal->dark ? 0.12 : 0.07) * alpha];
             [pillBg setFill];
             [[NSBezierPath bezierPathWithRoundedRect:pr xRadius:9 yRadius:9] fill];
-            connDrawTabular(batStr, NSInsetRect(pr, 6, 0), bf, bat <= 20 ? warn : muted, NO);
+            connDrawTabular(figure, NSInsetRect(pr, 6, 0), bf, figureInk, NO);
             rightLimit -= bw + 6;
         }
         CGFloat tx = NSMinX(rr) + 32;
@@ -412,6 +420,8 @@ static void connDrawTabular(NSString *str, NSRect box, NSFont *font, NSColor *co
         shellText([dev objectForKey:@"name"] ?: @"Device", NSMakeRect(tx, NSMinY(rr) + 5, tw, 18), shellFont(13, YES, ink));
         NSString *sub = busy ? ([[dev objectForKey:@"operation"] isEqual:@"disconnect"] ? @"Disconnecting…" : @"Connecting…") :
             (conn ? @"Connected" : @"Not connected");
+        if (!busy && charging)
+            sub = figure ? [NSString stringWithFormat:@"Connected · %@ · Charging", figure] : @"Connected · Charging";
         shellText(sub, NSMakeRect(tx, NSMinY(rr) + 23, tw, 15), shellFont(11, NO, (conn || busy) ? accentText : muted));
 
         if (busy) {

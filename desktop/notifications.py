@@ -36,7 +36,7 @@ UPDATES = 'org.lumenstep.updates'
 CAPTURE = 'org.lumenstep.capture'
 ASSISTANT = 'org.lumenstep.assistant'
 # Sources the shell speaks for. Only Mail is also an app that sends its own.
-INTERNAL = {MAIL: 'Mail', PRINTERS: 'Printers', FOCUS: 'Focus', CONTINUITY: 'Continuity', UPDATES: 'Updates',
+INTERNAL = {MAIL: 'Mail', POWER: 'Power', PRINTERS: 'Printers', FOCUS: 'Focus', CONTINUITY: 'Continuity', UPDATES: 'Updates',
             CAPTURE: 'Screenshots', ASSISTANT: 'Assistant'}
 # Names no other program can speak under.
 RESERVED = {UNKNOWN, POWER, 'chime', 'dnd', *INTERNAL} - {MAIL}
@@ -121,6 +121,7 @@ class Entry:
     hazard_level: str = ''
     notice_key: str = ''
     opens: object = None
+    symbol: str = ''  # the icon of what a shell notice is about, in place of its source's
     standing: bool = False
     dismissed: object = None
     quiet: bool = False
@@ -520,7 +521,7 @@ class Store:
         return entry
 
     def shell_notice(self, key, *, source, summary, body='', action='Open', opens=None, level='new',
-                     announce=True, dismissed=None):
+                     announce=True, dismissed=None, symbol=''):
         """Record what a shell service says about its own work, such as a print job.
 
         `level` is 'attention' for blocked work, kept until clear_notice, 'new'
@@ -529,7 +530,8 @@ class Store:
         due: an ordinary entry that its action does not close and the history
         limit never evicts, kept until clear_notice or until the person
         dismisses it, which `dismissed` is told. With `announce` off it is put
-        back as already seen, with no cue and no dot. Delivery is ordinary:
+        back as already seen, with no cue and no dot. `symbol` names a symbolic
+        icon for the thing the notice is about. Delivery is ordinary:
         the source's mode, the cooldown and Do Not Disturb all apply.
         `opens` runs in the shell. No bus name, hint or desktop ID selects it.
         """
@@ -546,7 +548,7 @@ class Store:
         entry = Entry(previous.id if previous else self.next_id(), None, source, name, clean(summary, 240),
                       body[:2048], {'default': clean(action, 80)}, datetime.now(), ('', 'job', key, ''),
                       attention, quiet or not announce, attention or standing, False, False, quiet=quiet,
-                      notice_key=key, opens=opens, standing=standing, dismissed=dismissed)
+                      notice_key=key, opens=opens, standing=standing, dismissed=dismissed, symbol=symbol)
         self.insert(entry, {'urgency': 2 if attention else 0 if quiet else 1}, -1, mode,
                     not previous and not quiet and announce)
         return entry

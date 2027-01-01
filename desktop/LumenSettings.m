@@ -307,6 +307,7 @@ static const Destination destinations[]={
     {8,@"Archives",@"Archives",@"zip tar gz 7z xz"},
     {8,@"Packages",@"Packages",@"deb store software"},
     {8,@"defaults.filter",@"File Types",@"mime extension protocol scheme open with"},
+    {6,@"deviceBatteries",@"Device Batteries",@"battery mouse keyboard trackpad stylus pen headphones charge"},
     {6,@"powerProfile",@"Power mode",@"tlp performance balanced power saver profile energy"},
     {6,@"stayAwake",@"Stay awake",@"keep awake unlocked caffeine prevent sleep presentation agent"},
     {6,@"agentKeepAwake",@"Keep awake while AI agents work",@"assistant jobs mcp claude codex copilot t3 live activity background"},
@@ -1490,6 +1491,8 @@ static void drawCardWithDot(CardRow c, NSRect b, unsigned dot, NSString *badge, 
         rtl ? NSLeftTextAlignment : NSRightTextAlignment);
 }
 
+static NSColor *batteryWarningInk(NSDictionary *info);
+
 @interface BluetoothDeviceRow : NSView {
     NSDictionary *device;
     NSButton *primaryBtn, *secondaryBtn;
@@ -1501,6 +1504,8 @@ static void drawCardWithDot(CardRow c, NSRect b, unsigned dot, NSString *badge, 
            nearby:(BOOL)nearby scale:(CGFloat)s rtl:(BOOL)rightToLeft;
 - (CGFloat)preferredHeightForWidth:(CGFloat)width scale:(CGFloat)s;
 - (void)layoutControls;
+- (NSString *)connectionDetail;
+- (NSColor *)batteryWarning;
 @end
 
 @implementation BluetoothDeviceRow
@@ -1539,6 +1544,12 @@ static void drawCardWithDot(CardRow c, NSRect b, unsigned dot, NSString *badge, 
     [self setNeedsDisplay:YES];
 }
 - (NSString *)detail {
+    NSString *said=[self connectionDetail];
+    // The one reading of the device's battery says when it charges.
+    return [text(field(device,@"power"),@"words") isEqual:@"Charging"] && [said rangeOfString:@"Charging"].location==NSNotFound
+        ? [said stringByAppendingString:@" · Charging"] : said;
+}
+- (NSString *)connectionDetail {
     NSString *own=text(device,@"subtitle"), *kind=text(device,@"categoryLabel"), *op=text(device,@"operation");
     if ([own length]) return own;
     if (number(device,@"connecting"))
@@ -1548,6 +1559,8 @@ static void drawCardWithDot(CardRow c, NSRect b, unsigned dot, NSString *badge, 
     return [kind length] ? [kind stringByAppendingString:@" · Ready to pair"] : @"Ready to pair";
 }
 - (NSString *)battery {
+    NSDictionary *power=field(device,@"power");
+    if (power) return [text(power,@"figure") length] ? text(power,@"figure") : nil;
     id level=field(device,@"battery");
     return level ? [NSString stringWithFormat:@"%d%%",MAX(0,MIN(100,[level intValue]))] : nil;
 }
@@ -1558,7 +1571,12 @@ static void drawCardWithDot(CardRow c, NSRect b, unsigned dot, NSString *badge, 
 - (NSDictionary *)batteryAttributes {
     LMPalette p=LMPaletteCurrent();
     return [NSDictionary dictionaryWithObjectsAndKeys:LMFont(LMTypeCaptionSize*textScale,YES),NSFontAttributeName,
-        LMRawColor(number(device,@"battery")<=20 ? p.warning : p.muted),NSForegroundColorAttributeName,nil];
+        [self batteryWarning] ?: LMRawColor(p.muted),NSForegroundColorAttributeName,nil];
+}
+- (NSColor *)batteryWarning {
+    NSDictionary *power=field(device,@"power");
+    if (power) return batteryWarningInk(power);
+    return number(device,@"battery")<=20 ? LMRawColor(LMPaletteCurrent().warning) : nil;
 }
 - (CardRow)arrangeForWidth:(CGFloat)w {
     CGFloat first=cardButtonWidth(primaryBtn,78,textScale), second=cardButtonWidth(secondaryBtn,72,textScale);
@@ -1613,7 +1631,9 @@ static void drawCardWithDot(CardRow c, NSRect b, unsigned dot, NSString *badge, 
 
     if ([self battery]) {
         NSRect pill=LMLogicalRect(b,c.badge,rtl);
-        [LMRawColor(number(device,@"battery")<=20 ? LMMixHex(p.controlBg,p.warning,p.dark ? 0.22 : 0.14) : p.surfaceAltBg) setFill];
+        NSDictionary *power=field(device,@"power");
+        BOOL critical=power && !number(power,@"held") && number(power,@"critical");
+        [LMRawColor([self batteryWarning] ? LMMixHex(p.controlBg,critical ? p.critical : p.warning,p.dark ? 0.22 : 0.14) : p.surfaceAltBg) setFill];
         [[NSBezierPath bezierPathWithRoundedRect:pill xRadius:NSHeight(pill)/2 yRadius:NSHeight(pill)/2] fill];
         LMDrawTabularString([self battery],NSMakePoint(NSMinX(pill)+7,NSMinY(pill)+2),[self batteryAttributes]);
     }
@@ -1621,123 +1641,174 @@ static void drawCardWithDot(CardRow c, NSRect b, unsigned dot, NSString *badge, 
 }
 @end
 
+// One device's battery, as a card on its own tab and as a row of Power's list (HIG: Device batteries).
+// `info` is the shell's entry: the words, figure, tone and spoken sentence are its own. Logical frames.
+typedef struct {
+    CGFloat height, pictureY;
+    NSRect words, figure, track, chevron;
+    CGFloat nameHeight;
+} BatteryLine;
+static NSString *batteryWords(NSDictionary *info, BOOL card) {
+    NSMutableArray *parts=[NSMutableArray array];
+    NSString *said=text(info,@"words"), *estimate=text(info,@"estimate");
+    if ([said length]) [parts addObject:said];
+    if ([estimate length] && ![estimate isEqual:said]) [parts addObject:estimate];
+    // Only the card explains a device that has steps and no percentage.
+    if (card && [text(info,@"note") length]) [parts addObject:text(info,@"note")];
+    return [parts componentsJoinedByString:@" · "];
+}
+static NSString *batterySpoken(NSDictionary *info) {
+    NSString *said=text(info,@"spoken"), *estimate=text(info,@"estimate");
+    if (![said length]) said=text(info,@"name");
+    if ([estimate length] && [said rangeOfString:estimate options:NSCaseInsensitiveSearch].location==NSNotFound)
+        said=[NSString stringWithFormat:@"%@, %@",said,estimate];
+    return said;
+}
+// Nil keeps the plain ink: an old reading says nothing about now.
+static NSColor *batteryWarningInk(NSDictionary *info) {
+    LMPalette p=LMPaletteCurrent();
+    if (number(info,@"held")) return nil;
+    return number(info,@"critical") ? LMRawColor(p.critical) : number(info,@"low") ? LMRawColor(p.warning) : nil;
+}
+static NSDictionary *batteryFigureAttributes(NSDictionary *info, CGFloat scale) {
+    return [NSDictionary dictionaryWithObjectsAndKeys:LMFont(LMTypeLabelSize*scale,YES),NSFontAttributeName,
+        batteryWarningInk(info) ?: LMRawColor(LMPaletteCurrent().ink),NSForegroundColorAttributeName,nil];
+}
+// The figures of a list share one column, so its meters start and end in the same place.
+static CGFloat batteryFigureWidth(NSArray *devices, CGFloat scale) {
+    CGFloat widest=0;
+    for (NSDictionary *info in devices)
+        widest=MAX(widest,ceil(LMMeasureTabularString(text(info,@"figure"),batteryFigureAttributes(info,scale)).width));
+    return widest;
+}
+static BatteryLine arrangeBattery(CGFloat w, NSDictionary *info, BOOL card, CGFloat figureWidth, CGFloat scale) {
+    BatteryLine c;
+    CGFloat pad=LMSpace3, lead=pad+LMSizeRow+pad, chevron=card ? 0 : round(LMSizeIcon*scale);
+    CGFloat end=w-pad-(chevron ? chevron+LMSpace2 : 0);
+    CGFloat meter=floor(w/4), meterH=round(LMSizeMeterTrack*scale);
+    NSFont *bold=LMFont(LMTypeLabelSize*scale,YES), *caption=LMFont(LMTypeCaptionSize*scale,NO);
+    CGFloat inlineWords=end-lead-figureWidth-meter-2*LMSpace3;
+    BOOL below=inlineWords<140*scale;
+    CGFloat wordsWidth=MAX(40,below ? end-lead : inlineWords);
+    c.nameHeight=MAX(ceil([bold defaultLineHeightForFont]),aboutTextHeight(text(info,@"name"),bold,wordsWidth-LMSpace1));
+    CGFloat detail=aboutTextHeight(batteryWords(info,card),caption,wordsWidth-LMSpace1);
+    CGFloat words=c.nameHeight+(detail ? detail+2 : 0);
+    CGFloat line=ceil([bold defaultLineHeightForFont]);
+    CGFloat extra=below && [text(info,@"figure") length] ? LMSpace1+line : 0;
+    CGFloat inner=MAX(words+extra,LMSizeRow);
+    CGFloat y=pad+floor((inner-words-extra)/2);
+    c.height=MAX(LMSizeTouchTarget,inner+2*pad);
+    c.pictureY=pad+inner/2;
+    c.words=NSMakeRect(lead,y,wordsWidth,words+2);
+    CGFloat figureY=below ? y+words+LMSpace1 : floor(c.pictureY-line/2);
+    c.figure=NSMakeRect(end-figureWidth,figureY,figureWidth,line);
+    CGFloat trackWidth=below ? MAX(0,end-lead-figureWidth-LMSpace3) : meter;
+    c.track=NSMakeRect(below ? lead : end-figureWidth-LMSpace3-meter,floor(NSMidY(c.figure)-meterH/2.0),trackWidth,meterH);
+    c.chevron=NSMakeRect(w-pad-chevron,floor(c.pictureY-chevron/2),chevron,chevron);
+    return c;
+}
+static void drawBatteryCard(NSRect b) {
+    LMPalette p=LMPaletteCurrent();
+    NSBezierPath *card=[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(b,0.5,0.5) xRadius:LMRadiusControl yRadius:LMRadiusControl];
+    [LMRawColor(p.controlBg) setFill]; [card fill];
+    [LMRawColor(p.border) setStroke]; [card setLineWidth:LMStrokeRule]; [card stroke];
+}
+static void drawBattery(NSRect b, NSDictionary *info, BOOL card, CGFloat figureWidth, CGFloat scale, BOOL rtl) {
+    LMPalette p=LMPaletteCurrent();
+    BatteryLine c=arrangeBattery(NSWidth(b),info,card,figureWidth,scale);
+    NSRect chip=LMLogicalRect(b,NSMakeRect(LMSpace3,floor(c.pictureY-LMSizeRow/2),LMSizeRow,LMSizeRow),rtl);
+    [LMRawColor(p.accentSoft) setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:chip xRadius:LMRadiusControl yRadius:LMRadiusControl] fill];
+    drawDeviceIcon(text(info,@"category"),NSMidX(chip),NSMidY(chip),20,LMRawColor(p.accentText));
+
+    NSTextAlignment align=rtl ? NSRightTextAlignment : NSLeftTextAlignment;
+    NSRect name=c.words, detail=c.words;
+    name.size.height=c.nameHeight+2;
+    detail.origin.y+=c.nameHeight+2; detail.size.height-=c.nameHeight;
+    aboutDrawWrapped(text(info,@"name"),LMLogicalRect(b,name,rtl),LMFont(LMTypeLabelSize*scale,YES),LMRawColor(p.ink),align);
+    aboutDrawWrapped(batteryWords(info,card),LMLogicalRect(b,detail,rtl),LMFont(LMTypeCaptionSize*scale,NO),
+        LMRawColor([text(info,@"tone") isEqual:@"filling"] ? p.success : p.muted),align);
+
+    NSString *figure=text(info,@"figure");
+    if ([figure length]) {
+        NSDictionary *attributes=batteryFigureAttributes(info,scale);
+        NSRect slot=LMLogicalRect(b,c.figure,rtl);
+        CGFloat wide=ceil(LMMeasureTabularString(figure,attributes).width);
+        LMDrawTabularString(figure,NSMakePoint(rtl ? NSMinX(slot) : NSMaxX(slot)-wide,NSMinY(slot)),attributes);
+    }
+    LMMeterTone tone;
+    id level=field(info,@"capacity");
+    if (level && NSWidth(c.track)>0 && LMMeterToneNamed(text(info,@"tone"),&tone))
+        LMDrawMeter(LMLogicalRect(b,c.track,rtl),MAX(0,MIN(100,[level intValue])),tone,rtl);
+    if (!card) LMDrawIcon(LMIconChevron,LMLogicalRect(b,c.chevron,rtl),LMRawColor(p.mutedStrong),rtl);
+}
+
 @interface InputBatteryCard : NSView {
     NSDictionary *info;
-    NSString *category;
-    CGFloat textScale;
+    CGFloat figureWidth, textScale;
     BOOL rtl;
 }
-- (void)configure:(NSDictionary *)dev category:(NSString *)cat scale:(CGFloat)s rtl:(BOOL)rightToLeft;
+- (void)configure:(NSDictionary *)dev figureWidth:(CGFloat)wide scale:(CGFloat)s rtl:(BOOL)rightToLeft;
 - (CGFloat)preferredHeightForWidth:(CGFloat)width scale:(CGFloat)s;
 @end
 
 @implementation InputBatteryCard
 - (BOOL)isFlipped { return YES; }
-- (void)dealloc {
-    [info release];
-    [category release];
-    [super dealloc];
-}
-- (void)configure:(NSDictionary *)dev category:(NSString *)cat scale:(CGFloat)s rtl:(BOOL)rightToLeft {
+- (void)dealloc { [info release]; [super dealloc]; }
+- (void)configure:(NSDictionary *)dev figureWidth:(CGFloat)wide scale:(CGFloat)s rtl:(BOOL)rightToLeft {
     [info release]; info=[dev retain];
-    [category release]; category=[(cat ?: @"stylus") copy];
-    textScale=MAX(1.0,s); rtl=rightToLeft;
+    figureWidth=wide; textScale=MAX(1.0,s); rtl=rightToLeft;
     [self setNeedsDisplay:YES];
 }
-- (BOOL)hasBattery {
-    if ([info objectForKey:@"hasBattery"]) return number(info,@"hasBattery");
-    id cap=[info objectForKey:@"capacity"];
-    return cap && cap!=[NSNull null];
-}
-- (int)capacity {
-    return MAX(0,MIN(100,number(info,@"capacity")));
-}
-- (NSString *)batteryText {
-    return [self hasBattery] ? [NSString stringWithFormat:@"%d%%",[self capacity]] : nil;
-}
-- (NSString *)titleText {
-    NSString *nm=text(info,@"name");
-    return [nm length] ? nm : @"Stylus";
-}
-- (NSString *)detailText {
-    NSString *st=text(info,@"status");
-    if ([st length]) return st;
-    if ([self hasBattery]) return number(info,@"charging") ? @"Charging" : @"Connected";
-    return @"Ready";
-}
 - (NSString *)accessibilityRole { return NSAccessibilityGroupRole; }
-- (NSString *)accessibilityLabel {
-    NSString *t=[self titleText], *d=[self detailText], *b=[self batteryText];
-    if (b && [d rangeOfString:b].location==NSNotFound)
-        return [NSString stringWithFormat:@"%@, %@, battery %@",t,d,b];
-    return [NSString stringWithFormat:@"%@, %@",t,d];
-}
-- (NSDictionary *)badgeAttributes {
-    LMPalette p=LMPaletteCurrent();
-    BOOL low=number(info,@"low") || (!number(info,@"charging") && [self hasBattery] && [self capacity]<=20);
-    BOOL crit=number(info,@"critical") || (!number(info,@"charging") && [self hasBattery] && [self capacity]<=10);
-    unsigned hex=crit ? p.critical : (low ? p.warning : p.ink);
-    return [NSDictionary dictionaryWithObjectsAndKeys:
-        LMFont(LMTypeCaptionSize*textScale,YES),NSFontAttributeName,
-        LMRawColor(hex),NSForegroundColorAttributeName,nil];
-}
-- (CardRow)arrangeForWidth:(CGFloat)w {
-    NSSize pill=NSZeroSize;
-    NSString *bt=[self batteryText];
-    if (bt) {
-        pill=LMMeasureTabularString(bt,[self badgeAttributes]);
-        pill=NSMakeSize(ceil(pill.width)+16,ceil(pill.height)+6);
-    }
-    CardRow c=arrangeCard(w,LMSpace3+LMSizeRow+LMSpace3,0,[self titleText],[self detailText],pill,textScale);
-    if ([self hasBattery]) c.height+=LMSpace2+round(LMSizeMeterTrack*textScale);
-    return c;
-}
+- (NSString *)accessibilityLabel { return batterySpoken(info); }
 - (CGFloat)preferredHeightForWidth:(CGFloat)width scale:(CGFloat)s {
-    textScale=MAX(1.0,s);
-    return [self arrangeForWidth:width].height;
+    return arrangeBattery(width,info,YES,figureWidth,MAX(1.0,s)).height;
 }
 - (void)drawRect:(NSRect)dirty {
-    LMPalette p=LMPaletteCurrent();
-    NSRect b=[self bounds];
-    CardRow c=[self arrangeForWidth:NSWidth(b)];
-    BOOL hasBat=[self hasBattery];
-    int cap=[self capacity];
-    BOOL charging=number(info,@"charging");
-    BOOL low=hasBat && !charging && (number(info,@"low") || cap<=20);
-    BOOL crit=hasBat && !charging && (number(info,@"critical") || cap<=10);
+    drawBatteryCard([self bounds]);
+    drawBattery([self bounds],info,YES,figureWidth,textScale,rtl);
+}
+@end
 
-    NSBezierPath *bg=[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(b,0.5,0.5) xRadius:LMRadiusControl yRadius:LMRadiusControl];
-    unsigned borderHex=crit ? p.critical : (low ? p.warning : (hasBat ? p.accentBorder : p.border));
-    unsigned fillHex=hasBat ? LMMixHex(p.controlBg, low ? p.warning : p.accentFill, p.dark ? 0.10 : 0.04) : p.controlBg;
-    [LMRawColor(fillHex) setFill];
-    [bg fill];
-    [LMRawColor(borderHex) setStroke];
-    [bg setLineWidth:LMStrokeRule];
-    [bg stroke];
+// The whole row is one button, which opens the device's own settings.
+@interface DeviceBatteryLink : LMBarButton {
+    NSDictionary *info;
+    CGFloat figureWidth, textScale;
+}
+- (void)configure:(NSDictionary *)dev figureWidth:(CGFloat)wide scale:(CGFloat)s;
+- (CGFloat)preferredHeightForWidth:(CGFloat)width scale:(CGFloat)s;
+- (NSString *)opens;
+@end
 
-    NSRect chip=LMLogicalRect(b,NSMakeRect(LMSpace3,floor(c.pictureY-LMSizeRow/2),LMSizeRow,LMSizeRow),rtl);
-    unsigned chipFill=low ? LMMixHex(p.controlBg,p.warning,p.dark ? 0.22 : 0.14) : (hasBat ? p.accentSoft : p.surfaceAltBg);
-    unsigned chipInk=crit ? p.critical : (low ? p.warning : (hasBat ? p.accentText : p.muted));
-    [LMRawColor(chipFill) setFill];
-    [[NSBezierPath bezierPathWithRoundedRect:chip xRadius:LMRadiusControl yRadius:LMRadiusControl] fill];
-    drawDeviceIcon(category,NSMidX(chip),NSMidY(chip),20,LMRawColor(chipInk));
-
-    NSString *bt=[self batteryText];
-    if (bt) {
-        NSRect pill=LMLogicalRect(b,c.badge,rtl);
-        unsigned pillFill=crit ? LMMixHex(p.controlBg,p.critical,p.dark ? 0.24 : 0.14)
-            : (low ? LMMixHex(p.controlBg,p.warning,p.dark ? 0.22 : 0.14) : p.surfaceAltBg);
-        [LMRawColor(pillFill) setFill];
-        [[NSBezierPath bezierPathWithRoundedRect:pill xRadius:NSHeight(pill)/2 yRadius:NSHeight(pill)/2] fill];
-        LMDrawTabularString(bt,NSMakePoint(NSMinX(pill)+8,NSMinY(pill)+3),[self badgeAttributes]);
-
-        CGFloat barX=LMSpace3+LMSizeRow+LMSpace3, barH=round(LMSizeMeterTrack*textScale);
-        NSRect track=NSMakeRect(barX,NSHeight(b)-LMSpace3-barH,MAX(40,NSWidth(b)-barX-LMSpace3),barH);
-        LMDrawMeter(LMLogicalRect(b,track,rtl),cap,
-            crit ? LMMeterCritical : low ? LMMeterLow : charging ? LMMeterFilling : LMMeterPlenty,rtl);
+@implementation DeviceBatteryLink
+- (id)initWithFrame:(NSRect)frame {
+    if ((self=[super initWithFrame:frame])) {
+        textScale=1;
+        [self setTitle:@""];
+        [self setDrawsSelectedBackground:NO];
     }
-    unsigned detailInk=crit ? p.critical : (low ? p.warning : (hasBat && !number(info,@"cached") ? p.accentText : p.muted));
-    drawCardWords(c,b,[self titleText],[self detailText],detailInk,textScale,rtl);
+    return self;
+}
+- (void)dealloc { [info release]; [super dealloc]; }
+- (void)configure:(NSDictionary *)dev figureWidth:(CGFloat)wide scale:(CGFloat)s {
+    [info release]; info=[dev retain];
+    figureWidth=wide; textScale=MAX(1.0,s);
+    [self setNeedsDisplay:YES];
+}
+- (NSString *)opens { return text(info,@"opens"); }
+- (NSString *)accessibilityLabel { return batterySpoken(info); }
+- (CGFloat)preferredHeightForWidth:(CGFloat)width scale:(CGFloat)s {
+    return arrangeBattery(width,info,NO,figureWidth,MAX(1.0,s)).height;
+}
+- (void)lmCornerRadiiTopLeft:(CGFloat *)tl topRight:(CGFloat *)tr bottomRight:(CGFloat *)br bottomLeft:(CGFloat *)bl {
+    *tl=*tr=*br=*bl=LMRadiusControl;
+}
+- (void)drawRect:(NSRect)area {
+    palette=LMPaletteCurrent();
+    drawBatteryCard([self bounds]);
+    [super drawRect:area];  // the wash, the press and the focus ring. The title is empty
+    drawBattery([self bounds],info,NO,figureWidth,textScale,LMViewIsRTL(self));
 }
 @end
 
@@ -2508,6 +2579,8 @@ static NSString *refusalReason(NSString *result, NSString *unavailable) {
 - (void)formatsChosen:(LMOptionSheet *)asked;
 - (void)turnMinute;
 - (void)connectionDetails;
+- (void)deviceBatteryList:(BOOL)live;
+- (void)openDeviceSettings:(NSString *)opens;
 - (void)wifiAction:(NSString *)action;
 - (void)firewallPage;
 - (void)firewallAction:(NSString *)key sender:(NSControl *)sender;
@@ -4781,7 +4854,7 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
             if (says) {
                 NSRect nr=[says convertRect:[says bounds] toView:nil];
                 BOOL card=[v isKindOfClass:[BluetoothDeviceRow class]] || [v isKindOfClass:[InputBatteryCard class]]
-                    || [v isKindOfClass:[PrinterRow class]]
+                    || [v isKindOfClass:[DeviceBatteryLink class]] || [v isKindOfClass:[PrinterRow class]]
                     || [v isKindOfClass:[AssistantAccountRow class]] || [v isKindOfClass:[ExternalMCPRow class]]
                     || [v isKindOfClass:[AgentUsageCard class]] || [v isKindOfClass:NSClassFromString(@"BackupDriveCard")];
                 [rows setObject:[NSDictionary dictionaryWithObjectsAndKeys:[says stringValue],@"words",
@@ -4941,6 +5014,10 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
     if (!v && d && ([d->key isEqual:@"ambient.sources"] || [d->key isEqual:@"actions.open.localAI"]))
         return [controls objectForKey:@"ambient.enabled"];
     if (!v && d && [d->key isEqual:@"about.report"]) return reportValue;
+    if (!v && d && [d->key isEqual:@"deviceBatteries"]) {
+        NSDictionary *first=[field(field(state,@"peripheralBatteries"),@"devices") firstObject];
+        if (first) return [controls objectForKey:[@"battery.open." stringByAppendingString:text(first,@"id")]];
+    }
     if (!v && d && [d->key isEqual:@"computerName.change"]) return computerValue;
     if (!v && d && [d->key isEqual:@"delivery"]) {
         NSDictionary *first=[field(field(state,@"notifications"),@"apps") firstObject];
@@ -5160,6 +5237,7 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
                 if (([d->key isEqual:@"autoDisplayBrightness"] || [d->key isEqual:@"autoKeyboardBrightness"])
                     && !field(field(state,@"adaptiveBrightness"),d->key)) continue;
                 if ([d->key isEqual:@"about.report"] && ![field(state,@"hardwareReport") count]) continue;
+                if ([d->key isEqual:@"deviceBatteries"] && ![field(field(state,@"peripheralBatteries"),@"devices") count]) continue;
                 // A category match such as “clock” can also name specific controls.
                 NSString *name=title ? d->name : [NSString stringWithFormat:@"%@ %@",d->name,item->title];
                 if (!matchesSearch(terms,name,d->aliases)) continue;
@@ -5785,6 +5863,7 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
         [self shortcutAction:key]; return;
     }
     if ([key isEqual:@"password"]) key=@"join";
+    if ([key hasPrefix:@"battery.open."]) { [self openDeviceSettings:[(DeviceBatteryLink *)sender opens]]; return; }
     if ([key isEqual:@"place.change"] || [key isEqual:@"place.cancel"]) {
         editingPlace=[key isEqual:@"place.change"];
         [draft removeObjectForKey:@"placeName"];
@@ -6692,6 +6771,7 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
                 setEnabled:live && !number(power,@"chargeLimitPending")];
         }
     } else [self row:@"Power source" detail:@"Plugged in"];
+    [self deviceBatteryList:live];
 
     NSArray *modes=field(state,@"powerProfiles");
     // A desktop computer with one power mode and an outside monitor has none of these.
@@ -6897,50 +6977,72 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
         [self buttons:[NSArray arrayWithObject:[self button:toggleTitle key:@"osk.toggle"]]];
     }
 }
-- (void)addInputBatteryCard:(NSDictionary *)dev category:(NSString *)cat key:(NSString *)rowKey {
+- (void)addInputBatteryCard:(NSDictionary *)dev figureWidth:(CGFloat)wide key:(NSString *)rowKey {
     InputBatteryCard *card=[controls objectForKey:rowKey];
     if (![card isKindOfClass:[InputBatteryCard class]])
         card=[[[InputBatteryCard alloc] initWithFrame:NSZeroRect] autorelease];
     [nextControls setObject:card forKey:rowKey];
-    [card configure:dev category:cat scale:scale rtl:rtl];
+    [card configure:dev figureWidth:wide scale:scale rtl:rtl];
     LMPreferenceRow *row=[form addRow:nil controls:[NSArray arrayWithObject:card]];
     row->ungrouped=YES;
     row->gap=LMSpace3;
     [cardRows addObject:row];
 }
+- (NSArray *)batteriesForCategory:(NSString *)cat {
+    return field(field(field(state,@"peripheralBatteries"),@"byCategory"),cat);
+}
 - (void)deviceBatterySectionForCategory:(NSString *)cat {
-    NSDictionary *periph=field(state,@"peripheralBatteries");
-    NSArray *devs=field(field(periph,@"byCategory"),cat);
+    NSArray *devs=[self batteriesForCategory:cat];
     if (![devs count]) return;
-    [self heading:[devs count]>1 ? @"Device Batteries" : @"Device Battery"];
-    NSUInteger idx=0;
+    [self heading:@"Battery"];
+    CGFloat wide=batteryFigureWidth(devs,scale);
+    for (NSDictionary *dev in devs)
+        [self addInputBatteryCard:dev figureWidth:wide key:[NSString stringWithFormat:@"bat.%@.%@",cat,text(dev,@"id")]];
+}
+// Power's list of every device that reports a battery, the lowest first as the shell orders them.
+- (void)deviceBatteryList:(BOOL)live {
+    NSArray *devs=field(field(state,@"peripheralBatteries"),@"devices");
+    if (![devs count]) return;
+    [self heading:@"Device Batteries"];
+    CGFloat wide=batteryFigureWidth(devs,scale);
     for (NSDictionary *dev in devs) {
-        NSString *did=[text(dev,@"id") length] ? text(dev,@"id") : [NSString stringWithFormat:@"%lu",(unsigned long)idx];
-        [self addInputBatteryCard:dev category:cat key:[NSString stringWithFormat:@"bat.%@.%@",cat,did]];
-        idx++;
+        NSString *rowKey=[@"battery.open." stringByAppendingString:text(dev,@"id")];
+        DeviceBatteryLink *link=[self control:[DeviceBatteryLink class] key:rowKey];
+        [link configure:dev figureWidth:wide scale:scale];
+        LMPreferenceRow *row=[form addRow:nil controls:[NSArray arrayWithObject:link]];
+        row->ungrouped=YES;
+        row->gap=LMSpace2;
+        [cardRows addObject:row];
     }
+    id notices=field(field(state,@"power"),@"deviceBatteryNotices");
+    [[self check:@"Tell me when a device runs low" key:@"deviceBatteryNotices" on:notices ? [notices boolValue] : YES]
+        setEnabled:live];
+}
+- (void)openDeviceSettings:(NSString *)opens {
+    NSUInteger at=[words(@"keyboard|mouse|touchpad|stylus") indexOfObject:opens];
+    [self rememberLocation];
+    [[self window] makeFirstResponder:nil];
+    [search setStringValue:@""];
+    filtering=browsing=NO;
+    page=at==NSNotFound ? 15 : 10;
+    if (page==10) { const int tabs[]={0,1,2,6}; tab=tabs[at]; }
+    detail=YES;
+    [self filterForSearchChange:NO];
+    [self revealSelection];
+    for (NSView *control in order) if ([control acceptsFirstResponder]) { [self focusControl:control]; break; }
 }
 - (void)stylusTab {
     NSDictionary *d=field(state,@"inputs");
     NSDictionary *periph=field(state,@"peripheralBatteries");
     NSDictionary *stylusBat=field(periph,@"stylus");
-    NSArray *stylusDevs=field(field(periph,@"byCategory"),@"stylus");
 
-    if ([stylusDevs count]) {
-        [self heading:[stylusDevs count]>1 ? @"Stylus & Battery" : @"Power & Status"];
-        NSUInteger idx=0;
-        for (NSDictionary *dev in stylusDevs) {
-            NSString *did=[text(dev,@"id") length] ? text(dev,@"id") : [NSString stringWithFormat:@"%lu",(unsigned long)idx];
-            [self addInputBatteryCard:dev category:@"stylus" key:[@"bat.stylus." stringByAppendingString:did]];
-            idx++;
-        }
-    } else if (number(d,@"stylus.present") || number(stylusBat,@"present")) {
-        [self heading:@"Power & Status"];
-        NSDictionary *fallback=[stylusBat count] ? stylusBat : [NSDictionary dictionaryWithObjectsAndKeys:
-            ([text(d,@"stylus.deviceName") length] ? text(d,@"stylus.deviceName") : @"Stylus"),@"name",
-            @"Pen digitizer ready",@"status",
-            [NSNumber numberWithBool:NO],@"hasBattery",nil];
-        [self addInputBatteryCard:fallback category:@"stylus" key:@"bat.stylus.primary"];
+    if ([[self batteriesForCategory:@"stylus"] count]) [self deviceBatterySectionForCategory:@"stylus"];
+    else if (number(d,@"stylus.present") || number(stylusBat,@"present")) {
+        // A digitizer that has reported nothing yet says what to do, in the shell's words.
+        [self heading:@"Battery"];
+        NSString *said=text(stylusBat,@"status");
+        [self row:[text(d,@"stylus.deviceName") length] ? text(d,@"stylus.deviceName") : @"Stylus"
+           detail:[said length] ? said : @"Pen digitizer ready"];
     }
 
     [self heading:@"Pen & Display"];
@@ -7004,7 +7106,8 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
     BOOL stylusShown=number(d,@"stylus.shown") || number(field(field(state,@"peripheralBatteries"),@"stylus"),@"present");
     BOOL stylusPresent=number(d,@"stylus.present") || number(field(field(state,@"peripheralBatteries"),@"stylus"),@"present");
     // A touchpad, stick, touchscreen or stylus this computer never had has no tab, unless search or a command asked for it.
-    [deviceTabs setSegment:2 hidden:tab!=2 && field(d,@"pad.shown") && !number(d,@"pad.shown")];
+    [deviceTabs setSegment:2 hidden:tab!=2 && field(d,@"pad.shown") && !number(d,@"pad.shown")
+        && ![[self batteriesForCategory:@"touchpad"] count]];
     [deviceTabs setSegment:3 hidden:tab!=3 && field(d,@"stick.shown") && !number(d,@"stick.shown")];
     [deviceTabs setSegment:5 hidden:tab!=5 && !number(d,@"touch.shown")];
     [deviceTabs setSegment:6 hidden:tab!=6 && !stylusShown];
@@ -7082,9 +7185,7 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
         stickHeroRow=[form addRow:nil controls:[NSArray arrayWithObject:stickHero]];
         stickHeroRow->ungrouped=YES;
         stickHeroRow->gap=LMSpace4;
-        if (tab==1) [self deviceBatterySectionForCategory:@"mouse"];
-    else if (tab==2) [self deviceBatterySectionForCategory:@"touchpad"];
-    [self slider:@"Pointer speed" key:[@"input." stringByAppendingString:speed] min:0 max:100 value:number(d,speed)];
+        [self slider:@"Pointer speed" key:[@"input." stringByAppendingString:speed] min:0 max:100 value:number(d,speed)];
         [self check:@"Pointer acceleration"
              detail:@"Move further when pushing the stick quickly, and stay precise for small adjustments."
                 key:[@"input." stringByAppendingString:accel] on:number(d,accel)];
@@ -8043,6 +8144,20 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
     [decision release]; decision=nil;
     if ([words length]) [self send:@"about.problem.send" value:words from:@"about.problem"];
 }
+// A Bluetooth device with the entry the shell reads for it, so its row agrees with Power.
+- (NSDictionary *)deviceWithPower:(NSDictionary *)dev {
+    NSString *address=[text(dev,@"address") lowercaseString], *name=text(dev,@"name");
+    NSArray *all=field(field(state,@"peripheralBatteries"),@"devices");
+    NSDictionary *found=nil;
+    for (NSDictionary *entry in all)
+        if ([address length] && [[text(entry,@"id") lowercaseString] rangeOfString:address].location!=NSNotFound) { found=entry; break; }
+    if (!found) for (NSDictionary *entry in all)
+        if ([name length] && [text(entry,@"name") isEqual:name]) { found=entry; break; }
+    if (!found) return dev;
+    NSMutableDictionary *joined=[NSMutableDictionary dictionaryWithDictionary:dev];
+    [joined setObject:found forKey:@"power"];
+    return joined;
+}
 - (void)bluetoothPage {
     NSDictionary *bt=field(state,@"bluetooth");
     BOOL present=number(bt,@"present");
@@ -8083,7 +8198,7 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
             if (![rowView isKindOfClass:[BluetoothDeviceRow class]])
                 rowView=[[[BluetoothDeviceRow alloc] initWithFrame:NSZeroRect] autorelease];
             [nextControls setObject:rowView forKey:rowKey];
-            [rowView configure:dev primary:pBtn secondary:fBtn nearby:NO scale:scale rtl:rtl];
+            [rowView configure:isConn ? [self deviceWithPower:dev] : dev primary:pBtn secondary:fBtn nearby:NO scale:scale rtl:rtl];
             LMPreferenceRow *row=[form addRow:nil controls:[NSArray arrayWithObject:rowView]];
             row->ungrouped=YES;
             row->gap=LMSpace2;

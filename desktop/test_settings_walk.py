@@ -22,7 +22,18 @@ import testenv
 testenv.isolate(integration=True)
 
 from settings_ui_driver import OUT, Driver  # noqa: E402
+import peripheral_power  # noqa: E402
 from usage_samples import samples, usage  # noqa: E402
+
+# One of each thing a device's battery can say, as the shell publishes it.
+BATTERIES = peripheral_power._normalize_fixture(dict(devices=[
+    dict(name='MX Master 3S', category='mouse', capacity=14),
+    dict(name='Magic Keyboard with a much longer name', category='keyboard', capacity=64, charging=True),
+    dict(name='M720 Triathlon', category='mouse', level='good'),
+    dict(name='Lumen Pen', category='stylus', capacity=78, readAgo=720),
+    dict(name='K380', category='keyboard', unread=True),
+    dict(name='Magic Trackpad', category='touchpad', capacity=82, estimate='About 3 weeks left')]),
+    time.time(), digitizer_present=False, digitizer_name='')
 
 LARGE = 26              # twice LMTypeLabelSize: every text at 200%
 SMALLEST = (320, 300)   # the window's own minimum
@@ -119,9 +130,9 @@ def pages():
             workspace='Looks like 1280 × 800', modes=['2560 × 1600 (Recommended)', '1920 × 1200'], mode=0,
             rates=['120 Hz', '60 Hz'], rate=1, scale_labels=['100%', '200%'], scale=1,
             transforms=['Landscape', 'Portrait left'], transform=0)),
-        keyboard=dict(page=10, tab=0, inputs=inputs, dictation=dictation),
-        mouse=dict(page=10, tab=1, inputs=inputs, dictation=dictation),
-        touchpad=dict(page=10, tab=2, inputs=inputs, dictation=dictation),
+        keyboard=dict(page=10, tab=0, inputs=inputs, dictation=dictation, peripheralBatteries=BATTERIES),
+        mouse=dict(page=10, tab=1, inputs=inputs, dictation=dictation, peripheralBatteries=BATTERIES),
+        touchpad=dict(page=10, tab=2, inputs=inputs, dictation=dictation, peripheralBatteries=BATTERIES),
         stick=dict(page=10, tab=3, inputs=inputs, dictation=dictation),
         dictation=dict(page=10, tab=4, inputs=inputs, dictation=dictation),
         stylus=dict(
@@ -131,22 +142,7 @@ def pages():
                 'stylus.outputNames': ['Automatic (Built-in display)', 'All displays', 'eDP-1'], 'stylus.outputIndex': 0,
                 'stylus.pressure': 1, 'stylus.palmRejection': 1, 'stylus.button1': 0, 'stylus.button2': 0,
             }),
-            dictation=dictation,
-            peripheralBatteries=dict(
-                devices=[dict(id='p1', name='Lenovo Precision Pen 2', category='stylus', capacity=78,
-                              charging=False, full=False, low=False, critical=False, cached=False,
-                              hasBattery=True, status='78%')],
-                byCategory=dict(
-                    stylus=[dict(id='p1', name='Lenovo Precision Pen 2', category='stylus', capacity=78,
-                                 charging=False, full=False, low=False, critical=False, cached=False,
-                                 hasBattery=True, status='78%')],
-                    keyboard=[], mouse=[], touchpad=[],
-                ),
-                stylus=dict(present=True, name='Lenovo Precision Pen 2', hasBattery=True, capacity=78,
-                            charging=False, full=False, low=False, critical=False, cached=False,
-                            status='78%', shortStatus='78%'),
-            ),
-        ),
+            dictation=dictation, peripheralBatteries=BATTERIES),
         printers=dict(page=18, printers=dict(
             available=True, reason='', loading=False, busy=False, searching=False, error='', canAdvanced=True, default='Office_Laser',
             printers=[printer], jobs=[dict(id=41, printer='Office_Laser', printerName='Office Laser', title='Quarterly report.pdf', owner='alex',
@@ -168,7 +164,7 @@ def pages():
                     timeZone=dict(zone='America/Chicago', editable=True, reason='', busy=False, result=''),
                     formats=dict(country='US', language='en_US.UTF-8', words=False, busy=False, result='')),
         privacy=dict(page=19, recent=dict(enabled=True, days=30, excluded=['/home/alex/Personal Records'], retention=[1, 7, 30, 90, 0], limit=200)),
-        power=dict(page=6, batteryPresent=1, brightness=64, powerProfiles=['Power Saver', 'Balanced', 'Performance'], powerProfileIndex=1,
+        power=dict(page=6, batteryPresent=1, brightness=64, peripheralBatteries=BATTERIES, powerProfiles=['Power Saver', 'Balanced', 'Performance'], powerProfileIndex=1,
                    powerProfileLabel='Balanced', power=dict(
                        battery='82% · 5 hr 10 min left', source='battery', health='94% · 212 cycles', lidPresent=1, chargeLimitSupported=1,
                        hibernateSupported=1, hibernateAfter=3, hibernateChoices=['Never', '30 minutes', '1 hour', '2 hours', '4 hours'],

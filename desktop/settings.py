@@ -100,7 +100,7 @@ DELAYS = power.LOCK_DELAYS
 # Rules that Settings edits for one power source at a time, as [source, index].
 POWER_RULES = {'displayOff': 'display_off', 'lockDelay': 'lock_delay', 'sleepDelay': 'sleep_delay',
                'lidAction': 'lid_action', 'ruleProfile': 'profile'}
-POWER_CHOICES = ('autoSaverLevel', 'batterySaver', 'criticalAction', 'agentKeepAwake', 'sshKeepAwake', *POWER_RULES)
+POWER_CHOICES = ('autoSaverLevel', 'batterySaver', 'criticalAction', 'agentKeepAwake', 'sshKeepAwake', 'deviceBatteryNotices', *POWER_RULES)
 # Names accepted by show() and by the show-settings request file.
 BUNDLED_MONOSPACE = {'GeistMonoNFM': 'GeistMono Nerd Font Mono'}
 PAGES = dict(network=0, sound=1, lock=2, displays=3, appearance=4, typography=5, power=6,
@@ -550,9 +550,57 @@ class Settings:
         sysfs = getattr(self, 'peripheral_power_sysfs', None)
         if sysfs is None and not PERSONAL and not self.inputs:
             sysfs = Path('/nonexistent-lumen-preview-power-supply')
-        return lambda: reader.read(sysfs, bluetooth_state=bt,
-                                   digitizer_present=bool(inputs.get('stylus.present')),
-                                   digitizer_name=str(inputs.get('stylus.deviceName') or ''))
+        digitizer = dict(digitizer_present=bool(inputs.get('stylus.present')),
+                         digitizer_name=str(inputs.get('stylus.deviceName') or ''))
+
+        def read():
+            reader.read(sysfs, bluetooth_state=bt, **digitizer)
+            self._decide_battery_notices(reader, **digitizer)
+        return read
+
+    def _decide_battery_notices(self, reader, **digitizer):
+        """On the status worker: what a new reading has to say about devices that run low."""
+        import device_battery_notices
+        snapshot = reader.snapshot
+        if os.environ.get('LUMEN_TEST_PERIPHERAL_POWER'):
+            snapshot = peripheral_power.read_peripheral_batteries(**digitizer)
+        devices = {device['id']: device for device in snapshot['devices']}
+        said, changed = [], False
+        with reader.lock:
+            # A device that was noticed and is no longer listed has a notice to take back.
+            for ident in dict.fromkeys([*devices, *(k for k, e in reader.memory.items() if e.get('noticed'))]):
+                entry = reader.memory.setdefault(ident, {})
+                before = entry.get('noticed'), entry.get('away')
+                stage = device_battery_notices.decide(entry, devices.get(ident))
+                changed = changed or before != (entry.get('noticed'), entry.get('away'))
+                if stage:
+                    said.append((ident, stage, devices.get(ident)))
+            if changed:
+                reader.save()
+        if said:
+            GLib.idle_add(self._say_battery_notices, said)
+
+    def _say_battery_notices(self, said):
+        import device_battery_notices
+        from notifications import POWER
+        host = getattr(self.desktop, 'notifications', None)
+        if host is None:
+            return False
+        # Off, what is low is still decided above, so turning it on says nothing old.
+        enabled = getattr(self, 'device_battery_notices_enabled', lambda: True)()
+        for ident, stage, device in said:
+            key = device_battery_notices.key(ident)
+            if stage == 'withdraw':
+                host.clear_notice(key)
+            elif enabled:
+                words = device_battery_notices.text(device, stage)
+                # A very low notice is one more, with its own cue, in place of the low one.
+                host.clear_notice(key)
+                host.shell_notice(
+                    key, source=POWER, summary=words['summary'], body=words['body'], action=words['button'],
+                    symbol=device_battery_notices.ICONS.get(device['category'], 'bluetooth-symbolic'),
+                    opens=lambda *_, page=words['opens']: self.show(page))
+        return False
 
     def peripheral_snapshot(self, inputs=None):
         """What the last status pass read of each device's battery. No surface asks a device itself."""
@@ -577,6 +625,9 @@ class Settings:
         qs = getattr(self, 'quick_settings', None)
         if getattr(qs, '_is_quick_settings', False) is True:
             qs.on_external_change()
+        bt = getattr(self, 'bluetooth_controls', None)
+        if bt is not None and bt.is_open():
+            bt.on_state_changed()
         layers = getattr(self.desktop, 'layers', None)
         if layers is not None:
             layers.panel.redraw()
@@ -2154,7 +2205,8 @@ class Settings:
         else:
             return int({'batterySaver': self.battery_saver.saver_active or config['manual_saver'],
                         'agentKeepAwake': config['agent_keep_awake'],
-                        'sshKeepAwake': config['ssh_keep_awake_ac']}[key])
+                        'sshKeepAwake': config['ssh_keep_awake_ac'],
+                        'deviceBatteryNotices': config['device_battery_notices']}[key])
         choices = self._power_choices(key, source)
         return choices.index(value) if value in choices else -1
 
@@ -2167,14 +2219,15 @@ class Settings:
                 raise ValueError('Unknown power source')
         if type(value) not in (int, bool) or value < 0:
             raise ValueError('Unknown power choice')
-        if key in ('batterySaver', 'agentKeepAwake', 'sshKeepAwake'):
+        if key in ('batterySaver', 'agentKeepAwake', 'sshKeepAwake', 'deviceBatteryNotices'):
             if value not in (0, 1):
                 raise ValueError('Unknown power choice')
             if key == 'batterySaver':
                 manager.set_manual_saver(bool(value), profiles=profiles)
             else:
                 manager.set_option({'agentKeepAwake': 'agent_keep_awake',
-                                    'sshKeepAwake': 'ssh_keep_awake_ac'}[key], bool(value))
+                                    'sshKeepAwake': 'ssh_keep_awake_ac',
+                                    'deviceBatteryNotices': 'device_battery_notices'}[key], bool(value))
         else:
             choice = self._power_choices(key, source)[value]
             if key in POWER_RULES:
@@ -2249,6 +2302,11 @@ class Settings:
 
         exits.later(lambda: request_machine_setting(exits, 'hibernate-after', delay=delay), finish)
 
+    def device_battery_notices_enabled(self) -> bool:
+        """Whether to tell the person when a wireless device's battery runs low (Settings, Power)."""
+        manager = getattr(self, 'power_manager', None)
+        return manager is None or manager.config.get('device_battery_notices', True) is not False
+
     def power_data(self, state):
         """The Power page, resolved to labels and indexes."""
         manager, battery = self.power_manager, state['battery']
@@ -2282,6 +2340,7 @@ class Settings:
             tlpActive=bool(self.power_profiles_snapshot().get('tlp_active')),
             kbdBrightness=keyboard['percent'] if keyboard else None,
             batterySaver=self._power_value('batterySaver'),
+            deviceBatteryNotices=self.device_battery_notices_enabled(),
             autoSaverLevel=self._power_value('autoSaverLevel'),
             autoSaverLevels=['Never', *(f'At {percent}%' for percent in power.AUTO_SAVER_PERCENTS)],
             criticalAction=self._power_value('criticalAction'),

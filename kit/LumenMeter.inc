@@ -11,13 +11,17 @@ CGFloat LMMeterReach(NSInteger left, NSSize track) {
 }
 
 void LMDrawMeter(NSRect track, NSInteger left, LMMeterTone tone, BOOL rtl) {
+    LMDrawFadedMeter(track, left, tone, rtl, 1);
+}
+
+void LMDrawFadedMeter(NSRect track, NSInteger left, LMMeterTone tone, BOOL rtl, CGFloat alpha) {
     if (NSWidth(track) < 1 || NSHeight(track) < 1) return;
     LMPalette p = LMPaletteCurrent();
     CGFloat cap = NSHeight(track) / 2;
     unsigned hex = tone == LMMeterCritical ? p.critical : tone == LMMeterLow ? p.warning :
         tone == LMMeterFilling ? p.success : tone == LMMeterToneHeld ? p.muted : p.accentFill;
     hex = LMEnsureContrast(hex, p.track, p.dark, 3);
-    [LMRawColor(p.track) setFill];
+    [[LMRawColor(p.track) colorWithAlphaComponent:alpha] setFill];
     [[NSBezierPath bezierPathWithRoundedRect:track xRadius:cap yRadius:cap] fill];
     CGFloat reach = LMMeterReach(left, track.size);
     if (!reach) {
@@ -26,12 +30,12 @@ void LMDrawMeter(NSRect track, NSInteger left, LMMeterTone tone, BOOL rtl) {
         // Nothing is left. A bare track would look like one that is still being read.
         NSBezierPath *edge = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(track, .5, .5) xRadius:cap yRadius:cap];
         [edge setLineWidth:LMStrokeRule];
-        [LMRawColor(hex) setStroke];
+        [[LMRawColor(hex) colorWithAlphaComponent:alpha] setStroke];
         [edge stroke];
         return;
     }
     NSRect fill = LMLogicalRect(track, NSMakeRect(NSMinX(track), NSMinY(track), reach, NSHeight(track)), rtl);
-    [LMRawColor(hex) setFill];
+    [[LMRawColor(hex) colorWithAlphaComponent:alpha] setFill];
     [[NSBezierPath bezierPathWithRoundedRect:fill xRadius:cap yRadius:cap] fill];
 }
 

@@ -16,10 +16,26 @@ if __name__ != '__main__':
 import testenv
 testenv.isolate(integration=True)
 
+import peripheral_power
 from settings_ui_driver import Atspi, Driver, OUT
 from input_devices import DEFAULT_KEYS, RESERVED, SHORTCUT_CHOICES, SHORTCUTS
 
-INPUT_PAGE = 10
+INPUT_PAGE, POWER_PAGE, BLUETOOTH_PAGE = 10, 6, 15
+# One of each thing a battery can say.
+SAMPLE_BATTERIES = (
+    dict(name='MX Master 3S', category='mouse', capacity=14),
+    dict(name='Magic Keyboard', category='keyboard', capacity=64, charging=True),
+    dict(name='M720 Triathlon', category='mouse', level='good'),
+    dict(name='Lumen Pen', category='stylus', capacity=78, readAgo=720),
+    dict(name='K380', category='keyboard', unread=True),
+    dict(name='Magic Trackpad', category='touchpad', capacity=82, estimate='About 3 weeks left'),
+)
+
+
+def batteries(*devices) -> dict:
+    """What the shell publishes for these devices, in its own words."""
+    return peripheral_power._normalize_fixture(dict(devices=list(devices)), time.time(),
+                                               digitizer_present=False, digitizer_name='')
 
 
 def appearance(mode: str) -> None:
@@ -311,41 +327,15 @@ def check_stylus_and_wireless_batteries(d: Driver):
         'stylus.button1': 0,
         'stylus.button2': 0,
     })
-    periph_live = {
-        'devices': [
-            {'id': 'pen0', 'name': 'Lenovo Precision Pen 2', 'category': 'stylus',
-             'capacity': 78, 'charging': False, 'full': False, 'low': False, 'critical': False,
-             'cached': False, 'hasBattery': True, 'status': '78%'},
-            {'id': 'kb0', 'name': 'Keychron K3 Wireless', 'category': 'keyboard',
-             'capacity': 84, 'charging': False, 'full': False, 'low': False, 'critical': False,
-             'cached': False, 'hasBattery': True, 'status': ''},
-            {'id': 'ms0', 'name': 'MX Master 3S', 'category': 'mouse',
-             'capacity': 16, 'charging': False, 'full': False, 'low': True, 'critical': False,
-             'cached': False, 'hasBattery': True, 'status': 'Low battery'},
-        ],
-        'byCategory': {
-            'stylus': [{'id': 'pen0', 'name': 'Lenovo Precision Pen 2', 'category': 'stylus',
-                        'capacity': 78, 'charging': False, 'full': False, 'low': False, 'critical': False,
-                        'cached': False, 'hasBattery': True, 'status': '78%'}],
-            'keyboard': [{'id': 'kb0', 'name': 'Keychron K3 Wireless', 'category': 'keyboard',
-                          'capacity': 84, 'charging': False, 'full': False, 'low': False, 'critical': False,
-                          'cached': False, 'hasBattery': True, 'status': ''}],
-            'mouse': [{'id': 'ms0', 'name': 'MX Master 3S', 'category': 'mouse',
-                       'capacity': 16, 'charging': False, 'full': False, 'low': True, 'critical': False,
-                       'cached': False, 'hasBattery': True, 'status': 'Low battery'}],
-            'touchpad': [],
-        },
-        'stylus': {
-            'present': True, 'name': 'Lenovo Precision Pen 2', 'hasBattery': True,
-            'batterySupported': True, 'awaitingProximity': False, 'capacity': 78,
-            'charging': False, 'full': False, 'low': False, 'critical': False,
-            'cached': False, 'status': '78%', 'shortStatus': '78%',
-        },
-    }
+    pen = dict(id='pen0', name='Lenovo Precision Pen 2', category='stylus', capacity=78)
+    periph_live = batteries(pen,
+                            dict(id='kb0', name='Keychron K3 Wireless', category='keyboard', capacity=84),
+                            dict(id='ms0', name='MX Master 3S', category='mouse', capacity=16))
     push(d, inputs=stylus_inputs, extra=dict(page=INPUT_PAGE, tab=6, peripheralBatteries=periph_live))
     names = d.names()
     assert 'Stylus' in names, names
-    assert any('Lenovo Precision Pen 2' in n and '78%' in n for n in names), names
+    assert 'Battery' in names and 'Lenovo Precision Pen 2, battery 78 percent' in names, names
+    assert not {'Power & Status', 'Stylus & Battery'} & set(names), names
     assert 'Ignore touch while using pen' in names, names
     assert 'Lower button' in names and 'Upper button' in names, names
     # The test area says what the buttons are set to, and a mouse writes on it.
@@ -363,27 +353,133 @@ def check_stylus_and_wireless_batteries(d: Driver):
     assert Path(OUT, 'stylus-written-light.png').read_bytes() != Path(OUT, 'stylus-light.png').read_bytes()
     assert d.messages(0.2) == [], 'writing on the test area changes no setting'
 
-    # Dark appearance + low-battery USI stylus warning state (Flex 5i style).
-    periph_low = dict(periph_live, byCategory=dict(periph_live['byCategory'], stylus=[{
-        'id': 'usi0', 'name': 'USI Stylus', 'category': 'stylus',
-        'capacity': 14, 'charging': False, 'full': False, 'low': True, 'critical': False,
-        'cached': True, 'hasBattery': True, 'status': '14% · Read 12 min ago',
-    }]))
+    # A held reading of a low pen, dark: when it was read, no tone.
+    periph_low = batteries(dict(id='usi0', name='USI Stylus', category='stylus', capacity=14, readAgo=720))
     appearance('dark')
     push(d, inputs=stylus_inputs, extra=dict(page=INPUT_PAGE, tab=6, peripheralBatteries=periph_low))
-    assert any('USI Stylus' in n and '14%' in n for n in d.names()), d.names()
+    assert 'USI Stylus, battery 14 percent, low, read 12 minutes ago' in d.names(), d.names()
     d.shot('stylus-low-dark')
 
-    # macOS-inspired wireless keyboard and wireless mouse battery cards on Keyboard & Mouse tabs.
+    # The same card on the Keyboard and Mouse tabs.
     appearance('light')
     push(d, inputs=stylus_inputs, extra=dict(page=INPUT_PAGE, tab=0, peripheralBatteries=periph_live))
-    assert any('Keychron K3 Wireless' in n and '84%' in n for n in d.names()), d.names()
+    assert 'Keychron K3 Wireless, battery 84 percent' in d.names() and 'Battery' in d.names(), d.names()
     d.shot('keyboard-wireless-battery-light')
 
     push(d, inputs=stylus_inputs, extra=dict(page=INPUT_PAGE, tab=1, peripheralBatteries=periph_live))
-    assert any('MX Master 3S' in n and '16%' in n for n in d.names()), d.names()
+    assert 'MX Master 3S, battery 16 percent, low' in d.names(), d.names()
+    assert not {'Device Battery', 'Device Batteries', 'Connected'} & set(d.names()), d.names()
     d.shot('mouse-wireless-battery-light')
-    print('verified Stylus tab, low-battery warning, and macOS-style Keyboard/Mouse battery cards')
+    print('verified Stylus tab, held warning, and the Keyboard and Mouse battery cards')
+
+
+def check_device_batteries(d: Driver):
+    """Every device under its own tab and under Power, with the same words."""
+    periph = batteries(*SAMPLE_BATTERIES)
+    inputs = sample_inputs(**{'stylus.shown': 1, 'stylus.present': 1, 'pad.shown': 0, 'pad.present': 0})
+    power = dict(battery='82% · 5 hr 10 min left', source='battery', autoSaverLevels=['Never', 'At 20%'],
+                 autoSaverLevel=1, sources={})
+    power_page = dict(page=POWER_PAGE, batteryPresent=1, brightness=64, power=power, peripheralBatteries=periph)
+    order = [device['name'] for device in periph['devices']]
+    assert order[0] == 'MX Master 3S', order
+    spoken = [device['spoken'] for device in periph['devices']]
+    keys = ['battery.open.' + device['id'] for device in periph['devices']]
+
+    d.resize(900, 1240)
+    for mode in ('light', 'dark'):
+        appearance(mode)
+        push(d, inputs=inputs, extra=power_page)
+        names = d.names()
+        assert 'Device Batteries' in names and 'Tell me when a device runs low' in names, names
+        assert all(any(name.startswith(said) for name in names) for said in spoken), (spoken, names)
+        assert [name for name in names if name.startswith(tuple(spoken))] == [
+            name for said in spoken for name in names if name.startswith(said)], names
+        d.shot(f'power-device-batteries-{mode}')
+        tops = [d.frame(key)[1] for key in keys]
+        assert tops == sorted(tops), tops
+        # Steps and an unread device draw no meter, and the rest draw one.
+        for device, key in zip(periph['devices'], keys):
+            assert has_meter(d, key) == (device['tone'] != 'none'), device
+        for name, tab in (('mouse', 1), ('stylus', 6)):
+            push(d, inputs=inputs, extra=dict(page=INPUT_PAGE, tab=tab, peripheralBatteries=periph))
+            assert 'Battery' in d.names(), d.names()
+            d.shot(f'{name}-batteries-{mode}')
+    appearance('light')
+
+    # The switch tells the shell.
+    push(d, inputs=inputs, extra=power_page)
+    assert ['deviceBatteryNotices', 0] in d.click('deviceBatteryNotices'), d.last
+
+    # Each row opens the device's own tab, by pointer and by keyboard.
+    for device, key in zip(periph['devices'], keys):
+        push(d, inputs=inputs, extra=power_page)
+        click_frame(d, key)
+        tab = {'keyboard': 'Keyboard', 'mouse': 'Mouse', 'touchpad': 'Touchpad', 'stylus': 'Stylus'}[device['opens']]
+        assert page() == 'Input Devices' and is_selected(d, tab), (device['name'], page(), d.names())
+        assert any(name.startswith(device['spoken']) for name in d.names()), d.names()
+        # The card on the tab says what the row said.
+        d.shot(f"card-{device['category']}")
+    push(d, inputs=inputs, extra=power_page)
+    d.goto('device batteries')
+    assert page() == 'Power'
+    d.focused(spoken[0])
+    d.key('space')
+    assert page() == 'Input Devices' and is_selected(d, 'Mouse'), (page(), d.names())
+
+    # A device that is no input opens Bluetooth.
+    phones = batteries(dict(id='dev:11:22:33:44:55:01', name='Studio Headphones', category='headphones', capacity=55))
+    push(d, inputs=inputs, extra=dict(power_page, peripheralBatteries=phones))
+    click_frame(d, 'battery.open.dev:11:22:33:44:55:01')
+    assert page() == 'Bluetooth', page()
+
+    # Bluetooth shows the same figure.
+    sound = batteries(dict(id='dev:11:22:33:44:55:01', name='Studio Headphones', category='headphones',
+                           capacity=14, charging=True))
+    push(d, extra=dict(page=BLUETOOTH_PAGE, peripheralBatteries=sound, bluetooth=dict(
+        present=True, available=True, powered=True, nearby=[], myDevices=[dict(
+            path='/d1', name='Studio Headphones', address='11:22:33:44:55:01', category='headphones', paired=True,
+            connected=True, battery=90)])))
+    assert 'Studio Headphones, Connected · Charging, battery 14%' in d.names(), d.names()
+    d.shot('bluetooth-battery-light')
+
+    # No device reports: no section.
+    push(d, inputs=inputs, extra=dict(power_page, peripheralBatteries=batteries()))
+    assert 'Device Batteries' not in d.names() and 'Tell me when a device runs low' not in d.names(), d.names()
+
+    # A computer with no battery of its own, large text and a narrow window.
+    d.resize(360, 900)
+    push(d, inputs=inputs, extra=dict(page=POWER_PAGE, batteryPresent=0, power=power, peripheralBatteries=periph,
+                                      font_size=28))
+    assert 'Device Batteries' in d.names(), d.names()
+    d.shot('power-device-batteries-narrow-large')
+    d.resize(900, 1240)
+    print('verified Device Batteries under Power: order, words, meters, opening and the switch')
+
+
+def has_meter(d: Driver, key: str) -> bool:
+    """Whether a row holds a long straight stretch of one color that is not the card's own."""
+    x, y, width, height = d.frame(key)
+    shot = Path(OUT, 'meter-probe.png')
+    subprocess.run(['import', '-window', d.window, '-crop',
+                    f'{width - 12}x{height - 8}+{x - width // 2 + 6}+{y - height // 2 + 4}', f'txt:{shot}'], check=True)
+    rows: dict = {}
+    colors: dict = {}
+    for line in shot.read_text().splitlines()[1:]:
+        at, _, color = line.partition(':')
+        col, row = (int(v) for v in at.split(','))
+        color = color.split()[1]
+        rows.setdefault(row, {})[col] = color
+        colors[color] = colors.get(color, 0) + 1
+    shot.unlink()
+    card = max(colors, key=colors.get)
+    for line in rows.values():
+        run, last = 0, None
+        for col in sorted(line):
+            run = run + 1 if line[col] == last and line[col] != card else 1
+            last = line[col]
+            if run >= 60:
+                return True
+    return False
 
 
 def check_absent_devices(d: Driver):
@@ -616,6 +712,7 @@ if __name__ == '__main__':
         check_osk_preferences(d)
         check_touchscreen_tab(d)
         check_stylus_and_wireless_batteries(d)
+        check_device_batteries(d)
         check_compact_and_dark(d)
         check_absent_devices(d)
         check_long_layout_list(d)

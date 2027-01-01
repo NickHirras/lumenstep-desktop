@@ -64,6 +64,8 @@ _CATEGORY_ICONS = {
     'speaker': 'audio-speakers-symbolic',
     'keyboard': 'input-keyboard-symbolic',
     'mouse': 'input-mouse-symbolic',
+    'touchpad': 'input-touchpad-symbolic',
+    'controller': 'input-gaming-symbolic',
     'stylus': 'input-tablet-symbolic',
     'phone': 'phone-symbolic',
     'computer': 'computer-symbolic',
@@ -74,6 +76,8 @@ _CATEGORY_LABELS = {
     'speaker': 'Speaker',
     'keyboard': 'Keyboard',
     'mouse': 'Mouse',
+    'touchpad': 'Touchpad',
+    'controller': 'Controller',
     'stylus': 'Stylus',
     'phone': 'Phone',
     'computer': 'Computer',
@@ -98,6 +102,11 @@ def is_mac_alias(text: str) -> bool:
 def classify_device(icon: str = '', name: str = '', device_class: int = 0) -> str:
     """Classify a BlueZ Device1 into a compact LumenStep vector glyph category."""
     ic = (icon or '').strip().lower()
+    # BlueZ has one icon for a mouse and a trackpad, so the name tells them apart.
+    lowered = (name or '').lower()
+    if (ic == 'input-touchpad' or ic in ('', 'input-mouse', 'input-tablet')
+            and ('trackpad' in lowered or 'touchpad' in lowered) and 'keyboard' not in lowered):
+        return 'touchpad'
     if ic in ('audio-headset', 'audio-headphones', 'audio-earbuds'):
         return 'headphones'
     if ic in ('audio-card', 'audio-speakers', 'audio-speaker', 'multimedia-player'):
@@ -106,8 +115,10 @@ def classify_device(icon: str = '', name: str = '', device_class: int = 0) -> st
         return 'keyboard'
     if ic == 'input-tablet':
         return 'stylus'
-    if ic in ('input-mouse', 'input-gaming'):
+    if ic == 'input-mouse':
         return 'mouse'
+    if ic == 'input-gaming':
+        return 'controller'
     if ic == 'phone':
         return 'phone'
     if ic == 'computer':
@@ -149,7 +160,7 @@ def classify_device(icon: str = '', name: str = '', device_class: int = 0) -> st
         return 'keyboard'
     if any(tok in nm for tok in ('stylus', 'pencil', 'wacom', 'precision pen', 'active pen', 'thinkpad pen', 'lenovo pen', 'slim pen', 'usi pen')) or re.search(r'\bpen\b', nm):
         return 'stylus'
-    if any(tok in nm for tok in ('mouse', 'trackpad', 'mx master', 'mx ergo', 'mx anywhere', 'magic mouse')):
+    if any(tok in nm for tok in ('mouse', 'mx master', 'mx ergo', 'mx anywhere', 'magic mouse')):
         return 'mouse'
     if any(tok in nm for tok in ('phone', 'iphone', 'pixel', 'galaxy s', 'android')):
         return 'phone'
@@ -164,6 +175,27 @@ def category_symbolic_icon(category: str) -> str:
 
 def category_label(category: str) -> str:
     return _CATEGORY_LABELS.get(category, 'Device')
+
+
+def with_batteries(state: dict, snapshot: dict | None) -> dict:
+    """A popover's state, its connected devices showing what Power shows of their batteries.
+
+    `snapshot` is peripheral_power's. A device is found by its address, or by a name only one has.
+    """
+    devices = (snapshot or {}).get('devices') or ()
+    connected = []
+    for item in state.get('connected') or ():
+        address = str(item.get('address') or '').lower()
+        match = next((d for d in devices if address and d.get('id') == f'dev:{address}'), None)
+        if match is None:
+            named = str(item.get('name') or '')[:36].casefold()
+            same = [d for d in devices if str(d.get('name') or '').casefold() == named]
+            match = same[0] if len(same) == 1 else None
+        if match is not None and match.get('figure'):
+            item = dict(item, batteryFigure=match['figure'], batteryTone=match['tone'],
+                        batteryCharging=match.get('charging') is True)
+        connected.append(item)
+    return dict(state, connected=connected)
 
 
 def format_passkey(code) -> str:

@@ -72,6 +72,27 @@ static void drawDeviceIcon(NSString *kind, CGFloat cx, CGFloat cy, CGFloat size,
         [collar moveToPoint:NSMakePoint(cx + 0.7 * s, cy - 3.4 * s)];
         [collar lineToPoint:NSMakePoint(cx + 3.4 * s, cy - 0.7 * s)];
         [collar stroke];
+    } else if ([kind isEqual:@"controller"]) {
+        // Wide body with two grips, a pad on the left and two buttons on the right.
+        [p moveToPoint:NSMakePoint(cx - 3.2 * s, cy - 3.8 * s)];
+        [p lineToPoint:NSMakePoint(cx + 3.2 * s, cy - 3.8 * s)];
+        [p curveToPoint:NSMakePoint(cx + 5.0 * s, cy + 4.4 * s)
+          controlPoint1:NSMakePoint(cx + 6.2 * s, cy - 3.8 * s) controlPoint2:NSMakePoint(cx + 7.8 * s, cy + 4.4 * s)];
+        [p curveToPoint:NSMakePoint(cx + 2.2 * s, cy + 2.0 * s)
+          controlPoint1:NSMakePoint(cx + 3.8 * s, cy + 4.4 * s) controlPoint2:NSMakePoint(cx + 3.2 * s, cy + 2.0 * s)];
+        [p lineToPoint:NSMakePoint(cx - 2.2 * s, cy + 2.0 * s)];
+        [p curveToPoint:NSMakePoint(cx - 5.0 * s, cy + 4.4 * s)
+          controlPoint1:NSMakePoint(cx - 3.2 * s, cy + 2.0 * s) controlPoint2:NSMakePoint(cx - 3.8 * s, cy + 4.4 * s)];
+        [p curveToPoint:NSMakePoint(cx - 3.2 * s, cy - 3.8 * s)
+          controlPoint1:NSMakePoint(cx - 7.8 * s, cy + 4.4 * s) controlPoint2:NSMakePoint(cx - 6.2 * s, cy - 3.8 * s)];
+        [p closePath];
+        [p moveToPoint:NSMakePoint(cx - 4.4 * s, cy - 0.9 * s)];
+        [p lineToPoint:NSMakePoint(cx - 2.0 * s, cy - 0.9 * s)];
+        [p moveToPoint:NSMakePoint(cx - 3.2 * s, cy - 2.1 * s)];
+        [p lineToPoint:NSMakePoint(cx - 3.2 * s, cy + 0.3 * s)];
+        [p stroke];
+        [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(cx + 1.7 * s, cy - 0.7 * s, 1.5 * s, 1.5 * s)] fill];
+        [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(cx + 3.4 * s, cy - 2.3 * s, 1.5 * s, 1.5 * s)] fill];
     } else if ([kind isEqual:@"phone"]) {
         [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(cx - 3.7 * s, cy - 6.0 * s, 7.4 * s, 12.0 * s) xRadius:1.4 * s yRadius:1.4 * s] stroke];
         [p moveToPoint:NSMakePoint(cx - 1.2 * s, cy + 3.7 * s)];

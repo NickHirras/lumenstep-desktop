@@ -440,6 +440,8 @@ class QuickSettingsControls:
             'batterySupported': bool(st.get('batterySupported')),
             'awaitingProximity': bool(st.get('awaitingProximity')),
             'capacity': int(cap) if isinstance(cap, int) and not isinstance(cap, bool) else 0,
+            **{key: str(st.get(key) or '') for key in ('figure', 'words', 'tone', 'spoken')},
+            **{key: bool(st.get(key)) for key in ('steps', 'held')},
             'charging': bool(st.get('charging')),
             'low': bool(st.get('low')),
             'critical': bool(st.get('critical')),
@@ -450,30 +452,18 @@ class QuickSettingsControls:
         }
 
     def _power_peripherals(self, periph: dict | None = None) -> list[dict]:
+        """Device Batteries, in the model's order: very low, low, then the lowest first. The list scrolls."""
         pb = periph if isinstance(periph, dict) else self._peripheral_batteries()
-        rows: list[dict] = []
-        for dev in (pb.get('devices') or ())[:6]:
-            if not isinstance(dev, dict):
-                continue
-            cat = str(dev.get('category') or 'bluetooth')
-            rows.append({
-                'id': str(dev.get('id') or ''),
-                'name': str(dev.get('name') or 'Device'),
-                'category': cat,
-                # The drawing reads a number. `figure` and `tone` say whether there is one.
-                'capacity': int(dev.get('capacity') or 0),
-                'charging': bool(dev.get('charging')),
-                'full': bool(dev.get('full')),
-                'low': bool(dev.get('low')),
-                'critical': bool(dev.get('critical')),
-                'cached': bool(dev.get('cached')),
-                'status': str(dev.get('words') or ''),
-                'settingsPage': str(dev.get('opens') or 'bluetooth'),
-                **{key: str(dev.get(key) or '') for key in ('words', 'figure', 'tone', 'spoken', 'note', 'estimate')},
-                'opens': str(dev.get('opens') or 'bluetooth'),
-                **{key: bool(dev.get(key)) for key in ('steps', 'held', 'unread')},
-            })
-        return rows
+        return [{
+            'id': str(dev.get('id') or ''),
+            'name': str(dev.get('name') or 'Device'),
+            'category': str(dev.get('category') or 'bluetooth'),
+            # What the meter fills. `tone` says whether there is a meter and `figure` what is written.
+            'capacity': int(dev.get('capacity') or 0),
+            **{key: str(dev.get(key) or '') for key in ('words', 'figure', 'tone', 'spoken', 'note', 'estimate')},
+            'opens': str(dev.get('opens') or 'bluetooth'),
+            **{key: bool(dev.get(key)) for key in ('low', 'critical', 'steps', 'held', 'unread')},
+        } for dev in pb.get('devices') or () if isinstance(dev, dict)]
 
     def _power_state(self) -> dict:
         pc = getattr(self.settings, 'power_controls', None)
@@ -724,12 +714,13 @@ class QuickSettingsControls:
         if has_battery:
             hint_lines.append(str(pwr.get('summary') or f'{bat_pct}%'))
         periph = self._peripheral_batteries()
-        stylus_st = periph.get('stylus') or {}
-        if stylus_st.get('hasBattery'):
-            hint_lines.append(f"Stylus: {stylus_st['status']}")
-        for pdev in (periph.get('devices') or ()):
-            if pdev.get('low') and pdev.get('category') != 'stylus':
-                hint_lines.append(f"{pdev['name']}: {pdev['figure']} ({pdev['words']})")
+        for pdev in periph.get('devices') or ():
+            # A stylus is always told of, another device once it needs attention.
+            said = ' · '.join(part for part in (pdev.get('figure'), pdev.get('words')) if part)
+            if said and (pdev.get('low') or pdev.get('category') == 'stylus'):
+                hint_lines.append(f"{pdev['name']}: {said}")
+            if pdev.get('low'):
+                parts.append(pdev['spoken'])
 
         return dict(
             visible=True,
@@ -1023,6 +1014,14 @@ class QuickSettingsControls:
             tile_ids.append('stylus')
         tiles = [self._resolve_tile(TILE_BY_ID[tid], periph=periph) for tid in tile_ids if tid in TILE_BY_ID]
 
+        battery_chip = dict(visible=has_bat, percent=bat_pct, charging=charging, saver=bat_saver,
+                            text=bat_text, label=bat_label)
+        # Without a battery of its own, the computer's chip shows the lowest device that reports one.
+        lowest = None if has_bat else next((d for d in periph.get('devices') or () if d.get('figure')), None)
+        if lowest is not None:
+            battery_chip = dict(visible=True, category=lowest['category'], tone=lowest['tone'],
+                                text=lowest['figure'], label=lowest['spoken'])
+
         subarea: dict = {}
         if self.view == 'network':
             subarea = self._network_state()
@@ -1073,14 +1072,7 @@ class QuickSettingsControls:
             dark=self._dark_active(),
             airplaneMode=self._airplane_on,
             quietActive=bool(self._modes_state()['dnd'] or (self._modes_state().get('focus') or {}).get('active')),
-            batteryChip=dict(
-                visible=has_bat,
-                percent=bat_pct,
-                charging=charging,
-                saver=bat_saver,
-                text=bat_text,
-                label=bat_label,
-            ),
+            batteryChip=battery_chip,
             brightness=dict(
                 present=brightness_present,
                 editable=bool(pwr.get('editable')),

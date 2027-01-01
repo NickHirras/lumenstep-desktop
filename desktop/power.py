@@ -926,7 +926,8 @@ def sanitize_power_config(raw, *, has_battery=True, legacy_idle_delay=None):
     }
     for key, default in (('auto_saver', True), ('manual_saver', False),
                          ('agent_keep_awake', True), ('ssh_keep_awake_ac', True),
-                         ('adaptive_display', False), ('adaptive_keyboard', False)):
+                         ('adaptive_display', False), ('adaptive_keyboard', False),
+                         ('device_battery_notices', True)):
         config[key] = raw[key] if isinstance(raw.get(key), bool) else default
     for source, base in defaults.items():
         rule = raw.get(source) if isinstance(raw.get(source), dict) else {}
@@ -1596,7 +1597,7 @@ class PowerManager:
     def set_option(self, key, value):
         allowed = {
             'agent_keep_awake': (False, True), 'ssh_keep_awake_ac': (False, True),
-            'critical_action': CRITICAL_ACTIONS,
+            'critical_action': CRITICAL_ACTIONS, 'device_battery_notices': (False, True),
         }[key]
         if value not in allowed:
             raise ValueError('Unknown power preference')

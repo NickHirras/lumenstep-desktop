@@ -132,9 +132,11 @@ def cue_image(desktop, entry, hints, width):
     layout.set_ellipsize(Pango.EllipsizeMode.END)
     app = APP_ICONS.get(entry.source, entry.source)
     icon = None
+    sym = entry.symbol
     if entry.hazard_key == 'battery':
-        from media_keys import _load_symbolic_surface
         sym = 'battery-level-10-symbolic' if entry.hazard_level == 'critical' else 'battery-level-20-symbolic'
+    if sym:
+        from media_keys import _load_symbolic_surface
         icon = _load_symbolic_surface(sym, side, 2, (*rgb(palette, 'panel_fg'), 1.0))
     if icon is None:
         icon = desktop.switcher.resolver.icon_surface(app, source, side, 2)
@@ -2355,11 +2357,15 @@ class Group:
 
         head = Gtk.Box(spacing=GAP)
         app = APP_ICONS.get(e.source, e.source)
-        icon = self.store.desktop.switcher.resolver.icon_surface(
-            app, e.name if e.source != UNKNOWN else 'Application', SIZE['control'] if app != e.source else 24, 2)
-        image = Gtk.Image.new_from_surface(icon)
+        if e.symbol:
+            image = Gtk.Image.new_from_icon_name(e.symbol, Gtk.IconSize.LARGE_TOOLBAR)
+            image.set_pixel_size(24)
+        else:
+            icon = self.store.desktop.switcher.resolver.icon_surface(
+                app, e.name if e.source != UNKNOWN else 'Application', SIZE['control'] if app != e.source else 24, 2)
+            image = Gtk.Image.new_from_surface(icon)
         image.set_valign(Gtk.Align.START)
-        if app == e.source:
+        if e.symbol or app == e.source:
             image.get_style_context().add_class('plate')
         head.add(image)
 

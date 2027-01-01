@@ -12,6 +12,10 @@ RECOVER_PERCENT = 25
 
 BUTTONS = {'mouse': 'Mouse Settings', 'keyboard': 'Keyboard Settings',
            'touchpad': 'Touchpad Settings', 'stylus': 'Stylus Settings'}
+ICONS = {'mouse': 'input-mouse-symbolic', 'keyboard': 'input-keyboard-symbolic',
+         'touchpad': 'input-touchpad-symbolic', 'stylus': 'input-tablet-symbolic',
+         'headphones': 'audio-headphones-symbolic', 'speaker': 'audio-speakers-symbolic',
+         'controller': 'input-gaming-symbolic', 'bluetooth': 'bluetooth-symbolic'}
 
 
 def _recovered(device):
