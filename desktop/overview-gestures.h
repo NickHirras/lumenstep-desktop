@@ -3,7 +3,7 @@
  *
  * Spatial Overview & Multi-Finger Trackpad Gestures for LumenStep:
  *   - Three fingers step between Desktop, windows, Overview and All Apps.
- *   - Four-finger spread/pinch and Super+wheel go directly to either end.
+ *   - Spread to show Desktop. Pinch to restore windows there or open All Apps elsewhere.
  *   - 4-finger horizontal swipe tracks workspace scene trees 1:1 with elastic
  *     boundary damping and settles via analytical spatialSlow spring
  *     (omega = 24, zeta = 0.82; 0 ms under Reduce Motion)
@@ -1040,7 +1040,8 @@ lumen_gesture_swipe_update(struct seat *seat, uint32_t time_msec,
 			if (g_ov.dir > 0 && g_ov.down && g_ov.from > NAV_DESKTOP)
 				g_ov.to = g_ov.fingers == 4 ? NAV_DESKTOP : g_ov.from - 1;
 			if (g_ov.dir < 0 && g_ov.up && g_ov.from < NAV_APPS)
-				g_ov.to = g_ov.fingers == 4 ? NAV_APPS : g_ov.from + 1;
+				g_ov.to = g_ov.fingers == 4 && g_ov.from != NAV_DESKTOP
+					? NAV_APPS : g_ov.from + 1;
 		}
 		double distance = fmax(0, g_ov.dir * g_ov.dy_sum);
 		g_ov.peak = fmax(g_ov.peak, distance);

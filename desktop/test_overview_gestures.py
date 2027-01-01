@@ -345,7 +345,10 @@ def _run_integration(mode: str, shell_ui: str) -> None:
         assert not shown()
         pinch(1.2)
         assert shown()
-        keys('-k', 'Escape')
+        # The first pinch brings the tiled windows back. Only the next opens All Apps.
+        pinch(.65)
+        assert not shown() and desktop.layers.launcher.search is None
+        assert snap_windows() == before, snap_windows()
         pinch(.65)
         assert desktop.layers.launcher.search is not None
         keys('-k', 'Escape')

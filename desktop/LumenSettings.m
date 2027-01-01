@@ -215,8 +215,8 @@ static const Destination destinations[]={
     {10,@"input.pad.naturalScroll",@"Touchpad scroll direction",@"natural traditional",2},
     {10,@"input.pad.swipeUp",@"Swipe up with three fingers",@"touchpad gestures overview all apps",2},
     {10,@"input.pad.swipeDown",@"Swipe down with three fingers",@"touchpad gestures show desktop",2},
-    {10,@"input.pad.spreadDesktop",@"Spread to show desktop",@"touchpad gestures thumb four fingers",2},
-    {10,@"input.pad.pinchApps",@"Pinch for All Apps",@"touchpad gestures thumb four fingers",2},
+    {10,@"input.pad.spreadDesktop",@"Spread to show desktop",@"touchpad gestures thumb and three fingers four fingers",2},
+    {10,@"input.pad.pinchApps",@"Pinch for All Apps",@"touchpad gestures thumb and three fingers four fingers restore windows",2},
     {10,@"input.pad.workspaces",@"Swipe to switch workspaces",@"touchpad gestures four fingers",2},
     {10,@"input.pad.navigation",@"Swipe to go Back and Forward",@"touchpad trackpad gesture two fingers navigation history",2},
     {10,@"input.pad.scrollMethod",@"Touchpad scroll method",@"two fingers edge",2},
@@ -2735,17 +2735,31 @@ static void drawFingerPill(CGFloat cx, CGFloat topY, CGFloat height, NSColor *fi
         [deviceBorder setStroke]; [body stroke];
         BOOL pinch=kind==InputVisualSpread || kind==InputVisualPinch;
         BOOL sideways=kind==InputVisualHistory || kind==InputVisualWorkspaces;
-        int count=sideways ? (kind==InputVisualHistory ? 2 : 4) : 3;
-        CGFloat shift=(stroke-.5)*18;
-        CGFloat spacing=14, x=cx, y=cy;
         if (pinch) {
             BOOL spread=kind==InputVisualSpread;
             CGFloat travel=spread ? stroke : 1-stroke;
-            spacing+=travel*8;
-            y-=6+travel*6;
-            drawSmallArrow(cx+34,cy-8,spread,accentText,.8);
-            drawSmallArrow(cx+34,cy+8,!spread,accentText,.8);
-        } else if (sideways) {
+            // Three upright fingertips and a wider, angled thumb below them.
+            for (int i=-1; i<=1; i++) {
+                CGFloat x=cx+4+i*(13+7*travel);
+                CGFloat top=cy-15-5*travel-(i==0 ? 3 : 0);
+                drawFingerPill(x,top,16,fingerFill,fingerStroke);
+            }
+            [NSGraphicsContext saveGraphicsState];
+            NSAffineTransform *thumb=[NSAffineTransform transform];
+            [thumb translateXBy:cx-4-14*travel yBy:cy+10+3*travel];
+            [thumb rotateByDegrees:50];
+            [thumb scaleXBy:1.35 yBy:1];
+            [thumb concat];
+            drawFingerPill(0,-10,20,fingerFill,fingerStroke);
+            [NSGraphicsContext restoreGraphicsState];
+            drawSmallArrow(cx+37,cy-9,spread,accentText,.9);
+            drawSmallArrow(cx+37,cy+9,!spread,accentText,.9);
+            return;
+        }
+        int count=sideways ? (kind==InputVisualHistory ? 2 : 4) : 3;
+        CGFloat shift=(stroke-.5)*18;
+        CGFloat x=cx, y=cy;
+        if (sideways) {
             x+=shift;
             LMDrawIcon(LMIconArrowBack,NSMakeRect(cx-48,cy-7,14,14),accentText,NO);
             LMDrawIcon(LMIconArrowForward,NSMakeRect(cx+34,cy-7,14,14),accentText,NO);
@@ -2754,10 +2768,9 @@ static void drawFingerPill(CGFloat cx, CGFloat topY, CGFloat height, NSColor *fi
             y+=up ? -shift : shift;
             drawSmallArrow(cx+32,cy,up,accentText,1);
         }
-        for (int i=0; i<count+pinch; i++) {
-            CGFloat fx=i==count ? cx : x+(i-(count-1)*.5)*spacing;
-            CGFloat fy=i==count ? 2*cy-y : y;
-            NSBezierPath *tip=[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(fx-5,fy-5,10,10)];
+        for (int i=0; i<count; i++) {
+            CGFloat fx=x+(i-(count-1)*.5)*14;
+            NSBezierPath *tip=[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(fx-5,y-5,10,10)];
             [accentSoft setFill]; [tip fill];
             [accentText setStroke]; [tip setLineWidth:LMStrokeFocus]; [tip stroke];
         }
@@ -6936,13 +6949,14 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
                  kind1:isPad ? InputVisualPadRight : InputVisualMouseRight title1:@"Right" caption1:@"Swapped for left-handed use"];
     if (isPad) {
         [self heading:@"Gestures"];
-        [self help:@"Swipe up to see your windows in Overview, then up again for All Apps. Swipe down to go back. Four-finger gestures need a compatible touchpad."];
+        [self help:@"Swipe up to see your windows in Overview, then up again for All Apps. Swipe down to go back."];
         [self gesturePair:@"Three fingers" inputs:d
             first:InputVisualSwipeUp key:@"pad.swipeUp" title:@"Swipe up" detail:@"Window Overview"
             second:InputVisualSwipeDown key:@"pad.swipeDown" title:@"Swipe down" detail:@"Show Desktop"];
-        [self gesturePair:@"Thumb and three fingers" inputs:d
-            first:InputVisualSpread key:@"pad.spreadDesktop" title:@"Spread" detail:@"Show Desktop"
-            second:InputVisualPinch key:@"pad.pinchApps" title:@"Pinch" detail:@"All Apps"];
+        [self gesturePair:@"Thumb + 3 fingers" inputs:d
+            first:InputVisualSpread key:@"pad.spreadDesktop" title:@"Spread apart" detail:@"Show Desktop"
+            second:InputVisualPinch key:@"pad.pinchApps" title:@"Pinch together" detail:@"Windows or All Apps"];
+        [self help:@"Start with your thumb and three fingers together near the center of the touchpad. Spread to show the desktop. Pinch to restore your windows. With windows visible, pinch to open All Apps."];
         [self gesturePair:@"Swipe sideways" inputs:d
             first:InputVisualWorkspaces key:@"pad.workspaces" title:@"Four fingers" detail:@"Switch workspaces"
             second:InputVisualHistory key:@"pad.navigation" title:@"Two fingers" detail:@"Go Back and Forward"];

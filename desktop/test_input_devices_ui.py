@@ -203,10 +203,11 @@ def check_visual_cards_and_search(d: Driver):
     assert sent == [['input.pad.naturalScroll', 0]], sent
 
     d.goto('Pinch for All Apps')
-    assert any('Pinch' in f and f.endswith(', on') for f in d.focus()), d.focus()
+    assert any('Thumb and three fingers, Pinch together, Windows or All Apps, on' in f
+               for f in d.focus()), d.focus()
     assert d.press('space') == [['input.pad.pinchApps', 0]]
     push(d, inputs=sample_inputs(**{'pad.pinchApps': 0}))
-    assert click_gesture(d, 'Thumb and three fingers, Spread, Show Desktop, on') == [['input.pad.spreadDesktop', 0]]
+    assert click_gesture(d, 'Thumb and three fingers, Spread apart, Show Desktop, on') == [['input.pad.spreadDesktop', 0]]
     d.goto('Swipe to switch workspaces')
     d.shot('touchpad-gestures')
 

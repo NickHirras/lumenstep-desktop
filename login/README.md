@@ -177,7 +177,13 @@ The compositor treats keyd as built in only with an explicit internal keyboard d
 
 Mouse, Touchpad and Pointing Stick have separate speeds. The compositor identifies pointing sticks using the Linux udev pointing-stick flag, including on hotplug. The **Touchpad** and **Pointing Stick** tabs appear once such a device has been connected in the account, or one of its settings has been changed; the account remembers this in `~/.local/state/lumenstep/input-devices.json`. Search and `lumen-settings` always open them. Settings reads the same udev flag, and shows both tabs when udev cannot say. The page shows a TrackPoint & top-button middle-scroll guide on the **Pointing Stick** tab. Mouse and Touchpad use illustrated choice cards for **Primary button** (**Left** / **Right**), Touchpad **Secondary click** (**Two-finger push** / **Corner push**), Touchpad **Scrolling** (**Two fingers** / **Along the edge**), and **Scroll direction** (**Traditional** / **Natural**, with a short interactive scroll-direction motion preview that honors Reduce Motion). A touchpad and a mouse wheel scroll naturally by default: the page follows your fingers. The sign-in and restore screens do the same. `bash desktop/input-devices-ui-test` exercises the segmented tabs, visual cards, keyboard navigation, compact 320-unit layout and reduced-motion stillness. The controls describe preferences; a device may ignore unsupported options. Remove or rename `~/.config/lumenstep-input.json` while signed out of LumenStep to restore defaults. Preview never loads these preferences.
 
-Under **Input Devices → Touchpad → Gestures**, hover over or focus a card to see the movement. Click it or press Space to turn that gesture on or off. Three-finger swipes move between Desktop, windows, Overview and All Apps. Four-finger pinch and spread need a touchpad that reports those gestures. Change **Show Desktop** in Keyboard Shortcuts. If a custom command already uses **Ctrl+Super+D**, it keeps the shortcut.
+Under **Input Devices → Touchpad → Gestures**, hover over or focus a card to see the movement. Click it or press Space to turn that gesture on or off. Three-finger swipes move between Desktop, windows, Overview and All Apps. On a compatible touchpad, try **Thumb + 3 fingers**.
+
+* **Show Desktop.** Place your thumb and three fingers close together near the center of the touchpad, then spread them apart.
+* **Restore Windows.** Pinch your thumb and three fingers back together. You can also press **Escape** or right-click the Dock grid and choose **Restore Windows**.
+* **Open All Apps.** With your windows visible, pinch your thumb and three fingers together.
+
+Change **Show Desktop** in Keyboard Shortcuts. If a custom command already uses **Ctrl+Super+D**, it keeps the shortcut.
 
 ## Power
 

@@ -151,8 +151,8 @@ Clicking the **Workspace Pill** or pressing **Ctrl+Super+W** opens a compact Tem
 | --- | --- |
 | Three fingers up | Move one step from Desktop to the previous windows, then to Overview, then to All Apps. |
 | Three fingers down | Move one step from All Apps to Overview, then to windows, then to Desktop. |
-| Spread a thumb and three fingers | Show Desktop. |
-| Pinch a thumb and three fingers | Open All Apps. Keep two-finger pinch for content zoom. |
+| Spread your thumb and three fingers | Start close together near the center of the touchpad and spread apart to show the desktop. |
+| Pinch your thumb and three fingers together | From Show Desktop, restore the windows and their focus. From windows or Overview, open All Apps. Keep two-finger pinch for content zoom. |
 | **Ctrl+Super+D** or secondary-click the Dock grid and choose **Show Desktop** | Reveal the desktop without minimizing windows. Repeat to restore their layout, stacking and focus. **Escape** also restores windows. |
 | **Super** or **Super+Tab** | Open All Apps or Overview respectively. Keep **Super+D** for Dictation and **Super+A** for Assistant. |
 | **Super+wheel** | Roll down for Desktop or up for All Apps. Reverse to return to windows. Treat consecutive detents in one direction within 400 ms as a single action. Leave touchpad scrolling alone. |
@@ -160,9 +160,9 @@ Clicking the **Workspace Pill** or pressing **Ctrl+Super+W** opens a compact Tem
 
 Track vertical travel after 8 units of slop when it exceeds 1.15 times horizontal travel. Preview the destination while fingers are down. Move the live windows, Overview or app tiles with the gesture. A pause holds the preview and reversing retraces it. Commit one step on release at 48 units, or after 12 units for a flick of at least 550 units per second. A 20% change in four-finger pinch scale counts as 48 units. Pulling back more than 8 units from peak travel cancels. Use the shared spatial spring for the desktop and window return. With **Reduce Motion**, keep the cue still and show the active color at the distance threshold.
 
-Offer independent controls and short demonstrations in **Input Devices → Touchpad → Gestures**. Keep the directions stable with either scroll preference. Leave locked sessions, active grabs, inhibited shortcuts and ordinary application zoom alone.
+Offer independent controls and short demonstrations in **Input Devices → Touchpad → Gestures**. Label pinch and spread **Thumb + 3 fingers**. Show a wider, angled thumb below three fingertips, including when Reduce Motion is on. Keep the directions stable with either scroll preference. Leave locked sessions, active grabs, inhibited shortcuts and ordinary application zoom alone.
 
-**Acceptance.** With a tiled pair, move through all four levels in both directions, stop halfway, then reverse. Confirm the pair and its focus survive. Repeat with Escape, the Dock menu, keyboard and wheel. Disable one direction and verify the others still work. Check a short flick with Reduce Motion and a four-finger pinch on a compatible device. Run `bash desktop/overview-gestures-test` and `bash desktop/input-devices-ui-test`.
+**Acceptance.** With a tiled pair, move through all four levels in both directions, stop halfway, then reverse. Confirm the pair and its focus survive. Repeat with Escape, the Dock menu, keyboard and wheel. Disable one direction and verify the others still work. Check a short flick with Reduce Motion. On a compatible touchpad, spread your thumb and three fingers, pinch to restore the pair, then pinch again for All Apps. Run `bash desktop/overview-gestures-test` and `bash desktop/input-devices-ui-test`.
 
 ## Drag-to-tile from the Dock and All Apps
 
