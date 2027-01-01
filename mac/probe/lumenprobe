@@ -35,7 +35,8 @@ probe_disk() (
 
 probe_report() {
     printf '\nLumenStep Mac startup check\n\n'
-    if tr '\000' '\n' < "$1/firmware/devicetree/base/compatible" 2>/dev/null | grep -Fxq apple,j316s; then
+    if [ -r "$1/firmware/devicetree/base/compatible" ] &&
+        tr '\000' '\n' < "$1/firmware/devicetree/base/compatible" 2>/dev/null | grep -Fxq apple,j316s; then
         echo 'MacBook Pro 16-inch, M1 Pro (apple,j316s)'
     else
         echo 'This is not the expected MacBook Pro (apple,j316s).'

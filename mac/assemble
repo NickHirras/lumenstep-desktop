@@ -8,9 +8,11 @@ kernel=${kernels[0]}
 version=${kernel#/boot/vmlinuz-}
 grep -qx CONFIG_ARM64_16K_PAGES=y "/boot/config-$version"
 install -m755 /src/probe/lumenprobe /etc/initramfs-tools/scripts/lumenprobe
+# Include a display for testing the exact USB image in a virtual machine.
+echo virtio_gpu >>/etc/initramfs-tools/modules
 mkinitramfs -o /tmp/probe "$version"
 lsinitramfs /tmp/probe >/out/contents.txt
-for item in scripts/lumenprobe scripts/init-top/asahi dwc3-apple.ko phy-apple-atc.ko uas.ko usb-storage.ko; do
+for item in virtio-gpu.ko scripts/lumenprobe scripts/init-top/asahi dwc3-apple.ko phy-apple-atc.ko uas.ko usb-storage.ko; do
     grep -Fq "$item" /out/contents.txt || { echo "Missing $item" >&2; exit 1; }
 done
 mkdir -p /out/EFI/BOOT

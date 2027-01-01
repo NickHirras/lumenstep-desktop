@@ -11,7 +11,7 @@ RUN mkdir -p /boot/lumenstep && \
 # Use the platform packages directly. The ubuntu-asahi metapackage installs
 # its own APT sources and refreshes desktop snaps during installation.
 RUN export DEBIAN_FRONTEND=noninteractive && \
-    apt-get update && apt-get -y install --no-install-recommends \
+    apt-get update -o APT::Update::Error-Mode=any && apt-get -y install --no-install-recommends \
         systemd-sysv systemd-timesyncd systemd-resolved sudo locales tzdata console-setup keyboard-configuration \
         bash-completion less nano curl iproute2 iputils-ping pciutils usbutils util-linux-extra \
         btrfs-progs dosfstools e2fsprogs zstd \

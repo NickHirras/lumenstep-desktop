@@ -23,7 +23,6 @@ modinfo -k "$version" asahi appledrm >/dev/null
 sed -i 's/^# *en_US.UTF-8 UTF-8/en_US.UTF-8 UTF-8/' /etc/locale.gen
 locale-gen
 update-locale LANG=en_US.UTF-8
-echo lumenstep >/etc/hostname
 echo 'lumenstep-first-start 1' >/var/lib/lumenstep-first-start/pending
 /usr/lib/lumenstep/first-start/helper armed
 systemctl enable greetd.service NetworkManager.service systemd-resolved.service
@@ -56,3 +55,7 @@ rm /tmp/initramfs.list
 rm -f /var/lib/dbus/machine-id /var/lib/systemd/random-seed
 : >/etc/machine-id
 ln -s /etc/machine-id /var/lib/dbus/machine-id
+rm -f /usr/sbin/policy-rc.d /etc/.resolv.conf.systemd-resolved.bak
+rm -f /etc/ssl/private/ssl-cert-snakeoil.key /etc/ssl/certs/ssl-cert-snakeoil.pem
+find /etc/ssl/certs -lname ssl-cert-snakeoil.pem -delete
+find /var/log -type f -delete
