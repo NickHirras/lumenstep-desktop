@@ -28,7 +28,7 @@ if not _RUNTIME.exists() and Path(__file__).parent == Path('/desktop'):
     _RUNTIME = Path('/opt/inference')
 
 _MIB = 1024 * 1024
-NOT_INSTALLED = 'Models can’t run on this computer yet. Install lumenstep-inference from Store, then try again.'
+NOT_INSTALLED = 'Models can’t run on this computer yet. Open System Settings → Actions & AI → On This Device to install what they need, then try again.'
 CONTEXT = 4096
 SAMPLE = 'Count from 1 to 20 in digits, separated by spaces.'
 SAMPLE_LIMIT = 32

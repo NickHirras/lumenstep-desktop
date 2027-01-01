@@ -45,6 +45,11 @@ def in_image():
     return found
 
 
+def words_of(path):
+    """What a build file says, without its comments."""
+    return set(re.sub(r'^\s*#.*$', '', (ROOT / path).read_text(encoding='utf-8'), flags=re.M).replace('\\', ' ').split())
+
+
 def imported(path):
     for node in ast.walk(ast.parse(path.read_text(encoding='utf-8'))):
         if isinstance(node, ast.Import):
@@ -54,6 +59,15 @@ def imported(path):
 
 
 class PackagedModules(unittest.TestCase):
+    def test_the_mac_image_has_what_the_desktop_recommends_of_its_own(self):
+        """It is built without recommendations, so what is missing there is missing on every Mac."""
+        wanted = set()
+        for line in (ROOT / 'login/recommends').read_text(encoding='utf-8').splitlines():
+            if line.startswith('desktop='):
+                wanted.update(re.findall(r'lumenstep-[a-z-]+', line))
+        self.assertIn('lumenstep-inference', wanted)
+        self.assertEqual(wanted - words_of('mac/rootfs/Containerfile'), set())
+
     def test_every_import_is_packaged(self):
         files = packaged()
         self.assertIn('shell.py', files)

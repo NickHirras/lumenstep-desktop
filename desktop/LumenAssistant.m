@@ -3393,13 +3393,17 @@ static NSAttributedString *assistantDiffText(NSString *diff, CGFloat scale) {
 }
 
 - (void)manageModels:(id)sender {
-    [(AssistantAppDelegate *)[NSApp delegate] openSettingsActions:sender];
+    (void)sender;
+    [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+        @"open_settings", @"op", @"models", @"tab", nil]];
 }
 
 - (void)mcpChipClicked:(id)sender {
     NSDictionary *prov = [self providerForID:dictStr([self currentThread], @"provider")];
-    if ([self chipManagesModels:prov] || dictBool([AssistantBrokerClient shared]->state, @"mcp_enabled")) {
+    if ([self chipManagesModels:prov]) {
         [self manageModels:sender];
+    } else if (dictBool([AssistantBrokerClient shared]->state, @"mcp_enabled")) {
+        [(AssistantAppDelegate *)[NSApp delegate] openSettingsActions:sender];
     } else if ([dictStr(prov, @"id") isEqual:@"local"]) {
         NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"On This Device"] autorelease];
         [[menu addItemWithTitle:@"Work with Open Apps & Windows" action:@selector(enableMCP:) keyEquivalent:@""] setTarget:self];
@@ -3419,6 +3423,13 @@ static NSAttributedString *assistantDiffText(NSString *diff, CGFloat scale) {
     NSString *pid = [providerIDs objectAtIndex:(NSUInteger)idx];
     NSDictionary *t = [self currentThread];
     if (!t) return;
+    if ([dictStr([self providerForID:pid], @"authState") isEqualToString:@"unavailable"]) {
+        // It has no model to answer with. Set one up, and leave the conversation with the agent it has.
+        NSUInteger current = [providerIDs indexOfObject:dictStr(t, @"provider")];
+        if (current != NSNotFound) [providerChoice selectItemAtIndex:(NSInteger)current];
+        [self manageModels:sender];
+        return;
+    }
     [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
         @"set_provider", @"op",
         dictStr(t, @"id"), @"thread_id",
@@ -4701,8 +4712,8 @@ static NSAttributedString *assistantDiffText(NSString *diff, CGFloat scale) {
             }
             LMBarButton *others = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
             [others setOutlined:YES];
-            [others setTarget:self];
-            [others setAction:@selector(manageModels:)];
+            [others setTarget:[NSApp delegate]];
+            [others setAction:@selector(openSettingsActions:)];
             [others configure:@"choices" label:@"Other Choices…" selected:NO palette:p];
             [others setToolTip:@"See every agent, and the models that run on this computer, in System Settings"];
             [others setFrame:NSMakeRect(bx, by, [others fittingSize].width, 30.0)];
@@ -4997,7 +5008,7 @@ static NSAttributedString *assistantDiffText(NSString *diff, CGFloat scale) {
         NSString *pid = [providerIDs objectAtIndex:i];
         NSDictionary *pr = [self providerForID:pid];
         NSString *auth = dictStr(pr, @"authState"), *note = nil;
-        if ([auth isEqualToString:@"unavailable"]) note = @"Set Up";
+        if ([auth isEqualToString:@"unavailable"]) note = @"Set Up…";
         else if ([auth isEqualToString:@"needs_login"]) note = @"Sign in";
         else if (!dictBool(pr, @"installed") || [auth isEqualToString:@"not_installed"]) note = @"Install";
         else note = usageMenuState(usageAgentNamed([self usage], pid), now);

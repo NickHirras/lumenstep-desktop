@@ -17,7 +17,7 @@ A smaller model downloads faster and uses less memory. A larger one usually give
 
 Press **Super+A**, open a new conversation, choose **On This Device** and check the model beside it. Try “Write a two-sentence invitation to a picnic.” After the download, these requests work offline. To use this provider for new conversations and writing tools, change **Default Assistant** in Settings. When several models are installed, **Default Local Model** picks one for new work. Older conversations keep their model.
 
-The desktop recommends the **lumenstep-inference** package. If you installed without recommendations, install it with `sudo apt install lumenstep-inference` from the LumenStep APT archive. No language model comes with the package. Preview has no model setup.
+The desktop recommends the **lumenstep-inference** package. If it is missing, the page shows **Open in Store** in place of the downloads. Install it there, or run `sudo apt install lumenstep-inference`. The downloads appear as soon as it is installed. No language model comes with the package. Preview has no model setup.
 
 ## Automatic chat titles
 

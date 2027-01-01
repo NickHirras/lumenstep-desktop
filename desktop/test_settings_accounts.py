@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import re
 import tempfile
+import time
 import unittest
 from unittest.mock import call, MagicMock, patch
 
@@ -77,6 +78,39 @@ class SettingsAccountsTest(unittest.TestCase):
             stub.dispatch(stub.channel, ['assistant.model', ['install', 'qwen3-4b']])
             stub.dispatch(stub.channel, ['assistant.defaultModel', 'qwen3-4b'])
             action.assert_not_called()
+
+    def test_the_software_for_models_opens_in_store_and_is_noticed_once_installed(self):
+        stub = self.stub()
+        with (tempfile.TemporaryDirectory() as home,
+              patch.dict(os.environ, HOME=home, LUMEN_PERSONAL='1', XDG_DATA_HOME=home),
+              patch.object(settings, 'PERSONAL', True),
+              patch.object(settings, 'DPKG_STATUS', home + '/status'),
+              patch.object(settings.local_runtime, 'status', return_value=dict(available=False)) as status):
+            stub.dispatch(stub.channel, ['assistant.model', ['runtime', '']])
+            stub.desktop.open.assert_called_once_with('Store', args=['-Package', 'lumenstep-inference'])
+            missing = dict(allowed=True, available=False)
+            stub._watch_packages(missing)
+            watch = stub.packages_watch
+            stub._watch_packages(missing)
+            self.assertIs(stub.packages_watch, watch)
+
+            def packages_change():
+                stub.publish.reset_mock()
+                with open(home + '/status-new', 'w') as file:
+                    file.write('x')
+                os.replace(home + '/status-new', home + '/status')
+                end = time.monotonic() + 3
+                while time.monotonic() < end and not stub.publish.called:
+                    settings.GLib.MainContext.default().iteration(False)
+                    time.sleep(.01)
+                return stub.publish.called
+
+            self.assertFalse(packages_change())   # another package
+            status.return_value = dict(available=True)
+            self.assertTrue(packages_change())
+            stub._watch_packages(dict(allowed=True, available=True))
+            self.assertIsNone(stub.packages_watch)
+            self.assertTrue(watch.is_cancelled())
 
     def test_notifications_use_sender_identity_and_preserve_external_changes(self):
         stub = self.stub()

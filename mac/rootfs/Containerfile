@@ -8,7 +8,8 @@ FROM localhost/lumen-mac-base
 RUN mkdir -p /boot/lumenstep && \
     echo 'TARGET=/boot/lumenstep/boot.bin' >/etc/default/update-m1n1
 
-# Use the platform packages directly. The ubuntu-asahi metapackage installs
+# Use the platform packages directly. Without recommendations, name what the
+# desktop needs, such as the runtime for models on this computer. The ubuntu-asahi metapackage installs
 # its own APT sources and refreshes desktop snaps during installation.
 # Only the checked package bundle may supply LumenStep during this build.
 COPY packages/ /tmp/lumenstep/
@@ -27,7 +28,7 @@ RUN export DEBIAN_FRONTEND=noninteractive && \
         alsa-ucm-conf-asahi asahi-audio speakersafetyd \
         libgl1-mesa-dri mesa-vulkan-drivers mesa-utils vulkan-tools \
         fonts-noto-core fonts-noto-color-emoji epiphany-browser \
-        lumenstep-branding lumenstep-desktop lumenstep-greeter lumenstep-first-start && \
+        lumenstep-branding lumenstep-desktop lumenstep-greeter lumenstep-first-start lumenstep-inference && \
     rm /etc/apt/sources.list.d/local.list && \
     mv /tmp/release.list /etc/apt/sources.list.d/lumenstep.list && \
     apt-get clean && rm -rf /var/lib/apt/lists/* /tmp/lumenstep

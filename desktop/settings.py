@@ -116,6 +116,10 @@ INPUT_TABS = dict(keyboard=0, mouse=1, touchpad=2, trackpad=2,
 ACTIONS_TABS = dict(permissions=1, models=2, recall=3, connections=4, usage=5)
 
 
+# dpkg replaces this file each time it finishes a step.
+DPKG_STATUS = '/var/lib/dpkg/status'
+
+
 def actions_tab(key):
     """The tab of Actions & AI that holds the setting with this key."""
     prefix = key.partition('.')[0]
@@ -362,6 +366,7 @@ def animate_gtk(animate):
 class Settings:
     error_dialog = None
     usage_shown = False   # the Usage tab of Actions & AI is in view
+    packages_watch = None
     usage_opening = False   # it was asked for, and the page has yet to ask for the agents, as it does when it opens
     unsaid = None   # what a window that just opened is told first, once it is known
     hibernation, hibernate_pending = {'supported': False, 'delay': 0}, False
@@ -1517,6 +1522,9 @@ class Settings:
                 self.firewall_page(False)
             if self.inputs:
                 self.inputs.load_app_shortcuts(self.inputs.values)
+            if self.packages_watch is not None:
+                self.packages_watch.cancel()
+                self.packages_watch = None
             self.revealed_serial = ''
             self.problem_draft = ''
             if self.usage_shown:
@@ -2260,6 +2268,8 @@ class Settings:
             return
         prefs = self.desktop.preferences
         state = power.shown_power_state(self.live, upower=self.upower)
+        models = local_models.snapshot()
+        self._watch_packages(models)
         about_data = dict(getattr(self, 'system_info', {}) or {})
         live_displays = self._about_displays()
         if about_data and live_displays and about_data.get('displays') != live_displays:
@@ -2296,7 +2306,7 @@ class Settings:
                     osk=osk_ctrl.snapshot() if osk_ctrl is not None else {},
                     autorotate=ar_ctrl.snapshot() if ar_ctrl is not None else {},
                     dictation=dictation.snapshot() if dictation is not None else {},
-                    localModels=local_models.snapshot(),
+                    localModels=models,
                     ambient=self.desktop.ambient.snapshot() if getattr(self.desktop, 'ambient', None) else {},
                     assistant=self.desktop.assistant.snapshot() if getattr(self.desktop, 'assistant', None) is not None else {},
                     mcp=self.desktop.mcp.snapshot() if getattr(self.desktop, 'mcp', None) is not None else {},
@@ -3674,6 +3684,23 @@ class Settings:
             after = [path for path in before if path != folder]
         self.edit('recent.excluded', after, {'recent.excluded': before})
 
+    def _watch_packages(self, models):
+        """While the software that runs models is missing, look for it whenever packages change."""
+        if not models['allowed'] or models['available'] or not self.channel:
+            if self.packages_watch is not None:
+                self.packages_watch.cancel()
+                self.packages_watch = None
+        elif self.packages_watch is None:
+            try:
+                self.packages_watch = Gio.File.new_for_path(DPKG_STATUS).monitor_file(Gio.FileMonitorFlags.NONE, None)
+            except GLib.Error:
+                return
+            self.packages_watch.connect('changed', self._packages_changed)
+
+    def _packages_changed(self, *_):
+        if local_models.local_runtime.status()['available']:
+            self._models_changed()   # the page drops this watch with what it shows next
+
     def _models_changed(self):
         # Worker callbacks may arrive after Settings has closed. Live Activities
         # and open conversations still need the new inventory.
@@ -3800,6 +3827,8 @@ class Settings:
                         # The UI never supplies a URL or command line.
                         subprocess.Popen(['xdg-open', 'https://ai.google.dev/gemma/terms'],
                                          start_new_session=True)
+                    elif command == 'runtime':
+                        self.desktop.open('Store', args=['-Package', local_models.PACKAGE])
                     else:
                         local_models.action(command, item_id, lambda: GLib.idle_add(self._models_changed))
             elif key == 'assistant.open':

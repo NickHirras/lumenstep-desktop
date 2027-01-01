@@ -1717,7 +1717,7 @@ class BrokerTests(Made):
         self.broker._dispatch_ui_op({'op': 'use_early_reset', 'agent': 'codex'})
         self.broker.show_usage(True)
         self.assertEqual([call[0] for call in store.method_calls], ['opened', 'check', 'early_reset', 'watch', 'opened'])
-        for tab, page in (('usage', 'usage'), ('../x', 'actions'), (None, 'actions')):
+        for tab, page in (('usage', 'usage'), ('models', 'models'), ('../x', 'actions'), (None, 'actions')):
             self.broker._dispatch_ui_op({'op': 'open_settings', 'tab': tab})
             self.assertEqual(self.shown.pop(), page)
         self.assertFalse(self.broker._on_battery())

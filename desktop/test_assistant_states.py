@@ -32,6 +32,10 @@ FAILED = TALK[:1] + [{'id': 'm3', 'role': 'assistant', 'provider': 'claude', 'te
 SCRIPT = '\n'.join(f'mv "notes/{n:02}.md" "notes/2026/{n:02}.md"' for n in range(1, 60))
 
 
+LOCAL = {'id': 'local', 'name': 'On This Device', 'protocol': 'inference', 'installed': False,
+         'authState': 'unavailable', 'models': []}
+
+
 def thread(**values) -> dict:
     return {'id': 't-1', 'numeric_id': 1, 'title': 'New Thread', 'provider': 'claude', 'mode': 'safe', 'messages': [],
             'starters': ['Summarize my open Editor notes', "Check today's Calendar and unread Mail"], **values}
@@ -68,8 +72,8 @@ def main(out: Path) -> None:
 
     threading.Thread(target=listen, daemon=True).start()
 
-    def show(active: dict, *others: dict, provider: dict = CLAUDE, pause: float = .5) -> None:
-        state = {'op': 'state', 'threads': [*others, active], 'active_thread_id': active['id'], 'providers': [provider],
+    def show(active: dict, *others: dict, provider: dict = CLAUDE, also: list = [], pause: float = .5) -> None:
+        state = {'op': 'state', 'threads': [*others, active], 'active_thread_id': active['id'], 'providers': [provider, *also],
                  'raise_window': False, 'mcp_enabled': True, 'auto_remove_worktrees': True}
         broker.sendall(json.dumps(state).encode() + b'\n')
         time.sleep(pause)
@@ -133,6 +137,18 @@ def main(out: Path) -> None:
     assert heard[-1] == {'op': 'open_settings'}, heard[-1]
     show(thread())
     both('ready')
+
+    # On This Device has no model yet: choosing it leads to where one is set up, and the agent stays.
+    show(thread(), also=[LOCAL])
+    click('Claude Code')
+    both('local-set-up')
+    for key in ('Down', 'Return'):
+        subprocess.run(['wtype', '-k', key], check=True)
+        time.sleep(.4)
+    assert heard[-1] == {'op': 'open_settings', 'tab': 'models'}, heard[-1]
+    assert not [op for op in heard if op.get('op') == 'set_provider'], heard
+    screen('local-after')
+    frame('Claude Code')
 
     # A question shows everything, and its buttons come after all of it.
     show(asking('Bash', {'command': 'git log --oneline -20', 'description': 'Look at recent changes'}))

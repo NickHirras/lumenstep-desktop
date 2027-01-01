@@ -5317,7 +5317,7 @@ class AssistantBroker(CheckpointActions, LinkActions, StepActions):
             self.refresh_providers()
             self._broadcast_state()
         elif op == 'open_settings':
-            page = 'usage' if msg.get('tab') == 'usage' else 'actions'
+            page = msg.get('tab') if msg.get('tab') in ('usage', 'models') else 'actions'
             if self.desktop is not None and getattr(self.desktop, 'settings', None) is not None:
                 if GLib is not None:
                     GLib.idle_add(lambda: (self.desktop.settings.show(page), False)[1])

@@ -4755,10 +4755,12 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
     if (!v && d && [d->key isEqual:@"continuity.nearby"]) {
         v=[controls objectForKey:@"continuity.scan"] ?: [controls objectForKey:@"continuity.enabled"];
     }
-    if (!v && d && ([d->key isEqual:@"assistant.models"] || [d->key isEqual:@"assistant.defaultModel"] || [d->key isEqual:@"assistant.services"])) {
+    if (!v && d && ([d->key isEqual:@"assistant.models"] || [d->key isEqual:@"assistant.defaultModel"] || [d->key isEqual:@"localPerformance"] ||
+            [d->key isEqual:@"assistant.services"])) {
         BOOL models=![d->key isEqual:@"assistant.services"];
         NSDictionary *info=field(state,@"localModels");
-        for (NSDictionary *item in field(info,models ? @"models" : @"services")) {
+        if (models) v=[controls objectForKey:@"model.runtime"];
+        if (!v) for (NSDictionary *item in field(info,models ? @"models" : @"services")) {
             NSButton *button=[controls objectForKey:[@"model." stringByAppendingString:text(item,@"id")]];
             if (![button isEnabled]) continue;
             if (!v) v=button;
@@ -5822,7 +5824,7 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
         if (!number(info,@"allowed")) return;
         NSString *itemID=[key substringFromIndex:[key rangeOfString:@"."].location+1];
         BOOL secondary=[key hasPrefix:@"modelAlt."];
-        if ([itemID isEqual:@"unload"] || [itemID isEqual:@"terms"]) {
+        if ([itemID isEqual:@"unload"] || [itemID isEqual:@"terms"] || [itemID isEqual:@"runtime"]) {
             NSString *instance=[itemID isEqual:@"unload"] ? text(info,@"instance") : @"";
             [self send:@"assistant.model" value:[NSArray arrayWithObjects:itemID,instance,nil]];
             return;
@@ -8688,7 +8690,7 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
         if ([benchmarks isKindOfClass:[NSArray class]] && [benchmarks count]) {
             for (id result in benchmarks)
                 if ([result isKindOfClass:[NSString class]] && [result length]) [self help:result];
-        } else if (installed) [self help:@"No measurements available yet. Choose Optimize to compare processors."];
+        } else if (installed && available) [self help:@"No measurements available yet. Choose Optimize to compare processors."];
     }
     if (working) {
         LMProgress *bar=[controls objectForKey:@"modelProgress"];
@@ -8697,6 +8699,17 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
         [bar setCompleted:progress total:100 label:text(model,@"name")];
         [form addRow:nil controls:[NSArray arrayWithObject:bar]]->height=LMSizeProgressHeight;
     }
+}
+- (void)localPerformanceRow:(NSDictionary *)info {
+    NSArray *performanceIDs=words(@"automatic|performance|balanced|battery|gpu-free");
+    NSArray *performanceNames=words(@"Automatic|Best Performance|Balanced|Best Battery Life|Keep GPU Free");
+    NSUInteger performanceIndex=[performanceIDs indexOfObject:text(info,@"performance")];
+    NSArray *guides=words(@"Adapts to power, memory and graphics use.|Favors faster replies once loaded. Battery Saver still favors the CPU.|Favors lower graphics memory use when response times are close.|Favors the CPU to avoid waking graphics hardware.|Uses only the CPU for local requests.");
+    NSPopUpButton *performance=[self choice:@"Local Model Performance"
+        detail:[guides objectAtIndex:performanceIndex==NSNotFound ? 0 : performanceIndex]
+           key:@"localPerformance"
+         items:performanceNames index:performanceIndex==NSNotFound ? 0 : (int)performanceIndex];
+    for (NSUInteger i=0;i<[performanceIDs count];i++) [[performance itemAtIndex:i] setRepresentedObject:[performanceIDs objectAtIndex:i]];
 }
 - (void)localModelsPage:(NSDictionary *)info {
     if (!info) return;
@@ -8707,17 +8720,13 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
     }
     BOOL available=number(info,@"available"), busy=number(info,@"busy"), hasTerms=NO;
     NSString *loaded=text(info,@"loaded");
-    [self help:available ? @"Download models from Hugging Face for this account, then choose On This Device in Assistant. SmolVLM supports pictures as well as text."
-        : @"Models that run on this computer aren’t installed. Install lumenstep-inference from Store."];
-    NSArray *performanceIDs=words(@"automatic|performance|balanced|battery|gpu-free");
-    NSArray *performanceNames=words(@"Automatic|Best Performance|Balanced|Best Battery Life|Keep GPU Free");
-    NSUInteger performanceIndex=[performanceIDs indexOfObject:text(info,@"performance")];
-    NSArray *guides=words(@"Adapts to power, memory and graphics use.|Favors faster replies once loaded. Battery Saver still favors the CPU.|Favors lower graphics memory use when response times are close.|Favors the CPU to avoid waking graphics hardware.|Uses only the CPU for local requests.");
-    NSPopUpButton *performance=[self choice:@"Local Model Performance"
-        detail:[guides objectAtIndex:performanceIndex==NSNotFound ? 0 : performanceIndex]
-           key:@"localPerformance"
-         items:performanceNames index:performanceIndex==NSNotFound ? 0 : (int)performanceIndex];
-    for (NSUInteger i=0;i<[performanceIDs count];i++) [[performance itemAtIndex:i] setRepresentedObject:[performanceIDs objectAtIndex:i]];
+    if (!available) {
+        [self help:@"A model can answer on this computer, without an online service. The software that runs models isn’t installed yet. Install it from Store, then come back here to download a model."];
+        [self buttons:[NSArray arrayWithObject:[self button:@"Open in Store" key:@"model.runtime"]]];
+    } else {
+        [self help:@"Download models from Hugging Face for this account, then choose On This Device in Assistant. SmolVLM supports pictures as well as text."];
+        [self localPerformanceRow:info];
+    }
     NSMutableArray *models=[NSMutableArray array];
     for (NSDictionary *item in field(info,@"models"))
         if (number(item,@"installed") && !number(item,@"companion")) [models addObject:item];
@@ -8743,6 +8752,8 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
             [companions addObject:model];
             continue;
         }
+        // Without the software, only what is already downloaded has anything to do: it can be removed.
+        if (!available && !number(model,@"installed") && !number(model,@"partial")) continue;
         hasTerms|=[text(model,@"terms") length]>0;
         [self localModelRow:model info:info];
     }

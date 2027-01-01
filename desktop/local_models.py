@@ -70,6 +70,7 @@ CATALOG = {
         projector=Artifact('SmolVLM image projector', _SMOLVLM + 'mmproj-SmolVLM-500M-Instruct-Q8_0.gguf',
                            108783360, 'd1eb8b6b23979205fdf63703ed10f788131a3f812c7b1f72e0119d5d81295150')),
 }
+PACKAGE = 'lumenstep-inference'   # what Store installs to run any of them
 SERVICES = {
     'ollama': ('Ollama', 11434),
     'snap-gemma3': ('Gemma 3 (Snap)', 8328),
