@@ -35,3 +35,7 @@ podman run --rm --init --network=none --cpus=4 \
             python3 -Bu /desktop/test_folio_ui.py /out/LumenSettings.app /work/build/Lumen.theme /out 2>&1 | tee /out/log
     '
 if grep -Eiq 'exception|unrecognized selector' "$out/log"; then echo 'System Settings reported an error' >&2; exit 1; fi
+
+echo "=== Studio generation, palettes, versions and try-on ==="
+ROW_NOTES_APP="$out" LUMEN_TEST_IMAGE="$image" LUMEN_TEST_SCRIPT=test_folio_studio_ui.py \
+    LUMEN_TEST_NAME=folio-studio-ui bash desktop/row-notes-ui-test

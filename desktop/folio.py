@@ -2,6 +2,7 @@
 """Folio documents. Only the local editor may reference a file on disk."""
 from __future__ import annotations
 
+from copy import deepcopy
 import hashlib
 import io
 import json
@@ -15,6 +16,7 @@ import zipfile
 import zlib
 
 SCHEMES = ('light', 'dark')
+PALETTE_STYLES = ('faithful', 'soft', 'expressive', 'contrast')
 WALLPAPERS = ('Dusk', 'Dawn', 'Aurora', 'Dunes', 'Fjord', 'Canopy', 'Prism', 'Obsidian')
 MAX_IMAGE = 32 * 1024 * 1024
 MAX_MANIFEST = 16384
@@ -430,18 +432,83 @@ class Store:
         finally:
             temp.unlink(missing_ok=True)
 
-    def picture(self, path):
-        from PIL import Image
-        image = _decode(_read(path, MAX_IMAGE), local=True)
-        image.thumbnail((96, 96))
-        swatches = image.quantize(colors=12, dither=Image.Dither.NONE).convert('RGB').getcolors()
-        # Favor large areas of color, discount near-black and near-white pixels.
-        points = [(n, *_oklch(rgb)) for n, rgb in swatches]
-        _, _, chroma, hue = max(points, key=lambda p: math.sqrt(p[0]) * p[2] * p[1] * (1 - p[1]))
-        c = min(.16, chroma)
-        art = str(Path(path).absolute())
-        return dict(light=_variant(art, _hex(.49, c, hue), _hex(.965, c / 8, hue), _hex(.22, c / 4, hue)),
-                    dark=_variant(art, _hex(.81, c, hue), _hex(.225, c / 6, hue), _hex(.965, c / 8, hue)))
+    def picture(self, path, dark_path=None, style='faithful'):
+        if style not in PALETTE_STYLES:
+            raise ValueError('Choose a palette treatment.')
+        light = str(Path(path).absolute())
+        dark = light if dark_path is None else str(Path(dark_path).absolute())
+        sources = _palette_sources((light, dark))
+        return {mode: _variant(art, **_palette(mode, style, *sources[art]))
+                for mode, art in zip(SCHEMES, (light, dark))}
+
+    def palettes(self, pack):
+        """Offer palette edits to the current draft without writing to the collection."""
+        artwork = [pack[mode]['wallpaper'] for mode in SCHEMES]
+        sources = _palette_sources(artwork)
+        choices = []
+        for style in PALETTE_STYLES:
+            choice = deepcopy(pack)
+            for mode, art in zip(SCHEMES, artwork):
+                choice[mode].update(_palette(mode, style, *sources[art]))
+            choices.append(choice)
+        return choices
+
+
+def _palette_sources(artwork):
+    return {art: _sample_colors(art) for art in dict.fromkeys(artwork)}
+
+
+def _sample_colors(art):
+    from PIL import Image
+
+    if art in WALLPAPERS:
+        from art import wallpaper
+        data = io.BytesIO()
+        wallpaper(96, 60, art).write_to_png(data)
+        image = _decode(data.getvalue())
+    else:
+        image = _decode(_read(art, MAX_IMAGE), local=True)
+    image.thumbnail((96, 96))
+    swatches = image.quantize(colors=12, dither=Image.Dither.NONE).convert('RGB').getcolors()
+    # Favor broad areas of useful color and discount near-black and near-white.
+    points = []
+    for count, rgb in swatches:
+        light, chroma, hue = _oklch(rgb)
+        points.append((math.sqrt(count) * chroma * light * (1 - light), chroma, hue, count))
+    _, chroma, hue, _ = max(points)
+    if chroma < .008:
+        return (0, 0), (0, 0)
+    # A second hue needs enough presence in the image and actual hue separation.
+    min_area = image.width * image.height * .03
+    secondary = max(((score, c, h) for score, c, h, count in points if count >= min_area
+                     and c >= .035 and abs(math.remainder(h - hue, math.tau)) >= math.pi / 6),
+                    default=None)
+    accent = secondary[1:] if secondary else (chroma, hue + math.pi / 6)
+    return (chroma, hue), accent
+
+
+def _palette(mode, style, dominant, alternate):
+    chroma, hue = dominant
+    dark = mode == 'dark'
+    c = min(.16, chroma)
+    if style == 'faithful':
+        accent_l, paper_l, ink_l = (.81, .225, .965) if dark else (.49, .965, .22)
+        accent_c, paper_c, ink_c = c, c / (6 if dark else 8), c / (8 if dark else 4)
+        accent_h = hue
+    elif style == 'soft':
+        accent_l, paper_l, ink_l = (.74, .27, .91) if dark else (.51, .945, .29)
+        accent_c, paper_c, ink_c = min(.065, c * .5), c / 11, c / 10
+        accent_h = hue
+    elif style == 'expressive':
+        accent_l, paper_l, ink_l = (.83, .25, .965) if dark else (.47, .96, .24)
+        alt_c, accent_h = alternate
+        accent_c, paper_c, ink_c = min(.21, alt_c * 1.4), c / 3.5, c / 2.5
+    else:  # Contrast keeps the field nearly neutral and gives type the widest tonal range.
+        accent_l, paper_l, ink_l = (.88, .155, .99) if dark else (.41, .99, .145)
+        accent_c, paper_c, ink_c = min(.14, c), c / 24, c / 32
+        accent_h = hue
+    return dict(accent=_hex(accent_l, accent_c, accent_h), surface=_hex(paper_l, paper_c, hue),
+                ink=_hex(ink_l, ink_c, hue))
 
 
 # Oklab matrices by Björn Ottosson. Keep the sampled hue while changing lightness.

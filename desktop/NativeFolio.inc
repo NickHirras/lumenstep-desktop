@@ -9,6 +9,15 @@
 }
 - (void)editFolio:(NSDictionary *)pack source:(NSString *)path {
     [accentPanel close];
+    if (studioUsed) [self send:@"folio.dismiss" value:@""];
+    studioUsed=studioConsent=studioKeeping=NO; studioImages=YES;
+    studioMode=studioModel=versionIndex=0;
+    [studioPrompt release]; studioPrompt=nil;
+    [studioIdeas release]; studioIdeas=nil;
+    [studioLocks release]; studioLocks=nil;
+    [versions release]; versions=nil;
+    [lastEdit release]; lastEdit=nil;
+    studioRevision=number(state,@"studioRevision");
     folioPage=0;
     folioSharing=folioPermission=NO;
     [folioEdit autorelease]; folioEdit=[pack mutableCopy];
@@ -43,6 +52,7 @@
         FolioSample *sample=field(controls,[@"folio.sample." stringByAppendingString:side]);
         [sample show:target label:folioDark ? @"Dark" : @"Light" scale:scale rtl:rtl];
     }
+    [self studioRecord:[side stringByAppendingString:key]];
 }
 - (void)folioField:(NSString *)name key:(NSString *)key data:(NSDictionary *)data {
     LMLabeledField *t=(LMLabeledField *)[self input:text(data,key) key:[@"folio.field." stringByAppendingString:key]];
@@ -121,7 +131,7 @@
         for (NSString *wall in walls) [names addObject:wallpaperDisplayTitle(wall)];
         [self choice:@"Wallpaper" key:@"folio.wallpaper" items:names index:[walls indexOfObject:text(v,@"wallpaper")]];
         [self buttons:[NSArray arrayWithObjects:[self button:@"Choose Picture…" key:@"folio.art"],
-            [self button:@"Reset Crop" key:@"folio.reset"],nil]];
+            [self button:@"Swap Pictures" key:@"folio.swap"],[self button:@"Reset Crop" key:@"folio.reset"],nil]];
         [self help:@"Click the picture to center the crop on a detail, or adjust its position below."];
         [self folioSlider:@"Zoom" key:@"zoom" data:v min:100 max:300];
         [self folioSlider:@"From left" key:@"x" data:v min:0 max:100];
@@ -153,6 +163,12 @@
         [self button:active ? @"Save & Apply" : @"Save Folio" key:@"folio.save"],nil]];
 }
 - (void)syncFolio {
+    if (studioRevision!=number(state,@"studioRevision")) {
+        studioRevision=number(state,@"studioRevision");
+        if (studioMode && [field(state,@"studioResults") count]) {
+            [studioIdeas release]; studioIdeas=[field(state,@"studioResults") copy];
+        }
+    }
     if (folioRevision!=number(state,@"folioRevision")) {
         folioRevision=number(state,@"folioRevision");
         if ([field(state,@"folioDraft") count] && ![text(state,@"folioMessage") length]) [self editFolio:field(state,@"folioDraft") source:text(state,@"folioImport")];
@@ -197,7 +213,7 @@
         LMPreferenceRow *head=[form addRow:@"Folio" controls:[NSArray arrayWithObject:undo]];
         head->size=LMTypeHeadingSize; head->bold=head->hugControls=head->ungrouped=YES; head->gap=LMSpace1;
         [self buttons:[NSArray arrayWithObjects:[self button:@"Create Folio…" key:@"folio.create"],
-            [self button:@"From Picture…" key:@"folio.picture"],[self button:@"Install…" key:@"folio.preview"],nil]];
+            [self button:@"Imagine…" key:@"folio.start"],[self button:@"From Pictures…" key:@"folio.picture"],[self button:@"Install…" key:@"folio.preview"],nil]];
         FolioGrid *gallery=field(controls,@"folio.grid") ?: [[[FolioGrid alloc] initWithFrame:NSZeroRect] autorelease];
         [nextControls setObject:gallery forKey:@"folio.grid"];
         NSMutableArray *tiles=[NSMutableArray array];
@@ -241,6 +257,7 @@
         BOOL editing=folioEdit && !folioImport;
         [sample editor:editing ? self : nil selected:editing && (folioDark==[side isEqual:@"dark"]) crop:editing && folioPage==1];
         [sample show:field(pack,side) label:[side capitalizedString] scale:scale rtl:rtl];
+        [sample setDeveloping:[text(state,@"studioBusy") length]>0];
         [samples addObject:sample];
     }
     LMPreferenceRow *r=[self tiles:samples height:LMSizeMessageRow*2+ceil(LMTypeHeadingSize*scale*2)];
@@ -259,7 +276,10 @@
         }
         [self buttons:[NSArray arrayWithObjects:[self button:@"Cancel" key:@"folio.cancel"],
             [self button:@"Install" key:@"folio.install"],nil]];
-    } else [self folioEditor];
+    } else {
+        [self studioTools];
+        if (!studioMode) [self folioEditor];
+    }
     [self help:text(state,@"folioMessage")];
 }
 - (void)folioAction:(NSString *)key control:(NSControl *)sender {
@@ -267,11 +287,13 @@
     NSString *k=[key pathExtension];
     if ([key hasPrefix:@"folio.field."]) return;
     if ([k isEqual:@"undo"]) { [self send:key value:@""]; return; }
-    if ([k isEqual:@"create"]) {
+    if (folioEdit && !folioImport && [self studioCommand:key sender:sender]) return;
+    if ([k isEqual:@"create"] || [k isEqual:@"start"]) {
         [self editFolio:pack source:nil];
         if (!number(pack,@"builtin")) [folioEdit setObject:text(pack,@"id") forKey:@"source"];
         [folioEdit removeObjectForKey:@"id"];
         for (NSString *fieldName in words(@"name|author|description")) [folioEdit setObject:@"" forKey:fieldName];
+        if ([k isEqual:@"start"]) { [self studioCommand:@"folio.describe" sender:nil]; [form scrollPoint:NSZeroPoint]; return; }
         [self render]; [form scrollPoint:NSZeroPoint]; [self focusControl:field(controls,@"folio.field.name")];
         return;
     }
@@ -305,9 +327,11 @@
         return;
     }
     if ([k isEqual:@"install"]) { [self send:key value:folioImport]; return; }
-    if ([k isEqual:@"save"]) {
+    if ([k isEqual:@"save"] || [k isEqual:@"try"]) {
         NSMutableDictionary *copy=[[pack mutableCopy] autorelease];
         [copy removeObjectForKey:@"builtin"];
+        if ([self folioTryIsActive] && ![[text(copy,@"name") stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] length])
+            [copy setObject:@"Untitled Folio" forKey:@"name"];
         for (NSString *side in words(@"light|dark")) {
             NSMutableDictionary *variant=[[field(pack,side) mutableCopy] autorelease];
             [variant removeObjectForKey:@"preview"];
@@ -355,12 +379,13 @@
     if ([words(@"preview|picture|art") containsObject:k]) {
         NSOpenPanel *panel=[NSOpenPanel openPanel];
         BOOL archive=[k isEqual:@"preview"];
-        [panel setTitle:archive ? @"Preview Folio" : @"Choose Picture"];
-        [panel setAllowsMultipleSelection:NO]; [panel setCanChooseDirectories:NO]; [panel setCanChooseFiles:YES];
+        [panel setTitle:archive ? @"Preview Folio" : [k isEqual:@"picture"] ? @"Choose One Picture or a Light and Dark Pair" : @"Choose Picture"];
+        [panel setAllowsMultipleSelection:[k isEqual:@"picture"]]; [panel setCanChooseDirectories:NO]; [panel setCanChooseFiles:YES];
         [panel setNameFieldStringValue:@""];
         NSArray *types=archive ? words(@"lumenfolio") : words(@"png|jpg|jpeg|webp");
         if ([panel runModalForDirectory:NSHomeDirectory() file:nil types:types relativeToWindow:[self window]]!=NSOKButton) return;
         NSString *path=[[panel filenames] firstObject];
+        if ([k isEqual:@"picture"]) { [self send:key value:[panel filenames]]; return; }
         if (![k isEqual:@"art"]) { [self send:key value:path]; return; }
         [self folioUpdate:@"wallpaper" value:path];
     } else if ([k isEqual:@"edit"] || [k isEqual:@"duplicate"]) {

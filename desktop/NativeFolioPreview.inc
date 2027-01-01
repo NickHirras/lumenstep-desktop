@@ -29,12 +29,13 @@ static NSFont *folioFont(NSDictionary *style, NSString *key, CGFloat size, BOOL 
     NSDictionary *style;
     NSString *label;
     SettingsView *owner;
-    BOOL selected, cropping, cover;
+    BOOL selected, cropping, cover, developing;
     LMSpring split;
-    NSTimeInterval nextFrame;
+    NSTimeInterval nextFrame, developingSince;
 }
 - (void)show:(NSDictionary *)variant label:(NSString *)title scale:(CGFloat)s rtl:(BOOL)mirror;
 - (void)editor:(SettingsView *)view selected:(BOOL)active crop:(BOOL)crop;
+- (void)setDeveloping:(BOOL)flag;
 - (void)makeCover;
 - (void)setHovered:(BOOL)flag;
 @end
@@ -74,6 +75,12 @@ static NSFont *folioFont(NSDictionary *style, NSString *key, CGFloat size, BOOL 
     if (cropping && !NSPointInRect(p,art)) return;
     [owner editFolioDark:[label isEqual:@"Dark"] focus:cropping ?
         NSMakePoint((p.x-NSMinX(art))/NSWidth(art),(p.y-NSMinY(art))/NSHeight(art)) : NSMakePoint(-1,-1)];
+}
+- (void)setDeveloping:(BOOL)flag {
+    if (developing==flag) return;
+    developing=flag;
+    developingSince=flag ? LMMotionNow() : 0;
+    [self setNeedsDisplay:YES];
 }
 - (void)makeCover { cover=YES; }
 - (void)setHovered:(BOOL)flag {
@@ -117,6 +124,34 @@ static NSFont *folioFont(NSDictionary *style, NSString *key, CGFloat size, BOOL 
         folioPlate(NSMakeRect(NSMinX(dock)+(i+.5)*step-edge/2,NSMidY(dock)-edge/2,edge,edge),tile,edge*.25);
     }
 }
+- (void)drawDevelopingSwatches:(NSRect)b phase:(CGFloat)phase
+                        paper:(NSColor *)paper ink:(NSColor *)ink accent:(NSColor *)accent {
+    CGFloat swatch=MIN(LMSpace4,NSWidth(b)/10);
+    CGFloat gap=LMSpace1;
+    NSRect tray=LMLogicalRect(b,NSMakeRect(NSWidth(b)-3*swatch-5*gap,
+        NSHeight(b)*.73,3*swatch+4*gap,swatch+2*gap),rtl);
+    folioPlate(tray,paper,NSHeight(tray)/2);
+    NSArray *colors=[NSArray arrayWithObjects:accent,paper,ink,nil];
+    for (NSUInteger i=0;i<[colors count];i++) {
+        NSColor *color=[colors objectAtIndex:i];
+        CGFloat x=NSMinX(tray)+gap+(swatch+gap)*(rtl ? 2-i : i);
+        CGFloat y=NSMinY(tray)+gap;
+        folioPlate(NSMakeRect(x,y,swatch,swatch),[ink colorWithAlphaComponent:LMOpacityPressed],swatch/2);
+        folioPlate(NSInsetRect(NSMakeRect(x,y,swatch,swatch),1,1),color,swatch/2-1);
+        if (phase<0) continue;
+        // Three staggered trails converge without moving the swatches.
+        for (NSUInteger j=0;j<3;j++) {
+            CGFloat t=fmod(phase+i*.12+j*.075,1);
+            CGFloat fade=sin(M_PI*t);
+            CGFloat drift=(1-t)*(2-t);
+            CGFloat px=x+swatch/2+(rtl ? 1 : -1)*NSWidth(b)*.20*drift;
+            CGFloat py=y+swatch/2+NSHeight(b)*.08*fade+(j-1.0)*swatch*drift;
+            CGFloat radius=MAX(1,swatch*.18*fade);
+            folioPlate(NSMakeRect(px-radius,py-radius,2*radius,2*radius),
+                [color colorWithAlphaComponent:.85*fade],radius);
+        }
+    }
+}
 - (void)drawRect:(NSRect)dirty {
     NSRect b=[self bounds];
     LMAppearance mode=LMAppearanceDefault();
@@ -138,13 +173,15 @@ static NSFont *folioFont(NSDictionary *style, NSString *key, CGFloat size, BOOL 
     if (cover && mode.dark) {
         if (split.end && LMReducedMotion()) LMSpringTarget(&split,split.destination,LMMotionNow(),YES);
         if (LMSpringAdvance(&split,LMMotionNow())) LMRequestFrame(self,&nextFrame);
-        CGFloat middle=NSMidX(b)+split.value*.08*NSWidth(b);
-        top=NSMakePoint(middle+.125*NSHeight(b),0);
-        bottom=NSMakePoint(middle-.125*NSHeight(b),NSHeight(b));
+        CGFloat direction=rtl ? -1 : 1;
+        CGFloat middle=NSMidX(b)+direction*split.value*.08*NSWidth(b);
+        top=NSMakePoint(middle+direction*.125*NSHeight(b),0);
+        bottom=NSMakePoint(middle-direction*.125*NSHeight(b),NSHeight(b));
+        CGFloat edge=rtl ? NSMinX(b) : NSMaxX(b);
         NSBezierPath *half=[NSBezierPath bezierPath];
         [half moveToPoint:top]; [half lineToPoint:bottom];
-        [half lineToPoint:NSMakePoint(NSMaxX(b),NSMaxY(b))];
-        [half lineToPoint:NSMakePoint(NSMaxX(b),0)]; [half closePath];
+        [half lineToPoint:NSMakePoint(edge,NSMaxY(b))];
+        [half lineToPoint:NSMakePoint(edge,0)]; [half closePath];
         [half addClip];
     }
     [(cropping ? LMRawColor(palette.windowBg) : accent) setFill]; NSRectFill(b);
@@ -161,6 +198,21 @@ static NSFont *folioFont(NSDictionary *style, NSString *key, CGFloat size, BOOL 
         return;
     }
 
+    CGFloat phase=-1;
+    if (developing && !LMReducedMotion() && [self window] && ![self isHiddenOrHasHiddenAncestor]) {
+        NSTimeInterval period=4*LMMotionWallpaperReveal.milliseconds/1000.0;
+        phase=fmod((LMMotionNow()-developingSince)/period,1);
+        CGFloat width=NSWidth(b);
+        CGFloat direction=rtl ? -1 : 1;
+        CGFloat center=NSMidX(b)+direction*(phase-.5)*width*1.7;
+        NSColor *clear=[[NSColor whiteColor] colorWithAlphaComponent:0];
+        NSColor *light=[[NSColor whiteColor] colorWithAlphaComponent:.24];
+        NSGradient *sweep=[[[NSGradient alloc] initWithColors:
+            [NSArray arrayWithObjects:clear,light,clear,nil]] autorelease];
+        [sweep drawFromPoint:NSMakePoint(center-width*.16,NSMidY(b)-NSHeight(b)*.05)
+                     toPoint:NSMakePoint(center+width*.16,NSMidY(b)+NSHeight(b)*.05) options:0];
+        LMRequestFrame(self,&nextFrame);
+    }
     // A miniature menu bar, document window and Dock. Keep the background
     // unobstructed while placing the picture's focal point.
     NSFont *font=folioFont(style,@"heading",LMTypeHeadingSize*textScale,YES);
@@ -208,6 +260,8 @@ static NSFont *folioFont(NSDictionary *style, NSString *key, CGFloat size, BOOL 
             NSMidY(b)-height/2-LMSpace2,
         cropping ? MIN(width,ceil([font widthOfString:label])+2*LMSpace3) : width,height);
     if (cropping) card=LMLogicalRect(b,card,rtl);
+    if (developing && !cropping && NSWidth(b)>=3*LMSpace4+5*LMSpace1)
+        [self drawDevelopingSwatches:b phase:phase paper:paper ink:ink accent:accent];
     [NSGraphicsContext saveGraphicsState];
     NSShadow *shadow=[[[NSShadow alloc] init] autorelease];
     [shadow setShadowOffset:NSMakeSize(0,-LMSpace1)]; [shadow setShadowBlurRadius:LMSpace3]; [shadow set];
@@ -259,4 +313,101 @@ static NSFont *folioFont(NSDictionary *style, NSString *key, CGFloat size, BOOL 
     [night show:field(pack,@"dark") label:@"Dark" scale:s rtl:mirror];
 }
 - (void)setHovered:(BOOL)flag { [night setHovered:flag]; }
+@end
+
+// Version tiles reuse the same artwork, hit target and focus behavior as
+// Settings options. The check is the selection mark, independent of focus.
+@interface FolioVersion : SettingsOption {
+    FolioCover *miniature;
+    BOOL versionSelected, mirrored;
+}
+- (void)show:(NSDictionary *)pack label:(NSString *)label selected:(BOOL)selected
+       scale:(CGFloat)scale rtl:(BOOL)rtl;
+@end
+
+@implementation FolioVersion
+- (id)initWithFrame:(NSRect)frame {
+    if ((self=[super initWithFrame:frame])) {
+        [self setFocusRingType:NSFocusRingTypeNone];
+        miniature=[[[FolioCover alloc] initWithFrame:NSZeroRect] autorelease];
+        [self addSubview:miniature];
+    }
+    return self;
+}
+- (void)layoutMiniature {
+    NSRect b=NSInsetRect([self bounds],LMSpace2,LMSpace2);
+    b.size.width=MAX(0,NSWidth(b));
+    b.size.height=MAX(0,NSHeight(b)-ceil([[self font] defaultLineHeightForFont])-LMSpace2);
+    [miniature setFrame:b];
+}
+- (void)resizeSubviewsWithOldSize:(NSSize)oldSize {
+    [super resizeSubviewsWithOldSize:oldSize];
+    [self layoutMiniature];
+}
+- (void)show:(NSDictionary *)pack label:(NSString *)title selected:(BOOL)selected
+       scale:(CGFloat)scale rtl:(BOOL)mirror {
+    versionSelected=selected;
+    mirrored=mirror;
+    [self setFont:LMFont(LMTypeCaptionSize*MAX(1,scale),YES)];
+    [self setTitle:title ?: @""];
+    [self setToolTip:title];
+    [miniature show:pack scale:scale rtl:mirror];
+    [self layoutMiniature];
+    [self setNeedsDisplay:YES];
+}
+- (NSString *)accessibilityLabel {
+    return versionSelected ? [[self title] stringByAppendingString:@", selected"] : [self title];
+}
+- (BOOL)becomeFirstResponder {
+    BOOL accepted=[super becomeFirstResponder];
+    [self setNeedsDisplay:YES];
+    return accepted;
+}
+- (BOOL)resignFirstResponder {
+    BOOL accepted=[super resignFirstResponder];
+    [self setNeedsDisplay:YES];
+    return accepted;
+}
+- (void)keyDown:(NSEvent *)event {
+    NSString *keys=[event charactersIgnoringModifiers];
+    unichar key=[keys length] ? [keys characterAtIndex:0] : 0;
+    if ([self isEnabled] && (key==' ' || key==NSCarriageReturnCharacter || key==NSEnterCharacter)) {
+        if (![event isARepeat]) [self performClick:self];
+        return;
+    }
+    [super keyDown:event];
+}
+- (void)drawRect:(NSRect)dirty {
+    NSRect b=[self bounds];
+    NSRect art=[miniature frame];
+    LMPalette palette=LMPaletteCurrent();
+    unsigned base=versionSelected ? palette.accentSoft : palette.controlBg;
+    CGFloat wash=pressed ? LMOpacityPressed : hovered ? LMOpacityHover : 0;
+    folioPlate(NSInsetRect(b,1,1),LMRawColor(LMMixHex(base,palette.ink,wash)),LMRadiusPlate);
+    if ([[self window] firstResponder]==self) {
+        NSRect outline=NSInsetRect(b,LMStrokeFocus,LMStrokeFocus);
+        NSBezierPath *ring=[NSBezierPath bezierPathWithRoundedRect:outline
+            xRadius:LMRadiusPlate yRadius:LMRadiusPlate];
+        [LMColorAccent() setStroke];
+        [ring setLineWidth:LMStrokeFocus];
+        [ring stroke];
+    }
+
+    NSFont *font=[self font];
+    CGFloat line=ceil([font defaultLineHeightForFont]);
+    CGFloat y=NSMaxY(art)+LMSpace2;
+    CGFloat start=LMSpace2;
+    NSColor *ink=versionSelected ? LMColorAccentText() : LMColorInk();
+    if (versionSelected) {
+        CGFloat side=MIN(line,[font pointSize]);
+        NSRect mark=NSMakeRect(start,y+(line-side)/2,side,side);
+        LMDrawIcon(LMIconCheck,LMLogicalRect(b,mark,mirrored),ink,NO);
+        start+=side+LMSpace1;
+    }
+    NSDictionary *attrs=[NSDictionary dictionaryWithObjectsAndKeys:
+        font,NSFontAttributeName,ink,NSForegroundColorAttributeName,nil];
+    NSString *name=LMFit([self title],MAX(0,NSWidth(b)-start-LMSpace2),attrs);
+    NSRect labelRect=NSMakeRect(start,y,ceil([name sizeWithAttributes:attrs].width),line);
+    [name drawAtPoint:LMLogicalRect(b,labelRect,mirrored).origin withAttributes:attrs];
+}
 @end

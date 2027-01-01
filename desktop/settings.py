@@ -1509,7 +1509,10 @@ class Settings:
         channel.close()
         if self.channel is channel:
             self.channel = self.last = None
+            if self.return_folio():
+                self.publish()
             self._folio_recent = None
+            self.studio_action(channel, 'dismiss', None)
             if getattr(self, 'firewall_visible', False):
                 self.firewall_page(False)
             if self.inputs:
@@ -2283,6 +2286,7 @@ class Settings:
             inputs_snap['stylus.shown'] = 1
         data = dict(self.data, **self.appearance.state, **self.folio_state,
                     folioScheme=self.appearance.effective_scheme(), folioUndo=self.can_undo_folio(),
+                    folioTrying=self._folio_before_try is not None,
                     folioActive=self.appearance.state.get('folio', ''), fonts=self.fonts, personal=PERSONAL, profile=self.profile,
                     about=about_data,
                     terminalFonts=list(self.monospace.values()), terminalSize=self.terminal['size'],
@@ -2771,12 +2775,96 @@ class Settings:
             say(self, NETWORK_WAITING[key], key)
         self.pool.submit(task).add_done_callback(lambda result: GLib.idle_add(finish, result))
 
+    def studio_action(self, channel, action, value):
+        """Keep slow generation off both the GTK thread and the wallpaper queue."""
+        prior = getattr(self, '_studio_cancel', None)
+        if prior:
+            prior.set()
+        self._studio_cancel = None
+        data = self.folio_state
+        data.update(studioBusy='', studioResults=[], studioError='')
+        if action in ('stop', 'dismiss'):
+            if action == 'dismiss':
+                self.return_folio()
+                for path in getattr(self, '_studio_paths', []):
+                    self.desktop.wall_pool.submit(lambda p=path: shutil.rmtree(p, ignore_errors=True))
+                self._studio_paths = []
+            if channel is self.channel:
+                self.publish()
+            return
+        token = self._studio_cancel = threading.Event()
+        assistant = getattr(self.desktop, 'assistant', None)
+        previews = {face['wallpaper']: face['preview'] for pack in data.get('folios', ())
+                    for face in (pack['light'], pack['dark']) if face.get('preview')}
+        data.update(studioBusy='Reading picture colors…' if action == 'palettes' else
+                    'Checking available models…' if action == 'models' else 'Designing light and dark…')
+        self.publish()
+
+        def current():
+            return channel is self.channel and self._studio_cancel is token
+
+        def progress(message):
+            if current():
+                data['studioBusy'] = message
+                self.publish()
+
+        def finish(result, folder):
+            if current():
+                self._studio_cancel = None
+                if folder and result.get('studioResults'):
+                    self._studio_paths = getattr(self, '_studio_paths', []) + [folder]
+                    folder = None
+                data.update(result, studioBusy='', studioRevision=data.get('studioRevision', 0) + 1)
+                self.publish()
+            if folder:
+                self.desktop.wall_pool.submit(lambda: shutil.rmtree(folder, ignore_errors=True))
+
+        def work():
+            folder = None
+            try:
+                if action == 'palettes':
+                    from folio import Store
+                    result = dict(studioResults=Store(RUNTIME / 'folio-review').palettes(value))
+                else:
+                    import folio_imagine
+                    folio_imagine.configure(assistant)
+                    if action == 'models':
+                        result = dict(studioModels=folio_imagine.models())
+                    else:
+                        import tempfile
+                        folder = Path(tempfile.mkdtemp(prefix='folio-studio-', dir=RUNTIME))
+                        designs = folio_imagine.imagine(value, folder, token,
+                                                        lambda msg: GLib.idle_add(progress, msg))
+                        for design in designs:
+                            for mode in ('light', 'dark'):
+                                face = design[mode]
+                                face['preview'] = previews.get(face['wallpaper'], face['wallpaper'])
+                        result = dict(studioResults=designs)
+            except Exception as error:
+                print('Folio Studio', action, type(error).__name__, flush=True)
+                result = dict(studioError='Choose a readable picture for each appearance.' if action == 'palettes'
+                              else 'Could not finish this design. Check the model or try another description.')
+            GLib.idle_add(finish, result, folder)
+        threading.Thread(target=work, name='folio-studio', daemon=True).start()
+
     def open_folio(self, path):
         self.show('appearance')
         self.folio_action(self.channel, 'preview', path)
 
     _folio_recent = None
     _folio_deadline = 0
+    _folio_try_request = None
+    _folio_before_try = None
+
+    def return_folio(self):
+        self._folio_try_request = None
+        if self._folio_before_try is None:
+            return False
+        try:
+            self.appearance.end_try(self._folio_before_try)
+        finally:
+            self._folio_before_try = None
+        return True
 
     def can_undo_folio(self):
         # The regular Settings refresh retires the shortcut. Edit → Undo
@@ -2786,6 +2874,20 @@ class Settings:
                     and self.appearance.folio_snapshot() == self._folio_recent[1]['folio'])
 
     def folio_action(self, channel, action, value):
+        save_and_apply = action == 'save' and self._folio_before_try is not None
+        if action == 'return' or (action == 'undo' and self._folio_try_request is not None):
+            self.return_folio()
+            self.folio_state['folioMessage'] = ''
+            self.publish()
+            return
+        if action in ('apply', 'save', 'undo', 'reveal', 'install', 'delete'):
+            self.return_folio()
+        if action == 'try':
+            self.return_folio()
+            self._folio_try_request = object()
+            value = self._folio_try_request, value
+            self.folio_state['folioMessage'] = ''
+            self.publish()
         if action == 'undo':
             if self.can_undo_folio():
                 self.reverse_edit(False)
@@ -2806,17 +2908,17 @@ class Settings:
         queue = self._folio_queue
         if action == 'apply' and len(queue) > 1 and queue[-1][1] == 'apply':
             queue.pop()
-        queue.append((channel, action, value))
+        queue.append((channel, action, value, save_and_apply))
         if len(queue) == 1:
             self._folio_next()
 
     def _folio_next(self):
         queue = self._folio_queue
-        channel, action, value = queue[0]
+        channel, action, value, save_and_apply = queue[0]
         active = self.appearance.state.get('folio')
         scheme = self.appearance.effective_scheme()
         layers = self.desktop.layers
-        prepare = layers.prepare_folio() if layers and action in ('apply', 'save', 'reverse') else None
+        prepare = layers.prepare_folio() if layers and action in ('apply', 'save', 'reverse', 'try') else None
         if action == 'reverse':
             source_stack, target_stack, entry = value
             previous = entry[0]['folio']
@@ -2831,6 +2933,8 @@ class Settings:
         root = (Path(GLib.get_user_data_dir()) if PERSONAL else RUNTIME) / 'lumenstep/folios'
         reviewed = self.folio_state.get('folioDraft', {}).get('id')
         source = self.folio_state.get('folioImport')
+        if action == 'try':
+            request, value = value
 
         def work():
             from folio import Store
@@ -2856,6 +2960,28 @@ class Settings:
 
             if action == 'list':
                 return dict(folios=[illustrated(pack) for pack in store.list()]), None
+            if action == 'try':
+                from folio import _validate
+                if not isinstance(value, dict):
+                    raise ValueError()
+                draft = dict(value)
+                if isinstance(draft.get('name'), str) and not draft['name'].strip():
+                    draft['name'] = 'Folio Studio'
+                pack = _validate(draft, local=True)
+                included = draft.get('id') or draft.get('source')
+                if source and included == reviewed:
+                    store = Store(RUNTIME / 'folio-review' / '.preview')
+                pack['id'] = ''
+                folder = None
+                if included:
+                    original = store.get(included)
+                    folder = store.font_folder(original)
+                    pack.update(id=original['id'], fonts=original.get('fonts', []))
+                for mode in ('light', 'dark'):
+                    if pack[mode]['wallpaper'] not in backgrounds.BUILTINS:
+                        backgrounds.render(pack[mode]['wallpaper'], 168, 94)
+                return dict(folioMessage='', fontFolder=folder,
+                            prepared=prepare(pack[scheme]) if prepare else None), pack
             result = dict(folioMessage='', folioDraft={}, folioSelected='', folioImport='')
 
             def for_desktop(pack):
@@ -2890,7 +3016,10 @@ class Settings:
                              license_path=value.get('license'), confirmed=value.get('confirmed', False))
                 result.update(folioMessage='Folio exported.')
             if action == 'picture':
-                result.update(folioDraft=illustrated(dict(name=Path(value).stem, **store.picture(value))))
+                paths = value if isinstance(value, list) else [value]
+                if len(paths) not in (1, 2):
+                    raise ValueError()
+                result.update(folioDraft=illustrated(dict(name=Path(paths[0]).stem, **store.picture(*paths))))
             if action == 'preview':
                 result.update(folioDraft=illustrated(Store(RUNTIME / 'folio-review').preview(value)), folioImport=value)
             if action in ('save', 'install'):
@@ -2903,7 +3032,7 @@ class Settings:
                 result.update(folioSelected=pack['id'], folioMessage='Folio installed.' if action == 'install'
                               else 'Folio saved.')
                 result.update(folios=[illustrated(item) for item in store.list()])
-                if editing and editing == active:
+                if save_and_apply or (editing and editing == active):
                     return for_desktop(pack)
             return result, None
 
@@ -2920,7 +3049,8 @@ class Settings:
                         stack[:] = [step for step in stack if all(
                             'folio' not in side or side['folio']['id'] in available for side in step)]
                 self.folio_state.update(result)
-                self.folio_state['folioRevision'] += 1
+                if action != 'try':
+                    self.folio_state['folioRevision'] += 1
                 self.publish()
             advance()
 
@@ -2932,6 +3062,24 @@ class Settings:
             published(result)
 
         def finish(job):
+            if action == 'try':
+                if channel is not self.channel or request is not self._folio_try_request:
+                    advance()
+                    return
+                try:
+                    result, pack = job.result()
+                    prepared = result.pop('prepared')
+                    if scheme != self.appearance.effective_scheme():
+                        prepared = None
+                    self._folio_before_try = self.appearance.before_try()
+                    self.appearance.try_pack(pack, result.pop('fontFolder'), prepared)
+                except Exception as error:
+                    from folio import FontError
+                    self.return_folio()
+                    result = dict(folioMessage=str(error) if isinstance(error, FontError) else
+                                  'Could not try this Folio. Check the pictures and colors. Text needs 4.5:1 contrast.')
+                published(result)
+                return
             try:
                 result, pack = job.result()
                 if action == 'apply' and len(queue) > 1 and queue[1][1] == 'apply':
@@ -2951,7 +3099,7 @@ class Settings:
                     prepared = result.pop('prepared', None)
                     if scheme != self.appearance.effective_scheme():
                         prepared = None
-                    if action in ('apply', 'reverse'):
+                    if action in ('apply', 'reverse') or save_and_apply:
                         before = self.appearance.folio_snapshot()
                     if action == 'reverse':
                         if before != entry[1]['folio']:
@@ -2962,7 +3110,7 @@ class Settings:
                         self._folio_recent = None
                     else:
                         self.appearance.choose(pack, action == 'restore', folder, origin, prepared)
-                        if action == 'apply' and channel is self.channel:
+                        if (action == 'apply' or save_and_apply) and channel is self.channel:
                             after = self.appearance.folio_snapshot()
                             if after != before:
                                 self._folio_recent = ({'folio': before}, {'folio': after})
@@ -3019,6 +3167,8 @@ class Settings:
                         'gallery.' + action, error=True)
             else:
                 result = task.result()
+                if action == 'pick':
+                    self.return_folio()
                 if action == 'pick' and (self.desktop.background != result['current']
                                          or getattr(self.desktop, 'wall_crop', (.5, .5, 1)) != (.5, .5, 1)):
                     self.appearance.override('wallpaper')
@@ -3469,6 +3619,9 @@ class Settings:
         self.redo.clear()
 
     def reverse_edit(self, redo):
+        if self._folio_try_request is not None:
+            self.folio_action(self.channel, 'return', '')
+            return
         source, target = (self.redo, self.undo) if redo else (self.undo, self.redo)
         if not source:
             return
@@ -3556,7 +3709,9 @@ class Settings:
                 return self.prepare_problem_report(value)
             if key == 'about.problem.send':
                 return self.send_problem_report(value)
-            if key.startswith('folio.') and key[6:] in ('list', 'apply', 'preview', 'install', 'save', 'share', 'picture', 'delete', 'reveal', 'undo'):
+            if key in ('folio.imagine', 'folio.palettes', 'folio.models', 'folio.stop', 'folio.dismiss'):
+                return self.studio_action(channel, key[6:], value)
+            if key.startswith('folio.') and key[6:] in ('list', 'apply', 'preview', 'install', 'save', 'share', 'picture', 'delete', 'reveal', 'undo', 'try', 'return'):
                 return self.folio_action(channel, key[6:], value)
             if key == 'gallery.previews':
                 return self.gallery_previews(channel, value)
@@ -3574,6 +3729,8 @@ class Settings:
                 return self.set_computer_name(value)
             if key == 'formats.set':
                 return self.set_formats(value)
+            if setting_page(key) in (PAGES['appearance'], PAGES['typography']):
+                self.return_folio()
             before = self.values_for_edit(key, value)
             if key in ('undo', 'redo'):
                 self.reverse_edit(key == 'redo')
@@ -3922,6 +4079,31 @@ class ShellAppearance(A.AppearancePane):
     """Keep toolkit publishing and the automatic schedule independent of the window."""
     pack = variant = owner = None
 
+    def before_try(self):
+        desktop = self.owner.desktop
+        return (self._state.copy(), self.pack, self.font_folder, self.owner.terminal,
+                desktop.background, getattr(desktop, 'wall_crop', (.5, .5, 1)))
+
+    def try_pack(self, pack, folder, prepared):
+        self.switch_fonts(folder, pack)
+        self.pack = pack
+        self._state['folioOverrides'] = []
+        self.apply(persist=False, selecting=True, prepared=prepared)
+
+    def end_try(self, previous):
+        state, pack, folder, terminal, wallpaper, crop = previous
+        owner = self.owner
+        desktop = owner.desktop
+        self._state, self.pack, self.variant = state, pack, None
+        self.switch_fonts(folder, pack)
+        owner.terminal = terminal
+        if not pack or 'wallpaper' in state['folioOverrides']:
+            desktop.background = desktop.gallery.current = owner.gallery['current'] = wallpaper
+            desktop.wall_crop = crop
+            if desktop.layers:
+                desktop.layers.update_wallpaper(animate=False)
+        self.apply(persist=False, selecting=True, restore=True)
+
     def override(self, key):
         if self.pack and key not in self._state['folioOverrides']:
             self._state['folioOverrides'].append(key)
@@ -3951,7 +4133,8 @@ class ShellAppearance(A.AppearancePane):
                     self.temporary_faces.add(entry['face'])
         if hasattr(owner, 'terminal') and owner.terminal['face'] not in owner.monospace:
             owner.terminal = dict(owner.terminal, face=next(iter(owner.monospace)))
-            input_devices.write(TERMINAL, json.dumps(owner.terminal).encode())
+            if owner._folio_before_try is None:
+                input_devices.write(TERMINAL, json.dumps(owner.terminal).encode())
 
     def folio_snapshot(self):
         # Record choices, not the current scheduled variant, image buffers,
@@ -4042,6 +4225,9 @@ class ShellAppearance(A.AppearancePane):
             A.save_config(self.config_path, self._state)
 
     def apply(self, *, persist=True, selecting=False, restore=False, origin=None, prepared=None):
+        trying = self.owner is not None and self.owner._folio_before_try is not None
+        if trying:
+            persist = False
         prior = self._last_applied_scheme
         if self.pack:
             owner = self.owner
@@ -4068,7 +4254,8 @@ class ShellAppearance(A.AppearancePane):
                              if variant['mono'] in (face, label)), None)
                 if face and owner.terminal['face'] != face:
                     updated = dict(owner.terminal, face=face)
-                    input_devices.write(TERMINAL, json.dumps(updated).encode())
+                    if not trying:
+                        input_devices.write(TERMINAL, json.dumps(updated).encode())
                     owner.terminal = updated
         result = super().apply(persist=persist)
         switcher = getattr(self.owner.desktop, 'switcher', None) if self.owner else None

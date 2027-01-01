@@ -51,6 +51,30 @@ class Folios(unittest.TestCase):
         self.owner.folio_action(self.owner.channel, key, value)
         return self.owner.folio_state
 
+    def test_studio_jobs(self):
+        import threading
+        ready = threading.Event()
+        owner = self.owner
+        def run(action, request):
+            ready.clear()
+            owner.publish.side_effect = lambda: ready.set() if not owner.folio_state['studioBusy'] else None
+            owner.studio_action(owner.channel, action, request)
+            self.assertTrue(ready.wait(12))
+            self.assertFalse(owner.folio_state['studioError'])
+            return owner.folio_state['studioResults']
+        results = run('imagine', dict(model='offline', prompt='Forest at dawn', images=True))
+        self.assertEqual(len(results), 3)
+        path = Path(results[0]['light']['wallpaper'])
+        self.assertTrue(path.exists())
+        second = results[0]['dark']['wallpaper']
+        draft = self.action('picture', [str(path), second])['folioDraft']
+        self.assertEqual((draft['light']['wallpaper'], draft['dark']['wallpaper']), (str(path), second))
+        palettes = run('palettes', results[0])
+        self.assertEqual(len(palettes), 4)
+        self.assertEqual(palettes[1]['light']['wallpaper'], str(path))
+        run('dismiss', '')
+        self.assertFalse(path.exists())
+
     def test_application_palettes(self):
         a = self.owner.appearance
         path = self.root / 'lumen-folio'

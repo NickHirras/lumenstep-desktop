@@ -2259,6 +2259,14 @@ static NSString *refusalReason(NSString *result, NSString *unavailable) {
     UsersAvatarGallery *userGallery;
     NSString *folioChoice, *folioImport;
     NSMutableDictionary *folioEdit;
+    NSWindow *folioTryPanel;
+    NSTextField *folioTryMessage;
+    NSMutableArray *versions;
+    NSMutableSet *studioLocks;
+    NSArray *studioIdeas;
+    NSString *studioPrompt, *lastEdit;
+    NSInteger studioMode, studioModel, studioRevision, versionIndex;
+    BOOL studioConsent, studioImages, studioKeeping, studioUsed;
     int folioRevision, folioPage;
     LMSegments *folioTabs;
     BOOL folioMenu;
@@ -2315,6 +2323,11 @@ static NSString *refusalReason(NSString *result, NSString *unavailable) {
 - (void)send:(NSString *)key value:(id)value from:(NSString *)control;
 - (void)act:(NSControl *)sender key:(NSString *)key;
 - (void)sample:(NSString *)sample face:(NSString *)face size:(int)size;
+- (BOOL)folioTryIsActive;
+- (void)raiseFolioTry;
+- (void)syncFolioTry;
+- (BOOL)studioCommand:(NSString *)key sender:(NSControl *)sender;
+- (BOOL)editingStudio;
 - (void)folioAction:(NSString *)key control:(NSControl *)sender;
 - (void)editFolioDark:(BOOL)dark focus:(NSPoint)point;
 - (void)folioUpdate:(NSString *)key value:(id)value;
@@ -4274,10 +4287,12 @@ static BOOL wholeState(id message) {
 }
 - (void)undo:(id)sender {
     SettingsView *view=(id)[self contentView];
+    if ([view editingStudio]) { [view studioCommand:@"folio.earlier" sender:nil]; return; }
     if ([view canReverse:@"canUndo"]) [view send:@"undo" value:nil];
 }
 - (void)redo:(id)sender {
     SettingsView *view=(id)[self contentView];
+    if ([view editingStudio]) { [view studioCommand:@"folio.later" sender:nil]; return; }
     if ([view canReverse:@"canRedo"]) [view send:@"redo" value:nil];
 }
 - (BOOL)preferenceShortcut:(NSEvent *)event {
@@ -4341,8 +4356,12 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
 #include "NativeFolioPreview.inc"
 #include "NativeFolioGallery.inc"
 
+#include "NativeFolioTryPanel.inc"
 @implementation SettingsView
-- (BOOL)canReverse:(NSString *)key { return !sheet && !pairingSheet && !decision && number(state,key); }
+- (BOOL)editingStudio { return page==4 && folioEdit && !folioImport && !sheet && !decision && ![self folioTryIsActive]; }
+- (BOOL)canReverse:(NSString *)key {
+    if ([self editingStudio]) return [key isEqual:@"canUndo"] ? versionIndex>0 : versionIndex+1<[versions count];
+    return !sheet && !pairingSheet && !decision && number(state,key); }
 - (DisplaySheet *)displaySheet { return sheet; }
 - (NSString *)wallpaper { return text(state,@"wallpaper"); }
 - (BOOL)isFlipped { return YES; }
@@ -5122,6 +5141,11 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
     NSTextField *edited=[note object];
     if (folioEdit) {
         NSString *key=[[controls allKeysForObject:edited] firstObject];
+        if ([key isEqual:@"folio.prompt"]) {
+            NSText *editor=[[note userInfo] objectForKey:@"NSFieldEditor"];
+            [studioPrompt release]; studioPrompt=[([editor string] ?: [edited stringValue]) copy];
+            return;
+        }
         if ([key hasPrefix:@"folio.field."]) {
             NSText *editor=[[note userInfo] objectForKey:@"NSFieldEditor"];
             [self folioUpdate:[key pathExtension] value:[editor string] ?: [edited stringValue]];
@@ -5415,6 +5439,7 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
             }
         }
         if (!opened) [self openWindow];
+        else if (select && [self folioTryIsActive]) [self raiseFolioTry];
         else if (select) [[self window] makeKeyAndOrderFront:nil];
         if (select && [text(next,@"focusKey") length]) {
             NSString *key=text(next,@"focusKey");
@@ -7246,6 +7271,8 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
     row->height=height; row->ungrouped=YES; row->gap=LMSpace4;
     return row;
 }
+#include "NativeFolioTry.inc"
+#include "NativeFolioStudio.inc"
 #include "NativeFolio.inc"
 - (void)appearance {
     NSMutableArray *options=[NSMutableArray array];
@@ -9213,6 +9240,7 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
     if (castingPageOn!=(lastPage==20)) [self send:@"casting.pageActive" value:[NSNumber numberWithBool:castingPageOn]];
     BOOL backupsPageOn=visibleCount && page==22;
     if (backupsPageOn!=(lastPage==22)) [self send:@"backups.pageActive" value:[NSNumber numberWithBool:backupsPageOn]];
+    [self syncFolioTry];
     lastPage=visibleCount ? page : -1; lastTab=*[self tabRef]; lastBrowsing=browsing;
     // State arrives without an input event. Tell the accessibility bridge the controls changed.
     [[self window] update];
@@ -9664,6 +9692,7 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
     [window setAcceptsMouseMovedEvents:YES];
     [window setTitle:@"System Settings"];
     settings=[[[SettingsView alloc] initWithFrame:r] autorelease];
+    [settings registerForDraggedTypes:[NSArray arrayWithObject:NSFilenamesPboardType]];
     [window setContentView:settings]; [window setDelegate:settings];
     // GNUstep inserts a second application menu if the first title differs from the process name.
     NSMenu *menu=LMUtilityMenu([[NSProcessInfo processInfo] processName],@"View",YES);
