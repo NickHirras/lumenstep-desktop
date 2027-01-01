@@ -72,7 +72,7 @@ static void bindPenManager(struct wl_client *client, void *data, uint32_t versio
 static void penSettings(const char *json)
 {
   // Replaced whole, as the desktop writes it.
-  char path[600], next[600];
+  char path[600], next[sizeof(path) + sizeof(".new") - 1];
   snprintf(path, sizeof(path), "%s/lumen-stylus-settings.json", getenv("LUMEN_RUN"));
   snprintf(next, sizeof(next), "%s.new", path);
   FILE *file = fopen(next, "w");
