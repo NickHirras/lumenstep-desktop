@@ -46,8 +46,10 @@ try:
     assert not d.press('Tab', 'space')
     assert d.press('End', 'Return') == [['folio.reveal', 'off']], d.last
     d.goto('folio')
-    def menu(pack, index):
+    def menu(pack, index, capture=None):
         assert not d.click('folio.more.' + pack['id'])
+        if capture:
+            d.shot(capture)
         return d.press('Home', *(['Down'] * index), 'Return')
 
     def activation(pack):
@@ -65,7 +67,7 @@ try:
     push()
     assert not d.click('folio.create')
     assert not d.click('folio.cancel')
-    assert not menu(packs[0], 1)
+    assert not menu(packs[0], 1, 'folio-actions-builtin')
     assert 'Share Names Only…' in d.names(), d.names()
     assert not d.click('folio.permission')
     assert 'Choose Font Files…' in d.names(), d.names()
@@ -141,7 +143,7 @@ try:
         face['preview'] = f"/tmp/{face['wallpaper']}.png"
     packs.append(saved_pack)
     push(folioRevision=2, folioSelected=saved_pack['id'])
-    assert not menu(saved_pack, 2)
+    assert not menu(saved_pack, 2, 'folio-actions-saved')
     duplicate, = d.click('folio.save')
     assert duplicate[1]['source'] == saved_pack['id'] and 'id' not in duplicate[1]
     assert not d.click('folio.cancel')

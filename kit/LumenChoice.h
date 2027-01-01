@@ -59,7 +59,7 @@
 - (void)setShowsNotes:(BOOL)flag;
 - (NSString *)noteAtIndex:(NSInteger)index;
 // Override both to attach the list to another control, such as an editable field.
-- (NSRect)choiceRect; // the list hangs from this rectangle and takes its width
+- (NSRect)choiceRect; // the list hangs from this rectangle and uses its width as a minimum
 - (NSView *)choiceFocus; // takes the keyboard when the list closes
 - (BOOL)accessibilityExpanded; // its option list is open
 - (BOOL)accessibilityPerformPress;
@@ -228,11 +228,15 @@ static NSString *lmChoiceTitle(id owner, NSInteger index) {
     count=MIN(MIN(11,MAX(1,(NSInteger)((room-search)/rowHeight))),n);
     CGFloat height=count*rowHeight+search+8;
     CGFloat width=MAX(NSWidth(r),search ? LMSizeTextMenu*scale : 88);
-    // A narrow field does not squeeze a title that has a note after it.
-    for (NSInteger i=0;i<n;i++) {
+    // A compact trigger can be much narrower than its commands. Reserve
+    // the checkmark and both title weights so hovering never clips a label.
+    CGFloat limit=MIN(LMSizeMenuMax*scale,NSWidth([self bounds])-16);
+    for (NSInteger i=0;i<n && width<limit;i++) {
         NSString *note=[button noteAtIndex:i];
-        if (note) width=MAX(width,MIN(LMSizeMenuMax*scale,(27+14+27)*scale+ceil([LMFont(13*scale,YES) widthOfString:[button itemTitleAtIndex:i]])
-            +ceil([LMFont(10.5*scale,YES) widthOfString:note])));
+        CGFloat needed=LMStableTextWidth([[items objectAtIndex:i] title],13*scale,LMTypeSemiBoldWeight);
+        needed+=43*scale+2;
+        if (note) needed+=14*scale+ceil([LMFont(10.5*scale,YES) widthOfString:note]);
+        width=MAX(width,MIN(limit,ceil(needed)));
     }
     width=MIN(width,NSWidth([self bounds])-16);
     CGFloat x=LMViewIsRTL(button) ? NSMaxX(r)-width : NSMinX(r);

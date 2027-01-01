@@ -415,6 +415,18 @@ static void mirroredArrows(void) {
 // The list fits in the window from every edge, in both directions of reading and at 200% text.
 static void edges(Listener *listener) {
     NSSize area = [[window contentView] bounds].size;
+    for (int scale=1; scale<=2; scale++) {
+        LMChoice *actions=control(scale==1 ? [LMChoice class] : [Mirrored class],
+            NSMakeRect(area.width-44,20,32,32),[NSArray arrayWithObjects:@"Share…",@"Move to Trash",nil]);
+        [actions setFont:LMFont(LMTypeLabelSize*scale,NO)];
+        [actions accessibilityPerformPress];
+        NSRect rows=whole();
+        CGFloat title=ceil([LMFont(13*scale,YES) widthOfString:@"Move to Trash"]);
+        NSCAssert(NSWidth(rows)+8>=title+43*scale+2 && NSContainsRect([list() bounds],rows),
+            @"The widest command fits at the window edge");
+        [list() finish:NO];
+        [actions removeFromSuperview];
+    }
     struct { NSString *name; Class kind; NSRect frame; CGFloat text; } all[] = {
         {@"bottom", [LMChoice class], NSMakeRect(area.width - 110, area.height - 40, 100, 32), 14},
         {@"mirrored", [Mirrored class], NSMakeRect(area.width - 110, 20, 100, 32), 14},
