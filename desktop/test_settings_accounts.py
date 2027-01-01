@@ -26,6 +26,7 @@ class SettingsAccountsTest(unittest.TestCase):
         stub = settings.Settings.__new__(settings.Settings)
         stub.channel, stub.last, stub.note = object(), None, ''
         stub.note_page = 0
+        stub.folio_state = dict(folios=[], folioRevision=0)
         stub.undo, stub.redo = [], []
         stub.desktop = MagicMock()
         stub.appearance, stub.inputs = MagicMock(), None
