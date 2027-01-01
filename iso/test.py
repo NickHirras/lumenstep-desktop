@@ -6,6 +6,7 @@ does what a person would do: it presses keys and looks at the screen. Each
 screen is kept as a screenshot under build/iso/test/<scenario>/shots.
 
     live       The USB drive starts a working desktop and changes no drive.
+    arm64-install  Offline engine install and disk-only cold start under Secure Boot.
     install    Whole-drive install with no network, restart, sign in, be
                met by Welcome and keep a secret in the Login keyring.
     virtual    The same in the machine a virtual machine app sets up when
@@ -451,6 +452,75 @@ def install(run, size='64G', model=DRIVE, disc=False):
     for name, kept in (('drive.qcow2', 'installed.qcow2'), ('firmware.fd', 'installed.fd')):
         shutil.copyfile(os.path.join(run.dir, name), os.path.join(OUT, kept))
     run.note('kept the installed drive as build/iso/test/installed.qcow2')
+
+
+ARM64_INSTALL = r'''set -euo pipefail
+test "$(uname -m)" = aarch64
+mokutil --sb-state | grep -qx 'SecureBoot enabled'
+findmnt /run/live/medium
+engine=/usr/lib/lumenstep/installer/engine
+"$engine" probe >/run/lumentest/probe.json
+python3 - /run/lumentest/probe.json <<'PYGUEST' | "$engine" install
+import json
+import sys
+
+with open(sys.argv[1]) as probe:
+    drive, = (d for d in json.load(probe)['drives']
+              if d['path'] == '/dev/vda' and d['size'] == 64 * 1024**3 and not d['volumes'])
+print(json.dumps({
+    'action': 'install', 'mode': 'erase', 'drive': drive,
+    'timezone': 'Etc/UTC', 'language': 'en_US.UTF-8',
+    'keyboard': {'layout': 'us', 'variant': ''},
+    'user': {'name': 'Sample Tester', 'login': 'tester',
+             'computer': 'arm-test', 'password': 'SampleOnly-842'},
+}))
+PYGUEST
+'''
+
+ARM64_INSTALLED = r'''set -ex
+test "$(dpkg --print-architecture)" = arm64
+mokutil --sb-state | grep -qx 'SecureBoot enabled'
+test "$(findmnt -n -o SOURCE,FSTYPE,FSROOT /)" = '/dev/vda2[/@rootfs] btrfs /@rootfs'
+test "$(findmnt -n -o SOURCE,FSTYPE /boot/efi)" = '/dev/vda1 vfat'
+test -s /boot/efi/EFI/ubuntu/shimaa64.efi
+test -s /boot/efi/EFI/BOOT/BOOTAA64.EFI
+. /etc/os-release
+test "$ID" = lumenstep
+test "$(hostname)" = arm-test
+id -nG tester | tr ' ' '\n' | grep -qx sudo
+'''
+
+
+def arm64_install(run):
+    """Install offline through the ISO's engine, then start the disk alone."""
+    if ARCH != 'arm64':
+        raise vm.Failure('arm64-install needs an arm64 host and ISO')
+    disk = vm.create_disk(os.path.join(run.dir, 'drive.qcow2'), '64G')
+    run.options.update(disks=[(disk, None)], network='none', memory=3072)
+    live_machine = run.start(iso=iso())
+    live_machine.wait_agent(360)
+    live_boot = live_machine.boot()
+    run.note('running the ISO installer engine on the empty virtio drive')
+    # Keep the engine output as it arrives, including on a host timeout.
+    run.guest('{\n' + ARM64_INSTALL + '\n} >/run/lumentest/install.log 2>&1',
+              seconds=50 * 60)
+    run.keep_logs()
+    run.power('poweroff')
+    live_machine.wait_off(180)
+    if live_machine.process.returncode != 0:
+        raise vm.Failure('QEMU failed while powering off the live system')
+    run.stop()
+    for name in ('guest.log', 'serial.log', 'qemu.log'):
+        os.replace(os.path.join(run.dir, name), os.path.join(run.dir, 'live-' + name))
+
+    run.note('starting a new QEMU process with the installed disk and saved EFI variables')
+    installed = run.start()
+    installed.wait_restart(live_boot, seconds=480)
+    run.guest(ARM64_INSTALLED)
+    run.wait_for("loginctl list-sessions --no-legend | grep -w greeter", 180, 'the installed greeter')
+    run.shot('installed-greeter')
+    run.keep_logs()
+    run.note('the installed ARM64 Btrfs root and EFI partition started under Secure Boot')
 
 
 def virtual(run):
@@ -1662,7 +1732,7 @@ UPDATES = {'update': update, 'update-refused': update_refused, 'update-offline':
 
 
 def main(names):
-    known = {**SCENARIOS, **BESIDE, **UPDATES}
+    known = {**SCENARIOS, **BESIDE, **UPDATES, 'arm64-install': arm64_install}
     groups = {'beside': BESIDE, 'updates': UPDATES}
     names = [each for name in names for each in groups.get(name, [name])]
     unknown = [name for name in names if name not in known]

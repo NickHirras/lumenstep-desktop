@@ -274,7 +274,7 @@ Saved copies are turned on as the last step of the installation, with the snappe
 
 ## Tests
 
-`./lumen iso-test` runs these in QEMU with OVMF. Secure Boot is enforcing in every one but `virtual`, with Microsoft's standard keys and nothing enrolled. Keys go in through an emulated USB keyboard, and every screen is saved under `build/iso/test/<scenario>/shots`. A test agent is handed to the guest's systemd through firmware credentials, so nothing in the ISO exists for the tests.
+`./lumen iso-test` runs these in QEMU with OVMF on amd64 and AAVMF on arm64. Secure Boot is enforcing in every one but `virtual`, with Microsoft's standard keys and nothing enrolled. Keys go in through an emulated USB keyboard, and every screen is saved under `build/iso/test/<scenario>/shots`. A test agent is handed to the guest's systemd through firmware credentials, so nothing in the ISO exists for the tests.
 
 | Scenario | What it proves |
 | --- | --- |
@@ -285,6 +285,8 @@ Saved copies are turned on as the last step of the installation, with the snappe
 | `small` | A drive too small to install on stops the flow with a next step, a saved report and zero writes. |
 | `someone-else` | **Set Up for Someone Else** with a German keyboard, after a Wi-Fi network was saved in the live session. Before its owner answers anything the installed system has no account and no home folder, a locked root account, the marker exactly as first start reads it, the name `lumenstep-computer`, `/etc/hosts` readable by everyone, no saved network, and the keyboard and time zone chosen in the installer. The owner then answers first start's pages on that keyboard, is signed in without the sign-in screen and is met by Welcome. After signing out and a restart, the ordinary sign-in screen takes their password, and the system passes the checks of any installed one. The notes list the saved copies before and after first start. |
 | `failure` | The drive disappears while the system is being copied. The app stops with what happened, says the drive may have changed, saves a report without the password, and the live desktop keeps working. |
+
+The Live ISO workflow runs `./lumen iso-test arm64-install` on its arm64 runner after checking the Secure Boot menu and live payload. The scenario runs the installer engine offline against an empty 64 GiB virtio drive. It powers off the live guest and starts a new VM with the installed drive and its saved EFI variables. The guest checks Secure Boot, the mounted Btrfs root and EFI partition, the installed account and the greeter. The workflow requires this test to pass before publication approval.
 
 `./lumen iso-test beside` runs the scenarios that share a drive. They are named separately because they need the Windows and Ubuntu drives described under Build and test.
 
@@ -314,4 +316,4 @@ Only image files below `build/` are ever attached to a machine. `iso/vm.py` refu
 - **Translations.** The app picks up any `.lproj` it is given and shows the language page when there is more than one. The [formats](#formats) table is for English: with another language, dates and numbers follow that language and only paper, units, money, telephone and address follow the country.
 - **Formats in System Settings.** Nothing there shows or changes the place whose formats are in use. A row beside **Time zone** would name the country with one example line and open the same kind of choice sheet, through systemd's `org.freedesktop.locale1`, which asks for an administrator and makes missing locales on Debian.
 - **Installer releases between desktop releases.** Left out for now by choice: a newer installer reaches USB drives with each published release, and there is no separate, faster channel.
-- **arm64** and legacy BIOS.
+- **Legacy BIOS.**

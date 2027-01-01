@@ -149,13 +149,14 @@ jobs:
 
   test-arm64:
     needs: build
-    name: test (arm64 boot)
+    name: test (arm64 boot and install)
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 30
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.release && format('refs/tags/{0}', inputs.release) || github.sha }}
+          # Test the selected ISO with the harness shipped alongside this workflow.
+          ref: ${{ github.workflow_sha }}
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -165,18 +166,26 @@ jobs:
         run: |
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends qemu-system-arm qemu-efi-aarch64 xorriso squashfs-tools mtools tesseract-ocr
+          sudo apt-get install -y --no-install-recommends qemu-system-arm qemu-utils qemu-efi-aarch64 xorriso squashfs-tools mtools tesseract-ocr
+          if [[ -c /dev/kvm ]]; then sudo chmod 666 /dev/kvm; fi
           (cd build/iso && sha256sum -c ./*-arm64.iso.sha256)
       - name: Check arm64 Secure Boot menu and payload
         run: python3 -B iso/boot_test.py build/iso/*-arm64.iso build/iso/test/boot-arm64
+      - name: Install arm64 offline and cold boot the installed disk
+        run: ./lumen iso-test arm64-install
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: iso-test-arm64-boot
+          name: iso-test-arm64
           path: |
             build/iso/test/boot-arm64/shots
             build/iso/test/boot-arm64/notes.txt
             build/iso/test/boot-arm64/serial.log
+            build/iso/test/arm64-install/shots
+            build/iso/test/arm64-install/notes.txt
+            build/iso/test/arm64-install/*.log
+            build/iso/test/arm64-install/share/install.log
+            build/iso/test/arm64-install/share/probe.json
           retention-days: 14
 
   # Waits for the maintainer to start the ISOs on real or virtual hardware and approve.

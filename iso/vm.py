@@ -206,7 +206,7 @@ class Machine:
             command = [
                 "qemu-system-aarch64", "-name", "lumenstep-test", "-nodefaults", "-no-user-config",
                 "-machine", "virt", "-m", str(self.memory), "-smp", "4",
-                *(["-accel", "kvm", "-cpu", "host"] if kvm else ["-accel", "tcg", "-cpu", "max"]),
+                *(["-accel", "kvm", "-cpu", "host"] if kvm else ["-accel", "tcg", "-cpu", "cortex-a72"]),
                 "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={code_file}",
                 "-drive", f"if=pflash,format=raw,unit=1,file={self.vars}",
                 "-device", f"virtio-gpu-pci,xres={self.size[0]},yres={self.size[1]}", "-display", self.display,
