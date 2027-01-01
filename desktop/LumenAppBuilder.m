@@ -2069,9 +2069,13 @@ static void bUpdateTheatreProgress(LMProgress *bar, NSDictionary *tele) {
     NSString *promptText = [[[promptView textStorage] string] copy] ?: @"";
     NSUInteger appChars = [currentManifestText length] + [currentAppPy length];
     NSUInteger promptChars = [promptText length];
-    // Mirrors app_author.assess_model_budget (4,096 total context - 1,150 reply reserve = 2,946 usable; ~892 guide tokens).
+    // Mirrors app_author.assess_model_budget (the model's context - 1,150 reply reserve; ~892 guide tokens).
+    NSInteger context = 4096;
+    for (NSDictionary *m in bArr(prov, @"models"))
+        if ([bStr(m, @"id") isEqualToString:selectedModelID] && [[m objectForKey:@"context"] integerValue] > 0)
+            context = [[m objectForKey:@"context"] integerValue];
     double usedToks = 892.0 + ceil((double)(appChars + promptChars) / 3.8);
-    double usableToks = 2946.0;
+    double usableToks = context - 1150.0;
     double ratio = usedToks / usableToks;
     NSInteger roomPct = (NSInteger)MAX(0, MIN(100, llround((1.0 - ratio) * 100.0)));
 

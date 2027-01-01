@@ -38,6 +38,9 @@ class Model(Artifact):
     # A nonempty terms URL triggers the Gemma terms review in Settings.
     terms: str = ''
     projector: Artifact | None = None
+    context_mib: int = 0  # memory for each 1,024 tokens of context. 0 keeps the smallest window.
+    longest: int = local_runtime.CONTEXT  # more than this takes too long to read before an answer starts
+    tools: bool = True  # can use desktop tools and folders
 
     @property
     def total_size(self):
@@ -46,6 +49,8 @@ class Model(Artifact):
 
 # Pinned Hugging Face commit, LFS object size and SHA-256. Never run code from a repository.
 _GEMMA = 'https://ai.google.dev/gemma/terms'
+_GEMMA4_12B = 'ggml-org/gemma-4-12B-it-GGUF/resolve/501d13dba70e3c02b1b12c78fd9e6b08ad413960/'
+_GEMMA4_26B = 'ggml-org/gemma-4-26B-A4B-it-GGUF/resolve/1ca99aae748b4b01f609fa51eb23682ee5f00b85/'
 _SMOLVLM = ('ggml-org/SmolVLM-500M-Instruct-GGUF/resolve/'
             '72e986006ef53e37cdd3f6d4241c90b0f01df376/')
 CATALOG = {
@@ -57,18 +62,32 @@ CATALOG = {
         1834426016, '061b54daade076b5d3362dac252678d17da8c68f07560be70818cace6590cb1a'),
     'qwen3-4b': Model('Qwen 3 · 4B',
         'Qwen/Qwen3-4B-GGUF/resolve/bc640142c66e1fdd12af0bd68f40445458f3869b/Qwen3-4B-Q4_K_M.gguf',
-        2497280256, '7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5'),
+        2497280256, '7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5',
+        context_mib=144, longest=16384),
     'gemma3-1b': Model('Gemma 3 · 1B',
         'ggml-org/gemma-3-1b-it-GGUF/resolve/f9c28bcd85737ffc5aef028638d3341d49869c27/gemma-3-1b-it-Q4_K_M.gguf',
         806058240, '8ccc5cd1f1b3602548715ae25a66ed73fd5dc68a210412eea643eb20eb75a135', _GEMMA),
     'gemma3-4b': Model('Gemma 3 · 4B',
         'ggml-org/gemma-3-4b-it-GGUF/resolve/d0976223747697cb51e056d85c532013931fe52e/gemma-3-4b-it-Q4_K_M.gguf',
         2489757856, '882e8d2db44dc554fb0ea5077cb7e4bc49e7342a1f0da57901c0802ea21a0863', _GEMMA),
+    'gemma4-12b': Model('Gemma 4 · 12B',
+        _GEMMA4_12B + 'gemma-4-12B-it-Q4_0.gguf',
+        7219673216, '3712b9bd32cae83a22f67ee7a4466d8d7a4f21646ac8a07d19bf9418e8767a70',
+        projector=Artifact('Gemma 4 · 12B image projector', _GEMMA4_12B + 'mmproj-gemma-4-12B-it-Q8_0.gguf',
+                           158987648, '6b1088334bda27d7f293dcf426c0efaf1f1f20b65415ea354b695dbed9a0d65d'),
+        context_mib=64, longest=8192),
+    'gemma4-26b': Model('Gemma 4 · 26B A4B',
+        _GEMMA4_26B + 'gemma-4-26B-A4B-it-Q4_0.gguf',
+        14618145824, 'd208665ab1cd3a69f7a9a4bc59430e8448c8093d9b06334f566ac59d6d504a03',
+        projector=Artifact('Gemma 4 · 26B A4B image projector', _GEMMA4_26B + 'mmproj-gemma-4-26B-A4B-it-Q8_0.gguf',
+                           806408320, 'cc4e855736da450bf1e162d8cccfe0ad685727d0c9e04ef7dd8d884f3121039b'),
+        context_mib=40, longest=16384),
     'smolvlm-500m': Model('SmolVLM · 500M (vision)',
         _SMOLVLM + 'SmolVLM-500M-Instruct-Q8_0.gguf',
         436806912, '9d4612de6a42214499e301494a3ecc2be0abdd9de44e663bda63f1152fad1bf4',
         projector=Artifact('SmolVLM image projector', _SMOLVLM + 'mmproj-SmolVLM-500M-Instruct-Q8_0.gguf',
-                           108783360, 'd1eb8b6b23979205fdf63703ed10f788131a3f812c7b1f72e0119d5d81295150')),
+                           108783360, 'd1eb8b6b23979205fdf63703ed10f788131a3f812c7b1f72e0119d5d81295150'),
+        tools=False),
 }
 PACKAGE = 'lumenstep-inference'   # what Store installs to run any of them
 SERVICES = {
@@ -127,8 +146,31 @@ def _files(key):
         yield _projector(key), spec.projector
 
 
+def _window(key):
+    """The longest context that leaves this computer 6 GiB beside the model.
+
+    It follows installed memory, so a conversation keeps its length while other apps come and go.
+    """
+    spec = CATALOG[key]
+    ram, _ = _capacity()
+    for tokens in (16384, 8192):
+        spare = local_runtime.SPARE_MIB + spec.context_mib * (tokens - local_runtime.CONTEXT) // 1024
+        if (spec.context_mib and tokens <= spec.longest and ram >= spec.total_size + (spare << 20) + (6 << 30)
+                and not local_runtime.fixed_context(_file(key))):
+            return local_runtime.Window(tokens, spare)
+    return local_runtime.Window()
+
+
+def context(provider, model):
+    """Tokens for a request and its answer. A connected service may have no more than the smallest window."""
+    return _window(model).tokens if provider == 'local' and model in CATALOG else local_runtime.CONTEXT
+
+
 def _runtime_options(key):
-    return {'projector': _projector(key)} if supports_vision(key) else {}
+    options = {'window': window} if (window := _window(key)) != local_runtime.Window() else {}
+    if supports_vision(key):
+        options['projector'] = _projector(key)
+    return options
 
 
 def _fingerprint(path):
@@ -187,20 +229,24 @@ def _capacity():
     return ram, len(os.sched_getaffinity(0))
 
 
-def _recommendation():
+# The choice for a computer with at least this much memory and this many threads, best first.
+_RECOMMENDED = (('gemma4-26b', 28, 8), ('qwen3-4b', 10, 6), ('qwen3-1.7b', 6, 4), ('qwen3-0.6b', 0, 0))
+
+
+def _suitable():
     # Stable across power changes and load spikes so the default never drifts.
     ram, threads = _capacity()
-    if ram >= 10 << 30 and threads >= 6:
-        return 'qwen3-4b'
-    if ram >= 6 << 30 and threads >= 4:
-        return 'qwen3-1.7b'
-    return 'qwen3-0.6b'
+    return [key for key, gib, cores in _RECOMMENDED if ram >= gib << 30 and threads >= cores]
 
 
-def _guidance(spec, preferred, ram, threads):
+def _recommendation():
+    return _suitable()[0]
+
+
+def _guidance(spec, preferred, ram, threads, spare_mib=local_runtime.SPARE_MIB):
     # Match the launch guard: weights plus room for context and the runtime.
     size = spec.total_size
-    need = size + (1 << 30)
+    need = size + (spare_mib << 20)
     memory = f'Allow about {need / 1e9:.1f} GB of memory.'
     if ram < need + (1 << 30):
         fit, detail = 'Demanding', 'Little room for other apps. It may fail to load.'
@@ -212,6 +258,8 @@ def _guidance(spec, preferred, ram, threads):
                   else 'A lighter choice for this computer’s memory and processor.')
     elif spec.projector:
         fit, detail = 'Compatible', 'Works with text and images.'
+        if size > 5_000_000_000:
+            detail += ' Expect slower replies than with 4B models.'
     elif size < 1_000_000_000:
         fit, detail = 'Compatible', 'Small download. Expect quicker replies than with 4B models.'
     else:
@@ -229,10 +277,7 @@ def _default():
                 return preferred
     except (OSError, ValueError):
         pass
-    recommended = _recommendation()
-    if recommended in CATALOG and _installed(recommended):
-        return recommended
-    return next((k for k in CATALOG if _installed(k)), '')
+    return next((k for k in (*_suitable(), *CATALOG) if k in CATALOG and _installed(k)), '')
 
 
 def _valid_id(name):
@@ -299,11 +344,9 @@ def snapshot():
         benchmarks = []
         if installed and runtime.get('available'):
             benchmarks = local_runtime.benchmarks(_file(key), **_runtime_options(key))
-        detail = 'ggml-org · Gemma terms' if spec.terms else 'Qwen · Apache 2.0'
-        if spec.projector:
-            detail = 'ggml-org · Apache 2.0'
+        detail = spec.source.partition('/')[0] + (' · Gemma terms' if spec.terms else ' · Apache 2.0')
         models.append(dict(id=key, name=spec.name, terms=spec.terms,
-                           **_guidance(spec, key == recommended, *capacity),
+                           **_guidance(spec, key == recommended, *capacity, _window(key).spare_mib),
                            benchmarks=benchmarks, detail=detail,
                            size=f'{spec.total_size / 1e9:.2f} GB', installed=installed, partial=partial))
     models.sort(key=lambda row: not row['recommended'])
@@ -342,11 +385,12 @@ def providers():
 
     if local_runtime.status()['available']:
         preferred = _default()
-        models = [dict(id=k, label=m.name, efforts=[]) for k, m in CATALOG.items() if _installed(k)]
+        models = [dict(id=k, label=m.name, efforts=[], context=context('local', k))
+                  for k, m in CATALOG.items() if _installed(k)]
         models.sort(key=lambda m: m['id'] != preferred)
         vision = [m['id'] for m in models if supports_vision(m['id'])]
         add('local', 'On This Device', models, 'Offline · Text and images' if vision else 'Offline · Safe Mode tools',
-            vision_models=vision)
+            vision_models=vision, picture_only_models=[k for k in vision if not CATALOG[k].tools])
     for key, names in _services().items():
         add(key, SERVICES[key][0], [dict(id=n, label=n, efforts=[]) for n in names],
             'External service · May send data online')

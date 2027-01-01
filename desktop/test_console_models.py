@@ -93,6 +93,19 @@ class Dashboard(unittest.TestCase):
         self.assertIn('41.0 tokens/s', self.draw(panel))
         self.assertIn('Last speed', self.draw(panel))
 
+    def test_each_model_says_what_it_accepts(self):
+        self.rpc.side_effect = None
+        reply = self.rpc.return_value = sample()
+        reply['models'][1].update(id='gemma4-26b', name='Gemma 4 · 26B A4B', vision=True, tools=True, context=16384)
+        panel = ui.Models(self.view, [])
+        screen = self.draw(panel, 120, 30)
+        self.assertIn('text and images', screen)
+        self.assertIn('text only', screen)
+        details = '\n'.join(panel.details['gemma4-26b'])
+        self.assertIn('16,384 tokens', details)
+        self.assertIn('One image', details)
+        self.assertIn('4,096 tokens', '\n'.join(panel.details['qwen3-4b']))
+
     def test_no_probe_unknown_usage_and_provider_handoffs(self):
         panel = ui.Models(self.view, [])
         screen = self.draw(panel)

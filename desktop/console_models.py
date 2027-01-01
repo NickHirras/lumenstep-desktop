@@ -88,12 +88,15 @@ class Models:
         names = names or data.get('processors', [])
         for model in models:
             marks = [tag for tag in ('loaded', 'default') if model[tag]]
-            state = ' · '.join([*marks, model['size'], 'text only'])
+            state = ' · '.join([*marks, model['size'],
+                                'text and images' if model.get('vision') else 'text only'])
             row(model['id'], model['name'], state,
-                'On This Device · Chat, writing and local plans. No images. Use OCR to attach text.',
+                'On This Device · Chat, writing and local plans. ' +
+                ('One image in each message.' if model.get('vision') else 'No images. Use OCR to attach text.'),
+                'This model has no desktop tools.' if not model.get('tools', True) else
                 'Local Only blocks desktop tools.' if data['only'] else
                 'Check desktop tool access and folder grants in the chat review.',
-                f"Context limit · {data['context']:,} tokens including the answer.",
+                f"Context limit · {model.get('context', data['context']):,} tokens including the answer.",
                 'Candidates · ' + (', '.join(model['processors']) or 'unavailable'),
                 'Unload the current model first.' if loaded and not model['loaded'] else _SETUP)
         if not models:

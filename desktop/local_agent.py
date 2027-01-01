@@ -4,8 +4,8 @@
 The model worker stays in its sandbox and can only describe a call. This module
 sends each call to `lumen-mcp.sock` with the thread's session token, so folder
 scopes, the screen lock, approvals, checkpoints and outcomes apply as they do to
-any other agent. Everything has to fit a 4,096-token window, so a turn offers a
-few tools in compact form and shortens what they return.
+any other agent. Everything has to fit the model's window, often 4,096 tokens, so a
+turn offers a few tools in compact form and shortens what they return.
 """
 from __future__ import annotations
 
@@ -32,8 +32,8 @@ MIN_TOOLS = 8
 TOOL_TOKENS = 650
 MAX_RESULT_CHARS = 1600
 SHORT_RESULT_CHARS = 240
-# The window less 1,024 tokens for the answer and room for the chat template.
-INPUT_TOKENS = 2900
+# Kept from the window for an answer of 1,024 tokens and the chat template.
+RESERVED_TOKENS = 1196
 LIST_TIMEOUT = 10.0
 CALL_TIMEOUT = 310.0  # An approval may wait on the user for 300 seconds.
 COPY_TIMEOUT = 7200.0  # Same limit as lumen-mcp for copying a virtual machine disk.
@@ -517,9 +517,11 @@ def run_local_agent_turn(provider_id: str, req: TurnRequest, cb: TurnCallbacks, 
     # connected services get them as text.
     native = provider_id == 'local'
     # Gemma 3 has no tool role in its template, so its results go back as user text.
-    tool_role = not (native and req.model.startswith('gemma'))
+    tool_role = not (native and req.model.startswith('gemma3-'))
     talk = _Conversation(req, _instructions(tools, native))
-    room = INPUT_TOKENS - (estimate_tokens(tools) if native else 0)
+    context = local_models.context(provider_id, req.model)
+    result_chars = MAX_RESULT_CHARS * context // local_runtime.CONTEXT
+    room = context - RESERVED_TOKENS - (estimate_tokens(tools) if native else 0)
     spoke = False
 
     def ask(offered):
@@ -580,7 +582,7 @@ def run_local_agent_turn(provider_id: str, req: TurnRequest, cb: TurnCallbacks, 
                 ok, result = _call_tool(path, token, name, arguments, stopped)
                 if stopped() and not ok:
                     return text  # Stop also declines an open approval. That is not a tool error.
-                output = compact_result(result)
+                output = compact_result(result, result_chars)
                 cb.tool(call_id, label, 'done' if ok else 'error', Call(output=text_of(result)), _shorten(output, 160))
                 item.add(call_id, name, arguments, output if ok else f'Error: {output}')
                 if stopped():

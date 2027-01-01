@@ -229,6 +229,7 @@ class TurnCase(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, HOME=str(self.home), LUMEN_RUN=str(self.run_dir),
                                      XDG_RUNTIME_DIR=str(self.run_dir), LUMEN_TRASH=str(self.base / 'trash')))
         self.enterContext(patch('lumen_mcp.GLib', None))
+        self.context = self.enterContext(patch('local_models.context', return_value=4096))
         self.service = lumen_mcp.MCPController(None, runtime_dir=self.run_dir, pref_path=self.base / 'mcp.json',
                                                home_dir=self.home, personal=True)
         self.addCleanup(self.service.shutdown)
@@ -422,6 +423,15 @@ class Turns(TurnCase):
             self.assertIn('Check my project files', [m['content'] for m in messages])
         self.assertIn('[truncated]', self.results()[0])
         self.assertLess(len(self.requests[0][0]), len(history))
+
+        # With the memory for a longer window, results and history keep more of it.
+        short, kept = max(map(len, self.results())), len(self.requests[0][0])
+        self.context.return_value, self.requests = 16384, []
+        self.turn(calls, calls, calls, calls, 'Done.', history=history)
+        for messages, tools in self.requests:
+            self.assertLessEqual(agent.estimate_tokens(messages) + agent.estimate_tokens(tools or []), 16384 - 1024)
+        self.assertGreater(max(map(len, self.results())), 3 * short)
+        self.assertGreater(len(self.requests[0][0]), kept)
 
     def test_context_rejection(self):
         def full():

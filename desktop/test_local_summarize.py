@@ -45,6 +45,7 @@ class SummarizeTest(unittest.TestCase):
             'XDG_RUNTIME_DIR': str(self.runtime), 'LUMEN_PERSONAL': '1'}))
         for name in ('LUMEN_RUN', 'LUMEN_ASSISTANT_SOCKET', FIXTURE):
             os.environ.pop(name, None)
+        self.context = self.patch(mock.patch.object(local_models, 'context', return_value=4096))
         # Anything that slips past the mocks fails instead of starting a worker or a request.
         self.patch(mock.patch.object(local_models, '_external', side_effect=AssertionError('external service')))
         self.patch(mock.patch.object(local_runtime, 'generate', side_effect=AssertionError('real worker')))
@@ -176,6 +177,15 @@ class SummarizeTest(unittest.TestCase):
         # 4096 tokens hold a pass, its instructions and a 1024 token answer.
         for _, _, messages in self.calls:
             self.assertLess(sum(estimate_tokens(m['content']) for m in messages) + 1024, 4096)
+
+    def test_a_longer_window_needs_fewer_sections(self):
+        self.install('qwen3-4b')
+        self.answers(ANSWER)
+        self.context.return_value = 16384
+        found = local_summarize.summarize({'kind': 'article', 'body': words(3000)})
+        self.assertEqual((found['sections'], found['truncated']), (4, False))
+        for _, _, messages in self.calls:
+            self.assertLess(sum(estimate_tokens(m['content']) for m in messages) + 1024, 16384)
 
     def test_sections_are_bounded_and_keep_the_text(self):
         for text in (words(2000), 'word ' * 40_000, 'x' * 60_000, '9' * 30_000, '湖の写真。' * 6000, 'Строка о гавани\n' * 4000):

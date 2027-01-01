@@ -5,6 +5,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
 import json
 import os
+from pathlib import Path
 from types import SimpleNamespace
 import tempfile
 import threading
@@ -13,6 +14,7 @@ from unittest.mock import Mock, patch
 
 import testenv
 testenv.isolate()
+import local_backends as backends
 import local_models as models
 import local_runtime
 
@@ -488,10 +490,42 @@ class Recommendations(unittest.TestCase):
         with self.assertRaises(ValueError):
             models._projector('gemma3-4b')
 
+    def test_context_follows_installed_memory(self):
+        with patch.object(local_runtime, '_devices', return_value=[backends.cpu(Path('/runtime'))]) as devices:
+            for memory, expected in ((8, (4096, 4096, 4096)), (16, (16384, 8192, 4096)), (32, (16384, 8192, 16384))):
+                # A computer reports a little less than it has.
+                with patch.object(models, '_capacity', return_value=(int((memory - .9) * (1 << 30)), 10)):
+                    self.assertEqual(tuple(models.context('local', key) for key in ('qwen3-4b', 'gemma4-12b', 'gemma4-26b')),
+                                     expected, memory)
+                    for key in ('qwen3-0.6b', 'gemma3-4b', VISION, 'unknown'):
+                        self.assertEqual(models.context('local', key), 4096)
+                    self.assertEqual(models.context('ollama', 'qwen3-4b'), 4096)
+            with patch.object(models, '_capacity', return_value=(31 << 30, 10)):
+                window = models._window('qwen3-4b')
+                self.assertGreater(window.spare_mib, local_runtime.SPARE_MIB)
+                # A neural processor only runs the window it was checked with.
+                devices.return_value.append(backends.Device('openvino:0', 'NPU', Path('/runtime'), ()))
+                self.assertEqual(models.context('local', 'qwen3-4b'), 4096)
+
+    def test_larger_gemma_sees_pictures_and_uses_tools(self):
+        for key in ('gemma4-12b', 'gemma4-26b'):
+            self.assertTrue(models.supports_vision(key) and models.CATALOG[key].tools)
+            self.assertFalse(models.CATALOG[key].terms)
+        self.assertFalse(models.CATALOG[VISION].tools)
+
+    def test_default_falls_back_to_the_best_download(self):
+        with patch.object(models, '_capacity', return_value=(31 << 30, 10)), \
+                patch.object(models, '_fingerprint', return_value=None):
+            for installed, best in (({'qwen3-0.6b', 'qwen3-4b'}, 'qwen3-4b'), ({'gemma3-1b'}, 'gemma3-1b'),
+                                    ({'qwen3-4b', 'gemma4-26b'}, 'gemma4-26b'), (set(), '')):
+                with patch.object(models, '_installed', side_effect=lambda key: key in installed):
+                    self.assertEqual(models._default(), best)
+
     def test_before_download(self):
         with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, HOME=home, LUMEN_PERSONAL='1',
                                                                 XDG_DATA_HOME=home):
-            for memory, cores, best in [(4, 2, 'qwen3-0.6b'), (8, 4, 'qwen3-1.7b'), (16, 8, 'qwen3-4b')]:
+            for memory, cores, best in [(4, 2, 'qwen3-0.6b'), (8, 4, 'qwen3-1.7b'), (16, 8, 'qwen3-4b'),
+                                         (31, 6, 'qwen3-4b'), (31, 10, 'gemma4-26b')]:
                 with patch.object(models, '_capacity', return_value=(memory << 30, cores)):
                     rows = models.snapshot()['models']
                     self.assertEqual([m['id'] for m in rows if m['fit'] == 'Recommended'], [best])

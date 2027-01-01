@@ -180,6 +180,28 @@ class ContextTest(unittest.TestCase):
             self.assertIn('[cut]', plan.history[1]['content'])
             self.assertLessEqual(turn_size(plan.prompt, plan.history), context.input_budget())
 
+    def test_a_longer_window_reads_more(self):
+        text, history = report(), [dict(role=r, content=FILLER * 8) for r in ('user', 'assistant')] * 6
+        small = context.plan_turn([source(text)], 'Which moorings were logged?', history, _tagged)
+        large = context.plan_turn([source(text)], 'Which moorings were logged?', history, _tagged, context=16384)
+        self.assertEqual((small.mode, large.mode), ('passages', 'full'))
+        self.assertIn(text, large.prompt)
+        self.assertGreater(len(large.history), len(small.history))
+        for prompt in ('Which moorings were logged?', 'Summarize this'):
+            big = [source(report(400, 30))]
+            short = context.plan_turn(big, prompt, history, _tagged)
+            plan = context.plan_turn(big, prompt, history, _tagged, context=16384)
+            self.assertGreater(plan.selected, 2 * short.selected)
+            if plan.mode == 'passages':
+                self.assertLessEqual(turn_size(plan.prompt, plan.history), context.input_budget(context=16384))
+                continue
+            for section in plan.sections:
+                messages = context.section_messages(section, 1, 6, 'Summarize this ' * 300)
+                self.assertLessEqual(turn_size(messages[0]['content']), context.input_budget(context=16384))
+            prompt, kept = context.synthesis_turn(['word ' * 9000] * len(plan.sections), plan, 'Summarize this', _tagged,
+                                                  context=16384)
+            self.assertLessEqual(turn_size(prompt, kept), context.input_budget(context=16384))
+
     def test_every_plan_fits(self):
         big = [source(report(120, 30))], [source('\n'.join([FILLER] * 1500), 'a.txt', 'text')] * 8, \
             [source(recording(240), 'Talk', 'recording')], [source('潮位' * 20000, 'a.txt', 'text')]

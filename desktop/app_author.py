@@ -159,7 +159,7 @@ class AuthorError(RuntimeError):
     """Raised when an AI authoring reply cannot be parsed or completed."""
 
 
-LOCAL_CONTEXT_LIMIT = 4096
+LOCAL_CONTEXT_LIMIT = 4096  # without the model's own, from local_models.context()
 LOCAL_REPLY_RESERVE = 1150
 _AMBITIOUS_HINTS_RE = re.compile(
     r'\b(multi[- ]?(?:tab|page|view|screen)|dashboard|crm|erp|inventory|accounting|'
@@ -177,6 +177,7 @@ def assess_model_budget(
     manifest_text: str = '',
     app_py: str = '',
     providers: list[dict[str, Any]] | None = None,
+    context: int = LOCAL_CONTEXT_LIMIT,
 ) -> dict[str, Any]:
     """Assess prompt/app fit for on-device models; cloud models are unconstrained."""
     is_local = (provider_id == 'local') or (protocol == 'inference' and provider_id in ('local', 'on-device'))
@@ -194,7 +195,7 @@ def assess_model_budget(
     guide_toks = estimate_tokens(COMPACT_GUIDE)
     app_toks = estimate_tokens(manifest_text) + estimate_tokens(app_py)
     prompt_toks = estimate_tokens(prompt)
-    usable = max(512, LOCAL_CONTEXT_LIMIT - LOCAL_REPLY_RESERVE)
+    usable = max(512, context - LOCAL_REPLY_RESERVE)
     used = guide_toks + app_toks + prompt_toks
     ratio = used / float(usable)
     room_pct = max(0, min(100, int(round((1.0 - ratio) * 100.0))))
@@ -235,7 +236,7 @@ def assess_model_budget(
     return {
         'constrained': True,
         'limit_tokens': usable,
-        'total_context_tokens': LOCAL_CONTEXT_LIMIT,
+        'total_context_tokens': context,
         'used_tokens': used,
         'room_percent': room_pct,
         'ambitious': ambitious,
@@ -606,6 +607,7 @@ def _serialize_provider_models(status: dict[str, Any]) -> list[dict[str, Any]]:
                 'group': str(m.get('group') or ''),
                 'efforts': effs,
                 'defaultEffort': meff,
+                **({'context': m['context']} if m.get('context') else {}),
             })
     def_model = str(status.get('defaultModel') or '').strip()
     def_label = str(status.get('defaultModelLabel') or def_model or 'Default')

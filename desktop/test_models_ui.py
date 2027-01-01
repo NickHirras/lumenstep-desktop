@@ -30,7 +30,7 @@ SAMPLES = [
 
 
 def push(d, installed=False, paused=False, connected=False, multiple=False, ryzen=None, extra=None,
-         installed_id=QWEN, samples=SAMPLES, **kw):
+         installed_id=QWEN, samples=SAMPLES, large=False, **kw):
     models = [dict(id=key, name=name, detail='ggml-org · Gemma terms' if key.startswith('gemma') else 'Qwen · Apache 2.0',
                    size=size, installed=(installed and key == installed_id) or (multiple and key == GEMMA), partial=paused and key == QWEN,
                    **local_models._guidance(local_models.CATALOG[key], key == installed_id, 16 << 30, 8),
@@ -41,10 +41,17 @@ def push(d, installed=False, paused=False, connected=False, multiple=False, ryze
         ('gemma3-4b', 'Gemma 3 · 4B', '2.49 GB'))]
     # Keep the recommended model first so Shift+Tab reaches Unload Now.
     models.sort(key=lambda model: model['id'] != installed_id)
-    vision = local_models.CATALOG['smolvlm-500m']
-    models.append(dict(id='smolvlm-500m', name=vision.name, detail='ggml-org · Apache 2.0',
-                       size=f'{vision.total_size / 1e9:.2f} GB', installed=False, terms='',
-                       **local_models._guidance(vision, False, 16 << 30, 8)))
+    for key in (('gemma4-26b', 'gemma4-12b') if large else ()) + ('smolvlm-500m',):
+        vision = local_models.CATALOG[key]
+        row = dict(id=key, name=vision.name, detail='ggml-org · Apache 2.0',
+                   size=f'{vision.total_size / 1e9:.2f} GB', installed=False, terms='',
+                   **local_models._guidance(vision, key == 'gemma4-26b', (31 if large else 16) << 30, 8))
+        if key == 'gemma4-26b':
+            models.insert(0, row)
+        else:
+            models.append(row)
+    if large:  # as on a computer with 32 GB
+        models[1].update(local_models._guidance(local_models.CATALOG[QWEN], False, 31 << 30, 8))
     if ryzen is not None:
         models.append(dict(id=RYZEN, name='Ryzen AI · ' + NAME, installed=ryzen, companion=True,
                            size='3.30 GB', detail='FastFlowLM · Apache 2.0'))
@@ -91,6 +98,13 @@ def check(d):
         click(d, 'On-Device Models')
     assert click(d, 'Download Qwen 3 · 0.6B') == [['assistant.model', ['install', 'qwen3-0.6b']]]
     assert click(d, 'Download SmolVLM · 500M (vision)') == [['assistant.model', ['install', 'smolvlm-500m']]]
+    push(d, performance='performance', large=True)
+    for _ in range(2):
+        click(d, 'On-Device Models')
+    d.shot('large')
+    assert 'Recommended · Allow about 16.5 GB of memory. Leaves room for other apps on this computer.' in d.names(), d.names()
+    assert click(d, 'Download Gemma 4 · 26B A4B') == [['assistant.model', ['install', 'gemma4-26b']]]
+    push(d, performance='performance')
     d.goto('default assistant')
     d.focused('Default Assistant, On This Device')
     assert commands(d.press('space', 'Down', 'Return')) == [['assistant.defaultProvider', 'claude']], d.last

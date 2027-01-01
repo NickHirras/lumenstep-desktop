@@ -11,9 +11,11 @@ In a personal LumenStep session, open **System Settings → Actions & AI → On-
 | Qwen 3 · 4B | 2.5 GB | Apache 2.0 |
 | Gemma 3 · 1B | 0.8 GB | [Gemma terms](https://ai.google.dev/gemma/terms) |
 | Gemma 3 · 4B | 2.5 GB | [Gemma terms](https://ai.google.dev/gemma/terms) |
+| [Gemma 4 · 12B](https://huggingface.co/ggml-org/gemma-4-12B-it-GGUF) | 7.4 GB including the image projector | Apache 2.0 |
+| [Gemma 4 · 26B A4B](https://huggingface.co/ggml-org/gemma-4-26B-A4B-it-GGUF) | 15.4 GB including the image projector | Apache 2.0 |
 | [SmolVLM · 500M (vision)](https://huggingface.co/ggml-org/SmolVLM-500M-Instruct-GGUF) | 0.55 GB including the image projector | Apache 2.0 |
 
-A smaller model downloads faster and uses less memory. A larger one usually gives better answers. Settings shows progress and can resume an interrupted transfer. Closing Settings leaves the job in Live Activities.
+A smaller model downloads faster and uses less memory. A larger one usually gives better answers. **Gemma 4 · 26B A4B** is for computers with 32 GB of memory. It reads only about 4B of its weights for each word, so it answers about as fast as a 4B model. **Gemma 4 · 12B** fits in 16 GB and answers more slowly. Settings shows progress and can resume an interrupted transfer. Closing Settings leaves the job in Live Activities.
 
 Press **Super+A**, open a new conversation, choose **On This Device** and check the model beside it. Try “Write a two-sentence invitation to a picnic.” After the download, these requests work offline. To use this provider for new conversations and writing tools, change **Default Assistant** in Settings. When several models are installed, **Default Local Model** picks one for new work. Older conversations keep their model.
 
@@ -61,7 +63,7 @@ Check names, dates and amounts before using generated text.
 
 ## Desktop tools and folders
 
-A conversation with **Qwen 3** or **Gemma 3** on this device can read open windows, search your notes, open a cited page, stage a draft and edit files in the folders you attach. It uses the same [Desktop MCP](hig/assistant.md#desktop-mcp-lumen-mcp-consequence-tiers) tools as a subscription agent, always in **Safe Mode**.
+A conversation with **Qwen 3**, **Gemma 3** or **Gemma 4** on this device can read open windows, search your notes, open a cited page, stage a draft and edit files in the folders you attach. It uses the same [Desktop MCP](hig/assistant.md#desktop-mcp-lumen-mcp-consequence-tiers) tools as a subscription agent, always in **Safe Mode**.
 
 The model itself never touches the desktop. It stays inside its sandbox and can only reply with text or ask for a tool by name. Assistant, running outside the sandbox, checks each request and carries it out over the conversation's authenticated `$XDG_RUNTIME_DIR/lumen-mcp.sock`. The sandbox gains no folder, socket or network access. The protections you already know apply:
 
@@ -78,10 +80,11 @@ To leave room for your question, Assistant offers the model at most 12 tools tha
 Drop a picture on the conversation, paste one with **Ctrl+V**, attach it with **Ctrl+O**, or choose one in Camera or Screen Inspect. Open its chip to check the picture and any accompanying text. Use the separate **×** to remove it. Check the selected model before sending.
 
 * **SmolVLM** sees the pixels. Try “What color is the circle?” or “Where is the toolbar?” with a picture you know. Send one still PNG, JPEG or WebP per message, up to 16 MiB and 64 megapixels. Assistant strips metadata, places transparent areas on white and fits the picture within 1,024 × 1,024 pixels. The reply says **Vision · On this device**. Attach the picture again for another look. This small model can miss details and misread labels. It has no desktop tools or folder access.
+* **Gemma 4** sees pictures the same way and reads labels better. It also has desktop tools and folders, but not in a message with a picture. Ask about the picture first, then continue in the same conversation.
 * **Qwen 3 and Gemma 3** receive text. On **Send**, Assistant uses existing recognized text or runs Tesseract and ZBar locally to read words and codes. Look for **Recognized text · On this device**. If nothing is readable, add a question or choose a different picture.
 * **Screen Inspect** can supply both a screenshot and recognized text. Choose **Use Recognized Text** in the preview to discard the picture and keep the text for review. This leaves the message unsent. For a scanned page, use text recognition in Preview and send the result to Assistant.
 
-SmolVLM appears after Settings verifies both the model and its matching projector, which converts pixels to model input. **Resume** continues an interrupted download. **Optimize** tests disposable colored shapes on available processors. The two files share one download, memory estimate and removal action.
+SmolVLM and Gemma 4 appear after Settings verifies both the model and its matching projector, which converts pixels to model input. **Resume** continues an interrupted download. **Optimize** tests disposable colored shapes on available processors. The two files share one download, memory estimate and removal action.
 
 ## Documents and speech
 
@@ -93,7 +96,17 @@ For longer recordings, use **Summarize in Assistant…** in Recorder or send an 
 
 ## Long documents and transcripts
 
-The managed worker has room for 4,096 tokens, roughly 3,000 words, including the model's chat format and answer. Assistant fits longer material in one of two ways:
+The managed worker has room for 4,096 tokens, roughly 3,000 words, including the model's chat format and answer. Three models get more when the computer would still have 6 GiB of memory beside them:
+
+| Model | Computer with 16 GB | Computer with 32 GB |
+| --- | --- | --- |
+| Qwen 3 · 4B | 16,384 tokens | 16,384 tokens |
+| Gemma 4 · 12B | 8,192 tokens | 8,192 tokens |
+| Gemma 4 · 26B A4B | Too large | 16,384 tokens |
+
+The size follows installed memory, so it does not change while other apps come and go. A model that can use an NPU on this computer stays at 4,096. With more room, conversations keep more history, tools return longer results, and App Builder and the summaries in Mail and Reader read more at once. Reading a full window can take a minute or more before the answer starts. The next message in the same conversation reads only what is new where it can. Other Model Services are always sent 4,096 tokens or fewer.
+
+Assistant fits longer material in one of two ways:
 
 * **Ask something specific.** For “What did we decide about the launch date?”, Assistant ranks the passages by your words (BM25) and sends the best ones that fit. The turn says **Selected 6 of 48 passages · On this device**. Page and time marks such as `[Page 14]` and `[12:30]` stay with each passage, so you can check the source.
 * **Ask for the whole thing.** `/summarize-doc`, `/meeting-notes` and requests such as “Summarize this” read a long PDF or a 45-minute transcript one section at a time, then combine the notes. Progress reads **Summarizing section 2 of 4 · On this device…**. This takes several model runs, so a long file can take minutes. **Stop** ends it at once.
@@ -112,7 +125,7 @@ If no model is installed, the card offers **Set Up On-Device Models…** and **A
 
 ## Choosing a model and processor
 
-Before downloading, compare the disk size with the separate memory estimate. The estimate allows the size of the weights plus about 1 GiB for the runtime and context, as in the startup check. Actual residency depends on the processor and the request. **Recommended** is a starting point based on installed memory and available CPU threads. **Compatible** leaves room for a choice of model family or size. **Demanding** warns when memory headroom is small or the larger models may respond slowly. These are estimates. For a speed measurement on this computer, download a model and run **Optimize**.
+Before downloading, compare the disk size with the separate memory estimate. The estimate allows the size of the weights plus about 1 GiB for the runtime and context, and more for a [longer context](#long-documents-and-transcripts), as in the startup check. Actual residency depends on the processor and the request. **Recommended** is a starting point based on installed memory and available CPU threads. **Compatible** leaves room for a choice of model family or size. **Demanding** warns when memory headroom is small or the larger models may respond slowly. These are estimates. For a speed measurement on this computer, download a model and run **Optimize**.
 
 **Local Model Performance** applies to the next managed request, including Assistant, writing tools, console plans and widget creation. You can undo it in Settings. The preference survives signing out and removing models. It leaves connected services and manually configured console runtimes alone.
 

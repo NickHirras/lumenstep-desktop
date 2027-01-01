@@ -418,6 +418,16 @@ def _serialize_author(author: dict[str, Any] | None) -> dict[str, str] | None:
     }
 
 
+def _model_context(tree: dict[str, Any], provider_id: str, model: str) -> int:
+    for prov in tree.get('providers') or []:
+        if prov.get('id') == provider_id:
+            wanted = model or tree.get('selected_model') or prov.get('defaultModel')
+            for row in prov.get('models') or []:
+                if row.get('id') == wanted and row.get('context'):
+                    return int(row['context'])
+    return app_author.LOCAL_CONTEXT_LIMIT
+
+
 def handle_rpc(req: dict[str, Any]) -> dict[str, Any]:
     op = str(req.get('op') or '')
     if op == 'list':
@@ -472,6 +482,7 @@ def handle_rpc(req: dict[str, Any]) -> dict[str, Any]:
                 pid, proto, str(req.get('prompt') or ''),
                 manifest_text=m_txt, app_py=py_txt,
                 providers=tree.get('providers') or [],
+                context=_model_context(tree, pid, str(req.get('model') or '')),
             ),
         }
     if op == 'load':

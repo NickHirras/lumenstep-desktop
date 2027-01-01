@@ -3119,7 +3119,7 @@ static NSAttributedString *assistantDiffText(NSString *diff, CGFloat scale) {
     [[menu addItemWithTitle:@"Attach File…" action:@selector(attachFileDialog:) keyEquivalent:@"o"] setTarget:self];
     // On This Device reads folders with Safe Mode tools. A connected service never gets them.
     NSDictionary *prov = [self providerForID:dictStr([self currentThread], @"provider")];
-    if (![dictStr(prov, @"protocol") isEqual:@"inference"] || (assistantIsLocal([self currentThread]) && !dictBool([self currentThread], @"local_vision")))
+    if (![dictStr(prov, @"protocol") isEqual:@"inference"] || (assistantIsLocal([self currentThread]) && !dictBool([self currentThread], @"local_pictures_only")))
         [[menu addItemWithTitle:@"Attach Folder…" action:@selector(attachFolderDialog:) keyEquivalent:@"O"] setTarget:self];
     [[menu addItemWithTitle:@"Paste Image" action:@selector(pasteImage:) keyEquivalent:@""] setTarget:self];
     [attachBtn showMenu:menu];
@@ -3317,8 +3317,9 @@ static NSAttributedString *assistantDiffText(NSString *diff, CGFloat scale) {
     NSString *model = dictStr(thread, @"model_label");
     if (![model length]) model = dictStr(thread, @"model");
     NSString *destination = [model length] ? [NSString stringWithFormat:@"On This Device · %@", model] : @"On This Device";
-    NSString *scope = image ? (vision ? @"Vision input. You can send one image per message."
-        : @"Only recognized text and codes go to this model. Choose SmolVLM for the picture.") : @"Text input.";
+    NSString *scope = image ? (vision ? (dictBool(thread, @"local_pictures_only") ? @"Vision input. You can send one image per message."
+            : @"Vision input. You can send one image per message. A message with an image uses no tools or folders.")
+        : @"Only recognized text and codes go to this model. Choose a model that supports pictures to send the picture itself.") : @"Text input.";
     if (canUseOCR)
         scope = [scope stringByAppendingString:@" Use Recognized Text keeps only the OCR text."];
     NSString *title = dictStr(item, @"title");
@@ -3383,7 +3384,7 @@ static NSAttributedString *assistantDiffText(NSString *diff, CGFloat scale) {
 
 // Connected services, and On This Device before it has a model, only need the Models page.
 - (BOOL)chipManagesModels:(NSDictionary *)prov {
-    if (dictBool([self currentThread], @"local_vision")) return YES;
+    if (dictBool([self currentThread], @"local_pictures_only")) return YES;
     return [dictStr(prov, @"protocol") isEqual:@"inference"] &&
         !([dictStr(prov, @"id") isEqual:@"local"] && [dictStr(prov, @"authState") isEqual:@"signed_in"]);
 }
@@ -4604,9 +4605,11 @@ static NSAttributedString *assistantDiffText(NSString *diff, CGFloat scale) {
             feedDoc->emptyHeading = [(available ? (offline ? @"Ask a question on this device" : @"Ask an external service")
                 : (offline ? @"Set up a model on this device" : @"Reconnect this service")) copy];
             feedDoc->emptySubtitle = [(!available ? @"Choose Models to open System Settings → Actions & AI."
-                : offline ? (dictBool(t, @"local_vision")
-                    ? @"Send text and one picture per message on this computer. SmolVLM cannot use folders or desktop tools."
-                    : @"Pictures supply recognized text and codes only. Choose SmolVLM to ask about visual details. Safe Mode tools run locally.")
+                : offline ? (dictBool(t, @"local_pictures_only")
+                    ? @"Send text and one picture per message on this computer. This model cannot use folders or desktop tools."
+                    : dictBool(t, @"local_vision")
+                    ? @"Send text and one picture per message on this computer. Safe Mode tools run locally, except in a message with a picture."
+                    : @"Pictures supply recognized text and codes only. Choose a model that supports pictures to ask about visual details. Safe Mode tools run locally.")
                 : @"This service may send messages, attached text and recognized image text online. Desktop tools and folders are unavailable.") copy];
         } else if ([atts count] > 0) {
             NSDictionary *firstAtt = [atts objectAtIndex:0];
@@ -5249,7 +5252,7 @@ static NSAttributedString *assistantDiffText(NSString *diff, CGFloat scale) {
     for (NSButton *b in folderButtons) [b removeFromSuperview];
     [folderButtons removeAllObjects];
     NSArray *folders = dictArr(cur, @"attached_folders");
-    if (![folders count] && !fullAcc && (!inference || (offline && !dictBool(cur, @"local_vision")))) {
+    if (![folders count] && !fullAcc && (!inference || (offline && !dictBool(cur, @"local_pictures_only")))) {
         LMBarButton *scratchChip = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
         [scratchChip setIcon:LMIconFolder];
         [scratchChip setOutlined:YES];

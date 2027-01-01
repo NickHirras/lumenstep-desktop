@@ -81,6 +81,11 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(b'data: ' + json.dumps(dict(choices=[delta])).encode() + b'\n\n')
             self.wfile.write(b'data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}\n\ndata: [DONE]\n\n')
             return
+        if body['messages'][0]['content'] == 'settings':
+            context = sys.argv[sys.argv.index('--ctx-size') + 1]
+            text = dict(content=f"{context} {body['cache_prompt']}")
+            self.wfile.write(b'data: ' + json.dumps(dict(choices=[dict(delta=text)])).encode() + b'\n\ndata: [DONE]\n\n')
+            return
         self.wfile.write(b'data: {"choices":[{"delta":{"content":"1 2 3"}}]}\n\ndata: [DONE]\n\n')
 
 socketserver.UnixStreamServer('/ipc/ai.sock', Handler).serve_forever()
@@ -256,7 +261,8 @@ class Worker(unittest.TestCase):
         with (patch.object(runtime._Worker, '_stream', autospec=True) as stream,
               patch.object(runtime.local_metrics, 'memory', return_value=dict(ram_mib=512, vram_mib=256)),
               patch.object(runtime.local_metrics, 'joules', return_value=2.75)):
-            def synthetic(worker, messages, delta, limit, grammar):
+            def synthetic(worker, messages, delta, limit, grammar, reuse):
+                self.assertFalse(reuse)
                 self.assertIn('Count from', messages[0]['content'])
                 delta('1 2 3')
                 worker.stats['tokens_per_second'] = 17.5
@@ -283,7 +289,7 @@ class Worker(unittest.TestCase):
         profile = runtime._profile(self.path, runtime._devices(self.path))
         before = profile.read_bytes()
         stop = threading.Event()
-        def first(worker, messages, delta, limit, grammar):
+        def first(worker, messages, delta, limit, grammar, reuse):
             delta('1 2 3')
             stop.set()
             return '1 2 3'
@@ -524,6 +530,30 @@ class Handler""").replace("        body = json.loads", """        record()  # La
         self.assertEqual(text, '')
         self.assertFalse(runtime.status()['loaded'])
 
+    def test_memory_of_the_last_model_may_return_late(self):
+        self.ask()
+        other = self.root/'other.gguf'
+        other.write_bytes(b'fixture')
+        with patch.object(runtime, '_free_ram', side_effect=[100, 100, 100] + [4096] * 100):
+            self.assertEqual(runtime.generate(other, [dict(role='user', content='hello')], lambda _: None, lambda: False), '1 2 3')
+        self.assertEqual(runtime.status()['loaded'], 'other.gguf')
+
+    def test_window_size_and_memory_and_reuse_between_turns(self):
+        longer = runtime.Window(16384, 3000)
+        ask = [dict(role='user', content='settings')]
+        self.assertEqual(runtime.generate(self.path, ask, lambda _: None, lambda: False), '4096 True')
+        first = runtime.status()
+        self.assertEqual(first['window'], 4096)
+        self.assertEqual(runtime.generate(self.path, ask, lambda _: None, lambda: False, window=longer), '16384 True')
+        self.assertNotEqual(runtime.status()['instance'], first['instance'])
+        self.assertEqual(runtime.status()['window'], 16384)
+        # A measurement reads the whole request every time.
+        runtime._worker.cancelled = lambda: False
+        self.assertEqual(runtime._worker.complete(ask, lambda _: None), '16384 False')
+        runtime.unload()
+        with patch.object(runtime, '_free_ram', return_value=2500), self.assertRaisesRegex(RuntimeError, 'free memory'):
+            runtime.generate(self.path, ask, lambda _: None, lambda: False, window=longer)
+
     def test_memory_preflight(self):
         with patch.object(runtime, '_free_ram', return_value=100):
             with self.assertRaisesRegex(RuntimeError, 'memory'):
@@ -584,6 +614,13 @@ class Offload(unittest.TestCase):
 
 
 class Command(unittest.TestCase):
+    def test_a_large_projector_stays_off_the_graphics_card(self):
+        gpu = backends.Device('vulkan:0', 'GPU 0 · Vulkan', runtime._RUNTIME, ('--device', 'Vulkan0'))
+        for size, kept in ((152, False), (769, True)):
+            with patch.object(runtime, '_weights_mib', return_value=size):
+                args = runtime._command(Path('/models/m.gguf'), '/ipc-dir', gpu, Path('/models/p.gguf'))
+            self.assertEqual('--no-mmproj-offload' in args, kept)
+
     def test_sandbox_mounts_are_exact(self):
         cpu_dev = backends.cpu(runtime._RUNTIME)
         node = Path('/dev/dri/renderD128')
@@ -611,6 +648,8 @@ class Command(unittest.TestCase):
                 for flag in ('--jinja', '--offline', '--no-ui', '--no-context-shift'):
                     self.assertEqual(server.count(flag), 1)
                 self.assertEqual(server[server.index('--ctx-size') + 1], '4096')
+                longer = runtime._command(Path('/models/m.gguf'), '/ipc-dir', device, context=16384)
+                self.assertEqual(longer[longer.index('--ctx-size') + 1], '16384')
                 self.assertEqual(server[server.index('--reasoning') + 1], 'off')
                 for word in ('mcp', 'dbus', 'secret', 'lumen-'):
                     self.assertNotIn(word, ' '.join(args).lower())

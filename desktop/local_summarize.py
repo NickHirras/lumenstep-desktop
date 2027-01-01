@@ -41,8 +41,9 @@ MAX_BULLETS = 4
 MAX_BULLET_CHARS = 400
 MAX_ATTACHED_CHARS = 60_000
 
-# local_runtime gives the model 4096 tokens and lets it write 1024 of them.
+# local_runtime gives every model at least 4096 tokens and lets it write 1024 of them.
 # What is left has to hold the instructions, the heading and an estimate's error.
+# A longer window leaves more for the text, less a tenth for the same error.
 MAX_PASS_TOKENS = 2200
 MAX_SECTIONS = 5
 MAX_NOTES_CHARS = 1400
@@ -249,14 +250,18 @@ def _pieces(text: str, limit: int):
         yield text[start:start + step]
 
 
-def split_sections(text: str) -> tuple[list[str], bool]:
+def pass_tokens(context: int) -> int:
+    return MAX_PASS_TOKENS + max(0, context - 4096) * 9 // 10
+
+
+def split_sections(text: str, limit: int = MAX_PASS_TOKENS) -> tuple[list[str], bool]:
     """Return one to five sections that each fit a pass, and whether text was left out."""
     # No text estimates below a quarter token per character, so the rest could never be used.
-    readable = text[:MAX_SECTIONS * MAX_PASS_TOKENS * 4]
+    readable = text[:MAX_SECTIONS * limit * 4]
     sections, current, size = [], '', 0
-    for piece in _pieces(readable, MAX_PASS_TOKENS):
+    for piece in _pieces(readable, limit):
         added = estimate_tokens(piece)
-        if current and size + added > MAX_PASS_TOKENS:
+        if current and size + added > limit:
             sections.append(current.strip())
             if len(sections) == MAX_SECTIONS:
                 return sections, True
@@ -365,12 +370,16 @@ def summarize(document: dict, *, cancelled=lambda: False, progress=lambda sectio
     if not model['ok']:
         raise NotInstalled(model)
     document = _prepare(document)
-    sections, truncated = split_sections(document['body'])
+    fixture = _fixture()
+    limit = MAX_PASS_TOKENS
+    if fixture is None:
+        import local_models
+        limit = pass_tokens(local_models.context(PROVIDER, model['model_id']))
+    sections, truncated = split_sections(document['body'], limit)
     if not sections:
         raise ValueError(EMPTY)
 
     def ask(instructions, text):
-        import local_models
         check()
         try:
             answer = local_models.generate(PROVIDER, model['model_id'], _messages(instructions, document, text),
@@ -381,7 +390,6 @@ def summarize(document: dict, *, cancelled=lambda: False, progress=lambda sectio
         check()
         return answer
 
-    fixture = _fixture()
     if fixture is not None:
         progress(1, len(sections))
         bullets = _fixture_bullets(fixture, document['body'], check)
@@ -395,7 +403,7 @@ def summarize(document: dict, *, cancelled=lambda: False, progress=lambda sectio
             rows = normalize_bullets(ask(_NOTES, f'Part {number} of {len(sections)}\n\n{section}'))
             notes.append('\n'.join(f'• {row}' for row in rows)[:MAX_NOTES_CHARS])
         combined = '\n'.join(filter(None, notes))
-        while estimate_tokens(combined) > MAX_PASS_TOKENS:
+        while estimate_tokens(combined) > limit:
             # Trim every part alike, so the end of the text still counts.
             notes = [note[:len(note) * 3 // 4] for note in notes]
             combined = '\n'.join(filter(None, notes))

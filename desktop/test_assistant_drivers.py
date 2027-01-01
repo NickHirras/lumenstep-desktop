@@ -14,7 +14,7 @@ import threading
 import time
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import testenv
@@ -1808,8 +1808,10 @@ for line in sys.stdin:
         model = 'smolvlm-500m'
         row = dict(id='local', name='On This Device', protocol='inference', installed=True,
                    authState='signed_in', models=[dict(id=model, label='SmolVLM', efforts=[]),
-                                                  dict(id='qwen', label='Qwen', efforts=[])],
-                   defaultModel=model, defaultModelLabel='SmolVLM', vision_models=[model])
+                                                  dict(id='qwen', label='Qwen', efforts=[]),
+                                                  dict(id='gemma4-12b', label='Gemma 4 · 12B', efforts=[])],
+                   defaultModel=model, defaultModelLabel='SmolVLM',
+                   vision_models=[model, 'gemma4-12b'], picture_only_models=[model])
         self.enterContext(patch('local_models.providers', return_value=[row]))
         broker = self._broker()
         broker.set_default_provider('local')
@@ -1862,6 +1864,39 @@ for line in sys.stdin:
             self._wait_idle(broker, tid)
             self.assertEqual([m['content'] for m in run.call_args.args[2]], ['What color?', 'Blue', 'Again'])
             cloud.assert_not_called()
+
+    def test_a_model_with_pictures_and_tools_uses_one_at_a_time(self):
+        broker, thread = self._vision_broker()
+        tid = thread['id']
+        folder = self.home / 'Work'
+        folder.mkdir(exist_ok=True)
+        broker._dispatch_ui_op(dict(op='attach_folder', thread_id=tid, path=str(folder)))
+        self.assertEqual(thread['attached_folders'], [])
+        self.assertTrue(broker.ui_state_payload()['threads'][0]['local_pictures_only'])
+        broker._dispatch_ui_op(dict(op='set_model', model='gemma4-12b', thread_id=tid))
+        broker._dispatch_ui_op(dict(op='attach_folder', thread_id=tid, path=str(folder)))
+        self.assertEqual(thread['attached_folders'], [str(folder)])
+        state = broker.ui_state_payload()['threads'][0]
+        self.assertEqual((state['local_vision'], state['local_pictures_only']), (True, False))
+        mcp = SimpleNamespace(config=SimpleNamespace(enabled=True), socket_path=self.runtime / 'mcp.sock',
+                              register_session=Mock(return_value='token'), unregister_session=Mock())
+        broker.desktop = SimpleNamespace(mcp=mcp)
+        sent = []
+        with patch('assistant_broker.execute_provider_turn', side_effect=lambda _s, request, *_a: sent.append(request) or 'Done'), \
+                patch.object(broker, '_open_desktop_app_ids', return_value=()):
+            broker.send_prompt(tid, 'List my files')
+            self._wait_idle(broker, tid)
+            broker.desktop = None
+            broker.stage_clipboard_image(self._make_minimal_png(10, 4))
+            broker.desktop = SimpleNamespace(mcp=mcp)
+            broker.send_prompt(tid, 'What is this?')
+            self._wait_idle(broker, tid)
+        text, picture = sent
+        self.assertEqual((text.mcp_session_token, text.attached_folders, text.image), ('token', [str(folder)], b''))
+        self.assertEqual((picture.mcp_session_token, picture.attached_folders), ('', []))
+        self.assertTrue(picture.image)
+        self.assertEqual(mcp.register_session.call_count, 1)
+        self.assertEqual(thread['attached_folders'], [str(folder)])
 
     def test_local_screen_ocr_is_explicit_and_changed_image_is_rejected(self):
         broker, thread = self._vision_broker()
@@ -3485,6 +3520,7 @@ def run_wayland_suite(shell_ui: str, shots_dir: Path, only_composer: bool = Fals
         vision = dict(id='smolvlm-500m', label='SmolVLM · 500M (vision)', efforts=[])
         local = dict(id='local', name='On This Device', protocol='inference', installed=True,
                      authState='signed_in', models=[model, vision], vision_models=[vision['id']],
+                     picture_only_models=[vision['id']],
                      defaultModel='qwen', defaultModelLabel=model['label'])
         calls = []
 

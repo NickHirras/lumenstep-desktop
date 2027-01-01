@@ -35,13 +35,15 @@ Label managed inference **On This Device**. External loopback services may send 
 
 In **On This Device**, make each attachment chip a keyboard-accessible preview with a separate remove action. Name the model and what it receives. Show a thumbnail for an image and an excerpt for document text, OCR and transcripts. Preview and removal leave the draft unsent. Where a capture includes OCR, offer **Use Recognized Text** to discard the image.
 
-For SmolVLM, accept one still per message. Disable both Send and its shortcut for additional pictures and explain how to continue. Mark visual input **Vision · On this device** and identify any accompanying recognized text. Omit desktop tools and folders. A missing model or projector keeps the draft local.
+For a model on this device that sees pictures, accept one still per message. Disable both Send and its shortcut for additional pictures and explain how to continue. Mark visual input **Vision · On this device** and identify any accompanying recognized text. Omit desktop tools and folders from a message with a picture, and from every message when the model has none, as with SmolVLM. Say which applies before the first message. A missing model or projector keeps the draft local.
 
 Transcribe only a recording the user chooses. Keep the microphone off during file import. **Escape** stops transcription, and the lock screen cancels it. Review the transcript before sending.
 
 For text models, on **Send**, read an attached image with offline Tesseract and ZBar and mark the turn **`Recognized text · On this device`**. Never imply that the model saw the picture. Refuse only when the image has no recognizable text or code and the prompt is empty. Keep the draft and the chip, and say what to add.
 
-### Long material in 4,096 tokens
+### Long material in a short context
+
+A model on this device has 4,096 tokens, or up to 16,384 where installed memory allows. Ask `local_models.context()` and never assume more.
 
 1. **Choose by the request, not the file.** A specific question ranks passages with BM25 and sends the best that fit. `/summarize-doc`, `/meeting-notes` and broad summary requests read every section in turn, then combine the notes.
 2. **Say what was read.** Show **`Selected K of M passages · On this device`** for a selection and **`Summarizing section i of N · On this device…`** while sections run. Never present a selection as the whole document.

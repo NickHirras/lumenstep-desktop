@@ -9116,7 +9116,7 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
         [self help:@"A model can answer on this computer, without an online service. The software that runs models isn’t installed yet. Install it from Store, then come back here to download a model."];
         [self buttons:[NSArray arrayWithObject:[self button:@"Open in Store" key:@"model.runtime"]]];
     } else {
-        [self help:@"Download models from Hugging Face for this account, then choose On This Device in Assistant. SmolVLM supports pictures as well as text."];
+        [self help:@"Download models from Hugging Face for this account, then choose On This Device in Assistant. Gemma 4 and SmolVLM support pictures as well as text."];
         [self localPerformanceRow:info];
     }
     NSMutableArray *models=[NSMutableArray array];

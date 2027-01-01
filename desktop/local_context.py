@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Fit an Assistant turn into the 4,096-token window of a text model.
+"""Fit an Assistant turn into the window of a text model: 4,096 tokens, or more with the memory for it.
 
 Everything here is local text processing. Nothing calls a model or reads a file.
 
@@ -18,7 +18,8 @@ from itertools import groupby
 import math
 import re
 
-# The managed server runs with `--ctx-size 4096` and answers in up to 1,024 tokens.
+# The smallest window. `local_models.context()` says what a model on this computer has.
+# An answer takes up to 1,024 tokens of it.
 CONTEXT_TOKENS = 4096
 OUTPUT_TOKENS = 1024
 FRAMING_TOKENS = 400
@@ -39,10 +40,11 @@ def estimate_tokens(text: str) -> int:
     return max(math.ceil(len(text.encode('utf-8', 'replace')) / 3.2), sum(1 for _ in _PIECES.finditer(text)))
 
 
-def input_budget(tools: bool = False, vision: bool = False) -> int:
+def input_budget(tools: bool = False, vision: bool = False, context: int = CONTEXT_TOKENS) -> int:
     """Tokens left for history, attachments and the prompt."""
     # Reserve room for the global image and SmolVLM's tiles at the 1024-pixel cap.
-    room = CONTEXT_TOKENS - OUTPUT_TOKENS - FRAMING_TOKENS
+    # Gemma 4 takes fewer tokens for a picture.
+    room = context - OUTPUT_TOKENS - FRAMING_TOKENS
     return room - (TOOL_TOKENS if tools else 0) - (1024 if vision else 0)
 
 
@@ -376,13 +378,14 @@ def _fill(passages: list[_Passage], scores: list[float], room: int) -> list[_Pas
     return chosen
 
 
-def _sections(passages: list[_Passage]) -> tuple[list[list[_Passage]], int]:
+def _sections(passages: list[_Passage], extra: int = 0) -> tuple[list[list[_Passage]], int]:
     """Group passages in order into 2 to 6 sections. Return them with the number of passages kept.
 
     An attachment too long for six sections is condensed first: each sixth keeps the
-    passages that share the most vocabulary with the whole.
+    passages that share the most vocabulary with the whole. `extra` is the room a section
+    has in a longer window.
     """
-    for limit in (SECTION_TOKENS, FULL_SECTION_TOKENS):
+    for limit in (SECTION_TOKENS + extra, FULL_SECTION_TOKENS + extra):
         groups: list[list[_Passage]] = [[]]
         used = 0
         for passage in passages:
@@ -406,14 +409,15 @@ def _sections(passages: list[_Passage]) -> tuple[list[list[_Passage]], int]:
     for i, passage in enumerate(passages):
         parts[min(MAX_SECTIONS - 1, int(seen / share))].append(i)
         seen += passage.tokens
-    groups = [sorted(_fill([passages[i] for i in part], [scores[i] for i in part], FULL_SECTION_TOKENS),
+    groups = [sorted(_fill([passages[i] for i in part], [scores[i] for i in part], FULL_SECTION_TOKENS + extra),
                      key=lambda p: (p.source, p.index)) for part in parts if part]
     return groups, sum(map(len, groups))
 
 
-def plan_turn(sources: list[Source], request: str, history: list[dict], tagged, *, tools: bool = False, vision: bool = False) -> Plan:
+def plan_turn(sources: list[Source], request: str, history: list[dict], tagged, *, tools: bool = False, vision: bool = False,
+              context: int = CONTEXT_TOKENS) -> Plan:
     """Decide what a text model reads. `tagged(tag, body, **attrs)` wraps untrusted text."""
-    budget = input_budget(tools, vision)
+    budget = input_budget(tools, vision, context)
     whole = '\n\n'.join([tagged(s.tag, s.text, **s.attrs) for s in sources] + [request])
     asked = estimate_tokens(request)
     left = budget - estimate_tokens(whole)
@@ -429,7 +433,7 @@ def plan_turn(sources: list[Source], request: str, history: list[dict], tagged, 
         scores += rank_passages(texts, request)
         passages += [_Passage(number, i, text, estimate_tokens(text) + 2) for i, text in enumerate(texts)]
     if wants_summary(request) and len(passages) >= 2:
-        groups, kept = _sections(passages)
+        groups, kept = _sections(passages, context - CONTEXT_TOKENS)
         sections = ['\n\n'.join(_blocks(sources, group, tagged, None)) for group in groups]
         return Plan('summary', history=history, selected=kept, total=len(passages), sections=sections,
                     notices=[f'{s.name}: {note}' for s in sources for note in _NOTICE.findall(s.text)])
@@ -469,9 +473,10 @@ def section_messages(section: str, number: int, count: int, request: str) -> lis
         f'Request: {clip(request, 200)}')}]
 
 
-def synthesis_turn(notes: list[str], plan: Plan, request: str, tagged, *, tools: bool = False, vision: bool = False) -> tuple[str, list[dict]]:
+def synthesis_turn(notes: list[str], plan: Plan, request: str, tagged, *, tools: bool = False, vision: bool = False,
+                   context: int = CONTEXT_TOKENS) -> tuple[str, list[dict]]:
     """Return the final prompt over the section notes, and the history that still fits."""
-    budget = input_budget(tools, vision)
+    budget = input_budget(tools, vision, context)
     guide = ('These notes cover the attachment in order. Answer the request from them. '
              'Keep their [Page N], [MM:SS] or [Lines A–B] marks on each fact.')
     if plan.selected < plan.total:

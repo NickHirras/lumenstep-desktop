@@ -33,7 +33,7 @@ def _snapshot(desktop):
     default = getattr(config, 'default_provider', '')
     reply = dict(only=only, available=live['available'], busy=state['busy'], models=[],
                  assistant=_PROVIDERS.get(default, 'Custom' if default else 'Unavailable'),
-                 context=runtime.CONTEXT, performance=state['performance'],
+                 context=live.get('window') or models.context('local', state['default']), performance=state['performance'],
                  worker={k: live[k] for k in _FIELDS if k in live},
                  status=trial.get('status', ''), running=bool(trial.get('running')), actions={})
     targets = {}
@@ -52,6 +52,8 @@ def _snapshot(desktop):
         loaded = live['loaded'] == key + '.gguf'
         reply['models'].append(dict(id=key, name=spec.name, size=f'{spec.total_size / 1e9:.2f} GB',
                                     default=key == state['default'], loaded=loaded,
+                                    vision=models.supports_vision(key), tools=spec.tools,
+                                    context=models.context('local', key),
                                     processors=runtime.processors(models._file(key))))
         if key != state['default']:
             offer(key, 'default', fingerprint, state['default'])

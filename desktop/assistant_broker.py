@@ -2469,9 +2469,14 @@ class AssistantBroker(CheckpointActions, LinkActions, StepActions):
         return (thread['provider'] == 'local' and
                 thread.get('model') in self._provider_status_locked('local').get('vision_models', ()))
 
+    def _pictures_only(self, thread):
+        """Whether this model on this device sees pictures but cannot use tools or folders."""
+        return (thread['provider'] == 'local' and
+                thread.get('model') in self._provider_status_locked('local').get('picture_only_models', ()))
+
     def _local_tools(self, thread, mcp) -> bool:
         """Whether On This Device can reach Desktop MCP and this thread's folders."""
-        return (thread['provider'] == 'local' and not self._vision(thread) and not thread.get('text_only') and _local_mcp_capable()
+        return (thread['provider'] == 'local' and not self._pictures_only(thread) and not thread.get('text_only') and _local_mcp_capable()
                 and isinstance(getattr(mcp, 'socket_path', None), (str, Path)))
 
     def _console_scope_locked(self, thread):
@@ -2934,7 +2939,7 @@ class AssistantBroker(CheckpointActions, LinkActions, StepActions):
                 self._require_model_locked(thread)
                 vision = self._vision(thread)
                 if pixels and not vision:
-                    raise ValueError('Choose SmolVLM on this device or use OCR.')
+                    raise ValueError('Choose a model that supports pictures, or use OCR.')
                 if vision:
                     images = [a for a in attachments if a.get('kind') == 'image']
                     if len(images) + bool(pixels) > 1:
@@ -2950,8 +2955,8 @@ class AssistantBroker(CheckpointActions, LinkActions, StepActions):
                 full_prompt_parts = [_tagged(s.tag, s.text, **s.attrs) for s in sources]
                 if console_revision is None:
                     thread.pop('text_only', None)
-                if not self._local_tools(thread, mcp):
-                    mcp = None
+                if pixels or not self._local_tools(thread, mcp):
+                    mcp = None  # a model on this device answers about a picture without tools
             elif thread.get('carry_history') and not thread.get('remote_session_id'):
                 history = self._history_block(thread['messages'])
                 if history:
@@ -3122,7 +3127,8 @@ class AssistantBroker(CheckpointActions, LinkActions, StepActions):
                 image=pixels,
                 cwd=cwd,
                 history=messages,
-                attached_folders=attached_dirs if not inference or (thread['provider'] == 'local' and not vision) else [],
+                attached_folders=attached_dirs if not inference or (thread['provider'] == 'local' and not pixels
+                                                                 and not self._pictures_only(thread)) else [],
                 full_access=full_acc,
                 mcp_command='' if inference and not mcp_token else resolve_lumen_mcp_command(),
                 mcp_session_token=mcp_token,
@@ -4117,7 +4123,7 @@ class AssistantBroker(CheckpointActions, LinkActions, StepActions):
 
     def _fit_inference_turn(self, thread_id: str, prov_spec: dict, turn_req: TurnRequest, handle: BaseTurnHandle,
                             msg_id: str, sources: list, request: str, recognized: bool) -> None:
-        """Rewrite the prompt and history of `turn_req` to fit a 4K context.
+        """Rewrite the prompt and history of `turn_req` to fit the model's context.
 
         Summarizing a long attachment asks the model for notes on each section first.
         A stopped turn returns early, and the caller sends nothing more.
@@ -4128,7 +4134,8 @@ class AssistantBroker(CheckpointActions, LinkActions, StepActions):
         offline = prov_spec['id'] == 'local'
         tools = bool(turn_req.mcp_session_token)
         vision = bool(turn_req.image)
-        plan = local_context.plan_turn(sources, request, turn_req.history, _tagged, tools=tools, vision=vision)
+        room = dict(tools=tools, vision=vision, context=local_models.context(prov_spec['id'], turn_req.model))
+        plan = local_context.plan_turn(sources, request, turn_req.history, _tagged, **room)
 
         def show(status: str, kind: str, *, stamp: bool = False, **numbers: int) -> None:
             with self._lock:
@@ -4168,7 +4175,7 @@ class AssistantBroker(CheckpointActions, LinkActions, StepActions):
             if handle._cancel_event.is_set():
                 return
             turn_req.prompt, turn_req.history = local_context.synthesis_turn(
-                notes, plan, request, _tagged, tools=tools, vision=vision)
+                notes, plan, request, _tagged, **room)
         else:
             turn_req.prompt, turn_req.history = plan.prompt, plan.history
         if plan.mode != 'full':
@@ -4738,6 +4745,7 @@ class AssistantBroker(CheckpointActions, LinkActions, StepActions):
                     pub_t['draft_text'] = ''  # already sent, so the emptied composer must not refill
                 if t.get('provider') == 'local':
                     pub_t['local_vision'] = self._vision(t)
+                    pub_t['local_pictures_only'] = self._pictures_only(t)
                     if not self._presentation_hidden and not self.lock_path.exists():
                         cache = t.setdefault('_previews', {})
                         pub_t['attachments'] = []
@@ -5202,7 +5210,7 @@ class AssistantBroker(CheckpointActions, LinkActions, StepActions):
                     with self._lock:
                         t = self._find_thread_locked(tid)
                         if (t is not None and t['provider'] in INFERENCE_PROVIDERS
-                                and (t['provider'] != 'local' or self._vision(t))):
+                                and (t['provider'] != 'local' or self._pictures_only(t))):
                             t['status'] = 'Attach a text file instead. This model cannot read folders.'
                         elif t is not None and resolved not in t['attached_folders']:
                             t['attached_folders'].append(resolved)
