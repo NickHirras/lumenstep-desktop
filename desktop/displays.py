@@ -2635,6 +2635,7 @@ class DisplaysPane:
         *,
         live: list[DisplayOutput] | None = None,
         quiet: bool = False,
+        temporary: list[DisplayOutput] | None = None,
     ) -> bool:
         """Restore confirmed saved layout or per-device preferences matching connected monitors.
 
@@ -2655,7 +2656,7 @@ class DisplaysPane:
             return False
 
         topo = topology_signature(live)
-        desired = self.store.match_for_live(live)
+        desired = temporary if temporary is not None else self.store.match_for_live(live)
         if desired is None:
             desired = default_layout(live)
         if desired is None:

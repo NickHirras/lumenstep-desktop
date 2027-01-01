@@ -462,6 +462,13 @@ class Settings:
         )
         self.charge_limit_pending = False
         self._lid_timer = 0
+        self._lid_proxy = None
+        if PERSONAL and SEAT and INSTALLED:
+            # The Apple SMC exposes a switch but no ACPI lid state file.
+            Gio.DBusProxy.new_for_bus(
+                Gio.BusType.SYSTEM, Gio.DBusProxyFlags.DO_NOT_AUTO_START, None,
+                'org.freedesktop.UPower', '/org/freedesktop/UPower', 'org.freedesktop.UPower',
+                None, self._lid_ready)
         self.power_controls = status_controls.PowerControls(self, self.can_control_power)
         self.adaptive_brightness = (
             AmbientBrightness(RUNTIME, self.refresh_once) if PERSONAL and SEAT and INSTALLED else None
@@ -1303,6 +1310,7 @@ class Settings:
             GLib.timeout_add(450, self.refresh_once)
         self.sync_power_indicator(battery)
         self._watch_lid(state['lid'])
+        self._dock_changed()
         self._follow_room_light(state)
         # A power rule may have just asked for another level.
         state = power.shown_power_state(self.live, upower=self.upower)
@@ -1983,6 +1991,26 @@ class Settings:
             status += ' · Keep Awake'
         pixbuf = power.panel_icon(battery, keep_awake=manager.keep_awake, keep_unlocked=manager.keep_unlocked)
         self.battery = Indicator('Power · ' + status, power.panel_icon_name(battery), pixbuf)
+
+    def _lid_ready(self, _source, result):
+        try:
+            self._lid_proxy = Gio.DBusProxy.new_for_bus_finish(result)
+        except GLib.Error:
+            return
+        self._lid_proxy.connect('g-properties-changed', self._dock_changed)
+        self._dock_changed()
+
+    def _dock_changed(self, *_args):
+        proxy = getattr(self, '_lid_proxy', None)
+        if proxy is None:
+            return
+        closed = proxy.get_cached_property('LidIsClosed')
+        battery = proxy.get_cached_property('OnBattery')
+        if closed is None or battery is None:
+            return
+        self.displays.set_docked(closed.unpack() and not battery.unpack()
+                                 and self.power_manager.config['ac']['lid_action'] == 'docked'
+                                 and self.can_control_power())
 
     def _watch_lid(self, lid):
         """Poll the lid often enough to lock promptly, and only while a rule needs it."""
@@ -4381,6 +4409,48 @@ class Outputs(D.DisplaysPane):
             self.message = 'Displays changed. Review the current arrangement.' if had_draft else ''
         self.changed()
 
+    _docked = False
+    _open_layout = None
+
+    def set_docked(self, docked):
+        if self.personal and docked != self._docked:
+            self._docked = docked
+            if self._confirming and not self._checking:
+                self._revert_changes(reason='The lid changed. Review the display arrangement.')
+            self.connection_changed(hotplug=True)
+
+    def _lid_layout(self, live):
+        """Remember the open layout only in memory. Never darken the last display."""
+        previous = self._open_layout
+        changed = previous and D.hardware_signature(previous) != D.hardware_signature(live)
+        external = any(o.enabled and not D.is_internal_connector(o.name) for o in live)
+        if changed:
+            # A monitor changed while closed. Rebuild the open layout with
+            # the surviving panel, even if no profile has ever been saved.
+            panels = {o.identity(): o for o in previous if o.enabled and D.is_internal_connector(o.name)}
+            self._open_layout = None
+            if any(o.identity() in panels for o in live):
+                layout = [panels.get(o.identity(), o).clone() for o in live]
+                D.repack_monitors(layout)
+                self._open_layout = layout
+        if not self._docked or not external:
+            layout, self._open_layout = self._open_layout, None
+            return layout
+        if not changed and not any(o.enabled and D.is_internal_connector(o.name) for o in live):
+            return None
+        layout = self._open_layout or live
+        if self._last_topology != D.topology_signature(live):
+            saved = self.store.match_for_live(live)
+            if saved and any(o.enabled and not D.is_internal_connector(o.name) for o in saved):
+                layout = saved
+        self._open_layout = [o.clone() for o in layout]
+        desired = [o.clone() for o in layout]
+        for output in desired:
+            if D.is_internal_connector(output.name):
+                output.enabled = False
+        D.repack_monitors(desired)
+        return desired
+
     def connection_changed(self, hotplug=False):
         if self._debounce_id:
             GLib.source_remove(self._debounce_id)
@@ -4406,6 +4476,8 @@ class Outputs(D.DisplaysPane):
                 self.changed()
         elif not live:
             self.refresh()
+        elif (layout := self._lid_layout(live)) is not None:
+            self.restore(live=live, quiet=True, temporary=layout)
         elif (self._last_topology is None or D.topology_signature(live) == self._last_topology
               or not self.restore(live=live, quiet=True)):
             self._apply_queried_outputs(live, self._revision)

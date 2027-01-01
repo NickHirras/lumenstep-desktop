@@ -1937,6 +1937,29 @@ class TestLiveLabwcWlrRandrIntegration(unittest.TestCase):
             '--output=HEADLESS-2', '--on', f'--custom-mode={mode2}', f'--pos={x2},0', '--scale=1', '--transform=normal',
         ], check=True)
 
+    def test_docked_lid_round_trip(self):
+        import settings
+        bridge = settings.Outputs(None, None, True, backend=self.backend, config_path=self.cfg)
+        self.addCleanup(bridge._on_destroy)
+        bridge.changed = lambda: None
+        before = self.backend.query()
+        bridge._last_topology = D.topology_signature(before)
+        properties = {'LidIsClosed': True, 'OnBattery': False}
+        proxy = SimpleNamespace(get_cached_property=lambda name: D.GLib.Variant('b', properties[name]))
+        seat = SimpleNamespace(_lid_proxy=proxy, displays=bridge, can_control_power=lambda: True,
+                               power_manager=SimpleNamespace(config={'ac': {'lid_action': 'docked'}}))
+        with mock.patch.object(D, 'is_internal_connector', lambda name: name == 'HEADLESS-1'):
+            settings.Settings._dock_changed(seat)
+            _pump_gtk(.4)
+            by_name = {o.name: o for o in self.backend.query()}
+            self.assertFalse(by_name['HEADLESS-1'].enabled, bridge.message)
+            self.assertEqual((by_name['HEADLESS-2'].enabled, by_name['HEADLESS-2'].x), (True, 0))
+            properties['LidIsClosed'] = False
+            settings.Settings._dock_changed(seat)
+            _pump_gtk(.4)
+            self.assertTrue(D.outputs_equivalent(self.backend.query(), before), bridge.message)
+        self.assertFalse(self.cfg.exists())
+
     def test_settings_reenable_output_with_automatic_mode(self):
         import settings
         bridge = settings.Outputs(None, None, False, backend=self.backend)
@@ -2246,6 +2269,76 @@ D.Gtk.main()
             if proc.poll() is None:
                 proc.kill()
                 proc.wait(timeout=2.0)
+
+
+@unittest.skipUnless(_has_gtk_display(), 'needs a display')
+class TestDockedLid(unittest.TestCase):
+    def setUp(self):
+        import settings as S
+        self.cfg = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'displays.json'
+        self.backend = FakeBackend(_outputs(
+            _sample_output('eDP-1', 3456, 2160, 348, scale=2),
+            _sample_output('HDMI-A-1', 3840, 2160, 700, x=1728, scale=1.333333)))
+        self.b = S.Outputs(None, None, True, backend=self.backend, config_path=self.cfg,
+                           poll_interval_ms=0, use_watchdog=False)
+        self.b.changed = lambda: None
+        self.addCleanup(self.b._on_destroy)
+        self.b._last_topology = D.topology_signature(self.backend.outputs)
+
+    def lid(self, closed):
+        with mock.patch.object(self.b, 'connection_changed'):
+            self.b.set_docked(closed)
+        self.b.check_connection()
+
+    def test_close_reopen(self):
+        before = self.backend.query()
+        self.lid(True)
+        panel, benq = self.backend.outputs
+        self.assertFalse(panel.enabled)
+        self.assertEqual((benq.enabled, benq.x, benq.scale_num), (True, 0, before[1].scale_num))
+        self.b.check_connection()
+        self.assertEqual(len(self.backend.apply_calls), 1)
+        self.lid(False)
+        self.assertTrue(D.outputs_equivalent(self.backend.outputs, before))
+        self.assertFalse(self.cfg.exists())
+
+    def test_unplug(self):
+        self.lid(True)
+        self.backend.outputs.pop()
+        self.b.check_connection()
+        self.assertTrue(self.backend.outputs[0].enabled)
+        self.assertEqual(self.backend.outputs[0].scale_num, 240)
+
+    def test_swap_monitor_while_closed(self):
+        self.lid(True)
+        self.backend.outputs[1] = _outputs(_sample_output(**ORDINARY_MONITOR))[0]
+        self.b.check_connection()
+        self.assertFalse(self.backend.outputs[0].enabled)
+        self.lid(False)
+        self.assertTrue(all(o.enabled for o in self.backend.outputs))
+        self.assertEqual(self.backend.outputs[1].name, 'DP-1')
+        self.assertFalse(self.cfg.exists())
+
+    def test_battery_and_explicit_suspend_leave_both_displays_alone(self):
+        import settings
+        for battery, rule in ((True, 'docked'), (False, 'suspend'), (False, 'lock')):
+            props = {'LidIsClosed': True, 'OnBattery': battery}
+            proxy = SimpleNamespace(get_cached_property=lambda name: D.GLib.Variant('b', props[name]))
+            seat = SimpleNamespace(_lid_proxy=proxy, displays=self.b, can_control_power=lambda: True,
+                                   power_manager=SimpleNamespace(config={'ac': {'lid_action': rule}}))
+            settings.Settings._dock_changed(seat)
+            self.assertFalse(self.b._docked)
+            self.assertFalse(self.b._debounce_id)
+
+    def test_no_external_or_failed_transaction(self):
+        self.backend.outputs[1].enabled = False
+        self.lid(True)
+        self.assertFalse(self.backend.apply_calls)
+        self.backend.outputs[1].enabled = True
+        self.backend.fail_next_dryrun = 'refused'
+        self.b.check_connection()
+        self.assertTrue(self.backend.outputs[0].enabled)
+        self.assertFalse(self.cfg.exists())
 
 
 if __name__ == '__main__':
