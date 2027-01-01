@@ -337,6 +337,19 @@ def wifi():
     app.close()
 
 
+def apple_silicon():
+    for look, size in (('light', (960, 640)), ('dark', (360, 640))):
+        appearance(look)
+        app = Installer(drives='apple-silicon', size=size)
+        app.go('stop.appleSilicon')
+        app.shot(f'apple-silicon-{look}')
+        app.key('shift+Tab', 'space')
+        assert '"code":"apple-silicon"' in open(app.saved).read().replace(' ', '')
+        assert not os.path.exists(f'{app.state}/request.json')
+        app.key('Tab', 'Return')
+        app.process.wait(5)
+
+
 def stops():
     """Every way the flow stops, each with its next step and a saved report."""
     appearance('light')
@@ -1355,7 +1368,7 @@ def someone_else():
 def main():
     scenarios = dict(whole_drive=whole_drive, wifi=wifi, stops=stops, variants=variants, beside=beside,
                      time_zone=time_zone, language=language, update=update, someone_else=someone_else,
-                     large_text=large_text)
+                     large_text=large_text, apple_silicon=apple_silicon)
     for name, scenario in scenarios.items():
         if ONLY and name not in ONLY:
             continue

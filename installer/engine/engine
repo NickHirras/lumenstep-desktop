@@ -51,6 +51,7 @@ LOOK_SECONDS = 60
 # running system is that image with changes on top, and those are not copied.
 IMAGE = '/run/live/rootfs/filesystem.squashfs'
 FIRST_START = '/usr/lib/lumenstep/first-start/helper'
+DEVICE_TREE = '/sys/firmware/devicetree/base'
 # What Calamares' account step does, and what carries this session's networks
 # over. Neither runs for a computer that is set up for someone else.
 ACCOUNT_STEPS = ('users', 'networkcfg')
@@ -101,6 +102,28 @@ def stay_awake():
 def live():
     with open('/proc/cmdline') as file:
         return 'boot=live' in file.read().split()
+
+
+def check_platform():
+    """Refuse Apple device-tree machines before starting the generic engine."""
+    try:
+        os.stat(DEVICE_TREE)
+    except FileNotFoundError:
+        # Machines that boot with ACPI may have no device tree.
+        return
+    except OSError:
+        fail('platform-unreadable', 'The installer could not identify this computer')
+    try:
+        with open(DEVICE_TREE + '/compatible', 'rb') as file:
+            compatible = file.read().split(b'\0')
+    except OSError:
+        fail('platform-unreadable', 'The installer could not identify this computer')
+    # Check each root compatible string, including the SoC and family names.
+    # UEFI supplied by a bootloader does not make the Apple disk layout safe.
+    if any(name.startswith(b'apple,') for name in compatible):
+        fail('apple-silicon', 'This installer cannot safely install on Apple silicon')
+    if len(compatible) == 1 or compatible[-1] or not all(compatible[:-1]):
+        fail('platform-unreadable', 'The installer could not identify this computer')
 
 
 def secure_boot():
@@ -564,6 +587,7 @@ def main():
     # An installed system has no business rewriting drives from here.
     if not live():
         fail('not-live', 'The engine only runs from the LumenStep USB drive')
+    check_platform()
     if not os.path.isdir('/sys/firmware/efi'):
         fail('not-uefi', 'This computer did not start in UEFI mode')
 

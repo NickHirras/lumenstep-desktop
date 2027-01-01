@@ -7,9 +7,12 @@ files. No drive is read, and every look must leave its image as it found it.
 Needs ntfs-3g and e2fsprogs on this machine; without them the checks are
 skipped. The ISO build runs them inside the live system, where they must run.
 """
+import contextlib
 import hashlib
 import importlib.machinery
 import importlib.util
+import io
+import json
 import os
 import shutil
 import subprocess
@@ -43,6 +46,59 @@ def quiet(*command):
 
 def digest(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+class PlatformSafety(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.tree = Path(scratch.name) / 'base'
+        self.compatible = self.tree / 'compatible'
+        self.enterContext(mock.patch.object(engine, 'DEVICE_TREE', str(self.tree)))
+
+    def blocked(self, action, code, request=None):
+        output = io.StringIO()
+        with (mock.patch.object(engine.sys, 'argv', ['engine', action]),
+              mock.patch.object(engine.sys, 'stdin', io.StringIO(json.dumps(request))),
+              mock.patch.object(engine.os, 'geteuid', return_value=0),
+              mock.patch.object(engine, 'live', return_value=True),
+              mock.patch.object(engine.os.path, 'isdir', return_value=True),
+              mock.patch.object(engine.os, 'makedirs') as state,
+              mock.patch.object(engine, 'only_one') as lock,
+              mock.patch.object(engine.subprocess, 'Popen') as launch,
+              mock.patch.object(engine, 'look') as disk_tool,
+              contextlib.redirect_stdout(output)):
+            with self.assertRaises(SystemExit) as stopped:
+                engine.main()
+            self.assertEqual(stopped.exception.code, 1)
+        report = json.loads(output.getvalue())
+        self.assertEqual((report['event'], report['code'], report['drive']), ('failed', code, 'untouched'))
+        for later_step in (state, lock, launch, disk_tool):
+            later_step.assert_not_called()
+
+    def test_apple_silicon_blocks_probe_and_both_install_modes(self):
+        self.tree.mkdir()
+        for compatible in (b'apple,j274\0apple,t8103\0apple,arm-platform\0',
+                           b'vendor,board\0apple,t8112\0'):
+            self.compatible.write_bytes(compatible)
+            with self.subTest(compatible=compatible):
+                self.blocked('probe', 'apple-silicon')
+                for mode in ('erase', 'beside'):
+                    self.blocked('install', 'apple-silicon', {'action': 'install', 'mode': mode})
+
+    def test_absent_tree_and_other_platforms_pass(self):
+        engine.check_platform()
+        self.tree.mkdir()
+        self.compatible.write_bytes(b'linux,dummy-virt\0')
+        engine.check_platform()
+
+    def test_unusable_tree_blocks_install(self):
+        self.tree.mkdir()
+        request = {'action': 'install', 'mode': 'erase'}
+        self.blocked('install', 'platform-unreadable', request)
+        for value in (b'', b'vendor,board'):
+            self.compatible.write_bytes(value)
+            self.blocked('install', 'platform-unreadable', request)
 
 
 @unittest.skipIf(MISSING, 'needs ' + ' '.join(MISSING))

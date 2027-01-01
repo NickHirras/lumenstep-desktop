@@ -5,7 +5,7 @@
 The scenario comes from files in $LI_FAKE_STATE, read on every run so a test
 can change what the next check or installation does:
 
-    drives    windows | two | empty | locked | small | none | broken | not-live
+    drives    windows | two | empty | locked | small | none | broken | not-live | apple-silicon
               asleep | unclean | bitlocker | full | tight | several | ubuntu | debian | old
     install   ok | changed | before | middle | silent | lost | asleep
     first-start   yes | no: whether the system on the USB drive can ask an
@@ -120,8 +120,8 @@ def main():
     if action == 'probe':
         time.sleep(float(setting('probe-delay', '0.4')))
         scenario = setting('drives', 'windows')
-        if scenario in ('broken', 'not-live'):
-            say(event='failed', code='engine' if scenario == 'broken' else 'not-live', message=scenario, details='',
+        if scenario in ('broken', 'not-live', 'apple-silicon'):
+            say(event='failed', code='engine' if scenario == 'broken' else scenario, message=scenario, details='',
                 drive='untouched')
             sys.exit(1)
         say(event='probe', uefi=True, hibernation=False, requiredBytes=REQUIRED, secureBoot=True,

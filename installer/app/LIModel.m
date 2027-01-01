@@ -418,6 +418,9 @@ NSString *LICountryForKeyboard(LMPlaces *places, NSString *keyboard) {
     return stop;
 }
 + (LIStop *)stopForProbeFailure:(NSString *)code {
+    if ([code isEqual:@"apple-silicon"]) return [self stop:@"stop.appleSilicon" subject:nil primary:nil probe:NO];
+    if ([code isEqual:@"platform-unreadable"])
+        return [self stop:@"stop.platform" subject:nil primary:LIText(@"action.tryAgain") probe:YES];
     if ([code isEqual:@"not-live"]) return [self stop:@"stop.usb" subject:nil primary:nil probe:NO];
     if ([code isEqual:@"busy"]) return [self stop:@"stop.busy" subject:nil primary:LIText(@"action.checkAgain") probe:YES];
     return [self stop:@"stop.check" subject:nil primary:LIText(@"action.tryAgain") probe:YES];
@@ -440,7 +443,8 @@ static NSString *LIDriveInWords(LIDrive *drive) {
     if (untouched && [code isEqual:@"drive-changed"])
         return [self stop:@"stop.changed" subject:subject primary:LIText(@"stop.changed.choose") probe:YES];
     // The engine refused because an earlier installation still holds the drives.
-    if (untouched && [code isEqual:@"busy"]) return [self stopForProbeFailure:code];
+    if (untouched && ([code isEqual:@"busy"] || [code isEqual:@"apple-silicon"] ||
+                      [code isEqual:@"platform-unreadable"])) return [self stopForProbeFailure:code];
     // Never promise more than the engine knows.
     NSString *page = untouched ? @"stop.before" : [state isEqual:@"changed"] ? @"stop.failed" : @"stop.unknown";
     return [self stop:page subject:subject primary:LIText(@"action.tryAgain") probe:YES];

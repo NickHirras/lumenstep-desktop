@@ -229,6 +229,12 @@
 /* Stopped: what happened, then the next step */
 "stop.next" = "What to do next";
 "stop.close" = "Close";
+"stop.appleSilicon.title" = "This Mac needs a different installer";
+"stop.appleSilicon.message" = "This installer can't safely set up LumenStep on a Mac with Apple silicon. Nothing was changed.";
+"stop.appleSilicon.next" = "Close the installer and restart into macOS when you're ready.";
+"stop.platform.title" = "LumenStep couldn't identify this computer";
+"stop.platform.message" = "The installer couldn't tell whether it was safe to check the drives. Nothing was changed.";
+"stop.platform.next" = "Try again. If this keeps happening, save the details and send them to someone who can help.";
 "stop.small.title" = "No drive is large enough";
 "stop.small.message" = "LumenStep needs a drive of at least %@. The largest one here is %@ (%@). Nothing was changed.";
 "stop.small.next" = "Connect a larger drive, then check again.";

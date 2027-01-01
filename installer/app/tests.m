@@ -170,6 +170,14 @@ static void TestStops(void) {
     Complete(stop, @"stop.check");
     CHECK(stop->retriesProbe);
     Complete([LIStop stopForProbeFailure:nil], @"stop.check");
+
+    stop = [LIStop stopForProbeFailure:@"apple-silicon"];
+    Complete(stop, @"stop.appleSilicon");
+    CHECK(!stop->primary && !stop->retriesProbe && !stop->choosesAgain);
+    Complete([LIStop stopForInstallFailure:@"apple-silicon" drive:nil state:@"untouched"], @"stop.appleSilicon");
+    Complete([LIStop stopForInstallFailure:@"apple-silicon" drive:nil state:@"unknown"], @"stop.unknown");
+    Complete([LIStop stopForProbeFailure:@"platform-unreadable"], @"stop.platform");
+    Complete([LIStop stopForInstallFailure:@"platform-unreadable" drive:nil state:@"untouched"], @"stop.platform");
     // An earlier installation that is still running is never joined by a second.
     stop = [LIStop stopForProbeFailure:@"busy"];
     Complete(stop, @"stop.busy");
