@@ -57,6 +57,21 @@ probe_usb() (
     done
 )
 
+probe_ports() (
+    for port in "$1"/class/typec/port*; do
+        [ -r "$port/data_role" ] || continue
+        partner=absent
+        [ ! -d "$port-partner" ] || partner=present
+        printf '%s  partner=%s  %s  %s\n' "${port##*/}" "$partner" \
+            "$(cat "$port/data_role")" "$(cat "$port/power_role")"
+    done
+    for hub in "$1"/bus/usb/devices/usb*; do
+        [ -r "$hub/speed" ] || continue
+        printf '%s=%sMb/s ' "${hub##*/}" "$(cat "$hub/speed")"
+    done
+    echo
+)
+
 probe_report() {
     printf '\nLumenStep Mac startup check\n\n'
     if [ -r "$1/firmware/devicetree/base/compatible" ] &&
@@ -70,6 +85,7 @@ probe_report() {
     else
         echo 'Vendor firmware manifest missing.'
     fi
+    probe_ports "$1"
     probe_usb "$1"
     found=0
     for disk in "$1"/class/block/sd*; do
@@ -90,14 +106,24 @@ mountroot() {
     for module in phy-apple-atc dwc3-apple xhci-plat-hcd uas usb-storage; do
         modprobe "$module" || echo "Could not load $module."
     done
-    sleep 20
+    # Allow the host drivers to register before the CD321x driver
+    # announces cables that were already present at power-on.
+    sleep 5
+    timing=delayed
+    if [ -d /sys/module/tps6598x ]; then
+        timing=early
+    elif ! modprobe tps6598x; then
+        timing=failed
+    fi
+    sleep 15
     previous=
     while :; do
         report=$(
+            echo "USB-C driver start: $timing"
             probe_report /sys ''
             echo
             echo 'Recent USB and storage events'
-            dmesg | grep -Ei 'usb [0-9]+-|xhci|dwc3|tps659|apple-atc|uas |sd .*\[sd' |
+            dmesg | grep -Ei 'usb [0-9]+-|xhci|dwc3|cd321|tps659|apple-atc|uas |sd .*\[sd' |
                 grep -Eiv 'serial|manufacturer|product:' | tail -8
         )
         if [ "$report" != "$previous" ]; then

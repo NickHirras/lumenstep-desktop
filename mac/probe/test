@@ -30,7 +30,14 @@ disk() (
 report() { probe_report "$sys" "$tmp"; }
 expect() { report | grep -Fq "$1" || { report; exit 1; }; }
 expect 'No USB peripherals enumerated'
-mkdir -p "$sys/bus/usb/devices"
+mkdir -p "$sys/bus/usb/devices/usb2" "$sys/class/typec/port0"
+echo 10000 >"$sys/bus/usb/devices/usb2/speed"
+echo '[host] device' >"$sys/class/typec/port0/data_role"
+echo '[source] sink' >"$sys/class/typec/port0/power_role"
+expect 'usb2=10000Mb/s'
+expect 'port0  partner=absent'
+mkdir "$sys/class/typec/port0-partner"
+expect 'port0  partner=present  [host] device  [source] sink'
 usb=$sys/bus/usb/devices/3-1
 mkdir -p "$usb" "$usb:1.0"
 echo 154b >"$usb/idVendor"

@@ -44,6 +44,18 @@ Require the expected board, firmware manifest and one matching UAS drive at
 the expected capacity before proceeding. A successful probe still leaves
 root mounting, updates, suspend and recovery unverified.
 
+### Cold boot check
+
+On the first j316s test, reconnecting the RP60 after startup brought it
+online at 10 Gb/s with UAS. It stayed absent through a cold boot with
+the same cable attached. The diagnostic now delays the CD321x driver
+(tps6598x) until five seconds after loading the host drivers. This is a
+timing experiment confined to the startup check. Photograph the USB-C
+driver status, partner states, buses and disks before touching a cable.
+An early or failed driver start invalidates the timing test. Require
+repeatable detection without reconnecting before relying on an external
+root. Never disconnect a mounted root drive.
+
 ## Desktop payload
 
 The second build layers the signed Resolute desktop packages on the same
