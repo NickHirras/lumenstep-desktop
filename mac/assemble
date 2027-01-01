@@ -10,7 +10,6 @@ grep -qx CONFIG_ARM64_16K_PAGES=y "/boot/config-$version"
 install -m755 /src/probe/lumenprobe /etc/initramfs-tools/scripts/lumenprobe
 # Include a display for testing the exact USB image in a virtual machine.
 echo virtio_gpu >>/etc/initramfs-tools/modules
-install -Dm755 /src/probe/00-lumen-trace /etc/initramfs-tools/scripts/init-top/00-lumen-trace
 mkinitramfs -o /tmp/probe "$version"
 lsinitramfs /tmp/probe >/out/contents.txt
 for item in scripts/init-top/00-lumen-trace tps6598x-core.ko tps6598x.ko i2c-pasemi-platform.ko \

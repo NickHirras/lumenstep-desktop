@@ -56,12 +56,33 @@ buses, warnings and disks before and after reconnecting the PNY. Require
 repeatable detection without reconnecting before relying on an external
 root. Never disconnect a mounted root drive.
 
+The v4 diagnostic detected the RP60 without reconnecting on four successive
+cold boots on one j316s. It preloads tps6598x-core and traces events before
+udev. These observations do not establish which change mattered. The desktop
+initramfs follows the same order and disables the events before handoff.
+
 ## Desktop payload
 
-The second build layers the signed Resolute desktop packages on the same
-base and exports a filesystem tarball. It is **not a flashable image**.
-It has no target UUID, fstab or configured boot volume. The first-start
-account helper is armed. The kernel and matching device-tree payload in
-`/boot/lumenstep/boot.bin` are for staging only. A Mac-specific installation
-and rollback procedure must pair them with the external root. Do not
-overwrite the working UEFI environment with an untested payload.
+Dispatch **Mac developer images** on main after **Ubuntu packages** passes
+for that commit. The build checks the ARM64 bundle with `iso/packages-from`
+and uses it as the only LumenStep package source during desktop installation.
+The installed system uses the signed release archive for future updates.
+Check `source-commit` in the artifact and `/usr/share/lumenstep/mac-source-commit`
+in the image. Select `probe_only` for independent diagnostic builds.
+
+Extract a trusted mac-rootfs artifact into `build/mac/rootfs`. On Linux with
+rootless Podman, GNU tar, zstd, grub-common, util-linux, dosfstools, mtools
+and e2fsprogs, run `bash mac/image` as a normal user. An optional argument
+selects another artifact directory. The command verifies checksums, builds
+a new sparse regular file in a private directory under `build/mac` and
+checks the partition table, EFI executable and root UUID. No disk device
+or loop mount is used. The tarball itself is not a disk image.
+
+The prototype has a 511 MiB FAT ESP and a 16 GiB unencrypted ext4 root.
+It lacks the usual Btrfs snapshots. GRUB finds the external root by UUID
+and reads the kernel and initramfs from it. Neither ESP is in fstab.
+The first-start account helper is armed. Test the image as a USB disk in
+a disposable ARM64 VM with 16 KiB page support and Secure Boot disabled.
+A larger target needs its backup GPT relocated and the partition and
+filesystem expanded. Do not copy the staged `/boot/lumenstep/boot.bin`
+onto the Mac's internal EFI partition.

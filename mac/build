@@ -10,7 +10,7 @@ context=$(mktemp -d "$out/context.XXXXXX")
 trap 'rm -rf "$context"' EXIT
 curl -fsSL --retry 3 'https://keyserver.ubuntu.com/pks/lookup?op=get&search=0xF5BFDB467341BF02DBC113AB39CC27E17A201624' |
     gpg --dearmor >"$context/asahi.gpg"
-cp docs/lumenstep-archive.gpg mac/probe/hook "$context/"
+cp docs/lumenstep-archive.gpg mac/probe/hook mac/probe/00-lumen-trace "$context/"
 (cd "$context" && sha256sum -c - <<'SUM'
 73dccb21edd5eb09967295837c34be97d0b9d32795d3645b183ea5e7c12e1530  asahi.gpg
 449e0bc43b06103960524e2524c6d8ad5a68e13784af6834f038c47d093a8e14  lumenstep-archive.gpg

@@ -1,7 +1,14 @@
 name: Mac developer images
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      probe_only:
+        description: Build only the USB diagnostic
+        type: boolean
+        default: false
 permissions:
   contents: read
+  actions: read
 jobs:
   build:
     if: github.ref == 'refs/heads/main'
@@ -14,7 +21,7 @@ jobs:
       - name: Prepare native ARM64 builder
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y podman uidmap slirp4netns fuse-overlayfs zstd
+          sudo apt-get install -y podman uidmap slirp4netns fuse-overlayfs zstd dpkg-dev
           podman unshare true
       - name: Build startup check
         run: |
@@ -27,7 +34,18 @@ jobs:
           path: build/mac/probe/
           if-no-files-found: error
           retention-days: 7
+      - name: Get verified ARM64 packages from this commit
+        if: ${{ !inputs.probe_only }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bash iso/packages-from main
+          mkdir mac/rootfs/packages
+          cp build/packages/*.deb mac/rootfs/packages/
+          (cd mac/rootfs/packages && dpkg-scanpackages . /dev/null >Packages)
+          echo "$GITHUB_SHA" >mac/rootfs/source-commit
       - name: Build external root filesystem
+        if: ${{ !inputs.probe_only }}
         run: |
           podman build -t localhost/lumen-mac-rootfs -f mac/rootfs/Containerfile mac/rootfs
           root=$(podman create localhost/lumen-mac-rootfs /bin/true)
@@ -37,8 +55,10 @@ jobs:
           set -o pipefail
           podman export "$root" | zstd -T2 -3 -o rootfs.tar.zst
           podman run --rm --network=none localhost/lumen-mac-rootfs dpkg-query -W >packages.txt
-          sha256sum rootfs.tar.zst packages.txt >SHA256SUMS
+          echo "$GITHUB_SHA" >source-commit
+          sha256sum rootfs.tar.zst packages.txt source-commit >SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ !inputs.probe_only }}
         with:
           name: mac-rootfs
           path: build/mac/rootfs/

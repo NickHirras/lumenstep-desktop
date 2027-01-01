@@ -1,0 +1,12 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Assemble a fresh regular file in a rootless user namespace. No loop devices.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+[[ $(id -u) != 0 ]] || { echo 'Run as a normal user.' >&2; exit 1; }
+src=$(realpath "${1:-build/mac/rootfs}")
+(cd "$src" && sha256sum -c SHA256SUMS)
+mkdir -p build/mac
+out=$(mktemp -d "$PWD/build/mac/disk.XXXXXXXX")
+echo "Image directory $out"
+podman unshare bash mac/assemble-disk "$src/rootfs.tar.zst" "$out"

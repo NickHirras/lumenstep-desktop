@@ -38,15 +38,22 @@ fi
 DTBS="$dtbs" update-m1n1 /boot/lumenstep/boot.bin
 test -s /boot/lumenstep/boot.bin
 echo RESUME=none >/etc/initramfs-tools/conf.d/resume
-echo btrfs >>/etc/initramfs-tools/modules
+cat >/etc/default/asahi-fwupdate <<'FW'
+ASAHIFW=/boot/lumenstep/asahi
+VENDORFW=/boot/lumenstep/vendorfw
+FW
+printf '%s\n' phy-apple-atc dwc3-apple xhci-plat-hcd uas usb-storage >>/etc/initramfs-tools/modules
 update-initramfs -u -k "$version"
 lsinitramfs "/boot/initrd.img-$version" >/tmp/initramfs.list
-for driver in apple-dart nvme-apple phy-apple-atc dwc3-apple xhci-plat-hcd uas usb-storage btrfs; do
+for driver in apple-dart nvme-apple phy-apple-atc dwc3-apple xhci-plat-hcd uas usb-storage tps6598x-core tps6598x; do
     grep -Eq "/$driver\.ko(\..+)?$" /tmp/initramfs.list || {
         echo "Missing external-root driver $driver" >&2
         exit 1
     }
 done
+grep -qx scripts/init-top/00-lumen-trace /tmp/initramfs.list
+grep -qx scripts/init-bottom/lumen-stop-trace /tmp/initramfs.list
+grep -qx CONFIG_EXT4_FS=y "/boot/config-$version"
 grep -qx scripts/init-top/asahi /tmp/initramfs.list
 if grep -qx scripts/lumenprobe /tmp/initramfs.list; then exit 1; fi
 rm /tmp/initramfs.list

@@ -1,0 +1,9 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# End the startup-only CD321x tracing before handing off to systemd.
+case ${1-} in prereqs) exit 0 ;; esac
+for event in cd321x_data_status cd321x_irq; do
+    file=/sys/kernel/tracing/events/tps6598x/$event/enable
+    if [ -w "$file" ]; then echo 0 >"$file" || :; fi
+done
+exit 0

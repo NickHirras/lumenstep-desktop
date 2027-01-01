@@ -13,3 +13,4 @@ RUN echo 'deb [signed-by=/usr/share/keyrings/asahi.gpg] https://ppa.launchpadcon
         cpio zstd linux-image-asahi-arm && \
     test -s /usr/lib/firmware/*-asahi-arm/device-tree/apple/t6000-j316s.dtb
 COPY hook /etc/initramfs-tools/hooks/lumen-mac
+COPY 00-lumen-trace /etc/initramfs-tools/scripts/init-top/00-lumen-trace

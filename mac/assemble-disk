@@ -1,0 +1,53 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -euo pipefail
+[[ $(id -u) == 0 && $(awk 'NR==1 {print $2}' /proc/self/uid_map) != 0 ]]
+archive=$1
+cd "$2"
+mkdir root
+trap 'rm -rf root' EXIT
+tar --numeric-owner --xattrs -xpf "$archive" -C root
+test -s root/var/lib/lumenstep-first-start/pending
+test -s root/boot/vmlinuz
+test -s root/boot/initrd.img
+uuid=$(cat /proc/sys/kernel/random/uuid)
+echo lumenstep >root/etc/hostname
+cat >root/etc/hosts <<'HOSTS'
+127.0.0.1 localhost
+127.0.1.1 lumenstep
+::1 localhost ip6-localhost ip6-loopback
+HOSTS
+ln -sfn ../run/systemd/resolve/stub-resolv.conf root/etc/resolv.conf
+# Leave both EFI partitions unmounted. GRUB reads the updated kernel and
+# initramfs directly from this root after package upgrades.
+echo "UUID=$uuid / ext4 defaults,noatime 0 1" >root/etc/fstab
+cat >grub.cfg <<GRUB
+set gfxpayload=keep
+echo 'Starting LumenStep from the external drive...'
+search --no-floppy --fs-uuid --set=root $uuid
+linux /boot/vmlinuz root=UUID=$uuid ro roottimeout=90 noresume systemd.gpt_auto=0 console=ttyAMA0 console=tty0
+initrd /boot/initrd.img
+boot
+GRUB
+grub-mkstandalone -O arm64-efi -d root/usr/lib/grub/arm64-efi --locales='' --fonts='' \
+    --modules='part_gpt ext2 search search_fs_uuid linux normal echo boot' \
+    -o BOOTAA64.EFI boot/grub/grub.cfg=grub.cfg
+# 1 MiB alignment, 511 MiB ESP, 16 GiB root, 1 MiB for backup GPT.
+truncate -s 16897M lumenstep.img
+sfdisk lumenstep.img <<'GPT'
+label: gpt
+start=2048, size=1046528, type=U
+start=1048576, size=33554432, type=L
+GPT
+esp=esp.img
+truncate -s 511M "$esp"
+mkfs.vfat -F 32 -n LUMENEFI "$esp"
+mmd -i "$esp" ::EFI ::EFI/BOOT
+mcopy -i "$esp" BOOTAA64.EFI ::EFI/BOOT/
+fsck.fat -n "$esp"
+dd if="$esp" of=lumenstep.img bs=1M seek=1 conv=notrunc,sparse status=none
+rm "$esp"
+mkfs.ext4 -q -b 4096 -m 1 -L LumenStep -U "$uuid" -d root -E offset=536870912 lumenstep.img 4194304
+sfdisk --verify lumenstep.img
+mtype -i lumenstep.img@@1048576 ::EFI/BOOT/BOOTAA64.EFI | cmp BOOTAA64.EFI -
+test "$(blkid -p -O 536870912 -s UUID -o value lumenstep.img)" = "$uuid"
