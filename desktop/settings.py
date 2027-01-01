@@ -28,6 +28,7 @@ import printers
 import recent_history
 from demo_mode import CHOICES as DEMO_CHOICES
 import held
+import launch_origin
 import lazy
 import status_controls
 from tray import Indicator
@@ -1449,7 +1450,7 @@ class Settings:
         self.fonts = A.discover_font_families(Gtk.Label(), current=self.appearance.state['font_family'])
         self.displays.reset()
         self.displays.refresh()
-        env = dict(os.environ)
+        env = dict(os.environ, XDG_ACTIVATION_TOKEN=launch_origin.begin(self.desktop, 'LumenSettings'))
         if os.getenv('LUMEN_INSTALLED'):
             env['GNUSTEP_CONFIG_FILE'] = str(self.root / 'runtime.conf')
         binary = self.root / 'opt/LumenSettings.app/LumenSettings'

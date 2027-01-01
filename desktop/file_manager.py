@@ -3,6 +3,8 @@
 from urllib.parse import urlparse
 from gi.repository import Gio, GLib
 
+import launch_origin
+
 FILE_MANAGER_NAME = 'org.freedesktop.FileManager1'
 FILE_MANAGER_PATH = '/org/freedesktop/FileManager1'
 FILE_MANAGER_XML = """
@@ -258,9 +260,9 @@ class FileManagerBridge:
         return False
 
     def _call_running_files(self, valid, action, startup_id):
-        pdata = {}
-        if startup_id:
-            pdata['activation-token'] = GLib.Variant('s', startup_id)
+        # Files shows a window of its own process, or opens one more.
+        startup_id = launch_origin.begin(self.desktop, self.programs['Files'][0], token=startup_id)
+        pdata = {'activation-token': GLib.Variant('s', startup_id)}
         if action:
             method = 'ActivateAction'
             payload = GLib.Variant(

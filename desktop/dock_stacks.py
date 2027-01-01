@@ -28,6 +28,7 @@ except ImportError:  # pragma: no cover - fallback guards against doctype/entity
 
 from gi.repository import Gio, GLib
 
+import launch_origin
 from recent_history import (
     RECENT_APPS,
     blocked_mounts,
@@ -1096,7 +1097,8 @@ def open_item_default(desktop, item_path: str) -> bool:
     opener = os.environ.get('LUMEN_OPEN') or '/usr/lib/lumenstep/bin/lumen-open'
     if os.access(opener, os.X_OK):
         try:
-            subprocess.Popen([opener, '--', norm], stdin=subprocess.DEVNULL, start_new_session=True)
+            subprocess.Popen([opener, '--', norm], stdin=subprocess.DEVNULL, start_new_session=True,
+                             env=dict(os.environ, XDG_ACTIVATION_TOKEN=launch_origin.begin(desktop)))
             return True
         except OSError:
             pass
@@ -1105,15 +1107,8 @@ def open_item_default(desktop, item_path: str) -> bool:
         content_type, _ = Gio.content_type_guess(norm, None)
         app = Gio.AppInfo.get_default_for_type(content_type, False) if content_type else None
         if app is not None:
-            ctx = None
-            try:
-                from gi.repository import Gdk
-                display = Gdk.Display.get_default()
-                if display is not None:
-                    ctx = display.get_app_launch_context()
-            except Exception:
-                ctx = None
-            app.launch([gfile], ctx)
+            token = launch_origin.begin(desktop, *launch_origin.app_ids(app))
+            app.launch([gfile], launch_origin.Context(token))
             return True
     except GLib.Error:
         pass

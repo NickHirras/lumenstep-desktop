@@ -28,6 +28,7 @@ from urllib.parse import quote, urlsplit
 import uuid
 
 import doors
+import launch_origin
 import media
 from demo_mode import DemoMode
 from capture_cli import CaptureServer, target as capture_target
@@ -3915,7 +3916,7 @@ class Capture:
             return
         if self.channel:
             self._closed(self.channel)
-        self._opening = self.with_outputs(self._open_dialog)
+        self._opening = self.with_outputs(launch_origin.bind(self._open_dialog))
 
     def _open_dialog(self, future):
         if self._opening is not future:
@@ -3927,7 +3928,7 @@ class Capture:
         self.audio = dict(device_id=None, mic_id=None, device_label='Checking…', mic_label='Checking…',
                           devices=[], mics=[])
         self.checking_audio = True
-        env = dict(os.environ)
+        env = dict(os.environ, XDG_ACTIVATION_TOKEN=launch_origin.begin(self.desktop, 'LumenCapture'))
         if self.installed:
             env['GNUSTEP_CONFIG_FILE'] = str(self.root / 'runtime.conf')
         binary = self.root / 'opt/LumenCapture.app/LumenCapture'

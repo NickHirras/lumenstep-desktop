@@ -1,0 +1,49 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Open apps from one of two made-up displays, move the pointer to the other one
+# before their windows appear, and check that they open where they were asked for.
+# Needs ./lumen desktop-native-test or another run that built the image.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+image=${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}
+root_out=$PWD/build/launch-display
+rm -rf "$root_out" && mkdir -p "$root_out"
+podman run --rm --init --network=none --cpus=4 --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+    -e HOME=/tmp -v "$PWD/desktop:/work/desktop:ro" -v "$PWD/kit:/work/kit:ro" \
+    -v "$PWD/theme:/work/theme:ro" -v "$PWD/Makefile:/work/Makefile:ro" -v "$root_out:/out" "$image" bash -ec '
+        cd /work
+        make -s T=/out/Lumen.theme /out/Lumen.theme/Lumen
+        bash desktop/build-shell /out/LumenShell.app'
+check() {
+    local mode=$1 out=$root_out/$1 flags=()
+    mkdir -p "$out"
+    if [[ $mode == native ]]; then flags+=(--security-opt mask=/usr/bin/Xwayland); fi
+    podman run --rm --init --network=none --cpus=4 --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+        ${flags[@]+"${flags[@]}"} -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime \
+        -e WLR_RENDERER=pixman -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=2 \
+        -e LUMEN_SESSION=1 -e LUMEN_DESKTOP=1 -e LUMEN_NATIVE=1 -e GDK_BACKEND=wayland \
+        -e LUMEN_TEST=1 -e LUMEN_FILES_TEST=1 -e MODE="$mode" \
+        -v "$PWD/desktop:/desktop:ro" -v "$PWD/docs/hig/tokens.json:/opt/lumen/tokens.json:ro" \
+        -v "$root_out/Lumen.theme:/work/build/Lumen.theme:ro" \
+        -v "$root_out/LumenShell.app:/opt/LumenShell.app:ro" -v "$out:/out" "$image" bash -ec '
+            mkdir -p -m 700 "$XDG_RUNTIME_DIR" "$HOME/GNUstep/Library" "$HOME/.config"
+            source /desktop/headless-runtime
+            mkdir -p "$LUMEN_RUN/out"
+            export LUMEN_OUT="$LUMEN_RUN/out"
+            python3 /desktop/decorations.py
+            cp -r /desktop/config /tmp/config
+            cp /seed/FieldNotes.rtf /desktop/FieldNotes.md /tmp
+            export PATH="/opt/lumen:$PATH" LD_LIBRARY_PATH=/opt/lumen
+            timeout 180 dbus-run-session -- "labwc-$MODE" -C /tmp/config \
+                -S "bash -c \"gpbs --no-fork >/out/pasteboard.log 2>&1 & wlr-randr --output HEADLESS-1 --custom-mode 1440x900 --pos 0,0 --output HEADLESS-2 --custom-mode 1600x1000 --scale 1.25 --pos 1440,0; python3 -Bu /desktop/test_launch_display.py >/out/session.log 2>&1 && touch /out/passed; labwc-$MODE --exit\"" \
+                2>/out/labwc.log || true'
+    cat "$out/session.log"
+    test -f "$out/passed" || { tail -20 "$out/labwc.log"; return 1; }
+}
+# Each mode has its own container and output folder.
+check native & native=$!
+check xwayland & xwayland=$!
+status=0
+wait "$native" || status=1
+wait "$xwayland" || status=1
+exit "$status"

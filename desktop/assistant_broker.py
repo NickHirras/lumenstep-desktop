@@ -49,6 +49,7 @@ import assistant_streams
 import assistant_titles
 import assistant_usage
 import console_library
+import launch_origin
 from doors import listening
 from assistant_drivers import (
     BUILTIN_PROVIDERS,
@@ -4555,6 +4556,7 @@ class AssistantBroker(CheckpointActions, LinkActions, StepActions):
 
         self._broadcast_state(raise_window=True)
 
+        token = '' if has_window else launch_origin.begin(self.desktop, 'org.lumenstep.assistant', 'LumenAssistant')
         if has_window or proc_alive or has_client:
             self._focus_assistant_window()
             if not has_window and GLib is not None:
@@ -4564,6 +4566,7 @@ class AssistantBroker(CheckpointActions, LinkActions, StepActions):
             binary = self._assistant_binary()
             if binary is not None:
                 env = os.environ.copy()
+                env['XDG_ACTIVATION_TOKEN'] = token
                 env['LUMEN_APP_ID'] = 'org.lumenstep.assistant'
                 env['LUMEN_ASSISTANT_SOCKET'] = str(self.socket_path)
                 if os.getenv('LUMEN_INSTALLED'):

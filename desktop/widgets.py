@@ -92,6 +92,7 @@ from lumen_mcp import (
 )
 import clock_format
 import dock_place
+import launch_origin
 import my_place
 import widget_author
 import widget_network
@@ -10271,6 +10272,7 @@ class WidgetBroker:
                 self._draft_say('note', f"Editing {pw.bundle.get('name') or 'this widget'}. Describe a change, "
                                         'then choose Update Widget.')
                 self._studio_mode = 'create'
+        launch_origin.begin(self.desktop, 'LumenWidgets')
         self._ensure_host_process()
         self.publish_state(raise_studio=True)
 

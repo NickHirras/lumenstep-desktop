@@ -345,7 +345,7 @@ assert Pins(['first.desktop']).order == ['first.desktop']
 
     def test_offline_policy_owns_the_launch_without_falling_back(self):
         from types import SimpleNamespace
-        from unittest.mock import Mock, patch
+        from unittest.mock import ANY, Mock, patch
         import gi
         gi.require_version('GtkLayerShell', '0.1')
         import launcher
@@ -371,7 +371,8 @@ assert Pins(['first.desktop']).order == ['first.desktop']
                 launcher.threading, 'Thread', ImmediateThread), patch.object(
                 launcher.GLib, 'idle_add', side_effect=lambda call, arg: call(arg)):
             app.launch(key)
-            isolated.assert_called_once_with(info, action=None, args=(), token='', restore_env=None)
+            isolated.assert_called_once_with(info, action=None, args=(), token=ANY, restore_env=None)
+            self.assertTrue(isolated.call_args.kwargs['token'].startswith('lumen-'))
             app.desktop.settings.error.assert_called_once_with(native.NOT_STARTED)
             info.launch.assert_not_called()
 

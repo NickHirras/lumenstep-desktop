@@ -2055,7 +2055,7 @@ static NSInteger panelIndex(NSArray *items, NSString *key) {
     [view release];
     if (!popup) return;
     sendEvent([NSDictionary dictionaryWithObjectsAndKeys:@"panelPopup",@"kind",
-        [NSNumber numberWithBool:YES], @"active", nil]);
+        [NSNumber numberWithBool:YES], @"active", name, @"output", nil]);
     if (!item) [(PanelMenu *)[popup contentView] focusBar];
     [popup setAcceptsMouseMovedEvents:YES];
     [popup setKeyboardActive:YES];

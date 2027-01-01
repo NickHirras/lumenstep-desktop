@@ -756,6 +756,12 @@ Open related documents as tabs in the last active document window. Hide the tab 
 
 **Rejected** — A prechecked box still asks everyone to read it and decide whether it applies this time. Move the decision to Settings and keep it there.
 
+### Where an app opens
+
+Open an app on the display where it was asked for: the one with the Dock, panel menu, All Apps, desktop menu or window that was used. Fix the display when the choice is made. Moving the pointer while the app starts never moves its first window. For a choice by keyboard, use the display that shows the menu or Dock, wherever the pointer is. If that display is gone, use the one under the pointer. A dialog opens with its parent, and a window restored at sign-in returns to its own display. Choosing an app that is already open brings its window forward where it is.
+
+**Acceptance.** With two displays at different scales, open an app from the Dock, the LumenStep menu and the desktop menu of each, and move the pointer to the other display before the window appears. Each opens where it was chosen. Repeat from the LumenStep menu by keyboard with the pointer on the other display, and with an app that shows a splash screen first. `desktop/launch-display-test` covers these.
+
 ### Display changes
 
 Apply one completed choice at a time. Selecting a display, highlighting a menu item or dragging a tile before release changes no hardware. Show each connected display once in the map, including displays that are off. Keep the numbering consistent with **Identify**. The selected display’s controls follow the map. Offer only the refresh rates for the current resolution and show the effective workspace under **Scale**.
@@ -1210,6 +1216,7 @@ Use fictional data on private displays. Apply the [quality tiers](native-apps.md
 | Resize Mail through 872, 871, 680, 679 and 320, then back. Repeat at double text size | Three, two, two, one, one panes at default size. Larger type collapses before clipping. Same message and scroll anchor throughout |
 | Interrupt Editor after a completed checkpoint. Modify the source externally. Restart with workspace restore off | Latest committed untitled text and dirty version recover on app launch, external bytes unchanged. A failed subsequent write remains visible |
 | Dock a laptop and put floating, maximized, tiled and minimized windows on the external display. Lock and let the displays sleep. Undock, wake and unlock, then dock again | Every window is reachable on the laptop at unlock with its state intact. Settings and Capture list the laptop display as on. Untouched windows return to the external display |
+| Choose a slow app in the Dock of one display and move the pointer to another before it opens | The window opens on the [display where it was chosen](#where-an-app-opens) |
 | Log out with two windows, unplug a monitor, restore, move one displaced window and reconnect | Only the untouched window returns. Restarting the panel produces no duplicate windows |
 | Install a stock GTK 3, GTK 4 and Qt 6 Widgets app into a fresh test session. Launch from All Apps and Files. Switch scheme, accent, contrast and scale while open | No app setup required. Check controls, focus, selection, dialogs and icons against the same token roles. No double scaling or missing glyphs |
 | Test libadwaita, Qt Quick, Qt 5, Electron, Chromium, Chrome and Firefox with system defaults, then with explicit overrides | Check the frame, app controls and embedded or web content separately. Supported preferences reach clients. Explicit themes survive. Never infer a matching frame from a web media query |

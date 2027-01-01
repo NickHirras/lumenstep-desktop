@@ -16,6 +16,7 @@ from gi.repository import Gio, GLib
 
 import backgrounds
 import dock_place
+import launch_origin
 import motion
 from native_controls import NativeControls
 from native_panel import NativePanel
@@ -271,6 +272,25 @@ class NativeLayers:
         if self.desktop.layers is not self:
             return
         self.note_reply()
+        with launch_origin.at(self._asked_on(message)):
+            self._dispatch(message)
+
+    def _asked_on(self, message):
+        """The display of what was chosen, also by keyboard with the pointer on another one."""
+        if output := message.get('output'):
+            return output
+        kind = message.get('kind') or ''
+        if kind == 'panelAction':
+            return self.panel.output
+        if kind.startswith('launcher'):
+            shown = (getattr(self.launcher, name, None) for name in ('context', 'stack', 'search'))
+            return next((card.get('output') for card in shown if card), None)
+        controls = {'quickSettingsControls': getattr(self.desktop.settings, 'quick_settings', None),
+                    'calendarControls': getattr(self.desktop, 'clock_popover', None),
+                    'privacyControls': getattr(self.desktop, 'privacy', None)}.get(kind)
+        return getattr(controls, 'native_output', None)
+
+    def _dispatch(self, message):
         kind = message.get('kind')
         if kind != 'pong':
             rest.stir()

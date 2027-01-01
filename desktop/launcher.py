@@ -13,6 +13,7 @@ import threading
 import cairo
 from gi.repository import Gtk, Gdk, Gio, GLib
 import doors
+import launch_origin
 from appearance import DEFAULT_FONT_FAMILY
 from arrangements import group_icon
 from catalog import Catalog, Pins
@@ -780,16 +781,16 @@ class Launcher:
         if workspace is not None:
             workspace.skip_prompt()
         try:
-            if self.launch_offline(key):
+            token = launch_origin.begin(self.desktop, *launch_origin.app_ids(app))
+            if self.launch_offline(key, token=token):
                 return
             if key in self.catalog.native:
-                return subprocess.Popen(['/usr/bin/lumen-gnustep', self.catalog.native[key]])
+                return subprocess.Popen(['/usr/bin/lumen-gnustep', self.catalog.native[key]],
+                                        env=dict(os.environ, XDG_ACTIVATION_TOKEN=token))
             name = self.builtin(key)
             if name:
-                return self.desktop.open(name)
-            context = Gdk.Display.get_default().get_app_launch_context()
-            context.set_timestamp(Gtk.get_current_event_time())
-            app.launch([], context)
+                return self.desktop.open(name, startup_id=token)
+            app.launch([], launch_origin.Context(token))
         except (OSError, GLib.Error) as error:
             self._launch_failed(app, error)
 
@@ -919,18 +920,17 @@ class Launcher:
             open_item_default(self.desktop, path)
 
     def _launch_desktop_action(self, app, action):
-        if self.launch_offline(app.get_id(), action=action.id):
+        token = launch_origin.begin(self.desktop, *launch_origin.app_ids(app))
+        if self.launch_offline(app.get_id(), action=action.id, token=token):
             return
         try:
-            display = Gdk.Display.get_default()
-            context = display.get_app_launch_context() if display is not None else None
-            if context is not None:
-                context.set_timestamp(Gtk.get_current_event_time())
+            context = launch_origin.Context(token)
             if hasattr(app, 'list_actions') and action.id in (app.list_actions() or ()):
                 app.launch_action(action.id, context)
                 return
             if action.argv:
-                subprocess.Popen(list(action.argv), start_new_session=True)
+                subprocess.Popen(list(action.argv), start_new_session=True,
+                                 env=dict(os.environ, XDG_ACTIVATION_TOKEN=token))
         except (OSError, GLib.Error) as error:
             if hasattr(self.desktop, 'settings'):
                 self._launch_failed(app, error)

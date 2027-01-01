@@ -1,0 +1,144 @@
+Open an app on the display where it was asked for.
+--- a/include/view.h
++++ b/include/view.h
+@@ -663,6 +663,10 @@
+ void view_set_ssd_mode(struct view *view, enum ssd_mode mode);
+ void view_set_decorations(struct view *view, enum ssd_mode mode, bool force_ssd);
+ void view_toggle_fullscreen(struct view *view);
++void lumen_launch_origin(struct server *server, const char *args);
++struct output *lumen_launch_output(struct view *view);
++void lumen_launch_shown(struct view *view);
++void lumen_launch_from_menu(struct server *server);
+ void lumen_output_leaving(struct output *output);
+ void lumen_schedule_return(struct server *server);
+ void lumen_return_view(struct view *view, struct output *output, struct wlr_box box);
+--- a/src/osd.c
++++ b/src/osd.c
+@@ -664,6 +664,10 @@
+ 			select_choice(server, index);
+ 		return;
+ 	}
++	if (!strncmp(line, "launch_origin ", 14)) {
++		lumen_launch_origin(server, line + 14);
++		return;
++	}
+ 	if (!strcmp(line, "session_windows")) {
+ 		publish_windows(server, true);
+ 		return;
+--- a/src/xwayland.c
++++ b/src/xwayland.c
+@@ -187,7 +187,7 @@
+ 		 * Just use the cursor output since we don't know yet
+ 		 * whether the surface position is meaningful.
+ 		 */
+-		view_set_output(view, output_nearest_to_cursor(view->server));
++		view_set_output(view, lumen_launch_output(view));
+ 	}
+ }
+ 
+--- a/src/xdg.c
++++ b/src/xdg.c
+@@ -20,6 +20,8 @@
+ #define LAB_XDG_SHELL_VERSION (3)
+ #define CONFIGURE_TIMEOUT_MS 100
+ 
++#include "launch-origin.h"
++
+ static struct xdg_toplevel_view *
+ xdg_toplevel_view_from_view(struct view *view)
+ {
+@@ -406,7 +408,7 @@
+ 	}
+ 
+ 	if (!view->mapped && !view->output) {
+-		view_set_output(view, output_nearest_to_cursor(view->server));
++		view_set_output(view, lumen_launch_output(view));
+ 	}
+ 	bool maximized = toplevel->requested.maximized;
+ 	view_maximize(view, maximized ? VIEW_AXIS_BOTH : VIEW_AXIS_NONE,
+@@ -428,7 +430,7 @@
+ 	}
+ 
+ 	if (!view->mapped && !view->output) {
+-		view_set_output(view, output_nearest_to_cursor(view->server));
++		view_set_output(view, lumen_launch_output(view));
+ 	}
+ 	set_fullscreen_from_request(view,
+ 		&xdg_toplevel_from_view(view)->requested);
+@@ -463,6 +465,9 @@
+ 		wl_container_of(listener, xdg_toplevel_view, set_app_id);
+ 	struct view *view = &xdg_toplevel_view->base;
+ 	view_update_app_id(view);
++	if (!view->been_mapped) {
++		launch_place(view, launch_of_view(view));
++	}
+ }
+ 
+ static void
+@@ -707,7 +712,7 @@
+ 	 * created, but take one more opportunity to assign an output if not.
+ 	 */
+ 	if (!view->output) {
+-		view_set_output(view, output_nearest_to_cursor(view->server));
++		view_set_output(view, lumen_launch_output(view));
+ 	}
+ 	struct wlr_xdg_surface *xdg_surface = xdg_surface_from_view(view);
+ 	wlr_scene_node_set_enabled(&view->scene_tree->node, true);
+@@ -831,6 +836,8 @@
+ xdg_activation_handle_new_token(struct wl_listener *listener, void *data)
+ {
+ 	struct wlr_xdg_activation_token_v1 *token = data;
++	struct server *server = wl_container_of(listener, server, xdg_activation_new_token);
++	launch_token_created(server, token);
+ 	struct token_data *token_data = znew(*token_data);
+ 	token_data->had_valid_surface = !!token->surface;
+ 	token_data->had_valid_seat = !!token->seat;
+@@ -859,6 +866,8 @@
+ 		return;
+ 	}
+ 
++	launch_activated(view, wlr_xdg_activation_token_v1_get_name(event->token));
++
+ 	if (!token_data->had_valid_seat) {
+ 		wlr_log(WLR_INFO, "Denying focus request, seat wasn't supplied");
+ 		return;
+@@ -930,7 +939,8 @@
+ 	 * client can be notified about any fractional scale before it is given
+ 	 * the chance to configure itself (and possibly pick its dimensions).
+ 	 */
+-	view_set_output(view, output_nearest_to_cursor(server));
++	view->surface = xdg_surface->surface;
++	view_set_output(view, lumen_launch_output(view));
+ 	if (view->output) {
+ 		wlr_fractional_scale_v1_notify_scale(xdg_surface->surface,
+ 			view->output->wlr_output->scale);
+@@ -979,7 +989,6 @@
+ 	kde_server_decoration_set_view(view, xdg_surface->surface);
+ 
+ 	/* In support of xdg popups and IME popup */
+-	view->surface = xdg_surface->surface;
+ 	view->surface->data = tree;
+ 
+ 	view_connect_map(view, xdg_surface->surface);
+--- a/src/view-impl-common.c
++++ b/src/view-impl-common.c
+@@ -35,6 +35,7 @@
+ 	view_update_title(view);
+ 	view_update_app_id(view);
+ 	if (!view->been_mapped) {
++		lumen_launch_shown(view);
+ 		window_rules_apply(view, LAB_WINDOW_RULE_EVENT_ON_FIRST_MAP);
+ 	}
+ 
+--- a/src/menu/menu.c
++++ b/src/menu/menu.c
+@@ -1845,6 +1845,9 @@
+ 	}
+ 
+ 	struct server *server = item->parent->server;
++	if (!item->parent->triggered_by_view) {
++		lumen_launch_from_menu(server);
++	}
+ 	menu_close(server->menu_current);
+ 	server->menu_current = NULL;
+ 	seat_focus_override_end(&server->seat);

@@ -2,6 +2,7 @@
 """Translate the focused client's live menu models into AppKit panel rows."""
 from datetime import datetime
 import clock_format
+import launch_origin
 from status_controls import network_rows
 from functools import partial
 import os
@@ -313,6 +314,7 @@ class NativePanel:
         self.tray = Menu(self, 'tray')
         self.pending = self.epoch = self.unfocus = 0
         self.popup = False
+        self.output = ''
         self.global_menu.views.append(self)
         self.present(self.global_menu.current)
 
@@ -659,6 +661,8 @@ class NativePanel:
                 self.layers.send('panelTray', output=message['output'], key=self.tray_key)
         elif kind == 'panelPopup':
             self.popup = message['active']
+            # The chosen command can arrive after its menu has closed.
+            self.output = message.get('output') or self.output
             # A focus check started before we knew about the grab can expire
             # just as Escape releases it. Give the window the full handoff
             # interval from dismissal, even if the menu is reopened at once.
@@ -697,6 +701,7 @@ class NativePanel:
         if not self.popup and self.current == self.global_menu.current:
             menu.rows()
             if key in menu.actions:
-                menu.dispatch(key, 'clicked')
+                with launch_origin.at(self.output):
+                    menu.dispatch(key, 'clicked')
                 return False
         return True

@@ -58,6 +58,7 @@ from dictation import DictationController
 from captions import CaptionsController
 from osk import OSKService
 from autorotate import AutoRotateController
+import launch_origin
 import doors
 from doors import Behind, runtime_dir
 import desktop_services
@@ -802,7 +803,7 @@ class Desktop:
         keys = desktop_keys(self)
         choices = [('System Settings…', lambda: self.settings.show()),
                    (menu_label('Assistant…', keys['assistant']), lambda: self.open('Assistant')),
-                   (menu_label('Widgets…', keys['widgets-peek']), lambda: self.doors['widgets'].soon(lambda widgets: widgets.show_browser())),
+                   (menu_label('Widgets…', keys['widgets-peek']), lambda: self.doors['widgets'].soon(launch_origin.bind(lambda widgets: widgets.show_browser()))),
                    (menu_label('Actions…', keys['actions']), self.clipboard.actions.show),
                    (menu_label('Clipboard History…', keys['clipboard']), self.clipboard.show)]
         if 'Terminal' in PROGRAMS:
@@ -938,7 +939,7 @@ class Desktop:
             if workspace is not None:
                 workspace.skip_prompt()
         if name == 'Assistant' and doors.there(self, 'assistant'):
-            doors.soon(self, 'assistant', lambda assistant: assistant.show())
+            doors.soon(self, 'assistant', launch_origin.bind(lambda assistant: assistant.show()))
             return False
         ident,argv=PROGRAMS[name]
         if TEST and name == 'Calendar':
@@ -959,6 +960,8 @@ class Desktop:
                 return False
             if self._focus_existing(ident):
                 return False
+        if restore_env is None:
+            startup_id = launch_origin.begin(self, ident, token=startup_id)
         launcher = getattr(self, 'launcher', None)
         if _usage_pulse_configured():
             import usage_pulse
