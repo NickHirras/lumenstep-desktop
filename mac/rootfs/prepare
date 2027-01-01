@@ -32,6 +32,8 @@ locale-gen
 update-locale LANG=en_US.UTF-8
 echo 'lumenstep-first-start 1' >/var/lib/lumenstep-first-start/pending
 /usr/lib/lumenstep/first-start/helper armed
+python3 -IB -c "from gi.repository import Gio"
+systemctl enable lumen-mac-bluetooth.service
 systemctl enable greetd.service NetworkManager.service systemd-resolved.service
 systemctl set-default graphical.target
 # The current signed archive may predate the firewall.

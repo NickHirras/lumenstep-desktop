@@ -27,7 +27,7 @@ jobs:
         run: |
           sh mac/probe/test
           python3 -B mac/preflight/test_check.py
-          python3 -B -m unittest mac.test_dev_packages
+          python3 -B -m unittest mac.test_dev_packages mac.test_bluetooth_sleep
           bash mac/build
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:

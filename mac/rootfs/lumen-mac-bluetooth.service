@@ -1,0 +1,19 @@
+[Unit]
+Description=Restore Mac Bluetooth inputs across sleep
+Before=sleep.target
+After=bluetooth.service
+StopWhenUnneeded=yes
+ConditionPathExists=/sys/bus/pci/drivers/hci_bcm4377/0000:01:00.1
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+RuntimeDirectory=lumen-mac-bluetooth
+RuntimeDirectoryMode=0700
+ExecStart=/usr/bin/python3 -IB /usr/local/lib/lumen-mac/bluetooth_sleep.py sleep
+ExecStopPost=/usr/bin/python3 -IB /usr/local/lib/lumen-mac/bluetooth_sleep.py resume
+TimeoutStartSec=20
+TimeoutStopSec=45
+
+[Install]
+WantedBy=sleep.target

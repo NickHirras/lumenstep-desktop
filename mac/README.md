@@ -91,3 +91,18 @@ a disposable ARM64 VM with 16 KiB page support and Secure Boot disabled.
 A larger target needs its backup GPT relocated and the partition and
 filesystem expanded. Do not copy the staged `/boot/lumenstep/boot.bin`
 onto the Mac's internal EFI partition.
+
+## Bluetooth across sleep
+
+On the 16-inch M1 Pro (j316s), the Broadcom Bluetooth controller can stop
+answering HCI commands on wake. The Mac image enables
+`lumen-mac-bluetooth.service` for system sleep. It detaches only the powered
+14e4:5f71 Bluetooth function before suspend and binds it again on resume.
+Bluetooth devices cannot wake the Mac while detached. Use the lid or built-in
+keyboard. Closing the lid while docked without suspending leaves Bluetooth alone.
+
+Only paired, trusted HID devices connected before sleep are candidates for
+explicit reconnect. BlueZ retains the bonds. Check `journalctl -b -u
+lumen-mac-bluetooth` and `bluetoothctl devices Connected` after wake.
+To disable the workaround while awake, run
+`sudo systemctl disable lumen-mac-bluetooth.service`.
