@@ -213,6 +213,11 @@ static const Destination destinations[]={
     {10,@"input.pad.speed",@"Touchpad speed",@"trackpad pointer",2},
     {10,@"input.pad.leftHanded",@"Touchpad primary button",@"left right handed",2},
     {10,@"input.pad.naturalScroll",@"Touchpad scroll direction",@"natural traditional",2},
+    {10,@"input.pad.swipeUp",@"Swipe up with three fingers",@"touchpad gestures overview all apps",2},
+    {10,@"input.pad.swipeDown",@"Swipe down with three fingers",@"touchpad gestures show desktop",2},
+    {10,@"input.pad.spreadDesktop",@"Spread to show desktop",@"touchpad gestures thumb four fingers",2},
+    {10,@"input.pad.pinchApps",@"Pinch for All Apps",@"touchpad gestures thumb four fingers",2},
+    {10,@"input.pad.workspaces",@"Swipe to switch workspaces",@"touchpad gestures four fingers",2},
     {10,@"input.pad.navigation",@"Swipe to go Back and Forward",@"touchpad trackpad gesture two fingers navigation history",2},
     {10,@"input.pad.scrollMethod",@"Touchpad scroll method",@"two fingers edge",2},
     {10,@"input.pad.clickMethod",@"Secondary click",@"touchpad corner two fingers",2},
@@ -2092,7 +2097,10 @@ typedef enum {
     InputVisualScrollTwoFinger,
     InputVisualScrollEdge,
     InputVisualScrollTraditional,
-    InputVisualScrollNatural
+    InputVisualScrollNatural,
+    InputVisualSwipeUp, InputVisualSwipeDown,
+    InputVisualSpread, InputVisualPinch,
+    InputVisualWorkspaces, InputVisualHistory
 } InputVisualKind;
 
 @interface InputDeviceSegments : LMSegments {
@@ -2629,11 +2637,11 @@ static void drawFingerPill(CGFloat cx, CGFloat topY, CGFloat height, NSColor *fi
     [settingKey autorelease]; settingKey=[key copy];
     [captionText autorelease]; captionText=[cap copy];
     [self setState:sel ? NSOnState : NSOffState];
-    if (sel && (!wasSelected || kindChanged)) [self startDemo];
+    if (sel && (!wasSelected || kindChanged) && (kind<InputVisualSwipeUp || [self window])) [self startDemo];
     [self setNeedsDisplay:YES];
 }
 - (BOOL)isAnimatedKind {
-    return kind==InputVisualScrollTraditional || kind==InputVisualScrollNatural;
+    return kind>=InputVisualScrollTraditional;
 }
 - (void)startDemo {
     if (![self isAnimatedKind] || LMReducedMotion()) {
@@ -2703,6 +2711,11 @@ static void drawFingerPill(CGFloat cx, CGFloat topY, CGFloat height, NSColor *fi
 }
 - (NSString *)accessibilityLabel {
     NSString *base=[captionText length] ? [NSString stringWithFormat:@"%@, %@",[self title],captionText] : [self title];
+    if (kind>=InputVisualSwipeUp) {
+        NSString *fingers=kind<=InputVisualSwipeDown ? @"Three fingers, " :
+            kind<=InputVisualPinch ? @"Thumb and three fingers, " : @"";
+        return [NSString stringWithFormat:@"%@%@, %@",fingers,base,[self state] ? @"on" : @"off"];
+    }
     return [NSString stringWithFormat:@"%@%@",base,[self state] ? @", selected" : @""];
 }
 - (void)drawIllustrationInRect:(NSRect)stage stroke:(double)stroke selected:(BOOL)selected palette:(const LMPalette *)p {
@@ -2714,6 +2727,42 @@ static void drawFingerPill(CGFloat cx, CGFloat topY, CGFloat height, NSColor *fi
     NSColor *deviceBorder=LMRawColor(selected ? p->accentBorder : p->borderStrong);
     NSColor *fingerFill=LMRawColor(p->dark ? 0xD8E2F2u : 0xF8FAFCu);
     NSColor *fingerStroke=LMRawColor(selected ? p->accentText : p->mutedStrong);
+
+    if (kind>=InputVisualSwipeUp) {
+        NSRect pad=NSMakeRect(cx-50,cy-26,100,52);
+        NSBezierPath *body=[NSBezierPath bezierPathWithRoundedRect:pad xRadius:LMRadiusControl yRadius:LMRadiusControl];
+        [deviceBg setFill]; [body fill];
+        [deviceBorder setStroke]; [body stroke];
+        BOOL pinch=kind==InputVisualSpread || kind==InputVisualPinch;
+        BOOL sideways=kind==InputVisualHistory || kind==InputVisualWorkspaces;
+        int count=sideways ? (kind==InputVisualHistory ? 2 : 4) : 3;
+        CGFloat shift=(stroke-.5)*18;
+        CGFloat spacing=14, x=cx, y=cy;
+        if (pinch) {
+            BOOL spread=kind==InputVisualSpread;
+            CGFloat travel=spread ? stroke : 1-stroke;
+            spacing+=travel*8;
+            y-=6+travel*6;
+            drawSmallArrow(cx+34,cy-8,spread,accentText,.8);
+            drawSmallArrow(cx+34,cy+8,!spread,accentText,.8);
+        } else if (sideways) {
+            x+=shift;
+            LMDrawIcon(LMIconArrowBack,NSMakeRect(cx-48,cy-7,14,14),accentText,NO);
+            LMDrawIcon(LMIconArrowForward,NSMakeRect(cx+34,cy-7,14,14),accentText,NO);
+        } else {
+            BOOL up=kind==InputVisualSwipeUp;
+            y+=up ? -shift : shift;
+            drawSmallArrow(cx+32,cy,up,accentText,1);
+        }
+        for (int i=0; i<count+pinch; i++) {
+            CGFloat fx=i==count ? cx : x+(i-(count-1)*.5)*spacing;
+            CGFloat fy=i==count ? 2*cy-y : y;
+            NSBezierPath *tip=[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(fx-5,fy-5,10,10)];
+            [accentSoft setFill]; [tip fill];
+            [accentText setStroke]; [tip setLineWidth:LMStrokeFocus]; [tip stroke];
+        }
+        return;
+    }
 
     if (kind==InputVisualMouseLeft || kind==InputVisualMouseRight) {
         BOOL left=(kind==InputVisualMouseLeft);
@@ -2948,12 +2997,17 @@ static void drawFingerPill(CGFloat cx, CGFloat topY, CGFloat height, NSColor *fi
     CGFloat radioSide=round(16.0*MIN(sc,1.25));
     NSRect radioLog=NSMakeRect(NSMinX(card)+LMSpace3,footY+2,radioSide,radioSide);
     NSRect radio=LMLogicalRect(b,radioLog,isRtl);
-    NSBezierPath *rCircle=[NSBezierPath bezierPathWithOvalInRect:radio];
+    BOOL toggle=kind>=InputVisualSwipeUp;
+    NSBezierPath *rCircle=toggle ? [NSBezierPath bezierPathWithRoundedRect:radio xRadius:4 yRadius:4]
+                                : [NSBezierPath bezierPathWithOvalInRect:radio];
     if (selected) {
         [LMRawColor(p.accentFill) setFill]; [rCircle fill];
-        CGFloat dot=round(radioSide*0.42);
-        [LMRawColor(p.onAccent) setFill];
-        [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(NSMidX(radio)-dot/2,NSMidY(radio)-dot/2,dot,dot)] fill];
+        if (toggle) LMDrawIcon(LMIconCheck,radio,LMRawColor(p.onAccent),NO);
+        else {
+            CGFloat dot=round(radioSide*0.42);
+            [LMRawColor(p.onAccent) setFill];
+            [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(NSMidX(radio)-dot/2,NSMidY(radio)-dot/2,dot,dot)] fill];
+        }
     } else {
         [LMRawColor(p.windowBg) setFill]; [rCircle fill];
         [LMRawColor(p.checkboxBorder) setStroke]; [rCircle setLineWidth:1.4]; [rCircle stroke];
@@ -6321,6 +6375,29 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
 - (NSPopUpButton *)choice:(NSString *)name key:(NSString *)key items:(NSArray *)items index:(int)index {
     return [self choice:name detail:nil key:key items:items index:index];
 }
+- (InputVisualCard *)gesture:(InputVisualKind)kind inputs:(NSDictionary *)inputs key:(NSString *)name
+                       title:(NSString *)title detail:(NSString *)gestureDetail {
+    NSString *key=[@"input." stringByAppendingString:name];
+    InputVisualCard *card=[self control:[InputVisualCard class] key:key];
+    BOOL on=!field(inputs,name) || number(inputs,name);
+    [card configureKind:kind title:title caption:gestureDetail key:key value:!on selected:on touchpad:YES scale:scale];
+    return card;
+}
+- (void)visualRow:(NSString *)label first:(InputVisualCard *)card0 second:(InputVisualCard *)card1 {
+    LMPreferenceRow *row=[form addRow:label controls:[NSArray arrayWithObjects:card0,card1,nil]];
+    row->stacked=YES;
+    row->ungrouped=YES;
+    row->minimum=round(168*scale);
+    row->height=round(140*scale);
+    row->gap=LMSpace4;
+}
+- (void)gesturePair:(NSString *)label inputs:(NSDictionary *)inputs
+              first:(InputVisualKind)a key:(NSString *)keyA title:(NSString *)titleA detail:(NSString *)detailA
+             second:(InputVisualKind)b key:(NSString *)keyB title:(NSString *)titleB detail:(NSString *)detailB {
+    InputVisualCard *left=[self gesture:a inputs:inputs key:keyA title:titleA detail:detailA];
+    InputVisualCard *right=[self gesture:b inputs:inputs key:keyB title:titleB detail:detailB];
+    [self visualRow:label first:left second:right];
+}
 - (void)visualChoice:(NSString *)label key:(NSString *)key selected:(int)sel touchpad:(BOOL)isPad
                kind0:(InputVisualKind)k0 title0:(NSString *)t0 caption0:(NSString *)c0
                kind1:(InputVisualKind)k1 title1:(NSString *)t1 caption1:(NSString *)c1 {
@@ -6344,12 +6421,7 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
     InputVisualCard *focusCard=(active==1) ? card1 : card0;
     [nextControls setObject:focusCard forKey:key];
     [order addObject:focusCard];
-    LMPreferenceRow *row=[form addRow:label controls:[NSArray arrayWithObjects:card0,card1,nil]];
-    row->stacked=YES;
-    row->ungrouped=YES;
-    row->minimum=round(168*scale);
-    row->height=round(140*scale);
-    row->gap=LMSpace4;
+    [self visualRow:label first:card0 second:card1];
 }
 - (NSTextField *)input:(NSString *)value key:(NSString *)key {
     BOOL existing=[controls objectForKey:key]!=nil;
@@ -6845,9 +6917,6 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
     NSString *scroll=[prefix stringByAppendingString:@"naturalScroll"];
     BOOL isPad=(tab==2);
     if (isPad) {
-        [self check:@"Swipe to go Back and Forward"
-             detail:@"Swipe sideways with two fingers on pages that support navigation."
-                key:@"input.pad.navigation" on:field(d,@"pad.navigation") ? number(d,@"pad.navigation") : YES];
         [self visualChoice:@"Secondary click" key:@"input.pad.clickMethod"
                   selected:number(d,@"pad.clickMethod") touchpad:YES
                      kind0:InputVisualClickTwoFinger title0:@"Two-finger push" caption0:@"Press anywhere with two fingers"
@@ -6865,6 +6934,19 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
               selected:number(d,left) touchpad:isPad
                  kind0:isPad ? InputVisualPadLeft : InputVisualMouseLeft title0:@"Left" caption0:@"Standard primary click"
                  kind1:isPad ? InputVisualPadRight : InputVisualMouseRight title1:@"Right" caption1:@"Swapped for left-handed use"];
+    if (isPad) {
+        [self heading:@"Gestures"];
+        [self help:@"Swipe up to see your windows in Overview, then up again for All Apps. Swipe down to go back. Four-finger gestures need a compatible touchpad."];
+        [self gesturePair:@"Three fingers" inputs:d
+            first:InputVisualSwipeUp key:@"pad.swipeUp" title:@"Swipe up" detail:@"Window Overview"
+            second:InputVisualSwipeDown key:@"pad.swipeDown" title:@"Swipe down" detail:@"Show Desktop"];
+        [self gesturePair:@"Thumb and three fingers" inputs:d
+            first:InputVisualSpread key:@"pad.spreadDesktop" title:@"Spread" detail:@"Show Desktop"
+            second:InputVisualPinch key:@"pad.pinchApps" title:@"Pinch" detail:@"All Apps"];
+        [self gesturePair:@"Swipe sideways" inputs:d
+            first:InputVisualWorkspaces key:@"pad.workspaces" title:@"Four fingers" detail:@"Switch workspaces"
+            second:InputVisualHistory key:@"pad.navigation" title:@"Two fingers" detail:@"Go Back and Forward"];
+    }
 }
 // The networks in reach, each with what a person can do about it. Only its signal and its state are told apart.
 // A button beside others that say the same: a screen reader and the tooltip hear what it is about.

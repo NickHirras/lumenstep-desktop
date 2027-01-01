@@ -566,7 +566,7 @@ static void drawSearchText(NSString *query, NSString *marked, NSRect box, NSDict
     NativeDialogs *dialogs;
     NSMutableDictionary *walls, *docks, *dockHandles, *badges;
     NSDictionary *dockState;
-    LayerWindow *osd, *tabletHandle;
+    LayerWindow *osd, *tabletHandle, *navigationPull;
 }
 @end
 @implementation Shell
@@ -990,6 +990,24 @@ static void drawSearchText(NSString *query, NSString *marked, NSRect box, NSDict
     } else if ([kind isEqual:@"captionsBar"]) {
         if (!captions) captions = [CaptionsBarController new];
         [captions receive:message];
+    } else if ([kind isEqual:@"navigationPull"]) {
+        NSString *output = [message objectForKey:@"output"];
+        if (![output isEqual:[navigationPull output]]) {
+            [navigationPull close];
+            [navigationPull release];
+            navigationPull = nil;
+        }
+        if (output && !navigationPull)
+            navigationPull = [TabletPull newOn:output bottom:LMSizeDockSlot + LMSizeDockMargin];
+        [dialogs setOverviewNavigating:navigationPull != nil];
+        TabletPull *pull = (TabletPull *)[navigationPull contentView];
+        if ([message objectForKey:@"rows"]) [pull load:message];
+        CGFloat distance = [[message objectForKey:@"distance"] doubleValue];
+        int level = number(message, @"level");
+        TabletAction action = level == 1 ? TabletWindows : level == 2 ? TabletOverview : TabletHome;
+        CGFloat rise = MIN(distance, LMNavigationDistance);
+        if (number(message, @"down")) rise = LMNavigationDistance - rise;
+        [pull track:action dx:0 dy:rise armed:number(message, @"armed")];
     } else if ([kind isEqual:@"tabletPull"]) {
         [(TabletHandle *)[tabletHandle contentView] receivePull:message];
     } else if ([kind isEqual:@"tabletHandle"]) {

@@ -72,6 +72,7 @@
     <keybind key="W-Up"><action name="SnapToEdge" direction="up"/></keybind>
     <keybind key="W-Down"><action name="SnapToEdge" direction="down"/></keybind>
     <keybind key="W-z"><action name="ArrangeWindows"/></keybind>
+    <keybind key="C-W-d"><action name="ToggleDesktop"/></keybind>
     <keybind key="W-Tab"><action name="ToggleOverview"/></keybind>
     <keybind key="W-S-p"><action name="CyclePipCorner"/></keybind>
     <keybind key="W-S-t"><action name="TogglePipTuck"/></keybind>

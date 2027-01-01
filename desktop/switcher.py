@@ -1942,6 +1942,8 @@ class SpatialOverview:
         self.switcher = switcher
         self.desktop = switcher.desktop
         self.resolver = switcher.resolver
+        self.showing_desktop = False
+        self.pull_output = None
         self.sock: socket.socket | None = None
         self.io_watch: int | None = None
         self.reconnect_source: int | None = None
@@ -2079,6 +2081,10 @@ class SpatialOverview:
         return False
 
     def _disconnect(self, reconnect: bool = True) -> None:
+        if self.pull_output is not None:
+            self.pull_output = None
+            if self.desktop.layers:
+                self.desktop.layers.send('navigationPull', end=True)
         if self.io_watch is not None:
             GLib.source_remove(self.io_watch)
             self.io_watch = None
@@ -2143,7 +2149,32 @@ class SpatialOverview:
         if not isinstance(msg, dict):
             return
         if msg.get('type') == 'overview':
+            self.showing_desktop = bool(msg.get('desktop'))
             self._handle_overview_msg(msg)
+        elif msg.get('type') == 'navigation':
+            self._navigation(msg)
+
+    def _navigation(self, msg):
+        layers = self.desktop.layers
+        if not layers:
+            return
+        launcher = layers.launcher
+        action, output = msg['action'], msg['output']
+        if action == 'end':
+            self.pull_output = None
+            layers.send('navigationPull', end=True)
+        elif action == 'track' and output in layers.sizes:
+            # Match navigation_level in overview-gestures.h. Only ship icons once.
+            payload = dict(output=output, level=msg['level'], distance=msg['distance'],
+                           armed=msg['armed'], down=msg['down'])
+            if self.pull_output != output:
+                self.pull_output = output
+                payload['apps'] = msg['level'] == 3
+                payload['rows'] = ([launcher.tile(key) for key in launcher.apps.catalog.search('', None)[:5]]
+                                   if payload['apps'] else [])
+            layers.send('navigationPull', **payload)
+        elif action in ('show', 'hide') and (launcher.search is not None) != (action == 'show'):
+            launcher.toggle(output)
 
     def _sync_workspaces_from_controller(self, state: dict) -> None:
         ws_items = state.get('workspaces')

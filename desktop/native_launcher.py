@@ -920,7 +920,13 @@ class NativeLauncher:
         if not self.context:
             return
         ctx = self.context
-        items = self.apps.menu_items(ctx['key'], ctx['context'], anchor=ctx)
+        if ctx['key'] == GRID:
+            overview = self.desktop.switcher.overview
+            items = [('apps', 'All Apps', lambda: self.toggle(ctx['output'])),
+                     ('desktop', 'Restore Windows' if overview.showing_desktop else 'Show Desktop',
+                      lambda: overview.send_cmd({'cmd': 'desktop'}))]
+        else:
+            items = self.apps.menu_items(ctx['key'], ctx['context'], anchor=ctx)
         if not items:
             self.close_menu()
             self.layers.send('launcherHide')

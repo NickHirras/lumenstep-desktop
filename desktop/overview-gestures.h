@@ -2,8 +2,8 @@
 /* Included at the bottom of src/workspaces.c right after workspaces-ipc.h.
  *
  * Spatial Overview & Multi-Finger Trackpad Gestures for LumenStep:
- *   - Super+Tab / 3-finger swipe up toggles Spatial Overview
- *   - 3-finger swipe down exits Spatial Overview restoring prior focus
+ *   - Three fingers step between Desktop, windows, Overview and All Apps.
+ *   - Four-finger spread/pinch and Super+wheel go directly to either end.
  *   - 4-finger horizontal swipe tracks workspace scene trees 1:1 with elastic
  *     boundary damping and settles via analytical spatialSlow spring
  *     (omega = 24, zeta = 0.82; 0 ms under Reduce Motion)
@@ -16,21 +16,19 @@
 #include <wlr/types/wlr_output_layout.h>
 #include "LumenTokens.h"
 #include "osd.h"
+#include "node.h"
 
 #define LUMEN_OV_MAX_CLIENTS 8
 #define LUMEN_OV_RX_MAX 2048
-#define LUMEN_OV_3F_THRESHOLD 48.0
-#define LUMEN_OV_3F_AXIS_RATIO 1.15
+enum navigation_level { NAV_DESKTOP, NAV_WINDOWS, NAV_OVERVIEW, NAV_APPS };
 #define LUMEN_OV_4F_COMMIT_FRAC 0.22
-#define LUMEN_OV_4F_COMMIT_VEL 550.0
-#define LUMEN_OV_4F_FLICK_MIN_DX 12.0
 #define LUMEN_OV_4F_BOUNDARY_FRAC 0.18
 #define LUMEN_OV_VEL_WINDOW_MS 80.0
 #define LUMEN_OV_VEL_SAMPLES 16
 
 enum lumen_gest_mode {
 	LUMEN_GEST_IDLE = 0,
-	LUMEN_GEST_TRACKING_3F,
+	LUMEN_GEST_NAVIGATION,
 	LUMEN_GEST_TRACKING_4F,
 	LUMEN_GEST_SETTLING_4F,
 };
@@ -63,12 +61,21 @@ static struct {
 	int prior_ws_idx;
 	char output_name[64];
 
+	/* Show Desktop is temporary and independent of client minimization. */
+	bool desktop;
+	uint64_t desktop_prior;
+	struct lumen_spring desktop_slide;
+
 	/* Gesture state */
 	enum lumen_gest_mode mode;
 	int fingers;
 	double dx_sum;
 	double dy_sum;
-	bool triggered_3f;
+	bool up, down, reduced;
+	double peak;
+	enum navigation_level from, to;
+	int wheel_dir;
+	uint32_t wheel_time;
 	bool in_gesture_switch;
 
 	struct workspace *base_ws;
@@ -76,7 +83,7 @@ static struct {
 	struct workspace *next_ws;
 	struct workspace *neighbor_ws;
 	struct workspace *commit_ws;
-	int dir; /* +1 next (fingers left), -1 prev (fingers right), 0 none */
+	int dir; /* +1 down or next workspace, -1 up or previous, 0 undecided */
 	int out_width;
 	int layout_width;
 	double visual_offset;
@@ -301,7 +308,7 @@ static const char *
 lumen_gest_mode_name(enum lumen_gest_mode mode)
 {
 	switch (mode) {
-	case LUMEN_GEST_TRACKING_3F: return "tracking_3f";
+	case LUMEN_GEST_NAVIGATION: return g_ov.fingers == 4 ? "pinch" : "tracking_3f";
 	case LUMEN_GEST_TRACKING_4F: return "tracking_4f";
 	case LUMEN_GEST_SETTLING_4F: return "settling_4f";
 	default: return "idle";
@@ -318,6 +325,7 @@ lumen_ov_build_overview_json(struct server *server, struct buf *b, const char *t
 		"{\"type\":\"%s\",\"open\":%s,\"seq\":%u,\"output\":",
 		type, g_ov.open ? "true" : "false", g_ov.seq);
 	lumen_ws_buf_json_str(b, g_ov.output_name);
+	buf_add_fmt(b, ",\"desktop\":%s", g_ov.desktop ? "true" : "false");
 	buf_add_fmt(b,
 		",\"active_workspace\":%d,\"prior_workspace\":%d,\"prior_view_id\":%llu,"
 		"\"active_view_id\":%llu,\"reduced_motion\":%s}\n",
@@ -478,7 +486,7 @@ lumen_gest_clear_refs(void)
 	g_ov.fingers = 0;
 	g_ov.dx_sum = 0.0;
 	g_ov.dy_sum = 0.0;
-	g_ov.triggered_3f = false;
+	g_ov.peak = 0;
 	g_ov.base_ws = NULL;
 	g_ov.prev_ws = NULL;
 	g_ov.next_ws = NULL;
@@ -489,9 +497,12 @@ lumen_gest_clear_refs(void)
 	g_ov.spring.active = false;
 }
 
+static void navigation_end(struct server *server, bool cancelled);
+
 static void
-lumen_gest_cancel_4f(struct server *server)
+lumen_gest_cancel(struct server *server)
 {
+	if (g_ov.mode == LUMEN_GEST_NAVIGATION) navigation_end(server, true);
 	if (g_ov.mode == LUMEN_GEST_TRACKING_4F || g_ov.mode == LUMEN_GEST_SETTLING_4F) {
 		lumen_gest_reset_trees(server);
 		lumen_gest_clear_refs();
@@ -571,6 +582,281 @@ lumen_ov_close_internal(struct server *server, bool restore_focus)
 	}
 }
 
+/* Moving the three view roots together keeps client state, stacking, tiles
+ * and minimized windows untouched. Only the compositor changes visibility. */
+static void
+desktop_position(struct server *server, double fraction)
+{
+	struct wlr_box layout = {0};
+	wlr_output_layout_get_box(server->output_layout, NULL, &layout);
+	int y = lround(layout.height * lumen_ov_clamp(fraction, 0, 1));
+	struct wlr_scene_tree *trees[] = {server->view_tree, server->view_tree_always_on_top,
+		server->view_tree_always_on_bottom};
+	for (size_t i = 0; i < 3; i++) {
+		wlr_scene_node_set_position(&trees[i]->node, 0, y);
+		wlr_scene_node_set_enabled(&trees[i]->node, fraction < 1);
+	}
+	g_ov.desktop_slide.value = fraction;
+}
+
+bool
+lumen_desktop_visible(void)
+{
+	return g_ov.desktop;
+}
+
+static void
+desktop_settle(struct server *server)
+{
+	double target = g_ov.desktop ? 1 : 0;
+	struct lumen_spring *s = &g_ov.desktop_slide;
+	lumen_ov_spring_init(s, lumen_ws_reduced_motion() ? target : s->value, target, 0,
+		LMSpringSpatialDefault.omega, LMSpringSpatialDefault.damping, 0.001, lumen_ov_now_ns());
+	if (s->active) lumen_ov_schedule_outputs(server);
+	else desktop_position(server, target);
+}
+
+bool
+lumen_desktop_restore(struct server *server, bool focus)
+{
+	if (!g_ov.desktop) return false;
+	g_ov.desktop = false;
+	desktop_settle(server);
+	if (focus) {
+		struct view *prior = lumen_ws_find_view(server, g_ov.desktop_prior);
+		if (prior && prior->mapped && !prior->minimized &&
+				(prior->workspace == server->workspaces.current || prior->visible_on_all_workspaces)) {
+			desktop_focus_view(prior, false);
+		} else {
+			desktop_focus_topmost_view(server);
+		}
+	}
+	desktop_update_top_layer_visibility(server);
+	lumen_ov_publish_overview(server);
+	return true;
+}
+
+static bool
+navigation_allowed(struct server *server)
+{
+	return server && getenv("LUMEN_SESSION") && server->input_mode == LAB_INPUT_STATE_PASSTHROUGH
+		&& !(server->session_lock_manager && server->session_lock_manager->locked)
+		&& !seat_keyboard_shortcuts_inhibited(server);
+}
+
+static enum navigation_level
+navigation_level(struct server *server)
+{
+	struct wlr_layer_surface_v1 *layer = server->seat.focused_layer;
+	if (layer && layer->namespace && !strcmp(layer->namespace, "lumenstep-launcher")) {
+		return NAV_APPS;
+	}
+	if (g_ov.open) return NAV_OVERVIEW;
+	return g_ov.desktop ? NAV_DESKTOP : NAV_WINDOWS;
+}
+
+static bool
+navigation_ready(double distance, double velocity)
+{
+	return distance >= g_ov.peak - LMNavigationSlop
+		&& distance > fabs(g_ov.dx_sum) * LMNavigationPadDominance
+		&& (distance + 1e-6 >= LMSizeDragMin
+			|| (distance >= LMNavigationPadFlickMin && velocity >= LMNavigationPadFlickSpeed));
+}
+
+static void
+navigation_message(struct server *server, const char *action, int level, double distance)
+{
+	struct output *out = lumen_ov_active_output(server);
+	struct buf b = BUF_INIT;
+	buf_add_fmt(&b, "{\"type\":\"navigation\",\"action\":\"%s\",\"level\":%d,\"distance\":%.2f,\"output\":",
+		action, level, distance);
+	lumen_ws_buf_json_str(&b, out && out->wlr_output ? out->wlr_output->name : "");
+	bool armed = navigation_ready(distance, 0);
+	buf_add_fmt(&b, ",\"armed\":%s,\"down\":%s}\n", armed ? "true" : "false",
+		g_ov.dir > 0 ? "true" : "false");
+	lumen_ov_broadcast(b.data, b.len);
+	buf_reset(&b);
+}
+
+static void
+navigate(struct server *server, enum navigation_level target)
+{
+	if (!navigation_allowed(server)) return;
+	enum navigation_level from = navigation_level(server);
+	if (from == target) return;
+	lumen_gest_cancel(server);
+	if (from == NAV_APPS) navigation_message(server, "hide", target, 0);
+	if (g_ov.open) lumen_ov_close_internal(server, true);
+	if (target != NAV_DESKTOP) lumen_desktop_restore(server, true);
+	switch (target) {
+	case NAV_DESKTOP:
+		if (g_ov.desktop) break;
+		g_ov.desktop_prior = server->active_view ? server->active_view->lumen_id : 0;
+		g_ov.desktop = true;
+		seat_focus_surface(&server->seat, NULL);
+		desktop_settle(server);
+		desktop_update_top_layer_visibility(server);
+		lumen_ov_publish_overview(server);
+		break;
+	case NAV_OVERVIEW:
+		lumen_overview_set_open(server, true);
+		break;
+	case NAV_APPS:
+		navigation_message(server, "show", target, 0);
+		break;
+	case NAV_WINDOWS:
+		break;
+	}
+}
+
+void
+lumen_desktop_toggle(struct server *server)
+{
+	navigate(server, g_ov.desktop ? NAV_WINDOWS : NAV_DESKTOP);
+}
+
+bool
+lumen_navigation_wheel(struct server *server, double delta, uint32_t time)
+{
+	if (!navigation_allowed(server) || !delta) return false;
+	int direction = delta > 0 ? 1 : -1;
+	/* A high resolution wheel may send many events for one detent. */
+	bool repeat = direction == g_ov.wheel_dir && time - g_ov.wheel_time < LMNavigationWheelBurstMs;
+	g_ov.wheel_time = time;
+	g_ov.wheel_dir = direction;
+	if (!repeat) {
+		enum navigation_level level = navigation_level(server);
+		if (delta > 0) navigate(server, level == NAV_APPS ? NAV_WINDOWS : NAV_DESKTOP);
+		else navigate(server, level == NAV_DESKTOP ? NAV_WINDOWS : NAV_APPS);
+	}
+	return true;
+}
+
+/* Snapshot preferences at begin, never on the per-frame input path. */
+static void
+navigation_settings(char *data, size_t size)
+{
+	const char *runtime = getenv("XDG_RUNTIME_DIR");
+	char path[PATH_MAX];
+	data[0] = 0;
+	if (!runtime || snprintf(path, sizeof(path), "%s/lumen-touch-settings.json", runtime) >= (int)sizeof(path)) return;
+	FILE *file = fopen(path, "r");
+	if (file) {
+		data[fread(data, 1, size - 1, file)] = 0;
+		fclose(file);
+	}
+}
+
+static bool
+navigation_begin(struct seat *seat, uint32_t time, bool pinch, const char *prefs)
+{
+	struct server *server = seat->server;
+	bool up = ws_json_get_bool(prefs, pinch ? "pad.pinchApps" : "pad.swipeUp", true);
+	bool down = ws_json_get_bool(prefs, pinch ? "pad.spreadDesktop" : "pad.swipeDown", true);
+	if (!up && !down) return false;
+	lumen_gest_cancel(server);
+	g_ov.mode = LUMEN_GEST_NAVIGATION;
+	g_ov.fingers = pinch ? 4 : 3;
+	g_ov.from = g_ov.to = navigation_level(server);
+	g_ov.reduced = lumen_ws_reduced_motion();
+	g_ov.up = up;
+	g_ov.down = down;
+	g_ov.sample_count = g_ov.sample_head = 0;
+	lumen_ov_record_sample(time, 0);
+	g_ov.gest_seq++;
+	lumen_ov_publish_gesture(server);
+	return true;
+}
+
+/* Both overlay views are anchored to all four edges. Resolve the live node
+ * again each time, since Escape or an output change can destroy it mid-pull. */
+static void
+navigation_shift_overlay(struct server *server, double distance)
+{
+	if (g_ov.from != NAV_APPS && g_ov.from != NAV_OVERVIEW) return;
+	const char *role = g_ov.from == NAV_APPS ? "lumenstep-launcher" : "lumenstep-overview";
+	struct output *out;
+	wl_list_for_each(out, &server->outputs, link) {
+		if (!output_is_usable(out)) continue;
+		struct wlr_scene_tree *tree = out->layer_tree[ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY];
+		struct wlr_scene_node *node;
+		wl_list_for_each(node, &tree->children, link) {
+			struct lab_layer_surface *layer = node_layer_surface_from_node(node);
+			if (!layer) continue;
+			struct wlr_layer_surface_v1 *ls = layer->scene_layer_surface->layer_surface;
+			if (ls->namespace && !strcmp(ls->namespace, role) && ls->surface->mapped) {
+				int shift = lround(g_ov.dir * fmin(distance, LMNavigationDistance));
+				wlr_scene_node_set_position(node, 0, shift);
+			}
+		}
+	}
+}
+
+static void
+navigation_preview(struct server *server, double distance)
+{
+	if (g_ov.to == g_ov.from) return;
+	navigation_message(server, "track", g_ov.to, distance);
+	if (g_ov.reduced) return;
+	navigation_shift_overlay(server, distance);
+	if (g_ov.to == NAV_DESKTOP || g_ov.from == NAV_DESKTOP) {
+		double progress = fmin(distance / LMNavigationDistance, 1);
+		g_ov.desktop_slide.active = false;
+		desktop_position(server, g_ov.from == NAV_DESKTOP ? 1 - progress : progress);
+	} else if (g_ov.from == NAV_WINDOWS) {
+		struct output *out = lumen_ov_active_output(server);
+		if (out) lumen_tablet_present(server, out->wlr_output, 0, distance * 2);
+	}
+}
+
+static void
+navigation_end(struct server *server, bool cancelled)
+{
+	enum navigation_level target = g_ov.to;
+	double distance = g_ov.dir * g_ov.dy_sum;
+	double velocity = g_ov.dir * lumen_ov_compute_velocity();
+	bool commit = !cancelled && target != g_ov.from && navigation_allowed(server)
+		&& navigation_level(server) == g_ov.from
+		&& navigation_ready(distance, velocity);
+	if (target != g_ov.from) {
+		navigation_message(server, "end", target, 0);
+		if (!g_ov.reduced) navigation_shift_overlay(server, 0);
+		if (g_ov.from == NAV_WINDOWS && target != NAV_DESKTOP) lumen_tablet_present(server, NULL, 0, 0);
+		if (!commit && (target == NAV_DESKTOP || g_ov.from == NAV_DESKTOP)) desktop_settle(server);
+	}
+	static const char *outcomes[] = {"desktop", "windows", "overview", "apps"};
+	snprintf(g_ov.last_outcome, sizeof(g_ov.last_outcome), "%s", commit ? outcomes[target] : "cancelled");
+	lumen_gest_clear_refs();
+	if (commit) navigate(server, target);
+	lumen_ov_publish_gesture(server);
+}
+
+bool
+lumen_pinch_begin(struct seat *seat, uint32_t time, uint32_t fingers)
+{
+	if (fingers != 4 || !navigation_allowed(seat->server)) return false;
+	char prefs[1024];
+	navigation_settings(prefs, sizeof(prefs));
+	return navigation_begin(seat, time, true, prefs);
+}
+
+bool
+lumen_pinch_update(struct seat *seat, uint32_t time, double scale)
+{
+	if (g_ov.mode != LUMEN_GEST_NAVIGATION || g_ov.fingers != 4) return false;
+	/* libinput reports absolute scale. A 20% change is one commit distance. */
+	double travel = (scale - 1) * LMSizeDragMin / LMNavigationPadPinchChange;
+	return lumen_gesture_swipe_update(seat, time, 4, 0, travel - g_ov.dy_sum);
+}
+
+bool
+lumen_pinch_end(struct seat *seat, uint32_t time, bool cancelled)
+{
+	if (g_ov.mode != LUMEN_GEST_NAVIGATION || g_ov.fingers != 4) return false;
+	return lumen_gesture_swipe_end(seat, time, cancelled);
+}
+
 void
 lumen_overview_set_open(struct server *server, bool open)
 {
@@ -586,7 +872,8 @@ lumen_overview_set_open(struct server *server, bool open)
 		} else if (server->input_mode != LAB_INPUT_STATE_PASSTHROUGH) {
 			return;
 		}
-		lumen_gest_cancel_4f(server);
+		lumen_gest_cancel(server);
+		lumen_desktop_restore(server, true);
 		tile_reset();
 		overlay_hide(&server->seat);
 
@@ -615,7 +902,8 @@ lumen_overview_toggle(struct server *server)
 void
 lumen_overview_on_lock(struct server *server)
 {
-	lumen_gest_cancel_4f(server);
+	lumen_desktop_restore(server, false);
+	lumen_gest_cancel(server);
 	if (g_ov.open) {
 		lumen_ov_close_internal(server, false);
 	}
@@ -624,8 +912,9 @@ lumen_overview_on_lock(struct server *server)
 void
 lumen_overview_on_workspace_switch(struct server *server)
 {
+	lumen_desktop_restore(server, false);
 	if (!g_ov.in_gesture_switch) {
-		lumen_gest_cancel_4f(server);
+		lumen_gest_cancel(server);
 	}
 	if (server) {
 		lumen_ov_write_state_file(server);
@@ -682,26 +971,14 @@ lumen_gesture_swipe_begin(struct seat *seat, uint32_t time_msec, uint32_t finger
 	if (fingers != 3 && fingers != 4) {
 		return false;
 	}
-	if ((server->session_lock_manager && server->session_lock_manager->locked)
-			|| server->input_mode != LAB_INPUT_STATE_PASSTHROUGH) {
-		return false;
-	}
-	if (fingers == 3) {
-		lumen_gest_cancel_4f(server);
-		g_ov.mode = LUMEN_GEST_TRACKING_3F;
-		g_ov.fingers = 3;
-		g_ov.dx_sum = 0.0;
-		g_ov.dy_sum = 0.0;
-		g_ov.triggered_3f = false;
-		g_ov.dir = 0;
-		g_ov.visual_offset = 0.0;
-		g_ov.gest_seq++;
-		lumen_ov_publish_gesture(server);
-		return true;
-	}
+	if (!navigation_allowed(server)) return false;
+	char prefs[1024];
+	navigation_settings(prefs, sizeof(prefs));
+	if (fingers == 3) return navigation_begin(seat, time_msec, false, prefs);
+	if (!ws_json_get_bool(prefs, "pad.workspaces", true)) return false;
 
 	/* 4-finger horizontal workspace swipe */
-	lumen_gest_cancel_4f(server);
+	lumen_gest_cancel(server);
 	if (g_ov.open) {
 		lumen_ov_close_internal(server, true);
 	}
@@ -752,22 +1029,24 @@ lumen_gesture_swipe_update(struct seat *seat, uint32_t time_msec,
 		return false;
 	}
 	struct server *server = seat->server;
-	if (g_ov.mode == LUMEN_GEST_TRACKING_3F) {
+	if (g_ov.mode == LUMEN_GEST_NAVIGATION) {
+		if (fingers != (uint32_t)g_ov.fingers) return false;
 		g_ov.dx_sum += dx;
 		g_ov.dy_sum += dy;
-		if (fabs(g_ov.dy_sum) > fabs(g_ov.dx_sum) * LUMEN_OV_3F_AXIS_RATIO
-				&& !g_ov.triggered_3f) {
-			if (!g_ov.open && g_ov.dy_sum <= -LUMEN_OV_3F_THRESHOLD) {
-				g_ov.triggered_3f = true;
-				snprintf(g_ov.last_outcome, sizeof(g_ov.last_outcome), "%s", "overview_open");
-				lumen_overview_set_open(server, true);
-			} else if (g_ov.open && g_ov.dy_sum >= LUMEN_OV_3F_THRESHOLD) {
-				g_ov.triggered_3f = true;
-				snprintf(g_ov.last_outcome, sizeof(g_ov.last_outcome), "%s", "overview_close");
-				lumen_overview_set_open(server, false);
-			}
+		lumen_ov_record_sample(time_msec, g_ov.dy_sum);
+		if (!g_ov.dir && fabs(g_ov.dy_sum) > LMNavigationSlop
+				&& fabs(g_ov.dy_sum) > fabs(g_ov.dx_sum) * LMNavigationPadDominance) {
+			g_ov.dir = g_ov.dy_sum > 0 ? 1 : -1;
+			if (g_ov.dir > 0 && g_ov.down && g_ov.from > NAV_DESKTOP)
+				g_ov.to = g_ov.fingers == 4 ? NAV_DESKTOP : g_ov.from - 1;
+			if (g_ov.dir < 0 && g_ov.up && g_ov.from < NAV_APPS)
+				g_ov.to = g_ov.fingers == 4 ? NAV_APPS : g_ov.from + 1;
 		}
-		lumen_ov_publish_gesture(server);
+		double distance = fmax(0, g_ov.dir * g_ov.dy_sum);
+		g_ov.peak = fmax(g_ov.peak, distance);
+		/* The preview already carries each movement. Write diagnostics
+		 * once at release instead of replacing a file for every sample. */
+		navigation_preview(server, distance);
 		return true;
 	}
 
@@ -856,21 +1135,9 @@ lumen_gesture_swipe_end(struct seat *seat, uint32_t time_msec, bool cancelled)
 		return false;
 	}
 	struct server *server = seat->server;
-	if (g_ov.mode == LUMEN_GEST_TRACKING_3F) {
-		if (!cancelled && !g_ov.triggered_3f
-				&& fabs(g_ov.dy_sum) > fabs(g_ov.dx_sum) * LUMEN_OV_3F_AXIS_RATIO) {
-			if (!g_ov.open && g_ov.dy_sum <= -LUMEN_OV_3F_THRESHOLD) {
-				snprintf(g_ov.last_outcome, sizeof(g_ov.last_outcome), "%s", "overview_open");
-				lumen_overview_set_open(server, true);
-			} else if (g_ov.open && g_ov.dy_sum >= LUMEN_OV_3F_THRESHOLD) {
-				snprintf(g_ov.last_outcome, sizeof(g_ov.last_outcome), "%s", "overview_close");
-				lumen_overview_set_open(server, false);
-			}
-		} else if (cancelled) {
-			snprintf(g_ov.last_outcome, sizeof(g_ov.last_outcome), "%s", "cancelled");
-		}
-		lumen_gest_clear_refs();
-		lumen_ov_publish_gesture(server);
+	if (g_ov.mode == LUMEN_GEST_NAVIGATION) {
+		lumen_ov_record_sample(time_msec, g_ov.dy_sum);
+		navigation_end(server, cancelled);
 		return true;
 	}
 
@@ -888,8 +1155,8 @@ lumen_gesture_swipe_end(struct seat *seat, uint32_t time_msec, bool cancelled)
 
 	bool should_commit = !cancelled && target_ws != NULL
 		&& (frac >= LUMEN_OV_4F_COMMIT_FRAC
-			|| (aligned_vx >= LUMEN_OV_4F_COMMIT_VEL
-				&& fabs(g_ov.dx_sum) >= LUMEN_OV_4F_FLICK_MIN_DX));
+			|| (aligned_vx >= LMNavigationPadFlickSpeed
+				&& fabs(g_ov.dx_sum) >= LMNavigationPadFlickMin));
 	bool reduced = lumen_ws_reduced_motion();
 
 	snprintf(g_ov.last_outcome, sizeof(g_ov.last_outcome), "%s",
@@ -934,7 +1201,13 @@ lumen_gesture_swipe_end(struct seat *seat, uint32_t time_msec, bool cancelled)
 void
 lumen_gesture_tick(struct output *output)
 {
-	if (!output || !output->server || g_ov.mode != LUMEN_GEST_SETTLING_4F) {
+	if (!output || !output->server) return;
+	if (g_ov.desktop_slide.active) {
+		bool moving = lumen_ov_spring_step(&g_ov.desktop_slide, lumen_ov_now_ns());
+		desktop_position(output->server, g_ov.desktop_slide.value);
+		if (moving) wlr_output_schedule_frame(output->wlr_output);
+	}
+	if (g_ov.mode != LUMEN_GEST_SETTLING_4F) {
 		return;
 	}
 	struct server *server = output->server;
@@ -982,6 +1255,10 @@ lumen_ov_handle_cmd(struct server *server, struct lumen_ov_client *client,
 		lumen_ov_build_gesture_json(server, &b);
 		lumen_ov_send_fd(client->fd, b.data, (size_t)b.len);
 		buf_reset(&b);
+		return;
+	}
+	if (!strcmp(cmd, "desktop")) {
+		lumen_desktop_toggle(server);
 		return;
 	}
 	if (!strcmp(cmd, "toggle")) {
@@ -1072,7 +1349,15 @@ lumen_ov_handle_cmd(struct server *server, struct lumen_ov_client *client,
 		ws_json_get_int(line, "fingers", &fingers);
 		uint64_t t_ms = 0;
 		ws_json_get_u64(line, "time_msec", &t_ms);
-		if (!strcmp(ev, "swipe_begin")) {
+		if (!strcmp(ev, "pinch_begin")) {
+			lumen_pinch_begin(&server->seat, t_ms, fingers);
+		} else if (!strcmp(ev, "pinch_update")) {
+			double scale = 1;
+			lumen_ov_json_get_double(line, "scale", &scale);
+			lumen_pinch_update(&server->seat, t_ms, scale);
+		} else if (!strcmp(ev, "pinch_end")) {
+			lumen_pinch_end(&server->seat, t_ms, ws_json_get_bool(line, "cancelled", false));
+		} else if (!strcmp(ev, "swipe_begin")) {
 			lumen_gesture_swipe_begin(&server->seat, (uint32_t)t_ms, (uint32_t)fingers);
 		} else if (!strcmp(ev, "swipe_update")) {
 			double dx = 0.0, dy = 0.0;

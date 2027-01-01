@@ -1056,7 +1056,7 @@ static NSString *itemName(id items, NSInteger i) { return [[(NSArray *)items obj
                                         : LMSizePanel + NSHeight([self bounds]) - NSMidY(slot);
     if (number(state, @"handle") && !context)
         dockReveal(window, NO);
-    sendEvent([NSDictionary dictionaryWithObjectsAndKeys:context && i ? @"launcherContext" : @"activate", @"kind",
+    sendEvent([NSDictionary dictionaryWithObjectsAndKeys:context ? @"launcherContext" : @"activate", @"kind",
         [self keyAt:i], @"key", [window output], @"output",
         [state objectForKey:@"position"] ?: @"bottom", @"position",
         [NSNumber numberWithDouble:offset], @"offset",

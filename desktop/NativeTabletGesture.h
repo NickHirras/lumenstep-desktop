@@ -7,7 +7,7 @@
 #include "../kit/LumenTokens.h"
 
 typedef enum {
-    TabletNone, TabletPrevious, TabletNext, TabletHome, TabletOverview
+    TabletNone, TabletPrevious, TabletNext, TabletHome, TabletOverview, TabletWindows
 } TabletAction;
 
 typedef struct {

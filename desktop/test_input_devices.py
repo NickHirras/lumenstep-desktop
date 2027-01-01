@@ -143,6 +143,29 @@ class InputTests(unittest.TestCase):
         self.assertEqual(json.loads((later.config.parent / runtime.name).read_text()), choices)
         self.assertIsNone(ET.parse(later.config / 'rc.xml').find('.//libinput/device/navigation'))
 
+    def test_gestures_are_independent_and_persist_without_libinput_options(self):
+        for key in ('pad.swipeDown', 'pad.spreadDesktop', 'pad.workspaces'):
+            self.profile.change(key, 0)
+        later = Profile(self.home/'next', self.home)
+        later.start()
+        flags = json.loads((later.config.parent / 'lumen-touch-settings.json').read_text())
+        for key in ('pad.swipeDown', 'pad.spreadDesktop', 'pad.workspaces'):
+            self.assertFalse(flags[key])
+            self.assertEqual(later.snapshot()[key], 0)
+        self.assertEqual(later.snapshot()['pad.swipeUp'], 1)
+        self.assertEqual(later.snapshot()['pad.pinchApps'], 1)
+        self.assertIsNone(ET.parse(later.config / 'rc.xml').find('.//libinput/device/swipeDown'))
+
+    def test_show_desktop_preserves_preexisting_shortcut(self):
+        self.profile.path.parent.mkdir(parents=True, exist_ok=True)
+        self.profile.path.write_text(json.dumps({'shortcuts': {'menu': ['Ctrl+Super+D']}}))
+        later = Profile(self.home/'next', self.home)
+        later.start()
+        keys = later.snapshot()['shortcuts']
+        self.assertEqual(keys['menu'], ['Ctrl+Super+D'])
+        self.assertEqual(keys['desktop'], [])
+        self.assertTrue(valid_shortcuts(keys))
+
     def test_screens_before_sign_in_share_the_scroll_direction(self):
         for path in ('login/greeter/rc.xml', 'restore/rc.xml'):
             if not (ROOT/path).is_file():  # Some test containers mount only desktop/.

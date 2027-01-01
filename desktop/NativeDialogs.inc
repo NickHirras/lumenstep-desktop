@@ -700,6 +700,7 @@ enum { DialogCancel, DialogAccept, DialogBrief, DialogTermBase = 10 };
     NSString *preedit;
     int activeWorkspace, selected;
     int hoverCard, hoverClose, hoverPill, hoverPinGroup, dropPill;
+    BOOL navigating;
     BOOL initialized, dark, newPillEnabled, dragging, dragActive;
     int dragIndex;
     unsigned long long dragViewId;
@@ -722,6 +723,11 @@ static void ovFillStrokeRounded(NSRect box, CGFloat r, NSColor *fill, NSColor *s
 }
 
 @implementation OverviewView
+- (void)setNavigating:(BOOL)value {
+    if (navigating == value) return;
+    navigating = value;
+    [self setNeedsDisplay:YES];
+}
 - (BOOL)acceptsFirstResponder { return YES; }
 - (id)initWithFrame:(NSRect)frame {
     self = [super initWithFrame:frame];
@@ -1298,16 +1304,18 @@ static void ovFillStrokeRounded(NSRect box, CGFloat r, NSColor *fill, NSColor *s
                showClose:showClose alpha:cardAlpha];
     }
 
-    // 5. Calm keyboard hint pill positioned cleanly above the dock
-    NSString *hint = @"Enter  Open    Delete  Close window    Drag  Move to a workspace    Esc  Back";
-    NSDictionary *hAttrs = [self attributes:[muted colorWithAlphaComponent:0.94 * alpha] size:11.5 bold:NO];
-    NSSize hSz = [hint sizeWithAttributes:hAttrs];
-    CGFloat hpW = ceil(hSz.width) + 28.0, hpH = 28.0;
-    NSRect hpRect = NSMakeRect(round((NSWidth(bounds) - hpW) * 0.5), NSHeight(bounds) - 114.0, hpW, hpH);
-    ovFillStrokeRounded(hpRect, 14.0,
-                        [rgba([state objectForKey:@"surface"]) colorWithAlphaComponent:(dark ? 0.88 : 0.90) * alpha],
-                        [border colorWithAlphaComponent:0.72 * alpha], 1.0);
-    [self label:hint box:hpRect color:[muted colorWithAlphaComponent:0.94 * alpha] size:11.5 bold:NO];
+    // The touchpad destination cue takes the place of the keyboard hints.
+    if (!navigating) {
+        NSString *hint = @"Enter  Open    Delete  Close window    Drag  Move to a workspace    Esc  Back";
+        NSDictionary *hAttrs = [self attributes:[muted colorWithAlphaComponent:0.94 * alpha] size:11.5 bold:NO];
+        NSSize hSz = [hint sizeWithAttributes:hAttrs];
+        CGFloat hpW = ceil(hSz.width) + 28.0, hpH = 28.0;
+        NSRect hpRect = NSMakeRect(round((NSWidth(bounds) - hpW) * 0.5), NSHeight(bounds) - 114.0, hpW, hpH);
+        ovFillStrokeRounded(hpRect, 14.0,
+                            [rgba([state objectForKey:@"surface"]) colorWithAlphaComponent:(dark ? 0.88 : 0.90) * alpha],
+                            [border colorWithAlphaComponent:0.72 * alpha], 1.0);
+        [self label:hint box:hpRect color:[muted colorWithAlphaComponent:0.94 * alpha] size:11.5 bold:NO];
+    }
 
     // 6. Compact floating drag ghost positioned below pointer so drop pills stay visible
     if (dragActive && dragIndex >= 0 && dragIndex < (int)[cards count]) {
@@ -1961,6 +1969,9 @@ enum { FQFocusList = -1, FQFocusActivity = 0, FQFocusClose = 1, FQFocusKill = 2 
     windows = [NSMutableDictionary new];
     messages = [NSMutableDictionary new];
     return self;
+}
+- (void)setOverviewNavigating:(BOOL)value {
+    [(OverviewView *)[[windows objectForKey:@"overview"] contentView] setNavigating:value];
 }
 - (void)hide:(NSString *)name {
     [[windows objectForKey:name] close];

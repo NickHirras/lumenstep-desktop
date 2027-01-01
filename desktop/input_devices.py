@@ -64,6 +64,7 @@ SHORTCUTS = (
     ('note-area', 'Screen Area to Notes', 'Capture', ['Super+Shift+S']),
     ('dictation', 'Dictation', 'Accessibility', ['Super+D', 'Alt+D']),
     ('captions', 'Live Captions', 'Accessibility', ['Super+Shift+C']),
+    ('desktop', 'Show Desktop', 'Windows', ['Ctrl+Super+D']),
     ('overview', 'Window Overview', 'Windows', ['Super+Tab']),
     ('arrange', 'Arrange Windows', 'Windows', ['Super+Z']),
     ('tile-left', 'Tile Window to Left Half', 'Windows', ['Super+Left']),
@@ -231,6 +232,8 @@ PAD = dict(MOUSE, tap=1, disableWhileTyping=1, sendEventsMode=0, clickMethod=0, 
 GROUPS = {'mouse': ('non-touch', MOUSE), 'pad': ('touchpad', PAD), 'stick': ('pointing-stick', POINTER)}
 DEFAULTS = {f'{group}.{k}': v for group, (_, prefs) in GROUPS.items() for k,v in prefs.items()}
 DEFAULTS.update(repeatRate=25, repeatDelay=600, summonHeight=55)
+GESTURES = ('pad.swipeUp', 'pad.swipeDown', 'pad.spreadDesktop', 'pad.pinchApps', 'pad.workspaces')
+DEFAULTS.update(dict.fromkeys(GESTURES, 1))
 DEFAULTS['pad.navigation'] = 1
 DEFAULTS['touch.enabled'] = 1
 DEFAULTS['touch.longPress'] = 1
@@ -372,6 +375,10 @@ class Profile:
         self.values = {k:v for k,v in obj.items() if valid(k,v)} if isinstance(obj,dict) else {}
         if isinstance(obj, dict) and isinstance(obj.get('shortcuts'), dict):
             saved = dict(DEFAULT_KEYS, **obj['shortcuts'])
+            # An existing custom assignment takes precedence over a new default.
+            if 'desktop' not in obj['shortcuts'] and any(
+                    isinstance(keys, list) and 'Ctrl+Super+D' in keys for keys in obj['shortcuts'].values()):
+                saved['desktop'] = obj['shortcuts']['desktop'] = []
             if valid_shortcuts(saved):
                 self.values.pop('summon', None)
                 self.values['shortcuts'] = obj['shortcuts']
@@ -545,6 +552,7 @@ class Profile:
         runtime = self.config.parent
         try:
             payload = {
+                **{key: False for key in GESTURES if not values.get(key, DEFAULTS[key])},
                 'longPress': bool(values.get('touch.longPress', DEFAULTS['touch.longPress'])),
                 'swipeNavigation': bool(values.get('pad.navigation', DEFAULTS['pad.navigation'])),
                 'padNatural': bool(values.get('pad.naturalScroll', DEFAULTS['pad.naturalScroll'])),
@@ -681,7 +689,7 @@ class Profile:
         self.values = new
         if key == 'summonHeight':
             return 'Saved for the next time you summon Lumen.'
-        if key == 'pad.navigation':
+        if key == 'pad.navigation' or key in GESTURES:
             self._write_touch_runtime(new)
             return 'Touchpad preferences saved.'
         if key == 'touch.longPress':

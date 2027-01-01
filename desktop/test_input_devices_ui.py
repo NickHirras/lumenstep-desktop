@@ -100,6 +100,15 @@ def push(d: Driver, inputs=None, extra=None):
     return d.messages(0.4)
 
 
+def click_gesture(d: Driver, name: str):
+    # The form can scroll to a search result after its initial layout.
+    box = d.node(name).get_extents(Atspi.CoordType.WINDOW)
+    d.messages(.1)
+    d.xdo('mousemove', '--window', d.window, str(box.x + box.width // 2),
+          str(box.y + box.height // 2), 'click', '1')
+    return d.messages()
+
+
 def click_frame(d: Driver, key: str):
     f = frames()[key]
     d.messages(0.1)
@@ -192,6 +201,14 @@ def check_visual_cards_and_search(d: Driver):
     # Pointer click on Scroll direction visual card ("Traditional").
     sent = click_frame(d, 'input.pad.naturalScroll.0')
     assert sent == [['input.pad.naturalScroll', 0]], sent
+
+    d.goto('Pinch for All Apps')
+    assert any('Pinch' in f and f.endswith(', on') for f in d.focus()), d.focus()
+    assert d.press('space') == [['input.pad.pinchApps', 0]]
+    push(d, inputs=sample_inputs(**{'pad.pinchApps': 0}))
+    assert click_gesture(d, 'Thumb and three fingers, Spread, Show Desktop, on') == [['input.pad.spreadDesktop', 0]]
+    d.goto('Swipe to switch workspaces')
+    d.shot('touchpad-gestures')
 
     # Search routes to Mouse primary button visual card.
     d.goto('mouse primary button')
@@ -459,6 +476,9 @@ def check_compact_and_dark(d: Driver):
     appearance('dark')
     push(d, extra=dict(page=INPUT_PAGE, tab=2))
     d.shot('touchpad-dark')
+    d.goto('Swipe to switch workspaces')
+    d.shot('touchpad-gestures-dark')
+    push(d, extra=dict(page=INPUT_PAGE, tab=2))
 
     # At 320px compact width, the device selector collapses to icon-only buttons inside the viewport.
     d.resize(320, 640)
@@ -564,7 +584,7 @@ def check_navigation_history(d: Driver):
     assert 'Swipe to go Back and Forward, Input Devices' in d.names(), d.names()
     click_button('Forward')
     assert '‹ Search results' in d.names()
-    assert ['input.pad.navigation', 0] in d.click('input.pad.navigation')
+    assert ['input.pad.navigation', 0] in click_gesture(d, 'Two fingers, Go Back and Forward, on')
 
     d.key('alt+Left')
     assert '‹ Search results' not in d.names()
@@ -608,6 +628,7 @@ if __name__ == '__main__':
     d = Driver(LUMEN_REDUCED_MOTION='YES')
     try:
         push(d, extra=dict(page=INPUT_PAGE, tab=2))
+        d.goto('Swipe to switch workspaces')
         d.shot('reduced-motion-1')
         d.shot('reduced-motion-2')
         diff = subprocess.run(

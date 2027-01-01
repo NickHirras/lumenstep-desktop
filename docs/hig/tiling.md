@@ -149,11 +149,20 @@ Clicking the **Workspace Pill** or pressing **Ctrl+Super+W** opens a compact Tem
 
 | Input | Result |
 | --- | --- |
-| 3-finger swipe up (`dy ≤ −48`, vertical lock `\|dy\| > 1.15 × \|dx\|`) | Enter Spatial Overview (`spatialSlow`, `0 ms` under **Reduce Motion**) |
-| 3-finger swipe down (`dy ≥ 48`, vertical lock `\|dy\| > 1.15 × \|dx\|`) | Exit Spatial Overview restoring prior focus (`0 ms` under **Reduce Motion**) |
+| Three fingers up | Move one step from Desktop to the previous windows, then to Overview, then to All Apps. |
+| Three fingers down | Move one step from All Apps to Overview, then to windows, then to Desktop. |
+| Spread a thumb and three fingers | Show Desktop. |
+| Pinch a thumb and three fingers | Open All Apps. Keep two-finger pinch for content zoom. |
+| **Ctrl+Super+D** or secondary-click the Dock grid and choose **Show Desktop** | Reveal the desktop without minimizing windows. Repeat to restore their layout, stacking and focus. **Escape** also restores windows. |
+| **Super** or **Super+Tab** | Open All Apps or Overview respectively. Keep **Super+D** for Dictation and **Super+A** for Assistant. |
+| **Super+wheel** | Roll down for Desktop or up for All Apps. Reverse to return to windows. Treat consecutive detents in one direction within 400 ms as a single action. Leave touchpad scrolling alone. |
 | 4-finger horizontal swipe | Track active and adjacent workspace scene trees **1:1** under the user's fingers (`swipe_update`), applying elastic rubber-band damping (capped at `0.18 × output width`) at the first and last desk boundaries. On `swipe_end`, commit to the adjacent workspace when not cancelled and displacement **`≥ 22%`** of output width OR aligned flick velocity **`≥ 550 units/s`**, settling on **`spatialSlow`** (`ω = 24 s⁻¹`, `ζ = 0.82`) preserving release velocity, or rebounding smoothly if cancelled or sub-threshold (`0 ms` under **Reduce Motion**). |
 
-Compositor gestures ignore locked sessions and active window grabs, and forward non-3/4-finger gestures untouched to clients.
+Track vertical travel after 8 units of slop when it exceeds 1.15 times horizontal travel. Preview the destination while fingers are down. Move the live windows, Overview or app tiles with the gesture. A pause holds the preview and reversing retraces it. Commit one step on release at 48 units, or after 12 units for a flick of at least 550 units per second. A 20% change in four-finger pinch scale counts as 48 units. Pulling back more than 8 units from peak travel cancels. Use the shared spatial spring for the desktop and window return. With **Reduce Motion**, keep the cue still and show the active color at the distance threshold.
+
+Offer independent controls and short demonstrations in **Input Devices → Touchpad → Gestures**. Keep the directions stable with either scroll preference. Leave locked sessions, active grabs, inhibited shortcuts and ordinary application zoom alone.
+
+**Acceptance.** With a tiled pair, move through all four levels in both directions, stop halfway, then reverse. Confirm the pair and its focus survive. Repeat with Escape, the Dock menu, keyboard and wheel. Disable one direction and verify the others still work. Check a short flick with Reduce Motion and a four-finger pinch on a compatible device. Run `bash desktop/overview-gestures-test` and `bash desktop/input-devices-ui-test`.
 
 ## Drag-to-tile from the Dock and All Apps
 

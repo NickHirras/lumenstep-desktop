@@ -348,6 +348,11 @@ static const double LMNavigationSlop = 8;
 static const double LMNavigationDistance = 96;
 static const double LMNavigationDominance = 1.6;
 static const double LMNavigationCueMaxWidth = 260;
+static const double LMNavigationPadDominance = 1.15;
+static const double LMNavigationPadPinchChange = 0.2;
+static const double LMNavigationPadFlickMin = 12;
+static const double LMNavigationPadFlickSpeed = 550;
+static const double LMNavigationWheelBurstMs = 400;
 
 typedef struct { double milliseconds, x1, y1, x2, y2; } LMMotionSpec;
 static const LMMotionSpec LMMotionPress = {80, 0.2, 0, 0, 1};

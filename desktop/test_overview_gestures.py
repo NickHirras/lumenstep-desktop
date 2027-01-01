@@ -213,7 +213,7 @@ def _run_integration(mode: str, shell_ui: str) -> None:
         # Reuse the shell's persistent socket so rapid synthetic gestures stay ordered.
         assert desktop.switcher.overview.send_cmd(payload), f'Failed to send {payload}'
 
-    def send_swipe(fingers: int, steps: list[tuple[float, float, int]], *, cancelled: bool = False):
+    def send_swipe(fingers: int, steps: list[tuple[float, float, int]], *, cancelled: bool = False, preview=None):
         t_ms = int(time.monotonic() * 1000) & 0xffffffff
         ov_cmd({'cmd': 'gesture', 'event': 'swipe_begin', 'fingers': fingers, 'time_msec': t_ms})
         pump(0.04)
@@ -223,6 +223,9 @@ def _run_integration(mode: str, shell_ui: str) -> None:
             ov_cmd({'cmd': 'gesture', 'event': 'swipe_update', 'fingers': fingers, 'dx': dx, 'dy': dy, 'time_msec': t_ms})
             pump(max(0.02, dt_ms / 1000.0))
             mid_states.append(read_ov_state().get('gesture', {}))
+        if preview and mode == 'native':
+            pump(.25)
+            capture(preview)
         t_ms = (t_ms + 8) & 0xffffffff
         ov_cmd({'cmd': 'gesture', 'event': 'swipe_end', 'fingers': fingers, 'cancelled': cancelled, 'time_msec': t_ms})
         return mid_states
@@ -307,6 +310,105 @@ def _run_integration(mode: str, shell_ui: str) -> None:
         assert snap_windows()['Alpha Notes']['focused'], 'Alpha Notes should be focused before swipe'
         print(f'[{mode}/{shell_ui}] 1. Fixture windows & tiled pair ready')
 
+        def shown():
+            return read_ov_state()['overview']['desktop']
+
+        def pinch(scale, fingers=4):
+            for i, event in enumerate(('pinch_begin', 'pinch_update', 'pinch_end')):
+                ov_cmd(dict(cmd='gesture', event=event, time_msec=100 + 40 * i,
+                            fingers=fingers, scale=scale))
+            pump(0.45)
+
+        up, down = [(0., -28., 35)] * 3, [(0., 28., 35)] * 3
+        before = snap_windows()
+        if mode == 'native':
+            capture('windows.png')
+        send_swipe(3, down + up)
+        pump(0.4)
+        assert not shown()
+        send_swipe(3, [(0., 48., 100)], cancelled=True, preview='desktop-preview.png')
+        pump(0.4)
+        assert not shown()
+        send_swipe(3, down)
+        pump(0.55)
+        assert shown(), read_ov_state()
+        if mode == 'native':
+            capture('desktop.png')
+        send_swipe(3, up)
+        pump(0.55)
+        assert not shown() and snap_windows() == before, snap_windows()
+        keys('-M', 'ctrl', '-M', 'logo', '-k', 'd', '-m', 'logo', '-m', 'ctrl')
+        assert shown()
+        keys('-k', 'Escape')
+        assert not shown() and snap_windows()['Alpha Notes']['focused']
+        pinch(1.4, 2)
+        assert not shown()
+        pinch(1.2)
+        assert shown()
+        keys('-k', 'Escape')
+        pinch(.65)
+        assert desktop.layers.launcher.search is not None
+        keys('-k', 'Escape')
+        assert desktop.layers.launcher.search is None
+        # Send discrete events from a real Wayland virtual pointer. A finger
+        # axis with the same modifier must stay with the client.
+        with subprocess.Popen(['wtype', '-M', 'logo', '-s', '2400', '-m', 'logo']) as modifier:
+            pump(.25)
+            ptr('finger-down', .1)
+            ptr('finger-stop')
+            assert not shown()
+            ptr('wheel-down', .2)
+            assert shown()
+            ptr('wheel-up', .25)
+            assert not shown() and desktop.layers.launcher.search is None
+            pump(.45)
+            ptr('wheel-up', .45)
+            assert desktop.layers.launcher.search is not None
+            ptr('wheel-down', .35)
+            assert desktop.layers.launcher.search is None and not shown()
+            assert modifier.wait(timeout=2) == 0
+        pump(.3)
+        assert desktop.layers.launcher.search is None
+        prefs = runtime / 'lumen-touch-settings.json'
+        original = prefs.read_bytes() if prefs.exists() else None
+        try:
+            prefs.write_text(json.dumps({'pad.swipeDown': False, 'pad.pinchApps': False}))
+            send_swipe(3, down)
+            pinch(.65)
+            assert not shown() and desktop.layers.launcher.search is None
+        finally:
+            if original is None:
+                prefs.unlink()
+            else:
+                prefs.write_bytes(original)
+        # Right-click the grid in the real Dock and activate its second item.
+        for label in ('Show Desktop', 'Restore Windows'):
+            launcher = desktop.layers.launcher
+            slots = len(launcher.keys()) + len(launcher.apps._transient_order) + 3  # grid, Settings and Trash
+            x = 800 - (slots - 1) * (desktop.preferences.size + 16) / 2
+            ptr(f'{round(x)} 958', .15)
+            ptr('rdown')
+            ptr('rup', .3)
+            assert [row['title'] for row in launcher.menu_rows] == ['All Apps', label], launcher.menu_rows
+            if mode == 'native' and label == 'Show Desktop':
+                capture('dock-menu.png')
+            keys('-k', 'Down', '-k', 'Return')
+            pump(.35)
+            assert shown() == (label == 'Show Desktop'), read_ov_state()
+        ptr('100 100')
+        assert snap_windows()['Alpha Notes']['focused']
+        motion = runtime / 'lumen-reduced-motion'
+        motion.touch()
+        try:
+            send_swipe(3, [(0., 20., 18)])
+            pump(.15)
+            assert shown(), 'short deliberate flick should commit'
+            keys('-k', 'Escape')
+            assert not shown()
+        finally:
+            motion.unlink()
+        print(f'[{mode}/{shell_ui}] Desktop restore, reversal, flick, shortcut, wheel, Dock and pinch verified')
+
         # 2. 3-finger swipe up -> Spatial Overview opens with paired tiles grouped
         send_swipe(3, [(0.0, -28.0, 20), (0.0, -28.0, 20), (0.0, -28.0, 20)])
         pump(1.5, lambda: read_ov_state().get('overview', {}).get('open') is True
@@ -318,6 +420,19 @@ def _run_integration(mode: str, shell_ui: str) -> None:
         if mode == 'native':
             pump(0.45)
             capture(f'{shell_ui}-light-overview.png')
+
+        launcher = desktop.layers.launcher
+        send_swipe(3, up, preview='apps-preview.png')
+        pump(1.5, lambda: launcher.search is not None and not read_ov_ui()['open'])
+        pump(0.4)
+        if mode == 'native':
+            capture('all-apps.png')
+        send_swipe(3, down + up)
+        pump(.2)
+        assert launcher.search is not None and not read_ov_ui()['open']
+        send_swipe(3, down)
+        pump(1.5, lambda: launcher.search is None and read_ov_ui()['open'])
+        pump(0.25)
 
         # 3-finger swipe down -> closes Overview restoring focus to Alpha Notes
         send_swipe(3, [(0.0, 28.0, 20), (0.0, 28.0, 20), (0.0, 28.0, 20)])

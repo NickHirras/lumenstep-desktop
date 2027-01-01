@@ -11,11 +11,20 @@ enum { TabletHandleHeight = LMSizeDockChevron };
     BOOL armed, apps;
     NSArray *icons;
 }
++ (LayerWindow *)newOn:(NSString *)output bottom:(CGFloat)margin;
 - (void)track:(TabletAction)value dx:(CGFloat)x dy:(CGFloat)y armed:(BOOL)ready;
 - (void)load:(NSDictionary *)message;
 @end
 
 @implementation TabletPull
++ (LayerWindow *)newOn:(NSString *)output bottom:(CGFloat)margin {
+    TabletPull *view = [[self alloc] initWithFrame:
+        NSMakeRect(0, 0, LMSizeTouchTarget*4 + 2*LMNavigationDistance, LMSizeTouchTarget*6)];
+    LayerWindow *window = [[LayerWindow alloc] initOn:output view:view role:@"lumenstep-tablet-pull"
+        layer:Overlay anchors:BottomEdge zone:-1 bottom:margin];
+    [view release];
+    return window;
+}
 - (void)dealloc { [icons release]; [super dealloc]; }
 - (void)load:(NSDictionary *)message {
     apps = number(message, @"apps");
@@ -38,10 +47,10 @@ enum { TabletHandleHeight = LMSizeDockChevron };
     if (!action) return;
     BOOL horizontal = action == TabletPrevious || action == TabletNext;
     BOOL grid = apps && action == TabletHome;
-    NSString *title = action == TabletOverview ? @"Overview" :
+    NSString *title = action == TabletWindows ? @"Restore Windows" : action == TabletOverview ? @"Overview" :
         action == TabletPrevious ? @"Previous Window" : action == TabletNext ? @"Next Window" :
         grid ? @"All Apps" : @"Show Desktop";
-    LMIcon glyph = action == TabletOverview ? LMIconColumns :
+    LMIcon glyph = action == TabletOverview || action == TabletWindows ? LMIconColumns :
         horizontal ? (dx > 0 ? LMIconForward : LMIconBack) : grid ? LMIconGrid : LMIconHome;
     NSRect bounds = [self bounds];
     CGFloat h = LMSizeTouchTarget, w = h * 4;
@@ -145,11 +154,7 @@ enum { TabletHandleHeight = LMSizeDockChevron };
     if (!preview) {
         NSString *output = [(LayerWindow *)[self window] output];
         if (!output) return;
-        TabletPull *view = [[TabletPull alloc] initWithFrame:
-            NSMakeRect(0, 0, LMSizeTouchTarget*4 + 2*LMNavigationDistance, LMSizeTouchTarget*6)];
-        preview = [[LayerWindow alloc] initOn:output view:view role:@"lumenstep-tablet-pull"
-            layer:Overlay anchors:BottomEdge zone:-1 bottom:TabletHandleHeight];
-        [view release];
+        preview = [TabletPull newOn:output bottom:TabletHandleHeight];
         if (!preview) return;
         sendEvent([NSDictionary dictionaryWithObjectsAndKeys:@"tabletGesture", @"kind", @"preview", @"action",
             output, @"output", [NSNumber numberWithInt:++serial], @"serial", nil]);
