@@ -36,7 +36,9 @@ class AmbientTests(RecallFixture):
         self.fail('Background work did not settle')
 
     def enable(self, *features):
-        for key in ('enabled', *features):
+        self.control.change('enabled', True)
+        self.control.change('sources', False)
+        for key in features:
             self.control.change(key, True)
         self.finish()
 
@@ -120,11 +122,27 @@ class AmbientTests(RecallFixture):
         self.assertEqual(self.reader.search('vacation'), [])
         self.assertTrue(self.reader.search('turbine'))
         self.control.change('enabled', True)
+        snap = self.control.snapshot()
+        for src in ambient.SOURCES:
+            self.assertTrue(snap[src], src)
+        for opt_in in ('notes', 'background', 'notifications', 'writing', 'meetings'):
+            self.assertFalse(snap[opt_in], opt_in)
         self.assertFalse(self.reader.search('turbine', cached_only=True))
         self.assertTrue(ambient.preferences(self.settings.parent)['cleanup'])
         self.finish()
         self.assertNotIn(b'turbine', self.cached_text())
+        # Pre-enabled standard sources work right away after the legacy cache clears.
+        self.assertTrue(self.reader.search('Sequoia'))
+        self.control.change('sources', False)
+        self.finish()
+        self.assertFalse(any(self.control.snapshot()[s] for s in ambient.ALL_SOURCES))
         self.assertFalse(self.reader.search('Sequoia'))
+        self.control.change('sources', True)
+        self.assertTrue(all(self.control.snapshot()[s] for s in ambient.ALL_SOURCES))
+        self.control.change('local_tools', True)
+        self.assertTrue(self.control.allowed('writing') and self.control.allowed('meetings'))
+        self.control.change('local_tools', False)
+        self.assertFalse(self.control.allowed('writing') or self.control.allowed('meetings'))
         self.enable('documents')
         self.assertEqual(self.settings.stat().st_mode & 0o777, 0o600)
         self.assertFalse(self.reader.search('turbine'))

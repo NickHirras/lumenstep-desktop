@@ -61,7 +61,7 @@
     NSString *noteKey;
     BOOL noteError;
     NSArray *controls;
-    CGFloat size, minimum, height, gap, topGap;
+    CGFloat size, minimum, height, gap, topGap, indent;
     BOOL bold, muted, stacked, separated, sample, hugControls, ungrouped;
     BOOL noteInside; // the one control draws a card, and the note is written at its foot
     NSRect frame, plateRect;
@@ -140,6 +140,7 @@ static CGFloat lmPrefChoiceWidth(NSPopUpButton *popup, NSFont *font, CGFloat sca
 - (void)beginUpdates;
 - (void)endUpdates;
 - (LMPreferenceRow *)addRow:(NSString *)title controls:(NSArray *)views;
+- (LMPreferenceRow *)entryWith:(NSView *)view;
 - (void)fitWidth:(CGFloat)width minimumHeight:(CGFloat)height scale:(CGFloat)scale rtl:(BOOL)rtl;
 - (NSRect)rowForView:(NSView *)view;
 @end
@@ -281,7 +282,9 @@ static BOOL lmRowIsPlated(LMPreferenceRow *row, BOOL grouped) {
         if (row->topGap>0 && y>LMLayoutPageInset && !prevPlated) y+=row->topGap;
         CGFloat top=y;
         CGFloat padX=plated ? MIN(LMSpace4,floor(w*0.05)) : 0;
-        CGFloat rx=x+padX, rw=MAX(80,w-2*padX);
+        CGFloat baseRx=x+padX, baseRw=MAX(80,w-2*padX);
+        CGFloat ind=row->indent>0 ? MIN(floor(baseRw*0.24),row->indent) : 0;
+        CGFloat rx=rtl ? baseRx : baseRx+ind, rw=MAX(80,baseRw-ind);
         if (plated) y+=round((prevPlated ? 10 : 12)*scale);
         NSUInteger count=[row->controls count];
         NSFont *labelFont=LMFontWeight(row->size*scale, row->bold ? LMTypeSemiBoldWeight :
@@ -549,15 +552,20 @@ static BOOL lmRowIsPlated(LMPreferenceRow *row, BOOL grouped) {
         while (end+1<count && lmRowIsPlated([entries objectAtIndex:end+1],grouped)) end++;
         NSRect plate=NSUnionRect(row->plateRect,((LMPreferenceRow *)[entries objectAtIndex:end])->plateRect);
         if (NSIntersectsRect(plate,dirty)) {
+            BOOL rtl=LMViewIsRTL(self);
             NSRect box=NSInsetRect(plate,0.5,0.5);
             NSBezierPath *card=[NSBezierPath bezierPathWithRoundedRect:box xRadius:LMRadiusPlate yRadius:LMRadiusPlate];
             [LMRawColor(p.controlBg) setFill]; [card fill];
             CGFloat inset=MIN(LMSpace4,floor(NSWidth(plate)*0.05));
+            CGFloat innerW=MAX(80,NSWidth(plate)-2*inset);
             [[LMRawColor(p.border) colorWithAlphaComponent:0.65] setFill];
             for (NSUInteger k=idx; k<end; k++) {
-                NSRect band=((LMPreferenceRow *)[entries objectAtIndex:k])->plateRect;
-                NSRectFillUsingOperation(NSMakeRect(NSMinX(plate)+inset,floor(NSMaxY(band)),
-                    MAX(0,NSWidth(plate)-2*inset),LMStrokeRule),NSCompositeSourceOver);
+                LMPreferenceRow *r0=[entries objectAtIndex:k], *r1=[entries objectAtIndex:k+1];
+                NSRect band=r0->plateRect;
+                CGFloat subInd=r1->indent>0 ? MIN(floor(innerW*0.24),r1->indent) : 0;
+                CGFloat hx=NSMinX(plate)+inset+(rtl ? 0 : subInd);
+                NSRectFillUsingOperation(NSMakeRect(hx,floor(NSMaxY(band)),
+                    MAX(0,innerW-subInd),LMStrokeRule),NSCompositeSourceOver);
             }
             [LMRawColor(p.border) setStroke]; [card setLineWidth:LMStrokeRule]; [card stroke];
         }

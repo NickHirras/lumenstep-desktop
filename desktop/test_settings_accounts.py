@@ -223,8 +223,9 @@ class SettingsAccountsTest(unittest.TestCase):
                          ('assistant.defaultFolderMode', tabs['permissions']),
                          ('assistant.models', tabs['models']), ('localPerformance', tabs['models']),
                          ('assistant.services', tabs['models']),
-                         ('ambient.enabled', tabs['recall']), ('launcher.webSuggestions', tabs['recall']),
-                         ('actions.provider.translate', tabs['recall']),
+                         ('ambient.enabled', tabs['recall']), ('ambient.sources', tabs['recall']),
+                         ('ambient.pause', tabs['recall']), ('launcher.webSuggestions', tabs['recall']),
+                         ('actions.provider.translate', tabs['recall']), ('actions.providers', tabs['recall']),
                          ('mcp.allowExternalCLIs', tabs['connections']),
                          ('assistant.externalMcp', tabs['connections']), ('assistant.mcpAdd', tabs['connections']),
                          ('assistant.usage', tabs['usage']), ('assistant.usage.check', tabs['usage'])):

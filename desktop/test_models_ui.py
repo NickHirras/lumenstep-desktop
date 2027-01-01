@@ -202,30 +202,71 @@ def check(d):
     assert 'Optimize ' + NAME not in d.names() and 'Connect Ollama' not in d.names()
     appearance('light')
     d.resize(980, 1180)
+    providers = [
+        dict(id='org.lumenstep.calendar:new-event', label='New Event…', provider='Calendar', location='local', enabled=True),
+        dict(id='org.lumenstep.notes:add-selection', label='Add to Notes…', provider='Notes', location='local', enabled=True),
+        dict(id='org.lumenstep.format:title-case', label='Title Case', provider='Format', location='local', enabled=True),
+        dict(id='org.lumenstep.format:uppercase', label='Uppercase', provider='Format', location='local', enabled=True),
+        dict(id='org.lumenstep.ai:proofread', label='Proofread & Fix Grammar…', provider='Claude Code · Opus', location='online', enabled=True),
+        dict(id='org.lumenstep.assistant:ask-selection', label='Ask Assistant about Selection…', provider='Assistant', location='local', enabled=True),
+    ]
     ambient = dict(enabled=False, managed=False)
-    push(d, extra=dict(ambient=ambient))
+    push(d, extra=dict(ambient=ambient, actionsProviders=providers))
     d.goto('on-device assistance')
     assert commands(d.press('space')) == [['ambient.enabled', 1]], d.last
-    ambient.update(enabled=True, managed=True, documents=True, recording=True, notifications=True,
-                   meetings=True, writing=True, status='Background indexing complete.', background=True)
-    push(d, extra=dict(ambient=ambient))
+    # First opt-in pre-enables the 6 standard local sources while keeping Shared Notes & background off.
+    ambient.update(enabled=True, managed=True, documents=True, recording=True, article=True,
+                   event=True, contact=True, mail=True, notes=False,
+                   notifications=False, meetings=False, writing=False,
+                   status='Background indexing complete.', background=False)
+    push(d, extra=dict(ambient=ambient, actionsProviders=providers))
     d.goto('on-device assistance')
+    # Individual Selection Services rows stay collapsed at rest.
+    assert 'Title Case' not in d.names() and 'Proofread & Fix Grammar…' not in d.names(), d.names()
     d.shot('assistance')
-    assert commands(d.press('Tab', 'space')) == [['ambient.paused', 1]], d.last
-    d.key('Tab')
-    d.focused('Shared notes in Notes')
-    assert commands(d.press('space')) == [['ambient.notes', 1]], d.last
+    # Tab reaches Turn All On on the Recall Sources heading, and focus stays on it across toggles.
+    assert commands(d.press('Tab', 'space')) == [['ambient.sources', 1]], d.last
     ambient.update(notes=True)
-    push(d, extra=dict(ambient=ambient))
+    push(d, extra=dict(ambient=ambient, actionsProviders=providers))
+    d.focused('Turn off all Recall sources')
+    assert commands(d.press('space')) == [['ambient.sources', 0]], d.last
+    ambient.update(documents=True, recording=True, article=True, event=True, contact=True, mail=True, notes=False)
+    push(d, extra=dict(ambient=ambient, actionsProviders=providers))
+    assert click(d, 'Shared notes in Notes') == [['ambient.notes', 1]], d.last
+    ambient.update(notes=True)
+    push(d, extra=dict(ambient=ambient, actionsProviders=providers))
     assert click(d, 'Shared notes in Notes') == [['ambient.notes', 0]], d.last
     ambient.update(notes=False)
+    # Pause / Resume sits beside Clear Recall Index… and keeps keyboard focus across state changes.
+    assert commands(d.click('ambient.pause')) == [['ambient.paused', 1]], d.last
+    ambient.update(paused=True)
+    push(d, extra=dict(ambient=ambient, actionsProviders=providers))
+    assert commands(d.click('ambient.pause')) == [['ambient.paused', 0]], d.last
+    ambient.update(paused=False)
+    push(d, extra=dict(ambient=ambient, actionsProviders=providers))
     d.goto('clear recall index')
     assert commands(d.press('space', 'Escape')) == []
     assert commands(d.press('space', 'Tab', 'space'))[0][0] == 'ambient.clear', d.last
+    # Search lands on a collapsible Selection Services category; group switch toggles all items atomically.
+    d.goto('title case')
+    assert commands(d.press('Tab', 'space')) == [[
+        'actions.providers',
+        [['org.lumenstep.format:title-case', False], ['org.lumenstep.format:uppercase', False]],
+    ]], d.last
+    # Expanding reveals clean child rows without repetitive provenance suffixes.
+    assert commands(d.click('actions.open.format')) == [], d.last
+    assert 'Title Case' in d.names() and 'New Event… (Calendar)' not in d.names(), d.names()
+    d.goto('ask assistant about selection')
+    assert click(d, 'Title Case') == [['actions.provider', ['org.lumenstep.format:title-case', False]]], d.last
+    assert click(d, 'Enable all On-Device Writing & Transcripts') == [['ambient.local_tools', True]], d.last
+    providers[2]['enabled'] = False
+    ambient.update(writing=True, meetings=True)
+    push(d, extra=dict(ambient=ambient, actionsProviders=providers))
+    d.shot('assistance-expanded')
     appearance('dark')
     d.resize(420, 850)
     ambient.update(paused=True, status='Recall index cleared.')
-    push(d, extra=dict(ambient=ambient))
+    push(d, extra=dict(ambient=ambient, actionsProviders=providers))
     d.goto('on-device assistance')
     d.shot('assistance-compact')
     print('Passed offline model management, review, focus, services and Preview.')

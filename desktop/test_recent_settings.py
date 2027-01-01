@@ -76,11 +76,17 @@ class RecentSettingsTest(unittest.TestCase):
         self.addCleanup(control.shutdown)
         self.view.dispatch(object(), ['ambient.enabled', 1])
         self.assertFalse(control.snapshot()['managed'])
-        for key in ('enabled', 'documents', 'notes', 'writing', 'background'):
+        self.view.dispatch(self.view.channel, ['ambient.enabled', 1])
+        self.assertTrue(all(control.snapshot()[s] for s in ('documents', 'recording', 'article', 'event', 'contact', 'mail')))
+        self.assertFalse(control.snapshot()['notes'])
+        self.view.dispatch(self.view.channel, ['ambient.sources', 0])
+        self.assertFalse(any(control.snapshot()[s] for s in ('documents', 'recording', 'article', 'event', 'contact', 'mail', 'notes')))
+        for key in ('documents', 'notes', 'local_tools', 'background'):
             self.view.dispatch(self.view.channel, ['ambient.' + key, 1])
             self.assertEqual(self.view.note_page, settings.PAGES['actions'])
-            self.assertTrue(control.snapshot()[key])
-        self.assertEqual(self.view.desktop.ambient_changed.call_count, 5)
+        self.assertTrue(control.snapshot()['documents'] and control.snapshot()['notes'])
+        self.assertTrue(control.snapshot()['writing'] and control.snapshot()['meetings'])
+        self.assertEqual(self.view.desktop.ambient_changed.call_count, 6)
         control.lock.touch()
         self.view.dispatch(self.view.channel, ['ambient.mail', 1])
         self.assertFalse(control.snapshot()['mail'])
@@ -89,6 +95,28 @@ class RecentSettingsTest(unittest.TestCase):
         self.assertTrue(control.snapshot()['paused'])
         self.assertFalse(control.allowed('writing'))
         self.assertEqual(self.view.undo, [])
+
+    def test_grouped_selection_services_toggle_and_undo(self):
+        from actions_broker import ActionsBroker, ProviderRegistry
+        broker = ActionsBroker(self.view.desktop, self.folder, self.folder, 'Lumen', True)
+        broker.registry = ProviderRegistry(config_path=self.folder / 'actions.json',
+                                           providers_dir=self.folder / 'providers')
+        self.view.desktop.clipboard = Mock(actions=broker)
+        first, second = 'org.lumenstep.format:title-case', 'org.lumenstep.format:uppercase'
+        self.view.dispatch(self.view.channel, ['actions.provider', [first, 0]])
+        self.assertFalse(broker.registry.is_enabled(first))
+        self.assertTrue(broker.registry.is_enabled(second))
+        # Turning the group off and undoing restores the exact partial selection.
+        self.view.dispatch(self.view.channel, ['actions.providers', [[first, 0], [second, 0]]])
+        self.assertFalse(broker.registry.is_enabled(first) or broker.registry.is_enabled(second))
+        self.view.dispatch(self.view.channel, ['undo', ''])
+        self.assertFalse(broker.registry.is_enabled(first))
+        self.assertTrue(broker.registry.is_enabled(second))
+        self.view.dispatch(self.view.channel, ['redo', ''])
+        self.assertFalse(broker.registry.is_enabled(first) or broker.registry.is_enabled(second))
+        for bad in ([], [[first, 1], [first, 0]], [['unknown.id', 1]], [[first, 'yes']]):
+            self.view.dispatch(self.view.channel, ['actions.providers', bad])
+            self.assertEqual((self.view.note_for, self.view.note_error), ('actions.providers', True))
 
     def test_invalid_values_and_failed_persistence_preserve_the_effective_policy(self):
         for key, value in [('recent.enabled', '1'), ('recent.days', True), ('recent.days', 4),

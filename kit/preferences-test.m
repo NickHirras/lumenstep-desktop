@@ -265,5 +265,21 @@ int main(void) {
     [page fitWidth:680 minimumHeight:300 scale:1 rtl:YES];
     NSCAssert(NSMinX([speaking->mark frame])>=NSMaxX([speaking->note frame]) && NSMaxX([speaking->mark frame])==NSMaxX([speaking->label frame]),
         @"The mark leads the words from the right in a right-to-left layout");
+
+    // Indented child switch rows align their trailing switches with top-level rows in both LTR and RTL.
+    NSSwitch *topSw=[[[NSSwitch alloc] initWithFrame:NSZeroRect] autorelease];
+    NSSwitch *subSw=[[[NSSwitch alloc] initWithFrame:NSZeroRect] autorelease];
+    [page setGrouped:YES];
+    [page beginUpdates];
+    LMPreferenceRow *topRow=[page addRow:@"Group" controls:[NSArray arrayWithObject:topSw]];
+    LMPreferenceRow *subRow=[page addRow:@"Child" controls:[NSArray arrayWithObject:subSw]];
+    subRow->indent=24;
+    [page endUpdates];
+    [page fitWidth:640 minimumHeight:300 scale:1 rtl:NO];
+    NSCAssert(NSMinX([subRow->label frame])==NSMinX([topRow->label frame])+24,@"Indented LTR label");
+    NSCAssert(NSMaxX([subSw frame])==NSMaxX([topSw frame]),@"Indented LTR switch aligns with parent");
+    [page fitWidth:640 minimumHeight:300 scale:1 rtl:YES];
+    NSCAssert(NSMaxX([subRow->label frame])==NSMaxX([topRow->label frame])-24,@"Indented RTL label");
+    NSCAssert(NSMinX([subSw frame])==NSMinX([topSw frame]),@"Indented RTL switch aligns with parent");
     [pool drain]; return 0;
 }

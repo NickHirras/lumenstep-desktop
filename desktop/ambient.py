@@ -15,7 +15,9 @@ import recent_history
 
 SOURCES = {'documents': ('note', 'pdf'), 'recording': ('recording',), 'article': ('article',),
            'event': ('event',), 'contact': ('contact',), 'mail': ('mail',)}
-FEATURES = ('notifications', 'writing', 'meetings')
+ALL_SOURCES = (*SOURCES, 'notes')
+LOCAL_TOOLS = ('writing', 'meetings')
+FEATURES = ('notifications', *LOCAL_TOOLS)
 # Shared Notes are queried live. Toggling them never schedules or clears an index.
 SWITCHES = ('enabled', 'paused', 'background', 'notes', *SOURCES, *FEATURES)
 OFF = dict.fromkeys((*SWITCHES, 'cleanup'), False)
@@ -112,6 +114,20 @@ class Ambient:
         p = (self.prefs or OFF).copy()
         if key == 'clear':
             p.update(cleanup=True, paused=p['enabled'])
+        elif key == 'sources' and type(value) in (int, bool) and value in (0, 1) and p['enabled']:
+            flag = bool(value)
+            if all(p[s] == flag for s in ALL_SOURCES) and self.prefs is not None:
+                return
+            if any(p[s] != flag for s in SOURCES):
+                p['cleanup'] = True
+            for s in ALL_SOURCES:
+                p[s] = flag
+        elif key == 'local_tools' and type(value) in (int, bool) and value in (0, 1) and p['enabled']:
+            flag = bool(value)
+            if all(p[t] == flag for t in LOCAL_TOOLS) and self.prefs is not None:
+                return
+            for t in LOCAL_TOOLS:
+                p[t] = flag
         elif (key in SWITCHES and type(value) in (int, bool) and value in (0, 1)
               and (key == 'enabled' or p['enabled'])):
             if p[key] == bool(value) and self.prefs is not None:
@@ -121,6 +137,9 @@ class Ambient:
                 p['paused'] = False
                 if not value:
                     p = OFF.copy()
+                elif not any(p[s] for s in ALL_SOURCES):
+                    for src in SOURCES:
+                        p[src] = True
             if key == 'enabled' or key in SOURCES:
                 p['cleanup'] = True
         else:

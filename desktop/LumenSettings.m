@@ -323,9 +323,16 @@ static const Destination destinations[]={
     {6,@"sleepDelay",@"Suspend after",@"put computer to sleep after automatic idle battery plugged in"},
     {6,@"lidAction",@"When laptop lid closes",@"suspend sleep clamshell docked cover external monitor"},
     {2,@"idle",@"Lock after",@"idle timeout delay automatic never manual"},
-    {17,@"ambient.enabled",@"On-Device Assistance",@"ambient semantic recall natural language launcher writing notification summaries meeting transcript organization classification indexing pause shared notes",3},
+    {17,@"ambient.enabled",@"On-Device Assistance",@"ambient semantic recall natural language launcher organization classification indexing pause resume",3},
+    {17,@"ambient.sources",@"Recall Sources",@"recall sources turn all on off documents pdfs recorder transcripts reader articles calendar contacts mail shared notes",3},
+    {17,@"ambient.notifications",@"Summarize visible notifications",@"notification summaries digest super n notifications",3},
     {17,@"launcher.webSuggestions",@"Web search suggestions in All Apps",@"launcher super web search autocomplete google duckduckgo browser suggestions online",3},
     {17,@"ambient.clear",@"Clear Recall Index…",@"delete local search data",3},
+    {17,@"actions.open.apps",@"App Handoffs & Lookups",@"selection services super slash new event calendar compose mail find contact dictionary look up add save notes editor",3},
+    {17,@"actions.open.format",@"Text Formatting",@"selection services super slash format title case uppercase lowercase bullet numbered list markdown table join wrapped sort lines trim trailing whitespace",3},
+    {17,@"actions.open.localAI",@"On-Device Writing & Transcripts",@"selection services super slash suggest writing improvements summarize meeting transcripts local model",3},
+    {17,@"actions.open.aiTransforms",@"AI Writing Transforms",@"selection services super slash online proofread grammar tighten clarify formal summarize translate extract table draft caret",3},
+    {17,@"actions.open.assistant",@"Ask Assistant Handoffs",@"selection services super slash ask assistant about selection explain error",3},
     {17,@"assistant.models",@"Local Models",@"on device download offline local qwen gemma smolvlm pictures vision ai inference llama gguf unload gpu npu openvino ryzen xdna fastflowlm qualcomm snapdragon hexagon adreno opencl",2},
     {17,@"localPerformance",@"Local Model Performance",@"on device model automatic best performance balanced battery gpu calibration processor",2},
     {17,@"assistant.defaultModel",@"Default Local Model",@"on device model offline writing tools console",2},
@@ -1896,6 +1903,129 @@ static void drawCardWithDot(CardRow c, NSRect b, unsigned dot, NSString *badge, 
 - (NSString *)accessibilityLabel { return [self toolTip] ?: [self title]; }
 @end
 
+// Disclosure header inside a grouped preference plate, paired with a trailing group switch.
+@interface SelectionDisclosureButton : LMBarButton {
+    NSString *groupTitle, *groupDetail;
+    CGFloat textScale;
+    BOOL expanded;
+}
+- (void)configureTitle:(NSString *)title detail:(NSString *)sub expanded:(BOOL)open scale:(CGFloat)sc;
+- (CGFloat)preferredHeightForWidth:(CGFloat)width;
+@end
+
+@implementation SelectionDisclosureButton
+- (id)initWithFrame:(NSRect)frame {
+    if ((self=[super initWithFrame:frame])) {
+        textScale=1.0;
+        [self setTitle:@""];
+        [self setDrawsSelectedBackground:NO];
+    }
+    return self;
+}
+- (void)dealloc { [groupTitle release]; [groupDetail release]; [super dealloc]; }
+- (void)configureTitle:(NSString *)title detail:(NSString *)sub expanded:(BOOL)open scale:(CGFloat)sc {
+    if (![groupTitle isEqual:title]) { [groupTitle release]; groupTitle=[title copy]; }
+    if (![groupDetail isEqual:sub]) { [groupDetail release]; groupDetail=[sub copy]; }
+    expanded=marked=open;
+    textScale=MAX(1.0,sc);
+    [self setToolTip:[sub length] ? [NSString stringWithFormat:@"%@ — %@",title ?: @"",sub] : title];
+    [self setNeedsDisplay:YES];
+}
+- (void)lmCornerRadiiTopLeft:(CGFloat *)tl topRight:(CGFloat *)tr bottomRight:(CGFloat *)br bottomLeft:(CGFloat *)bl {
+    *tl=*tr=*br=*bl=LMRadiusControl;
+}
+- (CGFloat)preferredHeightForWidth:(CGFloat)width {
+    CGFloat indent=round(24*textScale), textW=MAX(40,width-indent-LMSpace2);
+    NSFont *tf=LMFontWeight(LMTypeLabelSize*textScale,LMTypeMediumWeight);
+    NSFont *df=LMFont(LMTypeCaptionSize*textScale,NO);
+    CGFloat th=ceil([(groupTitle ?: @"") boundingRectWithSize:NSMakeSize(textW,CGFLOAT_MAX)
+        options:NSStringDrawingUsesLineFragmentOrigin attributes:[NSDictionary dictionaryWithObject:tf forKey:NSFontAttributeName]].size.height)+LMSpace1;
+    CGFloat dh=[groupDetail length] ? ceil([groupDetail boundingRectWithSize:NSMakeSize(textW,CGFLOAT_MAX)
+        options:NSStringDrawingUsesLineFragmentOrigin attributes:[NSDictionary dictionaryWithObject:df forKey:NSFontAttributeName]].size.height)+2 : 0;
+    return MAX(round(36*textScale),th+(dh>0 ? 2+dh : 0));
+}
+- (void)drawRect:(NSRect)area {
+    LMPalette p=palette=LMPaletteCurrent();
+    [super drawRect:area];
+    BOOL rtl=LMViewIsRTL(self);
+    NSRect b=[self bounds];
+    CGFloat side=round(18*textScale), indent=round(24*textScale), textW=MAX(40,NSWidth(b)-indent-LMSpace2);
+    NSFont *tf=LMFontWeight(LMTypeLabelSize*textScale,LMTypeMediumWeight);
+    NSFont *df=LMFont(LMTypeCaptionSize*textScale,NO);
+    NSMutableParagraphStyle *para=[[[NSParagraphStyle defaultParagraphStyle] mutableCopy] autorelease];
+    [para setAlignment:rtl ? NSRightTextAlignment : NSLeftTextAlignment];
+    [para setLineBreakMode:NSLineBreakByWordWrapping];
+    NSDictionary *ta=[NSDictionary dictionaryWithObjectsAndKeys:tf,NSFontAttributeName,
+        LMRawColor(p.ink),NSForegroundColorAttributeName,para,NSParagraphStyleAttributeName,nil];
+    NSDictionary *da=[NSDictionary dictionaryWithObjectsAndKeys:df,NSFontAttributeName,
+        LMRawColor(p.muted),NSForegroundColorAttributeName,para,NSParagraphStyleAttributeName,nil];
+    CGFloat th=ceil([(groupTitle ?: @"") boundingRectWithSize:NSMakeSize(textW,CGFLOAT_MAX)
+        options:NSStringDrawingUsesLineFragmentOrigin attributes:ta].size.height)+LMSpace1;
+    CGFloat dh=[groupDetail length] ? ceil([groupDetail boundingRectWithSize:NSMakeSize(textW,CGFLOAT_MAX)
+        options:NSStringDrawingUsesLineFragmentOrigin attributes:da].size.height)+2 : 0;
+    CGFloat totalH=th+(dh>0 ? 2+dh : 0), topY=MAX(0,floor((NSHeight(b)-totalH)/2));
+    NSRect chevBox=LMLogicalRect(b,NSMakeRect(0,topY+floor((th-side)/2),side,side),rtl);
+    NSBezierPath *chev=[NSBezierPath bezierPath];
+    [chev moveToPoint:NSMakePoint(7.5,5)];
+    [chev lineToPoint:NSMakePoint(12.5,10)];
+    [chev lineToPoint:NSMakePoint(7.5,15)];
+    [chev transformUsingAffineTransform:lmIconTransform(chevBox,rtl,[self symbolProgress]*M_PI_2)];
+    [chev setLineWidth:LMStrokeIcon*textScale];
+    [chev setLineCapStyle:NSRoundLineCapStyle];
+    [chev setLineJoinStyle:NSRoundLineJoinStyle];
+    [LMRawColor(p.mutedStrong) setStroke];
+    [chev stroke];
+    [(groupTitle ?: @"") drawInRect:LMLogicalRect(b,NSMakeRect(indent,topY,textW,th),rtl) withAttributes:ta];
+    if (dh>0) [groupDetail drawInRect:LMLogicalRect(b,NSMakeRect(indent,topY+th+2,textW,dh),rtl) withAttributes:da];
+}
+- (NSString *)accessibilityLabel {
+    return [groupDetail length] ? [NSString stringWithFormat:@"%@, %@",groupTitle ?: @"",groupDetail] : (groupTitle ?: @"");
+}
+- (BOOL)accessibilityExpanded { return expanded; }
+- (BOOL)accessibilitySelected { return NO; }
+@end
+
+@interface SelectionGroupRow : NSView {
+    SelectionDisclosureButton *disclosure;
+    NSSwitch *toggleSwitch;
+    CGFloat textScale;
+    BOOL rtl;
+}
+- (void)configureDisclosure:(SelectionDisclosureButton *)disc toggle:(NSSwitch *)sw scale:(CGFloat)sc rtl:(BOOL)rightToLeft;
+- (CGFloat)preferredHeightForWidth:(CGFloat)width scale:(CGFloat)sc;
+- (void)layoutControls;
+@end
+
+@implementation SelectionGroupRow
+- (BOOL)isFlipped { return YES; }
+- (void)configureDisclosure:(SelectionDisclosureButton *)disc toggle:(NSSwitch *)sw scale:(CGFloat)sc rtl:(BOOL)rightToLeft {
+    disclosure=disc; toggleSwitch=sw;
+    textScale=MAX(1.0,sc); rtl=rightToLeft;
+    if (disclosure && [disclosure superview]!=self) [self addSubview:disclosure];
+    if (toggleSwitch && [toggleSwitch superview]!=self) [self addSubview:toggleSwitch];
+    for (NSView *sub in [[[self subviews] copy] autorelease])
+        if (sub!=disclosure && sub!=toggleSwitch) [sub removeFromSuperview];
+    [self layoutControls];
+    [self setNeedsDisplay:YES];
+}
+- (CGFloat)preferredHeightForWidth:(CGFloat)width scale:(CGFloat)sc {
+    CGFloat discW=MAX(60,width-LMSizeSwitchWidth-LMSpace3);
+    return MAX(LMSizeControl,[disclosure preferredHeightForWidth:discW]);
+}
+- (void)layoutControls {
+    NSRect b=[self bounds];
+    CGFloat w=NSWidth(b), h=NSHeight(b);
+    if (w<40) return;
+    CGFloat discW=MAX(40,w-LMSizeSwitchWidth-LMSpace3);
+    [disclosure setFrame:LMLogicalRect(b,NSMakeRect(0,0,discW,h),rtl)];
+    NSRect swCell=LMLogicalRect(b,NSMakeRect(w-LMSizeSwitchWidth,floor((h-LMSizeSwitchHeight)/2),
+        LMSizeSwitchWidth,LMSizeSwitchHeight),rtl);
+    [toggleSwitch setFrame:NSInsetRect(swCell,-LMSpace1,-LMSpace1)];
+}
+- (void)setFrame:(NSRect)frame { [super setFrame:frame]; [self layoutControls]; }
+- (void)resizeSubviewsWithOldSize:(NSSize)old { [super resizeSubviewsWithOldSize:old]; [self layoutControls]; }
+@end
+
 // One card for a printer, a waiting document or a discovered printer. `info` holds
 // name, pill, status, severity, meta, supplies, document and busy (a spoken phrase).
 enum { PrinterRowCompact = 440 };
@@ -2288,7 +2418,8 @@ static NSString *refusalReason(NSString *result, NSString *unavailable) {
     LMFormSheet *backupsSetupForm;
     NSDictionary *backupsPendingSetup;
     LMPreferenceRow *deviceTabsRow, *stickHeroRow, *userHeroRow, *userGalleryRow, *wallpaperHeroRow, *arrangementRow;
-    NSMutableArray *cardRows;
+    NSMutableArray *cardRows, *platedGroupRows;
+    NSMutableSet *openActionGroups;
     NSSet *addressKnown;
     BOOL addressBusy;
     BOOL editingPlace;
@@ -2323,6 +2454,8 @@ static NSString *refusalReason(NSString *result, NSString *unavailable) {
 - (void)focusControl:(NSView *)control;
 - (NSDictionary *)shortcutMap;
 - (NSButton *)button:(NSString *)name about:(NSString *)whole key:(NSString *)key;
+- (NSArray *)providersForActionGroup:(NSString *)gid;
+- (void)writeTestSnapshot;
 - (void)watchUsage;
 - (void)answer:(NSString *)words error:(BOOL)error;
 - (void)leaveUsage;
@@ -4618,6 +4751,9 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
                 row->noteInside=YES;
                 row->height=[(BluetoothDeviceRow *)[row->controls firstObject] preferredHeightForWidth:fw scale:scale];
             }
+            CGFloat platedInnerW=MAX(80,fw-2*MIN(LMSpace4,floor(fw*0.05)));
+            for (LMPreferenceRow *row in platedGroupRows)
+                row->height=[(SelectionGroupRow *)[row->controls firstObject] preferredHeightForWidth:platedInnerW scale:scale];
             [form fitWidth:cw minimumHeight:[content contentSize].height scale:scale rtl:rtl];
             [content tile];
         }
@@ -4626,7 +4762,11 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
         }
     }
     [self watchUsage];
+    [self writeTestSnapshot];
+}
+- (void)writeTestSnapshot {
     if (getenv("LUMEN_SESSION_TEST") && [self window]) {
+        CGFloat h=NSHeight([self bounds]);
         // For a test: where each control is, what the strip says and what each row says under itself.
         NSMutableDictionary *frames=[NSMutableDictionary dictionary], *rows=[NSMutableDictionary dictionary];
         CGFloat winH=NSHeight([[[self window] contentView] bounds]);
@@ -4712,6 +4852,8 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
     sourceMeter=[[LMPeakMeter alloc] initWithFrame:NSZeroRect];
     [sourceMeter setToolTip:@"Microphone signal"];
     cardRows=[NSMutableArray new];
+    platedGroupRows=[NSMutableArray new];
+    openActionGroups=[NSMutableSet new];
     usageClock=[[AgentUsageClock alloc] initWithOwner:self aged:@selector(usageAged) seen:@selector(usageSeen)];
     usageOpen=[NSMutableSet new];
     ruleSource=-1;
@@ -4788,6 +4930,7 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
     if (!control || [control isHiddenOrHasHiddenAncestor]) return;
     [[self window] makeFirstResponder:control];
     [form scrollRectToVisible:NSInsetRect([self rowRect:control==grid ? (NSView *)galleryScroll : control],0,-LMSpace2)];
+    [self writeTestSnapshot];
 }
 - (NSView *)destinationControl {
     const Destination *d=visibleCount ? visible[selected].destination : NULL;
@@ -4795,6 +4938,8 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
     // A report that was sent has no button, and neither has a name this session cannot change.
     // The row is still what was looked for.
     if (!v && d && [d->key isEqual:@"place.name"]) return [controls objectForKey:@"place.change"];
+    if (!v && d && ([d->key isEqual:@"ambient.sources"] || [d->key isEqual:@"actions.open.localAI"]))
+        return [controls objectForKey:@"ambient.enabled"];
     if (!v && d && [d->key isEqual:@"about.report"]) return reportValue;
     if (!v && d && [d->key isEqual:@"computerName.change"]) return computerValue;
     if (!v && d && [d->key isEqual:@"delivery"]) {
@@ -6071,6 +6216,42 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
                  request:[NSArray arrayWithObjects:@"assistant.fullAccessDefault",[NSNumber numberWithBool:YES],nil]];
         } else {
             [self send:@"assistant.fullAccessDefault" value:[NSNumber numberWithBool:NO]];
+        }
+        return;
+    }
+    if ([key isEqual:@"ambient.sources"]) {
+        NSDictionary *info=field(state,@"ambient");
+        BOOL allOn=YES;
+        for (NSString *k in words(@"documents|recording|article|event|contact|mail|notes"))
+            if (!number(info,k)) { allOn=NO; break; }
+        [self send:@"ambient.sources" value:[NSNumber numberWithBool:!allOn]];
+        return;
+    }
+    if ([key isEqual:@"ambient.pause"]) {
+        BOOL paused=number(field(state,@"ambient"),@"paused");
+        [self send:@"ambient.paused" value:[NSNumber numberWithBool:!paused]];
+        return;
+    }
+    if ([key hasPrefix:@"actions.open."]) {
+        NSString *gid=[key substringFromIndex:[@"actions.open." length]];
+        if ([openActionGroups containsObject:gid]) [openActionGroups removeObject:gid];
+        else [openActionGroups addObject:gid];
+        [self render];
+        return;
+    }
+    if ([key hasPrefix:@"actions.group."]) {
+        NSString *gid=[key substringFromIndex:[@"actions.group." length]];
+        BOOL on=[(NSSwitch *)sender state]==NSOnState;
+        if ([gid isEqual:@"localAI"]) {
+            [self send:@"ambient.local_tools" value:[NSNumber numberWithBool:on]];
+            return;
+        }
+        NSArray *items=[self providersForActionGroup:gid];
+        if ([items count]) {
+            NSMutableArray *updates=[NSMutableArray arrayWithCapacity:[items count]];
+            for (NSDictionary *prov in items)
+                [updates addObject:[NSArray arrayWithObjects:text(prov,@"id"),[NSNumber numberWithBool:on],nil]];
+            [self send:@"actions.providers" value:updates];
         }
         return;
     }
@@ -8877,44 +9058,64 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
 
 - (void)ambientPage:(NSDictionary *)info {
     if (![info count]) return;
-    [self heading:@"Super Launcher"];
+    BOOL enabled=number(info,@"enabled"), paused=number(info,@"paused");
+    [self heading:@"Launcher & Notifications"];
     [self check:@"Web search suggestions in All Apps"
          detail:@"Fetch live autocomplete suggestions over HTTPS as you type in All Apps."
             key:@"launcher.webSuggestions" on:number(state,@"webSuggestions")];
+    NSSwitch *notifSw=[self check:@"Summarize visible notifications"
+         detail:enabled
+            ? @"Available in Notifications (Super+N) when two or more items are waiting."
+            : @"Turn on On-device assistance below to group notification counts and subjects locally."
+            key:@"ambient.notifications" on:enabled && number(info,@"notifications")];
+    [notifSw setEnabled:enabled];
+
     [self heading:@"On-Device Assistance"];
-    BOOL enabled=number(info,@"enabled");
-    NSString *offSub=number(info,@"managed") ? @"Recall and suggestions are off. Turn on assistance to choose sources."
-        : @"Enables topic search across your chosen local sources.";
-    [self check:@"On-device assistance" detail:enabled ? nil : offSub key:@"ambient.enabled" on:enabled];
+    NSString *assistSub=!enabled
+        ? (number(info,@"managed")
+            ? @"Recall and suggestions are off. Turn on assistance to search your local sources."
+            : @"Enables topic search across your local sources and local notification or writing tools.")
+        : (paused
+            ? @"Paused — topic search and local suggestions are temporarily stopped without clearing your index."
+            : @"Searches your chosen local sources by topic in Super and Actions.");
+    [self check:@"On-device assistance" detail:assistSub key:@"ambient.enabled" on:enabled];
     if (enabled) {
-        [self check:@"Pause assistance"
-             detail:@"Temporarily stops searches and suggestions without clearing your index."
-                key:@"ambient.paused" on:number(info,@"paused")];
-        [self heading:@"Recall Sources"];
-        [self help:@"Choose what Recall can search locally. Manage excluded folders in Privacy."];
-        [self check:@"Shared notes in Notes"
-             detail:@"Actions searches notes you share with agents. Recall keeps no copy."
-                key:@"ambient.notes" on:number(info,@"notes")];
         NSArray *keys=words(@"documents|recording|article|event|contact|mail");
         NSArray *names=words(@"Notes and PDFs in Documents|Recorder transcripts|Saved Reader articles|Calendar events|Contacts|Mail and drafts");
+        NSUInteger sourcesOn=number(info,@"notes") ? 1 : 0;
+        for (NSString *k in keys) if (number(info,k)) sourcesOn++;
+        BOOL allOn=(sourcesOn==[keys count]+1);
+        NSButton *bulk=[self button:allOn ? @"Turn All Off" : @"Turn All On"
+                              about:allOn ? @"Turn off all Recall sources" : @"Turn on all Recall sources"
+                                key:@"ambient.sources"];
+        LMPreferenceRow *srcHead=[form addRow:@"Recall Sources" controls:[NSArray arrayWithObject:bulk]];
+        srcHead->size=LMTypeHeadingSize;
+        srcHead->ungrouped=srcHead->hugControls=srcHead->bold=YES;
+        srcHead->topGap=LMSpace3;
+        srcHead->gap=LMSpace2;
+        [self help:@"Choose what Recall can search locally. Manage excluded folders in Privacy."];
         for (NSUInteger i=0;i<[keys count];i++) {
             NSString *key=[keys objectAtIndex:i];
             [self check:[names objectAtIndex:i] key:[@"ambient." stringByAppendingString:key] on:number(info,key)];
         }
+        [self check:@"Shared notes in Notes"
+             detail:@"Actions searches notes you share with agents. Recall keeps no copy."
+                key:@"ambient.notes" on:number(info,@"notes")];
+
+        [self heading:@"Indexing"];
         [self check:@"Update index in the background"
              detail:@"Runs on AC power and pauses during Battery Saver."
                 key:@"ambient.background" on:number(info,@"background")];
     }
     if ([text(info,@"status") length]) [self help:text(info,@"status")];
-    [self buttons:[NSArray arrayWithObject:[self button:@"Clear Recall Index…" key:@"ambient.clear"]]];
     if (enabled) {
-        [self heading:@"Suggestions"];
-        [self check:@"Summarize visible notifications" detail:@"Available in Notifications"
-                key:@"ambient.notifications" on:number(info,@"notifications")];
-        [self check:@"Suggest writing improvements" detail:@"Select text and open Actions (requires a local model)"
-                key:@"ambient.writing" on:number(info,@"writing")];
-        [self check:@"Summarize meeting transcripts" detail:@"Select transcript text and open Actions (requires a local model)"
-                key:@"ambient.meetings" on:number(info,@"meetings")];
+        NSButton *pauseBtn=[self button:paused ? @"Resume" : @"Pause"
+                                  about:paused ? @"Resume Recall searches and suggestions"
+                                               : @"Pause Recall searches and suggestions without clearing your index"
+                                    key:@"ambient.pause"];
+        [self buttons:[NSArray arrayWithObjects:pauseBtn,[self button:@"Clear Recall Index…" key:@"ambient.clear"],nil]];
+    } else {
+        [self buttons:[NSArray arrayWithObject:[self button:@"Clear Recall Index…" key:@"ambient.clear"]]];
     }
 }
 
@@ -9098,20 +9299,132 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
         [self button:@"Add Server" key:@"assistant.mcpAdd"],
         [self button:@"Import JSON from Clipboard" key:@"assistant.mcpImportClipboard"], nil]];
 }
+- (NSString *)actionGroupForProvider:(NSDictionary *)prov {
+    NSString *pid=text(prov,@"id");
+    if ([pid hasPrefix:@"org.lumenstep.format:"]) return @"format";
+    if ([pid hasPrefix:@"org.lumenstep.ai:"]) return @"aiTransforms";
+    if ([pid hasPrefix:@"org.lumenstep.assistant:"]) return @"assistant";
+    if ([pid hasPrefix:@"org.lumenstep."]) return @"apps";
+    return @"other";
+}
+- (NSArray *)providersForActionGroup:(NSString *)gid {
+    NSMutableArray *items=[NSMutableArray array];
+    for (NSDictionary *prov in field(state,@"actionsProviders")) {
+        if (![text(prov,@"id") length]) continue;
+        if ([[self actionGroupForProvider:prov] isEqual:gid]) [items addObject:prov];
+    }
+    return items;
+}
+- (NSString *)selectionCountText:(NSUInteger)onCount total:(NSUInteger)total {
+    if (!onCount) return @"Off";
+    if (onCount==total) return [NSString stringWithFormat:@"%lu on",(unsigned long)total];
+    return [NSString stringWithFormat:@"%lu of %lu on",(unsigned long)onCount,(unsigned long)total];
+}
+- (void)addSelectionGroup:(NSString *)gid title:(NSString *)title summary:(NSString *)summary
+                  onCount:(NSUInteger)onCount total:(NSUInteger)total enabled:(BOOL)groupEnabled {
+    BOOL open=[openActionGroups containsObject:gid];
+    NSString *sub=groupEnabled
+        ? [NSString stringWithFormat:@"%@ · %@",summary,[self selectionCountText:onCount total:total]]
+        : summary;
+    SelectionDisclosureButton *disc=[self control:[SelectionDisclosureButton class]
+                                              key:[@"actions.open." stringByAppendingString:gid]];
+    [disc configureTitle:title detail:sub expanded:open scale:scale];
+    NSSwitch *sw=[self control:[NSSwitch class] key:[@"actions.group." stringByAppendingString:gid]];
+    [sw setState:(groupEnabled && onCount>0) ? NSOnState : NSOffState];
+    [sw setEnabled:groupEnabled];
+    [sw setToolTip:[NSString stringWithFormat:@"Enable all %@",title]];
+
+    NSString *rowKey=[@"actions.groupRow." stringByAppendingString:gid];
+    SelectionGroupRow *rowView=[controls objectForKey:rowKey];
+    if (![rowView isKindOfClass:[SelectionGroupRow class]])
+        rowView=[[[SelectionGroupRow alloc] initWithFrame:NSZeroRect] autorelease];
+    [nextControls setObject:rowView forKey:rowKey];
+    [rowView configureDisclosure:disc toggle:sw scale:scale rtl:rtl];
+    LMPreferenceRow *row=[form addRow:nil controls:[NSArray arrayWithObject:rowView]];
+    row->gap=LMSpace4;
+    [platedGroupRows addObject:row];
+}
+- (void)addIndentedSelectionCheck:(NSString *)label detail:(NSString *)sub key:(NSString *)key
+                               on:(BOOL)on enabled:(BOOL)en {
+    NSSwitch *sw=[self check:label detail:sub key:key on:on];
+    [sw setEnabled:en];
+    LMPreferenceRow *row=[form entryWith:sw];
+    if (row) row->indent=round(24*scale);
+}
 - (void)selectionServices {
     NSArray *providers=field(state,@"actionsProviders");
-    if ([providers count]) {
-        [self heading:[self shortcutHint:@"Selection Services" command:@"actions" fallback:@"Super+/"]];
-        [self help:@"Choose which typed selection services appear in Actions. Online providers always review exact text and destination before anything leaves this computer."];
-        for (NSDictionary *prov in providers) {
-            NSString *pid=text(prov,@"id");
-            if (![pid length]) continue;
-            NSString *label=[NSString stringWithFormat:@"%@ (%@ · %@)",
-                text(prov,@"label"),
-                text(prov,@"provider"),
-                [text(prov,@"location") isEqual:@"online"] ? @"Online" : @"On this device"];
-            BOOL provOn=number(prov,@"enabled");
-            [self check:label key:[@"actions.provider." stringByAppendingString:pid] on:provOn];
+    NSDictionary *ambient=field(state,@"ambient");
+    BOOL hasAmbient=[ambient count]>0;
+    if (![providers count] && !hasAmbient) return;
+
+    [self heading:[self shortcutHint:@"Selection Services" command:@"actions" fallback:@"Super+/"]];
+    [self help:@"Choose which typed selection services appear in Actions. Expand a group to customize individual actions. Online providers always review exact text and destination before anything leaves this computer."];
+
+    NSArray *groupOrder=words(@"apps|format|localAI|aiTransforms|assistant|other");
+    for (NSString *gid in groupOrder) {
+        if ([gid isEqual:@"localAI"]) {
+            if (!hasAmbient) continue;
+            BOOL assistOn=number(ambient,@"enabled");
+            BOOL wOn=assistOn && number(ambient,@"writing");
+            BOOL mOn=assistOn && number(ambient,@"meetings");
+            NSUInteger onCount=(wOn ? 1 : 0)+(mOn ? 1 : 0);
+            NSString *summary=assistOn
+                ? @"On this device · Local model writing and meeting summaries"
+                : @"On this device · Turn on On-device assistance above to use local model tools";
+            [self addSelectionGroup:gid title:@"On-Device Writing & Transcripts"
+                            summary:summary onCount:onCount total:2 enabled:assistOn];
+            if ([openActionGroups containsObject:gid]) {
+                [self addIndentedSelectionCheck:@"Suggest writing improvements"
+                                         detail:@"Select text and open Actions (requires a local model)"
+                                            key:@"ambient.writing" on:wOn enabled:assistOn];
+                [self addIndentedSelectionCheck:@"Summarize meeting transcripts"
+                                         detail:@"Select transcript text and open Actions (requires a local model)"
+                                            key:@"ambient.meetings" on:mOn enabled:assistOn];
+            }
+            continue;
+        }
+        NSArray *items=[self providersForActionGroup:gid];
+        if (![items count]) continue;
+        NSUInteger onCount=0;
+        for (NSDictionary *prov in items) if (number(prov,@"enabled")) onCount++;
+        NSString *title=@"Other Services", *summary=@"Installed selection service providers";
+        if ([gid isEqual:@"apps"]) {
+            title=@"App Handoffs & Lookups";
+            summary=@"On this device · Calendar, Mail, Contacts, Dictionary, Notes & Editor";
+        } else if ([gid isEqual:@"format"]) {
+            title=@"Text Formatting";
+            summary=@"On this device · Case, lists, tables and line cleanup";
+        } else if ([gid isEqual:@"aiTransforms"]) {
+            title=@"AI Writing Transforms";
+            NSDictionary *first=[items firstObject];
+            NSString *provName=text(first,@"provider");
+            BOOL online=[text(first,@"location") isEqual:@"online"];
+            summary=online
+                ? [NSString stringWithFormat:@"%@ (Online) · Always reviews exact text before sending",
+                    [provName length] ? provName : @"Assistant"]
+                : [NSString stringWithFormat:@"%@ (On this device) · Reviews result before replacing",
+                    [provName length] ? provName : @"On This Device"];
+        } else if ([gid isEqual:@"assistant"]) {
+            title=@"Ask Assistant Handoffs";
+            summary=@"On this device · Pre-fills Assistant without sending";
+        }
+        [self addSelectionGroup:gid title:title summary:summary onCount:onCount total:[items count] enabled:YES];
+        if ([openActionGroups containsObject:gid]) {
+            for (NSDictionary *prov in items) {
+                NSString *pid=text(prov,@"id"), *lbl=text(prov,@"label"), *pName=text(prov,@"provider");
+                BOOL provOn=number(prov,@"enabled");
+                NSString *childLabel=lbl;
+                if ([gid isEqual:@"apps"] && [pName length]
+                    && [lbl rangeOfString:pName options:NSCaseInsensitiveSearch].location==NSNotFound) {
+                    childLabel=[NSString stringWithFormat:@"%@ (%@)",lbl,pName];
+                } else if ([gid isEqual:@"other"]) {
+                    childLabel=[NSString stringWithFormat:@"%@ (%@ · %@)",lbl,pName,
+                        [text(prov,@"location") isEqual:@"online"] ? @"Online" : @"On this device"];
+                }
+                [self addIndentedSelectionCheck:childLabel detail:nil
+                                            key:[@"actions.provider." stringByAppendingString:pid]
+                                             on:provOn enabled:YES];
+            }
         }
     }
 }
@@ -9240,6 +9553,7 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
     acpNameField=acpCmdField=acpArgsField=mcpSrvNameField=mcpSrvCmdField=mcpSrvArgsField=assistantCustomFolderField=nil;
     [form setGrouped:YES];
     [cardRows removeAllObjects];
+    [platedGroupRows removeAllObjects];
     BOOL changed=page!=lastPage || *[self tabRef]!=lastTab || browsing!=lastBrowsing;
     NSPoint priorScroll=[form visibleRect].origin;
     id focus=[[[[self window] firstResponder] retain] autorelease];
@@ -9303,6 +9617,7 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
     // A row at the edge of the view shows all of what it has just said. A row out of view moves nothing.
     NSRect spoke=[form rowWithNewNote];
     if (NSIntersectsRect(spoke,[form visibleRect])) [form scrollRectToVisible:spoke];
+    [self writeTestSnapshot];
     if (lostFocus && ![self displaySheet]) {
         NSView *add=[controls objectForKey:@"recent.add"], *next=nil;
         // A Drive that was turned off where Drive is not offered: its row has gone, and focus goes on to
@@ -9325,6 +9640,9 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
             next=[controls objectForKey:@"firewall.appsFilter"] ?: [controls objectForKey:@"firewall.apps"] ?:
                 [controls objectForKey:@"firewall.status"];
         if ([lostKey hasPrefix:@"firewall.keep."] || [lostKey hasPrefix:@"firewall.undo."]) next=[controls objectForKey:@"firewall.status"];
+        if ([lostKey hasPrefix:@"ambient."]) next=[controls objectForKey:@"ambient.enabled"];
+        if ([lostKey hasPrefix:@"actions.provider."])
+            next=[controls objectForKey:@"actions.open.apps"] ?: [controls objectForKey:@"actions.open.other"];
         if (page==19 && !changed && add) [self focusControl:add];
         else if (!changed && next) [self focusControl:next];
         else [[self window] makeFirstResponder:([sidebar isHidden] ? (NSView *)back : list)];

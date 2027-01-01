@@ -1739,7 +1739,7 @@ class ActionsBroker:
             prov_name = decl['provider']
             loc = decl['location']
             if pid.startswith('org.lumenstep.ai:'):
-                loc = 'local' if on_device else 'online'
+                loc = ai_info['location'] if ai_info is not None else ('local' if on_device else 'online')
                 if ai_info is not None:
                     prov_name = f"{ai_info['provider_name']} · {ai_info['model_label']}"
             rows.append({
@@ -1754,6 +1754,12 @@ class ActionsBroker:
 
     def set_provider_enabled(self, action_id: str, enabled: bool, *, persist: bool = True) -> None:
         self.registry.set_enabled(action_id, bool(enabled))
+        if persist:
+            self.registry.save_config()
+
+    def set_providers_enabled(self, updates: list[tuple[str, bool]], *, persist: bool = True) -> None:
+        for action_id, enabled in updates:
+            self.registry.set_enabled(action_id, bool(enabled))
         if persist:
             self.registry.save_config()
 

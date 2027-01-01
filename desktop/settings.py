@@ -3367,12 +3367,27 @@ class Settings:
         if key == 'actions.provider':
             history = getattr(self.desktop, 'clipboard', None)
             broker = getattr(history, 'actions', None) if history is not None else None
-            if broker is None or not isinstance(value, list) or len(value) != 2:
+            if (broker is None or not isinstance(value, list) or len(value) != 2
+                    or not isinstance(value[0], str) or type(value[1]) not in (int, bool) or value[1] not in (0, 1)):
                 raise ValueError()
-            pid = str(value[0])
+            pid = value[0]
             if pid not in broker.registry.declarations:
                 raise ValueError()
             return {key: [pid, int(bool(broker.registry.is_enabled(pid)))]}
+        if key == 'actions.providers':
+            history = getattr(self.desktop, 'clipboard', None)
+            broker = getattr(history, 'actions', None) if history is not None else None
+            if broker is None or not isinstance(value, list) or not value or len(value) > 128:
+                raise ValueError()
+            before, seen = [], set()
+            for item in value:
+                if (not isinstance(item, list) or len(item) != 2 or not isinstance(item[0], str)
+                        or item[0] in seen or item[0] not in broker.registry.declarations
+                        or type(item[1]) not in (int, bool) or item[1] not in (0, 1)):
+                    raise ValueError()
+                seen.add(item[0])
+                before.append([item[0], int(bool(broker.registry.is_enabled(item[0])))])
+            return {key: before}
         if key == 'notifications':
             prefs = self.notification_preferences()
             if not prefs or not isinstance(value, list) or len(value) != 2:
@@ -3509,6 +3524,12 @@ class Settings:
                 raise ValueError()
             pid, flag = str(value[0]), bool(value[1])
             broker.set_provider_enabled(pid, flag, persist=PERSONAL)
+        elif key == 'actions.providers':
+            history = getattr(self.desktop, 'clipboard', None)
+            broker = getattr(history, 'actions', None) if history is not None else None
+            if broker is None or not isinstance(value, list) or not value:
+                raise ValueError()
+            broker.set_providers_enabled([(str(pid), bool(flag)) for pid, flag in value], persist=PERSONAL)
         elif key == 'notifications':
             self.set_notification(value)
         elif key == 'idle' and SEAT and PERSONAL:
