@@ -183,7 +183,7 @@ iso :: Build the packages and a live ISO into build/iso.
     Needs an amd64 or arm64 computer and network access.
     LUMEN_ISO_PACKAGES=keep  Use the packages already in build/packages.
     LUMEN_ISO_LEVEL=6        Compress with zstd at this level: faster, but larger.
-iso-test [SCENARIO...] :: Start the ISO in virtual machines and test it. Needs ./lumen iso first.
+iso-test [SCENARIO...] :: Start the ISO in virtual machines and test it. Use arm64-install on ARM64 to install offline and cold boot. Needs ./lumen iso first.
     Needs qemu-system-x86 + ovmf (amd64) or qemu-system-arm + qemu-efi-aarch64
     (arm64), plus qemu-utils and tesseract-ocr. Only virtual drives are used.
     Captures go to build/iso/test.

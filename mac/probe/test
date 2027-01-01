@@ -1,0 +1,56 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Run with sh or busybox sh. Only synthetic sysfs and device-tree entries.
+set -eu
+cd "$(dirname "$0")"
+. ./lumenprobe
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+sys=$tmp/sys
+base=$sys/firmware/devicetree/base
+mkdir -p "$base" "$sys/class/block" "$tmp/vendorfw"
+echo fixture >"$tmp/vendorfw/.vendorfw.manifest"
+printf 'apple,j316s\000apple,t6000\000' >"$base/compatible"
+
+disk() (
+    device=$sys/devices/platform/usb1/1-2/1-2.$1
+    interface=$device/1-2.$1:1.0
+    block=$interface/host1/target1:0:0/1:0:0:0/block/sd$1
+    mkdir -p "$block/sd${1}1"
+    echo "$2" >"$device/idVendor"
+    echo "$3" >"$device/idProduct"
+    echo 08 >"$interface/bInterfaceClass"
+    ln -s ../../drivers/"$4" "$interface/driver"
+    echo 3906250000 >"$block/size"
+    echo 1 >"$block/sd${1}1/partition"
+    echo 2048 >"$block/sd${1}1/size"
+    ln -s "$block" "$sys/class/block/sd$1"
+    ln -s "$block/sd${1}1" "$sys/class/block/sd${1}1"
+)
+report() { probe_report "$sys" "$tmp"; }
+expect() { report | grep -Fq "$1" || { report; exit 1; }; }
+disk a 154b f016 uas
+disk b 0123 f017 uas
+disk c 154b f017 unrelated
+# A matching hub does not turn a different drive into the target.
+echo 154b >"$sys/devices/platform/usb1/1-2/idVendor"
+echo f017 >"$sys/devices/platform/usb1/1-2/idProduct"
+expect 'No PNY'
+expect 'M1 Pro'
+expect 'firmware manifest found'
+disk d 154b f017 uas
+expect 'UAS  2000 GB'
+expect 'Linux detected'
+disk e 154b f017 usb-storage
+expect 'USB mass storage  2000 GB'
+expect 'Multiple matching'
+echo 0 >"$sys/class/block/sdd/size"
+expect 'Linux detected'
+rm "$sys/class/block/sde/size"
+expect 'No PNY'
+rm "$tmp/vendorfw/.vendorfw.manifest"
+rmdir "$tmp/vendorfw"
+printf 'apple,j316s-extra\000' >"$base/compatible"
+expect 'not the expected'
+expect 'firmware manifest missing'
+echo 'Mac probe fixtures passed'

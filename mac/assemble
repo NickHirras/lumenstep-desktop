@@ -1,0 +1,22 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -euo pipefail
+test "$(dpkg --print-architecture)" = arm64
+kernels=(/boot/vmlinuz-*-asahi-arm)
+test "${#kernels[@]}" = 1
+kernel=${kernels[0]}
+version=${kernel#/boot/vmlinuz-}
+grep -qx CONFIG_ARM64_16K_PAGES=y "/boot/config-$version"
+install -m755 /src/probe/lumenprobe /etc/initramfs-tools/scripts/lumenprobe
+mkinitramfs -o /tmp/probe "$version"
+lsinitramfs /tmp/probe >/out/contents.txt
+for item in scripts/lumenprobe scripts/init-top/asahi dwc3-apple.ko phy-apple-atc.ko uas.ko usb-storage.ko; do
+    grep -Fq "$item" /out/contents.txt || { echo "Missing $item" >&2; exit 1; }
+done
+mkdir -p /out/EFI/BOOT
+grub-mkstandalone -O arm64-efi --locales='' --fonts='' \
+    --install-modules='normal linux boot echo' -o /out/EFI/BOOT/BOOTAA64.EFI \
+    boot/grub/grub.cfg=/src/grub.cfg vmlinuz="$kernel" initrd=/tmp/probe
+dpkg-query -W >/out/packages.txt
+cd /out
+sha256sum EFI/BOOT/BOOTAA64.EFI contents.txt packages.txt >SHA256SUMS

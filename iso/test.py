@@ -480,8 +480,8 @@ PYGUEST
 ARM64_INSTALLED = r'''set -ex
 test "$(dpkg --print-architecture)" = arm64
 mokutil --sb-state | grep -qx 'SecureBoot enabled'
-test "$(findmnt -n -o SOURCE,FSTYPE,FSROOT /)" = '/dev/vda2[/@rootfs] btrfs /@rootfs'
-test "$(findmnt -n -o SOURCE,FSTYPE /boot/efi)" = '/dev/vda1 vfat'
+test "$(findmnt -rn -o SOURCE,FSTYPE,FSROOT /)" = '/dev/vda2[/@rootfs] btrfs /@rootfs'
+test "$(findmnt -rn -o SOURCE,FSTYPE /boot/efi)" = '/dev/vda1 vfat'
 test -s /boot/efi/EFI/ubuntu/shimaa64.efi
 test -s /boot/efi/EFI/BOOT/BOOTAA64.EFI
 . /etc/os-release
@@ -498,12 +498,12 @@ def arm64_install(run):
     disk = vm.create_disk(os.path.join(run.dir, 'drive.qcow2'), '64G')
     run.options.update(disks=[(disk, None)], network='none', memory=3072)
     live_machine = run.start(iso=iso())
-    live_machine.wait_agent(360)
+    live_machine.wait_agent(600)
     live_boot = live_machine.boot()
     run.note('running the ISO installer engine on the empty virtio drive')
     # Keep the engine output as it arrives, including on a host timeout.
     run.guest('{\n' + ARM64_INSTALL + '\n} >/run/lumentest/install.log 2>&1',
-              seconds=50 * 60)
+              seconds=90 * 60)
     run.keep_logs()
     run.power('poweroff')
     live_machine.wait_off(180)

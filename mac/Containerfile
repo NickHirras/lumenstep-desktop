@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+FROM docker.io/library/ubuntu:26.04
+ARG DEBIAN_FRONTEND=noninteractive
+RUN test "$(dpkg --print-architecture)" = arm64 && \
+    userdel -r ubuntu && apt-get update && \
+    apt-get install -y --no-install-recommends ca-certificates
+COPY asahi.gpg lumenstep-archive.gpg /usr/share/keyrings/
+RUN echo 'deb [signed-by=/usr/share/keyrings/asahi.gpg] https://ppa.launchpadcontent.net/ubuntu-asahi/ubuntu-asahi/ubuntu resolute main' >/etc/apt/sources.list.d/lumen-mac.list && \
+    echo 'deb [signed-by=/usr/share/keyrings/lumenstep-archive.gpg] https://lumenstep.org/apt/resolute/ ./' >/etc/apt/sources.list.d/lumenstep.list && \
+    apt-get update -o APT::Update::Error-Mode=any && \
+    apt-get install -y --no-install-recommends initramfs-tools busybox-initramfs udev kmod \
+        asahi-scripts m1n1 u-boot-asahi grub-efi-arm64-bin grub-common \
+        cpio zstd linux-image-asahi-arm && \
+    test -s /usr/lib/firmware/*-asahi-arm/device-tree/apple/t6000-j316s.dtb
+COPY hook /etc/initramfs-tools/hooks/lumen-mac

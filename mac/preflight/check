@@ -1,0 +1,58 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Inventory only. The result must never be used to authorize a write.
+set -uo pipefail
+export LC_ALL=C PATH=/usr/bin:/bin:/usr/sbin:/sbin
+
+stop() {
+    printf 'Check stopped. %s\n' "$1"
+    exit 1
+}
+
+# diskutil may return personal names and stable identifiers. Never print
+# raw reports, including when a command fails.
+field() {
+    printf '%s' "$1" | plutil -extract "$2" raw -expect "$3" -o - - 2>/dev/null
+}
+
+[[ $# == 0 ]] || stop 'Run this check without arguments.'
+[[ $(uname -s) == Darwin ]] || stop 'Run this check in macOS.'
+model=$(sysctl -n hw.model 2>/dev/null) || stop 'Could not read the Mac model.'
+[[ $model == MacBookPro18,1 ]] || stop 'This prototype is for the 16-inch M1 Pro MacBook Pro.'
+version=$(sw_vers -productVersion 2>/dev/null) || stop 'Could not read the macOS version.'
+[[ $version =~ ^[0-9]+([.][0-9]+){1,2}$ ]] || stop 'Could not read the macOS version.'
+printf 'MacBookPro18,1 (M1 Pro) running macOS %s\n' "$version"
+
+data=/System/Volumes/Data
+startup=$(diskutil info -plist "$data" 2>/dev/null) || stop 'Could not inspect the macOS data volume.'
+[[ $(field "$startup" Internal bool) == true ]] || stop 'Start from internal macOS.'
+available=$(df -kP "$data" 2>/dev/null | awk 'NR == 2 { print $4 }') || stop 'Could not read available space.'
+[[ $available =~ ^[0-9]{1,15}$ ]] || stop 'Could not read available space.'
+printf 'Internal macOS volume has %d GB available. APFS resize limits may be lower.\n' "$((10#$available * 1024 / 1000000000))"
+
+listing=$(diskutil list -plist external physical 2>/dev/null) || stop 'Could not list external drives.'
+count=$(field "$listing" AllDisksAndPartitions array) || stop 'Could not count external drives.'
+case $count in
+    0) stop 'Connect the external PNY RP60 directly to the Mac.' ;;
+    1) ;;
+    *) stop 'Leave only the PNY RP60 connected. Eject other drives before disconnecting them.' ;;
+esac
+device=$(field "$listing" AllDisksAndPartitions.0.DeviceIdentifier string)
+[[ $device =~ ^disk[0-9]+$ ]] || stop 'Could not identify the external drive.'
+disk=$(diskutil info -plist "$device" 2>/dev/null) || stop 'The external drive is unavailable.'
+[[ $(field "$disk" DeviceIdentifier string) == "$device" &&
+   $(field "$disk" Internal bool) == false &&
+   $(field "$disk" WholeDisk bool) == true ]] || stop 'Could not confirm a whole external drive.'
+[[ $(field "$disk" BusProtocol string) == USB ]] || stop 'The external drive must connect over USB.'
+name=$(field "$disk" MediaName string)
+size=$(field "$disk" TotalSize integer)
+[[ $name =~ ^PNY[[:space:]]+RP60([[:space:]]|$) && $size =~ ^2[0-9]{12}$ &&
+   $size -lt 2050000000000 ]] || stop 'Expected a PNY RP60 2 TB. Check the connected drive.'
+echo 'Detected a PNY RP60 2 TB over USB.'
+partitions=$(field "$listing" AllDisksAndPartitions.0.Partitions array)
+if [[ $partitions =~ ^[1-9][0-9]*$ ]]; then
+    printf 'Existing partitions found (%s). An erase would destroy their contents.\n' "$partitions"
+else
+    echo 'No partition layout confirmed. The drive may still contain data.'
+fi
+echo 'No changes made. Back up both drives before installation.'

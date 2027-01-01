@@ -1,0 +1,58 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Run only at image build time, before exporting a root filesystem.
+set -euo pipefail
+[[ $(dpkg --print-architecture) == arm64 ]]
+kernels=(/boot/vmlinuz-*)
+[[ ${#kernels[@]} == 1 && ${kernels[0]} == *-asahi-arm ]]
+version=${kernels[0]#/boot/vmlinuz-}
+grep -qx CONFIG_ARM64_16K_PAGES=y "/boot/config-$version"
+dtbs="/usr/lib/firmware/$version/device-tree"
+test -s "$dtbs/apple/t6000-j316s.dtb"
+test ! -e /usr/lib/lumenstep/installer/engine
+
+# Keep speaker protection hardware-triggered, as packaged. This machine
+# must have both a protection profile and a matching udev activation rule.
+test -x /usr/bin/speakersafetyd
+test -s /usr/share/speakersafetyd/apple/j316.conf
+grep -q 'AppleJ316.*speakersafetyd.service' /usr/lib/udev/rules.d/95-speakersafetyd.rules
+test -s /usr/lib/aarch64-linux-gnu/dri/asahi_dri.so
+test -s /usr/lib/aarch64-linux-gnu/libvulkan_asahi.so
+modinfo -k "$version" asahi appledrm >/dev/null
+
+sed -i 's/^# *en_US.UTF-8 UTF-8/en_US.UTF-8 UTF-8/' /etc/locale.gen
+locale-gen
+update-locale LANG=en_US.UTF-8
+echo lumenstep >/etc/hostname
+echo 'lumenstep-first-start 1' >/var/lib/lumenstep-first-start/pending
+/usr/lib/lumenstep/first-start/helper armed
+systemctl enable greetd.service NetworkManager.service systemd-resolved.service
+systemctl set-default graphical.target
+# The current signed archive may predate the firewall.
+if [[ -e /usr/lib/systemd/system/lumenstep-firewall.service ]]; then
+    install -Dm644 /dev/null /etc/lumenstep/firewall-default-on
+    systemctl enable lumenstep-firewall.service
+fi
+
+# Neither firmware nor the device's ESP belongs in the exported system.
+# update-m1n1 must only write its combined payload to the staging directory.
+DTBS="$dtbs" update-m1n1 /boot/lumenstep/boot.bin
+test -s /boot/lumenstep/boot.bin
+echo RESUME=none >/etc/initramfs-tools/conf.d/resume
+echo btrfs >>/etc/initramfs-tools/modules
+update-initramfs -u -k "$version"
+lsinitramfs "/boot/initrd.img-$version" >/tmp/initramfs.list
+for driver in apple-dart nvme-apple phy-apple-atc dwc3-apple xhci-plat-hcd uas usb-storage btrfs; do
+    grep -Eq "/$driver\.ko(\..+)?$" /tmp/initramfs.list || {
+        echo "Missing external-root driver $driver" >&2
+        exit 1
+    }
+done
+grep -qx scripts/init-top/asahi /tmp/initramfs.list
+if grep -qx scripts/lumenprobe /tmp/initramfs.list; then exit 1; fi
+rm /tmp/initramfs.list
+
+# Give each installation its own identity and device state.
+rm -f /var/lib/dbus/machine-id /var/lib/systemd/random-seed
+: >/etc/machine-id
+ln -s /etc/machine-id /var/lib/dbus/machine-id

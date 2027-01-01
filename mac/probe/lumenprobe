@@ -1,0 +1,73 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Sourced by initramfs-tools as /scripts/lumenprobe. Stop before a root
+# mount, recovery shell, swap resume or handoff to an installed system.
+mount_top() { :; }
+mount_premount() { :; }
+
+# From a whole disk follow the USB mass storage interface to its immediate
+# parent. A hub higher in the tree must never supply the disk identity.
+probe_disk() (
+    [ ! -e "$1/partition" ] || exit 1
+    path=$(readlink -f "$1") || exit 1
+    while [ "$path" != / ] && [ -n "$path" ]; do
+        if [ -e "$path/bInterfaceClass" ]; then
+            [ "$(cat "$path/bInterfaceClass")" = 08 ] || exit 1
+            usb=${path%/*}
+            [ "$(cat "$usb/idVendor")" = 154b ] || exit 1
+            [ "$(cat "$usb/idProduct")" = f017 ] || exit 1
+            driver=$(readlink "$path/driver") || exit 1
+            case ${driver##*/} in
+                uas) transport=UAS ;;
+                usb-storage) transport="USB mass storage" ;;
+                *) exit 1 ;;
+            esac
+            sectors=$(cat "$1/size") || exit 1
+            case $sectors in ''|0|*[!0-9]*) exit 1 ;; esac
+            printf 'PNY RP60 (154b:f017)  %s  %s  %s GB\n' \
+                "${1##*/}" "$transport" "$((sectors * 512 / 1000000000))"
+            exit 0
+        fi
+        path=${path%/*}
+    done
+    exit 1
+)
+
+probe_report() {
+    printf '\nLumenStep Mac startup check\n\n'
+    if tr '\000' '\n' < "$1/firmware/devicetree/base/compatible" 2>/dev/null | grep -Fxq apple,j316s; then
+        echo 'MacBook Pro 16-inch, M1 Pro (apple,j316s)'
+    else
+        echo 'This is not the expected MacBook Pro (apple,j316s).'
+    fi
+    if [ -s "$2/vendorfw/.vendorfw.manifest" ] || [ -s "$2/lib/firmware/vendor/.vendorfw.manifest" ]; then
+        echo 'Vendor firmware manifest found.'
+    else
+        echo 'Vendor firmware manifest missing.'
+    fi
+    found=0
+    for disk in "$1"/class/block/sd*; do
+        [ -e "$disk" ] || continue
+        if probe_disk "$disk" 2>/dev/null; then
+            found=$((found + 1))
+        fi
+    done
+    case $found in
+        0) echo 'No PNY RP60 disk detected. Check the USB connection.' ;;
+        1) echo 'Linux detected the external disk.' ;;
+        *) echo 'Multiple matching disks. Disconnect the extras and try again.' ;;
+    esac
+}
+
+mountroot() {
+    echo 'LumenStep is checking for USB storage. Please wait 20 seconds.'
+    for module in phy-apple-atc dwc3-apple xhci-plat-hcd uas usb-storage; do
+        modprobe "$module" || echo "Could not load $module."
+    done
+    sleep 20
+    probe_report /sys ''
+    echo
+    echo 'Take a photo of this screen. It is safe to power off.'
+    echo 'Hold the power button until the Mac shuts down.'
+    while :; do sleep 3600; done
+}

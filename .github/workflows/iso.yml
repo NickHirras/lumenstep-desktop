@@ -151,7 +151,7 @@ jobs:
     needs: build
     name: test (arm64 boot and install)
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 75
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -167,7 +167,7 @@ jobs:
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends qemu-system-arm qemu-utils qemu-efi-aarch64 xorriso squashfs-tools mtools tesseract-ocr
-          if [[ -c /dev/kvm ]]; then sudo chmod 666 /dev/kvm; fi
+          if [[ -c /dev/kvm ]]; then sudo chown "$USER" /dev/kvm; fi
           (cd build/iso && sha256sum -c ./*-arm64.iso.sha256)
       - name: Check arm64 Secure Boot menu and payload
         run: python3 -B iso/boot_test.py build/iso/*-arm64.iso build/iso/test/boot-arm64

@@ -1,0 +1,22 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# For both Mac initramfs images. Hooks run after package hooks.
+set -eu
+case ${1-} in prereqs) exit 0 ;; esac
+. /usr/share/initramfs-tools/hook-functions
+manual_add_modules dwc3-apple xhci-plat-hcd phy-apple-atc uas usb-storage sd_mod
+
+# asahi-scripts 20250713-1ubuntu1 normally mounts the system ESP writable.
+# Keep its firmware extraction but restrict the generated copy to read-only
+# FAT. Review any upstream changes before accepting a new package version.
+cd "${DESTDIR:?}"
+test -x scripts/init-top/asahi
+sha256sum -c - <<'CHECK'
+f21c404ea943d3d9074bb82d8aec30787595ba2d667e3cc704c9b5f7099c0963  scripts/init-top/asahi
+730ee71522e93b510b7e99fb5e49f43135ba533b1348f18f69cd9ece4460796d  usr/share/asahi-scripts/functions.sh
+CHECK
+# Wait for udev's partition links before resolving the firmware PARTUUID.
+sed -i 's/^PREREQ=""$/PREREQ="udev"/' scripts/init-top/asahi
+sed -i 's|/usr/bin/mount "PARTUUID=|/usr/bin/mount -t vfat -o ro,nosuid,nodev,noexec "PARTUUID=|' usr/share/asahi-scripts/functions.sh
+grep -q '^PREREQ="udev"$' scripts/init-top/asahi
+grep -Fq '/usr/bin/mount -t vfat -o ro,nosuid,nodev,noexec "PARTUUID=' usr/share/asahi-scripts/functions.sh
