@@ -75,4 +75,16 @@ rmdir "$tmp/vendorfw"
 printf 'apple,j316s-extra\000' >"$base/compatible"
 expect 'not the expected'
 expect 'firmware manifest missing'
+dev=$sys/bus/i2c/devices/1-0038
+trace=$sys/kernel/tracing
+mkdir -p "$dev/of_node" "$sys/module/tps6598x" "$trace/events/tps6598x/cd321x_data_status"
+printf 'apple,cd321x\000' >"$dev/of_node/compatible"
+probe_controller "$sys" | grep -q '1-0038=unbound'
+ln -s ../../drivers/tps6598x "$dev/driver"
+echo 1 >"$trace/events/tps6598x/cd321x_data_status/enable"
+echo 'cd321x_data_status: USB3_CONNECTION' >"$trace/trace"
+probe_controller "$sys" | grep -q '1-0038=tps6598x'
+probe_controller "$sys" | grep -q USB3_CONNECTION
+log=$(printf '%s\n' 'WARNING: CPU 1' 'Modules linked in: dwc3' 'pc : abc' 'cd321x serial number' | probe_log)
+test "$log" = "$(printf 'WARNING: CPU 1\npc : abc')"
 echo 'Mac probe fixtures passed'

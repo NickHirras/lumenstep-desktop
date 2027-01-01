@@ -1,0 +1,12 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Register just the tracepoints before udev binds the CD321x I2C driver.
+case ${1-} in prereqs) exit 0 ;; esac
+trace=/sys/kernel/tracing
+mount -t tracefs -o nosuid,nodev,noexec tracefs "$trace" 2>/dev/null || :
+modprobe tps6598x-core || exit 0
+for event in cd321x_data_status cd321x_irq; do
+    file=$trace/events/tps6598x/$event/enable
+    if [ -w "$file" ]; then echo 1 >"$file" || :; fi
+done
+exit 0

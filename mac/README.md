@@ -48,11 +48,11 @@ root mounting, updates, suspend and recovery unverified.
 
 On the first j316s test, reconnecting the RP60 after startup brought it
 online at 10 Gb/s with UAS. It stayed absent through a cold boot with
-the same cable attached. The diagnostic now delays the CD321x driver
-(tps6598x) until five seconds after loading the host drivers. This is a
-timing experiment confined to the startup check. Photograph the USB-C
-driver status, partner states, buses and disks before touching a cable.
-An early or failed driver start invalidates the timing test. Require
+the same cable attached. U-Boot counted two USB storage devices. Delaying
+the CD321x driver left Linux with neither drive, even after reconnecting.
+The diagnostic uses automatic driver loading again and records CD321x
+events in memory. Photograph the controller bindings, partner states,
+buses, warnings and disks before and after reconnecting the PNY. Require
 repeatable detection without reconnecting before relying on an external
 root. Never disconnect a mounted root drive.
 

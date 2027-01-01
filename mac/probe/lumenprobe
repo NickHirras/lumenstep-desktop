@@ -101,30 +101,53 @@ probe_report() {
     esac
 }
 
+probe_controller() (
+    printf 'Loaded USB modules:'
+    for name in tps6598x_core tps6598x i2c_pasemi_platform phy_apple_atc dwc3_apple xhci_plat_hcd; do
+        [ ! -d "$1/module/$name" ] || printf ' %s' "$name"
+    done
+    echo
+    for dev in "$1"/bus/i2c/devices/*-*; do
+        [ -r "$dev/of_node/compatible" ] || continue
+        tr '\000' '\n' <"$dev/of_node/compatible" | grep -Fxq apple,cd321x || continue
+        driver=$(readlink "$dev/driver") || driver=unbound
+        printf 'CD321x %s=%s  ' "${dev##*/}" "${driver##*/}"
+    done
+    echo
+    trace=$1/kernel/tracing
+    if [ -r "$trace/events/tps6598x/cd321x_data_status/enable" ] &&
+        grep -qx 1 "$trace/events/tps6598x/cd321x_data_status/enable"; then
+        echo 'USB-C controller events'
+        grep -E 'cd321x_(data_status|irq):' "$trace/trace" | tail -8 | cut -c1-150
+    else
+        echo 'USB-C tracing unavailable.'
+    fi
+)
+
+probe_log() {
+    # Module lists in a warning can contain xhci without being USB events.
+    grep -Eiv 'serial|manufacturer|product:|Modules linked in:' |
+        awk 'tolower($0) ~ /warning:|bug:|oops:|pc :|lr :|deferred probe|probe .*fail|timed out|cd321|tps659|apple-atc|dwc3|apple-dart/ && n++ < 10 {print substr($0,1,150)}'
+}
+
 mountroot() {
     echo 'LumenStep is checking for USB storage. Please wait 20 seconds.'
     for module in phy-apple-atc dwc3-apple xhci-plat-hcd uas usb-storage; do
         modprobe "$module" || echo "Could not load $module."
     done
-    # Allow the host drivers to register before the CD321x driver
-    # announces cables that were already present at power-on.
-    sleep 5
-    timing=delayed
-    if [ -d /sys/module/tps6598x ]; then
-        timing=early
-    elif ! modprobe tps6598x; then
-        timing=failed
-    fi
-    sleep 15
+    sleep 20
     previous=
     while :; do
         report=$(
-            echo "USB-C driver start: $timing"
+            echo 'USB-C check v4 (automatic driver loading)'
             probe_report /sys ''
             echo
+            probe_controller /sys
+            echo 'Early warnings and controller messages'
+            dmesg | probe_log
             echo 'Recent USB and storage events'
             dmesg | grep -Ei 'usb [0-9]+-|xhci|dwc3|cd321|tps659|apple-atc|uas |sd .*\[sd' |
-                grep -Eiv 'serial|manufacturer|product:' | tail -8
+                grep -Eiv 'serial|manufacturer|product:|Modules linked in:' | tail -6
         )
         if [ "$report" != "$previous" ]; then
             previous=$report
