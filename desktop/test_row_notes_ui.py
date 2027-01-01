@@ -432,6 +432,7 @@ def check_displays(d):
     names = set(d.names())
     assert {'Looks like 2048 × 1152', 'Refresh rate', '1 · Lenovo P24q-20'} <= names, names
     assert not {'Apply Changes', 'Reset', 'Monitor', 'Automatic screen rotation'} & names, names
+    assert d.said()['footerHeight'] == 0
     d.shot('displays-pair')
     expect(d.click('display.identify'), 'display.identify')
     expect(d.click('display.select', 65), 'display.select', 1)
@@ -452,6 +453,8 @@ def check_displays(d):
            canUndo=True, canUndoLayout=True)
     assert 'Undo' in d.names()
     d.shot('displays-undo')
+    d.push({}, screens=screens, canUndo=True, canUndoLayout=True)
+    assert d.said()['footerHeight'] > 0 and 'Undo' in d.names()
     expect(d.press('ctrl+z'), 'undo')
     box = d.node('Undo').get_extents(Atspi.CoordType.SCREEN)
     d.xdo('mousemove', str(box.x + box.width // 2), str(box.y + box.height // 2), 'click', '1')
@@ -462,11 +465,13 @@ def check_displays(d):
     d.click('display.rate')
     expect(d.press('Down', 'Return'), 'display.rate', dict(revision=7, value=1))
     d.push({}, screens=dict(screens, busy=True, rate=1))
+    assert d.said()['footerHeight'] > 0
     d.push({}, screens=dict(screens, seconds=15, rate=1, change='Lenovo P24q-20 · 2560 × 1440   50 Hz'))
     d.shot('displays-preview')
     expect(d.press('Escape'), 'display.revert')
     d.push({}, screens=dict(screens, busy=True))
     d.push({}, screens=screens)
+    assert d.said()['footerHeight'] == 0
     d.focused('Refresh rate, 59.95 Hz')
     expect(d.click('display.enable'), 'display.enable', 0)
     off = dict(screens, positions=[['eDP-1', 0, 0, 1536, 960, 1]], enabled=False)

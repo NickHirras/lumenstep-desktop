@@ -4381,13 +4381,14 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
     BOOL hideNav=NSIsEmptyRect(layout.navigation);
     [search setHidden:hideNav]; [caption setHidden:hideNav]; [sidebar setHidden:hideNav];
     [back setHidden:!compact || !detail]; [content setHidden:NSIsEmptyRect(layout.detail)];
-    [feedback setHidden:[content isHidden] || !visibleCount];
+    BOOL showFeedback=![content isHidden] && visibleCount;
+    [feedback setHidden:!showFeedback || ![[status stringValue] length]];
     BOOL firewallVisible=state && visibleCount && page==FirewallPage && ![content isHidden];
     if (firewallVisible!=firewallPageSeen) {
         firewallPageSeen=firewallVisible;
         [self send:@"firewall.pageActive" value:[NSNumber numberWithBool:firewallVisible] from:nil];
     }
-    [undoLayout setHidden:[feedback isHidden] || page!=3 || !number(state,@"canUndoLayout")];
+    [undoLayout setHidden:!showFeedback || page!=3 || !number(state,@"canUndoLayout")];
     [undoLayout setEnabled:!number(field(state,@"screens"),@"busy")];
     [undoLayout setTarget:[self window]];
     id responder=[[self window] firstResponder];
@@ -4471,7 +4472,7 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
         // The indicator shows itself a moment after the work starts. Its place is kept from the start,
         // so it never appears wherever it was last.
         BOOL showBusy=pageBusy;
-        CGFloat footer=([feedback isHidden] && !showBusy) ? 0 : 2*line+LMSpace4;
+        CGFloat footer=([feedback isHidden] && [undoLayout isHidden] && !showBusy) ? 0 : 2*line+LMSpace4;
         CGFloat measure=LMFormWidth(w,LMPageInset(w));
         if (footer>0) {
             CGFloat fx=x+floor((w-measure)/2);
@@ -4576,7 +4577,8 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
         // Written only when it changes, so a layout pass that changes nothing costs a test nothing.
         static NSData *written;
         NSMutableDictionary *noteDump=[NSMutableDictionary dictionaryWithObjectsAndKeys:
-            [status stringValue] ?: @"",@"strip",rows,@"rows",nil];
+            [status stringValue] ?: @"",@"strip",rows,@"rows",
+            [NSNumber numberWithDouble:h-NSMaxY([content frame])],@"footerHeight",nil];
         NSDictionary *sheetInfo=backupsSheetTestInfo([self window]);
         if (sheetInfo) [noteDump setObject:sheetInfo forKey:@"sheet"];
         json=[NSJSONSerialization dataWithJSONObject:noteDump options:0 error:NULL];

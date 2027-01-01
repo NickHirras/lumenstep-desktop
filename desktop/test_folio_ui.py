@@ -38,7 +38,14 @@ try:
     d.goto('folio')
     assert page() == 'Appearance'
     d.resize(970, 1000)
+    assert d.said()['footerHeight'] == 0
     d.shot('folio-light')
+    push(notePage=4, note='Could not load this wallpaper.')
+    feedback = d.said()
+    assert feedback['strip'] == 'Could not load this wallpaper.' and feedback['footerHeight'] > 0, feedback
+    d.shot('folio-feedback')
+    push()
+    assert d.said()['footerHeight'] == 0
     d.goto('terminal colors')
     d.shot('folio-terminal')
     assert not d.press('space')
