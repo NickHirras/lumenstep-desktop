@@ -4527,6 +4527,8 @@ class AssistantBroker(CheckpointActions, LinkActions, StepActions):
         attachment: dict | None = None,
         auto_send: bool = False,
         new_thread: bool = False,
+        provider: str | None = None,
+        model: str | None = None,
     ) -> bool:
         if self.lock_path.exists():
             return False
@@ -4541,6 +4543,23 @@ class AssistantBroker(CheckpointActions, LinkActions, StepActions):
                         return False
                     self.active_thread_id = t['id']
                     target_tid = t['id']
+            if not target_tid and provider and model:
+                existing = next(
+                    (t for t in self.threads if not t.get('archived') and not t.get('messages')
+                     and not t.get('running') and t.get('provider') == provider and t.get('model') == model),
+                    None,
+                )
+                if existing is not None:
+                    self.active_thread_id = existing['id']
+                    target_tid = existing['id']
+                else:
+                    created = self._create_thread_locked(provider=provider, attachment=attachment)
+                    prov_spec = next((p for p in self._provider_list_locked() if p.get('id') == provider), None)
+                    model_entry = next((m for m in (prov_spec or {}).get('models') or () if m.get('id') == model), None)
+                    if model_entry is not None:
+                        created['model'] = model_entry['id']
+                        created['model_label'] = model_entry.get('label') or model_entry['id']
+                    target_tid = created['id']
             if not target_tid:
                 if new_thread or ((prompt or attachment) and self.threads and self.threads[0]['messages']):
                     created = self._create_thread_locked(attachment=attachment)

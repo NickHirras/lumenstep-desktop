@@ -335,9 +335,10 @@ static const Destination destinations[]={
     {17,@"actions.open.aiTransforms",@"AI Writing Transforms",@"selection services super slash online proofread grammar tighten clarify formal summarize translate extract table draft caret",3},
     {17,@"actions.open.assistant",@"Ask Assistant Handoffs",@"selection services super slash ask assistant about selection explain error",3},
     {17,@"assistant.models",@"Local Models",@"on device download offline local qwen gemma smolvlm pictures vision ai inference llama gguf unload gpu npu openvino ryzen xdna fastflowlm qualcomm snapdragon hexagon adreno opencl",2},
+    {17,@"assistant.huggingface",@"Browse Hugging Face",@"hugging face huggingface hf search find browse custom import gguf model",2},
     {17,@"localPerformance",@"Local Model Performance",@"on device model automatic best performance balanced battery gpu calibration processor",2},
     {17,@"assistant.defaultModel",@"Default Local Model",@"on device model offline writing tools console",2},
-    {17,@"assistant.services",@"Other Model Services",@"ollama snap gemma qwen local services connect",2},
+    {17,@"assistant.services",@"Other Model Services",@"ollama snap gemma qwen local services connect",4},
     {17,@"assistant.defaultProvider",@"Default Assistant",@"assistant ai agent claude codex antigravity grok copilot github copilot acp subscription model effort"},
     {17,@"assistant.open",@"Open Assistant",@"assistant super a chat threads"},
     {17,@"mcp.enabled",@"Work with open apps & windows",@"mcp lumen-mcp desktop tools server assistant access",1},
@@ -2402,7 +2403,7 @@ static NSString *refusalReason(NSString *result, NSString *unavailable) {
     SidebarRow visible[PageCount+MatchCount];
     int visibleCount, selected, sidebarHeight, originalPage, originalTab, originalActionsTab;
     CGFloat scale;
-    BOOL compact, detail, filtering, rtl, originalBrowsing;
+    BOOL compact, detail, filtering, rtl, originalBrowsing, originalBrowsingHF;
     NSPoint savedScroll, savedList;
     LMPreferences *form;
     SettingsList *list;
@@ -2434,7 +2435,12 @@ static NSString *refusalReason(NSString *result, NSString *unavailable) {
     NSTextField *profileName, *profileEmail, *search, *password, *defaultsFilter;
     NSTextField *acpNameField, *acpCmdField, *acpArgsField, *assistantCustomFolderField;
     NSTextField *mcpSrvNameField, *mcpSrvCmdField, *mcpSrvArgsField;
-    BOOL showAllFileTypes, addingCustomAgent;
+    NSTextField *hfSearchField;
+    BOOL showAllFileTypes, addingCustomAgent, browsingHF, lastBrowsingHF, showMoreStarters;
+    NSString *hfFilter;
+    NSMutableSet *openModelDetails;
+    NSMutableDictionary *hfSelectedQuant;
+    LMSegments *hfFilterTabs;
     LMLabeledField *custom;
     NSString *joining;      // the network whose password is being asked for
     BOOL sawNetworks;       // this visit to Network has looked for them
@@ -4927,6 +4933,12 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
     cardRows=[NSMutableArray new];
     platedGroupRows=[NSMutableArray new];
     openActionGroups=[NSMutableSet new];
+    openModelDetails=[NSMutableSet new];
+    hfSelectedQuant=[NSMutableDictionary new];
+    hfFilter=[@"fit" retain];
+    hfFilterTabs=[[LMSegments alloc] initWithFrame:NSZeroRect labels:words(@"Fits This Computer|Vision|Tools|All Compatible") target:self action:@selector(action:)];
+    [hfFilterTabs setEqualWidths:NO];
+    [hfFilterTabs setSegmentPadding:LMSpace2];
     usageClock=[[AgentUsageClock alloc] initWithOwner:self aged:@selector(usageAged) seen:@selector(usageSeen)];
     usageOpen=[NSMutableSet new];
     ruleSource=-1;
@@ -5045,15 +5057,17 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
         v=[controls objectForKey:@"continuity.scan"] ?: [controls objectForKey:@"continuity.enabled"];
     }
     if (!v && d && ([d->key isEqual:@"assistant.models"] || [d->key isEqual:@"assistant.defaultModel"] || [d->key isEqual:@"localPerformance"] ||
-            [d->key isEqual:@"assistant.services"])) {
-        BOOL models=![d->key isEqual:@"assistant.services"];
+            [d->key isEqual:@"assistant.services"] || [d->key isEqual:@"assistant.huggingface"])) {
+        BOOL services=[d->key isEqual:@"assistant.services"];
+        BOOL hf=[d->key isEqual:@"assistant.huggingface"];
         NSDictionary *info=field(state,@"localModels");
-        if (models) v=[controls objectForKey:@"model.runtime"];
-        if (!v) for (NSDictionary *item in field(info,models ? @"models" : @"services")) {
+        if (hf) v=[controls objectForKey:@"model.browseHF"] ?: [controls objectForKey:@"model.runtime"];
+        else if (!services) v=[controls objectForKey:@"model.runtime"];
+        if (!v) for (NSDictionary *item in field(info,services ? @"services" : @"models")) {
             NSButton *button=[controls objectForKey:[@"model." stringByAppendingString:text(item,@"id")]];
             if (![button isEnabled]) continue;
             if (!v) v=button;
-            if (models && (number(item,@"recommended") || [text(item,@"id") isEqual:text(info,@"active")])) {
+            if (!services && (number(item,@"recommended") || [text(item,@"id") isEqual:text(info,@"active")])) {
                 v=button;
                 if ([text(item,@"id") isEqual:text(info,@"active")]) break;
             }
@@ -5103,6 +5117,7 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
         [NSNumber numberWithInt:page],@"page", [NSNumber numberWithInt:tab],@"tab",
         [NSNumber numberWithInt:actionsTab],@"actionsTab",
         [NSNumber numberWithBool:detail],@"detail", [NSNumber numberWithBool:browsing],@"browsing",
+        [NSNumber numberWithBool:browsingHF],@"browsingHF",
         renderedQuery ?: @"",@"query", match ? match->key : @"",@"match",
         [NSValue valueWithPoint:[form visibleRect].origin],@"scroll",
         [NSValue valueWithPoint:[list visibleRect].origin],@"list",
@@ -5111,6 +5126,7 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
         [NSNumber numberWithInt:originalTab],@"originalTab",
         [NSNumber numberWithInt:originalActionsTab],@"originalActionsTab",
         [NSNumber numberWithBool:originalBrowsing],@"originalBrowsing",
+        [NSNumber numberWithBool:originalBrowsingHF],@"originalBrowsingHF",
         [NSValue valueWithPoint:savedScroll],@"savedScroll", [NSValue valueWithPoint:savedList],@"savedList",nil];
 }
 - (void)rememberLocation {
@@ -5136,6 +5152,7 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
     if ([text(location,@"query") length] && !number(location,@"detail")) return @"Search results";
     if (compact && !number(location,@"detail")) return @"All Settings";
     if (number(location,@"browsing")) return @"Wallpaper";
+    if (number(location,@"browsingHF")) return @"Browse Hugging Face";
     for (int i=0;i<PageCount;i++)
         if (settingsPages[i].page==number(location,@"page")) return settingsPages[i].title;
     return @"All Settings";
@@ -5156,10 +5173,12 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
     actionsTab=number(restoringLocation,@"actionsTab");
     detail=number(restoringLocation,@"detail");
     browsing=number(restoringLocation,@"browsing");
+    browsingHF=number(restoringLocation,@"browsingHF");
     originalPage=number(restoringLocation,@"originalPage");
     originalTab=number(restoringLocation,@"originalTab");
     originalActionsTab=number(restoringLocation,@"originalActionsTab");
     originalBrowsing=number(restoringLocation,@"originalBrowsing");
+    originalBrowsingHF=number(restoringLocation,@"originalBrowsingHF");
     savedScroll=[field(restoringLocation,@"savedScroll") pointValue];
     savedList=[field(restoringLocation,@"savedList") pointValue];
     [search setStringValue:text(restoringLocation,@"query")];
@@ -5189,7 +5208,7 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
         [self rememberLocation];
     if (open) editingNavigationQuery=NO;
     if (page==11 && visible[i].item->page!=11) [self flushPendingProfileEdits];
-    selected=i; page=visible[i].item->page; browsing=NO;
+    selected=i; page=visible[i].item->page; browsing=NO; browsingHF=NO;
     if (visible[i].destination) *[self tabRef]=visible[i].destination->tab;
     detail=open;
     [self render]; [self revealSelection];
@@ -5215,13 +5234,13 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
     NSArray *terms=[query componentsSeparatedByCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     BOOL restore=filtering && ![query length];
     if (!filtering && [query length]) {
-        originalPage=page; originalTab=tab; originalActionsTab=actionsTab; originalBrowsing=browsing;
+        originalPage=page; originalTab=tab; originalActionsTab=actionsTab; originalBrowsing=browsing; originalBrowsingHF=browsingHF;
         savedScroll=[form visibleRect].origin; savedList=[list visibleRect].origin;
     }
-    if (restore) { page=originalPage; tab=originalTab; actionsTab=originalActionsTab; browsing=originalBrowsing; }
+    if (restore) { page=originalPage; tab=originalTab; actionsTab=originalActionsTab; browsing=originalBrowsing; browsingHF=originalBrowsingHF; }
     const Destination *prior=visibleCount ? visible[selected].destination : NULL;
     filtering=[query length]>0;
-    if (filtering && changed) browsing=NO;
+    if (filtering && changed) { browsing=NO; browsingHF=NO; }
     visibleCount=selected=0;
     // Prefer exact controls over a partial category name, then show keyword matches.
     for (int pass=0;pass<(filtering ? 3 : 1);pass++) for (int i=0;i<PageCount;i++) {
@@ -5468,6 +5487,7 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
     if (edited==mcpSrvCmdField) { [draft setObject:[edited stringValue] ?: @"" forKey:@"mcpSrvCmd"]; return; }
     if (edited==mcpSrvArgsField) { [draft setObject:[edited stringValue] ?: @"" forKey:@"mcpSrvArgs"]; return; }
     if (edited==assistantCustomFolderField) { [draft setObject:[edited stringValue] ?: @"" forKey:@"assistantCustomFolder"]; return; }
+    if (edited==hfSearchField) { [draft setObject:[edited stringValue] ?: @"" forKey:@"hfQuery"]; return; }
     if (edited==[controls objectForKey:@"printers.address"]) { [draft setObject:[edited stringValue] ?: @"" forKey:@"printerAddress"]; return; }
     if (edited==[controls objectForKey:@"casting.address"]) {
         NSText *editor=[[note userInfo] objectForKey:@"NSFieldEditor"];
@@ -5811,7 +5831,7 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
             [self send:key value:value];
         } else if ([key isEqual:@"continuity.unpair"] || [key isEqual:@"casting.forget"]) {
             [self send:key value:value];
-        } else if ([key isEqual:@"assistant.fullAccessDefault"] || [key isEqual:@"assistant.removeCustom"] || [key isEqual:@"assistant.model"]) {
+        } else if ([key isEqual:@"assistant.fullAccessDefault"] || [key isEqual:@"assistant.removeCustom"] || [key isEqual:@"assistant.model"] || [key isEqual:@"assistant.hfInstall"]) {
             [self send:key value:value];
         } else if ([key isEqual:@"assistant.usage.early_reset"]) {
             // Only what the question said is used.
@@ -5833,6 +5853,7 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
         // Granting consent loses nothing. Every other request here forgets or removes something.
         NSString *key=[request objectAtIndex:0];
         [review setConstructive:[key isEqual:@"assistant.fullAccessDefault"] || [key isEqual:@"assistant.usage.early_reset"]
+            || [key isEqual:@"assistant.hfInstall"]
             || ([key isEqual:@"assistant.model"] && [[[request lastObject] firstObject] isEqual:@"install"])];
         [review setTextScale:scale touch:[self byTouch] rightToLeft:rtl];
     }
@@ -6115,6 +6136,52 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
         if (!number(info,@"allowed")) return;
         NSString *itemID=[key substringFromIndex:[key rangeOfString:@"."].location+1];
         BOOL secondary=[key hasPrefix:@"modelAlt."];
+        if ([itemID isEqual:@"browseHF"]) {
+            [self rememberLocation];
+            browsingHF=YES;
+            [self render];
+            NSDictionary *hf=field(state,@"hfBrowser");
+            if (!number(hf,@"searched") && !number(hf,@"busy"))
+                [self send:@"assistant.hfSearch" value:@""];
+            if (hfSearchField) [[self window] makeFirstResponder:hfSearchField];
+            return;
+        }
+        if ([itemID isEqual:@"importGGUF"]) {
+            NSOpenPanel *panel=[NSOpenPanel openPanel];
+            [panel setTitle:@"Import GGUF Model"];
+            [panel setCanChooseDirectories:NO];
+            [panel setCanChooseFiles:YES];
+            [panel setAllowsMultipleSelection:NO];
+            [panel setAllowedFileTypes:[NSArray arrayWithObject:@"gguf"]];
+            [panel setDirectory:NSHomeDirectory()];
+            if ([panel runModal]==NSOKButton && [[panel filenames] count])
+                [self send:@"assistant.importModel" value:[[panel filenames] firstObject]];
+            return;
+        }
+        if ([itemID isEqual:@"openConnections"]) {
+            if (actionsTab!=4) [self rememberLocation];
+            browsingHF=NO;
+            actionsTab=4;
+            [self render];
+            return;
+        }
+        if ([itemID isEqual:@"moreStarters"]) {
+            showMoreStarters=!showMoreStarters;
+            [self render];
+            return;
+        }
+        if ([itemID hasPrefix:@"details."]) {
+            NSString *mid=[itemID substringFromIndex:8];
+            if ([openModelDetails containsObject:mid]) [openModelDetails removeObject:mid];
+            else [openModelDetails addObject:mid];
+            [self render];
+            return;
+        }
+        if ([itemID hasPrefix:@"reoptimize."]) {
+            NSString *mid=[itemID substringFromIndex:11];
+            [self send:@"assistant.model" value:[NSArray arrayWithObjects:@"optimize",mid,nil]];
+            return;
+        }
         if ([itemID isEqual:@"unload"] || [itemID isEqual:@"terms"] || [itemID isEqual:@"runtime"]) {
             NSString *instance=[itemID isEqual:@"unload"] ? text(info,@"instance") : @"";
             [self send:@"assistant.model" value:[NSArray arrayWithObjects:itemID,instance,nil]];
@@ -6129,9 +6196,11 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
         for (NSDictionary *model in field(info,@"models")) {
             if (![text(model,@"id") isEqual:itemID]) continue;
             BOOL active=[itemID isEqual:text(info,@"active")];
+            BOOL queued=number(model,@"queued");
             BOOL companion=number(model,@"companion");
-            NSString *command=active ? @"cancel" : (secondary || (companion && number(model,@"installed"))) ? @"remove"
-                : number(model,@"installed") ? @"optimize" : @"install";
+            BOOL measured=[field(model,@"benchmarks") isKindOfClass:[NSArray class]] && [field(model,@"benchmarks") count]>0;
+            NSString *command=(active || queued) ? @"cancel" : (secondary || (companion && number(model,@"installed"))) ? @"remove"
+                : number(model,@"installed") ? (measured ? @"open" : @"optimize") : @"install";
             NSArray *args=[NSArray arrayWithObjects:command,itemID,nil];
             if ([command isEqual:@"remove"]) {
                 [self review:[NSString stringWithFormat:@"Remove %@?",text(model,@"name")]
@@ -6143,6 +6212,93 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
                       reason:[NSString stringWithFormat:@"Use of this model is subject to the Gemma Terms of Use. To review them, cancel and choose Read Gemma Terms of Use.\n\n%@",text(model,@"terms")]
                      confirm:@"Agree and Download" request:[NSArray arrayWithObjects:@"assistant.model",args,nil]];
             } else [self send:@"assistant.model" value:args];
+            return;
+        }
+        return;
+    }
+    if ([key hasPrefix:@"hf."]) {
+        if ([key isEqual:@"hf.back"]) {
+            if ([historyBack count] && number([historyBack lastObject],@"page")==17 && !number([historyBack lastObject],@"browsingHF"))
+                [self historyBack:nil];
+            else {
+                [self rememberLocation];
+                browsingHF=NO;
+                [self render];
+            }
+            return;
+        }
+        if ([key isEqual:@"hf.query"] || [key isEqual:@"hf.search"]) {
+            NSString *raw=hfSearchField ? [hfSearchField stringValue] : ([draft objectForKey:@"hfQuery"] ?: @"");
+            NSString *q=[raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] ?: @"";
+            [draft setObject:q forKey:@"hfQuery"];
+            [self send:@"assistant.hfSearch" value:q];
+            return;
+        }
+        if ([key isEqual:@"hf.filter"]) {
+            NSArray *modes=words(@"fit|vision|tools|all");
+            NSInteger idx=[hfFilterTabs selectedIndex];
+            if (idx>=0 && (NSUInteger)idx<[modes count]) {
+                [hfFilter release];
+                hfFilter=[[modes objectAtIndex:(NSUInteger)idx] retain];
+                [self render];
+            }
+            return;
+        }
+        if ([key hasPrefix:@"hf.quant."]) {
+            NSString *repoId=[key substringFromIndex:9];
+            NSString *qid=[[(NSPopUpButton *)sender selectedItem] representedObject];
+            if ([repoId length] && [qid isKindOfClass:[NSString class]] && [qid length]) {
+                [hfSelectedQuant setObject:qid forKey:repoId];
+                [self render];
+            }
+            return;
+        }
+        if ([key hasPrefix:@"hf.dl."]) {
+            NSString *repoId=[key substringFromIndex:6];
+            NSDictionary *repo=nil;
+            for (NSDictionary *item in field(field(state,@"hfBrowser"),@"results"))
+                if ([text(item,@"repoId") isEqual:repoId]) { repo=item; break; }
+            if (!repo || !number(repo,@"compatible")) return;
+            NSArray *quants=field(repo,@"quants");
+            NSString *chosenID=[hfSelectedQuant objectForKey:repoId] ?: text(repo,@"defaultQuant");
+            NSDictionary *quant=nil;
+            for (NSDictionary *q in quants)
+                if ([text(q,@"id") isEqual:chosenID]) { quant=q; break; }
+            if (!quant) quant=[quants firstObject];
+            if (!quant) return;
+            NSString *modelId=text(quant,@"modelId");
+            NSDictionary *localInfo=field(state,@"localModels");
+            for (NSDictionary *m in field(localInfo,@"models")) {
+                if (![text(m,@"id") isEqual:modelId]) continue;
+                BOOL mActive=[modelId isEqual:text(localInfo,@"active")];
+                if (mActive || number(m,@"queued")) {
+                    [self send:@"assistant.model" value:[NSArray arrayWithObjects:@"cancel",modelId,nil]];
+                    return;
+                }
+                if (number(m,@"installed")) {
+                    BOOL measured=[field(m,@"benchmarks") isKindOfClass:[NSArray class]] && [field(m,@"benchmarks") count]>0;
+                    [self send:@"assistant.model" value:[NSArray arrayWithObjects:measured ? @"open" : @"optimize",modelId,nil]];
+                    return;
+                }
+                break;
+            }
+            NSString *qid=text(quant,@"id");
+            NSArray *reqArgs=[NSArray arrayWithObjects:repoId,qid,nil];
+            if (number(repo,@"licenseReview")) {
+                NSString *sha=text(repo,@"sha");
+                NSString *shortSha=[sha length]>8 ? [sha substringToIndex:8] : sha;
+                NSString *licLink=text(repo,@"licenseLink");
+                NSString *reason=[NSString stringWithFormat:@"From %@ (%@ · revision %@).\nDownload size: %@.\nLicense: %@.%@\n\nDownloaded weights run offline inside LumenStep’s sandbox.",
+                    text(repo,@"repoId"),text(repo,@"owner"),[shortSha length] ? shortSha : @"pinned",
+                    text(quant,@"sizeText"),text(repo,@"license"),
+                    [licLink length] ? [@"\n" stringByAppendingString:licLink] : @""];
+                [self review:[NSString stringWithFormat:@"Download %@?",text(repo,@"name")]
+                      reason:reason
+                     confirm:@"Agree and Download"
+                     request:[NSArray arrayWithObjects:@"assistant.hfInstall",reqArgs,nil]];
+            } else {
+                [self send:@"assistant.hfInstall" value:reqArgs];
+            }
             return;
         }
         return;
@@ -6416,6 +6572,7 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
         int nextTab=segments ? (int)[segments selectedIndex] : (int)[(NSPopUpButton *)sender indexOfSelectedItem];
         if (*[self tabRef]!=nextTab) [self rememberLocation];
         *[self tabRef]=nextTab;
+        if (page==17) browsingHF=NO;
         [self render];
         if (wasInTabs && [segments selectedButton])
             [[self window] makeFirstResponder:[segments selectedButton]];
@@ -9053,36 +9210,99 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
         subtitle,@"summarySubtitle",badge,@"badge",badge,@"statusLabel",[NSNumber numberWithBool:ready],@"ready",nil];
     [self assistantRow:row primary:main secondary:other];
 }
+- (LMDisclosureRow *)disclosureRow:(NSString *)title trailing:(NSString *)trailing
+                               key:(NSString *)key expanded:(BOOL)open {
+    LMPalette p=LMPaletteCurrent();
+    LMDisclosureRow *disc=[self control:[LMDisclosureRow class] key:key];
+    [disc setTextScale:scale];
+    [disc setSymbol:-1 ink:nil];
+    [disc setExpanded:open];
+    [disc setSpoken:title help:title];
+    NSDictionary *labelAttrs=[NSDictionary dictionaryWithObjectsAndKeys:
+        LMFont(LMTypeCaptionSize*scale,YES),NSFontAttributeName,
+        LMRawColor(p.ink),NSForegroundColorAttributeName,nil];
+    NSAttributedString *labelStr=[[[NSAttributedString alloc] initWithString:title attributes:labelAttrs] autorelease];
+    NSAttributedString *trailStr=nil;
+    if ([trailing length]) {
+        NSDictionary *trailAttrs=[NSDictionary dictionaryWithObjectsAndKeys:
+            LMFont(LMTypeCaptionSize*scale,NO),NSFontAttributeName,
+            LMRawColor(p.muted),NSForegroundColorAttributeName,nil];
+        trailStr=[[[NSAttributedString alloc] initWithString:trailing attributes:trailAttrs] autorelease];
+    }
+    [disc setLabel:labelStr suffix:nil trailing:trailStr];
+    LMPreferenceRow *row=[form addRow:nil controls:[NSArray arrayWithObject:disc]];
+    row->ungrouped=YES;
+    row->height=[disc rowHeight];
+    row->gap=LMSpace2;
+    return disc;
+}
 - (void)localModelRow:(NSDictionary *)model info:(NSDictionary *)info {
     BOOL available=number(info,@"available"), busy=number(info,@"busy"), companion=number(model,@"companion");
+    NSString *modelId=text(model,@"id");
     NSString *active=text(info,@"active");
     BOOL installed=number(model,@"installed"), partial=number(model,@"partial");
-    BOOL working=[text(model,@"id") isEqual:active], terms=[text(model,@"terms") length]>0;
-    NSString *label=working ? @"Cancel" : installed ? (companion ? @"Remove…" : @"Optimize") : partial ? (terms ? @"Resume…" : @"Resume")
+    BOOL working=[modelId isEqual:active], queued=number(model,@"queued"), terms=[text(model,@"terms") length]>0;
+    NSArray *benchmarks=field(model,@"benchmarks");
+    BOOL measured=[benchmarks isKindOfClass:[NSArray class]] && [benchmarks count]>0;
+    NSString *label=(working || queued) ? @"Cancel"
+        : installed ? (companion ? @"Remove…" : (measured ? @"Open in Assistant" : @"Optimize"))
+        : partial ? (terms ? @"Resume…" : @"Resume")
         : terms ? @"Download…" : @"Download";
     NSButton *main=[self modelButton:label item:model secondary:NO];
-    [main setEnabled:working || (![active length] && !(installed && busy) &&
-        ((companion && installed) || (available && !number(model,@"unavailable"))))];
+    BOOL canDownload=available && !number(model,@"unavailable");
+    BOOL canAct=(working || queued)
+        || (installed ? (companion ? (!busy && ![active length])
+                         : (measured ? available : (canDownload && !busy && ![active length])))
+            : canDownload);
+    [main setEnabled:canAct];
     NSButton *remove=nil;
-    if (((installed && !companion) || partial) && !working) {
+    if (((installed && !companion) || partial) && !working && !queued) {
         remove=[self modelButton:@"Remove…" item:model secondary:YES];
         [remove setEnabled:!busy && ![active length]];
     }
     NSString *subtitle=[NSString stringWithFormat:@"%@ · %@",text(model,@"size"),text(model,@"detail")];
-    NSString *badge=installed ? @"Installed" : partial ? @"Paused" : @"";
     NSUInteger progress=MIN(100,MAX(0,floor([field(info,@"progress") doubleValue]*100)));
+    NSString *badge=installed ? ([modelId isEqual:text(info,@"defaultModel")] ? @"Installed · Default" : @"Installed")
+        : queued ? @"Queued"
+        : partial ? @"Paused"
+        : number(model,@"recommended") ? @"Recommended" : @"";
     if (working) badge=installed && !companion ? @"Optimizing…" : pct(progress);
     [self modelRow:model detail:subtitle badge:badge ready:installed primary:main secondary:remove];
     if (!companion) {
         NSString *fit=text(model,@"fit"), *guidance=text(model,@"guidance");
-        if ([fit length] && [guidance length]) [self help:[NSString stringWithFormat:@"%@ · %@",fit,guidance]];
-        else if ([fit length]) [self help:fit];
-        else if ([guidance length]) [self help:guidance];
-        NSArray *benchmarks=field(model,@"benchmarks");
-        if ([benchmarks isKindOfClass:[NSArray class]] && [benchmarks count]) {
-            for (id result in benchmarks)
-                if ([result isKindOfClass:[NSString class]] && [result length]) [self help:result];
-        } else if (installed && available) [self help:@"No measurements available yet. Choose Optimize to compare processors."];
+        NSString *topSpeed=text(model,@"topSpeed"), *caps=text(model,@"capabilities");
+        NSInteger ctxTokens=number(model,@"contextTokens");
+        NSString *ctxText=ctxTokens>4096 ? [NSString stringWithFormat:@"%ldK context",(long)(ctxTokens/1024)] : @"";
+        if (installed && [topSpeed length] && ![fit isEqual:@"Demanding"]) {
+            NSMutableArray *parts=[NSMutableArray array];
+            if ([fit length]) [parts addObject:fit];
+            [parts addObject:topSpeed];
+            if ([caps length]) [parts addObject:caps];
+            if ([ctxText length]) [parts addObject:ctxText];
+            [self help:[parts componentsJoinedByString:@" · "]];
+        } else {
+            NSMutableArray *parts=[NSMutableArray array];
+            if ([fit length]) [parts addObject:fit];
+            if (![fit isEqual:@"Demanding"]) {
+                if ([caps length]) [parts addObject:caps];
+                if ([ctxText length]) [parts addObject:ctxText];
+            }
+            if ([guidance length]) [parts addObject:guidance];
+            if ([parts count]) [self help:[parts componentsJoinedByString:@" · "]];
+        }
+        if (measured) {
+            BOOL open=[openModelDetails containsObject:modelId];
+            NSString *detKey=[@"model.details." stringByAppendingString:modelId];
+            [self disclosureRow:@"Processor details" trailing:[topSpeed length] ? topSpeed : nil key:detKey expanded:open];
+            if (open) {
+                for (id result in benchmarks)
+                    if ([result isKindOfClass:[NSString class]] && [result length]) [self help:result];
+                NSButton *reopt=[self button:@"Optimize Again" key:[@"model.reoptimize." stringByAppendingString:modelId]];
+                [reopt setEnabled:available && !busy && ![active length]];
+                [reopt setToolTip:[NSString stringWithFormat:@"Compare processors again for %@",text(model,@"name")]];
+                [self buttons:[NSArray arrayWithObject:reopt]];
+            }
+        }
     }
     if (working) {
         LMProgress *bar=[controls objectForKey:@"modelProgress"];
@@ -9103,32 +9323,187 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
          items:performanceNames index:performanceIndex==NSNotFound ? 0 : (int)performanceIndex];
     for (NSUInteger i=0;i<[performanceIDs count];i++) [[performance itemAtIndex:i] setRepresentedObject:[performanceIDs objectAtIndex:i]];
 }
+- (void)hfBrowserPage:(NSDictionary *)localInfo {
+    NSDictionary *hf=field(state,@"hfBrowser");
+    BOOL busy=number(hf,@"busy");
+    NSString *err=text(hf,@"error");
+    NSString *active=text(localInfo,@"active");
+    [self buttons:[NSArray arrayWithObject:[self button:@"‹ On-Device Models" key:@"hf.back"]]];
+    [self heading:@"Browse Hugging Face"];
+    [self help:@"Search conversational GGUF models or paste a Hugging Face repository link. Downloaded models run offline in LumenStep’s sandbox."];
+
+    NSString *queryVal=[draft objectForKey:@"hfQuery"] ?: text(hf,@"query");
+    hfSearchField=[self input:queryVal key:@"hf.query"];
+    [[hfSearchField cell] setPlaceholderString:@"Search models or paste owner/repo"];
+    NSButton *searchBtn=[self button:@"Search" key:@"hf.search"];
+    [searchBtn setEnabled:!busy];
+    LMPreferenceRow *sRow=[form addRow:nil controls:[NSArray arrayWithObjects:hfSearchField,searchBtn,nil]];
+    sRow->ungrouped=YES; sRow->gap=LMSpace2;
+
+    NSArray *modes=words(@"fit|vision|tools|all");
+    NSUInteger modeIdx=[modes indexOfObject:hfFilter ?: @"fit"];
+    if (modeIdx==NSNotFound) modeIdx=0;
+    [hfFilterTabs setSegmentFont:LMFont(LMTypeLabelSize*scale,NO)];
+    [hfFilterTabs setSelectedIndex:(NSInteger)modeIdx];
+    [nextControls setObject:hfFilterTabs forKey:@"hf.filter"];
+    if ([hfFilterTabs selectedButton]) [order addObject:[hfFilterTabs selectedButton]];
+    LMPreferenceRow *fRow=[form addRow:nil controls:[NSArray arrayWithObject:hfFilterTabs]];
+    fRow->ungrouped=YES; fRow->height=MAX(36.0,round(36.0*scale)); fRow->gap=LMSpace3;
+
+    if (busy) {
+        [self help:@"Searching Hugging Face…"];
+        return;
+    }
+    if ([err length]) {
+        [self help:err];
+        return;
+    }
+    NSArray *allResults=field(hf,@"results");
+    BOOL singleDirect=[allResults count]==1;
+    NSMutableArray *shown=[NSMutableArray array];
+    for (NSDictionary *repo in allResults) {
+        BOOL compat=number(repo,@"compatible");
+        NSArray *quants=field(repo,@"quants");
+        NSString *chosenID=[hfSelectedQuant objectForKey:text(repo,@"repoId")] ?: text(repo,@"defaultQuant");
+        NSDictionary *quant=nil;
+        for (NSDictionary *q in quants)
+            if ([text(q,@"id") isEqual:chosenID]) { quant=q; break; }
+        if (!quant) quant=[quants firstObject];
+        if ([hfFilter isEqual:@"fit"]) {
+            if (!(singleDirect && !compat) && !(compat && quant && number(quant,@"fits"))) continue;
+        } else if ([hfFilter isEqual:@"vision"]) {
+            if (!(compat && number(repo,@"vision"))) continue;
+        } else if ([hfFilter isEqual:@"tools"]) {
+            if (!(compat && number(repo,@"tools"))) continue;
+        }
+        [shown addObject:[NSDictionary dictionaryWithObjectsAndKeys:repo,@"repo",quant ?: [NSDictionary dictionary],@"quant",nil]];
+    }
+    if (![shown count]) {
+        [self help:number(hf,@"searched")
+            ? @"No matching compatible GGUF models found. Try another search term or switch to All Compatible."
+            : @"Enter a search term or paste a Hugging Face repository address, then choose Search."];
+        return;
+    }
+    for (NSDictionary *entry in shown) {
+        NSDictionary *repo=[entry objectForKey:@"repo"];
+        NSDictionary *quant=[entry objectForKey:@"quant"];
+        NSString *repoId=text(repo,@"repoId");
+        BOOL compat=number(repo,@"compatible");
+        NSString *modelId=text(quant,@"modelId");
+        BOOL isInstalled=NO, isMeasured=NO, isActive=NO, isQueued=NO;
+        if ([modelId length]) {
+            for (NSDictionary *m in field(localInfo,@"models")) {
+                if (![text(m,@"id") isEqual:modelId]) continue;
+                isInstalled=number(m,@"installed");
+                isMeasured=[field(m,@"benchmarks") isKindOfClass:[NSArray class]] && [field(m,@"benchmarks") count]>0;
+                isActive=[modelId isEqual:active];
+                isQueued=number(m,@"queued");
+                break;
+            }
+        }
+        NSString *btnTitle=(isActive || isQueued) ? @"Cancel"
+            : isInstalled ? (isMeasured ? @"Open in Assistant" : @"Optimize")
+            : number(repo,@"licenseReview") ? @"Download…" : @"Download";
+        NSString *dlKey=[@"hf.dl." stringByAppendingString:repoId];
+        NSButton *dlBtn=[self control:[SettingsObjectButton class] key:dlKey];
+        [dlBtn setTitle:btnTitle];
+        [dlBtn setToolTip:[NSString stringWithFormat:@"%@ %@",[btnTitle stringByReplacingOccurrencesOfString:@"…" withString:@""],text(repo,@"name")]];
+        [dlBtn setEnabled:compat && ([quant count]>0)];
+
+        NSMutableArray *capParts=[NSMutableArray array];
+        if (number(repo,@"vision")) [capParts addObject:@"Vision"];
+        if (number(repo,@"tools")) [capParts addObject:@"Tools"];
+        NSString *caps=[capParts count] ? [capParts componentsJoinedByString:@" & "] : @"Chat";
+        NSString *sub=compat && [quant count]
+            ? [NSString stringWithFormat:@"%@ · %@ · %@ · %@",text(quant,@"sizeText"),text(repo,@"license"),caps,repoId]
+            : [NSString stringWithFormat:@"%@ · %@",text(repo,@"license"),repoId];
+        NSString *badge=isInstalled ? @"Installed"
+            : isActive ? @"Downloading"
+            : isQueued ? @"Queued"
+            : !compat ? @"Unsupported"
+            : text(quant,@"fitLabel");
+        NSDictionary *rowDict=[NSDictionary dictionaryWithObjectsAndKeys:
+            [@"hf." stringByAppendingString:repoId],@"id",
+            text(repo,@"name"),@"name",
+            sub,@"summarySubtitle",
+            badge,@"badge",badge,@"statusLabel",
+            [NSNumber numberWithBool:isInstalled],@"ready",nil];
+        [self assistantRow:rowDict primary:dlBtn secondary:nil];
+        if (!compat) {
+            if ([text(repo,@"reason") length]) [self help:text(repo,@"reason")];
+            continue;
+        }
+        NSArray *quants=field(repo,@"quants");
+        if ([quants count]>1) {
+            NSMutableArray *qTitles=[NSMutableArray array];
+            NSUInteger selIdx=0;
+            NSString *chosenID=text(quant,@"id");
+            for (NSUInteger i=0;i<[quants count];i++) {
+                NSDictionary *q=[quants objectAtIndex:i];
+                if ([text(q,@"id") isEqual:chosenID]) selIdx=i;
+                NSString *t=number(q,@"recommended")
+                    ? [NSString stringWithFormat:@"%@ · %@ (Recommended)",text(q,@"label"),text(q,@"sizeText")]
+                    : [NSString stringWithFormat:@"%@ · %@ · %@",text(q,@"label"),text(q,@"sizeText"),text(q,@"fitLabel")];
+                [qTitles addObject:t];
+            }
+            NSString *qKey=[@"hf.quant." stringByAppendingString:repoId];
+            NSPopUpButton *qMenu=[self choice:@"Quantization" detail:nil key:qKey items:qTitles index:(int)selIdx];
+            for (NSUInteger i=0;i<[quants count];i++)
+                [[qMenu itemAtIndex:i] setRepresentedObject:text([quants objectAtIndex:i],@"id")];
+        }
+        NSString *fitDetail=text(quant,@"fitDetail");
+        if ([fitDetail length]) [self help:fitDetail];
+    }
+}
 - (void)localModelsPage:(NSDictionary *)info {
     if (!info) return;
+    if (browsingHF && number(info,@"allowed") && number(info,@"available")) {
+        [self hfBrowserPage:info];
+        return;
+    }
     [self heading:@"On-Device Models"];
     if (!number(info,@"allowed")) {
         [self help:@"Sign in to your personal desktop to download models or connect other services."];
         return;
     }
     BOOL available=number(info,@"available"), busy=number(info,@"busy"), hasTerms=NO;
-    NSString *loaded=text(info,@"loaded");
+    NSString *loaded=text(info,@"loaded"), *active=text(info,@"active");
     if (!available) {
         [self help:@"A model can answer on this computer, without an online service. The software that runs models isn’t installed yet. Install it from Store, then come back here to download a model."];
         [self buttons:[NSArray arrayWithObject:[self button:@"Open in Store" key:@"model.runtime"]]];
     } else {
-        [self help:@"Download models from Hugging Face for this account, then choose On This Device in Assistant. Gemma 4 and SmolVLM support pictures as well as text."];
+        [self help:@"Download models to run offline in LumenStep’s sandbox, then choose On This Device in Assistant."];
         [self localPerformanceRow:info];
+        [self buttons:[NSArray arrayWithObjects:
+            [self button:@"Browse Hugging Face…" key:@"model.browseHF"],
+            [self button:@"Import GGUF File…" key:@"model.importGGUF"], nil]];
     }
-    NSMutableArray *models=[NSMutableArray array];
-    for (NSDictionary *item in field(info,@"models"))
-        if (number(item,@"installed") && !number(item,@"companion")) [models addObject:item];
-    if ([models count]>1) {
-        NSArray *ids=[models valueForKey:@"id"];
+    NSMutableArray *installedOnly=[NSMutableArray array];
+    NSMutableArray *installedGroup=[NSMutableArray array];
+    NSMutableArray *frontStarters=[NSMutableArray array];
+    NSMutableArray *moreStarters=[NSMutableArray array];
+    NSMutableArray *companions=[NSMutableArray array];
+    for (NSDictionary *item in field(info,@"models")) {
+        if (number(item,@"companion")) {
+            [companions addObject:item];
+            continue;
+        }
+        BOOL inst=number(item,@"installed"), part=number(item,@"partial");
+        BOOL working=[text(item,@"id") isEqual:active], queued=number(item,@"queued");
+        if (inst) [installedOnly addObject:item];
+        // Without the runtime, only downloaded or partial items can be removed.
+        if (!available && !inst && !part) continue;
+        if (inst || part || working || queued) [installedGroup addObject:item];
+        else if (number(item,@"extraStarter")) [moreStarters addObject:item];
+        else [frontStarters addObject:item];
+    }
+    if ([installedOnly count]>1) {
+        NSArray *ids=[installedOnly valueForKey:@"id"];
         NSUInteger preferred=[ids indexOfObject:text(info,@"defaultModel")];
         NSPopUpButton *choice=[self choice:@"Default Local Model"
             detail:@"Used for new on-device conversations, writing tools and console plans."
                key:@"assistant.defaultModel"
-             items:[models valueForKey:@"name"] index:preferred==NSNotFound ? 0 : (int)preferred];
+             items:[installedOnly valueForKey:@"name"] index:preferred==NSNotFound ? 0 : (int)preferred];
         for (NSUInteger i=0;i<[ids count];i++) [[choice itemAtIndex:i] setRepresentedObject:[ids objectAtIndex:i]];
     }
     if ([loaded length]) {
@@ -9138,19 +9513,41 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
         LMPreferenceRow *ur=[form addRow:summary controls:[NSArray arrayWithObject:unload]];
         ur->hugControls=YES;
     }
-    NSMutableArray *companions=[NSMutableArray array];
-    for (NSDictionary *model in field(info,@"models")) {
-        if (number(model,@"companion")) {
-            [companions addObject:model];
-            continue;
+    BOOL hasStarters=([frontStarters count] || [moreStarters count]);
+    if ([installedGroup count]) {
+        if (hasStarters) [self heading:@"Installed"];
+        for (NSDictionary *model in installedGroup) {
+            hasTerms|=[text(model,@"terms") length]>0;
+            [self localModelRow:model info:info];
         }
-        // Without the software, only what is already downloaded has anything to do: it can be removed.
-        if (!available && !number(model,@"installed") && !number(model,@"partial")) continue;
-        hasTerms|=[text(model,@"terms") length]>0;
-        [self localModelRow:model info:info];
     }
-    if ([models count] && available)
-        [self help:@"Models unload automatically when idle. Optimize uses sample text or pictures and can take several minutes. Local requests wait until it finishes. Package energy includes other CPU work and may exclude graphics."];
+    if (hasStarters) {
+        if ([installedGroup count]) [self heading:@"Starter Models"];
+        for (NSDictionary *model in frontStarters) {
+            hasTerms|=[text(model,@"terms") length]>0;
+            [self localModelRow:model info:info];
+        }
+        if ([moreStarters count]) {
+            BOOL searchHitsMore=NO;
+            if (filtering && [renderedQuery length]) {
+                NSArray *qTerms=[renderedQuery componentsSeparatedByCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+                for (NSDictionary *m in moreStarters) {
+                    if (matchesSearch(qTerms,text(m,@"name"),text(m,@"detail"))) { searchHitsMore=YES; break; }
+                }
+            }
+            BOOL expandMore=showMoreStarters || searchHitsMore;
+            NSString *moreTitle=[NSString stringWithFormat:@"More starter models (%lu)",(unsigned long)[moreStarters count]];
+            [self disclosureRow:moreTitle trailing:nil key:@"model.moreStarters" expanded:expandMore];
+            if (expandMore) {
+                for (NSDictionary *model in moreStarters) {
+                    hasTerms|=[text(model,@"terms") length]>0;
+                    [self localModelRow:model info:info];
+                }
+            }
+        }
+    }
+    if ([installedOnly count] && available)
+        [self help:@"Models unload automatically when idle. New downloads test your processors automatically so replies start on the fastest one."];
     if (hasTerms)
         [self buttons:[NSArray arrayWithObject:[self button:@"Read Gemma Terms of Use…" key:@"model.terms"]]];
 
@@ -9159,15 +9556,8 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
         [self help:@"Download extra files from Hugging Face for this account. Then choose Optimize on the original model above to compare the NPU, GPU and CPU."];
         for (NSDictionary *model in companions) [self localModelRow:model info:info];
     }
-    if (![field(info,@"services") count]) return;
-    [self heading:@"Other Model Services"];
-    [self help:@"Connect a service already running on this computer. It may send messages online. Disconnecting leaves the service running."];
-    for (NSDictionary *service in field(info,@"services")) {
-        BOOL connected=number(service,@"connected");
-        NSButton *main=[self modelButton:connected ? @"Disconnect" : @"Connect" item:service secondary:NO];
-        NSButton *refresh=connected ? [self modelButton:@"Refresh" item:service secondary:YES] : nil;
-        [self modelRow:service detail:text(service,@"detail") badge:connected ? @"Connected" : @""
-                 ready:connected primary:main secondary:refresh];
+    if ([field(info,@"services") count]) {
+        [self buttons:[NSArray arrayWithObject:[self button:@"Connect Ollama or Other Local Services…" key:@"model.openConnections"]]];
     }
 }
 
@@ -9413,6 +9803,19 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
     [self buttons:[NSArray arrayWithObjects:
         [self button:@"Add Server" key:@"assistant.mcpAdd"],
         [self button:@"Import JSON from Clipboard" key:@"assistant.mcpImportClipboard"], nil]];
+
+    NSDictionary *localInfo=field(state,@"localModels");
+    if (number(localInfo,@"allowed") && [field(localInfo,@"services") count]) {
+        [self heading:@"Other Model Services"];
+        [self help:@"Connect a service already running on this computer. It may send messages online and has no desktop tools or folders. Disconnecting leaves the service running."];
+        for (NSDictionary *service in field(localInfo,@"services")) {
+            BOOL connected=number(service,@"connected");
+            NSButton *main=[self modelButton:connected ? @"Disconnect" : @"Connect" item:service secondary:NO];
+            NSButton *refresh=connected ? [self modelButton:@"Refresh" item:service secondary:YES] : nil;
+            [self modelRow:service detail:text(service,@"detail") badge:connected ? @"Connected" : @""
+                     ready:connected primary:main secondary:refresh];
+        }
+    }
 }
 - (NSString *)actionGroupForProvider:(NSDictionary *)prov {
     NSString *pid=text(prov,@"id");
@@ -9661,15 +10064,16 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
     [list publishRows:ids selected:visibleCount ? [ids objectAtIndex:selected] : nil];
     [back setTitle:filtering ? @"‹ Search results" : @"‹ All Settings"];
     if (page!=4 || !visibleCount) browsing=NO;
+    if (page!=17 || actionsTab!=2 || !visibleCount) browsingHF=NO;
     if (page!=4 || browsing || !visibleCount) { [accentPanel close]; custom=nil; }
     aboutHeroRow=nil; aboutStorageRow=nil; backupsHealthRow=nil; zoneValue=nil; formatsValue=nil; reportValue=nil; computerValue=nil;
     deviceTabsRow=nil; stickHeroRow=nil; userHeroRow=nil; userGalleryRow=nil; wallpaperHeroRow=nil; arrangementRow=nil;
     // A field belongs to one tab of Actions & AI and is gone while another tab shows.
-    acpNameField=acpCmdField=acpArgsField=mcpSrvNameField=mcpSrvCmdField=mcpSrvArgsField=assistantCustomFolderField=nil;
+    acpNameField=acpCmdField=acpArgsField=mcpSrvNameField=mcpSrvCmdField=mcpSrvArgsField=assistantCustomFolderField=hfSearchField=nil;
     [form setGrouped:YES];
     [cardRows removeAllObjects];
     [platedGroupRows removeAllObjects];
-    BOOL changed=page!=lastPage || *[self tabRef]!=lastTab || browsing!=lastBrowsing;
+    BOOL changed=page!=lastPage || *[self tabRef]!=lastTab || browsing!=lastBrowsing || browsingHF!=lastBrowsingHF;
     NSPoint priorScroll=[form visibleRect].origin;
     id focus=[[[[self window] firstResponder] retain] autorelease];
     if ([focus isKindOfClass:[NSText class]]) focus=[[[(NSText *)focus delegate] retain] autorelease];
@@ -9781,7 +10185,7 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
     BOOL backupsPageOn=visibleCount && page==22;
     if (backupsPageOn!=(lastPage==22)) [self send:@"backups.pageActive" value:[NSNumber numberWithBool:backupsPageOn]];
     [self syncFolioTry];
-    lastPage=visibleCount ? page : -1; lastTab=*[self tabRef]; lastBrowsing=browsing;
+    lastPage=visibleCount ? page : -1; lastTab=*[self tabRef]; lastBrowsing=browsing; lastBrowsingHF=browsingHF;
     // State arrives without an input event. Tell the accessibility bridge the controls changed.
     [[self window] update];
 }

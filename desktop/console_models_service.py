@@ -48,13 +48,16 @@ def _snapshot(desktop):
     if trial.get('running') and not trial.get('stopping'):
         offer('job', 'stop', trial['id'])
     for key, fingerprint in state['installed'].items():
-        spec = models.CATALOG[key]
-        loaded = live['loaded'] == key + '.gguf'
+        spec = models.get_model(key)
+        if spec is None:
+            continue
+        primary = models._primary_file(key, spec)
+        loaded = live['loaded'] == primary.name
         reply['models'].append(dict(id=key, name=spec.name, size=f'{spec.total_size / 1e9:.2f} GB',
                                     default=key == state['default'], loaded=loaded,
                                     vision=models.supports_vision(key), tools=spec.tools,
                                     context=models.context('local', key),
-                                    processors=runtime.processors(models._file(key))))
+                                    processors=runtime.processors(primary)))
         if key != state['default']:
             offer(key, 'default', fingerprint, state['default'])
         if state['busy']:

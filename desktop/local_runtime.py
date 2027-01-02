@@ -215,7 +215,7 @@ def _measurement(name):
     return cache/'lumenstep/inference'/sha256(repr(signature).encode()).hexdigest()
 
 
-def _command(path, directory, device, projector=None, context=CONTEXT):
+def _command(path, directory, device, projector=None, context=CONTEXT, shards=()):
     args = ['/usr/bin/nice', '-n', '15', '/usr/bin/bwrap', '--unshare-all',
             '--die-with-parent', '--cap-drop', 'ALL',
             '--ro-bind', '/usr/lib', '/usr/lib', '--symlink', 'usr/lib', '/lib',
@@ -246,11 +246,18 @@ def _command(path, directory, device, projector=None, context=CONTEXT):
         args.extend(['--setenv', 'OCL_ICD_VENDORS', str(backends._ARM_LIB/'libOpenCL_adreno.so.1')])
     if device.fastflow:
         return args + ryzen.sandbox(path, device.runtime)
-    args.extend(['--ro-bind', str(device.runtime), '/runtime', '--ro-bind', str(path), '/model.gguf'])
+    args.extend(['--ro-bind', str(device.runtime), '/runtime'])
+    if shards and len(shards) > 1:
+        for shard in shards:
+            args.extend(['--ro-bind', str(shard), f'/models/{shard.name}'])
+        model_arg = f'/models/{shards[0].name}'
+    else:
+        args.extend(['--ro-bind', str(path), '/model.gguf'])
+        model_arg = '/model.gguf'
     if projector:
         args.extend(['--ro-bind', str(projector), '/projector.gguf'])
     threads = str(max(1, min(6, len(os.sched_getaffinity(0)) // 2)))
-    args.extend(['/runtime/' + backends.SERVER, '--model', '/model.gguf', '--host', '/ipc/ai.sock',
+    args.extend(['/runtime/' + backends.SERVER, '--model', model_arg, '--host', '/ipc/ai.sock',
                  '--offline', '--no-ui', '--jinja', '--parallel', '1', '--ctx-size', str(context),
                  '--cache-ram', '0', '--no-context-shift', '--reasoning', 'off',
                  '--threads', threads, '--threads-batch', threads, '--threads-http', '2'])
@@ -429,9 +436,10 @@ class _Offload:
 
 
 class _Worker:
-    def __init__(self, path, device, cancelled, projector=None, window=Window()):
+    def __init__(self, path, device, cancelled, projector=None, window=Window(), shards=()):
         self.window = window
         self.projector = projector
+        self.shards = tuple(shards or ())
         self.path, self.device = path, device
         self.proof = _Offload(device.backend) if device.backend in _OFFLOAD else None
         self.pid = None
@@ -455,7 +463,7 @@ class _Worker:
     def _watch(self):
         try:
             process = subprocess.Popen(_command(self.path, self.directory.name, self.device, self.projector,
-                                                self.window.tokens),
+                                                self.window.tokens, self.shards),
                                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                        stderr=subprocess.PIPE if self.proof else subprocess.DEVNULL,
                                        start_new_session=True,
@@ -665,15 +673,19 @@ def _turn(path, cancelled, expected=None, *, projector=None):
         _gate.release()
 
 
-def _weights_mib(path, projector):
-    return (path.stat().st_size + (projector.stat().st_size if projector else 0)) // _MIB
+def _weights_mib(path, projector, shards=()):
+    if shards and len(shards) > 1:
+        total = sum(s.stat().st_size for s in shards)
+    else:
+        total = path.stat().st_size
+    return (total + (projector.stat().st_size if projector else 0)) // _MIB
 
 
-def _start(path, device, cancelled, projector, window):
+def _start(path, device, cancelled, projector, window, shards=()):
     global _worker
     _drop()
     _check(cancelled)
-    need = _weights_mib(path, projector) + window.spare_mib
+    need = _weights_mib(path, projector, shards) + window.spare_mib
     # The system takes a moment to reclaim the memory of a large model that just stopped.
     deadline = _reclaiming + 3
     while (free := _free_ram()) is not None and free < need and time.monotonic() < deadline:
@@ -685,7 +697,7 @@ def _start(path, device, cancelled, projector, window):
         size = sum(entry[1] for entry in ryzen.BUNDLES[path.stem][2])
         if free < size // _MIB + 1024:
             return False
-    _worker = _Worker(path, device, cancelled, projector, window)
+    _worker = _Worker(path, device, cancelled, projector, window, shards=shards)
     if _worker.ready():
         return True
     _drop()
@@ -693,7 +705,7 @@ def _start(path, device, cancelled, projector, window):
     return False
 
 
-def _prepare(model_path, cancelled, grammar=None, *, projector=None, window=Window()):
+def _prepare(model_path, cancelled, grammar=None, *, projector=None, window=Window(), shards=()):
     # Re-evaluate even a warm worker, after waiting for the preceding turn.
     devices = _devices(model_path)
     profile = _profile(model_path, devices, projector, window)
@@ -701,7 +713,7 @@ def _prepare(model_path, cancelled, grammar=None, *, projector=None, window=Wind
     free = _free_ram()
     choices = policy.candidates(devices, rows, policy.preference(model_path.parent),
                                 on_ac=_idle == _AC, saver=_idle == 0,
-                                pressure=free is not None and free < _weights_mib(model_path, projector) + window.spare_mib + 512,
+                                pressure=free is not None and free < _weights_mib(model_path, projector, shards) + window.spare_mib + 512,
                                 grammar=grammar)
     # Keep a warm fallback while the order is unchanged. A broken driver
     # must not make every turn wait through the same startup timeout.
@@ -713,7 +725,7 @@ def _prepare(model_path, cancelled, grammar=None, *, projector=None, window=Wind
             if warm and _worker.device == device:
                 break
             warm = False
-            if _start(model_path, device, cancelled, projector, window):
+            if _start(model_path, device, cancelled, projector, window, shards=shards):
                 break
         else:
             raise RuntimeError('The model could not be started. Restart the computer and try again, or choose a smaller model.')
@@ -721,11 +733,11 @@ def _prepare(model_path, cancelled, grammar=None, *, projector=None, window=Wind
         _worker.fallback = f'{choices[0].label} unavailable' if device != choices[0] else ''
 
 
-def exercise(path, expected, benchmark, cancelled, *, projector=None, window=Window()):
+def exercise(path, expected, benchmark, cancelled, *, projector=None, window=Window(), shards=()):
     """Warm an empty slot or measure a single synthetic request on the reviewed worker."""
     with _turn(path, cancelled, expected, projector=projector):
         if not expected:
-            _prepare(path, cancelled, projector=projector, window=window)
+            _prepare(path, cancelled, projector=projector, window=window, shards=shards)
         _check(cancelled)
         if not benchmark:
             return _worker.device.label
@@ -739,10 +751,10 @@ def exercise(path, expected, benchmark, cancelled, *, projector=None, window=Win
         return f"{_worker.device.label} · {len(answer)} characters in {_worker.stats['total']:.2f} s"
 
 
-def generate(model_path, messages, on_text, cancelled, *, grammar=None, projector=None, limit=1024, window=Window()):
+def generate(model_path, messages, on_text, cancelled, *, grammar=None, projector=None, limit=1024, window=Window(), shards=()):
     need_llama = bool(grammar or getattr(_tools, 'session', None))
     with _turn(model_path, cancelled, projector=projector):
-        _prepare(model_path, cancelled, need_llama, projector=projector, window=window)
+        _prepare(model_path, cancelled, need_llama, projector=projector, window=window, shards=shards)
         _worker.deadline = time.monotonic() + max(300 * window.tokens // CONTEXT, limit // 8)
         _worker.cancelled = cancelled
         while True:
@@ -786,11 +798,11 @@ def _vision_sample(color):
     return image_content(out.getvalue(), 'What color is the circle? Give just the color.')
 
 
-def _trial(path, device, cancelled, projector, window):
+def _trial(path, device, cancelled, projector, window, shards=()):
     """Time one fresh launch and two uncached completions on the same worker."""
     before = local_metrics.energy()
     start = time.monotonic()
-    if not _start(path, device, cancelled, projector, window):
+    if not _start(path, device, cancelled, projector, window, shards=shards):
         return {}
     row = dict(startup=time.monotonic() - start)
     for phase in ('cold', 'warm'):
@@ -816,7 +828,30 @@ def _trial(path, device, cancelled, projector, window):
     return row
 
 
-def optimize(path, progress, cancelled, *, projector=None, window=Window()):
+def supports_tools_probe(path, *, projector=None, window=Window(), shards=(), cancelled=lambda: False):
+    """Send a tiny synthetic request with one tool schema to catch template rejections."""
+    probe_tools = [dict(type='function', function=dict(
+        name='echo_ping',
+        description='Test tool availability.',
+        parameters=dict(type='object', properties=dict(text=dict(type='string'))),
+    ))]
+    try:
+        with _turn(path, cancelled, projector=projector):
+            _prepare(path, cancelled, grammar=True, projector=projector, window=window, shards=shards)
+            _worker.deadline = time.monotonic() + 30
+            _worker.cancelled = cancelled
+            with tool_session(probe_tools):
+                _worker.complete([dict(role='user', content='Say OK.')], lambda _: None, limit=8)
+        return True
+    except RuntimeError as exc:
+        if 'could not answer' in str(exc):
+            return False
+        return True
+    except (OSError, HTTPException, ValueError):
+        return True
+
+
+def optimize(path, progress, cancelled, *, projector=None, window=Window(), shards=()):
     """Compare synthetic requests sequentially, never a user's draft."""
     with _turn(path, cancelled, projector=projector):
         _drop()
@@ -826,7 +861,7 @@ def optimize(path, progress, cancelled, *, projector=None, window=Window()):
         for index, device in enumerate(devices):
             progress(index / len(devices))
             try:
-                rows[device.id] = _trial(path, device, cancelled, projector, window)
+                rows[device.id] = _trial(path, device, cancelled, projector, window, shards=shards)
             except (OSError, HTTPException, RuntimeError, ValueError):
                 _check(cancelled)
                 rows[device.id] = {}

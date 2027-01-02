@@ -1705,12 +1705,13 @@ class ActionsBroker:
         import local_models
         if not local_models.local_runtime.status().get('available'):
             return None
-        models = [key for key in local_models.CATALOG if local_models._installed(key)]
+        catalog = local_models.all_models()
+        models = [key for key in catalog if local_models._installed(key)]
         if not models:
             return None
         preferred = local_models._default()
         model = preferred if preferred in models else models[0]
-        label = local_models.CATALOG[model].name
+        label = catalog[model].name
         return dict(provider_id='local', provider_name='On This Device', model=model,
                     model_label=label, effort='', location='local',
                     badge=f'On This Device · {label}', destination='On This Device')

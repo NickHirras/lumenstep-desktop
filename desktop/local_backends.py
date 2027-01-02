@@ -125,23 +125,71 @@ def nvidia():
     return any(_read(_DRM / node.name / 'device/vendor') == '0x10de' for node in _DRI.glob('renderD[0-9]*'))
 
 
+def _intel_or_amd_vram(sys: Path) -> int:
+    for name in ('mem_info_vram_total', 'local_memory_total_bytes'):
+        raw = _read(sys / name)
+        if raw.isdecimal():
+            return int(raw)
+    # Some Intel discrete drivers expose local memory through gt0/addr_range.
+    raw = _read(sys / 'gt/gt0/addr_range')
+    if raw.isdecimal():
+        return int(raw)
+    return 0
+
+
 def graphics_memory():
-    """Bytes on the largest AMD card. Built-in graphics report only the small part set aside for them."""
-    sizes = (_read(_DRM / node.name / 'device/mem_info_vram_total') for node in _DRI.glob('renderD[0-9]*'))
-    return max((int(size) for size in sizes if size.isdecimal()), default=0)
+    """Bytes on the largest AMD or Intel discrete card reporting dedicated VRAM."""
+    sizes = (_intel_or_amd_vram(_DRM / node.name / 'device') for node in _DRI.glob('renderD[0-9]*'))
+    return max(sizes, default=0)
 
 
 def vulkan(runtime, model_path):
-    """Try devices reporting more dedicated memory first, one render node per sandbox."""
+    """Order Vulkan render nodes for the given model, one node per sandbox.
+
+    Dedicated VRAM is preferred when it fits the model. On hybrid laptops where
+    a small discrete card cannot hold a large model, prefer an integrated GPU
+    using main memory before the undersized card when RAM has headroom.
+    """
     nodes = []
     for node in _DRI.glob('renderD[0-9]*'):
         sys = _DRM / node.name / 'device'
-        memory = _read(sys / 'mem_info_vram_total')
-        nodes.append((int(memory) if memory.isdecimal() else 0, node, sys))
+        memory = _intel_or_amd_vram(sys)
+        nodes.append((memory, node, sys))
     if not nodes:
         return
+    try:
+        model_size = model_path.stat().st_size if model_path and model_path.is_file() else 0
+    except OSError:
+        model_size = 0
+    try:
+        ram = os.sysconf('SC_PHYS_PAGES') * os.sysconf('SC_PAGE_SIZE')
+    except (OSError, ValueError):
+        ram = 0
+    fit_needed = model_size + (1024 << 20) if model_size else 0
+    ram_ok = bool(model_size and ram >= model_size + (2048 << 20))
+
+    def _is_shared(sys_path):
+        vendor = _read(sys_path / 'vendor')
+        if vendor == '0x1002':
+            return not (sys_path / 'mem_info_vram_vendor').exists()
+        if vendor == '0x8086':
+            return sys_path.resolve().name.startswith('0000:00:')
+        return not vendor
+
+    def _sort_key(item):
+        memory, node, sys_path = item
+        if model_size:
+            shared = _is_shared(sys_path)
+            fits_vram = memory >= fit_needed
+            if fits_vram:
+                return (2, memory, node.name)
+            if shared and ram_ok:
+                return (1, memory, node.name)
+            return (0, memory, node.name)
+        return (0, memory, node.name)
+
     drivers = tuple(str(stamp(lib)) for lib in sorted(Path('/usr/lib').glob('*-linux-gnu/libvulkan*.so*')))
-    for memory, node, sys in sorted(nodes, reverse=True):
+    for memory, node, sys in sorted(nodes, key=_sort_key, reverse=True):
         cards = (sys / 'drm').glob('card[0-9]*')
         number = next((card.name[4:] for card in cards if card.name[4:].isdigit()), None)
         label = f'GPU {number} · Vulkan' if number else f'Vulkan · {node.name}'

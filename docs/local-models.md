@@ -2,9 +2,9 @@
 
 Assistant works with the AI subscription you already have, through its official command-line agent, or with a model that runs entirely **On This Device**. This page covers the second kind. You can use both, in separate conversations.
 
-In a personal LumenStep session, open **System Settings → Actions & AI → On-Device Models**. Choose **Download** beside a model:
+In a personal LumenStep session, open **System Settings → Actions & AI → On This Device** (or search **On-Device Models**). The page separates **Installed** models from **Starter Models** (folding extra curated options under **More starter models**), lets you queue multiple downloads, and adds **Browse Hugging Face…** and **Import GGUF File…** for any conversational GGUF architecture supported by the installed runtime:
 
-| Model | Download | Terms |
+| Starter model | Download | Terms |
 | --- | --- | --- |
 | Qwen 3 · 0.6B | 0.6 GB | Apache 2.0 |
 | Qwen 3 · 1.7B | 1.8 GB | Apache 2.0 |
@@ -15,7 +15,9 @@ In a personal LumenStep session, open **System Settings → Actions & AI → On-
 | [Gemma 4 · 26B A4B](https://huggingface.co/ggml-org/gemma-4-26B-A4B-it-GGUF) | 15.4 GB including the image projector | Apache 2.0 |
 | [SmolVLM · 500M (vision)](https://huggingface.co/ggml-org/SmolVLM-500M-Instruct-GGUF) | 0.55 GB including the image projector | Apache 2.0 |
 
-A smaller model downloads faster and uses less memory. A larger one usually gives better answers. **Gemma 4 · 26B A4B** is for computers with 32 GB of memory. It reads only about 4B of its weights for each word, so where memory is fast it answers nearly as quickly as a 4B model. Settings [recommends it](#when-the-26b-is-recommended) only on a computer that shows it can keep up. **Gemma 4 · 12B** fits in 16 GB and answers more slowly. Settings shows progress and can resume an interrupted transfer. Closing Settings leaves the job in Live Activities.
+A smaller model downloads faster and uses less memory. A larger one usually gives better answers. **Gemma 4 · 26B A4B** is for computers with 32 GB of memory. It reads only about 4B of its weights for each word, so where memory is fast it answers nearly as quickly as a 4B model. Settings estimates memory and speed from each GGUF header (including MoE active weights and KV-cache cost) and [recommends the 26B](#when-the-26b-is-recommended) only on a computer that shows it can keep up. New downloads test available processors automatically on multi-processor machines or models over 5 GB; **Open in Assistant** becomes the primary button once measured, with raw per-processor timings tucked under **Processor details**. Context windows scale automatically with installed memory up to 64K tokens on high-RAM systems.
+
+**Browse Hugging Face…** searches conversational GGUF repositories compatible with the installed `llama.cpp` architecture list (or resolves a pasted `owner/repo` / `https://huggingface.co/...` link directly), filters by **Fits This Computer**, **Vision**, **Tools**, or **All Compatible**, groups quantizations (and multi-part split shards plus `mmproj` vision projectors) behind a single **Quantization** menu, pins exact commit SHAs and LFS SHA-256 digests, and probes the first 16 KiB of the GGUF header before download to estimate memory, predicted speed, and context length. **Import GGUF File…** validates and copies a local `.gguf` file (plus unambiguous matching shards or `mmproj` projector in the same folder) into `$XDG_DATA_HOME/lumenstep/models` with mode `0600`. Custom and imported models are recorded in `custom.json` and run inside the same offline Bubblewrap sandbox.
 
 Press **Super+A**, open a new conversation, choose **On This Device** and check the model beside it. Try “Write a two-sentence invitation to a picnic.” After the download, these requests work offline. To use this provider for new conversations and writing tools, change **Default Assistant** in Settings. When several models are installed, **Default Local Model** picks one for new work. Older conversations keep their model.
 
@@ -245,7 +247,7 @@ The shell starts `llama-server --offline` in a Bubblewrap sandbox (`bwrap --unsh
 
 The model runs offline, but a tool can still act on the desktop once you approve it. Read an approval as you would for any other agent.
 
-**Other Model Services** connects to an existing Ollama, Gemma 3 snap or Qwen 3 snap on the standard loopback ports 11434, 8328 and 8338. Connect only to services you trust. They can forward prompts online and manage their own memory, so they get no desktop tools or folders, and Summarize in Mail and Reader never uses them. Choose **Refresh** to update the list of models. Disconnecting leaves the service running.
+**Other Model Services** lives under **System Settings → Actions & AI → Connections** (linked from the bottom of **On This Device**) and connects to an existing Ollama, Gemma 3 snap or Qwen 3 snap on the standard loopback ports 11434, 8328 and 8338. Connect only to services you trust. They can forward prompts online and manage their own memory, so they get no desktop tools or folders, and Summarize in Mail and Reader never uses them. Choose **Refresh** to update the list of models. Disconnecting leaves the service running.
 
 ## Extending the local runtime
 

@@ -20,7 +20,7 @@ LumenStep offers subscription agents, optional [on-device models](../local-model
 
 ## On-device models
 
-Offer installation only in a personal session. Name the model, publisher, terms, download size and destination before a transfer. Keep downloads explicit and resumable. Show progress and Stop in Live Activities. Loading a model requires a request or an explicit optimization. Keep the desktop usable without a model or connection.
+Offer installation only in a personal session. Name the model, publisher, terms, download size and destination before a transfer. Keep downloads explicit, queueable and resumable. Show progress and Stop in Live Activities. Loading a model requires a request or an explicit optimization. Keep the desktop usable without a model or connection. Separate **Installed** models from **Starter Models** and tuck per-processor benchmark tables under **Processor details**; **Browse Hugging Face…** filters results by the installed runtime's supported GGUF architectures, pins immutable commit SHAs and LFS SHA-256 digests, and previews memory, predicted speed and context length from the GGUF header before downloading. **Other Model Services** belongs under **Connections**, never mixed among offline downloads.
 
 Label managed inference **On This Device**. External loopback services may send prompts online and must remain distinct. Bind each send to the reviewed provider and model. Starting a new conversation is required to cross that boundary after sending. Never change provider on failure. Preserve the draft and attachments on rejection unless the user has already started a new draft.
 

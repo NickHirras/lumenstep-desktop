@@ -42,10 +42,21 @@ class Model(Artifact):
     context_mib: int = 0  # memory for each 1,024 tokens of context. 0 keeps the smallest window.
     longest: int = local_runtime.CONTEXT  # more than this takes too long to read before an answer starts
     tools: bool = True  # can use desktop tools and folders
+    active_size: int = 0  # bytes read per token (MoE models read far less than total weights)
+    architecture: str = ''
+    publisher: str = ''
+    license_name: str = ''
+    origin: str = 'catalog'  # 'catalog', 'huggingface', or 'imported'
+    parts: tuple[Artifact, ...] = ()
 
     @property
     def total_size(self):
-        return self.size + (self.projector.size if self.projector else 0)
+        weights = sum(part.size for part in self.parts) if self.parts else self.size
+        return weights + (self.projector.size if self.projector else 0)
+
+    @property
+    def effective_active_size(self):
+        return self.active_size or (sum(part.size for part in self.parts) if self.parts else self.size)
 
 
 # Pinned Hugging Face commit, LFS object size and SHA-256. Never run code from a repository.
@@ -82,7 +93,7 @@ CATALOG = {
         14618145824, 'd208665ab1cd3a69f7a9a4bc59430e8448c8093d9b06334f566ac59d6d504a03',
         projector=Artifact('Gemma 4 · 26B A4B image projector', _GEMMA4_26B + 'mmproj-gemma-4-26B-A4B-it-Q8_0.gguf',
                            806408320, 'cc4e855736da450bf1e162d8cccfe0ad685727d0c9e04ef7dd8d884f3121039b'),
-        context_mib=40, longest=16384),
+        context_mib=40, longest=16384, active_size=2_380_000_000),
     'smolvlm-500m': Model('SmolVLM · 500M (vision)',
         _SMOLVLM + 'SmolVLM-500M-Instruct-Q8_0.gguf',
         436806912, '9d4612de6a42214499e301494a3ecc2be0abdd9de44e663bda63f1152fad1bf4',
@@ -106,8 +117,15 @@ _connecting = set()
 _in_use = {}
 _verified = {}
 _trial = {}
+_queued: list[str] = []
 TRIAL_SECONDS = 60
 _TEST_ABOVE = 5_000_000_000  # bytes. A larger model is tested as soon as it is downloaded.
+_PREDICTED_FAST = 18.0  # tokens/s estimate required to recommend a large model before Optimize
+_FRONT_STARTERS = ('qwen3-4b', 'gemma4-26b', 'qwen3-0.6b', 'smolvlm-500m')
+_MAX_CUSTOM_BYTES = 524288
+_MAX_CUSTOM_MODELS = 64
+_SAFE_DIGEST = re.compile(r'^[0-9a-f]{64}$')
+_CUSTOM_ID = re.compile(r'^[a-z0-9][a-z0-9._-]{0,127}$')
 
 
 def _root():
@@ -130,8 +148,118 @@ def _file(key):
     return _root() / (key + '.gguf')
 
 
+def _shard_path(key: str, index: int) -> Path:
+    return _root() / f'{key}-part{index:02d}.gguf'
+
+
+def _custom_path() -> Path:
+    return _root() / 'custom.json'
+
+
+def _artifact_from_dict(raw) -> Artifact | None:
+    if not isinstance(raw, dict):
+        return None
+    name, source, size, digest = raw.get('name'), raw.get('source'), raw.get('size'), raw.get('digest')
+    if (not isinstance(name, str) or not isinstance(source, str)
+            or type(size) is not int or size <= 0
+            or not isinstance(digest, str) or not _SAFE_DIGEST.match(digest)):
+        return None
+    return Artifact(name=name[:160], source=source[:512], size=size, digest=digest)
+
+
+def _artifact_to_dict(item: Artifact) -> dict:
+    return dict(name=item.name, source=item.source, size=item.size, digest=item.digest)
+
+
+def _custom_models() -> dict[str, Model]:
+    path = _custom_path()
+    try:
+        info = _fingerprint(path)
+        if not info or info[0] > _MAX_CUSTOM_BYTES:
+            return {}
+        data = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    out = {}
+    for key, raw in list(data.items())[:_MAX_CUSTOM_MODELS]:
+        if key in CATALOG or not isinstance(key, str) or not _CUSTOM_ID.match(key) or not isinstance(raw, dict):
+            continue
+        base = _artifact_from_dict(raw)
+        if base is None:
+            continue
+        proj = _artifact_from_dict(raw['projector']) if raw.get('projector') else None
+        parts_list = []
+        for entry in raw.get('parts') or ():
+            part = _artifact_from_dict(entry)
+            if part is None:
+                parts_list = []
+                break
+            parts_list.append(part)
+        origin = raw.get('origin') if raw.get('origin') in ('huggingface', 'imported') else 'huggingface'
+        ctx_mib = raw.get('context_mib') if type(raw.get('context_mib')) is int and 0 <= raw['context_mib'] <= 4096 else 0
+        longest = raw.get('longest') if type(raw.get('longest')) is int and raw['longest'] >= local_runtime.CONTEXT else local_runtime.CONTEXT
+        active_size = raw.get('active_size') if type(raw.get('active_size')) is int and raw['active_size'] >= 0 else 0
+        out[key] = Model(
+            name=base.name, source=base.source, size=base.size, digest=base.digest,
+            terms=str(raw.get('terms') or '')[:512],
+            projector=proj,
+            context_mib=ctx_mib,
+            longest=longest,
+            tools=bool(raw.get('tools', True)),
+            active_size=active_size,
+            architecture=str(raw.get('architecture') or '')[:64],
+            publisher=str(raw.get('publisher') or '')[:120],
+            license_name=str(raw.get('license_name') or '')[:120],
+            origin=origin,
+            parts=tuple(parts_list),
+        )
+    return out
+
+
+def _save_custom_models(entries: dict[str, Model]) -> None:
+    payload = {}
+    for key, spec in entries.items():
+        if key in CATALOG:
+            continue
+        row = dict(
+            **_artifact_to_dict(spec),
+            terms=spec.terms,
+            projector=_artifact_to_dict(spec.projector) if spec.projector else None,
+            context_mib=spec.context_mib,
+            longest=spec.longest,
+            tools=spec.tools,
+            active_size=spec.active_size,
+            architecture=spec.architecture,
+            publisher=spec.publisher,
+            license_name=spec.license_name,
+            origin=spec.origin,
+            parts=[_artifact_to_dict(p) for p in spec.parts],
+        )
+        payload[key] = row
+    policy.save(_custom_path(), json.dumps(payload))
+
+
+def all_models() -> dict[str, Model]:
+    """Return built-in starter models merged with user-added Hugging Face and imported models."""
+    custom = _custom_models()
+    if not custom:
+        return dict(CATALOG)
+    merged = dict(CATALOG)
+    for key, spec in custom.items():
+        merged.setdefault(key, spec)
+    return merged
+
+
+def get_model(key: str) -> Model | None:
+    if key in CATALOG:
+        return CATALOG[key]
+    return _custom_models().get(key)
+
+
 def supports_vision(model: str) -> bool:
-    spec = CATALOG.get(model)
+    spec = get_model(model)
     return spec is not None and spec.projector is not None
 
 
@@ -141,37 +269,65 @@ def _projector(key: str) -> Path:
     return _file(key + '-mmproj')
 
 
+def _weight_files(key: str, spec: Model | None = None):
+    spec = spec or get_model(key)
+    if spec is None:
+        return
+    if spec.parts and len(spec.parts) > 1:
+        for idx, part in enumerate(spec.parts, 1):
+            yield _shard_path(key, idx), part
+    else:
+        yield _file(key), spec
+
+
 def _files(key):
-    spec = CATALOG[key]
-    yield _file(key), spec
+    spec = get_model(key)
+    if spec is None:
+        raise KeyError(key)
+    yield from _weight_files(key, spec)
     if spec.projector is not None:
         yield _projector(key), spec.projector
 
 
-def _window(key):
-    """The longest context that leaves this computer 6 GiB beside the model.
+def _primary_file(key: str, spec: Model | None = None) -> Path:
+    spec = spec or get_model(key)
+    if spec and spec.parts and len(spec.parts) > 1:
+        return _shard_path(key, 1)
+    return _file(key)
 
-    It follows installed memory, so a conversation keeps its length while other apps come and go.
+
+def _window(key):
+    """The longest context that leaves headroom beside the model.
+
+    Follows installed memory so a conversation keeps its length while other apps come and go.
     """
-    spec = CATALOG[key]
+    spec = get_model(key)
+    if spec is None:
+        return local_runtime.Window()
     ram, _ = _capacity()
-    for tokens in (16384, 8192):
+    os_headroom = (8 << 30) if ram >= (48 << 30) else (6 << 30)
+    tiers = (65536, 32768, 16384, 8192)
+    primary = _primary_file(key, spec)
+    for tokens in tiers:
         spare = local_runtime.SPARE_MIB + spec.context_mib * (tokens - local_runtime.CONTEXT) // 1024
-        if (spec.context_mib and tokens <= spec.longest and ram >= spec.total_size + (spare << 20) + (6 << 30)
-                and not local_runtime.fixed_context(_file(key))):
+        if (spec.context_mib and tokens <= spec.longest and ram >= spec.total_size + (spare << 20) + os_headroom
+                and not local_runtime.fixed_context(primary)):
             return local_runtime.Window(tokens, spare)
     return local_runtime.Window()
 
 
 def context(provider, model):
     """Tokens for a request and its answer. A connected service may have no more than the smallest window."""
-    return _window(model).tokens if provider == 'local' and model in CATALOG else local_runtime.CONTEXT
+    return _window(model).tokens if provider == 'local' and get_model(model) is not None else local_runtime.CONTEXT
 
 
 def _runtime_options(key):
+    spec = get_model(key)
     options = {'window': window} if (window := _window(key)) != local_runtime.Window() else {}
     if supports_vision(key):
         options['projector'] = _projector(key)
+    if spec and spec.parts and len(spec.parts) > 1:
+        options['shards'] = tuple(_shard_path(key, idx) for idx in range(1, len(spec.parts) + 1))
     return options
 
 
@@ -208,7 +364,10 @@ def _companion(item):
 
 def _title(item):
     base = _companion(item)
-    return 'Ryzen AI · ' + CATALOG[base].name if base else CATALOG[item].name
+    if base:
+        return 'Ryzen AI · ' + CATALOG[base].name
+    spec = get_model(item)
+    return spec.name if spec else item
 
 
 def _companion_row(key, installed):
@@ -245,9 +404,12 @@ _measuring = False
 
 def _speed(key, **options):
     """Tokens a second measured by Optimize on this computer, or 0."""
-    if 'LUMEN_PERSONAL' not in os.environ or key not in CATALOG or not _installed(key):
+    if 'LUMEN_PERSONAL' not in os.environ:
         return 0
-    return local_runtime.speed(_file(key), **_runtime_options(key), **options)
+    spec = get_model(key)
+    if spec is None or not _installed(key):
+        return 0
+    return local_runtime.speed(_primary_file(key, spec), **_runtime_options(key), **options)
 
 
 def _large_enough(ram, threads):
@@ -255,11 +417,42 @@ def _large_enough(ram, threads):
     return ram >= gib << 30 and threads >= cores
 
 
+def estimate_fit(spec: Model, *, ram: int, threads: int, spare_mib: int = local_runtime.SPARE_MIB,
+                 speed: float = 0, mem_bw: float = 0, vram: int = 0, peer_tps: float = 0,
+                 peer_active_bytes: int = 0) -> dict:
+    """Physics-based memory and speed fit estimate for any dense or MoE model."""
+    size = spec.total_size
+    need = size + (spare_mib << 20)
+    fits_ram = ram >= need + (1 << 30)
+    fits_vram = vram >= need
+    active_gb = max(0.2, spec.effective_active_size / 1e9)
+    predicted_tps = 0.0
+    if fits_vram:
+        predicted_tps = 30.0
+    else:
+        if mem_bw > 0:
+            predicted_tps = max(predicted_tps, (mem_bw * 0.55) / active_gb)
+        if peer_tps > 0 and peer_active_bytes > 0:
+            predicted_tps = max(predicted_tps, peer_tps * ((peer_active_bytes / 1e9) / active_gb))
+    quick = bool(speed >= SLOW) if speed else bool(fits_vram or predicted_tps >= _PREDICTED_FAST or size <= _TEST_ABOVE)
+    return dict(need=need, fits_ram=fits_ram, fits_vram=fits_vram, predicted_tps=predicted_tps, quick=quick)
+
+
 def _expect_quick_large():
     """Whether something shows that the large model will be quick here. Without it, do not recommend 15 GB."""
     spec = CATALOG[_LARGE]
-    return (_speed(_PEER, main_memory=True) >= _PEER_SPEED or local_runtime.memory_speed() >= _FAST_MEMORY
-            or local_runtime.graphics_memory() >= spec.size + (_window(_LARGE).spare_mib << 20))
+    peer_spec = CATALOG.get(_PEER)
+    info = estimate_fit(
+        spec,
+        ram=_capacity()[0],
+        threads=_capacity()[1],
+        spare_mib=_window(_LARGE).spare_mib,
+        mem_bw=local_runtime.memory_speed(),
+        vram=local_runtime.graphics_memory(),
+        peer_tps=_speed(_PEER, main_memory=True) if peer_spec else 0,
+        peer_active_bytes=peer_spec.effective_active_size if peer_spec else 0,
+    )
+    return info['quick']
 
 
 def _suitable():
@@ -328,17 +521,46 @@ def _guidance(spec, preferred, ram, threads, spare_mib=local_runtime.SPARE_MIB, 
     return dict(fit=fit, guidance=f'{memory} {detail}', recommended=fit == 'Recommended')
 
 
+def _capabilities(spec: Model) -> str:
+    if spec.projector and spec.tools:
+        return 'Text, images & tools'
+    if spec.projector:
+        return 'Pictures & text'
+    if spec.tools:
+        return 'Text & tools'
+    return 'Chat only'
+
+
+def _top_speed(benchmarks: list[str]) -> str:
+    best_tps = -1.0
+    best_label = ''
+    for line in benchmarks or ():
+        if not isinstance(line, str) or 'Test failed' in line:
+            continue
+        match = re.search(r'Speed ([0-9.]+) tokens/s', line)
+        label = line.split(' · ', 1)[0].strip()
+        if match:
+            tps = float(match.group(1))
+            if tps > best_tps:
+                best_tps = tps
+                best_label = label
+    if best_tps >= 0 and best_label:
+        return f'{best_tps:.0f} tokens/s on {best_label}'
+    return ''
+
+
 def _default():
+    models = all_models()
     path = _root() / 'preferred'
     try:
         info = _fingerprint(path)
         if info and info[0] <= 128:
             preferred = path.read_text().strip()
-            if preferred in CATALOG and _installed(preferred):
+            if preferred in models and _installed(preferred):
                 return preferred
     except (OSError, ValueError):
         pass
-    return next((k for k in (*_suitable(), *CATALOG) if k in CATALOG and _installed(k)), '')
+    return next((k for k in (*_suitable(), *models) if k in models and _installed(k)), '')
 
 
 def _valid_id(name):
@@ -375,8 +597,8 @@ def monitor(instance=None):
             return {'unloaded': True}
         runtime = local_runtime.status(resources=True)
         fields = ('ram_mib', 'vram_mib', 'tokens_per_second', 'requests', 'last_used', 'fallback')
-        for key, spec in CATALOG.items():
-            if runtime.get('loaded') == key + '.gguf' and runtime.get('instance'):
+        for key, spec in all_models().items():
+            if runtime.get('loaded') == _primary_file(key, spec).name and runtime.get('instance'):
                 return dict(name=spec.name, device=runtime['device'], busy=bool(runtime['busy'] or _in_use),
                             remaining=runtime['remaining'], instance=runtime['instance'],
                             **{k: runtime[k] for k in fields if k in runtime})
@@ -387,13 +609,27 @@ def performance():
     return policy.preference(_root()) if 'LUMEN_PERSONAL' in os.environ else 'automatic'
 
 
+def _starter_ids(recommended: str) -> set[str]:
+    picks = [recommended] if recommended in CATALOG else []
+    for key in _FRONT_STARTERS:
+        if key in CATALOG and key not in picks:
+            picks.append(key)
+        if len(picks) >= 4:
+            break
+    return set(picks)
+
+
 def snapshot():
     allowed = 'LUMEN_PERSONAL' in os.environ
     runtime = local_runtime.status() if allowed else {}
     recommended = _recommendation()
     capacity = _capacity()
+    starters = _starter_ids(recommended)
+    catalog_all = all_models()
     models = []
-    for key, spec in CATALOG.items():
+    with _lock:
+        queued_set = set(_queued)
+    for key, spec in catalog_all.items():
         installed = allowed and _installed(key)
         partial = False
         if allowed:
@@ -404,13 +640,33 @@ def snapshot():
             partial = any(p.is_file() or p.is_symlink() for p in candidates)
         benchmarks = []
         if installed and runtime.get('available'):
-            benchmarks = local_runtime.benchmarks(_file(key), **_runtime_options(key))
-        detail = spec.source.partition('/')[0] + (' · Gemma terms' if spec.terms else ' · Apache 2.0')
-        models.append(dict(id=key, name=spec.name, terms=spec.terms,
-                           **_guidance(spec, key == recommended, *capacity, _window(key).spare_mib, _speed(key)),
-                           benchmarks=benchmarks, detail=detail,
-                           size=f'{spec.total_size / 1e9:.2f} GB', installed=installed, partial=partial))
-    models.sort(key=lambda row: not row['recommended'])
+            benchmarks = local_runtime.benchmarks(_primary_file(key, spec), **_runtime_options(key))
+        publisher = spec.publisher or spec.source.partition('/')[0]
+        if spec.origin == 'imported':
+            detail = 'Imported GGUF' + (f' · {spec.license_name}' if spec.license_name else '')
+        elif spec.terms:
+            detail = publisher + (' · ' + spec.license_name if spec.license_name else ' · Gemma terms')
+        else:
+            detail = publisher + (' · ' + spec.license_name if spec.license_name else ' · Apache 2.0')
+        win = _window(key)
+        is_starter = key in starters
+        is_extra = (spec.origin == 'catalog' and not is_starter and not installed and not partial
+                    and key != _active and key not in queued_set)
+        models.append(dict(
+            id=key, name=spec.name, terms=spec.terms,
+            **_guidance(spec, key == recommended, *capacity, win.spare_mib, _speed(key)),
+            benchmarks=benchmarks, detail=detail,
+            capabilities=_capabilities(spec),
+            contextTokens=win.tokens,
+            topSpeed=_top_speed(benchmarks),
+            origin=spec.origin,
+            architecture=spec.architecture,
+            starter=is_starter,
+            extraStarter=is_extra,
+            queued=key in queued_set,
+            size=f'{spec.total_size / 1e9:.2f} GB', installed=installed, partial=partial,
+        ))
+    models.sort(key=lambda row: (not row['installed'], not row['recommended'], not row['starter']))
     if allowed:
         for model in models.copy():
             if model['id'] in ryzen.BUNDLES:
@@ -418,7 +674,8 @@ def snapshot():
                 if companion:
                     models.append(companion)
     connected = _services() if allowed else {}
-    loaded = next((spec.name for key, spec in CATALOG.items() if key + '.gguf' == runtime.get('loaded')), '')
+    loaded = next((spec.name for key, spec in catalog_all.items()
+                   if _primary_file(key, spec).name == runtime.get('loaded')), '')
     with _lock:
         services = [dict(id=key, name=name, connected=key in connected,
                          detail='Connecting…' if key in _connecting else
@@ -428,6 +685,7 @@ def snapshot():
                     available=bool(runtime.get('available')), loaded=loaded,
                     device=runtime.get('device', ''), instance=runtime.get('instance', ''),
                     busy=bool(runtime.get('busy')), models=models,
+                    queued=list(_queued),
                     services=services, active=_active, progress=_progress, status=_status)
 
 
@@ -446,12 +704,13 @@ def providers():
 
     if local_runtime.status()['available']:
         preferred = _default()
+        catalog_all = all_models()
         models = [dict(id=k, label=m.name, efforts=[], context=context('local', k))
-                  for k, m in CATALOG.items() if _installed(k)]
+                  for k, m in catalog_all.items() if _installed(k)]
         models.sort(key=lambda m: m['id'] != preferred)
         vision = [m['id'] for m in models if supports_vision(m['id'])]
         add('local', 'On This Device', models, 'Offline · Text and images' if vision else 'Offline · Safe Mode tools',
-            vision_models=vision, picture_only_models=[k for k in vision if not CATALOG[k].tools])
+            vision_models=vision, picture_only_models=[k for k in vision if not catalog_all[k].tools])
     for key, names in _services().items():
         add(key, SERVICES[key][0], [dict(id=n, label=n, efforts=[]) for n in names],
             'External service · May send data online')
@@ -566,7 +825,7 @@ def _download(key, stopped, changed):
                    for path, _, source, size, digest in ryzen.files(root, base)]
     else:
         entries = list(_files(key))
-    if base or supports_vision(key):
+    if base or len(entries) > 1:
         total = sum(spec.size for _, spec in entries)
         prior = 0
         for path, spec in entries:
@@ -588,28 +847,9 @@ def _download(key, stopped, changed):
                    else f'{_title(key)} is ready in Assistant.')
 
 
-def _discover(key):
-    # HTTPConnection never follows redirects or reads proxy settings.
-    conn = http.client.HTTPConnection('127.0.0.1', SERVICES[key][1], timeout=5)
-    try:
-        conn.request('GET', '/v1/models')
-        response = conn.getresponse()
-        data = json.loads(response.read(512 * 1024)) if response.status == 200 else {}
-        rows = data.get('data') if isinstance(data, dict) else None
-        if isinstance(rows, list):
-            names = [m['id'] for m in rows if isinstance(m, dict) and _valid_id(m.get('id'))]
-            if names:
-                return list(dict.fromkeys(names))[:128]
-    except (ValueError, OSError, RecursionError, http.client.HTTPException):
-        pass
-    finally:
-        conn.close()
-    raise ValueError(f'No models found. Check that {SERVICES[key][0]} is running and has a model.')
-
-
 def _optimize(key, stopped, changed):
     global _status
-    path = _file(key)
+    path = _primary_file(key)
 
     def progress(fraction):
         global _progress
@@ -625,22 +865,53 @@ def _optimize(key, stopped, changed):
         _status = summary
 
 
-def _test_download(key, stopped, changed):
-    """Find the best processor for a model that just arrived. The download stands whatever happens."""
-    global _progress, _status
-    with _lock:
-        ready = _status
-        _progress, _status = 0.0, f'Testing {_title(key)} on this computer…'
-    changed()
+def _probe_custom_tools(key, stopped):
+    spec = get_model(key)
+    if spec is None or spec.origin == 'catalog' or not spec.tools or stopped.is_set():
+        return
+    if not local_runtime.supports_tools_probe(_primary_file(key, spec), **_runtime_options(key),
+                                              cancelled=stopped.is_set):
+        with _lock:
+            custom = _custom_models()
+            if key in custom:
+                existing = custom[key]
+                custom[key] = Model(
+                    name=existing.name, source=existing.source, size=existing.size, digest=existing.digest,
+                    terms=existing.terms, projector=existing.projector, context_mib=existing.context_mib,
+                    longest=existing.longest, tools=False, active_size=existing.active_size,
+                    architecture=existing.architecture, publisher=existing.publisher,
+                    license_name=existing.license_name, origin=existing.origin, parts=existing.parts,
+                )
+                _save_custom_models(custom)
+
+
+def _should_autotest(key: str) -> bool:
+    if _companion(key):
+        return False
+    spec = get_model(key)
+    if spec is None:
+        return False
+    if spec.total_size > _TEST_ABOVE:
+        return True
     try:
-        _optimize(key, stopped, changed)
-        result = _status
-    except _Paused:
-        result = 'The speed test was stopped.'
-    except (ValueError, RuntimeError, OSError):
-        result = 'The speed test did not finish' + ('.' if stopped.is_set() else '. Choose Optimize to try again.')
+        return len(local_runtime.processors(_primary_file(key, spec))) > 1
+    except (OSError, ValueError):
+        return False
+
+
+def _start_next_queued(changed):
+    global _active, _progress, _stop, _status
     with _lock:
-        _status = f'{ready} {result}'
+        if _active or not _queued:
+            return
+        next_key = _queued.pop(0)
+        if not local_runtime.status()['available']:
+            _queued.clear()
+            return
+        if _companion(next_key) or get_model(next_key) is not None:
+            _active, _progress, _stop = next_key, 0.0, threading.Event()
+            _status = f'Downloading {_title(next_key)}…'
+            threading.Thread(target=_job, args=('install', next_key, _stop, changed), daemon=True).start()
 
 
 def _job(command, key, stopped, changed):
@@ -648,10 +919,9 @@ def _job(command, key, stopped, changed):
     try:
         if command == 'install':
             _download(key, stopped, changed)
-            # For a large model the right processor matters most and is hardest to guess: a small graphics
-            # card can be half as fast as the graphics built into the processor.
-            if not _companion(key) and CATALOG[key].total_size > _TEST_ABOVE:
+            if _should_autotest(key):
                 _test_download(key, stopped, changed)
+            _probe_custom_tools(key, stopped)
         elif command == 'optimize':
             _optimize(key, stopped, changed)
         else:
@@ -675,6 +945,7 @@ def _job(command, key, stopped, changed):
                 _active = ''
             else:
                 _connecting.discard(key)
+        _start_next_queued(changed)
         changed()
 
 
@@ -709,41 +980,57 @@ def action(command, item_id, changed=lambda: None):
             elif command == 'unload':
                 monitor(item_id)
                 _status = 'The model no longer uses memory.'
-            elif not base and item_id not in CATALOG:
+            elif not base and get_model(item_id) is None:
                 raise ValueError('Choose a model.')
             elif command == 'default':
                 if not _installed(item_id):
                     raise ValueError('Download the model first.')
                 policy.save(_ensure_root()/'preferred', item_id)
-                _status = f'{CATALOG[item_id].name} is the default on this device.'
+                _status = f'{_title(item_id)} is the default on this device.'
+            elif command == 'cancel' and item_id in _queued:
+                _queued.remove(item_id)
+                _status = f'{_title(item_id)} removed from download queue.'
             elif command == 'cancel' and item_id == _active:
                 _stop.set()
                 _status = 'Stopping…'
             elif command in ('install', 'optimize'):
-                if _active:
-                    raise ValueError('Another model is being downloaded or tested. Wait for it to finish, or cancel it.')
                 if not local_runtime.status()['available']:
                     raise ValueError(local_runtime.NOT_INSTALLED)
                 if base and not (_installed(base) and local_runtime.supports_ryzen(base)):
                     raise ValueError('This download needs the original model, a Ryzen AI processor and lumenstep-inference-ryzen. Install what is missing first.')
                 if command == 'optimize' and not _installed(item_id):
                     raise ValueError('Download the model first.')
+                if _active:
+                    if command == 'install' and item_id != _active and item_id not in _queued:
+                        _queued.append(item_id)
+                        _status = f'{_title(item_id)} queued to download next.'
+                    elif command == 'optimize':
+                        raise ValueError('Another model is being downloaded or tested. Wait for it to finish, or cancel it.')
+                    changed()
+                    return
                 _active, _progress, _stop = item_id, 0.0, threading.Event()
                 _status = ('Optimizing ' if command == 'optimize' else 'Downloading ') + _title(item_id) + '…'
             elif command == 'remove':
                 key = base or item_id
-                path = _file(key)
+                path = _primary_file(key)
                 if key in (_active, _companion(_active)) or key in _in_use:
                     raise ValueError('This model is in use. Cancel its download or test, or wait for the answer, then remove it.')
+                if key in _queued:
+                    _queued.remove(key)
                 runtime = local_runtime.status()
                 if runtime['loaded'] == path.name and not local_runtime.unload(expected=runtime['instance']):
                     raise ValueError('This model is answering. Wait for it to finish, then remove it.')
                 _ensure_root()
-                targets = (p for p, *_ in ryzen.files(_root(), base)) if base else (p for p, _ in _files(key))
+                targets = list(p for p, *_ in ryzen.files(_root(), base)) if base else list(p for p, _ in _files(key))
                 for target in targets:
                     target.unlink(missing_ok=True)
                     target.with_suffix('.part').unlink(missing_ok=True)
                     _verified.pop(target, None)
+                if not base and key not in CATALOG:
+                    custom = _custom_models()
+                    if key in custom:
+                        custom.pop(key, None)
+                        _save_custom_models(custom)
                 _status = f'{_title(item_id)} removed.'
             else:
                 raise ValueError('This model or service has changed. Look at it again, then choose.')
@@ -756,13 +1043,265 @@ def action(command, item_id, changed=lambda: None):
     changed()
 
 
+def _discover(key):
+    # HTTPConnection never follows redirects or reads proxy settings.
+    conn = http.client.HTTPConnection('127.0.0.1', SERVICES[key][1], timeout=5)
+    try:
+        conn.request('GET', '/v1/models')
+        response = conn.getresponse()
+        data = json.loads(response.read(512 * 1024)) if response.status == 200 else {}
+        rows = data.get('data') if isinstance(data, dict) else None
+        if isinstance(rows, list):
+            names = [m['id'] for m in rows if isinstance(m, dict) and _valid_id(m.get('id'))]
+            if names:
+                return list(dict.fromkeys(names))[:128]
+    except (ValueError, OSError, RecursionError, http.client.HTTPException):
+        pass
+    finally:
+        conn.close()
+    raise ValueError(f'No models found. Check that {SERVICES[key][0]} is running and has a model.')
+
+
+def _test_download(key, stopped, changed):
+    """Find the best processor for a model that just arrived. The download stands whatever happens."""
+    global _progress, _status
+    with _lock:
+        ready = _status
+        _progress, _status = 0.0, f'Testing {_title(key)} on this computer…'
+    changed()
+    try:
+        _optimize(key, stopped, changed)
+        result = _status
+    except _Paused:
+        result = 'The speed test was stopped.'
+    except (ValueError, RuntimeError, OSError):
+        result = 'The speed test did not finish' + ('.' if stopped.is_set() else '. Choose Optimize to try again.')
+    with _lock:
+        _status = f'{ready} {result}'
+
+
+def install_hf(repo_id: str, quant_id: str, changed=lambda: None) -> str:
+    """Register a verified Hugging Face repo/quantization and start or queue its download."""
+    if 'LUMEN_PERSONAL' not in os.environ:
+        raise ValueError('Models are not available in Preview.')
+    import local_hf
+    ram, _ = _capacity()
+    vram = local_runtime.graphics_memory()
+    summary = local_hf.inspect_repo(repo_id, ram=ram, vram=vram, probe=True)
+    if not summary.get('compatible'):
+        raise ValueError(summary.get('reason') or 'This model is not compatible with the installed runtime.')
+    sha = summary.get('sha') or ''
+    if not re.fullmatch(r'[0-9a-f]{40}', sha):
+        raise ValueError('Could not pin an exact Hugging Face revision for this model.')
+    quant = next((q for q in summary.get('quants') or () if q['id'] == quant_id), None)
+    if quant is None:
+        quant = next((q for q in summary.get('quants') or () if q['id'] == summary.get('defaultQuant')), None)
+    if quant is None or not quant.get('files'):
+        raise ValueError('Choose a valid quantization for this model.')
+
+    model_id = quant['modelId']
+    files = quant['files']
+    first = files[0]
+    source_prefix = f"{summary['repoId']}/resolve/{sha}/"
+    parts = tuple(
+        Artifact(f"{summary['name']} part {idx}/{len(files)}", source_prefix + f['path'], f['size'], f['sha256'])
+        for idx, f in enumerate(files, 1)
+    ) if len(files) > 1 else ()
+    proj_raw = quant.get('projector')
+    projector = (Artifact(f"{summary['name']} image projector", source_prefix + proj_raw['path'],
+                          proj_raw['size'], proj_raw['sha256'])
+                 if proj_raw else None)
+    lic = summary.get('license') or ''
+    terms = (summary.get('licenseLink') or '') if summary.get('licenseReview') else ''
+    spec = Model(
+        name=f"{summary['name']} · {quant['label']}",
+        source=source_prefix + first['path'],
+        size=first['size'],
+        digest=first['sha256'],
+        terms=terms,
+        projector=projector,
+        context_mib=int(summary.get('contextMib') or 0),
+        longest=max(local_runtime.CONTEXT, min(65536, int(summary.get('contextLength') or local_runtime.CONTEXT))),
+        tools=bool(summary.get('tools', True)),
+        active_size=int(quant.get('activeSize') or quant['weightsSize']),
+        architecture=str(summary.get('architecture') or ''),
+        publisher=str(summary.get('owner') or ''),
+        license_name=lic,
+        origin='huggingface',
+        parts=parts,
+    )
+    with _lock:
+        _ensure_root()
+        custom = _custom_models()
+        custom[model_id] = spec
+        _save_custom_models(custom)
+    action('install', model_id, changed)
+    return model_id
+
+
+def _copy_and_hash(src: Path, dst: Path, stopped: threading.Event, changed, prior: int, total: int) -> tuple[int, str]:
+    global _progress
+    partial = dst.with_suffix('.part')
+    digest = hashlib.sha256()
+    copied = 0
+    last_update = 0.0
+    try:
+        with open(src, 'rb', opener=_no_follow) as reader, open(partial, 'wb', opener=_no_follow) as writer:
+            while chunk := reader.read(1024 * 1024):
+                if stopped.is_set():
+                    raise _Paused
+                writer.write(chunk)
+                digest.update(chunk)
+                copied += len(chunk)
+                now = time.monotonic()
+                if total > 0 and now - last_update >= 0.5:
+                    with _lock:
+                        _progress = (prior + copied) / total
+                    changed()
+                    last_update = now
+            writer.flush()
+            os.fsync(writer.fileno())
+        if stopped.is_set():
+            raise _Paused
+        partial.replace(dst)
+        return copied, digest.hexdigest()
+    except Exception:
+        partial.unlink(missing_ok=True)
+        raise
+
+
+def import_gguf(source_path: str | Path, changed=lambda: None) -> str:
+    """Validate and copy a local GGUF file (plus matching shards/mmproj) into the models folder."""
+    global _active, _progress, _stop, _status
+    if 'LUMEN_PERSONAL' not in os.environ:
+        raise ValueError('Models are not available in Preview.')
+    if not local_runtime.status()['available']:
+        raise ValueError(local_runtime.NOT_INSTALLED)
+    import local_gguf
+    import protected_paths
+
+    src = Path(source_path).expanduser()
+    if not src.is_absolute():
+        raise ValueError('Choose an absolute path to a GGUF file.')
+    if src.is_symlink() or not src.is_file():
+        raise ValueError('Choose a regular GGUF file (symbolic links are not imported).')
+    resolved = src.resolve()
+    if protected_paths.is_protected_credential_path(resolved):
+        raise ValueError('Files inside protected folders cannot be imported as models.')
+
+    meta = local_gguf.inspect_gguf_file(src)
+    if meta.file_type == 'projector':
+        raise ValueError('That file is an image projector. Choose the main .gguf language model file; a matching mmproj file in the same folder will be included automatically.')
+    if meta.architecture not in local_gguf.supported_architectures():
+        raise ValueError(f'This model uses the {meta.architecture or "unknown"} architecture, which is not supported by the installed runtime.')
+    if not meta.has_chat_template:
+        raise ValueError('This GGUF file has no chat template and cannot be used in Assistant conversations.')
+
+    shard_match = re.match(r'^(.+)-(\d{5})-of-(\d{5})\.gguf$', src.name, re.IGNORECASE)
+    if shard_match:
+        base, _idx, total_s = shard_match.groups()
+        total_n = int(total_s)
+        shard_paths = [src.parent / f'{base}-{i:05d}-of-{total_n:05d}.gguf' for i in range(1, total_n + 1)]
+        if not all(p.is_file() and not p.is_symlink() for p in shard_paths):
+            raise ValueError('Some split GGUF shard files are missing from this folder.')
+    else:
+        shard_paths = [src]
+
+    # Auto-pair a single unambiguous mmproj file in the same directory.
+    mmprojs = sorted(
+        p for p in src.parent.glob('*.gguf')
+        if p.is_file() and not p.is_symlink() and re.search(r'(?:^|[-_])mmproj(?:[-_.]|$)', p.name, re.IGNORECASE)
+    )
+    proj_src = mmprojs[0] if len(mmprojs) == 1 else None
+    total_bytes = sum(p.lstat().st_size for p in shard_paths) + (proj_src.lstat().st_size if proj_src else 0)
+    root = _ensure_root()
+    if shutil.disk_usage(root).free < total_bytes + (64 << 20):
+        raise ValueError('There is not enough free storage to import this model.')
+
+    stem_slug = re.sub(r'[^a-z0-9._-]+', '-', src.stem.lower()).strip('-')[:80] or 'model'
+    model_id = f'imp-{stem_slug}'
+    if model_id in CATALOG or get_model(model_id) is not None:
+        model_id = f'{model_id}-{int(time.time())}'
+
+    with _lock:
+        if _active:
+            raise ValueError('Another model job is running. Wait for it to finish or cancel it before importing.')
+        _active, _progress, _stop = model_id, 0.0, threading.Event()
+        display_name = meta.name or src.stem
+        _status = f'Importing {display_name}…'
+    changed()
+
+    def run_import():
+        global _active, _progress, _status
+        created_paths = []
+        try:
+            prior = 0
+            part_artifacts = []
+            for idx, spath in enumerate(shard_paths, 1):
+                dst = _shard_path(model_id, idx) if len(shard_paths) > 1 else _file(model_id)
+                created_paths.append(dst)
+                size, digest = _copy_and_hash(spath, dst, _stop, changed, prior, total_bytes)
+                prior += size
+                part_artifacts.append(Artifact(f'{display_name} part {idx}/{len(shard_paths)}', spath.name, size, digest))
+            proj_art = None
+            if proj_src is not None:
+                pdst = _file(model_id + '-mmproj')
+                created_paths.append(pdst)
+                psize, pdigest = _copy_and_hash(proj_src, pdst, _stop, changed, prior, total_bytes)
+                proj_art = Artifact(f'{display_name} image projector', proj_src.name, psize, pdigest)
+            active_bytes = int(sum(a.size for a in part_artifacts) * (meta.active_bytes / max(1, shard_paths[0].lstat().st_size)))
+            spec = Model(
+                name=display_name[:120],
+                source=src.name,
+                size=part_artifacts[0].size,
+                digest=part_artifacts[0].digest,
+                projector=proj_art,
+                context_mib=meta.context_mib,
+                longest=max(local_runtime.CONTEXT, min(65536, meta.context_length or local_runtime.CONTEXT)),
+                tools=meta.supports_tools,
+                active_size=min(sum(a.size for a in part_artifacts), max(1, active_bytes)),
+                architecture=meta.architecture,
+                publisher='Local file',
+                license_name=meta.license,
+                origin='imported',
+                parts=tuple(part_artifacts) if len(part_artifacts) > 1 else (),
+            )
+            with _lock:
+                custom = _custom_models()
+                custom[model_id] = spec
+                _save_custom_models(custom)
+                _progress = 1.0
+                _status = f'{spec.name} is ready in Assistant.'
+            if _should_autotest(model_id):
+                _test_download(model_id, _stop, changed)
+            _probe_custom_tools(model_id, _stop)
+        except _Paused:
+            for p in created_paths:
+                p.unlink(missing_ok=True)
+            with _lock:
+                _status = 'Import canceled.'
+        except (OSError, ValueError, RuntimeError) as exc:
+            for p in created_paths:
+                p.unlink(missing_ok=True)
+            with _lock:
+                _status = str(exc) or 'Could not import this model file.'
+        finally:
+            with _lock:
+                _active = ''
+            _start_next_queued(changed)
+            changed()
+
+    threading.Thread(target=run_import, daemon=True).start()
+    return model_id
+
+
 def dashboard():
     """Local metadata only. Keep file identities inside the shell."""
     if 'LUMEN_PERSONAL' not in os.environ:
         return {}
     runtime = local_runtime.status(resources=True)
     installed = {}
-    for key in CATALOG:
+    for key in all_models():
         info = _model_fingerprint(key)
         if info:
             installed[key] = info
@@ -783,7 +1322,7 @@ def _exercise(command, key, fingerprint, instance, stop, changed):
 
     message = 'Could not run the model. Check storage and memory.'
     try:
-        path = _file(key)
+        path = _primary_file(key)
         try:
             _verify_model(key, cancelled)
         except ValueError as exc:
@@ -816,10 +1355,10 @@ def start_trial(command, key, fingerprint, instance, changed):
     with _lock:
         runtime = local_runtime.status()
         if ('LUMEN_PERSONAL' not in os.environ or command not in ('load', 'benchmark')
-                or key not in CATALOG or not fingerprint or _model_fingerprint(key) != fingerprint
+                or get_model(key) is None or not fingerprint or _model_fingerprint(key) != fingerprint
                 or _active or _in_use or not runtime['available'] or runtime['busy']
                 or runtime['instance'] != instance
-                or instance and (command == 'load' or runtime['loaded'] != _file(key).name)):
+                or instance and (command == 'load' or runtime['loaded'] != _primary_file(key).name)):
             raise ValueError('The model is busy or has changed. Wait a moment, then choose it again.')
         _active, _stop, _progress = key, threading.Event(), 0.0
         _status = ('Loading ' if command == 'load' else 'Benchmarking ') + _title(key) + '…'
@@ -873,6 +1412,7 @@ def update_activity(desktop):
 def shutdown():
     """Leave an interrupted download resumable at next sign-in."""
     with _lock:
+        _queued.clear()
         _stop.set()
 
 
@@ -926,7 +1466,8 @@ def generate(provider_id, model, messages, on_text, cancelled, *, grammar=None, 
             raise ValueError('This service is not connected. Connect it in System Settings → Actions & AI, then choose a model.')
         return _external(provider_id, model, messages, on_text, cancelled, limit=limit)
     with _lock:
-        if model not in CATALOG or not _installed(model):
+        spec = get_model(model)
+        if spec is None or not _installed(model):
             raise ValueError('This model is not on this computer. Download it in System Settings → Actions & AI, or choose another.')
         _in_use[model] = _in_use.get(model, 0) + 1
     try:
@@ -934,7 +1475,7 @@ def generate(provider_id, model, messages, on_text, cancelled, *, grammar=None, 
         opts = _runtime_options(model)
         if limit != 1024:
             opts['limit'] = limit
-        return local_runtime.generate(_file(model), messages, on_text, cancelled, grammar=grammar,
+        return local_runtime.generate(_primary_file(model, spec), messages, on_text, cancelled, grammar=grammar,
                                       **opts)
     except _Paused:
         return ''

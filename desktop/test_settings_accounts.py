@@ -222,7 +222,7 @@ class SettingsAccountsTest(unittest.TestCase):
                          ('assistant.fullAccessDefault', tabs['permissions']),
                          ('assistant.defaultFolderMode', tabs['permissions']),
                          ('assistant.models', tabs['models']), ('localPerformance', tabs['models']),
-                         ('assistant.services', tabs['models']),
+                         ('assistant.services', tabs['connections']),
                          ('ambient.enabled', tabs['recall']), ('ambient.sources', tabs['recall']),
                          ('ambient.pause', tabs['recall']), ('launcher.webSuggestions', tabs['recall']),
                          ('actions.provider.translate', tabs['recall']), ('actions.providers', tabs['recall']),

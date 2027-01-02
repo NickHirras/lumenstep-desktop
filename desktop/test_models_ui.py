@@ -30,29 +30,50 @@ SAMPLES = [
 
 
 def push(d, installed=False, paused=False, connected=False, multiple=False, ryzen=None, extra=None,
-         installed_id=QWEN, samples=SAMPLES, large=False, recommend=True, speed=0, **kw):
-    models = [dict(id=key, name=name, detail='ggml-org · Gemma terms' if key.startswith('gemma') else 'Qwen · Apache 2.0',
-                   size=size, installed=(installed and key == installed_id) or (multiple and key == GEMMA), partial=paused and key == QWEN,
-                   **local_models._guidance(local_models.CATALOG[key], key == installed_id, 16 << 30, 8),
-                   benchmarks=samples if installed and key == installed_id else [],
-                   terms=TERMS if key.startswith('gemma') else '') for key, name, size in (
+         installed_id=QWEN, samples=SAMPLES, large=False, recommend=True, speed=0, hf=None, queued=(), **kw):
+    cap = (31 if large else 16) << 30
+    rec = 'gemma4-26b' if (large and recommend) else installed_id
+    starters = local_models._starter_ids(rec)
+    models = []
+    for key, name, size in (
         (QWEN, NAME, '2.50 GB'), ('qwen3-0.6b', 'Qwen 3 · 0.6B', '0.64 GB'),
         ('qwen3-1.7b', 'Qwen 3 · 1.7B', '1.83 GB'), (GEMMA, 'Gemma 3 · 1B', '0.81 GB'),
-        ('gemma3-4b', 'Gemma 3 · 4B', '2.49 GB'))]
-    # Keep the recommended model first so Shift+Tab reaches Unload Now.
-    models.sort(key=lambda model: model['id'] != installed_id)
+        ('gemma3-4b', 'Gemma 3 · 4B', '2.49 GB'),
+    ):
+        spec = local_models.CATALOG[key]
+        is_inst = (installed and key == installed_id) or (multiple and key == GEMMA)
+        is_part = paused and key == QWEN
+        is_q = key in queued
+        is_act = kw.get('active') == key
+        bms = samples if is_inst and key == installed_id else []
+        is_starter = key in starters
+        models.append(dict(
+            id=key, name=name,
+            detail='ggml-org · Gemma terms' if key.startswith('gemma') else 'Qwen · Apache 2.0',
+            size=size, installed=is_inst, partial=is_part, queued=is_q,
+            **local_models._guidance(spec, key == rec, cap, 8),
+            benchmarks=bms,
+            topSpeed=local_models._top_speed(bms),
+            capabilities=local_models._capabilities(spec),
+            contextTokens=16384 if key == QWEN else 4096,
+            starter=is_starter,
+            extraStarter=(not is_starter and not is_inst and not is_part and not is_act and not is_q),
+            terms=TERMS if key.startswith('gemma') else '',
+        ))
     for key in (('gemma4-26b', 'gemma4-12b') if large else ()) + ('smolvlm-500m',):
         vision = local_models.CATALOG[key]
-        row = dict(id=key, name=vision.name, detail='ggml-org · Apache 2.0',
-                   size=f'{vision.total_size / 1e9:.2f} GB', installed=False, terms='',
-                   **local_models._guidance(vision, key == 'gemma4-26b' and recommend,
-                                             (31 if large else 16) << 30, 8, speed=speed if key == 'gemma4-26b' else 0))
-        if row['recommended']:
-            models.insert(0, row)
-        else:
-            models.append(row)
-    if large:  # as on a computer with 32 GB
-        next(row for row in models if row['id'] == QWEN).update(local_models._guidance(local_models.CATALOG[QWEN], not recommend, 31 << 30, 8))
+        is_starter = key in starters
+        row = dict(
+            id=key, name=vision.name, detail='ggml-org · Apache 2.0',
+            size=f'{vision.total_size / 1e9:.2f} GB', installed=False, terms='',
+            **local_models._guidance(vision, key == 'gemma4-26b' and recommend, cap, 8,
+                                     speed=speed if key == 'gemma4-26b' else 0),
+            benchmarks=[], topSpeed='', capabilities=local_models._capabilities(vision),
+            contextTokens=16384 if key == 'gemma4-26b' else (8192 if key == 'gemma4-12b' else 4096),
+            starter=is_starter, extraStarter=not is_starter, queued=key in queued,
+        )
+        models.append(row)
+    models.sort(key=lambda row: (not row['installed'], not row['recommended'], not row['starter']))
     if ryzen is not None:
         models.append(dict(id=RYZEN, name='Ryzen AI · ' + NAME, installed=ryzen, companion=True,
                            size='3.30 GB', detail='FastFlowLM · Apache 2.0'))
@@ -64,7 +85,8 @@ def push(d, installed=False, paused=False, connected=False, multiple=False, ryze
     assistant = dict(providers=[dict(protocol='inference', name='On This Device', id='local'),
                                 dict(protocol='claude_stream', name='Claude Code', id='claude')],
                      providerNames=['On This Device', 'Claude Code'])
-    d.push({}, assistant=assistant, localModels=info, **(extra or {}))
+    hf_data = hf if hf is not None else dict(busy=False, query='', error='', searched=False, results=[])
+    d.push({}, assistant=assistant, localModels=info, hfBrowser=hf_data, **(extra or {}))
 
 
 def commands(messages):
@@ -75,12 +97,68 @@ def click(d, name):
     d.messages(0.1)
     box = d.node(name).get_extents(Atspi.CoordType.SCREEN)
     assert box.width > 0 and box.height > 0
-    d.xdo('mousemove', str(box.x + box.width // 2), str(box.y + box.height // 2), 'sleep', '.2', 'click', '1')
-    return commands(d.messages())
+    d.xdo('mousemove', str(box.x + box.width // 2), str(box.y + box.height // 2), 'sleep', '.2',
+          'mousedown', '1', 'sleep', '.15', 'mouseup', '1', 'sleep', '.3')
+    d.last = commands(d.messages())
+    return d.last
 
 
 def action(d, command, key=QWEN):
     assert commands(d.press('space')) == [['assistant.model', [command, key]]], d.last
+
+
+def sample_hf():
+    return dict(
+        busy=False, query='', error='', searched=True,
+        results=[
+            dict(
+                repoId='unsloth/Qwen3-30B-A3B-GGUF',
+                name='Qwen3 30B A3B',
+                owner='unsloth',
+                architecture='qwen3moe',
+                license='apache-2.0',
+                licenseLink='',
+                licenseReview=False,
+                compatible=True,
+                reason='',
+                vision=False,
+                tools=True,
+                sha='d5b1d57b' + '0' * 32,
+                defaultQuant='q4_k_m',
+                quants=[
+                    dict(id='q4_k_m', label='Q4_K_M', sizeText='18.56 GB', recommended=True,
+                         fits=True, fitLabel='Fits',
+                         fitDetail='~24 tokens/s · Up to 16K context · Allow about 19.8 GB.',
+                         modelId='hf-unsloth--qwen3-30b-a3b-gguf--q4_k_m'),
+                    dict(id='q8_0', label='Q8_0', sizeText='32.40 GB', recommended=False,
+                         fits=False, fitLabel='Too large',
+                         fitDetail='Needs about 33.8 GB of memory.',
+                         modelId='hf-unsloth--qwen3-30b-a3b-gguf--q8_0'),
+                ],
+            ),
+            dict(
+                repoId='example/Gemma-Vision-GGUF',
+                name='Gemma Vision',
+                owner='example',
+                architecture='gemma4',
+                license='gemma',
+                licenseLink='https://ai.google.dev/gemma/terms',
+                licenseReview=True,
+                compatible=True,
+                reason='',
+                vision=True,
+                tools=True,
+                sha='12345678' + '0' * 32,
+                defaultQuant='q4_0',
+                quants=[
+                    dict(id='q4_0', label='Q4_0', sizeText='5.20 GB', recommended=True,
+                         fits=True, fitLabel='Fast · Fits VRAM',
+                         fitDetail='Fits in graphics memory · Up to 32K context · Allow about 6.4 GB.',
+                         modelId='hf-example--gemma-vision-gguf--q4_0'),
+                ],
+            ),
+        ],
+    )
 
 
 def check(d):
@@ -88,7 +166,62 @@ def check(d):
     push(d, extra=dict(page=17))
     assert page() == 'Actions & AI'
     assert 'Sign In…' not in d.names()
+    click(d, 'On This Device')
+    # Other Model Services moved off On This Device onto Connections.
+    assert 'Connect Ollama' not in d.names(), d.names()
+    assert 'Connect Ollama or Other Local Services…' in d.names(), d.names()
+    assert 'Browse Hugging Face…' in d.names() and 'Import GGUF File…' in d.names(), d.names()
+    # Only the compact starter set shows at rest; Gemma 3 · 1B is folded under More starter models.
+    assert 'Download Gemma 3 · 1B' not in d.names(), d.names()
+    assert any(n.startswith('More starter models') for n in d.names()), d.names()
     d.shot('models')
+
+    # Jump to Connections via link and verify Other Model Services works there, then Alt+Left back.
+    click(d, 'Connect Ollama or Other Local Services…')
+    assert 'Connect Ollama' in d.names(), d.names()
+    d.shot('connections-services')
+    d.goto('ollama')
+    d.focused('Connect Ollama')
+    action(d, 'connect', 'ollama')
+    push(d, connected=True)
+    d.focused('Disconnect Ollama')
+    d.key('Tab')
+    action(d, 'connect', 'ollama')
+    d.key('shift+Tab')
+    action(d, 'disconnect', 'ollama')
+    # Return to On This Device via search (it opens directly on the On This Device tab).
+    d.goto('browse hugging face')
+    assert 'Browse Hugging Face…' in d.names(), d.names()
+
+    # Browse Hugging Face sub-view: initial search, filters, quant selector, license review, direct download.
+    assert click(d, 'Browse Hugging Face…') == [['assistant.hfSearch', '']], d.last
+    push(d, hf=sample_hf())
+    assert any(n.startswith('Qwen3 30B A3B,') for n in d.names()) and any(n.startswith('Gemma Vision,') for n in d.names()), d.names()
+    d.shot('hf-browse')
+    click(d, 'Vision')
+    assert any(n.startswith('Gemma Vision,') for n in d.names()) and not any(n.startswith('Qwen3 30B A3B,') for n in d.names()), d.names()
+    click(d, 'Tools')
+    assert any(n.startswith('Qwen3 30B A3B,') for n in d.names()) and any(n.startswith('Gemma Vision,') for n in d.names()), d.names()
+    click(d, 'All Compatible')
+    # Switch Qwen3 quant from Q4_K_M to Q8_0 (Too large).
+    d.click('hf.quant.unsloth/Qwen3-30B-A3B-GGUF')
+    d.press('Down', 'Return')
+    assert any('Needs about 33.8 GB of memory.' in n for n in d.names()), d.names()
+    d.click('hf.quant.unsloth/Qwen3-30B-A3B-GGUF')
+    d.press('Up', 'Return')
+    assert click(d, 'Download Qwen3 30B A3B') == [['assistant.hfInstall', ['unsloth/Qwen3-30B-A3B-GGUF', 'q4_k_m']]], d.last
+    # License-reviewed repo asks for explicit agreement.
+    assert click(d, 'Download Gemma Vision') == [], d.last
+    assert 'Agree and Download' in d.names(), d.names()
+    assert commands(d.press('Escape')) == []
+    assert click(d, 'Download Gemma Vision') == []
+    assert commands(d.press('Tab', 'space')) == [['assistant.hfInstall', ['example/Gemma-Vision-GGUF', 'q4_0']]], d.last
+    appearance('dark')
+    d.shot('hf-browse-dark')
+    appearance('light')
+    click(d, '‹ On-Device Models')
+    assert 'Browse Hugging Face…' in d.names(), d.names()
+
     d.goto('local model performance')
     d.focused('Local Model Performance, Automatic')
     assert commands(d.press('space', 'Down', 'Return')) == [['localPerformance', 'performance']], d.last
@@ -107,7 +240,7 @@ def check(d):
     for _ in range(2):
         click(d, 'On-Device Models')
     d.shot('large')
-    assert 'Recommended · Allow about 16.5 GB of memory. Leaves room for other apps on this computer.' in d.names(), d.names()
+    assert any('Recommended · Text, images & tools · 16K context · Allow about 16.5 GB of memory. Leaves room for other apps on this computer.' in n for n in d.names()), d.names()
     assert click(d, 'Download Gemma 4 · 26B A4B') == [['assistant.model', ['install', 'gemma4-26b']]]
     push(d, performance='performance')
     d.goto('default assistant')
@@ -116,74 +249,75 @@ def check(d):
     d.goto('gguf')
     d.focused('Download ' + NAME)
     action(d, 'install')
+    # Queueing: Download buttons remain enabled while another download runs.
     push(d, active=QWEN, progress=0.47, status='Downloading Qwen 3 · 4B…')
     d.focused('Cancel ' + NAME)
-    assert not d.enabled('Download Qwen 3 · 0.6B')
+    assert d.enabled('Download Qwen 3 · 0.6B')
     d.shot('progress')
     action(d, 'cancel')
     push(d, paused=True, status='Download stopped. Choose Resume to continue.')
     d.focused('Resume ' + NAME)
     action(d, 'install')
-    push(d, installed=True)
+    # Installed & unmeasured -> Optimize primary button.
+    push(d, installed=True, samples=[])
     d.focused('Optimize ' + NAME)
     d.shot('calibration')
     action(d, 'optimize')
-    push(d, installed=True, active=QWEN)
+    push(d, installed=True, samples=[], active=QWEN)
     action(d, 'cancel')
+    # Installed & measured -> Open in Assistant primary button; raw MiB benchmarks folded under Processor details.
     push(d, installed=True, loaded=NAME, device='Radeon RX 6500M', busy=True)
     assert not d.enabled('Unload Now')
+    assert 'Open in Assistant ' + NAME in d.names(), d.names()
+    assert not any('MiB' in n for n in d.names()), d.names()
+    d.shot('installed-clean')
+    click(d, 'Processor details')
+    assert any('VRAM 2976 MiB' in n for n in d.names()), d.names()
+    d.shot('installed-details')
+    assert click(d, 'Open in Assistant ' + NAME) == [['assistant.model', ['open', QWEN]]], d.last
+    click(d, 'Processor details')
     push(d, installed=True, loaded=NAME, device='Intel NPU · OpenVINO')
     d.goto('openvino')
-    d.focused('Optimize ' + NAME)
+    click(d, 'Processor details')
+    assert any('GPU 0 · Vulkan' in n for n in d.names()), d.names()
     d.shot('intel-npu')
     labels = ('Hexagon NPU (experimental)', 'Adreno OpenCL (experimental)')
     samples = [SAMPLES[0].replace('GPU 0 · Vulkan', labels[0]), labels[1] + ' · Test failed', *SAMPLES]
     push(d, installed=True, installed_id='qwen3-0.6b', samples=samples,
          loaded='Qwen 3 · 0.6B', device=labels[0])
-    d.goto('hexagon')
-    d.focused('Optimize Qwen 3 · 0.6B')
     d.shot('snapdragon')
-    d.goto('adreno')
-    d.focused('Optimize Qwen 3 · 0.6B')
-    d.key('shift+Tab')
-    action(d, 'unload', 'sample')
-    push(d, installed=True)
+    assert click(d, 'Unload Now') == [['assistant.model', ['unload', 'sample']]], d.last
+    push(d, installed=True, samples=[])
     d.goto('gguf')
     d.key('Tab')
     d.focused('Remove ' + NAME)
     assert commands(d.press('space', 'Escape')) == []
     assert commands(d.press('space', 'Tab', 'space')) == [['assistant.model', ['remove', QWEN]]], d.last
-    d.goto('gguf')
-    d.key('Tab', 'Tab', 'Tab', 'Tab')
-    d.focused('Download Gemma 3 · 1B')
-    assert commands(d.press('space')) == []
+    # Expand More starter models to reach Gemma 3 · 1B and its terms review sheet.
+    push(d, installed=False)
+    click(d, 'More starter models (3)')
+    assert 'Download Gemma 3 · 1B' in d.names(), d.names()
+    assert click(d, 'Download Gemma 3 · 1B') == []
     assert 'Agree and Download' in d.names()
     d.shot('gemma-terms')
     assert commands(d.press('Escape')) == []
-    assert commands(d.press('space', 'Tab', 'space')) == [['assistant.model', ['install', GEMMA]]], d.last
-    d.goto('ollama')
-    d.focused('Connect Ollama')
-    action(d, 'connect', 'ollama')
-    push(d, connected=True)
-    d.focused('Disconnect Ollama')
-    d.key('Tab')
-    action(d, 'connect', 'ollama')
-    d.key('shift+Tab')
-    action(d, 'disconnect', 'ollama')
-    push(d, installed=True, ryzen=False)
-    d.goto('ryzen')
-    d.key(*(['Tab'] * 8))
-    d.focused('Download Ryzen AI · ' + NAME)
+    assert click(d, 'Download Gemma 3 · 1B') == []
+    assert commands(d.press('Tab', 'space')) == [['assistant.model', ['install', GEMMA]]], d.last
+    click(d, 'More starter models (3)')
+    push(d, installed=True, ryzen=False, samples=[])
+    d.xdo('mousemove', '--window', d.window, '500', '500', 'click', '--repeat', '8', '--delay', '25', '5', 'sleep', '.2')
     d.shot('ryzen-download')
-    action(d, 'install', RYZEN)
-    push(d, installed=True, ryzen=False, active=RYZEN, progress=.35)
-    d.focused('Cancel Ryzen AI · ' + NAME)
-    action(d, 'cancel', RYZEN)
-    push(d, installed=True, ryzen=True, loaded=NAME, device='Ryzen AI · NPU')
-    d.focused('Remove Ryzen AI · ' + NAME)
+    assert click(d, 'Download Ryzen AI · ' + NAME) == [['assistant.model', ['install', RYZEN]]], d.last
+    push(d, installed=True, ryzen=False, active=RYZEN, progress=.35, samples=[])
+    d.xdo('mousemove', '--window', d.window, '500', '500', 'click', '--repeat', '8', '--delay', '25', '5', 'sleep', '.2')
+    assert click(d, 'Cancel Ryzen AI · ' + NAME) == [['assistant.model', ['cancel', RYZEN]]], d.last
+    push(d, installed=True, ryzen=True, loaded=NAME, device='Ryzen AI · NPU', samples=[])
+    d.xdo('mousemove', '--window', d.window, '500', '500', 'click', '--repeat', '8', '--delay', '25', '5', 'sleep', '.2')
     assert 'Default Local Model' not in d.names()
-    assert commands(d.press('space', 'Escape')) == []
-    assert commands(d.press('space', 'Tab', 'space')) == [['assistant.model', ['remove', RYZEN]]]
+    assert click(d, 'Remove Ryzen AI · ' + NAME) == []
+    assert commands(d.press('Escape')) == []
+    assert click(d, 'Remove Ryzen AI · ' + NAME) == []
+    assert commands(d.press('Tab', 'space')) == [['assistant.model', ['remove', RYZEN]]]
     appearance('dark')
     push(d, installed=True, multiple=True, defaultModel=QWEN, loaded=NAME, device='Radeon RX 6500M')
     d.goto('default local')
@@ -197,7 +331,7 @@ def check(d):
     d.goto('gguf')
     d.shot('compact')
     push(d, available=False, installed=True)
-    assert not d.enabled('Optimize ' + NAME) and d.enabled('Remove ' + NAME)
+    assert not d.enabled('Open in Assistant ' + NAME) and d.enabled('Remove ' + NAME)
     assert 'Download Gemma 3 · 1B' not in d.names()
     # With nothing installed there is one thing to do, and every search for models leads to it.
     push(d, available=False)
@@ -206,7 +340,7 @@ def check(d):
         d.focused('Open in Store')
     action(d, 'runtime', '')
     assert not [name for name in d.names() if name.startswith('Download ')], d.names()
-    assert 'Local Model Performance' not in d.names() and 'Connect Ollama' in d.names()
+    assert 'Local Model Performance' not in d.names() and 'Connect Ollama' not in d.names()
     d.shot('not-installed-compact')
     d.resize(980, 850)
     d.shot('not-installed-dark')
@@ -218,7 +352,7 @@ def check(d):
     appearance('dark')
     d.resize(380, 850)
     push(d, allowed=False)
-    assert 'Optimize ' + NAME not in d.names() and 'Connect Ollama' not in d.names()
+    assert 'Open in Assistant ' + NAME not in d.names() and 'Connect Ollama' not in d.names()
     appearance('light')
     d.resize(980, 1180)
     providers = [

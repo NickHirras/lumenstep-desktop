@@ -593,6 +593,148 @@ class Recommendations(unittest.TestCase):
             models.measure(finished.set)
             measure.assert_called_once_with()
 
+    def test_queue_drain_and_cancel_queued_download(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.dict(os.environ, HOME=tmp, LUMEN_PERSONAL='1', XDG_DATA_HOME=tmp):
+            body1 = b'GGUF' + b'1' * 120
+            body2 = b'GGUF' + b'2' * 120
+            m1 = models.Model('One', 'o/r/resolve/' + 'a' * 40 + '/one.gguf', len(body1), sha256(body1).hexdigest())
+            m2 = models.Model('Two', 'o/r/resolve/' + 'a' * 40 + '/two.gguf', len(body2), sha256(body2).hexdigest())
+            started, release, done = threading.Event(), threading.Event(), threading.Event()
+            with patch.dict(models.CATALOG, {'one': m1, 'two': m2}, clear=True), \
+                    patch.object(local_runtime, 'status', return_value=dict(available=True, loaded='', busy=False, device='')), \
+                    patch.object(local_runtime, 'processors', return_value=['CPU']):
+                models._queued.clear()
+                models._active = ''
+
+                def fake_open(req, timeout=20):
+                    if req.full_url.endswith('/one.gguf'):
+                        started.set()
+                        release.wait(2)
+                        return Response(body1)
+                    return Response(body2)
+
+                def on_change():
+                    if not models._active and not models._queued and models._installed('two'):
+                        done.set()
+
+                with patch.object(models.urllib.request, 'urlopen', side_effect=fake_open):
+                    models.action('install', 'one', on_change)
+                    self.assertTrue(started.wait(1))
+                    models.action('install', 'two', on_change)
+                    row2 = next(r for r in models.snapshot()['models'] if r['id'] == 'two')
+                    self.assertTrue(row2['queued'])
+                    # Cancel queued item removes it cleanly, then re-queue and let drain run.
+                    models.action('cancel', 'two', on_change)
+                    self.assertFalse(next(r for r in models.snapshot()['models'] if r['id'] == 'two')['queued'])
+                    models.action('install', 'two', on_change)
+                    release.set()
+                    self.assertTrue(done.wait(3))
+                    self.assertTrue(models._installed('one'))
+                    self.assertTrue(models._installed('two'))
+
+    def test_install_hf_multishard_and_remove_cleans_custom(self):
+        import local_hf
+        part1, part2 = b'GGUF' + b'a' * 100, b'b' * 80
+        sha = 'c' * 40
+        fix = {
+            'search': [],
+            'repos': {
+                'acme/Split-MoE-GGUF': {
+                    'id': 'acme/Split-MoE-GGUF',
+                    'sha': sha,
+                    'pipeline_tag': 'text-generation',
+                    'cardData': {'license': 'apache-2.0'},
+                    'gguf': {'architecture': 'qwen3moe', 'context_length': 65536, 'chat_template': '{% if tools %}ok{% endif %}'},
+                    'context_mib': 32,
+                    'expert_count': 64,
+                    'expert_used_count': 8,
+                    'siblings': [
+                        {'rfilename': 'Split-Q4_K_M-00001-of-00002.gguf', 'lfs': {'size': len(part1), 'sha256': sha256(part1).hexdigest()}},
+                        {'rfilename': 'Split-Q4_K_M-00002-of-00002.gguf', 'lfs': {'size': len(part2), 'sha256': sha256(part2).hexdigest()}},
+                    ],
+                },
+            },
+        }
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.dict(os.environ, HOME=tmp, LUMEN_PERSONAL='1', XDG_DATA_HOME=tmp, LUMEN_HF_FIXTURE=json.dumps(fix)), \
+                patch.object(local_runtime, 'status', return_value=dict(available=True, loaded='', busy=False, device='')), \
+                patch.object(local_runtime, 'processors', return_value=['CPU']):
+            models._queued.clear()
+            models._active = ''
+            done = threading.Event()
+
+            def fake_open(req, timeout=20):
+                return Response(part1 if '00001-of-00002' in req.full_url else part2)
+
+            with patch.object(models.urllib.request, 'urlopen', side_effect=fake_open):
+                mid = models.install_hf('acme/Split-MoE-GGUF', 'q4_k_m',
+                                        lambda: done.set() if not models._active and not models._queued else None)
+                self.assertTrue(done.wait(3))
+            self.assertIn(mid, models.all_models())
+            self.assertTrue(models._installed(mid))
+            # 64 GB host unlocks 32K+ context on a 65536-token model with low KV cost.
+            with patch.object(models, '_capacity', return_value=(64 << 30, 16)), \
+                    patch.object(local_runtime, 'fixed_context', return_value=False):
+                self.assertEqual(models.context('local', mid), 65536)
+            models.action('remove', mid)
+            self.assertNotIn(mid, models.all_models())
+            self.assertFalse(models._shard_path(mid, 1).exists())
+            self.assertFalse(models._shard_path(mid, 2).exists())
+
+    def test_import_gguf_valid_and_rejections(self):
+        import test_local_gguf
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.dict(os.environ, HOME=tmp, LUMEN_PERSONAL='1', XDG_DATA_HOME=tmp), \
+                patch.object(local_runtime, 'status', return_value=dict(available=True, loaded='', busy=False, device='')), \
+                patch.object(local_runtime, 'processors', return_value=['CPU']):
+            models._queued.clear()
+            models._active = ''
+            src_dir = Path(tmp) / 'downloads'
+            src_dir.mkdir()
+            valid = src_dir / 'my-qwen.gguf'
+            valid.write_bytes(test_local_gguf._build_gguf([
+                ('general.architecture', *test_local_gguf._string('qwen3')),
+                ('general.name', *test_local_gguf._string('My Local Qwen')),
+                ('qwen3.block_count', *test_local_gguf._uint32(12)),
+                ('qwen3.context_length', *test_local_gguf._uint32(32768)),
+                ('qwen3.embedding_length', *test_local_gguf._uint32(1024)),
+                ('qwen3.attention.head_count', *test_local_gguf._uint32(8)),
+                ('qwen3.attention.head_count_kv', *test_local_gguf._uint32(4)),
+                ('tokenizer.chat_template', *test_local_gguf._string('{% if tools %}ok{% endif %}')),
+            ]))
+            proj = src_dir / 'mmproj-only.gguf'
+            proj.write_bytes(test_local_gguf._build_gguf([('general.architecture', *test_local_gguf._string('clip'))]))
+            notpl = src_dir / 'no-template.gguf'
+            notpl.write_bytes(test_local_gguf._build_gguf([('general.architecture', *test_local_gguf._string('qwen3'))]))
+            badarch = src_dir / 'alien.gguf'
+            badarch.write_bytes(test_local_gguf._build_gguf([
+                ('general.architecture', *test_local_gguf._string('alien_99')),
+                ('tokenizer.chat_template', *test_local_gguf._string('ok')),
+            ]))
+            link = src_dir / 'link.gguf'
+            link.symlink_to(valid)
+
+            with self.assertRaisesRegex(ValueError, 'symbolic links'):
+                models.import_gguf(link)
+            with self.assertRaisesRegex(ValueError, 'image projector'):
+                models.import_gguf(proj)
+            with self.assertRaisesRegex(ValueError, 'not supported'):
+                models.import_gguf(badarch)
+            with self.assertRaisesRegex(ValueError, 'no chat template'):
+                models.import_gguf(notpl)
+
+            # Remove extra mmproj so valid imports as text-only cleanly.
+            proj.unlink()
+            done = threading.Event()
+            mid = models.import_gguf(valid, lambda: done.set() if not models._active else None)
+            self.assertTrue(done.wait(3))
+            self.assertTrue(models._installed(mid))
+            self.assertEqual(models.get_model(mid).origin, 'imported')
+            self.assertEqual(models.get_model(mid).name, 'My Local Qwen')
+            models.action('remove', mid)
+            self.assertNotIn(mid, models.all_models())
+
 
 if __name__ == '__main__':
     unittest.main()

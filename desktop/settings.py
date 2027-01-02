@@ -126,12 +126,12 @@ def actions_tab(key):
     prefix = key.partition('.')[0]
     if key.startswith('assistant.usage'):
         return ACTIONS_TABS['usage']
-    if key == 'mcp.allowExternalCLIs' or key.startswith(('assistant.externalMcp', 'assistant.mcp')):
+    if key == 'mcp.allowExternalCLIs' or key.startswith(('assistant.externalMcp', 'assistant.mcp')) or key == 'assistant.services':
         return ACTIONS_TABS['connections']
     if prefix == 'mcp' or key.startswith(('assistant.fullAccessDefault', 'assistant.defaultFolderMode',
                                           'assistant.customFolder')):
         return ACTIONS_TABS['permissions']
-    if prefix == 'model' or key in ('assistant.models', 'assistant.defaultModel', 'assistant.services',
+    if prefix == 'model' or key in ('assistant.models', 'assistant.defaultModel', 'assistant.huggingface',
                                     'localPerformance'):
         return ACTIONS_TABS['models']
     if prefix in ('ambient', 'launcher', 'actions'):
@@ -395,6 +395,8 @@ class Settings:
         self._setup_backup_watcher()
         self.revealed_serial = ''
         self.hardware_report = {}
+        self.hf_browser = dict(busy=False, query='', error='', searched=False, results=[])
+        self._hf_seq = 0
         self.report_busy = False
         self.problem_draft = ''
         self.problem_busy = False
@@ -2446,6 +2448,7 @@ class Settings:
                     autorotate=ar_ctrl.snapshot() if ar_ctrl is not None else {},
                     dictation=dictation.snapshot() if dictation is not None else {},
                     localModels=models,
+                    hfBrowser=dict(getattr(self, 'hf_browser', {})),
                     ambient=self.desktop.ambient.snapshot() if getattr(self.desktop, 'ambient', None) else {},
                     assistant=self.desktop.assistant.snapshot() if getattr(self.desktop, 'assistant', None) is not None else {},
                     mcp=self.desktop.mcp.snapshot() if getattr(self.desktop, 'mcp', None) is not None else {},
@@ -3870,6 +3873,98 @@ class Settings:
             assistant.refresh_inference()
         self.publish()
 
+    def _enrich_hf_results(self, rows):
+        ram, threads = local_models._capacity()
+        mem_bw = local_runtime.memory_speed()
+        vram = local_runtime.graphics_memory()
+        peer_spec = local_models.CATALOG.get(local_models._PEER)
+        peer_tps = local_models._speed(local_models._PEER, main_memory=True) if peer_spec else 0
+        peer_active = peer_spec.effective_active_size if peer_spec else 0
+        for repo in rows:
+            max_ctx = int(repo.get('contextLength') or 4096)
+            ctx_mib = int(repo.get('contextMib') or 0)
+            for q in repo.get('quants') or ():
+                spec = local_models.Model(
+                    name=repo['name'], source='', size=q['weightsSize'], digest='0' * 64,
+                    context_mib=ctx_mib,
+                    longest=max(local_runtime.CONTEXT, min(65536, max_ctx)),
+                    tools=bool(repo.get('tools')),
+                    active_size=int(q.get('activeSize') or q['weightsSize']),
+                )
+                os_headroom = (8 << 30) if ram >= (48 << 30) else (6 << 30)
+                ctx_tokens = local_runtime.CONTEXT
+                spare = local_runtime.SPARE_MIB
+                for tier in (65536, 32768, 16384, 8192):
+                    cand_spare = local_runtime.SPARE_MIB + ctx_mib * (tier - local_runtime.CONTEXT) // 1024
+                    if ctx_mib and tier <= spec.longest and ram >= q['size'] + (cand_spare << 20) + os_headroom:
+                        ctx_tokens, spare = tier, cand_spare
+                        break
+                fit = local_models.estimate_fit(
+                    spec, ram=ram, threads=threads, spare_mib=spare,
+                    mem_bw=mem_bw, vram=vram, peer_tps=peer_tps, peer_active_bytes=peer_active,
+                )
+                q['fits'] = bool(fit['fits_ram'])
+                q['fitsVram'] = bool(fit['fits_vram'])
+                q['predictedTps'] = round(fit['predicted_tps'], 1)
+                q['contextTokens'] = ctx_tokens
+                q['memoryGb'] = round(fit['need'] / 1e9, 1)
+                if not fit['fits_ram']:
+                    q['fitLabel'] = 'Too large'
+                    q['fitDetail'] = f"Needs about {q['memoryGb']:.1f} GB of memory."
+                elif fit['fits_vram']:
+                    q['fitLabel'] = 'Fast · Fits VRAM'
+                    q['fitDetail'] = f"Fits in graphics memory · Up to {ctx_tokens // 1024}K context · Allow about {q['memoryGb']:.1f} GB."
+                elif fit['predicted_tps'] >= local_models._PREDICTED_FAST:
+                    q['fitLabel'] = 'Fits'
+                    q['fitDetail'] = f"~{fit['predicted_tps']:.0f} tokens/s · Up to {ctx_tokens // 1024}K context · Allow about {q['memoryGb']:.1f} GB."
+                elif fit['predicted_tps'] > 0:
+                    q['fitLabel'] = 'May be slow'
+                    q['fitDetail'] = f"~{fit['predicted_tps']:.0f} tokens/s · Up to {ctx_tokens // 1024}K context · Allow about {q['memoryGb']:.1f} GB."
+                else:
+                    q['fitLabel'] = 'Compatible'
+                    q['fitDetail'] = f"Up to {ctx_tokens // 1024}K context · Allow about {q['memoryGb']:.1f} GB."
+        return rows
+
+    def _hf_search(self, query: str):
+        self._hf_seq += 1
+        seq = self._hf_seq
+        q = query.strip()
+        self.hf_browser = dict(self.hf_browser, busy=True, query=q, error='', searched=True)
+        self.publish()
+
+        def worker():
+            try:
+                import local_hf
+                ram, _ = local_models._capacity()
+                vram = local_runtime.graphics_memory()
+                rows = local_hf.search_models(q, ram=ram, vram=vram)
+                rows = self._enrich_hf_results(rows)
+                err = ''
+            except (OSError, ValueError, RuntimeError) as exc:
+                rows = []
+                err = str(exc) or 'Could not reach Hugging Face. Check your internet connection and try again.'
+
+            def apply():
+                if seq != self._hf_seq:
+                    return False
+                self.hf_browser = dict(busy=False, query=q, error=err, searched=True, results=rows)
+                self.publish()
+                return False
+
+            GLib.idle_add(apply)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _hf_install(self, repo_id: str, quant_id: str):
+        def worker():
+            try:
+                local_models.install_hf(repo_id, quant_id, lambda: GLib.idle_add(self._models_changed))
+            except (OSError, ValueError, RuntimeError) as exc:
+                msg = str(exc) or 'Could not start this download.'
+                GLib.idle_add(lambda m=msg: (say(self, m, 'hf.search', error=True), self._models_changed(), False)[2])
+
+        threading.Thread(target=worker, daemon=True).start()
+
     def dispatch(self, channel, message):
         if channel is not self.channel:
             return
@@ -3989,8 +4084,26 @@ class Settings:
                                          start_new_session=True)
                     elif command == 'runtime':
                         self.desktop.open('Store', args=['-Package', local_models.PACKAGE])
+                    elif command == 'open':
+                        if local_models.get_model(item_id) is not None and local_models._installed(item_id):
+                            doors.soon(self.desktop, 'assistant',
+                                       lambda assistant, mid=item_id: assistant.show(provider='local', model=mid))
                     else:
                         local_models.action(command, item_id, lambda: GLib.idle_add(self._models_changed))
+            elif key == 'assistant.hfSearch' and isinstance(value, str):
+                if PERSONAL and local_models.snapshot()['allowed']:
+                    self._hf_search(value)
+            elif key == 'assistant.hfInstall' and isinstance(value, list) and len(value) == 2:
+                if (PERSONAL and all(isinstance(item, str) for item in value)
+                        and local_models.snapshot()['allowed']):
+                    self._hf_install(value[0], value[1])
+            elif key == 'assistant.importModel' and isinstance(value, str):
+                if PERSONAL and local_models.snapshot()['allowed']:
+                    try:
+                        local_models.import_gguf(value, lambda: GLib.idle_add(self._models_changed))
+                    except (OSError, ValueError, RuntimeError) as exc:
+                        say(self, str(exc), 'model.importGGUF', error=True)
+                        self._models_changed()
             elif key == 'assistant.open':
                 assistant = getattr(self.desktop, 'assistant', None)
                 if assistant is not None:

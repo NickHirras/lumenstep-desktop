@@ -93,6 +93,44 @@ class Backends(unittest.TestCase):
         self.assertTrue(backends.main_memory(backends.cpu(root)))
         self.assertFalse(backends.main_memory(backends.Device('openvino:0', 'NPU', root, ())))
 
+    def test_hybrid_laptop_orders_igpu_ahead_of_undersized_dgpu(self):
+        root = self.root / 'hybrid'
+        dri, drm, pci = root / 'dri', root / 'drm', root / 'pci'
+        dri.mkdir(parents=True)
+        self.enterContext(patch.object(backends, '_DRI', dri))
+        self.enterContext(patch.object(backends, '_DRM', drm))
+        for number, address, files in (
+                (128, '0000:03:00.0', dict(vendor='0x1002', mem_info_vram_total=str(4 << 30), mem_info_vram_vendor='samsung')),
+                (129, '0000:e8:00.0', dict(vendor='0x1002', mem_info_vram_total=str(512 << 20)))):
+            node = dri / f'renderD{number}'
+            node.touch()
+            (drm / node.name).mkdir(parents=True)
+            (pci / address).mkdir(parents=True)
+            (drm / node.name / 'device').symlink_to(pci / address)
+            for name, text in files.items():
+                (pci / address / name).write_text(text + '\n')
+        small = self.root / 'small.gguf'
+        small.write_bytes(b'x')
+        with patch.object(backends.os, 'sysconf', side_effect=lambda k: (32 << 30) // 4096 if k == 'SC_PHYS_PAGES' else 4096):
+            # 2.5 GB model fits inside the 4 GB dGPU -> dGPU first.
+            with patch.object(Path, 'stat', autospec=True) as mock_stat:
+                def fake_stat(p, *a, **kw):
+                    s = os.lstat(p)
+                    if p == small:
+                        return type('S', (), {'st_size': 2500 << 20, 'st_mode': s.st_mode, 'st_mtime_ns': s.st_mtime_ns})()
+                    return s
+                mock_stat.side_effect = fake_stat
+                self.assertEqual([d.node.name for d in backends.vulkan(self.root, small)], ['renderD128', 'renderD129'])
+            # 15 GB model exceeds the 4 GB dGPU -> iGPU using main memory comes first.
+            with patch.object(Path, 'stat', autospec=True) as mock_stat:
+                def fake_stat(p, *a, **kw):
+                    s = os.lstat(p)
+                    if p == small:
+                        return type('S', (), {'st_size': 15 << 30, 'st_mode': s.st_mode, 'st_mtime_ns': s.st_mtime_ns})()
+                    return s
+                mock_stat.side_effect = fake_stat
+                self.assertEqual([d.node.name for d in backends.vulkan(self.root, small)], ['renderD129', 'renderD128'])
+
     def test_npu_sandbox_and_profile(self):
         base, plugin, _ = self.intel_fixture()
         device, = backends.intel_npu(base, self.model)
